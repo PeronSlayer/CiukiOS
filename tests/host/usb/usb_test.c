@@ -66,10 +66,19 @@ static bool route_ready;
 static int irq_add_error, irq_claim_error;
 static unsigned irq_added, irq_removed, irq_wakes, irq_io_wakes;
 static bool irq_model_attached, irq_masked;
+#ifdef CIUKI_ISO_USB_HANDLER
+static irq_chain_handler_t installed_irq_handler;
+#endif
 static unsigned irq_mode_records, poll_mode_records;
 bool pci_irq_routed(const struct pci_func *p) { (void)p; return route_ready; }
 int irq_chain_add(unsigned irq,irq_chain_handler_t handler,const char *owner)
-{ assert(irq==11 && handler && owner);irq_added++;if(!irq_add_error)irq_model_attached=true;return irq_add_error; }
+{
+    assert(irq==11 && handler && owner);
+#ifdef CIUKI_ISO_USB_HANDLER
+    installed_irq_handler=handler;
+#endif
+    irq_added++;if(!irq_add_error)irq_model_attached=true;return irq_add_error;
+}
 int irq_chain_remove(unsigned irq,irq_chain_handler_t handler,const char *owner)
 { assert(irq==11 && handler && owner);if(!irq_model_attached)return -EINVAL;irq_removed++;irq_model_attached=false;return 0; }
 static void (*wake_hook)(struct kwait *);

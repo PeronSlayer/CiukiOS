@@ -49,4 +49,6 @@ binary = OUT / "i8042_test"
 run(*FLAGS, adapted, ROOT / "tests/host/entropy/unavailable_stub.c", "-o", binary)
 run(binary)
 run(binary, "power-resume")
-print("PASS fx-isodevices common IRQ/PCI/PIRQ/PS2 gates")
+run("python3", "-B", ROOT / "tests/host/isodevices/modules.py")
+run("python3", "-B", ROOT / "tests/host/isodevices/net_stack_run.py")
+print("PASS fx-isodevices production IRQ/PCI/PIRQ/PS2 and physical NIC/DHCP gates")

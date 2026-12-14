@@ -24,6 +24,14 @@ void *__real_calloc(size_t,size_t);
 static unsigned fail_allocation, allocation;
 void *__wrap_malloc(size_t n) { if(fail_allocation && ++allocation==fail_allocation)return NULL;return __real_malloc(n); }
 void *__wrap_calloc(size_t n,size_t s) { if(fail_allocation && ++allocation==fail_allocation)return NULL;return __real_calloc(n,s); }
+#ifdef CIUKI_ISO_SETUP
+#include "../isodevices/device_fixture.h"
+static bool iso_setup_live;
+bool isodevices_setup_live(void) {return iso_setup_live;}
+void setup_native_host_begin(void);
+void setup_native_host_finish(void);
+int setup_native_host_input(struct ciuki_input_event *,uint32_t);
+#endif
 static struct st_app a;
 static struct du_ui ui;
 static uint32_t pixels[ST_W*ST_H], portrait[256*256];
@@ -67,7 +75,11 @@ static uint64_t mono(void *c){return ((struct fixture *)c)->now;}
 static int64_t rtc(void *c){(void)c;return 1792713600;}
 static int mem(void *c,uint64_t *k){(void)c;*k=128*1024;return 0;}
 static int fb(void *c,unsigned *w,unsigned *h,unsigned *b){(void)c;*w=640;*h=480;*b=32;return f.refusal==ST_STOP_VIDEO ? -1:0;}
-static int dev(void *c,struct ciuki_devices_info *d){(void)c;strcpy(d->cpu_brand,"Generic i686 CPU");d->count=1;d->devices[0].class_id=CIUKI_DEVICE_NETWORK;d->devices[0].state=f.no_nic?CIUKI_DEVICE_ABSENT:CIUKI_DEVICE_READY;strcpy(d->devices[0].name,"Generic PCI Ethernet");return 0;}
+static int dev(void *c,struct ciuki_devices_info *d){(void)c;
+#ifdef CIUKI_ISO_SETUP
+if(iso_setup_live){iso_detect_snapshot(d);return 0;}
+#endif
+strcpy(d->cpu_brand,"Generic i686 CPU");d->count=1;d->devices[0].class_id=CIUKI_DEVICE_NETWORK;d->devices[0].state=f.no_nic?CIUKI_DEVICE_ABSENT:CIUKI_DEVICE_READY;strcpy(d->devices[0].name,"Generic PCI Ethernet");return 0;}
 static int display(void *c,struct ciuki_display_info *d){(void)c;d->width=640;d->height=480;d->bpp=32;d->vbe_version=0x200;strcpy(d->product,"Generic software display");return 0;}
 static int disks(void *c,struct st_disk *out,unsigned cap){(void)c;assert(cap>=4);f.enumerations++;memcpy(out,f.disks,sizeof(f.disks));return f.disks_n;}
 static int volumes(void *c,struct st_volume *out,unsigned cap){(void)c;assert(cap>=4);memcpy(out,f.volumes,sizeof(f.volumes));return f.volumes_n;}
@@ -254,6 +266,9 @@ static void present(void *c,const uint32_t *p,int w,int h){(void)c;(void)p;asser
 /* Dialog input is delivered through the ordinary toolkit route. Every
  * retry dialog is captured and checked before sending its default key. */
 static int input(void *c,struct ciuki_input_event *out,unsigned cap){
+#ifdef CIUKI_ISO_SETUP
+    if(iso_setup_live)return setup_native_host_input(out,cap);
+#endif
     (void)c;assert(cap>=1);f.now+=60000000;
     /* fx-testerlogs round 3 (P2-12): the collection's progress, Cancel by Esc. */
     if(!ui.dialog.kind && strstr(a.status_line,"Collecting logs:")){
@@ -317,37 +332,41 @@ static void init(void){
     du_init(&ui,pixels,ST_W,ST_H);ui.focused_window=1;assert(!st_init(&a,&ui,&h));
 }
 static void no_writes(void){assert(!setup_fake.execute_calls&&!setup_fake.mutations&&!f.writes);}
-/* fx-isodevices: optional device absence/refusal must remain a warning,
- * with usable navigation. Transport and grants are tested by usb/run.sh;
- * this checks the actual Setup consumer's verdict and dialog behaviour. */
+/* Each topology initializes real controllers, then production devices_snapshot
+ * builds the inventory consumed by st_init. Keys cross the real input grant. */
 static void isodevices_hardware(void)
 {
-    static const char *const inputs[]={"PS/2", "UHCI USB", "OHCI USB", "PS/2 and USB"};
-    static const unsigned states[]={CIUKI_DEVICE_READY,CIUKI_DEVICE_ABSENT,CIUKI_DEVICE_QUARANTINED};
-    for(unsigned input_kind=0;input_kind<4;input_kind++)for(unsigned state=0;state<3;state++) {
-        fixture();init();
-        a.devices_ok=1;a.devices.count=4;
-        const unsigned classes[]={CIUKI_DEVICE_KEYBOARD,CIUKI_DEVICE_MOUSE,CIUKI_DEVICE_SOUND,CIUKI_DEVICE_NETWORK};
-        for(unsigned i=0;i<4;i++) {
-            a.devices.devices[i]=(struct ciuki_device_record){.class_id=classes[i],
-                .state=i<2 ? CIUKI_DEVICE_READY : states[state]};
-            snprintf(a.devices.devices[i].name,sizeof(a.devices.devices[i].name),"%s device %u",inputs[input_kind],i);
-        }
-        st_hw_evaluate(&a);
-        assert(a.stop==ST_STOP_NONE && !ui.dialog.kind);
+#ifdef CIUKI_ISO_SETUP
+    static const char *const names[]={"PS/2", "UHCI", "OHCI", "PS/2+UHCI", "PS/2+OHCI", "PS/2+failed UHCI", "PS/2+failed OHCI"};
+    for(unsigned topology=0;topology<7;topology++)for(unsigned state=0;state<3;state++) {
+        fixture();iso_topology_begin(topology);iso_net_begin(state);
+        if(state!=1)(void)iso_audio_setup(state==2);
+        iso_setup_live=true;setup_native_host_begin();init();
+        assert(a.devices_ok && a.devices.count>4 && a.stop==ST_STOP_NONE && !ui.dialog.kind);
         unsigned checked=0;
         for(unsigned i=0;i<a.row_count;i++) {
             struct st_hw_row *r=&a.rows[i];
             if(!strcmp(r->name,"Input")) {assert(r->mark==ST_MARK_OK);checked++;}
             if(!strcmp(r->name,"Audio") || !strcmp(r->name,"Network")) {
-                assert(r->mark==(state ? ST_MARK_WARN : ST_MARK_OK));checked++;
+                assert(r->mark==(state?ST_MARK_WARN:ST_MARK_OK));checked++;
             }
         }
         assert(checked==3);st_goto(&a,ST_PAGE_HARDWARE);
-        tap(DU_KEY_ENTER);assert(a.page==ST_PAGE_DISK && !ui.dialog.kind);
+        bool usb=topology==1 || topology==2;
+        iso_topology_mouse(usb);st_turn(&a);assert(!ui.dialog.kind);
+        iso_topology_key(usb,true);st_turn(&a);
+        assert(a.page==ST_PAGE_DISK && !ui.dialog.kind);
+        iso_topology_key(usb,false);st_turn(&a);
+        if(topology==3 || topology==4) {
+            st_goto(&a,ST_PAGE_HARDWARE);iso_topology_mouse(true);st_turn(&a);
+            iso_topology_key(true,true);st_turn(&a);assert(a.page==ST_PAGE_DISK);
+            iso_topology_key(true,false);st_turn(&a);
+        }
         no_writes();st_free(&a);
+        iso_setup_live=false;setup_native_host_finish();iso_topology_end();iso_net_end();iso_audio_end();
+        printf("PASS fx-isodevices Setup %s optional=%u: live driver inventory -> warnings; hardware input -> real grant -> UI navigation\n",names[topology],state);
     }
-    puts("PASS fx-isodevices Setup: PS/2, UHCI, OHCI and combined inventory; absent/refused audio/NIC warn, navigation continues without error dialogs");
+#endif
 }
 static void focus(int id){for(unsigned i=0;i<ui.count+1;i++){if(ui.focus>=0&&ui.widgets[ui.focus].id==id)return;tap(DU_KEY_TAB);}assert(!"missing keyboard focus");}
 static void type(const char *s){

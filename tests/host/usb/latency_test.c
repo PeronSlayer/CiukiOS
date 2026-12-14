@@ -5,13 +5,13 @@
 #define main usb_model_main
 #include "usb_test.c"
 #undef main
+#include <ciuki/task.h>
 #include <ciuki/boot_buffers.h>   /* i8042_buffers_reserve (fx-bootmap3) */
 volatile uint64_t g_ticks;
-/* No native PS/2 device is active in this merged-queue fixture. Any attempt
- * to enter its command mutex would cross the fake hardware boundary. */
-struct task *g_current;
-void kmutex_lock(struct kmutex *m) { (void)m; assert(!"unexpected native command lock"); }
-void kmutex_unlock(struct kmutex *m) { (void)m; assert(!"unexpected native command unlock"); }
+static struct task ps2_task;
+struct task *g_current=&ps2_task;
+void kmutex_lock(struct kmutex *m) { assert(!m->owner);m->owner=g_current; }
+void kmutex_unlock(struct kmutex *m) { assert(m->owner==g_current);m->owner=NULL; }
 uint64_t deadline_after_ms(uint32_t ms) { return m.now+ms; }
 
 #define REPORTS 24u
@@ -148,7 +148,8 @@ static void fixture(bool ohci,unsigned frame_ms,unsigned gap,unsigned phase,bool
     for (unsigned i=0;i<m.host.device_count;i++) usb_detach(&m.host.devices[i],"fixture_end");
     while(input_read(&stale)) {}
 }
-extern void isodevices_ps2_active(bool);
+extern void isodevices_ps2_start(void);
+extern void isodevices_ps2_stop(void);
 extern void isodevices_ps2_byte(bool, uint8_t, uint64_t);
 static void ps2_roundtrip(void)
 {
@@ -172,10 +173,10 @@ static void coexistence(bool ohci, bool init_failure)
 {
     setup(ohci, false);
     struct input_event e; while (input_read(&e)) {}
-    isodevices_ps2_active(true);
+    isodevices_ps2_start();
     ps2_roundtrip();
     if (init_failure) {
-        m.reset_stuck = true;
+        if(ohci)m.ownership_stuck=true;else m.reset_stuck=true;
         assert(attach() < 0 && !m.host.ready && m.host.quarantined);
     } else {
         assert(!attach()); model_step();
@@ -205,7 +206,7 @@ static void coexistence(bool ohci, bool init_failure)
     struct input_devices devices; input_devices_snapshot(&devices);
     assert(devices.ps2 == 2 && !devices.usb && !devices.firmware);
     ps2_roundtrip();
-    isodevices_ps2_active(false);
+    isodevices_ps2_stop();
     printf("PASS fx-isodevices %s %s: PS/2 keyboard/mouse survive, merged USB state released\n",
            ohci ? "OHCI" : "UHCI", init_failure ? "init timeout" : "controller failure");
 }

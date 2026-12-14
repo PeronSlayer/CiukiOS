@@ -2198,7 +2198,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_iso_silent_failures();
     test_producer_lead();
     test_ac97_qualification();
-    test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();
+    test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();test_iso_native_silent_failures();
     emu10k1_model_test();
     test_multiple_audio_devices();
     crystal_model_test();

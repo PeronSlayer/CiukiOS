@@ -9,7 +9,8 @@
 #include "mouse_descriptor.h"
 #include "hid_corpus.h"
 #include <time.h>
-extern void isodevices_ps2_active(bool);
+extern void isodevices_ps2_start(void);
+extern void isodevices_ps2_stop(void);
 extern void isodevices_ps2_byte(bool, uint8_t, uint64_t);
 
 static uint64_t input_tick = 100;
@@ -405,7 +406,9 @@ int main(int argc, char **argv)
     joystick_grant_test(p,grants[1]);
     /* fx-isodevices: the installed consumer keeps the same grant when USB
      * fails; PS/2 wire decoding still reaches that grant afterwards. */
-    isodevices_ps2_active(true);
+    isodevices_ps2_start();
+    struct i8042_stats native_stats;i8042_snapshot(&native_stats);
+    CHECK(native_stats.active && native_stats.generation && !native_stats.quarantined);
     struct usb_device failed_keyboard={.host=&host,.address=1,.generation=71,
         .hid={{.protocol=1,.endpoint=1,.packet=8,.interval=1}}};
     CHECK(!usb_hid_attach(&failed_keyboard,&failed_keyboard.hid[0],0));
@@ -420,14 +423,14 @@ int main(int argc, char **argv)
     isodevices_ps2_byte(true,3,input_tick);
     isodevices_ps2_byte(true,0,input_tick);
     CHECK(read_events(p,grants[1],events,8)==4);
-    for(unsigned i=0;i<4;i++)CHECK(events[i].source==INPUT_NATIVE && events[i].generation==91);
+    for(unsigned i=0;i<4;i++)CHECK(events[i].source==INPUT_NATIVE && events[i].generation==native_stats.generation);
     CHECK(events[0].type==CIUKI_INPUT_KEY && events[0].code==0x1e && events[0].value==1);
     CHECK(events[1].type==CIUKI_INPUT_TEXT && events[1].code=='a');
     CHECK(events[2].type==CIUKI_INPUT_KEY && events[2].code==0x1e && events[2].value==0);
     CHECK(events[3].type==CIUKI_INPUT_MOTION && events[3].value==3);
     input_devices_snapshot(&devices);CHECK(devices.ps2==2 && !devices.usb);
     CHECK(grant_input_read(p,grants[1],BUFFER,8)==-EAGAIN);
-    isodevices_ps2_active(false);
+    isodevices_ps2_stop();
     puts("PASS fx-isodevices installed input grant: USB failure releases held key, PS/2 keyboard/mouse continue on the same grant");
     desktop_clean(p); free(ram);
     return 0;

@@ -54,11 +54,20 @@ struct ciuki_boot_info g_boot;
 static uint32_t read_eflags(void) { return flags; }
 static uint32_t irq_save(void) { uint32_t f = flags; flags = 0; return f; }
 static void irq_restore(uint32_t f) { flags = f; if ((f & 0x200) && on_restore) on_restore(); }
+#ifdef CIUKI_ISO_ROUTING
+#include "isodevices/pci_model.h"
+static void outb(uint16_t p,uint8_t v) {iso_pci_write(p,v,1);}
+static void outl(uint16_t p,uint32_t v) {iso_pci_write(p,v,4);}
+static uint32_t inl(uint16_t p) {return iso_pci_read(p,4);}
+static uint16_t cpu_inw(uint16_t p) {return iso_pci_read(p,2);}
+static void cpu_outw(uint16_t p,uint16_t v) {iso_pci_write(p,v,2);}
+#else
 static void outb(uint16_t port, uint8_t v) { (void)port; (void)v; writes++; }
 static void outl(uint16_t port, uint32_t v) { (void)port; (void)v; writes++; }
 static uint32_t inl(uint16_t port) { (void)port; return UINT32_MAX; }
 static uint16_t cpu_inw(uint16_t port) { (void)port; return UINT16_MAX; }
 static void cpu_outw(uint16_t port, uint16_t v) { (void)port; (void)v; writes++; }   /* registry.c pci_write16 */
+#endif
 void *(kzalloc)(size_t n) { if (n > KHEAP_MAX_REQUEST) return 0; return calloc(1, n); }
 void kfree(void *p) { free(p); }
 
@@ -1461,67 +1470,6 @@ static void test_three_shared_devices(void)
     CHECK(!masked[7] && !handlers[7] && masks == mask_before && unmasks == unmask_before);
     puts("shared INTx: three devices, interleaved/late assertion, one EOI per pass, failed device release preserves peers PASS");
 }
-/* fx-isodevices: disk, sound, NIC and USB on one level line. The register
- * sources are independent fixtures; delivery, leases and detach are the
- * production registry chain. Exercise every combination, not just one busy
- * member with idle peers. */
-static unsigned iso_status[4], iso_calls[4], iso_acks[4];
-static bool iso_late;
-static bool iso_irq_member(unsigned irq, const char *owner)
-{
-    unsigned i = (unsigned)(owner[0] - '0');
-    CHECK(irq == 7 && i < 4 && !flags && eoi_pending);
-    iso_calls[i]++;
-    unsigned status = iso_status[i];
-    iso_acks[i] |= status;
-    iso_status[i] &= ~status;
-    if (i == 3 && iso_late) { iso_status[0] = 0x80; iso_late = false; }
-    return status != 0;
-}
-static void test_four_shared_devices(void)
-{
-    static const char *const owners[] = {"0-disk", "1-audio", "2-net", "3-usb"};
-    int handles[4];
-    for (unsigned i = 0; i < 4; i++) {
-        handles[i] = irq_claim(7, owners[i]);
-        CHECK(!irq_chain_add(7, iso_irq_member, owners[i]));
-    }
-    struct irq_chain_stats before, after;
-    CHECK(irq_chain_snapshot(7, &before) && before.participants == 4);
-    unsigned first_eoi = eois;
-    for (unsigned sources = 1; sources < 16; sources++) {
-        for (unsigned i = 0; i < 4; i++) iso_status[i] = sources & (1u << i);
-        fake_irq(7); drain_work();
-        CHECK(!masked[7] && eois == first_eoi + sources);
-        for (unsigned i = 0; i < 4; i++) CHECK(!iso_status[i] && iso_calls[i] == sources);
-    }
-    for (unsigned i = 0; i < 4; i++) CHECK(iso_acks[i] == (1u << i));
-    /* A disk completion after its callback remains for the next level IRQ. */
-    iso_status[3] = 8; iso_late = true;
-    fake_irq(7); CHECK(iso_status[0] == 0x80 && !masked[7]);
-    fake_irq(7); drain_work(); CHECK(!iso_status[0]);
-    CHECK(irq_chain_snapshot(7, &after) && after.handled - before.handled == 17 &&
-          after.unclaimed == before.unclaimed && eois == first_eoi + 17);
-    /* Refusing an exclusive driver must not disturb shared delivery. */
-    CHECK(registry_claim(RES_IRQ, 7, 8, "isa-exclusive", false) < 0);
-    /* A USB failure revokes only its lease. The other three still complete
-     * in one pass, without masking their common PIC input. */
-    unsigned usb_calls = iso_calls[3];
-    CHECK(!registry_quarantine(handles[3], registry_get((unsigned)handles[3])->generation));
-    drain_work();
-    for (unsigned i = 0; i < 3; i++) iso_status[i] = 0x100;
-    fake_irq(7); drain_work();
-    CHECK(!masked[7] && iso_calls[3] == usb_calls);
-    CHECK(irq_chain_snapshot(7, &after) && after.participants == 3 && !after.quarantined);
-    for (unsigned i = 0; i < 3; i++) {
-        CHECK(!iso_status[i] && (iso_acks[i] & 0x100));
-        CHECK(!irq_chain_remove(7, iso_irq_member, owners[i])); release_active(handles[i]);
-    }
-    /* Fixture disposal: the fake controller and its retained lease vanish
-     * with this model. Production never releases an unproved DMA owner. */
-    res[handles[3]].state = RS_RELEASED; counters.live--;
-    puts("PASS fx-isodevices shared IRQ: disk/audio/net/USB, all 15 source sets, late disk completion, exclusive refusal, USB quarantine preserves peers");
-}
 static int fatal_irq_lease;
 static unsigned fatal_irq_passes;
 static bool fatal_irq_source(unsigned irq, const char *owner)
@@ -2775,7 +2723,6 @@ int main(void)
     test_irq_chain();
     test_threaded_line();
     test_three_shared_devices();
-    test_four_shared_devices();
     test_async_irq();
     test_claimed_fatal_quarantine();
     test_chain_smi_budget();

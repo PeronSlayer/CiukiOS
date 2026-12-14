@@ -567,10 +567,10 @@ static void test_second_set(void)
 static void test_iso_silent_failures(void)
 {
     unsigned baseline=pages_used;
-    for (unsigned row=0;row<5;row++) {
-        second_setup(row<3 ? AUDIO_SB16 : AUDIO_VIA8233,0x30);
-        second.absent=row==0; second.codec_busy=row==1 || row==3;
-        second.no_progress=row==2; second.reject_codec=row==4;
+    for (unsigned row=0;row<3;row++) {
+        second_setup(AUDIO_SB16,0x30);
+        second.absent=row==0; second.codec_busy=row==1;
+        second.no_progress=row==2;
         CHECK(backend_dma_init(&audio_dma)<0 && !audio.ready && !audio.running && !audio_dma.state.ready);
         /* An uncertain stop retains DMA, just like the normal timeout
          * tests above. Usability means silent service and stable ownership;
@@ -596,5 +596,5 @@ static void test_iso_silent_failures(void)
     dma_selected=false;memset(&audio_dma,0,sizeof(audio_dma));memset(&ac97,0,sizeof(ac97));
     audio.error=0;audio.ready=audio.running=audio.quarantined=false;
     CHECK(pages_used==baseline);
-    puts("PASS fx-isodevices absent SB16, DSP busy, DMA timeout, VIA codec timeout/refusal: silent service, bounded open failure, safe DMA ownership");
+    puts("PASS fx-isodevices absent SB16, DSP busy, DMA timeout: silent service, bounded open failure, safe DMA ownership");
 }

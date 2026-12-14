@@ -69,8 +69,21 @@ static unsigned gate_progress, gate_victims, gate_restored, gate_interactions;
 static unsigned poll_handle_records;
 
 static struct resource desktop_resource = { .generation = 1, .state = RS_ACTIVE };
+#ifdef CIUKI_SETUP_NATIVE_HOST
+extern bool isodevices_setup_live(void) __attribute__((weak));
+extern bool iso_topology_read(struct input_event *) __attribute__((weak));
+extern void iso_topology_ps2(struct i8042_stats *) __attribute__((weak));
+extern void iso_topology_stats(struct input_stats *) __attribute__((weak));
+extern void iso_topology_devices(struct input_devices *) __attribute__((weak));
+static bool iso_live(void) {return isodevices_setup_live && isodevices_setup_live();}
+#endif
 static bool usb_ready;
-bool usb_input_ready(void) { return usb_ready; }
+bool usb_input_ready(void) {
+#ifdef CIUKI_SETUP_NATIVE_HOST
+    if(iso_live()) {struct input_devices d;iso_topology_devices(&d);return d.usb!=0;}
+#endif
+    return usb_ready;
+}
 static struct i8042_stats input_state = { .active = true, .generation = 1 };
 static struct input_stats input_status;
 static struct input_event input_events[CIUKI_INPUT_QUEUE_MAX];
@@ -181,10 +194,22 @@ int registry_activate(int handle, gen_t gen) { (void)handle; (void)gen; return 0
 int registry_quarantine(int handle, gen_t gen) { (void)handle; (void)gen; return 0; }
 void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes) { (void)phys; (void)bytes; return 0; }
 #ifndef CIUKI_DESKTOP_REAL_INPUT
-void i8042_snapshot(struct i8042_stats *out) { *out = input_state; }
-void input_snapshot(struct input_stats *out) { *out = input_status; out->pending = input_count - input_at; }
+void i8042_snapshot(struct i8042_stats *out) {
+#ifdef CIUKI_SETUP_NATIVE_HOST
+    if(iso_live()) {iso_topology_ps2(out);return;}
+#endif
+    *out = input_state;
+}
+void input_snapshot(struct input_stats *out) {
+#ifdef CIUKI_SETUP_NATIVE_HOST
+    if(iso_live()) {iso_topology_stats(out);return;}
+#endif
+    *out = input_status; out->pending = input_count - input_at; }
 bool input_read(struct input_event *out)
 {
+#ifdef CIUKI_SETUP_NATIVE_HOST
+    if(iso_live())return iso_topology_read(out);
+#endif
     if (input_at == input_count) return false;
     *out = input_events[input_at++];
     return true;
@@ -2358,6 +2383,9 @@ void desktop_spawn_host_reap(int pid)
 }
 void desktop_spawn_host_finish(void)
 {
+    /* The fake scheduler must relinquish focus before its task is reaped.
+     * Setup's device matrix starts another cold-boot fixture afterwards. */
+    task_focus(NULL);
     g_current=&controller;
     for (unsigned i=1;i<CIUKI_PROCESS_MAX;i++) {
         struct process *p=processes[i];
@@ -2369,6 +2397,11 @@ void desktop_spawn_host_finish(void)
     CHECK(!desktop_objects.descriptions && !desktop_objects.channels && !desktop_objects.grants);
     CHECK(!spawn_host_node_refs);
     for (unsigned i=0;i<3;i++) CHECK(!object_refs[i]);
+    /* This fixture's simulated machine is gone. Its private PID1 task is
+     * the one remaining allocation, and must not leak into the next boot. */
+    supervisor_task->state=T_ZOMBIE;
+    task_reap(supervisor_task);supervisor_task=NULL;
+    CHECK(!heap_blocks);
     free(ram);
     puts("native desktop -> production channel_pair/fcntl/proc_spawn: CLOEXEC rejection, explicit fd 3, argv/env, new group, grants excluded, zero resources PASS");
 }

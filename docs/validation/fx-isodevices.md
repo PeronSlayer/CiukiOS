@@ -15,8 +15,8 @@ The implementer's command/results report is `build/codex/isodevices-report.md`.
   Windows enumerates supported devices independently, supports USB HID as
   well as legacy input, and uses the BIOS routing table to change the IRQ
   mapped to a PCI link. Missing sound/NIC is optional in CiukiOS Setup;
-  it does not prevent installation. This is the existing Setup policy,
-  exercised here through its real hardware-page evaluator and navigation.
+  it does not prevent installation. Round 2 joins the real inventory and
+  input grant to that existing evaluator/navigation policy.
   The Kit documents automatic private IP addressing too; these tests
   exercise the existing DHCP implementation, not a new APIPA implementation.
 - [Linux v2.6.12, arch/i386/pci/irq.c](https://raw.githubusercontent.com/torvalds/linux/v2.6.12/arch/i386/pci/irq.c):
@@ -55,58 +55,121 @@ The implementer's command/results report is `build/codex/isodevices-report.md`.
   Intel/VIA/AudioPCI full-source URLs could not be retrieved in this session;
   no claim is made that the v6.12 providers are byte-identical to Linux 2.6.
 
-## Implementation decision
+Round 2 also checked the pinned v6.12 `intel8x0.c` creation path (chip
+initialization before shared IRQ registration), `via82xx.c` creation path
+(region/IRQ acquisition before chip initialization, with propagated errors),
+and `ens1370.c` shared-IRQ/resource setup in the repository. Older full audio
+source URLs and the ALSA change-page retry were unavailable through browsing.
+No Linux 2.6 byte equivalence or untested timeout change is inferred from
+these newer providers.
 
-The host matrix exposed missing assertions rather than a production defect.
-Keep the existing production sequences and extend their fixtures. No driver,
-feature, limit, ABI or SDK was removed or changed, and no vendor code or
-production fault injector was added.
+## Round 2 implementation and evidence boundary
 
-An initialization failure is not always allowed to free its DMA. In the
-busy SB16 DSP model, stop cannot be proved and the existing backend retains
-eight pages in quarantine. Repeated audio service stays silent and does
-not write the device or allocate more pages; opens fail promptly. Fixture
-disposal after that simulated machine is gone is explicitly test-only.
+The round-1 matrix is superseded by the production-path fixtures below. No
+production driver, ABI, SDK, feature, memory limit or fault injector changed.
+The host models substitute hardware, PIC, scheduler and backing storage;
+the controller initialization, interrupt callbacks, worker, DHCP, input
+queue/grant, inventory builder and Setup navigation execute production code.
+Exact results and outstanding qualification are in
+`build/codex/isodevices-report.md`.
+
+`tests/host/isodevices/modules.py` compiles the existing audio, network,
+ATA and USB fixtures into separate ELF namespaces. `objcopy` renames symbols
+and COMDAT signatures, without editing production C or replacing callbacks.
+Undefined libc/host-boundary references and the test-only `iso_*` interface keep
+their names. The ASan ELF-global registration guard remains common, while
+ODR indicators and driver/platform state remain private. All modules retain
+ASan/UBSan instrumentation. Unnamespaced intermediate provider objects are
+deleted after the private library is produced, preserving the canonical
+audio namespace oracle. This lets one real registry invoke four actual
+device handlers without collisions between the fixtures' fake platforms.
+
+The shared test registers `ata_pci_interrupt`, `backend_irq` (native ICH),
+`irq_handler` (RTL8139) and the callback actually installed by `usb_attach`
+(`usb_irq`). Independent task-file/BM, ICH bus-master, NIC ring and UHCI
+status models generate every nonempty source subset. The common registry
+owns sharing, dispatch, detach and quarantine. Audio is refilled between
+periods so a deliberately starved mixer cannot invalidate IRQ evidence.
+The common TSC is deterministic; sanitizer execution time is not a hardware
+interrupt-budget measurement. Existing budget/continuation regressions stay
+in the common kernel-services gate.
+
+A BIOS model starts with IRQ line 0 or 255, all PIIX links disabled, a valid
+$PIR entry permitting IRQ11 and no ACPI. Production `pci_irq_init` updates
+configuration space, ELCR and the real registry inventory. That inventory
+record is passed to the real RTL8139 attach path. Its routing query delegates
+to that same production PIRQ instance, with the SMBIOS/QEMU fallback disabled;
+its handler then receives interrupts on the assigned shared line in the same
+process.
+
+The network matrix links `drivers/net.c`, each physical driver,
+`net/lwip_handoff.c`, `net/lwip/stack.c` and the pinned lwIP 2.2.1 DHCP/core.
+The authored DHCP peer sees frames only when hardware executes a transmit
+command or consumes a descriptor; its replies enter modelled RX memory and
+travel back through the worker and production ingress callback. No direct
+peer call to `net_stack_input`, replacement handoff, or frame-counter DHCP
+stand-in is used. Unrelated socket/PPP service initialization is stubbed;
+those subsystems retain their own full-stack gate.
+
+NE2000 carrier stays UNKNOWN. Cable removal drops frames and completes TX
+with the DP8390 abort/error status, then real DHCP timers expire the lease.
+Disconnected discovery remains unbound; reconnection reacquires a lease
+without recreating the NIC. This follows the error-completion treatment in
+[Linux v2.6.12 drivers/net/8390.c](https://raw.githubusercontent.com/torvalds/linux/v2.6.12/drivers/net/8390.c),
+`ei_tx_err`/`ei_tx_intr`: acknowledge the status and retire the failed packet;
+carrier observation and a hardware reset are separate concerns. The model
+uses an aborting disconnected segment, not a universal electrical model of
+every RTL8029 transceiver.
+
+The PS/2 fixture now executes `i8042_init`, including command-byte setup,
+self/interface tests, mouse negotiation and the native-first D2/D3 IRQ
+proof. Bytes enter port 60h/64h, raise the registered IRQ1/IRQ12 handler and
+cross deferred `input_work` before decoding. It no longer assigns active
+state or injects decoded bytes through `capture_at`. Stop uses `i8042_stop`.
+USB-only topologies first run the native-first floating-bus absence probe
+and real handback/lease release, then initialize the USB HC. PS/2 continues
+after UHCI reset refusal and OHCI BIOS ownership timeout.
+The installed process-grant test reads the same live production queue.
+
+Setup receives inventory from production `devices_snapshot`, reading live
+PS/2/USB/NIC/audio snapshots rather than authored `ciuki_device_record`
+values. Seven actual topologies (PS/2, UHCI, OHCI, PS/2+UHCI, PS/2+OHCI,
+PS/2+failed UHCI, PS/2+failed OHCI) cross ready, absent and refused optional
+sound/network states. Their keys and pointer reports cross the real input
+grant into `st_turn`; both input sources navigate in coexistence topologies.
+Optional-device warnings and continued navigation are asserted from the
+resulting inventory. No image or desktop-rendering qualification is inferred
+from this host application/grant evidence.
 
 ## Matrix and reproducible gates
 
-All commands below are sequential and run from the worktree root with
-`nice -n 19`. Leak detection is inherited, except existing USB helpers that
-explicitly select their own options. The sandbox report distinguishes the
-unmodified USB leak gate from the scratch ASan/UBSan run without LSan.
+Commands are relative to the worktree root and run sequentially under
+`nice -n 19`. The sandbox invocation explicitly supplies
+`ASAN_OPTIONS=detect_leaks=0` per the implementer's authorization. Tracked
+sanitizer settings remain unchanged; LSan/H1 need the lead's external run.
 
-| Matrix row | Host evidence and gate |
+| Matrix row | Production path and host gate |
 | --- | --- |
-| ICH AC'97 | `audio/run.sh`: native Intel provider, silent proof, two-stream mixer PCM, publish/start/cursor/IRQ/stop and codec failures |
-| VIA 686/8233 family AC'97 | Same suite: native VIA provider plus existing register model; mixer PCM, start/stop, codec busy/refusal, cleanup |
-| ISA SB16 | Same suite: DSP/ISA DMA model, two-stream mixer PCM, playback/stop, absent device, busy DSP, progress timeout and safe quarantine |
-| ES1370 / ES1371 | Same suite: complete upstream providers with independent numeric bus/DMA model; two-stream mixer PCM, start/progress/stop, absent/busy/no-progress failures |
-| No usable sound device | Silent repeated common service, prompt stream-open failure, stable DMA ownership; Setup optional-device warning checks |
-| RTL8139 / e100 | `net/run.sh`: attach, actual RX/TX, IRQ/refusal/timeouts, three worker-level cable cycles and traffic recovery |
-| NE2000 PCI | Same suite: RX/TX/admission/timeout and worker cycles; carrier remains UNKNOWN because there is no sensor |
-| PCnet / e1000 / 3c90x | Same suite: real callbacks/rings, three worker cable cycles and RX/TX recovery; existing driver refusal tests |
-| DHCP and cable recovery | `python3 tests/host/lwip/run.py`: real lwIP stack, authored DHCP peer, lease/NAK/expiry/link recovery and sockets |
-| No NIC | `net/run.sh`: actual offline initialization, absent public state, idle worker with no device I/O, IRQ claim or DMA |
-| PS/2 keyboard and mouse | `python3 tests/host/isodevices/run.py`: canonical adapted `i8042_test.c`, normal and resume cases |
-| UHCI / OHCI USB keyboard and mouse | `usb/run.sh`: existing real HC engines, firmware handoff, HID descriptors/reports, absent controllers and failure paths |
-| PS/2 plus USB; failed USB | Same suite: HC init timeout and post-enumeration quarantine; held USB keys/buttons released; PS/2 wire decoding still delivers to the common queue and installed process grant |
-| Setup device detection and navigation | `python3 tests/host/setup/run.py`: ready/absent/quarantined audio/NIC for PS/2, UHCI, OHCI and combined inventory; warnings, no error dialog, Next remains usable |
-| Four shared PCI IRQ sources | `isodevices/run.py`: production registry chain with independent disk/audio/NIC/USB status models, every nonempty active-source subset, late disk assertion, exclusive refusal and USB quarantine with surviving peers |
-| $PIR, no ACPI, BIOS left IRQ empty | Same gate: complete existing `pci_irq_test.c` machine/router matrix and resume/source-order checks; configuration writes, ELCR, inventory, holders, missing/invalid tables, bridge swizzle, assignment/refusal and Safe Mode |
+| ICH / VIA686 / VIA8233 AC'97 | `audio/run.sh`: native providers, mixer, DMA start/progress/IRQ/stop; nine native failure rows through `audioroute_native_ops`, prompt open refusal, stable silent service and cleanup |
+| ISA SB16 / ES1370 / ES1371 | Same audio gate: actual backend/provider, mixed PCM, start/stop, absence, busy/refusal, no-progress and quarantine cases |
+| No usable sound | Repeated common silent service; real absent/refused inventory reaches Setup warning |
+| RTL8139 / e100 / NE2000 / e1000 / PCnet / 3c90x | `isodevices/net_stack_run.py`: each driver, DMA/PIO wire, common worker/handoff and DHCP; three disconnected/reconnected lease cycles |
+| NIC absence/refusal | `net/run.sh`: offline initialization and idle worker; existing per-driver refusal/cleanup; Setup consumes actual absence/quarantine snapshots |
+| PS/2 keyboard/mouse | `isodevices/run.py`: canonical full i8042 suite/resume; `usb/run.sh`: initialized controller and IRQ delivery into merged queue/grant |
+| UHCI/OHCI handoff and HID | `usb/run.sh`: real HC/HID engines and legacy handoff; `setup/run.py`: live HC reports through grant to application navigation |
+| Both input families / failed USB | Same gates: ready coexistence; UHCI reset failure, OHCI ownership failure, USB held-state release, surviving initialized PS/2 |
+| Setup warning/navigation | `python3 tests/host/setup/run.py`: 21 live topology/state combinations, production inventory, process grant and Setup event loop |
+| Shared disk/audio/NIC/USB IRQ | `isodevices/modules.py`: four actual handlers, all 15 source subsets, exclusive refusal and USB lease quarantine preserving peers |
+| $PIR / no ACPI / BIOS-empty line | Same fixture: real registry plus production routing -> config/ELCR/inventory -> NIC attach and shared IRQ; original machine/router/resume matrix stays in `isodevices/run.py` |
 
-Paths in the table are relative to `tests/host/` unless otherwise shown.
-The four-source IRQ model validates common dispatch and lifetime semantics;
-it is not simultaneous emulation of four physical chipsets. Similarly,
-Setup consumes inventory records and common input events; full device-to-UI
-boot timing still requires the lead's image-specific runs.
+Paths without a prefix are relative to `tests/host/`. The isodevices runner
+also invokes its shared-handler and physical-NIC/DHCP gates sequentially.
 
 ## Remaining qualification
 
-No QEMU, systemd scope, image build or hardware test was run by this worktree.
-The lead must rerun the original USB leak gate, the listed host suites with
-LSan where supported, and the external i386 H1 gates before integration.
-Image SHA-256, canonical build, acceptance and hardware evidence belong to
-the lead. VIA AC'97, ES1371 and 3c90x need suitable hardware or an independent
-emulator; the stock QEMU device set used by this repository does not cover
-those rows. The detailed commands and QMP checks are in the implementation
-report. No owner decision is needed for these test-only changes.
+No QEMU, systemd scope, image build or hardware test is authorized here.
+The lead owns external LSan/H1, canonical build, image SHA-256, acceptance
+and hardware evidence. VIA AC'97, ES1371 and 3c90x require matching hardware
+or an independent emulator for non-host qualification. The report lists
+exact commands, QMP cable/device checks and host results. No owner decision
+is required by the host-fixture work.
