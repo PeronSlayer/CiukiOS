@@ -19,6 +19,7 @@ static void test_audioroute_backend(void)
         CHECK(audioroute_backend_pins==2);
         audio.ready=true;
         struct audio_frame quantum[AUDIO_QUANTUM]={0};
+        isodevices_audio_mix(quantum);
         CHECK(!audio_dma_publish(d,quantum) && !audio_dma_publish(d,quantum));
         CHECK(!audio_dma_start(d));second_sleep(&second,1);
         CHECK(!audio_dma_progress(d));CHECK(!audio_dma_stop(d));
@@ -97,7 +98,7 @@ static void audioroute_ich_write(void *cookie,uint16_t port,uint32_t value,unsig
 static void audioroute_ich_sleep(void *cookie,uint32_t ms)
 {
     struct mock_hw *h=cookie;h->tick+=ms;
-    if((h->cr&1) && h->remaining) {
+    if((h->cr&1) && h->remaining && !h->no_progress) {
         unsigned used=ms*96;
         h->remaining-=used<h->remaining?used:h->remaining-1;
     }
@@ -118,7 +119,8 @@ static void test_audioroute_ich_backend(void)
     CHECK(!audioroute_native_resources(d));
     int e=backend_dma_init(d);if(e)printf("audioroute ICH init e=%d reason=%s\n",e,d->reason?d->reason:"none");
     CHECK(!e && d->audioroute && d->irq_attached && audioroute_backend_pins==2);
-    struct audio_frame quantum[AUDIO_QUANTUM]={0};CHECK(!audio_dma_publish(d,quantum) && !audio_dma_publish(d,quantum));
+    struct audio_frame quantum[AUDIO_QUANTUM];isodevices_audio_mix(quantum);
+    CHECK(!audio_dma_publish(d,quantum) && !audio_dma_publish(d,quantum));
     CHECK(!audio_dma_start(d));audioroute_ich_sleep(&hw,1);CHECK(!audio_dma_progress(d));
     CHECK(d->state.fetched);
     hw.civ=1;hw.remaining=512;hw.sr=AC97_BCIS;hw.global_status|=1u<<6;
@@ -131,6 +133,52 @@ static void test_audioroute_ich_backend(void)
     backend_dma_shutdown(d);CHECK(!d->audioroute && !audioroute_backend_pins && pages_used==baseline && !d->state.quarantine);
     g_boot.flags=flags;second_pci_count=0;dma_selected=false;memset(&ac97,0,sizeof(ac97));memset(d,0,sizeof(*d));
     puts("fx-audioroute production Intel: native firmware proof, complete probe, claimed/pinned BDL/payload, silent proof, physical cursor, playback/stop/IRQ drain PASS");
+}
+
+/* The boot-selected native providers, including failures before and after
+ * DMA preparation. Never select the historical via82xx_ops for these rows. */
+static void test_iso_native_silent_failures(void)
+{
+    unsigned baseline=pages_used;uint32_t flags=g_boot.flags;
+    for(unsigned chip=0;chip<3;chip++)for(unsigned fault=0;fault<3;fault++) {
+        struct audio_dma_device *d=&audio_dma;
+        if(!chip) {
+            g_boot.flags=0;hardware_setup(&ac97);hw.any_pcm=true;hw.pci_command=1;
+            memset(d,0,sizeof(*d));
+            d->kind=AUDIO_ICH;d->ops=&audioroute_native_ops;d->name="ac97";d->command=1;d->state.irq=11;
+            d->pci=(struct pci_func){.vendor=0x8086,.device=0x2415,.dev=31,.fn=5,.class_code=4,.subclass=1,
+                .command=1,.irq_line=11,.irq_pin=2,.bar={0x101,0x201}};
+            d->io=(struct ac97_io){&hw,audioroute_ich_read,audioroute_ich_write,mock_now,audioroute_ich_sleep};
+            for(unsigned i=0;i<8;i++)d->claims[i]=-1;
+            second_claim_next=12;second_claim_failure=-1;dma_selected=true;
+            second_pci_count=1;second_pci[0]=(struct pci_func){.vendor=0x8086,.device=0x2410,.dev=31,.class_code=6,.subclass=1};
+            CHECK(!audioroute_native_resources(d));
+            hw.ready_stuck=fault==0;hw.busy=fault==1;hw.no_progress=fault==2;
+        } else {
+            second_setup(chip==1?AUDIO_VIA686:AUDIO_VIA8233,0x30);
+            d->ops=&audioroute_native_ops;d->pci.bar[0]=0x1001;
+            second.cfg[0]=(uint32_t)d->pci.device<<16|d->pci.vendor;second.cfg[4]=0x1001;
+            second.cfg[0x60/4]=11u<<24;
+            second_pci_count=1;second_pci[0]=(struct pci_func){.vendor=0x8086,.device=0x7110,.dev=1,.class_code=6,.subclass=1};
+            g_boot.flags=CBI_F_SMBIOS_QEMU;
+            second.zero_codec=fault==0;second.codec_busy=fault==1;second.no_progress=fault==2;
+        }
+        audio.ready=audio.running=audio.quarantined=false;audio.error=0;
+        CHECK(d->ops==&audioroute_native_ops);
+        int e=backend_dma_init(d);
+        if(!e)fprintf(stderr,"native silent row chip=%u fault=%u unexpectedly initialized\n",chip,fault);
+        CHECK(e<0 && !d->state.ready && !audio.ready && !audio.running);
+        CHECK(!d->audioroute && !audioroute_backend_pins && !d->irq_attached);
+        CHECK(!d->state.quarantine && pages_used==baseline && !audio.commitment_pages);
+        struct audio_stream *s=NULL;CHECK(audio_stream_open(&s)==-ENODEV && !s);
+        unsigned writes=chip?second.writes:hw.writes;
+        for(unsigned pass=0;pass<20;pass++)audio_service();
+        CHECK((chip?second.writes:hw.writes)==writes && pages_used==baseline && !audio.running);
+        audio_backend_shutdown();CHECK(pages_used==baseline);
+        printf("PASS fx-isodevices native %s failure=%u -> silent service, prompt open refusal, released DMA/pins/IRQ\n",
+               chip==0?"ICH":chip==1?"VIA686":"VIA8233",fault);
+    }
+    g_boot.flags=flags;second_pci_count=0;dma_selected=false;memset(&ac97,0,sizeof(ac97));memset(&audio_dma,0,sizeof(audio_dma));
 }
 
 /* fx-irqstall: the production shared-IRQ entry (backend_irq -> native ack ->

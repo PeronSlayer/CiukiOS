@@ -168,6 +168,11 @@ if [[ ${1:-} == --dosproof ]]; then
  host_summary audio-publication
  exit
 fi
+if [[ ${1:-} == --isodevices ]]; then
+ host_run_group isodevices-audio group_audio
+ host_summary isodevices-audio
+ exit
+fi
 if [[ ${1:-} == --audiomore ]]; then
  export CIUKI_AUDIOMORE_ONLY=1
  host_run_group audiomore group_audio

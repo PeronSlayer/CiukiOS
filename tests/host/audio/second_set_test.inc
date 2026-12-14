@@ -13,7 +13,7 @@ struct second_hw {
     unsigned fifo_head, fifo_count, ff, count_word, dma_address, dma_page, dma_mode;
     uint64_t tick;
     unsigned frame, starts, stops, codec_writes, src_writes, writes, dsp_bytes;
-    bool active, mask, no_progress, stop_stuck, src_busy, codec_busy, zero_codec, reject_codec, window;
+    bool active, mask, no_progress, stop_stuck, src_busy, codec_busy, zero_codec, reject_codec, window, absent;
     unsigned window_reads, start_delay;
     uint64_t active_at;
     bool pending_start, zero_remaining;
@@ -44,6 +44,7 @@ static uint32_t second_read(void *cookie,uint16_t port,unsigned width)
         unsigned v=(count>>(h->input_ff*8))&255;h->input_ff^=1;return v;
     }
     unsigned off=port-d->base;
+    if (h->absent) return width==1 ? 255 : width==2 ? 65535 : UINT32_MAX;
     if (d->kind==AUDIO_SB16) {
         CHECK(width==1);
         if (off==5) return h->mixer[h->mixer_index];
@@ -443,6 +444,7 @@ static void test_second_set(void)
         if (which>=8 && which<=10) { audio_dma.pci.device=0x5880; audio_dma.pci.revision=which-6; }
         if (which==11) audio_dma.pci.revision=0x20;
         CHECK(!backend_dma_init(&audio_dma));
+        isodevices_audio_mix(marker);
         struct audio_dma_device *d=&audio_dma;
         CHECK(d->state.ready && !d->state.running && second.starts==1 && !d->state.generation_fetched);
         second_capture();second_mixer();second_midi();
@@ -560,4 +562,39 @@ static void test_second_set(void)
     CHECK(pages_used==baseline);
     puts("audio PIC: publish/start/progress/IRQ/mute/stop/clean shutdown+reattach=0 writes after init; SB16 unproved stop=1 quarantine mask PASS");
     puts("second audio set (AudioPCI superseded by upstream model): ISA SB16, VIA 686/8233/8233A/8235: progress, wrap, IRQ, rate, mute and quarantine PASS");
+    puts("PASS fx-isodevices SB16/VIA playback: two native streams mixed into the real DMA transport");
+}
+static void test_iso_silent_failures(void)
+{
+    unsigned baseline=pages_used;
+    for (unsigned row=0;row<3;row++) {
+        second_setup(AUDIO_SB16,0x30);
+        second.absent=row==0; second.codec_busy=row==1;
+        second.no_progress=row==2;
+        CHECK(backend_dma_init(&audio_dma)<0 && !audio.ready && !audio.running && !audio_dma.state.ready);
+        /* An uncertain stop retains DMA, just like the normal timeout
+         * tests above. Usability means silent service and stable ownership;
+         * it never authorizes freeing a potentially live DMA buffer. */
+        CHECK(audio.quarantined ? pages_used>baseline && audio_dma.state.quarantine :
+              pages_used==baseline && !audio.commitment_pages);
+        struct audio_stream *stream=NULL;
+        CHECK(audio_stream_open(&stream)==-ENODEV && !stream);
+        unsigned writes=second.writes;
+        unsigned retained=pages_used;
+        for(unsigned pass=0;pass<20;pass++) audio_service();
+        CHECK(second.writes==writes && !audio.running && pages_used==retained);
+        audio_backend_shutdown(); CHECK(pages_used==retained);
+        printf("PASS fx-isodevices silent audio row=%u result=%s retained_pages=%u\n",
+               row,audio.quarantined ? "quarantine" : "released",retained-baseline);
+        if(audio.quarantined) {
+            /* Fixture disposal only, after the simulated machine is gone. */
+            for(unsigned i=0;i<audio_dma.dma_pages;i++)pmm_free(audio_dma.phys+i*PAGE_SIZE);
+            for(unsigned i=0;i<audio_dma.desc_pages;i++)pmm_free(audio_dma.desc_phys+i*PAGE_SIZE);
+            audio.commitment_pages=0;
+        }
+    }
+    dma_selected=false;memset(&audio_dma,0,sizeof(audio_dma));memset(&ac97,0,sizeof(ac97));
+    audio.error=0;audio.ready=audio.running=audio.quarantined=false;
+    CHECK(pages_used==baseline);
+    puts("PASS fx-isodevices absent SB16, DSP busy, DMA timeout: silent service, bounded open failure, safe DMA ownership");
 }

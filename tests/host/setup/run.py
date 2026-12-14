@@ -42,6 +42,15 @@ def check_component_mappers():
         assert not missing, f"{source}: component() does not classify {missing}"
 def main():
     check_component_mappers()
+    # fx-isodevices: driver/IRQ models remain isolated ELF namespaces; only
+    # their explicit snapshots/events reach the production Setup fixture.
+    sys.path.insert(0,str(ROOT/'tests/host/isodevices'))
+    import modules
+    if "--ubsan" in sys.argv:
+        modules.OUT=modules.OUT/'ubsan'
+        modules.FLAGS=[f.replace('address,undefined','undefined') for f in modules.FLAGS]
+    device_objects=modules.build()
+    device_objects.append(modules.module('detect',['tests/host/isodevices/detection.c','src/kernel/drivers/ac97_codec.c']))
     with tempfile.TemporaryDirectory(prefix="ciuki-setup-") as temp:
         folder=Path(temp)
         spec=importlib.util.spec_from_file_location("portrait",ROOT/"apps/desktop/convert_portrait.py")
@@ -71,11 +80,11 @@ def main():
         # Keep the historical visual fixture identity independent of production config.
         subprocess.run(["clang",'-DCIUKI_HUMAN_NAME="CiukiOS 1.0 Beta"',"-std=c17","-O1","-g","-Wall","-Wextra","-Werror","-D_POSIX_C_SOURCE=200809L",
                         ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),"-fno-sanitize-recover=undefined","-ffunction-sections","-fdata-sections","-Wl,--gc-sections", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=waitpid,--wrap=nanosleep","-DUSE_FILE32API",
-                        f'-DST_NATIVE_ROOT="{temp}"', "-idirafter",str(ROOT/"sdk/sysroot-overlay/include"),
+                        '-DCIUKI_ISO_SETUP', f'-DST_NATIVE_ROOT="{temp}"', "-idirafter",str(ROOT/"sdk/sysroot-overlay/include"),
                         "-I",str(ROOT/"src/kernel/include"),"-I",str(ROOT/"sdk/libsetup/include"),
                         *(str(ROOT/s) for s in SOURCES),str(ROOT/"tests/host/proc/signal_legacy.c"),
                         str(ROOT/"src/kernel/lib/fmt.c"),str(ROOT/"src/kernel/probes/selector.c"),
-                        *engine,"-o",str(binary)],check=True)
+                        *engine, *map(str,device_objects),"-o",str(binary)],check=True)
         names=[line.split()[-1] for line in subprocess.check_output(["nm","-g","--defined-only",str(binary)],text=True).splitlines() if line.split()]
         assert len(names)==len(set(names)), "duplicate exported symbol"
         # fx-l10n: the Italian frames read the compiled catalogs.
