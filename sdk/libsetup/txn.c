@@ -13,6 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/types.h>
+/* Avoid importing host unistd's sysconf names over the Ciuki ABI macros. */
+ssize_t write(int, const void *, size_t);
 
 /* Private mismatch status; CiukiOS intentionally has no ESTALE errno. */
 #define ST_IDENTITY_MISMATCH (-10000)
@@ -73,11 +76,46 @@ static void import_log(const struct setup_log *log)
     if(n) { line[n]=0; event("ui",line); }
     T.cb.log=callback;
 }
+static void error_record(const struct setup_error *e)
+{
+    /* One console write per record, including before execute installs any
+     * callbacks. Encode whitespace/control bytes so a path cannot split it. */
+    static const char hex[]="0123456789abcdef";
+    char path[3*sizeof(e->path)+1],line[1024]; unsigned at=0;
+    for(unsigned i=0;i<sizeof(e->path) && e->path[i];i++) {
+        unsigned char c=(unsigned char)e->path[i];
+        if(c<=32 || c>=127 || c=='%' || c=='"' || c=='\\') {
+            path[at++]='%'; path[at++]=hex[c>>4]; path[at++]=hex[c&15];
+        } else path[at++]=(char)c;
+    }
+    if(!at)path[at++]='-';
+    path[at]=0;
+    int n=snprintf(line,sizeof(line),"[setup] error class=%u errno=%d phase=%u attempt=%u lba=%llu count=%llu retryable=%u path=%s\n",
+        (unsigned)e->cls,e->err,(unsigned)e->phase,e->attempt,(unsigned long long)e->lba,
+        (unsigned long long)e->count,(unsigned)e->retryable,path);
+    if(n<=0 || (size_t)n>=sizeof(line))return;
+    for(unsigned done=0;done<(unsigned)n;) {
+        ssize_t k=write(2,line+done,(unsigned)n-done);
+        if(k<0 && errno==EINTR)continue;
+        if(k<=0)break;
+        done+=(unsigned)k;
+    }
+}
+static int api_error(enum setup_error_class cls,int err,const char *path,unsigned attempt)
+{
+    /* A rejected API call must not change an executing transaction's state
+     * or invoke a callback whose context may have expired after execute. */
+    struct setup_error e={.cls=cls,.err=err<0 ? -err : err,.phase=T.progress.phase,.attempt=attempt,
+        .retryable=cls==SETUP_ERR_SOURCE_READ || cls==SETUP_ERR_MEDIA_REMOVED};
+    snprintf(e.path,sizeof(e.path),"%s",path);
+    error_record(&e); return -(int)cls;
+}
 static int fail(enum setup_error_class cls, int err, const char *path, uint64_t lba, uint64_t count, unsigned attempt)
 {
     T.error=(struct setup_error){.cls=cls,.err=err<0 ? -err : err,.phase=T.progress.phase,.lba=lba,.count=count,.attempt=attempt,
         .retryable=cls==SETUP_ERR_SOURCE_READ || cls==SETUP_ERR_MEDIA_REMOVED};
     if (path) snprintf(T.error.path,sizeof(T.error.path),"%s",path);
+    error_record(&T.error);
     char msg[96]; snprintf(msg,sizeof(msg),"error=%u errno=%d attempt=%u",(unsigned)cls,T.error.err,attempt);
     if (T.io) event(msg,path);
     return -(int)cls;
@@ -276,7 +314,13 @@ static int prepare_record(void *ctx,const struct st_record *f)
     struct st_info info;
     int e=source_info(f->drive,source_path(f),&info);
     if(e)return e;
-    if((!f->directory && info.size!=f->size) || (!!(info.attr&16)!=f->directory) || (f->has_attr && info.attr!=f->attr))
+    /* Layout 1 projects C:/System onto CiukiOS/System. Only this directory
+     * can therefore report DIR rather than the physical boot anchor's
+     * DIR|HIDDEN|SYSTEM. Keep the manifest's exact destination attributes;
+     * files and every other attribute mismatch still fail closed. */
+    bool anchor_view=T.manifest.image_layout && f->drive=='C' && f->directory &&
+        !strcasecmp(path,"System") && f->attr==22 && info.attr==16;
+    if((!f->directory && info.size!=f->size) || (!!(info.attr&16)!=f->directory) || (f->has_attr && info.attr!=f->attr && !anchor_view))
         return fail(SETUP_ERR_SOURCE_MISMATCH,0,path,0,0,0);
     if(f->directory) { disk_payload_add_directory(payload); return 0; }
     if(generated(f->path))return 0;
@@ -317,9 +361,9 @@ static int validate(const struct setup_answers *a)
 }
 int setup_txn_prepare(const struct setup_answers *a,struct setup_plan *out)
 {
-    if(T.executing)return -SETUP_ERR_INTERNAL;
+    if(T.executing)return api_error(SETUP_ERR_INTERNAL,EBUSY,"prepare while executing",0);
     memset(&T,0,sizeof(T)); T.io=installed ? installed : st_native_platform();
-    if(!T.io)return -SETUP_ERR_INTERNAL;
+    if(!T.io)return api_error(SETUP_ERR_INTERNAL,ENODEV,"platform",0);
     T.start=now();
     if(!out || validate(a))return fail(SETUP_ERR_INTERNAL,EINVAL,"answers",0,0,0);
     memset(out,0,sizeof(*out)); T.plan.answers=*a; T.plan.components=a->components;
@@ -689,22 +733,22 @@ int setup_txn_execute(const struct setup_plan *plan,const struct setup_callbacks
     if(!e)T.error=(struct setup_error){0};
     return e;
 }
-int setup_txn_last_error(struct setup_error *out) { if(!out)return -SETUP_ERR_INTERNAL; *out=T.error; return 0; }
-int setup_txn_state(enum setup_phase *p) { if(!p)return -SETUP_ERR_INTERNAL; *p=T.progress.phase; return 0; }
+int setup_txn_last_error(struct setup_error *out) { if(!out)return api_error(SETUP_ERR_INTERNAL,EINVAL,"last_error output",0); *out=T.error; return 0; }
+int setup_txn_state(enum setup_phase *p) { if(!p)return api_error(SETUP_ERR_INTERNAL,EINVAL,"state output",0); *p=T.progress.phase; return 0; }
 int setup_restart(enum setup_restart policy)
 {
     const struct st_platform *io=installed ? installed : st_native_platform();
-    if(!io || policy<SETUP_RESTART_EJECT || policy>SETUP_RESTART_FORCE)return -SETUP_ERR_INTERNAL;
+    if(!io || policy<SETUP_RESTART_EJECT || policy>SETUP_RESTART_FORCE)return api_error(SETUP_ERR_INTERNAL,EINVAL,"restart policy",0);
     bool removed=false; uint32_t generation=0;
     int e=io->media(io->ctx,policy==SETUP_RESTART_EJECT,&removed,&generation);
-    if(e && policy!=SETUP_RESTART_FORCE)return -SETUP_ERR_MEDIA_REMOVED;
+    if(e && policy!=SETUP_RESTART_FORCE)return api_error(SETUP_ERR_MEDIA_REMOVED,e,"restart media",0);
     uint64_t start=io->milliseconds(io->ctx);
     for(;;) {
         if(policy!=SETUP_RESTART_FORCE && removed)break;
         if(policy!=SETUP_RESTART_WAIT && io->milliseconds(io->ctx)-start>=60000)break;
         io->sleep_ms(io->ctx,100);
         e=io->media(io->ctx,false,&removed,&generation);
-        if(e && policy!=SETUP_RESTART_FORCE)return -SETUP_ERR_MEDIA_REMOVED;
+        if(e && policy!=SETUP_RESTART_FORCE)return api_error(SETUP_ERR_MEDIA_REMOVED,e,"restart media",0);
     }
     start=io->milliseconds(io->ctx);
     for (unsigned attempt=1;;attempt++) {
@@ -719,6 +763,7 @@ int setup_restart(enum setup_restart policy)
             T.error=(struct setup_error){.cls=SETUP_ERR_INTERNAL,.err=-e,
                 .phase=T.progress.phase,.attempt=attempt};
             snprintf(T.error.path,sizeof(T.error.path),"restart");
+            error_record(&T.error);
             return -SETUP_ERR_INTERNAL;
         }
         io->sleep_ms(io->ctx,250);

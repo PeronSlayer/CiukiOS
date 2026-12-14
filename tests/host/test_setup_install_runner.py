@@ -145,6 +145,22 @@ class SessionTests(unittest.TestCase):
         s.parser.feed(b'[console] [firstboot] summary=ready\n')
         with self.assertRaises(runner.EvidenceError): s.parser.check()
 
+    def test_setup_error_immediately_fails_every_variant_with_the_complete_record(self):
+        error = ('[console] [setup] error class=2 errno=0 phase=0 attempt=0 '
+                 'lba=0 count=0 retryable=0 path=System/' + 'a' * 250)
+        for variant in install.VARIANTS:
+            for phase in install.PHASES:
+                s = install.Session(case(variant, phase), '12345678', Path('.'), ROOT)
+                s.parser.feed((error + '\r\n').encode())
+                with self.subTest(variant=variant, phase=phase), self.assertRaises(runner.EvidenceError) as caught:
+                    s.tick(1, self.qmp)
+                self.assertIn(error, str(caught.exception))
+                self.assertIsNone(s.cut)
+        s = install.Session(case(), '12345678', Path('.'), ROOT)
+        for prefix in ('garbage ', '[user 3] '):
+            s.parser.feed((prefix + error + '\n').encode())
+        s.parser.check()
+
     def test_unexpected_reset_cannot_be_accepted_as_an_interruption(self):
         next(s for s in self.s.state if s['name'] == 'transaction').update(status='pass', first_line=0)
         self.feed('[console] [setup] progress phase=3 bytes=1048576 total=9999999')
@@ -355,7 +371,7 @@ else:
         self.script = self.root / 'scenario.json'
         self.profile = runner.load(ROOT / 'tests/profiles/qemu-desktop-2002.json')
 
-    def run_boundary(self, variant):
+    def run_boundary(self, variant, error=None):
         from test_runner import FakeHost
         host = FakeHost(self.cgroup)
         phases = []
@@ -370,6 +386,7 @@ else:
                 out += [install.step('shutdown', install.FIRSTBOOT + 'fixture-ready$',
                                      [install.keys('f10', .01)], arm='shutdown'),
                         install.step('off', wait_event='SHUTDOWN')]
+            for step in out: step['timeout'] = 3
             return out
         def boot(*args, **kw):
             c = args[2]; phases.append(c['_install_phase'])
@@ -378,6 +395,7 @@ else:
                     if c['_install_phase'] == 'interrupt' else
                     ['[console] [setup] complete fixture'] if c['_install_phase'] == 'install' else
                     ['[console] [firstboot] fixture-ready'])
+            if error: hook = [error]
             self.script.write_text(json.dumps({'normal_boot': True, 'records': ['SELECT_READY'], 'writer': True,
                 'on_key': {'n': hook, 'f10': [{'qmp_event': {'event': 'SHUTDOWN', 'data': {'reason': 'guest-shutdown'}}}]}}))
             return runner._run_boot(*args, **kw)
@@ -391,6 +409,13 @@ else:
              res.ExclusiveLock(self.root / 'common.lock'):
             result, parent = install.run_case(self.root, 'suite', case(variant), self.profile, self.iso,
                 str(ROOT / 'tests/host/fake_qemu.py'), self.bios, host, False, str(self.img), boot, runner.sha)
+        if error:
+            self.assertEqual(result['outcome'], 'fail')
+            self.assertIn(error, result['reason'])
+            self.assertFalse(host.scope_pids(self.cgroup))
+            self.assertEqual(len(result['installation_boots']), 1)
+            self.assertFalse(result['installation_boots'][0]['timeout']['occurred'])
+            return result
         self.assertEqual(result['outcome'], 'pass', result['reason'])
         self.assertFalse(host.scope_pids(self.cgroup))
         self.assertEqual(phases[-3:], ['install', 'firstboot', 'persisted'])
@@ -402,6 +427,8 @@ else:
         return result
 
     def test_real_runner_three_launches_and_shutdown_events(self): self.run_boundary('default')
+    def test_real_runner_setup_error_fails_without_a_page_timeout_or_further_boots(self):
+        self.run_boundary('default', '[console] [setup] error class=2 errno=0 phase=0 attempt=0 lba=0 count=0 retryable=0 path=System')
     def test_real_runner_second_disk_survives_all_launches(self):
         result = self.run_boundary('second-disk')
         self.assertTrue(all(b['second_disk']['unchanged'] for b in result['installation_boots']))

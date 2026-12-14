@@ -2,6 +2,7 @@
  * libdisk, with a synthetic CD source of >200 files. No QEMU or image build.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../sdk/libsetup/internal.h"
+#include "native_namespace.h"
 #include "libsetup_model.inc"
 #include <strings.h>
 #include <errno.h>
@@ -22,8 +23,12 @@ int st_hread(int,void *,unsigned);
 int st_hseek(int,uint64_t);
 int st_hclose(int);
 int st_hinfo(const char *,uint64_t *,int *);
+int st_error_capture_begin(void);
+int st_error_capture_end(char *,unsigned);
 static size_t heap_live,heap_peak;
 static bool native_fixture;
+/* Optional read-only source mounted directly from the lead's real ISO. */
+static struct vfs_table *real_source;
 void *st_test_malloc(size_t n) {
     size_t *p=malloc(n+sizeof(max_align_t)); if(!p)return NULL;
     *p=n; heap_live+=n; if(heap_live>heap_peak)heap_peak=heap_live;
@@ -48,6 +53,7 @@ static struct {
     unsigned publication_cut; bool publishing_mbr;
     bool bad_native_marker, native_marker_written, bad_native_readback;
     int native_marker_error;
+    bool projected_anchor, bad_anchor_attr;
     enum setup_phase fail_flush_phase;
     struct fs_ro_volume reserved;
 } S;
@@ -61,6 +67,12 @@ static int s_open(void *ctx,char d,const char *p,bool writing)
     (void)ctx;
     if(d=='C' || d=='D') {
         if(writing)return -EROFS;
+        if(real_source) {
+            char full[272]; path_of(full,sizeof(full),d,p);
+            int h=vfs_open(real_source,full,VFS_READ,VFS_DENY_NONE,0);
+            if(h>=0) { CHECK(h<128); snprintf(S.paths[h],260,"%s",p); S.opens++; }
+            return h<0 ? h : h+1000;
+        }
         char full[1024]; source_path(full,d,p);
         int h=st_hopen(full); if(h<0)return h;
         CHECK(h<128); snprintf(S.paths[h],260,"%s",p); S.path_generation[h]=S.generation; S.opens++;
@@ -76,6 +88,7 @@ static int s_read(void *ctx,int h,void *buf,unsigned n)
 {
     (void)ctx;
     if(h>=1000) {
+        if(real_source) { size_t done=0; int e=vfs_read(real_source,h-1000,buf,n,&done); return e ? e : (int)done; }
         const char *p=S.paths[h-1000];
         if(S.path_generation[h-1000]!=S.generation)return -EIO;
         if(!strcasecmp(p,ST_RELEASE) && S.fail_identity_reads) { S.fail_identity_reads--; return -EIO; }
@@ -103,23 +116,30 @@ static int s_write(void *ctx,int h,const void *buf,unsigned n)
 }
 static int s_seek(void *ctx,int h,uint64_t offset)
 {
-    (void)ctx; if(h>=1000)return st_hseek(h-1000,offset);
-    return vfs_seek(&H.table,h,(int64_t)offset,VFS_SEEK_SET,NULL);
+    (void)ctx; uint64_t position;
+    if(h>=1000)return real_source ? vfs_seek(real_source,h-1000,(int64_t)offset,VFS_SEEK_SET,&position) : st_hseek(h-1000,offset);
+    return vfs_seek(&H.table,h,(int64_t)offset,VFS_SEEK_SET,&position);
 }
 static int s_sync(void *ctx,int h) { (void)ctx; return S.phase==SETUP_PHASE_COPY && S.sync_error ? S.sync_error : vfs_commit(&H.table,h); }
-static int s_close(void *ctx,int h) { (void)ctx; S.opens--; return h>=1000 ? st_hclose(h-1000) : vfs_close(&H.table,h); }
+static int s_close(void *ctx,int h) { (void)ctx; S.opens--; return h>=1000 ? real_source ? vfs_close(real_source,h-1000) : st_hclose(h-1000) : vfs_close(&H.table,h); }
 static int s_info(void *ctx,char d,const char *p,struct st_info *out)
 {
     (void)ctx; memset(out,0,sizeof(*out));
     const char *base=strrchr(p,'/'); base=base ? base+1 : p;
     snprintf(out->name,sizeof(out->name),"%s",base);
     if(d=='C' || d=='D') {
+        if(real_source) {
+            char full[272]; path_of(full,sizeof(full),d,p); struct fat_entry f;
+            int e=vfs_stat(real_source,full,&f); if(e)return e;
+            out->size=f.size; out->attr=f.attr; return 0;
+        }
         if(S.phase==SETUP_PHASE_COPY && strstr(p,"Long filename number 003") && S.fail_info_reads) { S.fail_info_reads--; return -EIO; }
         if(S.missing && strstr(p,"Long filename number 003"))return -ENOENT;
         char full[1024]; source_path(full,d,p); int dir=0;
         int e=st_hinfo(full,&out->size,&dir); if(e)return e;
         out->attr=dir ? 16 : 32;
         if(native_fixture && dir && !strcasecmp(p,"System"))out->attr=22;
+        if(native_fixture && dir && !strcasecmp(p,"System") && S.projected_anchor)out->attr=S.bad_anchor_attr ? 17 : 16;
         unsigned i;
         if(sscanf(base,"Long filename number %u.bin",&i)==1)out->attr=i%2 ? 33 : 38;
         return 0;
@@ -694,14 +714,45 @@ static void test_restart(void)
     }
     puts("PASS libsetup restart: busy then success, persistent busy, STOPPED/UNCERTAIN/query failure never retried");
 }
+static void test_error_records(void)
+{
+    struct setup_answers a=answers(); struct setup_plan p; char lines[4096];
+    begin(2097152); OK(st_error_capture_begin());
+    expect_error(setup_txn_prepare(NULL,&p),SETUP_ERR_INTERNAL,SETUP_PHASE_PLAN);
+    S.missing=true;
+    expect_error(setup_txn_prepare(&a,&p),SETUP_ERR_SOURCE_READ,SETUP_PHASE_PLAN);
+    S.missing=false; S.bad_template=true;
+    expect_error(setup_txn_prepare(&a,&p),SETUP_ERR_SOURCE_MISMATCH,SETUP_PHASE_PLAN);
+    expect_error(setup_txn_execute(NULL,NULL,NULL),SETUP_ERR_INTERNAL,SETUP_PHASE_PLAN);
+    CHECK(setup_txn_last_error(NULL)==-SETUP_ERR_INTERNAL);
+    CHECK(setup_txn_state(NULL)==-SETUP_ERR_INTERNAL);
+    CHECK(setup_restart((enum setup_restart)99)==-SETUP_ERR_INTERNAL);
+    OK(st_error_capture_end(lines,sizeof(lines)));
+    CHECK(strstr(lines,"[setup] error class=12 errno=22 phase=0 attempt=0 lba=0 count=0 retryable=0 path=answers\n"));
+    CHECK(strstr(lines,"[setup] error class=1 errno=2 phase=0 attempt=0 lba=0 count=0 retryable=1 path=Tree/Directory%203/Long%20filename%20number%20003.bin\n"));
+    CHECK(strstr(lines,"[setup] error class=2 errno=22 phase=0 attempt=0 lba=0 count=0 retryable=0 path=BOOT.CFG%20template\n"));
+    CHECK(strstr(lines,"path=unprepared%20or%20modified%20plan\n"));
+    CHECK(strstr(lines,"path=last_error%20output\n") && strstr(lines,"path=state%20output\n") && strstr(lines,"path=restart%20policy\n"));
+    CHECK(!S.m.head.writes && !S.m.vol.writes); end();
+    puts("PASS Setup errors: prepare/source/nonretryable/execute records without callbacks, errno, attempt and encoded paths");
+}
+#include "libsetup_real_media.inc"
 int main(int argc,char **argv)
 {
+    if(argc==5 && !strcmp(argv[2],"--real-media")) {
+        work=argv[1]; test_real_media(argv[3],argv[4]); return 0;
+    }
     if(argc!=2 && argc!=3)return 2;
     work=argv[1];
     if(argc==3) {
         native_fixture=true;
         struct setup_answers a=answers(); struct setup_plan p;
         a.components=SETUP_COMP_SYSTEM|SETUP_COMP_SOURCES;
+        begin(2097152); S.projected_anchor=true;
+        OK(setup_txn_prepare(&a,&p)); CHECK(!S.m.head.writes && !S.m.vol.writes); end();
+        begin(2097152); S.projected_anchor=S.bad_anchor_attr=true;
+        expect_error(setup_txn_prepare(&a,&p),SETUP_ERR_SOURCE_MISMATCH,SETUP_PHASE_PLAN);
+        CHECK(!S.m.head.writes && !S.m.vol.writes); end();
         begin(2097152); OK(setup_txn_prepare(&a,&p)); S.bad_native_marker=true;
         CHECK(setup_txn_execute(&p,&callbacks,NULL)==-SETUP_ERR_SOURCE_MISMATCH);
         CHECK(!S.m.head.writes && !S.m.vol.writes); end();
@@ -715,7 +766,7 @@ int main(int argc,char **argv)
             S.native_marker_error=fault ? 0 : -ENOSPC; S.bad_native_readback=fault;
             CHECK(setup_txn_execute(&p,&callbacks,NULL)<0); expect_stub(); end();
         }
-        begin(2097152); st_set_platform(NULL);
+        begin(2097152); S.projected_anchor=true; st_set_platform(NULL);
         OK(setup_txn_prepare(&a,&p)); CHECK(!S.m.head.writes && !S.m.vol.writes);
         OK(setup_txn_execute(&p,&callbacks,NULL));
         char data[4096]={0};
@@ -734,7 +785,7 @@ int main(int argc,char **argv)
         puts("PASS native Setup: real transaction, configuration, origin-2 seed, native profile container and marker");
         return 0;
     }
-    test_prepare(); test_complete(); test_errors(); test_cancel_and_cuts(); test_final_mbr_cuts(); test_native_configuration(); test_large_preview(); test_restart();
+    test_prepare(); test_complete(); test_errors(); test_cancel_and_cuts(); test_final_mbr_cuts(); test_native_configuration(); test_large_preview(); test_restart(); test_error_records();
     free(H.log_data);
     printf("PASS libsetup: %u checks; transaction heap peak=%zu bytes; fixed transfer buffers=196608 bytes (libdisk included)\n",checks,heap_peak);
     return 0;
