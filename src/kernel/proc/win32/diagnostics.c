@@ -632,36 +632,55 @@ static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,const
 }
 /* Completed syscall blocked time (not callback wall time). Called by both
  * Win32 and native latency boundaries; the GUI page owns its thread's waits. */
-void __attribute__((weak)) w32_paint_wait_detail(struct proc_thread *t,uint32_t op,uint32_t object,
-        uint32_t type,uint32_t owner,uint32_t value,uint64_t start,uint64_t blocked_start) {
+void w32_paint_wait_batch(struct proc_thread *t,uint32_t op,
+        const struct w32_wait_observation *objects,unsigned count,
+        uint64_t start,uint64_t blocked_start,uint64_t end,uint64_t blocked_end) {
     struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
     if (!s || !t->task) return;
     uint32_t f=irq_save();
-    uint64_t now=g_ticks,blocked=t->task->blocked_ticks;
+    /* Charge every dependency before serial admission can block this task
+     * or let another thread publish a page. All use the same wake endpoint. */
     for (unsigned i=0;i<W32_PAINT_SLOTS;i++) {
         struct w32_paint_slot *p=&s->paints[i];
         if (!p->hwnd || p->tid!=t->tid) continue;
         uint64_t since=start>p->start ? start : p->start;
         uint64_t base=blocked_start>p->blocked_start ? blocked_start : p->blocked_start;
-        if (now>since) w32_paint_wait_charge(p,op,object,type,owner,value,now-since,blocked>base?blocked-base:0);
+        if (end>since) for (unsigned j=0;j<count;j++) {
+            const struct w32_wait_observation *o=&objects[j];
+            w32_paint_wait_charge(p,op,o->object,o->type,o->owner,o->value,
+                end-since,blocked_end>base?blocked_end-base:0);
+        }
     }
-    /* A click can wait before any new page has started (boot 176's 2540 ms
-     * WAIT). Keep slow object identities outside holds too, bounded per
-     * thread so timer/audio workers cannot suppress the GUI thread. */
-    bool emit=false;uint32_t dropped=0;
-    if (now-start>=50) {
+    /* A click can wait before any new page has started. Reserve this
+     * batch's bounded records now; logging never changes its time window. */
+    unsigned emit=0;uint32_t dropped=0;
+    if (count && end-start>=50) {
         unsigned i=0;
         while (i<W32_GDI_THREADS && s->wait_trace[i].tid && s->wait_trace[i].tid!=t->tid) i++;
         if (i<W32_GDI_THREADS) {
             struct w32_wait_trace *v=&s->wait_trace[i];v->tid=t->tid;
-            if (now-v->second>=1000) {v->second=now;v->count=0;}
-            if (v->count++<2) {emit=true;dropped=v->dropped;v->dropped=0;}
-            else v->dropped++;
-        } else s->wait_trace_dropped++;
+            if (end-v->second>=1000) {v->second=end;v->count=0;}
+            while (emit<count && v->count<2) {v->count++;emit++;}
+            if (emit) {dropped=v->dropped;v->dropped=0;}
+            v->dropped+=count-emit;
+        } else s->wait_trace_dropped+=count;
     }
     irq_restore(f);
-    if (emit) w32_log("[win32] wait-object pid=%u tid=%u op=%u object=%08x type=%u owner_tid=%u expected=%08x wall_ms=%llu blocked_ms=%llu suppressed=%u",
-        t->process->pid,t->tid,op,object,type,owner,value,now-start,blocked-blocked_start,dropped);
+    for (unsigned i=0;i<emit;i++) {
+        const struct w32_wait_observation *o=&objects[i];
+        w32_log("[win32] wait-object pid=%u tid=%u op=%u object=%08x type=%u owner_tid=%u expected=%08x wall_ms=%llu blocked_ms=%llu suppressed=%u",
+            t->process->pid,t->tid,op,o->object,o->type,o->owner,o->value,end-start,
+            blocked_end>blocked_start?blocked_end-blocked_start:0,i?0:dropped);
+    }
+}
+void __attribute__((weak)) w32_paint_wait_detail(struct proc_thread *t,uint32_t op,uint32_t object,
+        uint32_t type,uint32_t owner,uint32_t value,uint64_t start,uint64_t blocked_start) {
+    if (!t->task) return;
+    uint32_t f=irq_save();
+    uint64_t end=g_ticks,blocked_end=t->task->blocked_ticks;
+    irq_restore(f);
+    const struct w32_wait_observation observation={object,type,owner,value};
+    w32_paint_wait_batch(t,op,&observation,1,start,blocked_start,end,blocked_end);
 }
 void __attribute__((weak)) w32_paint_blocked(struct proc_thread *t,uint32_t op,uint32_t action,uint64_t ms) {
     struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;

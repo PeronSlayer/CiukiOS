@@ -711,7 +711,9 @@ reusing its contents. The key and destination channel precision are part
 of the comparison. Pointer identity and frame index never qualify a hit.
 Indexed destinations, unsupported layouts and allocation failure regenerate
 the mask. Snapshot reads are bounded by the decoded buffer capacity. Failed
-private-frame preparation is discarded before the window copy, and failed
+snapshot preparation invalidates cache eligibility independently of a
+successful uncached mask draw; A, B-fallback, A always regenerates A's mask.
+Failed private-frame preparation is discarded before the window copy, and failed
 window copies are excluded from frame counts. The existing control critical
 section protects this state; stream close frees it after stopping the worker.
 

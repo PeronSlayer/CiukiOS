@@ -124,6 +124,77 @@ class Hlmenu8Tests(unittest.TestCase):
             str(Gdi32Tests.fontlib),'-pthread','-o',str(binary)],check=True)
         p=subprocess.run([binary],capture_output=True,text=True,check=True,timeout=60)
         print(p.stdout,flush=True)
+        # The same A/B-fallback/A fixture must reject the reviewed patch.
+        baseline=OUT/'patch-round1';(baseline/'dlls/comctl32').mkdir(parents=True,exist_ok=True)
+        (baseline/'dlls/comctl32/animate.c').write_bytes(original)
+        patch=OUT/'animate-round1.patch'
+        patch.write_bytes(subprocess.check_output(['git','show',
+            'ff674d6de:third_party/wine/patches/0057-comctl32-animate-frames.patch']))
+        subprocess.run(['patch','-p1','--fuzz=0','-i',str(patch)],cwd=baseline,check=True)
+        old=(baseline/'dlls/comctl32/animate.c').read_text()
+        begin=old.index('static BOOL ANIMATE_SameMask(')
+        production=OUT/'animate_production.inc';fixed=production.read_text()
+        try:
+            production.write_text(old[begin:old.index('static BOOL ANIMATE_PaintFrame(',begin)])
+            binary=OUT/'animate-cache-round1'
+            subprocess.run(['clang',*Gdi32Tests.flags,'-I'+str(OUT),'-fsanitize=address,undefined',
+                '-fno-sanitize-recover=all','-Wl,--wrap=wine_dib_mono',*map(str,sources),
+                str(Gdi32Tests.fontlib),'-pthread','-o',str(binary)],check=True)
+            from tests.host.test_hlmenu5 import no_core
+            p=subprocess.run([binary],capture_output=True,text=True,preexec_fn=no_core,timeout=60)
+            self.assertNotEqual(p.returncode,0,p.stdout+p.stderr)
+            self.assertIn('!ANIMATE_SameMask',p.stderr)
+            print('PASS Round 1 mask cache rejected by A, B-fallback, A',flush=True)
+        finally:
+            production.write_text(fixed)
+
+    def test_round2_spare_masks(self):
+        from tests.host.test_hlmenu5 import old_sources, no_core
+        gdi=self.gdi()
+        sources=[s for s in gdi.sources if s.name!='engine_test.c']+[
+            ROOT/'tests/host/win32/gdi32/monomask_test.c']
+        old=old_sources(('sdk/win32/gdi32/wine_dibdrv.c',),'ff674d6de')
+        for revision in ('ff674d6de','fixed'):
+            binary=OUT/('spare-masks-'+revision)
+            units=[old.get(s,s) if revision!='fixed' else s for s in sources]
+            subprocess.run(['clang',*gdi.flags,'-fsanitize=address,undefined',
+                '-fno-sanitize-recover=all',*map(str,units),str(gdi.fontlib),
+                '-pthread','-o',str(binary)],check=True)
+            p=subprocess.run([binary],capture_output=True,text=True,preexec_fn=no_core,timeout=60)
+            if revision=='fixed': self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+            else:
+                self.assertNotEqual(p.returncode,0,p.stdout+p.stderr)
+                self.assertIn('bit(rows,x,y)==(x%4<2)',p.stderr)
+                print('PASS Round 1 spare-bit key matching rejected',flush=True)
+            print(p.stdout,flush=True)
+
+    def test_round2_wait_endpoint(self):
+        OUT.mkdir(parents=True,exist_ok=True)
+        for revision in ('ff674d6de', 'fixed'):
+            def source(name):
+                path='src/kernel/proc/win32/'+name+'.c'
+                if revision=='fixed': return (ROOT/path).read_text()
+                return subprocess.check_output(['git','show',revision+':'+path],text=True)
+            diagnostic=source('diagnostics')
+            begin=diagnostic.index('void w32_paint_wait_batch(') if revision=='fixed' else \
+                diagnostic.index('void __attribute__((weak)) w32_paint_wait_detail(')
+            end=diagnostic.index('void __attribute__((weak)) w32_paint_blocked(',begin)
+            (OUT/'wait_diagnostic_production.inc').write_text(diagnostic[begin:end])
+            wait=source('wait');begin=wait.index('        uint64_t wait_start=')
+            (OUT/'wait_wake_production.inc').write_text(wait[begin:wait.index('        if (t->process->state',begin)])
+            binary=OUT/('wait-endpoint-'+revision)
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                '-I'+str(ROOT/'src/kernel/include'),'-I'+str(OUT),
+                str(ROOT/'tests/host/hlmenu8_wait_test.c'),'-o',str(binary)],check=True)
+            from tests.host.test_hlmenu5 import no_core
+            p=subprocess.run([binary],capture_output=True,text=True,preexec_fn=no_core,timeout=30)
+            if revision=='fixed': self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+            else:
+                self.assertNotEqual(p.returncode,0,p.stdout+p.stderr)
+                self.assertIn('page->waits[i].count==1',p.stderr)
+                print('PASS Round 1 rejected: first output occurs before all dependencies are charged',flush=True)
+            print(p.stdout,flush=True)
 
     def test_conversion_reference_and_costs(self):
         from tests.host.test_hlmenu5 import old_gdi_sources

@@ -38,7 +38,7 @@ typedef struct {
   BYTE *maskInput;
   SIZE_T maskBytes;
   COLORREF maskKey,maskPrecision,maskPrecisionLow;
-  BOOL maskReady;
+  BOOL maskReady,maskSnapshotValid;
   DWORD frameCount,frameMs,frameMax,frameReport,maskHits,frameWidth,frameHeight,frameBpp,frameDecodeMs;
 } ANIMATE_INFO;
 #include "animate_production.inc"
@@ -98,11 +98,45 @@ int main(void) {
   assert(SetDIBits(source,image,0,H,frame,(const BITMAPINFO *)&info,0)==H);
   ANIMATE_TransparentBlt(&a,dest,source,FALSE);assert(masks==4);
   check_mask(a.maskBitmap,0,0);
+  /* A -> B through a rejected snapshot -> A: B's successful mask blit
+   * must not revalidate the retained snapshot of A. */
+  for (unsigned fallback=0;fallback<4;fallback++) {
+    info.h.biClrUsed=256;info.h.biCompression=0;
+    memset(frame,0,W*H);a.transparentColor=RGB(64,128,0);
+    assert(SetDIBits(source,image,0,H,frame,(const BITMAPINFO *)&info,0)==H);
+    BOOL same=ANIMATE_SameMask(&a,source,(const BITMAPINFO *)&info,frame,W*H);
+    assert(ANIMATE_TransparentBlt(&a,dest,source,same));
+    check_mask(a.maskBitmap,255,255);
+    memset(frame,64,W*H);
+    assert(SetDIBits(source,image,0,H,frame,(const BITMAPINFO *)&info,0)==H);
+    if (fallback==0) info.h.biCompression=1;
+    if (fallback==1) {info.h.biClrUsed=2;fail_snapshot=1;}
+    HBITMAP indexed=0;
+    if (fallback==3) {
+      indexed=CreateBitmap(W,H,1,8,NULL);assert(indexed && SelectObject(source,indexed));
+    }
+    assert(!ANIMATE_SameMask(&a,source,(const BITMAPINFO *)&info,frame,fallback==2?1:W*H));
+    assert(ANIMATE_TransparentBlt(&a,dest,source,FALSE) && a.maskReady);
+    if (indexed) assert(SelectObject(source,image) && DeleteObject(indexed));
+    info.h.biCompression=0;info.h.biClrUsed=256;fail_snapshot=0;
+    memset(frame,0,W*H);
+    assert(SetDIBits(source,image,0,H,frame,(const BITMAPINFO *)&info,0)==H);
+    unsigned before=masks;
+    assert(!ANIMATE_SameMask(&a,source,(const BITMAPINFO *)&info,frame,W*H));
+    assert(ANIMATE_TransparentBlt(&a,dest,source,FALSE) && masks==before+1);
+    check_mask(a.maskBitmap,255,255);
+    assert(SetDIBits(source,image,0,H,frame,(const BITMAPINFO *)&info,0)==H);
+    assert(ANIMATE_SameMask(&a,source,(const BITMAPINFO *)&info,frame,W*H));
+    assert(ANIMATE_TransparentBlt(&a,dest,source,TRUE) && masks==before+1);
+  }
+  /* Restore the prior frame and key for the device-precision checks. */
+  frame[W-1]=64;a.transparentColor=0xffffff;
+  unsigned prior_masks=masks;
   /* Same input and key, different device quantisation must not hit. */
   HBITMAP other=CreateBitmap(W,H,1,16,NULL);assert(other && SelectObject(source,other));
   assert(SetDIBits(source,other,0,H,frame,(const BITMAPINFO *)&info,0)==H);
   assert(!ANIMATE_SameMask(&a,source,(const BITMAPINFO *)&info,frame,W*H));
-  ANIMATE_TransparentBlt(&a,dest,source,FALSE);assert(masks==5);
+  ANIMATE_TransparentBlt(&a,dest,source,FALSE);assert(masks==prior_masks+1);
   /* Seven- and nine-bit channels share the half-intensity probe but have
    * different equality buckets. The low probe must invalidate this hit. */
   struct {BITMAPINFOHEADER h;DWORD masks[3];} format={.h={40,W,H,1,32,3,0,0,0,0,0},.masks={0x7f0000,0xff00,0xff}};

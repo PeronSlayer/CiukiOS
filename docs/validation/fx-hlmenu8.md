@@ -64,3 +64,35 @@ two requirements is claimed. In particular, assigning each historical
 synthetic conversion budget, would repeat the unsupported sequence modelling
 the directive rejects. USER lock scope, GDI object lifetime locking and the
 200 ms publication deadlines remain unchanged pending a measured cause.
+
+## Round 2 review corrections
+
+The three review fixes preserve the current publication and locking policy.
+[Wine conversion primitives](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/dibdrv/primitives.c)
+pack channels through `put_field`; that encoding differs from the existing
+CiukiOS `w32_dib_encode` for the spare-bit masks `{0x7fc0,0x0038,0x0007}`.
+Keep such layouts on the established fallback, while retaining the RGB565 row
+loop. The test must check actual mask pixels, including spare-bit variants.
+
+[Microsoft Animation Control Styles](https://learn.microsoft.com/en-us/windows/win32/controls/animation-control-styles)
+specifies first-frame colour transparency and the pre-v6 worker thread. The
+pinned Wine Animate source retains its control critical section. A successful
+mask draw establishes bitmap contents, but cannot validate a decoded snapshot
+rejected for its format, device, buffer length or allocation failure. Track
+snapshot validity independently and test A, B-fallback, A with real GDI.
+
+Multi-object observations are overlapping dependencies/alternatives. Capture
+one wall/blocked endpoint at wake, charge every dependency before any log
+output, then emit the bounded slow-wait records. A logger that advances ticks
+and blocked counters must leave every charged duration unchanged. No object
+owner is inferred from a generic WORD value.
+
+The Resource Kit chapter 28 (`wrkc28_8.htm`, read-only lead checkout) confirms
+32-bit CPU-intensive GDI and mixed USER components; it supplies no basis for
+changing locks in this corrective round. Startup/page completion remains
+deferred by the Round 2 amendment.
+
+The [official ReactOS source browser](https://doxygen.reactos.org/df/d12/dll_2win32_2comctl32_2animate_8c_source.html)
+confirms the same mask/AND/OR sequence and releases the control critical
+section before joining the animation worker. This comparison supports
+retaining stream synchronization; it does not identify boot 176 wait objects.

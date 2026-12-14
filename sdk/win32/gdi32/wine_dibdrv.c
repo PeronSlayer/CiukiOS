@@ -393,9 +393,12 @@ int wine_dib_convert(const struct wine_dib *dst, int dx, int dy,
 }
 int wine_dib_mono(const struct wine_dib *dst, const struct wine_dib *src, uint32_t key) {
   /* Wine compares whole source pixels; gdi32 has always ignored the bits a
-   * pixel does not use (the X of XRGB), so such sources keep its loop. */
+   * pixel does not use (the X of XRGB), so such sources keep its loop.
+   * Their key encoding must also remain w32_dib_encode's: Wine packs
+   * nine-bit fields differently (e.g. red in mask 0x7fc0). */
   if (dst->bpp != 1 || !wine_dib_supported(src) || dst->width < src->width ||
-      dst->height < src->height || dst->pitch < get_dib_stride(src->width, 1))
+      dst->height < src->height || dst->pitch < get_dib_stride(src->width, 1) ||
+      glue_keep_mask(src))
     return 0;
   struct glue_dib s, d;
   glue_init(&s, src);
@@ -423,7 +426,6 @@ int wine_dib_mono(const struct wine_dib *dst, const struct wine_dib *src, uint32
     }
     return 1;
   }
-  if (glue_keep_mask(src)) return 0;
   BITMAPINFOHEADER bi = {sizeof(bi), src->width, dst->top_down ? -src->height : src->height, 1, 1,
                          BI_RGB, 0, 0, 0, 1, 0};
   init_dib_info(&d.dib, &bi, dst->pitch, NULL, &background, dst->bits);
