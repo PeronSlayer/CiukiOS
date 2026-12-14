@@ -255,10 +255,11 @@ its logs. One action collects everything we need in one file.
    is CIUKIL01.ZIP, CIUKIL02.ZIP and so on: the window names it; send the
    newest.)
 
-Open [ciukios.com][report-destination]; the report page is linked from there.
-Upload **CIUKILOG.ZIP** by hand through the form, with a description of the
-problem. You can use another computer with Internet access. CiukiOS never
-sends the file automatically.
+Open the [Report a problem page][report-destination] on ciukios.com and
+upload **CIUKILOG.ZIP** through its form, with a description of the problem.
+The file can be up to 32 MB; the page answers with a report code. You can
+use another computer with Internet access. CiukiOS never sends the file
+automatically.
 
 What the file contains: the hardware report, the installed build, the logs of
 this boot, the previous one and the last one that did not end normally, the
@@ -323,4 +324,4 @@ The reused Wine 10.0 libraries are LGPL-2.1-or-later, without warranty. Recipien
 The release manifest and notes record the approved image SHA-256, source commit and approval record. Acceptance and self-test results must refer to that image before publication. See the published release assets for the final evidence; no beta image is qualified by this document alone.
 
 <!-- Generated from apps/hwreport/report_destination.h; scripts/report_destination.py --update -->
-[report-destination]: https://ciukios.com/
+[report-destination]: https://ciukios.com/report.html

@@ -139,10 +139,11 @@ an administrator account.
 
 ## Send the logs
 
-Open [ciukios.com][report-destination]; the report page is linked from there.
-Upload **CIUKILOG.ZIP** by hand through the form, with a description of the
-problem. You can use another computer with Internet access. CiukiOS never
-sends the file automatically. Include:
+Open the [Report a problem page][report-destination] on ciukios.com and
+upload **CIUKILOG.ZIP** through its form, with a description of the problem.
+The file can be up to 32 MB; the page answers with a report code. You can
+use another computer with Internet access. CiukiOS never sends the file
+automatically. Include:
 
 - which download you used (the file name) and how you installed it;
 - the computer: make and model or motherboard, processor, memory, video card,
@@ -170,4 +171,4 @@ on Windows, or `tar -xJf CIUKIOS.TXZ` / `tar -xJf UNIDOS.TXZ` on Linux/macOS.
 Other source archives retain their original upstream formats and bytes.
 
 <!-- Generated from apps/hwreport/report_destination.h; scripts/report_destination.py --update -->
-[report-destination]: https://ciukios.com/
+[report-destination]: https://ciukios.com/report.html
