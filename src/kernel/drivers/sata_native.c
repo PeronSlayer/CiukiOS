@@ -501,6 +501,12 @@ static int native_transfer(struct blkdev *b,uint64_t lba,uint32_t count,void *bu
     kmutex_lock(&n->mutex);
     if(n->failed || n->fenced || c->stopped || c->quiescing || b->quarantined || p->port.gone) {kmutex_unlock(&n->mutex);return -FS_EQUARANTINED;}
     c->active=d;uint64_t start=native_now(n);
+    if(write && b->identity_guard) {
+        uint8_t id[512];
+        if(sata_identify(&p->port,d->unit,id) || !native_same(id,p->identify[d->unit])) {
+            native_contain(d,p,-FS_EIO);c->active=NULL;kmutex_unlock(&n->mutex);return -FS_EIO;
+        }
+    }
     uint8_t *at=buffer;uint32_t completed=0;
     while(count && !e) {
         unsigned take=count>p->port.max_sectors ? p->port.max_sectors : count;
@@ -623,7 +629,7 @@ int sata_native_bind(struct ata_channel *c,const struct pci_func *pci,unsigned n
     if(!n || n->failed || number>=n->host.id->ports)return -FS_EIO;
     struct sata_native_port *p=&n->ports[number];
     if(p->channel)return -FS_EBUSY;
-    p->owner=n;p->channel=c;c->sata=p;c->pci=pci;c->native=true;c->irq=port_irq_line(n,number);
+    p->owner=n;p->channel=c;c->sata=p;c->pci=pci;c->native=true;c->chipset.channel=number;c->irq=port_irq_line(n,number);
     c->native_irq=!(n->legacy_lines&(1u<<c->irq));
     int e=sata_port_layout(&p->port,&n->host,number);
     if(e==-FS_EOPNOTSUPP) {c->discovered=true;return 0;}

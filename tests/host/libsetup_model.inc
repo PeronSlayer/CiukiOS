@@ -241,7 +241,7 @@ static struct storage *start(struct model *m, unsigned slot)
 }
 static void stop(void)
 {
-    (void)disk_release(0); (void)disk_release(1);
+    for(unsigned d=0;d<DISK_SLOTS;d++)(void)disk_release(d);
     if (H.table_ready) vfs_table_destroy(&H.table);
     H.table_ready = false;
     storage_destroy(H.s);

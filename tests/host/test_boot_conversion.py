@@ -69,6 +69,11 @@ class BootConversionTests(unittest.TestCase):
                     return m
                 def read_image(expected_type):
                     m=machine(); self.assertTrue(m.run('fat_mount')); self.assertEqual(m.var('fat_type',bits=8),expected_type)
+                    with disk.open('rb') as source:
+                        mbr_bytes=source.read(512);source.seek(start*512);raw_bpb=source.read(512)
+                    raw_serial=struct.unpack_from('<I',raw_bpb,39 if struct.unpack_from('<H',raw_bpb,22)[0] else 67)[0]
+                    self.assertEqual(struct.unpack_from('<4I',m.mem,0x20000+m.info+0x1954),
+                                     (0x44494243,struct.unpack_from('<I',mbr_bytes,440)[0],raw_serial,sectors))
                     m.write('eax',m.var('system_cluster',bits=32),32); m.write('si',m.symbols['kernel_name'])
                     self.assertTrue(m.run('directory_find')); self.assertFalse(m.carry)
                     self.assertEqual(m.var('found_size',bits=32),65539); self.assertTrue(m.run('file_open'))

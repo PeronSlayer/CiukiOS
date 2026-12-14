@@ -619,7 +619,7 @@ static void test_native_configuration(void)
         }
         st_set_platform(NULL);unsigned rtc_before=rtc_writes;
         OK(setup_txn_prepare(&a,&p));CHECK(!S.m.head.writes && !S.m.vol.writes && rtc_writes==rtc_before);
-        CHECK(p.version==2 && p.payload_bytes+p.overhead_bytes+p.reserve_bytes==p.required_bytes);
+        CHECK(p.version==SETUP_TXN_VERSION && p.payload_bytes+p.overhead_bytes+p.reserve_bytes==p.required_bytes);
         OK(setup_txn_execute(&p,&callbacks,NULL));
         CHECK(rtc_writes==rtc_before+1 && last_clock.seconds==1792703600 && last_clock.offset_minutes==120 && last_clock.rtc_local==(a.clock==SETUP_CLOCK_LOCAL));
         char text[4096]={0};int n=b_read_file(NULL,'E',"SYSTEM/NETWORK.INI",text,sizeof(text));CHECK(n>0);
@@ -694,6 +694,21 @@ static void test_restart(void)
     }
     puts("PASS libsetup restart: busy then success, persistent busy, STOPPED/UNCERTAIN/query failure never retried");
 }
+static void test_target_n(void)
+{
+    begin(2097152);struct setup_answers a=answers();struct setup_plan p;
+    struct model other;model_open(&other,"setup-other",2097152,NULL);
+    /* Relocate the target before prepare; disk 0 is an independent disk. */
+    H.s->raw[14]=H.s->raw[0];H.s->raw[0]=(struct storage_disk){.dev=&other.dev};
+    H.s->disks[14]=true;
+    a.disk=(enum setup_disk_select)(SETUP_DISK_SLOT_BASE+14);
+    OK(setup_txn_prepare(&a,&p));CHECK(p.destination_disk==14);
+    OK(setup_txn_execute(&p,&callbacks,NULL));
+    CHECK(S.m.head.writes && S.m.vol.writes && !other.head.writes && !other.vol.writes);
+    CHECK(H.s->raw[14].lease.state==CIUKI_DISK_LEASE_RELEASED && !H.s->raw[0].lease.holder);
+    end();model_close(&other);
+    puts("PASS fx-isosata Setup transaction: target 14, disk 0 unchanged, correct lease released");
+}
 int main(int argc,char **argv)
 {
     if(argc!=2 && argc!=3)return 2;
@@ -734,7 +749,7 @@ int main(int argc,char **argv)
         puts("PASS native Setup: real transaction, configuration, origin-2 seed, native profile container and marker");
         return 0;
     }
-    test_prepare(); test_complete(); test_errors(); test_cancel_and_cuts(); test_final_mbr_cuts(); test_native_configuration(); test_large_preview(); test_restart();
+    test_prepare(); test_complete(); test_errors(); test_cancel_and_cuts(); test_final_mbr_cuts(); test_native_configuration(); test_large_preview(); test_restart(); test_target_n();
     free(H.log_data);
     printf("PASS libsetup: %u checks; transaction heap peak=%zu bytes; fixed transfer buffers=196608 bytes (libdisk included)\n",checks,heap_peak);
     return 0;

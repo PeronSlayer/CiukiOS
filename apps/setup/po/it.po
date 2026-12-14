@@ -685,23 +685,23 @@ msgid "Hard disk"
 msgstr "Disco rigido"
 
 #: apps/setup/hw.c
-msgid "No hard disk on ATA 0:0 (primary master). This Beta installs only to that disk."
-msgstr "Nessun disco rigido su ATA 0:0 (master primario). Questa Beta si installa solo su quel disco."
+msgid "No supported installation hard disk was found."
+msgstr "Non è stato trovato un disco rigido supportato per l’installazione."
 
 #: apps/setup/hw.c
 #, c-format
-msgid "ATA 0:0 %s, %s: %s"
-msgstr "ATA 0:0 %s, %s: %s"
+msgid "Selected disk %s, %s: %s"
+msgstr "Disco selezionato %s, %s: %s"
 
 #: apps/setup/hw.c
 #, c-format
-msgid "ATA 0:0 %s, %s%s%s; CiukiOS uses the first 128 GB"
-msgstr "ATA 0:0 %s, %s%s%s; CiukiOS usa i primi 128 GB"
+msgid "Selected disk %s, %s%s%s; CiukiOS uses the first 128 GB"
+msgstr "Disco selezionato %s, %s%s%s; CiukiOS usa i primi 128 GB"
 
 #: apps/setup/hw.c
 #, c-format
-msgid "ATA 0:0 %s, %s%s%s"
-msgstr "ATA 0:0 %s, %s%s%s"
+msgid "Selected disk %s, %s%s%s"
+msgstr "Disco selezionato %s, %s%s%s"
 
 #: apps/setup/hw.c
 msgid "CD-ROM"
@@ -1135,20 +1135,20 @@ msgid "Exit"
 msgstr "Esci"
 
 #: apps/setup/pages.c
-msgid "Setup installs CiukiOS on ATA disk 0 (the primary master hard disk). Use Tab and Shift+Tab to move, Enter for the highlighted button, Esc to go back, F3 to exit and F10 for the primary action."
-msgstr "CiukiOS viene installato sul disco ATA 0 (il disco rigido master primario). Usare TAB e MAIUSC+TAB per spostarsi, INVIO per il pulsante evidenziato, ESC per tornare indietro, F3 per uscire e F10 per l'azione principale."
+msgid "Setup installs CiukiOS on the selected hard disk. Use Tab and Shift+Tab to move, Enter for the highlighted button, Esc to go back, F3 to exit and F10 for the primary action."
+msgstr "CiukiOS viene installato sul disco rigido selezionato. Usare TAB e MAIUSC+TAB per spostarsi, INVIO per il pulsante evidenziato, ESC per tornare indietro, F3 per uscire e F10 per l'azione principale."
 
 #: apps/setup/pages.c
 msgid "Use the arrow keys to scroll the licenses and Enter to read a full text. Select the check box with Space to accept the licenses; Setup continues only after you accept them."
 msgstr "Usare i tasti di direzione per scorrere le licenze e INVIO per leggere un testo completo. Selezionare la casella di controllo con la BARRA SPAZIATRICE per accettare le licenze; l'installazione prosegue solo dopo l'accettazione."
 
 #: apps/setup/pages.c
-msgid "A warning means the device works with a fallback. Setup stops only when the display, ATA disk 0, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive."
-msgstr "Un avviso indica che la periferica funziona con una soluzione alternativa. L'installazione si ferma solo se non è possibile usare lo schermo, il disco ATA 0, l'unità CD o il disco stesso. Il rapporto può essere salvato su un'unità USB."
+msgid "A warning means the device works with a fallback. Setup stops only when the display, the selected disk, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive."
+msgstr "Un avviso indica che la periferica funziona con una soluzione alternativa. L'installazione si ferma solo se non è possibile usare lo schermo, il disco selezionato, l'unità CD o il disco stesso. Il rapporto può essere salvato su un'unità USB."
 
 #: apps/setup/pages.c
-msgid "This Beta installs only on the whole of ATA disk 0: every partition on it is erased. Nothing is written until you choose Install on the summary page."
-msgstr "Questa Beta si installa solo sull'intero disco ATA 0: tutte le sue partizioni vengono cancellate. Non viene scritto nulla finché non si sceglie Installa nella pagina di riepilogo."
+msgid "This Beta installs only on the whole of the selected disk: every partition on it is erased. Nothing is written until you choose Install on the summary page."
+msgstr "Questa Beta si installa solo sull'intero disco selezionato: tutte le sue partizioni vengono cancellate. Non viene scritto nulla finché non si sceglie Installa nella pagina di riepilogo."
 
 #: apps/setup/pages.c
 msgid "Select components with Space. The games need the DOS personality. Sizes include the space the FAT32 file system needs."
@@ -1175,8 +1175,8 @@ msgid "Choose Automatic (DHCP) when a router assigns addresses. Choose Manual fo
 msgstr "Scegliere Automatica (DHCP) se gli indirizzi sono assegnati da un router. Scegliere Manuale per un cavo incrociato o uno switch senza router; gateway e server DNS possono restare vuoti."
 
 #: apps/setup/pages.c
-msgid "Install erases ATA disk 0 and installs CiukiOS. Back returns to the previous pages; nothing has been written yet."
-msgstr "Installa cancella il disco ATA 0 e installa CiukiOS. Indietro torna alle pagine precedenti; non è stato ancora scritto nulla."
+msgid "Install erases the selected disk and installs CiukiOS. Back returns to the previous pages; nothing has been written yet."
+msgstr "Installa cancella il disco selezionato e installa CiukiOS. Indietro torna alle pagine precedenti; non è stato ancora scritto nulla."
 
 #: apps/setup/pages.c
 msgid "Setup is copying the files. Cancel stops at the next safe point and leaves the disk unbootable; restart Setup from the CD to install again."
@@ -1220,9 +1220,27 @@ msgid "Rescue"
 msgstr "Ripristino"
 
 #: apps/setup/pages.c
+msgid "< Previous disk"
+msgstr "< Disco prec."
+
+#: apps/setup/pages.c
+msgid "Next disk >"
+msgstr "Disco succ. >"
+
+#: apps/setup/pages.c
 #, c-format
-msgid "ATA 0:0 %s, serial %s, %s"
-msgstr "ATA 0:0 %s, numero di serie %s, %s"
+msgid "ATA %u:%u %s, serial %s, %s"
+msgstr "ATA %u:%u %s, numero di serie %s, %s"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "PCI %02X:%02X.%u (%04X:%04X), port %u, device %u"
+msgstr "PCI %02X:%02X.%u (%04X:%04X), porta %u, dispositivo %u"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Legacy IDE channel %u, device %u"
+msgstr "Canale IDE legacy %u, dispositivo %u"
 
 #: apps/setup/pages.c
 msgid "Everything on this disk will be erased, including every partition and volume listed below."
@@ -1275,8 +1293,8 @@ msgstr "Scheda trovata: %.60s%s. Scegliere come il computer ottiene l'indirizz
 
 #: apps/setup/pages.c
 #, c-format
-msgid "Disk: ATA 0:0 %s, serial %.20s, %s (%llu sectors)"
-msgstr "Disco: ATA 0:0 %s, numero di serie %.20s, %s (%llu settori)"
+msgid "Disk: ATA %u %s, serial %.20s, %s (%llu sectors)"
+msgstr "Disco: ATA %u %s, numero di serie %.20s, %s (%llu settori)"
 
 #: apps/setup/pages.c
 msgid "none"
@@ -1471,8 +1489,8 @@ msgid "Everything else"
 msgstr "Tutto il resto"
 
 #: apps/setup/pages.c
-msgid "Resulting layout on ATA 0:0"
-msgstr "Struttura risultante su ATA 0:0"
+msgid "Resulting layout on the selected disk"
+msgstr "Struttura risultante sul disco selezionato"
 
 #: apps/setup/pages.c
 msgid "Installation type"
@@ -1480,12 +1498,12 @@ msgstr "Tipo di installazione"
 
 #: apps/setup/pages.c
 #, c-format
-msgid "Space required: %s · available on disk 0: %s"
+msgid "Space required: %s · available on the selected disk: %s"
 msgstr "Richiesti: %s · liberi sul disco 0: %s"
 
 #: apps/setup/pages.c
 #, c-format
-msgid "Space required: — · available on disk 0: %s"
+msgid "Space required: — · available on the selected disk: %s"
 msgstr "Richiesti: — · liberi sul disco 0: %s"
 
 #: apps/setup/pages.c
@@ -1656,16 +1674,16 @@ msgid "The answer file has no value for %s."
 msgstr "Il file di risposte non contiene un valore per %s."
 
 #: apps/setup/pages.c
-msgid "ATA disk 0 is not empty: EraseDisk=yes is required before Setup erases it."
-msgstr "Il disco ATA 0 non è vuoto: per cancellarlo è necessario EraseDisk=yes."
+msgid "The selected disk is not empty: EraseDisk=yes is required before Setup erases it."
+msgstr "Il disco selezionato non è vuoto: per cancellarlo è necessario EraseDisk=yes."
 
 #: apps/setup/pages.c
-msgid "The disk named by Disk= is not ATA disk 0 of this computer."
-msgstr "Il disco indicato da Disk= non è il disco ATA 0 di questo computer."
+msgid "The disk named by Disk= was not found."
+msgstr "Il disco indicato da Disk= non è stato trovato."
 
 #: apps/setup/pages.c
-msgid "This CiukiOS release is already installed on ATA disk 0. Remove the CD and restart, or set Reinstall=yes to install it again."
-msgstr "Questa versione di CiukiOS è già installata sul disco ATA 0. Rimuovere il CD e riavviare, oppure impostare Reinstall=yes per installarla di nuovo."
+msgid "This CiukiOS release is already installed on the selected disk. Remove the CD and restart, or set Reinstall=yes to install it again."
+msgstr "Questa versione di CiukiOS è già installata sul disco selezionato. Rimuovere il CD e riavviare, oppure impostare Reinstall=yes per installarla di nuovo."
 
 #: apps/setup/pages.c
 msgid "The answer file is larger than 16 KB."

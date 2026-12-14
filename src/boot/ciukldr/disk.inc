@@ -137,12 +137,26 @@ fat_mount:
     mov [disk_heads], ax
 .bpb:
     call resize_replay             ; fx-diskresize: before any sector of C:
+    xor eax,eax
+    mov bx,sector
+    call disk_read
+    mov eax,[sector+440]
+    mov [B(disk_signature)],eax
+    mov eax,[sector+458]
+    mov [B(partition_count)],eax
     mov eax, [B(partition_lba)]
     cmp eax, 49                    ; the fixed 48-sector loader must fit
     jb fat_error
     mov bx, sector
     call disk_read
     call cv_init
+    mov eax,[sector+67]
+    cmp word [sector+22],0
+    je .identity
+    mov eax,[sector+39]           ; FAT16 extended BPB serial
+.identity:
+    mov [B(volume_id)],eax
+    mov dword [B(disk_id_tag)],0x44494243
     cmp word [sector+510], 0xaa55
     jne fat_error
     cmp word [sector+11], 512

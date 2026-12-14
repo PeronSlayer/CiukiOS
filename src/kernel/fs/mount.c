@@ -412,7 +412,7 @@ static int scan_disk(struct storage *s,unsigned disk,struct blkdev *dev,struct b
 {
     s->disks[disk]=true;s->raw[disk].dev=dev;
     int e = partition_scan(dev, &scan->table);
-    if (e && (!disk || e != -FS_EINVAL)) return s->disk_errors[disk] = e;
+    if (e && (disk==s->system_disk || e != -FS_EINVAL)) return s->disk_errors[disk] = e;
     uint8_t mbr[512];
     int read = dev->read(dev, 0, 1, mbr);
     if (read) return s->disk_errors[disk] = read;
@@ -420,7 +420,7 @@ static int scan_disk(struct storage *s,unsigned disk,struct blkdev *dev,struct b
      * only selects the candidate; fat_mount performs every BPB/scan check.
      * Never hide GPT, EBR limits or issued I/O errors behind this fallback.
      * Microsoft FAT spec: Boot Sector/BPB and FAT Type Determination. */
-    scan->superfloppy = disk && !scan->table.count && !scan->table.ebr_reads && fs_rd16(mbr + 510) == 0xaa55 &&
+    scan->superfloppy = disk!=s->system_disk && !scan->table.count && !scan->table.ebr_reads && fs_rd16(mbr + 510) == 0xaa55 &&
         fs_rd16(mbr + 11) == 512 && (mbr[0] == 0xe9 || (mbr[0] == 0xeb && mbr[2] == 0x90));
     if (scan->superfloppy) {
         scan->table.count = 1;
@@ -451,7 +451,7 @@ static int add_scanned_partition(struct storage *s,unsigned disk,struct blkdev *
     }
     if (!scan->superfloppy && !fat_partition(part->type)) return 0;
     /* f9-01: in Setup mode C: is the boot CD's image; disk 0 is data. */
-    bool boot = !s->setup_mode && !disk && !part->logical && part->start == scan->boot_start && part->count == scan->boot_count;
+    bool boot = !s->setup_mode && disk==s->system_disk && !part->logical && part->start == scan->boot_start && part->count == scan->boot_count;
     /* Raw replay precedes FAT scanning and every writable activation. */
     unsigned d = boot ? 2 : s->next_drive++;
     if (d >= 26) return s->disk_errors[disk] = -FS_ENOSPC;
@@ -511,9 +511,34 @@ int storage_add_disk(struct storage *s,unsigned disk,struct blkdev *dev)
 /* fx-diskresize (fs/storage_resize.c): an interrupted or scheduled resize
  * completes before the disk's table is read for mounting. */
 void storage_resize_boot(struct storage *, unsigned, struct blkdev *) __attribute__((weak));
+/* Match the volume the loader actually read through BIOS DL. Numbers from
+ * BIOS and ATA enumeration are intentionally never compared. No write here. */
+static int resolve_boot_disk(struct storage *s,struct blkdev *const devices[STORAGE_DISKS])
+{
+    if(s->setup_mode || !s->boot_identity)return 0;
+    if(!s->boot_partition_count || !s->boot_partition_start)return -FS_EINVAL;
+    unsigned found=STORAGE_DISKS;
+    for(unsigned d=0;d<STORAGE_DISKS;d++)if(devices[d]) {
+        struct blkdev *dev=devices[d];uint8_t sector[512];
+        if(dev->sector_size!=512)continue;
+        int e=dev->read(dev,0,1,sector);
+        if(e) { s->disk_errors[d]=e;continue; }
+        if(fs_rd16(sector+510)!=0xaa55 || fs_rd32(sector+440)!=s->boot_signature ||
+           fs_rd32(sector+454)!=s->boot_partition_start || fs_rd32(sector+458)!=s->boot_partition_count)continue;
+        e=dev->read(dev,s->boot_partition_start,1,sector);
+        if(e) { s->disk_errors[d]=e;continue; }
+        if(fs_rd16(sector+510)!=0xaa55 || fs_rd16(sector+11)!=512 || fs_rd32(sector+(fs_rd16(sector+22) ? 39 : 67))!=s->boot_volume_id)continue;
+        if(found!=STORAGE_DISKS)return -FS_EINVAL; /* cloned identity: ambiguous */
+        found=d;
+    }
+    if(found==STORAGE_DISKS)return -FS_ENXIO;
+    s->system_disk=found;
+    return 0;
+}
 int storage_add_disks(struct storage *s,struct blkdev *const devices[STORAGE_DISKS])
 {
     if(!s || !s->ready || s->stopped || !devices)return -FS_EINVAL;
+    int identity=resolve_boot_disk(s,devices);if(identity)return identity;
     if(storage_resize_boot)for(unsigned d=0;d<STORAGE_DISKS;d++)if(devices[d] && !s->disks[d])storage_resize_boot(s,d,devices[d]);
     struct boot_disk_scan *scans[STORAGE_DISKS]={0};unsigned primary[STORAGE_DISKS];
     int error=0;
@@ -531,8 +556,8 @@ int storage_add_disks(struct storage *s,struct blkdev *const devices[STORAGE_DIS
                     primary[d]=i;break;
                 }
             }
-        /* CBI1 fixes C: to disk 0, MBR entry 1, regardless of active bits. */
-        if(!s->setup_mode && !d)for(unsigned i=0;i<scan->table.count;i++) {
+        /* The verified boot disk supplies C: from MBR entry 1, regardless of active bits. */
+        if(!s->setup_mode && d==s->system_disk)for(unsigned i=0;i<scan->table.count;i++) {
             const struct partition *p=&scan->table.entries[i];
             if(!p->logical && p->start==scan->boot_start && p->count==scan->boot_count && fat_partition(p->type))primary[d]=i;
         }
@@ -4110,6 +4135,11 @@ void storage_init(void)
     bool probe = (g_boot.flags & CBI_F_TEST_REQUEST) && storage_probe_readonly(g_boot.test_request, g_boot.test_request_len);
     s->probe_boot = probe;   /* fx-quiesce2 */
     s->setup_mode = storage_setup_requested();
+    s->boot_identity=g_boot.version>=4;
+    s->boot_signature=g_boot.disk_signature;s->boot_volume_id=g_boot.volume_id;
+    s->boot_partition_start=g_boot.partition_lba;
+    s->boot_partition_count=g_boot.disk_id_tag==CBI_DISK_ID_TAG ? g_boot.partition_count : 0;
+    if(s->boot_identity)s->system_disk=STORAGE_DISKS;
     storage_scandisk_policy(s,g_boot.flags,boot_option("autoscan=0"));
     struct storage_start_policy policy = storage_start_policy(probe, s->setup_mode);
     struct task *timer = 0, *starts = 0;
@@ -4126,6 +4156,16 @@ void storage_init(void)
     if (s->setup_mode) storage_setup_media(s, devices);
     struct blkdev *fixed[STORAGE_DISKS]={0};
     for(unsigned slot=0;slot<STORAGE_DISKS;slot++)if(devices[slot] && !devices[slot]->atapi)fixed[slot]=&devices[slot]->block;
+    for(unsigned slot=0;slot<STORAGE_DISKS;slot++)if(fixed[slot]) {
+        struct ata_device *d=devices[slot];struct ata_channel *c=d->channel;
+        struct storage_disk *r=&s->raw[slot];
+        memcpy(r->model,d->model,sizeof(r->model));memcpy(r->serial,d->serial,sizeof(r->serial));
+        memcpy(r->firmware,d->firmware,sizeof(r->firmware));r->lba48=d->lba48;
+        r->controller=c->pci ? 1u+((uint32_t)c->pci->bus<<8)+((uint32_t)c->pci->dev<<3)+c->pci->fn : 0;
+        r->hardware=c->pci ? c->pci->vendor|((uint32_t)c->pci->device<<16) : 0;
+        r->channel=c->pci ? c->chipset.channel : c->index;r->unit=d->unit;
+        r->taskfile=c->base;r->control=c->control;r->install_refused=!ata_setup_install_allowed(d);
+    }
     e=storage_add_disks(s,fixed);
     /* It fails only before any disk is scanned (no scan memory): each fixed
      * disk records that scan failure, as a per-disk error did before the
@@ -4187,10 +4227,10 @@ void storage_init(void)
         optical_bind(s,slot,dev);
     }
     optical_service(s,fs_now_ms());
-    /* The F1 boot-identity amendment accepts disk 0, primary partition 1
-     * for CBI1. Loader fingerprints remain a boot-info v2 requirement. */
+    /* Record the loader-to-native volume resolution (or the old handoff policy). */
     drivers_storage_add((struct activation_entry){ .kind = ACTIVATION_STORAGE_IDENTITY,
-        .disk = 0, .partition = 1, .readonly = true, .reason = "loader_fingerprints_absent" });
+        .disk = s->system_disk, .partition = 1, .readonly = true,
+        .reason = s->boot_identity ? (s->system_disk<STORAGE_DISKS ? "loader_volume_identity" : "loader_identity_missing_or_ambiguous") : "loader_fingerprints_absent" });
     if (s->setup_mode) storage_setup_records(devices);
     if (policy.optical_poller) optical_start_service(s);
     /* core/init.c starts named-file services after migration and view binding.

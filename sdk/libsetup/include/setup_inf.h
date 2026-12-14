@@ -39,7 +39,7 @@ enum setup_key {
     SETUP_KEY_LANGUAGE,                    /* fx-l10n: Language=en|it, the machine's UI language */
     SETUP_KEY_COUNT
 };
-enum setup_disk_select { SETUP_DISK_UNSET, SETUP_DISK_ATA0, SETUP_DISK_MATCH, SETUP_DISK_AUTO };
+enum setup_disk_select { SETUP_DISK_UNSET, SETUP_DISK_ATA0, SETUP_DISK_MATCH, SETUP_DISK_AUTO, SETUP_DISK_SLOT_BASE=16 };
 enum setup_net_mode { SETUP_NET_UNSET, SETUP_NET_DHCP, SETUP_NET_STATIC, SETUP_NET_NONE };
 enum setup_clock { SETUP_CLOCK_LOCAL, SETUP_CLOCK_UTC };
 enum setup_restart { SETUP_RESTART_EJECT, SETUP_RESTART_WAIT, SETUP_RESTART_FORCE };
@@ -144,8 +144,8 @@ int setup_inf_parse(const char *text, size_t length, struct setup_answers *, str
  * phase=installed with release[]. occupied: any partition or filesystem. */
 struct setup_inf_disk { uint8_t present, occupied, installed; char model[41], serial[21], release[65]; };
 /* Disk=auto/ata0/model+serial, already_installed (unless Reinstall=yes) and
- * the EraseDisk consent, against disks[0..3] (index = ATA slot). 0 or -1. */
-int setup_inf_disk_rules(const struct setup_answers *, const struct setup_inf_disk disks[4],
+ * the EraseDisk consent, against disks[0..15] (index = ATA slot). 0 or -1. */
+int setup_inf_disk_rules(const struct setup_answers *, const struct setup_inf_disk disks[16],
                          const char *release, struct setup_inf_status *);
 /* Unattended completeness in page order: 0, or -1 with missing_answer and
  * the first key that has no answer. After the INF keys, the two passwords

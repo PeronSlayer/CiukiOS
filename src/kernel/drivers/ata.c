@@ -2471,6 +2471,13 @@ static int ata_transfer(struct blkdev *b, uint64_t lba, uint32_t n, void *buf, b
     if (!e && (!d->identified || c->stopped || c->quiescing))
         e = -FS_EQUARANTINED;
     if(!e && addin && (!d->raid_checked || d->raid_member)) e=-FS_EQUARANTINED;
+    if (!e && write && b->identity_guard) {
+        uint8_t id[512];
+        bool was=c->eh_mode; c->eh_mode=true;
+        e=eh_revalidate(d,id) ? -FS_EIO : 0;
+        c->eh_mode=was;
+        if(e)b->quarantined=true;
+    }
     uint8_t *p = buf;
     uint32_t completed = 0;
     while (!e && n) {

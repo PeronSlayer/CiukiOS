@@ -86,15 +86,21 @@ int main(int argc, char **argv)
     activate(owner, owner_thread);
     owner->cwd = space->root; px_retain(owner->cwd);
     owner->cwd_retain = px_retain; owner->cwd_release = px_release;
-    /* All four slot names use the generic storage map; absent/ATAPI slots
+    /* All slot names use the generic storage map; absent/ATAPI slots
      * have no raw device. No model, controller or display name is special. */
-    for (unsigned slot = 1; slot < 4; slot++) {
-        char path[] = "/dev/ata0"; path[8] += (char)slot;
+    for (unsigned slot = 1; slot < CIUKI_DISK_SLOTS; slot++) {
+        char path[16]; ksnprintf(path,sizeof(path),"/dev/ata%u",slot);
         CHECK(file_open(owner, path, O_RDONLY, 0) == -ENXIO);
         storage->raw[slot].dev = &target;
         int f = file_open(owner, path, O_RDONLY, 0); CHECK(f >= 0);
-        CHECK(!file_close(owner, f)); storage->raw[slot].dev = 0;
+        CHECK(!file_close(owner, f));
+        ksnprintf(path,sizeof(path),"/dev/ATA%u",slot);
+        f=file_open(owner,path,O_RDONLY,0);CHECK(f>=0);CHECK(!file_close(owner,f));
+        storage->raw[slot].dev = 0;
     }
+    test_com_nodes();
+    test_lpt_nodes();
+    test_drm_node();
     int fd = file_open(owner, "/dev/ata0", O_RDWR, 0); CHECK(fd >= 0);
     CHECK(file_open(owner, "/dev/ata0", O_WRONLY, 0) == -EACCES);
     CHECK(file_open(owner, "/dev/ata0", O_RDWR | O_APPEND, 0) == -EINVAL);

@@ -295,6 +295,7 @@ static int disks(void *c,struct st_disk *out,unsigned cap)
         struct st_disk *d=&out[used++];memset(d,0,sizeof(*d));d->present=1;d->slot=(uint8_t)(i/2);d->unit=(uint8_t)(i%2);
         memcpy(d->model,e->id.model,sizeof(d->model));memcpy(d->serial,e->id.serial,sizeof(d->serial));
         d->sectors=e->id.sectors;d->sector_size=e->id.sector_size;memcpy(d->fingerprint,e->id.table_fingerprint,32);
+        d->controller=e->id.controller;d->hardware=e->id.hardware;d->channel=e->id.channel;
         d->occupied=e->partitions>0||e->volumes>0||e->setup_incomplete;d->installable=e->installable;snprintf(d->refusal,sizeof(d->refusal),"%s",disk_refusal_text(e->refusal));
         d->part_count=e->partitions;
         for(unsigned p=0;p<d->part_count&&p<ST_PARTS;p++){
@@ -365,7 +366,11 @@ static int reboot(void *c){(void)c;return ciuki_power(CIUKI_POWER_REBOOT)<0?-err
 static int power_off(void *c){(void)c;return ciuki_power(CIUKI_POWER_OFF)<0?-errno:0;}
 static int power_query(void *c){(void)c;int r=ciuki_power(CIUKI_POWER_QUERY);return r<0?-errno:r;}
 static int power_status(void *c,struct ciuki_power_status *s){(void)c;return ciuki_power_status(s)?-errno:0;}
-static char dest_letter(void *c){(void)c;if(disk_enumerate(&N.disks))return 0;return N.disks.disk[0].volumes?N.disks.disk[0].volume[0].letter:0;}
+static char dest_letter(void *c,unsigned disk)
+{
+    (void)c;if(disk>=DISK_SLOTS || disk_enumerate(&N.disks))return 0;
+    return N.disks.disk[disk].volumes ? N.disks.disk[disk].volume[0].letter : 0;
+}
 /* sec-user-02: kernel entropy for salts (never a fallback), and the
  * protected account store of one identified installed volume for the
  * confirmed repair. The account service's own POSIX store binding is reused:

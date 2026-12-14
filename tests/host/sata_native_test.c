@@ -355,6 +355,13 @@ int main(void)
     clear_test();CHECK(bind_test(&c,&pci)==1);flush_fail=true;fail_kind=FAIL_ABRT;
     CHECK(c.devices[0].block.flush(&c.devices[0].block)==-FS_EIO && !c.devices[0].block.quarantined && flushes==1 && !recoveries && thaws==1);
     flush_fail=false;CHECK(!c.devices[0].block.flush(&c.devices[0].block) && flushes==2);
+    /* Setup's guard issues IDENTIFY while holding the same transport owner
+     * as the write. A replacement must receive no WRITE command. */
+    clear_test();CHECK(bind_test(&c,&pci)==1);d=&c.devices[0];d->block.identity_guard=true;
+    CHECK(!d->block.write(&d->block,0,1,data) && writes==1);
+    identify_changed=1;
+    CHECK(d->block.write(&d->block,1,1,data)==-FS_EIO && writes==1 && d->block.quarantined);
+    puts("PASS fx-isosata native SATA: guarded write accepts original IDENTIFY, replacement receives no write");
     sata_eh_cases();
     sata_eh_round2();
     clear_test();CHECK(bind_test(&c,&pci)==1);struct sata_native_host *h=sata_hosts;

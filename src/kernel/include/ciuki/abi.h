@@ -3286,7 +3286,21 @@ _Static_assert(sizeof(struct ciuki_media_cd_scsi) == 84, "media cd scsi ABI");
 #define DISK_PARTITION_INFO 0x440cu /* ciuki_disk_format; exact extent in, FAT family/label out */
 #define DISK_PARTITION_RESIZE 0x440du /* ciuki_disk_resize; fx-diskresize FAT resize/move */
 #define DISK_RECHECK 0x4408u        /* struct ciuki_disk_recheck */
-#define CIUKI_DISK_SLOTS 4u
+#define CIUKI_DISK_SLOTS 16u
+/* fx-isosata: additive topology query; existing disk-info v1 stays intact. */
+#define DISK_GET_PATH 0x440eu
+struct ciuki_disk_path {
+    uint32_t version;
+    uint32_t size;
+    uint32_t controller; /* PCI BDF + 1; zero for a legacy task file */
+    uint32_t hardware; /* PCI vendor | device << 16 */
+    uint32_t channel; /* controller-local port/channel */
+    uint32_t unit;
+    uint32_t taskfile;
+    uint32_t control;
+    uint32_t generation;
+    uint32_t install_refused; /* unsafe controller/RAID membership */
+};
 #define CIUKI_DISK_SECTOR 512u
 #define CIUKI_DISK_IO_MAX 65536u
 #define CIUKI_DISK_LBA28 (1ull << 28)

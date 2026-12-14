@@ -440,7 +440,10 @@ static int validate(struct st_app *a)
     }
     if (a->page == ST_PAGE_DISK) {
         if (a->stop) return -1;
-        s->disk = SETUP_DISK_ATA0; s->present |= 1u << SETUP_KEY_DISK;
+        const struct st_disk *d=st_selected_disk(a);
+        if(!d || !d->installable)return -1;
+        s->disk=d->slot || d->unit ? (enum setup_disk_select)(SETUP_DISK_SLOT_BASE+d->slot*2u+d->unit) : SETUP_DISK_ATA0;
+        s->present |= 1u << SETUP_KEY_DISK;
     }
     return 0;
 }
@@ -449,7 +452,7 @@ static int validate(struct st_app *a)
 static void prepare(struct st_app *a)
 {
     struct setup_answers *s = &a->answers;
-    if (!s->unattended) { s->erase_disk = 1; s->disk = SETUP_DISK_ATA0; }   /* consent: Install on the summary */
+    if (!s->unattended) { s->erase_disk = 1; }   /* consent: Install on the summary */
     s->hardware_report = a->report; s->hardware_report_length = a->report_length;
     s->log = &a->log;
     if (a->acct.seed_ready) { s->account_seed = a->acct.seed; s->account_seed_length = sizeof(a->acct.seed); }
@@ -673,7 +676,7 @@ static void install_run(struct st_app *a)
     a->executing = 1; a->cancel = 0; a->error_valid = 0;
     memset(&a->progress, 0, sizeof(a->progress)); a->step[0] = 0;
     a->tip = 0; a->tip_deadline = now_ns(a) + (uint64_t)ST_TIP_S * 1000000000ull;
-    st_record(a, "[setup] install disk=0 components=0x%02x unattended=%d", a->plan.components, a->unattended);
+    st_record(a, "[setup] install disk=%u components=0x%02x unattended=%d", a->plan.destination_disk, a->plan.components, a->unattended);
     st_goto(a, ST_PAGE_COPY);
     pump(a, 0);
     static const struct setup_callbacks callbacks = {cb_progress, cb_error, cb_cancel, cb_log};
@@ -686,9 +689,9 @@ static void install_run(struct st_app *a)
     st_log(a, "execute result=%d", r); /* l10n-ignore: log */
     if (r == 0) {
         a->progress.phase = SETUP_PHASE_COMPLETE;
-        a->dest_letter = a->h.dest_letter ? a->h.dest_letter(a->h.ctx) : 0;
+        a->dest_letter = a->h.dest_letter ? a->h.dest_letter(a->h.ctx,a->plan.destination_disk) : 0;
         char line[200];
-        snprintf(line, sizeof(line), "[setup] status=complete release=%s disk=0 letter=%c", a->release[0] ? a->release : "unknown",
+        snprintf(line, sizeof(line), "[setup] status=complete release=%s disk=%u letter=%c", a->release[0] ? a->release : "unknown", a->plan.destination_disk,
                  a->dest_letter ? a->dest_letter : '?');
         st_record(a, "%s", line);
         status_file(a, line + 8);
@@ -781,8 +784,8 @@ static void rescue_open(struct st_app *a)
 {
     a->rescue_return = a->page;
     st_record(a,"[rescue] action=inventory result=ok");
-    int disks = a->h.disks ? a->h.disks(a->h.ctx, a->disks, 4) : -1;
-    a->disk_count = disks > 0 && disks <= 4 ? disks : 0;
+    int disks = a->h.disks ? a->h.disks(a->h.ctx, a->disks, 16) : -1;
+    a->disk_count = disks > 0 && disks <= 16 ? disks : 0;
     int n = a->h.volumes ? a->h.volumes(a->h.ctx, a->volumes, 26) : -1;   /* a USB drive may be new */
     a->volume_count = n > 0 && n <= 26 ? n : 0;
     a->status_line[0] = 0;
@@ -1015,6 +1018,13 @@ void st_action(struct st_app *a, int id)
     }
     if (a->executing && id != ST_ID_CANCEL) return;
     switch (id) {
+    case ST_ID_DISK_PREV: case ST_ID_DISK_NEXT:
+        if(a->page==ST_PAGE_DISK && a->disk_count>0) {
+            unsigned n=(unsigned)a->disk_count;
+            a->selected_disk=(a->selected_disk+(id==ST_ID_DISK_NEXT ? 1u : n-1u))%n;
+            a->plan_ok=0;st_page_build(a);
+        }
+        break;
     case ST_ID_NEXT: { struct du_widget *w = du_get(a->ui, ST_ID_NEXT); if (w && !w->disabled) next(a); break; }
     case ST_ID_BACK: back(a); break;
     case ST_ID_EXIT: exit_request(a); break;

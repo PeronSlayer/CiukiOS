@@ -40,6 +40,19 @@ rm build/host/fs/native_disk_test
 
 }
 host_run_group native-disk group_native_disk
+group_libdisk_native() {
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \
+    -fsanitize=address,undefined -Wno-macro-redefined -Isrc/kernel/include -Isdk/libdisk/include \
+    -include unistd.h -include sdk/sysroot-overlay/include/ciuki/entropy.h -Dopen=capture_open \
+    -c sdk/libdisk/native.c -o build/host/fs/libdisk-native.o
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \
+    -fsanitize=address,undefined -Isdk/libdisk/include tests/host/libdisk_native_test.c \
+    build/host/fs/libdisk-native.o -o build/host/fs/libdisk-native-test
+build/host/fs/libdisk-native-test
+rm build/host/fs/libdisk-native.o build/host/fs/libdisk-native-test
+}
+host_run_group libdisk-native group_libdisk_native
+host_run_group isosata-target python3 -B tests/host/isosata_target.py
 group_libdisk_link() {
 # Archive extraction is not exercised by directly linking the test objects.
 for source in sdk/libdisk/disk.c sdk/libdisk/format.c sdk/libdisk/sha256.c build/host/fs/libdisk/libdisk_boot.c; do

@@ -54,6 +54,7 @@ struct blkdev {
     uint32_t media_generation;         /* zero for fixed disks; never recycled */
     enum blkdev_cache_state write_cache_state;
     bool quarantined;
+    bool identity_guard; /* Setup lease: re-read IDENTIFY before destructive I/O */
     /* A logical image provider already owns caching/coherence. FAT must not
      * retain duplicate data blocks in the outer physical-device cache. */
     bool logical;

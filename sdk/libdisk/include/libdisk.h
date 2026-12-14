@@ -33,7 +33,7 @@ enum disk_error {
 };
 
 #define DISK_SECTOR 512u
-#define DISK_SLOTS 4u
+#define DISK_SLOTS 16u
 #define DISK_PART_LBA 2048u          /* the only start ciukldr accepts (disk.inc) */
 #define DISK_LOADER_LBA 1u
 #define DISK_LOADER_SECTORS 1023u    /* ciukldr lives in LBA 1..1023 */
@@ -54,13 +54,14 @@ enum disk_error {
 enum disk_refusal {
     DISK_INSTALLABLE = 0,
     DISK_REFUSE_ABSENT,       /* no ATA disk in the slot (or ATAPI) */
-    DISK_REFUSE_NOT_DISK0,    /* Beta: only ATA disk 0 (primary master) */
+    DISK_REFUSE_NOT_DISK0,    /* retained numeric value; no longer emitted */
     DISK_REFUSE_SECTOR_SIZE,  /* not 512-byte sectors */
     DISK_REFUSE_TOO_SMALL,    /* below DISK_MIN_SECTORS */
     DISK_REFUSE_GPT,          /* protective 0xEE entry (non-MBR scheme) */
     DISK_REFUSE_OVERLAY,      /* disk overlay (Ontrack 54h, EZ-Drive 55h) */
     DISK_REFUSE_UNREADABLE,   /* LBA 0 could not be read */
-    DISK_REFUSE_DURABILITY    /* unknown cache state, or enabled cache without FLUSH CACHE */
+    DISK_REFUSE_DURABILITY,   /* unknown cache state, or enabled cache without FLUSH CACHE */
+    DISK_REFUSE_CONTROLLER   /* unsupported/unsafe controller or RAID member */
 };
 const char *disk_refusal_text(enum disk_refusal);
 
@@ -82,6 +83,13 @@ struct disk_identity {
     uint64_t sectors;
     uint32_t sector_size;
     uint8_t table_fingerprint[32]; /* SHA-256 of LBA 0 and every EBR, walk order */
+    uint32_t controller;
+    uint32_t hardware;
+    uint32_t channel;
+    uint32_t unit;
+    uint32_t taskfile;
+    uint32_t control;
+    uint32_t generation;
 };
 struct disk_entry {
     unsigned disk;
