@@ -387,7 +387,8 @@
     "0053-directplay-session-control.patch": "531c03e2cf95fbece66594caeac45a2c806f8ee65b5bb5d56baf43b77ce8897b",
     "0054-combase-client-rundown.patch": "18e58c3c62e2e80b4f6c45aac628b466079f15676fd2d56b3e894f76b9fcc6fd",
     "0055-directx81-msvcrt.patch": "fc62b47a4172f6f65f2a5eb4352ae8dec86f0eeae62e2a1896e8a3bcd865bc33",
-    "0056-directx81-win98-kernel32.patch": "b13c8699c23dd052ba78cedb348ec8c49679b948abd4d26ebcd35a984556760e"
+    "0056-directx81-win98-kernel32.patch": "b13c8699c23dd052ba78cedb348ec8c49679b948abd4d26ebcd35a984556760e",
+    "0057-comctl32-animate-frames.patch": "3e1475656aa00739a7417f85701650abd5e5c6983f34188f09fd1ff9a8636298"
   },
   "pending_qualification": {
     "d3drm.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
@@ -412,7 +413,7 @@
     "dswave.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it",
     "dxdiagn.dll": "fx-d3d89 round 2: built twice identically, import closure, H0 binding and H1 DllMain host evidence; the guest gate on the trial machine qualifies it"
   },
-  "recipe_sha256": "d59169e758c1996b9afcab81167e89524199705910a8ec95aae332c06e4df0c9",
+  "recipe_sha256": "e14fa9cdc7955e3cde3be47cf3f58994ff1e83167f6ba7062b9d5430a44b2d23",
   "registration_sha256": "915e4bace4a1ebf0f9341d620fd98cea256fd27a7c120871553c651dce6e82e3",
   "runtime_qualified": false,
   "schema": 1,
