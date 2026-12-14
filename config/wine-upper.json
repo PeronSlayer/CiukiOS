@@ -2372,67 +2372,68 @@
     }
   },
   "conformance": {
-    "adapter_ntdll_sha256": "4c493f05fc7568807feb5c45ae5caf1583ea03a767c8897961548d667e6e5b28",
+    "adapter_ntdll_sha256": "8bd346e446afadd1b4a2ce9cca1c29f5f3b0b44264ade87758550ab97b73a72d",
     "core_pe_sha256": {
-      "advapi32.dll": "d64135feca07ba18e753322af36f2c69b99491c70a817fcfcf9452693f1bdd4d",
-      "avifil32.dll": "22a1fd8a4faa24a16c6dfd6bf6fbfccbbe11adaa77d6934d9deb2df8d2889c9f",
-      "ciukishell.dll": "b3722dca2b023d343a059630a4cb22f521a51ff6941358952d154e7c7452e3e1",
+      "advapi32.dll": "3d5d8cf2498075da100520c09df09459d0ba9975e6313a4968b55384f676b9b3",
+      "avifil32.dll": "8f7f8372d0cb7bb0c3b47144462efb6fd0f9ca74a7eefab12715c0c62f666ea1",
+      "ciukishell.dll": "f65d906a1778847b7a4cd5a5c3297a1c253581c82704480c88b7c57ba0dfb927",
       "comctl32.dll": "8d7eb0beb67752e31f5ff2bc5d51cebd0e1da19d496a029dcefec0909143d1e3",
       "comdlg32.dll": "859b99b4b82f4aa5bfe8cd8586c1d7743fc4c92131777990aef2561cbce79c8c",
-      "crtdll.dll": "2e3b7614d74365d46ddbb2ff407b9422f91a61c23b72eb77d850ee68ca05adc6",
-      "crypt32.dll": "caa017d737b1d2b979c09d8c00340e756ddf22944d9a9dd7e2b888a512081c9b",
-      "cryptui.dll": "946788014cea5e0cf3f280b968c688b8010d1398d15880508788a03455e75bee",
-      "ddraw.dll": "a5ecc7b449bd33b8c6d49047556012aaca07d3365e27253cf396ed8413769124",
-      "dhcpcsvc.dll": "69309613c3d7372a83959a2fdc07eadceb3bfbf4b2040b22610d4aa270a13416",
-      "dinput.dll": "765db4dfa39d41d8e201278813f55bc8be74c282bc54f323f919b39f5cb90d53",
-      "dinput8.dll": "3f7f2d45dc7283010b298b907d72ddfec5bbc29d39009360e6b0f4e66358205e",
+      "crtdll.dll": "32fab805252cce0bbc804327a86ea9b16490f44b49f1274e4a8b157d64273bef",
+      "crypt32.dll": "cd087ed1b160d0036496827c169cbfd531bcb9dd7143f3515cea501effff78fe",
+      "cryptui.dll": "4330d3ffc15ea9d991c363c16ae993ad7297ea6649134e081f37edc074886a3d",
+      "ddraw.dll": "ddc73795ea6fe468ca600e38a0c54f15f0921bf472782a89ec3733604b976ef6",
+      "dhcpcsvc.dll": "35d5f6d1c324271b5e43a48886e72c14c67fa5f80ce92bfdeb041aa7da182567",
+      "dinput.dll": "85380dbba9638a1b8e7507b203155973c5e263cbbbb37cf676c66e5cab4e8d15",
+      "dinput8.dll": "595e9c3ff56cd26a6768ea3e2a631a7dda1a994f9d4bed5884ec5609f27a0236",
       "dplayx.dll": "5ba9965df79b392af4606b94956ae6fdbab4e7e4284898b4e5a813d61e1ea98b",
-      "dsetup.dll": "b9fc4a6874ddef6010ae136a17e3e9d9c07ca3f084a6cedf31cf73836ac30976",
-      "dsetup32.dll": "e93ac1c096b357bd9520a9dc68e820d04cdc6629105d00263172f2ba89995177",
-      "dsound.dll": "3e42836f9c26b8eec0c7d342de07920826efce564c0c9a173bbd48c0e77cb5bb",
-      "gdi32.dll": "ecf67980f4cafe57bcd5859e4ff9480a6c7597639494e39318820408e569443b",
-      "gdiplus.dll": "33b2ddf0c32c52aaa7cc01da5a0135733a5ee11afad3358c4cebf52d27784def",
-      "glu32.dll": "169b4b3beb220275f5bb6ca5016da2a116c3bb57d736272cb47250650301bcdf",
-      "iccvid.dll": "bca4a3b5dd00711599d375ddd6c0e8dc5e923254ca6812636e5d2b9bd71bb105",
-      "imaadp32.acm": "24b488cdcc65aeebced17b22c58131134e1d3d2b20ef8cac764fa9b6ddfb623f",
-      "imagehlp.dll": "941f7b074b1c7d5e6a0846d1c181eeee5c0853e598582efd4913e5db68b9a2f8",
+      "dsetup.dll": "86a8db39c580094b25dc723a2332578b10211794ba5794849f83fe4f089c20f1",
+      "dsetup32.dll": "332c032401bbb696aed959d5e5e644761ff6bdce4cf11600b691684aede1e3fc",
+      "dsound.dll": "2632a8c4e959e86483e39debd22ef369409a1317b2bdad76d7d9851c4aacfed6",
+      "gdi32.dll": "4847eac21cb03a9be6fdab892c00a8cdf10de4f2da2af1b51293d3b2db311c34",
+      "gdiplus.dll": "2f494ee80f2d0b5d8744e6350ce4cef7df9afe08708e003caa0cff865a2fde1d",
+      "glu32.dll": "51068e635df558f8426e076f5bec73080dadc82e36f3a6e6a12fb182dc8f192f",
+      "iccvid.dll": "cfea507c79151397c4d236efc7bdb91089e021c6c910fb08da8fd5a0810bb182",
+      "imaadp32.acm": "4d3f224a4579cccc1d9f4f4f0f15b0520e4e5f93538d52eb94454874fcdedc60",
+      "imagehlp.dll": "4574cbeba050719777628e1f71b3f1e49daab0e61fa7a436e5872fa1d23aa4d1",
       "imm32.dll": "1c1da4d4dcda44e5a2f678170eccba7809eb41719c2a776806e2b482690c82f1",
-      "iphlpapi.dll": "b202779283655f3d2b7ceed53a37226ae72ffad9a2aae2d735879be8c7672a1b",
-      "kernel32.dll": "284139f14e49107860db0c78d039d8a4086899c9c9d7c7459c36789237b3b496",
+      "iphlpapi.dll": "a3c79035767786f7f3db0e5ac214a3c389ccf6672722f93fad4ced91217ab53e",
+      "kernel32.dll": "e943ff2088b5390752249b9b6ea9b1f0fd64ac65d277e5b48cc697b681c8cbfc",
       "lz32.dll": "fe21db79476c9ce1d05281316f078536a9c685a6361d2e45baa2f42875ae0f29",
-      "mciavi32.dll": "8ff620197696daccde192d358908bf7d4a185dbf3e454668b5de440f2b600471",
-      "mediaobj.dll": "a32bb7896f8516ff6a4051ec6f2dbf257aad2d6324954f677db1ee800d7be4bb",
-      "mlang.dll": "6d5559cc256989df21c8ba13a27c07d5dc002aad27c86eb1f81d0b15a2ae41e0",
-      "mpr.dll": "247c20f5ce0c8dee1e8a14d4ab3f9f1cc9970cb921201ba9f99751fc3af2c42b",
-      "msacm32.dll": "189383abf7fb7f69b700abae777779f781177c2669ac0afc337dc767accc8a72",
-      "msadp32.acm": "e114601e43ace17996e1d2de966b03af21d0f3e8006b7cc9e09e321e13ba1dfc",
-      "msgsm32.acm": "a8298b0ad11f7d1413c3c40be559cfcdfc1c1d1454bc71747f87d9589b83ec12",
-      "msihnd.dll": "c5c000e809180c4ed99427b368b69993fb26d560ebaccf70679e1e49805a5403",
-      "msrle32.dll": "2f08de9b77ce30b7ff2221a4298bad1bd3fe3894d9e5698815634984e3b83dc8",
-      "msvfw32.dll": "56954d48ae817573f8c8683f0ee2a473b433ce4cc89f1cd337d046923c4707cf",
-      "msvidc32.dll": "f3100c870eabc9115eee47818a46aee80fddb6ba0191efe74c7d0fa8edb8f34c",
-      "netapi32.dll": "919b782aa09043b60d4605a3805bdba02ff0310df601ad46a0958ec6ae9a5a6b",
-      "ntdll.dll": "9d83f3ceb4db7abbe13974338d0fac0830d9223eaad7a27984072bcc8b6ad3eb",
+      "mciavi32.dll": "0383c7ed277be42fb3acddaf66723b7771ad5e100cbc14a10fd940c685db1e69",
+      "mediaobj.dll": "7dbc34912fe12fedb6bc6f48b653d8b68dcf8aac1fbb81c9c6a4b121aacee596",
+      "mlang.dll": "634e94994e2998afb4518b4099d0f01384b9b8ed2da9401ee1779d125ca7c0f3",
+      "mpr.dll": "ebbd70b6c85f4560519de78d09e84f2039a089f67d2f1d25061f4194ae010690",
+      "msacm32.dll": "07927c7c7f2f73ffa49dcc2a8bdaf1726afcdf31b4b8058b566ceb95991fa5bc",
+      "msadp32.acm": "4e1629a6b691fc2facab5984608a7277873bea3a945e2a1c6efc7d723d3a8a40",
+      "msgsm32.acm": "9f32672b32984a22947a320b6d6ed2c4b018712db5815e80717c16a8e0e80b7d",
+      "msihnd.dll": "9b31453d3f5d64be7f8e5420eb028d7a4c94252d04cb71153718e3258db4514a",
+      "msrle32.dll": "e6ab0d9e5c752a0bc38df905011b8d2bc7b73e7139af9118d5249bab7c0f756e",
+      "msvfw32.dll": "f25b30475e5e1518ea6fdede175b59c19ee194e272504c4433cdad1e22f18fb6",
+      "msvidc32.dll": "5fa81b79deee1ee662be9844f77772c5bdabb225cce4a01be648ee7de8d92fd4",
+      "netapi32.dll": "d6de519b453f47415c7ee58f68ba58996257f57ac60d2cb5f8cd71d0a74949c4",
+      "ntdll.dll": "60b6a57d6500ec9e592abaac89b7dc6db7400ca03f6de111ac0c510ee5834b0e",
       "ole32.dll": "f41cd7a4e60118f32d455140bc25d073006dc62f31d5e076b1102f08338ea532",
-      "opengl32.dll": "cb47e382723dea461f41b16420cdad34af641e69caa6417a7e742d285de913ed",
-      "quartz.dll": "953b8f20f41198eb03d0c3bd086725f1d314432f22d453455acb067da4ede466",
-      "secur32.dll": "8b82a1c58f390299b96fc25b3726e4e18fd2c285aa9ef90ef26bf6088b568373",
-      "shdocvw.dll": "87e4f2c04e96fcf1a03fd4843972e14b194ce44cea15f838277528bce028084d",
+      "opengl32.dll": "6514869bd029fd6ae13c26730896b9b68c9cccf50170f2e2391df2bde7ab0b51",
+      "quartz.dll": "62ab24b39721595a9d90cdddab90ff50f5a90312e25d76de4dcf183e04d95372",
+      "secur32.dll": "3aecda63d4c7712ebf44157cd72a19136ea32d997251fa6f31a07fd653a98d3c",
+      "shdocvw.dll": "761b954af963c8338646ceff1f8f46a65d7fce52e24520699b9d0ac00facb36e",
       "shell32.dll": "0eb583699e3f5395c011a306f0f9cbce1ea3e4e12dca7e87d8ca870e9f7ca765",
-      "shfolder.dll": "636966b505ae1a4d7f8c331a4b93d545ef36917f4232489b0a75eec32c6e3a73",
-      "sxs.dll": "41d6779855a9a38180ba2acae7932f26f558a41c6cf1b52ff0b394667ea2560e",
-      "tapi32.dll": "38bcb22175381ead9b9dcc3abcc47cff74fa9d213e57cf94e96ebbd1e522e328",
-      "urlmon.dll": "ba25cfbe36a4f359b9dc79bcd3e0ea04d298652eb980b9fdbc44a1fb457f9514",
-      "user32.dll": "e1c9bf444800851898fc7295bfe2026002b16db7aadbecabfaec52f6502811e4",
-      "uxtheme.dll": "4fd3781550bf1552b54a85e247c2e02d90165db3ffab635908583e1efb7483b9",
+      "shfolder.dll": "c475bf70c1880b2d15fc015f7bc4fecfcf7c85065448883178c3689b3effba3d",
+      "sxs.dll": "cc3640654b08b3a6c41a2485640654878437db3cc8015c7454d09b038dcbce6b",
+      "tapi32.dll": "ae61e482ce54173d538e5597e670efe7c63da8b7884256432f20a04ec0894aa8",
+      "urlmon.dll": "c6a61cc399a3dbbeb95275006b630381d9e8fabd944b5baee65d995934ba05a4",
+      "user32.dll": "11584588be24b861da0fb9e0831fa4a3e31f20de79a04e68cc8f2d237972fda2",
+      "uxtheme.dll": "25ecbdbf4c3e1cab0c6a7666b461fa793ee3fe5b6d3ec016ca02807d30a5e3a6",
       "version.dll": "128f59c8f05685722edfa1dc8f07d8b46d2720c082851933817ef27bc1689eb5",
-      "wab32.dll": "f31b95bacaf21b7cb0615581737a373750dae6b575c5eccc3aaea4e7a6a8b205",
-      "windowscodecs.dll": "5e565b101c60d5c11cda754df6ddaa08b466bcbd7acd64da1ddbc78d2775ca68",
-      "winmm.dll": "5fbb172e1236bc0f9ae49e4f41660cff1b6b1622e6ffef7ac1a8fa49fed8b3d5",
-      "winspool.drv": "eb50d153a3d27b8f1800e025f3045fb0ba5351603b521053bf2daf37834ccbe3",
-      "wintrust.dll": "bf126f8f77bbbfe14ebe93c1735256e7f5bb44d043226ea0ae54ef26a1875f1e",
-      "ws2_32.dll": "5daf65d8be5e0b0ad8886971b539fc7cbeb19dbf62cf00b65a27788356989eaa",
-      "wsock32.dll": "7eba57eaf08c923edae972c2650a2d2a58fdc38c2644d3e77d32097f8d6abd67"
+      "wab32.dll": "f2335f05463765be57a6af208d6a184f89075264dcd64ac3e84b70076cd72531",
+      "windowscodecs.dll": "7bf2894c1410cb6c4a769e1a5c307262e3343ed13a10671b285dfcfacf783380",
+      "winmm.dll": "23d4def9aedd6f147e3e16b00eb73b570c3dfb3c037903fbc9e4a97b996f62b9",
+      "winspool.drv": "a4a75b5c293c874009a87448c4baaba039a6970443e8ee685c37ef2d50a71db5",
+      "wintrust.dll": "8b8b23300cecb75356af5f881a5a3ee5788dbfdbed066e5354773f776dc9967b",
+      "wnaspi32.dll": "c33bedfcb6c19edb97ceaef540367ca38853e0a2b8eff64d9639820342c8ade7",
+      "ws2_32.dll": "fe6b8233a0256d29b04d454b90615c7520c07a8f14af6a71d1f0a26300829550",
+      "wsock32.dll": "7f465733ec9528b498b10f8972756bb52781a22b8d49c324a5ae907c59304a0f"
     },
     "pe_sha256": {
       "actxprxy.dll": "749b32a19e02cae87d2ef82d4ee14ddef8430f5a3abcfb557ea2b24786308762",
@@ -2440,8 +2441,8 @@
       "advpack.dll": "fdcde90ee6f5d932f920fd7acb6ecf554e8202127a874b5dfa1c94d368eb10a2",
       "bcrypt.dll": "201651d9e98cbcbe6d179883c6d102b8fcb12d46d9cb152dc8d4bb4217f09d97",
       "cabinet.dll": "564ca4fd2619e771c1239da371fc176d69177c063f348551b79bc3ac5b72f64c",
-      "combase.dll": "f48abbf583e6042e8cb6b19927d0076e63ba24ecc705c7b14dbe7b83cb97d5aa",
-      "comctl32.dll": "2a53a0928333182841b15f7395b8db48a01b9016a2194e420f7c29780b6b212b",
+      "combase.dll": "5d83c319c6a4d1958fe5dfbdd1d7433c810800166153575b4f2d6a6eff9b09f2",
+      "comctl32.dll": "a95f538c2c2db4565b52b7c7cdfefd73f9510aa2cfc78f9ad148131ee9d8e1e3",
       "comdlg32.dll": "092d1a4ea28fc7eba278c1e55ee7b1b57729bfd82f523d503d234452348b1cd0",
       "coml2.dll": "d7e3e361b7b3784fe825a21c1e68784baa937cecbd062cf045d515ef435fec53",
       "dplay.dll": "ac6e6ce0d49511de530c1bc0d56973f395779008a2fbbd0939f81a791ca49ee3",
@@ -2641,10 +2642,11 @@
         "failures": 27,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "4",
+          "0x00000002": "7",
           "0x00000006": "2",
-          "0x00000109": "3",
-          "0x0000010a": "2"
+          "0x0000000b": "11",
+          "0x00000109": "1",
+          "0x0000010a": "3"
         },
         "outcome": "completed",
         "skipped": 4,
@@ -2661,10 +2663,11 @@
         "failures": 0,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "4",
+          "0x00000002": "7",
           "0x00000006": "2",
-          "0x00000109": "4",
-          "0x0000010a": "2"
+          "0x0000000b": "11",
+          "0x00000109": "2",
+          "0x0000010a": "3"
         },
         "outcome": "completed",
         "skipped": 1,
@@ -2676,10 +2679,11 @@
         "failures": 1,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "26",
+          "0x00000002": "29",
           "0x00000006": "2",
-          "0x00000109": "5",
-          "0x0000010a": "2",
+          "0x0000000b": "14",
+          "0x00000109": "3",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed",
@@ -2687,19 +2691,20 @@
         "todo": 0
       },
       "comctl32:datetime": {
-        "executed": 149,
-        "failed_checks_reported": 102,
-        "failures": 102,
+        "executed": 151,
+        "failed_checks_reported": 104,
+        "failures": 104,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "38",
+          "0x00000002": "43",
           "0x00000006": "3",
-          "0x00000109": "8",
-          "0x0000010a": "5",
+          "0x0000000b": "25",
+          "0x00000109": "4",
+          "0x0000010a": "6",
           "0x00000200": "1"
         },
         "outcome": "completed",
-        "skipped": 2,
+        "skipped": 1,
         "todo": 0
       },
       "comctl32:edit": {
@@ -2708,10 +2713,11 @@
         "failures": 0,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "4",
+          "0x00000002": "7",
           "0x00000006": "2",
-          "0x00000109": "4",
-          "0x0000010a": "2"
+          "0x0000000b": "11",
+          "0x00000109": "2",
+          "0x0000010a": "3"
         },
         "outcome": "completed",
         "skipped": 1,
@@ -2723,10 +2729,11 @@
         "failures": 1,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "29",
+          "0x00000002": "33",
           "0x00000006": "2",
-          "0x00000109": "24",
-          "0x0000010a": "2",
+          "0x0000000b": "15",
+          "0x00000109": "22",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed",
@@ -2739,10 +2746,11 @@
         "failures": 0,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "47",
+          "0x00000002": "23897",
           "0x00000006": "2",
-          "0x00000109": "24",
-          "0x0000010a": "2",
+          "0x0000000b": "16",
+          "0x00000109": "22",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed",
@@ -2755,11 +2763,12 @@
         "failures": 24,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "27",
+          "0x00000002": "30",
           "0x00000006": "2",
-          "0x00000109": "6",
-          "0x0000010a": "2",
-          "0x00000200": "1"
+          "0x0000000b": "16",
+          "0x00000109": "4",
+          "0x0000010a": "3",
+          "0x00000200": "5"
         },
         "outcome": "completed",
         "skipped": 2,
@@ -2771,10 +2780,11 @@
         "failures": 0,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "4",
+          "0x00000002": "7",
           "0x00000006": "2",
-          "0x00000109": "4",
-          "0x0000010a": "2"
+          "0x0000000b": "11",
+          "0x00000109": "2",
+          "0x0000010a": "3"
         },
         "outcome": "completed",
         "skipped": 1,
@@ -2782,13 +2792,14 @@
       },
       "comctl32:listview": {
         "exception": "c0000094",
-        "failed_checks_reported": 325,
+        "failed_checks_reported": 326,
         "kernel_enosys": {
-          "0x00000002": "41",
+          "0x00000002": "47",
           "0x00000006": "2",
-          "0x00000109": "23",
-          "0x0000010a": "1",
-          "0x00000200": "1"
+          "0x0000000b": "31",
+          "0x00000109": "21",
+          "0x0000010a": "2",
+          "0x00000200": "19"
         },
         "outcome": "crashed"
       },
@@ -2799,14 +2810,15 @@
       },
       "comctl32:monthcal": {
         "executed": 395,
-        "failed_checks_reported": 281,
-        "failures": 281,
+        "failed_checks_reported": 284,
+        "failures": 284,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "27",
+          "0x00000002": "32",
           "0x00000006": "2",
-          "0x00000109": "26",
-          "0x0000010a": "9",
+          "0x0000000b": "14",
+          "0x00000109": "22",
+          "0x0000010a": "10",
           "0x00000200": "1"
         },
         "outcome": "completed-then-faulted",
@@ -2815,14 +2827,15 @@
       },
       "comctl32:pager": {
         "executed": 708,
-        "failed_checks_reported": 379,
-        "failures": 379,
+        "failed_checks_reported": 378,
+        "failures": 378,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "27",
+          "0x00000002": "30",
           "0x00000006": "160",
-          "0x00000109": "5",
-          "0x0000010a": "2",
+          "0x0000000b": "16",
+          "0x00000109": "3",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed-then-faulted",
@@ -2850,10 +2863,11 @@
         "failures": 0,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "4",
+          "0x00000002": "7",
           "0x00000006": "2",
-          "0x00000109": "4",
-          "0x0000010a": "2"
+          "0x0000000b": "11",
+          "0x00000109": "2",
+          "0x0000010a": "3"
         },
         "outcome": "completed",
         "skipped": 1,
@@ -2861,14 +2875,15 @@
       },
       "comctl32:status": {
         "executed": 509,
-        "failed_checks_reported": 476,
-        "failures": 476,
+        "failed_checks_reported": 474,
+        "failures": 474,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "30",
+          "0x00000002": "33",
           "0x00000006": "3",
-          "0x00000109": "23",
-          "0x0000010a": "2",
+          "0x0000000b": "16",
+          "0x00000109": "21",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed-then-faulted",
@@ -2879,10 +2894,11 @@
         "exception": "c0000005",
         "failed_checks_reported": 3691,
         "kernel_enosys": {
-          "0x00000002": "243",
+          "0x00000002": "322",
           "0x00000006": "2",
-          "0x00000109": "35",
-          "0x0000010a": "1",
+          "0x0000000b": "163",
+          "0x00000109": "33",
+          "0x0000010a": "2",
           "0x00000200": "2"
         },
         "outcome": "crashed"
@@ -2893,10 +2909,11 @@
         "failures": 657,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "25",
+          "0x00000002": "44",
           "0x00000006": "2",
-          "0x00000109": "24",
-          "0x0000010a": "2",
+          "0x0000000b": "14",
+          "0x00000109": "22",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed-then-faulted",
@@ -2914,10 +2931,11 @@
         "failures": 1,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "24",
+          "0x00000002": "27",
           "0x00000006": "2",
-          "0x00000109": "5",
-          "0x0000010a": "2",
+          "0x0000000b": "13",
+          "0x00000109": "3",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed",
@@ -2930,10 +2948,11 @@
         "failures": 1,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "25",
+          "0x00000002": "28",
           "0x00000006": "2",
-          "0x00000109": "5",
-          "0x0000010a": "2",
+          "0x0000000b": "13",
+          "0x00000109": "3",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed",
@@ -2946,11 +2965,12 @@
         "failures": 89,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "24",
+          "0x00000002": "27",
           "0x00000006": "2",
-          "0x00000109": "5",
-          "0x0000010a": "2",
-          "0x00000200": "1"
+          "0x0000000b": "13",
+          "0x00000109": "3",
+          "0x0000010a": "3",
+          "0x00000200": "5"
         },
         "outcome": "completed",
         "skipped": 2,
@@ -2960,10 +2980,11 @@
         "exception": "c0000005",
         "failed_checks_reported": 0,
         "kernel_enosys": {
-          "0x00000002": "47",
+          "0x00000002": "50",
           "0x00000006": "3",
-          "0x00000109": "33",
-          "0x0000010a": "1",
+          "0x0000000b": "24",
+          "0x00000109": "31",
+          "0x0000010a": "2",
           "0x00000200": "1"
         },
         "outcome": "crashed"
@@ -2974,10 +2995,11 @@
         "failures": 18,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "24",
+          "0x00000002": "27",
           "0x00000006": "2",
-          "0x00000109": "5",
-          "0x0000010a": "2",
+          "0x0000000b": "13",
+          "0x00000109": "3",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed",
@@ -2990,10 +3012,11 @@
         "failures": 5,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "32",
+          "0x00000002": "36",
           "0x00000006": "2",
-          "0x00000109": "27",
-          "0x0000010a": "2",
+          "0x0000000b": "18",
+          "0x00000109": "25",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed",
@@ -3006,10 +3029,11 @@
         "failures": 0,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "25",
+          "0x00000002": "29",
           "0x00000006": "2",
-          "0x00000109": "10",
-          "0x0000010a": "2",
+          "0x0000000b": "15",
+          "0x00000109": "7",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed",
@@ -3020,13 +3044,14 @@
         "exception": "c0000005",
         "failed_checks_reported": 35,
         "kernel_enosys": {
-          "0x00000002": "27",
+          "0x00000002": "30",
           "0x00000006": "21",
           "0x0000000a": "3",
+          "0x0000000b": "40",
           "0x00000100": "4",
           "0x00000101": "3",
-          "0x00000109": "17",
-          "0x0000010a": "1",
+          "0x00000109": "15",
+          "0x0000010a": "2",
           "0x0000010b": "1",
           "0x00000200": "1"
         },
@@ -3036,10 +3061,11 @@
         "exception": "c0000005",
         "failed_checks_reported": 1,
         "kernel_enosys": {
-          "0x00000002": "6",
+          "0x00000002": "9",
           "0x00000006": "2",
-          "0x00000109": "7",
-          "0x0000010a": "1",
+          "0x0000000b": "15",
+          "0x00000109": "5",
+          "0x0000010a": "2",
           "0x00000200": "1"
         },
         "outcome": "crashed"
@@ -3048,12 +3074,13 @@
         "exception": "c0000005",
         "failed_checks_reported": 1663,
         "kernel_enosys": {
-          "0x00000002": "84",
+          "0x00000002": "91",
           "0x00000006": "18",
+          "0x0000000b": "85",
           "0x00000101": "48",
-          "0x00000109": "31",
-          "0x0000010a": "1",
-          "0x00000200": "2"
+          "0x00000109": "25",
+          "0x0000010a": "2",
+          "0x00000200": "53"
         },
         "outcome": "crashed"
       },
@@ -3061,10 +3088,11 @@
         "exception": "c0000005",
         "failed_checks_reported": 2,
         "kernel_enosys": {
-          "0x00000002": "6",
+          "0x00000002": "9",
           "0x00000006": "3",
-          "0x00000109": "4",
-          "0x0000010a": "1",
+          "0x0000000b": "14",
+          "0x00000109": "2",
+          "0x0000010a": "2",
           "0x00000200": "1"
         },
         "outcome": "crashed"
@@ -3075,10 +3103,11 @@
         "failures": 13,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "79",
+          "0x00000002": "123",
           "0x00000006": "5",
-          "0x00000109": "64",
-          "0x0000010a": "2",
+          "0x0000000b": "57",
+          "0x00000109": "48",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed",
@@ -3091,10 +3120,11 @@
         "failures": 240,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "4",
+          "0x00000002": "7",
           "0x00000006": "3",
-          "0x00000109": "3",
-          "0x0000010a": "2"
+          "0x0000000b": "12",
+          "0x00000109": "1",
+          "0x0000010a": "3"
         },
         "outcome": "completed",
         "skipped": 6,
@@ -3106,10 +3136,11 @@
         "failures": 18,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "4",
+          "0x00000002": "7",
           "0x00000006": "2",
-          "0x00000109": "3",
-          "0x0000010a": "2"
+          "0x0000000b": "12",
+          "0x00000109": "1",
+          "0x0000010a": "3"
         },
         "outcome": "completed",
         "skipped": 2,
@@ -3121,10 +3152,11 @@
         "failures": 1,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "5",
+          "0x00000002": "8",
           "0x00000006": "3",
-          "0x00000109": "7",
-          "0x0000010a": "2",
+          "0x0000000b": "14",
+          "0x00000109": "5",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "completed",
@@ -3135,11 +3167,12 @@
         "exception": "c0000005",
         "failed_checks_reported": 22,
         "kernel_enosys": {
-          "0x00000002": "5",
+          "0x00000002": "8",
           "0x00000006": "2",
+          "0x0000000b": "19",
           "0x00000100": "2",
-          "0x00000109": "24",
-          "0x0000010a": "1",
+          "0x00000109": "22",
+          "0x0000010a": "2",
           "0x00000200": "1"
         },
         "outcome": "crashed"
@@ -3148,13 +3181,14 @@
         "exception": "c0000005",
         "failed_checks_reported": 18,
         "kernel_enosys": {
-          "0x00000002": "6",
+          "0x00000002": "10",
           "0x00000006": "3",
           "0x0000000a": "2",
+          "0x0000000b": "16",
           "0x00000100": "2",
           "0x00000101": "4",
-          "0x00000109": "4",
-          "0x0000010a": "1",
+          "0x00000109": "1",
+          "0x0000010a": "2",
           "0x00000200": "1"
         },
         "outcome": "crashed"
@@ -3165,10 +3199,11 @@
         "failures": 0,
         "flaky": 0,
         "kernel_enosys": {
-          "0x00000002": "4",
+          "0x00000002": "7",
           "0x00000006": "2",
-          "0x00000109": "4",
-          "0x0000010a": "2"
+          "0x0000000b": "12",
+          "0x00000109": "2",
+          "0x0000010a": "3"
         },
         "outcome": "completed",
         "skipped": 0,
@@ -3178,10 +3213,11 @@
         "exit_code": "3",
         "failed_checks_reported": 2,
         "kernel_enosys": {
-          "0x00000002": "5",
+          "0x00000002": "8",
           "0x00000006": "4",
-          "0x00000109": "12",
-          "0x0000010a": "2",
+          "0x0000000b": "15",
+          "0x00000109": "10",
+          "0x0000010a": "3",
           "0x00000200": "1"
         },
         "outcome": "exited"
@@ -3190,11 +3226,12 @@
         "exception": "c0000005",
         "failed_checks_reported": 809,
         "kernel_enosys": {
-          "0x00000002": "61",
+          "0x00000002": "394",
           "0x00000006": "7",
+          "0x0000000b": "51",
           "0x00000100": "439",
-          "0x00000109": "4062",
-          "0x0000010a": "1",
+          "0x00000109": "4058",
+          "0x0000010a": "2",
           "0x00000200": "1"
         },
         "outcome": "crashed"
@@ -3203,10 +3240,11 @@
         "exception": "c0000005",
         "failed_checks_reported": 0,
         "kernel_enosys": {
-          "0x00000002": "5",
+          "0x00000002": "8",
           "0x00000006": "3",
-          "0x00000109": "6",
-          "0x0000010a": "1",
+          "0x0000000b": "16",
+          "0x00000109": "4",
+          "0x0000010a": "2",
           "0x00000200": "1"
         },
         "outcome": "crashed"
@@ -3220,64 +3258,64 @@
   },
   "core_pe_sha256": {
     "advapi32.dll": "3d5d8cf2498075da100520c09df09459d0ba9975e6313a4968b55384f676b9b3",
-    "avifil32.dll": "8f7f8372d0cb7bb0c3b47144462efb6fd0f9ca74a7eefab12715c0c62f666ea1",
+    "avifil32.dll": "8217c1c2048a774f14f69b84168adddafb08fe733d0171305402d2f52a55431f",
     "ciukishell.dll": "f65d906a1778847b7a4cd5a5c3297a1c253581c82704480c88b7c57ba0dfb927",
     "comctl32.dll": "8d7eb0beb67752e31f5ff2bc5d51cebd0e1da19d496a029dcefec0909143d1e3",
     "comdlg32.dll": "859b99b4b82f4aa5bfe8cd8586c1d7743fc4c92131777990aef2561cbce79c8c",
     "crtdll.dll": "32fab805252cce0bbc804327a86ea9b16490f44b49f1274e4a8b157d64273bef",
-    "crypt32.dll": "cd087ed1b160d0036496827c169cbfd531bcb9dd7143f3515cea501effff78fe",
-    "cryptui.dll": "4330d3ffc15ea9d991c363c16ae993ad7297ea6649134e081f37edc074886a3d",
-    "ddraw.dll": "ddc73795ea6fe468ca600e38a0c54f15f0921bf472782a89ec3733604b976ef6",
-    "dhcpcsvc.dll": "35d5f6d1c324271b5e43a48886e72c14c67fa5f80ce92bfdeb041aa7da182567",
-    "dinput.dll": "85380dbba9638a1b8e7507b203155973c5e263cbbbb37cf676c66e5cab4e8d15",
-    "dinput8.dll": "595e9c3ff56cd26a6768ea3e2a631a7dda1a994f9d4bed5884ec5609f27a0236",
+    "crypt32.dll": "2ba68f014bf8d07a7933643dcef93ef24359932da1349995e86fa6a9c8d1aa3b",
+    "cryptui.dll": "0f44a0395f9b5f1ddb9cc90a7e8811d1db9663a7427c217d6c164532a7f27ef3",
+    "ddraw.dll": "0e381c2ac26cf7cf8742c12dd1d1296b528c9949d9539d02e330187df56c87bc",
+    "dhcpcsvc.dll": "985db0714b871cf2e7cb9bf750f86e9095e4f5e71cc459c316f454cf9ae7a91f",
+    "dinput.dll": "8e7000837f2dc4e07e54d6899df54ab8652a1326f69606777811d5d88fe27e2d",
+    "dinput8.dll": "31c1c8fae5449e43455fb8284de68625990e2e575701b318a11538e809695407",
     "dplayx.dll": "5ba9965df79b392af4606b94956ae6fdbab4e7e4284898b4e5a813d61e1ea98b",
-    "dsetup.dll": "86a8db39c580094b25dc723a2332578b10211794ba5794849f83fe4f089c20f1",
-    "dsetup32.dll": "332c032401bbb696aed959d5e5e644761ff6bdce4cf11600b691684aede1e3fc",
-    "dsound.dll": "2632a8c4e959e86483e39debd22ef369409a1317b2bdad76d7d9851c4aacfed6",
-    "gdi32.dll": "c2cd0a75dc534000a630d435cfc00866601735d88b018cd91e2f01b7c515cc09",
-    "gdiplus.dll": "2f494ee80f2d0b5d8744e6350ce4cef7df9afe08708e003caa0cff865a2fde1d",
+    "dsetup.dll": "f548e781d8bdbb2c613e92719a4db52dc9c738c48cc5b828ffd2ef0b23e32a1f",
+    "dsetup32.dll": "67859314cbbe307d5e885371798107b0ffc0e2089dccb36875d4c3ec8d62d848",
+    "dsound.dll": "86e88f60d7e6a3d158a604697b86860c85b69209752c50324f23e93d0403b5b2",
+    "gdi32.dll": "59077c72a5d08bbcf4fe980e2602a079b229e38fd847fa353535b07473a126c6",
+    "gdiplus.dll": "91d558c0c32fc1fb80f030a6db66d2acc191c7dc957908a74f8c721046113a9f",
     "glu32.dll": "51068e635df558f8426e076f5bec73080dadc82e36f3a6e6a12fb182dc8f192f",
-    "iccvid.dll": "cfea507c79151397c4d236efc7bdb91089e021c6c910fb08da8fd5a0810bb182",
-    "imaadp32.acm": "4d3f224a4579cccc1d9f4f4f0f15b0520e4e5f93538d52eb94454874fcdedc60",
+    "iccvid.dll": "d94023bc2a327c7b9275be0dcd3ad76c0e0762e5c30eda0ae4fbdc94953be8f2",
+    "imaadp32.acm": "d7000b385b8ec3ad3877b73024a701ffdedeec527d3fd01c06e778d9f65b5c13",
     "imagehlp.dll": "4574cbeba050719777628e1f71b3f1e49daab0e61fa7a436e5872fa1d23aa4d1",
     "imm32.dll": "1c1da4d4dcda44e5a2f678170eccba7809eb41719c2a776806e2b482690c82f1",
-    "iphlpapi.dll": "a3c79035767786f7f3db0e5ac214a3c389ccf6672722f93fad4ced91217ab53e",
-    "kernel32.dll": "8a57622c581c0ecf3bd49443adb9420b1d5f31272f54fdb053232661b73bf498",
+    "iphlpapi.dll": "24dcb0cdfe70cf0d4f2481898e3ea7b2178140b31acf536cad9c99de2a7cde48",
+    "kernel32.dll": "bfcb501d5c3656f94b34e4ef887f565856775e556272712547c08684c0d7a2e5",
     "lz32.dll": "fe21db79476c9ce1d05281316f078536a9c685a6361d2e45baa2f42875ae0f29",
-    "mciavi32.dll": "0383c7ed277be42fb3acddaf66723b7771ad5e100cbc14a10fd940c685db1e69",
-    "mediaobj.dll": "7dbc34912fe12fedb6bc6f48b653d8b68dcf8aac1fbb81c9c6a4b121aacee596",
-    "mlang.dll": "634e94994e2998afb4518b4099d0f01384b9b8ed2da9401ee1779d125ca7c0f3",
+    "mciavi32.dll": "d28edf516a08e64e6e69e944b7d64ae7a4c3948568df2150f95189c857a8b795",
+    "mediaobj.dll": "c945fb5109e2fa3f507fda8ec5a73c1061fe3e1613b641b8ee81110220122004",
+    "mlang.dll": "38e64f017a35e42e2f8c969ce09c593802a28c8a2aca0008e680e168fcf5da7a",
     "mpr.dll": "ebbd70b6c85f4560519de78d09e84f2039a089f67d2f1d25061f4194ae010690",
-    "msacm32.dll": "07927c7c7f2f73ffa49dcc2a8bdaf1726afcdf31b4b8058b566ceb95991fa5bc",
-    "msadp32.acm": "4e1629a6b691fc2facab5984608a7277873bea3a945e2a1c6efc7d723d3a8a40",
-    "msgsm32.acm": "9f32672b32984a22947a320b6d6ed2c4b018712db5815e80717c16a8e0e80b7d",
+    "msacm32.dll": "4c5553ec96a5d75b836ce284570e0669e1a7ec78bec976116a54d43275f93858",
+    "msadp32.acm": "9890cedf985756007d87a823c7cb89ef3af32e0b7ebb75593e06af2323fcd47e",
+    "msgsm32.acm": "5f3913eac7c61afd4a09d2a6216e4f9225f7010ba72481dc5638542873c2e043",
     "msihnd.dll": "9b31453d3f5d64be7f8e5420eb028d7a4c94252d04cb71153718e3258db4514a",
-    "msrle32.dll": "e6ab0d9e5c752a0bc38df905011b8d2bc7b73e7139af9118d5249bab7c0f756e",
-    "msvfw32.dll": "342d4f014af75a64e4c41c5409e09a7f19d902519963144b662907aee90ab490",
-    "msvidc32.dll": "5fa81b79deee1ee662be9844f77772c5bdabb225cce4a01be648ee7de8d92fd4",
+    "msrle32.dll": "43ae8c17c756ef17e31c236500e60146456591c42ecb11aa6828329b2e51ef1c",
+    "msvfw32.dll": "514100f7a4282bacbdcb74e010b3899b8ed47e3c188db100947e7f877cd086f7",
+    "msvidc32.dll": "f9e8e2b4b10bdd38f77fe5753a5cd915a7c7ce6c935fada15fda673b06f0347b",
     "netapi32.dll": "d6de519b453f47415c7ee58f68ba58996257f57ac60d2cb5f8cd71d0a74949c4",
-    "ntdll.dll": "2cc67f880b4942b3368eefeb433026dbacba7828854fd40b632311b2e94e6a59",
+    "ntdll.dll": "fc7017286bb464d3ab3c877917e08929314e0744878b6136c0184f9c5bfaf528",
     "ole32.dll": "f41cd7a4e60118f32d455140bc25d073006dc62f31d5e076b1102f08338ea532",
     "opengl32.dll": "6514869bd029fd6ae13c26730896b9b68c9cccf50170f2e2391df2bde7ab0b51",
-    "quartz.dll": "62ab24b39721595a9d90cdddab90ff50f5a90312e25d76de4dcf183e04d95372",
-    "secur32.dll": "3aecda63d4c7712ebf44157cd72a19136ea32d997251fa6f31a07fd653a98d3c",
-    "shdocvw.dll": "761b954af963c8338646ceff1f8f46a65d7fce52e24520699b9d0ac00facb36e",
+    "quartz.dll": "404f1d193c2d874f1123bd0407c76c44beef02abe53ed5c4e3ba95032cf8e061",
+    "secur32.dll": "e45c80fa216efa7f418ee1c52eaecdd9d802b6394be4e0a4f12d5d1b8cb5b27a",
+    "shdocvw.dll": "3f7ea2327e3686c2dad8885819e4cb7bc56066a01ac88a7818d6370d5282500b",
     "shell32.dll": "0eb583699e3f5395c011a306f0f9cbce1ea3e4e12dca7e87d8ca870e9f7ca765",
     "shfolder.dll": "c475bf70c1880b2d15fc015f7bc4fecfcf7c85065448883178c3689b3effba3d",
-    "sxs.dll": "cc3640654b08b3a6c41a2485640654878437db3cc8015c7454d09b038dcbce6b",
+    "sxs.dll": "62d2c38205ca48a6e0f58e28815400c7e429e1f9de33b70f77dd74b909adccf4",
     "tapi32.dll": "ae61e482ce54173d538e5597e670efe7c63da8b7884256432f20a04ec0894aa8",
-    "urlmon.dll": "c6a61cc399a3dbbeb95275006b630381d9e8fabd944b5baee65d995934ba05a4",
-    "user32.dll": "11584588be24b861da0fb9e0831fa4a3e31f20de79a04e68cc8f2d237972fda2",
-    "uxtheme.dll": "25ecbdbf4c3e1cab0c6a7666b461fa793ee3fe5b6d3ec016ca02807d30a5e3a6",
+    "urlmon.dll": "e76b812b0bb70beb8f63f3ef0262680eebfc554cdd2edcdf25ccda6644d679dc",
+    "user32.dll": "23727d5ea11e6c891dc8c7fc4dfc91615b431a24edbb4f2dd92cbcedeb2e207f",
+    "uxtheme.dll": "a26c556cc1f570a0594df26188944cfa77475b131386f389d1dcae6b33a0ac0f",
     "version.dll": "128f59c8f05685722edfa1dc8f07d8b46d2720c082851933817ef27bc1689eb5",
     "wab32.dll": "f2335f05463765be57a6af208d6a184f89075264dcd64ac3e84b70076cd72531",
-    "windowscodecs.dll": "7bf2894c1410cb6c4a769e1a5c307262e3343ed13a10671b285dfcfacf783380",
-    "winmm.dll": "23d4def9aedd6f147e3e16b00eb73b570c3dfb3c037903fbc9e4a97b996f62b9",
+    "windowscodecs.dll": "dc68b0561ebf65be9520bd3bc67091dc8cca4f03ddf92fa3ebbed57da8a39c0f",
+    "winmm.dll": "9882ca7e711c7da1a2de258101117fdb9423e978bbf9723bcd8bc87d726df768",
     "winspool.drv": "a4a75b5c293c874009a87448c4baaba039a6970443e8ee685c37ef2d50a71db5",
-    "wintrust.dll": "8b8b23300cecb75356af5f881a5a3ee5788dbfdbed066e5354773f776dc9967b",
+    "wintrust.dll": "96528dcda2dfedcefc56253ac4856a31cb935157a15c0c8b0bd4332bf42b2ac3",
     "wnaspi32.dll": "c33bedfcb6c19edb97ceaef540367ca38853e0a2b8eff64d9639820342c8ade7",
-    "ws2_32.dll": "fe6b8233a0256d29b04d454b90615c7520c07a8f14af6a71d1f0a26300829550",
+    "ws2_32.dll": "5daf65d8be5e0b0ad8886971b539fc7cbeb19dbf62cf00b65a27788356989eaa",
     "wsock32.dll": "7f465733ec9528b498b10f8972756bb52781a22b8d49c324a5ae907c59304a0f"
   },
   "decisions": [
@@ -27869,7 +27907,7 @@
       },
       "qualified": true,
       "resource_entries": 440,
-      "sha256": "2a53a0928333182841b15f7395b8db48a01b9016a2194e420f7c29780b6b212b",
+      "sha256": "a95f538c2c2db4565b52b7c7cdfefd73f9510aa2cfc78f9ad148131ee9d8e1e3",
       "size_of_image": 1179648
     },
     "comdlg32.dll": {
@@ -29713,65 +29751,66 @@
     "adapter": "H0: native production-loader model, DllMain observed. H1: i386 Linux adapter, production loader and core PEs, every DllMain executed; PE ntdll with the H1 transport (identity, w32srv atoms, console), seccomp-confined.",
     "h0": {
       "core_pe_sha256": {
-        "advapi32.dll": "d64135feca07ba18e753322af36f2c69b99491c70a817fcfcf9452693f1bdd4d",
-        "avifil32.dll": "22a1fd8a4faa24a16c6dfd6bf6fbfccbbe11adaa77d6934d9deb2df8d2889c9f",
-        "ciukishell.dll": "b3722dca2b023d343a059630a4cb22f521a51ff6941358952d154e7c7452e3e1",
+        "advapi32.dll": "3d5d8cf2498075da100520c09df09459d0ba9975e6313a4968b55384f676b9b3",
+        "avifil32.dll": "8f7f8372d0cb7bb0c3b47144462efb6fd0f9ca74a7eefab12715c0c62f666ea1",
+        "ciukishell.dll": "f65d906a1778847b7a4cd5a5c3297a1c253581c82704480c88b7c57ba0dfb927",
         "comctl32.dll": "8d7eb0beb67752e31f5ff2bc5d51cebd0e1da19d496a029dcefec0909143d1e3",
         "comdlg32.dll": "859b99b4b82f4aa5bfe8cd8586c1d7743fc4c92131777990aef2561cbce79c8c",
-        "crtdll.dll": "2e3b7614d74365d46ddbb2ff407b9422f91a61c23b72eb77d850ee68ca05adc6",
-        "crypt32.dll": "caa017d737b1d2b979c09d8c00340e756ddf22944d9a9dd7e2b888a512081c9b",
-        "cryptui.dll": "946788014cea5e0cf3f280b968c688b8010d1398d15880508788a03455e75bee",
-        "ddraw.dll": "a5ecc7b449bd33b8c6d49047556012aaca07d3365e27253cf396ed8413769124",
-        "dhcpcsvc.dll": "69309613c3d7372a83959a2fdc07eadceb3bfbf4b2040b22610d4aa270a13416",
-        "dinput.dll": "765db4dfa39d41d8e201278813f55bc8be74c282bc54f323f919b39f5cb90d53",
-        "dinput8.dll": "3f7f2d45dc7283010b298b907d72ddfec5bbc29d39009360e6b0f4e66358205e",
+        "crtdll.dll": "32fab805252cce0bbc804327a86ea9b16490f44b49f1274e4a8b157d64273bef",
+        "crypt32.dll": "cd087ed1b160d0036496827c169cbfd531bcb9dd7143f3515cea501effff78fe",
+        "cryptui.dll": "4330d3ffc15ea9d991c363c16ae993ad7297ea6649134e081f37edc074886a3d",
+        "ddraw.dll": "ddc73795ea6fe468ca600e38a0c54f15f0921bf472782a89ec3733604b976ef6",
+        "dhcpcsvc.dll": "35d5f6d1c324271b5e43a48886e72c14c67fa5f80ce92bfdeb041aa7da182567",
+        "dinput.dll": "85380dbba9638a1b8e7507b203155973c5e263cbbbb37cf676c66e5cab4e8d15",
+        "dinput8.dll": "595e9c3ff56cd26a6768ea3e2a631a7dda1a994f9d4bed5884ec5609f27a0236",
         "dplayx.dll": "5ba9965df79b392af4606b94956ae6fdbab4e7e4284898b4e5a813d61e1ea98b",
-        "dsetup.dll": "b9fc4a6874ddef6010ae136a17e3e9d9c07ca3f084a6cedf31cf73836ac30976",
-        "dsetup32.dll": "e93ac1c096b357bd9520a9dc68e820d04cdc6629105d00263172f2ba89995177",
-        "dsound.dll": "3e42836f9c26b8eec0c7d342de07920826efce564c0c9a173bbd48c0e77cb5bb",
-        "gdi32.dll": "ecf67980f4cafe57bcd5859e4ff9480a6c7597639494e39318820408e569443b",
-        "gdiplus.dll": "33b2ddf0c32c52aaa7cc01da5a0135733a5ee11afad3358c4cebf52d27784def",
-        "glu32.dll": "169b4b3beb220275f5bb6ca5016da2a116c3bb57d736272cb47250650301bcdf",
-        "iccvid.dll": "bca4a3b5dd00711599d375ddd6c0e8dc5e923254ca6812636e5d2b9bd71bb105",
-        "imaadp32.acm": "24b488cdcc65aeebced17b22c58131134e1d3d2b20ef8cac764fa9b6ddfb623f",
-        "imagehlp.dll": "941f7b074b1c7d5e6a0846d1c181eeee5c0853e598582efd4913e5db68b9a2f8",
+        "dsetup.dll": "86a8db39c580094b25dc723a2332578b10211794ba5794849f83fe4f089c20f1",
+        "dsetup32.dll": "332c032401bbb696aed959d5e5e644761ff6bdce4cf11600b691684aede1e3fc",
+        "dsound.dll": "2632a8c4e959e86483e39debd22ef369409a1317b2bdad76d7d9851c4aacfed6",
+        "gdi32.dll": "4847eac21cb03a9be6fdab892c00a8cdf10de4f2da2af1b51293d3b2db311c34",
+        "gdiplus.dll": "2f494ee80f2d0b5d8744e6350ce4cef7df9afe08708e003caa0cff865a2fde1d",
+        "glu32.dll": "51068e635df558f8426e076f5bec73080dadc82e36f3a6e6a12fb182dc8f192f",
+        "iccvid.dll": "cfea507c79151397c4d236efc7bdb91089e021c6c910fb08da8fd5a0810bb182",
+        "imaadp32.acm": "4d3f224a4579cccc1d9f4f4f0f15b0520e4e5f93538d52eb94454874fcdedc60",
+        "imagehlp.dll": "4574cbeba050719777628e1f71b3f1e49daab0e61fa7a436e5872fa1d23aa4d1",
         "imm32.dll": "1c1da4d4dcda44e5a2f678170eccba7809eb41719c2a776806e2b482690c82f1",
-        "iphlpapi.dll": "b202779283655f3d2b7ceed53a37226ae72ffad9a2aae2d735879be8c7672a1b",
-        "kernel32.dll": "284139f14e49107860db0c78d039d8a4086899c9c9d7c7459c36789237b3b496",
+        "iphlpapi.dll": "a3c79035767786f7f3db0e5ac214a3c389ccf6672722f93fad4ced91217ab53e",
+        "kernel32.dll": "e943ff2088b5390752249b9b6ea9b1f0fd64ac65d277e5b48cc697b681c8cbfc",
         "lz32.dll": "fe21db79476c9ce1d05281316f078536a9c685a6361d2e45baa2f42875ae0f29",
-        "mciavi32.dll": "8ff620197696daccde192d358908bf7d4a185dbf3e454668b5de440f2b600471",
-        "mediaobj.dll": "a32bb7896f8516ff6a4051ec6f2dbf257aad2d6324954f677db1ee800d7be4bb",
-        "mlang.dll": "6d5559cc256989df21c8ba13a27c07d5dc002aad27c86eb1f81d0b15a2ae41e0",
-        "mpr.dll": "247c20f5ce0c8dee1e8a14d4ab3f9f1cc9970cb921201ba9f99751fc3af2c42b",
-        "msacm32.dll": "189383abf7fb7f69b700abae777779f781177c2669ac0afc337dc767accc8a72",
-        "msadp32.acm": "e114601e43ace17996e1d2de966b03af21d0f3e8006b7cc9e09e321e13ba1dfc",
-        "msgsm32.acm": "a8298b0ad11f7d1413c3c40be559cfcdfc1c1d1454bc71747f87d9589b83ec12",
-        "msihnd.dll": "c5c000e809180c4ed99427b368b69993fb26d560ebaccf70679e1e49805a5403",
-        "msrle32.dll": "2f08de9b77ce30b7ff2221a4298bad1bd3fe3894d9e5698815634984e3b83dc8",
-        "msvfw32.dll": "56954d48ae817573f8c8683f0ee2a473b433ce4cc89f1cd337d046923c4707cf",
-        "msvidc32.dll": "f3100c870eabc9115eee47818a46aee80fddb6ba0191efe74c7d0fa8edb8f34c",
-        "netapi32.dll": "919b782aa09043b60d4605a3805bdba02ff0310df601ad46a0958ec6ae9a5a6b",
-        "ntdll.dll": "9d83f3ceb4db7abbe13974338d0fac0830d9223eaad7a27984072bcc8b6ad3eb",
+        "mciavi32.dll": "0383c7ed277be42fb3acddaf66723b7771ad5e100cbc14a10fd940c685db1e69",
+        "mediaobj.dll": "7dbc34912fe12fedb6bc6f48b653d8b68dcf8aac1fbb81c9c6a4b121aacee596",
+        "mlang.dll": "634e94994e2998afb4518b4099d0f01384b9b8ed2da9401ee1779d125ca7c0f3",
+        "mpr.dll": "ebbd70b6c85f4560519de78d09e84f2039a089f67d2f1d25061f4194ae010690",
+        "msacm32.dll": "07927c7c7f2f73ffa49dcc2a8bdaf1726afcdf31b4b8058b566ceb95991fa5bc",
+        "msadp32.acm": "4e1629a6b691fc2facab5984608a7277873bea3a945e2a1c6efc7d723d3a8a40",
+        "msgsm32.acm": "9f32672b32984a22947a320b6d6ed2c4b018712db5815e80717c16a8e0e80b7d",
+        "msihnd.dll": "9b31453d3f5d64be7f8e5420eb028d7a4c94252d04cb71153718e3258db4514a",
+        "msrle32.dll": "e6ab0d9e5c752a0bc38df905011b8d2bc7b73e7139af9118d5249bab7c0f756e",
+        "msvfw32.dll": "f25b30475e5e1518ea6fdede175b59c19ee194e272504c4433cdad1e22f18fb6",
+        "msvidc32.dll": "5fa81b79deee1ee662be9844f77772c5bdabb225cce4a01be648ee7de8d92fd4",
+        "netapi32.dll": "d6de519b453f47415c7ee58f68ba58996257f57ac60d2cb5f8cd71d0a74949c4",
+        "ntdll.dll": "60b6a57d6500ec9e592abaac89b7dc6db7400ca03f6de111ac0c510ee5834b0e",
         "ole32.dll": "f41cd7a4e60118f32d455140bc25d073006dc62f31d5e076b1102f08338ea532",
-        "opengl32.dll": "cb47e382723dea461f41b16420cdad34af641e69caa6417a7e742d285de913ed",
-        "quartz.dll": "953b8f20f41198eb03d0c3bd086725f1d314432f22d453455acb067da4ede466",
-        "secur32.dll": "8b82a1c58f390299b96fc25b3726e4e18fd2c285aa9ef90ef26bf6088b568373",
-        "shdocvw.dll": "87e4f2c04e96fcf1a03fd4843972e14b194ce44cea15f838277528bce028084d",
+        "opengl32.dll": "6514869bd029fd6ae13c26730896b9b68c9cccf50170f2e2391df2bde7ab0b51",
+        "quartz.dll": "62ab24b39721595a9d90cdddab90ff50f5a90312e25d76de4dcf183e04d95372",
+        "secur32.dll": "3aecda63d4c7712ebf44157cd72a19136ea32d997251fa6f31a07fd653a98d3c",
+        "shdocvw.dll": "761b954af963c8338646ceff1f8f46a65d7fce52e24520699b9d0ac00facb36e",
         "shell32.dll": "0eb583699e3f5395c011a306f0f9cbce1ea3e4e12dca7e87d8ca870e9f7ca765",
-        "shfolder.dll": "636966b505ae1a4d7f8c331a4b93d545ef36917f4232489b0a75eec32c6e3a73",
-        "sxs.dll": "41d6779855a9a38180ba2acae7932f26f558a41c6cf1b52ff0b394667ea2560e",
-        "tapi32.dll": "38bcb22175381ead9b9dcc3abcc47cff74fa9d213e57cf94e96ebbd1e522e328",
-        "urlmon.dll": "ba25cfbe36a4f359b9dc79bcd3e0ea04d298652eb980b9fdbc44a1fb457f9514",
-        "user32.dll": "e1c9bf444800851898fc7295bfe2026002b16db7aadbecabfaec52f6502811e4",
-        "uxtheme.dll": "4fd3781550bf1552b54a85e247c2e02d90165db3ffab635908583e1efb7483b9",
+        "shfolder.dll": "c475bf70c1880b2d15fc015f7bc4fecfcf7c85065448883178c3689b3effba3d",
+        "sxs.dll": "cc3640654b08b3a6c41a2485640654878437db3cc8015c7454d09b038dcbce6b",
+        "tapi32.dll": "ae61e482ce54173d538e5597e670efe7c63da8b7884256432f20a04ec0894aa8",
+        "urlmon.dll": "c6a61cc399a3dbbeb95275006b630381d9e8fabd944b5baee65d995934ba05a4",
+        "user32.dll": "11584588be24b861da0fb9e0831fa4a3e31f20de79a04e68cc8f2d237972fda2",
+        "uxtheme.dll": "25ecbdbf4c3e1cab0c6a7666b461fa793ee3fe5b6d3ec016ca02807d30a5e3a6",
         "version.dll": "128f59c8f05685722edfa1dc8f07d8b46d2720c082851933817ef27bc1689eb5",
-        "wab32.dll": "f31b95bacaf21b7cb0615581737a373750dae6b575c5eccc3aaea4e7a6a8b205",
-        "windowscodecs.dll": "5e565b101c60d5c11cda754df6ddaa08b466bcbd7acd64da1ddbc78d2775ca68",
-        "winmm.dll": "5fbb172e1236bc0f9ae49e4f41660cff1b6b1622e6ffef7ac1a8fa49fed8b3d5",
-        "winspool.drv": "eb50d153a3d27b8f1800e025f3045fb0ba5351603b521053bf2daf37834ccbe3",
-        "wintrust.dll": "bf126f8f77bbbfe14ebe93c1735256e7f5bb44d043226ea0ae54ef26a1875f1e",
-        "ws2_32.dll": "5daf65d8be5e0b0ad8886971b539fc7cbeb19dbf62cf00b65a27788356989eaa",
-        "wsock32.dll": "7eba57eaf08c923edae972c2650a2d2a58fdc38c2644d3e77d32097f8d6abd67"
+        "wab32.dll": "f2335f05463765be57a6af208d6a184f89075264dcd64ac3e84b70076cd72531",
+        "windowscodecs.dll": "7bf2894c1410cb6c4a769e1a5c307262e3343ed13a10671b285dfcfacf783380",
+        "winmm.dll": "23d4def9aedd6f147e3e16b00eb73b570c3dfb3c037903fbc9e4a97b996f62b9",
+        "winspool.drv": "a4a75b5c293c874009a87448c4baaba039a6970443e8ee685c37ef2d50a71db5",
+        "wintrust.dll": "8b8b23300cecb75356af5f881a5a3ee5788dbfdbed066e5354773f776dc9967b",
+        "wnaspi32.dll": "c33bedfcb6c19edb97ceaef540367ca38853e0a2b8eff64d9639820342c8ade7",
+        "ws2_32.dll": "fe6b8233a0256d29b04d454b90615c7520c07a8f14af6a71d1f0a26300829550",
+        "wsock32.dll": "7f465733ec9528b498b10f8972756bb52781a22b8d49c324a5ae907c59304a0f"
       },
       "dlls": {
         "actxprxy.dll": {
@@ -29937,7 +29976,7 @@
         "bcrypt.dll": "201651d9e98cbcbe6d179883c6d102b8fcb12d46d9cb152dc8d4bb4217f09d97",
         "cabinet.dll": "564ca4fd2619e771c1239da371fc176d69177c063f348551b79bc3ac5b72f64c",
         "combase.dll": "5d83c319c6a4d1958fe5dfbdd1d7433c810800166153575b4f2d6a6eff9b09f2",
-        "comctl32.dll": "2a53a0928333182841b15f7395b8db48a01b9016a2194e420f7c29780b6b212b",
+        "comctl32.dll": "a95f538c2c2db4565b52b7c7cdfefd73f9510aa2cfc78f9ad148131ee9d8e1e3",
         "comdlg32.dll": "092d1a4ea28fc7eba278c1e55ee7b1b57729bfd82f523d503d234452348b1cd0",
         "coml2.dll": "d7e3e361b7b3784fe825a21c1e68784baa937cecbd062cf045d515ef435fec53",
         "dplay.dll": "ac6e6ce0d49511de530c1bc0d56973f395779008a2fbbd0939f81a791ca49ee3",
@@ -29965,67 +30004,68 @@
       }
     },
     "h1": {
-      "adapter_ntdll_sha256": "4c493f05fc7568807feb5c45ae5caf1583ea03a767c8897961548d667e6e5b28",
+      "adapter_ntdll_sha256": "8bd346e446afadd1b4a2ce9cca1c29f5f3b0b44264ade87758550ab97b73a72d",
       "core_pe_sha256": {
-        "advapi32.dll": "d64135feca07ba18e753322af36f2c69b99491c70a817fcfcf9452693f1bdd4d",
-        "avifil32.dll": "22a1fd8a4faa24a16c6dfd6bf6fbfccbbe11adaa77d6934d9deb2df8d2889c9f",
-        "ciukishell.dll": "b3722dca2b023d343a059630a4cb22f521a51ff6941358952d154e7c7452e3e1",
+        "advapi32.dll": "3d5d8cf2498075da100520c09df09459d0ba9975e6313a4968b55384f676b9b3",
+        "avifil32.dll": "8f7f8372d0cb7bb0c3b47144462efb6fd0f9ca74a7eefab12715c0c62f666ea1",
+        "ciukishell.dll": "f65d906a1778847b7a4cd5a5c3297a1c253581c82704480c88b7c57ba0dfb927",
         "comctl32.dll": "8d7eb0beb67752e31f5ff2bc5d51cebd0e1da19d496a029dcefec0909143d1e3",
         "comdlg32.dll": "859b99b4b82f4aa5bfe8cd8586c1d7743fc4c92131777990aef2561cbce79c8c",
-        "crtdll.dll": "2e3b7614d74365d46ddbb2ff407b9422f91a61c23b72eb77d850ee68ca05adc6",
-        "crypt32.dll": "caa017d737b1d2b979c09d8c00340e756ddf22944d9a9dd7e2b888a512081c9b",
-        "cryptui.dll": "946788014cea5e0cf3f280b968c688b8010d1398d15880508788a03455e75bee",
-        "ddraw.dll": "a5ecc7b449bd33b8c6d49047556012aaca07d3365e27253cf396ed8413769124",
-        "dhcpcsvc.dll": "69309613c3d7372a83959a2fdc07eadceb3bfbf4b2040b22610d4aa270a13416",
-        "dinput.dll": "765db4dfa39d41d8e201278813f55bc8be74c282bc54f323f919b39f5cb90d53",
-        "dinput8.dll": "3f7f2d45dc7283010b298b907d72ddfec5bbc29d39009360e6b0f4e66358205e",
+        "crtdll.dll": "32fab805252cce0bbc804327a86ea9b16490f44b49f1274e4a8b157d64273bef",
+        "crypt32.dll": "cd087ed1b160d0036496827c169cbfd531bcb9dd7143f3515cea501effff78fe",
+        "cryptui.dll": "4330d3ffc15ea9d991c363c16ae993ad7297ea6649134e081f37edc074886a3d",
+        "ddraw.dll": "ddc73795ea6fe468ca600e38a0c54f15f0921bf472782a89ec3733604b976ef6",
+        "dhcpcsvc.dll": "35d5f6d1c324271b5e43a48886e72c14c67fa5f80ce92bfdeb041aa7da182567",
+        "dinput.dll": "85380dbba9638a1b8e7507b203155973c5e263cbbbb37cf676c66e5cab4e8d15",
+        "dinput8.dll": "595e9c3ff56cd26a6768ea3e2a631a7dda1a994f9d4bed5884ec5609f27a0236",
         "dplayx.dll": "5ba9965df79b392af4606b94956ae6fdbab4e7e4284898b4e5a813d61e1ea98b",
-        "dsetup.dll": "b9fc4a6874ddef6010ae136a17e3e9d9c07ca3f084a6cedf31cf73836ac30976",
-        "dsetup32.dll": "e93ac1c096b357bd9520a9dc68e820d04cdc6629105d00263172f2ba89995177",
-        "dsound.dll": "3e42836f9c26b8eec0c7d342de07920826efce564c0c9a173bbd48c0e77cb5bb",
-        "gdi32.dll": "ecf67980f4cafe57bcd5859e4ff9480a6c7597639494e39318820408e569443b",
-        "gdiplus.dll": "33b2ddf0c32c52aaa7cc01da5a0135733a5ee11afad3358c4cebf52d27784def",
-        "glu32.dll": "169b4b3beb220275f5bb6ca5016da2a116c3bb57d736272cb47250650301bcdf",
-        "iccvid.dll": "bca4a3b5dd00711599d375ddd6c0e8dc5e923254ca6812636e5d2b9bd71bb105",
-        "imaadp32.acm": "24b488cdcc65aeebced17b22c58131134e1d3d2b20ef8cac764fa9b6ddfb623f",
-        "imagehlp.dll": "941f7b074b1c7d5e6a0846d1c181eeee5c0853e598582efd4913e5db68b9a2f8",
+        "dsetup.dll": "86a8db39c580094b25dc723a2332578b10211794ba5794849f83fe4f089c20f1",
+        "dsetup32.dll": "332c032401bbb696aed959d5e5e644761ff6bdce4cf11600b691684aede1e3fc",
+        "dsound.dll": "2632a8c4e959e86483e39debd22ef369409a1317b2bdad76d7d9851c4aacfed6",
+        "gdi32.dll": "4847eac21cb03a9be6fdab892c00a8cdf10de4f2da2af1b51293d3b2db311c34",
+        "gdiplus.dll": "2f494ee80f2d0b5d8744e6350ce4cef7df9afe08708e003caa0cff865a2fde1d",
+        "glu32.dll": "51068e635df558f8426e076f5bec73080dadc82e36f3a6e6a12fb182dc8f192f",
+        "iccvid.dll": "cfea507c79151397c4d236efc7bdb91089e021c6c910fb08da8fd5a0810bb182",
+        "imaadp32.acm": "4d3f224a4579cccc1d9f4f4f0f15b0520e4e5f93538d52eb94454874fcdedc60",
+        "imagehlp.dll": "4574cbeba050719777628e1f71b3f1e49daab0e61fa7a436e5872fa1d23aa4d1",
         "imm32.dll": "1c1da4d4dcda44e5a2f678170eccba7809eb41719c2a776806e2b482690c82f1",
-        "iphlpapi.dll": "b202779283655f3d2b7ceed53a37226ae72ffad9a2aae2d735879be8c7672a1b",
-        "kernel32.dll": "284139f14e49107860db0c78d039d8a4086899c9c9d7c7459c36789237b3b496",
+        "iphlpapi.dll": "a3c79035767786f7f3db0e5ac214a3c389ccf6672722f93fad4ced91217ab53e",
+        "kernel32.dll": "e943ff2088b5390752249b9b6ea9b1f0fd64ac65d277e5b48cc697b681c8cbfc",
         "lz32.dll": "fe21db79476c9ce1d05281316f078536a9c685a6361d2e45baa2f42875ae0f29",
-        "mciavi32.dll": "8ff620197696daccde192d358908bf7d4a185dbf3e454668b5de440f2b600471",
-        "mediaobj.dll": "a32bb7896f8516ff6a4051ec6f2dbf257aad2d6324954f677db1ee800d7be4bb",
-        "mlang.dll": "6d5559cc256989df21c8ba13a27c07d5dc002aad27c86eb1f81d0b15a2ae41e0",
-        "mpr.dll": "247c20f5ce0c8dee1e8a14d4ab3f9f1cc9970cb921201ba9f99751fc3af2c42b",
-        "msacm32.dll": "189383abf7fb7f69b700abae777779f781177c2669ac0afc337dc767accc8a72",
-        "msadp32.acm": "e114601e43ace17996e1d2de966b03af21d0f3e8006b7cc9e09e321e13ba1dfc",
-        "msgsm32.acm": "a8298b0ad11f7d1413c3c40be559cfcdfc1c1d1454bc71747f87d9589b83ec12",
-        "msihnd.dll": "c5c000e809180c4ed99427b368b69993fb26d560ebaccf70679e1e49805a5403",
-        "msrle32.dll": "2f08de9b77ce30b7ff2221a4298bad1bd3fe3894d9e5698815634984e3b83dc8",
-        "msvfw32.dll": "56954d48ae817573f8c8683f0ee2a473b433ce4cc89f1cd337d046923c4707cf",
-        "msvidc32.dll": "f3100c870eabc9115eee47818a46aee80fddb6ba0191efe74c7d0fa8edb8f34c",
-        "netapi32.dll": "919b782aa09043b60d4605a3805bdba02ff0310df601ad46a0958ec6ae9a5a6b",
-        "ntdll.dll": "9d83f3ceb4db7abbe13974338d0fac0830d9223eaad7a27984072bcc8b6ad3eb",
+        "mciavi32.dll": "0383c7ed277be42fb3acddaf66723b7771ad5e100cbc14a10fd940c685db1e69",
+        "mediaobj.dll": "7dbc34912fe12fedb6bc6f48b653d8b68dcf8aac1fbb81c9c6a4b121aacee596",
+        "mlang.dll": "634e94994e2998afb4518b4099d0f01384b9b8ed2da9401ee1779d125ca7c0f3",
+        "mpr.dll": "ebbd70b6c85f4560519de78d09e84f2039a089f67d2f1d25061f4194ae010690",
+        "msacm32.dll": "07927c7c7f2f73ffa49dcc2a8bdaf1726afcdf31b4b8058b566ceb95991fa5bc",
+        "msadp32.acm": "4e1629a6b691fc2facab5984608a7277873bea3a945e2a1c6efc7d723d3a8a40",
+        "msgsm32.acm": "9f32672b32984a22947a320b6d6ed2c4b018712db5815e80717c16a8e0e80b7d",
+        "msihnd.dll": "9b31453d3f5d64be7f8e5420eb028d7a4c94252d04cb71153718e3258db4514a",
+        "msrle32.dll": "e6ab0d9e5c752a0bc38df905011b8d2bc7b73e7139af9118d5249bab7c0f756e",
+        "msvfw32.dll": "f25b30475e5e1518ea6fdede175b59c19ee194e272504c4433cdad1e22f18fb6",
+        "msvidc32.dll": "5fa81b79deee1ee662be9844f77772c5bdabb225cce4a01be648ee7de8d92fd4",
+        "netapi32.dll": "d6de519b453f47415c7ee58f68ba58996257f57ac60d2cb5f8cd71d0a74949c4",
+        "ntdll.dll": "60b6a57d6500ec9e592abaac89b7dc6db7400ca03f6de111ac0c510ee5834b0e",
         "ole32.dll": "f41cd7a4e60118f32d455140bc25d073006dc62f31d5e076b1102f08338ea532",
-        "opengl32.dll": "cb47e382723dea461f41b16420cdad34af641e69caa6417a7e742d285de913ed",
-        "quartz.dll": "953b8f20f41198eb03d0c3bd086725f1d314432f22d453455acb067da4ede466",
-        "secur32.dll": "8b82a1c58f390299b96fc25b3726e4e18fd2c285aa9ef90ef26bf6088b568373",
-        "shdocvw.dll": "87e4f2c04e96fcf1a03fd4843972e14b194ce44cea15f838277528bce028084d",
+        "opengl32.dll": "6514869bd029fd6ae13c26730896b9b68c9cccf50170f2e2391df2bde7ab0b51",
+        "quartz.dll": "62ab24b39721595a9d90cdddab90ff50f5a90312e25d76de4dcf183e04d95372",
+        "secur32.dll": "3aecda63d4c7712ebf44157cd72a19136ea32d997251fa6f31a07fd653a98d3c",
+        "shdocvw.dll": "761b954af963c8338646ceff1f8f46a65d7fce52e24520699b9d0ac00facb36e",
         "shell32.dll": "0eb583699e3f5395c011a306f0f9cbce1ea3e4e12dca7e87d8ca870e9f7ca765",
-        "shfolder.dll": "636966b505ae1a4d7f8c331a4b93d545ef36917f4232489b0a75eec32c6e3a73",
-        "sxs.dll": "41d6779855a9a38180ba2acae7932f26f558a41c6cf1b52ff0b394667ea2560e",
-        "tapi32.dll": "38bcb22175381ead9b9dcc3abcc47cff74fa9d213e57cf94e96ebbd1e522e328",
-        "urlmon.dll": "ba25cfbe36a4f359b9dc79bcd3e0ea04d298652eb980b9fdbc44a1fb457f9514",
-        "user32.dll": "e1c9bf444800851898fc7295bfe2026002b16db7aadbecabfaec52f6502811e4",
-        "uxtheme.dll": "4fd3781550bf1552b54a85e247c2e02d90165db3ffab635908583e1efb7483b9",
+        "shfolder.dll": "c475bf70c1880b2d15fc015f7bc4fecfcf7c85065448883178c3689b3effba3d",
+        "sxs.dll": "cc3640654b08b3a6c41a2485640654878437db3cc8015c7454d09b038dcbce6b",
+        "tapi32.dll": "ae61e482ce54173d538e5597e670efe7c63da8b7884256432f20a04ec0894aa8",
+        "urlmon.dll": "c6a61cc399a3dbbeb95275006b630381d9e8fabd944b5baee65d995934ba05a4",
+        "user32.dll": "11584588be24b861da0fb9e0831fa4a3e31f20de79a04e68cc8f2d237972fda2",
+        "uxtheme.dll": "25ecbdbf4c3e1cab0c6a7666b461fa793ee3fe5b6d3ec016ca02807d30a5e3a6",
         "version.dll": "128f59c8f05685722edfa1dc8f07d8b46d2720c082851933817ef27bc1689eb5",
-        "wab32.dll": "f31b95bacaf21b7cb0615581737a373750dae6b575c5eccc3aaea4e7a6a8b205",
-        "windowscodecs.dll": "5e565b101c60d5c11cda754df6ddaa08b466bcbd7acd64da1ddbc78d2775ca68",
-        "winmm.dll": "5fbb172e1236bc0f9ae49e4f41660cff1b6b1622e6ffef7ac1a8fa49fed8b3d5",
-        "winspool.drv": "eb50d153a3d27b8f1800e025f3045fb0ba5351603b521053bf2daf37834ccbe3",
-        "wintrust.dll": "bf126f8f77bbbfe14ebe93c1735256e7f5bb44d043226ea0ae54ef26a1875f1e",
-        "ws2_32.dll": "5daf65d8be5e0b0ad8886971b539fc7cbeb19dbf62cf00b65a27788356989eaa",
-        "wsock32.dll": "7eba57eaf08c923edae972c2650a2d2a58fdc38c2644d3e77d32097f8d6abd67"
+        "wab32.dll": "f2335f05463765be57a6af208d6a184f89075264dcd64ac3e84b70076cd72531",
+        "windowscodecs.dll": "7bf2894c1410cb6c4a769e1a5c307262e3343ed13a10671b285dfcfacf783380",
+        "winmm.dll": "23d4def9aedd6f147e3e16b00eb73b570c3dfb3c037903fbc9e4a97b996f62b9",
+        "winspool.drv": "a4a75b5c293c874009a87448c4baaba039a6970443e8ee685c37ef2d50a71db5",
+        "wintrust.dll": "8b8b23300cecb75356af5f881a5a3ee5788dbfdbed066e5354773f776dc9967b",
+        "wnaspi32.dll": "c33bedfcb6c19edb97ceaef540367ca38853e0a2b8eff64d9639820342c8ade7",
+        "ws2_32.dll": "fe6b8233a0256d29b04d454b90615c7520c07a8f14af6a71d1f0a26300829550",
+        "wsock32.dll": "7f465733ec9528b498b10f8972756bb52781a22b8d49c324a5ae907c59304a0f"
       },
       "dlls": {
         "actxprxy.dll": {
@@ -30108,7 +30148,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=9 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=9 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=5 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "advcrypt.dll": {
           "attach": [
@@ -30142,7 +30182,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=3 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=3 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x0000000b=5 enosys:0x00000109=1 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "advpack.dll": {
           "attach": [
@@ -30240,7 +30280,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=11 gate_total=0 kernel_records=23 kernel_enosys=13 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=4 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=11 gate_total=0 kernel_records=28 kernel_enosys=18 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=4 allocations=2 mappings=0 shared_objects=0"
         },
         "bcrypt.dll": {
           "attach": [
@@ -30282,7 +30322,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=4 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=4 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x0000000b=5 enosys:0x00000109=1 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "cabinet.dll": {
           "attach": [
@@ -30316,7 +30356,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=3 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=3 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x0000000b=5 enosys:0x00000109=1 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "combase.dll": {
           "attach": [
@@ -30382,7 +30422,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=7 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=7 gate_total=0 kernel_records=25 kernel_enosys=16 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "comctl32.dll": {
           "attach": [
@@ -30440,7 +30480,7 @@
           "exit": 0,
           "gate_calls": 2,
           "outcome": "loaded",
-          "resources": "DONE detach=6 gate_total=2 kernel_records=173 kernel_enosys=33 server_requests=44 server_unsupported=0 console_writes=0 enosys:0x00000109=5 enosys:0x00000002=22 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000200=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=6 gate_total=2 kernel_records=179 kernel_enosys=39 server_requests=44 server_unsupported=0 console_writes=0 enosys:0x00000002=25 enosys:0x00000109=3 enosys:0x0000000b=5 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000200=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "comdlg32.dll": {
           "attach": [
@@ -30514,7 +30554,7 @@
           "exit": 0,
           "gate_calls": 2,
           "outcome": "loaded",
-          "resources": "DONE detach=8 gate_total=2 kernel_records=173 kernel_enosys=33 server_requests=44 server_unsupported=0 console_writes=0 enosys:0x00000109=5 enosys:0x00000002=22 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000200=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=8 gate_total=2 kernel_records=179 kernel_enosys=39 server_requests=44 server_unsupported=0 console_writes=0 enosys:0x00000002=25 enosys:0x00000109=3 enosys:0x0000000b=5 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000200=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "coml2.dll": {
           "attach": [
@@ -30548,7 +30588,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=3 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=3 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x0000000b=5 enosys:0x00000109=1 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "dplay.dll": {
           "attach": [
@@ -30648,7 +30688,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=9 gate_total=0 kernel_records=33 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=9 gate_total=0 kernel_records=39 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=5 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "dpwsockx.dll": {
           "attach": [
@@ -30682,7 +30722,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=3 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=3 gate_total=0 kernel_records=25 kernel_enosys=16 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "msi.dll": {
           "attach": [
@@ -30804,7 +30844,7 @@
           "exit": 0,
           "gate_calls": 2,
           "outcome": "loaded",
-          "resources": "DONE detach=14 gate_total=2 kernel_records=173 kernel_enosys=33 server_requests=44 server_unsupported=0 console_writes=0 enosys:0x00000109=5 enosys:0x00000002=22 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000200=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=14 gate_total=2 kernel_records=180 kernel_enosys=40 server_requests=44 server_unsupported=0 console_writes=0 enosys:0x00000002=25 enosys:0x00000109=3 enosys:0x0000000b=6 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000200=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "msimsg.dll": {
           "attach": [
@@ -30896,7 +30936,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=8 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=8 gate_total=0 kernel_records=25 kernel_enosys=16 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "mspatcha.dll": {
           "attach": [
@@ -30930,7 +30970,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=3 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=3 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x0000000b=5 enosys:0x00000109=1 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "msvcrt.dll": {
           "attach": [
@@ -30956,7 +30996,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=2 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=2 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x0000000b=5 enosys:0x00000109=1 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "odbccp32.dll": {
           "attach": [
@@ -30990,7 +31030,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=3 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=3 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x0000000b=5 enosys:0x00000109=1 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "ole32.dll": {
           "attach": [
@@ -31056,7 +31096,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=7 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=7 gate_total=0 kernel_records=25 kernel_enosys=16 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "oleaut32.dll": {
           "attach": [
@@ -31130,7 +31170,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=8 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=8 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=5 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "oledlg.dll": {
           "attach": [
@@ -31244,7 +31284,7 @@
           "exit": 0,
           "gate_calls": 2,
           "outcome": "loaded",
-          "resources": "DONE detach=13 gate_total=2 kernel_records=203 kernel_enosys=33 server_requests=54 server_unsupported=0 console_writes=0 enosys:0x00000109=5 enosys:0x00000002=22 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000200=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=13 gate_total=2 kernel_records=209 kernel_enosys=39 server_requests=54 server_unsupported=0 console_writes=0 enosys:0x00000002=25 enosys:0x00000109=3 enosys:0x0000000b=5 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000200=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "riched20.dll": {
           "attach": [
@@ -31326,7 +31366,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=9 gate_total=0 kernel_records=44 kernel_enosys=11 server_requests=8 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=9 gate_total=0 kernel_records=50 kernel_enosys=17 server_requests=8 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=5 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "riched32.dll": {
           "attach": [
@@ -31416,7 +31456,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=10 gate_total=0 kernel_records=50 kernel_enosys=11 server_requests=10 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=10 gate_total=0 kernel_records=56 kernel_enosys=17 server_requests=10 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=5 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "rpcrt4.dll": {
           "attach": [
@@ -31450,7 +31490,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=3 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=3 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x0000000b=5 enosys:0x00000109=1 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "rsaenh.dll": {
           "attach": [
@@ -31500,7 +31540,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=5 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=5 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x0000000b=5 enosys:0x00000109=1 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "serialui.dll": {
           "attach": [
@@ -31534,7 +31574,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=3 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=3 gate_total=0 kernel_records=25 kernel_enosys=16 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "setupapi.dll": {
           "attach": [
@@ -31592,7 +31632,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=6 gate_total=0 kernel_records=23 kernel_enosys=13 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=4 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=6 gate_total=0 kernel_records=28 kernel_enosys=18 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=4 allocations=2 mappings=0 shared_objects=0"
         },
         "shcore.dll": {
           "attach": [
@@ -31626,7 +31666,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=3 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=3 gate_total=0 kernel_records=26 kernel_enosys=17 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x0000000b=5 enosys:0x00000109=1 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "shell32.dll": {
           "attach": [
@@ -31684,7 +31724,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=6 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=6 gate_total=0 kernel_records=25 kernel_enosys=16 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "shlwapi.dll": {
           "attach": [
@@ -31734,7 +31774,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=5 gate_total=0 kernel_records=20 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=3 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=5 gate_total=0 kernel_records=25 kernel_enosys=16 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000002=6 enosys:0x00000109=1 enosys:0x0000000b=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "wininet.dll": {
           "attach": [
@@ -31800,7 +31840,7 @@
           "exit": 0,
           "gate_calls": 0,
           "outcome": "loaded",
-          "resources": "DONE detach=7 gate_total=0 kernel_records=28 kernel_enosys=12 server_requests=3 server_unsupported=3 console_writes=0 enosys:0x00000109=3 enosys:0x00000002=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+          "resources": "DONE detach=7 gate_total=0 kernel_records=33 kernel_enosys=17 server_requests=3 server_unsupported=3 console_writes=0 enosys:0x00000002=7 enosys:0x00000109=1 enosys:0x0000000b=4 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         }
       },
       "pe_sha256": {
@@ -31810,7 +31850,7 @@
         "bcrypt.dll": "201651d9e98cbcbe6d179883c6d102b8fcb12d46d9cb152dc8d4bb4217f09d97",
         "cabinet.dll": "564ca4fd2619e771c1239da371fc176d69177c063f348551b79bc3ac5b72f64c",
         "combase.dll": "5d83c319c6a4d1958fe5dfbdd1d7433c810800166153575b4f2d6a6eff9b09f2",
-        "comctl32.dll": "2a53a0928333182841b15f7395b8db48a01b9016a2194e420f7c29780b6b212b",
+        "comctl32.dll": "a95f538c2c2db4565b52b7c7cdfefd73f9510aa2cfc78f9ad148131ee9d8e1e3",
         "comdlg32.dll": "092d1a4ea28fc7eba278c1e55ee7b1b57729bfd82f523d503d234452348b1cd0",
         "coml2.dll": "d7e3e361b7b3784fe825a21c1e68784baa937cecbd062cf045d515ef435fec53",
         "dplay.dll": "ac6e6ce0d49511de530c1bc0d56973f395779008a2fbbd0939f81a791ca49ee3",
@@ -31900,7 +31940,7 @@
         "_wtoi",
         "wcscpy_s"
       ],
-      "sdk_libc_sha256": "7193728138c9aab98d98f75465aab039319b3f83c357efba744bd5013242f4a3",
+      "sdk_libc_sha256": "0f8b36f23f83629e844b5c36a9ec2bebdf2b62a0956b9752c3d634d2468fb531",
       "startup_pages_estimate": 27
     },
     "surface": [
@@ -32141,7 +32181,8 @@
       "0051-directplay-delete-player.patch": "1bdff1651173aaa9287cf4b17378bd50e969507f9f4c9f15ef53bf1bc766b982",
       "0052-directplay-group-messages.patch": "d758c90d41de8f66672466e4270a38936b7e7daa5f1b2a681e448567eb6a5659",
       "0053-directplay-session-control.patch": "531c03e2cf95fbece66594caeac45a2c806f8ee65b5bb5d56baf43b77ce8897b",
-      "0054-combase-client-rundown.patch": "18e58c3c62e2e80b4f6c45aac628b466079f15676fd2d56b3e894f76b9fcc6fd"
+      "0054-combase-client-rundown.patch": "18e58c3c62e2e80b4f6c45aac628b466079f15676fd2d56b3e894f76b9fcc6fd",
+      "0057-comctl32-animate-frames.patch": "3e1475656aa00739a7417f85701650abd5e5c6983f34188f09fd1ff9a8636298"
     },
     "strip": "llvm-objcopy --strip-all"
   },
