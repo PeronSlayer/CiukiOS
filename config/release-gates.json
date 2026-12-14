@@ -1,0 +1,378 @@
+{
+  "schema_version": 1,
+  "gates": [
+    {
+      "id": "public-t1",
+      "kind": "static image check",
+      "command": "make build-full",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "Canonical public build T1 checks; attach its successful log, no private payloads."
+    },
+    {
+      "id": "build-manifest",
+      "kind": "static image check",
+      "command": "python3 scripts/release_stable.py --version 1.0.0-beta.1 --dry-run",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "Disk/CD build manifests, clean shared source and public-input audits; gate readiness is reported separately."
+    },
+    {
+      "id": "host-sweep",
+      "kind": "host suite",
+      "command": "nice -n 19 make test-host",
+      "bindings": [
+        "source_commit"
+      ],
+      "required": true
+    },
+    {
+      "id": "f0-smoke",
+      "kind": "QEMU suite",
+      "suite": "f0-smoke",
+      "command": "python3 scripts/test/run.py f0-smoke",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "acc-t23",
+      "kind": "QEMU suite",
+      "suite": "acc-t23",
+      "command": "python3 scripts/test/run.py acc-t23",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "All 84 declared cases including the self-test, plus required live-browser evidence and DOS-extender certificates; no case selection."
+    },
+    {
+      "id": "f9-setup-install",
+      "kind": "QEMU suite",
+      "suite": "f9-setup-install",
+      "command": "python3 scripts/test/run.py f9-setup-install",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "f9-setup-real",
+      "kind": "QEMU suite",
+      "suite": "f9-setup-real",
+      "command": "python3 scripts/test/run.py f9-setup-real",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "sec-users",
+      "kind": "QEMU suite",
+      "suite": "sec-users",
+      "command": "python3 scripts/test/run.py sec-users",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "lan-t23",
+      "kind": "QEMU suite",
+      "suite": "lan-t23",
+      "command": "python3 scripts/test/run.py lan-t23",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "f6-net",
+      "kind": "QEMU suite",
+      "suite": "f6-net",
+      "command": "python3 scripts/test/run.py f6-net",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "winsock-beta",
+      "kind": "QEMU suite",
+      "suite": "winsock-beta",
+      "command": "python3 scripts/test/run.py winsock-beta",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "beta-download",
+      "kind": "QEMU suite",
+      "suite": "beta-download",
+      "command": "python3 scripts/test/run.py beta-download",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "acc-installers",
+      "kind": "QEMU suite",
+      "suite": "acc-installers",
+      "command": "python3 scripts/test/run.py acc-installers",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "f5-installers",
+      "kind": "QEMU suite",
+      "suite": "f5-installers",
+      "command": "python3 scripts/test/run.py f5-installers",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "acc-disk-resize",
+      "kind": "QEMU suite",
+      "suite": "acc-disk-resize",
+      "command": "python3 scripts/test/run.py acc-disk-resize",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "acc-files",
+      "kind": "QEMU suite",
+      "suite": "acc-files",
+      "command": "python3 scripts/test/run.py acc-files",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "acc-d3dsav",
+      "kind": "QEMU suite",
+      "suite": "acc-d3dsav",
+      "command": "python3 scripts/test/run.py acc-d3dsav",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "acc-hl",
+      "kind": "QEMU suite",
+      "suite": "acc-hl",
+      "command": "python3 scripts/test/run.py acc-hl",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "acc-starcraft",
+      "kind": "QEMU suite",
+      "suite": "acc-starcraft",
+      "command": "python3 scripts/test/run.py acc-starcraft",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "acc-worms",
+      "kind": "QEMU suite",
+      "suite": "acc-worms",
+      "command": "python3 scripts/test/run.py acc-worms",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "dos-vesa",
+      "kind": "QEMU suite",
+      "suite": "dos-vesa",
+      "command": "python3 scripts/test/run.py dos-vesa",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "dplay-lobby",
+      "kind": "QEMU suite",
+      "suite": "dplay-lobby",
+      "command": "python3 scripts/test/run.py dplay-lobby",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "f5-play",
+      "kind": "QEMU suite",
+      "suite": "f5-play",
+      "command": "python3 scripts/test/run.py f5-play",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "f5-titles",
+      "kind": "QEMU suite",
+      "suite": "f5-titles",
+      "command": "python3 scripts/test/run.py f5-titles",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "fx-batchpause",
+      "kind": "QEMU suite",
+      "suite": "fx-batchpause",
+      "command": "python3 scripts/test/run.py fx-batchpause",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "fx-dosclose",
+      "kind": "QEMU suite",
+      "suite": "fx-dosclose",
+      "command": "python3 scripts/test/run.py fx-dosclose",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
+      "id": "virtualbox-cd-boot",
+      "kind": "virtual machine import",
+      "command": "manual: virtualbox cd-boot using the canonical Setup ISO and the published VM configuration",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "Record hypervisor/version, imported configuration, exact media, observations and installed cold boots."
+    },
+    {
+      "id": "virtualbox-cd-install",
+      "kind": "virtual machine import",
+      "command": "manual: virtualbox cd-install using the canonical Setup ISO and the published VM configuration",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "Record hypervisor/version, imported configuration, exact media, observations and installed cold boots."
+    },
+    {
+      "id": "vmware-cd-boot",
+      "kind": "virtual machine import",
+      "command": "manual: vmware cd-boot using the canonical Setup ISO and the published VM configuration",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "Record hypervisor/version, imported configuration, exact media, observations and installed cold boots."
+    },
+    {
+      "id": "vmware-cd-install",
+      "kind": "virtual machine import",
+      "command": "manual: vmware cd-install using the canonical Setup ISO and the published VM configuration",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "Record hypervisor/version, imported configuration, exact media, observations and installed cold boots."
+    },
+    {
+      "id": "qemu-cd-boot",
+      "kind": "virtual machine import",
+      "command": "manual: qemu cd-boot using the canonical Setup ISO and the published VM configuration",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "Record hypervisor/version, imported configuration, exact media, observations and installed cold boots."
+    },
+    {
+      "id": "qemu-cd-install",
+      "kind": "virtual machine import",
+      "command": "manual: qemu cd-install using the canonical Setup ISO and the published VM configuration",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "Record hypervisor/version, imported configuration, exact media, observations and installed cold boots."
+    },
+    {
+      "id": "physical-early-bios",
+      "kind": "physical machine",
+      "command": "manual: boot and install the canonical Setup CD on an early BIOS PC",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "Record machine/BIOS identity, serial/disk logs, unattended self-test and installed cold boots; use different early and late PCs."
+    },
+    {
+      "id": "physical-late-bios",
+      "kind": "physical machine",
+      "command": "manual: boot and install the canonical Setup CD on an late BIOS PC",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "Record machine/BIOS identity, serial/disk logs, unattended self-test and installed cold boots; use different early and late PCs."
+    }
+  ]
+}
