@@ -3,8 +3,19 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=build/host/fs/libsetup
+real_media=()
+if (( $# )); then
+    if [[ $# != 3 || $1 != --real-media ]]; then
+        echo 'usage: host_libsetup_tests.sh [--real-media ISO DISK_IMAGE]' >&2
+        exit 2
+    fi
+    real_media=("$2" "$3")
+fi
 mkdir -p "$out"
 export PYTHONDONTWRITEBYTECODE=1
+if (( ${#real_media[@]} )); then
+    python3 tests/host/libsetup_real_media.py "$out" "${real_media[@]}"
+fi
 python3 sdk/libdisk/gen_boot.py --out "$out/libdisk_boot.c"
 nasm -f bin src/boot/ciukldr.asm -o "$out/ciukldr.bin"
 python3 - "$out" <<'PY'
@@ -18,7 +29,7 @@ out=Path(sys.argv[1])
 (out/'loader.bin').write_bytes(bi.prepare_loader((out/'ciukldr.bin').read_bytes()))
 (out/'ciukldr.bin').unlink()
 PY
-python3 tests/host/libsetup_fixture.py "$out"
+if (( ! ${#real_media[@]} )); then python3 tests/host/libsetup_fixture.py "$out"; fi
 flags=(-DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror -g -O1
        -fsanitize=address,undefined -fno-omit-frame-pointer -ffunction-sections -fdata-sections -pthread
        -Isrc/kernel/include -Isrc/kernel/fs -Isdk/libdisk/include -Isdk/libsetup/include -Itests/host)
@@ -37,6 +48,7 @@ ar rcs "$out/libsetup.a" "$out/txn.o" "$out/manifest.o" "$out/native.o" "$out/na
 clang "${flags[@]}" \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
+    src/kernel/fs/native_namespace.c src/kernel/fs/native_activation.c \
     src/kernel/fs/ntfs_fs.c src/kernel/fs/ntfs_ro.c src/kernel/fs/mount.c src/kernel/fs/pagefile.c src/kernel/fs/disklease.c \
     src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/lib/sha256.c src/kernel/lib/fmt.c \
     sdk/libdisk/disk.c sdk/libdisk/format.c sdk/libdisk/sha256.c "$out/libdisk_boot.c" \
@@ -46,6 +58,11 @@ clang "${flags[@]}" \
     sdk/libreg/registry.c \
     tests/host/fs/fake.c tests/host/libdisk_files.c tests/host/libsetup_files.c tests/host/libsetup_test.c \
     -L"$out" -lsetup -Wl,--wrap=storage_writer_start,--gc-sections -o "$out/test"
+if (( ${#real_media[@]} )); then
+    "$out/test" "$out" --real-media "${real_media[0]}" "$out/real-media.txt"
+    rm -rf "$out"
+    exit 0
+fi
 "$out/test" "$out"
 python3 tests/host/libsetup_fixture.py "$out" --native
 "$out/test" "$out" --native
