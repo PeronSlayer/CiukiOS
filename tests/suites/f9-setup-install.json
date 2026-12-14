@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "image": "full",
+  "directive": "fx-isoinstall: real CD transaction and two installed cold boots",
+  "prerequisites": ["f0-smoke"],
+  "cases": [
+    {
+      "id": "setup-install-default",
+      "kind": "setup-install",
+      "probe": "setup-install",
+      "profile": "qemu-desktop-2002",
+      "iso": "build/f0/ciukios-setup.iso",
+      "blank_disk_bytes": 4294967296,
+      "timeout": 7200,
+      "variant": "default",
+      "expected": {"evidence_kind": "setup-install"}
+    },
+    {
+      "id": "setup-install-second-disk",
+      "kind": "setup-install",
+      "probe": "setup-install",
+      "profile": "qemu-desktop-2002",
+      "iso": "build/f0/ciukios-setup.iso",
+      "blank_disk_bytes": 4294967296,
+      "timeout": 7200,
+      "variant": "second-disk",
+      "expected": {"evidence_kind": "setup-install"}
+    },
+    {
+      "id": "setup-install-interrupted",
+      "kind": "setup-install",
+      "probe": "setup-install",
+      "profile": "qemu-desktop-2002",
+      "iso": "build/f0/ciukios-setup.iso",
+      "blank_disk_bytes": 4294967296,
+      "timeout": 7200,
+      "variant": "interrupted",
+      "expected": {"evidence_kind": "setup-install"}
+    }
+  ]
+}

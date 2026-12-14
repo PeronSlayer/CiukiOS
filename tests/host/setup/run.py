@@ -80,7 +80,10 @@ def main():
         assert len(names)==len(set(names)), "duplicate exported symbol"
         # fx-l10n: the Italian frames read the compiled catalogs.
         subprocess.run(["python3","-B",str(ROOT/"scripts/l10n.py"),"compile","--out",str(folder/"locale")],check=True,stdout=subprocess.DEVNULL)
-        subprocess.run([str(binary),str(portrait),str(folder), *([flag for flag in ("--reportdest", "--source-lookup") if flag in sys.argv])],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale"),CIUKI_TEST_CD_COMPONENTS=",".join(cd_component_ids())))
+        subprocess.run([str(binary),str(portrait),str(folder), *([flag for flag in ("--reportdest", "--source-lookup", "--isoinstall") if flag in sys.argv])],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale"),CIUKI_TEST_CD_COMPONENTS=",".join(cd_component_ids())))
+        if "--isoinstall" in sys.argv:
+            print("PASS Setup installation input and bounded page/progress records (ASan/UBSan)")
+            return
         if "--source-lookup" in sys.argv:
             sys.path.insert(0,str(ROOT/"scripts/test"))
             import setup_cd

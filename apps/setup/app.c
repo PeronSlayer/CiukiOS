@@ -328,6 +328,15 @@ void st_goto(struct st_app *a, enum st_page p)
         a->countdown_deadline = now_ns(a) + (uint64_t)ST_COUNTDOWN_S * 1000000000ull;
     }
     st_page_build(a);
+    st_record(a, "[setup] page=%s", st_page_name(p));
+    if (p == ST_PAGE_DISK) {
+        for (int i = 0; i < a->disk_count; i++) if (!a->disks[i].slot && !a->disks[i].unit) {
+            st_record(a, "[setup] destination disk=0 install=%s",
+                      a->disks[i].install == ST_INSTALL_INCOMPLETE ? "incomplete" :
+                      a->disks[i].install == ST_INSTALL_DONE ? "installed" : "none");
+            break;
+        }
+    }
 }
 
 /* ---- validation of the pages that take typed answers ---- */
@@ -600,6 +609,13 @@ static int pump(struct st_app *a, int wait)
 static void cb_progress(void *ctx, const struct setup_progress *p)
 {
     struct st_app *a = ctx;
+    /* Phase changes and MiB copy boundaries only: bounded production
+     * diagnostics, without file names or account material. */
+    if (p->phase != a->progress.phase ||
+        (p->phase == SETUP_PHASE_COPY && p->bytes_done < p->bytes_total &&
+         (p->bytes_done >> 20) != (a->progress.bytes_done >> 20)))
+        st_record(a, "[setup] progress phase=%u bytes=%" PRIu64 " total=%" PRIu64,
+                  (unsigned)p->phase, p->bytes_done, p->bytes_total);
     a->progress = *p; a->progress.step = NULL;
     snprintf(a->step, sizeof(a->step), "%s", p->step ? p->step : "");
     if (p->phase == SETUP_PHASE_COPY && a->step[0]) {

@@ -29,7 +29,10 @@ class FirstbootTests(unittest.TestCase):
                             # fx-netgaps round 2: logon_session.c's network_logon.inc includes win32_adapter.h (<w32/server.h>)
                             '-I'+str(ROOT/'sdk/win32/include'),
                             *map(lambda s:str(ROOT/s),sources),'-o',str(binary)],check=True)
-            subprocess.run([binary],check=True)
+            checked=subprocess.run([binary],check=True,text=True,capture_output=True)
+            print(checked.stdout,end='')
+            self.assertIn('[firstboot] summary=ready\n',checked.stderr)
+            self.assertIn('[firstboot] state=done\n',checked.stderr)
 
     def test_engine_registration_and_frames(self):
         out=ROOT/'build/host';out.mkdir(parents=True,exist_ok=True)
