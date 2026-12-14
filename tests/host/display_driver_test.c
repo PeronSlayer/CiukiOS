@@ -144,7 +144,7 @@ const struct display_driver s3savage_driver={
 };
 int display_attempt_prepare(struct vfs *vfs,const struct display_driver *d,const struct pci_func *p,bool recovered_2d,bool *retained)
 { (void)recovered_2d;
-    CHECK(!locks && !vfs && (d==&s3savage_driver || display_driver_is_stub(d)) && p==&gpu && retained);
+    CHECK(!locks && !vfs && (d==&s3savage_driver || d==display_driver_bound() || display_driver_is_stub(d)) && p==&gpu && retained);
     attempt_prepares++; *retained=attempt_retained_fixture; return attempt_status_fixture;
 }
 /* The fake loader below is part of this file's own build and of includers that

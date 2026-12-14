@@ -2329,6 +2329,14 @@ msgid "CiukiOS is running in safe mode: only the basic drivers are loaded. Sound
 msgstr "CiukiOS è in esecuzione in modalità provvisoria: sono caricati solo i driver di base. Audio, rete, USB e scheda video accelerata sono disattivati. Per avviare normalmente, riavviare il computer."
 
 #: apps/desktop/recovery.c
+msgid "Display problem"
+msgstr "Problema dello schermo"
+
+#: apps/desktop/recovery.c
+msgid "If a display driver failed, open System Configuration, choose Selective startup and clear Load the accelerated display driver. Apply the change, then restart. CiukiOS will use the basic display driver."
+msgstr "Se un driver video non ha funzionato, apri Configurazione di sistema, scegli Avvio selettivo e deseleziona Carica il driver di visualizzazione accelerato. Applica la modifica, poi riavvia. CiukiOS userà il driver video di base."
+
+#: apps/desktop/recovery.c
 msgid "Command prompt only"
 msgstr "Solo prompt dei comandi"
 
@@ -4135,6 +4143,11 @@ msgid "Stop %s"
 msgstr "Interrompi %s"
 
 #: apps/desktop/shell_pccard.inc
+msgctxt "PC Card tray status"
+msgid "PC Card (PCMCIA)"
+msgstr "Stato PC Card (PCMCIA)"
+
+#: apps/desktop/shell_pccard.inc
 msgid "PC Card"
 msgstr "PC Card"
 
@@ -4485,8 +4498,3 @@ msgstr "Impossibile avviare il programma con gli argomenti o la cartella di lavo
 #: apps/desktop/win32_storage.inc
 msgid "CiukiOS could not complete the request for the Windows programs. Try again."
 msgstr "CiukiOS non ha potuto completare la richiesta per i programmi Windows. Riprovare."
-
-#: apps/desktop/shell_pccard.inc
-msgctxt "PC Card tray status"
-msgid "PC Card (PCMCIA)"
-msgstr "Stato PC Card (PCMCIA)"

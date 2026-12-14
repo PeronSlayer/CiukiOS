@@ -46,6 +46,7 @@ static struct {
     HDC dc;
     uint32_t family;
     int query_busy;
+    int dll_missing, dll_refuses;
     char wire[32];
     unsigned n, classic_opens, classic_probes, module_opens, module_probes, loads, contexts;
 } t;
@@ -138,6 +139,7 @@ static struct cm_device *m_device_open(cm_exchange x, void *o, const struct ciuk
 {
     struct ciuki_drm_info info;
     t.module_opens++;
+    if (t.dll_refuses) return NULL;
     return !wire(x, o, a, CIUKI_DRM_OPEN, &info) && info.driver == 19 ? &module_device : NULL;
 }
 static struct cm_device *m_device_probe(cm_exchange x, void *o, const struct ciuki_w32_render3d_args *a)
@@ -160,7 +162,7 @@ static const struct { const char *name; void *function; } exports[] = {
 #undef E
 };
 static char handle;
-void *gl_test_module_load(const char *name) { t.loads++; return !strcmp(name, "ciukigl-i740.dll") ? &handle : 0; }
+void *gl_test_module_load(const char *name) { t.loads++; return !t.dll_missing && !strcmp(name, "ciukigl-i740.dll") ? &handle : 0; }
 void *gl_test_module_symbol(void *m, const char *name)
 {
     assert(m == &handle);
@@ -213,6 +215,30 @@ int main(int argc, char **argv)
     int format = ChoosePixelFormat(t.dc, &pfd);
     assert(format && SetPixelFormat(t.dc, format, &pfd));
     t.family = !strcmp(s, "classic") ? 1u : 19u;
+    t.dll_missing=!strcmp(s,"module-missing");
+    t.dll_refuses=!strcmp(s,"module-refused");
+    if (t.dll_missing || t.dll_refuses) {
+        /* Execute the real software rasterizer after an unavailable family
+         * provider, not merely a successful selector return code. */
+        HGLRC software=wglCreateContext(t.dc);
+        assert(software && wglMakeCurrent(t.dc,software) && !gl_current()->mesa_private);
+        w32_glClearColor(1.0f,0.0f,0.0f,1.0f);
+        w32_glClear(GL_COLOR_BUFFER_BIT);
+        w32_glReadBuffer(GL_BACK);
+        unsigned char pixel[4]={0};
+        w32_glReadPixels(0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+        assert(pixel[0]==255 && pixel[1]==0 && pixel[2]==0);
+        assert(w32_glGetError()==GL_NO_ERROR);
+        assert(SwapBuffers(t.dc));
+        assert(t.loads && (t.dll_missing ? !t.module_opens : t.module_opens>0));
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(software));
+        /* Close and reopen as a full-screen application returning/restarting. */
+        software=wglCreateContext(t.dc);
+        assert(software && wglMakeCurrent(t.dc,software) && !gl_current()->mesa_private);
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(software));
+        printf("PASS %s: software context, red pixel, present, close and reopen\n",s);
+        return 0;
+    }
     if (!strcmp(s, "query-refused")) t.query_busy = 1;
     if (!strcmp(s, "module-caps")) {
         HGLRC caps = w32_gl_caps_context(t.dc);

@@ -38,6 +38,6 @@ done = subprocess.run(['clang', *flags, *map(str, units), str(small), '-lm', '-p
                       capture_output=True, text=True)
 if done.returncode:
     sys.exit(done.stderr[-4000:])
-for scenario in ('module', 'module-caps', 'classic', 'query-refused'):
+for scenario in ('module', 'module-caps', 'classic', 'query-refused', 'module-missing', 'module-refused'):
     subprocess.run([str(binary), scenario], check=True, timeout=120)
 print('PASS wgl module open: QUERY first, then one OPEN through the module the reply names')
