@@ -4,6 +4,7 @@
 #include "../../sdk/libsetup/internal.h"
 #include "native_namespace.h"
 #include "libsetup_model.inc"
+#include "libsetup_security.h"
 #include <strings.h>
 #include <errno.h>
 #include <ciuki/devices.h>
@@ -27,6 +28,7 @@ int st_error_capture_begin(void);
 int st_error_capture_end(char *,unsigned);
 static size_t heap_live,heap_peak;
 static bool native_fixture;
+static bool security_fixture;
 /* Optional read-only source mounted directly from the lead's real ISO. */
 static struct vfs_table *real_source;
 void *st_test_malloc(size_t n) {
@@ -47,6 +49,8 @@ static struct {
     bool corrupt,corrupted,missing,different_disc,hash_mismatch,nics,bad_template,alias_mismatch;
     uint32_t generation;
     uint64_t time_ms,removed_at;
+    uint64_t completed_bytes;
+    uint32_t completed_files;
     unsigned tray_opens,restarts,configure_calls;
     int restart_busy,power_progress,power_queries;
     bool removed,remove_in_copy,cancel_error;
@@ -82,7 +86,9 @@ static int s_open(void *ctx,char d,const char *p,bool writing)
         return h+1000;
     }
     char path[272]; path_of(path,sizeof(path),d,p);
-    int h=vfs_open(&H.table,path,writing ? VFS_READ|VFS_WRITE|VFS_CREATE|VFS_TRUNCATE : VFS_READ,VFS_DENY_NONE,FAT_ATTR_ARCHIVE);
+    char full[280]; snprintf(full,sizeof(full),"/mnt/%c/%s",d-'A'+'a',p);
+    int h=security_fixture ? st_security_open(full,writing ? O_WRONLY|O_CREAT|O_TRUNC : O_RDONLY) :
+        vfs_open(&H.table,path,writing ? VFS_READ|VFS_WRITE|VFS_CREATE|VFS_TRUNCATE : VFS_READ,VFS_DENY_NONE,FAT_ATTR_ARCHIVE);
     if(h>=0)S.opens++;
     if(h>=0)snprintf(S.paths[h],260,"%s",p);
     return h;
@@ -109,22 +115,25 @@ static int s_read(void *ctx,int h,void *buf,unsigned n)
         if(r>0 && ((S.different_disc && S.generation>1 && !strcasecmp(p,ST_RELEASE)) || (S.hash_mismatch && strstr(p,"Long filename number 003")))) ((uint8_t *)buf)[0]^=1;
         return r;
     }
+    if(security_fixture)return st_security_read(h,buf,n);
     size_t done=0; int e=vfs_read(&H.table,h,buf,n,&done); return e ? e : (int)done;
 }
 static int s_write(void *ctx,int h,const void *buf,unsigned n)
 {
     (void)ctx;
     if(S.phase==SETUP_PHASE_COPY && S.write_error)return S.write_error;
+    if(security_fixture)return st_security_write(h,buf,n);
     size_t done=0; int e=vfs_write(&H.table,h,buf,n,&done); return e ? e : (int)done;
 }
 static int s_seek(void *ctx,int h,uint64_t offset)
 {
     (void)ctx; uint64_t position;
     if(h>=1000)return real_source ? vfs_seek(real_source,h-1000,(int64_t)offset,VFS_SEEK_SET,&position) : st_hseek(h-1000,offset);
+    if(security_fixture)return st_security_seek(h,offset);
     return vfs_seek(&H.table,h,(int64_t)offset,VFS_SEEK_SET,&position);
 }
-static int s_sync(void *ctx,int h) { (void)ctx; return S.phase==SETUP_PHASE_COPY && S.sync_error ? S.sync_error : vfs_commit(&H.table,h); }
-static int s_close(void *ctx,int h) { (void)ctx; S.opens--; return h>=1000 ? real_source ? vfs_close(real_source,h-1000) : st_hclose(h-1000) : vfs_close(&H.table,h); }
+static int s_sync(void *ctx,int h) { (void)ctx; return S.phase==SETUP_PHASE_COPY && S.sync_error ? S.sync_error : security_fixture ? st_security_sync(h) : vfs_commit(&H.table,h); }
+static int s_close(void *ctx,int h) { (void)ctx; S.opens--; return h>=1000 ? real_source ? vfs_close(real_source,h-1000) : st_hclose(h-1000) : security_fixture ? st_security_close(h) : vfs_close(&H.table,h); }
 static int s_info(void *ctx,char d,const char *p,struct st_info *out)
 {
     (void)ctx; memset(out,0,sizeof(*out));
@@ -147,13 +156,18 @@ static int s_info(void *ctx,char d,const char *p,struct st_info *out)
         if(sscanf(base,"Long filename number %u.bin",&i)==1)out->attr=i%2 ? 33 : 38;
         return 0;
     }
+    if(security_fixture)return st_native_platform()->info(ctx,d,p,out);
     char path[272]; path_of(path,sizeof(path),d,p); struct fat_entry f;
     int e=vfs_stat(&H.table,path,&f); if(e)return e;
     out->size=f.size; out->attr=f.attr; snprintf(out->name,sizeof(out->name),"%s",f.name); return 0;
 }
-static int s_mkdir(void *ctx,char d,const char *p) { return b_mkdir(ctx,d,p); }
+static int s_mkdir(void *ctx,char d,const char *p) {
+    if(security_fixture) { char full[280]; snprintf(full,sizeof(full),"/mnt/%c/%s",d-'A'+'a',p); return st_security_mkdir(full); }
+    return b_mkdir(ctx,d,p);
+}
 static int s_attrib(void *ctx,char d,const char *p,uint8_t attr)
-{ (void)ctx; char path[272]; path_of(path,sizeof(path),d,p); return vfs_attrib(&H.table,path,attr); }
+{ if(security_fixture)return st_native_platform()->attrib(ctx,d,p,attr);
+  (void)ctx; char path[272]; path_of(path,sizeof(path),d,p); return vfs_attrib(&H.table,path,attr); }
 static int s_cluster(void *ctx,char d,const char *p,uint32_t index,uint64_t *lba)
 {
     (void)ctx; char path[272]; path_of(path,sizeof(path),d,p); struct fat_entry f;
@@ -231,11 +245,11 @@ int st_native_mkdir(const char *full,unsigned mode) {
 int st_native_rename(const char *from,const char *to) {
     char a,b;const char *first,*second;int e=native_path(from,&a,&first);if(!e)e=native_path(to,&b,&second);
     char source[272],dest[272];if(!e)path_of(source,sizeof(source),a,first);if(!e)path_of(dest,sizeof(dest),b,second);
-    if(!e)e=vfs_rename(&H.table,source,dest);if(e){errno=-e;return -1;}return 0;
+    if(!e)e=security_fixture ? st_security_rename(from,to) : vfs_rename(&H.table,source,dest);if(e){errno=-e;return -1;}return 0;
 }
 int st_native_unlink(const char *full) {
     char d;const char *rel;int e=native_path(full,&d,&rel);char path[272];if(!e)path_of(path,sizeof(path),d,rel);
-    if(!e)e=vfs_delete(&H.table,path);if(e){errno=-e;return -1;}return 0;
+    if(!e)e=security_fixture ? st_security_unlink(full) : vfs_delete(&H.table,path);if(e){errno=-e;return -1;}return 0;
 }
 /* The atomic settings writer (cfg_write_at) creates its temporary with mkstemp and sets FD_CLOEXEC:
  * both go to the model volume like every other call of that object. */
@@ -251,6 +265,8 @@ long st_native_time(long *out) { if(out)*out=1792700000;return 1792700000; }
 int ciuki_devices(struct ciuki_devices_info *d) { d->count=0;return 0; }
 int st_test_devctl(int h,uint32_t op,void *data,uint32_t bytes)
 {
+    if(security_fixture && h<128 && (op==CIUKI_SETUP_FAT_QUERY || op==CIUKI_SETUP_FAT_ATTRIB))
+        return st_security_devctl(h,op,data,bytes);
     if(h==2001 && op==MEDIA_CD_STATE) {
         struct ciuki_media_cd_state *m=data; m->present=m->mounted=m->slot==1; m->drive=3;
         m->generation=S.generation; m->state=S.removed ? CIUKI_CD_NO_MEDIUM : CIUKI_CD_READY; return 0;
@@ -317,6 +333,10 @@ static struct disk_backend diskio;
 static void on_progress(void *ctx,const struct setup_progress *p)
 {
     (void)ctx; S.phase=p->phase;
+    if(p->phase==SETUP_PHASE_COPY) { S.completed_bytes=p->bytes_done; S.completed_files=p->files_done; }
+    /* The real-media run checks cumulative I/O counts, not the fake disk's
+     * bounded diagnostic trace. Reuse that trace between progress points. */
+    if(real_source && security_fixture) { S.m.head.events=0; S.m.vol.events=0; }
     if(S.remove_in_copy && p->phase==SETUP_PHASE_COPY)S.removed=true;
     if(S.fail_flush_phase && p->phase==S.fail_flush_phase) {
         H.fail_op=DISK_FLUSH; H.fail_after=1; H.fail_result=-EIO; H.op_calls=0;
@@ -332,6 +352,25 @@ static enum setup_decision on_error(void *ctx,const struct setup_error *e)
     return S.retries++<SETUP_RETRY_MAX ? SETUP_DECISION_RETRY : SETUP_DECISION_CANCEL;
 }
 static const struct setup_callbacks callbacks={on_progress,on_error,on_cancel,NULL};
+/* libdisk's post-publication files use the same attributed native paths as
+ * libsetup in the security regression, including its initial SETUP.STATE. */
+static int secure_disk_write(void *ctx,char d,const char *p,const void *data,uint32_t bytes)
+{
+    int h=s_open(ctx,d,p,true); if(h<0)return h;
+    int n=s_write(ctx,h,data,bytes),e=n<0 ? n : (unsigned)n!=bytes ? -EIO : s_sync(ctx,h);
+    int c=s_close(ctx,h); return e ? e : c;
+}
+static int secure_disk_read(void *ctx,char d,const char *p,void *data,uint32_t bytes)
+{
+    int h=s_open(ctx,d,p,false); if(h<0)return h;
+    int n=s_read(ctx,h,data,bytes),e=s_close(ctx,h); return n<0 ? n : e ? e : n;
+}
+static void enable_security(void)
+{
+    char boot[1024]; snprintf(boot,sizeof(boot),"%s/security-boot.img",work);
+    st_security_start(&H.s->vfs,&H.s->cache,boot); security_fixture=true;
+    diskio.mkdir=s_mkdir; diskio.write_file=secure_disk_write; diskio.read_file=secure_disk_read;
+}
 static void begin(uint64_t capacity)
 {
     memset(&S,0,sizeof(S)); S.generation=1;
@@ -345,6 +384,7 @@ static void begin(uint64_t capacity)
 static void end(void)
 {
     CHECK(S.opens==0 && heap_live==0);
+    if(security_fixture) { st_security_stop(); security_fixture=false; }
     H.s->vfs.ro_volumes[3]=NULL; stop();
     if(native_fixture) {
         /* One generated volume is consumed by native_image_test next. */
@@ -782,6 +822,24 @@ static void test_target_n(void)
     end();model_close(&other);
     puts("PASS fx-isosata Setup transaction: target 14, disk 0 unchanged, correct lease released");
 }
+static void test_security_transaction(void)
+{
+    struct setup_answers a=answers(); struct setup_plan p;
+    a.components=SETUP_COMP_SYSTEM|SETUP_COMP_SOURCES;
+    begin(2097152);
+    enable_security();
+    OK(setup_txn_prepare(&a,&p)); CHECK(!S.m.head.writes && !S.m.vol.writes);
+    int e=setup_txn_execute(&p,&callbacks,NULL);
+    if(e) {
+        struct setup_error last; OK(setup_txn_last_error(&last));
+        fprintf(stderr,"fx-isocopy transaction: class=%u errno=%d phase=%u path=%s\n",last.cls,last.err,last.phase,last.path);
+        for(unsigned i=0;i<nrecords && i<256;i++)fprintf(stderr,"%s\n",records[i]);
+    }
+    OK(e);
+    st_security_verify();
+    puts("PASS fx-isocopy: entire native manifest copied and verified by libsetup through production Setup metadata syscalls");
+    end();
+}
 int main(int argc,char **argv)
 {
     if(argc==5 && !strcmp(argv[2],"--real-media")) {
@@ -829,7 +887,7 @@ int main(int argc,char **argv)
         CHECK(vfs_stat(&H.table,"E:/Windows",&e)==-ENOENT);
         CHECK(vfs_stat(&H.table,"E:/SOURCES",&e)==-ENOENT);
         OK(vfs_stat(&H.table,"E:/System",&e)); CHECK((e.attr&6)==6);
-        end(); free(H.log_data);
+        end(); test_security_transaction(); free(H.log_data);
         puts("PASS native Setup: real transaction, configuration, origin-2 seed, native profile container and marker");
         return 0;
     }

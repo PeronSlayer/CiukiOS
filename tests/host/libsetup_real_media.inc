@@ -1,6 +1,6 @@
 /* Real CD regression: no image copy or source writes. Mount the actual ISO
  * and its embedded FAT partition with the production readers and layout views,
- * then run the production read-only transaction planner on a blank target.
+ * then run the complete production transaction on a blank synthetic target.
  * SPDX-License-Identifier: GPL-2.0-only */
 static struct {
     int fd;
@@ -64,6 +64,13 @@ static void test_real_media(const char *iso,const char *metadata)
     CHECK(!S.m.head.writes && !S.m.vol.writes && !source.dev.write);
     printf("PASS real ISO Setup prepare: default components=0x%x, physical /System attr=0x%x, view attr=0x%x, payload=%llu, no writes\n",
         plan.components,raw.attr,view.attr,(unsigned long long)plan.payload_bytes);
+    enable_security();
+    e=setup_txn_execute(&plan,&callbacks,NULL);
+    if(e) { struct setup_error last; OK(setup_txn_last_error(&last));
+        fprintf(stderr,"real ISO execute: class=%u errno=%d phase=%u path=%s\n",last.cls,last.err,last.phase,last.path); }
+    OK(e); CHECK(!S.opens && !source.dev.write);
+    printf("PASS fx-isocopy real ISO: entire selected plan copied, final attributes and raw SHA-256 verified; components=0x%x files=%u bytes=%llu\n",
+        plan.components,S.completed_files,(unsigned long long)S.completed_bytes);
     real_source=NULL; end(); free(H.log_data);
     vfs_table_destroy(&source.table); native_layout_release(&source.vfs);
     OK(vfs_detach(&source.vfs,2)); OK(vfs_detach(&source.vfs,3));

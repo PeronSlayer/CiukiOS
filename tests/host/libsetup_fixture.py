@@ -20,7 +20,8 @@ if '--native' in sys.argv:
     root = Path(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location('setup_image', root/'scripts/native_layout_image.py')
     image = importlib.util.module_from_spec(spec); spec.loader.exec_module(image)
-    paths = ['/system/VMM.ELF', '/System/HWPROF.CFG', '/System/DOSBOOT.CFG', '/System/DOS/KERNEL.SYS',
+    paths = ['/Documents/Developer/API/ciuki-abi.h.txt',
+             '/system/VMM.ELF', '/System/HWPROF.CFG', '/System/DOSBOOT.CFG', '/System/DOS/KERNEL.SYS',
              '/System/DOS/COMMAND.COM', '/system/SFC.LST', '/system/SETUP.LST', '/System/BUILD.TXT',
              '/System/Win32/kernel32.dll', '/System/Win16/KRNL386.EXE', '/System/Services/accounts',
              '/system/licenses/GPL-2.0.txt', '/system/fonts/ui.ttf', '/system/icons/computer.png',

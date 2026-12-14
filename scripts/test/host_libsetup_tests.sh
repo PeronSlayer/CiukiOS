@@ -12,6 +12,8 @@ if (( $# )); then
     real_media=("$2" "$3")
 fi
 mkdir -p "$out"
+truncate -s 16M "$out/security-boot.img"
+mkfs.fat --invariant -F 16 "$out/security-boot.img" >/dev/null
 export PYTHONDONTWRITEBYTECODE=1
 if (( ${#real_media[@]} )); then
     python3 tests/host/libsetup_real_media.py "$out" "${real_media[@]}"
@@ -37,6 +39,7 @@ clang "${flags[@]}" -include tests/host/libsetup_alloc.h -c sdk/libsetup/txn.c -
 for unit in manifest; do
     clang "${flags[@]}" -c "sdk/libsetup/$unit.c" -o "$out/$unit.o"
 done
+clang "${flags[@]}" -c tests/host/libsetup_security.c -o "$out/security.o"
 clang "${flags[@]}" -Dopen=st_native_open -Dread=st_native_read -Dwrite=st_native_write \
     -Dlseek=st_native_seek -Dfsync=st_native_sync -Dclose=st_native_close -Dmkdir=st_native_mkdir \
     -Dtime=st_native_time -c sdk/libsetup/native.c -o "$out/native.o"
@@ -49,14 +52,17 @@ clang "${flags[@]}" \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
     src/kernel/fs/native_namespace.c src/kernel/fs/native_activation.c \
+    src/kernel/fs/security_policy.c src/kernel/fs/security_path.c src/kernel/fs/native_policy.c \
+    src/kernel/fs/owner.c src/kernel/fs/owner_wire.c src/kernel/fs/owner_store.c src/kernel/fs/owner_checkpoint.c src/kernel/fs/owner_roots.c \
     src/kernel/fs/ntfs_fs.c src/kernel/fs/ntfs_ro.c src/kernel/fs/mount.c src/kernel/fs/pagefile.c src/kernel/fs/disklease.c \
-    src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/lib/sha256.c src/kernel/lib/fmt.c \
+    src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/lib/sha256.c \
     sdk/libdisk/disk.c sdk/libdisk/format.c sdk/libdisk/sha256.c "$out/libdisk_boot.c" \
     apps/setup/inf.c apps/setup/catalog.c apps/desktop/settings.c apps/desktop/theme.c apps/control/configuration.c src/kernel/net/config.c \
     apps/setup/accounts.c apps/accounts/crypto.c apps/accounts/codec.c apps/accounts/bootstrap.c apps/accounts/persist.c \
     src/kernel/lib/tzrule.c \
     sdk/libreg/registry.c \
-    tests/host/fs/fake.c tests/host/libdisk_files.c tests/host/libsetup_files.c tests/host/libsetup_test.c \
+    tests/host/fs/fake.c tests/host/proc/signal_legacy.c tests/host/proc/desktop_legacy.c \
+    tests/host/libdisk_files.c tests/host/libsetup_files.c tests/host/libsetup_test.c "$out/security.o" \
     -L"$out" -lsetup -Wl,--wrap=storage_writer_start,--gc-sections -o "$out/test"
 if (( ${#real_media[@]} )); then
     "$out/test" "$out" --real-media "${real_media[0]}" "$out/real-media.txt"
