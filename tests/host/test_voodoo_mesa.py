@@ -142,9 +142,10 @@ class VoodooMesa(unittest.TestCase):
             members = [archives['core'], archives['fx-' + chip], archives['glue-' + chip], glide]
             symbols = run(['llvm-nm', '--defined-only', '--extern-only', '--format=posix', *members]).stdout
             names = re.findall(r'^_?(cg_ini_\w+|cm_voodoo_ini_\w+|cm_voodoo_sst1_getenv)\s+[A-Z]\s', symbols, re.M)
-            want_ini = ('cg_ini_parse', 'cg_ini_destroy', 'cg_ini_get', 'cg_ini_detect', 'cg_ini_run',
+            want_ini = ('cg_ini_parse', 'cg_ini_destroy', 'cg_ini_get', 'cg_ini_source', 'cg_ini_detect', 'cg_ini_run',
                         'cg_ini_has_dac', 'cg_ini_manufacturer', 'cg_ini_device',
-                        'cm_voodoo_ini_get', 'cm_voodoo_ini_reset')
+                        'cg_ini_hardware_detect', 'cg_ini_hardware_run',
+                        'cm_voodoo_ini_get', 'cm_voodoo_ini_reset', 'cm_voodoo_ini_configuration')
             self.assertEqual(sorted(names), sorted(want_ini + (('cm_voodoo_sst1_getenv',) if chip == 'sst1' else ())),
                              (chip, names))
             print(f'{chip}: nm original INI external symbols each defined once across Mesa core/fx/glue/Glide archives', flush=True)

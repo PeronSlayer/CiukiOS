@@ -62,6 +62,91 @@ typedef int FxBool;
 #include "gen/ini_cvg_upstream.h"
 #endif
 
+static uint32_t ini_hw_read(struct cg_ini *c, unsigned offset)
+{
+    uint32_t value = 0;
+    if (!c->error) c->error = c->hardware.read(c->hardware.ctx, offset, &value);
+    return value;
+}
+static void ini_hw_write(struct cg_ini *c, unsigned offset, uint32_t value)
+{
+    if (!c->error) c->error = c->hardware.write(c->hardware.ctx, offset, value);
+}
+static uint32_t ini_hw_config_read(struct cg_ini *c, unsigned offset)
+{
+    uint32_t value = 0;
+    if (!c->error) c->error = c->hardware.config_read(c->hardware.ctx, offset, &value);
+    return value;
+}
+static void ini_hw_config_write(struct cg_ini *c, unsigned offset, uint32_t value)
+{
+    if (!c->error) c->error = c->hardware.config_write(c->hardware.ctx, offset, value);
+}
+static void ini_hw_idle(struct cg_ini *c)
+{
+    if (!c->error) c->error = c->hardware.idle(c->hardware.ctx);
+}
+/* Only the integer MHz key is consumed by these original functions. PLL
+ * arithmetic is absent from the INI branch, as it is in original Glide. */
+struct ini_hw_clock { unsigned freq; };
+#include "gen/ini_sst1_hardware.h"
+#include "gen/ini_cvg_hardware.h"
+
+static int hardware_dac_read(void *opaque, unsigned address, uint32_t *value)
+{
+    struct cg_ini *c = opaque;
+    *value = c->sst1 ? ini_sst1_sst1InitDacRd(c, NULL, address) : ini_cvg_sst1InitDacRd(c, NULL, address);
+    return c->error;
+}
+static int hardware_dac_write(void *opaque, unsigned address, uint32_t value)
+{
+    struct cg_ini *c = opaque;
+    if (c->sst1) ini_sst1_sst1InitDacWr(c, NULL, address, value);
+    else ini_cvg_sst1InitDacWr(c, NULL, address, value);
+    return c->error;
+}
+static int hardware_bind(struct cg_ini *c, const struct cg_ini_hardware *hardware)
+{
+    if (!c || !hardware || !hardware->read || !hardware->write || !hardware->config_read ||
+        !hardware->config_write || !hardware->idle || !cg_ini_has_dac(c)) return -22;
+    c->hardware = *hardware;
+    c->dac = (struct cg_ini_dac){c, hardware_dac_read, hardware_dac_write};
+    c->error = 0;
+    return 0;
+}
+static int hardware_end(struct cg_ini *c, int ok)
+{
+    c->hardware = (struct cg_ini_hardware){0};
+    c->dac = (struct cg_ini_dac){0};
+    return c->error ? c->error : ok ? 0 : -19;
+}
+int cg_ini_hardware_detect(struct cg_ini *c, const struct cg_ini_hardware *hardware)
+{
+    int e = hardware_bind(c, hardware);
+    if (e) return e;
+    /* A non-null private token passes the original base validity test. All
+     * actual accesses have been replaced with checked offset callbacks. */
+    int ok = c->sst1 ? ini_sst1_sst1InitDacDetect(c, c) : ini_cvg_sst1InitDacDetect(c, c);
+    return hardware_end(c, ok);
+}
+int cg_ini_hardware_run(struct cg_ini *c, const struct cg_ini_hardware *hardware, enum cg_ini_program kind,
+                        unsigned width, unsigned height, unsigned refresh, unsigned video16)
+{
+    if (kind != CG_INI_VIDEO && kind != CG_INI_MEMCLOCK && kind != CG_INI_VIDEOMODE) return -22;
+    int e = hardware_bind(c, hardware);
+    if (e) return e;
+    struct ini_hw_clock clock = {width};
+    int ok;
+    if (kind == CG_INI_VIDEO)
+        ok = c->sst1 ? ini_sst1_sst1InitSetVidClkINI(c, c, width, height, refresh, video16) :
+                       ini_cvg_sst1InitSetVidClkINI(c, c, width, height, refresh, video16);
+    else if (kind == CG_INI_MEMCLOCK)
+        ok = c->sst1 ? ini_sst1_sst1InitSetGrxClkINI(c, c, &clock) : ini_cvg_sst1InitSetGrxClkINI(c, c, &clock);
+    else
+        ok = c->sst1 ? ini_sst1_sst1InitSetVidModeINI(c, c, width) : ini_cvg_sst1InitSetVidModeINI(c, c, width);
+    return hardware_end(c, ok);
+}
+
 void cg_ini_destroy(struct cg_ini *c)
 {
     if (!c) return;
@@ -108,6 +193,10 @@ int cg_ini_parse(const struct cg_ini_memory *memory, int sst1, const char *text,
         cg_ini_destroy(c); return error;
     }
     ini_free(c, buffer);
+    c->source = ini_alloc(c, bytes + 1u);
+    if (!c->source) { int error = c->error; cg_ini_destroy(c); return error; }
+    memcpy(c->source, text, bytes);
+    c->source_bytes = bytes;
     *out = c;
     return 0;
 }
@@ -123,6 +212,11 @@ const char *cg_ini_get(const struct cg_ini *c, const char *name)
     for (sst1InitEnvVarStruct *v = c->envVarsBase; v; v = v->nextVar)
         if (!strcmp(key, v->envVariable)) return v->envValue;
     return NULL;
+}
+const char *cg_ini_source(const struct cg_ini *c, size_t *bytes)
+{
+    if (bytes) *bytes = c ? c->source_bytes : 0;
+    return c ? c->source : NULL;
 }
 int cg_ini_has_dac(const struct cg_ini *c) { return c && c->dacStructBase != NULL; }
 static int dac_bind(struct cg_ini *c, const struct cg_ini_dac *dac)

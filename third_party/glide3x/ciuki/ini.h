@@ -31,6 +31,8 @@ void cg_ini_destroy(struct cg_ini *);
  * Returned storage remains valid until destroy. First duplicate wins, as
  * the original list search. */
 const char *cg_ini_get(const struct cg_ini *, const char *name);
+/* Immutable original input, for the copied kernel configuration request. */
+const char *cg_ini_source(const struct cg_ini *, size_t *bytes);
 int cg_ini_has_dac(const struct cg_ini *);
 /* The complete original detect search and six-operation interpreter.
  * A read-check mismatch returns -19; callback errors retain their errno.
@@ -45,4 +47,19 @@ int cg_ini_run(struct cg_ini *, const struct cg_ini_dac *, enum cg_ini_program,
                unsigned width, unsigned height, unsigned refresh, unsigned video16);
 const char *cg_ini_manufacturer(const struct cg_ini *);
 const char *cg_ini_device(const struct cg_ini *);
+/* Kernel-owned register interface. No client address is accepted. The
+ * original DAC transactions bracket remapping/reset/refresh and use these
+ * checked callbacks for every access. An error suppresses later accesses;
+ * the owner must then perform its relay-safe fault exit, never resume it. */
+struct cg_ini_hardware {
+    void *ctx;
+    int (*read)(void *, unsigned offset, uint32_t *);
+    int (*write)(void *, unsigned offset, uint32_t);
+    int (*config_read)(void *, unsigned offset, uint32_t *);
+    int (*config_write)(void *, unsigned offset, uint32_t);
+    int (*idle)(void *);
+};
+int cg_ini_hardware_detect(struct cg_ini *, const struct cg_ini_hardware *);
+int cg_ini_hardware_run(struct cg_ini *, const struct cg_ini_hardware *, enum cg_ini_program,
+                        unsigned width, unsigned height, unsigned refresh, unsigned video16);
 #endif

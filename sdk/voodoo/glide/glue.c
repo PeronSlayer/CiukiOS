@@ -875,6 +875,23 @@ int cm_voodoo_glide_sync(void)
     return stream_flush();
 }
 static int board_known;
+static int configured_call(unsigned command, void *record, uint32_t bytes)
+{
+    uint32_t text_bytes = 0;
+    const char *text = cm_voodoo_ini_configuration(&text_bytes);
+    if (!text) return call(command, record, bytes);
+    if (!text_bytes || text_bytes > CM_VOODOO_INI_MAX_TEXT) return -E_INVAL;
+    uint32_t size = (uint32_t)sizeof(struct cm_voodoo_ini) + text_bytes;
+    struct cm_voodoo_ini *request = calloc(1, size);
+    if (!request) return -12;
+    if (command == CM_VOODOO_OPEN) memcpy(&request->open, record, sizeof(request->open));
+    request->text_bytes = text_bytes;
+    memcpy(request->text, text, text_bytes);
+    int e = call(command == CM_VOODOO_OPEN ? CM_VOODOO_OPEN_INI : CM_VOODOO_QUERY_INI, request, size);
+    if (!e) memcpy(record, &request->info, sizeof(request->info));
+    free(request);
+    return e;
+}
 int cm_voodoo_glide_board(void)
 {
     if (!io.call || !io.board) return -E_NODEV;
@@ -886,7 +903,7 @@ int cm_voodoo_glide_board(void)
      * sst1InitFillDeviceInfo + sst1InitGetDeviceInfo, voodoo_owner_detect),
      * run once on an idle board as grGlideInit runs it (cvg gpci.c:432-476
      * _grSstDetectResources, sst1 init/init.c:155-163); no OPEN is needed. */
-    int e = call(CM_VOODOO_QUERY, &q, sizeof(q));
+    int e = configured_call(CM_VOODOO_QUERY, &q, sizeof(q));
     if (e) return e;
     if (!q.fbi_mb || !q.tmus) return -E_NODEV;
     info = q;
@@ -915,7 +932,7 @@ int cm_voodoo_glide_open(uint32_t width, uint32_t height, uint32_t refresh, uint
     union { struct cm_voodoo_open o; struct cm_voodoo_info i; } u;
     memset(&u, 0, sizeof(u));
     u.o = (struct cm_voodoo_open){width, height, refresh, ncol, naux, io.open_flags};
-    int e = call(CM_VOODOO_OPEN, &u, sizeof(u.i));
+    int e = configured_call(CM_VOODOO_OPEN, &u, sizeof(u.i));
     if (e) return e;
     info = u.i;
     board_known = 1;

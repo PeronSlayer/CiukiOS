@@ -55,7 +55,7 @@ struct vm {
     int cvg, dac, tmus, fb_mb, tmu_mb[2], revision, hang;
     uint32_t cfg[64];
     uint32_t vclk_enable_writes, vclk_disable_writes, init_enable_writes;
-    uint32_t enable_log[64]; unsigned enable_log_n;
+    uint32_t enable_log[256]; unsigned enable_log_n;
     uint32_t fbi[256], tmu[3][256];
     uint32_t fbi_init6;
     /* DAC */
@@ -111,7 +111,10 @@ static void vm_cfg_write(void *c, uint32_t at, uint32_t v)
     }
     if (at == VD_PCI_VCLK_ENABLE) { m->vclk_enable_writes++; return; }
     if (at == VD_PCI_VCLK_DISABLE) { m->vclk_disable_writes++; return; }
-    if (at == VD_PCI_INIT_ENABLE) { m->init_enable_writes++; if (m->enable_log_n < 64) m->enable_log[m->enable_log_n++] = v; }
+    if (at == VD_PCI_INIT_ENABLE) {
+        m->init_enable_writes++;
+        if (m->enable_log_n < sizeof(m->enable_log)/sizeof(m->enable_log[0])) m->enable_log[m->enable_log_n++] = v;
+    }
     m->cfg[(at >> 2) & 63] = v;
 }
 static uint32_t vm_enable(const struct vm *m) { return m->cfg[VD_PCI_INIT_ENABLE >> 2]; }

@@ -40,4 +40,5 @@ int cm_voodoo_glide_relay_wanted(void);
  * Reset after the last user of a binding retires. */
 const char *cm_voodoo_ini_get(const char *name);
 void cm_voodoo_ini_reset(void);
+const char *cm_voodoo_ini_configuration(uint32_t *bytes);
 #endif

@@ -46,6 +46,36 @@ class VoodooIni(unittest.TestCase):
 
     def test_source_and_generated_views(self):
         run([sys.executable, '-B', PORT / 'generate_ini.py', '--check'])
+        run([sys.executable, '-B', PORT / 'generate_ini_hardware.py', '--check'])
+
+    def test_actual_hardware_transactions(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        spec = importlib.util.spec_from_file_location('voodoo_hardware_recipe', ROOT / 'sdk/voodoo/glide/recipe.py')
+        recipe = importlib.util.module_from_spec(spec); spec.loader.exec_module(recipe)
+        glue = ROOT / 'sdk/voodoo/glide/glue.c'
+        binary = OUT / 'hardware'
+        root = OUT / 'glide-root.c'
+        # No Glide drawing entry executes; only its lock-presence pointer
+        # is consulted by the native close path. Match the actual type.
+        root.write_text('#include "glide.h"\n#include "fxglide.h"\nstruct _GlideRoot_s _GlideRoot;\n')
+        run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+             '-Wno-unused-function', '-Wno-unused-parameter', '-Wno-pointer-to-int-cast', '-Wno-int-to-pointer-cast',
+             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-I', ROOT,
+             '-I', ROOT / 'src/kernel/include', *recipe.flags(ROOT, 'cvg', glue),
+             ROOT / 'tests/host/voodoo_ini_hardware_test.c', root, glue, ROOT / 'sdk/voodoo/glide/ini.c',
+             *[ROOT / 'src/kernel/drivers/video/voodoo' / (name + '.c')
+               for name in ('voodoo_owner', 'voodoo_verify', 'voodoo_hw')], '-lm', '-o', binary])
+        run([binary, ROOT / 'third_party/glide3x/glide3x/cvg/init/voodoo2.ini'])
+        names = [row.split()[-1] for row in subprocess.check_output(['nm', '-g', '--defined-only', binary], text=True).splitlines()
+                 if row.split()]
+        for prefix in ('cg_ini_', 'voodoo_ini_'):
+            for suffix in ('parse', 'destroy', 'source', 'get', 'has_dac', 'detect', 'run',
+                           'manufacturer', 'device', 'hardware_detect', 'hardware_run'):
+                # gc-sections discards unneeded entries, but no duplicate can
+                # be hidden by archive extraction: these are direct objects.
+                self.assertLessEqual(names.count(prefix + suffix), 1)
+        print('nm: separate kernel/client original-source namespaces, no duplicate external definition PASS', flush=True)
 
     def test_original_parsers_and_client_loader(self):
         OUT.mkdir(parents=True, exist_ok=True)

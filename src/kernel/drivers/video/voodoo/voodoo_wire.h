@@ -28,6 +28,8 @@ enum {
     /* fx-voodoo12 round 2 (Glide client glue, sdk/voodoo/glide): */
     CM_VOODOO_READ_BUFFER,     /* in: cm_voodoo_read_buffer; out: 16-bit rows of the named buffer (grLfbLock READ_ONLY,
                                   grLfbReadRegion: front, back or aux, lfbMode read select) */
+    CM_VOODOO_QUERY_INI,       /* copied cm_voodoo_ini: original custom DAC detection */
+    CM_VOODOO_OPEN_INI,        /* copied cm_voodoo_ini: detection + video, owned until CLOSE */
 };
 struct cm_voodoo_info {
     uint32_t device, revision, dac, fbi_mb, tmus, tmu_mb[2];
@@ -47,4 +49,14 @@ struct cm_voodoo_read_buffer { uint32_t x, y, width, height, buffer; };
 #define CM_VOODOO_READ_BACK 1u
 #define CM_VOODOO_READ_AUX 2u
 struct cm_voodoo_gamma { uint8_t red[32], green[32], blue[32]; };
+/* These private requests do not change the existing QUERY/OPEN records.
+ * Text is copied and parsed before hardware access; it contains DAC/CFG
+ * records, never process pointers or arbitrary MMIO/config addresses. */
+#define CM_VOODOO_INI_MAX_TEXT (1024u * 1024u)
+struct cm_voodoo_ini {
+    struct cm_voodoo_info info;       /* output */
+    struct cm_voodoo_open open;       /* input for OPEN_INI only */
+    uint32_t text_bytes;
+    char text[];
+};
 #endif

@@ -276,7 +276,8 @@ class VoodooOwner(unittest.TestCase):
              ROOT / 'tests/host/voodoo_binding_test.c', *[VOODOO / (s + '.c') for s in ('driver',) + SOURCES],
              VOODOO.parent / 'addin.c', VOODOO / 'module.c',
              '-lm', '-o', binary])
-        done = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600)
+        done = subprocess.run([str(binary), str(GLIDE / 'glide3x/cvg/init/voodoo2.ini')],
+                              capture_output=True, text=True, timeout=600)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         self.assertIn('voodoo binding: PASS', done.stderr)
         # Round 3: a CPU without PAT WC asks for Glide's MTRR pairs before

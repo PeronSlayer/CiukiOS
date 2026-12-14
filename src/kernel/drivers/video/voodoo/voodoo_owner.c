@@ -212,7 +212,7 @@ static bool initialised(const struct voodoo_owner *o) { return o->board.mapped &
 static int bring_up(struct voodoo_owner *o)
 {
     o->stats.bringups++;
-    return voodoo_board_init(&o->board, &o->io, o->device, o->revision);
+    return voodoo_board_init_ini(&o->board, &o->io, o->device, o->revision, o->ini);
 }
 /* Round 5 (point 1): the end of a program's use of the board. cvg
  * grSstWinClose (gsst.c:1640-1730: sst1InitIdle, sst1InitCmdFifo off,
@@ -403,6 +403,8 @@ int voodoo_owner_close(struct voodoo_owner *o, uint32_t session)
      * program's OPEN. */
     give_monitor_back(o);
     (void)shut_down(o);
+    if (o->ini) { o->detected = false; o->detect_error = 0; }
+    voodoo_ini_destroy(o->ini); o->ini = NULL; o->board.ini = NULL;
     o->state = VOODOO_IDLE; o->session = 0; o->ring_at = 0; o->fifo_free = 0;
     o->stats.closes++;
     return 0;
@@ -474,4 +476,34 @@ int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned comm
     case CM_VOODOO_CLOSE: return voodoo_owner_close(o, session);
     default: return -EINVAL_;
     }
+}
+
+int voodoo_owner_control_ini(struct voodoo_owner *o, uint32_t session, unsigned command, void *data, uint32_t bytes,
+                             const struct cg_ini_memory *memory)
+{
+    if (!o || !session || !data || bytes < sizeof(struct cm_voodoo_ini) ||
+        (command != CM_VOODOO_QUERY_INI && command != CM_VOODOO_OPEN_INI)) return -EINVAL_;
+    struct cm_voodoo_ini *request = data;
+    if (!request->text_bytes || request->text_bytes > CM_VOODOO_INI_MAX_TEXT ||
+        bytes - sizeof(*request) != request->text_bytes) return -EINVAL_;
+    if (o->off || o->state == VOODOO_ABSENT) return -ENODEV_;
+    if (o->state != VOODOO_IDLE || o->ini) return -EBUSY_;
+    if (command == CM_VOODOO_OPEN_INI && (request->open.flags & ~CM_VOODOO_OPEN_FULLSCREEN)) return -EINVAL_;
+    struct cg_ini *candidate = NULL;
+    int e = voodoo_ini_parse(memory, o->device == 1, request->text, request->text_bytes, &candidate);
+    if (e) return e;
+    if (!voodoo_ini_has_dac(candidate)) { voodoo_ini_destroy(candidate); return -EINVAL_; }
+    /* No global pending configuration: detection consumes its own copy;
+     * only an established session retains one, under the board mutex. */
+    o->ini = candidate; o->detected = false; o->detect_error = 0;
+    if (command == CM_VOODOO_QUERY_INI) {
+        e = voodoo_owner_detect(o);
+        if (!e) voodoo_owner_info(o, &request->info);
+    } else e = voodoo_owner_open(o, session, &request->open, &request->info);
+    if (e || command == CM_VOODOO_QUERY_INI) {
+        voodoo_ini_destroy(o->ini); o->ini = NULL; o->board.ini = NULL;
+        /* Default QUERY must not reuse memory/detection from a custom DAC. */
+        o->detected = false; o->detect_error = 0;
+    }
+    return e;
 }

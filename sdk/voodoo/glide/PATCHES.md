@@ -55,6 +55,17 @@ paths" below).
 
 ## Store paths of Glide3x sst1/cvg and how each is routed
 
+Continuation 12: files with original custom DAC programs retain their
+immutable source text in the client cache. Before board detection or OPEN,
+the actual glue sends the private copied QUERY_INI/OPEN_INI record. The
+kernel parses it independently and executes the original complete DAC
+transactions (`third_party/glide3x/ciuki/PATCHES.md`). Ordinary files
+containing only settings keep the established QUERY/OPEN path. This adds
+no new hunk to the original client sources and no process MMIO mapping.
+The front/capability probe still detects through ordinary QUERY before
+the per-chip client loads; a DAC that requires the custom program even
+for detection still needs that selection path connected.
+
 | Path (upstream) | sst1 | cvg | Route |
 | --- | --- | --- | --- |
 | Register stores: `GR_SET`/`GR_SETF`/`GR_SET16` (`fxglide.h`) | `SET` to `hw->reg` | `STORE_FIFO*` packet 1/4 into the ring | sst1: RECORDS; cvg: ring → PACKETS |

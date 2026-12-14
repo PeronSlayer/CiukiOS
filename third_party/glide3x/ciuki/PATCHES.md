@@ -1,5 +1,53 @@
 # Kernel compilation views of pinned Glide h5
 
+## Continuation 12: original INI hardware transactions
+
+`generate_ini_hardware.py` verifies `SHA256SUMS` and retains complete
+`sst1InitDacRd`, `sst1InitDacWr`, `sst1InitDacDetect`,
+`sst1InitDacDetectATT`, `sst1InitDacDetectTI`, `sst1InitDacDetectICS`,
+`sst1InitSetVidClkINI`, `sst1InitSetGrxClkINI` and
+`sst1InitSetVidModeINI` from each pinned `glide3x/cvg/init/dac.c` and
+`glide3x/sst1/init/initvg/dac.c`. The generated
+`gen/ini_{sst1,cvg}_hardware.h` carry their original license/copyright
+and dated change notice. Constants come from each chip's own original
+register/init headers, with dependency closure. No original file changes.
+
+Listed platform adaptations:
+
+- Explicit instance parameters replace process-global selected DAC and
+  detected type. Debug-only first-call caches become local variables.
+  The register base becomes a non-null private token; all register
+  dereferences become checked offset callbacks (status, fbiInit0/1/2,
+  dacData), configuration accesses become checked 40h callbacks, and all
+  original idle calls use the bounded kernel idle proof.
+- Original DAC reads/writes execute the remapped dacData/fbiInit2 protocol.
+  The complete original reset, video-reset, refresh-disable, remap,
+  key-search, clock-settle, restoration and graphics-unreset sequences
+  remain. The clock record holds only the integer MHz key consumed by
+  the INI branch; no PLL search or floating-point arithmetic is introduced.
+- A latched callback error suppresses all later hardware callbacks and
+  ends search/settle loops. Original 100-attempt detection and 200000
+  settling reads remain bounded. The owner marks the operation faulted
+  and performs its existing relay-safe exit; this is never reported as
+  successful register restoration. A missing shutdown 30 MHz program is
+  a warning/continue outcome as in original sst1InitShutdown; other missing
+  required programs fail bring-up or OPEN.
+- Immutable source text is retained by the parser for copied
+  QUERY_INI/OPEN_INI requests. The kernel reparses its own copy. A query
+  destroys the copy after shutdown; a successful session retains it until
+  CLOSE/process exit. No pending global configuration can affect another
+  client's OPEN. Malformed input/allocation failure makes no hardware access.
+- `voodoo_hw.c` includes the implementation once, with every external
+  renamed `voodoo_ini_*`. The independent client uses `cg_ini_*`.
+  Native combined-object and complete Mesa archive `nm` checks enforce
+  distinct namespaces. Kernel parser nodes share aligned page blocks with
+  a 16 MiB committed-memory ceiling, released when their last node retires.
+
+The original INI sequences now have a production kernel caller. This does
+not replace the other transcribed Voodoo1/2 init units, implement exact
+returned-pointer store events, or teach the front/capability preselection
+path to enumerate a DAC detectable only through a custom file.
+
 ## Continuation 11: original SST-1/CVG non-Linux INI parser
 
 `generate_ini.py` verifies original inputs against `SHA256SUMS`, then retains

@@ -94,7 +94,7 @@ def inputs():
     # SHA256SUMS covers original bytes, so it cannot invalidate the payload
     # cache when a CiukiOS adaptation or generated dependency changes.
     ini = ROOT / 'third_party/glide3x/ciuki'
-    files += list(ini.glob('ini*')) + list((ini / 'gen').glob('ini_*_upstream.h')) + [ini / 'generate_ini.py']
+    files += list(ini.glob('ini*')) + list((ini / 'gen').glob('ini_*.h')) + list(ini.glob('generate_ini*.py'))
     files += [ROOT / 'sdk/mesa/ciuki_mesa.h', ROOT / 'sdk/mesa/device.h', ROOT / 'sdk/gallium/profiles.py',
               ROOT / 'sdk/mesa/build.py', ROOT / 'sdk/mesa/compat-pe/msvcrt-exports.json',
               ROOT / 'third_party/mesa-6.2.1/SHA256SUMS', ROOT / 'third_party/glide3x/SHA256SUMS',

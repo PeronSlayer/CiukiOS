@@ -13,7 +13,9 @@
  * clock deadline and a read cap (upstream loops forever); a failed wait
  * marks the board faulted and later calls only perform the relay-safe
  * exit; environment-variable overrides are absent (their defaults apply);
- * SLI and the voodoo2.ini DAC path are not implemented (one board).
+ * SLI is absent (one board). Custom INI DAC detection and clock/mode
+ * transactions now execute complete original source through checked kernel
+ * callbacks; the remaining initialization routines are transcriptions.
  * Pure with respect to the kernel: all hardware access goes through
  * struct voodoo_io, so the host tests drive the same code on a chip model. */
 #ifndef CIUKI_VOODOO_HW_H
@@ -21,6 +23,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../../../../../third_party/glide3x/ciuki/ini.h"
+/* Kernel namespace: client and kernel copies can coexist in host fixtures. */
+int voodoo_ini_parse(const struct cg_ini_memory *, int, const char *, size_t, struct cg_ini **);
+void voodoo_ini_destroy(struct cg_ini *);
+int voodoo_ini_has_dac(const struct cg_ini *);
+int voodoo_ini_hardware_detect(struct cg_ini *, const struct cg_ini_hardware *);
+int voodoo_ini_hardware_run(struct cg_ini *, const struct cg_ini_hardware *, enum cg_ini_program,
+                            unsigned, unsigned, unsigned, unsigned);
 
 struct voodoo_io {
     void *ctx;
@@ -34,7 +44,7 @@ struct voodoo_io {
 };
 
 enum voodoo_chip { VOODOO_NONE, VOODOO_SST1, VOODOO_CVG };
-enum voodoo_dac { VOODOO_DAC_NONE, VOODOO_DAC_ICS, VOODOO_DAC_ATT, VOODOO_DAC_TI };
+enum voodoo_dac { VOODOO_DAC_NONE, VOODOO_DAC_ICS, VOODOO_DAC_ATT, VOODOO_DAC_TI, VOODOO_DAC_INI };
 
 /* One sst1VideoTimingStruct entry (cvg/init/sst1init.h, sst1/init/sst1init.h),
  * clocks in kHz. SST-1 stores tilesInX/2 and per-memory-size FIFO entries. */
@@ -62,6 +72,7 @@ const struct voodoo_clk *voodoo_clock_params(enum voodoo_chip, enum voodoo_dac, 
 
 struct voodoo_board {
     struct voodoo_io io;
+    struct cg_ini *ini;             /* owned by the detection/session caller */
     uint16_t device;
     uint8_t revision;
     enum voodoo_chip chip;
@@ -108,6 +119,8 @@ enum voodoo_chip voodoo_chip_of(uint16_t vendor, uint16_t device);
  * TMU detection by the init library's own rendering method. 0 or -errno;
  * on failure the relay is returned to VGA (voodoo_exit). */
 int voodoo_board_init(struct voodoo_board *, const struct voodoo_io *, uint16_t device, uint8_t revision);
+int voodoo_board_init_ini(struct voodoo_board *, const struct voodoo_io *, uint16_t device, uint8_t revision,
+                          struct cg_ini *);
 /* sst1InitVideoBuffers (switchPassThru FXFALSE): mode, buffers, memory FIFO,
  * graphics and video clocks, DAC mode, video unit, memory clear. The relay
  * stays where it is; voodoo_relay() moves it. ncol 2..3, naux 0..1. */

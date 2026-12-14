@@ -16,10 +16,14 @@ struct cg_ini {
     size_t used;
     int error, sst1, column, validChars, line_bytes, stack_ptr;
     char *token;
+    char *source;
+    size_t source_bytes;
     sst1InitEnvVarStruct *envVarsBase;
     sst1InitDacStruct *dacStructBase, *iniDac, *parse_dac;
     uint32_t stack[DACRDWR_MAX_PUSH];
     struct cg_ini_dac dac;
+    struct cg_ini_hardware hardware;
+    unsigned detected_type;
 };
 struct ini_file { const unsigned char *text; size_t bytes, at; };
 

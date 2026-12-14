@@ -303,8 +303,48 @@ static uint32_t max_bytes(unsigned command)
     case CM_VOODOO_READ: return sizeof(struct cm_voodoo_read) + 1024u * 768u * 2u;
     case CM_VOODOO_READ_BUFFER: return sizeof(struct cm_voodoo_read_buffer) + 1024u * 768u * 2u;
     case CM_VOODOO_GAMMA: return sizeof(struct cm_voodoo_gamma);
+    case CM_VOODOO_QUERY_INI:
+    case CM_VOODOO_OPEN_INI: return sizeof(struct cm_voodoo_ini) + CM_VOODOO_INI_MAX_TEXT;
     default: return 0;
     }
+}
+struct ini_memory_page { struct ini_memory_page *next; size_t bytes, used, live; };
+struct ini_memory { struct ini_memory_page *pages; size_t bytes; };
+/* Small original parser nodes share pages; charging one page per node
+ * would turn a legal 1 MiB input into hundreds of MiB on the baseline. */
+static struct ini_memory ini_memory;
+union ini_memory_header { max_align_t alignment; struct ini_memory_page *page; };
+static void *ini_allocate(void *ctx, size_t bytes)
+{
+    struct ini_memory *arena = ctx;
+    size_t alignment = _Alignof(max_align_t);
+    if (bytes > CG_INI_MAX_MEMORY - sizeof(union ini_memory_header) - alignment) return NULL;
+    size_t need = (bytes + sizeof(union ini_memory_header) + alignment - 1u) & ~(alignment - 1u);
+    struct ini_memory_page *page = arena->pages;
+    if (!page || need > page->bytes - page->used) {
+        size_t header = (sizeof(*page) + alignment - 1u) & ~(alignment - 1u);
+        size_t total = PAGE_ALIGN_UP(header + need);
+        if (total > CG_INI_MAX_MEMORY - arena->bytes) return NULL;
+        page = kpages_alloc(total);
+        if (!page) return NULL;
+        *page = (struct ini_memory_page){arena->pages, total, header, 0};
+        arena->pages = page; arena->bytes += total;
+    }
+    union ini_memory_header *p = (void *)((uint8_t *)page + page->used);
+    p->page = page; page->used += need; page->live++;
+    return p + 1;
+}
+static void ini_release(void *ctx, void *memory)
+{
+    struct ini_memory *arena = ctx;
+    union ini_memory_header *p = (union ini_memory_header *)memory - 1;
+    struct ini_memory_page *page = p->page;
+    if (--page->live) return;
+    struct ini_memory_page **link = &arena->pages;
+    while (*link && *link != page) link = &(*link)->next;
+    if (*link) *link = page->next;
+    arena->bytes -= page->bytes;
+    kpages_free(page, page->bytes);
 }
 static void log_open(int e, uint32_t pid, const struct cm_voodoo_info *i)
 {
@@ -374,8 +414,11 @@ uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_a
         else {
             kmutex_lock(&lock);
             uint64_t detects = owner_storage->stats.detects;
-            e = voodoo_owner_control(owner_storage, pid, command, k, bytes);
-            if (command == CM_VOODOO_OPEN) log_open(e, pid, k);
+            if (command == CM_VOODOO_QUERY_INI || command == CM_VOODOO_OPEN_INI) {
+                const struct cg_ini_memory memory = {&ini_memory, ini_allocate, ini_release};
+                e = voodoo_owner_control_ini(owner_storage, pid, command, k, bytes, &memory);
+            } else e = voodoo_owner_control(owner_storage, pid, command, k, bytes);
+            if (command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_INI) log_open(e, pid, k);
             if (owner_storage->stats.detects != detects) log_detect(e, pid);
             if (owner_storage->state == VOODOO_LOST && owner_storage->session == pid && !lost_logged) {
                 klog("[voodoo] lost pid=%u reason=%s", pid, owner_storage->lost_reason ? owner_storage->lost_reason : "-");
