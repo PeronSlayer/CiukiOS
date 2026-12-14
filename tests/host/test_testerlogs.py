@@ -194,6 +194,22 @@ class TesterLogs(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_setupshow_first_frame_records_survive_the_filter(self):
+        lines = [
+            "[setup] first-frame elapsed_ms=1234 result=0",
+            "[console] [setup] first-frame elapsed_ms=1234 result=-16",
+            "[display] legacy-first-present pid=2 target=home row=0 generation=1 result=0",
+            "[display] legacy-first-present pid=3 target=home row=0 generation=2 result=-16",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-setupshow-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     # fx-irqchain round 3: the records the shared-IRQ-chain work writes. The
     # schema is an allow-list, so a record of a format it does not declare
     # is stripped from the testers' bundles (the trial's analysers would

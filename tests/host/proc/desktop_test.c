@@ -693,6 +693,8 @@ static void test_desktop_waits(void)
         CHECK(p->memory->pins == pins && !t->cleanup && !t->operation);
         t->interrupted = false;
         int32_t grants[2]; CHECK(!grants_install(p, grants));
+        /* Explicit blocking mode: direct GUI grants default to nonblocking. */
+        CHECK(!desktop_fcntl(p, grants[1], F_SETFL, 0));
         input_state.active=false; input_state.quarantined=true; usb_ready=false;
         input_count=input_at=0;
         on_schedule = desktop_interrupt_wait;
@@ -1338,6 +1340,47 @@ static int setup_stdio(struct process *p)
     CHECK(!p->published && !p->setup_capability);
     return 0;
 }
+/* Setup's first turn is input, then paint. Use the actual grant, surface,
+ * fbdev and swdib paths with an empty queue, never a synthetic key wakeup. */
+static void test_direct_grant_frame(struct process *p, bool fail_present)
+{
+    int display = -1, input = -1;
+    for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
+        struct desktop_description *d = desktop_fd(p, (int32_t)i);
+        if (d && d->kind == DESKTOP_DISPLAY) display = (int)i;
+        if (d && d->kind == DESKTOP_INPUT) input = (int)i;
+    }
+    CHECK(display >= 0 && input >= 0 && console_owned);
+    /* Fails immediately on dc799d8ec, before its infinite empty read. */
+    CHECK(desktop_fcntl(p, input, F_GETFL, 0) == (O_RDONLY | O_NONBLOCK));
+    input_count = input_at = 0;
+    CHECK(grant_input_read(p, input, BUFFER, 1) == -EAGAIN);
+    uint32_t target[16], pixels[16];
+    for (unsigned i = 0; i < 16; i++) { target[i] = 0xabcdef; pixels[i] = 0x123400 + i; }
+    device = (struct fb_device){ .present = true, .width = 4, .height = 4, .pitch = 16,
+        .size = sizeof(target), .mapped = (uint8_t *)target, .bpp = 32,
+        .red_size = 8, .red_pos = 16, .green_size = 8, .green_pos = 8, .blue_size = 8,
+        .handle = 0, .generation = 1 };
+    initialized = true; kmutex_init(&presenter);
+    int fd = surface_create(p, 4, 4, CIUKI_SURFACE_XRGB8888); CHECK(fd >= 0);
+    CHECK(!surface_write(desktop_fd(p, fd)->u.surface, 0, pixels, sizeof(pixels)));
+    const struct ciuki_rect r = { .width = 4, .height = 4 };
+    if (fail_present) changing = true;
+    CHECK(grant_present(p, display, fd, &r) == (fail_present ? -EBUSY : 0));
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    CHECK(strstr(klog_last, "[display] legacy-first-present "));
+    CHECK(strstr(klog_last, "target=home row=0 generation=1 result="));
+    CHECK(strstr(klog_last, fail_present ? "result=-16" : "result=0"));
+    unsigned records = klog_calls;
+#endif
+    changing = false;
+    CHECK(!grant_present(p, display, fd, &r));
+    CHECK(!memcmp(target, pixels, sizeof(pixels)) && console_owned);
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    CHECK(klog_calls == records); /* exactly once, including a failed first attempt */
+#endif
+    device = (struct fb_device){0}; initialized = false;
+}
 static void test_setup_bootstrap(void)
 {
     const struct ciuki_file_ops *saved_files = proc_get_file_ops();
@@ -1362,6 +1405,11 @@ static void test_setup_bootstrap(void)
     CHECK(setup_bootstrap(&p, &result) && result > 0 && p && p->published);
     CHECK(p->setup_capability && !p->share_group && desktop_objects.grants==2);
     CHECK(setup_opens == 1 && standin_attempts == fallback);
+    struct proc_thread *setup_thread = 0;
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
+        if (proc_thread_slot(i) && proc_thread_slot(i)->process == p) setup_thread = proc_thread_slot(i);
+    CHECK(setup_thread); desktop_select(setup_thread);
+    test_direct_grant_frame(p, false);
     struct process *child = 0;
     CHECK(!proc_prepare(p, &child) && !child->setup_capability);
     child->setup_capability = true;
@@ -1382,6 +1430,12 @@ static void test_setup_bootstrap(void)
     setup_media_ready = false; setup_open_error = 0;
     g_boot = saved_boot;
     proc_set_file_ops(saved_files); supervisor_set_io_ops(saved_io);
+    /* The probe desktop receives the same legacy pair without Setup role. */
+    struct proc_thread *t = make_process(proc_supervisor(), &p); desktop_select(t);
+    int32_t grants[2]; CHECK(!grants_install(p, grants));
+    test_direct_grant_frame(p, true);
+    desktop_clean(p);
+    puts("PASS fx-setupshow: supervisor Setup wake/grants/empty input/first home-page pixels; probe desktop; one success/failure record per owner");
     puts("Setup bootstrap: missing media/diagnostics refuse spawn, capability before publication only, no inheritance/path grant, ENOENT fallback PASS");
 }
 static void test_pager_boot_fallback(void)

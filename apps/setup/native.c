@@ -46,6 +46,8 @@ static struct {
     struct disk_list disks;
     unsigned cd_slot; uint32_t cd_generation;
     int mouse_x,mouse_y;
+    uint64_t opened_ns;
+    int first_frame;
     uint32_t export_generation[26], export_pinned;
 } N;
 static int path(char *out,size_t cap,const char *dos)
@@ -268,7 +270,16 @@ static void present(void *c,const uint32_t *pixels,int width,int height)
         if(px<N.width&&py<N.height)N.pixels[(size_t)py*N.width+px]=(!x||x==y/2)?0:0xffffffu;
     }
     struct ciuki_rect rect={.src_x=0,.src_y=0,.dst_x=0,.dst_y=0,.width=N.width,.height=N.height};
-    if(ciuki_present(N.display,N.surface,&rect))record(NULL,"[setup] display present failed");
+    int result=ciuki_present(N.display,N.surface,&rect);
+    int error=result ? -errno : 0;
+    if(!N.first_frame){
+        N.first_frame=1;
+        uint64_t now=monotonic(NULL);
+        unsigned long long ms=now>=N.opened_ns?(now-N.opened_ns)/1000000u:0;
+        char line[128];snprintf(line,sizeof(line),"[setup] first-frame elapsed_ms=%llu result=%d",ms,error);
+        record(NULL,line);
+    }
+    if(result)record(NULL,"[setup] display present failed");
 }
 static int devices(void *c,struct ciuki_devices_info *v){(void)c;return ciuki_devices(v);}
 static int memory(void *c,uint64_t *k){(void)c;struct ciuki_proc_system s={0};int r=ciuki_proc_list(&s,sizeof(s));if(r<0)return -1;*k=(uint64_t)s.usable_pages*4;return 0;}
@@ -377,6 +388,7 @@ static int native_path(void *c,const char *dos,char *out,size_t cap){(void)c;ret
 int st_native_open(struct st_host *h,int display_fd,int input_fd)
 {
     memset(&N,0,sizeof(N));N.surface=N.media=-1;N.display=display_fd;N.input=input_fd;
+    N.opened_ns=monotonic(NULL);
     struct ciuki_framebuffer_info fb={.size=sizeof(fb)};
     if(ciuki_display_info(N.display,&fb))return -errno;
     if(fb.width<ST_W||fb.height<ST_H||fb.width>2048||fb.height>2048)return -ENOTSUP;

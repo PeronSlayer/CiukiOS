@@ -15,6 +15,7 @@ extern uint32_t net_socket_count(void) __attribute__((weak));
 
 static uint32_t grant_owner, grant_descriptions, presenting;
 static bool display_suspended;
+static bool legacy_first_present;
 /* --- sec-k07 (begin): trusted and session presentation domains ---
  * One physical console, two exclusive domains (Microsoft "Desktops": one
  * input desktop at a time, Winlogon's desktop for secure attention). The
@@ -328,6 +329,7 @@ void grant_release(struct desktop_description *d)
     } else if (!--grant_descriptions) {
         grant_owner = 0;
         user_session = 0;
+        legacy_first_present = false;
         domain_closed = true;
     }
     /* fx-deskaccel round 3: a desktop that flipped to an off-screen page
@@ -373,7 +375,10 @@ int grants_install(struct process *p, int32_t fds[2])
     if (b < 0) return -EMFILE;
     if (desktop_objects.descriptions + FILE_OBJECTS > CIUKI_OPEN_DESCRIPTION_MAX - 2) return -ENFILE;
     struct desktop_description *display = desktop_description_new(DESKTOP_DISPLAY, O_WRONLY);
-    struct desktop_description *input = desktop_description_new(DESKTOP_INPUT, O_RDONLY);
+    /* Direct supervisor GUI owners read input before painting. An empty
+     * queue must return EAGAIN so their first frame needs no key or motion.
+     * Trusted/session grants keep grant_pair's existing blocking default. */
+    struct desktop_description *input = desktop_description_new(DESKTOP_INPUT, O_RDONLY | O_NONBLOCK);
     if (!display || !input) {
         if (display) display->object.release(&display->object);
         if (input) input->object.release(&input->object);
@@ -381,6 +386,7 @@ int grants_install(struct process *p, int32_t fds[2])
     }
     grant_owner = p->pid;
     grant_descriptions = 2;
+    legacy_first_present = true;
     user_session = active_session = 0; /* sec-k07: interim USER domain, always active */
     desktop_objects.grants += 2;
     display->owner = input->owner = p->pid;
@@ -771,7 +777,7 @@ void fd_release_note(struct process *p, int32_t fd, struct desktop_description *
  * (which then composed and presented it again, the tiles already written
  * included). */
 #define GRANT_PRESENT_CLAIM_WAIT_MS 20u
-int grant_present(struct process *p, int32_t display, int32_t fd, const struct ciuki_rect *rect)
+static int grant_present_frame(struct process *p, int32_t display, int32_t fd, const struct ciuki_rect *rect)
 {
     int err = grant_check(p, display, DESKTOP_DISPLAY, PROT_WRITE);
     if (err) return err;
@@ -862,6 +868,22 @@ int grant_present(struct process *p, int32_t display, int32_t fd, const struct c
         if (hungtask_desktop_frame) hungtask_desktop_frame(); /* fx-hungdump */
         timing_frame(trusted_grant); /* sec-user-06 */
     }
+    return err;
+}
+
+int grant_present(struct process *p, int32_t display, int32_t fd, const struct ciuki_rect *rect)
+{
+    uint32_t f = irq_save();
+    bool first = legacy_first_present && p->pid == grant_owner;
+    if (first) legacy_first_present = false;
+    irq_restore(f);
+    uint32_t generation = first ? fbdev_get()->generation : 0;
+    int err = grant_present_frame(p, display, fd, rect);
+    /* The CPU grant transport writes the device's home page, row zero.
+     * Record failures too, including admission errors before any tile. */
+    if (first && klog)
+        klog("[display] legacy-first-present pid=%u target=home row=0 generation=%u result=%d",
+             p->pid, generation, err);
     return err;
 }
 

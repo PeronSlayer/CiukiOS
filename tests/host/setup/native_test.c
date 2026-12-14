@@ -50,6 +50,7 @@ int __real_waitpid(pid_t,int *,int);
 int __wrap_waitpid(pid_t pid,int *status,int options){assert(pid==77&&options==WNOHANG);*status=0;return pid;}
 static uint32_t removable;
 static unsigned power_calls, presents;
+static int present_errno;
 static int power_errno, power_query_result;
 static uint32_t source_time_flags=CIUKI_TIME_RTC_LOCAL;
 static int32_t source_time_offset=3600;
@@ -61,7 +62,7 @@ int ciuki_time_zone(struct ciuki_time_zone *q,uint32_t operation)
 int ciuki_display_info(int fd,struct ciuki_framebuffer_info *v){assert(fd==61);v->width=800;v->height=600;v->bpp=32;return 0;}
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t fmt){assert(w==800&&h==600&&fmt==CIUKI_SURFACE_XRGB8888);return open("/dev/null",O_RDWR);}
 void *ciuki_surface_map(int fd,int prot){(void)fd;int zero=open("/dev/zero",O_RDWR);assert(zero>=0);void *p=mmap(NULL,800*600*4,prot,MAP_PRIVATE,zero,0);close(zero);return p;}
-int ciuki_present(int d,int s,const struct ciuki_rect *r){(void)s;assert(d==61&&r->width==800&&r->height==600);presents++;return 0;}
+int ciuki_present(int d,int s,const struct ciuki_rect *r){(void)s;assert(d==61&&r->width==800&&r->height==600);presents++;if(present_errno){errno=present_errno;return -1;}return 0;}
 int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap){(void)e;assert(fd==62&&cap);return 0;}
 int ciuki_devices(struct ciuki_devices_info *d){d->count=0;return 0;}
 int ciuki_display_query(struct ciuki_display_info *d){d->vbe_version=0x200;return 0;}
@@ -224,7 +225,21 @@ void native_tests(const uint32_t *portrait)
     struct st_cd cd;assert(!h.cd(NULL,&cd)&&cd.slot==1&&cd.unit==0&&cd.ready);assert(!h.eject(NULL));assert(h.media_present(NULL)==1);
     struct st_volume v[26];int count=h.volumes(NULL,v,26);assert(count==4);int found=0;for(int i=0;i<count;i++)if(v[i].letter=='F'){assert(v[i].usb&&v[i].writable);found=1;}assert(found);
     uint64_t mem=0;assert(!h.memory(NULL,&mem)&&mem==128*1024);
-    uint32_t *pixels=calloc(ST_W*ST_H,4);assert(pixels);h.present(NULL,pixels,ST_W,ST_H);free(pixels);assert(presents==1);
+    uint32_t *pixels=calloc(ST_W*ST_H,4);assert(pixels);
+    for(unsigned failure=0;failure<2;failure++){
+        if(failure){st_native_close();assert(!st_native_open(&h,61,62));present_errno=EBUSY;}
+        int capture[2],saved=dup(2);assert(saved>=0&&!pipe(capture)&&dup2(capture[1],2)==2);close(capture[1]);
+        h.present(NULL,pixels,ST_W,ST_H); /* first attempt, including an error */
+        present_errno=0;h.present(NULL,pixels,ST_W,ST_H);
+        assert(dup2(saved,2)==2);close(saved);
+        char lines[512];ssize_t used=read(capture[0],lines,sizeof(lines)-1);assert(used>0);close(capture[0]);lines[used]=0;
+        const char *first=strstr(lines,"[setup] first-frame elapsed_ms=");assert(first&&!strstr(first+1,"[setup] first-frame"));
+        unsigned long long ms;int result;assert(sscanf(first,"[setup] first-frame elapsed_ms=%llu result=%d",&ms,&result)==2);
+        assert(result==(failure?-EBUSY:0));
+        assert(!!strstr(lines,"[setup] display present failed")==!!failure);
+    }
+    free(pixels);assert(presents==4);
+    puts("PASS fx-setupshow native: exactly one first-frame elapsed/result record per open, success and failed first present");
     assert(!h.reboot(NULL)&&power_calls==1);
     struct ciuki_power_status ps={0};assert(!h.power_status(NULL,&ps)&&ps.shutdown_requests==5&&ps.size==sizeof(ps));
     assert(!h.power_off(NULL)&&power_calls==2);
