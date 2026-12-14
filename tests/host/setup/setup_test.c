@@ -337,7 +337,9 @@ static void passwords(const char *user,const char *recovery){
 }
 static void summary(void){
     tap(DU_KEY_F10);assert(a.page==ST_PAGE_LICENCE);no_writes();
-    focus(ST_ID_ACCEPT);tap(DU_KEY_SPACE);tap(DU_KEY_F10);assert(a.page==ST_PAGE_HARDWARE);no_writes();
+    /* fx-isoinstall's real-CD driver uses exactly this keyboard path. */
+    tap(DU_KEY_TAB);assert(ui.widgets[ui.focus].id==ST_ID_ACCEPT);
+    tap(DU_KEY_SPACE);tap(DU_KEY_F10);assert(a.page==ST_PAGE_HARDWARE);no_writes();
     tap(DU_KEY_F10);assert(a.page==ST_PAGE_DISK);frame("disk-two-partitions");
     assert(strstr(a.pool,"GENERIC ATA"));
     struct ciuki_input_event mouse={.type=CIUKI_INPUT_MOTION,.value=a.view.box.x+a.view.box.w-8,.value2=a.view.box.y+a.view.box.h-8};st_input_event(&a,&mouse);
@@ -490,8 +492,17 @@ static void renders(void){
 }
 static void interactive(void){
     fixture();init();summary();
-    setup_fake_progress(SETUP_PHASE_PARTITION,"Partition",1,1,100);setup_fake_progress(SETUP_PHASE_COPY,"SYSTEM/test",4096,8192,1000);setup_fake_progress(SETUP_PHASE_COMPLETE,"Complete",8192,8192,2000);
+    assert(strstr(f.records,"[setup] page=summary\n"));
+    assert(strstr(f.records,"[setup] destination disk=0 install=none\n"));
+    setup_fake_progress(SETUP_PHASE_PARTITION,"Partition",1,1,100);
+    setup_fake_progress(SETUP_PHASE_COPY,"SYSTEM/test",1048576,4194304,1000);
+    setup_fake_progress(SETUP_PHASE_COPY,"SYSTEM/test",1048577,4194304,1001);
+    setup_fake_progress(SETUP_PHASE_COPY,"SYSTEM/test",2097152,4194304,1100);
+    setup_fake_progress(SETUP_PHASE_COMPLETE,"Complete",4194304,4194304,2000);
     tap(DU_KEY_F10);assert(a.page==ST_PAGE_RESTART&&setup_fake.execute_calls==1);assert(strstr(f.records,"status=complete")&&strstr(f.records,"letter=E"));
+    assert(strstr(f.records,"[setup] progress phase=3 bytes=1048576 total=4194304\n"));
+    assert(!strstr(f.records,"bytes=1048577"));
+    assert(strstr(f.records,"[setup] progress phase=3 bytes=2097152 total=4194304\n"));
     a.answers.restart=SETUP_RESTART_WAIT;tap(DU_KEY_F10);assert(f.eject==1&&!f.reboot);f.now+=100000000000ull;st_turn(&a);assert(!f.reboot);f.media=0;st_turn(&a);assert(f.reboot==1);st_free(&a);
     fixture();init();tap(DU_KEY_TAB);int focused=ui.focus;st_key(&a,DU_KEY_LSHIFT,1);tap(DU_KEY_TAB);st_key(&a,DU_KEY_LSHIFT,0);assert(ui.focus!=focused);
     tap(0x3d);assert(ui.dialog.id==ST_DLG_EXIT);tap(DU_KEY_ESC);assert(!ui.dialog.kind);no_writes();st_free(&a);
@@ -1346,4 +1357,4 @@ static void reportdest_frames(void)
         assert(!st_language_choose(&a,"en"));st_free(&a);
     }
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

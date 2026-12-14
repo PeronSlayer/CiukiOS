@@ -181,7 +181,7 @@ int desk_firstboot(struct desktop *d)
     d->system_paint=fb_frame_paint; d->system_context=&frame;
     d->cursor_shape=DESK_CURSOR_ARROW;
     du_screen_resync(d);
-    int presented=0,failed=0;
+    int presented=0,failed=0,summary_recorded=0;
     while(!f.done){
         fb_tick(&f,milliseconds());
         struct ciuki_input_event events[16];int count=ciuki_input_read(d->input,events,16);
@@ -228,11 +228,16 @@ int desk_firstboot(struct desktop *d)
         int draw=desk_redraw(d);
         presented=draw>=0 && d->frame_valid && d->scanout_valid && !d->damage.count &&
             !d->present_damage.count && !d->cursor_dirty && !d->recovering_fence;
+        if (presented && f.step == FB_SUMMARY && !summary_recorded) {
+            record(NULL,"[firstboot] summary=ready");
+            summary_recorded=1;
+        }
         if(draw<0 && !failed)record(NULL,"[firstboot] present=retry");
         failed=draw<0;
         struct timespec pause={.tv_sec=0,.tv_nsec=20000000};nanosleep(&pause,NULL);
     }
 finished:
+    if (f.done) record(NULL,"[firstboot] state=done");
     cancel_service(&native,FB_SOUND);
     free(frame.canvas);
     d->system_paint=NULL; d->system_context=NULL;

@@ -54,6 +54,10 @@ def consumers(case):
             (case.get('checks') or {}).get('interrupted_files'):
         return ()
     found = []
+    if case.get('kind') == 'setup-install':
+        if case.get('_install_phase') == 'interrupt':
+            return ()
+        found.append('installed_disk')           # real CD transaction and profile persistence
     if case.get('disk'):
         found.append('disk')                     # acceptance C: delta (win32_inventory.overlay_delta)
     if 'disk_resize' in case:
