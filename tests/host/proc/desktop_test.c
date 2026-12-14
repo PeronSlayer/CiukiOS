@@ -1342,7 +1342,9 @@ static int setup_stdio(struct process *p)
 }
 /* Setup's first turn is input, then paint. Use the actual grant, surface,
  * fbdev and swdib paths with an empty queue, never a synthetic key wakeup. */
-static void test_direct_grant_frame(struct process *p, bool fail_present)
+enum first_present_case { FIRST_OK, FIRST_BAD_DISPLAY, FIRST_BAD_SURFACE, FIRST_FAULT,
+                          FIRST_DISPLAY_RIGHTS, FIRST_SURFACE_RIGHTS, FIRST_BUSY };
+static void test_direct_grant_frame(struct process *p, enum first_present_case which)
 {
     int display = -1, input = -1;
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
@@ -1365,16 +1367,45 @@ static void test_direct_grant_frame(struct process *p, bool fail_present)
     int fd = surface_create(p, 4, 4, CIUKI_SURFACE_XRGB8888); CHECK(fd >= 0);
     CHECK(!surface_write(desktop_fd(p, fd)->u.surface, 0, pixels, sizeof(pixels)));
     const struct ciuki_rect r = { .width = 4, .height = 4 };
-    if (fail_present) changing = true;
-    CHECK(grant_present(p, display, fd, &r) == (fail_present ? -EBUSY : 0));
+    CHECK(!ua_write(p->memory, BUFFER, &r, sizeof(r)));
+    struct trap_frame call = { .eax = CIUKI_SYS_PRESENT, .ebx = (uint32_t)display,
+        .ecx = (uint32_t)fd, .edx = BUFFER };
+    /* A kernel-internal present is not the owner's first syscall attempt. */
 #ifdef DESKTOP_TEST_KLOG_CAPTURE
+    unsigned before = klog_calls;
+#endif
+    CHECK(!grant_present(p, display, fd, &r));
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    CHECK(klog_calls == before);
+#endif
+    for (unsigned i = 0; i < 16; i++) target[i] = 0xabcdef;
+    int expected = 0;
+    switch (which) {
+    case FIRST_BAD_DISPLAY: call.ebx = (uint32_t)input; call.edx = 1; expected = -EBADF; break;
+    case FIRST_BAD_SURFACE: call.ecx = CIUKI_OPEN_MAX; call.edx = 1; expected = -EBADF; break;
+    case FIRST_FAULT: call.edx = 1; desktop_fd(p, display)->maximum = 0; expected = -EFAULT; break;
+    case FIRST_DISPLAY_RIGHTS: desktop_fd(p, display)->maximum = 0; expected = -EACCES; break;
+    case FIRST_SURFACE_RIGHTS: desktop_fd(p, fd)->maximum = 0; expected = -EACCES; break;
+    case FIRST_BUSY: changing = true; expected = -EBUSY; break;
+    case FIRST_OK: break;
+    }
+    CHECK(desktop_syscall(&call) == expected);
+    if (expected) for (unsigned i = 0; i < 16; i++) CHECK(target[i] == 0xabcdef);
+    else CHECK(!memcmp(target, pixels, sizeof(pixels)));
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    CHECK(klog_calls == before + 1);
     CHECK(strstr(klog_last, "[display] legacy-first-present "));
-    CHECK(strstr(klog_last, "target=home row=0 generation=1 result="));
-    CHECK(strstr(klog_last, fail_present ? "result=-16" : "result=0"));
+    unsigned pid, generation; int result;
+    CHECK(sscanf(klog_last, "[display] legacy-first-present pid=%u target=home row=0 generation=%u result=%d",
+                  &pid, &generation, &result) == 3);
+    CHECK(pid == p->pid && generation == 1 && result == expected);
     unsigned records = klog_calls;
 #endif
     changing = false;
-    CHECK(!grant_present(p, display, fd, &r));
+    desktop_fd(p, display)->maximum = PROT_WRITE;
+    desktop_fd(p, fd)->maximum = PROT_READ | PROT_WRITE;
+    call.ebx = (uint32_t)display; call.ecx = (uint32_t)fd; call.edx = BUFFER;
+    CHECK(!desktop_syscall(&call));
     CHECK(!memcmp(target, pixels, sizeof(pixels)) && console_owned);
 #ifdef DESKTOP_TEST_KLOG_CAPTURE
     CHECK(klog_calls == records); /* exactly once, including a failed first attempt */
@@ -1409,7 +1440,7 @@ static void test_setup_bootstrap(void)
     for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
         if (proc_thread_slot(i) && proc_thread_slot(i)->process == p) setup_thread = proc_thread_slot(i);
     CHECK(setup_thread); desktop_select(setup_thread);
-    test_direct_grant_frame(p, false);
+    test_direct_grant_frame(p, FIRST_OK);
     struct process *child = 0;
     CHECK(!proc_prepare(p, &child) && !child->setup_capability);
     child->setup_capability = true;
@@ -1431,11 +1462,13 @@ static void test_setup_bootstrap(void)
     g_boot = saved_boot;
     proc_set_file_ops(saved_files); supervisor_set_io_ops(saved_io);
     /* The probe desktop receives the same legacy pair without Setup role. */
-    struct proc_thread *t = make_process(proc_supervisor(), &p); desktop_select(t);
-    int32_t grants[2]; CHECK(!grants_install(p, grants));
-    test_direct_grant_frame(p, true);
-    desktop_clean(p);
-    puts("PASS fx-setupshow: supervisor Setup wake/grants/empty input/first home-page pixels; probe desktop; one success/failure record per owner");
+    for (enum first_present_case which = FIRST_BAD_DISPLAY; which <= FIRST_BUSY; which++) {
+        struct proc_thread *t = make_process(proc_supervisor(), &p); desktop_select(t);
+        int32_t grants[2]; CHECK(!grants_install(p, grants));
+        test_direct_grant_frame(p, which);
+        desktop_clean(p);
+    }
+    puts("PASS fx-setupshow: supervisor Setup wake/grants/empty input/first home-page pixels; one syscall record per owner for success, EBADF, EFAULT, rights and EBUSY");
     puts("Setup bootstrap: missing media/diagnostics refuse spawn, capability before publication only, no inheritance/path grant, ENOENT fallback PASS");
 }
 static void test_pager_boot_fallback(void)
@@ -2339,6 +2372,28 @@ void desktop_spawn_host_finish(void)
     free(ram);
     puts("native desktop -> production channel_pair/fcntl/proc_spawn: CLOEXEC rejection, explicit fd 3, argv/env, new group, grants excluded, zero resources PASS");
 }
+#ifdef CIUKI_SETUP_NATIVE_HOST
+static void setup_native_input_wait(void)
+{
+    CHECK(!"Setup's empty non-blocking input grant must not sleep before its first frame");
+}
+void setup_native_host_begin(void)
+{
+    desktop_spawn_host_init(0);
+    input_count = input_at = 0;
+    input_state.active = true; input_state.quarantined = false;
+    on_schedule = setup_native_input_wait;
+}
+int setup_native_host_input(struct ciuki_input_event *events, uint32_t capacity)
+{
+    return desktop_spawn_host_read_input(desktop_spawn_host_input_fd(), events, capacity);
+}
+void setup_native_host_finish(void)
+{
+    on_schedule = 0;
+    desktop_spawn_host_finish();
+}
+#endif
 #define main desktop_kernel_fixture_main
 #endif
 #ifdef CIUKI_DESKTOP_REAL_INPUT

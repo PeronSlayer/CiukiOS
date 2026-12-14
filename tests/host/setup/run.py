@@ -51,6 +51,15 @@ def main():
         # fx-bc-st2: the Registry Checker engine and libreg host build, as
         # tests/host/test_sysrecovery.py compiles them (kernel ABI macros).
         engine=[]
+        # fx-setupshow: real kernel input grants behind the production native
+        # adapter. The kernel fixture's main and unrelated cases are discarded.
+        bridge=folder/"kernel-input.o";engine.append(str(bridge))
+        subprocess.run(["clang","-std=c17","-O1","-g","-Wall","-Wextra","-Werror",
+                        ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),
+                        "-fno-sanitize-recover=undefined","-ffunction-sections","-fdata-sections",
+                        "-DCIUKI_DESKTOP_SPAWN_HOST","-DCIUKI_SETUP_NATIVE_HOST",
+                        "-I",str(ROOT/"src/kernel/include"),"-c",str(ROOT/"tests/host/proc/desktop_test.c"),
+                        "-o",str(bridge)],check=True)
         (folder/"include").mkdir()
         (folder/"include/ciuki").symlink_to(ROOT/"sdk/sysroot-overlay/include/ciuki",target_is_directory=True)
         for i,source in enumerate(["apps/sysrecovery/regcheck.c",*(f"sdk/libreg/{n}.c" for n in ("registry","storage","hardware","transport"))]):
@@ -61,10 +70,12 @@ def main():
                             "-I",str(ROOT/"src/kernel/include"),"-c",str(ROOT/source),"-o",str(obj)],check=True)
         # Keep the historical visual fixture identity independent of production config.
         subprocess.run(["clang",'-DCIUKI_HUMAN_NAME="CiukiOS 1.0 Beta"',"-std=c17","-O1","-g","-Wall","-Wextra","-Werror","-D_POSIX_C_SOURCE=200809L",
-                        ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),"-fno-sanitize-recover=undefined","-ffunction-sections","-fdata-sections","-Wl,--gc-sections", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=waitpid","-DUSE_FILE32API",
+                        ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),"-fno-sanitize-recover=undefined","-ffunction-sections","-fdata-sections","-Wl,--gc-sections", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=waitpid,--wrap=nanosleep","-DUSE_FILE32API",
                         f'-DST_NATIVE_ROOT="{temp}"', "-idirafter",str(ROOT/"sdk/sysroot-overlay/include"),
                         "-I",str(ROOT/"src/kernel/include"),"-I",str(ROOT/"sdk/libsetup/include"),
-                        *(str(ROOT/s) for s in SOURCES),*engine,"-o",str(binary)],check=True)
+                        *(str(ROOT/s) for s in SOURCES),str(ROOT/"tests/host/proc/signal_legacy.c"),
+                        str(ROOT/"src/kernel/lib/fmt.c"),str(ROOT/"src/kernel/probes/selector.c"),
+                        *engine,"-o",str(binary)],check=True)
         names=[line.split()[-1] for line in subprocess.check_output(["nm","-g","--defined-only",str(binary)],text=True).splitlines() if line.split()]
         assert len(names)==len(set(names)), "duplicate exported symbol"
         # fx-l10n: the Italian frames read the compiled catalogs.

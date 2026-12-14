@@ -777,7 +777,7 @@ void fd_release_note(struct process *p, int32_t fd, struct desktop_description *
  * (which then composed and presented it again, the tiles already written
  * included). */
 #define GRANT_PRESENT_CLAIM_WAIT_MS 20u
-static int grant_present_frame(struct process *p, int32_t display, int32_t fd, const struct ciuki_rect *rect)
+int grant_present(struct process *p, int32_t display, int32_t fd, const struct ciuki_rect *rect)
 {
     int err = grant_check(p, display, DESKTOP_DISPLAY, PROT_WRITE);
     if (err) return err;
@@ -871,14 +871,21 @@ static int grant_present_frame(struct process *p, int32_t display, int32_t fd, c
     return err;
 }
 
-int grant_present(struct process *p, int32_t display, int32_t fd, const struct ciuki_rect *rect)
+int grant_present_syscall(struct process *p, int32_t display, int32_t fd, uint32_t rectangle)
 {
+    /* Claim before admission: even EBADF/EFAULT is the owner's first
+     * attempt. A concurrent syscall must not replace its result. */
     uint32_t f = irq_save();
     bool first = legacy_first_present && p->pid == grant_owner;
     if (first) legacy_first_present = false;
     irq_restore(f);
     uint32_t generation = first ? fbdev_get()->generation : 0;
-    int err = grant_present_frame(p, display, fd, rect);
+    struct ciuki_rect rect;
+    struct desktop_description *d = desktop_fd(p, display), *s = desktop_fd(p, fd);
+    /* Keep syscall precedence: descriptor kind, user copy, then authority. */
+    int err = !d || d->kind != DESKTOP_DISPLAY || !s || s->kind != DESKTOP_SURFACE ? -EBADF : 0;
+    if (!err) err = copy_from_user(&rect, rectangle, sizeof(rect));
+    if (!err) err = grant_present(p, display, fd, &rect);
     /* The CPU grant transport writes the device's home page, row zero.
      * Record failures too, including admission errors before any tile. */
     if (first && klog)

@@ -63,3 +63,42 @@ All sanitizer runs used ASan/UBSan with leak detection disabled by the caller
 under the explicit sandbox exception. LeakSanitizer, i386/H1 and guest
 evidence remain with the lead. The worktree report
 `build/codex/setupshow-report.md` records exact commands, outputs and reruns.
+
+## Round 2 admission and first-turn coverage
+
+The review found that syscall descriptor checks and rectangle copying ran
+before the first-present recorder. Claim the once-per-owner record at the
+PRESENT syscall boundary, before those checks, and retain the existing
+descriptor-before-pointer-before-authority error precedence. Snapshot the
+generation there and report the returned admission/presentation result.
+Internal kernel presentations must not consume a user's first syscall record.
+
+Rechecked Microsoft's preserved KB195568 and the extracted Resource Kit
+`wrkc02_6.htm:33` (the loaded Wizard displays the licence dialog), together
+with the upstream GNU libc I/O manual's EAGAIN behaviour linked above.
+These sources support the existing takeover decision. No Windows internal
+handoff routine is inferred. The additional regression should run the real
+Setup turn and native input/present/idle adapter against an empty production
+legacy input grant, asserting continued execution, one initial paint, and a
+10 ms nanosleep on each idle turn. A blocking kernel read must fail the
+fixture instead of requiring a synthetic event or hanging the test.
+
+Round 2 verification passes: the production syscall fixture covers one
+record per owner for success, bad display/surface descriptors, rectangle
+EFAULT, display/surface rights failures and EBUSY, with the original error
+precedence and unchanged pixels on rejection. A successful retry emits no
+second record. The native regression executes two real `st_turn()` calls:
+an empty production grant returns EAGAIN through the native adapter, Welcome
+paints on the first turn, both turns continue and request one 10 ms
+nanosleep, and the clean second turn does not repaint. Replacing grants.c
+with the base version (plus a compatibility entry-point shim with the base
+admission sequence) fails in the scheduler guard during the first input
+read, before present. The fixed source is restored byte for byte.
+
+The kernel fixture finishes with 1,048,435 checks and no remaining pages,
+objects, messages or grants. Setup's 68 frame goldens, six report frames and
+Welcome reference pass; secure gate, logon, logon frames, presenter, splash,
+lease input and log collection regressions pass. Schema regeneration adds
+no changes because the record format is unchanged. Layout classification
+still has zero unclassified and zero stale entries. Exact commands and
+sandbox-external reruns are in the report's Round 2 section.

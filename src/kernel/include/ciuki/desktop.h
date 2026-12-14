@@ -143,6 +143,8 @@ void grants_console_timing(struct grants_console_timing *out);
 /* --- sec-k07 (end) --- */
 int grant_display_info(struct process *p, int32_t fd, struct ciuki_framebuffer_info *out);
 int grant_present(struct process *p, int32_t display, int32_t surface, const struct ciuki_rect *rect);
+/* Syscall entry: includes descriptor/user-copy admission in the first-attempt record. */
+int grant_present_syscall(struct process *p, int32_t display, int32_t surface, uint32_t rectangle);
 /* fx-picfreeze round 2 (grants.c): a slot of the session desktop's
  * descriptor table that names a surface, display or input description is
  * closed, replaced or overwritten, or such a description is freed while

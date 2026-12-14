@@ -25,6 +25,20 @@
 #undef _SC_THREAD_STACK_MIN
 #endif
 #include <unistd.h>
+#include <time.h>
+void setup_native_host_begin(void);
+int setup_native_host_input(struct ciuki_input_event *, uint32_t);
+void setup_native_host_finish(void);
+static unsigned first_turn, input_reads, idle_calls;
+int __real_nanosleep(const struct timespec *, struct timespec *);
+int __wrap_nanosleep(const struct timespec *t, struct timespec *remaining)
+{
+    if (!first_turn) return __real_nanosleep(t, remaining);
+    assert(!t->tv_sec && t->tv_nsec == 10000000 && !remaining);
+    assert(input_reads == idle_calls + 1); /* one idle per empty UI turn */
+    idle_calls++;
+    return 0;
+}
 /* Headless report: the production operations over a pipe and scripted frames. */
 static int link_mode, link_pair_fds[2], link_spawns;
 static uint8_t link_frames[64][HR_FRAME_MAX]; static size_t link_sizes[64]; static unsigned link_count, link_next;
@@ -63,7 +77,14 @@ int ciuki_display_info(int fd,struct ciuki_framebuffer_info *v){assert(fd==61);v
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t fmt){assert(w==800&&h==600&&fmt==CIUKI_SURFACE_XRGB8888);return open("/dev/null",O_RDWR);}
 void *ciuki_surface_map(int fd,int prot){(void)fd;int zero=open("/dev/zero",O_RDWR);assert(zero>=0);void *p=mmap(NULL,800*600*4,prot,MAP_PRIVATE,zero,0);close(zero);return p;}
 int ciuki_present(int d,int s,const struct ciuki_rect *r){(void)s;assert(d==61&&r->width==800&&r->height==600);presents++;if(present_errno){errno=present_errno;return -1;}return 0;}
-int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap){(void)e;assert(fd==62&&cap);return 0;}
+int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap)
+{
+    assert(fd==62&&cap);
+    if(!first_turn)return 0;
+    input_reads++;
+    int n=setup_native_host_input(e,cap); /* production grant, no queued event */
+    assert(n==-EAGAIN);errno=-n;return -1; /* SDK syscall errno convention */
+}
 int ciuki_devices(struct ciuki_devices_info *d){d->count=0;return 0;}
 int ciuki_display_query(struct ciuki_display_info *d){d->vbe_version=0x200;return 0;}
 int ciuki_net_status(struct ciuki_net_state *s){s->present=0;return 0;}
@@ -240,6 +261,26 @@ void native_tests(const uint32_t *portrait)
     }
     free(pixels);assert(presents==4);
     puts("PASS fx-setupshow native: exactly one first-frame elapsed/result record per open, success and failed first present");
+    {
+        /* Execute app.c's actual first UI turn, including the production
+         * native EAGAIN adapter, framebuffer copy and nanosleep idle. */
+        st_native_close();assert(!st_native_open(&h,61,62));
+        pixels=calloc(ST_W*ST_H,4);assert(pixels);
+        struct du_ui *ui=calloc(1,sizeof(*ui));assert(ui);
+        struct st_app *app=calloc(1,sizeof(*app));assert(app);
+        du_init(ui,pixels,ST_W,ST_H);ui->focused_window=1;
+        app->ui=ui;app->h=h;app->power_seen=5;st_goto(app,ST_PAGE_WELCOME);
+        assert(ui->dirty);
+        setup_native_host_begin();first_turn=1;
+        unsigned painted=presents;
+        assert(st_turn(app)==0 && !app->quit && app->page==ST_PAGE_WELCOME && !ui->dialog.kind);
+        assert(input_reads==1 && presents==painted+1 && idle_calls==1 && !ui->dirty);
+        assert(st_turn(app)==0 && !app->quit && app->page==ST_PAGE_WELCOME && !ui->dialog.kind);
+        assert(input_reads==2 && presents==painted+1 && idle_calls==2 && !ui->dirty);
+        first_turn=0;setup_native_host_finish();
+        st_free(app);free(app);free(ui);free(pixels);
+        puts("PASS fx-setupshow first UI turn: production empty grant EAGAIN, native adapter, Welcome present without input, continued execution, one 10 ms nanosleep per turn, no idle repaint");
+    }
     assert(!h.reboot(NULL)&&power_calls==1);
     struct ciuki_power_status ps={0};assert(!h.power_status(NULL,&ps)&&ps.shutdown_requests==5&&ps.size==sizeof(ps));
     assert(!h.power_off(NULL)&&power_calls==2);
