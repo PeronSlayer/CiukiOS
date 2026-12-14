@@ -149,6 +149,64 @@ static void raw_open_tests(void)
     identity(client,0,true);memset(s->raw,0,sizeof(s->raw));
     puts("H05 open: Standard/Guest/admin/SYSTEM, all raw nodes/modes, aliases, moved C:, Setup, absent/stale/missing identities, public controls and no I/O/leaks PASS");
 }
+/* fx-isofix1: DISK_GET_PATH exposes controller ports, so the current issuer
+ * must retain management authority even for a SYSTEM-opened descriptor. */
+static void disk_path_tests(void)
+{
+    struct storage *s=storage_get();
+    struct blkdev d={.capacity=4096,.sector_size=512,.media_generation=7,
+        .read=spy_read,.write=spy_write,.flush=spy_flush};
+    s->raw[1]=(struct storage_disk){.dev=&d,.controller=0x102,.hardware=0x12348086,
+        .channel=2,.unit=1,.taskfile=0x1f0,.control=0x3f6};
+    identity(client,0,true);
+    int fd=file_open(client,"/dev/ata1",O_RDONLY,0);CHECK(fd>=0);
+    unsigned effects=raw_reads+raw_writes+raw_flushes+backend_calls;
+    struct disk_path_buffer {
+        uint32_t before;
+        struct ciuki_disk_path path;
+        uint32_t after;
+    } buffer, result;
+    struct ciuki_disk_path expected={.version=CIUKI_DISK_VERSION,.size=sizeof(expected),
+        .controller=0x102,.hardware=0x12348086,.channel=2,.unit=1,
+        .taskfile=0x1f0,.control=0x3f6,.generation=7};
+    for(unsigned role=0;role<5;role++) {
+        identity(client,role==0 ? 1001 : role==1 ? 501 : role==2 ? 500 : 0,role>=2);
+        s->setup_mode=role==4;
+        client->setup_capability=true; /* does not promote Standard/Guest */
+        if(role==4) client->subject->role=CIUKI_SECURITY_ROLE_SETUP;
+        memset(&buffer,0xa5,sizeof(buffer));
+        buffer.path.version=CIUKI_DISK_VERSION;buffer.path.size=sizeof(buffer.path);
+        CHECK(!ua_write(client->memory,USER,&buffer,sizeof(buffer)));
+        int e=call(CIUKI_SYS_DEVCTL,fd,DISK_GET_PATH,USER+offsetof(struct disk_path_buffer,path),sizeof(buffer.path),0);
+        CHECK(e==(role<2 ? -EPERM : 0));
+        CHECK(!ua_read(client->memory,&result,USER,sizeof(result)));
+        CHECK(result.before==buffer.before && result.after==buffer.after);
+        CHECK(!memcmp(&result.path,role<2 ? &buffer.path : &expected,sizeof(expected)));
+    }
+    identity(client,0,true);s->setup_mode=false;client->setup_capability=false;
+    /* Refusals leave even the request bytes untouched; no partial copy. */
+    for(unsigned bad=0;bad<4;bad++) {
+        buffer.path=(struct ciuki_disk_path){.version=CIUKI_DISK_VERSION,.size=sizeof(buffer.path)};
+        unsigned bytes=sizeof(buffer.path);
+        if(bad==0) buffer.path.version++;
+        if(bad==1) buffer.path.size--;
+        if(bad==2) bytes-=4;
+        if(bad==3) bytes+=4;
+        CHECK(!ua_write(client->memory,USER,&buffer,sizeof(buffer)));
+        CHECK(call(CIUKI_SYS_DEVCTL,fd,DISK_GET_PATH,USER+offsetof(struct disk_path_buffer,path),bytes,0)==
+              (bad==0 ? -EOPNOTSUPP : -EINVAL));
+        CHECK(!ua_read(client->memory,&result,USER,sizeof(result)) && !memcmp(&result,&buffer,sizeof(buffer)));
+    }
+    CHECK(call(CIUKI_SYS_DEVCTL,fd,DISK_GET_PATH,CIUKI_IMAGE_BASE+128,sizeof(expected),0)==-EFAULT);
+    for(unsigned quarantined=0;quarantined<2;quarantined++) {
+        s->raw[1].install_refused=!quarantined;d.quarantined=quarantined;
+        struct ciuki_disk_path p={.version=CIUKI_DISK_VERSION,.size=sizeof(p)};
+        CHECK(!device(fd,DISK_GET_PATH,&p,sizeof(p)) && p.install_refused==1);
+    }
+    CHECK(raw_reads+raw_writes+raw_flushes+backend_calls==effects);
+    CHECK(!file_close(client,fd));memset(s->raw,0,sizeof(s->raw));
+    puts("H05 DISK_GET_PATH: admin/SYSTEM/Setup, Standard/Guest refusal, version/size, bounded copies, refusal flags and no I/O PASS");
+}
 static void raw_tests(void)
 {
     struct storage *s=storage_get();
@@ -186,6 +244,8 @@ static void raw_tests(void)
         CHECK(device(data,DISK_PARTITION_INFO,&f,sizeof(f))==-EPERM);
         CHECK(device(data,DISK_PARTITION_FORMAT,&f,sizeof(f))==-EPERM);
         CHECK(device(data,DISK_PARTITION_RESCAN,&scan,sizeof(scan))==-EPERM);
+        struct ciuki_disk_path path={.version=CIUKI_DISK_VERSION,.size=sizeof(path)};
+        CHECK(device(data,DISK_GET_PATH,&path,sizeof(path))==-EPERM);
         CHECK(raw_reads==reads && raw_writes==writes && raw_flushes==flushes && backend_calls==calls);
         CHECK(s->raw[1].lease.holder==client->pid && s->raw[1].lease.state==CIUKI_DISK_LEASE_HELD);
     }
@@ -205,6 +265,8 @@ static void raw_tests(void)
         CHECK(device(7,DISK_PARTITION_INFO,&f,sizeof(f))==-EPERM);
         CHECK(device(7,DISK_PARTITION_FORMAT,&f,sizeof(f))==-EPERM);
         CHECK(device(7,DISK_PARTITION_RESCAN,&scan,sizeof(scan))==-EPERM);
+        struct ciuki_disk_path path={.version=CIUKI_DISK_VERSION,.size=sizeof(path)};
+        CHECK(device(7,DISK_GET_PATH,&path,sizeof(path))==-EPERM);
         CHECK(raw_reads+raw_writes+raw_flushes+backend_calls==effects);
     }
     CHECK(!file_close(child,7));stop_collect(child);client=parent;
@@ -459,7 +521,7 @@ int main(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     vfs_init(&media_observation.vfs);media_observation.ready=true;media_result=0;
     boot(60,civil(2026,1,15,12,0,0),1);
-    raw_open_tests();raw_tests();management_tests();
+    raw_open_tests();disk_path_tests();raw_tests();management_tests();
     identity(client,0,true);all_closed();stop_collect(client);
     CHECK(!vfs_detach(&vfs,2));vfs_destroy(&vfs);vfs_destroy(&media_observation.vfs);cache_destroy(&cache);
     fake_reset(&disk[0]);fake_close(&disk[0]);CHECK(heap_blocks==1 && !pages_used);free(ram);

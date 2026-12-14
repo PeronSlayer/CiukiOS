@@ -710,6 +710,9 @@ class UpdateSteps(unittest.TestCase):
         self.assertEqual(self.mu.INCLUDE, self.bi.SFC_INCLUDE)
         self.assertIn("/system/modules/", self.mu.INCLUDE)
         self.assertIn("/system/modules/", self.mu.UPDATE_INCLUDE)
+        self.assertIn("/system/fatresz", self.mu.INCLUDE)
+        self.assertFalse("/System/fatresz".casefold().startswith(self.mu.DEFERRABLE))
+        self.assertTrue(self.mu.restart_path("/System/fatresz"))
         self.assertNotIn("/system/modules/", self.mu.DEFERRABLE)
         self.assertFalse("/system/modules/CIRRUS.CKM".casefold().startswith(self.mu.DEFERRABLE))
         self.assertTrue(self.mu.restart_path("/System/Modules/CIRRUS.CKM"))
@@ -740,18 +743,21 @@ class UpdateSteps(unittest.TestCase):
     def test_the_splitter_keeps_the_kernel_and_its_modules_together(self):
         def entry(path):
             return ("replace", 10, "x" * 64, path)
-        changes = [entry("/System/VMM.ELF"), entry("/system/Modules/CIRRUS.CKM"), entry("/System/Fonts/a.ttf"),
+        changes = [entry("/System/VMM.ELF"), entry("/system/Modules/CIRRUS.CKM"), entry("/System/fatresz"), entry("/System/Fonts/a.ttf"),
                    entry("/System/DOS/UNIFIED.IMG"), entry("/System/Wallpapers/w.png")]
         core, pool = self.mu.split_core_pool(changes)
         self.assertEqual([e[3] for e in core][:2], ["/System/VMM.ELF", "/system/Modules/CIRRUS.CKM"])
+        self.assertIn("/System/fatresz", [e[3] for e in core])
         self.assertEqual({e[3] for e in pool}, {"/System/Fonts/a.ttf", "/System/DOS/UNIFIED.IMG", "/System/Wallpapers/w.png"})
         # even a deferrable prefix that would swallow the modules cannot move them
         old = self.mu.DEFERRABLE
         try:
-            self.mu.DEFERRABLE = old + ("/system/modules/",)
+            self.mu.DEFERRABLE = old + ("/system/modules/", "/system/fatresz")
             core, pool = self.mu.split_core_pool(changes)
             self.assertIn("/system/Modules/CIRRUS.CKM", [e[3] for e in core])
             self.assertNotIn("/system/Modules/CIRRUS.CKM", [e[3] for e in pool])
+            self.assertIn("/System/fatresz", [e[3] for e in core])
+            self.assertNotIn("/System/fatresz", [e[3] for e in pool])
         finally:
             self.mu.DEFERRABLE = old
 

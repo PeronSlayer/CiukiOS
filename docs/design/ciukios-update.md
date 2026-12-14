@@ -590,6 +590,18 @@ hwids, rescue, cursors, sounds, Win32, NetSurf, wallpapers, firmware,
 `/System/Services/` (accounts, logon, logon-ui, registry) is part of the SFC
 baseline and of the identity since review M4 (`scripts/build_image.py`
 `SFC_INCLUDE`): a kernel ABI change ships them with the kernel.
+`/System/fatresz` is likewise a sealed executable in the SFC baseline, not
+deferrable data. Automatic splitting keeps it in the first package with
+VMM.ELF and modules. It uses the ordinary signed payload hash, staging, backup and replacement
+protocol, and receives its new SFC digest before SFC.LST is published last.
+The resize launcher currently pins a fixed protected path, not a compiled-in
+helper digest (`proc/resize_program.c`); there is no separate kernel seal to
+regenerate. This follows D4 and section 2, rather than introducing a second
+update authority. The Windows 98 Resource Kit's "Using System File Checker"
+(`wrkc27_3.htm`, read in place) backs up a file before restoring it;
+[Wine's wininit implementation](https://raw.githubusercontent.com/wine-mirror/wine/master/programs/wineboot/wineboot.c)
+places Win9x pending replacement before startup. These support the existing
+replacement/rollback model, not an NT-only rename mechanism.
 The kernel (`update_path_allowed`) refuses, whatever the signature says:
 relative paths, root-level files, `.`/`..`, `//`, `\`, DOS-invalid characters,
 FAT alias names (`~`, review M3), components with a trailing dot or space or a
