@@ -4,6 +4,12 @@ Stable releases are separate from the suspended push prereleases. Only the lead
 runs `scripts/release_stable.py`, after the owner approves the Base and Games disk SHA-256 values.
 The pre-push hook and `main: suspended` policy remain in force.
 
+Publication also requires the hash-bound evidence in
+[`config/release-gates.json`](../config/release-gates.json). See
+[recording and reporting release gates](validation/fx-isogates.md). The release
+tool prints the gate table in both modes; missing or stale required evidence
+blocks publication while the dry run continues its existing input audits.
+
 ## Research and implementation contract
 
 The release tool reads the existing `build_image.py` and `build_cd.py` schemas:

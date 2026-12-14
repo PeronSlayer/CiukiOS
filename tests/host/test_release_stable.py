@@ -34,6 +34,9 @@ COMMIT = "a" * 40
 # fx-relbeta: the built commit's corresponding-source inventory for the fixture
 # media (one vendored import, the pinned Wine archive) and its third_party/ tree.
 FIXTURE_IMPORTS = ["wine"]
+FIXTURE_GATES = {"schema_version": 1, "gates": [{
+    "id": "fixture-host", "kind": "host suite", "command": "fixture host check",
+    "bindings": ["source_commit"], "required": True}]}
 FIXTURE_INVENTORY = {
     "schema_version": 1,
     "vendored": {"wine": {"licence": "LGPL-2.1-or-later", "shipped": "binary", "source": "CIUKIOS.TXZ",
@@ -121,6 +124,7 @@ def fixture(root, stage="stable"):
              "third_party/wine/COPYING.LIB": b"fixture component notice\n",
              "CHANGELOG.md": f"# Changelog\n\n## {version} (unreleased)\n\nFixture release.\n\n## 0.9.2\nOld.\n".encode(),
              release.RELEASE_SOURCES: json.dumps(FIXTURE_INVENTORY).encode(),
+             release.release_gates.INVENTORY: json.dumps(FIXTURE_GATES).encode(),
              release.TESTER_README: (ROOT / release.TESTER_README).read_bytes()}
     installed_fixture(root, 20)
     for name in (release.build_games_edition.CATALOG, release.build_games_edition.PINS):
@@ -184,6 +188,9 @@ def fixture(root, stage="stable"):
     write_json(games_dir / "build-manifest.json", games)
     policy["stable"]["approved_games_image_sha256"] = games["image_sha256"]
     write_json(root / "config/release-policy.json", policy)
+    release.release_gates.record_run(root, FIXTURE_GATES["gates"][0],
+                                    release.release_gates.identity(disk["image_sha256"], cd["iso"]["sha256"], COMMIT),
+                                    "fixture", result="PASS", note="synthetic host evidence")
     return disk, cd, policy, blobs, source_files
 
 

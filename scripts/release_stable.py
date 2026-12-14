@@ -32,6 +32,7 @@ import zipfile
 
 import ciuki_version
 import report_destination
+import release_gates
 
 import build_cd
 import build_dos_image
@@ -1263,6 +1264,27 @@ def release_lock(root: Path):
         yield
 
 
+def check_release_gates(info: dict, dry_run: bool) -> dict:
+    """Use the inventory and suite definitions of the packaged source commit.
+
+    Evidence is local lead input, never a bypass of the existing payload,
+    licence, source, owner-approval or publication-policy checks.
+    """
+    hashes = release_gates.identity(info["sha256"], info["cd"]["iso"]["sha256"], info["commit"])
+    try:
+        reader = lambda path: git_json(info["root"], info["commit"], path)
+        result = release_gates.report(info["root"], reader(release_gates.INVENTORY), hashes, reader)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        result = {"schema_version": 1, "hashes": hashes, "gates": [],
+                  "errors": ["release gate inventory/evidence unavailable: " + str(error)], "ready": False}
+    print(release_gates.format_report(result))
+    if not dry_run:
+        blocked = [r["id"] + ": " + r["result"] + " (" + r["reason"] + ")"
+                   for r in result["gates"] if r["required"] and r["result"] != "PASS"]
+        require(result["ready"], "release gates blocked: " + "; ".join([*blocked, *result["errors"]]))
+    return result
+
+
 def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
             approved_games_sha: str | None = None, manifest_out: Path | None = None,
             conversions: bool = False) -> Path:
@@ -1271,6 +1293,7 @@ def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
     require(manifest_out is None or dry_run, "--manifest-out belongs to the dry run")
     with release_lock(root):
         info = inputs(root, version, approved_sha, approved_games_sha)
+        check_release_gates(info, dry_run)
         tag = "v" + version
         existing = release_tags(root, version, not dry_run)
         require(all(r["tag"] not in existing for r in release_identities(info).values()),

@@ -4360,6 +4360,26 @@ class RunnerIntegrationTests(unittest.TestCase):
         self.assertEqual(json.loads((directory / 'result.json').read_text())['outcome'], result['outcome'])
         return result, directory
 
+    def test_installed_fixture_lineage_is_retained_without_changing_verdict(self):
+        c = case(base_image={'path': 'build/fixture.img', 'reason': 'installed fixture'},
+                 steps=[{'name': 'done', 'wait': '^DONE$'}])
+        sidecar = runner.fixture_lineage.sidecar(self.image)
+        record = {'schema_version': 1, 'base_disk_sha256': 'a' * 64,
+                  'fixture_sha256': runner.sha(self.image), 'source_result_sha256': 'b' * 64}
+        for state in ('valid', 'missing', 'stale'):
+            sidecar.unlink(missing_ok=True)
+            if state != 'missing':
+                sidecar.write_text(json.dumps({**record, **({'fixture_sha256': 'c' * 64} if state == 'stale' else {})}))
+            with self.subTest(state=state):
+                result, directory = self.run_case(c, records=['DONE'])
+                self.assertEqual(result['outcome'], 'pass', result['reason'])
+                persisted = json.loads((directory / 'result.json').read_text())['image']
+                if state == 'valid':
+                    self.assertEqual(persisted['lineage'], record)
+                else:
+                    self.assertNotIn('lineage', persisted)
+                    self.assertIn('lineage_error', persisted)
+
     def test_timeout_dump_is_captured_before_failure_screenshot_in_real_loop(self):
         dump = ['[hungtask] dump reason=sysrq-t seq=4 tasks=1 now_ms=12345',
                 '[hungtask] task name=registry state=D',
