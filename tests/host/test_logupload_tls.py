@@ -36,6 +36,9 @@ class LogUploadTLS(unittest.TestCase):
             ns.anchors(folder,prefix,folder / "anchors.h",os.environ)
             fixtures=module("logupload_tls_fixtures",ROOT / "tests/host/netsurf/test_network.py")
             fixtures.certificates(folder)
+            fixtures.openssl("x509","-in",folder / "valid.pem","-out",folder / "identity-cert.pem")
+            (folder / "identity.pem").write_bytes((folder / "identity-cert.pem").read_bytes() +
+                                                  (folder / "valid.key").read_bytes())
             flags=["clang","-std=c17","-O1","-g","-Wall","-Wextra","-Werror","-D_DEFAULT_SOURCE","-DCIUKI_HOST",
                    "-fsanitize=address,undefined","-fno-sanitize-recover=undefined",
                    "-I"+str(ROOT),"-I"+str(prefix / "include"),"-I"+str(folder)]

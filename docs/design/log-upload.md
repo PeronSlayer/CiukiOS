@@ -17,11 +17,22 @@ Research and implementation decisions:
   replies. Bound response body and headers. Accept only the specified status
   and ASCII reply grammar; never display server-supplied prose.
 - [BearSSL API, initialization, SNI and generic I/O](https://www.bearssl.org/api1.html):
-  reuse `sdk/netsurf/port/tls.c`, `ciuki_tls_create("ciukios.com", NULL, 0, ...)`
+  reuse `sdk/netsurf/port/tls.c`, `ciuki_tls_create_anonymous("ciukios.com", NULL, 0, ...)`
   with the generated system CA anchors and existing trust-store handling.
   Keep hostname, RTC provenance, chain and date checks enabled. Nonblocking
   socket/TLS turns have a monotonic deadline and cancellation checks even
   when the socket keeps making progress.
+- [BearSSL client certificate API](https://bearssl.org/apidoc/bearssl__ssl_8h.html)
+  documents that configured single RSA/EC identities are sent when requested.
+  The existing browser constructor loads hostname-bound personal identities;
+  the upload must instead use a private port constructor that never loads or
+  configures one. It shares all server-verification, trust, clock and entropy
+  setup with the browser constructor. Browser client authentication stays
+  enabled for its existing callers.
+- [RFC 5246 section 7.4.6](https://www.rfc-editor.org/rfc/rfc5246#section-7.4.6):
+  a client without a suitable identity sends an empty certificate list when
+  asked. Leave BearSSL's client-certificate handler unset for uploads, so no
+  personal chain or key can be used, even if bound to ciukios.com.
 - [BearSSL X.509 validation](https://www.bearssl.org/x509.html): preserve the
   intended host name and normal chain/time checks. Do not treat a wildcard
   certificate as authority for the apex unless its names actually match.
@@ -46,8 +57,13 @@ never uploads. The ZIP is retained on every outcome.
 
 One operation has a 120-second deadline covering both attempts, including DNS,
 connection, TLS, transfer and response. Connection/TLS failures get at most one
-retry as required by the endpoint contract; HTTP responses, invalid replies,
-offline, cancellation and local file errors are not retried. A lost reply can
+retry as required by the endpoint contract. A parsed 4xx status suppresses
+retry even if its body is truncated. A transport failure while receiving a
+non-4xx response (including a partial 200 reply) still gets the single retry;
+completed HTTP responses, invalid replies, offline, cancellation and local
+file errors are not retried. [RFC 9110 section 9.2.2](https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2)
+warns against generic POST retries; this uploader follows the explicitly
+mandated endpoint policy, bounded to two attempts total. A lost reply can
 therefore create two server reports; there is no server idempotency field in
 the deployed protocol. There is no queue or subsequent automatic retry.
 

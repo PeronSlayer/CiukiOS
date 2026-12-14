@@ -24,6 +24,8 @@ struct fake {
     char sent[24000], response[5000]; size_t used, received;
     unsigned opens, closes, reads, online_calls, ticks;
     int online, fail, first_fail, early, fd, port;
+    unsigned cut_bytes;
+    int cut_first, receive_fail;
     uint64_t now, advance;
     volatile int cancel;
 };
@@ -55,7 +57,11 @@ static long recv_peer(void *ctx,void *p,size_t n,const struct hr_upload_wait *w)
     struct fake *f=ctx; (void)w;
     if (f->port) return recv(f->fd,p,n,0);
     if (n>3) n=3; /* headers, chunk lengths, code split at arbitrary bytes */
-    size_t left=strlen(f->response)-f->received; if(n>left)n=left;
+    size_t total=strlen(f->response);
+    if (!f->cut_first || f->opens==1) total-=f->cut_bytes;
+    size_t left=total-f->received;
+    if (!left && (!f->cut_first || f->opens==1)) return -f->receive_fail;
+    if(n>left)n=left;
     memcpy(p,f->response+f->received,n); f->received+=n; return (long)n;
 }
 static void close_peer(void *ctx) { struct fake *f=ctx; f->closes++; if(f->port)close(f->fd); }
@@ -163,6 +169,26 @@ int main(int argc,char **argv)
     out=run(&f,&r);assert(out.status==HR_UPLOAD_INPUT && !out.attempts);
     response(&f,400,"ERR not_zip");strcpy(f.response,"HTTP/1.1 400 Bad\r\nContent-Length: 99\r\n\r\nERR not_zip");
     r=request(&f);out=run(&f,&r);assert(out.status==HR_UPLOAD_PROTOCOL && out.attempts==1);
+    /* A parsed final status alone must not mask a broken transport. Test
+     * EOF, TCP failure and TLS failure after a partial body, with recovery
+     * and permanent failure. Only 4xx forbids the transport retry. */
+    const unsigned statuses[]={200,302,400,413,429,500};
+    const int failures[]={0,HR_UPLOAD_CONNECTION,HR_UPLOAD_TLS};
+    for (unsigned s=0;s<sizeof(statuses)/sizeof(statuses[0]);s++)
+        for (unsigned j=0;j<sizeof(failures)/sizeof(failures[0]);j++)
+            for (int recover=0;recover<2;recover++) {
+                unsigned status=statuses[s];
+                response(&f,status,"OK ABCD1234\n");
+                f.cut_bytes=5; f.cut_first=recover; f.receive_fail=failures[j];
+                r=request(&f);out=run(&f,&r);
+                int refusal=status>=400 && status<500;
+                assert(out.attempts==(refusal ? 1u : 2u) && f.closes==out.attempts);
+                enum hr_upload_status expected=refusal ? HR_UPLOAD_PROTOCOL : recover ?
+                    (status==200 ? HR_UPLOAD_OK : status>=400 ? HR_UPLOAD_REFUSED : HR_UPLOAD_PROTOCOL) :
+                    failures[j]==HR_UPLOAD_TLS ? HR_UPLOAD_TLS : HR_UPLOAD_CONNECTION;
+                assert(out.status==expected);
+                assert(!strcmp(out.code,expected==HR_UPLOAD_OK ? "ABCD1234" : ""));
+            }
     puts("PASS logupload: exact multipart, all endpoint replies, framing, consent, offline, timeout, TLS/certificate failure, bounded retry, cancellation, limits and UTF-8");
     return 0;
 }

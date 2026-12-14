@@ -126,9 +126,10 @@ static int attempt(const struct hr_upload_request *r, const struct hr_upload_io 
             else if (!ciuki_http_feed(http,data,(size_t)n)) e=-HR_UPLOAD_PROTOCOL;
         }
         if (!e) out->status=verdict(http->status,&response,out->code);
-        /* Any actual HTTP final response, including a truncated refusal,
-         * suppresses transport retry. It already reached the server. */
-        else if (http->status>=200 && (e==-HR_UPLOAD_CONNECTION || e==-HR_UPLOAD_TLS)) e=-HR_UPLOAD_PROTOCOL;
+        /* Never retry 4xx, including a truncated refusal. A broken transport
+         * during any other response still gets the mandated single retry. */
+        else if (http->status>=400 && http->status<500 &&
+                 (e==-HR_UPLOAD_CONNECTION || e==-HR_UPLOAD_TLS)) e=-HR_UPLOAD_PROTOCOL;
         ciuki_http_destroy(http); free(http);
     }
     io->close(io->ctx);

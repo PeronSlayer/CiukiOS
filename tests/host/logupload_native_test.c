@@ -54,6 +54,12 @@ int __wrap_uname(struct utsname *u)
 { memset(u,0,sizeof(*u));strcpy(u->version,"CiukiOS-test");strcpy(u->release,"build-123");strcpy(u->nodename,"PRIVATE-MACHINE");return 0; }
 struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *anchors,size_t count,enum ciuki_tls_error *error)
 {
+    (void)host; (void)anchors; (void)count; (void)error;
+    assert(!"upload must never use the browser's personal client identity");
+    return NULL;
+}
+struct ciuki_tls *ciuki_tls_create_anonymous(const char *host,const br_x509_trust_anchor *anchors,size_t count,enum ciuki_tls_error *error)
+{
     creates++;assert(!strcmp(host,"ciukios.com") && !anchors && !count);
     *error=cert_failure ? CIUKI_TLS_CERT : CIUKI_TLS_OK;
     used=received=0;memset(request_bytes,0,sizeof(request_bytes));

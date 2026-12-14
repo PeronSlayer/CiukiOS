@@ -90,7 +90,7 @@ static int connect_tls(void *ctx, const struct hr_upload_wait *w)
     }
     if (!e) {
         enum ciuki_tls_error error=CIUKI_TLS_OK;
-        t->tls=ciuki_tls_create("ciukios.com",NULL,0,&error);
+        t->tls=ciuki_tls_create_anonymous("ciukios.com",NULL,0,&error);
         if (!t->tls) e=-HR_UPLOAD_TLS;
         while (!e && !(ciuki_tls_state(t->tls)&BR_SSL_SENDAPP)) e=tls_turn(t,w);
     }
