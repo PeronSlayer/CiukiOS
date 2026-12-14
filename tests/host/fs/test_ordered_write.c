@@ -4,11 +4,18 @@
 #define main previous_fs_main
 #include "test_fs.c"
 #undef main
+#include <pthread.h>
+#include <stdatomic.h>
 static uint32_t clock_ms=100;
 uint32_t fs_host_clock_ms(void) { return clock_ms; }
 
 /* Stop the caller after DATA admission, before FAT/directory publication.
- * Pressure can empty the dirty list without making the device cache durable. */
+ * fx-integfix11 round 2 (lead decision D1, option B; Windows 98 VCACHE lazy
+ * writer, fat-metadata-write-behind.md "Lazy writer scheduling and
+ * pressure"): crossing the dirty budget is a writer wakeup, not pressure.
+ * The writer writes the eligible DATA and empties the dirty list, but the
+ * open ordered batch keeps its device-cache flush debt until its age, 1 MiB,
+ * explicit or 2x-budget pressure checkpoint (pressure_boundary below). */
 static void pressure_debt(struct fake *f, bool fail)
 {
     OK(cache_init(&cache,256*1024));
@@ -17,13 +24,26 @@ static void pressure_debt(struct fake *f, bool fail)
     uint64_t first=f->dev.capacity-count;
     for (unsigned i=0;i<count;i++) OK(cache_write_ordered(&cache,&f->dev,first+i,big+i*512,CACHE_DATA));
     CHECK(cache_writeback_due(&cache,clock_ms));
+    OK(cache_writeback_tick(&cache,clock_ms));
+    CHECK(f->writes==count && !f->flush_calls && !cache_dirty_bytes(&cache,&f->dev));
+    CHECK(f->pending_count==count);
+    struct cache_completion state; OK(cache_completion(&cache,&f->dev,&state));
+    CHECK(state.incomplete && state.accepted>state.durable);
+    CHECK(cache.writeback_pending && !cache_writeback_due(&cache,clock_ms));
+    clock_ms+=999;
+    CHECK(!cache_writeback_due(&cache,clock_ms));
+    OK(cache_writeback_tick(&cache,clock_ms)); CHECK(!f->flush_calls && f->pending_count==count);
+    clock_ms++;
+    CHECK(cache_writeback_due(&cache,clock_ms));
     f->fail_flush=fail;
     int e=cache_writeback_tick(&cache,clock_ms);
-    struct cache_completion state; OK(cache_completion(&cache,&f->dev,&state));
+    OK(cache_completion(&cache,&f->dev,&state));
     if (fail) {
         CHECK(e==-FS_EIO && f->flush_calls==1 && state.incomplete && state.error==-FS_EIO);
         CHECK(cache_barrier(&cache,&f->dev)==-FS_EIO);
     } else {
+        /* The batch used only the DATA phase: one device flush ("Empty
+         * phases issue no flush", fat-metadata-write-behind.md Round 2). */
         CHECK(!e && f->flush_calls==1 && !f->pending_count && !cache.dirty_bytes);
         CHECK(!state.incomplete && state.accepted==state.durable);
         for (unsigned i=0;i<count;i++) {
@@ -33,8 +53,66 @@ static void pressure_debt(struct fake *f, bool fail)
         clock_ms+=1000; OK(cache_writeback_tick(&cache,clock_ms)); CHECK(f->flush_calls==1);
     }
     cache_destroy(&cache); fake_power_loss(f); fake_reset(f); f->reorder=false;
-    puts(fail ? "PASS interrupted pressure batch: flush failure remains sticky" :
-        "PASS interrupted pressure batch: pressure completes the captured DATA and final flush in one drain");
+    puts(fail ? "PASS interrupted budget wakeup: flush failure remains sticky" :
+        "PASS interrupted budget wakeup: DATA written without a checkpoint, flush debt retained until the age checkpoint");
+}
+
+/* The 2x-budget boundary is pressure: a producer past it waits for the live
+ * writer, which takes the early checkpoint at once (no age deadline passes:
+ * the clock does not move), and the producer then finishes its write. */
+struct pressure_producer { struct fake *f; uint64_t first; unsigned count; _Atomic int result; _Atomic bool done; };
+static void *pressure_producer(void *arg)
+{
+    struct pressure_producer *p=arg; int e=0;
+    for (unsigned i=0;i<p->count && !e;i++)
+        e=cache_write_ordered(&cache,&p->f->dev,p->first+i,big+i*512,CACHE_DATA);
+    atomic_store(&p->result,e); atomic_store(&p->done,true); return 0;
+}
+static void pressure_boundary(struct fake *f, bool fail)
+{
+    OK(cache_init(&cache,256*1024));
+    f->reorder=true; cache.writer_online=true;
+    /* Three budgets: past the 2x boundary, then a sub-budget tail. */
+    unsigned count=3*cache.dirty_budget/512;
+    struct pressure_producer p={.f=f,.first=f->dev.capacity-count,.count=count};
+    struct cache_stats st; struct timespec nap={0,1000000};
+    pthread_t thread; CHECK(!pthread_create(&thread,0,pressure_producer,&p));
+    unsigned spins=0;
+    do { cache_stats(&cache,&st); CHECK(++spins<20000); if (!st.writer_waits) nanosleep(&nap,0); }
+    while (!st.writer_waits && !atomic_load(&p.done));
+    /* No writer ran: the producer stopped at the boundary, nothing issued. */
+    CHECK(!atomic_load(&p.done) && !f->writes && !f->flush_calls);
+    CHECK(cache_dirty_bytes(&cache,&f->dev)>2*cache.dirty_budget-512);
+    f->fail_flush=fail;
+    int first_error=0;
+    while (!atomic_load(&p.done)) {
+        int e=cache_writeback_tick(&cache,clock_ms); if (e && !first_error) first_error=e;
+        CHECK(++spins<40000); nanosleep(&nap,0);
+    }
+    CHECK(!pthread_join(thread,0));
+    struct cache_completion state;
+    if (fail) {
+        CHECK(first_error==-FS_EIO && f->flush_calls==1 && atomic_load(&p.result)==-FS_EIO);
+        OK(cache_completion(&cache,&f->dev,&state)); CHECK(state.incomplete && state.error==-FS_EIO);
+        CHECK(cache_barrier(&cache,&f->dev)==-FS_EIO);
+    } else {
+        /* The pressure checkpoint ran before any age deadline: the captured
+         * DATA is durable with one flush (only the DATA phase is used). */
+        CHECK(!first_error && !atomic_load(&p.result) && f->flush_calls==1);
+        unsigned tail=f->pending_count;
+        CHECK(cache_dirty_bytes(&cache,&f->dev)+tail*512<cache.dirty_budget);
+        clock_ms+=1000; OK(cache_writeback_tick(&cache,clock_ms));
+        CHECK(f->flush_calls==2 && !f->pending_count && !cache.dirty_bytes);
+        OK(cache_completion(&cache,&f->dev,&state)); CHECK(!state.incomplete && state.accepted==state.durable);
+        for (unsigned i=0;i<count;i++) {
+            OK(fake_raw_read(f,p.first+i,readback)); CHECK(!memcmp(readback,big+i*512,512));
+        }
+        clock_ms+=1000; OK(cache_writeback_tick(&cache,clock_ms)); CHECK(f->flush_calls==2);
+    }
+    cache.writer_online=false;
+    cache_destroy(&cache); fake_power_loss(f); fake_reset(f); f->reorder=false;
+    puts(fail ? "PASS 2x-budget pressure checkpoint: flush failure remains sticky and fails the waiting producer" :
+        "PASS 2x-budget pressure checkpoint: the waiting producer's captured DATA and flush complete before the age deadline");
 }
 
 static void byte_boundary(struct fake *f, bool direct, bool online)
@@ -167,7 +245,10 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<sizeof(big);i++) big[i]=seed(i);
     if (argc==3) {
         struct fake f; OK(fake_open(&f,argv[2])); f.undo_enabled=true;
-        if (!strcmp(argv[1],"--pressure-debt")) { pressure_debt(&f,false); pressure_debt(&f,true); }
+        if (!strcmp(argv[1],"--pressure-debt")) {
+            pressure_debt(&f,false); pressure_debt(&f,true);
+            pressure_boundary(&f,false); pressure_boundary(&f,true);
+        }
         else { CHECK(!strcmp(argv[1],"--lazy-cuts")); cuts(&f,true); }
         fake_close(&f); CHECK(!fs_host_contig_live); return 0;
     }
@@ -175,6 +256,7 @@ int main(int argc,char **argv)
     for (unsigned i=1;i<4;i++) {
         struct fake f; OK(fake_open(&f,argv[i])); f.undo_enabled=true;
         pressure_debt(&f,false); pressure_debt(&f,true);
+        pressure_boundary(&f,false); pressure_boundary(&f,true);
         byte_boundary(&f,false,false); byte_boundary(&f,true,false);
         byte_boundary(&f,false,true); byte_boundary(&f,true,true);
         timer_boundary(&f,false); timer_boundary(&f,true); cuts(&f,false);

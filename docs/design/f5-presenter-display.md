@@ -502,9 +502,16 @@ Decisions:
 3. **Evidence.** `[display] lease-cursor` is written for every lease with
    pointer activity, followed by `[display] lease-cursor-hw token= hw_shapes=
    hw_shows= hw_hides= hw_moves= hw_tracked= parked= busy= deferred=
-   final=none|sw|hw ptrack=P/M/V/R/D` (the hardware cursor's share, the
-   pointer showing it at the end, and the motion-time tracker's
-   publications/motions/moves/refused/disarms since boot).
+   final=none|sw|hw ptrack=P/M/V/R/D promoted= same=` (the hardware cursor's
+   share, the pointer showing it at the end, and the motion-time tracker's
+   publications/motions/moves/refused/disarms since boot), then
+   `[display] lease-cursor-kept token= routed= queued=Q/R busy= lost= stale=`
+   (fx-hlmenu4 round 4, its own line so that neither exceeds klog's 256
+   bytes): the publications that took the lease route's position, the
+   requests kept during the accelerator's start and their replays, and the
+   replays refused busy (kept, applied when the drawing claim parks or ends),
+   refused otherwise (counted in `errors=`, retried at most three times) and
+   the desktop requests answered `-ESTALE` so that it sent its pointer again.
 
 Open (report decision): whether the Savage hardware cursor is visible over
 a 640x480 lease on the T23 panel is unproven by any trial; the next trial's

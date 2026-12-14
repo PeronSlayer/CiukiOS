@@ -7,6 +7,7 @@
 #ifndef CIUKI_START_LAYOUT_H
 #define CIUKI_START_LAYOUT_H
 #include "customize_io.h"
+#include "disk_tools_io.h"   /* fx-gta3 round 2: sh_seed_start_menus */
 #include "catalog.h"
 #include "desktop.h"
 #include "shell.h"
@@ -184,5 +185,87 @@ static inline int sh_layout_seed(const char *programs,const struct desk_program 
     if (!error && sh_join(group_path,sizeof(group_path),programs,"StartUp")) error=-ENAMETOOLONG;
     if (!error) error=sh_mkdirs(group_path);
     return error;
+}
+/* fx-gta3 round 2: the first logon's once-only Start menu seeding (customize_runtime.inc custom_seed),
+ * with every place passed in so that a host test runs it on host folders. */
+struct sh_seed_places {
+    const char *start;              /* the All Users Start Menu, where earlier releases kept their dot files */
+    const char *programs;           /* the All Users Programs */
+    const char *quick, *links;      /* the All Users Quick Launch and Links, made by a fresh seed */
+    const char *machine_settings;   /* a file in the machine SETTINGS folder: the records go beside it */
+    const char *user_programs;      /* the session's own Start Menu\Programs; empty: PROGRAMS */
+    const char *user_settings;      /* the session's desktop.cfg; empty: MACHINE_SETTINGS */
+    int disk_tools;                 /* Files is installed: seed the disk-tool links */
+};
+/* One machine record start-menu-<WHAT>.seed with the dot file LEGACY_NAME an earlier release kept for
+ * it in the All Users Start Menu: 1 done, 0 not yet, -errno. */
+static inline int sh_seed_machine_done(const struct sh_seed_places *p,const char *what,const char *legacy_name,
+                                       char *record,size_t cap)
+{
+    char legacy[CFG_PATH_MAX];
+    int e=sh_seed_record_at(record,cap,p->machine_settings,what);
+    if (!e) e=sh_join(legacy,sizeof(legacy),p->start,legacy_name);
+    return e ? e : sh_seed_record_check(record,legacy);
+}
+/* The machine-wide steps: the G20 seed in the Windows 98 layout and its three migrations. */
+static inline int sh_seed_machine_steps(const struct sh_seed_places *p,const struct desk_program *list,unsigned count)
+{
+    char marker[CFG_PATH_MAX],layout[CFG_PATH_MAX],names[CFG_PATH_MAX],owned[CFG_PATH_MAX];
+    int previously_seeded=sh_seed_machine_done(p,"g20",".g20-seeded",marker,sizeof(marker));
+    int layout_done=sh_seed_machine_done(p,"iconaudit-layout",".fx-iconaudit-layout",layout,sizeof(layout));
+    int names_done=sh_seed_machine_done(p,"areafix1-names",".fx-areafix1-names",names,sizeof(names));
+    int owned_done=sh_seed_machine_done(p,"areafix2-owned",".fx-areafix2-owned",owned,sizeof(owned));
+    if (previously_seeded<0) return previously_seeded;
+    if (layout_done<0) return layout_done;
+    if (names_done<0) return names_done;
+    if (owned_done<0) return owned_done;
+    if (previously_seeded) {
+        int r=0;
+        if (!layout_done) {
+            r=sh_layout_migrate(p->programs,list,count);
+            if (!r) r=sh_seed_record_mark(layout);
+        }
+        if (!r && !names_done) {   /* fx-areafix1: also after an fx-iconaudit move that already ran */
+            r=sh_layout_migrate_names(p->programs,list,count);
+            if (!r) r=sh_seed_record_mark(names);
+        }
+        if (!r && !owned_done) {   /* fx-areafix2: a program's own shortcut replaces the Developer one */
+            r=sh_layout_migrate_owned(p->programs,list,count);
+            if (!r) r=sh_seed_record_mark(owned);
+        }
+        return r;
+    }
+    int error=sh_layout_seed(p->programs,list,count);
+    if (!error) error=sh_mkdirs(p->quick);
+    if (!error) error=sh_mkdirs(p->links);
+    if (!error) error=sh_seed_record_mark(layout);
+    if (!error) error=sh_seed_record_mark(names);
+    if (!error) error=sh_seed_record_mark(owned);
+    if (!error) error=sh_seed_record_mark(marker);
+    return error;
+}
+/* Once only: deleted default shortcuts stay deleted after a restart; the records live in the SETTINGS
+ * folders, never in a Start menu folder (fx-gta3).
+ * - The per-user step (the disk-tool links, and the migration of the user's own .fx-bc-disk-tools)
+ *   runs first and on its own: a machine-wide failure never holds it back.
+ * - A machine-wide step the access policy refuses (a Standard or Guest session; SETTINGS and the All
+ *   Users folders are administrator-only, security_policy.c policy_check) is no error: it stays to
+ *   do, and the first administrator session does it, as Windows 98 leaves per-machine setup to a
+ *   logon allowed to write HKEY_LOCAL_MACHINE. The same holds for a profile-less session's disk-tool
+ *   step, whose places are the machine's.
+ * Returns the first other error, else 0. */
+static inline int sh_seed_start_menus(const struct sh_seed_places *p,const struct desk_program *list,unsigned count)
+{
+    int user=0;
+    if (p->disk_tools) {
+        int own=p->user_settings && *p->user_settings;
+        char disk[CFG_PATH_MAX];
+        user=sh_seed_record_at(disk,sizeof(disk),own ? p->user_settings : p->machine_settings,"disk-tools");
+        if (!user) user=sh_disk_tools_seed(p->user_programs && *p->user_programs ? p->user_programs : p->programs,disk);
+        if (!own && sh_seed_access_refused(user)) user=0;
+    }
+    int machine=sh_seed_machine_steps(p,list,count);
+    if (sh_seed_access_refused(machine)) machine=0;
+    return user ? user : machine;
 }
 #endif

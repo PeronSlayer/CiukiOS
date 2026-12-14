@@ -15,6 +15,7 @@
  *  5. cost: the first trusted frame and an input frame stay inside the T23
  *     budget of the counted-work model (constants below, see the report).
  */
+#include "../desktop/present_stub.h"
 #include "../../../apps/logon/frame.h"
 #include "../../../apps/desktop/appearance.h"
 #include "../../../apps/libdeskui/keymap.h"

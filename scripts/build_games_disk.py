@@ -604,7 +604,7 @@ WAR2_DATA = re.compile(r"[^/]*\.(WAR|SUD|CUD)")
 WAR2_DIR = "/WAR2"
 # The Miles Audio Interface Library V3.03 files WAR2's sound setup writes
 # (SETUP.EXE strings: DEVICE, DRIVER, IO_ADDR %Xh, IRQ, DMA_8_BIT, DMA_16_BIT),
-# for the DOS VM's Sound Blaster 16 (FDAUTO.BAT: BLASTER=A220 I7 D1 H5 T6): the
+# for the DOS VM's Sound Blaster 16 (FDAUTO.BAT: BLASTER=A220 I5 D1 H5 T6): the
 # aildrvr.lst entries "Sound Blaster 16/AWE32" (SB16.DIG) and "Creative Labs
 # Sound Blaster 16" (SBPRO2.MDI, the FM music driver). They live beside the
 # drivers: WAR2.EXE changes to its DRIVERS directory, opens MDI.INI and DIG.INI
@@ -628,7 +628,7 @@ def war2_files():
     for name, device, driver in WAR2_SOUND:
         text = (";Miles Design Audio Interface Library V3.03 of 18-Jun-95\r\n"
                 f"DEVICE      {device}\r\nDRIVER      {driver}\r\nIO_ADDR     220h\r\n"
-                "IRQ         7\r\nDMA_8_BIT   1\r\nDMA_16_BIT  5\r\n")
+                "IRQ         5\r\nDMA_8_BIT   1\r\nDMA_16_BIT  5\r\n")
         files.append((f"{WAR2_SOUND_DIR}/{name}", text.encode("ascii")))
     files.append((f"{WAR2_DIR}/WAR2.BAT", b"@ECHO OFF\r\nWAR2.EXE\r\n"))
     return files
@@ -637,8 +637,10 @@ def war2_files():
 def duke3d_files():
     """Original release has no CFG; CONFIG.C/SNDCARDS.H define this format.
     VGA 320x200, SB16 PCM and SoundBlaster OPL music (device 0), keyboard
-    and mouse. DUKESB selects IRQ 5 in the VM's existing CT1745 mixer;
-    changing BLASTER alone would leave the virtual card on IRQ 7.
+    and mouse. The VM's Sound Blaster 16 is on IRQ 5 since fx-sbirq5, so the
+    launcher only repeats the factory selection (DUKESB.COM 5, idempotent) and
+    never restores another IRQ afterwards: Duke's own IRQ 5 BLASTER setting is
+    the VM's (docs/design/sb16-irq5.md).
 
     fx-duke-t23: ScreenMode 2 (Screen Buffered: mode 13h, the frame drawn in
     RAM and copied to A0000h whole), not 0 (Chained). Build's chain mode
@@ -744,7 +746,7 @@ Crosshairs = 1
     with tempfile.TemporaryDirectory(prefix="dukesb-") as temp:
         helper = _dos_build().assemble("src/com/dukesb.asm", Path(temp) / "DUKESB.COM")
     launcher = (b"@ECHO OFF\r\nDUKESB.COM 5\r\nSET BLASTER=A220 I5 D1 H5 T6\r\n"
-                b"DUKE3D.EXE\r\nDUKESB.COM 7\r\nSET BLASTER=A220 I7 D1 H5 T6\r\n")
+                b"DUKE3D.EXE\r\n")
     return [("/DUKE3D/DUKE3D.CFG", text.replace("\n", "\r\n").encode("ascii")),
             ("/DUKE3D/DUKE3D.BAT", launcher), ("/DUKE3D/DUKESB.COM", helper)]
 
@@ -755,7 +757,7 @@ def generated_files(fixtures=None):
     games disk and the DOS image (scripts/build_dos_image.py) both install
     exactly this list, so a generated file cannot reach only one of them."""
     fixtures = fixtures or _fixtures()
-    # DOOM defaults: SB16 at 220h/IRQ 7/DMA 1, mouse enabled, no joystick.
+    # DOOM defaults: SB16 at 220h/IRQ 5/DMA 1, mouse enabled, no joystick.
     files = [("/DOOM/CIUKI.CFG", fixtures.DOOM_CONFIG, {"package": None, "role": "config",
                                                         "redistribution": REDISTRIBUTION, "generated": True})]
     for path, data in war2_files():

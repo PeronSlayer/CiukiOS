@@ -136,13 +136,24 @@ static void replay_trace(const char *portrait, const char *store, const char *th
     virtual_ns=1000000000ull; host_begin=ns(); d->now_ns=virtual_ns;
     scanout=calloc(W*H,4); assert(scanout);
     if (engine_caps) desk_accel_reset(d,55);
-    desk_damage_add(&d->damage,screen,W,H); assert(!desk_redraw(d)); verify(d); desk_stats_sample(d);
+    desk_damage_add(&d->damage,screen,W,H); assert(!desk_redraw(d));
+    /* fx-animoff (c907edbca): a screen that cannot be trusted, here the first frame, is repaired from row 0 over
+     * several refreshes (compositor.c completion_repair_begin, as Windows 98 repaints after a mode change); the
+     * reference comparison waits for the last row. */
+    for (unsigned k=0;k<64 && d->completion_repair;k++) {
+        virtual_ns=d->next_frame_ns>virtual_ns ? d->next_frame_ns : virtual_ns+DESK_FRAME_NS; host_begin=ns();
+        d->now_ns=realtime_clock(); assert(!desk_redraw(d));
+    }
+    assert(!d->completion_repair && !d->completion_owed.count);
+    verify(d); desk_stats_sample(d);
     uint64_t latencies[128], nominal[128]; unsigned frames=0, event=0;
     uint64_t nominal_by_action[3][128]; unsigned action_counts[3]={0};
-    while (event<count || desk_frame_due(d,d->next_frame_ns)) {
+    unsigned turns=0;
+    while (event<count || d->animation.active || desk_frame_due(d,desk_frame_time(d,d->now_ns))) {
+        assert(++turns<512);
         uint64_t next_event=event<count ? 1000000000ull+events[event].ms*1000000ull : UINT64_MAX;
-        uint64_t deadline=d->next_frame_ns;
-        if (!d->damage.count && !d->move_damage.count && !d->cursor_dirty && !d->present_damage.count) deadline=UINT64_MAX;
+        uint64_t deadline=desk_frame_time(d,d->now_ns);
+        if (!d->animation.active && !desk_frame_due(d,deadline)) deadline=UINT64_MAX;
         /* fx-suitereds: past the last event a due frame may have no damage
          * counted here (deadline UINT64_MAX == next_event); never read past
          * the recording, render that frame instead. */
@@ -153,6 +164,16 @@ static void replay_trace(const char *portrait, const char *store, const char *th
         if (deadline==UINT64_MAX) deadline=d->next_frame_ns;
         if (virtual_ns<deadline) virtual_ns=deadline;
         host_begin=ns(); d->now_ns=realtime_clock();
+        /* fx-u13integ2 / fx-u13anim and fx-u13glerror: the real loop
+         * samples animation on every frame phase, including preparation
+         * and active motion whose preceding damage has drained. */
+        desk_heartbeat(d,d->now_ns);
+        if (!desk_frame_due(d,d->now_ns)) {
+            if (d->next_frame_ns<=d->now_ns)
+                d->next_frame_ns+=(1+(d->now_ns-d->next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
+            virtual_ns=realtime_clock(); host_begin=ns();
+            continue;
+        }
         uint64_t queued=d->frame_input_ns && d->frame_input_ns<=d->now_ns ? d->now_ns-d->frame_input_ns : 0;
         if (frame_action && !strcmp(frame_action,"first_frame")) queued=d->now_ns-d->clients[first_client].launched_ns;
         upload_bytes=operation_count=0;

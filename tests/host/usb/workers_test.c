@@ -50,6 +50,8 @@ struct task *task_create_kernel(const char *n,void (*fn)(void *),void *arg,enum 
     return &workers[i].task;
 }
 void task_start(struct task *t) { assert(t->state==T_BLOCKED);t->state=T_READY;started++; }
+void task_kill(struct task *t,int code) { (void)t;(void)code;assert(!"no creation fails in this model"); }
+void task_reap(struct task *t) { (void)t;assert(!"no creation fails in this model"); }
 void task_sleep_ms(uint32_t ms) { workers[current_worker].due=g_ticks+ms;longjmp(turn_done[current_worker],1); }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }
 bool kwait_wait_until(struct kwait *q,kwait_cond_fn condition,void *arg,uint64_t deadline)

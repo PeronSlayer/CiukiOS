@@ -5,6 +5,7 @@
 #include "dosvm_test.c"
 #undef main
 #include <time.h>
+#include "../../apps/dosbox/fit.h"   /* fx-doswin: the DOS Box Fit viewport pass (MIT) */
 
 static uint64_t bench_ns(void)
 {
@@ -164,6 +165,27 @@ static void bench_vbe_coverage(void)
         destroy(v,true); empty();
     }
     fs_vbe_available=available;
+}
+/* fx-doswin: the DOS Box viewport's Fit pass (480 -> 452 rows, window.h
+ * db_paint_rows) over one full 640x480 window frame, the stage after the
+ * kernel presenter. Host nanoseconds only; dosvm_window_fps_model.py scales
+ * them to the trial CPUs. */
+static void bench_dos_fit(void)
+{
+    static uint32_t source[482*640], dest[452*640];
+    uint32_t seed=0x9E3779B9u;
+    for (unsigned i=0;i<482*640;i++) { seed^=seed<<13; seed^=seed>>17; seed^=seed<<5; source[i]=seed&0xFFFFFFu; }
+    const struct db_fit_row *rows=db_fit_rows();
+    const unsigned frames=100; uint32_t sum=0;
+    uint64_t start=bench_ns();
+    for (unsigned f=0;f<frames;f++) {
+        source[f]^=1u;
+        for (unsigned y=0;y<452;y++) db_fit_scanline(dest+y*640,source+rows[y].source*640,&rows[y],0);
+        sum+=dest[f*640];
+    }
+    uint64_t elapsed=bench_ns()-start;
+    printf("fx-doswin stage=dosbox-fit frames=%u ns_per_frame=%llu rows_per_frame=452 check=%08x\n",
+           frames,(unsigned long long)(elapsed/frames),sum);
 }
 static void bench_case(const char *name, bool planar, bool sparse)
 {
@@ -375,6 +397,7 @@ int main(void)
     if (getenv("FX27_BENCH")) { bench_fx27(); free(ram); return 0; }
     bench_fx27();
     bench_vbe_coverage();
+    bench_dos_fit();
     bench_case("chain-full", false, false);
     bench_case("planar-full", true, false);
     bench_case("chain-one-row", false, true);

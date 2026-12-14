@@ -59,6 +59,9 @@ RETAINED = {
     'src/kernel/proc/syscalls_sysvc.c': 'a comment naming an SFC list path',
     'src/kernel/proc/win32/': 'Win32 compatibility: guest-visible spellings, builtin image keys and lexical guards',
     'src/kernel/probes/': 'kernel self-test probes: their expected paths are the QEMU runner contract',
+    'src/kernel/drivers/video/s3savage/capture.h': 'fx-u13savage explicitly pins the opt-in CQ3F diagnostic '
+                                                 'capture to C:/CiukiOS/Logs for the host replay contract; '
+                                                 'this is not a general machine-folder consumer',
     'src/kernel/vm/dos': 'DOS VM: /System/DOS is the pinned physical anchor (UNIFIED.IMG, SAVES, BASES) and the '
                          'base path is a persisted identity string',
 }
@@ -105,6 +108,8 @@ USER = {
     'apps/control/rating_storage.h': ('retain', 'PICS service files: persisted identity strings (see rating_service.h)'),
     'apps/desktop/areatest_desk.c': ('helper', ['apps/desktop/areatest_desk.c']),
     'apps/desktop/desktop.c': ('helper', ['apps/desktop/desktop.c']),
+    'apps/desktop/customize_io.h': ('helper', ['apps/desktop/customize_io.h', 'apps/desktop/customize_runtime.inc']),
+    'apps/desktop/display_default.h': ('helper', ['apps/desktop/settings_io.c', 'apps/desktop/desktop.c']),
     'apps/desktop/firstboot_native.c': ('retain', 'paths below an explicit volume root (FB_ROOT), whose layout is that '
                                                   'volume\'s, not the session\'s'),
     'apps/desktop/folder.c': ('retain', 'a placeholder string of the clipboard job, never opened'),

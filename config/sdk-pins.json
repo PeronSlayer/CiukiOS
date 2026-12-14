@@ -46,31 +46,31 @@
   },
   "tools": {
     "clang": {
-      "sha256": "366a962a13c952377adc2eabd9fdad82ba5b88890424b0022ae38cca8031bf79",
+      "sha256": "45460daef8546755e061d5bdbcbe3e0c2bfdf37f5d3cf240cca8e442e7f585f7",
       "version": "clang version 23.1.5\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin"
     },
     "ld.lld": {
-      "sha256": "365a9cbdeee6a63efbd64ce9c12243ee26dcd0763849ba1b176c4df7f9fc5e19",
+      "sha256": "5632aabf6aafe326d84e4579deecc9537325dbe71bc5d4f6fe260e6122f078a3",
       "version": "LLD 23.1.5 (compatible with GNU linkers)"
     },
     "llvm-ar": {
-      "sha256": "52e5c672ee209dc32152c44201b96adbb81b105abdcf3f1d2f97b44498a62cd8",
+      "sha256": "2f6ab7b29751687f47b7b253643691101a988709713c9a9202cf07050d942eeb",
       "version": "LLVM (http://llvm.org/):\n  LLVM version 23.1.5\n  Optimized build."
     },
     "llvm-objdump": {
-      "sha256": "11afb034446361b589601553052e85a1405c43721dd287598f82c571ef1d01ae",
+      "sha256": "5b3e3b5a0eceb6a7c10de27fd80f7d704fef3987aea3bc4734673bad6dfcd5ea",
       "version": "LLVM (http://llvm.org/):\n  LLVM version 23.1.5\n  Optimized build.\n\n\n  Registered Targets:\n    aarch64     - AArch64 (little endian)\n    aarch64_32  - AArch64 (little endian ILP32)\n    aarch64_be  - AArch64 (big endian)\n    amdgcn      - legacy name for amdgpu\n    amdgpu      - AMDGPU gfx6+\n    arm         - ARM\n    arm64       - ARM64 (little endian)\n    arm64_32    - ARM64 (little endian ILP32)\n    armeb       - ARM (big endian)\n    avr         - Atmel AVR Microcontroller\n    bpf         - BPF (host endian)\n    bpfeb       - BPF (big endian)\n    bpfel       - BPF (little endian)\n    hexagon     - Hexagon\n    lanai       - Lanai\n    loongarch32 - 32-bit LoongArch\n    loongarch64 - 64-bit LoongArch\n    mips        - MIPS (32-bit big endian)\n    mips64      - MIPS (64-bit big endian)\n    mips64el    - MIPS (64-bit little endian)\n    mipsel      - MIPS (32-bit little endian)\n    msp430      - MSP430 [experimental]\n    nvptx       - NVIDIA PTX 32-bit\n    nvptx64     - NVIDIA PTX 64-bit\n    ppc32       - PowerPC 32\n    ppc32le     - PowerPC 32 LE\n    ppc64       - PowerPC 64\n    ppc64le     - PowerPC 64 LE\n    r600        - AMD GPUs HD2XXX-HD6XXX\n    riscv32     - 32-bit RISC-V\n    riscv32be   - 32-bit big endian RISC-V\n    riscv64     - 64-bit RISC-V\n    riscv64be   - 64-bit big endian RISC-V\n    sparc       - Sparc\n    sparcel     - Sparc LE\n    sparcv9     - Sparc V9\n    spirv       - SPIR-V Logical\n    spirv32     - SPIR-V 32-bit\n    spirv64     - SPIR-V 64-bit\n    systemz     - SystemZ\n    thumb       - Thumb\n    thumbeb     - Thumb (big endian)\n    ve          - VE\n    wasm32      - WebAssembly 32-bit\n    wasm64      - WebAssembly 64-bit\n    x86         - 32-bit X86: Pentium-Pro and above\n    x86-64      - 64-bit X86: EM64T and AMD64\n    xcore       - XCore"
     },
     "llvm-ranlib": {
-      "sha256": "52e5c672ee209dc32152c44201b96adbb81b105abdcf3f1d2f97b44498a62cd8",
+      "sha256": "2f6ab7b29751687f47b7b253643691101a988709713c9a9202cf07050d942eeb",
       "version": "LLVM (http://llvm.org/):\n  LLVM version 23.1.5\n  Optimized build."
     },
     "llvm-readelf": {
-      "sha256": "be86eecc75dedbd635393dffe5be540025c505516eedd6efa7f8f07c3ad7d9e2",
+      "sha256": "e715c8119c279dd42fef8342af72c1fa484a54b5b5d9015f7b3e819d094e9b78",
       "version": "LLVM (http://llvm.org/):\n  LLVM version 23.1.5\n  Optimized build."
     },
     "llvm-size": {
-      "sha256": "2d7de914fe3450af28e7538cd467f8b6ee1c9d97053d63c4c5e1413b749aa02f",
+      "sha256": "f72d951aca20bdaa68d6574b90b2c3781f5e9197ed516918306deeee432c3e10",
       "version": "/usr/bin/llvm-size\nLLVM (http://llvm.org/):\n  LLVM version 23.1.5\n  Optimized build."
     },
     "nasm": {

@@ -957,6 +957,14 @@ static void gamekeys_session(HWND h) {
  * and 25 autorepeats, and overflowed this buffer once. */
 static uint8_t q3_down[512];
 static unsigned q3_presses, q3_releases, q3_repeats;
+/* fx-q3cin: Quake III queues K_MOUSE1 from two places, the DirectInput
+ * buffer (win_input.c IN_DIMouse, DIMOFS_BUTTON0) and the window messages
+ * (win_wndproc.c WM_LBUTTONDOWN..WM_MOUSEMOVE -> IN_MouseEvent, the MK_*
+ * flags of wParam against s_wmv.oldButtonState). Windows sends no mouse
+ * message while the DirectInput mouse is acquired in exclusive mode, so a
+ * click is one K_MOUSE1. q3_k_mouse1 counts the K_MOUSE1 downs of both
+ * paths, q3_wm_mouse the mouse messages the window procedure received. */
+static unsigned q3_k_mouse1, q3_wm_mouse, q3_wm_buttons;
 static int q3_mapkey(LPARAM lp) {
   return (int)((((DWORD)lp >> 16) & 255) | ((DWORD)lp & (1u << 24) ? 256u : 0u));
 }
@@ -979,7 +987,23 @@ static LRESULT W32API q3_procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
       q3_releases++;
     q3_down[q3_mapkey(lp)] = 0;
     break;
+  case WM_LBUTTONDOWN:
+  case WM_LBUTTONUP:
+  case WM_RBUTTONDOWN:
+  case WM_RBUTTONUP:
+  case WM_MBUTTONDOWN:
+  case WM_MBUTTONUP:
+  case WM_MOUSEMOVE: {   /* win_wndproc.c MainWndProc, win_input.c IN_MouseEvent */
+    unsigned state = (wp & 1 ? 1u : 0u) | (wp & 2 ? 2u : 0u) | (wp & 16 ? 4u : 0u);
+    q3_wm_mouse++;
+    if ((state & 1) && !(q3_wm_buttons & 1))
+      q3_k_mouse1++;
+    q3_wm_buttons = state;
+    break;
+  }
   default:
+    if (m >= 0x200 && m <= 0x20e)
+      q3_wm_mouse++;
     break;
   }
   return DefWindowProcA(h, m, wp, lp);
@@ -1011,6 +1035,7 @@ static void q3_frame(IDirectInputDevice *mouse) {
     if (od.dwOfs >= 12 && od.dwOfs < 15) {   /* DIMOFS_BUTTON0..2 */
       unsigned bit = 1u << (od.dwOfs - 12);
       if (od.dwData & 0x80) {
+        if (od.dwOfs == 12) q3_k_mouse1++;   /* Sys_QueEvent(SE_KEY, K_MOUSE1, qtrue) */
         if (!(q3_mouse_down & bit)) q3_mouse_presses++;
         q3_mouse_down |= bit;
       } else {
@@ -1064,6 +1089,49 @@ static void q3keys_session(HWND h) {
   unsigned events = 0, presses = 0, repeats = 0, clicks = 0;
   DWORD stamp = 5000;
   UINT held = 0;
+  /* fx-q3cin: one click on a menu item (trial upd13f: the Cinematics menu).
+   * The pointer moves to the item (the client position record and the raw
+   * delta), the button goes down and up. Quake III must queue one K_MOUSE1:
+   * two made q3_ui run "disconnect; cinematic <name>.RoQ" twice in one
+   * frame, and the second "disconnect" stopped the first cinematic, whose
+   * RoQShutdown (cl_cin.c) appended "nextmap" = "ui_cinematics <n>": the
+   * full-screen menu came back over the second cinematic, which then played
+   * its sound with SCR_DrawCinematic skipped (cl_scrn.c UI_IS_FULLSCREEN). */
+  q3_k_mouse1 = q3_wm_mouse = q3_wm_buttons = 0;
+  di_event(q3, DESK_MOTION, CIUKI_INPUT_MOTION, 0, 20, 12, stamp++);
+  di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, stamp++);
+  q3_frame(mouse);
+  di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, stamp++);
+  di_event(q3, DESK_MOTION, CIUKI_INPUT_MOTION, 0, 21, 12, stamp++);
+  di_event(q3, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 1, 0, stamp++);
+  q3_frame(mouse);
+  if (q3_k_mouse1 != 1 || q3_wm_mouse)
+    fprintf(stderr, "fx-q3cin: K_MOUSE1 downs=%u mouse messages=%u for one click under exclusive DirectInput\n",
+            q3_k_mouse1, q3_wm_mouse);
+  CHECK(q3_k_mouse1 == 1 && !q3_wm_mouse);
+  CHECK(q3_mouse_presses == 1 && q3_mouse_releases == 1 && !q3_mouse_down);
+  CHECK(!(GetAsyncKeyState(1) & 0x8000));   /* the key state followed the release */
+  /* The wheel is the device's z axis only (Quake III also maps WM_MOUSEWHEEL). */
+  di_event(q3, DESK_MOTION, CIUKI_INPUT_WHEEL, 0, 1, 0, stamp++);
+  q3_frame(mouse);
+  CHECK(!q3_wm_mouse);
+  /* Unacquired (the console on the desktop, Alt+Tab): the messages are the
+   * mouse again, with the true button flags, one K_MOUSE1 for a click. */
+  CHECK(mouse->lpVtbl->Unacquire(mouse) == DI_OK);
+  q3_k_mouse1 = q3_wm_mouse = q3_wm_buttons = 0;
+  di_event(q3, DESK_MOTION, CIUKI_INPUT_MOTION, 0, 20, 12, stamp++);
+  di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, stamp++);
+  di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, stamp++);
+  while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE))
+    DispatchMessageA(&msg);
+  CHECK(q3_k_mouse1 == 1 && q3_wm_mouse >= 3 && !q3_wm_buttons);
+  CHECK(mouse->lpVtbl->Acquire(mouse) == DI_OK);
+  q3_frame(mouse);
+  q3_mouse_down = q3_mouse_presses = q3_mouse_releases = q3_mouse_overflows = 0;
+  q3_motion_x = q3_motion_y = 0;
+  q3_k_mouse1 = q3_wm_mouse = q3_wm_buttons = 0;
+  puts("PASS fx-q3cin exclusive DirectInput mouse: one click is one K_MOUSE1 (device record only), no mouse "
+       "message while acquired, messages again after Unacquire");
   for (unsigned step = 0; events < 7485; step++) {
     /* A level load or a vid_restart: the game reads nothing for 150 events. */
     BOOL stalled = (step % 600) >= 450;
@@ -1129,6 +1197,7 @@ static void q3keys_session(HWND h) {
   for (UINT k = 0; k < 512; k++)
     CHECK(!q3_down[k]);
   CHECK(q3_motion_x == sent_x && q3_motion_y == sent_y);   /* GetDeviceState stays exact */
+  CHECK(!q3_wm_mouse);   /* fx-q3cin: 7485 routed events, not one mouse message */
   DIMOUSESTATE state;
   CHECK(mouse->lpVtbl->GetDeviceState(mouse, sizeof(state), &state) == DI_OK &&
         !state.rgbButtons[0] && !state.rgbButtons[1] && !state.rgbButtons[2]);
@@ -1146,6 +1215,7 @@ static void q3keys_session(HWND h) {
          "through a 16-record DirectInput buffer overflowed by stalls; keys balanced, buttons reconciled from state, motion exact\n",
          events, clicks);
 }
+#include "wormscrash_test.inc"
 static void input_run(void) {
   ui_kernel_init();
   struct wr_io io;
@@ -1160,6 +1230,9 @@ static void input_run(void) {
                                 fixture_queue_status /* fx-q3msg: as user32_test.c */};
   u32_set_backend(&backend);
   u32_set_gdi(&test_gdi);
+  /* This host intentionally links only synthetic GDI and DirectInput.
+   * Exercise the shared schedules' explicit mechanism exclusion too. */
+  test_hlmenu6("all");
   WNDCLASSA cls = {.lpfnWndProc = layout_procedure, .lpszClassName = "input fixture"};
   CHECK(RegisterClassA(&cls));
   HWND h = CreateWindowExA(0, "input fixture", "Input", WS_VISIBLE | WS_CAPTION,
@@ -1176,6 +1249,7 @@ static void input_run(void) {
   q3keys_session(h);
   versions(h);
   stream(h);
+  wormscrash_session(h);
   CHECK(DestroyWindow(h));
   CHECK(UnregisterClassA("input fixture", 0));
   /* fx-cxkeys: input storage now belongs to the USER thread heap. Exercise

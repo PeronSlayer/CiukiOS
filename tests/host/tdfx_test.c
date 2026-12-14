@@ -43,7 +43,21 @@ static bool fail_claim_top, fail_map_regs, in_probe;
 static char last_klog[512], board_klog[512], start_klog[512];
 static unsigned board_klogs;
 static uint32_t other_config[64]; /* a separate VSA-100 adapter at another device */
-static uint8_t regwin[64], linear_token[16];
+static uint8_t linear_token[16];
+/* fx-integfix11: the BAR0 register window is reserved whole (TDFX_MMIO_BYTES),
+ * as the kernel's window is, so no other object lies inside the range the
+ * shared X server treats as register memory (tdfx_ddx_model.h CHIP_REGWIN_*).
+ * Its first page is accessible, as the 64-byte stand-in was. */
+static uint8_t *regwin_window(void)
+{
+    static uint8_t *window;
+    if (!window) {
+        void *m = mmap(NULL, TDFX_MMIO_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (m == MAP_FAILED || mprotect(m, CHIP_REGWIN_SHADOW, PROT_READ | PROT_WRITE)) abort();
+        window = m;
+    }
+    return window;
+}
 static struct tdfx_layout layout;
 
 /* ---- kernel services the driver uses ---- */
@@ -94,7 +108,7 @@ static unsigned mapped_windows;
  * replacement (the kernel keeps reserved windows stable). */
 void *vmm_reserve_mmio(uint32_t n)
 {
-    if (n == TDFX_MMIO_BYTES) return regwin;
+    if (n == TDFX_MMIO_BYTES) return regwin_window();
     if (n == TDFX_PORT_TOP_BYTES) return chip.vram + layout.fifo;
     if (n == 0x10000u) return chip.vga;
     if (n == DOS_VBE_LEGACY_BYTES) return linear_token;
@@ -104,7 +118,7 @@ void *vmm_reserve_mmio(uint32_t n)
 void *vmm_replace_mmio(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
 {
     CHECK(cap == bytes);
-    if (w == regwin) { CHECK(phys == CHIP_BAR0 && bytes == TDFX_MMIO_BYTES); if (fail_map_regs) return 0; }
+    if (w == regwin_window()) { CHECK(phys == CHIP_BAR0 && bytes == TDFX_MMIO_BYTES); if (fail_map_regs) return 0; }
     else if (w == chip.vram + layout.fifo) CHECK(phys == CHIP_BAR1 + layout.fifo && bytes == TDFX_PORT_TOP_BYTES);
     else if (w == chip.vga) CHECK(phys == 0xA0000 && bytes == 0x10000u);
     else CHECK(!"unexpected window");
@@ -614,13 +628,33 @@ static void test_module(void)
     display_driver_unbind(); CHECK(!display_driver_bound());
     CHECK(display_driver_bind(&fb) == &tdfx_driver && kfam_enters == kfam_leaves);
 }
+static void test_resident(void)
+{
+    scenario="resident";setup(5,1024,768,16);
+    const struct accel_ops *a=activate();CHECK(a && a->offscreen && a->flip && a->resident_release);
+    uint32_t first=0,end=a->offscreen(a->ctx,&first);
+    CHECK(first>=fb.height && end-first>=fb.height && live_claims()==7);
+    uint32_t last=first+64;CHECK((uint64_t)last*fb.pitch<=sizeof(reference));
+    memcpy(reference,chip.vram,last*fb.pitch);struct fb_device ref=fb;
+    ref.height=last;ref.size=last*fb.pitch;ref.mapped=reference;
+    struct fb_rect r={12,(int32_t)first+4,16,8};
+    swdib_fill(&ref,&r,0x1234);CHECK(!a->fill_rect(a->ctx,&r,0x1234));
+    swdib_copy(&ref,&r,14,(int32_t)first+6);CHECK(!a->copy_rect(a->ctx,&r,14,(int32_t)first+6));
+    CHECK(!a->sync(a->ctx) && !memcmp(reference,chip.vram,last*fb.pitch));
+    CHECK(!a->flip(a->ctx,first,false) && chip.io[R_VIDDESKTOPSTARTADDR/4]==first*fb.pitch);
+    a->panic_home(a->ctx);CHECK(!chip.io[R_VIDDESKTOPSTARTADDR/4]);
+    CHECK(!a->resident_release(a->ctx) && live_claims()==6);
+    CHECK(a->fill_rect(a->ctx,&r,0)==-EOPNOTSUPP);
+    CHECK(!a->stop(a->ctx) && !live_claims());
+}
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : "all";
     memcpy(&module_copy, &ckm_module, sizeof(module_copy));
     kfam_load(&module_copy, metas, 1, ckm_meta_companion_tdfx,
               sizeof(ckm_meta_companion_tdfx) / sizeof(ckm_meta_companion_tdfx[0]));
-    if (!strcmp(only, "module")) test_module();
+    if (!strcmp(only, "resident")) test_resident();
+    else if (!strcmp(only, "module")) test_module();
     else
     if (!strcmp(only, "identity")) test_identity();
     else if (!strcmp(only, "activation16")) test_activation(16);

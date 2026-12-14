@@ -26,6 +26,17 @@ is compiled and run in. Every item is outside `upstream/`:
 | 10 | A layout whose line is not a multiple of 8 bytes is refused | `ciuki/s3v_port.c` (`s3v_port_mode_valid`) | `S3VModeInit` programs the scanline offset as `(displayWidth * bytes) >> 3`; upstream's clamped 1,023-pixel virtual width at 32 bpp would shear the picture. |
 | 11 | Private retained DRI restoration calls original `S3VGEReset`, then matches its zero hardware bases in the software row-base cache | `ciuki/s3v_port.c`, `.h` | Exact 5631/XAA screen only, no cleared fault or synthetic idle. The physical owner supplies full idle proofs before and after the routine and retains resources on failure. No register sequence is rewritten. |
 
+Trio3D fill composition (`ciuki/s3v_port.c`, fx-hlaccel): upstream's
+`SetupForSolidFill` remains absent. The native fill seam establishes one
+pixel through registered ImageWrite `GXand` with zero then `GXxor` with
+its color (`NO_GXCOPY` and `ROP_NEEDS_SOURCE` restrictions stay), then grows disjoint rectangles
+through the registered screen-copy engine. CPU input is exactly two
+native-pixel dwords regardless of area. Every step completes through the
+shared bounded sync; failure after the seed cannot become a software replay.
+The model checks 8/16/24-bit colors, one-pixel and full owned-band fills,
+constant input, actual copy registers, and a fault after the seed changed.
+32-bpp retains upstream's no-acceleration refusal.
+
 Upstream behaviour kept as it is (observed by the host model, listed for the
 hardware trial): the driver never writes the S3 lock registers CR38/CR39;
 `S3VLeaveVT` leaves CR85 = 1Fh on GX2/MX and CR40 bit 0 set on the Trio3D;

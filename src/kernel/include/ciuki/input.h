@@ -100,6 +100,23 @@ struct input_key_stats {
     unsigned keys_down;
 };
 void input_key_snapshot(struct input_key_stats *out);
+/* fx-stuckfire: the physical keyboard and pointer of the merged queue (PS/2,
+ * USB HID, firmware), for a DOS VM that regains the input: Windows 98's VKD
+ * keeps a VM's shift state in step with the global one
+ * (docs/validation/fx-stuckfire.md). down: keys held (bit = position, as
+ * INPUT_KEY codes); locks: Caps 4, Num 2, Scroll 1 (input_lock_leds);
+ * buttons: bits 0-4; sequence: the last queued event's sequence (low 32
+ * bits, as the desktop relays it); modifier_up: the sequence position of
+ * each INPUT_SHIFT_CODES key's last release. False without a queue. */
+#define INPUT_SHIFT_CODES { 0x2Au, 0x36u, 0x1Du, 0x11Du, 0x38u, 0x138u }
+enum { INPUT_SHIFT_KEYS = 6 };
+struct input_physical {
+    uint8_t down[64];
+    uint8_t locks, buttons;
+    uint32_t sequence;
+    uint32_t modifier_up[INPUT_SHIFT_KEYS];
+};
+bool input_physical_snapshot(struct input_physical *out);
 struct input_digest {
     uint32_t hash, text_hash;
     uint64_t events, characters, key_transitions, button_transitions;

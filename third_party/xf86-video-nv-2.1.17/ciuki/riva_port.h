@@ -36,3 +36,7 @@ const char *riva_port_fault(const struct xddx *);
 void riva_port_fault_clear(struct xddx *);
 void riva_port_info(const struct xddx *, struct riva_port_info *);
 #endif
+
+int riva_port_resident_rows(struct xddx *,unsigned);
+int riva_port_adjust_frame(struct xddx *,unsigned);
+int riva_port_wait_vblank(struct xddx *);

@@ -28,6 +28,8 @@
 #include "../native.h"
 #include "../render3d.h"
 #include <ciuki/mtrr.h>
+#include "../resident_heap.h"
+#include "../aperture_trap.h"
 #include "ddx.h"
 #include "../pixel_diagnostic.h"
 #include "../historical/dri_owner.h"
@@ -49,6 +51,7 @@ static struct virge {
     struct virge_ddx ddx;
     struct virge_arena arena;
     struct xddx_pci pci;
+    struct resident_heap resident;
     uint32_t vram;
     int claims[NCLAIMS];
     gen_t generations[NCLAIMS];
@@ -480,6 +483,7 @@ static int sync_2d(void *ctx)
 }
 
 /* ---- resource leases ---- */
+static int resident_release(void *);
 static bool extent(uint32_t base, uint32_t bytes)
 {
     uint64_t end = (uint64_t)base + bytes;
@@ -503,6 +507,8 @@ static int release(void)
 {
     int closed = s3virge_dri_close();
     if (closed) return closed; /* retain every alias/lease on failed DRI cleanup */
+    int resident_error=resident_heap_release(&state.resident,state.native.cpu_safe);
+    if(resident_error)return resident_error;
     static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES};
     int e = 0;
     for (unsigned i = 0; i < NCLAIMS; i++) {
@@ -566,6 +572,10 @@ static int acquire(const struct fb_device *f, uint32_t frame_bytes)
 }
 
 /* ---- platform services of the port ---- */
+/* fx-e500cursor round 2: the aperture base of a port that has no mapped
+ * page (Option "SWCursor"): reserved, never mapped (aperture_trap.h), so a
+ * stray store faults in this module instead of landing in `state`. */
+static struct aperture_trap trap;
 static int sv_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_t bytes, void **out)
 {
     (void)ctx;
@@ -582,7 +592,7 @@ static int sv_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_
         /* The driver dereferences this mapping only for the cursor image in
          * the last 1024 bytes of video memory; that page alone is mapped.
          * The size it probed (CR36) must be the size the leases cover. */
-        if (!state.cursor_page) { *out = (void *)&state; return 0; } /* Option "SWCursor": never dereferenced */
+        if (!state.cursor_page) { *out = aperture_trap_base(&trap, bytes); return *out ? 0 : -ENOMEM; } /* Option "SWCursor": never dereferenced */
         if (bytes != state.vram) return -ENODEV;
         *out = (void *)((uintptr_t)state.mapped[C_CURSOR] - (bytes - PAGE_SIZE));
         return 0;
@@ -714,6 +724,75 @@ static int outcome(struct video_native *s, int e, const char *what)
     if (e == -EOPNOTSUPP || e == -EINVAL) return -EOPNOTSUPP; /* nothing was submitted */
     return video_fault(s, what, e);
 }
+static uint32_t offscreen(void *ctx,uint32_t *first)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined || !state.ddx.port)return 0;
+    const bool published=resident_heap_live(&state.resident);
+    uint32_t end=resident_heap_rows(&state.resident,first);
+    if(end && s3v_port_resident_rows(state.ddx.port,end)) {
+        /* fx-gpuedges E2: a heap the DDX accepted at an earlier query may hold the scanout (flip): it goes
+         * back only through resident_release (sync, display homed to row 0, retrace, then the release), as
+         * upstream homes the frame before off-screen memory returns (xorg-server 1.7.7 xf86DGA.c
+         * xf86SetDGAMode: SetMode(NULL) -> AdjustFrame before EnableDisableFBAccess(TRUE)); a give-back
+         * that cannot be proved quarantines the claim (never offered or reused). A heap claimed by this
+         * query and refused at once was never published: released as before. */
+        if(!published)(void)resident_heap_release(&state.resident,s->cpu_safe);
+        else if(resident_release(ctx))(void)resident_heap_release(&state.resident,false);
+        if(first)*first=0;
+        return 0;
+    }
+    return end;
+}
+static bool resident_rect(const struct video_native *s,const struct fb_rect *r)
+{
+    return r && r->x>=0 && r->y>=0 && r->width>0 && r->height>0 &&
+        (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
+        resident_heap_band(&state.resident,r->y,r->height,s->fb.height);
+}
+static uint8_t *offscreen_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    if(!offscreen(ctx,first))return NULL;
+    return resident_heap_cpu(&state.resident,first,end,pitch);
+}
+static int write_rect(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined)return -EIO;
+    if(!rows || !resident_rect(s,dst) || !resident_rect(s,clip) ||
+        clip->x<dst->x || clip->y<dst->y ||
+        (uint64_t)(uint32_t)clip->x+(uint32_t)clip->width>(uint32_t)dst->x+(uint32_t)dst->width ||
+        (uint64_t)(uint32_t)clip->y+(uint32_t)clip->height>(uint32_t)dst->y+(uint32_t)dst->height ||
+        stride<(uint64_t)(uint32_t)dst->width*(s->fb.bpp/8))return -EOPNOTSUPP;
+    const uint8_t *source=(const uint8_t *)rows+(size_t)(clip->y-dst->y)*stride+(size_t)(clip->x-dst->x)*(s->fb.bpp/8);
+    return outcome(s,s3v_port_image(state.ddx.port,clip->x,clip->y,clip->width,clip->height,source,stride,3),"engine_timeout");
+}
+static int wait_vblank(void *ctx)
+{
+    struct video_native *s=ctx;
+    return s->ready && !s->quarantined ? s3v_port_wait_vblank(state.ddx.port):-EOPNOTSUPP;
+}
+static void panic_home(void *ctx)
+{ (void)ctx; s3v_port_home(state.ddx.port); }
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined)return -EIO;
+    if(row && (!resident_heap_band(&state.resident,(int32_t)row,(int32_t)s->fb.height,0) ||
+        ((uint64_t)row*s->fb.pitch&7u)))return -EINVAL;
+    int e=s3v_port_adjust_frame(state.ddx.port,row);
+    return !e && wait ? wait_vblank(ctx):e;
+}
+static int resident_release(void *ctx)
+{
+    struct video_native *s=ctx;
+    if(!resident_heap_live(&state.resident))return 0;
+    int e=video_sync(s);
+    if(!e)e=s3v_port_adjust_frame(state.ddx.port,0);
+    if(!e)e=wait_vblank(ctx);
+    if(!e)e=s3v_port_resident_rows(state.ddx.port,0);
+    return e ? e:resident_heap_release(&state.resident,s->cpu_safe);
+}
 static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 {
     int closed = yield_3d();
@@ -721,7 +800,8 @@ static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 
     struct video_native *s = ctx;
     if (!s->ready || s->quarantined) return -EIO;
-    return outcome(s, virge_ddx_fill(&state.ddx, r, colour), "engine_timeout");
+    if(!resident_rect(s,r))return -EOPNOTSUPP;
+    return outcome(s, s3v_port_fill(state.ddx.port,r->x,r->y,r->width,r->height,colour), "engine_timeout");
 }
 static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 {
@@ -730,7 +810,9 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 
     struct video_native *s = ctx;
     if (!s->ready || s->quarantined) return -EIO;
-    return outcome(s, virge_ddx_copy(&state.ddx, r, x, y), "engine_timeout");
+    struct fb_rect dst={x,y,r?r->width:0,r?r->height:0};
+    if(!resident_rect(s,r) || !resident_rect(s,&dst))return -EOPNOTSUPP;
+    return outcome(s, s3v_port_copy(state.ddx.port,r->x,r->y,x,y,r->width,r->height), "engine_timeout");
 }
 static int pattern(void *ctx, const struct fb_rect *r, const uint8_t bits[8], uint32_t fg, uint32_t bg)
 {
@@ -820,7 +902,9 @@ static int stop(void *ctx)
     if (closed) return closed;
 
     struct video_native *s = ctx;
-    int e = video_stop(s);
+    int e = resident_release(s);
+    if(e)return e;
+    e = video_stop(s);
     if (e) return e;
     if (!state.ddx.lease) e = release();
     /* A healthy stop (mode change, exclusive lease) may be followed by a new
@@ -828,9 +912,9 @@ static int stop(void *ctx)
     if (!e && !s->quarantined) s->attempted = s->armed = false;
     return e;
 }
-/* Activation reference: every primitive the chip offers against swdib on a
- * saved 16x16 block, then the cursor register path. A primitive upstream
- * withholds on this chip (solid fill on the Trio3D) is not a failure. */
+/* Activation reference: every offered primitive against swdib on a saved
+ * 16x16 block, then the cursor register path. Trio3D fills exercise the
+ * port's hardware image seed and copy composition here too. */
 static int probe_pixels(void *ctx)
 {
     struct video_native *s = ctx;
@@ -905,22 +989,29 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     s->idle = idle; s->hide = hide; s->restore = restore;
     s->ops = (struct accel_ops){.ctx = s, .sync = sync_2d, .copy_rect = copy, .fill_rect = fill, .pattern_rect = pattern,
         .cursor_set = cursor_set, .cursor_move = cursor_move, .cursor_show = cursor_show, .stop = stop,
-        .capabilities = capabilities, .cpu_ready = cpu_ready, .set_pause = video_pause, .dpms = dpms};
+        .capabilities = capabilities, .cpu_ready = cpu_ready, .set_pause = video_pause, .dpms = dpms,
+        .offscreen=offscreen,.offscreen_cpu=offscreen_cpu,.write_rect=write_rect,.flip=flip,.wait_vblank=wait_vblank,
+        .panic_home=panic_home,.resident_release=resident_release};
+    aperture_trap_clear_refusal(&trap);
     int e = virge_ddx_start(&state.ddx, &state.pci, f, state.vram, state.cursor_page);
-    klog("[s3virge] start result=%d reason=%s mode=%ux%ux%u pitch=%u cursor_page=%u vga_window=%u arena_peak=%u",
-         e, state.ddx.reason ? state.ddx.reason : "none", f->width, f->height, f->bpp, f->pitch,
-         (unsigned)state.cursor_page, (unsigned)state.vga_window, state.arena.peak);
+    /* fx-followups7 (e500cursor L2): a refused trap reservation is named. */
+    const char *start_reason = e ? aperture_trap_reason(&trap, state.ddx.reason ? state.ddx.reason : "none")
+                                 : state.ddx.reason ? state.ddx.reason : "none";
+    klog("[s3virge] start result=%d reason=%s mode=%ux%ux%u pitch=%u cursor_page=%u vga_window=%u arena_peak=%u trap_refused=%u",
+         e, start_reason, f->width, f->height, f->bpp, f->pitch,
+         (unsigned)state.cursor_page, (unsigned)state.vga_window, state.arena.peak, aperture_trap_refused(&trap));
     if (e) {
         /* The port left the adapter in the firmware's mode (a refused mode
          * never reached it; a failed ScreenInit was undone by LeaveVT). Only
          * an engine that stopped answering leaves an unproved state. */
         if (e == -ETIMEDOUT) { s->touched = true; (void)video_fault(s, "engine_timeout", e); return 0; }
-        s->reason = state.ddx.reason ? state.ddx.reason : "mode_refused";
+        s->reason = aperture_trap_reason(&trap, state.ddx.reason ? state.ddx.reason : "mode_refused");
         (void)release();
         virge_arena_trim(&state.arena); /* lowmem2: no live port block, no backing */
         s->attempted = s->armed = false;
         return 0;
     }
+    resident_heap_init(&state.resident,f,state.vram-PAGE_SIZE,2048,s->id);
     unsigned caps = virge_ddx_capabilities(&state.ddx);
     s->cursor_available = caps & 2;
     s->touched = true; s->ready = true;
@@ -1064,12 +1155,26 @@ static int provider_begin(uint16_t mode)
 }
 static int provider_set_mode(uint16_t mode)
 {
+    if (published) {
+        /* fx-modeseam round 2: adopt only the presenter's next change lease of the frame fbdev
+         * committed after this publication (fbdev_change_begin: not presented, quiescing, a new
+         * claim); any other call is refused with no side effect. */
+        const struct fb_device *f=fbdev_get();
+        if (!f || f->present || f->phys!=linear_phys || (f->handle==frame_handle && f->generation==frame_generation))
+            return -EIO;
+        int kept_handle=frame_handle; gen_t kept_generation=frame_generation;
+        frame_handle=f->handle; frame_generation=f->generation;
+        if (!frame_leased()) { frame_handle=kept_handle; frame_generation=kept_generation; return -EIO; }
+        published=false;
+    }
     if (!state.ddx.lease || published) return -EIO;
     if (!dos_video_native_legacy(mode)) return -EOPNOTSUPP;
     if (!frame_leased()) return -EIO;
     linear_mode = 0;
     int e = enter(mode); /* SwitchMode inside one layout, else CloseScreen + ScreenInit */
     if (e) { if (e != -EOPNOTSUPP) strikes++; return e; }
+    if (!linear) linear=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,linear_phys,DOS_VBE_LEGACY_BYTES);
+    if (!linear) return -ENOMEM;
     linear_mode = mode;
     return 0;
 }
@@ -1150,12 +1255,14 @@ void s3virge_module_release(void)
 {
     static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES};
     if (state.dri_native || dri_gen() || dri_op() || state.acquired || state.ddx.lease || state.ddx.screen || linear) return;
+    resident_heap_destroy(&state.resident);
     for (unsigned i = 0; i < NCLAIMS; i++) {
         if (state.windows[i] && sizes[i]) vmm_release_mmio(state.windows[i], sizes[i]);
         state.windows[i] = 0;
     }
     if (linear_window) vmm_release_mmio(linear_window, DOS_VBE_LEGACY_BYTES);
     linear_window = 0;
+    aperture_trap_release(&trap);
 }
 /* fx-gpuhist round 20: the ViRGE's hardware 3D is the Mesa 6.5.3 client on the historical DRI1 owner, behind the
  * shared DRM transport (s3v_3d_drm.c: backend, drm_driver 20, client authentication by the display lease,

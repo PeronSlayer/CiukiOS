@@ -103,12 +103,23 @@ FBLinearPtr xf86AllocateOffscreenLinear(ScreenPtr pScreen,int length,int granula
  * session of the same owner places its planes at or above it. */
 uint32_t xddx_fbman_end(const struct xddx *p)
 {
+    return xddx_fbman_end_except(p, NULL);
+}
+/* fx-gpuedges E1: the same end without one area's storage (an i740 resident
+ * band the 3D OPEN retires through the presenter's prepare step before it
+ * places its planes). An area that is not this port's counts as none. */
+uint32_t xddx_fbman_end_except(const struct xddx *p, const FBArea *skip)
+{
     uint64_t end = 0;
     if (!p) return 0;
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; ++i) {
         const struct xddx_screen *s = &p->screens[i];
         unsigned cpp = s->scrn && s->scrn->bitsPerPixel >= 8 ? (unsigned)s->scrn->bitsPerPixel / 8u : 0;
+        const FBLinear *skipped = NULL;
+        for (const struct xddx_area *a = s->areas; a && skip; a = a->next)
+            if (&a->record == skip) skipped = a->storage;
         for (const struct xddx_linear *n = s->linears; n && cpp; n = n->next) {
+            if (&n->record == skipped) continue;
             uint64_t e = ((uint64_t)(unsigned)n->record.offset + (unsigned)n->record.size) * cpp;
             if (e > end) end = e;
         }

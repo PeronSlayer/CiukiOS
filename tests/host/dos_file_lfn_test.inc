@@ -362,6 +362,74 @@ static void cp850_dta_leaf(char out[13],const uint8_t raw[11]) {
     }
     out[n]=0;
 }
+/* fx-egavideo round 2 (lead decision 2): Duke Nukem 1's files as the
+ * owner's archive (RetroRoba Ciuki/Games/DUKE1) names them, written through
+ * the native VFS as a copy or an extraction writes them: upper-case 8.3
+ * episode files (.DN1-.DN3, 2- to 8-character bases), lower-case 8.3 names
+ * (hrp.ini, log.txt, readme.txt), long lower-case names (hq_*.png, which the
+ * DOS game ignores) and mixed-case spellings another copy may carry
+ * (Font2.Dn1, anim1.dn1, WorldAl1.DN1, MAN0.dn1). DN1.EXE opens its files
+ * by their upper-case 8.3 names (DOS INT 21h 3Dh, which reaches the
+ * redirector as 1116h with the canonical upper-case name in FN1: Ralf Brown
+ * INT 2F/AX=1116h). Each opens and reads its own bytes; FindFirst/Next
+ * "*.DN1" lists each .DN1 file once; a name the folder lacks fails with
+ * error 2, the boot 90 records (ifs-fail fn=1116 err=-2 dos=2). */
+static void duke1_name_tests(struct dfv2_backend *b) {
+    static const char *const native[]={"DROP10.DN3","WORLDALA.DN1","DN.DN2","DN1.EXE","DUKE1.BAT","KEYS.DN1",
+        "SPEED.DN1","SAVEDT.DN1","ANIM0.DN1","hrp.ini","log.txt","readme.txt","hq_border.png","hq_sprites.png",
+        "Font2.Dn1","anim1.dn1","WorldAl1.DN1","MAN0.dn1"};
+    static const char *const dos[]={"DROP10.DN3","WORLDALA.DN1","DN.DN2","DN1.EXE","DUKE1.BAT","KEYS.DN1",
+        "SPEED.DN1","SAVEDT.DN1","ANIM0.DN1","HRP.INI","LOG.TXT","README.TXT","HQ_BOR~1.PNG","HQ_SPR~1.PNG",
+        "FONT2.DN1","ANIM1.DN1","WORLDAL1.DN1","MAN0.DN1"};
+    struct dfv2_critical c={0}; struct dfv2_call k;
+    char *fn=(char *)guest+0x92000+DFV2_SDA_FN1;
+    OK(vfs_mkdir(&native_table,"C:/DUKE1",0));
+    for (unsigned i=0;i<(sizeof(native)/sizeof(native[0]));i++) {
+        char path[64]; snprintf(path,sizeof(path),"C:/DUKE1/%s",native[i]); lfn_native_file(path,native[i]);
+    }
+    fs_wr16(guest+0x92000+DFV2_SDA_DTA,0x300); fs_wr16(guest+0x92000+DFV2_SDA_DTA+2,0x9800);
+    unsigned opened=0;
+    for (unsigned i=0;i<(sizeof(dos)/sizeof(dos[0]));i++) {
+        snprintf(fn,128,"C:\\DUKE1\\%s",dos[i]); fs_wr16(guest+0x95002,0x40);
+        k=(struct dfv2_call){.ax=0x1116,.es=0x9500,.arg=0x40};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE);
+        if (k.flags&1) { printf("fx-egavideo duke1: open %s failed ax=%u\n",dos[i],k.ax); continue; }
+        size_t n=strlen(native[i]); memset(guest+0x98300,0xcc,32);
+        k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=(uint16_t)(n+4)};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+        CHECK(k.cx==n && !memcmp(guest+0x98300,native[i],n)); lfn_close(b);
+        opened++;
+    }
+    printf("fx-egavideo duke1: opened=%u/%u by 8.3 name\n",opened,(unsigned)(sizeof(dos)/sizeof(dos[0])));
+    CHECK(opened==(sizeof(dos)/sizeof(dos[0])));
+    char found[16][13]; unsigned count=0;
+    strcpy(fn,"C:\\DUKE1\\*.DN1"); guest[0x92000+DFV2_SDA_ATTR]=0;
+    k=(struct dfv2_call){.ax=0x111b};
+    while (true) {
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE);
+        if (k.flags&1) { CHECK(k.ax==18); break; }
+        CHECK(count<16); cp850_dta_leaf(found[count],guest+0x98315);
+        for (unsigned i=0;i<count;i++) CHECK(strcmp(found[count],found[i]));
+        count++; k=(struct dfv2_call){.ax=0x111c};
+    }
+    unsigned listed=0;
+    for (unsigned i=0;i<(sizeof(dos)/sizeof(dos[0]));i++) {
+        size_t n=strlen(dos[i]);
+        if (n<4 || strcmp(dos[i]+n-4,".DN1")) continue;
+        bool seen=false; for (unsigned j=0;j<count;j++) seen|=!strcmp(found[j],dos[i]);
+        CHECK(seen); listed++;
+    }
+    printf("fx-egavideo duke1: find *.DN1 count=%u expected=%u\n",count,listed);
+    CHECK(count==listed && listed==9);
+    /* Missing from the archive's folder, as boot 90 found them. */
+    static const char *const missing[]={"FONT2.DN2","NUMBERS.DN1","DROP3.DN1","HIGHS.DN1"};
+    for (unsigned i=0;i<(sizeof(missing)/sizeof(missing[0]));i++) {
+        snprintf(fn,128,"C:\\DUKE1\\%s",missing[i]); fs_wr16(guest+0x95002,0x40);
+        k=(struct dfv2_call){.ax=0x1116,.es=0x9500,.arg=0x40};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && (k.flags&1) && k.ax==2);
+    }
+    puts("fx-egavideo duke1: PASS the archive's Duke Nukem 1 names (8.3 .DN1-.DN3, lower-case 8.3, long hq_*.png, mixed-case spellings) open by their upper-case 8.3 names and read back, *.DN1 lists each once, absent names fail with error 2");
+}
 static void cp850_legacy_alias_tests(struct dfv2_backend *b) {
     struct dfv2_ifs *ifs=b->arg; unsigned country=ifs->ops.country; ifs->ops.country=39;
     OK(vfs_mkdir(&native_table,"C:/OEMOLD",0));
@@ -686,5 +754,6 @@ static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {
     lfn_round5_tests(b);
     lfn_copy_tests(b);
     lfn_cp850_tests(b);
+    duke1_name_tests(b); /* fx-egavideo round 2 */
     puts("fx-lfn native: PASS create/ordinary I/O/alias collision/find/rename/truename/delete, CDS, metadata, FILETIME, D: and pointers");
 }

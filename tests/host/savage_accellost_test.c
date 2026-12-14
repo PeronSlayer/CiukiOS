@@ -10,6 +10,30 @@ static void start(void)
 }
 int main(void)
 {
+    /* No change_begin/end, mode switch or restart: the normal record
+     * worker schedules production recovery after the upstream GE reset. */
+    start(); m.stuck=m.clear_on_reset=true; engine.cpu_safe=false;
+    engine.reason="event_timeout";
+    CHECK(render3d_hang(&engine)==-EIO && engine.quarantined && engine.cpu_safe &&
+        engine.reset3d_done && !engine.reset3d_error && m.reset_phase==2 &&
+        !strcmp(engine.reset3d_step,"upstream_ge_cr66"));
+    uint32_t generation=device.generation;
+    savage2d_record();
+    CHECK(accel_queued && accel_marker_request==ACCEL_MARKER_BEGIN && recoveries==1);
+    activation_marker_commits=marker_commits+1;
+    marker_thread_step(); marker_thread_step(); marker_thread_step();
+    CHECK(acceleration && engine.active && !engine.quarantined && device.generation==generation &&
+        acceleration->capabilities(acceleration->ctx) && !accel_queued &&
+        log_matches("recovery result=ready self_test=passed requires_mode_change=0"));
+    struct fb_rect r={1,1,2,2};
+    struct ciuki_accel_request query=request(CIUKI_ACCEL_QUERY);
+    CHECK(fbdev_accel_request(&query)&1u);
+    unsigned packets=m.packets;
+    CHECK(!fbdev_fill(&r,0x123456) && m.packets>packets);
+    savage2d_record();
+    CHECK(log_matches("recovery result=drawing accelerated=1"));
+    CHECK(m.us<2000000u && log_matches("reset3d applied=1 error=0 step=upstream_ge_cr66 cr66="));
+    finish();
     start();struct accel_cursor c={.mask={0x80000000},.image={0x80000000},.foreground=0xffffff};
     CHECK(!acceleration->cursor_set(&engine,&c) && !acceleration->cursor_show(&engine,true));
     savage2d_render3d_fault(&engine,true);

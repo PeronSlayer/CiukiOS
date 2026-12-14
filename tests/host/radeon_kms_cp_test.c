@@ -4402,6 +4402,29 @@ int rk_provider_keep_away(unsigned device)
     KCHECK(epoch == keep_epoch && admitted && stops == stops0 + 1);
     radeon_kms_status(&st);
     KCHECK(st.frozen && st.clients == 1);
+    /* fx-hostfail round 2 (design 21.35): DROP_MASTER needs no hardware, so
+     * the frozen gate passes it to upstream drm_dropmaster_ioctl
+     * (drm_auth.c 298-331) and its own answers apply. The kept client was
+     * never master and this port grants no CAP_SYS_ADMIN (capable() is
+     * false): drm_master_check_perm's -EACCES. The server dropped master at
+     * LeaveVT, so a primary file opened now becomes master (drm_master_open);
+     * its drop succeeds, and a second drop is CloseScreen's case after
+     * LeaveVT: -EINVAL (no longer the current master). Every other DRM
+     * request still waits for the thaw: SET_MASTER, CREATE_LEASE (so no
+     * lessee is made while frozen; file_clone_open refuses one anyway). */
+    KCHECK(rk_layer_drop_master(keep.lf) == -13);   /* -EACCES */
+    struct radeon_kms_file *was_master = NULL;
+    KCHECK(radeon_kms_open_primary(CLIENT_B, &was_master) == 0);
+    struct linuxdrm_file *wlf = radeon_kms_file_layer(was_master);
+    int dropped = rk_layer_drop_master(wlf), again = rk_layer_drop_master(wlf);
+    int set = rk_layer_set_master(wlf), lease = rk_layer_create_lease(wlf), lease_kept = rk_layer_create_lease(keep.lf);
+    radeon_kms_close(was_master);
+    if (dropped || again != -22 || set != -11 || lease != -11 || lease_kept != -11)
+        fprintf(stderr, "kept client (%04x): frozen DROP_MASTER %d/%d SET_MASTER %d CREATE_LEASE %d/%d\n", device,
+                dropped, again, set, lease, lease_kept);
+    KCHECK(dropped == 0 && again == -22 && set == -11 && lease == -11 && lease_kept == -11);
+    radeon_kms_status(&st);
+    KCHECK(st.frozen && st.clients == 1);
     return 0;
 }
 int rk_provider_keep_resume(unsigned device, unsigned generation, unsigned frame, int dead);

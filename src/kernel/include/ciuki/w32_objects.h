@@ -17,6 +17,25 @@ struct w32_wait;
 struct w32_view;
 struct px_node;
 struct file_description;
+/* Private, interval accounting of one Win32 file object and caller PID.
+ * Protected by the description's namespace lock; never part of the ABI. */
+struct w32_file_profile {
+    uint32_t pid, sequence, first_ms, last_ms;
+    uint32_t reads, seeks, errors, wall_ms, max_ms;
+    uint32_t kernel_ms, blocked_ms;
+    uint64_t bytes, requested, seek_bytes, high_position;
+    uint64_t hits, chain_steps, fat_reads, wait_us;
+};
+/* Private cumulative file-service work across all threads and handles.
+ * IRQ exclusion protects updates/snapshots; no allocation or VFS traversal. */
+struct w32_file_totals {
+    uint64_t calls, opens, reads, seeks, errors;
+    uint64_t bytes, requested, seek_bytes, wall_us, kernel_ms, blocked_ms;
+    uint64_t hits, chain_steps, fat_reads, lookups, barriers, wait_us;
+    uint64_t reported_calls;
+    uint64_t idle_reported_calls;
+    uint32_t first_ms, last_ms, report_ms, sequence, in_flight;
+};
 struct w32_account {
     uint32_t objects, handles, sections, views, pages, cow_credits, messages, apcs, endpoints;
     uint32_t metadata_bytes, private_bytes;
@@ -28,6 +47,7 @@ struct w32_handle_entry {
 };
 struct w32_process {
     bool desktop_ready;
+    char native_image[260]; /* resolved executable, assigned before publication */
     struct w32_process *next;
     struct process *owner;
     struct w32_handle_entry *chunks[64];
@@ -39,6 +59,16 @@ struct w32_process {
     uint32_t error_mode; /* fx-peimage round 2: SetErrorMode (W32_S_ERROR_MODE) */
     uint32_t peak_handles, peak_threads, exit_reason;
     struct w32_diagnostic_state *diagnostics;
+    /* fx-safedisc round 5 (lead decision): the process's configured shim set
+     * (W32_DIAG_CONFIGURE, set once before the program's code runs) holds
+     * secdrv@1, so files.c stores the SafeDisc 2 title's own secdrv.sys. */
+    bool secdrv;
+    /* fx-safedisc round 6: created by a secdrv@1 or traced process (the
+     * SafeDisc cleanup child): its "[win32] protect" records are logged. */
+    bool protect_trace;
+    /* fx-safedisc round 7: the version shim answers Windows NT 4.0, 2000 or
+     * XP (W32_DIAG_CONFIGURE): int 2Dh/2Eh behave as NT's gates. */
+    bool nt_version;
     bool closing, gui, input_idle;
     /* fx-q3msg: the queue status page at CIUKI_W32_QUEUE_STATUS (its
      * section, retained until w32_process_cleanup, and its frame; the frame
@@ -66,6 +96,7 @@ struct w32_process {
      * the file until ntdll binds it (W32_LDR_HEADERS of the image path). */
     void *ldr_source;
     bool start_reported;
+    struct w32_file_totals file_totals;
     /* f5-19b P6: group ledger reference (members only), the host record (the
      * group's Win16 host only) and the attached flag (a PE child the host
      * spawned with W32_SPAWN_WIN16_ATTACH: it dies with an abnormal host end). */
@@ -113,6 +144,9 @@ struct w32_thread {
     uint64_t file_cycles[COST_PHASES];
     uint16_t file_actions[24];
     uint32_t file_pmm_runs, file_pmm_words, file_locks, file_donations, file_scopes;
+    /* fx-q3load: the window's ReadFile/SetFilePointer calls served by the
+     * cached path, and those it handed to the complete path. */
+    uint32_t file_cached, file_handed;
 };
 struct w32_object {
     struct w32_object *next;
@@ -124,6 +158,17 @@ struct w32_object {
     uint16_t *name;
     bool manual, signalled, abandoned;
     union {
+        /* Process identity outlives the process's address space and reap. */
+        struct {
+            uint32_t parent, peb;
+            int32_t priority;
+            struct ciuki_w32_process_info *info;
+        } process;
+        struct {
+            /* Identity and isolation survive task/process reap. */
+            struct ciuki_credential creator;
+            bool debug_hidden; /* ThreadHideFromDebugger */
+        } thread;
         struct {
             uint32_t owner, recursion;
         } mutex;
@@ -144,6 +189,7 @@ struct w32_object {
             struct file_description *description;
             uint32_t access, share;
             uint32_t comm_timeouts[5], comm_mask, comm_outputs;
+            struct w32_file_profile profile;
         } file;
         struct ciuki_credential token;
         struct { struct vfs *vfs; struct vfs_watch *watch; } change; /* W32_OBJ_CHANGE */
@@ -167,9 +213,18 @@ int w32_shared_map(struct process *p);
  * 0 while no process maps it (sections.c). Published by w32_shared_publish. */
 extern uint32_t w32_shared_frame;
 void w32_shared_publish(void);
+/* fx-safedisc round 6: Windows XP's KUSER_SHARED_DATA fields of the shared
+ * page (abi.h struct ciuki_w32_kuser): the fixed ones when the page is mapped,
+ * TimeZoneBias outside the PIT interrupt, and the millisecond count of a
+ * tick (GetTickCount's value) that TickCountLow and TickCount carry. */
+void w32_shared_init(void *base);
+void w32_shared_zone(void);
+uint64_t w32_shared_ms(uint64_t ticks);
 int w32_process_init(struct process *p);
 int w32_thread_objects_init(struct proc_thread *t);
 void w32_process_cleanup(struct process *p);
+void w32_file_load_poll(void); /* changed totals at busy/idle boundaries */
+void w32_file_load_exit(struct process *p); /* final snapshot before state retirement */
 void w32_thread_objects_cleanup(struct proc_thread *t);
 void w32_thread_died(struct proc_thread *t);
 void w32_thread_terminated(struct proc_thread *t, uint32_t code); /* fx-exitq3b: signalled, still draining a kernel call */
@@ -183,6 +238,7 @@ void w32_endpoint_changed(void *watch, unsigned kind);
 void w32_unpark(struct proc_thread *t);     /* resume of a thread parked at user return */
 void w32_services_desktop_died(uint32_t desktop_pid); /* retire the dead desktop's window server */
 void w32_process_died(struct process *p);
+void w32_process_metadata(struct process *p, struct ciuki_w32_process_info *info);
 /* fx-vcachefix: signals the process object once its teardown released
  * every handle, view, descriptor, current directory and the address space. */
 void w32_process_ended(struct process *p);
@@ -195,7 +251,12 @@ void w32_start_finished(struct process *p);
  * (pages released). Negative -ENOSYS: not cacheable, use W32_LDR_OPEN. */
 int w32_image_cache_headers(struct process *p, const char *native, uint32_t *address, uint32_t *bytes,
                             uint32_t *file_bytes);
-int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, uint32_t *address, uint32_t flags);
+/* fx-commitwait: *failure names the step that failed (static string):
+ * "commit", "copy", "map", "relocate", "relocation-base-collision" (only a
+ * base that is taken), "image", "address", and (round 2) "process" or
+ * "source" for the early refusals; untouched on success. */
+int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, uint32_t *address, uint32_t flags,
+                          const char **failure);
 int w32_image_cache_builtin(struct process *p, const char *native, struct w32_image *im, bool *opened);
 void w32_image_cache_process_exit(struct process *p);
 /* fx-dllcache2: the EXE from the same cache (imagecache.c). exec_open: a
@@ -282,6 +343,8 @@ uint32_t w32_view_call(struct proc_thread *t, struct ciuki_w32_view_args *a);
 void w32_section_destroy(struct w32_object *o);
 void w32_views_cleanup(struct process *p);
 int w32_view_access(struct uaddr *u, uint32_t va, bool write);
+/* fx-safedisc round 8: private copy of a COW view page for ua_pin_private. */
+int w32_view_private(struct uaddr *u, uint32_t va);
 bool w32_view_contains(struct uaddr *u, uint32_t va);
 /* fx-peimage: va lies in a view of a demand-paged image section, whose
  * page-in failures raise STATUS_IN_PAGE_ERROR (exception.c). */
@@ -299,13 +362,22 @@ int w32_file_sync(struct px_node *node);
 void w32_file_changed(struct px_node *node, uint64_t off, const void *buffer, uint32_t bytes);
 uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *a);
 bool w32_service_desktop_client(struct process *, uint32_t pid);
+uint32_t w32_native_desktop(struct process *child);
 void w32_service_delegate(struct process *parent, struct process *child, const char *path);
 int w32_services_attach(struct process *p, uint32_t endpoints[2]);
 void w32_services_cleanup(struct process *p);
 int channel_connect(struct process *client, struct process *server, int32_t fds[2]);
 uint32_t w32_compat_call(struct proc_thread *, struct ciuki_w32_compat_args *);
 uint32_t w32_report_call(struct proc_thread *, struct ciuki_w32_report_args *);
-void w32_diagnostic_record(struct proc_thread *, const struct ciuki_w32_diagnostic *);
+void w32_diagnostic_record(struct proc_thread *, struct ciuki_w32_diagnostic *);
+/* fx-safedisc round 6: "[win32] protect" records (diagnostics.c). */
+bool w32_protect_traced(const struct process *);
+void w32_trace_trap(struct proc_thread *,const struct ciuki_w32_exception *,const struct ciuki_w32_context *);
+void w32_protect_note(struct proc_thread *, bool fault, const char *site, const char *detail);
+void w32_protect_file(struct proc_thread *,uint32_t handle,uint32_t action,uint32_t drive,uint64_t file,
+                      uint64_t offset,uint32_t requested,uint32_t bytes,uint32_t error,uint32_t duration);
+void w32_protect_fault(struct proc_thread *, uint32_t vector, uint32_t error, uint32_t code, uint32_t address);
+void w32_protect_spawn(struct proc_thread *, uint32_t flags, uint32_t error, uint32_t child);
 void w32_diagnostic_exit(struct process *);
 void w32_diagnostic_cleanup(struct process *);
 void w32_crash_capture(struct proc_thread *, const struct ciuki_w32_context *, uint32_t, const char *, uint32_t);

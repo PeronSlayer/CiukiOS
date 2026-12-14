@@ -15,6 +15,14 @@
 void w32_refusal_queue(struct process *p,uint32_t why,const char *name,uint32_t error){(void)p;(void)name;CHECK(why==W32_REFUSE_DRIVER&&error==5);}
 static struct w32_object *handles[64];
 static unsigned core_allocations;
+static struct {unsigned count;uint32_t handle,action,drive,bytes,error;uint64_t file,offset;} optical_seen;
+void w32_protect_file(struct proc_thread *t,uint32_t handle,uint32_t action,uint32_t drive,uint64_t file,
+                      uint64_t offset,uint32_t requested,uint32_t bytes,uint32_t error,uint32_t duration){
+  (void)requested;(void)duration;CHECK(t==client_thread);
+  if(action!=W32_F_READ&&action!=W32_F_SEEK)return;
+  optical_seen.count++;optical_seen.handle=handle;optical_seen.action=action;optical_seen.drive=drive;
+  optical_seen.file=file;optical_seen.offset=offset;optical_seen.bytes=bytes;optical_seen.error=error;
+}
 static bool probe_win32_allocs;
 static uint32_t relay_buffer_max;
 static uint32_t observed_read_hits,observed_read_wait;
@@ -288,10 +296,22 @@ static void readonly_media_errors(const char *image) {
     a = open_request("E:\\DATA\\ODD.BIN", 0x80000000u, 7, disposition);
     CHECK(a.error == (disposition == 4 ? 183u : 0u) && a.result);
     uint32_t h = a.result;
+    optical_seen.count=0;
     a = (struct ciuki_w32_file_args){.action=W32_F_READ, .handle=h, .buffer=USER2, .bytes=11};
     CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result == 11);
+    CHECK(optical_seen.count==1 && optical_seen.handle==h && optical_seen.drive==4 && optical_seen.file);
+    CHECK(optical_seen.action==W32_F_READ && !optical_seen.offset && optical_seen.bytes==11 && !optical_seen.error);
     uint8_t bytes[11]; CHECK(!ua_read(client->memory, bytes, USER2, sizeof(bytes)));
     for (unsigned i=0; i<sizeof(bytes); i++) CHECK(bytes[i] == (uint8_t)(i*17+3));
+    a=(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=7};
+    CHECK(!w32_file_call(client_thread,&a)&&!a.error&&a.low==7);
+    CHECK(optical_seen.count==2&&optical_seen.action==W32_F_SEEK&&optical_seen.offset==7);
+    a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=USER2,.bytes=3};
+    CHECK(!w32_file_call(client_thread,&a)&&!a.error&&a.result==3);
+    CHECK(optical_seen.count==3&&optical_seen.action==W32_F_READ&&optical_seen.offset==7&&optical_seen.bytes==3);
+    a=(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.flags=3};
+    CHECK(!w32_file_call(client_thread,&a)&&a.error==87);
+    CHECK(optical_seen.count==4&&optical_seen.action==W32_F_SEEK&&optical_seen.offset==10&&optical_seen.error==87);
     for (unsigned op=0; op<3; op++) {
       a = (struct ciuki_w32_file_args){.action=op==0 ? W32_F_WRITE : op==1 ? W32_F_TRUNCATE : W32_F_TIMES,
         .handle=h, .buffer=USER2, .bytes=1};
@@ -991,6 +1011,42 @@ int main(int argc, char **argv) {
     const char *drivers[]={"C:\\WINDOWS\\fixture.sys","C:\\windows\\fixture.VXD","C:\\WINDOWS\\fixture.drv"};
     struct ciuki_w32_file_args refused=open_request(drivers[i],0xc0000000u,3,2);
     CHECK(refused.error==5&&!refused.result);
+  }
+  /* fx-safedisc round 5 (lead decision): a process whose shim set holds
+   * secdrv@1 stores its own secdrv.sys in System32\drivers (and as its
+   * GetSystemDirectory computes it, SYSTEM\DRIVERS) and in the Windows 98
+   * TEMP it is extracted to; any other driver file, another directory, and
+   * secdrv.sys from a process without the shim keep the driver refusal. */
+  {
+    CHECK(!make_dir("/WINDOWS/SYSTEM32") && !make_dir("/WINDOWS/SYSTEM32/DRIVERS") && !make_dir("/WINDOWS/TEMP"));
+    CHECK(!make_dir("/WINDOWS/TEMP/~ef87a1"));
+    CHECK(open_request("C:\\WINDOWS\\SYSTEM32\\DRIVERS\\secdrv.sys",0x40000000u,0,2).error==5);
+    CHECK(open_request("C:\\WINDOWS\\TEMP\\~ef87a1\\SECDRV.SYS",0x40000000u,0,2).error==5);
+    client->w32->secdrv=true;
+    const char *stored[]={"C:\\WINDOWS\\SYSTEM32\\DRIVERS\\secdrv.sys","C:\\windows\\temp\\~ef87a1\\SecDrv.sys"};
+    for(unsigned i=0;i<2;i++){
+      struct ciuki_w32_file_args made=open_request(stored[i],0x40000000u,0,2);
+      CHECK(!made.error&&made.result);close_handle(made.result);
+    }
+    CHECK(open_request("C:\\WINDOWS\\SYSTEM\\DRIVERS\\SECDRV.SYS",0x40000000u,0,2).error==2);   /* no such folder: not the refusal */
+    (void)make_dir("/WINDOWS/SYSTEM"); CHECK(!make_dir("/WINDOWS/SYSTEM/DRIVERS"));
+    { struct ciuki_w32_file_args made=open_request("C:\\WINDOWS\\SYSTEM\\DRIVERS\\SECDRV.SYS",0x40000000u,0,2);
+      CHECK(!made.error&&made.result);close_handle(made.result); }
+    const char *kept[]={"C:\\WINDOWS\\SYSTEM32\\DRIVERS\\other.sys","C:\\WINDOWS\\SYSTEM32\\secdrv.sys",
+                        "C:\\WINDOWS\\SYSTEM32\\DRIVERS\\xsecdrv.sys","C:\\WINDOWS\\SYSTEM32\\DRIVERS\\secdrv.sys.sys",
+                        "C:\\WINDOWS\\secdrv.vxd","C:\\WINDOWS\\TEMPX\\secdrv.sys","C:\\WINDOWS\\TEMP\\~ef87a1\\other.sys",
+                        "C:\\WINDOWS\\TEMP\\~ef87a1\\xsecdrv.sys"};
+    for(unsigned i=0;i<8;i++)CHECK(open_request(kept[i],0x40000000u,0,2).error==5);
+    CHECK(!path_request("C:\\WINDOWS\\SYSTEM32\\DRIVERS\\SECDRV.SYS",W32_F_DELETE));
+    put_path(USER,"C:\\WINDOWS\\TEMP\\~ef87a1\\SECDRV.SYS");put_path(USER+512,"C:\\WINDOWS\\SYSTEM32\\DRIVERS\\SECDRV.SYS");
+    struct ciuki_w32_file_args moved={.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+    CHECK(!w32_file_call(client_thread,&moved) && !moved.error);
+    client->w32->secdrv=false;
+    CHECK(path_request("C:\\WINDOWS\\SYSTEM32\\DRIVERS\\SECDRV.SYS",W32_F_DELETE)==5);
+    client->w32->secdrv=true;
+    CHECK(!path_request("C:\\WINDOWS\\SYSTEM32\\DRIVERS\\SECDRV.SYS",W32_F_DELETE));
+    client->w32->secdrv=false;
+    puts("PASS fx-safedisc round 5 secdrv.sys: a secdrv@1 process stores its own secdrv.sys in System32\\drivers and below C:\\WINDOWS\\TEMP (create, move, delete); other driver files, other folders and processes without the shim keep the driver refusal");
   }
   CHECK(path_request("C:\\System", W32_F_MKDIR) == 5);
   /* fx-installers: OPEN_ALWAYS for reading an existing protected (or CD)

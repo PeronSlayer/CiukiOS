@@ -16,6 +16,8 @@
 #include <ciuki/timing.h>
 #include <ciuki/vga_ports.h>
 #include "../native.h"
+#include "../resident_heap.h"
+#include "../aperture_trap.h"
 #include "ddx.h"
 #include "../pixel_diagnostic.h"
 #include "../historical/dri_owner.h"
@@ -46,12 +48,19 @@ static struct trident {
     struct trident_ddx ddx;
     struct trident_arena arena;
     struct xddx_pci pci;
+    struct resident_heap resident;
     uint32_t vram;
     int claims[NCLAIMS];
     gen_t generations[NCLAIMS];
     void *windows[NCLAIMS];
     volatile uint8_t *mapped[NCLAIMS];
     bool acquired, cursor_page, vga_window;
+    /* fx-e500cursor round 2: the aperture offset of the mapped cursor page
+     * (the CursorOffset trident_dac.c computes), and a cursor refused because
+     * the port's own image was found outside that page. */
+    uint32_t cursor_page_offset;
+    bool cursor_refused;
+    unsigned cursor_refusals;
     bool dri_restoring;
     int dri_restore_error; /* upstream void I/O/delay services latch failure */
     /* fx-tridentxp round 3: the DRM frontend's CPU view of the session's off-screen VRAM (texture heap, back and
@@ -664,6 +673,7 @@ static int sync_2d(void *ctx)
 }
 
 
+static int resident_release(void *);
 static bool extent(uint32_t base, uint32_t bytes)
 {
     uint64_t end = (uint64_t)base + bytes;
@@ -690,6 +700,8 @@ static int release(void)
      * and all aliases/leases until reboot rather than lend an unsafe engine. */
     if ((state.ddx.port && trident_port_fault(state.ddx.port)) ||
         (state.native.touched && !state.native.cpu_safe)) return -EIO;
+    int resident_error=resident_heap_release(&state.resident,state.native.cpu_safe);
+    if(resident_error)return resident_error;
     static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES, 0};
     int e = 0;
     for (unsigned i = 0; i < NCLAIMS; i++) {
@@ -739,7 +751,9 @@ static int acquire(const struct fb_device *f, uint32_t frame_bytes)
     uint32_t page = state.vram - PAGE_SIZE;
     if (state.pci.device == 0x9880 && page >= 0x3ff000u) page = 0x3fe000u;
     if (!e && state.vram >= PAGE_SIZE && frame_bytes <= page && extent(bar + page, PAGE_SIZE) &&
-        !claim(C_CURSOR, RES_MMIO, bar + page, PAGE_SIZE) && !window(C_CURSOR, bar + page, PAGE_SIZE)) state.cursor_page = true;
+        !claim(C_CURSOR, RES_MMIO, bar + page, PAGE_SIZE) && !window(C_CURSOR, bar + page, PAGE_SIZE)) {
+        state.cursor_page = true; state.cursor_page_offset = page;
+    }
     else if (!e && state.claims[C_CURSOR] >= 0) e = -EBUSY;
     state.vga_window = false;
     if (!e) e = claim(C_VGA, RES_MMIO, 0xA0000, VGA_BYTES);
@@ -751,6 +765,10 @@ static int acquire(const struct fb_device *f, uint32_t frame_bytes)
     return 0;
 }
 
+/* fx-e500cursor round 2: the aperture base of a port that has no mapped
+ * page (Option "SWCursor"): reserved, never mapped (aperture_trap.h), so a
+ * stray store faults in this module instead of landing in `state`. */
+static struct aperture_trap trap;
 static int sv_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_t bytes, void **out)
 {
     (void)ctx;
@@ -765,12 +783,45 @@ static int sv_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_
     }
     if (kind == XDDX_MAP_FRAMEBUFFER && physical == state.pci.bar0) {
 
-        if (!state.cursor_page) { *out = (void *)&state; return 0; }
+        if (!state.cursor_page) { *out = aperture_trap_base(&trap, bytes); return *out ? 0 : -ENOMEM; } /* Option "SWCursor": never dereferenced */
         if (bytes != state.vram) return -ENODEV;
-        *out = (void *)((uintptr_t)state.mapped[C_CURSOR] - (state.pci.device == 0x9880 && bytes >= 0x400000u ? 0x3fe000u : bytes - PAGE_SIZE));
+        *out = (void *)((uintptr_t)state.mapped[C_CURSOR] - state.cursor_page_offset);
         return 0;
     }
     return -EINVAL;
+}
+/* fx-e500cursor round 2 (class rule of the Mach64 fix): the port's own
+ * cursor image, FbBase + CursorOffset where TridentLoadCursorImage stores
+ * 1 KiB (trident_dac.c TridentHWCursorInit/TridentLoadCursorImage), must be
+ * the page this driver mapped. 0: consistent, or no hardware cursor (Option
+ * "SWCursor": the port never dereferences the aperture). */
+static const char *cursor_mismatch(const struct trident_info *info)
+{
+    if (!info->hw_cursor) return 0;
+    if (!state.cursor_page || !state.mapped[C_CURSOR]) return "unmapped";
+    if (info->cursor_offset != state.cursor_page_offset) return "offset";
+    if ((const volatile uint8_t *)info->cursor_image != state.mapped[C_CURSOR]) return "outside_page";
+    return 0;
+}
+/* A refusal is a record, never a store: the hardware cursor stays off. */
+static void cursor_refuse(const char *why, const struct trident_info *info)
+{
+    state.cursor_refused = true;
+    state.native.cursor_available = false;
+    if (state.cursor_refusals++ < 4)
+        klog("[trident] cursor refused reason=%s ddx_offset=%x ddx_image=%x mapped_offset=%x page=%x video_ram=%uK vram=%u",
+             why, info->cursor_offset, (unsigned)(uintptr_t)info->cursor_image, state.cursor_page_offset,
+             (unsigned)(uintptr_t)state.mapped[C_CURSOR], info->video_ram_kb, state.vram);
+}
+/* Before every image upload. */
+static bool cursor_guard(void)
+{
+    if (state.cursor_refused) return false;
+    struct trident_info info;
+    trident_port_info(state.ddx.port, &info);
+    const char *why = cursor_mismatch(&info);
+    if (why) cursor_refuse(why, &info);
+    return !why;
 }
 static void sv_unmap(void *ctx, enum xddx_map_kind kind, void *address, uint32_t bytes)
 { (void)ctx; (void)kind; (void)address; (void)bytes;  }
@@ -897,6 +948,75 @@ static int outcome(struct video_native *s, int e, const char *what)
     if (e == -EOPNOTSUPP || e == -EINVAL) return -EOPNOTSUPP;
     return video_fault(s, what, e);
 }
+static uint32_t offscreen(void *ctx,uint32_t *first)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined || !state.ddx.port)return 0;
+    const bool published=resident_heap_live(&state.resident);
+    uint32_t end=resident_heap_rows(&state.resident,first);
+    if(end && trident_port_resident_rows(state.ddx.port,end)) {
+        /* fx-gpuedges E2: a heap the DDX accepted at an earlier query may hold the scanout (flip): it goes
+         * back only through resident_release (sync, display homed to row 0, retrace, then the release), as
+         * upstream homes the frame before off-screen memory returns (xorg-server 1.7.7 xf86DGA.c
+         * xf86SetDGAMode: SetMode(NULL) -> AdjustFrame before EnableDisableFBAccess(TRUE)); a give-back
+         * that cannot be proved quarantines the claim (never offered or reused). A heap claimed by this
+         * query and refused at once was never published: released as before. */
+        if(!published)(void)resident_heap_release(&state.resident,s->cpu_safe);
+        else if(resident_release(ctx))(void)resident_heap_release(&state.resident,false);
+        if(first)*first=0;
+        return 0;
+    }
+    return end;
+}
+static bool resident_rect(const struct video_native *s,const struct fb_rect *r)
+{
+    return r && r->x>=0 && r->y>=0 && r->width>0 && r->height>0 &&
+        (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
+        resident_heap_band(&state.resident,r->y,r->height,s->fb.height);
+}
+static uint8_t *offscreen_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    if(!offscreen(ctx,first))return NULL;
+    return resident_heap_cpu(&state.resident,first,end,pitch);
+}
+static int write_rect(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined)return -EIO;
+    if(!rows || !resident_rect(s,dst) || !resident_rect(s,clip) ||
+        clip->x<dst->x || clip->y<dst->y ||
+        (uint64_t)(uint32_t)clip->x+(uint32_t)clip->width>(uint32_t)dst->x+(uint32_t)dst->width ||
+        (uint64_t)(uint32_t)clip->y+(uint32_t)clip->height>(uint32_t)dst->y+(uint32_t)dst->height ||
+        stride<(uint64_t)(uint32_t)dst->width*(s->fb.bpp/8))return -EOPNOTSUPP;
+    const uint8_t *source=(const uint8_t *)rows+(size_t)(clip->y-dst->y)*stride+(size_t)(clip->x-dst->x)*(s->fb.bpp/8);
+    return outcome(s,trident_port_image(state.ddx.port,clip->x,clip->y,clip->width,clip->height,source,stride,3),"engine_timeout");
+}
+static int wait_vblank(void *ctx)
+{
+    struct video_native *s=ctx;
+    return s->ready && !s->quarantined ? trident_port_wait_vblank(state.ddx.port):-EOPNOTSUPP;
+}
+static void panic_home(void *ctx)
+{ (void)ctx; trident_port_home(state.ddx.port); }
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined)return -EIO;
+    if(row && (!resident_heap_band(&state.resident,(int32_t)row,(int32_t)s->fb.height,0) ||
+        ((uint64_t)row*s->fb.pitch&7u)))return -EINVAL;
+    int e=trident_port_adjust_frame(state.ddx.port,row);
+    return !e && wait ? wait_vblank(ctx):e;
+}
+static int resident_release(void *ctx)
+{
+    struct video_native *s=ctx;
+    if(!resident_heap_live(&state.resident))return 0;
+    int e=video_sync(s);
+    if(!e)e=trident_port_adjust_frame(state.ddx.port,0);
+    if(!e)e=wait_vblank(ctx);
+    if(!e)e=trident_port_resident_rows(state.ddx.port,0);
+    return e ? e:resident_heap_release(&state.resident,s->cpu_safe);
+}
 static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 {
     int closed = yield_3d();
@@ -904,7 +1024,8 @@ static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 
     struct video_native *s = ctx;
     if (!s->ready || s->quarantined) return -EIO;
-    return outcome(s, trident_ddx_fill(&state.ddx, r, colour), "engine_timeout");
+    if(!resident_rect(s,r))return -EOPNOTSUPP;
+    return outcome(s, trident_port_fill(state.ddx.port,r->x,r->y,r->width,r->height,colour), "engine_timeout");
 }
 static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 {
@@ -913,7 +1034,9 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 
     struct video_native *s = ctx;
     if (!s->ready || s->quarantined) return -EIO;
-    return outcome(s, trident_ddx_copy(&state.ddx, r, x, y), "engine_timeout");
+    struct fb_rect dst={x,y,r?r->width:0,r?r->height:0};
+    if(!resident_rect(s,r) || !resident_rect(s,&dst))return -EOPNOTSUPP;
+    return outcome(s, trident_port_copy(state.ddx.port,r->x,r->y,x,y,r->width,r->height), "engine_timeout");
 }
 static int pattern(void *ctx, const struct fb_rect *r, const uint8_t bits[8], uint32_t fg, uint32_t bg)
 {
@@ -932,6 +1055,7 @@ static int cursor_set(void *ctx, const struct accel_cursor *c)
     struct video_native *s = ctx;
     if (!s->cursor_available) return -EOPNOTSUPP;
     if (!s->ready || s->quarantined) return -EIO;
+    if (!cursor_guard()) return -EOPNOTSUPP;   /* fx-e500cursor round 2 */
     int e = trident_ddx_cursor_set(&state.ddx, c);
     s->shape = !e;
     return e;
@@ -968,7 +1092,7 @@ static int dpms(void *ctx, int mode)
 static unsigned capabilities(void *ctx)
 {
     struct video_native *s = ctx;
-    return s->ready && !s->quarantined ? trident_ddx_capabilities(&state.ddx) : 0;
+    return s->ready && !s->quarantined ? trident_ddx_capabilities(&state.ddx) & (state.cursor_refused ? ~2u : ~0u) : 0;
 }
 static int idle(struct video_native *s)
 {
@@ -1002,7 +1126,9 @@ static int stop(void *ctx)
     if (closed) return closed;
 
     struct video_native *s = ctx;
-    int e = video_stop(s);
+    int e = resident_release(s);
+    if(e)return e;
+    e = video_stop(s);
     if (e) return e;
     if (!state.ddx.lease) e = release();
 
@@ -1083,21 +1209,44 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     s->idle = idle; s->hide = hide; s->restore = restore;
     s->ops = (struct accel_ops){.ctx = s, .sync = sync_2d, .copy_rect = copy, .fill_rect = fill, .pattern_rect = pattern,
         .cursor_set = cursor_set, .cursor_move = cursor_move, .cursor_show = cursor_show, .stop = stop,
-        .capabilities = capabilities, .cpu_ready = cpu_ready, .set_pause = video_pause, .dpms = dpms};
+        .capabilities = capabilities, .cpu_ready = cpu_ready, .set_pause = video_pause, .dpms = dpms,
+        .offscreen=offscreen,.offscreen_cpu=offscreen_cpu,.write_rect=write_rect,.flip=flip,.wait_vblank=wait_vblank,
+        .panic_home=panic_home,.resident_release=resident_release};
+    state.cursor_refused = false;
+    aperture_trap_clear_refusal(&trap);
     int e = trident_ddx_start(&state.ddx, &state.pci, f, state.vram, state.cursor_page);
-    klog("[trident] start result=%d reason=%s mode=%ux%ux%u pitch=%u cursor_page=%u vga_window=%u arena_peak=%u",
-         e, state.ddx.reason ? state.ddx.reason : "none", f->width, f->height, f->bpp, f->pitch,
-         (unsigned)state.cursor_page, (unsigned)state.vga_window, state.arena.peak);
+    /* fx-e500cursor round 2: the port's own CursorOffset after start decides.
+     * An image outside the mapped page is refused before any upload and the
+     * port restarts with Option "SWCursor" (no aperture dereference; its base
+     * is then the never-mapped trap). */
+    struct trident_info info;
+    trident_port_info(state.ddx.port, &info);
+    const char *why_cursor = e ? 0 : cursor_mismatch(&info);
+    if (why_cursor) {
+        cursor_refuse(why_cursor, &info);
+        if (!state.ddx.lease) {
+            e = trident_ddx_stop(&state.ddx);
+            state.cursor_page = false;
+            if (!e) e = trident_ddx_start(&state.ddx, &state.pci, f, state.vram, false);
+            trident_port_info(state.ddx.port, &info);
+        }
+    }
+    klog("[trident] start result=%d reason=%s mode=%ux%ux%u pitch=%u cursor_page=%u vga_window=%u arena_peak=%u "
+         "hw_cursor=%u cursor=%x cursor_refused=%u trap_refused=%u",
+         e, e ? aperture_trap_reason(&trap, state.ddx.reason ? state.ddx.reason : "none") : state.ddx.reason ? state.ddx.reason : "none", f->width, f->height, f->bpp, f->pitch,
+         (unsigned)state.cursor_page, (unsigned)state.vga_window, state.arena.peak,
+         (unsigned)info.hw_cursor, info.cursor_offset, (unsigned)state.cursor_refused, aperture_trap_refused(&trap));
     if (e) {
 
         if (e == -ETIMEDOUT || (state.ddx.port && trident_port_fault(state.ddx.port))) { s->touched = true; (void)video_fault(s, "engine_timeout", e); return 0; }
-        s->reason = state.ddx.reason ? state.ddx.reason : "mode_refused";
+        s->reason = aperture_trap_reason(&trap, state.ddx.reason ? state.ddx.reason : "mode_refused");
         (void)release();
         trident_arena_trim(&state.arena);
         s->attempted = s->armed = false;
         return 0;
     }
-    unsigned caps = trident_ddx_capabilities(&state.ddx);
+    resident_heap_init(&state.resident,f,state.pci.device==0x9880 && state.vram>=0x400000u?0x3fe000u:state.vram-PAGE_SIZE,2048,s->id);
+    unsigned caps = trident_ddx_capabilities(&state.ddx) & (state.cursor_refused ? ~2u : ~0u);
     s->cursor_available = caps & 2;
     s->touched = true; s->ready = true;
     if (!(caps & 1) || fbdev_accel_probe(f, probe_pixels, s)) {
@@ -1206,6 +1355,14 @@ static int enter(uint16_t mode)
     }
     state.pci.primary = state.vga_window;
     e = trident_ddx_lease_begin(&state.ddx, &state.pci, m->width, m->height, m->bpp, m->pitch, state.vram, state.cursor_page);
+    if (!e) {
+        /* fx-e500cursor round 2: as at start; the application's mode stays,
+         * without a hardware cursor. */
+        struct trident_info info;
+        trident_port_info(state.ddx.port, &info);
+        const char *why_cursor = cursor_mismatch(&info);
+        if (why_cursor) cursor_refuse(why_cursor, &info);
+    }
     if (e) {
         trident_arena_trim(&state.arena);
         if (state.ddx.port && trident_port_fault(state.ddx.port)) {
@@ -1238,12 +1395,26 @@ static int provider_begin(uint16_t mode)
 }
 static int provider_set_mode(uint16_t mode)
 {
+    if (published) {
+        /* fx-modeseam round 2: adopt only the presenter's next change lease of the frame fbdev
+         * committed after this publication (fbdev_change_begin: not presented, quiescing, a new
+         * claim); any other call is refused with no side effect. */
+        const struct fb_device *f=fbdev_get();
+        if (!f || f->present || f->phys!=linear_phys || (f->handle==frame_handle && f->generation==frame_generation))
+            return -EIO;
+        int kept_handle=frame_handle; gen_t kept_generation=frame_generation;
+        frame_handle=f->handle; frame_generation=f->generation;
+        if (!frame_leased()) { frame_handle=kept_handle; frame_generation=kept_generation; return -EIO; }
+        published=false;
+    }
     if (!state.ddx.lease || published) return -EIO;
     if (!dos_video_native_legacy(mode)) return -EOPNOTSUPP;
     if (!frame_leased()) return -EIO;
     linear_mode = 0;
     int e = enter(mode);
     if (e) { if (e != -EOPNOTSUPP) strikes++; return e; }
+    if (!linear) linear=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,linear_phys,DOS_VBE_LEGACY_BYTES);
+    if (!linear) return -ENOMEM;
     linear_mode = mode;
     return 0;
 }
@@ -1330,12 +1501,14 @@ void trident_module_exit(void)
 {
     static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES, 0};
     if (state.dri_native || dri_gen() || dri_op() || state.acquired || state.ddx.lease || state.ddx.screen || linear) return;
+    resident_heap_destroy(&state.resident);
     for (unsigned i = 0; i < NCLAIMS; i++) {
         if (state.windows[i] && sizes[i]) vmm_release_mmio(state.windows[i], sizes[i]);
         state.windows[i] = 0;
     }
     if (linear_window) vmm_release_mmio(linear_window, DOS_VBE_LEGACY_BYTES);
     linear_window = 0;
+    aperture_trap_release(&trap);
 }
 #include "../render3d.h"
 /* fx-tridentxp round 3: every Trident 3D chip (Blade and XP engines) reaches the one Trident owner through the

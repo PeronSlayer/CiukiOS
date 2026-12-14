@@ -24,7 +24,11 @@ if str(ROOT) not in sys.path:
 from scripts.win32 import wine_upper  # noqa: E402
 
 FILES = ('dlls/rpcrt4/rpc_transport.c', 'dlls/combase/rpc.c', 'programs/rpcss/rpcss_main.c',
-         'programs/rpcss/Makefile.in', 'include/wine/list.h')
+         'programs/rpcss/Makefile.in', 'include/wine/list.h',
+         # fx-comclean: the rest of what patches 0040 and 0054 touch beside rpc.c
+         # and rpcss_main.c, so that every patch reaching this set applies whole.
+         'dlls/combase/combase_private.h', 'dlls/combase/apartment.c', 'dlls/combase/stubmanager.c',
+         'dlls/combase/marshal.c', 'include/wine/irpcss.idl')
 
 
 def patched_sources(out):
@@ -104,6 +108,17 @@ class RpcLocalTransportTests(unittest.TestCase):
         self.assertIn('int WINAPI wWinMain(', rpcss)
         self.assertIn('CreateMutexW( NULL, FALSE, L"CiukiOS.RpcSs" )', rpcss)
         self.assertNotIn('StartServiceCtrlDispatcherW', rpcss)
+        # fx-comclean (patch 0054): RPCSS gives back what an ended client held.
+        # Round 2: the set belongs to the client process (a handle RPCSS waits
+        # on), not to its RPCSS connections, and a loss reaches the server only
+        # after RPCSS applied its note.
+        self.assertIn('if (!(process = OpenProcess(SYNCHRONIZE, FALSE, pid)))', rpcss)
+        self.assertIn('ret = WaitForMultipleObjects(count, handles, FALSE, INFINITE);', rpcss)
+        self.assertNotIn('context_handle', (tree / 'include/wine/irpcss.idl').read_text())
+        self.assertIn('[in] DWORD pid,', (tree / 'include/wine/irpcss.idl').read_text())
+        marshal = (tree / 'dlls/combase/marshal.c').read_text()
+        self.assertIn('ifproxy_note_refs(This, NORMALEXTREFS);', marshal)
+        self.assertIn('if (!ifproxy_note_refs(This, -public_refs))', marshal)
         makefile = (tree / 'programs/rpcss/Makefile.in').read_text()
         self.assertIn('IMPORTS   = rpcrt4 advapi32 msvcrt', makefile)
         self.assertIn('-mwindows', makefile)
@@ -128,6 +143,38 @@ class RpcLocalTransportTests(unittest.TestCase):
                      'PASS rpcrt4 ncalrpc endpoint=irpcss', 'PASS rpcrt4 ncacn_np endpoint=\\pipe\\epmapper',
                      'PASS combase start_rpcss starts=3', 'PASS rpc local transport workers='):
             self.assertIn(line, result.stdout)
+        print(result.stdout, end='')
+
+    def test_reference_notes(self):
+        """fx-comclean round 2 (patch 0054): RPCSS keeps signed, capped counts
+        per client process, a set is the process's (a handle RPCSS waits on),
+        and combase lets a loss reach the server only after RPCSS applied its
+        note (tests/host/win32/rpcss_refs_test.c over the patched sections)."""
+        if not wine_upper.ARCHIVE.is_file():
+            self.skipTest('pinned Wine archive absent: ' + str(wine_upper.ARCHIVE))
+        out = ROOT / 'build/host/win32/rpcss-refs'
+        out.mkdir(parents=True, exist_ok=True)
+        tree, applied = patched_sources(out)
+        self.assertIn('0054-combase-client-rundown.patch', applied)
+        rpcss = (tree / 'programs/rpcss/rpcss_main.c').read_text()
+        (out / 'rpcss_refs_section.c').write_text(section(
+            rpcss, '/* CiukiOS (fx-comclean): the references a client process holds',
+            '/* IRemUnknown::RemRelease', 'the RPCSS reference sets'))
+        combase = (tree / 'dlls/combase/rpc.c').read_text()
+        (out / 'rpcss_note_section.c').write_text(section(
+            combase, '/* CiukiOS (fx-comclean): the public references this process holds on other',
+            'static HRESULT rpcss_server_register', 'combase rpcss_note_refs'))
+        shutil.copyfile(tree / 'include/wine/list.h', out / 'list.h')
+        program = out / 'rpcss-refs'
+        subprocess.run(['clang', '-m32', '-std=gnu17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-unused-parameter', '-Wno-unused-function', '-Wno-missing-field-initializers',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I' + str(out),
+                        str(ROOT / 'tests/host/win32/rpcss_refs_test.c'), '-o', str(program)], check=True)
+        result = subprocess.run([program], capture_output=True, text=True, timeout=120,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS rpcss reference notes sets=63', result.stdout)
+        self.assertIn('PASS combase reference notes', result.stdout)
         print(result.stdout, end='')
 
 

@@ -6,7 +6,7 @@ The deliverable is [the feature inventory](../design/os-feature-inventory.md).
 
 ## Source boundary and decisions
 
-The written directive `docs/directives/fx-inventory.md` was read completely
+The written directive `docs/directives/fx-inventory.md` (in git history) was read completely
 (21 lines; no amendments/lead notes follow its Rules section in this snapshot).
 AGENTS.md was read completely. The user's explicit rg/sed, documentation-only,
 no diary/build/QEMU/commit restrictions take precedence over generic repository

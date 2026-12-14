@@ -11,7 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 FRAMES = {
     "briefcase-current": "ca0506fa896624847bc940bc4885e060d236d2436cee52e968d4019b513bbe8d",
-    "briefcase-conflict": "823a386667da3d2d87623e87ed116d8f42174c06fc294f055c5a146db6d42568",
+    "briefcase-conflict": "8e8e16667dfcfb55b939c470ddfc93adca86c59ae7df5c9fb9386716c93af854",
 }
 
 

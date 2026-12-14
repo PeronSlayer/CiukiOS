@@ -7,6 +7,9 @@
 #include "../libdeskui/deskui.h"
 #define TV_WIDTH 560
 #define TV_HEIGHT 420
+/* fx-resize: the minimum track size (WM_GETMINMAXINFO ptMinTrackSize). */
+#define TV_MIN_WIDTH TV_WIDTH
+#define TV_MIN_HEIGHT TV_HEIGHT
 enum tv_page { TV_APPS, TV_PROCESSES, TV_PERFORMANCE, TV_PAGES };
 enum tv_speed { TV_HIGH, TV_NORMAL, TV_LOW, TV_PAUSED };
 enum {

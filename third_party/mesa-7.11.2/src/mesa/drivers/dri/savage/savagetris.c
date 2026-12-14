@@ -393,7 +393,9 @@ static struct {
 #define VERTEX savageVertex
 #define TAB rast_tab
 
-#define DEPTH_SCALE imesa->depth_scale
+/* CiukiOS fx-hldecal (owner decision 2026-12-06): the constant polygon offset unit is one depth step
+ * (OpenGL 1.1 3.5.5); _MRD already scales it, as in radeon, r200 and tdfx. */
+#define DEPTH_SCALE 1.0
 #define REVERSE_DEPTH 1
 #define UNFILLED_TRI unfilled_tri
 #define UNFILLED_QUAD unfilled_quad

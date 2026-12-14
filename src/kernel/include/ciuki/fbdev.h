@@ -9,6 +9,9 @@
 #include <ciuki/ckm_export.h>
 #include <ciuki/registry.h>
 
+/* Hardware waits retain presenter ownership and lift only its own hold. */
+CKM_EXPORT void fbdev_hw_wait_point(void);
+
 #ifndef EBUSY
 #define EBUSY 16
 #endif
@@ -84,6 +87,12 @@ int fbdev_change_begin(void);
  * (drivers/video/drm/drm.c drm_reap). An atomic read, no lock: callable in
  * any context. */
 CKM_EXPORT bool fbdev_change_pending(void);
+/* fx-modeset round 3 (N1): true only on the task running the accelerator
+ * stop inside a mode change's own admission (fbdev_change_begin, not a
+ * recovery): never for fbdev_power_stop, a recovery or a diagnostic stop.
+ * The Savage owner gives a native lease's return to the provider's LeaveVT
+ * only in that stop (s3savage/owner.c lease_handover). No lock. */
+CKM_EXPORT bool fbdev_change_stopping(void);
 /* fx-kmod K2: a display attempt (marker worker) is queued or running (drivers/fbdev.c). */
 CKM_EXPORT bool fbdev_attempts_busy(void);
 /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P3):
@@ -110,6 +119,11 @@ int fbdev_change_recover_begin(void);
 const char *fbdev_display_reset_access(void);
 int fbdev_change_reset_begin(void);
 int fbdev_change_commit(const struct fb_device *next);
+/* Reserve and clear a stopped scanout span before programming its next mode.
+ * Temporary kernel alias only; no presentation authority is published.
+ * expand=false preserves a provider preflight's generation: any extra span
+ * is claimed only for the clear and released before that provider enters. */
+int fbdev_change_reserve(uint32_t bytes, const struct fb_device *scanout, bool expand);
 /* KMS console publication. Keeps the bound accelerator and its device
  * leases; stops CPU drawing across upstream hotplug/lastclose/modesets.
  * A same-task presenter section may borrow the exclusion. The supplied
@@ -138,8 +152,10 @@ CKM_EXPORT int fbdev_change_take_aperture(uint32_t start, uint32_t bytes, const 
  * mappings and restore firmware registers; it runs without the presenter
  * and is not retained. Success permits firmware restore, never CPU drawing.
  * False proof quarantines and retains the closed transaction. */
+/* The proof has registry_idle_proof_fn's type, spelled out: fbdev.h is also
+ * included where <ciuki/registry.h> resolves to the SDK's user registry API. */
 CKM_EXPORT int fbdev_aperture_quiesce(const struct fbdev_aperture_lease *lease,
-                                    registry_idle_proof_fn proof);
+                                    bool (*proof)(int handle, gen_t generation));
 /* After quiesce AND a confirmed firmware restore, narrow ownership to the
  * contained frame, map/activate and publish. Only success consumes the lease
  * and permits change_end. Failed mapping/activation retains quarantine. */
@@ -293,8 +309,23 @@ int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity);
 /* fx-ota ssh: a band of native rows (ciuki-screenshot captures in bands). */
 int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void *pixels, uint32_t capacity);
 int fbdev_fill(const struct fb_rect *rect, uint32_t colour);
+/* Exclusive ownership handoff in an unchanged mode: complete a black fill
+ * through the common presenter, without changing its mapping/generation. */
+int fbdev_present_black(void);
 struct ciuki_accel_request;
 int fbdev_accel_request(const struct ciuki_accel_request *);
+/* Native lease surfaces, serialized with all framebuffer/engine writers.
+ * info qualifies offscreen access and returns the cache epoch; command
+ * refuses a changed epoch before submitting anything. READ/WRITE staging
+ * contains exactly rect.width*bpp/8 bytes per row. No conversion/replay. */
+int fbdev_resident_info(uint32_t generation, bool acquire, uint32_t *first, uint32_t *end, uint32_t *epoch);
+bool fbdev_resident_can_flip(uint32_t generation, uint32_t epoch);
+/* Read-only DONOTWAIT admission before any SHOW preparation (including
+ * cursor exclusion). No sync or heap query; command rechecks on submission. */
+int fbdev_resident_admit(uint32_t generation, uint32_t epoch);
+int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operation,
+                           const struct fb_rect *rect, int32_t x, int32_t y,
+                           uint32_t colour, void *rows, uint32_t pitch);
 /* fx-deskaccel round 3: show row 0 again after CIUKI_ACCEL_FLIP (grant close). */
 void fbdev_scanout_home(void);
 int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y); /* fx-t31-ui */
@@ -343,6 +374,21 @@ struct fbdev_lease_cursor_stats {
      * pointer (a parked 3D claim without its owner's scanout proof), once
      * per wait, not per request; paid the times a later draw settled it. */
     uint32_t paid;
+    /* fx-hltrain: two-colour software pointers the hardware cursor took over
+     * once the leased mode's accelerator was ready (fbdev.c lsc_promote). */
+    uint32_t promoted;
+    /* fx-hltrain round 2: requests for the shape the hardware cursor already
+     * held (nothing hidden, loaded or shown again). */
+    uint32_t hw_same;
+    /* fx-hlmenu4 round 2: requests and tracker moves kept during the
+     * accelerator's start instead of being refused busy (queued), and the
+     * times the kept state was applied (replayed: once a start at most). */
+    uint32_t queued, replayed;
+    /* fx-hlmenu4 round 4 (fbdev.c lsc_queue_apply): replays of the kept
+     * state refused busy and kept again (kept_busy), refused otherwise
+     * (kept_lost, also in errors=), and the desktop requests answered
+     * -ESTALE so that it sent its pointer again (kept_stale). */
+    uint32_t kept_busy, kept_lost, kept_stale;
 };
 void fbdev_lease_cursor_begin(uint32_t generation, bool indexed);
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out);

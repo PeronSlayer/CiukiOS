@@ -1,6 +1,6 @@
 # fx-mail: Mail and News completion (NW-9, beta item 10)
 
-Directive `docs/directives/fx-mail.md`, round 1, implemented on 2026-11-23
+Directive `docs/directives/fx-mail.md` (in git history), round 1, implemented on 2026-11-23
 (time read with `date -Is`) in `../CiukiOS-wt-mail` from HEAD `8f475f99f`.
 Host evidence only; the guest checks are listed at the end and belong to the
 lead.

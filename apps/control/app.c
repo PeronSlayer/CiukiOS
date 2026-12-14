@@ -37,8 +37,8 @@ enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_REGISTERED=6290 };   /* fx-bc-ux1: three labels */
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
-static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers", "performance", "default-programs", "accwiz"};
-static const char *const page_labels[CP_PAGES] = {N_("Display"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("Device Manager"), N_("Drivers"), N_("Network"), N_("Power Management"), N_("Display"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("Passwords") /* fx-areafix-life2: Control Panel > Passwords */, N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers"), N_("Performance"), N_("Default Programs"), N_("Accessibility Wizard")};
+static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers", "performance", "default-programs", "accwiz", "pccard"};
+static const char *const page_labels[CP_PAGES] = {N_("Display"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("Device Manager"), N_("Drivers"), N_("Network"), N_("Power Management"), N_("Display"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("Passwords") /* fx-areafix-life2: Control Panel > Passwords */, N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers"), N_("Performance"), N_("Default Programs"), N_("Accessibility Wizard"), N_("PC Card (PCMCIA)")};
 static int wallpaper_path(const char *path)
 {
     if (!path || path[0]!='/' || strstr(path,"/../") || strstr(path,"/./")) return 0;
@@ -79,6 +79,7 @@ static int preferences_page(int page);
 static int preferences_dirty(const struct cp_app *a);
 static void preferences_changed(struct cp_app *a);
 static void preferences_sync(struct cp_app *a);
+static int preferences_apply(struct cp_app *a,int accept);
 static void settings_refresh(struct cp_app *a);
 static void preferences_access_loaded(struct cp_app *a);
 static void preferences_midi_baseline(struct cp_app *a);
@@ -142,6 +143,7 @@ static void list_style(struct du_widget *w, const char *title);
 
 #include "network.inc"
 #include "provider.inc"
+#include "netware_settings.inc"   /* fx-pointprint round c26: the NetWare client settings over the registry exchange */
 #include "network_admin.inc"
 #include "midicustom.inc"
 static void setup_issue(struct cp_app *,int,const char *);
@@ -155,6 +157,7 @@ static void setup_issue(struct cp_app *,int,const char *);
 #include "game_properties.inc"
 #include "setup_ui.inc"
 #include "joystick.inc"
+#include "pccard.inc"
 #include "users.inc"
 #include "accounts.inc"   /* sec-user-04: User Accounts over the account service */
 #include "taxonomy.inc"
@@ -779,11 +782,12 @@ static void paint(struct du_ui *u, void *user)
         put(c, 32, 52, 15, 5, t->start); put(c, 47, 53, 1, 3, t->start);
         put(c, 32, 190, 192, 6, t->taskbar);
         put(c, 40, 132, 70, 50, t->face); du_outline(c, (struct du_rect){40, 132, 70, 50}, t->frame);
-        if (t->title_style == DESK_TITLE_PINSTRIPE) {
-            desk_paint_vgradient(&pp, 41, 133, 68, 8, t->title[0], t->title[1]);
-            desk_paint_pinstripes(&pp, 43, 134, 64, 6, t->stripe_light, t->stripe_dark);
-        } else if (t->title_style == DESK_TITLE_HGRADIENT) desk_paint_hgradient(&pp, 41, 133, 68, 8, t->title[0], t->title[1]);
+        if (t->title_style == DESK_TITLE_HGRADIENT) desk_paint_hgradient(&pp, 41, 133, 68, 8, t->title[0], t->title[1]);
         else desk_paint_vgradient(&pp, 41, 133, 68, 8, t->title[0], t->title[1]);
+        if (t->title_style != DESK_TITLE_FLAT) {   /* fx-arcade: the caption's four stripes in miniature (none in High Contrast) */
+            static const uint32_t stripes[4] = {0xf6dfb6u, 0xf0a83cu, 0xe2654bu, 0x3fb8a6u};
+            for (int k = 0; k < 4; k++) for (int r = 0; r < 8; r++) put(c, 92 + 3 * k - r / 3, 133 + r, 3, 1, stripes[k]);
+        }
         put(c, 44, 143, 62, 37, t->window);
         for (int k = 0; k < 6; k++) {
             struct du_widget *w = du_get(u, C_COL0 + k);
@@ -1019,6 +1023,7 @@ void cp_tick(struct cp_app *a)
             (void)joystick_send(a,&c);
         } else if (!a->game_open) joystick_query(a,CIUKI_JOY_QUERY);
     }
+    if (a->page==CP_PCCARD) pccard_tick(a);
     if (a->close_pending && !a->display_write && !a->mode_state) cp_close(a);
     if (a->navigation_pending && !a->display_write && !a->mode_state) {
         int page=a->next_page; a->navigation_pending=0; cp_open(a,page);
@@ -1246,7 +1251,7 @@ static void appearance_build(struct cp_app *a)
     { int need=du_list_text_width(w,0)+48; if(need>w->box.w) w->box.w=need>219 ? 219 : need; }
     w->active=(unsigned)a->appearance_item; list_style(w,_("Item")); du_list_ensure(w,w->active);
     struct ap_item *v=&a->cfg.appearance.item[a->appearance_item];
-    const char *const labels[]={_("Colour 1"),_("Colour 2"),_("Text colour")};
+    const char *const labels[]={_("Color 1"),_("Color 2"),_("Text color")};
     const uint32_t colours[]={v->colour,v->gradient,v->text}; char value[32];
     for(int i=0;i<3;i++) {
         /* fx-w98ui: one label column and one field column for the three colours, all clear of the
@@ -1351,7 +1356,7 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
         changed=!(a->display_tab==CP_THEMES ? cfg_desktop_theme_save(&a->cfg,e->text,&a->sounds) : cfg_scheme_save(&a->cfg,e->text));
         if(changed && a->display_tab==CP_THEMES) snprintf(a->cfg.desktop_theme_name,sizeof(a->cfg.desktop_theme_name),"%s",e->text);
         rebuild=1;
-        if(!changed) text(a,C_STATUS,_("Choose a unique name; the user scheme catalogue may be full."));
+        if(!changed) text(a,C_STATUS,_("Choose a unique name; the user scheme catalog may be full."));
     } else if(e->id==A_DELETE && e->type==DU_EV_ACTIVATE) {
         changed=!(a->display_tab==CP_THEMES ? cfg_desktop_theme_delete(&a->cfg,a->cfg.desktop_theme_name) : cfg_scheme_delete(&a->cfg,a->cfg.scheme)); rebuild=1;
         if(!changed) text(a,C_STATUS,_("Built-in schemes cannot be deleted."));
@@ -1758,6 +1763,10 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         if (a->page==CP_MOUSE && e->type==DU_EV_SELECT && e->index>=0 && e->index<2) {
             a->pointer_generation++; a->mouse_tab=e->index; build(a);
         }
+        if (a->page==CP_PCCARD && e->type==DU_EV_SELECT && e->index>=0 && e->index<2) {
+            if (a->pccard_tab==1) pccard_capture(a);
+            a->pccard_tab=e->index; build(a);
+        }
         break;
     case C_POINTER_SCHEMES:
         if (e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->pointer_count &&
@@ -1914,6 +1923,9 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         break;
     case J_PROPERTIES: case J_NEXT: case J_CALIBRATE: case J_CAPTURE: case J_ROUTE: case J_OFF: case J_MODE: case J_GAME: case J_SAVE_GAME: case J_DEFAULT_GAME: case J_SECOND: case J_GAME_OFF:
         if (e->type==DU_EV_ACTIVATE) joystick_event(a,e->id);
+        break;
+    case PC_LIST: case PC_STOP: case PC_REFRESH: case PC_TRAY: case PC_WARNING: case PC_SOUNDS: case PC_AUTO: case PC_APPLY:
+        if (a->page==CP_PCCARD) pccard_event(a,e);
         break;
     case CP_CATEGORY:
         if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < CP_CATEGORIES) {
@@ -2434,7 +2446,7 @@ int cp_snapshot_valid(const struct ciuki_devices_info *s)
         !memchr(s->boot_options, 0, sizeof(s->boot_options))) return 0;
     for (unsigned i = 0; i < s->count; i++) {
         const struct ciuki_device_record *d = &s->devices[i];
-        if (d->class_id >= CIUKI_DEVICE_CLASSES || d->state > CIUKI_DEVICE_FIRMWARE_FIRST || d->bus_type > CIUKI_BUS_USB ||
+        if (d->class_id >= CIUKI_DEVICE_CLASSES || d->state > CIUKI_DEVICE_FIRMWARE_FIRST || d->bus_type > CIUKI_BUS_PCMCIA ||
             d->resource_count > CIUKI_DEVICE_RESOURCES || !memchr(d->name, 0, sizeof(d->name)) ||
             !memchr(d->driver, 0, sizeof(d->driver)) || !memchr(d->reason, 0, sizeof(d->reason)) ||
             !memchr(d->driver_display_name,0,sizeof(d->driver_display_name)) ||
@@ -2459,7 +2471,7 @@ int cp_snapshot_valid(const struct ciuki_devices_info *s)
 const char *cp_device_class(unsigned k)
 {
     const char *const names[] = {_("System devices"), _("Display adapters"), _("Keyboards"), _("Mice"), _("Disk drives"),
-        _("CD-ROM drives"), _("Sound"), _("Network adapters"), _("Ports")};
+        _("CD-ROM drives"), _("Sound"), _("Network adapters"), _("Ports"), _("PCMCIA socket")};
     return k < CIUKI_DEVICE_CLASSES ? names[k] : _("Unknown devices");
 }
 const char *cp_device_state(unsigned k)
@@ -2470,7 +2482,7 @@ const char *cp_device_state(unsigned k)
 static const char *class_icon(unsigned k)
 {
     static const char *const names[] = {"settings:system", "device:display", "device:keyboard", "device:mouse",
-        "device:harddisk", "device:cdrom", "device:sound-card", "device:network", "utilities-terminal"};
+        "device:harddisk", "device:cdrom", "device:sound-card", "device:network", "utilities-terminal", "device:pccard"};
     return k < CIUKI_DEVICE_CLASSES ? names[k] : "settings:system";
 }
 /* One entry by its exact quoted key: the closing quote keeps "vvvv:dddd" from matching inside a
@@ -2689,7 +2701,8 @@ static void properties(struct cp_app *a, int resources)
             _("PCI %02X:%02X.%u   ID %04X:%04X\nSubsystem %04X:%04X   Revision %02X\nClass %02X:%02X:%02X\n"),
             d->bus, d->slot, d->function, d->vendor, d->device, d->sub_vendor, d->sub_device, d->revision, d->pci_class, d->subclass, d->prog_if);
         else at += (size_t)snprintf(body + at, sizeof(body) - at, _("Bus: %s   Channel/unit: %u/%u\n"),
-            d->bus_type == CIUKI_BUS_LOADER ? _("Loader") : d->bus_type == CIUKI_BUS_USB ? "USB" : _("Legacy"), d->slot, d->function);
+            d->bus_type == CIUKI_BUS_LOADER ? _("Loader") : d->bus_type == CIUKI_BUS_USB ? "USB" :
+            d->bus_type == CIUKI_BUS_PCMCIA ? _("PC Card") : _("Legacy"), d->slot, d->function);
         at += (size_t)snprintf(body + at, sizeof(body) - at, _("Activation sequence: %u   Generation: %u\n"), d->activation_seq, d->generation);
         if (at >= sizeof(body)) at = sizeof(body) - 1;
         if (ds == DC_DISABLED) at += (size_t)snprintf(body + at, sizeof(body) - at, _("This device is disabled.\n"));
@@ -2833,6 +2846,10 @@ static void system_pages(struct cp_app *a)
                 add(a, DU_LABEL, C_REGISTERED + 1, 156, 128, 320, 14, a->host.registered_owner);
                 if (a->host.registered_organization[0]) add(a, DU_LABEL, C_REGISTERED + 2, 156, 144, 320, 14, a->host.registered_organization);
             }
+            /* fx-resize: the lines beside the portrait and the "CiukiOS" title, which paint() draws at fixed
+             * coordinates, keep their place next to them in a grown window and take the new width. */
+            static const int beside[] = {C_SYS0, C_SYS1, C_REGISTERED, C_REGISTERED + 1, C_REGISTERED + 2};
+            for (unsigned k = 0; k < sizeof(beside) / sizeof(beside[0]); k++) du_span(du_get(u, beside[k]), 0, DU_SPAN_FULL, 0, 0);
             add(a, DU_LABEL, C_SYS4, 24, 160, 452, 14, "Classic computing, one woof at a time."); /* l10n-ignore: the project tagline stays English */
             snprintf(line, sizeof(line), _("CPU: %s"), a->devices_ok ? a->devices.cpu_brand[0] ? a->devices.cpu_brand : a->devices.cpu_vendor : a->host.machine);
             add(a, DU_LABEL, C_CPU, 24, 190, 452, 14, line);
@@ -2997,6 +3014,7 @@ static int build_tab(const struct cp_app *a)
     case CP_TASKBAR: return a->taskbar_tab;
     case CP_REGIONAL: return (int)a->regional_tab;
     case CP_NETWORK: return (int)a->network_tab;
+    case CP_PCCARD: return a->pccard_tab;
     case CP_INTERNET: return a->internet_tab;
     case CP_POWER: return a->pw_tab;
     case CP_DATETIME: return a->dt_tab;
@@ -3045,14 +3063,25 @@ static void build(struct cp_app *a)
             a->tab_items[0].text[0]=_("Buttons and Motion"); a->tab_items[1].text[0]=_("Pointers");
             w->count=2; w->active=(unsigned)a->mouse_tab;
         }
+        if (a->page==CP_PCCARD) {   /* fx-cardbus round 2: Windows 98's two tabs */
+            a->tab_items[0].text[0]=_("Socket Status"); a->tab_items[1].text[0]=_("Global Settings");
+            w->count=2; w->active=(unsigned)a->pccard_tab;
+        }
         if(a->page==CP_MULTIMEDIA) {
             w->id=CP_SF_TABS;a->tab_items[0].text[0]=_("Audio");a->tab_items[1].text[0]="MIDI";a->tab_items[2].text[0]=_("SoundFonts");
             w->count=3;w->active=a->sf_active;
         }
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
-        fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
+        /* upd13b: the Accessibility Wizard has only its own Back, Next and Cancel at the bottom, as a Windows 98
+         * wizard (the sheet's Control Panel, OK, Cancel and Apply were drawn under it, upd13 self-test). */
+        /* upd13c: the Add New Hardware Wizard likewise (the upd13b self-test showed its Back, Next and Cancel above
+         * the sheet's Control Panel and Close). */
+        if (!(a->page == CP_ACCESS && a->ac_view == AC_V_WIZARD) && a->page != CP_ADDHW)
+            fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
     }
-    if (cp_display_page(a->page) || a->preferences) {
+    if ((a->page == CP_ACCESS && a->ac_view == AC_V_WIZARD) || a->page == CP_ADDHW) {
+        /* the wizard's own buttons (access.inc ac_build_wizard, hardware.inc aw_build) */
+    } else if (cp_display_page(a->page) || a->preferences) {
         property_commands(a,CP_APPLY);
     } else if (a->page != CP_HOME) add(a, DU_BUTTON, C_CLOSE, CP_WIDTH - 88, CP_HEIGHT - 34, 80, 24, _("Close"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     if (a->page == CP_HOME) add(a, DU_STATUS, C_STATUS, 0, CP_HEIGHT - 20, CP_WIDTH, 20, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
@@ -3086,7 +3115,7 @@ static void build(struct cp_app *a)
             add(a,DU_LABEL,C_POS_L,24,224,100,14,_("Position:"));
             const char *const pos[CP_POSITIONS]={_("Center"),_("Tile"),_("Stretch"),_("Fit"),_("Fill")};
             for (int k=0;k<CP_POSITIONS;k++) add(a,DU_BUTTON,C_POS0+k,24+k%3*70,240+k/3*24,68,22,pos[k]);
-            add(a,DU_LABEL,C_COL_L,24,296,180,14,_("Desktop colour:"));
+            add(a,DU_LABEL,C_COL_L,24,296,180,14,_("Desktop color:"));
             for (int k=0;k<6;k++) add(a,DU_BUTTON,C_COL0+k,24+k*34,312,30,24,"");
             add(a,DU_BUTTON,4130,248,206,100,22,_("Browse..."));
             add(a,DU_LABEL,2002,356,209,48,16,_("Pattern:"));   /* G19: a mask drawn behind the picture */
@@ -3174,6 +3203,9 @@ static void build(struct cp_app *a)
             add(a,DU_LABEL,CP_SETTINGS_DRIVER,184,80,CP_WIDTH-208,24,driver);
             add(a,DU_LABEL,CP_SETTINGS_MONITOR,184,110,CP_WIDTH-208,2*(line+1),a->monitor_line);
             add(a,DU_LABEL,CP_SETTINGS_REFRESH,184,144,CP_WIDTH-208,2*(line+1),a->refresh_line);
+            /* fx-resize: the adapter lines stay beside the monitor preview paint() draws at a fixed place. */
+            static const int beside[] = {972, CP_SETTINGS_DRIVER, CP_SETTINGS_MONITOR, CP_SETTINGS_REFRESH};
+            for (unsigned k = 0; k < sizeof(beside) / sizeof(beside[0]); k++) du_span(du_get(u, beside[k]), 0, DU_SPAN_FULL, 0, 0);
             add(a,DU_LABEL,CP_SETTINGS_2D,gap,180,CP_WIDTH-2*gap,2*(line+1),a->engine_line);
             add(a,DU_LABEL,CP_SETTINGS_3D,gap,218,CP_WIDTH-2*gap,2*(line+1),a->render3d_line);
             add(a,DU_LABEL,CP_DEPTH_LABEL,gap,256,column,label_h,_("Colors:"));
@@ -3209,6 +3241,8 @@ static void build(struct cp_app *a)
         add(a,DU_LABEL,4199,24,60,490,20,_("Installed fonts and preview")); cp_fonts_build(a);
     } else if (a->page == CP_JOYSTICK) {
         joystick_build(a);
+    } else if (a->page == CP_PCCARD) {
+        pccard_build(a);
     } else if (a->page == CP_MOUSE) {
     if (a->mouse_tab==1) {
         a->pointer_count=0;
@@ -3495,7 +3529,11 @@ static void build(struct cp_app *a)
             disks+=a->devices.devices[k].class_id==CIUKI_DEVICE_DISK;
             optical+=a->devices.devices[k].class_id==CIUKI_DEVICE_CDROM;
         }
-        char storage[128]; snprintf(storage,sizeof(storage),_("Storage: %u disks, %u optical drives. Remembered media choices:"),disks,optical);
+        /* upd13c: "1 disk, 1 optical drive", as the counts read (the trial machine showed "1 disks"). */
+        char disk_text[48],optical_text[48],storage[160];
+        snprintf(disk_text,sizeof(disk_text),P_("%u disk","%u disks",disks),disks);
+        snprintf(optical_text,sizeof(optical_text),P_("%u optical drive","%u optical drives",optical),optical);
+        snprintf(storage,sizeof(storage),_("Storage: %s, %s. Remembered media choices:"),disk_text,optical_text);
         add(a,DU_LABEL,949,24,48,508,16,a->devices_ok ? storage : _("Storage inventory unavailable. Remembered media choices:"));
         for (unsigned i=0;i<a->autoplay_count;i++) {
             struct ap_preference *p=&a->autoplay[i];
@@ -3528,19 +3566,14 @@ static void build(struct cp_app *a)
     cp_tick(a); sync(a); regional_sync(a); dt_sync(a); setup_sync(a); hp_wait_sync(a); user_options_sync(a); game_sync(a);
     flatten_page(a);
     if(a->page!=CP_HOME) taxonomy_breadcrumb(a);
+    /* fx-resize: the controls a page left without a rule keep their proportions across the grown frame and its
+     * lists take the new height (du_auto_anchor DU_AUTO_SCALE), so no page keeps its content stranded at the top
+     * left of a grown window (owner, 2026-12-09). */
+    /* The frame is the sheet's tab control, the first widget of every page (pages rename its id: C_SYSTEM_TABS,
+     * CP_DISPLAY_TABS_ID, PW_TABS, ...). */
+    if (a->page != CP_HOME && u->count && u->widgets[0].kind == DU_TABS) du_auto_anchor(u, u->widgets[0].id, 1, DU_AUTO_SCALE);
     /* Honor the current surface when returning from an applet after a resize. */
-    int dx = u->canvas.width - CP_WIDTH, dy = u->canvas.height - CP_HEIGHT;
-    for (unsigned k = 0; k < u->count; k++) {
-        struct du_widget *v = &u->widgets[k];
-        if (v->anchors & DU_ANCHOR_RIGHT) {
-            if (v->anchors & DU_ANCHOR_LEFT) v->box.w += dx;
-            else v->box.x += dx;
-        }
-        if (v->anchors & DU_ANCHOR_BOTTOM) {
-            if (v->anchors & DU_ANCHOR_TOP) v->box.h += dy;
-            else v->box.y += dy;
-        }
-    }
+    du_relayout(u, CP_WIDTH, CP_HEIGHT);
     a->building=0;
     /* build() replaces the whole widget list: the previous page's pixels (tabs, controls, status line) must not
      * survive under the new one. A Win98 property sheet repaints its dialog when the page changes. */
@@ -3628,6 +3661,7 @@ void cp_open(struct cp_app *a, int page)
     if(page==CP_DEFAULT_PROGRAMS && !a->defaults_busy) a->defaults_loaded=0;   /* cpaudit: read the defaults on every visit */
     if(page==CP_NETWORK && a->page!=CP_NETWORK) { a->network_loaded=0; a->network_tab=0; a->network_message[0]=0; }
     if(page==CP_MOUSE && a->page!=CP_MOUSE) { a->mouse_tab=0; a->pointer_role=0; }
+    if(page==CP_PCCARD && a->page!=CP_PCCARD) { a->pccard_tab=0; a->pccard_loaded=0; }   /* fx-cardbus round 2 */
     a->pointer_generation++;
     a->page = page >= 0 && page < CP_PAGES ? page : CP_HOME;
     a->status[0] = 0;

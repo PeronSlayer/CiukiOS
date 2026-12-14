@@ -11,6 +11,7 @@
 #include "multimedia.h"
 #include "midisf.h"
 #include "network_admin.h"
+#include "netware_ui.h"   /* fx-pointprint round c26: NetWare client pages and password changes */
 #include "certificates.h"
 #include "default_programs.h"
 #include "board_page.h"   /* fx-voodoo12 round 3, fx-integfix6: add-in board pages (DM12) */
@@ -32,6 +33,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #include "../desktop/autoplay.h"
 #include "../desktop/wallpaper.h"
 #include "../desktop/settings_catalog.h"
+#include "../desktop/pccard_prefs.h"   /* fx-cardbus round 2 */
 #include "../desktop/power_policy.h"
 #include <ciuki/display.h>
 #include <ciuki/abi.h>
@@ -214,6 +216,12 @@ struct cp_host {
     int (*joystick)(void *, const struct ciuki_joystick_control *);
     int (*joystick_save_game)(void *, unsigned, const struct ciuki_joystick_control *);
     int (*devices)(void *, struct ciuki_devices_info *);
+    int (*pccard)(void *, struct ciuki_pccard_control *);   /* fx-cardbus: call 107; 0 or -errno */
+    /* fx-cardbus round 2: Global Settings. pccard_setting saves the machine's pccard.cfg text through
+     * SYSTEM SETTING 13 (0 or -errno; -EPERM for other accounts); pccard_config reads the saved file
+     * (its length, or -errno: absent means automatic). NULL: the tab is read-only / shows the kernel's state. */
+    int (*pccard_setting)(void *, const char *text, size_t length);
+    int (*pccard_config)(void *, char *text, size_t cap);
     /* Copies the immutable report before returning; uses the native Print dialog. */
     int (*print_text)(void *, const char *title, const char *text, size_t bytes);
     int (*firmware)(void *, struct ciuki_firmware_page *);
@@ -249,6 +257,10 @@ struct cp_host {
     int (*sf_poll)(void *,struct cp_sf_view *);
     int (*np_begin)(void *,const struct ciuki_network_admin2 *);
     int (*np_poll)(void *,struct cp_np_result *);
+    /* fx-pointprint round c26: Change Other Passwords for a NetWare server or tree. nw_begin starts one change away from the UI thread (-EBUSY while one runs; the host wipes
+     * the request); nw_poll returns 1 with the result once. Both NULL hide the NetWare entries of the page. */
+    int (*nw_begin)(void *,const struct cp_nw_password_request *);
+    int (*nw_poll)(void *,struct cp_nw_password_result *);
     int (*dun_begin)(void *,const struct cp_dun_request *);
     int (*dun_poll)(void *,struct cp_dun_view *);
     /* fx-notify: a desktop notification from the Control Panel's window
@@ -364,6 +376,10 @@ struct cp_app {
     char np_names[12][80];
     unsigned np_kinds[12],np_count;
     char np_confirm[16];
+    /* fx-pointprint round c26: the NetWare client settings (nw_saved is what the registry held when the page read it; Apply writes the difference) and the NetWare password edits */
+    struct cp_nw_config nw_config,nw_saved;
+    unsigned nw_loaded,np_provider,nw_busy;
+    char nw_old[128],nw_new[128],nw_confirm[128];
     struct cp_mm_view mm;
     unsigned mm_active,mm_selected,mm_busy;
     struct du_item mm_items[CP_MM_CODECS];
@@ -426,6 +442,7 @@ struct cp_app {
     int regional_saving, regional_accept;
     struct cp_internet_options internet, internet_original;
     int internet_loaded,internet_tab;
+    struct du_item internet_tabs[7];   /* upd13b: the IE 5 pages on the shared tab strip (were push buttons) */
     /* cpaudit: Default Programs (default_programs.inc). The view is read and
      * written by the host's worker; the page shows "Reading..." meanwhile. */
     struct cp_defaults_view defaults;
@@ -461,6 +478,19 @@ struct cp_app {
     uint32_t game_com_values[CIUKI_DEVICES_MAX+6], game_lpt_values[CIUKI_DEVICES_MAX+2];
     unsigned game_com_count, game_lpt_count;
     struct ciuki_joystick_control joystick, joystick_dos;
+    /* fx-cardbus: PC Card (PCMCIA) Properties (pccard.inc) */
+    struct ciuki_pccard_control pccard;
+    int pccard_ok, pccard_row;
+    unsigned pccard_rows, pccard_generation;
+#define CP_PCCARD_ROWS (CIUKI_PCCARD_SOCKETS * CIUKI_PCCARD_FUNCTIONS)
+    struct du_item pccard_items[CP_PCCARD_ROWS];
+    unsigned pccard_row_socket[CP_PCCARD_ROWS];
+    char pccard_cells[CP_PCCARD_ROWS][3][72];
+    /* round 2: the tab (0 Socket Status, 1 Global Settings), the user's options, the memory window as edited
+     * (Start, End, Length) and as last shown, Automatic selection, a saved choice waiting for the restart. */
+    int pccard_tab, pccard_loaded, pccard_auto, pccard_pending;
+    struct desk_pccard_prefs pccard_prefs;
+    char pccard_field[3][16], pccard_shown[3][16], pccard_note[200];
     int joystick_busy, joystick_calibrating, joystick_capture_pending;
     int joystick_save_pending;
     unsigned joystick_axis, joystick_step, joystick_game;
@@ -766,6 +796,7 @@ int cp_applet_message(struct ciuki_message *, uint32_t serial, int page);
 void cp_settings_message(struct ciuki_message *, uint32_t serial, unsigned request, int value, int flag);
 void cp_fonts_build(struct cp_app *);
 void cp_fonts_paint(struct cp_app *, struct du_canvas *);
+struct du_rect cp_fonts_preview_area(const struct cp_app *);   /* fx-resize round 2: status line and preview */
 int cp_fonts_event(struct cp_app *, const struct du_event *);
 /* Service after first paint/input/completion; job_notify supplies native wakeups. */
 void cp_fonts_poll(struct cp_app *);

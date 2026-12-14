@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_DRIVER_FIXTURE_PCI
 #define FBDEV_FIXTURE_SLEEP
+#define FBDEV_FIXTURE_EXTERNAL_PREEMPT
 #define main framebuffer_regression_main
 #define savage2d_init boot_init
 #include "fbdev_test.c"
@@ -77,7 +78,25 @@ static __attribute__((unused)) void *sweep_alloc(size_t n) { return calloc(1,n);
 static __attribute__((unused)) void sweep_free(void *p,size_t n) { (void)n; free(p); }
 #define fs_contig_alloc sweep_alloc
 #define fs_contig_free sweep_free
+/* fx-modeset round 2 (F3): the handover's hide/unmap failures. refuse: the
+ * upstream unmap's refusal with a DDX error held (savage_ddx_commit returns
+ * -16 and changes nothing); partial: the unmap ran but its platform release
+ * failed; quiesce: the cursor hide's transport error. */
+static int modeset_commit_fault; /* 1 refuse, 2 partial */
+static int modeset_quiesce_fault;
+static int modeset_ddx_commit(struct savage_ddx *d)
+{
+    if (modeset_commit_fault==1) return -16;
+    int e=savage_ddx_commit(d);
+    return modeset_commit_fault==2 && !e ? -5 : e;
+}
+static int modeset_ddx_quiesce(struct savage_ddx *d)
+{ return modeset_quiesce_fault ? modeset_quiesce_fault : savage_ddx_cursor_quiesce(d); }
+#define savage_ddx_commit modeset_ddx_commit
+#define savage_ddx_cursor_quiesce modeset_ddx_quiesce
 #include "../../src/kernel/drivers/video/s3savage/owner.c"
+#undef savage_ddx_commit
+#undef savage_ddx_cursor_quiesce
 #undef fs_contig_alloc
 #undef fs_contig_free
 #undef registry_claim
@@ -173,6 +192,7 @@ static struct vfs settings_vfs;
 static struct fat_volume settings_volume;
 static char disk_marker[64], cache_marker[64];
 static unsigned disk_size, cache_size, marker_commits;
+static unsigned activation_marker_commits=1;
 static bool marker_exists, table_open, marker_open, marker_error, clear_error;
 static unsigned marker_fault;
 static char last_marker_path[80];
@@ -328,21 +348,23 @@ static struct model m;
 static struct savage2d test_engine;
 /* f1-95 self-test: prime 8x2 fill, marker 4x2 fill, 4x2 BitBLT. */
 #define PROBE_DRAWS 3u
-uint64_t ktime_cycles(void) { return m.us * 1000; }
+/* fx-followups7 (q3dm17 F1): hw_clock_case reads the TSC from this value. */
+static bool tsc_override; static uint64_t tsc_override_cycles;
+uint64_t ktime_cycles(void) { return tsc_override ? tsc_override_cycles : m.us * 1000; }
 static __attribute__((unused)) void marker_delay(void) { CHECK(!locks && !initializing); m.us+=marker_cost_us; }
 static __attribute__((unused)) void marker_before_register(void)
 {
     if (initializing)
-        CHECK(disk_size==14 && marker_commits==1 && !marker_open && !table_open && locks==(probing ? 1u : 0u));
+        CHECK(disk_size==14 && marker_commits==activation_marker_commits && !marker_open && !table_open && locks==(probing ? 1u : 0u));
 }
 static void execute_packet(struct model *p)
 {
     uint32_t h=p->packet[0],desc=p->reg[0x816c/4];unsigned at=1;
-    if((h&0x1c00)==0xc00){assert(!p->packet[at]);desc=p->packet[at+1];at+=2;}
+    if((h&0x1c00)==0xc00 || (h&0x1c00)==0x1400){assert(!p->packet[at]);desc=p->packet[at+1];at+=2;}
     else if((h&0x1c00)==0x800)desc=p->reg[0x8174/4];
     bool copying=(h&0x1e0)==0x20 || (h&0x1e0)==0x100,pattern=(h&3)==3;
     unsigned rop=(h>>16)&255,bytes=(desc>>16&255)/8;
-    CHECK(bytes==2 || bytes==4);
+    CHECK(bytes==1 || bytes==2 || bytes==4);
     uint32_t color=(h&0x8000)?p->packet[at++]:rop==255?UINT32_MAX:0,background=0;
     if(pattern)background=p->packet[at++];
     uint32_t src=copying?p->packet[at++]:0,dst=p->packet[at++],size=p->packet[at++];
@@ -523,13 +545,13 @@ static __attribute__((unused)) void model_write(void *ctx,uint32_t offset,uint32
                 p->expected=1+((value>>16)&255u);CHECK(p->expected<16);
             } else if ((value&0x1e0u)==0x40u) {
                 /* RECT|XP|YP, ROP CC, CLIP_LR, SRC_COLOR, DEST_GBD only. */
-                p->expected=4+(((value&0x1c00u)==0xc00)?2:0);
+                p->expected=4+(((value&0x1c00u)==0xc00 || (value&0x1c00u)==0x1400)?2:0);
             } else if ((value&0x1e0u)==0x60u) {
                 /* fx-deskaccel round 5: SRC_MONO: [PBD lo/hi], CLIP_LR, [fg], [bg], X_Y, W_H. */
                 CHECK(value&0x4000u);
-                p->expected=1+(((value&0x1c00u)==0xc00)?2:0)+1+((value&0x8000u)?1:0)+((value&0x200u)?0:1)+2;
+                p->expected=1+(((value&0x1c00u)==0xc00 || (value&0x1c00u)==0x1400)?2:0)+1+((value&0x8000u)?1:0)+((value&0x200u)?0:1)+2;
             } else {
-                unsigned dest=(value&0x1c00u)==0xc00?2:0;
+                unsigned dest=((value&0x1c00u)==0xc00 || (value&0x1c00u)==0x1400)?2:0;
                 bool copy=(value&0x1e0u)==0x20 || (value&0x1e0u)==0x100;
                 p->expected=1+dest+(copy?3:2+((value&0x8000u)?1:0))+((value&3u)==3u?3:0);
             }
@@ -548,7 +570,7 @@ static __attribute__((unused)) void model_write(void *ctx,uint32_t offset,uint32
                 p->busy=p->gbd_busy ? 3 : 0;
                 if (p->fail_after_gbd && p->register_packets>=p->fail_after_gbd) p->stuck=true;
             } else if ((p->packet[0]&0x1e0u)==0x60u) {
-                unsigned at=1+(((p->packet[0]&0x1c00u)==0xc00)?2:0);
+                unsigned at=1+(((p->packet[0]&0x1c00u)==0xc00 || (p->packet[0]&0x1c00u)==0x1400)?2:0);
                 CHECK(((p->packet[0]>>16)&255u)==0xccu);   /* SavageGetCopyROP(GXcopy) */
                 p->image_left=p->packet[at]&4095u; p->image_right=(p->packet[at]>>16)&4095u; at++;
                 p->mono_fg=(p->packet[0]&0x8000u) ? p->packet[at++] : 0;
@@ -561,7 +583,7 @@ static __attribute__((unused)) void model_write(void *ctx,uint32_t offset,uint32
             } else if ((p->packet[0]&0x1e0u)==0x40u) {
                 if (p->draw_logged<ARRAY_SIZE(p->draw_log))
                     memcpy(p->draw_log[p->draw_logged++],p->packet,sizeof(p->draw_log[0]));
-                if((p->packet[0]&0x1c00u)==0xc00) {
+                if((p->packet[0]&0x1c00u)==0xc00 || (p->packet[0]&0x1c00u)==0x1400) {
                     memmove(p->packet+1,p->packet+3,3*sizeof(uint32_t));p->packet[0]&=~0x1c00u;
                 }
                 p->image_left=p->packet[1]&4095u; p->image_right=(p->packet[1]>>16)&4095u;
@@ -720,7 +742,7 @@ static __attribute__((unused)) struct savage_io model_io(void)
 {
     return (struct savage_io){&m,model_read,model_write_hook ? model_write_hook : model_write,
         model_now,model_delay,model_drain,model_fault,model_read8,model_write8,model_port_read,model_port_write,model_read16,model_write16,
-        NULL};   /* fx-q3cpu round 7: read_status, a plain load */
+        NULL, NULL};   /* plain status load, per-word PIO model */
 }
 const struct accel_ops *boot_init(const struct fb_device *d, struct vfs *vfs)
 { CHECK(marker_thread_running); boot_calls++; struct savage_io io=model_io(); return init_with_io(d,vfs,&io); }
@@ -731,20 +753,22 @@ static __attribute__((unused)) void prepare(unsigned bpp)
     memset(&m,0,sizeof(m)); memset(&test_engine,0,sizeof(test_engine));
     g_cpu_tsc=false; g_tsc_per_ms=0; accel_log_cost=NULL; marker_cost_us=0;
     m.cr[0x66]=1;
-    m.cr[0x50]=bpp==16?0x10:0x30;
+    m.cr[0x50]=bpp==8?0:bpp==16?0x10:0x30;
     m.misc=1;m.vga_enable=1;m.attr[16]=0x41;
     initialized=true; changing=false; accel_initializing=false; drawing=0; console_rows=8;
     g_boot.flags=0; g_boot.display.vram_bytes=8u*1024*1024; memset(g_boot.options,0,sizeof(g_boot.options)); acceleration=NULL;
     device=(struct fb_device){.width=96,.height=64,.pitch=128*(bpp/8),.size=64*128*(bpp/8),
-        .phys=0xe0000000,.bpp=bpp,.red_size=bpp==16 ? 5 : 8,.red_pos=bpp==16 ? 11 : 16,
-        .green_size=bpp==16 ? 6 : 8,.green_pos=bpp==16 ? 5 : 8,.blue_size=bpp==16 ? 5 : 8,
+        .phys=0xe0000000,.bpp=bpp,.red_size=bpp==8 ? 3 : bpp==16 ? 5 : 8,.red_pos=bpp==8 ? 5 : bpp==16 ? 11 : 16,
+        .green_size=bpp==8 ? 3 : bpp==16 ? 6 : 8,.green_pos=bpp==8 ? 2 : bpp==16 ? 5 : 8,.blue_size=bpp==8 ? 2 : bpp==16 ? 5 : 8,
         .present=true,.handle=0,.generation=42};
     storage=malloc(device.size+32); CHECK(storage!=NULL);
     memset(storage,0xa5,device.size+32); device.mapped=storage+16;
     reservation=(struct resource){.type=RES_MMIO,.start=device.phys,.end=device.phys+device.size,
         .owner="fbdev",.state=RS_ACTIVE,.generation=42};
     struct savage_io io=model_io();
-    CHECK(!savage2d_start(&test_engine,&io,&device,true,m.cursor_page,0x100000));
+    int start_result=savage2d_start(&test_engine,&io,&device,true,m.cursor_page,0x100000);
+    if (start_result) fprintf(stderr,"savage start bpp=%u error=%d reason=%s\n",bpp,start_result,test_engine.reason);
+    CHECK(!start_result);
     m.ddx_reprogramming=false;
     acceleration=&test_engine.ops;
 }
@@ -783,6 +807,7 @@ static __attribute__((unused)) void boot_fixture_mode(bool retain_marker, unsign
     settings_volume=(struct fat_volume){.mounted=true};
     memset(&settings_vfs,0,sizeof(settings_vfs)); settings_vfs.volumes[2]=&settings_volume;
     marker_commits=marker_fault=0; marker_error=clear_error=false;
+    activation_marker_commits=1;
     if (!retain_marker) { disk_size=0; marker_exists=false; memset(disk_marker,0,sizeof(disk_marker)); }
     CHECK(!table_open && !marker_open);
     g_boot.display.tag=CBI_DISPLAY_TAG;
@@ -889,9 +914,426 @@ static __attribute__((unused)) uint64_t log_number(const char *line,const char *
 
 /* fx-gq3b: the pause hook of a sliced request between two slices. */
 static int held_pause(void *arg) { (void)arg; return 0; }
+/* fx-modeset: platform.c's answer (weak: the fixtures that also link
+ * platform.c keep its definition): a published native lease of the Savage
+ * provider shows `f` and its end restores the desktop with its LeaveVT. */
+static bool lease_restores_fixture;
+__attribute__((weak)) bool savage_display_lease_restores(const struct fb_device *f)
+{ return lease_restores_fixture && f==&device; }
+/* fx-modeset round 3 (N1): the stop as fbdev.c change_admit runs it, with
+ * fbdev_change_stopping true on this task (fbdev.c is part of this unit);
+ * acceleration->stop alone is any other stop (a power stop, a recovery or a
+ * diagnostic), which never hands over. modeset_round3 drives the real
+ * fbdev_change_begin, fbdev_change_recover_begin and fbdev_power_stop. */
+static int admission_stop(void)
+{
+    mode_stop=true; mode_stop_task=g_current;
+    int e=acceleration->stop(acceleration->ctx);
+    mode_stop=false; mode_stop_task=0;
+    return e;
+}
+/* The owner's stop on such a lease scanout: idle proof, cursor hidden, no
+ * LeaveVT of its own (no SavageGEReset: the model has CR66 bit 0 set, so a
+ * LeaveVT waits 40.1 ms of model time); without it, the LeaveVT as before. */
+static void modeset_owner_stop(unsigned bpp)
+{
+    for (unsigned handover=0;handover<2;handover++) {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));            /* touched */
+        struct accel_cursor cursor={.mask={0x80000000},.image={0x80000000},.foreground=0xffffff};
+        CHECK(!acceleration->cursor_set(acceleration->ctx,&cursor));
+        CHECK(!acceleration->cursor_show(acceleration->ctx,true) && (m.cr[0x45]&1));
+        CHECK(m.cr[0x66]&1);
+        lease_restores_fixture=handover!=0;
+        unsigned logged=log_matches("[accel] savage stop leave_vt=provider");
+        uint64_t before=m.us;
+        CHECK(!admission_stop());
+        uint64_t waited=m.us-before;
+        CHECK(!s->ddx && !s->active && !s->touched);
+        CHECK(!(m.cr[0x45]&1));                                                  /* cursor off either way */
+        if (handover) CHECK(waited<40000 && log_matches("[accel] savage stop leave_vt=provider")==logged+1);
+        else CHECK(waited>=40100 && log_matches("[accel] savage stop leave_vt=provider")==logged);
+        printf("fx-modeset owner stop at %u bpp handover=%u model_us=%llu\n",bpp,handover,(unsigned long long)waited);
+        /* round 2 (F4): a handover owes the next attach a reset until the
+         * provider's LeaveVT is confirmed. */
+        CHECK(handover_reset_owed==(handover!=0));
+        savage2d_lease_end(0); CHECK(!handover_reset_owed);
+        lease_restores_fixture=false;
+        finish();
+    }
+    /* Another scanout than the lease's: the LeaveVT stays. */
+    prepare(bpp);
+    struct fb_rect r={2,3,4,2};
+    CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+    struct fb_device other=device; struct savage2d *s=acceleration->ctx; s->fb=&other;
+    lease_restores_fixture=true;
+    uint64_t before=m.us;
+    CHECK(!admission_stop() && m.us-before>=40100);
+    lease_restores_fixture=false;
+    finish();
+}
+/* fx-modeset round 2 (review of e91ea99fc). The provider's answer is the
+ * fixture (true: an open return on this scanout); the owner's own gates and
+ * fallbacks are what these cases show. */
+static uint64_t modeset_stop(bool *ok)
+{
+    uint64_t before=m.us;
+    *ok=!admission_stop();
+    return m.us-before;
+}
+static void modeset_round2(unsigned bpp)
+{
+    /* F1: an engine that is quarantined, owes a fault, or whose render3d
+     * faulted or hung is stopped by a recovery (fbdev_accel_recover after
+     * savage2d_render3d_fault, batch_recovery): its reset is its own
+     * LeaveVT, even while the provider would restore. */
+    static const char *const gate[]={"quarantined","fault_owed","render3d_fault","render3d_hang"};
+    for (unsigned g=0;g<4;g++) {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+        if (g==0) s->quarantined=true;
+        else if (g==1) s->fault_owed=true;
+        else if (g==2) s->render3d_fault=true;
+        else s->render3d_hang=true;
+        lease_restores_fixture=true;
+        CHECK(!lease_handover(s,true));
+        unsigned logged=log_matches("[accel] savage stop leave_vt=provider");
+        bool ok; uint64_t waited=modeset_stop(&ok);
+        CHECK(log_matches("[accel] savage stop leave_vt=provider")==logged && !handover_reset_owed);
+        if (ok) CHECK(waited>=40100 && !s->ddx);   /* the DDX's own LeaveVT (SavageGEReset) */
+        printf("fx-modeset round 2 F1 at %u bpp: %s stop=%s model_us=%llu leave_vt=%s\n",bpp,gate[g],ok?"ok":"refused",
+               (unsigned long long)waited,ok?"own":"-");
+        lease_restores_fixture=false;
+        if (s->ddx) { s->quarantined=s->fault_owed=s->render3d_fault=s->render3d_hang=false; (void)savage_ddx_close(s->ddx); s->ddx=NULL; }
+        finish();
+    }
+    /* The display reset's and the diagnostic's stops never hand over. */
+    {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+        lease_restores_fixture=true;
+        uint64_t before=m.us;
+        CHECK(!stop_engine_as(s,false) && m.us-before>=40100 && !handover_reset_owed);
+        lease_restores_fixture=false;
+        finish();
+    }
+    /* F3/F6: the hide or the unmap fails. A refusal (a DDX error held while
+     * ACTIVE) or a hide error leaves the DDX's own LeaveVT, which restores
+     * and resets; a partial unmap (the DDX unmapped, its release failed)
+     * cannot restore, so the provider's LeaveVT stays the restore and the
+     * next attach owes the reset. None is logged as upstream_leave_vt. */
+    for (unsigned f=0;f<3;f++) {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+        lease_restores_fixture=true;
+        if (f==0) modeset_quiesce_fault=-EIO;
+        else modeset_commit_fault=(int)f;
+        unsigned failed=log_matches("[accel] savage stop handover=failed");
+        unsigned provider=log_matches("[accel] savage stop leave_vt=provider");
+        bool ok; uint64_t waited=modeset_stop(&ok);
+        modeset_quiesce_fault=0; modeset_commit_fault=0; lease_restores_fixture=false;
+        CHECK(ok && !s->ddx && !s->active);
+        CHECK(log_matches("[accel] savage stop handover=failed")==failed+1);
+        CHECK(log_matches("[accel] savage stop leave_vt=provider")==provider);
+        const char *want=f==0 ? "step=quiesce" : "step=unmap";
+        const char *fallback=f==2 ? "fallback=unmap result=0" : "fallback=leave_vt result=0";
+        bool seen=false;
+        for (unsigned i=0;i<accel_count && i<ACCEL_LOG_CAP;i++)
+            if (strstr(accel_log[i],"handover=failed") && strstr(accel_log[i],want) && strstr(accel_log[i],fallback)) seen=true;
+        CHECK(seen);
+        if (f<2) CHECK(waited>=40100 && !handover_reset_owed && !strcmp(stop_leave_vt,"own"));
+        else CHECK(waited<40000 && handover_reset_owed && !strcmp(stop_leave_vt,"provider"));
+        printf("fx-modeset round 2 F3 at %u bpp: %s %s model_us=%llu reset_owed=%u\n",bpp,want,fallback,
+               (unsigned long long)waited,(unsigned)handover_reset_owed);
+        savage2d_lease_end(0); CHECK(!handover_reset_owed);
+        finish();
+    }
+    /* F4: the provider's LeaveVT failed after a handover (its firmware
+     * restore gave the desktop back): the next attach runs upstream
+     * EnterVT's SavageGEReset before SavageInitialize2DEngine, once. */
+    {
+        prepare(bpp);
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+        lease_restores_fixture=true;
+        bool ok; (void)modeset_stop(&ok); lease_restores_fixture=false;
+        CHECK(ok && handover_reset_owed);
+        unsigned owed=log_matches("[accel] savage handover reset=owed reason=provider_leave_vt error=-14");
+        savage2d_lease_end(-14);
+        CHECK(handover_reset_owed && log_matches("[accel] savage handover reset=owed reason=provider_leave_vt error=-14")==owed+1);
+        finish();
+        unsigned resets=log_matches("[accel] savage attach-reset reason=handover error=0");
+        prepare(bpp);
+        uint64_t with_reset=m.us;             /* prepare starts the model clock at 0 */
+        CHECK(!handover_reset_owed && log_matches("[accel] savage attach-reset reason=handover error=0")==resets+1);
+        CHECK(!(m.cr[0x66]&2));               /* the reset pulse ended */
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x4321));   /* the engine draws after the reset */
+        finish();
+        /* Confirmed (or no handover): the next attach does not reset. */
+        prepare(bpp);
+        uint64_t plain=m.us;
+        CHECK(log_matches("[accel] savage attach-reset reason=handover")==resets+1);
+        /* SavageGEReset: 10 ms, then a 10+10 ms pulse and 10 ms settle. */
+        CHECK(with_reset>=plain+40000);
+        printf("fx-modeset round 2 F4 at %u bpp: activation after a failed provider LeaveVT model_us=%llu, plain activation model_us=%llu\n",
+               bpp,(unsigned long long)with_reset,(unsigned long long)plain);
+        finish();
+    }
+    puts("PASS fx-modeset round 2 Savage owner: no handover for a quarantined/faulted/render3d-faulted or hung engine, the display reset or a diagnostic (F1); a failed hide or unmap falls back to its own LeaveVT with its own record (F3, F6); a failed provider LeaveVT makes the next attach reset the engine once (F4)");
+}
+/* fx-modeset round 3 (review 2 of 590e8bd11), through the real fbdev.c entry
+ * points. The provider's answer is still the fixture (an open return on
+ * this scanout); the end-to-end case with the real provider is
+ * savage_platform_test.c modeset_round3. */
+static void modeset_round3(unsigned bpp)
+{
+    /* N1: a restart's fbdev_power_stop while a return's window is open
+     * keeps the DDX's own LeaveVT (SavageGEReset before the video POST),
+     * and so do a recovery's admission (fbdev_change_recover_begin) and a
+     * bare stop. */
+    for (unsigned how=0;how<3;how++) {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+        lease_restores_fixture=true;
+        unsigned provider=log_matches("[accel] savage stop leave_vt=provider");
+        uint64_t before=m.us;
+        int e=how==0 ? fbdev_power_stop(2000) : how==1 ? fbdev_change_recover_begin() : acceleration->stop(acceleration->ctx);
+        uint64_t waited=m.us-before;
+        lease_restores_fixture=false;
+        CHECK(!s->ddx && !s->active && !handover_reset_owed && !fbdev_change_stopping());
+        CHECK(log_matches("[accel] savage stop leave_vt=provider")==provider && !strcmp(stop_leave_vt,"own"));
+        CHECK(waited>=40100);                                           /* the DDX's own SavageGEReset */
+        if (how==0) CHECK(!e && !acceleration && changing);
+        if (how==1) CHECK(e==-ENOMEM && !acceleration && !changing);    /* the fixture has no change window */
+        printf("fx-modeset round 3 N1 at %u bpp: %s during an open return result=%d leave_vt=own model_us=%llu\n",bpp,
+               how==0 ? "fbdev_power_stop" : how==1 ? "fbdev_change_recover_begin" : "a bare stop",e,(unsigned long long)waited);
+        render3d_shutdown=false; changing=false; acceleration=&s->ops;
+        finish();
+    }
+    /* N4: the return's own admission (the real fbdev_change_begin) hands
+     * over; that admission then fails after the stop (no change window:
+     * -ENOMEM, as an allocation, scanout_revoke or registry_quiesce failure
+     * would), so no provider end runs. The debt stays, and the owner's next
+     * activation on the lease resets the engine first, once. */
+    {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+        lease_restores_fixture=true;
+        unsigned provider=log_matches("[accel] savage stop leave_vt=provider");
+        uint64_t before=m.us;
+        int e=fbdev_change_begin();
+        uint64_t waited=m.us-before;
+        lease_restores_fixture=false;
+        CHECK(e==-ENOMEM && !acceleration && !changing && !fbdev_change_stopping());
+        CHECK(!s->ddx && !s->active && handover_reset_owed && !strcmp(stop_leave_vt,"provider"));
+        CHECK(log_matches("[accel] savage stop leave_vt=provider")==provider+1 && waited<40000);
+        finish();
+        unsigned resets=log_matches("[accel] savage attach-reset reason=handover error=0");
+        prepare(bpp);                                                   /* the next activation on the lease */
+        uint64_t with_reset=m.us;
+        CHECK(!handover_reset_owed && log_matches("[accel] savage attach-reset reason=handover error=0")==resets+1);
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x4321));
+        finish();
+        prepare(bpp);
+        CHECK(log_matches("[accel] savage attach-reset reason=handover")==resets+1 && with_reset>=m.us+40000);
+        printf("fx-modeset round 3 N4 at %u bpp: handover in fbdev_change_begin model_us=%llu, failed admission (%d), next activation resets model_us=%llu\n",
+               bpp,(unsigned long long)waited,e,(unsigned long long)with_reset);
+        finish();
+    }
+    /* N3: the F3 fallback's own LeaveVT fails: the stop's failure is
+     * recorded as upstream_leave_vt (the LeaveVT failed), not
+     * upstream_unmap. */
+    {
+        prepare(bpp);
+        struct savage2d *s=acceleration->ctx;
+        struct fb_rect r={2,3,4,2};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x1234));
+        lease_restores_fixture=true; modeset_quiesce_fault=-EIO;
+        m.delay_failed=true;                                             /* the fallback LeaveVT's SavageGEReset wait fails */
+        unsigned failed=log_matches("[accel] savage stop handover=failed step=quiesce");
+        s->reason=NULL;
+        int e=admission_stop();
+        m.delay_failed=false; modeset_quiesce_fault=0; lease_restores_fixture=false;
+        CHECK(e && log_matches("[accel] savage stop handover=failed step=quiesce")==failed+1);
+        bool seen=false;
+        for (unsigned i=0;i<accel_count && i<ACCEL_LOG_CAP;i++)
+            if (strstr(accel_log[i],"handover=failed step=quiesce") && strstr(accel_log[i],"fallback=leave_vt") && !strstr(accel_log[i],"result=0")) seen=true;
+        CHECK(seen && s->reason && !strcmp(s->reason,"upstream_leave_vt"));
+        printf("fx-modeset round 3 N3 at %u bpp: failed fallback LeaveVT stop=%d reason=%s\n",bpp,e,s->reason ? s->reason : "-");
+        if (s->ddx) { s->quarantined=false; (void)savage_ddx_close(s->ddx); s->ddx=NULL; }
+        finish();
+    }
+}
+/* fx-followups7 (q3dm17 F1): the owner's clock with a calibrated TSC. owner.c
+ * hw_now caches a multiply-and-shift scale (ciuki/tsc_scale.h) of the boot
+ * calibration lazily; every other case here forces the TSC off, so the
+ * lazy cache (compare, publish, steady path, fallback) ran in no host test.
+ * The reference is the exact formula the clock used before fx-q3dm17,
+ * cycles / per_ms * 1000 + cycles % per_ms * 1000 / per_ms (floor); the
+ * header's bound is |scaled - exact| <= 1 + exact * 2^-32. */
+static __attribute__((unused)) uint64_t hw_exact_us(uint64_t cycles, uint64_t per_ms)
+{ return cycles / per_ms * 1000 + cycles % per_ms * 1000 / per_ms; }
+static __attribute__((unused)) void hw_clock_check(uint64_t cycles, uint64_t per_ms)
+{
+    tsc_override_cycles=cycles;
+    const uint64_t got=hw_now(0), exact=hw_exact_us(cycles,per_ms);
+    const uint64_t bound=1+(exact>>32);
+    CHECK(got<=exact+bound && got+bound>=exact);
+}
+static __attribute__((unused)) void hw_clock_case(void)
+{
+    const uint64_t t23=1130000;   /* the T23's Pentium III-M, 1.13 GHz (per_ms, kHz) */
+    const bool saved_tsc=g_cpu_tsc; const uint64_t saved_per_ms=g_tsc_per_ms, saved_ticks=g_ticks;
+    struct tsc_scale reference;
+    CHECK(tsc_scale_init(&reference,t23) && reference.mult==3892076558u && reference.shift==42);
+    memset(&hw_scale,0,sizeof(hw_scale));
+    tsc_override=true; g_cpu_tsc=true; g_tsc_per_ms=t23;
+    /* the first call computes and publishes the scale, and returns the
+     * scaled value; per_ms is published after mult and shift */
+    tsc_override_cycles=0; CHECK(hw_now(0)==0);
+    CHECK(hw_scale.per_ms==t23 && hw_scale.mult==reference.mult && hw_scale.shift==reference.shift);
+    /* readings across the first call and the steady path: boot, 1 us, a
+     * millisecond, a second, a minute, an hour, a day, a year of uptime */
+    static const uint64_t readings[]={1,999,1130,1129999,1130000,113000000ull,1130000000ull,67800000000ull,
+        4068000000000ull,97632000000000ull,35635680000000000ull,0x7fffffffffffffffull,UINT64_MAX};
+    uint64_t last=0;
+    for (unsigned i=0;i<sizeof(readings)/sizeof(*readings);i++) {
+        hw_clock_check(readings[i],t23);
+        const uint64_t at=hw_now(0); CHECK(at>=last); last=at;   /* nondecreasing */
+    }
+    /* the very first reading of a fresh cache is the exact value too */
+    memset(&hw_scale,0,sizeof(hw_scale));
+    hw_clock_check(4068000000000ull,t23); CHECK(hw_scale.per_ms==t23);
+    /* the steady path uses the cached pair: a zeroed multiplier reads zero
+     * (nothing recomputed from per_ms), then it is restored */
+    const uint32_t mult=hw_scale.mult; hw_scale.mult=0;
+    tsc_override_cycles=4068000000000ull; CHECK(hw_now(0)==0);
+    hw_scale.mult=mult;
+    hw_clock_check(4068000000000ull,t23);
+    /* a different calibration is recomputed (the cache keys on per_ms) */
+    g_tsc_per_ms=2000000; hw_clock_check(7200000000000ull,2000000);
+    CHECK(hw_scale.per_ms==2000000 && hw_scale.mult!=reference.mult);
+    /* a calibration below 1 MHz has no scale: the exact division, nothing cached */
+    memset(&hw_scale,0,sizeof(hw_scale)); g_tsc_per_ms=999;
+    tsc_override_cycles=1234567890123ull; CHECK(hw_now(0)==hw_exact_us(1234567890123ull,999));
+    tsc_override_cycles=999; CHECK(hw_now(0)==1000 && !hw_scale.per_ms && !hw_scale.mult);
+    /* before calibration, or without a TSC: the tick clock, as before */
+    g_tsc_per_ms=0; g_ticks=77; CHECK(hw_now(0)==77000);
+    g_tsc_per_ms=t23; g_cpu_tsc=false; g_ticks=91; CHECK(hw_now(0)==91000);
+    tsc_override=false; g_cpu_tsc=saved_tsc; g_tsc_per_ms=saved_per_ms; g_ticks=saved_ticks;
+    memset(&hw_scale,0,sizeof(hw_scale));
+}
 int main(void)
 {
     CHECK(!framebuffer_regression_main());
+    hw_clock_case();
+    {
+        /* Real owner activation -> imported XAA/EXA packets at indexed
+         * depth. Native values are palette indices, never RGB colours. */
+        service_prepare(8,512,96);
+        CHECK(!savage_ddx_set_rows(test_engine.ddx,512));
+        CHECK(!acceleration->verify_write(acceleration->ctx));
+        CHECK(test_engine.write_state==1 && test_engine.offscreen_ok);
+        struct fb_rect fill={7,100,13,3};
+        CHECK(!acceleration->fill_rect(acceleration->ctx,&fill,0xe7));
+        for (unsigned y=100;y<103;y++) for (unsigned x=7;x<20;x++)
+            CHECK(device.mapped[y*device.pitch+x]==0xe7);
+        CHECK(!acceleration->copy_rect(acceleration->ctx,&fill,9,101));
+        for (unsigned y=101;y<104;y++) for (unsigned x=9;x<22;x++)
+            CHECK(device.mapped[y*device.pitch+x]==0xe7);
+        uint8_t rows[15]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+        struct fb_rect upload={3,110,5,3};
+        CHECK(!acceleration->write_rect(acceleration->ctx,&upload,&upload,rows,5));
+        for (unsigned y=0;y<3;y++)
+            CHECK(!memcmp(device.mapped+(110+y)*device.pitch+3,rows+y*5,5));
+        test_engine.offscreen_ok=true;
+        CHECK(!acceleration->flip(acceleration->ctx,128,true));
+        CHECK(test_engine.scanout_row==128);
+        CHECK(!acceleration->flip(acceleration->ctx,0,true));
+        CHECK(!test_engine.scanout_row);
+        struct fb_rect denied={0,511,1,2};
+        CHECK(acceleration->fill_rect(acceleration->ctx,&denied,7)==-EINVAL);
+        CHECK(!acceleration->stop(acceleration->ctx));
+        service_finish(512);
+        puts("PASS fx-hlaccel Savage indexed activation: native 8-bpp fill, overlapping copy, odd-pitch upload, hardware flip, bounds and stop");
+    }
+    {
+        /* fx-hlmenu4 round 2 (T23 upd13r boot 151): a write proof taken while
+         * the 3D owner held the off-screen rows ("savage write_test result=ok
+         * ... offscreen=0 rows=768-768", Half-Life's GL game) carried into the
+         * next activation (the menu's 640x480 lease, "savage offscreen
+         * first=480 end=2048 claim=1"): verify_write answered from the old
+         * proof and offscreen_rows 0 for the whole lease ("present2d primary
+         * ... row=0 first=480 end=0"). Each activation proves its own rows;
+         * a failed gate stays failed. */
+        service_prepare(16,512,96);
+        CHECK(!savage_ddx_set_rows(test_engine.ddx,512));
+        test_engine.rows=device.height;   /* the rows are the 3D owner's (savage2d_cache_transfer take) */
+        CHECK(!savage_ddx_set_rows(test_engine.ddx,test_engine.rows));
+        CHECK(!acceleration->verify_write(acceleration->ctx));
+        CHECK(test_engine.write_state==1 && !test_engine.offscreen_ok);
+        uint32_t first=0;
+        CHECK(!acceleration->offscreen(acceleration->ctx,&first));
+        CHECK(!acceleration->stop(acceleration->ctx));
+        struct savage_io io=model_io();
+        CHECK(!savage2d_start(&test_engine,&io,&device,true,m.cursor_page,0x100000));
+        m.ddx_reprogramming=false; acceleration=&test_engine.ops;
+        test_engine.rows=512; test_engine.offscreen_first=96;   /* init_with_io's claim of the new layout's rows */
+        CHECK(!savage_ddx_set_rows(test_engine.ddx,512));
+        CHECK(!test_engine.write_state && !test_engine.offscreen_ok);
+        CHECK(!acceleration->offscreen(acceleration->ctx,&first));   /* unproven until the proof runs */
+        /* fx-hlmenu4 round 4 (review F6): the proof's 4x2 off-screen block
+         * (0,96) is restored like its visible 8x2 block: on a lease's
+         * second page these rows can be the page shown. */
+        uint8_t offscreen_before[2][4*2], visible_before[2][8*2];
+        for (unsigned y=0;y<2;y++) {
+            for (unsigned b=0;b<8;b++) device.mapped[(96+y)*device.pitch+b]=(uint8_t)(0x31+y*16+b*7);
+            memcpy(offscreen_before[y],device.mapped+(96+y)*device.pitch,8);
+            memcpy(visible_before[y],device.mapped+(device.height-2+y)*device.pitch+(device.width-8)*2,16);
+        }
+        CHECK(!acceleration->verify_write(acceleration->ctx));
+        CHECK(test_engine.write_state==1 && test_engine.offscreen_ok);
+        bool offscreen_restored=true, visible_restored=true;
+        for (unsigned y=0;y<2;y++) {
+            offscreen_restored=offscreen_restored && !memcmp(offscreen_before[y],device.mapped+(96+y)*device.pitch,8);
+            visible_restored=visible_restored &&
+                !memcmp(visible_before[y],device.mapped+(device.height-2+y)*device.pitch+(device.width-8)*2,16);
+        }
+        printf("TRACE fx-hlmenu4 round 4 Savage write proof probes: off-screen restored=%d visible restored=%d\n",
+               offscreen_restored,visible_restored);
+        CHECK(offscreen_restored && visible_restored);
+        CHECK(acceleration->offscreen(acceleration->ctx,&first)==512 && first==96);
+        CHECK(!acceleration->stop(acceleration->ctx));
+        test_engine.write_state=-1;   /* a failed hardware gate */
+        CHECK(!savage2d_start(&test_engine,&io,&device,true,m.cursor_page,0x100000));
+        m.ddx_reprogramming=false; acceleration=&test_engine.ops;
+        test_engine.rows=512; test_engine.offscreen_first=96;
+        CHECK(!savage_ddx_set_rows(test_engine.ddx,512));
+        CHECK(test_engine.write_state==-1 && acceleration->verify_write(acceleration->ctx)==-ENODEV);
+        CHECK(!acceleration->offscreen(acceleration->ctx,&first));
+        CHECK(!acceleration->stop(acceleration->ctx));
+        service_finish(512);
+        puts("PASS fx-hlmenu4 round 2 Savage write proof: each activation proves its own off-screen rows (a proof taken "
+             "while the 3D owner held them no longer hides them from the next lease); a failed gate stays failed");
+        puts("PASS fx-hlmenu4 round 4 Savage write proof probes: the 4x2 off-screen probe block is written back after the proof, as the visible 8x2 block");
+    }
+    modeset_owner_stop(16); modeset_owner_stop(32);
+    puts("PASS fx-modeset Savage owner stop on a native lease scanout the provider restores: idle, cursor off, unmapped without its own LeaveVT (no 40.1 ms SavageGEReset); any other scanout keeps the LeaveVT");
+    modeset_round2(16); modeset_round2(32);
+    modeset_round3(16); modeset_round3(32);
+    puts("PASS fx-modeset round 3 Savage owner: the handover only in the return's own admission (fbdev_change_begin), never in fbdev_power_stop, a recovery's admission or a bare stop (N1); a failed admission after a handover leaves the reset to the next activation, once (N4); a failed fallback LeaveVT is recorded as upstream_leave_vt (N3)");
     for(unsigned bpp=16;bpp<=32;bpp+=16){
         prepare(bpp);struct fb_rect r={2,3,4,2};
         CHECK(!acceleration->fill_rect(acceleration->ctx,&r,0x12345678));
@@ -1312,7 +1754,9 @@ int main(void)
     CHECK(display_ops_query(bound_module,&why)==1 && !strcmp(why,"busy_change"));
     changing=false; window_releases=0;
     savage2d_module_release(); CHECK(!window_releases && register_window);         /* live: the windows stay */
+    unsigned stop_costs=log_matches("[accel] savage stop-cost us=");
     CHECK(!acceleration->stop(acceleration->ctx)); acceleration=NULL;
+    CHECK(log_matches("[accel] savage stop-cost us=")==stop_costs+1 && log_matches("leave_vt=own")>=1);   /* fx-modeset */
     CHECK(reg_claim<0 && cursor_claim<0 && port_claim<0 && offscreen_claim<0 && cob_claim<0 && !registers && !cursor_mapping);
     savage2d_module_release();
     CHECK(window_releases>=1 && !register_window && !cursor_window && !mmio_window && !scratch_window && !offscreen_window);

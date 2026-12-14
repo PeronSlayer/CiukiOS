@@ -14,6 +14,8 @@
 #include <sys/stat.h>
 #include "../../../../apps/libprint/print.h"
 extern void *gdi_symbol(const char *);
+/* The shared USER schedules use the same export lookup as this harness. */
+void *host_gdi_proc(const char *name) { return gdi_symbol(name); }
 extern int gdi_host_fonts(const char *, const char *);
 #define GDI(type, name) ((type)gdi_symbol(#name))
 #define FIXTURE ((HINSTANCE)(uintptr_t)0x400000)
@@ -575,6 +577,7 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
 }
 HANDLE W32API FindResourceA(HANDLE module, const void *name,
                             const void *type) {
+  if (mbi_find) return mbi_find(module, name, type);
   if (module == ICON_MODULE) {
     uintptr_t t = (uintptr_t)type, n = (uintptr_t)name;
     if (t == 14 && (n == 5 || n == 7)) {
@@ -618,6 +621,7 @@ HANDLE W32API FindResourceW(HANDLE module,const WCHAR *name,const WCHAR *type) {
 }
 HANDLE W32API LoadResource(HANDLE module, HANDLE r) {
   (void)module;
+  if (mbi_bytes && mbi_bytes(r, 0)) return (HANDLE)mbi_bytes(r, 0);
   for (unsigned i = 0; i < 2; i++)
     if (r == (HANDLE)&pe_resources[i])
       return pe_resources[i].data;
@@ -631,6 +635,8 @@ HANDLE W32API LoadResource(HANDLE module, HANDLE r) {
 void *W32API LockResource(HANDLE h) { return h; }
 DWORD W32API SizeofResource(HANDLE module, HANDLE r) {
   (void)module;
+  DWORD bytes = 0;
+  if (mbi_bytes && mbi_bytes(r, &bytes)) return bytes;
   for (unsigned i = 0; i < 2; i++)
     if (r == (HANDLE)&pe_resources[i])
       return pe_resources[i].size;
@@ -959,6 +965,11 @@ static void harness_run(void) {
   u32_screen_h = 480;
   CHECK(u32_graphics());
   CHECK(gdi_host_fonts(fonts_dir, install_dir));
+  if (!strcmp(mode, "hlmenu6")) {
+    CHECK(getenv("CIUKI_HLMENU6_ONLY"));
+    test_hlmenu6(getenv("CIUKI_HLMENU6_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();puts("PASS hlmenu6");return;
+  }
   SetCaretBlinkTime(0xffffffffu);
   if (!strcmp(mode, "orbz"))
     test_orbz_text();

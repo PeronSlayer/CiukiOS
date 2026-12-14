@@ -38,7 +38,7 @@ def load(name, path):
 DESKTOP = [f"apps/desktop/{n}.c" for n in ("protocol", "client", "input", "compositor", "theme", "shell", "autoplay",
                                            "autoplay_content", "settings", "power_policy", "settings_io", "wallpaper",
                                            "keymap", "folder", "image", "sounds", "access")] + ["apps/files/model.c", "apps/files/transfer.c"]
-CONTROL = ["apps/control/app.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
+CONTROL = ["apps/control/app.c", "apps/libprint/netware_config.c", "apps/libprint/pointprint_nds_name.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
            "apps/systools/devctl.c", "apps/systools/profiles.c", "src/kernel/lib/sha256.c", "sdk/libfont/font.c",
            "apps/libdeskui/text_ttf.c"]
 TOOLKIT = [f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea",

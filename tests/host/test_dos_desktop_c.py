@@ -112,7 +112,7 @@ class DesktopC(OuterVolume, unittest.TestCase):
         mkdirs(nested, '/GAME/TEST/DATA')
         cls.program = bytes((i * 131 + i // 4096) & 255 for i in range(384 * 1024))
         (d / 'GAME.EXE').write_bytes(cls.program)
-        (d / 'SOUND.CFG').write_bytes(b'BLASTER=A220 I7 D1 H5 T6\r\n')
+        (d / 'SOUND.CFG').write_bytes(b'BLASTER=A220 I5 D1 H5 T6\r\n')
         tool('mcopy', '-i', nested, d / 'GAME.EXE', '::/GAME/TEST/GAME.EXE')
         tool('mcopy', '-i', nested, d / 'SOUND.CFG', '::/GAME/TEST/DATA/SOUND.CFG')
         cls.journal = d / 'journal.cow'
@@ -147,7 +147,7 @@ class DesktopC(OuterVolume, unittest.TestCase):
     def test_installed_tree_from_the_profile(self):
         files, facts = self.tree(self.outer('outer.img', {PROFILE: self.journal}))
         self.assertEqual(files['C:\\GAME\\TEST\\GAME.EXE'], self.program)
-        self.assertEqual(files['C:\\GAME\\TEST\\DATA\\SOUND.CFG'], b'BLASTER=A220 I7 D1 H5 T6\r\n')
+        self.assertEqual(files['C:\\GAME\\TEST\\DATA\\SOUND.CFG'], b'BLASTER=A220 I5 D1 H5 T6\r\n')
         self.assertEqual(files['C:\\GAME\\TEST\\G20RUN.BAT'], b'@ECHO OFF\r\nGAME.EXE\r\n')
         self.assertTrue(facts['sealed'])
         self.assertEqual(facts['tail'], 0)
@@ -195,7 +195,7 @@ class DesktopC(OuterVolume, unittest.TestCase):
     def test_forced_end_after_lazy_flush_keeps_install_without_seal(self):
         files, facts = self.tree(self.outer('lazy-after.img', {PROFILE: self.lazy_after}))
         self.assertEqual(files['C:\\GAME\\TEST\\GAME.EXE'], self.program)
-        self.assertEqual(files['C:\\GAME\\TEST\\DATA\\SOUND.CFG'], b'BLASTER=A220 I7 D1 H5 T6\r\n')
+        self.assertEqual(files['C:\\GAME\\TEST\\DATA\\SOUND.CFG'], b'BLASTER=A220 I5 D1 H5 T6\r\n')
         self.assertFalse(facts['sealed'])
         self.assertEqual(facts['tail'], 0)
         # One marker for the entire install burst, in addition to the initial

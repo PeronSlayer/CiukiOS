@@ -28,8 +28,13 @@ class FsNotifyTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         for bits in (12,16,32):
             self.assertIn('PASS FAT%d fsnotify'%bits,result.stdout)
+            self.assertIn('PASS FAT%d fx-duke3dperf subtree watch arming'%bits,result.stdout)   # fx-duke3dperf
+            self.assertIn('PASS FAT%d fx-q3cpu2 level watch'%bits,result.stdout)   # fx-q3cpu2 round 2
         self.assertIn('PASS fs_ro fsnotify',result.stdout)     # fx-gap61 w32r4
         self.assertIn('PASS network fsnotify',result.stdout)
         print(result.stdout,end='')
         for image in images:Path(image).unlink()
+        # fx-integfix11: build/host/fs is measured by the host_fs_tests artifacts budget; drop the
+        # private fixture set (72 MB, fx-redssys) and the ASan binary after a pass (fx-redsw32).
+        shutil.rmtree(out/'fat');program.unlink()
 if __name__=='__main__':unittest.main()

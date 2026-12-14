@@ -16,6 +16,7 @@ struct uc_io {
     void (*drain)(void *);
     bool (*valid)(void *);
     void (*indexed_write)(void *, bool, uint8_t, uint8_t);
+    uint8_t (*input_status)(void *);
 };
 struct uc_engine {
     struct uc_io io;
@@ -23,6 +24,8 @@ struct uc_engine {
     struct accel_ops ops;
     uint8_t *scratch;
     uint32_t scratch_offset, status, saved[17], generation;
+    uint32_t resident_first,resident_end;
+    bool early_cle266;
     uint64_t operations, timeouts;
     bool active, quarantined, cpu_safe, saved_valid, touched, verified_write;
     bool transport_saved, mmio_changed;

@@ -133,14 +133,16 @@ static void scenario_commands(unsigned bpp)
     assert(command_counts[CIUKI_CMD_KEYED] && command_counts[CIUKI_CMD_INVERT]);
     struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=13,.value2=5};
     desk_input(&d,&e); command_redraw();
-    assert(command_counts[CIUKI_CMD_MONO] && command_counts[CIUKI_CMD_CURSOR_ARGB_SET] &&
+    assert(command_counts[CIUKI_CMD_CURSOR_ARGB_SET] &&
         command_counts[CIUKI_CMD_CURSOR_MOVE] && command_counts[CIUKI_CMD_CURSOR_SHOW]);
     assert(batches && released==fenced && !d.recovering_fence && d.hw_colour_cursor);
     stretch_enabled=1; desk_accel_reset(&d,55);
     for (unsigned y=0;y<80;y++) for (unsigned x=0;x<120;x++) pixels[y*120+x]=(x*317u+(y/4)*4173u)&0xffffff;
     unsigned before_stretch=command_counts[CIUKI_CMD_SCALED];
     dirty_client(w); command_redraw();
-    assert(command_counts[CIUKI_CMD_SCALED]>before_stretch);
+    /* fx-arcade: the first MONO rows came from the soft drop shadow's edge when the window opened; the step shadow
+     * has none, and the full redraw after the reset (two-colour rows) carries them. */
+    assert(command_counts[CIUKI_CMD_SCALED]>before_stretch && command_counts[CIUKI_CMD_MONO]);
     stretch_enabled=0;
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
     desk_render_release(&d); free(d.pixels); free(scanout); assert(!fake_live());

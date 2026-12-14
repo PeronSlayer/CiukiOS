@@ -153,6 +153,7 @@ void dosvm_mouse_event(struct dosvm *v, int32_t dx, int32_t dy, unsigned buttons
     m->fraction_x = x % m->ratio_x; m->fraction_y = y % m->ratio_y;
     m->x = mouse_clamp((int64_t)m->x + x / m->ratio_x, m->min_x, m->max_x);
     m->y = mouse_clamp((int64_t)m->y + y / m->ratio_y, m->min_y, m->max_y);
+    struct dosvm_input_audit *a = &v->input_audit;
     for (unsigned i = 0; i < 3; i++) if (changed & (1u << i)) {
         bool down = buttons & (1u << i);
         event |= 1u << (2 * i + (down ? 1 : 2));
@@ -160,6 +161,16 @@ void dosvm_mouse_event(struct dosvm *v, int32_t dx, int32_t dy, unsigned buttons
         if (count[i] < 0x7FFF) count[i]++;
         (down ? m->press_x : m->release_x)[i] = mouse_coord(v,m->x);
         (down ? m->press_y : m->release_y)[i] = mouse_coord(v,m->y);
+        /* fx-stuckfire: the ledger. A release before any guest read of the
+         * buttons (03h, 05h/06h, an event callback) collapses the click for
+         * a game that polls 03h, as on any mouse driver; it is counted. */
+        if (down) { a->presses[i]++; a->unread |= (uint8_t)(1u << i); }
+        else {
+            a->releases[i]++;
+            if (a->forcing) a->forced[i]++;
+            if (a->unread & (1u << i)) a->merged[i]++;
+            a->unread &= (uint8_t)~(1u << i);
+        }
     }
     m->buttons = buttons & 7;
     m->pending_mask |= event & m->mask;
@@ -222,6 +233,8 @@ int dosvm_mouse_bios(struct dosvm *v, struct v86_frame *f)
     struct dosvm_mouse *m = &v->mouse;
     unsigned fn = (uint16_t)f->tf.eax;
     if (fn == 3 || fn == 5 || fn == 6 || fn == 0xB) mouse_polled(v); /* readers of position, buttons, mickeys */
+    if (fn == 3) v->input_audit.unread = 0;   /* fx-stuckfire: every button's state was read */
+    else if ((fn == 5 || fn == 6) && (uint16_t)f->tf.ebx < 3) v->input_audit.unread &= (uint8_t)~(1u << (uint16_t)f->tf.ebx);
     switch (fn) {
     case 0: case 0x21:
         dosvm_mouse_init(v); mouse_low(&f->tf.eax, 0xFFFF); mouse_low(&f->tf.ebx, 3); return 0;
@@ -295,6 +308,14 @@ int dosvm_mouse_bios(struct dosvm *v, struct v86_frame *f)
             saved.motion_y=mouse_clamp(saved.motion_y,-32768,32767);
             saved.fraction_x%=saved.ratio_x; saved.fraction_y%=saved.ratio_y;
             saved.pending_mask=0; saved.callback_wheel=0;
+            /* fx-stuckfire: the button status is the device's, not a
+             * setting. A mouse packet carries every button's level, so a
+             * driver's restored copy is corrected by the next packet; the
+             * host here reports transitions only. Restoring a status saved
+             * while a button was down, after its release, left the button
+             * pressed for every later 03h read. Keep the live state. */
+            if (saved.buttons!=m->buttons) v->input_audit.restore_kept++;
+            saved.buttons=m->buttons;
             if (saved.mask && !mouse_handler_live(v,saved.callback_cs,saved.callback_ip)) {
                 saved.mask=0; saved.callback_cs=saved.callback_ip=0;
             }
@@ -340,6 +361,7 @@ int dosvm_mouse_dispatch(struct dosvm *v, struct v86_frame *f)
     mouse_low(&f->tf.ecx, mouse_coord(v,m->x)); mouse_low(&f->tf.edx, mouse_coord(v,m->y));
     mouse_low(&f->tf.esi, m->motion_x); mouse_low(&f->tf.edi, m->motion_y);
     m->pending_mask = 0;
+    v->input_audit.unread = 0;   /* fx-stuckfire: the callback carries every press/release bit */
     mouse_dispatched(v);
     v86_set_vif(&v->monitor, false); v->monitor.state = V86_RUNNING;
     f->tf.eflags &= ~(V86_TF | 0x400u); /* clean callback DF */

@@ -1,5 +1,6 @@
 /* fx-l10n apps: the Calculator (Standard with its View menu, Scientific) in the
  * language of the environment. SPDX-License-Identifier: MIT */
+#include "../../desktop/present_stub.h"
 #include "calc.h"
 #include "acc_test.h"
 int main(int argc, char **argv)

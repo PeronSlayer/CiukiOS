@@ -9,6 +9,24 @@ from .test_desktop import ROOT, SHELL_SOURCES, load, CONTROL_INCLUDES
 from .frame_review import capture
 
 
+def build_fixture(work, env, substitute=None):
+    work.mkdir(parents=True, exist_ok=True)
+    binary = work / 'v3-test'
+    sources = [ROOT / 'apps/desktop' / n for n in ('protocol.c', 'client.c', 'input.c', 'compositor.c', 'theme.c')]
+    sources += SHELL_SOURCES
+    sources += [ROOT / 'apps/libdeskui' / n for n in ('icons.c', 'icon_map.c', 'iconx.c', 'fileicon.c', 'v3.c')]
+    sources += [ROOT / 'tests/host/desktop' / n for n in ('fake.c', 'v3_test.c')]
+    sources += [ROOT/'tests/host/fullscreen_model_client.c']
+    if substitute:  # fx-modeseam round 2: an earlier revision of a desktop unit (comparison builds)
+        sources = [substitute.get(source, source) for source in sources]
+    subprocess.run(['cc', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-include',
+                    str(ROOT / 'tests/host/desktop/replay_base.h'), '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                    '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                    '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'),
+                    *(str(s) for s in sources), '-ldl', '-o', str(binary)], check=True, env=env)
+    return binary
+
+
 class DesktopV3Tests(unittest.TestCase):
     def test_protocol_lifecycle_input_shell_and_frames(self):
         out = ROOT / 'build/codex/f5-09-frames'
@@ -19,19 +37,13 @@ class DesktopV3Tests(unittest.TestCase):
         converter = load('v3_portrait', ROOT / 'apps/desktop/convert_portrait.py')
         portrait.write_bytes(converter.convert(ROOT / 'assets/brand/ciuki-logo.png'))
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
-        binary = work / 'v3-test'
-        sources = [ROOT / 'apps/desktop' / n for n in ('protocol.c', 'client.c', 'input.c', 'compositor.c', 'theme.c')]
-        sources += SHELL_SOURCES
-        sources += [ROOT / 'apps/libdeskui' / n for n in ('icons.c', 'icon_map.c', 'iconx.c', 'fileicon.c', 'v3.c')]
-        sources += [ROOT / 'tests/host/desktop' / n for n in ('fake.c', 'v3_test.c')]
-        subprocess.run(['cc', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-include',
-                        str(ROOT / 'tests/host/desktop/replay_base.h'), '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                        '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
-                        '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'),
-                        *(str(s) for s in sources), '-o', str(binary)], check=True, env=env)
+        binary = build_fixture(work, env)
         result = subprocess.run([str(binary), str(portrait), str(out)], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS fx-ddraw8 LEASE_EVENT', result.stdout)
+        self.assertIn('PASS fx-glerror desktop:', result.stdout)
+        self.assertIn('PASS fx-hlblack3 holder dialog:', result.stdout)
+        self.assertIn('PASS fx-hlquit CDS holder dialog:', result.stdout)
         self.assertIn('RESULT fx-w32resize desktop failures=0', result.stdout)   # fx-w32resize
         self.assertIn('PASS fx-w32resize desktop:', result.stdout)
         self.assertIn('PASS fx-mouseaccel volatile mouse tuple/speed', result.stdout)
@@ -60,6 +72,7 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-ghl: a program that reads nothing', result.stdout)
         self.assertIn('PASS fx-t23logs X1 desktop:', result.stdout)
         self.assertIn('PASS fx-xprocwin round 2 foreground lock', result.stdout)
+        self.assertIn('PASS fx-fglock fullscreen:', result.stdout)
         self.assertIn('PASS fx-hlupd12u foreground: a program the shell started', result.stdout)
         self.assertIn('PASS fx-xprocwin round 3: programs\' Win32 menus are active menus', result.stdout)
         self.assertIn('PASS fx-xprocwin round 4: USER\'s caption frame is the desktop\'s at 96/120/144 DPI', result.stdout)
@@ -76,6 +89,9 @@ class DesktopV3Tests(unittest.TestCase):
                 self.assertEqual(len(data), 800 * 600 * 4)
                 record[name] = hashlib.sha256(data).hexdigest()
                 capture('f5-09-' + name, data, 800, 600)
+        # fx-resize (2026-12-09): ten frames (overlapped, topmost, alt-tab-committed, alt-enter, ctrl-alt-del in both
+        # themes) re-pinned for the sizing border without a grip; old/new differ only in the 11x11 box of a window's
+        # bottom right frame corner (293,238 or 313,262). docs/validation/fx-resize.md.
         goldens = ROOT / 'tests/host/desktop/v3-goldens.json'
         self.assertEqual(record, json.loads(goldens.read_text()))
 
@@ -185,7 +201,7 @@ class DesktopV3Tests(unittest.TestCase):
         icons = load('v3_control_icons', ROOT / 'tests/host/desktop/icon_assets.py')
         ft = load('v3_control_ft', ROOT / 'sdk/freetype/build.py')
         library = ft.host()
-        sources = ['tests/host/desktop/v3_control_test.c', 'apps/control/app.c', 'src/kernel/lib/sha256.c', 'apps/desktop/power_policy.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c',
+        sources = ['tests/host/desktop/v3_control_test.c', 'apps/control/app.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c', 'src/kernel/lib/sha256.c', 'apps/desktop/power_policy.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c',
                    'apps/control/fonts.c', 'sdk/libfont/font.c', 'apps/libdeskui/text_ttf.c', 'apps/desktop/protocol.c',
                    *(f'apps/desktop/{n}.c' for n in ('settings', 'sounds', 'wallpaper', 'image', 'compositor', 'theme')),
                    *(f'apps/libdeskui/{n}.c' for n in ('draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg', 'textarea', 'icons', 'icon_map', 'iconx', 'fileicon'))]

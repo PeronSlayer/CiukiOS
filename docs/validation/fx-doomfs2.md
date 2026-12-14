@@ -1,7 +1,7 @@
 # DOOM full-screen sound load (fx-doomfs2)
 
 Research and implementation record, 2026-10-26. Directive:
-`docs/directives/fx-doomfs2.md`. Host evidence only.
+`docs/directives/fx-doomfs2.md` (in git history). Host evidence only.
 
 ## Sources and implementation decision
 

@@ -167,6 +167,12 @@ static int default_exception(struct dosvm *v, struct v86_frame *f, unsigned n)
  * PM entries. Switching back to hstack would overwrite registers pushed
  * there before the client switched away (DOOM's LSS ESP,[EDX+8]).
  * Research: docs/validation/2026-10-15-f3-23-pm-irq-stack.md. */
+/* fx-duke3dperf round 2: per-step host instruction marks of the PM IRQ
+ * delivery (tests/host/dosvm_exit_bench.c defines DPMI_DELIVER_PROBE); the
+ * kernel compiles them out. */
+#ifndef DPMI_DELIVER_PROBE
+#define DPMI_DELIVER_PROBE(step) ((void)0)
+#endif
 static int handler_frame(struct dosvm *v, const struct v86_frame *f,
                          struct v86_frame *n, const uint32_t *frame, unsigned words)
 {
@@ -182,13 +188,23 @@ static int handler_frame(struct dosvm *v, const struct v86_frame *f,
     uint16_t ss = nested ? (uint16_t)f->tf.user_ss : DPMI_HOST_SS;
     struct dpmi_seg seg;
     if (!dpmi_seg(v, ss, &seg) || (ss & 3) != 3 || seg.dpl != 3) return -EFAULT;
+    DPMI_DELIVER_PROBE(14);
     uint32_t top = nested ? (seg.big ? f->tf.user_esp : (uint16_t)f->tf.user_esp) : d->lock_top;
     unsigned w = dpmi_width(v), bytes = words * w;
     if (top < bytes || (ss == DPMI_HOST_SS && top - bytes < DPMI_HSTACK_RESERVE)) return -ENOSPC;
     uint32_t esp = top - bytes, lin;
     if (!dpmi_ptr(v, ss, esp, bytes, true, &lin)) return -EFAULT;
-    for (unsigned i = 0; i < words; i++)
-        if (dosvm_write(v, lin + i * w, &frame[i], w)) return -EFAULT;
+    DPMI_DELIVER_PROBE(15);
+    /* fx-duke3dperf round 2: the frame is one store of its validated range
+     * (dpmi_ptr above), not one guarded copy per word: each dosvm_write
+     * translates and checks its range again (host model: 1336 of the 9402
+     * instructions of Duke Nukem 3D's timer exit went to the three calls of
+     * one PM IRQ 0 frame). Same bytes, same order, the same EFAULT. */
+    uint8_t bytes_out[8 * 4];   /* the largest frame: an exception's eight words */
+    if (bytes > sizeof(bytes_out)) return -EFAULT;
+    for (unsigned i = 0; i < words; i++) memcpy(bytes_out + i * w, &frame[i], w); /* little-endian words */
+    if (dosvm_write(v, lin, bytes_out, bytes)) return -EFAULT;
+    DPMI_DELIVER_PROBE(16);
     n->tf.user_ss = ss;
     n->tf.user_esp = nested && !seg.big ? (f->tf.user_esp & 0xFFFF0000u) | esp : esp;
     if (ss == DPMI_HOST_SS) d->lock_top = esp & ~3u;
@@ -376,8 +392,10 @@ int dpmi_enter_pm_handler(struct dosvm *v, struct v86_frame *f, uint8_t vector, 
     struct dpmi *d = &v->dpmi;
     struct dpmi_vec h = d->vec[vector];
     if (!dpmi_handler_live(v, h)) { d->stats.stale++; return -EFAULT; }
+    DPMI_DELIVER_PROBE(11);
     struct dpmi_record *r;
     if (dpmi_push_record(v, f, DPMI_REC_PMINT, &r)) return -ENOSPC;
+    DPMI_DELIVER_PROBE(12);
     r->vector = vector;
     r->flags = flags;
     uint32_t frame[3] = {(flags & DPMI_RF_HWINT) ? DPMI_PM_IRQRET : DPMI_PM_SOFTRET, DPMI_HOST_CS,
@@ -386,6 +404,7 @@ int dpmi_enter_pm_handler(struct dosvm *v, struct v86_frame *f, uint8_t vector, 
     if (v->frame_pm) n = *f;
     else { memset(&n, 0, sizeof(n)); dpmi_gprs(&n, f); }
     int e = handler_frame(v, f, &n, frame, ARRAY_SIZE(frame));
+    DPMI_DELIVER_PROBE(13);
     if (e) { dpmi_unwind(v, d->depth - 1); return e; }
     r->arg[0] = n.tf.user_esp + 3 * dpmi_width(v);
     n.tf.cs = h.sel;
@@ -2241,16 +2260,24 @@ int dpmi_to_real_call(struct dosvm *v, struct v86_frame *f, uint16_t cs, uint16_
 int dpmi_deliver(struct dosvm *v, struct v86_frame *f)
 {
     struct dpmi *d = &v->dpmi;
+    DPMI_DELIVER_PROBE(0);
     dpmi_irq_resync(v, f);
+    DPMI_DELIVER_PROBE(1);
     dosvm_irq_release(v);
+    DPMI_DELIVER_PROBE(2);
     return_resume(v, f);
+    DPMI_DELIVER_PROBE(3);
     if (v->frame_pm) armed_observe(v, f);
+    DPMI_DELIVER_PROBE(4);
     if_recovery_prepare(v, f);
+    DPMI_DELIVER_PROBE(5);
     if (!v86_vif(&v->monitor) || v->monitor.shadow || d->shadow) return 0;
     dpmi_flags_boundary(v, f);      /* fx-tfleak: before the frame is saved, also after a forced restore */
+    DPMI_DELIVER_PROBE(6);
     uint32_t flags = irq_save();
     dosvm_pic_cascade(&v->monitor);
     int irq = dosvm_pic_pending(&v->monitor);
+    DPMI_DELIVER_PROBE(7);
     if (irq < 0) { irq_restore(flags); return 0; }
     uint8_t vector = (uint8_t)(v->monitor.pic[irq >> 3].base + (irq & 7));
     struct dpmi_vec h = d->vec[vector];
@@ -2269,6 +2296,7 @@ int dpmi_deliver(struct dosvm *v, struct v86_frame *f)
         return -ENOSPC;                 /* nesting exhausted: this VM only */
     }
     if (return_unstep(v, f, false)) d->return_replan = true;
+    DPMI_DELIVER_PROBE(8);
     /* Construct the complete frame before INTA. Keep arbitration and
      * commit in one bounded IRQ-disabled transaction: a rejected handler
      * or stack must leave the request pending, with no orphan ISR bit or
@@ -2276,6 +2304,7 @@ int dpmi_deliver(struct dosvm *v, struct v86_frame *f)
     int e;
     if (!hooked) e = dpmi_to_real_int(v, f, DPMI_REC_REFLECT, (uint8_t)(h.off - DPMI_PM_INT), DPMI_RF_HWINT);
     else e = dpmi_enter_pm_handler(v, f, vector, DPMI_RF_HWINT);
+    DPMI_DELIVER_PROBE(9);
     if (!e) {
         struct dpmi_record *r = &d->rec[d->depth - 1];
         dosvm_isr_begin(v, r, (unsigned)irq);
@@ -2289,6 +2318,7 @@ int dpmi_deliver(struct dosvm *v, struct v86_frame *f)
         v->trace.injected_eip = f->tf.eip;
     }
     irq_restore(flags);
+    DPMI_DELIVER_PROBE(10);
     if (e && hooked && !dpmi_handler_live(v, h))
         dpmi_trace_irq_target(v, f, "pm_irq_invalid", vector, h);
     if (!irq && !e && (g_boot.flags & CBI_F_VERBOSE))

@@ -3,6 +3,7 @@
 #define W32_GDI_INTERNAL_H
 #include <w32/gdi32.h>
 #include <w32/services.h>
+#include <w32/teb_thread.h>
 #define GDI_LIMIT 32767
 #define GDI_MAX_RECTS 32768u
 enum {
@@ -89,6 +90,7 @@ struct dc {
   int has_visible, has_shape;
   POINT origin, screen_origin;
   void (*damage)(void *, const RECT *);
+  void (*written)(void *, const RECT *);
   void *opaque;
   void *printer; /* G31 printer lifecycle, independent of saved DC state. */
   struct gdi_recorder *record; /* f5-20B: a metafile DC records its calls */
@@ -96,10 +98,10 @@ struct dc {
    * coordinates like the damage rectangles; empty when right <= left. */
   RECT bounds;
   int bounds_enabled;
-  /* fx-hlrun: the screen DC of GetDC(NULL) (w32_gdi_display_dc): a memory
-   * DC without pixels that stands for the display device, so bitmaps made
-   * compatible with it take the display's format. */
+  /* Screen device identity and logical bounds are independent of its
+   * placeholder raster target; no composed-screen access is provided. */
   int display;
+  uint8_t display_bits[4];
   struct gdi_path *path;
   int (W32API *abort_proc)(HDC, int);
 };
@@ -140,13 +142,84 @@ void gdi_free(void *, DWORD);
 void *gdi_alloc_pages(DWORD);
 void gdi_free_pages(void *, DWORD);
 void gdi_lock(void);
+void gdi_resident_end_call(void);
+int gdi_resident_flush(const struct w32_dib *);
+void gdi_resident_damage(const struct w32_dib *, const RECT *);
 void gdi_unlock(int *);
+/* Private conversion CPU attribution; the kernel snapshots the calling
+ * task's user/kernel ticks. No clock or object metadata is shared here. */
+int gdi_conversion_begin(unsigned);
+void gdi_conversion_end(int *);
+/* fx-safedisc round 7: the uncontended GDI lock in the caller.
+ *
+ * SafeDisc 2.x disassembles every named export of KERNEL32, USER32 and
+ * GDI32 and fails when 60 % or more of them call within their first eight
+ * instructions (Wine bugs 10273, 27349); 256 GDI32 exports opened with the
+ * call to gdi_lock (81 % of them, fx-safedisc round 6). GDI_GUARD now takes
+ * a free lock or a recursion in the caller with gdi_lock's first two steps
+ * and their rules: the thread id is TEB.ClientId.UniqueThread (the
+ * thread_id service of a process, services/ciuki.c tid), 0 counted as 1;
+ * the owner word equal to it adds one level; a free word (0) taken by a
+ * compare-and-swap starts at depth 1. Anything else calls gdi_lock, whose
+ * body is unchanged and re-runs both steps before it waits. A nested
+ * release only lowers the depth; the outermost one is gdi_unlock, whose
+ * body (resident end, release, wake of a counted waiter, the USER hook)
+ * is unchanged. Host models with stand-in gdi_lock/gdi_unlock keep the
+ * calls; the production host tests opt in with W32_LOCK_INLINE. */
+extern volatile DWORD gdi_lock_owner;
+extern unsigned gdi_lock_depth;
+#if !defined(W32_HOST_MODEL) || defined(W32_LOCK_INLINE)
+static inline __attribute__((always_inline)) DWORD gdi_self(void) {
+#ifdef W32_HOST_MODEL
+  const struct w32_services *s = w32_get_services();
+  DWORD tid = s->thread_id ? s->thread_id(s->opaque) : 1;
+#else
+  DWORD tid = w32_teb_thread_id(); /* TEB.ClientId.UniqueThread (w32/teb_thread.h) */
+#endif
+  return tid ? tid : 1;
+}
+static inline __attribute__((always_inline)) void gdi_enter(void) {
+  DWORD tid = gdi_self(), held = __atomic_load_n(&gdi_lock_owner, __ATOMIC_ACQUIRE);
+  if (held == tid) {
+    gdi_lock_depth++;
+    return;
+  }
+  if (__builtin_expect(!held && __sync_bool_compare_and_swap(&gdi_lock_owner, 0, tid), 1)) {
+    gdi_lock_depth = 1;
+    return;
+  }
+  gdi_lock();
+}
+static inline __attribute__((always_inline)) void gdi_leave(int *unused) {
+  if (__builtin_expect(gdi_lock_depth != 1, 0)) {
+    gdi_lock_depth--;
+    return;
+  }
+  gdi_unlock(unused);
+}
+#define GDI_GUARD                                                              \
+  int gdi_guard __attribute__((cleanup(gdi_leave))) = (gdi_enter(), 0)
+#else
 #define GDI_GUARD                                                              \
   int gdi_guard __attribute__((cleanup(gdi_unlock))) = (gdi_lock(), 0)
+#endif
+int gdi_lock_held(void); /* fx-hltrain */
+void gdi_outside_lock(void (*lookup)(void)); /* fx-hltrain round 2: loader lookups never under GDI's lock */
 struct object *gdi_object(HGDIOBJ, unsigned);
 struct object *gdi_new(unsigned, HGDIOBJ *);
 struct dc *gdi_dc(HDC);
 struct w32_dib *gdi_target(struct dc *);
+struct w32_dib *gdi_target_raw(struct dc *);
+typedef int (W32API *gdi_resident_call)(void *, unsigned, const RECT *, const void *, const POINT *, DWORD);
+BOOL W32API w32_gdi_resident_surface(const void *, gdi_resident_call, void *);
+int gdi_resident_overwrite(const struct w32_dib *);
+int gdi_resident_read(const struct w32_dib *);
+void gdi_resident_reset(void);
+int gdi_resident_written(const struct w32_dib *, const RECT *);
+int gdi_resident_fill(struct w32_dib *, const RECT *, DWORD);
+/* STORED remains true if CPU staging was written before a refused upload. */
+int gdi_resident_copy_written(struct w32_dib *, const RECT *, const struct w32_dib *, POINT, int *stored);
+int gdi_resident_copy(struct w32_dib *, const RECT *, const struct w32_dib *, POINT);
 void gdi_ref(HGDIOBJ, int);
 int gdi_region_copy(struct region *, const struct region *);
 void gdi_region_free(struct region *);
@@ -162,8 +235,35 @@ void gdi_clip_rects(struct dc *, RECT, void (*)(void *, const RECT *), void *);
 int gdi_transform(struct dc *, POINT *, int, int);
 RECT gdi_rect(struct dc *, RECT);
 void gdi_damage(struct dc *, RECT);
+void gdi_damage_bounds(struct dc *, RECT); /* conservative API bounds only */
+/* R is already clipped, and every pixel in it has actually been stored. */
+void gdi_written(struct dc *, RECT);
+/* The resident engine already handled staging/upload coherence. */
+void gdi_native_written(struct dc *, RECT);
+/* Sparse primitives already submit conservative damage at completion.
+ * Exact store spans renew progress without resubmitting each pixel row. */
+void gdi_span_written(struct dc *, RECT);
+/* Sparse raster loops coalesce adjacent stores into exact horizontal spans.
+ * Cleanup reports the last span on every return, including failures. */
+struct gdi_write { struct dc *dc; RECT span; };
+static inline void gdi_write_end(struct gdi_write *w) {
+  if (w->span.left>=w->span.right) return;
+  gdi_span_written(w->dc,w->span);
+  w->span=(RECT){0};
+}
+static inline void gdi_write_pixel(struct gdi_write *w, int x, int y) {
+  if (!w->dc) return;
+  if (w->span.top==y && w->span.right==x && w->span.left<w->span.right)
+    w->span.right++;
+  else {
+    gdi_write_end(w);
+    w->span=(RECT){x,y,x+1,y+1};
+  }
+}
+#define GDI_WRITE(d) struct gdi_write written __attribute__((cleanup(gdi_write_end))) = {(d),{0}}
 void gdi_repaint(struct dc *, RECT); /* damage without drawing bounds */
-unsigned gdi_display_bpp(void); /* fx-hlrun: bits per pixel of the display */
+void gdi_display_layout(struct w32_dib *); /* dimensions, depth and masks; no pixels */
+RECT gdi_dc_bounds(struct dc *); /* logical device extent, independent of backing storage */
 DWORD gdi_color(COLORREF);
 DWORD gdi_resolve_color(struct dc *, COLORREF);
 DWORD gdi_encode_color(struct dc *, COLORREF);
@@ -171,6 +271,34 @@ DWORD gdi_device_bpp(struct dc *);
 void gdi_brush_pattern(struct dc *, struct w32_dib *, void *);
 COLORREF gdi_colorref(DWORD);
 int gdi_fill(struct dc *, RECT, HBRUSH, int);
+int gdi_fill_value(struct dc *, RECT, DWORD); /* fx-hltrain round 2 */
+/* fx-hltrain round 2: the requests that reach the per-pixel engine, named
+ * (objects.c gdi_slow_note; one "[gdi32] slow" line a second at most). */
+enum gdi_slow {
+  GDI_SLOW_KEY,      /* colour key (TransparentBlt, GdiTransparentBlt) */
+  GDI_SLOW_COVERAGE, /* RLE coverage (skipped pixels keep the destination) */
+  GDI_SLOW_MIRROR,   /* negative extents */
+  GDI_SLOW_SHRINK,   /* shrinking outside COLORONCOLOR (sampled averages) */
+  GDI_SLOW_HALFTONE, /* HALFTONE with a size change */
+  GDI_SLOW_OUTSIDE,  /* source rectangle partly outside its bitmap */
+  GDI_SLOW_OVERLAP,  /* source and destination share storage */
+  GDI_SLOW_DEPTH,    /* a 1- or 4-bit destination */
+  GDI_SLOW_STRETCH_ROP, /* a raster operation with a size change */
+  GDI_SLOW_ROP,      /* a raster operation the row engine refused */
+  GDI_SLOW_COPY,     /* a plain copy the row paths refused for another reason */
+  GDI_SLOW_MASKBLT,  /* MaskBlt: two per-pixel passes over a copy of the source */
+  GDI_SLOW_DIBITS,   /* SetDIBits/GetDIBits pixel by pixel */
+  GDI_SLOW_BRUSH,    /* a pattern or hatch fill pixel by pixel */
+  GDI_SLOW_COUNT
+};
+struct gdi_slow_request {
+  unsigned rop, mode, source_bpp;
+  int width, height, source_width, source_height;
+};
+uint64_t gdi_slow_begin(void);
+void gdi_slow_note(enum gdi_slow, uint64_t began, struct dc *, const struct gdi_slow_request *);
+unsigned gdi_slow_calls(enum gdi_slow); /* since the process started (tests) */
+extern int gdi_text_rows;                     /* fx-hltrain round 2: 0 keeps the per-pixel text reference */
 int gdi_brush_pixel(struct dc *, HBRUSH, int, int, DWORD *);
 BOOL gdi_blt(struct dc *, int, int, int, int, const struct w32_dib *, int, int,
              int, int, DWORD, int64_t);
@@ -197,6 +325,10 @@ extern int gdi_wine_engine;
 int gdi_wine_alpha(struct dc *, RECT, const struct w32_dib *, int, int, DWORD);
 /* Private source coverage: set bits mark pixels written by RLE runs. */
 BOOL gdi_dib_blt_covered(struct w32_dib *, int, int, int, int,
+    const struct w32_dib *, int, int, int, int, unsigned, unsigned,
+    const struct w32_dib *, POINT, DWORD, int64_t,
+    int (*)(void *, int, int), void *, const struct w32_dib *);
+BOOL gdi_dib_blt_written(struct dc *, struct w32_dib *, int, int, int, int,
     const struct w32_dib *, int, int, int, int, unsigned, unsigned,
     const struct w32_dib *, POINT, DWORD, int64_t,
     int (*)(void *, int, int), void *, const struct w32_dib *);
@@ -235,6 +367,11 @@ struct gdi_recorder;
 int gdi_record(struct dc *, unsigned function, const int16_t *params,
                unsigned count);
 int gdi_record_select(HDC, struct dc *, HGDIOBJ);
+/* fx-pointprint c36: SetDCBrushColor/SetDCPenColor on a metafile DC (metafile.c): -1 when the DC records a Windows metafile
+ * (the call fails with CLR_INVALID, as Windows), else 0 after recording what an enhanced metafile records. */
+int gdi_record_dc_color(struct dc *, int pen, COLORREF);
+int gdi_stock_index(HGDIOBJ);   /* fx-pointprint c35: GetStockObject index of a stock object, else -1 (objects.c) */
+HGDIOBJ gdi_dc_brush_stock(void);   /* fx-uiperf: the DC_BRUSH stock handle, no lock (objects.c) */
 int gdi_record_text(struct dc *, int, int, unsigned, const RECT *,
                     const void *, unsigned, const int *, int);
 int gdi_record_poly(struct dc *, unsigned function, const POINT *,

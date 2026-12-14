@@ -13,6 +13,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDENS = ROOT / "tests/host/desktop/interaction-goldens.json"
+# fx-resize (2026-12-09): 35 frames re-recorded (CIUKI_RECORD_INTERACTION=1) for the sizing border without a grip.
+# Old/new region review: every difference is the frame grip's ridges at a window's bottom right corner (11x11 boxes;
+# 24x21 in maximize-outline, where the animation scales the frame); docs/validation/fx-resize.md.
+# fx-u13integ2 / fx-u13anim: motion captures sample 75 ms of playback after
+# real preparation turns, rather than spending playback time on preparation.
 
 
 def replay(reference=False):

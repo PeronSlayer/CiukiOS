@@ -351,6 +351,13 @@ BOOL W32API SetPrinterW(void *, DWORD, void *, DWORD);
 BOOL W32API GetPrinterDriverA(void *, char *, DWORD, void *, DWORD, DWORD *);
 BOOL W32API GetPrinterDriverW(void *, WCHAR *, DWORD, void *, DWORD, DWORD *);
 /* fx-inst-sysfacts round 2: Windows 98 SE WINSPOOL deletions and driver directory. */
+/* fx-pointprint continuation 19: Point and Print through the session's Printers program (printing.c, W32R_PRINT_CONNECT). */
+BOOL W32API AddPrinterConnectionA(char *);
+BOOL W32API AddPrinterConnectionW(WCHAR *);
+BOOL W32API AddPrinterDriverA(char *, DWORD, void *);
+BOOL W32API AddPrinterDriverW(WCHAR *, DWORD, void *);
+BOOL W32API AddPrinterDriverExA(char *, DWORD, void *, DWORD);
+BOOL W32API AddPrinterDriverExW(WCHAR *, DWORD, void *, DWORD);
 BOOL W32API DeletePrinter(void *);
 BOOL W32API DeletePrinterDriverA(char *, char *, char *);
 BOOL W32API DeletePrinterDriverW(WCHAR *, WCHAR *, WCHAR *);

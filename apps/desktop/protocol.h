@@ -85,9 +85,20 @@
  * goes: Win32 tooltips_class32 without TTS_NOFADE, libdeskui tooltip pop-ups; window-animations.md
  * section 8). POPUP only, never with DESKTOP or MODAL. It is no frame bit: the frame code ignores it. */
 #define DESK_V3_TIP 262144u
+/* DS_SYSMODAL/MB_SYSTEMMODAL: an error composed over a retained exclusive
+ * drawable. Distinct from ordinary WS_EX_TOPMOST notifications. */
+#define DESK_V3_SYSTEM_MODAL 524288u
+/* lead 2026-12-10 (owner: a Win32 message box could be resized and maximised): a captioned Win32 window
+ * carries its WS_THICKFRAME, WS_MINIMIZEBOX and WS_MAXIMIZEBOX as Windows 98 draws and hit-tests them
+ * (Microsoft Learn, Window Styles: WS_THICKFRAME "has a sizing border"; WS_MINIMIZEBOX/WS_MAXIMIZEBOX
+ * "has a minimize/maximize button"): FIXED = no sizing border, NOMINBOX/NOMAXBOX = no such button. */
+#define DESK_V3_FIXED 1048576u
+#define DESK_V3_NOMINBOX 2097152u
+#define DESK_V3_NOMAXBOX 4194304u
 #define DESK_V3_ICON_ABOUT 256u /* DESK_V3_WINDOW_ICON: the icon is for the next About window (size field 32|256) */
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
-#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON|DESK_V3_TIP)
+#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON|DESK_V3_TIP|DESK_V3_SYSTEM_MODAL|\
+                        DESK_V3_FIXED|DESK_V3_NOMINBOX|DESK_V3_NOMAXBOX)
 /* The width of a POPUP's captionless frame on each side. */
 static inline int desk_popup_border(uint32_t style)
 {
@@ -109,6 +120,14 @@ static inline int desk_popup_border(uint32_t style)
  * the activation of ShowWindow/SetWindowPos (ReactOS co_WinPosSetWindowPos
  * activates through co_IntSetForegroundWindow) do not. */
 #define DESK_V3_ACTIVATE_QUIET 2u
+/* Extended DESK_V3_FLASH uses the Win32 FLASHWINFO flag values. */
+#define DESK_FLASH_STOP 0u
+#define DESK_FLASH_CAPTION 1u
+#define DESK_FLASH_TRAY 2u
+#define DESK_FLASH_ALL 3u
+#define DESK_FLASH_TIMER 4u
+#define DESK_FLASH_TIMERNOFG 12u
+#define DESK_FLASH_MASK 15u
 #define DESK_V3_CREATE_STATE_VERSION 1u
 #define DESK_V3_CAPTURE 1u
 #define DESK_V3_CLIP 2u
@@ -116,6 +135,8 @@ static inline int desk_popup_border(uint32_t style)
 #define DESK_V3_HIDDEN 8u
 /* Internal CDS preflight: one carrier-to-drawable focus handoff. */
 #define DESK_V3_LEASE_CARRIER 2u
+/* USER associates an actual CDS borrower without a mode switch or focus. */
+#define DESK_V3_LEASE_BORROW 3u
 /* fx-alttab: LEASE request bit, with action 1 or 2 (v3 only): the program
  * set DirectDraw's exclusive mode with DDSCL_NOWINDOWCHANGES ("DirectDraw is
  * not allowed to minimize or restore the application window on
@@ -126,6 +147,12 @@ static inline int desk_popup_border(uint32_t style)
  * a deactivated exclusive-mode program (Wine 10.0 wined3d swapchain.c
  * wined3d_swapchain_activate: ShowWindow(SW_MINIMIZE)). */
 #define DESK_V3_LEASE_KEEP_WINDOW 4u
+/* An independent request (action 1) made under ChangeDisplaySettings keeps
+ * CDS composition policy even when its render layout differs from preflight. */
+#define DESK_V3_LEASE_CDS 8u
+/* Explicit ChangeDisplaySettings(NULL): restore now, no release grace.
+ * V3 only, zero dimensions/depth, authenticated to the holder process. */
+#define DESK_V3_LEASE_RESTORE 16u
 #define DESK_V3_LEASE_ACTION 3u
 /* USER encodes a captionless WS_EX_TOOLWINDOW as POPUP|NOTASK. Both it
  * and the older captioned TOOL can carry CDS preflight, only unowned. */
@@ -149,7 +176,7 @@ static inline int desk_v3_lease_carrier_valid(uint32_t style, uint32_t owner)
  * CURSOR_BITMAP: id,hot-x,hot-y + one 32x32 ARGB8888 surface fd;
  * POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y (a request
  *   is answered DESK_V3_WINDOW_AT before its RESULT 0, fx-wormsmouse round 6);
- * LEASE: action (0 release,1 request,2 CDS carrier request; a request may add DESK_V3_LEASE_KEEP_WINDOW),w,h,bpp;
+ * LEASE: action (0 release,1 request,2 CDS carrier request,3 associate CDS borrower; requests may add KEEP_WINDOW, action 1 may add CDS),w,h,bpp;
  * RESULT: request-opcode,signed errno; CONFIGURE: w,h,scale,configure-serial,physical-client-x,physical-client-y,show,style;
  * ACTIVATE: focus,active[,opposite-win32-tid] (server extension only); LEASE_EVENT: state,generation,w,h,bpp;
  * additive 72-byte LEASE_EVENT: above + token,fb-generation,mode,scale,
@@ -193,7 +220,10 @@ enum desk_v3_opcode {
      * optional 16x16 ARGB surface iff NIF_ICON. BALLOON: id,title-length,
      * text-length,timeout-ms(low16)|NIIF-kind(high16),title,text.
      * EVENT: id,callback,mouse-message,screen-x,screen-y.
-     * FLASH: invert (0/1). All use the authenticated window tuple. */
+     * FLASH: 4 bytes invert (0/1), 8 bytes invert/zero with a caption-state
+     * reply, or 12 bytes FLASHW flags/count/timeout-ms. Extended RESULTs
+     * carry the previous caption active state (0/1).
+     * All use the authenticated window tuple. */
     DESK_V3_TRAY_ICON = 85, DESK_V3_TRAY_BALLOON = 86, DESK_V3_TRAY_EVENT = 90, DESK_V3_FLASH = 91,
     DESK_V3_HELP = 89, /* G15: server to client, empty payload */
     /* G16 SOUND (MessageBeep): client to desktop, 4 bytes: the toolkit sound
@@ -414,7 +444,14 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
 #define DESK_NATIVE_DETACHED 8u
 #define DESK_NATIVE_VALID 11u
 #define DESK_RESIZABLE 1u
+/* CREATE opts in to the initial hidden-surface acknowledgement. */
+#define DESK_CREATE_FIRST_PAINT 2u
 #define DESK_CONFIGURE_COMMITTED 1u
+/* Initial committed native surface is hidden/erased until its first DAMAGE. */
+#define DESK_CONFIGURE_FIRST_PAINT 4u
+/* fx-resize: a resize proposal (not COMMITTED) of a native window the desktop has maximised (SIZE_MAXIMIZED of
+ * WM_SIZE). libdeskui hides the status bar's size grip while it is set, as comctl32 does for a WS_MAXIMIZE parent. */
+#define DESK_CONFIGURE_MAXIMIZED 2u
 #define DESK_CURSOR_API 1u
 enum desk_cursor_shape {
     DESK_CURSOR_ARROW, DESK_CURSOR_BUSY, DESK_CURSOR_ARROW_BUSY,
@@ -526,8 +563,9 @@ enum desk_opcode {
      *   owner token, name byte count, name (REGISTER only, 1..127 UTF-8).
      *   A PUT with bytes and without DELAYED carries one surface holding the
      *   bytes from offset 0 (desk_clip_dims); other requests carry none.
-     * CLIPBOARD_EVENT (desktop to client): serial (0 unsolicited), kind
-     *   (DESK_CLIP_REPLY..DESTROY), op answered (REPLY) or 0, signed
+     * CLIPBOARD_EVENT (desktop to client): serial (0 unsolicited; WAIT:
+     *   the waiting GET's), kind (DESK_CLIP_REPLY..WAIT), op answered
+     *   (REPLY; WAIT: GET) or 0, signed
      *   result, format, byte count, sequence, owner token, item count,
      *   items: count u32 formats, or count name bytes for a NAME reply.
      *   A successful GET reply with bytes carries one read-only surface. */
@@ -823,8 +861,38 @@ enum desk_opcode {
      * fx-mail round 4: 133, not 130 (DESK_ACCESS_LISTENERS, fx-t23logs X1);
      * 131 DESK_V3_FOREGROUND and 132 DESK_V3_WINDOW_AT belong to fx-xprocwin.
      * tests/host/desk_opcode_unique.py fails when two opcodes share a number. */
-    DESK_URL_OPEN = 133
+    DESK_URL_OPEN = 133,
+    /* fx-filesresident (docs/design/files-explorer-performance.md, round 7):
+     * Files serves every folder window of the session from one resident
+     * process, as Windows 98's single-instance Explorer does. The kernel
+     * passes no message endpoint in a message (channel.c pipe_attachment),
+     * so the process the desktop starts as the resident Files inherits its
+     * host connection (DESK_FILES_HOST_FD) and DESK_FILES_SPARES window
+     * channels (from DESK_FILES_SPARE_FD) and is told so by --host-fds.
+     * The host connection carries only FOLDER_WINDOW, desktop to Files; the
+     * desktop holds no client slot for it and learns the PID from the spawn.
+     * FOLDER_WINDOW (desktop to the host connection, v2, no descriptors): a
+     * new folder window on spare channel `spare`. Header followed by u32
+     * offset, total argument bytes (0..DESK_FOLDER_WINDOW_MAX; 0: no
+     * argument, My Computer, one chunk without bytes), launch serial
+     * (nonzero, the same in every chunk), spare (0..DESK_FILES_SPARES-1,
+     * the same in every chunk), then 0..DESK_ARG_MAX bytes: the program
+     * arguments a spawned Files would have received after its name and
+     * --channel-fd, each followed by one NUL. Ordered chunks begin at offset
+     * zero, as FOLDER_OPEN. Files opens the window on that spare once the
+     * arguments are complete, or closes the spare. A spare serves one
+     * window. 134-137 are DESK_APPEARANCE_SPI and the fx-xprocwin v3 opcodes. */
+    DESK_FOLDER_WINDOW = 140,
+    /* Files-only canonical target, same chunks as FOLDER_OPEN. Opens the
+     * parent with target selected. TASK_RESULT uses request LAUNCH. */
+    DESK_FOLDER_SELECT = 141
 };
+#define DESK_FOLDER_WINDOW_MAX 2200u         /* two words of at most 1,039 path bytes, prefixes and NULs */
+/* fx-filesresident: the resident Files inherits its host connection as DESK_FILES_HOST_FD and DESK_FILES_SPARES window
+ * channels from DESK_FILES_SPARE_FD on (--host-fds=<host>,<first spare>,<count>). */
+#define DESK_FILES_SPARES 8u
+#define DESK_FILES_HOST_FD 4
+#define DESK_FILES_SPARE_FD 5
 #define DESK_URL_OPEN_MAX 2047u             /* the hosted view's URL limit (help_bridge.h CIUKI_HELP_URL_MAX) less its NUL */
 #define DESK_SYSCOLORS_COUNT 29u            /* COLOR_SCROLLBAR (0) .. COLOR_GRADIENTINACTIVECAPTION (28) */
 #define DESK_SYSCOLORS_MASK 0x1fffffffu
@@ -937,7 +1005,11 @@ static inline int desk_setting_value_valid(unsigned section, unsigned value)
  *   Result 0, -ENODEV without a shell or a Desktop folder, -EBUSY while the
  *   machine powers down or a desktop operation runs. */
 enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,
-       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE, DESK_AT_LAST = DESK_AT_SCOPE };
+       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE,
+       DESK_AT_TERMINATE, DESK_AT_LAST = DESK_AT_TERMINATE };
+/* TERMINATE a=pid, b=c=0: forced cleanup of a self-test launch after its
+ * quit failed. Uses the desktop's existing termination authority;
+ * only authenticated selftest clients may request it. No window required. */
 /* Private trial operations: POINTER a=0 move to pixels b,c; a=1/2 left/right
  * button b=0/1 (logical buttons, physical swap accounted for at injection).
  * TARGET a=at_pointer_target b=window c=client x | y<<16; returns i32 x,y.
@@ -1000,9 +1072,17 @@ _Static_assert((DESK_OWNED_STYLES&(DESK_V3_POPUP_BITS|DESK_V3_DESKTOP|DESK_V3_TO
 #define DESK_DOS_MODE_GUEST 2u /* fx-gap61 DOS-9: DOS-window paths */
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
-enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };
+/* fx-explorerperf round 4: WAIT (desktop to the requester of a GET that waits for an asynchronous render, below):
+ * serial = that GET's, op GET, format; no reply limit of the requester's own from then on. */
+enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT, DESK_CLIP_WAIT };
 #define DESK_CLIP_DELAYED 1u   /* PUT: SetClipboardData(format, NULL); owner only, no bytes */
 #define DESK_CLIP_RENDERED 2u  /* PUT: the owner's answer to RENDER; zero bytes declines */
+/* PUT, fx-explorerperf round 4: the owner's answer to RENDER that it renders this delayed format asynchronously (a
+ * shell data object extracting files when asked, IDataObject::GetData). No bytes; owner only, no OPEN needed (as
+ * RENDERED). A GET of the format then waits without DESK_CLIP_RENDER_NS until a RENDERED PUT gives the data, a
+ * zero-byte RENDERED PUT declines it (the GET answers -ENOENT; round 6: the format stays listed, as Windows keeps it after a
+ * WM_RENDERFORMAT that renders nothing, and the next GET asks the owner again) or the owner goes. */
+#define DESK_CLIP_RENDERING 4u
 #define DESK_CLIP_OWNER 1u     /* QUERY reply flags in byte count: the clipboard has an owner */
 #define DESK_CLIP_MINE 2u      /* ... and it is the caller */
 #define DESK_CLIP_NAME_MAX 127u
@@ -1011,7 +1091,16 @@ enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, 
 #define DESK_CLIP_NAMES_MAX 256u               /* registered formats */
 #define DESK_CLIP_ITEM_MAX 16777216u           /* one format: the surface limit */
 #define DESK_CLIP_BYTES_MAX 16777216u          /* all stored formats */
-#define DESK_CLIP_RENDER_NS 2000000000ull      /* WM_RENDERFORMAT answer */
+/* fx-explorerperf round 5 (lead decision 2: follow Windows): an owner that does not answer a RENDER (WM_RENDERFORMAT)
+ * is waited for as long as Windows waits: "Thirty seconds is the longest the clipboard manager will wait for the
+ * clipboard data to be rendered" (Raymond Chen, The Old New Thing, 2022-06-09, "How can I wait more than 30 seconds for
+ * a delay-rendered clipboard format to become rendered?"). No limit once the owner answers RENDERING (round 4); a
+ * runtime whose owner returns without rendering declines at once (a zero-byte RENDERED PUT), as GetClipboardData
+ * returns then. A requester's own reply limit: DESK_CLIP_REPLY_NS for what the desktop answers at once,
+ * DESK_CLIP_GET_REPLY_NS for a GET or DISPLAY, which may wait for the render. */
+#define DESK_CLIP_RENDER_NS 30000000000ull
+#define DESK_CLIP_REPLY_NS 3000000000ull
+#define DESK_CLIP_GET_REPLY_NS (DESK_CLIP_RENDER_NS + DESK_CLIP_REPLY_NS)
 /* Windows clipboard format ids (Winuser.h). */
 #define DESK_CF_TEXT 1u
 #define DESK_CF_BITMAP 2u

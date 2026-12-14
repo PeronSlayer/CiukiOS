@@ -22,6 +22,8 @@ static uint8_t bios[0x20000];
 #define P2V(p) ((void)(p),bios)
 #include "../../src/kernel/drivers/video/matrox/ddx.c"
 static struct resource resources[64];
+static const struct fb_device *stopped_scanout;
+const struct fb_device *fbdev_get(void){return stopped_scanout;}
 static unsigned claim_count,fail_claim,fail_activate,revokes;
 static bool fail_vga_map;
 static void *fail_map;
@@ -132,6 +134,25 @@ int main(void)
     assert(engine.active && engine.cpu_safe && engine.ddx_restore && engine.ops.capabilities(&engine)==3);
     struct fb_rect r={3,4,5,6};assert(!engine.ops.fill_rect(&engine,&r,0xabcdef));
     uint32_t pixel;memcpy(&pixel,chip.fb+(4*640+3)*4,4);assert(pixel==0xabcdef);
+    assert(!matrox_ddx_resident_rows(&engine,512,1536));
+    struct fb_rect back={5,513,9,7},gap={0,490,2,2};
+    assert(!engine.ops.fill_rect(&engine,&back,0x13579b));
+    memcpy(&pixel,chip.fb+513*fb.pitch+5*4,4);assert(pixel==0x13579b);
+    assert(!engine.ops.copy_rect(&engine,&back,5,30));
+    memcpy(&pixel,chip.fb+30*fb.pitch+5*4,4);assert(pixel==0x13579b);
+    assert(engine.ops.fill_rect(&engine,&gap,0)==-EOPNOTSUPP);
+    chip.retrace_toggle=true;
+    assert(engine.ops.flip(&engine,1536-fb.height+1,false)==-EINVAL);
+    assert(!engine.ops.flip(&engine,512,false));
+    assert((chip.mmio[0x1fdf]&15u)==((512u*fb.pitch/8u)>>16));
+    /* Display-start flipping never pans logical cursor coordinates. */
+    assert(!engine.ops.cursor_move(&engine,100,200));
+    assert(reg32(&chip,0x3c0c)==(164u|(8u<<16)|(1u<<24)));
+    engine.ops.panic_home(&engine);assert(!engine.scanout_row && !chip.crtc[0x0c] && !chip.crtc[0x0d]);
+    assert(!engine.ops.cursor_move(&engine,100,200));
+    assert(reg32(&chip,0x3c0c)==(164u|(8u<<16)|(1u<<24)));
+    assert(!matrox_ddx_resident_rows(&engine,0,0));
+    assert(engine.ops.fill_rect(&engine,&back,0)==-EOPNOTSUPP);
     unsigned writes=chip.writes;r.x=-1;assert(engine.ops.fill_rect(&engine,&r,1)==-EOPNOTSUPP && chip.writes==writes);
     struct accel_cursor image={.foreground_rgb=0x112233,.background_rgb=0xaabbcc,.exact_rgb=true};image.mask[0]=image.image[0]=0x80000000;
     assert(!engine.ops.cursor_set(&engine,&image));assert(chip.dac[0xc]==0x11 && chip.dac[8]==0xaa);
@@ -310,6 +331,18 @@ int main(void)
         for(unsigned i=1;i<=claim_count;i++)assert(resources[i].state==RS_RELEASED || !resources[i].generation);
         assert(matrox_ddx_modes.write(0,row,4)==-EIO);
         assert(matrox_ddx_modes.set_mode(0x111)==-EOPNOTSUPP);
+        /* A common stopped transaction supplies a fresh framebuffer
+         * generation; retain the desktop snapshot over both replacements. */
+        struct fb_device stopped=app;stopped.present=false;stopped.handle=0;
+        stopped.generation=8;stopped.size=fb.size;resources[0].generation=8;
+        stopped_scanout=&stopped;
+        assert(!matrox_ddx_modes.set_mode(0x111));
+        assert(!matrox_ddx_modes.publish(&stopped) && stopped.width==640);
+        stopped.present=false;stopped.handle=0;stopped.generation=9;stopped.size=fb.size;
+        resources[0].generation=9;
+        assert(!matrox_ddx_modes.set_mode(0x114));
+        assert(!matrox_ddx_modes.publish(&app) && app.width==800);
+        app.present=true;stopped_scanout=NULL;resources[0].generation=fb.generation;
         memset(&engine,0,sizeof(engine));
         struct fb_device wrong=app;wrong.width=640;
         writes=chip.writes;

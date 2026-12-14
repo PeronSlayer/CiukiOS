@@ -118,6 +118,10 @@ static void suspend_interleave(void)
     struct ciuki_w32_context c;
     CHECK(!ua_read(interleave_thread->process->memory, &c, a.context, sizeof(c)));
     CHECK(c.eax == 42);
+    /* R17: GetThreadContext uses NT's inactive-thread representation,
+     * not the fixed hardware-oriented 0400 returned by Secdrv 3C. */
+    CHECK(c.flags == 0x1003f);
+    for (unsigned n = 0; n < 6; n++) CHECK(!c.debug[n]);
     /* fx-cxfpu: GET with both FP flags returns both saved representations. */
     CHECK(!memcmp(&c.floating, &interleave_thread->w32->context->floating, sizeof(c.floating)));
     CHECK(!memcmp(c.extended, interleave_thread->w32->context->extended, sizeof(c.extended)));

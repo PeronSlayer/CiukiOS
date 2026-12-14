@@ -50,7 +50,7 @@ uint32_t W32API mciSendStringA(const char *s,char *out,uint32_t cap,uintptr_t ca
         return 0;
     }
     if (!strcmp(s,"status cd position")) {
-        snprintf(out,cap,"01:00:00");
+        snprintf(out,cap,"%02u:00:01:74",have_disc==2 ? 2 : 1);
         if (swap_during_position) { swap_during_position=0;have_disc=2; }
         return 0;
     }
@@ -134,6 +134,7 @@ int main(void)
     assert(!advance_pending && !strcmp(displayed,"Audio CD") && loads==before_loads+1);
     assert(device_start(h,IO_POSITION,0));finish();device_poll(h,0);
     assert(loads==before_loads+1); /* unchanged identity does not reload TOC */
+    assert(!strcmp(displayed,"[02] 00:01"));
     /* A failed request can race a replacement as well. Its actual error
      * survives, while the published model must still describe the new disc. */
     assert(device_start(h,IO_POSITION,0));have_disc=1;fail_query="status cd position";

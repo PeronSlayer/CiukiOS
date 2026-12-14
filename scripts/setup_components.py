@@ -39,9 +39,16 @@ def native_catalogue(data, payload_map, optional_records=()):
     lines = data.decode('ascii').splitlines()
     if not lines or lines[0] != 'CIUKICMP1':
         raise ValueError('unsupported Setup catalogue')
-    targets = set()
+    targets, projected = set(), {}
     for i, line in enumerate(lines):
         fields = line.split('\t')
+        if fields[0] == 'U':
+            # fx-safedisc round 8: a user-data record names an F record's
+            # destination; it follows the same projection.
+            if len(fields) != 3 or fields[2].casefold() not in projected:
+                raise ValueError('malformed Setup user-data record')
+            fields[2] = projected[fields[2].casefold()]; lines[i] = '\t'.join(fields)
+            continue
         if fields[0] != 'F':
             continue
         if len(fields) != 6:
@@ -54,13 +61,37 @@ def native_catalogue(data, payload_map, optional_records=()):
                 any(c in target for c in '\r\n\t\\:') or
                 any(p in ('', '.', '..') for p in target[1:].split('/')) or target.casefold() in targets):
             raise ValueError('unsafe/colliding Setup destination')
-        targets.add(target.casefold()); fields[5] = target; lines[i] = '\t'.join(fields)
+        targets.add(target.casefold()); projected[fields[5].casefold()] = target
+        fields[5] = target; lines[i] = '\t'.join(fields)
     return ('\n'.join(lines)+'\n').encode('ascii')
 
 
 def matches(path, entry):
     path, entry = path.casefold(), entry.casefold()
     return path.startswith(entry) if entry.endswith("/") else path == entry
+
+
+def user_data(row):
+    """fx-safedisc round 8: a row's user-data files (WIN.INI).
+
+    Windows 98 Setup creates WIN.INI and programs then edit it (Resource Kit
+    wrkc31_3.htm, wrkc25_5.htm); System File Checker cannot restore such
+    Setup-created INI files (wrkc27_2.htm, "More Information about System
+    File Checker"). A user-data file is a catalogue file installed when
+    absent, never verified and never removed. Exact file paths only, each
+    inside one of the row's own paths.
+    """
+    paths = row.get("user_data", [])
+    if (not isinstance(paths, list) or not all(isinstance(p, str) for p in paths) or
+            len({p.casefold() for p in paths}) != len(paths)):
+        raise ValueError("invalid optional user data: " + row["id"])
+    for path in paths:
+        if (not path.startswith("/") or path.endswith("/") or "*" in path or
+                len(path) >= 250 or any(c in path for c in "\r\n\t\\:") or
+                any(p in ("", ".", "..") for p in path[1:].split("/")) or
+                not any(matches(path, entry) for entry in row["paths"])):
+            raise ValueError("invalid optional user data: " + str(path))
+    return {p.casefold() for p in paths}
 
 
 def catalogue(config, payloads):
@@ -75,7 +106,8 @@ def catalogue(config, payloads):
             visit(dep, seen | {ident})
     for ident in by_id:
         visit(ident, set())
-    files, selected = [], set()
+    kept = {r["id"]: user_data(r) for r in rows}
+    files, selected, verified = [], set(), set()
     for record in sorted(payloads, key=lambda r: r["path"].casefold()):
         owners = [r for r in rows if any(matches(record["path"], p) for p in r["paths"])]
         if len(owners) > 1:
@@ -84,7 +116,24 @@ def catalogue(config, payloads):
             continue
         row = owners[0]
         selected.add(row["id"])
+        if record["path"].casefold() not in kept[row["id"]]:
+            verified.add(row["id"])
         files.append((row["id"], f"F{len(files):07d}.BIN", record))
+    if selected - verified:
+        # Control Panel lists a row by its verified files; user data alone
+        # would make an empty, unremovable row.
+        raise ValueError("optional component has only user data: " + ", ".join(sorted(selected - verified)))
+    # fx-safedisc round 9 (review N2): a row in the catalogue carries every
+    # user-data file it declares. A declared path without its payload would
+    # leave no U record, and a payload that came back would then be verified
+    # and removed as an ordinary file: refuse the drift instead.
+    carried = {}
+    for ident, _, record in files:
+        carried.setdefault(ident, set()).add(record["path"].casefold())
+    for ident in sorted(selected):
+        missing = [p for p in by_id[ident].get("user_data", []) if p.casefold() not in carried[ident]]
+        if missing:
+            raise ValueError("optional user data has no payload: " + ident + " " + ", ".join(missing))
     if len(files) > 16384:
         raise ValueError("optional file count")
     lines = ["CIUKICMP1"]
@@ -115,6 +164,11 @@ def catalogue(config, payloads):
                 len(record["sha256"]) != 64 or any(c not in "0123456789abcdef" for c in record["sha256"])):
             raise ValueError("invalid optional payload size, path length or digest")
         lines.append("\t".join(("F", ident, source, str(record["size"]), record["sha256"], path)))
+    # U records follow every F record, so F numbering and SFC.CMP's bit
+    # indices are unchanged; the kernel's component job ignores them.
+    for ident, source, record in files:
+        if record["path"].casefold() in kept[ident]:
+            lines.append("\t".join(("U", ident, record["path"])))
     return ("\n".join(lines) + "\n").encode("ascii"), files
 
 

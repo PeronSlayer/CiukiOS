@@ -1,6 +1,6 @@
 # fx-sshchk: defects found over SSH on the trial machine (upd12m)
 
-Directive `docs/directives/fx-sshchk.md`. Evidence: `legacy/local/physical/upd12m/sshcmd-check*.txt`
+Directive `docs/directives/fx-sshchk.md` (in git history). Evidence: `legacy/local/physical/upd12m/sshcmd-check*.txt`
 (private, read in place). Host work only, 2026-11-21. Each item names its root cause, its class and
 what the lead checks again over SSH.
 

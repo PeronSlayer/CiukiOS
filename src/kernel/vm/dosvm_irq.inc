@@ -67,13 +67,18 @@ void dosvm_irq_complete(struct dosvm *v, const struct dpmi_record *r)
     irq_restore(flags);
 }
 
-void dosvm_irq_release(struct dosvm *v)
+/* fx-duke3dperf round 2: synced: the caller ran dosvm_pit_sync just
+ * before, with only the BIOS clock in between (dosvm_clock_turn). The time
+ * between the two is taken by the next sync (wall_at did not move), so a
+ * second sync only repeated the clock reads and the 64-bit arithmetic on
+ * every host tick. */
+static void irq_release(struct dosvm *v, bool synced)
 {
     uint32_t flags = irq_save();
     /* No guest ISR can complete while suspended. Keep owed IRQ/PIT state
      * intact until the VM resumes, even after the wall-time guard passes. */
     if (v->fullscreen_parked) { irq_restore(flags); return; }
-    dosvm_pit_sync(v);
+    if (!synced) dosvm_pit_sync(v);
     uint16_t owed = v->irq.owed;
     while (owed) {
         unsigned irq = (unsigned)__builtin_ctz((unsigned)owed);
@@ -94,3 +99,4 @@ void dosvm_irq_release(struct dosvm *v)
     if (v->pit.owed && !dosvm_irq_held(v, 0)) dosvm_pit_advance(v, 0);
     irq_restore(flags);
 }
+void dosvm_irq_release(struct dosvm *v) { irq_release(v, false); }

@@ -82,6 +82,8 @@ upper:
 	@$(CAP) python3 scripts/win32/wine_help.py cached-build
 	@# fx-d3dinteg: Wine 9 graphics lane (wined3d, d3d8, d3d9, wineddraw), cached per archive/patch/recipe
 	@$(CAP) python3 scripts/win32/wine9_d3d.py --cached
+	@# fx-d3d89 round 2: DirectX 8.1 runtime lane (DirectPlay 8, DirectMusic, ...), cached per recipe
+	@$(CAP) python3 scripts/win32/wine_dx81.py cached-build
 
 kernel:
 	@python3 scripts/build_kernel.py

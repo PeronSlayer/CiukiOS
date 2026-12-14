@@ -2,6 +2,7 @@
  * the session language, with the layout_audit.h text-fit audit (fixed disk
  * as in tests/host/desktop/diskmgmt_test.c). usage: diskmgmt_l10n [out-folder]
  * Host review harness; never guest evidence. SPDX-License-Identifier: MIT */
+#include "../desktop/present_stub.h"
 #include "../../../apps/systools/diskmgmt.h"
 #include "layout_audit.h"
 #include <assert.h>
@@ -11,7 +12,7 @@
 static struct dm_snapshot snapshot;
 static int pending, release_job;
 static int begin(void *ctx, const struct dm_request *q) { (void)ctx; (void)q; pending = 1; release_job = 0; return 0; }
-static int poll(void *ctx, struct dm_snapshot *s, int *e, char *l, int *r)
+static int job_poll(void *ctx, struct dm_snapshot *s, int *e, char *l, int *r)
 { (void)ctx; if (!pending || !release_job) return 0; *s = snapshot; *e = 0; *l = 0; *r = 0; pending = 0; return 1; }
 static void settle(struct dm_app *a) { release_job = 1; dmv_poll(a); assert(!a->busy); }
 static unsigned frame(struct dm_app *a, const char *folder, const char *name)
@@ -34,7 +35,7 @@ int main(int argc, char **argv)
     strcpy(snapshot.region[1].label, "GAMES");
     snapshot.region[2] = (struct dm_region){.disk = 0, .start = 3147776, .sectors = 5240832, .free = 1};
     du_init(u, pixels, DM_WIDTH, DM_HEIGHT);
-    struct dm_host host = {.administrator = 1, .begin = begin, .poll = poll};
+    struct dm_host host = {.administrator = 1, .begin = begin, .poll = job_poll};
     dmv_init(a, u, &host); settle(a);
     unsigned issues = frame(a, folder, "diskmgmt-overview");
     a->selected = 2; dmv_event(u, &(struct du_event){.type = DU_EV_ACTIVATE, .id = DMV_NEW}, a);

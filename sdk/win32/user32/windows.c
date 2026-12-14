@@ -58,22 +58,125 @@ void u32_restack(struct u32_window *w, HWND after) {
   if (a) for (at = 0; at < n && order[at] != a; at++);
   for (UINT i = n; i > at; i--) order[i] = order[i-1];
   order[at] = w; n++;
-  for (UINT pass = 0; pass < n; pass++) for (UINT i = 0; i < n; i++) {
-    struct u32_window *o = u32_window(order[i]->owner);
-    if (o && (o->exstyle & WS_EX_TOPMOST)) order[i]->exstyle |= WS_EX_TOPMOST;
+  /* fx-hlmenu3 round 2 (review F4): each pass below stops once a pass
+   * changed nothing (the next one would be identical), so a sibling list
+   * that is already ordered costs one pass instead of n. */
+  BOOL changed = 1;
+  for (UINT pass = 0; pass < n && changed; pass++) {
+    changed = 0;
+    for (UINT i = 0; i < n; i++) {
+      struct u32_window *o = u32_window(order[i]->owner);
+      if (o && (o->exstyle & WS_EX_TOPMOST) && !(order[i]->exstyle & WS_EX_TOPMOST)) {
+        order[i]->exstyle |= WS_EX_TOPMOST;
+        changed = 1;
+      }
+    }
   }
-  for (UINT pass = 0; pass < n; pass++) for (UINT i = 0; i + 1 < n; i++)
-    if ((order[i]->exstyle & WS_EX_TOPMOST) && !(order[i+1]->exstyle & WS_EX_TOPMOST)) {
-      struct u32_window *q = order[i]; order[i] = order[i+1]; order[i+1] = q;
-    }
-  for (UINT pass = 0; pass < n; pass++) for (UINT i = 0; i < n; i++)
-    for (UINT j = i+1; j < n; j++) if (order[i]->owner == order[j]->handle) {
-      struct u32_window *q = order[i];
-      for (UINT k = i; k < j; k++) order[k] = order[k+1];
-      order[j] = q; break;
-    }
+  changed = 1;
+  for (UINT pass = 0; pass < n && changed; pass++) {
+    changed = 0;
+    for (UINT i = 0; i + 1 < n; i++)
+      if ((order[i]->exstyle & WS_EX_TOPMOST) && !(order[i+1]->exstyle & WS_EX_TOPMOST)) {
+        struct u32_window *q = order[i]; order[i] = order[i+1]; order[i+1] = q;
+        changed = 1;
+      }
+  }
+  changed = 1;
+  for (UINT pass = 0; pass < n && changed; pass++) {
+    changed = 0;
+    for (UINT i = 0; i < n; i++)
+      for (UINT j = i+1; j < n; j++) if (order[i]->owner == order[j]->handle) {
+        struct u32_window *q = order[i];
+        for (UINT k = i; k < j; k++) order[k] = order[k+1];
+        order[j] = q; changed = 1; break;
+      }
+  }
   for (UINT i = 0; i < n; i++) order[i]->z = ++zserial;
   u32_display_cache();
+}
+/* fx-hlmenu3: where CreateWindowEx puts a new top-level window. Windows
+ * links it at HWND_TOP of its band: "When an application creates a window,
+ * the system puts it at the top of the z-order for windows of the same
+ * type", "All topmost windows appear in the z-order before any non-topmost
+ * windows" and "An owned window is always above its owner in the z-order"
+ * (Microsoft Learn, Window Features). Wine 10.0 server/window.c link_window
+ * (WINPTR_TOP, from create_window's first apply_window_pos) walks the
+ * topmost windows from the top and, meeting the new window's owner among
+ * them, makes the window WS_EX_TOPMOST above it ("keep it above owner").
+ * USER gave every new window the highest z and left its extended style as
+ * created: a dialog owned by a WS_EX_TOPMOST frame stayed non-topmost above
+ * it, a state Windows never has. The leased-screen presenter ranks windows
+ * by band first (display.c uncovered): it took the frame for the window
+ * above and dropped all of the dialog's paints (trial upd13q, boot 147,
+ * Half-Life's Load Game page: one frame at the show, then none for 24 s;
+ * upd13o boot 143, its New Game page). Without a topmost window in the
+ * process the highest z already is HWND_TOP of the only band.
+ *
+ * Round 2 (review F4): one linear pass over the windows instead of
+ * u32_restack, whose sort and owner passes grow with the cube of the
+ * top-level windows (a process with a hidden topmost helper, a ComboLBox or
+ * a menu popup, paid it at every creation). The sibling order already keeps
+ * the invariant u32_restack establishes (topmost above non-topmost, owned
+ * above owner), so the window only needs a z at the top of its band: above
+ * every window when it is topmost, else just below the lowest topmost
+ * window, the topmost band shifted up by one common amount when no serial
+ * is free between the two bands. A window that already owns top-level
+ * windows (SetParent of a former owner) keeps the full restack, which also
+ * raises what it owns. Returns whether the window's band changed. */
+static BOOL link_top(struct u32_window *w) {
+  BOOL banded = 0, owns = 0;
+  UINT low_top = ~0u, high_rest = 0, high_all = 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    const struct u32_window *q = &u32_windows[i];
+    if (q == w || !q->handle || q->parent)
+      continue;
+    owns |= q->owner == w->handle;
+    if (q->exstyle & WS_EX_TOPMOST) {
+      banded = 1;
+      if (q->z < low_top) low_top = q->z;
+    } else if (q->z > high_rest)
+      high_rest = q->z;
+    if (q->z > high_all) high_all = q->z;
+  }
+  if (!banded)
+    return 0;
+  DWORD was = w->exstyle;
+  if (owns) {
+    u32_restack(w, HWND_TOP);
+  } else {
+    const struct u32_window *o = u32_window(w->owner);
+    if (o && (o->exstyle & WS_EX_TOPMOST))
+      w->exstyle |= WS_EX_TOPMOST;
+    if (w->exstyle & WS_EX_TOPMOST) {
+      if (w->z <= high_all) w->z = ++zserial;
+    } else if (w->z <= high_rest || w->z >= low_top) {
+      if (high_rest + 1u < low_top) {
+        w->z = low_top - 1u;
+      } else {
+        UINT shift = high_rest + 2u - low_top;
+        for (UINT i = 0; i < U32_WINDOWS; i++) {
+          struct u32_window *q = &u32_windows[i];
+          if (q == w || !q->handle || q->parent || !(q->exstyle & WS_EX_TOPMOST))
+            continue;
+          q->z += shift;
+          if (q->z > zserial) zserial = q->z;
+        }
+        w->z = high_rest + 1u;
+      }
+    }
+    u32_display_cache();
+  }
+  /* Trial evidence, at most 16 per process: a window that became topmost
+   * because its owner is (it shows on the next boot that the case occurs). */
+  static UINT records;
+  if (!(was & WS_EX_TOPMOST) && (w->exstyle & WS_EX_TOPMOST) && records < 16) {
+    extern int wsprintfA(char *, const char *, ...);
+    char line[120];
+    wsprintfA(line, "[user32] topmost-owned hwnd=%u owner=%u", U32_PTR(w->handle), U32_PTR(w->owner));
+    u32_debug_line(line);
+    records++;
+  }
+  return ((was ^ w->exstyle) & WS_EX_TOPMOST) != 0;
 }
 static BOOL atom_name(const char *name) { return (uintptr_t)name <= 65535; }
 static void property_release(struct u32_prop *p);
@@ -473,6 +576,12 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
   /* Wine create_window: clamp the requested size only after the application's
    * answer, including normal sizable children. CBT sees the original styles. */
   BOOL tracked = (style & WS_THICKFRAME) || !(style & (WS_CHILD | WS_POPUP));
+  /* fx-hlmenu3: the band before this sync and the desktop's CREATE, so the
+   * window server's record (another process's GetWindowLong, EnumWindows)
+   * and the desktop both have the final WS_EX_TOPMOST of a window created
+   * hidden (round 2, review F2). */
+  if (!w->parent)
+    link_top(w);
   if (!u32_sync_window(w))
     goto fail_hooked;
   w->client = u32_client_in_parent(w); /* fx-winpos: the client area as created */
@@ -876,6 +985,7 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
   if (u32_foreground == h) {
     u32_foreground = 0;
     u32_app_inactive(h);   /* fx-deskfocus round 3 */
+    u32_display_foreground(); /* fx-ddrawtop round 2 */
   }
   u32_input_focus();
   u32_clip_render_all(h,callbacks);
@@ -894,8 +1004,12 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
   u32_hotkeys_cleanup(h, 0); /* fx-gap61 w32r4: a window's hot keys go with it (Wine server destroy_window) */
   u32_classic_destroy(h); /* USER-owned control/dialog/menu/caret records, also at thread exit */
   u32_window_region_free(w);
-  w32_user_display_release((uintptr_t)h);
+  /* No presenter may retire drawing storage between individual DC closes.
+   * Delete every DC before releasing the window's private/native backing. */
+  u32_flush_hold++;
   u32_destroy_paint(w);
+  u32_flush_hold--;
+  w32_user_display_release((uintptr_t)h);
   while (w->props) {
     struct u32_prop *p = w->props;
     w->props = p->next;
@@ -1432,6 +1546,9 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
   }
   DWORD old_style = w->style, old_exstyle = w->exstyle;
   UINT old_z = w->z, above = sibling_rank(w);
+  /* Capture before restacking renumbers every sibling's z. */
+  struct u32_region old_visible={0};
+  if (w->parent && (old_style&WS_VISIBLE)) old_visible=u32_child_old_visible(w,old);
   w->rect = rect;
   if (!(flags & SWP_NOZORDER)) {
     if (after == HWND_TOPMOST)
@@ -1443,8 +1560,20 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     w->redraw_hid = 0; /* fx-bc-w32q round 5: shown or hidden for real now */
   if (flags & SWP_SHOWWINDOW)
     w->style |= WS_VISIBLE;
+  /* The first desktop frame follows the same bounded tree-completion
+   * rule as a leased page. At this point no future DirectDraw cooperative
+   * level can be inferred: any top-level GDI window may later go exclusive.
+   * Keep its erase and queued child paints private before u32_place can
+   * pump or acquire another DC (Microsoft BeginPaint; Wine 10.0 dce.c). */
+  if ((flags & SWP_SHOWWINDOW) && !(old_style & WS_VISIBLE) && !w->parent && !w->pixel_format &&
+      IsRectEmpty(&w->drawn) && (!u32_gdi || u32_gdi->version>=7)) {
+    w->paint_first_show=1;
+    w->paint_first_show_at=u32_ticks();
+    if (!w->paint_first_show_at) w->paint_first_show_at=1u;
+  }
   if (flags & SWP_HIDEWINDOW) {
     w->style &= ~WS_VISIBLE;
+    u32_paint_hidden(w);
     /* q3exec4 review: the area it occupied before this call is exposed. */
     u32_child_hidden(w, old, !(flags & SWP_NOREDRAW));
   }
@@ -1528,8 +1657,11 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
        * dialog was hidden paints when the dialog is shown. */
       u32_child_shown(w);
     } else if (w->parent && (old_style & WS_VISIBLE) && (w->style & WS_VISIBLE)) {
-      if (geometry || above != sibling_rank(w))
-        u32_child_moved(w, old);
+      if (geometry || above != sibling_rank(w)) {
+        w->paint_old_visible=&old_visible;
+        u32_child_moved(w,old);
+        w->paint_old_visible=0;
+      }
       else if (flags & SWP_FRAMECHANGED)
         u32_child_shown(w);
     } else if (!w->parent && (w->style & WS_VISIBLE) && (flags & (SWP_STATECHANGED | SWP_FRAMECHANGED)))
@@ -1718,6 +1850,7 @@ static UINT min_maximize(HWND h, int cmd, RECT *rect) {
         return SWP_NOSIZE | SWP_NOMOVE;
     }
     w->style = (w->style | WS_MINIMIZE) & ~WS_MAXIMIZE;
+    u32_paint_hidden(w);
     if (!(old & WS_MINIMIZE))
       swp |= SWP_STATECHANGED;
     *rect = w->parent ? u32_child_icon_slot(w) : w->rect;
@@ -1780,9 +1913,10 @@ static BOOL unchanged(struct u32_window *w, int cmd, BOOL old) {
  * Hiding a child moves the keyboard focus from it to its parent. An
  * overlapped window gets its first WM_SIZE and WM_MOVE when it is first
  * shown (WIN_NEED_SIZE). */
+static BOOL show_window(HWND h,int cmd,BOOL startup,uintptr_t caller);
 BOOL W32API ShowWindow(HWND h, int cmd) {
   U32_GUARD;
-  return u32_show_window(h, cmd, 1);
+  return show_window(h, cmd, 1, (uintptr_t)__builtin_return_address(0));
 }
 BOOL W32API ShowWindowAsync(HWND h, int cmd) {
   U32_GUARD;
@@ -1793,6 +1927,10 @@ BOOL W32API ShowWindowAsync(HWND h, int cmd) {
   return 1;
 }
 BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
+  return show_window(h,cmd,startup,0);
+}
+static BOOL show_window(HWND h, int cmd, BOOL startup, uintptr_t caller) {
+  int requested_cmd=cmd;
   struct u32_window *w = u32_window(h);
   if (!w) {
     /* fx-xprocwin: another process's window (Wine 10.0 NtUserShowWindow):
@@ -1817,6 +1955,41 @@ BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
   if (!w->parent && startup)
     cmd = u32_startup_show(w, cmd);
   BOOL old = !!(w->style & WS_VISIBLE), child = !!w->parent, show = 1;
+  if (!child) {
+    /* Include the application's command, including SW_SHOWDEFAULT, so a
+     * hidden CREATE followed by an explicit show cannot be misattributed
+     * to the window manager. No per-frame or child-control traffic. */
+    /* fx-hlblack3: one record per change, never one per call. The record
+     * (fx-fslife, 2026-12-03) was written for every ShowWindow of a
+     * top-level window; the Half-Life launcher's idle loop calls
+     * ShowWindow(main, SW_SHOWNORMAL) and ShowWindow(game, SW_HIDE) on
+     * every turn, about 4800 turns a second, both without effect. Trial
+     * upd13g: 7900-10360 CIUKI_SYS_DEBUG_WRITE calls a second costing
+     * 155-204 ms a second under the USER lock ("[3d] ops ...
+     * 65535.2:8427/198"), 36510 such records received and about 59500
+     * records of every kind lost by the network log in 15 s. A call that
+     * repeats the last recorded (window, command, visibility) of one of
+     * the last four windows says nothing new. */
+    static struct { HWND h; int requested, effective; BOOL old; } shown[4];
+    static UINT shown_next;
+    BOOL repeated=0;
+    for (UINT i=0;i<4;i++)
+      if (shown[i].h==h) {
+        repeated=shown[i].requested==requested_cmd && shown[i].effective==cmd && shown[i].old==old;
+        shown[i].requested=requested_cmd;shown[i].effective=cmd;shown[i].old=old;
+        break;
+      } else if (i==3) {
+        shown[shown_next%4].h=h;shown[shown_next%4].requested=requested_cmd;
+        shown[shown_next%4].effective=cmd;shown[shown_next%4].old=old;shown_next++;
+      }
+    if (!repeated) {
+      extern int wsprintfA(char *,const char *,...);
+      char line[160];
+      wsprintfA(line,"[user32] show hwnd=%u requested=%d effective=%d old=%u caller=%08x",
+                U32_PTR(h),requested_cmd,cmd,old,(UINT)caller);
+      u32_debug_line(line);
+    }
+  }
   DWORD style = w->style;
   if (cmd && w->hidden_since) { /* fx-wormsplay: dialog.c u32_dialog_hidden_check */
     w->show_calls++;
@@ -1894,8 +2067,10 @@ BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
   if (parent && !IsWindowVisible(parent->handle) && !(swp & SWP_STATECHANGED)) {
     if (show)
       w->style |= WS_VISIBLE;
-    else
+    else {
       w->style &= ~WS_VISIBLE;
+      u32_paint_hidden(w);
+    }
     u32_sync_window(w);
   } else {
     WINDOWPOS pos = {h, HWND_TOP, place.left, place.top, place.right - place.left,
@@ -2191,6 +2366,8 @@ HWND W32API SetParent(HWND h, HWND parent) {
     w->scroll_pending = 0;
     w->ping = 0;
     w->closing = 1;
+    /* Its DCs are gone; retire private paint/native storage with this wire. */
+    u32_display_primary_release(w);
     u32_wire(w, DESK_CLOSE, 0, 0, -1);
     u32_backend.drop_surface(&w->surface);
     w->wire = 0;
@@ -2204,6 +2381,16 @@ HWND W32API SetParent(HWND h, HWND parent) {
   if (!parent && !was_top && !u32_create_wire(w)) {
     w->parent = old;
     return 0;
+  }
+  /* fx-hlmenu3: HWND_TOP of its band, as CreateWindowEx; only once the
+   * window is a top-level window for good (round 2, review F3: a failed
+   * CREATE left a stray WS_EX_TOPMOST and renumbered siblings). The
+   * desktop's CREATE above had the window's own band; a band taken from a
+   * topmost owner reaches it with the placement. */
+  if (!w->parent && link_top(w) && w->wire) {
+    u32_place(w);
+    if (u32_window(h) != w)
+      return old;
   }
   w->client = u32_client_in_parent(w); /* fx-winpos: the new parent's coordinates */
   u32_sync_window(w);
@@ -2344,6 +2531,28 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
       w->style = value;
       u32_sync_window(w);
     } else {
+      /* fx-hlmenu3: WS_EX_TOPMOST changes only through SetWindowPos
+       * (Microsoft Learn, Extended Window Styles: "To add or remove this
+       * style, use the SetWindowPos function"; Wine 10.0 win32u/window.c
+       * set_window_long GWL_EXSTYLE keeps the bit). Set here, a window
+       * became topmost without its owned windows (u32_restack). */
+      if (((DWORD)value ^ w->exstyle) & WS_EX_TOPMOST) {
+        /* Round 2 (review F1): trial evidence, at most 8 per process, of a
+         * program that asked for the band this way (the Half-Life launcher
+         * may be topmost through SetWindowPos, which "topmost-owned" shows
+         * at its pages' creation, or ask for it here and stay non-topmost,
+         * as on Windows). */
+        static UINT kept;
+        if (kept < 8) {
+          extern int wsprintfA(char *, const char *, ...);
+          char line[120];
+          wsprintfA(line, "[user32] exstyle-topmost-kept hwnd=%u old=%x requested=%x", U32_PTR(h),
+                    (unsigned)w->exstyle, (unsigned)(DWORD)value);
+          u32_debug_line(line);
+          kept++;
+        }
+      }
+      value = (LONG)(((DWORD)value & ~(DWORD)WS_EX_TOPMOST) | (w->exstyle & WS_EX_TOPMOST));
       if (!w->parent && ((w->exstyle^(DWORD)value)&0x10u)) {
         uint8_t b[4]; desk_put32(b,!!((DWORD)value&0x10u));
         if (!u32_wire(w,DESK_ACCEPT_FILES,b,4,-1)) return 0;
@@ -3242,6 +3451,7 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         RedrawWindow(h, 0, 0, 0x0008 /* RDW_VALIDATE */ | 0x0080 /* RDW_ALLCHILDREN */);
         if ((w = u32_window(h))) {
           w->style &= ~WS_VISIBLE;
+          u32_paint_hidden(w);
           w->redraw_hid = 1;
           u32_sync_window(w);
         }

@@ -92,6 +92,9 @@ PAYLOAD = {
     "/system/dos/DOSBOOT.IMG": bytes([0xEB, 0x3C, 0x90]) + bytes(8189),
     "/System/dos/UNIFIED.IMG": b"unified DOS fixture\n" * 431,
     "/WINDOWS/FONTS/LiberationMono-Regular.ttf": b"font fixture" * 50,
+    # fx-safedisc round 9: the windows row (kernel32.dll above) carries its
+    # declared user data, as the image does (setup_components.py).
+    "/WINDOWS/WIN.INI": b"[windows]\r\n",
     "/system/SoundFonts/soundfonts.json": b"{}\n",
     "/Documents/empty.txt": b"",
     "/Documents/A long Mixed Case name.txt": b"long name\n",
@@ -100,6 +103,11 @@ PAYLOAD = {
     "/System/Security/bootstrap.state": bi.bootstrap_state(1, 2048 << 32 | 0x1234ABCD, hashlib.sha256(bi.ready_seed()).digest()),
     "/System/Services/accounts": b"\x7fELF placeholder account service for the host fixture\n",
 }
+# fx-setupcd R3: the diagnostic canonical CD has 420 boot-image notices.
+# Exercise that count (beyond the former 256 inventory / 384 view bounds)
+# using synthetic notice bytes, without copying any private build payload.
+PAYLOAD.update({f"/system/licenses/notice-{i:04d}.txt": b"Synthetic licence notice\n"
+                for i in range(412)})
 # The image builder installs the Setup catalogue /system/SETUP.LST, derived
 # from the payload map (scripts/setup_components.py); the CD build compares it
 # with the media's own derivation, so the fixture installs the same file.
@@ -768,6 +776,34 @@ class KernelModelTests(unittest.TestCase):
             self.assertIn(f"[setup] writes disk={disk_number} count=0", result.stdout)
         self.assertIn(", 0 failures", result.stdout)
 
+    def check_setup_namespace(self, iso, layout):
+        binary = WORK / "setup_namespace_test"
+        if not binary.exists():
+            spec = module("setup_namespace_sources", ROOT / "tests/host/fs/storage_transitions.py")
+            sources = [*spec.FS, *spec.EXTRA, "tests/host/security/subject_fixture.c",
+                       "src/kernel/fs/cdview.c", "src/kernel/fs/native_namespace.c", "src/kernel/fs/native_activation.c",
+                       "src/kernel/fs/network_provider.c",
+                       "tests/host/setup/namespace_native.c", "tests/host/setup/namespace_test.c"]
+            app = (ROOT / "apps/setup/app.c").read_text()
+            (WORK / "setup_licences.inc").write_text(app[app.index("static int compare_names("):app.index("int st_text_load(")])
+            subprocess.run(["nice", "-n", "19", "clang", *spec.COMMON, "-Wno-unused-function",
+                            "-DUSE_FILE32API", "-idirafter", "sdk/sysroot-overlay/include",
+                            "-Isdk/libsetup/include",
+                            "-I", str(WORK),
+                            "-Wl,--wrap=opendir,--wrap=readdir,--wrap=closedir,--wrap=open,--wrap=read,--wrap=close",
+                            *sources, "-o", str(binary)], check=True, cwd=ROOT)
+            symbols = subprocess.check_output(["nm", "-g", "--defined-only", str(binary)], text=True)
+            names = [line.split()[-1] for line in symbols.splitlines() if line.split()]
+            self.assertEqual(len(names), len(set(names)))
+        result = subprocess.run([str(binary), str(iso), hex(IDENTITY_ADDRESS), IDENTITY, str(layout)],
+                                cwd=ROOT, env=os.environ.copy(), capture_output=True, text=True)
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS Setup native namespace", result.stdout)
+
+    def test_setup_native_namespace(self):
+        self.check_setup_namespace(Fixture.get()["a"] / "ciukios-setup.iso", 0)
+
     def test_native_cd_placement_and_raw_boot_verification(self):
         f = Fixture.get()
         work = WORK/'native-input'; work.mkdir(exist_ok=True)
@@ -775,6 +811,7 @@ class KernelModelTests(unittest.TestCase):
         target = WORK/'native-cd'
         manifest = cd.build(image,target,f['setup'],config_path=f['config_path'],allow_source_mismatch=True)
         self.assertEqual(manifest['boot_image']['image_layout'],1)
+        self.check_setup_namespace(target/'ciukios-setup.iso', 1)
         volume = f"{target/'ciukios-setup-boot.img'}@@{2048*512}"
         records = manifest['boot_image']['files']
         by_path = {r['path']:r for r in records}
@@ -830,6 +867,16 @@ class SuiteDefinitionTests(unittest.TestCase):
             for text in ("[storage] setup_mode=1 writable=0", "[setup] media ok iso=", "[setup] writes disk=0 count=0",
                          "[setup] writes disk=1 count=0", "L:"):
                 self.assertIn(text, serial)
+        real_suite = json.loads((ROOT / "tests/suites/f9-setup-real.json").read_text())
+        self.assertEqual(suite["real_setup_suite"],"f9-setup-real")
+        real = real_suite["cases"][0]
+        self.assertIsNone(real["test_request"])
+        self.assertEqual(real["boot_menu"]["key"], "N")
+        self.assertEqual(real["blank_disk_bytes"],4096*1024**2)
+        self.assertIn("[setup] mode=interactive answers=none hardware=supported", real["expected"]["serial_contains"])
+        self.assertIn("[setup] status=stopped", real["expected"]["serial_absent"])
+        self.assertIn("mode=placeholder", real["expected"]["serial_absent"])
+        self.assertEqual(real["expected"]["screen"]["reference"],"tests/suites/fixtures/setup-welcome.json")
         refused = cases["setup-cd-memory-64"]
         self.assertEqual(refused["ram_mib"], 64)
         self.assertIn("[setup] refused reason=memory usable_kib=", " ".join(refused["expected"]["serial_contains"]))

@@ -221,7 +221,8 @@ int main(void) {
                 result = run.stdout
                 print(result, end='', flush=True)
                 self.assertIn(f'capacity={limit}', result)
-                self.assertIn('old=37 ', result)
+                # Point and Print adds the sealed /System/PrintDrivers node.
+                self.assertIn('old=38 ', result)
                 self.assertIn('result=-28' if limit < needed else f'count={needed} result=0', result)
                 if run.returncode:
                     runtime_errors.append(f'capacity={limit} exit={run.returncode}\n' + run.stderr)

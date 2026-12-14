@@ -437,7 +437,7 @@ static inline size_t about_report(char *out, size_t cap, const struct about_fact
     else snprintf(head, sizeof(head), "%s", product);
     if (f->build_number) snprintf(number, sizeof(number), "Build number: %u\n", f->build_number); else number[0] = 0; /* l10n-ignore: the support report is English by design */
     int n = snprintf(out, cap,
-                     "%s\n%sBuild: %s\nProcessor: %s\n%s%s%sMemory: %s\nDisplay adapter: %s\nScreen mode: %u x %u, %u-bit colour\n" /* l10n-ignore: the support report is English by design */
+                     "%s\n%sBuild: %s\nProcessor: %s\n%s%s%sMemory: %s\nDisplay adapter: %s\nScreen mode: %u x %u, %u-bit color\n" /* l10n-ignore: the support report is English by design */
                      "Sound: %s\nNetwork: %s\nDisk C: %s\nUp time: %s\n", /* l10n-ignore: the support report is English by design */
                      head, number, build && build[0] ? build : "unknown", cpu, cache[0] ? "Cache: " : "", cache, cache[0] ? "\n" : "", memory, /* l10n-ignore: the support report is English by design */
                      f->adapter[0] ? f->adapter : none, width, height, f->bpp ? f->bpp : 32u,

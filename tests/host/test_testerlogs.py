@@ -194,6 +194,22 @@ class TesterLogs(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_setupshow_first_frame_records_survive_the_filter(self):
+        lines = [
+            "[setup] first-frame elapsed_ms=1234 result=0",
+            "[console] [setup] first-frame elapsed_ms=1234 result=-16",
+            "[display] legacy-first-present pid=2 target=home row=0 generation=1 result=0",
+            "[display] legacy-first-present pid=3 target=home row=0 generation=2 result=-16",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-setupshow-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     # fx-irqchain round 3: the records the shared-IRQ-chain work writes. The
     # schema is an allow-list, so a record of a format it does not declare
     # is stripped from the testers' bundles (the trial's analysers would
@@ -221,6 +237,84 @@ class TesterLogs(unittest.TestCase):
                                     env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_safedisc_round10_records_survive_the_filter(self):
+        """Numeric clock samples survive collection's existing text redaction."""
+        lines = [
+            "[win32] protect pid=29 tid=103 site=secdrv-ioctl detail=code-ef002407:cmd-3e:in-514:out-c18:error-0:written-1:answer-5278d11b tick_ms=2000 shared_ms=1999 tsc=1234567890",
+            "[win32] protect pid=29 tid=103 site=exception detail=vector-14:error-6:code-c0000005:eip-00401000:address-00a1b2c4 tick_ms=2001 shared_ms=2000 tsc=1235567890",
+            "[win32] protect pid=29 category=access suppressed",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-safedisc-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        filtered = result.stdout.split("\n")[:len(lines)]
+        for before, after in zip(lines[:2], filtered[:2]):
+            self.assertTrue(after.startswith("[win32] protect pid=29 tid=103 "), after)
+            self.assertTrue(after.endswith(before[before.index(" tick_ms="):]), after)
+            self.assertIn("detail=<text>", after)
+        self.assertEqual(filtered[2], lines[2])
+
+    def test_safedisc_round12_trace_survives_the_filter(self):
+        """The bounded trace's metadata and numeric tuples reach the lead."""
+        lines=[
+            "[win32] trace pid=34 tid=120 seq=12 event=leave id=8 module=kernel32.dll function=QueryPerformanceCounter args=1:00409000:00000000:00000000:00000000 ecx=00000000 edx=00000000 result=00000000:00000001 error=2 caller=00401000 target=70012345 known=1 entry_only=0 tick_ms=2000 delta_ms=1 kuser=1999 delta_kuser=0 kuser_valid=1 clock=2 valid=1 prior=1 value=9876543210 delta=17",
+            "[win32] trace pid=34 tid=120 seq=13 event=handler code=80000004 address=00401234 module=engine.tmp offset=00001234 eip=00401236 handler=00404000 result=00000000 changed=10001 regs=00000001:00000000:00000000:00000000:00000000:00000000:00000000:00409000:00000302 debug=00000000:00000000:00000000:00000000:00000000:00000400 context=0001003f tick_ms=2001 delta_ms=1 kuser=2000 delta_kuser=1 kuser_valid=1",
+            "[win32] trace pid=34 tid=120 seq=14 event=gap reason=2 tick_ms=2002 delta_ms=1 kuser=2001 delta_kuser=1 kuser_valid=1",
+            "[win32] trace pid=34 event=limit records=4096",
+            "[win32] trace pid=34 event=ring records=4094 overwritten=7312 hot=1 reason=end",
+            "[win32] trace pid=34 event=count module=ntdll.dll function=memcpy calls=5000",
+            "[win32] trace pid=34 event=unavailable reason=memory",
+        ]
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='testerlogs-trace-',dir=parent) as temp:
+            binary=Path(temp)/'review4';build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)
+            result=subprocess.run([str(binary),'--filter'],input='\n'.join(lines)+'\n',capture_output=True,text=True,
+                env={**os.environ,'TMPDIR':temp},check=True)
+        filtered=result.stdout.split('\n')[:len(lines)]
+        # Existing collector policy redacts non-module extensions such as
+        # .tmp; the private raw trace still holds the actual module name.
+        expected=[lines[0],lines[1].replace('module=engine.tmp','module=<program>.tmp'),*lines[2:]]
+        self.assertEqual(filtered,expected)
+
+    def test_safedisc_round18_checkpoints_survive_the_filter(self):
+        lines=[f"[win32] trace pid=28 event=ring records=511 overwritten=5000 hot=0 reason={reason}"
+               for reason in ('child','unload','nonzero-exit')]
+        lines.extend([
+            '[win32] nt-cdrom-ioctl pid=28 code=00024000 in=0 out=804 result=0 tick_ms=2000',
+            '[win32] nt-cdrom-ioctl-unsupported pid=24 code=12345678',
+            '[win32] trace pid=24 event=operation device=cdrom code=0002402c command=ffffffff in=2 out=24 result=0 tick_ms=2000',
+            '[win32] trace pid=24 event=operation device=secdrv code=ef002407 command=0000003f in=1300 out=3096 result=0 tick_ms=2001',
+        ])
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='testerlogs-trace18-',dir=parent) as temp:
+            binary=Path(temp)/'review4';build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)
+            result=subprocess.run([str(binary),'--filter'],input='\n'.join(lines)+'\n',capture_output=True,text=True,
+                env={**os.environ,'TMPDIR':temp},check=True)
+        self.assertEqual(result.stdout.split('\n')[:len(lines)],lines)
+
+    def test_safedisc_round27_history_survives_the_filter(self):
+        lines=[
+            '[win32] trace pid=28 event=operation device=cdrom code=0004100c command=ffffffff in=0 out=4096 result=1 tick_ms=2000 tid=73 handle=50000008 bytes=0 ms=7 written=0 driver_value=00000000',
+            '[win32] trace pid=28 event=operation device=secdrv code=ef002407 command=00000043 in=1300 out=3096 result=0 tick_ms=2001 tid=73 handle=00000000 bytes=0 ms=0 written=1 driver_value=12345678',
+            '[win32] trace pid=28 event=optical-file tid=73 api=ReadFile handle=00000120 drive=3 file_id=77 offset=4294967335 requested=65536 bytes=65536 result=0 ms=2787 tick_ms=2002',
+            '[win32] trace pid=28 event=optical-file tid=73 api=SetFilePointer handle=50000008 drive=26 file_id=0 offset=4294967296 requested=0 bytes=0 result=0 ms=0 tick_ms=2003',
+            '[win32] file-load-position pid=28 file=0 seq=0 seek_bytes=0 high=66614 drive=3 file_id=77',
+            '[optical] read-result channel=1 unit=0 opcode=28 address=12345 bytes=65536 done=65536 ms=2787 commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00 sense_valid=0',
+            '[optical] read-result channel=1 unit=0 opcode=a8 address=7 bytes=2048 done=0 ms=30000 commands=1 deadline_ms=30000 result=-5 key=00 asc=00 ascq=00 sense_valid=0',
+            '[win32] trace pid=28 event=operation device=cdrom code=0002403e command=ffffffff in=16 out=4704 result=0 tick_ms=2000 tid=73 handle=50000008 bytes=4704 ms=7 offset=34816 sectors=2 requested=0 transferred=0 scsi_status=ffffffff sense_bytes=0 key=00 asc=00 ascq=00',
+            '[win32] trace pid=28 event=operation device=cdrom code=0004d004 command=00000028 in=4780 out=4780 result=0 tick_ms=2000 tid=73 handle=50000008 bytes=62 ms=0 offset=18446744073709551615 sectors=0 requested=2048 transferred=0 scsi_status=00000002 sense_bytes=18 key=03 asc=11 ascq=05',
+        ]
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='testerlogs-trace27-',dir=parent) as temp:
+            binary=Path(temp)/'review4';build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)
+            result=subprocess.run([str(binary),'--filter'],input='\n'.join(lines)+'\n',capture_output=True,text=True,
+                env={**os.environ,'TMPDIR':temp},check=True)
+        self.assertEqual(result.stdout.split('\n')[:len(lines)],lines)
+
     def test_irqchain_record_formats_are_the_sources(self):
         """The records above are the ones the kernel writes: the format
         strings of registry.c and cpustat.c, with %u/%s filled in."""
@@ -231,6 +325,27 @@ class TesterLogs(unittest.TestCase):
         cpustat = (ROOT / "src/kernel/core/cpustat.c").read_text()
         self.assertIn("[cpu] deferred max_turn_us=%llu max_service_us=%llu coalesced=%llu latch_folds=%llu "
                       "turn_violations=%llu service_violations=%llu", cpustat)
+
+    def test_biosfast_records_survive_the_filter(self):
+        """The lead must receive each firmware call's split and screen state."""
+        lines = [
+            "[savage-ddx] step=bios-call mode=273 fn=4f02 bx=8111 cx=0000 dx=0000 si=0000 di=0000 es=0000 ax=004f error=0 ms=140",
+            "[savage-ddx] step=bios-time mode=273 fn=4f02 bx=8111 wall_us=143 queue_us=0 run_us=143 guest_us=128 monitor_us=10 off_us=5 native=1",
+            "[savage-ddx] step=bios-screen mode=273 fn=4f02 bx=8111 sr01=00->00 sr31=10->10 sr54=1f1f1f7f->1f1f1f7f sr58=00600076->00600076",
+            "[savage-ddx] step=bios-exits mode=273 fn=4f02 bx=8111 exits=5 irqs=0 io_traps=2 vga_traps=0 timer_io=2",
+            "[savage-ddx] step=bios-waits mode=273 fn=4f02 bx=8111 ints=1 hlt=0 resched=1",
+            "[savage-ddx] step=bios-int mode=273 fn=4f02 bx=8111 vector=15 ax=8600 cx=0001 dx=2345",
+            "[savage-ddx] step=blank mode=273 where=begin bytes=3145728 wanted=3145728 error=0 ms=2",
+            "[savage-ddx] step=leave_vt mode=273 error=0 state=5 waited_us=40100 points=41 ms=80 delay_us=40100 poll_us=30000",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-biosfast-", dir=parent) as temp:
+            binary = Path(temp) / "filter"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
     def test_schema_classes_match(self):
         """The value classes of scrub.c (enum ls_class) are the generator's, in order."""

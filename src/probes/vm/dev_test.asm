@@ -1,6 +1,6 @@
 ; DEVTEST.COM: actual V86 guest-device probe for CVSESSION.
 ; An ordinary DOS program: it programs the keyboard controller, ISA DMA,
-; Sound Blaster DSP and OPL ports and hooks INT 9 / IRQ7 exactly as a DOS
+; Sound Blaster DSP and OPL ports and hooks INT 9 / IRQ5 exactly as a DOS
 ; game would. The session supplies those devices from the peripheral model;
 ; the physical host has no Sound Blaster at all. Results go to COM1.
 bits 16
@@ -350,7 +350,7 @@ print_keys:
     call serial_puts
     ret
 
-; ---- Sound Blaster: single-cycle 8-bit DMA blocks, one IRQ7 per block ----
+; ---- Sound Blaster: single-cycle 8-bit DMA blocks, one IRQ5 per block ----
 sb_phase:
     mov byte [stage],2
     mov dx,SB_BASE+6
@@ -419,15 +419,15 @@ sb_phase:
     cli
     xor ax,ax
     mov es,ax
-    mov eax,[es:0Fh*4]
-    mov [old_irq7],eax
-    mov word [es:0Fh*4],sb_isr
-    mov [es:0Fh*4+2],cs
+    mov eax,[es:0Dh*4]
+    mov [old_irq5],eax
+    mov word [es:0Dh*4],sb_isr
+    mov [es:0Dh*4+2],cs
     push cs
     pop es
     in al,21h
     mov [old_mask],al
-    and al,7Fh
+    and al,0DFh
     out 21h,al
     sti
     mov al,0D1h
@@ -470,9 +470,9 @@ sb_phase:
     out 21h,al
     xor ax,ax
     mov es,ax
-    mov eax,[old_irq7]
-    mov [es:0Fh*4],eax
-    mov dword [old_irq7],0
+    mov eax,[old_irq5]
+    mov [es:0Dh*4],eax
+    mov dword [old_irq5],0
     sti
     push cs
     pop es
@@ -619,13 +619,13 @@ restore_vectors:
     mov es,ax
     mov eax,[old_int9]
     test eax,eax
-    jz .irq7
+    jz .irq5
     mov [es:9*4],eax
-.irq7:
-    mov eax,[old_irq7]
+.irq5:
+    mov eax,[old_irq5]
     test eax,eax
     jz .done
-    mov [es:0Fh*4],eax
+    mov [es:0Dh*4],eax
     mov al,[old_mask]
     out 21h,al
 .done:
@@ -700,7 +700,7 @@ granted dd 0
 audio_status dd 0
 dma_physical dd 0
 old_int9 dd 0
-old_irq7 dd 0
+old_irq5 dd 0
 dma_segment dw 0
 key_count dw 0
 sb_irqs dw 0

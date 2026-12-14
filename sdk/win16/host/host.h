@@ -12,6 +12,30 @@
 #define W16_NATIVE_LIBRARIES 64u
 #define W16_NATIVE_PROCS 256u
 struct w16_host;
+/* fx-pointprint c28: the Print Manager side of the Windows 3.1 printer-driver interface. A Win16 printer driver writes its
+ * output through GDI's spooler functions (Windows 3.1 DDK, Device Driver Adaptation Guide, "Print Manager Support":
+ * OpenJob GDI.240, WriteSpool 241, WriteDialog 242, CloseJob 243, DeleteJob 244, StartSpoolPage 246, EndSpoolPage 247;
+ * ordinals and argument words from Wine 10.0 dlls/gdi.exe16/gdi.exe16.spec). The host forwards them here. open returns a
+ * job identifier > 0 or an SP_ error (< 0): SP_ERROR -1, SP_APPABORT -2, SP_USERABORT -3, SP_OUTOFDISK -4, SP_OUTOFMEMORY -5
+ * (DDK, OpenJob). write returns the bytes taken or an SP_ error. finish commits (remove 0, CloseJob) or discards (remove 1,
+ * DeleteJob: "deletes an open job, removing it from the print queue") the job. Without spool ops OpenJob answers SP_ERROR. */
+#define W16_PRINT_JOBS 4u
+#define W16_SP_ERROR (-1)
+#define W16_SP_APPABORT (-2)
+#define W16_SP_USERABORT (-3)
+#define W16_SP_OUTOFDISK (-4)
+#define W16_SP_OUTOFMEMORY (-5)
+struct w16_spool_ops {
+    int32_t (*open)(void *cookie,const char *output,const char *title,uint16_t dc);
+    int32_t (*write)(void *cookie,int32_t job,const uint8_t *data,uint32_t bytes);
+    int32_t (*page)(void *cookie,int32_t job,int start);
+    int32_t (*finish)(void *cookie,int32_t job,int remove);
+};
+/* fx-pointprint c29: GDI's records of the printer DCs a driver was given (the hDC of SETABORTPROC/OpenJob, answered by
+ * QueryAbort from the job's cancellation flag) and of the raster fonts GDI realized for a driver (brute.c reads their
+ * FONTINFO layout: Windows 2.x, or 3.x when the driver set RC_BIGFONT). */
+#define W16_PRINT_DCS 4u
+#define W16_PRINT_FONTS 8u
 struct w16_host_ops {
     uint32_t (*tid)(void *);
     void (*wait)(void *, volatile uint32_t *, uint32_t);
@@ -140,6 +164,22 @@ struct w16_host {
      * selector per base, reference counted, kept for reuse until the host
      * ends). */
     struct {uint32_t base;uint16_t selector,count;} maps[W16_MAPLS_MAX];
+    /* fx-pointprint c28: the print jobs GDI.240-247 opened (OpenJob...) and the spooler they go to. */
+    const struct w16_spool_ops *spool;
+    void *spool_cookie;
+    struct {int32_t id;uint16_t dc;uint8_t used,pages;} jobs[W16_PRINT_JOBS];
+    struct {volatile const int *cancel;uint16_t dc;uint8_t used;const void *printer;} print_dcs[W16_PRINT_DCS];   /* c31: printer = its struct w16prn */
+    struct {uint16_t selector;uint8_t used,big;} print_fonts[W16_PRINT_FONTS];
+    /* fx-pointprint c30: TrueType fonts the engine realized (ttengine.c): the block's selector, the logical font and the
+     * rotation of EngineSetFontContext. */
+    /* c32: engine (realized by a driver: a 211-byte FONTINFO, the widths of characters 32-255 kept here), font its address */
+    /* fx-pointprint c34: glyph_mode (FONTINFO byte 33h bit 2: the driver takes glyph indices), glyphs (the font's glyph count),
+     * break_glyph (the space's glyph), default_width (the default character 1Fh's advance); widths: characters 32-255. */
+    struct {uint16_t selector;int16_t rotation;uint8_t used,engine,glyph_mode,logfont[50];uint32_t font;uint16_t widths[224],glyphs,break_glyph,default_width;} tt_fonts[W16_PRINT_FONTS];
+    uint8_t tt_last;                    /* c31: slot + 1 of the engine font realized last, 0 none (GetFontData without a known DC) */
+    /* fx-pointprint c31: the printer data of GDI.281/282 (prndrv.h, prndata.c); null: every call answers
+     * ERROR_INVALID_PRINTER_NAME. */
+    struct w16_printer_data *printer_data;
 };
 /* fx-bc-w16c round 3: a 32->16 flat-thunk call (KERNEL32 QT_Thunk and
  * FT_Thunk, Wine 10.0 krnl386.exe16/thunk.c). args is the linear address of
@@ -211,4 +251,31 @@ typedef int (*w16_probe_fn)(void *,const char *,char *,uint32_t);
 uint32_t w16_search(const char *,const char *,const char *,const char *,const char *,const char *,
                     w16_probe_fn,void *,char *,uint32_t);
 void w16_host_search_context(struct w16_host *,unsigned,char *,char *,const char **,const char **);
+/* fx-pointprint c28 (tasks.c, run.c): the printer-driver host's own task. Windows 9x runs a printer driver's DDI on the
+ * thread that called GDI (the application, or the spooler playing an enhanced metafile: Windows 98 Resource Kit, ch. 11,
+ * "Enhanced Metafile Spooling"); a service task gives that thread a Win16 context (TDB, PSP, a 16-bit stack) without a
+ * program module. It is entered at creation (the caller holds the Win16 token) and left by w16_host_service_end. */
+uint32_t w16_host_service_task(struct w16_host *,uint32_t stack_bytes,unsigned *task);
+void w16_host_service_end(struct w16_host *,unsigned task);
+/* KERNEL.LoadLibrary/FreeLibrary of a module for `task` (its LibEntry and WEP run on that task); the module is found
+ * through the loader's open callback (the Windows 3.1 search order). slot receives the loader slot. */
+uint32_t w16_host_load_library(struct w16_host *,unsigned task,const char *path,uint32_t *slot);
+uint32_t w16_host_free_library(struct w16_host *,unsigned task,uint32_t slot);
+/* A far call from the host to a 16-bit procedure on `task`'s stack (GDI calling a driver entry): block holds the Pascal
+ * argument bytes as they lie on the stack (the last argument first), bytes even and at most W16_CALL16_BYTES. dx_ax
+ * receives DX:AX. Errors: 5 (not the current task), 87 (bad target/block), 487 (stack), 1460 (the callee escaped). A guest
+ * fault ends the host as any task fault does (h->dying). */
+uint32_t w16_host_far_call(struct w16_host *,unsigned task,uint32_t target,const uint8_t *block,uint32_t bytes,uint32_t *dx_ax);
+/* fx-pointprint c29 (run.c): the host view of `bytes` guest bytes at the 16:16 address `far` (through the LDT, the window and
+ * the probe; a huge block's later tiles are reached by their own selectors), or 0. */
+uint8_t *w16_host_pointer(struct w16_host *,uint32_t far,uint32_t bytes,int write);
+/* fx-pointprint c32 (run.c): the same for a 16:32 address (a selector and a 32-bit offset, checked against the selector's
+ * limit: the first selector of a huge block spans the block), as the 32-bit code of Windows 9x's DIB engine addresses it. */
+uint8_t *w16_host_pointer32(struct w16_host *,uint16_t selector,uint32_t offset,uint32_t bytes,int write);
+/* fx-pointprint c32 (dibeng.c): the builtin DIBENG module, CiukiOS's DIB engine (DIB_BitBlt 1 ... CreateDIBPDevice 300,
+ * DIB_RealizeObjectExt 400 ...); raw holds the Pascal argument bytes, *value is DX:AX. */
+uint32_t w16_dibeng(struct w16_host *,unsigned task,unsigned ordinal,const uint8_t *raw,unsigned bytes,uint32_t *value);
+/* fx-pointprint c29 (brute.c): GDI's services to printer drivers, the brute functions dmBitBlt GDI.201 ... dmGetCharWidth 215
+ * and QueryAbort 155. raw holds the Pascal argument bytes (the last argument first); *value is DX:AX. */
+uint32_t w16_brute(struct w16_host *,unsigned task,unsigned ordinal,const uint8_t *raw,unsigned bytes,uint32_t *value);
 #endif

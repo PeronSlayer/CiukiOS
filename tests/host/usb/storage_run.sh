@@ -22,6 +22,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -DCIUKI_USB_HOST -DFS_HOST -D_POSIX_
     -Wl,--wrap=storage_removable_media_changed,--wrap=storage_add_removable_bounded \
     -I "$out" -o "$out/$name"
 }
+build_test removal_recovery_test -Wl,--wrap=cache_fault_mark,--wrap=cache_media_lost,--wrap=fs_page_free
+"$out/removal_recovery_test" "$root/build/host/fs/fat12.img" "$root/build/host/fs/fat16.img" "$root/build/host/fs/fat32.img"
+if [[ ${1:-} == --removal-recovery-only ]]; then exit 0; fi
 build_test storage_test
 "$out/storage_test" "$root/build/host/fs/fat12.img" "$root/build/host/fs/fat16.img" "$root/build/host/fs/fat32.img"
 build_test f1_74_test
@@ -40,7 +43,7 @@ root, out = map(Path, sys.argv[1:])
 s = (root / "src/kernel/core/task.c").read_text()
 body = s[s.index("static struct task *rq_head"):s.index("static struct task *all_tasks")].replace("static ","static __attribute__((unused)) ")
 # fx-fgproc/fx-t23desk: include the production predicates used by the queue.
-for name in ("rq_remove", "task_foreground", "priority_base", "priority_init", "rq_link", "starvation_eligible", "rq_push", "tick_reached", "device_throttled", "device_urgent", "rq_take", "rq_pop"):
+for name in ("rq_remove", "task_foreground", "priority_base", "priority_init", "rq_link", "starvation_eligible", "rq_push", "tick_reached", "device_throttled", "device_urgent", "rq_take", "fg_protecting", "fg_waiting", "rq_pick", "rq_pop"):
     match = re.search(r"^static [^\n]+\b"+name+r"\([^\n]*\)\n\{",s,re.M)
     assert match, name
     depth, end = 1, match.end()

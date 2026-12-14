@@ -117,7 +117,7 @@ class RuntimePaths(unittest.TestCase):
         self.assertIn("ENOENT=Impossibile trovare il file o la cartella", it)
         self.assertIn("EACCES=Accesso negato", it)
         self.assertIn("ENOSPC=Spazio su disco insufficiente", it)
-        self.assertIn("ETIMEDOUT=Tempo scaduto per l'operazione", it)
+        self.assertIn("ETIMEDOUT=Tempo esaurito per l'operazione", it)
         en = self.run_mode("strerror", "C")
         self.assertIn("ENOENT=No such file or directory", en)
         # fx-q3stab: EAGAIN is a busy resource, not newlib's "No more processes".
@@ -169,7 +169,7 @@ class RuntimePaths(unittest.TestCase):
         it = self.run_mode("hwreport", "it_IT.UTF-8")
         self.assertIn("Rapporto hardware di CiukiOS", it)
         self.assertIn("Sezioni: CPU e mappa della memoria", it)
-        self.assertIn("Inventario dei dispositivi non disponibile", it)
+        self.assertIn("Inventario delle periferiche non disponibile", it)
         self.assertIn("[CPU]", it)                 # section tags and record keys stay English
         self.assertIn("[SMBIOS]", it)
         en = self.run_mode("hwreport", "C")

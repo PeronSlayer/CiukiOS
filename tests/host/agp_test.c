@@ -1028,7 +1028,7 @@ static void scenario_switches(void)
         {"AGP=1\n", false, false, false},
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        struct system_display3d d = {true, true, 7, 9};
+        struct system_display3d d = {true, true, 7, 9, 5};
         bool ok = system_display3d_parse(cases[i].text, strlen(cases[i].text), &d);
         CHECK(ok == cases[i].ok);
         if (ok) CHECK(d.agp == cases[i].agp && d.present_overlap == cases[i].overlap && d.shadow == SYSTEM_SHADOW_AUTO);
@@ -1049,6 +1049,19 @@ static void scenario_switches(void)
         CHECK(ok == shadow_cases[i].ok);
         if (ok) CHECK(d.shadow == shadow_cases[i].shadow);
     }
+    static const char *const capture_bad[]={"capture=121\n","capture=-1\n","capture=1x\n","capture=\n"};
+    struct system_display3d capture;
+    CHECK(system_display3d_parse("agp=0\n capture=120 \r\n",strlen("agp=0\n capture=120 \r\n"),&capture));
+    CHECK(system_capture_request("capture=120\n",12)==120);
+    CHECK(system_capture_request("capture=1\ncapture=0\n",20)==0);
+    for (unsigned i=0;i<sizeof(capture_bad)/sizeof(capture_bad[0]);i++)
+        CHECK(!system_display3d_parse(capture_bad[i],strlen(capture_bad[i]),&capture));
+    /* fx-upd13d: the trial capture request and Intel's rate override coexist. */
+    const char *combined = "agp=auto\npresent_overlap=1\nshadow=1\nagp_rate=1x\ncapture=120\n";
+    CHECK(system_display3d_parse(combined,strlen(combined),&capture));
+    CHECK(capture.agp==SYSTEM_AGP_AUTO && capture.present_overlap &&
+        capture.shadow==SYSTEM_SHADOW_ON && capture.agp_rate==SYSTEM_AGP_RATE_1X);
+    CHECK(system_capture_request(combined,strlen(combined))==120);
     /* fx-i740 round 5: agp_rate=auto|1x (Intel's Force1XRate, vgartd.vxd),
      * auto by default; any other value invalidates the file. */
     static const struct { const char *text; bool ok; unsigned rate; } rate_cases[] = {
@@ -1068,23 +1081,41 @@ static void scenario_switches(void)
     /* The writers' text: shadow and agp_rate only when not auto, parsed back unchanged. */
     for (unsigned agp = 0; agp <= SYSTEM_AGP_AUTO; agp++)
     for (unsigned bits = 0; bits < 12; bits++)
-    for (unsigned style = 0; style < 4; style++) {
-        struct system_display3d d = {agp, (bits & 1) != 0, (bits >> 1) % 3, bits / 6}, back = {true, true, 7, 9};
+    for (unsigned style = 0; style < 8; style++) {
+        struct system_display3d d = {agp, (bits & 1) != 0, (bits >> 1) % 3, bits / 6, style >> 2}, back = {true, true, 7, 9, 5};
         char text[160];
         size_t n = system_display3d_format(&d, style & 1 ? "written by a test" : NULL, style & 2, text, sizeof(text));
         CHECK(n == strlen(text) && n <= 127 && system_display3d_parse(text, n, &back));
         CHECK(back.agp == d.agp && back.present_overlap == d.present_overlap && back.shadow == d.shadow && back.agp_rate == d.agp_rate);
         CHECK((strstr(text, "shadow=") != NULL) == (d.shadow != SYSTEM_SHADOW_AUTO));
         CHECK((strstr(text, "agp_rate=") != NULL) == (d.agp_rate != SYSTEM_AGP_RATE_AUTO));
+        CHECK(back.panel == d.panel && (strstr(text, "panel=") != NULL) == (d.panel != SYSTEM_PANEL_EXPAND));
     }
-    struct system_display3d off = {false, true, SYSTEM_SHADOW_OFF, SYSTEM_AGP_RATE_AUTO};
+    /* fx-hlshell: panel=expand|center, expand by default, anything else rejects the file. */
+    {
+        static const struct { const char *text; bool ok; unsigned panel; } panel_cases[] = {
+            {"", true, SYSTEM_PANEL_EXPAND}, {"panel=center\r\n", true, SYSTEM_PANEL_CENTER},
+            {"  panel=expand  \n", true, SYSTEM_PANEL_EXPAND}, {"agp=1\npanel=center\nshadow=0\n", true, SYSTEM_PANEL_CENTER},
+            {"panel=stretch\n", false, 0}, {"panel=\n", false, 0}, {"panel=1\n", false, 0},
+        };
+        for (size_t i = 0; i < sizeof(panel_cases) / sizeof(panel_cases[0]); i++) {
+            struct system_display3d d = system_display3d_default();
+            bool ok = system_display3d_parse(panel_cases[i].text, strlen(panel_cases[i].text), &d);
+            CHECK(ok == panel_cases[i].ok);
+            if (ok) CHECK(d.panel == panel_cases[i].panel);
+        }
+        CHECK(system_display3d_default().panel == SYSTEM_PANEL_EXPAND && !strcmp(system_panel_name(SYSTEM_PANEL_CENTER), "center"));
+    }
+    struct system_display3d off = {false, true, SYSTEM_SHADOW_OFF, SYSTEM_AGP_RATE_AUTO, SYSTEM_PANEL_EXPAND};
     char text[128];
     CHECK(system_display3d_format(&off, "x", true, text, sizeof(text)) && !strcmp(text, "# x\r\nagp=0\r\npresent_overlap=1\r\nshadow=0\r\n"));
     CHECK(!system_display3d_format(&off, NULL, false, text, 20) && !text[0]);   /* too small: empty */
     /* Without the kernel's settings (weak, absent): agp/present_overlap off, shadow auto. */
     CHECK(!system_agp_switch() && !system_present_overlap_switch() && system_shadow_switch() == SYSTEM_SHADOW_AUTO);
     CHECK(!system_agp_force_1x());   /* agp_rate auto without the kernel's settings */
+    CHECK(!system_panel_center_switch());   /* panel expand without the kernel's settings */
     puts("display3d.cfg switches: AGP auto default, overlap off, agp/shadow auto|0|1, agp_rate auto|1x, comments/CRLF, invalid file keeps the defaults, all three AGP states round-trip PASS");
+    puts("fx-hlshell display3d.cfg panel=expand|center: expand default and absent, center round-trips, invalid values reject PASS");
 }
 /* --------------------------------- fx-legacydrm round 6: i810 GTT --- */
 #define I810_PGETBL 0x2020u

@@ -84,6 +84,7 @@ struct upd_app {
     uint32_t prompted_sequence;
     char prompted_target[68];
     struct upd_worker *worker;
+    int installed_here;   /* upd13b: this window ran an installation (its bar may stay full when it is done) */
     struct upd_package packages[UPD_PACKAGES];
     unsigned count;
     int selected;

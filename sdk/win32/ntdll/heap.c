@@ -74,23 +74,6 @@
 #undef RtlDeleteCriticalSection
 #include <w32/shims.h>
 
-/* A private heap's critical-section debug block (Wine's
- * RtlInitializeCriticalSectionEx allocates it from the process heap and
- * RtlDestroyHeap names it through DebugInfo->Spare[0]). Owned like kernel32
- * InitializeCriticalSectionEx's, so RtlDeleteCriticalSection frees it; when
- * the process heap cannot give one, a shared static block keeps DebugInfo
- * valid (it is never freed: not W32_CS_DEBUG_OWNED). */
-static void *wine_heap_debug_block(void) {
-    static wine_heap_cs_debug shared;
-    wine_heap_cs_debug *debug =
-        process_heap ? wine_RtlAllocateHeap(process_heap, HEAP_ZERO_MEMORY, sizeof(*debug)) : 0;
-    if (!debug)
-        return &shared;
-    debug->CreatorBackTraceIndex = W32_CS_DEBUG_OWNED;
-    debug->ProcessLocksList.Flink = debug->ProcessLocksList.Blink = &debug->ProcessLocksList;
-    return debug;
-}
-
 /* Wine's ERR channel (on by default under Wine): heap corruption and invalid
  * handles, at most 8 records per process. */
 void wine_heap_err(const char *format, ...) {
@@ -121,6 +104,11 @@ void w32_heap_thread_detach(void) {
         heap_thread_detach();
 }
 
+#if defined(__i386__)
+_Static_assert(__builtin_offsetof(struct heap, auto_flags) == 0x0c, "XP heap Flags mirror");
+_Static_assert(__builtin_offsetof(struct heap, unknown2) == 0x10, "XP heap ForceFlags mirror");
+#endif
+
 static ULONG shim_flags(ULONG flags) {
     return flags | ((w32_shims.mask & W32_SHIM_BIT(W32_SH_HEAP_ZERO)) ? HEAP_ZERO_MEMORY : 0);
 }
@@ -142,7 +130,15 @@ static SIZE_T shim_size(uint32_t size) {
 }
 void *W32API RtlCreateHeap(ULONG flags, void *base, uint32_t reserve, uint32_t commit, void *lock,
                            void *params) {
-    return wine_RtlCreateHeap(flags, base, reserve, commit, lock, params);
+    struct heap *heap = wine_RtlCreateHeap(flags, base, reserve, commit, lock, params);
+    /* The allocator uses Wine's modern prefix. XP programs inspect Flags
+     * at 0x0C and ForceFlags at 0x10; these otherwise-unused words mirror
+     * the real flags, including explicitly requested exception flags. */
+    if (heap) {
+        heap->auto_flags = heap->flags;
+        heap->unknown2[0] = heap->force_flags;
+    }
+    return heap;
 }
 void *W32API RtlDestroyHeap(void *heap) { return wine_RtlDestroyHeap(heap); }
 void *W32API RtlAllocateHeap(void *heap, ULONG flags, uint32_t size) {

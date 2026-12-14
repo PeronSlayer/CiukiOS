@@ -660,6 +660,10 @@ static void test_edit(void) {
    * restarts even at an unchanged position, and stops when deactivated. */
   CHECK(SetForegroundWindow(parent));u32_activate(u32_window(parent),1,1);SetFocus(e);
   CHECK(GetForegroundWindow()==parent && GetFocus()==e);
+  /* Finish the initial page before checking its published caret pixels.
+   * First-show backing deliberately keeps queued control paints private. */
+  drain(parent);u32_flush_now();
+  CHECK(!u32_root(u32_window(e))->paint_first_show);
   UINT saved_blink=GetCaretBlinkTime();
   CHECK(SetCaretBlinkTime(100));CHECK(GetCaretBlinkTime()==100);
   CHECK(SetCaretPos(caret.x,caret.y));
@@ -2784,7 +2788,21 @@ static void test_round6_paint_rules(void) {
   CHECK(u32_style(u32_window(dlg)) == (DESK_V3_POPUP | DESK_V3_FRAME_EXACT | (3u << DESK_V3_FRAME_SHIFT)));
   CHECK(u32_style(u32_window(size)) == (DESK_V3_POPUP | DESK_V3_FRAME_EXACT | (3u << DESK_V3_FRAME_SHIFT) | DESK_V3_SIZING));
   CHECK(u32_style(u32_window(tip)) == (DESK_V3_POPUP | DESK_V3_FRAME_EXACT | (1u << DESK_V3_FRAME_SHIFT) | DESK_V3_NOTASK));
-  CHECK(u32_style(u32_window(top)) == DESK_V3_OVERLAPPED);
+  /* lead 2026-12-10: a captioned window carries WS_THICKFRAME, WS_MINIMIZEBOX and WS_MAXIMIZEBOX to the
+   * desktop (r6's top has a sizing border but neither button); a message box (WS_POPUP|WS_CAPTION|
+   * WS_SYSMENU|DS_MODALFRAME) can be neither sized nor minimised nor maximised, as on Windows 98; an
+   * overlapped window keeps all three. */
+  CHECK(u32_style(u32_window(top)) == (DESK_V3_OVERLAPPED | DESK_V3_NOMINBOX | DESK_V3_NOMAXBOX));
+  {
+    HWND box98 = CreateWindowExA(WS_EX_DLGMODALFRAME, "R6 Window", "m", WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME,
+                                 0, 0, 120, 80, 0, 0, FIXTURE, 0);
+    HWND full = CreateWindowExA(0, "R6 Window", "o", WS_OVERLAPPEDWINDOW, 0, 0, 120, 80, 0, 0, FIXTURE, 0);
+    CHECK(box98 && full);
+    CHECK(u32_style(u32_window(box98)) == (DESK_V3_OVERLAPPED | DESK_V3_FIXED | DESK_V3_NOMINBOX | DESK_V3_NOMAXBOX));
+    CHECK(u32_style(u32_window(full)) == DESK_V3_OVERLAPPED);
+    DestroyWindow(box98);
+    DestroyWindow(full);
+  }
   CHECK(GetClientRect(thin, &box) && box.right == 48 && box.bottom == 28);
   CHECK(GetClientRect(dlg, &box) && box.right == 44 && box.bottom == 24);
   CHECK(GetClientRect(size, &box) && box.right == 44 && box.bottom == 24);

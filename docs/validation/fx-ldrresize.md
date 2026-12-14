@@ -1,6 +1,6 @@
 # fx-ldrresize: the loader refused a C: grown by Disk Management (L:FAT32)
 
-Directive: `docs/directives/fx-ldrresize.md`. Host evidence only; the QEMU
+Directive: `docs/directives/fx-ldrresize.md` (in git history). Host evidence only; the QEMU
 case and the trial-machine confirmation are listed at the end.
 
 ## The failing check

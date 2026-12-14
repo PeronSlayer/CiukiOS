@@ -90,6 +90,15 @@ static unsigned flip_hold_ms(uint64_t gap_us, uint64_t period_us)
     if (hold > DOSVM_FLIP_HOLD_MS * 1000u) hold = DOSVM_FLIP_HOLD_MS * 1000u;
     return ((uint32_t)hold + 999u) / 1000u;
 }
+/* fx-egavideo: a latch that changed what the window shows wakes the
+ * presenter, as the start write it latches did (dosvm_client.c). */
+static void video_latch_changed(struct dosvm *v, const cvga_latch *was)
+{
+    if (was->start == v->video_latch.start && was->pel_pan == v->video_latch.pel_pan &&
+        was->byte_pan == v->video_latch.byte_pan) return;
+    v->video_latch_seq++;
+    dosvm_present_notify(v);
+}
 uint8_t dosvm_vga_status(struct dosvm *v, uint64_t tick)
 {
     uint8_t physical;
@@ -99,6 +108,22 @@ uint8_t dosvm_vga_status(struct dosvm *v, uint64_t tick)
     if (v->video_blank || now >= v->video_vblank_us) {
         unsigned step = v->video_blank++;
         if (step < VGA_BLANK_TOP) return 1;
+        /* fx-egavideo: the CRTC latches the start address at the start of
+         * vertical retrace and the pel pan at its end (virtual_vga.h
+         * cvga_latch): the frame the window shows next uses these. A pel
+         * pan the guest writes while these reads report retrace is taken
+         * too (dosvm_vga_port): it precedes the retrace's end. */
+        if (step == VGA_BLANK_TOP) {
+            cvga_latch was = v->video_latch;
+            cvga_scan_latch(&v->vga, &v->video_latch);
+            v->video_latch_us = now ? now : 1;
+            video_latch_changed(v, &was);
+        }
+        if (step == VGA_BLANK_TOP + VGA_BLANK_SYNC) {
+            cvga_latch was = v->video_latch;
+            v->video_latch.pel_pan = (uint8_t)(v->vga.attr[19] & 15);
+            video_latch_changed(v, &was);
+        }
         if (step < VGA_BLANK_TOP + VGA_BLANK_SYNC) return 9;
         if (step < VGA_BLANK_TOP + VGA_BLANK_SYNC + VGA_BLANK_BOTTOM) return 1;
         /* Next frame's blank: one period after this one was due, or the
@@ -131,6 +156,7 @@ static void video_select(struct dosvm *v, unsigned p, uint8_t byte)
     uint8_t data = byte & (p == 0x3C5 ? 15 : v->vga.gc_index == 4 ? 3 : 0x7B);
     uint8_t old = p == 0x3C5 ? v->vga.seq[2] : v->vga.gc[v->vga.gc_index];
     bool was_read = v->video_read_window;
+    vga_written_port(&v->video_written, &v->vga, (uint16_t)p, data); /* fx-egavideo round 2 */
     if (p == 0x3C5) v->video_read_window = false;
     else if (v->vga.gc_index == 4 && cvga_direct_read_plane(&v->vga) >= 0)
         v->video_read_window = true;
@@ -239,7 +265,10 @@ int dosvm_vga_port(struct dosvm *v, uint16_t port, unsigned width,
                     v->perf.vga_reg=reg; v->perf.port_count[reg]++;
                     uint8_t data=(uint8_t)(*value>>(8*i));
                     uint32_t before=v->vga.display_changes;
-                    if (!dosvm_fullscreen_dac_write(v,(uint16_t)p,data)) cvga_write_port(&v->vga,(uint16_t)p,data);
+                    if (!dosvm_fullscreen_dac_write(v,(uint16_t)p,data)) {
+                        vga_written_port(&v->video_written,&v->vga,(uint16_t)p,data); /* fx-egavideo round 2 */
+                        cvga_write_port(&v->vga,(uint16_t)p,data);
+                    }
                     if (v->fullscreen_retry && before!=v->vga.display_changes) {
                         const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
                         if (m && m->bpp==8) dosvm_fullscreen_video(v);
@@ -287,7 +316,18 @@ int dosvm_vga_port(struct dosvm *v, uint16_t port, unsigned width,
                 if ((p == 0x3D5 || p == 0x3B5) && v->vga.crtc_index == 0x0C) v->video_starts++;
                 window |= access || mode;
                 uint32_t display_before=v->vga.display_changes;
-                cvga_write_port(&v->vga, (uint16_t)p, (uint8_t)(*value >> (8 * i)));
+                bool pel_pan = p == 0x3C0 && v->vga.attr_data_phase && (v->vga.attr_index & 31) == 19;
+                vga_written_port(&v->video_written, &v->vga, (uint16_t)p, data); /* fx-egavideo round 2 */
+                cvga_write_port(&v->vga, (uint16_t)p, data);
+                /* fx-egavideo: a pel pan written inside the virtual retrace
+                 * belongs to the frame whose start was latched at its start. */
+                if (pel_pan && v->video_blank > VGA_BLANK_TOP && v->video_blank <= VGA_BLANK_TOP + VGA_BLANK_SYNC) {
+                    cvga_latch was = v->video_latch;
+                    v->video_latch.pel_pan = (uint8_t)(v->vga.attr[19] & 15);
+                    video_latch_changed(v, &was);
+                }
+                /* fx-egavideo: display changes that only a later latch shows. */
+                if ((flip || pel_pan) && v->vga.display_changes != display_before) v->video_latched_writes++;
                 /* Match the VBE full-screen first-frame rule: an effective
                  * 8-bit palette store is drawing; CRTC churn is not. */
                 if (v->fullscreen_retry && (p==0x3C6 || p==0x3C9) &&
@@ -582,14 +622,26 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
      * the f3-19 windowed register/direct-window paths are unchanged. */
     bool hardware_mode=v->fullscreen;
     unsigned function = (f->tf.eax >> 8) & 255;
-    if (!function) v->video_read_window = false;
+    if (!function) { v->video_read_window = false; v->video_latch_us = 0; } /* fx-egavideo: a new mode's live scanout */
     if (function == 0x0E) dosvm_console_byte(v, (uint8_t)f->tf.eax);
     /* fx-dosvesa: a VBE owner holding the DAC gives it back to the model
      * before a service that uses it (fx-dosvesa2: not before the display
      * start, bank, scan line, query or cursor services). */
     if (hardware_mode && v->vbe_mode && !vga_bios_keeps_dac((uint16_t)f->tf.eax)) dosvm_fullscreen_linear_reclaim(v);
     dosvm_vga_model(v);                          /* before any BIOS mutation, including VBE */
-    if ((f->tf.eax & 0xFF00) == 0x4F00) return dosvm_vbe_bios(v,f);
+    /* fx-egavideo round 2: what a service other than a mode set changes in
+     * the registers is the guest's programming, as a VGA BIOS writes it
+     * for the program (vga_hardware.h vga_written); a mode set starts over. */
+    vga_hardware_regs_save(&v->video_written_before, &v->vga);
+    if ((f->tf.eax & 0xFF00) == 0x4F00) {
+        bool set = (uint16_t)f->tf.eax == 0x4F02;
+        int e = dosvm_vbe_bios(v,f);
+        if (!set) vga_written_changes(&v->video_written, &v->video_written_before, &v->vga);
+        /* A standard VGA mode through 4F02h is the AH=00h set below
+         * (dosvm_vga_vbe.c), which starts over itself. */
+        else if ((uint16_t)f->tf.eax == 0x004F && v->vbe_mode) memset(&v->video_written, 0, sizeof(v->video_written));
+        return e;
+    }
     bool linear_mode=v->vbe_mode!=0;
     unsigned ax = f->tf.eax & 0xFFFF, bytes = 0, offset = 0;
     bool output = false;
@@ -612,13 +664,18 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
         int e=dosvm_fullscreen_mode_begin(v);
         if (e) { dosvm_fullscreen_mode_changed(v); return e; }
     }
-    if (hardware_mode && !linear_mode && !mode_change) { v->fullscreen_transfer_ax = (uint16_t)ax; dosvm_fullscreen_model_begin(v); }
+    if (hardware_mode && !linear_mode && !mode_change) {
+        v->fullscreen_transfer_ax = (uint16_t)ax;
+        v->fullscreen_transfer_bx = (uint16_t)f->tf.ebx; v->fullscreen_transfer_cx = (uint16_t)f->tf.ecx;
+        dosvm_fullscreen_model_begin(v);
+    }
     cvbios_regs r = {f->tf.eax, f->tf.ebx, f->tf.ecx, f->tf.edx,
                      f->tf.esi, f->tf.edi, f->tf.ebp, (uint16_t)f->es, (uint16_t)f->ds};
     v->video_bus_fault = false;
     v->video_bios_active = true;   /* war2vbe: BIOS A0000h cycles reach the VGA model */
     int handled = cvbios_int10(&v->video_bios, &r);
     v->video_bios_active = false;
+    if (!function && handled) memset(&v->video_written, 0, sizeof(v->video_written)); /* fx-egavideo round 2 */
     if (!function && handled) {
         /* war2vbe review (P2): harvest and close the VBE bank window before
          * the VBE state goes. In a linear (VBE) full screen video_direct()
@@ -642,7 +699,13 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     f->tf.esi = r.esi; f->tf.edi = r.edi; f->tf.ebp = r.ebp; f->es = r.es; f->ds = r.ds;
     if ((ax >> 8) == 0 && (ax & 0x7F) <= 3) {
         /* The ROM font has eight-dot glyphs: select 8-dot character clocks
-         * (SR01 bit 0), giving 640-pixel text rows without a ninth column. */
+         * (SR01 bit 0), giving 640-pixel text rows without a ninth column.
+         * fx-egavideo round 3: a presenter choice of this VM BIOS, not the
+         * guest's programming (video_written keeps it unmarked), so a
+         * full-screen entry keeps the card BIOS's nine-dot clock, as the
+         * hardware and Windows 98 show DOS text (vga_written_adopt); the
+         * window draws nine-dot rows that a return brings back with eight
+         * dots per cell (video_drawn_width). */
         cvga_write_port(&v->vga, 0x3C4, 1);
         cvga_write_port(&v->vga, 0x3C5, v->vga.seq[1] | 1);
     }
@@ -650,6 +713,9 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     if (!dosvm_read(v, 0x450, &pos, 2)) v->cursor = (pos >> 8) * 80 + (pos & 255);
     if (mode_change) dosvm_fullscreen_mode_changed(v);
     else if (hardware_mode && !linear_mode) dosvm_fullscreen_model_end(v);
+    /* After the transfer's end: its internal-palette placeholders are back
+     * (dosvm_fullscreen.c transfer_restore). */
+    if (function) vga_written_changes(&v->video_written, &v->video_written_before, &v->vga);
     return 0;
 }
 
@@ -1490,6 +1556,79 @@ static void window_video_record(struct dosvm *v, unsigned vbe, unsigned width, u
          v->info.key.id, v->info.key.generation, vbe, width, height, text);
 }
 
+/* fx-egavideo: the CRTC latch the window draws with (virtual_vga.h
+ * cvga_latch). The one the guest's retrace polls took (dosvm_vga_status)
+ * while it is at most VIDEO_LATCH_PERIODS refreshes old: a guest that
+ * polls Input Status 1 every frame sees its start address and pel pan
+ * take effect together, at the retrace, as on a VGA. A guest that never
+ * polls, or stopped polling, is drawn with the live registers. */
+#define VIDEO_LATCH_PERIODS 2u
+static bool video_scan_latch(const struct dosvm *v, uint64_t tick, cvga_latch *out)
+{
+    uint64_t now = tick * 1000u, refresh = vga_frame_us(&v->vga);
+    if (v->video_latch_us && now >= v->video_latch_us &&
+        now - v->video_latch_us <= VIDEO_LATCH_PERIODS * refresh + 1000u) {
+        *out = v->video_latch;
+        return true;
+    }
+    cvga_scan_latch(&v->vga, out);
+    return false;
+}
+static bool latch_same(const cvga_latch *a, const cvga_latch *b)
+{ return a->start == b->start && a->pel_pan == b->pel_pan && a->byte_pan == b->byte_pan; }
+/* fx-egavideo: the polled latch expired (the guest stopped reading Input
+ * Status 1) while the live start address or pan differ from the frame on
+ * screen. A VGA latches them at every vertical retrace, polled or not, so
+ * the last flip before a guest goes idle (a start written after its final
+ * poll) must reach the window: dosvm_client.c present_events, which the
+ * presenter's 33 ms wait re-evaluates, wakes it to draw the live registers.
+ * Not in a VBE mode, whose frames do not use the VGA latch. */
+bool dosvm_vga_latch_expired(const struct dosvm *v, uint64_t tick)
+{
+    cvga_latch live;
+    if (!v->video_presented || !v->video_latch_us || v->vbe_mode) return false;
+    if (video_scan_latch(v, tick, &live)) return false;
+    return !latch_same(&live, &v->video_shown);
+}
+/* fx-egavideo: per-axis integer factors that keep the physical raster's
+ * aspect. A row clocked at half the dot rate (SR01 bit 3: mode 0Dh, the
+ * 40-column text modes) or in 256-colour shift mode shows each dot twice,
+ * and a returned geometry row stands for scan_repeat scanlines (IBM VGA
+ * Technical Reference 2-49 Clocking Mode, 2-84 Graphics Mode, 2-74
+ * Maximum Scan Line); the largest whole multiple of that raster that fits
+ * the window is drawn. Mode 0Eh (640x200 double-scanned) is 640x400 and
+ * 40-column text or a 320x400 raster 640x400, as a VGA monitor shows
+ * them, not a half-height or half-width image. A raster wider or taller
+ * than the window keeps the former uniform factor. */
+/* fx-egavideo round 3: the width of a row as the window draws it. Text
+ * with nine-dot character clocks (Clocking Mode bit 0 clear), which a card
+ * BIOS's text mode set programs (720x400 for 80 columns) and a full-screen
+ * return brings back, is drawn with eight dots per cell when its raster is
+ * wider than the window (cvga_render_row8_at CVGA_TEXT_8DOT): 80 columns
+ * become 640 dots and 40 columns 320 doubled dots, the same cells and the
+ * same 4:3 picture as eight-dot text. Any other row is drawn as it is. */
+static unsigned video_drawn_width(const cvga_state *s, const cvga_geometry *g)
+{
+    unsigned dots = (s->seq[1] & 8) ? 2u : 1u;
+    if (g->text && g->char_width == 9 && g->width * dots > DOSVM_VIDEO_WIDTH &&
+        g->width / 9u * 8u * dots <= DOSVM_VIDEO_WIDTH) return g->width / 9u * 8u;
+    return g->width;
+}
+static void video_scale(const cvga_state *s, const cvga_geometry *g, unsigned *xs, unsigned *ys)
+{
+    unsigned dots = ((s->seq[1] & 8) ? 2u : 1u) * (!g->text && ((s->gc[5] >> 5) & 3) >= 2 ? 2u : 1u);
+    unsigned drawn = video_drawn_width(s, g);
+    unsigned pw = drawn * dots, ph = g->height * g->scan_repeat, k = 0;
+    if (pw && ph && pw <= DOSVM_VIDEO_WIDTH && ph <= DOSVM_VIDEO_HEIGHT) {
+        k = DOSVM_VIDEO_WIDTH / pw;
+        if (DOSVM_VIDEO_HEIGHT / ph < k) k = DOSVM_VIDEO_HEIGHT / ph;
+    }
+    if (k) { *xs = dots * k; *ys = g->scan_repeat * k; return; }
+    k = DOSVM_VIDEO_WIDTH / drawn;
+    if (DOSVM_VIDEO_HEIGHT / g->height < k) k = DOSVM_VIDEO_HEIGHT / g->height;
+    *xs = *ys = k;
+}
+
 int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *, unsigned),
                       void *arg, uint64_t tick, struct ciuki_rect *damage)
 {
@@ -1531,7 +1670,19 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
     unsigned phase = ((tick / DOSVM_BLINK_TICKS) & 1 ? 0 : CVGA_BLINK_VISIBLE) |
                      ((tick / DOSVM_CURSOR_TICKS) & 1 ? 0 : CVGA_CURSOR_VISIBLE);
     phase=dosvm_caret_phase(&v->caret_clock,&v->vga,tick,current.text,v->fullscreen,phase);
-    if (v->video_presented && display == v->video_display && changes == v->video_changes &&
+    /* fx-egavideo: with a polled latch, the guest's own start-address and
+     * pel-pan writes (dosvm_vga_port video_latched_writes) change nothing
+     * shown until the next retrace latch; any other scanout change does. */
+    cvga_latch latch;
+    bool polled = video_scan_latch(v, tick, &latch);
+    uint32_t latched_writes = v->video_latched_writes;
+    bool display_changed = polled ?
+        display - v->video_display != latched_writes - v->video_latched_writes_seen :
+        display != v->video_display;
+    if (v->video_presented && !display_changed && latch_same(&latch, &v->video_shown)) {
+        v->video_display = display; v->video_latched_writes_seen = latched_writes;
+    }
+    if (v->video_presented && !display_changed && latch_same(&latch, &v->video_shown) && changes == v->video_changes &&
         !memcmp(&current, &v->video_geometry, sizeof(current)) && (!current.text || phase == v->video_phase)) {
         v->video_tick = tick; v->video_phase = phase; v->video_seen_start = starts;
         v->perf.present_cycles += dosvm_perf_task_clock() - begin;
@@ -1544,25 +1695,28 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
     const cvga_state *scan = &v->vga;
     cvga_geometry g = {0};
     bool supported = cvga_get_geometry(scan, &g) && g.width && g.height &&
-                     g.width <= DOSVM_VIDEO_WIDTH && g.height <= DOSVM_VIDEO_HEIGHT;
-    unsigned scale = 1, width = 0, height = 0, left = 0, top = 0;
+                     video_drawn_width(scan, &g) <= DOSVM_VIDEO_WIDTH && g.height <= DOSVM_VIDEO_HEIGHT;
+    /* fx-egavideo round 3: drawn is the row width the window converts;
+     * g keeps the raster (720 for nine-dot 80-column text). */
+    unsigned xscale = 1, yscale = 1, width = 0, height = 0, left = 0, top = 0;
+    unsigned drawn = supported ? video_drawn_width(scan, &g) : 0;
+    unsigned text_flags = drawn != g.width ? CVGA_TEXT_8DOT : 0;
     if (supported) {
-        scale = DOSVM_VIDEO_WIDTH / g.width;
-        if (DOSVM_VIDEO_HEIGHT / g.height < scale) scale = DOSVM_VIDEO_HEIGHT / g.height;
-        width = g.width * scale; height = g.height * scale;
+        video_scale(scan, &g, &xscale, &yscale);
+        width = drawn * xscale; height = g.height * yscale;
         left = (DOSVM_VIDEO_WIDTH - width) / 2; top = (DOSVM_VIDEO_HEIGHT - height) / 2;
     } else memset(&g, 0, sizeof(g)); /* custom scanout: a black frame, VM keeps running */
-    bool full = !v->video_presented || v->video_display != display ||
+    bool full = !v->video_presented || display_changed || !latch_same(&latch, &v->video_shown) ||
                 memcmp(&g, &v->video_geometry, sizeof(g));
     bool borders = !v->video_presented || memcmp(&g, &v->video_geometry, sizeof(g));
     bool planar_cached = (v->video_modex || v->video_chain4) && v->video_presented;
     if (full) {
         unsigned base, pan;
-        v->video_chain4 = supported && cvga_chain4_row(scan, 0, &base, &pan);
+        v->video_chain4 = supported && cvga_chain4_row_at(scan, &latch, 0, &base, &pan);
         v->video_modex = supported && !v->video_chain4;
         for (unsigned y = 0; y < g.height && (v->video_modex || v->video_chain4); y++) {
-            bool valid = v->video_chain4 ? cvga_chain4_row(scan, y, &base, &pan) :
-                                          cvga_modex_row(scan, y, &base, &pan);
+            bool valid = v->video_chain4 ? cvga_chain4_row_at(scan, &latch, y, &base, &pan) :
+                                          cvga_modex_row_at(scan, &latch, y, &base, &pan);
             if (!valid) { v->video_modex = v->video_chain4 = false; break; }
             v->video_row_base[y] = base; v->video_row_pan[y] = (uint8_t)pan;
             if (!(y & 3)) kpreempt_point();
@@ -1622,14 +1776,15 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
         if (!(y & 3)) kpreempt_point();
         unsigned band = y / DOSVM_VIDEO_BAND;
         if (g.text) {
-            if (!full && !cvga_row_reads_dirty(scan, y, v->video_taken) &&
+            if (!full && !cvga_row_reads_dirty_at(scan, &latch, y, v->video_taken) &&
                 !((phase ^ v->video_phase) && cvga_row_phase_sensitive(scan, y))) continue;
-            if (cvga_render_row8(scan, y, v->video_row, sizeof(v->video_row), phase) != g.width) {
+            if (cvga_render_row8_at(scan, &latch, y, v->video_row, sizeof(v->video_row),
+                                    phase | text_flags) != drawn) {
                 v->video_presented = false;
                 return 0;
             }
-            if (!text_cached || palette_changed || memcmp(v->video_indexes[y], v->video_row, g.width)) {
-                memcpy(v->video_indexes[y], v->video_row, g.width);
+            if (!text_cached || palette_changed || memcmp(v->video_indexes[y], v->video_row, drawn)) {
+                memcpy(v->video_indexes[y], v->video_row, drawn);
                 dirty_rows[y] = 1;
             }
             continue;
@@ -1639,7 +1794,7 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
             (linear && video_linear_damaged((v->video_row_base[y] + v->video_row_pan[y]) & 0xffffu,
                                             g.width, linear_damage)) : v->video_modex ?
             cvga_modex_dirty(v->video_row_base[y], v->video_row_pan[y], g.width, v->video_taken) :
-            cvga_row_reads_dirty(scan, y, v->video_taken)) ||
+            cvga_row_reads_dirty_at(scan, &latch, y, v->video_taken)) ||
             (g.text && (phase ^ v->video_phase) && cvga_row_phase_sensitive(scan, y)))) {
             bool force = !planar_cached || borders || g.blank || layout ||
                 v->video_geometry.blank != g.blank || v->video_dac_mask != scan->dac_mask;
@@ -1666,7 +1821,7 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
         if (v->vbe_mode || v->fullscreen || v->fullscreen_hold ||
             v->info.state >= DOSVM_STOPPING) { restart = true; break; }
         bool inside = supported && y >= top && y < top + height;
-        unsigned source = inside ? (y - top) / scale : 0;
+        unsigned source = inside ? (y - top) / yscale : 0;
         bool dirty = inside ? (indexed || g.text ? dirty_rows[source] : full || bands[source / DOSVM_VIDEO_BAND]) : borders;
         if (!dirty) continue;
         if (!inside) memset(v->video_pixels, 0, sizeof(v->video_pixels));
@@ -1679,26 +1834,26 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
                 memset(v->video_pixels + left + width, 0,
                        (DOSVM_VIDEO_WIDTH - left - width) * sizeof(uint32_t));
             if (g.text) {
-                memcpy(v->video_row, v->video_indexes[source], g.width);
+                memcpy(v->video_row, v->video_indexes[source], drawn);
             } else if (linear && !g.blank) {
-                video_linear_row32(v, source, g.width, scale, v->video_lut, v->video_pixels + left);
+                video_linear_row32(v, source, g.width, xscale, v->video_lut, v->video_pixels + left);
                 v->perf.linear_direct++;
             } else if (v->video_chain4 && !g.blank) {
                 cvp_chain4_row32(scan, v->video_row_base[source], v->video_row_pan[source],
-                                 g.width, scale, v->video_lut, v->video_pixels + left);
+                                 g.width, xscale, v->video_lut, v->video_pixels + left);
             } else if (v->video_modex && !g.blank) {
                 cvp_modex_row32(scan, v->video_row_base[source], v->video_row_pan[source],
-                                g.width, scale, v->video_lut, v->video_pixels + left);
-            } else if (cvga_render_row8(scan, source, v->video_row, sizeof(v->video_row), phase) != g.width) {
+                                g.width, xscale, v->video_lut, v->video_pixels + left);
+            } else if (cvga_render_row8_at(scan, &latch, source, v->video_row, sizeof(v->video_row), phase) != g.width) {
                 /* The guest changed scanout during this frame: redraw it whole. */
                 restart = true;
                 break;
             }
-            if (!indexed || g.blank) for (unsigned x = 0, dest = left; x < g.width; x++) {
+            if (!indexed || g.blank) for (unsigned x = 0, dest = left; x < drawn; x++) {
                 uint32_t pixel = g.blank ? 0 : v->video_lut[v->video_row[x]];
-                for (unsigned copy = 0; copy < scale; copy++) v->video_pixels[dest++] = pixel;
+                for (unsigned copy = 0; copy < xscale; copy++) v->video_pixels[dest++] = pixel;
             }
-            v->perf.converted_bytes += g.width;
+            v->perf.converted_bytes += drawn;
             rendered = source;
         }
         /* fx-27: an exact index difference proves the row changed; the
@@ -1718,6 +1873,8 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
         last = y + 1;
     }
     v->video_tick = tick; v->video_phase = phase; v->video_display = display;
+    v->video_latched_writes_seen = latched_writes;
+    v->video_shown = latch;
     v->video_changes = changes;
     v->video_seen_start = starts;
     v->video_geometry = g;
@@ -1768,8 +1925,11 @@ int dosvm_frame_capture(struct dosvm *v, uint64_t tick, struct dosvm_frame *out,
     sha256_final(&sink.sha, out->digest);
     const cvga_geometry *g = &v->video_geometry;
     out->width = g->width; out->height = g->height; out->text = g->text;
-    out->scale = g->width && g->height ? (DOSVM_VIDEO_WIDTH / g->width < DOSVM_VIDEO_HEIGHT / g->height ?
-                 DOSVM_VIDEO_WIDTH / g->width : DOSVM_VIDEO_HEIGHT / g->height) : 0;
+    /* fx-egavideo: the horizontal factor (video_scale); equal to the
+     * former uniform one for every raster that kept its aspect before. */
+    unsigned xscale = 0, yscale = 0;
+    if (g->width && g->height) video_scale(&v->vga, g, &xscale, &yscale);
+    out->scale = xscale;
     uint8_t mode = 0;
     dosvm_read(v, 0x449, &mode, 1);
     out->mode = v->vbe_mode ? v->vbe_mode : mode;

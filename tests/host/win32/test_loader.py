@@ -126,7 +126,7 @@ class LoaderTests(unittest.TestCase):
                     self.assertNotIn('[win32] module ',out)
 
     def test_runtime_models(self):
-        for mode in ('heap','critical','strings','seh','loader','relocations','resources','stubs','heap-exceptions','process-exit'):
+        for mode in ('heap','critical','strings','seh','loader','profile-modules','relocations','resources','stubs','heap-exceptions','process-exit'):
             with self.subTest(mode=mode): self.assertIn('PASS ',self.command(self.units,mode,self.images))
         self.assertIn('PASS cyclic-imports-forwarders',self.command(self.units,'graphs',self.graphs))
 
@@ -217,6 +217,71 @@ class LoaderTests(unittest.TestCase):
         self.assertIn('im->section[i].offset ? im->section[i].raw : 0',
                       (ROOT / 'src/kernel/proc/win32/sections.c').read_text())
 
+    def test_fx_gta3_wrapped_import_layout(self):
+        """fx-gta3: a SafeDisc 2 style import table (odd directory and thunk RVAs in a wrapper section, a
+        stale OriginalFirstThunk, a short Size, a non-zero terminator) loads and binds as on Wine 10.0 and
+        the NT loader; reads outside the mapped image are still refused (synthetic bytes only)."""
+        out = self.out / 'pe-import-layout'
+        out.mkdir(parents=True, exist_ok=True)
+        program = out / 'pe-import-layout'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', str(ROOT / 'tests/host/win32/pe_import_layout_test.c'),
+                        str(ROOT / 'sdk/pe/pe.c'), '-o', str(program)], check=True)
+        images = out / 'images'
+        images.mkdir(exist_ok=True)
+        result = subprocess.run([str(program), str(images)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for line in ('PASS fx-gta3 wrapped layout', 'PASS fx-gta3 aligned image', 'PASS fx-gta3 odd lookup table across',
+                     'PASS fx-gta3 out-of-image reads refused', 'PASS fx-gta3 OriginalFirstThunk below SizeOfHeaders',
+                     'PASS fx-gta3 empty thunk list', 'PASS fx-gta3 empty lookup list with a full address table',
+                     'PASS fx-gta3 skipped descriptor'):
+            self.assertIn(line, result.stdout)
+        # Rounds 2-3 (F4 back to contract [F5], F5): the census mirror (scripts/win32/census.py) gives the C loader's outcome on
+        # the same bytes: the DLLs it binds, or the same refusal reason.
+        from scripts.win32 import census
+        expected = {'wrapped': ['KERNEL32.dll', 'KERNEL32.dll', 'USER32.dll'],
+                    'empty-lookup-full-iat': ['KERNEL32.dll', 'KERNEL32.dll', 'USER32.dll'],
+                    'no-lookup-full-iat': ['KERNEL32.dll', 'KERNEL32.dll', 'USER32.dll'],
+                    'skipped-name-across-end': 'rva-bounds', 'skipped-name-unmapped': 'rva-unmapped'}
+        for name, want in expected.items():
+            with self.subTest(census=name):
+                pe = census.PE((images / f'{name}.bin').read_bytes())
+                if isinstance(want, str):
+                    with self.assertRaises(census.PEError) as caught:
+                        pe.imports()
+                    self.assertEqual(str(caught.exception), want)
+                else:
+                    self.assertEqual([i['dll'] for i in pe.imports()], want)
+        # The same layout through the production Win32 loader (H0): the odd lookup and address tables of
+        # import-name.exe bind provider.dll!FixtureValue, and SafeDisc 2 wrapper section names are named
+        # once in the log (contract N2) without refusing the image.
+        raw=bytearray((self.images/'import-name.exe').read_bytes())
+        at=lambda rva: rva-0x2000+0x400
+        raw[at(0x2100):at(0x2130)]=bytes(0x30)
+        struct.pack_into('<II',raw,at(0x2102),0x2140,0)
+        struct.pack_into('<II',raw,at(0x2122),0x2140,0)
+        struct.pack_into('<I',raw,at(0x2000),0x2102)
+        struct.pack_into('<I',raw,at(0x2010),0x2122)
+        table=fixtures.TABLE
+        raw[table:table+8]=b'stxt774\0'
+        raw[table+40:table+48]=b'stxt371\0'
+        image=out/'wrapped.exe';image.write_bytes(raw)
+        text=self.command(self.h0,'validate',image)
+        self.assertIn('PASS validate',text)
+        loaded=self.command(self.h0,'load',image,self.images,'observe')
+        self.assertIn('PASS load',loaded)
+        for output in (text,loaded):
+            self.assertEqual(output.count('import-thunk-unaligned-accepted'),1,output)
+            self.assertEqual(output.count('copy-protection-safedisc2'),1,output)
+        plain=self.command(self.h0,'validate',self.images/'import-name.exe')
+        self.assertNotIn('copy-protection-safedisc2',plain)
+        self.assertNotIn('import-thunk-unaligned-accepted',plain)
+        # The kernel caps the two notes as warnings, never as refusals.
+        diagnostics = (ROOT / 'src/kernel/proc/win32/diagnostics.c').read_text()
+        self.assertIn('"import-thunk-unaligned-accepted"', diagnostics)
+        self.assertIn('"import-lookup-outside-image-ignored"', diagnostics)
+        self.assertNotIn('"import-thunk-alignment"', (ROOT / 'sdk/pe/pe.c').read_text())
+
     def test_failed_load_keeps_a_bound_builtin_loadable(self):
         """fx-inst-engines: CONSUMER imports a name KNOWN (a builtin) lacks; the failed load must not forget the
         builtin whose view the production services keep mapped. Before, the next LoadLibrary("known.dll") was
@@ -254,7 +319,7 @@ class LoaderTests(unittest.TestCase):
 
     def test_real_i386_runtime_models(self):
         if not self.i386_available: self.skipTest(self.i386_reason)
-        for mode in ('heap','critical','strings','seh','loader','relocations','resources','ciuki-stub','process-exit'):
+        for mode in ('heap','critical','strings','seh','loader','profile-modules','relocations','resources','ciuki-stub','process-exit'):
             with self.subTest(mode=mode): self.assertIn('PASS ',self.command(self.i386_units,mode,self.images))
         self.assertIn('PASS cyclic-imports-forwarders',self.command(self.i386_units,'graphs',self.graphs))
 
@@ -360,10 +425,12 @@ class LoaderTests(unittest.TestCase):
         path=self.out/'hole.exe';path.write_bytes(raw)
         self.assertIn('REFUSE rva-unmapped 193',self.command(self.h0,'validate',path,expected=1))
         raw=bytearray((self.images/'import-name.exe').read_bytes())
-        # A relocation aimed at OriginalFirstThunk must not turn a validated
+        # A relocation aimed at FirstThunk must not turn a validated
         # descriptor into an unchecked arbitrary pointer after relocation.
+        # fx-gta3: a relocated OriginalFirstThunk outside the image is ignored
+        # for FirstThunk (ReactOS LdrpSnapIAT), so the fixup targets FirstThunk.
         struct.pack_into('<II',raw,fixtures.O+96+5*8,0x2700,12)
-        struct.pack_into('<IIHH',raw,0xb00,0x2000,12,0x3000,0)
+        struct.pack_into('<IIHH',raw,0xb00,0x2000,12,0x3010,0)
         struct.pack_into('<I',raw,fixtures.O+28,0x01000000)
         path=self.out/'reloc-table.exe';path.write_bytes(raw)
         self.assertIn('PASS validate',self.command(self.h0,'validate',path))

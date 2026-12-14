@@ -3,11 +3,13 @@
  * behind the copied device protocol and sdk/mesa's adapter registry. */
 #define GL_MESA_IMPLEMENTATION 1   /* fx-voodoo12 round 3: this unit sets the module slot itself */
 #include "internal.h"
+#include "fast.h"
 #include "mesa.h"
 #if defined(W32_HOST_MODEL) && !defined(CIUKI_MESA_HOST)
 /* Existing provider fixtures supply their own simulated GL driver. The real
  * Mesa/DRM fixture opts into the production bridge with CIUKI_MESA_HOST. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) { (void)dc;(void)format;return 0; }
+BOOL W32API w32_gl_screen_format(HDC dc,int format) { (void)dc;(void)format;return 0; }
 BOOL W32API w32_gl_caps_gamma(HDC dc) { (void)dc;return 0; }
 BOOL W32API w32_gl_caps_window(HDC dc) { (void)dc;return 0; }
 int gl_mesa_bind(struct gl_context *c) { (void)c; return 0; }
@@ -24,7 +26,9 @@ int gl_mesa_share(struct gl_context *s,struct gl_context *d) { (void)s;(void)d;r
 int gl_mesa_extension(const char *name) { (void)name;return 1; }
 void gl_mesa_shutdown(void) {}
 int gl_mesa_board(struct gl_context *c) { (void)c; return 0; }
+void **gl_mesa_fast_entries(struct gl_context *c) { (void)c; return 0; }
 int gl_mesa_window_16bit_family(struct gl_context *c) { (void)c; return 0; }
+int gl_mesa_present_planes(struct gl_context *c) { (void)c; return 1; }
 BOOL W32API w32_gl_board_query(DWORD *out) { (void)out; return 0; }
 BOOL W32API w32_gl_caps_format_board(HDC dc,int format) { (void)dc;(void)format;return 0; }
 #else
@@ -32,7 +36,10 @@ BOOL W32API w32_gl_caps_format_board(HDC dc,int format) { (void)dc;(void)format;
 #include "module.h"
 #include "drm_backoff.h"   /* fx-r300 c23 */
 #include "board.h"   /* fx-integfix6 (DM12): a 3D add-in board only through its adapter */
-struct shared_device { struct cm_device *device; unsigned refs; int lost_logged; unsigned rebinds_logged; uint32_t refused_logged; };
+/* fx-d3d89 round 3: present_plane, the device's family presents a selected
+ * plane (gl_mesa_present_planes). */
+struct shared_device { struct cm_device *device; unsigned refs; int lost_logged; unsigned rebinds_logged; uint32_t refused_logged;
+    unsigned present_plane; };
 struct mesa_state {
     struct shared_device *shared;
     struct cm_context *context;
@@ -65,12 +72,34 @@ int gl_mesa_board(struct gl_context *c) {
     struct mesa_state *m=c?c->mesa_private:0;
     return m && m->board;
 }
+/* fx-d3d89 round 3: may C present a selected plane (context.c
+ * w32_gl_present_source)? A device context only when its family does
+ * (plane_capability at the device's OPEN; a followed lease is the same
+ * family's). The board and softpipe contexts present their own buffer and
+ * keep their earlier answer. */
+int gl_mesa_present_planes(struct gl_context *c) {
+    struct mesa_state *m=c?c->mesa_private:0;
+    if(!m) return 0;
+    return m->board || m->software || (m->shared && m->shared->present_plane);
+}
+/* fx-glfast round 2 (F2, fast.h): the fast-call entry table of C's module,
+ * only while the boundary calls go to that module. The generated thunks
+ * resolve through gl_mesa_current_proc and gl_mesa_dispatch through use(),
+ * so the two agree after every call that arms; an entry point resolved with
+ * the boundary on the other module is refused here instead of kept. */
+void **gl_mesa_fast_entries(struct gl_context *c) {
+    const unsigned slot=gl_mesa_board(c)?1u:0u;
+    return (unsigned)gl_module_board_active()==slot ? gl_fast_entries(slot) : 0;
+}
 void *gl_mesa_current_proc(const char *name) {
     (void)use(gl_current());
     return gl_module_get_proc(name);
 }
 static int open_error; /* fx-q3native: the kernel's answer to the last DRM_OPEN */
 static uint32_t reply_family; /* fx-gpuplat round 4: the family of the last DRM OPEN/QUERY reply */
+/* fx-d3d89 round 3: the flags of the last answered DRM OPEN (abi.h
+ * ciuki_drm_info.flags; none from a record of an earlier SDK's size). */
+static uint32_t open_flags;
 /* fx-r300 c23 (drm_backoff.h): EAGAIN repeated by libdrm pauses here. */
 static struct gl_drm_backoff drm_backoff;
 static void gate_pause(unsigned ms);
@@ -89,6 +118,8 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
     unsigned pause=gl_drm_backoff_ms(&drm_backoff,a,e);
     if(pause) gate_pause(pause);
     if(a->kind==CIUKI_DRM_OPEN) open_error=e;
+    if(!e && a->kind==CIUKI_DRM_OPEN)
+        open_flags=payload && a->bytes==sizeof(struct ciuki_drm_info) ? ((const struct ciuki_drm_info *)payload)->flags : 0;
     if(!e && payload && (a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_QUERY) &&
        a->bytes==sizeof(struct ciuki_drm_info))
         reply_family=((const struct ciuki_drm_info *)payload)->driver;
@@ -212,13 +243,20 @@ static void open_record(int e,unsigned attempts,uint64_t waited) {
     while(count) line[at++]=digits[--count];
     line[at++]='\n'; line[at]=0; gl_debug_write(line,at);
 }
+/* fx-d3d89 round 3: does the family of the device just opened (or followed)
+ * present a selected plane? Its kernel driver says so in the OPEN reply
+ * (abi.h CIUKI_DRM_INFO_PRESENT_PLANE), or its module does it itself
+ * (module.h gl_module_presents_planes). */
+static unsigned plane_capability(void) {
+    return (open_flags&CIUKI_DRM_INFO_PRESENT_PLANE) || gl_module_presents_planes(reply_family);
+}
 static struct cm_device *open_device(struct gl_context *c,struct ciuki_w32_render3d_args *a) {
     uint64_t start=gl_now_ms();
     unsigned attempts=0;
     struct cm_device *device=0;
     preselect(a);
     for(;;) {
-        open_error=0; attempts++; reply_family=0;
+        open_error=0; attempts++; reply_family=0; open_flags=0;
         device=cm_device_open(exchange,0,a);
         if(!device && reselect()) device=cm_device_open(exchange,0,a);
         /* fx-gpuhist round 21 (lead decision 2): a process whose first context is a window drawable. The classic
@@ -292,6 +330,15 @@ BOOL W32API w32_gl_caps_window(HDC dc) {
     int bits=GetDeviceCaps(dc,12 /* BITSPIXEL */);
     return bits>=24 || (bits==16 && gl_mesa_window_16bit_family(c));
 }
+/* fx-d3d89 round 3 (item 4): the colour depth of the screen as USER reports
+ * it now (gl_screen_mode: the desktop's mode, or the full-screen mode this
+ * process set), 16 for a 15/16-bit mode and 32 for a 24/32-bit one; 0 when
+ * USER reports none. */
+static unsigned screen_color_bits(void) {
+    DWORD mode[4]={0,0,0,0};
+    if(!gl_screen_mode(mode)) return 0;
+    return mode[2]==15 || mode[2]==16 ? 16u : mode[2]==24 || mode[2]==32 ? 32u : 0u;
+}
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {
     GL_GUARD;
@@ -305,6 +352,29 @@ BOOL W32API w32_gl_caps_format(HDC dc,int format) {
         .format=pfd.cColorBits,.levels=pfd.cDepthBits,.bytes=sizeof(info)};
     return !exchange(0,&a,&info) && info.version==CIUKI_DRM_VERSION &&
         info.color_bits==a.format && info.depth_bits==a.levels;
+}
+/* fx-d3d89 round 3 (item 4): the drawable matches the screen's depth on
+ * every family. WineD3D reads the formats a family admits once, at adapter
+ * creation (gl_caps_format, both depths: a game sets its mode afterwards);
+ * the Wine 9 platform patch (W11, context_gl.c context_choose_pixel_format)
+ * asks this question when it selects the swapchain's drawable, after the
+ * device's mode change: a format of the family's (gl_caps_format) and of the
+ * screen's current colour depth. A family's DRM QUERY answers which
+ * colour/depth pairs its GL renders, not the depth of the scanout it
+ * presents to: the tdfx module admits 32/24 on the VSA-100 in a 16 bpp mode
+ * (tdfx_mesa_layout) and its present then refuses the 32-bit drawable
+ * (tdfx/mesa_owner.c present, -13); no family's OPEN, and no common DRM
+ * code, compares the two (Savage, nv2d, Rage 128, Mach64 and Radeon refuse
+ * only at present, Rage 128 and Mach64 by quarantining the service). As
+ * Windows 98's ICDs, whose accelerated formats are those of the display
+ * mode (OpenGL FAQ 5.030; gdi32 pixelformat.c offered_formats), and as
+ * X11/GLX, where a drawable's visual has the window's depth (glXMakeCurrent
+ * BadMatch otherwise). No GL lock: gl_caps_format takes it. */
+BOOL W32API w32_gl_screen_format(HDC dc,int format) {
+    PIXELFORMATDESCRIPTOR pfd;
+    unsigned screen=screen_color_bits();
+    if(screen && (!DescribePixelFormat(dc,format,sizeof(pfd),&pfd) || pfd.cColorBits!=screen)) return 0;
+    return w32_gl_caps_format(dc,format);
 }
 /* fx-voodoo12 round 3: the same question for WineD3D's second adapter, the
  * 3D add-in board (Wine 9 platform patch: adapter_gl.c
@@ -573,9 +643,10 @@ int gl_mesa_bind(struct gl_context *c) {
             if(c->mesa_window) { gl_mesa_window_refused(c,open_error?open_error:-5); provider_record(c); }
             return 0;
         }
+        unsigned planes=plane_capability();
         shared=gl_alloc(sizeof(*shared));
         if(!shared) { cm_device_close(device); return 0; }
-        shared->device=device;
+        shared->device=device; shared->present_plane=planes;
     }
     m=gl_alloc(sizeof(*m));
     if(m) {
@@ -663,9 +734,28 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
     struct mesa_state *m=use(c);
     if(!cm_make_current(m->context)) { gl_error(c,GL_INVALID_OPERATION); return 1; }
     if(id==ID_glGetError && c->error) { result->i=c->error; c->error=0; error_record(c,m,(unsigned)result->i); return 1; }
+    /* fx-glfast: the device's cost and error state is read where it can
+     * change what the program sees (glGetError, glFlush, glFinish; the
+     * swap reads it in gl_mesa_present), not after every call. A failed
+     * submission is sticky in the family's cost record (cm_cost.error), so
+     * the glGetError that follows it still answers GL_INVALID_OPERATION, as
+     * it did when every call raised it. */
+    const int boundary=id==ID_glGetError || id==ID_glFlush || id==ID_glFinish;
+    if(id==ID_glGetError) {
+        struct cm_cost cost; cm_get_cost(m->context,&cost);
+        if(cost.error) cm_error(GL_INVALID_OPERATION);
+    }
+    void **entries=gl_fast_entries(dispatch_slot);
+    void *called=0;
     switch(id) {
 #include "mesa_dispatch.inc"
     default: cm_error(GL_INVALID_OPERATION); break;
+    }
+    if(!boundary) {
+        /* The call ran on this thread's current context, current in Mesa:
+         * the thread's next calls go straight to Mesa (fast.h). */
+        gl_fast_arm(c,id,called);
+        return 1;
     }
     if(id==ID_glGetError) error_record(c,m,(unsigned)result->i);
     struct cm_cost cost; cm_get_cost(m->context,&cost);
@@ -678,6 +768,15 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
         if((buffer==GL_FRONT || buffer==GL_FRONT_AND_BACK) && !(m->software || m->board?gl_present(c,1):gl_mesa_present(c,1)))
             cm_error(GL_INVALID_OPERATION);
     }
+    /* Round 2 (F6): glGetError is itself always a locked call, but it leaves
+     * the thread armed like any other call on its current context (nothing
+     * above changes Mesa's current context or the module boundary). WineD3D
+     * asks glGetError after its GL calls (checkGLcall, active in this
+     * build): when glGetError disarmed the thread, the call after each check
+     * took the lock too, and a checked call cost more than before fx-glfast
+     * (host: 76 ns against 60 ns). glFlush and glFinish may present and do
+     * not arm. */
+    if(id==ID_glGetError) gl_fast_arm(c,id,called);
     return 1;
 }
 static void text(char *line,unsigned *at,const char *s) {

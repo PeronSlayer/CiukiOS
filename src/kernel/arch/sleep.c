@@ -36,6 +36,15 @@ static void pci_write_sleep(void *ctx,unsigned r,unsigned bytes,uint32_t value)
     else outb((uint16_t)(0xcfc+(r&3)),(uint8_t)value);
 }
 static const struct sleep_pci_ops pci_sleep_ops={pci_read_sleep,pci_write_sleep};
+/* fx-cardbus round 2: the functions of a CardBus card (and of a bridge on
+ * it) are the PC Card port's: their socket is off while the machine sleeps
+ * and comes back after this restore, so the port saves and restores their
+ * headers itself around the socket's power (drivers/pcmcia/pccard.c, as
+ * Linux's PCI core does for them in pci_pm_resume_noirq). A removed card's
+ * inventory tombstone (vendor 0xffff) has no header at all. */
+extern bool pccard_card_bus(unsigned bus) __attribute__((weak));
+static bool sleep_skip(const struct pci_func *p)
+{ return !p || p->vendor==0xffff || (pccard_card_bus && pccard_card_bus(p->bus)); }
 uint32_t acpi_arch_wake_prepare(void)
 {
     uint16_t kib, ebda;
@@ -71,7 +80,7 @@ int acpi_arch_sleep_enter(int (*enter)(void *),void *arg)
      * before reset, so its next #NM restores the actual task image. */
     unsigned functions=pci_count();if(functions>32)return -ENOSPC;
     uint32_t selector=inl(0xcf8);
-    for(unsigned i=0;i<functions;i++)sleep_pci_save(&pci_saved[i],&pci_sleep_ops,(void *)pci_get(i));
+    for(unsigned i=0;i<functions;i++)if(!sleep_skip(pci_get(i)))sleep_pci_save(&pci_saved[i],&pci_sleep_ops,(void *)pci_get(i));
     fpu_power_save();
     __asm__ volatile("mov %%dr0,%0;mov %%dr1,%1;mov %%dr2,%2;mov %%dr3,%3;mov %%dr6,%4;mov %%dr7,%5"
         : "=r"(debug_registers[0]),"=r"(debug_registers[1]),"=r"(debug_registers[2]),"=r"(debug_registers[3]),"=r"(debug_registers[4]),"=r"(debug_registers[5]));
@@ -107,7 +116,7 @@ int acpi_arch_sleep_enter(int (*enter)(void *),void *arg)
     /* Restore bridge buses/windows before looking up children by BDF. */
     for(unsigned pass=0;pass<2;pass++)for(unsigned i=0;i<functions;i++) {
         bool bridge=((pci_saved[i].config[3]>>16)&127)!=0;
-        if(bridge!=(pass==0))continue;
+        if(bridge!=(pass==0) || sleep_skip(pci_get(i)))continue;
         if(sleep_pci_restore(&pci_saved[i],&pci_sleep_ops,(void *)pci_get(i)))result=-5;
     }
     outl(0xcf8,selector);

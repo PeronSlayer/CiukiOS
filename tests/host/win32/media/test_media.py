@@ -59,6 +59,7 @@ class Media(unittest.TestCase):
         result = subprocess.run([str(exe)], capture_output=True, text=True, env=env())
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS MIDI format-0', result.stdout)
+        self.assertIn('PASS fx-safedisc round 8 MIDI diagnostic through w32_diag', result.stdout)
 
     def test_midi_type2_and_smf_audit(self):
         OUT.mkdir(parents=True, exist_ok=True)
@@ -248,6 +249,8 @@ class Media(unittest.TestCase):
     def test_avi_playback_drawdib_mciwnd_frames(self):
         stdout, trace = self.run_harness(self.avi_program(), 'avi')
         self.assertIn('PASS AVI', stdout)
+        # fx-d3d89 round 4: IVideoWindow::put_MessageDrain through the production window procedure.
+        self.assertIn('PASS fx-d3d89 round 4 movie window message drain', stdout)
         golden(self, 'avi.txt', trace)
 
         for name in ('clip-pcm.pcm', 'clip-ima.pcm'):

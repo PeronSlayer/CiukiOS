@@ -105,7 +105,8 @@ class ShellLinkStagingTests(unittest.TestCase):
         source = (ROOT / "src/kernel/core/init.c").read_text()
         start = source.index("    if (update_boot_service)")
         installer = source.index("    if (shell_links_boot_service)")
-        bootstrap = source.index("    int native_files = files_bootstrap")
+        # fx-bootmap2 (41d7d04e3): the boot storage is allocated, so the call is guarded by it.
+        bootstrap = source.index("    int native_files = boot_storage ? files_bootstrap(")
         self.assertLess(start, installer)
         self.assertLess(installer, bootstrap)
 

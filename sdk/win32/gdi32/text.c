@@ -132,9 +132,32 @@ static int measure(struct dc *d, const void *text, unsigned count, int wide,
 static int in_rect(const RECT *r, int x, int y) {
   return !r || (x >= r->left && x < r->right && y >= r->top && y < r->bottom);
 }
+/* fx-hltrain round 2: text through the DC's clip rectangles.
+ *
+ * A text background and every glyph were drawn pixel by pixel: for each
+ * pixel of the box a point test against the DC's regions (gdi_visible ->
+ * region.c), two 64-bit divisions for the glyph coordinate and one or three
+ * out-of-line pixel helpers (w32_dib_rgb, w32_dib_encode, w32_dib_put).
+ * Trial upd13h boot 128, the second a page of the Half-Life launcher opened
+ * (ten owner-drawn buttons and as many help texts): "[3d] prof pid=26
+ * samples=806 ... 703b1000:91,703b2000:89,703b4000:45,703b3000:38" (gdi32
+ * dib.c's pixel helpers and region.c). Windows 98's DIB engine and Wine's
+ * (dlls/win32u/dibdrv/graphics.c dibdrv_ExtTextOut -> render_string ->
+ * draw_glyph: the glyph box is intersected with the clip rectangles once,
+ * then primitives.c draw_glyph_* run one loop per pixel format) never test
+ * a pixel against the clip region.
+ *
+ * Here: the background is a solid fill of the clip rectangles (the same
+ * path as FillRect, the accelerator's fill on a resident surface); a glyph
+ * is visited per clip rectangle with a loop for XRGB8888, RGB565 and
+ * XRGB1555 and the general helpers for every other format. The values are
+ * those of the per-pixel code, which stays as the reference (gdi_text_rows
+ * = 0) the host tests compare against. */
+int gdi_text_rows = 1;
 static void text_fill(struct dc *d, RECT r, COLORREF color_ref,
                       const RECT *clip) {
   struct w32_dib *s = gdi_target(d);
+  if (!s) return;
   if (r.left < 0)
     r.left = 0;
   if (r.top < 0)
@@ -144,17 +167,106 @@ static void text_fill(struct dc *d, RECT r, COLORREF color_ref,
   if (r.bottom > (LONG)s->height)
     r.bottom = (LONG)s->height;
   DWORD color = gdi_encode_color(d, color_ref);
+  if (gdi_text_rows) {
+    RECT cut = r;
+    if (clip) {
+      if (cut.left < clip->left) cut.left = clip->left;
+      if (cut.top < clip->top) cut.top = clip->top;
+      if (cut.right > clip->right) cut.right = clip->right;
+      if (cut.bottom > clip->bottom) cut.bottom = clip->bottom;
+    }
+    if (cut.left < cut.right && cut.top < cut.bottom && !gdi_fill_value(d, cut, color))
+      return;
+    gdi_damage(d, r);
+    return;
+  }
+  GDI_WRITE(d);
   for (int y = r.top; y < r.bottom; y++)
     for (int x = r.left; x < r.right; x++)
-      if (in_rect(clip, x, y) && gdi_visible(d, x, y))
+      if (in_rect(clip, x, y) && gdi_visible(d, x, y)) {
         w32_dib_put(s, x, y, color);
+        gdi_write_pixel(&written,x,y);
+      }
   gdi_damage(d, r);
+}
+struct glyph_draw {
+  struct dc *dc;
+  struct w32_dib *s;
+  const struct w32_gdi_glyph *g;
+  RECT r;            /* the glyph's box on the surface */
+  const RECT *clip;  /* ExtTextOut's rectangle, or NULL */
+  DWORD text, value; /* the text colour: as RGB for blending, encoded for an opaque pixel */
+  int w, h, smoothing, flip_x, flip_y;
+  unsigned layout;   /* 1 XRGB8888, 2 RGB565, 3 XRGB1555, 0 the general helpers */
+};
+static inline DWORD glyph_blend(DWORD text, DWORD rgb, unsigned a) {
+  DWORD result = 0;
+  for (unsigned k = 0; k < 3; k++)
+    result |= ((((text >> (k * 8)) & 255) * a + ((rgb >> (k * 8)) & 255) * (255 - a) + 127) / 255) << (k * 8);
+  return result;
+}
+/* One visible rectangle of the glyph's box (a gdi_clip_rects visitor). */
+static void glyph_rect(void *opaque, const RECT *visible) {
+  const struct glyph_draw *q = opaque;
+  GDI_WRITE(q->dc);
+  struct w32_dib *s = q->s;
+  const struct w32_gdi_glyph *g = q->g;
+  RECT v = *visible;
+  if (q->clip) {
+    if (v.left < q->clip->left) v.left = q->clip->left;
+    if (v.top < q->clip->top) v.top = q->clip->top;
+    if (v.right > q->clip->right) v.right = q->clip->right;
+    if (v.bottom > q->clip->bottom) v.bottom = q->clip->bottom;
+  }
+  int same_w = q->w == (int)g->width, same_h = q->h == (int)g->height;
+  for (int yy = v.top; yy < v.bottom; yy++) {
+    unsigned gy = same_h ? (unsigned)(yy - q->r.top) : (unsigned)((int64_t)(yy - q->r.top) * g->height / q->h);
+    if (q->flip_y)
+      gy = g->height - 1 - gy;
+    const uint8_t *coverage = g->coverage + gy * g->pitch;
+    uint8_t *line = s->bits + (s->top_down ? (unsigned)yy : s->height - 1 - (unsigned)yy) * s->pitch;
+    for (int xx = v.left; xx < v.right; xx++) {
+      unsigned gx = same_w ? (unsigned)(xx - q->r.left) : (unsigned)((int64_t)(xx - q->r.left) * g->width / q->w);
+      if (q->flip_x)
+        gx = g->width - 1 - gx;
+      unsigned a = coverage[gx];
+      if (!q->smoothing)
+        a = a >= 104 ? 255 : 0;
+      if (!a)
+        continue;
+      if (q->layout == 1) {
+        uint32_t p;
+        __builtin_memcpy(&p, line + (unsigned)xx * 4, 4);
+        DWORD value = a == 255 ? q->value : glyph_blend(q->text, p & 0xffffff, a);
+        p = (p & 0xff000000u) | (value & 0xffffffu);
+        __builtin_memcpy(line + (unsigned)xx * 4, &p, 4);
+      } else if (q->layout == 2 || q->layout == 3) {
+        uint16_t p;
+        __builtin_memcpy(&p, line + (unsigned)xx * 2, 2);
+        DWORD value = q->value;
+        if (a != 255) {
+          DWORD r5 = q->layout == 2 ? (p >> 11) & 31u : (p >> 10) & 31u, g6 = (p >> 5) & (q->layout == 2 ? 63u : 31u), b5 = p & 31u;
+          DWORD g8 = q->layout == 2 ? (g6 << 2) | (g6 >> 4) : (g6 << 3) | (g6 >> 2);
+          DWORD result = glyph_blend(q->text, ((r5 << 3) | (r5 >> 2)) << 16 | g8 << 8 | ((b5 << 3) | (b5 >> 2)), a);
+          value = q->layout == 2 ? ((result >> 8) & 0xf800) | ((result >> 5) & 0x7e0) | ((result >> 3) & 31)
+                                 : ((result >> 9) & 0x7c00) | ((result >> 6) & 0x3e0) | ((result >> 3) & 31);
+        }
+        p = q->layout == 2 ? (uint16_t)value : (uint16_t)((p & 0x8000u) | (value & 0x7fffu));
+        __builtin_memcpy(line + (unsigned)xx * 2, &p, 2);
+      } else if (a == 255)
+        w32_dib_put(s, xx, yy, q->value);
+      else
+        w32_dib_put(s, xx, yy, w32_dib_encode(s, glyph_blend(q->text, w32_dib_rgb(s, xx, yy), a)));
+      gdi_write_pixel(&written,xx,yy);
+    }
+  }
 }
 static void compose(struct dc *d, const struct w32_gdi_glyph *g, int x,
                     int baseline, const RECT *clip) {
   if (!g->width || !g->height)
     return;
   struct w32_dib *s = gdi_target(d);
+  if (!s) return;
   RECT r = gdi_rect(d, (RECT){x + g->left, baseline - g->top,
                               x + g->left + (int)g->width,
                               baseline - g->top + (int)g->height});
@@ -172,6 +284,17 @@ static void compose(struct dc *d, const struct w32_gdi_glyph *g, int x,
     bounds.bottom = (LONG)s->height;
   DWORD text = gdi_resolve_color(d, d->s.text);
   int smoothing=gdi_smoothing();
+  if (gdi_text_rows) {
+    struct glyph_draw draw = {d, s, g, r, clip, text, gdi_encode_color(d, d->s.text), w, h, smoothing,
+        d->s.viewport_ext.cx * d->s.window_ext.cx < 0, d->s.viewport_ext.cy * d->s.window_ext.cy < 0,
+        s->bpp == 32 && s->masks[0] == 0xff0000 && s->masks[1] == 0xff00 && s->masks[2] == 0xff ? 1u :
+        s->bpp == 16 && s->masks[0] == 0xf800 && s->masks[1] == 0x7e0 && s->masks[2] == 31 ? 2u :
+        s->bpp == 16 && s->masks[0] == 0x7c00 && s->masks[1] == 0x3e0 && s->masks[2] == 31 ? 3u : 0u};
+    gdi_clip_rects(d, bounds, glyph_rect, &draw);
+    gdi_damage(d, r);
+    return;
+  }
+  GDI_WRITE(d);
   for (int yy = bounds.top; yy < bounds.bottom; yy++)
     for (int xx = bounds.left; xx < bounds.right; xx++) {
       if (!in_rect(clip, xx, yy) || !gdi_visible(d, xx, yy))
@@ -188,6 +311,7 @@ static void compose(struct dc *d, const struct w32_gdi_glyph *g, int x,
         continue;
       if (a == 255) {
         w32_dib_put(s, xx, yy, gdi_encode_color(d, d->s.text));
+        gdi_write_pixel(&written,xx,yy);
         continue;
       }
       DWORD rgb = w32_dib_rgb(s, xx, yy), result = 0;
@@ -197,6 +321,7 @@ static void compose(struct dc *d, const struct w32_gdi_glyph *g, int x,
                    255)
                   << (k * 8);
       w32_dib_put(s, xx, yy, w32_dib_encode(s, result));
+      gdi_write_pixel(&written,xx,yy);
     }
   gdi_damage(d, r);
 }

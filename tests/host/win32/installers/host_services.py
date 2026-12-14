@@ -57,6 +57,27 @@ NATIVE_PROGRAMS = frozenset(m.casefold() for m in _re.findall(r'"(/Programs/[A-Z
                                                            (ROOT / 'scripts/build_image.py').read_text()))
 
 
+# fx-oopcom: the CreateProcess creation flags the kernel's W32_PROCESS call accepts, read from the kernel header so
+# the adapter can never accept a flag the guest refuses. H1 accepted DETACHED_PROCESS (combase's RPCSS and
+# LocalServer32 starts) while the kernel answered ERROR_INVALID_PARAMETER: every out-of-process activation passed on
+# H1 and failed on the T23 (InstallShield 6, boot 153: "iKernel.exe could not be launched. The parameter is
+# incorrect."). W32_SPAWN_WIN16_ATTACH is kernel32-private and has no H1 meaning.
+def _spawn_masks():
+    text = _re.sub(r'/\*.*?\*/', '', (ROOT / 'src/kernel/include/ciuki/w32_core.h').read_text(), flags=_re.S)
+    defines = dict(_re.findall(r'^#define\s+(W32_SPAWN_[A-Z0-9_]+)\s+((?:[^\n\\]|\\\n)+)', text, _re.M))
+
+    def value(name):   # an OR of hexadecimal constants and other W32_SPAWN_ names, as the header writes them
+        result = 0
+        for term in defines[name].replace('\\\n', ' ').strip().strip('()').split('|'):
+            term = term.strip().strip('()').strip()
+            result |= value(term) if term.startswith('W32_SPAWN_') else int(term.rstrip('uU'), 16)
+        return result
+    return value('W32_SPAWN_CREATION_FLAGS') & ~value('W32_SPAWN_WIN16_ATTACH'), value('W32_SPAWN_PRIORITY_FLAGS')
+
+
+SPAWN_CREATION_FLAGS, SPAWN_PRIORITY_FLAGS = _spawn_masks()
+
+
 class _Exited:
     def __init__(self, pid):
         self.pid, self.returncode = pid, 0
@@ -753,10 +774,27 @@ class Services:
             index += 1
 
 
+class OpenedProcess:
+    """fx-comclean: a process handle from OpenProcess. It waits on and queries
+    the process as the creator's handle does, but leaves the child's output
+    log to its creator (Child.finish reads it once)."""
+    def __init__(self, child):
+        self.child, self.process = child, child.process
+
+    @property
+    def terminated(self):
+        return self.child.terminated
+
+    def finish(self, timeout):
+        self.process.wait(timeout=timeout)
+        return self.process.returncode, None
+
+
 class Child:
     def __init__(self, process, worker, log, session):
         self.process, self.worker, self.log, self.session = process, worker, log, session
         self.output = None
+        self.terminated = None   # fx-comclean: TerminateProcess's exit code (the host process is killed)
 
     def finish(self, timeout):
         try:
@@ -1178,12 +1216,10 @@ class Session:
                 # gets, under the same numbers, every handle created inheritable (a file opened with the 0x10000
                 # flag, an object created with the inherit flag). The Gentee uninstaller re-launches a temporary
                 # copy of itself with bInheritHandles = TRUE; the host refused it ("Can't run process ...").
-                # fx-inst-ikernel: combase starts RPCSS.EXE and every
-                # LocalServer32 EXE with DETACHED_PROCESS (Wine 10.0
-                # dlls/combase/rpc.c start_rpcss, create_server); the
-                # priority classes are accepted as the kernel does.
-                # DETACHED_PROCESS and the other classes (0x8 0x10 0x100) are accepted as well.
-                if a[10] & ~(0x08000000 | 0x04000000 | 0x200 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x4) or a[9] not in (0, 1):
+                # fx-oopcom: exactly the kernel's mask (SPAWN_CREATION_FLAGS, w32_core.h), with its one-priority-class
+                # rule; combase starts RPCSS.EXE and every LocalServer32 EXE with DETACHED_PROCESS.
+                priority = a[10] & SPAWN_PRIORITY_FLAGS
+                if a[10] & ~SPAWN_CREATION_FLAGS or priority & (priority - 1) or a[9] not in (0, 1):
                     self.service.trace.append(('spawn-refused', hex(a[10]), a[9]))
                     raise OSError(errno.EINVAL, 'unsupported spawn flags/inheritance')
                 # fx-hlis5: the caller's STARTUPINFO (flags, show) for the
@@ -1516,6 +1552,18 @@ class Session:
                     if action == 1: a[15] = 183
                 else: self.service.named[key] = value
             a[14] = self.add(Handle(kind, value, name or '', flags=a[10] & 1))
+        elif action == 2 and kind == 1:
+            # fx-comclean: OpenProcess by id, as the kernel opens a process's
+            # identity object (src/kernel/proc/win32/objects.c: SYNCHRONIZE and
+            # query access to any process, error 6 for an unknown id). H1 ids
+            # are the Linux PIDs of the sessions; the newest one wins.
+            with self.service.lock:
+                found = [c for c in self.service.children if c.process.pid == a[12]]
+            if not found:
+                a[15] = 6
+                return
+            live = [c for c in found if c.process.poll() is None]
+            a[14] = self.add(Handle(1, OpenedProcess((live or found)[-1]), '', access=a[9], flags=a[10] & 1))
         elif action == 3:
             self.close_handle(handle); a[14] = 1
         elif action == 9:
@@ -1523,6 +1571,8 @@ class Session:
             a[5], a[10] = h.kind, h.flags
             if h.kind in (1, 2):
                 code = h.value.process.poll()
+                if code is not None and getattr(h.value, 'terminated', None) is not None:
+                    code = h.value.terminated   # the code TerminateProcess gave, as the kernel keeps it
                 a[14], a[16] = 259 if code is None else code & 0xffffffff, h.value.process.pid
             else: a[14] = 0
         elif action == 8 and self.handles[handle].kind == 5:
@@ -1596,6 +1646,8 @@ class Session:
             child = self.handles[a[5]]
             if child.kind != 1: raise KeyError(a[5])
             child.value.session.terminating = True
+            if child.value.process.poll() is None:
+                child.value.terminated = a[6]
             child.value.process.kill()
             a[10] = 1
         else: a[11] = 120

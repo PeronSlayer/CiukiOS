@@ -214,7 +214,7 @@ int desk_w32_console_fd(void)
  * console change read while the end-session poll looks for its event (or
  * the reverse) is kept for its own consumer. A closed channel counts as a
  * console change (re-enumerate) and as a session event (poll once). */
-static int watch_console_pending,watch_session_pending;
+static int watch_console_pending,watch_session_pending,watch_printconn_pending;   /* c20: W32C_WATCH_PRINTCONN */
 static void watch_drain(void)
 {
     int fd=console_watch;
@@ -222,12 +222,20 @@ static void watch_drain(void)
     for(unsigned i=0;i<64;i++){
         struct ciuki_message m;int n=ciuki_channel_recv(fd,&m,DONTWAIT);
         if(n<0 && (errno==EAGAIN || errno==EINTR))break;
-        if(n<=0){close(fd);console_watch=-1;watch_console_pending=watch_session_pending=1;return;}
+        if(n<=0){close(fd);console_watch=-1;watch_console_pending=watch_session_pending=watch_printconn_pending=1;return;}
         for(unsigned j=0;j<m.fd_count;j++)close(m.fds[j]);
         uint32_t magic=0;if(m.length==4)memcpy(&magic,m.data,4);
         if(magic==W32C_WATCH_MAGIC)watch_console_pending=1;
         else if(magic==W32C_WATCH_SESSION)watch_session_pending=1;
+        else if(magic==W32C_WATCH_PRINTCONN)watch_printconn_pending=1;
     }
+}
+/* fx-pointprint c20: a Win32 program's AddPrinterConnection waits for the desktop (printconn.c takes it). One answer per event;
+ * a lost channel counts as one (look once, the worker's slow safety look covers the rest). */
+int desk_w32_printconn_event(void)
+{
+    watch_drain();
+    int event=watch_printconn_pending;watch_printconn_pending=0;return event;
 }
 int desk_w32_console_ready(void)
 {
@@ -346,17 +354,19 @@ static void autoplay_reap_origins(void)
  * process (client.c desk_fg_allowed). The launch worker learns the PID from
  * shell-launch; the frame thread reads the record when the program asks.
  * Round 3: a launch a program asked for while it could not set the
- * foreground itself (DESK_LAUNCH_NO_FOREGROUND) records nothing. */
-static struct { uint32_t pid; uint64_t ns; } foreground_pids[CIUKI_PROCESS_MAX];
+ * foreground itself (DESK_LAUNCH_NO_FOREGROUND) records no grant. Keep its
+ * origin separately, so a test/scheduled child remains identifiable. */
+static struct { uint32_t pid; uint64_t ns; unsigned origin; } foreground_pids[CIUKI_PROCESS_MAX];
 static unsigned foreground_next;
 static pthread_mutex_t foreground_lock=PTHREAD_MUTEX_INITIALIZER;
 static void foreground_record(uint32_t pid,unsigned origin,int foreground)
 {
-    if (!pid || origin==DESK_LAUNCH_SCHEDULE || !foreground) return;
-    uint64_t now=clock_ns();
+    if (!pid) return;
+    uint64_t now=origin!=DESK_LAUNCH_SCHEDULE && foreground ? clock_ns() : 0;
     pthread_mutex_lock(&foreground_lock);
     unsigned slot=foreground_next++%CIUKI_PROCESS_MAX;
     foreground_pids[slot].pid=pid; foreground_pids[slot].ns=now;
+    foreground_pids[slot].origin=origin;
     pthread_mutex_unlock(&foreground_lock);
 }
 static uint64_t launch_pid_granted(struct desktop *d,uint32_t pid)
@@ -373,9 +383,16 @@ static unsigned launch_pid_origin(struct desktop *d,uint32_t pid)
 {
     (void)d;
     if (!pid) return __atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE);
+    unsigned origin=DESK_LAUNCH_SHELL;
+    pthread_mutex_lock(&foreground_lock);
+    for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++)
+        if (foreground_pids[i].pid==pid) origin=foreground_pids[i].origin;
+    pthread_mutex_unlock(&foreground_lock);
     for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++)
         if (__atomic_load_n(&autoplay_pids[i],__ATOMIC_ACQUIRE)==pid) return DESK_LAUNCH_AUTOPLAY;
-    return DESK_LAUNCH_SHELL;
+    /* AutoPlay's live set is retired by launch_origin_reap; keep its
+     * existing lifetime instead of resurrecting it from the grant table. */
+    return origin==DESK_LAUNCH_AUTOPLAY ? DESK_LAUNCH_SHELL : origin;
 }
 static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_record *r,int wait,unsigned origin,int foreground)
 {
@@ -456,7 +473,7 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
     }
     if (result>0 && origin_slot<CIUKI_PROCESS_MAX)
         __atomic_store_n(&autoplay_pids[origin_slot],(uint32_t)result,__ATOMIC_RELEASE);
-    if (result>0 && kind==DESK_W32_PE) foreground_record((uint32_t)result,origin,foreground);
+    if (result>0) foreground_record((uint32_t)result,origin,foreground);
     if(result>0 && pair[0]>=0){
         pending.ready=1;pending.fd=pair[0];pending.pid=result;pending.kind=kind;pending.show=r->show;
         pending.origin=origin;pending.foreground=foreground;
@@ -1391,11 +1408,15 @@ void desk_w32_poll(struct desktop *d)
     for(unsigned k=0;accept_now && !__atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE) && k<DESK_CLIENTS;k++){
         if(service(3,1,&a) || !a.result)break;
         accepted++;
-        int i=desk_add_client(d,(int)a.endpoint);
+        struct ciuki_w32_native_identity identity={0};
+        struct w32r_service query={.version=1,.size=sizeof(query),.operation=0x200,
+            .action=W32_SVC_NATIVE_IDENTITY,.service=1,.pid=a.pid,.endpoint=(uint32_t)(uintptr_t)&identity};
+        int native=!desk_w32_record(&query,sizeof(query)) && !query.error && query.result;
+        int i=desk_w32_accept_client(d,a.pid,(int)a.endpoint,native?&identity:NULL);
         if(i<0)close((int)a.endpoint);else {
             struct desk_client *c=&d->clients[i];
-            c->pid=a.pid; c->awaiting_frame=1; c->launch_feedback_remote=1; c->w32_client=1;
             c->launch_origin=launch_pid_origin(d,a.pid);
+            c->fg_grant_ns=launch_pid_granted(d,a.pid);
             c->launch_origin_pending=!!launch_pid_origin(d,0);
             c->launched_ns=now;
         }
@@ -1430,6 +1451,7 @@ void desk_w32_poll(struct desktop *d)
             else{
                 d->clients[i].pid=(uint32_t)complete.pid;d->clients[i].awaiting_frame=1;
                 d->clients[i].launch_origin=complete.origin;
+                d->clients[i].fg_grant_ns=launch_pid_granted(d,(uint32_t)complete.pid);
                 snprintf(d->clients[i].application,sizeof(d->clients[i].application),"%s",complete.title);
                 /* fx-notify: the module the desktop launched names this sender. */
                 const char *module=complete.record.target, *slash=strrchr(module,'\\'), *fwd=strrchr(module,'/');

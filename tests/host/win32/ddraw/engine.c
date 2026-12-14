@@ -139,7 +139,7 @@ static void revoke(uintptr_t hwnd) {
   (void)hwnd;
   current.active = 0;
 }
-static void poll(uintptr_t hwnd, struct dd_lease *out) {
+static void lease_poll(uintptr_t hwnd, struct dd_lease *out) {   /* not poll(2): deskui.h includes <poll.h> (fx-filesresident) */
   (void)hwnd;
   *out = current;
 }
@@ -224,7 +224,7 @@ static void wait_ns(uint64_t target) {
 /* The recorded backend keeps the whole-frame entry (frame_rect NULL):
  * every fixture's PRESENT digest is of the whole primary. fx-scperf's
  * damage mode installs damage_backend below instead. */
-static const struct dd_backend backend = {display, lease,    revoke, poll,
+static const struct dd_backend backend = {display, lease,    revoke, lease_poll,
                                           frame,   palette,  gamma,  clip,
                                           window,  clock_ns, wait_ns, 0};
 static DD *device(void) {
@@ -1156,6 +1156,65 @@ static void window_caps(void) {
   assert(!glq_case(0, 0, 1, 1, 0, 32));  /* no opengl32 */
   dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
   puts("PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED: gl_caps_window per family and depth");
+}
+/* fx-d3d89 round 2: GetDeviceIdentifier names the display adapter the
+ * kernel reports (opengl32 gl_adapter_query, glcaps.c dd_gl_adapter), the
+ * answer WineD3D's primary adapter takes too; without it the generic name. */
+static struct { int library, loaded, missing, answer, frees, queries; } adq;
+static BOOL W32API adq_query(DWORD *info, char *description, DWORD size) {
+  adq.queries++;
+  assert(size == 512 && description[0] == 0);
+  if (!adq.answer)
+    return 0;
+  info[0] = 0x5333; info[1] = 0x8c2e; info[2] = 16u << 20; info[3] = 0;
+  strcpy(description, "S3 Graphics SuperSavage IX/C SDR");
+  return 1;
+}
+static void *adq_proc(const char *module, const char *name) {
+  assert(!strcmp(module, "opengl32.dll") && !strcmp(name, "gl_adapter_query"));
+  return adq.missing ? 0 : (void *)adq_query;
+}
+static void *adq_load(const char *module, BOOL *loaded) {
+  assert(!strcmp(module, "opengl32.dll"));
+  *loaded = adq.loaded;
+  return adq.library ? (void *)0x1234 : 0;
+}
+static BOOL W32API adq_free(void *module) { assert(module == (void *)0x1234); adq.frees++; return 1; }
+static void adapter_case(int library, int loaded, int missing, int answer) {
+  memset(&adq, 0, sizeof(adq));
+  adq.library = library; adq.loaded = loaded; adq.missing = missing; adq.answer = answer;
+  DD *d = device();
+  DDIDENT2 id;
+  memset(&id, 0xa5, sizeof(id));
+  assert(METHOD(d, 27, DDRESULT(API *)(DD *, void *, DWORD))(d, &id, 0) == 0);
+  int named = library && !missing && answer;
+  assert(adq.queries == (library && !missing ? 1 : 0) && adq.frees == (library && loaded ? 1 : 0));
+  assert(!strcmp(id.old.driver, "ciukiddraw") && id.old.version == 0x0007000000000000ull);
+  if (named)
+    assert(id.old.vendor == 0x5333 && id.old.device == 0x8c2e &&
+           !strcmp(id.old.description, "S3 Graphics SuperSavage IX/C SDR"));
+  else
+    assert(!id.old.vendor && !id.old.device && !strcmp(id.old.description, "CiukiOS DirectDraw"));
+  assert(!id.old.subsystem && !id.old.revision && !id.whql);
+  /* DDGDI_GETHOSTIDENTIFIER is the only flag; an unknown one is refused. */
+  assert(METHOD(d, 27, DDRESULT(API *)(DD *, void *, DWORD))(d, &id, 2) == DDERR_INVALIDPARAMS);
+  assert(METHOD(d, 27, DDRESULT(API *)(DD *, void *, DWORD))(d, 0, 0) == DDERR_INVALIDPARAMS);
+  printf("ADAPTER library=%d loaded=%d missing=%d answer=%d vendor=%04x device=%04x description=\"%s\"\n", library,
+         loaded, missing, answer, (unsigned)id.old.vendor, (unsigned)id.old.device, id.old.description);
+  clean(d);
+}
+static void adapter_identity(void) {
+  void *(*proc)(const char *, const char *) = dd_gl_proc;
+  void *(*load)(const char *, BOOL *) = dd_gl_load;
+  BOOL(W32API *unload)(void *) = dd_gl_free;
+  dd_gl_proc = adq_proc; dd_gl_load = adq_load; dd_gl_free = adq_free;
+  adapter_case(1, 0, 0, 1); /* opengl32 already loaded: the board's name and PCI ids */
+  adapter_case(1, 1, 0, 1); /* loaded for the question, unloaded after */
+  adapter_case(1, 1, 0, 0); /* no display record: the generic identity */
+  adapter_case(1, 1, 1, 1); /* an opengl32 without gl_adapter_query */
+  adapter_case(0, 0, 0, 1); /* no opengl32 */
+  dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
+  puts("PASS fx-d3d89 authored GetDeviceIdentifier: the display adapter's PCI ids and name from gl_adapter_query");
 }
 /* fx-wormsdd: the Direct3D decision at QueryInterface (direct3d.c). A
  * stand-in for Wine's DirectDraw (wineddraw.dll) answers the resolver
@@ -2251,7 +2310,7 @@ static DDRESULT damage_frame(const struct dd_lease *l, const struct w32_dib *d,
   }
   return 0;
 }
-static const struct dd_backend damage_backend = {display, lease,    revoke, poll,
+static const struct dd_backend damage_backend = {display, lease,    revoke, lease_poll,
                                                  frame,   palette,  gamma,  clip,
                                                  window,  clock_ns, wait_ns, damage_frame};
 static void lock_rect(DD *p, RECT r) {
@@ -2400,7 +2459,7 @@ static DDRESULT pacing_frame(const struct dd_lease *l, const struct w32_dib *d, 
   kernel_next = model_deadline(tick_clock());
   return 0;
 }
-static const struct dd_backend pacing_backend = {display, lease,      revoke,    poll,
+static const struct dd_backend pacing_backend = {display, lease,      revoke,    lease_poll,
                                                  frame,   palette,    gamma,     clip,
                                                  window,  tick_clock, tick_wait, pacing_frame};
 /* One second of a game that changes its whole primary every millisecond
@@ -2506,7 +2565,7 @@ static DDRESULT worker_frame(const struct dd_lease *l, const struct w32_dib *d, 
   frame_count++;
   return 0;
 }
-static const struct dd_backend worker_backend = {display, lease,    revoke,  poll,
+static const struct dd_backend worker_backend = {display, lease,    revoke,  lease_poll,
                                                  frame,   shown_palette, gamma, clip,
                                                  window,  clock_ns, wait_ns, worker_frame};
 static unsigned worker_rewaits;
@@ -2791,7 +2850,7 @@ static DDRESULT flick_frame(const struct dd_lease *l, const struct w32_dib *d, c
   now = shown + FLICK_COPY_NS;
   return DD_FRAME_RETRACE;
 }
-static const struct dd_backend flick_backend = {display, lease,    revoke,  poll,
+static const struct dd_backend flick_backend = {display, lease,    revoke,  lease_poll,
                                                 frame,   flick_palette, gamma, clip,
                                                 window,  clock_ns, wait_ns, flick_frame};
 static void step_fade(DD *pal, DD *primary_surface, uint8_t n) {
@@ -3489,8 +3548,10 @@ static void provider_concurrency(void) {
 }
 
 #include "d3dbridge.inc"
+#include "resident_test.inc"
 int main(int argc, char **argv) {
   assert(argc >= 2);
+  if (!strcmp(argv[1],"resident")) { resident_ddraw_test(); return 0; }
   if (!strcmp(argv[1], "damage")) {
     w32_ddraw_set_backend(&damage_backend);
     damage();
@@ -3516,6 +3577,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1], "convert555")) convert555_exhaustive();
   else if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
   else if (!strcmp(argv[1],"edid")) edid_modes();
+  else if (!strcmp(argv[1],"adapter-identity")) adapter_identity(); /* fx-d3d89 round 2 */
   else if (!strcmp(argv[1],"failed-mode")) failed_mode();
   else if (!strcmp(argv[1],"team17")) team17();
   else if (!strcmp(argv[1],"flip-override")) flip_override();

@@ -76,6 +76,21 @@ static bool matches(int h, gen_t generation)
     return h >= 0 && (unsigned)h < nres && gen_matches(res[h].generation, generation);
 }
 
+/* fx-e500vid round 2: no live reservation (any state but released: the
+ * boot-time firmware and discovered ones included) overlaps the I/O range,
+ * except those of `except` when it is not NULL. A quiet query, for the
+ * video BIOS's unclaimed-port rule: claim() logs every conflict. */
+bool registry_port_free(uint32_t start, uint32_t end, const char *except)
+{
+    if (!res || end <= start) return false;
+    uint32_t f = irq_save();
+    bool free = true;
+    for (unsigned i = 0; i < nres && free; i++)
+        if (overlaps(&res[i], RES_PORT, start, end) && !(except && same_owner(except, res[i].owner))) free = false;
+    irq_restore(f);
+    return free;
+}
+
 bool registry_valid(int h, gen_t generation)
 {
     uint32_t f = irq_save();
@@ -241,6 +256,33 @@ int registry_mmio_partition(int h, gen_t generation, uint32_t first, uint32_t en
     return 0;
 }
 
+int registry_mmio_join(const int pieces[3],const gen_t generations[3],int *handle,gen_t *generation)
+{
+    if (!pieces || !generations || !handle || !generation) return -EINVAL;
+    uint32_t flags=irq_save(),start=0,end=0;int first=-1;unsigned count=0;
+    for (unsigned i=0;i<3;i++) if (pieces[i]>=0) {
+        int h=pieces[i];
+        if (!matches(h,generations[i]) || res[h].type!=RES_MMIO || res[h].shareable ||
+            res[h].state!=RS_QUIESCING || !idle_proven[h] || mmio_view_pins[h] ||
+            (count && (res[h].start!=end || !same_owner(res[h].owner,res[first].owner)))) {
+            irq_restore(flags);return -EINVAL;
+        }
+        if (!count) {first=h;start=res[h].start;}
+        end=res[h].end;count++;
+    }
+    if (!count) {irq_restore(flags);return -EINVAL;}
+    gen_t fresh=gen_alloc();
+    if (!fresh) {irq_restore(flags);return -ENOSPC;}
+    char owner[OWNER_BYTES];ksync_copy_text(owner,sizeof(owner),res[first].owner);
+    for (unsigned i=0;i<3;i++) if (pieces[i]>=0) {
+        unsigned h=(unsigned)pieces[i];res[h].state=RS_RELEASED;
+        idle_proven[h]=false;takeover_owner[h][0]=0;takeover_revision[h]++;
+    }
+    ksync_copy_text(res_owner[first],OWNER_BYTES,owner);
+    res[first]=(struct resource){RES_MMIO,start,end,res_owner[first],fresh,RS_CLAIMED,false};
+    counters.releases+=count;counters.claims++;counters.live-=count-1;inventory_generation++;
+    *handle=first;*generation=fresh;irq_restore(flags);return 0;
+}
 int registry_quarantine(int h, gen_t generation)
 {
     uint32_t f = irq_save();
@@ -543,6 +585,23 @@ static int pci_index(const struct pci_func *f)
 
 bool pci_inventory_complete(void) { return !inventory_truncated; }
 
+/* fx-pirq: the line PCI interrupt steering resolved for a function (Linux
+ * dev->irq after pcibios_lookup_irq). Device Manager's view follows the
+ * inventory generation. */
+int registry_pci_set_irq_line(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t line)
+{
+    uint32_t f = irq_save();
+    for (unsigned i = 0; i < npci; i++)
+        if (pci[i].bus == bus && pci[i].dev == dev && pci[i].fn == fn && pci[i].vendor != 0xffff) {
+            pci[i].irq_line = line;
+            inventory_generation++;
+            irq_restore(f);
+            return 0;
+        }
+    irq_restore(f);
+    return -ENOENT;
+}
+
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
 {
     int i = pci_index(f);
@@ -553,6 +612,84 @@ uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar)
 {
     int i = pci_index(f);
     return i >= 0 && bar < PCI_BAR_SLOTS ? pci_bar_flag[i][bar] : 0;
+}
+
+/* fx-cardbus (docs/design/pccard-cardbus.md 7): the functions of a
+ * CardBus card come and go with the card. registry_pci_add publishes one
+ * after the PC Card port assigned its BARs and interrupt line (Linux
+ * drivers/pci/bus.c pci_bus_add_device); registry_pci_remove withdraws it
+ * after its driver was told to stop (remove.c pci_stop_and_remove_bus_
+ * device). A removed entry that is not the last becomes a tombstone (vendor
+ * 0xffff matches no driver, Device Manager skips it) so the indexes other
+ * owners hold stay valid; a later card reuses it. Each change moves the
+ * inventory generation, which Device Manager's view follows. Hotplug
+ * subscribers (the network layer, the NDIS host) learn of each change in
+ * task context: an addition after the entry exists, a removal before the
+ * entry goes, so a driver stops before its function disappears. */
+#define PCI_HOTPLUG_MAX 4u
+static registry_pci_hotplug_fn hotplug_fn[PCI_HOTPLUG_MAX];
+int registry_pci_hotplug_register(registry_pci_hotplug_fn fn)
+{
+    for (unsigned i = 0; i < PCI_HOTPLUG_MAX; i++) if (hotplug_fn[i] == fn) return 0;
+    for (unsigned i = 0; i < PCI_HOTPLUG_MAX; i++) if (!hotplug_fn[i]) { hotplug_fn[i] = fn; return 0; }
+    return -ENOSPC;
+}
+static void hotplug_notify(const struct pci_func *f, bool added)
+{
+    for (unsigned i = 0; i < PCI_HOTPLUG_MAX; i++) if (hotplug_fn[i]) hotplug_fn[i](f, added);
+}
+int registry_pci_add(const struct pci_func *f, const uint32_t size[PCI_BAR_SLOTS], const uint32_t flags[PCI_BAR_SLOTS])
+{
+    if (!pci || !f || f->vendor == 0xffff) return -EINVAL;
+    uint32_t irq = irq_save();
+    unsigned slot = npci;
+    for (unsigned i = 0; i < npci; i++) {
+        if (pci[i].bus == f->bus && pci[i].dev == f->dev && pci[i].fn == f->fn && pci[i].vendor != 0xffff) { irq_restore(irq); return -EINVAL; }
+        if (slot == npci && pci[i].vendor == 0xffff) slot = i;
+    }
+    if (slot == MAX_PCI) { inventory_truncated = true; irq_restore(irq); return -ENOSPC; }
+    pci[slot] = *f;
+    for (unsigned b = 0; b < PCI_BAR_SLOTS; b++) { pci_bar_size[slot][b] = size ? size[b] : 0; pci_bar_flag[slot][b] = flags ? flags[b] : 0; }
+    if (slot == npci) npci++;
+    inventory_generation++;
+    irq_restore(irq);
+    klog("[registry] pci-hotplug add %02x:%02x.%u %04x:%04x class %02x/%02x irq=%u slot=%u", f->bus, f->dev, f->fn,
+         f->vendor, f->device, f->class_code, f->subclass, f->irq_line, slot);
+    hotplug_notify(&pci[slot], true);
+    return (int)slot;
+}
+int registry_pci_remove(uint8_t bus, uint8_t dev, uint8_t fn)
+{
+    if (!pci) return -ENOENT;
+    for (unsigned i = 0; i < npci; i++) {
+        if (pci[i].bus != bus || pci[i].dev != dev || pci[i].fn != fn || pci[i].vendor == 0xffff) continue;
+        struct pci_func gone = pci[i];
+        hotplug_notify(&gone, false);
+        uint32_t irq = irq_save();
+        memset(&pci[i], 0, sizeof(pci[i]));
+        pci[i].vendor = pci[i].device = 0xffff;
+        pci[i].bus = bus; pci[i].dev = dev; pci[i].fn = fn;
+        memset(pci_bar_size[i], 0, sizeof(pci_bar_size[i]));
+        memset(pci_bar_flag[i], 0, sizeof(pci_bar_flag[i]));
+        while (npci && pci[npci - 1].vendor == 0xffff) npci--;
+        inventory_generation++;
+        irq_restore(irq);
+        klog("[registry] pci-hotplug remove %02x:%02x.%u %04x:%04x", bus, dev, fn, gone.vendor, gone.device);
+        return 0;
+    }
+    return -ENOENT;
+}
+void registry_pci_remove_bus(uint8_t first, uint8_t last)
+{
+    for (unsigned i = npci; pci && i--;)
+        if (pci[i].bus >= first && pci[i].bus <= last && pci[i].vendor != 0xffff)
+            (void)registry_pci_remove(pci[i].bus, pci[i].dev, pci[i].fn);
+}
+void registry_inventory_changed(void)
+{
+    uint32_t f = irq_save();
+    inventory_generation++;
+    irq_restore(f);
 }
 
 static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
@@ -799,13 +936,21 @@ static void pci_scan(void)
                 pci_size_bars(p, pci_bar_size[p - pci], pci_bar_flag[p - pci]);
                 for (int b = 0; b < 6; b++) pci_bars_sized += pci_bar_size[p - pci][b] != 0;
                 pci_roms_sized += pci_bar_size[p - pci][PCI_BAR_ROM] != 0;
+                /* fx-pirq: the interrupt pin and line of every header type,
+                 * as Linux v6.12 drivers/pci/probe.c pci_setup_device calls
+                 * pci_read_irq for a normal function, a PCI-PCI bridge and
+                 * a CardBus bridge (3Ch/3Dh in all three layouts). A
+                 * CardBus bridge's pin was never read, so its line was 0
+                 * and yenta had "no PCI interrupts" on every machine. */
+                if ((p->header_type & 0x7F) <= 2) {
+                    uint32_t il = pci_read(bus, dev, fn, 0x3C);
+                    p->irq_line = il & 0xFF;
+                    p->irq_pin = (il >> 8) & 0xFF;
+                }
                 if ((p->header_type & 0x7F) == 0) {
                     uint32_t ss = pci_read(bus, dev, fn, 0x2C);
                     p->sub_vendor = ss & 0xFFFF;
                     p->sub_device = ss >> 16;
-                    uint32_t il = pci_read(bus, dev, fn, 0x3C);
-                    p->irq_line = il & 0xFF;
-                    p->irq_pin = (il >> 8) & 0xFF;
                 } else if ((p->header_type & 0x7F) == 1) {
                     uint8_t sec = (pci_read(bus, dev, fn, 0x18) >> 8) & 0xFF;
                     bool seen = false;

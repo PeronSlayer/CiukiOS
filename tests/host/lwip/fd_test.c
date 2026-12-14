@@ -23,6 +23,10 @@ static struct {
 } socket_fixture;
 static void socket_retain(struct proc_object *o) { CHECK(o==&socket_fixture.object);socket_fixture.references++; }
 static void socket_release(struct proc_object *o) { CHECK(o==&socket_fixture.object && socket_fixture.references);socket_fixture.references--; }
+static unsigned sync_closes;
+static int sync_close_error;
+int net_socket_close_wait_udp(struct proc_object *o) { sync_closes++;socket_release(o);return sync_close_error; }
+static void plain_ref(struct proc_object *o) { (void)o; }
 uint32_t net_socket_count(void) { return !!socket_fixture.references; }
 bool net_socket_object(struct proc_object *o) { return o==&socket_fixture.object; }
 uint32_t *net_socket_flags(struct proc_object *o) { return net_socket_object(o) ? &socket_fixture.flags : NULL; }
@@ -70,11 +74,29 @@ int main(void)
     struct process *child;CHECK(!proc_prepare(client,&child));
     struct ciuki_spawn_fd inherited={copy,10};CHECK(!proc_inherit(child,client,&inherited,1));
     CHECK(child->fds[10].object==&socket_fixture.object && child->fds[1].object==&socket_fixture.object && socket_fixture.references==4);
-    CHECK(!file_close(client,fd) && client->fd_generation[fd]!=generation);
-    CHECK(!file_close(client,copy) && socket_fixture.references==2);
+    tf=(struct trap_frame){.eax=CIUKI_SYS_CLOSE,.ebx=(unsigned)fd,.ecx=USER,
+        .edx=UINT32_MAX,.esi=0xdeadbeef,.edi=0xa5a5a5a5,.ebp=UINT32_MAX};
+    CHECK(file_syscall(&tf) && (int32_t)tf.eax==0 && !file_fd_object(client,fd) && client->fd_generation[fd]!=generation);
+    tf=(struct trap_frame){.eax=CIUKI_SYS_CLOSE,.ebx=(unsigned)copy,.ecx=32,
+        .edx=UINT32_MAX,.esi=0xdeadbeef,.edi=0xa5a5a5a5,.ebp=UINT32_MAX};
+    CHECK(file_syscall(&tf) && (int32_t)tf.eax==0 && !file_fd_object(client,copy) && socket_fixture.references==2 && !sync_closes);
     proc_discard(child);CHECK(!socket_fixture.references);
+    /* Production fdtable helper used by SOCKOPT's close operation: reject
+     * a non-socket without consuming it, then transfer exactly one ref. */
+    struct proc_object plain={plain_ref,plain_ref,false};
+    int plain_fd=file_fd_reserve(client);CHECK(plain_fd>=0);
+    CHECK(file_fd_publish(client,plain_fd,&plain,0)==plain_fd);
+    CHECK(file_socket_close_wait_udp(client,plain_fd)==-ENOTSOCK && file_fd_object(client,plain_fd)==&plain);
+    CHECK(!file_close(client,plain_fd));
+    socket_fixture.references=1;int sync_fd=file_fd_reserve(client);CHECK(sync_fd>=0);
+    CHECK(file_fd_publish(client,sync_fd,&socket_fixture.object,0)==sync_fd);
+    CHECK(!file_socket_close_wait_udp(client,sync_fd) && !file_fd_object(client,sync_fd) && sync_closes==1 && !socket_fixture.references);
+    CHECK(file_socket_close_wait_udp(client,sync_fd)==-EBADF && sync_closes==1);
+    socket_fixture.references=1;sync_fd=file_fd_reserve(client);CHECK(sync_fd>=0);
+    CHECK(file_fd_publish(client,sync_fd,&socket_fixture.object,0)==sync_fd);sync_close_error=-EIO;
+    CHECK(file_socket_close_wait_udp(client,sync_fd)==-EIO && !file_fd_object(client,sync_fd) && sync_closes==2 && !socket_fixture.references);
     int reserved=file_fd_reserve(client);CHECK(reserved==0);file_fd_cancel(client,reserved);CHECK(!client->fds[0].object);
     stop_collect(client);CHECK(!pages_used && heap_blocks==1);free(ram);
-    puts("PASS production socket fd reserve/publish/close/dup/fcntl, read/write/error dispatch and spawn inheritance; no pages retained");
+    puts("PASS production socket fd reserve/publish/close/dup/fcntl, poisoned unused CLOSE registers, socket close ownership/errors, read/write/error dispatch and spawn inheritance; no pages retained");
     return 0;
 }

@@ -252,7 +252,7 @@ def parse_steps(text: str) -> list:
                 raise ManifestError(f"step {number}: too many peers")
             peers += 1
         elif verb == "watch":
-            if watching or operand not in ("help", "files") or (operand == "files" and not scope):
+            if watching or operand not in ("help", "files", "control") or (operand == "files" and not scope):
                 raise ManifestError(f"step {number}: bad watch")
             watching = operand
         elif verb == "adopt":
@@ -263,6 +263,7 @@ def parse_steps(text: str) -> list:
         elif verb == "use":
             if not operand.isascii() or not operand.isdecimal() or int(operand) >= peers or dialog:
                 raise ManifestError(f"step {number}: unknown peer")
+            session = True
             remembered = False
             view_saved = False
         elif verb == "selected":

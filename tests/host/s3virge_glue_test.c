@@ -113,9 +113,10 @@ static void test_desktop(uint16_t device, uint8_t cr36)
     memset(chip.vram, 0, f.size);
     struct fb_rect r = {10, 20, 30, 40};
     unsigned commands = chip.commands;
-    int e = virge_ddx_fill(&ddx, &r, 0xabcd);
-    if (trio3d) { CHECK_EQ(e, -EOPNOTSUPP); CHECK_EQ(chip.commands, commands); for (int y = 20; y < 60; y++) for (int x = 10; x < 40; x++) memcpy(chip.vram + y * 1600 + x * 2, "\xcd\xab", 2); }
-    else CHECK_EQ(e, 0);
+    unsigned data=chip.data_dwords;
+    CHECK_EQ(virge_ddx_fill(&ddx, &r, 0xabcd),0);
+    if(trio3d) { CHECK_EQ(chip.commands-commands,13);CHECK_EQ(chip.data_dwords-data,2); }
+    else CHECK_EQ(chip.commands-commands,1);
     CHECK(!memcmp(chip.vram + 20 * 1600 + 10 * 2, "\xcd\xab", 2) && !memcmp(chip.vram + 59 * 1600 + 39 * 2, "\xcd\xab", 2));
     CHECK(chip.vram[20 * 1600 + 40 * 2] == 0 && chip.vram[60 * 1600 + 10 * 2] == 0);
     CHECK_EQ(virge_ddx_copy(&ddx, &r, 15, 25), 0); /* overlapping, down-right */

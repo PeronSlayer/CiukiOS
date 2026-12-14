@@ -1191,6 +1191,32 @@ native-host admission/failure/concurrency and presentation evidence.
 `runtime_qualified` remains false; host tests and reproducible PE builds are
 separate from the lead's external sanitizer/loader and exact-image gates.
 
+### fx-integfix11: bound rasterizer and depth/stencil states released (2026-11-29)
+
+`wined3d/stateblock.c` `state_unbind_resources()` now releases the context
+state's rasterizer and depth/stencil states, as it already released the blend
+state. `wined3d_device_context_set_rasterizer_state()` and
+`set_depth_stencil_state()` take a reference for the context state exactly as
+`set_blend_state()` does
+([wine-9.0 device.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/device.c)),
+but `state_unbind_resources()` released only the blend state
+([wine-9.0 stateblock.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/stateblock.c);
+unchanged in wine-10.0 and on master as of 2026-11-29). `uninit_3d()` and a
+resetting `wined3d_device_reset()` then drop the device's state caches while
+the bound objects keep one reference, so every device teardown leaked the
+states created by `wined3d_device_apply_stateblock()` (LeakSanitizer on the
+fx-d3dquery public bridge/presentation host tests: 1080 bytes in 10
+allocations; the fx-d3dquery round 2 lane could not run LeakSanitizer). The
+release order matches the blend state's on both paths. No upstream commit.
+
+Patch `a81da83c42f53e912e9d87d12e0f7c54735994669796ff13bc2ad855d3a9610c` ->
+`d5605199fe1f00096a32d62e8b6bce518d35bb3c00598e9767932235c39df516`;
+`wined3d.dll` -> `bc86009f5d5e1737b90c7da97b76b0d6530cce4705c4f768ec5698f4d4a074a3`
+(the other three, bases and sizes unchanged; two builds identical, clang 23.1.5).
+The recorded `wined3d.dll` before this change
+(`6e1e2beb7a0981af1186498d554cf737b97a26028aee340d926bb8f210414ef2`) was no
+longer reproduced by the requalified 23.1.5 toolchain (`03dc5516...` from the
+unchanged patch).
 ## fx-i740 round 8 changes (2026-11-29): leaks the sanitized D3D tier reports
 
 The host harness's AddressSanitizer tier (`tests/host/win32/d3d9/build.py
@@ -1262,3 +1288,287 @@ reproduces the merged tree exactly. Patch SHA-256 `9d007e1c…aa19c`
 `config/wine9-d3d.json` still pins the installed line's
 `a81da83c…3610c` until the four PEs are rebuilt twice and recorded
 (`scripts/win32/wine9_d3d.py --record`), which is the lead's step.
+
+## fx-d3d89 changes (2026-12-08): blend caps the family's blender keeps in hardware; the output mode list freed
+
+Changes to upstream, numbered **fx-d3d89 W1-W4** (`dlls/wined3d/wined3d_gl.h`,
+`adapter_gl.c`, `device.c`, `directx.c`). W1-W3 each remove Direct3D blend
+capabilities that the GL either refuses or runs in software on the family, and
+make `ValidateDevice` (`wined3d_device_validate_device()`, fixed-function GL
+pipeline, blending on) return `WINED3DERR_CONFLICTINGRENDERSTATE` for them.
+Direct3D 7 gets the same caps through `ddraw`.
+
+- **W1, `GL_NV_blend_square`.** WineD3D tracks the extension
+  (`NV_BLEND_SQUARE` in the extension enum and map) and treats it as core
+  from OpenGL 1.4 (the core-extension table, as `EXT_BLEND_SUBTRACT`).
+  Without it `SrcBlendCaps` loses `SRCCOLOR`/`INVSRCCOLOR` and
+  `DestBlendCaps` loses `DESTCOLOR`/`INVDESTCOLOR` (the `BOTH*` source
+  factors override `DESTBLEND`). OpenGL 1.2 and 1.3 accept these
+  same-colour factors only with the extension
+  (https://registry.khronos.org/OpenGL/extensions/NV/NV_blend_square.txt:
+  "four additional blending factors ... SRC_COLOR and ONE_MINUS_SRC_COLOR for
+  source blending factors, and DST_COLOR and ONE_MINUS_DST_COLOR for
+  destination blending factors"); OpenGL 1.4 made them core (glspec14.pdf
+  appendix G.2 "Blend Squaring"). Mesa 7.11.2 `main/blend.c`
+  `legal_src_factor()`/`legal_dst_factor()` (and Mesa 6.5.3's
+  `_mesa_BlendFuncSeparateEXT`) refuse them with `GL_INVALID_ENUM` otherwise,
+  and the previous factors stay. The classic Mach64, Matrox and Savage drivers
+  do not export it (`card_extensions`), nor does tdfx on Voodoo3/Banshee (only
+  `napalm_extensions`).
+- **W2, two blender limits read from Mesa 7.11.2.** `ciuki_no_alpha_saturate`
+  (renderer "UniChrome"): `SrcBlendCaps` loses `SRCALPHASAT`
+  (`unichrome/via_state.c` `viaBlendFunc`: `GL_SRC_ALPHA_SATURATE` source is
+  `VIA_FALLBACK_BLEND_FUNC`). `ciuki_mga_blend` (renderers "Mesa DRI G200",
+  "Mesa DRI G400"): ValidateDevice refuses `SRCALPHASAT` over `ZERO`
+  (`mga/mgastate.c` `mgaDDBlendFuncSeparate`: that pair is
+  `MGA_FALLBACK_BLEND`); the factor stays, as with any other destination.
+- **W3, `BLENDFACTOR` below OpenGL 1.4** (`ciuki_imaging_blend_color`).
+  Below 1.4 a classic Mesa driver gets `GL_EXT_blend_color` from Mesa's
+  imaging subset (`dri/common/utils.c` `driInitExtensions` ->
+  `_mesa_enable_imaging_extensions`) whether or not its blender has a
+  constant colour: Mesa 7.11.2 i810 (`i810state.c`), unichrome and radeon
+  R100 take the software path for `GL_CONSTANT_*`, and mga, sis, tdfx,
+  savage, mach64 and r128 have no case for them (mga maps them to ONE/ZERO).
+  Direct3D 9's `BLENDFACTOR`/`INVBLENDFACTOR` are therefore not advertised
+  below OpenGL 1.4. This under-reports r200 (OpenGL 1.3, a hardware constant
+  colour, `r200_state.c`); the fixture has no r200 family to measure it.
+
+Upstream WineD3D always advertises the same-colour factors
+(`directx.c` `wined3d_get_device_caps()`) and `BLENDFACTOR` with
+`EXT_blend_color`; Wine 9.0 and Wine master (GitHub mirror
+`wine-mirror/wine`, `dlls/wined3d/wined3d_gl.h`, read 2026-12-08) have no
+`NV_BLEND_SQUARE`, so there is no upstream commit to backport. fx-d3dsav's
+`legacy_savage` and fx-i740's `legacy_i740` restrictions stay.
+
+Regression: `tests/host/win32/d3d9/scene.c` `blend_sweep89()` (D3D8 and
+D3D9, every fixture family): every advertised source and destination factor
+validates and draws with no GL error, software fallback or rejected packet,
+and each source factor over `ZERO` either validates and draws in hardware or
+is refused by ValidateDevice; `limited_caps.inc` checks the caps and the
+ValidateDevice refusal per family (`D3D_BLEND_SQUARE` in the family boundary).
+Before W1 the Mach64 sweep stopped at `SRCBLEND SRCCOLOR` with
+`GL_errors=1`; before W2/W3 the Unichrome sweep fell back at `SRCBLEND
+SRCALPHASAT` and the i810 one at `SRCBLEND BLENDFACTOR` (software spans).
+
+- **W4, `dlls/wined3d/directx.c` `wined3d_output_cleanup()`** frees
+  `output->modes`, the display-mode list `wined3d_output_update_modes()`
+  builds with `wined3d_array_reserve()` (GetAdapterModeCount,
+  EnumAdapterModes, the closest-mode search). Wine 9.0 and Wine master
+  (GitHub mirror, `dlls/wined3d/directx.c`, read 2026-12-08) never free it,
+  so every released IDirect3D8/9 (and DirectDraw) object leaked it. Found by
+  the ASan tier once the mode-change Reset step (`scene.c` `mode_reset89`)
+  enumerated two modes: `Direct leak of 40 byte(s)` from
+  `d3d_native_HeapReAlloc` (two 20-byte `struct wined3d_display_mode`),
+  Savage and Mach64; with W4 both ASan runs are clean.
+
+The sections of the four files were regenerated with
+`diff -u --suppress-blank-empty` against the pristine Wine 9.0 files (the same
+command reproduces the previous sections byte for byte); the patch applies to
+them with `patch --batch --fuzz=0 -p1` and reproduces the edited tree exactly
+(`scripts/win32/wine9_d3d.py` re-prepares and builds the four i686 DLLs from
+it, exit 0).
+Patch `885c97e9d020fff559cb7ce3628862e2fb074a1c68ad14124014b1ec8da6aea5` ->
+`7a8d43dae2c6c9c1a61021acb42343a00f83c7cc13dd8908c725130fe41486a7`;
+`config/wine9-d3d.json` still records the previous patch until the four PEs
+are rebuilt twice and recorded (`scripts/win32/wine9_d3d.py --record`), which
+is the lead's step.
+
+## fx-d3d89 round 2 changes (2026-12-08): the display adapter's identity, the R200 constant colour, the board's driver entry, two-component blit coordinates
+
+Changes to upstream, numbered **fx-d3d89 W5-W8** (`dlls/wined3d/directx.c`,
+`adapter_gl.c`, `wined3d_private.h`, `context_gl.c`).
+
+- **W5, the primary adapter is the board the kernel reports.** New
+  `wined3d_ciuki_gpu_description()` (`directx.c`) asks opengl32's private
+  export `gl_adapter_query` (`sdk/win32/opengl32/adapter.c`), which answers
+  from the kernel's display record (`CIUKI_SYS_DISPLAY`/`CIUKI_DISPLAY_QUERY`,
+  `struct ciuki_display_info`: PCI vendor, device, class and video memory)
+  and the adapter name table generated from the shipped display INFs and the
+  PCI ID list (`scripts/win32/adapter_names.py`). The user's
+  `VideoPciVendorID`/`VideoPciDeviceID` override still applies first; a card
+  WineD3D's table knows keeps its entry (description, driver file, version:
+  i740 `Intel740 Win9x PV4.0`/`gfxdrv.drv`, Radeon 8500 1002:514c
+  `ATI RADEON 8500 SERIES`/`ati2dvag.dll`); any other card is described as
+  reported with `DRIVER_WINE`. The video memory is always the kernel's.
+  The GL adapter (`adapter_gl.c` `wined3d_adapter_init_gl_caps`, except the
+  3D add-in board's adapter, which keeps `gl_board_query`) and the no-3D
+  adapter (`directx.c` `wined3d_adapter_no3d_create`, ordinal 0) use it;
+  without an answer Wine's own selection applies. Upstream
+  `query_gpu_description()` reads only the user override and
+  `WGL_WINE_query_renderer`, which the DRI1 families lack, so
+  `wined3d_guess_card()` then `wined3d_gpu_from_feature_level()` substituted
+  an NVIDIA card by feature level (round 1 measured "NVIDIA RIVA TNT" 16 MB,
+  and a GeForce3 64 MB on G400) for every CiukiOS family; GTA III and
+  other titles read `GetAdapterIdentifier` and the available texture memory
+  (Microsoft, `IDirect3D8::GetAdapterIdentifier`, `D3DADAPTER_IDENTIFIER8`;
+  `IDirect3DDevice8::GetAvailableTextureMem`).
+- **W6, W3 refined to a renderer list.** `ciuki_imaging_blend_color` is
+  no longer set for renderer `Mesa DRI R200 ` (Mesa 7.11.2
+  `radeon_common_context.c` renderer string): the R200 blender has a
+  hardware constant colour (`r200_state.c` `blend_factor` ->
+  `R200_BLEND_GL_CONST_COLOR`, `r200BlendColor` -> `RB3D_BLENDCOLOR`), so
+  Direct3D 9 keeps `D3DPBLENDCAPS_BLENDFACTOR`. R100 (`radeon_state.c`)
+  still takes the software path for `GL_CONSTANT_*` and loses it. Measured
+  on the new Radeon boundary: R200 `SrcBlendCaps 00003fff`,
+  `DestBlendCaps 000023ff`; R100 `00001fff`.
+- **W7, the 3D add-in board's driver entry.** The board adapter
+  (fx-voodoo12 rounds 3-4) set `DRIVER_UNKNOWN`, which has no
+  `driver_version_table` entry, so `wined3d_driver_info_init()` (Wine 9.0
+  `directx.c`, `get_driver_version_info` for the OS model then
+  `DRIVER_MODEL_GENERIC`) logged `No driver version info found` and refused
+  the adapter. It now uses `DRIVER_WINE` (`wined3d.dll`, a
+  `DRIVER_MODEL_GENERIC` entry), as W5 does for cards WineD3D does not know.
+- **W8, `dlls/wined3d/context_gl.c` `wined3d_context_gl_draw_textured_quad()`**
+  sends `glTexCoord2fv` for `GL_TEXTURE_2D` and `GL_TEXTURE_RECTANGLE_ARB`
+  sources (cube faces keep `glTexCoord3fv`). `TexCoord2` sets r = 0 and
+  q = 1 (OpenGL 1.2.1 specification, section 2.7), these targets ignore r and
+  the blit loads an identity texture matrix, so the result is unchanged.
+  With three components Mesa 7.11.2's Rage 128 and SiS drivers take their
+  projective-texture software fallback for every such blit
+  (`r128_tris.c` 651-664 `R128_FALLBACK_PROJTEX`, `sis_tris.c` 903-917
+  `SIS_FALLBACK_TEXTURE`: texcoord attribute size > 2). Found by the D3D7
+  windowed render-target switch on r128 (`fallback_mask 0x200`) and SiS
+  (`fallback_mask 1`).
+
+Regression: `tests/host/win32/d3d9/scene.c` checks `GetAdapterIdentifier`
+(D3D8/D3D9: vendor, device, description, driver file, at least one display
+query) and `GetAvailableTextureMem` against the board's video memory, and
+D3D7 `IDirectDraw7_GetDeviceIdentifier`/`GetAvailableVidMem`, on every
+fixture family (`mesa_common.inc` `gl_host_display_query`); `limited_caps.inc`
+checks `BLENDFACTOR` per family (`D3D_BLEND_FACTOR`); the new
+`mesa_radeon_boundary.c` runs R100 and R200 through the production Radeon
+owner; `test_d3dsav.py` runs the D3D7 windowed classes on r128, SiS, Radeon
+and R200 with no software fallback.
+
+The sections of the four files were regenerated with
+`diff -u --suppress-blank-empty` against the pristine Wine 9.0 files; every
+vendored section applies with `patch --batch --fuzz=0 -p1` and reproduces the
+edited tree exactly. Patch
+`7a8d43dae2c6c9c1a61021acb42343a00f83c7cc13dd8908c725130fe41486a7` ->
+`12b25552e4b4c1c9231a2ab4ddcab9c984317227efde2b13f20f51f3faecd513`;
+`config/wine9-d3d.json` is re-recorded by the lead
+(`scripts/win32/wine9_d3d.py --record`).
+
+## fx-d3d89 round 3 changes (2026-12-08): Flip without a selected plane, targets above the GL texture limit, the drawable at the screen's depth
+
+Changes to upstream, numbered **fx-d3d89 W9-W11** (`dlls/ddraw/surface.c`,
+`dlls/wined3d/wined3d_private.h`, `context_gl.c`, `texture.c`, `surface.c`).
+
+- **W9, a Direct3D 7 full-screen `Flip` without a selected plane is Wine's
+  copy.** `ddraw_surface_update_frontbuffer()` (`dlls/ddraw/surface.c`) has
+  a CiukiOS branch for a flip chain whose swapchain is not bound to the
+  drawable (`ciuki_drawable`, fx-d3dsav round 4): the new front is copied
+  whole into the swapchain's back buffer (`wined3d_device_context_blt`,
+  point filter) and `wined3d_swapchain_present()` shows it, as upstream
+  ddraw does for every flip (Wine 9.0 `surface.c`
+  `ddraw_surface_update_frontbuffer`: no page flipping, the textures are
+  renamed and the front is blitted). Before, such a chain returned
+  `DDERR_UNSUPPORTED`. The bound chain keeps the selected-plane present
+  (opengl32 `gl_present_source`), which opengl32 now offers only on a family
+  that presents a selected plane (`CIUKI_DRM_INFO_PRESENT_PLANE`, abi.h;
+  Rage 128, SiS, Mach64, Radeon and tdfx do not). The present result follows
+  the platform patch's synchronous `present_result`: a lost lease answers
+  `DDERR_SURFACELOST` and marks the device not restored. The swap interval
+  is the flip's (`DDFLIP_NOVSYNC` 0). The first such flip records the
+  diagnostic `direct3d:flip-blit`. Cost (measured on the host boundaries): the
+  blit reads the front back from the attachment it was rendered to
+  (ORM_BACKBUFFER, `glCopyTexSubImage2D` in the DRI1 drivers' software
+  path): 921,600 bytes read and 921,600 written per 320x240x32 Flip on
+  Rage 128.
+- **W10, a window target or flip plane above the GL texture limit never gets
+  a GL texture** (`wined3d_private.h`, `context_gl.c`, `texture.c`,
+  `surface.c`). Trigger: the Direct3D 7 windowed render-target switch on
+  Voodoo3. Mesa 7.11.2 tdfx reports `GL_MAX_TEXTURE_SIZE` 256 (the Glide 3
+  h5 limit for every chip but Napalm, `diget.c` `GR_MAX_TEXTURE_SIZE`) and
+  has no NPOT textures, so the framework's 320x240 target is 512x256.
+  `wined3d_texture_init()` refuses a shader resource above the limit
+  (upstream since 604caf0caae8, Wine 1.1.41, "Remove oversize texture
+  support"; a bind-flag test since 14434751dd85; Wine 9.0 `texture.c`
+  3868), and `ddraw_texture_init()` retries without
+  `WINED3D_BIND_SHADER_RESOURCE`, so the render-target-only surface exists.
+  Upstream's own backbuffer-mode switch then fails: it loads the left
+  target into a texture (`glTexImage2D` `GL_INVALID_VALUE`). Upstream never
+  fixed this; it declared `ORM_BACKBUFFER` unsupported (0f8b0d9d0afd) and
+  removed it (d2f13e5d8c0c). The change:
+  - `wined3d_texture_ciuki_exceeds_texture_size()` is
+    `wined3d_texture_init()`'s size test (pow2 extents), against the limit
+    of the device's GL context: `GL_MAX_TEXTURE_SIZE` read in
+    `wined3d_context_gl_init()` (`wined3d_device.ciuki_gl_texture_size`),
+    or `d3d_info.limits.texture_size` before the first context. The adapter's
+    limit is that of the context adapter creation used, and a DRI1 driver
+    derives it from that context's texture heaps (Mesa 7.11.2
+    `savage_xmesa.c` 428, `driCalculateMaxTextureLevels`): on Savage it is
+    512, while a 640x480 device's own context takes 1024. Upstream gives the
+    1024x512 flip chain a GL texture there, which that context accepts, so
+    only a texture above the context's own limit (the one that fails with
+    `GL_INVALID_VALUE`) takes this route. Found by
+    `tests.host.win32.d3d9.test_provider` (Savage 32 bpp,
+    `--public-present --mode=640x480`); with the adapter's limit the frame
+    drew without its texture.
+  - `save_window_target()` and `wined3d_context_gl_setup_target()` read such
+    a target only into its map binding (the upstream onscreen read,
+    `texture2d_read_from_framebuffer()`); the drawable is invalidated only
+    once that read succeeded.
+  - `wined3d_texture_load_drawable()` writes the map binding of any such
+    texture back with `glDrawPixels` and `glPixelZoom(1, -1)`
+    (`wined3d_texture_gl_ciuki_draw_pixels()`), as WineD3D did up to
+    Wine 1.7.0 (`surface.c` `flush_to_framebuffer_drawpixels()`, removed by
+    ac54753e7c9f in favour of the texture route these textures cannot take).
+    The raster position is set at the blit projection's origin and moved
+    with `glBitmap(0, 0, ...)`. After a write into the swapchain's front
+    buffer the context flushes (`glFlush`), as upstream's front-buffer
+    writes do, so a windowed present shows it.
+  - `ffp_blit_supported()` refuses such a source (it has no texture), so the
+    CPU blitter takes the blit through the map binding; the CPU blitter's
+    upload into such a destination (`texture2d_blt` upload path) is skipped
+    for the same reason.
+  - `blitter_use_cpu_clear()` keeps the next clear of such a target on the
+    GPU while only its map binding is current.
+  - The upstream sliding-window oversize support (cfcdb6515b50, removed by
+    604caf0caae8 and 65797d7f75f6) is not restored. Every texture within the
+    limit, offscreen textures above it and shader resources above it are
+    unchanged.
+  Cost on Voodoo3 (`tdfx_drawpixels_R8G8B8A8` takes only 32-bpp BGRA, so the
+  write is `_swrast_DrawPixels` through Glide's LFB): measured on the host
+  boundary, about 37 MB of attachment transfers per 320x240x16 `Flip` of an
+  unbound chain (W9 plus W10), 629 MB over the scene's 18 flips.
+- **W11, the drawable at the screen's depth.** `context_choose_pixel_format()`
+  (`context_gl.c`) admits every candidate of the adapter's list again
+  through opengl32's private export `gl_screen_format` (the family's
+  `gl_caps_format` at the screen's current colour depth); its fallback
+  `ChoosePixelFormat` result takes the same test (the board adapter keeps
+  `gl_caps_format_board`). WineD3D reads its list once, at adapter creation
+  on the desktop (`wined3d_adapter_init_fb_cfgs`), and a full-screen device
+  sets its mode afterwards (`wined3d_swapchain_init`). On X11 the screen's
+  depth never changes; on CiukiOS (as on Windows 98) a mode change changes
+  it, and no family's DRM OPEN compares the drawable's depth with the
+  lease's mode, so a 16 bpp game could get a 32-bit drawable (the tdfx
+  present refuses it with -13; Rage 128 and Mach64 quarantine the service).
+
+Regression: `tests/host/win32/d3d9/scene.c` runs every Direct3D 7 `Flip`
+through `flip_scoped()`, which counts the attachment bytes of a W9 copy;
+the boundaries of the five families without a selected plane
+(`D3D_SELECTED_PLANES 0`) expect the `direct3d:flip-blit` record and no
+selected presents. The windowed Direct3D 7 scene on the tdfx boundary
+(`--driver tdfx --version 7 --windowed`) covers W10.
+`mesa_common.inc` `capability_guard` checks `gl_screen_format` against
+`gl_caps_format` and the screen depth on every family (W11); the VSA-100
+boundary at 16 bpp (`--driver vsa100 --color 16`) passes Direct3D 8 and 9.
+
+The five files' sections were regenerated with `diff -u --suppress-blank-empty`
+against the pristine Wine 9.0 files; applied to a pristine copy with
+`patch --batch --fuzz=0 -p1`, every vendored section reproduces the edited
+tree exactly (52 files; the three sections for files outside the vendored
+subset are unchanged). Patch
+`12b25552e4b4c1c9231a2ab4ddcab9c984317227efde2b13f20f51f3faecd513` ->
+`ed159c327317604f10cf799905ebd4087a62a17a996cc813b2a3284eb7ad3823`.
+
+Recorded: `scripts/win32/wine9_d3d.py` prepared and built the four PEs twice
+from the archive (outputs `build/win32/d3d9` and `build/win32/d3d9-run2`).
+The stripped PEs were byte-identical between the runs. The static archives in
+`symbol_audit` were not, because clang stamps each COFF object's
+`TimeDateStamp` with the build time on the `i686-windows` target; the link
+uses `-Wl,-timestamp:0`, and the record covers only the PEs. `--record` then
+wrote `config/wine9-d3d.json`: patch `ed159c32…`, recipe `7e478793…`,
+`wined3d.dll` `ccb1d90b…`, `ddraw.dll` `9bf64c9b…`; `d3d8.dll` and
+`d3d9.dll` are unchanged. `runtime_qualified` stays false.

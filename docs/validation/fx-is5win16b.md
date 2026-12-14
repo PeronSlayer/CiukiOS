@@ -1,6 +1,6 @@
 # fx-is5win16b — the Win16 host on the real kernel path (IS5 fallback)
 
-Date: 2026-11-17. Directive: `docs/directives/fx-is5win16b.md`. Host tests
+Date: 2026-11-17. Directive: `docs/directives/fx-is5win16b.md` (in git history). Host tests
 and kernel compile only; QEMU (`acc-installshield5`) stays with the lead.
 
 ## Evidence

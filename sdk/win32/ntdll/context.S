@@ -6,13 +6,24 @@
 #define RAISE_C _w32_raise_c@8
 #define UNWIND _RtlUnwind@16
 #define UNWIND_C _w32_unwind_c@20
+#define TRACE_ENTRY _w32_trace_entry
+#define TRACE_RETURN _w32_trace_return
+#define TRACE_GATES _w32_trace_return_gates
+#define TRACE_ENTER_C _w32_trace_enter_c
+#define TRACE_LEAVE_C _w32_trace_leave_c
 #else
 #define CAP RtlCaptureContext
 #define RAISE RtlRaiseException
 #define RAISE_C w32_raise_c
 #define UNWIND RtlUnwind
 #define UNWIND_C w32_unwind_c
+#define TRACE_ENTRY w32_trace_entry
+#define TRACE_RETURN w32_trace_return
+#define TRACE_GATES w32_trace_return_gates
+#define TRACE_ENTER_C w32_trace_enter_c
+#define TRACE_LEAVE_C w32_trace_leave_c
 #endif
+#include "trace_gates.h"
 /* w32crash: RtlCaptureContext names CONTROL|INTEGER|SEGMENTS|FLOAT only;
  * the debug-register fields of this stack CONTEXT would hold whatever the
  * stack held. Handlers of the user-mode dispatch read them (Windows hands
@@ -21,6 +32,53 @@
     movl $0,4(%esp); movl $0,8(%esp); movl $0,12(%esp); \
     movl $0,16(%esp); movl $0,20(%esp); movl $0,24(%esp)
 .text
+/* The IAT thunk pushes its descriptor and jumps here. C replaces that
+ * word with the true target and (only after saving it) the return slot
+ * with TRACE_RETURN. All argument/register/stack-cleanup conventions pass
+ * through unchanged. Preserve x87 even on the pre-FXSR baseline; the
+ * integer-only helpers are compiled without SSE/MMX. Preserve DF and clear
+ * it for C, and align the helper stack independently of the caller's ABI. */
+.macro TRACE_HELPER helper
+    pushfl
+    pushal
+    movl %esp,%ebp
+    cld
+    subl $108,%esp
+    fnsave (%esp)
+    movl %esp,%ebx
+    andl $-16,%esp
+    subl $12,%esp
+    pushl %ebp
+    call \helper
+    movl %ebx,%esp
+    frstor (%esp)
+    movl %ebp,%esp
+    popal
+    popfl
+    ret
+.endm
+.globl TRACE_ENTRY
+TRACE_ENTRY:
+    TRACE_HELPER TRACE_ENTER_C
+.globl TRACE_RETURN
+TRACE_RETURN:
+    /* A gateway has already pushed its immutable continuation index.
+     * C restores the exact PC before looking for optional shadow metadata. */
+    TRACE_HELPER TRACE_LEAVE_C
+
+/* Fixed-size RX gateways: no executable allocation or code mutation on
+ * entry. An index is never reused while the process can return through it. */
+.globl TRACE_GATES
+TRACE_GATES:
+    .set trace_gate_index,0
+    .rept W32_TRACE_RETURNS
+    .byte 0x68
+    .long trace_gate_index
+    .byte 0xe9
+    .long TRACE_RETURN-.-4
+    .set trace_gate_index,trace_gate_index+1
+    .endr
+
 /* No FXSAVE: the baseline includes processors without FXSR. Capture FULL
  * plus the legacy FPU image. Kernel signal delivery supplies extended state. */
 .globl CAP

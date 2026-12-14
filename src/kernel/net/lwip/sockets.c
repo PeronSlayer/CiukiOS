@@ -27,7 +27,7 @@ struct socket_object {
     unsigned references, active, holds, watchers, generation, flags, type, rx_offset;
     unsigned receive_ms, send_ms, shut, control_shut;
     unsigned family, protocol, ipx;
-    int receive_events, send_events, error, connect_result;
+    int receive_events, send_events, error, connect_result, close_result;
     uint32_t route_address;
     struct ciuki_sockaddr_in local, peer;
     struct process *origin;
@@ -300,6 +300,7 @@ static void requests_trigger(const struct process *p, const struct task *task, u
  * runs a half shutdown; each of those changes kicks it (before, the shared
  * cu_changed). Its 10 ms bound stays the safety net it was. */
 static struct cu_waiter control_waiter;
+static struct cu_waiter udp_close_waiter;
 static bool control_kicked, control_waiter_ready;
 static void control_kick(void)
 {
@@ -362,6 +363,28 @@ static void release(struct proc_object *o)
     if (last) control_kick();
 }
 bool net_socket_object(struct proc_object *o) { return o && o->release == release; }
+struct udp_close_target { struct socket_object *socket; unsigned generation; };
+static bool udp_close_done(void *arg)
+{
+    struct udp_close_target *t = arg;
+    return t->socket->generation != t->generation || !t->socket->used || t->socket->close_result;
+}
+int net_socket_close_wait_udp(struct proc_object *o)
+{
+    sys_prot_t f = sys_arch_protect(); struct socket_object *s = (void *)o;
+    bool wait = s->family == AF_INET && s->type == SOCK_DGRAM && s->references == 1;
+    struct udp_close_target target = { s, s->generation };
+    release(o);
+    sys_arch_unprotect(f);
+    if (!wait) return 0;
+    /* No reference/hold is kept: the control worker needs exclusive ownership
+     * to delete the netconn. The pool slot is permanent; generation detects
+     * reuse before this caller wakes. No descriptor is looked up after close. */
+    (void)cu_waiter_wait(&udp_close_waiter, udp_close_done, &target, UINT64_MAX);
+    f = sys_arch_protect();
+    int result = s->generation == target.generation && s->used ? s->close_result : 0;
+    sys_arch_unprotect(f); return result ? -EIO : 0;
+}
 uint32_t *net_socket_flags(struct proc_object *o) { return net_socket_object(o) ? &((struct socket_object *)o)->flags : NULL; }
 /* A descriptor of `p` changed (installed, closed, replaced, dup'ed over):
  * its generation moves, so a poll that captured it reports POLLNVAL. Only
@@ -1306,6 +1329,8 @@ static void control_worker(void *unused)
                     if (s->listening && s->family!=AF_IPX) listeners--;
                     s->used = false; s->conn = NULL;
                 } else { s->failed = true; s->error = -error_number(e); }
+                s->close_result = error_number(e);
+                if (s->family == AF_INET && s->type == SOCK_DGRAM) cu_waiter_wake(&udp_close_waiter);
             } else {
                 int ipx_error=s->ipx ? net_ipx_call(s->ipx,IPX_CALL_SHUTDOWN,NULL,
                     directions==3?SHUT_RDWR:directions&2?SHUT_WR:SHUT_RD,0,NULL,NULL) : 0;
@@ -1341,6 +1366,7 @@ int cu_sockets_init(void)
     if (!control_waiter_ready) {
         for (unsigned i = 0; i < REQUESTS; i++) cu_waiter_init(&requests[i].waiter);
         cu_waiter_init(&control_waiter);
+        cu_waiter_init(&udp_close_waiter);
         sys_prot_t f = sys_arch_protect(); control_waiter_ready = true; sys_arch_unprotect(f);
     }
     if (sys_mbox_new(&commands, REQUESTS) != ERR_OK) return -ENOMEM;
@@ -1533,6 +1559,41 @@ int net_socket_accept(struct process *p, int fd, struct ciuki_sockaddr_in *a, co
     if (e) return e;
     return slot;
 }
+/* fx-q3fps30: a nonblocking receive on a datagram socket with nothing queued
+ * is answered by the caller, as Linux's udp_recvmsg finds its receive queue
+ * empty under the socket lock and lwIP's own lwip_recvfrom finds the netconn
+ * mailbox empty in the caller's thread (netconn_recv_data, NETCONN_DONTBLOCK).
+ * Before, every such call was handed to the socket worker and waited for it:
+ * two task switches for -EAGAIN. A game polls each of its sockets several
+ * times a frame (Quake III's NET_GetPacket from every Sys_GetEvent: trial
+ * package upd13f, 227-312 calls a second, 211 us each, 48-66 ms a second).
+ * Only the plain empty case is taken here: the test is readiness()'s own
+ * POLLIN condition, and anything else a receive can report (pending error,
+ * shutdown, network down, close in progress, queued data) goes to the worker
+ * as before. IPX asks the endpoint itself (a zero-byte peek returns exactly
+ * what the receive would for an empty queue). */
+static uint64_t receive_empty_answers, receive_worker_calls;
+static unsigned mailbox_count(sys_mbox_t box);
+static bool receive_empty(struct socket_object *s)
+{
+    if (s->type != SOCK_DGRAM || s->control || s->closing || s->network_down || s->error || s->failed ||
+        (s->shut & 1) || s->eof) return false;
+    if (s->family == AF_IPX) {
+        unsigned out = 0;
+        return s->ipx && net_ipx_call(s->ipx, IPX_CALL_RECV, NULL, 0, MSG_PEEK, NULL, &out) == -EAGAIN;
+    }
+    /* lwIP 2.2.1 api_lib.c netconn_recv_data 597-611: an empty mailbox is
+     * ERR_WOULDBLOCK unless an error is pending or the mailbox is closed. */
+    return s->conn && !s->udp_rx && s->receive_events <= 0 && s->conn->pending_err == ERR_OK &&
+           !(s->conn->flags & NETCONN_FLAG_MBOXCLOSED) && !mailbox_count(s->conn->recvmbox);
+}
+void net_socket_receive_stats(uint64_t *empty, uint64_t *worker)
+{
+    sys_prot_t f = sys_arch_protect();
+    if (empty) *empty = receive_empty_answers;
+    if (worker) *worker = receive_worker_calls;
+    sys_arch_unprotect(f);
+}
 static int socket_io(struct process *p, int fd, void *buffer, unsigned bytes, unsigned flags,
                   struct ciuki_sockaddr_in *a, bool send, const struct net_socket_ref *ref, unsigned *output_flags)
 {
@@ -1547,6 +1608,12 @@ static int socket_io(struct process *p, int fd, void *buffer, unsigned bytes, un
     r->has_address = send && a;
     if (send && a) { e = s->family==AF_IPX ? 0 : address_check(a, false); if (e) { request_free(r); return e; } r->address = *a; }
     if (send && bytes) memcpy(r->buffer, buffer, bytes);
+    if (!send && !(flags & MSG_OOB) && ((s->flags & O_NONBLOCK) || (flags & MSG_DONTWAIT)) &&
+        still_open(p, fd, r->fd_generation, s) && !interrupted(p) && receive_empty(s)) {
+        sys_prot_t f = sys_arch_protect(); receive_empty_answers++; sys_arch_unprotect(f);
+        request_free(r); return -EAGAIN;
+    }
+    if (!send) { sys_prot_t f = sys_arch_protect(); receive_worker_calls++; sys_arch_unprotect(f); }
     e = retry(p, fd, r, send ? s->send_ms : s->receive_ms);
     if (!send && e >= 0) {
         if (e) memcpy(buffer, r->buffer, (unsigned)e);

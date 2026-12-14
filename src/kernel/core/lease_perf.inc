@@ -35,10 +35,31 @@ extern void w32_render3d_submit_report(uint32_t) __attribute__((weak));
  * as "[3d] prof64 pid=P replaced=R top=ADDR:COUNT,..." (12 largest). */
 #define LEASE_LINE_SLOTS 128u
 #define LEASE_LINE_PRINT 12u
+#define LEASE_USER_PROFILE 1
+#define LEASE_USER_SLOTS 128u
+#define LEASE_USER_PRINT 8u
+extern bool w32_profile_resolve(uint32_t,uint32_t,char [64],uint32_t *) __attribute__((weak));
+/* fx-q3cpu3: the same samples by 1 MiB region of the address space, exact:
+ * one 16-bit counter per region (4096 of them, 8 KiB, no replacement), one
+ * increment a sample. The two top lists name the hottest pages and lines
+ * and replace the others (boot 131: about 300 and 360 samples a second
+ * replaced, of about 830), so most of a second had no address at all. A
+ * region is a module or a part of one: the [win32] module records give
+ * each DLL's base, the kernel image and its loadable modules have regions
+ * of their own. Printed once a second as "[3d] prof-regions pid=P
+ * samples=S exe=E dll=D gate=G kernel=K rest=R top=RRR:COUNT,..." (the 16
+ * largest; RRR is the address >> 20 in hex; exe: below 10000000, dll: up
+ * to 7fdfffff, gate: the shared page and system-call gate at 7ffe0000,
+ * kernel: the rest; rest: samples of the regions not printed). */
+#define LEASE_REGION_SLOTS 4096u
+#define LEASE_REGION_PRINT 16u
 struct lease_prof_window {
+    uint16_t regions[LEASE_REGION_SLOTS];
     struct { uint32_t page,count; } pages[LEASE_PROF_SLOTS];
     struct { uint32_t line,count; } lines[LEASE_LINE_SLOTS];
     uint32_t lines_replaced;
+    struct { uint32_t tid,address,count; } users[LEASE_USER_SLOTS];
+    uint32_t user_dropped;
     struct { uint32_t id,user,kernel; char name[9]; char group; } tasks[LEASE_TASK_SLOTS];
     struct { uint32_t key,count,ms; } ops[LEASE_OP_SLOTS];
     uint32_t samples,user,kernel,replaced,tasks_other,ops_other;
@@ -77,6 +98,29 @@ static void lease_prof_line(uint32_t eip)
     lease_prof.lines[low].line=line;
     lease_prof.lines[low].count++;
 }
+/* IRQ0 captures only a stable identity and EIP, never reads a loader list,
+ * faults user memory, allocates, waits or logs. Counts are exact for retained
+ * entries; overflow is counted explicitly instead of inheriting old hits. */
+static void lease_prof_user(const struct task *t,uint32_t eip) {
+    const struct proc_thread *thread=t->proc_thread;
+    if (!thread || thread->task!=t) return;
+    uint32_t address=eip&~63u;
+    unsigned empty=LEASE_USER_SLOTS,low=0;
+    for (unsigned i=0;i<LEASE_USER_SLOTS;i++) {
+        if (lease_prof.users[i].count && lease_prof.users[i].tid==thread->tid &&
+            lease_prof.users[i].address==address) {lease_prof.users[i].count++;return;}
+        if (!lease_prof.users[i].count && empty==LEASE_USER_SLOTS) empty=i;
+        if (lease_prof.users[i].count<lease_prof.users[low].count) low=i;
+    }
+    if (empty==LEASE_USER_SLOTS) {
+        empty=low;lease_prof.user_dropped+=lease_prof.users[low].count;
+    }
+    {
+        lease_prof.users[empty].tid=thread->tid;
+        lease_prof.users[empty].address=address;
+        lease_prof.users[empty].count=1;
+    }
+}
 static void lease_prof_task(const struct task *t,char group,bool user)
 {
     unsigned slot=LEASE_TASK_SLOTS;
@@ -100,11 +144,12 @@ static void lease_perf_sample(const struct task *t,bool user,uint32_t eip)
     if (!lease_cpu.active || !t) return;
     uint32_t pid=t->process ? t->process->pid : 0;
     if (pid==lease_cpu.pid) {
-        if (user) lease_cpu.user_ms++; else lease_cpu.kernel_ms++;
+        if (user) {lease_cpu.user_ms++;lease_prof_user(t,eip);} else lease_cpu.kernel_ms++;
         lease_prof.samples++;
         if (user) lease_prof.user++; else lease_prof.kernel++;
         lease_prof_page(eip);
         lease_prof_line(eip);
+        if (lease_prof.regions[eip>>20]!=UINT16_MAX) lease_prof.regions[eip>>20]++;
         lease_prof_task(t,'g',user);
     } else if (pid && pid==lease_cpu.desktop) lease_prof_task(t,'d',user);
     else if (!t->process && !strncmp(t->name,"display-",8)) lease_prof_task(t,'k',user);
@@ -123,7 +168,7 @@ void lease_perf_begin(uint32_t pid,uint32_t desktop,uint32_t token,uint32_t gene
     cpu_account();
     lease_cpu=(struct lease_cpu_window){.pid=pid,.desktop=desktop,.token=token,
         .generation=generation,.active=true,.start=g_ticks};
-    lease_prof=(struct lease_prof_window){0};
+    memset(&lease_prof,0,sizeof(lease_prof));   /* in place: the window holds the 8 KiB region table */
     irq_restore(f);
 }
 void lease_perf_end(uint32_t token)
@@ -212,6 +257,19 @@ void lease_perf_path(uint32_t pid,uint32_t action,uint32_t flags,const char *lea
 }
 /* Selection of the largest entries by repeated maximum: at most 10 x 64 and
  * 12 x 128 comparisons once a second on the cpustat thread, outside the IRQ. */
+static void lease_prof_users_report(uint32_t pid,struct lease_prof_window *p) {
+    for (unsigned k=0;k<LEASE_USER_PRINT;k++) {
+        unsigned best=LEASE_USER_SLOTS;
+        for (unsigned i=0;i<LEASE_USER_SLOTS;i++)
+            if (p->users[i].count && (best==LEASE_USER_SLOTS || p->users[i].count>p->users[best].count)) best=i;
+        if (best==LEASE_USER_SLOTS) break;
+        char module[64]="unmapped";uint32_t base=0;
+        bool mapped=w32_profile_resolve && w32_profile_resolve(pid,p->users[best].address,module,&base);
+        klog_periodic("[prof] pid=%u tid=%u module=%s rva=%08x samples=%u mapped=%u dropped=%u",
+            pid,p->users[best].tid,module,p->users[best].address-base,p->users[best].count,mapped?1u:0u,p->user_dropped);
+        p->users[best].count=0;
+    }
+}
 static void lease_prof_report(uint32_t pid,struct lease_prof_window *p)
 {
     char text[200]; unsigned n=0;
@@ -267,6 +325,26 @@ static void lease_prof_report(uint32_t pid,struct lease_prof_window *p)
         klog_periodic("[3d] vm pid=%u runtime=%u commit=%u reserve=%u app=%u release=%u decommit=%u failed=%u "
             "page=%u small=%u large=%u alloc_kib=%u",pid,p->vm.runtime,p->vm.commit,p->vm.reserve,p->vm.app,
             p->vm.release,p->vm.decommit,p->vm.failed,p->vm.page,p->vm.small,p->vm.large,p->vm.kib);
+    /* fx-q3cpu3: every sample by region (16 x 4096 comparisons a second). */
+    if (p->samples) {
+        uint32_t exe=0,dll=0,gate=0,kernel=0,shown=0;
+        for (unsigned i=0;i<LEASE_REGION_SLOTS;i++) {
+            const uint32_t c=p->regions[i];
+            if (i<0x100u) exe+=c; else if (i<0x7FEu) dll+=c; else if (i<0x800u) gate+=c; else kernel+=c;
+        }
+        n=0; text[0]=0;
+        for (unsigned k=0;k<LEASE_REGION_PRINT;k++) {
+            unsigned best=LEASE_REGION_SLOTS;
+            for (unsigned i=0;i<LEASE_REGION_SLOTS;i++)
+                if (p->regions[i] && (best==LEASE_REGION_SLOTS || p->regions[i]>p->regions[best])) best=i;
+            if (best==LEASE_REGION_SLOTS) break;
+            int r=ksnprintf(text+n,sizeof(text)-n,"%s%03x:%u",k ? "," : "",best,(unsigned)p->regions[best]);
+            if (r<0 || (unsigned)r>=sizeof(text)-n) break;
+            n+=(unsigned)r; shown+=p->regions[best]; p->regions[best]=0;
+        }
+        klog_periodic("[3d] prof-regions pid=%u samples=%u exe=%u dll=%u gate=%u kernel=%u rest=%u top=%s",
+            pid,p->samples,exe,dll,gate,kernel,exe+dll+gate+kernel-shown,n ? text : "-");
+    }
 }
 static void lease_perf_poll(void)
 {
@@ -280,7 +358,7 @@ static void lease_perf_poll(void)
         .generation=w.generation,.active=w.active,.start=end};
     static struct lease_prof_window prof;
     prof=lease_prof;
-    lease_prof=(struct lease_prof_window){0};
+    memset(&lease_prof,0,sizeof(lease_prof));   /* in place: the window holds the 8 KiB region table */
     irq_restore(f);
     klog_periodic("[3d] cpu pid=%u token=%u generation=%u start_ms=%llu end_ms=%llu game_us=%llu desktop_us=%llu display_us=%llu ended=%u",
         w.pid,w.token,w.generation,w.start,end,w.game*1000/per_ms(),
@@ -288,6 +366,7 @@ static void lease_perf_poll(void)
     klog_periodic("[3d] calls pid=%u syscalls=%llu wall_ms=%llu user_ms=%u kernel_ms=%u faults=%llu barriers=%llu barrier_us=%llu reads=%u writes=%u seeks=%u flushes=%u",
         w.pid,w.calls,w.wall_ms,w.user_ms,w.kernel_ms,w.faults,w.barriers,w.barrier_us,w.reads,w.writes,w.seeks,w.flushes);
     if (w.leaf[0]) klog_periodic("[3d] io pid=%u action=%u flags=%08x last_leaf=%s",w.pid,w.action,w.flags,w.leaf);
+    lease_prof_users_report(w.pid,&prof);
     lease_prof_report(w.pid,&prof);
     if (w32_render3d_submit_report) w32_render3d_submit_report(w.pid);
 }

@@ -1783,6 +1783,10 @@ static void start_services(void)
         struct task *input = task_create_kernel("usb-hid", input_service, 0, P_DEVICE);
         if (!input) failed = true;
         if (failed) {
+            /* fx-kstart: the threads that were created never start; reap them. */
+            for (unsigned i = 0; i < host_count; i++)
+                if (workers[i]) { task_kill(workers[i], -ENOMEM); task_reap(workers[i]); workers[i] = 0; }
+            if (input) { task_kill(input, -ENOMEM); task_reap(input); }
             for (unsigned i = 0; i < host_count; i++) if (hosts[i].ready)
                 usb_host_quarantine(&hosts[i], "service_thread_failed");
         } else {

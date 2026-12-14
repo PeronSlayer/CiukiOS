@@ -8,6 +8,12 @@
 #include <string.h>
 #endif
 #include "rich.h"
+#ifdef CIUKI_USER_RICH
+#define RICH_METRIC() 0   /* user32 RichEdit: the caller gives the page (EM_FORMATRANGE) */
+#else
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"   /* CIUKI_USER_METRIC: the default paper */
+#define RICH_METRIC() CIUKI_USER_METRIC()
+#endif
 
 static const uint32_t standard_colors[] = {
     0x000000, 0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0x808080,
@@ -105,7 +111,8 @@ int wp_reset(struct wp_doc *d)
     for (unsigned i = 0; i < sizeof(standard_colors) / sizeof(*standard_colors); i++) d->colors[i] = standard_colors[i];
     d->ncolors = (unsigned)(sizeof(standard_colors) / sizeof(*standard_colors));
     d->revision = revision;
-    d->page = (struct wp_page_setup){12240, 15840, 1080, 1080, 1080, 1080, 0};
+    /* Letter, or A4 in a metric region (sizefmt.h CIUKI_USER_METRIC), as Windows' default paper follows the country. */
+    d->page = RICH_METRIC() ? (struct wp_page_setup){11906, 16838, 1080, 1080, 1080, 1080, 0} : (struct wp_page_setup){12240, 15840, 1080, 1080, 1080, 1080, 0};
     d->has_page = 0; d->text_encoding = WP_TEXT_UTF8;
     return 0;
 }

@@ -1,7 +1,7 @@
 ; GUESTIO.COM: ordinary DOS program for the native DOS window (VGA session
 ; mode). It never talks to CVSESSION: it hooks INT 9 and reads port 60h, uses
 ; INT 33h (polling and an event handler) and, on 'P', plays Sound Blaster DMA
-; blocks through IRQ7 and an OPL note, exactly like a DOS game. The window's
+; blocks through IRQ5 and an OPL note, exactly like a DOS game. The window's
 ; guest devices supply all of it. Findings are written to COM1; raw Esc exits.
 bits 16
 cpu 586
@@ -196,7 +196,7 @@ mouse_event:                               ; INT 33h user handler (FAR)
     pop ds
     retf
 
-; ---- Sound Blaster 16: six single-cycle 8-bit DMA blocks through IRQ7 ----
+; ---- Sound Blaster 16: six single-cycle 8-bit DMA blocks through IRQ5 ----
 sb_phase:
     mov dx,SB_BASE+6
     mov al,1
@@ -257,15 +257,15 @@ sb_phase:
     cli
     xor ax,ax
     mov es,ax
-    mov eax,[es:0Fh*4]
-    mov [old_irq7],eax
-    mov word [es:0Fh*4],sb_isr
-    mov [es:0Fh*4+2],cs
+    mov eax,[es:0Dh*4]
+    mov [old_irq5],eax
+    mov word [es:0Dh*4],sb_isr
+    mov [es:0Dh*4+2],cs
     push cs
     pop es
     in al,21h
     mov [old_mask],al
-    and al,7Fh
+    and al,0DFh
     out 21h,al
     sti
     mov al,0D1h
@@ -303,8 +303,8 @@ sb_phase:
     out 21h,al
     xor ax,ax
     mov es,ax
-    mov eax,[old_irq7]
-    mov [es:0Fh*4],eax
+    mov eax,[old_irq5]
+    mov [es:0Dh*4],eax
     sti
     push cs
     pop es
@@ -487,7 +487,7 @@ opl_table:
     dw 0FFFFh
 
 old_int9 dd 0
-old_irq7 dd 0
+old_irq5 dd 0
 dma_physical dd 0
 dma_segment dw 0
 mouse_reset dw 0

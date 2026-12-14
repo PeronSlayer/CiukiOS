@@ -1,6 +1,6 @@
 # fx-gap61 g61w32r3: Windows 98 SE export tables of USER32, GDI32 and WINMM
 
-Rows W32-2, W32-4 and MM-10 of `docs/directives/fx-gap61.md`. Decision 5 of `docs/validation/fx-w32exports.md`
+Rows W32-2, W32-4 and MM-10 of `docs/directives/fx-gap61.md` (in git history). Decision 5 of `docs/validation/fx-w32exports.md`
 left these three DLLs without an export table ("needs a `dumpbin /exports` of the Windows 98 SE files").
 This record supplies the table, derives the gap and closes it. This is Windows 95/98 user-mode behaviour
 inside a Win32 process, not NT NTVDM.

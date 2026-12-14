@@ -45,15 +45,23 @@ def main():
     run([shared])
     platform=OUT/'savage_platform_test'
     run(['clang', *flags, '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+         '-Wl,--wrap=savage2d_lease_end',  # fx-modeset round 2: the end's LeaveVT result to owner.c
          'tests/host/savage_platform_test.c', OUT/'port.o', OUT/'reference.o',
          ROOT/'src/kernel/drivers/video/s3savage/owner.c',
+         ROOT/'src/kernel/drivers/video/s3savage/engine_ddx.c',  # fx-modeset round 3: the owner end to end
          *[ROOT/'src/kernel/drivers/video/xddx'/p for p in ('services.c','vga_mode.c','vgahw.c','resources.c')],
-         ROOT/'src/kernel/vm/vga_hardware.c',ROOT/'src/kernel/vm/virtual_vga.c','-o',platform])
+         ROOT/'src/kernel/vm/vga_hardware.c',ROOT/'src/kernel/vm/virtual_vga.c',ROOT/'src/kernel/lib/fmt.c','-o',platform])
     run([platform])
     broker_source=(ROOT/'src/kernel/vm/biosvm.c').read_text()
     first=broker_source.index('/* Kernel display driver firmware calls')
     last=broker_source.index('\nint biosvm_video_fullscreen_end',first)
     (OUT/'xddx_broker.inc').write_text(broker_source[first:last])
+    first=broker_source.index('#define VIDEO_METER_INTS')
+    last=broker_source.index('/* fx-e500vid:',first)
+    meter=broker_source[first:last]
+    first=broker_source.index('/* fx-biosfast: the software interrupts')
+    last=broker_source.index('/* The kernel owns IRQ0',first)
+    (OUT/'xddx_meter.inc').write_text(meter+broker_source[first:last])
     broker=OUT/'xddx_broker_test'
     run(['clang',*flags,'-I',OUT,'tests/host/xddx_broker_test.c','-o',broker])
     run([broker])

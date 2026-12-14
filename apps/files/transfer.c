@@ -13,6 +13,10 @@
 int fm_system_clipboard_save(struct fm_model *);
 int fm_system_clipboard_load(struct fm_model *);
 int fm_system_clipboard_consume(struct fm_model *);
+int fm_system_clipboard_promise(struct fm_model *, uint32_t);
+int fm_system_clipboard_publish(struct fm_model *);
+int fm_system_clipboard_withdraw(struct fm_model *);
+int fm_system_clipboard_finish(struct fm_model *);
 #endif
 #define CLIP fm_session_file(FM_SESSION_CLIP)   /* host fallback; fx-settings-save-2: per user (model.h) */
 
@@ -50,11 +54,40 @@ static int grow_paths(char ***paths, char **types, unsigned count, unsigned *cap
     if (types) { char *t = realloc(*types, next); if (!t) return -ENOMEM; *types = t; }
     *capacity = next; return 0;
 }
+/* fx-explorerperf round 3: a one-line session file (the promises of fm_clipboard_promise and fm_drag_save_pending),
+ * written like the item lists (exclusive temporary, sync, replacing rename). */
+static int session_line(const struct fm_vfs *fs, const char *file, const char *text)
+{
+    const char *directory = fm_session_file(FM_SESSION_DIR);
+    int r = fs->mkdir(fs->ctx, directory);
+    if (r && r != -EEXIST) return r;
+    char temp[FM_PATH]; int fd = -EEXIST;
+    for (unsigned n = 0; n < 1000 && fd == -EEXIST; n++) {
+        snprintf(temp, sizeof(temp), "%s/promise.%u.new", directory, n);
+        fd = fs->open(fs->ctx, temp, 1);
+    }
+    if (fd < 0) return fd;
+    r = write_all(fs, fd, text, (unsigned)strlen(text));
+    if (!r) r = fs->sync(fs->ctx, fd);
+    int closed = fs->close(fs->ctx, fd); if (!r) r = closed;
+    if (!r) r = fs->rename(fs->ctx, temp, file);
+    if (r) fs->unlink(fs->ctx, temp);
+    return r;
+}
+/* 1: file begins with the promise line "P <token>". */
+static int session_promise(const struct fm_vfs *fs, const char *file, uint32_t token)
+{
+    char want[24], got[24]; int n = snprintf(want, sizeof(want), "P %u\n", (unsigned)token);
+    int fd = fs->open(fs->ctx, file, 0); if (fd < 0) return 0;
+    int r = fs->read(fs->ctx, fd, got, sizeof(got)); fs->close(fs->ctx, fd);
+    return n > 0 && r >= n && !memcmp(got, want, (size_t)n);   /* round 4: a drag promise carries its items after the line */
+}
 int fm_clipboard_save(struct fm_model *m)
 {
 #ifdef SYSTEM_CLIPBOARD
     return fm_system_clipboard_save(m);
 #else
+    m->clipboard_pending = 0; m->clipboard_promise = 0;   /* fx-explorerperf round 3: a newer copy replaces a promise */
     const char *directory = fm_session_file(FM_SESSION_DIR);
     int r = m->fs.mkdir(m->fs.ctx, directory);
     if (r && r != -EEXIST) return r;
@@ -90,7 +123,7 @@ int fm_clipboard_load(struct fm_model *m)
     return fm_system_clipboard_load(m);
 #else
     int fd = m->fs.open(m->fs.ctx, CLIP, 0);
-    if (fd == -ENOENT) { fm_clipboard_clear(m); return 0; }
+    if (fd == -ENOENT) { fm_clipboard_clear(m); m->clipboard_pending = 0; return 0; }
     if (fd < 0) return fd;
     struct fm_model *next = calloc(1, sizeof(*next));
     if (!next) { m->fs.close(m->fs.ctx, fd); return -ENOMEM; }
@@ -105,6 +138,7 @@ int fm_clipboard_load(struct fm_model *m)
         char c=block[at++];
         if (c != '\n') { if (!c || c == '\r' || used + 1 >= sizeof(line)) { r = -EINVAL; break; } line[used++] = c; continue; }
         line[used] = 0;
+        if (!lines && line[0] == 'P' && line[1] == ' ') { r = -EINPROGRESS; break; }   /* fx-explorerperf round 3: a promise */
         if (!lines++) { if (strcmp(line, "M") && strcmp(line, "C")) { r = -EINVAL; break; } next->cut = line[0] == 'M'; }
         else {
             if (line[0] != '/' || next->clipboard_count >= FM_LISTING_MAX) { r = -EINVAL; break; }
@@ -118,8 +152,50 @@ int fm_clipboard_load(struct fm_model *m)
     }
     free(block);
     int closed = m->fs.close(m->fs.ctx, fd); if (!r) r = closed;
-    if (!r) { fm_clipboard_clear(m); m->clipboard = next->clipboard; m->clipboard_count = next->clipboard_count; m->cut = next->cut; next->clipboard = NULL; next->clipboard_count = 0; }
+    if (!r) { fm_clipboard_clear(m); m->clipboard = next->clipboard; m->clipboard_count = next->clipboard_count; m->cut = next->cut; next->clipboard = NULL; next->clipboard_count = 0; m->clipboard_pending = 0; }
+    if (r == -EINPROGRESS) { fm_clipboard_clear(m); m->clipboard_pending = 1; }
     fm_clipboard_clear(next); free(next); return r;
+#endif
+}
+int fm_clipboard_promise(struct fm_model *m, uint32_t token)
+{
+    if (!token) return -EINVAL;
+#ifdef SYSTEM_CLIPBOARD
+    return fm_system_clipboard_promise(m, token);
+#else
+    char line[24]; snprintf(line, sizeof(line), "P %u\n", (unsigned)token);
+    int r = session_line(&m->fs, CLIP, line);
+    if (!r) { fm_clipboard_clear(m); m->clipboard_pending = 1; m->clipboard_promise = token; }
+    return r;
+#endif
+}
+int fm_clipboard_publish(struct fm_model *m)
+{
+#ifdef SYSTEM_CLIPBOARD
+    return fm_system_clipboard_publish(m);
+#else
+    uint32_t token = m->clipboard_promise; m->clipboard_promise = 0;
+    if (!token || !session_promise(&m->fs, CLIP, token)) return -ESTALE;
+    m->clipboard_pending = 0; return fm_clipboard_save(m);
+#endif
+}
+int fm_clipboard_finish(struct fm_model *m)
+{
+#ifdef SYSTEM_CLIPBOARD
+    return fm_system_clipboard_finish(m);
+#else
+    m->clipboard_finish = 0; return 0;   /* the host file is written whole (no reader holds it open) */
+#endif
+}
+int fm_clipboard_withdraw(struct fm_model *m)
+{
+#ifdef SYSTEM_CLIPBOARD
+    return fm_system_clipboard_withdraw(m);
+#else
+    uint32_t token = m->clipboard_promise; m->clipboard_promise = 0; m->clipboard_pending = 0;
+    fm_clipboard_clear(m);
+    if (!token || !session_promise(&m->fs, CLIP, token)) return -ESTALE;
+    return fm_clipboard_save(m);   /* "C" and no item: an empty clipboard */
 #endif
 }
 
@@ -129,7 +205,17 @@ int fm_clipboard_load(struct fm_model *m)
  * every reader of the session (libdeskui du_drop_entry, the DOS Box, the
  * desktop) resolves it the same way. */
 #define DRAG fm_session_file(FM_SESSION_DRAG)
+static int drag_write(const struct fm_vfs *fs, const char *first, char *const *paths, const char *types, unsigned count);
 int fm_drag_save(const struct fm_vfs *fs, char *const *paths, const char *types, unsigned count)
+{ return drag_write(fs, "X\n", paths, types, count); }
+/* fx-explorerperf round 4: "P <token>" then the items, as the drag shows them (model.h). */
+int fm_drag_save_promise(const struct fm_vfs *fs, uint32_t token, char *const *paths, const char *types, unsigned count)
+{
+    if (!token) return -EINVAL;
+    char line[24]; snprintf(line, sizeof(line), "P %u\n", (unsigned)token);
+    return drag_write(fs, line, paths, types, count);
+}
+static int drag_write(const struct fm_vfs *fs, const char *first, char *const *paths, const char *types, unsigned count)
 {
     if (!count || count > FM_LISTING_MAX) return -EINVAL;
     const char *directory = fm_session_file(FM_SESSION_DIR);
@@ -145,7 +231,7 @@ int fm_drag_save(const struct fm_vfs *fs, char *const *paths, const char *types,
     if (!w) r = -ENOMEM;
     else {
         w->fs = fs; w->fd = fd; w->error = 0; w->used = 0;
-        lw_put(w, "X\n", 2);
+        lw_put(w, first, (unsigned)strlen(first));
         for (unsigned i = 0; i < count && !w->error; i++) {
             size_t n = strlen(paths[i]);
             if (paths[i][0] != '/' || n >= FM_PATH || strchr(paths[i], '\n') || strchr(paths[i], '\r')) { w->error = -EINVAL; break; }
@@ -160,12 +246,35 @@ int fm_drag_save(const struct fm_vfs *fs, char *const *paths, const char *types,
     if (r) fs->unlink(fs->ctx, temp);
     return r;
 }
+int fm_drag_save_pending(const struct fm_vfs *fs, uint32_t token)
+{
+    if (!token) return -EINVAL;
+    char line[24]; snprintf(line, sizeof(line), "P %u\n", (unsigned)token);
+    return session_line(fs, DRAG, line);
+}
+int fm_drag_publish(const struct fm_vfs *fs, uint32_t token, char *const *paths, const char *types, unsigned count)
+{
+    if (!token || !session_promise(fs, DRAG, token)) return -ESTALE;
+    return fm_drag_save(fs, paths, types, count);
+}
+int fm_drag_withdraw(const struct fm_vfs *fs, uint32_t token)
+{
+    if (!token || !session_promise(fs, DRAG, token)) return -ESTALE;
+    return fs->unlink(fs->ctx, DRAG);
+}
 void fm_drag_free(char **paths, char *types, unsigned count)
 {
     for (unsigned i = 0; paths && i < count; i++) free(paths[i]);
     free(paths); free(types);
 }
+static int drag_read(const struct fm_vfs *fs, char ***out, char **out_types, unsigned *out_count, int promise);
 int fm_drag_load(const struct fm_vfs *fs, char ***out, char **out_types, unsigned *out_count)
+{ return drag_read(fs, out, out_types, out_count, 0); }
+int fm_drag_load_promise(const struct fm_vfs *fs, char ***out, char **out_types, unsigned *out_count)
+{ return drag_read(fs, out, out_types, out_count, 1); }
+/* promise 0: an "X" object (-EINPROGRESS for a promise); 1: a promise's items (-EINPROGRESS for one without items, as
+ * round 3 wrote them; -EALREADY for an "X" object). */
+static int drag_read(const struct fm_vfs *fs, char ***out, char **out_types, unsigned *out_count, int promise)
 {
     *out = NULL; if (out_types) *out_types = NULL; *out_count = 0;
     int fd = fs->open(fs->ctx, DRAG, 0);
@@ -175,13 +284,17 @@ int fm_drag_load(const struct fm_vfs *fs, char ***out, char **out_types, unsigne
     for (;!r;) {
         if (at == available) {
             int got = fs->read(fs->ctx, fd, block, FM_LIST_BLOCK);
-            if (got <= 0) { if (got < 0) r = got; else if (used || lines < 2) r = -EINVAL; break; }
+            if (got <= 0) { if (got < 0) r = got; else if (used) r = -EINVAL; else if (lines < 2) r = promise && lines == 1 ? -EINPROGRESS : -EINVAL; break; }
             at = 0; available = (unsigned)got;
         }
         char c = block[at++];
         if (c != '\n') { if (!c || c == '\r' || used + 1 >= sizeof(line)) { r = -EINVAL; break; } line[used++] = c; continue; }
         line[used] = 0;
-        if (!lines++) { if (strcmp(line, "X")) { r = -EINVAL; break; } }
+        if (!lines && line[0] == 'P' && line[1] == ' ' && !promise) { r = -EINPROGRESS; break; }   /* fx-explorerperf round 3: copies still coming */
+        if (!lines++) {
+            if (promise && !strcmp(line, "X")) { r = -EALREADY; break; }
+            if (promise ? line[0] != 'P' || line[1] != ' ' : strcmp(line, "X") != 0) { r = -EINVAL; break; }
+        }
         else {
             if ((line[0] != 'D' && line[0] != 'F' && line[0]!='S') || line[1] != '/' || count >= FM_LISTING_MAX) { r = -EINVAL; break; }
             if ((r = grow_paths(&paths, &types, count, &held))) break;
@@ -324,7 +437,7 @@ static void *transfer_run(void *arg)
         int announced=0;
         if (w->prepare) {
             int r=w->prepare(w->ctx);
-            if (r) { j->error=-r; j->state=FM_FAILED; }
+            if (r) { j->error=-r; j->state=r==-ECANCELED ? FM_CANCELLED : FM_FAILED; }   /* fx-explorerperf round 3: Cancel while a paste waited */
         }
         j->retry_io=w->interactive_errors ? transfer_retry : NULL;
         j->retry_ctx=w;

@@ -100,6 +100,42 @@ static void pause_ms(uint32_t n) { if (n) task_sleep_ms(n); else task_yield(); }
 static uint64_t thread(void) { return g_current ? g_current->id : 1; }
 static uint32_t lock(void) { return irq_save(); }
 static void unlock(uint32_t f) { irq_restore(f); }
+/* fx-e500in combined round (review IN-2): the inputs of Windows 98's power
+ * rule (internal.h fw_power_rule). The BIOS date is the SMBIOS type 0
+ * release date when the SMBIOS identity is already retained, else the ROM
+ * date string at F000:FFF5 (8 bytes, mm/dd/yy, IBM PC/AT BIOS convention);
+ * the APM BIOS version is the loader's INT 15h 5300h installation check
+ * (boot_info apm, 0 = none). */
+#pragma weak thinkpad_ec_smbios_snapshot
+int fw_power_rule_inputs(char date[16], unsigned *apm)
+{
+    const char *source = "none";
+    date[0] = 0;
+    *apm = g_boot.apm & 0xffffu;
+    struct thinkpad_ec_smbios id;
+    memset(&id, 0, sizeof(id));
+    if (thinkpad_ec_smbios_snapshot) thinkpad_ec_smbios_snapshot(&id);
+    if (id.valid && fw_bios_date_value(id.bios_date)) {
+        for (unsigned i = 0; i < 15 && id.bios_date[i]; i++) { date[i] = id.bios_date[i]; date[i + 1] = 0; }
+        source = "smbios";
+    } else {
+        const uint8_t *rom = map(0xffff0, 16);
+        if (rom) {
+            for (unsigned i = 0; i < 8; i++) date[i] = rom[5 + i] >= 0x20 && rom[5 + i] < 0x7f ? (char)rom[5 + i] : '?';
+            date[8] = 0;
+            unmap(rom, 16);
+            source = "rom";
+        }
+    }
+    uint32_t value = 0;
+    int rule = fw_power_rule(date, *apm, &value);
+    klog("[acpi] power_rule bios_date=%s source=%s value=%u apm=%04x threshold=%u verdict=%s",
+         date[0] ? date : "-", source, value, *apm, FW_RULE_ACPI_DATE, rule == FW_RULE_APM ? "apm" : "acpi");
+    return 0;
+}
+/* fx-e500in: AML CMOS reads through the sole native accessor (fs_cmos.inc). */
+extern uint8_t fs_cmos_read_bank(unsigned bank, uint8_t index);
+static uint8_t cmos_read(unsigned bank, uint8_t index) { return fs_cmos_read_bank(bank, index); }
 static ACPI_STATUS access(unsigned space, uint64_t a, unsigned width, UINT64 *value, const ACPI_PCI_ID *pci)
 {
     if (!fw_region_check(space, a, width, pci)) return AE_ACCESS;
@@ -231,6 +267,10 @@ static int acpi_sleep(bool hibernate)
     e=hibernate ? acpi_power_hibernate_owned() : acpi_power_standby_owned();
     if(deep)ata_power_context_lost();
     pic_pit_resume();
+    /* fx-pirq: the firmware's resume code left the PIRQ router with its own
+     * values; the links steering programmed get their IRQ back before any
+     * device resumes (arch/sleep.c restored the ELCR and the headers). */
+    pci_irq_resume();
     (void)file_clock_resync();
     int resumed=power_devices_resume();
     int input=input_power_resume();if(!resumed)resumed=input;
@@ -282,7 +322,7 @@ static void wake_finish(void)
 }
 const struct fw_ops fw_kernel_ops = {allocate, release, charge, map, unmap, clock100ns, pause_ms, udelay, thread, lock, unlock, access,
     write_access, claim_port, sci, unsci, finish, provider_reserve, provider_activate, provider_retire, provider_publish,
-    run_clock100ns, provider_sleep_request,wake_prepare,wake_finish,acpi_arch_sleep_enter};
+    run_clock100ns, provider_sleep_request,wake_prepare,wake_finish,acpi_arch_sleep_enter, cmos_read};
 void *fw_inventory_storage(size_t bytes) { return kpages_alloc(bytes); }
 static void com_pnp_thread(void *unused)
 {
@@ -314,6 +354,14 @@ static void inventory_thread(void *unused)
     klog("[acpi] scan run_us=%u wall_us=%u run_clock=%s first_error=%u first_stage=%s first_node=%s semaphore_timeouts=%u",
          b.scan_run_us, b.scan_wall_us, b.run_clock ? "task" : "wall", b.first_error, b.first_stage,
          b.first_node[0] ? b.first_node : "-", b.semaphore_timeouts);
+    /* fx-e500in: the first refused access (kind:address/width) and the
+     * load-stage runtime errors tolerated as ACPICA tolerates them. */
+    if (b.denied || b.load_tolerated)
+        klog("[acpi] denied count=%u first=%s:%x/%u write=%u stage=%s node=%s load_tolerated=%u partial=%u",
+             b.denied, b.denied_kind, b.denied_address, b.denied_width, b.denied_write ? 1u : 0u, b.denied_stage,
+             b.denied_node[0] ? b.denied_node : "-", b.load_tolerated, b.load_tolerated && !s ? 1u : 0u);
+    if (b.cmos_reads || b.rom_maps)
+        klog("[acpi] aml cmos_reads=%u rom_maps=%u", b.cmos_reads, b.rom_maps);
     if (b.expired)
         klog("[acpi] budget expired reason=%s stage=%s node=%s run_us=%u wall_us=%u steps=%u run_limit_ms=%u wall_cap_ms=%u scan_cap_ms=%u",
              b.reason, b.stage, b.node[0] ? b.node : "-", b.run_us, b.wall_us, b.steps, b.run_limit_ms, b.wall_cap_ms, FW_SCAN_WALL_MS);

@@ -1,6 +1,6 @@
 # fx-idle43: idle wakeups and 2D presenter evidence
 
-Directive: [fx-idle43](../directives/fx-idle43.md). Implementation and host
+Directive: fx-idle43 (`docs/directives/fx-idle43.md`, in git history). Implementation and host
 evidence only; the lead owns image and hardware qualification.
 
 ## Research and implementation decisions

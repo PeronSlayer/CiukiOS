@@ -321,11 +321,64 @@ uint32_t nv2d_vram(const struct nv2d_io *io, unsigned arch)
     const uint32_t sizes[]={32,4,8,16};
     return sizes[value&3]*1024*1024;
 }
+/* Upstream nv_xaa.c SetClippingRectangle and nv_hw.c
+ * NVSetStartAddress: the same graphics head selected at activation. */
+int nv2d_resident_rows(struct nv2d *s,uint32_t first,uint32_t end)
+{
+    if (!s->active || s->quarantined || s->lent) return -EOPNOTSUPP;
+    uint32_t max=s->architecture==4?2048u:4096u;
+    if (end && (first<s->fb.height || first>=end || end>max ||
+        (uint64_t)end*s->fb.pitch>s->vram_bytes-s->tail_bytes)) return -EINVAL;
+    uint32_t clip[]={0,s->fb.width|((end?end:s->fb.height)<<16)};
+    int e=nv2d_idle(s);
+    if(!e)e=nv2d_emit(s,0x6300,2,clip);
+    if(!e)e=nv2d_idle(s);
+    if(!e){s->resident_first=first;s->resident_end=end;}
+    return e;
+}
+static int wait_vblank(void *ctx)
+{
+    struct nv2d *s=ctx;
+    if (!s->active || s->quarantined || s->lent || !valid(s)) return -EOPNOTSUPP;
+    uint64_t start=s->io.now(s->io.ctx);bool left=false;
+    for(unsigned n=0;n<65536;n++) {
+        uint8_t v=s->io.read8(s->io.ctx,NV2D_PCIO+s->head_offset+0x3da);
+        if(v==255)return -EIO;
+        if(!(v&8u))left=true;
+        else if(left)return 0;
+        if(s->io.now(s->io.ctx)-start>=20000u)break;
+        s->io.delay(s->io.ctx,1);
+    }
+    return -ETIMEDOUT;
+}
+static void panic_home(void *ctx)
+{
+    struct nv2d *s=ctx;
+    if(!s || !s->touched || !s->io.write)return;
+    WR(s,0x600800+s->head_offset,0);s->scanout_row=0;
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct nv2d *s=ctx;
+    if(!s->active || s->quarantined || s->lent || !valid(s))return -EOPNOTSUPP;
+    if(row && (!s->resident_end || row<s->resident_first ||
+        (uint64_t)row+s->fb.height>s->resident_end))return -EINVAL;
+    uint64_t offset=(uint64_t)row*s->fb.pitch;
+    if((offset&7u) || offset>0x0fffffffu)return -EINVAL;
+    int e=nv2d_idle(s);if(e)return e;
+    if(row)s->resident_scanout=true;
+    WR(s,0x600800+s->head_offset,(uint32_t)offset);s->scanout_row=row;
+    if(RD(s,0x600800+s->head_offset)!=(uint32_t)offset)return -EIO;
+    return wait?wait_vblank(s):0;
+}
+
 static bool rectangle(struct nv2d *s, const struct fb_rect *r)
 {
     return r && r->x>=0 && r->y>=0 && r->width>0 && r->height>0 &&
         (uint64_t)(unsigned)r->x+(unsigned)r->width<=s->fb.width &&
-        (uint64_t)(unsigned)r->y+(unsigned)r->height<=s->fb.height;
+        ((uint64_t)(unsigned)r->y+(unsigned)r->height<=s->fb.height ||
+         (s->resident_end && (uint32_t)r->y>=s->resident_first &&
+          (uint64_t)(unsigned)r->y+(unsigned)r->height<=s->resident_end));
 }
 static int admission(struct nv2d *s)
 {
@@ -648,7 +701,7 @@ int nv2d_engine_init(struct nv2d *s, const struct nv2d_io *io, const struct fb_d
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
         .pattern_rect=pattern,.cursor_set=set_cursor,.cursor_move=move_cursor,
         .cursor_show=show_cursor,.stop=stop,.capabilities=capabilities,.cpu_ready=cpu_ready,
-        .write_rect=write_rows,.set_pause=set_pause};
+        .write_rect=write_rows,.set_pause=set_pause,.flip=flip,.wait_vblank=wait_vblank,.panic_home=panic_home};
     /* Donor nv_dac.c selects exactly one graphics head with bit 12 and
      * CR44 owner 0/3. Preserve firmware routing; refuse disagreement rather
      * than moving an overlay on an unproved head. No CRTC mode writes. */

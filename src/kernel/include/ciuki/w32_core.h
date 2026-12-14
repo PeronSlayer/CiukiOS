@@ -11,6 +11,36 @@
  * CiukiOS meaning otherwise): the child is attached to the caller's Win16
  * group. Honoured only when the caller is the group's host. */
 #define W32_SPAWN_WIN16_ATTACH 0x10000000u
+/* CreateProcess dwCreationFlags the W32_PROCESS call accepts (Microsoft
+ * Learn, Process Creation Flags; everything else is ERROR_INVALID_PARAMETER,
+ * as are two priority classes at once): CREATE_SUSPENDED 0x4,
+ * DETACHED_PROCESS 0x8, CREATE_NEW_CONSOLE 0x10, the NORMAL/IDLE/HIGH/
+ * REALTIME priority classes 0x20/0x40/0x80/0x100, CREATE_NEW_PROCESS_GROUP
+ * 0x200, CREATE_DEFAULT_ERROR_MODE 0x04000000 and CREATE_NO_WINDOW
+ * 0x08000000. fx-oopcom: DETACHED_PROCESS is a Windows 95 flag (console
+ * children only: no console of the parent; kernel32 applies it) and Wine
+ * 10.0 combase starts RPCSS and every LocalServer32 EXE with it
+ * (dlls/combase/rpc.c start_rpcss, create_server); CREATE_NO_WINDOW is
+ * ignored for a child that is not a console application (GDI32 starts the
+ * native print spooler with it). The H1 adapter reads this mask
+ * (tests/host/win32/installers/host_services.py). */
+/* fx-followups8 (fx-oopcom review finding 2): how the child's console is made. Windows and Wine 10.0 give a
+ * DETACHED_PROCESS child no console and a CREATE_NO_WINDOW child a new console without a window, unless
+ * CREATE_NEW_CONSOLE is also given (the new console wins; DETACHED wins over NO_WINDOW; Microsoft Learn,
+ * Process Creation Flags: "This flag is ignored if used with either CREATE_NEW_CONSOLE or DETACHED_PROCESS";
+ * Wine dlls/kernelbase/process.c create_process_params). kernel32's CreateProcess carries the choice to the
+ * child in two private bits of the startup record's flags (STARTUPINFO's own flags stop at 0x2000); the
+ * child's start-up code strips them from STARTUPINFO and keeps them in ConsoleFlags (Windows uses only bit 0
+ * there), and kernel32's AllocConsole asks the console service for a console no window shows. */
+#define W32_STARTF_NO_CONSOLE 0x40000000u
+#define W32_STARTF_NO_WINDOW 0x20000000u
+#define W32_STARTF_CONSOLE_PRIVATE (W32_STARTF_NO_CONSOLE | W32_STARTF_NO_WINDOW)
+#define W32_CONSOLE_FLAG_NO_CONSOLE 0x80000000u
+#define W32_CONSOLE_FLAG_NO_WINDOW 0x40000000u
+#define W32_SPAWN_PRIORITY_FLAGS 0x000001e0u
+#define W32_SPAWN_CREATION_FLAGS                                               \
+  (0x00000004u | 0x00000008u | 0x00000010u | W32_SPAWN_PRIORITY_FLAGS |      \
+   0x00000200u | 0x04000000u | 0x08000000u | W32_SPAWN_WIN16_ATTACH)
 enum w32_file_action {
   W32_F_OPEN = 1,
   W32_F_READ,
@@ -165,7 +195,17 @@ enum w32_system_action {
    * SEM_FAILCRITICALERRORS suppresses the "insert the disk" prompt
    * (w32_diagnostics.h W32_REPORT_HARD_ERROR): the error goes to the
    * process. */
-  W32_S_ERROR_MODE
+  W32_S_ERROR_MODE,
+  /* NtQueryInformationProcess(ProcessBasicInformation). Input: handle only;
+   * PROCESS_QUERY_INFORMATION required. Outputs: value=pid, low=creator pid,
+   * high=PEB, extra=exit status, result=base priority (signed). */
+  W32_S_PROCESS_BASIC,
+  /* Read-only metadata: handle requires PROCESS_QUERY_INFORMATION;
+   * low=output ciuki_w32_process_info, extra=sizeof(record). */
+  W32_S_PROCESS_INFO,
+  /* NtSetInformationThread(ThreadHideFromDebugger), handle only.
+   * Same security domain and THREAD_SET_INFORMATION required. */
+  W32_S_THREAD_HIDE
 };
 #define W32_ERROR_MODE_BITS 0x8007u
 #define W32_EXIT_THREADS_MS 250u

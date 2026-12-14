@@ -76,21 +76,25 @@ static BOOL input_in_background(struct u32_thread *t) {
 /* The capture an event delivered to ROOT is subject to: that of ROOT's thread
  * input (the desktop routes a captured event to the holder's window, and a
  * hit over another input's window is that input's own message). */
+static BOOL input_visible(HWND h) {
+  struct u32_window *w=u32_window(h),*root=u32_root(w);
+  return w && root && IsWindowVisible(h) && !IsIconic(h) && !IsIconic(root->handle);
+}
 static HWND capture_for(struct u32_window *root) {
   struct u32_window *c = u32_window(u32_capture);
-  if (!c)
+  if (!c || !input_visible(c->handle))
     return 0;
   if (!root || c->tid == root->tid || u32_input_attached(c->tid, root->tid))
     return u32_capture;
   struct u32_thread *rt = u32_existing_thread(root->tid);
-  return rt && u32_window(rt->dormant_capture) ? rt->dormant_capture : 0;
+  return rt && input_visible(rt->dormant_capture) ? rt->dormant_capture : 0;
 }
 int16_t W32API GetKeyState(int key) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
   if (!t || key < 0 || key > 255)
     return 0;
-  if(t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  u32_input_current(t);   /* fx-q3load */
   return (t->input->keys[key] & 128 ? 0x8000 : 0) | (t->input->keys[key] & 1);
 }
 int16_t W32API GetAsyncKeyState(int key) {
@@ -106,7 +110,7 @@ BOOL W32API GetKeyboardState(uint8_t *keys) {
   struct u32_thread *t = u32_thread();
   if (!t || !keys)
     return u32_fail(87);
-  if(t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  u32_input_current(t);   /* fx-q3load */
   w32_copy(keys, t->input->keys, 256);
   return 1;
 }
@@ -350,7 +354,9 @@ static int key_character(UINT key, UINT code, BOOL *keypad) {
   if (c != -2)
     return c;
   if (pad) {
-    if (alt)
+    /* Alt+keypad subtract is the layout-independent Alt+Hyphen MDI
+     * command. Alt+digits remain reserved for numeric character entry. */
+    if (alt && key != 0x6d)
       return -1;
     static const char ops[] = {'*', '+', 0, '-', '.', '/'};
     *keypad = 1;
@@ -553,6 +559,29 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
       if (!history)
         u32_pointer = p;
       u32_input_notify(root->handle, e, 0);
+    }
+    /* fx-q3cin: while a DirectInput mouse is acquired in exclusive mode
+     * Windows generates no mouse messages (Microsoft, DirectInput
+     * "Cooperative Levels": with exclusive access to the system mouse
+     * "Windows is not allowed any access and no mouse messages are
+     * generated"; Wine 10.0
+     * dlls/dinput/dinput_main.c input_thread_update_devices registers the
+     * exclusive mouse with RIDEV_NOLEGACY and server/queue.c
+     * queue_hardware_message frees the message for such a process). The
+     * device records above are the program's only view of the mouse: no
+     * hit test (WM_NCHITTEST), no WH_MOUSE hook, no WM_MOUSEMOVE, button,
+     * double-click or wheel message. A program that reads both paths
+     * (Quake III: win_input.c IN_DIMouse and win_wndproc.c WM_LBUTTONDOWN ->
+     * IN_MouseEvent each queue K_MOUSE1) saw every click twice. The cursor
+     * position and the buttons' key state stay current, so messages after
+     * the acquisition ends carry the true MK_* flags. */
+    if (u32_input_exclusive && input_visible(u32_input_exclusive)) {
+      if (e->type == CIUKI_INPUT_BUTTON) {
+        UINT button = e->code == 1 ? 1 : e->code == 2 ? 2 : 4;
+        async_keys[button] = e->value ? 129 : 0;
+        click_window = 0;   /* no double click across the acquisition */
+      }
+      return;
     }
     pointer_message = 1;
     message_pt = p;
@@ -758,13 +787,13 @@ void u32_click_retrieved(const MSG *m) {
 HWND W32API GetFocus(void) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
-  if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  u32_input_current(t);   /* fx-q3load */
   return t ? t->input->focus : 0;
 }
 HWND W32API GetActiveWindow(void) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
-  if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  u32_input_current(t);   /* fx-q3load */
   return t ? t->input->active : 0;
 }
 HWND W32API GetForegroundWindow(void) {
@@ -845,6 +874,7 @@ HWND u32_set_active(HWND h, BOOL flash) {
     if (u32_foreground == old) {
       u32_foreground = 0;
       t->app_active = 0;
+      u32_display_foreground(); /* fx-ddrawtop round 2 */
     }
   }
   if (h && w) {
@@ -1160,14 +1190,17 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
     }
     if (u32_foreground != h) {
       u32_foreground = h;
+      u32_display_foreground(); /* fx-ddrawtop round 2 */
       u32_winevent(3 /* EVENT_SYSTEM_FOREGROUND */, h, 0);
     }
     capture_wake(t);
   } else {
     if (t->input->active == h)
       t->input->active = 0;
-    if (!active && u32_foreground == h)
+    if (!active && u32_foreground == h) {
       u32_foreground = 0;
+      u32_display_foreground(); /* fx-ddrawtop round 2 */
+    }
   }
   u32_input_focus();
   /* fx-bc-w32q round 5: the activation messages in Windows order (Wine
@@ -1230,7 +1263,7 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
 HWND W32API GetCapture(void) {
   U32_GUARD;
   struct u32_thread *t=u32_thread();
-  if(t && t->input_registered && u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0))
+  if(u32_input_current(t))   /* fx-q3load: a shared group's capture is the desktop's */
     return (HWND)(uintptr_t)t->input_reply.capture;
   return u32_capture_of(t);   /* fx-deskfocus round 3: the thread input's own capture */
 }
@@ -1636,7 +1669,7 @@ BOOL W32API GetCursorPos(POINT *p) {
 static BOOL point_candidate(struct u32_window *w, HWND parent, POINT p) {
   RECT r;
   return w->handle && w->parent == parent && (w->style & WS_VISIBLE) &&
-         !(w->style & WS_DISABLED) && GetWindowRect(w->handle, &r) && PtInRect(&r, p);
+         !(w->style & (WS_DISABLED|WS_MINIMIZE)) && GetWindowRect(w->handle, &r) && PtInRect(&r, p);
 }
 /* A candidate's place in the Z order (parent 0: the top-level windows,
  * WS_EX_TOPMOST above the others), unique by its table index. */

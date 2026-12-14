@@ -172,6 +172,11 @@ void accellost_healthy_start(const struct fb_device *fb,struct vfs *vfs,const st
     DEV.detach_notify=detached;
 #else
     DEV.engine=&healthy_engine;
+#if HEALTHY_FAMILY == ACCELLOST_MATROX
+    /* fx-hostfail: since fx-hlaccel round 2 (745fa6515) the owner attaches only on the mode its
+     * qualification ran on (matrox3d_owner.c qualified_mode); the qualification records it so. */
+    qualified_fb=*fb;
+#endif
 #if HEALTHY_FAMILY == ACCELLOST_UNICHROME
     heap_claim=healthy_claim; claim_generation=generation;
 #elif HEALTHY_FAMILY == ACCELLOST_VMWARESVGA

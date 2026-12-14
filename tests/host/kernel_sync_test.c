@@ -485,7 +485,13 @@ static void test_deadlines(void)
     CHECK(udelay(1) == -ENOSYS);
     g_tsc_per_ms = 1;
     flags = 0;
+    struct task *previous_task = g_current;
+    struct task delay_task = {.delay_caller = 0x12345678};
+    g_current = &delay_task;
+    CHECK(udelay(51) == -EINVAL && delay_task.delay_caller == 0x12345678);
     CHECK(udelay(50) == 0 && !flags);
+    CHECK(delay_task.delay_caller == 0x12345678); /* every delay exit restores its enclosing site */
+    g_current = previous_task;
     flags = 0x200;
     g_tsc_per_ms = 1ull << 40;     /* prevent host scheduling noise in IRQ budget tests */
     printf("kernel services deadlines: PASS (64-bit wrap, pacing bounds)\n");
@@ -1262,6 +1268,48 @@ static void test_fs_wait_lock(void)
     fs_lock_take(&contended_fs); CHECK(schedules == before); fs_lock_drop(&contended_fs);
     fs_lock_destroy(&contended_fs);
     puts("kernel fs_lock: P_DEVICE blocks behind P_NORMAL, wake/recheck, IF and waiter baselines PASS");
+}
+/* fx-e500boot (Compaq Armada E500, 2026-12-04): the boot task asked for the
+ * namespace lock it held and waited in one-second slices for the rest of the
+ * boot ("[sched] donation_cycle waiter=8 owner=8", 428 records). A filesystem
+ * lock is not recursive and only its holder releases it: the request stops
+ * with a named panic instead. A wait on any other queue the waiter owns is
+ * named once a second with the wait's caller and class. */
+static unsigned self_wait_schedules;
+static void self_wait_escape(void)
+{
+    /* Without the check the take would sleep here for ever. */
+    if (++self_wait_schedules > 3 && expect_panic) {
+        puts("FAIL fs_lock: the recursive take slept instead of stopping"); fflush(stdout); failures++;
+        longjmp(panic_env, 1);
+    }
+    g_ticks = g_current->wake_tick; g_current->state = T_READY;
+}
+static bool never_ready(void *arg) { (void)arg; return false; }
+static void test_fs_lock_recursive(void)
+{
+    static fs_lock ns;
+    fs_lock_init(&ns); fs_lock_classify(&ns, 1, '-');
+    current(0); strcpy(tasks[0].name, "probes");
+    fs_lock_take(&ns);
+    unsigned before = schedules; self_wait_schedules = 0; on_schedule = self_wait_escape; last_log[0] = 0;
+    PANICS(fs_lock_take(&ns));
+    CHECK(strstr(last_log, "fs: recursive lock") && schedules == before && !self_wait_schedules);
+    CHECK(ns.held && ns.wait.owner == &tasks[0] && ns.next == ns.serving + 1 && !ns.wait.head);
+    flags = 0x200;
+    /* Another task's wait for the same lock is the ordinary contended path. */
+    contended_fs = ns; fs_schedules = 0;
+    current(1); tasks[1].prio = P_DEVICE; tasks[0].prio = P_NORMAL; on_schedule = release_fs_owner;
+    fs_lock_take(&contended_fs); CHECK(fs_schedules == 1 && contended_fs.wait.owner == &tasks[1]);
+    fs_lock_drop(&contended_fs); fs_lock_destroy(&contended_fs);
+    /* A wait on an owned queue by its owner: the cycle record and its place. */
+    static struct kwait owned;
+    kwait_init(&owned); current(0); kwait_set_owner(&owned, &tasks[0]);
+    cycle_recorded = false; on_schedule = 0; last_log[0] = 0; g_ticks += 5000;
+    CHECK(!kwait_wait_until(&owned, never_ready, 0, g_ticks + 10));
+    CHECK(!strncmp(last_log, "[sched] self_wait task=probes#", 30) && strstr(last_log, " site=") && strstr(last_log, " kind="));
+    kwait_set_owner(&owned, 0); on_schedule = 0; current(0);
+    puts("kernel fs_lock: a recursive take is a named panic, not a silent self-wait; owned-queue self-wait is named PASS");
 }
 static void overrun_work(void *arg) { (void)arg; g_ticks += 2; }
 static void test_work_report_bound(void)
@@ -2619,6 +2667,27 @@ static void test_threaded_line(void)
     puts("shared threaded level IRQ: hold before EOI, two peers, last completion rearms once, stale tokens and removal PASS");
 }
 
+static void test_mmio_join(void)
+{
+    registry_init();
+    int h=registry_claim(RES_MMIO,0xd0000000,0xd0800000,"join",false),pieces[3],joined=-99;
+    CHECK(h>=0);gen_t g=registry_get((unsigned)h)->generation,gens[3],fresh=99;
+    CHECK(!registry_activate(h,g) && !registry_quiesce(h,g,idle_ok));
+    CHECK(!registry_mmio_partition(h,g,0xd0200000,0xd0400000,pieces));
+    for(unsigned i=0;i<3;i++){gens[i]=registry_get((unsigned)pieces[i])->generation;CHECK(!registry_activate(pieces[i],gens[i]));}
+    CHECK(registry_mmio_join(pieces,gens,&joined,&fresh)==-EINVAL && joined==-99 && fresh==99);
+    for(unsigned i=0;i<3;i++)CHECK(!registry_quiesce(pieces[i],gens[i],idle_ok));
+    gens[1]++;CHECK(registry_mmio_join(pieces,gens,&joined,&fresh)==-EINVAL);gens[1]--;
+    int reversed[3]={pieces[1],pieces[0],pieces[2]};gen_t reverse_gens[3]={gens[1],gens[0],gens[2]};
+    CHECK(registry_mmio_join(reversed,reverse_gens,&joined,&fresh)==-EINVAL);
+    CHECK(registry_claim(RES_MMIO,0xd0000000,0xd0800000,"intruder",false)==-EINVAL);
+    CHECK(!registry_mmio_join(pieces,gens,&joined,&fresh) && fresh!=gens[0]);
+    const struct resource *r=registry_get((unsigned)joined);
+    CHECK(r && r->start==0xd0000000 && r->end==0xd0800000 && r->state==RS_CLAIMED);
+    for(unsigned i=0;i<3;i++)CHECK(!registry_valid(pieces[i],gens[i]));
+    CHECK(!registry_activate(joined,fresh));release_active(joined);
+    puts("PASS fx-modeseam MMIO join: idle proofs, ordered contiguous ownership, stale generations, no release gap, fresh union claim");
+}
 int main(void)
 {
     memset(masked, true, sizeof(masked));
@@ -2628,6 +2697,7 @@ int main(void)
     test_boot_reservations();
     test_registry();
     test_mmio_partition();
+    test_mmio_join();
     test_stackprot();
     test_deadlines();
     test_sync();
@@ -2651,6 +2721,7 @@ int main(void)
     test_stuck_line_threads();
     test_registry_probe();
     test_fs_wait_lock();
+    test_fs_lock_recursive();
     test_work_report_bound();
     test_takeover();
     test_vga_ports_with_lpt();

@@ -70,13 +70,16 @@ struct hiqv_io {
     int (*delay_us)(void *, uint32_t);
     void (*drain)(void *);
     bool (*valid)(void *);
+    uint8_t (*read_cr)(void *,uint8_t);
+    void (*write_cr)(void *,uint8_t,uint8_t);
+    uint8_t (*input_status)(void *);
 };
 struct hiqv_engine {
     struct hiqv_io io;
     struct accel_ops ops;
     struct fb_device fb;
     uint8_t *scratch;
-    uint32_t scratch_offset;
+    uint32_t scratch_offset,resident_first,resident_end;
     uint8_t saved20;
     bool active, quarantined, cpu_safe, cursor_hidden, cursor_loaded;
     bool configured, recovery_tried, stopped;

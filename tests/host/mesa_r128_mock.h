@@ -29,6 +29,7 @@ struct mock {
      * plane to the leased scanout (present_at, present_pitch), each box
      * inside the plane and the scanout's pitch. */
     int windowing;unsigned window_blits;
+    uint32_t swap_source,swap_destination; /* fx-d3d89 round 2: the last swap blit's planes */
     unsigned getparams;uint32_t irq_answer;
     struct cm_r128_wire *saved;
     unsigned saved_command,saved_bytes;
@@ -147,7 +148,7 @@ static void decode(struct mock *m,const uint32_t *p,unsigned count,const unsigne
                     assert((p[at]&0x7fff00ffu)==(0x72cc0000u|3u|(15u<<4)) && ((p[at]>>8)&15u)==(bpp==4?6u:4u));
                     assert(!p[at+3] && !p[at+4] && p[at+5]==(m->config.width<<16|m->config.height));
                     m->presents++;
-                } else { assert(src==m->config.back && dst==m->config.front);m->swaps++; }
+                } else { assert(src==m->config.back && dst==m->config.front);m->swaps++;m->swap_source=src;m->swap_destination=dst; }
                 break;
             }
             default:assert(!"unexpected PM4 opcode");

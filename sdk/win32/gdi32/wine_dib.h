@@ -17,6 +17,15 @@ struct wine_dib {
 struct wine_rect {
   int left, top, right, bottom;
 };
+/* Optional destination-store observer, below ROP execution and its fallible
+ * temporary allocations. Does not report writes to intermediate bitmaps. */
+int wine_dib_rop_written(const struct wine_dib *, const struct wine_rect *,
+                        const struct wine_rect *, unsigned, const struct wine_dib *, int, int,
+                        const struct wine_dib *, int, int, unsigned,
+                        void (*)(void *, const struct wine_rect *), void *);
+int wine_dib_blend_written(const struct wine_dib *, const struct wine_rect *,
+                          const struct wine_rect *, unsigned, const struct wine_dib *, int, int, uint32_t,
+                          void (*)(void *, const struct wine_rect *), void *);
 /* Whether the engine handles this layout as a destination or a source:
  * 1, 4 and 8 bits with a colour table, 16 and 32 bits with any channel
  * masks, 24 bits as B,G,R bytes. */

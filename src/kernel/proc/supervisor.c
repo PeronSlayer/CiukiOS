@@ -28,7 +28,7 @@ extern int px_security_cwd(struct process *, const char *) __attribute__((weak))
 static uint32_t desktop_pid, desktop_deaths;
 
 static bool bootstrap_attempted;
-static struct { uint32_t pid, generation; uint64_t retry_at; bool enabled; } trusted_roles[CIUKI_SECURITY_ROLE_SSHD+1];
+static struct { uint32_t pid, generation; uint64_t retry_at; bool enabled; } trusted_roles[CIUKI_SECURITY_ROLE_PRINT+1];
 /* G13 (ER-3): an abnormal death of the bootstrap desktop restarts it, as
  * Windows 9x restarts a crashed Explorer shell. At most three restarts in a
  * minute; after that (or when the restart cannot start) the console takes
@@ -418,6 +418,7 @@ void supervisor_bootstrap(void)
         klog("[supervisor] account service unavailable: %d", account_result);
     struct process *trusted=0;
     (void)supervisor_spawn_security_role(CIUKI_SECURITY_ROLE_REGISTRY,&trusted);
+    (void)supervisor_spawn_security_role(CIUKI_SECURITY_ROLE_PRINT,&trusted);   /* fx-pointprint c17; absent image: ENOENT */
     (void)supervisor_spawn_security_role(CIUKI_SECURITY_ROLE_LOGON_UI,&trusted);
     int logon_result=supervisor_spawn_security_role(CIUKI_SECURITY_ROLE_LOGON,&trusted);
     if (logon_result>0) {

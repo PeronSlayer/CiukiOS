@@ -211,7 +211,7 @@ static void test_mailbox_latency(const char *name)
 #ifndef FX_B2ACC_BASELINE
     struct links_worker *lender=NULL;
     if (icon_case) {
-        memset(&icon_retry,0,sizeof(icon_retry)); links_lend_calls=0;
+        memset(&icon_retry,0,sizeof(icon_retry)); links_lend_calls=0; links_lends=0; memset(&icon_retry_seen,0,sizeof(icon_retry_seen));
         lender=calloc(1,sizeof(*lender)); assert(lender); links_worker=lender;
     }
 #endif
@@ -316,6 +316,10 @@ static void test_mailbox_latency(const char *name)
         /* Paid: later turns repaint nothing and lend nothing. */
         for (unsigned k=0;k<4;k++) { d.now_ns+=DESK_FRAME_NS; d.mailbox_retry=0; desktop_mailbox_retries(&d); assert(d.frame_valid); }
         assert(icon_retry.repaints==1 && links_lend_calls==waits && icon_retry_deadline()==UINT64_MAX);
+        /* fx-ptdesk: the sample's record names the waits, the one repaint and the lends; the next sample has none. */
+        { char rec[128]; int rn=icon_retry_record_line(rec,sizeof(rec)); char want[128];
+          snprintf(want,sizeof(want),"[desktop] icon-retry waits=%u repaints=1 lends=%u owed=0 ",waits,waits);
+          assert(rn>0 && !strncmp(rec,want,strlen(want)) && rec[rn-1]=='\n' && !icon_retry_record_line(rec,sizeof(rec))); }
         /* A repaint that is refused again is not repeated at once: the next one is an interval away,
          * and the interval doubles to its bound, so the debt can never make the frame thread busy. */
         uint64_t spent=0; unsigned again=0;

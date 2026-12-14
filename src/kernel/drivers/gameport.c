@@ -25,6 +25,15 @@
 #define GAMEPORTS 4u
 #define RC_TIMEOUT 3580u /* 3 ms at 1193182 Hz */
 #define RC_GAP 120u     /* 100 us maximum uncertainty */
+/* fx-kstart: a kernel safe point at least every 1 ms (fx-kstall) inside one
+ * RC measurement: 1000 PIT input clocks are 838 us; the read bound covers a
+ * nonadvancing clock adapter (an ISA read is about 1 us). */
+#define RC_SAFE_CLOCKS 1000u
+#define RC_SAFE_READS 512u
+/* fx-kstart: an empty port is rediscovered only while a client reads joysticks
+ * (Linux gameport.c polls only while poll_cnt is held, analog_open/close). */
+#define GAMEPORT_DEMAND_MS 5000u
+#define GAMEPORT_RECORDS 8u /* detection/transition records per port and boot */
 struct gameport {
     struct gameport_io io;
     struct pci_func pci;
@@ -34,6 +43,9 @@ struct gameport {
     unsigned mode;
     bool used,borrowed;
     unsigned timing_failures;
+    unsigned interrupted, preempted; /* fx-kstart: samples cut by a safe point */
+    bool detected;                   /* fx-kstart: one discovery pass completed */
+    uint8_t records;
     uint64_t next_sample, next_discovery;
     const char *reason;
     struct ciuki_hid_caps caps[2];
@@ -43,6 +55,20 @@ struct gameport {
 static struct gameport ports[GAMEPORTS];
 static struct joystick_route default_route;
 static uint32_t boot_session;
+static uint32_t demand_tick;
+static bool demand_seen, retry_soon;
+/* fx-kstart: called at every client read (grants, Win32 joystick calls, the
+ * DOS VM's virtual 201h); never by the settings worker. A store only. */
+void gameport_demand(void)
+{
+    __atomic_store_n(&demand_tick,(uint32_t)g_ticks,__ATOMIC_RELAXED);
+    __atomic_store_n(&demand_seen,true,__ATOMIC_RELEASE);
+}
+static bool demand_active(void)
+{
+    return __atomic_load_n(&demand_seen,__ATOMIC_ACQUIRE) &&
+        (uint32_t)g_ticks-__atomic_load_n(&demand_tick,__ATOMIC_RELAXED)<GAMEPORT_DEMAND_MS;
+}
 extern int entropy_get(void *, size_t) __attribute__((weak));
 uint32_t joystick_session(void) { return boot_session; }
 extern int usb_hid_query(uint32_t, void *) __attribute__((weak));
@@ -108,22 +134,38 @@ int joystick_identity_query(struct ciuki_joystick_identity *q)
     return e;
 }
 
-static int measure_axes(const struct gameport_io *io, uint16_t base, unsigned requested, struct gameport_sample *out)
+/* The port still owns these callbacks: a borrowed port can be withdrawn by
+ * its audio module while this sampler waits at a safe point. */
+static bool owner_live(const struct gameport *p, const struct gameport_io *io)
+{
+    uint32_t flags=irq_save();
+    bool live=p->used && p->io.read==io->read && p->io.trigger==io->trigger &&
+        p->io.clock==io->clock && p->io.context==io->context;
+    irq_restore(flags); return live;
+}
+/* fx-kstart: interrupts stay enabled for the whole measurement (Linux
+ * analog_cooked_read disables them only around one read). A safe point at
+ * least every RC_SAFE_CLOCKS lets due work run; if it ran (the next read is
+ * more than RC_GAP later) the sample is abandoned with -EINTR, without any
+ * further port access, and is not a timing fault of the port. */
+static int measure_axes(const struct gameport_io *io, uint16_t base, unsigned requested,
+                        struct gameport_sample *out, const struct gameport *owner)
 {
     if (!io || !io->read || !io->trigger || !io->clock || !out) return -EINVAL;
     struct gameport_sample s={0};
     for (unsigned a=0;a<4;a++) s.clocks[a]=-1;
-    uint64_t begin=io->clock(io->context), previous=begin;
+    uint64_t begin=io->clock(io->context), previous=begin, point=begin;
     io->trigger(io->context,base);
     uint8_t pending=io->read(io->context,base)&requested&15;
-    bool uncertain=false;
+    bool uncertain=false, resumed=false;
     /* A second iteration bound covers a broken/nonadvancing clock adapter. */
     for (unsigned n=0;n<16384;n++) {
         uint8_t b=io->read(io->context,base);
         uint64_t now=io->clock(io->context);
         if (now<previous) return -EIO;
         uint64_t elapsed=now-begin;
-        if (now-previous>RC_GAP) uncertain=true;
+        if (now-previous>RC_GAP) { if (resumed) return -EINTR; uncertain=true; }
+        resumed=false;
         if (elapsed>RC_TIMEOUT) { *out=s; return uncertain ? -EAGAIN : 0; }
         unsigned fallen=pending&~b&15;
         if (fallen && now-previous>RC_GAP) uncertain=true;
@@ -134,11 +176,16 @@ static int measure_axes(const struct gameport_io *io, uint16_t base, unsigned re
         s.buttons=(uint8_t)(~(unsigned)b>>4)&15;
         previous=now;
         if (!pending) { *out=s; return uncertain ? -EAGAIN : 0; }
+        if (now-point>=RC_SAFE_CLOCKS || n%RC_SAFE_READS==RC_SAFE_READS-1) {
+            kpreempt_point();
+            if (owner && !owner_live(owner,io)) return -ENODEV;
+            point=now; resumed=true;
+        }
     }
     return -ETIMEDOUT;
 }
 int gameport_measure(const struct gameport_io *io, uint16_t base, struct gameport_sample *out)
-{ return measure_axes(io,base,15,out); }
+{ return measure_axes(io,base,15,out,0); }
 static int32_t normalized(int32_t raw, const int32_t c[3])
 {
     if (raw<=c[0]) return -32767;
@@ -220,6 +267,8 @@ static int gameport_admit_common(uint16_t base,const struct pci_func *pci,const 
     }
     unsigned generation=p->caps[0].generation+1;if(!generation)generation=1;
     p->io=*io; p->base=base; p->used=true;p->borrowed=borrowed>=0;
+    p->detected=false; p->records=0; p->timing_failures=p->interrupted=0;
+    p->next_sample=p->next_discovery=0;
     if (pci) p->pci=*pci;
     p->reason="Analog port claimed; no connected axes detected.";
     for (unsigned a=0;a<4;a++) {
@@ -239,7 +288,8 @@ static int gameport_admit_common(uint16_t base,const struct pci_func *pci,const 
 int gameport_admit(uint16_t base,const struct pci_func *pci,const struct gameport_io *io)
 {return gameport_admit_common(base,pci,io,-1,0);}
 /* The audio driver retains the exclusive lease, mapping and callbacks until
- * withdrawal completes. Sampling has no preemption point until it returns. */
+ * withdrawal completes. Sampling copies the callbacks and, after each safe
+ * point, stops without another call once the port was withdrawn. */
 int gameport_admit_borrowed(uint16_t base,const struct pci_func *pci,const struct gameport_io *io,int claim,gen_t lease)
 {if(claim<0 || !registry_valid(claim,lease))return -EBUSY;return gameport_admit_common(base,pci,io,claim,lease);}
 void gameport_withdraw(uint16_t base,const void *context)
@@ -267,6 +317,15 @@ unsigned gameport_references(uint32_t lo, uint32_t hi)
     irq_restore(flags);
     return n;
 }
+static const char *port_source(const struct gameport *p)
+{ return p->borrowed ? "audio" : p->pci.vendor ? "pci" : "legacy"; }
+static void port_record(struct gameport *p, unsigned slot, const char *event, const struct gameport_sample *s)
+{
+    if (p->records>=GAMEPORT_RECORDS) return;
+    p->records++;
+    klog("[gameport] port=%u base=0x%x source=%s event=%s axes=0x%x buttons=0x%x sampling=%s",
+         slot,p->base,port_source(p),event,s->axes,s->buttons,s->axes ? "20ms" : "idle");
+}
 void gameport_poll(void)
 {
     /* Thread context before the timing loop. No RNG or mutex in a query,
@@ -276,6 +335,8 @@ void gameport_poll(void)
         uint32_t session=0;
         if (!entropy_get(&session,sizeof(session)) && session) boot_session=session;
     }
+    retry_soon=false;
+    bool demand=demand_active();
     for (unsigned i=0;i<GAMEPORTS;i++) {
         struct gameport *p=&ports[i];
         if (!p->used) continue;
@@ -286,17 +347,41 @@ void gameport_poll(void)
         }
         if (g_ticks<p->next_sample) continue;
         unsigned known=p->mode ? p->caps[0].axes|(p->caps[1].axes<<2) : p->caps[0].axes;
+        /* fx-kstart: nothing connected (or a floating 201h) and no client
+         * reading joysticks: the completed detection was the whole cost. */
+        if (!known && p->detected && !demand) {
+            p->reason="No connected analog axes; idle until a joystick client reads.";
+            continue;
+        }
         unsigned requested=known;
-        if (!known || g_ticks>=p->next_discovery) { requested=15; p->next_discovery=g_ticks+1000; }
-        int error=measure_axes(&p->io,p->base,requested,&s);
+        bool discovery=!known || g_ticks>=p->next_discovery;
+        if (discovery) requested=15;
+        struct gameport_io io=p->io; /* the callbacks, as admitted */
+        int error=measure_axes(&io,p->base,requested,&s,p);
+        if (error==-ENODEV) continue; /* withdrawn during a safe point */
+        if (error==-EINTR) {
+            /* Other work ran at the safe point: retry soon, twice, and keep
+             * the published state; it is not a port timing failure. */
+            p->preempted++;
+            if (++p->interrupted<3) retry_soon=true;
+            else { p->interrupted=0; p->next_sample=g_ticks+(known ? 20 : 1000); }
+            continue;
+        }
+        p->interrupted=0;
+        if (discovery) p->next_discovery=g_ticks+1000;
         p->next_sample=g_ticks+(known ? 20 : 1000);
+        bool first=!p->detected;
+        if (discovery) p->detected=true;
         if (error) {
             p->reason="Analog timing uncertain; sample discarded.";
             if (++p->timing_failures>=3) { memset(&s,0,sizeof(s)); uint32_t flags=irq_save(); publish(p,&s); irq_restore(flags); }
+            if (first) port_record(p,i,"detect_uncertain",&s);
             continue;
         }
         p->timing_failures=0;
         p->reason=s.axes ? "Native analog joystick; DOS uses a logical subscription." : "No connected analog axes; buttons released.";
+        if (first) port_record(p,i,"detect",&s);
+        else if (!known != !s.axes) port_record(p,i,s.axes ? "attach" : "detach",&s);
         uint32_t flags=irq_save(); publish(p,&s); irq_restore(flags);
         kpreempt_point();
     }
@@ -308,7 +393,7 @@ int gameport_restore_mode(uint32_t device, uint32_t generation, unsigned mode)
     if (!generation || p->caps[(device-CIUKI_GAMEPORT_FIRST)&1].generation!=generation) return -ENODEV;
     if (p->mode!=mode) {
         struct gameport_sample empty={0}; publish(p,&empty); p->mode=mode;
-        p->next_sample=p->next_discovery=0;
+        p->next_sample=p->next_discovery=0; p->detected=false; /* rediscover now */
         for (unsigned j=0;j<2;j++) { p->caps[j].generation++; p->state[j].generation=p->caps[j].generation; }
     }
     return 0;
@@ -366,6 +451,7 @@ void joystick_default_route(struct joystick_route *r)
 }
 void joystick_snapshot(const struct joystick_route *r, int32_t axes[4], uint8_t *mask, uint8_t *buttons)
 {
+    gameport_demand(); /* the DOS VM's virtual 201h and INT 15h/84h reads */
     memset(axes,0,4*sizeof(*axes)); *mask=*buttons=0;
     for (unsigned j=0;j<(r->mode ? 2u : 1u);j++) {
         uint32_t device=j ? r->second_device : r->device;
@@ -470,21 +556,32 @@ static void worker(void *arg)
         const struct pci_func *p=pci_get(i); uint16_t base;
         if (!gameport_pci_base(p,&base)) (void)gameport_admit(base,p,&io);
     }
-    (void)gameport_admit(0x201,0,&io);
-    for (;;) { gameport_poll(); task_sleep_ms(20); }
+    int legacy=gameport_admit(0x201,0,&io);
+    unsigned admitted=0;
+    for (unsigned i=0;i<GAMEPORTS;i++) admitted+=ports[i].used;
+    klog("[gameport] worker started ports=%u legacy=%d",admitted,legacy);
+    for (;;) { gameport_poll(); task_sleep_ms(retry_soon ? 2 : 20); }
 }
 static void settings_worker(void *arg)
 {
     (void)arg;
     joystick_settings_pause=task_sleep_ms; /* sec-user-05: scope switches wait for a storage pass */
     joystick_storage_start();
+    klog("[joystick-settings] storage worker started interval_ms=250");
     for (;;) { joystick_settings_service(); task_sleep_ms(250); }
 }
+/* fx-kstart: task_create_kernel returns a T_BLOCKED task that runs only after
+ * task_start (fx-hlblack3, pointer_track.c). Before this both workers were
+ * created and never ran: no game port joystick and no stored calibration. */
 void gameport_init(void)
 {
-    if (!task_create_kernel("gameport",worker,0,P_NORMAL)) klog("[gameport] sampling worker unavailable");
+    struct task *t=task_create_kernel("gameport",worker,0,P_NORMAL);
+    if (!t) klog("[gameport] sampling worker unavailable");
+    else task_start(t);
     /* Disk admission/completion must never stall the 20 ms RC sampler. */
-    if (joystick_storage_start && joystick_settings_service &&
-        !task_create_kernel("joystick-settings",settings_worker,0,P_NORMAL))
-        klog("[joystick-settings] storage worker unavailable; live input remains available");
+    if (joystick_storage_start && joystick_settings_service) {
+        struct task *s=task_create_kernel("joystick-settings",settings_worker,0,P_NORMAL);
+        if (!s) klog("[joystick-settings] storage worker unavailable; live input remains available");
+        else task_start(s);
+    }
 }

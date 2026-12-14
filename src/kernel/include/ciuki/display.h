@@ -31,9 +31,18 @@ CKM_EXPORT int display_monitor_acpi_panel_edid(uint8_t *out, unsigned bytes);
 int display_refresh_query(struct ciuki_display_refresh *);
 /* fx-hlplay round 5: refresh of the programmed CRTC timing in mHz, 0 unknown. */
 uint32_t display_refresh_millihz(void);
+/* fx-m64true: the largest frame of the display driver's own desktop modes
+ * (display.c's cached inventory), for fbdev's change window. */
+uint32_t display_native_capacity(void);
 int display_query(struct ciuki_display_info *);
 int display_power_suspend(void);
 int display_power_resume(void);
+/* fx-hlshell round 2: how many times display_power_resume has run since boot
+ * (every resume path: driver hook, firmware, KMS, retained native console,
+ * an unwound suspend). A driver keeping firmware answers for the boot (the
+ * Savage BIOS mode list) forgets them when the count moves. Weak, so a
+ * module host without the display service reads none. */
+CKM_EXPORT uint32_t display_power_resumes(void) __attribute__((weak));
 /* Adopt the bound native provider for the ordinary console before render
  * initialization. Publishes a fresh framebuffer generation; callers must
  * obtain fresh grants, never retag an existing drawable/present token. */
@@ -42,6 +51,12 @@ int display_set(struct process *, uint16_t mode);
 /* Same desktop authority and rollback as call 74; a delegated mode does
  * not wait for a desktop frame until its lease is returned. */
 int display_set_for_present(struct process *, uint16_t mode, bool delegated);
+/* fx-modeseam round 2: the present lease holder's next mode, in place (an
+ * authenticated replacement GRANT). Never the return: a mode equal to the
+ * desktop's is set as the application's (review H1). */
+int display_switch_for_present(struct process *, uint16_t mode);
+/* Count actual mode-programming calls, including a failed call and recovery. */
+uint32_t display_present_mode_sets(void) __attribute__((weak));
 /* Return 0 after qualified firmware/safe/text recovery, error if still unsafe. */
 int display_recover_for_present(struct process *, uint16_t mode);
 /* fx-q3front: the kernel's own lease return (revoke): the same mode set or

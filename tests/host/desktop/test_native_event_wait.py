@@ -44,8 +44,9 @@ class NativeEventWaitTests(unittest.TestCase):
             (work / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
             source = (ROOT / "apps/libdeskui/client.c").read_text()
             functions = []
-            for name in ("du_window_wait", "du_run"):
-                match = re.search(r"^int " + name + r"\([^\n]+\)\n\{", source, re.M)
+            # fx-filesresident: du_window_wait is three static helpers shared with du_windows_wait.
+            for name in ("wait_now", "wait_fill", "wait_done", "du_window_wait", "du_run"):
+                match = re.search(r"^(?:static )?(?:int|unsigned) " + name + r"\([^\n]+\)\n\{", source, re.M)
                 self.assertIsNotNone(match)
                 end, depth = match.end(), 1
                 while depth:

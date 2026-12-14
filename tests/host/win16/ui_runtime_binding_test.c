@@ -154,6 +154,12 @@ int main(void) {
     assert(w16ui_runtime_emit_abort(emitted,0x11223344,0x88770066,0xaabb,0x55667788));
     const uint8_t abort_head[]={0x55,0x89,0xe5,0xff,0x75,0x0c,0xff,0x75,0x08};
     assert(!memcmp(emitted,abort_head,sizeof(abort_head)) && emitted[32]==0xc2 && emitted[33]==8 && !emitted[34]);
+    /* fx-pointprint c34: the MSGBOXCALLBACK entry: one stdcall argument, RET 4 */
+    static const uint8_t help_expected[]={0x55,0x89,0xe5,0xff,0x75,0x08,0x68,0xbb,0xaa,0,0,0x68,0x66,0,0x77,0x88,
+        0x68,0x44,0x33,0x22,0x11,0xb8,0x88,0x77,0x66,0x55,0xff,0xd0,0xc9,0xc2,4,0};
+    assert(w16ui_runtime_emit_help(emitted,0x11223344,0x88770066,0xaabb,0x55667788));
+    assert(!memcmp(emitted,help_expected,sizeof(help_expected)));
+    for(unsigned i=sizeof(help_expected);i<64;i++)assert(emitted[i]==0xcc);
     w16ui_init(&ui,0,&binding,100);assert(w16ui_runtime_bind(&binding,&ui));
     binding.procedure_count=2;
     for(unsigned i=0;i<2;i++){binding.procedures[i].procedure=0x008f0040;binding.procedures[i].kind=W16UI_PROC_WINDOW;binding.procedures[i].instance=0x87;}
@@ -196,7 +202,7 @@ int main(void) {
         assert(!scope.call.hwnd && scope.call.message==0x113 && scope.call.wparam==0xfffe);
         assert((uintptr_t)scope.call.lparam==caret_timer);
         w16ui_cancel(&ui,&scope);
-        static const unsigned kinds[]={W16UI_PROC_WINDOW,W16UI_PROC_DIALOG,W16UI_PROC_TIMER,W16UI_PROC_WORDBREAK,W16UI_PROC_ABORT};
+        static const unsigned kinds[]={W16UI_PROC_WINDOW,W16UI_PROC_DIALOG,W16UI_PROC_TIMER,W16UI_PROC_WORDBREAK,W16UI_PROC_ABORT,W16UI_PROC_HELP};
         for(unsigned k=0;k<sizeof(kinds)/sizeof(kinds[0]);k++) {
             uintptr_t back=0;
             assert(w16ui_callback32_as(&ui,guest.lparam,0,kinds[k],&back) && back==caret_timer);

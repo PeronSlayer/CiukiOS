@@ -56,7 +56,9 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
     *i = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = NV_MESA_DRIVER_ID, .chipset = o->pci_device,
         .generation = s->generation, .width = a->width, .height = a->height, .color_bits = a->format,
         .depth_bits = a->levels, .heap_first = s->heap_first, .heap_bytes = end - s->heap_first,
-        .color_pitch = pitch, .depth_pitch = zpitch, .aperture_pitch = a->width * 4u};
+        .color_pitch = pitch, .depth_pitch = zpitch, .aperture_pitch = a->width * 4u,
+        /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): present_plane serves PRESENT_PLANE. */
+        .flags = CIUKI_DRM_INFO_PRESENT_PLANE};
     if (a->kind == CIUKI_DRM_QUERY) { *out = NULL; return 0; }
     struct client *c = s->host.alloc(s->host.ctx, sizeof(*c));
     if (!c) return -ENOMEM;

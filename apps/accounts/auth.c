@@ -146,6 +146,13 @@ int acct_auth_result(struct acct_service *s, struct acct_job *job, struct acct_r
         e=s->store.kernel.network_logon(s->store.kernel.ctx,r->uid,job->request.challenge.attempt,r->name,
             job->request.operation==ACCT_AUTOLOGON ? "" : job->request.password,0);
         uint32_t locked=0;
+        if(!e && s->store.kernel.network_key) {
+            /* The key of the user's password list, from the password just verified. A failure leaves the session without a persisted list; it never fails the logon. */
+            uint8_t key[32];
+            if(!acct_pwl_key(job->request.operation==ACCT_AUTOLOGON ? "" : job->request.password,r,key))
+                (void)s->store.kernel.network_key(s->store.kernel.ctx,r->uid,job->request.challenge.attempt,key);
+            acct_wipe(key,sizeof(key));
+        }
         if(!e)e=live(s,&job->subject,&job->request.challenge,&locked);
         if(e) {
             (void)s->store.kernel.network_logon(s->store.kernel.ctx,r->uid,job->request.challenge.attempt,"","",1);

@@ -53,6 +53,7 @@ static struct {
     struct radeon_kms_vram_hold hold;
     uint32_t holds, refusals;
     const char *reason;
+    int release_error;   /* fx-gpuedges E5: a failed VRAM give-back, owed to the next 2D stop */
 } k = {.hold = {.handle = -1}, .reason = "not_started"};
 
 /* ---- the function's configuration space ------------------------------------- */
@@ -240,7 +241,12 @@ static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
     const struct radeon_kms_vram_in in = {
         .vram = k.vram, .scanout = k.scanout, .cursor = k.cursor, .width = k.width, .height = k.height,
         .pitch = k.pitch, .cpp = k.cpp, .gart_mib = RADEON_KMS_VRAM_GART_MIB};
-    int e = radeon_kms_vram_take(&k.hold, &vram_ops, &in, k.fb_phys);
+    /* KMS has an independent heap. Its planner must run after the resident
+     * 2D lease is retired, and mode revocation stays pinned through the claim. */
+    int e = k.engine ? fbdev_render3d_prepare(k.engine->fb.generation) : -ENODEV;
+    if (e) { k.refusals++; k.reason = "presenter_refused"; return e; }
+    e = radeon_kms_vram_take(&k.hold, &vram_ops, &in, k.fb_phys);
+    fbdev_render3d_prepared();
     const struct radeon_kms_vram_plan *p = &k.hold.plan;
     klog("[3d] radeon-kms vram result=%d reason=%s vram=%u reserved=%u heap=%u-%u back=%u depth=%u rest=%u "
          "statics=%u io_maps=%u io_peak_pages=%u", e, e ? k.hold.reason : "held", k.vram, p->reserved, p->first, p->end,
@@ -263,6 +269,7 @@ static void vram_release(void *ctx)
     if (e) klog("[3d] radeon-kms vram release error=%d io_live=%u (claim %s)", e, k.hold.io.live,
                 e == -EBUSY ? "kept" : "quarantined");
     k.reason = e ? "release_failed" : "released";
+    if (e) k.release_error = e;   /* fx-gpuedges E5: reported by radeon_kms_host_stop */
 }
 
 /* ---- D23: the attempt marker of the module's first lifetime per boot -------------
@@ -317,7 +324,8 @@ static size_t agp_off_apply(void *ctx, const char *current, size_t length, bool 
     struct system_display3d d;
     if (!readable || !system_display3d_parse(current, length, &d))
         d = (struct system_display3d){system_agp_mode(), system_present_overlap_switch(), system_shadow_switch(),
-            system_agp_force_1x() ? SYSTEM_AGP_RATE_1X : SYSTEM_AGP_RATE_AUTO};   /* fx-i740 round 5: agp_rate kept */
+            system_agp_force_1x() ? SYSTEM_AGP_RATE_1X : SYSTEM_AGP_RATE_AUTO,   /* fx-i740 round 5: agp_rate kept */
+            system_panel_center_switch() ? SYSTEM_PANEL_CENTER : SYSTEM_PANEL_EXPAND};   /* fx-hlshell: panel kept */
     d.agp = SYSTEM_AGP_OFF;
     return system_display3d_format(&d, "AGP bring-up failed; retry: ciuki-update display3d agp=auto",
                                     true, out, size);
@@ -395,6 +403,18 @@ int radeon_kms_host_stop(void)
     /* The backend gave the VRAM back with the module; a hold left here
      * belongs to a module that never loaded. */
     if (k.hold.held && !e) vram_release(NULL);
+    /* fx-gpuedges E5: a give-back that failed (here, inside the backend's stop or
+     * at its last close) is the stop's failure, not a success. It is contained
+     * where it happened: a claim still mapped stays held (the next start refuses
+     * with vram_still_held), any other failure is quarantined by release() and
+     * never reused. radeon2d's stop returns the error before its own releases, as
+     * every failed step of runtime_stop does, and fbdev records it (the
+     * fx-accellost rule: a CPU-safe accelerator whose stop failed is abandoned
+     * for the boot). Reported once. */
+    if (k.release_error) {
+        k.release_error = 0;
+        return -EIO;
+    }
     return 0;
 }
 

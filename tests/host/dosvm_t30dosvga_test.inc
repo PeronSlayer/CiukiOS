@@ -593,12 +593,15 @@ static void test_t30_service_dac(void)
     CHECK(dosvga_bus_dac_reads==0);
     int10(v,0x1000,0x0107,0,0);            /* set palette register 07h */
     CHECK(dosvga_bus_dac_reads==0);
-    int10(v,0x1010,0x0005,0x1122,0x3300);  /* set DAC register 5 (DH red, CH green, CL blue): writes, no read-back */
-    CHECK(dosvga_bus_dac_reads==0 && dosvga_bus.clut[5][0]==0x33<<2 && dosvga_bus.clut[5][1]==0x11<<2 && dosvga_bus.clut[5][2]==0x22<<2);
+    /* Set DAC register 5 (DH red, CH green, CL blue). fx-egavideo: only the
+     * entry it sets is read back first (3 reads, never the 768 of a full
+     * capture): the direct owner may have loaded it through its own ports. */
+    int10(v,0x1010,0x0005,0x1122,0x3300);
+    CHECK(dosvga_bus_dac_reads==3 && dosvga_bus.clut[5][0]==0x33<<2 && dosvga_bus.clut[5][1]==0x11<<2 && dosvga_bus.clut[5][2]==0x22<<2);
     int10(v,0x1015,0x0005,0,0);            /* read DAC register: the model needs the adapter's */
-    CHECK(dosvga_bus_dac_reads==768);
+    CHECK(dosvga_bus_dac_reads==3+768);
     CHECK(!dosvm_fullscreen_leave(key,false));
-    CHECK(dosvga_bus_dac_reads==768*2);    /* the leave-time capture */
+    CHECK(dosvga_bus_dac_reads==3+768*2);  /* the leave-time capture */
     t30_finish(key);
     fs_port_in=0; fs_port_out=0;
     puts("PASS fx-t30-dosvga service DAC: no 768-read DAC capture on AH=0Fh/10h setting services, one on AX=1015h and one at the switch away");

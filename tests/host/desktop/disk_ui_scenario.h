@@ -317,7 +317,7 @@ static void backup_ui_scenario(void (*present)(struct du_ui *,const char *,void 
         if(mode==4) { assert(u->dialog.items[11].value && !u->dialog.items[4].value); u->dialog.items[3].active=2; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[5],"/Documents/Restored"); }
         if(mode==1) { disk_test_accept(0);
             /* fx-nestdlg: "Differential needs the full backup's catalogue" is a message box owned by Backup. */
-            assert(u->dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(u)==1 && du_dialog_level(u,0)->id==223 && strstr(u->dialog.text,"catalogue"));
+            assert(u->dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(u)==1 && du_dialog_level(u,0)->id==223 && strstr(u->dialog.text,"catalog"));
             du_dialog_close(u); assert(du_dialog_id(u)==223 && backup_ui_calls==1); u->dialog.items[3].active=1; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[7],"/Documents/Full.cbk"); }
         if(mode==3) { u->dialog.items[3].active=2; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[5],"/Documents/Restored"); }
         if(mode==4) { u->dialog.items[3].active=0; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); assert(u->dialog.items[11].value); disk_test_frame(present,"backup compare job",ctx); }

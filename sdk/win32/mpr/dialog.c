@@ -52,7 +52,7 @@ static void template(uint8_t *p,BOOL disconnect,BOOL printer)
     put16(p+14,300);put16(p+16,disconnect?94:218);
     unsigned at=text(p,22,printer?(disconnect?W32_TEXT("End Capture","Termina cattura"):W32_TEXT("Capture Printer Port","Cattura porta stampante")):
         disconnect?W32_TEXT("Disconnect Network Drive","Disconnetti unit\xe0 di rete"):W32_TEXT("Map Network Drive","Connetti unit\xe0 di rete"));
-    at=control(p,at,200,0x82,0,10,14,50,12,printer?W32_TEXT("Device:","Dispositivo:"):W32_TEXT("Drive:","Unit\xe0:"));
+    at=control(p,at,200,0x82,0,10,14,50,12,printer?W32_TEXT("Device:","Periferica:"):W32_TEXT("Drive:","Unit\xe0:"));
     at=control(p,at,DRIVE,0x81,WS_TABSTOP|0x800000,65,12,48,14,"");
     if(!disconnect) {
         at=control(p,at,201,0x82,0,10,38,50,12,W32_TEXT("Folder:","Cartella:"));
@@ -78,7 +78,7 @@ static void password_template(uint8_t *p)
 {
     put32(p,WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER);put16(p+8,10);
     put16(p+14,330);put16(p+16,156);
-    unsigned at=text(p,22,W32_TEXT("Enter Network Password","Immissione password di rete"));
+    unsigned at=text(p,22,W32_TEXT("Enter Network Password","Password di rete"));
     at=control(p,at,201,0x82,0,10,12,65,12,W32_TEXT("Resource:","Risorsa:"));
     at=control(p,at,FOLDER,0x81,0x800000|0x80|0x800,80,10,238,14,"");
     at=control(p,at,202,0x82,0,10,36,65,12,W32_TEXT("User name:","Nome utente:"));

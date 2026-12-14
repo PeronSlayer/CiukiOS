@@ -27,7 +27,7 @@ def geometry_files():
     full bar height, flush with the screen's top-left corner (Fitts: the
     corner pixel opens Start), a straight left part and a semicircular right
     end of radius 12 whose 1 px outline continues the bar's bottom outline.
-    The tab is 84 px wide at 96 dpi; "Start" and "Avvio" both end before the
+    The tab is 84 px wide at 96 dpi; "Start" (the Italian caption is the same word) ends before the
     curve. The approved portrait (18 px) sits in a round medallion of radius
     10 centred at (14, 12); the caption begins at x 30. Normal, hover,
     pressed and keyboard focus change only colours: nothing moves. The glow

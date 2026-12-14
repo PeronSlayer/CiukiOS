@@ -1,6 +1,6 @@
 # DOS VBE compatibility
 
-Directive: [fx-dosvesa](../directives/fx-dosvesa.md).
+Directive: fx-dosvesa (`docs/directives/fx-dosvesa.md`, in git history).
 
 ## Sources and implementation decisions
 

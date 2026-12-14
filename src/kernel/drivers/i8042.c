@@ -79,6 +79,8 @@ extern void pointer_track_motion(unsigned, int32_t, uint32_t) __attribute__((wea
 #endif
 extern void pointer_track_disarm(void) __attribute__((weak));
 #include <ciuki/init.h>
+/* fx-e500in: weak so standalone controller fixtures keep the old policy. */
+extern bool drivers_input_native_first(void) __attribute__((weak));
 #include <ciuki/timing.h>
 #include <ciuki/work.h>
 #include <ciuki/touchpad.h>
@@ -117,6 +119,7 @@ struct input_queue {
     bool down[513], native_down[513], extended, breaking;
     bool fold_text;   /* fx-gamekeys: the last KEY was folded; its TEXT is in the count */
     uint8_t usb_keys[513], usb_buttons[5], native_buttons;
+    uint32_t modifier_up[INPUT_SHIFT_KEYS];   /* fx-stuckfire: input_physical_snapshot */
     uint8_t pause_pos, mouse_pos, packet[9];
     uint64_t mouse_tick;
 };
@@ -267,8 +270,8 @@ char input_unshifted(uint16_t code) { return code < sizeof(us) ? us[code] : 0; }
 
 /* Decoder producers never yield. Native IRQs only append raw bytes, so the
  * thread consumer may decode with IF enabled; USB/firmware producers retain
- * their short queue exclusion. One byte produces at most twelve events plus
- * RESYNC, without allocation, logging, polling or sleeping. */
+ * their short queue exclusion. A keyboard error may release every PS/2-held
+ * key; decoding does not allocate, log, poll or sleep. */
 static void queue_event(struct controller *c, uint16_t type, uint16_t code, int32_t value,
                         uint64_t tick, uint64_t lost)
 {
@@ -466,14 +469,22 @@ static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t ti
     if (c == native_storage && hungtask_sysrq_key && hungtask_sysrq_key(code, value)) return;
     if (c == native_storage && secure_attention(c, code, value)) return; /* sec-k07 */
     enqueue(c, INPUT_KEY, code, value, tick);   /* fx-gamekeys: a folded repeat drops its TEXT */
+    /* fx-stuckfire: where in the relayed stream a modifier went up (the
+     * break's own sequence, or the last one queued before it when the
+     * full-screen hook took it). */
+    if (!down) {
+        static const uint16_t shift_codes[INPUT_SHIFT_KEYS] = INPUT_SHIFT_CODES;
+        for (unsigned i = 0; i < INPUT_SHIFT_KEYS; i++)
+            if (shift_codes[i] == code) q->modifier_up[i] = (uint32_t)q->sequence;
+    }
     if (down && !c->stats.firmware) {
         char ch = input_unshifted(code);
         if (ch) enqueue(c, INPUT_TEXT, (uint8_t)ch, 0, tick);
     }
 }
 
-/* fx-gamekeys: keyboard bytes were lost (a corrupt byte, the raw FIFO cut,
- * a device overrun code): a held key's break may be among them. The RESYNC
+/* fx-gamekeys: the mixed raw FIFO was cut: a held key's break may be among
+ * the lost bytes. The RESYNC
  * that follows makes every consumer release its keys; the queue forgets the
  * keys only the PS/2 device held as well, so that a key that is in fact
  * still down reaches the consumers as a fresh press with its next typematic
@@ -492,27 +503,40 @@ static void keys_forget(struct controller *c)
         q->stats.forgotten++;
     }
 }
+/* fx-wormscrash: a keyboard-only error is not loss of the mouse or of the
+ * console. INPUT_RESYNC cancels desktop/USER capture and DirectInput mouse
+ * acquisition. Balance only PS/2-held keys through
+ * the ordinary key path (including the DOS full-screen hook), after the
+ * already decoded events. USB-held keys, lock LEDs and pointer state stay.
+ * A real merged-queue overflow still uses enqueue's global recovery.
+ * Sources and the class audit: docs/validation/fx-wormscrash.md. */
+static void keyboard_lost(struct controller *c, uint64_t tick)
+{
+    struct input_queue *q = &c->queue;
+    q->extended = q->breaking = false;
+    q->pause_pos = 0;
+    q->fold_text = false;
+    q->stats.resync++;
+    for (unsigned code = 0; code < ARRAY_SIZE(q->native_down); code++) {
+        if (!q->native_down[code]) continue;
+        q->native_down[code] = false;
+        if (q->usb_keys[code] || !q->down[code]) continue;
+        q->stats.forgotten++;
+        key_emit(c, (uint16_t)code, false, tick);
+    }
+}
 /* fx-gamekeys: the device reported a key detection error or buffer overrun
  * (IBM Keyboard and Auxiliary Device technical reference: 00h in scan code
  * sets 2 and 3, FFh in set 1 and behind a controller that translates set 2
  * to set 1; Linux v6.12
  * drivers/input/keyboard/atkbd.c only counts ATKBD_RET_ERR 0xff in
  * err_count and leaves its key bitmap held). Its buffer discarded keystrokes,
- * possibly a break, so CiukiOS releases instead of counting only. Unlike a
- * corrupt byte nothing already queued is in doubt: the RESYNC follows the
- * queued events instead of replacing them. */
+ * possibly a break, so CiukiOS releases instead of counting only.
+ * fx-wormscrash: keyboard-only releases, never a global INPUT_RESYNC. */
 static void keyboard_overrun(struct controller *c, uint64_t tick)
 {
-    struct input_queue *q = &c->queue;
-    q->stats.overruns++;
-    q->extended = q->breaking = false;
-    keys_forget(c);
-    if (q->stats.pending + 1 >= INPUT_CAPACITY) { queue_resync(c, tick); return; }
-    if (c == native_storage && dosvm_fullscreen_input) dosvm_fullscreen_input(INPUT_RESYNC, 0, 0);
-    q->stats.resync++;
-    uint32_t f = irq_save();
-    queue_event(c, INPUT_RESYNC, 0, (int32_t)q->stats.buttons, tick, q->stats.overflow);
-    irq_restore(f);
+    c->queue.stats.overruns++;
+    keyboard_lost(c, tick);
 }
 static void key_transition(struct controller *c, uint16_t code, bool down, uint64_t tick)
 {
@@ -804,7 +828,22 @@ static void mouse_byte(struct controller *c, uint8_t b, uint64_t tick)
         q->stats.resync++;
     }
     q->mouse_tick = tick;
-    if (!q->mouse_pos && (!(b & 8) || (b & 0xC0))) {
+    /* fx-e500in: a button-only packet without the always-one bit 3. Linux
+     * psmouse (psmouse_process_byte) never checks bit 3 for bare PS/2 and
+     * SeaBIOS forwards packets unchecked; notebook keyboard controllers that
+     * merge the touchpad's physical buttons can emit such packets with zero
+     * motion. The header is held only when it carries button bits alone, and
+     * the packet is published only when every following byte is zero: a
+     * misframed triple always has a real header (bit 3 set, non-zero) in its
+     * second or third byte, so it is rejected here as before. */
+    if (q->mouse_pos && !(q->packet[0] & 8) && b) {
+        q->stats.resync++;
+        ps2_desync(c, "nobit3", b, tick);
+        ps2_resync_flush();
+        mouse_byte(c, b, tick);          /* mouse_pos is 0: one level */
+        return;
+    }
+    if (!q->mouse_pos && (!(b & 8) || (b & 0xC0)) && (b & 0xF8)) {
         q->stats.resync++;              /* count every rejected candidate header */
         ps2_desync(c, (b & 8) ? "overflow" : "sync", b, tick);
         ps2_resync_flush();
@@ -904,6 +943,22 @@ void input_snapshot(struct input_stats *out)
     uint32_t f = irq_save();
     *out = native_storage->queue.stats;
     irq_restore(f);
+}
+bool input_physical_snapshot(struct input_physical *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    if (!native_storage) return false;
+    uint32_t f = irq_save();
+    const struct input_queue *q = &native_storage->queue;
+    for (unsigned code = 0; code < 512; code++)
+        if (q->down[code]) out->down[code >> 3] |= (uint8_t)(1u << (code & 7));
+    out->locks = (uint8_t)(lock_leds & 7);
+    out->buttons = (uint8_t)(q->stats.buttons & 31);
+    out->sequence = (uint32_t)q->sequence;
+    memcpy(out->modifier_up, q->modifier_up, sizeof(out->modifier_up));
+    irq_restore(f);
+    return true;
 }
 void input_key_snapshot(struct input_key_stats *out)
 {
@@ -1044,12 +1099,10 @@ static void capture_at(struct controller *c, uint8_t status, uint8_t b, uint64_t
         q->stats.state_lost = true;
         if (aux) { q->mouse_pos = 0; touchpad_loss(c); }
         else {
-            q->extended = q->breaking = false; q->pause_pos = 0;
             /* fx-dukekeys: the corrupt byte may have been a release.
              * Notify consumers, including the direct full-screen hook;
              * a diagnostic flag alone leaves their key table held. */
-            keys_forget(c);   /* fx-gamekeys */
-            queue_resync(c, tick);
+            keyboard_lost(c, tick);   /* fx-wormscrash: keyboard-only loss */
         }
         if (c->stats.pending_command && aux == c->reply_aux) {
             c->reply_error = -I8042_EIO;
@@ -1263,6 +1316,7 @@ static int device_command(struct controller *c, bool aux, uint8_t b, uint64_t ou
 /* Thread consumer only. The command engine needs the input worker to drain
  * IRQ replies, so never execute transactions from that same worker or IRQ. */
 static void quarantine(struct controller *, int);
+static bool idle_proof(int handle, gen_t generation);
 static int keyboard_program(unsigned repeat, unsigned leds)
 {
     if (!native_storage->stats.active || native_storage->stats.firmware || native_storage->stats.quarantined)
@@ -1344,7 +1398,7 @@ const char *i8042_init_step_name(enum i8042_init_step step)
 {
     static const char *const names[] = {
         "self_test", "iface_kbd", "iface_aux", "config_read", "config_write",
-        "flush", "enable", "reset_kbd", "reset_aux",
+        "flush", "enable", "reset_kbd", "reset_aux", "irq_proof",
     };
     return (unsigned)step < ARRAY_SIZE(names) ? names[step] : "none";
 }
@@ -1725,6 +1779,133 @@ static void controller_init(struct controller *c, const struct i8042_test_io *io
     c->initialized = true;
 }
 
+/* fx-e500in: Linux i8042_controller_check()/i8042_flush() (drivers/input/
+ * serio/i8042.c): a floating bus reads FF and an absent controller never
+ * drains; Linux reads at most I8042_BUFFER_SIZE (16) bytes and then reports
+ * "No controller found" (-ENODEV) before any command is written. Used only
+ * on the native-first path, so the T23 command sequence is unchanged. */
+static int presence_check(struct controller *c)
+{
+    for (unsigned i = 0; i <= 16; i++) {
+        uint8_t status = read_port(c, STATUS_PORT);
+        if (status == 0xFF) return -I8042_ENODEV;
+        if (!(status & OBF)) return 0;
+        if (i == 16) break;
+        (void)read_port(c, DATA_PORT);
+        c->stats.drained++;
+    }
+    return -I8042_ENODEV;
+}
+
+/* fx-e500in: native-first failure hands the controller back to the firmware
+ * instead of quarantining it. Linux i8042_controller_reset() restores the
+ * firmware's initial CTR (i8042_initial_ctr) on probe failure. Linux reads
+ * that CTR before inhibiting anything; ours is read after AD/A7, so its
+ * interface-disable bits (4, 5) are ours and are cleared: the BIOS INT 09h
+ * and INT 15h C2 services expect enabled interfaces. The restore runs only
+ * when the CTR was read, and a keyboard left with scanning disabled (F5)
+ * gets F4 back. The claims are then quiesced and released so biosvm can take
+ * fresh leases. A claim that cannot be released falls back to quarantine. */
+static void handback(struct controller *c, int cause, bool config_known, bool kbd_off)
+{
+    uint64_t end = physical_now(0) + I8042_SETUP_MS;
+    int restore = 0, keyboard = 0;
+    c->accepting = c->stats.active = false;
+    if (config_known) {
+        restore = config_write(c, c->stats.initial_config & ~DISABLED, end);
+        if (!restore && kbd_off) keyboard = device_exchange(c, false, 0xF4, end, 0);
+        struct poll_deadline d = limit(c, end, I8042_REPLY_MS);
+        if (!restore) (void)drain(c, &d, true);
+    }
+    /* Bounded transactions above have expired or completed; the firmware
+     * resets its devices (INT 15h C201/C205) before it uses them. */
+    c->stats.pending_command = false;
+    int err = 0;
+    for (unsigned i = 0; !err && i < ARRAY_SIZE(c->handle); i++) {
+        if (c->handle[i] < 0) continue;
+        const struct resource *r = registry_get((unsigned)c->handle[i]);
+        if (r && r->state == RS_ACTIVE) err = registry_quiesce(c->handle[i], c->claim_gen[i], idle_proof);
+        if (!err) err = registry_release(c->handle[i], c->claim_gen[i]);
+        if (!err) c->handle[i] = -1;
+    }
+    klog("[i8042] handback cause=%d restore=%d keyboard_enable=%d release=%d config=%02x",
+         cause, restore, keyboard, err, config_known ? c->stats.initial_config & ~DISABLED : 0xffu);
+    if (err) { quarantine(c, cause); return; }
+    c->stats.handback = true;
+    c->stats.handback_error = restore ? restore : keyboard;
+    c->stats.last_error = cause;
+}
+
+/* fx-e500in combined round (review IN-1): native-first commits only after
+ * the interrupts are proven to arrive. The archived 0.8 record R17
+ * (notebook-input-boot-policy.md) saw the direct-controller backend on the
+ * Armada E500 acknowledge every command and then deliver no input at all
+ * (IRQ1/IRQ12 unmasked, vectors stable, status 3Ch): polled setup cannot
+ * see that. Linux i8042_check_aux() (drivers/input/serio/i8042.c) proves
+ * AUX delivery the same way before it trusts the port: with a temporary
+ * handler on IRQ12 it writes I8042_CMD_AUX_LOOP (D3h) and waits for the
+ * echo to raise the interrupt ("Testing AUX port ... no IRQ"). Here both
+ * lines: D2h (write keyboard output buffer) must raise IRQ1 with an
+ * untagged A5h, D3h (write auxiliary output buffer) IRQ12 with a tagged
+ * 5Ah. The stage runs with the final CTR (IRQ bits on) and both devices
+ * still disabled (F5), so no scan code or packet can race the echo; the
+ * lines are masked again before the regular IRQ path is attached. Any
+ * failure, silence included, hands the controller back to the firmware. */
+static volatile unsigned loop_hits[2];
+static volatile uint8_t loop_byte[2], loop_status[2];
+static void loop_capture(unsigned line)
+{
+    uint8_t status = read_port(native_storage, STATUS_PORT);
+    if (!(status & OBF)) return;
+    loop_status[line] = status;
+    loop_byte[line] = read_port(native_storage, DATA_PORT);
+    loop_hits[line]++;
+}
+static void loop_irq1(struct trap_frame *tf) { (void)tf; loop_capture(0); }
+static void loop_irq12(struct trap_frame *tf) { (void)tf; loop_capture(1); }
+static int loop_one(struct controller *c, bool aux, uint64_t end)
+{
+    unsigned line = aux ? 1u : 0u;
+    uint8_t value = aux ? 0x5A : 0xA5;
+    init_command(c, aux ? 0xD3 : 0xD2);
+    struct poll_deadline d = limit(c, end, I8042_REPLY_MS);
+    int err = drain(c, &d, true);
+    /* A byte latched before the lines were unmasked has been taken by the
+     * temporary handlers or the drain: only the echo counts. */
+    loop_hits[0] = loop_hits[1] = 0;
+    if (!err) err = write_when_ready(c, &d, STATUS_PORT, aux ? 0xD3 : 0xD2);
+    if (!err) err = controller_ack_drain(c, &d);
+    if (!err) err = write_when_ready(c, &d, DATA_PORT, value);
+    while (!err && !loop_hits[line] && !loop_hits[line ^ 1u]) {
+        err = poll_check(c, &d);
+        if (!err) poll_pause(c, &d);
+    }
+    if (!err && (loop_hits[line ^ 1u] || loop_byte[line] != value || !(loop_status[line] & AUX) != !aux))
+        err = -I8042_EIO;
+    return err;
+}
+static int irq_proof(struct controller *c, uint64_t end)
+{
+    loop_hits[0] = loop_hits[1] = 0;
+    uint32_t f = irq_save();
+    irq_set_handler(1, loop_irq1);
+    irq_set_handler(12, loop_irq12);
+    irq_restore(f);
+    pic_unmask(1);
+    pic_unmask(12);
+    int err = loop_one(c, false, end);
+    if (!err) err = loop_one(c, true, end);
+    pic_mask(1);
+    pic_mask(12);
+    f = irq_save();
+    irq_set_handler(1, 0);
+    irq_set_handler(12, 0);
+    irq_restore(f);
+    klog("[i8042] irq_proof irq1=%u irq12=%u kbd=%02x/%02x aux=%02x/%02x result=%d",
+         loop_hits[0], loop_hits[1], loop_byte[0], loop_status[0], loop_byte[1], loop_status[1], err);
+    return err;
+}
+
 int i8042_init(void)
 {
     if (!native_storage) return -ENOMEM;
@@ -1760,15 +1941,25 @@ int i8042_init(void)
     /* IBM controller command-byte bits 0/1 gate IRQs; AD/A7 inhibit the
      * interfaces. Keep PIC lines open across clean stop/reactivation. */
     uint8_t cfg = 0, reply = 0;
-    init_begin(native_storage, I8042_INIT_FLUSH, 0xAD);
-    err = init_ctl_write(native_storage, 0xAD, end);
-    if (!err) err = init_ctl_write(native_storage, 0xA7, end);
-    if (!err) err = init_idle(native_storage, end);
-    init_finish(native_storage, err);
+    bool native_first = drivers_input_native_first && drivers_input_native_first();
+    bool config_known = false, kbd_off = false;
+    if (native_first) {
+        init_begin(native_storage, I8042_INIT_FLUSH, 0x00);
+        err = presence_check(native_storage);
+        init_finish(native_storage, err);
+    }
+    if (!err) {
+        init_begin(native_storage, I8042_INIT_FLUSH, 0xAD);
+        err = init_ctl_write(native_storage, 0xAD, end);
+        if (!err) err = init_ctl_write(native_storage, 0xA7, end);
+        if (!err) err = init_idle(native_storage, end);
+        init_finish(native_storage, err);
+    }
     if (!err) {
         init_begin(native_storage, I8042_INIT_CONFIG_READ, 0x20);
         err = init_config_read(native_storage, &cfg, end);
         native_storage->stats.initial_config = cfg;
+        config_known = !err;
         init_finish(native_storage, err);
     }
     cfg = (cfg | DISABLED) & ~(IRQ_BITS | TRANSLATE);
@@ -1814,6 +2005,7 @@ int i8042_init(void)
     if (!err) {
         init_begin(native_storage, I8042_INIT_RESET_KBD, 0xF5);
         err = init_device(native_storage, false, 0xF5, end, 0); /* disable scanning */
+        kbd_off = !err;
         if (!err) err = init_device(native_storage, false, 0xF0, end, 0);
         if (!err) err = init_device(native_storage, false, 0x02, end, 0); /* raw set 2 */
         init_finish(native_storage, err);
@@ -1856,9 +2048,15 @@ int i8042_init(void)
             err = registry_activate(native_storage->handle[i], native_storage->claim_gen[i]);
         init_finish(native_storage, err);
     }
+    if (!err && native_first) {
+        init_begin(native_storage, I8042_INIT_IRQ_PROOF, 0xD2);
+        err = irq_proof(native_storage, end);
+        init_finish(native_storage, err);
+    }
     if (!err) {
         init_begin(native_storage, I8042_INIT_RESET_KBD, 0xF4);
         err = init_device(native_storage, false, 0xF4, end, 0);
+        if (!err) kbd_off = false;
         init_finish(native_storage, err);
     }
     if (!err) {
@@ -1871,7 +2069,8 @@ int i8042_init(void)
         err = init_idle(native_storage, end);
         init_finish(native_storage, err);
     }
-    if (err) quarantine(native_storage, err);
+    if (err && native_first) handback(native_storage, err, config_known, kbd_off);
+    else if (err) quarantine(native_storage, err);
     else {
         uint32_t f = irq_save();
         native_storage->accepting = native_storage->stats.active = true;

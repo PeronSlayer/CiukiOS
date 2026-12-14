@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -191,8 +192,346 @@ void du_init(struct du_ui *u, uint32_t *pixels, int width, int height)
     u->focus = u->capture = u->hover = u->menu = u->popup_owner = -1;
     u->input_double_ms=500;u->input_blink_ms=530;u->input_wheel_lines=3;u->input_caret_on=1;
     u->last_click_widget = -1; u->focused_window = 1; u->dirty = 1; u->help_tip.widget = -1;
+    u->design_width = width; u->design_height = height;
 }
 
+/* fx-resize: how far an edge with a share of `pm` thousandths of the growth since du_init sits from where it was
+ * built, for a client area `now` wide (or high). Rounded to the nearest pixel from the fixed reference, so a
+ * sequence of resizes never accumulates rounding: each step moves the edge by the difference of two such offsets. */
+static int span_offset(int pm, int now, int design)
+{
+    long long d = (long long)(now - design) * pm;
+    return (int)(d >= 0 ? (d + DU_SPAN_FULL / 2) / DU_SPAN_FULL : -((-d + DU_SPAN_FULL / 2) / DU_SPAN_FULL));
+}
+static short anchor_span(unsigned anchors, unsigned low, unsigned high, int far)
+{
+    /* The plain anchors as shares: only the far side follows the window fully; both sides stretch. */
+    if ((anchors & high) && (anchors & low)) return far ? DU_SPAN_FULL : 0;
+    return (anchors & high) ? DU_SPAN_FULL : 0;
+}
+void du_span(struct du_widget *w, int left, int right, int top, int bottom)
+{
+    if (!w) return;
+    int v[4] = {left, right, top, bottom};
+    if (!w->span_set) {
+        w->span[0] = anchor_span(w->anchors, DU_ANCHOR_LEFT, DU_ANCHOR_RIGHT, 0);
+        w->span[1] = anchor_span(w->anchors, DU_ANCHOR_LEFT, DU_ANCHOR_RIGHT, 1);
+        w->span[2] = anchor_span(w->anchors, DU_ANCHOR_TOP, DU_ANCHOR_BOTTOM, 0);
+        w->span[3] = anchor_span(w->anchors, DU_ANCHOR_TOP, DU_ANCHOR_BOTTOM, 1);
+    }
+    for (int k = 0; k < 4; k++) {
+        if (v[k] < 0) continue;
+        w->span[k] = (short)(v[k] > DU_SPAN_FULL ? DU_SPAN_FULL : v[k]);
+    }
+    w->span_set = 1;
+}
+void du_share(struct du_ui *u, int axis, const int *ids, unsigned count, int from, int to)
+{
+    long long total = 0, before = 0;
+    for (unsigned k = 0; k < count; k++) {
+        const struct du_widget *w = du_get(u, ids[k]);
+        if (w) total += axis == DU_AXIS_X ? w->box.w : w->box.h;
+    }
+    if (total <= 0) return;
+    for (unsigned k = 0; k < count; k++) {
+        struct du_widget *w = du_get(u, ids[k]);
+        if (!w) continue;
+        int size = axis == DU_AXIS_X ? w->box.w : w->box.h;
+        int lo = from + (int)(((long long)(to - from) * before + total / 2) / total);
+        before += size;
+        int hi = from + (int)(((long long)(to - from) * before + total / 2) / total);
+        if (axis == DU_AXIS_X) du_span(w, lo, hi, -1, -1);
+        else du_span(w, -1, -1, lo, hi);
+    }
+}
+void du_follow(struct du_ui *u, int id, int parent, int axis)
+{
+    struct du_widget *w = du_get(u, id), *p = du_get(u, parent);
+    if (!w || !p) return;
+    if (!p->span_set) du_span(p, -1, -1, -1, -1);   /* the parent's anchors as spans */
+    if (axis == DU_AXIS_X) du_span(w, p->span[0], p->span[1], -1, -1);
+    else du_span(w, -1, -1, p->span[2], p->span[3]);
+}
+void du_anchor(struct du_ui *u, int id, unsigned anchors)
+{
+    struct du_widget *w = du_get(u, id);
+    if (w) { w->anchors = anchors; w->span_set = 0; }
+}
+
+/* The widgets' anchors and spans applied for a client area that goes from ow x oh to width x height. */
+static void relayout(struct du_ui *u, int ow, int oh, int width, int height)
+{
+    int dx = width - ow, dy = height - oh, dw = u->design_width, dh = u->design_height;
+    for (unsigned i = 0; i < u->count; i++) {
+        struct du_widget *w = &u->widgets[i];
+        if (w->span_set) {
+            int l = span_offset(w->span[0], width, dw) - span_offset(w->span[0], ow, dw);
+            int r = span_offset(w->span[1], width, dw) - span_offset(w->span[1], ow, dw);
+            int t = span_offset(w->span[2], height, dh) - span_offset(w->span[2], oh, dh);
+            int b = span_offset(w->span[3], height, dh) - span_offset(w->span[3], oh, dh);
+            w->box.x += l; w->box.w += r - l; w->box.y += t; w->box.h += b - t;
+            continue;
+        }
+        if (w->anchors & DU_ANCHOR_RIGHT) {
+            if (w->anchors & DU_ANCHOR_LEFT) w->box.w += dx;
+            else w->box.x += dx;
+        }
+        if (w->anchors & DU_ANCHOR_BOTTOM) {
+            if (w->anchors & DU_ANCHOR_TOP) w->box.h += dy;
+            else w->box.y += dy;
+        }
+    }
+}
+void du_relayout(struct du_ui *u, int from_w, int from_h)
+{
+    if (u) relayout(u, from_w, from_h, u->canvas.width, u->canvas.height);
+}
+static int auto_stretch_x(enum du_kind k)
+{
+    return k == DU_LABEL || k == DU_EDIT || k == DU_COMBO || k == DU_LISTVIEW || k == DU_TREE || k == DU_TEXTAREA ||
+           k == DU_GROUP || k == DU_SEPARATOR || k == DU_PROGRESS || k == DU_TRACKBAR || k == DU_HEADER || k == DU_GRAPH ||
+           k == DU_CHECKBOX || k == DU_RADIO || k == DU_CANVAS || k == DU_STATUS;
+}
+static int auto_stretch_y(enum du_kind k)
+{ return k == DU_LISTVIEW || k == DU_TREE || k == DU_TEXTAREA || k == DU_GROUP || k == DU_CANVAS || k == DU_GRAPH; }
+static int auto_inside(struct du_rect in, struct du_rect out)
+{ return in.x >= out.x && in.y >= out.y && in.x + in.w <= out.x + out.w && in.y + in.h <= out.y + out.h; }
+static int auto_grower(const struct du_ui *u, const struct du_widget *w)
+{
+    if (auto_stretch_y(w->kind) && w->kind != DU_GROUP) return 1;
+    if (w->kind != DU_GROUP) return 0;
+    for (unsigned k = 0; k < u->count; k++) {   /* a group box grows with a list, tree or text it holds */
+        const struct du_widget *o = &u->widgets[k];
+        if (o != w && !o->hidden && o->kind != DU_GROUP && auto_stretch_y(o->kind) && auto_inside(o->box, w->box)) return 1;
+    }
+    return 0;
+}
+/* A container's rule as plain anchors (a span counts when its edge follows the window fully). */
+static unsigned auto_rule(const struct du_widget *c, const unsigned *rule, int index)
+{
+    if (index >= 0) return rule[index];
+    if (!c->span_set) return c->anchors;
+    unsigned a = 0;
+    if (c->span[1] >= DU_SPAN_FULL) a |= c->span[0] >= DU_SPAN_FULL ? DU_ANCHOR_RIGHT : DU_ANCHOR_GROW_X;
+    if (c->span[3] >= DU_SPAN_FULL) a |= c->span[2] >= DU_SPAN_FULL ? DU_ANCHOR_BOTTOM : DU_ANCHOR_GROW_Y;
+    return a;
+}
+/* The share of the growth (thousandths) an edge at `e` takes inside a container spanning lo..hi whose edges take
+ * cl and cr. */
+static int auto_pm(int e, int lo, int hi, int cl, int cr)
+{
+    if (hi <= lo) return cl;
+    long long f = ((long long)(e - lo) * DU_SPAN_FULL + (hi - lo) / 2) / (hi - lo);
+    if (f < 0) f = 0;
+    if (f > DU_SPAN_FULL) f = DU_SPAN_FULL;
+    return cl + (int)(((long long)(cr - cl) * f + DU_SPAN_FULL / 2) / DU_SPAN_FULL);
+}
+static int auto_find(int *parent, int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; }
+/* The bottom of a container, after the per-control rules (fx-resize review of the maximised Control Panel pages):
+ *   - a bottom band (the controls within DU_AUTO_EDGE of the container's bottom and the rows stacked on them)
+ *     that the page set apart from the content above it by at least two DU_AUTO_EDGE follows the bottom, as a
+ *     page's lone Refresh under a short list does; a band touching the form stays with it;
+ *   - a row moves together: a control level with one that follows the bottom (same top and bottom within 4 px,
+ *     the Refresh beside a page's Advanced...) follows it too;
+ *   - the controls inside a group box that now follows the bottom go with it.
+ * Only the controls du_auto_anchor decides (todo) change; a container that does not grow keeps its band. */
+#define AUTO_BAND_GAP (2 * DU_AUTO_EDGE)
+/* Fixed-width controls this close (12 px, the widest button gap the native pages use) form one cluster. */
+#define AUTO_CLUSTER 12
+static unsigned auto_container_rule(const struct du_ui *u, int ci, unsigned fa, const uint8_t *known, const unsigned *rule)
+{ return ci < 0 ? fa : known[ci] ? auto_rule(&u->widgets[ci], rule, -1) : rule[ci]; }
+static void auto_bottom_rows(struct du_ui *u, const struct du_widget *frame, unsigned fa, const uint8_t *todo,
+                             const uint8_t *pre, const uint8_t *known, const int *container, unsigned *rule)
+{
+    for (int ci = -1; ci < (int)u->count; ci++) {
+        if (ci >= 0 && !(todo[ci] || pre[ci] || known[ci])) continue;
+        if ((auto_container_rule(u, ci, fa, known, rule) & DU_ANCHOR_GROW_Y) != DU_ANCHOR_GROW_Y) continue;
+        const struct du_widget *c = ci >= 0 ? &u->widgets[ci] : frame;
+        int cbottom = c->box.y + c->box.h, top = INT_MAX;
+        for (unsigned i = 0; i < u->count; i++) {
+            const struct du_widget *w = &u->widgets[i];
+            if ((todo[i] || pre[i]) && container[i] == ci && cbottom - (w->box.y + w->box.h) <= DU_AUTO_EDGE &&
+                (rule[i] & DU_ANCHOR_GROW_Y) != DU_ANCHOR_GROW_Y && w->box.y < top) top = w->box.y;
+        }
+        if (top == INT_MAX) continue;
+        for (int grew = 1; grew; ) {   /* the rows stacked on the band (within 8 px) belong to it */
+            grew = 0;
+            for (unsigned i = 0; i < u->count; i++) {
+                const struct du_widget *w = &u->widgets[i];
+                if ((todo[i] || pre[i]) && container[i] == ci && w->box.y < top && w->box.y + w->box.h > top - 8 &&
+                    (rule[i] & DU_ANCHOR_GROW_Y) != DU_ANCHOR_GROW_Y) { top = w->box.y; grew = 1; }
+            }
+        }
+        int above = c->box.y;
+        for (unsigned i = 0; i < u->count; i++) {
+            const struct du_widget *w = &u->widgets[i];
+            if ((todo[i] || pre[i] || known[i]) && container[i] == ci && w->box.y < top && w->box.y + w->box.h > above)
+                above = w->box.y + w->box.h;
+        }
+        if (top - above < AUTO_BAND_GAP) continue;
+        for (unsigned i = 0; i < u->count; i++)
+            if (todo[i] && container[i] == ci && u->widgets[i].box.y >= top) rule[i] = (rule[i] & DU_ANCHOR_GROW_X) | DU_ANCHOR_BOTTOM;
+    }
+    for (int changed = 1; changed; ) {
+        changed = 0;
+        for (unsigned k = 0; k < u->count; k++) {
+            if (!todo[k] || (rule[k] & DU_ANCHOR_GROW_Y) == DU_ANCHOR_BOTTOM) continue;
+            const struct du_widget *w = &u->widgets[k];
+            int ck = container[k], move = 0;
+            if (ck >= 0 && (todo[ck] || pre[ck]) && (rule[ck] & DU_ANCHOR_GROW_Y) == DU_ANCHOR_BOTTOM) move = 1;
+            if ((rule[k] & DU_ANCHOR_GROW_Y) == 0)
+                for (unsigned i = 0; i < u->count && !move; i++) {
+                    const struct du_widget *o = &u->widgets[i];
+                    if (i != k && (todo[i] || pre[i]) && container[i] == ck && (rule[i] & DU_ANCHOR_GROW_Y) == DU_ANCHOR_BOTTOM &&
+                        abs(o->box.y - w->box.y) <= 4 && abs(o->box.y + o->box.h - w->box.y - w->box.h) <= 4) move = 1;
+                }
+            if (move) { rule[k] = (rule[k] & DU_ANCHOR_GROW_X) | DU_ANCHOR_BOTTOM; changed = 1; }
+        }
+    }
+}
+void du_auto_anchor(struct du_ui *u, int frame_id, unsigned first, unsigned mode)
+{
+    static struct du_widget client;   /* DU_AUTO_CLIENT: the client area itself, growing both ways */
+    struct du_widget *frame = frame_id == DU_AUTO_CLIENT ? &client : du_get(u, frame_id);
+    if (!frame) return;
+    if (frame == &client) {
+        memset(&client, 0, sizeof(client));
+        client.kind = DU_CANVAS; client.box = (struct du_rect){0, 0, u->canvas.width, u->canvas.height};
+        client.anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
+    }
+    int scale = (mode & DU_AUTO_SCALE) != 0;
+    uint8_t decided[DU_WIDGETS] = {0}, todo[DU_WIDGETS] = {0}, pre[DU_WIDGETS] = {0}, known[DU_WIDGETS] = {0};
+    unsigned rule[DU_WIDGETS] = {0};
+    int container[DU_WIDGETS], xs[DU_WIDGETS][2], parent[DU_WIDGETS];
+    for (unsigned i = 0; i < u->count; i++) {
+        const struct du_widget *w = &u->widgets[i];
+        int inside = i >= first && w != frame && !w->hidden && !w->span_set && auto_inside(w->box, frame->box);
+        container[i] = -1; parent[i] = (int)i; xs[i][0] = xs[i][1] = 0;
+        todo[i] = (uint8_t)(inside && !w->anchors);
+        /* A control the page anchored itself keeps its rule; DU_AUTO_SCALE places it across with the others. */
+        pre[i] = (uint8_t)(inside && w->anchors && scale);
+        decided[i] = (uint8_t)!(todo[i] || pre[i]);
+        /* A group box the page laid out with a span is a container with that share (du_span on the box). */
+        if (i >= first && w != frame && !w->hidden && w->span_set && auto_inside(w->box, frame->box)) {
+            known[i] = 1; xs[i][0] = w->span[0]; xs[i][1] = w->span[1];
+        }
+    }
+    /* The band a page's content uses inside the frame: its margins stay as built. */
+    int a = 0, b = 0, any = 0;
+    for (unsigned i = 0; i < u->count; i++) {
+        if (decided[i]) continue;
+        const struct du_widget *w = &u->widgets[i];
+        if (!any || w->box.x < a) a = w->box.x;
+        if (!any || w->box.x + w->box.w > b) b = w->box.x + w->box.w;
+        any = 1;
+    }
+    unsigned fa = auto_rule(frame, rule, -1);
+    int fl = 0, fr = (fa & DU_ANCHOR_RIGHT) ? DU_SPAN_FULL : 0;
+    if ((fa & DU_ANCHOR_RIGHT) && !(fa & DU_ANCHOR_LEFT)) fl = DU_SPAN_FULL;
+    /* Group boxes first, the largest first; then the lists that grow; then the rest: each control finds its
+     * innermost box, and the growing lists above it, already decided. */
+    for (int pass = 0; pass < 3; pass++)
+        for (;;) {
+            int pick = -1; long long area = -1;
+            for (unsigned i = 0; i < u->count; i++) {
+                const struct du_widget *w = &u->widgets[i];
+                if (decided[i]) continue;
+                int kind = w->kind == DU_GROUP ? 0 : auto_grower(u, w) ? 1 : 2;
+                if (kind != pass) continue;
+                long long ar = (long long)w->box.w * w->box.h;
+                if (ar > area) { area = ar; pick = (int)i; }
+            }
+            if (pick < 0) break;
+            struct du_widget *w = &u->widgets[pick];
+            const struct du_widget *c = frame; long long carea = -1; int ci = -1;
+            for (unsigned k = 0; k < u->count; k++) {
+                const struct du_widget *g = &u->widgets[k];
+                if ((int)k == pick || g->kind != DU_GROUP || g->hidden || !auto_inside(w->box, g->box) || !auto_inside(g->box, frame->box)) continue;
+                long long ar = (long long)g->box.w * g->box.h;
+                if (ar <= (long long)w->box.w * w->box.h || ((todo[k] || pre[k]) && !decided[k])) continue;
+                if (carea < 0 || ar < carea) { carea = ar; c = g; ci = (todo[k] || pre[k] || known[k]) ? (int)k : -1; }
+            }
+            container[pick] = ci;
+            unsigned ca = ci >= 0 && !known[ci] ? (pre[ci] ? c->anchors : rule[ci]) : auto_rule(c, rule, -1), r = 0;
+            int right = w->box.x + w->box.w, bottom = w->box.y + w->box.h, cright = c->box.x + c->box.w, cbottom = c->box.y + c->box.h;
+            /* Across (DU_AUTO_EDGE rule): the control at the container's growing right edge moves with it or stretches. */
+            if ((ca & DU_ANCHOR_RIGHT) && !(ca & DU_ANCHOR_LEFT)) r |= DU_ANCHOR_RIGHT;
+            else if ((ca & DU_ANCHOR_RIGHT) && cright - right <= DU_AUTO_EDGE)
+                r |= auto_stretch_x(w->kind) && w->box.x < c->box.x + c->box.w / 2 ? DU_ANCHOR_GROW_X : DU_ANCHOR_RIGHT;
+            /* Down: a list, tree or text reaching the bottom takes the new height; the controls below it at the
+             * bottom follow it down; a form without one keeps its rows together at the top. */
+            if ((ca & DU_ANCHOR_BOTTOM) && !(ca & DU_ANCHOR_TOP)) r |= DU_ANCHOR_BOTTOM;
+            else if ((ca & DU_ANCHOR_BOTTOM) && cbottom - bottom <= DU_AUTO_EDGE) {
+                if (pass < 2 && auto_grower(u, w) && w->box.y < c->box.y + c->box.h / 2) r |= DU_ANCHOR_GROW_Y;
+                /* A command button in the bottom right corner (a page's own OK, Cancel, Apply) stays there. */
+                else if (w->kind == DU_BUTTON && w->box.x + w->box.w / 2 >= c->box.x + c->box.w / 2) r |= DU_ANCHOR_BOTTOM;
+                else for (unsigned k = 0; k < u->count; k++) {
+                    const struct du_widget *g = &u->widgets[k];
+                    if (decided[k] && (todo[k] || pre[k]) && container[k] == ci && g->box.y + g->box.h <= w->box.y &&
+                        ((pre[k] ? g->anchors : rule[k]) & DU_ANCHOR_GROW_Y) == DU_ANCHOR_GROW_Y) { r |= DU_ANCHOR_BOTTOM; break; }
+                }
+            }
+            if (pre[pick]) r = (r & DU_ANCHOR_GROW_X) | (w->anchors & DU_ANCHOR_GROW_Y);   /* its own rule down */
+            rule[pick] = r;
+            /* DU_AUTO_SCALE, across: the control keeps its proportion inside its container (the page's band for
+             * the frame), so a box the page keeps in place keeps its content in place. */
+            int lo = ci >= 0 ? c->box.x : a, hi = ci >= 0 ? cright : b;
+            int cl = ci >= 0 ? xs[ci][0] : fl, cr = ci >= 0 ? xs[ci][1] : fr;
+            int l = auto_pm(w->box.x, lo, hi, cl, cr), rr = auto_pm(right, lo, hi, cl, cr);
+            if (hi - right <= DU_AUTO_EDGE) rr = cr;             /* at the container's end: with its edge */
+            unsigned across = pre[pick] ? w->anchors & DU_ANCHOR_GROW_X : 0;
+            /* A caption as wide as its text ("Slow", "Fast" under a slider) is placed like a button. */
+            int caption = w->kind == DU_LABEL && du_text_width(w->text) + 8 >= w->box.w;
+            if (across == DU_ANCHOR_RIGHT) l = rr;               /* the page moves it with the edge: keep its width */
+            else if (across == DU_ANCHOR_LEFT) rr = l;           /* the page keeps it in place */
+            else if (across == DU_ANCHOR_GROW_X) {}              /* the page stretches it */
+            else if (!auto_stretch_x(w->kind) || caption) {
+                if (w->box.x + w->box.w / 2 >= (lo + hi) / 2) l = rr; else rr = l;
+            }
+            xs[pick][0] = l; xs[pick][1] = rr;
+            decided[pick] = 1;
+        }
+    auto_bottom_rows(u, frame, fa, todo, pre, known, container, rule);
+    if (!scale) {
+        for (unsigned i = 0; i < u->count; i++) if (todo[i]) u->widgets[i].anchors = rule[i];
+        return;
+    }
+    /* Fixed-width controls side by side or stacked within AUTO_CLUSTER px of each other in one container (a row of
+     * buttons, colour swatches) move together, by the place of the cluster's nearer edge. */
+    for (unsigned i = 0; i < u->count; i++)
+        for (unsigned k = i + 1; k < u->count; k++) {
+            if (decided[i] && !(todo[i] || pre[i])) break;
+            if (!(todo[k] || pre[k]) || container[i] != container[k] || xs[i][0] != xs[i][1] || xs[k][0] != xs[k][1]) continue;
+            struct du_rect p = u->widgets[i].box, q = u->widgets[k].box;
+            if (p.x - AUTO_CLUSTER < q.x + q.w && q.x - AUTO_CLUSTER < p.x + p.w && p.y - AUTO_CLUSTER < q.y + q.h && q.y - AUTO_CLUSTER < p.y + p.h)
+                parent[auto_find(parent, (int)i)] = auto_find(parent, (int)k);
+        }
+    for (unsigned i = 0; i < u->count; i++) {
+        if (!(todo[i] || pre[i]) || xs[i][0] != xs[i][1]) continue;
+        int root = auto_find(parent, (int)i), lo = 0, hi = 0, members = 0;
+        for (unsigned k = 0; k < u->count; k++) {
+            if (!(todo[k] || pre[k]) || auto_find(parent, (int)k) != root) continue;
+            const struct du_widget *m = &u->widgets[k];
+            if (!members || m->box.x < lo) lo = m->box.x;
+            if (!members || m->box.x + m->box.w > hi) hi = m->box.x + m->box.w;
+            members++;
+        }
+        if (members < 2) continue;
+        int ci = container[i];
+        const struct du_widget *c = ci >= 0 ? &u->widgets[ci] : frame;
+        int clo = ci >= 0 ? c->box.x : a, chi = ci >= 0 ? c->box.x + c->box.w : b;
+        int cl = ci >= 0 ? xs[ci][0] : fl, cr = ci >= 0 ? xs[ci][1] : fr;
+        int at = (lo + hi) / 2 >= (clo + chi) / 2 ? auto_pm(hi, clo, chi, cl, cr) : auto_pm(lo, clo, chi, cl, cr);
+        if (chi - hi <= DU_AUTO_EDGE && (lo + hi) / 2 >= (clo + chi) / 2) at = cr;
+        xs[i][0] = xs[i][1] = at;
+    }
+    for (unsigned i = 0; i < u->count; i++) {
+        if (!(todo[i] || pre[i])) continue;
+        int top = (rule[i] & DU_ANCHOR_BOTTOM) && !(rule[i] & DU_ANCHOR_TOP) ? DU_SPAN_FULL : 0;
+        int bot = rule[i] & DU_ANCHOR_BOTTOM ? DU_SPAN_FULL : 0;
+        du_span(&u->widgets[i], xs[i][0], xs[i][1], top, bot);
+    }
+}
 void du_resize(struct du_ui *u, uint32_t *pixels, int width, int height)
 {
     int dx = width - u->canvas.width, dy = height - u->canvas.height;
@@ -207,15 +546,9 @@ void du_resize(struct du_ui *u, uint32_t *pixels, int width, int height)
         struct du_widget *w = &u->widgets[i];
         w->pressed = w->hot = 0; w->drag = 0;
         if (w->kind == DU_TEXTAREA && w->data) du_ta_mouse_up(w->data);
-        if (w->anchors & DU_ANCHOR_RIGHT) {
-            if (w->anchors & DU_ANCHOR_LEFT) w->box.w += dx;
-            else w->box.x += dx;
-        }
-        if (w->anchors & DU_ANCHOR_BOTTOM) {
-            if (w->anchors & DU_ANCHOR_TOP) w->box.h += dy;
-            else w->box.y += dy;
-        }
     }
+    relayout(u, u->canvas.width, u->canvas.height, width, height);
+    (void)dx; (void)dy;
     u->canvas = (struct du_canvas){pixels, width, height, {0, 0, width, height}};
     if (u->layout) u->layout(u, u->user);
     /* Centre the modal panel on its resized owner, retaining its controls. */
@@ -275,7 +608,7 @@ void du_control_help(struct du_widget *w)
     case DU_RADIO: tip=w->text[0] ? w->text : _("Choice"); help=_("Select this choice. Only one choice in this group can be selected."); break;
     case DU_TABS: tip=_("Pages"); help=_("Select a tab to show its page. Use Left and Right to move between tabs."); break;
     case DU_SCROLLBAR: tip=_("Scroll"); help=_("Drag the thumb or click an arrow to move through the contents. Click beside the thumb to move a page."); break;
-    case DU_SPLITTER: tip=_("Resize panes"); help=_("Drag this divider to change the size of the neighbouring panes."); break;
+    case DU_SPLITTER: tip=_("Resize panes"); help=_("Drag this divider to change the size of the neighboring panes."); break;
     case DU_PROGRESS: tip=_("Progress"); help=_("Shows how much of the current operation has finished."); break;
     case DU_GRAPH: tip=_("History"); help=_("Shows how the measured value changes over time."); break;
     case DU_CANVAS: tip=_("Work area"); help=_("This is the program's work area. Press F1 for the program's tools and keyboard commands."); break;
@@ -1219,7 +1552,40 @@ static unsigned status_panels(const struct du_widget *w, int *width, const char 
         if (spare[i] > 0) { unsigned g = (unsigned)spare[i] < take ? (unsigned)spare[i] : take; width[i] -= (int)g; take -= g; }
     return n;
 }
-static void draw_status(struct du_canvas *c, const struct du_widget *w)
+/* fx-resize: the size grip of a status bar (SBARS_SIZEGRIP). Windows Interface Guidelines (1995), chapter 6 "Size
+ * Grip": "if you include a status bar in the window, display the size grip at the far corner of the status bar
+ * instead. Never display the size grip in both locations at the same time." Wine 10.0 comctl32 status.c
+ * (STATUSBAR_Refresh) draws it only while the parent is not maximised, in a box SM_CXVSCROLL + 1 wide; the drawing
+ * is user32 uitools.c DFCS_SCROLLSIZEGRIP at 16 px: three ridges at 12, 8 and 4 pixels from the corner, each one
+ * highlight diagonal and two shadow diagonals. The desktop's frame corner sizes the window under all of it
+ * (apps/desktop DESK_CLIENT_GRIP must equal DU_GRIP). */
+#define DU_GRIP 13
+struct du_rect du_status_grip(const struct du_ui *u, const struct du_widget *w)
+{
+    struct du_rect none = {0, 0, 0, 0};
+    if (!u || !w || w->kind != DU_STATUS || w->hidden || !u->sizable || u->zoomed) return none;
+    struct du_rect b = w->box;
+    if (b.x + b.w != u->canvas.width || b.y + b.h != u->canvas.height || b.w < 2 * DU_GRIP || b.h < 8) return none;
+    int side = b.h - 2 < DU_GRIP ? b.h - 2 : DU_GRIP;
+    return (struct du_rect){b.x + b.w - side, b.y + b.h - side, side, side};
+}
+static void draw_grip(struct du_canvas *c, struct du_rect g)
+{
+    int right = g.x + g.w - 1, bottom = g.y + g.h - 1;
+    for (int ridge = 12; ridge >= 4; ridge -= 4)
+        for (int k = 0; k < 3; k++) {
+            int i = ridge - k;
+            if (i >= g.w) continue;
+            uint32_t ink = k ? DU_SHADOW : DU_HILITE;
+            for (int dx = 0; dx <= i; dx++) {
+                int x = right - dx, y = bottom - (i - dx);
+                if (x >= c->clip.x && y >= c->clip.y && x < c->clip.x + c->clip.w && y < c->clip.y + c->clip.h &&
+                    x >= 0 && y >= 0 && x < c->width && y < c->height && y >= g.y && x >= g.x)
+                    c->pixels[(size_t)y * (size_t)c->width + (size_t)x] = ink;
+            }
+        }
+}
+static void draw_status(struct du_ui *u, struct du_canvas *c, const struct du_widget *w)
 {
     struct du_rect b = w->box; int x = b.x;
     int platinum = desk_theme->control_style == DESK_CONTROLS_PLATINUM;
@@ -1243,6 +1609,8 @@ static void draw_status(struct du_canvas *c, const struct du_widget *w)
         c->clip = old;
         x += width;
     }
+    struct du_rect grip = du_status_grip(u, w);
+    if (grip.w) draw_grip(c, grip);
 }
 
 static void draw_progress(struct du_canvas *c, const struct du_widget *w)
@@ -1660,7 +2028,7 @@ void du_draw_widget(struct du_ui *u, struct du_widget *w, int focused)
     case DU_LISTVIEW: du_draw_list(c, w, focused, u->focused_window); break;
     case DU_TREE: du_draw_tree(c, w, focused, u->focused_window); break;
     case DU_SCROLLBAR: { struct du_sb s = widget_sb(w); du_sb_draw(c, &s, w->pressed && w->hot ? w->drag : 0); break; }
-    case DU_STATUS: draw_status(c, w); break;
+    case DU_STATUS: draw_status(u, c, w); break;
     case DU_SPLITTER: du_fill(c, w->box, DU_FACE); break;
     case DU_PROGRESS: draw_progress(c, w); break;
     case DU_TABS: draw_tabs(c, w, focused && u->focused_window); break;
@@ -1968,21 +2336,21 @@ void du_render(struct du_ui *u)
         struct du_rect repaint=rects[n];
         du_region_add(u->frames,&u->frame_count,repaint);
         struct du_rect holes[4]; unsigned hole_count=0;
-        for (unsigned i=0;i<u->count && hole_count<4;i++) {
+        for (unsigned i=0;i<u->count && !u->dialog_only && hole_count<4;i++) {
             const struct du_widget *w=&u->widgets[i];
             if (!w->hidden && (w->kind==DU_LISTVIEW || w->kind==DU_TREE) && w->box.w>0 && w->box.h>0) holes[hole_count++]=w->box;
         }
         c->clip=repaint; fill_face(c,repaint,holes,hole_count);
-        for (unsigned i=0;i<u->count;i++) {
+        for (unsigned i=0;i<u->count && !u->dialog_only;i++) {
             struct du_widget *w=&u->widgets[i];
             if (w->hidden) continue;
             c->clip=du_intersection(repaint,w->box);
             if (c->clip.w>0 && c->clip.h>0) du_draw_widget(u,w,u->focus==(int)i && (!u->dialog.kind || owned));
         }
         c->clip=repaint;
-        if (u->paint) u->paint(u,u->user);
-        c->clip=repaint;du_draw_masked_caret(u);
-        c->clip=repaint; du_draw_menus(u);
+        if (!u->dialog_only && u->paint) u->paint(u,u->user);
+        c->clip=repaint; if (!u->dialog_only) du_draw_masked_caret(u);
+        c->clip=repaint; if (!u->dialog_only) du_draw_menus(u);
         if (!u->dialog_owned) {
             /* fx-owned-dialogs-2: the dialogs below the current one first,
              * inactive, then the current one above them. */
@@ -2423,6 +2791,8 @@ static void key_down(struct du_ui *u, unsigned code)
         if (u->modifiers & DU_SHIFT) { du_context_help(u, 1); return; }
         if (help_key(u)) return;
     }
+    /* fx-explorerkeys: the application's own translation first (deskui.h key_filter). */
+    if (u->key_filter && u->key_filter(u, code, u->key_filter_ctx)) return;
     if (u->combo_open) { du_combo_overlay_key(u, code); return; }
     if (u->menu >= 0 || u->popup) {
         if (u->popup && du_dialog_active(u)) du_dialog_menu_key(u, code); else du_menu_key(u, code);
@@ -2484,6 +2854,21 @@ static void key_down(struct du_ui *u, unsigned code)
     for(unsigned k=0;k<characters;k++)
         du_emit(u,(struct du_event){.type=DU_EV_KEY,.id=f ? f->id : 0,.key=code,
             .ch=u->input_text_ready ? u->input_text[k] : du_key_char(u,code)});
+}
+
+void du_key_replay(struct du_ui *u, unsigned code, unsigned modifiers, int altgr, const unsigned *text, unsigned count)
+{
+    if (!u || code > 0x200 || count > 2 || (!code && !count)) return;
+    unsigned saved_modifiers = u->modifiers, saved_ready = u->input_text_ready, saved_count = u->input_text_count;
+    unsigned saved_text[2] = {u->input_text[0], u->input_text[1]};
+    uint8_t saved_altgr = u->keys[DU_KEY_RALT];
+    u->modifiers = modifiers & (DU_SHIFT | DU_CTRL | DU_ALT); u->keys[DU_KEY_RALT] = (uint8_t)(altgr != 0);
+    u->input_text_ready = count != 0; u->input_text_count = count;
+    for (unsigned k = 0; k < count; k++) u->input_text[k] = text[k];
+    key_down(u, code);
+    u->modifiers = saved_modifiers; u->keys[DU_KEY_RALT] = saved_altgr;
+    u->input_text_ready = saved_ready; u->input_text_count = saved_count;
+    u->input_text[0] = saved_text[0]; u->input_text[1] = saved_text[1];
 }
 
 void du_input(struct du_ui *u, const struct ciuki_input_event *e)

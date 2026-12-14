@@ -721,6 +721,61 @@ static void flip_frames(void)
            "revoke back at row 0, captures read the shown page, a panic shows row 0 (engine) or mirrors it (vbe)\n",method);
 }
 
+#ifndef FLIP_VBE_FIXTURE
+static unsigned flip_wc_mode, flip_wc_maps;
+static uint8_t *flip_wc_view(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    (void)ctx; flip_wc_maps++;
+    const struct fb_device *f=fbdev_get();
+    *first=f->height; *end=2*f->height+32; *pitch=f->pitch+(flip_wc_mode==2 ? 4u : 0u);
+    return flip_wc_mode==1 ? NULL : flip_vram;
+}
+static bool flip_wc_ready(void *ctx) { (void)ctx; return flip_wc_mode!=3; }
+static int flip_wc_sync(void *ctx) { (void)ctx; return flip_wc_mode==3 ? -EIO : 0; }
+static void flip_wc_frames(void)
+{
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,s,1);
+    const struct fb_device *f=fbdev_get();
+    flip_vram=calloc(1,(size_t)f->pitch*(f->height+32));assert(flip_vram);
+    struct accel_ops engine=fake_engine;
+    engine.offscreen_cpu=flip_wc_view;engine.cpu_ready=flip_wc_ready;engine.sync=flip_wc_sync;
+    acceleration=&engine;
+    flip_wc_mode=flip_wc_maps=flip_writes=flip_calls=flip_row_shown=0;
+    uint64_t before=offscreen_cpu_bytes;
+    fill_source();assert(!present(0,0));reference(NULL);
+    assert(flip_wc_maps && !flip_writes && offscreen_cpu_bytes-before==640u*480u*2u);
+    same_page(flip_row_shown,"WC hidden page");
+    assert(!present_damage(2,3,7,9));same_page(flip_row_shown,"CPU visible page");
+    before=offscreen_cpu_bytes;
+    assert(!present_damage(10,11,5,6));same_page(flip_row_shown,"WC damage union");
+    assert(offscreen_cpu_bytes>before && offscreen_cpu_bytes-before<640u*480u*2u && !flip_writes);
+    /* No alias or an inconsistent alias refuses before any pixel, then
+     * the family's existing host-data writer handles the exact rectangle. */
+    for (unsigned mode=1;mode<=2;mode++) {
+        uint32_t hidden=flip_row_shown ? 0 : f->height;
+        if (!hidden) {assert(!present_damage(20,21,3,4));hidden=f->height;}
+        flip_wc_mode=mode;
+        unsigned writes=flip_writes;
+        assert(!present_damage(22,23,3,4) && flip_writes>writes);
+        same_page(flip_row_shown,"WC clean refusal, engine fallback");
+    }
+    if (!flip_row_shown) {flip_wc_mode=0;assert(!present_damage(25,26,3,4));}
+    assert(flip_row_shown);assert(!present_damage(30,31,3,4));assert(!flip_row_shown);
+    /* Failed idle proof: no engine replay, no flip, no writes. Retry still
+     * reconstructs the page from the application's accumulated damage. */
+    flip_wc_mode=3;unsigned writes=flip_writes,calls=flip_calls;
+    before=offscreen_cpu_bytes;
+    fill_damage(40,41,3,4);
+    assert(present(pack(41,40),pack(4,3))==EIO);
+    assert(flip_writes==writes && flip_calls==calls && offscreen_cpu_bytes==before);
+    flip_wc_mode=0;
+    assert(!present(pack(41,40),pack(4,3)));reference(NULL);same_page(flip_row_shown,"WC retry");
+    unlease();free(flip_vram);flip_vram=0;acceleration=NULL;
+    puts("PASS fx-hlaccel flip uploads: qualified WC, bounded damage, engine fallback only before writes, failed idle never replayed");
+}
+#endif
+
 /* fx-hlplay round 5: the refresh period a flipped frame waits out is the
  * mode's own: the programmed CRTC timing, else two measured vertical
  * retraces (the engine's wait_vblank; two VBE 4F07h BL=80h calls), else the
@@ -1441,6 +1496,53 @@ static void soft_cursor(void)
         fbdev_render3d_leave();
         cursor_page_is(0,"paid at the claim's release");
         assert(!lsc.owed && lsc.stats.paid==paid+2 && lsc.stats.errors==errors);
+        /* fx-q3scanout (owner decision 2026-12-04): the front buffer of an
+         * exclusive full-screen GL client is the scanout, so its swap is a
+         * queued engine copy over the whole screen that no PRESENT precedes
+         * (fbdev_lease_cursor_exclude comes later, at the presentation). The
+         * owner says so inside the claim that queued it
+         * (fbdev_render3d_scanout_written): the pointer's saved pixels are
+         * dropped unrestored and the pointer is owed. Without that, the
+         * presentation's exclusion put the previous frame's pixels back over
+         * the new frame under the pointer. */
+        {
+            const struct fb_device *f=fbdev_get();
+            const size_t size=(size_t)f->pitch*f->height;
+            unsigned excludes=lsc.stats.excludes, owed=lsc.stats.deferred, settled=lsc.stats.paid, faults=lsc.stats.errors;
+            assert(!fbdev_render3d_enter(held.generation));
+            fbdev_render3d_park_screen(true); fbdev_render3d_park();
+            cursor_on=true; cursor_page_is(0,"shown before the swap"); assert(lsc.page[0].drawn);
+            /* The client's control: a swap to the scanout, a frame that differs everywhere. */
+            assert(!fbdev_render3d_resume(held.generation));
+            for (size_t i=0;i<size;i++) expected[i]^=0x10;
+            memcpy(f->mapped,expected,size);                       /* the engine's copy lands */
+            fbdev_render3d_scanout_written();
+            assert(!lsc.page[0].drawn && lsc.owed && lsc.stats.excludes==excludes+1 && lsc.stats.deferred==owed+1);
+            fbdev_render3d_park_screen(false); fbdev_render3d_park();   /* the swap not proven complete */
+            cursor_on=false; cursor_page_is(0,"the swap's frame, the pointer owed");
+            /* The swap is proven complete: the proven park draws the pointer over the new frame. */
+            assert(!fbdev_render3d_resume(held.generation));
+            fbdev_render3d_park_screen(true); fbdev_render3d_park();
+            cursor_on=true; cursor_page_is(0,"over the new frame at the proven park");
+            assert(!lsc.owed && lsc.stats.paid==settled+1 && lsc.stats.errors==faults);
+            /* The presentation (a publish: no copy) after the swap completed: its exclusion puts back the new
+             * frame's own pixels, never the frame before (the saved pixels the swap made stale were dropped). */
+            fbdev_lease_cursor_exclude(held.generation);
+            cursor_on=false; cursor_page_is(0,"no pixel of the frame before under the pointer");
+            fbdev_lease_cursor_include(held.generation);
+            cursor_on=true; cursor_page_is(0,"back after the presentation"); assert(lsc.stats.errors==faults);
+            assert(!fbdev_render3d_resume(held.generation));
+            fbdev_render3d_leave();
+            /* (the fixture's frame as it was: pointer off the screen, both images back, pointer on again) */
+            fbdev_lease_cursor_exclude(held.generation);
+            cursor_on=false; cursor_page_is(0,"excluded");
+            for (size_t i=0;i<size;i++) expected[i]^=0x10;
+            memcpy(f->mapped,expected,size);
+            fbdev_lease_cursor_include(held.generation);
+            cursor_on=true; cursor_page_is(0,"restored fixture frame"); assert(lsc.stats.errors==faults);
+            puts("PASS fx-q3scanout lease pointer: a swap to the scanout queued inside the claim drops the saved pixels unrestored, "
+                 "the proven park draws the pointer over the new frame, the presentation puts back that frame's pixels");
+        }
         /* An engine request is still refused under a parked claim. */
         assert(!fbdev_render3d_enter(held.generation));
         fbdev_render3d_park_screen(true); fbdev_render3d_park();
@@ -1485,7 +1587,8 @@ static void soft_cursor(void)
     memcpy(cursor_argb,colour,sizeof(colour)); cursor_w=24; cursor_h=20; cursor_x=250; cursor_y=120; cursor_on=true;
     assert(lsc.sw && hwc.hides==hides+1 && !hwc.shown); cursor_page_is(0,"colour replaces the hardware cursor");
     assert(!fbdev_accel_request(&set)); cursor_on=false;
-    assert(!lsc.sw && hwc.sets==2 && hwc.shown); cursor_page_is(0,"hardware cursor again");
+    /* fx-hltrain round 2: the chip still holds this shape; it is shown, not loaded again. */
+    assert(!lsc.sw && hwc.sets==1 && hwc.shown); cursor_page_is(0,"hardware cursor again");
     acceleration=NULL;
     cursor_on=true; cursor_x=60; cursor_y=60;
     lcur_from_mono(cursor_mask,cursor_image,0xffffffu,0,cursor_argb); cursor_w=cursor_h=32;
@@ -1743,6 +1846,388 @@ static void lease_cursor_parked_3d(void)
     puts("PASS fx-hlcursor lease pointer: hardware share and final pointer recorded, hardware-only leases recorded, "
          "hardware cursor and software pointer answered through a parked 3D claim (pixels only once the scanout is idle, "
          "the client's engine never synchronised), no error when nothing needs drawing");
+}
+/* --- fx-hltrain: the hardware cursor takes over the pointer of a lease ---
+ * Trial upd13h boot 128, Half-Life's launcher (640x480x16 Savage lease):
+ * "lease-cursor token=7880 software=1 shapes=1 ... tracked=251 draws=379
+ * restores=379 excludes=165" beside "lease-cursor-hw ... hw_shapes=42 ...
+ * final=hw". The desktop sets the pointer at the grant, before the leased
+ * mode's accelerator is ready, so the first shape was a software pointer
+ * until the program changed the cursor; every frame over it removed and
+ * redrew it (the owner: "the cursor blinks from Half-Life's start"). */
+static int hwc_refuse_set(void *c, const struct accel_cursor *k) { (void)c; (void)k; return -EIO; }
+static const struct accel_ops refusing_hw={.sync=parked_sync,.capabilities=hwc_caps,.cpu_ready=fake_ready,.stop=fake_stop,
+    .cursor_set=hwc_refuse_set,.cursor_move=hwc_move,.cursor_show=hwc_show};
+#ifndef FLIP_VBE_FIXTURE
+/* fx-hlmenu4: the flip engine with a hardware cursor that arrives later. */
+static bool flip_hw_cursor;
+static unsigned flip_cursor_caps(void *c) { (void)c; return flip_hw_cursor ? 3u : 1u; }
+static const struct accel_ops flip_cursor_engine={.sync=fake_sync,.capabilities=flip_cursor_caps,.cpu_ready=fake_ready,
+    .stop=fake_stop,.write_rect=fake_write,.offscreen=fake_offscreen,.wait_vblank=fake_vblank,.flip=fake_flip,
+    .panic_home=fake_panic_home,.cursor_set=hwc_set,.cursor_move=hwc_move,.cursor_show=hwc_show};
+/* The pointer's rectangle of a page against the newest frame without it. */
+static void cursor_box_clean(uint32_t row, int32_t x0, int32_t y0, const char *what)
+{
+    const struct fb_device *f=fbdev_get();
+    const uint8_t *page=row ? flip_vram+(size_t)(row-f->height)*f->pitch : f->mapped;
+    unsigned b=f->bpp/8;
+    for (int32_t y=y0;y<y0+(int32_t)cursor_h && y<(int32_t)f->height;y++)
+        for (unsigned x=(unsigned)x0*b;x<((unsigned)x0+cursor_w)*b && x<f->width*b;x++)
+            if ((page[(size_t)y*f->pitch+x]^expected[(size_t)y*f->pitch+x])&~reserved_bits(f,x)) {
+                printf("FAIL fx-hlmenu4 %s: page %u row %d byte %u got %02x expected %02x\n",what,row,y,x,
+                       page[(size_t)y*f->pitch+x],expected[(size_t)y*f->pitch+x]);
+                exit(1);
+            }
+}
+/* T23 upd13r boot 151 (Half-Life's launcher, 640x480x16 Savage lease
+ * 6735): "lease-cursor ... software=1 ... draws=1 restores=1" beside
+ * "lease-cursor-hw ... final=hw promoted=1". A software pointer drawn on
+ * both pages of a flip before the hardware cursor took it over: promotion
+ * restores the save-under of the page on screen and of the back page, so
+ * the next flip to the back page shows one pointer, the hardware one. */
+static void lease_cursor_promoted_flip(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,s,1);
+    const struct fb_device *f=fbdev_get();
+    flip_vram=calloc(1,(size_t)f->pitch*(f->height+32)); assert(flip_vram);
+    flip_hw_cursor=false; acceleration=&flip_cursor_engine; reserve_hook=capture_reserve;
+    flip_row_shown=flip_calls=0;
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!strcmp(record.path,"flip") && flip_row_shown==480);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,100,CIUKI_CURSOR_SET_SHOW) && lsc.sw && lsc.mono);
+    cursor_x=100; cursor_y=100; cursor_on=true; cursor_page_is(480,"promotion flip: software on the second page");
+    /* A frame elsewhere goes to row 0, which gets the pointer before it is shown. */
+    assert(!present_damage(500,10,10,10) && flip_row_shown==0);
+    cursor_page_is(0,"promotion flip: software on row 0");
+    assert(lsc.page[0].drawn && lsc.page[1].drawn);
+    /* The accelerator's hardware cursor is ready: the next motion promotes. */
+    flip_hw_cursor=true; hwc=(struct hw_cursor_model){0};
+    assert(!fbdev_cursor_track(held.generation,110,60));
+    assert(!lsc.sw && hwc.sets==1 && hwc.shown && hwc.x==110 && hwc.y==60 && lsc.stats.promoted==1);
+    assert(!lsc.page[0].drawn && !lsc.page[1].drawn);
+    cursor_on=false;
+    cursor_page_is(0,"promotion flip: the shown page without the software pointer");
+    cursor_box_clean(480,100,100,"promotion flip: the back page without the software pointer");
+    acceleration=NULL; unlease();
+    free(flip_vram); flip_vram=0; reserve_hook=0; flip_hw_cursor=false;
+    free(with_cursor); with_cursor=0; cursor_on=true;
+    puts("PASS fx-hlmenu4 promotion: the software pointer's save-under is restored on the shown page and the flip's back page when the hardware cursor takes it over");
+}
+#endif
+#ifndef FLIP_VBE_FIXTURE
+/* fx-hlmenu4 round 2 (lead decision 2): the lease's pointer during the
+ * accelerator's start after a grant. T23 upd13r boot 151, Half-Life's
+ * launcher lease 31239: "savage ready us=1523157" after the grant, the
+ * pointer requests and tracker moves refused -EBUSY meanwhile ("busy=149",
+ * the desktop's "lease-pointer ... refused=6 last_error=-16"). They are now
+ * kept (the latest shape, position and visibility win) and applied once the
+ * accelerator is ready; nothing is drawn in software meanwhile. */
+static void lease_cursor_queued_start(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    /* 1. The start of boot 151: no driver yet, then the driver's set-up,
+     *    then ready. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=NULL; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,320,240,CIUKI_CURSOR_SET_SHOW));   /* the desktop's grant-time SET */
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,200,120,0));
+    assert(!fbdev_cursor_track(held.generation,210,130));
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0) && !cursor_call(CIUKI_ACCEL_CURSOR_SHOW,1,0,0,0));
+    acceleration=&parked_hw;   /* adapter->start returned; accel_initializing stays until the marker clears */
+    struct ciuki_accel_request move={.size=sizeof(move),.operation=CIUKI_ACCEL_CURSOR_MOVE,.generation=held.generation,.rect={0,0,220,140,0,0}};
+    assert(!fbdev_accel_request(&move));
+    assert(lsc.stats.queued==6 && !lsc.stats.busy && !lsc.stats.shapes && !lsc.stats.draws && !lsc.sw && !hwc.sets);
+    cursor_on=false; cursor_page_is(0,"queued start: nothing drawn while the accelerator starts");
+    accel_ready();
+    assert(hwc.sets==1 && hwc.shown && hwc.x==220 && hwc.y==140 && !lsc.sw && lsc.hw_visible);
+    assert(!memcmp(hwc.last.mask,cursor_mask,sizeof(cursor_mask)) && hwc.last.foreground_rgb==0xffffff);
+    assert(lsc.stats.replayed==1 && lsc.stats.hw_shapes==1 && lsc.stats.hw_shows==1 && !lsc.stats.draws && !lsc.stats.promoted);
+    cursor_page_is(0,"queued start: the hardware cursor only");
+    move.rect.dst_x=230; assert(!fbdev_accel_request(&move) && hwc.x==230 && hwc.sets==1 && lsc.stats.replayed==1);
+    lease_cursor_hw_record[0]=lease_cursor_kept_record[0]=0;
+    acceleration=NULL; unlease();
+    assert(strstr(lease_cursor_hw_record," busy=0 ") && strstr(lease_cursor_kept_record,"queued=6/1") &&
+           strstr(lease_cursor_hw_record,"final=hw"));
+    /* 2. Hidden last: the shape is loaded hidden. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,320,240,CIUKI_CURSOR_SET_SHOW));
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0));
+    accel_ready();
+    assert(hwc.sets==1 && !hwc.shown && !lsc.hw_visible && lsc.stats.replayed==1);
+    acceleration=NULL; unlease();
+    /* 3. A busy drawing claim at the ready keeps the state for the next
+     *    tracker move, which applies it first. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,100,CIUKI_CURSOR_SET_SHOW));
+    __atomic_store_n(&drawing,PRESENT_BUSY,__ATOMIC_RELEASE);
+    accel_ready();
+    assert(!hwc.sets && !lsc.stats.replayed && lsc_queue.generation==held.generation);
+    __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
+    assert(!fbdev_cursor_track(held.generation,150,90));
+    assert(hwc.sets==1 && hwc.shown && hwc.x==150 && hwc.y==90 && lsc.stats.replayed==1 && !lsc_queue.generation);
+    acceleration=NULL; unlease();
+    /* 4. A start that ends without a hardware cursor (a failed start, a
+     *    software-only driver): the next motion draws the software pointer
+     *    with the kept shape at its position. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=NULL; accel_initializing=true;
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW));
+    accel_initializing=false;   /* accel_defer / a binding refusal: no apply at that point */
+    assert(!fbdev_cursor_track(held.generation,140,70));
+    assert(lsc.sw && lsc.visible && lsc.stats.replayed==1 && lsc.stats.shapes==1);
+    cursor_x=140; cursor_y=70; cursor_on=true; cursor_page_is(0,"queued start: software pointer after a start without hardware cursor");
+    acceleration=NULL; unlease();
+    /* 5. A lease that ends during the start applies nothing to the next one;
+     *    another generation's request is still refused. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW));
+    move.generation=held.generation+1u; assert(fbdev_accel_request(&move)==-EBUSY && lsc.stats.queued==1);
+    /* The revoke's mode set waits for the start; a start deferred by it
+     * (accel_defer) applies nothing, and the lease's end forgets the state. */
+    accel_initializing=false;
+    acceleration=NULL; unlease();
+    assert(!lsc_queue.generation);
+    lease_mode(0x111,s,1);
+    acceleration=&parked_hw; accel_initializing=true;
+    accel_ready();
+    assert(!hwc.sets && !lsc.stats.replayed && !lsc.stats.queued);
+    acceleration=NULL; unlease();
+    free(with_cursor); with_cursor=0; cursor_on=true;
+    puts("PASS fx-hlmenu4 round 2 queued start: the lease's pointer requests and tracker moves during the accelerator's "
+         "start are kept (latest shape, position and visibility), applied at its ready or the next request, kept again "
+         "when busy, never refused busy, nothing drawn meanwhile; lease-cursor-hw queued=Q/R");
+}
+#endif
+#ifndef FLIP_VBE_FIXTURE
+/* fx-hlmenu4 round 4: the review of rounds 1-3 (SHIP WITH FIXES), F3-F5
+ * and F7, on the kept pointer of the accelerator's start and on the
+ * promotion. Each part fails on the round-3 code. */
+static void lease_cursor_round4(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    /* F4, busy: the replay at the ready meets a busy drawing claim; the
+     *    claim's end applies it (before: only the next request or motion). */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,100,CIUKI_CURSOR_SET_SHOW));
+    __atomic_store_n(&drawing,PRESENT_BUSY,__ATOMIC_RELEASE);
+    accel_ready();
+    assert(!hwc.sets && lsc_queue.generation==held.generation && lsc.stats.kept_busy==1);
+    kmutex_lock(&presenter); accel_inflight=true; fbdev_render3d_leave();   /* the claim ends */
+    assert(hwc.sets==1 && hwc.shown && hwc.x==100 && hwc.y==100 && lsc.stats.replayed==1 && !lsc_queue.generation);
+    acceleration=NULL; unlease();
+    /* F3: a colour pointer after a busy replay: the kept two-colour state is
+     *    dropped, the next motion does not take the pointer back to the
+     *    hardware cursor with the old shape. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,100,CIUKI_CURSOR_SET_SHOW));
+    __atomic_store_n(&drawing,PRESENT_BUSY,__ATOMIC_RELEASE);
+    accel_ready();
+    __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
+    assert(lsc_queue.generation==held.generation && !hwc.sets);
+    static uint32_t argb4[32*32];
+    for (unsigned i=0;i<32*32;i++) argb4[i]=0xff000000u|(i*2246822519u>>8);
+    assert(!fbdev_cursor_argb(held.generation,120,80,32,32,true,argb4) && lsc.sw && !lsc.mono);
+    assert(!lsc_queue.generation);
+    assert(!fbdev_cursor_track(held.generation,130,90));
+    printf("TRACE fx-hlmenu4 round 4 F3: colour pointer kept: sw=%d hw_sets=%u replayed=%u\n",lsc.sw,hwc.sets,lsc.stats.replayed);
+    assert(lsc.sw && !hwc.sets && !lsc.stats.replayed && lsc.stats.colour==1);
+    acceleration=NULL; unlease();
+    /* F4, not busy: the hardware cursor refuses the kept shape (-EIO). The
+     *    failure is counted, retried at the next motions (LSC_QUEUE_TRIES),
+     *    and reported: the desktop's next MOVE gets -ESTALE once (it then
+     *    sends the shape again, apps/desktop/compositor.c). */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&refusing_hw; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,100,CIUKI_CURSOR_SET_SHOW));
+    accel_ready();
+    assert(lsc.stats.kept_lost==1 && lsc.stats.errors==1 && lsc.stats.last_error==-EIO && lsc_resend==held.generation &&
+           lsc_queue.generation==held.generation);
+    assert(!fbdev_cursor_track(held.generation,105,100) && lsc.stats.kept_lost==2 && lsc_queue.generation);
+    assert(!fbdev_cursor_track(held.generation,110,100) && lsc.stats.kept_lost==3 && !lsc_queue.generation);
+    assert(!fbdev_cursor_track(held.generation,115,100) && lsc.stats.kept_lost==3);   /* tried 3 times, then left to the desktop */
+    struct ciuki_accel_request hide={.size=sizeof(hide),.operation=CIUKI_ACCEL_CURSOR_SHOW,.generation=held.generation,.colour=0};
+    assert(!fbdev_accel_request(&hide) && lsc_resend==held.generation);   /* a hide stands */
+    assert(cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,120,100,0)==-ESTALE && !lsc_resend && lsc.stats.kept_stale==1);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,125,100,0) && lsc.stats.kept_stale==1);
+    lease_cursor_kept_record[0]=0;
+    acceleration=NULL; unlease();
+    assert(strstr(lease_cursor_kept_record,"queued=1/0 busy=0 lost=3 stale=1"));
+    /* F4: a retry that reaches the screen clears the report. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&refusing_hw; accel_initializing=true; hwc=(struct hw_cursor_model){0};
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,100,CIUKI_CURSOR_SET_SHOW));
+    accel_ready();
+    assert(lsc.stats.kept_lost==1 && lsc_resend==held.generation);
+    acceleration=&parked_hw;   /* the next attempt succeeds */
+    assert(!fbdev_cursor_track(held.generation,140,100) && hwc.sets==1 && hwc.shown && !lsc_resend && lsc.stats.replayed==1);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,150,100,0) && !lsc.stats.kept_stale);
+    /* F7: the -hw line stays whole with every counter at its widest, and
+     * the kept line carries routed= and queued=. */
+    lsc.stats.hw_shapes=lsc.stats.hw_shows=lsc.stats.hw_hides=lsc.stats.hw_moves=lsc.stats.hw_tracked=UINT32_MAX;
+    lsc.stats.parked=lsc.stats.busy=lsc.stats.deferred=lsc.stats.promoted=lsc.stats.hw_same=UINT32_MAX;
+    lsc.stats.queued=lsc.stats.replayed=lsc.stats.kept_busy=lsc.stats.kept_lost=lsc.stats.kept_stale=UINT32_MAX;
+    lease_cursor_hw_record[0]=lease_cursor_kept_record[0]=0;
+    acceleration=NULL; unlease();
+    printf("TRACE fx-hlmenu4 round 4 F7: -hw %zu bytes, -kept %zu bytes\n",strlen(lease_cursor_hw_record),strlen(lease_cursor_kept_record));
+    assert(strlen(lease_cursor_hw_record)<255 && strstr(lease_cursor_hw_record,"same=4294967295"));
+    assert(!strstr(lease_cursor_hw_record,"routed=") && !strstr(lease_cursor_hw_record,"queued="));
+    assert(strstr(lease_cursor_kept_record," routed=") &&
+           strstr(lease_cursor_kept_record,"queued=4294967295/4294967295 busy=4294967295 lost=4294967295 stale=4294967295"));
+    free(with_cursor); with_cursor=0; cursor_on=true;
+    puts("PASS fx-hlmenu4 round 4 kept pointer: a busy replay is applied at the claim's end, a colour pointer drops the "
+         "kept two-colour state, a failed replay is counted, retried and reported (-ESTALE) to the desktop; "
+         "lease-cursor-kept carries routed= and queued=");
+}
+/* fx-hlmenu4 round 4 (review F5): the flip's second page taken without a
+ * new one (fbdev_flip_page's re-allocation, flip_take) takes the pointer
+ * drawn into it too: the promotion restores nothing there, no -EIO. */
+static void lease_cursor_promoted_taken_page(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,s,1);
+    const struct fb_device *f=fbdev_get();
+    flip_vram=calloc(1,(size_t)f->pitch*(f->height+32)); assert(flip_vram);
+    flip_hw_cursor=false; acceleration=&flip_cursor_engine; reserve_hook=capture_reserve;
+    flip_row_shown=flip_calls=0;
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!strcmp(record.path,"flip") && flip_row_shown==480);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,100,CIUKI_CURSOR_SET_SHOW) && lsc.sw && lsc.mono);
+    assert(!present_damage(500,10,10,10) && flip_row_shown==0);
+    assert(lsc.page[0].drawn && lsc.page[1].drawn);
+    kmutex_lock(&presenter);
+    int handle; gen_t generation; void *mapped;
+    flip_take(&handle,&generation,&mapped);   /* the second page is gone */
+    presenter_unlock();
+    flip_release(handle,generation,mapped);
+    printf("TRACE fx-hlmenu4 round 4 F5: after the take page1.drawn=%d\n",lsc.page[1].drawn);
+    assert(!lsc.page[1].drawn);
+    unsigned errors=lsc.stats.errors;
+    flip_hw_cursor=true; hwc=(struct hw_cursor_model){0};
+    assert(!fbdev_cursor_track(held.generation,110,60));
+    assert(!lsc.sw && hwc.sets==1 && lsc.stats.promoted==1 && lsc.stats.errors==errors && !lsc.page[0].drawn);
+    acceleration=NULL; unlease();
+    free(flip_vram); flip_vram=0; reserve_hook=0; flip_hw_cursor=false;
+    free(with_cursor); with_cursor=0; cursor_on=true;
+    puts("PASS fx-hlmenu4 round 4 taken page: the flip's second page taken without a new one leaves no pointer to "
+         "restore there; the promotion counts no -EIO");
+}
+#endif
+static void lease_cursor_promoted(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    /* 1. The pointer moves after the accelerator arrived: the motion-time
+     *    tracker hands it to the hardware cursor, shape and position. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"promotion: software at the grant");
+    assert(lsc.sw && lsc.mono && lsc.stats.draws==1);
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    assert(!fbdev_cursor_track(held.generation,110,60));
+    assert(!lsc.sw && lsc.hw_visible && hwc.sets==1 && hwc.shown && hwc.x==110 && hwc.y==60);
+    assert(!memcmp(hwc.last.mask,cursor_mask,sizeof(cursor_mask)) && !memcmp(hwc.last.image,cursor_image,sizeof(cursor_image)) &&
+           hwc.last.foreground_rgb==0xffffff && hwc.last.background_rgb==0 && hwc.last.exact_rgb);
+    assert(lsc.stats.promoted==1 && lsc.stats.hw_shapes==1 && lsc.stats.hw_shows==1 && lsc.stats.hw_tracked==1 && lsc.stats.tracked==0);
+    cursor_on=false; cursor_page_is(0,"promotion: the software pixels left the page");
+    /* Frames over the pointer no longer remove and redraw anything. */
+    unsigned draws=lsc.stats.draws, restores=lsc.stats.restores, excludes=lsc.stats.excludes;
+    for (unsigned i=0;i<8;i++) assert(!present_damage(96,46,48,48));
+    assert(lsc.stats.draws==draws && lsc.stats.restores==restores && lsc.stats.excludes==excludes);
+    cursor_page_is(0,"promotion: frames under the hardware cursor");
+    lease_cursor_hw_record[0]=0;
+    acceleration=NULL; unlease();
+    assert(strstr(lease_cursor_hw_record,"final=hw") && strstr(lease_cursor_hw_record,"promoted=1"));
+    cursor_on=true;
+
+    /* 2. A pointer loaded hidden: the next request (SHOW) finds it promoted
+     *    and the hardware cursor shows it. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,0) && lsc.sw && !lsc.visible);
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    struct ciuki_accel_request show={.size=sizeof(show),.operation=CIUKI_ACCEL_CURSOR_SHOW,.generation=held.generation,.colour=1};
+    assert(!fbdev_accel_request(&show) && !lsc.sw && hwc.sets==1 && hwc.shown && lsc.stats.promoted==1 && lsc.stats.draws==0);
+    acceleration=NULL; unlease();
+
+    /* 3. A page flip is the third point (a program that presents while the
+     *    pointer rests): covered by lsc_page_ready's call; here the plain
+     *    frame path keeps a resting software pointer exact until then. */
+    /* 4. A colour pointer stays in software: the hardware cursor has two colours. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    static uint32_t argb[32*32];
+    for (unsigned i=0;i<32*32;i++) argb[i]=0xff000000u|(i*2654435761u>>8);
+    assert(!fbdev_cursor_argb(held.generation,100,50,32,32,true,argb) && lsc.sw && !lsc.mono);
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    assert(!fbdev_cursor_track(held.generation,110,60) && lsc.sw && !hwc.sets && !lsc.stats.promoted && lsc.stats.tracked==1);
+    acceleration=NULL; unlease();
+
+    /* 5. A hardware cursor that refuses the shape leaves the software pointer
+     *    in place, asked once. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"refusal: software at the grant");
+    acceleration=&refusing_hw; hwc=(struct hw_cursor_model){0};
+    assert(!fbdev_cursor_track(held.generation,110,60) && lsc.sw && !lsc.mono && !hwc.shown && !lsc.stats.promoted && lsc.stats.tracked==1);
+    cursor_x=110; cursor_y=60; cursor_page_is(0,"refusal: the software pointer moved");
+    assert(!fbdev_cursor_track(held.generation,120,70) && lsc.sw && lsc.stats.tracked==2);
+    acceleration=NULL; unlease();
+
+    /* 6. Round 2: the shape the hardware cursor already holds is not hidden,
+     *    loaded and shown again (the desktop names the same arrow again when
+     *    another window of the program becomes the cursor's source). A new
+     *    shape, new colours and a new lease are loaded. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    struct ciuki_accel_request same=mono_set(40,30);
+    assert(!fbdev_accel_request(&same) && hwc.sets==1 && hwc.shown && hwc.x==40);
+    unsigned hides=hwc.hides, shows=hwc.shows;
+    same=mono_set(44,33);
+    assert(!fbdev_accel_request(&same) && hwc.sets==1 && hwc.hides==hides && hwc.shown && hwc.x==44 && hwc.y==33);
+    assert(hwc.shows==shows+1);   /* the model counts the (idempotent) show request; no hide came before it */
+    same=mono_set(44,33); same.rect.width=0;   /* the same shape, loaded hidden */
+    assert(!fbdev_accel_request(&same) && hwc.sets==1 && !hwc.shown);
+    same=mono_set(50,35);
+    assert(!fbdev_accel_request(&same) && hwc.sets==1 && hwc.shown && hwc.x==50);
+    same.cursor_image[3]^=0x00ff0000u;   /* another shape */
+    assert(!fbdev_accel_request(&same) && hwc.sets==2 && hwc.shown);
+    same.colour=0x00ff00;                /* other colours */
+    assert(!fbdev_accel_request(&same) && hwc.sets==3 && hwc.shown);
+    assert(lsc.stats.hw_same==3 && lsc.stats.hw_shapes==6);
+    lease_cursor_hw_record[0]=0;
+    acceleration=NULL; unlease();
+    assert(strstr(lease_cursor_hw_record,"same=3"));
+    lease_mode(0x111,s,1);               /* a new mode set: the chip's cursor memory is not trusted */
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw;
+    assert(!fbdev_accel_request(&same) && hwc.sets==4 && hwc.shown);
+    acceleration=NULL; unlease();
+    free(with_cursor); with_cursor=0;
+    puts("PASS fx-hltrain round 2 hardware cursor: a request for the shape already loaded neither hides nor reloads it; "
+         "a new shape, new colours and a new mode load it");
+    puts("PASS fx-hltrain lease pointer: a two-colour software pointer set before the leased mode's accelerator was ready "
+         "goes to the hardware cursor at the next motion or request (shape, colours, position, visibility), frames no longer "
+         "remove and redraw it, a colour pointer and a refused shape stay in software");
 }
 #endif
 #ifndef FLIP_VBE_FIXTURE
@@ -2360,7 +2845,32 @@ static void wormsflick_round2(void)
 {
     round2_finding1(); round2_finding2(); round2_finding4(); round2_finding3();
 }
-int main(int argc, char **argv)
+#ifndef DISPLAY_FRAMES_MAIN
+#define DISPLAY_FRAMES_MAIN main
+#endif
+static void modeseam_indexed(void)
+{
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    dac_error=0;dac_nested=false;
+    struct ciuki_w32_display_args q=palette_call(&game_thread,0,256,0xffffff);
+    assert(!q.error && dac_table[0]==255 && dac_table[2]==255);
+    q=(struct ciuki_w32_display_args){.action=W32_DISPLAY_COMPOSE,.first=W32_DISPLAY_BLACK,
+        .pid=other.pid,.token=held.token,.generation=held.generation};
+    frame_running=true;w32_display_call(&desk_thread,&q);assert(q.error==EBUSY);frame_running=false;
+    q.error=q.result=0;w32_display_call(&desk_thread,&q);
+    assert(!q.error && q.result && blacked && suspended && !composing);
+    for(unsigned i=0;i<sizeof(dac_table);i++)assert(!dac_table[i]);
+    const struct fb_device *fb=fbdev_get();
+    for(unsigned y=0;y<fb->height;y++)for(unsigned x=0;x<fb->width;x++)assert(!fb->mapped[y*fb->pitch+x]);
+    q=palette_call(&game_thread,0,1,0x123456);assert(q.error==EAGAIN);
+    q=(struct ciuki_w32_display_args){.action=W32_DISPLAY_COMPOSE,
+        .pid=other.pid,.token=held.token,.generation=held.generation};
+    w32_display_call(&desk_thread,&q);assert(!q.error && !blacked && dac_table[0]==255);
+    unlease();lease_extra=0;
+    puts("PASS fx-modeseam indexed black: bright entry zero, busy frame retry, zeroed DAC and scanout, palette writes fenced, application palette resumed");
+}
+int DISPLAY_FRAMES_MAIN(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
     if (bench) { costs(true); indexed_costs(true); return 0; }
@@ -2381,10 +2891,18 @@ int main(int argc, char **argv)
     direct_frames();
     native16();
     flip_frames();
+#ifndef FLIP_VBE_FIXTURE
+    flip_wc_frames();
+#endif
     flip_timing();
     soft_cursor_flip();
 #ifndef FLIP_VBE_FIXTURE
     lease_cursor_parked_3d();
+    lease_cursor_promoted();
+    lease_cursor_promoted_flip();
+    lease_cursor_queued_start();
+    lease_cursor_round4();               /* fx-hlmenu4 round 4 */
+    lease_cursor_promoted_taken_page();  /* fx-hlmenu4 round 4 */
     module_flip();
     refresh_query_test();
     marker_test();
@@ -2394,6 +2912,7 @@ int main(int argc, char **argv)
     wormsflick_frames();
     wormsflick_round2();
     costs(false);
+    modeseam_indexed();
     free(expected); free(aperture); free(window); free(firmware_window);
     return 0;
 }

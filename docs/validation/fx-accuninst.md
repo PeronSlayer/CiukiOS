@@ -1,6 +1,6 @@
 # fx-accuninst: uninstalling installed programs end to end
 
-Directive: `docs/directives/fx-accuninst.md`. Host evidence only: no QEMU
+Directive: `docs/directives/fx-accuninst.md` (in git history). Host evidence only: no QEMU
 run, image or hardware result is claimed here. The lead runs the new
 `acc-t23` cases on the next image.
 

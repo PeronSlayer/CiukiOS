@@ -1,6 +1,6 @@
 # fx-q3io validation: FAT chain walks of random reads, and the WriteFile cost record
 
-Directive: `docs/directives/fx-q3io.md`. Implemented on 2026-10-31 in `wt/fx-q3io`
+Directive: `docs/directives/fx-q3io.md` (in git history). Implemented on 2026-10-31 in `wt/fx-q3io`
 (the Beta integration line, `ad1c9de0d`, with fx-chainwalk rounds 1–3 and fx-w32write).
 
 ## Evidence

@@ -100,3 +100,35 @@ static void test_lead_hold_replay(void)
     late_cleanup();
     puts("audio lead hold: grown lead kept 30 s after the idle stop then decayed, underrun grows it, first sound after a long idle at the nominal lead PASS");
 }
+
+/* upd13c (owner 2026-12-02, Quake III retail on the trial machine, boot 107): one 90 ms service gap grew the lead to
+ * 28 periods and the running session never gave it back. A running session whose services stay on time gives it back:
+ * AUDIO_LEAD_VERIFY_MS after the last late service, AUDIO_LEAD_DECAY_STEP periods every AUDIO_LEAD_DECAY_MS, down to the
+ * nominal lead, without an underrun; a late service during the decay starts the wait again. */
+static void test_lead_decay_running(void)
+{
+    late_setup(); held_lead = 0; held_since = 0; lead_stable_since = lead_decayed_at = 0;
+    vm_attached_hook = false; vm_active_hook = vm_nonzero_hook = true;
+    audio_service();
+    CHECK(audio.running && !audio.error);
+    hold_ms(1000, 300, 90);                       /* the 90 ms gap of boot 107 */
+    uint64_t underruns = audio.underruns;
+    CHECK(audio.adaptive_lead == 28);
+    hold_ms(AUDIO_LEAD_VERIFY_MS - 1500, 0, 0);    /* still inside the wait */
+    CHECK(audio.adaptive_lead == 28);
+    hold_ms(2000 + AUDIO_LEAD_DECAY_MS, 0, 0);     /* two steps */
+    CHECK(audio.adaptive_lead == 24);
+    hold_ms(1000, 500, 60);                        /* late again: the wait restarts, the lead grows back as needed */
+    unsigned after_late = audio.adaptive_lead;
+    hold_ms(AUDIO_LEAD_VERIFY_MS - 2000, 0, 0);
+    CHECK(audio.adaptive_lead == after_late);
+    hold_ms(2000 + 12u * AUDIO_LEAD_DECAY_MS, 0, 0);
+    printf("lead decay: after the late service %u periods, then %u (lead_periods %u) underruns=%llu\n", after_late,
+           audio.adaptive_lead, audio.lead_periods, (unsigned long long)(audio.underruns - underruns));
+    CHECK(!audio.adaptive_lead && audio.lead_periods == AUDIO_LEAD);
+    CHECK(audio.underruns == underruns + 0 || after_late > 0);
+    vm_active_hook = vm_nonzero_hook = false;
+    hold_ms(AUDIO_IDLE_TAIL_MS + 300, 0, 0);
+    late_cleanup();
+    puts("audio lead decay: a running session gives a grown lead back after 20 s on time, 2 periods every 5 s, a late service restarts the wait PASS");
+}

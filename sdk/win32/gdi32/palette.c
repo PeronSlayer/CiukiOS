@@ -90,7 +90,7 @@ DWORD gdi_resolve_color(struct dc *d, COLORREF c) {
   return index >= 0 ? color(p->entries[index]) : 0;
 }
 DWORD gdi_encode_color(struct dc *d, COLORREF c) {
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   unsigned flags = c >> 24;
   if (s->bpp <= 8 && (flags == 1 || (flags == 2 && gdi_device_bpp(d) <= 8))) {
     struct palette *p = 0;

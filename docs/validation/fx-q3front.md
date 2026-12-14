@@ -1,6 +1,6 @@
 # fx-q3front: Quake III on the Savage, black native 32 bpp mode, stuck lease return, Ctrl+Alt+Delete under a full-screen lease
 
-Directive: `docs/directives/fx-q3front.md`, plus the lead's amendment of
+Directive: `docs/directives/fx-q3front.md` (in git history), plus the lead's amendment of
 2026-11-17 (game exit stuck, Ctrl+Alt+Delete without effect). Work date
 2026-11-17 (local date checked with `date`). This is host evidence only:
 no QEMU run, image build or hardware run. The trial logs

@@ -11,7 +11,7 @@ paths and K2 integration remain open. Round 6 adds the original v3.3 TTM
 AGP backend through listed lifetime wrappers and a private shared-service
 bridge; requester/aperture binding remains production integration work.
 
-Directive: [fx-gap61](../directives/fx-gap61.md) group G5 (GPU families),
+Directive: fx-gap61 (`docs/directives/fx-gap61.md`, in git history) group G5 (GPU families),
 method [fx-areas](../directives/fx-areas.md) and AGENTS.md driver method
 rule 3 (owner decision 2026-11-14): the complete Mesa driver of the chip and
 its complete Linux DRM module, ported whole on the shared Mesa core and DRM

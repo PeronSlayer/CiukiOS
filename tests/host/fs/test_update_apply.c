@@ -720,6 +720,41 @@ static void live_scenario(void)
     puts("PASS fx-updateux live: holders, launch preflight, open fence, live identity, rollback, every-event power cuts");
 }
 
+/* fx-safedisc round 7: C:\WINDOWS\WIN.INI from its read-only default,
+ * only when absent (update_seed_absent; update_boot.c seed_watch). */
+static void seed_scenario(void)
+{
+    static const char def[] = "[windows]\r\nload=\r\nrun=\r\nNullPort=None\r\n", mine[] = "[windows]\r\nload=game.exe\r\n";
+    static uint8_t big[65537];
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    int e = vfs_mkdir(&table, "C:/WINDOWS", 0); CHECK(!e || e == -FS_EEXIST);
+    e = vfs_mkdir(&table, "C:/System/Win32", 0); CHECK(!e || e == -FS_EEXIST);
+    CHECK(!present("C:/WINDOWS/WIN.INI") && !present("C:/System/Win32/WIN.INI"));
+    /* No default (the Windows personality is not installed): nothing. */
+    CHECK(update_seed_absent(&table, 2, "/WINDOWS/WIN.INI", "/System/Win32/WIN.INI") == 1 && !present("C:/WINDOWS/WIN.INI"));
+    write_file("C:/System/Win32/WIN.INI", def, strlen(def));
+    write_file("C:/WINDOWS/WIN.INI.NEW", "torn", 4);   /* an interrupted earlier start */
+    CHECK(update_seed_absent(&table, 2, "/WINDOWS/WIN.INI", "/System/Win32/WIN.INI") == 0);
+    CHECK(file_is("C:/WINDOWS/WIN.INI", def, strlen(def)) && !present("C:/WINDOWS/WIN.INI.NEW"));
+    CHECK(file_is("C:/System/Win32/WIN.INI", def, strlen(def)));
+    /* The user's file is never replaced, and a second start changes nothing. */
+    write_file("C:/WINDOWS/WIN.INI", mine, strlen(mine));
+    CHECK(update_seed_absent(&table, 2, "/WINDOWS/WIN.INI", "/System/Win32/WIN.INI") == 1);
+    CHECK(file_is("C:/WINDOWS/WIN.INI", mine, strlen(mine)) && !present("C:/WINDOWS/WIN.INI.NEW"));
+    /* A missing folder is an error with nothing left; a folder or an
+     * oversized file is no default. */
+    CHECK(update_seed_absent(&table, 2, "/NOWIN/WIN.INI", "/System/Win32/WIN.INI") < 0 && !present("C:/NOWIN"));
+    CHECK(update_seed_absent(&table, 2, "/WINDOWS/OTHER.INI", "/System/Win32") == 1 && !present("C:/WINDOWS/OTHER.INI"));
+    write_file("C:/System/Win32/BIG.INI", big, sizeof(big));
+    CHECK(update_seed_absent(&table, 2, "/WINDOWS/BIG.INI", "/System/Win32/BIG.INI") == -FS_EFBIG &&
+          !present("C:/WINDOWS/BIG.INI") && !present("C:/WINDOWS/BIG.INI.NEW"));
+    const char *made[] = { "C:/System/Win32/BIG.INI", "C:/System/Win32/WIN.INI", "C:/WINDOWS/WIN.INI" };
+    for (unsigned i = 0; i < 3; i++) OK(vfs_delete(&table, made[i]));
+    (void)vfs_rmdir(&table, "C:/WINDOWS"); (void)vfs_rmdir(&table, "C:/System/Win32");
+    stop(s, true); bootlog_reset();
+    printf("PASS fx-safedisc round 7 WIN.INI seed: created from the default when absent (torn copy replaced), "
+           "never replaced, no default no file, errors leave nothing\n");
+}
 int main(int argc, char **argv)
 {
     CHECK(argc == 4);
@@ -733,6 +768,7 @@ int main(int argc, char **argv)
     resumed_apply_no_room();
     patch_scenario();
     live_scenario();
+    seed_scenario();
     for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
     printf("fx-ota update apply: %u checks\n", checks);
     return 0;

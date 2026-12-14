@@ -79,7 +79,29 @@ struct drm_driver {
      * the screen), info zeroed; fills the new layout. Under a user reference
      * (drm_use), like CONTROL_REF. Absent: -EOPNOTSUPP. */
     int (*buffers)(void *,const struct ciuki_w32_render3d_args *,struct ciuki_drm_info *);
+    /* fx-q3submit (docs/validation/fx-q3submit.md), optional: a family whose
+     * engine takes its command words through a register window (PIO, "faked
+     * DMA") may keep the words the engine has no room for in kernel memory
+     * (submitq.h) and return to its client instead of waiting, as a module
+     * with command DMA returns once its DMA buffer is dispatched. drain
+     * hands the engine the words that fit now and never waits: > 0 while
+     * words still wait, 0 when none do, < 0 for a fault the driver saw (as
+     * poll). The driver also hands them over at its client's own requests
+     * and waits where the client needs the words in the engine (its event
+     * waits, CPU transfers, presentation barrier, close); this call is for
+     * the time between requests: the display worker calls it every tick
+     * while it answers > 0 (drm_drain; render3d_transport.c
+     * w32_render3d_drain). Under the service reservation and a user
+     * reference, like poll. Absent: the family has nothing deferred. */
+    int (*drain)(void *);
 };
+/* fx-q3submit: the open client's drain (above) with the reap's client
+ * checks; 0 without a client, without the hook or while a close, an OPEN or
+ * a teardown is at work. A fault quarantines the service as a failed poll
+ * does (drm_reap). The caller holds the service reservation. */
+int drm_drain(struct render3d_service *);
+/* The open client's family has the hook (a read under the reservation). */
+bool drm_drains(const struct render3d_service *);
 /* fx-glwindow: PRESENT_WINDOW of the caller's client, boxes already placed
  * and clipped to the screen by the caller (core/display_drawable.c). */
 int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,
@@ -98,6 +120,11 @@ int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_rende
  * source rows inside plane_bytes at plane_pitch) and -EINVAL writes nothing; -EOPNOTSUPP without a linear scanout
  * mapping (fb->mapped; a RAM shadow, fb->windowed, is refused). The pure per-pixel functions are exported for the
  * tests; drm_present_conversion is drm_frame_conversion for the service's bound family. */
+/* fx-d3d89 round 4 (lead decision 3): a drawable's colour bits (16 or 32) are the screen's depth; a 15 bpp
+ * (X1R5G5B5) screen is a 16-bit one, its 5:5:5/5:6:5 difference being the family's converting copy above. OPEN
+ * refuses another pair for every family (drm.c, -EOPNOTSUPP, no quarantine: a request the device never saw is
+ * not a device fault, driver rule 1); no family converts between 16 and 32 bits. */
+CKM_EXPORT bool drm_depth_matches(const struct fb_device *,uint32_t);
 #define DRM_CONVERT_NONE 0u
 #define DRM_CONVERT_0565_TO_1555 1u
 #define DRM_CONVERT_1555_TO_0565 2u
@@ -107,6 +134,30 @@ CKM_EXPORT unsigned drm_frame_conversion(const struct fb_device *,bool frame_x1r
 CKM_EXPORT unsigned drm_present_conversion(const struct render3d_service *,const struct fb_device *);
 CKM_EXPORT int drm_convert_copy(const struct fb_device *,const volatile void *plane,uint32_t plane_pitch,uint64_t plane_bytes,
                                 const uint32_t (*rect)[6],unsigned count,unsigned mode);
+/* fx-q3scanout (owner decision 2026-12-04, docs/validation/fx-q3scanout.md): the exclusive full-screen front buffer.
+ * In Windows the primary surface of an exclusive full-screen application is the visible screen, and in DRI1 the front
+ * buffer is the screen (the DDX places it at the framebuffer's offset; the kernel module's swap copies the back
+ * buffer there once a frame). CiukiOS gives every DRI1 client private planes, so a lease's frame used to cost two
+ * full-screen engine copies: the module's swap into the private front plane and the family's PRESENT copy of that
+ * plane to the scanout. The contract every family follows for the client of an exclusive full-screen lease:
+ *  - admission is common: render3d_service.screen_lease during the client's OPEN (drm_screen_lease: the present
+ *    lease's own dispatch, not a window drawable nor the desktop's client; the leased mode's size and pixel format
+ *    on a linear scanout; no 16-bit layout conversion). A family never widens it.
+ *  - a family whose module flips (CIUKI_DRM_INFO_PAGE_FLIP: rage128, radeon) already scans its planes out and
+ *    copies nothing; a family whose swap is a copy (Savage) points that copy's destination at the scanout
+ *    (the swap becomes back plane -> screen, upstream's own target) and its PRESENT publishes without a copy.
+ *    Mesa and the client's layout do not change; the private front plane stays allocated.
+ *  - PRESENT keeps every duty but the copy: the lease and generation proof, the wait that bounds the frames in
+ *    flight, the guard samples, the frame and first-frame records (core/display_present.c counts the same request).
+ *  - whatever else names the front buffer follows it: CPU reads and writes of CIUKI_DRM_FRONT address the scanout;
+ *    before the family's 3D engine renders into the front buffer, or the plane is presented into a window, the
+ *    scanout's pixels are copied into the private plane and the client continues with two copies.
+ *  - the family proves the scanout again at every swap (lease generation, geometry, layout) and treats each such
+ *    batch as a write of the visible screen (hang range, the desktop's CPU presents and the lease's software
+ *    pointer through a parked claim: fbdev_render3d_park_screen, fbdev_render3d_scanout_written).
+ *  - a family without the route keeps its private front and its copy: nothing changes for it. */
+CKM_EXPORT bool drm_screen_lease(const struct fb_device *fb,bool lease,bool desktop,uint32_t width,uint32_t height,
+                                 uint32_t bits,bool frame_x1r5g5b5);
 /* fx-gpuhist round 24 (lead decision 4): the admission every window present
  * of a family whose client planes have the window's size shares (the DRI1
  * swap of the classic drivers, one engine copy per cliprect: Linux v6.1

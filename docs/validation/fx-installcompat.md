@@ -1,6 +1,6 @@
 # fx-installcompat — process creation for installers: audit, general fixes, installer matrix
 
-Directive: `docs/directives/fx-installcompat.md` (owner, 2026-11-17: no per-title
+Directive: `docs/directives/fx-installcompat.md` (in git history) (owner, 2026-11-17: no per-title
 microfixes; installers of any period game must work through general fixes).
 Host evidence only; QEMU and hardware evidence remain with the lead.
 

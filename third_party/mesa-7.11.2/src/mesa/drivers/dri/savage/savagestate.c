@@ -1282,6 +1282,26 @@ static void savageEmitOldRegs (savageContextPtr imesa,
     cmd->state.count = n;
     cmd->state.start = first;
     memcpy(cmd+1, &imesa->oldRegs.ui[first-SAVAGE_FIRST_REG], n*4);
+    /* CiukiOS (fx-hlstep): savageUpdateRegister_s4/_s3d set
+     * oldRegs.texAddr to 0xffffffff to force the address out again, and
+     * only while it equals regs.texAddr; the marker stays until
+     * savageEmitChangedRegs reaches that register. When the command
+     * buffer fills before that (savageEmitContiguousRegs ->
+     * savageAllocCmdBuf -> savageFlushCmdBuf), this function saved the
+     * marker as the state of a lost context, and the DRM refuses
+     * 0xffffffff as a texture address (savage_verify_texaddr, reserved
+     * bits). The hardware holds regs.texAddr then: save that. */
+    {
+	GLuint i;
+	uint32_t *saved = (uint32_t *)(cmd+1);
+	for (i = first; i <= last; ++i) {
+	    GLboolean texAddr = imesa->savageScreen->chipset >= S3_SAVAGE4 ?
+		(i == SAVAGE_TEXADDR0_S4 || i == SAVAGE_TEXADDR1_S4) :
+		(i == SAVAGE_TEXADDR_S3D);
+	    if (texAddr && saved[i-first] == 0xffffffff)
+		saved[i-first] = imesa->regs.ui[i-SAVAGE_FIRST_REG];
+	}
+    }
 }
 static void savageEmitContiguousRegs (savageContextPtr imesa,
 				      GLuint first, GLuint last) {

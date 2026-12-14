@@ -46,12 +46,12 @@ def reservations():
     with tempfile.TemporaryDirectory(prefix='residents-', dir=OUT) as tmp:
         for name, unit, count in cases:
             if name == 'voodoo_buffers':
-                # fx-kmod K2 (84addcd82): Voodoo is its own family module;
-                # VOODOO.CKM reserves its owner record in the module's init,
-                # no longer in the core's boot residents table.
+                # fx-kmod (64942a04c): VOODOO.CKM allocates its owner at module init and frees it at exit
+                # (kernel-modules.md, VOODOO.CKM), so the boot table no longer reserves it (nor the
+                # neutral addin3d name of 30c7eca9f); the module's init is this reservation.
                 module = (ROOT / 'src/kernel/drivers/video/voodoo/module.c').read_text()
                 assert '.init=voodoo_buffers_reserve,' in module
-                assert '{'+name+'_reserve,' not in source
+                assert 'voodoo_buffers_reserve' not in source and 'addin3d_buffers_reserve' not in source
             else:
                 assert '{'+name+'_reserve,' in source
             binary = Path(tmp) / name

@@ -6,6 +6,12 @@
 struct r128_port_info {
     enum xddx_state state;
     unsigned width,height,bpp,pitch_bytes,video_ram_kb,cursor_offset;
+    /* fx-e500cursor round 2: info->FB + cursor_offset + fbOffset of the
+     * first CRTC, where r128_crtc_load_cursor_image stores 1 KiB
+     * (r128_cursor.c), and the bytes from there to the end of the last
+     * CRTC's image (cursor_offset + c * 1 KiB, R128CursorInit). */
+    const volatile void *cursor_image;
+    unsigned cursor_bytes;
     bool accel,hw_cursor,scanout_kept;
     unsigned engine_timeouts,retrace_timeouts;
 };
@@ -35,3 +41,6 @@ int r128_port_palette(struct xddx *, unsigned first, unsigned count, const uint8
 int r128_port_reclaim(struct xddx *);
 int r128_port_wait_vblank(struct xddx *);
 #endif
+
+int r128_port_resident_rows(struct xddx *,unsigned);
+int r128_port_adjust_frame(struct xddx *,unsigned);

@@ -128,9 +128,10 @@ int main(int argc, char **argv)
     }
     cp_panel_print_destroy(printer);printer=NULL;
     cp_open(&app,CP_INTERNET);
-    frame(argv[1],"cp-internet-general");at_click_widget(&ui,1722);at_click_widget(&ui,1750);
+    /* upd13b: the Internet Options pages are the sheet's tab strip (id 1769). */
+    frame(argv[1],"cp-internet-general");du_post(&ui,DU_EV_SELECT,1769,2);at_click_widget(&ui,1750);
     assert(ui.dialog.sheet);frame(argv[1],"cp-internet-zone-actions");button(1);
-    at_click_widget(&ui,1725);frame(argv[1],"cp-internet-content");
+    du_post(&ui,DU_EV_SELECT,1769,5);frame(argv[1],"cp-internet-content");
     cp_open(&app,CP_UNINSTALL);du_post(&ui,DU_EV_SELECT,CP_SETUP_TABS,2);
     frame(argv[1],"cp-startup-disk");
     app.host.self_admin=administrator;app.host.setup_begin=setup_begin;

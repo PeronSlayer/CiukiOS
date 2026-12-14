@@ -51,6 +51,17 @@ class ServerLoopTests(unittest.TestCase):
     def test_console_notification_enrollment(self):
         self.execute(3)
 
+    def test_reply_to_vanished_client(self):
+        # fx-upd12xfails: acc-installer-gentee fcac7276, w32srv ended by SIGPIPE.
+        self.execute(7)
+
+    def test_watch_channel_to_closed_desktop(self):
+        self.execute(8)
+
+    def test_failed_sigpipe_ignore_is_logged_and_service_continues(self):
+        # fx-upd12xfails round 3: one policy for every service.
+        self.execute(9)
+
 
 if __name__ == '__main__':
     unittest.main()

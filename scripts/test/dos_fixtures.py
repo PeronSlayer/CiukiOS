@@ -46,12 +46,12 @@ REDISTRIBUTION = 'local-only'
 # DOOM 1.9 reads its defaults from -config <file> (linuxdoom-1.10 m_misc.c
 # M_LoadDefaults); names and SB values follow the DOS i_sound.c
 # reconstruction (snd_sfxdevice/snd_musicdevice 3 = Sound Blaster, music
-# through the OPL; port 544 = 220h, IRQ 7, DMA 1 as CIUKIDOS's BLASTER).
+# through the OPL; port 544 = 220h, IRQ 5, DMA 1 as CIUKIDOS's BLASTER).
 DOOM_CONFIG = ''.join(f'{key} {value}\r\n' for key, value in (
     ('mouse_sensitivity', 5), ('sfx_volume', 8), ('music_volume', 8), ('show_messages', 1),
     ('use_mouse', 1), ('use_joystick', 0), ('screenblocks', 10), ('detaillevel', 0),
     ('snd_channels', 8), ('snd_musicdevice', 3), ('snd_sfxdevice', 3), ('snd_sbport', 544),
-    ('snd_sbirq', 7), ('snd_sbdma', 1), ('snd_mport', -1), ('usegamma', 0))).encode('ascii')
+    ('snd_sbirq', 5), ('snd_sbdma', 1), ('snd_mport', -1), ('usegamma', 0))).encode('ascii')
 
 WORKLOADS = {
     'doom': {'source': 'third_party/Doom', 'target': '/DOOM',

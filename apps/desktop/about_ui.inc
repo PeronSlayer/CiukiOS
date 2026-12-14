@@ -31,7 +31,7 @@ static const char *const credit_groups[] = {CREDIT_GROUPS};
 
 enum { ABOUT_GENERAL, ABOUT_CREDITS, ABOUT_LICENCES, ABOUT_TABS };
 enum { ABOUT_FOCUS_TABS, ABOUT_FOCUS_SYSINFO, ABOUT_FOCUS_COPY, ABOUT_FOCUS_LICENCES, ABOUT_FOCUS_OK, ABOUT_FOCUS_COUNT };
-static const char *const about_tabs[ABOUT_TABS] = {N_("General"), N_("Credits"), N_("Licences")};
+static const char *const about_tabs[ABOUT_TABS] = {N_("General"), N_("Credits"), N_("Licenses")};
 #define ABOUT_WIDTH 540
 #define ABOUT_BAND 88
 #define ABOUT_PORTRAIT 72
@@ -128,7 +128,7 @@ static void about_layout(struct desk_box content, struct about_layout *g)
     g->sysinfo = (struct desk_box){content.x + 10, by, sw, 23};
     g->copy = (struct desk_box){g->sysinfo.x + sw + 6, by, cw, 23};
     g->ok = (struct desk_box){content.x + content.w - 10 - 75, by, 75, 23};
-    g->licences = (struct desk_box){g->bottom.x, g->bottom.y + (bottom_h - 23) / 2, about_button_width(_("&Licence files...")), 23};
+    g->licences = (struct desk_box){g->bottom.x, g->bottom.y + (bottom_h - 23) / 2, about_button_width(_("&License files...")), 23};
 }
 static int about_scroll_max(struct desk_box content)
 {
@@ -155,7 +155,7 @@ static void about_select_tab(struct desktop *d, int index, int tab)
 static void about_open_licences(struct desktop *d)
 {
     if (desk_task_launch(d, "files", "/system/licenses") < 0)
-        desk_shell_message(d, _("Licences"), _("Files could not be started.\n\nThe notices are in the system Licenses folder."), 1);
+        desk_shell_message(d, _("Licenses"), _("Files could not be started.\n\nThe notices are in the system Licenses folder."), 1);
 }
 static void about_system_information(struct desktop *d) { launch_named(d, "sysinfo", NULL); }
 /* "1.0.0 Beta 1" (the build's version_display: ciuki_version_name of the kernel's SemVer) and, when the kernel
@@ -265,7 +265,8 @@ static void about_size_value(char *out, size_t cap, uint64_t bytes)
 {
     unsigned whole, tenth; int unit;
     about_size_parts(bytes, &whole, &tenth, &unit);
-    if (unit == ABOUT_UNIT_GB) snprintf(out, cap, _("%u.%u GB"), whole, tenth);
+    /* The user's decimal separator (Regional Settings), as Files and every size (upd13 self-test: "56.2 GB"). */
+    if (unit == ABOUT_UNIT_GB) snprintf(out, cap, _("%u%s%u GB"), whole, CIUKI_SIZEFMT_DECIMAL(), tenth);
     else if (unit == ABOUT_UNIT_MB) snprintf(out, cap, _("%u MB"), whole);
     else snprintf(out, cap, _("%u KB"), whole);
 }
@@ -371,7 +372,7 @@ static void about_general_page(struct desktop *d, struct du_canvas *c, const str
             snprintf(value, sizeof(value), _("%s RAM, %s free"), size_a, size_b);
             break;
         case 2: text = f->adapter[0] ? f->adapter : none; break;
-        case 3: snprintf(value, sizeof(value), _("%u x %u pixels, %u-bit colour"), (unsigned)d->width, (unsigned)d->height, f->bpp ? f->bpp : 32u); break;
+        case 3: snprintf(value, sizeof(value), _("%u x %u pixels, %u-bit color"), (unsigned)d->width, (unsigned)d->height, f->bpp ? f->bpp : 32u); break;
         case 4: text = f->sound[0] ? f->sound : none; break;
         case 5: text = f->network[0] ? f->network : none; break;
         case 6:
@@ -404,7 +405,7 @@ static void about_column_headers(struct du_canvas *c, const struct about_layout 
     du_outline(c, h, desk_mix(t->outline, DU_FACE, 150));
     *second_x = g->view.x + 6 + g->name_w + 12;
     bold(c, g->view.x + 6, h.y + 3, _("Component"), SH_INK);
-    bold(c, *second_x, h.y + 3, tab == ABOUT_CREDITS ? _("Version") : _("Licence"), SH_INK);
+    bold(c, *second_x, h.y + 3, tab == ABOUT_CREDITS ? _("Version") : _("License"), SH_INK);
 }
 static void about_list_page(struct desktop *d, struct du_canvas *c, struct desk_box content, const struct about_layout *g)
 {
@@ -412,7 +413,7 @@ static void about_list_page(struct desktop *d, struct du_canvas *c, struct desk_
     int L = line_h(), tab = d->sh.about_tab;
     const char *intro = tab == ABOUT_CREDITS ?
         _("CiukiOS stands on the work of many projects. Thank you to everyone who built the software below.") :
-        _("CiukiOS and its programs are free software. Each component below keeps its own licence; the full notices are in the licence files.");
+        _("CiukiOS and its programs are free software. Each component below keeps its own license; the full notices are in the license files.");
     struct du_rect ir = {g->intro.x, g->intro.y, g->intro.w, g->intro.h};
     if (du_text_wrap(NULL, ir, intro, SH_INK) > 2) DESK_TEXT_AUDIT("box:about-intro", intro, (size_t)-1, ir.x, ir.y, ir.w, 3 * L, ir.x, ir.y, ir.w, ir.h);
     du_text_wrap(c, ir, intro, SH_INK);
@@ -445,7 +446,7 @@ static void about_list_page(struct desktop *d, struct du_canvas *c, struct desk_
         du_raised(c, thumb, 0, 0);
     }
     if (tab == ABOUT_LICENCES) {
-        push_button(c, g->licences, _("&Licence files..."), 0);
+        push_button(c, g->licences, _("&License files..."), 0);
         if (d->sh.about_focus == ABOUT_FOCUS_LICENCES) du_focus_ring(c, (struct du_rect){g->licences.x + 3, g->licences.y + 3, g->licences.w - 6, g->licences.h - 6});
         int32_t hx = g->licences.x + g->licences.w + 10, hw = g->bottom.x + g->bottom.w - hx;
         const char *hint = _("The Ciuki portrait is a separate project asset, not part of the Public Domain Tango icons.");
@@ -487,16 +488,31 @@ static void about_page(struct desktop *d, struct du_canvas *c, struct desk_box c
 }
 
 /* ---- input ------------------------------------------------------------------------------------- */
+/* fx-animoff: a change of the focused control moves the default-button
+ * frame and the focus ring (about_paint): the tab strip, the command
+ * buttons and the licence button are repainted. The mouse and access-key
+ * paths changed about_focus without any damage; a click was covered only
+ * by the whole-window repaint that every activation click used to cause. */
+static void about_set_focus(struct desktop *d, int index, int control)
+{
+    if (d->sh.about_focus == control) return;
+    d->sh.about_focus = control;
+    struct desk_box content = desk_content(&d->clients[index]);
+    struct about_layout g; about_layout(content, &g);
+    for (int k = 0; k < ABOUT_TABS; k++) damage(d, about_tab(content, k));
+    damage(d, g.sysinfo); damage(d, g.copy); damage(d, g.ok);
+    if (d->sh.about_tab == ABOUT_LICENCES) damage(d, g.licences);
+}
 /* Returns 1 when the click was handled (the window swallows every click). */
 static int about_click(struct desktop *d, int index, struct desk_box content, int x, int y)
 {
     struct about_layout g; about_layout(content, &g);
     for (int k = 0; k < ABOUT_TABS; k++)
         if (desk_contains(about_tab(content, k), x, y)) { d->sh.about_focus = ABOUT_FOCUS_TABS; about_select_tab(d, index, k); damage(d, desk_outer(&d->clients[index])); return 1; }
-    if (desk_contains(g.sysinfo, x, y)) { d->sh.about_focus = ABOUT_FOCUS_SYSINFO; about_activate(d, index, ABOUT_FOCUS_SYSINFO); return 1; }
-    if (desk_contains(g.copy, x, y)) { d->sh.about_focus = ABOUT_FOCUS_COPY; about_activate(d, index, ABOUT_FOCUS_COPY); return 1; }
+    if (desk_contains(g.sysinfo, x, y)) { about_set_focus(d, index, ABOUT_FOCUS_SYSINFO); about_activate(d, index, ABOUT_FOCUS_SYSINFO); return 1; }
+    if (desk_contains(g.copy, x, y)) { about_set_focus(d, index, ABOUT_FOCUS_COPY); about_activate(d, index, ABOUT_FOCUS_COPY); return 1; }
     if (desk_contains(g.ok, x, y)) { desk_request_close(d, index); return 1; }
-    if (d->sh.about_tab == ABOUT_LICENCES && desk_contains(g.licences, x, y)) { d->sh.about_focus = ABOUT_FOCUS_LICENCES; about_open_licences(d); return 1; }
+    if (d->sh.about_tab == ABOUT_LICENCES && desk_contains(g.licences, x, y)) { about_set_focus(d, index, ABOUT_FOCUS_LICENCES); about_open_licences(d); return 1; }
     if (d->sh.about_tab != ABOUT_GENERAL && desk_contains(g.view, x, y) && x >= g.view.x + g.view.w - ABOUT_SCROLL_W - 1) {
         int max = about_scroll_max(content), span = g.view.h > 2 ? g.view.h - 2 : 1;
         about_scroll_to(d, index, max ? (y - g.view.y - 1) * (max + g.rows) / span - g.rows / 2 : 0);   /* the thumb centres on the click */
@@ -555,8 +571,8 @@ static int about_key(struct desktop *d, int index, unsigned code)
                                    code == DU_KEY_PGDN ? at + g.rows - 1 : code == DU_KEY_HOME ? 0 : max);
         return 1;
     }
-    if (label_key(_("&System Information..."), code)) { d->sh.about_focus = ABOUT_FOCUS_SYSINFO; about_activate(d, index, ABOUT_FOCUS_SYSINFO); }
-    else if (label_key(_("&Copy"), code)) { d->sh.about_focus = ABOUT_FOCUS_COPY; about_activate(d, index, ABOUT_FOCUS_COPY); }
-    else if (d->sh.about_tab == ABOUT_LICENCES && label_key(_("&Licence files..."), code)) { d->sh.about_focus = ABOUT_FOCUS_LICENCES; about_open_licences(d); }
+    if (label_key(_("&System Information..."), code)) { about_set_focus(d, index, ABOUT_FOCUS_SYSINFO); about_activate(d, index, ABOUT_FOCUS_SYSINFO); }
+    else if (label_key(_("&Copy"), code)) { about_set_focus(d, index, ABOUT_FOCUS_COPY); about_activate(d, index, ABOUT_FOCUS_COPY); }
+    else if (d->sh.about_tab == ABOUT_LICENCES && label_key(_("&License files..."), code)) { about_set_focus(d, index, ABOUT_FOCUS_LICENCES); about_open_licences(d); }
     return 1;
 }

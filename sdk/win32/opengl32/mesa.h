@@ -63,4 +63,11 @@ void *gl_mesa_current_proc(const char *);
  * module (round 2's full-screen board contexts and WineD3D's second
  * adapter, gl_caps_context_board / gl_board_context). */
 int gl_mesa_board(struct gl_context *);
+/* fx-d3d89 round 3: 1 when C's family presents a selected plane (the kernel
+ * driver's CIUKI_DRM_INFO_PRESENT_PLANE in the OPEN reply, or a module that
+ * presents planes itself: module.h gl_module_presents_planes). Without it
+ * w32_gl_present_source selects nothing and refuses WineD3D's flip-chain
+ * probe, so a Direct3D 7 Flip is presented by Wine's blit to the back buffer
+ * and the ordinary swap. */
+int gl_mesa_present_planes(struct gl_context *);
 #endif

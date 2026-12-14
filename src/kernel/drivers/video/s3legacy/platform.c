@@ -12,14 +12,15 @@ static uint32_t read_reg(void *ctx,unsigned offset,unsigned bits)
 {
     struct s3_device *s=ctx;
     if (!s->registers || offset>0x10000-bits/8 || offset%(bits/8)) return UINT32_MAX;
-    return bits==16 ? *(volatile uint16_t *)(s->registers+offset) :
+    return bits==8 ? *(volatile uint8_t *)(s->registers+offset) : bits==16 ? *(volatile uint16_t *)(s->registers+offset) :
         *(volatile uint32_t *)(s->registers+offset);
 }
 static void write_reg(void *ctx,unsigned offset,uint32_t v,unsigned bits)
 {
     struct s3_device *s=ctx;
     if (!s->registers || offset>0x10000-bits/8 || offset%(bits/8)) return;
-    if (bits==16) *(volatile uint16_t *)(s->registers+offset)=(uint16_t)v;
+    if (bits==8) *(volatile uint8_t *)(s->registers+offset)=(uint8_t)v;
+    else if (bits==16) *(volatile uint16_t *)(s->registers+offset)=(uint16_t)v;
     else *(volatile uint32_t *)(s->registers+offset)=v;
 }
 static uint8_t cr_read(void *ctx,uint8_t index)
@@ -127,6 +128,7 @@ static bool release_proof(int h,gen_t g)
 void s3_module_release(struct s3_device *s)
 {
     if (s->registers || s->cursor || s->reg_claim>=0 || s->port_claim>=0 || s->cursor_claim>=0) return;
+    resident_heap_destroy(&s->resident);
     if (s->reg_window) vmm_release_mmio(s->reg_window,0x10000);
     if (s->cursor_window) vmm_release_mmio(s->cursor_window,PAGE_SIZE);
     s->reg_window=s->cursor_window=0;
@@ -134,6 +136,8 @@ void s3_module_release(struct s3_device *s)
 int s3_access_end(struct s3_device *s)
 {
     if (!s->cpu_safe || !s->cursor_hidden || s->active) return -EIO;
+    int resident_error=resident_heap_release(&s->resident,s->cpu_safe);
+    if(resident_error)return resident_error;
     if (s->mmio_changed) {
         s->io.cr_write(s->io.ctx,0x53,s->saved_cr53);
         if (s->io.cr_read(s->io.ctx,0x53)!=s->saved_cr53) return -EIO;

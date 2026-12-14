@@ -1311,3 +1311,64 @@ sequences use retained hash-verified files. The read-only Resource Kit
 This service work cannot admit a DRI1 screen: the original server screen,
 GLX, DMA/SAREA/pageflip and production-owner lifetime still require their
 own complete composition and tests. Full UXA/DRI2 and OpRegion remain open.
+
+## Resume 2026-12-14: merged platform and legacy client transport
+
+The integration's optional `phys_wc_add`/`phys_wc_del` services coexist with
+this lane's `dmi_read` service in `linuxdrm_platform`; the shared fixture
+installs both. Neither addition substitutes for the other. The generated
+hardware-report log schema is regenerated from the merged sources.
+
+The unfinished shared legacy-libdrm continuation now has its deterministic
+compilation view. Its complete-function selection comes from the unchanged
+**libdrm 2.4.110 `xf86drm.c`**, matching the server's existing core, and is
+listed in `third_party/libdrm-2.4.110/UPSTREAM.json.xddx_legacy`. The old
+private ATI legacy composition is superseded by this single shared service.
+The buffer/context queries preserve the original wire records and successful
+results. The native adaptation rejects invalid or growing two-pass counts,
+checks every allocation, fixes the original reserved-context failure-label
+cleanup, preserves failed-unmap tokens and propagates bounded native lock
+errors. Original routines continue to decide the context, SAREA, drawable,
+DMA and AGP requests; no graphics programming is reimplemented.
+
+Research before the continuation rechecked the primary
+[DRM file/master contract](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+[i915 services](https://docs.kernel.org/6.1/gpu/i915.html),
+[X.Org DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and the pinned [libdrm source](https://cgit.freedesktop.org/mesa/drm/tree/xf86drm.c?h=libdrm-2.4.110).
+The source browser and Intel/libdrm archive endpoints refused retrieval;
+exact code inspection uses retained, hash-verified original releases.
+Relevant whole routines are `xf86drm.c:1554-2148,2380-2569,2712-2730,2785-2850`.
+The owner's read-only Resource Kit `wrkc24_3.htm:202-214` was inspected for
+shared CPU drawing and display-init fallback, without copying its text.
+All compilation-view changes are enumerated in the libdrm PATCHES record;
+upstream bytes, pins and hashes are unchanged. No syscall/SDK record or
+constant, GPU reset sequence, memory limit or panic path changes.
+
+`test_xddx_drm_legacy.py` exercises the original routines with an independent
+ioctl fixture: context/flags/lock and query wire fields, malformed and changing
+two-pass counts, every query allocation failure, checked map-size rounding,
+failed unmap retention and partial-release retry. Complete Intel BO/server
+and unified DDX target compositions check raw `nm` definitions before
+localization, including the new included-C view. This is a DRI1 dependency,
+not an initialized DRI1 screen or operational Intel DDX. Full original i810
+DRI1/DRM/Mesa lifetime, complete UXA and its server dispatch, OpRegion/ACPI
+and final production admission remain required. Support tiers stay partial.
+
+Resume integration checks also found a dead local `covered` left in
+`vmm_ioremap` by the write-combining merge. Its unused read-only framebuffer
+query is removed; `io_alias_cache` and `ioremap_wc_effective` retain all
+mapping and applied-type decisions. This follows the existing alias contract
+and [Linux PAT/MTRR documentation](https://docs.kernel.org/6.1/x86/pat.html#advanced-apis-for-drivers),
+without a cache-policy or memory-limit change. The Riva host helper now
+recognizes the shared recipe's Newlib numeric source inventory, retaining
+the existing upstream warning/sanitizer policy for those generated units
+and strict diagnostics for handwritten glue.
+
+The merged full-screen Intel adapter also used the fixture's old heap-only
+RAM allocation. It now calls that fixture's `model_memory_alloc/free`, like
+the normal owner test, so its physical-page and unfenced GGTT views share
+the same memfd backing. This corrects the host adapter's setup/cleanup only;
+production ownership and GPU operations are unchanged. The standard full-screen
+lifecycle method is rerun with a rebuilt Intel model and the unchanged other
+model/client binaries from the full presenter run.

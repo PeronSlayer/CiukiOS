@@ -51,13 +51,34 @@ PICT and OLE activation remain outside this contract.
 | Retention | Original WMF/EMF bytes and mode/extents in WordPad/RTF; serialized WMF/EMF/palette payloads in native CLP files |
 
 Text substitutes the existing bundled font; exact face matching, non-ASCII
-characters, rotated/reflected text, custom font widths, negative dx/spacing,
+characters, rotated/reflected text, negative dx/spacing,
 geometric dashed pens, dashed curve outlines, thick ellipse outlines, hatched brushes,
 non-copy thick strokes and filled polygons,
 world transforms, arcs, paths, complex regions, poly-polygons and EMF+ playback
 are explicitly unsupported. Palette entries using PC_EXPLICIT also return an
 unsupported result because their display palette index is not an RGB colour.
 These failures retain the source. PICT and OLE activation remain deferred.
+A font record's width (lfWidth) is accepted and the bundled face is drawn
+with its own advances at the record's height: GDI's horizontal scaling to
+the requested average width is not synthesized (fx-pointprint c34: Windows
+98's stock LOGFONTs carry their natural widths, e.g. SYSTEM_FONT 16x7, and
+GDI32's WMF recorder writes the stock font as a font record when a RestoreDC
+selects it again; before, the custom width was refused). Since fx-pointprint
+c35 GDI32's EMF recorder references stock objects (ENHMETA_STOCK_OBJECT |
+index, as Windows): DC_BRUSH / DC_PEN play as the white brush and black pen
+of a fresh DC; the stock fonts kept the preview's approximation (16 pixels,
+regular) until c36, so a recorded SYSTEM_FONT previewed regular, not bold.
+Since fx-pointprint c36 the preview draws Windows 98's stock fonts, the table of
+GDI32 (`sdk/win32/gdi32/font.c stock_specs`, from Windows 98 SE's GDI.EXE):
+OEM_FIXED/ANSI_FIXED/ANSI_VAR 12 pixels regular, SYSTEM_FONT 16 bold (also the
+font of a fresh DC, so default text previews bold), DEVICE_DEFAULT 16 regular
+(lfHeight 0), SYSTEM_FIXED 15 regular, DEFAULT_GUI -11 regular; the bundled
+regular/bold face is scaled to the height. A changed DC brush/pen colour
+(SetDCBrushColor/SetDCPenColor in an enhanced metafile) arrives as a created
+solid brush/pen that is selected, and the previous colour object is deleted while
+still selected: the enhanced player then selects the default pen/brush/font (as
+GDI32's own player), where a Windows metafile (META_DELETEOBJECT) and a saved
+state that still holds the object remain errors.
 
 The file limit is 16 MiB; natural sides above 8192 are refused. Preview output
 is reduced by an integer factor to sides <=2048 and <=1,048,576 pixels. Object

@@ -88,6 +88,9 @@ static void *trampoline(void *p) {
 #define APC_THREAD ((HANDLE)(uintptr_t)0x7100)
 static int fail_threads, creating;   /* fail_threads 2: fail once the test released `creating` */
 static pthread_cond_t creating_changed = PTHREAD_COND_INITIALIZER;
+/* fx-oopcom: npipe.c asks whether ExitProcess detaches DLLs; never here. */
+unsigned char W32API RtlDllShutdownInProgress(void);
+unsigned char W32API RtlDllShutdownInProgress(void) { return 0; }
 HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *sa, DWORD stack, DWORD(W32API *fn)(void *), void *arg, DWORD flags, DWORD *tid) {
   (void)sa; (void)stack; (void)flags;
   if (fail_threads == 2) {

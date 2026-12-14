@@ -328,6 +328,75 @@ static void management_tests(void)
         dump.version++;
         CHECK(recovery(CIUKI_RECOVERY_TASK_DUMP,&dump,sizeof(dump))==-EINVAL);
     }
+    { /* R18 MEDIA_CD_REMOVAL: same session gate, no new standard-user power. */
+        struct ciuki_media_cd_tray removal={.version=1,.size=sizeof(removal),.slot=1,.action=1};
+        identity(client,1000,false);client->subject->credential.session_id=0;client->subject->credential.flags=0;
+        unsigned before=media_cd_calls;
+        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-EPERM && media_cd_calls==before);
+        identity(client,1000,false);
+        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-ENOTTY && media_cd_calls==before+1);
+        identity(client,500,true);
+        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-ENOTTY && media_cd_calls==before+2);
+        identity(client,1000,false);
+        const uint32_t controls[]={MEDIA_CD_CLASS_PACKET,MEDIA_CD_EJECTION,MEDIA_CD_MCN,MEDIA_CD_POLICY};
+        for(unsigned n=0;n<4;n++){
+            unsigned calls=media_cd_calls;
+            CHECK(device(fd,controls[n],&removal,sizeof(removal))==-ENOTTY&&media_cd_calls==calls+1);
+            if(controls[n]==MEDIA_CD_CLASS_PACKET)CHECK(media_cd_class_write==0);
+            client->subject->credential.session_id=0;client->subject->credential.flags=0;
+            CHECK(device(fd,controls[n],&removal,sizeof(removal))==-EPERM&&media_cd_calls==calls+1);
+            identity(client,1000,false);
+        }
+        /* Production final-close hook: a duplicate retains the file object. */
+        CHECK(!ua_write(client->memory,USER,"/dev/media",11));
+        int extra=call(CIUKI_SYS_OPEN,USER,O_RDONLY,0,0,0);CHECK(extra>=0);
+        int duplicate=call(CIUKI_SYS_FCNTL,extra,F_DUPFD,0,0,0);CHECK(duplicate>=0);
+        unsigned closed=media_final_closes;
+        CHECK(!call(CIUKI_SYS_CLOSE,extra,0,0,0,0)&&media_final_closes==closed);
+        CHECK(!call(CIUKI_SYS_CLOSE,duplicate,0,0,0,0)&&media_final_closes==closed+1);
+        extra=call(CIUKI_SYS_OPEN,USER,O_RDONLY,0,0,0);CHECK(extra>=0);
+        media_cd_close_fd=extra;closed=media_final_closes;
+        CHECK(device(extra,MEDIA_CD_EJECTION,&removal,sizeof(removal))==-ENOTTY);
+        CHECK(!file_fd(client,extra)&&media_final_closes==closed+1&&media_cd_close_fd==-1);
+        CHECK(!ua_write(client->memory,USER,"/dev/media",11));identity(client,500,true);
+        extra=call(CIUKI_SYS_OPEN,USER,O_RDWR,0,0,0);CHECK(extra>=0);identity(client,1000,false);
+        CHECK(device(extra,MEDIA_CD_CLASS_PACKET,&removal,sizeof(removal))==-ENOTTY&&media_cd_class_write==1);
+        CHECK(call(CIUKI_SYS_WRITE,extra,USER,1,0,0)==-EBADF);
+        unsigned effects=backend_calls;
+        CHECK(device(extra,MEDIA_FORMAT,&format,sizeof(format))==-EPERM&&backend_calls==effects);
+        CHECK(!call(CIUKI_SYS_CLOSE,extra,0,0,0,0));
+    }
+    /* fx-safedisc: the read-only SCSI pass-through (MEDIA_CD_SCSI) has the
+     * CD-audio rule: a credential without an interactive session that is not
+     * SYSTEM is refused before media_cd.c; an interactive Guest and SYSTEM
+     * reach it (its read-only command list: tests/host/atapi_test.inc).
+     * Round 4: media_cd.c gets the caller's storage role: the full command
+     * set for an administrator and SYSTEM, the read-only list for an
+     * interactive Standard user or Guest (Windows XP SPTI, lead decision). */
+    {
+        struct ciuki_media_cd_scsi scsi={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(scsi),.slot=1,.cdb_length=6};
+        unsigned calls=media_cd_calls;
+        identity(client,1001,false);
+        client->subject->credential.session_id=0;client->subject->credential.flags=0;
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-EPERM && media_cd_calls==calls);
+        client->subject->credential.session_id=1;   /* a session without the interactive flag */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-EPERM && media_cd_calls==calls);
+        identity(client,0,false);client->subject->credential.session_id=1;   /* uid 0 inside a session is not SYSTEM */
+        client->subject->credential.flags=0;
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-EPERM && media_cd_calls==calls);
+        identity(client,501,false);
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+1 && media_cd_scsi_admin==0);
+        identity(client,0,true);
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+2 && media_cd_scsi_admin==1);
+        identity(client,1000,false);   /* an interactive Standard user */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+3 && media_cd_scsi_admin==0);
+        identity(client,500,true);     /* an interactive administrator */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+4 && media_cd_scsi_admin==1);
+        identity(client,500,false);    /* the same user without the Administrators group */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+5 && media_cd_scsi_admin==0);
+        identity(client,500,true);
+        printf("PASS fx-safedisc round 4 MEDIA_CD_SCSI role: administrators and SYSTEM full set, Standard and Guest read-only\n");
+    }
     CHECK(device(fd,MEDIA_DEFRAG_ANALYZE,&defrag,sizeof(defrag))==-EOPNOTSUPP);
     CHECK(device(fd,MEDIA_CONVERT,&convert,sizeof(convert))==-EOPNOTSUPP);
     CHECK(!recovery(CIUKI_RECOVERY_SCANDISK,&scan,sizeof(scan)));

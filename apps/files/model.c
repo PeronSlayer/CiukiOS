@@ -12,6 +12,7 @@
 #include "text.h"
 #include "../desktop/catalog.h"
 #include "../desktop/profile.h"
+#include "../desktop/personal_dir.h"
 #include "../desktop/system_folders.h"
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/media.h>
@@ -288,10 +289,9 @@ char fm_drive_letter(const char *path)
     if (!path || path[0] != '/') return 0;
     int volume=fm_volume(path);return volume>='A' && volume<='Z' ? (char)volume : 0;
 }
-struct volumes { struct fm_meta meta[26]; uint32_t seen; };
 static int collect_volume(const char *name, const struct fm_meta *meta, void *ctx)
 {
-    struct volumes *v = ctx;
+    struct fm_volume_set *v = ctx;
     unsigned letter = fold((unsigned char)name[0]);
     if (meta->type != FM_DIR || !name[0] || name[1] || letter < 'a' || letter > 'z' || letter == 'c') return 0;
     uint32_t bit = 1u << (letter - 'a');
@@ -300,26 +300,35 @@ static int collect_volume(const char *name, const struct fm_meta *meta, void *ct
     v->meta[letter - 'a'] = *meta;
     return 0;
 }
+int fm_volumes_read(const struct fm_vfs *fs, struct fm_volume_set *v)
+{
+    memset(v, 0, sizeof(*v));
+    int r = fs->stat_path(fs->ctx, "/", &v->root);
+    if (r) return r;
+    r = fs->list(fs->ctx, "/mnt", FM_LIST_NAMES_ONLY, collect_volume, v);
+    return r && r != -ENOENT ? r : 0;
+}
 
 /* fx-17b: slots lists drives that exist without a mounted medium (a floppy
  * drive with no diskette: Windows 98 My Computer always shows A:). Such an
  * entry has dev 0. Order: A:, B:, C:, then D:..Z:. */
-int fm_volumes_slots(const struct fm_vfs *fs, uint32_t slots, fm_emit emit, void *ctx)
+int fm_volumes_emit(const struct fm_volume_set *v, uint32_t slots, fm_emit emit, void *ctx)
 {
-    struct fm_meta meta;
-    int r = fs->stat_path(fs->ctx, "/", &meta);
-    if (r) return r;
-    struct volumes v = {0};
-    r = fs->list(fs->ctx, "/mnt", FM_LIST_NAMES_ONLY, collect_volume, &v);
-    if (r && r != -ENOENT) return r;
+    int r;
     for (unsigned letter = 'a'; letter <= 'z'; letter++) {
         char drive[] = {(char)(letter - 'a' + 'A'), ':', 0};
-        if (letter == 'c') { if ((r = emit("C:", &meta, ctx))) return r; continue; }
+        if (letter == 'c') { if ((r = emit("C:", &v->root, ctx))) return r; continue; }
         uint32_t bit = 1u << (letter - 'a');
-        if (v.seen & bit) { if ((r = emit(drive, &v.meta[letter - 'a'], ctx))) return r; }
+        if (v->seen & bit) { if ((r = emit(drive, &v->meta[letter - 'a'], ctx))) return r; }
         else if (slots & bit) { struct fm_meta absent = {.type = FM_DIR}; if ((r = emit(drive, &absent, ctx))) return r; }
     }
     return 0;
+}
+int fm_volumes_slots(const struct fm_vfs *fs, uint32_t slots, fm_emit emit, void *ctx)
+{
+    struct fm_volume_set v;
+    int r = fm_volumes_read(fs, &v);
+    return r ? r : fm_volumes_emit(&v, slots, emit, ctx);
 }
 int fm_volumes(const struct fm_vfs *fs, fm_emit emit, void *ctx) { return fm_volumes_slots(fs, 0, emit, ctx); }
 
@@ -516,10 +525,11 @@ const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)
 }
 
 struct listing { struct fm_entry *entries; unsigned count, capacity; struct rb_item *bin; unsigned bin_count;
-                 struct fm_shell_item *shell; unsigned shell_count, shell_capacity;
+                 struct fm_shells shells;   /* fx-explorerperf round 2: compact (model.h) */
                  /* fx-bigfolders: fm_model.progress of a plain folder listing; next_progress: the count of the next call */
                  int (*progress)(void *, const char *, const struct fm_entry *, unsigned, const struct rb_item *); void *progress_ctx;
-                 const char *path; unsigned next_progress; };
+                 const char *path; unsigned next_progress;
+                 uint32_t *fold_slots; unsigned fold_mask; };   /* fx-explorerperf: collect_shell's names by folded hash */
 static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing *l);
 static int collect(const char *name, const struct fm_meta *meta, void *ctx)
 {
@@ -539,7 +549,10 @@ static int collect(const char *name, const struct fm_meta *meta, void *ctx)
     if (!(e->name = fm_entries_name(l->entries, name))) { l->count--; return -ENOMEM; }
     if (l->progress && l->count >= l->next_progress) {
         l->next_progress = l->count > FM_LISTING_MAX / FM_PROGRESS_GROWTH ? FM_LISTING_MAX : l->count * FM_PROGRESS_GROWTH;
-        return l->progress(l->progress_ctx, l->path, l->entries, l->count, NULL);
+        int r = l->progress(l->progress_ctx, l->path, l->entries, l->count, NULL);
+        /* fx-explorerperf round 3: a positive answer is "not yet: again at that count" (model.h) */
+        if (r > 0) { l->next_progress = (unsigned)r > l->count ? (unsigned)r : l->count + 1; return 0; }
+        return r;
     }
     return 0;
 }
@@ -557,6 +570,31 @@ static int listing(struct fm_vfs *fs, const char *path, struct listing *l)
  * directly and continue to show views as folders. */
 /* fx-explorer: shell namespace items become entries with a record behind
  * them. Names stay unique so refresh and selection keep their identity. */
+/* fx-explorerperf: a hash of a name's characters folded exactly as compare() folds them, so names compare() finds
+ * equal hash alike: a namespace listing (a compressed folder of 4,000 members) finds a repeated name through it
+ * instead of comparing every new item with every earlier one (8 million comparisons for 4,000 items). */
+static uint32_t fold_hash(const char *s)
+{
+    uint32_t h = 2166136261u; size_t i = 0;
+    while (s[i]) {
+        unsigned char b = (unsigned char)s[i]; unsigned c;
+        if (b < 0x80) { c = b >= 'A' && b <= 'Z' ? b + 32u : b; i++; }
+        else c = ciuki_match_fold(ciuki_match_next(s, &i));
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+static int fold_slots_grow(struct listing *l)
+{
+    unsigned cap = l->fold_mask ? (l->fold_mask + 1) * 2 : 256;
+    uint32_t *slots = calloc(cap, sizeof(*slots)); if (!slots) return -ENOMEM;
+    for (unsigned i = 0; i < l->count; i++) {
+        unsigned at = fold_hash(l->entries[i].name) & (cap - 1);
+        while (slots[at]) at = (at + 1) & (cap - 1);
+        slots[at] = i + 1;
+    }
+    free(l->fold_slots); l->fold_slots = slots; l->fold_mask = cap - 1; return 0;
+}
 static int collect_shell(void *ctx, const struct fm_shell_item *item)
 {
     struct listing *l = ctx;
@@ -565,22 +603,124 @@ static int collect_shell(void *ctx, const struct fm_shell_item *item)
      * Remove Programs", "Generic / Text Only"); rows show item->name. */
     char key[FM_NAME]; snprintf(key, sizeof(key), "%s", item->name);
     for (char *p = key; *p; p++) if (*p == '/') *p = '\\';
-    for (unsigned i = 0; i < l->count; i++) if (!compare(l->entries[i].name, key)) return 0;
-    if (l->shell_count == l->shell_capacity) {
-        unsigned cap = l->shell_capacity ? l->shell_capacity * 2 : 16;
-        if (cap > FM_LISTING_MAX) return -E2BIG;
-        struct fm_shell_item *p = realloc(l->shell, cap * sizeof(*p));
-        if (!p) return -ENOMEM;
-        l->shell = p; l->shell_capacity = cap;
-    }
+    unsigned hash_at = 0; int hashed = l->count >= 32;
+    if (hashed && (!l->fold_slots || 2u * (l->count + 1) > l->fold_mask + 1) && fold_slots_grow(l)) return -ENOMEM;
+    if (hashed) {
+        for (hash_at = fold_hash(key) & l->fold_mask; l->fold_slots[hash_at]; hash_at = (hash_at + 1) & l->fold_mask)
+            if (!compare(l->entries[l->fold_slots[hash_at] - 1].name, key)) return 0;
+    } else for (unsigned i = 0; i < l->count; i++) if (!compare(l->entries[i].name, key)) return 0;
+    if (l->shells.count >= FM_LISTING_MAX) return -E2BIG;
     struct fm_meta meta = {.type = item->target[0] || item->folder ? FM_DIR : FM_OTHER};
+    unsigned before = l->count;
     int r = collect(key, &meta, l);
     if (r) return r;
-    l->shell[l->shell_count] = *item;
-    l->entries[l->count - 1].shell = ++l->shell_count;
+    if (l->count == before) return 0;   /* "." and ".." are not entries */
+    if ((r = fm_shells_add(&l->shells, item))) { l->count--; return r; }   /* the entry's name stays in the pool, unused */
+    if (hashed) l->fold_slots[hash_at] = l->count;   /* the entry collect() appended */
+    l->entries[l->count - 1].shell = l->shells.count;
     return 0;
 }
-static void listing_free(struct listing *l) { fm_entries_free(l->entries); free(l->bin); free(l->shell); memset(l, 0, sizeof(*l)); }
+static void listing_free(struct listing *l) { fm_entries_free(l->entries); free(l->bin); fm_shells_free(&l->shells); free(l->fold_slots); memset(l, 0, sizeof(*l)); }
+/* ---- fx-explorerperf round 2: compact namespace items (model.h struct fm_shells) ---- */
+void fm_shells_free(struct fm_shells *s) { if (!s) return; free(s->record); free(s->pool); memset(s, 0, sizeof(*s)); }
+size_t fm_shells_bytes(const struct fm_shells *s) { return s ? (size_t)s->capacity * sizeof(*s->record) + s->size : 0; }
+static const char *shell_field(const struct fm_shell_item *item, unsigned k)
+{
+    switch (k) {
+    case FM_SHELL_NAME: return item->name;
+    case FM_SHELL_TARGET: return item->target;
+    case FM_SHELL_PROGRAM: return item->program;
+    case FM_SHELL_ICON: return item->icon;
+    case FM_SHELL_TYPE: return item->type;
+    case FM_SHELL_COMMENT: return item->comment;
+    default: return item->argument[k - FM_SHELL_ARGUMENT];
+    }
+}
+#define SHELL_FIELD_SIZE(f) sizeof(((struct fm_shell_item *)0)->f)
+static size_t shell_field_size(unsigned k)
+{
+    switch (k) {
+    case FM_SHELL_NAME: return SHELL_FIELD_SIZE(name);
+    case FM_SHELL_TARGET: return SHELL_FIELD_SIZE(target);
+    case FM_SHELL_PROGRAM: return SHELL_FIELD_SIZE(program);
+    case FM_SHELL_ICON: return SHELL_FIELD_SIZE(icon);
+    case FM_SHELL_TYPE: return SHELL_FIELD_SIZE(type);
+    case FM_SHELL_COMMENT: return SHELL_FIELD_SIZE(comment);
+    default: return SHELL_FIELD_SIZE(argument[0]);
+    }
+}
+int fm_shells_add(struct fm_shells *s, const struct fm_shell_item *item)
+{
+    if (s->count == s->capacity) {
+        unsigned cap = s->capacity ? s->capacity * 2 : 16;
+        if (cap > FM_LISTING_MAX) return -E2BIG;
+        struct fm_shell_record *p = realloc(s->record, (size_t)cap * sizeof(*p));
+        if (!p) return -ENOMEM;
+        s->record = p; s->capacity = cap;
+    }
+    struct fm_shell_record *r = &s->record[s->count];
+    uint32_t used = s->used, recent[FM_SHELL_TEXTS][2];
+    memcpy(recent, s->recent, sizeof(recent));
+    for (unsigned k = 0; k < FM_SHELL_TEXTS; k++) {
+        const char *text = shell_field(item, k); size_t n = strnlen(text, shell_field_size(k));
+        if (n >= shell_field_size(k)) { s->used = used; memcpy(s->recent, recent, sizeof(recent)); return -EIO; }   /* not terminated: the provider's bug */
+        if (!n) { r->text[k] = 0; continue; }
+        /* the texts the last items used (a compressed folder's two types and icons alternate) are shared */
+        if (s->recent[k][0] && !strcmp(s->pool + s->recent[k][0], text)) { r->text[k] = s->recent[k][0]; continue; }
+        if (s->recent[k][1] && !strcmp(s->pool + s->recent[k][1], text)) {
+            r->text[k] = s->recent[k][1]; s->recent[k][1] = s->recent[k][0]; s->recent[k][0] = r->text[k]; continue;
+        }
+        if ((uint64_t)s->used + n + 1 > UINT32_MAX) { s->used = used; memcpy(s->recent, recent, sizeof(recent)); return -E2BIG; }
+        if (!s->size || s->used + n + 1 > s->size) {
+            uint64_t size = s->size ? s->size : 1024;
+            while (size < (uint64_t)s->used + n + 1) size *= 2;
+            if (size > UINT32_MAX) size = UINT32_MAX;
+            char *pool = realloc(s->pool, (size_t)size);
+            if (!pool) { s->used = used; memcpy(s->recent, recent, sizeof(recent)); return -ENOMEM; }
+            if (!s->size) { pool[0] = 0; if (!s->used) s->used = 1; }   /* offset 0 is "" */
+            s->pool = pool; s->size = (uint32_t)size;
+        }
+        r->text[k] = s->used; memcpy(s->pool + s->used, text, n + 1); s->used += (uint32_t)n + 1;
+        s->recent[k][1] = s->recent[k][0]; s->recent[k][0] = r->text[k];
+    }
+    r->rank = item->rank; r->folder = item->folder;
+    s->count++;
+    return 0;
+}
+int fm_shells_dup(struct fm_shells *to, const struct fm_shells *from)
+{
+    memset(to, 0, sizeof(*to));
+    if (!from->count) return 0;
+    to->record = malloc((size_t)from->count * sizeof(*to->record));
+    to->pool = from->size ? malloc(from->used) : NULL;
+    if (!to->record || (from->size && !to->pool)) { fm_shells_free(to); return -ENOMEM; }
+    memcpy(to->record, from->record, (size_t)from->count * sizeof(*to->record));
+    if (from->size) memcpy(to->pool, from->pool, from->used);
+    to->count = to->capacity = from->count; to->used = to->size = from->size ? from->used : 0;
+    return 0;
+}
+/* The same items in the same order (two listings built from the same data store the same records and pool). */
+int fm_shells_same(const struct fm_shells *a, const struct fm_shells *b)
+{
+    if (a->count != b->count) return 0;
+    if (!a->count) return 1;
+    if (!memcmp(a->record, b->record, (size_t)a->count * sizeof(*a->record)) && a->used == b->used && (!a->used || !memcmp(a->pool, b->pool, a->used))) return 1;
+    for (unsigned i = 0; i < a->count; i++) {
+        const struct fm_shell_record *x = &a->record[i], *y = &b->record[i];
+        if (x->rank != y->rank || x->folder != y->folder) return 0;
+        for (unsigned k = 0; k < FM_SHELL_TEXTS; k++) if (strcmp(x->text[k] ? a->pool + x->text[k] : "", y->text[k] ? b->pool + y->text[k] : "")) return 0;
+    }
+    return 1;
+}
+static const char *shell_text(const struct fm_model *m, unsigned record, unsigned k)
+{ uint32_t at = m->shells.record[record].text[k]; return at ? m->shells.pool + at : ""; }
+/* The model takes a listing's items; the views ring exists whenever items do (fm_entry_shell never fails for one). */
+static int shells_install(struct fm_model *m, struct fm_shells *s)
+{
+    if (s->count && !m->shell_views && !(m->shell_views = calloc(1, sizeof(*m->shell_views)))) return -ENOMEM;
+    fm_shells_free(&m->shells); m->shells = *s; m->shell_count = s->count; memset(s, 0, sizeof(*s));
+    return 0;
+}
 int fm_is_namespace(const char *path)
 {
     if (!path) return 0;
@@ -598,10 +738,25 @@ int fm_namespace_claim(const struct fm_model *m, const char *path, int *augment)
     }
     *augment = 0; return 0;
 }
+const char *fm_entry_shell_text(const struct fm_model *m, unsigned index, unsigned field)
+{
+    if (!m || index >= m->count || !m->entries[index].shell || m->entries[index].shell > m->shell_count || field >= FM_SHELL_TEXTS) return NULL;
+    return shell_text(m, m->entries[index].shell - 1, field);
+}
 const struct fm_shell_item *fm_entry_shell(const struct fm_model *m, unsigned index)
 {
-    if (!m || index >= m->count || !m->entries[index].shell || m->entries[index].shell > m->shell_count) return NULL;
-    return &m->shell[m->entries[index].shell - 1];
+    if (!m || index >= m->count || !m->entries[index].shell || m->entries[index].shell > m->shell_count || !m->shell_views) return NULL;
+    /* fx-explorerperf round 2: composed from the compact record into the next of FM_SHELL_VIEWS views (a caller uses
+     * an item while it handles it; none keeps more than FM_SHELL_VIEWS at once) */
+    unsigned record = m->entries[index].shell - 1;
+    struct fm_shell_item *v = &m->shell_views->item[m->shell_views->next++ % FM_SHELL_VIEWS];
+    for (unsigned k = 0; k < FM_SHELL_TEXTS; k++) {
+        const char *text = shell_text(m, record, k); size_t n = strlen(text), cap = shell_field_size(k);
+        if (n >= cap) n = cap - 1;
+        char *field = (char *)shell_field(v, k); memcpy(field, text, n); field[n] = 0;
+    }
+    v->rank = m->shells.record[record].rank; v->folder = m->shells.record[record].folder;
+    return v;
 }
 static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const char *path, uint32_t fixed, struct listing *l, uint32_t slots, int show_hidden, int hide_system)
 {
@@ -610,6 +765,7 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
         const struct fm_namespace *ns = &m->namespaces[provider - 1];
         memset(l, 0, sizeof(*l));
         r = ns->list ? ns->list(ns->ctx, path, fs, collect_shell, l) : -ENOSYS;
+        free(l->fold_slots); l->fold_slots = NULL; l->fold_mask = 0;
         if (r) { listing_free(l); return r; }
         if (!augment) { fm_registered_types(l->entries, l->count); return 0; }
         struct listing files;
@@ -641,7 +797,7 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
     }
     if (!path[0]) {
         memset(l, 0, sizeof(*l));
-        r = fm_volumes_slots(fs, slots, collect, l);
+        r = m && m->volumes ? fm_volumes_emit(m->volumes, slots, collect, l) : fm_volumes_slots(fs, slots, collect, l);
         struct fm_meta launcher={.type=FM_OTHER};
         for (unsigned i=0;!r && i<sizeof(computer_names)/sizeof(*computer_names);i++) r=collect(computer_names[i],&launcher,l);
         if (r) { fm_entries_free(l->entries); memset(l, 0, sizeof(*l)); }
@@ -858,7 +1014,7 @@ int fm_name_index_find(const struct fm_name_index *x, const struct fm_entry *ent
 }
 void fm_name_index_free(struct fm_name_index *x) { free(x->slots); memset(x, 0, sizeof(*x)); }
 void fm_result_paths_free(char **paths, unsigned count) { for (unsigned i = 0; paths && i < count; i++) free(paths[i]); free(paths); }
-void fm_destroy(struct fm_model *m) { fm_entries_free(m->entries); free(m->bin); free(m->shell); fm_result_paths_free(m->result_paths, m->result_count); fm_clipboard_clear(m); memset(m, 0, sizeof(*m)); }
+void fm_destroy(struct fm_model *m) { fm_entries_free(m->entries); free(m->bin); fm_shells_free(&m->shells); free(m->shell_views); fm_result_paths_free(m->result_paths, m->result_count); fm_clipboard_clear(m); memset(m, 0, sizeof(*m)); }
 
 static int result_location_order(const char *a, const char *b)
 {
@@ -880,9 +1036,9 @@ static int order(const struct fm_model *m, const struct fm_entry *a, const struc
      * Printer"); equal ranks follow the chosen column like other items. */
     if (!!a->shell != !!b->shell) return a->shell ? -1 : 1;
     if (a->shell && b->shell && a->shell <= m->shell_count && b->shell <= m->shell_count) {
-        unsigned ra = m->shell[a->shell - 1].rank, rb = m->shell[b->shell - 1].rank;
+        unsigned ra = m->shells.record[a->shell - 1].rank, rb = m->shells.record[b->shell - 1].rank;
         if (ra != rb) return ra < rb ? -1 : 1;
-        if (column == 2) { int r = compare(m->shell[a->shell - 1].type, m->shell[b->shell - 1].type); if (r) return descending ? -r : r; }
+        if (column == 2) { int r = compare(shell_text(m, a->shell - 1, FM_SHELL_TYPE), shell_text(m, b->shell - 1, FM_SHELL_TYPE)); if (r) return descending ? -r : r; }
         int r = compare(a->name, b->name); return descending && column == 0 ? -r : r;
     }
     if (a->meta.type == FM_DIR && b->meta.type != FM_DIR) return -1;
@@ -1121,30 +1277,35 @@ int fm_entries_take_names(struct fm_entry *to, struct fm_entry *from)
 #include "search.inc"
 
 /* The model takes a listing as the shown folder: the state change of load(), shared with the folder cache. */
-static void install_listing(struct fm_model *m, const char *path, struct listing *l, int sorted)
+static int install_listing(struct fm_model *m, const char *path, struct listing *l, int sorted)
 {
-    fm_entries_free(m->entries); free(m->bin); free(m->shell);
+    if (l->shells.count && !m->shell_views && !(m->shell_views = calloc(1, sizeof(*m->shell_views)))) return -ENOMEM;   /* nothing changed */
+    fm_entries_free(m->entries); free(m->bin);
     fm_result_paths_free(m->result_paths, m->result_count); m->result_paths = NULL; m->result_count = 0; m->searching = 0;
     m->entries = l->entries; m->count = l->count; m->capacity = l->capacity; m->bin = l->bin; m->bin_count = l->bin_count;
-    m->shell = l->shell; m->shell_count = l->shell_count;
+    (void)shells_install(m, &l->shells);   /* cannot fail: the views exist */
     m->active = m->anchor = 0; m->find_length = 0; m->find[0] = 0;
     /* Key 4 changes meaning across the bin boundary; do not carry it over. */
     if (m->sort > 3 && fm_is_recycle(m->path) != fm_is_recycle(path)) m->sort = 0;
     if (path != m->path) snprintf(m->path, sizeof(m->path), "%s", path);
     if (!sorted) fm_sort(m, m->sort, m->descending);
     m->active = m->anchor = 0;   /* a fresh listing starts on its first row, not on the entry that was first before sorting */
+    return 0;
 }
 static int load(struct fm_model *m, const char *path)
 {
     struct listing l;
     int r = browser_listing(m, &m->fs, path, m->fixed, &l, m->drive_slots, m->show_hidden, m->hide_system);
     if (r) return r;
-    install_listing(m, path, &l, 0);
-    return 0;
+    if ((r = install_listing(m, path, &l, 0))) listing_free(&l);
+    return r;
 }
 /* Going up selects the folder that was left, as Explorer does. */
 static void select_left_folder(struct fm_model *m, const char *previous, const char *canonical)
 {
+    /* fx-explorerkeys: the first folder a window shows was not reached from another (fm_init's "/" is no folder
+     * left): opening My Computer chooses nothing, as Windows 98. */
+    if (!m->history_count) return;
     if (!canonical[0] && previous[0]) {
         char drive[FM_PATH];
         if (!fm_display_path(drive, previous)) { drive[2] = 0; fm_select_name(m, drive, 0); }
@@ -1152,6 +1313,13 @@ static void select_left_folder(struct fm_model *m, const char *previous, const c
         const char *rest = previous + strlen(canonical) + (strlen(canonical) > 1);
         char child[FM_NAME]; size_t n = strcspn(rest, "/");
         if (n < sizeof(child)) { memcpy(child, rest, n); child[n] = 0; fm_select_name(m, child, 0); }
+    } else if (!fm_same_path(previous, canonical)) {
+        /* fx-explorerkeys: Up from a shell object (My Computer, Network Neighborhood, a server) selects that object
+         * in the folder shown (its namespace item), as Explorer does for any folder left. */
+        for (unsigned i = 0; i < m->count; i++) {
+            const struct fm_shell_item *item = fm_entry_shell(m, i);
+            if (item && item->folder && fm_same_path(item->target, previous)) { fm_select(m, i, 0); break; }
+        }
     }
 }
 static void history_push(struct fm_model *m, const char *canonical)
@@ -1186,41 +1354,59 @@ int fm_navigate(struct fm_model *m, const char *path)
  * listing (entries unselected, history, the left folder selected), without any I/O.
  * `entries` becomes the model's array (and is freed by it); `sorted` says it is
  * already ordered by the model's current sort. */
-static void adopt_entries(struct fm_model *m, const char *path, struct fm_entry *entries, unsigned count, int sorted)
+static int adopt_entries(struct fm_model *m, const char *path, struct fm_entry *entries, unsigned count, struct fm_shells *shells, int sorted)
 {
     struct listing l = {.entries = entries, .count = count, .capacity = count};
+    if (shells) l.shells = *shells;
+    int r = install_listing(m, path, &l, sorted);
+    if (r) return r;   /* the caller still owns entries and shells */
+    if (shells) memset(shells, 0, sizeof(*shells));
     for (unsigned i = 0; i < count; i++) { entries[i].selected = 0; entries[i].result = 0; }
-    install_listing(m, path, &l, sorted);
-}
-int fm_navigate_adopt(struct fm_model *m, const char *canonical, struct fm_entry *entries, unsigned count, int sorted)
-{
-    if (!canonical || canonical[0] != '/' || fm_is_namespace(canonical) || fm_is_recycle(canonical) || !entries) return -EINVAL;
-    char previous[FM_PATH]; strcpy(previous, m->path);
-    adopt_entries(m, canonical, entries, count, sorted);
-    select_left_folder(m, previous, canonical);
-    history_push(m, canonical);
     return 0;
 }
+/* fx-explorerperf round 2: a kept compressed folder (zip:<archive>|<folder>/) comes back with its items. */
+static int adopt_location(const char *path, const struct fm_shells *shells)
+{
+    if (!path) return 0;
+    if (shells && shells->count) return !strncmp(path, "zip:/", 5) && strchr(path + 4, '|');
+    return path[0] == '/' && !fm_is_namespace(path) && !fm_is_recycle(path);
+}
+int fm_navigate_adopt_shells(struct fm_model *m, const char *canonical, struct fm_entry *entries, unsigned count, struct fm_shells *shells, int sorted)
+{
+    if (!adopt_location(canonical, shells) || !entries) return -EINVAL;
+    char previous[FM_PATH]; strcpy(previous, m->path);
+    char target[FM_PATH]; snprintf(target, sizeof(target), "%s", canonical);
+    int r = adopt_entries(m, target, entries, count, shells, sorted);
+    if (r) return r;
+    select_left_folder(m, previous, target);
+    history_push(m, target);
+    return 0;
+}
+int fm_navigate_adopt(struct fm_model *m, const char *canonical, struct fm_entry *entries, unsigned count, int sorted)
+{ return fm_navigate_adopt_shells(m, canonical, entries, count, NULL, sorted); }
 int fm_navigate_adopt_bin(struct fm_model *m, struct fm_entry *entries, unsigned count, struct rb_item *bin, unsigned bin_count)
 {
     if (!entries || !bin) return -EINVAL;
     struct listing l = {.entries = entries, .count = count, .capacity = count, .bin = bin, .bin_count = bin_count};
     for (unsigned i = 0; i < count; i++) { entries[i].selected = 0; entries[i].result = 0; }
-    install_listing(m, FM_RECYCLE, &l, 1);
+    (void)install_listing(m, FM_RECYCLE, &l, 1);   /* no items: cannot fail */
     history_push(m, FM_RECYCLE);
     return 0;
 }
-int fm_history_adopt(struct fm_model *m, int delta, struct fm_entry *entries, unsigned count, int sorted)
+int fm_history_adopt_shells(struct fm_model *m, int delta, struct fm_entry *entries, unsigned count, struct fm_shells *shells, int sorted)
 {
     int n = (int)m->history_at + delta;
-    if (n < 0 || (unsigned)n >= m->history_count || !entries || m->history[n][0] != '/') return -ENOENT;
+    if (n < 0 || (unsigned)n >= m->history_count || !entries) return -ENOENT;
     char previous[FM_PATH], target[FM_PATH]; strcpy(previous, m->path); strcpy(target, m->history[n]);
-    if (fm_is_namespace(target) || fm_is_recycle(target)) return -EINVAL;
-    adopt_entries(m, target, entries, count, sorted);
+    if (!adopt_location(target, shells)) return target[0] == '/' || (shells && shells->count) ? -EINVAL : -ENOENT;
+    int r = adopt_entries(m, target, entries, count, shells, sorted);
+    if (r) return r;
     m->history_at = (unsigned)n;
     select_left_folder(m, previous, m->path);
     return 0;
 }
+int fm_history_adopt(struct fm_model *m, int delta, struct fm_entry *entries, unsigned count, int sorted)
+{ return fm_history_adopt_shells(m, delta, entries, count, NULL, sorted); }
 
 int fm_refresh(struct fm_model *m)
 {
@@ -1240,9 +1426,10 @@ int fm_refresh(struct fm_model *m)
         }
         fm_name_index_free(&index);
     }
-    fm_entries_free(m->entries); free(m->bin); free(m->shell);
+    if (l.shells.count && !m->shell_views && !(m->shell_views = calloc(1, sizeof(*m->shell_views)))) { listing_free(&l); return -ENOMEM; }
+    fm_entries_free(m->entries); free(m->bin);
     m->entries = l.entries; m->count = l.count; m->capacity = l.capacity; m->bin = l.bin; m->bin_count = l.bin_count; m->active = m->anchor = 0;
-    m->shell = l.shell; m->shell_count = l.shell_count;
+    (void)shells_install(m, &l.shells);
     for (unsigned i = 0; i < m->count; i++) if (!strcmp(active, m->entries[i].name)) m->active = m->anchor = i;
     fm_sort(m, m->sort, m->descending);
     return 0;

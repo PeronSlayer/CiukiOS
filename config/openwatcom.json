@@ -78,7 +78,7 @@
     },
     "sh": {
       "path": "/usr/bin/bash",
-      "sha256": "c157074818b094c84aaf31b8c80a1e149f234bb1c8c84a25e9a53e96afa30a29"
+      "sha256": "119b9d06bb76125fc00883cec5945e9b54c0439399b377a41c0c122a44d5b519"
     },
     "cc1": {
       "path": "/usr/lib/gcc/x86_64-pc-linux-gnu/16/cc1",

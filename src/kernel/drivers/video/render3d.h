@@ -244,6 +244,13 @@ struct render3d_backend {
     uint32_t (*texture_pool_bytes)(void *);
     const struct ciuki_r3d_caps *capabilities;
     void (*query_caps)(void *, struct ciuki_r3d_caps *);
+    /* fx-d3d89 round 4 (lead decision 2), optional: rewrites a qualified
+     * query_caps snapshot to what the family's system OpenGL renders (its
+     * Mesa DRM driver, .drm) where that differs from the native encoder:
+     * depth_formats and color_formats only. Answers a QUERY with
+     * CIUKI_R3D_QUERY_SYSTEM_GL (abi.h); NULL: the encoder's formats are
+     * the system OpenGL's. */
+    void (*system_gl_caps)(void *, struct ciuki_r3d_caps *);
     uint32_t resident_bytes; /* Backend-owned staging charged to the ceiling. */
     /* First/last hardware context: revocable owner heap, outside execution. */
     int (*prepare)(uint32_t); /* Optional short mode check before lease publication. */
@@ -350,6 +357,15 @@ struct render3d_service {
      * open may lay the client out for its module's page flip
      * (CIUKI_DRM_INFO_PAGE_FLIP). false otherwise. */
     bool flip_lease;
+    /* fx-q3scanout (owner decision 2026-12-04; drm.h "exclusive full-screen
+     * front buffer"): during a DRM OPEN only, true when it came through the
+     * present lease (drm_dispatch_lease), the client is the leased mode's
+     * size and pixel format on a linear scanout and its frames need no
+     * conversion (drm_frame_conversion): the client of an exclusive
+     * full-screen lease, whose front buffer may be the scanout itself.
+     * flip_lease is this plus a record that can carry the flip flag. false
+     * otherwise (a window drawable, the desktop's client, a smaller mode). */
+    bool screen_lease;
     /* fx-gpuhist round 19 (decision 1): during a DRM OPEN only, true when it
      * came through a window drawable (core/display_drawable.c: not the
      * present lease, not the desktop's own token). a->token is then the
@@ -386,6 +402,9 @@ struct render3d_service {
      * (render3d_device_lost) or a failed driver poll. Only a refused close
      * without a fault may be re-qualified (render3d_close_refused_only). */
     bool close_refused, faulted;
+    /* Owner proved reset/idle and retired every GPU obligation. The failed
+     * service remains quarantined; transport replaces it with a fresh one. */
+    bool hardware_retired;
     unsigned head, queued;
     /* fx-glperf2 trial evidence: COPY jobs completed without device access,
      * deferred copies executed on demand, and scanout read-backs. */
@@ -492,6 +511,14 @@ CKM_EXPORT void fbdev_render3d_park(void);
  * queued writes the scanout, so the desktop's CPU presents may go through
  * the parked claim (fbdev.c present_begin_cpu). */
 CKM_EXPORT void fbdev_render3d_park_screen(bool);
+/* fx-q3scanout: inside a claim (enter/resume .. park/leave, presenter held):
+ * the client queued or made a write of the whole visible scanout outside the
+ * band writers (the swap of an exclusive full-screen client whose front
+ * buffer is the scanout, a CPU write of that front buffer). The lease's
+ * software pointer drops its saved pixels, which that write makes stale, and
+ * is owed to the shown page (drawn again at the next proven park or the
+ * claim's release). */
+CKM_EXPORT void fbdev_render3d_scanout_written(void);
 CKM_EXPORT int fbdev_render3d_resume(uint32_t);
 /* Inside enter/leave only: yields the presenter mutex, keeps the job's claim. */
 CKM_EXPORT void fbdev_render3d_yield(void);
@@ -513,6 +540,42 @@ CKM_EXPORT bool fbdev_render3d_interrupted(void);
  * handoff. Automatically unregistered by prepared(). */
 CKM_EXPORT int fbdev_render3d_prepare_cancel(uint32_t,void (*)(void));
 CKM_EXPORT int fbdev_render3d_cache(uint32_t, int (*)(void *, bool), void *, bool);
+/* fx-gpuedges E1: a 3D session that takes video memory in its OPEN section
+ * and gives it back in its CLOSE section goes through the presenter's
+ * prepare step, as the Savage, Mach64, Matrox, Radeon, SiS, tdfx and
+ * UniChrome owners do around their heap claim (reserve_heap/return_heap):
+ * fbdev_render3d_prepare retires the resident 2D rows (sync, home, release)
+ * before the owner claims, so the claim is never refused by a 2D heap that
+ * overlaps it, and the next 2D query plans its rows from the registry
+ * inventory around the 3D claim. Upstream reference: xorg-server 1.7.7
+ * xf86Events.c xf86VTSwitch / exa_offscreen.c exaEnableDisableFBAccess:
+ * the off-screen manager is emptied before another owner takes the video
+ * memory and rebuilt from the current layout afterwards.
+ * render3d_vram_enter: the pin, then the family's section; 0 with both held
+ * (end them with render3d_vram_leave). A refused pin refuses the open. */
+static inline int render3d_vram_enter(uint32_t generation, int (*enter)(uint32_t))
+{
+    int e = fbdev_render3d_prepare(generation);
+    if (e) return e;
+    e = enter(generation);
+    if (e) fbdev_render3d_prepared();
+    return e;
+}
+static inline void render3d_vram_leave(void (*leave)(void))
+{
+    leave();
+    fbdev_render3d_prepared();
+}
+/* After a CLOSE section released the 3D claim (presenter free again): the
+ * resident 2D rows a query planned around that claim are retired once more,
+ * so the next query plans the whole extent instead of keeping the smaller
+ * one until the next stop. Not inside a stop (the stop releases the rows
+ * itself). A refused pin (the desktop is drawing, a mode change) leaves the
+ * smaller extent for this activation only: nothing is reused across a stop. */
+static inline void render3d_vram_returned(uint32_t generation)
+{
+    if (!fbdev_render3d_prepare(generation)) fbdev_render3d_prepared();
+}
 CKM_EXPORT void render3d_device_lost(struct render3d_service *);
 /* Private software slice; returns 1 when complete, 0 for another slice. */
 CKM_EXPORT int render3d_scalar_slice(const struct render3d_request *, struct render3d_resource *const [R3D_REFS],

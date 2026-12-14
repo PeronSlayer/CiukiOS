@@ -28,6 +28,7 @@ void oracle_wa_unregister(struct wa_engine *, struct wa_source *);
 #define HEADERS 6
 struct world {
   struct wa_engine *e;
+  struct wa_notify notes[SOURCES][4]; /* fx-dsnotify: sorted tables */
   struct wa_source src[SOURCES];
   struct wa_header hdr[SOURCES][HEADERS];
   struct wa_samples *samples[SOURCES];
@@ -127,11 +128,16 @@ static void build(int which, uint64_t s) {
       src->looping = pick(3) != 0;
       src->playing = pick(6) != 0;
       src->paused = pick(8) == 0;
+      /* fx-dsnotify: sources point at sorted tables (wa_notify_sort); both
+       * renderers read the same order. */
       unsigned notes = pick(4);
+      struct wa_notify scratch[4];
       for (unsigned k = 0; k < notes; k++) {
-        src->notify[k].offset = pick(5) == 0 ? WA_STOP : pick(frames) * f.align;
-        src->notify[k].event = 0x2000 + k;
+        w->notes[i][k].offset = pick(5) == 0 ? WA_STOP : pick(frames) * f.align;
+        w->notes[i][k].event = 0x2000 + k;
       }
+      wa_notify_sort(w->notes[i], scratch, notes);
+      src->notify = w->notes[i];
       src->notifications = notes;
     }
     /* Unused slots in between: registration order differs from slot order. */

@@ -37,7 +37,10 @@ CFLAGS = ["-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-std=c17", "-O1", "-g", "-W
           "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
           "-fno-omit-frame-pointer", "-Isrc/kernel/include", "-Isrc/kernel/fs", "-Isrc/kernel"]
 FS = ["src/kernel/fs/fs_port.c", "src/kernel/fs/blkreq.c", "src/kernel/fs/cache.c", "src/kernel/fs/path.c",
-      "src/kernel/fs/fat.c", "src/kernel/fs/vfs.c", "src/kernel/fs/fs_ro.c"]
+      "src/kernel/fs/fat.c", "src/kernel/fs/vfs.c", "src/kernel/fs/fs_ro.c",
+      # fx-isomount: dos_file_vm.c (included by tests/host/dosvm_guest.c) names iso9660_ops for an
+      # ISO image mounted as a DOS drive; the guest builds link the production reader.
+      "src/kernel/fs/iso9660.c"]
 CONFIG = b"DOS=LOW\r\nFILES=40\r\nBUFFERS=10\r\nLASTDRIVE=Z\r\n%sSHELL=C:\\%s\r\n"
 # The fixture backend owns no drive: /LOCAL is the explicit isolated-fixture
 # policy (f3-57), so a refused final bind keeps the local FAT here.

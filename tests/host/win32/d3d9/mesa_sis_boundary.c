@@ -74,7 +74,7 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    struct fb_device fb={.width=320,.height=240,.generation=model.generation};
+    struct fb_device fb={.width=320,.height=240,.bpp=d3d_native_color_bits(),.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     int e=family_window_exchange(a,&lease); /* fx-d3dsav round 6 */
     if(e<=0) return e;
@@ -86,4 +86,20 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_REJECTED model.gpu.rejected
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.triangles
+/* fx-d3d89 round 2: the DRI1 swap of a window drawable (the driver's
+ * CopyBuffer: back plane into front plane), counted and its planes recorded
+ * by the mock, for D3D7's windowed Blt (mesa_common.inc d3d_native_window_blt). */
+#define D3D_SWAPS model.gpu.swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=model.gpu.swap_destination,*(source)=model.gpu.swap_source)
+#define D3D_SWAP_LAYOUT 1
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): SiS 300 (chipset 0x0300). */
+#define D3D_PCI_VENDOR 0x1039u
+#define D3D_PCI_DEVICE 0x0300u
+#define D3D_VRAM_BYTES (16u<<20)
+#define D3D_ADAPTER_NAME "SiS 300/305 PCI/AGP VGA Display Adapter"
+/* fx-d3d89 round 3: the production owner has no present_plane, so its OPEN
+ * reply has no CIUKI_DRM_INFO_PRESENT_PLANE (abi.h): opengl32 selects no plane
+ * and a Direct3D 7 Flip is Wine's blit into the back buffer and the swap
+ * (mesa_common.inc d3d_native_check_flip). */
+#define D3D_SELECTED_PLANES 0
 #include "mesa_common.inc"

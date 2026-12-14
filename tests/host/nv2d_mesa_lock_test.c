@@ -883,7 +883,10 @@ static void native_platform(const char *scenario)
             assert(!native_publish(&published) && native.published && native_exported && native_cpu_external);
             assert(published.phys==0xe0200000u && published.pitch==1600 && published.bpp==16);
             assert(published.size>=800u*600u*2u && !(published.size&4095u));
-            assert(native_write(0,"x",1)==-EBUSY && native_lfb(&lfb)==-EBUSY && native_set(0x111)==-ENODEV);
+            assert(native_write(0,"x",1)==-EBUSY && native_lfb(&lfb)==-EBUSY);
+            assert(!native_set(0x111) && !native.published && !native_exported && !native_cpu_external);
+            assert(native.scanout.width==640 && !native_publish(&published));
+            assert(native.published && native_exported && native_cpu_external && published.width==640);
             if (!strcmp(scenario,"native_reclaim")) native_reclaim_error=-EIO;
             if (!strcmp(scenario,"native_irq")) {
                 native_transaction=false;

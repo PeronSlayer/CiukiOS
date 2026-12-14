@@ -7,7 +7,7 @@
 #include <ciuki/ckm_export.h>
 
 enum ua_kind { UA_ANON, UA_IMAGE, UA_HEAP, UA_STACK, UA_GUARD, UA_TLS, UA_SHARED, UA_W32 };
-/* Shared backing callbacks never block; every split extent owns one ref.
+/* Shared page probes never block; every split extent owns one ref.
  * ua_map_shared is supplied by the uaddr integration patch (f2-05).
  * A weak import lets the lead build before installing that out-of-scope hook;
  * surface_map fails closed while it is absent. */
@@ -16,7 +16,7 @@ struct ua_shared {
     void (*retain)(void *object);
     void (*release)(void *object);
     uint32_t (*page)(void *object, uint32_t index);
-    /* fx-gpuplat round 4 (appended; NULL for every other shared area):
+    /* Optional first-touch fault, originally fx-gpuplat round 4:
      * a device area whose pages its owner may revoke (ua_revoke_shared) and
      * fault in again, as Linux's VM_PFNMAP|VM_IO vmas of a DRM buffer object
      * (docs/design/gpu-platform-complete.md 13.1). With it, page() and
@@ -24,8 +24,10 @@ struct ua_shared {
      * page's memory type, vmm_cache_pte), page() may return 0 for an absent
      * page, fault() runs in the faulting thread (it may sleep), returns 0
      * with the frame or -errno (the access then faults: SIGSEGV), and the
-     * area is never pinned (ua_pin: -EFAULT, as get_user_pages refuses
-     * VM_IO|VM_PFNMAP, Linux mm/gup.c check_vma_flags). */
+     * revocable area is never pinned (ua_pin: -EFAULT, as get_user_pages
+     * refuses VM_IO|VM_PFNMAP, Linux mm/gup.c check_vma_flags). Ordinary
+     * surfaces use the same fault mechanism; uaddr recognises that built-in
+     * nonblocking zero-fault callback and permits stable RAM pins. */
     int (*fault)(void *object, uint32_t index, uint32_t *frame);
 };
 struct memory_object;
@@ -127,6 +129,22 @@ void ua_unpin(struct uaddr *u, struct ua_pin *pin);
  * end); NULL when VA is outside PIN or its page is not resident. The pin
  * keeps the frame; the caller reads only while it holds the pin. */
 const void *ua_pinned_view(struct uaddr *u, const struct ua_pin *pin, uint32_t va, uint32_t *bytes);
+/* fx-safedisc round 8 (M1): an NT-version Win32 process's WriteProcessMemory
+ * to its own PAGE_EXECUTE/PAGE_EXECUTE_READ pages. The caller has checked the
+ * Win32 protection (proc/win32/system.c). ua_pin_private pins
+ * [base, base+bytes) like a write pin without the extent's PROT_WRITE: every
+ * page becomes a private, resident, dirty frame (a section view's page
+ * through its copy-on-write credit, w32_view_private) while its PTE keeps
+ * the extent's protection, so no thread ever sees the page writable and no
+ * protection is changed or restored. Another task's pin on a view page that
+ * still maps the section's shared frame is waited out, with no pin of the
+ * range held (round 9: the transaction starts again after it), until the
+ * process stops (-EINTR); a view being unmapped refuses (-EBUSY), as do a
+ * locked area and private memory whose maximum protection forbids writes
+ * (-EACCES). ua_pin_store writes through such a pin (no PTE_W needed).
+ * Both return 0 or a negative errno; a failure writes nothing. */
+int ua_pin_private(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes);
+int ua_pin_store(struct uaddr *u, const struct ua_pin *pin, uint32_t va, const void *src, uint32_t bytes);
 void ua_cancel_pins(struct uaddr *u, const struct task *task);
 /* fx-i915 round 9: long-lived pins of user memory, Linux mm/gup.c
  * pin_user_pages_fast(FOLL_PIN | FOLL_LONGTERM) as gem/i915_gem_userptr.c

@@ -1,6 +1,6 @@
 # fx-iconaudit: icon and Start menu audit (2026-11-19)
 
-Directive: [docs/directives/fx-iconaudit.md](../directives/fx-iconaudit.md). Owner
+Directive: `docs/directives/fx-iconaudit.md` (in git history). Owner
 report (test build a92b2aa0): in Start > Programs > Accessories > System Tools,
 Files, Backup, Disk Cleanup, Disk Defragmenter and Drive Converter (FAT32) all
 showed the same brown Files cabinet; Clipboard Viewer, Log Viewer, Hardware

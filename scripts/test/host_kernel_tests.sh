@@ -25,6 +25,7 @@ if [[ ${1:-} == --updateux ]]; then
 fi
 if [[ ${1:-} == --deskaccel ]]; then
     nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_animation_trace)
     exit 0
 fi
 if [[ ${1:-} == --mouseaccel ]]; then
@@ -33,6 +34,21 @@ if [[ ${1:-} == --mouseaccel ]]; then
 fi
 if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
+    exit 0
+fi
+if [[ ${1:-} == --isomount ]]; then
+    python3 -B "$root/tests/host/test_isomount.py"
+    python3 -B "$root/tests/host/desktop/test_terminal.py" TerminalTests.test_disk_commands
+    # test_isomount also runs AutoPlay with the production media snapshots.
+    exit 0
+fi
+if [[ ${1:-} == --stfiles ]]; then
+    (cd "$root" && nice -n 19 python3 -B -m unittest \
+        tests.host.test_area_selftest tests.host.test_cxw32zip tests.host.test_stfiles tests.host.test_u13stfiles \
+        tests.host.desktop.test_files_keys tests.host.desktop.test_files_explorerperf \
+        tests.host.desktop.test_desktop.DesktopTests.test_stfiles_pointer_preparation \
+        tests.host.desktop.test_deskui.DeskuiTests.test_area_pointer_geometry \
+        tests.host.desktop.test_deskui.DeskuiTests.test_common_controls_and_dialogs)
     exit 0
 fi
 # fx-kmod K1: loadable kernel modules (loader, shared services, CKA1, build,
@@ -153,6 +169,18 @@ if [[ ${1:-} == --dosvm-exceptions ]]; then
     dosvm_exceptions=1
     set -- --dosvm
 fi
+# fx-stuckfire: mouse/key releases reach the DOS game in order (full screen, relay, 8042 inhibit).
+dosvm_stuckfire=0
+if [[ ${1:-} == --dosvm-stuckfire ]]; then
+    dosvm_stuckfire=1
+    set -- --dosvm
+fi
+# fx-irq5fix: Apogee/DOS/4GW sound test on IRQ 5 and 7 in protected mode only.
+dosvm_irq5fix=0
+if [[ ${1:-} == --dosvm-irq5fix ]]; then
+    dosvm_irq5fix=1
+    set -- --dosvm
+fi
 if [[ ${1:-} != --dosvm ]]; then
 host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
 host_run_group native-layout group_native_layout
@@ -207,6 +235,7 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_update_stream.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
+nice -n 19 python3 -B "$root/tests/host/test_xddx_drm_legacy.py"
 nice -n 19 python3 -B "$root/tests/host/test_xddx_i2c.py"
 nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
 # fx-ddxi740: all seven release units on the unified server, source inventory,
@@ -300,12 +329,21 @@ python3 -B "$root/tests/host/test_display_driver_names.py"
 python3 -B "$root/tests/host/test_savage_family.py"
 python3 -B "$root/tests/host/test_savage_ddx.py"
 python3 -B "$root/tests/host/test_savage_reset.py"
-python3 -B "$root/tests/host/test_render3d.py"
+# fx-followups7: the 3D service suite takes about 88 minutes whole and two single
+# tests exceed 15 minutes, so it runs in the parts of tests/host/test_render3d.py
+# (--check-parts verifies that they cover every test and call exactly once).
+python3 -B "$root/tests/host/test_render3d.py" --check-parts
+for part in $(python3 -B "$root/tests/host/test_render3d.py" --list-parts | cut -d' ' -f1); do
+    python3 -B "$root/tests/host/test_render3d.py" --part "$part"
+done
 python3 -B "$root/tests/host/test_mesa_savage.py"
 python3 -B "$root/tests/host/test_q3perf3.py"
 # fx-q3cpu round 5/6: the Savage DRI shadow status page on the production
 # owner and DDX; CONTROL_REF of rage128/radeon/unichrome/nouveau (i686).
 python3 -B "$root/tests/host/test_savage_shadow.py"
+# fx-bciwc: the write-combining BCI store on a reordering bus model and its
+# word-order qualification on the production owner.
+python3 -B "$root/tests/host/test_savage_bciwc.py"
 python3 -B "$root/tests/host/test_mesa_ref_wire.py"
 python3 -B "$root/tests/host/test_mesa_wgl.py"
 python3 -B "$root/tests/host/test_mesa_mga.py"
@@ -351,7 +389,16 @@ python3 -B "$root/tests/host/test_gallium_svga_e2e.py"
 python3 -B "$root/tests/host/test_sis3d.py"
 python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
-python3 -B "$root/tests/host/test_presenter_display.py"
+# fx-followups9: as a module from the repo root, so its in-test imports (tests.host.*) resolve as they do for a
+# direct `python3 -m unittest tests.host.test_presenter_display`; run as a script, sys.path[0] is tests/host.
+(cd "$root" && python3 -B -m unittest tests.host.test_presenter_display \
+  tests.host.test_modeseam.ModeseamTests.test_boot162_sequences_and_parent \
+  tests.host.test_modeseam.ModeseamTests.test_desktop_sequences \
+  tests.host.test_modeseam.ModeseamTests.test_resource_join \
+  tests.host.test_modeseam.ModeseamTests.test_round3_rejects_round2 \
+  tests.host.test_modeseam.ModeseamTests.test_round3_chain \
+  tests.host.test_modeseam.ModeseamTests.test_round3_records \
+  tests.host.test_hlmenu5 tests.host.test_hlmenu6 tests.host.test_hlmenu7)
 python3 -B "$root/tests/host/test_display_fallback.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
 python3 -B "$root/tests/host/test_edid.py"
@@ -370,6 +417,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
     -I "$root/src/kernel/include" "$root/tests/host/serial_audio_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/serial_audio_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_kernel_latency.py
+# fx-kstart: every created kernel task is started or handed to a documented starter.
+python3 -B "$root/tests/host/test_kernel_task_start.py"
 python3 -B "$root/tests/host/test_general_speed.py"
 "$out/serial_audio_test"
 # fx-acc2-safe: production reset entry points must drain the software queue
@@ -423,6 +472,11 @@ bash "$root/scripts/test/host_abi_tests.sh"
 # f1-114: physical LPT register/8237, native and INT17 models.
 python3 "$root/tests/host/test_lpt.py"
 
+# fx-sbirq5: one SB16 IRQ (5) across the model, BLASTER, generated game files and title plans.
+python3 -B "$root/tests/host/test_sbirq5.py"
+# fx-irq5fix: staged installed trees carry the VM card's IRQ in each SETUP's own field.
+python3 -B "$root/tests/host/test_irq5fix.py"
+
 # f2-41: exact production snapshot and read-only user marshalling.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$root/src/kernel/include" \
@@ -441,6 +495,18 @@ clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-
     -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
     "$root/tests/host/registry_bar_size_test.c" -o "$out/registry_bar_size_test"
 "$out/registry_bar_size_test"
+# fx-cardbus: the registry's hot-plug inventory (CardBus functions come and go
+# with their card) and the Linux v6.12 PC Card port on the simulated laptop
+# (tests/host/pcmcia/run.sh: i386 build, ASan/UBSan, two compile jobs, bounded run).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
+    "$root/tests/host/registry_hotplug_test.c" -o "$out/registry_hotplug_test"
+ASAN_OPTIONS=detect_leaks=0 "$out/registry_hotplug_test"
+# fx-cardbus round 2: Linux's ISA autoprobe states on the 8259A (arch/irq_autoprobe.c).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I "$root/src/kernel/include" "$root/tests/host/irq_autoprobe_test.c" -o "$out/irq_autoprobe_test"
+"$out/irq_autoprobe_test"
+nice -n 19 bash "$root/tests/host/pcmcia/run.sh"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_lib_test.c" -o "$out/kernel_lib_test"
@@ -452,6 +518,12 @@ clang -m32 -std=c17 -D_POSIX_C_SOURCE=200809L -O2 -g -fno-builtin -mno-sse -mno-
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_string_test.c" -o "$out/kernel_string_test"
 "$out/kernel_string_test"
+# fx-q3dm17: TSC cycles to microseconds by multiply and shift (ciuki/tsc_scale.h,
+# the Savage owner's clock) against the exact division, built for i386.
+clang -m32 -std=c17 -D_POSIX_C_SOURCE=200809L -O2 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I "$root/src/kernel/include" "$root/tests/host/tsc_scale_test.c" -o "$out/tsc_scale_test"
+"$out/tsc_scale_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/runtime_init_test.c" -o "$out/runtime_init_test"
@@ -500,6 +572,8 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_lock_levels.py
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pci_irq_test.c" -o "$out/pci_irq_test"
 "$out/pci_irq_test"
+# fx-pirq round 3: the resume call sites (ACPI and APM) in source order.
+python3 -B "$root/tests/host/pci_irq_sources_test.py"
 
 # f1-18/f1-19 do not authorize edits to i8042_test.c. Adapt its old adapter-only
 # fakes in build/host, preserving every input/probe count assertion. Its
@@ -563,6 +637,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
     -Wl,--gc-sections -fsanitize=address,undefined -I "$root/src/kernel/include" \
     "$root/tests/host/pager_test.c" -o "$out/pager_test"
 "$out/pager_test"
+# fx-commitwait: every task-context commit admission goes through ledger_admit
+# (waits for the pagefile to grow before it refuses, Windows 98 dynamic swap file).
+python3 -B -m unittest discover -s "$root/tests/host" -p test_commit_admission.py
 
 # fx-q3kernel: the kernel formatter (flags, width, precision, '*') against
 # libc, and every format string in src/kernel uses only what it implements.
@@ -574,7 +651,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pmm_contig_test.c" -o "$out/pmm_contig_test"
 "$out/pmm_contig_test"
 "$out/ata_test"
-for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions ataerr; do
+for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions ataerr pccard; do
     "$out/ata_test" "$family"
 done
 # fx-ataerr: the libata EH policy units and the Linux v6.12 donor oracle.
@@ -672,6 +749,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_sleep_test.c" -o "$out/power_sleep_test"
 "$out/power_sleep_test"
+# fx-cardbus round 2: the standby transaction with the PC Card stage.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/power_pccard_test.c" -o "$out/power_pccard_test"
+"$out/power_pccard_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/sleep_context_test.c" -o "$out/sleep_context_test"
 "$out/sleep_context_test"
@@ -758,6 +839,8 @@ python3 -B "$root/tests/host/test_savage_owner.py"
 # fx-deskaccel: desktop composited through the EXA hooks (engine model, banded
 # moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
 nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+# AWL1 format/cap/default-off and the captured-operation host replay.
+(cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_animation_trace)
 # fx-w32gaps: desktop-owned input attachments, native delivery and peer exit.
 (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_thread_input)
 
@@ -884,6 +967,10 @@ elif ((dosvm_dosvga)); then
     CIUKI_VM_DOSVGA=1 "$out/dosvm_test"
 elif ((dosvm_exceptions)); then
     CIUKI_VM_EXCEPTIONS=1 "$out/dosvm_test"
+elif ((dosvm_irq5fix)); then
+    CIUKI_VM_IRQ5FIX=all "$out/dosvm_test"
+elif ((dosvm_stuckfire)); then
+    CIUKI_VM_STUCKFIRE=1 "$out/dosvm_test"
 else
     "$out/dosvm_test"
 fi
@@ -957,6 +1044,16 @@ fi
 if ((dosvm_doswinlag)); then
     host_run_group dosvm-doswinlag group_dosvm_default
     host_summary dosvm-doswinlag
+    exit
+fi
+if ((dosvm_irq5fix)); then
+    host_run_group dosvm-irq5fix group_dosvm_default
+    host_summary dosvm-irq5fix
+    exit
+fi
+if ((dosvm_stuckfire)); then
+    host_run_group dosvm-stuckfire group_dosvm_default
+    host_summary dosvm-stuckfire
     exit
 fi
 host_run_group dosvm-default group_dosvm_default
@@ -1110,6 +1207,16 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 
 }
 host_run_group virtual-vga group_virtual_vga
+group_ega_reference() {
+# fx-egavideo: the VGA model's 16-colour planar pipeline (write modes 0-3,
+# read modes, fast paths, scanout with start/offset/pel and byte pan/split,
+# CRTC latch) against the independent IBM-reference model ega_reference.h.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" -I "$root/src/kernel/vm" "$root/tests/host/test_ega_reference.c" \
+    "$root/src/kernel/vm/virtual_vga.c" -o "$out/test_ega_reference"
+"$out/test_ega_reference"
+}
+host_run_group ega-reference group_ega_reference
 group_guest_step() {
 # Host CPU instruction stepping and synthetic EXEC models. The canonical
 # unified guest's production boot/IFS tests are H56/H57 below.
@@ -1518,6 +1625,8 @@ nice -n 19 python3 -B "$root/tests/host/net/test_smb.py"
 nice -n 19 python3 -B "$root/tests/host/net/test_network_integration.py"
 # fx-netprint: spooler -> provider -> kernel router/SMB client -> nw2 server.
 nice -n 19 python3 -B "$root/tests/host/net/test_netprint.py"
+# fx-pointprint: bounded discovery and attempt-owned staging components.
+nice -n 19 python3 -B "$root/tests/host/net/test_pointprint.py"
 # fx-peerqual: CiukiOS SMB client/server, names, passwords and LPT capture
 # against Samba in an isolated namespace (skips without Samba or namespaces).
 nice -n 19 python3 -B "$root/tests/host/net/test_peerqual.py"
@@ -1562,6 +1671,8 @@ python3 -B -m unittest discover -s "$root/tests/host/security" -p test_identity_
 # F5 personality mechanisms, fixture parity and core selector wiring.
 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel_core.py
 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_registry.py
+# fx-stockapps: authored Windows-path launchers, App Paths and Read Me icons (H0 only).
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_stockapps.py
 python3 -B -m unittest discover -s "$root/tests/host/proc" -p test_w32srv.py
 
 # F0-46: instrument executed production IRQ and deferred paths.
@@ -1602,6 +1713,8 @@ bash "$root/tests/host/dos/run_batchpause.sh"
 bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
+# File-backed optical media: the same runtime suite as --isomount.
+python3 -B "$root/tests/host/test_isomount.py"
 # fx-kmod K1 (also alone with --kmod).
 bash "$root/scripts/test/host_kmod_tests.sh"
 

@@ -173,7 +173,8 @@ static void re_scenarios(const char *tag, const char *look)
     k=re_named("Città di Ciùki è bella.txt"); re_select(k); RE_FRAME("11a-accents-selected"); re_key(DU_KEY_F2); RE_FRAME("11-accents"); re_box_checks(k,"C begin");
     re_type("ò"); re_key(DU_KEY_BACKSPACE); re_type("Città di Ciùki è bella"); RE_FRAME("12-accents-typed"); re_box_checks(k,"C typed");
     re_input(CIUKI_INPUT_MOTION,0,0); d.now_ns+=1000000000ull;
-    { struct ciuki_input_event m={.type=CIUKI_INPUT_MOTION,.value=820-d.mouse_x,.value2=400-d.mouse_y,.monotonic_ns=d.now_ns}; desk_input(&d,&m); }
+    /* fx-integfix11: pixel destination, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    { struct ciuki_input_event m={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=820-d.mouse_x,.value2=400-d.mouse_y,.monotonic_ns=d.now_ns}; desk_input(&d,&m); }
     re_input(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1); re_input(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,0); re_settle();
     RE_CHECK(d.sh.folder->editing<0); RE_FRAME("13-clicked-away"); re_restore();
     /* D. One long word: broken inside the word, as the label. A folder is selected whole. */

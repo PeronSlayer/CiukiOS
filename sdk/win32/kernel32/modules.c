@@ -1,6 +1,7 @@
 /* Loader facade; ntdll owns the module lists and loader lock.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include "trace_checkpoint.h"
 HANDLE W32API k32_load_w(const WCHAR *name, HANDLE file, DWORD flags) {
   if (!name || file || flags & ~0xbu) {
     SetLastError(87);
@@ -35,6 +36,7 @@ HANDLE W32API LoadLibraryA(const char *name) {
 }
 
 BOOL W32API FreeLibrary(HANDLE h) {
+  k32_trace_before("FreeLibrary",K32_PTR(h));
   NTSTATUS s = LdrUnloadDll(h);
   if (s) {
     SetLastError(RtlNtStatusToDosError(s));

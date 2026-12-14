@@ -613,6 +613,10 @@ static void test_processes(void)
     CHECK(ua_write(p->memory, args_va, &args, sizeof(args)) == 0);
     int tid = proc_thread_create(args_va); CHECK(tid > 0);
     struct proc_thread *t = proc_thread_find(p, (uint32_t)tid); CHECK(t && t->tls != parent_thread->tls);
+    /* fx-q3fps4: proc_thread_for reads the task's published thread, the scan's answer */
+    CHECK(proc_thread_for(t->task) == t && t->task->proc_thread == t && proc_thread_for(parent_thread->task) == parent_thread);
+    CHECK(!proc_thread_for(&controller) && !proc_thread_for(0));
+    { struct task forged = {0}; forged.proc_thread = t; CHECK(!proc_thread_for(&forged)); }   /* names another task */
     CHECK(get_word(p->memory, t->tls) == t->tls && get_word(p->memory, t->tls + 4) == t->tid);
     CHECK(get_word(p->memory, t->task->saved_esp) == args.return_trampoline && get_word(p->memory, t->task->saved_esp + 4) == args.argument);
     CHECK(ua_munmap(p->memory, t->stack_base, PAGE_SIZE) == -EBUSY);
@@ -656,6 +660,7 @@ static void test_processes(void)
     CHECK(proc_thread_prepare(child, CIUKI_IMAGE_BASE, 0, CIUKI_IMAGE_BASE, CIUKI_THREAD_STACK_MIN,
         CIUKI_THREAD_DETACHED, 0, false, &detached) == 0);
     uint32_t detached_tid = detached->tid; task_start(detached->task);
+    CHECK(proc_thread_for(detached->task) == detached);   /* fx-q3fps4 */
     detached->exiting = true; task_kill(detached->task, 0); proc_collect();
     CHECK(!proc_thread_find(child, detached_tid) && child->live_threads == 1);
     g_current = last->task; g_current->state = T_RUNNING;

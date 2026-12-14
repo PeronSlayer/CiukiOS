@@ -22,7 +22,7 @@ msgid "Untitled - CiukPaint"
 msgstr "Senza nome - CiukPaint"
 
 #: apps/paint/paint.c
-msgid "There was not enough memory. The operation was cancelled."
+msgid "There was not enough memory. The operation was canceled."
 msgstr "Memoria insufficiente. L'operazione è stata annullata."
 
 #: apps/paint/paint.c
@@ -46,7 +46,7 @@ msgid "Fill"
 msgstr "Riempi con colore"
 
 #: apps/paint/paint.c
-msgid "Pick Colour"
+msgid "Pick Color"
 msgstr "Selezione colore"
 
 #: apps/paint/paint.c
@@ -98,15 +98,15 @@ msgid "Drag to select a rectangle; drag inside it to move it (Ctrl: a copy)."
 msgstr "Trascinare per selezionare o spostare (Ctrl: copia)."
 
 #: apps/paint/paint.c
-msgid "Erases to the background colour. Right button: only the foreground colour."
+msgid "Erases to the background color. Right button: only the foreground color."
 msgstr "Cancella con lo sfondo. Tasto destro: solo il primo piano."
 
 #: apps/paint/paint.c
-msgid "Fills a closed area with the colour."
+msgid "Fills a closed area with the color."
 msgstr "Riempie un'area chiusa con il colore."
 
 #: apps/paint/paint.c
-msgid "Takes a colour from the picture."
+msgid "Takes a color from the picture."
 msgstr "Preleva un colore dall'immagine."
 
 #: apps/paint/paint.c
@@ -122,7 +122,7 @@ msgid "Paints with the brush shape chosen below."
 msgstr "Dipinge con la forma di pennello scelta sotto."
 
 #: apps/paint/paint.c
-msgid "Sprays the colour; hold the button to spray more."
+msgid "Sprays the color; hold the button to spray more."
 msgstr "Spruzza il colore; tenere premuto per spruzzarne di più."
 
 #: apps/paint/paint.c
@@ -272,7 +272,7 @@ msgstr "&Casella degli strumenti"
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-view"
-msgid "&Colour Box"
+msgid "&Color Box"
 msgstr "&Tavolozza dei colori"
 
 #: apps/paint/paint.c
@@ -308,7 +308,7 @@ msgstr "Mostra &griglia"
 #: apps/paint/paint.c
 msgctxt "menu:paint-view"
 msgid "Show T&humbnail"
-msgstr "Mostra &miniatura"
+msgstr "Mostra P&anoramica"
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-view"
@@ -328,11 +328,11 @@ msgstr "&Capovolgi/Ruota..."
 #: apps/paint/paint.c
 msgctxt "menu:paint-image"
 msgid "&Stretch/Skew..."
-msgstr "&Estendi/Inclina..."
+msgstr "A&llunga/Inclina..."
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-image"
-msgid "&Invert Colours"
+msgid "&Invert Colors"
 msgstr "&Inverti colori"
 
 #: apps/paint/paint.c
@@ -348,7 +348,7 @@ msgstr "Cancella im&magine"
 #: apps/paint/paint.c
 msgctxt "menu:paint-image"
 msgid "&Draw Opaque"
-msgstr "&Disegna opaco"
+msgstr "&Opaco"
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-colors"
@@ -427,7 +427,7 @@ msgstr "Ca&povolgi/Ruota..."
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-context"
-msgid "&Invert Colours"
+msgid "&Invert Colors"
 msgstr "&Inverti colori"
 
 #: apps/paint/paint.c
@@ -495,7 +495,7 @@ msgid "&Height:"
 msgstr "&Altezza:"
 
 #: apps/paint/paint.c
-msgid "Units: pixels. Colours: 24-bit RGB."
+msgid "Units: pixels. Colors: 24-bit RGB."
 msgstr "Unità: pixel. Colori: RGB a 24 bit."
 
 #: apps/paint/paint.c
@@ -533,17 +533,17 @@ msgstr "Ruota di &270 gradi"
 
 #: apps/paint/paint.c
 msgid "Stretch and Skew"
-msgstr "Estendi e inclina"
+msgstr "Allunga e inclina"
 
 #: apps/paint/paint.c
 msgctxt "dialog:paint-stretch"
 msgid "Stretch &horizontal, 1-500 %:"
-msgstr "Estendi in &orizzontale, 1-500 %:"
+msgstr "Allunga in &orizzontale, 1-500 %:"
 
 #: apps/paint/paint.c
 msgctxt "dialog:paint-stretch"
 msgid "Stretch &vertical, 1-500 %:"
-msgstr "Estendi in &verticale, 1-500 %:"
+msgstr "Allunga in &verticale, 1-500 %:"
 
 #: apps/paint/paint.c
 msgctxt "dialog:paint-stretch"
@@ -690,7 +690,7 @@ msgid "Program settings could not be saved."
 msgstr "Impossibile salvare le impostazioni del programma."
 
 #: apps/paint/paint.c
-msgid "Choose a tool; its options appear below the tool box.\nLeft: foreground. Right: background. Palette: left/right click.\nSelect: choose Rect or Free, then drag the selection.\nDrag inside to move (Ctrl: copy). Arrows move it.\nRight-click a selection for the edit menu.\nText: click, type, click outside to place. Esc cancels.\nCurve: draw a line, then drag twice to bend it.\nPolygon: drag first side, click corners, double-click to close.\nRight eraser: erase only the foreground colour.\nCtrl+Z Undo, Ctrl+Y Repeat, Ctrl+X/C/V Cut/Copy/Paste.\nCtrl+A Select All, Del Clear, Ctrl+I Invert, Ctrl+R Rotate.\nCtrl+E Attributes, Ctrl+T/L Tool/Colour Box, Ctrl+G Grid.\nCtrl+PgDn/PgUp Zoom. Arrows scroll; PgUp/PgDn page."
+msgid "Choose a tool; its options appear below the tool box.\nLeft: foreground. Right: background. Palette: left/right click.\nSelect: choose Rect or Free, then drag the selection.\nDrag inside to move (Ctrl: copy). Arrows move it.\nRight-click a selection for the edit menu.\nText: click, type, click outside to place. Esc cancels.\nCurve: draw a line, then drag twice to bend it.\nPolygon: drag first side, click corners, double-click to close.\nRight eraser: erase only the foreground color.\nCtrl+Z Undo, Ctrl+Y Repeat, Ctrl+X/C/V Cut/Copy/Paste.\nCtrl+A Select All, Del Clear, Ctrl+I Invert, Ctrl+R Rotate.\nCtrl+E Attributes, Ctrl+T/L Tool/Color Box, Ctrl+G Grid.\nCtrl+PgDn/PgUp Zoom. Arrows scroll; PgUp/PgDn page."
 msgstr "Scegliere uno strumento; le sue opzioni appaiono sotto la casella degli strumenti.\nSinistro: primo piano. Destro: sfondo. Tavolozza: clic sinistro/destro.\nSelezione: scegliere Rett. o Libera, quindi trascinare la selezione.\nTrascinare all'interno per spostare (Ctrl: copia). Le frecce la spostano.\nFare clic con il pulsante destro su una selezione per il menu Modifica.\nTesto: fare clic, digitare, fare clic all'esterno per posizionare. Esc annulla.\nCurva: disegnare una linea, quindi trascinare due volte per curvarla.\nPoligono: trascinare il primo lato, fare clic sugli angoli, doppio clic per chiudere.\nGomma destra: cancella solo il colore di primo piano.\nCtrl+Z Annulla, Ctrl+Y Ripeti, Ctrl+X/C/V Taglia/Copia/Incolla.\nCtrl+A Seleziona tutto, Canc Cancella, Ctrl+I Inverti, Ctrl+R Ruota.\nCtrl+E Attributi, Ctrl+T/L Casella strumenti/Tavolozza, Ctrl+G Griglia.\nCtrl+PgGiù/PgSu Zoom. Le frecce scorrono; PgSu/PgGiù pagina."
 
 #: apps/paint/paint.c

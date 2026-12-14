@@ -71,7 +71,7 @@ msgstr "Chiude il prompt dei comandi o il file batch corrente.\n\nEXIT [/B] [cod
 
 #: apps/terminal/admin.c
 msgid "Starts a program of the Start menu in its own window, or opens a file, folder, shortcut or web address as a double-click does (programs, MS-DOS programs, documents by their associated program).\n\nSTART program [file]\nSTART path | URL\n"
-msgstr "Avvia un programma del menu Start in una propria finestra, oppure apre un file, una cartella, un collegamento o un indirizzo web come un doppio clic (programmi, programmi MS-DOS, documenti con il programma associato).\n\nSTART programma [file]\nSTART percorso | URL\n"
+msgstr "Avvia un programma del menu Avvio in una propria finestra, oppure apre un file, una cartella, un collegamento o un indirizzo web come un doppio clic (programmi, programmi MS-DOS, documenti con il programma associato).\n\nSTART programma [file]\nSTART percorso | URL\n"
 
 #: apps/terminal/admin.c
 msgid "Runs a native program with this command line as its console.\n\nRUN program [arguments]\n"
@@ -115,7 +115,7 @@ msgstr "Formatta un disco.\n\nFORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32|EXFAT] 
 
 #: apps/terminal/admin.c
 msgid "Reads and changes the registry.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [value]]\n"
-msgstr "Legge e modifica il Registro di sistema.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]\n"
+msgstr "Legge e modifica il Registro di configurazione.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]\n"
 
 #: apps/terminal/admin.c
 msgid "Checks that another computer answers on the network.\n\nPING host\n"
@@ -159,7 +159,7 @@ msgstr "Esegue uno script Lua o il prompt interattivo di Lua.\n\nLUA [script.lua
 
 #: apps/terminal/admin.c
 msgid "Registry Checker.\n\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]\n"
-msgstr "Controllo Registro di sistema.\n\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]\n"
+msgstr "Controllo del Registro di configurazione.\n\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]\n"
 
 #: apps/terminal/admin.c
 msgid "System File Checker.\n\nSFC [/UPDATE file | /RESTORE file source]\n"
@@ -311,7 +311,7 @@ msgid "CiukiOS will shut down in %lu seconds. Ctrl+C cancels.\n"
 msgstr "CiukiOS verrà arrestato tra %lu secondi. Ctrl+C annulla.\n"
 
 #: apps/terminal/admin.c
-msgid "The shutdown was cancelled.\n"
+msgid "The shutdown was canceled.\n"
 msgstr "L'arresto è stato annullato.\n"
 
 #: apps/terminal/admin.c apps/terminal/app.c
@@ -408,13 +408,13 @@ msgid "Printers: printers, default printer and print queues.\n\nPRINTERS [-L]   
 msgstr "Stampanti: stampanti, stampante predefinita e code di stampa.\n\nPRINTERS [-L]                     elenca le stampanti\nPRINTERS -G                       mostra la stampante predefinita\nPRINTERS -T -P stampante          imposta la stampante predefinita\nPRINTERS -Z | -M | -X -P stampante  sospende, riprende o svuota una stampante\nPRINTERS -OFFLINE | -ONLINE -P stampante   usa una stampante non in linea o in linea\nPRINTERS -Q [-P stampante]        elenca le stampe\nPRINTERS -Z | -M | -X | -R -J id  sospende, riprende, annulla o riavvia una stampa\n"
 
 #: apps/terminal/admin_system.c
-msgid "Programs that start with Windows (System Configuration, Startup).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE name\n"
-msgstr "Programmi avviati con Windows (Configurazione di sistema, Avvio).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE nome\n"
+msgid "Programs that start with CiukiOS (System Configuration, Startup).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE name\n"
+msgstr "Programmi avviati con CiukiOS (Configurazione di sistema, Avvio).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE nome\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "3D display settings read at the next start (%s).\n\nDISPLAY3D [AGP=AUTO|0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1] [AGP_RATE=AUTO|1X]\n"
-msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (%s).\n\nDISPLAY3D [AGP=AUTO|0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1] [AGP_RATE=AUTO|1X]\n"
+msgid "3D display settings read at the next start (%s).\n\nDISPLAY3D [AGP=AUTO|0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1] [AGP_RATE=AUTO|1X] [PANEL=EXPAND|CENTER]\n"
+msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (%s).\n\nDISPLAY3D [AGP=AUTO|0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1] [AGP_RATE=AUTO|1X] [PANEL=EXPAND|CENTER]\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
@@ -630,7 +630,7 @@ msgstr "Numero di stampe elencate: %d\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "Job %ld has been cancelled.\n"
+msgid "Job %ld has been canceled.\n"
 msgstr "La stampa %ld è stata annullata.\n"
 
 #: apps/terminal/admin_system.c
@@ -684,12 +684,12 @@ msgstr "%s viene usata in linea.\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "The programs that start with Windows could not be read: %s\n"
-msgstr "Impossibile leggere i programmi avviati con Windows: %s\n"
+msgid "The programs that start with CiukiOS could not be read: %s\n"
+msgstr "Impossibile leggere i programmi avviati con CiukiOS: %s\n"
 
 #: apps/terminal/admin_system.c
-msgid "No program starts with Windows.\n"
-msgstr "Nessun programma viene avviato con Windows.\n"
+msgid "No program starts with CiukiOS.\n"
+msgstr "Nessun programma viene avviato con CiukiOS.\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
@@ -698,13 +698,13 @@ msgstr "Nessun programma di avvio si chiama %s.\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "%s will start with Windows.\n"
-msgstr "%s verrà avviato con Windows.\n"
+msgid "%s will start with CiukiOS.\n"
+msgstr "%s verrà avviato con CiukiOS.\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "%s will not start with Windows.\n"
-msgstr "%s non verrà avviato con Windows.\n"
+msgid "%s will not start with CiukiOS.\n"
+msgstr "%s non verrà avviato con CiukiOS.\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
@@ -1036,8 +1036,8 @@ msgid "Lists, removes and repairs the installed programs (Add/Remove Programs).\
 msgstr "Elenca, rimuove e ripara i programmi installati (Installazione applicazioni).\n\nPROGRAMS [LIST]\nPROGRAMS UNINSTALL {nome | numero} [/Y]\nPROGRAMS REPAIR {nome | numero}\n  numero  il numero del programma in PROGRAMS LIST\n  /Y      rimuove senza chiedere conferma\n"
 
 #: apps/terminal/admin_users.c
-msgid "Adds or removes Windows components and makes a startup disk.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n"
-msgstr "Aggiunge o rimuove componenti di Windows e crea un disco di ripristino.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n"
+msgid "Adds or removes CiukiOS components and makes a startup disk.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n"
+msgstr "Aggiunge o rimuove componenti di CiukiOS e crea un disco di ripristino.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n"
 
 #: apps/terminal/admin_users.c
 msgid "Shows and controls the CiukiOS services.\n\nSC QUERY [servicename | state= all]\nSC QC servicename\nSC START servicename\nSC STOP servicename\nSC CONFIG servicename start= {auto | demand | disabled}\n"
@@ -1053,7 +1053,7 @@ msgstr "Esecuzione comando riuscita.\n\n"
 
 #: apps/terminal/admin_users.c
 msgid "Enter Network Password: "
-msgstr "Immissione password di rete: "
+msgstr "Password di rete: "
 
 #: apps/terminal/admin_users.c
 #, c-format
@@ -1394,16 +1394,16 @@ msgid "The CD in the drive is not the CiukiOS CD this component comes from.\n"
 msgstr "Il CD nell'unità non è il CD di CiukiOS da cui proviene questo componente.\n"
 
 #: apps/terminal/admin_users.c
-msgid "Access is denied: Windows components are changed by an administrator.\n"
-msgstr "Accesso negato: i componenti di Windows vengono modificati da un amministratore.\n"
+msgid "Access is denied: CiukiOS components are changed by an administrator.\n"
+msgstr "Accesso negato: i componenti di CiukiOS vengono modificati da un amministratore.\n"
 
 #: apps/terminal/admin_users.c
-msgid "No Windows component has that id. SETUP COMPONENTS LIST shows them.\n"
-msgstr "Nessun componente di Windows ha quell'id. SETUP COMPONENTS LIST li mostra.\n"
+msgid "No CiukiOS component has that id. SETUP COMPONENTS LIST shows them.\n"
+msgstr "Nessun componente di CiukiOS ha quell'id. SETUP COMPONENTS LIST li mostra.\n"
 
 #: apps/terminal/admin_users.c
-msgid "Windows Setup is not available.\n"
-msgstr "Installazione di Windows non è disponibile.\n"
+msgid "CiukiOS Setup is not available.\n"
+msgstr "Installazione di CiukiOS non è disponibile.\n"
 
 #: apps/terminal/admin_users.c
 #, c-format
@@ -1473,8 +1473,8 @@ msgstr "Il programma di disinstallazione di questo programma è un programma Win
 
 #: apps/terminal/admin_users.c
 #, c-format
-msgid "%s is repaired by running its setup program again; only Windows components are repaired here.\n"
-msgstr "Per riparare %s eseguire di nuovo il suo programma di installazione; qui si riparano solo i componenti di Windows.\n"
+msgid "%s is repaired by running its setup program again; only CiukiOS components are repaired here.\n"
+msgstr "Per riparare %s eseguire di nuovo il suo programma di installazione; qui si riparano solo i componenti di CiukiOS.\n"
 
 #: apps/terminal/admin_users.c
 #, c-format
@@ -1563,7 +1563,7 @@ msgstr "Account utente"
 
 #: apps/terminal/admin_users.c
 msgid "Registry"
-msgstr "Registro di sistema"
+msgstr "Registro di configurazione"
 
 #: apps/terminal/admin_users.c
 msgid "SSH Server"
@@ -2219,7 +2219,7 @@ msgstr "Connessione rifiutata"
 
 #: apps/terminal/commands.c
 msgid "Connection reset by peer"
-msgstr "Connessione reimpostata dal computer remoto"
+msgstr "Connessione ripristinata dal computer remoto"
 
 #: apps/terminal/commands.c
 msgid "Host is unreachable"
@@ -2394,8 +2394,8 @@ msgid "Close programs and shut down CiukiOS?"
 msgstr "Chiudere i programmi e arrestare CiukiOS?"
 
 #: apps/terminal/commands.c
-msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nCOMPACT [/C | /U] [/S[:dir]] [/A] [/I] [/F] [/Q] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:fs] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help); CHKDSK /?, DEFRAG /?, DISKPART /?.\nInteractive Lua: .exit returns to the command prompt.\n"
-msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nCOMPACT [/C | /U] [/S[:cartella]] [/A] [/I] [/F] [/Q] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:fs] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida); CHKDSK /?, DEFRAG /?, DISKPART /?.\nLua interattivo: .exit torna al prompt dei comandi.\n"
+msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nCOMPACT [/C | /U] [/S[:dir]] [/A] [/I] [/F] [/Q] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nIMGMOUNT path.iso | /LIST | /EJECT drive:\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:fs] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help); CHKDSK /?, DEFRAG /?, DISKPART /?.\nInteractive Lua: .exit returns to the command prompt.\n"
+msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nCOMPACT [/C | /U] [/S[:cartella]] [/A] [/I] [/F] [/Q] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nIMGMOUNT percorso.iso | /LIST | /EJECT unità:\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:fs] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida); CHKDSK /?, DEFRAG /?, DISKPART /?.\nLua interattivo: .exit torna al prompt dei comandi.\n"
 
 #: apps/terminal/commands.c
 msgid "Command too long.\n"
@@ -2813,6 +2813,36 @@ msgstr "Numero totale di byte disponibili  : %llu\n"
 #: apps/terminal/diskcmds.c
 msgid "(The free space is still being counted; the figure is an upper bound.)\n"
 msgstr "(Lo spazio libero è ancora in fase di conteggio; il valore è un limite superiore.)\n"
+
+#: apps/terminal/diskcmds.c
+msgid "IMGMOUNT path.iso | /LIST | /EJECT drive:\n"
+msgstr "IMGMOUNT percorso.iso | /LIST | /EJECT unità:\n"
+
+#: apps/terminal/diskcmds.c
+msgid "No disc images are mounted.\n"
+msgstr "Nessuna immagine disco montata.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Drive %c: ejected.\n"
+msgstr "Unità %c: espulsa.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Mounted as CD-ROM %c: (%s).\n"
+msgstr "Montata come CD-ROM %c: (%s).\n"
+
+#: apps/terminal/diskcmds.c
+msgid "The file is not a supported ISO 9660 disc image.\n"
+msgstr "Il file non è un’immagine disco ISO 9660 supportata.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "The image or drive is in use. Close its files and try again.\n"
+msgstr "L’immagine o l’unità è in uso. Chiudere i file aperti e riprovare.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "No drive letter or image slot is available.\n"
+msgstr "Non è disponibile una lettera di unità o uno slot per immagini.\n"
 
 #: apps/terminal/diskpart.c
 msgid "Extended"
@@ -3367,7 +3397,7 @@ msgstr "REG QUERY radice\\chiave [nome]\nREG ADD radice\\chiave [nome valore | n
 
 #: apps/terminal/native_commands.c
 msgid "Registry operation completed.\n"
-msgstr "Operazione sul Registro di sistema completata.\n"
+msgstr "Operazione sul Registro di configurazione completata.\n"
 
 #: apps/terminal/network.c
 msgid "No network adapters.\n"
@@ -3579,7 +3609,7 @@ msgstr "Riavviare il computer per usare la nuova unità\n"
 
 #: apps/terminal/recovery.c
 msgid "Registry Checker can be used by administrators only.\n"
-msgstr "Il Controllo del Registro di sistema è riservato agli amministratori.\n"
+msgstr "Il Controllo del Registro di configurazione è riservato agli amministratori.\n"
 
 #: apps/terminal/recovery.c
 msgid "Registry Checker found no backups in the system SysBckup folder.\n"
@@ -3608,17 +3638,17 @@ msgstr "Impossibile ripristinare questo backup.\n"
 #: apps/terminal/recovery.c
 #, c-format
 msgid "Registry Checker will restore %s (%s) when CiukiOS starts again.\nType REBOOT to restart CiukiOS.\n"
-msgstr "Il Controllo del Registro di sistema ripristinerà %s (%s) al prossimo avvio di CiukiOS.\nDigitare REBOOT per riavviare CiukiOS.\n"
+msgstr "Il Controllo del Registro di configurazione ripristinerà %s (%s) al prossimo avvio di CiukiOS.\nDigitare REBOOT per riavviare CiukiOS.\n"
 
 #: apps/terminal/recovery.c
 #, c-format
 msgid "The %s root of the registry is damaged.\n"
-msgstr "La radice %s del Registro di sistema è danneggiata.\n"
+msgstr "La radice %s del Registro di configurazione è danneggiata.\n"
 
 #: apps/terminal/recovery.c
 #, c-format
 msgid "Registry Checker restored it from %s. Type REBOOT to restart.\n"
-msgstr "Il Controllo del Registro di sistema l'ha ripristinata da %s. Digitare REBOOT per riavviare.\n"
+msgstr "Il Controllo del Registro di configurazione l'ha ripristinata da %s. Digitare REBOOT per riavviare.\n"
 
 #: apps/terminal/recovery.c
 msgid "No backup holds a good copy.\n"
@@ -3630,7 +3660,7 @@ msgstr "Digitare SCANREG /FIX per ripristinarla dal backup valido più recente.\
 
 #: apps/terminal/recovery.c
 msgid "Registry Checker found no errors in the system registry.\n"
-msgstr "Il Controllo del Registro di sistema non ha trovato errori nel Registro di sistema.\n"
+msgstr "Il Controllo del Registro di configurazione non ha trovato errori nel Registro di configurazione.\n"
 
 #: apps/terminal/recovery.c
 #, c-format
@@ -3848,7 +3878,7 @@ msgstr "Periferiche di gioco: GET [periferica]"
 
 #: apps/terminal/settings.c
 msgid "Date/Time: use DATE, TIME and TZUTIL"
-msgstr "Data/Ora: usare DATE, TIME e TZUTIL"
+msgstr "Data e ora: usare DATE, TIME e TZUTIL"
 
 #: apps/terminal/settings.c
 msgid "this user"

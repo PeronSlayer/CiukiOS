@@ -1191,6 +1191,13 @@ struct dir_walk {
     struct dir_position at[2];
     unsigned located; /* valid entries of at[] */
     bool buffered;
+    /* fx-fatrace: the names policy of this walk (the volume's strict_names,
+     * or a caller's own policy for one call: native_layout_fat.inc), and
+     * the last slot read (index and bytes), which the next step of the same
+     * walk takes as the slot before its first one (next_entry). */
+    bool strict, has_last;
+    uint32_t last_index;
+    uint8_t last[32];
     uint64_t sector;
     uint8_t data[512];
 };
@@ -1198,6 +1205,7 @@ static uint32_t dir_first(struct fat_volume *v, uint32_t dir) { return dir ? dir
 static bool fixed_root(struct fat_volume *v, uint32_t dir) { return !dir && v->type!=32; }
 static void walk_begin(struct dir_walk *w, struct fat_volume *v, uint32_t dir, struct fat_dir_hint *hint) {
     w->hint=hint; w->located=0; w->buffered=false; w->first=fixed_root(v,dir) ? 0 : dir_first(v,dir);
+    w->strict=v->strict_names; w->has_last=false;
     if (hint && hint->valid && !fixed_root(v,dir) && hint->first==w->first &&
         hint->sequence==v->mutation_sequence && hint->generation==v->dev->media_generation &&
         hint->index<v->clusters && valid(v,hint->cluster)) {
@@ -1214,7 +1222,10 @@ static void walk_begin(struct dir_walk *w, struct fat_volume *v, uint32_t dir, s
  * cluster (resume=settled). */
 static void walk_end(struct dir_walk *w, struct fat_volume *v, uint32_t resume) {
     if (!w->hint || !w->located) return;
-    uint32_t ci=resume/(16u*v->spc);
+    /* fx-fatrace: the next step reads the slot before resume first
+     * (next_entry): keep the position of that slot's cluster, one link
+     * before resume's own when resume starts a cluster. */
+    uint32_t ci=(resume ? resume-1 : 0)/(16u*v->spc);
     const struct dir_position *p=0;
     for (unsigned i=0;i<w->located;i++) if (w->at[i].index<=ci && (!p || w->at[i].index>p->index)) p=&w->at[i];
     if (!p) p=&w->at[w->located-1];
@@ -1245,7 +1256,9 @@ static int walk_read(struct fat_volume *v, struct dir_walk *w, uint32_t dir, uin
         w->sector=s; w->buffered=true;
         if (v->cache_only) v->cache_progress=true;
     }
-    memcpy(out,w->data+(i%16)*32,32); return 0;
+    memcpy(out,w->data+(i%16)*32,32);
+    memcpy(w->last,out,32); w->last_index=i; w->has_last=true;
+    return 0;
 }
 static uint8_t checksum(const uint8_t *s) {
     uint8_t x=0; for (unsigned i=0;i<11;i++) x=(uint8_t)((x>>1)|((x&1)<<7)) + s[i]; return x;
@@ -1276,28 +1289,83 @@ static void encode_entry(struct fat_volume *v, uint8_t b[32], const struct fat_e
     fs_wr16(b+22,e->times.write_time); fs_wr16(b+24,e->times.write_date);
     fs_wr16(b+26,(uint16_t)e->first); fs_wr32(b+28,e->size);
 }
-/* *settled: the first slot of the entry being decoded (every slot before
- * it is decided), where a cache-only section that stopped resumes. */
+/* fx-fatrace: the slot types of a directory walk. A long-name slot, and a
+ * live short entry that can own one (never a volume label). */
+static bool lfn_slot(const uint8_t *b) { return b[0] && b[0]!=0xe5 && b[11]==15; }
+static bool owner_slot(const uint8_t *b) { return b[0] && b[0]!=0xe5 && b[11]!=15 && !(b[11]&FAT_ATTR_VOLUME); }
+/* b continues p, the slot before it, inside one long name: p is a long-name
+ * slot and b is the next one (ordinal one lower, same checksum, not a first
+ * slot) or, after ordinal 1, the short entry whose checksum p carries. A
+ * run of such slots is at most 32 long (ordinals are five bits). */
+static bool slot_continues(const uint8_t p[32], const uint8_t b[32]) {
+    if (!lfn_slot(p)) return false;
+    unsigned ord=p[0]&31u;
+    if (lfn_slot(b)) return !(b[0]&64) && ord>1 && (b[0]&31u)==ord-1 && b[13]==p[13];
+    return ord==1 && owner_slot(b) && checksum(b)==p[13];
+}
+/* One directory step from *cursor: the next entry, or -FS_ENOENT at the end.
+ * fx-fatrace (upd13t acc-indexed-ddraw-640, Illegal byte sequence): a name
+ * change publishes more than one state, and a reader may see any of them
+ * (create: the long-name slots, then the short entry, publish_names();
+ * unlink: the short entry, then the long-name slots, unlink_entry()), and a
+ * crash between those publications leaves the same slots on disk. Long-name
+ * slots that end at a free slot, the end of the directory, a volume label or
+ * the first slot of another long name own nothing and name nothing: they are
+ * skipped (counted as observations), even under strict names. The Microsoft
+ * FAT specification 1.03 calls them orphans ("If long entries are found
+ * without being paired with a valid short entry, they are termed orphans";
+ * a deleted file's long name "is simply orphaned"). Strict names (the policy
+ * volume) still refuse, with -FS_EILSEQ, a live short entry directly behind
+ * long-name slots that are not its own valid long name: that entry would
+ * otherwise be reported under its 8.3 alias.
+ * A step that starts inside an entry, whose slots began before *cursor
+ * (the slot before *cursor continues into the first one), was created after
+ * the earlier step that returned *cursor passed that place: it is skipped,
+ * as POSIX readdir may omit an entry added during the listing, and never
+ * reported by its alias or as damage. The slot before *cursor is the walk's
+ * last slot (fat_lookup, alias_pass) or read once.
+ * *settled: a slot that does not continue the slot before it, at or before
+ * the entry being decoded (every slot before it is decided): a cache-only
+ * section that stopped resumes there and decodes exactly as an unbroken walk
+ * (a run of continuing slots is bounded, so every section still settles at
+ * least one entry, f1-93b). */
 static __attribute__((noinline)) int next_entry(struct fat_volume *v, uint32_t dir, uint32_t *cursor,
                                                 struct fat_entry *entry, bool labels, struct dir_walk *w, uint32_t *settled) {
     uint16_t name[260]; unsigned expected=0,total=0; uint8_t sum=0; uint32_t start=0;
     uint64_t limit=dir || v->type==32 ? (uint64_t)v->clusters*v->spc*16 : v->root_entries;
     if (limit>UINT32_MAX) limit=UINT32_MAX;
     *settled=*cursor;
-    while (*cursor<limit) {
-        if (!total) *settled=*cursor;
-        uint8_t b[32]; uint32_t i=(*cursor)++; int e=walk_read(v,w,dir,i,b); if (e) return e;
-        if (!b[0]) { if (total) { v->lfn_orphans++; if(v->strict_names) return -FS_EILSEQ; } return -FS_ENOENT; }
-        if (b[0]==0xe5) { if (total) { v->lfn_orphans++; if(v->strict_names) return -FS_EILSEQ; } expected=total=0; continue; }
+    /* run: the slot before this one is a long-name slot; skip: inside an
+     * entry that began before the step's first slot. */
+    bool strict=w->strict, run=false, skip=false, have_prev=false; uint8_t prev[32];
+    if (*cursor && *cursor<limit) {
+        if (w->has_last && w->last_index==*cursor-1) memcpy(prev,w->last,32);
+        else { int e=walk_read(v,w,dir,*cursor-1,prev); if (e) return e; }
+        have_prev=true; run=lfn_slot(prev);
+    }
+    for (bool first=true;*cursor<limit;first=false) {
+        uint8_t b[32]; uint32_t i=*cursor; int e=walk_read(v,w,dir,i,b); if (e) return e;
+        (*cursor)++;
+        bool cont=have_prev && slot_continues(prev,b);
+        memcpy(prev,b,32); have_prev=true;
+        if (!cont) *settled=i;
+        if (first && cont) skip=true;
+        if (skip) {
+            if (cont) { if (!lfn_slot(b)) skip=run=false; continue; } /* its owner ends the skip */
+            skip=false;
+        }
+        if (!b[0]) { if (total) v->lfn_orphans++; return -FS_ENOENT; }
+        if (b[0]==0xe5) { if (total) v->lfn_orphans++; expected=total=0; run=false; continue; }
         if (b[11]==15) {
-            unsigned ord=b[0]&31;
-            if (b[0]&64) { if (total) { v->lfn_orphans++; if(v->strict_names) return -FS_EILSEQ; } total=expected=ord; sum=b[13]; start=i; memset(name,0xff,sizeof(name)); }
-            if (!ord || ord>20 || ord!=expected || b[0]&(0x80|0x20) || b[12] || fs_rd16(b+26) || b[13]!=sum) { v->lfn_invalid++; if(v->strict_names) return -FS_EILSEQ; expected=total=0; continue; }
+            unsigned ord=b[0]&31; run=true;
+            if (b[0]&64) { if (total) v->lfn_orphans++; total=expected=ord; sum=b[13]; start=i; memset(name,0xff,sizeof(name)); }
+            if (!ord || ord>20 || ord!=expected || b[0]&(0x80|0x20) || b[12] || fs_rd16(b+26) || b[13]!=sum) { v->lfn_invalid++; expected=total=0; continue; }
             for (unsigned k=0;k<13;k++) name[(ord-1)*13+k]=fs_rd16(b+lfn_offsets[k]);
             expected--; continue;
         }
         if (b[11]&FAT_ATTR_VOLUME) {
-            if (total) { v->lfn_orphans++; if(v->strict_names) return -FS_EILSEQ; } expected=total=0;
+            if (total) v->lfn_orphans++;
+            expected=total=0; run=false;
             if (!labels) continue;
             memset(entry,0,sizeof(*entry)); entry->parent=dir; entry->index=i; entry->lfn_index=i;
             uint16_t label[11]; unsigned length=11;
@@ -1314,14 +1382,15 @@ static __attribute__((noinline)) int next_entry(struct fat_volume *v, uint32_t d
             bool ok=n>0 && n<=255;
             if (n<total*13) { if (name[n]!=0) ok=false; for (unsigned k=n+1;k<total*13;k++) if (name[k]!=0xffff) ok=false; }
             if (ok && !path_from_ucs2(name,n,entry->name,sizeof(entry->name)) && !path_validate_name(entry->name,name,&n)) { entry->lfn_index=start; entry->lfn_count=(uint8_t)total; }
-            else { v->lfn_invalid++; if(v->strict_names) return -FS_EILSEQ; memcpy(entry->name,entry->alias,strlen(entry->alias)+1); }
-        } else if (total) {
-            if (expected) v->lfn_orphans++; else v->lfn_bad_checksum++;
-            if(v->strict_names) return -FS_EILSEQ;
+            else { v->lfn_invalid++; if (strict) return -FS_EILSEQ; memcpy(entry->name,entry->alias,strlen(entry->alias)+1); }
+        } else if (run) {
+            /* Damaged long-name slots right before this entry: under strict
+             * names never its alias. */
+            if (total) { if (expected) v->lfn_orphans++; else v->lfn_bad_checksum++; }
+            if (strict) return -FS_EILSEQ;
         }
         decode_entry(v,b,entry); return 0;
     }
-    if(v->strict_names && total) return -FS_EILSEQ;
     if (!dir && v->type!=32) return -FS_ENOENT;
     /* A directory may fill the entire available chain without a 00 slot.
      * Reaching the walk bound is not proof of a cycle: verify its last link.
@@ -1343,12 +1412,17 @@ int fat_next_dos(struct fat_volume *v,uint32_t dir,uint32_t *cursor,struct fat_e
     struct dir_walk w; uint32_t settled; walk_begin(&w,v,dir,0);
     return next_entry(v,dir,cursor,entry,true,&w,&settled);
 }
-int fat_lookup(struct fat_volume *v, uint32_t dir, const char *name, struct fat_entry *e) {
+/* fx-fatrace: strict is the names policy of this one lookup (a caller's own
+ * policy never changes the shared volume's strict_names). */
+static int lookup_policy(struct fat_volume *v, uint32_t dir, const char *name, struct fat_entry *e, bool strict) {
     context(v,name);
-    struct dir_walk w; walk_begin(&w,v,dir,0);
+    struct dir_walk w; walk_begin(&w,v,dir,0); w.strict=strict;
     uint32_t i=0, settled; int err;
     while (!(err=next_entry(v,dir,&i,e,false,&w,&settled))) if (path_equal(name,e->name) || path_equal(name,e->alias)) return 0;
     return err;
+}
+int fat_lookup(struct fat_volume *v, uint32_t dir, const char *name, struct fat_entry *e) {
+    return lookup_policy(v,dir,name,e,v->strict_names);
 }
 static int update(struct fat_volume *v, const struct fat_entry *e) {
     int stage_error=publication_stage(v,FAT_P_DIRECTORY); if (stage_error) return stage_error;
@@ -1660,6 +1734,7 @@ struct alias_search {
     const char *plain;                /* the basis without a tail; null after the first pass */
     unsigned hint, low;               /* preferred tail (0: none); first tail of the window */
     bool plain_used, hint_used;
+    bool strict;                      /* fx-fatrace: the names policy of the walk */
 };
 /* Every "~digits" that ends the name part of text is a tail the rule may
  * have formed. It counts when the candidate of that tail is this name, by
@@ -1682,7 +1757,7 @@ static void alias_mark(struct fat_volume *v, struct alias_search *s, const char 
 }
 static __attribute__((noinline)) int alias_pass(struct fat_volume *v, uint32_t dir, const struct fat_entry *ignore, struct alias_search *s) {
     struct fat_entry *entry=&v->alias_scratch; uint32_t i=0, settled; int e;
-    struct dir_walk w; walk_begin(&w,v,dir,0);
+    struct dir_walk w; walk_begin(&w,v,dir,0); w.strict=s->strict;
     memset(v->alias_tails,0,sizeof(v->alias_tails));
     while (!(e=next_entry(v,dir,&i,entry,false,&w,&settled))) {
         if (ignore && entry->index==ignore->index && dir==ignore->parent) continue;
@@ -1720,11 +1795,12 @@ int fat_alias_basis_oem(const uint16_t *u,unsigned n,uint8_t basis[11],unsigned 
 int fat_alias_basis(const uint16_t *u,unsigned n,uint8_t basis[11]) {
     return fat_alias_basis_oem(u,n,basis,437);
 }
-static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11], const struct fat_entry *ignore, unsigned hint) {
+static int make_alias_policy(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11],
+                             const struct fat_entry *ignore, unsigned hint, bool strict) {
     uint8_t basis[11]; int lossy=fat_alias_basis(u,n,basis); if (lossy<0) return lossy;
     unsigned b=8; while (b && basis[b-1]==' ') b--;
     char plain[40]; int e=alias_text(basis,plain); if (e) return e;
-    struct alias_search s={.basis=basis,.b=b,.plain=plain,.hint=hint<=999999 ? hint : 0,.low=1};
+    struct alias_search s={.basis=basis,.b=b,.plain=plain,.hint=hint<=999999 ? hint : 0,.low=1,.strict=strict};
     for (;s.low<=999999;s.low+=FAT_ALIAS_WINDOW) {
         if ((e=alias_pass(v,dir,ignore,&s))) return e;
         if (s.plain) {
@@ -1738,8 +1814,19 @@ static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, uns
     }
     return -FS_ENOSPC;
 }
-static int publish(struct fat_volume *v, struct fat_entry *e, const uint16_t *u, unsigned n, const uint8_t alias[11]) {
-    int stage_error=publication_stage(v,FAT_P_NAMES); if (stage_error) return stage_error;
+static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11], const struct fat_entry *ignore, unsigned hint) {
+    return make_alias_policy(v,dir,u,n,alias,ignore,hint,v->strict_names);
+}
+/* in_place (fx-fatrace): a same-folder rename rewrites the long-name slots
+ * in front of the short entry it keeps; every slot of the change goes out in
+ * one publication, so a reader sees the old name or the new one, never the
+ * old short entry behind the new long name (lfn_bad_checksum) or the tail of
+ * the old long name (lfn_invalid). A crash before that publication is
+ * durable leaves the old name; one that tears its sectors leaves a checksum
+ * mismatch, as the two publications did before. Otherwise the long-name
+ * slots are published before the short entry that owns them. */
+static int publish_names(struct fat_volume *v, struct fat_entry *e, const uint16_t *u, unsigned n, const uint8_t alias[11], bool in_place) {
+    int stage_error=in_place ? 0 : publication_stage(v,FAT_P_NAMES); if (stage_error) return stage_error;
     /* LFN entries own no clusters. Make them durable before the sole owning
      * short entry, including when entries span multiple sectors. */
     uint8_t b[32]; uint8_t sum=checksum(alias);
@@ -1748,8 +1835,8 @@ static int publish(struct fat_volume *v, struct fat_entry *e, const uint16_t *u,
         for (unsigned k=0;k<13;k++) { unsigned pos=(ord-1)*13+k; fs_wr16(b+lfn_offsets[k],pos<n ? u[pos] : pos==n ? 0 : 0xffff); }
         int err=dir_write(v,e->parent,e->lfn_index+j,b); if (err) return err;
     }
-    int err=barrier(v); if (err) return err;
-    if ((err=publication_stage(v,FAT_P_DIRECTORY))) return err;
+    int err=in_place ? 0 : barrier(v); if (err) return err;
+    if (!in_place && (err=publication_stage(v,FAT_P_DIRECTORY))) return err;
     memset(b,0,sizeof(b)); memcpy(b,alias,11); encode_entry(v,b,e);
     if (v->transaction) {
         alias_decode(b,e->alias); path_from_ucs2(u,n,e->name,sizeof(e->name));
@@ -1808,7 +1895,7 @@ int fat_create_hint(struct fat_volume *v, uint32_t dir, const char *name, uint8_
         b[1]='.'; dot.first=(dir==v->root || !dir) ? 0 : dir; encode_entry(v,b,&dot);
         if ((e=dir_write(v,out->first,1,b)) || (e=barrier(v))) return e;
     }
-    if ((e=publish(v,out,u,n,alias))) return e;
+    if ((e=publish_names(v,out,u,n,alias,false))) return e;
     identity_changed(v,out,0,FAT_ID_CREATE); /* fx-gap61 w32r3: directory watches */
     return hints(v);
 }
@@ -1827,7 +1914,10 @@ static int read_span(struct fat_volume *v, const struct fat_entry *file, struct 
     int e=read_cluster(v,file,cursor,index,&c); if (e) return e;
     unsigned off=(uint32_t)pos%cluster_bytes; uint32_t walked=0;
     while (size) {
-        if (off%512 || size<512) {
+        /* fx-q3load: a cache-only view (vfs_read_identity_cached_locked) takes
+         * every data sector through readsec, which only copies a resident,
+         * settled sector and answers -FS_EAGAIN for any other (cache_peek). */
+        if (off%512 || size<512 || v->cache_only) {
             uint8_t b[512]; if ((e=readsec(v,cluster_sector(v,c)+off/512,b))) return e;
             size_t n=512-off%512; if (n>size) n=size;
             memcpy((uint8_t *)buf+*done,b+off%512,n); *done+=n; size-=n; off+=(unsigned)n;
@@ -2508,8 +2598,13 @@ int fat_rename(struct fat_volume *v, struct fat_entry *file, uint32_t parent, co
     uint8_t short_entry[32]={0}; char short_name[40];
     memcpy(short_entry,alias,11);
     if (!alias_decode(short_entry,short_name) && !strncmp(short_name,name,sizeof(short_name))) dest.lfn_count=0;
-    if (parent==file->parent) {
+    bool in_place=parent==file->parent;
+    if (in_place) {
         if ((e=publication_stage(v,FAT_P_RENAME))) return e;
+        /* fx-fatrace: the slots below (at most 21, three sectors) form one
+         * publication; start it empty, so no chunk limit splits it
+         * (writesec: four metadata sectors per chunk). */
+        if (v->publication_pending && (e=barrier(v))) return e;
         /* Keep the owning short entry at the SAME index. Extend only into
          * contiguous deleted entries before it; never create two owners. */
         if (dest.index<dest.lfn_count) return -FS_ENOSPC;
@@ -2534,7 +2629,7 @@ int fat_rename(struct fat_volume *v, struct fat_entry *file, uint32_t parent, co
             if ((e=dir_write(v,file->first,1,b)) || (e=barrier(v))) return e;
         }
     }
-    if ((e=publish(v,&dest,u,n,alias))) return e;
+    if ((e=publish_names(v,&dest,u,n,alias,in_place))) return e;
     identity_changed(v,file,&dest,FAT_ID_RENAME);
     *file=dest; return hints(v);
 }
@@ -2585,7 +2680,7 @@ int fat_rename_replace(struct fat_volume *v, struct fat_entry *file,
         fs_wr16(b+26,(uint16_t)first); fs_wr16(b+20,v->type==32 ? (uint16_t)(first>>16) : 0);
         if ((e=dir_write(v,file->first,1,b)) || (e=barrier(v))) return e;
     }
-    if ((e=publish(v,&dest,u,n,alias))) return e;
+    if ((e=publish_names(v,&dest,u,n,alias,false))) return e;
     memcpy(dest.name,name,strlen(name)+1);
     uint8_t raw[32]={0}; memcpy(raw,alias,11); alias_decode(raw,dest.alias);
     identity_changed(v,file,&dest,FAT_ID_RENAME);
@@ -3710,7 +3805,7 @@ int fat_commit(struct fat_volume *v) {
     }
     return barrier_result(v,committed);
 }
-int fat_unmount(struct fat_volume *v) {
+int fat_prepare_unmount(struct fat_volume *v) {
     if (!v->mounted) return 0;
     /* Only a quiesced private logical close spends a fixed journal promise.
      * A physical detach may be retried after ordinary filesystem use. */
@@ -3733,8 +3828,20 @@ int fat_unmount(struct fat_volume *v) {
             v->unmount_phase++;
         }
     }
+    return 0;
+}
+void fat_commit_unmount(struct fat_volume *v) {
+    if (!v->mounted) return;
+    /* A later device flush or another unit can still refuse preparation.
+     * Keep this session's write-fault policy and recovery view until commit. */
     if (!v->dev->logical && !v->preparing) (void)cache_fault_mark(v->cache,v->dev,0);
-    defrag_redo_forget(v);v->mounted=false; return 0;
+    defrag_redo_forget(v);
+    v->mounted=false;
+}
+int fat_unmount(struct fat_volume *v) {
+    int e=fat_prepare_unmount(v);
+    if (!e) fat_commit_unmount(v);
+    return e;
 }
 
 /* Reserved publication is the only transaction path into the shared cache.
@@ -4462,6 +4569,19 @@ int fat_defrag_step(struct fat_volume *v,uint32_t ordinal,uint64_t expected,bool
     return defrag_directory_step(v,ordinal-files,expected,moved);
 }
 
+/* fx-fatrace: the entry whose short entry is slot index, a recorded
+ * position (startup_record), under its 8.3 alias, as fat_next from that slot
+ * returned it before next_entry began skipping an entry whose long-name
+ * slots lie before the cursor (a listing cursor never stops there). */
+static int startup_entry_at(struct fat_volume *v, uint32_t dir, uint32_t index, struct fat_entry *e) {
+    /* A stale index past the walk limit is no entry (fat_next), not damage. */
+    if (!fixed_root(v,dir) && index/(16u*v->spc)>=v->clusters) return -FS_ENOENT;
+    uint8_t b[32]; int r=dir_read(v,dir,index,b); if (r) return r;
+    if (!owner_slot(b)) return -FS_ENOENT;
+    memset(e,0,sizeof(*e)); e->parent=dir; e->index=index; e->lfn_index=index;
+    if (alias_decode(b,e->alias)) return corrupt(v,"directory_alias",dir);
+    memcpy(e->name,e->alias,strlen(e->alias)+1); decode_entry(v,b,e); return 0;
+}
 int fat_defrag_startup_step(struct fat_volume *v,uint32_t ordinal,uint64_t expected,uint32_t *placement,bool *moved)
 {
     if (!v || !v->mounted || v->transaction || v->transactions || !placement ||
@@ -4474,8 +4594,7 @@ int fat_defrag_startup_step(struct fat_volume *v,uint32_t ordinal,uint64_t expec
     for (unsigned i=0;!e && i<START_FILES;i++) {
         struct startup_record *r=&log->files[i];
         if (!r->uses) continue;
-        uint32_t cursor=r->index;
-        int found=fat_next(v,r->parent,&cursor,&target);
+        int found=startup_entry_at(v,r->parent,r->index,&target);
         if (found || !startup_match(v,r,&target) || (target.attr&FAT_ATTR_DIR)) { r->uses=0; continue; }
         unsigned j=valid++;
         while (j && (log->files[sorted[j-1]].uses<r->uses ||
@@ -4486,8 +4605,8 @@ int fat_defrag_startup_step(struct fat_volume *v,uint32_t ordinal,uint64_t expec
     }
     struct startup_record *profile=0;
     if (!e && ordinal<valid) {
-        profile=&log->files[sorted[ordinal]]; uint32_t cursor=profile->index;
-        e=fat_next(v,profile->parent,&cursor,&target);
+        profile=&log->files[sorted[ordinal]];
+        e=startup_entry_at(v,profile->parent,profile->index,&target);
     } else if (!e) {
         uint32_t rest=ordinal-valid;
         for (uint32_t i=0;;i++) {

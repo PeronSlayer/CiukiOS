@@ -181,7 +181,12 @@ int main(int argc,char **argv)
            seconds,bytes/1024/seconds,busy);
     assert(syswrites==(bytes+CIUKI_DOWNLOAD_BUFFER-1)/CIUKI_DOWNLOAD_BUFFER && syncs==1);
     assert(requests<=256*mib+32);
-    assert(flushes<=2*((bytes+1024*1024-1)/(1024*1024))+5);
+    /* Per-checkpoint bound derived in download_throughput_test.c: at most
+     * ceil(bytes/MiB) checkpoints (1 MiB boundary and the commit's tail; the
+     * 256 KiB budget of this 2 MiB cache only wakes the writer), 4 phase
+     * flushes each, at most 4 publication flushes and 1 completion sync.
+     * Measured 8 MiB+4093 Save: 37 = 9*4 + 1 (NAMES). */
+    assert(flushes<=4*((bytes+1024*1024-1)/(1024*1024))+5);
     /* The open dialog must not turn the UI thread into a busy loop: no
      * zero-timeout turn while modal, and at most one turn per 10 ms tick
      * (plus slack for a short first wait). Fails on the spinning loop. */

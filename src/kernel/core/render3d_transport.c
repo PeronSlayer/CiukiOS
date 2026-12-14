@@ -68,13 +68,21 @@ static void submit_steps_direct(uint32_t pid,uint64_t entry,uint64_t request,uin
     if (held-request>submit_steps.max_lock) submit_steps.max_lock=held-request;
     irq_restore(flags);
 }
+/* fx-q3submit: the submit worker's state (w32_render3d_drain below).
+ * drain_ticks: ticks it asked the driver; drain_busy: of those, the service
+ * was reserved by a request at work (which hands its own words over). */
+static bool drain_wanted;
+static uint32_t drain_ticks, drain_busy;
 /* Called once a second by the lease profile (lease_perf.inc). */
 void w32_render3d_submit_report(uint32_t pid)
 {
     uint32_t flags=irq_save();
     struct submit_steps s=submit_steps;
     submit_steps=(struct submit_steps){.pid=s.pid};
+    uint32_t ticks=drain_ticks,busy=drain_busy;
+    drain_ticks=drain_busy=0;
     irq_restore(flags);
+    if (ticks) klog_periodic("[3d] submit-worker pid=%u drain_ticks=%u busy=%u",pid,ticks,busy);
     uint64_t per_ms=&g_tsc_per_ms && g_tsc_per_ms ? g_tsc_per_ms : 0;
     if (!per_ms || s.pid!=pid || !s.jobs) return;
 #define SUBMIT_US(c) ((unsigned long long)((c)*1000/per_ms))
@@ -165,8 +173,12 @@ static struct wire_job *idle_job; /* one charged arena, a live DRM lease or rend
 /* Static queue outlives a killed caller's stack waiter and cleanup hook. */
 static struct kwait job_completions;
 static struct render3d_service *service;
+static bool service_replacing;
 static bool polling;
 static struct ciuki_r3d_caps caps_snapshot;
+/* fx-d3d89 round 4 (lead decision 2): the system OpenGL's view of the same
+ * snapshot (render3d_wire_system_gl), always replaced with it. */
+static struct ciuki_r3d_caps caps_system_gl;
 /* A pending admission is not published merely because the owner finishes.
  * The worker must refresh the service and publish the caps for that mode
  * together. A later mode never inherits this mode's unfinished answer. */
@@ -467,18 +479,32 @@ static bool admission_unpublished(void)
 {
     return admission_tagged(admission_pending());
 }
-/* The service for the current mode generation. After a mode change the
- * owner's hook already cancelled/lost its device; quarantined service memory
- * is retained, because an unproven writer cannot be freed. c23: a kept
- * client's service moves to the new generation (0) or stays parked
- * (SERVICE_PARKED) instead. */
+/* The service for the current mode generation. Quarantined storage stays
+ * retained until the owner explicitly proves physical retirement. That
+ * publication also permits replacement within the same mode generation.
+ * A kept DRM client carries or parks across a mode change until retirement. */
 static int service_open(void)
 {
-    if (service && service->generation!=fbdev_get()->generation) {
-        int k=service->drm ? drm_carry(service,fbdev_get()->generation) : DRM_CARRY_NONE;
-        if (k<0) return k;
-        if (k==DRM_CARRY_MOVED) return 0;
-        if (k==DRM_CARRY_PARKED) return SERVICE_PARKED;
+    /* Keep identity seeds across allocation/attach failures as well as
+     * across the successful replacement. No old handle may alias new work. */
+    static uint32_t identity_generation,identity_next_handle;
+    static uint64_t identity_sequence;
+    if (service && (service->generation!=fbdev_get()->generation ||
+                    __atomic_load_n(&service->hardware_retired,__ATOMIC_ACQUIRE))) {
+        bool retired=__atomic_load_n(&service->hardware_retired,__ATOMIC_ACQUIRE);
+        if (!retired && service->generation!=fbdev_get()->generation) {
+            int k=service->drm ? drm_carry(service,fbdev_get()->generation) : DRM_CARRY_NONE;
+            if (k<0) return k;
+            if (k==DRM_CARRY_MOVED) return 0;
+            if (k==DRM_CARRY_PARKED) return SERVICE_PARKED;
+        }
+        if (retired) service_replacing=true;
+        /* A fresh service in the same generation must never reuse the
+         * failed context's handles or fence sequence. */
+        if (service->generation==fbdev_get()->generation) {
+            identity_generation=service->generation;
+            identity_next_handle=service->next_handle; identity_sequence=service->sequence;
+        }
         int e=render3d_close(service);
         if (e) return e;
         /* fx-kmod K2: unpublished before it is freed, so the interrupt-off
@@ -494,7 +520,21 @@ static int service_open(void)
     struct render3d_host h={.alloc=ralloc,.free=rfree,.now_us=now,.yield=pause_ms};
     int e=render3d_native_init(service,&h);
     if (e) { rfree(0,service); service=0; }
+    else {
+        if (identity_generation==service->generation) {
+            service->next_handle=identity_next_handle; service->sequence=identity_sequence;
+        }
+        identity_generation=0; service_replacing=false;
+    }
     return e;
+}
+/* Publish fresh capabilities on the periodic worker too: a cached zero-cap
+ * QUERY must not prevent the very OPEN that would otherwise replace the
+ * service. Failed allocation/attachment is retried by a later poll. */
+static int service_replace_retired(void)
+{
+    if (!service_replacing && (!service || !__atomic_load_n(&service->hardware_retired,__ATOMIC_ACQUIRE))) return 0;
+    return service_open();
 }
 /* ---- fx-kmod K2: the display module's unbind (docs/design/kernel-modules.md
  * KM10.4 steps 1, 4 and 5; KM10.7.1 rows "render3d service" and "DRM
@@ -557,16 +597,17 @@ int w32_render3d_unbind(void)
 {
     service_enter();
     int e=0;
-    if (service && (service->backend || service->drm)) {
+    if (service && (service->backend || service->drm || service->hardware_retired)) {
         e=render3d_close(service);
         if (!e) {
             struct render3d_service *closed=service;
             uint32_t flags=irq_save();
-            service=0; caps_snapshot=(struct ciuki_r3d_caps){0};
+            service=0; caps_snapshot=caps_system_gl=(struct ciuki_r3d_caps){0};
             irq_restore(flags);
             rfree(0,closed);
         }
     }
+    if (!e) service_replacing=false; /* an explicit unbind cancels background replacement */
     service_leave();
     if (e) klog("[3d] unbind service result=%d retained=1",e);
     return e;
@@ -693,17 +734,24 @@ void w32_render3d_poll(void)
     uint32_t marks_ready=admission_marks;
     int refresh_error=0;
     if (selftest_requested && !selftest_done) selftest_draw();
+    /* Carry before reaping: an unpublished kept window still owns its client.
+     * Reap before replacement so a closed retired client can release the owner. */
+    if (service && service->drm) {
+        if (service->generation!=fbdev_get()->generation) (void)service_current();
+        drm_reap(service,reap_live);
+    }
+    refresh_error=service_replace_retired();
     if (service) {
-        /* c23: a kept client moves with the frame before the reap reads it. */
-        if(service->drm && service->generation!=fbdev_get()->generation) (void)service_current();
-        if(service->drm) drm_reap(service,reap_live);
         idle_trim();
         for (unsigned i=0;i<R3D_CONTEXTS;i++) {
             struct render3d_context *c=&service->contexts[i];
             struct process *p=c->live ? proc_find(c->process) : 0;
             if (c->live && (!p || p->state!=PROC_LIVE)) render3d_process_exit(service,c->process);
         }
-        if (render3d_native_refresh) refresh_error=render3d_native_refresh(service);
+        if (render3d_native_refresh) {
+            int e=render3d_native_refresh(service);
+            if (!refresh_error) refresh_error=e;
+        }
         (void)render3d_step(service);
         if (display_drawable_repaint) display_drawable_repaint(service);
     }
@@ -769,8 +817,8 @@ void w32_render3d_poll(void)
     bool settled=admission_ready && !refresh_pending && service && service->generation==admission_ready &&
         !admission_pending();
     uint32_t saved=irq_save();
-    if (service) render3d_wire_caps(service,&caps_snapshot);
-    else caps_snapshot=(struct ciuki_r3d_caps){0};
+    if (service) { render3d_wire_caps(service,&caps_snapshot); render3d_wire_system_gl(service,&caps_snapshot,&caps_system_gl); }
+    else caps_snapshot=caps_system_gl=(struct ciuki_r3d_caps){0};
     if (settled && admission_marks==marks_ready && fbdev_get()->generation==admission_ready &&
         admission_generation==admission_ready) admission_generation=0;
     irq_restore(saved);
@@ -778,6 +826,43 @@ void w32_render3d_poll(void)
     saved=irq_save();
     polling=false;
     irq_restore(saved);
+}
+/* fx-q3submit (docs/validation/fx-q3submit.md): the submit worker.
+ *
+ * A family whose engine takes its words through a register window may keep
+ * the words the engine has no room for and return to its client (drm.h
+ * drm_driver drain; submitq.h). The client's own next request hands them
+ * over first, so a client that keeps submitting needs nothing else. This is
+ * for the time it does not (the game computes, reads a file, sleeps): the
+ * display worker, between its polls, asks the open client's driver once a
+ * tick to hand over what fits now, for as long as the driver says words
+ * still wait. It never waits for the engine, takes the service reservation
+ * only when it is free (a request at work hands its own words over) and
+ * does none of the poll's other work. Linux has no such thread because its
+ * engines fetch their DMA buffers themselves; it is the kernel worker a
+ * PIO-fed engine needs to be fed without its client (compare the kernel
+ * threads that feed a UART or a sound card's FIFO behind a write() that
+ * has returned).
+ *
+ * drain_wanted: a control ran for a client whose family has the hook; the
+ * worker clears it when the driver answers that nothing waits. true from
+ * w32_render3d_drain: ask again next tick. */
+static int drain_locked(void *arg)
+{
+    bool *more=arg;
+    *more=service && service->drm && service->generation==fbdev_get()->generation && drm_drain(service)>0;
+    if (!*more) __atomic_store_n(&drain_wanted,false,__ATOMIC_RELEASE);
+    return 0;
+}
+bool w32_render3d_drain(void)
+{
+    if (!__atomic_load_n(&drain_wanted,__ATOMIC_ACQUIRE)) return false;
+    bool more=true;
+    int e=w32_render3d_try_locked(drain_locked,&more);
+    uint32_t flags=irq_save();
+    drain_ticks++; if (e==-EBUSY) drain_busy++;
+    irq_restore(flags);
+    return more;
 }
 /* fx-q3cpu round 3: copy_from_user for the control (drm.h drm_user_copy). */
 static int user_read(void *ctx,void *dst,uint32_t address,uint32_t bytes)
@@ -862,6 +947,9 @@ static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_a
         }
         struct process *p=proc_find(pid);
         if (service && (!p || p->state!=PROC_LIVE)) render3d_process_exit(service,pid);
+        /* fx-q3submit: words this control left deferred are the worker's
+         * between requests (w32_render3d_drain). */
+        if (service && drm_drains(service)) __atomic_store_n(&drain_wanted,true,__ATOMIC_RELEASE);
         uint64_t t_done=submit_tsc();
         service_leave();
         if (out && ua_write(t->process->memory,reply_at,kdata,out)) e=-EFAULT;
@@ -902,6 +990,8 @@ static uint32_t direct_wait_vblank(struct proc_thread *t,struct ciuki_w32_render
 /* fx-legacydrm round 5: CIUKI_DRM_AGES (drm.h drm_ages), pointer-free: the
  * kernel's record is copied out after every answer (_IOR); nothing of the
  * caller's is read. Short: the whole call holds the service reservation. */
+static int ages_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
+{ (void)bytes; (void)fb; return drm_ages(s,pid,a,data); }
 static uint32_t direct_ages(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
 {
     struct ciuki_drm_ages g={0};
@@ -910,7 +1000,10 @@ static uint32_t direct_ages(struct proc_thread *t,struct ciuki_w32_render3d_args
         service_enter();
         int st=service_current();   /* c23, as direct_wait_vblank */
         int kept=st<0 ? st : kept_route(t->process->pid,a,st);
-        e=kept<0 ? kept : kept ? -EAGAIN : drm_ages(service,t->process->pid,a,&g);
+        e=kept<0 ? kept : kept ? -EAGAIN :
+          display_present_drm_live(t->process->pid,a->token,a->generation) ?
+          display_present_drm_control(service,t->process->pid,a,&g,sizeof(g),ages_dispatch) :
+          drm_ages(service,t->process->pid,a,&g);
         service_leave();
         if (ua_write(t->process->memory,a->address,&g,sizeof(g))) e=-EFAULT;
     }
@@ -966,8 +1059,11 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
                 /* Read only, bounded qualification predicates. A worker in flight
                  * publishes no hardware authority until its mutation completes. */
                 busy=polling || service_holder;
-                if (service && !busy) render3d_wire_caps(service,&caps_snapshot);
-                render3d_filter_caps(&caps_snapshot,a,&out);
+                if (service && !busy) {
+                    render3d_wire_caps(service,&caps_snapshot);
+                    render3d_wire_system_gl(service,&caps_snapshot,&caps_system_gl);
+                }
+                render3d_filter_query(&caps_snapshot,&caps_system_gl,a,&out);
                 /* Snapshot and verdict precede the same IRQ restore. A worker
                  * cannot replace this negative snapshot and clear its tag in
                  * between them. */

@@ -47,7 +47,7 @@ enum { RE_CMD_GUI, RE_CMD_IMPORT, RE_CMD_EXPORT, RE_CMD_DELETE, RE_CMD_CREATE, R
  * (then the messages go to standard output and error, and an import is not confirmed). NULL: never a box. */
 enum { RE_BOX_INFO, RE_BOX_ERROR, RE_BOX_QUESTION };
 struct re_cmd {
-    int action, silent, missing;
+    int action, silent, missing, windows_mode;
     unsigned count;
     const char *items[RE_CMD_ITEMS];
     const char *key, *bad;

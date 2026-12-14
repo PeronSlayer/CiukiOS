@@ -214,7 +214,7 @@ static void maintenance_service(struct files_app *a)
     else if (w->mode==M_CONVERT_QUERY) {
         char text[1536]; snprintf(text,sizeof(text),_("Convert fixed drive %c: to FAT32 (%u bytes per cluster)?\nBack up your files first. You cannot return to FAT16.\nOlder DOS and dual-boot systems may no longer read this drive.\n%s%s%s%sContinue?"),'A'+w->convert.drive,w->convert.cluster_bytes,
             w->convert.reserved&CIUKI_CONVERT_NEXT_BOOT ? _("Conversion will run at the next start.\n") : "",
-            w->compatibility.found ? _("Compatibility checks (catalogue 1):\n") : "",w->compatibility.text,
+            w->compatibility.found ? _("Compatibility checks (catalog 1):\n") : "",w->compatibility.text,
             w->compatibility.incomplete ? _("Some compatibility checks could not finish.\n") : "");
         if(w->compatibility.blocked || w->compatibility.incomplete) {
             du_message(a->ui,D_MAINT_RESULT,_("Drive Converter (FAT32)"),w->compatibility.blocked ? w->compatibility.text : _("The compatibility checks could not finish. Try again after closing the other disk tools."),DU_DLG_ICON_WARNING,NULL,0,0,0);return;

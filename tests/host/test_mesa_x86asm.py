@@ -89,11 +89,13 @@ class MesaX86AsmTests(unittest.TestCase):
         out = OUT / 'coff-vs-elf'; out.mkdir(parents=True, exist_ok=True)
         cc, flags, env = mesa.compile_flags(extra_flags=I686, x86_asm=True)
         header = mesa.matypes(out, cc, flags + ['-std=gnu99'], env)
-        # The PE configuration on both sides: non-threaded (the PE flags have
-        # no PTHREADS, so glapi_x86.S's plain stubs; its threaded stubs call
-        # _x86_get_dispatch without GLNAME, an ELF-only spelling) and
-        # non-PIC (x86_cliptest.S's ELF-PIC GOT variant, lines 98-117).
-        flags = [f for f in flags if f not in ('-DPTHREADS', '-DHAVE_PTHREAD')]
+        # The PE configuration on both sides: PTHREADS (fx-glfast: the PE
+        # flags enable Mesa's thread support, so glapi_x86.S's threaded
+        # stubs) and non-PIC (x86_cliptest.S's ELF-PIC GOT variant, lines
+        # 98-117).
+        self.assertIn('-DPTHREADS', flags)
+        self.assertIn('-DPTHREADS', mesa.compile_flags(pe=True, x86_asm=True)[1])
+        flags = [f for f in flags if f != '-DHAVE_PTHREAD']
         elf = mesa.asm_flags(False, flags, I686, header) + ['-fno-pic']
         # The same defines on both sides; only the object format and
         # upstream's __MINGW32__ COFF spelling differ.
@@ -105,6 +107,18 @@ class MesaX86AsmTests(unittest.TestCase):
             subprocess.run([cc, *elf, '-c', str(src), '-o', str(a)], check=True, env=env)
             subprocess.run([cc, *coff, '-c', str(mesa.adapt_asm(out, src)), '-o', str(b)], check=True, env=env)
             ia, ib = instructions(a), instructions(b)
+            if src.name == 'glapi_x86.S':
+                # The threaded stubs call _x86_get_dispatch by its bare name
+                # (glapi_x86.S 70, 83) and define it through GLNAME (134):
+                # one symbol on ELF, where the call resolves to the local
+                # definition; on COFF the call is to the C function
+                # x86_get_dispatch (sdk/mesa/pe_runtime.c, upstream's body).
+                nm = subprocess.check_output(['llvm-nm', str(a)], text=True)
+                local = hex(int(re.search(r'^([0-9a-f]+) [tT] _x86_get_dispatch$', nm, re.M)[1], 16))
+                calls = [i for i in ia if i.startswith('call') and i.endswith(' ' + local)]
+                self.assertGreater(len(calls), 300)
+                ia = [i[:-len(local)] + 'x86_get_dispatch' if i.startswith('call') and i.endswith(' ' + local) else i for i in ia]
+                self.assertEqual(len([i for i in ib if i.endswith(' x86_get_dispatch')]), len(calls))
             self.assertTrue(ia, src.name)
             self.assertEqual(ia, ib, src.name)
             symbols = subprocess.check_output(['llvm-nm', '--defined-only', str(b)], text=True)
@@ -126,12 +140,23 @@ class MesaX86AsmTests(unittest.TestCase):
                  '-I' + str(ROOT / 'third_party/linux-savage-drm'), '-I' + str(ROOT / 'third_party/libdrm-headers')]
         units = [ROOT / 'tests/host/mesa_wgl_test.c', ROOT / 'src/kernel/drivers/video/drm/drm.c',
                  ROOT / 'src/kernel/drivers/video/s3savage/mesa_drm.c']
+        # fx-u13integ2 / fx-u13glerror: the shared WGL replay now exercises
+        # the real composed presenter, just as test_mesa_wgl.py does.
+        units += [ROOT / 'src/kernel/vm' / n for n in ('vga_presenter.c', 'virtual_vga.c')]
         units += sorted((ROOT / 'sdk/win32/opengl32').glob('*.c'))
         units += [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')]
         units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
                   ROOT / 'tests/host/win32/no_environment.c', ROOT / 'sdk/libgl/software/renderer.c']
         binary = out / 'mesa_wgl_test'
-        subprocess.run(['clang', *flags, *map(str, units), str(lib), str(small), '-lm', '-pthread',
+        presenter = out / 'presenter.o'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=undefined', '-fno-sanitize-recover=undefined', *I686,
+                        '-ffunction-sections', '-fdata-sections', '-fvisibility=hidden',
+                        '-DMESA_PRESENT_FIXTURE',
+                        '-Dmain=presenter_baseline_main', '-I' + str(ROOT / 'src/kernel/include'),
+                        '-c', str(ROOT / 'tests/host/display_present_test.c'), '-o', str(presenter)], check=True)
+        subprocess.run(['clang', *flags, *map(str, units), str(lib), str(small), str(presenter),
+                        '-Wl,--gc-sections', '-lm', '-pthread',
                         '-Wl,-z,notext', '-o', str(binary)], check=True)
         for extra in ({}, {'MESA_NO_ASM': '1'}, {'MESA_NO_SSE': '1'}):
             result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=out, env=dict(os.environ, **extra))

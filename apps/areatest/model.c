@@ -615,6 +615,21 @@ int at_watch_decide(const struct at_run *run, int running, const char *trial, si
     return AT_WATCH_LAUNCH;
 }
 
+int at_watch_decide_pending(struct at_request *pending, const struct at_run *run, int running,
+    const char *trial, size_t trial_length, const char *request, size_t request_length,
+    const char *cancel_id, uint64_t now, struct at_request *out)
+{
+    struct at_request current;
+    uint64_t decision_now=now;
+    if (pending && pending->id[0]) {
+        if (!at_request_parse(&current,request,request_length) && !strcmp(current.id,pending->id) &&
+            current.time==pending->time && current.standby==pending->standby && !strcmp(current.only,pending->only))
+            decision_now=pending->time;
+        else memset(pending,0,sizeof(*pending));
+    }
+    return at_watch_decide(run,running,trial,trial_length,request,request_length,cancel_id,decision_now,out);
+}
+
 /* ---- log slices -------------------------------------------------------- */
 static int match_at(const char *pat, const char *s, size_t n, const char *pid, size_t pidn)
 {
@@ -990,6 +1005,19 @@ static int slice_game_extra(struct at_game_slice *g, const struct at_check *c, u
     }
     if ((at = find_bytes(line, n, "[win32] file-fail pid="))) {
         if (g->file_fails < 65535u) g->file_fails++;
+        /* An empty physical D: may be probed before a valid image at E:.
+         * Only a failure on the disc prepared for this check proves its
+         * prerequisite was lost; another process/drive is not that proof. */
+        record_text(text,sizeof(text),line,n,at);
+        char drive[4], path[12];
+        unsigned recipe=at_game_recipe(c->arg);
+        if ((recipe==AT_GAME_HL || recipe==AT_GAME_HLNEW) && pid_is(text,"pid",pid) &&
+            token_value(c->figures,"disc_drive",drive,sizeof(drive)) && drive[0]>='D' && drive[0]<='Z' && !drive[1] &&
+            token_value(text,"api",v,sizeof(v)) && !strcmp(v,"GetVolumeInformation") &&
+            token_value(text,"error",v,sizeof(v)) && !strcmp(v,"21") &&
+            token_value(text,"path",path,sizeof(path)) && path[0]=='"' && path[1]==drive[0] &&
+            path[2]==':' && (path[3]=='\\' || path[3]=='/') && path[4]=='"' && !path[5])
+            g->disc_not_ready=1;
         return 1;
     }
     if (at_game_recipe(c->arg) == AT_GAME_SCINSTALL && !g->box[0] && (at = find_bytes(line, n, "[win32] ui pid="))) {
@@ -1376,7 +1404,8 @@ static int slice_game(const struct at_slice *s, struct at_check *c, unsigned i)
         return 0;
     }
     if (c->status == AT_PASS) {
-        if (g->dialog[0]) { c->status = AT_FAIL; at_set_reason(c, "error_dialog"); }
+        if (g->disc_not_ready) { c->status = AT_FAIL; at_set_reason(c, "hl_disc_not_ready"); }
+        else if (g->dialog[0]) { c->status = AT_FAIL; at_set_reason(c, "error_dialog"); }
         else if (q3 && s->probe_blocked) { c->status = AT_FAIL; at_set_reason(c, "probe_blocked"); }
         else if (q3 && !g->gl_seconds) { c->status = AT_FAIL; at_set_reason(c, "no_3d_frames"); }
         else if (q3 && counted && median < AT_GAME_FPS_FLOOR) { c->status = AT_FAIL; at_set_reason(c, "fps_low"); }
@@ -1682,7 +1711,9 @@ static int key_code(const char *name, size_t n)
         {"apps", 349}, {"win", 347}, {"f11", 87}, {"f12", 88}, {"dot", 52},
         /* fx-t23verify: the keypad digits (set 1, NumLock decides digit or navigation) and NumLock */
         {"kp7", 71}, {"kp8", 72}, {"kp9", 73}, {"kp4", 75}, {"kp5", 76}, {"kp6", 77}, {"kp1", 79}, {"kp2", 80},
-        {"kp3", 81}, {"kp0", 82}, {"numlock", 69}, {"minus", 12}, {"printscreen", 311}, {"rshift", 54}};
+        /* Keypad minus is '-' on both supported layouts; scan 12 is an
+         * apostrophe on Italian keyboards, not Alt+Hyphen. */
+        {"kp3", 81}, {"kp0", 82}, {"numlock", 69}, {"minus", 74}, {"printscreen", 311}, {"rshift", 54}};
     if (n == 1) return at_char_code((unsigned char)name[0]);
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
         if (strlen(keys[i].name) == n && !strncmp(keys[i].name, name, n)) return (int)keys[i].code;
@@ -1949,7 +1980,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             peers++;
             break;
         case AT_UI_WATCH:
-            if(*watching || (strcmp(operand,"help") && strcmp(operand,"files")) || (!strcmp(operand,"files") && !scope)) UI_FAIL("step %u: bad watch",k);
+            if(*watching || (strcmp(operand,"help") && strcmp(operand,"files") && strcmp(operand,"control")) || (!strcmp(operand,"files") && !scope)) UI_FAIL("step %u: bad watch",k);
             strcpy(watching,operand);
             break;
         case AT_UI_ADOPT:
@@ -1958,7 +1989,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             break;
         case AT_UI_USE:
             if(!number_of(operand,3,&st->number) || st->number>=peers || dialog) UI_FAIL("step %u: unknown peer",k);
-            remembered=0;view_saved=0;
+            session=1;remembered=0;view_saved=0;
             break;
         case AT_UI_SELECTED:
             if(!number_of(operand,10000,&st->number)) UI_FAIL("step %u: selected needs count",k);

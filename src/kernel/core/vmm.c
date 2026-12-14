@@ -460,6 +460,56 @@ void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, u
     return (void *)(uintptr_t)(va + off);
 }
 
+/* fx-bciwc (owner decision 2026-12-06, docs/validation/fx-bciwc.md): a
+ * second, write-combining kernel alias of device memory whose first mapping
+ * stays uncached (the S3 Savage BCI command window inside the register
+ * BAR). Unlike vmm_ioremap this deliberately creates a mixed alias, UC and
+ * WC of the same frames: neither is cacheable, so the hazard Intel names for
+ * aliases with different types (SDM Vol. 3A 12.12.4: "a WC page must never
+ * be aliased to a cacheable page because WC writes may not check the
+ * processor caches") does not arise, and the caller orders the two views
+ * itself (s3savage/bci_wc.h). Never RAM: a frame of the direct map is
+ * refused. The type, in this order:
+ *   VMM_DEVICE_WC_PAT   PTE PWT, once PAT index 1 is write-combining
+ *                       (mtrr_pat_write_combining; SDM Table 12-7: PAT WC is
+ *                       WC under every MTRR type), except on the CPUs whose
+ *                       PAT erratum may turn WC under an MTRR UC range into
+ *                       UC (round 2: mtrr_pat_wc_erratum, Linux v6.1
+ *                       intel.c 309-319; Pentium Pro to Core Duo);
+ *   VMM_DEVICE_WC_MTRR  a WC variable MTRR over exactly [phys, phys+bytes)
+ *                       (mtrr_device_write_combining: a power of two,
+ *                       aligned, one device a boot) and a UC- PTE (PCD) under
+ *                       it; the first mapping's PCD|PWT stays UC under that
+ *                       MTRR (Table 12-6 without PAT, PAT index 3 with it).
+ * NULL, nothing mapped and *method = VMM_DEVICE_WC_NONE otherwise. The
+ * pointer addresses `phys`. Thread context. */
+void *vmm_alias_device_wc(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, int *method)
+{
+    uint32_t va = (uint32_t)(uintptr_t)window;
+    int ignored;
+    if (!method) method = &ignored;
+    *method = VMM_DEVICE_WC_NONE;
+    if (!bytes || (bytes & (bytes - 1)) || bytes < PAGE_SIZE || (phys & (bytes - 1)) || bytes > capacity ||
+        va < MMIO_REGION || (va & (PAGE_SIZE - 1)) || (uint64_t)va + capacity > MMIO_END ||
+        (uint64_t)phys + bytes > 0x100000000ull) return 0;
+    for (uint32_t i = 0; i < bytes; i += PAGE_SIZE)
+        if (phys + i < DIRECT_LIMIT && (vmm_kernel_pte(KERNEL_VBASE + phys + i) & PTE_P)) return 0;
+    uint32_t pte;
+    /* fx-bciwc round 2 (review F2): not PAT on the erratum parts, as Linux
+     * (mtrr.c mtrr_pat_wc_erratum): the WC MTRR, or nothing. fx-patwc:
+     * mtrr_pat_write_combining refuses those parts itself; the explicit
+     * test stays so this alias never depends on that order. */
+    if (!mtrr_pat_wc_erratum() && mtrr_pat_write_combining()) { pte = PTE_PWT; *method = VMM_DEVICE_WC_PAT; }
+    else if (mtrr_device_write_combining(phys, bytes, 0)) { pte = PTE_PCD; *method = VMM_DEVICE_WC_MTRR; }
+    else return 0;
+    vmm_revoke_mmio(window, capacity);
+    for (uint32_t i = 0; i < bytes; i += PAGE_SIZE) {
+        kmap(va + i, phys + i, PTE_W | pte);
+        invlpg(va + i);
+    }
+    return window;
+}
+
 void *kstack_alloc(void)
 {
     for (unsigned s = 0; s < STACK_SLOTS; s++) {
@@ -538,7 +588,8 @@ void vmm_sample_unregister(struct aspace *as)
  *
  * vmm_cache_pte: the PTE bits of a memory type. WB is 0 and UC is PCD|PWT
  * (PAT indices 0 and 3 as at power-on); WC is PWT alone once mtrr.c has
- * made PAT index 1 write-combining, else PCD alone (UC-), the encoding
+ * made PAT index 1 write-combining (never on the PAT-erratum CPUs since
+ * fx-patwc: mtrr_pat_write_combining), else PCD alone (UC-), the encoding
  * Linux v6.1.100 uses for WC without PAT (arch/x86/mm/init.c 54-61).
  *
  * vmm_direct_caching: the memory type of RAM pages in the direct map, so
@@ -807,10 +858,17 @@ int vmm_alias_release(struct vmm_alias *view)
  * UC only. *applied tells the effective type (VMM_CACHE_WC or VMM_CACHE_UC).
  * Returns the address of `phys` (its offset in the page kept), NULL with
  * nothing mapped. Thread context: the alias walk may yield. */
-static bool ioremap_wc_effective(uint32_t pte, bool covered)
+/* fx-patwc: the effective type names the method really in effect. PAT 0
+ * or UC- (PCD) is WC only under a WC variable MTRR this kernel holds: the
+ * framebuffer's or a device range's (mtrr_wc_covers: Voodoo, Savage BCI,
+ * a Linux DRM port's arch_phys_wc_add); PWT alone only while PAT index 1
+ * is WC, which mtrr_pat_write_combining refuses on the PAT-erratum CPUs
+ * (Linux v6.1 intel.c 309-319), so there WC comes from an MTRR or not at
+ * all (UC- elsewhere is UC: SDM Vol. 3A Table 12-7). */
+static bool ioremap_wc_effective(uint32_t pte, uint32_t base, uint32_t span)
 {
-    if (pte == 0 || pte == PTE_PCD) return covered;       /* PAT 0 or UC- under the WC MTRR */
-    return pte == PTE_PWT && mtrr_pat_write_combining(); /* PAT index 1 programmed WC */
+    if (pte == 0 || pte == PTE_PCD) return mtrr_wc_covers(base, span);
+    return pte == PTE_PWT && mtrr_pat_write_combining();
 }
 
 void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
@@ -827,7 +885,6 @@ void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
         uint32_t f = base + k * PAGE_SIZE;
         if (f < DIRECT_LIMIT && (vmm_kernel_pte(KERNEL_VBASE + f) & PTE_P)) { cache_stats.ioremap_refused++; return 0; }
     }
-    bool covered = mode == VMM_CACHE_WC && mtrr_framebuffer_covers(base, span);
     uint32_t pte = 0;
     if (!io_alias_cache(base, span, mode, &pte)) { cache_stats.ioremap_refused++; return 0; }
     uint32_t flags = irq_save(), first = VMAP_PAGES, run = 0, need = count + 1;   /* + the guard page */
@@ -844,7 +901,7 @@ void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
         kmap(va + k * PAGE_SIZE, base + k * PAGE_SIZE, PTE_W | pte);
         if (!((k + 1) & 127u)) kpreempt_point();
     }
-    *applied = ioremap_wc_effective(pte, covered) ? VMM_CACHE_WC : VMM_CACHE_UC;
+    *applied = mode == VMM_CACHE_WC && ioremap_wc_effective(pte, base, span) ? VMM_CACHE_WC : VMM_CACHE_UC;
     return (void *)(uintptr_t)(va + (phys - base));
 }
 

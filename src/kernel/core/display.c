@@ -48,6 +48,31 @@ static uint32_t render_console_refresh,render_console_request;
 static int render_console_retire(void);
 static struct fb_device present_previous;
 static uint32_t present_refresh_actual,present_refresh_request;
+/* fx-m64true: a desktop mode the display driver sets itself
+ * (display_mode_provider desktop_*). native_provider: the provider whose
+ * mode is in force (a slot reference like present_provider); native_base:
+ * the firmware mode its first set replaced, which the video BIOS still
+ * believes in (a DOS session ends there before the native set returns). */
+static const struct display_mode_provider *native_provider, *native_cached;
+static uint16_t native_base;
+static struct display_native_desktop native_list[DISPLAY_NATIVE_DESKTOP_MAX];
+static unsigned native_count;
+static uint16_t native_preferred;
+static uint32_t native_capacity;   /* largest native frame seen (fbdev's change window) */
+static uint32_t mode_programs;
+uint32_t display_present_mode_sets(void) { return mode_programs; }
+static bool power_native_desktop;
+/* The last native desktop set (or tried): a mode restored after the driver
+ * struck it from its inventory (or unbound) goes to its firmware fallback,
+ * never to an INT 10h set of an ID the BIOS does not know. */
+static struct display_native_desktop native_last;
+static const struct display_native_desktop *native_find(uint16_t id);
+static unsigned native_inventory(void);
+static int native_leave(void);
+/* As the loader would list it: linear, 5:6:5 at 16 bpp. */
+static struct ciuki_boot_display_mode native_entry(const struct display_native_desktop *n)
+{ return (struct ciuki_boot_display_mode){n->id,n->width,n->height,n->bpp,n->pitch,1,(uint8_t)(n->bpp==16 ? 6 : 0)}; }
+static int native_set(const struct display_native_desktop *, struct fb_device *, uint16_t known_base);
 static void *fullscreen_window;
 static struct display_lfb fullscreen_lfb;
 static bool fullscreen_banked;
@@ -77,6 +102,8 @@ extern void power_devices_resume_failed(void) __attribute__((weak));
 extern bool display_present_active(void) __attribute__((weak));
 extern int display_present_revoke_kernel(void) __attribute__((weak));
 extern void display_present_poll(void) __attribute__((weak));
+/* fx-e500vid: host fixtures without the BIOS broker see a null symbol. */
+extern int biosvm_video_fullscreen_reapply(void) __attribute__((weak));
 static uint32_t changes;
 /* A native mode inventory is an optional operation of the one owner. */
 static bool kms_inventory(void) { return kms && kms->query; }
@@ -97,6 +124,7 @@ static int kms_set_guarded(uint16_t id,uint32_t rate)
 {
     struct display_binding_ref ref;
     if (!kms_enter(&ref)) return -EBUSY;
+    mode_programs++;
     int e=kms->set(id,rate);
     kms_leave(&ref);
     return e;
@@ -389,7 +417,13 @@ int display_refresh_query(struct ciuki_display_refresh *out)
         const struct ciuki_boot_display_mode *v=&g_boot.display.modes[i];
         if (v->id==mode && monitor_allows(&m,v)) { out->width=v->width;out->height=v->height;break; }
     }
-    if (!out->width) return -EINVAL;
+    if (!out->width) {
+        /* fx-m64true: the driver's own timings; no rate to choose. */
+        const struct display_native_desktop *n=native_find((uint16_t)mode);
+        if (!n) return -EINVAL;
+        out->width=n->width; out->height=n->height;
+        return 0;
+    }
     if (mode==fbdev_get()->mode_id) out->current_millihz=current_refresh;
     for(unsigned i=0;i<m.timing_count;i++) if(m.timings[i].width==out->width && m.timings[i].height==out->height) {
         uint32_t rate=m.timings[i].refresh_millihz; unsigned j=0;
@@ -417,6 +451,7 @@ int display_query(struct ciuki_display_info *out)
         memcpy(out->oem, b->oem, 64); memcpy(out->vendor, b->vendor, 64); memcpy(out->product, b->product, 64);
         struct ciuki_monitor_info monitor={.version=CIUKI_MONITOR_VERSION,.size=sizeof(monitor)};
         (void)display_monitor_query(&monitor);
+        unsigned natives=native_inventory();   /* fx-m64true */
         for (unsigned i=0;i<b->mode_count && i<CBI_DISPLAY_MAX;i++) {
             const struct ciuki_boot_display_mode *m=&b->modes[i];
             if (!monitor_allows(&monitor,m)) continue;
@@ -424,8 +459,21 @@ int display_query(struct ciuki_display_info *out)
              * 1:5:5:5 16-bit modes (CIUKI_DISPLAY_MODE_X1R5G5B5). */
             uint8_t flags=m->linear ? (uint8_t)(CIUKI_DISPLAY_MODE_LINEAR |
                 (m->bpp==16 && m->green_size==5 ? CIUKI_DISPLAY_MODE_X1R5G5B5 : 0u)) : 0u;
+            if (natives && m->id==native_preferred && m->linear) flags|=CIUKI_DISPLAY_MODE_PREFERRED;
             out->modes[out->mode_count++]=(struct ciuki_display_mode){m->id,m->width,m->height,m->bpp,
                 m->pitch,flags,f->present && m->id==f->mode_id};
+        }
+        /* fx-m64true: the driver's own desktop modes, after the firmware's
+         * (Display Properties offers 16, 24 and 32 bpp on a Mach64 whose
+         * BIOS has no 32 bpp mode, as the Windows 98 ATI driver does). */
+        for (unsigned i=0;i<natives && out->mode_count<CIUKI_DISPLAY_MAX_MODES;i++) {
+            const struct display_native_desktop *n=&native_list[i];
+            struct ciuki_boot_display_mode entry=native_entry(n);
+            if (f->windowed || !monitor_allows(&monitor,&entry)) continue;
+            out->modes[out->mode_count++]=(struct ciuki_display_mode){n->id,n->width,n->height,n->bpp,n->pitch,
+                (uint8_t)(CIUKI_DISPLAY_MODE_LINEAR|CIUKI_DISPLAY_MODE_NATIVE|
+                          (n->id==native_preferred ? CIUKI_DISPLAY_MODE_PREFERRED : 0u)),
+                f->present && n->id==f->mode_id};
         }
     } else if (g_boot.flags & CBI_F_VBE_CTRL_VALID) {
         out->vbe_version = g_boot.vbe_ctrl[4] | (uint32_t)g_boot.vbe_ctrl[5] << 8;
@@ -451,7 +499,149 @@ static const struct ciuki_boot_display_mode *listed(uint16_t id)
         if (g_boot.display.modes[i].id == id && (g_boot.display.modes[i].linear != fbdev_get()->windowed) &&
             monitor_allows(&monitor,&g_boot.display.modes[i]))
             return &g_boot.display.modes[i];
+    /* fx-m64true: a native desktop mode, as the firmware would list it. A
+     * caller holds one result while asking for another (display_set_impl:
+     * the target, then the mode in force), hence a small ring of entries. */
+    static struct ciuki_boot_display_mode native[4];
+    static unsigned next;
+    const struct display_native_desktop *n=fbdev_get()->windowed ? 0 : native_find(id);
+    if (!n) return 0;
+    struct ciuki_boot_display_mode *slot=&native[next++%4u];
+    *slot=native_entry(n);
+    return monitor_allows(&monitor,slot) ? slot : 0;
+}
+
+/* ---- fx-m64true: desktop modes the display driver sets itself ----
+ * The provider is bound on a present frame (the binding proves the frame's
+ * lease, display_driver_select/owns); inside a change, where that lease is
+ * quiescing, the last bound one answers. Calls run with the bound module
+ * pinned (display_driver_enter), as the KMS provider's do. */
+static bool native_capable(const struct display_mode_provider *p)
+{ return p && p->desktop_modes && p->desktop_set && p->desktop_leave; }
+static bool native_enter(struct display_binding_ref *ref)
+{
+    memset(ref,0,sizeof(*ref));
+    return !display_driver_enter || display_driver_enter(ref);
+}
+static void native_exit(const struct display_binding_ref *ref) { if (display_driver_leave) display_driver_leave(ref); }
+static const struct display_mode_provider *native_bind(void)
+{
+    if (kms_inventory() || kms_attached || kms_returned || fbdev_get()->windowed) return 0;
+    if (native_provider) return native_provider;
+    if (fbdev_get()->present) {
+        const struct display_mode_provider *p=0;
+        native_cached=!display_driver_mode_bind(fbdev_get(),&p) && native_capable(p) ? p : 0;
+    }
+    return native_cached;
+}
+static bool boot_listed_id(uint16_t id)
+{
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) if (g_boot.display.modes[i].id==id) return true;
+    return false;
+}
+static unsigned native_inventory(void)
+{
+    native_count=0; native_preferred=0;
+    const struct display_mode_provider *p=native_bind();
+    struct display_binding_ref ref;
+    if (!p || !native_enter(&ref)) return 0;
+    uint16_t preferred=0;
+    unsigned n=p->desktop_modes(native_list,DISPLAY_NATIVE_DESKTOP_MAX,&preferred);
+    native_exit(&ref);
+    if (n>DISPLAY_NATIVE_DESKTOP_MAX) n=DISPLAY_NATIVE_DESKTOP_MAX;
+    unsigned kept=0;
+    for (unsigned i=0;i<n;i++) {
+        struct display_native_desktop m=native_list[i];
+        /* A native ID never aliases a firmware one; its fallback is one. */
+        if (!m.id || boot_listed_id(m.id) || !m.width || !m.height || m.width>2048 || m.height>2048 ||
+            (m.bpp!=16 && m.bpp!=32) || m.pitch<m.width*(m.bpp/8u)) continue;
+        if (m.fallback && !boot_listed_id(m.fallback)) m.fallback=0;
+        uint32_t bytes=(uint32_t)m.pitch*m.height;
+        if (bytes>native_capacity) native_capacity=bytes;
+        native_list[kept++]=m;
+    }
+    native_count=kept;
+    native_preferred=preferred;
+    return kept;
+}
+/* fbdev's change window covers the largest frame a change may commit. */
+uint32_t display_native_capacity(void) { return native_capacity; }
+static const struct display_native_desktop *native_find(uint16_t id)
+{
+    if (!id || boot_listed_id(id)) return 0;
+    native_inventory();
+    for (unsigned i=0;i<native_count;i++) if (native_list[i].id==id) return &native_list[i];
     return 0;
+}
+static bool native_former(uint16_t id) { return id && id==native_last.id && !boot_listed_id(id) && !native_find(id); }
+/* fx-m64true round 3 (review F5): a LeaveVT that failed leaves the driver
+ * with nothing in force (it quarantined its engine) while the provider stays
+ * here; the next leave then returns 0 without giving the BIOS its mode back.
+ * That is the recovery ladder's containment, recorded as such. */
+static bool native_leave_failed;
+static int native_leave(void)
+{
+    const struct display_mode_provider *p=native_provider;
+    if (!p) return 0;
+    struct display_binding_ref ref;
+    if (!native_enter(&ref)) return -EBUSY;
+    int e=p->desktop_leave();
+    native_exit(&ref);
+    klog("[display] native_desktop phase=leave base=%u result=%d%s",native_base,e,
+         !e && native_leave_failed ? " after=failed restored=none" : "");
+    /* fx-followups8 (fx-m64true review R5): -EBUSY is a refusal with nothing done (the driver leaves its engine
+     * and mode as they were, provider_desktop_leave), not a failed LeaveVT: it must neither set the flag nor
+     * clear one a real failure set, so a later successful leave still reports what the earlier failure left. */
+    if (e!=-EBUSY) native_leave_failed=e!=0;
+    if (!e) native_provider=0;
+    return e;
+}
+/* Programs the native mode (no commit): desktop_set inside the admitted
+ * change. The firmware mode in force is the base the BIOS believes in.
+ * Round 3 (review F6): a caller that knows it (the DOS session's return
+ * through native_base) passes it; a native mode recorded in fbdev after a
+ * LeaveVT (power resume) means the BIOS holds the base that LeaveVT gave
+ * back, not the loader's boot mode. */
+static int native_set(const struct display_native_desktop *n,struct fb_device *out,uint16_t known_base)
+{
+    const struct display_mode_provider *p=native_bind();
+    if (!p) return -ENODEV;
+    if (requested_refresh) return -EOPNOTSUPP; /* the driver's own timings, no EDID rate */
+    uint16_t current=fbdev_get()->mode_id;
+    uint16_t base=native_provider ? native_base : known_base ? known_base : boot_listed_id(current) ? current :
+        native_base && current && current==native_last.id ? native_base : g_boot.vbe_mode;
+    struct display_binding_ref ref;
+    if (!native_enter(&ref)) return -EBUSY;
+    memset(out,0,sizeof(*out));
+    native_last=*n;
+    mode_programs++;
+    int e=p->desktop_set(n->id,out);
+    native_exit(&ref);
+    if (e) { native_provider=0; return e; } /* the firmware mode is back */
+    native_provider=p; native_base=base;
+    out->mode_id=n->id;
+    if (out->width!=n->width || out->height!=n->height || out->bpp!=n->bpp || out->pitch!=n->pitch) return -EIO;
+    return 0;
+}
+/* apply() of a native ID: set, commit, else the driver rule 1 fallback to
+ * the firmware path (its 16 bpp mode at the same size). */
+static int apply(uint16_t id, struct fb_device *out);
+static int mode_failure(uint16_t id, const char *stage, int error);
+static int apply_native(const struct display_native_desktop *wanted,struct fb_device *out)
+{
+    const struct display_native_desktop n=*wanted;
+    int e=native_set(&n,out,0);
+    if (!e) e=frame_commit(out);
+    if (!e) {current_refresh=current_refresh_request=0;fbdev_change_clear();}
+    klog("[display] native_desktop phase=set mode=%u %ux%ux%u base=%u result=%d",n.id,n.width,n.height,n.bpp,
+         native_base,e);
+    if (!e) return 0;
+    int failed=mode_failure(n.id,"native-set",e);
+    if (!n.fallback) return failed;
+    e=biosvm_video_prepare();
+    if (!e) e=apply(n.fallback,out); /* leaves a native mode in force first */
+    klog("[display] native_desktop phase=fallback mode=%u fallback=%u result=%d",n.id,n.fallback,e);
+    return e;
 }
 
 static void log_mode(uint16_t mode, int result)
@@ -482,12 +672,25 @@ static int apply(uint16_t id, struct fb_device *out)
     uint8_t info[256];
     uint32_t rate=requested_refresh;
     int e;
+    const struct display_native_desktop *native=native_find(id);
+    if (native) return apply_native(native,out);
+    if (native_former(id)) {
+        klog("[display] native_desktop phase=withdrawn mode=%u fallback=%u",id,native_last.fallback);
+        if (!native_last.fallback) return mode_failure(id,"native-withdrawn",-EOPNOTSUPP);
+        id=native_last.fallback;
+    }
+    /* fx-m64true (fx-q3vbe rule): the BIOS's view is its own last mode;
+     * LeaveVT gives that mode back before INT 10h runs. */
+    if (native_provider) {
+        e=native_leave();
+        if (e) return mode_failure(id,"native-leave",e);
+    }
     if(rate && !kms_inventory()) {
         const struct ciuki_boot_display_mode *m=listed(id);uint8_t timing[59];
         if(!m || g_boot.display.vbe_version<0x300 || !(g_boot.flags&CBI_F_EDID_VALID) ||
             !vbe_timing_edid(g_boot.edid,m->width,m->height,rate,timing))return -EOPNOTSUPP;
-        e=biosvm_video_switch_timing(id,timing,info,&rate);
-    } else e=biosvm_video_switch(id, info);
+        mode_programs++;e=biosvm_video_switch_timing(id,timing,info,&rate);
+    } else { mode_programs++;e=biosvm_video_switch(id, info); }
     if (e) return mode_failure(id,"bios-switch",e);
     e=fbdev_mode_decode(id, info, out);
     if (e) return mode_failure(id,"mode-decode",e);
@@ -796,6 +999,7 @@ void display_watchdog_poll(void)
     switching = false;
 }
 extern void w32_render3d_poll(void) __attribute__((weak));
+extern bool w32_render3d_drain(void) __attribute__((weak));
 static struct kwait worker_requests;
 static bool worker_requested;
 static bool worker_has_request(void *arg)
@@ -813,9 +1017,17 @@ static void watchdog_main(void *arg)
     for (;;) {
         if (w32_render3d_poll) w32_render3d_poll();
         display_watchdog_poll();
-        (void)kwait_wait_until(&worker_requests,worker_has_request,0,
-            deadline_after_ms(fullscreen_display || awaiting_native_frame ||
-                (display_present_active && display_present_active()) ? 10 : 100));
+        const uint64_t period=deadline_after_ms(fullscreen_display || awaiting_native_frame ||
+                (display_present_active && display_present_active()) ? 10 : 100);
+        /* fx-q3submit: while a DRM client's driver holds command words its
+         * engine had no room for, hand over what fits once a tick
+         * (render3d_transport.c w32_render3d_drain: never waits); the
+         * poll's period and every request are unchanged. */
+        for (;;) {
+            const bool fast=w32_render3d_drain && w32_render3d_drain();
+            if (kwait_wait_until(&worker_requests,worker_has_request,0,fast ? deadline_after_ms(1) : period) ||
+                !fast || deadline_passed(period)) break;
+        }
         uint32_t flags=irq_save();
         worker_requested=false;
         irq_restore(flags);
@@ -848,8 +1060,68 @@ static struct task *lease_return_task;
 static bool lease_return_active;
 static bool display_owner_or_return(struct process *p)
 { return grants_display_owner(p) || (lease_return_active && lease_return_task==g_current); }
-static int display_set_impl(struct process *p, uint16_t id, bool delegated)
+/* fx-modeseam round 2: why a mode is set. DESKTOP: the desktop's own mode
+ * (call 74). ENTER: a present lease's first mode. SWITCH: the lease
+ * holder's next mode in place (an authenticated W32 GRANT replacement).
+ * RETURN: the kernel's return to the desktop's saved mode (revoke, grant
+ * rollback, self-test restore). Only RETURN ends a begun provider; a SWITCH
+ * into the desktop's own mode is still a SWITCH (review H1). */
+enum present_intent { PRESENT_DESKTOP, PRESENT_ENTER, PRESENT_SWITCH, PRESENT_RETURN };
+/* fx-modeseam round 2 (review H3): may the begun provider move its Win32
+ * lease to id in place? The entry's own gates (the binding block below): a
+ * packed 16/32-bpp target, an 8-bpp one only through a provider with both
+ * lease_prepare and lease_palette (fx-ddraw8b; every other provider leaves
+ * indexed leases to the video BIOS, fx-ddraw8), and the provider's own mode
+ * qualification for id against the desktop it began from. prepare and
+ * lease_prepare are entry preflights (they refuse a begun session with
+ * -EBUSY and reset entry state); a provider whose supported() refuses its
+ * own begun session answers through switch_supported. No hardware access. */
+static bool switch_admitted(const struct display_mode_provider *p,const struct ciuki_boot_display_mode *m,uint16_t id)
 {
+    bool indexed=m->bpp==8 && p->lease_prepare && p->lease_palette;
+    if (!p->set_mode || !p->publish || (m->bpp!=16 && m->bpp!=32 && !indexed)) return false;
+    return p->switch_supported ? p->switch_supported(&present_previous,id) : p->supported(&present_previous,id);
+}
+/* fx-modeseam round 2 (review H2): a switch the begun provider did not take
+ * (refused by switch_admitted, -EOPNOTSUPP from set_mode, or a failed
+ * set/publish/commit), inside the open change. The provider's session ends
+ * here, exactly once: its end restores the desktop snapshot, so the desktop
+ * (present_previous, its refresh) becomes the state of record before the
+ * video BIOS sets id, as for a refused head on entry; a failed BIOS set
+ * restores the desktop mode. A provider that keeps its registers (end
+ * failed, not -ENODEV) keeps the session, unpublished, for the kernel
+ * return and its recovery ladder. present_previous is never overwritten. */
+static int switch_leave(const struct display_mode_provider *provider,uint16_t id,int failed,
+                        struct fb_device *next,const char **path)
+{
+    mode_programs++;
+    int ended=provider->end();
+    if (ended && ended!=-ENODEV) {
+        klog("[display] mode-switch mode=%u leave=kept failed=%d end=%d",id,failed,ended);
+        return ended;
+    }
+    provider->complete(!ended);
+    present_provider=0;
+    previous=present_previous; previous_refresh=present_refresh_request;
+    current_refresh=present_refresh_actual; current_refresh_request=present_refresh_request;
+    *path=failed==-EOPNOTSUPP ? "native-switch-firmware" : "native-switch-failed-firmware";
+    int e=biosvm_video_prepare();
+    if (!e) {
+        e=apply(id,next);
+        if (e) restore();
+    } else if (!ended) {
+        /* No video BIOS: publish the desktop the provider restored, black
+         * (its VRAM held the application's frames and the pre-clear). */
+        int committed=fbdev_change_commit(&present_previous);
+        if (!committed) { fbdev_change_clear(); changed(); }
+    }
+    klog("[display] mode-switch mode=%u leave=ended failed=%d end=%d result=%d desktop=%u",
+         id,failed,ended,e,present_previous.mode_id);
+    return e;
+}
+static int display_set_impl(struct process *p, uint16_t id, unsigned intent)
+{
+    bool delegated=intent!=PRESENT_DESKTOP;
     if (!p || p->pid != supervisor_desktop_pid() || !display_owner_or_return(p)) return refuse(id, -EPERM);
     if (kms_inventory()) {
         if (switching || fullscreen_display || check_display || grants_display_busy()) return refuse(id,-EBUSY);
@@ -862,6 +1134,11 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
                 .mode_id=fbdev_get()->mode_id};
             if (!display_refresh_query(&rate)) current_refresh=rate.current_millihz;
             changed();
+            /* KMS may keep the existing framebuffer and generation. Mode
+             * success alone is not a neutral handoff to the next owner. */
+            e=fbdev_present_black();
+            klog("[display] transition mode=%u path=kms neutral=black result=%d ms=%llu",
+                 id,e,(unsigned long long)g_ticks);
         }
         switching=false;
         return refuse(id,e);
@@ -883,11 +1160,21 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     if (same_layout && !delegated && !present_provider)
         return refuse(id, 0);
     const struct display_mode_provider *provider=present_provider;
-    bool returning=provider!=0;
-    if (returning && id!=present_previous.mode_id) return refuse(id,-EBUSY);
-    if (!returning && delegated && !requested_refresh && !kms_attached && !kms_returned) {
+    bool retarget=provider && intent==PRESENT_SWITCH;
+    bool returning=provider && intent==PRESENT_RETURN && id==present_previous.mode_id;
+    if (provider && !returning && !retarget) return refuse(id,-EBUSY);
+    if (retarget && same_layout && id==f->mode_id) return refuse(id,fbdev_present_black());
+    /* Review H2/H3: a switch the provider may not take in place ends its
+     * session (the desktop snapshot comes back) and the video BIOS sets id,
+     * inside this one transaction, as a refused head does on entry. */
+    bool leave=retarget && !switch_admitted(provider,m,id);
+    /* Review L5: a return never binds a provider (its snapshot would be the
+     * application's mode); a switch of a firmware lease stays firmware here
+     * (display_switch_for_present first returns when a provider qualifies). */
+    if (!returning && !retarget && intent==PRESENT_ENTER && !requested_refresh && !kms_attached && !kms_returned) {
         int binding=display_driver_mode_bind(f,&provider);
-        if (binding) return refuse(id,same_layout ? 0 : binding);
+        if (binding && !same_layout) return refuse(id,binding);
+        if (binding) provider=0; /* reuse software scanout, through the clear below */
         /* fx-ddraw8b: an 8-bpp lease goes to a provider only through its own
          * lease_prepare (separately qualified, DAC loads during the lease);
          * every other provider leaves it to the video BIOS (fx-ddraw8). */
@@ -901,8 +1188,17 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         }
     }
     /* An unchanged tuple can still hand firmware ownership to KMS (or
-     * return it). Only a lease without such a provider remains a no-op. */
-    if (same_layout && !provider) return refuse(id,0);
+     * return it). Without such a provider only the picture changes. */
+    if (same_layout && !provider) {
+        /* fx-fslife: ownership changes even without a mode change. The
+         * desktop's pixels must not become the exclusive client's first
+         * picture. Drain drawers/engines before clearing, just as on the
+         * mode-changing path; retain this mapping and generation. */
+        int e=fbdev_present_black();
+        klog("[display] transition mode=%u reused=1 neutral=black result=%d ms=%llu",
+             id,e,(unsigned long long)g_ticks);
+        return refuse(id,e);
+    }
     if (display_worker_start()) return refuse(id, -ENOMEM);
     /* fx-q3vise: which path set the mode, in one durable record before the
      * mode record. biosvm_video_switch (INT 10h 4F02/4F01/4F03) records
@@ -918,14 +1214,22 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
                                  .present=true};
     bool kms_mode=delegated && !provider && !returning && kms_attached && !kms_returned && !kms_latched && kms &&
         kms->mode_valid && kms->mode && !requested_refresh && !kms->mode_valid(kms->ctx,&kms_target);
-    const char *path = kms_mode ? "kms-randr" : !provider ? "firmware-vbe" : returning ? "native-return" : "native-driver";
+    /* fx-m64true: a desktop mode the driver sets itself (no INT 10h). */
+    bool native_target=!kms_mode && !provider && native_find(id);
+    const char *path = kms_mode ? "kms-randr" : native_target ? "native-desktop" : !provider ? "firmware-vbe" :
+        returning ? "native-return" : leave ? "native-switch-firmware" : retarget ? "native-switch" : "native-driver";
     switching = true;
+    /* fx-hlshell: the phases of this transition, for one cost record (T23
+     * boot 141: a game-to-menu switch spent 272 ms in the desktop's restore
+     * and 906 ms in the launcher's 640x480 mode set without a breakdown). */
+    uint64_t cost_start=g_ticks,cost_begin=cost_start,cost_provider=cost_start,cost_clear=cost_start;
+    bool return_window=false; /* fx-modeset round 2: provider->return_open is open */
     previous = *fbdev_get();previous_refresh=current_refresh_request;
-    if(provider && !returning) {
+    if(provider && !returning && !retarget) {
         present_previous=previous;
         present_refresh_actual=current_refresh;present_refresh_request=current_refresh_request;
     }
-    int e = provider || kms_mode ? 0 : biosvm_video_prepare();
+    int e = (provider && !leave) || kms_mode || native_target ? 0 : biosvm_video_prepare();
     if (e) {
         switching = false;
         int result=mode_failure(id,"bios-prepare",e);
@@ -942,13 +1246,37 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         e=fbdev_change_begin();
         if (!e) {
             e=kms->mode(kms->ctx,&kms_target);
+            mode_programs++;
             kms_modes++;
             if (e && !fbdev_native_attached()) { kms_attached=false; kms_latched=true; }
             klog("[display] kms_mode provider=%s mode=%u %ux%ux%u result=%d attached=%u modes=%u",kms->id,id,
                  m->width,m->height,m->bpp,e,(unsigned)fbdev_native_attached(),kms_modes);
         }
-    } else
-    e = change_begin_firmware(fbdev_change_begin,true);
+    } else {
+        /* fx-modeset round 2: a native return tells its provider that the
+         * framebuffer stop below precedes its end (the only stop whose
+         * register restore the end's own may replace); closed after end. */
+        if (returning && provider->return_open) { provider->return_open(true); return_window=true; }
+        e = change_begin_firmware(fbdev_change_begin,true);
+    }
+    cost_begin=cost_provider=cost_clear=g_ticks;
+    if (!e && delegated && !kms_mode && (!kms_attached || provider) &&
+        (!retarget || previous.phys==present_previous.phys)) {
+        uint32_t bytes=m->pitch*m->height;
+        if (retarget && previous.phys==present_previous.phys && bytes<present_previous.size)
+            bytes=present_previous.size;
+        /* Blank every row the next packed mode can scan before its setter
+         * can unblank the CRTC, including rows outside the old small mode
+         * (the video BIOS keeps display memory, D15). A switch that leaves
+         * its provider also blanks the desktop span its end shows first.
+         * Only an in-place switch grows fbdev's own claim back to the span
+         * the provider began from (its set_mode reacquires that claim). */
+        struct fb_device neutral={.width=m->width,.height=m->height,.pitch=m->pitch,.bpp=m->bpp};
+        int reserved=fbdev_change_reserve(bytes,&neutral,retarget && !leave);
+        /* Review M4: an extension another claim owns, or a banked frame,
+         * keeps the parent's order (the clear after the commit). */
+        if (reserved!=-ENOSPC) e=reserved;
+    }
     /* fx-r300 c22 (f7-family-radeon-r300.md 21.35): a KMS provider keeps
      * its module across a hand-back (as Linux keeps it across a VT switch).
      * A present lease's mode may give the lease's 3D to the 2D owner the
@@ -972,14 +1300,31 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
             e=apply(id,&next);
             if (e) restore();
         } else if (returning) {
-            e=provider->end();
+            mode_programs++;e=provider->end();
+            if (return_window) { provider->return_open(false); return_window=false; }
             if (!e) e=fbdev_change_commit(&present_previous);
             if (!e) {current_refresh=present_refresh_actual;current_refresh_request=present_refresh_request;}
             if (e && !biosvm_video_prepare()) { path="native-return-firmware-vbe"; e=apply(id,&next); }
             provider->complete(!e);
             if (!e) present_provider=0;
+        } else if (retarget) {
+            /* fx-modeseam: set_mode retains the provider's original desktop
+             * snapshot; no end/complete or desktop publication between the
+             * application's modes. present_previous, present_refresh_* and
+             * delegated_saved keep describing the desktop throughout. */
+            int failed=leave ? -EOPNOTSUPP : 0;
+            if (!failed) { mode_programs++; failed=provider->set_mode(id); }
+            if (!failed) failed=provider->publish(&next);
+            if (!failed && (next.width!=m->width || next.height!=m->height || next.bpp!=m->bpp || next.pitch!=m->pitch))
+                failed=-EIO;
+            if (!failed) failed=fbdev_change_commit(&next);
+            if (!failed) current_refresh=current_refresh_request=0;
+            else {
+                e=switch_leave(provider,id,failed,&next,&path);
+                if (!present_provider) provider=0; /* apply cleared the BIOS's mode */
+            }
         } else {
-            e=provider->begin(id);
+            if (!e) { mode_programs++; e=provider->begin(id); }
             if (e==-EOPNOTSUPP) {
                 /* The provider refused this head (a flat panel: fx-biosvm
                  * amendment 1) before touching scanout: the video BIOS sets it. */
@@ -1028,7 +1373,15 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
                 }
             }
         }
+        cost_provider=g_ticks;
         if (!e) {
+            /* The native provider may preserve VRAM on entry and restore.
+             * Use the same common neutral frame as apply()'s VBE path,
+             * before publishing presentation authority to either owner. */
+            if (provider) fbdev_change_clear();
+            cost_clear=g_ticks;
+            klog("[display] transition mode=%u reused=0 neutral=black result=0 ms=%llu",
+                 id,(unsigned long long)g_ticks);
             changed();
             awaiting_frame = !delegated;
             awaiting_restored_frame = false;
@@ -1036,11 +1389,20 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
             awaiting_present_frame = false;
             frame_deadline = deadline_after_ms(10000);
         }
+        if (cost_clear<cost_provider) cost_clear=cost_provider;
         fbdev_change_end();
     }
+    if (return_window) provider->return_open(false); /* fx-modeset round 2: no end ran */
     switching = false;
     if (e && !retry_prepare) e = -EIO;
     klog("[display] mode_path mode=%u path=%s result=%d",id,path,e);
+    {
+        uint64_t done=g_ticks;
+        klog("[display] transition-cost mode=%u path=%s result=%d begin_ms=%llu provider_ms=%llu clear_ms=%llu end_ms=%llu total_ms=%llu",
+             id,path,e,(unsigned long long)(cost_begin-cost_start),(unsigned long long)(cost_provider-cost_begin),
+             (unsigned long long)(cost_clear-cost_provider),(unsigned long long)(done>cost_clear?done-cost_clear:0),
+             (unsigned long long)(done-cost_start));
+    }
     log_mode(id, e);
     return e;
 }
@@ -1118,23 +1480,104 @@ unsigned display_present_dac_bits(void)
 static bool delegated_saved;
 static uint16_t delegated_mode;
 static uint32_t delegated_refresh;
+static struct fb_device delegated_fb; /* fx-modeseam round 2: the desktop this lease session entered from */
 int display_set_for_present(struct process *p,uint16_t id,bool delegated)
 {
     if(!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p))return refuse(id,-EPERM);
+    /* A new exclusive request supersedes a pending return repaint. Requiring
+     * that desktop frame first would introduce the seam again, including
+     * after a transient entry failure that cleared the old picture. */
+    bool repaint=delegated && awaiting_present_frame && awaiting_frame &&
+        !switching && !check_display && !grants_display_busy();
+    if(repaint)awaiting_frame=false;
     bool captured=delegated && !delegated_saved;
-    if(captured){delegated_mode=fbdev_get()->mode_id;delegated_refresh=current_refresh_request;delegated_saved=true;}
+    if(captured){
+        delegated_mode=fbdev_get()->mode_id;delegated_refresh=current_refresh_request;
+        delegated_fb=*fbdev_get();delegated_saved=true;
+    }
     bool returning=delegated && delegated_saved && id==delegated_mode;
+    /* fx-modeseam round 2 (review H1): the return follows this session's
+     * entry. An entry into the desktop's own mode is an entry (with the
+     * desktop's refresh, as before) and keeps the saved desktop for the
+     * session's later switches and its return. */
+    bool kernel_return=returning && !captured;
     uint32_t request=requested_refresh;
     if(returning)requested_refresh=delegated_refresh;
-    int e=display_set_impl(p,id,delegated);requested_refresh=request;
-    if((!e && returning) || (e && captured))delegated_saved=false;
+    int e=display_set_impl(p,id,!delegated ? PRESENT_DESKTOP : kernel_return ? PRESENT_RETURN : PRESENT_ENTER);
+    requested_refresh=request;
+    if(e && repaint && !awaiting_frame)awaiting_frame=true;
+    if((!e && kernel_return) || (e && captured))delegated_saved=false;
+    return e;
+}
+/* Review L5: would the provider bound to this adapter take id as a Win32
+ * lease entered from the session's desktop? The entry's gates, read-only
+ * (no prepare). Only for a switch of a lease the video BIOS set. */
+static bool switch_wants_provider(uint16_t id)
+{
+    const struct ciuki_boot_display_mode *m=listed(id);
+    const struct display_mode_provider *candidate=0;
+    if (!m || requested_refresh || kms_attached || kms_returned || kms_inventory() ||
+        display_driver_mode_bind(&delegated_fb,&candidate) || !candidate) return false;
+    bool indexed=m->bpp==8 && candidate->lease_prepare && candidate->lease_palette;
+    return candidate->publish && (m->bpp==16 || m->bpp==32 || indexed) && candidate->supported(&delegated_fb,id);
+}
+/* fx-modeseam: the lease holder's next mode, in place (an authenticated
+ * W32 GRANT replacement). Same desktop authority as call 74; the session's
+ * saved desktop mode, refresh and restore target are kept. */
+static int switch_for_present(struct process *p,uint16_t id)
+{
+    if(!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p))return refuse(id,-EPERM);
+    if(!delegated_saved)return refuse(id,-EINVAL); /* a switch follows this session's entry */
+    if(!present_provider && switch_wants_provider(id)) {
+        /* Review L5: a lease the video BIOS set (or a reused desktop
+         * scanout), whose next mode a provider qualifies for. The parent's
+         * order (the desktop's mode, then the provider's begin from it), as
+         * one black handover: the provider never begins from an
+         * application's mode and grants stay suspended, so the desktop is
+         * never presented in between. */
+        int e=0;
+        if(fbdev_get()->mode_id!=delegated_mode){
+            uint32_t request=requested_refresh;requested_refresh=delegated_refresh;
+            e=display_set_impl(p,delegated_mode,PRESENT_RETURN);
+            requested_refresh=request;
+            klog("[display] mode-switch mode=%u through=desktop mode=%u result=%d",id,delegated_mode,e);
+        }
+        return e ? e : display_set_impl(p,id,PRESENT_ENTER);
+    }
+    return display_set_impl(p,id,PRESENT_SWITCH);
+}
+int display_switch_for_present(struct process *p,uint16_t id)
+{
+    struct fb_device application=*fbdev_get();
+    uint32_t refresh=current_refresh_request;
+    int e=switch_for_present(p,id);
+    const struct fb_device *f=fbdev_get();
+    if (e && delegated_saved && f->present &&
+        (f->mode_id!=application.mode_id || f->width!=application.width ||
+         f->height!=application.height || f->bpp!=application.bpp || f->pitch!=application.pitch)) {
+        /* A provider's end restored its desktop snapshot before a failed
+         * firmware fallback. That is intermediate recovery, not the end of
+         * the application's session. Re-enter its old mode before returning
+         * the failed change; retain delegated_fb for the eventual RETURN. */
+        uint32_t request=requested_refresh;requested_refresh=refresh;
+        int back=switch_for_present(p,application.mode_id);
+        requested_refresh=request;
+        klog("[display] mode-switch mode=%u rollback=application previous=%u result=%d failed=%d",
+             id,application.mode_id,back,e);
+    }
     return e;
 }
 int display_return_for_present(struct process *p,uint16_t id,bool recover)
 {
     struct task *was=lease_return_task; bool was_active=lease_return_active;
     lease_return_task=g_current; lease_return_active=true;
-    int e=recover ? display_recover_for_present(p,id) : display_set_for_present(p,id,true);
+    /* RETURN never captures or binds, including after a failed admission
+     * that already discarded delegated_saved (self-test and grant rollback). */
+    uint32_t request=requested_refresh;
+    if (delegated_saved) requested_refresh=delegated_refresh;
+    int e=recover ? display_recover_for_present(p,id) : display_set_impl(p,id,PRESENT_RETURN);
+    requested_refresh=request;
+    if (!e) delegated_saved=false;
     lease_return_task=was; lease_return_active=was_active;
     return e;
 }
@@ -1464,6 +1907,9 @@ int display_handback_admit(void)
     /* The stop may unregister the provider. Preserve its firmware ID
      * before then: the published console ID belongs to the KMS inventory. */
     handback_mode=kms_inventory() ? kms->firmware_mode : fbdev_get()->mode_id;
+    /* fx-m64true: a native desktop's module is going; the ladder sets the
+     * firmware mode the native set replaced (apply leaves it first). */
+    if (native_provider) handback_mode=native_base;
     handback_admitted=false;
     int e=change_begin_firmware(fbdev_change_recover_begin,true);
     if (!e) { handback_admitted=true; return 0; }
@@ -1506,12 +1952,15 @@ unsigned display_slot_references(uint32_t lo, uint32_t hi)
     if (present_provider && b>=lo && b<hi) n++;
     uint32_t c=(uint32_t)(uintptr_t)render_console_provider;
     if (render_console_provider && c>=lo && c<hi) n++;
+    uint32_t d=(uint32_t)(uintptr_t)native_provider;   /* fx-m64true */
+    if (native_provider && d>=lo && d<hi) n++;
     return n+display_kms_references(lo,hi);
 }
 void display_unbind_clear(void)
 {
     fullscreen_provider=0; present_provider=0; render_console_provider=0;
     kms=0;
+    native_provider=native_cached=0; native_count=0; /* fx-m64true */
 }
 
 static bool recovery_retry_pending,recovery_retry_running;
@@ -1676,7 +2125,27 @@ static int monitor_power_run(int state)
     if (!monitor_asleep && display_monitor_power_native) {
         int slept=display_monitor_power_native(state==1 ? 1 : 3);
         if (!slept) { monitor_native=true; monitor_asleep=true; switching=true; return 0; }
-        if (slept!=-EOPNOTSUPP) return slept;
+        /* fx-followups8 (fx-m64true review R4): -EBUSY is the driver's "not now" (a 2D operation or a change in
+         * flight). On a natively set desktop it is the answer: no firmware DPMS may run there, and the caller
+         * asks again after a back-off (the desktop's idle timer). Any other desktop still falls through to the
+         * firmware DPMS on a refusal, as before the driver could say "busy". */
+        if (slept==-EBUSY && native_provider) {
+            klog("[display] monitor_power state=%d provider=native-desktop result=%d reason=busy",state,slept);
+            return slept;
+        }
+        if (slept!=-EOPNOTSUPP && slept!=-EBUSY) return slept;
+    }
+    /* fx-m64true round 3 (review F3): a desktop mode the display driver set
+     * itself is no mode the video BIOS knows (fx-q3vbe rule), so its DPMS
+     * (VBE 4F10h, or a firmware-backed driver's) never runs on it: only
+     * the driver's own (upstream ATIMach64SetDPMSMode: LCD_ON on a panel,
+     * the CRTC sync disables), above. When that one cannot serve (no
+     * engine, quarantined, a change or a 2D operation in flight) the
+     * monitor stays on, as for a monitor without DPMS; the desktop's next
+     * idle period asks again. */
+    if (!monitor_asleep && native_provider) {
+        klog("[display] monitor_power state=%d provider=native-desktop result=%d reason=no_firmware_dpms",state,-EOPNOTSUPP);
+        return -EOPNOTSUPP;
     }
     int e=biosvm_video_prepare();
     if (e) return e;
@@ -1861,17 +2330,25 @@ int display_power_suspend(void)
         power_kms=power_display_saved=true;
         return 0;
     }
-    e=power_suspend_kept();
+    /* fx-m64true: a native desktop is never kept by the firmware's state
+     * save: LeaveVT gives the BIOS its mode first, the resume sets it again. */
+    power_native_desktop=native_provider!=0;
+    e=power_native_desktop ? 1 : power_suspend_kept();
     if(e<=0){if(e)(void)grants_display_suspend(false);else power_render_console=native_console;return e;}
     e=change_begin_firmware(fbdev_change_begin,false);if(e){(void)grants_display_suspend(false);return e;}
     switching=true;
     const struct display_driver *driver=display_driver_bound();
-    e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
+    e=native_leave();
+    if(!e)e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
     power_video_valid=!e;
     /* VBE state save is optional. A normalized mode/CRTC reprogram is a
      * supported fallback; an execution fault remains a hard refusal. */
     if(e && e!=-EOPNOTSUPP){
-        int restored=fbdev_change_commit(&power_display);
+        struct fb_device again;
+        /* fx-m64true: the native desktop left (or not): set it again. */
+        int restored=power_native_desktop ? apply(power_display.mode_id,&again) :
+            fbdev_change_commit(&power_display);
+        power_native_desktop=false;
         if(restored && power_devices_resume_failed)power_devices_resume_failed();
         switching=false;fbdev_change_end();(void)grants_display_suspend(false);changed();
         return restored ? restored : e;
@@ -1889,8 +2366,11 @@ static int power_render_console_resume(int error)
     klog("[display] render_console phase=resume result=%d generation=%u",e,fbdev_get()->generation);
     return e && !fbdev_get()->present ? e : 0; /* clean refusal keeps software console */
 }
+static uint32_t power_resumes;
+uint32_t display_power_resumes(void) { return __atomic_load_n(&power_resumes,__ATOMIC_ACQUIRE); }
 int display_power_resume(void)
 {
+    __atomic_add_fetch(&power_resumes,1,__ATOMIC_RELEASE); /* fx-hlshell round 2: before any path below */
     if (power_kms) {
         int e=kms_firmware_guarded(false,true);
         power_kms=power_display_saved=false;
@@ -1940,6 +2420,10 @@ int display_power_resume(void)
         changed();return power_render_console_resume(e);
     }
     int e=power_video_valid ? (driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true)) : -EOPNOTSUPP;
+    /* fx-m64true: the firmware's state is its own mode; the native desktop
+     * is set again (apply: native set, else its firmware fallback). */
+    if(power_native_desktop)e=-EOPNOTSUPP; /* apply: native set, or the withdrawn mode's fallback */
+    power_native_desktop=false;
     if(e){struct fb_device restored;uint32_t request=requested_refresh;requested_refresh=power_refresh_request;
         e=apply(power_display.mode_id,&restored);requested_refresh=request;}
     else e=fbdev_change_commit(&power_display);
@@ -1999,12 +2483,17 @@ int32_t display_syscall(struct trap_frame *tf)
         if (tf->ecx > UINT16_MAX) return -EINVAL;
         return display_set(proc_current(), (uint16_t)tf->ecx);
     }
-    if (tf->ebx != CIUKI_DISPLAY_QUERY) return -EINVAL;
+    if (tf->ebx != CIUKI_DISPLAY_QUERY && tf->ebx != CIUKI_DISPLAY_REGISTRY_QUERY) return -EINVAL;
     struct ciuki_display_info out;
     /* Only the header is input. Bad size/version never reads/writes modes. */
     int e = copy_from_user(&out, tf->ecx, 8);
     if (e) return e;
     e = display_query(&out);
+    if (!e && tf->ebx==CIUKI_DISPLAY_REGISTRY_QUERY && delegated_saved) {
+        out.width=delegated_fb.width; out.height=delegated_fb.height;
+        out.bpp=delegated_fb.bpp; out.pitch=delegated_fb.pitch;
+        for (unsigned i=0;i<out.mode_count;i++) out.modes[i].current=out.modes[i].id==delegated_mode;
+    }
     return e ? e : copy_to_user(tf->ecx, &out, sizeof(out));
 }
 
@@ -2345,7 +2834,9 @@ int display_fullscreen_begin(uint16_t mode)
         uint8_t info[256];
         const struct dos_video_mode *packed=dos_video_mode(mode);
         uint16_t firmware=packed ? fullscreen_firmware(mode) : mode;
-        e=biosvm_video_fullscreen_begin(firmware,info);
+        /* fx-m64true: the video BIOS takes over from its own mode (LeaveVT). */
+        e=native_leave();
+        if (!e) e=biosvm_video_fullscreen_begin(firmware,info);
         if (!e && dos_video_mode(mode)) e=fullscreen_map(mode,info);
     }
     fullscreen_display=true; /* also brackets rollback of a partially set mode */
@@ -2392,7 +2883,9 @@ static int fullscreen_mode_apply(uint16_t mode,const uint8_t crtc[59],bool force
             fullscreen_provider->complete(true);
             fullscreen_provider=0; fullscreen_native=false;
             uint8_t info[256];
-            e=biosvm_video_fullscreen_begin(m ? fullscreen_firmware(mode) : mode,info);
+            /* fx-m64true: the provider's end set the native desktop again. */
+            e=native_leave();
+            if (!e) e=biosvm_video_fullscreen_begin(m ? fullscreen_firmware(mode) : mode,info);
             if (!e && crtc) e=biosvm_video_fullscreen_timing(fullscreen_firmware(mode),crtc,info);
             if (!e && m) e=fullscreen_map(mode,info);
         }
@@ -2486,12 +2979,41 @@ int display_fullscreen_end(void)
      * between the local releases above and the owner that restores the
      * desktop, so the next log names the step that did not finish. */
     display_fullscreen_checkpoint(fullscreen_native ? "native-restore" : "firmware-restore",0);
+    /* fx-m64true: a native desktop returns through the BIOS's own mode
+     * (the one its LeaveVT restored before the session) and its native set. */
+    const struct display_native_desktop *native_desktop=fullscreen_native ? 0 : native_find(previous.mode_id);
     if (fullscreen_native) {
         e=native_result=fullscreen_provider->end();
         next=previous; /* only remap the saved layout after native proof */
+    } else if (native_desktop) {
+        struct display_native_desktop wanted=*native_desktop;
+        e=biosvm_video_fullscreen_end(native_base,info);
+        if (!e) e=native_set(&wanted,&next,native_base);   /* round 3 (F6): the BIOS's mode is native_base */
+        klog("[display] fullscreen_restore provider=native-desktop mode=%u base=%u result=%d",previous.mode_id,native_base,e);
     } else {
-        e=biosvm_video_fullscreen_end(previous.mode_id,info);
-        if (!e) e=fbdev_mode_decode(previous.mode_id,info,&next);
+        /* A withdrawn native desktop: the BIOS's mode, then restore()'s
+         * apply() to the fallback (the geometry check below fails). */
+        bool former=native_former(previous.mode_id);
+        uint16_t firmware_id=former ? native_base : previous.mode_id;
+        e=biosvm_video_fullscreen_end(firmware_id,info);
+        if (!e) e=fbdev_mode_decode(firmware_id,info,&next);
+        /* Combined round (review VID-1): a broker timeout on the return
+         * skips the reapply (it needs the same broker) and goes straight to
+         * the restore() fallback, as fx-q3lease intended. */
+        else if (!former && !kms_returned && e!=-V86_ETIMEDOUT && biosvm_video_fullscreen_reapply &&
+                 !biosvm_video_fullscreen_reapply()) {
+            /* fx-e500vid (Armada E500 boot 138): the entry's BIOS faulted
+             * before any mode set or port write (INT 10h 4F00h refused
+             * port 20E0h), the family was quarantined and the firmware
+             * return failed with it; the old fallback asked the same BIOS
+             * again and left the desktop with no frame (present failed,
+             * errno 19, last DOS image frozen). The adapter still scans
+             * out the desktop mode: commit it as the mode in force.
+             * Round 2: also after writes the kernel could put back itself
+             * (biosvm's register journal, replayed and read back). */
+            klog("[display] fullscreen_restore provider=mode-in-force mode=%u firmware_result=%d",previous.mode_id,e);
+            next=previous; e=0;
+        }
     }
     /* Continuation 20: after a KMS hand-back the firmware restores the
      * frame the hand-over replaced (kms_firmware_frame), not the module's front. */
@@ -2509,7 +3031,23 @@ int display_fullscreen_end(void)
             fullscreen_native ? "native-driver" : "firmware-vga",e,fallback_result);
         e=fallback_result;
     }
-    if (fullscreen_native) fullscreen_provider->complete(!e);
+    /* fx-e500vid round 2 (lead: no frozen screen in any failure case): with
+     * every restore refused, the desktop keeps no frame and the adapter
+     * keeps showing the DOS program's last picture while the desktop's
+     * presents fail (errno 19). The desktop's own frame is committed again
+     * instead, unverified: the frame buffer is the card's memory whatever
+     * its mode, the accelerator's start checks the scanout before using
+     * the engine (a mismatch leaves software rendering), and the desktop
+     * runs and draws. The record names it so the log cannot pass it for a
+     * verified restore. */
+    bool unverified=false;
+    if (e && !kms_returned) {
+        int committed=frame_commit(&previous);
+        klog("[display] fullscreen_restore provider=mode-in-force verified=0 mode=%u error=%d result=%d",
+            previous.mode_id,e,committed);
+        if (!committed) { unverified=true; e=0; }
+    }
+    if (fullscreen_native) fullscreen_provider->complete(!e && !unverified);
     fbdev_change_end();
     bool native=fullscreen_native;
     fullscreen_display=false;

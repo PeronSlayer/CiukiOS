@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kheap_limits.h>
 #include <strings.h>
+#include <stdarg.h>
 #define kmalloc fixture_kmalloc
 #define kzalloc fixture_kzalloc
 #define kfree fixture_kfree
@@ -59,8 +60,33 @@ void fpu_reset_state(int sse) { CHECK(!sse); memset(hardware, 0, 512); }
  * tasks' work during the record (Codex review of wt/q3crash, P1). The USER
  * bridge prints its own klog and runs the same hook. */
 static void (*on_klog)(const char *fmt);
+/* fx-commitwait: the formatted record, for tests that read its values.
+ * fx-safedisc round 6: while klog_format is set, every record is also kept
+ * in klog_text. (upd13u merge: both hooks.) */
+static void (*on_klog_line)(const char *line);
+static bool klog_format;
+static char klog_text[512];
+/* fx-safedisc round 10: clock samples from the host PIT/TSC fixture,
+ * with the same units as production; never a fabricated elapsed time. */
+static bool protect_line(const char *line,const char *want){
+    char expected[512];
+    snprintf(expected,sizeof(expected),"%s tick_ms=%llu shared_ms=%u tsc=%llu",want,
+             (unsigned long long)g_ticks,(uint32_t)(g_ticks*1193*1000/1193182),
+             (unsigned long long)read_tsc_unserialized());
+    return !strcmp(line,expected);
+}
+static unsigned klog_lines;
 #ifndef W32_KERNEL_BRIDGE
-void klog(const char *fmt, ...) { if (on_klog) on_klog(fmt); }
+void klog(const char *fmt, ...)
+{
+    if (klog_format || on_klog_line) {
+        char line[512]; va_list ap; va_start(ap, fmt);
+        vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+        if (klog_format) { memcpy(klog_text, line, sizeof(klog_text)); klog_lines++; }
+        if (on_klog_line) on_klog_line(line);
+    }
+    if (on_klog) on_klog(fmt);
+}
 #endif
 void arch_w32_fs_switch(uint32_t base) { (void)base; }
 uint64_t arch_w32_counter(void) { return w32_counter_sample(g_ticks, 1193, false, 1190); }
@@ -77,8 +103,15 @@ void kmutex_init(struct kmutex *m){memset(m,0,sizeof(*m));}
 /* sync.c thread_context(): a blocking primitive panics with IF cleared or a
  * current task that is not running (the trap_return hook runs with IF off). */
 static void thread_context(void){CHECK((host_flags&0x200)&&g_current&&g_current->state==T_RUNNING);}
-void kmutex_lock(struct kmutex *m){thread_context();CHECK(!m->owner);m->owner=g_current;}
-void kmutex_unlock(struct kmutex *m){thread_context();CHECK(m->owner==g_current);m->owner=0;}
+/* fx-commitwait: held kmutexes (section locks among them), for the modelled
+ * pagefile wait below. The model refuses a wait under any held kmutex, a
+ * stricter rule than production: core/pager.c refuses only under preempt_holds
+ * or a pager order level, so a kmutex holder could wait there. Round 2: no
+ * Win32 site and no kernel module load waits under a kmutex (kmod_bind admits
+ * before kmod_lock, review F1); this model holds the Win32 sites to it. */
+static unsigned fixture_kmutexes;
+void kmutex_lock(struct kmutex *m){thread_context();CHECK(!m->owner);m->owner=g_current;fixture_kmutexes++;}
+void kmutex_unlock(struct kmutex *m){thread_context();CHECK(m->owner==g_current);m->owner=0;CHECK(fixture_kmutexes);fixture_kmutexes--;}
 int file_clock_now(uint32_t clock,const struct process *p,struct ciuki_timespec *out){(void)clock;(void)p;*out=(struct ciuki_timespec){.tv_sec=1700000000+(int64_t)(g_ticks/1000),.tv_nsec=(int32_t)(g_ticks%1000)*1000000};return 0;}
 static int32_t promises[MM_OWNERS][2], mapping_count, shared_mapping_count;
 /* set_pte reports every update here, including unchanged Present bits. */
@@ -86,6 +119,45 @@ static int32_t promises[MM_OWNERS][2], mapping_count, shared_mapping_count;
 static unsigned pte_updates;
 #endif
 void ledger_promise(enum mm_owner owner,int32_t reserved,int32_t committed){promises[owner][0]+=reserved;promises[owner][1]+=committed;}
+/* fx-commitwait: M1 admission (core/ledger.c ledger_commit) over a modelled
+ * capacity: commit_limit pages of RAM plus commit_swap published pagefile
+ * pages; unlimited (commit_limit < 0) admits everything as the promise path
+ * did. pager_commit_wait models core/pager.c: it grows the pagefile by 16 MiB
+ * extents (4096 pages) out of commit_growable and is refused, as production's
+ * order/context checks refuse it, under a held kmutex or preempt_holds. */
+/* Round 2 (review F7): commit_owner >= 0 limits only that owner's
+ * admissions (the SDK loader suite refuses image sections, MM_USER_SHARED,
+ * while the loader's own VirtualAlloc metadata is admitted); on_commit_wait
+ * runs once inside the next modelled wait (before any growth), as another
+ * task would run while this one sleeps: it may fault or read the page the
+ * waiter wants, detach its medium, unmap or protect its view, or start a
+ * second Win32 process. */
+static int64_t commit_limit=-1,commit_swap,commit_growable;
+static int commit_owner=-1;
+static unsigned commit_waits,commit_growths,commit_wait_locked;
+static void (*on_commit_wait)(void);
+static int64_t commit_total(void){int64_t n=0;for(unsigned o=0;o<MM_OWNERS;o++)n+=promises[o][1];return n;}
+bool ledger_commit(enum mm_owner owner,uint32_t pages)
+{
+    if((unsigned)owner>=MM_OWNERS)return false;
+    if(commit_limit>=0&&(commit_owner<0||(int)owner==commit_owner)&&
+       commit_total()+(int64_t)pages>commit_limit+commit_swap)return false;
+    promises[owner][1]+=(int32_t)pages;return true;
+}
+bool pager_commit_wait(uint32_t pages)
+{
+    commit_waits++;
+    if(fixture_kmutexes){commit_wait_locked++;return false;}
+    if(commit_limit<0||(g_current&&g_current->preempt_holds))return false;
+    if(on_commit_wait){void (*during)(void)=on_commit_wait;on_commit_wait=0;during();}
+    int64_t deficit=commit_total()+(int64_t)pages-(commit_limit+commit_swap);
+    if(deficit<=0)return true;
+    int64_t add=(deficit+4095)/4096*4096;
+    if(add>commit_growable)add=commit_growable/4096*4096;
+    if(!add)return false;
+    commit_swap+=add;commit_growable-=add;commit_growths++;
+    return true;
+}
 void ledger_mapping(int32_t maps,int32_t shared){
 #ifdef W32_KERNEL_BRIDGE
     pte_updates++;
@@ -153,7 +225,10 @@ static int counted_section_bind(struct uaddr *u,uint32_t va,uint32_t phys,uint32
 #include "../../../src/kernel/proc/win32/records.c"
 #define w32_log klog
 #define ksnprintf snprintf
-#include "../../../src/kernel/proc/win32/diagnostics.c"
+#ifndef W32_DIAGNOSTICS_SOURCE
+#define W32_DIAGNOSTICS_SOURCE "../../../src/kernel/proc/win32/diagnostics.c"
+#endif
+#include W32_DIAGNOSTICS_SOURCE
 #undef ksnprintf
 #undef w32_log
 #include "../../../src/kernel/proc/win32/context.c"
@@ -236,7 +311,10 @@ int joystick_hid_query(uint32_t operation,void *p) {
     struct ciuki_hid_state *state=p;state->attached=1;state->buttons=3;
     memset(state->keyboard,255,sizeof(state->keyboard));return 0;
 }
+/* Same host formatter boundary as diagnostics.c above. */
+#define ksnprintf snprintf
 #include "../../../src/kernel/proc/win32/system.c"
+#undef ksnprintf
 #include "../../../src/kernel/proc/win32/snapshot.c"
 #include "../../../src/kernel/proc/win32/syscall.c"
 int px_getcwd_locked(struct px_node *n, char path[CIUKI_PATH_MAX]) { (void)n; strcpy(path, "/"); return 0; }
@@ -345,6 +423,7 @@ static void test_records(void)
         struct ciuki_w32_system_args s={.header={1,sizeof(s),W32_SYSTEM,0},.action=action};
         if(action==W32_S_JOYSTICK){s.low=0x10000;s.extra=sizeof(struct ciuki_joystick_control);}
         if(action==W32_S_TIME_ZONE){s.low=0x10000;s.extra=sizeof(struct ciuki_time_zone);}
+        if(action==W32_S_PROCESS_INFO){s.low=0x10000;s.extra=sizeof(struct ciuki_w32_process_info);}
         CHECK(w32_record_validate(&s,sizeof(s),true)==(action<=(unsigned)W32_TEST_LAST_SYSTEM?0:-EINVAL));
     }
     {   /* The time-zone record as kernel32's k32_zone sends it, and its malformed shapes. */
@@ -777,6 +856,24 @@ static void test_fpu_hlnew_round2(void)
     g_current = &controller;
     puts("PASS fx-hlnew round 2 FPU: FLOAT-only keeps MXCSR/XMM; zero caller FCW applies as 0040 with its payload; kernel-owned zero lazy area restores 027F/1F80 (native 037F), refused MXCSR bits cleared; truthful fpu-context and fpu-repair recorded once");
 }
+static void test_context_xp(bool rf)
+{
+    struct trap_frame tf={.vector=13,.err=0x0a,.eip=0x401000,.user_esp=0x12ff00,
+        .cs=0x1b,.user_ss=0x23,.eflags=0x10347};
+    struct ciuki_w32_context c;
+    w32_context_capture(&c,&tf);
+    if(rf){
+        CHECK(c.eflags==0x10347);
+        struct ciuki_w32_context resumed=c;
+        w32_context_apply(&resumed,&c,false,0);
+        CHECK(resumed.eflags==0x10347);
+    }else{
+        CHECK(c.flags==0x1001f);
+        for(unsigned n=0;n<6;n++)CHECK(!c.debug[n]);
+    }
+    CHECK(c.eip==0x401000&&c.esp==0x12ff00);
+    puts("PASS R17 XP context snapshot");
+}
 static void test_context(void)
 {
     struct uaddr u;vm_init(&u);struct ciuki_w32_vm a=request(0x400000,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE_READWRITE);CHECK(!w32_vm_alloc(&u,&a));
@@ -792,7 +889,7 @@ static void test_context(void)
     CHECK(state.eax==0x1234&&state.eip==0x400010&&state.esp==0x4007f0);
     for(unsigned i=0;i<6;i++)CHECK(!state.debug[i]);
     for(unsigned i=0;i<512;i++)CHECK(!state.extended[i]);
-    CHECK(state.flags==(W32_CONTEXT_FULL|W32_CONTEXT_FLOAT));
+    CHECK(state.flags==(W32_CONTEXT_FULL|W32_CONTEXT_FLOAT|0x10u));
     /* Selectors and system EFLAGS bits are forced, the user bits (ID) kept;
      * EIP/ESP are the program's (a bad one faults in ring 3, as on Windows,
      * heap code included: Windows 98 has no no-execute bit). */
@@ -800,7 +897,7 @@ static void test_context(void)
     user.eflags=0x00277ed7u;user.eip=0xc0000000u;user.esp=0x7ffe0000u;
     w32_context_apply(&state,&user,false,0);
     CHECK(state.cs==0x1b&&state.ss==0x23&&state.ds==0x23&&state.es==0x23&&state.gs==0x23&&state.fs==0x4b);
-    CHECK(state.eflags==0x00240ed7u);CHECK(state.eip==0xc0000000u&&state.esp==0x7ffe0000u);
+    CHECK(state.eflags==0x00250ed7u);CHECK(state.eip==0xc0000000u&&state.esp==0x7ffe0000u);
     /* Only the parts the flags name: CONTEXT_INTEGER alone keeps control. */
     state=good;user=good;user.flags=0x10002;user.eax=7;user.eip=0x400100;w32_context_apply(&state,&user,false,0);
     CHECK(state.eax==7&&state.eip==0x400000);
@@ -818,8 +915,8 @@ static void test_context(void)
     CHECK(!w32_context_apply(&state,&c,true,0));
     CHECK((state.flags&0x20)&&state.extended[0]==0x7f&&state.extended[1]==0x02&&!state.extended[4]);
     state=good;CHECK(!w32_context_apply(&state,&c,false,0)&&!(state.flags&0x20));
-    /* Trap capture keeps user EFLAGS (ID) and drops system bits (IOPL, NT, RF, VM, VIF, VIP). */
-    tf.eflags=0x003f7ad7u;w32_context_capture(&c,&tf);CHECK(c.eflags==0x00240ad7u);
+    /* Trap capture keeps ID/RF and drops system bits (IOPL, NT, VM, VIF, VIP). */
+    tf.eflags=0x003f7ad7u;w32_context_capture(&c,&tf);CHECK(c.eflags==0x00250ad7u);
     uint8_t fast[]={0x66,0x0f,0x34};CHECK(w32_sysenter(fast,3));CHECK(!w32_sysenter(fast,2));
     uint8_t cli[]={0x66,0xfa},softint[]={0xcd,0x2e};CHECK(w32_privileged(cli,2));CHECK(!w32_privileged(softint,2));
     CHECK(w32_exception_code(0,false,0,0,0)==W32_EXCEPTION_DIVIDE);
@@ -830,6 +927,34 @@ static void test_context(void)
     CHECK(w32_exception_code(16,false,0,0x41,0)==0xc0000092);
     ua_destroy(&u);
     puts("w32 contexts: named parts only, debug fields ignored, selectors/EFLAGS forced, x87/MXCSR sanitization, fault classes PASS");
+    /* fx-safedisc round 7: int 2Dh/2Eh at CPL 3 (#GP, IDT bit, EXT clear)
+     * in an NT-version process: NT's debug service and system call gate. */
+    {
+        struct ciuki_w32_exception e={0};
+        const uint8_t d2d[]={0xcd,0x2d,0x90},d2e[]={0xcd,0x2e},pre[]={0x3e,0x26,0xcd,0x2d},i41[]={0xcd,0x41};
+        struct trap_frame g={.vector=13,.err=0x2d<<3|2,.eip=0x401000,.eax=0,.ecx=0x11,.edx=0x22};
+        CHECK(w32_nt_gate(false,&g,d2d,3,&e)==W32_GATE_NONE&&g.eip==0x401000&&!e.code);   /* Windows 98: an access violation */
+        g.err=0x2d<<3|3;CHECK(w32_nt_gate(true,&g,d2d,3,&e)==W32_GATE_NONE);               /* EXT: not an INT n */
+        g.err=0x2d<<3;CHECK(w32_nt_gate(true,&g,d2d,3,&e)==W32_GATE_NONE);                 /* a GDT selector */
+        g.err=0x2d<<3|2;CHECK(w32_nt_gate(true,&g,d2d,1,&e)==W32_GATE_NONE);               /* unreadable second byte */
+        CHECK(w32_nt_gate(true,&g,d2e,2,&e)==W32_GATE_NONE);                                /* the code names another vector */
+        g.err=0x41<<3|2;CHECK(w32_nt_gate(true,&g,i41,2,&e)==W32_GATE_NONE);                /* int 41h stays an access violation */
+        g.vector=14;g.err=0x2d<<3|2;CHECK(w32_nt_gate(true,&g,d2d,3,&e)==W32_GATE_NONE);g.vector=13;
+        CHECK(w32_nt_gate(true,&g,d2d,3,&e)==W32_GATE_BREAKPOINT&&g.eip==0x401000&&!g.eax);
+        CHECK(e.code==W32_EXCEPTION_BREAKPOINT&&e.address==0x401002&&e.count==3&&!e.flags&&
+              !e.information[0]&&e.information[1]==0x11&&e.information[2]==0x22&&!e.information[3]);
+        for(uint32_t service=1;service<=5;service++){
+            g.eip=0x401000;g.eax=service;memset(&e,0,sizeof(e));
+            unsigned r=w32_nt_gate(true,&g,d2d,3,&e);
+            if(service==2||service==5)CHECK(r==W32_GATE_BREAKPOINT&&e.information[0]==service&&g.eip==0x401000);  /* PROMPT; COMMAND_STRING is 2003+ */
+            else CHECK(r==W32_GATE_RESUME&&g.eip==0x401003&&g.eax==service&&!e.code);   /* KdpStub: one byte skipped */
+        }
+        g.eip=0x401000;g.eax=0;CHECK(w32_nt_gate(true,&g,pre,4,&e)==W32_GATE_BREAKPOINT&&e.address==0x401004);
+        g.err=0x2e<<3|2;g.eax=0x25;g.edx=0x12ff00;
+        CHECK(w32_nt_gate(true,&g,d2e,2,&e)==W32_GATE_RESUME&&g.eax==W32_STATUS_INVALID_SYSTEM_SERVICE&&g.eip==0x401002&&g.edx==0x12ff00);
+        puts("PASS fx-safedisc round 7 int 2Dh/2Eh gate: NT breakpoint at the next instruction with EAX/ECX/EDX, "
+             "KdpStub services 1/3/4 skip a byte, int 2Eh answers STATUS_INVALID_SYSTEM_SERVICE, Windows 98 and int 41h unchanged");
+    }
 }
 static uint8_t pe_data[0x2400],loader_data[0x2400],dll_data[0x2400];
 static int pe_read(void *cookie,uint32_t off,void *dst,uint32_t n){CHECK(off<=sizeof(pe_data)&&n<=sizeof(pe_data)-off);memcpy(dst,(uint8_t*)cookie+off,n);return 0;}
@@ -878,6 +1003,9 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
         {*out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;}
     /* fx-inst-engines: a native program (ELF, no extension); no ".exe" twin. */
     if(!strcmp(path,"/Programs/ciuknote")){*out=fixture_file();return 0;}
+    if(!strcmp(path,"/Programs/files")){*out=fixture_file();return 0;}   /* native service delegation */
+    if(!strcmp(path,"/Programs/control")||!strcmp(path,"/Programs/tasks")||!strcmp(path,"/Programs/mixer")||!strcmp(path,"/Programs/sysmon")||!strcmp(path,"/tmp/control")){*out=fixture_file();return 0;}
+    if(!strcmp(path,"/Programs/wordpad")){*out=fixture_file();return 0;}   /* fx-stockapps WRITE.EXE child */
     if(!strcmp(path,"/Programs/ciuknote.exe"))return -ENOENT;
     /* fx-dosfromwin: the DOS agent (a PE), a batch file found by
      * CreateProcess, and no native COMMAND.COM anywhere on the search path. */
@@ -888,6 +1016,7 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
     if(!strcmp(path,"/INSTALL.BAT")){*out=(struct ciuki_file){dos_batch,sizeof(dos_batch)-1,pe_read,0};return 0;}
     { const char *b=strrchr(path,'/'); if(b && (!strcasecmp(b+1,"command.com") || !strcasecmp(b+1,"nothere.com")))return -ENOENT; }
     if(!strcmp(path,"/fixture.dll")){*out=(struct ciuki_file){dll_data,sizeof(dll_data),pe_read,0};return 0;}
+    if(!strcmp(path,"/vgui2.dll")){*out=(struct ciuki_file){dll_data,0xa00,pe_read,0};return 0;}   /* fx-commitwait */
     /* f5-19b: the Win16 host image is not installed in this fixture, so a
      * Windows NE keeps the named Win16 refusal (win16-host-missing). */
     if(!strcmp(path,"/System/Win16/win16host.exe")) {
@@ -959,6 +1088,19 @@ static void test_is5_spawn(void) {
         stop_record=0;w32_diagnostic_record(t,&stop);
         CHECK(stop_record && !strcmp(stop_record,"[win32] win16 host-stop reason=%s module=%s pid=%u"));
         stop_record=0;w32_diagnostic_record(t,&stop);CHECK(!stop_record);
+        /* fx-safedisc round 8 (L2): mciseq's format-0 record reaches the log
+         * as the kernel's "warning" event; an "audio" event is not kept. */
+        {
+            static const char want[]="[win32] warning check=midi-format0-track-count module=winmm.dll pid=";
+            struct ciuki_w32_diagnostic midi={.kind=1};
+            klog_format=true;klog_text[0]=0;
+            strcpy((char *)midi.payload,"audio check=midi-format0-track-count module=winmm.dll");
+            w32_diagnostic_record(t,&midi);CHECK(!klog_text[0]);
+            strcpy((char *)midi.payload,"warning check=midi-format0-track-count module=winmm.dll");
+            w32_diagnostic_record(t,&midi);CHECK(!strncmp(klog_text,want,sizeof(want)-1));
+            klog_format=false;klog_text[0]=0;
+            puts("PASS fx-safedisc round 8 MIDI record: the kernel logs mciseq's warning event, not an audio event");
+        }
         /* fx-is5win16b: ntdll's CiukiProcessStart loads the image path as
          * its EXE (W32_LDR_OPEN, then W32_LDR_IMAGE). The retained snapshot
          * it receives is the host PE the kernel mapped, and binding it
@@ -1098,8 +1240,42 @@ static void test_dos_spawn(void)
     CHECK(pages_used==baseline);
     puts("PASS fx-dosfromwin spawn: MZ/LE/OS2-NE/truncated-NE/.COM/.PIF/.BAT start the DOS agent (Wine create_vdm_process line), PE/Win16/ELF/.CMD/text do not, agent missing rolls back");
 }
+static void test_xp_process_information(struct proc_thread *t){
+    struct ciuki_w32_vm scratch=request(0,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(t->process->memory,&scratch));
+    uint64_t kernel=t->task->kernel_ticks,user=t->task->user_ticks;
+    t->task->kernel_ticks=7;t->task->user_ticks=11;
+    struct ciuki_w32_system_args a={.header={1,sizeof(a),W32_SYSTEM,0},.action=W32_S_PROCESS_INFO,
+        .handle=W32_CURRENT_PROCESS,.low=scratch.address,.extra=sizeof(struct ciuki_w32_process_info)};
+    CHECK(!w32_record_validate(&a,sizeof(a),true));
+    CHECK(!w32_system_call(t,&a)&&!a.error&&a.result);
+    struct ciuki_w32_process_info info;
+    CHECK(!ua_read(t->process->memory,&info,scratch.address,sizeof(info)));
+    CHECK(info.handles==t->process->w32->handles && info.creation_time && !info.exit_time);
+    CHECK(info.kernel_time>=70000 && info.user_time>=110000);
+    uint32_t limited;CHECK(!w32_handle_install(t->process,t->process->w32->identity,0x100000,false,&limited));
+    a.result=a.error=0;a.handle=limited;CHECK(!w32_system_call(t,&a)&&a.error==5);
+    CHECK(!w32_handle_close(t->process,limited));
+    a.result=a.error=0;a.handle=0x1234;CHECK(!w32_system_call(t,&a)&&a.error==6);
+    a.error=0;a.handle=W32_CURRENT_PROCESS;a.low=0xfffffff0;CHECK(!w32_system_call(t,&a)&&a.error==998);
+    a.error=0;a.low=scratch.address;a.extra--;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    struct ciuki_w32_system_args hide={.header={1,sizeof(hide),W32_SYSTEM,0},.action=W32_S_THREAD_HIDE,.handle=W32_CURRENT_THREAD};
+    CHECK(!w32_record_validate(&hide,sizeof(hide),true));
+    CHECK(!w32_system_call(t,&hide)&&!hide.error&&hide.result&&t->w32->identity->u.thread.debug_hidden);
+    CHECK(!w32_handle_install(t->process,t->w32->identity,0x40,false,&limited));
+    hide.result=0;hide.handle=limited;CHECK(!w32_system_call(t,&hide)&&hide.error==5);
+    CHECK(!w32_handle_close(t->process,limited));
+    hide.error=0;hide.handle=0x1234;CHECK(!w32_system_call(t,&hide)&&hide.error==6);
+    uint8_t debug=1;uint32_t global=1;
+    CHECK(!ua_read(t->process->memory,&debug,t->process->w32_peb+2,1)&&!debug);
+    CHECK(!ua_read(t->process->memory,&global,t->process->w32_peb+0x68,4)&&!global);
+    t->task->kernel_ticks=kernel;t->task->user_ticks=user;
+    scratch.flags=W32_MEM_RELEASE;scratch.bytes=0;CHECK(!w32_vm_free(t->process->memory,&scratch));
+    puts("PASS R14 kernel XP queries: measured handles/times, access/length/pointer checks, ThreadHideFromDebugger and PEB fields");
+}
 static void test_advpack_process_flags(struct proc_thread *parent)
 {
+    test_xp_process_information(parent);
     /* fx-scperf round 2: W32_S_YIELD's value picks the yield. */
     {
         struct ciuki_w32_system_args y={.header={1,sizeof(y),W32_SYSTEM,0},.action=W32_S_YIELD};
@@ -1140,7 +1316,10 @@ static void test_advpack_process_flags(struct proc_thread *parent)
     const char command[]="\"C:\\fixture.exe\" /from-inf",env[]="A=B\0\0";
     CHECK(!ua_write(parent->process->memory,scratch.address+256,command,sizeof(command)));
     CHECK(!ua_write(parent->process->memory,scratch.address+512,env,sizeof(env)));
-    const uint32_t flags[]={0,0x04000000,0x200,0x04000200,0x04000210};
+    /* fx-oopcom: DETACHED_PROCESS (0x8; Wine 10.0 combase starts RPCSS and every LocalServer32 EXE with it) and
+     * CREATE_NO_WINDOW (0x08000000; GDI32's print spooler start) are accepted; before, both were error 87 and every
+     * CLSCTX_LOCAL_SERVER activation failed with E_INVALIDARG (InstallShield 6: "iKernel.exe could not be launched"). */
+    const uint32_t flags[]={0,0x04000000,0x200,0x04000200,0x04000210,0x8,0x208,0x04000008,0x08000000,0x08000020,0x30};
     for(unsigned i=0;i<ARRAY_SIZE(flags);i++){
         struct ciuki_w32_spawn_args a={.image=scratch.address,.command=scratch.address+256,
             .environment=scratch.address+512,.environment_bytes=sizeof(env),.flags=flags[i]};
@@ -1148,13 +1327,125 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         struct process *child=proc_find(a.pid);CHECK(child && child->published);
         CHECK(security_same(parent->process,child));
         CHECK(child->subject!=parent->process->subject);
+        CHECK(child->ppid==parent->process->pid && child->creators[0]==parent->process->pid);
+        struct ciuki_w32_system_args basic={.header={1,sizeof(basic),W32_SYSTEM,0},
+            .action=W32_S_PROCESS_BASIC,.handle=a.process_handle};
+        CHECK(!w32_record_validate(&basic,sizeof(basic),true));
+        CHECK(!w32_system_call(parent,&basic) && !basic.error && basic.value==child->pid &&
+            basic.low==parent->process->pid && basic.high==child->w32_peb && basic.extra==259 && basic.result==8);
+        uint32_t ids[2];struct proc_thread *ct=0;
+        for(unsigned j=0;j<CIUKI_THREAD_MAX;j++){
+            struct proc_thread *v=proc_thread_slot(j);if(v && v->process==child){ct=v;break;}
+        }
+        CHECK(ct && !ua_read(child->memory,ids,ct->teb+0x20,sizeof(ids)) && ids[0]==a.pid && ids[1]==a.tid);
+        struct ciuki_w32_snapshot_args snap={.action=1,.flags=2};
+        CHECK(!w32_snapshot_call(parent,&snap) && !snap.error);
+        struct ciuki_w32_snapshot_entry entry;bool found=false;
+        for(unsigned j=0;j<CIUKI_PROCESS_MAX;j++){
+            struct ciuki_w32_snapshot_args next={.action=j?3:2,.handle=snap.result,
+                .buffer=scratch.address+2048,.bytes=sizeof(entry)};
+            CHECK(!w32_snapshot_call(parent,&next));if(next.error==18)break;
+            CHECK(!next.error && !ua_read(parent->process->memory,&entry,scratch.address+2048,sizeof(entry)));
+            if(entry.id==child->pid){CHECK(entry.parent==parent->process->pid);found=true;break;}
+        }
+        CHECK(found && !w32_handle_close(parent->process,snap.result));
         CHECK(child->pgid==((flags[i]&0x200) && !(flags[i]&0x10)?child->pid:parent->process->pgid));
         uint32_t parameters;struct ciuki_w32_parameters p;char copied[sizeof(command)];
         CHECK(!ua_read(child->memory,&parameters,child->w32_peb+16,4));
         CHECK(!ua_read(child->memory,&p,parameters,sizeof(p)));
         CHECK(!ua_read(child->memory,copied,p.command_line,sizeof(copied)) && !memcmp(copied,command,sizeof(command)));
-        CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+        char copied_env[sizeof(env)-1]; /* the block's double NUL, excluding C's extra terminator */
+        CHECK(!ua_read(child->memory,copied_env,p.environment,sizeof(copied_env)) && !memcmp(copied_env,env,sizeof(copied_env)));
+        struct ciuki_w32_system_args pi={.header={1,sizeof(pi),W32_SYSTEM,0},.action=W32_S_PROCESS_INFO,
+            .handle=a.process_handle,.low=scratch.address+2048,.extra=sizeof(struct ciuki_w32_process_info)};
+        struct ciuki_w32_process_info metadata;
+        CHECK(!w32_system_call(parent,&pi)&&!pi.error&&pi.result);
+        CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata)));
+        CHECK(metadata.creation_time && !metadata.exit_time && metadata.handles==child->w32->handles);
+        /* Source Unicode is decoded into an NT device path, not byte-widened. */
+        const char unicode[]="C:\\Games\\caf\xc3\xa9.exe";
+        memcpy(child->w32_source_name,unicode,sizeof(unicode));
+        memset(metadata.image,0,sizeof(metadata.image));w32_process_metadata(child,&metadata);
+        CHECK(metadata.image[0]=='\\'&&metadata.image[1]=='D');
+        bool accent=false;for(unsigned n=0;n<288;n++)if(metadata.image[n]==0xe9)accent=true;CHECK(accent);
+        /* Retired thread accounting survives a process-object query after
+         * the process address space is gone. */
+        ct->task->kernel_ticks=3;ct->task->user_ticks=5;
+        w32_thread_died(ct);w32_thread_died(ct);w32_process_died(child);
+        /* R15: a signalled thread is still a valid set-information object.
+         * Its handle remains valid even after the broker child is reaped. */
+        struct ciuki_w32_system_args hide={.header={1,sizeof(hide),W32_SYSTEM,0},
+            .action=W32_S_THREAD_HIDE,.handle=a.thread_handle};
+        CHECK(!w32_system_call(parent,&hide)&&!hide.error&&hide.result);
+        CHECK(child->w32->identity->u.process.info->kernel_time==30000 &&
+            child->w32->identity->u.process.info->user_time==50000);
+        pi.result=pi.error=0;CHECK(!w32_system_call(parent,&pi)&&!pi.error);
+        CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata)) && metadata.exit_time &&
+            metadata.kernel_time==30000 && metadata.user_time==50000);
         proc_discard(child);
+        hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&!hide.error&&hide.result);
+        CHECK(w32_lookup(parent,a.thread_handle,W32_OBJ_THREAD)->u.thread.debug_hidden);
+        /* Reap cannot erase the full-credential isolation check. */
+        struct ciuki_credential caller=parent->process->subject->credential;
+        parent->process->subject->credential.session_id++;
+        hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==5&&!hide.result);
+        parent->process->subject->credential=caller;
+        parent->process->subject->credential.group_count^=1;
+        hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==5&&!hide.result);
+        parent->process->subject->credential=caller;
+        uint32_t query_thread;
+        CHECK(!w32_handle_install(parent->process,w32_lookup(parent,a.thread_handle,W32_OBJ_THREAD),
+            0x40,false,&query_thread));
+        hide.handle=query_thread;hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==5&&!hide.result);
+        CHECK(!w32_handle_close(parent->process,query_thread));
+        pi.result=pi.error=0;CHECK(!w32_system_call(parent,&pi)&&!pi.error);
+        CHECK(!ua_read(parent->process->memory,&metadata,pi.low,sizeof(metadata))&&metadata.exit_time&&metadata.kernel_time==30000&&metadata.user_time==50000);
+        CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+        hide.handle=a.thread_handle;hide.result=hide.error=0;
+        CHECK(!w32_system_call(parent,&hide)&&hide.error==6&&!hide.result);
+    }
+    puts("PASS fx-safedisc round 11 CreateProcess: caller is creator, basic/Toolhelp/TEB agree, command and environment unchanged");
+    /* The mask is W32_SPAWN_CREATION_FLAGS: DEBUG_PROCESS, CREATE_SEPARATE_WOW_VDM, a private bit and two priority
+     * classes at once stay ERROR_INVALID_PARAMETER with no child. */
+    {
+        const uint32_t refused[]={0x1,0x2,0x800,0x00010000,0x60,0x8|0x60};
+        for(unsigned i=0;i<ARRAY_SIZE(refused);i++){
+            struct ciuki_w32_spawn_args a={.image=scratch.address,.command=scratch.address+256,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env),.flags=refused[i]};
+            CHECK(!w32_process_call(parent,&a) && a.error==87 && !a.pid && !a.process_handle);
+        }
+        CHECK((W32_SPAWN_CREATION_FLAGS&0x0fffffffu)==0x0c0003fcu);
+        puts("PASS fx-oopcom W32_PROCESS: DETACHED_PROCESS and CREATE_NO_WINDOW start the child, other flags stay 87");
+    }
+    /* fx-safedisc round 6: the SafeDisc process's children (its cleanup
+     * child) are traced, the children of other processes are not; the
+     * parent's CreateProcess is recorded, DEBUG_PROCESS included. */
+    {
+        CHECK(diag_state(parent->process) && !parent->process->w32->secdrv && !parent->process->w32->protect_trace);
+        for(unsigned traced=0;traced<2;traced++){
+            parent->process->w32->secdrv=traced;
+            klog_format=true;klog_text[0]=0;
+            struct ciuki_w32_spawn_args a={.image=scratch.address,.command=scratch.address+256,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env),.flags=4};
+            CHECK(!w32_process_call(parent,&a) && !a.error && a.pid);
+            struct process *child=proc_find(a.pid);CHECK(child && child->w32->protect_trace==(bool)traced && !child->w32->secdrv);
+            char want[128];snprintf(want,sizeof(want),"site=CreateProcess detail=flags-00000004:error-0:child-%u",a.pid);
+            CHECK(traced?strstr(klog_text,want)!=0:!klog_text[0]);
+            CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+            proc_discard(child);
+            struct ciuki_w32_spawn_args debug={.image=scratch.address,.command=scratch.address+256,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env),.flags=1};
+            klog_text[0]=0;
+            CHECK(!w32_process_call(parent,&debug) && debug.error==87 && !debug.pid);
+            CHECK(traced?strstr(klog_text,"site=CreateProcess detail=flags-00000001:error-87:child-0")!=0:!klog_text[0]);
+            klog_format=false;
+        }
+        parent->process->w32->secdrv=false;
+        puts("PASS fx-safedisc round 6 protection trace: a secdrv@1 process's children are traced, CreateProcess recorded (DEBUG_PROCESS 87)");
     }
     /* fx-installcompat: a bare image name found by the CreateProcess search
      * (here in the parent's current directory, the root) reaches the child
@@ -1290,6 +1581,26 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         proc_discard(child);
         native_path_drive=false;
         puts("PASS fx-inst-engines CreateProcess: a native program by its own name, argv split by the C runtime rules, drive paths native");
+    }
+    /* fx-stockapps: WRITE.EXE's native child gets the exact Worms-style
+     * document as one UTF-8 native argv entry, without the launcher name. */
+    {
+        const char image[]="/Programs/wordpad";
+        const char line[]="\"/Programs/wordpad\" \"c:\\Team17\\Worms Armageddon\\readme.rtf\"";
+        const char expected[]="/Programs/wordpad\0/Team17/Worms Armageddon/readme.rtf\0A=B";
+        CHECK(!ua_write(parent->process->memory,scratch.address+1024,image,sizeof(image)));
+        CHECK(!ua_write(parent->process->memory,scratch.address+1280,line,sizeof(line)));
+        native_path_drive=true;
+        struct ciuki_w32_spawn_args a={.image=scratch.address+1024,.command=scratch.address+1280,
+            .environment=scratch.address+512,.environment_bytes=sizeof(env),.handle_flags=W32_SPAWN_EXPLICIT_IMAGE};
+        CHECK(!w32_process_call(parent,&a) && !a.error);
+        struct process *child=proc_find(a.pid);CHECK(child && child->personality!=PROC_WIN32);
+        char got[sizeof(expected)];
+        CHECK(!ua_read(child->memory,got,CIUKI_MAIN_STACK_LIMIT-sizeof(expected),sizeof(expected)));
+        CHECK(!memcmp(got,expected,sizeof(expected)));
+        CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+        proc_discard(child);native_path_drive=false;
+        puts("PASS fx-stockapps WRITE child: explicit native WordPad, quoted Worms RTF path in argv");
     }
     /* fx-dosfromwin: CreateProcess of a batch file and of the command
      * interpreter (no native COMMAND.COM: the DOS session's own, through the
@@ -1455,6 +1766,311 @@ static void test_advpack_process_flags(struct proc_thread *parent)
     CHECK(!w32_vm_free(parent->process->memory,&release));
     puts("w32 advpack spawn: default error mode, new group, console precedence, verbatim command and unknown-flag refusal PASS");
 }
+/* fx-safedisc round 8 (M1): another task while the kernel's NT-version
+ * WriteProcessMemory waits. Each step it first sees the destination pages
+ * unwritable with their protection, then ends one busy state: an object
+ * page-in, then its own pin of a view page. (Round 9: a view being
+ * unmapped is never waited for; test_safedisc_r9_unmap_races runs the
+ * production unmap.) */
+static struct uaddr *r8_memory;
+static uint32_t r8_base,r8_pages,r8_protect;
+static struct memory_object *r8_object;
+static struct ua_pin *r8_pin;
+static unsigned r8_waits;
+static bool r8_closed(struct uaddr *u,uint32_t base,unsigned pages,uint32_t protect)
+{
+    if(ua_range(u,base,pages*PAGE_SIZE,PROT_WRITE))return false;
+    for(unsigned i=0;i<pages;i++){
+        struct ciuki_w32_memory_info q;uint32_t *e=pte(u,base+i*PAGE_SIZE,false);
+        if((e&&(*e&PTE_W))||w32_vm_query(u,base+i*PAGE_SIZE,&q)||q.protect!=protect)return false;
+    }
+    return true;
+}
+static void r8_release(void)
+{
+    CHECK(r8_closed(r8_memory,r8_base,r8_pages,r8_protect));
+    r8_waits++;
+    if(r8_object){r8_object->busy=false;r8_object=0;}
+    else if(r8_pin){ua_unpin(r8_memory,r8_pin);r8_pin=0;}
+    if(!r8_object&&!r8_pin)on_schedule=0;
+}
+/* fx-safedisc round 9 (review H1): real interleavings of an NT-version
+ * WriteProcessMemory (task A, the test's own context) with a production
+ * UnmapViewOfFile (task B, a ucontext coroutine switched only at kernel
+ * service points: a sleep, a preemption point, the file write of the view's
+ * flush). Nothing is fabricated for A or B: B runs w32_view_call's unmap,
+ * and a third task's pin is a real ua_pin (an I/O on the page). Round 8
+ * slept under A's transaction (mutation) pin in w32_view_private (busy) and
+ * in pin_wait_prepared, while B's release waits for that pin
+ * (ua_w32_release -> pinned -> wait_metadata): the hooks fail the moment A
+ * sleeps holding it. */
+#include <ucontext.h>
+static ucontext_t r9_main, r9_unmapper;
+static char *r9_stack;
+static struct task r9_task, r9_foreign_task;   /* B; the foreign pin's owner */
+static struct task *r9_writer;                 /* A */
+static struct proc_thread *r9_thread;
+static struct uaddr *r9_u;
+static uint32_t r9_view, r9_unmap_error;
+static unsigned r9_mode, r9_writer_sleeps;
+static bool r9_started, r9_done, r9_blocked, r9_in_flush;
+static struct ua_pin *r9_foreign;
+static void r9_switch(ucontext_t *from, ucontext_t *to, struct task *next)
+{
+    struct task *self=g_current;
+    g_current=next; CHECK(!swapcontext(from,to)); g_current=self;
+}
+static bool r9_writer_pin(bool mutation)
+{
+    for (const struct ua_pin *q=r9_u->pins;q;q=q->next)
+        if (q->task==r9_writer && (!mutation || q->mutation)) return true;
+    return false;
+}
+static void r9_unmap_main(void)
+{
+    struct ciuki_w32_view_args unmap={.action=W32_VIEW_UNMAP,.address=r9_view};
+    CHECK(!w32_view_call(r9_thread,&unmap));
+    r9_unmap_error=unmap.error; r9_done=true;
+    CHECK(!setcontext(&r9_main));
+}
+static void r9_start_unmap(void)
+{
+    if (!r9_stack) { r9_stack=malloc(512u*1024u); CHECK(r9_stack); }
+    CHECK(!getcontext(&r9_unmapper));
+    r9_unmapper.uc_stack.ss_sp=r9_stack; r9_unmapper.uc_stack.ss_size=512u*1024u; r9_unmapper.uc_link=0;
+    makecontext(&r9_unmapper,r9_unmap_main,0);
+    r9_started=true;
+    r9_switch(&r9_main,&r9_unmapper,&r9_task);
+}
+static void r9_reset(unsigned mode, uint32_t view)
+{
+    r9_mode=mode; r9_view=view; r9_writer_sleeps=0; r9_unmap_error=0;
+    r9_started=r9_done=r9_blocked=r9_in_flush=false;
+    r9_task=(struct task){0}; r9_task.state=T_RUNNING;
+}
+static void r9_schedule(void)
+{
+    if (g_current==&r9_task) {
+        /* B sleeps: its release waits (wait_metadata) for a mutation pin. */
+        if (r9_writer_pin(true)) r9_blocked=true;
+        r9_switch(&r9_unmapper,&r9_main,r9_writer);
+        return;
+    }
+    if (g_current!=r9_writer) return;
+    r9_writer_sleeps++;
+    CHECK(!r9_writer_pin(true));   /* A never sleeps in its transaction */
+    if (r9_mode==2 && r9_writer_sleeps==1) {
+        /* A waits for the foreign pin holding no pin of the range: B's unmap
+         * runs to its end (refused by that pin, as an unmap of a pinned
+         * view always is), never blocked by A; then the pin's I/O ends. */
+        r9_start_unmap();
+        CHECK(r9_done && !r9_blocked && r9_unmap_error);
+        struct task *self=g_current; g_current=&r9_foreign_task; ua_unpin(r9_u,r9_foreign); g_current=self;
+        r9_foreign=0;
+    } else if (r9_mode==3) {
+        CHECK(r9_thread->process->state==PROC_LIVE);
+        r9_thread->process->state=PROC_STOPPING;   /* TerminateProcess */
+    }
+}
+static void r9_preempt(void)
+{
+    if (r9_mode!=1 || g_current!=r9_writer || r9_started || !r9_writer_pin(true)) return;
+    /* A is at a service point of its transaction: B unmaps the view, is
+     * admitted (nothing has touched the view yet), sets busy and blocks on
+     * A's transaction pin. */
+    r9_start_unmap();
+    struct w32_view *v=view_at(r9_u,r9_view);
+    CHECK(!r9_done && r9_blocked && v && v->busy);
+}
+static void r9_flush_io(void)
+{
+    if (r9_mode!=4 || g_current!=&r9_task) return;
+    struct w32_view *v=view_at(r9_u,r9_view);
+    CHECK(v && v->busy && !v->cow);   /* B is inside unmap_view's flush */
+    r9_in_flush=true;
+    r9_switch(&r9_unmapper,&r9_main,r9_writer);
+}
+static struct ciuki_w32_system_args r9_write(struct proc_thread *t, uint32_t from, uint32_t to, uint32_t bytes)
+{
+    struct process *p=t->process;
+    const uint32_t record=t->teb+256;
+    struct ciuki_w32_system_args s={.header={1,sizeof(s),W32_SYSTEM,0},.action=W32_S_WRITE_MEMORY,
+                                    .handle=W32_CURRENT_PROCESS,.low=from,.high=to,.extra=bytes};
+    CHECK(!ua_write(p->memory,record,&s,sizeof(s)));
+    struct trap_frame tf={.eax=96,.ebx=record,.ecx=sizeof(s)};
+    w32_syscall(&tf);
+    CHECK(!ua_read(p->memory,&s,record,sizeof(s)));
+    return s;
+}
+static uint32_t r9_map(struct proc_thread *t, uint32_t section, uint32_t bytes, uint32_t access, uint32_t protect)
+{
+    struct ciuki_w32_view_args v={.action=W32_VIEW_MAP,.section=section,.bytes=bytes,.access=access};
+    CHECK(!w32_view_call(t,&v)&&!v.error);
+    if (protect) { struct ciuki_w32_vm q=request(v.address,bytes,0,protect); CHECK(!w32_vm_protect(t->process->memory,&q)); }
+    return v.address;
+}
+static void r9_unmap(struct proc_thread *t, uint32_t address)
+{
+    struct ciuki_w32_view_args v={.action=W32_VIEW_UNMAP,.address=address};
+    CHECK(!w32_view_call(t,&v)&&!v.error&&!view_at(t->process->memory,address));
+}
+static void r9_close(struct proc_thread *t, uint32_t handle)
+{
+    struct ciuki_w32_object_args c={.action=W32_OBJ_CLOSE,.handle=handle};
+    CHECK(!w32_object_call(t,&c)&&!c.error);
+}
+static void test_safedisc_r9_unmap_races(struct proc_thread *t)
+{
+    struct process *p=t->process;
+    r9_writer=t->task; r9_thread=t; r9_u=p->memory;
+    CHECK(g_current==t->task && !p->memory->pins);
+    p->w32->nt_version=true;
+    const uint32_t pages=17, bytes=pages*PAGE_SIZE;
+    uint8_t *pattern=malloc(bytes),*read=malloc(bytes),*section_bytes=malloc(bytes);
+    CHECK(pattern&&read&&section_bytes);
+    for (uint32_t i=0;i<bytes;i++) pattern[i]=(uint8_t)(i*7u+1u);
+    struct ciuki_w32_vm source=request(0,bytes,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(p->memory,&source)&&source.address);
+    CHECK(!ua_write(p->memory,source.address,pattern,bytes));
+    const unsigned credits=w32_accounts.cow_credits;
+    struct ciuki_w32_section_args section={.kind=W32_SEC_PAGEFILE,.bytes=bytes,.protect=W32_PAGE_EXECUTE_READWRITE};
+    CHECK(!w32_section_call(t,&section)&&!section.error);
+    const uint32_t shared=r9_map(t,section.result,bytes,W32_FILE_MAP_WRITE,0);
+    for (uint32_t i=0;i<bytes;i++) section_bytes[i]=(uint8_t)(0xa5u^(i>>12));
+    CHECK(!ua_user_write(p->memory,shared,section_bytes,bytes));
+
+    /* 1. B's unmap of a FILE_MAP_COPY view, PAGE_EXECUTE_READ, admitted at
+     *    A's preemption point after 16 private pages, blocks on A's pin;
+     *    A meets the busy view at page 17: 299 at once, no sleep, nothing
+     *    written; then B's release goes on and the view is gone. */
+    uint32_t copy=r9_map(t,section.result,bytes,W32_FILE_MAP_COPY,W32_PAGE_EXECUTE_READ);
+    r9_reset(1,copy);
+    on_preempt_point=r9_preempt; on_schedule=r9_schedule;
+    struct ciuki_w32_system_args s=r9_write(t,source.address,copy,bytes);
+    on_preempt_point=0; on_schedule=0;
+    CHECK(r9_started && r9_blocked && !r9_done && !r9_writer_sleeps);
+    CHECK(s.error==299 && !s.result && !r9_writer_pin(false));
+    CHECK(!ua_read(p->memory,read,copy,16*PAGE_SIZE) && !memcmp(read,section_bytes,16*PAGE_SIZE));
+    CHECK(r8_closed(p->memory,copy,16,W32_PAGE_EXECUTE_READ));
+    CHECK(!ua_read(p->memory,read,shared,bytes) && !memcmp(read,section_bytes,bytes));
+    r9_switch(&r9_main,&r9_unmapper,&r9_task);   /* B: no pin to wait for */
+    CHECK(r9_done && !r9_unmap_error && !view_at(p->memory,copy) && !p->memory->pins);
+
+    /* 2. Another task's pin (an I/O) on the first page: A waits holding no
+     *    pin of the range, so B's unmap meanwhile ends (refused by that pin,
+     *    not by A); the I/O ends and A writes its private copy. */
+    copy=r9_map(t,section.result,2*PAGE_SIZE,W32_FILE_MAP_COPY,W32_PAGE_EXECUTE_READ);
+    struct ua_pin foreign;
+    g_current=&r9_foreign_task; CHECK(!ua_pin(p->memory,&foreign,copy,4,false)); g_current=t->task;
+    r9_reset(2,copy); r9_foreign=&foreign;
+    on_schedule=r9_schedule;
+    s=r9_write(t,source.address,copy+0x10,4);
+    on_schedule=0;
+    CHECK(r9_writer_sleeps==1 && r9_started && r9_done && !r9_blocked && !r9_foreign);
+    CHECK(!s.error && s.result==4 && !p->memory->pins && view_at(p->memory,copy));
+    CHECK(!ua_read(p->memory,read,copy+0x10,4) && !memcmp(read,pattern,4));
+    CHECK(r8_closed(p->memory,copy,2,W32_PAGE_EXECUTE_READ));
+    CHECK(!ua_read(p->memory,read,shared+0x10,4) && !memcmp(read,section_bytes+0x10,4));
+    r9_unmap(t,copy);
+
+    /* 3. The same wait ends when the process is being stopped. */
+    copy=r9_map(t,section.result,2*PAGE_SIZE,W32_FILE_MAP_COPY,W32_PAGE_EXECUTE_READ);
+    g_current=&r9_foreign_task; CHECK(!ua_pin(p->memory,&foreign,copy,4,false)); g_current=t->task;
+    r9_reset(3,copy);
+    on_schedule=r9_schedule;
+    struct ua_pin mine;
+    int e=ua_pin_private(p->memory,&mine,copy+0x10,4);
+    on_schedule=0;
+    CHECK(p->state==PROC_STOPPING); p->state=PROC_LIVE;
+    CHECK(e==-EINTR && r9_writer_sleeps==1 && !r9_writer_pin(false));
+    g_current=&r9_foreign_task; ua_unpin(p->memory,&foreign); g_current=t->task;
+    CHECK(!ua_read(p->memory,read,copy+0x10,4) && !memcmp(read,section_bytes+0x10,4));
+    r9_unmap(t,copy);
+    r9_unmap(t,shared);
+    r9_close(t,section.result);
+    CHECK(w32_accounts.cow_credits==credits);
+
+    /* 4. A shared (not copy-on-write) view of a file, made
+     *    PAGE_EXECUTE_READ: B's unmap is inside its flush's file write
+     *    (busy set). A's write answers 299 at once for the shared view, not
+     *    for the busy one; B's flush writes the page's own bytes and the
+     *    view goes. */
+    static struct file_description saved_file; static struct px_node saved_node;
+    static struct px_namespace saved_space; static struct vfs saved_vfs; static uint8_t saved_data[sizeof(model_data)];
+    saved_file=model_file; saved_node=model_node; saved_space=model_space; saved_vfs=model_vfs;
+    memcpy(saved_data,model_data,sizeof(model_data));
+    const unsigned saved_refs=model_file_refs;
+    CHECK(p->fds);
+    struct proc_object *saved_fd=p->fds[10].object;
+    memset(&model_file,0,sizeof(model_file)); memset(&model_node,0,sizeof(model_node));
+    memset(model_data,0,sizeof(model_data));
+    model_node.kind=PX_FILE; model_node.space=&model_space; model_space.vfs=&model_vfs;
+    model_node.entry.size=sizeof(model_data); model_file.node=&model_node; model_file.flags=O_RDWR;
+    model_file.object=(struct proc_object){model_file_retain,model_file_release,false};
+    model_file_refs=1; p->fds[10].object=&model_file.object;
+    struct ciuki_w32_object_args file={.action=W32_OBJ_CREATE,.type=W32_OBJ_FILE,.source=10,.access=3};
+    CHECK(!w32_object_call(t,&file)&&!file.error);
+    struct ciuki_w32_section_args fsec={.kind=W32_SEC_FILE,.file=file.result,.bytes=2*PAGE_SIZE,
+                                        .protect=W32_PAGE_EXECUTE_READWRITE};
+    CHECK(!w32_section_call(t,&fsec)&&!fsec.error);
+    const uint32_t fview=r9_map(t,fsec.result,2*PAGE_SIZE,W32_FILE_MAP_WRITE,0);
+    const uint8_t marker[4]={0x5a,0x17,0xc3,0x99};
+    CHECK(!ua_user_write(p->memory,fview+0x10,marker,4));
+    struct ciuki_w32_vm q=request(fview,2*PAGE_SIZE,0,W32_PAGE_EXECUTE_READ);
+    CHECK(!w32_vm_protect(p->memory,&q));
+    r9_reset(4,fview);
+    model_io_interleave=r9_flush_io; on_schedule=r9_schedule;
+    r9_start_unmap();
+    CHECK(r9_in_flush && !r9_done);
+    s=r9_write(t,source.address,fview+0x10,4);
+    CHECK(s.error==299 && !s.result && !r9_writer_sleeps && !r9_blocked && !r9_writer_pin(false));
+    on_schedule=0;
+    r9_switch(&r9_main,&r9_unmapper,&r9_task);   /* B: the write ends, the release finds no pin */
+    model_io_interleave=0;
+    CHECK(r9_done && !r9_unmap_error && !view_at(p->memory,fview) && !p->memory->pins);
+    CHECK(!memcmp(model_data+0x10,marker,4));
+    r9_close(t,fsec.result);
+    r9_close(t,file.result);
+    CHECK(model_file_refs==1);
+    p->fds[10].object=saved_fd;
+    model_file=saved_file; model_node=saved_node; model_space=saved_space; model_vfs=saved_vfs;
+    memcpy(model_data,saved_data,sizeof(model_data)); model_file_refs=saved_refs;
+
+    /* 5. (review L3) The supervisor write keeps the area's own limits: a
+     *    locked (kernel-owned) area, and private memory whose maximum
+     *    protection forbids writes, answer 299 and keep their bytes. Every
+     *    private execute area has maximum RWX and is unlocked today, so
+     *    the extent is given each state here. */
+    struct ciuki_w32_vm code=request(0,PAGE_SIZE,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE_READ);
+    CHECK(!w32_vm_alloc(p->memory,&code)&&code.address);
+    struct ua_extent *area=ua_find(p->memory,code.address);
+    CHECK(area && (area->maximum&PROT_WRITE) && !area->w32_locked);
+    const uint32_t maximum=area->maximum;
+    for (unsigned limit=0;limit<2;limit++) {
+        if (!limit) area->w32_locked=true; else area->maximum=PROT_READ|PROT_EXEC;
+        s=r9_write(t,source.address,code.address+0x10,4);
+        area->w32_locked=false; area->maximum=maximum;
+        CHECK(s.error==299 && !s.result && !p->memory->pins);
+        CHECK(!ua_read(p->memory,read,code.address+0x10,4) && !read[0] && !read[1] && !read[2] && !read[3]);
+        CHECK(r8_closed(p->memory,code.address,1,W32_PAGE_EXECUTE_READ));
+    }
+    s=r9_write(t,source.address,code.address+0x10,4);
+    CHECK(!s.error && s.result==4 && !ua_read(p->memory,read,code.address+0x10,4) && !memcmp(read,pattern,4));
+    CHECK(r8_closed(p->memory,code.address,1,W32_PAGE_EXECUTE_READ));
+    code=request(code.address,0,W32_MEM_RELEASE,0);
+    CHECK(!w32_vm_free(p->memory,&code));
+    puts("PASS fx-safedisc round 9 supervisor write limits: a locked area and private memory without write in its "
+         "maximum protection answer 299 and keep their bytes; the same page written once both are lifted");
+
+    struct ciuki_w32_vm release=request(source.address,0,W32_MEM_RELEASE,0);
+    CHECK(!w32_vm_free(p->memory,&release));
+    free(pattern); free(read); free(section_bytes);
+    p->w32->nt_version=false;
+    puts("PASS fx-safedisc round 9 unmap races: a production UnmapViewOfFile against the NT-version "
+         "WriteProcessMemory's transaction (admitted at its preemption point, inside its flush's file write) "
+         "ends; the writer answers 299 at once for a view being unmapped or shared, waits for another "
+         "task's pin holding no pin of the range (an unmap meanwhile ends), and stops waiting for a process stop");
+}
 static void test_spawn_exceptions(void)
 {
     proc_init();make_pe(pe_data,false);make_pe(loader_data,true);
@@ -1536,6 +2152,218 @@ static void test_spawn_exceptions(void)
     CHECK(t->w32_delivery&&!t->w32_delivery->emergency&&tf.user_esp>=guard&&tf.user_esp<guard+4096);
     CHECK(t->stack_guard==guard-4096&&t->stack_limit==guard);
     CHECK(w32_continue(t,&tf,&ctx)&&!t->w32_delivery);
+    /* fx-safedisc round 7: w32_fault on int 2Dh/2Eh, delivered through the
+     * dispatcher frame; an NT-version process only. */
+    {
+        const uint8_t gates[]={0xcd,0x2d,0x90,0x90,0xcd,0x2e,0x90};uint32_t at=t->teb+2048;
+        CHECK(!ua_write(p->memory,at,gates,sizeof(gates)));
+        struct trap_frame gp;struct w32_frame frame;
+        for(unsigned nt=0;nt<2;nt++){
+            p->w32->nt_version=nt;
+            gp=(struct trap_frame){.vector=13,.err=0x2d<<3|2,.gs=0x23,.fs=0x4b,.es=0x23,.ds=0x23,.cs=0x1b,.user_ss=0x23,
+                                    .eip=at,.user_esp=t->stack_base+t->stack_bytes-32,.eflags=0x202,.ecx=0x11,.edx=0x22};
+            CHECK(w32_fault(&gp,0)&&t->w32_delivery&&gp.eip==p->w32_dispatcher);
+            CHECK(!ua_read(p->memory,&frame,gp.user_esp,sizeof(frame)));
+            if(nt)CHECK(frame.exception.code==W32_EXCEPTION_BREAKPOINT&&frame.exception.address==at+2&&frame.exception.count==3&&
+                        !frame.exception.information[0]&&frame.exception.information[1]==0x11&&frame.exception.information[2]==0x22&&
+                        frame.context.eip==at+2);
+            else CHECK(frame.exception.code==W32_STATUS_ACCESS_VIOLATION&&frame.exception.address==at&&frame.context.eip==at);
+            CHECK(w32_continue(t,&gp,&frame.context)&&!t->w32_delivery&&gp.eip==frame.context.eip);
+        }
+        gp=(struct trap_frame){.vector=13,.err=0x2d<<3|2,.gs=0x23,.fs=0x4b,.es=0x23,.ds=0x23,.cs=0x1b,.user_ss=0x23,
+                                .eip=at,.user_esp=t->stack_base+t->stack_bytes-32,.eflags=0x202,.eax=1};
+        CHECK(w32_fault(&gp,0)&&!t->w32_delivery&&gp.eip==at+3&&gp.eax==1);                   /* BREAKPOINT_PRINT, no debugger */
+        gp.err=0x2e<<3|2;gp.eip=at+4;gp.eax=0x9a;
+        CHECK(w32_fault(&gp,0)&&!t->w32_delivery&&gp.eip==at+6&&gp.eax==W32_STATUS_INVALID_SYSTEM_SERVICE);
+        /* fx-safedisc round 7 (lead): int3 (vector 3, Eip after the byte).
+         * ExceptionAddress is the int3 byte in both; Context.Eip is the int3
+         * byte in an NT-version process (KiDebugHandler Eip--), after it in a
+         * Windows 98 process. */
+        for(unsigned nt=0;nt<2;nt++){
+            p->w32->nt_version=nt;
+            gp=(struct trap_frame){.vector=3,.gs=0x23,.fs=0x4b,.es=0x23,.ds=0x23,.cs=0x1b,.user_ss=0x23,
+                                    .eip=at+3,.user_esp=t->stack_base+t->stack_bytes-32,.eflags=0x202,
+                                    .eax=0xa1,.ecx=0xc1,.edx=0xd1};
+            CHECK(w32_fault(&gp,0)&&t->w32_delivery&&gp.eip==p->w32_dispatcher);
+            CHECK(!ua_read(p->memory,&frame,gp.user_esp,sizeof(frame)));
+            CHECK(frame.exception.code==W32_EXCEPTION_BREAKPOINT&&frame.exception.address==at+2);
+            CHECK(frame.context.eip==(nt?at+2:at+3));
+            /* fx-safedisc round 8: NT's {BREAKPOINT_BREAK, ECX, EDX}; none on Windows 98. */
+            if(nt)CHECK(frame.exception.count==3&&!frame.exception.information[0]&&
+                        frame.exception.information[1]==0xc1&&frame.exception.information[2]==0xd1);
+            else CHECK(!frame.exception.count&&!frame.exception.information[0]&&!frame.exception.information[1]);
+            CHECK(w32_continue(t,&gp,&frame.context)&&!t->w32_delivery&&gp.eip==frame.context.eip);
+        }
+        /* R17: CD 01 at CPL3 faults at the instruction, not after it.
+         * CPU-saved RF is part of the handler's CONTEXT, not a privilege. */
+        const uint8_t int01[]={0xcd,0x01,0x90};
+        CHECK(!ua_write(p->memory,at,int01,sizeof(int01)));
+        p->w32->nt_version=true;
+        for(unsigned fxsr=0;fxsr<2;fxsr++){
+            bool saved_fxsr=g_cpu_fxsr;g_cpu_fxsr=fxsr;
+            gp=(struct trap_frame){.vector=13,.err=0x0a,.gs=0x23,.fs=0x4b,.es=0x23,.ds=0x23,.cs=0x1b,.user_ss=0x23,
+                .eip=at,.user_esp=t->stack_base+t->stack_bytes-32,.eflags=0x10347,
+                .eax=0xa1,.ecx=0xc1,.edx=0xd1};
+            CHECK(w32_fault(&gp,0)&&t->w32_delivery&&gp.eip==p->w32_dispatcher);
+            CHECK(!ua_read(p->memory,&frame,gp.user_esp,sizeof(frame)));
+            CHECK(frame.exception.code==0xc0000005&&frame.exception.address==at&&
+                !frame.exception.flags&&!frame.exception.chain&&frame.exception.count==2&&
+                !frame.exception.information[0]&&frame.exception.information[1]==0xffffffff);
+            CHECK(frame.context.eip==at&&frame.context.eflags==0x10347&&
+                frame.context.flags==(fxsr?0x1003fu:0x1001fu));
+            for(unsigned n=0;n<6;n++)CHECK(!frame.context.debug[n]);
+            CHECK(frame.context.eax==0xa1&&frame.context.ecx==0xc1&&frame.context.edx==0xd1);
+            frame.context.eip+=2; /* The application's handler owns the skip. */
+            CHECK(w32_continue(t,&gp,&frame.context)&&!t->w32_delivery&&gp.eip==at+2&&gp.eflags==0x10347);
+            g_cpu_fxsr=saved_fxsr;
+        }
+        puts("PASS R17 INT01: AV record/address/parameters, fault EIP, RF/TF, valid inactive debug CONTEXT, FNSAVE/FXSAVE and handler-owned continuation");
+        p->w32->nt_version=false;
+        puts("PASS fx-safedisc round 7 w32_fault: int 2Dh breakpoint frame (address and Eip at the next instruction), "
+             "silent BREAKPOINT_PRINT, int 2Eh status; Windows 98 access violation");
+        puts("PASS fx-safedisc round 8 int3 parameters: NT-version count 3 {BREAKPOINT_BREAK, ECX, EDX}, Windows 98 none");
+    }
+    /* fx-safedisc round 7: the kernel half of KERNEL32's NT-version
+     * WriteProcessMemory (round 7's core.c, replaced in round 8) and the
+     * ReadProcessMemory review. W32_S_WRITE_MEMORY refuses a PAGE_EXECUTE
+     * page with 299 and writes nothing; after VirtualProtect to
+     * PAGE_EXECUTE_READWRITE the same write succeeds; a PAGE_EXECUTE page
+     * reads as NT reads it (IA-32 without NX: execute implies read,
+     * memory.c w32_protection). */
+    {
+        struct ciuki_w32_vm v=request(0,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE);
+        CHECK(!w32_vm_alloc(p->memory,&v)&&v.address);
+        const uint32_t page=v.address,record=t->teb+256,source=t->teb+1024,back=t->teb+1536;
+        const uint8_t bytes[4]={0xc3,0x90,0x90,0xcc};uint8_t read[4]={0};
+        CHECK(!ua_write(p->memory,source,bytes,sizeof(bytes)));
+        struct ciuki_w32_system_args s;
+#define R7_MEMORY(op,from,to)                                                                                          \
+        s=(struct ciuki_w32_system_args){.header={1,sizeof(s),W32_SYSTEM,0},.action=(op),.handle=W32_CURRENT_PROCESS,  \
+                                         .low=(from),.high=(to),.extra=4};                                             \
+        CHECK(!ua_write(p->memory,record,&s,sizeof(s)));tf=(struct trap_frame){.eax=96,.ebx=record,.ecx=sizeof(s)};     \
+        w32_syscall(&tf);CHECK(!ua_read(p->memory,&s,record,sizeof(s)))
+        R7_MEMORY(W32_S_WRITE_MEMORY,source,page+0x10);
+        CHECK(s.error==299&&!s.result&&!ua_read(p->memory,read,page+0x10,4)&&!read[0]&&!read[3]);
+        v=request(page,4096,0,W32_PAGE_EXECUTE_READWRITE);CHECK(!w32_vm_protect(p->memory,&v)&&v.old_protect==W32_PAGE_EXECUTE);
+        R7_MEMORY(W32_S_WRITE_MEMORY,source,page+0x10);
+        CHECK(!s.error&&s.result==4);
+        v=request(page,4096,0,W32_PAGE_EXECUTE);CHECK(!w32_vm_protect(p->memory,&v)&&v.old_protect==W32_PAGE_EXECUTE_READWRITE);
+        R7_MEMORY(W32_S_READ_MEMORY,page+0x10,back);
+        CHECK(!s.error&&s.result==4&&!ua_read(p->memory,read,back,4)&&!memcmp(read,bytes,4));
+        R7_MEMORY(W32_S_WRITE_MEMORY,source,page+0x10);
+        CHECK(s.error==299&&!s.result);
+#undef R7_MEMORY
+        v=request(page,0,W32_MEM_RELEASE,0);CHECK(!w32_vm_free(p->memory,&v));
+        puts("PASS fx-safedisc round 7 process memory: an execute page refuses a write with 299, takes it after "
+             "PAGE_EXECUTE_READWRITE, and reads as on NT");
+    }
+    /* fx-safedisc round 8 (M1): the kernel writes an NT-version process's
+     * own PAGE_EXECUTE/PAGE_EXECUTE_READ pages for WriteProcessMemory
+     * (system.c nt_exec_span, uaddr.c ua_pin_private): no protection change
+     * and no writable PTE at any point; a busy page is waited out on the
+     * first and on the last step; Windows 98 keeps 299. */
+    {
+        const uint32_t record=t->teb+256,source=t->teb+1024,other_source=t->teb+1040;
+        const uint8_t bytes[4]={0xc3,0x90,0x90,0xcc},others[4]={0x11,0x22,0x33,0x44},ones[8]={1,1,1,1,1,1,1,1};
+        uint8_t read[4]={0},before[4];
+        CHECK(!ua_write(p->memory,source,bytes,sizeof(bytes))&&!ua_write(p->memory,other_source,others,sizeof(others)));
+        struct ciuki_w32_system_args s;struct ciuki_w32_memory_info q;
+#define R8_WRITE(from,to)                                                                                               \
+        s=(struct ciuki_w32_system_args){.header={1,sizeof(s),W32_SYSTEM,0},.action=W32_S_WRITE_MEMORY,                 \
+                                         .handle=W32_CURRENT_PROCESS,.low=(from),.high=(to),.extra=4};                  \
+        CHECK(!ua_write(p->memory,record,&s,sizeof(s)));tf=(struct trap_frame){.eax=96,.ebx=record,.ecx=sizeof(s)};     \
+        w32_syscall(&tf);CHECK(!ua_read(p->memory,&s,record,sizeof(s)))
+        struct ciuki_w32_vm v=request(0,8192,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE);
+        CHECK(!w32_vm_alloc(p->memory,&v)&&v.address);
+        const uint32_t page=v.address;
+        p->w32->nt_version=false;
+        R8_WRITE(source,page+0xffe);
+        CHECK(s.error==299&&!s.result&&!ua_read(p->memory,read,page+0xffe,4)&&!read[0]&&!read[3]);
+        /* Private memory across a page boundary; the object busy (a page-in)
+         * on the first step. */
+        p->w32->nt_version=true;
+        r8_memory=p->memory;r8_base=page;r8_pages=2;r8_protect=W32_PAGE_EXECUTE;r8_waits=0;
+        r8_object=ua_find(p->memory,page)->backing;r8_object->busy=true;on_schedule=r8_release;
+        R8_WRITE(source,page+0xffe);
+        CHECK(r8_waits==1&&!on_schedule&&!s.error&&s.result==4&&!p->memory->pins);
+        CHECK(!ua_read(p->memory,read,page+0xffe,4)&&!memcmp(read,bytes,4)&&r8_closed(p->memory,page,2,W32_PAGE_EXECUTE));
+        /* A source on the destination pages (a code move). */
+        R8_WRITE(page+0xffe,page+0xffc);
+        CHECK(!s.error&&s.result==4&&!ua_read(p->memory,read,page+0xffc,4)&&!memcmp(read,bytes,4));
+        /* A read-only tail after the execute region: 299, nothing written. */
+        v=request(page+4096,4096,0,W32_PAGE_READONLY);CHECK(!w32_vm_protect(p->memory,&v)&&v.old_protect==W32_PAGE_EXECUTE);
+        CHECK(!ua_read(p->memory,before,page+0xffe,4));
+        R8_WRITE(other_source,page+0xffe);
+        CHECK(s.error==299&&!s.result&&!p->memory->pins&&!ua_read(p->memory,read,page+0xffe,4)&&!memcmp(read,before,4));
+        CHECK(r8_closed(p->memory,page,1,W32_PAGE_EXECUTE)&&r8_closed(p->memory,page+4096,1,W32_PAGE_READONLY));
+        v=request(page,0,W32_MEM_RELEASE,0);CHECK(!w32_vm_free(p->memory,&v));
+        /* A FILE_MAP_COPY view made PAGE_EXECUTE_READ: another task's pin of
+         * the shared frame on the last page, waited for with no pin of the
+         * range held (round 9), then the transaction again; the section
+         * keeps its bytes and the two credits are spent. */
+        struct ciuki_w32_section_args section={.kind=W32_SEC_PAGEFILE,.bytes=8192,
+                                               .protect=W32_PAGE_EXECUTE_READWRITE};
+        CHECK(!w32_section_call(t,&section)&&!section.error);
+        struct ciuki_w32_view_args shared={.action=W32_VIEW_MAP,.section=section.result,.bytes=8192,.access=W32_FILE_MAP_WRITE},
+                                   copy={.action=W32_VIEW_MAP,.section=section.result,.bytes=8192,.access=W32_FILE_MAP_COPY};
+        CHECK(!w32_view_call(t,&shared)&&!shared.error&&!w32_view_call(t,&copy)&&!copy.error);
+        CHECK(!ua_user_write(p->memory,shared.address+0xffc,ones,8));
+        v=request(copy.address,8192,0,W32_PAGE_EXECUTE_READ);CHECK(!w32_vm_protect(p->memory,&v));
+        CHECK(!ua_read(p->memory,read,copy.address+0xffe,4)&&!memcmp(read,ones,4));
+        struct task other={0};struct ua_pin foreign;
+        g_current=&other;CHECK(!ua_pin(p->memory,&foreign,copy.address+4096,4,false));g_current=t->task;
+        unsigned credits=w32_accounts.cow_credits;
+        r8_base=copy.address;r8_pages=2;r8_protect=W32_PAGE_EXECUTE_READ;r8_waits=0;
+        r8_pin=&foreign;on_schedule=r8_release;
+        R8_WRITE(source,copy.address+0xffe);
+        CHECK(r8_waits==1&&!on_schedule&&!s.error&&s.result==4&&!p->memory->pins&&w32_accounts.cow_credits==credits-2);
+        CHECK(!ua_read(p->memory,read,copy.address+0xffe,4)&&!memcmp(read,bytes,4));
+        CHECK(r8_closed(p->memory,copy.address,2,W32_PAGE_EXECUTE_READ));
+        CHECK(!ua_read(p->memory,read,shared.address+0xffe,4)&&!memcmp(read,ones,4));
+        /* A shared (not copy-on-write) view made PAGE_EXECUTE_READ: 299 and
+         * nothing written (Windows makes such a page PAGE_WRITECOPY). */
+        v=request(shared.address,8192,0,W32_PAGE_EXECUTE_READ);CHECK(!w32_vm_protect(p->memory,&v));
+        R8_WRITE(source,shared.address+0xffe);
+        CHECK(s.error==299&&!s.result&&!p->memory->pins&&!ua_read(p->memory,read,shared.address+0xffe,4)&&!memcmp(read,ones,4));
+        CHECK(r8_closed(p->memory,shared.address,2,W32_PAGE_EXECUTE_READ));
+        struct ciuki_w32_view_args unmap={.action=W32_VIEW_UNMAP,.address=copy.address};
+        CHECK(!w32_view_call(t,&unmap)&&!unmap.error);
+        unmap.address=shared.address;CHECK(!w32_view_call(t,&unmap)&&!unmap.error);
+        struct ciuki_w32_object_args close={.action=W32_OBJ_CLOSE,.handle=section.result};
+        CHECK(!w32_object_call(t,&close)&&!close.error);
+        /* An image page without write permission (.text PAGE_EXECUTE_READ,
+         * no credit): the credit is committed for the write; the image
+         * section's page is unchanged for the next mapping. */
+        make_pe(dll_data,true);put32(dll_data+0x98+28,0x10000000);put32(dll_data+0x98+224+36,0x60000020);
+        for(unsigned round=0;round<2;round++){
+            CHECK(!ua_write(p->memory,t->teb+1536,"/fixture.dll",13));
+            struct ciuki_w32_loader_args open={.action=W32_LDR_OPEN,.path=t->teb+1536};
+            CHECK(!w32_loader_call(t,&open)&&open.address);
+            struct ciuki_w32_loader_args image={.action=W32_LDR_IMAGE,.source=open.address,.bytes=open.bytes};
+            CHECK(!w32_loader_call(t,&image)&&image.address==0x10000000);
+            CHECK(!w32_vm_query(p->memory,0x10001000,&q)&&q.protect==W32_PAGE_EXECUTE_READ&&q.type==W32_MEM_IMAGE);
+            CHECK(!ua_read(p->memory,read,0x10001000,1)&&read[0]==0xc3);
+            struct w32_view *iv=view_at(p->memory,0x10001000);CHECK(iv&&iv->cow&&!iv->credits[1]);
+            if(!round){
+                credits=w32_accounts.cow_credits;
+                R8_WRITE(other_source,0x10001000);
+                CHECK(!s.error&&s.result==4&&iv->credits[1]==UINT32_MAX&&w32_accounts.cow_credits==credits&&!p->memory->pins);
+                CHECK(!ua_read(p->memory,read,0x10001000,4)&&!memcmp(read,others,4));
+                CHECK(r8_closed(p->memory,0x10001000,1,W32_PAGE_EXECUTE_READ));
+            }
+            struct ciuki_w32_loader_args drop={.action=W32_LDR_UNMAP,.address=0x10000000};
+            CHECK(!w32_loader_call(t,&drop));
+            struct ciuki_w32_vm release={.address=open.address,.flags=W32_MEM_RELEASE};
+            CHECK(!w32_vm_free(p->memory,&release));
+        }
+        make_pe(dll_data,true);put32(dll_data+0x98+28,0x10000000);
+#undef R8_WRITE
+        p->w32->nt_version=false;
+        puts("PASS fx-safedisc round 8 process memory: NT-version writes to own execute pages in the kernel "
+             "(private memory, copy-on-write and image views), busy first and last pages waited out, "
+             "no writable PTE or protection change; read-only tail, shared view and Windows 98 keep 299");
+        test_safedisc_r9_unmap_races(t);
+    }
     struct ciuki_w32_identity id={.header={1,sizeof(id),W32_IDENTITY,0}};uint32_t va=t->teb+256;CHECK(!ua_write(p->memory,va,&id,sizeof(id)));
     tf=(struct trap_frame){.eax=96,.ebx=va,.ecx=sizeof(id)};CHECK(!w32_syscall(&tf));CHECK(!ua_read(p->memory,&id,va,sizeof(id))&&id.build==2222&&!p->memory->pins);
     tf=(struct trap_frame){.eax=CIUKI_SYS_BRK};CHECK(proc_syscall(&tf)==-EPERM);
@@ -1560,6 +2388,7 @@ static int blob_read(void *cookie, uint32_t off, void *dst, uint32_t bytes)
 }
 
 #include "kernel_objects_test.inc"
+#include "kernel_safedisc_identity_test.inc"
 #include "kernel_exit_threads_test.inc"
 
 static struct process *alias_loader_process;
@@ -2041,16 +2870,63 @@ static void test_exe_cache(void)
     static uint8_t shim_area[512] __attribute__((aligned(16)));
     uint8_t *fixture_area = ta->task->fpu_area; bool fixture_win32 = ta->task->win32;
     ta->task->fpu_area = shim_area; ta->task->win32 = true;
-    struct ciuki_w32_compat fpu_shim = {.mask = W32_SHIM_BIT(W32_SH_FPU_CW), .fpu_cw = 0};
-    struct ciuki_w32_compat_args fpu_set = {.action = 0, .settings = ta->teb + 4096};
+    /* fx-safedisc round 5: the same configuration carries secdrv@1, which
+     * sets w32_process.secdrv (files.c secdrv_file) only when it is accepted. */
+    /* fx-safedisc round 7: and version@1(xp), which sets w32_process.nt_version. */
+    struct ciuki_w32_compat fpu_shim = {.mask = W32_SHIM_BIT(W32_SH_FPU_CW) | W32_SHIM_BIT(W32_SH_SECDRV) | W32_SHIM_BIT(W32_SH_VERSION),
+                                        .fpu_cw = 0, .version = 5};
+    struct ciuki_w32_compat_args fpu_set = {.action = 2, .settings = ta->teb + 4096, .bytes = sizeof(struct ciuki_w32_compat)};
+    CHECK(!a->w32->secdrv && !a->w32->nt_version);
     CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
-    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f);
+    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f && !a->w32->secdrv);
     fpu_shim.fpu_cw = 0x033f;
     CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
-    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f);
+    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f && !a->w32->secdrv &&
+          !a->w32->nt_version);
     fpu_shim.fpu_cw = 0x037f;
+    /* fx-safedisc round 8: inherited layers are a subset of the set's layer
+     * shims (W32_SHIM_LAYERS); the start record names them. */
+    const uint32_t bad_inherited[] = {W32_SHIM_BIT(W32_SH_FPU_CW), W32_SHIM_BIT(W32_SH_HEAP_ZERO), W32_SHIM_LAYERS | 1u << 31};
+    for (unsigned i = 0; i < sizeof(bad_inherited) / sizeof(bad_inherited[0]); i++) {
+        fpu_shim.inherited = bad_inherited[i];
+        CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
+        CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && !a->w32->secdrv && !a->w32->nt_version);
+    }
+    fpu_shim.inherited = W32_SHIM_LAYERS;
     CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
-    CHECK(!w32_compat_call(ta, &fpu_set) && w32_initial_cw(a) == 0x037f);
+    {   /* fx-safedisc round 9 (review L2): a settings record of another size
+         * (928 bytes: an NTDLL built before round 8's `inherited`) is refused
+         * by the kernel call itself and by the dispatcher's record check;
+         * nothing is configured, so the same (valid) record of the right
+         * size is accepted after. */
+        const uint32_t sizes[] = {928, sizeof(struct ciuki_w32_compat) + 4, 0};
+        for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+            struct ciuki_w32_compat_args stale = fpu_set;
+            stale.bytes = sizes[i];
+            CHECK(w32_compat_call(ta, &stale) == W32_STATUS_INVALID_PARAMETER && !a->w32->secdrv && !a->w32->nt_version);
+            stale.header = (struct ciuki_w32_header){1, sizeof(stale), W32_COMPAT, 0};
+            CHECK(w32_record_validate(&stale, sizeof(stale), true) == -EINVAL);
+        }
+        CHECK(!diag_state(a)->configured);
+        puts("PASS fx-safedisc round 9 compat record size: 928, 936 and 0 bytes refused by w32_compat_call and the "
+             "record check, nothing configured");
+    }
+    /* fx-safedisc round 10: the PEB's OS version fields (0xa4..0xb0) hold
+     * this system's own 4.10.2222 (platform 1) until an accepted version
+     * layer replaces them; every refused configuration above left them. */
+    uint32_t peb_version[4];
+    CHECK(a->w32_peb && !ua_read(a->memory, peb_version, a->w32_peb + 0xa4, sizeof(peb_version)) &&
+          peb_version[0] == 4 && peb_version[1] == 10 && peb_version[2] == 2222 && peb_version[3] == 1);
+    klog_format = true; klog_text[0] = 0;
+    CHECK(!w32_compat_call(ta, &fpu_set) && w32_initial_cw(a) == 0x037f && a->w32->secdrv && a->w32->nt_version);
+    klog_format = false;
+    CHECK(!ua_read(a->memory, peb_version, a->w32_peb + 0xa4, sizeof(peb_version)) &&
+          peb_version[0] == 5 && peb_version[1] == 1 && peb_version[2] == 2600 && peb_version[3] == 2);
+    CHECK(!strncmp(klog_text, "[win32] start pid=", 18) &&
+          strstr(klog_text, " shims=version@1(xp),fpu-cw@1(895),secdrv@1 inherited=version@1(xp),secdrv@1 tick_ms="));
+    puts("PASS fx-safedisc round 8 start record: inherited layers named (inherited=version@1(xp),secdrv@1), "
+         "a non-layer or unset inherited shim refused");
+    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_ACCESS_DENIED && a->w32->secdrv);   /* configured once */
     /* The configuring thread itself gets it at once (the FLOAT-only import
      * used to load its unchanged extended image instead). */
     CHECK(ta->task->fpu_valid && shim_area[0] == 0x7f && shim_area[1] == 0x03);
@@ -2087,6 +2963,133 @@ static void test_exe_cache(void)
         exe_attributes(tb, &y);
         CHECK(!memcmp(&x, &y, sizeof(x)) && x.link_date == snapshot_id.timestamp && x.image_size == 0x3000 &&
               x.file_size == sizeof(pe_data) && !x.flags && !x.version_bytes && sha256_bytes_hashed == hashed);
+    }
+    {   /* fx-safedisc round 5: a configuration without secdrv@1 leaves w32_process.secdrv clear.
+         * fx-safedisc round 7: version@1(me) is not an NT version answer. */
+        struct ciuki_w32_compat none = {.mask = W32_SHIM_BIT(W32_SH_VERSION), .version = 2};
+        struct ciuki_w32_compat_args set = {.action = 2, .settings = tb->teb + 4096, .bytes = sizeof(struct ciuki_w32_compat)};
+        CHECK(!ua_write(b->memory, tb->teb + 4096, &none, sizeof(none)));
+        CHECK(!w32_compat_call(tb, &set) && !b->w32->secdrv && a->w32->secdrv && !b->w32->nt_version && a->w32->nt_version);
+        uint32_t peb_me[4];
+        CHECK(!ua_read(b->memory, peb_me, b->w32_peb + 0xa4, sizeof(peb_me)) &&
+              peb_me[0] == 4 && peb_me[1] == 90 && peb_me[2] == 3000 && peb_me[3] == 1);
+        puts("PASS fx-safedisc round 10 PEB version: 4.10.2222 platform 1 until configured, refused configurations leave it, "
+             "version@1(xp) writes 5.1.2600 platform 2 and version@1(me) 4.90.3000 platform 1 at PEB+0xa4");
+        puts("PASS fx-safedisc round 5 secdrv flag: W32_DIAG_CONFIGURE sets w32_process.secdrv only for an accepted configuration holding secdrv@1, once");
+        puts("PASS fx-safedisc round 7 nt_version flag: set by an accepted version@1(xp), not by version@1(me) or a refused configuration");
+    }
+    {   /* fx-safedisc round 6: "[win32] protect" records. Process a is the
+         * SafeDisc process (secdrv@1), b an ordinary configured process. */
+        char want[256];
+        struct ciuki_w32_diagnostic d={.header={1,sizeof(d),W32_DIAGNOSTIC,0},.kind=1};
+        klog_format=true;klog_text[0]=0;
+        strcpy((char *)d.payload,"protect check=IsDebuggerPresent:result-0 module=kernel32.dll");
+        CHECK(!w32_record_validate(&d,sizeof(d),true));
+        w32_diagnostic_record(ta,&d);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=IsDebuggerPresent detail=result-0",a->pid,ta->tid);
+        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && protect_line(klog_text,want));
+        /* Ordinary process: UNTRACED and nothing logged; before its shim set is
+         * configured, no definite answer (0: ask again). */
+        klog_text[0]=0;d.status=0;w32_diagnostic_record(tb,&d);
+        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_UNTRACED && !klog_text[0]);
+        b->w32->diagnostics->configured=false;
+        d.status=7;w32_diagnostic_record(tb,&d);CHECK(!d.status && !klog_text[0]);
+        b->w32->diagnostics->configured=true;
+        /* A process the SafeDisc process created is traced. */
+        b->w32->protect_trace=true;
+        w32_diagnostic_record(tb,&d);CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && strstr(klog_text,"site=IsDebuggerPresent"));
+        b->w32->protect_trace=false;
+        /* No detail: "-"; malformed payloads are dropped, the answer stays. */
+        strcpy((char *)d.payload,"protect check=OutputDebugString module=kernel32.dll");
+        w32_diagnostic_record(ta,&d);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=OutputDebugString detail=-",a->pid,ta->tid);
+        CHECK(protect_line(klog_text,want));
+        /* fx-safedisc round 7: NTDLL's "query" (sdk/win32/ntdll/prologue.c)
+         * is answered and never logged or counted; the prologue share
+         * measured at a DLL's load is one record (process b, traced here so
+         * that a's budget below is unchanged). */
+        memset(d.payload,0,sizeof(d.payload));strcpy((char *)d.payload,"protect check=query module=ntdll.dll");
+        CHECK(!w32_record_validate(&d,sizeof(d),true));
+        klog_text[0]=0;d.status=0;w32_diagnostic_record(ta,&d);
+        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && !klog_text[0]);
+        klog_text[0]=0;d.status=0;w32_diagnostic_record(tb,&d);
+        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_UNTRACED && !klog_text[0]);
+        b->w32->protect_trace=true;
+        const char *share="prologue-share:dll-kernel32.dll:exports-65536:analysed-65536:call-65536:beforestop-65536:undecoded-65536:percent-100";
+        memset(d.payload,0,sizeof(d.payload));snprintf((char *)d.payload,sizeof(d.payload),"protect check=%s module=ntdll.dll",share);
+        CHECK(!w32_record_validate(&d,sizeof(d),true));
+        klog_text[0]=0;d.status=0;w32_diagnostic_record(tb,&d);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=prologue-share detail=%s",b->pid,tb->tid,share+15);
+        CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && protect_line(klog_text,want));
+        b->w32->protect_trace=false;
+        puts("PASS fx-safedisc round 7 protect records: NTDLL's query answered, not logged; the longest prologue-share record logged whole");
+        const char *bad[]={"protect check=:x module=kernel32.dll","protect check=a b module=kernel32.dll",
+                           "protect check=a\"b module=kernel32.dll","protect check=a:b"};
+        for(unsigned i=0;i<ARRAY_SIZE(bad);i++){
+            memset(d.payload,0,sizeof(d.payload));strcpy((char *)d.payload,bad[i]);
+            klog_text[0]=0;d.status=0;w32_diagnostic_record(ta,&d);
+            CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED && !klog_text[0]);
+        }
+        /* Exceptions: debug-related CPU exceptions and raised codes; #GP of a
+         * software interrupt names it; C++ throws and #MF do not (page faults: round 10 below). */
+        w32_protect_fault(ta,3,0,0x80000003u,0x401000);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u tid=%u site=exception detail=vector-3:error-0:code-80000003:eip-00401000",a->pid,ta->tid);
+        CHECK(protect_line(klog_text,want));
+        w32_protect_fault(ta,13,0x2d<<3|2,0xC0000005u,0x401002);
+        CHECK(strstr(klog_text,"site=exception detail=vector-13:int-2d:code-c0000005:eip-00401002"));
+        w32_protect_fault(ta,13,0,0xC0000096u,0x401003);
+        CHECK(strstr(klog_text,"detail=vector-13:error-0:code-c0000096:eip-00401003"));
+        w32_protect_fault(ta,UINT32_MAX,0,0x40010006u,0x7c800000);
+        CHECK(strstr(klog_text,"detail=raise:code-40010006:eip-7c800000"));
+        /* fx-safedisc round 10: a delivered page fault is recorded with its
+         * error code and the faulting address (task->fault_cr2), on its own
+         * budget (category access); a raised access violation too. */
+        uint32_t cr2_fixture=ta->task->fault_cr2;
+        ta->task->fault_cr2=0x00a1b2c4;
+        w32_protect_fault(ta,14,6,0xC0000005u,0x401000);
+        CHECK(strstr(klog_text,"site=exception detail=vector-14:error-6:code-c0000005:eip-00401000:address-00a1b2c4"));
+        w32_protect_fault(ta,14,7,0x80000001u,0x401004);
+        CHECK(strstr(klog_text,"detail=vector-14:error-7:code-80000001:eip-00401004:address-00a1b2c4"));
+        w32_protect_fault(ta,UINT32_MAX,0,0xC0000005u,0x401008);
+        CHECK(strstr(klog_text,"detail=raise:code-c0000005:eip-00401008"));
+        klog_text[0]=0;
+        w32_protect_fault(tb,14,4,0xC0000005u,0x401000);
+        CHECK(!klog_text[0]);
+        unsigned access_lines=klog_lines;
+        for(unsigned i=0;i<100;i++)w32_protect_fault(ta,14,4,0xC0000005u,0x401000);
+        access_lines=klog_lines-access_lines;
+        snprintf(want,sizeof(want),"[win32] protect pid=%u category=access suppressed",a->pid);
+        CHECK(!strcmp(klog_text,want) && a->w32->diagnostics->protect_access==65 && access_lines==64-3+1);
+        ta->task->fault_cr2=cr2_fixture;
+        puts("PASS fx-safedisc round 10 page-fault records: delivered #PF with error code, exception code and address "
+             "(traced only), raised 0xC0000005, own budget of 64 then one suppressed line");
+        klog_text[0]=0;
+        w32_protect_fault(ta,16,0,0xC0000090u,0x401000);
+        w32_protect_fault(ta,UINT32_MAX,0,0xE06D7363u,0x401000);
+        w32_protect_fault(tb,3,0,0x80000003u,0x401000);
+        CHECK(!klog_text[0]);
+        /* CreateProcess of a traced process (DEBUG_PROCESS is refused: 87). */
+        w32_protect_spawn(ta,1,87,0);
+        CHECK(strstr(klog_text,"site=CreateProcess detail=flags-00000001:error-87:child-0"));
+        klog_text[0]=0;w32_protect_spawn(tb,0,0,9);CHECK(!klog_text[0]);
+        /* Budgets: 256 API and 128 exception records per process, then one
+         * suppressed line each and silence; the answer stays TRACED. */
+        strcpy((char *)d.payload,"protect check=CloseHandle:handle-baadf00d:error-6 module=kernel32.dll");
+        unsigned lines=klog_lines;
+        for(unsigned i=0;i<300;i++){d.status=0;w32_diagnostic_record(ta,&d);CHECK(d.status==CIUKI_W32_DIAG_PROTECT_TRACED);}
+        CHECK(a->w32->diagnostics->protect==257);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u category=api suppressed",a->pid);
+        CHECK(!strcmp(klog_text,want));
+        unsigned api_lines=klog_lines-lines;lines=klog_lines;
+        for(unsigned i=0;i<200;i++)w32_protect_fault(ta,1,0,0x80000004u,0x401000);
+        snprintf(want,sizeof(want),"[win32] protect pid=%u category=exception suppressed",a->pid);
+        CHECK(!strcmp(klog_text,want) && a->w32->diagnostics->protect_faults==129);
+        unsigned fault_lines=klog_lines-lines;
+        CHECK(api_lines==256-3+1 && fault_lines==128-4+1);   /* 3 API and 4 debug exception records were logged above */
+        klog_format=false;
+        printf("PASS fx-safedisc round 6 protection records: kernel answer TRACED/UNTRACED/0, the SafeDisc process and its children only, "
+               "exceptions (vectors 1/3/13 int-2d privileged, debug raises; not #MF/C++), CreateProcess, budgets 256+128 api_lines=%u fault_lines=%u\n",
+               api_lines,fault_lines);
     }
     /* ntdll's HEADERS of the image path binds the retained entry, once. */
     struct ciuki_w32_loader_args h;
@@ -2343,6 +3346,11 @@ static void test_exit_release(void)
     CHECK(w32_accounts.objects == objects && w32_accounts.handles == handles);
 }
 #include "kernel_paged_test.inc"
+#include "kernel_commitwait_test.inc"
+/* fx-safedisc round 6: the time-zone service's offset for counter.c's
+ * KUSER_SHARED_DATA.TimeZoneBias (seconds east of UTC; UTC+1 here). */
+static int32_t zone_offset_seconds=3600;
+int32_t timezone_offset_at(int64_t utc){(void)utc;return zone_offset_seconds;}
 #include "../../../src/kernel/proc/win32/counter.c"
 static uint64_t shared_cycles(void) { return __builtin_ia32_rdtsc(); }
 static unsigned shared_extents(const struct uaddr *u)
@@ -2353,11 +3361,11 @@ static unsigned shared_extents(const struct uaddr *u)
 static void shared_old_update(struct process *p)
 {
     struct ciuki_w32_shared data;
-    CHECK(ua_range(p->memory,CIUKI_W32_SHARED,sizeof(data),PROT_READ));
-    CHECK(!ua_read(p->memory,&data,CIUKI_W32_SHARED,sizeof(data)));
-    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED,&data.sequence,4));
-    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED+4,(uint8_t *)&data+4,sizeof(data)-4));
-    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED,&data.sequence,4));
+    CHECK(ua_range(p->memory,CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE,sizeof(data),PROT_READ));
+    CHECK(!ua_read(p->memory,&data,CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE,sizeof(data)));
+    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE,&data.sequence,4));
+    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE+4,(uint8_t *)&data+4,sizeof(data)-4));
+    CHECK(!ua_write(p->memory,CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE,&data.sequence,4));
 }
 /* t23-render, trial c42f556e: with the Quake III installer running, one
  * shared tick took 1.0-1.08 ms on device-work ([work] budget exceeded
@@ -2390,23 +3398,93 @@ static void test_shared_tick(void)
     uint64_t new_cycles=shared_cycles()-t0;
     CHECK(walk_work==before && !a->memory->pins && !b->memory->pins);
     struct ciuki_w32_shared seen_a,seen_b;
-    CHECK(!ua_read(a->memory,&seen_a,CIUKI_W32_SHARED,sizeof(seen_a)));
-    CHECK(!ua_read(b->memory,&seen_b,CIUKI_W32_SHARED,sizeof(seen_b)));
+    const uint32_t private_block=CIUKI_W32_SHARED+CIUKI_W32_SHARED_PRIVATE;
+    CHECK(!ua_read(a->memory,&seen_a,private_block,sizeof(seen_a)));
+    CHECK(!ua_read(b->memory,&seen_b,private_block,sizeof(seen_b)));
     uint64_t interrupt=((uint64_t)seen_a.interrupt_hi<<32)|seen_a.interrupt_lo;
     uint64_t system=((uint64_t)seen_a.system_hi<<32)|seen_a.system_lo;
     struct ciuki_timespec wall; CHECK(!file_clock_now(CLOCK_REALTIME,0,&wall));
     CHECK(!memcmp(&seen_a,&seen_b,sizeof(seen_a)) && !(seen_a.sequence&1));
     CHECK(seen_a.tick==(uint32_t)g_ticks && interrupt==g_ticks*10000);
+    /* fx-safedisc round 5: Windows XP's KUSER_SHARED_DATA.TickCount at
+     * 0x7FFE0320, the same tick, both high parts equal (KSYSTEM_TIME). */
+    /* fx-safedisc round 6: GetTickCount's millisecond count (kernel32
+     * time.c: ticks * W32_PIT_DIVISOR * 1000 / W32_PIT_HZ). */
+    uint64_t ms=g_ticks*W32_PIT_DIVISOR*1000u/W32_PIT_HZ;
+    CHECK(w32_shared_ms(g_ticks)==ms);
+    struct ciuki_w32_ksystem_time kt;
+    CHECK(!ua_read(b->memory,&kt,CIUKI_W32_SHARED+CIUKI_W32_SHARED_TICK_COUNT,sizeof(kt)));
+    CHECK(kt.low==(uint32_t)ms && kt.high1==(int32_t)(ms>>32) && kt.high2==kt.high1);
+    uint64_t saved_ticks=g_ticks; g_ticks=0x123456789ull;
+    w32_shared_tick();
+    uint64_t big=w32_shared_ms(g_ticks);
+    CHECK(big>0xFFFFFFFFull && big==0x123456789ull*W32_PIT_DIVISOR*1000u/W32_PIT_HZ);
+    CHECK(!ua_read(a->memory,&kt,CIUKI_W32_SHARED+CIUKI_W32_SHARED_TICK_COUNT,sizeof(kt)));
+    CHECK(kt.low==(uint32_t)big && kt.high1==(int32_t)(big>>32) && kt.high2==kt.high1);
+    g_ticks=saved_ticks;
+    w32_shared_tick();
+    CHECK(!ua_read(a->memory,&seen_a,private_block,sizeof(seen_a)));
+    puts("PASS fx-safedisc round 5 KUSER_SHARED_DATA.TickCount: 0x7FFE0320 carries the shared tick (low, high1 = high2), above 2^32 too, in every Win32 process");
+    /* fx-safedisc round 6: Windows XP's KUSER_SHARED_DATA at offsets
+     * 0-0x337 of the same page, identical in every process. */
+    struct ciuki_w32_kuser ka,kb;
+    CHECK(!ua_read(a->memory,&ka,CIUKI_W32_SHARED,sizeof(ka)));
+    CHECK(!ua_read(b->memory,&kb,CIUKI_W32_SHARED,sizeof(kb)));
+    CHECK(!memcmp(&ka,&kb,sizeof(ka)));
+    ms=w32_shared_ms(g_ticks);
+    CHECK(ka.tick_count_low==(uint32_t)ms && ka.tick_count_multiplier==0x01000000u);
+    CHECK((uint32_t)(((uint64_t)ka.tick_count_low*ka.tick_count_multiplier)>>24)==(uint32_t)ms);
+    CHECK(ka.tick_count.low==(uint32_t)ms && ka.tick_count.high1==ka.tick_count.high2);
+    uint64_t itime=((uint64_t)(uint32_t)ka.interrupt_time.high1<<32)|ka.interrupt_time.low;
+    CHECK(itime==ms*10000u && ka.interrupt_time.high1==ka.interrupt_time.high2);
+    uint64_t stime=((uint64_t)(uint32_t)ka.system_time.high1<<32)|ka.system_time.low;
+    CHECK(stime==(((uint64_t)seen_a.system_hi<<32)|seen_a.system_lo) && ka.system_time.high1==ka.system_time.high2);
+    /* The fixed fields (w32_shared_init at the first mapping). */
+    static const char root[]="C:\\WINDOWS";
+    for(unsigned i=0;i<sizeof(root);i++)CHECK(ka.nt_system_root[i]==(uint16_t)(uint8_t)root[i]);
+    CHECK(ka.nt_product_type==1 && ka.product_type_is_valid==1);
+    CHECK(ka.nt_major_version==5 && ka.nt_minor_version==1 && ka.suite_mask==0);
+    CHECK(ka.kd_debugger_enabled==0 && ka.safe_boot_mode==0 && ka.alternative_architecture==0);
+    CHECK(ka.reserved1==0x7FFEFFFFu && ka.reserved3==0x80000000u);
+    {uint32_t ca=1,cb,cc=0,cd;__asm__ volatile("cpuid":"+a"(ca),"=b"(cb),"+c"(cc),"=d"(cd));(void)cb;
+     CHECK(ka.processor_features[2]==!!(cd&(1u<<8)) && ka.processor_features[3]==!!(cd&(1u<<23)) &&
+           ka.processor_features[6]==!!(cd&(1u<<25)) && ka.processor_features[8]==!!(cd&(1u<<4)));
+     for(unsigned i=0;i<64;i++)if(i!=2&&i!=3&&i!=6&&i!=8)CHECK(!ka.processor_features[i]);}
+    /* The system call gate keeps its three bytes, in NtSystemRoot's tail. */
+    uint8_t gate[3];CHECK(!ua_read(a->memory,gate,CIUKI_W32_GATE,3));
+    CHECK(gate[0]==0xcd && gate[1]==0x80 && gate[2]==0xc3);
+    /* TimeZoneBias: UTC minus local time, 100 ns, refreshed outside the PIT
+     * (w32_shared_tick, proc/process.c, already ran it above). */
+    CHECK(!ua_read(b->memory,&kb,CIUKI_W32_SHARED,sizeof(kb)));
+    int64_t bias=(int64_t)(((uint64_t)(uint32_t)kb.time_zone_bias.high1<<32)|kb.time_zone_bias.low);
+    CHECK(bias==-36000000000LL && kb.time_zone_bias.high1==kb.time_zone_bias.high2);
+    zone_offset_seconds=-5*3600; w32_shared_zone(); zone_offset_seconds=3600;
+    CHECK(!ua_read(a->memory,&ka,CIUKI_W32_SHARED,sizeof(ka)));
+    bias=(int64_t)(((uint64_t)(uint32_t)ka.time_zone_bias.high1<<32)|ka.time_zone_bias.low);
+    CHECK(bias==180000000000LL);
+    /* User mode cannot write the page. */
+    CHECK(!ua_range(a->memory,CIUKI_W32_SHARED,4,PROT_WRITE));
+    puts("PASS fx-safedisc round 6 KUSER_SHARED_DATA XP layout: TickCountLow, TickCountMultiplier 1<<24, InterruptTime, SystemTime, TimeZoneBias, TickCount agree; NtSystemRoot, NT 5.1, ProcessorFeatures, KdDebuggerEnabled 0; private block at 0xF00");
+    /* fx-safedisc round 8 (L1): a new page's fixed fields leave
+     * TickCountMultiplier 0, KERNEL32's "not published" (time.c
+     * shared_ticks), until w32_shared_publish writes it after a tick. */
+    {
+        static _Alignas(4096) uint8_t fresh[4096];memset(fresh,0,sizeof(fresh));
+        w32_shared_init(fresh);
+        const struct ciuki_w32_kuser *k=(const struct ciuki_w32_kuser *)fresh;
+        CHECK(!k->tick_count_multiplier&&!k->tick_count_low&&!k->tick_count.low&&k->nt_major_version==5);
+        puts("PASS fx-safedisc round 8 KUSER tick multiplier: 0 on a new page until the first published tick");
+    }
     CHECK(system/10000000==(uint64_t)wall.tv_sec+11644473600ULL);
     uint32_t sequence=seen_a.sequence; g_ticks++;
     w32_shared_tick();
-    CHECK(!ua_read(b->memory,&seen_b,CIUKI_W32_SHARED,sizeof(seen_b)) && seen_b.sequence==sequence+2 && seen_b.tick==(uint32_t)g_ticks);
+    CHECK(!ua_read(b->memory,&seen_b,private_block,sizeof(seen_b)) && seen_b.sequence==sequence+2 && seen_b.tick==(uint32_t)g_ticks);
     /* The page stays published while any Win32 process maps it, and its
      * frame is forgotten before the last unmap frees it. */
     stop_collect(a);
     CHECK(w32_shared_frame);
     w32_shared_tick();
-    CHECK(!ua_read(b->memory,&seen_b,CIUKI_W32_SHARED,sizeof(seen_b)) && seen_b.sequence==sequence+4);
+    CHECK(!ua_read(b->memory,&seen_b,private_block,sizeof(seen_b)) && seen_b.sequence==sequence+4);
     stop_collect(b);
     CHECK(!w32_shared_frame);
     w32_shared_tick();
@@ -2614,12 +3692,15 @@ static void test_win32_handover(void)
 #ifdef CIUKI_H11_IDENTITY /* sec-user-05: H11 identity facade over these kernel tokens */
 #include "../security/identity_kernel_test.inc"
 #endif
+#include "stockapps_native_kernel.inc"
 int main(int argc, char **argv)
 {
     struct image_entry *bootmap_backing=image_cache;
     image_cache=NULL;
     CHECK(!cache_slot() && !cache_find(NULL) && !cache_lru_idle_variant());
     image_cache=bootmap_backing;
+    if (argc == 2 && !strcmp(argv[1], "--context-r17")) { test_context_xp(false); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--context-r17-rf")) { test_context_xp(true); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--context-extended")) { test_context_extended_precedence(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--context-zero")) { test_context_zero_fcw(); return 0; }
     if (argc == 3 && !strcmp(argv[1], "--pe")) {
@@ -2634,6 +3715,9 @@ int main(int argc, char **argv)
         free(parsed);free(b.data);return 0;
     }
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);controller.state=T_RUNNING;g_current=&controller;
+    if(argc==2 && !strcmp(argv[1],"--stock-native-desktop")) {
+        test_stock_native_desktop();free(ram);return 0;
+    }
     if(argc==2 && (!strcmp(argv[1],"--session-services") || !strcmp(argv[1],"--service-records"))){
         setvbuf(stdout,NULL,_IONBF,0);
         if(!strcmp(argv[1],"--session-services"))test_session_services();else test_service_records();
@@ -2655,6 +3739,10 @@ int main(int argc, char **argv)
         printf("fx-pollherd resources: pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
+    if(argc==2&&!strcmp(argv[1],"--commitwait")){   /* fx-commitwait alone */
+        setvbuf(stdout,NULL,_IONBF,0);proc_init();test_commitwait();
+        CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
+    }
     if(argc==2&&!strcmp(argv[1],"--security")){
         setvbuf(stdout,NULL,_IONBF,0);test_security_isolation();
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
@@ -2666,6 +3754,6 @@ int main(int argc, char **argv)
     }
 #endif
     test_context_extended_precedence();test_context_zero_fcw();
-    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();
+    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_safedisc_identity();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();test_commitwait();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

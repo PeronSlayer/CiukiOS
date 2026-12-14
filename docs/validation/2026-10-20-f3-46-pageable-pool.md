@@ -1,7 +1,7 @@
 # F3-46: DOS VM pageable pool and protected I/O (host validation)
 
 Contract D1 of [Windows 98/ME-class resource management](../design/win98-class-resource-management.md),
-directive `docs/directives/f3-46-dos-vm-pageable-objects-protected-io.md`.
+directive `docs/directives/f3-46-dos-vm-pageable-objects-protected-io.md` (in git history).
 Design text: [DOS/DPMI contract, "F3-46 pageable pool"](../design/dos-dpmi-contract.md).
 Implementation report: `build/codex/f3-46-report.md`.
 

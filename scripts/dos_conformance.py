@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "third_party/freedos/1.3"
 OFFICIAL = "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.3/official/"
 CONFIG = b"DOS=LOW\r\nFILES=40\r\nBUFFERS=10\r\nLASTDRIVE=Z\r\nSHELL=C:\\COMMAND.COM C:\\ /P=C:\\FDAUTO.BAT /E:1024\r\n"
-AUTO = b"@echo off\r\nC:\\SHARE.COM\r\nSET PATH=C:\\SYSTEM;C:\\D48;C:\\\r\nSET BLASTER=A220 I7 D1 H5 T6\r\nC:\\DOSREADY.COM\r\n"
+AUTO = b"@echo off\r\nC:\\SHARE.COM\r\nSET PATH=C:\\SYSTEM;C:\\D48;C:\\\r\nSET BLASTER=A220 I5 D1 H5 T6\r\nC:\\DOSREADY.COM\r\n"
 PROFILE = dict(share=True, ansi=False, redirector=False, dpmi=True, xms=True,
                freedos_bridge=False, ciukidos_bridge=True, hardware="qemu-t23")
 REFERENCE_START = 63

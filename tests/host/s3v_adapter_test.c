@@ -35,6 +35,9 @@ static struct {
              boxes_set, locks, locked, ctx_destroys;
     int in_section, owner_live, available, query_error;
     int enter_error;
+    /* fx-gpuedges E1: the presenter's prepare step around the view's claim (render3d.h render3d_vram_*) */
+    int pinned, prepare_error;
+    unsigned prepares, prepareds, pinned_views, close_pin_after;
     unsigned char vram[VRAM];
     unsigned char staging[2][65536];
     unsigned indices[2];
@@ -76,6 +79,16 @@ int s3virge_3d_enter(unsigned generation)
     return 0;
 }
 void s3virge_3d_leave(void) { assert(m.in_section); m.in_section = 0; ++m.leaves; }
+/* fx-gpuedges E1: fbdev's pin, taken outside every presenter section (fbdev.c fbdev_render3d_prepare_cancel). */
+int fbdev_render3d_prepare(uint32_t generation)
+{
+    assert(!m.in_section && !m.pinned && generation == 7);
+    if (m.prepare_error) return m.prepare_error;
+    m.pinned = 1; ++m.prepares;
+    m.close_pin_after = m.session_closes;
+    return 0;
+}
+void fbdev_render3d_prepared(void) { assert(m.pinned && !m.in_section); m.pinned = 0; ++m.prepareds; }
 const struct gpuhist_s3v_3d *s3virge_3d_session(void) { return session.planned ? &session : NULL; }
 int s3virge_3d_session_open(unsigned texture_bytes)
 {
@@ -102,7 +115,13 @@ int s3virge_3d_session_close(void)
     return 0;
 }
 struct gpuhist_dri_owner *s3virge_dri_current(void) { return m.owner_live ? &fake_owner : NULL; }
-int s3virge_3d_view_begin(void) { int e = step(); if (!e) ++m.views; return e; }
+int s3virge_3d_view_begin(void)
+{
+    int e = step();
+    assert(m.in_section);
+    if (!e) { ++m.views; if (m.pinned) ++m.pinned_views; }   /* fx-gpuedges E1: the claim is made under the pin */
+    return e;
+}
 int s3virge_3d_transfer(unsigned region, unsigned offset, void *buffer, unsigned bytes, bool write)
 {
     const struct gpuhist_s3v_3d *s = s3virge_3d_session();
@@ -216,7 +235,8 @@ static int call(struct ciuki_w32_render3d_args *a, void *data)
     if (window_client && a->kind == CIUKI_DRM_OPEN) return drm_dispatch(&svc, 50, a, data, a->bytes, &fb, true);
     return drm_model_dispatch(&svc, 50, a, data, &fb, true);
 }
-static void balanced(void) { assert(!m.in_section && !m.scopes && m.enters == m.leaves); }
+static void balanced(void)
+{ assert(!m.in_section && !m.scopes && m.enters == m.leaves && !m.pinned && m.prepares == m.prepareds); }
 static void up(int window)
 {
     const struct render3d_backend *b = s3virge_3d_backend();
@@ -473,8 +493,44 @@ static void stop_and_lost(void)
     puts("s3v adapter: stop closes the client like CLOSE; a busy presenter section leaves the session alone PASS");
 }
 
+/* fx-gpuedges E1: the OPEN section that claims the view runs inside the presenter's prepare step, the CLOSE section
+ * is followed by one more pin (the 2D rows re-planned without the claim), a refused pin refuses the OPEN with nothing
+ * done and never fails a CLOSE, and a stop's close takes no pin. */
+static void vram_bracket(void)
+{
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a, cl;
+    up(0);
+    a = args(CIUKI_DRM_OPEN, 0x77, 0, sizeof info);
+    assert(!call(&a, &info) && rec.open && m.views == 1 && m.pinned_views == 1 && m.prepares == 1);
+    balanced();
+    cl = args(CIUKI_DRM_CLOSE, 0x77, a.context, 0);
+    assert(!call(&cl, NULL) && !rec.open && m.session_closes == 1 && m.prepares == 2 && m.close_pin_after == 1);
+    balanced();
+    m.prepare_error = -EBUSY;
+    unsigned enters = m.enters;
+    a = args(CIUKI_DRM_OPEN, 0x77, 0, sizeof info);
+    assert(call(&a, &info) == -EBUSY && !rec.open && m.enters == enters && m.sessions == 1 && m.views == 1);
+    m.prepare_error = 0;
+    balanced();
+    a = args(CIUKI_DRM_OPEN, 0x77, 0, sizeof info);
+    assert(!call(&a, &info) && rec.open && m.pinned_views == 2 && m.prepares == 3);
+    m.prepare_error = -EBUSY;   /* the desktop is drawing: the CLOSE still ends the session */
+    cl = args(CIUKI_DRM_CLOSE, 0x77, a.context, 0);
+    assert(!call(&cl, NULL) && !rec.open && m.session_closes == 2 && m.prepares == 3);
+    m.prepare_error = 0;
+    balanced();
+    a = args(CIUKI_DRM_OPEN, 0x77, 0, sizeof info);
+    assert(!call(&a, &info) && rec.open && m.prepares == 4);
+    assert(!s3virge_3d_drm_stop() && !rec.open && m.session_closes == 3 && m.prepares == 4);   /* presenter held */
+    balanced();
+    puts("fx-gpuedges E1 s3virge: OPEN claims the view under the presenter's prepare pin, CLOSE re-plans the 2D rows "
+         "after the claim went, a refused pin refuses OPEN and never CLOSE, a stop takes no pin PASS");
+}
+
 int main(void)
 {
+    vram_bracket();
     lease_flow();
     open_failures();
     window_flow();

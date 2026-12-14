@@ -21,6 +21,7 @@ class ConsoleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=out) as directory:
             result=subprocess.run([program,directory],capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-followups8 CREATE_NO_WINDOW console',result.stdout)
         print(result.stdout,end='')
     def test_console_contracts(self):self.replay('address,undefined')
     def test_console_contracts_ubsan(self):self.replay('undefined')

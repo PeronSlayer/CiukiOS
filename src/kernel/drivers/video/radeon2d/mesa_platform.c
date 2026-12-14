@@ -679,7 +679,7 @@ int radeon_mesa_owner_prepare(uint32_t generation)
     struct vfs *vfs = NULL;
     volatile uint8_t *linear = radeon3d_owner_heap(generation, &heap, &engine, &vfs);
     const struct pci_func *pci = display_driver_owner();
-    if (!linear || !engine || !pci || platform.lost) return -ENODEV;
+    if (!engine || !heap.bytes || !pci || platform.lost) return -ENODEV;
     if (platform.engine && platform.owner.generation != generation) {
         if (platform.cp) return -EBUSY;
         platform.engine = NULL;
@@ -758,8 +758,30 @@ int radeon_mesa_owner_power(bool resume)
     if (e) lost();
     return e;
 }
-int radeon_mesa_owner_reserve(void *ctx) { (void)ctx; return platform.lost ? -EIO : 0; }
-void radeon_mesa_owner_unreserve(void *ctx) { (void)ctx; }
+int radeon_mesa_owner_reserve(void *ctx)
+{
+    struct radeon3d_device *d=ctx;
+    if(platform.lost)return -EIO;
+    int e=d && d->reserve ? d->reserve(d->memory.ctx) : 0;
+    if(e || !d || !d->reserve || !platform.engine)return e;
+    struct render3d_extent heap;struct radeon_engine *engine=NULL;struct vfs *vfs=NULL;
+    platform.linear=radeon3d_owner_heap(d->generation,&heap,&engine,&vfs);
+    if(!platform.linear || engine!=platform.engine || heap.first!=platform.heap.first || heap.bytes!=platform.heap.bytes) {
+        if(d->unreserve)d->unreserve(d->memory.ctx);
+        platform.linear=NULL;return -EIO;
+    }
+    return 0;
+}
+void radeon_mesa_owner_unreserve(void *ctx)
+{
+    struct radeon3d_device *d=ctx;
+    if(!d || !d->unreserve)return;
+    d->unreserve(d->memory.ctx);
+    if(platform.engine) {
+        struct render3d_extent heap;struct radeon_engine *engine=NULL;struct vfs *vfs=NULL;
+        platform.linear=radeon3d_owner_heap(d->generation,&heap,&engine,&vfs);
+    }
+}
 int radeon_mesa_owner_stop(void)
 {
     if (platform.cp) return -EBUSY; /* a live DRM client closes first */

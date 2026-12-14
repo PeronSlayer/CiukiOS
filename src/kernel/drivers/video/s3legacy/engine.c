@@ -66,7 +66,7 @@ bool s3_rect(const struct s3_device *s,const struct fb_rect *r)
 {
     return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 &&
         (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
-        (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height;
+        resident_heap_band(&s->resident,r->y,r->height,s->fb.height);
 }
 bool s3_cpu_ready(void *ctx) { return ((struct s3_device *)ctx)->cpu_safe; }
 unsigned s3_caps(void *ctx)
@@ -183,9 +183,100 @@ int s3_cursor_show(void *ctx,bool show)
     if (s->cursor_hidden) { s3_fault(s,"cursor_show_failed"); return -EIO; }
     return 0;
 }
+static uint32_t offscreen(void *ctx,uint32_t *first)
+{
+    struct s3_device *s=ctx;
+    if(!s->active || s->quarantined)return 0;
+    return resident_heap_rows(&s->resident,first);
+}
+static uint8_t *offscreen_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    struct s3_device *s=ctx;
+    if(!s->active || s->quarantined)return NULL;
+    return resident_heap_cpu(&s->resident,first,end,pitch);
+}
+/* Trio64 display start: byte offset / 4 in CR0C/0D, CR31.4:5 and
+ * CR51.0:1. Preserve every unrelated pitch/control bit. */
+static void display_start(struct s3_device *s,uint32_t offset)
+{
+    uint32_t base=offset>>2;
+    s->io.cr_write(s->io.ctx,0x0c,(uint8_t)(base>>8));
+    s->io.cr_write(s->io.ctx,0x0d,(uint8_t)base);
+    uint8_t value=s->io.cr_read(s->io.ctx,0x31);
+    s->io.cr_write(s->io.ctx,0x31,(uint8_t)((value&~0x30u)|((base>>12)&0x30u)));
+    value=s->io.cr_read(s->io.ctx,0x51);
+    s->io.cr_write(s->io.ctx,0x51,(uint8_t)((value&~3u)|((base>>18)&3u)));
+}
+static void panic_home(void *ctx)
+{
+    struct s3_device *s=ctx;
+    if(s->io.cr_read && s->io.cr_write)display_start(s,0);
+}
+static int wait_vblank(void *ctx)
+{
+    struct s3_device *s=ctx;
+    if(!s->active || s->quarantined)return -EOPNOTSUPP;
+    uint64_t start=s->io.now(s->io.ctx),last=start;
+    unsigned stalled=0;
+    for(unsigned phase=0;phase<2;phase++)for(;;) {
+        uint32_t value=s->io.read(s->io.ctx,0x83da,8);
+        if(value==255)return -EIO;
+        if(((value&8)!=0)!=(phase==0))break;
+        uint64_t now=s->io.now(s->io.ctx);
+        if(now-start>=80000 || (now<=last && ++stalled>=4096))return -ETIMEDOUT;
+        if(now>last){last=now;stalled=0;}
+        int e=s->io.delay(s->io.ctx,5);if(e)return e;
+    }
+    return 0;
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct s3_device *s=ctx;
+    if(!s->active || s->quarantined)return -EIO;
+    if(row && (!resident_heap_band(&s->resident,(int32_t)row,(int32_t)s->fb.height,0) ||
+        ((uint64_t)row*s->fb.pitch&7u)))return -EINVAL;
+    uint64_t offset=(uint64_t)row*s->fb.pitch;
+    if(offset>=0x400000u)return -EINVAL;
+    int e=s3_sync(s);if(e)return e;
+    display_start(s,(uint32_t)offset);
+    return wait?wait_vblank(s):0;
+}
+static int resident_release(void *ctx)
+{
+    struct s3_device *s=ctx;
+    if(!resident_heap_live(&s->resident))return 0;
+    int e=s3_sync(s);if(e)return e;
+    display_start(s,0);
+    e=wait_vblank(s);if(e)return e;
+    return resident_heap_release(&s->resident,s->cpu_safe);
+}
+static int write_rect(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct s3_device *s=ctx;
+    if(!s->active || s->quarantined)return -EIO;
+    if(!rows || !s3_rect(s,dst) || !s3_rect(s,clip) || clip->x<dst->x || clip->y<dst->y ||
+        (uint64_t)(uint32_t)clip->x+(uint32_t)clip->width>(uint32_t)dst->x+(uint32_t)dst->width ||
+        (uint64_t)(uint32_t)clip->y+(uint32_t)clip->height>(uint32_t)dst->y+(uint32_t)dst->height ||
+        stride<(uint64_t)(uint32_t)dst->width*(s->fb.bpp/8))return -EOPNOTSUPP;
+    uint32_t first=0,end=0,pitch=0;
+    uint8_t *map=clip->y<(int32_t)s->fb.height?s->fb.mapped:offscreen_cpu(s,&first,&end,&pitch);
+    (void)end;(void)pitch;
+    int e=s3_sync(s);if(e)return e;
+    if(!map) {
+        const uint8_t *source=(const uint8_t *)rows+(size_t)(clip->y-dst->y)*stride+
+            (size_t)(clip->x-dst->x)*(s->fb.bpp/8);
+        return resident_heap_upload(&s->resident,clip,source,stride,s->fb.bpp/8);
+    }
+    for(int32_t y=0;y<clip->height;y++)
+        memcpy(map+(size_t)(clip->y-(int32_t)first+y)*s->fb.pitch+(size_t)clip->x*(s->fb.bpp/8),
+            (const uint8_t *)rows+(size_t)(clip->y-dst->y+y)*stride+(size_t)(clip->x-dst->x)*(s->fb.bpp/8),
+            (size_t)clip->width*(s->fb.bpp/8));
+    s->io.drain(s->io.ctx);return 0;
+}
 int s3_stop(void *ctx)
 {
     struct s3_device *s=ctx;
+    int release_error=resident_release(s);if(release_error)return release_error;
     s->active=false;
     if (!hide(s)) { s3_fault(s,"cursor_hide_failed"); return -EIO; }
     int e=s3_sync(s); if (e) return e;
@@ -196,7 +287,9 @@ int s3_engine_init(struct s3_device *s)
 {
     s->ops=(struct accel_ops){.ctx=s,.sync=s3_sync,.copy_rect=s3_copy,.fill_rect=s3_fill,
         .cursor_set=s3_cursor_set,.cursor_move=s3_cursor_move,.cursor_show=s3_cursor_show,
-        .stop=s3_stop,.capabilities=s3_caps,.cpu_ready=s3_cpu_ready,.set_pause=s3_pause};
+        .stop=s3_stop,.capabilities=s3_caps,.cpu_ready=s3_cpu_ready,.set_pause=s3_pause,
+        .offscreen=offscreen,.offscreen_cpu=offscreen_cpu,.write_rect=write_rect,.flip=flip,
+        .wait_vblank=wait_vblank,.panic_home=panic_home,.resident_release=resident_release};
     if (!s->backend->firmware(s)) { s->reason="firmware_mode_unsupported"; return -EOPNOTSUPP; }
     s->saved_cr53=s->io.cr_read(s->io.ctx,0x53);
     if (s->saved_cr53==0xff) return -EOPNOTSUPP;

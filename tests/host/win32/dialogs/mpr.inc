@@ -92,7 +92,7 @@ static void mpr_password_script(HWND h,UINT why,UINT step)
     CHECK(!GetDlgItem(h,101)&&!GetDlgItem(h,105));
     CHECK(GetWindowLongA(GetDlgItem(h,104),GWL_STYLE)&ES_PASSWORD);
     if(!step){
-        char title[80];GetWindowTextA(h,title,sizeof(title));CHECK(!strcmp(title,mpr_italian?"Immissione password di rete":"Enter Network Password"));
+        char title[80];GetWindowTextA(h,title,sizeof(title));CHECK(!strcmp(title,mpr_italian?"Password di rete":"Enter Network Password"));
         CHECK(IsDlgButtonChecked(h,108)==1);SetDlgItemTextA(h,103,"owner");SetDlgItemTextA(h,104,"wrong");
         frame(mpr_italian?"mpr-password-masked-it":"mpr-password-masked");SendMessageA(h,WM_COMMAND,IDOK,0);
     }else if(step==1){

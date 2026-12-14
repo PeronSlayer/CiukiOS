@@ -18,6 +18,7 @@
  * FILE_FLAG_OVERLAPPED completes the call before returning, as Windows does.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include "io_status.h"
 extern int32_t k32_native_call(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t edx);
 extern int k32_native_std(HANDLE);
 extern int k32_path(const char *, char out[778]);
@@ -28,6 +29,7 @@ extern BOOL W32API ResetEvent(HANDLE);
 extern DWORD W32API WaitForSingleObject(HANDLE, DWORD);
 extern void W32API Sleep(DWORD);
 extern HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *, DWORD, DWORD(W32API *)(void *), void *, DWORD, DWORD *);
+extern BOOLEAN W32API RtlDllShutdownInProgress(void);
 extern BOOL W32API GetUserNameA(char *, DWORD *) __attribute__((weak));
 
 #define STATUS_PENDING 0x103u
@@ -270,6 +272,9 @@ static BOOL np_finish(uint32_t action, int32_t r, DWORD result, int more, DWORD 
   if (more) { SetLastError(ERROR_MORE_DATA); return 0; }
   return 1;
 }
+/* How long, in milliseconds by the tick clock, an overlapped call made during the process's DLL detach waits for its
+ * peer (np_io); a test hook. */
+DWORD k32_npipe_shutdown_ms = 2000;
 static BOOL np_io(int fd, uint32_t action, void *buffer, DWORD bytes, void *out, DWORD out_bytes, DWORD *done, OVERLAPPED *ov) {
   int kind = np_kind_of(fd);
   if (done) *done = 0;
@@ -302,6 +307,56 @@ static BOOL np_io(int fd, uint32_t action, void *buffer, DWORD bytes, void *out,
     action = CIUKI_NPIPE_READ;
     buffer = out;
     bytes = out_bytes;
+  }
+  /* fx-oopcom: ExitProcess's DLL_PROCESS_DETACH runs on the thread left
+   * after the others were terminated, holding the loader lock. A worker
+   * created now would wait for that lock in its DLL_THREAD_ATTACH and the
+   * caller for the worker: combase's detach revokes the process's class
+   * registrations at RPCSS through the ncalrpc pipe (Wine 10.0
+   * dlls/combase/combase.c DllMain, com_revoke_local_servers), so a COM
+   * server that ended inside a call never exited and its clients waited
+   * for ever. Wine completes pipe I/O without a user thread; here the
+   * detaching thread performs the operation itself and the OVERLAPPED
+   * completes synchronously, which overlapped callers accept (Microsoft
+   * Learn, "Synchronous and Asynchronous I/O"). A listen is aborted: no
+   * client will be served by an exiting process.
+   * fx-followups8 (fx-oopcom review finding 5): the wait for the peer is
+   * bounded (k32_npipe_shutdown_ms, polled without blocking). A detaching
+   * DLL that posts an overlapped read and waits for it with a timeout used
+   * to get its timeout when the worker thread never ran; with an unbounded
+   * synchronous read it would wait for a peer that may never answer. When
+   * the bound passes the operation is left pending, as that timed wait saw
+   * it (Internal stays STATUS_PENDING and no job exists, so nothing touches
+   * the caller's buffer later); a caller that waits without a limit is
+   * served by every peer that answers inside the bound, which is how
+   * combase's revoke at RPCSS completes. */
+  if (RtlDllShutdownInProgress()) {
+    if (action == CIUKI_NPIPE_LISTEN)
+      r = -125;
+    else {
+      /* Round 2 (review F3): a tick deadline (GetTickCount, unsigned difference: safe across the wrap), not a count
+       * of loop turns, each of which costs a Sleep(1) quantum and a syscall: the bound is k32_npipe_shutdown_ms. */
+      DWORD started = GetTickCount();
+      for (;;) {
+        int sent = 0;
+        r = np_blocking(fd, action, buffer, bytes, out, out_bytes, generation, CIUKI_NPIPE_NOWAIT, &result, &more, 0, &sent);
+        if (sent) {
+          /* A transaction's request went out (its reply is what pends): never send it twice. */
+          action = CIUKI_NPIPE_READ;
+          buffer = out;
+          bytes = out_bytes;
+        }
+        if (r != -11 || (DWORD)(GetTickCount() - started) >= k32_npipe_shutdown_ms)
+          break;
+        Sleep(1);
+      }
+      if (r == -11) {
+        SetLastError(ERROR_IO_PENDING);
+        return 0;
+      }
+    }
+    np_complete(ov, action, r, result, more);
+    return np_finish(action, r, result, more, done);
   }
   struct np_job *j = k32_alloc(sizeof(*j));
   int32_t copy = j ? k32_native_call(CIUKI_SYS_DUP, (uint32_t)fd, 0, 0) : -12;
@@ -530,7 +585,7 @@ BOOL k32_overlapped_result(OVERLAPPED *ov, DWORD *done, BOOL wait) {
   *done = (DWORD)ov->internal_high;
   if (status == STATUS_BUFFER_OVERFLOW) { SetLastError(ERROR_MORE_DATA); return 0; }
   if (status) {
-    SetLastError((status & 0xffff0000u) == 0xc0070000u ? (DWORD)status & 0xffffu : 31);
+    SetLastError(k32_io_error(status));
     return 0;
   }
   return 1;

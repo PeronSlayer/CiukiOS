@@ -43,6 +43,10 @@ struct fake_bus {
     bool aux, config_next, missing, stuck_ibf, stuck_obf, stalled, bad_selftest;
     bool wrong_aux, mixed, irq_reply, stop_stuck, selftest_reenable, bad_ack;
     bool loop_next, loop_untagged, sticky_translation, ignore_enable_config;
+    /* fx-e500in combined round: D2h echo, per-line IRQ delivery from the
+     * CTR's IRQ enables and the PIC mask, and the R17 shape (every command
+     * answered, no interrupt ever raised). */
+    bool loop_kbd_next, irq_lines, irq_dead_kbd, irq_dead_aux, loop_kbd_silent;
     bool ignore_enable_commands, drop_irq_config, unstable_config, missing_aux;
     bool final_obf, obf_after_ack, bad_selftest_status;
     bool silent_kbd_test, silent_aux_test, config_ack, t23;
@@ -60,6 +64,7 @@ struct fake_bus {
     uint32_t syn_model, syn_caps;
     bool resolution_next, rollback_bad, absolute, mode_mismatch, query_missing_once, burst_reply;
     unsigned missing_query_byte;
+    bool absent;                         /* fx-e500in: floating bus, every read FF */
 };
 static struct fake_bus hw;
 static void fake_reply_burst(struct fake_bus *b);
@@ -121,6 +126,7 @@ static uint8_t fake_read(void *arg, uint16_t port)
     struct fake_bus *b = arg;
     b->reads++;
     if (!(host_flags & 0x200) && !host_in_irq) irqoff_port_accesses++;
+    if (b->absent) return 0xFF;
     if (port == 0x64) {
         uint8_t status = b->status_base | ((b->stuck_ibf || b->now < b->ibf_until) ? 2 : 0);
         if (b->stuck_obf) return status | 1;
@@ -141,6 +147,7 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
     if (!(host_flags & 0x200) && !host_in_irq) irqoff_port_accesses++;
     struct fake_bus *b = arg;
     b->writes++;
+    if (b->absent) return;
     b->ibf_until = b->now + b->write_delay;
     if (port == 0x64) {
         if (data == 0xD1 || data >= 0xF0) b->resets++;
@@ -175,6 +182,7 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
             if (!b->silent_aux_test) fake_push(b, false, b->aux_test_reply, b->iface_delay);
             break;
         case 0xD3: b->loop_next = true; break;
+        case 0xD2: b->loop_kbd_next = true; break;
         case 0xD4: b->aux = true; break;
         default: CHECK(false); break;
         }
@@ -191,6 +199,12 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
         b->config_writes++;
         if (b->t23) b->status_base = b->config_writes == 1 ? 0x14 : 0x1C;
         if (b->config_ack) fake_push(b, false, 0xFA, b->controller_ack_delay);
+        return;
+    }
+    if (b->loop_kbd_next) {
+        b->loop_kbd_next = false;
+        CHECK(data == 0xA5);
+        if (!b->loop_kbd_silent) fake_push(b, false, data, 0);
         return;
     }
     if (b->loop_next) {
@@ -302,7 +316,19 @@ static void fake_pause(void *arg)
     if (!b->stalled) b->now += b->pause_step;
     if (b == &hw) {
         g_ticks = b->now;
-        if (b->irq_reply && host_handlers[1] && b->count && b->bytes[b->head].ready <= b->now) {
+        if (b->irq_lines && b->count && b->bytes[b->head].ready <= b->now) {
+            bool aux = b->bytes[b->head].status & 0x20;
+            unsigned line = aux ? 12u : 1u;
+            if ((b->config & (aux ? 2u : 1u)) && !(aux ? b->irq_dead_aux : b->irq_dead_kbd) && host_handlers[line] &&
+                !host_masked[line] && !(aux && host_masked[2])) {
+                uint32_t f = irq_save();
+                struct trap_frame tf = { .vector = 0x20 + line };
+                host_in_irq = true;
+                host_handlers[line](&tf);
+                host_in_irq = false;
+                irq_restore(f);
+            }
+        } else if (b->irq_reply && host_handlers[1] && b->count && b->bytes[b->head].ready <= b->now) {
             uint32_t f = irq_save();
             struct trap_frame tf = { .vector = 0x21 };
             host_in_irq = true;
@@ -574,6 +600,9 @@ static int checked_registry_release(int h, gen_t g)
 #define registry_release checked_registry_release
 #include "../../src/kernel/drivers/i8042.c"
 #undef registry_release
+/* fx-e500in: the activation owner's native-first answer (core/init.c). */
+static bool native_first_policy;
+bool drivers_input_native_first(void) { return native_first_policy; }
 
 static void fake_reply_burst(struct fake_bus *b)
 {
@@ -614,6 +643,7 @@ static void reset_native(void)
 {
     repeat_delay=1;repeat_speed=31;lock_leds=0;programmed_repeat=programmed_leds=~0u;keyboard_policy_requested=false;
     native_policy_override = false;
+    native_first_policy = false;
     i8042_fault_end();
     memset(native_storage, 0, sizeof(*native_storage));
     adapter = 0; generation = 0; loss_seen = 0;
@@ -885,6 +915,139 @@ static void test_native_failures(void)
     CHECK(host_masked[1] && host_masked[12] && pic_changes == pic_before + 2);
     CHECK(i8042_init() == -I8042_EIO && pic_changes == pic_before + 2);
     printf("i8042 native setup/timeout/quarantine: PASS\n");
+}
+
+/* fx-e500in: a loader platform match (CBI_F_INPUT_DETECTED) probes native
+ * first, as Linux probes the 8042 directly when no PnP node describes it.
+ * A working controller is used natively; one that does not answer is handed
+ * back (CTR restored, claims released) for the firmware input fallback. */
+static unsigned i8042_live_claims(void)
+{
+    unsigned live = 0;
+    for (unsigned i = 0; i < registry_count(); i++)
+        if (!strcmp(registry_get(i)->owner, "i8042") && registry_get(i)->state != RS_RELEASED) live++;
+    return live;
+}
+static void test_native_first(void)
+{
+    struct i8042_stats s;
+    /* Working 8042, no PNP0303/PNP0F13 inventory: native, one extra
+     * read-only presence stage before the unchanged fifteen. */
+    reset_native();
+    g_boot.flags = CBI_F_INPUT_DETECTED;
+    native_first_policy = true;
+    hw.irq_lines = true;
+    CHECK(!drivers_input_firmware() && !i8042_init());
+    i8042_snapshot(&s);
+    CHECK(s.active && !s.firmware && !s.handback && !s.quarantined && native_storage->init_count == 17);
+    struct i8042_init_record r;
+    CHECK(i8042_init_record(0, &r) && r.step == I8042_INIT_FLUSH && r.command == 0x00 && !r.result);
+    CHECK(i8042_init_record(1, &r) && r.step == I8042_INIT_FLUSH && r.command == 0xA7); /* AD,A7 group */
+    /* Combined round IN-1: the loopback raised IRQ1 (A5h untagged) and
+     * IRQ12 (5Ah tagged) before F4; the regular handlers came after it. */
+    bool proof = false;
+    for (unsigned i = 0; i < native_storage->init_count; i++)
+        if (i8042_init_record(i, &r) && r.step == I8042_INIT_IRQ_PROOF) {
+            proof = !r.result && r.command == 0xD3 && r.reply == 0x5A;
+            CHECK(i + 4 == native_storage->init_count); /* then F4 kbd, F4 aux, flush */
+        }
+    CHECK(proof && loop_hits[0] == 0 && loop_hits[1] == 1 && loop_byte[0] == 0xA5 && loop_byte[1] == 0x5A);
+    CHECK(strstr(init_logs[13], "step=irq_proof") != 0);
+    CHECK(i8042_live_claims() == 4 && !host_masked[1] && !host_masked[12]);
+    CHECK(host_handlers[1] == input_irq && host_handlers[12] == input_irq);
+    /* R17 (0.8 notebook input record, Armada E500): every command answered,
+     * no interrupt ever arrives. Without proof the boot would have no input;
+     * the loopback times out and the controller goes back to the firmware. */
+    reset_native();
+    g_boot.flags = CBI_F_INPUT_DETECTED;
+    native_first_policy = true;
+    hw.irq_lines = true; hw.irq_dead_kbd = hw.irq_dead_aux = true;
+    CHECK(i8042_init() == -I8042_ETIMEDOUT);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.quarantined && !s.active && !s.handback_error && i8042_live_claims() == 0);
+    CHECK(host_masked[1] && host_masked[12] && !host_handlers[1] && !host_handlers[12]);
+    CHECK(i8042_init_record(native_storage->init_count - 1, &r) && r.step == I8042_INIT_IRQ_PROOF &&
+          r.command == 0xD2 && r.result == -I8042_ETIMEDOUT);
+    CHECK(hw.keyboard_trace[hw.keyboard_sends - 1] == 0xF4); /* scanning re-enabled for the BIOS */
+    CHECK(hw.last_config == (s.initial_config & ~0x30u));
+    /* Keyboard interrupt fine, AUX interrupt dead (IRQ12 not routed). */
+    reset_native();
+    native_first_policy = true;
+    hw.irq_lines = true; hw.irq_dead_aux = true;
+    CHECK(i8042_init() == -I8042_ETIMEDOUT);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.active && i8042_live_claims() == 0);
+    CHECK(i8042_init_record(native_storage->init_count - 1, &r) && r.command == 0xD3 && loop_hits[0] == 0);
+    /* The controller ignores D2h (no echo at all): refused. */
+    reset_native();
+    native_first_policy = true;
+    hw.irq_lines = true; hw.loop_kbd_silent = true;
+    CHECK(i8042_init() == -I8042_ETIMEDOUT);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.active && i8042_live_claims() == 0);
+    /* The AUX echo comes back untagged, so it raises IRQ1, not IRQ12:
+     * the wrong line is refused at once, not trusted. */
+    reset_native();
+    native_first_policy = true;
+    hw.irq_lines = true; hw.loop_untagged = true;
+    CHECK(i8042_init() == -I8042_EIO);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.active && i8042_live_claims() == 0 && loop_hits[0] == 1 && !loop_hits[1]);
+    /* Without the platform match the stage does not exist (T23 unchanged). */
+    reset_native();
+    hw.irq_lines = true;
+    CHECK(!i8042_init() && native_storage->init_count == 15);
+    for (unsigned i = 0; i < native_storage->init_count; i++)
+        CHECK(i8042_init_record(i, &r) && r.step != I8042_INIT_IRQ_PROOF);
+    /* Floating bus (status FF): Linux i8042_controller_check "No controller
+     * found". No command is written; the claims are released, not pinned. */
+    reset_native();
+    g_boot.flags = CBI_F_INPUT_DETECTED;
+    native_first_policy = true;
+    hw.absent = true;
+    CHECK(i8042_init() == -I8042_ENODEV && !hw.writes);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.quarantined && !s.active && !s.handback_error && s.last_error == -I8042_ENODEV);
+    CHECK(native_storage->init_count == 1 && i8042_live_claims() == 0 && host_masked[1] && host_masked[12]);
+    CHECK(!host_handlers[1] && !host_handlers[12]);
+    int h = registry_claim(RES_PORT, 0x60, 0x61, "firmware-input", false);
+    CHECK(h >= 0 && registry_claim(RES_PORT, 0x64, 0x65, "firmware-input", false) >= 0);
+    /* OBF that never drains (stuck data): more than 16 bytes, no controller. */
+    reset_native();
+    native_first_policy = true;
+    hw.stuck_obf = true;
+    CHECK(i8042_init() == -I8042_ENODEV && !hw.writes);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.quarantined && i8042_live_claims() == 0 && s.drained == 16);
+    /* The controller answers but no keyboard does: the CTR read before the
+     * failure is restored with the interfaces enabled, then released. */
+    reset_native();
+    native_first_policy = true;
+    hw.missing = true;
+    CHECK(i8042_init() == -I8042_ETIMEDOUT);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.quarantined && !s.handback_error && i8042_live_claims() == 0);
+    CHECK(hw.last_config == (s.initial_config & ~0x30u) && !(hw.config & 0x30));
+    CHECK(!hw.resets && hw.keyboard_sends == 1);         /* only the unanswered F5 */
+    /* Keyboard scanning was disabled (F5 acknowledged) before the AUX failed:
+     * the handback re-enables it (F4) after restoring the CTR. */
+    reset_native();
+    native_first_policy = true;
+    hw.mouse_id = 2;
+    CHECK(i8042_init() == -I8042_EPROTO);
+    i8042_snapshot(&s);
+    CHECK(s.handback && !s.quarantined && !s.handback_error && i8042_live_claims() == 0);
+    CHECK(hw.keyboard_sends >= 4 && hw.keyboard_trace[hw.keyboard_sends - 1] == 0xF4);
+    CHECK(hw.last_config == (s.initial_config & ~0x30u));
+    /* Without the platform match (the T23 path) nothing changes: no presence
+     * stage, failure quarantines the claims. */
+    reset_native();
+    hw.missing = true;
+    CHECK(i8042_init() == -I8042_ETIMEDOUT);
+    i8042_snapshot(&s);
+    CHECK(s.quarantined && !s.handback && i8042_live_claims() == 4);
+    CHECK(i8042_init_record(0, &r) && r.step == I8042_INIT_FLUSH && r.command == 0xA7 && native_storage->init_count < 16);
+    printf("i8042 native-first: working 8042 native after the IRQ1/IRQ12 loopback proof, silent interrupts (R17), absent/stuck controller and device failures handed back, T23 path unchanged: PASS\n");
 }
 
 static struct i8042_init_record init_failure(enum i8042_init_step step, int result)
@@ -2001,10 +2164,11 @@ static void test_ps2_resync(void)
     /* Right held, then the next packet's header byte is lost (SMM read). */
     mouse_byte(native_storage, 0x0A, 100); mouse_byte(native_storage, 0, 100); mouse_byte(native_storage, 0, 100);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && e.value == 1);
-    mouse_byte(native_storage, 0x05, 110);   /* a delta byte: no sync bit */
+    /* fx-e500in: 0x15 (sign bit set) cannot be a button-only header. */
+    mouse_byte(native_storage, 0x15, 110);   /* a delta byte: no sync bit */
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && !e.value && !input_read(&e));
     CHECK(!native_storage->queue.stats.buttons && !native_storage->queue.native_buttons && native_storage->queue.stats.resync == resyncs + 1);
-    CHECK(strstr(last_log, "[input] ps2 resync reason=sync byte=05 pos=0 held=02"));
+    CHECK(strstr(last_log, "[input] ps2 resync reason=sync byte=15 pos=0 held=02"));
     mouse_byte(native_storage, 0x00, 110);
     CHECK(!input_read(&e));
     /* The next aligned packet reports the real buttons: a held button is pressed anew. */
@@ -2025,6 +2189,38 @@ static void test_ps2_resync(void)
     mouse_byte(native_storage, 0x08, 2100 + MOUSE_PACKET_GAP_MS + 1); mouse_byte(native_storage, 0, 2700); mouse_byte(native_storage, 0, 2700);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
     CHECK(strstr(last_log, "[input] ps2 resync") && !native_storage->queue.stats.buttons);
+    /* fx-e500in: a button-only packet without bit 3 (zero motion) is
+     * published, as Linux psmouse and SeaBIOS accept it. */
+    while (input_read(&e)) ;
+    mouse_byte(native_storage, 0x02, 3000); mouse_byte(native_storage, 0, 3000); mouse_byte(native_storage, 0, 3000);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && e.value == 1 && !input_read(&e));
+    mouse_byte(native_storage, 0x00, 3010); mouse_byte(native_storage, 0, 3010); mouse_byte(native_storage, 0, 3010);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && !e.value && !input_read(&e));
+    /* A lost header leaving a small delta (05) in its place: held until a
+     * following byte decides; the next real header (non-zero) rejects it
+     * and the hold ends before that header starts its own packet. */
+    unsigned before_resync = native_storage->queue.stats.resync;
+    mouse_byte(native_storage, 0x0A, 3020); mouse_byte(native_storage, 0, 3020); mouse_byte(native_storage, 0, 3020);
+    CHECK(input_read(&e) && e.code == INPUT_RIGHT && e.value == 1);
+    g_ticks = 3030;
+    mouse_byte(native_storage, 0x05, 3030); mouse_byte(native_storage, 0x00, 3030);
+    CHECK(!input_read(&e) && native_storage->queue.mouse_pos == 2);
+    g_ticks = 3040;
+    mouse_byte(native_storage, 0x0A, 3040);
+    CHECK(input_read(&e) && e.code == INPUT_RIGHT && !e.value && !input_read(&e));
+    CHECK(strstr(last_log, "[input] ps2 resync reason=nobit3 byte=0a pos=2 held=02"));
+    CHECK(native_storage->queue.stats.resync == before_resync + 1 && native_storage->queue.mouse_pos == 1);
+    mouse_byte(native_storage, 0, 3040); mouse_byte(native_storage, 0, 3040);
+    CHECK(input_read(&e) && e.code == INPUT_RIGHT && e.value == 1);
+    /* Motion in a bit-3-clear packet is never published. */
+    mouse_byte(native_storage, 0x08, 3050); mouse_byte(native_storage, 0, 3050); mouse_byte(native_storage, 0, 3050);
+    while (input_read(&e)) ;
+    g_ticks = 3060;
+    mouse_byte(native_storage, 0x01, 3060); mouse_byte(native_storage, 0x07, 3060);
+    CHECK(!input_read(&e) && native_storage->queue.mouse_pos == 1);  /* 07 is itself a candidate */
+    CHECK(strstr(last_log, "[input] ps2 resync reason=nobit3 byte=07 pos=1"));
+    mouse_byte(native_storage, 0x08, 3060); mouse_byte(native_storage, 0, 3060); mouse_byte(native_storage, 0, 3060);
+    CHECK(!input_read(&e) && !native_storage->queue.mouse_pos && !native_storage->queue.stats.buttons);
     puts("PS/2 resync (fx-rclick): lost sync byte, partial-packet timeout and gap end the device's holds; aligned packets restore them PASS");
 }
 static void test_usb_shared_queue(void)
@@ -2173,6 +2369,7 @@ static void test_power_resume(void)
 }
 #include "../../tests/host/i8042_dukekeys_test.inc"
 #include "../../tests/host/i8042_gamekeys_test.inc"
+#include "../../tests/host/i8042_stuckfire_test.inc"
 
 int main(int argc, char **argv)
 {
@@ -2180,7 +2377,8 @@ int main(int argc, char **argv)
     if(argc==2 && !strcmp(argv[1],"power-resume")){test_power_resume();return failures ? 1 : 0;}
     setvbuf(stdout,NULL,_IONBF,0);
     if(argc==2 && !strcmp(argv[1],"dukekeys")){test_dukekeys_physical();return failures ? 1 : 0;}
-    if(argc==2 && !strcmp(argv[1],"gamekeys")){test_gamekeys_queue();test_gamekeys_overrun();return failures ? 1 : 0;}
+    if(argc==2 && !strcmp(argv[1],"gamekeys")){test_gamekeys_queue();test_gamekeys_overrun();test_wormscrash_capacity();test_wormscrash_wire();return failures ? 1 : 0;}
+    if(argc==2 && !strcmp(argv[1],"stuckfire")){test_stuckfire_sources();test_stuckfire_physical();return failures ? 1 : 0;}
     if(argc==2 && !strcmp(argv[1],"g12-settings")){test_g12_preferences();return failures ? 1 : 0;}
     if (argc == 2) {
         if (!strncmp(argv[1], "input-", 6)) {
@@ -2198,6 +2396,7 @@ int main(int argc, char **argv)
     }
     test_policy_and_lifecycle();
     test_native_failures();
+    test_native_first();
     test_init_diagnostics();
     test_mouse_negotiation();
     test_extended_mouse_packets();
@@ -2222,6 +2421,10 @@ int main(int argc, char **argv)
     test_dukekeys_physical();
     test_gamekeys_queue();
     test_gamekeys_overrun();
+    test_wormscrash_capacity();
+    test_wormscrash_wire();
+    test_stuckfire_sources();
+    test_stuckfire_physical();
     i8042_fault_end();
     printf("i8042: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -12,6 +12,9 @@
 #include <unistd.h>
 void du_clip_event(const struct desk_clip_wire *w) { (void)w; }
 void du_clip_release(void) {}
+/* client.c binds the clipboard transport and records the observed sequence (fx-explorerperf r4) */
+void du_clip_bind(du_clip_transport fn, void *ctx) { (void)fn; (void)ctx; }
+void du_clip_observe(uint32_t sequence) { (void)sequence; }
 static const char *hlp_path,*chm_path;
 static pthread_mutex_t gate=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed=PTHREAD_COND_INITIALIZER;

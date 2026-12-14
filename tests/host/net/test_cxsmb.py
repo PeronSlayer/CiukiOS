@@ -57,6 +57,7 @@ class NetworkPasswordTests(unittest.TestCase):
         command = ['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-DDU_NETWORK_PASSWORD',
                    '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                    '-fno-sanitize-recover=all', '-pthread', '-Wl,--wrap=open',
+                   '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                    '-I'+str(ROOT/'src/kernel/include'), '-I'+str(ROOT/'apps/libdeskui'),
                    *[str(ROOT/p) for p in sources], '-o', str(OUT/'native-password')]
         print('COMMAND:', ' '.join(command), flush=True)

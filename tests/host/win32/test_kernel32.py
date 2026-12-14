@@ -81,6 +81,7 @@ class Kernel32Files(unittest.TestCase):
             result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS GetTickCount shared tick',result.stdout)
+            self.assertIn('PASS fx-safedisc round 6 GetTickCount from KUSER_SHARED_DATA',result.stdout)
 
     # fx-q3cpu round 2: the heap is Wine 10.0's heap.c; the host models the NT
     # virtual-memory services (heap_host_vm.c) and runs the production
@@ -162,7 +163,11 @@ class Kernel32Files(unittest.TestCase):
             if skip:   # an unrelated function between the lock bodies, left out whole
                 i=body.index(skip[0]);j=body.index(skip[1],i);body=body[:i]+body[j:]
             (out/name).write_text(body)
-        extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {','void *gl_alloc(','gl_lock.inc')
+        # fx-glfast (fast.h) added the per-thread fast-call records and their arming to the same span. The lock
+        # bodies keep them (gl_fast_revoke runs in every lock); fast_hold, fast_release and gl_fast_arm (the
+        # arming that needs a Mesa context) sit before the lock and are left out whole.
+        extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {','void *gl_alloc(','gl_lock.inc',
+                skip=('/* The calling thread\'s record, taking a free one','/* fx-q3mesa: the lock word'))
         # fx-syscolor's w32_gdi_system_brush sits between gdi_lock and gdi_unlock (it uses GDI objects).
         extract('sdk/win32/gdi32/objects.c','static volatile uint32_t lock_waiters;','static void init(void) {','gdi_lock.inc',
                 skip=('BOOL W32API w32_gdi_system_brush(','void gdi_unlock(int *unused) {'))
@@ -172,7 +177,7 @@ class Kernel32Files(unittest.TestCase):
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=all','-I'+str(out),
                 '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
-                str(ROOT/'tests/host/win32/lock_wake_test.c'),str(ROOT/'sdk/win32/ntdll/critical.c'),
+                '-I'+str(ROOT/'sdk/win32/opengl32'),str(ROOT/'tests/host/win32/lock_wake_test.c'),str(ROOT/'sdk/win32/ntdll/critical.c'),
                 str(ROOT/'sdk/win32/services/bytes.c'),'-pthread','-o',str(program)],check=True)
             result=subprocess.run([program],capture_output=True,text=True,timeout=120,
                 env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
@@ -285,6 +290,49 @@ class Kernel32Files(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS profile processes writers=2 updates=200',result.stdout)
 
+    def test_win_ini_default(self):
+        """fx-safedisc round 6: C:\\WINDOWS\\WIN.INI exists as Windows 98 Setup leaves it (the sections of the
+        Windows 98 Resource Kit, chapter 31), with nothing that contradicts what CiukiOS reports live: its MCI
+        table is mci.c's, [Mail] does not claim MAPI (no MAPI32), [intl]/[Desktop]/[FontSubstitutes] and
+        [Compatibility] carry no values. The image seeds it (mutable, outside the SFC baseline) and keeps the
+        same default read-only in /System/Win32, which updates refresh and profile.c reads while it is absent."""
+        import json, re
+        data=(ROOT/'assets/win32/WIN.INI').read_bytes()
+        text=data.decode('ascii')
+        self.assertTrue(text.endswith('\r\n') and '\n' not in text.replace('\r\n',''))
+        sections,current={},None
+        for line in text.split('\r\n'):
+            if not line or line.startswith(';'):continue
+            if line.startswith('['):current=line[1:-1];sections[current]=[];continue
+            self.assertIsNotNone(current,line);sections[current].append(line)
+        self.assertEqual(list(sections),['windows','Desktop','intl','fonts','extensions','mci extensions','files','Mail',
+                                         'embedding','FontSubstitutes','Compatibility'])
+        self.assertNotIn('c-dilla', {name.lower() for name in sections})
+        self.assertEqual(sections['windows'],['load=','run=','NullPort=None'])
+        for empty in ('Desktop','intl','fonts','extensions','files','Mail','embedding','FontSubstitutes','Compatibility'):
+            self.assertEqual(sections[empty],[],empty)
+        mci=(ROOT/'sdk/win32/audio/mci.c').read_text()
+        table=mci[mci.index('} extensions[] = {'):]
+        table=table[:table.index('};')]
+        pairs=re.findall(r'\{"(\w+)", "(\w+)"\}',table)
+        self.assertGreaterEqual(len(pairs),4)
+        self.assertEqual(sections['mci extensions'],[f'{a}={b}' for a,b in pairs])
+        image=(ROOT/'scripts/build_image.py').read_text()
+        self.assertIn('"/WINDOWS/WIN.INI": ROOT / "assets/win32/WIN.INI"',image)
+        self.assertIn('"/System/Win32/WIN.INI": ROOT / "assets/win32/WIN.INI"',image)
+        sfc=re.search(r'SFC_INCLUDE = \((.*?)\) \+ tuple',image,re.S).group(1)
+        prefixes=re.findall(r'"([^"]+)"',sfc)
+        self.assertFalse(any('/windows/win.ini'.startswith(p) for p in prefixes))     # mutable, as on Windows
+        self.assertTrue(any('/system/win32/win.ini'.startswith(p) for p in prefixes))  # the default: updated
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('k32_build_cd',ROOT/'scripts/build_cd.py')
+        build_cd=importlib.util.module_from_spec(spec);spec.loader.exec_module(build_cd)
+        config=json.loads((ROOT/'config/cd-components.json').read_text())
+        for path in ('/WINDOWS/WIN.INI','/System/Win32/WIN.INI'):
+            self.assertEqual(build_cd.assign(path,config['components'])['id'],'windows',path)
+            self.assertEqual(build_cd.assign(path,config['optional_components'])['id'],'windows',path)
+        self.assertIn('"C:\\\\System\\\\Win32\\\\WIN.INI"',(ROOT/'sdk/win32/kernel32/profile.c').read_text())
+
     def test_profile_parity_cases(self):
         out=ROOT/'build/host/win32/profile';out.mkdir(parents=True,exist_ok=True)
         program=out/'profile'
@@ -295,6 +343,9 @@ class Kernel32Files(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS profile first-match',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 profile records',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 WIN.INI default',result.stdout)
+        self.assertIn('PASS fx-safedisc round 10 C-DILLA profile defaults',result.stdout)
 
     def test_shell_save_final_close_publication_error(self):
         out=ROOT/'build/host/win32/close-save';out.mkdir(parents=True,exist_ok=True)
@@ -346,6 +397,7 @@ class Kernel32Files(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS kernel32 production VFS',result.stdout)
         self.assertIn('PASS fx-emptydrive administrator and Standard user',result.stdout)
+        self.assertIn('PASS fx-safedisc round 5 secdrv.sys',result.stdout)
         self.assertIn('PASS fx-gap61 change notification',result.stdout)
         self.assertIn('PASS fx-scinst file-fail records',result.stdout)
         self.assertIn('PASS fx-scrun file-fail records',result.stdout)
@@ -389,7 +441,8 @@ class Kernel32Files(unittest.TestCase):
     def test_f5_20a_kernel32_upper_entry_points(self):
         k32='sdk/win32/kernel32/'
         out=self._host('kernel32-upper',['tests/host/win32/kernel32_upper_test.c',
-            *[k32+n+'.c' for n in ('wide','paths','locale','message','upper','unsupported','console','text','time')]],
+            *[k32+n+'.c' for n in ('wide','paths','locale','message','upper','unsupported','console','text','time')],
+            'sdk/win32/ntdll/critical.c'],
             'PASS kernel32 upper checks=')
         for part in ('Unicode files paths profiles strings objects','SearchPath GetBinaryType ExpandEnvironmentStrings Win16 file API',
                      'NLS LCID names locale info code pages types dates times numbers','FormatMessage strings tables system inserts va_list allocation',
@@ -400,6 +453,39 @@ class Kernel32Files(unittest.TestCase):
         core=self._host('kernel32-core-upper',['tests/host/win32/kernel32_core_upper.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
             'PASS kernel32 core f5-20A named semaphore event mapping records',extra=('-pthread',))
         self.assertIn('PASS fx-inst-engines CreateFileMapping: SEC_COMMIT/RESERVE/NOCACHE/WRITECOMBINE split off', core)
+        # fx-safedisc round 6: an ordinary process sends one protection record
+        # (answered UNTRACED) and none after it; the traced build names them.
+        self.assertIn('PASS fx-safedisc round 6 KERNEL32 protection records (untraced): one record, then none', core)
+        traced=self._host('kernel32-core-upper-traced',['tests/host/win32/kernel32_core_upper.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
+            'PASS fx-safedisc round 6 KERNEL32 protection records (traced): mapping names, debug output, process, memory, context, invalid handle',
+            extra=('-pthread','-DK32_PROTECT_TRACED'))
+        self.assertIn('PASS kernel32 core f5-20A named semaphore event mapping records', traced)
+        # fx-safedisc round 7: NT-version processes get NT's OutputDebugString
+        # last error and WriteProcessMemory on their own execute pages.
+        for result in (core,traced):
+            self.assertIn('PASS fx-safedisc round 7 KERNEL32 NT version: OutputDebugString last error 2, WriteProcessMemory '
+                          'on own execute pages; Windows 98 answers kept', result)
+            # fx-safedisc round 8 (M1): the kernel writes those pages.
+            self.assertIn('PASS fx-safedisc round 8 KERNEL32 WriteProcessMemory: one kernel write, no protection query or change', result)
+
+    def test_fx_safedisc_r8_teb_thread_id(self):
+        """fx-safedisc round 8 (L4): the USER and GDI inline locks read the
+        thread id at FS:0x24 (w32/teb_thread.h); an i386 program compiles
+        w32/ntdll.h's offset asserts in target mode and runs those reads on
+        an FS-based TEB (an LDT descriptor, as i740_vendor/pe32.c)."""
+        out=ROOT/'build/host/win32/f5-20a';out.mkdir(parents=True,exist_ok=True)
+        program=out/'teb-thread'
+        subprocess.run(['clang','-m32','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            '-I'+str(ROOT/'apps/desktop'),'-I'+str(ROOT/'apps/libdeskui'),
+            str(ROOT/'tests/host/win32/teb_thread_test.c'),str(ROOT/'tests/host/win32/teb_thread_user32.c'),
+            '-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,timeout=60)
+        if result.returncode==77:
+            self.skipTest('no LDT on this host: '+result.stderr.strip())
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-safedisc round 8 TEB thread id: offset 0x24 asserted, u32_self and gdi_self read '
+                      'TEB.ClientId.UniqueThread through FS',result.stdout)
 
     def test_fx_bc_w16c_thunk_connect32(self):
         """fx-bc-w16c round 2: ThunkConnect32 reaches the process's Win16
@@ -476,8 +562,14 @@ class Kernel32Files(unittest.TestCase):
     def test_f5_20a_ntdll_native_registry_strings(self):
         nt='sdk/win32/ntdll/'
         out=self._host('ntdll-upper',['tests/host/win32/ntdll_upper_test.c',
-            *[nt+n+'.c' for n in ('native','registry','strings','path','divide')]],'PASS ntdll upper checks=',extra=('-pthread',))
+            *[nt+n+'.c' for n in ('native','registry','strings','path','divide','seh_try','exception')]],'PASS ntdll upper checks=',extra=('-pthread',))
         self.assertIn('PASS ntdll upper NT registry paths access rights dispositions close routing',out)
+
+    def test_fx_safedisc_r11_process_identity(self):
+        k32='sdk/win32/kernel32/'
+        self._host('kernel32-identity',['tests/host/win32/kernel32_identity_test.c',
+            k32+'toolhelp.c',k32+'environment.c',k32+'text.c'],
+            'PASS fx-safedisc round 11 Toolhelp facade and process parameters:')
 
     def test_d3d_condition_variables(self):
         out=self._host('d3d-condition',['tests/host/win32/d3d/condition.c',

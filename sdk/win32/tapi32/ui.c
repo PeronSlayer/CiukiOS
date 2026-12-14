@@ -30,9 +30,12 @@ static void put32(uint8_t *p, DWORD v) { for (unsigned i = 0; i < 4; i++) p[i] =
 static void text(struct tpl *t, const char *s) { do { if (t->at + 2 < TPL) put16(t->p + t->at, (uint8_t)*s); t->at += 2; } while (*s++); }
 static void begin(struct tpl *t, DWORD style, int cx, int cy, const char *title)
 {
+    /* DS_SETFONT 8 pt "MS Sans Serif", as the Windows 98 dialog and property-page templates: without it USER uses
+     * the bold System font for the whole dialog (upd13 self-test: bold body text in Install New Modem). */
     w32_fill(t->p, 0, TPL);
-    put32(t->p, style); put16(t->p + 14, (unsigned)cx); put16(t->p + 16, (unsigned)cy);
+    put32(t->p, style | DS_SETFONT); put16(t->p + 14, (unsigned)cx); put16(t->p + 16, (unsigned)cy);
     t->at = 22; text(t, title);
+    put16(t->p + t->at, 8); t->at += 2; text(t, "MS Sans Serif");
 }
 static void item(struct tpl *t, unsigned id, unsigned klass, DWORD style, int x, int y, int w, int h, const char *label)
 {
@@ -54,7 +57,7 @@ static void edit(struct tpl *t, unsigned id, int x, int y, int w) { item(t, id, 
 static void combo(struct tpl *t, unsigned id, int x, int y, int w, int editable)
 { item(t, id, COMBO, WS_TABSTOP | WS_VSCROLL | (editable ? CBS_DROPDOWN | CBS_AUTOHSCROLL : CBS_DROPDOWNLIST), x, y, w, 120, ""); }
 static void ok_cancel(struct tpl *t, int x, int y)
-{ item(t, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, x, y, 50, 14, "OK"); button(t, IDCANCEL, x + 56, y, 50, "Cancel"); }
+{ item(t, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, x, y, 50, 14, "OK"); button(t, IDCANCEL, x + 56, y, 50, W32_TEXT("Cancel", "Annulla")); }
 
 static void *state(HWND h) { return GetPropA(h, prop); }
 static void attach(HWND h, void *s) { SetPropA(h, prop, s); }
@@ -663,7 +666,7 @@ static void view_log(HWND owner, const struct tc_modem *m)
         char title[TC_NAME + 8]; tc_copy(title, sizeof(title), m->name); tc_append(title, sizeof(title), W32_TEXT(" log", " - registro"));
         begin(&t, DIALOG_STYLE, 300, 200, title);
         item(&t, V_TEXT, EDIT, WS_TABSTOP | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 6, 6, 288, 168, "");
-        item(&t, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 244, 180, 50, 14, "Close");
+        item(&t, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 244, 180, 50, 14, W32_TEXT("Close", "Chiudi"));
         DialogBoxIndirectParamA(instance(), (const DLGTEMPLATE *)buf, owner, view_proc, (LPARAM)text);
         tapi_free(buf);
     }
@@ -743,9 +746,9 @@ LONG tapi_modem_dialog(HWND owner, struct tc_modem *m, int persistent)
     item(&u, 0xffff, BUTTON, BS_GROUPBOX, 6, 74, 240, 74, W32_TEXT("Call preferences", "Preferenze di chiamata"));
     check(&u, M_WAIT, 14, 88, 200, W32_TEXT("&Wait for dial tone before dialing", "&Attendi il segnale di linea prima di comporre"));
     check(&u, M_CANCEL, 14, 106, 150, W32_TEXT("&Cancel the call if not connected within", "A&nnulla la chiamata se non connessa entro"));
-    edit(&u, M_CANCELSEC, 168, 104, 28); label(&u, 200, 106, 40, "secs");
+    edit(&u, M_CANCELSEC, 168, 104, 28); label(&u, 200, 106, 40, W32_TEXT("secs", "sec"));
     check(&u, M_IDLE, 14, 124, 150, W32_TEXT("Disconnect a call if idle for more &than", "Disconnetti se inattiva per pi\xf9" " &di"));
-    edit(&u, M_IDLEMIN, 168, 122, 28); label(&u, 200, 124, 40, "mins");
+    edit(&u, M_IDLEMIN, 168, 122, 28); label(&u, 200, 124, 40, W32_TEXT("mins", "min"));
     button(&u, M_ADVANCED, 176, 160, 70, W32_TEXT("Ad&vanced...", "A&vanzate..."));
     /* the pages edit a copy: Cancel leaves the caller's modem unchanged */
     struct tc_modem *copy = tapi_alloc(sizeof(*copy));
@@ -848,7 +851,7 @@ static void location_information(HWND owner)
     if (u.s && buf && !tapi_settings_load(u.s)) {
         struct tpl t = {buf, 0};
         begin(&t, DIALOG_STYLE, 250, 136, W32_TEXT("Location Information", "Informazioni sulla localit\xe0" ""));
-        label(&t, 8, 8, 234, W32_TEXT("Before you can make any phone or modem connections, Windows needs the following information about your current location.", "Prima di effettuare connessioni telefoniche o tramite modem, \xe8" " necessario fornire le seguenti informazioni sulla localit\xe0" " corrente."));
+        label(&t, 8, 8, 234, W32_TEXT("Before you can make any phone or modem connections, CiukiOS needs the following information about your current location.", "Prima di effettuare connessioni telefoniche o tramite modem, \xe8" " necessario fornire le seguenti informazioni sulla localit\xe0" " corrente."));
         label(&t, 8, 34, 160, W32_TEXT("What country are you in now?", "In quale paese ci si trova?")); combo(&t, I_COUNTRY, 8, 46, 160, 0);
         label(&t, 8, 64, 160, W32_TEXT("What area (or city) code are you in now?", "Qual \xe8" " il prefisso della localit\xe0" "?")); edit(&t, I_AREA, 176, 62, 60);
         label(&t, 8, 82, 160, W32_TEXT("If you dial a number to access an outside line, what is it?", "Se si compone un numero per accedere alla linea esterna, indicarlo:")); edit(&t, I_ACCESS, 176, 80, 60);
@@ -947,7 +950,7 @@ static intptr_t wizard_page(HWND owner, struct wizard *z, int page)
     struct tpl t = {buf, 0};
     begin(&t, DIALOG_STYLE, 280, 180, W32_TEXT("Install New Modem", "Installazione nuovo modem"));
     if (page == 0) {
-        label(&t, 10, 10, 260, W32_TEXT("Windows will now try to detect your modem. Before continuing, you should:", "Verr\xe0" " ora eseguito il rilevamento del modem. Prima di continuare:"));
+        label(&t, 10, 10, 260, W32_TEXT("CiukiOS will now try to detect your modem. Before continuing, you should:", "Verr\xe0" " ora eseguito il rilevamento del modem. Prima di continuare:"));
         label(&t, 20, 30, 250, W32_TEXT("1. If the modem is attached to your computer, make sure it is turned on.", "1. Se il modem \xe8" " collegato al computer, verificare che sia acceso."));
         label(&t, 20, 46, 250, W32_TEXT("2. Quit any programs that may be using the modem.", "2. Chiudere tutti i programmi che potrebbero usare il modem."));
         label(&t, 10, 70, 260, W32_TEXT("Click Next when you are ready to continue.", "Fare clic su Avanti quando si \xe8" " pronti per continuare."));
@@ -971,8 +974,8 @@ static intptr_t wizard_page(HWND owner, struct wizard *z, int page)
         label(&t, 10, 10, 260, W32_TEXT("Your modem has been set up successfully.", "Il modem \xe8" " stato configurato correttamente."));
         label(&t, 10, 30, 260, W32_TEXT("If you want to change these settings, double-click the Modems icon in Control Panel, select this modem, and then click Properties.", "Per modificare queste impostazioni, fare doppio clic sull'icona Modem del Pannello di controllo, selezionare il modem e fare clic su Propriet\xe0" "."));
     }
-    item(&t, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 160, 160, 54, 14, page == 4 ? "Finish" : W32_TEXT("&Next >", "&Avanti >"));
-    if (page != 4) button(&t, IDCANCEL, 220, 160, 54, "Cancel");
+    item(&t, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 160, 160, 54, 14, page == 4 ? W32_TEXT("Finish", "Fine") : W32_TEXT("&Next >", "&Avanti >"));
+    if (page != 4) button(&t, IDCANCEL, 220, 160, 54, W32_TEXT("Cancel", "Annulla"));
     z->page = page;
     intptr_t r = DialogBoxIndirectParamA(instance(), (const DLGTEMPLATE *)buf, owner, wizard_proc, (LPARAM)z);
     tapi_free(buf);
@@ -1005,7 +1008,7 @@ static int install_wizard(HWND owner)
             intptr_t a = wizard_page(owner, z, 3);
             if (a == IDCANCEL) goto done;
             chosen = a == IDOK;
-        } else MessageBoxA(owner, W32_TEXT("Windows did not find a modem attached to your computer. Select your modem from the list.", "Non \xe8" " stato trovato alcun modem collegato al computer. Selezionare il modem dall'elenco."), W32_TEXT("Install New Modem", "Installazione nuovo modem"), MB_OK | MB_ICONASTERISK);
+        } else MessageBoxA(owner, W32_TEXT("CiukiOS did not find a modem attached to your computer. Select your modem from the list.", "Non \xe8" " stato trovato alcun modem collegato al computer. Selezionare il modem dall'elenco."), W32_TEXT("Install New Modem", "Installazione nuovo modem"), MB_OK | MB_ICONASTERISK);
     }
     if (!chosen) {
         if (wizard_page(owner, z, 1) != IDOK) goto done;
@@ -1117,14 +1120,14 @@ LONG tapi_modems_dialog(HWND owner)
         begin(&t, PAGE_STYLE, 252, 218, "General");
         label(&t, 6, 8, 240, W32_TEXT("The following &modems are set up on this computer:", "Nel computer sono configurati i seguenti &modem:"));
         item(&t, G_LIST, LISTBOX, WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY, 6, 20, 240, 90, "");
-        button(&t, G_ADD, 6, 116, 60, "A&dd..."); button(&t, G_REMOVE, 70, 116, 60, W32_TEXT("Remo&ve", "Rimuo&vi")); button(&t, G_PROPS, 186, 116, 60, W32_TEXT("P&roperties", "P&ropriet\xe0" ""));
+        button(&t, G_ADD, 6, 116, 60, W32_TEXT("A&dd...", "&Aggiungi...")); button(&t, G_REMOVE, 70, 116, 60, W32_TEXT("Remo&ve", "Rimuo&vi")); button(&t, G_PROPS, 186, 116, 60, W32_TEXT("P&roperties", "P&ropriet\xe0" ""));
         item(&t, 0xffff, BUTTON, BS_GROUPBOX, 6, 140, 240, 56, W32_TEXT("Dialing preferences", "Preferenze di composizione"));
         item(&t, G_FROM, STATIC, 0, 14, 156, 226, 10, "");
         label(&t, 14, 168, 226, W32_TEXT("Use Dialing Properties to change how your calls are dialed.", "Usare Propriet\xe0" " - Composizione per cambiare il modo in cui vengono composte le chiamate."));
         button(&t, G_DIALPROPS, 156, 178, 84, W32_TEXT("Dialing &Properties", "Propriet\xe0" " - &Composizione"));
         struct tpl u = {d, 0};
         begin(&u, PAGE_STYLE, 252, 218, "Diagnostics");
-        label(&u, 6, 8, 240, W32_TEXT("Windows detected that the following ports are installed:", "Sono state rilevate le seguenti porte installate:"));
+        label(&u, 6, 8, 240, W32_TEXT("CiukiOS detected that the following ports are installed:", "Sono state rilevate le seguenti porte installate:"));
         item(&u, D_LIST, LISTBOX, WS_TABSTOP | WS_BORDER | WS_VSCROLL, 6, 20, 240, 120, "");
         button(&u, D_DRIVER, 6, 146, 60, W32_TEXT("Dri&ver", "Dri&ver")); button(&u, D_INFO, 70, 146, 60, W32_TEXT("&More Info...", "&Ulteriori informazioni..."));
         PROPSHEETPAGEA pages[2];

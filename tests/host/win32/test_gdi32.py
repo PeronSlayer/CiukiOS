@@ -165,7 +165,8 @@ class Gdi32Tests(unittest.TestCase):
         sources += [ROOT/'sdk/win32/gdi32/native_font.c', ROOT/'sdk/win32/services/bytes.c', ROOT/'sdk/libfont/font.c', HERE/'support.c', ROOT/'tests/host/win32/no_environment.c', HERE/'engine_test.c']
         cls.sources = sources
         cls.program = cls.out/'gdi-tests'
-        cls.flags = ['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-Wall','-Wextra','-Werror',
+        # fx-safedisc round 7: -DW32_LOCK_INLINE, the production GDI lock's inline fast path (gdi32/internal.h GDI_GUARD).
+        cls.flags = ['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-DW32_LOCK_INLINE','-O2','-g','-Wall','-Wextra','-Werror',
                      '-I'+str(ROOT/'sdk/win32/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),'-I'+str(ROOT/'src/kernel/include'),*freetype.includes()]
         subprocess.run(['clang', *cls.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all', *map(str,sources), str(cls.fontlib), '-pthread', '-o', str(cls.program)], check=True, env=cls.env)
 
@@ -174,6 +175,15 @@ class Gdi32Tests(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS',p.stdout)
         return p.stdout
+
+    def test_exact_backing_write_accounting(self):
+        binary=self.out/'accounting-tests'
+        sources=[s for s in self.sources if s != HERE/'engine_test.c']+[HERE/'accounting_test.c']
+        subprocess.run(['clang',*self.flags,'-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                        *map(str,sources),str(self.fontlib),'-pthread','-o',str(binary)],check=True,env=self.env)
+        result=subprocess.run([binary],capture_output=True,text=True,env=self.env,timeout=180)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        print(result.stdout,end='',flush=True)
 
     def test_rtl_layout(self): self.execute("rtl-layout")
 
@@ -213,6 +223,21 @@ class Gdi32Tests(unittest.TestCase):
         p = subprocess.run([str(scalar), 'costs'], capture_output=True, text=True, env=self.env, timeout=300)
         self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
         self.assertIn('PASS copyrows costs', p.stdout)
+        self.assertIn('PASS fx-hltrain copyrows 24-bit sources on 16-bit destinations:', p.stdout)  # fx-hltrain
+        self.assertIn('COST BitBlt-640x480-24-to-565', p.stdout)
+        # fx-hltrain round 2: text through clip rectangles (same binaries: the gdi_visible wrap proves "no per-pixel
+        # region test"; the scalar build prices it), and the census of requests that reach a per-pixel path.
+        p = subprocess.run([str(binary), 'text', str(FONT)], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS fx-hltrain round 2 text rows:', p.stdout)
+        p = subprocess.run([str(scalar), 'text-cost', str(FONT)], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS fx-hltrain round 2 text cost:', p.stdout)
+        print(p.stdout, end='')
+        p = subprocess.run([str(binary), 'slow'], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS fx-hltrain round 2 slow census:', p.stdout)
+        print(p.stdout, end='')
         print(p.stdout, end='')
 
     def test_colour_to_mono_key_in_source_encoding(self):
@@ -266,8 +291,8 @@ class Gdi32Tests(unittest.TestCase):
                         *map(str, sources), str(self.fontlib), '-pthread', '-o', str(binary)], check=True, env=self.env)
         p = subprocess.run([str(binary)], capture_output=True, text=True, env=self.env, timeout=500)
         self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
-        for line in ('PASS wineblt rops', 'PASS wineblt transfers', 'PASS wineblt mono', 'PASS wineblt overlap',
-                     'PASS wineblt alpha'):
+        for line in ('PASS wineblt rops', 'PASS fx-hlshell stretched ROP blits', 'PASS wineblt transfers',
+                     'PASS wineblt mono', 'PASS wineblt overlap', 'PASS wineblt alpha'):
             self.assertIn(line, p.stdout)
         print(p.stdout, end='')
 
@@ -332,6 +357,8 @@ class Gdi32Tests(unittest.TestCase):
                      'fonts: float widths, kerning, outline metrics, placement, PolyTextOut, EnumFontsW, resources, rasterizer',
                      'GDI32'):
             self.assertIn('PASS w32r4 '+line, p.stdout)
+        self.assertIn('PASS c35 EMF stock-object references', p.stdout)   # fx-pointprint c35
+        self.assertIn('PASS c36 SetDCBrushColor/SetDCPenColor in enhanced and Windows metafiles', p.stdout)   # fx-pointprint c36
         print('\n'.join(l for l in p.stdout.splitlines() if not l.startswith('XF ')))
 
     def test_legacy_dib(self): self.execute("legacy-dib")
@@ -344,11 +371,17 @@ class Gdi32Tests(unittest.TestCase):
     def test_dib_section_direct_writes_scan_bands_sections_masks_and_padding(self): self.execute('bitmaps')
     def test_logical_palette_static_colors_reserved_animation_and_notifications(self): self.execute('palettes')
     def test_shapes_strokes_and_flood_fill(self): self.execute('drawing')
+    def test_resident_primary_driver(self): self.execute('resident')
     def test_all_256_rops_independent_bit_oracle_overlap_and_allocation_failure(self): self.execute('rops')
     def test_concurrent_object_and_dc_lifetime(self): self.execute('concurrency')
     def test_reflections_clip_phase_mask_transparency_mono_conversion_and_pattern_origin(self): self.execute('transfers')
     def test_transactional_region_dc_oom_and_fixed_point_xform(self): self.execute('faults')
-    def test_quake3_display_caps_driver_formats_and_gamma_ramps(self): self.execute('quake3')
+    def test_quake3_display_caps_driver_formats_and_gamma_ramps(self):
+        # fx-hltrain: the USER mode query is made before GDI's lock (lock order USER -> GDI).
+        self.assertIn('PASS fx-hltrain GDI:', self.execute('quake3'))
+    def test_demoshield_display_dc_without_desktop_surface(self):
+        for mode in ('demoshield', 'demoshield-16', 'demoshield-565', 'demoshield-8'):
+            with self.subTest(mode=mode): self.execute(mode)
     def test_user32_borrowed_surface_defaults_child_origin_and_device_clipping(self): self.execute('child')
     def test_font_provider_metadata_extents_and_saved_stock_lifetime(self): self.execute('font-boundary')
     def test_freetype_cp1252_extent_alignment_dx_and_drawtext_layout(self): self.execute('text', FONT)
@@ -415,6 +448,8 @@ class Gdi32Tests(unittest.TestCase):
         self.assertIn('StretchDIBits=_StretchDIBits@52',definition)
         self.assertIn('CreateDIBSection=_CreateDIBSection@24',definition)
         self.assertIn('w32_gdi_surface_dc=_w32_gdi_surface_dc@20',definition)
+        self.assertIn('w32_gdi_surface_transaction=_w32_gdi_surface_transaction@8',definition)
+        self.assertIn('w32_gdi_surface_write_hook=_w32_gdi_surface_write_hook@8',definition)
 
     def test_scalar_o2_frame_costs(self):
         program = self.out/'gdi-benchmark'

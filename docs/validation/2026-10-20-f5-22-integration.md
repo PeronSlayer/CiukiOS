@@ -1,7 +1,7 @@
 # F5-22 integration corrections
 
 Research and implementation decisions for directive
-`docs/directives/f5-22-integration-fixes-2026-10-20.md`.
+`docs/directives/f5-22-integration-fixes-2026-10-20.md` (in git history).
 
 - [Tango upstream releases](https://tango.freedesktop.org/releases/) provide the
   pinned 0.8.90 family. Reuse `media-optical` from the existing deterministic

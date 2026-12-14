@@ -288,13 +288,59 @@ static void font_aperture(void)
     drain_and_destroy(&c,p);
     puts("i740: real vgaHW font/text buffers, aperture restoration, fresh snapshots and allocation balance PASS");
 }
+static void resident_frames(void)
+{
+    struct i740_model c;model_init(&c,16);struct xddx_services sv=model_services(&c);
+    struct xddx_pci pci=model_pci(0x8086,0x7800);struct xddx *p=NULL;
+    CHECK(!i740_port_open(&pci,&sv,NULL,0,&p));
+    struct xddx_layout l={16,16,640};struct xddx_mode m={640,480,60};
+    CHECK(!i740_port_enter(p,&l,&m));
+    CHECK(p->sv->physical_read && !p->fb_bytes); /* real PCI mapping table topology */
+    CHECK(i740_port_resident_rows(p,I740_RAM/c.pitch+1)==-95);
+    unsigned frame_map=32;
+    for(unsigned i=0;i<32;i++) if(p->maps[i].address==c.frame && p->maps[i].kind==XDDX_MAP_FRAMEBUFFER)frame_map=i;
+    CHECK(frame_map<32);
+    uint32_t mapped_bytes=p->maps[frame_map].bytes;
+    /* fx-gpuedges E6: a band the server refuses at the call that allocated it was never published: the
+     * area goes back to the framebuffer manager (xf86FreeOffscreenArea), so the manager's end, where the
+     * 3D planes start (i740_port_offscreen_end), is not held at the top of VRAM until the generation ends. */
+    unsigned first=0,end=0;
+    struct xddx_screen *xs=p->current;   /* XAA's cached mono pattern first, as the port allocates it */
+    xs->mono_pattern=xf86AllocateOffscreenArea(&xs->screen,8,1,8,NULL,NULL,NULL);CHECK(xs->mono_pattern);
+    const uint32_t before_end=xddx_fbman_end(p);
+    const unsigned mode_height=p->mode.height;
+    p->mode.height=65535;   /* the server refuses rows below the mode height: every band is refused */
+    CHECK(i740_port_resident_band(p,&first,&end)==-95 && !first && !end);
+    p->mode.height=mode_height;
+    const uint32_t refused_end=xddx_fbman_end(p);
+    CHECK(refused_end==before_end);   /* the refused area went back (before: held to the top of VRAM) */
+    CHECK(!i740_port_resident_band(p,&first,&end));CHECK(first>=480 && end>first+480);
+    CHECK(refused_end<=first*c.pitch && xddx_fbman_end(p)>=end*c.pitch);   /* before: refused_end>=end*pitch */
+    p->maps[frame_map].bytes=end*c.pitch-1; /* last byte lies outside this mapping */
+    CHECK(i740_port_resident_rows(p,end)==-95);
+    p->maps[frame_map].bytes=mapped_bytes;
+    p->maps[frame_map].kind=XDDX_MAP_REGISTERS;
+    CHECK(i740_port_resident_rows(p,end)==-95);
+    p->maps[frame_map].kind=XDDX_MAP_FRAMEBUFFER;
+    CHECK(!i740_port_resident_rows(p,end));
+    I740Ptr r=I740PTR(p->current->scrn);
+    CHECK((uint64_t)first*c.pitch>=r->CursorStart+1024u);
+    CHECK(!i740_port_fill(p,0,(int)first,8,4,0x55aa));CHECK(model_pixel(&c,3,first+2)==0x55aa);
+    CHECK(!i740_port_copy(p,0,(int)first,0,0,8,4));CHECK(model_pixel(&c,3,2)==0x55aa);
+    CHECK(i740_port_fill(p,0,(int)end-1,8,2,0)==-22);
+    CHECK(!i740_port_adjust_frame(p,first));
+    unsigned base=first*c.pitch/4;CHECK(c.cr[0x0c]==((base>>8)&255) && c.cr[0x0d]==(base&255));
+    i740_port_home(p);CHECK(!c.cr[0x0c] && !c.cr[0x0d] && c.cr[0x40]==0x80 && !c.cr[0x42]);
+    CHECK(!i740_port_resident_rows(p,0));CHECK(i740_port_adjust_frame(p,first)==-22);
+    drain_and_destroy(&c,p);
+}
 int main(void)
 {
     for(unsigned id=0;id<4;id++)for(unsigned format=0;format<5;format++) {
         static const unsigned bpp[]={8,16,16,24,32},depth[]={8,15,16,24,24};
         modes_and_pixels(bpp[format],depth[format],id&2?0x003d:0x8086,id&1?0x00d1:0x7800);
     }
-    attachment_and_reservations();failures();ddc_and_options();mode_switches();restoration();font_aperture();
+    attachment_and_reservations();failures();ddc_and_options();mode_switches();restoration();font_aperture();resident_frames();
     printf("i740 DDX: %u checks PASS\n",checks);
     return 0;
 }

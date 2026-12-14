@@ -1,6 +1,6 @@
 # fx-menuhold: keys typed while the Start menu loads
 
-Directive: `docs/directives/fx-menuhold.md`. Evidence: DOS calibration runs on beta-img10 (`43cc51c9`:
+Directive: `docs/directives/fx-menuhold.md` (in git history). Evidence: DOS calibration runs on beta-img10 (`43cc51c9`:
 `759ddcbe`, `15cbee8e`, `5b6b6bad`, `7769f30e`, `8f3d3b24`, `f086675a`) and beta-img9 (`acc-t23`
 `079d7832`, `1c42b8ae`, `b0443178`; passing `0004dd70`, `07a71eea`).
 

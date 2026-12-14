@@ -1,6 +1,6 @@
 # f2-39 launch measurement and host validation
 
-The directive is `docs/directives/f2-39-app-launch-latency.md`. Hardware
+The directive is `docs/directives/f2-39-app-launch-latency.md` (in git history). Hardware
 acceptance remains the lead's T23 measurement; host timings are models only.
 
 Sources checked before implementation (2026-10-12):

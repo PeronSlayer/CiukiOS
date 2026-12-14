@@ -62,6 +62,7 @@ static void parity_views(void)
     assert(!files_navigate(&app,"/Documents")); assert(widget(LIST)->view==DU_SMALL && app.model.sort==2 && app.model.descending);
     activate(20); assert(widget(LIST)->columns[1].width==211);
     frame("explorer-chosen-details"); settle();
+    files_destroy(&app);   /* fx-explorerperf: the window's views are written when the window ends, not at each change */
     struct fm_navigation *loaded=calloc(1,sizeof(*loaded)); assert(loaded);
     assert(!fm_navigation_load(&fake_vfs,loaded));
     struct fm_folder_view *saved=fm_folder_view(loaded,"/Documents",0); assert(saved->columns==29 && saved->sort==2 && saved->descending);
@@ -70,7 +71,7 @@ static void parity_views(void)
     int record=fake_lookup("/system/settings/files.navigation"); assert(record>=0);
     unsigned end=(unsigned)fake_nodes[record].meta.size; unsigned char old=fake_nodes[record].data[end-1];
     fake_nodes[record].data[end-1]=255; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL); fake_nodes[record].data[end-1]=old;
-    free(loaded); files_destroy(&app);
+    free(loaded);
     start("/Documents"); assert(widget(LIST)->view==DU_DETAILS && app.model.sort==2 && app.model.descending && widget(LIST)->columns[1].width==211);
     assert(widget(LIST)->column_count==4 && app.column_keys[1]==2);
     assert(!files_navigate(&app,"/Documents/Sub")); assert(widget(LIST)->view==DU_ICONS);

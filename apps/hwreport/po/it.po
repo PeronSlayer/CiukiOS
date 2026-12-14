@@ -83,7 +83,7 @@ msgstr "Rimossi prima del salvataggio: nomi di utenti, computer e reti, cartelle
 
 #: apps/hwreport/collect_ui.c
 msgid "personal file names, addresses, e-mail and chat names, typed text."
-msgstr "nomi di file personali, indirizzi, nomi e-mail e chat, testo digitato."
+msgstr "nomi di file personali, indirizzi postali e di posta elettronica, nomi di chat, testo digitato."
 
 #: apps/hwreport/collect_ui.c
 msgid "Program, module, symbol and shortcut names are kept, installed or portable."
@@ -172,7 +172,7 @@ msgid "Documents\\%s"
 msgstr "Documenti\\%s"
 
 #: apps/hwreport/collect_ui.c
-msgid "Cancelled. Nothing was saved."
+msgid "Canceled. Nothing was saved."
 msgstr "Annullato. Non è stato salvato nulla."
 
 #: apps/hwreport/collect_ui.c
@@ -221,7 +221,7 @@ msgid "Review the list, choose where to save, then click Save."
 msgstr "Controllare l'elenco, scegliere dove salvare, poi fare clic su Salva."
 
 #: apps/hwreport/collect_ui.c
-msgid "Cancelling..."
+msgid "Canceling..."
 msgstr "Annullamento in corso..."
 
 #: apps/hwreport/collect_ui.c
@@ -579,7 +579,7 @@ msgstr "Marchio: "
 
 #: apps/hwreport/report.c
 msgid "Device inventory unavailable\n"
-msgstr "Inventario dei dispositivi non disponibile\n"
+msgstr "Inventario delle periferiche non disponibile\n"
 
 #: apps/hwreport/report.c
 msgid "CPUID feature flags unavailable\n"
@@ -657,7 +657,7 @@ msgstr "compatibilità"
 
 #: apps/hwreport/report.c
 msgid "No devices reported\n"
-msgstr "Nessun dispositivo segnalato\n"
+msgstr "Nessuna periferica segnalata\n"
 
 #: apps/hwreport/report.c
 #, c-format
@@ -723,7 +723,7 @@ msgstr "Interrogazione del motore 2D non disponibile; vedere le associazioni\n"
 
 #: apps/hwreport/report.c
 msgid "Device: "
-msgstr "Dispositivo: "
+msgstr "Periferica: "
 
 #: apps/hwreport/report.c
 msgid "Network interface driver/type: "

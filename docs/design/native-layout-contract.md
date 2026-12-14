@@ -81,7 +81,7 @@ them. Physical session placeholders receive the same treatment. See
 | 9 `MUSIC` | `P/Music` | Music | `folder.music` / Musica | PROFILE | `OLD/Documents/Music` | MYMUSIC / Music | HKCU:My Music; - | data |
 | 10 `VIDEOS` | `P/Videos` | Videos | `folder.videos` / Video | PROFILE | `OLD/Documents/Videos` | MYVIDEO / Videos | HKCU:My Video; - | data |
 | 11 `DOWNLOADS` | `P/Downloads` | Downloads | `folder.downloads` / Download | PROFILE | - | - / Downloads | -; - | data |
-| 12 `START_MENU` | `P/Start Menu` | Start Menu | `folder.start_menu` / Menu Start | PROFILE | - | STARTMENU / StartMenu | HKCU:Start Menu; - | data |
+| 12 `START_MENU` | `P/Start Menu` | Start Menu | `folder.start_menu` / Menu Avvio | PROFILE | - | STARTMENU / StartMenu | HKCU:Start Menu; - | data |
 | 13 `USER_PROGRAMS` | `P/Start Menu/Programs` | Programs | `folder.user_programs` / Programmi | PROFILE | - | PROGRAMS / Programs | HKCU:Programs; - | data |
 | 14 `STARTUP` | `P/Start Menu/Programs/StartUp` | Startup | `folder.startup` / Esecuzione automatica | PROFILE | - | STARTUP / Startup | HKCU:Startup; - | data |
 | 15 `APPDATA` | `P/AppData` | Application data | `folder.appdata` / Dati applicazioni | PROFILE | - | - / - | -; - | data |
@@ -104,7 +104,7 @@ them. Physical session placeholders receive the same treatment. See
 | 32 `USER_DOS` | `P/Settings/DOS` | DOS state | `folder.user_dos` / Stato DOS | PROFILE | - | - / - | -; - | data |
 | 33 `SHARED` | `/CiukiOS/Shared` | Shared | `folder.shared` / Condivisi | PROGRAM | `/Windows/Profiles/All Users` | - / - | -; ALLUSERSPROFILE | data |
 | 34 `COMMON_DESKTOP` | `S/Desktop` | Desktop | `folder.common_desktop` / Desktop | PROGRAM | `/Windows/Desktop`, `/Documents/Desktop` | COMMON_DESKTOPDIRECTORY / PublicDesktop | HKLM:Common Desktop; - | data |
-| 35 `COMMON_START_MENU` | `S/Start Menu` | Start Menu | `folder.common_start_menu` / Menu Start | PROGRAM | `/Windows/Start Menu` | COMMON_STARTMENU / CommonStartMenu | HKLM:Common Start Menu; - | data |
+| 35 `COMMON_START_MENU` | `S/Start Menu` | Start Menu | `folder.common_start_menu` / Menu Avvio | PROGRAM | `/Windows/Start Menu` | COMMON_STARTMENU / CommonStartMenu | HKLM:Common Start Menu; - | data |
 | 36 `COMMON_PROGRAMS` | `S/Start Menu/Programs` | Programs | `folder.common_programs` / Programmi | PROGRAM | - | COMMON_PROGRAMS / CommonPrograms | HKLM:Common Programs; - | data |
 | 37 `COMMON_STARTUP` | `S/Start Menu/Programs/StartUp` | Startup | `folder.common_startup` / Esecuzione automatica | PROGRAM | - | COMMON_STARTUP / CommonStartup | HKLM:Common Startup; - | data |
 | 38 `COMMON_DOCUMENTS` | `S/Documents` | Documents | `folder.common_documents` / Documenti | SHARED | `/Documents` | COMMON_DOCUMENTS / PublicDocuments | HKLM:Common Documents; - | data |

@@ -402,12 +402,13 @@ class RepositoryInventoryTests(unittest.TestCase):
         self.assertIn("ciukigl-sis315.dll", reason)
         self.assertEqual(reason.count("host-model evidence only, no silicon run"), 4)
 
-    def test_intel_sources_and_installed_notices(self):
+    def test_intel_and_pointprint_sources_and_installed_notices(self):
         import build_image
         installed = set(build_image.desktop_license_payloads().values())
-        for name in ("libdrm-intel", "linux-i915-6.1.100"):
+        for name in ("libdrm-intel", "linux-i915-6.1.100", "pointprint-roots"):
             row = self.inventory["vendored"][name]
-            self.assertEqual((row["shipped"], row["source"]), ("binary", "CIUKIOS.TXZ"))
+            self.assertEqual((row["shipped"], row["source"]),
+                             ("data" if name == "pointprint-roots" else "binary", "CIUKIOS.TXZ"))
             for notice in row["notices"]:
                 self.assertIn(ROOT / notice, installed)
 

@@ -67,6 +67,8 @@ typedef struct {
   MSGBOXCALLBACK lpfnMsgBoxCallback;
   DWORD dwLanguageId;
 } MSGBOXPARAMSW;
+int W32API MessageBoxIndirectA(const MSGBOXPARAMSA *);   /* fx-pointprint c33: msgbox.c */
+int W32API MessageBoxIndirectW(const MSGBOXPARAMSW *);
 typedef struct {
   DWORD cbSize;
   RECT rcMonitor, rcWork;

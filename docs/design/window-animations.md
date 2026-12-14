@@ -2328,3 +2328,236 @@ sub-millisecond clock every figure of `[desktop] animate` and this line is exact
 - A restore out of the taskbar button and a maximise keep their slices (their image is not the window at its
   frame, or their hold covers the path from the button), and so do built-in windows' opens.
 - The pool keeps up to two 3 MiB buffers (1024x768x32) after the first motion.
+
+## 18. The boost from the motion's start (fx-animprep, 2026-12-01)
+
+Trial machine, update upd12z, boot 99 (private log read in place): the owner's Files open took 925 ms from the click
+to the window, 226 ms of them in the present, and the open's preparation took 206 ms (`prep_us`) for a 776x557 window.
+The preparation (the image, the hold and its staging; for this box the hold kept its rows in video memory and
+uploaded the window image there with the CPU-replayed WRITE, 128 ns a pixel, about 55 ms) ran at the desktop's
+ordinary priority while the new Files process was still starting at the same level. Section 17.3 asks for the frame
+boost only after that preparation (`desk_animation_boost`, the first motion turn).
+
+- **What changed.** `client.c animation_start_held` asks for the boost when the motion starts (`animation_boost_click`,
+  same rate limit and refusal handling as `desk_animation_boost`), so the preparation itself runs at `SCHED_HIGH`. A
+  start that runs no motion leaves the boost to the next turn's `desk_animation_boost`, which ends it.
+- **Considered and not taken in this round.** Committing such an open as rows instead of the video-memory hold
+  (no upload in the first turn): in the host twin (`deskaccel_test.c` `animsmooth`, case `open-files-766x550`) the
+  commit then presents 1.7 MB through the CPU in one frame (21.7 ms against 8.4 ms, the refresh missed). The upload
+  in slices during the motion is a later round. Notes for it: the rows presented within a refresh, the motion
+  frames' spare time (about 40 ms over a 13-frame open in the twin), and the rest of the image presented as rows at
+  the commit.
+- **Verification.** `tests.host.desktop.test_deskaccel` (9 tests, every animsmooth case on time),
+  `test_deskopen`, `test_desktop`; the trial record `prep_us` of the next Files open is the measure.
+
+## fx-animhw2: completion work after the decoration ends
+
+Research checked on 2026-12-03: Microsoft's [DrawAnimatedRects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawanimatedrects)
+specifies caption motion; [ANIMATIONINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-animationinfo)
+specifies the animation preference. Neither specifies a frame count or makes a
+synchronous presenter interruptible. The supplied Windows 98 Resource Kit,
+`wrkc28_4.htm:37–55` and `wrkc28_8.htm:73–94`, describes background shell
+threads and the DIB engine/minidriver division. The preserved upstream
+[Savage 2.3.9](https://xorg.freedesktop.org/releases/individual/driver/xf86-video-savage-2.3.9.tar.bz2)
+`src/savage_exa.c:352–459` requires queue admission for copies and synchronization
+before CPU uploads; these requirements remain. Online retrieval of the upstream
+archive and source mirrors was unavailable; the repository copy was read.
+
+Repository inspection found that the ordinary redraw after a motion ended
+called `hold_commit` or `hold_commit_sprite`, both of which drained staging and
+uploads without a budget. A late client repaint could therefore turn the final
+frame into a whole-window composition. The drain was also absent from
+`frame_stage_ns`, so the worst-frame stage breakdown could not explain it.
+
+The ordinary end-of-motion path must continue bounded offscreen staging, keep
+the frozen region unpublished, and commit on a separate frame after staging
+and upload finish. Its elapsed staging and upload work belongs in the stage
+statistics. Explicit finish/arrange retains its existing synchronous
+cancellation contract. Interruption paths that drain a hold synchronously
+must also account for that work. This bounds the
+amount of composition entered per service slice; it does not preempt a single
+adapter call, allocation, or scanline. Continuous producer invalidation and
+presenter contention still require separate evidence. In particular this source
+defect is not proof of the cause of the trial's 51,091 us folder commit, and it
+does not explain the GL window's 24,365 us present.
+
+A closing hold can already expose parts of its staged scene. Completion
+slices must publish changes to those exposed pixels in the same frame and
+reserve their copy/present work as well as composition. Only unrevealed
+parts stay frozen. The original delayed-fence/replacement pixel oracle must
+remain green; hiding all completion damage would leave stale pixels after
+a replacement motion.
+
+A prepared close replacing an opening's final queued GPU frame has no
+closing revealed-region proof: the GPU has just overwritten the opening's
+frozen image on scanout. It retains its existing immediate prepared-scene
+commit; deferring it against that old frozen image is invalid. The delayed
+fence/revocation/replacement battery checks both its pixels and its existing
+one-refresh recovery limit. This exception does not waive limits for an
+ordinary dirty closing hold with a valid revealed-region proof.
+
+The static 320x240 replay also exposed a separate rounding/pacing defect:
+near the end of easing, two samples can have the same integer geometry. The
+wake policy skipped a whole refresh, passing over the next distinct pixel
+and producing a 29.715 ms completed-motion gap despite sub-refresh draws.
+When a sampled motion has no damage, search the next refresh for its next
+distinct geometry/alpha at the poll clock's 1 ms resolution (at most 17 pure
+placement probes), and wake there or at the motion's end. Do not redraw a
+duplicate image, shorten the path, or relax the cadence gate. The host loop
+must use the same production wake function in its no-redraw turn too; the
+frozen parent's adapter retains its original wake policy.
+
+`animate-worst`, emitted after motion completion beside `animate-time`, ties
+the longest completed frame's monotonic start, wall duration, process CPU
+time, longest synchronous adapter call and opcode, scene pixels, RAM-copy
+bytes and scanout bytes together. These are measurements from that frame,
+not maxima independently selected across the motion. Process CPU time can
+include other desktop threads and is not a measurement of one blocked
+thread. Timing remains active through the final commit's presenter calls.
+IPC budgets remain in force while completion staging owns the held region.
+
+## 19. Window changes without animation within the refresh (fx-animoff, 2026-12-07)
+
+Owner decision of 2026-12-06 11:25 (directive `docs/directives/fx-animoff.md`):
+with window animations off, and for the other changes shown without a motion,
+no frame may compose more than the per-refresh budget (`DESK_HOLD_FRAME_NS`,
+13/16 of the refresh). Before this change each of these was composed whole in
+one frame (host model, 100 ns a composed pixel): a 760x520 open 52-55 ms at
+1280x1024, a minimise, restore or close 47-48 ms, a maximise 74-125 ms, a raise
+44-46 ms, a lost screen 79 ms (1024x768) and 131 ms (1280x1024).
+
+### 19.1 Sources (researched 2026-12-07)
+
+- WM_NCPAINT: "The DefWindowProc function paints the window frame."
+  <https://learn.microsoft.com/en-us/windows/win32/gdi/wm-ncpaint>
+- WM_PAINT: "The system sends this message when there are no other messages
+  in the application's message queue." <https://learn.microsoft.com/en-us/windows/win32/gdi/wm-paint>
+- The WM_PAINT Message: "The system can also send WM_NCPAINT and
+  WM_ERASEBKGND messages to the window procedure before BeginPaint returns."
+  <https://learn.microsoft.com/en-us/windows/win32/gdi/the-wm-paint-message>,
+  <https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-erasebkgnd>,
+  <https://learn.microsoft.com/en-us/windows/win32/gdi/invalidating-the-client-area>
+- SetWindowPos: without SWP_NOCOPYBITS "the valid contents of the client area
+  are saved and copied back into the client area"; a change of Z order
+  invalidates what it uncovers. <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos>
+- ShowWindow and SystemParametersInfo (SPI_SETANIMATION) say nothing about the
+  order of painting. <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow>,
+  <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa>
+- Windows 98 Resource Kit (`build/rskt`): no statement on repaint order;
+  User.exe/User32.exe provide the user interface (`wrkc05_3.htm`), the display
+  path is the DIB engine and minidriver (`wrkc24_3.htm`). Section 9.2 above
+  already recorded that it has nothing on animation and paint order.
+
+So Windows 98 with animations off shows a window that opens, is restored or
+raised as its frame first (the non-client area, painted by DefWindowProc in
+the same message turn as the change) and then its client area, erased and
+painted when the program's queue is idle, from what the program draws; a
+window that disappears leaves an invalid region that each window under it
+repaints the same way. On a slow machine that is a visible top-down fill;
+nothing is shown that is not either the old screen or the new scene.
+
+### 19.2 Design
+
+- **Debt in Windows' order** (`compositor.c desk_completion_owe_framed`): the
+  change is damage as before, and what lies outside the frames of the
+  windows concerned is owed (`completion_owe`) from its top row. The frame
+  (outer box less client area) is composed in the change's own frame; the
+  client area is paid by `completion_pay` in raster order within the budget.
+  Used by animations off (`client.c animation_off`, from
+  `animation_start_held`, and `desk_animate_close` for a window without an
+  animation) and by the raise (`desk_stack_damage`).
+- **Raster order across boxes** (`completion_ration_to`): owed boxes are
+  served by their top row and nothing below the first row a box leaves
+  unpaid is admitted. Round 8 served them in list order, and a narrower box
+  lower down could be painted before the rows above it.
+- **Raise** (`input.c desk_focus`): the whole outer box of the raised window
+  is no longer damaged (also on a click into the focused window);
+  `desk_stack_damage` repaints the overlaps whose order changed (the
+  SetWindowPos rule), and for a window carried by the screen copy in the
+  same refresh also the overlap at its old place and where the copy puts it.
+  The whole-window damage had hidden a missing invalidation: the About
+  window's mouse and access-key paths moved the default-button frame and
+  the focus ring (`about_focus`) without damage, and the window-model fuzz
+  (engine mode, run 1 step 150) found the stale button frame once a click
+  no longer repainted the window. `about_set_focus` (`about_ui.inc`) now
+  damages the tab strip and the command buttons when the focused control
+  changes (Windows: a control that changes its look invalidates itself).
+- **Moves**: a move by copy is kept unless damage added after the copy was
+  planned meets what it carries (`client.c desk_move`); a window not yet
+  shown (CREATE_WINDOW's cascade) damages nothing; a motion's window image
+  is a copy occluder (`copy_region`) instead of dropping the copy.
+- **Lost screen at rest** (`completion_repair_begin/_end`): outside a motion,
+  hold, reveal, screen saver, magnifier, flip or lease, the whole screen is
+  owed from row 0 and repaired as debt; the generation mark (the kernel's
+  mode confirmation, `display.c display_frame_complete`) is kept over the
+  strips and the frame after the repair is one present call of the whole
+  output, as round 11 did after LOGON's reveal strips. During a motion or a
+  hold rule 6 is kept (one whole frame).
+
+### 19.3 Measurements (host, 100 ns a composed pixel; `deskopen_test.c` animoff-*)
+
+| Change | HEAD 924fbebf5 | fx-animoff |
+| --- | --- | --- |
+| 760x520 open, 1280x1024 / 1024x768 | 52,963 / 51,795 us, 1 frame | 6 frames, max 9,500 us |
+| minimise / restore | 48,265 / 47,097 us | 6 frames, max 9,533 us |
+| maximise / restore from maximised | 125,184 / 73,932 us | 14 / 9 frames, max 9,541 us |
+| close (desktop / program) | 47,319-48,265 us | 6 frames, max 9,539 us |
+| raise of a 760x520 window | 44,729-46,076 us | 5 frames, max 9,506 us |
+| drag of the focused window clicked every refresh | 12 of 12 moves without copy, 43,788 us | 12 copies, max 8,720 us |
+| lost screen at rest | 78,643 / 131,072 us | 9 / 15 frames, max 9,523 us |
+| stress, animations off (12 seeds) | 35-60 frames over the refresh | 0-2 over the refresh |
+
+The stress frames still over the refresh are a drag step in the same refresh
+as another window's open, close or minimise (the move's ring and the copy
+are composed whole, `completion_pay`'s guaranteed quarter beside them) and
+whole-window program repaints, which are composed whole as before.
+
+### 19.4 Round 2: what a close or a minimise uncovers (ship review of c907edbca)
+
+Sources: pixman 0.46.4 (`build/external/pixman-0.46.4/pixman/pixman-region.c`):
+a region operation that cannot allocate calls `pixman_break` (`:466-474`),
+which frees the region's data, sets its extents to the empty box and returns
+FALSE; `pixman_region32_subtract` (`:2032`) reports it the same way. The
+desktop's regions come from a fixed pool of at most 512 rectangles
+(`compositor.c` `region_malloc`), so an ignored failed subtract leaves an
+empty region. The Windows reading is unchanged (§19.1: WM_NCPAINT with the
+change, WM_PAINT when the queue is idle).
+
+Decisions (`compositor.c` `desk_completion_owe_framed`, `completion_ration_to`):
+
+- The frames composed with a close or minimise (every uncovered window's)
+  are priced with box arithmetic before any region is built, front-most
+  first, and stop at half of `DESK_HOLD_FRAME_NS` at the debt's rate (the
+  rate `completion_pay` sizes the debt's first share with). The frames left
+  over are owed with the rest and painted from the top with their client
+  areas. The frame of the one window an open, restore or raise names is
+  always composed with the change (USER's WM_NCPAINT to that window), as in
+  round 1.
+- The owed region stops at 16 rectangles (half the 32-box debt list), and a
+  failed subtract keeps what was owed before it. With the cost cap above
+  both are defensive: the debt's rate is never below the default
+  (`completion_pay`'s "dearer of the kept rate and the default", whose kept
+  measurement is normalised to `DESK_COMPLETION_MEASURED_PX`), so the cost
+  cap binds first in every measured case.
+- The debt's boxes that begin on the same row are admitted together, as
+  many rows as the share pays across the band's width (at least one row of
+  each while it lasts), and the service cursor stays at the first row left
+  unpaid. Round 1 painted a narrow box beside a window to its full height,
+  or moved the cursor past the top of a neighbouring client area, which then
+  waited for the wrap (6 refreshes).
+
+Measured (host, 100 ns a composed pixel; `deskopen_test.c` animoff-uncover
+and the review's probes):
+
+| Change | c907edbca | Round 2 |
+| --- | --- | --- |
+| close / minimise of a (W-40)x(H-120) window over ten 600x420 windows, 1280x1024 | 122,285 / 120,846 us, 1 frame | 14 frames, max 9,545 us |
+| the same, 1024x768 | 36,534 / 33,224 us | 8-9 frames, max 9,600 us |
+| close / minimise of an 1100x700 window over two windows side by side | 7-8 frames out of order (a gap of up to 683 rows) | 0 out of order, max 9,728 us |
+| the same at 400 ns a pixel (rate learnt), 1024x768 | 26,377 us, 26 frames out of order | 33 frames, max 9,420 us |
+| a drag beside the minimise over ten windows | 1 move without copy, 122,285 us (1280x1024); 39,778 us (1024x768) | 12 copies, max 9,540 us |
+| animations-off stress (review probe), worst frame | 54-81 ms (seeds 4, 5, 16) | 17-23 ms |
+
+Not covered: an open, restore or raise of a large window on a slow machine.
+Its own frame is composed with the change at any rate (at 400 ns a pixel the
+frame of a 1100x700 window alone is 16 ms).

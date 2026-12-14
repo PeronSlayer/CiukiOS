@@ -198,11 +198,11 @@ static void installed_on_trial_machine(void)
     bool retained=true;
     fresh(76); put(KEY,"accel=attempt\n");
     next_boot(false,HD_EVENT_NONE,"[blackbox] [hangdiag] phase=restart detail=- event=none ms=16259671\n");
-    assert(!prepare_prod(&retained) && !retained && !size_of(KEY) && record_is(1,0,ARMED));
-    assert(logged("[accel] attempt rearmed driver=s3savage pci=5333:8c2e failures=1 limit=2 blamed=0 task=- cleared=1"));
+    assert(!prepare_prod(&retained) && !retained && !size_of(KEY) && !size_of(RECORD));
+    assert(logged("decision=retry reason=reset_without_display_fault"));
     savage_begin(); savage_clear();
-    assert(record_at(1,0,ACTIVATED,77));
-    puts("installed on the trial machine: the retained boot-73 marker counts once (failures=1) and the Savage attempt runs again PASS");
+    assert(!size_of(RECORD));
+    puts("installed on the trial machine: the retained marker after an orderly session re-arms without counting a display failure PASS");
 }
 /* 3. Two consecutive failed boots (a hang: no panic record) disable the
  * driver until a user retry; the disabled state writes nothing. */
@@ -219,7 +219,7 @@ static void two_failures(void)
     assert(logged("[accel] attempt retained driver=s3savage"));
     assert(!prepare_prod(&retained) && retained);      /* same boot: still off */
     unsigned writes_before=writes, truncates_before=truncates;
-    next_boot(false,HD_EVENT_NONE,0);
+    next_boot(false,HD_EVENT_LOCKUP,0); /* fault evidence still present */
     assert(!prepare_prod(&retained) && retained && writes==writes_before && truncates==truncates_before);
     assert(logged("[accel] attempt disabled driver=s3savage pci=5333:8c2e failures=2 limit=2 since_boot=12"));
     /* Control Panel / ciuki-accel retry: marker and record cleared, request consumed. */
@@ -330,7 +330,7 @@ static void same_boot_and_scope(void)
     /* A legacy shared marker (an older build) is a declared leftover too. */
     fresh(70); retry_mode=true; legacy("accel=attempt\n");
     next_boot(false,HD_EVENT_NONE,0);
-    assert(!prepare_prod(&retained) && !retained && !size_of(LEGACY) && record_is(1,0,ARMED));
+    assert(!prepare_prod(&retained) && !retained && !size_of(LEGACY) && !size_of(RECORD));
     retry_mode=false;
     puts("scope: this boot's failure stays retained until the next boot, a marker begun this boot is not a leftover, "
          "3D-only markers never count, the legacy shared marker counts as the driver's PASS");
@@ -608,7 +608,7 @@ static void family_sessions(void)
     assert(session_begin() && size_of(FAMILY));
     assert(strstr(files[file(FAMILY_RECORD)].disk,"failures=02"));
     unsigned before=writes;
-    next_boot(false,HD_EVENT_NONE,0);
+    next_boot(false,HD_EVENT_LOCKUP,0); /* positive hang evidence keeps the hold */
     assert(session_begin() && size_of(FAMILY) && writes==before);
     /* Another device's request is consumed, leaving this device held. */
     put(DISPLAY_RETRY_PATH,"driver=s3savage\npci=5333:8a22\n");
@@ -649,7 +649,7 @@ static void family_storage_cuts(void)
         fail_step=cut; step=0;
         bool previous=false;
         (void)display_attempt_session(&storage,"3d-savagefam",&savage_pci,false,&previous);
-        next_boot(false,HD_EVENT_NONE,0);
+        next_boot(false,HD_EVENT_LOCKUP,0);
         (void)session_begin();
         int index=file(FAMILY_RECORD);
         assert(index>=0 && strstr(files[index].disk,"failures=01"));
@@ -662,7 +662,7 @@ static void family_storage_cuts(void)
         fail_step=cut; step=0;
         bool retained=false;
         (void)display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained);
-        next_boot(false,HD_EVENT_NONE,0);
+        next_boot(false,HD_EVENT_LOCKUP,0);
         assert(!display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained) && !retained);
         assert(!size_of(FAMILY) && !size_of(FAMILY_RECORD) && !size_of(DISPLAY_RETRY_PATH));
         assert(!session_begin());
@@ -737,7 +737,107 @@ static void shutdown_before_history(void)
     puts("Attempt shutdown: BEGIN cancelled before retained/read-only history; END cleanup allowed PASS");
 }
 
+/* fx-q3fps: the real marker store, with the same previous-boot providers. */
+static void reset_recovery(void)
+{
+    static const char *const keys[]={"shadow","agp","shadow-area","3d-tdfx","agp-r300kms","3d-unichrome"};
+    for (unsigned i=0;i<ARRAY_SIZE(keys);i++) {
+        fresh(109);
+        char path[80];
+        snprintf(path,sizeof(path),"C:/System/Settings/accel-%s-5333-8c2e.cfg",keys[i]);
+        put(path,"accel=attempt\n");
+        if (i==2) put(path,"driver=s3savage\npci=5333:8c2e\naccel=attempt\n");
+        prev_valid=true;
+        prev_boot=(struct hd_prev){.end=HD_END_UNCLEAN,.phase=i ? HD_PHASE_3D : HD_PHASE_DESKTOP,.crumb=true};
+        set_replay("[accel] driver=savage quarantined=0 status=07e00000\n");
+        bool previous=true;
+        assert(!display_attempt_marker(&storage,keys[i],0x5333,0x8c2e,0,false,&previous,0) && !previous);
+        assert(size_of(path)==14 && display_attempts_open()==1);
+        assert(logged("decision=retry reason=reset_without_display_fault"));
+        /* The same marker cannot excuse an unfinished session of this boot. */
+        assert(!display_attempt_marker(&storage,keys[i],0x5333,0x8c2e,0,false,&previous,0) && previous);
+        assert(!display_attempt_marker(&storage,keys[i],0x5333,0x8c2e,0,true,0,0));
+        assert(!display_attempts_open() && !size_of(path));
+    }
+    static const char *const faults[]={
+        "[3d] shadow fault reason=event_timeout marker=retained\n",
+        "[agp] fault reason=engine_fault marker=retained\n",
+        "[accel] savage shadow area fault reason=fifo_timeout marker=retained\n",
+        "[3d] mesa close_refused error=-5\n",
+        "[3d] mesa close_quarantined frames=2957 error=-5 markers=retained gpu_memory=retained\n",
+        "[3d] engine_hang phase=submit reason=fifo_timeout\n",
+    };
+    for (unsigned i=0;i<ARRAY_SIZE(faults)+3;i++) {
+        fresh(109); put(KEY,"accel=attempt\n"); prev_valid=true;
+        prev_boot=(struct hd_prev){.end=HD_END_UNCLEAN,.phase=HD_PHASE_3D,.crumb=true};
+        if (i<ARRAY_SIZE(faults)) set_replay(faults[i]);
+        else if (i==ARRAY_SIZE(faults)) prev_boot.end=HD_END_WATCHDOG;
+        else if (i==ARRAY_SIZE(faults)+1) prev_boot.event=HD_EVENT_GPU;
+        else set_replay("probe=panic event=DATA group=context task=display-marker#9 if=1 crit=none\nprobe=panic event=PANIC\n");
+        bool previous=false;
+        unsigned before=commits;
+        assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,0,false,&previous,0) && previous);
+        assert(commits==before && size_of(KEY)==14);
+    }
+    /* Real disk parser/classifier, both absent TCO and reset WDSTATUS. */
+    for (unsigned soft=0;soft<2;soft++) for (unsigned tco=0;tco<2;tco++) {
+        fresh(109);
+        set_replay(soft ? "[hangdiag] phase=3d detail=quake3 event=none\n[hangdiag] soft-lockup ms=10000\n" :
+                         "[hangdiag] phase=desktop detail=- event=none\n[hangdiag] hard-lockup episode=1\n");
+        struct hd_prev_log log;
+        hd_prev_parse(replay_text,replay_length,&log);
+        hd_prev_classify(0,0,tco,&log,&prev_boot); prev_valid=true;
+        assert(!prev_boot.crumb && prev_boot.event==(soft ? HD_EVENT_STALL : HD_EVENT_LOCKUP));
+        for (unsigned key=0;key<2;key++) {
+            bool previous=false;
+            const char *name=key ? "agp" : "shadow";
+            put(key ? "C:/System/Settings/accel-agp-5333-8c2e.cfg" :
+                      "C:/System/Settings/accel-shadow-5333-8c2e.cfg","accel=attempt\n");
+            assert(!display_attempt_marker(&storage,name,0x5333,0x8c2e,0,false,&previous,0) && previous);
+        }
+    }
+    fresh(109); put(KEY,"accel=attempt\n"); prev_valid=true;
+    prev_boot=(struct hd_prev){.end=HD_END_UNCLEAN,.phase=HD_PHASE_3D,.crumb=true};
+    volume.readonly=true;
+    bool previous=false;
+    assert(display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,0,false,&previous,0)==-FS_EROFS);
+    assert(size_of(KEY)==14 && !display_attempts_open());
+    volume.readonly=false;
+    /* A durable diagnostic survives even when the black-box tail did not. */
+    put(KEY,"accel=attempt\nstatus=deadbeef\n");
+    assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,0,false,&previous,0) && previous);
+    put(KEY,"accel=attempt\n");
+    /* A registered 2D key held by old history also recovers, without
+     * touching the driver's separately declared 3D attempt. */
+    put(RECORD,"failures=02\nexempt=0\nboot=0000000108\nphase=0\n");
+    bool retained=true;
+    assert(!prepare_prod(&retained) && !retained && !size_of(KEY) && !size_of(RECORD));
+    for (unsigned cut=1;cut<40;cut++) {
+        fresh(109); put(KEY,"accel=attempt\n"); prev_valid=true;
+        prev_boot=(struct hd_prev){.end=HD_END_UNCLEAN,.phase=HD_PHASE_3D,.crumb=true};
+        fail_step=cut;
+        int e=display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,0,false,&previous,0);
+        assert(!e || !display_attempts_open());
+        fail_step=0;
+        next_boot(false,HD_EVENT_NONE,0); prev_boot.phase=HD_PHASE_3D;
+        assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,0,false,&previous,0) && !previous);
+    }
+    for (unsigned cut=1;cut<40;cut++) {
+        fresh(109); put(FAMILY,"accel=attempt\n");
+        put(FAMILY_RECORD,"failures=02\nexempt=0\nboot=0000000108\nphase=0\n");
+        prev_valid=true;
+        prev_boot=(struct hd_prev){.end=HD_END_UNCLEAN,.phase=HD_PHASE_3D,.crumb=true};
+        fail_step=cut;
+        (void)display_attempt_session(&storage,"3d-savagefam",&savage_pci,false,&previous);
+        next_boot(false,HD_EVENT_NONE,0); prev_boot.phase=HD_PHASE_3D;
+        assert(!session_begin());
+        assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    }
+    puts("Display reset recovery: optional keys, current-boot exclusion, GPU/watchdog/refused-close evidence, read-only, ASD hold and storage cuts PASS");
+}
+
 static const struct { const char *name; void (*run)(void); } groups[]={
+    {"reset_recovery",reset_recovery},
     {"shutdown",shutdown_before_history},
     {"policy",shared_policy},
     {"family_sessions",family_sessions},{"family_cuts",family_storage_cuts},{"trial",trial_sequence},{"installed",installed_on_trial_machine},{"two_failures",two_failures},

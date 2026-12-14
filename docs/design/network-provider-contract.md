@@ -1,5 +1,37 @@
 # Network filesystem providers
 
+## Point and Print implementation status
+
+The accepted [fx-pointprint design](printing-point-and-print.md#network-metadata-and-source-selection)
+defines NT/Windows 95/98/NetWare discovery, session ownership and separate driver
+disk shares. Fixed spoolss and RAP discovery now run through the live caller's
+router identity and a private IPC$ connection via `NET_PRINT_DISCOVER`; the
+complete fixed record has an ABI oracle. `NET_PRINT_SOURCE` opens ordinary
+read-only/CLOEXEC native descriptors on private driver-share connections, queries
+held FIDs and performs bounded positioned reads. The native application adapter
+uses these controls for sealed staging; the earlier SMB adapter remains tested.
+Source OPEN accepts canonical media subdirectories beneath the existing PRINTER$
+or print$/win40/0 roots. READ permits a one-byte EOF/growth probe at the inclusive
+8 MiB file bound; larger reads there or offsets beyond it remain errors. The
+native media adapter re-reads/resolves the explicit INF/layout before and after
+copying, binds their hashes and all media fields into the sealed manifest, and
+streams SZDD method A or INF-named cabinets (NONE/MSZIP/standard LZX) into
+renamed staging files. Cabinet paths bind the disk directory separately from
+the per-file subdirectory; archives never choose local output paths. Repeated
+cabinet opens retain a byte/generation binding for the whole attempt. The
+native INF/media package helper then snapshots the sealed bytes and disposes
+staging with one outer lifetime/work budget. This is not installation.
+The shared preparation controller now connects the Printers worker to actual
+discovery, metadata-bound confirmation and native package copying; retry
+invalidates old consent. Explicit local/mounted source media uses ordinary
+initiating-user file access and a separate private PP_LOCAL source identity;
+server metadata and native SMB source controls still require their original
+UNC roots. Model-only wizard discovery now reaches Have Disk/Retry/Cancel.
+It performs no credential/mapping mutation or printer
+publication. NetWare, protected installation and the remaining media-set/password
+UI flow remain open. The
+existing printer byte transport does not install downloaded drivers.
+
 Round 4 adds the public MPR DLL over the same `/dev/net` session controls,
 including device-less connections, remembered/connected enumeration, and live
 RAP share enumeration through IPC$. The DLL owns bounded enumeration snapshots;
@@ -38,6 +70,20 @@ independent Windows 98/Samba interoperability and guest qualification remain
 unverified. This remains a partial NW-12 implementation: it does not provide
 every WNet entry point, SMB authentication mode or file API. Files supplies the
 remembered-drive credential prompt through its storage worker.
+
+The private local-source/controller interface also accepts explicit disk-ID
+roots for simultaneously mounted media. It binds the canonical root map,
+checks declared removable tags independently of per-file subdirectories, and
+separates same-named cabinets on different disks; it also decodes linked
+cabinet sets whose later cabinets are named by link and declared by the plan or
+adjacent. This is byte preparation; the wizard still collects one INF root. Interactive media swapping, disk-set
+UI collection and native removal/namespace lifetime qualification remain open.
+
+The wizard now also covers Windows 98's "Insert Disk" situation (Retry, Browse,
+Cancel) over the disk-ID map, a plan disk table that locates continuation
+cabinets on other disks, KWAJ source files and the "Enter Network Password"
+answer for a denied share (continuation 15 of printing-point-and-print.md). Native
+removal/namespace lifetime qualification and the rest of P1/P3-P8 remain open.
 
 ## Sources and comparison
 
@@ -177,9 +223,42 @@ non-ASCII account uppercasing. Passwords and file paths may be UTF-16.
 
 ## Concurrency and failure
 
-The router uses one sleepable mutex. Provider calls are serialized and run
-without any VFS namespace, volume or block-cache lock. Callbacks must not
-reenter the router. Transport callbacks enforce deadlines and cancellation.
+The router has one sleepable mutex for its own state (tables, handles, the
+password list, the logon records) and, since fx-pointprint c23, one more per
+connection (`io`). A provider call runs holding only that connection's `io`
+lock: the router mutex is dropped before the provider is entered and taken
+again afterwards, so a server that does not answer stalls only the calls on
+its own connection (Windows' MPR keeps no global lock across a provider
+either). Lock order is `io`, then router; nobody waits for an `io` lock while
+holding the router mutex (`call_begin` drops it first), and a provider
+callback calls back only `np_target_credentials`/`np_auth_refused`, which take
+the router mutex themselves. A connection is pinned (`pins`) from the moment a
+call is queued until it ends and is freed only at zero pins and zero handles;
+a handle is used by operations that hold its pointer across the unlocked call
+(`busy`) and is freed by the last of them; `np_close` unlinks it first, so no
+new operation can find it. A context that a call retires (lost transport) or a
+forced disconnect takes away while a call is running is disconnected by the
+io holder when its call ends, outside the router mutex, never under a running
+call; `np_map` puts its connection in the table (pending, never saved) before
+the server is asked, so duplicates see it. Provider calls run without any VFS
+namespace, volume or block-cache lock. Callbacks must not reenter the router
+otherwise. Transport callbacks enforce deadlines and cancellation. Still
+under the router mutex: the host's `save`/`save_cache` (local files). Since
+fx-pointprint c24 `np_logon_prepare` awaits the domain controller without the
+router mutex: its callers are serialized by a separate gate (`logon_gate`,
+taken before the router mutex and never while holding it), the empty slot
+chosen under the router mutex stays free (only this function fills one) and
+the finished record is published under the mutex again, so a duplicate of the
+same attempt waits at the gate and takes the idempotent path (the controller
+is asked once). The transport's policy readers (`network_binding_mask`,
+`network_name_policy_node`) take a consistent snapshot of the router fields
+under the mutex and release it before they use them; they are never called
+with the mutex held. Evidence:
+`tests/host/net/network_threads_test.c` (ASan/UBSan and ThreadSanitizer:
+isolation from a dead connect and from a call stuck mid-transfer, forced
+disconnect, close racing a write, churn, and a stuck domain controller: other
+router calls and a live print finish meanwhile, a duplicate prepare reuses the
+record).
 There are at most four providers, 26 live connections and 128 remote handles;
 exhaustion returns an error. Connections and handles allocate on demand.
 No panic is introduced. A device-less UNC connection may share an existing
@@ -247,9 +326,12 @@ scope labels are bounded. Transport queries WINS before broadcast and checks
 transaction, owner name, source port and unicast server. A single adapter
 binding is also applied to the actual lwIP connection; no bound live adapter
 returns ENETDOWN. The bindings are client policy; they do not uninstall the
-machine's shared IP stack. The transport's policy reads occur while its
-router operation holds the router lock; DHCP's acquired values use the core
-port protection.
+machine's shared IP stack. The transport's policy reads (bindings, WINS,
+scope) are plain reads of word-sized fields and a 64-byte scope label: a
+binding change is refused while a connection is connecting or connected
+(`np_configure` sees its pin), the WINS and scope fields can change under a
+connect in flight (the scope label is terminated on every read); DHCP's
+acquired values use the core port protection.
 
 Protocol and failure evidence: `tests/host/net/control_admin_run.py` and
 `tests/host/lwip/run.py`; the CP pages use completion workers and masked
@@ -267,9 +349,13 @@ The router keeps each session's password list (`np_cached`, at most 32
 entries, keyed by resource and type). `np_host.save_cache` (appended) writes
 the account's list atomically; the runtime stores it under the SYSTEM-only
 `/System/Security` tree and unlocks it when the logon session is restored.
-`NP_SAVE_PASSWORD` on a map keeps an accepted share password; `ready()` uses
-the list only when no password and no same-server session credential exists.
-Logoff wipes the session's entries from memory. The control operations are
+`NP_SAVE_PASSWORD` on a map keeps an accepted share password; `ready_locked()`
+uses the list only when no password and no same-server session credential
+exists. Logoff wipes the session's entries from memory. fx-pointprint c23: the
+stored list is sealed with a key the ACCOUNT service derives from the logon
+password (`CIUKI_NETWORK_LOGON_KEY`, kept in the logon record, bound to the
+session by BIND, never returned): `pwl_crypt.h`; a session without a key keeps
+its list in memory only. The control operations are
 `CIUKI_NETWORK_CACHE_SET/GET/REMOVE/ENUM`; GET never returns the
 redirector's own share entries (type 6).
 

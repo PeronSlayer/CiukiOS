@@ -545,7 +545,7 @@ zero. `N` means nonblocking kernel operation, `I` interruptible user wait.
 | 84 | `recvfrom(B=io*)` | Copied byte count or TCP EOF 0; I. Also implements recv with no address output. |
 | 85 | `shutdown(B=fd,C=how)` | 0; N. |
 | 86 | `sockname(B=fd,C=which,D=addr*,S=addrlen*)` | 0; N. which=0 local, 1 peer. |
-| 87 | `sockopt(B=option*)` | 0; N. operation=0 get, 1 set. |
+| 87 | `sockopt(B=option*)` | 0; operation=0 get, 1 set (N); `CIUKI_SOCKOPT_CLOSE_WAIT_UDP`=2 consumes the socket fd and waits for final IPv4 UDP deletion (caught signals deferred). |
 | 88 | `poll(B=records*,C=count,D=timeout_ms)` | Number of records with nonzero revents; I. Signed timeout: -1 forever, 0 query, >0 monotonic milliseconds. |
 | 89 | `resolve4(B=request*)` | 0 with DNS result/status; I. libc implements getaddrinfo around it. |
 | 90 | `netctl(B=control*)` | 0 with copied snapshot/accepted configuration operation; N. f6-03 owns control implementation. |
@@ -570,7 +570,7 @@ checked before arithmetic/allocation. Address-length pointers are u32.
 | Record | Layout (byte offsets, total bytes) |
 | --- | --- |
 | `ciuki_socket_io` | size@0, version@4, fd:i32@8, buffer@12, bytes@16, flags@20, address@24, address_length@28, reserved[2]@32; **40**. sendto address_length is an input value; recvfrom it is an optional user `socklen_t*`. Null address requires zero address_length. |
-| `ciuki_socket_option` | size@0, version@4, fd:i32@8, operation@12, level:i32@16, name:i32@20, value@24, length@28, reserved[2]@32; **40**. Set length is bytes; get length is a user `socklen_t*`. |
+| `ciuki_socket_option` | size@0, version@4, fd:i32@8, operation@12, level:i32@16, name:i32@20, value@24, length@28, reserved[2]@32; **40**. Set length is bytes; get length is a user `socklen_t*`. Operation 2 requires zero level/name/value/length/reserved; malformed records return EINVAL before fd removal, invalid fds EBADF, non-sockets ENOTSOCK without removal. Other references retain the endpoint; other socket types keep deferred teardown. Deletion errors return EIO after fd removal. Syscall 35 still reads only EBX and defers teardown. |
 | `pollfd` | fd:i32@0, events:i16@4, revents:i16@6; **8**. count 0–128; no recursive pointers. |
 | `ciuki_resolve4` | size@0, version@4, name@8, name_bytes@12, address@16, status:i32@20, reserved[2]@24; **32**. name_bytes includes NUL and is 2–254. Address/status are inline outputs; exactly one IPv4 A result is promised. |
 | `ciuki_netctl` | size@0, version@4, operation@8, interface_id@12, authority_fd:i32@16, payload@20, payload_bytes@24, reserved@28; **32**. Operations and payloads below. |

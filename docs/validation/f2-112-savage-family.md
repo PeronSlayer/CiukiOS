@@ -1,7 +1,7 @@
 # S3 Savage family completion: host validation
 
 Research date: 2026-10-23 (workstation `date` checked).
-Directive: `docs/directives/f2-112-savage-family-completion.md`.
+Directive: `docs/directives/f2-112-savage-family-completion.md` (in git history).
 
 The chosen donor remains the relocated Ciuki native owner. New register and
 resource glue is independently implemented; no upstream implementation is

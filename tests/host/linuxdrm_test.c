@@ -80,9 +80,16 @@ static void p_log(void *c, const char *line)
         strstr(line, "failed"))
         printf("  [layer] %s\n", line);
 }
+/* fx-patwc: x86 arch_phys_wc_add/del through the platform. */
+static unsigned wc_adds, wc_dels;
+static int wc_deleted;
+static int p_phys_wc_add(void *c, linuxdrm_u64 base, linuxdrm_u64 size)
+{ (void)c; wc_adds++; return base == 0xa0000000u && size == (64u << 20) ? 1002 : -28; }
+static void p_phys_wc_del(void *c, int handle) { (void)c; wc_dels++; wc_deleted = handle; }
 static const struct linuxdrm_platform platform = {
     .alloc = p_alloc, .free = p_free, .now_ns = p_now, .delay_us = p_delay, .step = p_step, .log = p_log,
     .dmi_read = ciuki_dmi_read,
+    .phys_wc_add = p_phys_wc_add, .phys_wc_del = p_phys_wc_del,
 };
 
 /* ---- the calling process's memory (the transport's ua_read/ua_write) ----- */
@@ -498,6 +505,14 @@ int main(int argc, char **argv)
      * clock to a jiffy before the existing exact 10 s hang measurement. */
     clock_ns=(clock_ns+999999)/1000000*1000000;
     puts("layer callbacks: queued/active scans, sync cancellation, no-rearm shutdown, device lifetime PASS");
+    /* fx-patwc: the modules' arch_phys_wc_add/del reach the platform; del
+     * forwards only handles >= 1 (Linux: 0 and errors do nothing). */
+    CHECK(linuxdrm_phys_wc_add(0xa0000000u, 64u << 20) == 1002 && linuxdrm_phys_wc_add(0xa0100000u, 4096) == -28);
+    linuxdrm_phys_wc_del(0); linuxdrm_phys_wc_del(-28);
+    CHECK(wc_adds == 2 && wc_dels == 0);
+    linuxdrm_phys_wc_del(1002);
+    CHECK(wc_dels == 1 && wc_deleted == 1002);
+    puts("layer arch_phys_wc_add/del (fx-patwc): forwarded, 0 and errors not deleted PASS");
     if (!strcmp(mode, "main")) {
         int dmi_result = ciuki_dmi_tests();
         if (dmi_result) fprintf(stderr, "DMI fixture failed at line %d\n", -dmi_result);

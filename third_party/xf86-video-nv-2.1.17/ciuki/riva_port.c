@@ -5,11 +5,11 @@
 #include "riva_port.h"
 
 static bool keep;
-static bool display_dirty,restore_full;
+static bool display_dirty,restore_full,adjusting_frame;
 static unsigned expected_vram;
 int ciuki_riva_vram_ok(unsigned bytes) { return !expected_vram || bytes==expected_vram; }
 void riva_port_expect_vram(struct xddx *p,unsigned bytes) { if(p && p==xddx_current)expected_vram=bytes; }
-int ciuki_riva_keep(void) { return keep && !restore_full; }
+int ciuki_riva_keep(void) { return keep && !restore_full && !adjusting_frame; }
 void ciuki_riva_restore_done(void)
 { if(!xddx_current || !xddx_current->fault)restore_full=display_dirty=false; }
 int ciuki_riva_fault(void) { return !xddx_current || xddx_current->fault != NULL; }
@@ -258,3 +258,16 @@ void riva_port_info(const struct xddx *p,struct riva_port_info *info)
     info->depth=s->depth; info->pitch=s->displayWidth*(s->bitsPerPixel/8); info->vram_bytes=s->videoRam*1024;
     info->accel=p->current->xaa!=NULL; info->cursor=p->current->cursor!=NULL;
 }
+
+int riva_port_resident_rows(struct xddx *p,unsigned rows){return xddx_resident_rows(p,rows);}
+int riva_port_adjust_frame(struct xddx *p,unsigned row)
+{
+    /* Boot attachment preserves the firmware viewport; an explicitly
+     * admitted resident page must reach the original AdjustFrame instead. */
+    adjusting_frame=true;
+    int e=xddx_adjust_frame(p,row);
+    adjusting_frame=false;
+    if(p && p==xddx_current && (!e || p->fault))display_dirty=true;
+    return e;
+}
+int riva_port_wait_vblank(struct xddx *p){return xddx_wait_vblank(p);}

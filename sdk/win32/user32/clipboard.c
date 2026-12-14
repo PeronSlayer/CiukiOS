@@ -13,6 +13,20 @@ static UINT format_count=5;
 static DWORD returned_sequence;
 static BOOL opened;
 static DWORD open_tid;
+/* upd13b: a record when SetClipboardData or GetClipboardData fails, with the format and the error code (the upd13
+ * self-test's Win32 EDIT pasted nothing; the device log had no trace of the clipboard calls). */
+static void clip_record(const char *what, UINT f, UINT source) {
+#ifndef W32_HOST_MODEL
+  extern int wsprintfA(char *,const char *,...);
+  extern DWORD W32API GetCurrentProcessId(void);
+  char line[160];
+  wsprintfA(line,"[user32] clipboard %s failed pid=%u tid=%u format=%u source=%u error=%u",what,
+            (UINT)GetCurrentProcessId(),u32_tid(),f,source,(UINT)GetLastError());
+  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+#else
+  (void)what; (void)f; (void)source;
+#endif
+}
 static void trim_formats(void) {
   for (UINT i=0;i<48;i++) if (owned[i] || returned[i] || promised[i]) return;
   format_count=5;
@@ -47,8 +61,10 @@ static BOOL call(UINT op, HWND hwnd, UINT format, DWORD flags, const void *data,
 BOOL W32API OpenClipboard(HWND h) {
   U32_GUARD;
   struct w32r_reply r;
-  if (!call(W32R_CLIP_OPEN, h, 0, 0, 0, 0, &r, 0, 0))
+  if (!call(W32R_CLIP_OPEN, h, 0, 0, 0, 0, &r, 0, 0)) {
+    clip_record("open", 0, 0);   /* upd13b: a refused open (another window holds the clipboard open) */
     return 0;
+  }
   opened = 1;
   open_tid = u32_tid();
   return 1;
@@ -213,6 +229,7 @@ HANDLE W32API SetClipboardData(UINT f, HANDLE block) {
   }
   struct w32r_reply r;
   BOOL ok = call(W32R_CLIP_SET, 0, f, 0, p, n, &r, 0, 0);
+  if (!ok) clip_record("set", original_format, f);
   if (dib) {
     HeapFree(GetProcessHeap(),0,dib);
     if (original_format==2 || original_format==0x82) u32_gdi->bitmap(block, &bitmap, 1);
@@ -253,7 +270,7 @@ HANDLE W32API GetClipboardData(UINT f) {
   extern void *u32_clip_fetch(UINT, DWORD *);
   DWORD bytes=0;
   uint8_t *data=u32_clip_fetch(source,&bytes);
-  if (!data) return 0;
+  if (!data) { clip_record("get", f, source); return 0; }
   returned_sequence=GetClipboardSequenceNumber();
   HANDLE h = 0;
   if (u32_clip_handle_format(f)) {

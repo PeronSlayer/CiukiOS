@@ -3,6 +3,7 @@
  * refresh and the high-contrast theme the written file names.
  * usage: access_control_test portrait.xrgb [renders-dir]
  * SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "control.h"
 #include "acc_test.h"
 #include "../../../apps/desktop/theme.h"
@@ -39,6 +40,7 @@ static void layout(void)
         const struct du_widget *p = &ui.widgets[i];
         if (p->kind == DU_TABS || p->kind == DU_GROUP || p->kind == DU_LABEL || p->hidden) continue;
         if (p->id == 100 || p->id == 2 || p->id == 3 || p->id == CP_OK || p->id == CP_CANCEL || p->id == CP_APPLY) continue;     /* Control Panel button, Close, status line */
+        if (p->kind == DU_BUTTON && p->box.y == CP_HEIGHT - 34) continue;   /* upd13b: the wizard's Back/Next/Cancel on the command row */
         assert(p->box.x >= 8 && p->box.y >= 28 && p->box.x + p->box.w <= CP_WIDTH - 8 && p->box.y + p->box.h <= CP_HEIGHT - 60);
         for (unsigned j = i + 1; j < ui.count; j++) {
             const struct du_widget *q = &ui.widgets[j];
@@ -233,7 +235,8 @@ int main(int argc, char **argv)
     struct access_settings keep = file().access;   /* the wizard starts from the Windows defaults */
     { struct ciuki_settings s = file(); assert(s.appearance.dpi == 96 && !s.mouse_swap); access_defaults(&s.access); put(&s); cp_tick(&app); }
     click(WIZ_START);
-    assert(widget(TABS)->count == 1 && !strcmp(page_title(), "Accessibility Wizard: Text Size") && widget(WZ_TEXT0)->value && !has(WZ_BACK));
+    /* upd13c: Back is present but disabled on the first wizard page. */
+    assert(widget(TABS)->count == 1 && !strcmp(page_title(), "Accessibility Wizard: Text Size") && widget(WZ_TEXT0)->value && widget(WZ_BACK)->disabled);
     render("access-wizard-text");
     click(WZ_TEXT1); click(WZ_NEXT);
     assert(!strcmp(page_title(), "Accessibility Wizard: Display Settings") && !widget(WZ_FONT)->value);

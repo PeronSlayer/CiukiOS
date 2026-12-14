@@ -102,6 +102,22 @@ class IconAuditMenuTests(unittest.TestCase):
     def menu(self, language, name):
         return [(label, icon, what) for menu, label, icon, what in self.rows[language] if menu == name]
 
+    def test_fx_gta3_fresh_start_menu_has_no_bookkeeping_files(self):
+        # The first logon's seed of a fresh image profile (all image programs): folders and .lnk only;
+        # the disk-tool seed record lives in the profile's Settings folder (iconaudit_menu_test.c).
+        for language in ("en", "it"):
+            self.assertIn("PASS fx-gta3 fresh Start menu:", self.census[language][0])
+
+    def test_fx_gta3_seed_records_of_an_updated_machine(self):
+        # Round 2 (F2, F3): an earlier release's four All Users dot files and a user's .fx-bc-disk-tools
+        # through the production seeding (start_layout.h sh_seed_start_menus): a Standard session first
+        # (SETTINGS and the All Users folders read-only), then the administrator's (iconaudit_menu_test.c).
+        for language in ("en", "it"):
+            out = self.census[language][0]
+            self.assertIn("PASS fx-gta3 Standard session on an updated machine:", out)
+            self.assertIn("PASS fx-gta3 machine records:", out)
+            self.assertIn("PASS fx-gta3 a machine step left to do:", out)
+
     def test_no_two_programs_share_an_icon(self):
         for language in ("en", "it"):
             owners = {}

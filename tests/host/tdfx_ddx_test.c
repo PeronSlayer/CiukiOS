@@ -432,6 +432,7 @@ int main(int argc, char **argv)
     test_hang();
     free(chip.vram);
     free(chip.trace);
+    if (chip.regwin) munmap(chip.regwin, CHIP_REGWIN_BYTES);
     if (!print_digests) fprintf(stderr, "%u checks, %u failures\n", checks, failures);
     if (failures) return 1;
     if (!print_digests) fprintf(stderr, "tdfx DDX port: PASS\n");

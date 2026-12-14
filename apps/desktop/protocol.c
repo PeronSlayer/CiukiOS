@@ -150,8 +150,9 @@ static int clip_parse(const uint8_t *b, unsigned n, int client, unsigned fds, st
             if (w->op==DESK_CLIP_DISPLAY_REPLY && (!w->token || !w->flags)) return 0;
             want_fd=!!w->bytes; break;
         case DESK_CLIP_PUT:
-            if (!w->format || w->token || w->count || (w->flags&~3u) || w->flags==3 ||
-                w->bytes>DESK_CLIP_ITEM_MAX || ((w->flags&DESK_CLIP_DELAYED) && w->bytes)) return 0;
+            /* at most one of DELAYED, RENDERED, RENDERING (fx-explorerperf round 4); DELAYED and RENDERING carry no bytes */
+            if (!w->format || w->token || w->count || (w->flags&~7u) || (w->flags&(w->flags-1)) ||
+                w->bytes>DESK_CLIP_ITEM_MAX || ((w->flags&(DESK_CLIP_DELAYED|DESK_CLIP_RENDERING)) && w->bytes)) return 0;
             want_fd=w->bytes ? 1 : 0; break;
         case DESK_CLIP_GET: case DESK_CLIP_NAME:
             if (!w->format || w->flags || w->bytes || w->token || w->count) return 0;
@@ -176,7 +177,9 @@ static int clip_parse(const uint8_t *b, unsigned n, int client, unsigned fds, st
     w->serial=desk_get32(b); w->kind=desk_get32(b+4); w->op=desk_get32(b+8); w->result=(int32_t)desk_get32(b+12);
     w->format=desk_get32(b+16); w->bytes=desk_get32(b+20); w->sequence=desk_get32(b+24); w->token=desk_get32(b+28);
     w->count=desk_get32(b+32);
-    if (w->kind<DESK_CLIP_REPLY || w->kind>DESK_CLIP_DISPLAY_EVENT || w->result>0 || w->result < -4095) return 0;
+    if (w->kind<DESK_CLIP_REPLY || w->kind>DESK_CLIP_WAIT || w->result>0 || w->result < -4095) return 0;
+    if (w->kind==DESK_CLIP_WAIT)   /* fx-explorerperf round 4: the waiting GET's serial and format */
+        return w->serial && w->op==DESK_CLIP_GET && w->format && !w->result && !w->bytes && !w->count && n==36 && !fds;
     if (w->kind==DESK_CLIP_DISPLAY_EVENT) {
         return w->serial && w->token && w->op==DESK_CLIP_DISPLAY && !w->result && !w->count && n==36 &&
             w->format>=0x309 && w->format<=0x30e && w->format!=0x30d && w->bytes<=DESK_CLIP_ITEM_MAX && fds==!!w->bytes;
@@ -246,9 +249,15 @@ void desk_clip_dims(uint32_t n, uint32_t *width, uint32_t *height)
 static int lease_request_fields(const uint8_t *b, struct desk_packet *p, int allow_carrier)
 {
     p->flags=desk_get32(b); p->width=desk_get32(b+4); p->height=desk_get32(b+8); p->bpp=desk_get32(b+12);
+    if (allow_carrier && p->flags==DESK_V3_LEASE_RESTORE)
+        return !p->width && !p->height && !p->bpp;
     /* fx-alttab: a v3 request may carry DESK_V3_LEASE_KEEP_WINDOW; a release never does. */
-    uint32_t action=allow_carrier && (p->flags&DESK_V3_LEASE_ACTION) ? p->flags&~DESK_V3_LEASE_KEEP_WINDOW : p->flags;
-    if (action>(allow_carrier ? DESK_V3_LEASE_CARRIER : 1u) || (!p->flags && (p->width || p->height || p->bpp)) ||
+    uint32_t action=allow_carrier && (p->flags&DESK_V3_LEASE_ACTION) ?
+        p->flags&~(DESK_V3_LEASE_KEEP_WINDOW|DESK_V3_LEASE_CDS) : p->flags;
+    if (action>(allow_carrier ? DESK_V3_LEASE_BORROW : 1u) ||
+        (action==DESK_V3_LEASE_BORROW && p->flags!=DESK_V3_LEASE_BORROW) ||
+        ((p->flags&DESK_V3_LEASE_CDS) && action!=1u) ||
+        (!p->flags && (p->width || p->height || p->bpp)) ||
         (p->flags && (!p->width || !p->height || p->width>2048 || p->height>2048 ||
             (p->bpp!=8 && p->bpp!=16 && p->bpp!=32)))) return 0;
     return 1;
@@ -604,7 +613,20 @@ static int v3_parse(const struct ciuki_message *m, int client,
         fd=p->index!=0;
         if (fd && (!desk_surface_valid(s) || s->width!=(p->index&~DESK_V3_ICON_ABOUT) || s->height!=(p->index&~DESK_V3_ICON_ABOUT))) return 0;
         expected=4; break;
-    case DESK_V3_FLASH: case DESK_ACCEPT_FILES:
+    case DESK_V3_FLASH:
+        if (!client || (n!=4 && n!=8 && n!=12)) return 0;
+        p->flags=desk_get32(b);
+        if (n<=8) {
+            if (p->flags>1 || (n==8 && desk_get32(b+4))) return 0;
+            p->index=n==8 ? 2 : 0;
+        }
+        else {
+            if ((p->flags&~DESK_FLASH_MASK) ||
+                ((p->flags&8u) && !(p->flags&DESK_FLASH_TIMER))) return 0;
+            p->index=1; p->count=desk_get32(b+4); p->values[0]=desk_get32(b+8);
+        }
+        expected=n; break;
+    case DESK_ACCEPT_FILES:
         if (!client || n!=4 || (p->flags=desk_get32(b))>1) return 0;
         expected=4; break;
     case DESK_DROP_FILES:
@@ -778,7 +800,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
         memcpy(&p->thread_input,b,sizeof(p->thread_input));
         if(p->thread_input.version!=CIUKI_USER_INPUT_VERSION || p->thread_input.size!=sizeof(p->thread_input) ||
            !p->thread_input.tid || p->thread_input.action<1 || p->thread_input.action>CIUKI_USER_INPUT_CHECK ||
-           (p->thread_input.mask&~15u))return 0;
+           (p->thread_input.mask&~(client ? 15u : 15u|CIUKI_USER_INPUT_PRIVATE)))return 0;   /* fx-q3fps30: the server's private-group flag */
         expected=n;break;
     case DESK_V3_THREAD_EVENT: {
         struct ciuki_user_input_event q;
@@ -839,7 +861,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->index=desk_get32(b); p->result=(int32_t)desk_get32(b+4);
         if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_REGIONAL && p->index!=DESK_HOTKEY && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE &&
              p->index!=DESK_SETTING_CHANGED && p->index!=DESK_SYSCOLORS && p->index!=DESK_V3_THREAD_INPUT && p->index!=DESK_V3_FOREGROUND &&
-             p->index!=DESK_V3_WINDOW_AT && p->index!=DESK_APPEARANCE_SPI) || !p->request || p->result>0 || p->result < -4095) return 0;
+             p->index!=DESK_V3_WINDOW_AT && p->index!=DESK_APPEARANCE_SPI) || !p->request ||
+            p->result>(p->index==DESK_V3_FLASH ? 1 : 0) || p->result < -4095) return 0;
         expected=8; break;
     case DESK_V3_ACTIVATE:
         if (n!=8 && (!client && n!=12)) return 0;
@@ -871,6 +894,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
          p->x < -8192 || p->y < -8192 || p->x>8192 || p->y>8192)) return 0;
     if ((p->opcode==DESK_CREATE_WINDOW || p->opcode==DESK_V3_RESIZE) &&
         (!desk_surface_valid(s) || s->width!=p->width || s->height!=p->height)) return 0;
+    if ((p->opcode==DESK_CREATE_WINDOW || p->opcode==DESK_V3_PLACE || p->opcode==DESK_CONFIGURE) &&
+        (p->style&DESK_V3_SYSTEM_MODAL) && ((p->style&3u)==DESK_V3_TOOL ||
+        (p->style&(DESK_V3_DESKTOP|DESK_V3_TIP|DESK_OWNED_NOACTIVATE)))) return 0;
     return n==expected && m->fd_count==fd;
 }
 /* fx-owned-dialogs: header byte 3 names an owned window of a v2 client
@@ -1226,8 +1252,8 @@ int desk_parse(const struct ciuki_message *m, int client,
             p->min_width = desk_get32(m->data + n + 4); p->min_height = desk_get32(m->data + n + 8);
             p->max_width = desk_get32(m->data + n + 12); p->max_height = desk_get32(m->data + n + 16);
             p->step_width = desk_get32(m->data + n + 20); p->step_height = desk_get32(m->data + n + 24);
-            if (p->flags & ~DESK_RESIZABLE) return 0;
-            if (p->flags) {
+            if (p->flags & ~(DESK_RESIZABLE | DESK_CREATE_FIRST_PAINT)) return 0;
+            if (p->flags & DESK_RESIZABLE) {
                 if (!p->min_width || !p->min_height || p->min_width > p->width || p->min_height > p->height ||
                     p->max_width < p->width || p->max_height < p->height ||
                     p->max_width > CIUKI_SURFACE_DIMENSION_MAX || p->max_height > CIUKI_SURFACE_DIMENSION_MAX ||
@@ -1269,7 +1295,7 @@ int desk_parse(const struct ciuki_message *m, int client,
         }
         n=m->length; break;
     }
-    case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: {
+    case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: case DESK_FOLDER_SELECT: {
         if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length<16 || m->length>16+DESK_ARG_MAX) return 0;
         p->index=desk_get32(m->data+4); p->count=desk_get32(m->data+8); p->flags=desk_get32(m->data+12);
         unsigned bytes=m->length-16;
@@ -1330,7 +1356,11 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (!p->width || !p->height || p->width > 2048 || p->height > 2048) return 0;
         if (resize) {
             p->serial = desk_get32(m->data + 12); p->flags = desk_get32(m->data + 16);
-            if ((p->flags & ~DESK_CONFIGURE_COMMITTED) || (!p->serial && !p->flags)) return 0;
+            if ((p->flags & ~(DESK_CONFIGURE_COMMITTED | DESK_CONFIGURE_MAXIMIZED | DESK_CONFIGURE_FIRST_PAINT)) ||
+                (p->flags & (DESK_CONFIGURE_COMMITTED | DESK_CONFIGURE_MAXIMIZED)) == (DESK_CONFIGURE_COMMITTED | DESK_CONFIGURE_MAXIMIZED) ||
+                ((p->flags & DESK_CONFIGURE_FIRST_PAINT) &&
+                 (p->serial || !(p->flags & DESK_CONFIGURE_COMMITTED))) ||
+                (!p->serial && !p->flags)) return 0;
         }
         if (placement) {
             p->placement_version=CIUKI_DESKTOP_PLACEMENT_VERSION;

@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/control: CiukiOS Control Panel. Usage: control [--channel-fd=N] [--panel=NAME]
  * NAME: home, display, mouse, keyboard, sounds, datetime, system, devices, drivers, network, power, adapter, access,
- * modems, telephony (fx-tapi: these two start /System/Win32/telephon.exe instead of a page). */
+ * modems, telephony (fx-tapi: these two start /System/Win32/telephon.exe instead of a page), pccard (fx-cardbus). */
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -17,6 +17,7 @@
 #include "display_status.h"
 #include "fonts_service.h"
 #include "printing.h"
+#include "../libprint/netprint_netware.h"   /* fx-pointprint round c26: Change Other Passwords for NetWare */
 #include <ciuki/runtime.h>
 #include "../desktop/users_worker.h"
 #include "../desktop/profile.h"
@@ -75,6 +76,9 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     struct cp_job np_job;
     struct ciuki_network_admin2 np_request;
     struct cp_np_result np_result;
+    struct cp_job nw_job;   /* fx-pointprint round c26: one NetWare password change at a time */
+    struct cp_nw_password_request nw_request;
+    struct cp_nw_password_result nw_result;
     struct cp_job dun_job;
     struct cp_dun_request dun_request;
     struct cp_dun_view dun_result;
@@ -568,6 +572,27 @@ static int driver_catalog(void *ctx, struct aw_model *out, unsigned capacity)
     return n < 0 ? n : kept;
 }
 static int devices(void *ctx, struct ciuki_devices_info *out) { (void)ctx; return ciuki_devices(out); }
+static int pccard(void *ctx, struct ciuki_pccard_control *c) { (void)ctx; return ciuki_pccard(c) ? -errno : 0; }
+/* fx-cardbus round 2: Global Settings. The machine's pccard.cfg (SETTINGS folder, beside watchdog.cfg) is
+ * written through SYSTEM SETTING 13 (administrators) and read back for a choice that waits for the restart. */
+static int pccard_setting(void *ctx, const char *text, size_t length)
+{ (void)ctx; return ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_PCCARD, text, length) ? (errno ? -errno : -EIO) : 0; }
+static int pccard_config(void *ctx, char *text, size_t cap)
+{
+    (void)ctx;
+    char spelled[96];
+    int fd = open(ciuki_settings_path(CFG_DIR "/" SYSTEM_PCCARD_FILE, spelled, sizeof(spelled)), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    size_t used = 0;
+    while (used < cap) {
+        ssize_t n = read(fd, text + used, cap - used);
+        if (n < 0) { int e = errno; close(fd); return -e; }
+        if (!n) break;
+        used += (size_t)n;
+    }
+    close(fd);
+    return (int)used;
+}
 static int firmware(void *ctx, struct ciuki_firmware_page *out) { (void)ctx; return ciuki_firmware_inventory(out); }
 static int pack_scan(void *ctx,const char *root,char names[][192],unsigned capacity)
 { (void)ctx; return dp_scan(root,names,capacity); }
@@ -1031,6 +1056,27 @@ static int network_admin_result(void *ctx,struct cp_np_result *v)
     struct cp_main *m=ctx;if(!cp_job_ready(&m->np_job))return 0;
     cp_job_finish(&m->np_job);*v=m->np_result;return 1;
 }
+/* fx-pointprint round c26: Change Other Passwords for a NetWare server or tree, as Windows 98's NetWare provider does it: the NetWare client (IPX, NCP, the directory) away from the UI
+ * thread; the request is wiped when the work ends, the result carries no password. */
+static void netware_password_work(void *ctx)
+{
+    struct cp_main *m=ctx;
+    m->nw_result.error=cp_netware_change_password(cp_netware_native_env(),(int)m->nw_request.nds,m->nw_request.server,m->nw_request.user,m->nw_request.old_password,m->nw_request.new_password);
+    cp_provider_wipe(&m->nw_request,sizeof(m->nw_request));
+}
+static int netware_password_start(void *ctx,const struct cp_nw_password_request *q)
+{
+    struct cp_main *m=ctx;if(m->nw_job.started)return -EBUSY;
+    if(!memchr(q->server,0,sizeof(q->server)) || !memchr(q->user,0,sizeof(q->user)) || !memchr(q->old_password,0,sizeof(q->old_password)) || !memchr(q->new_password,0,sizeof(q->new_password)))return -EINVAL;
+    m->nw_request=*q;
+    int e=cp_job_start(&m->nw_job,netware_password_work,m,notify_completion,m);
+    if(e)cp_provider_wipe(&m->nw_request,sizeof(m->nw_request));return e;
+}
+static int netware_password_result(void *ctx,struct cp_nw_password_result *v)
+{
+    struct cp_main *m=ctx;if(!cp_job_ready(&m->nw_job))return 0;
+    cp_job_finish(&m->nw_job);*v=m->nw_result;return 1;
+}
 /* fx-notify: the Control Panel's notifications (dial-up connected). */
 static void control_notify(void *ctx,const char *summary,const char *body,const char *icon,const char *category,const char *key,const char *label)
 {
@@ -1491,7 +1537,7 @@ static void idle(void *arg)
      * (call 73 STATUS: no firmware call) have genuine one-second work.
      * Other pages have no heartbeat. Navigation/close also runs on input and
      * completion, even when the wall clock has not changed. */
-    int ticking=m->app.page==CP_DATETIME || m->app.page==CP_SYSTEM || m->app.page==CP_SOUNDS || m->app.page==CP_JOYSTICK ||
+    int ticking=m->app.page==CP_DATETIME || m->app.page==CP_SYSTEM || m->app.page==CP_SOUNDS || m->app.page==CP_JOYSTICK || m->app.page==CP_PCCARD ||
         m->app.page==CP_POWER || m->app.page==CP_ACCESS;
     if (ticking && (!m->tick_next || mono>=m->tick_next)) {
         cp_tick(&m->app); m->tick_next=mono+1000000000ull;
@@ -2097,6 +2143,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->mm_begin=multimedia_start;h->mm_poll=multimedia_result;
     h->sf_begin=soundfont_start;h->sf_poll=soundfont_result;
     h->np_begin=network_admin_start;h->np_poll=network_admin_result;
+    h->nw_begin=netware_password_start;h->nw_poll=netware_password_result;   /* fx-pointprint round c26 */
     h->dun_begin=dialup_start;h->dun_poll=dialup_result;h->notify=control_notify;
     h->cert_begin=certificate_start;h->cert_poll=certificate_result;
     h->engine=engine_query; h->engine_info=generic_engine_query; h->render3d_info=render3d_query; h->accel_retry=accel_retry;
@@ -2109,7 +2156,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_endpoint=audio_endpoint; h->touchpad_query=touchpad_query; h->audio_line=audio_line; h->multimedia_open=multimedia_open;h->sharing_open=sharing_open;
     h->codec_begin=codec_begin;h->codec_poll=codec_poll_io;
     h->game_begin=game_begin;h->game_poll=game_poll_result;
-    h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->firmware = firmware; h->hwid_name = hwid_name; h->hwid_subsys_name = hwid_subsys_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
+    h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->pccard = pccard; h->pccard_setting = pccard_setting; h->pccard_config = pccard_config; h->firmware = firmware; h->hwid_name = hwid_name; h->hwid_subsys_name = hwid_subsys_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
     h->hw_load = hw_load; h->hw_save = hw_save; h->boot_serial = boot_serial; h->pager_status = pager_status; h->perf_load = perf_load; h->perf_save = perf_save; h->memory = memory_query; h->driver_catalog = driver_catalog;
 
     const char *display = getenv("CIUKI_DISPLAY");

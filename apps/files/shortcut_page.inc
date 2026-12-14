@@ -140,21 +140,28 @@ static void property_link_action(struct files_app *a,int id)
         return;
     }
     if (id==PROP_LINK_FIND) {
+        if (a->property_target_state || a->property_launch_serial) return;
         char target[FM_PATH];
         int error=0;
         if (a->property_dos && (a->property_dos_command[0] || property_suffix(a->job.sources[0],".pif")))
             error=property_dos_target(a,target);
         else {
-            const char *path=a->property_have_link ? (a->property_dos && a->property_last_page!=1 ? a->property_link.target : u->dialog.items[PROP_LINK_SLOT+5].text) : a->job.sources[0];
+            const char *path=a->property_have_link ? (u->dialog.items[3].active==1 ? u->dialog.items[PROP_LINK_SLOT+5].text : a->property_link.target) : a->job.sources[0];
             error=fm_posix_path(target,path);
         }
         if (error || target[0]!='/') {
-            du_message(u,D_ERROR,_("Find Target"),_("Enter an absolute file or folder target."),1,NULL,0,0,0); return;
+            a->property_find_pending=0;
+            du_dialog_alert(u,DU_DLG_ICON_ERROR,_("Find Target"),_("Enter an absolute file or folder target.")); return;
         }
-        if (a->target_open) {
-            int e=a->target_open(a,target);
-            if (e<0) files_launch_failed(a,e);
-        } else { du_dialog_close(u); (void)files_select_target(a,target); }
+        a->property_target_serial=u->dialog.serial;
+        a->property_target_temporary=a->property_find_pending==2;
+        a->property_target_state=4; /* worker checking the target */
+        error=scan_submit(a,SCAN_FIND_TARGET,target,(int)u->dialog.serial);
+        if (error) {
+            a->property_target_state=0;
+            a->property_find_pending=0;
+            du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot find the target: %s"),ciuki_strerror(-error));
+        }
     } else if (id==PROP_LINK_ICON) {
         char icon[260],number[16];
         snprintf(icon,sizeof(icon),"%.259s",u->dialog.items[PROP_LINK_SLOT+17].text);
@@ -173,4 +180,63 @@ static void property_link_action(struct files_app *a,int id)
         du_set_text(&u->dialog.items[PROP_LINK_SLOT+13],r->show==3 ? _("Maximized") : r->show==7 ? _("Minimized") : _("Normal window"));
         u->dialog.items[2].disabled=0;
     }
+}
+
+/* A child dialog temporarily covers its sheet; only a removed sheet is stale. */
+static int property_target_owner(struct files_app *a)
+{
+    struct du_ui *u=a->ui;
+    if (u->dialog.sheet && u->dialog.serial==a->property_target_serial) return 1;
+    for (unsigned k=0;k<u->dialog_depth;k++)
+        if (u->dialog_stack[k]->dialog.sheet && u->dialog_stack[k]->dialog.serial==a->property_target_serial) return 2;
+    return 0;
+}
+static void property_target_service(struct files_app *a)
+{
+    if (!a->property_target_state) return;
+    int owner=property_target_owner(a);
+    if (owner==2) return;
+    if (!owner) { a->property_target_state=0; a->property_find_pending=0; return; }
+    if (a->property_target_state==2 || a->property_target_state==4) return;
+    struct du_ui *u=a->ui;
+    int stage=a->property_target_state, error=a->property_target_error;
+    a->property_target_state=0; a->property_find_pending=0;
+    if (error) {
+        if (stage==1 && (error==-ENOENT || error==-ENOTDIR)) {
+            char shown[FM_PATH]; fm_display_path(shown,a->property_target_path);
+            du_dialog_problem(u,DU_DLG_ICON_ERROR,_("The item '%s' that this shortcut refers to has been changed or moved."),shown);
+        } else if (stage==1) du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot find the target: %s"),ciuki_strerror(-error));
+        else du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot open the target folder: %s"),ciuki_strerror(-error));
+        return;
+    }
+    if (stage==3) {
+        if (a->property_target_temporary) du_dialog_close(u);
+    } else if (a->target_open) {
+        error=a->target_open(a,a->property_target_path);
+        if (error==-EINPROGRESS) { a->property_target_state=2; return; }
+        if (error<0) du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot open the target folder: %s"),ciuki_strerror(-error));
+        else if (a->property_target_temporary) du_dialog_close(u);
+    } else {
+        du_dialog_close(u);
+        (void)files_select_target(a,a->property_target_path);
+    }
+}
+/* UI completion of the worker's existence check. */
+static void property_target_result(struct files_app *a,const char *target,int error,unsigned serial)
+{
+    if (serial!=a->property_target_serial || !a->property_target_state) return;
+    snprintf(a->property_target_path,sizeof(a->property_target_path),"%s",target);
+    a->property_target_error=error; a->property_target_state=1;
+    property_target_service(a);
+}
+/* Consume even a cancelled sheet's reply, so a generic error cannot replace a new sheet. */
+int files_target_launch_result(struct files_app *a,unsigned serial,int result)
+{
+    if (!serial || serial!=a->property_launch_serial) return 0;
+    a->property_launch_serial=0;
+    if (a->property_target_state==2) {
+        a->property_target_error=result<0 ? result : 0; a->property_target_state=3;
+        property_target_service(a);
+    }
+    return 1;
 }

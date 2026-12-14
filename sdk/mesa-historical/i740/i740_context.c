@@ -998,6 +998,14 @@ GLcontext *i740_create_context(const GLvisual *visual, GLcontext *share,
      * i915 driver installs after the vertex transform (intel_context.c
      * intel_pipeline); i740_pipeline below does the same */
     _mesa_enable_extension(ctx, "GL_EXT_cull_vertex");
+    /* fx-d3d89: GL_NV_blend_square. blend_factor() programs GL_SRC_COLOR /
+     * GL_ONE_MINUS_SRC_COLOR and GL_DST_COLOR / GL_ONE_MINUS_DST_COLOR into
+     * either factor field of the blend register, and Intel's HAL reports them
+     * on both sides (gfxdd32 D3DPRIMCAPS SrcBlendCaps = DestBlendCaps =
+     * 0x1B3F); Mesa 6.5.3 main/blend.c refuses the same-colour source and
+     * destination factors with GL_INVALID_ENUM unless the extension is on,
+     * so without it WineD3D could not reach them. */
+    _mesa_enable_extension(ctx, "GL_NV_blend_square");
     /* fx-i740 round 7: GL_ARB_vertex_buffer_object, Mesa 6.5.3's core buffer
      * objects in client memory (main/bufferobj.c, the vbo module), which the
      * release's own savage, mga and i915 drivers export (their

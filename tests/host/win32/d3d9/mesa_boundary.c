@@ -56,7 +56,7 @@ static int present_window(void *p,const struct fb_device *fb,uint32_t plane,cons
     window_plane=plane; window_presents++; return 0;
 }
 #define D3D_PRESENT_WINDOW present_window
-#define D3D_WINDOW_RENDERING 1 /* fx-d3dsav round 6: at 32 bpp (mesa_common.inc) */
+#define D3D_WINDOW_RENDERING 1 /* fx-d3dsav round 6; fx-d3d89: at 16 bpp too (mesa_common.inc) */
 #define D3D_WINDOW_REQUESTS window_requests
 #define D3D_WINDOW_PRESENTS window_presents
 #define D3D_WINDOW_PLANE window_plane
@@ -128,7 +128,8 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=model.generation,
         .width=c.width,.height=c.height,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
-        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192,
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE}; /* fx-d3d89 round 3: the owner serves PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE) */
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
     c.agp_texture=SAVAGE_TRIAL_AGP_TEXTURE;c.agp_texture_bytes=SAVAGE_TRIAL_AGP_BYTES;
     i->agp_texture=c.agp_texture;i->agp_texture_bytes=c.agp_texture_bytes;
@@ -157,7 +158,7 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.generation=model.generation};
+    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.bpp=d3d_native_color_bits(),.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     /* fx-d3dsav round 2: the drawable authorises the client. Round 11: an
      * open window drawable (token 21) stays one after the program goes to
@@ -170,7 +171,7 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
          * a family whose DRM driver has no present_window (never Savage). */
         if(a->kind==CIUKI_DRM_OPEN && lease && drm_window_open_refused(model.service)) return -95;
         if(a->kind==CIUKI_DRM_PRESENT_WINDOW) {
-            struct fb_device screen={.width=1024,.height=768,.generation=model.generation};
+            struct fb_device screen={.width=1024,.height=768,.bpp=d3d_native_color_bits(),.generation=model.generation};
             struct render3d_window w={.x=100,.y=50,.count=1,.box={{100,50,100+(int)d3d_mode_w,50+(int)d3d_mode_h}}};
             return lease ? drm_present_window(model.service,10,a,&screen,&w) : -13;
         }
@@ -181,8 +182,16 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_EXTRA_CLEANUP { printf("D3D_MESA agp_heap uploads=%u window requests=%u swapping=%u presents=%u\n", \
     agp_uploads,window_requests,window_swapping,window_presents);free(agp_heap);agp_heap=NULL; }
 #define D3D_DRIVER_ID 1
+#define D3D_MODE_CHANGES 1 /* fx-d3d89: open_device sizes the client from d3d_mode_w/h */
+#define D3D_OPEN_SIZE(w,h) (*(w)=current.width,*(h)=current.height)
 #define D3D_PLANE_OFFSET(back) ((back)?current.back:current.front) /* fx-d3dhl */
 #define D3D_DRAW_OFFSET() (((model.gpu.state[0x34]>>8)&0x3fffu)<<11)
 #define D3D_REJECTED model.gpu.rejected
 #define D3D_TEXTURE_UPLOADS model.uploaded
+#define D3D_BLEND_SQUARE 0 /* fx-d3d89: Mesa 7.11.2 savage_xmesa.c/savagestate.c: no GL_NV_blend_square */
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): the trial ThinkPad T23's SuperSavage IX/C (chipset 7). */
+#define D3D_PCI_VENDOR 0x5333u
+#define D3D_PCI_DEVICE 0x8c2eu
+#define D3D_VRAM_BYTES (16u<<20)
+#define D3D_ADAPTER_NAME "S3 Graphics SuperSavage IX/C SDR"
 #include "mesa_common.inc"

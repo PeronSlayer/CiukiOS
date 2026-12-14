@@ -45,12 +45,30 @@ static int read_inputs(int fd, struct ciuki_input_event *out, uint32_t capacity)
     for (unsigned i=0;i<n;i++) out[i]=(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=(pending_inputs-i)%2 ? 1 : -1};
     pending_inputs-=n; return (int)n;
 }
+/* fx-animoff (c907edbca): while a lost screen is repaired as debt (compositor.c completion_repair_begin) the rows
+ * still owed show what the lost screen held, in the RAM frame as on the scanout; every other pixel is the scene. */
+static int pixel_owed(size_t k)
+{
+    if (!d.completion_repair) return 0;
+    int x=(int)(k%d.width), y=(int)(k/d.width);
+    for (unsigned i=0;i<d.completion_owed.count;i++) {
+        const struct desk_box *b=&d.completion_owed.boxes[i];
+        if (x>=b->x && x<b->x+b->w && y>=b->y && y<b->y+b->h) return 1;
+    }
+    return 0;
+}
+static int output_differs(void)
+{
+    if (!d.completion_repair) return memcmp(d.pixels,reference,(size_t)d.width*d.height*4)!=0;
+    for (size_t k=0;k<(size_t)d.width*d.height;k++) if (d.pixels[k]!=reference[k] && !pixel_owed(k)) return 1;
+    return 0;
+}
 static int publish(int display, int output, const struct ciuki_rect *r)
 {
-    /* Every rectangle sees the entire completed output frame. */
+    /* Every rectangle sees the entire completed output frame (less the rows a lost screen still owes). */
     assert(!pending_inputs);
-    if (memcmp(d.pixels,reference,(size_t)d.width*d.height*4)) {
-        for (size_t k=0;k<(size_t)d.width*d.height;k++) if (d.pixels[k]!=reference[k]) {
+    if (output_differs()) {
+        for (size_t k=0;k<(size_t)d.width*d.height;k++) if (d.pixels[k]!=reference[k] && !pixel_owed(k)) {
             fprintf(stderr,"completed output mismatch at %zu,%zu got=%06x expected=%06x presents=%u scene_damage=%u cursor=%d,%d selected=%d menus=%d realtime=%llu\n",
                 k%d.width,k/d.width,d.pixels[k],reference[k],checked_presents,d.damage.count,
                 d.mouse_x,d.mouse_y,d.sh.icon_selected,d.sh.levels,(unsigned long long)d.realtime_second); break;
@@ -70,6 +88,14 @@ static void expected(void)
     desk_composite(&d,(struct desk_box){0,0,(int)d.width,(int)d.height}); d.pixels=out;
 }
 static void redraw(void) { fake_presents=0; expected(); assert(!desk_redraw(&d)); }
+/* fx-animoff (c907edbca): a lost screen (a render release, a refused present) is repainted as debt over several
+ * refreshes; run them until the last row is paid. */
+static void redraw_repaired(void)
+{
+    unsigned frames=0;
+    do { redraw(); frames++; } while (d.completion_repair && frames<64);
+    assert(!d.completion_repair && !d.completion_owed.count && !d.damage.count);
+}
 static void assert_clock_counters(const char *tick, uint64_t damage)
 {
     uint64_t uploaded=0;
@@ -90,6 +116,12 @@ static int switch_mode(struct desktop *desk, uint16_t id) { desk->display_pendin
 static void shadow_equivalence(void)
 {
     uint32_t *a=malloc(96*96*4),*b=malloc(96*96*4); assert(a && b);
+    /* fx-arcade: the skins draw the hard step shadow (theme.h desk_shadow_step); the soft falloff stays for a theme
+     * without a step. Both are checked against an independent per-pixel reference. */
+    const struct desk_theme *skin=desk_theme; static struct desk_theme soft; soft=*skin; soft.shadow_step=0;
+    assert(skin->shadow_step);
+    for (int pass=0;pass<2;pass++) {
+    desk_theme=pass ? skin : &soft;
     for (int n=0;n<32;n++) {
         int x=n-12,y=n/2-4,w=48,h=40,size=n%10;
         struct desk_paint p={a,96,96,n%7,n%9,70,72};
@@ -103,12 +135,20 @@ static void shadow_equivalence(void)
             int ox=x+size/3,oy=y+size/2;
             int dx=xx<ox ? ox-xx : xx>=ox+w ? xx-(ox+w-1) : 0;
             int dy=yy<oy ? oy-yy : yy>=oy+h ? yy-(oy+h-1) : 0;
+            if (pass) {
+                int k=size-1<skin->shadow_step ? size-1 : skin->shadow_step;
+                if ((xx>=x+w && xx<x+w+k && yy>=y+k && yy<y+k+h) || (xx>=x+k && xx<x+w && yy>=y+h && yy<y+h+k))
+                    b[yy*96+xx]=desk_mix(0x182736,b[yy*96+xx],DESK_SHADOW_STEP_ALPHA);
+                continue;
+            }
             if (dx>=size || dy>=size) continue;
             unsigned alpha=72u*(unsigned)(size-dx)*(unsigned)(size-dy)/(unsigned)(size*size);
             alpha=alpha*alpha/72u; b[yy*96+xx]=desk_mix(0x182736,b[yy*96+xx],alpha);
         }
         assert(!memcmp(a,b,96*96*4));
     }
+    }
+    desk_theme=skin;
     free(a); free(b);
 }
 static void assertions(void)
@@ -155,7 +195,8 @@ static void assertions(void)
     /* A newer input/frame must retain the earlier unpresented footprint. */
     motion(80); fail_after=-1; redraw();
     assert(!memcmp(lfb,reference,(size_t)d.width*d.height*4));
-    struct ciuki_input_event edge={.type=CIUKI_INPUT_MOTION,.value=1023-d.mouse_x,.value2=767-d.mouse_y};
+    /* fx-integfix11: pixel destination, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event edge={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=1023-d.mouse_x,.value2=767-d.mouse_y};
     desk_input(&d,&edge); redraw();
     assert(d.cursor_box.w==(int)arrow->hot_x+1 && d.cursor_box.h==(int)arrow->hot_y+1 &&
            d.frame_stats.damage_px<=cursor_damage);
@@ -195,7 +236,8 @@ static void assertions(void)
     }
     /* Title-button hover adds bounded scene damage, without a full present. */
     struct desk_box close=desk_close_box(&d.clients[0]);
-    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=close.x-d.mouse_x,.value2=close.y-d.mouse_y};
+    /* fx-integfix11: pixel destination, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=close.x-d.mouse_x,.value2=close.y-d.mouse_y};
     desk_input(&d,&e); redraw();
     assert(d.frame_stats.scene_px<4096 && d.frame_stats.damage_px<8192);
     assert(!memcmp(lfb,reference,(size_t)d.width*d.height*4));
@@ -212,7 +254,19 @@ static void assertions(void)
     d.display_mode=283; desk_damage_add(&d.damage,(struct desk_box){0,0,(int)d.width,(int)d.height},d.width,d.height);
     fake_fail_present=1; /* publish honours its own failure injection */
     fail_after=0; expected(); assert(desk_redraw(&d)==-1 && !desk_display_frame_commit(&d,-1));
-    assert(fake_sent==sent); fail_after=-1; fake_fail_present=0; redraw();
+    assert(fake_sent==sent); fail_after=-1; fake_fail_present=0;
+    /* fx-animoff (c907edbca, owner decision 2026-12-06): the refused present left the screen lost; it is repainted from
+     * row 0 over several refreshes (compositor.c completion_repair_begin, as Windows 98 repaints after a mode change)
+     * and the kernel's acknowledgement is due only once the last row is paid: until then the damage stays and no frame
+     * is complete, so the Display Properties reply is neither committed nor sent. */
+    unsigned repair_frames=0;
+    do {
+        redraw(); repair_frames++;
+        if (d.completion_repair)
+            assert(!desk_display_frame_commit(&d,0) && d.display_reply_mode==283 && fake_sent==sent);
+    } while (d.completion_repair && repair_frames<64);
+    assert(!d.completion_repair && !d.completion_owed.count && !d.damage.count);
+    assert(!memcmp(lfb,reference,(size_t)d.width*d.height*4));   /* the repaired screen is the whole scene */
     assert(desk_display_frame_commit(&d,0)); desk_display_reply(&d,0); desk_flush(&d,0);
     assert(!d.display_reply_mode && fake_sent>sent);
     struct desk_packet p; assert(desk_parse(&fake_messages[fake_sent-1],0,NULL,&p) && p.serial==123 && !p.result);
@@ -228,8 +282,8 @@ static void assertions(void)
     d.now_ns=2000000; edge.monotonic_ns=1000000; edge.value=edge.value2=0;
     desk_input(&d,&edge); redraw(); assert(d.frame_stats.input_lag_ns==1000000);
 #ifdef F125_WRAP_ALLOC
-    /* After a render release the next frame is complete again. */
-    desk_render_release(&d); expected(); redraw(); assert(!memcmp(lfb,reference,(size_t)d.width*d.height*4));
+    /* After a render release the screen is repainted, and complete again once the repair ends. */
+    desk_render_release(&d); redraw_repaired(); assert(!memcmp(lfb,reference,(size_t)d.width*d.height*4));
     /* f2-95: a frame's damage region (two separate rectangles here) lives in
      * the compositor's fixed region pool: with the heap failing, the frame
      * still completes and no allocation is attempted. */

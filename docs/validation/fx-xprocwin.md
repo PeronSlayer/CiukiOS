@@ -1,6 +1,6 @@
 # fx-xprocwin: USER32 queries and operations on other processes' windows
 
-Directive `docs/directives/fx-xprocwin.md`. Base `wt/beta-img53L` at `778630a60`, worktree `wt/xprocwin`, host work
+Directive `docs/directives/fx-xprocwin.md` (in git history). Base `wt/beta-img53L` at `778630a60`, worktree `wt/xprocwin`, host work
 only, 2026-11-22. Found by fx-winerecord (`docs/validation/fx-winerecord.md` section 4): WinHelp's caller could not
 find WINHLP32's RichEdit pane (`GetDlgItem(main, 0x701)`) nor read its window rectangle, because production USER32
 answered these only for its own process's windows.

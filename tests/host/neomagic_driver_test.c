@@ -1,5 +1,32 @@
 #include "boot_buffers_fixture.h"
 #include "neomagic_fixture.h"
+/* Replace only the privileged indexed-port boundary, as the pixel MMIO
+ * transport below is replaced by the independent production engine model. */
+#include <ciuki/cpu.h>
+static uint8_t neo_gfx[256],neo_crt[256],neo_gfx_index,neo_crt_index;
+static uint8_t neo_test_inb(uint16_t port)
+{
+    if(port==0x3ce)return neo_gfx_index;
+    if(port==0x3cf)return neo_gfx[neo_gfx_index];
+    if(port==0x3d4)return neo_crt_index;
+    if(port==0x3d5)return neo_crt[neo_crt_index];
+    CHECK(port==0x3da);return 0;
+}
+static void neo_test_outb(uint16_t port,uint8_t value)
+{
+    if(port==0x3ce)neo_gfx_index=value;
+    else if(port==0x3cf)neo_gfx[neo_gfx_index]=value;
+    else if(port==0x3d4)neo_crt_index=value;
+    else {CHECK(port==0x3d5);neo_crt[neo_crt_index]=value;}
+}
+static uint32_t neo_test_irq_save(void) { return 0; }
+static void neo_test_irq_restore(uint32_t flags) { CHECK(!flags); }
+#define inb neo_test_inb
+#define outb neo_test_outb
+#undef irq_save
+#undef irq_restore
+#define irq_save neo_test_irq_save
+#define irq_restore neo_test_irq_restore
 #include "../../src/kernel/drivers/video/neomagic/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
 #include "../../src/kernel/drivers/video/neomagic/module.c"

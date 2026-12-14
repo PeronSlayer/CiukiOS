@@ -226,6 +226,11 @@ int s3virge_3d_enter(unsigned generation)
     return 0;
 }
 void s3virge_3d_leave(void) { assert(fx.in_section); fx.in_section = false; ++fx.leaves; }
+/* fx-gpuedges E1: fbdev's prepare pin around the frontend's OPEN section and after its CLOSE section (render3d.h);
+ * taken only outside a presenter section and always given back. */
+static bool fx_pinned;
+int fbdev_render3d_prepare(uint32_t generation) { assert(!fx.in_section && !fx_pinned && generation == 7); fx_pinned = true; return 0; }
+void fbdev_render3d_prepared(void) { assert(fx_pinned && !fx.in_section); fx_pinned = false; }
 int s3virge_3d_view_begin(void)
 {
     if (!s3virge_3d_session() || !owner_rec.generation || owner_rec.closing) return -ESTALE;
@@ -285,7 +290,7 @@ static int call(struct ciuki_w32_render3d_args *a, void *data)
     if (window_client && a->kind == CIUKI_DRM_OPEN) return drm_dispatch(&svc, 50, a, data, a->bytes, &fb, true);
     return drm_model_dispatch(&svc, 50, a, data, &fb, true);
 }
-static void balanced(void) { assert(!fx.in_section && fx.enters == fx.leaves); }
+static void balanced(void) { assert(!fx.in_section && fx.enters == fx.leaves && !fx_pinned); }
 static void up(int window, unsigned latency)
 {
     const struct render3d_backend *b = s3virge_3d_backend();

@@ -14,6 +14,12 @@
 IMPORT void *W32API GetProcessHeap(void);
 IMPORT void *W32API HeapAlloc(void *, uint32_t, uint32_t);
 IMPORT int W32API HeapFree(void *, uint32_t, void *);
+IMPORT uint32_t W32API GetTickCount(void);
+#ifdef W32_HOST_MODEL
+void w32_diag(const char *,const char *,const char *) __attribute__((weak));
+#else
+__declspec(dllimport) void w32_diag(const char *,const char *,const char *);
+#endif
 /* gdi32 is bound at first use (GetModuleHandle/LoadLibrary +
  * GetProcAddress) so that the codec images keep importing kernel32 only:
  * loading msvfw32/avifil32 for decoding never loads the GDI. */
@@ -75,8 +81,28 @@ struct drawdib {
   uint32_t buffer_bytes, have_frame;
   int32_t dst_w, dst_h, src_w, src_h;
   const void *last_bits;
+  uint32_t frames,frame_ms,frame_max,frame_report;
 };
 static struct drawdib drawdibs[DRAWDIBS];
+static void frame_number(char *s,unsigned *at,uint32_t value) {
+  char digits[10];unsigned n=0;
+  do {digits[n++]=(char)('0'+value%10);value/=10;} while (value);
+  while (n) s[(*at)++]=digits[--n];
+}
+static void frame_report(struct drawdib *d) {
+  if (!d->frames) return;
+  char line[80];unsigned at=0;
+  const struct cc_bitmap *image=(const void *)d->image;
+  uint32_t values[]={(uint32_t)(d-drawdibs)+1,d->frames,d->frame_ms,d->frame_max,0,
+      (uint32_t)image->width,(uint32_t)(image->height<0 ? -(int64_t)image->height : image->height),image->bits};
+  for (unsigned i=0;i<8;i++) {if (i) line[at++]=':';frame_number(line,&at,values[i]);}
+  line[at]=0;
+#ifdef W32_HOST_MODEL
+  if (w32_diag)
+#endif
+    w32_diag("frames","msvfw32.dll",line);
+  d->frames=d->frame_ms=d->frame_max=0;d->frame_report=GetTickCount();
+}
 static struct drawdib *get(uintptr_t h) {
   if (!h || h > DRAWDIBS || !drawdibs[h - 1].used)
     return 0;
@@ -114,6 +140,7 @@ int W32API DrawDibEnd(uintptr_t h) {
   struct drawdib *d = get(h);
   if (!d)
     return 0;
+  frame_report(d);
   if (d->decoder) {
     ICSendMessage(d->decoder, 0x400e, 0, 0); /* ICM_DECOMPRESS_END */
     ICClose(d->decoder);
@@ -190,6 +217,7 @@ int W32API DrawDibDraw(uintptr_t h, uintptr_t dc, int x, int y, int dx,
   struct drawdib *d = get(h);
   if (!d)
     return 0;
+  uint32_t started=GetTickCount();
   if (!(flags & (DDF_SAME_DRAW | DDF_UPDATE)) || !d->begun) {
     if (!b)
       return 0;
@@ -239,9 +267,15 @@ int W32API DrawDibDraw(uintptr_t h, uintptr_t dc, int x, int y, int dx,
   if (!g)
     return 0;
   g->mode((uint32_t)dc, 3); /* COLORONCOLOR */
-  return g->stretch((uint32_t)dc, x, y, w, hh, sx > 0 ? sx : 0,
+  int result=g->stretch((uint32_t)dc, x, y, w, hh, sx > 0 ? sx : 0,
                     sy > 0 ? sy : 0, src_w, src_h, pixels, d->image, 0,
                     0x00CC0020u) != 0;
+  if (result) {
+    uint32_t cost=GetTickCount()-started;
+    d->frames++;d->frame_ms+=cost;if (cost>d->frame_max) d->frame_max=cost;
+    if (GetTickCount()-d->frame_report>=1000) frame_report(d);
+  }
+  return result;
 }
 void *W32API DrawDibGetBuffer(uintptr_t h, struct cc_bitmap *b, uint32_t size,
                               uint32_t flags) {

@@ -8,6 +8,10 @@ extern unsigned ciuki_help_height __attribute__((weak));
 extern int ciuki_help_store __attribute__((weak));
 static inline bool ciuki_browser_embedded(void)
 { return &ciuki_help_width && ciuki_help_width; }
+/* fx-resize round 2 (review F3): the largest embedded view (HTML Help, the Mail message view) is the desktop's
+ * surface limit, so a Mail window maximised on a 1280x1024 display gets a view as wide as its preview pane. The
+ * standalone browser window keeps its 1024x768 limit. */
+#define CIUKI_HELP_VIEW_MAX CIUKI_SURFACE_DIMENSION_MAX
 int ciuki_help_arguments(const char *);
 int ciuki_help_next(int,struct ciuki_message *,unsigned) __attribute__((weak));
 void ciuki_help_turn(void) __attribute__((weak));

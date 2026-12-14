@@ -145,7 +145,7 @@ static void finished_status(struct collect_app *a)
     if (d->kind==HR_DEST_DOCUMENTS) snprintf(where,sizeof(where),_("Documents\\%s"),leaf);
     else snprintf(where,sizeof(where),"%c:\\%s",'A'+d->drive,leaf);
     int e=a->c.saved;
-    if (e==-ECANCELED) snprintf(text,sizeof(text),"%s",_("Cancelled. Nothing was saved."));
+    if (e==-ECANCELED) snprintf(text,sizeof(text),"%s",_("Canceled. Nothing was saved."));
     else if (e==-ENOSPC) snprintf(text,sizeof(text),_("Not enough space on %s. Nothing was saved: choose another destination."),a->dest_label[a->c.selected]);
     else if (e==-ENODEV) snprintf(text,sizeof(text),"%s",_("The medium was removed or changed. Nothing was saved."));
     else if (e) snprintf(text,sizeof(text),_("Saving failed: %s (%d). Nothing was saved."),ciuki_strerror(-e),-e);
@@ -194,7 +194,7 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
     struct collect_app *a=ctx;
     if (e->type!=DU_EV_ACTIVATE && e->type!=DU_EV_DIALOG) return;
     if (e->type==DU_EV_ACTIVATE && e->id==C_CLOSE) {
-        if (a->saving) { a->cancel=1; status(a,_("Cancelling...")); }
+        if (a->saving) { a->cancel=1; status(a,_("Canceling...")); }
         else du_window_close(&a->window);
         return;
     }

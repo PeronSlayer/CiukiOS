@@ -101,7 +101,7 @@ KERNEL32_ALIASES = {'lstrcat': 'lstrcatA', 'lstrcmp': 'lstrcmpA', 'lstrcmpi': 'l
 
 KERNEL32 = _table([
     (IMPL, '''AddAtomA AddAtomW FindAtomA FindAtomW GetAtomNameA GetAtomNameW DeleteAtom InitAtomTable
-        AreFileApisANSI SetFileApisToANSI SetFileApisToOEM FlushInstructionCache IsDebuggerPresent
+        AreFileApisANSI SetFileApisToANSI SetFileApisToOEM FlushInstructionCache IsDebuggerPresent CheckRemoteDebuggerPresent
         FatalExit FatalAppExitA FatalAppExitW OpenMutexA OpenMutexW GetConsoleCP GetConsoleOutputCP
         GetErrorMode ConvertToGlobalHandle MakeCriticalSectionGlobal ReinitializeCriticalSection
         UninitializeCriticalSection RegisterServiceProcess GetProcessFlags OpenVxDHandle

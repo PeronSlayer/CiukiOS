@@ -448,6 +448,7 @@ static int exchange_begin(void *ctx, const struct acct_subject *p, uint64_t id)
 /* Reply frames for the original link/request only; the kernel also checks
  * the pair generation in every frame, so a reused descriptor cannot
  * receive them. */
+static void reply_failed(unsigned op, const struct acct_subject *p, int error);
 static int deliver_reply(void *ctx, const struct acct_subject *p, unsigned op, uint64_t generation, int status,
                          const void *body, size_t n)
 {
@@ -462,6 +463,7 @@ static int deliver_reply(void *ctx, const struct acct_subject *p, unsigned op, u
         if (e) break;
         memset(&m,0,sizeof(m)); m.length=(uint32_t)bytes; memcpy(m.data,frame,bytes);
         e=acct_sys_channel_send(l->fd,&m);
+        if (e) { reply_failed(op,p,e); break; }   /* the service releases the peer (service.c) */
         if (offset+CIUKI_SECURITY_SERVICE_FRAGMENT_MAX>=n) break;
     }
     acct_wipe(frame,sizeof(frame)); acct_wipe(&m,sizeof(m));
@@ -493,6 +495,17 @@ static void audit(void *ctx, unsigned operation, uint32_t caller, uint32_t targe
              (unsigned)caller,(unsigned)target,type ? type : "-",status);
     acct_sys_log(line);
 }
+/* fx-upd12xfails round 2: a reply whose send failed (the requester ended
+ * before it: ESRCH on a revoked service link, EPIPE once its end closed;
+ * SIGPIPE is ignored, main.c). One record per failed exchange. */
+static void reply_failed(unsigned op, const struct acct_subject *p, int error)
+{
+    if (!acct_sys_log) return;
+    char line[128];
+    snprintf(line,sizeof(line),"[accounts] reply-failed op=%u role=%u session=%u error=%d",
+             op,(unsigned)p->role,(unsigned)p->session_id,-error);
+    acct_sys_log(line);
+}
 static void manage_note(void *ctx, unsigned operation, const char *step, int status, unsigned retries)
 {
     (void)ctx;
@@ -510,6 +523,21 @@ static int network_logon(void *ctx,uint32_t uid,uint64_t attempt,const char *nam
      * administrator's forced-logoff proof, not a new interactive logon. */
     if(!cancel && live_session(CIUKI_UID_INVALID)==1)return 0;
     return acct_sys_network_logon ? acct_sys_network_logon(uid,attempt,name,password,cancel) : 0;
+}
+extern int acct_sys_network_key(uint32_t,uint64_t,const uint8_t[32]) __attribute__((weak));
+static int network_key(void *ctx,uint32_t uid,uint64_t attempt,const uint8_t key[32])
+{
+    (void)ctx;
+    if(live_session(CIUKI_UID_INVALID)==1)return 0;     /* the forced-logoff proof, as network_logon */
+    return acct_sys_network_key ? acct_sys_network_key(uid,attempt,key) : 0;
+}
+extern int acct_sys_network_rekey(uint32_t,unsigned,const uint8_t[32],const uint8_t[32]) __attribute__((weak));
+_Static_assert(ACCT_REKEY_PREPARE==CIUKI_NETWORK_REKEY_PREPARE && ACCT_REKEY_COMMIT==CIUKI_NETWORK_REKEY_COMMIT && ACCT_REKEY_ABANDON==CIUKI_NETWORK_REKEY_ABANDON,
+    "the account hook's phases are the kernel's");
+static int network_rekey(void *ctx,uint32_t uid,unsigned phase,const uint8_t old_key[32],const uint8_t new_key[32])
+{
+    (void)ctx;
+    return acct_sys_network_rekey ? acct_sys_network_rekey(uid,phase,old_key,new_key) : 0;
 }
 int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *out)
 {
@@ -529,7 +557,7 @@ int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *
         .gate_state=gate_state, .role_generations=role_generations, .auth_outcome=auth_outcome,
         .enrollment_authorized=enrollment_authorized, .session_lock=session_lock, .service_link=service_link,
         .exchange_begin=exchange_begin, .deliver_reply=deliver_reply, .exchange_end=exchange_end,
-        .audit=audit, .network_logon=network_logon };   /* sec-user-06 */
+        .audit=audit, .network_logon=network_logon, .network_key=network_key, .network_rekey=network_rekey };   /* sec-user-06 */
     return 0;
 }
 int acct_kernel_adapter_accept(struct acct_kernel_adapter *k, uint32_t service, int *fd)

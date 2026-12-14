@@ -25,6 +25,12 @@ class RenderTests(unittest.TestCase):
         # estimate, which never accounted for the i386 64-step divide loop.
         subprocess.run(['python3', '-B', str(ROOT/'tests/host/test_savage_cost.py')], check=True)
 
+    def test_q3fps_fifo_bulk(self):
+        # Production stores/credit and verifier invariants. Synthetic input
+        # is labelled explicitly; timing has no platform-dependent gate.
+        subprocess.run(['python3', '-B', str(ROOT/'tests/host/q3fps_bench.py'),
+                        '--sanitize', '--loops', '2'], check=True)
+
     def test_probe_cost_record_bounds(self):
         # Exercise the production format strings with the widest counters,
         # independent of the clock/work fixture's ordinary zero fields.
@@ -189,6 +195,17 @@ class RenderTests(unittest.TestCase):
 
         subprocess.run([str(OUT/'backend'),'gate-policy'],check=True)
 
+    def test_u13anim_recovery_timing(self):
+        """Current connected owner/MMIO recovery, with separate fault bounds."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        source=(ROOT/'tests/host/savage2d_test.c').read_text()
+        (OUT/'savage2d_fixture.inc').write_text(source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
+        self.build_run('backend-recovery',['tests/host/savage3d_backend_test.c','src/kernel/lib/fmt.c',
+            'sdk/libgl/software/renderer.c',
+            'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
+            'src/kernel/drivers/video/render3d_native.c',
+            'src/kernel/drivers/video/s3savage/savage3d.c'],args=['u13anim-recovery'])
+
     def test_q3_savage(self):
         # fx-q3-savage (T23 982b2c54): Mesa's heap texture limit, hardware
         # scissor and clip-box clears against the scalar path, and the 640x480
@@ -201,6 +218,31 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/render3d_native.c',
             'src/kernel/drivers/video/s3savage/savage3d.c'],args=['q3'])
+
+    def test_connected_fault_recovery(self):
+        OUT.mkdir(parents=True,exist_ok=True)
+        source=(ROOT/'tests/host/savage2d_test.c').read_text()
+        # The mapping boundary returns the fixture's existing framebuffer;
+        # the mode stop, registry transition and commit remain production.
+        fbsource=(ROOT/'tests/host/fbdev_test.c').read_text()
+        fbsource=fbsource.replace('(void)p; (void)capacity; (void)phys; (void)bytes; return 0;',
+                                 '(void)p; (void)capacity; (void)phys; CHECK(bytes==fbdev_get()->size); return p;')
+        (OUT/'u13_fbdev_fixture.inc').write_text(fbsource)
+        source=source.replace('#include "fbdev_test.c"','#include "u13_fbdev_fixture.inc"')
+        source=source.replace('CHECK(marker_thread_running && !probing && !locks);',
+                              'CHECK((marker_thread_running || connected_mode_transition || u13_probe_running()) && !probing && !locks);')
+        (OUT/'savage2d_fixture.inc').write_text(source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
+        transport=(ROOT/'src/kernel/core/render3d_transport.c').read_text()
+        first=transport.index('static int service_open(void)')
+        last=transport.index('/* ---- fx-kmod K2:',first)
+        # fx-upd13d: the production service can also park a kept DRM client.
+        # Extract its result constant with the code rather than duplicating it.
+        parked=re.search(r'^#define SERVICE_PARKED .*$',transport,re.M).group(0)
+        (OUT/'u13_service_open.inc').write_text(parked+'\n'+transport[first:last])
+        self.build_run('connected',['tests/host/savage_connected_test.c','tests/host/savage_connected_owner.c',
+            'src/kernel/drivers/video/s3savage/savage3d.c','src/kernel/drivers/video/s3savage/mesa_drm.c',
+            'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
+            'src/kernel/drivers/video/drm/drm.c','src/kernel/lib/fmt.c'])
 
     def test_owner(self):
         OUT.mkdir(parents=True, exist_ok=True)
@@ -226,6 +268,9 @@ class RenderTests(unittest.TestCase):
             obj=OUT/f'owner_mode_{i}.o'; bridge_objects.append(str(obj))
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections',
+                # Name the fixture before ASan creates its global/ODR group;
+                # objcopy localization alone leaves a colliding COMDAT name.
+                *['-D'+n+'=owner_mode_'+n for n in ('g_boot','g_current','g_ticks','g_cpu_tsc','g_tsc_per_ms')],
                 *(['-Du32_wire=owner_mode_unused_wire'] if source=='sdk/win32/user32/desktop.c' else []),
                 '-DW32_HOST_MODEL','-I',str(ROOT/'sdk/win32/include'),
                 '-I',str(ROOT/'src/kernel/include'),'-c',str(ROOT/source),'-o',str(obj)],check=True)
@@ -292,8 +337,19 @@ class RenderTests(unittest.TestCase):
         # desktop's stale revalidation, game 2's QUERY before its lease's 2D
         # activation): the worker answers at once, admission_pending says
         # transient until the lease's activation is reported and admitted.
-        for variant in range(1,92):
+        # fx-q3scanout: 92 the exclusive full-screen lease client whose front
+        # buffer is the scanout (one full-screen engine copy a frame, not two).
+        # fx-bciwc: 93-99 the owner's step around the write-combining BCI
+        # qualification (pass, wrong pixel, an earlier attempt, bciwc=1, a hung
+        # burst, bciwc=0, work in flight). Round 2: 93 fault (a runtime fault
+        # keeps the open attempt, annotated), 97 control_engine and restore
+        # (every hung burst keeps the attempt), 65 bciwc (the SuperSavage
+        # probe's call site of the step).
+        for variant in range(1,100):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
+        subprocess.run([str(OUT/'owner'),'76','open-fault'],check=True)
+        for variant,arg in (('93','fault'),('97','control_engine'),('97','restore'),('65','bciwc')):
+            subprocess.run([str(OUT/'owner'),variant,arg],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
         for failure in range(24):
@@ -381,6 +437,12 @@ class RenderTests(unittest.TestCase):
 
     def test_background_qualification(self):
         self.run_shader_case("background")
+
+    def test_savprobe_wall_time_is_not_a_fault(self):
+        # fx-savprobe (trial machine, upd13d): late CPU windows, a 25 ms gap
+        # between completed commands and a 25 ms engine wait qualify; a stuck
+        # engine and a stopped bus are still refused.
+        self.run_shader_case("savprobe")
 
     def test_sampled_shaders(self):
         self.run_shader_case("shader")
@@ -576,4 +638,120 @@ class RenderTests(unittest.TestCase):
                                  (obj.name,line))
         print(f'i686: {len(objects)} production objects, {len(definitions)} unique external definitions; stack limit and renderer FP/SIMD checks PASS')
 
-if __name__=='__main__': unittest.main()
+# fx-followups7 (item 7): the suite in parts of at most about 12 minutes each.
+# The whole suite takes about 88 minutes on this host (measured 2026-12-07,
+# one test at a time, nice 19, with another lane running; per-test and
+# per-call times in docs/validation/fx-followups7.md), and two single tests
+# (test_fullsize, test_t23_img30_edge_and_fence) exceed 15 minutes alone, so
+# the split is by test name and, for the heavy cases, by call: those cases
+# are sequences of independent fullsize3d/attachments3d calls, and
+# SAVAGE3D_SHARD=first-last (tests/host/savage3d_fullsize.inc) runs only the
+# calls in that 0-based range ("first-" runs to the case's last call, so a
+# call added later falls into the last range of its test). The content of the
+# suite does not change: every test method runs, and every call of every
+# sharded case runs, in exactly one part (--check-parts verifies it without
+# running anything). Without options the file runs the whole suite as before.
+#   python3 tests/host/test_render3d.py --list-parts      part numbers, entries
+#   python3 tests/host/test_render3d.py --check-parts     coverage check only
+#   python3 tests/host/test_render3d.py --part N          run part N (1..)
+# One entry is "test_name" (the whole test) or "test_name@first-last" (only
+# those calls of its cases). Entries run in order within a part.
+PARTS = (
+    ('test_t23_img30_edge_and_fence@2-2',),
+    ('test_t23_img30_edge_and_fence@1-1', 'test_cache_epoch', 'test_savprobe_wall_time_is_not_a_fault',
+     'test_registry', 'test_target_objects'),
+    ('test_background_qualification', 'test_sampled_shaders'),
+    ('test_fullsize@2-2', 'test_t23_img30_edge_and_fence@3-', 'test_large_batch', 'test_optional_formats'),
+    ('test_fullsize@1-1', 'test_t23_img34_unmipped_level@2-2'),
+    ('test_t23_img26_admission', 'test_precision_not_gated'),
+    ('test_fullsize@0-0', 'test_fullsize@3-9', 'test_t23_img34_unmipped_level@0-1'),
+    ('test_fullsize@10-', 'test_t23_img30_edge_and_fence@0-0',
+     'test_qualification_deadlines', 'test_probe_cost_model', 'test_q3fps_fifo_bulk',
+     'test_probe_cost_record_bounds', 'test_submission_cost_model', 'test_service', 'test_worker',
+     'test_admission_atomic_context', 'test_worker_scheduling', 'test_abi_uv_shape',
+     'test_encoder_capabilities', 'test_scalar_recovery', 'test_sampled_scalar', 'test_shared_transport',
+     'test_backend', 'test_u13anim_recovery_timing', 'test_q3_savage', 'test_connected_fault_recovery',
+     'test_owner', 'test_restore_faults'),
+    ('test_t23_img29_stream_windows', 'test_t23_img34_unmipped_level@3-',
+     'test_mesa_transfers', 'test_mesa_submission',
+     'test_mesa_async', 'test_glperf2', 'test_review4', 'test_scanout', 'test_t23_formats',
+     'test_t23_state_block_power', 'test_t23_probe_command_golden', 'test_color_boundary'),
+)
+
+def _split_entry(entry):
+    name, _, shard = entry.partition('@')
+    return name, shard
+
+def check_parts():
+    """Every test method exactly once, every sharded test's calls exactly once. Returns problems."""
+    problems = []
+    methods = set(unittest.TestLoader().getTestCaseNames(RenderTests))
+    whole, shards = {}, {}
+    for number, entries in enumerate(PARTS, 1):
+        for entry in entries:
+            name, shard = _split_entry(entry)
+            if name not in methods:
+                problems.append(f'part {number}: {entry}: not a RenderTests method')
+            elif shard:
+                shards.setdefault(name, []).append((shard, number))
+            else:
+                whole.setdefault(name, []).append(number)
+    for name in sorted(methods):
+        if name not in whole and name not in shards:
+            problems.append(f'{name}: in no part')
+    for name, parts in sorted(whole.items()):
+        if len(parts) > 1 or name in shards:
+            problems.append(f'{name}: whole test listed more than once or also sharded ({parts})')
+    for name, items in sorted(shards.items()):
+        ranges = []
+        for shard, number in items:
+            match = re.fullmatch(r'(\d+)-(\d*)', shard)
+            if not match:
+                problems.append(f'{name}@{shard} (part {number}): not first-last or first-')
+            else:
+                ranges.append((int(match.group(1)), int(match.group(2)) if match.group(2) else None, shard))
+        expected = 0
+        for first, last, shard in sorted(ranges, key=lambda r: r[0]):
+            if expected is None:
+                problems.append(f'{name}@{shard}: after an open range')
+            elif first != expected:
+                problems.append(f'{name}@{shard}: starts at call {first}, expected {expected}')
+            elif last is not None and last < first:
+                problems.append(f'{name}@{shard}: last before first')
+            expected = None if last is None else last + 1
+        if expected is not None:
+            problems.append(f'{name}: the last range must be open ("first-"), so no call is ever left out')
+    return problems
+
+def run_part(number):
+    if not 1 <= number <= len(PARTS):
+        print(f'no part {number}: 1..{len(PARTS)}'); return 2
+    problems = check_parts()
+    if problems:
+        print('\n'.join(problems)); return 2
+    runner = unittest.TextTestRunner(verbosity=2)
+    ok = True
+    saved = os.environ.get('SAVAGE3D_SHARD')
+    try:
+        for entry in PARTS[number - 1]:
+            name, shard = _split_entry(entry)
+            if shard: os.environ['SAVAGE3D_SHARD'] = shard
+            else: os.environ.pop('SAVAGE3D_SHARD', None)   # a whole test never inherits a shard
+            ok = runner.run(unittest.TestSuite([RenderTests(name)])).wasSuccessful() and ok
+    finally:
+        if saved is None: os.environ.pop('SAVAGE3D_SHARD', None)
+        else: os.environ['SAVAGE3D_SHARD'] = saved
+    return 0 if ok else 1
+
+if __name__=='__main__':
+    import sys
+    if sys.argv[1:2] == ['--list-parts']:
+        for number, entries in enumerate(PARTS, 1): print(number, *entries)
+    elif sys.argv[1:2] == ['--check-parts']:
+        found = check_parts()
+        print('\n'.join(found) if found else f'render3d parts: {len(PARTS)} parts cover every test and call once')
+        sys.exit(1 if found else 0)
+    elif sys.argv[1:2] == ['--part'] and len(sys.argv) == 3 and sys.argv[2].isdigit():
+        sys.exit(run_part(int(sys.argv[2])))
+    else:
+        unittest.main()

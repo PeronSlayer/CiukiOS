@@ -21,7 +21,15 @@ static uint32_t inl(uint16_t p) { (void)p; return 0; }
 #define main old_fbdev_main
 #define DISPLAY_REGISTRY_FIXTURE_REAL
 #define DISPLAY_MAPPING_FIXTURE_CUSTOM
+#if defined(HEALTHY_FAMILY) && HEALTHY_FAMILY == ACCELLOST_TDFX
+/* fx-u13integ2: keep the owner's aborting qualification seam; fbdev's
+ * generic scheduler stub must not define the same strong symbol. */
+#ifndef FBDEV_FIXTURE_EXTERNAL_PREEMPT
+#define FBDEV_FIXTURE_EXTERNAL_PREEMPT
+#endif
+#endif
 #include "fbdev_test.c"
+#undef FBDEV_FIXTURE_EXTERNAL_PREEMPT
 #undef main
 
 #define main old_attempt_main
@@ -60,6 +68,8 @@ gen_t gen_alloc(void) { return ++worker_generation; }
 bool gen_matches(gen_t a,gen_t b) { return a && a==b; }
 void display_driver_software(const char *reason) { worker_reason=reason; }
 void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes<=PAGE_ALIGN_UP(sizeof(worker_pixels)+PAGE_SIZE)); return worker_pixels; }
+/* fx-m64true: fbdev_change_commit releases a grown change window (fbdev.c weak reference); the worker's window is static. */
+void vmm_release_mmio(void *window,uint32_t bytes) { assert(window && bytes); }
 /* fbdev.c's lease capture window (lsc_map, since gamecursor2) references it; the marker worker never leases. */
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
 { (void)window; (void)capacity; (void)phys; (void)bytes; abort(); }
@@ -67,11 +77,13 @@ void *vmm_replace_framebuffer(void *p,uint32_t capacity,uint32_t phys,uint32_t b
 { assert(p==worker_pixels && phys==device.phys && bytes<=capacity); return p; }
 void console_framebuffer_revoke(void) { }
 void console_framebuffer_changed(const struct fb_device *fb) { assert(fb==&device); }
+/* fx-nvvieux round 9: fbdev.c's display_ops_stop (the kmod hand-back) reads
+ * the registry's bound provider; as video/registry.c, it is the driver the
+ * last display_driver_bind returned. */
+static const struct display_driver *worker_bound;
 const struct display_driver *display_driver_bind(const struct fb_device *fb)
-{ assert(fb==&device); return &worker_driver; }
-/* fbdev.c display_ops_stop (fx-ddxnouveau Round 4) asks the registry for the bound provider; this worker has no
- * registry binding, so it answers none and the stop keeps fbdev's adapter, as before that change. */
-const struct display_driver *display_driver_bound(void) { return NULL; }
+{ assert(fb==&device); return worker_bound=&worker_driver; }
+const struct display_driver *display_driver_bound(void) { return worker_bound; }
 const struct pci_func *display_driver_owner(void) { return &worker_gpu; }
 bool display_driver_summary(bool *ready,bool *used,const char **why)
 { *ready=!worker_quarantined; *used=false; *why="render3d_fault"; return true; }

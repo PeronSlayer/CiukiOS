@@ -31,6 +31,10 @@ CONSOLE_HARNESS = r'''
 #define main framebuffer_fixture_main
 /* Supply the console harness's sleep stub instead of the framebuffer stub. */
 #define FBDEV_FIXTURE_SLEEP
+/* fx-hostfail: fbdev_test.c supplies the one kpreempt_point stub for both the
+ * framebuffer and console code (u13pp2 removed the console copy; merge
+ * 57486d9f4 had also kept fx-u13integ2's external-preempt switch, so neither
+ * stub was compiled). */
 #include "tests/host/fbdev_test.c"
 #undef FBDEV_FIXTURE_SLEEP
 #undef main
@@ -44,7 +48,6 @@ const uint8_t font_cfn_regular[95+95*32] = { [95+('a'-32)*32+1] = 0x80 };
 const uint8_t font_cfn_sans[95+95*32] = { 0 };       /* f0-55 tagline font */
 const uint8_t font_cfn_latin1[96+96*32] = { 0 };     /* fx-doscp850 console Latin-1 glyphs */
 void serial_write(const char *s, size_t n) { CHECK(s && n); }
-void kpreempt_point(void) { }
 void task_sleep_ms(uint32_t ms) { CHECK(ms == 100); }
 /* fx-updateux: console_splash_update formats the "CiukiOS Update" caption. */
 int ksnprintf(char *buf, size_t size, const char *fmt, ...)
@@ -564,7 +567,12 @@ int main(void)
     enum { PITCH=80, HEIGHT=35, SIZE=PITCH*HEIGHT };
     fake_lfb=malloc(SIZE);uint8_t *saved=malloc(SIZE);CHECK(fake_lfb && saved);
     boot_fixture(true);g_boot.flags|=CBI_F_VERBOSE;
-    CHECK(!console_history_reserve()); /* fx-bootmap2: kmain's permanent HIST_LINES backing */
+    /* fx-hostfail: kmain (main.c) reserves the permanent HIST_LINES backing
+     * in its residents loop, before console_init_lfb; only klog lines
+     * written before that loop use the early 32-line fallback. This test
+     * is a superset in another order: the fallback runs with the LFB console
+     * already up and owned by the desktop, then the reservation (fx-r300),
+     * so both phases must keep desktop ownership. */
     g_boot.fb_height=HEIGHT;g_boot.fb_pitch=PITCH;
     g_boot.vbe_mode_info[20]=HEIGHT;g_boot.vbe_mode_info[50]=PITCH;
     reservation.end=g_boot.fb_phys+SIZE;
@@ -572,8 +580,8 @@ int main(void)
     console_display_owned(true);memset(fake_lfb,0x5a,SIZE);memcpy(saved,fake_lfb,SIZE);
     for(unsigned i=0;i<64;i++)console_write("early history\n",14);
     CHECK(!memcmp(saved,fake_lfb,SIZE) && hist_count==32 && hist_capacity==32 && !drawing);
-    /* Match main.c's boot-buffer reservation before expecting full history.
-     * The early fallback must preserve desktop ownership too. */
+    /* The permanent reservation of kmain's residents loop (in main.c it runs
+     * before console_init_lfb): full history, the early lines kept. */
     CHECK(!console_history_reserve() && hist_capacity==HIST_LINES && hist_count==32);
     for(unsigned i=0;i<5000;i++)console_write("a verbose USB/CPU record wraps and scrolls history\n",49);
     CHECK(!memcmp(saved,fake_lfb,SIZE) && hist_count==HIST_LINES && !drawing);
@@ -723,7 +731,14 @@ int main(void)
     def test_power_call_wiring_and_sdk_wrapper(self):
         abi = (ROOT / 'src/kernel/include/ciuki/abi.h').read_text()
         self.assertRegex(abi, r'CIUKI_SYS_DOSVM = 72,\n    CIUKI_SYS_POWER = 73,\n    CIUKI_SYS_DISPLAY = 74,\n    CIUKI_SYS_LAUNCH_MARK = 75,\n    CIUKI_SYS_DEVICES = 76,\n    CIUKI_SYS_DISPLAY_ACCEL = 77,\n    CIUKI_SYS_SOCKET = 78,\n    CIUKI_SYS_BIND = 79,\n    CIUKI_SYS_CONNECT = 80,\n    CIUKI_SYS_LISTEN = 81,\n    CIUKI_SYS_ACCEPT = 82,\n    CIUKI_SYS_SENDTO = 83,\n    CIUKI_SYS_RECVFROM = 84,\n    CIUKI_SYS_SHUTDOWN = 85,\n    CIUKI_SYS_SOCKNAME = 86,\n    CIUKI_SYS_SOCKOPT = 87,\n    CIUKI_SYS_POLL = 88,\n    CIUKI_SYS_RESOLVE4 = 89,\n    CIUKI_SYS_NETCTL = 90,\n    CIUKI_SYS_GETENTROPY = 91,\n')
-        self.assertRegex(abi, r'CIUKI_SYS_TIME = 97,\n    CIUKI_SYS_FILE_INFO = 98,\n    CIUKI_SYS_RECOVERY = 99,\n    CIUKI_SYS_NET_INFO = 100,\n    CIUKI_SYS_SECURITY = 101,\n    /\* [^\n]*\*/\n    CIUKI_SYS_NPIPE = 102,\n    /\* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_SURFACE_REOPEN = 103,\n    /\* [^\n]*\*/\n    CIUKI_SYS_PRIORITY = 104,\n    /\* [^\n]*\n     \* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_MAILSLOT = 105,\n    /\* [^}]*\*/\n    CIUKI_SYS_DRIVER_CONTROL = 106,\n};')  # fx-kmod K1 adds 106
+        # Pin the existing calls without requiring the enum to end here.
+        syscalls = abi.split('enum ciuki_syscall {', 1)[1].split('};', 1)[0]
+        for name, value in (('TIME', 97), ('FILE_INFO', 98), ('RECOVERY', 99),
+                            ('NET_INFO', 100), ('SECURITY', 101), ('NPIPE', 102),
+                            ('SURFACE_REOPEN', 103), ('PRIORITY', 104),
+                            ('MAILSLOT', 105), ('DRIVER_CONTROL', 106)):
+            self.assertEqual(re.findall(r'^\s*CIUKI_SYS_' + name + r'\s*=\s*(\d+)\s*,',
+                                        syscalls, re.M), [str(value)], name)
         for name, value in (('REBOOT', 1), ('OFF', 2), ('QUERY', 3), ('CAN_REBOOT', 1), ('CAN_OFF', 2)):
             self.assertIn(f'#define CIUKI_POWER_{name} {value}u', abi)
         syscall = (ROOT / 'src/kernel/core/syscall.c').read_text()

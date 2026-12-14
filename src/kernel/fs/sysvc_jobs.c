@@ -242,6 +242,17 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         path = settings; keep = 127;
         break;
     }
+    /* fx-cardbus round 2: Windows 98's PC Card Global Settings (the Card
+     * services shared memory window), read at boot by system_settings_load
+     * and applied by pcmcia-socket-startup; through the SETTINGS folder ID
+     * like watchdog.cfg. */
+    case CIUKI_SYSTEM_SETTING_PCCARD: {
+        struct system_pccard pccard;
+        if (length > 127 || !system_pccard_parse(text, length, &pccard)) return -EINVAL;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSTEM_PCCARD_FILE)) return -ENAMETOOLONG;
+        path = settings; keep = 127;
+        break;
+    }
     default: return -EINVAL;
     }
     bool framing=setting==CIUKI_SYSTEM_SETTING_IPX_FRAME;

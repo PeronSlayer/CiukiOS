@@ -218,6 +218,7 @@ static void setup(void)
     engine.fb.generation = GEN; engine.fb.pitch = 2048;
     regs[VIDEO_DESKTOP_START_ADDR / 4] = 0;
     device3d.generation = GEN;
+    device3d.claimed = true;
     me = 9;
     section = me; /* the owner record is read once at open, as the DRM dispatcher does */
     holder = me;

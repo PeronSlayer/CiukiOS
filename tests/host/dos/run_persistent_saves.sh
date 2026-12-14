@@ -28,5 +28,7 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     src/kernel/lib/fmt.c \
     tests/host/dos/durability_provider.c tests/host/dos/durability_teardown.c build/host/dos/durability_disk.o \
     tests/host/dos/persistent_saves_test.c -o build/host/dos/persistent_saves_test
-ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+# Preserve caller sanitizer options while always retaining the failure gate.
+# No leak-detection override is supplied by the script.
+ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}halt_on_error=1" UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
     build/host/dos/persistent_saves_test "$@"

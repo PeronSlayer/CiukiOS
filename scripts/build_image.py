@@ -45,7 +45,9 @@ SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/modules/", "/system/fon
                "/system/dos/bases/",  # fx-dosrebase: immutable journal bases
                "/system/areatest/", "/system/win16/", "/windows/hh.exe", "/windows/winhlp32.exe", "/windows/wscript.exe",
                "/windows/twain_32.dll", "/system/dos4gw.exe", "/system/licenses/",   # 2026-11-19: system payloads updates never refreshed (area self-test manifest missing on the trial machine)
-               "/system/soundfonts/fluidr3_ciuki.sf2")   # optional/user banks are outside the mandatory baseline
+               "/system/soundfonts/fluidr3_ciuki.sf2", "/system/soundfonts/fluidr3_ciuki.dls") + tuple(
+                   row["path"].casefold() for row in json.loads((ROOT / "config/stockapps.json").read_text())["programs"])
+# Optional/user banks are outside the mandatory baseline.
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")
 DEFAULT_CONFIG = b"safe=0 serial=1\n"
@@ -73,6 +75,12 @@ def wallpaper_cache_payloads(out=None):
     units = ("render_wallpaper.c", "wallpaper_io.c", "wallpaper.c", "image.c", "settings.c", "theme.c")
     inputs = {"sources": {name: sha256(ROOT / "apps/desktop" / name) for name in (*units, "wallpaper_io.h", "wallpaper.h", "settings.h", "theme.h", "ui_fonts.h", "desktop.h", "start-orb.h", "shell.h", "credits.inc", "protocol.h")},
               "stb_sha256": sha256(ROOT / "third_party/stb/stb_image.h"),
+              "wallpaper_decoders": {str(p.relative_to(ROOT)): sha256(p) for p in
+                  sorted([ROOT / "apps/desktop/image_jpeg.inc", ROOT / "apps/desktop/image_png.inc",
+                          ROOT / "apps/desktop/personal_dir.h", ROOT / "apps/desktop/profile_path.h",
+                          ROOT / "sdk/private/machine_folders.h",
+                          *(ROOT / "third_party/ijg-wallpaper").glob("*.[ch]"),
+                          *(ROOT / "third_party/zlib-wallpaper").glob("*.[ch]")])},
               "source_sha256": sha256(source), "source_size": source.stat().st_size}
     manifest = out / "manifest.json"
     try:
@@ -114,6 +122,12 @@ def wallpaper_thumbnail_payloads(out=None):
     inputs = {"sources": {name: sha256(ROOT / "apps/desktop" / name) for name in
                          (*units, "wallpaper_io.h", "wallpaper.h", "settings.h", "theme.h", "ui_fonts.h", "desktop.h", "start-orb.h", "shell.h", "protocol.h")},
               "stb_sha256": sha256(ROOT / "third_party/stb/stb_image.h"),
+              "wallpaper_decoders": {str(p.relative_to(ROOT)): sha256(p) for p in
+                  sorted([ROOT / "apps/desktop/image_jpeg.inc", ROOT / "apps/desktop/image_png.inc",
+                          ROOT / "apps/desktop/personal_dir.h", ROOT / "apps/desktop/profile_path.h",
+                          ROOT / "sdk/private/machine_folders.h",
+                          *(ROOT / "third_party/ijg-wallpaper").glob("*.[ch]"),
+                          *(ROOT / "third_party/zlib-wallpaper").glob("*.[ch]")])},
               "wallpapers": {name: sha256(ROOT / "assets/wallpapers/ciuki" / name) for name in WALLPAPERS},
               "format": "XRGB8888 little-endian B,G,R,0", "width": 192, "height": 144}
     names = {Path(name).stem + "-192x144.raw" for name in WALLPAPERS}
@@ -313,6 +327,10 @@ def desktop_license_payloads(nouveau61_link=None):
     scripts/build_kernel.py; tests pass the other value)."""
     sources = {f"/system/licenses/{name}": ROOT / "third_party/stb/LICENSE"
                for name in ("stb_image.txt", "stb_image_write.txt", "stb_vorbis.txt")}
+    sources["/system/licenses/Wallpaper-IJG.txt"] = ROOT / "third_party/ijg-wallpaper/README"
+    sources["/system/licenses/Wallpaper-IJG-UPSTREAM.md"] = ROOT / "third_party/ijg-wallpaper/UPSTREAM.md"
+    sources["/system/licenses/Wallpaper-zlib.txt"] = ROOT / "third_party/zlib-wallpaper/LICENSE"
+    sources["/system/licenses/Wallpaper-zlib-UPSTREAM.md"] = ROOT / "third_party/zlib-wallpaper/UPSTREAM.md"
     # Retained binary inputs reconciled by fx-audiomore's integration inventory.
     for name, source in (
         ("Forcedeth-NOTICE.txt", "linux-forcedeth/README.md"),
@@ -511,6 +529,8 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/HELP-LIBMSpack-LGPL.txt"] = ROOT / "sdk/win32/lz32/mspack/COPYING.LIB"
     sources["/system/licenses/HELP-LIBMSpack-NOTICE.txt"] = ROOT / "sdk/win32/lz32/NOTICE.md"
     sources["/system/licenses/HELP-LIBMSpack-UPSTREAM.json"] = ROOT / "sdk/win32/lz32/mspack/UPSTREAM.json"
+    sources["/system/licenses/PointPrint-roots-SOURCE.txt"] = ROOT / "third_party/pointprint-roots/README.md"
+    sources["/system/licenses/PointPrint-roots-NOTICE.txt"] = ROOT / "third_party/pointprint-roots/NOTICE.txt"
     for name in ("hwids-NOTICES.txt", "hwids-GPL-2.0.txt",
                  "linux-cmipci-v6.12-NOTICES.txt", "linux-cmipci-v6.12-GPL-2.0.txt"):
         sources[f"/system/licenses/{name}"] = ROOT / "docs/licenses" / name
@@ -534,6 +554,7 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/ata-chipset-NOTICES.txt"] = ROOT / "docs/licenses/ata-chipset-NOTICES.txt"
     sources["/system/licenses/acpica-20260930-NOTICE.txt"] = ROOT / "docs/licenses/acpica-20260930-NOTICE.txt"
     sources["/system/licenses/serial-mouse-NOTICE.txt"] = ROOT / "docs/licenses/serial-mouse-NOTICE.txt"
+    sources["/system/licenses/ncpfs-2.2.6-9-NOTICES.txt"] = ROOT / "docs/licenses/ncpfs-2.2.6-9-NOTICES.txt"
     sources["/system/licenses/acpica-GPL-2.0.txt"] = ROOT / "LICENSE"
     sources["/system/licenses/radeon2d-NOTICES.txt"] = ROOT / "docs/licenses/radeon2d-NOTICES.txt"
     sources["/system/licenses/nv2d-NOTICES.txt"] = ROOT / "docs/licenses/nv2d-NOTICES.txt"
@@ -811,6 +832,12 @@ def application_payloads(stage=None):
     registry_sources, registry_directories, registry_metadata = registry_build.image_payloads()
     sources.update(registry_sources)
     # end sec-k06
+    # fx-pointprint continuation 17: the sealed Point and Print installer broker at the kernel's fixed role path.
+    printbroker_spec = importlib.util.spec_from_file_location("image_printbroker", ROOT / "apps/printbroker/build_printbroker.py")
+    printbroker_build = importlib.util.module_from_spec(printbroker_spec)
+    printbroker_spec.loader.exec_module(printbroker_build)
+    printbroker_sources, printbroker_directories, printbroker_metadata = printbroker_build.image_payloads()
+    sources.update(printbroker_sources)
     # sec-user-03: LOGON/LOGON_UI replace the interim desktop when the account
     # service can publish accounts (build_logon.install_gate).
     logon_spec = importlib.util.spec_from_file_location("image_logon", ROOT / "apps/logon/build_logon.py")
@@ -847,6 +874,8 @@ def application_payloads(stage=None):
     directories.update(registry_directories)
     metadata["registry"] = registry_metadata
     # end sec-k06
+    directories.update(printbroker_directories)   # fx-pointprint continuation 17
+    metadata["printbroker"] = printbroker_metadata
     metadata["accounts"] = accounts_metadata
     directories.update(logon_directories)   # sec-user-03
     metadata["logon"] = logon_metadata      # sec-user-03
@@ -1442,7 +1471,33 @@ def soundfont_payloads(folder=None, *, optional=False):
     for name in (() if optional else ("LICENSE-FluidR3.txt", "AUTHORS-FluidR3.txt")):
         require((folder/name).is_file(), "FluidR3 licence/author notice missing")
         sources["/system/licenses/"+name]=folder/name
+    if not optional:
+        sources.update(gm_collection_payload(folder, record))
     return sources, record
+
+
+GM_COLLECTION = "/system/SoundFonts/FluidR3_Ciuki.dls"
+
+
+def gm_collection_payload(folder, inventory):
+    """fx-dxextras: the DirectMusic default GM collection, the DLS conversion
+    of the reduced bank (assets/audio/soundfonts/sf2dls.py, record dls.json).
+    Its Win32 path is the GMFilePath the w32srv defaults write
+    (sdk/win32/include/w32/dxlevel.h W32_DX_GM_COLLECTION_PATH)."""
+    record_path=folder/"dls.json"
+    require(record_path.is_file(), "DirectMusic GM collection missing: run assets/audio/soundfonts/sf2dls.py")
+    dls=json.loads(record_path.read_text())
+    reduced=next(b for b in inventory["banks"] if b["file"]=="FluidR3_Ciuki.sf2")
+    require(dls.get("schema")==1 and dls.get("file")=="FluidR3_Ciuki.dls" and dls.get("license")=="MIT" and
+            dls.get("input_sha256")==reduced["sha256"] and dls.get("archive_sha256")==inventory["archive_sha256"] and
+            dls.get("gm_programs")==128 and dls.get("drum_kits",0)>=1 and dls.get("bytes",0)<=32*1024*1024,
+            "DirectMusic GM collection record")
+    path=folder/dls["file"]
+    require(path.is_file() and path.stat().st_size==dls["bytes"] and sha256(path)==dls["sha256"], "DirectMusic GM collection size/hash")
+    header=(ROOT/"sdk/win32/include/w32/dxlevel.h").read_text()
+    win32=re.search(r'#define W32_DX_GM_COLLECTION_PATH "([^"]+)"', header)[1].replace("\\\\","\\")
+    require(win32.casefold()==("C:"+GM_COLLECTION.replace("/","\\")).casefold(), "GMFilePath and the staged GM collection differ")
+    return {GM_COLLECTION: path}
 
 
 def win32_payloads(folder=None):
@@ -1464,6 +1519,11 @@ def win32_payloads(folder=None):
              "/System/Win32/dosagent.exe": folder / "dosagent.exe",
              "/system/licenses/IS5-blast.txt": ROOT / "sdk/win32/is5boot/blast-LICENSE.txt",
              "/System/Win32/SHIMS.INI": ROOT / "assets/win32/SHIMS.INI",
+             # fx-safedisc round 6: Windows 98 Setup's WIN.INI (mutable, outside
+             # the SFC baseline) and its read-only default, which updates refresh
+             # (kernel32 profile.c reads it while C:\WINDOWS\WIN.INI is absent).
+             "/WINDOWS/WIN.INI": ROOT / "assets/win32/WIN.INI",
+             "/System/Win32/WIN.INI": ROOT / "assets/win32/WIN.INI",
              "/System/Win32/BUILTIN.BIN": folder / "BUILTIN.BIN",
              "/system/licenses/WIN32-LGPL.txt": ROOT / "sdk/win32/COPYING.LIB",
              "/system/licenses/WIN32-NOTICE.txt": ROOT / "sdk/win32/NOTICE.md",
@@ -1505,6 +1565,14 @@ def win32_payloads(folder=None):
         from scripts.win32 import wine9_d3d
         staged = wine9_d3d.stage(staged_dir, staged)
         sources.update(wine9_d3d.notice_sources())
+        # fx-d3d89 round 2: the DirectX 8.1 runtime lane (DirectPlay 8,
+        # DirectMusic, the DirectSound effect DMOs, Direct3D Retained Mode,
+        # DirectDraw Ex, DxDiag; Wine 10.0), verified against
+        # config/wine-dx81.json, also in C:\WINDOWS\SYSTEM as the DirectX 8.1
+        # redistributable installs it; not runtime-qualified.
+        from scripts.win32 import wine_dx81
+        staged, dx81_sources = wine_dx81.stage(staged_dir, staged, core=folder)
+        sources.update(dx81_sources)
         manifest = staged_dir / "builtin-store.json"
         sources["/System/Win32/builtin-store.json"] = manifest
         sources["/System/Win32/BUILTIN.BIN"] = staged_dir / "BUILTIN.BIN"
@@ -1558,11 +1626,16 @@ def win32_payloads(folder=None):
     # build/apps/win32/glmodules/glmodules.json (scripts/win32/glmodules.py).
     sources.update(glmodules_recipe().stage(folder / "glmodules"))
     fixtures=json.loads((folder / "fixtures.json").read_text())
+    from scripts.win32 import stockapps
+    stock_paths = {stockapps.fixture_name(row): row["path"] for row in stockapps.programs()}
+    require(stock_paths.keys() <= fixtures["files"].keys(), "stock program launchers missing; rebuild Win32 payloads")
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
     for name,digest in fixtures["files"].items():
         require(Path(name).name == name, "fixture path")
         require(sha256(folder / "fixtures" / name) == digest, "fixture hash")
         sources["/System/Win32/Fixtures/" + name]=folder / "fixtures" / name
+        if name in stock_paths:
+            sources[stock_paths[name]] = folder / "fixtures" / name
         if name in ("assocopen.exe", "sendmail.exe"):
             sources["/System/Win32/" + name]=folder / "fixtures" / name
         if name == "codecs.exe":
@@ -1579,7 +1652,7 @@ def win32_payloads(folder=None):
     # installers and GetFontData; installed faces share this writable folder.
     native_fonts,_=font_payloads()
     sources.update({"/WINDOWS/FONTS/"+Path(name).name:source for name,source in native_fonts.items() if name.endswith(".ttf")})
-    return sources, {"/WINDOWS", "/WINDOWS/COMMAND", "/System/Win16", "/WINDOWS/SYSTEM", "/WINDOWS/SYSTEM32", "/WINDOWS/TEMP", "/WINDOWS/FONTS", "/WINDOWS/Desktop", "/WINDOWS/Start Menu", "/WINDOWS/Start Menu/Programs", "/WINDOWS/Start Menu/Programs/StartUp", "/WINDOWS/Application Data", "/Program Files", "/Program Files/Common Files", "/Documents", "/WINDOWS/CRASH", "/System", "/system/licenses", "/System/Win32", "/System/Win32/Fixtures", "/System/Win32/Fixtures/Help"}, {
+    return sources, {"/WINDOWS", "/WINDOWS/COMMAND", "/System/Win16", "/WINDOWS/SYSTEM", "/WINDOWS/SYSTEM32", "/WINDOWS/SYSTEM32/DRIVERS", "/WINDOWS/TEMP", "/WINDOWS/FONTS", "/WINDOWS/Desktop", "/WINDOWS/Start Menu", "/WINDOWS/Start Menu/Programs", "/WINDOWS/Start Menu/Programs/StartUp", "/WINDOWS/Application Data", "/Program Files", "/Program Files/Accessories", "/Program Files/Common Files", "/Documents", "/WINDOWS/CRASH", "/System", "/system/licenses", "/System/Win32", "/System/Win32/Fixtures", "/System/Win32/Fixtures/Help"}, {
         "manifest_sha256": sha256(manifest), "builtins": store["dlls"],
         "msvcrt_policy": store.get("msvcrt_policy")}
 

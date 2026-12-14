@@ -68,7 +68,7 @@ struct app {
     char run[16], build[48];
     uint64_t started_ns, started_unix;
     uint32_t serial, self;
-    int closed,cleaning;
+    int closed,cleaning,animation_trace;
     /* the pending request */
     uint32_t want, want_op; int got; int32_t result; unsigned payload_n; char payload[DESK_AT_PAYLOAD_MAX + 1];
     /* FRAMES answer */
@@ -159,7 +159,7 @@ static int cancelled(struct app *a, uint64_t now)
 static int pump(struct app *a, uint64_t deadline, done_fn done)
 {
     for (;;) {
-        if (!a->cleaning && !a->closed && cancelled(a, du_now())) { a->closed = 1; status(a, ID_STATUS, _("Cancelled over SSH.")); }
+        if (!a->cleaning && !a->closed && cancelled(a, du_now())) { a->closed = 1; status(a, ID_STATUS, _("Canceled over SSH.")); }
         if (a->closed) return 0;
         if (done && done(a)) return 1;
         uint64_t now = du_now();
@@ -205,16 +205,7 @@ static int windows(struct app *a)
     if (!a->list_done) return -ETIMEDOUT;
     return a->list_error < 0 ? a->list_error : (int)a->list_count;
 }
-static int launch(struct app *a, const char *program, const char *argument)
-{
-    struct ciuki_message m;
-    a->want = next_serial(a); a->want_op = DESK_LAUNCH; a->got = 0;
-    if (desk_launch_message(&m, a->want, program, argument && *argument ? argument : NULL)) return -EINVAL;
-    m.data[0] = DESK_SHELL_VERSION;
-    if (queue(a, &m)) return -EAGAIN;
-    pump(a, du_now() + 15000 * MS, got_reply);   /* a queued launch answers when its worker completes */
-    return a->got ? a->result : -ETIMEDOUT;
-}
+#include "launch.inc"
 static int end_task(struct app *a, uint32_t window, uint32_t pid)
 {
     struct ciuki_message m;
@@ -238,27 +229,7 @@ static int process_alive(uint32_t pid)
     for (int i = 0; i < n; i++) if (r[i].pid == pid) return 1;
     return 0;
 }
-static int family_has(const struct app *a, uint32_t pid)
-{
-    for (unsigned i = 0; pid && i < a->family_count; i++) if (a->family[i] == pid) return 1;
-    return 0;
-}
-/* Adds the running descendants of the family (a member, once seen, stays:
- * a child keeps belonging to the launch after its parent exits). Returns
- * the members still running, or -1 when the process list is unavailable. */
-static int family_refresh(struct app *a)
-{
-    int n; const struct ciuki_proc_record *r = process_list(&n);
-    if (n < 0) return -1;
-    for (int added = 1; added;) {
-        added = 0;
-        for (int i = 0; i < n && a->family_count < FAMILY_MAX; i++)
-            if (!family_has(a, r[i].pid) && family_has(a, r[i].ppid)) { a->family[a->family_count++] = r[i].pid; added = 1; }
-    }
-    int live = 0;
-    for (int i = 0; i < n; i++) live += family_has(a, r[i].pid);
-    return live;
-}
+#include "game_family.inc"
 static int find_window(const struct app *a, uint32_t id)
 {
     for (unsigned i = 0; i < a->list_count; i++) if (a->rows[i].id == id) return (int)i;
@@ -430,7 +401,7 @@ static void write_report(struct app *a, const char *running)
 /* ---- checks --------------------------------------------------------------- */
 /* internal (fx-deskopen): a window of the desktop itself (About, Run, ...): its row names the desktop's pid,
  * which never exits when the window closes. */
-struct opened { uint32_t window, pid, launched; int reused, internal; unsigned open_ms; uint64_t since_ns; };
+struct opened { uint32_t window, pid, launched, launcher_window, launcher_pid; int reused, internal; unsigned open_ms; uint64_t since_ns; };
 /* Waits for the window of a launch: new since the snapshot (and of `pid`
  * when known), else an existing window of `pid` that the launch reused. */
 static int path_is(const char *path, const char *program)
@@ -1483,8 +1454,12 @@ static void run_check(struct app *a, struct at_check *c)
     }
     shots_check_figures(c);   /* fx-areashots: the check's own time excludes the shots' */
     at_check_finish(c, s, elapsed_ms(t0) > shots.spent_ms ? elapsed_ms(t0) - (unsigned)shots.spent_ms : 0);
+    /* Window/process disappearance precedes the desktop's closing motion.
+     * Keep the existing repaint grace inside the log slice, so its close
+     * record is judged with the check that caused it. Timing figures above
+     * still end at the same point; no delay or threshold is added. */
+    sleep_ms(a, 300);
     mark("end", c->id, extra);
-    sleep_ms(a, 300);   /* the desktop repaints what the program covered */
 }
 
 static int read_text(const char *path, char **out, size_t *length)
@@ -1553,10 +1528,16 @@ int main(int argc, char **argv)
     mark("start", a->run, started);
     (void)unlink(AT_SHOT_REQUEST_PATH); (void)unlink(AT_SHOT_ACK_PATH);   /* fx-areashots: no stale request or ack */
     shots.serial = at_fnv1a(a->run, strlen(a->run), AT_FNV_SEED) >> 1;
+    /* A capture armed from SSH tags only its own run. The ordinary check
+     * loop issues no extra per-check requests when tracing is disabled. */
+    if (!at_call(a,DESK_AT_OBSERVE,10,UINT32_MAX,0,3000) && a->payload_n==4)
+        a->animation_trace=desk_get32((const uint8_t *)a->payload)!=0;
     for (unsigned i = 0; i < a->m->check_count && !a->closed; i++) {
         struct at_check *c = &a->m->checks[i];
         if (c->kind == AT_KIND_KERNEL || c->kind == AT_KIND_LOGON || c->kind == AT_KIND_SESSION || c->status == AT_SKIP) continue;
+        if (a->animation_trace) (void)at_call(a,DESK_AT_OBSERVE,11,at_fnv1a(c->id,strlen(c->id),AT_FNV_SEED),0,3000);
         run_check(a, c);
+        if (a->animation_trace) (void)at_call(a,DESK_AT_OBSERVE,11,at_fnv1a(c->id,strlen(c->id),AT_FNV_SEED),1,3000);
         struct at_counts k; at_counts(a->m, &k);
         char line[96]; snprintf(line, sizeof(line), _("%u passed, %u failed, %u skipped"), k.checks[AT_PASS], k.checks[AT_FAIL], k.checks[AT_SKIP]);
         status(a, ID_COUNTS, line);

@@ -245,6 +245,15 @@ static void test_batchpause(void)
     pmw_reset(); pmw_int28(v);
     CHECK(v->launch_failed && !v->launch_ready && pmw_ready == 1 && pmw_idle == 1 && !v->shell.aware);
     bp_end(v);
+    /* fx-stfiles: AREAIDLE/AREALFN read BIOS input before drawing. The
+     * session shell may be silent; the outstanding EXEC proves a child. */
+    v=bp_vm();
+    v->launch_armed=true;v->launch_enter_consumed=true;
+    pmw_exec(v);
+    v86_set_vif(&v->monitor,true);
+    pmw_reset();sleep_hook=pmw_status;v86_int(v,0x28);
+    CHECK(v->exec_pending && !v->shell.aware && v->launch_ready && !v->launch_failed && !pmw_closes);
+    bp_end(v);
     puts("PASS fx-batchpause: PAUSE before and after a batch's programs, a CALLed batch, a program's key wait and "
          "the end of file report no finished command and keep the audio devices; the announced prompt ends it once; "
          "a batch that pauses first is shown, not failed; a batch without a program ends at the prompt; a child "

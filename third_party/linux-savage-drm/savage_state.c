@@ -996,6 +996,11 @@ static int savage_dispatch_draw(drm_savage_private_t * dev_priv,
 		while (cmdbuf < end) {
 			drm_savage_cmd_header_t cmd_header;
 			cmd_header = *cmdbuf;
+#ifdef CIUKI_DRM_PORT
+			/* CiukiOS (fx-hlstep): the draw being dispatched, for
+			 * the refusal record (diagnostic only). */
+			ciuki_savage_command(dev_priv, cmdbuf);
+#endif
 			cmdbuf++;
 			switch (cmd_header.cmd.cmd) {
 			case SAVAGE_CMD_DMA_PRIM:
@@ -1125,6 +1130,11 @@ int savage_bci_cmdbuf(struct drm_device *dev, void *data, struct drm_file *file_
 	while (i < cmdbuf->size) {
 		drm_savage_cmd_header_t cmd_header;
 		cmd_header = *(drm_savage_cmd_header_t *)cmdbuf->cmd_addr;
+#ifdef CIUKI_DRM_PORT
+		/* CiukiOS (fx-hlstep): the command the walk reads, for the
+		 * refusal record (diagnostic only). */
+		ciuki_savage_command(dev_priv, cmdbuf->cmd_addr);
+#endif
 		cmdbuf->cmd_addr++;
 		i++;
 
@@ -1166,6 +1176,11 @@ int savage_bci_cmdbuf(struct drm_device *dev, void *data, struct drm_file *file_
 		if (first_draw_cmd)
 			continue;
 
+#ifdef CIUKI_DRM_PORT
+		/* CiukiOS (fx-hlstep): the draws before it were dispatched;
+		 * this command is the one dispatched now. */
+		ciuki_savage_command(dev_priv, cmdbuf->cmd_addr - 1);
+#endif
 		switch (cmd_header.cmd.cmd) {
 		case SAVAGE_CMD_STATE:
 			j = (cmd_header.state.count + 1) / 2;

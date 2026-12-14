@@ -58,6 +58,8 @@
     "sdk/netsurf/port/context_menu.c": ["add"]
   },
   "access_key_exclusive": [
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["&Quick View", "&Paste"],
+     "reason": "Italian n (fx-itterms round 2, Anteprima/Incolla): Quick View is added only for one file that is not a folder, Paste only for one folder (kind == FM_KIND_FOLDER); one popup never has both"},
     {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["&Format...", "Open Containing &Folder"],
      "reason": "Format... is added only for a USB or floppy drive item in Computer (disk_target), Open Containing Folder only to Find results (m->searching); one popup never has both"},
     {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["&AutoPlay", "Play in M&usic Player", "Mer&ge"],
@@ -73,6 +75,8 @@
     {"domain": "libprint", "group": "dialog:page setup", "labels": ["&Port:", "&Portrait"],
      "reason": "one context for two pages of the printer Properties sheet: Port on the Details page, Portrait on the Paper page (property_visible shows one page at a time)"},
     {"domain": "libprint", "group": "dialog:page setup", "labels": ["&Name:", "Pri&nter..."],
-     "reason": "Name exists only in the printer Properties sheet, the Printer... button only in Page Setup (page_build: properties or not); one dialog never has both"}
+     "reason": "Name exists only in the printer Properties sheet, the Printer... button only in Page Setup (page_build: properties or not); one dialog never has both"},
+    {"domain": "libprint", "group": "dialog:page setup", "labels": ["Set&up...", "&Bottom:"],
+     "reason": "fx-pointprint c32: Italian i (Windows 98 SE's &Imposta..., SHELL32.DLL Details page): Set&up is on the Details page of the printer Properties sheet, Bottom on the Paper page (property_visible shows one page at a time)"}
   ]
 }

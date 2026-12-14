@@ -17,7 +17,7 @@ static void *linear_window;
 static uint32_t linear_capacity;
 static int claims[1]={-1};
 static gen_t generations[1];
-static bool reported, marker_fresh;
+static bool reported, marker_fresh, stopping, return_pending;
 void radeon3d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
 static uint32_t memory_read(void *ctx,uint32_t offset,unsigned bytes)
 {
@@ -88,6 +88,63 @@ static int release_claims(void)
     }
     return error;
 }
+/* Qualification records survive an idle heap return; VRAM contents do not.
+ * Reacquire the exact qualified interval after the presenter retires resident
+ * 2D rows. A failed claim leaves the cached capability available for retry. */
+static int reserve_heap(void *ctx)
+{
+    (void)ctx;
+    if (linear && claims[0]>=0) { return_pending=false; return 0; }
+    if (bg.control.active || stopping || !radeon3d_backend()->qualified(&device,device.generation)) return -ENODEV;
+    int e=-EBUSY;
+    for (unsigned attempt=0;attempt<100 && e==-EBUSY;attempt++) {
+        if (attempt) task_sleep_ms(1);
+        e=fbdev_render3d_prepare(device.generation);
+    }
+    if (e) return e;
+    if (!radeon3d_backend()->qualified(&device,device.generation)) e=-ENODEV;
+    if (!e) {
+        uint32_t physical=device.engine->fb.phys+device.heap.first;
+        claims[0]=registry_claim(RES_MMIO,physical,physical+device.heap.bytes,"radeon-3d",false);
+        if (claims[0]<0) e=claims[0];
+        else {
+            const struct resource *r=registry_get(claims[0]);
+            if (!r) e=-EIO;
+            else { generations[0]=r->generation; e=registry_activate(claims[0],generations[0]); }
+        }
+        if (!e) {
+            linear=linear_window && device.heap.bytes<=linear_capacity ?
+                vmm_replace_mmio(linear_window,linear_capacity,physical,device.heap.bytes) : 0;
+            if (!linear) e=-ENOMEM;
+        }
+    }
+    if (e && claims[0]>=0 && release_claims()) { device.lost=true; device.qualified=false; device.engine->render3d_qualified=false; }
+    if (!e) return_pending=false;
+    fbdev_render3d_prepared();
+    return e;
+}
+static void return_heap(void *ctx)
+{
+    (void)ctx;
+    if (claims[0]<0) { return_pending=false; return; }
+    if (stopping || device.lost) { return_pending=false; return; }
+    if (bg.control.active) { return_pending=true; return; }
+    if (device.consumer) {
+        if (device.consumer->drm) { return_pending=true; return; }
+        for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+            const struct render3d_context *c=&device.consumer->contexts[i];
+            if (c->live && c->hardware) return;
+            /* Current collect() frees these before unreserve. Keep the heap
+             * if a future lifecycle retains a hardware object beyond that. */
+            if (c->resources) for (unsigned j=0;j<R3D_RESOURCES;j++)
+                if (c->resources[j].live && c->resources[j].hardware) { return_pending=true; return; }
+        }
+    }
+    if (fbdev_render3d_prepare(device.generation)) { return_pending=true; return; }
+    return_pending=false;
+    if (release_claims()) { device.lost=true; device.qualified=false; device.engine->render3d_qualified=false; }
+    fbdev_render3d_prepared();
+}
 static void lost_notify(void *ctx)
 {
     (void)ctx;
@@ -131,7 +188,9 @@ static int radeon3d_owner_stop_run(struct radeon_engine *engine)
         return 0;
     }
     if (device.consumer) {
+        stopping=true;
         int e=render3d_close(device.consumer);
+        stopping=false;
         /* fx-q3exit: a service quarantined for the boot with nothing in flight
          * (render3d_close_retained) stays retained, never blocks the stop:
          * with the idle proof below its claims are released, so the next
@@ -308,7 +367,7 @@ static void qualification(void *arg)
             .r200=engine->group_id==RADEON_R200,
             .tcl_bypass=pci->device==0x4c59 || pci->device==0x4c5a || pci->device==0x5159 || pci->device==0x515a,
             .texture_bytes=(heap.bytes-(required-RADEON3D_TEXTURE_MIN))&~4095u,
-            .memory={0,memory_read,memory_write,enter,leave},.lost_notify=lost_notify};
+            .memory={0,memory_read,memory_write,enter,leave},.reserve=reserve_heap,.unreserve=return_heap,.lost_notify=lost_notify};
         uint32_t bases[]={fb->phys+heap.first}, sizes[]={heap.bytes};
         for (unsigned i=0;!e && i<1;i++) {
             claims[i]=registry_claim(RES_MMIO,bases[i],bases[i]+sizes[i],"radeon-3d",false);
@@ -371,14 +430,15 @@ static void qualification(void *arg)
     if (!e && r3d_probe_check(&bg.control)) { e=-ETIMEDOUT; reason=bg.control.reason; }
     if (e) device.qualified=false;
     engine->render3d_qualified=device.qualified && !e;
-    if (e && !device.lost && device.engine) {
+    if (!device.lost && device.engine) {
         int released=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
         if (!released) released=release_claims();
         if (released) {
             /* fx-3dquar: the claims stay quarantined (release_claims); the
              * 2D engine is charged only without an idle proof. */
             bg_charge_unproved(&engine->active,&engine->quarantined,&engine->cpu_safe,&engine->reason);
-            device.lost=true;
+            device.lost=true;device.qualified=false;engine->render3d_qualified=false;
+            if(!e){e=released;reason="heap_return";}
         }
     }
     if (pinned) bg_prepared();
@@ -395,6 +455,7 @@ void radeon3d_desktop_presented(uint32_t generation) { bg_presented(generation);
 void radeon3d_boot_diagnostic(struct radeon_engine *engine,const struct fb_device *fb)
 {
     bg_reap();
+    if(return_pending)return_heap(0);
     if (reported || !token() || !engine || !fb) return;
     pending_engine=engine; pending_fb=*fb;
     reported=bg_queue("radeon2d",fb->generation,qualification,0,engine->io.now,engine->io.ctx);
@@ -405,7 +466,7 @@ void radeon3d_boot_diagnostic(struct radeon_engine *engine,const struct fb_devic
 volatile uint8_t *radeon3d_owner_heap(uint32_t generation,struct render3d_extent *heap,struct radeon_engine **engine,
                                       struct vfs **vfs)
 {
-    if (!device.qualified || device.lost || device.refused || generation!=device.generation || !linear ||
+    if (!device.qualified || device.lost || device.refused || generation!=device.generation ||
         !device.engine || bg.control.active) return 0;
     *heap=device.heap; *engine=device.engine; *vfs=marker_vfs;
     return linear;
@@ -414,7 +475,7 @@ void radeon3d_owner_bind_mesa(struct radeon_mesa_owner *owner) { device.mesa_own
 /* fx-kmod K2 (KM10.5): RADEON.CKM's exit returns the 3D owner's linear heap window once its claim is released. */
 void radeon3d_module_release(void)
 {
-    if (linear || claims[0]>=0) return;
+    if (device.qualified || linear || claims[0]>=0) return;
     if (linear_window) vmm_release_mmio(linear_window,linear_capacity);
     linear_window=0; linear_capacity=0;
 }

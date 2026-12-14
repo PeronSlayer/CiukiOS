@@ -51,13 +51,16 @@ directory. All changes to the compilation view follow.
    display/PLL programming; its original engine and cursor-address sequences
    still run. The boot framebuffer must have DAC mask FFh; other masks are
    refused before the colormap snapshot. ScreenInit does not blank a kept
-   screen, and AdjustFrame does not pan it. The common server likewise skips
-   its default colormap/unblank while `scanout_kept` is true. Explicit modes
+   screen, and its initial AdjustFrame does not pan it. An explicit admitted
+   resident viewport call temporarily permits the original AdjustFrame;
+   the boot-attachment guard remains in effect outside that call. The common
+   server likewise skips its default colormap/unblank while `scanout_kept`
+   is true. Explicit modes
    execute the complete original mode/state programming.
 6. **VT return.** A kept screen normally restores only upstream engine and
-   cursor state; its scanout was never changed. If DPMS or palette calls
-   changed the display, the full original saved-state restore runs. Explicit
-   modes always use upstream full restoration. A failed start retains checked
+   cursor state; its scanout was never changed. If DPMS, palette or resident
+   viewport calls changed the display, the full original saved-state restore
+   runs. Explicit modes always use upstream full restoration. A failed start retains checked
    mappings after a hardware fault so a fresh upstream Busy proof and the
    original LeaveVT can finish before the platform releases leases. This
    never clears the owner's sticky quarantine.

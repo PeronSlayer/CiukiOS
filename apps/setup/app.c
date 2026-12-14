@@ -91,18 +91,45 @@ static int compare_names(const void *x, const void *y)
 
 /* C:\system\licenses, labelled through D:\LICENSES\INDEX.TXT when it names
  * a file: "<8.3 name> <original name> [description]" (f9-01's mapping). */
+static void licences_clear(struct st_app *a)
+{
+    free(a->licence_names);a->licence_names=NULL;
+    free(a->licence_labels);a->licence_labels=NULL;
+    free(a->licence_lines);a->licence_lines=NULL;
+    a->licence_count=a->licence_capacity=0;
+}
 int st_licences_load(struct st_app *a)
 {
-    a->licence_count = 0;
-    if (!a->h.list_dir) return -ENOSYS;
-    int n = a->h.list_dir(a->h.ctx, "C:\\system\\licenses", a->licence_names, ST_LICENCES_MAX);
-    if (n < 0) return n;
-    a->licence_count = (unsigned)n;
-    qsort(a->licence_names, a->licence_count, sizeof(a->licence_names[0]), compare_names);
+    licences_clear(a);
+    int n = a->h.list_dir ? a->h.list_dir(a->h.ctx, "C:\\system\\licenses", NULL, 0) : -ENOSYS;
+    if (n < 0) { st_record(a,"[setup] source path=C:\\system\\licenses result=%d",n);return n; }
     size_t length = 0;
     int index = a->h.read_file(a->h.ctx, "D:\\LICENSES\\INDEX.TXT", a->file, ST_FILE_BYTES - 1, &length);
+    st_record(a,"[setup] source path=D:\\LICENSES\\INDEX.TXT result=%d",index);
     if (index) return index;
     a->file[length] = 0;
+    /* Reserve one slot per C: notice, one per possible ISO index row and
+     * the two index/source links. The read-only inventory is checked again
+     * after allocation; a changed source never becomes a partial list. */
+    size_t rows=1;for(size_t i=0;i<length;i++)if(a->file[i]=='\n')rows++;
+    size_t capacity=(size_t)n+rows+2;
+    int e=0;
+    if(capacity>UINT32_MAX-16 || capacity>SIZE_MAX/sizeof(*a->licence_labels) ||
+       capacity>SIZE_MAX/sizeof(*a->licence_names) || capacity+16>SIZE_MAX/sizeof(*a->licence_lines)) e=-EOVERFLOW;
+    if(!e) {
+        a->licence_names=calloc(capacity,sizeof(*a->licence_names));
+        a->licence_labels=calloc(capacity,sizeof(*a->licence_labels));
+        a->licence_lines=calloc(capacity+16,sizeof(*a->licence_lines));
+        if(!a->licence_names||!a->licence_labels||!a->licence_lines)e=-ENOMEM;
+    }
+    if(!e) {
+        int listed=a->h.list_dir(a->h.ctx,"C:\\system\\licenses",a->licence_names,(unsigned)capacity);
+        if(listed!=n)e=listed<0?listed:-EAGAIN;
+    }
+    st_record(a,"[setup] source path=C:\\system\\licenses result=%d",e);
+    if(e) { licences_clear(a);return e; }
+    a->licence_capacity=(unsigned)capacity;a->licence_count=(unsigned)n;
+    qsort(a->licence_names, a->licence_count, sizeof(a->licence_names[0]), compare_names);
     for (unsigned i = 0; i < a->licence_count; i++) {
         snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), "%s", a->licence_names[i]);
         for (char *line = a->file; line && *line;) {
@@ -131,7 +158,10 @@ int st_licences_load(struct st_app *a)
             for (;i<a->licence_count;i++)
                 if (!strncmp(origin,"payload:",8) && base && !compare_names(base+1,a->licence_names[i])) break;
             if (i==a->licence_count) {
-                if (a->licence_count==ST_LICENCES_MAX) return -EOVERFLOW;
+                if (a->licence_count==a->licence_capacity) {
+                    st_record(a,"[setup] source path=D:\\LICENSES\\INDEX.TXT result=%d",-EOVERFLOW);
+                    return -EOVERFLOW;
+                }
                 a->licence_count++;
                 snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\%s", short_name);
             }
@@ -139,10 +169,13 @@ int st_licences_load(struct st_app *a)
         }
         line = end ? end + 1 : NULL;
     }
-    if (a->licence_count + 2 > ST_LICENCES_MAX) return -EOVERFLOW;
+    if (a->licence_count + 2 > a->licence_capacity) {
+        st_record(a,"[setup] source path=D:\\LICENSES\\INDEX.TXT result=%d",-EOVERFLOW);
+        return -EOVERFLOW;
+    }
     unsigned i=a->licence_count++;
     snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\INDEX.TXT");
-    snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("Licence files and origin mapping (INDEX.TXT)"));
+    snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("License files and origin mapping (INDEX.TXT)"));
     i=a->licence_count++;
     snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\SOURCES.TXT");
     snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("Corresponding source archives and origins (SOURCES.TXT)"));
@@ -155,6 +188,7 @@ int st_text_load(struct st_app *a, const char *title, const char *path, const ch
     char *buffer = a->text.text;
     if (path) {
         int r = a->h.read_file(a->h.ctx, path, buffer, a->text.cap, &length);
+        st_record(a,"[setup] source path=%s result=%d",path,r);
         if (r == -EFBIG) return r;
         if (r) return r;
     } else {
@@ -196,6 +230,11 @@ int st_init(struct st_app *a, struct du_ui *u, const struct st_host *h)
     st_inventory(a);
     st_hw_evaluate(a);
     int licences = st_licences_load(a);
+    if(licences==-ENOMEM) {
+        a->failed_class=SETUP_ERR_MEMORY;stopped(a,st_error_id(SETUP_ERR_MEMORY),"LICENSES");
+        st_goto(a,ST_PAGE_FAILED);return 0;
+    }
+    if(licences || !a->release[0] || !a->sizes_ok)a->failed_class=SETUP_ERR_SOURCE_READ;
     int answers = st_answers_load(a);
     /* fx-l10n: Setup speaks the answer file's Language (English otherwise)
      * until the language page changes it (st_language_choose). */
@@ -212,9 +251,9 @@ int st_init(struct st_app *a, struct du_ui *u, const struct st_host *h)
     a->net_manual = a->answers.network == SETUP_NET_STATIC;
     st_record(a, "[setup] mode=%s answers=%s hardware=%s", a->unattended ? "unattended" : "interactive",
               a->answers.source[0] ? a->answers.source : "none", a->stop ? st_stop_code(a->stop) : "supported");
-    if (licences || !a->release[0] || !a->sizes_ok) {
+    if (licences || !a->release[0] || !a->sizes_ok || a->failed_class==SETUP_ERR_SOURCE_READ) {
         a->failed_class = SETUP_ERR_SOURCE_READ;
-        stopped(a, "source_read", licences ? "LICENSES" : !a->release[0] ? "RELEASE.JSON" : "CDMANIFE.JSN");
+        stopped(a, "source_read", licences ? "LICENSES" : !a->release[0] ? "RELEASE.JSON" : !a->sizes_ok ? "CDMANIFE.JSN" : a->status.key);
         st_goto(a, ST_PAGE_FAILED);
         return 0;
     }
@@ -249,6 +288,7 @@ void st_free(struct st_app *a)
     st_accounts_clear(a);
     if (a->text_ready) du_ta_free(&a->text);
     free(a->file); a->file = NULL; a->text_ready = 0;
+    licences_clear(a);
     free(a->link_text); a->link_text = NULL; a->link_length = 0;
 }
 
@@ -948,7 +988,7 @@ static void rescue_collect_ui(struct st_app *a)
     if (modal(a, ST_DLG_COLLECT) != 0) {
         st_rescue_free(job);
         st_record(a, "[rescue] action=collect_logs result=declined");
-        snprintf(a->status_line, sizeof(a->status_line), _("Collection cancelled: nothing was saved on the USB drive."));
+        snprintf(a->status_line, sizeof(a->status_line), _("Collection canceled: nothing was saved on the USB drive."));
         a->ui->dirty = 1; return;
     }
     a->collecting = 1; a->collect_cancel = 0;

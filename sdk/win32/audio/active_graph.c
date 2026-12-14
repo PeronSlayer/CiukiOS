@@ -36,6 +36,9 @@ IMPORT int32_t W32API SetWindowLongA(uintptr_t,int,int32_t);
 IMPORT int W32API IsWindowVisible(uintptr_t);
 IMPORT int W32API ShowWindow(uintptr_t,int);
 IMPORT int W32API SetWindowPos(uintptr_t,uintptr_t,int,int,int,int,uint32_t);
+IMPORT int W32API SetPropA(uintptr_t,const char *,void *);
+IMPORT void *W32API GetPropA(uintptr_t,const char *);
+IMPORT void *W32API RemovePropA(uintptr_t,const char *);
 struct graph_msg {uintptr_t window;uint32_t message;uintptr_t wp;intptr_t lp;uint32_t time;int32_t point[2];};
 IMPORT int W32API PeekMessageA(struct graph_msg *,uintptr_t,uint32_t,uint32_t,uint32_t);
 IMPORT int W32API TranslateMessage(const struct graph_msg *);
@@ -226,6 +229,17 @@ static int32_t W32API window_position(void *p,int32_t x,int32_t y,int32_t w,int3
 static int32_t W32API window_getposition(void *p,int32_t *x,int32_t *y,int32_t *w,int32_t *h){if(!x || !y || !w || !h)return HR_PTR;struct mci_put r={0};int32_t hr=send(owner(p),MCI_WHERE,MCI_DGV_WHERE_WINDOW,&r);if(!hr){*x=r.rect.left;*y=r.rect.top;*w=r.rect.right;*h=r.rect.bottom;}return hr;}
 static int32_t W32API window_getvisible(void *p,int32_t *out){if(!out)return HR_PTR;uintptr_t w=video_window(owner(p));if(!w)return owner(p)->has_video?HR_NOTREADY:HR_NOINTERFACE;*out=IsWindowVisible(w)?-1:0;return 0;}
 static int32_t W32API window_getowner(void *p,uintptr_t *out){if(!out)return HR_PTR;uintptr_t w=video_window(owner(p));if(!w)return owner(p)->has_video?HR_NOTREADY:HR_NOINTERFACE;*out=GetParent(w);return 0;}
+/* fx-d3d89 round 4: IVideoWindow::put_MessageDrain/get_MessageDrain (slots
+ * 31/32, control.idl). The drain belongs to the video window, as in Wine 10.0
+ * quartz (dlls/quartz/window.c: put stores hwndDrain, the window procedure
+ * posts the input messages to it, get returns it): quartz stores it as the
+ * window's MCI_CIUKI_DRAIN_PROP and mciavi32's window procedure forwards
+ * (mciavi.c avi_drain). NULL stops the forwarding. Without a connected video
+ * renderer the graph returns VFW_E_NOT_CONNECTED (HR_NOTREADY), as Wine, and
+ * without a video stream E_NOINTERFACE, as the other IVideoWindow methods. */
+static int32_t W32API window_drain(void *p,intptr_t drain){uintptr_t w=video_window(owner(p));if(!w)return owner(p)->has_video?HR_NOTREADY:HR_NOINTERFACE;
+  if(!drain){RemovePropA(w,MCI_CIUKI_DRAIN_PROP);return 0;}return SetPropA(w,MCI_CIUKI_DRAIN_PROP,(void *)drain)?0:(int32_t)0x8007000eu;}
+static int32_t W32API window_getdrain(void *p,intptr_t *out){if(!out)return HR_PTR;uintptr_t w=video_window(owner(p));if(!w)return owner(p)->has_video?HR_NOTREADY:HR_NOINTERFACE;*out=(intptr_t)GetPropA(w,MCI_CIUKI_DRAIN_PROP);return 0;}
 static int32_t window_style(void *p,int which,int32_t value){uintptr_t w=video_window(owner(p));if(!w)return owner(p)->has_video?HR_NOTREADY:HR_NOINTERFACE;SetWindowLongA(w,which,value);return 0;}
 static int32_t window_getstyle(void *p,int which,int32_t *out){if(!out)return HR_PTR;uintptr_t w=video_window(owner(p));if(!w)return owner(p)->has_video?HR_NOTREADY:HR_NOINTERFACE;*out=GetWindowLongA(w,which);return 0;}
 static int32_t W32API window_putstyle(void *p,int32_t value){return window_style(p,-16,value);}
@@ -344,8 +358,8 @@ static const void *const window_vtable[]={
  video_unsupported1 /* 28 */,
  window_owner /* 29 */,
  window_getowner /* 30 */,
- video_unsupported1 /* 31 */,
- video_unsupported1 /* 32 */,
+ window_drain /* 31 put_MessageDrain */,
+ window_getdrain /* 32 get_MessageDrain */,
  video_unsupported1 /* 33 */,
  video_unsupported1 /* 34 */,
  video_unsupported1 /* 35 */,

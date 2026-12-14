@@ -43,9 +43,12 @@ static struct provider_context *lookup(unsigned id) {
   for (unsigned i=0;i<4;i++) if (id && contexts[i].id==id) return contexts+i;
   return 0;
 }
-static int query_caps(const struct gl_hw_format *f,struct ciuki_r3d_caps *c) {
+/* fx-d3d89 round 4 (lead decision 2): resource 0 asks for the native
+ * encoder's formats (the ones OPEN and RESOURCE admit); gdi32's pixel-format
+ * ranking asks with CIUKI_R3D_QUERY_SYSTEM_GL for the system OpenGL's (abi.h). */
+static int query_caps_as(const struct gl_hw_format *f,struct ciuki_r3d_caps *c,uint32_t resource) {
   if (!gl_hw_format_supported(f)) return 0;
-  struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_QUERY,.width=f->width,
+  struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_QUERY,.resource=resource,.width=f->width,
     .height=f->height,.kind=f->depth_bits==24 ? CIUKI_R3D_D24S8 : CIUKI_R3D_D16,
     .levels=f->stencil_bits,.format=f->rgb565 ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888,.bytes=sizeof(*c)};
   /* QUERY runs on every GL call: never paced here (qualification busy). */
@@ -54,11 +57,12 @@ static int query_caps(const struct gl_hw_format *f,struct ciuki_r3d_caps *c) {
   return c->version==CIUKI_R3D_VERSION && c->features &&
     c->max_size>=f->width && c->max_size>=f->height;
 }
-static int query(unsigned dc,const struct gl_hw_format *f,struct gl_hw_caps *out) {
+static int query_caps(const struct gl_hw_format *f,struct ciuki_r3d_caps *c) { return query_caps_as(f,c,0); }
+static int query_as(unsigned dc,const struct gl_hw_format *f,struct gl_hw_caps *out,uint32_t resource) {
   (void)dc;
   struct ciuki_r3d_caps c={0};
   *out=(struct gl_hw_caps){0};
-  int result=query_caps(f,&c);
+  int result=query_caps_as(f,&c,resource);
   if (result<=0) {
     out->query_error=result==-ETIMEDOUT ? GL_HW_QUERY_TIMEOUT :
       result==-EBUSY || result==-EAGAIN ? GL_HW_QUERY_BUSY : result<0 ? GL_HW_QUERY_FAILED : GL_HW_QUERY_OK;
@@ -68,6 +72,7 @@ static int query(unsigned dc,const struct gl_hw_format *f,struct gl_hw_caps *out
     c.polygon_offset};
   return 1;
 }
+static int query(unsigned dc,const struct gl_hw_format *f,struct gl_hw_caps *out) { return query_as(dc,f,out,0); }
 static struct ciuki_w32_render3d_args args(struct provider_context *c,unsigned action) {
   struct ciuki_w32_render3d_args a={.action=action,.context=c->id,.generation=c->caps.generation};
   return a;

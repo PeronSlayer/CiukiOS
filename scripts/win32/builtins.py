@@ -11,12 +11,17 @@ ROOT=Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
 from scripts.win32 import stubs, kernel32, gdi32, user32, ddraw
 
+def compile_flags():
+    """The clang flags of every authored builtin (also used by host tests
+    that build one builtin alone, e.g. tests/host/win32/test_wnaspi32.py)."""
+    return ['--target=i686-pc-windows-msvc','-march=pentiumpro','-ffreestanding','-fno-builtin',
+            '-fno-stack-protector','-fno-omit-frame-pointer','-mno-sse','-mno-sse2','-mno-mmx',
+            '-O1','-Wall','-Wextra','-Werror','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include')]
+
 def build(out=None):
     out=Path(out or ROOT/'build/apps/win32');out.mkdir(parents=True,exist_ok=True)
     core=ROOT/'sdk/win32'
-    flags=['--target=i686-pc-windows-msvc','-march=pentiumpro','-ffreestanding','-fno-builtin',
-           '-fno-stack-protector','-fno-omit-frame-pointer','-mno-sse','-mno-sse2','-mno-mmx',
-           '-O1','-Wall','-Wextra','-Werror','-I'+str(core/'include'),'-I'+str(ROOT/'src/kernel/include')]
+    flags=compile_flags()
     objects=[]
     sources=sorted((core/'ldr').glob('*.c'))+sorted((core/'ntdll').glob('*.c'))+[
         core/'ntdll/context.S',core/'ntdll/runtime.S',core/'services/ciuki.c',core/'services/start.c',
@@ -176,6 +181,12 @@ def build(out=None):
     from scripts.win32 import msi
     msihnd_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='msihnd.dll']+[msi.build_identity(out,msihnd_base,flags)]
+    # fx-safedisc: WNASPI32.DLL, ASPI for Win32 over the read-only CD
+    # pass-through; no census placeholder; appended last so that no earlier
+    # builtin base moves.
+    from scripts.win32 import wnaspi32
+    aspi_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='wnaspi32.dll']+[wnaspi32.build(out,aspi_base,flags)]
     if outgrown:
         offline_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
         store['dlls']=[d for d in store['dlls'] if d['name']!='wsock32.dll']+[kernel32.build_offline(out,offline_base,flags)]
@@ -237,6 +248,9 @@ def build(out=None):
         hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
     from scripts.win32 import cd_media
     for image in cd_media.build(fixture_source,out):
+        hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
+    from scripts.win32 import stockapps
+    for image in stockapps.build(fixture_source,out):
         hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
     # fx-tapi: Phone Dialer, the Telephony/Modems helper and the TAPI client.
     for image in telephony.build_programs(fixture_source,out):

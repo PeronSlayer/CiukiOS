@@ -331,6 +331,20 @@ int linuxdrm_pat_enabled(void)
     /* (p->pat_enabled): the member, not the pat_enabled() macro. */
     return p && p->pat_enabled && (p->pat_enabled)(p->ctx) > 0;
 }
+/* fx-patwc: x86 arch_phys_wc_add/arch_phys_wc_del (v6.1 arch/x86/kernel/
+ * cpu/mtrr/mtrr.c 565-598): the platform's WC MTRR where the PAT gives no
+ * WC; without the members 0 and nothing (Linux without MTRRs answers 0).
+ * The answer is the module's handle, never interpreted here. */
+int linuxdrm_phys_wc_add(linuxdrm_u64 base, linuxdrm_u64 size)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    return p && p->phys_wc_add ? (p->phys_wc_add)(p->ctx, base, size) : 0;
+}
+void linuxdrm_phys_wc_del(int handle)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    if (handle >= 1 && p && p->phys_wc_del) (p->phys_wc_del)(p->ctx, handle);
+}
 static void ldrm_request_caching(struct ldrm_run *r, int caching)
 {
     if (!r || caching == LINUXDRM_CACHING_CACHED || r->caching != LINUXDRM_CACHING_CACHED ||

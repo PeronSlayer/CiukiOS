@@ -90,7 +90,7 @@ physical mode programming or Quake III reaching its menu.
 
 ## 2026-11-16 round: app modes and DOS returns on the upstream Savage DDX
 
-Directive: `docs/directives/fx-q3lease.md` (items 1-5 and Amendment 1, item 6).
+Directive: `docs/directives/fx-q3lease.md` (in git history) (items 1-5 and Amendment 1, item 6).
 Hardware evidence: owner trial, 2026-11-16, S3 SuperSavage/IX `5333:8c2e`,
 1024x768 TFT panel without EDID, desktop mode 280 (118h), BIOS mode list of
 37 ids (28 admitted by the loader). The private log excerpts are not

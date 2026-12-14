@@ -83,6 +83,7 @@ static gen_t claim_generation;
 static volatile uint8_t *uc, *wc;
 static int wc_applied;
 static int mtrr_wc;                       /* round 3: 1 MTRR WC (no PAT), -1 refused, 0 not asked */
+static uint32_t mtrr_phys, mtrr_bytes;    /* fx-patwc: the WC range held, given back at stop */
 static uint32_t others;
 static bool lost_logged;
 
@@ -261,9 +262,12 @@ static int voodoo_bind(const struct pci_func *candidate)
     /* Round 3: Glide's MTRR pairs where PAT cannot give WC, before the
      * aliases are made (the order of Glide's sst1InitCaching before the
      * board is used, and of Linux arch_phys_wc_add before ioremap_wc). */
+    /* fx-patwc: mtrr_pat_write_combining is false on the PAT-erratum CPUs
+     * too (Pentium Pro to Core Duo), where Linux turns PAT off. */
     if (!mtrr_pat_write_combining()) {
         bool cvg = board.device == 0x0002u;
         mtrr_wc = mtrr_device_write_combining(phys, cvg ? 8u << 20 : BAR0_BYTES, cvg ? 4096u : 0u) ? 1 : -1;
+        if (mtrr_wc > 0) { mtrr_phys = phys; mtrr_bytes = cvg ? 8u << 20 : BAR0_BYTES; }
     }
     uc = vmm_map_mmio(phys, UC_BYTES, true);
     wc = vmm_ioremap(phys + UC_BYTES, BAR0_BYTES - UC_BYTES, VMM_CACHE_WC, &wc_applied);
@@ -272,6 +276,8 @@ static int voodoo_bind(const struct pci_func *candidate)
         if (uc) vmm_release_mmio((void *)uc, UC_BYTES);
         if (wc) vmm_iounmap((void *)wc, BAR0_BYTES - UC_BYTES);
         uc = wc = 0;
+        if (mtrr_wc > 0) (void)mtrr_device_release(mtrr_phys, mtrr_bytes);   /* fx-patwc */
+        mtrr_wc = 0; mtrr_phys = mtrr_bytes = 0;
         (void)registry_release(claim, claim_generation);
         claim = -1;
         return -EIO;
@@ -284,7 +290,9 @@ static int voodoo_bind(const struct pci_func *candidate)
     present = true;
     klog("[voodoo] board pci=121a:%04x rev=%u at=%02x:%02x.%u bar0=%08x cache=%s others=%u detect=first-query bringup=per-program shutdown=per-program",
          board.device, board.revision, board.bus, board.dev, board.fn, phys,
-         wc_applied == VMM_CACHE_WC ? "uc+wc" : mtrr_wc > 0 ? (board.device == 0x0002u ? "uc+mtrr-wc8" : "uc+mtrr-wc16")
+         /* fx-patwc: the MTRR method first (vmm_ioremap now reports WC under
+          * the device pair too); "uc+wc" is the PAT method. */
+         mtrr_wc > 0 ? (board.device == 0x0002u ? "uc+mtrr-wc8" : "uc+mtrr-wc16") : wc_applied == VMM_CACHE_WC ? "uc+wc"
                                              : "uc", others);
     return 0;
 }
@@ -478,6 +486,12 @@ static int voodoo_stop(void)
     if (uc) vmm_release_mmio((void *)uc,UC_BYTES);
     if (wc) vmm_iounmap((void *)wc,BAR0_BYTES-UC_BYTES);
     uc=wc=NULL;
+    /* fx-patwc: the WC (and UC) pairs go back with the aliases, as Glide's
+     * shutdown turns its caching off (sst1InitCaching with enable FALSE)
+     * and Linux arch_phys_wc_del at a driver's fini; a later bind decides
+     * afresh. */
+    if (mtrr_wc > 0) (void)mtrr_device_release(mtrr_phys, mtrr_bytes);
+    mtrr_wc = 0; mtrr_phys = mtrr_bytes = 0;
     if (claim>=0) {
         const struct resource *r=registry_get((unsigned)claim);
         if (!r || r->generation!=claim_generation) return -EIO;

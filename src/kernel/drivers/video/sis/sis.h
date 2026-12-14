@@ -48,6 +48,7 @@ struct sis_engine {
     bool cursor_ok, configured, queue_changed;
     uint8_t saved05, saved1e, saved26, saved27;
     uint32_t saved_queue, cursor_offset, queue_offset, cursor_regs[5];
+    uint32_t resident_first,resident_end;
     uint8_t *cursor;
     const char *reason;
     uint64_t operations, waits, timeouts;

@@ -3,6 +3,7 @@
 #ifndef CIUKI_W32_NTDLL_H
 #define CIUKI_W32_NTDLL_H
 #include "services.h"
+#include "teb_thread.h"
 struct w32_exception {
     ULONG ExceptionCode, ExceptionFlags;
     struct w32_exception *ExceptionRecord;
@@ -88,7 +89,20 @@ struct w32_teb {
     void *ActiveRpcHandle, **ThreadLocalStoragePointer;
     struct w32_peb *ProcessEnvironmentBlock;
     ULONG LastErrorValue, CountOfOwnedCriticalSections;
-    uint8_t reserved[0xe10 - 0x3c];
+    uint8_t reserved[0xb68 - 0x3c];
+    /* fx-glfast: the fields NT reserves for its OpenGL client (Wine 10.0
+     * include/winternl.h TEB: glReserved1[29] 0xb68, glReserved2 0xbdc,
+     * glSectionInfo 0xbe0, glSection 0xbe4, glTable 0xbe8), zero in a new
+     * thread. opengl32.dll alone uses them: glReserved1 holds the PE Mesa
+     * build's thread-specific data (sdk/mesa/pe_threads.c: glapi's current
+     * dispatch table and context, keys 0 and 1 of 29) and glTable the
+     * calling thread's fast-call record (sdk/win32/opengl32/fast.h). Both
+     * are read with literal fs: offsets; the asserts below keep any other
+     * use of these bytes out. */
+    void *glReserved1[29];
+    void *glReserved2, *glSectionInfo, *glSection;
+    void *glTable;
+    uint8_t reserved_after_gl[0xe10 - 0xbec];
     void *TlsSlots[64];
     /* fx-inst-ikernel: the reused Wine DLLs address the NT 5.x TEB past the
      * TLS slots: TlsLinks 0xf10, ReservedForNtRpc 0xf1c (rpcrt4's per-thread
@@ -114,6 +128,8 @@ struct w32_teb {
 _Static_assert(sizeof(void *) == 4 && sizeof(UNICODE_STRING) == 8, "i386 ABI");
 _Static_assert(offsetof(struct w32_teb, ProcessEnvironmentBlock) == 0x30, "TEB.PEB");
 _Static_assert(offsetof(struct w32_teb, TlsSlots) == 0xe10, "TEB.TlsSlots");
+_Static_assert(offsetof(struct w32_teb, glReserved1) == 0xb68, "TEB.glReserved1 (PE Mesa thread-specific data)");
+_Static_assert(offsetof(struct w32_teb, glTable) == 0xbe8, "TEB.glTable (opengl32 fast-call record)");
 _Static_assert(offsetof(struct w32_teb, CoreTlsGeneration) == 0x1000, "TEB private extension after the NT fields");
 _Static_assert(offsetof(struct w32_teb, HeapVirtualAffinity) == 0xfa8, "TEB.HeapVirtualAffinity");
 _Static_assert(offsetof(struct w32_peb, ProcessParameters) == 0x10, "PEB parameters");
@@ -123,6 +139,8 @@ _Static_assert(offsetof(struct w32_process_parameters, Environment) == 0x48, "pr
 _Static_assert(sizeof(struct w32_teb) <= 8192, "TEB descriptor limit");
 _Static_assert(offsetof(struct w32_teb, Tib.Self) == 0x18, "TEB.Self");
 _Static_assert(offsetof(struct w32_teb, ClientId) == 0x20, "TEB.ClientId");
+_Static_assert(offsetof(struct w32_teb, ClientId.UniqueThread) == W32_TEB_THREAD_ID,
+               "TEB.ClientId.UniqueThread (teb_thread.h, USER/GDI inline locks)");
 _Static_assert(offsetof(struct w32_teb, ThreadLocalStoragePointer) == 0x2c, "TEB.Tls");
 _Static_assert(offsetof(struct w32_teb, LastErrorValue) == 0x34, "TEB.LastErrorValue");
 _Static_assert(offsetof(struct w32_peb, BeingDebugged) == 2, "PEB.BeingDebugged");
@@ -151,6 +169,7 @@ static inline struct w32_teb *NtCurrentTeb(void) {
 }
 NTSTATUS W32API RtlInitializeCriticalSection(RTL_CRITICAL_SECTION *);
 NTSTATUS W32API RtlInitializeCriticalSectionAndSpinCount(RTL_CRITICAL_SECTION *, ULONG);
+NTSTATUS W32API RtlInitializeCriticalSectionEx(RTL_CRITICAL_SECTION *, ULONG, ULONG);
 NTSTATUS W32API RtlDeleteCriticalSection(RTL_CRITICAL_SECTION *);
 NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *);
 NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *);

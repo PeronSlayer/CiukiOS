@@ -1,6 +1,7 @@
 #include "../pixel_diagnostic.h"
 /* Native Ciuki adapter for Linux v6.12 Matrox engine recipes in engine.c.
  * No upstream OS glue is copied. SPDX-License-Identifier: GPL-2.0-only */
+#include "../resident_heap.h"
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
@@ -185,6 +186,50 @@ static int runtime_sync(void *ctx)
     /* Installed only in the adapter's copy, not engine.ops. */
     return engine.ops.sync(&engine);
 }
+static struct resident_heap resident;
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct matrox_engine *s=ctx;if(first)*first=0;
+    if(!s->active || s->quarantined)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    if(end && matrox_ddx_resident_rows(s,begin,end))return 0;
+    if(first)*first=begin;return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    uint32_t begin=0;if(!resident_rows(ctx,&begin))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct matrox_engine *s=ctx;uint32_t first=0;
+    if(!resident_rows(s,&first) || !clip || !resident_heap_band(&resident,clip->y,clip->height,0))return -EOPNOTSUPP;
+    int e=s->ops.sync(s);if(e)return e;if(!s->cpu_safe)return -EIO;
+    return resident_heap_write(&resident,dst,clip,rows,stride,s->fb.bpp/8u);
+}
+static int resident_release(void *ctx)
+{
+    struct matrox_engine *s=ctx;
+    if(!resident_heap_live(&resident)) {
+        /* fx-gpuedges E3: a claim that is no longer valid (quarantined) is not live: its
+         * rows leave the DDX's record on this branch too, as upstream empties the
+         * off-screen manager whatever becomes of the memory (xorg-server 1.7.7
+         * exa_offscreen.c ExaOffscreenSwapOut/ExaOffscreenFini on disable): no flip or
+         * DDX-side check accepts a row of it again. The claim itself stays retained. */
+        if(resident.initialized && resident.claim>=0) {
+            (void)matrox_ddx_resident_rows(s,0,0);
+            s->resident_first=s->resident_end=0;
+        }
+        return resident_heap_release(&resident,s->cpu_safe);
+    }
+    int e=s->ops.sync(s);
+    if(!e && s->resident_scanout)e=s->ops.flip(s,0,true);
+    if(!e)e=matrox_ddx_resident_rows(s,0,0);
+    if(e)return e;
+    s->resident_scanout=false;
+    return resident_heap_release(&resident,true);
+}
+
 static int runtime_stop(void *ctx)
 {
     (void)ctx;
@@ -197,6 +242,7 @@ static int runtime_stop(void *ctx)
     if (matrox3d_owner_stop) {
         int stopped=matrox3d_owner_stop(&engine); if (stopped) return stopped;
     }
+    e=resident_release(&engine);if(e)return e;
     if (engine.ddx_restore) { e=matrox_ddx_stop(&engine); if(e)return e; }
     engine.active=false; engine.shape=false;
     e=release_claim(&cursor_claim,cursor_generation,cursor_idle);
@@ -235,6 +281,8 @@ static int activate(void *ctx)
     uint32_t ram=bootinfo_get()->display.vram_bytes;
     if(ram>16u*1024*1024)ram=16u*1024*1024;
     int e=matrox_ddx_start(&engine,fb,&activation_io,registers,cursor,engine.cursor_offset,p,ram);
+    resident_heap_init(&resident,fb,engine.cursor?(engine.cursor_offset&~4095u):ram,16384,"matrox-resident");
+    engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;engine.ops.resident_release=resident_release;engine.ops.write_rect=resident_write;
     runtime_ops=engine.ops; runtime_ops.stop=runtime_stop; runtime_ops.sync=runtime_sync;
     if (e) return e;
     /* Native-only saved block, under fbdev's presenter and drawing claim.
@@ -382,6 +430,7 @@ void matrox_module_exit(void)
 {
     (void)matrox3d_probe_join();
     if (!registers && !engine.cursor && reg_claim<0 && cursor_claim<0) {
+        resident_heap_destroy(&resident);
         if (register_window) vmm_release_mmio(register_window,MATROX_MMIO_BYTES);
         if (cursor_window) vmm_release_mmio(cursor_window,PAGE_SIZE);
         register_window=cursor_window=0;

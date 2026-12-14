@@ -1,6 +1,7 @@
 """fx-shutdownL: production boot ordering, FAT logs/paging and terminal power."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import unittest
 
@@ -73,6 +74,10 @@ class ShutdownLayoutTests(unittest.TestCase):
                  *[ROOT / s for s in [*base, *extra, f'tests/host/fs/{name}.c']], '-o', exe])
             run([exe, *[FAT / f'fat{bits}.img' for bits in (32, 12, 16)]])
             exe.unlink()
+        # fx-integfix11: the private fixture set (72 MB, fx-redssys) is measured by the
+        # host_fs_tests artifacts budget whenever host_kernel_tests.sh or unittest ran this
+        # module first (456.9 MB > 450 MB), so drop the set after a pass like the ASan binaries.
+        shutil.rmtree(FAT)
 
 
 if __name__ == '__main__':

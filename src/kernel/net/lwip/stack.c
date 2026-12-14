@@ -17,6 +17,7 @@
 #include "workspace.h"
 #ifndef LWIP_HOST
 #include <ciuki/ledger.h>
+#include <ciuki/commit.h>
 #include <ciuki/cpu.h>
 #include <ciuki/clock.h>
 #endif
@@ -625,7 +626,10 @@ int net_stack_init(void)
     /* commit_capacity accounts resident owner pages against the promise.
      * Promise the TOTAL ceiling, otherwise BSS would cancel the reservation
      * for the remaining stacks and DMA allocations a second time. */
-    if (!ledger_commit(MM_NET, 1024)) {
+    /* fx-commitwait: the shared admission; at boot (before the desktop's
+     * first frame) the pager wait returns at once, later starts may wait
+     * for the pagefile like any commitment. */
+    if (!ledger_admit(MM_NET, 1024, true)) {
         ledger_move(V2P(__net_start), pages, MM_NET, MM_KERNEL_IMAGE);
         return -ENOMEM;
     }

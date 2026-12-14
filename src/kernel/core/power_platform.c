@@ -12,6 +12,7 @@
 #include <ciuki/power_sleep.h>
 #include <ciuki/input.h>
 #include <ciuki/display.h>
+#include <ciuki/registry.h>
 
 extern int power_devices_quiesce(void);
 
@@ -136,7 +137,10 @@ static int platform_resume(void *ctx, uint16_t event, uint16_t info)
     if(sleeping && timers)time_restored=true;
     irq_restore(f);
     if(sync_time) {
-        if(timers)pic_pit_resume();
+        /* fx-pirq: an APM resume may also have reset the PIRQ router and
+         * the ELCR to the firmware's values (Linux re-routes and restores
+         * the ELCR on every resume, APM included). */
+        if(timers){pic_pit_resume();pci_irq_resume();}
         bool clock=file_clock_resync();
         klog("[power] platform resume event=%u timers=%u clock=%s devices=%s",event,timers,
              clock ? "rtc" : "unchanged",sleeping ? "restoring" :
@@ -172,7 +176,11 @@ int power_platform_start(void)
     static const struct power_source_platform services = {
         .quiesce_dma = platform_quiesce_dma, .resume = platform_resume, .suspend_dma = platform_suspend_dma};
     int e = power_source_set_platform(&services);
-    if (e) { klog("[power] platform owner=none error=%d", e); return e; } /* worker never started */
+    if (e) {
+        /* fx-kstart: the worker never started: reap it, so a retry creates one task. */
+        task_kill(quiesce_worker, e); task_reap(quiesce_worker); quiesce_worker = 0;
+        klog("[power] platform owner=none error=%d", e); return e;
+    }
     task_start(quiesce_worker);
     owner_installed = true;
     klog("[power] platform owner=installed services=quiesce_dma,resume,suspend_dma acpi_tables=%u", g_boot.acpi_rsdp_phys != 0);

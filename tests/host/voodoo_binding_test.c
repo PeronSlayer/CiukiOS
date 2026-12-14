@@ -115,6 +115,16 @@ bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_b
     maps_before_mtrr = mapped_uc_bytes + mapped_wc_bytes;               /* Glide's order: pairs, then the aliases */
     return mtrr_ok;
 }
+/* fx-patwc: the pairs go back at stop (and at a refused binding), after
+ * the aliases. */
+static unsigned mtrr_releases, maps_at_release;
+static uint32_t release_phys, release_wc_bytes;
+bool mtrr_device_release(uint32_t phys, uint32_t wc_bytes)
+{
+    mtrr_releases++; release_phys = phys; release_wc_bytes = wc_bytes;
+    maps_at_release = windows_returned + wc_returned;
+    return true;
+}
 static unsigned drains;
 void voodoo_host_drain(void) { drains++; }
 
@@ -198,6 +208,10 @@ static int no_pat(bool refused)
     CHECK(info.fbi_mb == 4 && info.tmus == 2 && info.tmu_mb[0] == 4 && info.tmu_mb[1] == 4);
     CHECK(model.init_violations == 0);
     CHECK(!unload_addin());
+    /* fx-patwc: the WC and UC pairs given back once, after both aliases;
+     * a refused request holds nothing to give back */
+    if (refused) CHECK(mtrr_releases == 0);
+    else CHECK(mtrr_releases == 1 && release_phys == 0xd8000000u && release_wc_bytes == 8u << 20 && maps_at_release == 2);
     vm_free(&model);
     fprintf(stderr, "voodoo binding %s: %s\n", refused ? "nopat-refused" : "nopat", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
@@ -226,7 +240,7 @@ int main(int argc, char **argv)
     CHECK(mapped_uc_bytes == 2u << 20 && mapped_wc_bytes == 14u << 20);
     CHECK(logged("[voodoo] board pci=121a:0002 rev=2 at=01:09.0 bar0=d8000000 cache=uc+wc others=1 detect=first-query "
                  "bringup=per-program shutdown=per-program"));
-    CHECK(mtrr_calls == 0);                                            /* PAT gives WC: no MTRR pair */
+    CHECK(mtrr_calls == 0 && mtrr_releases == 0);                      /* PAT gives WC: no MTRR pair */
     CHECK(model.writes == 0 && model.init_enable_writes == 0);         /* point 8: identity only */
 
     /* Round 3: the first QUERY runs Glide's detection (grGlideInit's

@@ -569,6 +569,10 @@ static int idle(void *owner)
 { struct sis3d_device *d=owner; return !d->lost && d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO; }
 static void detach(struct render3d_service *s,void *owner)
 { struct sis3d_device *d=owner; if (d && d->consumer==s) d->consumer=0; }
+static int reserve_context(void *owner)
+{ struct sis3d_device *d=owner; return d && d->reserve ? d->reserve(d->memory.ctx) : 0; }
+static void unreserve_context(void *owner)
+{ struct sis3d_device *d=owner; if (d && d->unreserve) d->unreserve(d->memory.ctx); }
 static uint32_t texture_pool_bytes(void *owner)
 { const struct sis3d_device *d=owner; return d ? d->texture_bytes : 0; }
 static void query_caps(void *owner,struct ciuki_r3d_caps *out)
@@ -593,7 +597,7 @@ const struct render3d_backend *sis3d_backend(void)
         .depth_functions=255,.alpha_functions=255,.blend_factors=15,.combine_modes=11,.filters=31,.max_pixel_work=4096};
     static const struct render3d_backend b={.drm=&sis_mesa_drm_driver,.features=SIS3D_FEATURES,.qualified=qualified,.layout=layout,
         .validate=validate,.enter=enter,.leave=leave,.execute=execute,.idle=idle,.quarantine=quarantine,
-        .attach=sis3d_owner_attach,.max_size=64,.detach=detach,.texture_pool_bytes=texture_pool_bytes,
+        .attach=sis3d_owner_attach,.reserve=reserve_context,.unreserve=unreserve_context,.max_size=64,.detach=detach,.texture_pool_bytes=texture_pool_bytes,
         .capabilities=&caps,.query_caps=query_caps,.resident_bytes=(sizeof(struct sis3d_device)+4095)&~4095u};
     return &b;
 }

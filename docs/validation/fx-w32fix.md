@@ -1,6 +1,6 @@
 # fx-w32fix: the first Win32 window of acc-desktop-cd
 
-Directive: `docs/directives/fx-w32fix.md`. Evidence: the serial capture of `acc-desktop-cd` on
+Directive: `docs/directives/fx-w32fix.md` (in git history). Evidence: the serial capture of `acc-desktop-cd` on
 the integration image of c159308e5 (image a7530f8447db02dc), read in place from
 `legacy/local/qemu-evidence/acc-desktop-cd-c159308e5-serial.log` (private, not copied).
 

@@ -2,7 +2,9 @@
  * Actual core/display.c + fbdev.c + native provider + Mesa owner/dispatcher.
  * Registry, MMIO, scheduler and the original-driver seam are models. */
 #define main display_regression_main
+#define vmm_release_mmio display_fixture_release_mmio
 #include "display_test.c"
+#undef vmm_release_mmio
 #undef main
 #include "src/kernel/drivers/video/nv2d/mesa_native.h"
 #include "src/kernel/drivers/video/render3d.h"
@@ -166,7 +168,10 @@ int main(int argc,char **argv)
     }
     /* Actual fbdev stop closes this still-open borrowed client before
      * revocation. The provider then reclaims and restores the desktop. */
-    assert(!display_set_impl(&desktop,original.mode_id,!console));
+    /* fx-modeseam round 3: the return is explicit (PRESENT_RETURN), as
+     * display_set_for_present passes it for a kernel return; the console
+     * variant is the desktop's own mode set. */
+    assert(!display_set_impl(&desktop,original.mode_id,console ? PRESENT_DESKTOP : PRESENT_RETURN));
     fb=fbdev_get();
     assert(fb->present && fb->phys==original.phys && fb->generation!=native_generation && fb->generation!=original.generation);
     assert(fb->width==original.width && fb->height==original.height && fb->pitch==original.pitch);

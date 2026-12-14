@@ -296,6 +296,29 @@ static void fx19_desktop_cases(void)
     assert(fake_lookup(DESK_FOLDER "/dnd-a.txt")>=0);   /* the application opens it; nothing moves */
     puts("PASS fx-19 WM_DROPFILES target: DragAcceptFiles, copy cursor, DROP_FILES client coordinates, activation, no transfer");
 
+    /* fx-explorerperf round 4: a compressed folder's drag (its object a promise naming the item) dropped on a WM_DROPFILES
+     * window: the drag is live at once, the drop asks the source for the data (DRAG_END copy) and DROP_FILES follows,
+     * at the release point, when the copies replace the promise. */
+    { char *items[]={"/Documents/z.zip/inner.txt"}; char type='F'; assert(!fm_drag_save_promise(&fake_vfs,5151,items,&type,1)); }
+    desk_message(&msg,DESK_DRAG_BEGIN,12); msg.data[0]=2; msg.data[2]=1; msg.sender_pid=77; desk_put32(msg.data+4,1); desk_put32(msg.data+8,1);
+    d.focus=files; d.routed_buttons=1; d.buttons=1; d.mouse_x=content.x+20; d.mouse_y=content.y+20;
+    desk_receive(&d,files,&msg); settle(); assert(d.sh.dnd.active && d.sh.dnd.virtual_items && d.sh.dnd.source==files);
+    dnd_move(nc.x+10,nc.y+15); assert(d.sh.dnd.kind==SH_DROP_APP && d.sh.dnd.effect==FM_EFFECT_COPY);
+    unsigned drops=0; for (unsigned i=0;i<fake_sent;i++) if (fake_destinations[i]==31 && fake_messages[i].data[1]==DESK_DROP_FILES) drops++;
+    sent=fake_sent; d.buttons=0; desk_shell_button(&d,1,0); desk_flush(&d,files); desk_flush(&d,note);
+    int asked=0, early=0;
+    for (unsigned i=sent;i<fake_sent;i++) {
+        if (fake_destinations[i]==30 && fake_messages[i].data[1]==DESK_DRAG_END && desk_parse(&fake_messages[i],0,NULL,&p) && p.flags==FM_EFFECT_COPY) asked=1;
+        if (fake_destinations[i]==31 && fake_messages[i].data[1]==DESK_DROP_FILES) early=1;
+    }
+    assert(asked && !early && !d.sh.dnd.active && d.sh.dnd_render.pending);
+    fake_file("/tmp/inner.txt",7,5);
+    { char *paths[]={"/tmp/inner.txt"}; char type='F'; assert(!fm_drag_publish(&fake_vfs,5151,paths,&type,1)); }
+    d.mouse_x=40; d.mouse_y=40; d.now_ns=d.sh.dnd_render.at+1; desk_shell_tick(&d); settle(); desk_flush(&d,note);
+    unsigned after=0; for (unsigned i=0;i<fake_sent;i++) if (fake_destinations[i]==31 && fake_messages[i].data[1]==DESK_DROP_FILES) after++;
+    assert(after==drops+1 && last_message(note,DESK_DROP_FILES,&p) && p.x==10 && p.y==15 && d.focus==note && !d.sh.dnd_render.pending);
+    puts("PASS fx-explorerperf round 4 a compressed-folder drag dropped on a WM_DROPFILES window asks for the data, then DROP_FILES at the release point");
+
     /* Taskbar: resting on a button brings its window forward; dropping there explains why it cannot. */
     desk_minimize(&d,note); assert(d.clients[note].minimized);
     struct desk_box button=desk_task_button(&d,note); assert(button.w);

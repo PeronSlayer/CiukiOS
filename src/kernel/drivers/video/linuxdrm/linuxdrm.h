@@ -78,7 +78,8 @@ struct linuxdrm_platform {
      * NULL: the pages stay write-back (recorded once; doc 4.6). Round 6
      * (lead decision N7): LINUXDRM_CACHING_KEPT_WB when a write-combining
      * request leaves the pages write-back because the CPU has no PAT
-     * (never UC- instead); the layer then records them as cached (client
+     * (never UC- instead; fx-patwc round 2: the kernel makes them UC- and
+     * answers 0 on the PAT-erratum CPUs, as Linux); the layer then records them as cached (client
      * mappings and views follow, no mixed alias) and writes the CPU caches
      * back before each request while such pages are bound in the AGP
      * aperture (doc 16.3). */
@@ -171,6 +172,16 @@ struct linuxdrm_platform {
      * The kernel validates physical coverage; no pointer escapes this copy.
      * Absent firmware returns negative errno. No GPU lease is acquired. */
     int (*dmi_read)(void *ctx, linuxdrm_u64 physical, void *out, size_t bytes);
+    /* ---- fx-patwc (appended, optional) -------------------------------------
+     * x86 arch_phys_wc_add/arch_phys_wc_del (arch/x86/kernel/cpu/mtrr/
+     * mtrr.c): a write-combining variable MTRR over [base, base + size)
+     * when the PAT gives no WC (no PAT, or the PAT-erratum CPUs Linux turns
+     * PAT off for). The answer is the handle: 0 nothing needed, >= 1000 a
+     * pair to give back with phys_wc_del, negative a refusal (the range
+     * stays UC-, which is UC there). phys_wc_del ignores 0 and negative
+     * handles. NULL: 0, nothing done (Linux without MTRRs). */
+    int (*phys_wc_add)(void *ctx, linuxdrm_u64 base, linuxdrm_u64 size);
+    void (*phys_wc_del)(void *ctx, int handle);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
@@ -416,6 +427,10 @@ int linuxdrm_user_release(uint32_t pid);
 uint32_t linuxdrm_user_watched(void);
 /* x86 pat_enabled() for the modules: 1 or 0 (the platform's pat_enabled). */
 int linuxdrm_pat_enabled(void);
+/* fx-patwc: x86 arch_phys_wc_add/arch_phys_wc_del for the modules (the
+ * platform's phys_wc_add/phys_wc_del; 0 and nothing without them). */
+int linuxdrm_phys_wc_add(linuxdrm_u64 base, linuxdrm_u64 size);
+void linuxdrm_phys_wc_del(int handle);
 /* Binds the module to the owner's device: the module's probe (or the
  * generic device), which must leave exactly one registered drm_device.
  * One bound device at a time (one display owner per boot). */

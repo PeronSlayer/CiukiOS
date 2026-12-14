@@ -54,6 +54,7 @@
  * PCI whitelist origin: Linux v6.12 drivers/video/fbdev/aty/radeon_base.c,
  * radeonfb_pci_table (discrete primary R100/R200/R300/R420 variants).
  * SPDX-License-Identifier: GPL-2.0-only */
+#include "../resident_heap.h"
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
@@ -283,6 +284,39 @@ static int release_resources(void)
     if (!e) prepared=false;
     return e;
 }
+static struct resident_heap resident;
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct radeon_engine *s=ctx;
+    if (!s->active || s->quarantined || s->scanout_lent) { if(first)*first=0;return 0; }
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    s->resident_first=begin;s->resident_end=end;
+    if(first)*first=begin;return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    uint32_t begin=0;if(!resident_rows(ctx,&begin))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct radeon_engine *s=ctx;uint32_t first=0;
+    if(!resident_rows(s,&first) || !clip || !resident_heap_band(&resident,clip->y,clip->height,0))return -EOPNOTSUPP;
+    int e=s->ops.sync(s);if(e)return e;if(!s->cpu_safe)return -EIO;
+    return resident_heap_write(&resident,dst,clip,rows,stride,s->fb.bpp/8u);
+}
+static int resident_release(void *ctx)
+{
+    struct radeon_engine *s=ctx;
+    if(!resident_heap_live(&resident))return resident_heap_release(&resident,s->cpu_safe);
+    int e=s->ops.sync(s);
+    if(!e && s->resident_scanout)e=s->ops.flip(s,0,true);
+    if(e)return e;
+    s->resident_scanout=false;
+    s->resident_first=s->resident_end=0;
+    return resident_heap_release(&resident,true);
+}
+
 static int runtime_stop(void *ctx)
 {
     struct radeon_engine *s=ctx;
@@ -300,6 +334,7 @@ static int runtime_stop(void *ctx)
     else if (radeon_kms_owner_stop) { int e=radeon_kms_owner_stop(); if (e) return e; }
     if (radeon_mesa_owner_stop) { int e=radeon_mesa_owner_stop(); if (e) return e; }
     if (radeon3d_owner_stop) { int e=radeon3d_owner_stop(s); if (e) return e; }
+    e=resident_release(s);if(e)return e;
     s->active=false;
     e=release_resources();
     if (!e && radeon_kms_host_forget) radeon_kms_host_forget();
@@ -365,6 +400,9 @@ static const struct accel_ops *start_with_io(const struct fb_device *d, struct v
             }
         }
     }
+    resident_heap_init(&resident,d,vram>=RADEON_CURSOR_BYTES?vram-RADEON_CURSOR_BYTES:0,8192,"radeon-resident");
+    engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;engine.ops.resident_release=resident_release;
+    if(!engine.ops.write_rect)engine.ops.write_rect=resident_write;
     engine.ops.stop=runtime_stop;
     int e=fbdev_accel_probe(d,radeon_engine_activate,&engine);
     if (e) {
@@ -523,6 +561,7 @@ void radeon2d_module_exit(void)
     (void)radeon3d_probe_join();
     if (radeon_kms_host_worker_stop) (void)radeon_kms_host_worker_stop();
     if (!registers && !engine.cursor && reg_claim<0 && cursor_claim<0) {
+        resident_heap_destroy(&resident);
         if (register_window) vmm_release_mmio(register_window,register_capacity);
         if (cursor_window) vmm_release_mmio(cursor_window,RADEON_CURSOR_BYTES);
         register_window=cursor_window=0; register_capacity=0;

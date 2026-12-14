@@ -99,7 +99,7 @@ wait_irqs:                      ; until [M_IRQS] >= AX; returns with IF set
 parse_blaster:
     push es
     mov word [cs:sb_base], 220h
-    mov byte [cs:irq], 7
+    mov byte [cs:irq], 5
     mov byte [cs:dma8], 1
     mov byte [cs:dma16], 5
     mov es, [cs:2Ch]            ; environment segment of this PSP
@@ -1012,7 +1012,7 @@ done_text db 'VMAUDIO complete', 10, 0
 page8 db 87h, 83h, 81h, 82h
 page16 db 0, 8Bh, 89h, 8Ah
 sb_base dw 220h
-irq db 7
+irq db 5
 dma8 db 1
 dma16 db 5
 vector db 0

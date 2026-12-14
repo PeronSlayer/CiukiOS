@@ -295,7 +295,13 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     HWND hwnd;
   } call = {lp, wp, m, h};
   u32_hooks(4, 0, 0, (LPARAM)&call);
-  return u32_call_proc(proc, w->unicode, 0, h, m, wp, lp);
+  BOOL measure=u32_display_leased() && (m==WM_PAINT || m==WM_ERASEBKGND || m==WM_DRAWITEM);
+  DWORD started=measure ? u32_ticks() : 0;
+  DWORD paint_epoch=measure ? u32_paint_page_message(h,m,0,1,0) : 0;
+  LRESULT result=u32_call_proc(proc, w->unicode, 0, h, m, wp, lp);
+  DWORD elapsed=measure ? u32_ticks()-started : 0;
+  if (measure) (void)u32_paint_page_message(h,m,elapsed,0,paint_epoch);
+  return result;
 }
 /* fx-hlplay: SESSION polls the session notifications first (one W32_SERVICE
  * call). PeekMessage polls them once per call through u32_pump and asks for
@@ -679,6 +685,14 @@ static void peek_account(DWORD now, BOOL pub, BOOL empty, BOOL yielded, uint64_t
               peek_us(peek_cost.max, cycles, window));
     peek_cost.records++;
     u32_debug_line(line);
+    /* fx-q3fps30: the same window's thread-input traffic: reads and key
+     * updates answered in the process, and requests sent to the desktop. */
+    static UINT seen_reads, seen_keys, seen_trips;
+    wsprintfA(line, "[user32] thread-input pid=%u window_ms=%u local_reads=%u local_keys=%u round_trips=%u",
+              u32_pid(), window, u32_input_local_reads - seen_reads, u32_input_local_keys - seen_keys,
+              u32_input_round_trips - seen_trips);
+    seen_reads = u32_input_local_reads; seen_keys = u32_input_local_keys; seen_trips = u32_input_round_trips;
+    u32_debug_line(line);
   }
   UINT records = peek_cost.records;
   w32_fill(&peek_cost, 0, sizeof(peek_cost));
@@ -686,7 +700,7 @@ static void peek_account(DWORD now, BOOL pub, BOOL empty, BOOL yielded, uint64_t
   peek_cost.since = now ? now : 1;
   peek_cost.tsc = tsc;
 }
-static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own_windows,BOOL yield,BOOL pub) {
+static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own_windows,BOOL pub) {
   U32_GUARD;
   if (!out || lo > hi || (h && h != (HWND)(intptr_t)-1 && !IsWindow(h)))
     return u32_fail(1400);
@@ -824,20 +838,12 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
    * blocks next or keeps polling (a PeekMessage loop). */
   u32_flush_now();
   u32_geometry_due(); /* fx-xprocwin: still geometry goes to w32srv */
-  /* fx-hlplay: an empty queue yields the processor, unless PM_NOYIELD
-   * (ReactOS win32ss/user/ntuser/message.c co_IntGetPeekMessage: IdlePing,
-   * then ZwYieldExecution when !(RemoveMsg & PM_NOYIELD); Wine 10.0
-   * win32u/message.c NtUserPeekMessage: flush_window_surfaces(TRUE), then
-   * NtYieldExecution). A game whose launcher thread polls PeekMessage
-   * (Half-Life, upd12a: thread #93 at 300-650 ms/s beside the engine thread)
-   * no longer competes for whole quanta with the thread doing the work.
-   * Only the public PeekMessage yields: USER's own loops (GetMessage,
-   * modal loops) block right after an empty peek, as Wine's internal
-   * peek_message does not yield. */
+  /* fx-hlaccel: a poll never gives away the caller's remaining quantum.
+   * PM_NOYIELD controls WaitForInputIdle publication above, independently
+   * of scheduling. GetMessage and MsgWait block at their actual wait.
+   * Wine's NtYieldExecution here is not part of our polling policy. */
   uint64_t worked = peek_tsc();
-  if (yield)
-    u32_yield();
-  peek_account(now, pub, 1, yield && u32_backend.yield, worked - begin, yield ? peek_tsc() - worked : 0,
+  peek_account(now, pub, 1, 0, worked - begin, 0,
                u32_message_calls - calls);   /* fx-turncost */
   if (!(flags & PM_REMOVE) && !h) { /* fx-wormsplay: an idle check that found the queue empty */
     t->idle_checks++;
@@ -860,7 +866,7 @@ found:
     BOOL down = out->message == WM_KEYDOWN || out->message == WM_SYSKEYDOWN;
     UINT code=((DWORD)out->lParam>>16)&255;
     if ((DWORD)out->lParam&(1u<<24)) code|=0x100;
-    if(t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+    u32_input_current(t);   /* fx-q3load */
     u32_key_state(t->input->keys,vk,code,down,!!((DWORD)out->lParam&(1u<<30)));
     u32_shared_input_set(t,CIUKI_USER_INPUT_KEYS);
 
@@ -883,20 +889,26 @@ found:
   return 1;
 }
 BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags)
-{return peek_message(out,h,lo,hi,flags,0,!(flags & 2u /* PM_NOYIELD */),1);}
+{return peek_message(out,h,lo,hi,flags,0,1);}
 BOOL u32_peek(MSG *out, HWND h, UINT lo, UINT hi, UINT flags)
-{return peek_message(out,h,lo,hi,flags,0,0,0);}
+{return peek_message(out,h,lo,hi,flags,0,0);}
 BOOL u32_modal_peek(MSG *out,UINT flags)
-{return peek_message(out,0,0,0,flags,1,0,0);}
+{return peek_message(out,0,0,0,flags,1,0);}
+/* The process's launch feedback ends once, not once per retrieved message.
+ * Protected by USER; a failed transport can be retried on the next call. */
+static BOOL launch_idle_published;
 BOOL W32API GetMessageA(MSG *out, HWND h, UINT lo, UINT hi) {
   U32_GUARD;
   if (!out || lo > hi || (h && h != (HWND)(intptr_t)-1 && !IsWindow(h))) {
     u32_fail(1400);
     return -1;
   }
-  struct ciuki_w32_system_args idle = {.action = W32_S_LAUNCH_IDLE};
-  idle.header = (struct ciuki_w32_header){1, sizeof(idle), W32_SYSTEM, 0};
-  u32_backend.call(&idle, sizeof(idle));
+  if (!launch_idle_published) {
+    struct ciuki_w32_system_args idle = {.action = W32_S_LAUNCH_IDLE};
+    idle.header = (struct ciuki_w32_header){1, sizeof(idle), W32_SYSTEM, 0};
+    if (!u32_backend.call(&idle, sizeof(idle)) && !idle.error && idle.result)
+      launch_idle_published = 1;
+  }
   while (!u32_peek(out, h, lo, hi, 1)) {
     /* fx-gap61 w32r4: a SendMessageCallback answer wakes no queue; poll it. */
     DWORD r = MsgWaitForMultipleObjectsEx(0, 0, u32_callbacks_pending() ? 10 : W32_INFINITE,
@@ -1107,6 +1119,11 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
       /* fx-xprocwin: still geometry is published here; moving geometry
        * bounds the wait until it is due. */
       due = u32_geometry_due();
+      if (due != 0xffffffffu && (due ? due : 1) < slice)
+        slice = due ? due : 1;
+      /* fx-hlmenu4 round 4 (review F1): a lease's paint hold publishes at
+       * its 200 ms deadline even when no message wakes this thread. */
+      due = u32_paint_hold_due();
       if (due != 0xffffffffu && (due ? due : 1) < slice)
         slice = due ? due : 1;
     }

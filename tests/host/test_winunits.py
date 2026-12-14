@@ -87,7 +87,7 @@ class UiUnits(unittest.TestCase):
 #include <ciuki/sizefmt.h>
 #include <stdio.h>
 int main(void){
-    const unsigned long long v[]={0,1,1023,1024,1536,10240,1048576,1310720,134217728ull,1073741824ull,1717986918ull,17179869184ull,1099511627776ull};
+    const unsigned long long v[]={0,1,1023,1024,1536,10240,1048576,1310720,134217728ull,1073741824ull,1717986918ull,17179869184ull,1099511627776ull,532,1340,23506,2400016,2400000000ull,1024000,1065353216ull};
     char b[48];
     for(unsigned i=0;i<sizeof v/sizeof *v;i++){ciuki_format_size(b,sizeof b,v[i]);printf("%s\n",b);}
     ciuki_format_size_kb(b,sizeof b,131072);printf("%s\n",b);
@@ -99,8 +99,12 @@ int main(void){
             exe = Path(work) / "t"
             subprocess.run([compiler, "-Wall", "-Werror", "-I", str(ROOT / "sdk/sysroot-overlay/include"), str(source), "-o", str(exe)], check=True)
             out = subprocess.run([str(exe)], check=True, capture_output=True, text=True, env={"LC_ALL": "C"}).stdout.split("\n")
-        self.assertEqual(out[:15], ["0 bytes", "1 bytes", "1023 bytes", "1.00 KB", "1.50 KB", "10.0 KB", "1.00 MB",
-                                    "1.25 MB", "128 MB", "1.00 GB", "1.59 GB", "16.0 GB", "1.00 TB", "128 MB", "8.00 MB"])
+        # fx-winunits2: Microsoft's StrFormatByteSize examples (532, 1340, 23506, 2400016, 2400000000) and the unit
+        # change at 1000 of a unit (shlwapi's table: 1,024,000 bytes is "0.97 MB", 1016 MB is "0.99 GB").
+        self.assertEqual(out[:22], ["0 bytes", "1 bytes", "1023 bytes", "1.00 KB", "1.50 KB", "10.0 KB", "1.00 MB",
+                                    "1.25 MB", "128 MB", "1.00 GB", "1.59 GB", "16.0 GB", "1.00 TB",
+                                    "532 bytes", "1.30 KB", "22.9 KB", "2.28 MB", "2.23 GB", "0.97 MB", "0.99 GB",
+                                    "128 MB", "8.00 MB"])
 
 
 if __name__ == "__main__":

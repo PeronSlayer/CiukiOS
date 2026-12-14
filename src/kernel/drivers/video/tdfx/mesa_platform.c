@@ -13,6 +13,7 @@
 static struct {
     struct tdfx_mesa_owner owner;
     struct tdfx_engine *engine;
+    const struct tdfx3d_experiment *device;
     volatile uint8_t *linear;
     uint32_t first, bytes;
     bool lost;
@@ -21,7 +22,8 @@ static struct {
 
 static bool valid(void)
 {
-    return platform.engine && platform.engine->active && !platform.engine->quarantined && !platform.lost &&
+    return platform.linear && platform.device && platform.device->claimed && !platform.device->parked && !platform.device->lost &&
+        platform.engine && platform.engine->active && !platform.engine->quarantined && !platform.lost &&
         platform.engine->fb.generation == platform.owner.generation;
 }
 static uint32_t reg_read(void *ctx, uint32_t r)
@@ -143,18 +145,19 @@ struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)
     struct tdfx_engine *e = 0;
     uint32_t first = 0, bytes = 0;
     volatile uint8_t *linear = d && pci ? tdfx3d_owner_linear(d, d->generation, &first, &bytes, &e) : 0;
-    if (!linear || !e || pci->vendor != 0x121a) return 0;
+    if (!e || (!linear && !d->parked) || pci->vendor != 0x121a) return 0;
     if (platform.owner.generation != d->generation || platform.engine != e) {
         platform.lost = false;
         platform.stats = (struct tdfx_fifo_stats){0};
     }
     platform.engine = e;
+    platform.device = d;
     platform.linear = linear;
     platform.first = first;
     platform.bytes = bytes;
     /* The leased desktop: vidDesktopStartAddr (h3regs.h SstIORegs) and the
      * owner's pitch. */
-    uint32_t start = e->io.read(e->io.ctx, VIDEO_DESKTOP_START_ADDR);
+    uint32_t start = linear ? e->io.read(e->io.ctx, VIDEO_DESKTOP_START_ADDR) : 0;
     platform.owner = (struct tdfx_mesa_owner){.ready = !platform.lost, .generation = d->generation,
         .device = pci->device, .scanout = start == UINT32_MAX ? 0 : start & 0xffffffu,
         .scanout_pitch = start == UINT32_MAX ? 0 : e->fb.pitch, .ctx = &platform, .submit = submit,

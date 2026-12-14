@@ -104,6 +104,8 @@ struct matrox3d_device {
     uint64_t fullsize_us;
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
+    int (*reserve)(void *);
+    void (*unreserve)(void *);
     uint64_t writes, triangles, copies, clears;
     uint64_t slice_started;
     uint32_t failed_phase, expected, actual, guard_offset;

@@ -466,7 +466,7 @@ static void test_fullscreen_more_modes(void)
     const unsigned heights[]={200,240,400,480};
     for (unsigned wide=0;wide<2;wide++) for (unsigned h=0;h<4;h++) for (unsigned chain=0;chain<2;chain++) {
         int10(v,0x13,0,0,0);dosvm_vga_sync(v,true);
-        unsigned width=wide ? 360 : 320;tweak_mode(&v->vga,width,heights[h],chain);
+        unsigned width=wide ? 360 : 320;tweak_mode(&v->vga,width,heights[h],chain);guest_programmed_all(v);
         for (unsigned p=0;p<4;p++) memset(v->vga.plane[p],p+1,CVGA_PLANE_SIZE);
         cvga_geometry g;CHECK(cvga_get_geometry(&v->vga,&g) && g.width==width && g.height==heights[h]);
         CHECK(!dosvm_fullscreen_enter(key));hardware=card_bus;vga_hardware_load(&v->vga,&hardware);
@@ -484,6 +484,7 @@ static void test_fullscreen_more_modes(void)
             const unsigned vertical[]={6,7,9,0x10,0x11,0x12,0x15,0x16};
             for (unsigned k=0;k<ARRAY_SIZE(vertical);k++) v->vga.crtc[vertical[k]]=p->crtc[vertical[k]];
             v->vga.crtc[9]&=0xE0;
+            guest_programmed_all(v);
         }
         memset(v->vga.plane[0],255,CVGA_PLANE_SIZE);
         CHECK(!dosvm_fullscreen_enter(key));hardware=card_bus;vga_hardware_load(&v->vga,&hardware);
@@ -542,6 +543,7 @@ static void test_fullscreen_snapshot(void)
     int10(v,0x13,0,0,0);dosvm_vga_sync(v,true);tweak_mode(&v->vga,320,240,false);
     for (unsigned p=0;p<4;p++) for (unsigned a=0;a<CVGA_PLANE_SIZE;a++) v->vga.plane[p][a]=(uint8_t)((a*7u+p*61u)&255);
     for (unsigned i=0;i<256;i++) for (unsigned k=0;k<3;k++) v->vga.dac[i][k]=(uint8_t)((i+k*21u)&63);
+    guest_programmed_all(v);
     CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen);hardware=card_bus;vga_hardware_load(&v->vga,&hardware);
     CHECK(fs_card.dac_bits!=8);
     /* The owner draws and pans on the adapter: page flip to 1000h, new
@@ -589,12 +591,12 @@ static void test_fullscreen_snapshot(void)
     CHECK(!dosvm_fullscreen_enter(key));hardware=qemu_bus;vga_hardware_load(&v->vga,&hardware);
     for (unsigned p=0;p<4;p++) for (unsigned a=0;a<0x1000;a+=4) fs_card.plane[p][a]=(uint8_t)(0xC0+p);
     fs_card.dac[0xC2][0]=63;fs_card.dac[0xC2][1]=0;fs_card.dac[0xC2][2]=31;
-    fullscreen_dirty=0x1;   /* plane pages 0 and 8 */
+    fullscreen_dirty=0x1;   /* plane page 0 (fx-egavideo: A0000h-A0FFFh decodes no B8000h alias page) */
     (void)inb(0x3DA);outb(0x3C0,0x32);   /* index 12h, flip-flop in its data state */
     snapshot_indexes(before);CHECK(before[4]);
     CHECK(!dosvm_fullscreen_vga_snapshot(shot,&width,&height) && width==320 && height==200);
     snapshot_expect(shot,width,height);
-    CHECK(snapshot_read_bytes==2u*1024u*4u);
+    CHECK(snapshot_read_bytes==1u*1024u*4u);
     snapshot_indexes(after);CHECK(!memcmp(before,after,sizeof(before)));
     hardware=card_bus;
     {uint32_t row[320];CHECK(!dosvm_vga_snapshot_row(shot,0,row) && row[2]==0xff007du);}
@@ -687,7 +689,7 @@ static void test_fullscreen_dosfull(void)
     CHECK(!(dosfull_status(key)&CIUKI_DOSVM_GRAPHICS));
     uint8_t mono=7; CHECK(!dosvm_write(v,0x449,&mono,1)); CHECK(!(dosfull_status(key)&CIUKI_DOSVM_GRAPHICS));
     uint8_t text=3; CHECK(!dosvm_write(v,0x449,&text,1));
-    tweak_mode(&v->vga,320,240,false); CHECK(dosfull_status(key)&CIUKI_DOSVM_GRAPHICS);
+    tweak_mode(&v->vga,320,240,false); guest_programmed_all(v); CHECK(dosfull_status(key)&CIUKI_DOSVM_GRAPHICS);
     CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen);
     CHECK(dosfull_status(key)&CIUKI_DOSVM_GRAPHICS);
     CHECK(!dosvm_fullscreen_leave(key,false));

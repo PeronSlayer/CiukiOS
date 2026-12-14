@@ -224,8 +224,10 @@ struct gdi_recorder {
   int to_file;
   int enhanced;
   DWORD records, emf_objects;
+  unsigned dc_brush, dc_pen; /* fx-pointprint c36: handle-table index (slot + 1) of the DC brush/pen colour object, 0 none */
 };
 static void record_enhanced(struct gdi_recorder *,unsigned,const int16_t *,unsigned,const void *,DWORD);
+static void enhanced_record(struct gdi_recorder *,DWORD,const DWORD *,unsigned);
 static void record_words(struct gdi_recorder *r, unsigned function,
                          const int16_t *p, unsigned count, const void *tail,
                          DWORD tail_bytes) {
@@ -255,6 +257,13 @@ static unsigned object_slot(struct gdi_recorder *r, HGDIOBJ h, int *fresh) {
       return i;
     }
   *fresh = 1;
+  /* fx-pointprint c36: a deleted DC colour object frees its handle-table index; the next creation takes the lowest free
+   * one, as Windows' recorder does (Wine 10.0 emfdc_create_brush/_pen: first free handle). */
+  for (unsigned i = 0; i < r->count; i++)
+    if (!r->objects[i]) {
+      r->objects[i] = h;
+      return i;
+    }
   if (r->count == 64)
     return 64;
   r->objects[r->count] = h;
@@ -267,11 +276,28 @@ int gdi_record_select(HDC h, struct dc *d, HGDIOBJ obj) {
   if (!r || !o ||
       (o->type != GDI_PEN && o->type != GDI_BRUSH && o->type != GDI_FONT))
     return 0;
+  /* fx-pointprint c35: an enhanced metafile references a stock object instead of creating it: EMR_SELECTOBJECT with
+   * ENHMETA_STOCK_OBJECT (80000000h) | the GetStockObject index ([MS-EMF] 2.1.31 StockObject, 2.3.8.5
+   * EMR_SELECTOBJECT: "if the high-order bit is set, the low-order bits identify a stock object"), as Windows' GDI
+   * records it and Wine 10.0 dlls/gdi32/emfdc.c emfdc_select_brush/_pen/_font do: brushes WHITE_BRUSH..DC_BRUSH (0-18),
+   * pens WHITE_PEN..DC_PEN (6-19), fonts OEM_FIXED_FONT..DEFAULT_GUI_FONT (10-17, not DEFAULT_PALETTE). No creation
+   * record and no object-table slot: the player selects its own stock object. A Windows metafile (WMF) has no stock
+   * reference ([MS-WMF] META_SELECTOBJECT names an object-table index): it still creates the object. */
+  if (r->enhanced) {
+    int stock = gdi_stock_index(obj);
+    if ((o->type == GDI_BRUSH && stock >= 0 && stock <= 18) || (o->type == GDI_PEN && stock >= 6 && stock <= 19) ||
+        (o->type == GDI_FONT && stock >= 10 && stock <= 17 && stock != 15)) {
+      DWORD index = 0x80000000u | (DWORD)stock;
+      enhanced_record(r, E_SELECTOBJECT, &index, 1);
+      return 1;
+    }
+  }
   int fresh;
   unsigned slot = object_slot(r, obj, &fresh);
   if (slot == 64)
     return 0;
   if (fresh) {
+    r->emf_objects = slot; /* fx-pointprint c36: the creation record carries this slot's handle index (slot + 1) */
     if (o->type == GDI_PEN) {
       LOGPEN *p = &o->u.pen;
       int16_t v[5] = {(int16_t)p->lopnStyle, clamp16(p->lopnWidth.x), 0,
@@ -301,6 +327,54 @@ int gdi_record_select(HDC h, struct dc *d, HGDIOBJ obj) {
   int16_t s[1] = {(int16_t)slot};
   record_words(r, M_SELECTOBJECT, s, 1, 0, 0);
   return 1;
+}
+/* fx-pointprint c36: SetDCBrushColor/SetDCPenColor while the DC's brush/pen is DC_BRUSH/DC_PEN, in an enhanced metafile.
+ * Wine 10.0 dlls/gdi32/emfdc.c EMFDC_SetDCBrushColor/_SetDCPenColor (checked against the record bytes of its
+ * EMF_DCBRUSH_BITS in dlls/gdi32/tests/metafile.c, test_emf_DCBrush): when the current object is the stock DC object, the
+ * previous colour object is deleted (EMR_DELETEOBJECT, even though it is still selected), a solid brush (style 0, hatch 0)
+ * or a PS_SOLID pen of width 0 in the new colour is created at the lowest free handle (EMR_CREATEBRUSHINDIRECT /
+ * EMR_CREATEPEN) and selected (EMR_SELECTOBJECT); nothing is recorded while another brush/pen is selected. The colour
+ * objects are deleted again when the metafile is closed (CloseEnhMetaFile), brush first, before EMR_EOF. A Windows
+ * metafile (WMF) has no such records: Windows fails the call there (Wine's test_mf_DCBrush: CLR_INVALID). */
+static void dc_object_delete(struct gdi_recorder *r, unsigned *held) {
+  if (!*held)
+    return;
+  DWORD index = *held;
+  enhanced_record(r, E_DELETEOBJECT, &index, 1);
+  r->objects[*held - 1] = 0;
+  *held = 0;
+}
+int gdi_record_dc_color(struct dc *d, int pen, COLORREF color) {
+  struct gdi_recorder *r = d ? d->record : 0;
+  if (!r)
+    return 0;
+  if (!r->enhanced)
+    return -1;
+  if ((pen ? d->s.pen : d->s.brush) != GetStockObject(pen ? 19 : 18))
+    return 0;
+  unsigned *held = pen ? &r->dc_pen : &r->dc_brush;
+  dc_object_delete(r, held);
+  unsigned slot = 64;
+  for (unsigned i = 0; i < r->count && slot == 64; i++)
+    if (!r->objects[i])
+      slot = i;
+  if (slot == 64 && r->count < 64)
+    slot = r->count++;
+  if (slot == 64) /* the recorder's 64-handle table is full: the colour stays on the DC only */
+    return 0;
+  r->objects[slot] = (HGDIOBJ)0xffffffffu; /* a placeholder no GDI handle equals */
+  *held = slot + 1;
+  r->emf_objects = slot;
+  if (pen) {
+    int16_t v[5] = {0, 0, 0, (int16_t)(color & 0xffff), (int16_t)(color >> 16)};
+    record_words(r, M_CREATEPENINDIRECT, v, 5, 0, 0);
+  } else {
+    int16_t v[4] = {0, (int16_t)(color & 0xffff), (int16_t)(color >> 16), 0};
+    record_words(r, M_CREATEBRUSHINDIRECT, v, 4, 0, 0);
+  }
+  DWORD index = slot + 1;
+  enhanced_record(r, E_SELECTOBJECT, &index, 1);
+  return 0;
 }
 int gdi_record_text(struct dc *d, int x, int y, unsigned flags,
                     const RECT *rect, const void *text, unsigned n,
@@ -2025,6 +2099,7 @@ HDC W32API CreateEnhMetaFileA(HDC ref,const char *file,const RECT *frame,const c
 HGDIOBJ W32API CloseEnhMetaFile(HDC h) {
   GDI_GUARD;struct dc *d=gdi_dc(h);struct gdi_recorder *r=d ? d->record : 0;
   if(!r || !r->enhanced) {SetLastError(6);return 0;}
+  dc_object_delete(r,&r->dc_brush);dc_object_delete(r,&r->dc_pen); /* fx-pointprint c36: Wine's CloseEnhMetaFile */
   DWORD eof[3]={0,0,20};enhanced_record(r,E_EOF,eof,3);
   HGDIOBJ result=0;
   if(!r->data.failed) {

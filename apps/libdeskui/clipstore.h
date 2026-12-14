@@ -3,7 +3,9 @@
 #define CIUKI_CLIPSTORE_H
 #include "../desktop/protocol.h"
 #include <stddef.h>
-struct clip_item { uint32_t format, bytes; unsigned char *data; int delayed; };
+/* rendering: fx-explorerperf round 4, DESK_CLIP_RENDERING; declined: round 6, the owner declined the render asked for the
+ * GET in progress (that GET answers -ENOENT, the format stays listed) */
+struct clip_item { uint32_t format, bytes; unsigned char *data; int delayed, rendering, declined; };
 struct clip_store {
     struct clip_item items[DESK_CLIP_FORMATS_MAX];
     unsigned count, bytes, names, dirty;

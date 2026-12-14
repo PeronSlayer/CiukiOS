@@ -373,11 +373,12 @@ def duke3d(cpu, image, name):
     else:
         check(re.search(r'I21 .*ax=3d[0-9a-f]{2} .*path="[^"\n]*DUKE3D\.CFG".*cf=0', log, re.I) is not None,
               f"{name}: the game configuration was read successfully")
-    check("sb_irq=5 sb_dma8=1 sb_dma16=5" in log, f"{name}: helper selected IRQ 5 and DMA 1/5")
+    check("sb_irq=5 sb_dma8=1 sb_dma16=5" in log, f"{name}: the VM is on IRQ 5 and DMA 1/5 (helper selection idempotent)")
     if end and "returned=1" in end.group(1):
         progress = [line for line in log.splitlines() if line.startswith("H61 PLAY t=")]
-        check(progress and "sb_irq=7 sb_dma8=1 sb_dma16=5" in progress[-1],
-              f"{name}: launcher restored the VM's default IRQ after return")
+        # fx-sbirq5: IRQ 5 is the VM's factory setting, so nothing is restored to another IRQ.
+        check(progress and "sb_irq=5 sb_dma8=1 sb_dma16=5" in progress[-1] and "sb_irq=7" not in progress[-1],
+              f"{name}: the launcher leaves the VM on its factory IRQ 5 after return")
     return log
 
 

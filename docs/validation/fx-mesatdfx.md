@@ -1,6 +1,6 @@
 # Mesa tdfx port validation (3dfx Banshee, Voodoo3, Voodoo4/5)
 
-Directive [fx-gap61](../directives/fx-gap61.md) group G5, AGENTS.md driver
+Directive fx-gap61 (`docs/directives/fx-gap61.md`, in git history) group G5, AGENTS.md driver
 method rule 3: the complete Mesa driver of the family and its complete Linux
 DRM module, ported whole on the shared core built for the Savage
 ([mesa-drm-port.md](../design/mesa-drm-port.md)); CiukiOS writes only the

@@ -67,6 +67,7 @@ __attribute__((unused)) static uint32_t gate_display_call(uintptr_t op,uintptr_t
 #define mmap gate_mmap
 #define main desktop_main
 #define profile_common_folder gate_profile_common_folder
+#include "recovery_status_fixture.h"   /* fx-followups9: desktop.c reads the boot number */
 #include "../../../apps/desktop/desktop.c"
 #undef profile_common_folder
 /* The deterministic gate has no bundled-volume backend. */
@@ -431,7 +432,9 @@ int munmap(void *p,size_t n) { (void)p;(void)n;return 0; }
 pid_t waitpid(pid_t pid,int *status,int flags) {assert(pid==victim_live && victim_dead && flags==WNOHANG);*status=(faults%5==2) ? SIGPIPE : SIGSEGV;desktop_spawn_host_reap(pid);victim_live=victim_dead=0;reaped++;return pid;}
 int clock_gettime(clockid_t clock,struct timespec *out)
 {
-    assert(clock==CLOCK_MONOTONIC || clock==CLOCK_REALTIME);
+    /* fx-animhw: the desktop also samples its own CPU time
+     * (desktop.c process_cpu, the animate record's cpu_us=). */
+    assert(clock==CLOCK_MONOTONIC || clock==CLOCK_REALTIME || clock==CLOCK_PROCESS_CPUTIME_ID);
     if (clock==CLOCK_REALTIME) { out->tv_sec=43210; out->tv_nsec=1000000; return 0; }
     uint64_t stamp=host_now;
     out->tv_sec=stamp/1000000000ull; out->tv_nsec=stamp%1000000000ull; return 0;
@@ -567,10 +570,16 @@ static void idle_policy_test(void)
     d->damage.count=1; d->next_frame_ns=now+2000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==2000000ull);
     d->next_frame_ns=now; assert(desktop_pause_ns(d,now,0,UINT64_MAX)==1000000ull); d->damage.count=0;
-    /* fx-deskmotion: the next outline position is one refresh after the last
-     * on the animation's clock (started 22 ms ago: the second at 33.3 ms). */
+    /* fx-u13anim: sample on the compositor's frame phase, independently of
+     * animation start time. fx-u13glerror keeps that phase for composed CDS. */
+    d->next_frame_ns=now+7000000ull;
     d->animation.active=1; d->animation.started=now-22000000ull;
-    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==2*DESK_FRAME_NS-22000000ull); d->animation.active=0;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==7000000ull);
+    d->v3_lease_state=1; d->v3_lease_composed=1;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==7000000ull);
+    d->v3_lease_composed=0;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    d->v3_lease_state=0; d->animation.active=0;
     struct desk_client *c=&d->clients[0]; c->channel=3; c->hello=1; c->next_ping_ns=now+4000000ull;
     /* fx-idlework: a PING is only owed after traffic since the last one (client.c sets ping_owed); an idle,
      * answering client gives the loop no deadline at all. */

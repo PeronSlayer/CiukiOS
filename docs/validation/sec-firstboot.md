@@ -1,6 +1,6 @@
 # First-boot ACCOUNT transient recovery
 
-Directive: `docs/directives/sec-firstboot.md`. Recovery authority:
+Directive: `docs/directives/sec-firstboot.md` (in git history). Recovery authority:
 `docs/design/user-security-contract.md` sections 3.5 (including first-boot uid
 recovery) and 3.6; entropy authority: `docs/design/kernel-entropy.md`.
 

@@ -160,7 +160,8 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
      * the module's range only. */
     uint32_t olo = (uint32_t)(uintptr_t)&owner, ohi = olo + (uint32_t)sizeof(owner);
     CHECK(linuxdrm_references(olo, ohi) == 1 && !linuxdrm_references(ohi, ohi + 64));
-    struct fb_device fb = { .width = 640, .height = 480, .generation = 7 };
+    /* fx-d3d89 round 4: the screen at the depth the adapter answers (layout_bits; drm.c checks it at OPEN). */
+    struct fb_device fb = { .width = 640, .height = 480, .bpp = 32, .generation = 7 };
     struct ciuki_drm_info info;
     struct ciuki_w32_render3d_args q = { .action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_QUERY, .width = 640, .height = 480,
                                          .bytes = sizeof(info) };
@@ -521,7 +522,8 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
         layout_bits = 16;
         struct ciuki_w32_render3d_args wa = a;
         wa.kind = CIUKI_DRM_OPEN; wa.bytes = sizeof(info); wa.token = 21; wa.width = 640; wa.height = 480;
-        CHECK(!drm_dispatch(s, 10, &wa, &info, sizeof(info), &fb, true) && s->drm);
+        /* fx-d3d89 round 4: a window client opens on its desktop, the 16 bpp one (drm.c checks the depth at OPEN). */
+        CHECK(!drm_dispatch(s, 10, &wa, &info, sizeof(info), &s555, true) && s->drm);
         struct drm_ciukitest_create obj = { .size = 640u * 480u * 2u + 4096u, .tag = 7 };
         CHECK(!ciuki_u_write(NULL, ca, &obj, sizeof(obj)));
         CHECK(control_ref(s, &wa, DRM_IOCTL_CIUKITEST_CREATE, ca, &fb, &out) == 0);

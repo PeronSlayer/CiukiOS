@@ -1,5 +1,6 @@
 /* Actual Control Panel import/edit/save/reload and browser policy round trip.
  * SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "control.h"
 #include "rating_storage.h"
 #include "internet_storage.h"

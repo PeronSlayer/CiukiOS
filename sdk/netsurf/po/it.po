@@ -10,7 +10,7 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: sdk/netsurf/port/autodial_chrome.inc
-msgid "The Dial-Up Networking connection failed or was cancelled."
+msgid "The Dial-Up Networking connection failed or was canceled."
 msgstr "La connessione di accesso remoto non è riuscita o è stata annullata."
 
 #: sdk/netsurf/port/autodial_chrome.inc
@@ -383,7 +383,7 @@ msgid "Saving download..."
 msgstr "Salvataggio del download in corso..."
 
 #: sdk/netsurf/port/chrome.c
-msgid "Download cancelled."
+msgid "Download canceled."
 msgstr "Download annullato."
 
 #: sdk/netsurf/port/chrome.c
@@ -415,7 +415,7 @@ msgid "File picker unavailable."
 msgstr "Selezione dei file non disponibile."
 
 #: sdk/netsurf/port/chrome.c
-msgid "Cancelling download..."
+msgid "Canceling download..."
 msgstr "Annullamento del download in corso..."
 
 #: sdk/netsurf/port/chrome.c
@@ -476,11 +476,16 @@ msgstr "Download completato. Scegliere dove salvarlo."
 
 #: sdk/netsurf/port/chrome.c
 #, c-format
-msgid "%s\n%s (%zu of %zu bytes copied)"
-msgstr "%s\n%s (%zu di %zu byte copiati)"
+msgid "%llu bytes"
+msgstr "%llu byte"
 
 #: sdk/netsurf/port/chrome.c
-msgid "Cancelling..."
+#, c-format
+msgid "%s\n%s (%s of %s copied)"
+msgstr "%s\n%s (%s di %s copiati)"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Canceling..."
 msgstr "Annullamento in corso..."
 
 #: sdk/netsurf/port/chrome.c
@@ -497,8 +502,8 @@ msgstr "Download del file"
 
 #: sdk/netsurf/port/chrome.c
 #, c-format
-msgid "%s\n%llu of %llu bytes received (limit %zu MB)"
-msgstr "%s\n%llu di %llu byte ricevuti (limite %zu MB)"
+msgid "%s\n%s of %s received (limit %s)"
+msgstr "%s\n%s di %s ricevuti (limite %s)"
 
 #: sdk/netsurf/port/chrome.c
 msgid "Save download"
@@ -903,7 +908,7 @@ msgid "This document is not available offline."
 msgstr "Questo documento non è disponibile non in linea."
 
 #: sdk/netsurf/port/fetch_ciuki.c
-msgid "The connection was cancelled."
+msgid "The connection was canceled."
 msgstr "La connessione è stata annullata."
 
 #: sdk/netsurf/port/fetch_ciuki.c
@@ -1095,7 +1100,7 @@ msgid "Saving"
 msgstr "Salvataggio"
 
 #: sdk/netsurf/port/library.c
-msgid "Cancelled"
+msgid "Canceled"
 msgstr "Annullato"
 
 #: sdk/netsurf/port/net.c

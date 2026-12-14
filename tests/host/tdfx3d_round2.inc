@@ -102,6 +102,63 @@ static void qualifications(void)
         assert(!(tdfx3d_backend_chip(chip)->features&R3D_TEXTURE1)==(chip==TDFX3D_BANSHEE));
         assert(caps.color_formats==(sixteen_bit(chip) ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888));
         assert(caps.filters==(1u<<R3D_NEAREST) && caps.max_texture_size==256);
+        /* fx-d3d89 round 4 (lead decision 2): the native encoder's caps say
+         * what it renders at every mode (tdfx3d_layout, validate): D16, and
+         * RGB565 on the H3 chips, ARGB8888 on the VSA-100. The system
+         * OpenGL's (round 3: tdfx_screen.c tdfxFillInModes; DRI at 32 bpp
+         * only on the VSA-100) answer the QUERY with
+         * CIUKI_R3D_QUERY_SYSTEM_GL: D24S8 for a 32 bpp VSA-100 mode, D16
+         * otherwise, RGB565 in a 16 bpp mode on every chip. */
+        struct render3d_service gl_service={.backend=tdfx3d_backend(),.device=&device};
+        static const uint32_t bpps[]={0,16,32};
+        for (unsigned b=0;b<3;b++) {
+            struct ciuki_r3d_caps gl;
+            device.mode_bpp=bpps[b]; tdfx3d_backend()->query_caps(&device,&caps);
+            assert(caps.depth_formats==CIUKI_R3D_D16);
+            assert(caps.color_formats==(sixteen_bit(chip) ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888));
+            render3d_wire_system_gl(&gl_service,&caps,&gl);
+            assert(gl.depth_formats==(chip==TDFX3D_VSA100 && bpps[b]==32 ? CIUKI_R3D_D24S8 : CIUKI_R3D_D16));
+            assert(gl.color_formats==(sixteen_bit(chip) || bpps[b]==16 ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888));
+            gl.depth_formats=caps.depth_formats; gl.color_formats=caps.color_formats;
+            assert(!memcmp(&gl,&caps,sizeof(gl))); /* only the formats differ */
+        }
+        if (chip==TDFX3D_VSA100) {
+            /* gdi32 ranks a pixel format accelerated when the system OpenGL's
+             * QUERY for it is answered (pixelformat.c accelerated_formats,
+             * gdi32/render3d.c gdi_render3d_rank, render3d_filter_query): on a
+             * 32 bpp VSA-100 mode XRGB with a 24-bit depth (stencil 0 or 8),
+             * the formats tdfx_mesa_layout admits, and not XRGB/D16. The
+             * native QUERY (resource 0, the one before a native OPEN) admits
+             * XRGB/D16 only, what the encoder renders. */
+            struct ciuki_r3d_caps gl,filtered;
+            render3d_wire_system_gl(&gl_service,&caps,&gl);
+            struct ciuki_w32_render3d_args query={.action=CIUKI_R3D_QUERY,.resource=CIUKI_R3D_QUERY_SYSTEM_GL,
+                .width=64,.height=48,.format=CIUKI_R3D_ARGB8888,.kind=CIUKI_R3D_D24S8,.bytes=sizeof(filtered)};
+            render3d_filter_query(&caps,&gl,&query,&filtered); assert(filtered.features && filtered.depth_formats==CIUKI_R3D_D24S8);
+            query.levels=8; render3d_filter_query(&caps,&gl,&query,&filtered); assert(filtered.features);
+            query.levels=0; query.kind=CIUKI_R3D_D16;
+            render3d_filter_query(&caps,&gl,&query,&filtered); assert(!filtered.features);
+            query.resource=0; render3d_filter_query(&caps,&gl,&query,&filtered);
+            assert(filtered.features && filtered.depth_formats==CIUKI_R3D_D16);
+            query.kind=CIUKI_R3D_D24S8; render3d_filter_query(&caps,&gl,&query,&filtered); assert(!filtered.features);
+            query.levels=8; render3d_filter_query(&caps,&gl,&query,&filtered); assert(!filtered.features);
+            /* A 16 bpp VSA-100 mode: RGB565/D16 for the system OpenGL only. */
+            device.mode_bpp=16; tdfx3d_backend()->query_caps(&device,&caps);
+            render3d_wire_system_gl(&gl_service,&caps,&gl);
+            query=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_QUERY,.resource=CIUKI_R3D_QUERY_SYSTEM_GL,
+                .width=64,.height=48,.format=CIUKI_R3D_RGB565,.kind=CIUKI_R3D_D16,.bytes=sizeof(filtered)};
+            render3d_filter_query(&caps,&gl,&query,&filtered); assert(filtered.features);
+            query.resource=0; render3d_filter_query(&caps,&gl,&query,&filtered); assert(!filtered.features);
+        }
+        /* An unqualified device: no formats on either path. */
+        {
+            struct ciuki_r3d_caps none,gl; struct tdfx3d_experiment saved=device;
+            device.qualified=false; device.mode_bpp=32; tdfx3d_backend()->query_caps(&device,&none);
+            render3d_wire_system_gl(&gl_service,&none,&gl);
+            assert(!none.features && !gl.features && !gl.depth_formats && !gl.color_formats);
+            device=saved;
+        }
+        device.mode_bpp=0;
         device.marker_fresh=true; assert(!tdfx3d_backend()->qualified(&device,42));
         device.marker_fresh=false; device.lost=true;
         tdfx3d_backend()->query_caps(&device,&caps); assert(!caps.features);

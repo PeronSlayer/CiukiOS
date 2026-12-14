@@ -29,7 +29,7 @@ static struct {
     /* round 2 (lead decision 7): an open, restore or maximise of a maximised
      * window (opening); final: 1 its last frame (the whole image at its
      * frame, exact) is placed, 2 drawn. */
-    int opening, final;
+    int opening, final; /* final: 1 exact requested, 2 complete, 3 exact queued */
     /* round 3: the strips still to load (bit k: strip k); the image box whose
      * front-plane pages are still to use before the motion moves (rows used
      * so far: the kernel zeroes a page at its first use); work queued since
@@ -69,6 +69,7 @@ static uint32_t heap_bytes;     /* the card texture heap the last QUERY of the w
  * again only when the rows the 2D path needs, the window's size or the
  * mode change). */
 int desk_anim3d_keep_disabled;
+int desk_anim3d_cpu_yield_disabled;   /* fx-uiperf round 3 (anim3d.h) */
 static uint32_t dev_keep;
 static struct { uint32_t keep, w, h, generation, texture; int valid; } nofit;
 static uint64_t nofit_count;
@@ -143,6 +144,61 @@ static const struct desk_gpu_backend *backend(void)
     return &desk_gpu_mesa ? &desk_gpu_mesa : NULL;
 }
 static uint64_t clock_ns(const struct desktop *d) { return d->time_ns ? d->time_ns() : d->now_ns; }
+/* Private workload records use the same wrappers for playback, idle
+ * warming and calibration. Endpoints are taken before any serialization. */
+static int trace_gpu_open(struct desktop *d, const struct desk_gpu_backend *b,
+                          uint32_t keep, uint32_t need, unsigned origin, uint64_t *spent)
+{
+    int timed=d->workload_trace || spent;
+    uint64_t begin=timed ? clock_ns(d) : 0;
+    int e=b->open(b->ctx,d->width,d->height,d->accel_generation,keep);
+    int saved=errno;
+    uint64_t end=timed ? clock_ns(d) : 0;
+    if (spent) *spent=end>=begin ? end-begin : 0;
+    DESK_TRACE(d,DT_GPU,0,begin,end,keep,need,e,origin);
+    errno=saved; return e;
+}
+static int trace_gpu_image(struct desktop *d, const struct desk_gpu_backend *b,
+                           const uint32_t *p, uint32_t stride, uint32_t w, uint32_t h, unsigned origin)
+{
+    uint64_t begin=d->workload_trace ? clock_ns(d) : 0;
+    int n=b->image(b->ctx,p,stride,w,h);
+    int saved=errno;
+    uint64_t end=d->workload_trace ? clock_ns(d) : 0;
+    DESK_TRACE(d,DT_GPU,5,begin,end,n,stride,w,h,origin);
+    errno=saved; return n;
+}
+static int trace_gpu_load(struct desktop *d, const struct desk_gpu_backend *b,
+                          unsigned k, unsigned origin, uint64_t *spent)
+{
+    int timed=d->workload_trace || spent;
+    uint64_t begin=timed ? clock_ns(d) : 0;
+    int e=b->load(b->ctx,k);
+    int saved=errno;
+    uint64_t end=timed ? clock_ns(d) : 0;
+    if (spent) *spent=end>=begin ? end-begin : 0;
+    DESK_TRACE(d,DT_GPU,1,begin,end,k,e,origin);
+    errno=saved; return e;
+}
+void desk_anim3d_trace(struct desktop *d)
+{
+    if (!d->workload_trace) return;
+    int own=g.d==d;
+    DESK_TRACE(d,DT_GPU_STATE,own,own ? g.state : G_IDLE,own && g.open,
+        own ? g.generation : 0,own ? dev_keep : 0,own && g.queued,own ? g.index : -1,
+        own && g.resident,own ? g.strips : 0,own ? g.loaded : 0,own ? g.need : 0,own ? g.hashed : 0,
+        own ? g.drawn.x : 0,own ? g.drawn.y : 0,own ? g.drawn.w : 0,own ? g.drawn.h : 0,
+        own ? res.window_id : 0,own ? res.client : -1,
+        own ? res.frame.x : 0,own ? res.frame.y : 0,own ? res.frame.w : 0,own ? res.frame.h : 0,
+        own ? res.strips : 0,own ? res.stale : 0,own ? res.hashed : 0,own ? res.touched : 0,
+        own && res.parked,own && res.fresh,own && res.pixels==d->pixels,
+        cal.step,cal.samples,learned_ps,wait_ns,cal.upload_ps_b,cal.fill_ps,heap_bytes,
+        nofit.valid,nofit.keep,nofit.w,nofit.h,nofit.generation,nofit.texture,disabled,g.lost,g.reason);
+    if (own) for (unsigned k=0;k<64;k++) {
+        if (g.hashed>>k&1u) DESK_TRACE(d,DT_GPU_HASH,0,k,g.hash[k]);
+        if (res.hashed>>k&1u) DESK_TRACE(d,DT_GPU_HASH,1,k,res.hash[k]);
+    }
+}
 static uint64_t rate_ps(void) { return learned_ps>DESK_GPU_PIXEL_PS/4u ? learned_ps : DESK_GPU_PIXEL_PS; }
 static int popcount64(uint64_t v) { int n=0; while (v) { v&=v-1u; n++; } return n; }
 static uint64_t mask_of(unsigned n) { return n>=64u ? UINT64_MAX : (1ull<<n)-1u; }
@@ -164,9 +220,41 @@ static void set_reason(struct desktop *d, unsigned r)
 }
 static void close_device(void)
 {
+    struct desktop *trace_d=g.d;
+    uint64_t trace_begin=trace_d && trace_d->workload_trace ? clock_ns(trace_d) : 0;
     if (g.open && g.b && g.b->close) g.b->close(g.b->ctx);   /* CLOSE completes what was queued */
+    if (trace_d) DESK_TRACE(trace_d,DT_GPU,4,trace_begin,clock_ns(trace_d),g.open,dev_keep);
     g.open=0; g.queued=0; dev_keep=0; res.parked=0; res.fresh=0; res.hashed=0; g.hashed=0;
     res.client=-1; res.strips=0; res.stale=0; res.touched=0; res.pixels=NULL;
+}
+/* fx-uiperf round 3 (lead decision, review finding 5): the time from the
+ * click to the first frame that moved the image ([desktop] animate
+ * start_us) of the last motion of a window above the CPU image budget, as
+ * the CPU paths [0] and as a cold 3D motion [1] (its strips not resident)
+ * made it on this machine (one with strips to load or a device to open), for closing kinds without [0] and with [1] a
+ * scene staged ahead behind the window (prestaged_px: what dominates their
+ * first move) and for opening kinds [2] (open, restore, maximise); 0: not
+ * measured this session. A cold 3D motion whose measured start in that
+ * state is later than the CPU paths' first move keeps the CPU path
+ * (gpu=start), as Windows 98's AnimateWindow moves its image from the call:
+ * the motion does not wait for the 3D engine where the CPU paths would
+ * already move it. Measured, not predicted: predicted_start leaves out the
+ * strips' content hashes of a cold close (deskaccel close-unfocused-press:
+ * 100 ms predicted, 155 ms measured, the CPU path's first move 124 ms). */
+static uint64_t first_ns[2][3];
+static unsigned first_slot(int opening, int prestaged) { return opening ? 2u : prestaged ? 1u : 0u; }
+void desk_anim3d_first_note(int gpu, int opening, int prestaged, uint64_t ns) { first_ns[gpu ? 1 : 0][first_slot(opening,prestaged)]=ns; }
+void desk_anim3d_motion_done(struct desktop *d)
+{
+    const __typeof__(d->animation.stats) *a=&d->animation.stats;
+    const struct desk_sprite *s=&d->animation.sprite;
+    int k=d->animation.kind;
+    int opening=k==DESK_ANIM_OPEN || k==DESK_ANIM_RESTORE || k==DESK_ANIM_MAXIMISE;
+    if (!a->click_ns || a->moved_ns<=a->click_ns || !s->img || s->img_w<=0 || s->img_h<=0) return;
+    if (!opening && k!=DESK_ANIM_CLOSE && k!=DESK_ANIM_MINIMISE) return;
+    if ((uint64_t)s->img_w*(uint64_t)s->img_h<=desk_sprite_budget_px(d)) return;   /* no 3D candidate */
+    if (a->gpu_frames && !a->tex_upload_ns) return;   /* nothing loaded (resident strips): it starts with its first frame */
+    desk_anim3d_first_note(a->gpu_frames!=0,opening,a->prestaged_px!=0,a->moved_ns-a->click_ns);
 }
 void desk_anim3d_reset(void)
 {
@@ -178,6 +266,7 @@ void desk_anim3d_reset(void)
     disabled=0; learned_ps=0; async_seen=1; wait_ns=0; heap_bytes=0;
     memset(&evicted,0,sizeof(evicted)); res.seen_client=-1; res.seen_id=0;
     dev_keep=0; memset(&nofit,0,sizeof(nofit)); nofit_count=0;
+    memset(first_ns,0,sizeof(first_ns));   /* fx-uiperf round 3 */
 }
 /* Round 5: the rows the 2D path needs beside window c's strips (compositor.c
  * desk_accel_keep_rows), 0 with round 4's reservation. */
@@ -266,7 +355,7 @@ static void lose(struct desktop *d, int e)
     g.lost=1;
     /* An opening motion lost before its last frame: the commit presents the
      * whole box (the screen does not show the window there yet). */
-    if (g.opening && g.final<2 && d) desk_hold_gpu_uncover(d);
+    if (g.opening && g.final!=2 && d) desk_hold_gpu_uncover(d);
 }
 /* Round 3: an error of the resident strips' device outside a motion: a game
  * took it (EACCES, EBUSY: asked again later), or a fault (no 3D path for
@@ -400,8 +489,37 @@ static int prepare(struct desktop *d, struct desk_box hold, struct desk_box imag
     struct desk_box hold_on;
     uint64_t prestaged=!opening && desk_prestage_px && desk_intersect(hold,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&hold_on) ?
         desk_prestage_px(d,index,hold_on) : 0;
+    /* A cold 32-bit close also presents newly uncovered CPU rows before
+     * submitting its GPU image. The GPU-only 15/16 allowance left no room
+     * for that work (fx-animhw2: an 18.811 ms publication gap). Reserve
+     * one quarter refresh cold. Fully staged closes keep the existing GPU
+     * allowance: staging is already complete and only the thin newly
+     * uncovered perimeter is presented beside the first GPU image. */
+    if (!opening && (d->lfb_bytes_per_pixel ? d->lfb_bytes_per_pixel : 4u)>=4u) {
+        /* A retained image can wait for the background slices without a
+         * cold OPEN or heap transfer. hold_frame drains those slices before
+         * releasing preparation, even when focus invalidated prestaging. */
+        uint64_t warm=resident_hit ? image_px : prestaged<image_px ? prestaged : image_px;
+        /* Even a hot scene must copy newly uncovered rows to scanout. */
+        uint64_t hot=DESK_SPRITE_FRAME_NS;
+        uint64_t credit=(hot-DESK_SPRITE_CPU_FRAME_NS)*warm/image_px;
+        /* Idle calibration does not measure the native animation turn.
+         * Until a playback frame supplies it, retain the cold reserve. */
+        uint64_t service=d->frame_service_valid ? d->frame_service_ns : DESK_FRAME_NS/4u;
+        /* The base CPU allowance already reserves the service quarter;
+         * only the additional warm credit needs this measured deduction. */
+        uint64_t allowance=DESK_SPRITE_CPU_FRAME_NS+(credit>service ? credit-service : 0);
+        if (image_px*rate_ps()/1000ull+DESK_GPU_FRAME_NS>allowance) {
+            g.reason=DESK_GPU_SLOW; return 0;
+        }
+    }
     g.start_ns=predicted_start(load_bytes,opening ? (struct desk_box){0,0,0,0} : hold,fading,!open_now,touch_px,resident_hit,prestaged);
     if (!maximised && g.start_ns>DESK_GPU_START_NS) { g.reason=DESK_GPU_START; return 0; }
+    /* fx-uiperf round 3: and any window whose CPU paths moved sooner here */
+    unsigned slot=first_slot(opening,prestaged!=0);
+    if ((!resident_hit || load_bytes) && first_ns[0][slot] && first_ns[1][slot]>first_ns[0][slot] && !desk_anim3d_cpu_yield_disabled) {
+        g.reason=DESK_GPU_START; return 0;
+    }
     /* Round 2: a motion whose strips (and staging) would not be in within
      * DESK_GPU_LOAD_NS of the click, two refreshes to spare, on this machine
      * (uncached uploads: no MTRR range over the heap) keeps the paths of
@@ -421,14 +539,12 @@ static int prepare(struct desktop *d, struct desk_box hold, struct desk_box imag
     g.b=b; g.d=d;
     g.open_ns=0;
     if (!open_now) {
-        uint64_t t0=clock_ns(d);
         /* Round 5: the 2D path keeps the rows it needs beside the motion's
          * window when its strips still fit after them (its caches stay; an
          * opening motion's strips may then stay resident, keep_opened);
          * otherwise the device takes the whole heap, as round 4. */
         uint32_t keep=keep_fit(d,b,need_rows(d,index),need,NULL);
-        e=b->open(b->ctx,d->width,d->height,d->accel_generation,keep);
-        g.open_ns=clock_ns(d)-t0;
+        e=trace_gpu_open(d,b,keep,need,0,&g.open_ns);
         if (e) { g.reason=e==-EBUSY ? DESK_GPU_BUSY : e==-EACCES ? DESK_GPU_LEASE : DESK_GPU_REFUSED; return 0; }
         g.open=1; g.generation=d->accel_generation; dev_keep=keep;
     }
@@ -464,6 +580,8 @@ int desk_anim3d_prepare(struct desktop *d, struct desk_box hold, struct desk_box
 }
 int desk_anim3d_opening(const struct desktop *d)
 { return g.d==d && g.opening && g.state!=G_IDLE && !g.lost; }
+int desk_anim3d_preparing(const struct desktop *d)
+{ return g.d==d && !g.lost && g.state!=G_IDLE && (g.state!=G_RUNNING || g.queued); }
 void desk_anim3d_start(struct desktop *d)
 {
     d->animation.stats.gpu_reason=g.d==d ? g.reason : DESK_GPU_OFF;
@@ -575,6 +693,12 @@ int desk_anim3d_final(struct desktop *d)
 {
     if (g.d!=d || !g.opening || g.state!=G_RUNNING || g.lost || !d->animation.active) return 0;
     struct desk_box to=d->animation.to;
+    if (g.final==3) {
+        /* Queue admission is not completion. Run a small next frame whose
+         * initial fence proves the exact copy before the hold may commit. */
+        desk_damage_add(&d->present_damage,(struct desk_box){to.x,to.y,1,1},d->width,d->height);
+        return 1;
+    }
     if (g.final==2 && g.drawn.x==to.x && g.drawn.y==to.y && g.drawn.w==to.w && g.drawn.h==to.h) return 0;
     if (g.final!=1) {
         struct desk_sprite *s=&d->animation.sprite;
@@ -588,7 +712,7 @@ int desk_anim3d_final(struct desktop *d)
 }
 int desk_anim3d_owned(const struct desktop *d, struct desk_box *out)
 {
-    if (g.d!=d || g.state!=G_RUNNING || g.lost || !d->animation.active) return 0;
+    if (g.d!=d || g.state!=G_RUNNING || g.lost || !d->animation.active || d->animation.hold.preparing) return 0;
     const struct desk_sprite *s=&d->animation.sprite;
     if (!s->img || s->slide || s->alpha<256) return 0;   /* a fade: the CPU blends it over the scene */
     if (d->flip_front || d->flip_frame || d->flip_page || d->saver_active || !d->hw_cursor) return 0;
@@ -607,6 +731,16 @@ int desk_anim3d_owned(const struct desktop *d, struct desk_box *out)
  * 3's asynchronous frames: none (the fixed part and the finish's expected
  * wait are desk_anim3d_reserve_ns). */
 uint64_t desk_anim3d_rate_ps(const struct desktop *d) { return desk_anim3d_async(d) ? 0 : rate_ps(); }
+/* Earliest predicted reuse of the one queued image. This only schedules
+ * CPU work: the next frame still executes its real completion fence.
+ * Avoid charging both the tail of the preceding GPU image and a complete
+ * new image to a single frame when service work can overlap that tail. */
+uint64_t desk_anim3d_ready_ns(const struct desktop *d)
+{
+    if (g.d!=d || !g.queued || g.lost || g.state!=G_RUNNING || !g.drawn.w) return 0;
+    uint64_t px=(uint64_t)g.drawn.w*(uint64_t)g.drawn.h;
+    return g.last_tick_ns+px*rate_ps()/1000ull+DESK_GPU_FRAME_NS;
+}
 int desk_anim3d_carried(const struct desktop *d)
 {
     if (!d->animation.active) return 0;
@@ -684,13 +818,19 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
     const struct desk_gpu_backend *b=g.b;
     uint64_t t0=clock_ns(d);
     int e=0;
+    uint64_t until=frame_begin && frame_begin<=t0 ? frame_begin+DESK_GPU_FRAME_WORK_NS : t0+DESK_GPU_LOAD_SLICE_NS;
+    /* The compositor reserved outside repaint work and elapsed overhead.
+     * Texture loading shares that same residual preparation budget. */
+    const struct desk_hold *hold=&d->animation.hold;
+    if (hold->preparing && d->time_ns && hold->stage_deadline_ns<until) until=hold->stage_deadline_ns;
+    if (d->time_ns && t0>=until) return;
     if (g.state==G_PENDING) {
         /* The device is open (prepare: the kernel reserved the 3D heap from
          * the desktop's 2D off-screen rows, wrote its guard pages and started
          * the verifier; Mesa's context). The image the motion took becomes its
          * strip grid. */
         const struct desk_sprite *s=&d->animation.sprite;
-        int n=b->image(b->ctx,s->img,(uint32_t)s->img_w,(uint32_t)s->img_w,(uint32_t)s->img_h);
+        int n=trace_gpu_image(d,b,s->img,(uint32_t)s->img_w,(uint32_t)s->img_w,(uint32_t)s->img_h,0);
         if (n<=0) {
             e=n<0 ? n : -EINVAL;
             if (e==-ENOSPC) { set_reason(d,DESK_GPU_MEMORY); close_device(); g.lost=1; return; }
@@ -704,7 +844,6 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
          * a strip more only when the last one's time still fits. Round 3:
          * the strips still needed (the resident ones are in), then the image
          * box's front-plane pages, as many rows as the budget allows. */
-        uint64_t until=frame_begin && frame_begin<=t0 ? frame_begin+DESK_GPU_FRAME_WORK_NS : t0+DESK_GPU_LOAD_SLICE_NS;
         uint64_t last=0;
         const struct desk_sprite *img=&d->animation.sprite;
         while (!e && g.need) {
@@ -721,7 +860,7 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
                 if (clock_ns(d)>until) break;
                 continue;
             }
-            e=b->load(b->ctx,k);
+            e=trace_gpu_load(d,b,k,0,NULL);
             if (e) break;
             g.need&=~(1ull<<k); g.loaded++; g.queued=1;
             if (known) g.hash[k]=hash;
@@ -743,7 +882,9 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
         }
         if (!e && !g.need && (g.touch.w<=0 || g.touched>=g.touch.h)) g.state=G_RUNNING;
     }
-    d->animation.stats.tex_upload_ns+=clock_ns(d)-t0;
+    uint64_t spent=clock_ns(d)-t0;
+    d->animation.stats.tex_upload_ns+=spent;
+    if (hold->preparing) d->animation.hold.frame_stage_ns+=spent;
     if (e) lose(d,e);
 }
 void desk_anim3d_frame(struct desktop *d, uint64_t frame_begin)
@@ -751,6 +892,7 @@ void desk_anim3d_frame(struct desktop *d, uint64_t frame_begin)
     if (g.d!=d || g.state==G_IDLE || g.lost) return;
     if (!d->animation.active || !d->animation.sprite.img) { desk_anim3d_end(d); return; }
     if (g.state!=G_RUNNING) { load_step(d,frame_begin); return; }
+    if (d->animation.hold.preparing) return;
     struct desk_box q;
     if (!desk_anim3d_owned(d,&q)) {
         /* An opening motion's fade-in: the CPU draws it. A close's fade:
@@ -770,17 +912,18 @@ void desk_anim3d_frame(struct desktop *d, uint64_t frame_begin)
     /* Round 3: the copy queued behind the draw where the kernel can (one
      * frame in flight); the next frame's first access to the screen finishes
      * it (desk_anim3d_fence). Only while the next frame is a 3D frame too: the
-     * last one before the CPU's fade (a close) or the commit (an opening
-     * motion's exact last frame) completes in its own frame, so the CPU frame
-     * after it never starts by waiting for the engine. */
+     * last one before the CPU's fade completes in its own frame. An opening
+     * motion's exact copy may queue too, with a separate completion state:
+     * the hold stays until the next frame's fence confirms its pixels. */
     struct desk_box nb; int na=256;
-    int last=exact || (!g.opening && desk_animation_place_next(d,&nb,&na) && na<256);
+    int last=!g.opening && desk_animation_place_next(d,&nb,&na) && na<256;
     int queued=0;
     if (!e) {
         if (b->present_async && b->finish && !last) { int r=b->present_async(b->ctx,q.x,q.y,q.x+q.w,q.y+q.h); if (r<0) e=r; else queued=r>0; }
         else e=b->present(b->ctx,q.x,q.y,q.x+q.w,q.y+q.h);
     }
     uint64_t spent=clock_ns(d)-t0, px=(uint64_t)q.w*(uint64_t)q.h;
+    DESK_TRACE(d,DT_GPU,2,t0,t0+spent,q.x,q.y,q.w,q.h,exact,queued,e);
     if (e) {
         /* What the 3D engine did not show is the CPU's: composed (the image
          * by the CPU path now) and presented in this frame. */
@@ -792,7 +935,7 @@ void desk_anim3d_frame(struct desktop *d, uint64_t frame_begin)
     g.queued=queued;
     if (!last) async_seen=queued;
     g.drawn=q;
-    g.final=exact ? 2 : 0;   /* a later frame (the end waiting for slices) replaces the exact one */
+    g.final=exact ? (queued ? 3 : 2) : 0;   /* exact is complete only after its fence */
     set_reason(d,DESK_GPU_ON);
     __typeof__(d->animation.stats) *a=&d->animation.stats;
     a->gpu_frames++;
@@ -820,6 +963,9 @@ uint64_t desk_anim3d_fence(struct desktop *d)
     uint64_t t0=clock_ns(d);
     int e=b->finish(b->ctx);
     uint64_t spent=clock_ns(d)-t0;
+    DESK_TRACE(d,DT_GPU,3,t0,t0+spent,e);
+    int exact_complete=!e && g.final==3;
+    if (exact_complete) g.final=2;
     if (g.state==G_RUNNING && d->animation.active) {
         __typeof__(d->animation.stats) *a=&d->animation.stats;
         if (spent>a->gpu_wait_ns_max) a->gpu_wait_ns_max=spent;
@@ -829,6 +975,13 @@ uint64_t desk_anim3d_fence(struct desktop *d)
         if (g.state!=G_IDLE) lose(d,e);
         else (void)resident_fail(e);
     }
+    /* Finish the exact frame's hold in this redraw, after completion and
+     * before its commit. Waiting for another loop sample would publish an
+     * extra unchanged playback frame. */
+    /* A failed fence likewise resolves the lost-image state before this
+     * redraw uses RAM or the hold. Otherwise it can publish one frame of
+     * the old frozen underlay over the failed exact copy. */
+    if (exact_complete || e) desk_animation_tick(d);
     return spent;
 }
 /* ---- round 3: the resident strips (anim3d.h) ---- */
@@ -943,7 +1096,7 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         }
         nofit.valid=0;
         g.d=d; g.b=b;
-        e=b->open(b->ctx,d->width,d->height,d->accel_generation,keep);
+        e=trace_gpu_open(d,b,keep,need,1,NULL);
         if (e) { res.changed_ns=now; return 0; }   /* refused (a game, the heap): asked again after the quiet time */
         g.open=1; g.generation=d->accel_generation; res.client=-1; dev_keep=keep;
     }
@@ -951,7 +1104,7 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         res.frame.w!=frame.w || res.frame.h!=frame.h) {
         /* The window's image from the RAM frame (what the screen shows), a
          * new grid: every strip to load, every row's plane pages to use. */
-        int n=b->image(b->ctx,d->pixels+(size_t)frame.y*d->width+(size_t)frame.x,d->width,(uint32_t)frame.w,(uint32_t)frame.h);
+        int n=trace_gpu_image(d,b,d->pixels+(size_t)frame.y*d->width+(size_t)frame.x,d->width,(uint32_t)frame.w,(uint32_t)frame.h,1);
         if (n<=0) return resident_fail(n<0 ? n : -EINVAL);
         res.client=c; res.frame=frame; res.pixels=d->pixels; res.strips=(unsigned)n; res.stale=mask_of((unsigned)n);
         res.window_id=d->clients[c].window_id; res.hashed=0;
@@ -960,7 +1113,23 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         res.touched=0; res.changed_ns=desk_anim3d_prepare_round3 ? now : 0;
         return mine ? 1 : 2;
     }
-    if (!res.stale && res.touched>=res.frame.h) { res.fresh=0; return 0; }
+    if (!res.stale && res.touched>=res.frame.h) {
+        /* An exact opening frame can leave valid retained textures without
+         * fingerprints (cold uploads intentionally do not hash). Seed the
+         * missing hashes while idle, from the proven matching RAM frame.
+         * Otherwise the next focus invalidation reloads every strip simply
+         * because it has no old hash to compare, even when texels match. */
+        uint64_t missing=mask_of(res.strips)&~res.hashed;
+        uint64_t until=clock_ns(d)+DESK_GPU_WARM_SLICE_NS;
+        const uint32_t *src=d->pixels+(size_t)res.frame.y*d->width+(size_t)res.frame.x;
+        int did=0;
+        while (missing && clock_ns(d)<until) {
+            unsigned k=0; while (!(missing>>k&1u)) k++;
+            res.hash[k]=strip_hash(src,d->width,(uint32_t)res.frame.w,(uint32_t)res.frame.h,k);
+            res.hashed|=1ull<<k; missing&=~(1ull<<k); did=1;
+        }
+        res.fresh=0; return did;
+    }
     /* Round 5: nothing loads while the Start menu is open (it covers part of
      * the window in the RAM frame; its strips there are stale already and load
      * once it closed and the window was quiet). */
@@ -974,8 +1143,10 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         /* Round 5: unchanged texels are not uploaded again (strip_hash). */
         uint64_t hash=strip_hash(src,d->width,(uint32_t)res.frame.w,(uint32_t)res.frame.h,k);
         if ((res.hashed>>k&1u) && res.hash[k]==hash) { res.stale&=~(1ull<<k); did=1; continue; }
-        e=b->load(b->ctx,k);
-        if (!e) { res.stale&=~(1ull<<k); did=1; g.queued=1; res.hash[k]=hash; res.hashed|=1ull<<k; }
+        e=trace_gpu_load(d,b,k,1,NULL);
+        if (!e) {
+            res.stale&=~(1ull<<k); did=1; g.queued=1; res.hash[k]=hash; res.hashed|=1ull<<k;
+        }
     }
     /* Round 4 item 4: the frame's front plane filled by the engine, queued
      * (finished below) after the strips. */
@@ -1132,8 +1303,7 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
         if (g.d==d && g.open) close_device();   /* (a resident device: none before the calibration) */
         g.d=d; g.b=b; g.state=G_IDLE; g.lost=0;
         cal.box=box; cal.touched=0;
-        e=b->open(b->ctx,d->width,d->height,d->accel_generation,0);   /* the calibration: the whole heap, for a moment */
-        cal.sample_open_ns=clock_ns(d)-t0;
+        e=trace_gpu_open(d,b,0,b->texture_need(probe_w(cal.box.w),probe_h(cal.box.h)),2,&cal.sample_open_ns);
         if (!cal.samples) cal.open_ns=cal.sample_open_ns;
         if (e) {
             /* never a fault: the kernel's OPEN refusal (as a motion's) */
@@ -1148,12 +1318,10 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
         /* One strip of the window as the screen shows it (the RAM frame),
          * its upload timed (round 2: the start a motion would have). */
         const uint32_t *pixels=d->pixels+(size_t)cal.box.y*d->width+(size_t)cal.box.x;
-        int n=b->image(b->ctx,pixels,d->width,probe_w(cal.box.w),probe_h(cal.box.h));
-        uint64_t l0=clock_ns(d);
-        int e=n<=0 ? (n<0 ? n : -EINVAL) : b->load(b->ctx,0);
+        int n=trace_gpu_image(d,b,pixels,d->width,probe_w(cal.box.w),probe_h(cal.box.h),2);
+        int e=n<=0 ? (n<0 ? n : -EINVAL) : trace_gpu_load(d,b,0,2,&cal.load_ns);
         if (e) return cal_fail(e);
         g.queued=1;
-        cal.load_ns=clock_ns(d)-l0;
         uint32_t bytes=b->texture_need(probe_w(cal.box.w),probe_h(cal.box.h));
         cal.sample_upload_ps_b=bytes ? cal.load_ns*1000ull/bytes : 0;
         if (!cal.samples) cal.upload_ps_b=cal.sample_upload_ps_b;

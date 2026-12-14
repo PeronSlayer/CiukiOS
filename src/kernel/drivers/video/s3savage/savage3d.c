@@ -292,6 +292,48 @@ static uint32_t mmio_read(struct savage3d_device *d,uint32_t reg)
 { return d->engine->io.read32(d->engine->io.ctx,reg); }
 static uint64_t now_us(struct savage3d_device *d)
 { return d->engine->io.now_us(d->engine->io.ctx); }
+static bool runtime_job(const struct savage3d_device *d);
+/* fx-savprobe (trial machine, package upd13d, boots 116 and 117: every
+ * qualification ended -110 with the engine idle, FIFO empty, the event
+ * counter advanced and the drawn and copied pixels right; upd13c boot 113
+ * failed the same way at boot and passed only its second run). A CPU
+ * window of at most 128 aperture or guard reads on a proven-idle engine
+ * was refused when its wall time reached 1 ms. Those reads had completed:
+ * the time belongs to interrupt, SMI or bus work beside them, not to the
+ * device (AGENTS.md driver rule 1). Upstream has no clock on CPU access:
+ * EXA waits for the engine (xf86-video-savage 2.3.9 savage_exa.c
+ * SavageEXASync -> WaitIdleEmpty) and then reads; the Linux DRM bounds
+ * only waits for the device itself (v6.1 savage_bci.c
+ * SAVAGE_DEFAULT_USEC_TIMEOUT 1 s, SAVAGE_EVENT_USEC_TIMEOUT 5 s). A late
+ * completed window is therefore counted (the probe record names it) and
+ * the work goes on from the next window; the caller's checkpoint, taken
+ * between windows with every borrowed register restored, yields and keeps
+ * the phase and total budgets. Only a single window that used a whole
+ * hardware phase allowance (SAVAGE3D_PROBE_PHASE_US) is a bus that does
+ * not answer. Every value check (guards, tile register, restore) stays. */
+static int cpu_window(struct savage3d_device *d,uint64_t start)
+{
+    uint64_t us=now_us(d)-start;
+    if (us<1000) return 0;
+    d->late_windows++;
+    if (us>d->late_window_us) d->late_window_us=us;
+    if (us<SAVAGE3D_PROBE_PHASE_US) return 0;
+    /* fx-savprobe3: the window measures the CPU time between two of the
+     * probe's own steps; a refusal here is the probe task not running
+     * (trial upd13h boot 128: 749 ms at boot), which the owner classifies
+     * as an overrun of the phase budget, never as a device timeout. */
+    d->window_refused=true;
+    return -ETIMEDOUT;
+}
+/* The engine window of a job before its next command: 20 ms for a runtime
+ * job, which holds the presenter. A qualification packet has completed
+ * with its event observed before the next one is sent (packet() restarts
+ * the window then), so its window holds only the CPU time between two
+ * commands: the hardware phase allowance, as the 3D waits themselves
+ * (owner.c RENDER3D_WAIT_US). Boot 116 at the game's start: phase=3,
+ * packets=4, engine idle, engine_us=25104, -110 from this gate. */
+static bool slice_expired(struct savage3d_device *d)
+{ return now_us(d)-d->slice_started>=(runtime_job(d) ? 20000u : SAVAGE3D_PROBE_PHASE_US); }
 /* fx-savage3d2 trial evidence: the first qualification job, step by step.
  * Status/event are the 2D owner's own last reads (MM48C60/MM48C64), so the
  * trace adds no MMIO access; nothing is logged under the presenter. */
@@ -316,10 +358,12 @@ static int packet(struct savage3d_device *d,const uint32_t *words,unsigned n)
         d->record_count+=n;
         return 0;
     }
-    if (now_us(d)-d->slice_started>=20000) return -ETIMEDOUT;
+    if (slice_expired(d)) return -ETIMEDOUT;
     d->dirty|=SAVAGE3D_DIRTY_BCI; /* write mask and PBD/SBD may change */
     int e=savage2d_render3d_packet(d->engine,words,n);
     if (!e) d->packets++;
+    /* fx-savprobe: a completed packet is the engine's proof of progress. */
+    if (!e && !runtime_job(d)) d->slice_started=now_us(d);
     return e;
 }
 static int setreg(struct savage3d_device *d,unsigned selector,uint32_t value)
@@ -792,7 +836,6 @@ static int tile(struct savage3d_device *d,const struct render3d_resource *r)
     d->dirty|=SAVAGE3D_DIRTY_TILE;
     return checked_mmio(d,0x48c40,(depth ? 0x80000000u : 0xc0000000u)|(tiles<<20)|(base(r)>>6));
 }
-static bool runtime_job(const struct savage3d_device *d);
 static int guards(struct savage3d_device *d,struct render3d_resource *r,bool initialize)
 {
     uint64_t start=0;
@@ -809,11 +852,12 @@ static int guards(struct savage3d_device *d,struct render3d_resource *r,bool ini
             if (value!=0xa55ac33cu) { d->expected=0xa55ac33cu; d->actual=value; d->guard_offset=off; return -EIO; }
             if (i%512==508) {
                 uint64_t now=d->engine->io.now_us(d->engine->io.ctx);
-                /* A completed runtime read is proof of progress, even if
-                 * IRQ/SMI work interrupted it. Only qualification applies
-                 * the per-window timing gate; runtime uses its resumable
-                 * absolute transfer budget. Guard mismatches still fail. */
-                if ((!runtime_job(d) && now-start>=1000) ||
+                /* A completed read is proof of progress, even if IRQ/SMI
+                 * work interrupted it (fx-savprobe: qualification counts
+                 * the late window, cpu_window, and goes on); runtime uses
+                 * its resumable absolute transfer budget. Guard mismatches
+                 * still fail. */
+                if ((!runtime_job(d) && cpu_window(d,start)) ||
                     (d->readback_until && now>=d->readback_until)) return -ETIMEDOUT;
             }
         }
@@ -1144,9 +1188,10 @@ static int read_resource(struct savage3d_device *d,struct render3d_resource *r)
             /* X.Org/DRM wait on incomplete engine status/events. These
              * CPU reads have already completed on a proven-idle engine;
              * elapsed wall time includes IRQ/SMI work and is not a device
-             * fault. Keep qualification's timing gate, but let runtime
-             * retain every completed window at its transfer deadline. */
-            if (!runtime_job(d) && now-start>=1000) return -ETIMEDOUT;
+             * fault (fx-savprobe: qualification counts a late window,
+             * cpu_window). Runtime retains every completed window at its
+             * transfer deadline. */
+            if (!runtime_job(d) && cpu_window(d,start)) return -ETIMEDOUT;
             if (d->readback_until && now>=d->readback_until && y*r->width+end<r->width*r->height)
                 return transfer_slice(d,r,y*r->width+end,-ETIMEDOUT);
         }
@@ -1181,19 +1226,17 @@ static int sweep_sample(struct savage3d_device *d,struct render3d_resource *cons
             s->copy[i]=bytes==2 ? render3d_expand565(c) : c;
             s->linear[i]=memory_read(d,false,base(r[0])+(y*64+x)*bytes,bytes);
         }
-        if (now_us(d)-start>=1000) e=-ETIMEDOUT;
     }
     if (!e && after) e=tile(d,r[1]);
     for (unsigned i=0;!e && after && i<4;i++) {
         s->depth[i]=65535-(memory_read(d,true,xy[i][1]*4096+xy[i][0]*2,2)&65535);
-        if (now_us(d)-start>=1000) e=-ETIMEDOUT;
     }
     if (saved!=UINT32_MAX) {
         int restored=tile_restore(d,saved);
         if (!restored) d->dirty|=dirty;
         else e=restored;
     }
-    if (now_us(d)-start>=1000 && !e) e=-ETIMEDOUT;
+    if (!e) e=cpu_window(d,start);
     if (!e) s->valid|=after ? 2u : 1u;
     s->status=d->engine->status; s->event=d->engine->event_status;
     return e;
@@ -1223,7 +1266,6 @@ static int probe_sample(struct savage3d_device *d,struct render3d_resource *cons
         }
         for (unsigned i=0;!e && i<SAVAGE3D_PROBE_POINTS;i++) {
             unsigned x=xy[i][0],y=xy[i][1];
-            if (now_us(d)-start>=1000) { e=-ETIMEDOUT; break; }
             if (n==0) {
                 s->color[i]=memory_read(d,true,y*8192+x*4,4);
                 /* Fixed 64x64 ARGB probe: 32x16-pixel tiles containing
@@ -1252,7 +1294,7 @@ static int probe_sample(struct savage3d_device *d,struct render3d_resource *cons
     }
     uint64_t elapsed=now_us(d)-start;
     s->us=elapsed>UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
-    if (!e && elapsed>=1000) e=-ETIMEDOUT;
+    if (!e) e=cpu_window(d,start);
     s->error=e;
     return e;
 }
@@ -1302,7 +1344,7 @@ static int draw_stream(struct savage3d_device *d,unsigned total)
     d->engine->stream_notice=runtime && d->job_notice ? stream_notice_hook : 0;   /* fx-gq3 */
     d->engine->stream_notice_arg=d;
     while (!e && done<total) {
-        if (now_us(d)-d->slice_started>=20000) { e=-ETIMEDOUT; break; }
+        if (slice_expired(d)) { e=-ETIMEDOUT; break; }
         if (d->stream_windows>=SAVAGE3D_STREAM_WINDOWS) { e=-ETIMEDOUT; break; }
         unsigned consumed=0;
         d->stream_windows++;
@@ -1812,7 +1854,7 @@ static int probe_read(struct savage3d_device *d,struct render3d_resource *r)
             uint64_t start=d->engine->io.now_us(d->engine->io.ctx);
             unsigned end=first+128; if (end>r->width) end=r->width;
             for (unsigned x=first;!e && x<end;x++) read_pixel(d,r,x,y);
-            if (!e && d->engine->io.now_us(d->engine->io.ctx)-start>=1000) e=-ETIMEDOUT;
+            if (!e) e=cpu_window(d,start);
             if (alias && (d->dirty&SAVAGE3D_DIRTY_TILE) && tile_restore(d,saved_tile)) { quarantine(d); e=-EIO; }
             if (lock) leave(d);
             if (e) return e;
@@ -2074,7 +2116,7 @@ static int sweep_seed(struct savage3d_device *d,struct render3d_resource *r,bool
             memory_write(d,!linear,linear ? base(r)+(y*64+x)*4 : y*8192+x*4,sweep_pattern(x,y),4);
         d->engine->io.drain(d->engine->io.ctx);
         if (saved!=UINT32_MAX && tile_restore(d,saved)) { quarantine(d); e=-EIO; }
-        if (!e && now_us(d)-start>=1000) e=-ETIMEDOUT;
+        if (!e) e=cpu_window(d,start);
         leave(d);
     }
     if (!e) r->resident=true;
@@ -2942,7 +2984,8 @@ static int release_state(struct savage3d_device *d,int e)
     }
     if (e || d->dirty) quarantine(d);
     if ((!d->dirty && d->engine->cpu_safe && !d->engine->event_pending) ||
-        savage2d_render3d_contained(d->engine)) {
+        savage2d_render3d_contained(d->engine) ||
+        (d->lost && d->engine->render3d_reset && d->engine->cpu_safe && !d->engine->event_pending)) {
         d->engine->stream_yield=0; d->engine->stream_yield_arg=0;
         d->engine->stream_sleep=0; d->engine->stream_sleep_arg=0;
         d->engine->stream_notice=0; d->engine->stream_notice_arg=0;   /* fx-gq3 */
@@ -3016,6 +3059,20 @@ int savage3d_mesa_poll(struct savage3d_device *d)
         return mesa_release(d,e);
     }
     mesa_park(d); return 0;
+}
+/* fx-q3submit: the deferred words that fit the engine now, between the
+ * client's requests (the display worker, drm.h drm_driver drain). As
+ * savage3d_mesa_poll without the idle release: resume the parked claim,
+ * retire observed events, hand the words over without a wait, park. 1 while
+ * words still wait, 0 when none do, or the fault's error. */
+int savage3d_mesa_drain(struct savage3d_device *d)
+{
+    if (!d || !d->engine || !d->mesa_active || !drm_submitq_pending(&d->engine->defer)) return 0;
+    int e=mesa_resume(d); if (e) return e;
+    e=savage2d_drm_poll(d->engine);
+    if (e) return mesa_release(d,e);
+    mesa_park(d);
+    return drm_submitq_pending(&d->engine->defer) ? 1 : 0;
 }
 /* fx-q3cpu round 4: fence=false continues the control's stream without a
  * fence (savage2d_drm_queue_more); the control's last flush is fenced. */
@@ -3417,6 +3474,137 @@ int savage3d_mesa_present_plane(struct savage3d_device *d,const struct mesa_drm_
 {
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
     return c ? mesa_present_from(d,c,fb,plane==CIUKI_DRM_BACK ? c->back : c->front,0) : -EOPNOTSUPP;
+}
+
+/* fx-q3scanout (savage3d.h; owner decision 2026-12-04). CiukiOS kept
+ * upstream's swap away from the screen (third_party/linux-savage-drm
+ * PATCHES.md item 5: a private front plane) and then copied that plane to
+ * the scanout: two full-screen engine copies a frame where Linux makes one
+ * (savage_state.c savage_dispatch_swap: back plane -> BCI_CMD_DEST_GBD, the
+ * screen; the DDX's front buffer is the screen, savage_accel.c 1322). For
+ * the client of an exclusive full-screen lease at the display mode the
+ * swap's destination is the scanout again: the words are upstream's EXA
+ * copy with the presentation copy's destination PBD (offset 0, the linear
+ * descriptor of mesa_present_from), and the source SBD the back plane, the
+ * very words CIUKI_DRM_PRESENT_PLANE of the back plane sends. */
+static struct render3d_resource mesa_plane_resource(const struct mesa_drm_config *c,uint32_t source)
+{
+    return (struct render3d_resource){.kind=c->color_bits==16?R3D_COLOR565:R3D_COLOR,.format=c->color_bits==16?R3D_RGB565:R3D_RGBA8888,
+        .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=source-4096u,
+        .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
+        .bytes=c->width*c->height*4u,.shadow=(void *)c,.hardware=true,.resident=true};
+}
+int savage3d_mesa_scanout_front(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
+                                uint32_t *offset,uint32_t *bd)
+{
+    if(!d || !c || !fb || !mesa_qualified(d,d->generation) || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
+    struct render3d_resource r=mesa_plane_resource(c,c->back);
+    if(scanout_valid(d,&r,fb) || fb->width!=c->width || fb->height!=c->height || !fb->mapped || fb->windowed)
+        return -EOPNOTSUPP;
+    /* Mesa's stream reaches the engine through the retained ring only
+     * (mesa_queue); without its park/resume hooks no swap is ever queued. */
+    if(!d->mesa_park || !d->mesa_resume) return -EOPNOTSUPP;
+    if(offset) *offset=0;
+    if(bd) *bd=0x10000000u|(fb->bpp<<16)|(fb->pitch/pixel_bytes(&r));
+    return 0;
+}
+int savage3d_mesa_queue_scanout(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n,bool fence)
+{
+    if (!d || !mesa_qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
+    struct savage2d *s=d->engine;
+    /* The batch about to be written targets the scanout (savage2d.h), as
+     * the presentation copy's (mesa_present_from). */
+    uint64_t visible=s->drm_visible;
+    s->drm_visible=s->drm_tail+1;
+    /* After drm_visible: from here no park carries the proof that lets the
+     * lease's pointer be drawn, until this batch is proven complete; the
+     * owner's park (inside the claim mesa_queue takes) tells the pointer. */
+    d->scanout_written=true;
+    int e=mesa_queue(d,c,p,n,fence);
+    if(e) {
+        if(!s->quarantined) s->drm_visible=visible;
+        return e;
+    }
+    /* Words continued without a fence are covered by the control's later
+     * fence, ticket drm_tail+1: drm_visible already names it. */
+    if(fence) {
+        d->present_previous=d->present_ticket;
+        s->drm_visible=d->present_ticket=s->drm_tail;
+    }
+    return 0;
+}
+int savage3d_mesa_publish(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
+{
+    int e=savage3d_mesa_scanout_front(d,c,fb,0,0); if(e) return e;
+    struct savage2d *s=d->engine;
+    /* The SuperSavage with present_overlap off keeps its synchronous
+     * presentation (mesa_present_from: one barrier and one claim a frame,
+     * the plane guards sampled on the drained engine): the frame, its swap
+     * included, is complete when this returns. */
+    const bool synchronous=!d->present_overlap && s->chip==SAVAGE_SUPER;
+    if(d->mesa_active && !synchronous) {
+        e=mesa_resume(d); if(e) return e;
+        /* The swap of the frame before (Mesa 7.11.2 savageSwapBuffers waited
+         * for it already, savageioctl.c 460-461): the moment the guard
+         * samples are proven for, one frame in flight. */
+        uint64_t previous=d->present_previous<=s->drm_tail ? d->present_previous : 0;
+        if(previous>s->drm_done) {
+            e=savage2d_drm_wait(s,previous);
+            if(e) return mesa_release(d,e);
+        }
+        e=present_guards(d,c);
+        if(e) {
+            int drained=savage2d_drm_finish(s);
+            return mesa_release(d,drained ? drained : e);
+        }
+        mesa_park(d);
+    } else {
+        /* Nothing retained, or the synchronous sequence: the engine is
+         * drained and its state given back. */
+        e=savage3d_mesa_sync(d); if(e) return e;
+        e=enter(d); if(e) return e;
+        e=mesa_guards(d,c,false,false,256);
+        leave(d); if(e) return e;
+    }
+    d->publishes++;
+    return 0;
+}
+int savage3d_mesa_capture(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
+{
+    uint32_t bd=0;
+    int e=savage3d_mesa_scanout_front(d,c,fb,0,&bd); if(e) return e;
+    struct render3d_resource r=mesa_plane_resource(c,c->front);
+    /* capture()'s words (destination PBD the tiled front plane, source SBD
+     * the linear scanout, X.Org savage_exa.c SavagePrepareCopy/SavageCopy)
+     * behind the full write mask the presentation copy sets. */
+    const uint32_t words[]={0x960100d7u,UINT32_MAX,
+        0x960400e2u,base(&r),mesa_descriptor(d,&r),0,bd,0x4bcc0900u,0,0,(r.height<<16)|r.width};
+    e=savage3d_mesa_queue(d,c,words,sizeof(words)/sizeof(words[0]));
+    if(!e) { d->copies++; d->front_captures++; }
+    return e;
+}
+int savage3d_mesa_transfer_scanout(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
+                                   uint32_t first,void *data,uint32_t bytes,bool write)
+{
+    if(!d || !c || !data || !bytes || bytes>262144u) return -EINVAL;
+    unsigned bpp=c->color_bits/8;
+    uint32_t row_bytes=c->width*bpp, count=row_bytes*c->height;
+    if(((first|bytes)&(bpp-1u)) || first>count || bytes>count-first) return -EINVAL;
+    int e=savage3d_mesa_scanout_front(d,c,fb,0,0); if(e) return e;
+    /* The engine's barrier before CPU access, as savage3d_mesa_transfer. */
+    e=savage3d_mesa_sync(d); if(e) return e;
+    e=enter(d); if(e) return e;
+    if(write) d->scanout_written=true;   /* the owner's leave tells the lease's pointer */
+    unsigned char *ram=data;
+    for(uint32_t done=0;done<bytes;) {
+        uint32_t pos=first+done, in_row=pos%row_bytes, n=row_bytes-in_row;
+        if(n>bytes-done) n=bytes-done;
+        uint8_t *line=fb->mapped+(size_t)(pos/row_bytes)*fb->pitch+in_row;
+        if(write) memcpy(line,ram+done,n); else memcpy(ram+done,line,n);
+        done+=n;
+    }
+    leave(d);
+    return 0;
 }
 
 /* fx-gpuhist round 26 (lead decision 2): the CPU copy of mesa_present_cpu for PRESENT (plane FRONT, no window),

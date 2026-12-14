@@ -114,10 +114,20 @@ uint32_t mach64_3d_padded_bytes(const struct render3d_resource *r)
 { return (mach64_3d_pitch(r)*r->height+4095)&~4095u; }
 static bool overlaps(struct render3d_extent a,struct render3d_extent b)
 { return (uint64_t)a.first+a.bytes>b.first && (uint64_t)b.first+b.bytes>a.first; }
+/* fx-m64true round 2: the envelope Q2 qualified (envelope_width/height),
+ * the scanout size unless the owner chose a smaller geometry that fits. */
+static uint32_t envelope_width(const struct mach64_3d_device *d)
+{ return d->qualify_width ? d->qualify_width : d->mode_width; }
+static uint32_t envelope_height(const struct mach64_3d_device *d)
+{ return d->qualify_height ? d->qualify_height : d->mode_height; }
 static bool fullsize(const struct mach64_3d_device *d)
-{ return d && (d->fullsize_qualified || d->fullsize_testing) && d->mode_width && d->mode_height; }
+{ return d && (d->fullsize_qualified || d->fullsize_testing) && envelope_width(d) && envelope_height(d); }
+/* A surface above the envelope is refused with -EOPNOTSUPP: an AUTO context
+ * goes on in software before its first frame (render3d.c), as a Direct3D or
+ * OpenGL application whose buffers do not fit video memory did on the ATI
+ * driver. */
 static bool dimensions(const struct mach64_3d_device *d,const struct render3d_resource *r)
-{ return fullsize(d) ? r->width<=d->mode_width && r->height<=d->mode_height : r->width<=64 && r->height<=64; }
+{ return fullsize(d) ? r->width<=envelope_width(d) && r->height<=envelope_height(d) : r->width<=64 && r->height<=64; }
 static int layout(void *device,struct render3d_resource *r)
 {
     const struct mach64_3d_device *d=device;
@@ -605,7 +615,7 @@ static bool qualified(void *device,uint32_t generation)
     return d && d->qualified && !d->lost && d->generation==generation && d->engine &&
         d->engine->active && !d->engine->quarantined && d->engine->render3d_qualified &&
         d->engine->fb.generation==generation && d->engine->fb.width==d->mode_width &&
-        d->engine->fb.height==d->mode_height && m64_format(&d->engine->fb);
+        d->engine->fb.height==d->mode_height && m64_format_3d(&d->engine->fb);
 }
 static int enter(void *device)
 {
@@ -672,11 +682,12 @@ static void query_caps(void *owner,struct ciuki_r3d_caps *out)
     if (d->alpha_qualified) out->alpha_functions=255;
     if (d->blend_qualified) out->blend_factors=(1u<<R3D_ONE)|(1u<<R3D_ZERO);
     if (d->fullsize_qualified) {
-        out->max_size=d->mode_width>d->mode_height ? d->mode_width : d->mode_height;
-        out->max_width=d->mode_width; out->max_height=d->mode_height;
+        uint32_t w=envelope_width(d),h=envelope_height(d);
+        out->max_size=w>h ? w : h;
+        out->max_width=w; out->max_height=h;
         out->max_vertices=R3D_VERTICES;
-        /* One mode-sized quad, the work Q2 completed inside the window. */
-        out->max_pixel_work=2*d->mode_width*d->mode_height;
+        /* One envelope-sized quad, the work Q2 completed inside the window. */
+        out->max_pixel_work=2*w*h;
         out->sampling_features=CIUKI_R3D_AFFINE_EXACT;
         if (d->perspective_qualified) {
             out->sampling_features|=CIUKI_R3D_PROJECTIVE_BILINEAR;
@@ -684,6 +695,10 @@ static void query_caps(void *owner,struct ciuki_r3d_caps *out)
         }
     }
 }
+static int reserve_context(void *owner)
+{ struct mach64_3d_device *d=owner;return d && d->reserve ? d->reserve(d->memory.ctx) : 0; }
+static void unreserve_context(void *owner)
+{ struct mach64_3d_device *d=owner;if(d && d->unreserve)d->unreserve(d->memory.ctx); }
 static uint32_t texture_pool_bytes(void *owner)
 {
     const struct mach64_3d_device *d=owner;
@@ -704,7 +719,7 @@ const struct render3d_backend *mach64_3d_backend(void)
         .filters=(1u<<R3D_NEAREST)|(1u<<R3D_BILINEAR),.max_pixel_work=4096};
     static const struct render3d_backend backend={.features=MACH64_3D_FEATURES,.qualified=qualified,
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
-        .idle=idle,.quarantine=quarantine,.attach=mach64_3d_owner_attach,.max_size=64,.detach=detach,
+        .idle=idle,.quarantine=quarantine,.attach=mach64_3d_owner_attach,.reserve=reserve_context,.unreserve=unreserve_context,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
         .resident_bytes=(sizeof(struct mach64_3d_device)+4095u)&~4095u};
     return &backend;
@@ -715,7 +730,7 @@ const struct render3d_backend *mach64_3d_backend(void)
 int mach64_3d_mode_heap(const struct m64_engine *s,const struct fb_device *fb,
                         struct render3d_extent *heap,uint32_t *minimum,uint32_t *full)
 {
-    if (!s || !fb || !heap || !minimum || !full || !m64_format(fb) || !fb->width || !fb->height ||
+    if (!s || !fb || !heap || !minimum || !full || !m64_format_3d(fb) || !fb->width || !fb->height ||
         fb->width>1024 || fb->height>1024 || !s->vram_bytes || s->vram_bytes>16u*1024*1024) return -EOPNOTSUPP;
     uint32_t top=s->vram_bytes;
     if (top>0x7ff000u) top=0x7ff000u;
@@ -725,11 +740,36 @@ int mach64_3d_mode_heap(const struct m64_engine *s,const struct fb_device *fb,
     if (first>=end) return -ENOMEM;
     /* Q1: 64-square colour, D16 and linear copy (each with two guards),
      * plus the minimum texture pool. Q2: the same at mode size. */
-    uint32_t cp=((fb->width+7)&~7u)*4,dp=((fb->width+7)&~7u)*2;
     *minimum=3*8192u+16384u+8192u+16384u+MACH64_3D_TEXTURE_MIN;
-    *full=2*(((cp*fb->height+4095)&~4095u)+8192u)+((dp*fb->height+4095)&~4095u)+8192u+MACH64_3D_FULL_TEXTURES;
+    *full=mach64_3d_full_bytes(fb->width,fb->height);
     *heap=(struct render3d_extent){(uint32_t)first,end-(uint32_t)first};
     return heap->bytes<*minimum ? -ENOMEM : 0;
+}
+uint32_t mach64_3d_full_bytes(uint32_t width,uint32_t height)
+{
+    uint32_t cp=((width+7)&~7u)*4,dp=((width+7)&~7u)*2;
+    return 2*(((cp*height+4095)&~4095u)+8192u)+((dp*height+4095)&~4095u)+8192u+MACH64_3D_FULL_TEXTURES;
+}
+/* fx-m64true round 2 (owner decision 2026-12-07 19:57, "as Windows 98/2000
+ * did"): the ATI driver offered hardware 3D per application, by whether its
+ * surfaces fit video memory, never by the desktop alone (atiscreen.c:153-163:
+ * 1024x768x32 on 8 MB leaves no texture memory; the Windows HAL refused
+ * such a surface and the application chose software or a smaller mode). The
+ * engine is qualified at the largest geometry whose Q2 budget fits: the
+ * scanout's, else the classic full-screen sizes below it. */
+int mach64_3d_fit(uint32_t width,uint32_t height,uint32_t bytes,uint32_t *fit_width,uint32_t *fit_height,uint32_t *full)
+{
+    static const uint16_t sizes[][2]={{1024,768},{800,600},{640,480},{512,384},{400,300},{320,240}};
+    if (!fit_width || !fit_height || !full || width<64 || height<64 || width>1024 || height>1024) return -EOPNOTSUPP;
+    if (mach64_3d_full_bytes(width,height)<=bytes) {
+        *fit_width=width; *fit_height=height; *full=mach64_3d_full_bytes(width,height); return 0;
+    }
+    for (unsigned i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++) {
+        uint32_t w=sizes[i][0],h=sizes[i][1];
+        if (w>width || h>height || (w==width && h==height)) continue;
+        if (mach64_3d_full_bytes(w,h)<=bytes) { *fit_width=w; *fit_height=h; *full=mach64_3d_full_bytes(w,h); return 0; }
+    }
+    return -ENOMEM;
 }
 
 /* ---- Q1: minimum qualification on the owner's 64-square scratch. */
@@ -1140,21 +1180,23 @@ int mach64_3d_fullsize_probe(struct mach64_3d_device *d,struct render3d_service 
 {
     if (!d || !d->engine || !d->minimum_qualified || d->qualified || d->lost ||
         d->fullsize_qualified || !d->consumer || !reference ||
-        d->mode_width<64 || d->mode_height<64 || d->mode_width>1024 || d->mode_height>1024 ||
+        envelope_width(d)<64 || envelope_height(d)<64 || envelope_width(d)>d->mode_width ||
+        envelope_height(d)>d->mode_height || d->mode_width>1024 || d->mode_height>1024 ||
         !d->consumer->contexts[0].resources || !reference->contexts[0].resources) return -ENODEV;
     struct render3d_resource *hw[R3D_REFS],*ref[R3D_REFS];
     for (unsigned i=0;i<R3D_REFS;i++) {
         hw[i]=&d->consumer->contexts[0].resources[i]; ref[i]=&reference->contexts[0].resources[i];
         if (!hw[i]->shadow || !ref[i]->shadow || hw[i]->bytes!=ref[i]->bytes) return -EINVAL;
     }
-    if (hw[0]->width!=d->mode_width || hw[0]->height!=d->mode_height) return -EINVAL;
+    const uint32_t width=envelope_width(d),height=envelope_height(d);
+    if (hw[0]->width!=width || hw[0]->height!=height) return -EINVAL;
     uint64_t before=d->engine->render3d_writes;
     d->fullsize_testing=true; d->probing=true; d->engine->render3d_qualified=true; d->oracle_mismatches=0;
     struct render3d_request *q=(void *)d->consumer->ring[0];
     int e=0;
     for (unsigned phase=0;phase<4 && !e;phase++) {
         if (now(d)-d->qualification_started>=MACH64_3D_QUALIFY_US) { e=-ETIMEDOUT; break; }
-        fullsize_scene(q,d->mode_width,d->mode_height,phase);
+        fullsize_scene(q,width,height,phase);
         e=validate(d,q,hw); if (e) break;
         e=r3d_probe_scalar(d->qualification,q,ref,&reference->host);
         if (e) break;

@@ -12,6 +12,8 @@
  *                                   write; draw engine and cursor only)
  *   driver stop, exclusive lease    m64_port_leave: LeaveVT (engine and cursor
  *                                   state back; the mode was never changed)
+ *   native desktop (fx-m64true)     m64_port_enter on a desktop layout the
+ *                                   BIOS lacks (32 bpp): the same lease path
  *   application mode (provider)     m64_port_enter on the application's layout:
  *                                   an explicit mode change, programmed by the
  *                                   driver incl. the LCD panel stretch
@@ -51,6 +53,8 @@ struct m64ddx {
     struct xddx_layout layout;
     struct xddx_mode mode;
     struct fb_device fb;
+    uint32_t resident_first,resident_end,scanout_row;
+    bool resident_scanout;
     bool cursor_page, screen, lease, shape; /* lease: an application mode the provider entered */
     const char *reason;
     struct xddx_option option;
@@ -70,6 +74,9 @@ void m64ddx_close(struct m64ddx *);
 bool m64ddx_quiet(const struct m64ddx *);
 unsigned m64ddx_capabilities(const struct m64ddx *); /* bit 0 rectangles, bit 1 cursor */
 int m64ddx_sync(struct m64ddx *);
+int m64ddx_resident_rows(struct m64ddx *,uint32_t first,uint32_t end);
+int m64ddx_adjust_frame(struct m64ddx *,uint32_t row);
+int m64ddx_wait_vblank(struct m64ddx *);
 int m64ddx_fill(struct m64ddx *, const struct fb_rect *, uint32_t);
 int m64ddx_copy(struct m64ddx *, const struct fb_rect *, int32_t dx, int32_t dy);
 int m64ddx_pattern(struct m64ddx *, const struct fb_rect *, const uint8_t[8], uint32_t fg, uint32_t bg);
@@ -82,6 +89,10 @@ int m64ddx_dri_sync(struct m64ddx *);
  * (5-6-5), pitch in bytes. */
 bool m64ddx_app_mode(uint16_t device, unsigned width, unsigned height, unsigned bpp, unsigned pitch,
                      uint32_t vram_bytes, struct xddx_layout *, struct xddx_mode *);
+/* fx-m64true: a native desktop layout, bpp 16 (depth 16) or 32 (depth 24),
+ * entered through m64ddx_lease_begin like an application mode. */
+bool m64ddx_desktop_mode(uint16_t device, unsigned width, unsigned height, unsigned bpp, unsigned pitch,
+                         uint32_t vram_bytes, struct xddx_layout *, struct xddx_mode *);
 int m64ddx_lease_begin(struct m64ddx *, const struct xddx_pci *, unsigned width, unsigned height,
                        unsigned bpp, unsigned pitch, uint32_t vram_bytes, bool cursor_page);
 int m64ddx_lease_end(struct m64ddx *);

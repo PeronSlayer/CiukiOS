@@ -86,16 +86,8 @@ int32_t desktop_syscall(struct trap_frame *tf)
         int err = grant_display_info(p, (int32_t)tf->ebx, &out);
         return err ? err : copy_to_user(tf->ecx, &out, sizeof(out));
     }
-    case CIUKI_SYS_PRESENT: {
-        struct ciuki_rect rect;
-        /* Unknown/stale descriptor numbers win over pointer/authority errors. */
-        struct desktop_description *display = desktop_fd(p, (int32_t)tf->ebx);
-        struct desktop_description *surface = desktop_fd(p, (int32_t)tf->ecx);
-        if (!display || display->kind != DESKTOP_DISPLAY || !surface || surface->kind != DESKTOP_SURFACE)
-            return -EBADF;
-        int err = copy_from_user(&rect, tf->edx, sizeof(rect));
-        return err ? err : grant_present(p, (int32_t)tf->ebx, (int32_t)tf->ecx, &rect);
-    }
+    case CIUKI_SYS_PRESENT:
+        return grant_present_syscall(p, (int32_t)tf->ebx, (int32_t)tf->ecx, tf->edx);
     case CIUKI_SYS_INPUT_READ:
         /* fx-dinputdirect: the full-screen lease holder's routed mouse input. */
         if ((int32_t)tf->ebx == CIUKI_INPUT_LEASE_FD)

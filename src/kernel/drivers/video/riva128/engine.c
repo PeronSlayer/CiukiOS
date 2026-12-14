@@ -130,19 +130,28 @@ static int sync_engine(void *ctx)
 }
 static int usable(struct nv3_engine *s)
 { return s->active && !s->quarantined && s->port ? 0 : -EIO; }
+static bool resident_rect(struct nv3_engine *s,const struct fb_rect *r)
+{
+    return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 &&
+        (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
+        ((uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height ||
+         (s->resident_end && (uint32_t)r->y>=s->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->resident_end));
+}
 static int fill(void *ctx,const struct fb_rect *r,uint32_t c)
 {
-    struct nv3_engine *s=ctx; if(!r)return -EOPNOTSUPP;if(usable(s))return -EIO;
+    struct nv3_engine *s=ctx; if(!resident_rect(s,r))return -EOPNOTSUPP;if(usable(s))return -EIO;
     s->operations++; return completed(s,riva_port_fill(s->port,r->x,r->y,r->width,r->height,c));
 }
 static int copy(void *ctx,const struct fb_rect *r,int x,int y)
 {
-    struct nv3_engine *s=ctx; if(!r)return -EOPNOTSUPP;if(usable(s))return -EIO;
+    struct nv3_engine *s=ctx; if(!resident_rect(s,r))return -EOPNOTSUPP;if(usable(s))return -EIO;
+    struct fb_rect dst={x,y,r->width,r->height};if(!resident_rect(s,&dst))return -EOPNOTSUPP;
     s->operations++; return completed(s,riva_port_copy(s->port,r->x,r->y,x,y,r->width,r->height));
 }
 static int pattern(void *ctx,const struct fb_rect *r,const uint8_t *b,uint32_t fg,uint32_t bg)
 {
-    struct nv3_engine *s=ctx; if(!r || !b)return -EOPNOTSUPP;if(usable(s))return -EIO;
+    struct nv3_engine *s=ctx; if(!resident_rect(s,r) || !b)return -EOPNOTSUPP;if(usable(s))return -EIO;
     s->operations++; return completed(s,riva_port_pattern(s->port,r->x,r->y,r->width,r->height,b,fg,bg));
 }
 static uint32_t rgb(const struct fb_device *f,uint32_t c)
@@ -222,6 +231,37 @@ static int stop(void *ctx)
     s->active=s->touched=s->configured=false;s->cpu_safe=true;
     return 0;
 }
+int nv3_resident_rows(struct nv3_engine *s,uint32_t first,uint32_t end)
+{
+    if(usable(s))return -EOPNOTSUPP;
+    int e=riva_port_resident_rows(s->port,end);
+    if(!e){s->resident_first=first;s->resident_end=end;}return e;
+}
+static int wait_vblank(void *ctx)
+{ struct nv3_engine *s=ctx;return usable(s)?-EOPNOTSUPP:riva_port_wait_vblank(s->port); }
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct nv3_engine *s=ctx;if(usable(s))return -EOPNOTSUPP;
+    if(row && (!s->resident_end || row<s->resident_first ||
+        (uint64_t)row+s->fb.height>s->resident_end))return -EINVAL;
+    if(row)s->resident_scanout=true;
+    int e=riva_port_adjust_frame(s->port,row);if(!e)s->scanout_row=row;
+    if(!e && wait)e=wait_vblank(s);return e;
+}
+static void panic_home(void *ctx)
+{
+    struct nv3_engine *s=ctx;if(!s || !s->touched || !s->io.write8 || !s->io.read8)return;
+    /* riva_hw.c SetStartAddress: clear the dword address, preserve the
+     * unrelated extended CRTC fields. Page-aligned flips have no pixel pan. */
+    s->io.write8(s->io.ctx,NV3_CRTC_INDEX,0x1f);s->io.write8(s->io.ctx,NV3_CRTC_DATA,0x57);
+    s->io.write8(s->io.ctx,NV3_CRTC_INDEX,0x0d);s->io.write8(s->io.ctx,NV3_CRTC_DATA,0);
+    s->io.write8(s->io.ctx,NV3_CRTC_INDEX,0x0c);s->io.write8(s->io.ctx,NV3_CRTC_DATA,0);
+    s->io.write8(s->io.ctx,NV3_CRTC_INDEX,0x19);
+    uint8_t ext=s->io.read8(s->io.ctx,NV3_CRTC_DATA);
+    s->io.write8(s->io.ctx,NV3_CRTC_DATA,ext&~0x1fu);
+    s->io.write8(s->io.ctx,NV3_CRTC_INDEX,0x2d);ext=s->io.read8(s->io.ctx,NV3_CRTC_DATA);
+    s->io.write8(s->io.ctx,NV3_CRTC_DATA,ext&~0x60u);s->scanout_row=0;
+}
 static int initialize(struct nv3_engine *s,const struct nv3_io *io,const struct fb_device *fb,uint32_t ram,bool program)
 {
     if(!s || !io || !io->pci || !nv3_mode_supported(fb) || ram<=0x8000 || fb->size>ram-0x8000)return -EOPNOTSUPP;
@@ -232,7 +272,7 @@ static int initialize(struct nv3_engine *s,const struct nv3_io *io,const struct 
         .physical_read=physical_read,.physical_write=physical_write};
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.fill_rect=fill,.copy_rect=copy,.pattern_rect=pattern,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,.stop=stop,
-        .capabilities=capabilities,.cpu_ready=ready,.set_pause=pause_hook,.dpms=dpms,.cursor_off=cursor_off};
+        .capabilities=capabilities,.cpu_ready=ready,.set_pause=pause_hook,.dpms=dpms,.cursor_off=cursor_off,.flip=flip,.wait_vblank=wait_vblank,.panic_home=panic_home};
     int e=riva_port_open(io->pci,&s->services,0,0,&s->port);
     if(!e)riva_port_expect_vram(s->port,ram);
     unsigned depth=fb->bpp==8?8:fb->bpp==16?15:24;

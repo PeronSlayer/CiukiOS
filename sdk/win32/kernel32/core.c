@@ -1,6 +1,8 @@
 /* Original kernel32 facade over copied F5 records and ntdll.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include "trace_checkpoint.h"
+#include <w32/shims.h>
 DWORD W32API GetLastError(void) { return NtCurrentTeb()->LastErrorValue; }
 void W32API SetLastError(DWORD n) { NtCurrentTeb()->LastErrorValue = n; }
 int k32_status(int32_t s) {
@@ -22,10 +24,74 @@ void k32_free(void *p, DWORD n) {
     s->free(s->opaque, p, n);
   }
 }
+/* fx-safedisc round 6: a protection record ("[win32] protect", kernel
+ * diagnostics.c w32_protect_note) naming an API a protection check used:
+ * the SITE (the API) and a DETAIL of NAME-HEX pairs or a sanitized name,
+ * never program or disc bytes. The kernel logs it only for the SafeDisc
+ * process (shim secdrv@1) and the processes it creates, and answers in the
+ * record's status; its first definite answer is kept, so any other process
+ * makes one call at most. The caller's behaviour is unchanged: the last
+ * error is preserved. */
+static int k32_protect_state; /* 0 unknown, 1 traced, -1 untraced */
+int k32_protect_on(void) { return __atomic_load_n(&k32_protect_state, __ATOMIC_RELAXED) >= 0; }
+static int k32_token(int c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+         c == '-' || c == '@' || c == '?' || c == '$' || c == ':' || c == '#';
+}
+void k32_protect(const char *site, const char *detail) {
+  if (!k32_protect_on()) return;
+  DWORD saved = GetLastError();
+  struct ciuki_w32_diagnostic a = {.kind = 1};
+  a.header = K32_HEADER(W32_DIAGNOSTIC, a);
+  static const char prefix[] = "protect check=", suffix[] = " module=kernel32.dll";
+  unsigned at = 0;
+  for (const char *p = prefix; *p; p++) a.payload[at++] = (uint8_t)*p;
+  /* SITE:DETAIL is one kernel token of at most 127 characters. */
+  const char *parts[] = {site ? site : "?", ":", detail ? detail : ""};
+  unsigned limit = at + 120;
+  for (unsigned i = 0; i < 3; i++)
+    for (const unsigned char *p = (const void *)parts[i]; *p && at < limit; p++)
+      a.payload[at++] = (uint8_t)(k32_token(*p) ? *p : '_');
+  for (const char *p = suffix; *p; p++) a.payload[at++] = (uint8_t)*p;
+  int32_t r = w32_ciuki_call(&a, sizeof(a));
+  if (!r && (a.status == CIUKI_W32_DIAG_PROTECT_TRACED || a.status == CIUKI_W32_DIAG_PROTECT_UNTRACED))
+    __atomic_store_n(&k32_protect_state, a.status == CIUKI_W32_DIAG_PROTECT_TRACED ? 1 : -1, __ATOMIC_RELAXED);
+  SetLastError(saved);
+}
+/* DETAIL "NAME-HEX:NAME-HEX..." from count pairs (const char *, DWORD). */
+void k32_protect_hex(const char *site, unsigned count, ...) {
+  if (!k32_protect_on()) return;
+  char detail[124];
+  unsigned at = 0;
+  __builtin_va_list ap;
+  __builtin_va_start(ap, count);
+  for (unsigned i = 0; i < count; i++) {
+    const char *name = __builtin_va_arg(ap, const char *);
+    DWORD value = __builtin_va_arg(ap, DWORD);
+    if (i && at < sizeof(detail) - 1) detail[at++] = ':';
+    for (; *name && at < sizeof(detail) - 1; name++) detail[at++] = *name;
+    if (at < sizeof(detail) - 1) detail[at++] = '-';
+    int shift = 28;
+    while (shift > 0 && !((value >> shift) & 15)) shift -= 4;
+    for (; shift >= 0 && at < sizeof(detail) - 1; shift -= 4) detail[at++] = "0123456789abcdef"[(value >> shift) & 15];
+  }
+  __builtin_va_end(ap);
+  detail[at] = 0;
+  k32_protect(site, detail);
+}
 HANDLE W32API GetCurrentProcess(void) { return K32_INVALID; }
 HANDLE W32API GetCurrentThread(void) { return (HANDLE)(intptr_t)-2; }
 DWORD W32API GetCurrentProcessId(void) {
-  return K32_PTR(NtCurrentTeb()->ClientId.UniqueProcess);
+  DWORD id = K32_PTR(NtCurrentTeb()->ClientId.UniqueProcess);
+  static uint32_t recorded;
+  if (!__atomic_exchange_n(&recorded, 1, __ATOMIC_RELAXED)) {
+    k32_protect_hex("GetCurrentProcessId", 1, "pid_hex", id);
+    /* Before shim configuration the kernel deliberately answers UNKNOWN.
+     * Retry then, so an early loader call does not hide the title's identity. */
+    if (!__atomic_load_n(&k32_protect_state, __ATOMIC_RELAXED))
+      __atomic_store_n(&recorded, 0, __ATOMIC_RELAXED);
+  }
+  return id;
 }
 DWORD W32API GetCurrentThreadId(void) {
   return K32_PTR(NtCurrentTeb()->ClientId.UniqueThread);
@@ -154,7 +220,11 @@ BOOL W32API CloseHandle(HANDLE h) {
   if(k32_console_handle && k32_console_handle(h))return k32_console_close(h);
   struct ciuki_w32_object_args a = {.action = W32_OBJ_CLOSE,
                                     .handle = K32_PTR(h)};
-  return object(&a);
+  BOOL ok = object(&a);
+  /* fx-safedisc round 6: NT raises STATUS_INVALID_HANDLE here only under a
+   * debugger; record the failure, the error is unchanged. */
+  if (!ok && GetLastError() == 6) k32_protect_hex("CloseHandle", 2, "handle", K32_PTR(h), "error", 6);
+  return ok;
 }
 extern int k32_native_inheritable(HANDLE) __attribute__((weak));
 extern BOOL k32_native_set_inherit(HANDLE, BOOL) __attribute__((weak));
@@ -242,7 +312,11 @@ BOOL W32API ReleaseSemaphore(HANDLE h, LONG count, LONG *old) {
   return 1;
 }
 HANDLE W32API OpenProcess(DWORD access, BOOL inherit, DWORD id) {
-  return named(W32_OBJ_PROCESS, 2, 0, inherit, id, 0, access);
+  HANDLE h = named(W32_OBJ_PROCESS, 2, 0, inherit, id, 0, access);
+  if (k32_protect_on()) /* fx-safedisc round 6 */
+    k32_protect_hex("OpenProcess", 4, "pid_hex", id, "access", access, "self", id == GetCurrentProcessId(),
+                    "error", h ? 0 : GetLastError());
+  return h;
 }
 static BOOL exit_code(HANDLE h, DWORD type, DWORD *out) {
   if (!out) {
@@ -398,15 +472,62 @@ static BOOL context(HANDLE h, struct w32_context *c, DWORD op) {
   }
   return 1;
 }
+/* fx-safedisc round 6: the flags (CONTEXT_DEBUG_REGISTERS 0x10010), the
+ * thread (the current one is the pseudo handle -2) and, after a successful
+ * get of the debug registers, Dr7 as the kernel answered it. */
+static void context_protect(const char *site, HANDLE h, const struct w32_context *c, BOOL ok, int get) {
+  if (!k32_protect_on() || !c) return;
+  DWORD flags = c->ContextFlags, debug = (flags & 0x10010u) == 0x10010u;
+  if (get && ok && debug)
+    k32_protect_hex(site, 4, "flags", flags, "thread", K32_PTR(h), "error", 0, "dr7", c->Dr7);
+  else
+    k32_protect_hex(site, 3, "flags", flags, "thread", K32_PTR(h), "error", ok ? 0 : GetLastError());
+}
 BOOL W32API GetThreadContext(HANDLE h, struct w32_context *c) {
-  return context(h, c, W32_CTX_GET);
+  BOOL ok = context(h, c, W32_CTX_GET);
+  context_protect("GetThreadContext", h, c, ok, 1);
+  return ok;
 }
 BOOL W32API SetThreadContext(HANDLE h, const struct w32_context *c) {
-  return context(h, (void *)c, W32_CTX_SET);
+  BOOL ok = context(h, (void *)c, W32_CTX_SET);
+  context_protect("SetThreadContext", h, c, ok, 0);
+  return ok;
 }
+/* fx-safedisc round 6: a named section's open or create in a traced
+ * process, by name (SafeDisc 2 names its error-report mapping after its PID before it shows
+ * "debugger detected": Wine bug 36934), result and last error. Narrow names
+ * are converted by the record's token filter, wide ones lose non-ASCII. */
+static void mapping_protect(const char *site, const char *name, const WCHAR *wide, HANDLE h) {
+  if (!k32_protect_on() || (!name && !wide)) return;
+  DWORD error = GetLastError();
+  char detail[100];
+  static const char ok[] = "ok-", tag[] = ":name-";
+  unsigned at = 0;
+  for (const char *p = ok; *p; p++) detail[at++] = *p;
+  detail[at++] = h ? '1' : '0';
+  static const char err[] = ":error-";
+  for (const char *p = err; *p; p++) detail[at++] = *p;
+  for (int shift = 28; shift >= 0; shift -= 4) detail[at++] = "0123456789abcdef"[(error >> shift) & 15];
+  for (const char *p = tag; *p; p++) detail[at++] = *p;
+  for (unsigned i = 0; at < sizeof(detail) - 1; i++) {
+    unsigned c = name ? (unsigned char)name[i] : wide[i];
+    if (!c) break;
+    detail[at++] = (char)(c < 128 ? c : '_');
+  }
+  detail[at] = 0;
+  k32_protect(site, detail);
+}
+static HANDLE create_mapping(HANDLE file, SECURITY_ATTRIBUTES *sa, DWORD protect, DWORD high, DWORD low,
+                             const char *name);
 HANDLE W32API CreateFileMappingA(HANDLE file, SECURITY_ATTRIBUTES *sa,
                                  DWORD protect, DWORD high, DWORD low,
                                  const char *name) {
+  HANDLE h = create_mapping(file, sa, protect, high, low, name);
+  if (name) mapping_protect("CreateFileMapping", name, 0, h);
+  return h;
+}
+static HANDLE create_mapping(HANDLE file, SECURITY_ATTRIBUTES *sa, DWORD protect, DWORD high, DWORD low,
+                             const char *name) {
   if (high) {
     SetLastError(223);
     return 0;
@@ -472,7 +593,9 @@ HANDLE W32API OpenFileMappingA(DWORD access, BOOL inherit, const char *name) {
     SetLastError(87);
     return 0;
   }
-  return named_a(W32_OBJ_SECTION, W32_OBJ_OPEN, name, inherit, 0, 0, ~0u);
+  HANDLE h = named_a(W32_OBJ_SECTION, W32_OBJ_OPEN, name, inherit, 0, 0, ~0u);
+  mapping_protect("OpenFileMapping", name, 0, h);
+  return h;
 }
 HANDLE W32API OpenFileMappingW(DWORD access, BOOL inherit, const WCHAR *name) {
   (void)access;
@@ -480,7 +603,9 @@ HANDLE W32API OpenFileMappingW(DWORD access, BOOL inherit, const WCHAR *name) {
     SetLastError(87);
     return 0;
   }
-  return named(W32_OBJ_SECTION, W32_OBJ_OPEN, name, inherit, 0, 0, ~0u);
+  HANDLE h = named(W32_OBJ_SECTION, W32_OBJ_OPEN, name, inherit, 0, 0, ~0u);
+  mapping_protect("OpenFileMapping", 0, name, h);
+  return h;
 }
 void *W32API MapViewOfFileEx(HANDLE h, DWORD access, DWORD high, DWORD low,
                              DWORD bytes, void *base) {
@@ -587,12 +712,47 @@ BOOL W32API TlsSetValue(DWORD i, void *p) {
   NtCurrentTeb()->CoreTlsGeneration[i] = tls_generation[i];
   return 1;
 }
+/* fx-safedisc round 7: the process receives the Windows NT version answer
+ * (shim version@1 answering NT 4.0, 2000 or XP; the same test as
+ * ntdevice.c nt_process). */
+int k32_nt_version(void) {
+  const struct ciuki_w32_compat *c = w32_shim_current();
+  return c && (c->mask & W32_SHIM_BIT(W32_SH_VERSION)) && c->version >= 3 && c->version <= 5;
+}
+/* XP queries another process with PROCESS_QUERY_INFORMATION. CiukiOS has
+ * no attachable Win32 debugger, but an invalid/denied handle still fails. */
+BOOL W32API CheckRemoteDebuggerPresent(HANDLE process, BOOL *present) {
+  if (!process || !present) { SetLastError(87); return 0; }
+  struct ciuki_w32_system_args a={.header=K32_HEADER(W32_SYSTEM,a),
+      .action=W32_S_PROCESS_BASIC,.handle=K32_PTR(process)};
+  BOOL ok=k32_status(w32_ciuki_call(&a,sizeof(a)));
+  if (ok && a.error) { SetLastError(a.error); ok=0; }
+  if (ok) *present=0;
+  if (k32_protect_on()) k32_protect_hex("CheckRemoteDebuggerPresent",3,
+      "handle",K32_PTR(process),"result",ok,"error",ok?0:GetLastError());
+  return ok;
+}
 void W32API OutputDebugStringA(const char *s) {
   DWORD saved = GetLastError();
+  /* fx-safedisc round 6: the length and the last error the caller set, never
+   * the text. */
+  if (k32_protect_on()) {
+    DWORD n = 0;
+    if (s) while (s[n] && n < 0xffffu) n++;
+    k32_protect_hex("OutputDebugString", 2, "length", n, "lasterror", saved);
+  }
   w32_diag("debug", "kernel32", s ? s : "");
-  SetLastError(saved);
+  /* fx-safedisc round 7: Windows 98 preserves the last error. Windows NT
+   * raises DBG_PRINTEXCEPTION_C; with no debugger it handles the exception
+   * itself and opens the DBWIN_BUFFER section of a system-wide monitor,
+   * whose failed open leaves ERROR_FILE_NOT_FOUND (Wine 10.0
+   * dlls/kernelbase/debug.c OutputDebugStringA; ReactOS
+   * dll/win32/kernel32/client/debugger.c). CiukiOS has neither a Win32
+   * debugger nor a DBWIN monitor, so an NT-version process gets 2. */
+  SetLastError(k32_nt_version() ? 2 : saved);
 }
 BOOL W32API TerminateProcess(HANDLE h, DWORD code) {
+  if (k32_protect_on()) k32_protect_hex("TerminateProcess", 2, "handle", K32_PTR(h), "code", code); /* fx-safedisc round 6 */
   struct ciuki_w32_system_args a = {
       .action = W32_S_TERMINATE_PROCESS, .handle = K32_PTR(h), .value = code};
   a.header = K32_HEADER(W32_SYSTEM, a);
@@ -660,6 +820,7 @@ void W32API ExitThread(DWORD code) {
  * detach ran beside live threads that could hold USER, GL, winmm or loader
  * state. */
 void W32API ExitProcess(DWORD code) {
+  if (code) k32_trace_before("ExitProcess",code);
   CiukiProcessExit(code);
   w32_terminate(code);
 }
@@ -905,15 +1066,30 @@ BOOL W32API InitializeCriticalSectionAndSpinCount(RTL_CRITICAL_SECTION *section,
   return k32_status(RtlInitializeCriticalSectionAndSpinCount(section, spin));
 }
 
+/* fx-safedisc round 7-8: Windows NT's WriteProcessMemory writes the
+ * target's PAGE_EXECUTE and PAGE_EXECUTE_READ pages (Wine 10.0
+ * dlls/kernelbase/memory.c WriteProcessMemory; ReactOS
+ * dll/win32/kernel32/client/proc.c): it unprotects the first region, writes
+ * and restores. Since round 8 the kernel does that for an NT-version process
+ * without changing any protection (src/kernel/proc/win32/system.c
+ * nt_exec_span); W32_S_WRITE_MEMORY answers 299 (ERROR_PARTIAL_COPY), writing
+ * nothing, for every other destination it cannot write, and for a Windows 98
+ * process's execute pages. The instruction-cache flush is a no-op on i386
+ * (win98.c FlushInstructionCache). */
 static BOOL process_memory(HANDLE h, const void *src, void *dst, DWORD n,
                             DWORD *done, DWORD op) {
   struct ciuki_w32_system_args a={.header={1,sizeof(a),W32_SYSTEM,0},
       .action=op,.handle=K32_PTR(h),.low=K32_PTR(src),.high=K32_PTR(dst),.extra=n};
   if (done) *done=0;
-  if (!k32_status(w32_ciuki_call(&a,sizeof(a)))) return 0;
-  if (a.error) { SetLastError(a.error); return 0; }
-  if (done) *done=a.result;
-  return 1;
+  BOOL ok = k32_status(w32_ciuki_call(&a,sizeof(a)));
+  if (ok && a.error) { SetLastError(a.error); ok = 0; }
+  if (ok && done) *done=a.result;
+  /* fx-safedisc round 6: the target, address and size, never the bytes. */
+  if (k32_protect_on())
+    k32_protect_hex(op == W32_S_READ_MEMORY ? "ReadProcessMemory" : "WriteProcessMemory", 5, "handle", K32_PTR(h),
+                    "address", op == W32_S_READ_MEMORY ? K32_PTR(src) : K32_PTR(dst), "size", n,
+                    "error", ok ? 0 : GetLastError(), "done", ok ? a.result : 0);
+  return ok;
 }
 BOOL W32API ReadProcessMemory(HANDLE h, const void *src, void *dst, DWORD n, DWORD *done) {
   return process_memory(h,src,dst,n,done,W32_S_READ_MEMORY);

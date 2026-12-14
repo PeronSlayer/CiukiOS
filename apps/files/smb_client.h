@@ -83,6 +83,9 @@ int smb_wksta_user_logon(struct smb_client *, const char *user, const char *work
 /* \\controller\NETLOGON\<script> for a script path from the record; -EACCES for anything that is not a relative
  * path below NETLOGON (drive letters, UNC, "." or ".." components, control characters), -ENOENT when empty. */
 int smb_logon_script_unc(const char *controller, const char *script, char *out, size_t cap);
+/* NEGOTIATE only: *user_level = 1 for user-level security servers (SecurityMode bit 0), 0 for share level. The
+ * client is dead afterwards; no credential is sent. */
+int smb_server_security(struct smb_client *, struct smb_io, unsigned *user_level);
 int smb_session(struct smb_client *, struct smb_io, const struct smb_path *, const char *, const char *, const char *);
 /* random fills the requested bytes or returns negative errno. With a callback,
  * encrypted user authentication uses NTLMv2; there is no downgrade on failure. */
@@ -105,8 +108,25 @@ int smb_read(struct smb_client *, uint16_t, uint64_t, void *, unsigned);
 int smb_write(struct smb_client *, uint16_t, uint64_t, const void *, unsigned);
 int smb_truncate(struct smb_client *, uint16_t, uint64_t);
 int smb_stat(struct smb_client *, const char *, struct smb_info *);
+/* fx-pointprint: inspect an already held disk file, never a pathname.
+ * Last-write is returned in its raw server encoding (FILETIME on NT,
+ * packed SMB_DATE/SMB_TIME on LANMAN). It is a consistency token, not an
+ * authenticated generation. No fallback to path stat on unsupported peers.
+ * Outputs are cleared on error. Access times deliberately do not affect it. */
+int smb_file_snapshot(struct smb_client *, uint16_t fid, uint64_t *bytes,
+                      uint64_t *last_write, uint32_t *attributes);
 int smb_list(struct smb_client *, const char *, smb_emit, void *);
 int smb_shares(struct smb_client *,smb_emit,void *);
+/* fx-pointprint: typed RAP DosPrintQGetInfo level 52 on an existing IPC$
+ * session. No tree change, password or arbitrary RAP opcode. Response status
+ * remains in the six RAP parameter bytes for the print metadata decoder.
+ * *bytes is capacity (1..65535) on entry and actual data size on success;
+ * both outputs are cleared on transport/framing failure. */
+int smb_print_driver52(struct smb_client *, const char *queue, unsigned char reply[6], void *data, unsigned *bytes);
+/* Open only \\spoolss on IPC$, then explicitly select byte read mode and
+ * blocking operation (MS-CIFS TRANS_SET_NMPIPE_STATE). Caller owns *fid on
+ * success. Uses the same session/signature checks; no tree/credential change. */
+int smb_spoolss_open(struct smb_client *, uint16_t *fid);
 int smb_mkdir(struct smb_client *, const char *);
 int smb_unlink(struct smb_client *, const char *);
 int smb_rmdir(struct smb_client *, const char *);

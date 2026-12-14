@@ -21,6 +21,7 @@ struct mga_mock {
      * emitters must relocate to); queue decodes against that buffer. */
     uint32_t reserved_bus;unsigned reservations,queues;bool reserved;
     unsigned char *captured;unsigned captured_bytes;
+    uint32_t swap_source,swap_destination;   /* fx-d3d89 round 2: the last BITBLT copy's SRCORG and DSTORG */
     unsigned registers[0x1000];
 };
 static struct mga_mesa_config mga_layout(unsigned chip) {
@@ -57,6 +58,9 @@ static int mga_decode(void *opaque,const uint32_t *p,unsigned n,const void *vert
                 unsigned xy=m->registers[0x1c84/4];
                 clear_copy(o,xy&65535,v>>16,(xy>>16)-(xy&65535)+1,v&65535);
             }
+            /* fx-d3d89 round 2: a BITBLT (DWGCTL opcode 8) started by YDSTLEN|EXEC,
+             * as mga_dma_dispatch_swap copies each box from SRCORG to DSTORG. */
+            if(reg==0x1d88 && (m->registers[0x1c00/4]&15u)==8u) { m->swap_source=m->registers[0x2cb4/4];m->swap_destination=m->registers[0x2cb8/4]; }
             if(reg==0x2cb8) assert(v==m->config.front || v==m->config.back || v==m->config.depth ||
                 (v>=m->config.texture && v<m->config.texture+m->config.texture_bytes));
             if(reg==0x1c0c) assert(v==m->config.depth);

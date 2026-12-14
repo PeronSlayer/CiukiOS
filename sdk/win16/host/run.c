@@ -9,6 +9,9 @@ static uint32_t drivers(struct w16_host *,unsigned,const struct w16_export *);
 static void low(uint32_t *r,uint16_t value){*r=(*r&0xffff0000u)|value;}
 static uint32_t thunks(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t win87em(struct w16_host *,unsigned,const struct w16_export *);
+static uint32_t spool(struct w16_host *,unsigned,const struct w16_export *);
+static uint32_t brute(struct w16_host *,unsigned,const struct w16_export *);
+static uint32_t dibeng(struct w16_host *,unsigned,const struct w16_export *);
 #define K(o,n,c,b,r) {"KERNEL",n,o,W16_EXPORT_STUB,c,b,r,0,0,(void *)kernel}
 #define M(n,b) {"WINMEM32",n,0,W16_EXPORT_STUB,W16_CC_PASCAL,b,W16_RET_WORD,0,0,(void *)winmem}
 /* fx-bc-w16c: SOUND.DRV and KEYBOARD.DRV, the system driver modules every
@@ -17,6 +20,18 @@ static uint32_t win87em(struct w16_host *,unsigned,const struct w16_export *);
  * supervisor imports both; without the modules its load fails. */
 #define SND(o,n,b,r) {"SOUND",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)drivers}
 #define KBD(o,n,b,r) {"KEYBOARD",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)drivers}
+/* fx-pointprint c28: GDI's Print Manager functions a Win16 printer driver imports (Wine 10.0 gdi.exe16.spec 240-247:
+ * OpenJob(str str word), WriteSpool(word ptr word), WriteDialog(word str word), CloseJob(word), DeleteJob(word word),
+ * GetSpoolJob(word long), StartSpoolPage(word), EndSpoolPage(word)). Behaviour in spool() below. */
+#define SPL(o,n,b,r) {"GDI",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)spool}
+/* fx-pointprint c29: GDI's services to printer drivers (brute.c): QueryAbort(word word) GDI.155 and the brute functions,
+ * ordinals and names of Wine 10.0 gdi.exe16.spec 201-215 (Wine stubs them); the arguments are those of the driver
+ * function of the same name (Windows 3.1 DDK, "Brute Functions": "the same parameters and return values as the
+ * corresponding driver functions", lpDevice a BITMAP). */
+#define BRT(o,n,b,r) {"GDI",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)brute}
+/* fx-pointprint c32: the builtin DIBENG (dibeng.c): the names and ordinals Windows 98 SE's DIBENG.DLL exports (its resident
+ * names table) and the Windows 95 DDK gives, the argument bytes of the DDK prototypes (each equal to that DLL's RETF n). */
+#define DIB(o,n,b,r) {"DIBENG",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)dibeng}
 const struct w16_export w16_host_kernel_exports[]={
     /* fx-is5win16: KERNEL exports of the InstallShield 5 16-bit stub and
      * its _SETUP.DLL/_ISDEL.EXE (Wine 10.0 krnl386.exe16.spec ordinals and
@@ -69,6 +84,10 @@ const struct w16_export w16_host_kernel_exports[]={
     K(110,"PatchCodeHandle",W16_CC_PASCAL,2,W16_RET_LONG),
     K(64,"AccessResource",W16_CC_PASCAL,4,W16_RET_WORD),
     K(152,"GetNumTasks",W16_CC_PASCAL,0,W16_RET_WORD),
+    /* fx-pointprint c31: what Windows 98's PSCRIPT.DRV and UNIDRV.DLL import from KERNEL (Wine 10.0 krnl386.exe16.spec:
+     * 167 GetExpWinVer(word), 354 GetAppCompatFlags(word) -> long). */
+    K(167,"GetExpWinVer",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(354,"GetAppCompatFlags",W16_CC_PASCAL,2,W16_RET_LONG),
     /* fx-inst-win16 round 3: what the Visual Basic 4.0 (16-bit) runtime, OC25.DLL and the OLE 2 DLLs import
      * from KERNEL (Wine 10.0 krnl386.exe16.spec: 320 IsTask, 334-337 IsBad*Ptr, 346/347 IsBadHuge*Ptr). */
     K(320,"IsTask",W16_CC_PASCAL,2,W16_RET_WORD),
@@ -121,7 +140,36 @@ const struct w16_export w16_host_kernel_exports[]={
     KBD(4,"ToAscii",14,W16_RET_WORD),KBD(5,"AnsiToOem",8,W16_RET_WORD),KBD(6,"OemToAnsi",8,W16_RET_WORD),
     KBD(128,"OemKeyScan",2,W16_RET_LONG),KBD(129,"VkKeyScan",2,W16_RET_WORD),KBD(130,"GetKeyboardType",2,W16_RET_WORD),
     KBD(131,"MapVirtualKey",4,W16_RET_WORD),KBD(132,"GetKBCodePage",0,W16_RET_WORD),KBD(133,"GetKeyNameText",10,W16_RET_WORD),
-    KBD(134,"AnsiToOemBuff",10,W16_RET_WORD),KBD(135,"OemToAnsiBuff",10,W16_RET_WORD)
+    KBD(134,"AnsiToOemBuff",10,W16_RET_WORD),KBD(135,"OemToAnsiBuff",10,W16_RET_WORD),
+    SPL(240,"OpenJob",10,W16_RET_WORD),SPL(241,"WriteSpool",8,W16_RET_WORD),SPL(242,"WriteDialog",8,W16_RET_WORD),
+    SPL(243,"CloseJob",2,W16_RET_WORD),SPL(244,"DeleteJob",4,W16_RET_WORD),SPL(245,"GetSpoolJob",6,W16_RET_LONG),
+    SPL(246,"StartSpoolPage",2,W16_RET_WORD),SPL(247,"EndSpoolPage",2,W16_RET_WORD),
+    BRT(155,"QueryAbort",4,W16_RET_WORD),
+    /* fx-pointprint c31: the printer data (prndata.c; Wine 10.0 gdi.exe16.spec 281/282, the widths every call site of
+     * Windows 98 SE's UNIDRV.DLL and PSCRIPT.DRV pushes). */
+    BRT(281,"DrvSetPrinterData",20,W16_RET_LONG),BRT(282,"DrvGetPrinterData",24,W16_RET_LONG),
+    BRT(201,"DMBITBLT",32,W16_RET_WORD),BRT(202,"DMCOLORINFO",12,W16_RET_LONG),BRT(206,"dmEnumDFonts",16,W16_RET_WORD),
+    BRT(207,"DMENUMOBJ",14,W16_RET_WORD),BRT(208,"DMOUTPUT",28,W16_RET_WORD),BRT(209,"DMPIXEL",16,W16_RET_LONG),
+    BRT(210,"dmRealizeObject",18,W16_RET_LONG),BRT(211,"DMSTRBLT",30,W16_RET_LONG),BRT(212,"DMSCANLR",14,W16_RET_WORD),
+    BRT(214,"DMEXTTEXTOUT",40,W16_RET_LONG),BRT(215,"DMGETCHARWIDTH",24,W16_RET_WORD),
+    /* fx-pointprint c30: the TrueType engine (ttengine.c; Windows 3.1 DDK prototypes, Wine 10.0 gdi.exe16.spec names and
+     * ordinals; EngineGetGlyphBMP with the seven arguments of Windows 9x, c31: what Windows 98 SE's UNIDRV.DLL and
+     * PSCRIPT.DRV push). */
+    /* fx-pointprint c34: GDI.299 EngineGetCharWidthEx, GDI.303's entry point in Windows 98 SE's GDI.EXE (glyph-form fonts). */
+    BRT(299,"EngineGetCharWidthEx",12,W16_RET_WORD),
+    BRT(300,"EngineEnumerateFont",12,W16_RET_WORD),BRT(301,"EngineDeleteFont",4,W16_RET_WORD),BRT(302,"EngineRealizeFont",12,W16_RET_LONG),
+    BRT(303,"EngineGetCharWidth",12,W16_RET_WORD),BRT(304,"EngineSetFontContext",6,W16_RET_WORD),BRT(305,"EngineGetGlyphBMP",22,W16_RET_WORD),
+    BRT(311,"GetFontData",18,W16_RET_LONG),BRT(315,"EngineRealizeFontExt",16,W16_RET_LONG),BRT(316,"EngineGetCharWidthStr",14,W16_RET_WORD),
+    BRT(317,"EngineGetGlyphBmpExt",22,W16_RET_LONG),
+    DIB(1,"DIB_BITBLT",32,W16_RET_WORD),DIB(2,"DIB_COLORINFO",12,W16_RET_LONG),DIB(4,"DIB_DISABLE",4,W16_RET_WORD),
+    DIB(5,"DIB_ENABLE",18,W16_RET_WORD),DIB(6,"DIB_ENUMDFONTS",16,W16_RET_WORD),DIB(7,"DIB_ENUMOBJ",14,W16_RET_WORD),
+    DIB(8,"DIB_OUTPUT",28,W16_RET_WORD),DIB(9,"DIB_PIXEL",16,W16_RET_LONG),DIB(10,"DIB_REALIZEOBJECT",18,W16_RET_LONG),
+    DIB(11,"DIB_STRBLT",30,W16_RET_LONG),DIB(12,"DIB_SCANLR",14,W16_RET_WORD),DIB(13,"DIB_DEVICEMODE",12,W16_RET_WORD),
+    DIB(14,"DIB_EXTTEXTOUT",40,W16_RET_LONG),DIB(15,"DIB_GETCHARWIDTH",24,W16_RET_WORD),DIB(16,"DIB_DEVICEBITMAP",14,W16_RET_WORD),
+    DIB(18,"DIB_SETATTRIBUTE",12,W16_RET_WORD),DIB(19,"DIB_DIBBLT",26,W16_RET_WORD),DIB(20,"DIB_CREATEDIBITMAP",0,W16_RET_WORD),
+    DIB(21,"DIB_DIBTODEVICE",32,W16_RET_WORD),DIB(27,"DIB_STRETCHBLT",40,W16_RET_WORD),DIB(28,"DIB_STRETCHDIBITS",50,W16_RET_WORD),
+    DIB(29,"DIB_SELECTBITMAP",16,W16_RET_WORD),DIB(30,"DIB_BITMAPBITS",16,W16_RET_LONG),DIB(300,"CREATEDIBPDEVICE",14,W16_RET_LONG),
+    DIB(400,"DIB_REALIZEOBJECTEXT",22,W16_RET_LONG),DIB(401,"DIB_DIBBLTEXT",28,W16_RET_WORD),DIB(402,"DIB_ENUMOBJEXT",18,W16_RET_WORD)
 };
 const uint32_t w16_host_kernel_count=sizeof(w16_host_kernel_exports)/sizeof(w16_host_kernel_exports[0]);
 static void view(struct w16_task *t,const struct ciuki_w32_win16_args *f) {
@@ -672,6 +720,120 @@ static uint32_t drivers(struct w16_host *h,unsigned i,const struct w16_export *e
     if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
     view(&h->tasks[i],f);return 0;
 }
+/* fx-pointprint c28: GDI.240-247, the Print Manager functions of the Windows 3.1 printer-driver interface (DDK, Device Driver
+ * Adaptation Guide, "Print Jobs" and "Print Manager Support"). The driver opens the job at STARTDOC with the output port and
+ * the title (OpenJob), writes its device data (WriteSpool), brackets pages (StartSpoolPage/EndSpoolPage), and at ENDDOC
+ * commits it (CloseJob) or at ABORTDOC removes it (DeleteJob). They go to the host's spool ops (the CiukiOS spooler):
+ * Wine 10.0 dlls/gdi.exe16/printdrv.c forwards OpenJob to StartDocA and WriteSpool to the PASSTHROUGH escape of the same
+ * spooler instead. Departures from Wine, after the DDK: DeleteJob discards the job (Wine closes it as CloseJob), the
+ * pages reach the spooler (Wine's StartSpoolPage/EndSpoolPage are unimplemented FIXMEs returning 1), and the job table
+ * holds W16_PRINT_JOBS jobs (Wine 1). WriteDialog shows the driver's message with OK/Cancel as Wine does (MessageBoxA,
+ * caption "Printing Error"); GetSpoolJob answers 0 as Wine. A job handle is the table index + 1. */
+static uint32_t w16_get32(const uint8_t *p){return (uint32_t)w16_get16(p)|(uint32_t)w16_get16(p+2)<<16;}
+static int job_slot(struct w16_host *h,uint16_t handle){return handle && handle<=W16_PRINT_JOBS && h->jobs[handle-1].used?(int)handle-1:-1;}
+static uint32_t spool(struct w16_host *h,unsigned i,const struct w16_export *e) {
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;
+    uint8_t raw[10]={0};uint32_t error=e->arg_bytes?args(h,f,0,raw,e->arg_bytes):0,value=(uint32_t)W16_SP_ERROR;
+    if(error)return error;
+    /* Pascal: the last argument is at the lowest address. */
+    const struct w16_spool_ops *o=h->spool;
+    switch(e->ordinal) {
+    case 240: { /* OpenJob(lpOutput, lpTitle, hDC): raw = hDC(0) lpTitle(2) lpOutput(6) */
+        char output[128]={0},title[128]={0};
+        uint32_t po=w16_get32(raw+6),pt=w16_get32(raw+2);uint16_t dc=w16_get16(raw);
+        /* A title longer than the buffer is cut, as the Print Manager's queue line is (the job still prints). */
+        if(po && (error=guest_string(h,po,output,sizeof(output))) && error!=87)return error;
+        if(pt && (error=guest_string(h,pt,title,sizeof(title))) && error!=87)return error;
+        output[sizeof(output)-1]=title[sizeof(title)-1]=0;
+        unsigned k;for(k=0;k<W16_PRINT_JOBS && h->jobs[k].used;k++);
+        if(!o || !o->open){value=(uint32_t)W16_SP_ERROR;break;}
+        if(k==W16_PRINT_JOBS){value=(uint32_t)W16_SP_OUTOFMEMORY;break;}
+        int32_t id=o->open(h->spool_cookie,output,title,dc);
+        if(id<=0){value=(uint32_t)(id<0?id:W16_SP_ERROR);break;}
+        h->jobs[k].id=id;h->jobs[k].dc=dc;h->jobs[k].used=1;h->jobs[k].pages=0;value=k+1;break;
+    }
+    case 241: { /* WriteSpool(hJob, lpData, cch): raw = cch(0) lpData(2) hJob(6) */
+        int k=job_slot(h,w16_get16(raw+6));int16_t count=(int16_t)w16_get16(raw);uint32_t p=w16_get32(raw+2);
+        if(k<0 || count<0 || !o){value=(uint32_t)W16_SP_ERROR;break;}
+        uint8_t chunk[512];uint32_t done=0;int32_t r=0;
+        while(done<(uint32_t)count) {
+            uint32_t n=(uint32_t)count-done;if(n>sizeof(chunk))n=sizeof(chunk);
+            if((error=memory(h,(uint16_t)(p>>16),(p&65535)+done,chunk,n,0)))return error;
+            r=o->write(h->spool_cookie,h->jobs[k].id,chunk,n);if(r<0)break;
+            done+=n;
+        }
+        value=(uint32_t)(r<0?r:(int32_t)count);break;
+    }
+    case 242: { /* WriteDialog(hJob, lpMsg, cchMsg): raw = cch(0) lpMsg(2) hJob(6) */
+        char text[256]={0};uint32_t p=w16_get32(raw+2);
+        if(p && (error=guest_string(h,p,text,sizeof(text))) && error!=87)return error;
+        text[sizeof(text)-1]=0;
+        uintptr_t box=h->ops.resolve(h->cookie,"user32.dll","MessageBoxA");value=0;
+        if(box) {
+            uint32_t depth;w16_host_before_wait(h,&depth);
+            value=(uint16_t)((int (W32API *)(uintptr_t,const char *,const char *,unsigned))box)(0,text,"Printing Error",1);
+            w16_host_after_wait(h,depth);
+        }
+        break;
+    }
+    case 243:case 244: { /* CloseJob(hJob) raw = hJob(0); DeleteJob(hJob, nNotUsed) raw = nNotUsed(0) hJob(2) */
+        int k=job_slot(h,w16_get16(raw+(e->ordinal==244?2:0)));
+        if(k<0 || !o){value=(uint32_t)W16_SP_ERROR;break;}
+        int32_t r=o->finish(h->spool_cookie,h->jobs[k].id,e->ordinal==244);
+        h->jobs[k].used=0;value=(uint32_t)(r<0?r:1);break;
+    }
+    case 245:value=0;break; /* GetSpoolJob: Wine 10.0 answers 0 */
+    case 246:case 247: { /* StartSpoolPage/EndSpoolPage(hJob): SP_OK 1 */
+        int k=job_slot(h,w16_get16(raw));
+        if(k<0 || !o){value=(uint32_t)W16_SP_ERROR;break;}
+        int32_t r=o->page?o->page(h->spool_cookie,h->jobs[k].id,e->ordinal==246):1;
+        if(e->ordinal==246 && r>=0 && h->jobs[k].pages<255)h->jobs[k].pages++;
+        value=(uint32_t)(r<0?r:1);break;
+    }
+    default:return 127;
+    }
+    if((error=return16(h,f,e->arg_bytes)))return error;
+    f->eax=(f->eax&0xffff0000u)|(value&0xffffu);
+    if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
+    view(&h->tasks[i],f);return 0;
+}
+/* fx-pointprint c29: the brute functions and QueryAbort (brute.c w16_brute); the arguments are read from the guest stack,
+ * the callee pops them (Pascal). A nested far call (dmEnumObj's callback) restores this frame before the return. */
+static uint32_t brute(struct w16_host *h,unsigned i,const struct w16_export *e) {
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;
+    uint8_t raw[40]={0};uint32_t value=0,error=e->arg_bytes>sizeof(raw)?87:e->arg_bytes?args(h,f,0,raw,e->arg_bytes):0;
+    if(error)return error;
+    if((error=w16_brute(h,i,e->ordinal,raw,e->arg_bytes,&value)))return error;
+    f=&h->state[i].frame;
+    if((error=return16(h,f,e->arg_bytes)))return error;
+    f->eax=(f->eax&0xffff0000u)|(value&0xffffu);
+    if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
+    view(&h->tasks[i],f);return 0;
+}
+/* fx-pointprint c32: the builtin DIBENG (dibeng.c); StretchDIBits pops 50 argument bytes. */
+static uint32_t dibeng(struct w16_host *h,unsigned i,const struct w16_export *e) {
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;
+    uint8_t raw[64]={0};uint32_t value=0,error=e->arg_bytes>sizeof(raw)?87:e->arg_bytes?args(h,f,0,raw,e->arg_bytes):0;
+    if(error)return error;
+    if((error=w16_dibeng(h,i,e->ordinal,raw,e->arg_bytes,&value)))return error;
+    f=&h->state[i].frame;
+    if((error=return16(h,f,e->arg_bytes)))return error;
+    f->eax=(f->eax&0xffff0000u)|(value&0xffffu);
+    if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
+    view(&h->tasks[i],f);return 0;
+}
+uint8_t *w16_host_pointer(struct w16_host *h,uint32_t far,uint32_t bytes,int write) {
+    uint32_t linear;
+    if(!h || !(far>>16) || !bytes || w16_linear32(&h->selectors,(struct w16_address32){far&65535u,(uint16_t)(far>>16),0},bytes,write!=0,&linear))return 0;
+    if(!h->ops.probe(h->cookie,linear,bytes,write))return 0;
+    return h->memory->pointer(h->memory_cookie,linear,bytes);
+}
+uint8_t *w16_host_pointer32(struct w16_host *h,uint16_t selector,uint32_t offset,uint32_t bytes,int write) {
+    uint32_t linear;
+    if(!h || !selector || !bytes || w16_linear32(&h->selectors,(struct w16_address32){offset,selector,0},bytes,write!=0,&linear))return 0;
+    if(!h->ops.probe(h->cookie,linear,bytes,write))return 0;
+    return h->memory->pointer(h->memory_cookie,linear,bytes);
+}
 /* fx-bc-w16c round 2: Windows 95 generic thunks. The paired 32-bit DLL
  * loads into this host process (contract D02 amendment), as Windows 9x
  * loads it into the context its Win16 tasks share, and runs as native flat
@@ -711,7 +873,6 @@ static uint32_t flat_pointer(struct w16_host *h,uint32_t segptr) {
  * (ThunkConnect16/32, C16ThkSL, C16ThkSL01) and winebuild relay.c
  * (CallFrom16Thunk register contract). This host never patches the stub:
  * every call takes the same checked path. */
-static uint32_t w16_get32(const uint8_t *p){return (uint32_t)w16_get16(p)|(uint32_t)w16_get16(p+2)<<16;}
 static void w16_put32(uint8_t *p,uint32_t v){w16_put16(p,(uint16_t)v);w16_put16(p+2,(uint16_t)(v>>16));}
 static int flat_find(struct w16_host *h,uint32_t sl16) {
     for(unsigned n=0;n<W16_FLAT_THUNKS;n++)if(h->flat[n].used && h->flat[n].sl16==sl16)return (int)n;
@@ -1087,6 +1248,50 @@ uint32_t w16_host_call16(struct w16_host *h,struct w16_call16 *c) {
     int acquired=w16_host_native_enter(h);if(acquired<0)return 5;
     uint32_t result=call16_locked(h,c);w16_host_native_leave(h,acquired);return result;
 }
+/* fx-pointprint c28: GDI's far call into a driver entry (the same frame discipline as a 32->16 thunk: the callee returns
+ * to the host's return stub; the task's frame is restored afterwards). */
+uint32_t w16_host_far_call(struct w16_host *h,unsigned i,uint32_t target,const uint8_t *block,uint32_t bytes,uint32_t *dx_ax) {
+    if(!h || i>=W16_TASKS_MAX || current_task(h)!=(int)i)return 5;
+    if(h->dying)return 6;
+    if(bytes>W16_CALL16_BYTES || (bytes&1u) || (bytes && !block) || !dx_ax)return 87;
+    struct w16_task *t=&h->tasks[i];struct w16_host_state *s=&h->state[i];uint32_t error=0;
+    if(t->depth==W16_CALLBACK_DEPTH)return 8;
+    uint16_t selector=(uint16_t)(target>>16),offset=(uint16_t)target;
+    if(!selector || !w16_frame_code_ok(selector,offset,lookup,&h->selectors))return 87;
+    uint32_t base=stack_offset(h,&s->frame);
+    if(base<bytes+4)return 487;
+    uint32_t start=base-bytes;
+    struct ciuki_w32_win16_args saved=s->frame;
+    uint16_t pins[6];if((error=pin_frame(h,&saved,pins)))return error;
+    s->escaped=0;unsigned depth=t->depth++;
+    s->boundary[depth].ss=s->frame.ss;s->boundary[depth].sp=base;s->boundary[depth].slack=0;
+    if(bytes && !(error=memory(h,s->frame.ss,start,(void *)block,bytes,1)))set_sp(h,&s->frame,start);
+    if(!error)error=push(h,&s->frame,h->stubs.selector,2);
+    if(!error)error=push(h,&s->frame,0,2);
+    if(!error){s->frame.cs=selector;s->frame.eip=offset;error=drive(h,i,1);}
+    if(!error && !s->escaped)*dx_ax=((s->frame.edx&0xffffu)<<16)|(s->frame.eax&0xffffu);
+    int escaped=s->escaped;
+    t->depth--;s->boundary[depth].slack=0;if(!escaped)s->frame=saved;view(t,&s->frame);unpin_frame(h,pins);
+    return error?error:escaped?1460u:0;
+}
+uint32_t w16_host_load_library(struct w16_host *h,unsigned i,const char *path,uint32_t *slot) {
+    if(!h || !path || !slot || i>=W16_TASKS_MAX || current_task(h)!=(int)i)return 5;
+    const uint8_t *bytes;uint32_t size;char resolved[W16_MODULE_PATH];
+    if(!h->loader.open)return 126;
+    uint32_t error=h->loader.open(h->loader.open_cookie,path,&bytes,&size,resolved,sizeof(resolved));
+    if(error)return error;
+    struct w16_load_error load_error;uint32_t s;
+    if((error=w16_ldr_load(&h->loader,bytes,size,resolved,h->load_policy,&s,&load_error)))return error;
+    if(!h->loader.modules[s].library){(void)w16_ldr_release(&h->loader,s);return 11;}
+    error=initialize_module(h,i,s);
+    if(error){if(!h->dying)(void)w16_host_release_module(h,i,s);return error;}
+    h->state[i].library_uses[s]++;*slot=s;return 0;
+}
+uint32_t w16_host_free_library(struct w16_host *h,unsigned i,uint32_t slot) {
+    if(!h || i>=W16_TASKS_MAX || slot>=W16_MODULES_MAX || current_task(h)!=(int)i)return 5;
+    if(!h->state[i].library_uses[slot])return 6;
+    h->state[i].library_uses[slot]--;return w16_host_release_module(h,i,slot);
+}
 /* MapLS/UnMapLS/MapSL (KERNEL32 and KERNEL.357-359; Wine 10.0
  * krnl386.exe16/selector.c). MapLS gives a 16:16 alias of a flat pointer:
  * a pointer below 64 KiB is returned as is (Wine: !HIWORD gives LOWORD);
@@ -1132,6 +1337,19 @@ uint32_t w16_host_map_sl(struct w16_host *h,uint32_t segptr) {
     uint32_t result=segptr>>16?flat_pointer(h,segptr):segptr;w16_host_native_leave(h,acquired);return result;
 }
 static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result);
+/* fx-pointprint c32: the user's own DIBENG.DLL in the Windows system directory (the only place Windows 9x loads a
+ * Known16DLL from), found through the loader's open callback; 1 with its bytes, 0 when there is none. */
+static int user_dibeng(struct w16_host *h,unsigned i,const uint8_t **bytes,uint32_t *size,char *resolved,uint32_t cap) {
+    char windows[W16_MODULE_PATH],system[W16_MODULE_PATH],file[W16_MODULE_PATH];const char *application,*search;
+    if(!h->loader.open)return 0;
+    w16_host_search_context(h,i,windows,system,&application,&search);
+    unsigned n=0;while(system[n])n++;
+    if(!n || n+13>=sizeof(file))return 0;
+    w16_copy(file,system,n);if(file[n-1]!='\\' && file[n-1]!='/')file[n++]='\\';
+    w16_copy(file+n,"DIBENG.DLL",11);
+    if(h->loader.open(h->loader.open_cookie,file,bytes,size,resolved,cap))return 0;
+    return *size>=64 && (*bytes)[0]=='M' && (*bytes)[1]=='Z';
+}
 static uint32_t load(struct w16_host *h,unsigned i,uint32_t name,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result) {
     char command[512];
     uint32_t error=guest_string(h,name,command,sizeof(command));if(error)return error;
@@ -1179,6 +1397,12 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
         if(pshow && !dos_exec){uint16_t words[2];if((error=memory(h,pshow>>16,pshow&65535,words,4,0)))return error;show=words[1];}
     }
     int builtin=builtin_name(h,path);
+    const uint8_t *bytes;uint32_t size;uint32_t policy=h->load_policy;
+    /* fx-pointprint c32: DIBENG is the builtin DIB engine unless the user installed Windows' own DIBENG.DLL from their
+     * media into the Windows system directory: a Known16DLL, loaded from that directory only (MSBASE.INF
+     * HKLM\...\SessionManager\Known16DLLs DIBENG.DLL), with its 32-bit segments admitted for that module alone. */
+    if(!execute && builtin>=0 && same_text(h->builtins[builtin].name,"DIBENG") && user_dibeng(h,i,&bytes,&size,resolved,sizeof(resolved)))
+        {policy|=W16_LDR_ALLOW_USE32;goto library;}
     if(!execute && builtin>=0){*result=0xff00u+(unsigned)builtin;return 0;}
     if(execute) {
         int extension=0;
@@ -1188,7 +1412,6 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
         }
         if(!extension){if(n+4>=sizeof(path))return 87;w16_copy(path+n,".EXE",5);}
     }
-    const uint8_t *bytes;uint32_t size;
     if(!h->loader.open)return 126;
     error=h->loader.open(h->loader.open_cookie,path,&bytes,&size,resolved,sizeof(resolved));if(error){*result=error<32?error:2;return 0;}
     uint32_t pe=size>=64?((uint32_t)bytes[60]|((uint32_t)bytes[61]<<8)|((uint32_t)bytes[62]<<16)|((uint32_t)bytes[63]<<24)):size;
@@ -1224,8 +1447,9 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
          * when the child's window has not appeared. */
         if(!error)w16_host_yield(h,0);
     } else {
+library:;
         struct w16_load_error load_error;uint32_t slot;
-        error=w16_ldr_load(&h->loader,bytes,size,resolved,h->load_policy,&slot,&load_error);
+        error=w16_ldr_load(&h->loader,bytes,size,resolved,policy,&slot,&load_error);
         if(!error){error=initialize_module(h,i,slot);if(error && !h->dying)(void)w16_host_release_module(h,i,slot);}
         if(!error)h->state[i].library_uses[slot]++;
         *result=error?(error<32?error:11):h->loader.modules[slot].handle;
@@ -1390,9 +1614,18 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         if((error=args(h,f,0,&pointer,4)))return error;
         if(!(pointer>>16)){value=pointer?pointer:t->module;break;}
         char name[W16_MODULE_PATH];if((error=guest_string(h,pointer,name,sizeof(name))))return error;
-        int b=builtin_name(h,name);
-        if(b>=0)value=0xff00u+(unsigned)b;
-        else {uint32_t slot;if(!w16_ldr_find_loaded(&h->loader,name,&slot))value=h->loader.modules[slot].handle;}
+        int b=builtin_name(h,name);uint32_t slot;
+        /* fx-pointprint c32: DIBENG is resident in Windows 9x from boot (SUBASE.INF: system.ini [boot] dibeng.drv=dibeng.dll;
+         * UNIDRV.DLL asks GetModuleHandle before LoadLibrary). The first question makes it resident here: the user's own
+         * DIBENG.DLL from the system directory when they installed one (load_command), else the builtin engine. */
+        if(b>=0 && same_text(h->builtins[b].name,"DIBENG")) {
+            char known[16];w16_copy(known,"DIBENG.DLL",11);
+            if(!w16_ldr_find_loaded(&h->loader,"DIBENG",&slot))value=h->loader.modules[slot].handle;
+            else if((error=load_command(h,i,known,0,0,0,1,&value)))return error;
+            else if(value<32)value=0;
+        }
+        else if(b>=0)value=0xff00u+(unsigned)b;
+        else if(!w16_ldr_find_loaded(&h->loader,name,&slot))value=h->loader.modules[slot].handle;
         break;
     }
     case 50: {
@@ -1595,6 +1828,24 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
                !h->ops.probe(h->cookie,linear,probe,write))value=1;
             length-=probe;offset=0;tile++;
             if(e->ordinal!=346 && e->ordinal!=347)break;
+        }
+        break;
+    }
+    /* fx-pointprint c31: KERNEL.354 GetAppCompatFlags (Wine 10.0 krnl386.exe16/task.c GetAppCompatFlags16: the task's
+     * compatibility flags, read from WIN.INI [Compatibility] when the task is made; 0 = the calling task; 0 for no task)
+     * and KERNEL.167 GetExpWinVer (Wine 10.0 krnl386.exe16/ne_module.c GetExpWinVer16: the NE header's expected Windows
+     * version of the module, 0 for no module). */
+    case 354: {
+        for(unsigned j=0;j<W16_TASKS_MAX;j++)
+            if((h->tasks[j].flags&W16_TASK_LIVE) && (word?h->tasks[j].handle==word:j==i)){value=h->tasks[j].compat;break;}
+        break;
+    }
+    case 167: {
+        for(unsigned slot=0;slot<W16_MODULES_MAX;slot++) {
+            const struct w16_module *m=&h->loader.modules[slot];
+            int match=m->state && m->image && word && m->handle==word;                 /* GetExePtr: an instance names its module */
+            for(unsigned k=0;m->state && m->image && word && !match && k<W16_TASKS_MAX;k++)match=m->instance[k]==word;
+            if(match){value=m->image->expected_version;break;}
         }
         break;
     }
@@ -1954,9 +2205,12 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
             goto dos3call;
         }
         if(e->implementation==(void *)kernel || e->implementation==(void *)winmem || e->implementation==(void *)drivers ||
-           e->implementation==(void *)thunks || e->implementation==(void *)win87em) {
+           e->implementation==(void *)thunks || e->implementation==(void *)win87em || e->implementation==(void *)spool ||
+           e->implementation==(void *)brute || e->implementation==(void *)dibeng) {
             uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):e->implementation==(void *)winmem?winmem(h,i,e):
-                e->implementation==(void *)thunks?thunks(h,i,e):e->implementation==(void *)win87em?win87em(h,i,e):drivers(h,i,e);
+                e->implementation==(void *)thunks?thunks(h,i,e):e->implementation==(void *)win87em?win87em(h,i,e):
+                e->implementation==(void *)spool?spool(h,i,e):e->implementation==(void *)brute?brute(h,i,e):
+                e->implementation==(void *)dibeng?dibeng(h,i,e):drivers(h,i,e);
             /* fx-is5win16: FatalExit/FatalAppExit end the task like INT 21h 4Ch. */
             if(!error && s->exiting && e->implementation==(void *)kernel && (e->ordinal==1 || e->ordinal==137))*done=1;
             return error?(h->dying?error:fail(h,i,"win16-kernel-service",error)):0;

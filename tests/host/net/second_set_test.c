@@ -424,8 +424,12 @@ static void test_second_admission(enum second_kind kind)
     if (kind == S_3COM) model_put(h.windows[4] + 6, 0xc00, 2);
     if (kind == S_RHINE) h.fixture.reg[8] = 0x1a;
     CHECK(second_attach(&h, &d) == -16 && !config_writes && !page_count && !d.touched);
-    second_setup(&h, &d, kind); g_boot.flags = 0;
+    /* fx-pirq: no route oracle; a function without a usable line is polled,
+     * one with a line attaches whatever the firmware profile. */
+    second_setup(&h, &d, kind); g_boot.flags = 0; functions[1].irq_line = 0xff;
     CHECK(!second_attach(&h, &d) && !d.irq_attached); CHECK(!netif_stop(&d));
+    second_setup(&h, &d, kind); g_boot.flags = 0;
+    CHECK(!second_attach(&h, &d) && d.irq_attached); CHECK(!netif_stop(&d));
     second_setup(&h, &d, kind); irq_add_fail = 1;
     CHECK(!second_attach(&h, &d) && d.running && !d.quarantined && !d.irq_attached);
     CHECK(!netif_stop(&d) && !page_count);

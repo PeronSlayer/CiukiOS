@@ -26,6 +26,7 @@ static uint32_t flags = 0x200;
 static unsigned schedules, yields, masks, unmasks, wakes;
 static void (*on_schedule)(void);
 static void (*on_yield)(void);
+static void (*on_sleep)(void); /* fx-safedisc round 2: runs after each task_sleep_ms */
 static bool masked[16];
 static irq_handler_t handlers[16];
 static struct task actor = { .id = 1, .state = T_RUNNING };
@@ -152,6 +153,7 @@ void task_sleep_ms(uint32_t ms)
 {
     CHECK(flags & 0x200);
     g_ticks += ms ? ms : 1;
+    if (on_sleep) on_sleep();
     if (survivor_started) {
         uint32_t *data = (uint32_t *)user_pages[0];
         data[0] += ms;
@@ -294,13 +296,52 @@ int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
     if (++cd_user_calls == cd_user_fail_at || dst < CD_USER_BASE || bytes > sizeof(cd_user) || dst - CD_USER_BASE > sizeof(cd_user) - bytes) return -EFAULT;
     memcpy(cd_user + (dst - CD_USER_BASE), src, bytes); return 0;
 }
+/* fx-safedisc round 4: an optional read-only window of the user model (a
+ * const data-out buffer); a range that needs write access must miss it. */
+static uint32_t cd_user_ro_base, cd_user_ro_bytes;
 bool ua_range(const struct uaddr *u, uint32_t address, uint32_t bytes, uint32_t prot)
 {
-    (void)u; (void)prot;
+    (void)u;
+    if ((prot & PROT_WRITE) && cd_user_ro_bytes && address < cd_user_ro_base + cd_user_ro_bytes && cd_user_ro_base < address + bytes)
+        return false;
     return address >= CD_USER_BASE && bytes <= sizeof(cd_user) && address - CD_USER_BASE <= sizeof(cd_user) - bytes;
 }
 int px_error(int e) { if (e == -FS_EQUARANTINED || e == -FS_EUCLEAN || e == -FS_ELOOP) return -EIO; return e; }
-#include "../../src/kernel/drivers/media_cd.c"
+/* A missing class-lock service is an observable parent regression, not a
+ * link failure in source-revision controls. Production builds stay strong. */
+extern int media_cd_removal_devctl(struct process *, struct storage *, uint32_t, uint32_t, bool) __attribute__((weak));
+extern int media_cd_file_devctl(struct file_description *,struct storage *,uint32_t,uint32_t,uint32_t) __attribute__((weak));
+extern void media_cd_description_close(struct file_description *) __attribute__((weak));
+extern int media_cd_class_devctl(struct process *,struct storage *,uint32_t,uint32_t,bool) __attribute__((weak));
+/* Regression controls select an unmodified historical driver without
+ * rewriting the fixture or the working tree's production source. */
+#ifndef ATA_MEDIA_CD_SOURCE
+#define ATA_MEDIA_CD_SOURCE "../../src/kernel/drivers/media_cd.c"
+#endif
+static bool r24_check_stream_lock;
+static unsigned r24_stream_lock_checks;
+static int r24_class_passthrough(struct ata_device *,const uint8_t *,unsigned,void *,uint32_t,bool,uint32_t,struct atapi_passthrough *);
+#define atapi_passthrough_full r24_class_passthrough
+#include ATA_MEDIA_CD_SOURCE
+#undef atapi_passthrough_full
+/* Pause at the real transport boundary, on both sides of command execution.
+ * A second scheduler task must not acquire the setter/restorer's mutex in
+ * either window; an unlocked old implementation fails without a data race. */
+static void r24_stream_contender(void){
+    CHECK(cd_removal_mutex.owner==g_current);
+    struct task *saved=g_current,contender={.id=99,.state=T_RUNNING};g_current=&contender;
+    bool acquired=kmutex_lock_until(&cd_removal_mutex,g_ticks);
+    CHECK(!acquired);if(acquired)kmutex_unlock(&cd_removal_mutex);
+    g_current=saved;r24_stream_lock_checks++;
+}
+static int r24_class_passthrough(struct ata_device *d,const uint8_t *c,unsigned length,void *buffer,
+                                 uint32_t bytes,bool out,uint32_t timeout,struct atapi_passthrough *result){
+    bool check=r24_check_stream_lock&&c[0]==0xb6;
+    if(check)r24_stream_contender();
+    int e=atapi_passthrough_full(d,c,length,buffer,bytes,out,timeout,result);
+    if(check)r24_stream_contender();
+    return e;
+}
 
 enum fault { GOOD, ERR, DF, BUSY, NO_DRQ, EXTRA_DRQ, NO_IRQ, BAD_IDENTIFY, BAD_FLUSH, SLOW_FLUSH, BAD_MULTIPLE,
              DMA_ERROR, DMA_ACTIVE, DMA_NO_BM_IRQ, DMA_MODE_ERROR, DMA_STUCK_MASTER, DMA_ERROR_NO_IRQ };
@@ -1623,6 +1664,99 @@ static void test_profile_optical_binding(void)
     d->atapi=true; g30_optical_enabled=true; CHECK(ata_device_get(0,0)==d); *d=saved; initialized=old_initialized; channels[0].quiescing=old_quiescing;
     puts("PASS G30B optical binding: disabled ATAPI stays in inventory, is not mounted, fixed disk unaffected");
 }
+/* fx-cardbus round 2: a PC Card ATA channel (ata_hotplug_*) on the fake
+ * device, as pata_pcmcia hands it over: the card's ports (not the legacy
+ * ones), discovery as at boot, pata_pcmcia's ghost slave never published,
+ * data through the block device, the PC Card stage's standby (FLUSH CACHE,
+ * STANDBY IMMEDIATE; IDLE IMMEDIATE and the standby timer after power),
+ * Stop (FLUSH CACHE first) and surprise removal (no command), and the slot
+ * rules (a boot-unused slot or one whose card left; never a bound one). */
+static void test_pccard_hotplug(void)
+{
+    struct fake f;
+    uint8_t buf[1024], expected[1024];
+    fresh(&f, false);
+    CHECK(ata_hotplug_init(&f.channel, 0, &fake_ops, &f, 0x300, 0x30e, 11) == 0);
+    CHECK(f.channel.hotplug && !f.channel.native && f.channel.base == 0x300 && f.channel.control == 0x30e);
+    CHECK(ata_hotplug_discover(&f.channel) == 1 && f.channel.devices[0].identified);
+    bool keep[2] = { true, true };
+    CHECK(ata_hotplug_start(&f.channel, keep) == 0);
+    struct blkdev *b = &f.channel.devices[0].block;
+    fill(expected, 0x1000, 2);
+    CHECK(b->read(b, 0x1000, 2, buf) == 0 && !memcmp(buf, expected, 1024) && f.command == 0x20);
+    CHECK(b->write(b, 0x1000, 2, buf) == 0 && f.command == 0x30);
+    CHECK(!ata_hotplug_irq(&f.channel));            /* nothing waited */
+    /* standby */
+    unsigned commands = f.commands;
+    CHECK(ata_hotplug_suspend(&f.channel) == 0 && f.channel.sleeping && f.command == 0xe0 && f.commands - commands == 2);
+    /* IDLE IMMEDIATE wakes it; this fake disk has no Power Management
+     * feature set (IDENTIFY word 82 bit 3), so no standby timer follows */
+    CHECK(!f.channel.devices[0].power_mgmt);
+    CHECK(ata_hotplug_resume(&f.channel) == 0 && !f.channel.sleeping && f.command == 0xe1);
+    CHECK(b->read(b, 0x1000, 2, buf) == 0 && !memcmp(buf, expected, 1024));
+    /* Stop: FLUSH CACHE, then nothing */
+    commands = f.commands;
+    ata_hotplug_remove(&f.channel, false);
+    CHECK(f.commands - commands == 1 && f.command == 0xe7);
+    CHECK(f.channel.stopped && f.channel.hotplug_free && b->quarantined && b->read(b, 0x1000, 1, buf) != 0);
+    CHECK(f.commands - commands == 1);
+    /* surprise removal: no command at all */
+    fresh(&f, false);
+    CHECK(ata_hotplug_init(&f.channel, 0, &fake_ops, &f, 0x300, 0x30e, 11) == 0);
+    CHECK(ata_hotplug_discover(&f.channel) == 1 && ata_hotplug_start(&f.channel, keep) == 0);
+    commands = f.commands;
+    ata_hotplug_remove(&f.channel, true);
+    CHECK(f.commands == commands && f.channel.hotplug_free);
+    /* A caller still holds a completed request. Removal retains the
+     * channel (and hence its platform context) until that reference ends. */
+    fresh(&f, false);
+    CHECK(ata_hotplug_init(&f.channel, 0, &fake_ops, &f, 0x300, 0x30e, 11) == 0);
+    CHECK(ata_hotplug_discover(&f.channel) == 1 && ata_hotplug_start(&f.channel, keep) == 0);
+    f.channel.requests.requests = 1;
+    commands = f.commands;
+    ata_hotplug_remove(&f.channel, true);
+    CHECK(f.commands == commands && f.channel.stopped && !f.channel.hotplug_free && f.channel.port_ctx == &f);
+    f.channel.requests.requests = 0;
+    ata_hotplug_remove(&f.channel, true);
+    CHECK(f.channel.hotplug_free && f.commands == commands);
+    /* a CompactFlash adapter without slave decode: the same card answers as
+     * master and slave; pata_pcmcia's set_mode drops the slave */
+    fresh(&f, false);
+    f.kind[1] = DISK;
+    CHECK(ata_hotplug_init(&f.channel, 0, &fake_ops, &f, 0x300, 0x30e, 11) == 0);
+    CHECK(ata_hotplug_discover(&f.channel) == 2);
+    bool master_only[2] = { true, false };
+    CHECK(ata_hotplug_start(&f.channel, master_only) == 0);
+    CHECK(!f.channel.devices[0].block.quarantined && f.channel.devices[1].block.quarantined);
+    bool none[2] = { false, false };
+    ata_hotplug_remove(&f.channel, true);
+    fresh(&f, false);
+    CHECK(ata_hotplug_init(&f.channel, 0, &fake_ops, &f, 0x300, 0x30e, 11) == 0);
+    CHECK(ata_hotplug_discover(&f.channel) == 1 && ata_hotplug_start(&f.channel, none) == -FS_ENOENT);
+    ata_hotplug_remove(&f.channel, true);
+    /* slots: one the boot scan left empty is taken, a bound one never */
+    bool was = initialized;
+    initialized = true;
+    struct ata_channel saved[ATA_CHANNELS];
+    memcpy(saved, channels, sizeof(saved));
+    for (unsigned i = 0; i < ATA_CHANNELS; i++) {
+        channel_init(&channels[i], i, &fake_ops, &f);
+        channels[i].native = i < 2;               /* the legacy pair */
+        channels[i].stopped = i >= 2;
+        if (i == 2) channels[i].claims[0] = 7;    /* an add-in that failed with a claim */
+    }
+    CHECK(ata_hotplug_slot() == 3 && channels[3].hotplug && !channels[3].hotplug_free);
+    CHECK(ata_hotplug_slot() == 4);
+    channels[3].hotplug_free = true;
+    CHECK(ata_hotplug_slot() == 3);
+    for (unsigned i = 4; i < ATA_CHANNELS; i++) channels[i].hotplug = true, channels[i].hotplug_free = false;
+    channels[3].hotplug_free = false;
+    CHECK(ata_hotplug_slot() == -FS_EBUSY);
+    CHECK(ata_hotplug_channel(3) == &channels[3] && !ata_hotplug_channel(ATA_CHANNELS));
+    memcpy(channels, saved, sizeof(saved));
+    initialized = was;
+    printf("ata pccard hot-plug: %s\n", failures ? "FAIL" : "PASS");
+}
 int main(int argc, char **argv)
 {
     struct ata_buffers *bootmap_backing=ata_storage;
@@ -1631,14 +1765,23 @@ int main(int argc, char **argv)
     CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
     ata_storage=bootmap_backing;
     if (argc == 2) {
+        if(!strncmp(argv[1],"r28-",4)){test_packet_r28(argv[1]+4);return failures?1:0;}
+        if(!strcmp(argv[1],"r27-timing")){test_packet_spinup();return failures?1:0;}
+        if(!strncmp(argv[1],"r24-",4)){test_media_cd_r24(argv[1]+4);return failures?1:0;}
+        if(!strcmp(argv[1],"r23-class")){test_media_cd_r23();return failures?1:0;}
+        if(!strncmp(argv[1],"r19-",4)) {
+            test_media_cd_r19(argv[1]+4);
+            return failures ? 1 : 0;
+        }
         if(!strcmp(argv[1],"power-device"))test_standby_timer();
         else if(!strcmp(argv[1],"ataerr"))test_ataerr();
+        else if(!strcmp(argv[1],"pccard"))test_pccard_hotplug();   /* fx-cardbus round 2 */
         else if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);
         else test_ata_chipset(argv[1]);
         return failures ? 1 : 0;
     }
     test_sata_pata_handoff(); test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
-    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_atapi_dma();
+    test_storage_cache_faults(); test_packets(); test_packet_r28("read12"); test_packet_r28("stale-sense"); test_packet_r28("valid-sense"); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_media_cd_r23();test_media_cd_r24("report-key");test_media_cd_r24("stream-lock"); test_media_cd_scsi(); test_media_cd_scsi_admin(); test_atapi_dma();
     test_dma(); test_f192(); test_constant_pic_masks(); test_emergency_recorder(); test_standby_timer(); test_profile_optical_binding();
     test_ataerr();
     printf("ata/blkpart host tests: %s (waits=%u wakes=%u yields=%u)\n",

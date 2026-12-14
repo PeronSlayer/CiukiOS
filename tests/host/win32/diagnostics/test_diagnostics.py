@@ -61,4 +61,5 @@ class DiagnosticTests(unittest.TestCase):
         r=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
         self.assertIn('PASS AV/divide',r.stdout)
+        self.assertIn('PASS wine records',r.stdout)   # fx-oopcom
         (ROOT/'build/codex/f5-16-diagnostic-cases.log').write_text(r.stdout)

@@ -34,6 +34,7 @@ def definitions(objects):
 
 class IntelBufmgr(unittest.TestCase):
     def test_native(self):
+        run(['python3', '-B', VIDEO / 'xddx/drm_legacy_generate.py', '--check'])
         folder = ROOT / 'build/host'; folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='intel-bufmgr-', dir=folder) as temp:
             out = Path(temp); objects = []

@@ -536,6 +536,14 @@ int rk_layer_gem_close(struct linuxdrm_file *lf, unsigned int handle)
     struct drm_gem_close c = {.handle = handle};
     return layer_ioctl(lf, DRM_IOCTL_GEM_CLOSE, &c);
 }
+/* DROP_MASTER/SET_MASTER carry no argument (_IO); a byte stands for it. */
+int rk_layer_drop_master(struct linuxdrm_file *lf) { unsigned char none = 0; return layer_ioctl(lf, DRM_IOCTL_DROP_MASTER, &none); }
+int rk_layer_set_master(struct linuxdrm_file *lf) { unsigned char none = 0; return layer_ioctl(lf, DRM_IOCTL_SET_MASTER, &none); }
+int rk_layer_create_lease(struct linuxdrm_file *lf)
+{
+    struct drm_mode_create_lease l = {0};
+    return layer_ioctl(lf, DRM_IOCTL_MODE_CREATE_LEASE, &l);
+}
 
 /* Round 7 (the AGP re-bind of fx-gpuplat N8): the object validated into
  * the placement of `domain` (radeon_ttm_placement_from_domain +

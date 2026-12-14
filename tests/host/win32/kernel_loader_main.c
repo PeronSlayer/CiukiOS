@@ -298,7 +298,7 @@ static int store_test(void) {
     struct w32_file manifest;
     CHECK(w32_ciuki_store(&loader,&manifest));
     /* Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help. */
-    CHECK(loader.builtin_count==60); /* fx-inst-sysfacts shfolder.dll (the 60th; real list counted from the store on 2026-11-18); fx-inst-msi msihnd (Windows Installer 2.0 identity) and the absent-DLL stubs sxs, imagehlp; fx-beta-glu GLU; fx-bc-mm mediaobj/quartz; fx-bc-nw1 mpr; fx-bc-nw3 netapi32; fx-tapi tapi32; fx-bc-net7 round 4 wab32 */
+    CHECK(loader.builtin_count==61); /* fx-safedisc round 1 wnaspi32.dll, appended last (the 61st; the store's builtin-store.json counted 2026-12-08); fx-inst-sysfacts shfolder.dll (the 60th; real list counted from the store on 2026-11-18); fx-inst-msi msihnd (Windows Installer 2.0 identity) and the absent-DLL stubs sxs, imagehlp; fx-beta-glu GLU; fx-bc-mm mediaobj/quartz; fx-bc-nw1 mpr; fx-bc-nw3 netapi32; fx-tapi tapi32; fx-bc-net7 round 4 wab32 */
     struct w32_module *main;
     CHECK(!w32_ciuki_start(&loader,&host.peb,"/builtin-import.exe","","C:\\","\0\0",&main));
     struct w32_module *core=w32_ldr_module(&loader,"ntdll.dll");
@@ -461,6 +461,43 @@ static int unicode_paths(void) {
     CHECK(FreeLibrary(h));w32_ldr_shutdown(&loader);RtlDestroyHeap(host.peb.ProcessHeap);host.peb.ProcessHeap=0;
     puts("PASS kernel32 ACP1252 UTF8 module path round trip");return 0;
 }
+/* fx-commitwait round 2 (review item 9): a DLL load the kernel refuses for
+ * commitment fails with ERROR_NOT_ENOUGH_MEMORY (8), as Windows' LoadLibrary
+ * does, not ERROR_BAD_EXE_FORMAT (193): the kernel's status crosses the SDK
+ * loader services (image()). The image section (MM_USER_SHARED) is refused
+ * while the loader's own metadata is admitted. Uncached: the image section
+ * at the first load. Cached (W32_MODEL_IMAGE_CACHE): the trial's case, the
+ * relocated clone of a DLL whose preferred base is taken. Then a pagefile
+ * that can grow admits the same load. */
+extern unsigned w32_kernel_model_commit_sections(long long, long long);
+static int commit_memory(const char *dll) {
+    struct w32_loader loader;w32_ldr_init(&loader,&host.services,&host.peb);w32_ldr_bind(&loader);
+    CHECK(w32_ldr_thread_attach(&loader,&host.teb));
+    int cached=getenv("W32_MODEL_IMAGE_CACHE")!=0;
+    void *hold=0;
+    if(cached){
+        /* The pristine section is built at the first (admitted) load; the
+         * second finds its preferred base taken and needs a relocated copy. */
+        HANDLE first=LoadLibraryA(dll);CHECK(first&&(uintptr_t)first==0x10000000u);CHECK(FreeLibrary(first));
+        hold=host.services.map(host.services.opaque,0x10000000u,0x10000,1);CHECK(hold==(void *)0x10000000u);
+    }
+    unsigned growths=w32_kernel_model_commit_sections(0,0);
+    SetLastError(0);
+    HANDLE h=LoadLibraryA(dll);
+    DWORD error=GetLastError();
+    printf("COMMIT_MEMORY %s refused module=%p error=%u\n",cached?"cached":"uncached",h,error);
+    CHECK(!h&&error==8);
+    w32_kernel_model_commit_sections(0,4096);
+    h=LoadLibraryA(dll);
+    unsigned grown=w32_kernel_model_commit_sections(-1,0)-growths;
+    printf("COMMIT_MEMORY %s grown module=%p growths=%u\n",cached?"cached":"uncached",h,grown);
+    CHECK(h&&grown==1&&(!cached||(uintptr_t)h!=0x10000000u));
+    CHECK(FreeLibrary(h));
+    if(hold)host.services.unmap(host.services.opaque,hold,0x10000);
+    w32_ldr_shutdown(&loader);RtlDestroyHeap(host.peb.ProcessHeap);host.peb.ProcessHeap=0;
+    puts("PASS fx-commitwait LoadLibrary: a refused commitment is ERROR_NOT_ENOUGH_MEMORY (8), loaded after growth");
+    return 0;
+}
 /* fx-is5win16b: a Windows NE (an InstallShield 5 stub) launched through
  * the real CreateProcess transaction starts the Win16 host; the real
  * ntdll start then binds the host's main module from that process's own
@@ -562,6 +599,11 @@ int main(int argc, char **argv) {
         host.services.diagnostic(0,"lookup","fixture.dll","invalid symbol");
         char long_name[200];for(unsigned i=0;i<sizeof(long_name)-1;i++)long_name[i]='x';long_name[199]=0;
         host.services.diagnostic(0,"lookup","fixture.dll",long_name);
+        /* fx-safedisc round 10: the temporary modules a protection loader
+         * writes (~df394b.tmp: GetTempFileName with the prefix "~df") are
+         * names, not encoding errors. */
+        host.services.diagnostic(0,"library","C:\\Temp\\~df394b.tmp","load");
+        host.services.diagnostic(0,"lookup","~df394b.tmp","Setup");
         w32_kernel_model_finish();return 0;
     }
     if(!w32_strcmp(argv[2],"diagnostics")){
@@ -600,6 +642,7 @@ int main(int argc, char **argv) {
                  : !w32_strcmp(argv[2], "kernel32-startup") ? dialogs_startup(W32_KERNEL32_PATH, W32_KERNEL32_RESULT_VA)
                  : !w32_strcmp(argv[2], "gl-startup") ? dialogs_startup(W32_GL_PATH, W32_GL_RESULT_VA)
                  : !w32_strcmp(argv[2], "unicode-paths") ? unicode_paths()
+                 : !w32_strcmp(argv[2], "commit-memory") ? commit_memory(argv[3])
                  : !w32_strcmp(argv[2], "runtime")   ? runtime()
                  : !w32_strcmp(argv[2], "startup") ? startup()
                  : !w32_strcmp(argv[2], "store") ? store_test()

@@ -85,9 +85,12 @@ I/O, no allocation, no clock reads), host-tested on its own.
   servers' usual default), 0 never, otherwise 1 s - 600 s. Critical never
   expires (owner-approved N1, kept on 2026-11-21 when fx-areafix2 proposed
   the 10-30 s balloon clamp for every panel). Each panel counts its own
-  time; the time does not run while the pointer is over that panel, nor
-  while the user is idle (no input for 30 s, as Windows does not count an
-  absent user's time). Win32 balloons keep their 10-30 s timeout. An
+  time; the time does not run while the pointer is over that panel. Owner
+  decision 2026-12-02 (upd13c): the time also runs while the desktop sees no
+  input; the earlier pause after 30 s without input (Windows balloons do not
+  count an absent user's time) kept CiukiGram panels on screen while he read
+  without touching the mouse and during full-screen games, whose input does
+  not reach the desktop. Win32 balloons keep their 10-30 s timeout. An
   expired panel stays in the history; a transient progress panel replaced
   by its result (ScanDisk) puts the result in the history, and the result
   gets the default timeout (the upd12j ScanDisk result inherited its

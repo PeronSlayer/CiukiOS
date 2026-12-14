@@ -11,6 +11,7 @@
  * lib-downloads, lib-empty (the Library panel on each page and empty), lib-move (bookmarks with a
  * row cut and a drag over a folder).
  * The language comes from the environment (LC_MESSAGES, CIUKI_LOCALE_DIR). */
+#include "../desktop/present_stub.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -345,7 +346,7 @@ static void unit_library(void)
 	/* state names */
 	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_SAVED), "Saved"));
 	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_FAILED), "Failed"));
-	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_CANCELLED), "Cancelled"));
+	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_CANCELLED), "Canceled"));
 	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_RUNNING), "Downloading") && !strcmp(ciuki_download_state_name(CIUKI_DL_READY), "Ready to save"));
 	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_FLUSHING), "Saving"));
 	assert(!ciuki_download_live(CIUKI_DL_SAVED) && !ciuki_download_live(CIUKI_DL_FAILED) && !ciuki_download_live(CIUKI_DL_CANCELLED));

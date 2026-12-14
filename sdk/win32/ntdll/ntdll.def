@@ -4,6 +4,7 @@ LIBRARY ntdll.dll
 EXPORTS
     RtlInitializeCriticalSection
     RtlInitializeCriticalSectionAndSpinCount
+    RtlInitializeCriticalSectionEx
     RtlDeleteCriticalSection
     RtlEnterCriticalSection
     RtlLeaveCriticalSection
@@ -66,6 +67,12 @@ EXPORTS
     LdrFindResourceDirectory_U
     NtQueryDefaultUILanguage
     NtQueryInstallUILanguage
+    NtQueryInformationProcess
+    ZwQueryInformationProcess=NtQueryInformationProcess
+    NtQuerySystemInformation
+    ZwQuerySystemInformation=NtQuerySystemInformation
+    NtSetInformationThread
+    ZwSetInformationThread=NtSetInformationThread
     w32_set_ui_languages
     LdrAccessResource
     RtlImageNtHeader
@@ -97,6 +104,7 @@ EXPORTS
     w32_put16
     w32_put32
     w32_diag
+    w32_trace_begin
     w32_builtin_version
     w32_ldr_authored_ddraw
     w32_terminate

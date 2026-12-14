@@ -54,7 +54,8 @@ int main(void) {
     struct render3d_service *s=calloc(1,sizeof(*s));assert(s);
     s->backend=&backend;s->device=&d;s->generation=7;s->admission=true;s->heap_first=0x100000;s->heap_end=0x1000000;
     s->host=(struct render3d_host){.ctx=&m,.alloc=allocate,.free=deallocate};
-    struct fb_device fb={.width=640,.height=480,.generation=7};struct ciuki_drm_info info;
+    /* fx-d3d89 round 4: the screen has the depth the client opens with (drm.c refuses another at OPEN). */
+    struct fb_device fb={.width=640,.height=480,.bpp=32,.generation=7};struct ciuki_drm_info info;
     struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,.generation=7,
         .width=640,.height=480,.format=32,.levels=24,.bytes=sizeof(info)};
     assert(drm_dispatch(s,10,&a,&info,sizeof(info),&fb,false)==-13 && !m.allocations);

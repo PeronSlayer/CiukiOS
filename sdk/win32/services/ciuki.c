@@ -121,7 +121,7 @@ static int open_image(void *o, const char *path, struct w32_file *f) {
     *f = (struct w32_file){(void *)(uintptr_t)a.address, a.bytes, (void *)(uintptr_t)a.address, a.source};
     return 1;
 }
-static void *image(void *o, const struct w32_file *f, uint32_t at, int exact, int builtin) {
+static void *image(void *o, const struct w32_file *f, uint32_t at, int exact, int builtin, uint32_t *status) {
     (void)o;
     struct ciuki_w32_loader_args a = {.header = header(W32_LOADER, sizeof(a)),
                                       .action = W32_LDR_IMAGE,
@@ -132,7 +132,10 @@ static void *image(void *o, const struct w32_file *f, uint32_t at, int exact, in
                                                ((builtin & 1) ? W32_LDR_BUILTIN : 0) |
                                                ((builtin & 2) ? W32_LDR_DATAFILE : 0) |
                                                (f->file_size ? W32_LDR_CACHED : 0)};
-    return w32_ciuki_call(&a, sizeof(a)) ? 0 : (void *)(uintptr_t)a.address;
+    uint32_t result = (uint32_t)w32_ciuki_call(&a, sizeof(a));
+    if (status)
+        *status = result;
+    return result ? 0 : (void *)(uintptr_t)a.address;
 }
 static uint32_t tid(void *o) {
     (void)o;
@@ -185,7 +188,8 @@ static void diagnostic(void *o, const char *event, const char *module, const cha
             for (const unsigned char *p=(const void *)tokens[i]; *p; p++, n++)
                 if (!((*p>='a'&&*p<='z') || (*p>='A'&&*p<='Z') ||
                       (*p>='0'&&*p<='9') || *p=='.' || *p=='_' || *p=='-' ||
-                      *p=='@' || *p=='?' || *p=='$' || *p==':' || *p=='#')) valid=0;
+                      *p=='@' || *p=='?' || *p=='$' || *p==':' || *p=='#' ||
+                      *p=='~')) valid=0;   /* fx-safedisc round 10: ~df394b.tmp */
             if (n >= (i ? 128u : 64u)) valid=0;
         }
         if (valid && w32_strlen(event)+w32_strlen(base)+w32_strlen(detail)+15 >= sizeof(a.payload)) valid=0;
@@ -228,6 +232,7 @@ static int fingerprint(void *o,struct w32_shim_identity *id){
         int32_t status=w32_ciuki_call(&a,sizeof(a));
         if(!status){
             id->checksum=attributes->pe_checksum;id->attributes|=W32_SHIM_ID_CHECKSUM;
+            if(attributes->flags&W32_COMPAT_SAFEDISC2)id->attributes|=W32_SHIM_ID_SAFEDISC2; /* fx-safedisc round 4 */
             if(attributes->flags&W32_COMPAT_HAS_VERSION)
                 w32_shim_version_info(attributes->version,attributes->version_bytes<=W32_COMPAT_VERSION_BYTES?attributes->version_bytes:0,id);
         }else if((uint32_t)status==0xC0000006u)ok=0; /* STATUS_IN_PAGE_ERROR */

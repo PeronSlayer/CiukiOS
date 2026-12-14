@@ -1,6 +1,7 @@
 /* Process parameters are the source of environment and command-line state.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+extern void k32_protect_hex(const char *, unsigned, ...) __attribute__((weak));
 static WCHAR *owned_env;
 static DWORD owned_bytes;
 static struct w32_process_parameters *params(void) {
@@ -29,7 +30,7 @@ static DWORD env_size(const WCHAR *s) {
     }
   return n + 1 + (n == 0);
 }
-DWORD W32API k32_environment_w(const WCHAR *name, WCHAR *out, DWORD cap) {
+static DWORD environment_w(const WCHAR *name, WCHAR *out, DWORD cap) {
   if (!name || !*name) {
     SetLastError(87);
     return 0;
@@ -70,6 +71,12 @@ DWORD W32API k32_environment_w(const WCHAR *name, WCHAR *out, DWORD cap) {
   w32_copy(out, value, (len + 1) * 2);
   RtlLeaveCriticalSection(lock);
   return len;
+}
+DWORD W32API k32_environment_w(const WCHAR *name, WCHAR *out, DWORD cap) {
+  DWORD result=environment_w(name,out,cap);
+  /* Neither the variable's name nor its contents enter the record. */
+  if (k32_protect_hex) k32_protect_hex("GetEnvironmentVariable", 2, "result", result, "lasterror", GetLastError());
+  return result;
 }
 DWORD W32API GetEnvironmentVariableA(const char *name, char *out, DWORD cap) {
   WCHAR key[260];
@@ -216,6 +223,7 @@ WCHAR *W32API GetEnvironmentStringsW(void) {
   RtlLeaveCriticalSection(lock);
   if (!allocation)
     SetLastError(8);
+  if (k32_protect_hex) k32_protect_hex("GetEnvironmentStrings", 2, "chars", n, "ok", (DWORD)(allocation != 0));
   return allocation ? (void *)(allocation + 1) : 0;
 }
 BOOL W32API FreeEnvironmentStringsW(WCHAR *s) {
@@ -258,5 +266,7 @@ char *W32API GetCommandLineA(void) {
                           (int)n, 0, 0);
   }
   RtlLeaveCriticalSection(lock);
+  if (k32_protect_hex) k32_protect_hex("GetCommandLine", 2, "chars", (DWORD)(params()->CommandLine.Length / 2),
+                                   "ok", (DWORD)(command != 0));
   return command;
 }

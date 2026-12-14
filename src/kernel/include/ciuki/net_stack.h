@@ -42,6 +42,9 @@ int net_resolve_query(struct process *, struct ciuki_resolve_query *, const char
 void net_resolve_process_exit(struct process *);
 uint32_t *net_socket_flags(struct proc_object *);
 bool net_socket_object(struct proc_object *);
+/* Consumes a detached descriptor's reference; final IPv4 UDP close waits
+ * for transport deletion. Call without the short publication lock held. */
+int net_socket_close_wait_udp(struct proc_object *);
 int32_t net_socket_call(struct trap_frame *);
 int32_t net_socket_rw(struct process *, int, uint32_t, uint32_t, bool);
 int net_socket_create(struct process *, int, int, int);
@@ -61,6 +64,9 @@ int net_socket_io(struct process *, int, void *, unsigned, unsigned,
                   struct ciuki_sockaddr_in *, bool, const struct net_socket_ref *);
 int net_socket_receive(struct process *, int, void *, unsigned, unsigned,
                        struct ciuki_sockaddr_in *, const struct net_socket_ref *, unsigned *);
+/* fx-q3fps30: nonblocking datagram receives answered -EAGAIN by the caller
+ * (nothing queued), and receives handed to the socket worker. */
+void net_socket_receive_stats(uint64_t *empty, uint64_t *worker);
 int net_socket_shutdown(struct process *, int, unsigned, const struct net_socket_ref *);
 int net_socket_name(struct process *, int, unsigned, struct ciuki_sockaddr_in *, const struct net_socket_ref *);
 int net_socket_option(struct process *, int, unsigned, int, int, void *, unsigned *, const struct net_socket_ref *);

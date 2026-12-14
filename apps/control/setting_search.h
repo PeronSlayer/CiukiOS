@@ -4,40 +4,40 @@
 #define CIUKI_CONTROL_SETTING_SEARCH_H
 struct cp_setting_name { int page; const char *names; };
 static const struct cp_setting_name cp_setting_search[] = {
-    {CP_ACCESS, "%s is not an Accessibility Wizard settings file, or it is damaged. | %s non è un file di impostazioni dell'Accesso facilitato guidato oppure è danneggiato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "%s is not an Accessibility Wizard settings file, or it is damaged. | %s non è un file di impostazioni dell'Impostazione guidata Accesso facilitato oppure è danneggiato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "%u minutes | %u minuto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "%u times | %u volta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "%u%% of the screen | %u%% dello schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "< Back | < Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Acceleration: | Accelerazione:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Acceptance delay: | Ritardo accettazione:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Accessibility Options | Opzioni Accessibilità"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Accessibility Options | Accesso facilitato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Accessibility Wizard | Accesso facilitato guidato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Accessibility Wizard... | Accesso facilitato guidato..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Accessibility Wizard: Automatic Time-out | Accesso facilitato guidato: disattivazione automatica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Accessibility Wizard: Display Color Settings | Accesso facilitato guidato: colori dello schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Accessibility Wizard: Display Settings | Accesso facilitato guidato: impostazioni dello schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Accessibility Wizard: Finished | Accesso facilitato guidato: completato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Accessibility Wizard: Keyboard | Accesso facilitato guidato: tastiera"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Accessibility Wizard: Mouse | Accesso facilitato guidato: mouse"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Accessibility Wizard: Set Wizard Options | Accesso facilitato guidato: opzioni della procedura"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Accessibility Wizard: SoundSentry and ShowSounds | Accesso facilitato guidato: Segnali visivi e Mostra suoni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Accessibility Wizard: Text Size | Accesso facilitato guidato: dimensioni del testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Accessibility Wizard: Automatic Time-out | Impostazione guidata Accesso facilitato: disattivazione automatica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Accessibility Wizard: Display Color Settings | Impostazione guidata Accesso facilitato: colori dello schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Accessibility Wizard: Display Settings | Impostazione guidata Accesso facilitato: impostazioni dello schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Accessibility Wizard: Finished | Impostazione guidata Accesso facilitato: completato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Accessibility Wizard: Keyboard | Impostazione guidata Accesso facilitato: tastiera"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Accessibility Wizard: Mouse | Impostazione guidata Accesso facilitato: mouse"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Accessibility Wizard: Set Wizard Options | Impostazione guidata Accesso facilitato: opzioni della procedura"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Accessibility Wizard: SoundSentry and ShowSounds | Impostazione guidata Accesso facilitato: Segnali visivi e Mostra suoni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Accessibility Wizard: Text Size | Impostazione guidata Accesso facilitato: dimensioni del testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Automatic reset | Ripristino automatico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Baud rate: | Velocità in baud:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Beep when keys pressed or accepted | Emetti un segnale alla pressione o accettazione dei tasti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Change the font size to the text size you chose | Cambia le dimensioni dei caratteri in quelle scelte"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Changes are pending. Choose Apply to save. | Modifiche in sospeso. Scegliere Applica per salvarle."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Choose a colour scheme: | Scegliere una combinazione di colori:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Choose a color scheme: | Scegliere una combinazione di colori:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Choose a high contrast scheme: | Scegliere una combinazione a contrasto elevato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Choose a mouse pointer: | Scegliere un puntatore del mouse:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Choose the display settings that make the screen easier to read: | Scegliere le impostazioni che rendono lo schermo più leggibile:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Choose the serial port and the baud rate of your SerialKey device: | Scegliere la porta seriale e la velocità in baud del dispositivo SerialKey:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Choose the serial port and the baud rate of your SerialKey device: | Scegliere la porta seriale e la velocità in baud della periferica alternativa:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Choose the warning for sounds from programs and windowed DOS programs: | Scegliere l'avviso per i suoni dei programmi e dei programmi DOS in finestra:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Colours | Colori"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Colors | Colori"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Ctrl speed-up: | Accelerazione CTRL:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Default colour scheme | Combinazione di colori predefinita"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Default color scheme | Combinazione di colori predefinita"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Display | Schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Do you want programs to show captions for the speech and sounds they make (ShowSounds)? | Fare in modo che i programmi mostrino didascalie per il parlato e i suoni (Mostra suoni)?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Do you want to hear a tone when pressing Caps Lock, Num Lock or Scroll Lock (ToggleKeys)? | Emettere un segnale alla pressione di BLOC MAIUSC, BLOC NUM o BLOC SCORR (Segnali acustici)?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -73,7 +73,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Idle time: | Tempo di inattività:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Ignore quick keystrokes and slow down the repeat rate (SlowKeys and RepeatKeys) | Ignora le battiture rapide e rallenta la ripetizione (SlowKeys e RepeatKeys)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Ignore repeated keystrokes (BounceKeys) | Ignora le battiture ripetute (BounceKeys)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Invert colours | Inverti colori"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Invert colors | Inverti colori"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Keyboard | Tastiera"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Large pointers use the bigger drawings; inverted ones swap black and white. | I puntatori grandi usano disegni più ampi; quelli invertiti scambiano il nero e il bianco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Large text (120 dpi) | Testo grande (120 dpi)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -81,15 +81,15 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Left-handed | Mancini"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Load the accessibility settings saved in %s? | Caricare le impostazioni di accesso facilitato salvate in %s?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Magnification level: | Livello di ingrandimento:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Magnifier enlarges part of the screen in a panel along its top or bottom edge. | Lente di ingrandimento ingrandisce una parte dello schermo in un riquadro lungo il bordo superiore o inferiore."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Magnifier | Lente di ingrandimento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Magnifier enlarges part of the screen in a panel along its top or bottom edge. | Magnifier ingrandisce una parte dello schermo in un riquadro lungo il bordo superiore o inferiore."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Magnifier | Magnifier"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Make a sound when turning a setting on or off | Emetti un suono all'attivazione o disattivazione di un'opzione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Make a sound | Emetti un suono"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Make sounds when modifier key is pressed | Emetti suoni alla pressione di un tasto di modifica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Medium | Medio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Mouse pointer | Puntatore del mouse"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Mouse | Mouse"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "MouseKeys | Tasti per mouse"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "MouseKeys | Controllo puntatore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Next > | Avanti >"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "No keyboard repeat | Nessuna ripetizione dei tasti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "No | No"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -109,13 +109,13 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Scheme | Combinazione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Select the statements that apply to you: | Selezionare le affermazioni che si applicano al proprio caso:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Serial port: | Porta seriale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "SerialKey devices allow alternative access to keyboard and mouse features. | I dispositivi SerialKey consentono un accesso alternativo alle funzioni della tastiera e del mouse."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "SerialKey devices | Dispositivi SerialKey"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "SerialKey devices allow alternative access to keyboard and mouse features. | Le periferiche alternative consentono un accesso alternativo alle funzioni della tastiera e del mouse."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "SerialKey devices | Periferica alternativa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Settings for FilterKeys | Impostazioni di Filtro tasti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Settings for High Contrast | Impostazioni di Contrasto elevato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Settings for Magnifier | Impostazioni di Lente di ingrandimento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Settings for Magnifier | Impostazioni di Magnifier"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Settings for MouseKeys | Impostazioni di Controllo puntatore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Settings for SerialKeys | Impostazioni di SerialKey"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Settings for SerialKeys | Impostazioni di Periferica alternativa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Settings for SoundSentry | Impostazioni di Segnali visivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Settings for StickyKeys | Impostazioni di Tasti permanenti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Settings for ToggleKeys | Impostazioni di Segnali acustici"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -130,9 +130,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Sound | Suono"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "SoundSentry | Segnali visivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "StickyKeys | Tasti permanenti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Support SerialKey devices | Supporta dispositivi SerialKey"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Support SerialKey devices | Supporta Periferica alternativa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "The accessibility settings were saved. | Le impostazioni di accesso facilitato sono state salvate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "The device sends GIDEI commands. While SerialKeys is on, the port is not available to other programs; three NUL characters reset the device link to 300 baud. | Il dispositivo invia comandi GIDEI. Mentre SerialKey è attivo la porta non è disponibile per altri programmi; tre caratteri NUL riportano il collegamento a 300 baud."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "The device sends GIDEI commands. While SerialKeys is on, the port is not available to other programs; three NUL characters reset the device link to 300 baud. | La periferica invia comandi GIDEI. Mentre Periferica alternativa è attiva la porta non è disponibile per altri programmi; tre caratteri NUL riportano il collegamento a 300 baud."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "The scheme applies to the desktop, the Control Panel and every program that follows the system theme. | La combinazione si applica al desktop, al Pannello di controllo e a tutti i programmi che seguono il tema di sistema."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "The settings file could not be saved. | Impossibile salvare il file delle impostazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "This wizard helps you configure CiukiOS for your vision, hearing and mobility needs. Click the smallest text you can read: | Questa procedura consente di configurare CiukiOS in base alle esigenze di vista, udito e mobilità. Fare clic sul testo più piccolo che si riesce a leggere:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -142,18 +142,18 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Tracking: | Rilevamento:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Turn StickyKeys off if two keys are pressed at once | Disattiva Tasti permanenti se si premono due tasti insieme"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Turn off accessibility features after idle for: | Disattiva le opzioni dopo un'inattività di:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Use FilterKeys if you want Windows to ignore brief or repeated keystrokes, or slow the repeat rate. | Usare Filtro tasti per ignorare le battiture brevi o ripetute oppure per rallentare la velocità di ripetizione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Use FilterKeys if you want CiukiOS to ignore brief or repeated keystrokes, or slow the repeat rate. | Usare Filtro tasti per ignorare le battiture brevi o ripetute oppure per rallentare la velocità di ripetizione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use FilterKeys | Usa Filtro tasti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Use High Contrast if you want Windows to use colors and fonts designed for easy reading. | Usare Contrasto elevato per utilizzare colori e caratteri progettati per facilitare la lettura."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Use High Contrast if you want CiukiOS to use colors and fonts designed for easy reading. | Usare Contrasto elevato per utilizzare colori e caratteri progettati per facilitare la lettura."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use High Contrast scheme | Usa combinazione a contrasto elevato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use High Contrast | Usa Contrasto elevato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Use Magnifier | Usa Lente di ingrandimento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Use Magnifier | Usa Magnifier"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use MouseKeys if you want to control the pointer with the numeric keypad on your keyboard. | Usare Controllo puntatore per controllare il puntatore con il tastierino numerico."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use MouseKeys when Num Lock is: | Usa Controllo puntatore con BLOC NUM:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use MouseKeys | Usa Controllo puntatore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use ShowSounds if you want programs to display captions for the speech and sounds they make. The desktop shows a caption for its own alert sounds. | Usare Mostra suoni per far visualizzare ai programmi i sottotitoli del parlato e dei suoni che emettono. Il desktop mostra una didascalia per i propri suoni di avviso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use ShowSounds | Usa Mostra suoni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Use SoundSentry if you want Windows to use visual warnings when your system makes a sound. | Usare Segnali visivi per visualizzare un avviso quando il sistema emette un suono."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Use SoundSentry if you want CiukiOS to use visual warnings when your system makes a sound. | Usare Segnali visivi per visualizzare un avviso quando il sistema emette un suono."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use SoundSentry | Usa Segnali visivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use StickyKeys if you want to use Shift, Ctrl, or Alt by pressing one key at a time. | Usare Tasti permanenti per utilizzare MAIUSC, CTRL o ALT premendo un tasto alla volta."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use StickyKeys | Usa Tasti permanenti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -169,7 +169,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Which hand do you use for the mouse? | Quale mano si usa per il mouse?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Win+Up and Win+Down change the level, Win+Page Up inverts, Win+Page Down toggles mouse tracking. | WIN+SU e WIN+GIÙ cambiano il livello, WIN+PGSU inverte i colori, WIN+PGGIÙ attiva o disattiva il rilevamento del mouse."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "You have finished the Accessibility Wizard. Text size: %u dpi. Click Finish to keep the settings, or Cancel to restore the previous ones. | La procedura Accesso facilitato guidato è completata. Dimensioni del testo: %u dpi. Fare clic su Fine per mantenere le impostazioni o su Annulla per ripristinare quelle precedenti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "You have finished the Accessibility Wizard. Text size: %u dpi. Click Finish to keep the settings, or Cancel to restore the previous ones. | La procedura Impostazione guidata Accesso facilitato è completata. Dimensioni del testo: %u dpi. Fare clic su Fine per mantenere le impostazioni o su Annulla per ripristinare quelle precedenti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS_WIZARD, "Accessibility Wizard | Accesso facilitato guidato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "\nNative driver remains the default. | \nIl driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "< Back | < Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -233,6 +233,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ADDHW, "When you click Next, the system looks for devices that have no working driver. This can take a moment. | Quando si fa clic su Avanti, il sistema cerca le periferiche prive di un driver funzionante. L'operazione può richiedere qualche istante."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Yes (Recommended) | Sì (consigliato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "You can still choose the hardware from a list. Click Next to see the hardware types. | È comunque possibile scegliere l'hardware da un elenco. Fare clic su Avanti per visualizzare i tipi di hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_AUTOPLAY, "%u disk | %u disco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_AUTOPLAY, "%u optical drive | %u unità ottica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Action | Azione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Ask every time | Chiedi ogni volta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Device | Periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -245,56 +247,180 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_AUTOPLAY, "Select an action in AutoPlay to remember a new choice. | Selezionare un'azione in Esecuzione automatica per memorizzare una nuova scelta."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Storage and removable devices | Archiviazione e periferiche rimovibili"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Storage inventory unavailable. Remembered media choices: | Inventario dell'archiviazione non disponibile. Scelte memorizzate per i supporti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_AUTOPLAY, "Storage: %u disks, %u optical drives. Remembered media choices: | Archiviazione: dischi %u, unità ottiche %u. Scelte memorizzate per i supporti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_AUTOPLAY, "The registry could not be read. | Impossibile leggere il Registro di sistema."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_AUTOPLAY, "Storage: %s, %s. Remembered media choices: | Archiviazione: %s, %s. Scelte memorizzate per i supporti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_AUTOPLAY, "The registry could not be read. | Impossibile leggere il Registro di configurazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "View pictures | Visualizza immagini"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "%s %s of %s %02u:%02u | %s %s di %s %02u:%02u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT) Coordinated Universal Time | (GMT) Ora universale coordinata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT) Dublin, Edinburgh, Lisbon, London | (GMT) Ora di Greenwich; Dublino, Edimburgo, Lisbona, Londra"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna | (GMT+01:00) Amsterdam, Berlino, Berna, Roma, Stoccolma, Vienna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+01:00) Brussels, Copenhagen, Madrid, Paris | (GMT+01:00) Bruxelles, Copenaghen, Madrid, Parigi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+01:00) West Central Africa | (GMT+01:00) Africa centro-occidentale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+02:00) Athens, Bucharest | (GMT+02:00) Atene, Bucarest"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+02:00) Cairo | (GMT+02:00) Cairo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+02:00) Harare, Pretoria | (GMT+02:00) Harare, Pretoria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius | (GMT+02:00) Helsinki, Kiev, Riga, Sofia, Tallinn, Vilna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+02:00) Jerusalem | (GMT+02:00) Gerusalemme"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+03:00) Istanbul | (GMT+03:00) Istanbul"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+03:00) Moscow, St. Petersburg | (GMT+03:00) Mosca, S. Pietroburgo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+03:00) Nairobi | (GMT+03:00) Nairobi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+03:30) Tehran | (GMT+03:30) Teheran"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+04:00) Abu Dhabi, Muscat | (GMT+04:00) Abu Dhabi, Muscat"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+04:00) Baku | (GMT+04:00) Baku"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+04:30) Kabul | (GMT+04:30) Kabul"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+05:00) Islamabad, Karachi | (GMT+05:00) Islamabad, Karachi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+05:00) Tashkent | (GMT+05:00) Tashkent"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+05:30) Chennai, Kolkata, Mumbai, New Delhi | (GMT+05:30) Bombay, Calcutta, Madras, Delhi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+05:45) Kathmandu | (GMT+05:45) Kathmandu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+06:00) Dhaka | (GMT+06:00) Dacca"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+06:30) Yangon (Rangoon) | (GMT+06:30) Yangon (Rangoon)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+07:00) Bangkok, Hanoi, Jakarta | (GMT+07:00) Bangkok, Hanoi, Giacarta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+08:00) Beijing, Chongqing, Hong Kong, Urumqi | (GMT+08:00) Pechino, Chongqing, Hong Kong, Urumchi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+08:00) Kuala Lumpur, Singapore | (GMT+08:00) Kuala Lumpur, Singapore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+08:00) Perth | (GMT+08:00) Perth"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+09:00) Osaka, Sapporo, Tokyo | (GMT+09:00) Osaka, Sapporo, Tokyo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+09:00) Seoul | (GMT+09:00) Seoul"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+09:30) Adelaide | (GMT+09:30) Adelaide"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+09:30) Darwin | (GMT+09:30) Darwin"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+10:00) Brisbane | (GMT+10:00) Brisbane"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+10:00) Canberra, Melbourne, Sydney | (GMT+10:00) Canberra, Melbourne, Sydney"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+10:00) Guam, Port Moresby | (GMT+10:00) Guam, Port Moresby"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+11:00) Solomon Is., New Caledonia | (GMT+11:00) Is. Salomone, Nuova Caledonia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+12:00) Auckland, Wellington | (GMT+12:00) Auckland, Wellington"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+12:00) Fiji | (GMT+12:00) Figi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+13:00) Nuku'alofa | (GMT+13:00) Nuku'alofa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT+14:00) Kiritimati Island | (GMT+14:00) Isola Kiritimati"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-01:00) Azores | (GMT-01:00) Azzorre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-01:00) Cape Verde Islands | (GMT-01:00) Is. di Capo Verde"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-02:00) Mid-Atlantic | (GMT-02:00) Medioatlantico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-03:00) Brasilia | (GMT-03:00) Brasilia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-03:00) Buenos Aires | (GMT-03:00) Buenos Aires"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-03:30) Newfoundland | (GMT-03:30) Terranova"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-04:00) Atlantic Time (Canada) | (GMT-04:00) Atlantico (Canada)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-04:00) Caracas, La Paz | (GMT-04:00) Caracas, La Paz"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-05:00) Bogota, Lima, Quito | (GMT-05:00) Bogotà, Lima, Quito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-05:00) Eastern Time (US and Canada) | (GMT-05:00) Fuso or. (USA e Canada)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-06:00) Central Time (US and Canada) | (GMT-06:00) Fuso cen. (USA e Canada)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-06:00) Mexico City | (GMT-06:00) Città del Messico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-06:00) Saskatchewan | (GMT-06:00) Saskatchewan"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-07:00) Arizona | (GMT-07:00) Arizona"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-07:00) Mountain Time (US and Canada) | (GMT-07:00) Fuso occ. (USA e Canada)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-08:00) Pacific Time (US and Canada) | (GMT-08:00) Pacifico (USA e Canada)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-09:00) Alaska | (GMT-09:00) Alaska"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-09:30) Marquesas Islands | (GMT-09:30) Isole Marchesi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-10:00) Hawaii | (GMT-10:00) Hawaii"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-11:00) Midway Island, Samoa | (GMT-11:00) Is. Midway, Samoa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "(GMT-12:00) International Date Line West | (GMT-12:00) Eniwetok, Kwajalein"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "24-hour clock | Orologio a 24 ore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "AUS Central Standard Time | ora solare Australia cen."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "AUS Eastern Daylight Time | ora legale Australia or."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "AUS Eastern Standard Time | ora solare Australia or."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Afghanistan Standard Time | ora solare Afganistan"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Alaskan Daylight Time | ora legale Alaska"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Alaskan Standard Time | ora solare Alaska"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "April | aprile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Arabian Standard Time | ora solare Emirati Arabi Uniti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Argentina Standard Time | ora solare Argentina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Atlantic Daylight Time | ora legale Atlantico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Atlantic Standard Time | ora solare Atlantico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "August | agosto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Automatic synchronization runs weekly when connected. | Sincronizzazione automatica settimanale quando connesso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Automatically adjust clock for daylight saving changes | Regola automaticamente l'orologio per l'ora legale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Automatically synchronize with an Internet time server | Sincronizza automaticamente con un server ora Internet"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Azerbaijan Standard Time | ora solare Azerbaigian"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Azores Daylight Time | ora legale Azzorre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Azores Standard Time | ora solare Azzorre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Bangladesh Standard Time | ora solare Bangladesh"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Canada Central Standard Time | ora solare Canada cen."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Cape Verde Standard Time | ora solare Capo Verde"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Cen. Australia Daylight Time | ora legale Australia centr."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Cen. Australia Standard Time | ora solare Australia centr."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Central Daylight Time | ora legale fuso cen."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Central Pacific Standard Time | ora solare Pacifico cen."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Central Standard Time (Mexico) | ora solare fuso cen. (Messico)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Central Standard Time | ora solare fuso cen."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "China Standard Time | ora solare Rep. Popolare Cinese"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Choose Apply to use this time zone. | Scegliere Applica per usare questo fuso orario."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Choose a date from 1980 to 2079 and type the time as hh:mm:ss. | Scegliere una data dal 1980 al 2079 e digitare l'ora nel formato hh:mm:ss."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Choose the nearest representative location; use the list for exact zone selection. | Scegliere la località rappresentativa più vicina; usare l'elenco per selezionare il fuso esatto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Click a location or use the list below. | Fare clic sulla mappa o usare l'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Clock correction accepted (slew). | Correzione graduale dell’ora accettata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Coordinated Universal Time | ora universale coordinata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Current time zone: %s | Fuso orario corrente: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DATETIME, "Date  Time | Data/ora"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Date  Time | Data e ora"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Date and Time | Data e ora"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Date | Data"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Dateline Standard Time | ora solare linea cambiamento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Daylight saving time applies (rule %s). | Si applica l'ora legale (regola %s)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Daylight time: %s to %s | Ora legale: da %s a %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "December | dicembre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "E. Africa Standard Time | ora solare Africa or."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "E. Australia Standard Time | ora solare Australia orient."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "E. South America Standard Time | ora solare SA Est"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Eastern Daylight Time | ora legale fuso or."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Eastern Standard Time | ora solare fuso or."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Egypt Daylight Time | ora legale Egitto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Egypt Standard Time | ora solare Egitto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "FLE Daylight Time | ora legale FLE"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "FLE Standard Time | ora solare FLE"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "February | febbraio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Fiji Standard Time | ora solare Figi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "First | Prima"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "First | Primo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Fourth | Quarta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Fourth | Quarto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Fr | Ve"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Friday | venerdì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "GMT Daylight Time | ora legale GMT"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "GMT Standard Time | ora solare GMT"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "GTB Daylight Time | ora legale GTB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "GTB Standard Time | ora solare GTB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Hawaiian Standard Time | ora solare Hawaii"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "India Standard Time | ora solare India"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Internet Time is unavailable. | Ora Internet non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Internet Time settings could not be applied. | Impossibile applicare le impostazioni di Ora Internet."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Internet Time settings queued. | Impostazioni di Ora Internet in attesa di applicazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Internet Time | Ora Internet"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Iran Standard Time | ora solare Iran"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Israel Daylight Time | ora legale Gerusalemme"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Israel Standard Time | ora solare Gerusalemme"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "January | gennaio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "July | luglio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "June | giugno"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Korea Standard Time | ora solare Corea"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Last synchronization (UTC): %04d-%02d-%02d %02d:%02d:%02d | Ultima sincronizzazione (UTC): %04d-%02d-%02d %02d:%02d:%02d"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Last synchronization: never | Ultima sincronizzazione: mai"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Last | Ultima"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Last | Ultimo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Line Islands Standard Time | ora solare Isole della Linea"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Locations, not time zone boundaries. | Località, non confini dei fusi orari."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "March | marzo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Marquesas Standard Time | ora solare Isole Marchesi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "May | maggio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Mo | Lu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Monday | lunedì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Mountain Daylight Time | ora legale fuso occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Mountain Standard Time | ora solare fuso occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Myanmar Standard Time | ora solare Myanmar"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Nepal Standard Time | ora solare Nepal"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "New Zealand Daylight Time | ora legale Nuova Zelanda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "New Zealand Standard Time | ora solare Nuova Zelanda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Newfoundland Daylight Time | ora legale Terranova"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Newfoundland Standard Time | ora solare Terranova"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "No changes to apply. | Nessuna modifica da applicare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "No synchronization yet. | Nessuna sincronizzazione effettuata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "November | novembre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "October | ottobre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Only the desktop and Control Panel may change the clock. | Solo il desktop e il Pannello di controllo possono modificare l'orologio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Pacific Daylight Time | Pacifico (ora legale)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Pacific Standard Time | Pacifico (ora solare)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Pakistan Standard Time | ora solare Pakistan"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Romance Daylight Time | ora legale area romanza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Romance Standard Time | ora solare area romanza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Russian Standard Time | ora solare Russia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "SA Pacific Standard Time | ora solare Pacifico SA"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "SA Western Standard Time | ora solare SA occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "SE Asia Standard Time | ora solare Asia SE"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Sa | Sa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Saturday | sabato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Second | Seconda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -305,6 +431,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DATETIME, "Settings saved and applied. | Impostazioni salvate e applicate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Settings saved. Choose Apply to retry updating the desktop. | Impostazioni salvate. Scegliere Applica per aggiornare il desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Show seconds | Mostra i secondi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Singapore Standard Time | ora solare Singapore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "South Africa Standard Time | ora solare Sudafrica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Su | Do"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Sunday | domenica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Synchronization could not start; check the network and try again later. | Impossibile avviare la sincronizzazione; verifica la rete e riprova più tardi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -333,13 +461,25 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DATETIME, "Time zone | Fuso orario"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Time | Ora e lingua"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Time: | Ora:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Tokyo Standard Time | ora solare Tokyo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Tonga Standard Time | ora solare Tonga"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Tu | Ma"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Tuesday | martedì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Turkey Standard Time | ora solare Turchia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Type the time as hh:mm:ss (24-hour) or h:mm AM/PM. | Digitare l'ora nel formato hh:mm:ss (24 ore) o h:mm AM/PM."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "US Mountain Standard Time | ora solare fuso occ. USA"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "UTC-02 | UTC-02"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "UTC-11 | UTC-11"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Update Now | Aggiorna ora"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "W. Australia Standard Time | ora solare Australia occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "W. Central Africa Standard Time | ora solare Africa centro-occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "W. Europe Daylight Time | ora legale Europa occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "W. Europe Standard Time | ora solare Europa occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Waiting for a network connection. | In attesa di una connessione di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "We | Me"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Wednesday | mercoledì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "West Asia Standard Time | ora solare Asia occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "West Pacific Standard Time | ora solare Pacifico O"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "You do not have permission to change the system time. | Non si dispone dell'autorizzazione per modificare l'ora di sistema."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEFAULT_PROGRAMS, "%s (current) | %s (corrente)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEFAULT_PROGRAMS, "(No e-mail program is registered) | (Nessun programma di posta registrato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -375,10 +515,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DESKTOP_THEMES, "Bold | Grassetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Brick | Mattone"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Built-in schemes cannot be deleted. | Impossibile eliminare le combinazioni predefinite."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_THEMES, "Choose a unique name; the user scheme catalogue may be full. | Scegliere un nome univoco; l'elenco delle combinazioni utente potrebbe essere pieno."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_THEMES, "Choose a unique name; the user scheme catalog may be full. | Scegliere un nome univoco; l'elenco delle combinazioni utente potrebbe essere pieno."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Ciuki Blue | Blu Ciuki"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_THEMES, "Colour 1 | Colore 1"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_THEMES, "Colour 2 | Colore 2"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_THEMES, "Color 1 | Colore 1"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_THEMES, "Color 2 | Colore 2"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Custom: %u dpi | Personalizzato: %u dpi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Delete | Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Desert | Deserto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -408,7 +548,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DESKTOP_THEMES, "Icon | Icona"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Inactive title bar | Barra del titolo inattiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Inactive window border | Bordo finestra inattiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_THEMES, "Installed Fonts... | Caratteri installati..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_THEMES, "Installed Fonts... | Tipi di carattere installati..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Italic | Corsivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Item | Elemento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Lilac (large) | Lilla (grande)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -439,7 +579,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DESKTOP_THEMES, "Spruce | Abete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Storm (VGA) | Temporale (VGA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Teal (VGA) | Verde acqua (VGA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_THEMES, "Text colour | Colore testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_THEMES, "Text color | Colore testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Tooltip | Descrizione comandi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Type a name for this scheme: | Digitare un nome per la combinazione:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Wheat | Grano"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -545,6 +685,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DEVICES, "Not enough memory to preview the package. | Memoria insufficiente per l'anteprima del pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Not enough memory. | Memoria insufficiente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Other... | Altro..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "PC Card | PC Card"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "PCI %02X:%02X.%u   ID %04X:%04X\nSubsystem %04X:%04X   Revision %02X\nClass %02X:%02X:%02X\n | PCI %02X:%02X.%u   ID %04X:%04X\nSottosistema %04X:%04X   Revisione %02X\nClasse %02X:%02X:%02X\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Pack folder or mounted CD location: | Cartella del pacchetto o percorso del CD montato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "PnP BIOS | BIOS PnP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -619,13 +760,13 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Chip: %s | Chip: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Choose a BMP, PNG, JPEG or GIF image. | Scegliere un'immagine BMP, PNG, JPEG o GIF."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Choose a desktop background | Scegliere uno sfondo per il desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Choose a unique name; the user scheme catalogue may be full. | Scegliere un nome univoco; l'elenco delle combinazioni utente potrebbe essere pieno."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Choose a unique name; the user scheme catalog may be full. | Scegliere un nome univoco; l'elenco delle combinazioni utente potrebbe essere pieno."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Circles | Cerchi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Ciuki Blue | Blu Ciuki"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Ciuki logo | Logo di Ciuki"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Color 1 | Colore 1"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Color 2 | Colore 2"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Colors: | Colori:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Colour 1 | Colore 1"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Colour 2 | Colore 2"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Configure monitor power saving. | Configurare il risparmio energia del monitor."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Could not re-arm acceleration; the marker was retained. | Impossibile riattivare l'accelerazione; l'indicatore è stato mantenuto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Current files: built into VMM.ELF | File correnti: integrati in VMM.ELF"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -633,7 +774,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Custom: %u dpi | Personalizzato: %u dpi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Delete | Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Desert | Deserto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Desktop colour: | Colore del desktop:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Desktop color: | Colore del desktop:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Desktop | Desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Detection: Plug and Play (EDID) | Rilevamento: Plug and Play (EDID)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Detection: built-in LCD panel; no EDID | Rilevamento: pannello LCD integrato; EDID assente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -682,7 +823,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Icon | Icona"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Inactive title bar | Barra del titolo inattiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Inactive window border | Bordo finestra inattiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Installed Fonts... | Caratteri installati..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Installed Fonts... | Tipi di carattere installati..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Italic | Corsivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Item | Elemento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Large Fonts (120 dpi) | Caratteri grandi (120 dpi)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -760,7 +901,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Supported refresh: %u to %u Hz | Frequenze supportate: da %u a %u Hz"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Supported refresh: firmware timings | Frequenze supportate: definite dal firmware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Teal (VGA) | Verde acqua (VGA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Text colour | Colore testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Text color | Colore testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "The 3D board settings could not be read; the defaults are shown. | Impossibile leggere le impostazioni della scheda 3D; vengono mostrati i valori predefiniti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "The 3D board settings could not be saved. | Impossibile salvare le impostazioni della scheda 3D."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "The 3D board shows full-screen 3D through its pass-through cable. Changes apply to programs started afterwards. | La scheda 3D mostra il 3D a schermo intero attraverso il cavo pass-through. Le modifiche valgono per i programmi avviati in seguito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -830,9 +971,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DRIVERS, "The driver for this device is installed. Device Manager shows its state. | Il driver per questa periferica è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "The location is too long. | Il percorso è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "The package could not be installed. | Impossibile installare il pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "%u installed fonts; %u unavailable or beyond the list limit. | %u caratteri installati; %u non disponibili o oltre il limite dell'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "%u of %u fonts. Preview at 96 dpi. | %u di %u caratteri. Anteprima a 96 dpi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "%u of %u fonts; %u unavailable or beyond the list limit. | %u di %u caratteri; %u non disponibili o oltre il limite dell'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "%u installed fonts; %u unavailable or beyond the list limit. | %u tipi di carattere installati; %u non disponibili o oltre il limite dell'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "%u of %u fonts. Preview at 96 dpi. | %u di %u tipi di carattere. Anteprima a 96 dpi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "%u of %u fonts; %u unavailable or beyond the list limit. | %u di %u tipi di carattere; %u non disponibili o oltre il limite dell'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "10 pt | 10 pt"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "14 pt | 14 pt"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -846,26 +987,26 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_FONTS, "Font change failed: %s | Modifica del carattere non riuscita: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "Font change failed: not enough memory. | Modifica del carattere non riuscita: memoria insufficiente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "Font installed. | Carattere installato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "Font list unavailable: not enough memory. | Elenco caratteri non disponibile: memoria insufficiente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "Font list unavailable: not enough memory. | Elenco dei tipi di carattere non disponibile: memoria insufficiente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "Font preview unavailable: %s | Anteprima del carattere non disponibile: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "Font removed. | Carattere rimosso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "Font rendering failed. | Rendering del carattere non riuscito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "Font store unavailable: %s | Archivio caratteri non disponibile: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "Font worker unavailable. | Processo dei caratteri non disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "Fonts | Caratteri"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "Font store unavailable: %s | Archivio tipi di carattere non disponibile: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "Font worker unavailable. | Processo dei tipi di carattere non disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "Fonts | Tipi di carattere"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "Hide Variations (Bold, Italic, etc.) | Nascondi varianti (Grassetto, Corsivo e così via)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "Install New Font | Installa nuovo carattere"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "Install New Font... | Installa nuovo carattere..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "Installed fonts and preview | Caratteri installati e anteprima"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "List Fonts By Similarity | Elenca caratteri per somiglianza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "List fonts by similarity to: | Elenca caratteri simili a:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "Loading installed fonts... | Caricamento dei caratteri installati in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "Installed fonts and preview | Tipi di carattere installati e anteprima"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "List Fonts By Similarity | Elenca tipi di carattere per somiglianza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "List fonts by similarity to: | Elenca tipi di carattere simili a:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "Loading installed fonts... | Caricamento dei tipi di carattere installati in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "No readable TrueType fonts installed. | Nessun carattere TrueType leggibile installato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "Showing %u fonts; list limit reached. | Visualizzati %u caratteri; raggiunto il limite dell'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "Showing %u fonts; list limit reached. | Visualizzati %u tipi di carattere; raggiunto il limite dell'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "Style | Stile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "This font is used by the system and cannot be deleted. | Il carattere è utilizzato dal sistema e non può essere eliminato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "TrueType fonts (*.ttf) | Caratteri TrueType (*.ttf)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_FONTS, "Updating installed fonts... | Aggiornamento dei caratteri installati in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "TrueType fonts (*.ttf) | Tipi di carattere TrueType (*.ttf)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_FONTS, "Updating installed fonts... | Aggiornamento dei tipi di carattere installati in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "View | Visualizza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "You must be an administrator to change this setting. | Per modificare questa impostazione è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "%s\n%s\nCategory: %s (%s)\n%s\nValue: %s\n%s | %s\n%s\nCategoria: %s (%s)\n%s\nValore: %s\n%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -975,7 +1116,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "File Types opened in Files. | Tipi di file aperto in File."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Folder (blank uses your browser profile): | Cartella (vuota per usare il profilo del browser):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Fonts used for pages that do not specify their own. | Tipi di carattere usati per le pagine che non specificano i propri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Fonts | Caratteri"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Fonts | Tipi di carattere"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Fonts... | Caratteri..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Format documents using my style sheet | Formatta i documenti con il mio foglio di stile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Formatting | Formattazione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1112,8 +1253,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Underline links: | Sottolinea collegamenti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Unvisited links: | Collegamenti non visitati:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use Blank | Pagina vuota"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Use CiukiOS colors | Usa colori di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use Default | Pagina predefinita"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Use Windows colors | Usa colori di Windows"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use default gateway | Usa gateway predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use hover color | Usa colore di selezione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use language tags such as it-IT, en-US or fr, separated by commas. | Usare codici di lingua come it-IT, en-US o fr, separati da virgole."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1167,14 +1308,14 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_JOYSTICK, "Game properties... | Proprietà del gioco..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Game properties: %s | Proprietà del gioco: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Game: | Gioco:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_JOYSTICK, "Invalid points. Start again with minimum < centre < maximum. | Punti non validi. Ricominciare con minimo < centro < massimo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_JOYSTICK, "Invalid points. Start again with minimum < center < maximum. | Punti non validi. Ricominciare con minimo < centro < massimo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Joystick properties unavailable. Refresh to try again. | Proprietà del joystick non disponibili. Aggiornare per riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Joystick: | Joystick:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "LPT conflict | Conflitto LPT"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "LPT1: | LPT1:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Loading game properties... | Caricamento delle proprietà del gioco in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Move all axes to maximum, then Capture. | Portare tutti gli assi al massimo, quindi Acquisisci."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_JOYSTICK, "Move all axes to minimum, then Capture. Next: centre, then maximum. | Portare tutti gli assi al minimo, quindi Acquisisci. Poi: centro, quindi massimo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_JOYSTICK, "Move all axes to minimum, then Capture. Next: center, then maximum. | Portare tutti gli assi al minimo, quindi Acquisisci. Poi: centro, quindi massimo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Next | Successiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "No matching controller. Next restarts discovery. | Nessun controller corrispondente. Successivo riavvia il rilevamento."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "None | Nessuno"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1188,7 +1329,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_JOYSTICK, "Print spooler | Spooler di stampa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Print to file | Stampa su file"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_JOYSTICK, "Release axes to their centre, then Capture. | Rilasciare gli assi al centro, quindi Acquisisci."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_JOYSTICK, "Release axes to their center, then Capture. | Rilasciare gli assi al centro, quindi Acquisisci."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Saved controller missing | Controller salvato non presente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Saved controller missing; first available joystick (or none) at start. | Controller salvato mancante; all'avvio il primo joystick disponibile (o nessuno)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Saving could not start. Try Apply again. | Impossibile avviare il salvataggio. Scegliere di nuovo Applica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1253,7 +1394,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MOUSE, "My Pointers | Puntatori personali"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "None | Nessuno"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Pointer acceleration: | Accelerazione puntatore:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_MOUSE, "Pointer speed: | Velocità del puntatore:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MOUSE, "Pointer speed: | Velocità puntatore:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Pointers... | Puntatori..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Save As... | Salva..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MOUSE, "Save Pointer Scheme | Salva combinazione puntatori"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1270,11 +1411,11 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MULTIMEDIA, " (display shortened) |  (visualizzazione abbreviata)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, " (preferred) |  (preferita)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, " (unavailable) |  (non disponibile)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MULTIMEDIA, "%llu bytes | %llu byte"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "%s\n%s\nFile size: %u bytes\nMapped image: %u bytes\nFormat: Intel i386 PE32; DriverProc export verified.\nConfigure opens this driver's own property dialog.\nRemove a third-party package with Add/Remove Programs. | %s\n%s\nDimensione file: %u byte\nImmagine mappata: %u byte\nFormato: Intel i386 PE32; esportazione DriverProc verificata.\nConfigura apre la finestra delle proprietà del driver.\nRimuovere un pacchetto di terze parti con Installazione applicazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "%s\nDevice identity: %u\n%s\n%s\nUse Device Manager for driver and resource properties. | %s\nIdentità della periferica: %u\n%s\n%s\nUsare Gestione periferiche per le proprietà di driver e risorse."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "%s\nType: %s compression\nRegistration: %s\nModule%s: %s\n%s | %s\nTipo di compressione: %s\nRegistrazione: %s\nModulo%s: %s\n%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "%u installed codecs. Select a codec to view its properties. | %u codec installato. Selezionare un codec per visualizzarne le proprietà."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_MULTIMEDIA, "%u.%u MB | %u,%u MB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "< Back | < Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "A SoundFont with this file name is already installed. | È già installato un SoundFont con questo nome file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "A codec with this video handler is already installed. | È già installato un codec con questo gestore video."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1310,7 +1451,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MULTIMEDIA, "Codec | Codec"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Codecs | Codec"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Codecs... | Codec..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_MULTIMEDIA, "Configure MIDI scheme | Configura schema MIDI"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MULTIMEDIA, "Configure MIDI scheme | Configura combinazione MIDI"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Configure... | Configura..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Connected to MIDI port: | Collegato alla porta MIDI:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Controllers... | Controller..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1407,7 +1548,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MULTIMEDIA, "The SoundFont operation could not start. | Impossibile avviare l'operazione SoundFont."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "The SoundFonts supplied with CiukiOS are system files and cannot be removed. | I SoundFont forniti con CiukiOS sono file di sistema e non possono essere rimossi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "The codec change failed and its registration could not be restored. | La modifica del codec non è riuscita e la sua registrazione non è stata ripristinata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_MULTIMEDIA, "The codec driver cancelled the change. | Il driver del codec ha annullato la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MULTIMEDIA, "The codec driver canceled the change. | Il driver del codec ha annullato la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "The codec driver requests a restart to finish the change. | Il driver del codec richiede un riavvio per completare la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "The codec installer could not be started. | Impossibile avviare il programma di installazione del codec."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "The codec name, handler or request is invalid. | Il nome, il gestore o la richiesta del codec non sono validi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1428,7 +1569,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MULTIMEDIA, "This file is not a valid SoundFont 2 or 3 bank. | Il file non è un banco SoundFont 2 o 3 valido."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Type the four-character video handler (FourCC): | Digitare il gestore video di quattro caratteri (FourCC):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Type | Tipo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_MULTIMEDIA, "Unavailable device (%u) | Dispositivo non disponibile (%u)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MULTIMEDIA, "Unavailable device (%u) | Periferica non disponibile (%u)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Updating the Windows codec registration... | Aggiornamento della registrazione dei codec di Windows in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Use the codec's configuration window to continue. | Usare la finestra di configurazione del codec per continuare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Video codec handler | Gestore del codec video"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1442,7 +1583,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "10 Mb/s, half duplex | 10 Mb/s, half duplex"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "100 Mb/s, full duplex | 100 Mb/s, full duplex"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "100 Mb/s, half duplex | 100 Mb/s, half duplex"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_NETWORK, "A network adapter is a hardware device that physically connects your computer to a network. | Una scheda di rete è un dispositivo hardware che collega fisicamente il computer a una rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "A network adapter is a hardware device that physically connects your computer to a network. | Una scheda di rete è una periferica hardware che collega fisicamente il computer a una rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "A password change is already in progress. | Una modifica della password è già in corso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Access denied: check the password and signed-in user. | Accesso negato: controllare la password e l'utente connesso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Adapter Properties | Proprietà scheda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Add... | Aggiungi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1454,12 +1596,14 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Auto negotiation | Negoziazione automatica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Auto | Automatico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_NETWORK, "Bindings | Associazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Bindings | Binding"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Blank scope uses DHCP option 47. The node type orders the lookup. | Un ambito vuoto usa l'opzione DHCP 47. Il tipo di nodo stabilisce l'ordine di ricerca."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Change Other Passwords - File and Printer Sharing | Cambia altre password - Condivisione file e stampanti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Change Password | Cambia password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Changing the NetWare password... | Modifica della password NetWare in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Choose Apply before refreshing network settings, or Cancel to discard changes. | Scegliere Applica prima di aggiornare i dati o Annulla per ignorare le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Choose Apply before selecting another adapter, or Cancel to discard changes. | Scegliere Applica prima di cambiare scheda o Annulla per ignorare le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "CiukiOS Logon | Accesso a CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Click Apply to save the network configuration. | Fare clic su Applica per salvare la configurazione di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Click the network components that will communicate using this protocol. | Selezionare i componenti di rete che comunicheranno tramite questo protocollo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Click the protocols that this adapter will use: | Selezionare i protocolli che verranno utilizzati da questa scheda:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1468,7 +1612,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Client for Microsoft Networks lets you connect to other Windows and CiukiOS computers and servers and use their files and printers. | Client per reti Microsoft consente di connettersi ad altri computer e server Windows e CiukiOS e di utilizzarne file e stampanti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Client for Microsoft Networks removed. Click Apply to save. | Client per reti Microsoft rimosso. Fare clic su Applica per salvare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Client for Microsoft Networks | Client per reti Microsoft"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_NETWORK, "Clients and bindings... | Client e associazioni..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Client for NetWare Networks Properties | Proprietà - Client per reti NetWare"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Client for NetWare Networks lets you connect to NetWare servers and use their files and print queues. | Il client per reti NetWare consente di collegarsi ai server NetWare e di usarne i file e le code di stampa."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Client for NetWare Networks | Client per reti NetWare"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Clients and bindings... | Client e binding..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Computer name: | Nome computer:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Confirm password: | Conferma password:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Contacting the network service... | Connessione al servizio di rete in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1479,11 +1626,12 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "DNS server 3: | Server DNS 3:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Default gateway: | Gateway predefinito:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Disable WINS resolution | Disattiva risoluzione WINS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_NETWORK, "Disconnect mapped and open network resources before changing bindings. | Disconnettere le risorse di rete connesse e aperte prima di modificare le associazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Disconnect mapped and open network resources before changing bindings. | Disconnettere le risorse di rete connesse e aperte prima di modificare i binding."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Domain: | Dominio:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Driver: %s   PCI: %04x:%04x | Driver: %s   PCI: %04x:%04x"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enable Remote Administration of this server | Attiva amministrazione remota del server"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enable WINS resolution | Attiva risoluzione WINS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Enable logon script processing | Abilita l'esecuzione degli script di accesso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enable this network interface | Attiva questa interfaccia di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enter IPv4 addresses as four numbers from 0 to 255. | Immettere gli indirizzi IPv4 come quattro numeri da 0 a 255."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enter server, user and matching new passwords. | Immettere server, utente e nuove password corrispondenti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1499,6 +1647,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "File and printer sharing for Microsoft Networks gives you the ability to share your files or printers with other computers. | Condivisione file e stampanti per reti Microsoft consente di condividere file o stampanti con altri computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "File and printer sharing for Microsoft Networks | Condivisione file e stampanti per reti Microsoft"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "File sharing over TCP/IP | Condivisione file su TCP/IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "First network drive: | Prima unità di rete:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Frame type (machine setting): | Tipo di frame (impostazione del computer):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Gateway: %s | Gateway: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "General | Generale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1520,14 +1669,19 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "MAC: %02x:%02x:%02x:%02x:%02x:%02x | MAC: %02x:%02x:%02x:%02x:%02x:%02x"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Media type: | Tipo di supporto:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Microsoft Network password (remote account) | Password di Rete Microsoft (account remoto)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Microsoft Networking | Reti Microsoft"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Name: | Nome:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Names you type are completed with the default context, for example OU=Sales.O=Acme. Leave the tree empty to reach NetWare servers through their bindery only. | I nomi digitati vengono completati con il contesto predefinito, ad esempio OU=Vendite.O=Acme. Lasciare vuoto l'albero per raggiungere i server NetWare solo tramite il loro bindery."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "NetBIOS over IPX is not available in CiukiOS. | NetBIOS su IPX non è disponibile in CiukiOS."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "NetBIOS scope: | Ambito NetBIOS:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "NetWare or compatible network | Rete NetWare o compatibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "NetWare server: | Server NetWare:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network Neighborhood browser service | Servizio di esplorazione di Risorse di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network adapters | Schede di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network components | Componenti di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network logon options | Opzioni di accesso alla rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network provider settings are current. | Le impostazioni del provider di rete sono aggiornate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Network provider: | Provider di rete:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network resource | Risorsa di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network services saved. | Servizi di rete salvati."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network settings are current. | Le impostazioni di rete sono aggiornate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1539,10 +1693,13 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "No configurable network adapter is available. | Nessuna scheda di rete configurabile disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "No network adapter detected. | Nessuna scheda di rete rilevata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "No network components are installed. | Nessun componente di rete installato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "No such NetWare server or user. | Server NetWare o utente inesistente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Node type: %s | Tipo di nodo: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Obtain an IP address automatically | Ottieni automaticamente un indirizzo IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Packets sent: %llu   Received: %llu | Pacchetti inviati: %llu   Ricevuti: %llu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Password: | Password:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Preferred server: | Server preferenziale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Preferred tree: | Struttura directory preferita:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Primary Network Logon: | Accesso primario alla rete:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Primary WINS: | WINS primario:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Printer sharing over TCP/IP | Condivisione stampanti su TCP/IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1565,6 +1722,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Resource assignments are managed by the system. | Le assegnazioni delle risorse sono gestite dal sistema."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Secondary WINS: | WINS secondario:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Server: | Server:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Service for NetWare Directory Services Properties | Proprietà - Servizi per NetWare Directory Services"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Service for NetWare Directory Services is not set up for this server or tree. | Servizi per NetWare Directory Services non è configurato per questo server o albero."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Service for NetWare Directory Services lets you log on to a NetWare Directory Services tree and use its objects by name. | Servizi per NetWare Directory Services consente di accedere a un albero NetWare Directory Services e di usarne gli oggetti per nome."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Service for NetWare Directory Services | Servizi per NetWare Directory Services"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Services... | Servizi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Settings changed elsewhere. Refresh and try again. | Le impostazioni sono state modificate altrove. Aggiornare e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Specify an IP address | Specifica l'indirizzo IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1577,6 +1738,11 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "TCP/IP | TCP/IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Test | Verifica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Testing DNS and gateway... | Verifica di DNS e gateway in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The NetWare client settings could not be saved. | Impossibile salvare le impostazioni del client NetWare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The NetWare password could not be changed. | Impossibile modificare la password NetWare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The NetWare password was changed. | La password NetWare è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The NetWare server did not answer. | Il server NetWare non ha risposto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The NetWare settings are not valid. | Le impostazioni NetWare non sono valide."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The domain is too long. | Il dominio è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The following network components are installed: | Sono installati i seguenti componenti di rete:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The host name is too long. | Il nome host è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1585,12 +1751,20 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "The network provider refused this operation. Check the server and retry. | Il provider di rete ha rifiutato l'operazione. Controllare il server e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The network resource password was changed. | La password della risorsa di rete è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The network service could not start. Refresh and try again. | Impossibile avviare il servizio di rete. Aggiornare e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The preferred server is the NetWare server you are logged on to. The first network drive is the first letter a logon script maps. | Il server preferenziale è il server NetWare al quale si effettua l'accesso. La prima unità di rete è la prima lettera che uno script di accesso assegna."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The provider operation failed. Refresh before retrying. | Operazione del provider non riuscita. Aggiornare prima di riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The provider refused the current password or account. | Il provider ha rifiutato la password attuale o l'account."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The server does not accept encrypted passwords. | Il server non accetta password cifrate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The server refused the old password, or does not accept the new one. | Il server ha rifiutato la vecchia password oppure non accetta quella nuova."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Tree or server: | Albero o server:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Turn on file sharing first (Network, File and Print Sharing). | Attivare prima la condivisione dei file (Rete, Condivisione di file e stampanti)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Type a NetWare server name of 1 to 47 characters without spaces. | Digitare un nome di server NetWare da 1 a 47 caratteri senza spazi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Type a Windows NT domain of 1 to 15 characters without spaces. | Digitare un dominio Windows NT di 1-15 caratteri senza spazi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Type a complete NDS name of at most 250 characters, for example OU=Sales.O=Acme. | Digitare un nome NDS completo di al massimo 250 caratteri, ad esempio OU=Vendite.O=Acme."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Type a tree name of 1 to 32 characters without spaces. | Digitare un nome di albero da 1 a 32 caratteri senza spazi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Type the same new password in both boxes (1 to 14 characters). | Digitare la stessa nuova password in entrambe le caselle (da 1 a 14 caratteri)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Type the same password in both boxes (1 to 14 characters). | Digitare la stessa password in entrambe le caselle (da 1 a 14 caratteri)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Use 1 to 127 characters for this NetWare password. | Usare da 1 a 127 caratteri per questa password NetWare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Use 1 to 14 ASCII characters for this network password. | Usare da 1 a 14 caratteri ASCII per questa password di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Use 1 to 14 characters. Network passwords ignore letter case. File sharing must be on. | Usare da 1 a 14 caratteri. Le password di rete non distinguono maiuscole e minuscole. La condivisione dei file deve essere attiva."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Use 1 to 14 characters. Network passwords ignore letter case. | Usare da 1 a 14 caratteri. Le password di rete non distinguono tra maiuscole e minuscole."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1599,10 +1773,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "User name: | Nome utente:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "WINS Configuration | Configurazione WINS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "WINS Configuration... | Configurazione WINS..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_NETWORK, "Windows Logon | Accesso a Windows"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Windows NT domain: | Dominio Windows NT:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Workgroup: | Gruppo di lavoro:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_NETWORK, "You must be an administrator to change clients, bindings or WINS. | Per modificare client, associazioni o WINS è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Workstation default context: | Contesto predefinito della workstation:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "You must be an administrator to change clients, bindings or WINS. | Per modificare client, binding o WINS è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "You must be an administrator to change these settings. | Per modificare queste impostazioni è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "connected | connesso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "disconnected | disconnesso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1618,6 +1792,45 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NOTIFICATIONS, "Right-click a notification to hide those of its application. | Fare clic con il pulsante destro su una notifica per nascondere quelle della sua applicazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NOTIFICATIONS, "Show again | Mostra di nuovo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NOTIFICATIONS, "Show notifications | Mostra notifiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "(Empty) | (Vuoto)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "(Stopped: you may remove the card) | (Disattivata: è possibile rimuovere la scheda)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "A PC Card was removed before it was stopped. | Una PC Card è stata rimossa prima di essere disattivata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Addresses are hexadecimal. Change the Start address only if a PC Card is not recognized; the new setting takes effect after a restart. | Gli indirizzi sono esadecimali. Modificare l'indirizzo iniziale solo se una PC Card non viene riconosciuta; la nuova impostazione ha effetto dopo il riavvio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Apply | Applica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Automatic selection | Selezione automatica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Card services shared memory | Memoria condivisa dei Servizi schede PCMCIA"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Disable PC card sound effects | Disattiva effetti sonori PC Card"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Display warning if card is removed before it is stopped | Visualizza avviso se la scheda viene rimossa prima di essere disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Driver loaded | Driver caricato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "End: | Fine:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Enter Start and End as hexadecimal addresses on 4 KB boundaries, at or above 000C0000 (for example 000D0000 and 000DFFFF). | Immettere Inizio e Fine come indirizzi esadecimali allineati a 4 KB, a partire da 000C0000 (ad esempio 000D0000 e 000DFFFF)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Length: | Lunghezza:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "No driver | Nessun driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Only the logged-on user or an administrator can stop a PC Card. | Solo l'utente connesso o un amministratore può disattivare una PC Card."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "PC Card (PCMCIA) | PC Card (PCMCIA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "PC Card status is unavailable. | Lo stato delle PC Card non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "PC Card | PC Card"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Select a PC Card first. | Selezionare prima una PC Card."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Settings saved. Restart the computer for the changes to take effect. | Impostazioni salvate. Riavviare il computer per rendere effettive le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Show control on taskbar | Mostra controllo sulla barra delle applicazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Socket %u | Slot %u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Socket | Slot"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Start: | Inizio:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Status | Stato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Stop | Disattiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Stopped | Disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "The card could not be stopped. | Impossibile disattivare la scheda."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "The card did not stop in time. Close the programs that use it and try again. | La scheda non si è disattivata in tempo. Chiudere i programmi che la usano e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "The saved setting takes effect when the computer restarts. | L'impostazione salvata avrà effetto al riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "The setting could not be saved. | Impossibile salvare l'impostazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "There is no card in this socket. | Nello slot non è presente alcuna scheda."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "This card is already stopped. You may remove it. | Questa scheda è già disattivata. È possibile rimuoverla."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "This computer has no PC Card sockets. | Questo computer non ha slot PCMCIA."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "To remove a PC Card, select it in the list and click Stop. | Per rimuovere una PC Card, selezionarla nell'elenco e scegliere Disattiva."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Working | Funzionante"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "You may safely remove this device. | È ora possibile rimuovere la periferica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "You must be an administrator to change these settings. | Per modificare queste impostazioni è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "%s (RAM-only commit) | %s (solo RAM)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Active on %c: %u KB, %u KB used | Attiva su %c: %u KB, %u KB utilizzati"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "An unavailable drive leaves virtual memory disabled. | Se l'unità non è disponibile, la memoria virtuale resta disattivata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1653,7 +1866,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_PERFORMANCE, "Network server | Server di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "None | Nessuna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Only administrators can change performance settings. | Solo gli amministratori possono modificare le impostazioni delle prestazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PERFORMANCE, "PC Cards (PCMCIA): | Schede PC (PCMCIA):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "PC Cards (PCMCIA): | Schede PCMCIA:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Pagefile inactive | File di paging inattivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Pagefile unavailable | File di paging non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Performance settings apply after restarting the computer. | Le impostazioni delle prestazioni vengono applicate dopo il riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1674,27 +1887,27 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_PERFORMANCE, "Virtual Memory... | Memoria virtuale..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Virtual Memory: | Memoria virtuale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, ", charging | , in carica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_POWER, "AC power | Alimentazione da rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "AC power | Alimentazione da rete elettrica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Advanced | Avanzate"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Alarms | Allarmi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Are you sure you want to delete the '%s' power scheme? | Eliminare la combinazione di risparmio energia '%s'?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Batteries | Batterie"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Choose Hibernate in Shut Down or in the power button options. | Scegliere Sospensione in Chiudi sessione o nelle opzioni del pulsante di alimentazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Confirm Scheme Removal | Conferma rimozione combinazione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_POWER, "Critical battery alarm | Allarme batteria in esaurimento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Critical battery alarm | Avviso batterie quasi scariche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Delete | Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Display message | Visualizza messaggio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Enable hibernation | Attiva sospensione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Firmware saves memory to disk and restores it on power-on. | Il firmware salva la memoria su disco e la ripristina all'accensione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Force stand by or shutdown even if a program stops responding | Forza standby o arresto anche se un programma non risponde"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Hibernate | Sospensione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_POWER, "Low battery alarm | Allarme batteria scarica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Low battery alarm | Avviso livello di carica batterie basso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "No action | Nessuna azione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "No battery is installed. | Nessuna batteria installata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "No more power schemes can be saved. | Impossibile salvare altre combinazioni di risparmio energia."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "No | No"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "None | Nessuno"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_POWER, "Plugged in | Alimentazione da rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Plugged in | Alimentazione da rete elettrica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Power Management | Risparmio energia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Power Meter | Misuratore alimentazione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Power Schemes | Combinazioni risparmio energia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1702,13 +1915,13 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_POWER, "Power schemes: | Combinazioni risparmio energia:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Power source: %s | Alimentazione: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Prompt for password when computer goes off stand by | Richiedi la password alla ripresa dallo standby"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_POWER, "Running on batteries | Alimentazione a batteria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Running on batteries | Alimentazione a batterie"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Save As... | Salva..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Save Scheme | Salva combinazione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Save this power scheme as: | Salva la combinazione di risparmio energia come:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Screen brightness: | Luminosità schermo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_POWER, "Set off critical battery alarm when power level reaches: | Attiva l'allarme di batteria in esaurimento al raggiungimento del livello:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_POWER, "Set off low battery alarm when power level reaches: | Attiva l'allarme di batteria scarica al raggiungimento del livello:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Set off critical battery alarm when power level reaches: | Attiva avviso batterie quasi scariche quando il livello è:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Set off low battery alarm when power level reaches: | Attiva avviso livello carica basso quando il livello è:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Settings for %s power scheme | Impostazioni per la combinazione %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Show details for each battery | Mostra dettagli per ogni batteria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Show power meter on taskbar | Mostra l'indicatore di alimentazione sulla barra delle applicazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1729,8 +1942,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_POWER, "Total battery power remaining: %d%% (%d hr %02d min)%s | Carica residua totale della batteria: %d%% (%d h %02d min)%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Total battery power remaining: %d%%%s | Carica residua totale della batteria: %d%%%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Total battery power remaining: Unknown | Carica residua totale della batteria: sconosciuta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_POWER, "Turn off hard disks: | Spegni dischi rigidi:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_POWER, "Turn off monitor: | Spegni monitor:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Turn off hard disks: | Disattiva i dischi rigidi:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Turn off monitor: | Spegni il monitor:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Type a new name of 1 to 31 characters, without , or =. | Digitare un nuovo nome da 1 a 31 caratteri, senza , o =."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Unknown | Sconosciuto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Use Fn+Home and Fn+End to change the brightness. | Usare Fn+Home e Fn+Fine per regolare la luminosità."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1811,7 +2024,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_SOUNDS, "Master volume: | Volume principale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Menu open | Apertura menu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Menu select | Selezione comando di menu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SOUNDS, "Minimise | Riduzione a icona"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_SOUNDS, "Minimize | Riduzione a icona"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Mute all | Disattiva audio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Name (letters, digits, hyphen or underscore): | Nome (lettere, cifre, trattino o carattere di sottolineatura):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Named scheme deleted; active sounds retained. | Combinazione con nome eliminata; i suoni attivi sono stati mantenuti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1933,7 +2146,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_SYSTEM, "Set Default | Predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Start-up settings saved. | Impostazioni di avvio salvate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "StartUp folder | Cartella Esecuzione automatica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Startup list unavailable. Check registry and shortcuts. | Elenco di avvio non disponibile. Controllare Registro di sistema e collegamenti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_SYSTEM, "Startup list unavailable. Check registry and shortcuts. | Elenco di avvio non disponibile. Controllare Registro di configurazione e collegamenti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Startup | Avvio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "State | Stato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Status | Stato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2011,7 +2224,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_UNINSTALL, "CiukiDOS file and log recovery commands are included. | Sono inclusi i comandi di CiukiDOS per il recupero di file e registri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "CiukiOS Setup | Installazione di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Close every DOS window to list the programs installed in your DOS Box. | Chiudere tutte le finestre DOS per elencare i programmi installati in DOS Box."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_UNINSTALL, "Component changes cancelled. Choose Apply to try again. | Modifiche ai componenti annullate. Scegliere Applica per riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_UNINSTALL, "Component changes canceled. Choose Apply to try again. | Modifiche ai componenti annullate. Scegliere Applica per riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Component operation could not start. Refresh and try again. | Impossibile avviare l'operazione sui componenti. Aggiornare e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Component operation incomplete: %s. Refresh to inspect installed files. | Operazione sui componenti incompleta: %s. Aggiornare per controllare i file installati."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Components (clear a check box to remove its installed files): | Componenti (deselezionare una casella per rimuoverne i file installati):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2076,18 +2289,19 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Applying the change... | Applicazione della modifica in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Account Type | Cambia tipo di account"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Change CiukiOS Password... | Cambia password di CiukiOS..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Change CiukiOS password | Cambia password di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Name | Cambia nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Other Passwords... | Cambia altre password..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Passwords | Cambia password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Picture | Cambia immagine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Change Windows Password... | Cambia password di Windows..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Change Windows password | Cambia password di Windows"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change the account type | Cambia tipo di account"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change the name | Cambia nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change the picture | Cambia immagine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Check the name and password confirmation. | Controllare il nome e la conferma della password."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "CiukiOS always keeps a separate profile for every user account: its own preferences, desktop icons, Network Neighborhood, Start menu and program groups. These settings cannot be changed. | CiukiOS mantiene sempre un profilo separato per ogni account utente, con preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri. Queste impostazioni non possono essere modificate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Click this button to change your Windows password. | Fare clic su questo pulsante per cambiare la password di Windows."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "CiukiOS password | Password di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Click this button to change your CiukiOS password. | Fare clic su questo pulsante per cambiare la password di CiukiOS."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Click this button to change your password for other password-protected services. | Fare clic su questo pulsante per cambiare la password di altri servizi protetti da password."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Close | Chiudi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Computer administrator | Amministratore del computer"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2189,11 +2403,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "User service unavailable (%d). | Servizio utenti non disponibile (%d)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "User settings loaded. | Impostazioni utente caricate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Users can customize their preferences and desktop settings. CiukiOS switches to your personal settings whenever you log on. | Gli utenti possono personalizzare le preferenze e le impostazioni del desktop. CiukiOS passa alle impostazioni personali a ogni accesso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Windows password | Password di Windows"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Without a password the account logs on at this computer by pressing Enter, but it cannot log on over the network (SSH). You can set a password again at any time. | Senza password l'account accede a questo computer premendo Invio, ma non può accedere dalla rete (SSH). È possibile impostare di nuovo una password in qualsiasi momento."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Working... | Operazione in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "You cannot delete, change the type of or turn off the account you are using. | Impossibile eliminare, cambiare tipo o disattivare l'account in uso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Your Windows password was changed. | La password di Windows è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Your CiukiOS password was changed. | La password di CiukiOS è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Your account: | Account personale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Animate windows, menus and lists | Anima finestre, menu ed elenchi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Change Icon... | Cambia icona..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

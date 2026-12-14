@@ -3,6 +3,7 @@
  * (ELF) child gets it split into argv (native_arguments).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/files.h>
+#include <ciuki/desktop.h>
 #include <ciuki/kernel.h>
 #include <ciuki/security.h>
 #include <ciuki/w32_core.h>
@@ -268,14 +269,17 @@ done:
 }
 uint32_t w32_process_call(struct proc_thread *t,
                           struct ciuki_w32_spawn_args *a) {
-  uint32_t priority = a->flags & (0x20u | 0x40u | 0x80u | 0x100u);
+  uint32_t priority = a->flags & W32_SPAWN_PRIORITY_FLAGS;
   /* advpack's waited child uses DEFAULT_ERROR_MODE and NEW_PROCESS_GROUP.
    * fx-peimage round 2: the error mode is the kernel's (W32_S_ERROR_MODE),
-   * inherited unless DEFAULT_ERROR_MODE (below). */
-  if ((a->flags & ~(4u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u |
-                    0x200u | 0x04000000u | W32_SPAWN_WIN16_ATTACH)) ||
+   * inherited unless DEFAULT_ERROR_MODE (below). fx-oopcom: combase starts
+   * RPCSS and LocalServer32 EXEs with DETACHED_PROCESS; refusing it made
+   * every CLSCTX_LOCAL_SERVER activation fail with E_INVALIDARG (the
+   * InstallShield 6 engine "could not be launched"). */
+  if ((a->flags & ~W32_SPAWN_CREATION_FLAGS) ||
       (priority && (priority & (priority - 1)))) {
     a->error = 87;
+    w32_protect_spawn(t, a->flags, 87, 0); /* fx-safedisc round 6: DEBUG_PROCESS lands here */
     return 0;
   }
   bool realtime=priority==0x100;
@@ -445,6 +449,11 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = -EINTR;
   if (!err && w32_process_init(child))
     err = -ENOMEM;
+  if (!err && !pe) {
+    w32_service_delegate(t->process, child, resolved);
+    a->error = w32_native_desktop(child);
+    if (a->error) err = -EACCES;
+  }
   /* f5-19b P6: attachment is honoured only for the group's host. */
   if (!err && (a->flags & W32_SPAWN_WIN16_ATTACH)) w32_win16_attach(child, t->process);
   if (!err) {
@@ -468,6 +477,8 @@ uint32_t w32_process_call(struct proc_thread *t,
      * parent process" unless CREATE_DEFAULT_ERROR_MODE (Microsoft
      * SetErrorMode, CreateProcess process creation flags). */
     child->w32->error_mode = (a->flags & 0x04000000u) || !t->process->w32 ? 0 : t->process->w32->error_mode;
+    /* fx-safedisc round 6: the SafeDisc process's children are traced. */
+    child->w32->protect_trace = w32_protect_traced(t->process);
     /* FORCEOFF wins if both flags are supplied; each child owns its state. */
     if (startup.flags & 0x80u) child->w32->launch_feedback_until = 0;
     else if (startup.flags & 0x40u) child->w32->launch_feedback_until = w32_now() + 5000;
@@ -478,6 +489,12 @@ uint32_t w32_process_call(struct proc_thread *t,
     /* NEW_CONSOLE takes precedence over NEW_PROCESS_GROUP. */
     proc_publish(child, (a->flags & 0x200u) && !(a->flags & 0x10u)
                             ? CIUKI_SPAWN_NEW_GROUP : 0);
+    if (!pe && child->w32->endpoint[0]) {
+      /* The prepared child was deliberately invisible to ACCEPT. Wake
+       * the server again now that publication makes the link admissible. */
+      channel_service_offered(true, W32_SERVICE_DESKTOP);
+      w32_service_wake();
+    }
     if (realtime) klog("[win32] start pid=%u prio=realtime→high",child->pid);
     a->pid = child->pid;
     a->tid = main->tid;
@@ -509,5 +526,6 @@ uint32_t w32_process_call(struct proc_thread *t,
     file.close(file.cookie);
   proc_strings_free(strings);
   w32_free(buffer, 32768 * 3 + FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
+  w32_protect_spawn(t, a->flags, a->error, a->error ? 0 : a->pid); /* fx-safedisc round 6 */
   return 0;
 }

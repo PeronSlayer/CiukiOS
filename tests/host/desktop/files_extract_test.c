@@ -199,7 +199,7 @@ static void test_cancel_api(void)
 {
     char path[FM_PATH]; assert(!fm_join(path,fixture,"big.zip"));
     sink_reset(); sink_delay_us=0; struct cancel_after c={.files=37};
-    const struct files_zip_progress p={&c,cancel_update,cancel_poll};
+    const struct files_zip_progress p={&c,cancel_update,cancel_poll,NULL,NULL,NULL};
     assert(files_zip_extract_progress(&sink,path,"/c",&p)==-ECANCELED);
     assert(sink_files()==37 && sink_opens==sink_closes);
     for (unsigned i=0;i<sink_count;i++) if (sink_nodes[i].live && !sink_nodes[i].dir) assert(sink_nodes[i].size==48);

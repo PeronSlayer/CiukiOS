@@ -19,6 +19,8 @@ struct matrox_engine {
     struct fb_device fb;
     struct accel_ops ops;
     uint32_t pitch, maccess, cursor_offset;
+    uint32_t resident_first,resident_end,scanout_row;
+    bool resident_scanout;
     volatile uint8_t *cursor;
     bool active, quarantined, cpu_safe, touched, shape, cursor_hidden;
     bool dma_pending; /* Released only by the primary+secondary+WARP idle proof. */

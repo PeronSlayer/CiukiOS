@@ -1,6 +1,7 @@
 /* Public CreateProcess A/W argument preparation. Search/publication is
  * kernel-owned. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include "trace_checkpoint.h"
 #include "../../../src/shared/w32_image_search.h"
 struct startup_a {
   DWORD size;
@@ -37,6 +38,7 @@ BOOL W32API CreateProcessA(const char *application, char *command,
     SetLastError(87);
     return 0;
   }
+  k32_trace_before("CreateProcessA",flags);
   char module[260], path[778], cwd[778];
   const char *module_start = 0, *module_end = 0;
   if (application) {
@@ -115,7 +117,20 @@ BOOL W32API CreateProcessA(const char *application, char *command,
                                    .output = K32_PTR(startup->output),
                                    .error = K32_PTR(startup->error),
                                    .title = K32_PTR(startup->title)};
-  BOOL console_inherit=k32_console_child && k32_console_active && k32_console_active() && !(flags&0x10u);
+  /* fx-oopcom: neither CREATE_NEW_CONSOLE (0x10) nor DETACHED_PROCESS (0x8)
+   * children share the caller's console (Microsoft Learn, Process Creation
+   * Flags; Wine 10.0 dlls/kernelbase/process.c create_process_params).
+   * fx-followups8: nor does a CREATE_NO_WINDOW (0x08000000) child, which gets
+   * a console of its own that has no window; a DETACHED_PROCESS child gets
+   * none (w32_core.h W32_STARTF_NO_CONSOLE). CREATE_NEW_CONSOLE wins over
+   * both, and DETACHED over NO_WINDOW, as in Wine. The caller's own bits
+   * 0x60000000 never reach the child: they are private to this hand-over. */
+  wire.flags &= ~W32_STARTF_CONSOLE_PRIVATE;
+  if (!(flags & 0x10u)) {
+    if (flags & 0x8u) wire.flags |= W32_STARTF_NO_CONSOLE;
+    else if (flags & 0x08000000u) wire.flags |= W32_STARTF_NO_WINDOW;
+  }
+  BOOL console_inherit=k32_console_child && k32_console_active && k32_console_active() && !(flags&0x08000018u);
   int inherit_std=0;
   if(console_inherit && inherit && !(wire.flags&0x100u) && GetStdHandle){
     wire.flags|=0x100u;

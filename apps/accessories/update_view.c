@@ -84,7 +84,11 @@ static void show(struct upd_app *a)
     }
     set_text(a,UPD_ACTIVITY,activity);
     struct du_widget *progress=du_get(a->ui,UPD_PROGRESS);
-    int level=a->status.phase==CIUKI_UPDATE_PHASE_DONE ? 100 : (int)a->status.progress;
+    /* upd13b: the bar moves only while a package is verified, copied or finalized; a job finished before this window
+     * opened (the state after a restart) leaves it empty (upd13 self-test: a full bar with nothing in progress). */
+    uint32_t ph=a->status.phase;
+    int running=ph==CIUKI_UPDATE_PHASE_VERIFY || ph==CIUKI_UPDATE_PHASE_COPY || ph==CIUKI_UPDATE_PHASE_FINALIZE;
+    int level=running ? (int)a->status.progress : ph==CIUKI_UPDATE_PHASE_DONE && a->installed_here ? 100 : 0;
     if(level<0)level=0; if(level>100)level=100;
     if(progress && progress->value!=level) { progress->value=level; du_invalidate_widget(a->ui,UPD_PROGRESS); }
     upd_status_text(&a->status, a->status_text, sizeof(a->status_text));
@@ -225,7 +229,7 @@ static void start_install(struct upd_app *a,uint32_t action)
         snprintf(w->job.path,sizeof(w->job.path),"%s",a->packages[a->selected].path);
     int e=pthread_create(&w->thread,NULL,install_worker,w);
     if(e) { free(w); info(a,UPD_D_INFO,upd_error_text(-e),DU_DLG_ICON_ERROR); return; }
-    a->worker=w; a->status.phase=CIUKI_UPDATE_PHASE_VERIFY; a->status.progress=0; show(a);
+    a->worker=w; a->installed_here=1; a->status.phase=CIUKI_UPDATE_PHASE_VERIFY; a->status.progress=0; show(a);
 }
 void upd_poll(struct upd_app *a)
 {
@@ -326,7 +330,7 @@ void upd_event(struct du_ui *u, const struct du_event *e, void *user)
     case UPD_SCAN: upd_refresh(a, 1); break;
     case UPD_RESTART: restart(a); break;
     case UPD_CONFIRM: simple(a, CIUKI_UPDATE_CONFIRM, _("The new version is confirmed. The previous version stays available from the Startup menu.")); break;
-    case UPD_CANCEL_STAGED: simple(a, CIUKI_UPDATE_CANCEL, _("The update was cancelled. Nothing changes at the next restart.")); break;
+    case UPD_CANCEL_STAGED: simple(a, CIUKI_UPDATE_CANCEL, _("The update was canceled. Nothing changes at the next restart.")); break;
     case UPD_RESTORE: ask(a, UPD_D_RESTORE, _("Restore the previous version of CiukiOS? The files of the last update are replaced by the saved ones.")); break;
     case UPD_RETRY: start_install(a,CIUKI_UPDATE_RETRY); break;
     case UPD_CLOSE: if(!a->worker)a->closing = 1; break;

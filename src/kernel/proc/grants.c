@@ -15,6 +15,7 @@ extern uint32_t net_socket_count(void) __attribute__((weak));
 
 static uint32_t grant_owner, grant_descriptions, presenting;
 static bool display_suspended;
+static bool legacy_first_present;
 /* --- sec-k07 (begin): trusted and session presentation domains ---
  * One physical console, two exclusive domains (Microsoft "Desktops": one
  * input desktop at a time, Winlogon's desktop for secure attention). The
@@ -328,6 +329,7 @@ void grant_release(struct desktop_description *d)
     } else if (!--grant_descriptions) {
         grant_owner = 0;
         user_session = 0;
+        legacy_first_present = false;
         domain_closed = true;
     }
     /* fx-deskaccel round 3: a desktop that flipped to an off-screen page
@@ -373,7 +375,10 @@ int grants_install(struct process *p, int32_t fds[2])
     if (b < 0) return -EMFILE;
     if (desktop_objects.descriptions + FILE_OBJECTS > CIUKI_OPEN_DESCRIPTION_MAX - 2) return -ENFILE;
     struct desktop_description *display = desktop_description_new(DESKTOP_DISPLAY, O_WRONLY);
-    struct desktop_description *input = desktop_description_new(DESKTOP_INPUT, O_RDONLY);
+    /* Direct supervisor GUI owners read input before painting. An empty
+     * queue must return EAGAIN so their first frame needs no key or motion.
+     * Trusted/session grants keep grant_pair's existing blocking default. */
+    struct desktop_description *input = desktop_description_new(DESKTOP_INPUT, O_RDONLY | O_NONBLOCK);
     if (!display || !input) {
         if (display) display->object.release(&display->object);
         if (input) input->object.release(&input->object);
@@ -381,6 +386,7 @@ int grants_install(struct process *p, int32_t fds[2])
     }
     grant_owner = p->pid;
     grant_descriptions = 2;
+    legacy_first_present = true;
     user_session = active_session = 0; /* sec-k07: interim USER domain, always active */
     desktop_objects.grants += 2;
     display->owner = input->owner = p->pid;
@@ -865,6 +871,29 @@ int grant_present(struct process *p, int32_t display, int32_t fd, const struct c
     return err;
 }
 
+int grant_present_syscall(struct process *p, int32_t display, int32_t fd, uint32_t rectangle)
+{
+    /* Claim before admission: even EBADF/EFAULT is the owner's first
+     * attempt. A concurrent syscall must not replace its result. */
+    uint32_t f = irq_save();
+    bool first = legacy_first_present && p->pid == grant_owner;
+    if (first) legacy_first_present = false;
+    irq_restore(f);
+    uint32_t generation = first ? fbdev_get()->generation : 0;
+    struct ciuki_rect rect;
+    struct desktop_description *d = desktop_fd(p, display), *s = desktop_fd(p, fd);
+    /* Keep syscall precedence: descriptor kind, user copy, then authority. */
+    int err = !d || d->kind != DESKTOP_DISPLAY || !s || s->kind != DESKTOP_SURFACE ? -EBADF : 0;
+    if (!err) err = copy_from_user(&rect, rectangle, sizeof(rect));
+    if (!err) err = grant_present(p, display, fd, &rect);
+    /* The CPU grant transport writes the device's home page, row zero.
+     * Record failures too, including admission errors before any tile. */
+    if (first && klog)
+        klog("[display] legacy-first-present pid=%u target=home row=0 generation=%u result=%d",
+             p->pid, generation, err);
+    return err;
+}
+
 void desktop_input_event(const struct input_event *in, uint32_t lost, uint32_t buttons,
                           struct ciuki_input_event *out)
 {
@@ -907,6 +936,7 @@ extern int input_keyboard_settings(const struct ciuki_keyboard_settings *) __att
 extern int usb_hid_query(uint32_t, void *) __attribute__((weak));
 extern int joystick_hid_query(uint32_t, void *) __attribute__((weak));
 extern int joystick_control(struct ciuki_joystick_control *) __attribute__((weak));
+extern void gameport_demand(void) __attribute__((weak));
 extern int joystick_settings_calibrate(const struct ciuki_joystick_control *) __attribute__((weak));
 extern int joystick_settings_select(struct process *) __attribute__((weak)); /* sec-user-05 */
 extern int usb_force_control(struct process *, struct ciuki_force_control *) __attribute__((weak));
@@ -1048,6 +1078,7 @@ int grant_input_devctl(struct process *p, int32_t fd, uint32_t command, uint32_t
     }
     if (!err) err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
     if (!err && !security_process_live(p)) err=-EACCES;
+    if (!err && gameport_demand) gameport_demand(); /* fx-kstart: rediscover empty game ports */
     if (!err) {
         uint32_t flags=irq_save();
         if (command==INPUT_HID_CALIBRATE && joystick_settings_calibrate) {

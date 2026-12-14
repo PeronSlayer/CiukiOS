@@ -110,7 +110,14 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            '0052-directplay-group-messages.patch',
            # ... and session control: KEEPALIVE loss detection and the Ping
            # Timer, host migration (IAMNAMESERVER, DPSYS_HOST), DPSYS_SESSIONLOST.
-           '0053-directplay-session-control.patch')
+           '0053-directplay-session-control.patch',
+           # fx-comclean: a client process that ends while it holds references
+           # (killed, crashed, or ended without its cleanup) no longer keeps
+           # its local server alive: RPCSS releases them ([MS-DCOM] 3.2.6.1,
+           # 3.1.2.6).
+           '0054-combase-client-rundown.patch',
+           # fx-hlmenu8: unchanged decoded Animate frames reuse their mask.
+           '0057-comctl32-animate-frames.patch')
 # fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
 # class table, running object table and endpoint mapper) runs from the
 # Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.

@@ -58,12 +58,17 @@ volatile uint64_t g_ticks;
 uint64_t g_tsc_per_ms;
 bool g_cpu_tsc;
 static struct i740_model model;
-static unsigned used, claims, releases, revokes, io_reads, io_writes, maps;
+static unsigned used, claims, releases, revokes, io_reads, io_writes, maps, framebuffer_drains;
 static int claim_cut, map_cut, activate_cut, release_cut;
 static bool wc, alias_refused;
 static unsigned checks;
 unsigned windows_returned;
 #define CHECK(x) do {checks++;if(!(x)){fprintf(stderr,"platform line %d: %s\n",__LINE__,#x);abort();}}while(0)
+void framebuffer_write_drain(void)
+{
+    CHECK(!model.hang && !model.dead && !model.fifo_count);
+    framebuffer_drains++;
+}
 const struct resource *registry_get(unsigned i) {return i<used?&resources[i]:NULL;}
 uint32_t pci_bar_bytes(const struct pci_func *p, unsigned bar)
 {(void)p;return bar==0?0x1000000:bar==1?I740_REGISTER_BYTES:0;}
@@ -155,7 +160,7 @@ static struct fb_device frame(void)
 static void setup(void)
 {
     model_init(&model,16);memset(resources,0,sizeof(resources));memset(&g_boot,0,sizeof(g_boot));
-    used=1;claims=releases=revokes=io_reads=io_writes=maps=0;
+    used=1;claims=releases=revokes=io_reads=io_writes=maps=framebuffer_drains=0;
     claim_cut=map_cut=activate_cut=release_cut=-1;alias_refused=wc=false;g_ticks=0;
     resources[0]=(struct resource){.type=RES_MMIO,.start=I740_FB,.end=I740_FB+0x100000,.owner="fbdev",.state=RS_ACTIVE,.generation=1};
     g_boot.kernel_start=0x100000;g_boot.kernel_end=0x800000;
@@ -294,6 +299,21 @@ static int owner_healthy(void)
     CHECK(!memcmp(saved,model.frame,sizeof(saved)));CHECK(!d->attempt_end(&volume_vfs) && !marker_size && commits==2);
     i740_module_release();CHECK(!windows_returned); /* still bound/active */
     CHECK(!ops->fill_rect(ops->ctx,&(struct fb_rect){40,40,8,8},0x1234));CHECK(model_pixel(&model,43,43)==0x1234);
+    uint32_t first=0,end=ops->offscreen(ops->ctx,&first);CHECK(first>=live_frame.height && end>first+2);
+    const uint16_t upload[4]={0x1256,0x3478,0x569a,0x78bc};
+    struct fb_rect destination={2,(int32_t)first,2,2};
+    uint32_t guard=model_pixel(&model,1,first);
+    CHECK(!ops->write_rect(ops->ctx,&destination,&destination,upload,4));
+    CHECK(framebuffer_drains==1 && model_pixel(&model,2,first)==0x1256 && model_pixel(&model,3,first+1)==0x78bc);
+    CHECK(model_pixel(&model,1,first)==guard);
+    CHECK(ops->write_rect(ops->ctx,&destination,&destination,upload,3)<0 && framebuffer_drains==1);
+    CHECK(!ops->flip(ops->ctx,first,false));model.no_retrace=true;
+    unsigned releases_before=releases;
+    for(unsigned retry=0;retry<2;retry++) {
+        CHECK(ops->resident_release(ops->ctx)==-ETIMEDOUT && releases==releases_before);
+        CHECK(ops->capabilities(ops->ctx)&1u);
+    }
+    model.no_retrace=false;
     CHECK(!ops->stop(ops->ctx) && !d->fallback());
     const struct display_mode_provider *m=d->modes;
     CHECK(m && m->supported(&live_frame,0x111));CHECK(!m->supported(&live_frame,0x133));
@@ -456,6 +476,7 @@ restored:
 #include "../../src/kernel/drivers/video/drm/drm.h"
 #include "../../src/kernel/drivers/video/i740/i740_3d_drm.h"
 #include "../../src/kernel/drivers/video/i740/i740_3d_exec.h"
+#include "../../src/kernel/drivers/video/i740/gl3d.h"
 #include "../../sdk/mesa-historical/i740/i740_wire.h"
 #include "../../sdk/mesa-historical/i740/i740_hw.h"
 #include "drm_transport_model.h"
@@ -496,6 +517,22 @@ int fbdev_render3d_enter(uint32_t generation)
     return 0;
 }
 void fbdev_render3d_leave(void) { CHECK(in_section); in_section = false; leaves++; }
+/* fx-gpuedges E1: fbdev's prepare pin as fbdev.c fbdev_render3d_prepare_cancel takes it: outside any section, the
+ * accelerator's sync and then its resident_release (the resident band retired) under the presenter. */
+static unsigned prepares, prepareds;
+static bool pinned;
+static int prepare_error;
+int fbdev_render3d_prepare(uint32_t generation)
+{
+    CHECK(!in_section && !pinned);
+    if (prepare_error) return prepare_error;
+    if (generation != live_frame.generation) return -EBUSY;
+    int e = owner_ops && owner_ops->sync ? owner_ops->sync(owner_ops->ctx) : 0;
+    if (!e && owner_ops && owner_ops->resident_release) e = owner_ops->resident_release(owner_ops->ctx);
+    if (!e) { pinned = true; prepares++; }
+    return e;
+}
+void fbdev_render3d_prepared(void) { CHECK(pinned && !in_section); pinned = false; prepareds++; }
 int display_attempt_marker(struct vfs *v, const char *id, uint16_t vendor, uint16_t device, const char *legacy,
                            bool clear, bool *previous, const char *diagnostic)
 {
@@ -819,6 +856,66 @@ static int owner_3d(void)
            batch_runs, batch_buffers, agp_enabled_mode & 2u ? "2x" : "1x");
     return 0;
 }
+/* fx-gpuedges E1/E6 on the production owner and port: the desktop's resident band is the framebuffer manager's
+ * largest area, up to the top of VRAM. Before, the 3D planes were planned past it, so QUERY and OPEN answered
+ * -ENOSPC while the desktop held it. Now QUERY plans without the band, OPEN retires it through the presenter's
+ * prepare step and places the planes, no band is allocated while the session holds them, and the same band is
+ * planned again after CLOSE. A band still held refuses the OPEN (never overlapped). */
+static int band_copy(void *c, void *k, const void *u, unsigned n) { (void)c; (void)k; (void)u; (void)n; return -EFAULT; }
+static int owner_3d_band(void)
+{
+    setup(); live_frame = frame(); live_gpu = gpu(); g_boot.display.vram_bytes = I740_RAM;
+    model.width = 640; model.height = 480; model.pitch = 1280;
+    model.cr[1] = 79; model.cr[0x12] = 0xdf; model.cr[0x31] = 1; model.cr[0x13] = 160; model.xr[0x81] = 5; model.xr[0x20] = 0x10;
+    resources[0].end = I740_FB + live_frame.size;
+    memset(&volume_vfs, 0, sizeof(volume_vfs)); memset(&volume, 0, sizeof(volume));
+    volume.mounted = true; volume_vfs.volumes[2] = &volume;
+    dma_mem = calloc(1, DMA_PAGES * 4096u); agp_mem = calloc(1, AGP_BYTES);
+    g_current = &fixture_task;
+    model.batch = batch_engine;
+    const struct display_driver *d = display_driver_bind(&live_frame); CHECK(d == &i740_driver);
+    CHECK(d->eligible(&live_frame) && !d->attempt_begin(&volume_vfs));
+    owner_ops = d->start(&live_frame, &volume_vfs); CHECK(owner_ops && !d->attempt_end(&volume_vfs));
+    const struct render3d_backend *b = d->render3d->backend();
+    CHECK(!b->attach(&svc, &drm_host, live_frame.generation));
+    uint32_t first = 0, end = owner_ops->offscreen(owner_ops->ctx, &first);
+    const uint32_t band_first = first, band_end = end;
+    CHECK(end > first + 480u && first >= 480u && (uint64_t)end * 1280u + 4096u >= I740_RAM);   /* to the top */
+    struct ciuki_drm_info info = {0};
+    struct ciuki_w32_render3d_args a = drm_args(CIUKI_DRM_QUERY, 0, 0, sizeof(info)); a.generation = 0;
+    CHECK(!drm_call(&a, &info, false));
+    CHECK(info.back >= 640u * 480u * 2u && info.back < (uint64_t)band_end * 1280u && info.depth + 1280u * 480u <= I740_RAM);
+    prepare_error = -EBUSY;   /* a refused pin refuses OPEN: the band stays, nothing is placed */
+    a = drm_args(CIUKI_DRM_OPEN, 0x77, 0, sizeof(info));
+    CHECK(drm_call(&a, &info, true) == -EBUSY && !i740_3d_active() && !marker_present && !prepares);
+    prepare_error = 0;
+    a = drm_args(CIUKI_DRM_OPEN, 0x77, 0, sizeof(info));
+    { int oe = drm_call(&a, &info, true); if (oe) fprintf(stderr, "band open %d\n", oe); CHECK(!oe); }
+    CHECK(i740_3d_active() && prepares == 1 && prepareds == 1 && !pinned && enters == leaves);
+    CHECK(info.back < (uint64_t)band_end * 1280u);   /* the planes lie where the retired band was */
+    CHECK(!owner_ops->offscreen(owner_ops->ctx, &first));   /* no band while the session holds the planes */
+    struct ciuki_w32_render3d_args cl = drm_args(CIUKI_DRM_CLOSE, 0x77, a.context, 0);
+    CHECK(!drm_call(&cl, NULL, true) && !i740_3d_active());
+    end = owner_ops->offscreen(owner_ops->ctx, &first);
+    CHECK(first == band_first && end == band_end);   /* the same band again after CLOSE */
+    {   /* a held band is never overlapped: the owner's OPEN refuses before it plans */
+        struct i740_3d_lease lease;
+        CHECK(!i740_3d_attempt_begin(&volume_vfs));
+        CHECK(!fbdev_render3d_enter(live_frame.generation));
+        CHECK(i740_3d_open(9, &(struct i740_3d_client){.copy_from = band_copy}, 0, 0, &lease) == -EBUSY &&
+              !i740_3d_active());
+        fbdev_render3d_leave();
+        CHECK(!i740_3d_attempt_end(&volume_vfs) && !marker_present);
+    }
+    CHECK(!owner_ops->stop(owner_ops->ctx) && !i740_3d_active());
+    CHECK(!d->attempt_retire || !d->attempt_retire(&volume_vfs));
+    model_fini(&model);
+    free(dma_mem); free(agp_mem);
+    puts("fx-gpuedges E1 i740: QUERY and OPEN plan without the desktop's resident band (before: -ENOSPC past it), OPEN "
+         "retires it under the presenter's prepare pin, no band while the session holds the planes, the same band after "
+         "CLOSE, a refused pin refuses OPEN PASS");
+    return 0;
+}
 #endif
 int main(int argc,char **argv)
 {
@@ -831,6 +928,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--owner-marker"))return owner_fixture();
     if(argc==2 && !strcmp(argv[1],"--owner"))return owner_healthy();
     if(argc==2 && !strcmp(argv[1],"--owner-3d"))return owner_3d();
+    if(argc==2 && !strcmp(argv[1],"--owner-3d-band"))return owner_3d_band();   /* fx-gpuedges E1 */
     if(argc==3 && !strcmp(argv[1],"--owner-3d") && !strcmp(argv[2],"1x")) {   /* agp_rate=1x */
         agp_rate_setting = SYSTEM_AGP_RATE_1X; agp_expected_mode = 0x07000201u; return owner_3d();
     }

@@ -1,0 +1,232 @@
+CiukiOS Wine 10.0: directx81-msvcrt
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-12-08 (fx-d3d89 round 2). LGPL-2.1-or-later.
+Link the DirectX 8.1 runtime modules (DirectPlay 8, DirectPlay Voice,
+DirectMusic, the DirectSound effects DMOs, Direct3D Retained Mode and its
+X file loader, DirectDraw Ex, the DxDiag provider) against msvcrt.dll, the
+Windows 98 system CRT, instead of ucrtbase.dll, as 0004 does for the other
+upper DLLs. The bundled FluidSynth static library that dmsynth links is
+compiled against MSVCRT as well, as 0019 does for VKD3D and musl. dmime's
+tempo conversion uses C99 round(), which msvcrt.dll does not export; it gets
+the exact half-away-from-zero helper 0004 gives shlwapi. No behaviour change.
+
+--- a/dlls/dpnet/Makefile.in
++++ b/dlls/dpnet/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = dpnet.dll
+ IMPORTLIB = dpnet
+-IMPORTS   = dxguid uuid ole32 advapi32 ws2_32
++IMPORTS   = dxguid uuid ole32 advapi32 ws2_32 msvcrt
+ 
+ SOURCES = \
+ 	address.c \
+--- a/dlls/dpnaddr/Makefile.in
++++ b/dlls/dpnaddr/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dpnaddr.dll
+-IMPORTS   = dpnet
++IMPORTS   = dpnet msvcrt
+ 
+ SOURCES = \
+ 	version.rc
+--- a/dlls/dpnhpast/Makefile.in
++++ b/dlls/dpnhpast/Makefile.in
+@@ -1,4 +1,5 @@
+ MODULE    = dpnhpast.dll
++IMPORTS   = msvcrt
+ 
+ SOURCES = \
+ 	main.c \
+--- a/dlls/dpnhupnp/Makefile.in
++++ b/dlls/dpnhupnp/Makefile.in
+@@ -1,4 +1,5 @@
+ MODULE    = dpnhupnp.dll
++IMPORTS   = msvcrt
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+--- a/dlls/dpnlobby/Makefile.in
++++ b/dlls/dpnlobby/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dpnlobby.dll
+-IMPORTS   = dpnet
++IMPORTS   = dpnet msvcrt
+ 
+ SOURCES = \
+ 	version.rc
+--- a/dlls/dpvoice/Makefile.in
++++ b/dlls/dpvoice/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dpvoice.dll
+-IMPORTS   = dxguid uuid
++IMPORTS   = dxguid uuid msvcrt
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+--- a/dlls/dmusic/Makefile.in
++++ b/dlls/dmusic/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dmusic.dll
+-IMPORTS   = dxguid uuid ole32 advapi32 dsound user32 winmm
++IMPORTS   = dxguid uuid ole32 advapi32 dsound user32 winmm msvcrt
+ 
+ SOURCES = \
+ 	band.c \
+--- a/dlls/dmusic32/Makefile.in
++++ b/dlls/dmusic32/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dmusic32.dll
+-IMPORTS   = uuid
++IMPORTS   = uuid msvcrt
+ 
+ SOURCES = \
+ 	dmusic32_main.c \
+--- a/dlls/dmime/Makefile.in
++++ b/dlls/dmime/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dmime.dll
+-IMPORTS   = dxguid uuid dsound ole32 user32 advapi32
++IMPORTS   = dxguid uuid dsound ole32 user32 advapi32 msvcrt
+ PARENTSRC = ../dmusic
+ 
+ SOURCES = \
+--- a/dlls/dmloader/Makefile.in
++++ b/dlls/dmloader/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dmloader.dll
+-IMPORTS   = dxguid uuid ole32 advapi32
++IMPORTS   = dxguid uuid ole32 advapi32 msvcrt
+ PARENTSRC = ../dmusic
+ 
+ SOURCES = \
+--- a/dlls/dmstyle/Makefile.in
++++ b/dlls/dmstyle/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dmstyle.dll
+-IMPORTS   = dxguid uuid ole32 advapi32
++IMPORTS   = dxguid uuid ole32 advapi32 msvcrt
+ PARENTSRC = ../dmusic
+ 
+ SOURCES = \
+--- a/dlls/dmsynth/Makefile.in
++++ b/dlls/dmsynth/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dmsynth.dll
+-IMPORTS   = $(FLUIDSYNTH_PE_LIBS) dxguid uuid ole32 advapi32 user32
++IMPORTS   = $(FLUIDSYNTH_PE_LIBS) dxguid uuid ole32 advapi32 user32 msvcrt
+ EXTRAINCL = $(FLUIDSYNTH_PE_CFLAGS)
+ PARENTSRC = ../dmusic
+ 
+--- a/dlls/dmband/Makefile.in
++++ b/dlls/dmband/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dmband.dll
+-IMPORTS   = dxguid uuid ole32 advapi32
++IMPORTS   = dxguid uuid ole32 advapi32 msvcrt
+ PARENTSRC = ../dmusic
+ 
+ SOURCES = \
+--- a/dlls/dmcompos/Makefile.in
++++ b/dlls/dmcompos/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dmcompos.dll
+-IMPORTS   = dxguid uuid ole32 advapi32
++IMPORTS   = dxguid uuid ole32 advapi32 msvcrt
+ PARENTSRC = ../dmusic
+ 
+ SOURCES = \
+--- a/dlls/dswave/Makefile.in
++++ b/dlls/dswave/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dswave.dll
+-IMPORTS   = dxguid uuid ole32 advapi32
++IMPORTS   = dxguid uuid ole32 advapi32 msvcrt
+ PARENTSRC = ../dmusic
+ 
+ SOURCES = \
+--- a/dlls/dmscript/Makefile.in
++++ b/dlls/dmscript/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dmscript.dll
+-IMPORTS   = dxguid uuid ole32 advapi32
++IMPORTS   = dxguid uuid ole32 advapi32 msvcrt
+ PARENTSRC = ../dmusic
+ 
+ SOURCES = \
+--- a/dlls/dsdmo/Makefile.in
++++ b/dlls/dsdmo/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dsdmo.dll
+-IMPORTS   = dmoguids strmiids uuid
++IMPORTS   = dmoguids strmiids uuid msvcrt
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+--- a/dlls/d3dxof/Makefile.in
++++ b/dlls/d3dxof/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = d3dxof.dll
+ IMPORTLIB = d3dxof
+-IMPORTS   = dxguid uuid ole32 advapi32
++IMPORTS   = dxguid uuid ole32 advapi32 msvcrt
+ 
+ SOURCES = \
+ 	d3dxof.c \
+--- a/dlls/d3drm/Makefile.in
++++ b/dlls/d3drm/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = d3drm.dll
+ IMPORTLIB = d3drm
+-IMPORTS   = d3dxof ddraw
++IMPORTS   = d3dxof ddraw msvcrt
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+--- a/dlls/ddrawex/Makefile.in
++++ b/dlls/ddrawex/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = ddrawex.dll
+-IMPORTS   = dxguid uuid ddraw ole32 advapi32
++IMPORTS   = dxguid uuid ddraw ole32 advapi32 msvcrt
+ 
+ SOURCES = \
+ 	ddraw.c \
+--- a/dlls/dxdiagn/Makefile.in
++++ b/dlls/dxdiagn/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dxdiagn.dll
+-IMPORTS   = strmiids dxguid d3d9 ddraw dsound version ole32 oleaut32 user32 advapi32
++IMPORTS   = strmiids dxguid d3d9 ddraw dsound version ole32 oleaut32 user32 advapi32 msvcrt
+ 
+ SOURCES = \
+ 	container.c \
+--- a/libs/fluidsynth/Makefile.in
++++ b/libs/fluidsynth/Makefile.in
+@@ -1,4 +1,5 @@
+ EXTLIB    = libfluidsynth.a
++IMPORTS   = msvcrt
+ EXTRADEFS = -DNDEBUG -DWITH_PROFILING
+ EXTRAINCL = -I$(srcdir)/src \
+             -I$(srcdir)/src/bindings \
+--- a/dlls/dmime/performance.c
++++ b/dlls/dmime/performance.c
+@@ -24,6 +24,19 @@
+ #include <math.h>
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dmime);
++
++/* CiukiOS: msvcrt.dll has no C99 round(); round half away from zero exactly
++ * (x - floor(x) is exact for doubles), as the MSVCR120+ export does. */
++static double ciuki_round(double x)
++{
++    double r;
++
++    if (x < 0.0) return -ciuki_round(-x);
++    r = floor(x);
++    if (x - r >= 0.5) r += 1.0;
++    return r;
++}
++#define round ciuki_round
+ 
+ enum dmus_internal_message_type
+ {

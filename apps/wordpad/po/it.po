@@ -31,11 +31,11 @@ msgstr "Nero"
 
 #: apps/wordpad/app.c
 msgid "Maroon"
-msgstr "Marrone"
+msgstr "Bordeaux"
 
 #: apps/wordpad/app.c
 msgid "Green"
-msgstr "Verde scuro"
+msgstr "Verde"
 
 #: apps/wordpad/app.c
 msgid "Olive"
@@ -59,7 +59,7 @@ msgstr "Grigio"
 
 #: apps/wordpad/app.c
 msgid "Silver"
-msgstr "Argento"
+msgstr "Grigio chiaro"
 
 #: apps/wordpad/app.c
 msgid "Red"
@@ -67,7 +67,7 @@ msgstr "Rosso"
 
 #: apps/wordpad/app.c
 msgid "Lime"
-msgstr "Verde"
+msgstr "Verde limone"
 
 #: apps/wordpad/app.c
 msgid "Yellow"
@@ -217,7 +217,7 @@ msgstr "&Barra degli strumenti"
 #: apps/wordpad/app.c
 msgctxt "menu:wordpad-view"
 msgid "&Format Bar"
-msgstr "Barra del &formato"
+msgstr "Barra di &formattazione"
 
 #: apps/wordpad/app.c
 msgctxt "menu:wordpad-view"
@@ -752,7 +752,7 @@ msgstr "&Barra degli strumenti"
 #: apps/wordpad/app.c
 msgctxt "dialog:wordpad-options"
 msgid "&Format bar"
-msgstr "Barra del for&mato"
+msgstr "Barra di for&mattazione"
 
 #: apps/wordpad/app.c
 msgctxt "dialog:wordpad-options"
@@ -789,7 +789,7 @@ msgid "The file is not a picture WordPad can read (BMP, PNG, JPEG or GIF)."
 msgstr "Il file non è un'immagine leggibile da WordPad (BMP, PNG, JPEG o GIF)."
 
 #: apps/wordpad/app.c
-msgid "Object insertion cancelled."
+msgid "Object insertion canceled."
 msgstr "Inserimento dell'oggetto annullato."
 
 #: apps/wordpad/app.c
@@ -1075,7 +1075,7 @@ msgid "The document could not be sent:"
 msgstr "Impossibile inviare il documento:"
 
 #: apps/wordpad/app.c
-msgid "Fonts: Liberation (SIL OFL 1.1).\nlibdeskui and WordPad: MIT licence."
+msgid "Fonts: Liberation (SIL OFL 1.1).\nlibdeskui and WordPad: MIT license."
 msgstr "Caratteri: Liberation (SIL OFL 1.1).\nlibdeskui e WordPad: licenza MIT."
 
 #: apps/wordpad/app.c
@@ -1083,7 +1083,7 @@ msgid "About WordPad"
 msgstr "Informazioni su WordPad"
 
 #: apps/wordpad/app.c
-msgid "CiukiOS WordPad\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nFonts: Liberation (SIL OFL 1.1).\nTango 0.8.90 icons: Public Domain.\nlibdeskui and WordPad: MIT licence."
+msgid "CiukiOS WordPad\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nFonts: Liberation (SIL OFL 1.1).\nTango 0.8.90 icons: Public Domain.\nlibdeskui and WordPad: MIT license."
 msgstr "CiukiOS WordPad\nClassic computing, one woof at a time.\n---\nDedicato a Ciuki.\nCaratteri: Liberation (SIL OFL 1.1).\nIcone Tango 0.8.90: pubblico dominio.\nlibdeskui e WordPad: licenza MIT."
 
 #: apps/wordpad/app.c
@@ -1147,7 +1147,7 @@ msgstr "&Paragrafo..."
 #: apps/wordpad/app.c
 msgctxt "caption:wordpad-bar"
 msgid "Format Bar"
-msgstr "Barra del formato"
+msgstr "Barra di formattazione"
 
 #: apps/wordpad/app.c
 msgctxt "caption:wordpad-bar"
@@ -1258,7 +1258,7 @@ msgstr "Annulla l'ultima modifica; ripetere per tornare ancora indietro."
 
 #: apps/wordpad/app.c
 msgid "Date/Time"
-msgstr "Data/ora"
+msgstr "Data e ora"
 
 #: apps/wordpad/app.c
 msgid "Inserts the date or the time at the caret."
@@ -1380,7 +1380,7 @@ msgstr "Trascinare per ancorare la barra a un bordo della finestra, o lontano da
 
 #: apps/wordpad/app.c
 msgid "Type your document here. Use the Format menu or the format bar to change how it looks."
-msgstr "Digitare qui il documento. Per cambiarne l'aspetto, usare il menu Formato o la barra del formato."
+msgstr "Digitare qui il documento. Per cambiarne l'aspetto, usare il menu Formato o la barra di formattazione."
 
 #: apps/wordpad/app.c
 msgid "Drag the markers to change the indents of the paragraph; click to add a tab stop and drag it off the ruler to remove it."

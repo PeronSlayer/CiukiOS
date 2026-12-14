@@ -1,6 +1,6 @@
 # fx-nestdlg: nested modal dialogs in libdeskui for every native program
 
-Directive: `docs/directives/fx-nestdlg.md` (2026-11-22). Branch `wt/nestdlg`, base `08716d3a9`.
+Directive: `docs/directives/fx-nestdlg.md` (in git history) (2026-11-22). Branch `wt/nestdlg`, base `08716d3a9`.
 Design: `docs/design/owned-windows.md` (round 2 "dialogs of dialogs" and the fx-nestdlg section).
 Host evidence only; no QEMU, no image (the lead runs them).
 

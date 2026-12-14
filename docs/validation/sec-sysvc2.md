@@ -1,6 +1,6 @@
 # sec-sysvc2: one log location, SYSTEM jobs, Registry Checker in the broker, sealed boot settings
 
-Directive: `docs/directives/sec-sysvc2.md` (2026-10-28). Base: `wt/sec-integ4` with
+Directive: `docs/directives/sec-sysvc2.md` (in git history) (2026-10-28). Base: `wt/sec-integ4` with
 `wt/sec-sysvc` merged. Contracts: `docs/design/user-security-kernel.md` (rule table,
 "SYSTEM services for administrator operations and logs" and its sec-sysvc2 amendment
 "SYSTEM jobs, sealed boot settings and Registry Checker"),

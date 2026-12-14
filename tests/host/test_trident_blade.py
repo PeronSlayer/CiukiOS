@@ -43,7 +43,7 @@ class TridentTests(unittest.TestCase):
     def test_device_manager_name(self):
         # app.c references the settings and sound tables; libdeskui is stubbed
         # in the test so an unexpected widget/dialog call fails.
-        self.run_host('trident_device_ui_test.c', ['apps/control/display.c',
+        self.run_host('trident_device_ui_test.c', ['apps/control/display.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c',
             'apps/desktop/settings.c', 'apps/desktop/theme.c', 'apps/desktop/power_policy.c', 'apps/desktop/sounds.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c'])
 
     def test_packaged_notices(self):

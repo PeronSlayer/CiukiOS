@@ -267,7 +267,8 @@ struct du_icon_source {
     int resolved;                          /* the file was read: fallback is what it shows; 0 the caller's default */
 };
 struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults, stale, evicted, refused, entries, bytes,
-                            late, late_max_ms /* lookups that answered "not yet" and the longest wait */, loaded /* entries read from the persistent cache */, warm_hits, confirmed /* looked at again, same icon */; };
+                            late, late_max_ms /* lookups that answered "not yet" and the longest wait */, loaded /* entries read from the persistent cache */, warm_hits, confirmed /* looked at again, same icon */,
+                            invalidations /* whole-cache refreshes */, scoped /* type or path refreshes */, scoped_entries /* entries they marked */; };
 /* Optional HKCR reader; install before starting the icon worker. Called only
  * by synchronous resolution or the worker, never a cache-hit repaint. */
 extern int (*du_file_icon_registry)(const char *, const char *, char *, unsigned);
@@ -289,16 +290,27 @@ int du_file_icon_native(const char *location, const char *base, char *out, size_
  * mtime: the subject's modification time, 0 when unknown. size 16/22/32/48. */
 const uint32_t *du_file_icon(const char *key, int64_t mtime, unsigned size);   /* flags DU_FILE_ICON_DEFAULT */
 const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size, unsigned flags);
+/* Cache-only own pixels: no queue, extraction, stat or file reads. */
+const uint32_t *du_file_icon_cached(const char *key, int64_t mtime, unsigned size);
 int du_file_icon_fallback(const char *key, char *out, size_t cap);   /* resolved default; 1 own, 0 none, -1 unknown */
 int du_file_icon_groups(const char *key);   /* cached group count; -1 pending, 0 absent/malformed; queues worker */
 int du_file_icons_start(void (*wake)(void *), void *ctx);   /* background worker; 0 or -errno */
 void du_file_icons_invalidate(void);                       /* association change; retained pixel pointers keep their grace period */
+/* fx-explorerperf round 2: the same for one file type (its registered icon and every cached file of that extension, as
+ * SHChangeNotify(SHCNE_ASSOCCHANGED) scoped to the changed type) or for one item (SHCNE_UPDATEITEM: a shortcut or a
+ * folder's desktop.ini edited); nothing else is extracted again. ext with or without its dot. */
+void du_file_icons_invalidate_type(const char *ext);
+void du_file_icons_invalidate_path(const char *path);
 void du_file_icons_stop(void);                               /* joins the worker, empties the cache */
 unsigned du_file_icons_generation(void);                     /* changes when results were published */
 /* deskicons (ShellIconCache): the persistent cache, extraction off the UI thread and the late log. */
 int du_file_icons_cache_load(const char *path);              /* session start: entries read (or -1: cold); also names the file the worker rewrites */
 int du_file_icons_cache_save(void);                          /* write it now (in place, checksummed: fx-w32fix round 4); 0 or -1 */
 int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);   /* extract on the calling non-UI thread; 1 when the entry has the sizes */
+/* Off-UI completion barrier, including work another window queued. Returns
+ * 1 complete (including a resolved default), 0 refused, -ECANCELED stopped. */
+int du_file_icon_warm_wait(const char *key, int64_t mtime, unsigned slot_mask,
+                          int (*cancelled)(void *), void *ctx);
 unsigned du_file_icons_late(unsigned *max_ms);               /* items that waited for an icon since the last call, and the longest wait */
 const uint32_t *du_file_icon_keep(const char *key, int64_t mtime, unsigned size, unsigned flags);   /* UI thread: du_file_icon_flags, or the icon last drawn for the key while a lookup cannot answer */
 void du_file_icons_snapshot(struct du_file_icon_stats *);
@@ -341,6 +353,11 @@ enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL /* FM-1: Small Icons, row
  * drawing and hit tests visit the icons near the shown rows instead of all of them; the owner calls
  * du_list_positions_changed whenever it writes icon_positions under the same pointer and count. */
 #define DU_LIST_POSITIONS_INDEX 16u
+/* fx-explorerkeys: the owner says no item has the keyboard focus (a folder just opened, nothing chosen yet): the first
+ * navigation key goes to the first item (End: the last) instead of moving from item 0, no focus rectangle is drawn
+ * and Space has no item to select, as a list view whose nFocusedItem is -1 (Wine comctl32 listview.c:
+ * LISTVIEW_GetNextItem searches from the start for -1, LISTVIEW_KeyDown ignores VK_SPACE without a focused item). */
+#define DU_LIST_NO_FOCUS 32u
 
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
@@ -470,6 +487,13 @@ struct du_widget {
      * each item (its text colour unless selected; du_tint_ink), caller-owned
      * like previews, at least count entries while set. */
     const uint8_t *tints;
+    /* fx-resize (docs/validation/fx-resize.md): proportional edges, the layout a Windows 98 program writes in its
+     * WM_SIZE handler. When span_set is nonzero, span[] replaces `anchors`: span[0] the left edge, [1] the right,
+     * [2] the top, [3] the bottom, each the share of the client area's growth since du_init that the edge follows,
+     * in thousandths: 0 keeps the edge where it is (DU_ANCHOR_LEFT/TOP), 1000 moves it with the right or bottom edge
+     * of the window (DU_ANCHOR_RIGHT/BOTTOM), 500 by half the growth. du_span and du_share set them. */
+    int span_set;
+    short span[4];
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -478,6 +502,10 @@ struct du_widget {
 #define DU_ANCHOR_BOTTOM 8u
 #define DU_ANCHOR_GROW_X (DU_ANCHOR_LEFT | DU_ANCHOR_RIGHT)
 #define DU_ANCHOR_GROW_Y (DU_ANCHOR_TOP | DU_ANCHOR_BOTTOM)
+/* fx-resize: the share of the growth an edge follows (struct du_widget span), in thousandths. */
+#define DU_SPAN_FULL 1000
+#define DU_AXIS_X 0
+#define DU_AXIS_Y 1
 
 #define DU_ITEM_DISABLED  1u
 #define DU_ITEM_CHECKED   2u
@@ -861,6 +889,24 @@ struct du_ui {
      * built in its place (du_dialog_nest's DU_DIALOG_REFUSED); NULL
      * otherwise. The toolkit puts it back before it handles anything else. */
     struct du_dialog_level *dialog_parked;
+    /* fx-explorerperf round 4 (appended last): no paint of the main window before this CLOCK_MONOTONIC time (0: none).
+     * A window whose first contents are milliseconds away (Files' first folder listing) is shown once, with them,
+     * instead of a frame without them repainted at once (Explorer shows a local folder when its enumeration ends,
+     * SFVM_BACKGROUNDENUM); the owner clears it when the contents are there; du_window_wait wakes at it. */
+    uint64_t paint_hold;
+    /* fx-explorerkeys: optional application key filter, run for each key down before the toolkit's own handling
+     * (open combo list, menus, dialogs, accelerators, Tab, the focused control), as a Windows message loop runs its
+     * own translation before TranslateAccelerator and DispatchMessage. A nonzero return consumes the key. The
+     * filter sees the modifiers and composed text in the ui (du_key_char); du_key_replay feeds a held key back. */
+    int (*key_filter)(struct du_ui *, unsigned code, void *);
+    void *key_filter_ctx;
+    int dialog_only; /* standalone sheet: no browser/owner widgets in fallback */
+    /* fx-resize: the client area du_init laid out (the reference of every widget's span), whether the window has a
+     * sizing border (du_window_open_resizable) and whether the desktop has it maximised (DESK_CONFIGURE_MAXIMIZED).
+     * A status bar along the bottom of a sizable, not maximised window draws the size grip at its right end
+     * (SBARS_SIZEGRIP; the desktop then draws none on the frame). */
+    int design_width, design_height;
+    int sizable, zoomed;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -868,6 +914,43 @@ static inline void du_wake(struct du_ui *u)
 /* Core */
 void du_init(struct du_ui *, uint32_t *pixels, int width, int height);
 void du_resize(struct du_ui *, uint32_t *pixels, int width, int height);
+/* fx-resize, the Windows 98 layout rules shared by every window (docs/validation/fx-resize.md):
+ * du_span sets a widget's proportional edges (struct du_widget span; thousandths of the growth, -1 keeps the axis'
+ * current rule, taken from `anchors`). du_share lays `count` widgets out side by side along `axis` (DU_AXIS_X: a
+ * row, left to right; DU_AXIS_Y: a column, top to bottom): the share [from, to] of the growth (thousandths; 0 and
+ * DU_SPAN_FULL for a row that spans the client area between fixed margins, a container's own span for a row
+ * inside it) is divided among them in proportion to their built sizes, while the gaps between them and the
+ * margins stay as built, so two halves stay halves. du_follow gives a widget the edges of the container `parent`
+ * on `axis` (a control that spans its group box stretches with it). Call them while the client area still has its
+ * du_init size (when the widgets are built); ids that do not exist are skipped. du_anchor sets plain anchors on
+ * the widget `id` (no-op when it does not exist). */
+void du_span(struct du_widget *, int left, int right, int top, int bottom);
+void du_share(struct du_ui *, int axis, const int *ids, unsigned count, int from, int to);
+void du_follow(struct du_ui *, int id, int parent, int axis);
+void du_anchor(struct du_ui *, int id, unsigned anchors);
+/* du_relayout moves every widget by its anchors or span from a layout made for a from_w x from_h client area to
+ * the current one (du_resize's step without the canvas swap): a program that rebuilds a page in its built
+ * coordinates after the window was resized (Control Panel) places it for the current size. */
+void du_relayout(struct du_ui *, int from_w, int from_h);
+/* du_auto_anchor gives the widgets from index `first` on that have neither anchors nor a span and lie inside the
+ * widget `frame` (a tab frame or group that grows with the window) the rules a Windows 98 WM_SIZE handler applies
+ * to a dialog-template layout: a control whose right edge lies within DU_AUTO_EDGE pixels of its container's
+ * moves with that edge, and stretches instead when it is a field, list, label, bar or group box that starts in the
+ * container's first half; a list, tree or text reaching the container's bottom takes the new height and the
+ * controls below it follow the bottom (a form without one keeps its rows together); a bottom band the page set at
+ * least 2 * DU_AUTO_EDGE apart from the content above follows the bottom, a row moves together and a group box's
+ * controls go where the box goes; a control inside a group box follows the box (its innermost one), the box itself
+ * the frame. DU_AUTO_SCALE replaces the rule across: the
+ * controls keep their proportions inside the band the page uses (its margins unchanged), fields, lists, labels
+ * and bars stretching, buttons, check boxes' peers and icons keeping their width at their nearer edge (a
+ * property page shown in a resizable window, docs/validation/fx-resize.md). */
+#define DU_AUTO_EDGE 24
+#define DU_AUTO_SCALE 1u
+#define DU_AUTO_CLIENT 0   /* frame: the client area itself (a window laid out as one dialog template) */
+void du_auto_anchor(struct du_ui *, int frame, unsigned first, unsigned mode);
+/* The size grip of a status bar (SBARS_SIZEGRIP): its box inside the bar, and whether it is shown now (the window
+ * has a sizing border, is not maximised and the bar reaches the bottom right corner of the client area). */
+struct du_rect du_status_grip(const struct du_ui *, const struct du_widget *);
 /* Keyboard tab order follows visible layout (y, x, registration tie-break).
  * Radios sharing total form one stop, entered at the checked available member.
  * Text areas/canvases retain Tab only with accepts_tab explicitly set. */
@@ -920,6 +1003,10 @@ void du_invalidate_widget(struct du_ui *, int id);
  * window glue's DESK_SCROLL. */
 void du_scroll(struct du_ui *, struct du_rect, int dx, int dy);
 void du_input(struct du_ui *, const struct ciuki_input_event *);
+/* fx-explorerkeys: dispatch one key down again with the modifiers, AltGr state and composed text it had when it was
+ * pressed (an application that held keys while it was busy, as Windows keeps them queued); code 0 with text is a
+ * committed character. The ui's current modifier and text state are restored afterwards. */
+void du_key_replay(struct du_ui *, unsigned code, unsigned modifiers, int altgr, const unsigned *text, unsigned count);
 void du_window_focus(struct du_ui *, int focused);
 void du_release(struct du_ui *);
 unsigned du_key_char(const struct du_ui *, unsigned code);
@@ -1449,6 +1536,14 @@ struct du_window {
     unsigned owned_next;
     /* fx-bc-ax8: persistent tool windows (du_tool_open). */
     struct du_owned owned_tools[DU_TOOLS];
+    /* fx-filesresident: the process's open top-level windows, newest first
+     * (client.c; internal). One process may serve several windows from one
+     * UI thread (du_windows_wait), as Files' folder windows do. */
+    struct du_window *process_next;
+    int dialog_fallback_pending; /* retry showing a standalone embedded sheet */
+    /* fx-resize: DESK_CONFIGURE_MAXIMIZED of the pending proposal, and the state of the surface it replaces. */
+    int request_zoomed, old_zoomed;
+    int first_paint_safe; /* desktop has not exposed the initial client pixels */
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 /* fx-notify: desktop notifications (docs/design/notifications.md), the
@@ -1523,5 +1618,16 @@ int du_run(struct du_window *, void (*idle)(void *), void *);
 /* Absolute monotonic deadline; UINT64_MAX waits indefinitely. Includes
  * input, pending output, worker completions and application descriptors. */
 int du_window_wait(struct du_window *, uint64_t deadline);
+/* fx-filesresident: one wait for several windows of this process and up to
+ * DU_WAIT_EXTRA application descriptors (POLLIN; their revents are written
+ * back). Returns 0 when any window needs a turn, a descriptor is ready or
+ * the deadline passed; -1 only when poll itself fails. failed[i] (optional)
+ * is set when window i's descriptors are invalid or its worker completion
+ * failed: the caller ends that window as du_run would. */
+#define DU_WAIT_EXTRA 2u
+#define DU_WAIT_WINDOWS 64u   /* windows one du_windows_wait serves */
+#include <poll.h>   /* the SDK names it struct ciuki_pollfd (#define pollfd) */
+int du_windows_wait(struct du_window *const *windows, unsigned count, struct pollfd *extra, unsigned extra_count,
+                    uint64_t deadline, int *failed);
 uint64_t du_now(void);
 #endif

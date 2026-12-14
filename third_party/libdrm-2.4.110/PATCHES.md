@@ -198,3 +198,44 @@ release one by an aliased kernel address. Process exit walks the mapping
 records directly, including scoped views, before closing files. The host
 fixture mixes plain and scoped same-address views and verifies independent
 release, refusal retention and exit cleanup.
+
+## fx-intelops: shared legacy client services
+
+`xddx/drm_legacy_generate.py` selects complete original functions from
+`xf86drm.c` into `xddx/gen/libdrm_legacy.c.inc`, included by the shared
+`drm_legacy.c`. The exact function inventory is `UPSTREAM.json.xddx_legacy`.
+It includes ATI's earlier 23 wrappers and the context, drawable, lock,
+SAREA, buffer-info, watermark and AGP queries required by i810 DRI1.
+ATI's generator consumes the same inventory for its shared-core namespace
+exclusions and no longer supplies a private legacy implementation.
+All pristine files, archive bytes and hashes remain unchanged.
+
+Every compilation-view adaptation:
+
+- Replace host includes with the shared native declarations; bind errno,
+  allocation, ioctl, mmap and munmap to existing server services. Use the
+  native 4096-byte page size and reject map-size rounding overflow.
+- Validate negative/overflowing buffer and reserved-context counts before
+  `drmMalloc(int)`. Save first-pass capacity and reject a growing/negative
+  second response. Check all result/list allocations and release temporaries.
+  Fix `drmGetReservedContextList` failure labels: its original second-list
+  allocation failure frees an uninitialized result, and second-ioctl failure
+  loses the temporary context list. Both lists now have balanced cleanup.
+- `drmGetLock` propagates a failed bounded native ioctl instead of repeating
+  it forever. No lock is reported acquired on failure; original flag mapping
+  and successful transport remain unchanged.
+- Validate required DMA/AGP/SG output pointers, initialize the DMA record and
+  route its direct ioctl through the existing native retry boundary.
+- Check `drmUnmapBufs` input and each release result; preserve the buffer list
+  on failure and clear only successfully released addresses for safe retry.
+- Validate finite, ordered watermark fractions in [0,1] and nonnegative
+  buffer counts before the original double-to-int calculation; reject
+  malformed second-pass results and free the temporary list.
+
+No DRM context, map, SAREA, DMA buffer or hardware state is manufactured.
+Actual capabilities remain the provider's ioctl decision. This service does
+not implement `DRIScreenInit`, the i810 DRM DMA lifecycle or operational
+ownership. `test_xddx_drm_legacy.py` covers original wire structures,
+two-pass list changes, every allocation ordinal, failed-release retry and
+bounded lock failure. Intel BO/server and unified DDX target gates audit
+raw `nm` definitions before localization to detect included-C collisions.

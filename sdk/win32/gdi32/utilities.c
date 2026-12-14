@@ -2,6 +2,20 @@
 #include "internal.h"
 #include "../../../apps/libdeskui/dibparse.h"
 #include <w32/printing.h>
+/* Private conversion CPU attribution through the existing diagnostic
+ * service. The kernel supplies the task's CPU accounting; no clock or
+ * counter state is shared between drawing threads here. */
+int gdi_conversion_begin(unsigned path) {
+  static const char *const names[]={"begin:rows","begin:mono","begin:expand","begin:rop16"};
+  const struct w32_services *s=w32_get_services();
+  if (path<4 && s && s->diagnostic) s->diagnostic(s->opaque,"gdi-cpu","gdi32.dll",names[path]);
+  return (int)path;
+}
+void gdi_conversion_end(int *path) {
+  static const char *const names[]={"end:rows","end:mono","end:expand","end:rop16"};
+  const struct w32_services *s=w32_get_services();
+  if ((unsigned)*path<4 && s && s->diagnostic) s->diagnostic(s->opaque,"gdi-cpu","gdi32.dll",names[*path]);
+}
 HBITMAP W32API CreateDiscardableBitmap(HDC h,int w,int height) {return CreateCompatibleBitmap(h,w,height);}
 BOOL W32API FloodFill(HDC h,int x,int y,COLORREF c) {return ExtFloodFill(h,x,y,c,0);}
 BOOL W32API GetAspectRatioFilterEx(HDC h,SIZE *p) {
@@ -137,6 +151,7 @@ int W32API SetAbortProc(HDC h,int(W32API *proc)(HDC,int)) {
 }
 BOOL W32API PlgBlt(HDC h,const POINT *p,HDC source,int sx,int sy,int w,int height,HBITMAP mask,int mx,int my) {
   GDI_GUARD;struct dc *d=gdi_dc(h),*s=gdi_dc(source);
+  GDI_WRITE(d);
   struct object *m=mask ? gdi_object(mask,GDI_BITMAP) : 0;
   if(!d || !s || !p || w<=0 || height<=0 || w>8192 || height>8192 ||
       sx< -GDI_LIMIT || sx>GDI_LIMIT || sy< -GDI_LIMIT || sy>GDI_LIMIT ||
@@ -175,6 +190,7 @@ BOOL W32API PlgBlt(HDC h,const POINT *p,HDC source,int sx,int sy,int w,int heigh
       if(maskx<0 || masky<0 || maskx>=(LONG)m->u.bitmap.dib.width || masky>=(LONG)m->u.bitmap.dib.height || !w32_dib_raw(&m->u.bitmap.dib,maskx,masky)) continue;
     }
     w32_dib_put(dst,x,y,w32_dib_encode(dst,copy[yy*w+xx]));
+    gdi_write_pixel(&written,x,y);
   }
   gdi_free(copy,bytes);gdi_damage(d,r);return 1;
 }

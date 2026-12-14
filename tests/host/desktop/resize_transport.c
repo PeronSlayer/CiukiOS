@@ -127,9 +127,11 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 {
     if (fd>=256 && fd<1024) { ssize_t n=read(fd,m,sizeof(*m));return n==(ssize_t)sizeof(*m) ? 1 : n==0 ? 0 : -1; }
     assert(fd==3 && flags==DONTWAIT);
+    if(!in_count && rt_on_empty) rt_on_empty();   /* fx-explorerperf round 5: a test feeds a waiting call */
     if(!in_count) { if(rt_eof) return 0; errno=EAGAIN; return -1; }
     *m=in[in_head]; in_head=(in_head+1)%256; in_count--; return 1;
 }
+void (*rt_on_empty)(void);
 int rt_pop(struct ciuki_message *m)
 {
     if(!out_count) return 0;

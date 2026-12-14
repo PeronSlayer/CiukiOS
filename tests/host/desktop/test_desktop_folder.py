@@ -61,7 +61,7 @@ class DesktopFolderTests(unittest.TestCase):
                     self.assertIn(f'PASS fx-deskbasics rename UX ({language})',ux.stdout)
                     print(ux.stdout.strip())
             for kind in ('handoff-copy', 'handoff-move', 'handoff-send', 'handoff-copy-single', 'handoff-copy-stale',
-                         'legacy-copy', 'legacy-move', 'legacy-stale', 'paste-device', 'paste-missing',
+                         'legacy-copy', 'legacy-move', 'legacy-stale', 'paste-device', 'paste-missing', 'paste-promise',
                          'drag-source', 'drag-destination', 'drag-link', 'link-result', 'wizard-target', 'generation-new', 'generation-copy', 'generation-finish', 'generation-undo',
                          'shortcut-drop-ok', 'shortcut-drop-device', 'shortcut-drop-type', 'shortcut-drop-generation',
                          'browse-nav-ok', 'browse-nav-device', 'browse-nav-type', 'browse-nav-generation'):

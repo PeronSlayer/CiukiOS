@@ -63,6 +63,7 @@ static unsigned shots_submenus(struct desktop *d, int i, int kind, unsigned inde
     }
     return found;
 }
+#include "areatest_pointer_prepare_test.h"
 static void test_areatest_shots(void)
 {
     static struct desktop d;
@@ -82,9 +83,24 @@ static void test_areatest_shots(void)
     fake_channel(13); int w = desk_add_client(&d, 13); assert(w >= 0);
     d.clients[w].window = 1; d.clients[w].window_id = 77; d.clients[w].pid = 900;
     d.clients[w].frame = (struct desk_box){120, 80, 400, 300};
+    /* A desktop-owned console represents its CUI process in both window
+     * queries. It must not be confused with the desktop's AutoPlay prompt. */
+    d.clients[w].internal=DESK_INTERNAL_CONSOLE;d.clients[w].console_view=(void *)&d;
+    assert(!shots_ask(&d,i,DESK_AT_WINDOW,77,0,0,&payload,&n) && desk_get32(payload)==900);
+    d.clients[i].tx_count=0;desk_task_windows(&d,i,42);
+    int found_console=0;
+    for(unsigned q=0;q<d.clients[i].tx_count;q++) {
+        const struct ciuki_message *m=&d.clients[i].tx[(d.clients[i].tx_head+q)%DESK_TX_MAX];
+        if(m->data[1]==DESK_WINDOW_INFO && desk_get32(m->data+16)==77) {
+            assert(desk_get32(m->data+20)==900);found_console=1;
+        }
+    }
+    assert(found_console);
+    d.clients[w].internal=0;d.clients[w].console_view=NULL;d.clients[i].tx_count=0;
     /* fx-cxrtstnw: synthetic pointer uses real hit testing, focus, capture
      * and caption dragging, including swapped physical buttons. */
     d.clients[w].resizable=1;
+    test_areatest_pointer_prepare(&d,i,w);
     d.now_ns=1000000000ull;
     assert(shots_ask(&d,i,DESK_AT_POINTER,0,1024,0,NULL,NULL)==-ERANGE);
     assert(shots_ask(&d,i,DESK_AT_POINTER,3,1,0,NULL,NULL)==-EINVAL);

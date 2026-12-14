@@ -1357,5 +1357,9 @@ int ciuki_display_batch(int fd,const void *blob,uint32_t bytes,struct ciuki_batc
 int ciuki_display_fence(int fd,uint64_t fence,uint16_t action,uint32_t timeout,struct ciuki_batch_reply *out) { (void)fd;(void)fence;(void)action;(void)timeout;(void)out;return -ENOSYS; }
 
 /* The replay has no Win32 registry service: Files' shared HKCR requests fail like an absent server. */
+/* This in-process server has no kernel-protected publication stamp.
+ * Model the documented uncacheable case; cache coherence has its own
+ * transport/controller fixture in files_registry_transport/Files idle. */
+uint64_t files_registry_revision(void) { return 0; }
 uint32_t files_registry_exchange(const void *input,uint32_t bytes,void *output,uint32_t capacity,uint32_t *used)
 { (void)input; (void)bytes; (void)output; (void)capacity; if (used) *used=0; return 1; }

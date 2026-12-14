@@ -28,7 +28,7 @@ LONG W32API DirectXSetupGetVersion(ULONG *version, ULONG *revision) {
     if (version)
         *version = W32_DX_VERSION_HIGH;
     if (revision)
-        *revision = W32_DX_VERSION_REVISION;
+        *revision = W32_DX_SETUP_REVISION;
     return 1;
 }
 

@@ -1,6 +1,6 @@
 # fx-chainwalk validation: FAT runs shared by an identity's descriptions
 
-Directive: `docs/directives/fx-chainwalk.md`. Round 1, implemented by the lead on 2026-10-30.
+Directive: `docs/directives/fx-chainwalk.md` (in git history). Round 1, implemented by the lead on 2026-10-30.
 
 ## Evidence
 
@@ -70,7 +70,7 @@ The cold-read evidence checks (Win32 owned counters, two native descriptions wit
 
 # Round 2: legacy reopen and checkpoints
 
-Implemented on 2026-10-30 in `wt/fx-chainwalk2` (the Beta integration line, which contains round 1). Scope: the lead note at the end of `docs/directives/fx-chainwalk.md`.
+Implemented on 2026-10-30 in `wt/fx-chainwalk2` (the Beta integration line, which contains round 1). Scope: the lead note at the end of `docs/directives/fx-chainwalk.md` (in git history).
 
 ## Sources
 

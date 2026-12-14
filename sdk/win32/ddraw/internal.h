@@ -93,6 +93,8 @@ struct dd_surface {
   struct dd_private *private_data;
   DDCOLOR color;
   DDGAMMA gamma;
+  DWORD resident_id, resident_token, resident_generation, resident_stale, resident_dc;
+  DWORD resident_ram, resident_ram_token, resident_ram_generation; /* fx-hlblack2: the lease during which CPU drawing reached this surface without resident storage */
 };
 struct dd_device {
   struct dd_object base;
@@ -234,6 +236,9 @@ BOOL dd_gl_window_rendering(DWORD bits);
  * Voodoo2 (121a:0002), shared with the Wine 9 platform patch's DirectDraw
  * (CIUKI_VOODOO_DEVICE_GUID). */
 BOOL dd_gl_board(DWORD info[4]);
+/* fx-d3d89 round 2 (glcaps.c): the primary display adapter's identity
+ * (opengl32 gl_adapter_query): INFO PCI vendor, device, video memory bytes. */
+BOOL dd_gl_adapter(DWORD info[4], char *description, DWORD size);
 extern const DDGUID dd_voodoo_guids[2];
 extern void *(*dd_gl_proc)(const char *module, const char *name);
 extern void *(*dd_gl_load)(const char *module, BOOL *loaded);
@@ -272,9 +277,21 @@ void dd_device_finalized(struct dd_device *);
 void dd_native_start(void);
 void dd_native_stop(void);
 void dd_native_frame_release(void); /* fx-hlplay round 2 */
+BOOL dd_resident_ensure(struct dd_surface *);
+struct ciuki_present2d;
+DDRESULT dd_native_surface(const struct dd_lease *, struct ciuki_present2d *);
+void dd_native_presented(const struct dd_lease *);
+DDRESULT dd_resident_read(struct dd_surface *);
+DDRESULT dd_resident_write(struct dd_surface *, const RECT *);
+DDRESULT dd_resident_show(struct dd_surface *, DWORD);
+DDRESULT dd_resident_blt(struct dd_surface *, const RECT *, struct dd_surface *, const RECT *, BOOL, DWORD);
+void dd_resident_forget(struct dd_surface *);
+void dd_resident_dc(struct dd_surface *, BOOL);
 DDRESULT dd_native_window_mode(uintptr_t, DWORD, DWORD);
-DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
+DDRESULT dd_native_exclusive_window(uintptr_t, BOOL, BOOL); /* window, changes, band (fx-ddrawtop round 4) */
 DDRESULT dd_native_fullscreen_window(uintptr_t, DWORD, DWORD); /* fx-wormsplay */
+void dd_native_exclusive_end(uintptr_t, uintptr_t, BOOL); /* fx-ddrawtop */
+void dd_native_exclusive_primary(uintptr_t); /* fx-ddrawtop round 4 */
 BOOL dd_native_window_live(uintptr_t);
 void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
 /* fx-wormsmatch (surface.c): the window of D's lease-frames counters opens

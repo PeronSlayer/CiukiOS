@@ -442,14 +442,16 @@ static void aw_build(struct cp_app *a)
         break;
     }
     add(a, DU_SEPARATOR, H_AW_SEP, 24, 316, 504, 2, "")->anchors = DU_ANCHOR_BOTTOM;
-    w = add(a, DU_BUTTON, H_AW_BACK, 268, 326, 84, 24, _("< Back")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !back;
-    w = add(a, DU_BUTTON, H_AW_NEXT, 360, 326, 84, 24, next_label); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !next; w->def = 1;
+    /* upd13c: the wizard's Back, Next (Finish) and Cancel in the window's bottom row, where the Control Panel's
+     * own commands are on other pages (Windows 98's Add New Hardware Wizard has only these). */
+    int row = CP_HEIGHT - 34, cancel_x = CP_WIDTH - 88, next_x = cancel_x - 92, back_x = next_x - 92;
+    w = add(a, DU_BUTTON, H_AW_BACK, back_x, row, 84, 24, _("< Back")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !back;
+    w = add(a, DU_BUTTON, H_AW_NEXT, next_x, row, 84, 24, next_label); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !next; w->def = 1;
     if (page == AW_DONE) {
-        w = add(a, DU_BUTTON, H_AW_RESTART, 160, 326, 100, 24, _("Restart...")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+        w = add(a, DU_BUTTON, H_AW_RESTART, back_x - 108, row, 100, 24, _("Restart...")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
         w->disabled = !wz->restart || !a->host.power;
-    } else {
-        w = add(a, DU_BUTTON, H_AW_CANCEL, 452, 326, 76, 24, _("Cancel")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     }
+    if (page != AW_DONE) { w = add(a, DU_BUTTON, H_AW_CANCEL, cancel_x, row, 80, 24, _("Cancel")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; }
 }
 static void aw_search_done(struct cp_app *a)
 {

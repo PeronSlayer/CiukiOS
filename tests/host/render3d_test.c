@@ -267,9 +267,14 @@ static void hardware(void)
     assert(render3d_submit(&service,1,c,&q,sizeof(q),&f)==-EIO && hardware_writes==1);
     unsigned bytes=service.ram_bytes; render3d_process_exit(&service,1);
     assert(render3d_close(&service)==-EIO && service.ram_bytes==bytes && service.contexts[0].resources[0].references==1);
-    /* Fixture teardown represents reboot AFTER fake engine destruction;
-     * production has no same-boot release override. */
-    free_mem(NULL,service.contexts[0].resources[0].shadow); free_mem(NULL,service.contexts[0].resources); memset(&service,0,sizeof(service));
+    /* Model the owner's explicit reset/idle and GPU retirement publication.
+     * The old faulted context never becomes usable; only its CPU shadows
+     * and stale references are collected before the transport replaces it. */
+    service.backend=NULL; service.device=NULL; service.hardware_retired=true;
+    assert(!render3d_close(&service) && !service.ram_bytes && !outstanding);
+    assert(service.quarantined && service.faulted && !service.admission);
+    assert(render3d_submit(&service,1,c,&q,sizeof(q),&f)!=0);
+    memset(&service,0,sizeof(service));
     /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): a service
      * quarantined only by a DRM close the driver refused (drm_reap:
      * close_refused, its client since closed by the stop) keeps its hardware

@@ -5,6 +5,9 @@ static bool dukekeys_input_watch;
 static struct {
     uint8_t held[512];
     unsigned makes, breaks, resyncs;
+    /* fx-stuckfire: pointer buttons at the same boundary (INPUT_LEFT..MIDDLE). */
+    uint8_t buttons;
+    unsigned presses[3], releases[3], stale;
 } dukekeys_input;
 bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
 {
@@ -15,6 +18,13 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
             if (dukekeys_input.held[i]) dukekeys_input.breaks++;
             dukekeys_input.held[i] = 0;
         }
+        for (unsigned i = 0; i < 3; i++) if (dukekeys_input.buttons & (1u << i)) dukekeys_input.releases[i]++;
+        dukekeys_input.buttons = 0;
+    } else if (type == INPUT_BTN && code <= INPUT_MIDDLE) {
+        unsigned bit = 1u << code;
+        if (value && !(dukekeys_input.buttons & bit)) { dukekeys_input.buttons |= (uint8_t)bit; dukekeys_input.presses[code]++; }
+        else if (!value && (dukekeys_input.buttons & bit)) { dukekeys_input.buttons &= (uint8_t)~bit; dukekeys_input.releases[code]++; }
+        else dukekeys_input.stale++;
     } else if (type == INPUT_KEY && code < ARRAY_SIZE(dukekeys_input.held)) {
         uint8_t *held = &dukekeys_input.held[code];
         if (value == 1 && !*held) { *held = 1; dukekeys_input.makes++; }
@@ -68,10 +78,12 @@ static void test_dukekeys_physical(void)
         uint32_t flags = irq_save();
         struct trap_frame frame = {.vector=0x21}; host_handlers[1](&frame);
         irq_restore(flags);
-        CHECK(dukekeys_input.resyncs == 1 && dukekeys_input.makes == 1 && dukekeys_input.breaks == 1);
+        CHECK(!dukekeys_input.resyncs && dukekeys_input.makes == 1 && dukekeys_input.breaks == 1);
         CHECK(!dukekeys_input.held[right ? 0x11D : 0x1D]);
         struct input_event event;
-        CHECK(input_read(&event) && event.type == INPUT_RESYNC);
+        CHECK(input_read(&event) && event.type == INPUT_KEY && event.value == 1);
+        CHECK(input_read(&event) && event.type == INPUT_KEY && !event.value &&
+              event.code == (right ? 0x11D : 0x1D) && !input_read(&event));
         CHECK(!native_storage->queue.extended && !native_storage->queue.breaking && !native_storage->queue.pause_pos);
         dukekeys_native_ctrl(right, false);
         dukekeys_native_ctrl(right, true); dukekeys_native_ctrl(right, false);

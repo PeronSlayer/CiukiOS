@@ -84,6 +84,28 @@ directives **f5-02 to f5-18**. The lead MAY renumber them (question Q1).
   anti-cheat. Retail titles that require them are out of scope; the
   personality MUST fail such a request with a named diagnostic and MUST NOT
   emulate or bypass a protection scheme.
+  Amendment (owner decision 2026-12-08 14:55, directive fx-safedisc): SafeDisc 2
+  is supported through the operating-system services the protection uses
+  (ASPI for Win32, the Configuration Manager registry keys, the raw CD reads
+  and the step the protection takes at ring 0); it is never bypassed,
+  cracked or patched, and no game or protection file is modified. Which
+  operating-system path serves its ring-0 step (the emulated Windows 9x
+  path or the Windows NT path with a CiukiOS `secdrv` answer) is the owner's
+  open decision (fx-safedisc D1, D2, D4). The rest of N2 stands for every
+  other protection and driver.
+  Amendment (owner decision 2026-12-08 21:30, fx-safedisc round 4): path B,
+  the Windows NT route. A SafeDisc 2 title matched by its own shim entry
+  (SHIMS.INI, keyed on the protected executable and the SafeDisc 2 wrapper
+  signature, never global) is answered as Windows XP in its own process and
+  gets a CiukiOS user-mode `\\.\Secdrv` service that answers as Macrovision's
+  `secdrv.sys` 4.3.86 (no kernel code, no access to memory or ports), the
+  Service Control Manager's preinstalled `Secdrv` and the NT SCSI
+  pass-through on its optical drives (MEDIA_CD_SCSI with the WNASPI32
+  rules). D2 (Windows 98 VMM bytes) and D4 (the Win16 path) are not needed.
+  The pass-through's full command set is the administrators' (Windows XP
+  SPTI); other interactive users keep the read-only list
+  (`docs/design/user-security-kernel.md`). Records: `docs/validation/fx-safedisc.md`
+  section 9.
 - **N3.** Win16 (NE) executables, including 16-bit installer stubs, unless
   the owner answers question Q3 otherwise. DOS programs keep running in DOS
   windows (F3); starting them from a Win32 process is a MAY (f5-15).
@@ -648,6 +670,7 @@ for the process:
 | `#AC` | `EXCEPTION_DATATYPE_MISALIGNMENT` `0x80000002` | — |
 
 **[F5]** The `CONTEXT` MUST be the i386 layout with `CONTEXT_FULL`,
+`CONTEXT_DEBUG_REGISTERS` (valid zero fields for an inactive thread),
 `CONTEXT_FLOATING_POINT` (108-byte x87 save area plus `Cr0NpxState`) and,
 when FXSR is present, `CONTEXT_EXTENDED_REGISTERS` (512-byte FXSAVE image).
 The kernel MUST deliver: the record and context on the user stack below the
@@ -659,7 +682,9 @@ dispatcher, not the kernel, MUST walk the handler chain, run unwinds,
 
 **[F5]** "Continue with context" MUST validate the context before restoring
 it: segment registers MUST equal the thread's user selectors (FS the TEB
-selector), EFLAGS may change only the arithmetic flags, TF, DF and AC, EIP and
+selector), EFLAGS may change only the arithmetic flags, TF, DF, AC, ID and RF,
+including the CPU-saved RF in a fault context (SafeDisc validation, Round 17).
+EIP and
 ESP MUST be user addresses below `0x7FFE0000` or in the builtin region, and
 x87/FXSAVE reserved fields and MXCSR reserved bits MUST be sanitized. An
 invalid context MUST terminate only that process. `RaiseException` MUST use
@@ -877,7 +902,21 @@ is read or written.
 **[F5]** Root keys MUST be `HKEY_CLASSES_ROOT` (alias of
 HKLM\Software\Classes), `HKEY_CURRENT_USER` (alias of HKU\.DEFAULT; one user),
 `HKEY_LOCAL_MACHINE`, `HKEY_USERS`, `HKEY_CURRENT_CONFIG` (synthesised
-display settings) and `HKEY_DYN_DATA` (empty, present as on Windows 98).
+display settings) and `HKEY_DYN_DATA` (present as on Windows 98; it holds
+only the Configuration Manager nodes of the CD-ROM drives, below).
+Amendment fx-safedisc round 2 (lead decision D3, 2026-12-08): the registry
+service MUST publish, at each of its starts, the Windows 98 SE
+Configuration Manager keys of every ATAPI CD-ROM drive, as Windows 98
+rebuilds its hardware tree in RAM at every start (Windows 98 Resource Kit
+ch. 31, "HKEY_DYN_DATA" and "Enum Subtree"; Microsoft KB 250568). These
+keys MUST be volatile (never written to a hive file, so a removed or moved
+drive leaves no key behind) and read-only for every caller, administrators
+included (`RegSetValue*`, `RegDeleteValue`, a key created below them and a
+`RegDeleteKey` of them or of a key that holds them return
+`ERROR_ACCESS_DENIED`). A persistent key an administrator made at a drive's
+name is left as it is and that drive is not published. Programs of the
+period (SafeDisc 2 among them) find a CD-ROM drive's letter and ASPI target
+this way, so the keys are not specific to one program.
 Value types `REG_SZ`, `REG_EXPAND_SZ`, `REG_BINARY`, `REG_DWORD`,
 `REG_MULTI_SZ` and `REG_NONE` MUST round-trip exactly. Limits: key names
 255 characters, value names 255, value data 64 KiB (above Windows 98's
@@ -900,6 +939,9 @@ from the image and its configuration, never from a Windows installation:
 | `HKLM\System\CurrentControlSet\Control\MediaResources`, `...\Services\Class\Display`, `HKCC\Display\Settings` | Synthesised audio and display device descriptions (`Resolution`, `BitsPerPixel`) from the active mode. |
 | `HKCU\Control Panel\Desktop`, `HKCU\Control Panel\International`, `HKCU\Control Panel\Mouse` | Defaults of an English (United States) Windows 98 installation. |
 | `HKLM\Software\CiukiOS\Win32` | Personality configuration and the user override layer of the shim database. |
+| `HKDD\Config Manager\Enum\<node>` (one per IDE channel with a CD-ROM drive and one per drive; eight hex digits) | Volatile, read-only (fx-safedisc D3): `HardWareKey` (the device key below, relative to `HKLM\Enum`), `Problem` = `00000000` (binary), `Status` = `0a600000` (binary: DN_DRIVER_LOADED, DN_STARTED, DN_DISABLEABLE, DN_REMOVABLE). |
+| `HKLM\Enum\BIOS\*PNP0600\<0F + channel>` | Volatile, read-only (round 5: its parents `Enum`, `Enum\BIOS`, `Enum\BIOS\*PNP0600`, like `Enum\SCSI` and `Enum\SCSI\<id>` below, are ordinary persistent HKLM keys, as in Windows 98's `SYSTEM.DAT`): the channel's IDE controller as ESDI_506 enumerates it: `Class` = `hdc`, `ClassGUID` = `{4d36e96a-e325-11ce-bfc1-08002be10318}`, `HardwareID` = `BIOS\*PNP0600,*PNP0600`, `DeviceDesc` = `Standard IDE/ESDI Hard Disk Controller`, `Mfg`, `Driver` = `hdc\000<channel>`, `Capabilities`, `ConfigFlags`. |
+| `HKLM\Enum\SCSI\<vendor 8><product 16><revision 1>\BIOS&*PNP0600&<controller><target><lun>` (blanks as `_`) | Volatile, read-only: the drive as the SCSI enumerator keys it after its INQUIRY data: `Class` = `CDROM`, `ClassGUID` = `{4d36e965-e325-11ce-bfc1-08002be10318}`, `SCSITargetID` = the unit (0 master, 1 slave: the WNASPI32 target), `SCSILUN` = `0`, `CurrentDriveLetterAssignment` = the drive's letter (absent when it has none), `Manufacturer`, `ProductId`, `RevisionLevel` (INQUIRY fields as sent), `DeviceDesc`, `HardwareID`, `DeviceType` = 05, `Removable` = 01, `IDEMaster`, `AutoInsertNotification`, `Driver` = `CDROM\<n>`, `Mfg`, `Capabilities`, `ConfigFlags`. Source: the registry service's 36-byte INQUIRY (`MEDIA_CD_SCSI`) and `MEDIA_CD_STATE`. |
 
 **[F5]** The profile APIs (`GetPrivateProfileString`, `…Int`, `…Section`,
 `…SectionNames`, `…Struct`, `WritePrivateProfile*` and the `WIN.INI`
@@ -1692,6 +1734,7 @@ may start after f5-05.
 - **Q9 (lead)** Time stays UTC in the kernel; a time-zone setting for all of CiukiOS (Control Panel Date & Time) is added with F5 and used by the Win32 time functions.
 - **Q10 (lead)** Open-licence metric-compatible fonts (Liberation family) rendered with FreeType are approved for the Win32 GDI text path.
 - **Q11 (lead)** Retail titles that need kernel-mode copy-protection drivers stay out of scope.
+  Amended by the owner on 2026-12-08 14:55 (directive fx-safedisc): SafeDisc 2 is supported through the operating-system services the protection uses; it is never bypassed, cracked or patched (see N2). Path B (the Windows NT route) decided on 2026-12-08 21:30 (N2).
 - **Q12 (lead)** Qualification at 128 MiB; the 64 MiB figure is measured and reported, not gated.
 - **Q13 (owner)** Yes: F6 provides Win32 IPX sockets for the LAN play of StarCraft, Diablo and Age of Empires.
 - **Q14 (lead)** The ten titles and the reserves are approved as listed; Quake III Arena and Tomb Raider move to the F7 gate.
@@ -2282,7 +2325,7 @@ they do not reopen settled owner decisions or authorize a scope change.
 | **Q8 CD audio** | Required as decided. Add a physical/track-aware-image transport contract and an authored MCI fixture regardless of which demos contain Red Book music. Prefer digital extraction into the existing mixed-audio path **if drive support and resource costs qualify**; otherwise qualify analog routing as an explicit backend. An ISO data mount alone cannot close this requirement. |
 | **Q9 local time** | UTC kernel and configured global timezone, as decided. Win32 `GetLocalTime`, conversion APIs and FAT local-time↔UTC FILETIME behavior must use the same setting. Define offset/DST rules, UTC fallback and persistence owner. Preserve F2 ABI/libc UTC behavior unless a separate amendment changes it. |
 | **Q10 fonts** | Keep Liberation and FreeType for validated Win32 GDI text. Select FreeType modules/configuration and FTL distribution path explicitly; preserve native fonts/backend. Add the missing MS Sans Serif/System/Tahoma-era metric/dialog-font plan and font-install lifecycle. [Fonts contract](../../docs/design/fonts-contract.md), [FreeType licensing](https://freetype.org/license.html). Liberation's Arial/Times/Courier metrics do not cover every installer face. |
-| **Q11 retail/protection** | Keep driver-dependent protection editions outside scope and do not bypass protection. Distinguish ordinary disc presence/file/volume/TOC checks from protection-driver behavior. Report exact edition/version/refused dependency, not a blanket assertion that every edition of a named title or brand needs a kernel driver. |
+| **Q11 retail/protection** | Keep driver-dependent protection editions outside scope and do not bypass protection. Exception (owner, 2026-12-08 14:55): SafeDisc 2 is supported through the operating-system services the protection uses, never bypassed, cracked or patched (N2 amendments; the ring-0 step: path B, owner decision 2026-12-08 21:30, the Windows NT route with a CiukiOS user-mode `Secdrv` service for the matched title only). Distinguish ordinary disc presence/file/volume/TOC checks from protection-driver behavior. Report exact edition/version/refused dependency, not a blanket assertion that every edition of a named title or brand needs a kernel driver. |
 | **Q12 RAM** | Keep 128 MiB qualification and report 64 MiB without gating, consistent with the hardware baseline. Measure actual kernel/desktop/reservations before limits; report peak installed-tree/runtime/synth/surface/queue/COW costs and graceful OOM. No image per machine and no unilateral raising of quotas. |
 | **Q13 IPX** | Honor owner approval in F6. Specify Windows `AF_IPX` layouts/endpoints/readiness/broadcast alongside DOS IPX wire semantics and a common Ethernet ownership bridge. Mock packet tests first, cross-personality and real LAN evidence later. This cannot be declared solved by lwIP IPv4 alone. |
 | **Q14 workloads** | Preserve approved ten/reserves and F7 placement of Quake III/Tomb Raider. Propose additional Quake II, 1996, 2000–2004, IS3/IS5/Win16 and CD-audio coverage without replacing existing titles. Label current results as a bounded demo matrix, not universal era compatibility. Keep payload rights/provenance distinct from free download availability. |

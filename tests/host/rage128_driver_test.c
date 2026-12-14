@@ -11,6 +11,13 @@
 #include "../../src/kernel/drivers/video/rage128/module.c"   /* fx-kmod K2: RAGE128.CKM's records */
 #include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
+/* The included kernel uses Ciuki's ABI constants; the host mmap constants
+ * come after it (as fbdev_test.c does). */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmacro-redefined"
+#include <sys/mman.h>
+#pragma clang diagnostic pop
+#include <stdarg.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x); exit(1); } } while (0)
 const struct display_driver s3savage_driver={0};
 struct ciuki_boot_info g_boot;
@@ -38,7 +45,12 @@ unsigned fbdev_native_capabilities(void) { return engine.ops.capabilities ? engi
 void framebuffer_write_drain(void) { }
 int udelay(uint32_t us){(void)us;return 0;}
 void kpreempt_point(void){}
-void klog(const char *fmt, ...) { (void)fmt; CHECK(!exclusive); }
+static char last_log[512];
+void klog(const char *fmt, ...)
+{
+    CHECK(!exclusive);
+    va_list ap; va_start(ap,fmt); vsnprintf(last_log,sizeof(last_log),fmt,ap); va_end(ap);
+}
 const struct resource *registry_get(unsigned i) { return i<resource_count ? &resources[i] : NULL; }
 bool registry_valid(int h, gen_t generation)
 { return h>=0 && (unsigned)h<resource_count && resources[h].generation==generation && resources[h].state==RS_ACTIVE; }
@@ -71,8 +83,20 @@ int registry_release(int h, uint32_t gen)
 int registry_quarantine(int h, gen_t gen)
 { CHECK(resources[h].generation==gen); resources[h].state=RS_QUARANTINED; return 0; }
 static unsigned windows;
+/* fx-e500cursor round 2: the aperture trap (aperture_trap.h) is the only
+ * reservation above 1 MiB; PROT_NONE host pages stand for the kernel's
+ * never-mapped window (a store through it ends this test). sv_map may run
+ * under the presenter's exclusion, as the port's map does. */
+static void *trap_window; static uint32_t trap_bytes; static unsigned trap_reserves,trap_releases;
+static bool trap_fail;   /* fx-followups7 (e500cursor L2): a crowded MMIO region */
 void *vmm_reserve_mmio(uint32_t size)
 {
+    if(size>DOS_VBE_LEGACY_BYTES){
+        if(trap_fail)return NULL;
+        CHECK(!trap_window);
+        void *at=mmap(NULL,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);CHECK(at!=MAP_FAILED);
+        trap_window=at;trap_bytes=size;trap_reserves++;return at;
+    }
     CHECK(!exclusive);
     if(size==DOS_VBE_LEGACY_BYTES)return screen;
     if(size==65536)return vga_page;
@@ -80,7 +104,7 @@ void *vmm_reserve_mmio(uint32_t size)
 }
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
-    (void)phys; CHECK(!exclusive && capacity==bytes); maps++;
+    (void)phys; CHECK(!exclusive && capacity==bytes && window!=trap_window); maps++;
     return failures==3 ? NULL : window;
 }
 void vmm_revoke_mmio(void *window, uint32_t size)
@@ -90,6 +114,7 @@ static unsigned window_releases, mesa_releases;
 static uint32_t window_released_bytes;
 void vmm_release_mmio(void *window, uint32_t size)
 {
+    if(window && window==trap_window){CHECK(size==trap_bytes && !munmap(window,size));trap_window=NULL;trap_releases++;return;}
     CHECK(!exclusive && window && (size==DOS_VBE_LEGACY_BYTES || size==65536 || size==R128_PORT_TAIL_BYTES || size==R128_MMIO_BYTES));
     window_releases++; window_released_bytes+=size;
 }
@@ -148,16 +173,48 @@ int fbdev_accel_diagnostic(struct vfs *v, uint64_t deadline, bool (*cancel)(void
  * hangs and scalar engine proof. The real DDX runs in r128_ddx_test.c. */
 static bool ddx_lease;
 static unsigned ddx_starts,ddx_modes;
+/* fx-e500cursor round 2: the port's view of its cursor (r128_ddx_info).
+ * port_offset/port_image skew it from the tail the driver mapped; with
+ * Option "SWcursor" (r128_ddx_software_cursor) the port has none. */
+static bool port_open,software,software_starts;
+static int32_t port_offset,port_image;
+static unsigned port_crtcs=1;
+void r128_ddx_software_cursor(bool on){software=on;}
+void r128_ddx_info(struct r128_port_info *o)
+{
+    memset(o,0,sizeof(*o));
+    if(!port_open)return;
+    o->video_ram_kb=8192;o->hw_cursor=!software;
+    if(!o->hw_cursor)return;
+    o->cursor_offset=engine.cursor_offset+0x400u+(uint32_t)port_offset;   /* a row inside the 16 KiB tail */
+    o->cursor_bytes=1024u*port_crtcs;
+    o->cursor_image=(const volatile void *)((uintptr_t)cursor_mapping+0x400u+(uintptr_t)(intptr_t)port_offset+(uintptr_t)(intptr_t)port_image);
+}
 int r128_ddx_start(struct r128_engine *e,const struct xddx_pci *p,const struct xddx_services *sv,
                    const struct fb_device *f,struct r128_io io)
 {
     CHECK(p->vendor==0x1002 && p->bar[2]==0xf0000000 && sv->map && sv->rom);
-    ddx_starts++;return r128_engine_init(e,f,io,cursor_mapping,e->cursor_offset);
+    ddx_starts++;port_open=true;if(software)software_starts++;
+    if(software){   /* Option "SWcursor": the port maps the aperture, getting the trap (sv_map) */
+        void *base=NULL;
+        int m=sv->map(NULL,XDDX_MAP_FRAMEBUFFER,p->bar0,p->bar_bytes[0],&base);
+        if(m)return m;
+    }
+    return r128_engine_init(e,f,io,cursor_mapping,e->cursor_offset);
 }
 void r128_ddx_close(void){ddx_lease=false;}
+/* 745fa6515 (fx-hlaccel round 2 part 3): the driver tells the DDX which
+ * rows its resident heap occupies, and (0,0) when it releases them. Model
+ * the DDX's recording (ddx.c r128_ddx_resident_rows) without the port. */
+int r128_ddx_resident_rows(struct r128_engine *s,uint32_t first,uint32_t end)
+{
+    if(!s || !s->active || s->quarantined)return -EOPNOTSUPP;
+    CHECK(first<=end);
+    s->resident_first=first;s->resident_end=end;return 0;
+}
 bool r128_ddx_leased(void){return ddx_lease;}
 int r128_ddx_mode(const struct xddx_pci *p,const struct xddx_services *sv,unsigned w,unsigned h,unsigned bpp,unsigned pitch)
-{ CHECK(p && sv && w && h && (bpp==8 || bpp==16) && pitch);ddx_modes++;ddx_lease=true;return 0; }
+{ CHECK(p && sv && w && h && (bpp==8 || bpp==16) && pitch);ddx_modes++;ddx_lease=true;port_open=true;return 0; }
 int r128_ddx_mode_end(void){ddx_lease=false;return 0;}
 void *r128_arena_alloc(struct r128_arena *a,size_t n){(void)a;return calloc(1,n);}
 void r128_arena_free(struct r128_arena *a,void *p){(void)a;free(p);}
@@ -171,6 +228,8 @@ bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
 static void fixture(void)
 {
     ddx_lease=false;ddx_starts=ddx_modes=0;
+    port_open=software=false;software_starts=0;port_offset=port_image=0;port_crtcs=1;
+    cursor_refused=false;cursor_pending=NULL;cursor_refusals=0;last_log[0]=0;
     engine=(struct r128_engine){.cpu_safe=true,.cursor_hidden=true,.reason="pending"};
     registers=NULL; cursor_mapping=NULL; register_window=cursor_window=NULL; engine_stop=NULL;
     register_claim=cursor_claim=vga_claim=colour_claim=mono_claim=-1;
@@ -203,7 +262,7 @@ static const struct accel_ops *activate(void)
     CHECK(marker_size && commits==1 && closes==1);
     CHECK(strstr(marker_text,"driver=rage128\npci=1002:5046\n"));
     const struct accel_ops *ops=rage128_driver.start(&fb,NULL);
-    CHECK(ops && probes==1 && ddx_starts==1 && !engine.submitted);
+    CHECK(ops && probes==1 && ddx_starts==1+software_starts && !engine.submitted);   /* + the SWcursor restart */
     CHECK(!rage128_driver.attempt_end(&filesystem) && !marker_size);
     return ops;
 }
@@ -334,7 +393,23 @@ static void native_modes(void)
     struct display_lfb lfb;CHECK(!p->lfb(&lfb) && lfb.width==640 && lfb.bpp==16);
     CHECK(!p->set_mode(0x114));CHECK(ddx_modes==2);
     struct fb_device published;CHECK(!p->publish(&published));CHECK(published.width==800 && !registers);
-    CHECK(p->set_mode(0x111)<0);CHECK(!p->end());CHECK(!ddx_lease && !registers && !cursor_mapping);
+    /* fx-modeseam: after its publish the session moves in place to the
+     * program's next mode (the kernel's authenticated replacement) once
+     * fbdev has committed the published frame and leased it back for the
+     * next change (fbdev_change_commit, fbdev_change_begin). Before that
+     * commit, on a frame fbdev moved elsewhere, or on a frame not leased
+     * back, set_mode is refused with no effect. */
+    CHECK(p->set_mode(0x111)==-EIO);CHECK(ddx_modes==2);
+    resources[fb.handle].state=RS_RELEASED;
+    int committed=registry_claim(RES_MMIO,fb.phys,fb.phys+fb.size,"fbdev",false);CHECK(committed>0);
+    fb.handle=committed;fb.generation=resources[committed].generation;fb.present=false;
+    resources[committed].state=RS_ACTIVE;CHECK(p->set_mode(0x111)==-EIO);CHECK(ddx_modes==2);
+    resources[committed].state=RS_QUIESCING;
+    uint32_t phys=fb.phys;fb.phys+=0x1000;CHECK(p->set_mode(0x111)==-EIO);fb.phys=phys;CHECK(ddx_modes==2);
+    CHECK(!p->set_mode(0x111));CHECK(ddx_modes==3);
+    CHECK(!p->lfb(&lfb) && lfb.width==640 && lfb.bpp==16);
+    CHECK(!p->publish(&published));CHECK(published.width==640 && !registers);
+    CHECK(!p->end());CHECK(!ddx_lease && !registers && !cursor_mapping);
     p->complete(true);groups++;
 }
 /* fx-kmod K2: RAGE128.CKM. The stub is nominated from the manifest alone (no module code), the fake
@@ -369,6 +444,110 @@ static void module_lifecycle(void)
     CHECK(kfam_enters==kfam_leaves);
     groups++;
 }
+/* fx-e500cursor round 2: the port's own cursor offset and image pointer
+ * against the 16 KiB tail the driver mapped, after start, on every upload
+ * and in a mode lease; the SWcursor restart and the never-mapped base. */
+static void cursor_check(void)
+{
+    struct accel_cursor c={0};c.mask[0]=c.image[0]=0x80000000u;
+    /* fx-followups7 (e500cursor L2): the SWcursor restart cannot reserve the
+     * trap (crowded MMIO region): the DDX is lost, and the reason and the
+     * record name the trap instead of a bare -ENOMEM. First, before any
+     * reservation succeeded in this load. */
+    fixture(); port_offset=-0x10000; trap_fail=true;
+    CHECK(display_driver_bind(&fb)==&rage128_driver && rage128_driver.eligible(&fb));
+    CHECK(!rage128_driver.attempt_begin(&filesystem));
+    CHECK(!rage128_driver.start(&fb,NULL));
+    trap_fail=false;
+    CHECK(!trap_window && !trap_reserves && cursor_refused && software && software_starts==1);
+    CHECK(engine.reason && !strcmp(engine.reason,"aperture_trap_enomem") && aperture_trap_refused(&trap)==ddx_vram);
+    rage128_driver.record();
+    CHECK(strstr(last_log,"[rage128] cursor refused reason=offset") && strstr(last_log,"restart=-12 hw_cursor=0 trap_refused=8388608"));
+    /* consistent, two CRTCs (R128CursorInit: cursor_offset + c * 1 KiB) */
+    fixture(); port_crtcs=2;
+    const struct accel_ops *ops=activate();
+    CHECK(engine.cursor_offset==8u*1024u*1024u-R128_PORT_TAIL_BYTES && !cursor_refused && !software_starts);
+    CHECK(ops->capabilities(ops->ctx)==3 && !last_log[0]);
+    void *base=NULL;
+    CHECK(!sv_map(NULL,XDDX_MAP_FRAMEBUFFER,xpci.bar0,ddx_vram,&base) && (uint8_t *)base+engine.cursor_offset==cursor_mapping);
+    CHECK(!ops->cursor_set(ops->ctx,&c) && !ops->cursor_show(ops->ctx,true) && !ops->cursor_show(ops->ctx,false));
+    CHECK(!ops->stop(ops->ctx));
+    /* the port's images below the mapped tail (a videoRam its own rounding
+     * placed elsewhere): refused after start, the port restarts with
+     * Option "SWcursor", rectangles stay accelerated */
+    static uint8_t before[R128_PORT_TAIL_BYTES];
+    fixture(); port_offset=-0x10000;
+    memcpy(before,cursor_page,sizeof(before));
+    ops=activate();
+    CHECK(cursor_refused && software && software_starts==1);
+    CHECK(strstr(last_log,"[rage128] cursor refused reason=offset ddx_offset=7ec400") && strstr(last_log,"restart=0 hw_cursor=0"));
+    CHECK(ops->capabilities(ops->ctx)==1);
+    CHECK(ops->cursor_set(ops->ctx,&c)==-EOPNOTSUPP && ops->cursor_show(ops->ctx,true)==-EOPNOTSUPP &&
+          ops->cursor_move(ops->ctx,1,2)==-EOPNOTSUPP && !ops->cursor_show(ops->ctx,false));
+    CHECK(!memcmp(before,cursor_page,sizeof(before)));
+    /* the restarted port's aperture base: the reserved, never-mapped trap */
+    CHECK(!sv_map(NULL,XDDX_MAP_FRAMEBUFFER,xpci.bar0,ddx_vram,&base));
+    CHECK(base && base==trap_window && base!=(void *)&engine && trap_reserves==1);
+    CHECK(sv_map(NULL,XDDX_MAP_FRAMEBUFFER,xpci.bar0,ddx_vram/2,&base)==-ENODEV);
+    CHECK(!ops->stop(ops->ctx));
+    /* past the tail's end (three 1 KiB images from its last 2 KiB) */
+    fixture(); port_offset=R128_PORT_TAIL_BYTES-0x400-2048; port_crtcs=3;
+    ops=activate(); CHECK(cursor_refused && strstr(last_log,"reason=offset") && ops->capabilities(ops->ctx)==1);
+    CHECK(!ops->stop(ops->ctx));
+    /* the right offset, an image pointer elsewhere */
+    fixture(); port_image=0x1000;
+    ops=activate(); CHECK(cursor_refused && strstr(last_log,"reason=outside_page") && software_starts==1);
+    CHECK(!ops->stop(ops->ctx));
+    /* upload guard: consistent at start, skewed later: refused, never stored */
+    fixture();
+    ops=activate(); CHECK(!cursor_refused && !software && ops->capabilities(ops->ctx)==3);
+    port_image=-0x400;
+    memcpy(before,cursor_page,sizeof(before));
+    exclusive=true;   /* uploads run under the presenter: no log line there */
+    CHECK(ops->cursor_set(ops->ctx,&c)==-EOPNOTSUPP && ops->cursor_show(ops->ctx,true)==-EOPNOTSUPP);
+    exclusive=false;
+    CHECK(!memcmp(before,cursor_page,sizeof(before)) && ops->capabilities(ops->ctx)==1 && !software_starts);
+    /* fx-followups7 (e500cursor N1): the refusal at upload time selects the
+     * SWcursor option for the next port of this load. */
+    CHECK(software);
+    CHECK(!strstr(last_log,"cursor refused"));
+    rage128_driver.record();
+    CHECK(strstr(last_log,"[rage128] cursor refused reason=outside_page") && strstr(last_log,"restart=1"));
+    CHECK(!ops->stop(ops->ctx));
+    /* a mode lease: the application's mode stays, the cursor is refused and
+     * the next port of the lease opens with Option "SWcursor" */
+    fixture();fb.size=DOS_VBE_LEGACY_BYTES;resources[0].end=fb.phys+fb.size;port_offset=-0x10000;
+    const struct display_mode_provider *p=rage128_driver.modes;
+    CHECK(!p->prepare(&fb,0x111));resources[0].state=RS_QUIESCING;
+    CHECK(!p->begin(0x111) && ddx_lease && cursor_refused && software && strstr(last_log,"reason=offset"));
+    CHECK(!p->end());p->complete(true);
+    /* RAGE128.CKM's exit gives the trap back with its windows */
+    display_driver_unbind(); fixture();
+    rage128_module_exit();
+    CHECK(!trap_window && trap_releases==1);
+    groups++;
+}
+/* fx-gpuedges E3: a resident claim the registry no longer holds valid (quarantined after a fault) is not
+ * live, and resident_release's non-live branch used to leave its rows in the DDX's record. They now leave the
+ * record whatever becomes of the claim, as upstream empties the off-screen manager on disable (xorg-server
+ * 1.7.7 exa/exa_offscreen.c ExaOffscreenSwapOut/ExaOffscreenFini); the claim itself stays quarantined and is
+ * never planned again. Runs last: the retained claim is the boot's. */
+static void quarantined_resident(void)
+{
+    fixture(); const struct accel_ops *ops=activate();
+    uint32_t first=0,end=ops->offscreen(ops->ctx,&first);
+    CHECK(end>first && engine.resident_first==first && engine.resident_end==end);
+    const int claim=resident.claim;
+    CHECK(!registry_quarantine(claim,resident.generation));   /* the registry withdrew the band */
+    engine.cpu_safe=false;                                     /* no idle proof after the fault */
+    CHECK(ops->resident_release(ops->ctx)==-EIO);
+    CHECK(!engine.resident_first && !engine.resident_end);    /* before: the stale rows stayed */
+    CHECK(resources[claim].state==RS_QUARANTINED && resident.claim==claim);
+    engine.cpu_safe=true;
+    CHECK(!ops->offscreen(ops->ctx,&first) && !first && !engine.resident_end);
+    groups++;
+    puts("fx-gpuedges E3 rage128: a quarantined resident claim leaves the DDX rows (0,0) and stays retained PASS");
+}
 int main(void)
 {
     kfam_load(&ckm_module,metas,1,NULL,0);
@@ -376,7 +555,7 @@ int main(void)
     CHECK(rage128_driver.render3d->backend==r1283d_backend);
     CHECK(!rage128_driver.render3d->backend()->qualified(NULL,42));
     discovery(); lifecycle(); marker_failures(); setup_failures(); quarantine_and_check(); native_modes();
-    module_lifecycle();
+    module_lifecycle(); cursor_check(); quarantined_resident();
     printf("rage128 registry/lifecycle: %u groups passed\n",groups);
     return 0;
 }

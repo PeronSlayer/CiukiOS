@@ -9640,32 +9640,32 @@
   "target": "i686-windows",
   "tools": {
     "clang": {
-      "sha256": "366a962a13c952377adc2eabd9fdad82ba5b88890424b0022ae38cca8031bf79",
+      "sha256": "45460daef8546755e061d5bdbcbe3e0c2bfdf37f5d3cf240cca8e442e7f585f7",
       "version": "clang version 23.1.5"
     },
     "lld-link": {
-      "sha256": "365a9cbdeee6a63efbd64ce9c12243ee26dcd0763849ba1b176c4df7f9fc5e19",
+      "sha256": "5632aabf6aafe326d84e4579deecc9537325dbe71bc5d4f6fe260e6122f078a3",
       "version": "LLD 23.1.5"
     },
     "llvm-ar": {
-      "sha256": "52e5c672ee209dc32152c44201b96adbb81b105abdcf3f1d2f97b44498a62cd8",
+      "sha256": "2f6ab7b29751687f47b7b253643691101a988709713c9a9202cf07050d942eeb",
       "version": "LLVM (http://llvm.org/):"
     },
     "llvm-dlltool": {
-      "sha256": "52e5c672ee209dc32152c44201b96adbb81b105abdcf3f1d2f97b44498a62cd8",
+      "sha256": "2f6ab7b29751687f47b7b253643691101a988709713c9a9202cf07050d942eeb",
       "version": "OVERVIEW: llvm-dlltool"
     },
     "llvm-objcopy": {
-      "sha256": "3f2ac71c46c551d8dcb14eec786164b6dae1236dc603452baac73e33d4d5adb9",
+      "sha256": "d8de370605fcd18ccb23d652fbf6af6d51adaadad9369ef36755df58a0cea0df",
       "version": "llvm-objcopy, compatible with GNU objcopy"
     },
     "llvm-readobj": {
-      "sha256": "be86eecc75dedbd635393dffe5be540025c505516eedd6efa7f8f07c3ad7d9e2",
+      "sha256": "e715c8119c279dd42fef8342af72c1fa484a54b5b5d9015f7b3e819d094e9b78",
       "version": "LLVM (http://llvm.org/):"
     },
     "wrc": {
-      "sha256": "39571ca35bed87f08f8555b2f337a28d1dd4f398f3cf757a202ada81836b222e",
-      "version": "Wine Resource Compiler version 11.22"
+      "sha256": "1971cae57aa9fc78b99676f06ebec130d50f9b0b6c4e6017388782db2b4f553a",
+      "version": "Wine Resource Compiler version 11.23"
     }
   }
 }

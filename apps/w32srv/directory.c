@@ -181,23 +181,24 @@ static int parse(struct wr_server *s,const uint8_t *b,size_t n)
 }
 int wr_directory_init(struct wr_server *s)
 {
-    struct wr_server c[2];memset(c,0,sizeof(c));int status[2],ok[2]={0,0};size_t sizes[2]={0,0};
+    /* upd13c: two whole servers exceed the SDK's 4096-byte frame limit (see wr_load_hive). */
+    struct wr_server *c=calloc(2,sizeof(*c));if(!c)return 0;int status[2],ok[2]={0,0};size_t sizes[2]={0,0};
     for(unsigned i=0;i<2;i++){
         char name[24];snprintf(name,sizeof(name),"SERVICE.CRS.%u",i);uint8_t *b=NULL;size_t n=0;
         status[i]=s->io.read(s->io.opaque,name,&b,&n);if(status[i]>0){ok[i]=parse(&c[i],b,n);sizes[i]=n;}free(b);
     }
-    if(status[0]<0||status[1]<0){wr_directory_free(&c[0]);wr_directory_free(&c[1]);return 0;}
+    if(status[0]<0||status[1]<0){wr_directory_free(&c[0]);wr_directory_free(&c[1]);free(c);return 0;}
     int chosen=ok[1]&&(!ok[0]||((struct directory *)c[1].directory)->sequence>((struct directory *)c[0].directory)->sequence)?1:ok[0]?0:-1;
     if((status[0]&&!ok[0])||(status[1]&&!ok[1]))s->io.log(s->io.opaque,"[win32] registry directory-invalid-slot fallback");
     if(chosen<0){
-        wr_directory_free(&c[0]);wr_directory_free(&c[1]);
+        wr_directory_free(&c[0]);wr_directory_free(&c[1]);free(c);
         struct directory *d=calloc(1,sizeof(*d));if(!d)return 0;s->directory=d;d->next_atom=0xc000;d->bytes=56;s->next_id=s->reserved_id=1;
         d->slot_bytes[0]=sizes[0];d->slot_bytes[1]=sizes[1];   /* fx-w32fix: rewritten in place */
         return replay(s,status[0]||status[1]);
     }
     s->directory=c[chosen].directory;c[chosen].directory=NULL;s->reserved_id=c[chosen].reserved_id;s->next_id=s->reserved_id;
     struct directory *d=s->directory;d->slot=(unsigned)chosen;d->slot_bytes[0]=sizes[0];d->slot_bytes[1]=sizes[1];
-    wr_directory_free(&c[0]);wr_directory_free(&c[1]);return replay(s,0);
+    wr_directory_free(&c[0]);wr_directory_free(&c[1]);free(c);return replay(s,0);
 }
 uint32_t wr_new_id(struct wr_server *s)
 {

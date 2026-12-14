@@ -930,3 +930,54 @@ int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_resu
     work_free(w);
     return e;
 }
+
+/* fx-safedisc round 7: a user file Windows 98 always has, created from its
+ * read-only default when absent (C:\WINDOWS\WIN.INI from
+ * C:\System\Win32\WIN.INI; the Resource Kit, chapter 31: "the System.ini,
+ * Win.ini, and Winfile.ini files still appear in the \Windows directory").
+ * Packages carry SFC paths only and never the user's own copy, so a system
+ * updated from a version without it would have none. Never replaces an
+ * existing file: the copy is written beside it (<path>.NEW, a torn earlier
+ * one deleted), committed, then renamed into place. 0: created; 1: present,
+ * or no default (a directory or absent); < 0: an error, the file absent. */
+#define SEED_MAX 65536u                  /* a profile file's limit (Win32 profile API) */
+struct seed_work { char to[FS_PATH_BYTES], from[FS_PATH_BYTES], temp[FS_PATH_BYTES]; uint8_t buffer[2048]; };
+static int seed_copy(struct vfs_table *t, struct seed_work *s, uint32_t size)
+{
+    int in = vfs_open(t, s->from, VFS_READ, VFS_DENY_WRITE, 0);
+    if (in < 0) return err(in);
+    int out = vfs_open(t, s->temp, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_ALL, 0), e = out < 0 ? err(out) : 0;
+    for (uint32_t at = 0; !e && at < size;) {
+        size_t want = size - at < sizeof(s->buffer) ? size - at : sizeof(s->buffer), got = 0, done = 0;
+        e = err(vfs_read(t, in, s->buffer, want, &got));
+        if (!e && got != want) e = -FS_EIO;
+        if (!e) e = err(vfs_write(t, out, s->buffer, got, &done));
+        if (!e && done != got) e = -FS_EIO;
+        at += (uint32_t)want;
+    }
+    if (!e) e = err(vfs_commit(t, out));
+    if (out >= 0) { int c = err(vfs_close(t, out)); if (!e) e = c; }
+    (void)vfs_close(t, in);
+    return e;
+}
+int update_seed_absent(struct vfs_table *t, unsigned drive, const char *path, const char *source)
+{
+    struct seed_work *s = fs_contig_alloc(sizeof(*s));
+    if (!s) return -FS_ENOMEM;
+    struct fat_entry entry;
+    int e = join(s->to, drive, path, 0);
+    if (!e) e = join(s->from, drive, source, 0);
+    if (!e) e = join(s->temp, drive, path, ".NEW");
+    if (!e && !vfs_stat(t, s->to, &entry)) e = 1;
+    else if (!e && (vfs_stat(t, s->from, &entry) || (entry.attr & FAT_ATTR_DIR))) e = 1;
+    else if (!e && entry.size > SEED_MAX) e = -FS_EFBIG;
+    if (!e) {
+        (void)vfs_delete(t, s->temp);
+        e = seed_copy(t, s, entry.size);
+        if (!e) e = err(vfs_rename(t, s->temp, s->to));
+        if (e) (void)vfs_delete(t, s->temp);
+        if (e == -FS_EEXIST) e = 1;      /* created meanwhile: kept */
+    }
+    fs_contig_free(s, sizeof(*s));
+    return e;
+}

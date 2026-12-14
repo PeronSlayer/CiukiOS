@@ -114,6 +114,11 @@ struct accel_ops {
      * resume. -EBUSY when the client cannot be kept (the classic stop path
      * then decides). Last member. */
     int (*power)(void *, bool resume);
+    /* Private presenter handoff: release resident 2D rows before a 3D
+     * owner allocates its heap. Called with no other drawing operation,
+     * after idle proof; success returns scanout home and revokes aliases.
+     * Failure retains ownership and prevents the 3D preparation. */
+    int (*resident_release)(void *);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

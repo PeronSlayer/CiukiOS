@@ -94,6 +94,23 @@ static void *tick_worker(void *unused) {
   __atomic_store_n(&ticking, 0, __ATOMIC_RELEASE);
   return 0;
 }
+void host_ddraw_glerror(uintptr_t hwnd, unsigned normal) {
+  DD *d = 0;
+  CHECK(!DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0));
+  CHECK(!COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN));
+  CHECK(!SETMODE(d, 800, 600, 16));
+  struct dd_lease l = {0};
+  extern void API w32_user_display_poll(uintptr_t, struct dd_lease *);
+  w32_user_display_poll(hwnd, &l);
+  CHECK(l.active);
+  if (normal) CHECK(!COOP(d, hwnd, DDSCL_NORMAL));
+  else CHECK(!METHOD(d, 19, DDRESULT (*)(DD *))(d));
+  w32_user_display_poll(hwnd, &l);
+  CHECK(!l.active);
+  CHECK(!COOP(d, hwnd, DDSCL_NORMAL));
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+}
 void host_ddraw_seam(uintptr_t hwnd, const struct seam_hooks *h) {
   extern BOOL API IsWindowVisible(uintptr_t);
   DWORD token = 0, generation = 0, refused = 0;
@@ -118,9 +135,14 @@ void host_ddraw_seam(uintptr_t hwnd, const struct seam_hooks *h) {
   DWORD caps = DDSCAPS_BACKBUFFER;
   CHECK(ATTACHED(p, &caps, &back) == 0);
   DWORD frames = h->frames(&token, &generation, &refused);
+  DWORD refused_before=refused;
   paint(back, 0x5a, 1);
   CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
-  CHECK(h->frames(&token, &generation, &refused) == frames + 1 &&
+  DWORD delivered=h->frames(&token,&generation,&refused);
+  if(delivered!=frames+1 || token!=first || refused)
+    fprintf(stderr,"DDRAW first flip before=%u after=%u token=%u expected=%u refused_before=%u refused_after=%u\n",
+        frames,delivered,token,first,refused_before,refused);
+  CHECK(delivered == frames + 1 &&
         token == first && !refused);
   /* The pacing worker reads cached state while the GUI holds the USER lock. */
   paint(p, 0x21, 1);
@@ -346,6 +368,42 @@ void host_ddraw_alttab(uintptr_t hwnd, const struct seam_hooks *h, int keep) {
   CHECK(!RELEASE(d));
   w32_ddraw_process_exit();
 }
+/* A DirectDraw installer model: page changes reuse one cooperative mode,
+ * with loss/restore at Alt-Tab. Authored stimuli, no private installer code. */
+void host_ddraw_installer(uintptr_t hwnd,const struct seam_hooks *h,DWORD (*address)(void)) {
+  DD *d=0,*back=0;
+  CHECK(!DirectDrawCreateEx(0,(void **)&d,&dd_iids[3],0));
+  CHECK(!COOP(d,hwnd,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+  CHECK(!SETMODE(d,640,480,16));
+  DD *p=primary(d,1); DWORD caps=DDSCAPS_BACKBUFFER;
+  CHECK(!ATTACHED(p,&caps,&back));
+  DWORD held=h->lease_token(),token=0,generation=0,refused=0;
+  for (unsigned page=0;page<8;page++) {
+    if (page==4) {
+      h->alttab_leave(0);
+      CHECK(LOST(p)==DDERR_SURFACELOST && LOST(back)==DDERR_SURFACELOST);
+      CHECK(RESTORE(p)==DDERR_NOEXCLUSIVEMODE);
+      h->alttab_back(0); CHECK(!RESTORE(p));
+      CHECK(h->lease_token()!=held); held=h->lease_token();
+    }
+    CHECK(h->lease_token()==held); /* page changes do not request a mode */
+    DWORD before=h->frames(&token,&generation,&refused);
+    uint16_t colour=(uint16_t)(0x1821+page*0x103);
+    paint(back,colour,2); CHECK(!FLIP(p,0,DDFLIP_WAIT));
+    CHECK(h->frames(&token,&generation,&refused)==before+1 && token==held && !refused);
+    const uint16_t *pixels=(const uint16_t *)(uintptr_t)address(); CHECK(pixels);
+    for (unsigned i=0;i<640*480;i++) CHECK(pixels[i]==colour);
+  }
+  RELEASE(back); RELEASE(p);
+  CHECK(!METHOD(d,19,DDRESULT (*)(DD *))(d));
+  struct dd_lease ended={0};
+  dd_backend->poll(hwnd,&ended);
+  struct dd_device *device=d->owner;
+  CHECK(!ended.active && !device->mode_set);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+  puts("PASS fx-fslife DirectDraw installer model: eight complete page frames, retained token/mode, Alt-Tab lost/restore, one quit restore");
+}
 /* fx-alttab round 2: Worms Armageddon's shape with fx-wormsplay's window
  * sizing. The cooperative window is a WS_POPUP of the 1024x768 desktop;
  * SetDisplayMode(640, 480, 8) leaves it 0,0-640,480 (Wine 10.0 ddraw.c
@@ -502,4 +560,38 @@ void host_ddraw_worms_end(void *p) {
   CHECK(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0); /* RestoreDisplayMode */
   CHECK(!RELEASE(d));
   w32_ddraw_process_exit();
+}
+/* fx-ddrawtop: one DirectDraw object driven step by step by the USER side
+ * (ddrawtop_test.inc), which checks the window's band after each call. */
+void *host_ddraw_object(void) {
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  return d;
+}
+DWORD host_ddraw_coop(void *o, uintptr_t hwnd, DWORD flags) { return COOP((DD *)o, hwnd, flags); }
+DWORD host_ddraw_mode(void *o, DWORD w, DWORD h, DWORD bpp) { return SETMODE((DD *)o, w, h, bpp); }
+void host_ddraw_free(void *o) {
+  CHECK(!RELEASE((DD *)o));
+  w32_ddraw_process_exit();
+}
+/* fx-ddrawtop round 4: the exclusive primary surface (review F6) and the
+ * ddraw-windowed shim's device flag (review F4; w32_shim_current sets it from
+ * SHIMS.INI at DirectDrawCreate, the fixture sets it directly). */
+void *host_ddraw_primary(void *o) { return primary((DD *)o, 0); }
+void host_ddraw_surface_free(void *s) { (void)RELEASE((DD *)s); }
+void host_ddraw_windowed_shim(void *o, int on) { ((struct dd_device *)((DD *)o)->owner)->windowed_shim = !!on; }
+/* Round 8: the DD DC owns a separate DIB. ReleaseDC presents that image
+ * through native.c window(), which obtains a USER window DC and blits. */
+void host_ddraw_window_dc(void *surface,BOOL publish,uintptr_t hwnd) {
+  DD *s=surface;HDC dc=0;
+  if (!publish) {
+    DD *clipper=0;CHECK(!DirectDrawCreateClipper(0,&clipper,0));
+    CHECK(!METHOD(clipper,8,DDRESULT (*)(DD *,DWORD,uintptr_t))(clipper,0,hwnd));
+    CHECK(!METHOD(s,28,DDRESULT (*)(DD *,DD *))(s,clipper));RELEASE(clipper);
+  }
+  CHECK(!METHOD(s,17,DDRESULT (*)(DD *,HDC *))(s,&dc) && dc);
+  HBRUSH b=CreateSolidBrush(publish ? RGB(0,0,255) : RGB(32,48,64));CHECK(b);
+  HGDIOBJ old=SelectObject(dc,b);CHECK(PatBlt(dc,0,0,12,12,0x00f00021));
+  SelectObject(dc,old);CHECK(DeleteObject(b));
+  CHECK(!METHOD(s,26,DDRESULT (*)(DD *,HDC))(s,dc));
 }

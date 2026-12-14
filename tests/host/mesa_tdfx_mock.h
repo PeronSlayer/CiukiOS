@@ -31,6 +31,11 @@ struct chip {
     uint64_t tmu1_index[256]; /* ... per register index, with the masks seen */
     uint32_t tmu1_masks;
     uint64_t now;
+    /* fx-d3d89 round 2: blits with a tiled source (Glide3x h5 grDRIBufferSwap:
+     * the back buffer into the linear front buffer; the kernel's BACK-plane
+     * window present), and the last one's source base and destination. */
+    uint64_t swaps;
+    uint32_t swap_source, swap_destination;
 };
 static struct chip *chip_model;
 static void chip_write_vram(uint32_t at, uint32_t v)
@@ -61,6 +66,7 @@ static void chip_blit(void)
         c->vram[to] = c->vram[from];
     }
     c->blits++;
+    if (src >> 31) { c->swaps++; c->swap_source = src & 0x3ffffffu; c->swap_destination = dst; }
 }
 static void chip_register(int wax, uint32_t chipmask, uint32_t index, uint32_t value)
 {

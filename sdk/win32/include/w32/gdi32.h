@@ -308,12 +308,20 @@ BOOL w32_dib_blt(struct w32_dib *, int, int, int, int, const struct w32_dib *,
  */
 HDC W32API w32_gdi_surface_dc(const struct w32_dib *, POINT,
                               void (*)(void *, const RECT *), void *);
+/* Separate from conservative/repaint damage: exact post-store rectangles,
+ * including successful pieces of a failed raster call. Uses the DC's opaque
+ * argument and runs under GDI's lock; must not enter USER or delete the DC. */
+BOOL W32API w32_gdi_surface_write_hook(HDC, void (*)(void *, const RECT *));
 BOOL W32API w32_gdi_bind_surface(HDC, const struct w32_dib *);
 /* fx-hlplay round 2: convert FROM into TO and move FROM's window DCs to TO. */
 BOOL W32API w32_gdi_move_surface(const struct w32_dib *, const struct w32_dib *);
 /* fx-hlplay round 3: convert the area of the first surface into the second
  * (same size) under the GDI lock; no DC changes surface. */
 BOOL W32API w32_gdi_copy_surface(const struct w32_dib *, const struct w32_dib *, const RECT *);
+/* USER already owns its lock. Run readiness and pixel staging under GDI's
+ * recursive drawing lock. The action must not dispatch, wait, release USER
+ * or enter the loader; no presentation wait belongs in this transaction. */
+BOOL W32API w32_gdi_surface_transaction(BOOL (*)(void *), void *);
 /* Absolute screen origin is separate from the buffer offset. */
 BOOL W32API w32_gdi_set_screen_origin(HDC, POINT);
 BOOL W32API w32_gdi_set_visible_region(HDC, HRGN);

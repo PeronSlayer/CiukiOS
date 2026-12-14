@@ -144,6 +144,10 @@ static void chip_execute(struct chip *c, bool blade)
     if(w>4096 || h>4096 || !pitch) { c->bad_access=true; return; }
     for(unsigned j=0;j<h;j++)for(unsigned i=0;i<w;i++) {
         unsigned x=(unsigned)((int)dx+xdir*(int)i),y=(unsigned)((int)dy+ydir*(int)j);
+        if(blade && (cmd&1u)) {
+            uint32_t lo=c->mmio[0x2154/4],hi=c->mmio[0x2158/4];
+            if(x<(lo&0xfffu) || x>(hi&0xfffu) || y<((lo>>16)&0xfffu) || y>((hi>>16)&0xfffu))continue;
+        }
         uint32_t src=copy?pixel_read(c,(unsigned)((int)sx+xdir*(int)i),(unsigned)((int)sy+ydir*(int)j),pitch,cpp):c->mmio[(blade?0x2160:0x2158)/4];
         if(pat) {
             uint32_t word=blade?c->pattern[(y&7)/4]:c->mmio[(0x2180+((y&7)/4)*4)/4];

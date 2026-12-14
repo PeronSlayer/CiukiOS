@@ -65,7 +65,8 @@ static const struct drm_user_copy user = { NULL, u_read, u_write };
 #define PID 10u
 static struct render3d_service *service;
 static struct linuxdrm_device *device;
-static struct fb_device fb = { .width = 1024, .height = 768, .generation = 7 };
+/* fx-d3d89 round 4: the screen at the depth the client opens with (drm.c refuses another drawable depth at OPEN). */
+static struct fb_device fb = { .width = 1024, .height = 768, .bpp = 32, .generation = 7 };
 static uint32_t layout_driver, layout_heap;
 static unsigned controls;
 

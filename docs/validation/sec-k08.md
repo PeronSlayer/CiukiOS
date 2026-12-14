@@ -1,6 +1,6 @@
 # sec-k08: coverage and bounded-cost audit of the security programme
 
-Directive: `docs/directives/sec-k08.md` (2026-10-28). Base: `wt/sec-integ5` (main plus the
+Directive: `docs/directives/sec-k08.md` (in git history) (2026-10-28). Base: `wt/sec-integ5` (main plus the
 whole security programme through sec-sysvc2 and sec-user-04). Binding: `user-security-contract.md`
 implementation plan row 8, `user-security-kernel.md` (bounded cost, inventory, and its
 "Coverage audit follow-ups (sec-k08 amendment)"), `sec-lead-decisions.md` S2-4, S2-5, U4-3,

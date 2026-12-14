@@ -70,10 +70,31 @@ static void file(const char *path,const char *text)
 static int window(void)
 { for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_AUTOPLAY) return i; return -1; }
 static void key(int k) { assert(desk_shell_key(&d,k,1)); desk_shell_key(&d,k,0); }
+/* upd13c lists only offered actions. A disabled offered action still has a
+ * row; absent music/pictures/AutoRun actions do not leave empty rows. */
+static int action_row(int action)
+{
+    const struct ap_content *content=&d.sh.autoplay.content;
+    int row=0;
+    for(int k=0;k<action;k++) {
+        if(content->cd_audio) { if(k==AP_MUSIC || k==AP_NOTHING)row++; }
+        else if(k==AP_FOLDER || k==AP_NOTHING || (k==AP_MUSIC && content->music[0]) ||
+            (k==AP_PICTURES && content->picture[0]) || (k==AP_RUN && content->inf.open[0])) row++;
+    }
+    return row;
+}
 static void select_action(int action)
 {
     int w=window(); assert(w>=0); struct desk_box content=desk_content(&d.clients[w]);
-    assert(desk_internal_click(&d,w,content.x+30,content.y+58+action*24+5));
+    assert(desk_internal_click(&d,w,content.x+30,content.y+58+action_row(action)*24+5));
+    assert(d.sh.autoplay.selected==action);
+}
+static void select_action_keyboard(int action)
+{
+    assert(window()>=0 && desk_autoplay_enabled(&d,action));
+    /* The integrated dialog compacts unavailable actions. Navigate its
+     * enabled choices rather than assuming action == painted row. */
+    for (unsigned i=0;d.sh.autoplay.selected!=action && i<AP_CHOICES;i++) key(DU_KEY_DOWN);
     assert(d.sh.autoplay.selected==action);
 }
 static void render(void)
@@ -352,6 +373,30 @@ static void test_remembered_fullscreen(void)
     puts("PASS fx-lowdisk remembered AutoPlay: all launch actions stay pending across DOS fullscreen and exclusive display, then resume exactly once");
 }
 
+/* Metadata is produced by /dev/media and the exact desktop drive sweep in
+ * the ISO kernel fixture, rather than manufactured volume records. */
+static void test_image_session_snapshots(void)
+{
+    const char *path=getenv("CIUKI_TEST_MEDIA_SNAPSHOT"); if (!path) return;
+    struct ciuki_media_volume snapshots[2][26]; FILE *in=fopen(path,"rb");
+    assert(in && fread(snapshots,sizeof(snapshots),1,in)==1 && !fclose(in));
+    for (unsigned session=0;session<2;session++) {
+        fake_reset(); fake_tree_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d); d.presents=1;
+        d.autoplay_fs=&fake_vfs; d.launch=launch; assert(!desk_autoplay_prepare(&d));
+        assert(fake_create("/mnt",FM_DIR)>=0 && fake_create("/mnt/d",FM_DIR)>=0 && fake_create("/mnt/z",FM_DIR)>=0);
+        file("/mnt/d/HELLO.TXT","authored data"); file("/mnt/z/HELLO.TXT","authored data");
+        desk_autoplay_update(&d,snapshots[session]); autoplay_drain(&d);
+        assert(d.sh.autoplay.open && desk_autoplay_enabled(&d,AP_FOLDER));
+        key(DU_KEY_ESC); autoplay_drain(&d);
+        assert(d.sh.autoplay.open && desk_autoplay_enabled(&d,AP_FOLDER));
+        key(DU_KEY_ESC); autoplay_drain(&d);
+        desk_autoplay_update(&d,snapshots[session]); autoplay_drain(&d); assert(!d.sh.autoplay.open);
+        for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+        desk_autoplay_stop(&d); desk_render_release(&d); sh_icons_free(&d); free(d.sh.autoplay.workspace);
+        assert(!fake_live()); fake_assert_clean();
+    }
+    puts("PASS isomount AutoPlay: production two-session sweeps prompt both virtual and physical CDs once");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); registry_dir=argv[1];
@@ -370,7 +415,7 @@ int main(int argc,char **argv)
     assert(d.sh.autoplay.open && !strcmp(d.sh.autoplay.content.music,"/mnt/e/Music"));
     assert(desk_autoplay_enabled(&d,AP_MUSIC) && !desk_autoplay_enabled(&d,AP_PICTURES)); render();
     desk_autoplay_update(&d,volumes); autoplay_drain(&d); assert(connected==1 && !launches);
-    select_action(AP_MUSIC); key(DU_KEY_SPACE); key(DU_KEY_ENTER); desk_autoplay_service(&d);
+    select_action_keyboard(AP_MUSIC); key(DU_KEY_SPACE); key(DU_KEY_ENTER); desk_autoplay_service(&d);
     assert(!launches && d.sh.autoplay.phase==AP_LAUNCH_PENDING); autoplay_drain(&d);
     assert(!d.sh.autoplay.open && launches==1 && !strcmp(program,"music") && !strcmp(argument,"/mnt/e/Music"));
     assert(ap_preference_get(registry_dir,"fat-12345678-1234")==AP_MUSIC);
@@ -465,7 +510,7 @@ int main(int argc,char **argv)
     assert(d.sh.autoplay.open && d.sh.autoplay.content.run_kind==3 && !desk_autoplay_enabled(&d,AP_RUN) && d.sh.autoplay.selected==AP_FOLDER);
     assert(!strcmp(desk_autoplay_label(&d,AP_RUN,run,sizeof(run)),"Run MISSING.EXE (not found)")); render();
     int w=window(); struct desk_box content=desk_content(&d.clients[w]);
-    desk_internal_click(&d,w,content.x+30,content.y+58+AP_RUN*24+5); assert(d.sh.autoplay.selected==AP_FOLDER);
+    assert(desk_internal_click(&d,w,content.x+30,content.y+58+action_row(AP_RUN)*24+5)); assert(d.sh.autoplay.selected==AP_FOLDER);
     select_action(AP_NOTHING); key(DU_KEY_SPACE); key(DU_KEY_ENTER); autoplay_drain(&d);
     assert(launches==5 && windows_launches==5 && ap_preference_get(registry_dir,"iso-4567890123456789")==AP_NOTHING); eject(3);
     mounted(3,27,"iso-4567890123456789","MISSING",CIUKI_MEDIA_OPTICAL); assert(!d.sh.autoplay.open && launches==5); eject(3);
@@ -552,6 +597,7 @@ int main(int argc,char **argv)
     test_second_cd_autoplay();
     test_session_start();
     test_remembered_fullscreen();
+    test_image_session_snapshots();
     puts("PASS AutoPlay: mount music/CD/pictures, typed DOS launch, Windows PE and IS5 NE autoruns from the disc root (fx-autorun), refusal/failure wording, missing program, Shift skip, LE/OS2 as DOS, drive verb record, registry across letters, cancellation/eject/replacement/queue, sounds seam, bounded parser");
     return 0;
 }

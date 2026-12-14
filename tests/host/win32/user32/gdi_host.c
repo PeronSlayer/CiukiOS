@@ -7,6 +7,7 @@
 #include <w32/printing.h>
 #include <w32/pixelformat.h>
 #include <w32/services.h>
+#include <string.h>
 extern unsigned W32API GetMetaFileBitsEx(DWORD,unsigned,void *);
 extern DWORD W32API SetMetaFileBitsEx(unsigned,const void *);
 extern unsigned W32API GetEnhMetaFileBits(DWORD,unsigned,void *);
@@ -16,6 +17,9 @@ extern DWORD W32API SetWinMetaFileBits(unsigned,const void *,DWORD,const void *)
 extern BOOL W32API DeleteMetaFile(DWORD);
 extern BOOL W32API DeleteEnhMetaFile(DWORD);
 extern DWORD W32API w32_gdi_display_dc(void);
+extern void W32API w32_gdi_user_display(BOOL(W32API *)(DWORD *), BOOL(W32API *)(DWORD *)); /* fx-hltrain */
+extern BOOL W32API w32_gdi_resident_surface(const void *,
+    int (W32API *)(void *,unsigned,const RECT *,const void *,const POINT *,DWORD),void *);
 extern LONG W32API GetBitmapBits(HBITMAP,LONG,void *);
 #include <linux/futex.h>
 #include <string.h>
@@ -43,12 +47,16 @@ static void release(void *opaque, void *p, uint32_t bytes) {
   if (p)
     munmap((uint32_t *)p - 4, ((uint32_t *)p - 4)[0]);
 }
+/* Deterministic ucontext threads opt in to the same GDI lock/wait code as
+ * runtime threads. Other fixture tests keep native host threads/futexes. */
+#include "gdi_test_hooks.h"
 static uint32_t thread_id(void *opaque) {
   (void)opaque;
-  return (uint32_t)syscall(SYS_gettid);
+  return host_gdi_thread_id ? host_gdi_thread_id() : (uint32_t)syscall(SYS_gettid);
 }
 static void wait_word(void *opaque, volatile uint32_t *at, uint32_t value) {
   (void)opaque;
+  if (host_gdi_wait_word) {host_gdi_wait_word();return;}
   syscall(SYS_futex, at, FUTEX_WAIT_PRIVATE, value, 0, 0, 0);
 }
 static void wake_word(void *opaque, volatile uint32_t *at) {
@@ -63,6 +71,10 @@ static int process_exit(void *opaque) {
 }
 static void diagnostic(void *opaque, const char *level, const char *module, const char *line) {
   (void)opaque;
+  /* The kernel aggregates these private entry/exit markers. Printing each
+   * one here inflates generated scheduling logs; their handlers have the
+   * dedicated hlmenu8 diagnostic fixture. Keep ordinary GDI diagnostics. */
+  if (level && !strcmp(level,"gdi-cpu")) return;
   extern void w32_diag(const char *, const char *, const char *);
   w32_diag(level,module,line);
 }
@@ -146,16 +158,16 @@ BOOL W32API RemoveDirectoryA(const char *name) {
 static const struct {
   const char *name;
   void *proc;
-} exports[] = {EXPORT(w32_gdi_surface_dc), EXPORT(w32_gdi_set_visible_region),
+} exports[] = {EXPORT(w32_gdi_surface_dc), EXPORT(w32_gdi_surface_write_hook), EXPORT(w32_gdi_set_visible_region),
                EXPORT(CreateRectRgn),      EXPORT(CombineRgn),
                EXPORT(GetRegionData),      EXPORT(DeleteObject),
                EXPORT(DeleteDC),           EXPORT(SelectObject), EXPORT(Rectangle),
                EXPORT(PatBlt),             EXPORT(CreateSolidBrush),
                /* USER's classic renderer, including the XOR tracking outline. */
                EXPORT(SetTextColor),      EXPORT(SetBkColor), EXPORT(SetBkMode),
-               EXPORT(w32_gdi_draw_text), EXPORT(TextOutA), EXPORT(CreateFontIndirectA),
+               EXPORT(w32_gdi_draw_text), EXPORT(TextOutA), EXPORT(ExtTextOutA), EXPORT(CreateFontIndirectA),
                EXPORT(GetTextMetricsA), EXPORT(GetTextExtentPoint32A), EXPORT(GetTextExtentPoint32W), EXPORT(GetCharWidth32A),
-               EXPORT(GetStockObject), EXPORT(GetDeviceCaps), EXPORT(BitBlt), EXPORT(CreatePen),
+               EXPORT(GetStockObject), EXPORT(GetDeviceCaps), EXPORT(BitBlt), EXPORT(GetPixel), EXPORT(CreatePen),
                EXPORT(MoveToEx), EXPORT(LineTo), EXPORT(CreatePatternBrush),
                EXPORT(GetTextColor), EXPORT(GetBkColor), EXPORT(CreateDIBitmap),
                EXPORT(w32_gdi_display_dc),
@@ -171,6 +183,7 @@ static const struct {
                EXPORT(SetEnhMetaFileBits), EXPORT(DeleteMetaFile), EXPORT(DeleteEnhMetaFile),
                EXPORT(GetWinMetaFileBits), EXPORT(SetWinMetaFileBits),
                EXPORT(ExcludeClipRect), EXPORT(GetClipBox), /* fx-hlrun: ExcludeUpdateRgn */
+               EXPORT(SelectClipRgn), EXPORT(UpdateColors),
                EXPORT(GetDCOrgEx), EXPORT(DPtoLP), EXPORT(LPtoDP), /* fx-deskaccel: ScrollDC hint */
                EXPORT(SetMapMode), EXPORT(SetWindowExtEx), EXPORT(SetViewportExtEx), /* fx-deskaccel round 3 */
                EXPORT(w32_gdi_bind_surface) /* fx-wormsauto: held DCs follow a resize */,
@@ -178,8 +191,13 @@ static const struct {
                EXPORT(w32_gdi_system_brush) /* fx-syscolor: GetSysColorBrush follows the scheme */,
                EXPORT(w32_gdi_move_surface) /* fx-hlplay round 2: the 16-bit primary surface */,
                EXPORT(w32_gdi_copy_surface) /* fx-hlplay round 3: its back-to-front copy */,
+               EXPORT(w32_gdi_surface_transaction),
+               EXPORT(w32_gdi_resident_surface),
                EXPORT(SetDIBitsToDevice), EXPORT(StretchDIBits) /* fx-hlmenu: the launcher's animation */,
-               EXPORT(GetDIBColorTable) /* fx-followups1: LoadImage colour-table checks */};
+               EXPORT(GetDIBColorTable) /* fx-followups1: LoadImage colour-table checks */,
+               EXPORT(SetPixel) /* fx-hlblack2: a software primitive on a resident window */,
+               EXPORT(ChoosePixelFormat), EXPORT(DescribePixelFormat), EXPORT(GetDeviceGammaRamp) /* fx-hltrain */,
+               EXPORT(w32_gdi_user_display) /* fx-hltrain: USER registers its display queries */};
 extern void *host_app_gdi_proc(const char *) __attribute__((weak));
 void *host_gdi_proc(const char *name) {
   for (unsigned i = 0; i < sizeof(exports) / sizeof(*exports); i++)

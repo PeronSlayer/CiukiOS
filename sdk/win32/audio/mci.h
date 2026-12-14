@@ -162,6 +162,11 @@
 #define MCI_RECT_RETURNED 0x00800000u /* private: "x y w h" */
 #define MCI_ASYNC 0x01000000u /* private: completes later via host */
 #define MCI_MAKERESOURCE(value, id) ((uint32_t)(value) | ((uint32_t)(id) << 16))
+/* fx-d3d89 round 4: IVideoWindow::put_MessageDrain. quartz (active_graph.c)
+ * stores the drain window as this property of the device's own video window;
+ * mciavi32's window procedure posts the drained mouse and keyboard messages to
+ * it (mciavi.c avi_drain). Private to quartz and mciavi32. */
+#define MCI_CIUKI_DRAIN_PROP "CiukiOS.VideoMessageDrain"
 
 /* waveaudio (mmsystem.h) */
 #define MCI_WAVE_OPEN_BUFFER 0x10000u

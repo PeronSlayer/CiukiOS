@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include "trace_checkpoint.h"
+#include "io_status.h"
 extern BOOL W32API ReadConsoleA(HANDLE,void *,DWORD,DWORD *,void *) __attribute__((weak));
 extern BOOL W32API WriteConsoleA(HANDLE,const void *,DWORD,DWORD *,void *) __attribute__((weak));
 extern BOOL W32API GetConsoleMode(HANDLE,DWORD *) __attribute__((weak));
@@ -45,6 +47,24 @@ extern BOOL k32_mailslot_rw(HANDLE, void *, DWORD, DWORD *, OVERLAPPED *, int) _
 extern void k32_mailslot_forget(int) __attribute__((weak));
 extern void k32_mailslot_closing(int) __attribute__((weak));
 extern BOOL k32_overlapped_result(OVERLAPPED *, DWORD *, BOOL) __attribute__((weak));
+/* fx-safedisc round 4: \\.\Secdrv and the NT drive names (ntdevice.c) share
+ * the native descriptor handles. */
+extern int k32_ntdev_name(const char *) __attribute__((weak));
+extern HANDLE k32_ntdev_open(const char *, DWORD, DWORD, SECURITY_ATTRIBUTES *, DWORD, DWORD) __attribute__((weak));
+extern int k32_ntdev_is(HANDLE) __attribute__((weak));
+extern void k32_ntdev_volume(struct ciuki_w32_disk_info *) __attribute__((weak));
+extern void k32_protect_hex(const char *, unsigned, ...) __attribute__((weak));
+extern BOOL k32_ntdev_seek(HANDLE, int64_t, uint64_t *, DWORD) __attribute__((weak));
+extern BOOL k32_ntdev_rw(HANDLE, void *, DWORD, DWORD *, OVERLAPPED *, int) __attribute__((weak));
+extern BOOL k32_ntdev_ioctl(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, OVERLAPPED *) __attribute__((weak));
+extern void k32_ntdev_forget_locked(int) __attribute__((weak));
+extern void k32_ntdev_copy_locked(int, int) __attribute__((weak));
+extern void k32_ntdev_handles_lock(void) __attribute__((weak));
+extern void k32_ntdev_handles_unlock(void) __attribute__((weak));
+static void native_handles_lock(void) { if (k32_ntdev_handles_lock) k32_ntdev_handles_lock(); }
+static void native_handles_unlock(void) { if (k32_ntdev_handles_unlock) k32_ntdev_handles_unlock(); }
+extern int k32_protect_on(void) __attribute__((weak));
+extern void k32_protect(const char *, const char *) __attribute__((weak));
 static void npipe_forget(int fd) { if (k32_npipe_forget) k32_npipe_forget(fd); }
 static DWORD native_error(int32_t e) {
   return e == -32 ? 232 : e == -9 ? 6 : e == -14 ? 998 : e == -22 ? 87 : e == -28 ? 112 : e == -5 ? 1117 : 31;
@@ -54,6 +74,7 @@ int k32_native_std(HANDLE h) {
   return v >= W32_NATIVE_STD_BASE && v < W32_NATIVE_STD_HANDLE(W32_NATIVE_FD_MAX) && !(v & 3) ? (int)((v - W32_NATIVE_STD_BASE) / 4) : -1;
 }
 static HANDLE native_handle(int32_t fd) { return (HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(fd); }
+static int ntdev_handle(HANDLE h) { return k32_native_std(h) >= 0 && k32_ntdev_is && k32_ntdev_is(h); }
 /* HANDLE_FLAG_INHERIT is the descriptor's FD_CLOEXEC, inverted. */
 static BOOL native_inherit(int fd, BOOL inherit) {
   int32_t r = native_gate(CIUKI_SYS_FCNTL, (uint32_t)fd, F_SETFD, inherit ? 0 : FD_CLOEXEC);
@@ -74,13 +95,21 @@ BOOL k32_native_set_inherit(HANDLE h, BOOL inherit) {
  * file (dup), with its own inheritance; DUPLICATE_CLOSE_SOURCE closes h. */
 BOOL k32_native_duplicate(HANDLE h, HANDLE *out, BOOL inherit, DWORD options) {
   int fd = k32_native_std(h);
+  native_handles_lock();
   int32_t copy = fd < 0 ? -9 : native_gate(CIUKI_SYS_DUP, (uint32_t)fd, 0, 0);
-  if (copy < 0) { SetLastError(native_error(copy)); return 0; }
-  if ((uint32_t)copy >= W32_NATIVE_FD_MAX) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); SetLastError(4); return 0; }
-  if (!native_inherit(copy, inherit)) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); return 0; }
-  if (options & 1) { if (k32_npipe_closing) k32_npipe_closing(fd); if (k32_mailslot_closing) k32_mailslot_closing(fd); native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0); }
+  if (copy < 0) { native_handles_unlock(); SetLastError(native_error(copy)); return 0; }
+  if ((uint32_t)copy >= W32_NATIVE_FD_MAX) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); native_handles_unlock(); SetLastError(4); return 0; }
+  if (!native_inherit(copy, inherit)) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); native_handles_unlock(); return 0; }
+  if (k32_ntdev_copy_locked) k32_ntdev_copy_locked(fd, copy);
+  if (options & 1) {
+    if (k32_npipe_closing) k32_npipe_closing(fd);
+    if (k32_mailslot_closing) k32_mailslot_closing(fd);
+    if (k32_ntdev_forget_locked) k32_ntdev_forget_locked(fd);
+    native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0);
+  }
   npipe_forget(copy);
   if (k32_mailslot_forget) k32_mailslot_forget(copy);
+  native_handles_unlock();
   if (out) *out = native_handle(copy);
   return 1;
 }
@@ -135,7 +164,10 @@ BOOL k32_native_close(HANDLE h) {
   int fd = k32_native_std(h);
   if (fd >= 0 && k32_npipe_closing) k32_npipe_closing(fd);   /* closing cancels pending pipe I/O */
   if (fd >= 0 && k32_mailslot_closing) k32_mailslot_closing(fd);
+  native_handles_lock();
+  if (fd >= 0 && k32_ntdev_forget_locked) k32_ntdev_forget_locked(fd);
   int32_t r = fd < 0 ? -9 : native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0);
+  native_handles_unlock();
   if (r) { SetLastError(native_error(r)); return 0; }
   return 1;
 }
@@ -150,12 +182,41 @@ int k32_file(struct ciuki_w32_file_args *a) {
   return 1;
 }
 #include "network_file.inc"
+/* fx-safedisc round 6: an open of a \\.\ device name in a traced process
+ * (\\.\Secdrv, the SoftICE and monitor names a protection probes): the
+ * name, the access and the result. */
+static void device_protect(const char *name, DWORD access, HANDLE h) {
+  if (!name || (name[0] != '\\' && name[0] != '/') || (name[1] != '\\' && name[1] != '/') || name[2] != '.' ||
+      (name[3] != '\\' && name[3] != '/') || !k32_protect_on || !k32_protect || !k32_protect_on())
+    return;
+  DWORD error = h == K32_INVALID ? GetLastError() : 0;
+  char detail[100];
+  unsigned at = 0;
+  static const char a[] = "access-", e[] = ":error-", n[] = ":name-";
+  for (const char *p = a; *p; p++) detail[at++] = *p;
+  for (int shift = 28; shift >= 0; shift -= 4) detail[at++] = "0123456789abcdef"[(access >> shift) & 15];
+  for (const char *p = e; *p; p++) detail[at++] = *p;
+  for (int shift = 28; shift >= 0; shift -= 4) detail[at++] = "0123456789abcdef"[(error >> shift) & 15];
+  for (const char *p = n; *p; p++) detail[at++] = *p;
+  for (const char *p = name + 4; *p && at < sizeof(detail) - 1; p++) detail[at++] = *p;
+  detail[at] = 0;
+  k32_protect("CreateFile", detail);   /* the last error is unchanged */
+}
+static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_ATTRIBUTES *sa, DWORD disposition,
+                          DWORD flags);
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags, HANDLE template) {
   (void)template;
+  HANDLE h = create_file(name, access, share, sa, disposition, flags);
+  device_protect(name, access, h);
+  return h;
+}
+static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_ATTRIBUTES *sa, DWORD disposition,
+                          DWORD flags) {
   if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);
   if (k32_mailslot_name && k32_mailslot_name(name)) return k32_mailslot_open(name, access, share, sa, flags);
+  if (k32_ntdev_name && k32_ntdev_name(name)) return k32_ntdev_open(name, access, share, sa, disposition, flags);
   char captured[778];
   if (file_captured(name,captured)) name=captured;
   DWORD prepared=file_prepare_drive(name);
@@ -215,6 +276,7 @@ static BOOL io(HANDLE h, void *data, DWORD n, DWORD *done, OVERLAPPED *ov,
   return ok;
 }
 BOOL W32API ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
+  if(ntdev_handle(h))return k32_ntdev_rw(h,p,n,done,ov,0);
   if(k32_native_std(h)>=0 && k32_npipe_is && k32_npipe_is(h))return k32_npipe_rw(h,p,n,done,ov,0);
   if(k32_native_std(h)>=0 && k32_mailslot_is && k32_mailslot_is(h))return k32_mailslot_rw(h,p,n,done,ov,0);
   if(k32_native_std(h)>=0)return native_io(k32_native_std(h),p,n,done,ov,0);
@@ -225,6 +287,7 @@ BOOL W32API ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
 }
 BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done,
                       OVERLAPPED *ov) {
+  if(ntdev_handle(h))return k32_ntdev_rw(h,(void *)p,n,done,ov,1);
   if(k32_native_std(h)>=0 && k32_npipe_is && k32_npipe_is(h))return k32_npipe_rw(h,(void *)p,n,done,ov,1);
   if(k32_native_std(h)>=0 && k32_mailslot_is && k32_mailslot_is(h))return k32_mailslot_rw(h,(void *)p,n,done,ov,1);
   if(k32_native_std(h)>=0)return native_io(k32_native_std(h),(void *)p,n,done,ov,1);
@@ -242,16 +305,22 @@ BOOL W32API GetOverlappedResult(HANDLE h, OVERLAPPED *ov, DWORD *done,
   }
   if (k32_overlapped_result) return k32_overlapped_result(ov, done, wait);
   if (ov->internal) {
-    SetLastError(ov->internal == 259 ? 996
-                 : (ov->internal & 0xffff0000u) == 0xc0070000u
-                     ? (DWORD)ov->internal & 65535
-                     : 31);
+    if(ov->internal==0x80000005u)*done=(DWORD)ov->internal_high;
+    SetLastError(ov->internal == 259 ? 996 : k32_io_error(ov->internal));
     return 0;
   }
   *done = (DWORD)ov->internal_high;
   return 1;
 }
 DWORD W32API SetFilePointer(HANDLE h, LONG low, LONG *high, DWORD method) {
+  if (ntdev_handle(h) && k32_ntdev_seek) {
+    uint64_t position;
+    int64_t distance = high ? (int64_t)((uint64_t)(DWORD)*high << 32 | (DWORD)low) : low;
+    if (!k32_ntdev_seek(h, distance, &position, method)) return ~0u;
+    if (high) *high = (LONG)(position >> 32);
+    if ((DWORD)position == ~0u) SetLastError(0);
+    return (DWORD)position;
+  }
   struct ciuki_w32_file_args a = {.action = W32_F_SEEK,
                                   .handle = K32_PTR(h),
                                   .low = (DWORD)low,
@@ -783,15 +852,27 @@ BOOL W32API GetDiskFreeSpaceExA(const char *p, uint64_t *available,
 }
 /* FILE_* capabilities are supplied by the mounted filesystem. In
  * particular, Joliet sets FILE_UNICODE_ON_DISK and plain ISO does not. */
+static void volume_record(const struct ciuki_w32_disk_info *v, DWORD error) {
+  if (!k32_protect_hex) return;
+  DWORD hash=2166136261u;
+  if (v) for (unsigned n=0;n<sizeof(v->label)&&v->label[n];n++) hash=(hash^(uint8_t)v->label[n])*16777619u;
+  k32_protect_hex("GetVolumeInformation",6,"error",error,"serial",v?v->serial:0u,
+      "max",v?v->max_component:0u,"flags",v?v->filesystem_flags:0u,
+      "cdfs",v&&v->type==5?1u:0u,"label",v?hash:0u);
+}
 BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
                                   DWORD *serial, DWORD *component, DWORD *flags,
                                   char *fs, DWORD fs_size) {
   struct ciuki_w32_disk_info i;
-  if (!disk_root(p) || !disk_info(p, &i))
+  if (!disk_root(p) || !disk_info(p, &i)) {
+    volume_record(0, GetLastError());
     return 0;
+  }
+  if (k32_ntdev_volume) k32_ntdev_volume(&i);
   if ((label && w32_strlen(i.label) >= label_size) ||
       (fs && w32_strlen(i.filesystem) >= fs_size)) {
     SetLastError(122);
+    volume_record(&i, 122);
     return 0;
   }
   if (label)
@@ -804,6 +885,7 @@ BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
     *component = i.max_component;
   if (flags)
     *flags = i.filesystem_flags;
+  volume_record(&i, 0);
   return 1;
 }
 
@@ -874,6 +956,7 @@ BOOL W32API GetFileSizeEx(HANDLE h, int64_t *out) {
 }
 BOOL W32API SetFilePointerEx(HANDLE h, int64_t distance, int64_t *out,
                              DWORD method) {
+  if (ntdev_handle(h) && k32_ntdev_seek) return k32_ntdev_seek(h, distance, (uint64_t *)out, method);
   if (method > 2) {
     SetLastError(87);
     return 0;
@@ -922,7 +1005,9 @@ static BOOL fsctl_compression(HANDLE h, DWORD code, void *in, DWORD in_size, voi
 BOOL W32API DeviceIoControl(HANDLE h, DWORD code, void *in, DWORD in_size,
                             void *out, DWORD out_size, DWORD *done,
                             OVERLAPPED *ov) {
-  (void)ov;
+  k32_trace_before("DeviceIoControl",code);
+  if (ntdev_handle(h))   /* fx-safedisc round 4: \\.\Secdrv, the NT drive names */
+    return k32_ntdev_ioctl(h, code, in, in_size, out, out_size, done, ov);
   if (done)
     *done = 0;
   if (code == W32_FSCTL_GET_COMPRESSION || code == W32_FSCTL_SET_COMPRESSION)

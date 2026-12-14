@@ -71,6 +71,7 @@ static void exchange(int client)
 }
 static int clipboard(void *ctx,struct desk_clip_wire *q,const void *data,struct desk_clip_wire *r,void **out)
 { (void)ctx;(void)q;(void)data;*r=(struct desk_clip_wire){.sequence=1};*out=NULL;return 0; }
+static int initial_ready_test(struct files_app *a) { (void)a; return window.configured; }
 int main(void)
 {
     rt_reset(); fake_image_tree();
@@ -89,14 +90,23 @@ int main(void)
     int client=desk_add_client(&desktop,3); assert(client>=0);
     desktop.clients[client].awaiting_frame=1; desktop.clients[client].launched_ns=begin;
     exchange(client);
-    app.test=1;
+    assert(desktop.clients[client].first_paint_optin);
+    app.test=1; app.initial_ready=initial_ready_test;
     gate_main=pthread_self(); gated_vfs=fake_vfs; gated_vfs.list=gated_list;
     assert(!files_setup(&app,&ui,&gated_vfs,"/"));
     assert(app.ciuki && !memcmp(app.ciuki16,du_icon_argb(DU_ICON_CIUKI,16),sizeof(app.ciuki16)));
     assert(!memcmp(app.ciuki32,du_icon_argb(DU_ICON_CIUKI,32),sizeof(app.ciuki32)));
     uint64_t setup=now();
     du_clip_bind(clipboard,NULL);
+    /* fx-explorerperf round 4: the first paint waits for the first listing, at most the Loading grace
+     * (du_ui.paint_hold): a folder read in time is shown once, with its rows. The listing is held here, so no frame
+     * comes before the grace ends; then the window is painted (its Loading state), before any listing. */
+    assert(ui.paint_hold);
     assert(du_window_turn(&window,now())>0);
+    assert(window.first_paint_safe && !app.initial_pending);
+    exchange(client);
+    assert(!desk_redraw(&desktop) && first_frames==0);
+    assert(du_window_turn(&window,ui.paint_hold)>0 && !ui.paint_hold && !window.first_paint_safe);
     uint64_t rendered=now();
     exchange(client);
     assert(!desk_redraw(&desktop) && first_frames==1);
@@ -105,7 +115,9 @@ int main(void)
     for (int y=0;y<520;y++)
         assert(!memcmp(scanout+(size_t)(content.y+y)*1024+content.x,window.pixels+(size_t)y*760,760*4));
     struct du_icon_stats stats; du_icon_snapshot(&stats);
-    assert(stats.read_requests==5 && !stats.portrait_bytes && !stats.decoded);
+    /* Only the requested toolbar/Places/portrait cells are read. The
+     * directory needs two reads; each cached image needs one small read. */
+    assert(stats.read_requests==2+stats.cached && stats.store_bytes<60000 && !stats.portrait_bytes && !stats.decoded);
     gate_release();   /* the held listing may now finish; files_destroy joins the scan thread */
     printf("STARTUP open_us=%llu setup_us=%llu render_copy_submit_us=%llu service_composite_present_us=%llu total_us=%llu icon_reads=%llu icon_bytes=%llu\n",
         (unsigned long long)((opened-begin)/1000),(unsigned long long)((setup-opened)/1000),

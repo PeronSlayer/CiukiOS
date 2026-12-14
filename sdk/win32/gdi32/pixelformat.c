@@ -4,6 +4,8 @@
 #include <w32/pixelformat.h>
 #include "../opengl32/backend.h"
 extern const struct gl_hw_driver *W32API w32_gdi_render3d(unsigned);
+/* fx-d3d89 round 4 (render3d.c): the system OpenGL's verdict on a format. */
+int gdi_render3d_rank(const struct gl_hw_driver *,unsigned,const struct gl_hw_format *,struct gl_hw_caps *);
 #ifndef W32_HOST_MODEL
 extern void *W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(void *, const char *);
@@ -33,7 +35,7 @@ static unsigned accelerated_formats(HDC h,struct dc *d) {
     struct gl_hw_format f={(unsigned)b->width,(unsigned)b->height,formats[n].depth,
       formats[n].stencil,formats[n].color==16};
     struct gl_hw_caps caps={0};
-    if (driver->query(h,&f,&caps)) mask|=1u<<n;
+    if (gdi_render3d_rank(driver,h,&f,&caps)) mask|=1u<<n;
   }
   return mask;
 }
@@ -58,6 +60,15 @@ static PIXELFORMATDESCRIPTOR describe(int n,unsigned accelerated) {
  * process set with ChangeDisplaySettings (or DirectDraw's SetDisplayMode,
  * which USER records the same way); 0 with no such mode. Read fresh: a game
  * calls ChoosePixelFormat right after its mode change. */
+/* fx-hltrain: asked before GDI's lock is taken, never under it (the lookup
+ * takes the loader's lock, the query took USER's). USER's
+ * lock order is USER -> GDI (every window DC draw from inside USER); a GDI
+ * call that waited for USER while it held GDI closed the cycle with any
+ * thread drawing from USER (trial upd13h: Half-Life's hw.dll in
+ * ChoosePixelFormat against the launcher's animation thread, the game never
+ * started). Windows 98 runs most USER and GDI calls under one lock (Win16Mutex),
+ * so no order exists between them there; with two locks the order is fixed
+ * and GDI takes nothing of USER's while it holds its own. */
 static unsigned screen_depth(void) {
   DWORD mode[3] = {0, 0, 0};
   BOOL(W32API * full)(DWORD *) = 0;
@@ -96,8 +107,8 @@ static unsigned screen_depth(void) {
  * desktop colour depth); Khronos forum "PixelFormat enumeration" (the
  * accelerated formats enumerated have the colour depth of the current
  * display mode). */
-static unsigned offered_formats(HDC h, struct dc *d, unsigned *depth_out) {
-  unsigned mask = accelerated_formats(h, d), depth = screen_depth(), same = 0;
+static unsigned offered_formats(HDC h, struct dc *d, unsigned depth, unsigned *depth_out) {
+  unsigned mask = accelerated_formats(h, d), same = 0;
   for (int n = 0; depth && n < FORMAT_COUNT; n++)
     if (formats[n].color == depth && (mask & (1u << n)))
       same |= 1u << n;
@@ -107,6 +118,7 @@ static unsigned offered_formats(HDC h, struct dc *d, unsigned *depth_out) {
 }
 int W32API DescribePixelFormat(HDC h, int n, unsigned size,
                                PIXELFORMATDESCRIPTOR *out) {
+  unsigned screen = out ? screen_depth() : 0;
   GDI_GUARD;
   if (!gdi_dc(h))
     return 0;
@@ -118,7 +130,7 @@ int W32API DescribePixelFormat(HDC h, int n, unsigned size,
   if (out) {
     if (size < 40)
       return 0;
-    *out = describe(n,offered_formats(h,gdi_dc(h),0));
+    *out = describe(n,offered_formats(h,gdi_dc(h),screen,0));
   }
   return FORMAT_COUNT;
 }
@@ -128,6 +140,7 @@ static unsigned precision_cost(unsigned have, unsigned want) {
   return have >= want ? have - want : 256 + want - have;
 }
 int W32API ChoosePixelFormat(HDC h, const PIXELFORMATDESCRIPTOR *p) {
+  unsigned screen = screen_depth();
   GDI_GUARD;
   if (!gdi_dc(h) || !p || p->nSize != 40 || p->nVersion != 1 ||
       p->iPixelType != PFD_TYPE_RGBA ||
@@ -136,7 +149,7 @@ int W32API ChoosePixelFormat(HDC h, const PIXELFORMATDESCRIPTOR *p) {
     return 0;
   unsigned required = p->dwFlags & (PFD_DRAW_TO_WINDOW | PFD_DRAW_TO_BITMAP |
                                      PFD_SUPPORT_OPENGL | PFD_SUPPORT_GDI);
-  unsigned depth_now=0, accelerated=offered_formats(h,gdi_dc(h),&depth_now);
+  unsigned depth_now=0, accelerated=offered_formats(h,gdi_dc(h),screen,&depth_now);
   unsigned best_class=~0u;
   unsigned best_cost = ~0u;
   int best = 0;
@@ -262,13 +275,13 @@ static void gamma_identity(void) {
       gamma_ramp[c][i] = (uint16_t)(i * 257u);
   gamma_ready = 1;
 }
-static int gamma_device(HDC h, const void *ramp) {
+static int gamma_device(HDC h, const void *ramp, int full_screen) {
   struct dc *d = gdi_dc(h);
   if (!d || d->printer || !ramp) {
     SetLastError(87);
     return 0;
   }
-  if (!gamma_presenters || gamma_blockers || !display_full_screen()) {
+  if (!gamma_presenters || gamma_blockers || !full_screen) {
     SetLastError(50); /* ERROR_NOT_SUPPORTED */
     return 0;
   }
@@ -276,15 +289,17 @@ static int gamma_device(HDC h, const void *ramp) {
   return 1;
 }
 BOOL W32API GetDeviceGammaRamp(HDC h, void *ramp) {
+  int full_screen = display_full_screen(); /* fx-hltrain: USER before GDI's lock */
   GDI_GUARD;
-  if (!gamma_device(h, ramp))
+  if (!gamma_device(h, ramp, full_screen))
     return 0;
   w32_copy(ramp, gamma_ramp, sizeof(gamma_ramp));
   return 1;
 }
 BOOL W32API SetDeviceGammaRamp(HDC h, const void *ramp) {
+  int full_screen = display_full_screen(); /* fx-hltrain: USER before GDI's lock */
   GDI_GUARD;
-  if (!gamma_device(h, ramp))
+  if (!gamma_device(h, ramp, full_screen))
     return 0;
   w32_copy(gamma_ramp, ramp, sizeof(gamma_ramp));
   if (!++gamma_serial)

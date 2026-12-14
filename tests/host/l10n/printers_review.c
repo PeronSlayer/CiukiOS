@@ -7,10 +7,15 @@
 #include "../../../apps/libdeskui/internal.h"
 #include "layout_audit.h"
 #include <assert.h>
+#include <errno.h>
+#include <ciuki/spawn.h>
 static struct printers fixture;
 static uint32_t pixels[660*430];
 void du_window_close(struct du_window *w) { (void)w; }
 int du_window_queue(struct du_window *w,struct ciuki_message *m) { (void)w;(void)m;return 0; }
+/* fx-pointprint c29/c30: the print path's process starts (the PostScript render, the driver's Setup) are not made here. */
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags,const char *cwd)
+{ (void)path;(void)argv;(void)env;(void)mapping;(void)count;(void)flags;(void)cwd;errno=ENOSYS;return -1; }
 static void capture(const char *folder,const char *name)
 {
     la_prepare();fixture.ui.dirty=1;du_render(&fixture.ui);
@@ -33,6 +38,27 @@ int main(int argc,char **argv)
     snprintf(fixture.details[0].user,sizeof(fixture.details[0].user),"CiukiUser");fixture.details[0].pages=2;
     snprintf(fixture.labels[0],sizeof(fixture.labels[0]),"Office Laser");refresh(&fixture);
     capture(argv[1],"printers-folder");
+    /* fx-u13integ2: fx-u13uismall's seven queue columns must remain
+     * reachable, including Port, in both languages and both schemes. */
+    struct du_widget *queue=du_get(&fixture.ui,JOBS);
+    assert(queue->column_count==7 && (queue->list_options&DU_LIST_SCROLL_COLUMNS));
+    int total=0;
+    for(unsigned col=0;col<queue->column_count;col++)total+=queue->columns[col].width;
+    struct du_rect queue_body=du_list_body(queue);
+    assert(total>queue_body.w);
+    for(unsigned click=0;queue->hscroll<total-queue_body.w;click++) {
+        assert(click<256);
+        int before=queue->hscroll;
+        assert(du_list_press(&fixture.ui,queue,1,queue_body.x+queue_body.w-4,queue_body.y+queue_body.h+4));
+        du_list_release(&fixture.ui,queue);
+        assert(queue->hscroll>before);
+    }
+    assert(queue->hscroll==total-queue_body.w);
+    int port_x=queue_body.x+total-queue->columns[6].width-queue->hscroll;
+    assert(port_x>=queue_body.x && port_x+queue->columns[6].width==queue_body.x+queue_body.w);
+    assert(!strcmp(queue->items[0].text[6],"/dev/lpt0"));
+    capture(argv[1],"printers-queue-port");
+    assert(du_list_hwheel(queue,-1000) && !queue->hscroll);
     wizard(&fixture,1);capture(argv[1],"printers-add-local");
     fixture.network=1;wizard_kind(&fixture);capture(argv[1],"printers-add-network");
     wizard(&fixture,0);

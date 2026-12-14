@@ -88,7 +88,11 @@ void uc_test_write(unsigned r, uint32_t v)
 uint8_t uc_test_indexed(bool seq, uint8_t r) { return seq ? sr[r] : cr[r]; }
 void uc_test_indexed_write(bool seq, uint8_t r, uint8_t v)
 {
-    CHECK(seq && (r==0x10 || r==0x1a)); indexed_writes++;
+    if(!seq) {
+        CHECK(r==0x0d || r==0x0c || r==0x34 || r==0x48);
+        indexed_writes++;cr[r]=v;return;
+    }
+    CHECK(r==0x10 || r==0x1a); indexed_writes++;
     if ((r==0x10 && unlock_failure) || (r==0x1a && enable_failure) ||
         (r==0x1a && restore_failure && v==engine.saved_sr1a)) return;
     sr[r]=v;
@@ -188,7 +192,11 @@ static void direct_drain(void *ctx) { (void)ctx; drains++; }
 static bool direct_valid(void *ctx) { (void)ctx; return !invalid_lease; }
 static void direct_indexed_write(void *ctx,bool seq,uint8_t r,uint8_t v)
 { (void)ctx; uc_test_indexed_write(seq,r,v); }
-static const struct uc_io direct_io={0,direct_read,direct_write,direct_indexed,direct_now,direct_drain,direct_valid,direct_indexed_write};
+static unsigned retrace_reads;
+static bool retrace_stuck;
+static uint8_t direct_status(void *ctx) { (void)ctx;return retrace_stuck?0:(uint8_t)((retrace_reads++&1u)?8:0); }
+static const struct uc_io direct_io={.ctx=0,.read=direct_read,.write=direct_write,.indexed=direct_indexed,
+    .now=direct_now,.drain=direct_drain,.valid=direct_valid,.indexed_write=direct_indexed_write,.input_status=direct_status};
 static int pause_test(void *ctx)
 {
     CHECK(ctx==&pauses); pauses++;
@@ -610,8 +618,34 @@ static void test_module(void)
     display_driver_unbind(); CHECK(!display_driver_bound() && kfam_enters==kfam_leaves);
     CHECK(display_driver_bind(&framebuffer)==&unichrome_driver);
 }
+static void test_resident_flip(void)
+{
+    init_direct(16,false);
+    /* The independent executor has 64 physical rows. Keep 16 rows visible,
+     * then admit a disjoint resident band; the gap remains forbidden. */
+    framebuffer.height=16;engine.resident_first=32;engine.resident_end=64;
+    struct fb_rect r={2,36,6,5};uint8_t expected[sizeof(video)];
+    memcpy(expected,video,sizeof(video));struct fb_device ref=framebuffer;
+    ref.height=64;ref.size=sizeof(video);ref.mapped=expected;
+    swdib_fill(&ref,&r,0x1234);CHECK(!engine.ops.fill_rect(&engine,&r,0x1234));
+    CHECK(!memcmp(video,expected,sizeof(video)));
+    swdib_copy(&ref,&r,4,39);CHECK(!engine.ops.copy_rect(&engine,&r,4,39));
+    CHECK(!memcmp(video,expected,sizeof(video)));
+    unsigned before=writes;struct fb_rect gap={0,24,2,2};
+    CHECK(engine.ops.fill_rect(&engine,&gap,0)==-EOPNOTSUPP && writes==before);
+    cr[0x48]=0xe0;retrace_reads=0;retrace_stuck=false;
+    unsigned submitted=commands;
+    CHECK(!engine.ops.flip(&engine,32,true));uint32_t base=32*framebuffer.pitch/2;
+    CHECK(cr[0x0d]==(uint8_t)base && cr[0x0c]==(uint8_t)(base>>8) && cr[0x34]==(uint8_t)(base>>16));
+    CHECK(cr[0x48]==0xe0 && commands==submitted && retrace_reads==2);
+    CHECK(engine.ops.flip(&engine,31,false)==-EINVAL);
+    engine.ops.panic_home(&engine);CHECK(!cr[0x0d] && !cr[0x0c] && !cr[0x34] && commands==submitted);
+    retrace_stuck=true;time_step=1000;CHECK(engine.ops.wait_vblank(&engine)==-ETIMEDOUT);
+    uc_engine_quarantine(&engine,"test");CHECK(!engine.resident_end);
+}
 int main(void)
 {
+    test_resident_flip();
     kfam_load(&ckm_module,metas,1,NULL,0);
     CHECK(unichrome_driver.render3d->status==R3D_UNQUALIFIED);
     CHECK(unichrome_driver.render3d->backend==uc3d_backend);

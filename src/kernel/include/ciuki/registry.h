@@ -40,6 +40,9 @@ struct registry_inventory_copy {
 };
 CKM_EXPORT void registry_inventory(struct registry_inventory_copy *out);
 uint32_t registry_generation(void);
+/* fx-e500vid round 2: whether no live port reservation overlaps
+ * [start, end) other than those of `except` (NULL: none excepted). Quiet. */
+bool registry_port_free(uint32_t start, uint32_t end, const char *except);
 void registry_init(void);
 CKM_EXPORT int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share);
 /* CLAIMED rollback asserts no hardware access/work and no surviving mappings.
@@ -78,8 +81,49 @@ CKM_EXPORT uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
 #define PCI_RES_UNSET 0x20000000u
 #define PCI_RES_ROM_ENABLE 0x00000001u
 CKM_EXPORT uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar);
-/* Read-only firmware route qualification (PIRQ plus ELCR); never steers an
- * interrupt or assumes that Interrupt Line alone proves level routing. */
+/* fx-cardbus (docs/design/pccard-cardbus.md 7): CardBus functions added
+ * and removed with their card by the PC Card port (task context). add
+ * returns the inventory slot; a removed slot becomes a tombstone (vendor
+ * 0xffff) unless it was the last. Subscribers hear an addition after the
+ * entry exists and a removal before it goes (drivers stop first). */
+typedef void (*registry_pci_hotplug_fn)(const struct pci_func *f, bool added);
+int registry_pci_hotplug_register(registry_pci_hotplug_fn fn);
+int registry_pci_add(const struct pci_func *f, const uint32_t size[PCI_BAR_SLOTS], const uint32_t flags[PCI_BAR_SLOTS]);
+int registry_pci_remove(uint8_t bus, uint8_t dev, uint8_t fn);
+void registry_pci_remove_bus(uint8_t first, uint8_t last);
+/* Device Manager's view changed without a claim or inventory change (a
+ * 16-bit PC Card appeared or left). */
+void registry_inventory_changed(void);
+/* fx-pirq (docs/validation/fx-pirq.md): PCI interrupt steering as Linux
+ * v6.12 arch/x86/pci/irq.c and Windows 98 do it. pci_irq_init runs once,
+ * after registry_init and before any driver: it finds the BIOS IRQ routing
+ * table ($PIR, $IRT) and the chipset's PIRQ router, keeps every link the
+ * firmware routed, gives an unrouted link an IRQ of its bitmap, makes the
+ * IRQ level-triggered in the ELCR, writes the function's Interrupt Line and
+ * the inventory, and holds each steered line with a shareable registry
+ * claim of owner "pci-steering" (Windows 98 "IRQ Holder for PCI Steering").
+ * An IRQ an exclusive legacy owner uses (12: PS/2; 14/15: an IDE channel
+ * not proven native; 3/4: a COM port the BIOS data area lists; an
+ * exclusive registry claim) is never programmed, made level, held or
+ * written to a line by steering; resume restores a function's boot line,
+ * whatever it is. A compatibility-mode IDE function is not steered.
+ * Safe mode only records: no hardware write, no inventory change, no
+ * holder; its records name the IRQ a boot with steering gives each link.
+ * The boot log gets the table, its entries, the router and one
+ * `[pirq] fn=` record per function. */
+void pci_irq_init(void);
+/* After a firmware suspend, before the devices resume: the links steering
+ * found routed or programmed at boot that the firmware left unrouted get
+ * their IRQ back, their ELCR bits are level again, and a present
+ * function's Interrupt Line register is written back where it differs
+ * from the inventory. One `[pirq] resume` record. Nothing in Safe mode. */
+void pci_irq_resume(void);
+/* The inventory's line for a function; -ENOENT when it is not there. */
+int registry_pci_set_irq_line(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t line);
+/* The function has a usable INTx line (a pin, a line a PCI link can take
+ * and no exclusive legacy owner has, INTx not disabled; a CardBus
+ * function: its bridge's line). No route oracle: a driver whose functional
+ * test sees no interrupt falls back. */
 bool pci_irq_routed(const struct pci_func *function);
 
 /* ICH3-M only, read-only H-page inspection. PCI address selection writes
@@ -121,6 +165,11 @@ CKM_EXPORT int registry_quiesce(int handle, gen_t generation, registry_idle_proo
  * can then pass to fbdev without freeing unrelated BO backing. Refusal
  * leaves the original quiesced claim intact. Kernel-only ownership API. */
 CKM_EXPORT int registry_mmio_partition(int handle, gen_t generation, uint32_t first, uint32_t end, int pieces[3]);
+/* Inverse of partition: join up to three ordered, contiguous, same-owner
+ * QUIESCING exclusive MMIO pieces after all idle proofs/alias revocations.
+ * Atomically retains their union, returns one fresh CLAIMED generation.
+ * Empty pieces are -1. Failure preserves every piece and both outputs. */
+CKM_EXPORT int registry_mmio_join(const int pieces[3], const gen_t generations[3], int *handle, gen_t *generation);
 CKM_EXPORT int registry_quarantine(int handle, gen_t generation);
 /* Explicit handoff of a stopped CPU access lease. The proof runs in thread
  * context, IF=1, after quarantine. Only an exact PORT/MMIO claim by the named

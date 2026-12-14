@@ -166,3 +166,7 @@ int mga_port_palette_mapped(struct xddx *p,void *registers,unsigned first,unsign
     t->IOBase=was_io;p->reg_map=was_map;
     return e;
 }
+
+int mga_port_resident_rows(struct xddx *p,unsigned rows){return xddx_resident_rows(p,rows);}
+int mga_port_adjust_frame(struct xddx *p,unsigned row){return xddx_adjust_frame(p,row);}
+int mga_port_wait_vblank(struct xddx *p){return xddx_wait_vblank(p);}

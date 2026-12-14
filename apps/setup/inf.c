@@ -436,20 +436,50 @@ int setup_status_line(char *out, size_t cap, const struct setup_inf_status *st)
                     st->key[0] ? st->key : "-");
 }
 
+/* A failed read does not prove that an answer file exists. In particular a
+ * missing/unreadable mount must never opt the machine into unattended mode. */
+static int answers_lookup(struct st_app *a,const char *path,size_t *length,int *error)
+{
+    *length=0;
+    int r=a->h.read_file(a->h.ctx,path,a->file,ST_FILE_BYTES,length);
+    st_record(a,"[setup] answers path=%s result=%d",path,r);
+    /* Startup has already checked the source catalogue and licence index.
+     * Still record this lookup, but a broken source never selects answers. */
+    if(a->failed_class==SETUP_ERR_SOURCE_READ)return -1;
+    if(r==-ENOENT) {
+        char root[]={path[0],':','\\',0};
+        int e=a->h.file_status ? a->h.file_status(a->h.ctx,root) : -ENOSYS;
+        if(!e) return 0;
+        r=e;
+    } else if(!r || r==-EFBIG ||
+              ((r==-EACCES || r==-EPERM) && a->h.file_status &&
+               !a->h.file_status(a->h.ctx,path))) {
+        /* Only an explicit file access refusal plus independent existence
+         * selects read_error. In particular EIO, ENODEV, ENXIO, ESTALE,
+         * timeouts, resource failures and unknown errors stay source_read,
+         * even when stat succeeds against cached metadata (plan sections 7/8). */
+        *error=r;return 1;
+    }
+    a->failed_class=SETUP_ERR_SOURCE_READ;
+    a->status_valid=1;
+    st_record(a,"[setup] source path=%s result=%d",path,r);
+    return stop(&a->status,"source_read",path,0);
+}
+
 /* Search order (plan §8): D:\SETUP.INF on the CD, then \SETUP.INF on the
  * first FAT USB volume in letter order. */
 int st_answers_load(struct st_app *a)
 {
     char path[48] = "D:\\SETUP.INF";
     size_t length = 0;
-    int r = a->h.read_file(a->h.ctx, "D:\\SETUP.INF", a->file, ST_FILE_BYTES, &length);
-    if (!r) snprintf(path, sizeof(path), "D:\\SETUP.INF");
-    else if (r == -ENOENT || r == -ENODEV || r == -ENXIO) {
+    int r=0, found=answers_lookup(a,path,&length,&r);
+    if(found<0)return -1;
+    if(!found) {
         int usb = st_usb_volume(a);
         if (usb < 0) return 0;
         snprintf(path, sizeof(path), "%c:\\SETUP.INF", a->volumes[usb].letter);
-        r = a->h.read_file(a->h.ctx, path, a->file, ST_FILE_BYTES, &length);
-        if (r == -ENOENT) return 0;
+        found=answers_lookup(a,path,&length,&r);
+        if(found<=0)return found;
     }
     a->answers_found = 1; a->unattended = 1;
     st_log(a, "answers path=%s result=%d bytes=%zu", path, r, length); /* l10n-ignore: log */

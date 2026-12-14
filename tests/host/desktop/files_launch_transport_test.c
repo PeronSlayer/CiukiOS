@@ -40,13 +40,100 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
 { (void)path;(void)argv;(void)env;(void)fds;(void)count;(void)flags; assert(!"Computer launcher bypassed desktop channel"); return -1; }
 /* filesperf3: the Files entry's TASK_RESULT handling (app.c is not linked: its failure path is recorded here). */
 static int launch_failure;
+int files_target_launch_result(struct files_app *a,unsigned serial,int result)
+{ (void)a;(void)serial;(void)result;return 0; }
 void files_launch_failed(struct files_app *a,int error) { (void)a; launch_failure=error; }
 void files_drop(struct files_app *a,int x,int y,int copy) { (void)a;(void)x;(void)y;(void)copy; assert(!"no drop"); }
 void files_drag_over(struct files_app *a,uint32_t serial,int phase,int x,int y,unsigned keys) { (void)a;(void)serial;(void)phase;(void)x;(void)y;(void)keys; assert(!"no drag"); }
 void files_drag_drop(struct files_app *a,uint32_t serial,int x,int y,unsigned effect) { (void)a;(void)serial;(void)x;(void)y;(void)effect; assert(!"no drag"); }
 void files_drag_end(struct files_app *a,unsigned effect) { (void)a;(void)effect; assert(!"no drag"); }
+/* fx-cxdeskicons (0315431de): files.c refreshes the desktop icon set on a SHELLSTATE setting change
+ * (app.c); this launch-transport fixture sends none. */
+void files_desktop_icons_changed(struct files_app *a) { (void)a; assert(!"no setting change"); }
+/* fx-deskprops: parse and resident receive use the production Files entry. Only creating the native window is
+ * replaced; the real request parser, plain-request guard and multipart host assembly remain on this path. */
+/* Unrelated adapters retained by the complete argument parser. */
+int files_presentation_argument(const char *arg) { return !strcmp(arg,"--open") ? 1 : !strcmp(arg,"--explore") ? 2 : 0; }
+int fm_disk_tool_parse(const char *arg,int *tool,int *drive)
+{ (void)arg;(void)tool;(void)drive;assert(!"no disk tool in this fixture");return 2; }
+void fm_drag_free(char **paths,char *types,unsigned count)
+{ for(unsigned k=0;k<count;k++)free(paths[k]);free(paths);free(types); }
+uint64_t du_now(void) { return 1000000000ull; }
+static struct fm_vfs empty_fs;
+const struct fm_vfs *fm_native_vfs(void) { return &empty_fs; }
+static unsigned flags_calls, last_flags, window_closes, starts;
+static char started_path[FM_PATH], selected_path[FM_PATH];
+static int started_presentation;
+int du_window_set_flags(struct du_window *w,unsigned flags)
+{ (void)w; flags_calls++;last_flags=flags;return 0; }
+void du_window_close(struct du_window *w) { (void)w; window_closes++; }
+int du_dialog_id(const struct du_ui *u) { return u->dialog.kind ? u->dialog.id : 0; }
+static int start_folder(struct files_request *r,struct files_main **out)
+{
+    starts++; snprintf(started_path,sizeof(started_path),"%s",r->path);
+    snprintf(selected_path,sizeof(selected_path),"%s",r->select_target ? r->select_target : "");
+    started_presentation=r->presentation;
+    assert(!close(r->channel));
+    *out=calloc(1,sizeof(**out)); assert(*out); return 0;
+}
+static void receive_folder(const char *const *words,unsigned count,int accepted)
+{
+    int pair[2]; assert(!pipe(pair));
+    struct files_host *h=calloc(1,sizeof(*h)); assert(h);
+    h->start=start_folder; h->fd=-1; h->pending_fd=-1; h->spare_base=pair[0]; h->spare_count=1;
+    char payload[DESK_FOLDER_WINDOW_MAX]; unsigned bytes=0;
+    for (unsigned k=0;k<count;k++) { unsigned n=(unsigned)strlen(words[k])+1; assert(bytes+n<=sizeof(payload)); memcpy(payload+bytes,words[k],n);bytes+=n; }
+    unsigned before=starts;
+    for (unsigned at=0;;) {
+        unsigned n=bytes-at; if(n>DESK_ARG_MAX)n=DESK_ARG_MAX;
+        struct ciuki_message msg; desk_message(&msg,DESK_FOLDER_WINDOW,20+n); msg.data[0]=DESK_SHELL_VERSION;
+        desk_put32(msg.data+4,at);desk_put32(msg.data+8,bytes);desk_put32(msg.data+12,41);desk_put32(msg.data+16,0);
+        memcpy(msg.data+20,payload+at,n);host_window_chunk(h,&msg);at+=n;if(at==bytes)break;
+    }
+    assert(starts==before+(unsigned)accepted && h->count==(unsigned)accepted);
+    if (h->count) free(h->windows[0]);
+    assert(!close(pair[1]));free(h);
+}
+static void properties_requests(void)
+{
+    static const char *const sheets[]={"--properties=/Documents/Desktop/My link.lnk","--properties=/Documents/Desktop/Plain.txt",
+        "--properties=/", "recycle:properties", "--documents-properties"};
+    struct files_main *m=calloc(1,sizeof(*m)); struct files_request *r=malloc(sizeof(*r)); assert(m && r);
+    for(unsigned k=0;k<sizeof(sheets)/sizeof(*sheets);k++) {
+        files_request_init(r); char *argv[]={"files",(char *)sheets[k],NULL};
+        assert(!files_parse(r,2,argv,0) && !files_request_plain(r));
+        unsigned before=flags_calls; assert(!files_window_properties(m,r));
+        assert(m->app.property_standalone && flags_calls==before+1 && last_flags==DU_WINDOW_DETACHED);
+        m->app.property_request[0]='x'; unsigned closed=window_closes; assert(property_window_idle(m) && window_closes==closed);
+        m->app.property_request[0]=0;m->ui.dialog.kind=DU_DLG_MESSAGE;m->ui.dialog.id=203;
+        assert(property_window_idle(m) && window_closes==closed);m->ui.dialog.kind=0;
+        m->app.reading=1;assert(property_window_idle(m) && window_closes==closed);m->app.reading=0;
+        assert(property_window_idle(m) && window_closes==closed+1);
+        /* A failed bin scan may leave its request flag set; dismissing its error must still end the owner. */
+        m->app.show_bin_properties=1;m->app.loading=1;closed=window_closes;
+        assert(property_window_idle(m) && window_closes==closed);m->app.loading=0;
+        assert(property_window_idle(m) && window_closes==closed+1);m->app.show_bin_properties=0;
+        receive_folder(&sheets[k],1,0); /* even a misrouted sheet never turns into a plain folder */
+    }
+    files_request_init(r); assert(!files_window_properties(m,r) && !m->app.property_standalone && !property_window_idle(m));
+    receive_folder(NULL,0,1); assert(!started_path[0] && !selected_path[0]);
+    const char *open[]={"--open","/Documents/My Folder"};receive_folder(open,2,1);
+    assert(!strcmp(started_path,open[1]) && started_presentation==1);
+    const char *explore[]={"--explore","/mnt/d"};receive_folder(explore,2,1);
+    assert(!strcmp(started_path,explore[1]) && started_presentation==2);
+    const char *select[]={"--select=/Documents/My Folder/Target.exe"};receive_folder(select,1,1);
+    assert(!strcmp(started_path,"/Documents/My Folder") && !strcmp(selected_path,select[0]+9));
+    const char *find[]={"find:/Documents"}; receive_folder(find,1,0);
+    const char *bin[]={"Recycle Bin"};receive_folder(bin,1,1);
+    char long_select[FM_PATH];strcpy(long_select,"--select=/");memset(long_select+10,'a',sizeof(long_select)-12);long_select[sizeof(long_select)-2]='/';long_select[sizeof(long_select)-1]=0;
+    const char *long_args[]={long_select};receive_folder(long_args,1,1);
+    assert(!strcmp(selected_path,long_select+9));
+    free(m);free(r);
+    puts("PASS fx-deskprops Files requests: standalone file/link/drive/bin/documents sheets detach and close; real resident chunks admit open/explore/select, reject sheets and Find");
+}
 int main(void)
 {
+    properties_requests();
     struct files_main *m=calloc(1,sizeof(*m)); assert(m); m->app.user=m;
     const char *const programs[]={"control","printers","schedtask"};
     for (unsigned i=0;i<3;i++) {

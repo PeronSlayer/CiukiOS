@@ -38,7 +38,7 @@ int ciuki_help_arguments(const char *value)
     unsigned long w=strtoul(value,&end,10),h;
     if (end==value || *end++!=',') return -1;
     value=end; h=strtoul(value,&end,10);
-    if (end==value || *end || !w || !h || w>1024 || h>768) return -1;
+    if (end==value || *end || !w || !h || w>CIUKI_HELP_VIEW_MAX || h>CIUKI_HELP_VIEW_MAX) return -1;   /* fx-resize round 2 */
     ciuki_help_width=w; ciuki_help_height=h; return 0;
 }
 int ciuki_help_next(int fd,struct ciuki_message *message,unsigned flags)

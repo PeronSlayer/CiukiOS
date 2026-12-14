@@ -149,6 +149,11 @@ int proc_priority_thread_apply(struct proc_thread *t, int nice_value);
 int proc_priority_call(struct process *caller, uint32_t operation, uint32_t scope, uint32_t id,
                        uint32_t encoding, int32_t value);
 struct process *proc_current(void);
+/* fx-commitwait round 2: the current task's process is being stopped. A
+ * kernel wait that sleeps in task_sleep_ms steps instead of on a kwait (the
+ * pagefile growth wait of a commit admission) ends early, so the process's
+ * teardown never waits out its deadline. False for kernel tasks. */
+bool proc_current_stopping(void);
 void proc_snapshot(struct proc_ledger *out);
 int proc_prepare(struct process *parent, struct process **out);
 void proc_discard(struct process *p);

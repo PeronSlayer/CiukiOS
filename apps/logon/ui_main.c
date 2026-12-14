@@ -11,6 +11,7 @@
 #include "frame.h"
 #include "motion.h"
 #include "../desktop/pointer_position.h"
+#include "../desktop/precise_clock.h"
 #include "sys_ciuki.h"
 #include "../desktop/theme.h"
 #include "../libdeskui/keymap.h"
@@ -22,6 +23,7 @@
 #include <ciuki/channel.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,11 +99,10 @@ static int async_collect(void *ctx, void *reply, size_t cap, size_t *used, int *
     }
 }
 static void log_line(void *ctx, const char *line) { (void)ctx; lgn_log_ciuki(line); }
-/* fx-logon-latency: microseconds from the TSC, calibrated against the 1 ms
- * monotonic clock over the first seconds of the process (the TSC rate is
- * fixed on the supported i686 baseline). Until 200 ms of calibration exist
- * the millisecond clock is used. The result never runs backwards. */
-static struct { uint64_t tsc0, ms0, per_ms, last; int frozen; } clock_us;
+/* Use the desktop's bounded, continuously calibrated clock too: the trial
+ * Pentium III-M can change its TSC rate with SpeedStep. A calibration frozen
+ * four seconds after boot is not a clock for later animation measurements. */
+static struct desk_precise_clock clock_us;
 static uint64_t cycles(void)
 {
 #if defined(__i386__) || defined(__x86_64__)
@@ -113,15 +114,8 @@ static uint64_t cycles(void)
 static uint64_t now_us(void *ctx)
 {
     (void)ctx;
-    uint64_t ms=now_ms(NULL), tsc=cycles(), us;
-    if (!clock_us.tsc0) { clock_us.tsc0=tsc; clock_us.ms0=ms; }
-    if (!clock_us.frozen && ms-clock_us.ms0>=200 && tsc>clock_us.tsc0) {
-        clock_us.per_ms=(tsc-clock_us.tsc0)/(ms-clock_us.ms0);
-        if (ms-clock_us.ms0>=4000) clock_us.frozen=1;
-    }
-    us=clock_us.per_ms ? clock_us.ms0*1000+(tsc-clock_us.tsc0)*1000/clock_us.per_ms : ms*1000;
-    if (us<clock_us.last) us=clock_us.last;
-    return clock_us.last=us;
+    uint64_t ns=now_ms(NULL)*1000000ull;
+    return desk_precise_now(&clock_us,ns,cycles())/1000ull;
 }
 /* fx-logonui: the top bar clock. Local wall time is UTC (time) plus the
  * system zone's current offset, the desktop tray's rule (desktop.c
@@ -251,7 +245,7 @@ static void frame_record(void)
                  rec.cost.queries,rec.cost.lists,rec.cost.static_builds,rec.attempts,rec.fs.binds,rec.fs.full,
                  rec.fs.damage_boxes,clip_us(rec.fs.damage_px),clip_us(rec.fs.composed_px),screen.width,screen.height,
                  rec.inputs,clip_us(rec.input_max_us),rec.inputs ? clip_us(rec.input_sum_us/rec.inputs) : 0u,
-                 (unsigned)(clock_us.per_ms/1000));
+                 clock_us.scale ? (unsigned)((1000ull<<32)/clock_us.scale) : 0u);
         lgn_log_ciuki(line);
         rec.mode=mode; rec.view=ui.view; rec.logged=1;
         rec.inputs=0; rec.input_sum_us=rec.input_max_us=0;
@@ -267,6 +261,8 @@ static struct {
     uint32_t key; int key_valid, show, open, kind;
     unsigned started;
     uint64_t first_us;   /* trigger to the first frame of the change on the screen */
+    uint64_t phase_us;   /* the first completed frame: subsequent display periods */
+    uint64_t cost_hint_us; /* recent dissolve cost; first full-screen frame is different */
     char shown[32], from[32], to[32];   /* shown: the last presented screen */
     struct lui_motion_stats st;
 } motion;
@@ -333,10 +329,15 @@ static void motion_presented(uint64_t cost_us, uint64_t damage_px)
          * built with the new screen's layout): first_us is the response to
          * the trigger, and the dissolve's frames are timed from here. */
         motion.first_us=now>motion.st.start_us ? now-motion.st.start_us : 1;
+        motion.phase_us=now;
+        motion.cost_hint_us=cost_us<LUI_MOTION_FRAME_US/2u ? cost_us : LUI_MOTION_FRAME_US/2u;
         lui_motion_begin(&motion.st,now);
         motion.st.frames=1;   /* frames counts every frame; frame_max_us the intervals after the first */
     }
-    else lui_motion_frame(&motion.st,now,cost_us,damage_px);
+    else {
+        lui_motion_frame(&motion.st,now,cost_us,damage_px);
+        if (cost_us>motion.cost_hint_us && cost_us<LUI_MOTION_FRAME_US) motion.cost_hint_us=cost_us;
+    }
     if (!lui_frame_animating(&frame)) motion_record(0);
 }
 static int present(void)
@@ -468,14 +469,22 @@ static int step(const struct ciuki_input_event *events,int n,int owed)
     }
     return owed;
 }
-/* fx-animfluid: the loop's pause. While a dissolve or a marquee runs, the
- * next frame starts one 60 Hz period after the previous one began; otherwise
- * input is read every 8 ms (half a frame) instead of every 20 ms. */
+/* A dissolve follows the first presentation's 60 Hz phase, allowing for
+ * render cost. A marquee without a dissolve keeps the loop-start cadence;
+ * idle input is read every 8 ms (half a frame). */
 static unsigned pause_ms(int owed, uint64_t step_began_us)
 {
     if (!ui.visible) return now_ms(NULL)<ui.settle_until ? 10u : 20u;
     if (lui_frame_animating(&frame) || lui_animating(&ui)) {
         uint64_t now=motion_us(), next=step_began_us+LUI_MOTION_FRAME_US;
+        /* Pace presentation, accounting for the measured render cost. A
+         * fixed delay from each loop's start adds cost changes and millisecond
+         * sleep rounding to the interval between completed frames. */
+        if (motion.open && motion.st.frames && motion.phase_us) {
+            next=motion.phase_us+(uint64_t)motion.st.frames*LUI_MOTION_FRAME_US;
+            uint64_t cost=motion.cost_hint_us;
+            if (cost<LUI_MOTION_FRAME_US && next>cost) next-=cost;
+        }
         if (now+1000u>=next) return 1u;
         return (unsigned)((next-now)/1000u);
     }
@@ -487,6 +496,12 @@ static unsigned pause_ms(int owed, uint64_t step_began_us)
 #endif
 int main(void)
 {
+    /* fx-upd12xfails round 2: the kernel posts SIGPIPE before EPIPE to a sender
+     * whose peer has gone (src/kernel/proc/channel.c, sockets.c), and its default
+     * action ends the process. A service treats a vanished client as an error
+     * of that exchange, as wineserver and Dropbear do (signal(SIGPIPE,SIG_IGN)
+     * first in main / commonsetup): ignored before anything else runs. */
+    if (signal(SIGPIPE,SIG_IGN)==SIG_ERR) lgn_log_ciuki("[logon-ui] start-failed stage=sigpipe");
     memset(&N,0,sizeof(N)); N.surface=-1;
     N.display=descriptor("CIUKI_DISPLAY_FD"); N.input=descriptor("CIUKI_INPUT_FD");
     if (N.display<0 || N.input<0 || N.display==N.input) {

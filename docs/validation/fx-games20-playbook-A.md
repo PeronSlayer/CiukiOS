@@ -5,7 +5,7 @@
 - **Author:** Antigravity (`gemini-3.8-flash-high`, host research)
 - **Date:** 2026-10-29 11:24 CET
 - **Scope:** 10 DOS titles in Session A: `doom`, `quake`, `wolf3d`, `rott`, `keen4`, `duke3d`, `heretic`, `hexen`, `descent`, `descent2`.
-- **References:** [fx-games-playbook.md](../../docs/directives/fx-games-playbook.md), [fx-games20.md](../../docs/validation/fx-games20.md), [install20.json](../../tests/dos-titles/install20.json), [games20.json](../../tests/dos-titles/games20.json), [dos-titles.json](../../config/dos-titles.json).
+- **References:** fx-games-playbook.md (`docs/directives/fx-games-playbook.md`, in git history), [fx-games20.md](../../docs/validation/fx-games20.md), [install20.json](../../tests/dos-titles/install20.json), [games20.json](../../tests/dos-titles/games20.json), [dos-titles.json](../../config/dos-titles.json).
 
 ---
 
@@ -726,7 +726,7 @@
      - Select Return / Exit, press `esc`. Prompt: `Save changes?`
      - Select `Yes` (press `y` or `ret`).
 - **Files Written:** `DESCENT.CFG` (in `C:\GAME\DESCENT2`).
-- **Confidence:** `documented` ([fx-games20.md](../../docs/validation/fx-games20.md#L80), [fx-games-playbook.md](../../docs/directives/fx-games-playbook.md#L21), and [README.TXT](../../build/dos-games-reference/descent2/payload/README.TXT#L429-L460)).
+- **Confidence:** `documented` ([fx-games20.md](../../docs/validation/fx-games20.md#L80), fx-games-playbook.md (`docs/directives/fx-games-playbook.md`, in git history), and [README.TXT](../../build/dos-games-reference/descent2/payload/README.TXT#L429-L460)).
 
 ### 10.5 Game Keys
 - **Enter:** `['ret', 'ret', 'ret', 'ret']` (press Enter to clear opening splash, demo titles, and mission screens).

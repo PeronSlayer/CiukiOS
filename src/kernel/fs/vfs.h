@@ -138,6 +138,13 @@ struct vfs_startup_hint {
 #define VFS_WATCHES 64u
 #define VFS_WATCH_OWNER 16u
 #define VFS_WATCH_DIRS 64u
+/* fx-duke3dperf: arming a subtree watch reads the tree inside the caller's
+ * system call; the walk reaches fs_service (the filesystem's preemption
+ * point) at least every VFS_WATCH_SCAN_SERVICE directory entries, as cached
+ * directory steps and FAT walks do. Trial machine boot 93: one 39-40 ms
+ * desktop stretch per shortcut-watch re-arm (C:/Games as a subtree) ran
+ * ahead of the full-screen DOS VM and the audio refill. */
+#define VFS_WATCH_SCAN_SERVICE 16u
 #define VFS_NOTIFY_FILE_NAME 0x001u
 #define VFS_NOTIFY_DIR_NAME 0x002u
 #define VFS_NOTIFY_ATTRIBUTES 0x004u
@@ -170,7 +177,12 @@ struct vfs_watch {
     uint64_t dir;
     uint32_t filter, owner, ndirs, drive; /* drive: letter index, 26 for none (network) */
     uint64_t dirs[VFS_WATCH_DIRS]; /* subtree: FAT clusters (root = 0) or fs_ro ids, dirs[0] = dir */
+    uint32_t scan_entries, scan_services; /* fx-duke3dperf: the arming walk (entries read, checkpoints) */
     bool subtree, pending, wide;
+    /* fx-q3cpu2 round 2: levels > 0 bounds a subtree watch to that many
+     * directory levels (the watched directory is level 1); level[i] is the
+     * level of dirs[i]. 0: the whole subtree. */
+    uint8_t levels, level[VFS_WATCH_DIRS];
     void (*signal)(void *);
     void *context;
 };
@@ -198,6 +210,7 @@ struct vfs_description { struct vfs_node *node; uint64_t position; unsigned refs
     uint32_t startup_order[VFS_STARTUP_READS],startup_begin;
     unsigned startup_count;
     bool startup_started,startup_written;
+    bool image_mount; /* retained ISO backing: deny delete as well as writes */
     unsigned granted; /* sec-k03: POLICY_* rights frozen at a subject table's open; 0 = kernel table */
     /* fx-dosclose: the device's accepted publication count after this
      * description's own last change of a shared physical FAT file, while that
@@ -351,11 +364,13 @@ struct vfs {
     bool hold_log_valid;
     struct vfs_pending_waits diagnostic_pending; /* namespace owner's values */
     struct vfs_contention_budget diagnostic_budget[27]; /* identity_lock; '-' is 26 */
+    bool diagnostic_owed; /* fx-q3load: a budget holds suppressed records (summary due); set under identity_lock */
     unsigned default_drive; /* operation's legacy path-resolution snapshot */
     struct fat_volume *volumes[26];
     uint32_t drive_flags[26];
     uint8_t slot_type[26]; /* VFS_SLOT_*, namespace lock; floppy/optical set once, VFS_SLOT_REMOVABLE cleared with its reader */
     struct fs_ro_volume *ro_volumes[26];
+    uint32_t image_uid[26], image_session[26]; /* virtual optical visibility; 0 session = ordinary drive */
     uint32_t generation[26];
     struct vfs_node nodes[VFS_NODES];
     struct vfs_description descriptions[VFS_DESCRIPTIONS];
@@ -389,6 +404,11 @@ struct vfs {
     struct vfs_watch *watches[VFS_WATCHES]; /* identity_lock; fx-gap61 w32r3 */
     fs_lock watch_poll_lock; /* fx-gap61 w32r4: one network watch listing at a time; before the router lock */
     uint64_t next_watch_serial; /* identity_lock */
+    /* fx-duke3dperf (identity_lock): every subtree arming walk's directory
+     * entries, preemption checkpoints, and the longest run of entries read
+     * without a checkpoint (bounded by VFS_WATCH_SCAN_SERVICE). */
+    uint64_t watch_scan_entries;
+    uint32_t watch_scan_services, watch_scan_run_max;
     unsigned watch_poll_cursor; /* identity_lock */
     struct vfs_change changes[VFS_CHANGES];
     /* G29d start queue (identity_lock): ring of `startup_count` hints from
@@ -475,6 +495,13 @@ int vfs_read_identity_locked(struct vfs *,struct vfs_file_identity *,struct fat_
 int vfs_read_identity_lent_locked(struct vfs *,struct vfs_file_identity *,struct fat_volume *,
     const struct fat_entry *,struct fat_cursor *,struct fat_points *,struct cache_stream *,bool *,uint64_t *,const uint64_t *,bool,
     int (*)(void *,uint64_t,size_t),void *,void *,size_t,size_t *);
+/* fx-q3load: the same read served only from resident cache sectors while the
+ * caller keeps the namespace (no drive reserved): 0, or -FS_EAGAIN with
+ * nothing consumed when the complete path above is needed (miss, in-flight
+ * I/O on the description, a conflicting reservation or mutation, any error). */
+int vfs_read_identity_cached_locked(struct vfs *,struct vfs_file_identity *,struct fat_volume *,
+    const struct fat_entry *,struct fat_cursor *,struct fat_points *,struct cache_stream *,const bool *,uint64_t,
+    void *,size_t,size_t *);
 /* Namespace/volume turn on entry and return. Native callers additionally
  * retain their px_node/description and borrowed parents across this call. */
 int vfs_fat_transaction_locked(struct vfs *,struct fat_volume *,struct fat_transaction_args);
@@ -543,17 +570,23 @@ uint64_t vfs_directory_generation(struct vfs *, struct fat_volume *, uint32_t di
  * subtree is read here). Fails -FS_ENOSPC at VFS_WATCH_OWNER watches of one
  * owner or VFS_WATCHES in all, -FS_EINVAL for an empty filter. signal(context)
  * runs under the identity lock, from the mutating task, and must not block. */
-int vfs_watch_add_locked(struct vfs *, struct fat_volume *, uint32_t dir, bool subtree, uint32_t filter,
+/* fx-q3cpu2 round 2: `subtree` is 0 (the directory alone), 1 (the whole
+ * subtree) or 2..VFS_WATCH_LEVELS levels of directories counted from the
+ * watched one. A bounded watch follows only those directories: it goes wide
+ * only if they outnumber VFS_WATCH_DIRS, not because the tree below them is
+ * large. A network watch treats every nonzero value as the whole subtree. */
+#define VFS_WATCH_LEVELS 8u
+int vfs_watch_add_locked(struct vfs *, struct fat_volume *, uint32_t dir, unsigned subtree, uint32_t filter,
                          uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
 /* fx-gap61 w32r4: watch the fs_ro directory id `dir` of drive `drive`
  * (NTFS, CD-ROM), same rules; a subtree of a writable volume is read here. */
-int vfs_watch_add_ro_locked(struct vfs *, unsigned drive, struct fs_ro_volume *, uint64_t dir, bool subtree, uint32_t filter,
+int vfs_watch_add_ro_locked(struct vfs *, unsigned drive, struct fs_ro_volume *, uint64_t dir, unsigned subtree, uint32_t filter,
                             uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
 /* fx-gap61 w32r4: watch a network directory: unc is its canonical UNC (np_resolve), display the caller's path
  * (listed through the caller's connection), uid/session the caller's np_identity. Takes no I/O; any lock may be
  * held. vfs_watch_prime_network then takes the first listing: call it with no VFS or router lock held, before
  * the watch is visible to anyone who could remove it. */
-int vfs_watch_add_network(struct vfs *, uint32_t uid, uint32_t session, const char *unc, const char *display, bool subtree,
+int vfs_watch_add_network(struct vfs *, uint32_t uid, uint32_t session, const char *unc, const char *display, unsigned subtree,
                           uint32_t filter, uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
 void vfs_watch_prime_network(struct vfs *, struct vfs_watch *);
 /* fx-gap61 w32r4: list the next due network watch (at most VFS_WATCH_NET_DIRS directories) and signal it when a
@@ -602,6 +635,9 @@ static inline bool vfs_letter_taken(struct vfs *v, unsigned d) { return vfs_driv
 int vfs_ro_check_locked(struct vfs *, unsigned drive);
 void vfs_ro_expire_locked(struct vfs *, unsigned drive);
 int vfs_detach(struct vfs *, unsigned drive); /* durable unmount, refuses opens */
+/* Namespace and full removal-set reservations held continuously since
+ * reference preflight and durable preparation. Publication only, no veto. */
+void vfs_detach_prepared_locked(struct vfs *, unsigned drive);
 CKM_EXPORT int vfs_table_init(struct vfs *, struct vfs_table *, unsigned default_drive);
 CKM_EXPORT void vfs_table_destroy(struct vfs_table *);
 /* ---- sec-k03: legacy-table subjects (one block) ----------------------
@@ -812,7 +848,7 @@ int vfs_rename(struct vfs_table *, const char *from, const char *to);
  * The target must be absent: no replacement of another object. */
 int vfs_rename_relocate(struct vfs_table *,const char *from,const char *to);
 int vfs_delete(struct vfs_table *, const char *);
-int vfs_mkdir(struct vfs_table *, const char *, uint8_t attr);
+CKM_EXPORT int vfs_mkdir(struct vfs_table *, const char *, uint8_t attr);
 int vfs_rmdir(struct vfs_table *, const char *);
 int vfs_chdir(struct vfs_table *, const char *);
 int vfs_set_drive(struct vfs_table *, unsigned drive);

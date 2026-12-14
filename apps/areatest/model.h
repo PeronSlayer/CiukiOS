@@ -216,6 +216,11 @@ int at_run_adopt(struct at_run *, uint64_t now);
 enum at_watch_action { AT_WATCH_IDLE = 0, AT_WATCH_LAUNCH, AT_WATCH_REFUSE, AT_WATCH_CANCEL };
 int at_watch_decide(const struct at_run *, int running, const char *trial, size_t trial_length, const char *request,
                     size_t request_length, const char *cancel_id, uint64_t now, struct at_request *out);
+/* A request accepted while fresh may wait for a user session longer than
+ * the freshness window. A replacement discards that pending acceptance. */
+int at_watch_decide_pending(struct at_request *pending, const struct at_run *, int running,
+    const char *trial, size_t trial_length, const char *request, size_t request_length,
+    const char *cancel_id, uint64_t now, struct at_request *out);
 
 /* Kernel-log slice evaluation. Feed BOOT.LOG lines in order; the evaluator
  * follows "[areatest] begin <id> run=<run>", "[areatest] pid <id> <pid>" and
@@ -386,6 +391,7 @@ struct at_game_slice {
     uint8_t lk_seen, dk_seen;
     uint32_t lk_presses, lk_releases, lk_held, dk_released, dk_owed;
     uint16_t revokes, file_fails;   /* "[win32] display lease=revoke pid=<pid>", "[win32] file-fail" (any process) */
+    uint8_t disc_not_ready;        /* GetVolumeInformation error 21 on this check's prepared disc */
     int32_t revoke_result;          /* the last revoke's result= */
     char cd_track[8], cd_path[8];   /* the first "[winmm] cdaudio ... track=" of the slice */
     char box[40];                   /* scinstall: the first MessageBox text of any process of the slice */

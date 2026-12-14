@@ -534,8 +534,30 @@ static void test_dosvesa(void)
     (void)vesa_call(v,0x4F02,3,0,0); CHECK(v->fullscreen && !v->vbe_mode && !v->vbe_flip_pending);
     CHECK(!dosvm_fullscreen_leave(key,false));
     (void)vesa_call(v,0x4F02,0x4101,0,0);
-    fs_bios_fail=0x4F09;
+    /* fx-e500dos: a firmware without Function 09h still refuses a mode
+     * whose DAC is not VGA compatible (ModeAttributes D5) or a controller
+     * that is not (round 2, review F4: VbeInfoBlock Capabilities D1, as
+     * biosvm_video_text); a VGA-compatible mode's palette is loaded through
+     * 3C8h/3C9h instead: all three components and the mask (review F5). */
+    fs_bios_fail=0x4F09; fs_bios_mode_flags=0x049B|0x20;
     CHECK(dosvm_fullscreen_enter(key)==DISPLAY_FULLSCREEN_WINDOWED && v->fullscreen_refusal==-EOPNOTSUPP && !v->fullscreen && !fs_display && !v->vbe_direct.pages);
+    fs_bios_mode_flags=0x049B;
+    port_out(v,0x3C6,1,0x3F); port_out(v,0x3C8,1,9); port_out(v,0x3C9,1,0x31); port_out(v,0x3C9,1,0x0A); port_out(v,0x3C9,1,0x22);
+    uint8_t ctrl[sizeof(g_boot.vbe_ctrl)]; uint32_t boot_flags=g_boot.flags;
+    memcpy(ctrl,g_boot.vbe_ctrl,sizeof(ctrl));
+    g_boot.flags|=CBI_F_VBE_CTRL_VALID; g_boot.vbe_ctrl[10]=1|2;
+    CHECK(dosvm_fullscreen_enter(key)==DISPLAY_FULLSCREEN_WINDOWED && v->fullscreen_refusal==-EOPNOTSUPP && !v->fullscreen && !fs_display && !v->vbe_direct.pages);
+    g_boot.vbe_ctrl[10]=1;
+    memset(fs_card.dac,0,sizeof(fs_card.dac));
+    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && linear_palette_ports && v->vbe_direct.pages);
+    CHECK(fs_card.dac[9][0]==0x31 && fs_card.dac[9][1]==0x0A && fs_card.dac[9][2]==0x22 && fs_card.dac_mask==0x3F);
+    CHECK(!memcmp(fs_card.dac[9],v->vga.dac[9],3));
+    uint8_t refused[4]={1,2,3,0}; CHECK(!dosvm_write(v,0x20000,refused,4));
+    struct v86_frame pal=vf(0x4F09,0,1,9); pal.es=0x2000;
+    CHECK(!dosvm_vga_bios(v,&pal) && (uint16_t)pal.tf.eax==0x014F && v->vga.dac[9][0]==0x31);
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    g_boot.flags=boot_flags; memcpy(g_boot.vbe_ctrl,ctrl,sizeof(ctrl));
+    port_out(v,0x3C6,1,0xFF);
     fs_bios_fail=0;
     destroy(v,true); empty(); fs_expected_owner=0; fs_direct_available=false; fs_vbe_available=false;
     fs_vbe_passthrough=false;edid_inventory=false; g_boot=saved;

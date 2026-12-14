@@ -1,5 +1,39 @@
 /* Full-size boot gate and Quake-sized ordered lists on independent packets. */
 #define FULL_CHECK(condition) do { CHECK(condition); if (failures) exit(1); } while (0)
+/* fx-followups7 (item 7): the heavy cases (fullsize, img26, img30, img34 ...) are
+ * sequences of independent fullsize3d/attachments3d calls, each starting from
+ * prepare(); one of them exceeds 15 minutes on this host. The environment
+ * variable SAVAGE3D_SHARD="first-last" ("first-": up to the last call) runs only
+ * the calls whose 0-based position in the case's order lies in [first,last]
+ * and skips the others (each skipped call returns before touching any state);
+ * "count" runs none and prints the number of calls. Unset, every call runs: the case is unchanged.
+ * tests/host/test_render3d.py (--part, --check-parts) drives it. */
+static unsigned shard_first3d, shard_last3d=~0u, shard_calls3d, shard_ran3d;
+static bool shard_count3d;
+static void shard_parse3d(void)
+{
+    const char *spec=getenv("SAVAGE3D_SHARD");
+    if (!spec || !*spec) return;
+    if (!strcmp(spec,"count")) { shard_count3d=true; return; }
+    unsigned first,last=~0u; char junk;   /* "first-last", or "first-" up to the case's last call */
+    int fields=sscanf(spec,"%u-%u%c",&first,&last,&junk);
+    bool valid=fields==2;
+    if (!valid) { last=~0u; valid=sscanf(spec,"%u-%c",&first,&junk)==1; }
+    if (!valid || first>last) { fprintf(stderr,"bad SAVAGE3D_SHARD '%s'\n",spec); exit(2); }
+    shard_first3d=first; shard_last3d=last;
+}
+static bool shard_skip3d(void)
+{
+    unsigned i=shard_calls3d++;
+    if (shard_count3d || i<shard_first3d || i>shard_last3d) return true;
+    shard_ran3d++; return false;
+}
+static void shard_report3d(void)
+{
+    if (shard_count3d) printf("SAVAGE3D_SHARD calls=%u\n",shard_calls3d);
+    else if (getenv("SAVAGE3D_SHARD") && *getenv("SAVAGE3D_SHARD"))
+        printf("SAVAGE3D_SHARD %s: ran %u of %u calls\n",getenv("SAVAGE3D_SHARD"),shard_ran3d,shard_calls3d);
+}
 static unsigned pressure_reads3d;
 static unsigned qualification_yields3d;
 static unsigned job_yields3d;
@@ -101,6 +135,7 @@ static void fullsize_resources3d(struct render3d_service *s,const struct render3
 }
 static void fullsize3d(unsigned w,unsigned h,unsigned fault)
 {
+    if (shard_skip3d()) return;
     prepare(32); m.reg[0x48578/4]=0;
     restore_fixture3d();
     memset(ram3d,0x7a,sizeof(ram3d));
@@ -161,7 +196,9 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
      * inside the seam cell of row 224; neither is documented. */
     if (fault==33) { sampling3d.bias=0.5L; gate_lod_bias3d=-0.3L; }
     if (fault==4) gpu3d.heap.bytes-=4*1024*1024; /* preflight, before entry/writes */
-    read_delay3d=fault==5 ? 2 : fault==6 ? 9 : 0;
+    /* fx-savprobe: 6 is a bus that does not answer (one 128-read window
+     * takes a whole phase allowance); 9 us a read was only a slow bus. */
+    read_delay3d=fault==5 ? 2 : fault==6 ? SAVAGE3D_PROBE_PHASE_US/128+1 : 0;
     qualification_yields3d=0;
     if (!fault || fault>=18) gpu3d.probe_checkpoint=qualification_checkpoint3d;
     uint64_t gate_start=m.us;
@@ -866,6 +903,7 @@ static void runtime_partial3d(unsigned w,unsigned h)
 }
 static void attachments3d(unsigned w,unsigned h,bool d24,unsigned fault,bool paced)
 {
+    if (shard_skip3d()) return;
     prepare(32); m.reg[0x48578/4]=0; m.exact_clock=true;
     restore_fixture3d();
     memset(ram3d,0x7a,sizeof(ram3d));
@@ -903,7 +941,7 @@ static void attachments3d(unsigned w,unsigned h,bool d24,unsigned fault,bool pac
     if (fault==3) corruption3d=1;
     if (fault==4) corruption3d=2;
     if (fault==5) bad_restore3d=true;
-    if (fault==6) read_delay3d=9;
+    if (fault==6) read_delay3d=SAVAGE3D_PROBE_PHASE_US/64+1;   /* fx-savprobe: a stopped bus (64-read rows) */
     qualification_yields3d=attachment_phases3d=0;
     if (paced) { gpu3d.probe_checkpoint=qualification_checkpoint3d; gpu3d.probe_phase=attachment_phase3d; }
     int e=d24 ? savage3d_depth24_probe(&gpu3d,&reference3d) : savage3d_color565_probe(&gpu3d,&reference3d);

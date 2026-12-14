@@ -1,6 +1,6 @@
 # fx-port61: firmware VM port 61h refresh toggle at the real 15 us period
 
-Directive: [fx-port61](../directives/fx-port61.md). Origin: fx-q3vbe
+Directive: fx-port61 (`docs/directives/fx-port61.md`, in git history). Origin: fx-q3vbe
 candidate 3 (`docs/validation/fx-q3vbe.md` on `wt/fx-q3vbe`). Host evidence
 only; no QEMU, no image.
 

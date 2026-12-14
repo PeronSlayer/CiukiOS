@@ -61,7 +61,7 @@ def build_one(out, source, name, extra_sources=(), dlls=None):
         extra_objects.append(extra_obj)
     symbols = subprocess.check_output(['llvm-nm', '-u', str(obj), *map(str, extra_objects)], text=True)
     groups = {}
-    kernel = {'CloseHandle', 'GetModuleHandleA', 'ExitProcess', 'GetCommandLineA', 'Sleep', 'VirtualAlloc', 'CreateThread', 'CreateEventA', 'WaitForSingleObject', 'SetEvent', 'MultiByteToWideChar', 'LoadLibraryA', 'FreeLibrary', 'GetProcAddress', 'GetPrivateProfileStringA', 'WritePrivateProfileSectionA', 'OutputDebugStringA'}
+    kernel = {'CloseHandle', 'GetModuleHandleA', 'ExitProcess', 'GetCommandLineA', 'Sleep', 'VirtualAlloc', 'CreateThread', 'CreateEventA', 'WaitForSingleObject', 'SetEvent', 'MultiByteToWideChar', 'LoadLibraryA', 'FreeLibrary', 'GetProcAddress', 'GetPrivateProfileStringA', 'WritePrivateProfileSectionA', 'OutputDebugStringA', 'GetUserDefaultUILanguage'}
     for symbol, arity in re.findall(r'\bU _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$', symbols, re.M):
         dll = route(symbol, kernel)
         groups.setdefault(dll, []).append(f'{symbol}@{arity}')

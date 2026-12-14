@@ -11,39 +11,39 @@ msgstr ""
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Text Size"
-msgstr "Accesso facilitato guidato: dimensioni del testo"
+msgstr "Impostazione guidata Accesso facilitato: dimensioni del testo"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Display Settings"
-msgstr "Accesso facilitato guidato: impostazioni dello schermo"
+msgstr "Impostazione guidata Accesso facilitato: impostazioni dello schermo"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Set Wizard Options"
-msgstr "Accesso facilitato guidato: opzioni della procedura"
+msgstr "Impostazione guidata Accesso facilitato: opzioni della procedura"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Display Color Settings"
-msgstr "Accesso facilitato guidato: colori dello schermo"
+msgstr "Impostazione guidata Accesso facilitato: colori dello schermo"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: SoundSentry and ShowSounds"
-msgstr "Accesso facilitato guidato: Segnali visivi e Mostra suoni"
+msgstr "Impostazione guidata Accesso facilitato: Segnali visivi e Mostra suoni"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Keyboard"
-msgstr "Accesso facilitato guidato: tastiera"
+msgstr "Impostazione guidata Accesso facilitato: tastiera"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Mouse"
-msgstr "Accesso facilitato guidato: mouse"
+msgstr "Impostazione guidata Accesso facilitato: mouse"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Automatic Time-out"
-msgstr "Accesso facilitato guidato: disattivazione automatica"
+msgstr "Impostazione guidata Accesso facilitato: disattivazione automatica"
 
 #: apps/control/access.inc
 msgid "Accessibility Wizard: Finished"
-msgstr "Accesso facilitato guidato: completato"
+msgstr "Impostazione guidata Accesso facilitato: completato"
 
 #: apps/control/access.inc apps/control/app.c
 msgid "Keyboard"
@@ -67,7 +67,7 @@ msgstr "Generale"
 
 #: apps/control/access.inc apps/control/app.c
 msgid "Accessibility Options"
-msgstr "Opzioni Accessibilità"
+msgstr "Accesso facilitato"
 
 #: apps/control/access.inc
 msgid "Settings for StickyKeys"
@@ -95,20 +95,20 @@ msgstr "Impostazioni di Controllo puntatore"
 
 #: apps/control/access.inc
 msgid "Settings for Magnifier"
-msgstr "Impostazioni di Lente di ingrandimento"
+msgstr "Impostazioni di Magnifier"
 
 #: apps/control/access.inc
 msgid "Settings for SerialKeys"
-msgstr "Impostazioni di SerialKey"
+msgstr "Impostazioni di Periferica alternativa"
 
 #: apps/control/access.inc apps/control/app.c
 msgid "Accessibility Wizard"
-msgstr "Accesso facilitato guidato"
+msgstr "Impostazione guidata Accesso facilitato"
 
 #: apps/control/access.inc
 #, c-format
 msgid "%s is not an Accessibility Wizard settings file, or it is damaged."
-msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure è danneggiato."
+msgstr "%s non è un file di impostazioni dell'Impostazione guidata Accesso facilitato oppure è danneggiato."
 
 #: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/midicustom.inc
 msgid "OK"
@@ -172,7 +172,7 @@ msgid "Use &FilterKeys"
 msgstr "Usa &Filtro tasti"
 
 #: apps/control/access.inc
-msgid "Use FilterKeys if you want Windows to ignore brief or repeated keystrokes, or slow the repeat rate."
+msgid "Use FilterKeys if you want CiukiOS to ignore brief or repeated keystrokes, or slow the repeat rate."
 msgstr "Usare Filtro tasti per ignorare le battiture brevi o ripetute oppure per rallentare la velocità di ripetizione."
 
 #: apps/control/access.inc
@@ -204,7 +204,7 @@ msgid "Use Sound&Sentry"
 msgstr "Usa Segnali &visivi"
 
 #: apps/control/access.inc
-msgid "Use SoundSentry if you want Windows to use visual warnings when your system makes a sound."
+msgid "Use SoundSentry if you want CiukiOS to use visual warnings when your system makes a sound."
 msgstr "Usare Segnali visivi per visualizzare un avviso quando il sistema emette un suono."
 
 #: apps/control/access.inc
@@ -228,7 +228,7 @@ msgid "Use &High Contrast"
 msgstr "Usa &Contrasto elevato"
 
 #: apps/control/access.inc
-msgid "Use High Contrast if you want Windows to use colors and fonts designed for easy reading."
+msgid "Use High Contrast if you want CiukiOS to use colors and fonts designed for easy reading."
 msgstr "Usare Contrasto elevato per utilizzare colori e caratteri progettati per facilitare la lettura."
 
 #: apps/control/access.inc
@@ -245,15 +245,15 @@ msgstr "I puntatori grandi usano disegni più ampi; quelli invertiti scambiano i
 
 #: apps/control/access.inc
 msgid "Magnifier"
-msgstr "Lente di ingrandimento"
+msgstr "Magnifier"
 
 #: apps/control/access.inc
 msgid "Use &Magnifier"
-msgstr "Usa &Lente di ingrandimento"
+msgstr "Usa &Magnifier"
 
 #: apps/control/access.inc
 msgid "Magnifier enlarges part of the screen in a panel along its top or bottom edge."
-msgstr "Lente di ingrandimento ingrandisce una parte dello schermo in un riquadro lungo il bordo superiore o inferiore."
+msgstr "Magnifier ingrandisce una parte dello schermo in un riquadro lungo il bordo superiore o inferiore."
 
 #: apps/control/access.inc
 msgid "MouseKeys"
@@ -305,15 +305,15 @@ msgstr "Grande"
 
 #: apps/control/access.inc
 msgid "SerialKey devices"
-msgstr "Dispositivi SerialKey"
+msgstr "Periferica alternativa"
 
 #: apps/control/access.inc
 msgid "Support &SerialKey devices"
-msgstr "Supporta dispositivi &SerialKey"
+msgstr "S&upporta Periferica alternativa"
 
 #: apps/control/access.inc
 msgid "SerialKey devices allow alternative access to keyboard and mouse features."
-msgstr "I dispositivi SerialKey consentono un accesso alternativo alle funzioni della tastiera e del mouse."
+msgstr "Le periferiche alternative consentono un accesso alternativo alle funzioni della tastiera e del mouse."
 
 #: apps/control/access.inc
 msgid "Accessibility &Wizard..."
@@ -372,11 +372,11 @@ msgid "I want to set &administrative options"
 msgstr "Desidero impostare le opzioni &amministrative"
 
 #: apps/control/access.inc
-msgid "Choose a colour scheme:"
+msgid "Choose a color scheme:"
 msgstr "Scegliere una combinazione di colori:"
 
 #: apps/control/access.inc
-msgid "Default colour scheme"
+msgid "Default color scheme"
 msgstr "Combinazione di colori predefinita"
 
 #: apps/control/access.inc
@@ -438,7 +438,7 @@ msgstr "&Salva impostazioni..."
 #: apps/control/access.inc
 #, c-format
 msgid "You have finished the Accessibility Wizard. Text size: %u dpi. Click Finish to keep the settings, or Cancel to restore the previous ones."
-msgstr "La procedura Accesso facilitato guidato è completata. Dimensioni del testo: %u dpi. Fare clic su Fine per mantenere le impostazioni o su Annulla per ripristinare quelle precedenti."
+msgstr "La procedura Impostazione guidata Accesso facilitato è completata. Dimensioni del testo: %u dpi. Fare clic su Fine per mantenere le impostazioni o su Annulla per ripristinare quelle precedenti."
 
 #: apps/control/access.inc
 msgid "< &Back"
@@ -572,8 +572,8 @@ msgstr "Scegliere una combinazione a contrasto elevato:"
 msgid "Scheme"
 msgstr "Combinazione"
 
-#: apps/control/access.inc
-msgid "Colours"
+#: apps/control/access.inc apps/control/internet.inc
+msgid "Colors"
 msgstr "Colori"
 
 #: apps/control/access.inc
@@ -641,7 +641,7 @@ msgid "Follow &text editing"
 msgstr "Segui la modifica del t&esto"
 
 #: apps/control/access.inc
-msgid "&Invert colours"
+msgid "&Invert colors"
 msgstr "&Inverti colori"
 
 #: apps/control/access.inc
@@ -662,7 +662,7 @@ msgstr "WIN+SU e WIN+GIÙ cambiano il livello, WIN+PGSU inverte i colori, WIN+PG
 
 #: apps/control/access.inc
 msgid "Choose the serial port and the baud rate of your SerialKey device:"
-msgstr "Scegliere la porta seriale e la velocità in baud del dispositivo SerialKey:"
+msgstr "Scegliere la porta seriale e la velocità in baud della periferica alternativa:"
 
 #: apps/control/access.inc
 msgid "Serial &port:"
@@ -674,7 +674,7 @@ msgstr "&Velocità in baud:"
 
 #: apps/control/access.inc
 msgid "The device sends GIDEI commands. While SerialKeys is on, the port is not available to other programs; three NUL characters reset the device link to 300 baud."
-msgstr "Il dispositivo invia comandi GIDEI. Mentre SerialKey è attivo la porta non è disponibile per altri programmi; tre caratteri NUL riportano il collegamento a 300 baud."
+msgstr "La periferica invia comandi GIDEI. Mentre Periferica alternativa è attiva la porta non è disponibile per altri programmi; tre caratteri NUL riportano il collegamento a 300 baud."
 
 #: apps/control/access.inc
 #, c-format
@@ -861,16 +861,16 @@ msgid "CiukiOS always keeps a separate profile for every user account: its own p
 msgstr "CiukiOS mantiene sempre un profilo separato per ogni account utente, con preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri. Queste impostazioni non possono essere modificate."
 
 #: apps/control/accounts.inc
-msgid "Windows password"
-msgstr "Password di Windows"
+msgid "CiukiOS password"
+msgstr "Password di CiukiOS"
 
 #: apps/control/accounts.inc
-msgid "Click this button to change your Windows password."
-msgstr "Fare clic su questo pulsante per cambiare la password di Windows."
+msgid "Click this button to change your CiukiOS password."
+msgstr "Fare clic su questo pulsante per cambiare la password di CiukiOS."
 
 #: apps/control/accounts.inc
-msgid "Change &Windows Password..."
-msgstr "Cambia password di &Windows..."
+msgid "Change &CiukiOS Password..."
+msgstr "Cambia password di &CiukiOS..."
 
 #: apps/control/accounts.inc
 msgid "Other passwords"
@@ -906,7 +906,7 @@ msgstr "Scegliere l'account da modificare:"
 msgid "Your account:"
 msgstr "Account personale:"
 
-#: apps/control/accounts.inc apps/control/hardware.inc apps/control/network.inc
+#: apps/control/accounts.inc apps/control/hardware.inc apps/control/network.inc apps/control/pccard.inc
 msgid "Status"
 msgstr "Stato"
 
@@ -1125,7 +1125,7 @@ msgstr "Suoni di sistema"
 
 #: apps/control/app.c
 msgid "Date and Time"
-msgstr "Data/ora"
+msgstr "Data e ora"
 
 #: apps/control/app.c apps/control/codecs_ui.inc
 msgid "System"
@@ -1149,7 +1149,7 @@ msgstr "Risparmio energia"
 
 #: apps/control/app.c apps/control/internet.inc
 msgid "Fonts"
-msgstr "Caratteri"
+msgstr "Tipi di carattere"
 
 #: apps/control/app.c
 msgid "Storage and removable devices"
@@ -1227,7 +1227,11 @@ msgstr "Prestazioni"
 msgid "Default Programs"
 msgstr "Programmi predefiniti"
 
-#: apps/control/app.c apps/control/game_properties.inc apps/control/hardware.inc apps/control/network_admin.inc apps/control/provider.inc apps/control/regional.inc apps/control/setup_ui.inc
+#: apps/control/app.c
+msgid "PC Card (PCMCIA)"
+msgstr "PC Card (PCMCIA)"
+
+#: apps/control/app.c apps/control/game_properties.inc apps/control/hardware.inc apps/control/network_admin.inc apps/control/pccard.inc apps/control/provider.inc apps/control/regional.inc apps/control/setup_ui.inc
 msgid "Apply"
 msgstr "Applica"
 
@@ -1378,12 +1382,12 @@ msgstr " (predefinito)"
 
 #: apps/control/app.c
 msgid "Pointer trails: Off"
-msgstr "Traccia del puntatore: no"
+msgstr "Traccia mouse: no"
 
 #: apps/control/app.c
 #, c-format
 msgid "Pointer trails: %d"
-msgstr "Traccia del puntatore: %d"
+msgstr "Traccia mouse: %d"
 
 #: apps/control/app.c
 msgid "Scroll: one page"
@@ -1648,7 +1652,7 @@ msgstr "Salva..."
 
 #: apps/control/app.c
 msgid "Installed Fonts..."
-msgstr "Caratteri installati..."
+msgstr "Tipi di carattere installati..."
 
 #: apps/control/app.c apps/control/fonts.c apps/control/hardware.inc apps/control/midicustom.inc apps/control/users.inc
 msgid "Delete"
@@ -1667,15 +1671,15 @@ msgid "Item"
 msgstr "Elemento"
 
 #: apps/control/app.c
-msgid "Colour 1"
+msgid "Color 1"
 msgstr "Colore 1"
 
 #: apps/control/app.c
-msgid "Colour 2"
+msgid "Color 2"
 msgstr "Colore 2"
 
 #: apps/control/app.c
-msgid "Text colour"
+msgid "Text color"
 msgstr "Colore testo"
 
 #: apps/control/app.c
@@ -1729,7 +1733,7 @@ msgid "My Scheme"
 msgstr "Combinazione personale"
 
 #: apps/control/app.c
-msgid "Choose a unique name; the user scheme catalogue may be full."
+msgid "Choose a unique name; the user scheme catalog may be full."
 msgstr "Scegliere un nome univoco; l'elenco delle combinazioni utente potrebbe essere pieno."
 
 #: apps/control/app.c
@@ -2380,6 +2384,10 @@ msgid "Ports"
 msgstr "Porte (COM e LPT)"
 
 #: apps/control/app.c
+msgid "PCMCIA socket"
+msgstr "Slot PCMCIA"
+
+#: apps/control/app.c
 msgid "Unknown devices"
 msgstr "Periferiche sconosciute"
 
@@ -2580,6 +2588,10 @@ msgstr "Bus: %s   Canale/unità: %u/%u\n"
 msgid "Loader"
 msgstr "Loader"
 
+#: apps/control/app.c apps/control/pccard.inc
+msgid "PC Card"
+msgstr "PC Card"
+
 #: apps/control/app.c
 msgid "Legacy"
 msgstr "Legacy"
@@ -2690,7 +2702,7 @@ msgstr "Aggiorna driver..."
 msgid "Print..."
 msgstr "Stampa..."
 
-#: apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/game_properties.inc apps/control/multimedia.inc apps/control/network.inc apps/control/network_admin.inc apps/control/provider.inc apps/control/setup_ui.inc apps/control/users.inc
+#: apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/game_properties.inc apps/control/multimedia.inc apps/control/network.inc apps/control/network_admin.inc apps/control/pccard.inc apps/control/provider.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Refresh"
 msgstr "Aggiorna"
 
@@ -2756,7 +2768,7 @@ msgstr "Attiva l'elemento di avvio selezionato"
 
 #: apps/control/app.c
 msgid "Startup list unavailable. Check registry and shortcuts."
-msgstr "Elenco di avvio non disponibile. Controllare Registro di sistema e collegamenti."
+msgstr "Elenco di avvio non disponibile. Controllare Registro di configurazione e collegamenti."
 
 #: apps/control/app.c
 msgid "Changes take effect at the next desktop start."
@@ -2961,6 +2973,14 @@ msgstr "Pulsanti e movimento"
 msgid "Pointers"
 msgstr "Puntatori"
 
+#: apps/control/app.c
+msgid "Socket Status"
+msgstr "Stato socket"
+
+#: apps/control/app.c
+msgid "Global Settings"
+msgstr "Impostazioni globali"
+
 #: apps/control/app.c apps/control/codecs_ui.inc
 msgid "Audio"
 msgstr "Audio"
@@ -3022,7 +3042,7 @@ msgid "Fill"
 msgstr "Riempi"
 
 #: apps/control/app.c
-msgid "Desktop colour:"
+msgid "Desktop color:"
 msgstr "Colore del desktop:"
 
 #: apps/control/app.c apps/control/midicustom.inc
@@ -3191,7 +3211,7 @@ msgstr "Apri Stampanti"
 
 #: apps/control/app.c
 msgid "Installed fonts and preview"
-msgstr "Caratteri installati e anteprima"
+msgstr "Tipi di carattere installati e anteprima"
 
 #: apps/control/app.c
 msgid "(scheme default)"
@@ -3224,7 +3244,7 @@ msgstr "&Accelerazione puntatore:"
 #: apps/control/app.c
 msgctxt "dialog:control mouse"
 msgid "Pointer &speed:"
-msgstr "&Velocità del puntatore:"
+msgstr "&Velocità puntatore:"
 
 #: apps/control/app.c
 msgid "Slow"
@@ -3453,7 +3473,7 @@ msgstr "Evento"
 msgid "Assigned sound"
 msgstr "Suono assegnato"
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/midisf.inc
 #, c-format
 msgid "%llu bytes"
 msgstr "%llu byte"
@@ -3540,8 +3560,22 @@ msgstr "Nessuna azione"
 
 #: apps/control/app.c
 #, c-format
-msgid "Storage: %u disks, %u optical drives. Remembered media choices:"
-msgstr "Archiviazione: dischi %u, unità ottiche %u. Scelte memorizzate per i supporti:"
+msgid "Storage: %s, %s. Remembered media choices:"
+msgstr "Archiviazione: %s, %s. Scelte memorizzate per i supporti:"
+
+#: apps/control/app.c
+#, c-format
+msgid "%u disk"
+msgid_plural "%u disks"
+msgstr[0] "%u disco"
+msgstr[1] "%u dischi"
+
+#: apps/control/app.c
+#, c-format
+msgid "%u optical drive"
+msgid_plural "%u optical drives"
+msgstr[0] "%u unità ottica"
+msgstr[1] "%u unità ottiche"
 
 #: apps/control/app.c
 msgid "Storage inventory unavailable. Remembered media choices:"
@@ -3561,7 +3595,7 @@ msgstr "Azione"
 
 #: apps/control/app.c
 msgid "The registry could not be read."
-msgstr "Impossibile leggere il Registro di sistema."
+msgstr "Impossibile leggere il Registro di configurazione."
 
 #: apps/control/app.c
 msgid "No remembered choices. AutoPlay asks every time."
@@ -3792,7 +3826,7 @@ msgid "The installed-codec list exceeds its 48-entry capacity."
 msgstr "L'elenco dei codec installati supera la capacità di 48 voci."
 
 #: apps/control/codecs_ui.inc
-msgid "The codec driver cancelled the change."
+msgid "The codec driver canceled the change."
 msgstr "Il driver del codec ha annullato la modifica."
 
 #: apps/control/codecs_ui.inc
@@ -3961,11 +3995,563 @@ msgstr "Il servizio che esegue i programmi Windows. Richiesto da CiukiOS; non pu
 
 #: apps/control/components.c
 msgid "System fonts"
-msgstr "Caratteri di sistema"
+msgstr "Tipi di carattere di sistema"
 
 #: apps/control/components.c
 msgid "The fonts CiukiOS and its programs use to display text. Required by CiukiOS; they cannot be removed."
-msgstr "I caratteri che CiukiOS e i suoi programmi usano per visualizzare il testo. Richiesti da CiukiOS; non possono essere rimossi."
+msgstr "I tipi di carattere che CiukiOS e i suoi programmi usano per visualizzare il testo. Richiesti da CiukiOS; non possono essere rimossi."
+
+#: apps/control/datetime.inc
+msgid "(GMT-12:00) International Date Line West"
+msgstr "(GMT-12:00) Eniwetok, Kwajalein"
+
+#: apps/control/datetime.inc
+msgid "(GMT-11:00) Midway Island, Samoa"
+msgstr "(GMT-11:00) Is. Midway, Samoa"
+
+#: apps/control/datetime.inc
+msgid "(GMT-10:00) Hawaii"
+msgstr "(GMT-10:00) Hawaii"
+
+#: apps/control/datetime.inc
+msgid "(GMT-09:30) Marquesas Islands"
+msgstr "(GMT-09:30) Isole Marchesi"
+
+#: apps/control/datetime.inc
+msgid "(GMT-09:00) Alaska"
+msgstr "(GMT-09:00) Alaska"
+
+#: apps/control/datetime.inc
+msgid "(GMT-08:00) Pacific Time (US and Canada)"
+msgstr "(GMT-08:00) Pacifico (USA e Canada)"
+
+#: apps/control/datetime.inc
+msgid "(GMT-07:00) Arizona"
+msgstr "(GMT-07:00) Arizona"
+
+#: apps/control/datetime.inc
+msgid "(GMT-07:00) Mountain Time (US and Canada)"
+msgstr "(GMT-07:00) Fuso occ. (USA e Canada)"
+
+#: apps/control/datetime.inc
+msgid "(GMT-06:00) Central Time (US and Canada)"
+msgstr "(GMT-06:00) Fuso cen. (USA e Canada)"
+
+#: apps/control/datetime.inc
+msgid "(GMT-06:00) Mexico City"
+msgstr "(GMT-06:00) Città del Messico"
+
+#: apps/control/datetime.inc
+msgid "(GMT-06:00) Saskatchewan"
+msgstr "(GMT-06:00) Saskatchewan"
+
+#: apps/control/datetime.inc
+msgid "(GMT-05:00) Eastern Time (US and Canada)"
+msgstr "(GMT-05:00) Fuso or. (USA e Canada)"
+
+#: apps/control/datetime.inc
+msgid "(GMT-05:00) Bogota, Lima, Quito"
+msgstr "(GMT-05:00) Bogotà, Lima, Quito"
+
+#: apps/control/datetime.inc
+msgid "(GMT-04:00) Atlantic Time (Canada)"
+msgstr "(GMT-04:00) Atlantico (Canada)"
+
+#: apps/control/datetime.inc
+msgid "(GMT-04:00) Caracas, La Paz"
+msgstr "(GMT-04:00) Caracas, La Paz"
+
+#: apps/control/datetime.inc
+msgid "(GMT-03:30) Newfoundland"
+msgstr "(GMT-03:30) Terranova"
+
+#: apps/control/datetime.inc
+msgid "(GMT-03:00) Brasilia"
+msgstr "(GMT-03:00) Brasilia"
+
+#: apps/control/datetime.inc
+msgid "(GMT-03:00) Buenos Aires"
+msgstr "(GMT-03:00) Buenos Aires"
+
+#: apps/control/datetime.inc
+msgid "(GMT-02:00) Mid-Atlantic"
+msgstr "(GMT-02:00) Medioatlantico"
+
+#: apps/control/datetime.inc
+msgid "(GMT-01:00) Azores"
+msgstr "(GMT-01:00) Azzorre"
+
+#: apps/control/datetime.inc
+msgid "(GMT-01:00) Cape Verde Islands"
+msgstr "(GMT-01:00) Is. di Capo Verde"
+
+#: apps/control/datetime.inc
+msgid "(GMT) Coordinated Universal Time"
+msgstr "(GMT) Ora universale coordinata"
+
+#: apps/control/datetime.inc
+msgid "(GMT) Dublin, Edinburgh, Lisbon, London"
+msgstr "(GMT) Ora di Greenwich; Dublino, Edimburgo, Lisbona, Londra"
+
+#: apps/control/datetime.inc
+msgid "(GMT+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"
+msgstr "(GMT+01:00) Amsterdam, Berlino, Berna, Roma, Stoccolma, Vienna"
+
+#: apps/control/datetime.inc
+msgid "(GMT+01:00) Brussels, Copenhagen, Madrid, Paris"
+msgstr "(GMT+01:00) Bruxelles, Copenaghen, Madrid, Parigi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+01:00) West Central Africa"
+msgstr "(GMT+01:00) Africa centro-occidentale"
+
+#: apps/control/datetime.inc
+msgid "(GMT+02:00) Athens, Bucharest"
+msgstr "(GMT+02:00) Atene, Bucarest"
+
+#: apps/control/datetime.inc
+msgid "(GMT+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius"
+msgstr "(GMT+02:00) Helsinki, Kiev, Riga, Sofia, Tallinn, Vilna"
+
+#: apps/control/datetime.inc
+msgid "(GMT+02:00) Cairo"
+msgstr "(GMT+02:00) Cairo"
+
+#: apps/control/datetime.inc
+msgid "(GMT+02:00) Jerusalem"
+msgstr "(GMT+02:00) Gerusalemme"
+
+#: apps/control/datetime.inc
+msgid "(GMT+02:00) Harare, Pretoria"
+msgstr "(GMT+02:00) Harare, Pretoria"
+
+#: apps/control/datetime.inc
+msgid "(GMT+03:00) Moscow, St. Petersburg"
+msgstr "(GMT+03:00) Mosca, S. Pietroburgo"
+
+#: apps/control/datetime.inc
+msgid "(GMT+03:00) Istanbul"
+msgstr "(GMT+03:00) Istanbul"
+
+#: apps/control/datetime.inc
+msgid "(GMT+03:00) Nairobi"
+msgstr "(GMT+03:00) Nairobi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+03:30) Tehran"
+msgstr "(GMT+03:30) Teheran"
+
+#: apps/control/datetime.inc
+msgid "(GMT+04:00) Abu Dhabi, Muscat"
+msgstr "(GMT+04:00) Abu Dhabi, Muscat"
+
+#: apps/control/datetime.inc
+msgid "(GMT+04:00) Baku"
+msgstr "(GMT+04:00) Baku"
+
+#: apps/control/datetime.inc
+msgid "(GMT+04:30) Kabul"
+msgstr "(GMT+04:30) Kabul"
+
+#: apps/control/datetime.inc
+msgid "(GMT+05:00) Islamabad, Karachi"
+msgstr "(GMT+05:00) Islamabad, Karachi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+05:00) Tashkent"
+msgstr "(GMT+05:00) Tashkent"
+
+#: apps/control/datetime.inc
+msgid "(GMT+05:30) Chennai, Kolkata, Mumbai, New Delhi"
+msgstr "(GMT+05:30) Bombay, Calcutta, Madras, Delhi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+05:45) Kathmandu"
+msgstr "(GMT+05:45) Kathmandu"
+
+#: apps/control/datetime.inc
+msgid "(GMT+06:00) Dhaka"
+msgstr "(GMT+06:00) Dacca"
+
+#: apps/control/datetime.inc
+msgid "(GMT+06:30) Yangon (Rangoon)"
+msgstr "(GMT+06:30) Yangon (Rangoon)"
+
+#: apps/control/datetime.inc
+msgid "(GMT+07:00) Bangkok, Hanoi, Jakarta"
+msgstr "(GMT+07:00) Bangkok, Hanoi, Giacarta"
+
+#: apps/control/datetime.inc
+msgid "(GMT+08:00) Beijing, Chongqing, Hong Kong, Urumqi"
+msgstr "(GMT+08:00) Pechino, Chongqing, Hong Kong, Urumchi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+08:00) Kuala Lumpur, Singapore"
+msgstr "(GMT+08:00) Kuala Lumpur, Singapore"
+
+#: apps/control/datetime.inc
+msgid "(GMT+08:00) Perth"
+msgstr "(GMT+08:00) Perth"
+
+#: apps/control/datetime.inc
+msgid "(GMT+09:00) Osaka, Sapporo, Tokyo"
+msgstr "(GMT+09:00) Osaka, Sapporo, Tokyo"
+
+#: apps/control/datetime.inc
+msgid "(GMT+09:00) Seoul"
+msgstr "(GMT+09:00) Seoul"
+
+#: apps/control/datetime.inc
+msgid "(GMT+09:30) Adelaide"
+msgstr "(GMT+09:30) Adelaide"
+
+#: apps/control/datetime.inc
+msgid "(GMT+09:30) Darwin"
+msgstr "(GMT+09:30) Darwin"
+
+#: apps/control/datetime.inc
+msgid "(GMT+10:00) Brisbane"
+msgstr "(GMT+10:00) Brisbane"
+
+#: apps/control/datetime.inc
+msgid "(GMT+10:00) Canberra, Melbourne, Sydney"
+msgstr "(GMT+10:00) Canberra, Melbourne, Sydney"
+
+#: apps/control/datetime.inc
+msgid "(GMT+10:00) Guam, Port Moresby"
+msgstr "(GMT+10:00) Guam, Port Moresby"
+
+#: apps/control/datetime.inc
+msgid "(GMT+11:00) Solomon Is., New Caledonia"
+msgstr "(GMT+11:00) Is. Salomone, Nuova Caledonia"
+
+#: apps/control/datetime.inc
+msgid "(GMT+12:00) Auckland, Wellington"
+msgstr "(GMT+12:00) Auckland, Wellington"
+
+#: apps/control/datetime.inc
+msgid "(GMT+12:00) Fiji"
+msgstr "(GMT+12:00) Figi"
+
+#: apps/control/datetime.inc
+msgid "(GMT+13:00) Nuku'alofa"
+msgstr "(GMT+13:00) Nuku'alofa"
+
+#: apps/control/datetime.inc
+msgid "(GMT+14:00) Kiritimati Island"
+msgstr "(GMT+14:00) Isola Kiritimati"
+
+#: apps/control/datetime.inc
+msgid "Dateline Standard Time"
+msgstr "ora solare linea cambiamento"
+
+#: apps/control/datetime.inc
+msgid "UTC-11"
+msgstr "UTC-11"
+
+#: apps/control/datetime.inc
+msgid "Hawaiian Standard Time"
+msgstr "ora solare Hawaii"
+
+#: apps/control/datetime.inc
+msgid "Marquesas Standard Time"
+msgstr "ora solare Isole Marchesi"
+
+#: apps/control/datetime.inc
+msgid "Alaskan Standard Time"
+msgstr "ora solare Alaska"
+
+#: apps/control/datetime.inc
+msgid "Alaskan Daylight Time"
+msgstr "ora legale Alaska"
+
+#: apps/control/datetime.inc
+msgid "Pacific Standard Time"
+msgstr "Pacifico (ora solare)"
+
+#: apps/control/datetime.inc
+msgid "Pacific Daylight Time"
+msgstr "Pacifico (ora legale)"
+
+#: apps/control/datetime.inc
+msgid "US Mountain Standard Time"
+msgstr "ora solare fuso occ. USA"
+
+#: apps/control/datetime.inc
+msgid "Mountain Standard Time"
+msgstr "ora solare fuso occ."
+
+#: apps/control/datetime.inc
+msgid "Mountain Daylight Time"
+msgstr "ora legale fuso occ."
+
+#: apps/control/datetime.inc
+msgid "Central Standard Time"
+msgstr "ora solare fuso cen."
+
+#: apps/control/datetime.inc
+msgid "Central Daylight Time"
+msgstr "ora legale fuso cen."
+
+#: apps/control/datetime.inc
+msgid "Central Standard Time (Mexico)"
+msgstr "ora solare fuso cen. (Messico)"
+
+#: apps/control/datetime.inc
+msgid "Canada Central Standard Time"
+msgstr "ora solare Canada cen."
+
+#: apps/control/datetime.inc
+msgid "Eastern Standard Time"
+msgstr "ora solare fuso or."
+
+#: apps/control/datetime.inc
+msgid "Eastern Daylight Time"
+msgstr "ora legale fuso or."
+
+#: apps/control/datetime.inc
+msgid "SA Pacific Standard Time"
+msgstr "ora solare Pacifico SA"
+
+#: apps/control/datetime.inc
+msgid "Atlantic Standard Time"
+msgstr "ora solare Atlantico"
+
+#: apps/control/datetime.inc
+msgid "Atlantic Daylight Time"
+msgstr "ora legale Atlantico"
+
+#: apps/control/datetime.inc
+msgid "SA Western Standard Time"
+msgstr "ora solare SA occ."
+
+#: apps/control/datetime.inc
+msgid "Newfoundland Standard Time"
+msgstr "ora solare Terranova"
+
+#: apps/control/datetime.inc
+msgid "Newfoundland Daylight Time"
+msgstr "ora legale Terranova"
+
+#: apps/control/datetime.inc
+msgid "E. South America Standard Time"
+msgstr "ora solare SA Est"
+
+#: apps/control/datetime.inc
+msgid "Argentina Standard Time"
+msgstr "ora solare Argentina"
+
+#: apps/control/datetime.inc
+msgid "UTC-02"
+msgstr "UTC-02"
+
+#: apps/control/datetime.inc
+msgid "Azores Standard Time"
+msgstr "ora solare Azzorre"
+
+#: apps/control/datetime.inc
+msgid "Azores Daylight Time"
+msgstr "ora legale Azzorre"
+
+#: apps/control/datetime.inc
+msgid "Cape Verde Standard Time"
+msgstr "ora solare Capo Verde"
+
+#: apps/control/datetime.inc
+msgid "Coordinated Universal Time"
+msgstr "ora universale coordinata"
+
+#: apps/control/datetime.inc
+msgid "GMT Standard Time"
+msgstr "ora solare GMT"
+
+#: apps/control/datetime.inc
+msgid "GMT Daylight Time"
+msgstr "ora legale GMT"
+
+#: apps/control/datetime.inc
+msgid "W. Europe Standard Time"
+msgstr "ora solare Europa occ."
+
+#: apps/control/datetime.inc
+msgid "W. Europe Daylight Time"
+msgstr "ora legale Europa occ."
+
+#: apps/control/datetime.inc
+msgid "Romance Standard Time"
+msgstr "ora solare area romanza"
+
+#: apps/control/datetime.inc
+msgid "Romance Daylight Time"
+msgstr "ora legale area romanza"
+
+#: apps/control/datetime.inc
+msgid "W. Central Africa Standard Time"
+msgstr "ora solare Africa centro-occ."
+
+#: apps/control/datetime.inc
+msgid "GTB Standard Time"
+msgstr "ora solare GTB"
+
+#: apps/control/datetime.inc
+msgid "GTB Daylight Time"
+msgstr "ora legale GTB"
+
+#: apps/control/datetime.inc
+msgid "FLE Standard Time"
+msgstr "ora solare FLE"
+
+#: apps/control/datetime.inc
+msgid "FLE Daylight Time"
+msgstr "ora legale FLE"
+
+#: apps/control/datetime.inc
+msgid "Egypt Standard Time"
+msgstr "ora solare Egitto"
+
+#: apps/control/datetime.inc
+msgid "Egypt Daylight Time"
+msgstr "ora legale Egitto"
+
+#: apps/control/datetime.inc
+msgid "Israel Standard Time"
+msgstr "ora solare Gerusalemme"
+
+#: apps/control/datetime.inc
+msgid "Israel Daylight Time"
+msgstr "ora legale Gerusalemme"
+
+#: apps/control/datetime.inc
+msgid "South Africa Standard Time"
+msgstr "ora solare Sudafrica"
+
+#: apps/control/datetime.inc
+msgid "Russian Standard Time"
+msgstr "ora solare Russia"
+
+#: apps/control/datetime.inc
+msgid "Turkey Standard Time"
+msgstr "ora solare Turchia"
+
+#: apps/control/datetime.inc
+msgid "E. Africa Standard Time"
+msgstr "ora solare Africa or."
+
+#: apps/control/datetime.inc
+msgid "Iran Standard Time"
+msgstr "ora solare Iran"
+
+#: apps/control/datetime.inc
+msgid "Arabian Standard Time"
+msgstr "ora solare Emirati Arabi Uniti"
+
+#: apps/control/datetime.inc
+msgid "Azerbaijan Standard Time"
+msgstr "ora solare Azerbaigian"
+
+#: apps/control/datetime.inc
+msgid "Afghanistan Standard Time"
+msgstr "ora solare Afganistan"
+
+#: apps/control/datetime.inc
+msgid "Pakistan Standard Time"
+msgstr "ora solare Pakistan"
+
+#: apps/control/datetime.inc
+msgid "West Asia Standard Time"
+msgstr "ora solare Asia occ."
+
+#: apps/control/datetime.inc
+msgid "India Standard Time"
+msgstr "ora solare India"
+
+#: apps/control/datetime.inc
+msgid "Nepal Standard Time"
+msgstr "ora solare Nepal"
+
+#: apps/control/datetime.inc
+msgid "Bangladesh Standard Time"
+msgstr "ora solare Bangladesh"
+
+#: apps/control/datetime.inc
+msgid "Myanmar Standard Time"
+msgstr "ora solare Myanmar"
+
+#: apps/control/datetime.inc
+msgid "SE Asia Standard Time"
+msgstr "ora solare Asia SE"
+
+#: apps/control/datetime.inc
+msgid "China Standard Time"
+msgstr "ora solare Rep. Popolare Cinese"
+
+#: apps/control/datetime.inc
+msgid "Singapore Standard Time"
+msgstr "ora solare Singapore"
+
+#: apps/control/datetime.inc
+msgid "W. Australia Standard Time"
+msgstr "ora solare Australia occ."
+
+#: apps/control/datetime.inc
+msgid "Tokyo Standard Time"
+msgstr "ora solare Tokyo"
+
+#: apps/control/datetime.inc
+msgid "Korea Standard Time"
+msgstr "ora solare Corea"
+
+#: apps/control/datetime.inc
+msgid "Cen. Australia Standard Time"
+msgstr "ora solare Australia centr."
+
+#: apps/control/datetime.inc
+msgid "Cen. Australia Daylight Time"
+msgstr "ora legale Australia centr."
+
+#: apps/control/datetime.inc
+msgid "AUS Central Standard Time"
+msgstr "ora solare Australia cen."
+
+#: apps/control/datetime.inc
+msgid "E. Australia Standard Time"
+msgstr "ora solare Australia orient."
+
+#: apps/control/datetime.inc
+msgid "AUS Eastern Standard Time"
+msgstr "ora solare Australia or."
+
+#: apps/control/datetime.inc
+msgid "AUS Eastern Daylight Time"
+msgstr "ora legale Australia or."
+
+#: apps/control/datetime.inc
+msgid "West Pacific Standard Time"
+msgstr "ora solare Pacifico O"
+
+#: apps/control/datetime.inc
+msgid "Central Pacific Standard Time"
+msgstr "ora solare Pacifico cen."
+
+#: apps/control/datetime.inc
+msgid "New Zealand Standard Time"
+msgstr "ora solare Nuova Zelanda"
+
+#: apps/control/datetime.inc
+msgid "New Zealand Daylight Time"
+msgstr "ora legale Nuova Zelanda"
+
+#: apps/control/datetime.inc
+msgid "Fiji Standard Time"
+msgstr "ora solare Figi"
+
+#: apps/control/datetime.inc
+msgid "Tonga Standard Time"
+msgstr "ora solare Tonga"
+
+#: apps/control/datetime.inc
+msgid "Line Islands Standard Time"
+msgstr "ora solare Isole della Linea"
 
 #: apps/control/datetime.inc
 msgctxt "ordinal"
@@ -4104,7 +4690,7 @@ msgstr "Impostazioni di Ora Internet in attesa di applicazione."
 
 #: apps/control/datetime.inc
 msgid "Date & Time"
-msgstr "Data/ora"
+msgstr "Data e ora"
 
 #: apps/control/datetime.inc
 msgid "Time Zone"
@@ -4494,19 +5080,19 @@ msgid "Unknown adapter (%04x:%04x)"
 msgstr "Scheda sconosciuta (%04x:%04x)"
 
 #: apps/control/display.c
-msgid "8-bit Indexed Colour"
+msgid "8-bit Indexed Color"
 msgstr "256 colori (8 bit indicizzati)"
 
 #: apps/control/display.c
-msgid "16-bit High Colour"
+msgid "16-bit High Color"
 msgstr "High Color (16 bit)"
 
 #: apps/control/display.c
-msgid "24-bit True Colour"
+msgid "24-bit True Color"
 msgstr "True Color (24 bit)"
 
 #: apps/control/display.c
-msgid "32-bit True Colour"
+msgid "32-bit True Color"
 msgstr "True Color (32 bit)"
 
 #: apps/control/display.c
@@ -4519,7 +5105,7 @@ msgstr "Informazioni sullo schermo non disponibili"
 
 #: apps/control/display.c
 #, c-format
-msgid "Screen: %u x %u, %u-bit colour"
+msgid "Screen: %u x %u, %u-bit color"
 msgstr "Schermo: %u x %u, colori a %u bit"
 
 #: apps/control/display.c
@@ -4554,7 +5140,7 @@ msgstr "Prodotto VBE: %s"
 
 #: apps/control/display.c
 #, c-format
-msgid "Display %u x %u, %u-bit colour"
+msgid "Display %u x %u, %u-bit color"
 msgstr "Schermo %u x %u, colori a %u bit"
 
 #: apps/control/display.c
@@ -5245,12 +5831,12 @@ msgstr "Periferica installata"
 #: apps/control/fonts.c
 #, c-format
 msgid "%u of %u fonts; %u unavailable or beyond the list limit."
-msgstr "%u di %u caratteri; %u non disponibili o oltre il limite dell'elenco."
+msgstr "%u di %u tipi di carattere; %u non disponibili o oltre il limite dell'elenco."
 
 #: apps/control/fonts.c
 #, c-format
 msgid "%u of %u fonts. Preview at 96 dpi."
-msgstr "%u di %u caratteri. Anteprima a 96 dpi."
+msgstr "%u di %u tipi di carattere. Anteprima a 96 dpi."
 
 #: apps/control/fonts.c
 #, c-format
@@ -5263,12 +5849,12 @@ msgstr "Nascondi varianti (Grassetto, Corsivo e così via)"
 
 #: apps/control/fonts.c
 msgid "List Fonts By Similarity"
-msgstr "Elenca caratteri per somiglianza"
+msgstr "Elenca tipi di carattere per somiglianza"
 
 #: apps/control/fonts.c
 #, c-format
 msgid "Font store unavailable: %s"
-msgstr "Archivio caratteri non disponibile: %s"
+msgstr "Archivio tipi di carattere non disponibile: %s"
 
 #: apps/control/fonts.c
 msgid "No readable TrueType fonts installed."
@@ -5277,16 +5863,16 @@ msgstr "Nessun carattere TrueType leggibile installato."
 #: apps/control/fonts.c
 #, c-format
 msgid "%u installed fonts; %u unavailable or beyond the list limit."
-msgstr "%u caratteri installati; %u non disponibili o oltre il limite dell'elenco."
+msgstr "%u tipi di carattere installati; %u non disponibili o oltre il limite dell'elenco."
 
 #: apps/control/fonts.c
 #, c-format
 msgid "Showing %u fonts; list limit reached."
-msgstr "Visualizzati %u caratteri; raggiunto il limite dell'elenco."
+msgstr "Visualizzati %u tipi di carattere; raggiunto il limite dell'elenco."
 
 #: apps/control/fonts.c
 msgid "Loading installed fonts..."
-msgstr "Caricamento dei caratteri installati in corso..."
+msgstr "Caricamento dei tipi di carattere installati in corso..."
 
 #: apps/control/fonts.c
 msgctxt "menu:fonts file"
@@ -5308,7 +5894,7 @@ msgstr "&Visualizza"
 
 #: apps/control/fonts.c
 msgid "List fonts by similarity to:"
-msgstr "Elenca caratteri simili a:"
+msgstr "Elenca tipi di carattere simili a:"
 
 #: apps/control/fonts.c
 msgid "Install New Font..."
@@ -5345,19 +5931,19 @@ msgstr "Modifica del carattere non riuscita: memoria insufficiente."
 
 #: apps/control/fonts.c
 msgid "Font worker unavailable."
-msgstr "Processo dei caratteri non disponibile."
+msgstr "Processo dei tipi di carattere non disponibile."
 
 #: apps/control/fonts.c
 msgid "Updating installed fonts..."
-msgstr "Aggiornamento dei caratteri installati in corso..."
+msgstr "Aggiornamento dei tipi di carattere installati in corso..."
 
 #: apps/control/fonts.c
 msgid "Font list unavailable: not enough memory."
-msgstr "Elenco caratteri non disponibile: memoria insufficiente."
+msgstr "Elenco dei tipi di carattere non disponibile: memoria insufficiente."
 
 #: apps/control/fonts.c
 msgid "TrueType fonts (*.ttf)"
-msgstr "Caratteri TrueType (*.ttf)"
+msgstr "Tipi di carattere TrueType (*.ttf)"
 
 #: apps/control/fonts.c
 msgid "Install New Font"
@@ -5882,7 +6468,7 @@ msgstr "Solo gli amministratori possono modificare le impostazioni delle prestaz
 msgid "Cannot save performance settings (error %d)."
 msgstr "Impossibile salvare le impostazioni delle prestazioni (errore %d)."
 
-#: apps/control/hardware.inc
+#: apps/control/hardware.inc apps/control/pccard.inc
 msgid "Settings saved. Restart the computer for the changes to take effect."
 msgstr "Impostazioni salvate. Riavviare il computer per rendere effettive le modifiche."
 
@@ -6039,7 +6625,7 @@ msgstr "Compressione disco:"
 
 #: apps/control/hardware.inc
 msgid "PC Cards (PCMCIA):"
-msgstr "Schede PC (PCMCIA):"
+msgstr "Schede PCMCIA:"
 
 #: apps/control/hardware.inc
 msgid "Graphics:"
@@ -6242,16 +6828,12 @@ msgid "Enter colors as #rrggbb, for example #0000ff."
 msgstr "Immettere i colori nel formato #rrggbb, ad esempio #0000ff."
 
 #: apps/control/internet.inc
-msgid "Colors"
-msgstr "Colori"
-
-#: apps/control/internet.inc
 msgid "Colors used for pages that do not specify their own."
 msgstr "Colori usati per le pagine che non specificano i propri."
 
 #: apps/control/internet.inc
-msgid "Use &Windows colors"
-msgstr "Usa colori di &Windows"
+msgid "Use &CiukiOS colors"
+msgstr "Usa colori di &CiukiOS"
 
 #: apps/control/internet.inc
 msgid "Use &hover color"
@@ -6907,15 +7489,15 @@ msgid "Game properties could not be saved."
 msgstr "Impossibile salvare le proprietà del gioco."
 
 #: apps/control/joystick.inc
-msgid "Move all axes to minimum, then Capture. Next: centre, then maximum."
+msgid "Move all axes to minimum, then Capture. Next: center, then maximum."
 msgstr "Portare tutti gli assi al minimo, quindi Acquisisci. Poi: centro, quindi massimo."
 
 #: apps/control/joystick.inc
-msgid "Invalid points. Start again with minimum < centre < maximum."
+msgid "Invalid points. Start again with minimum < center < maximum."
 msgstr "Punti non validi. Ricominciare con minimo < centro < massimo."
 
 #: apps/control/joystick.inc
-msgid "Release axes to their centre, then Capture."
+msgid "Release axes to their center, then Capture."
 msgstr "Rilasciare gli assi al centro, quindi Acquisisci."
 
 #: apps/control/joystick.inc
@@ -7021,7 +7603,7 @@ msgstr "Sintetizzatore FM"
 #: apps/control/midicustom.inc
 #, c-format
 msgid "Unavailable device (%u)"
-msgstr "Dispositivo non disponibile (%u)"
+msgstr "Periferica non disponibile (%u)"
 
 #: apps/control/midicustom.inc
 msgid "Single instrument"
@@ -7045,7 +7627,7 @@ msgstr "Strumento"
 
 #: apps/control/midicustom.inc
 msgid "Configure MIDI scheme"
-msgstr "Configura schema MIDI"
+msgstr "Configura combinazione MIDI"
 
 #: apps/control/midicustom.inc
 msgid "Channel"
@@ -7150,11 +7732,6 @@ msgstr "Tutti gli utenti"
 #: apps/control/midisf.inc
 msgid "Windows folder"
 msgstr "Cartella Windows"
-
-#: apps/control/midisf.inc
-#, c-format
-msgid "%u.%u MB"
-msgstr "%u,%u MB"
 
 #: apps/control/midisf.inc
 msgid "SoundFont"
@@ -7576,7 +8153,7 @@ msgstr "Rilascia"
 
 #: apps/control/network.inc
 msgid "Clients and bindings..."
-msgstr "Client e associazioni..."
+msgstr "Client e binding..."
 
 #: apps/control/network.inc
 msgid "Services..."
@@ -7635,8 +8212,36 @@ msgid "Blank scope uses DHCP option 47. The node type orders the lookup."
 msgstr "Un ambito vuoto usa l'opzione DHCP 47. Il tipo di nodo stabilisce l'ordine di ricerca."
 
 #: apps/control/network_admin.inc
+msgid "The NetWare password was changed."
+msgstr "La password NetWare è stata modificata."
+
+#: apps/control/network_admin.inc
+msgid "The server refused the old password, or does not accept the new one."
+msgstr "Il server ha rifiutato la vecchia password oppure non accetta quella nuova."
+
+#: apps/control/network_admin.inc
+msgid "No such NetWare server or user."
+msgstr "Server NetWare o utente inesistente."
+
+#: apps/control/network_admin.inc
+msgid "Service for NetWare Directory Services is not set up for this server or tree."
+msgstr "Servizi per NetWare Directory Services non è configurato per questo server o albero."
+
+#: apps/control/network_admin.inc
+msgid "The server does not accept encrypted passwords."
+msgstr "Il server non accetta password cifrate."
+
+#: apps/control/network_admin.inc
+msgid "The NetWare server did not answer."
+msgstr "Il server NetWare non ha risposto."
+
+#: apps/control/network_admin.inc
+msgid "The NetWare password could not be changed."
+msgstr "Impossibile modificare la password NetWare."
+
+#: apps/control/network_admin.inc
 msgid "Disconnect mapped and open network resources before changing bindings."
-msgstr "Disconnettere le risorse di rete connesse e aperte prima di modificare le associazioni."
+msgstr "Disconnettere le risorse di rete connesse e aperte prima di modificare i binding."
 
 #: apps/control/network_admin.inc
 msgid "The provider refused the current password or account."
@@ -7656,7 +8261,7 @@ msgstr "Risposta del provider ricevuta. Le password non vengono salvate."
 
 #: apps/control/network_admin.inc
 msgid "You must be an administrator to change clients, bindings or WINS."
-msgstr "Per modificare client, associazioni o WINS è necessario essere amministratori."
+msgstr "Per modificare client, binding o WINS è necessario essere amministratori."
 
 #: apps/control/network_admin.inc
 msgid "Provider configuration is current."
@@ -7681,6 +8286,14 @@ msgid "File and printer sharing for Microsoft Networks"
 msgstr "Condivisione file e stampanti per reti Microsoft"
 
 #: apps/control/network_admin.inc
+msgid "Client for NetWare Networks"
+msgstr "Client per reti NetWare"
+
+#: apps/control/network_admin.inc
+msgid "Service for NetWare Directory Services"
+msgstr "Servizi per NetWare Directory Services"
+
+#: apps/control/network_admin.inc
 msgid "No network components are installed."
 msgstr "Nessun componente di rete installato."
 
@@ -7690,7 +8303,7 @@ msgstr "Client per reti Microsoft consente di connettersi ad altri computer e se
 
 #: apps/control/network_admin.inc
 msgid "A network adapter is a hardware device that physically connects your computer to a network."
-msgstr "Una scheda di rete è un dispositivo hardware che collega fisicamente il computer a una rete."
+msgstr "Una scheda di rete è una periferica hardware che collega fisicamente il computer a una rete."
 
 #: apps/control/network_admin.inc
 msgid "IPX/SPX-compatible Protocol is used by NetWare networks and by many network games."
@@ -7699,6 +8312,14 @@ msgstr "Il protocollo compatibile IPX/SPX è utilizzato dalle reti NetWare e da 
 #: apps/control/network_admin.inc
 msgid "TCP/IP is the protocol you use to connect to the Internet and wide-area networks."
 msgstr "TCP/IP è il protocollo utilizzato per connettersi a Internet e alle reti geografiche."
+
+#: apps/control/network_admin.inc
+msgid "Client for NetWare Networks lets you connect to NetWare servers and use their files and print queues."
+msgstr "Il client per reti NetWare consente di collegarsi ai server NetWare e di usarne i file e le code di stampa."
+
+#: apps/control/network_admin.inc
+msgid "Service for NetWare Directory Services lets you log on to a NetWare Directory Services tree and use its objects by name."
+msgstr "Servizi per NetWare Directory Services consente di accedere a un albero NetWare Directory Services e di usarne gli oggetti per nome."
 
 #: apps/control/network_admin.inc
 msgid "File and printer sharing for Microsoft Networks gives you the ability to share your files or printers with other computers."
@@ -7717,8 +8338,8 @@ msgid "Primary Network Logon:"
 msgstr "Accesso primario alla rete:"
 
 #: apps/control/network_admin.inc
-msgid "Windows Logon"
-msgstr "Accesso a Windows"
+msgid "CiukiOS Logon"
+msgstr "Accesso a CiukiOS"
 
 #: apps/control/network_admin.inc
 msgid "WINS Configuration..."
@@ -7775,8 +8396,60 @@ msgid "Quick logon connects network drives when you first use them."
 msgstr "Con l'accesso rapido le unità di rete si connettono al primo utilizzo."
 
 #: apps/control/network_admin.inc
+msgid "Type a NetWare server name of 1 to 47 characters without spaces."
+msgstr "Digitare un nome di server NetWare da 1 a 47 caratteri senza spazi."
+
+#: apps/control/network_admin.inc
+msgid "Type a tree name of 1 to 32 characters without spaces."
+msgstr "Digitare un nome di albero da 1 a 32 caratteri senza spazi."
+
+#: apps/control/network_admin.inc
+msgid "Type a complete NDS name of at most 250 characters, for example OU=Sales.O=Acme."
+msgstr "Digitare un nome NDS completo di al massimo 250 caratteri, ad esempio OU=Vendite.O=Acme."
+
+#: apps/control/network_admin.inc
+msgid "The NetWare settings are not valid."
+msgstr "Le impostazioni NetWare non sono valide."
+
+#: apps/control/network_admin.inc
+msgid "Client for NetWare Networks Properties"
+msgstr "Proprietà - Client per reti NetWare"
+
+#: apps/control/network_admin.inc
+msgid "&Preferred server:"
+msgstr "&Server preferenziale:"
+
+#: apps/control/network_admin.inc
+msgid "First network &drive:"
+msgstr "&Prima unità di rete:"
+
+#: apps/control/network_admin.inc
+msgid "&Enable logon script processing"
+msgstr "&Abilita l'esecuzione degli script di accesso"
+
+#: apps/control/network_admin.inc
+msgid "The preferred server is the NetWare server you are logged on to. The first network drive is the first letter a logon script maps."
+msgstr "Il server preferenziale è il server NetWare al quale si effettua l'accesso. La prima unità di rete è la prima lettera che uno script di accesso assegna."
+
+#: apps/control/network_admin.inc
+msgid "Service for NetWare Directory Services Properties"
+msgstr "Proprietà - Servizi per NetWare Directory Services"
+
+#: apps/control/network_admin.inc
+msgid "Preferred &tree:"
+msgstr "&Struttura directory preferita:"
+
+#: apps/control/network_admin.inc
+msgid "&Workstation default context:"
+msgstr "Contesto predefinito della &workstation:"
+
+#: apps/control/network_admin.inc
+msgid "Names you type are completed with the default context, for example OU=Sales.O=Acme. Leave the tree empty to reach NetWare servers through their bindery only."
+msgstr "I nomi digitati vengono completati con il contesto predefinito, ad esempio OU=Vendite.O=Acme. Lasciare vuoto l'albero per raggiungere i server NetWare solo tramite il loro bindery."
+
+#: apps/control/network_admin.inc
 msgid "Bindings"
-msgstr "Associazioni"
+msgstr "Binding"
 
 #: apps/control/network_admin.inc
 #, c-format
@@ -7825,8 +8498,28 @@ msgid "Client for Microsoft Networks removed. Click Apply to save."
 msgstr "Client per reti Microsoft rimosso. Fare clic su Applica per salvare."
 
 #: apps/control/network_admin.inc
+msgid "Microsoft Networking"
+msgstr "Rete Microsoft"
+
+#: apps/control/network_admin.inc
+msgid "NetWare or compatible network"
+msgstr "Rete NetWare o compatibile"
+
+#: apps/control/network_admin.inc
+msgid "Network provider:"
+msgstr "Provider di rete:"
+
+#: apps/control/network_admin.inc
 msgid "Microsoft Network password (remote account)"
 msgstr "Password di Rete Microsoft (account remoto)"
+
+#: apps/control/network_admin.inc
+msgid "Tree or server:"
+msgstr "Albero o server:"
+
+#: apps/control/network_admin.inc
+msgid "NetWare server:"
+msgstr "Server NetWare:"
 
 #: apps/control/network_admin.inc apps/control/provider.inc
 msgid "Current password:"
@@ -7844,17 +8537,33 @@ msgstr "Conferma password:"
 msgid "Use 1 to 14 ASCII characters for this network password."
 msgstr "Usare da 1 a 14 caratteri ASCII per questa password di rete."
 
+#: apps/control/network_admin.inc
+msgid "Use 1 to 127 characters for this NetWare password."
+msgstr "Usare da 1 a 127 caratteri per questa password NetWare."
+
 #: apps/control/network_admin.inc apps/control/provider.inc
 msgid "Change Password"
 msgstr "Cambia password"
 
-#: apps/control/network_admin.inc
+#: apps/control/network_admin.inc apps/control/pccard.inc
 msgid "You must be an administrator to change these settings."
 msgstr "Per modificare queste impostazioni è necessario essere amministratori."
 
 #: apps/control/network_admin.inc
 msgid "Enter server, user and matching new passwords."
 msgstr "Immettere server, utente e nuove password corrispondenti."
+
+#: apps/control/network_admin.inc
+msgid "A password change is already in progress."
+msgstr "Una modifica della password è già in corso."
+
+#: apps/control/network_admin.inc
+msgid "Changing the NetWare password..."
+msgstr "Modifica della password NetWare in corso..."
+
+#: apps/control/network_admin.inc
+msgid "The NetWare client settings could not be saved."
+msgstr "Impossibile salvare le impostazioni del client NetWare."
 
 #: apps/control/network_io.inc
 msgid "DNS failed"
@@ -7962,6 +8671,136 @@ msgstr "Mostra di nuovo"
 #: apps/control/notifications.inc
 msgid "Right-click a notification to hide those of its application."
 msgstr "Fare clic con il pulsante destro su una notifica per nascondere quelle della sua applicazione."
+
+#: apps/control/pccard.inc
+msgid "The saved setting takes effect when the computer restarts."
+msgstr "L'impostazione salvata avrà effetto al riavvio del computer."
+
+#: apps/control/pccard.inc
+msgid "Card services shared memory"
+msgstr "Memoria condivisa dei Servizi schede PCMCIA"
+
+#: apps/control/pccard.inc
+msgid "&Automatic selection"
+msgstr "Selezione &automatica"
+
+#: apps/control/pccard.inc
+msgid "&Start:"
+msgstr "&Inizio:"
+
+#: apps/control/pccard.inc
+msgid "&End:"
+msgstr "&Fine:"
+
+#: apps/control/pccard.inc
+msgid "&Length:"
+msgstr "&Lunghezza:"
+
+#: apps/control/pccard.inc
+msgid "Addresses are hexadecimal. Change the Start address only if a PC Card is not recognized; the new setting takes effect after a restart."
+msgstr "Gli indirizzi sono esadecimali. Modificare l'indirizzo iniziale solo se una PC Card non viene riconosciuta; la nuova impostazione ha effetto dopo il riavvio."
+
+#: apps/control/pccard.inc
+msgid "&Disable PC card sound effects"
+msgstr "&Disattiva effetti sonori PC Card"
+
+#: apps/control/pccard.inc
+msgid "Enter Start and End as hexadecimal addresses on 4 KB boundaries, at or above 000C0000 (for example 000D0000 and 000DFFFF)."
+msgstr "Immettere Inizio e Fine come indirizzi esadecimali allineati a 4 KB, a partire da 000C0000 (ad esempio 000D0000 e 000DFFFF)."
+
+#: apps/control/pccard.inc
+msgid "The setting could not be saved."
+msgstr "Impossibile salvare l'impostazione."
+
+#: apps/control/pccard.inc
+#, c-format
+msgid "Socket %u"
+msgstr "Slot %u"
+
+#: apps/control/pccard.inc
+msgid "(Stopped: you may remove the card)"
+msgstr "(Disattivata: è possibile rimuovere la scheda)"
+
+#: apps/control/pccard.inc
+msgid "(Empty)"
+msgstr "(Vuoto)"
+
+#: apps/control/pccard.inc
+msgid "Stopped"
+msgstr "Disattivata"
+
+#: apps/control/pccard.inc
+msgctxt "PC Card status"
+msgid "Working"
+msgstr "Funzionante"
+
+#: apps/control/pccard.inc
+msgid "Driver loaded"
+msgstr "Driver caricato"
+
+#: apps/control/pccard.inc
+msgid "No driver"
+msgstr "Nessun driver"
+
+#: apps/control/pccard.inc
+msgid "PC Card status is unavailable."
+msgstr "Lo stato delle PC Card non è disponibile."
+
+#: apps/control/pccard.inc
+msgid "This computer has no PC Card sockets."
+msgstr "Questo computer non ha slot PCMCIA."
+
+#: apps/control/pccard.inc
+msgid "A PC Card was removed before it was stopped."
+msgstr "Una PC Card è stata rimossa prima di essere disattivata."
+
+#: apps/control/pccard.inc
+msgid "To remove a PC Card, select it in the list and click Stop."
+msgstr "Per rimuovere una PC Card, selezionarla nell'elenco e scegliere Disattiva."
+
+#: apps/control/pccard.inc
+msgid "Socket"
+msgstr "Slot"
+
+#: apps/control/pccard.inc
+msgid "Stop"
+msgstr "Disattiva"
+
+#: apps/control/pccard.inc
+msgid "Show &control on taskbar"
+msgstr "Mostra &controllo sulla barra delle applicazioni"
+
+#: apps/control/pccard.inc
+msgid "&Display warning if card is removed before it is stopped"
+msgstr "&Visualizza avviso se la scheda viene rimossa prima di essere disattivata"
+
+#: apps/control/pccard.inc
+msgid "Select a PC Card first."
+msgstr "Selezionare prima una PC Card."
+
+#: apps/control/pccard.inc
+msgid "You may safely remove this device."
+msgstr "È ora possibile rimuovere la periferica."
+
+#: apps/control/pccard.inc
+msgid "This card is already stopped. You may remove it."
+msgstr "Questa scheda è già disattivata. È possibile rimuoverla."
+
+#: apps/control/pccard.inc
+msgid "There is no card in this socket."
+msgstr "Nello slot non è presente alcuna scheda."
+
+#: apps/control/pccard.inc
+msgid "Only the logged-on user or an administrator can stop a PC Card."
+msgstr "Solo l'utente connesso o un amministratore può disattivare una PC Card."
+
+#: apps/control/pccard.inc
+msgid "The card did not stop in time. Close the programs that use it and try again."
+msgstr "La scheda non si è disattivata in tempo. Chiudere i programmi che la usano e riprovare."
+
+#: apps/control/pccard.inc
+msgid "The card could not be stopped."
+msgstr "Impossibile disattivare la scheda."
 
 #: apps/control/power.inc
 msgid "Stand by is not available: the kernel does not report it."
@@ -8134,11 +8973,11 @@ msgstr "Impostazioni per la combinazione %s"
 
 #: apps/control/power.inc
 msgid "Plugged in"
-msgstr "Alimentazione da rete"
+msgstr "Alimentazione da rete elettrica"
 
 #: apps/control/power.inc
 msgid "Running on batteries"
-msgstr "Alimentazione a batteria"
+msgstr "Alimentazione a batterie"
 
 #: apps/control/power.inc
 msgctxt "dialog:power schemes"
@@ -8148,28 +8987,28 @@ msgstr "Standb&y del sistema:"
 #: apps/control/power.inc
 msgctxt "dialog:power schemes"
 msgid "Turn off &monitor:"
-msgstr "Spegni &monitor:"
+msgstr "Spegni il &monitor:"
 
 #: apps/control/power.inc
 msgctxt "dialog:power schemes"
 msgid "Turn off hard d&isks:"
-msgstr "Spegni &dischi rigidi:"
+msgstr "&Disattiva i dischi rigidi:"
 
 #: apps/control/power.inc
 msgid "Low battery alarm"
-msgstr "Allarme batteria scarica"
+msgstr "Avviso livello di carica batterie basso"
 
 #: apps/control/power.inc
 msgid "Set off &low battery alarm when power level reaches:"
-msgstr "Attiva l'allarme di &batteria scarica al raggiungimento del livello:"
+msgstr "Attiva avviso &livello carica basso quando il livello è:"
 
 #: apps/control/power.inc
 msgid "Critical battery alarm"
-msgstr "Allarme batteria in esaurimento"
+msgstr "Avviso batterie quasi scariche"
 
 #: apps/control/power.inc
 msgid "Set off &critical battery alarm when power level reaches:"
-msgstr "Attiva l'allarme di batteria in &esaurimento al raggiungimento del livello:"
+msgstr "Attiva avviso &batterie quasi scariche quando il livello è:"
 
 #: apps/control/power.inc
 msgid "Show &details for each battery"
@@ -8720,7 +9559,7 @@ msgid "Components updated."
 msgstr "Componenti aggiornati."
 
 #: apps/control/setup_ui.inc
-msgid "Component changes cancelled. Choose Apply to try again."
+msgid "Component changes canceled. Choose Apply to try again."
 msgstr "Modifiche ai componenti annullate. Scegliere Applica per riprovare."
 
 #: apps/control/setup_ui.inc
@@ -8853,6 +9692,10 @@ msgid "Test and calibrate controllers."
 msgstr "Prova e calibra i controller."
 
 #: apps/control/taxonomy.inc
+msgid "Sockets, cards and safe removal."
+msgstr "Slot, schede e rimozione sicura."
+
+#: apps/control/taxonomy.inc
 msgid "Tools for seeing, hearing and input."
 msgstr "Strumenti di accesso facilitato."
 
@@ -8914,7 +9757,7 @@ msgstr "Informazioni e manutenzione."
 
 #: apps/control/taxonomy.inc
 msgid "Device status, resources and drivers."
-msgstr "Stato, risorse e driver dei dispositivi."
+msgstr "Stato, risorse e driver delle periferiche."
 
 #: apps/control/taxonomy.inc
 msgid "Installed drivers and resource use."
@@ -8930,7 +9773,7 @@ msgstr "Programmi per Web, posta e musica."
 
 #: apps/control/taxonomy.inc
 msgid "Guided accessibility setup."
-msgstr "Configurazione guidata di accessibilità."
+msgstr "Impostazione guidata Accesso facilitato."
 
 #: apps/control/taxonomy.inc
 msgid "Change the theme"
@@ -9049,8 +9892,8 @@ msgid "The change could not be confirmed. Refresh the user list before retrying.
 msgstr "Impossibile confermare la modifica. Aggiornare l'elenco utenti prima di riprovare."
 
 #: apps/control/users.inc
-msgid "Your Windows password was changed."
-msgstr "La password di Windows è stata modificata."
+msgid "Your CiukiOS password was changed."
+msgstr "La password di CiukiOS è stata modificata."
 
 #: apps/control/users.inc
 msgid "The user was created."
@@ -9093,8 +9936,8 @@ msgid "Delete user..."
 msgstr "Elimina utente..."
 
 #: apps/control/users.inc
-msgid "Change Windows password"
-msgstr "Cambia password di Windows"
+msgid "Change CiukiOS password"
+msgstr "Cambia password di CiukiOS"
 
 #: apps/control/users.inc
 msgid "Show logon at startup"

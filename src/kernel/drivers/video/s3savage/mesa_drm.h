@@ -4,6 +4,7 @@
 #ifndef CIUKI_MESA_DRM_H
 #define CIUKI_MESA_DRM_H
 #include <stdint.h>
+#include <stdbool.h>
 #include <stddef.h>
 struct mesa_drm;
 struct mesa_drm_host {
@@ -42,6 +43,9 @@ struct mesa_drm_host {
      * the command. */
     int (*plane)(void *,unsigned,int32_t,int32_t,int32_t,int32_t,int);
 };
+/* The faked-DMA buffer of Linux savage_bci.c (SAVAGE_FAKE_DMA_SIZE bytes:
+ * four pages of SAVAGE_DMA_PAGE_SIZE dwords). */
+#define MESA_DRM_DMA_WORDS 4096u
 struct mesa_drm_config {
     uint32_t chipset,width,height,color_bits,depth_bits;
     uint32_t heap_first,heap_bytes;
@@ -63,9 +67,56 @@ struct mesa_drm_config {
  * the refused command buffers whose emitted prefix reached the engine (as
  * Linux; the client goes on). draws counts vertex-buffer draws as upstream
  * dispatches them, once per clip rectangle. */
-struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial; };
+/* fx-q3cpu2: bounds counts the draws whose pixel bounds were computed for
+ * host.plane or a front-plane hook, bounds_skipped the draws that needed
+ * none (mesa_drm_set_plane_pending). */
+/* Round 2: vertex_bytes is the vertex data the command buffers named,
+ * vertex_skipped the leading part of it that was not copied because no
+ * draw of its command buffer named it (stage_copy). */
+/* fx-q3net2: host_buffers, flushes (and control starts) that took the
+ * host's faked-DMA buffer (mesa_drm_set_dma_buffer). */
+struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial,bounds,bounds_skipped,vertex_bytes,vertex_skipped,host_buffers; };
+/* fx-q3scanout (owner decision 2026-12-04; docs/validation/fx-q3scanout.md):
+ * the front-plane hooks of a host (mesa_drm_set_front), kept out of
+ * mesa_drm_host so its positional initializers stay valid. Both are called
+ * with the host's ctx; without them nothing changes. */
+struct mesa_drm_front_hooks {
+    /* The command buffer being verified writes the front plane with the 2D
+     * engine: a SAVAGE_CMD_SWAP (kind 2: its one box is the whole drawable;
+     * 1: any other boxes) or a SAVAGE_CMD_CLEAR with SAVAGE_FRONT (kind 0),
+     * called before any of its words is emitted. Kind 3 only tells the host
+     * that a draw renders into the private front plane with the 3D engine
+     * (the scanout is not named). The host of an exclusive
+     * full-screen client may answer a whole swap by naming the scanout as
+     * the front plane (mesa_drm_front_target), as upstream's swap writes the
+     * screen (Linux v6.1.100 savage_state.c savage_dispatch_swap,
+     * BCI_CMD_DEST_GBD); it proves the scanout again at every later call and
+     * may name the private plane again. 0, or an error that refuses the
+     * command. */
+    int (*front2d)(void *,int kind);
+    /* Required once front2d named the scanout: a
+     * draw is about to render into the front plane with the 3D engine, which
+     * needs a tiled destination (xf86-video-savage 2.3.9 savage_driver.c
+     * "Direct Rendering requires a tiled framebuffer"); the scanout is
+     * linear. The words upstream emitted so far have been handed to submit.
+     * The host copies the scanout into the private front plane, names it
+     * again (mesa_drm_front_target(m,0,0)) and keeps it for this client. 0,
+     * or an error that refuses the command. */
+    int (*front_leave)(void *);
+};
 struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *,const struct mesa_drm_config *);
 void mesa_drm_destroy(struct mesa_drm *);
+/* fx-q3scanout: the front plane SAVAGE_CMD_SWAP and SAVAGE_CMD_CLEAR write
+ * (drm_savage_private_t front_offset/front_bd, which upstream takes from the
+ * DDX: savage_bci.c savage_do_init_bci). bd != 0: the scanout at `offset`
+ * with the linear bitmap descriptor `bd` (the owner's presentation copy's
+ * destination words). bd == 0: the client's private front plane again
+ * (config.front, its tiled descriptor). Data only: no upstream code path
+ * changes. The 3D destination (DESTCTRL, targets_valid) and the client's
+ * layout never change. */
+void mesa_drm_front_target(struct mesa_drm *,uint32_t offset,uint32_t bd);
+void mesa_drm_set_front(struct mesa_drm *,const struct mesa_drm_front_hooks *);
+bool mesa_drm_front_scanout(const struct mesa_drm *);
 /* Private UAPI command argument after the outer transport has copied it and
  * replaced all client pointers with checked kernel buffers. */
 int mesa_drm_ioctl(struct mesa_drm *,unsigned,void *,size_t);
@@ -78,4 +129,56 @@ struct ciuki_drm_cmdbuf_ref;
 int mesa_drm_wire_control_ref(struct mesa_drm *,unsigned,unsigned,const struct ciuki_drm_cmdbuf_ref *,
     int (*)(void *,void *,uintptr_t,uint32_t),void *,uint32_t *);
 void mesa_drm_get_stats(const struct mesa_drm *,struct mesa_drm_stats *);
+/* fx-hlstep (diagnostic only, driver rule 1): what refused the last control.
+ * Mesa's savage driver ends the program on a refused command buffer
+ * (savageioctl.c savageFlushCmdBufLocked: "cmdbuf ioctl returned", exit),
+ * and Linux names the refusing check in the kernel log (DRM_ERROR); this is
+ * that text. One record per refused control, the first check that refused:
+ * - site/line: the function, upstream's (third_party/linux-savage-drm:
+ *   its DRM_ERROR, line = the line in that file) or the port's own check
+ *   (mesa_drm.c, line 0);
+ * - text: upstream's DRM_ERROR text, or the port's offending values;
+ * - at/header: the command being dispatched (index in 64-bit units and the
+ *   two words of its drm_savage_cmd_header_t: cmd, prim or global, skip or
+ *   count, count or start, start), at = UINT32_MAX before upstream's walk;
+ * - size, vb_size, vb_stride, nbox, prefix: the buffer (64-bit command
+ *   units, vertex bytes, stride in dwords, boxes, the skipped vertex prefix);
+ * - words: what the control handed to the engine before the refusal.
+ * count is the number of refused controls so far; 0 = none yet. */
+struct mesa_drm_refusal {
+    uint64_t count;
+    int error;
+    unsigned command,line;
+    const char *site;
+    char text[120];
+    uint32_t at,header[2];
+    uint32_t size,vb_size,vb_stride,nbox,prefix,words;
+};
+void mesa_drm_get_refusal(const struct mesa_drm *,struct mesa_drm_refusal *);
+/* fx-q3cpu2, optional companion of host.plane (a call of its own, so the
+ * positional host tables of the tests and of the owner stay as they are):
+ * pending(ctx, plane) is nonzero while a host.plane call naming that plane
+ * (CIUKI_DRM_FRONT, BACK or DEPTH) could still do something, i.e. while a
+ * page of it waits for its first use. Zero for every plane a draw touches
+ * (its colour target and, with zBufEn, the depth plane): the host.plane
+ * calls would return 0 without an effect, so the verifier does not compute
+ * the draw's pixel bounds for them (two float conversions per index of
+ * every draw; once the planes have been used, which a game's first frames
+ * do, nothing reads the result). Not set: host.plane is asked for every
+ * draw, as before. */
+void mesa_drm_set_plane_pending(struct mesa_drm *,int (*pending)(void *,unsigned));
+/* fx-q3net2, optional (kept out of mesa_drm_host so its positional
+ * initializers stay valid): the buffer (MESA_DRM_DMA_WORDS words) upstream
+ * writes its next faked-DMA words into, or NULL for the verifier's own.
+ * Asked with no word in the faked buffer: when a control starts and after
+ * every flush handed to submit/submit_more. A buffer the host keeps after a
+ * flush (lent to its queue, submitq.h drm_submitq_lend) is never returned
+ * again before every word of it was handed to the engine, so the words the
+ * engine reads are those the verifier wrote. */
+void mesa_drm_set_dma_buffer(struct mesa_drm *,uint32_t *(*buffer)(void *));
+
+/* Private diagnostic observer: only successful, fully staged/verified buffers.
+ * The callback must consume borrowed bytes before returning. */
+typedef void (*mesa_drm_capture_fn)(void *,const uint32_t [4],const void *,const void *,const void *,bool);
+void mesa_drm_set_capture(struct mesa_drm *,mesa_drm_capture_fn,void *);
 #endif

@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "l10n.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"   /* CIUKI_SIZEFMT_DECIMAL */
 /* PROPS_DIALOG: the printer's Properties over Page Setup. It needs an id of its own: the toolkit rebuilds a dialog of the same
  * kind and id in place instead of stacking it. */
 enum { PRINT_DIALOG=31000, PAGE_DIALOG, PRINT_NOTICE, PROPS_DIALOG };
@@ -32,7 +33,7 @@ enum { PI_OK, PI_CANCEL, PI_PRINTER, PI_NAME_L, PI_COPIES_L, PI_COPIES, PI_FILE_
 /* Page Setup and Printer Properties items (Properties adds the tab control as item 2 and moves the paper combo to 28). */
 enum { PG_SIZE=2, PG_WIDTH, PG_LANDSCAPE, PG_LEFT, PG_TOP, PG_RIGHT, PG_BOTTOM, PG_MESSAGE, PG_PORTRAIT, PG_ORIENT_G, PG_SIZE_L,
        PG_WIDTH_L, PG_HEIGHT_L, PG_HEIGHT, PG_MARGIN_G, PG_LEFT_L, PG_TOP_L, PG_RIGHT_L, PG_BOTTOM_L,
-       PG_NAME=21, PG_PORT, PG_DRIVER, PG_NAME_L, PG_PORT_L, PG_DRIVER_L, PG_PAPER=28, PG_NOTE, PG_GRAPHICS,
+       PG_NAME=21, PG_PORT, PG_DRIVER, PG_NAME_L, PG_PORT_L, PG_DRIVER_L, PG_SETUP, PG_PAPER=28, PG_NOTE, PG_GRAPHICS,
        PG_SOURCE, PG_SOURCE_L, PG_BUTTON, PG_COMMENT_L, PG_SAMPLE, PG_COUNT };
 #define PG_COMMENT PG_BUTTON   /* Printer Properties shows the Comment edit where Page Setup has the Printer button */
 static void notice(struct du_ui *u, const char *text)
@@ -49,6 +50,16 @@ static void discard(struct cp_ui *p)
         p->source[0]=0;
     }
 }
+const char *cp_error_text(int err)
+{
+    if(err==ENOTSUP)return _("This printer uses a Windows 98 printer driver that CiukiOS cannot run yet, so only raw data can be sent to it. Documents cannot be printed on it from programs.");
+    return ciuki_strerror(err);
+}
+/* The text of a failed init(): Windows' comdlg32 message (PD32_NO_DEVICES) when no printer is installed. */
+static const char *init_error(void)
+{
+    return errno==ENODEV ? _("Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Please install one and retry.") : ciuki_strerror(errno);
+}
 static int init(struct cp_ui *p)
 {
     int first=!p->initialized;
@@ -56,6 +67,8 @@ static int init(struct cp_ui *p)
     if (!p->config) p->config=malloc(sizeof(*p->config));
     if (!p->config) { errno=ENOMEM;return -1; }
     int e=cp_config_load(p->root,p->config);
+    /* Windows lets the user delete every printer: the dialogs then have nothing to speak for (continuation 19). */
+    if (!e && !cp_config_has_default(p->config)) { errno=ENODEV;e=-1; }
     if (!e && first) { if (!p->preset) p->page=p->config->printers[p->config->default_printer].page;p->initialized=1; }
     /* The extension record is optional: a missing or damaged one means "no comments, automatic source". */
     if (!e) {
@@ -115,8 +128,9 @@ static int metric(void)
 { return !strcmp(C_("page setup units","in"),"mm"); }
 static void length_text(char *out,size_t n,unsigned pt)
 {
-    if (metric()) { unsigned t=(unsigned)(((uint64_t)pt*254+36)/72);snprintf(out,n,"%u.%u",t/10,t%10); }
-    else { unsigned h=(unsigned)(((uint64_t)pt*100+36)/72);snprintf(out,n,"%u.%02u",h/100,h%100); }
+    /* The user's decimal separator, as Windows 98's Page Setup; length_value reads "." and ",". */
+    if (metric()) { unsigned t=(unsigned)(((uint64_t)pt*254+36)/72);snprintf(out,n,"%u%s%u",t/10,CIUKI_SIZEFMT_DECIMAL(),t%10); }
+    else { unsigned h=(unsigned)(((uint64_t)pt*100+36)/72);snprintf(out,n,"%u%s%02u",h/100,CIUKI_SIZEFMT_DECIMAL(),h%100); }
 }
 /* A length with an optional unit (in, ", mm, cm, pt); a bare number is in the regional unit. 1 and the points, or 0. */
 static int length_value(const char *text,unsigned *pt)
@@ -201,7 +215,11 @@ static void property_visible(struct du_ui *u)
     u->dialog.items[PG_NAME].hidden=u->dialog.items[PG_NAME_L].hidden=u->dialog.items[PG_NOTE].hidden=
         u->dialog.items[PG_COMMENT].hidden=u->dialog.items[PG_COMMENT_L].hidden=tab!=0;
     u->dialog.items[PG_PORT].hidden=u->dialog.items[PG_PORT_L].hidden=u->dialog.items[PG_DRIVER].hidden=u->dialog.items[PG_DRIVER_L].hidden=tab!=1;
-    u->dialog.items[PG_GRAPHICS].hidden=tab!=3;u->dirty=1;
+    u->dialog.items[PG_GRAPHICS].hidden=tab!=3;
+    /* fx-pointprint c30: Set&up... beside the driver on the Details page, for a printer bound to a Windows driver. */
+    const struct cp_ui *p=u->dialog.accept_ctx;
+    u->dialog.items[PG_SETUP].hidden=tab!=1 || !p || !p->setup_shown;
+    u->dirty=1;
 }
 /* ---- Print dialog state ----------------------------------------------------------------------------------------------- */
 static int copies_value(const struct du_ui *u)
@@ -279,6 +297,9 @@ static void page_changed(struct du_ui *u,const struct du_event *event,void *arg)
     struct cp_ui *p=arg;
     if(properties_open(p) && event->id==-32002){property_visible(u);return;}
     unsigned paper=properties_open(p)?PG_PAPER:PG_SIZE;
+    if(properties_open(p) && (event->type==DU_EV_CHANGE || event->type==DU_EV_SELECT) &&
+       (event->id==-32000-(int)paper || event->id==-32000-(int)PG_WIDTH || event->id==-32000-(int)PG_HEIGHT))
+        p->prop_paper_explicit=1;
     if(event->id==-32000-(int)paper && (event->type==DU_EV_CHANGE || event->type==DU_EV_SELECT)){
         int selected=u->dialog.items[paper].value;static const unsigned sizes[][2]={{612,792},{612,1008},{595,842}};
         if(selected>=0 && selected<3){
@@ -295,6 +316,16 @@ static void page_dialog(struct cp_ui *,struct du_ui *,int,int);
 static int page_event(struct du_ui *u,const struct du_event *event)
 {
     struct cp_ui *p=u->dialog.accept_ctx;
+    if(properties_open(p) && event->id==-32000-(int)PG_SETUP && event->type==DU_EV_ACTIVATE){
+        /* fx-pointprint c30: the driver's own dialog, run by the caller; the button waits for its end (cp_ui_driver_setup_done). */
+        if(p->driver_setup && p->setup_shown && !p->setup_running){
+            int e=p->driver_setup(p->driver_setup_ctx,p->printer);
+            if(e)du_set_text(&u->dialog.items[PG_MESSAGE],cp_error_text(-e));
+            else{p->setup_running=1;u->dialog.items[PG_SETUP].disabled=1;du_set_text(&u->dialog.items[PG_MESSAGE],_("The printer driver's setup is open."));}
+            u->dirty=1;
+        }
+        return 1;
+    }
     if(p->active==2 && event->id==-32000-(int)PG_BUTTON && event->type==DU_EV_ACTIVATE){
         /* Page Setup's Printer button: the Properties of the printer this page is for, over Page Setup. They are stored
          * when accepted (cp_ui_event); Cancel leaves everything. */
@@ -338,6 +369,7 @@ static int print_accept(struct du_ui *u,int button,void *arg)
             if(d->items[PG_DRIVER].value==CP_PCL && !pcl_paper_ok(page.width,page.height))goto invalid;
             snprintf(printer->name,sizeof(printer->name),"%s",name);snprintf(printer->port,sizeof(printer->port),"%s",port);
             printer->driver=(unsigned)d->items[PG_DRIVER].value;printer->page=page;
+            if(p->prop_paper_explicit)printer->present&=~CP_PAPER_AUTO;
             snprintf(p->prop_comment,sizeof(p->prop_comment),"%s",comment);p->prop_source=(unsigned)source;
         }else{p->source_explicit=1;p->paper_source=(unsigned)source;}
     }else{
@@ -367,6 +399,7 @@ invalid:
 }
 static void page_dialog(struct cp_ui *p,struct du_ui *u,int properties,int id)
 {
+    if(properties)p->prop_paper_explicit=0;
     box(u,id,properties?_("Printer Properties"):_("Page Setup"),properties?376:340);
     /* The tab strip of Printer Properties takes the top of the dialog: the paper controls start 40 below. */
     int oy=properties?40:0;
@@ -419,6 +452,10 @@ static void page_dialog(struct cp_ui *p,struct du_ui *u,int properties,int id)
         label(u,PG_NOTE,_("Documents are kept on this computer until the printer is ready."),22,146,430);
         const char *graphics=device->driver==CP_TEXT?_("Text printer: characters only"):device->driver==CP_PCL?_("PCL 5: monochrome output"):_("PostScript: color output");
         label(u,PG_GRAPHICS,graphics,22,82,430);
+        struct cp_binding bound;
+        p->setup_shown=p->driver_setup && !cp_binding_get(p->root,p->printer,device->name,&bound);
+        struct du_widget *setup=field(u,PG_SETUP,DU_BUTTON,C_("dialog:page setup", "Set&up..."),115);position(u,PG_SETUP,370,115,95,24);
+        setup->disabled=p->setup_running;
         u->dialog.count=PG_COUNT;position(u,PG_MESSAGE,12,330,450,18);u->dialog.on_key=property_key;property_visible(u);
     }else{
         /* Page Setup's Printer button: the properties of the printer this page is for (PSD_DISABLEPRINTER off). */
@@ -428,16 +465,44 @@ static void page_dialog(struct cp_ui *p,struct du_ui *u,int properties,int id)
         for(unsigned i=PG_NAME;i<PG_COUNT;i++)if(i!=PG_BUTTON && i!=PG_SAMPLE && i!=PG_SOURCE && i!=PG_SOURCE_L)u->dialog.items[i].hidden=1;   /* the Properties-only slots stay empty */
     }
 }
+void cp_ui_driver_setup_done(struct cp_ui *p,struct du_ui *u,int result,int error)
+{
+    p->setup_running=0;
+    int open=properties_open(p) && (du_dialog_id(u)==PAGE_DIALOG || du_dialog_id(u)==PROPS_DIALOG) && p->printer<CP_PRINTERS;
+    if(!open)return;
+    struct du_dialog *d=&u->dialog;d->items[PG_SETUP].disabled=0;
+    if(result==1){
+        /* The driver's new orientation and paper become the printer's page in this dialog (stored with OK, as the others). */
+        static uint8_t dm[CP_DEVMODE_MAX];size_t n=0;
+        struct cp_page page=p->page;page_fields(d,&page);
+        if(!cp_devmode_get(p->root,p->printer,p->config->printers[p->printer].name,dm,sizeof(dm),&n) && cp_devmode_page(dm,n,&page)){
+            char text[24];
+            length_text(text,sizeof(text),page.width);du_set_text(&d->items[PG_WIDTH],text);
+            length_text(text,sizeof(text),page.height);du_set_text(&d->items[PG_HEIGHT],text);
+            d->items[PG_LANDSCAPE].value=(int)page.landscape;d->items[PG_PORTRAIT].value=!page.landscape;
+            int paper=page.width==612 && page.height==792?0:page.width==612 && page.height==1008?1:page.width==595 && page.height==842?2:3;
+            d->items[PG_PAPER].value=d->items[PG_SIZE].value=paper;
+        }
+        du_set_text(&d->items[PG_MESSAGE],_("The printer driver's settings were saved."));
+    }else if(result==2)du_set_text(&d->items[PG_MESSAGE],"");
+    else{
+        char text[160];snprintf(text,sizeof(text),_("The printer driver's setup failed: %s"),cp_error_text(error));
+        du_set_text(&d->items[PG_MESSAGE],text);
+    }
+    u->dirty=1;
+}
 void cp_ui_setup(struct cp_ui *p,struct du_ui *u)
 {
     if(p->active || p->job.started)return;
-    if(init(p)){notice(u,ciuki_strerror(errno));return;}
+    if(init(p)){notice(u,init_error());return;}
     page_dialog(p,u,0,PAGE_DIALOG);p->active=2;
 }
 void cp_ui_properties(struct cp_ui *p,struct du_ui *u,unsigned printer)
 {
     if(p->active || p->job.started)return;
-    if(init(p) || printer>=CP_PRINTERS || !p->config->printers[printer].present){notice(u,_("The printer is not available."));return;}
+    int failed=init(p);
+    if(failed){notice(u,init_error());return;}
+    if(printer>=CP_PRINTERS || !p->config->printers[printer].present){notice(u,_("The printer is not available."));return;}
     p->printer=printer;p->page=p->config->printers[printer].page;p->result=0;
     page_dialog(p,u,1,PAGE_DIALOG);p->active=4;
 }
@@ -469,7 +534,7 @@ static int print_event(struct du_ui *u,const struct du_event *event)
 }
 static void print_dialog(struct cp_ui *p,struct du_ui *u)
 {
-    if(init(p)){discard(p);notice(u,ciuki_strerror(errno));return;}
+    if(init(p)){discard(p);notice(u,init_error());return;}
     unsigned selected=p->printer<CP_PRINTERS?p->printer:p->config->default_printer;
     box(u,PRINT_DIALOG,C_("dialog:print", "Print"),352);du_set_text(&u->dialog.items[0],C_("dialog:print", "&Print"));
     field(u,PI_PRINTER_G,DU_GROUP,_("Printer"),26);position(u,PI_PRINTER_G,12,26,456,134);
@@ -617,7 +682,7 @@ int cp_ui_event(struct cp_ui *p,struct du_ui *u,const struct du_event *e)
         }
         int error=errno;
         p->release(p->document);p->document=NULL;p->render=NULL;p->release=NULL;
-        if(failed) { discard(p);notice(u,ciuki_strerror(error));return 1; }
+        if(failed) { discard(p);notice(u,cp_error_text(error));return 1; }
     } else if (p->formatted) { /* prepare on the UI owner; the worker only writes */
         cp_doc_free(&p->doc);
         int pr;
@@ -629,7 +694,7 @@ int cp_ui_event(struct cp_ui *p,struct du_ui *u,const struct du_event *e)
         if (pr) { discard(p);notice(u,pr==-ENOMEM?_("Not enough memory to print."):_("The document could not be prepared for printing."));return 1; }
     }
     int r=du_job_start_ui(&p->job,submit,p,u);
-    if (r) { discard(p);notice(u,ciuki_strerror(-r)); }
+    if (r) { discard(p);notice(u,cp_error_text(-r)); }
     return 1;
 }
 void cp_ui_poll(struct cp_ui *p,struct du_ui *u)
@@ -637,7 +702,7 @@ void cp_ui_poll(struct cp_ui *p,struct du_ui *u)
     if (!du_job_ready(&p->job) || u->dialog.kind) return;
     du_job_finish(&p->job);discard(p);
     char text[128];
-    if (p->result<0) snprintf(text,sizeof(text),_("The document could not be queued: %s"),ciuki_strerror(p->error));
+    if (p->result<0) snprintf(text,sizeof(text),_("The document could not be queued: %s"),cp_error_text(p->error));
     else snprintf(text,sizeof(text),_("Document queued as job %d. Open Printers to view or cancel it."),p->result);
     notice(u,text);
 }

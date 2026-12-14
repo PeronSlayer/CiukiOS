@@ -107,7 +107,8 @@ static void fill_info(struct ciuki_drm_info *info,const struct gpuhist_s3v_3d *s
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=S3V_DRM_DRIVER_ID,.chipset=S3V_DRM_CHIPSET,
         .generation=model.generation,.width=d3d_mode_w,.height=d3d_mode_h,.color_bits=16,.depth_bits=16,
         .heap_first=l->back,.heap_bytes=end-l->back,.front=0,.back=l->back,.depth=l->depth,.color_pitch=pitch,
-        .depth_pitch=pitch,.texture=l->texture,.texture_bytes=l->texture_bytes,.aperture_pitch=buffers};
+        .depth_pitch=pitch,.texture=l->texture,.texture_bytes=l->texture_bytes,.aperture_pitch=buffers,
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE}; /* fx-d3d89 round 3: the owner serves PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE) */
 }
 
 /* One verified transaction on the owner's providers (pin, verify the staged copy, unpin), then the chip
@@ -247,7 +248,7 @@ static int present_s3v(void *p,const struct fb_device *fb,uint32_t plane) {
 }
 #define D3D_PRESENT_PLANE(p,fb,plane) present_s3v(p,fb,plane)
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.generation=model.generation};
+    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.bpp=d3d_native_color_bits(),.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     int e=family_window_exchange(a,&lease);
     if(e<=0) return e;
@@ -302,4 +303,9 @@ static void s3v_cleanup(void) {
 #define D3D_REJECTED ((unsigned)model.gpu.refusals+(model.gpu.chip->error?1u:0u))
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.triangles
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): ViRGE (S3V_DRM_CHIPSET, CHIP_VRAM). */
+#define D3D_PCI_VENDOR 0x5333u
+#define D3D_PCI_DEVICE S3V_DRM_CHIPSET
+#define D3D_VRAM_BYTES CHIP_VRAM
+#define D3D_ADAPTER_NAME "S3 Graphics 86c325 ViRGE"
 #include "mesa_common.inc"

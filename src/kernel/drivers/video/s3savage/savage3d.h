@@ -37,6 +37,9 @@ int savage3d_mesa_shadow(struct savage3d_device *,volatile uint32_t *page,uint32
 /* fx-q3cpu round 6: savage2d_shadow_disable in the same section. */
 int savage3d_mesa_shadow_off(struct savage3d_device *,const char *reason);
 int savage3d_mesa_poll(struct savage3d_device *);
+/* fx-q3submit: hands the engine the deferred words that fit, without a
+ * wait (savage3d.c). 1 while words still wait, 0, or the fault's error. */
+int savage3d_mesa_drain(struct savage3d_device *);
 int savage3d_mesa_guards(struct savage3d_device *,const struct mesa_drm_config *,bool);
 int savage3d_mesa_guards_sample(struct savage3d_device *,const struct mesa_drm_config *);
 int savage3d_mesa_pixel(struct savage3d_device *,const struct mesa_drm_config *,unsigned,uint32_t *);
@@ -47,6 +50,41 @@ int savage3d_mesa_present(struct savage3d_device *,const struct mesa_drm_config 
 /* CIUKI_DRM_PRESENT_PLANE: the same copy from the named drawable plane
  * (CIUKI_DRM_FRONT or CIUKI_DRM_BACK); neither plane is written. */
 int savage3d_mesa_present_plane(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *,uint32_t);
+/* fx-q3scanout (owner decision 2026-12-04, docs/validation/fx-q3scanout.md):
+ * the front buffer of an exclusive full-screen client is the scanout, as
+ * upstream's is the screen (Linux v6.1.100 savage_state.c
+ * savage_dispatch_swap writes BCI_CMD_DEST_GBD; xf86-video-savage 2.3.9
+ * savage_accel.c 1322 frontOffset = pScrn->fbOffset). SAVAGE_CMD_SWAP then
+ * copies back plane -> scanout and the lease's presentation copies nothing.
+ * savage3d_mesa_scanout_front: the proof, repeated at every swap, and the
+ * destination words: the lease, generation and pixel layout of the
+ * presentation copy (scanout_valid), a client of exactly the mode's size, a
+ * linear mapped scanout, and the retained ring Mesa's stream goes through.
+ * 0 with the offset and descriptor (the presentation copy's PBD words),
+ * -EOPNOTSUPP otherwise (nothing touched). */
+int savage3d_mesa_scanout_front(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *,
+                                uint32_t *offset,uint32_t *bd);
+/* savage3d_mesa_queue / _queue_more for words that write the scanout (a swap
+ * or front clear of such a client): the batch is the engine's visible one
+ * (savage2d.h drm_visible: hang range, the desktop's CPU presents) and, once
+ * fenced, the presentation ticket. */
+int savage3d_mesa_queue_scanout(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned,bool fence);
+/* The lease's presentation of such a client: the ordering, the wait for the
+ * swap before the last one and the guard samples of savage3d_mesa_present
+ * (with present_overlap off on the SuperSavage: its barrier, as before),
+ * and no copy (the frame's swap wrote the scanout). */
+int savage3d_mesa_publish(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *);
+/* The scanout's pixels copied into the private front plane (queued behind
+ * everything submitted, fenced): the client's 3D engine is about to render
+ * into its front buffer, which must be the tiled plane again. The words are
+ * the owner's capture (savage3d.c capture) with the Mesa plane's descriptor. */
+int savage3d_mesa_capture(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *);
+/* CPU access to the front buffer of such a client (CIUKI_DRM_READ/UPLOAD of
+ * CIUKI_DRM_FRONT): the scanout's linear rows after the engine's barrier,
+ * `first`/`bytes` as savage3d_mesa_transfer (the plane's rows of width
+ * pixels). */
+int savage3d_mesa_transfer_scanout(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *,
+                                   uint32_t first,void *data,uint32_t bytes,bool write);
 /* fx-glwindow: the plane into a window's visible boxes; returns after the copy completed. */
 struct render3d_window;
 int savage3d_mesa_present_window(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *,uint32_t,
@@ -299,6 +337,18 @@ struct savage3d_device {
      * as Mesa 7.11.2 savageSwapBuffers waits for lastSwap
      * (savageioctl.c:460-461): one frame in flight, never a drain. */
     uint64_t present_ticket;
+    /* fx-q3scanout: the presentation ticket before the last fenced scanout
+     * batch (the swap of the frame before; savage3d_mesa_publish waits for
+     * it alone), and the counters of the records: swaps whose destination
+     * was the scanout, presentations without a copy, scanout -> private
+     * front copies. */
+    uint64_t present_previous;
+    uint64_t scanout_swaps, publishes, front_captures;
+    /* fx-q3scanout: a batch that writes the whole visible scanout was named
+     * (drm_visible raised) or the CPU wrote the scanout inside the claim; the
+     * owner's park/leave tells the lease's software pointer once
+     * (render3d.h fbdev_render3d_scanout_written) and clears it. */
+    bool scanout_written;
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1), set by the
      * owner at each Mesa open. Off: the synchronous presentation of before. */
     bool present_overlap;
@@ -351,6 +401,12 @@ struct savage3d_device {
      * write-combined heap alias (savage3d_device.write_block), and word by word. */
     uint64_t texture_wc_bytes, texture_uc_bytes;
     uint64_t slice_started, readback_until;
+    /* fx-savprobe: completed qualification CPU windows (at most 128 reads
+     * or writes) whose wall time reached 1 ms, and the longest of them;
+     * evidence, not a refusal (savage3d.c cpu_window). */
+    uint32_t late_windows;
+    uint64_t late_window_us;
+    bool window_refused;   /* fx-savprobe3: a CPU window refused at SAVAGE3D_PROBE_PHASE_US (time the probe did not run) */
     uint32_t failed_phase, expected, actual, guard_offset;
     /* fx-t30: the sampled pixel a full-size/attachment comparison refused
      * (T23 img30: 15:0, a centre exactly on the hypotenuse of triangle 0). */
@@ -430,10 +486,6 @@ void savage3d_desktop_presented(uint32_t);
  * entry, never by name from built-in code. */
 struct display_3d_report;
 void savage3d_qualification_report(struct display_3d_report *);
-/* fx-q3cpu round 8: the shadow=1 status area's fallback edit of
- * display3d.cfg (shadow one notch down, 1 -> auto, the other keys kept);
- * owner.c calls it weakly. */
-int savage3d_area_fallback_edit(struct savage2d *, char settings[96]);
 int savage3d_owner_stop(struct savage2d *);
 /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 2): the attempt
  * ENDs (AGP heap, shadow page) a Mesa client's clean close owed while it ran

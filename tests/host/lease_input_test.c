@@ -492,6 +492,51 @@ static void test_merge(void)
     printf("lease input: PASS fx-phantomclick merge (USB release with a quiet stick, sync loss under a USB hold)\n");
 }
 
+/* fx-hlmenu4 round 4 (review F2): an absolute pointer (USB tablet) is not
+ * routed, so the desktop and the tracker follow it while the route's
+ * position stays where it was armed. From its first motion the route no
+ * longer gives its position to the tracker's publications
+ * (lease_input_route_position false), until the next arm; a relative mouse
+ * on the route keeps the route's position (boot-151 fix). */
+static void test_absolute_route(void)
+{
+    struct input_event e;
+    reset_native(); lease_input_disarm("reset"); drain_native();
+    desktop_proc = (struct process){ .pid = 7, .state = PROC_LIVE, .personality = PROC_NATIVE };
+    game_proc = (struct process){ .pid = 28, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    struct ciuki_input_lease s = arm_state(0);
+    int32_t x = -1, y = -1;
+    CHECK(!lease_input_route_position(&x, &y));
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    /* relative motion: the route carries the pointer (the boot-151 path) */
+    packet(5, 0, false);
+    CHECK(lease_input_route_position(&x, &y) && x > 400 && y == 300);
+    int32_t routed_x = x;
+    /* the tablet moves: its event goes to the desktop, the route's position is not the pointer's */
+    unsigned pending = native_pending();
+    input_usb_event(INPUT_POINTER_ABS, 0, (int32_t)(16384u | 49152u << 16), 73, 30);
+    CHECK(native_pending() == pending + 1);
+    CHECK(input_read(&e) && e.type == INPUT_POINTER_ABS && e.value == (int32_t)(16384u | 49152u << 16));
+    x = y = -1;
+    CHECK(!lease_input_route_position(&x, &y) && x == -1 && y == -1);
+    /* relative motion of a second device still goes to the program; the
+     * publication keeps the desktop's position for the rest of this arm */
+    packet(1, 0, false);
+    CHECK(!lease_input_route_position(&x, &y) && x == -1);
+    /* a renewal of the same holder keeps it; a new arm starts clean */
+    s = arm_state(0); CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(!lease_input_route_position(&x, &y));
+    lease_input_disarm("test");
+    CHECK(!lease_input_route_position(&x, &y));
+    s = arm_state(0); CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(lease_input_route_position(&x, &y) && x == 400 && y == 300);
+    lease_input_disarm("test"); drain_native();
+    while (read_lease(&game_proc) > 0) ;
+    printf("lease input: PASS fx-hlmenu4 round 4 absolute pointer (a tablet's motion during the route ends the "
+           "route's position for publications until the next arm; relative mice keep it; routed x was %d)\n",
+           (int)routed_x);
+}
+
 /* q3vid (trial log a92b2aa0, Quake III on the Savage): the route was refused
  * with EBUSY for the whole game ("[desktop] lease ... route=refused:-16")
  * because the native driver's present lease counted as a full screen. */
@@ -534,12 +579,13 @@ static void test_gamekeys_lease(void)
     /* W held through the revoke; the desktop reads nothing meanwhile. */
     key_transition(native_storage, 0x11, true, 1);
     for (unsigned i = 0; i < 10; i++) key_transition(native_storage, 0x11, true, 2 + i);
-    keyboard_byte(native_storage, 0x00, 20);   /* set-2 overrun: W forgotten, RESYNC queued */
+    keyboard_byte(native_storage, 0x00, 20);   /* set-2 overrun: W's key-up queued, mouse route intact */
+    CHECK(lease.armed && lease.holder == 90);
     key_transition(native_storage, 0x11, true, 21);   /* still held: a fresh press */
     lease_input_disarm("revoke");
     struct ciuki_input_lease off = { .size = sizeof(off), .width = 800, .height = 600 };
     CHECK(!lease_input_route(&desktop_proc, &off) && !(off.flags & CIUKI_INPUT_LEASE_ARM));
-    CHECK(strstr(last_log, "[input] lease keys holder=90 presses=2 releases=0 repeats=10 coalesced=9 held=1 "
+    CHECK(strstr(last_log, "[input] lease keys holder=90 presses=2 releases=1 repeats=10 coalesced=9 held=1 "
                            "overruns=1 resyncs=1 overflow=0 forgotten=1"));
     /* The desktop reads the whole lease afterwards, in order. */
     struct input_event e; unsigned keys = 0, resyncs = 0, folded = 0;
@@ -547,7 +593,7 @@ static void test_gamekeys_lease(void)
         if (e.type == INPUT_RESYNC) resyncs++;
         if (e.type == INPUT_KEY) { keys++; if (e.value == 2) folded = e.repeats; }
     }
-    CHECK(keys == 3 && resyncs == 1 && folded == 9);
+    CHECK(keys == 4 && !resyncs && folded == 9);
     key_transition(native_storage, 0x11, false, 30); drain_native();
     /* A second lease ended by the desktop, one balanced tap: no record due
      * twice, nothing held. */
@@ -1503,6 +1549,35 @@ static void test_ps2_ring_full(void)
            "merged queue at the worker's turns with no further input; the ring entry they used to be is refused)\n");
 }
 
+/* Boot 164's retained route, with the old cursor outside the menu mode. */
+static void test_hlmenu5_geometry(void)
+{
+    phantom_setup(0);(void)desktop_disarm();drain_native();
+    struct ciuki_input_lease s=arm_state(CIUKI_INPUT_LEASE_COVER);
+    s.width=1024;s.height=768;s.x=1000;s.y=700;s.window=76;
+    CHECK(!lease_input_route(&desktop_proc,&s));
+    s=arm_state(CIUKI_INPUT_LEASE_COVER);
+    s.width=640;s.height=480;s.window=77;
+    CHECK(!lease_input_route(&desktop_proc,&s));
+    printf("TRACE fx-hlmenu5 input renewal position=%d,%d screen=%dx%d\n",s.x,s.y,s.width,s.height);
+    CHECK(s.x==639 && s.y==479);
+    CHECK(lease_input_divert(INPUT_BTN,INPUT_LEFT,1,g_ticks));
+    CHECK(lease_input_divert(INPUT_BTN,INPUT_LEFT,0,g_ticks));
+    int n=read_lease(&game_proc);CHECK(n==3);
+    if(n==3) {
+        CHECK(user_events[0].type==CIUKI_INPUT_MOTION && !user_events[0].code &&
+              user_events[0].value==639 && user_events[0].value2==479 && user_events[0].generation==77);
+        CHECK(user_events[1].type==CIUKI_INPUT_BUTTON && user_events[1].value==1);
+        CHECK(user_events[2].type==CIUKI_INPUT_BUTTON && user_events[2].value==0);
+        CHECK(user_events[0].sequence<user_events[1].sequence && user_events[1].sequence<user_events[2].sequence);
+    }
+    CHECK(!native_pending());
+    CHECK(!lease_input_route(&desktop_proc,&s));
+    CHECK(read_lease(&game_proc)==-EAGAIN); /* an ordinary renewal invents no move or button */
+    lease_input_disarm("geometry-end");
+    puts("lease input: PASS fx-hlmenu5 geometry: shrink queues the clamped position before a click with no hardware motion");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1520,6 +1595,8 @@ int main(void)
     test_wormsmouse();
     test_wormsmouse_sclat();
     test_wormsmouse_copy_stats();
+    test_absolute_route();   /* fx-hlmenu4 round 4 */
+    test_hlmenu5_geometry();
     printf("lease input: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

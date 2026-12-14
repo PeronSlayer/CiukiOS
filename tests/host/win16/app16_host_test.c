@@ -456,6 +456,19 @@ CALLBACK(40) CALLBACK(41) CALLBACK(42) CALLBACK(43) CALLBACK(44) CALLBACK(45) CA
 CALLBACK(48) CALLBACK(49) CALLBACK(50) CALLBACK(51) CALLBACK(52) CALLBACK(53) CALLBACK(54) CALLBACK(55)
 CALLBACK(56) CALLBACK(57) CALLBACK(58) CALLBACK(59) CALLBACK(60) CALLBACK(61) CALLBACK(62) CALLBACK(63)
 static const WNDPROC entries[]={cb0,cb1,cb2,cb3,cb4,cb5,cb6,cb7,cb8,cb9,cb10,cb11,cb12,cb13,cb14,cb15,cb16,cb17,cb18,cb19,cb20,cb21,cb22,cb23,cb24,cb25,cb26,cb27,cb28,cb29,cb30,cb31,cb32,cb33,cb34,cb35,cb36,cb37,cb38,cb39,cb40,cb41,cb42,cb43,cb44,cb45,cb46,cb47,cb48,cb49,cb50,cb51,cb52,cb53,cb54,cb55,cb56,cb57,cb58,cb59,cb60,cb61,cb62,cb63};
+/* fx-pointprint c34: Win16 MSGBOXCALLBACK entries (W16UI_PROC_HELP), stdcall with the HELPINFO pointer as USER32's
+ * message box calls lpfnMsgBoxCallback; the production conversion (procedures.c w16ui_help16) enters the 16-bit procedure,
+ * as procedures.c relay_help does. */
+static struct {uint32_t proc;uint16_t instance;uint8_t live;} help_slots[8];
+static void help_invoke(unsigned n,void *info) {
+    if(!help_slots[n].live || !info)return;
+    if(!w16ui_help16(&active->ui,help_slots[n].proc,help_slots[n].instance,(const HELPINFO *)info))
+        fprintf(stderr,"help callback failed %u %s\n",active->ui.error,active->ui.reason?active->ui.reason:"");
+}
+#define HELPCB(n) static void W32API hb##n(void *i){help_invoke(n,i);}
+HELPCB(0) HELPCB(1) HELPCB(2) HELPCB(3) HELPCB(4) HELPCB(5) HELPCB(6) HELPCB(7)
+#undef HELPCB
+static void (W32API *const help_entries[])(void *)={hb0,hb1,hb2,hb3,hb4,hb5,hb6,hb7};
 static unsigned stub_relays;
 static int callback_typed(void *p,uint32_t proc,uint16_t inst,unsigned kind,uintptr_t *out) {
     /* fx-accmisc: the production factory (procedures.c w16ui_runtime_make_callback_as)
@@ -469,6 +482,11 @@ static int callback_typed(void *p,uint32_t proc,uint16_t inst,unsigned kind,uint
     if(b->stubs && w16_stubs_lookup(b->stubs,(uint16_t)(proc>>16),(uint16_t)proc)>=0) {
         stub_relays++;printf("APP16_STUB_RELAY proc=%08x kind=%u\n",(unsigned)proc,kind);
     }
+    if(kind==W16UI_PROC_HELP) {
+        unsigned n=0;while(n<8 && help_slots[n].live)n++;
+        assert(n<8);help_slots[n].proc=proc;help_slots[n].instance=inst;help_slots[n].live=1;
+        printf("APP16_HELP_CALLBACK proc=%08x\n",(unsigned)proc);*out=(uintptr_t)help_entries[n];return 1;
+    }
     unsigned slot=0;
     /* fx-inst-win16: slots are released by revoke_callback (an installer creates and destroys many dialogs). */
     while(slot<64 && callback_live[slot])slot++;
@@ -476,7 +494,8 @@ static int callback_typed(void *p,uint32_t proc,uint16_t inst,unsigned kind,uint
     callbacks[slot].proc=proc;callbacks[slot].instance=inst;callbacks[slot].kind=kind;*out=(uintptr_t)entries[slot];return 1;
 }
 static int callback(void *p,uint32_t proc,uint16_t inst,uintptr_t *out){return callback_typed(p,proc,inst,W16UI_PROC_WINDOW,out);}
-static void revoke_callback(void *p,uintptr_t entry){(void)p;for(unsigned n=0;n<64;n++)if((uintptr_t)entries[n]==entry)callback_live[n]=0;}
+static void revoke_callback(void *p,uintptr_t entry){(void)p;for(unsigned n=0;n<64;n++)if((uintptr_t)entries[n]==entry)callback_live[n]=0;
+    for(unsigned n=0;n<8;n++)if((uintptr_t)help_entries[n]==entry)help_slots[n].live=0;}
 unsigned W32API GetWindowsDirectoryA(char *,unsigned),GetSystemDirectoryA(char *,unsigned);
 unsigned W32API GetProfileIntA(const char *,const char *,int);
 BOOL W32API WriteProfileStringA(const char *,const char *,const char *);
@@ -511,6 +530,36 @@ static int W32API message_box(HWND owner,const char *text,const char *caption,un
      * IDRETRY (4), MB_ABORTRETRYIGNORE IDABORT (3), the others IDOK (1). An answer of 1 to a Yes/No question is
      * neither (InstallShield 3's "Do you wish to resume installing?" took it as "no" and ended the setup). */
     switch(style&15u){case 3:case 4:return 6;case 5:return 4;case 2:return 3;default:return 1;}
+}
+/* fx-pointprint c34: a Win16 MessageBoxIndirect (USER.827) runs USER32's real box; the operator presses F1 on the focused
+ * default button (a WM_KEYDOWN VK_F1 to it: DefWindowProc's WM_HELP, the box's help event, its lpfnMsgBoxCallback) and
+ * then takes OK. */
+extern int W32API MessageBoxIndirectA(const void *);
+DWORD W32API GetCurrentThreadId(void);
+static HWND help_box;
+static intptr_t W32API help_box_cbt(int code,WPARAM wp,LPARAM lp) {
+    (void)lp;
+    if(code==9 /* HCBT_SETFOCUS */ && wp && !help_box) {
+        HWND box=GetParent((HWND)wp);char klass[16]="";
+        if(box)GetClassNameA(box,klass,sizeof klass);
+        if(!strcmp(klass,"#32770") && GetDlgItem(box,0xffff)) {
+            help_box=box;
+            PostMessageA((HWND)wp,WM_KEYDOWN,0x70 /* VK_F1 */,0x003b0001);
+            PostMessageA(box,WM_COMMAND,IDOK,0);
+        }
+    }
+    return 0;
+}
+static int W32API message_box_indirect(const void *params) {
+    struct {UINT size;HWND owner;HINSTANCE instance;const char *text,*caption;} head;
+    memcpy(&head,params,sizeof head);
+    printf("APP16_MESSAGEBOXINDIRECT %s: %s\n",head.caption?head.caption:"",head.text?head.text:"");
+    help_box=0;
+    HANDLE hook=SetWindowsHookExA(5 /* WH_CBT */,help_box_cbt,0,GetCurrentThreadId());
+    assert(hook);
+    int r=MessageBoxIndirectA(params);
+    assert(UnhookWindowsHookEx(hook) && help_box && !IsWindow(help_box));
+    return r;
 }
 static int W32API save_dialog(struct open_dialog *d) {assert(d->max_file>13);strcpy(d->file,"C:\\CIUKI.TXT");return 1;}
 struct print_dialog {uint32_t size;HWND owner;HANDLE mode,names;HDC dc;uint32_t flags;uint16_t from,to,min,max,copies;HINSTANCE instance;intptr_t data;uintptr_t hook,setup;const char *print_name,*setup_name;HANDLE print_template,setup_template;};
@@ -819,7 +868,7 @@ static uintptr_t resolve(void *p,const char *module,const char *name) {
         return (uintptr_t)proc;
     }
     static const struct {const char *name;uintptr_t address;} functions[]={
-        {"ShellExecuteA",(uintptr_t)shell_execute},{"GetFileTitleA",(uintptr_t)file_title},{"GetSaveFileNameA",(uintptr_t)save_dialog},{"MessageBoxA",(uintptr_t)message_box},EXPORT(IsDBCSLeadByte),EXPORT(GetOEMCP),EXPORT(CharToOemBuffA),EXPORT(OemToCharBuffA),EXPORT(OemKeyScan),EXPORT(VkKeyScanA),
+        {"ShellExecuteA",(uintptr_t)shell_execute},{"GetFileTitleA",(uintptr_t)file_title},{"GetSaveFileNameA",(uintptr_t)save_dialog},{"MessageBoxA",(uintptr_t)message_box},{"MessageBoxIndirectA",(uintptr_t)message_box_indirect},EXPORT(IsDBCSLeadByte),EXPORT(GetOEMCP),EXPORT(CharToOemBuffA),EXPORT(OemToCharBuffA),EXPORT(OemKeyScan),EXPORT(VkKeyScanA),
         EXPORT(GetKeyboardType),EXPORT(MapVirtualKeyA),EXPORT(GetKeyNameTextA),EXPORT(ToAscii),EXPORT(MessageBeep),EXPORT(CreateIconFromResourceEx),EXPORT(DestroyIcon),EXPORT(SetWindowLongA),EXPORT(GetWindowLongA),{"PrintDlgA",(uintptr_t)print_dialog},
         EXPORT(GetWindowsDirectoryA),EXPORT(GetSystemDirectoryA),EXPORT(GetTickCount),
         EXPORT(GetProfileIntA),EXPORT(WriteProfileStringA),EXPORT(WritePrivateProfileStringA),

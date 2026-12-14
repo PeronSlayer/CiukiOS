@@ -190,8 +190,18 @@ static struct files_background *fc_background(const struct fm_vfs *fs, const cha
     return b;
 }
 /* Publication: the list draws the published folder's background. */
+/* fx-explorerperf round 3: every listing publishes the folder's background (desktop.ini), also an unchanged one; the
+ * list is repainted only when it changed (a revalidated 4,000-row folder repainted its whole list for nothing). */
+static int background_same(const struct files_background *x, const struct files_background *y)
+{
+    if (!x || !y) return x == y;
+    return x->width == y->width && x->height == y->height && x->text_set == y->text_set && x->text == y->text &&
+           (!x->pixels) == (!y->pixels) && (!x->pixels || !memcmp(x->pixels, y->pixels, (size_t)x->width * (size_t)x->height * 4u));
+}
 static void background_publish(struct files_app *a, struct files_background *b)
 {
+    /* the same picture: the one shown stays (the list widget keeps its data pointer: nothing to repaint) */
+    if (background_same(a->background, b)) { background_free(b); return; }
     background_free(a->background); a->background=b;
     W(a,W_LIST)->data=b ? &b->view : NULL;
     du_invalidate(a->ui,W(a,W_LIST)->box);
@@ -228,7 +238,7 @@ static int customize_write(struct files_app *a, const char *folder, const char *
         uint32_t keep=meta.attributes&(CIUKI_ATTR_HIDDEN|CIUKI_ATTR_ARCHIVE);
         e=a->set_attributes(folder,keep|(empty ? 0u : CIUKI_ATTR_READONLY));
     }
-    if (!e) du_file_icons_invalidate();
+    if (!e) du_file_icons_invalidate_path(folder);   /* fx-explorerperf round 2: this folder's icon only (SHCNE_UPDATEITEM) */
     return e;
 }
 static int customize_accept(struct du_ui *u, int button, void *ctx)
@@ -239,7 +249,7 @@ static int customize_accept(struct du_ui *u, int button, void *ctx)
     const char *icon=button==2 ? "" : d->items[CF_ICON].text, *index=button==2 ? "" : d->items[CF_INDEX].text;
     char *end; unsigned long v;
     /* fx-nestdlg: errors in a message box owned by Customize this Folder. */
-    if (color[0] && ((v=strtoul(color,&end,0)), end==color || *end || v>0xffffffu)) { d->focus=CF_COLOR; return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Type the text colour as 0x00BBGGRR, or leave it empty.")); }
+    if (color[0] && ((v=strtoul(color,&end,0)), end==color || *end || v>0xffffffu)) { d->focus=CF_COLOR; return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Type the text color as 0x00BBGGRR, or leave it empty.")); }
     if (index[0] && (strtol(index,&end,10), *end)) { d->focus=CF_INDEX; return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The icon index is a number.")); }
     for (const char *s[]={image,icon,NULL},**p=s;*p;p++) for (const unsigned char *c=(const unsigned char *)*p;*c;c++) if (*c<32)
         return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The path contains a character that is not allowed."));
@@ -275,7 +285,7 @@ static void customize_folder(struct files_app *a, const char *image)
     bin_control(a,CF_LABEL,DU_LABEL,_("&Background picture:"),16,36,w-32,20);
     bin_control(a,CF_IMAGE,DU_EDIT,current,16,56,w-32-104,24);
     bin_control(a,CF_BROWSE,DU_BUTTON,_("Bro&wse..."),w-16-96,56,96,24);
-    bin_control(a,CF_LABEL+1,DU_LABEL,_("Icon caption &colour (0x00BBGGRR, empty for the default):"),16,88,w-32,20);
+    bin_control(a,CF_LABEL+1,DU_LABEL,_("Icon caption &color (0x00BBGGRR, empty for the default):"),16,88,w-32,20);
     bin_control(a,CF_COLOR,DU_EDIT,color,16,108,140,24);
     bin_control(a,CF_LABEL+2,DU_LABEL,_("Folder &icon (an .ico, .exe or .dll file) and its index:"),16,140,w-32,20);
     bin_control(a,CF_ICON,DU_EDIT,icon,16,160,w-32-84,24);

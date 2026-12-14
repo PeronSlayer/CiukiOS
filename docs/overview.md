@@ -80,7 +80,7 @@ network, 3D and DOS campaigns provide additional image-specific evidence.
 | F7 3D | OpenGL with software fallback and guarded device backends; Direct3D through wined3d | Software OpenGL and the Mesa/DRM ports of the families listed in the hardware support list are implemented; functional bring-up and supported states determine acceleration, with configuration-specific qualification still required |
 | F8 Native ports (optional) | Native ports where useful | Optional later work |
 
-Details and gates: [Roadmap](../Roadmap.md).
+Details and gates: [Roadmap](roadmap.md).
 
 ## What the 1.0.0 beta implements
 

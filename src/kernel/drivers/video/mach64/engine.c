@@ -33,14 +33,29 @@ int m64_idle_proof(struct m64_engine *s)
     if (!e) drain(s);
     return e;
 }
+/* fx-e500vid: packed 24 bpp (8-8-8, the Armada E500 BIOS's 1024x768 mode
+ * 118h) is a 2D format too. xf86-video-mach64 6.9.7 draws it with the engine
+ * at 8 bpp and every x and width tripled (atipreinit.c XModifier =
+ * bitsPerPixel / UnitOf(bitsPerPixel) = 3; atimach64accel.c DST_24_ROT_EN
+ * with DST_24_ROT = (x / 4) % 6 for fills, copies and patterns; atimach64.c
+ * DST_PITCH = displayWidth * XModifier / 8, so the byte pitch / 8 must fit
+ * the 10-bit field; atipreinit.c maxPitch ATIMach64MaxX / XModifier). The
+ * CRTC pitch stays in 8-pixel units (pitchInc XModifier * 64 * 8 bits). */
 bool m64_format(const struct fb_device *d)
 {
-    return d && d->present && d->mapped && d->width>=16 && d->height>=16 &&
-        d->width<=2048 && d->height<=2048 &&
-        ((d->bpp==16 && d->red_size==5 && d->red_pos==11 && d->green_size==6 && d->green_pos==5 && d->blue_size==5 && !d->blue_pos) ||
-         (d->bpp==32 && d->red_size==8 && d->red_pos==16 && d->green_size==8 && d->green_pos==8 && d->blue_size==8 && !d->blue_pos)) &&
-        d->pitch>=d->width*(d->bpp/8u) && !(d->pitch%((d->bpp/8u)*8u)) &&
-        d->pitch/((d->bpp/8u)*8u)<=1023 && (uint64_t)d->pitch*d->height<=d->size;
+    if (!d || !d->present || !d->mapped || d->width<16 || d->height<16 || d->width>2048 || d->height>2048) return false;
+    bool rgb565=d->bpp==16 && d->red_size==5 && d->red_pos==11 && d->green_size==6 && d->green_pos==5 && d->blue_size==5 && !d->blue_pos;
+    bool rgb888=d->red_size==8 && d->red_pos==16 && d->green_size==8 && d->green_pos==8 && d->blue_size==8 && !d->blue_pos;
+    if (!rgb565 && !((d->bpp==32 || d->bpp==24) && rgb888)) return false;
+    unsigned bytes=d->bpp/8u;
+    if (d->pitch<d->width*bytes || d->pitch%(bytes*8u) || d->pitch/(bytes*8u)>1023 || (uint64_t)d->pitch*d->height>d->size) return false;
+    return d->bpp!=24 || d->pitch/8u<=1023; /* the engine's 8 bpp DST_PITCH */
+}
+/* The 3D transports (the setup engine and the Mesa 7.11.2 mach64 driver)
+ * render 16 or 32 bpp only; 24 bpp stays a 2D format. */
+bool m64_format_3d(const struct fb_device *d)
+{
+    return m64_format(d) && d->bpp!=24;
 }
 void m64_attach(struct m64_engine *s,const struct fb_device *d,const struct m64_io *io,uint8_t *cursor,uint32_t offset)
 {
@@ -102,6 +117,7 @@ int m64_dri_restore(struct m64_engine *s,uint32_t bus_cntl)
 static int blit_rects(struct m64_engine *s,uint32_t offset,uint32_t pitch,const uint32_t (*rect)[6],unsigned count)
 {
     if (!s->active || s->quarantined || !s->dri_sync) return -EIO;
+    if (s->fb.bpp==24) return -EOPNOTSUPP; /* fx-e500vid: no 3D present at 24 bpp (unrotated blit) */
     if (!pitch || (pitch&7u) || (offset&7u) || pitch/8u>1023) return -EOPNOTSUPP;
     for (unsigned i=0;i<count;i++) {
         const uint32_t *r=rect[i];

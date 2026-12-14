@@ -94,7 +94,8 @@ static const struct drm_driver nouveau_test_driver={.id = CM_NOUVEAU_DRIVER_ID, 
     .present_plane = present_plane, .present_window = present_window};
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     open_sequence_note(a); /* fx-i740 round 6 */
-    struct fb_device fb={.width=640,.height=480,.generation=model.generation};
+    /* fx-d3d89 round 4: the screen at the depth the client opens with (drm.c refuses another drawable depth at OPEN). */
+    struct fb_device fb={.width=640,.height=480,.bpp=32,.generation=model.generation};
     int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
     if (window_model_request(a, &fb, &window_result)) return window_result;
     int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);

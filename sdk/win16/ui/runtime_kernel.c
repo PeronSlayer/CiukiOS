@@ -83,6 +83,9 @@ int w16ui_runtime_kernel(void *opaque,unsigned ordinal,const uint32_t *a,uint32_
     case 188:error=w16_sel_get_limit(b->selectors,a[0],out);break;
     case 189:error=w16_sel_set_limit(b->selectors,a[0],a[1]);*out=error?0:a[0];break;
     case 191:case 192:error=w16_global_page_lock(b->globals,a[0],ordinal==191,&h);*out=h;break;
+    /* fx-pointprint c31: KERNEL.230/231 GlobalSmartPageLock/Unlock (Wine 10.0 krnl386.exe16.spec: GlobalPageLock16 and
+     * GlobalPageUnlock16), imported by Windows 98's DIBENG.DLL. */
+    case 230:case 231:error=w16_global_page_lock(b->globals,a[0],ordinal==230,&h);*out=h;break;
     case 196:error=w16_sel_access_rights(b->selectors,a[0],a[1],a[2],&h);*out=h;break;
     case 197:case 198:error=w16_global_fix(b->globals,a[0],ordinal==197);break;
     case 206:error=w16_sel_alloc_array(b->selectors,a[0],owner,&h);*out=h;break;

@@ -163,12 +163,13 @@ class SettingsSave2Tests(unittest.TestCase):
             self.assertIn("ss_session_path(path, sizeof(path))", body, path)
             self.assertNotRegex(body, r"(fopen|open|rename)\(SS_PATH", path)
             self.assertNotIn("SS_PATH \".", body, path)
-        # Wallpaper cache: the build-seeded machine frames are read only; the
-        # session's worker never persists a frame or journal (wallpaper_io.c).
+        # Runtime cache belongs to the persistent profile, never machine settings.
         wall = text("apps/desktop/wallpaper_io.c")
-        self.assertIn("if (!w && dir && !make_directory(dir)", wall)
-        self.assertIn("if (!w) cache_promote(dir,name);", wall)
-        self.assertEqual(len(re.findall(r"write_atomic\(", wall)), 3)  # definition, journal, synchronous seed only
+        self.assertIn('desk_personal_path(out,512,"wallpaper-cache")', wall)
+        self.assertIn('if (!w && dir)', wall)  # synchronous seed writer
+        self.assertLess(wall.index('if (w->notify) w->notify(w->notify_ctx);'),
+                        wall.index('wall_activity(w,"cache-persist")'))
+
 
 
 if __name__ == "__main__":

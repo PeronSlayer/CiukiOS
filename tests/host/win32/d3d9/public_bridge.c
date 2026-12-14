@@ -23,13 +23,16 @@ extern void d3d_native_check_draw(int), d3d_native_check_flip(unsigned,int), d3d
 extern void d3d_native_public_teardown(int);
 extern unsigned d3d_mode_w, d3d_mode_h;
 extern int d3d_windowed;
+extern int d3d_native_window_rendering(void); /* fx-d3d89 */
 extern void (*d3d_calloc_hook)(void);
 const struct dd_backend dd_native_backend = {0};
 void dd_native_start(void) {}
 void dd_native_stop(void) {}
 void dd_native_frame_release(void) {}
-DDRESULT dd_native_exclusive_window(uintptr_t h,BOOL c) {(void)h;(void)c;return 0;}
+DDRESULT dd_native_exclusive_window(uintptr_t h,BOOL c, BOOL band) {(void)h; (void)band;(void)c;return 0;}
 DDRESULT dd_native_fullscreen_window(uintptr_t h,DWORD w,DWORD y) {(void)h;(void)w;(void)y;return 0;}
+void dd_native_exclusive_end(uintptr_t o,uintptr_t h,BOOL c) {(void)o;(void)h;(void)c;}
+void dd_native_exclusive_primary(uintptr_t h) { (void)h; }
 DDRESULT dd_native_window_mode(uintptr_t h,DWORD w,DWORD y) {(void)h;(void)w;(void)y;return 0;}
 BOOL dd_native_window_live(uintptr_t h) {return !!h;}
 void dd_native_record_modes(DWORD g,DWORD f,DWORD w,DWORD h,DWORD b,DWORD n,DWORD s)
@@ -329,13 +332,16 @@ void public_presentation(void) {
   OK(Q(root,&dd_direct3d_iids[3],&d3d));
   static const DDGUID hal={0x84e63de0,0x46aa,0x11cf,{0x81,0x6f,0,0,0xc0,0x20,0x15,0x6e}};
   DDRESULT created=M(d3d,4,DDRESULT (*)(DD *,const DDGUID *,DD *,void **))(d3d,&hal,target,(void **)&device);
-  if (d3d_windowed && d3d_native_color_bits()==16) {
+  /* fx-d3d89: a windowed device is refused only where the family does not
+   * render windows (mesa_common.inc d3d_native_window_rendering; Savage at
+   * 16 bpp too since fx-gpuhist round 22/25, opengl32 gl_module_window16). */
+  if (d3d_windowed && !d3d_native_window_rendering()) {
     assert(created<0 && !device);
     R(root); R(d3d); R(texture); R(target); R(primary);
     assert(!dd_devices && !dd_bytes && !dd_private_bytes && !current.active);
     assert(test_allocations==allocations && test_bytes==bytes && d3d_display_changes==changes);
     d3d_native_no_gpu_client(); dd_wine_proc=saved;
-    puts("PASS public Wine presentation: 16-bit window device refused, unchanged display and no GPU client");
+    puts("PASS public Wine presentation: window device refused without windowed rendering, unchanged display and no GPU client");
     return;
   }
   OK(created);

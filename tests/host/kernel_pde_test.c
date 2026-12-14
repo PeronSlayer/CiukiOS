@@ -62,6 +62,14 @@ static uint32_t mtrr_split;
 static uint32_t fbwc_base, fbwc_bytes;
 bool mtrr_framebuffer_covers(uint32_t phys, uint32_t bytes)
 { return fbwc_bytes && phys >= fbwc_base && (uint64_t)phys + bytes <= (uint64_t)fbwc_base + fbwc_bytes; }
+/* fx-patwc: mtrr.c mtrr_wc_covers, the framebuffer's range or a device
+ * pair's WC range (as a test sets it; 0 bytes: none). */
+static uint32_t devwc_base, devwc_bytes;
+bool mtrr_wc_covers(uint32_t phys, uint32_t bytes)
+{
+    return mtrr_framebuffer_covers(phys, bytes) ||
+        (devwc_bytes && phys >= devwc_base && (uint64_t)phys + bytes <= (uint64_t)devwc_base + devwc_bytes);
+}
 bool mtrr_range_uniform(uint32_t base, uint32_t size)
 { return !mtrr_split || mtrr_split + LARGE_PAGE_TEST <= base || base + size <= mtrr_split; }
 static uint32_t test_ro_start, test_ro_end;    /* kernel VAs of the read-only image */
@@ -503,6 +511,25 @@ static void ioremap_tests(void)
     CHECK(st2.ioremap_pages == 0 && st2.vmap_pages == 0);
     for (uint32_t p = 0; p < VMAP_PAGES / 32; p++) CHECK(vmap_used[p] == 0);
     CHECK(!vmm_direct_caching(MIB(41), 1, 0));
+    /* fx-patwc: no PAT WC (no PAT, or the PAT-erratum CPUs, where
+     * mtrr_pat_write_combining is false): UC- (PCD), reported WC only under
+     * a WC MTRR the kernel holds, a device pair (arch_phys_wc_add, Voodoo)
+     * as well as the framebuffer's; partly outside it, UC. With the PAT,
+     * the same range is PAT WC (PWT) whatever the MTRRs. */
+    pat_available = false;
+    devwc_base = bar + MIB(64); devwc_bytes = MIB(16);
+    char *d = vmm_ioremap(bar + MIB(65), 8192, VMM_CACHE_WC, &applied);
+    CHECK(d && applied == VMM_CACHE_WC && (vmm_kernel_pte((uint32_t)(uintptr_t)d) & (PTE_PCD | PTE_PWT)) == PTE_PCD);
+    char *d2 = vmm_ioremap(bar + MIB(80) - 4096, 8192, VMM_CACHE_WC, &applied);
+    CHECK(d2 && applied == VMM_CACHE_UC && (vmm_kernel_pte((uint32_t)(uintptr_t)d2) & (PTE_PCD | PTE_PWT)) == PTE_PCD);
+    char *d3 = vmm_ioremap(bar + MIB(66), 4096, VMM_CACHE_UC, &applied);   /* uncached stays uncached */
+    CHECK(d3 && applied == VMM_CACHE_UC);
+    vmm_iounmap(d, 8192); vmm_iounmap(d2, 8192); vmm_iounmap(d3, 4096);
+    pat_available = true;
+    char *d4 = vmm_ioremap(bar + MIB(70), 4096, VMM_CACHE_WC, &applied);
+    CHECK(d4 && applied == VMM_CACHE_WC && (vmm_kernel_pte((uint32_t)(uintptr_t)d4) & (PTE_PCD | PTE_PWT)) == PTE_PWT);
+    vmm_iounmap(d4, 4096);
+    devwc_base = devwc_bytes = 0;
     fbwc_base = fbwc_bytes = 0;
     g_cpu_pse = g_cpu_pge = false; mtrr_split = 0; test_ro_start = test_ro_end = 0;
 }

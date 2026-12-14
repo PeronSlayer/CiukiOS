@@ -37,6 +37,23 @@ class DeskOpenTests(unittest.TestCase):
             for marker in ("launched window", "launch zoom", "About", "placeholder", "drag across a closing window"):
                 self.assertIn("PASS fx-deskopen " + marker, result.stdout)
             self.assertIn("PASS fx-animfluid reveal", result.stdout)
+            self.assertIn("PASS fx-uiperf round 4 unpublished first paint:", result.stdout)
+            # fx-animoff: window changes without animation, raises, drags and a
+            # lost screen within the refresh budget; the stress has no stale pixel.
+            for marker in ("1280x1024 open:", "1024x768 close:", "1280x1024 raise B over A (animations off)",
+                           "1024x768 drag of the focused window", "1280x1024 screen lost at rest (display repaint, animations off)",
+                           "stress seed 8 1280x1024 animations off",
+                           # round 2: what a close or minimise uncovers (ship review findings 1-3)
+                           "1280x1024 close over ten windows:", "1024x768 minimise over ten windows:",
+                           "1024x768 close over two windows side by side:", "1280x1024 drag beside a minimise over ten small windows",
+                           "1024x768 minimise over two windows side by side at 400 ns a pixel"):
+                self.assertIn("PASS fx-animoff " + marker, result.stdout)
+            # fx-ptdesk: one stalled frame of a lease-end repair no longer
+            # throttles the rest of it (acc-indexed-ddraw-640 lost-2), and
+            # each repair writes its record.
+            self.assertEqual(result.stdout.count("PASS fx-ptdesk "), 12, result.stdout[-4000:])
+            self.assertNotIn("FAIL fx-ptdesk ", result.stdout)
+            self.assertIn("[desktop] repair done=1 ", result.stderr)
 
     def test_area_selftest_window_figures(self):
         parent = ROOT / "build/host"

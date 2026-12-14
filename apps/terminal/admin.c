@@ -300,7 +300,7 @@ static int cmd_shutdown(struct terminal *t, int n, char **a)
         time_t start = t->host.now ? t->host.now(t->host.ctx) : time(NULL);
         for (;;) {
             if (t->host.pump) t->host.pump(t->host.ctx);
-            if (t->interrupted || t->quit) { term_write(t, _("The shutdown was cancelled.\n")); audit(t, "shutdown cancelled"); return -EINTR; }   /* l10n-ignore */
+            if (t->interrupted || t->quit) { term_write(t, _("The shutdown was canceled.\n")); audit(t, "shutdown cancelled"); return -EINTR; }   /* l10n-ignore */
             time_t now = t->host.now ? t->host.now(t->host.ctx) : time(NULL);
             if (now - start >= (time_t)delay) break;
             struct timespec pause = {.tv_sec = 0, .tv_nsec = 50000000}; nanosleep(&pause, NULL);

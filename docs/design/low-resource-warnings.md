@@ -31,15 +31,23 @@ Implementation decisions:
 - Read cached FAT space counts every 10 seconds on the existing media worker;
   never traverse directories or count clusters in the shell. Ignore unknown,
   counting, removable, optical and invalid samples. C: and non-removable FAT
-  mounts qualify, including the paging volume. The kernel uses a preallocated
-  pagefile, so no growing-swap disk threshold is invented.
+  mounts qualify, including the paging volume. No growing-swap disk
+  threshold is invented: the pagefile grows in 16 MiB extents only while
+  the volume keeps max(16 MiB, 5 %) free (`docs/design/boot-memory.md`).
 - Warn once on entering low space and once on entering full space. Rearm low
   space after recovery by max(1 MiB, 10% of the threshold); rearm full space
   after 1 MiB is free. This is the directive's crossing/hysteresis policy,
   deliberately different from Windows 98's once-per-session allocation notice.
 - Use the existing ledger pressure latch and low/high normal-zone watermarks.
   Commit headroom at or below the low watermark is critical; rearm only above
-  high with physical pressure cleared. Expose reclaim episodes/stalls with
+  high with physical pressure cleared. fx-commitwait: the record's
+  `commit_available_pages` is the ledger headroom plus the pages the
+  pagefile can still grow by (`pager_growable_pages`), because Windows 98's
+  swap file is dynamic (Resource Kit chapter 26). A commit that only needs
+  the swap file to grow waits for it and is not "out of memory". Round 2:
+  the growable part is counted only once the volume's free count is final;
+  while FAT still counts its free clusters after mount it is 0, so an early
+  low-commit state is reported. Expose reclaim episodes/stalls with
   the sample; do not infer pressure from faults or change memory limits.
 - Add a version-4, exact-size read-only call-76 inventory record containing
   ledger headroom, normal-zone free pages, watermarks, pressure and reclaim

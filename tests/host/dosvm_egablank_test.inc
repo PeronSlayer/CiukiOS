@@ -78,16 +78,26 @@ static void egb_mode_bits(void)
 {
     egb_shift = (uint8_t)((fs_card.gc[5] >> 5) & 3); egb_graphics = fs_card.gc[6] & 1;
 }
-/* The adapter and the model agree after every transfer. */
-static void egb_same(const struct dosvm *v)
+/* The adapter and the model agree after every transfer: registers, DAC and
+ * indexes always. fx-egavideo: a service that touches no video memory
+ * (dosvm_fullscreen.c service_memory_free) reads no plane page, so the
+ * planes the guest drew stay on the adapter alone (still recorded) until a
+ * memory service or the return reads them; egb_same also compares planes
+ * and latches. */
+static void egb_same_registers(const struct dosvm *v)
 {
     const cvga_state *m = &v->vga, *c = &fs_card;
     CHECK(c->misc == m->misc && !memcmp(c->seq, m->seq, sizeof(c->seq)) && !memcmp(c->gc, m->gc, sizeof(c->gc)));
     CHECK(!memcmp(c->crtc, m->crtc, sizeof(c->crtc)) && !memcmp(c->attr, m->attr, sizeof(c->attr)));
     CHECK(!memcmp(c->dac, m->dac, sizeof(c->dac)) && c->dac_mask == m->dac_mask);
-    CHECK(!memcmp(c->plane, m->plane, sizeof(c->plane)) && !memcmp(c->latch, m->latch, sizeof(c->latch)));
     CHECK(c->attr_index == m->attr_index && c->seq_index == m->seq_index &&
           c->gc_index == m->gc_index && c->crtc_index == m->crtc_index);
+}
+static void egb_same(const struct dosvm *v)
+{
+    const cvga_state *m = &v->vga, *c = &fs_card;
+    egb_same_registers(v);
+    CHECK(!memcmp(c->plane, m->plane, sizeof(c->plane)) && !memcmp(c->latch, m->latch, sizeof(c->latch)));
 }
 /* One INT 10h of the guest while it owns the adapter, measured. */
 static void egb_int10(struct dosvm *v, const char *what, unsigned ax, unsigned bx, unsigned cx, unsigned dx)
@@ -157,7 +167,7 @@ static void test_egablank(void)
         EGB_CYCLES(!egb_writes);                       /* no reload of planes */
         CHECK(fs_card.crtc[12] == (page ? 0x20 : 0) && fs_card.crtc[13] == 0);
         uint8_t active = 0xFF; CHECK(!dosvm_read(v, 0x462, &active, 1) && active == page);
-        egb_same(v);
+        egb_same_registers(v);
     }
     puts("PASS fx-egablank flip: AH=05h page flips in full-screen mode 0Dh keep the display at every adapter cycle, write no plane byte, adapter equals model");
 
@@ -166,14 +176,14 @@ static void test_egablank(void)
     for (unsigned i = 0; i < 16; i++) {
         egb_int10(v, "fade-out", 0x1000, i, 0, 0);
         egb_palette_load(1); EGB_CYCLES(!egb_writes); CHECK(fs_card.attr[i] == 0);
-        egb_same(v);
+        egb_same_registers(v);
     }
     for (unsigned i = 0; i < 16; i++) {
         egb_int10(v, "fade-in", 0x1000, (unsigned)palette[i] << 8 | i, 0, 0);
         egb_palette_load(1); CHECK(fs_card.attr[i] == palette[i]);
     }
     egb_int10(v, "border", 0x1001, 0x0100, 0, 0);
-    egb_kept(); CHECK(fs_card.attr[17] == 1); egb_same(v);
+    egb_kept(); CHECK(fs_card.attr[17] == 1); egb_same_registers(v);
     puts("PASS fx-egablank fade: AX=1000h/1001h load one register each, display disabled only inside that load, adapter equals model");
 
     /* The guest loads palette register 1 itself, as a VGA BIOS does: the
@@ -199,7 +209,7 @@ static void test_egablank(void)
     egb_int10(v, "read-palette", 0x1009, 0, 0, 0x0100);
     uint8_t table[17]; CHECK(!dosvm_read(v, 0x20100, table, sizeof(table)));
     CHECK(table[2] == 0x3E && table[1] == palette[1] && table[16] == 1);
-    egb_palette_load(16); EGB_CYCLES(!egb_writes); egb_same(v);
+    egb_palette_load(16); EGB_CYCLES(!egb_writes); egb_same_registers(v);
     puts("PASS fx-egablank flip-flop: a guest palette load leaves 3C0h's flip-flop in data (QEMU reads 00h); flips keep display, guest registers and flip-flop; same-value and read-back services exact");
 
     /* A pixel (AH=0Ch): only the stored granules reach the adapter. */

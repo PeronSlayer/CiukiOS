@@ -1,5 +1,17 @@
 # Area self-test (fx-area-selftest)
 
+Foreground protection (`fx-fglock`): a valid request waits while a fullscreen
+display/DOS session or a user-started game/session is live, including a
+minimized game. The watcher logs the blocking reason and PID without
+consuming the request's durable run ID. Once accepted while fresh, the same
+request remains pending beyond the ten-minute freshness window; replacement,
+cancellation and the existing once-only run record still apply. Launches of
+the battery carry `DESK_LAUNCH_SELFTEST` through native and Win32 workers, so
+the battery can drive its own fixtures. Its controls yield with `EBUSY` if
+the user starts a separate session during a run. External Win32/DOS sessions
+are conservatively treated as potential games; no private game names enter
+the policy. See [the foreground policy](desktop-notice-foreground.md).
+
 - **Directive:** [`docs/directives/fx-area-selftest.md`](../directives/fx-area-selftest.md), part of
   [`fx-areas.md`](../directives/fx-areas.md) (owner 2026-11-19). Written 2026-11-19.
 - **Purpose:** the automated runtime proof of every row of the
@@ -198,6 +210,13 @@ passed or skipped; SKIP when all skipped. `report` turns a driver PASS into FAIL
 is not met in the check's BOOT.LOG slice (`log_expect_missing`, `log_reject_seen`,
 `log_marks_missing`). Figures use the T-boot value alphabet. `done (runtime)` in the inventory is
 still set by the lead from this evidence, for the image SHA-256 it ran on (AGENTS.md, Testing).
+
+fx-u13anim: the existing 300 ms post-check repaint grace ends before the `end`
+log marker. Window/process disappearance can precede the compositor's close
+record (upd13b: Task Manager's close followed its check's end marker). Keep
+that record in the originating slice. The check's duration and close/exit
+figures are finalised before the grace as before; no threshold or delay is
+added. A motion outliving that grace remains a measurement coverage limit.
 
 fx-deskopen: every check that opens a window (program, input, files, win32, dos, installer) also
 reads the desktop's `[desktop] first-show pid=<pid> ...` record of its window and every
@@ -615,7 +634,7 @@ German layouts (as section 3's `files` kind assumes for type-ahead).
 
 | Check | Rows | What it does and proves |
 | --- | --- | --- |
-| `fm.rename_undo` | FM-12, FM-17 | F2 on `alpha.abc`, types `bravo.xyz`: the extension warning (`Rename`) appears, Yes renames; Ctrl+Z (Undo Rename, a move job) brings `alpha.abc` back |
+| `fm.rename_undo` | FM-12, FM-17 | F2 on `alpha.abc`, Ctrl+A selects the whole name, then types `bravo.xyz`: the extension warning (`Rename`) appears, Yes renames; Ctrl+Z (Undo Rename, a move job) brings `alpha.abc` back |
 | `fm.delete_undo` | FM-13, FM-17, CD-1 | Delete asks `Confirm File Delete` (a message box: an owned window of Files, record `[desktop] window ... owner=<id>`), Yes removes the file; Ctrl+Z restores it, which only a Recycle Bin delete allows; Shift+Delete asks again and removes it for good |
 | `fm.recycle_restore` | FM-23 | the file deleted to the bin is found in Go > Recycle Bin by its original name and the item's context menu (Application key) Restore puts it back in its original folder. Not File > Restore: in English the bin's File menu gave R&estore and &Empty Recycle Bin the same access key (E), so the key only highlighted (round 2: Empty Recycle &Bin, as Windows 98, and the access-key lint of `docs/design/localization.md`); the context-menu route is kept |
 | `fm.clipboard` | FM-14, FM-18, FM-21 | Ctrl+C / Ctrl+V into a folder holding a smaller `echo.txt`: `Confirm File Replace`, Yes replaces it (size 1000); Ctrl+X / Ctrl+V moves `foxtrot.txt`; Ctrl+A, Ctrl+C, paste into `tango` copies both |
@@ -970,8 +989,8 @@ The existing `ui` kind gains these private steps:
 | Step | Operation / positive observation |
 | --- | --- |
 | `state:sized-n/ne/e/se/s/sw/w/nw` | Requires `remember`; only the named edges move and the opposite edges stay fixed. A moved, minimized or maximized window cannot pass. |
-| `watch:help/files`, `adopt:help/files` | Snapshots existing window IDs before the real input; adopts only a new window with the exact catalogue executable path, waits for its rendered/settled frame and retains the original window for cleanup. Existing Help makes the F1 recipe skip before sending input. Watching Files requires a fixture scope. |
-| `use:<0..3>` | Switches between this check's retained windows; PID/window identity is checked, dialog/geometry/observation context resets. |
+| `watch:help/files/control`, `adopt:help/files/control` | Snapshots existing window IDs before the real input; adopts only a new window with the exact catalogue executable path, waits for its rendered/settled frame and retains the original window for cleanup. Existing Help makes the F1 recipe skip before sending input. Watching Files requires a fixture scope. Network tray activation adopts its new Control Panel window. |
+| `use:<0..3>` | Switches to one of this check's retained live windows, including after closing the current session; PID/window identity is checked, dialog/geometry/observation context resets. |
 | `allended` | Observes that all retained processes/windows ended, without requesting their termination. Used after Shift-close to prove the parent closed. |
 | `selected:<count>`, `marquee:all` | Reads Files' actual selection count; marquee drags from blank space to the list's opposite corner. It refuses lists above 32 items or without visible blank space. The recipes exercise Icons, List and Details. |
 | `modifiers:ctrl/shift/ctrl+shift/none` | Holds/releases ordinary desktop keys across a pointer gesture. Cleanup releases them, including after failure/cancellation. |

@@ -1,6 +1,6 @@
 # fx-gap61 G4: DOS-9, CiukiDOS mode
 
-Directive: [fx-gap61](../directives/fx-gap61.md) group G4, method
+Directive: fx-gap61 (`docs/directives/fx-gap61.md`, in git history) group G4, method
 [fx-areas](../directives/fx-areas.md). Research date 2026-11-19. Earlier work on
 the same row: [fx-bc-dos](fx-bc-dos.md) (round 5 physical restart, review 1220),
 [fx-bc-dos2](fx-bc-dos2.md) (Suggest/Configuration, PIF sections) and

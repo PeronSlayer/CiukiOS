@@ -202,6 +202,7 @@ struct ciuki_w32_service_args {
  * endpoint=0. Wait for the authenticated session desktop to register, then
  * connect. No supplied PID is trusted. result=0/error=1460 on timeout. */
 #define W32_SVC_RECONNECT 11u
+#define W32_SVC_NATIVE_IDENTITY 12u /* accepted native peer identity; abi.h */
 _Static_assert(sizeof(struct ciuki_w32_object_args) == 72, "object wire");
 _Static_assert(sizeof(struct ciuki_w32_wait_args) == 56, "wait wire");
 _Static_assert(sizeof(struct ciuki_w32_apc_args) == 40, "APC wire");

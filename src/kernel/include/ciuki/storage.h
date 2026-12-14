@@ -166,6 +166,10 @@ struct storage {
     struct storage_volume volumes[26];
     struct fs_ro_volume optical[STORAGE_DISKS];
     struct optical_binding optical_bindings[STORAGE_DISKS];
+    struct optical_image *images[8]; /* on-demand, stable until storage_destroy */
+    bool images_stopping;
+    bool optical_service_running;
+    uint32_t image_generation; /* monotonic across virtual slots and letter reuse */
     struct storage_ntfs ntfs[STORAGE_NTFS];
     int disk_errors[STORAGE_DISKS];
     bool disks[STORAGE_DISKS], ready, stopped;
@@ -263,6 +267,16 @@ int storage_remove_removable(struct storage *, struct blkdev *, bool surprise);
 int storage_removable_media_changed(struct storage *, struct blkdev *,
                                     bool (*cancel)(void *), void (*pause)(void *), void *);
 int storage_remove_removable_locked(struct storage *, struct blkdev *, bool surprise);
+/* Namespace held: reserve all device volumes and refuse live handles/cwd
+ * before any flush or detach. Reservation lasts through vfs_unlock. */
+int storage_preflight_removable_locked(struct storage *, struct blkdev *);
+/* Multi-device orderly removal: reserve the union first, preflight every
+ * device, prepare every device, then commit every device. Retain the full
+ * reservations through commit; preparation never withdraws a mount and
+ * commit performs no fallible checks or FAT I/O (other filesystem
+ * destructors retain their void cleanup semantics). Kernel-internal API. */
+int storage_prepare_removable_locked(struct storage *, struct blkdev *);
+void storage_commit_removable_locked(struct storage *, struct blkdev *);
 /* fx-usbstick round 3: FastFAT FatVerifyVolume for a removable device whose
  * medium reported a UNIT ATTENTION while its I/O is fenced (the driver
  * refuses READ/WRITE until it decides). probe reads the device directly
@@ -320,6 +334,7 @@ void storage_reserve_floppy(unsigned drive);
 void optical_service(struct storage *, uint64_t now_ms);
 void optical_start_service(struct storage *);
 int optical_eject(struct storage *, unsigned drive, uint32_t generation);
+int optical_eject_as(struct storage *, unsigned drive, uint32_t generation, const struct security_subject *);
 /* NTFS slot lifecycle. Mount returns the drive letter index (>= 3) or a
  * negative FS_E*; the refusal reason is ntfs[slot].ro.diagnostic. Unmount
  * refuses (EBUSY) while files are open and issues no media write. */

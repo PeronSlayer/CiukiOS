@@ -9,7 +9,15 @@
 #include <ciuki/cpustat.h>
 #include <ciuki/reclaim.h>
 #include <ciuki/pager.h>
+#include <ciuki/commit.h>
 #include <ciuki/kpages.h>
+
+/* Recognise only the built-in, nonblocking zero-fault adapter. Keep the
+ * ua_shared layout used by existing device/module adapters unchanged. */
+extern int surface_shared_fault(void *,uint32_t,uint32_t *) __attribute__((weak));
+static bool stable_shared(const struct ua_shared *shared)
+{ return surface_shared_fault && shared->fault==surface_shared_fault; }
+
 
 extern struct process *proc_current(void) __attribute__((weak));
 extern int w32_view_access(struct uaddr *,uint32_t,bool) __attribute__((weak));
@@ -703,17 +711,11 @@ static uint32_t uncommitted_pages(struct uaddr *u, uint32_t base, uint32_t end)
 }
 static bool commit_admit(uint32_t pages)
 {
-    if (!ledger_commit) {
-        if (ledger_promise) ledger_promise(MM_USER_PRIVATE,0,(int32_t)pages);
-        return true;
-    }
-    if (ledger_commit(MM_USER_PRIVATE,pages)) return true;
-    /* Beyond RAM: let the pager grow its prevalidated extents (sleepable,
-     * no object/pager level held) and retry after each growth, as the
-     * per-page admission did; a wait that grows nothing ends it. */
-    while (pager_commit_wait && pager_commit_wait(pages))
-        if (ledger_commit(MM_USER_PRIVATE,pages)) return true;
-    return false;
+    /* Beyond RAM: the pager grows its prevalidated extents (sleepable, no
+     * object/pager level held) and the admission retries after each growth;
+     * a wait that grows nothing ends it. fx-commitwait: the rule is shared
+     * by every commit admission (ciuki/commit.h). */
+    return ledger_admit(MM_USER_PRIVATE,pages,true);
 }
 static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end)
 {
@@ -1283,7 +1285,11 @@ static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
     uint32_t *bound=pte(u,va,false);
     bool section_fault=!bound || !(*bound&PTE_OWN) ||
         (write && (*bound&(PTE_SHARED|PTE_NEW))==(PTE_SHARED|PTE_NEW));
-    if (section_fault && g_current && g_current->preempt_holds) return -EBUSY;
+    /* Stable surface faults only clear an already reserved page; map_shared
+     * has prepared its page table. They cannot sleep/allocate, so the first
+     * touch is also safe under the existing preemption hold. */
+    if (section_fault && g_current && g_current->preempt_holds &&
+        !(e->kind==UA_SHARED && stable_shared(&e->shared))) return -EBUSY;
     if (u->win32 && w32_view_access && section_fault) {
         int err=w32_view_access(u,va,write);
         if (err) return err;
@@ -1538,7 +1544,7 @@ int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, b
         /* fx-gpuplat round 4: a device area is never pinned (its pages may
          * be revoked at any time): get_user_pages' VM_IO|VM_PFNMAP refusal. */
         struct ua_extent *device=ua_find(u,va);
-        if (device && device->kind==UA_SHARED && device->shared.fault) { ua_unpin(u,pin); return -EFAULT; }
+        if (device && device->kind==UA_SHARED && device->shared.fault && !stable_shared(&device->shared)) { ua_unpin(u,pin); return -EFAULT; }
         int err=resolve_page(u,va,write,false);
         struct ua_extent *e=ua_find(u,va);
         if (!err && object_area(e)) {
@@ -1608,6 +1614,116 @@ void ua_cancel_pins(struct uaddr *u, const struct task *task)
         else
             at = &(*at)->next;
     }
+}
+
+/* ---- fx-safedisc round 8 (M1): NT WriteProcessMemory to execute pages -------
+ * uaddr.h has the contract. Windows NT's KERNEL32 makes the pages writable
+ * with NtProtectVirtualMemory, writes them with NtWriteVirtualMemory and
+ * restores the old protection; NT's memory manager waits for a busy page
+ * (its working-set and PFN locks) and never fails these steps for a
+ * concurrent page fault. Here the kernel writes the frame itself, so the
+ * PTE never gains PTE_W and nothing is restored: the transaction pin holds
+ * off new pins, metadata changes and object faults of the range while the
+ * pages become private, then becomes an ordinary pin.
+ * A view page that still maps the section's shared frame waits for every
+ * other task's prepared pin on it: such a pin debited that frame
+ * (ua_unpin retires the debit through the current PTE), so the private
+ * copy must not replace it under the pin. A fault's lease (prepared_end 0)
+ * debits nothing and is not waited for; it waits for this pin instead.
+ * fx-safedisc round 9 (review H1): that wait never happens under the
+ * transaction pin. Every other holder of a mutation pin refuses an ordinary
+ * pin instead of waiting for it (pinned()), while an ordinary pin's holder
+ * may wait for a mutation pin (wait_metadata at the start of its next pin,
+ * an unmap's release): a mutation pin waiting for an ordinary pin closes
+ * that cycle. So the transaction is dropped (the pages made private so far
+ * stay private: memory only, as NT's copy-on-write copy), the task sleeps
+ * holding no pin of the range until the other pin is gone or the process
+ * is stopping, and the transaction starts again. Under the transaction pin
+ * only page-ins and frame waits remain (resolve_page, view_access): I/O-
+ * and reclaim-bounded, ended by a process stop where they loop, the waits
+ * every fault and pin of the range takes anyway. */
+extern int w32_view_private(struct uaddr *,uint32_t) __attribute__((weak));
+/* 1: another task's prepared pin covers VA; 0: none; -EBUSY: the caller's own. */
+static int pin_prepared_other(const struct uaddr *u, const struct ua_pin *mine, uint32_t va)
+{
+    int other=0;
+    for (const struct ua_pin *p=u->pins; p; p=p->next)
+        if (p!=mine && !p->mutation && va>=PAGE_ALIGN_DOWN(p->base) && va<p->prepared_end) {
+            if (p->task==g_current) return -EBUSY;
+            other=1;
+        }
+    return other;
+}
+int ua_pin_private(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes)
+{
+    if (!u->win32 || !bytes || base<CIUKI_W32_LOW || base>=CIUKI_MAIN_STACK_LIMIT ||
+        bytes>CIUKI_MAIN_STACK_LIMIT-base) return -EFAULT;
+    for (;;) {
+        int err=wait_metadata(u,base,base+bytes);
+        if (err) return err;
+        *pin=(struct ua_pin){ .base=base, .end=base+bytes, .prepared_end=PAGE_ALIGN_DOWN(base),
+            .mutation=true, .task=g_current, .next=u->pins };
+        u->pins=pin;
+        bool blocked=false;
+        uint32_t va;
+        for (va=PAGE_ALIGN_DOWN(base); va<(uint64_t)base+bytes; va+=PAGE_SIZE) {
+            struct ua_extent *e=ua_find(u,va);
+            if (!e || e->preparing || e->kind!=UA_W32) { err=-EFAULT; break; }
+            /* fx-safedisc round 9 (review L3): this path writes with
+             * supervisor rights, so the area's own limits apply here: a
+             * kernel-owned (locked) area, and private memory whose maximum
+             * protection never allows a write, refuse. */
+            if (e->w32_locked || (object_area(e) && !(e->maximum&PROT_WRITE))) { err=-EACCES; break; }
+            uint32_t *entry=pte(u,va,false);
+            bool owned=entry && (*entry&(PTE_OWN|PTE_SHARED))==PTE_OWN;
+            if (!object_area(e) && !owned) {
+                int other=pin_prepared_other(u,pin,va);
+                if (other>0) { blocked=true; break; }
+                err=other;
+                if (!err) err=w32_view_private ? w32_view_private(u,va) : -EFAULT;
+            }
+            /* Supervisor write: breaks a zero or shared frame of private memory
+             * and dirties it; the extent's protection still decides PTE_W/P. */
+            if (!err) err=resolve_page(u,va,true,true);
+            entry=err ? 0 : pte(u,va,false);
+            if (!err && (!entry || (*entry&(PTE_P|PTE_OWN|PTE_SHARED))!=(PTE_P|PTE_OWN))) err=-EFAULT;
+            if (err) break;
+            struct mm_page_descriptor *d=pmm_descriptor?pmm_descriptor(*entry&~4095u):0;
+            if (d) d->pins++;
+            pin->prepared_end=va+PAGE_SIZE;
+            if (!(((va-PAGE_ALIGN_DOWN(base))/PAGE_SIZE+1)&15u)) kpreempt_point();
+        }
+        pin->mutation=false; /* an ordinary pin: ua_unpin retires the prepared debits */
+        if (!err && !blocked) return 0;
+        ua_unpin(u,pin);
+        if (err) return err;
+        /* Another task's pin of VA: wait for it holding nothing here. */
+        for (;;) {
+            if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
+            if (!g_current || g_current->preempt_holds) return -EBUSY;
+            task_sleep_ms(1);
+            int other=pin_prepared_other(u,0,va);
+            if (other<0) return other;
+            if (!other) break;
+        }
+    }
+}
+int ua_pin_store(struct uaddr *u, const struct ua_pin *pin, uint32_t va, const void *src, uint32_t bytes)
+{
+    const uint8_t *from=src;
+    if (!u || !pin || pin->mutation || va<pin->base || va>pin->end || bytes>pin->end-va) return -EFAULT;
+    while (bytes) {
+        uint32_t *p=va<pin->prepared_end ? pte(u,va,false) : 0;
+        if (!p || (*p&(PTE_P|PTE_OWN|PTE_SHARED))!=(PTE_P|PTE_OWN)) return -EFAULT;
+        uint32_t off=va&(PAGE_SIZE-1), n=PAGE_SIZE-off;
+        if (n>bytes) n=bytes;
+        memcpy((uint8_t *)P2V((*p&~(PAGE_SIZE-1))+off),from,n);
+        /* As a write fault does: a kept swap copy no longer matches. */
+        struct mm_page_descriptor *d=pmm_descriptor?pmm_descriptor(*p&~4095u):0;
+        if (d) d->dirty_epoch=d->dirty_epoch==UINT32_MAX?1:d->dirty_epoch+1;
+        va+=n; from+=n; bytes-=n;
+    }
+    return 0;
 }
 
 /* ---- fx-i915 round 9: long-lived pins and the change notifier --------------
@@ -1967,9 +2083,16 @@ int32_t ua_map_shared(struct uaddr *u, uint32_t bytes,
         uint32_t *p = pte(u, base + off, true);
         if (!p) { remove_range(u, base, base + bytes); return -ENOMEM; }
         uint32_t frame = shared->page(shared->object, off / PAGE_SIZE);
-        /* fx-gpuplat round 4: a device area's page may be absent (0, it
-         * faults in) and carries its memory type in PCD/PWT. */
-        if (shared->fault && !frame) continue;
+        /* A lazy shared page may be absent (0, it faults in). Device
+         * pages may also carry their memory type in PCD/PWT. */
+        if (shared->fault && !frame) {
+            /* Stable RAM reserves its prepared page table too. A nonpresent
+             * shared marker stops partial unmap from freeing that table
+             * while untouched pages remain; first touch never allocates,
+             * including under a preemption hold. It owns no data PTE yet. */
+            if (stable_shared(shared)) *p=PTE_SHARED;
+            continue;
+        }
         *p = (frame & ~(PAGE_SIZE - 1)) | (shared->fault ? frame & (PTE_PCD | PTE_PWT) : 0) | PTE_OWN | PTE_SHARED;
         u->backing++;
         if(u->backing>u->peak_backing)u->peak_backing=u->backing;

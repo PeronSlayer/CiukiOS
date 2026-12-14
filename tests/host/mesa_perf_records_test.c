@@ -10,7 +10,7 @@
 #include "../../src/kernel/drivers/video/xddx/include/dri1.h"
 static uint64_t clock_us;
 static unsigned records;
-static char lines[40][256];
+static char lines[64][256];
 static unsigned split_calls;
 static uint64_t split_now;
 /* fx-savage16: the engine's interval split lives in owner.c (savage_cob_test
@@ -20,7 +20,7 @@ static uint64_t clock_now(void *ctx) { (void)ctx;return clock_us; }
 uint32_t drm_client_pid(const struct render3d_service *s) { (void)s;return 77; }
 void klog_periodic(const char *format,...)
 {
-    assert(records<40);va_list args;va_start(args,format);
+    assert(records<64);va_list args;va_start(args,format);
     int n=vsnprintf(lines[records++],256,format,args);va_end(args);
     assert(n>0 && n<256);
 }
@@ -51,7 +51,7 @@ int main(void)
     engine.gpu_busy_us=851000; engine.gpu_pending_us=932000;
     clock_us=100;mesa_perf_emit(&m);assert(!records && !split_calls);
     drm_frame_perf_present(&m.perf,1000);drm_frame_perf_present(&m.perf,21000);drm_frame_perf_present(&m.perf,51000);
-    clock_us=1000100;mesa_perf_emit(&m);assert(records==7 && split_calls==1 && split_now==1000100);
+    clock_us=1000100;mesa_perf_emit(&m);assert(records==8 && split_calls==1 && split_now==1000100);
     assert(strstr(lines[0],"frames=3 intervals=2 avg_us=25000 max_us=30000 gap_us=949100"));
     assert(strstr(lines[1],"control_us=10000 submit_us=5000 transfer_us=2000 present_us=3000 fence_poll_us=200 fifo_wait_us=100"));
     /* fx-savage16: control_us = PIO submission + EVENT_WAIT + verifier. */
@@ -68,6 +68,8 @@ int main(void)
     /* fx-q3cpu round 5: 500 page reads, 60 register reads and 3 FIFO
      * credit waits answered by the shadow status page in the window. */
     assert(!strcmp(lines[6],"[3d] feed pid=77 busy=800 queued=10 idle=50 fed_sleeps=30 starved_sleeps=0 starve_us=0 drain_wpms=2100 tick_us=1030 frozen=0 side=gpu shadow=1 shadow_reads=500 mmio_reads=60 shadow_waits=3"));
+    /* fx-q3cpu3: the store record follows the feed, every second (no BCI stores timed here). */
+    assert(!strncmp(lines[7],"[3d] store pid=77 direct_words=0 direct_us=0 ",45));
     assert(m.feed_busy_base==900 && m.fed_base==35 && m.starved_base==0);
     assert(m.shadow_reads_base==540 && m.mmio_reads_base==75 && m.shadow_waits_base==4);
     engine.shadow_on=false;
@@ -75,27 +77,51 @@ int main(void)
     assert(engine.poll_us==250 && m.submit_us==5000 && !m.control_us && !m.upload_bytes);
     assert(!m.controls && !m.control_submit_us && !m.event_wait_us && m.busy_base==851000 && m.pending_base==932000);
     assert(!engine.fifo_samples && !engine.fifo_used_sum && engine.drm_high_water==2);
-    clock_us=2000100;mesa_perf_emit(&m);assert(records==14 && split_calls==2);
-    assert(strstr(lines[7],"frames=0 intervals=0 avg_us=0 max_us=0 gap_us=1949100"));
-    assert(strstr(lines[8],"control_us=0 submit_us=0 transfer_us=0 present_us=0 fence_poll_us=0 fifo_wait_us=0"));
-    assert(strstr(lines[9],"controls=0 control_us=0 submit_us=0 event_wait_us=0 verify_us=0"));
-    assert(strstr(lines[10],"fifo_samples=0 stalls=0 dma=0 upload_bytes=0 read_bytes=0"));
+    clock_us=2000100;mesa_perf_emit(&m);assert(records==16 && split_calls==2);
+    assert(strstr(lines[8],"frames=0 intervals=0 avg_us=0 max_us=0 gap_us=1949100"));
+    assert(strstr(lines[9],"control_us=0 submit_us=0 transfer_us=0 present_us=0 fence_poll_us=0 fifo_wait_us=0"));
+    assert(strstr(lines[10],"controls=0 control_us=0 submit_us=0 event_wait_us=0 verify_us=0"));
+    assert(strstr(lines[11],"fifo_samples=0 stalls=0 dma=0 upload_bytes=0 read_bytes=0"));
     /* An idle second: the GPU waits for the CPU. */
-    assert(strstr(lines[12],"[3d] sleep pid=77 fifo_sleeps=0 fence_sleeps=0 idle_sleeps=0 sleep_us=0"));
-    assert(strstr(lines[11],"[3d] gpu busy_us=0 pending_us=0 window_us=1000000 wait_us=0 frames=0 pid=77 bound=cpu inflight=0"));
-    assert(strstr(lines[13],"[3d] feed pid=77 busy=0 queued=0 idle=0 fed_sleeps=0 starved_sleeps=0 starve_us=0 ") && strstr(lines[13]," side=cpu"));
+    assert(strstr(lines[13],"[3d] sleep pid=77 fifo_sleeps=0 fence_sleeps=0 idle_sleeps=0 sleep_us=0"));
+    assert(strstr(lines[12],"[3d] gpu busy_us=0 pending_us=0 window_us=1000000 wait_us=0 frames=0 pid=77 bound=cpu inflight=0"));
+    assert(strstr(lines[14],"[3d] feed pid=77 busy=0 queued=0 idle=0 fed_sleeps=0 starved_sleeps=0 starve_us=0 ") && strstr(lines[14]," side=cpu"));
     /* Busy below 80% but the CPU waited 30% of the second for the GPU. */
     engine.gpu_busy_us+=500000; engine.gpu_pending_us+=700000; engine.poll_us+=300000;
-    clock_us=3000100;mesa_perf_emit(&m);assert(records==21);
-    assert(strstr(lines[18],"[3d] gpu busy_us=500000 pending_us=700000 window_us=1000000") && strstr(lines[18],"bound=mixed"));
+    clock_us=3000100;mesa_perf_emit(&m);assert(records==24);
+    assert(strstr(lines[20],"[3d] gpu busy_us=500000 pending_us=700000 window_us=1000000") && strstr(lines[20],"bound=mixed"));
     /* fx-savageagp: sleeps that left the engine idle and empty for 60 ms
      * of the second (>= 5 %) name the transport, whatever the busy share. */
     engine.starved_sleeps+=12; engine.starve_sleep_us+=60000; engine.fed_sleeps+=3; engine.feed_idle+=12; engine.feed_busy+=40;
-    clock_us=4000100;mesa_perf_emit(&m);assert(records==28);
-    assert(!strcmp(lines[27],"[3d] feed pid=77 busy=40 queued=0 idle=12 fed_sleeps=3 starved_sleeps=12 starve_us=60000 drain_wpms=2100 tick_us=1030 frozen=0 side=sleep shadow=0 shadow_reads=0 mmio_reads=0 shadow_waits=0"));
+    clock_us=4000100;mesa_perf_emit(&m);assert(records==32);
+    assert(!strcmp(lines[30],"[3d] feed pid=77 busy=40 queued=0 idle=12 fed_sleeps=3 starved_sleeps=12 starve_us=60000 drain_wpms=2100 tick_us=1030 frozen=0 side=sleep shadow=0 shadow_reads=0 mmio_reads=0 shadow_waits=0"));
     /* Most reads saw words queued with every engine idle: a stalled engine. */
     engine.feed_queued+=30; engine.feed_busy+=5; engine.feed_idle+=5;
-    clock_us=5000100;mesa_perf_emit(&m);assert(records==35);
-    assert(strstr(lines[34]," busy=5 queued=30 idle=5 ") && strstr(lines[34]," side=stall"));
+    clock_us=5000100;mesa_perf_emit(&m);assert(records==40);
+    assert(strstr(lines[38]," busy=5 queued=30 idle=5 ") && strstr(lines[38]," side=stall"));
+    /* fx-bciwc: on a machine whose write-combining BCI path qualified, the
+     * second's words by path follow the store record; no such record before. */
+    for (unsigned i=0;i<40;i++) assert(!strstr(lines[i],"[3d] store-path"));
+    engine.bciwc.state=1; engine.bciwc.mapped=true; engine.bciwc.method=1; engine.bciwc.line_words=8;
+    engine.bciwc.wc_words=1040000; engine.bciwc.uc_words=15000; engine.bciwc.sfence=true;   /* fx-q3fps4: an SSE CPU */
+    clock_us=6000100;mesa_perf_emit(&m);assert(records==49);   /* the second's eight records and the path */
+    {
+        unsigned store=0,path=0;
+        for (unsigned i=40;i<49;i++) { if (!strncmp(lines[i],"[3d] store pid=77 ",18)) store=i; if (!strncmp(lines[i],"[3d] store-path ",16)) path=i; }
+        assert(store && path==store+1);
+        /* fx-bciwc round 2 (review F4): the boot's NMIs inside a write-combined line */
+        assert(!strcmp(lines[path],"[3d] store-path pid=77 path=wc method=pat line=8 wc_words=1040000 uc_words=15000 nmi_in_line=0 fence=sfence"));
+        assert(!engine.bciwc.wc_words && !engine.bciwc.uc_words);   /* per second */
+    }
+    /* Round 2 (review F3): a machine contained after a runtime fault keeps
+     * the record for the boot, path=uc, with the NMIs counted so far. */
+    engine.bciwc.state=-1; engine.bciwc.mapped=false; engine.bciwc.fault="runtime_hang"; engine.bciwc.nmi_in_line=3;
+    engine.bciwc.uc_words=2000; engine.bciwc.sfence=false;   /* fx-q3fps4: a CPU without SSE */
+    clock_us=7000100;mesa_perf_emit(&m);assert(records==58);
+    {
+        unsigned path=0;
+        for (unsigned i=49;i<58;i++) if (!strncmp(lines[i],"[3d] store-path ",16)) path=i;
+        assert(path && !strcmp(lines[path],"[3d] store-path pid=77 path=uc method=pat line=8 wc_words=0 uc_words=2000 nmi_in_line=3 fence=lock"));
+    }
     puts("Mesa second records: bounded actual-window/frame/driver/control/FIFO/GPU deltas, zero-frame gap, retained totals, fake-DMA identity, gpu/cpu/mixed bound, status-word feed (fed/starved sleeps, sleep/stall side); no MMIO observations added PASS");
 }

@@ -350,6 +350,11 @@ static int atoms(void) {
 static int kernel_trivial(void) {
   CHECK(FlushInstructionCache(GetCurrentProcess(), (void *)atoms, 64) == 1);
   CHECK(IsDebuggerPresent() == 0);
+  struct w32_peb own_peb={0},*old_peb=NtCurrentTeb()->ProcessEnvironmentBlock;
+  NtCurrentTeb()->ProcessEnvironmentBlock=&own_peb;
+  own_peb.BeingDebugged=1;CHECK(IsDebuggerPresent()==1);
+  own_peb.BeingDebugged=0;CHECK(IsDebuggerPresent()==0);
+  NtCurrentTeb()->ProcessEnvironmentBlock=old_peb;
   CHECK(AreFileApisANSI());
   SetFileApisToOEM();
   CHECK(!AreFileApisANSI());
@@ -515,6 +520,7 @@ static int mmio_write(void) {
 }
 
 int main(void) {
+  static struct w32_teb teb;w32_model_teb=&teb;
   if (atoms() || kernel_trivial() || large_integers() || comm_properties() || trustees() ||
       winmm() || mmio_write())
     return 1;

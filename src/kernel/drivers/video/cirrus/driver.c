@@ -28,6 +28,7 @@ static struct {
     bool active, quarantined, cpu_safe;
     const char *reason;
     uint64_t operations, waits;
+    uint32_t resident_first,resident_end;
 } engine={.cpu_safe=true,.reason="pending"};
 static bool persisted, blocked, acquired, mode_transaction;
 static struct fb_device mode_frame;
@@ -247,10 +248,79 @@ static int op_sync(void *ctx)
     if(e){engine.cpu_safe=false;quarantine("engine_timeout");}
     return e;
 }
+/* The DDX already owns C_TAIL for its framebuffer mapping and cursor. Admit
+ * only complete linear rows below the exact upstream cursor allocation. */
+static uint32_t offscreen(void *ctx,uint32_t *first)
+{
+    (void)ctx;if(first)*first=0;
+    if(!live() || !live_claim(C_TAIL) || !frame_map)return 0;
+    struct cirrus_info info;cirrus_port_info(ddx.port,&info);
+    uint32_t limit=vram;
+    if(info.cursor_offset && info.cursor_offset<limit)limit=info.cursor_offset;
+    if(limit>0x400000u)limit=0x400000u; /* AdjustFrame's 20-bit dword address */
+    uint32_t begin=(engine.fb.size+engine.fb.pitch-1)/engine.fb.pitch,end=limit/engine.fb.pitch;
+    if(end>2048)end=2048;
+    if(begin>=end || cirrus_port_resident_rows(ddx.port,end))return 0;
+    engine.resident_first=begin;engine.resident_end=end;
+    if(first)*first=begin;return end;
+}
+static bool resident_rect(const struct fb_rect *r)
+{
+    return r && r->x>=0 && r->y>=0 && r->width>0 && r->height>0 &&
+        (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=engine.fb.width &&
+        ((uint64_t)(uint32_t)r->y+(uint32_t)r->height<=engine.fb.height ||
+         (engine.resident_end && (uint32_t)r->y>=engine.resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=engine.resident_end));
+}
+static int wait_vblank(void *ctx)
+{(void)ctx;return live()?cirrus_port_wait_vblank(ddx.port):-EOPNOTSUPP;}
+static void panic_home(void *ctx)
+{(void)ctx;cirrus_port_home(ddx.port);}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    (void)ctx;
+    if(!live())return -EIO;
+    if(row && (!engine.resident_end || row<engine.resident_first ||
+        (uint64_t)row+engine.fb.height>engine.resident_end || ((uint64_t)row*engine.fb.pitch&7u)))return -EINVAL;
+    /* Laguna 5462/5464 uses groups of three scanlines at packed 24 bpp. */
+    if(row && laguna(xpci.device) && xpci.device!=0xd6 && engine.fb.bpp==24 && row%3)return -EINVAL;
+    int e=cirrus_port_adjust_frame(ddx.port,row);
+    return !e && wait?wait_vblank(ctx):e;
+}
+static int resident_release(void *ctx)
+{
+    (void)ctx;
+    if(!engine.resident_end)return 0;
+    int e=op_sync(0);
+    if(!e)e=cirrus_port_adjust_frame(ddx.port,0);
+    if(!e)e=wait_vblank(ctx);
+    if(!e)e=cirrus_port_resident_rows(ddx.port,0);
+    if(!e)engine.resident_first=engine.resident_end=0;
+    return e;
+}
+static int write_rect(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    (void)ctx;
+    if(!live())return -EIO;
+    if(!rows || !resident_rect(dst) || !resident_rect(clip) || clip->x<dst->x || clip->y<dst->y ||
+        (uint64_t)(uint32_t)clip->x+(uint32_t)clip->width>(uint32_t)dst->x+(uint32_t)dst->width ||
+        (uint64_t)(uint32_t)clip->y+(uint32_t)clip->height>(uint32_t)dst->y+(uint32_t)dst->height ||
+        stride<(uint64_t)(uint32_t)dst->width*(engine.fb.bpp/8))return -EOPNOTSUPP;
+    int e=op_sync(0);if(e)return e;
+    for(int32_t y=0;y<clip->height;y++)
+        memcpy((void *)(frame_map+(size_t)(clip->y+y)*engine.fb.pitch+(size_t)clip->x*(engine.fb.bpp/8)),
+            (const uint8_t *)rows+(size_t)(clip->y-dst->y+y)*stride+(size_t)(clip->x-dst->x)*(engine.fb.bpp/8),
+            (size_t)clip->width*(engine.fb.bpp/8));
+    framebuffer_write_drain();return 0;
+}
 static int op_fill(void *ctx,const struct fb_rect *r,uint32_t v)
-{(void)ctx;return live()?outcome(cirrus_ddx_fill(&ddx,r,v)):-EIO;}
+{(void)ctx;return live()?resident_rect(r)?outcome(cirrus_port_fill(ddx.port,r->x,r->y,r->width,r->height,v)):-EOPNOTSUPP:-EIO;}
 static int op_copy(void *ctx,const struct fb_rect *r,int32_t x,int32_t y)
-{(void)ctx;return live()?outcome(cirrus_ddx_copy(&ddx,r,x,y)):-EIO;}
+{
+    (void)ctx;struct fb_rect dst={x,y,r?r->width:0,r?r->height:0};
+    return live()?resident_rect(r) && resident_rect(&dst)?
+        outcome(cirrus_port_copy(ddx.port,r->x,r->y,x,y,r->width,r->height)):-EOPNOTSUPP:-EIO;
+}
 static int op_pattern(void *ctx,const struct fb_rect *r,const uint8_t b[8],uint32_t fg,uint32_t bg)
 {(void)ctx;return live()?outcome(cirrus_ddx_pattern(&ddx,r,b,fg,bg)):-EIO;}
 static int op_cursor_set(void *ctx,const struct accel_cursor *c)
@@ -267,6 +337,7 @@ static int stop(void *ctx)
 {
     (void)ctx;
     if(ddx.port){
+        if(resident_release(0))return -EIO;
         if(op_sync(0))return -EIO;
         (void)cirrus_port_cursor_show(ddx.port,false);
         int e=cirrus_port_leave(ddx.port);if(e){engine.cpu_safe=false;return e;}
@@ -307,7 +378,9 @@ static const struct accel_ops *start(const struct fb_device *f,struct vfs *vfs)
     if(!e)e=cirrus_port_attach(ddx.port,&ddx.layout,&ddx.mode);
     engine.ops=(struct accel_ops){.ctx=&engine,.sync=op_sync,.fill_rect=op_fill,.copy_rect=op_copy,
         .pattern_rect=op_pattern,.cursor_set=op_cursor_set,.cursor_move=op_cursor_move,.cursor_show=op_cursor_show,
-        .cursor_off=op_cursor_off,.stop=stop,.capabilities=op_caps,.cpu_ready=op_cpu_ready,.dpms=op_dpms};
+        .cursor_off=op_cursor_off,.stop=stop,.capabilities=op_caps,.cpu_ready=op_cpu_ready,.dpms=op_dpms,
+        .offscreen=offscreen,.write_rect=write_rect,.flip=flip,.wait_vblank=wait_vblank,
+        .panic_home=panic_home,.resident_release=resident_release};
     if(!e){
         struct cirrus_info info;cirrus_port_info(ddx.port,&info);
         if(info.video_ram_kb*1024u!=vram || info.pitch_bytes!=f->pitch || !info.accel)e=-EOPNOTSUPP;

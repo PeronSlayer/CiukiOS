@@ -2017,8 +2017,13 @@ static inline void io_mapping_unmap(void __iomem *v) { (void)v; }
 #define io_mapping_unmap_local(v) io_mapping_unmap(v)
 #define io_mapping_map_atomic_wc(m, off) io_mapping_map_wc((m), (off), PAGE_SIZE)
 #define io_mapping_unmap_atomic(v) io_mapping_unmap(v)
-#define arch_phys_wc_add(base, size) 0
-#define arch_phys_wc_del(h) do { (void)(h); } while (0)
+/* fx-patwc: x86 arch_phys_wc_add/del (mtrr.c 565-598) through the
+ * platform (linuxdrm.h phys_wc_add): a WC MTRR where the PAT gives none
+ * (radeon_bo_init's VRAM aperture, radeon's AGP aperture, i915's GMADR). */
+int linuxdrm_phys_wc_add(unsigned long long base, unsigned long long size);
+void linuxdrm_phys_wc_del(int handle);
+#define arch_phys_wc_add(base, size) linuxdrm_phys_wc_add((base), (size))
+#define arch_phys_wc_del(h) linuxdrm_phys_wc_del(h)
 #define arch_io_reserve_memtype_wc(b, s) 0
 #define arch_io_free_memtype_wc(b, s) do { } while (0)
 /* x86 cpuinfo: the CiukiOS baseline is i686 (family 6, doc

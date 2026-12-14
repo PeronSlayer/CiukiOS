@@ -22,7 +22,41 @@ def last_enumerator(header, enum):
     return re.findall(r'\b(W32_[A-Z0-9_]+)\b(?:\s*=[^,]*)?\s*,?', body)[-1]
 
 
+COMMITWAIT_LINES = (
+    'PASS fx-commitwait image cache: 840-page relocated clone with 64 pages of headroom loads',
+    'PASS fx-commitwait VirtualProtect: a copy-on-write credit beyond RAM grows the pagefile',
+    'PASS fx-commitwait image cache: a store that cannot grow refuses the clone, logged check=commit',
+    'PASS fx-commitwait CreateFileMapping/MapViewOfFile(COPY)/VirtualAlloc 32 MB',
+    'PASS fx-commitwait: a pagefile that cannot grow refuses the section and the view',
+    'PASS fx-commitwait paged section read: the page-in commitment waits with the section lock released',
+    'PASS fx-commitwait paged view fault: the page-in commitment waits with the section lock released',
+    'PASS fx-commitwait paged view fault: a store that cannot grow refuses the page-in',
+    # Round 2 (review F2, F3, F5, F7).
+    'PASS fx-commitwait KUSER_SHARED_DATA: two first mappings during the pagefile wait share one section',
+    'PASS fx-commitwait image cache: an exact load at a taken base is a collision (error 193) before any commit wait',
+    'PASS fx-commitwait paged section read: after the wait the page another reader read is used, a removed medium',
+    'PASS fx-commitwait paged view fault: the wait holds neither the section lock nor the view',
+    'PASS fx-commitwait paged view fault: VirtualProtect and the view\'s unmap run during the wait',
+)
+
+
 class KernelCoreTests(unittest.TestCase):
+    def test_xp_context_debug_validity(self):
+        result=subprocess.run([str(self.program),'--context-r17'],capture_output=True,
+            text=True,env=self.env,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_xp_context_resume_flag(self):
+        result=subprocess.run([str(self.program),'--context-r17-rf'],capture_output=True,
+            text=True,env=self.env,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_native_desktop_connection(self):
+        result = subprocess.run([str(self.program), '--stock-native-desktop'], capture_output=True,
+                                text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-u13stockapps native desktop:', result.stdout)
+
     def test_context_extended_precedence(self):
         result = subprocess.run([str(self.program), '--context-extended'], capture_output=True,
                                 text=True, env=self.env, timeout=30)
@@ -81,9 +115,39 @@ class KernelCoreTests(unittest.TestCase):
         result = subprocess.run([str(self.program)],capture_output=True,text=True,env=self.env,timeout=30)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('w32 core: checks=',result.stdout)
+        for marker in ('CreateProcess: caller is creator', 'OpenProcess: native SYSTEM denied',
+                       'child mapping: parent opens PID name', 'creator exit: native basic information'):
+            self.assertIn('PASS fx-safedisc round 11 '+marker, result.stdout)
         self.assertIn('PASS fx-hlnew FPU: new Win32 threads start with FCW 027F and MXCSR 1F80',result.stdout)   # trial upd12o c000008f
         self.assertIn('PASS fx-scperf W32_S_YIELD: value 0 yields to any ready thread',result.stdout)   # round 2: PeekMessage
         self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)
+        self.assertIn('PASS fx-safedisc round 5 KUSER_SHARED_DATA.TickCount',result.stdout)
+        self.assertIn('PASS fx-safedisc round 5 secdrv flag',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 KUSER_SHARED_DATA XP layout',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 protection records: kernel answer TRACED/UNTRACED/0',result.stdout)
+        self.assertIn('budgets 256+128 api_lines=254 fault_lines=125',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 protection trace',result.stdout)
+        # fx-safedisc round 7: int 2Dh/2Eh in an NT-version process.
+        self.assertIn('PASS fx-safedisc round 7 int 2Dh/2Eh gate',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 w32_fault: int 2Dh breakpoint frame',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 nt_version flag',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 protect records',result.stdout)
+        self.assertIn('PASS fx-safedisc round 7 process memory',result.stdout)
+        # fx-safedisc round 8 (M1, L1, int3): the kernel's NT WriteProcessMemory, the tick multiplier, int3 parameters.
+        self.assertIn('PASS fx-safedisc round 8 process memory',result.stdout)
+        self.assertIn('PASS fx-safedisc round 8 int3 parameters',result.stdout)
+        self.assertIn('PASS R17 INT01:',result.stdout)
+        self.assertIn('PASS fx-safedisc round 8 KUSER tick multiplier',result.stdout)
+        self.assertIn("PASS fx-safedisc round 8 MIDI record: the kernel logs mciseq's warning event",result.stdout)
+        self.assertIn('PASS fx-safedisc round 8 start record',result.stdout)
+        # fx-safedisc round 9 (review H1, L2, L3): the production unmap against the NT write's transaction,
+        # the compat record's size, the supervisor write's area limits.
+        self.assertIn('PASS fx-safedisc round 9 unmap races',result.stdout)
+        self.assertIn('PASS fx-safedisc round 9 compat record size',result.stdout)
+        self.assertIn('PASS fx-safedisc round 9 supervisor write limits',result.stdout)
+        # fx-safedisc round 10: the version layer in the PEB; delivered page faults on their own budget.
+        self.assertIn('PASS fx-safedisc round 10 PEB version',result.stdout)
+        self.assertIn('PASS fx-safedisc round 10 page-fault records',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
         # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.
@@ -93,6 +157,9 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('PASS fx-instacc round 6 CreateProcess lpApplicationName',result.stdout)
         # fx-instacc round 9: lpApplicationName through the syscall validator (acc-installer-restart 76379d87).
         self.assertIn('PASS fx-instacc round 9 RunOnce hand-off',result.stdout)
+        # fx-oopcom: DETACHED_PROCESS (combase's RPCSS and LocalServer32 starts) reaches a child (trial boot 153).
+        self.assertIn('PASS fx-oopcom W32_PROCESS: DETACHED_PROCESS and CREATE_NO_WINDOW',result.stdout)
+        self.assertIn('PASS fx-stockapps WRITE child',result.stdout)
         self.assertIn('PASS fx-scperf queue status LEASE_COVER follows the lease route',result.stdout)   # round 3
         # fx-peimage: demand-paged image sections for PE views past the 32 MiB snapshot bound.
         for line in ('PASS fx-peimage paged EXE', 'PASS fx-peimage memory ceiling', 'PASS fx-peimage pressure',
@@ -105,7 +172,20 @@ class KernelCoreTests(unittest.TestCase):
         # RemoveDirectory 170); the paged EXE's check runs inside 'PASS fx-peimage idle'.
         for line in ('PASS fx-vcachefix EXE and DLL', 'PASS fx-vcachefix DOS program'):
             self.assertIn(line,result.stdout)
+        for line in COMMITWAIT_LINES:
+            self.assertIn(line,result.stdout)
         print(result.stdout,end='')
+
+    def test_commitwait(self):
+        # fx-commitwait: every Win32 commit admission waits for the pagefile to grow before it
+        # refuses (Windows 98 dynamic swap file); a refusal is logged check=commit, not
+        # relocation-base-collision (trial: an 840-page relocated DLL clone, Half-Life vgui2).
+        result = subprocess.run([str(self.program), '--commitwait'], capture_output=True,
+                                text=True, env=self.env, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        for line in COMMITWAIT_LINES:
+            self.assertIn(line, result.stdout)
+        print(result.stdout, end='')
 
     def test_w32wake_targeted_wakes(self):
         # fx-w32wake: which sleeper each kernel event makes runnable (every waiter class

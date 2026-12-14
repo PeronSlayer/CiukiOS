@@ -64,6 +64,14 @@ bool w32_fault(struct trap_frame *tf, uint32_t address);
 uint32_t w32_exception_code(uint32_t vector, bool privileged, uint16_t control, uint16_t status, uint32_t mxcsr);
 bool w32_sysenter(const uint8_t *code, unsigned bytes);
 bool w32_privileged(const uint8_t *code, unsigned bytes);
+/* fx-safedisc round 7: `int 2Dh` and `int 2Eh` in an NT-version process
+ * (context.c). NONE: the #GP stays an access violation; RESUME: tf was
+ * updated and the thread resumes there; BREAKPOINT: deliver *exc, whose
+ * address is also the context's Eip. */
+enum { W32_GATE_NONE, W32_GATE_RESUME, W32_GATE_BREAKPOINT };
+#define W32_STATUS_INVALID_SYSTEM_SERVICE 0xC000001Cu
+unsigned w32_nt_gate(bool nt, struct trap_frame *tf, const uint8_t *code, unsigned bytes,
+                     struct ciuki_w32_exception *exc);
 /* fx-cxfpu: merge/apply report a selected caller image with a zero FCW.
  * Diagnostic only: the image is applied, with reserved bits sanitized. */
 #define W32_CONTEXT_FP_ZERO_FLOAT 1u

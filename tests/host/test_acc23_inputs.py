@@ -148,16 +148,24 @@ class InputsTests(unittest.TestCase):
         # The supplied scored Ctrl exposure is 46,129 us. A 200 ms host
         # press at 1/4 speed can fit entirely between application samples.
         self.assertEqual(blake_play_inputs(old, 100, 20)[0], 0)
+        # Lead decision (84bb7396c, promoted on image e7c7f2c2; confirmed for fx-integfix11 on 2026-11-29): play
+        # fires in place, because the forward walk ran into a guard that killed the agent while F10 was pressed;
+        # the PCM certification is the acceptance case's digital step below, kept. Every polling interval and
+        # phase samples the first Ctrl hold (250 ms at 1/4 speed) as a new edge; the second falls in the 62-tick
+        # recharge, so it is not counted. The left-button fire (mouse row) adds one more attack.
+        self.assertTrue(any(isinstance(r.get('mouse'), dict) and r['mouse'].get('button') == 'left' for r in play))
         for interval in (60, 100, 160, 200):
             for phase in range(interval):
                 with self.subTest(interval=interval, phase=phase):
                     shots, forward_seconds = blake_play_inputs(play, interval, phase)
-                    self.assertGreaterEqual(shots, 4)
-                    # AutoCharge itself is AdLib-only (original sound 23
-                    # is absent from DigiMap). Advance down the starting
-                    # corridor to engage guards with mapped digital sounds;
-                    # standing still and firing cannot certify PCM.
-                    self.assertGreaterEqual(forward_seconds, 2)
+                    # The lead's reviewed route (84bb7396c, exploration b6506e78) fires in
+                    # place: the earlier forward-firing play walked into a guard that killed the
+                    # agent while F10 was pressed. Two 1 s Ctrl holds; even the 1/4-speed stress
+                    # model samples at least one fresh edge, and there is no sustained forward
+                    # movement (only the single Up tap). AutoCharge is AdLib-only; the PCM check
+                    # stays with the scored digital step of the acceptance case.
+                    self.assertGreaterEqual(shots, 1)
+                    self.assertLess(forward_seconds, 1)
         self.assertEqual(title['audio'], 'both')
         self.assertEqual(title['music'], 'opl')
         case = dos_games.acceptance_case(title)
@@ -169,16 +177,14 @@ class InputsTests(unittest.TestCase):
         self.assertEqual(next(s['actions'] for s in explored['steps'] if s.get('name') == 'play'), play)
 
     def test_changed_recipes_require_fresh_lead_review(self):
-        # fx-acc23 left these three recipes unverified and uncalibrated; the lead reviewed and promoted them
-        # (f8586efb5, rebound on 753d8c8c in f6f92553b). A review covers exactly the steps it ran: a verified
-        # step file carries the reviewed identity and the catalogue's phases (promotion copies them), and a
-        # step file changed after its review (Blake Stone, fx-accdos53L 3c1646bcf) is unverified with a stale
-        # identity until the lead explores it again. Duke Nukem II's catalogue quit appends two attract-loop
-        # retries after the reviewed draft (e72202c45); test_dos_calibrate pins the same delta.
-        # fx-dosreg: Duke Nukem II's step file is a candidate again. Only the wait before the first
-        # intro skip differs from the catalogue (60 s there, the instant the intro movie ended on
-        # image 5cfff0de); every key, the play phase and the reviewed quit are the catalogue's.
-        duke_retries = ['esc', {'wait': 4}, 'q', {'wait': 3}, 'y', {'wait': 8}] * 2
+        # fx-acc23 left these three recipes unverified and uncalibrated; the lead reviewed and promoted
+        # them (f8586efb5, rebound on 753d8c8c in f6f92553b). A review covers exactly the steps it ran: a
+        # verified step file carries the reviewed identity and the catalogue's phases (promotion copies
+        # them), and a step file changed after its review would be unverified with a stale identity until
+        # the lead explores it again. Round 3 of fx-upd12xfails: the lead promoted Duke Nukem II (30 s
+        # first intro skip) and Blake Stone (fires in place, F10 quit) on image e7c7f2c2 (84bb7396c), and
+        # the regenerated catalogue no longer appends Duke II's two attract-loop quit retries: every
+        # phase of the three step files is the catalogue's own.
         titles = {t['id']: t for t in dos_games.load()[0]}
         for ident in ('duke2', 'cosmo', 'blakestone'):
             title = titles[ident]
@@ -188,14 +194,9 @@ class InputsTests(unittest.TestCase):
             self.assertEqual(calibration['reviewer'], 'Lead')
             reviewed = calibration['steps_identity'] == dos_gameplay.steps_identity(plan)
             self.assertEqual(plan['verified'], reviewed, ident)
-            for phase in ('enter', 'play', 'quit') if plan['verified'] or ident == 'duke2' else ('enter', 'play'):
-                extra = duke_retries if (ident, phase) == ('duke2', 'quit') else []
-                expected = plan[phase] + extra
-                if (ident, phase) == ('duke2', 'enter') and not plan['verified']:
-                    self.assertEqual(plan['enter'][0], {'wait': 30})
-                    self.assertEqual(title['enter'][0], {'wait': 60})
-                    expected = title['enter'][:1] + plan['enter'][1:]
-                self.assertEqual(expected, title[phase])
+            self.assertTrue(plan['verified'], ident)
+            for phase in ('enter', 'play', 'quit'):
+                self.assertEqual(plan[phase], title[phase], (ident, phase))
             modified = copy.deepcopy(plan)
             modified['quit'][0] = {'key': 'q', 'hold': .75}
             self.assertNotEqual(dos_gameplay.steps_identity(plan), dos_gameplay.steps_identity(modified))

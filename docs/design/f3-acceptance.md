@@ -744,8 +744,9 @@ evidence only; the QEMU `f3-vm` audio-state cases belong to the lead.
   0.8 line, migrated as reference) and its `test_guest_peripherals.cpp`
   audio cases (migrated into the new harness); `session_audio.c`
   `cvaudio_dma_slice` (block-boundary slicing, now the timeline rule below).
-  CIUKIDOS exports `BLASTER=A220 I7 D1 H5 T6`, so the model's factory setting
-  is base 220h, IRQ 7, DMA 1, HDMA 5, OPL3 at 388h.
+  CIUKIDOS exports `BLASTER=A220 I5 D1 H5 T6` (IRQ 7 until fx-sbirq5, 2026-11-29,
+  docs/design/sb16-irq5.md), so the model's factory setting is base 220h, IRQ 5,
+  DMA 1, HDMA 5, OPL3 at 388h.
 
 ### Decisions
 
@@ -1153,7 +1154,7 @@ belong to the lead. No runtime PASS is claimed here.
   `i_sound.c` `I_StartupTimer` installs the DMX 140 Hz timer service even
   with `-nosound`, which sets both devices to `snd_none` (no SB or OPL
   detection); with devices 3 (Sound Blaster) the music device becomes the
-  Adlib/OPL driver and `SB_Detect`/`AL_Detect` probe 220h/IRQ 7/DMA 1 and
+  Adlib/OPL driver and `SB_Detect`/`AL_Detect` probe 220h/IRQ 5/DMA 1 (IRQ 7 before fx-sbirq5) and
   388h. Parameters and the frame-rate formula (gametics/realtics x 35) also
   appear in the DOOM FAQ v6.6, section 9-2 (shipped with the owner's copy as
   `DMFAQ66B.TXT`).
@@ -1196,7 +1197,7 @@ builds that image per run: the DOS system read back from the canonical
 build's `DOSBOOT.IMG` (manifest hashes, and the canonical image's
 `dos.image_sha256` when the runner passes it), the game directory under
 `\DOOM` or `\WOLF3D` (top-level plain 8.3 files; others skipped and listed)
-and generated files (`\DOOM\CIUKI.CFG`: SB 220h/IRQ 7/DMA 1, sound and music
+and generated files (`\DOOM\CIUKI.CFG`: SB 220h/IRQ 5/DMA 1, sound and music
 device 3, mouse enabled with click-to-capture in a window, no joystick).
 It is embedded sparsely as `\CIUKIGAM.IMG`
 (read-only attribute) in one contiguous chain of a 160 MiB FAT16 superfloppy

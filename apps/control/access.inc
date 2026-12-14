@@ -98,7 +98,7 @@ static struct du_widget *ac_slider(struct cp_app *a, int id, int x, int y, int w
 }
 static void ac_seconds(struct cp_app *a, int id, unsigned ms)
 {
-    char s[24]; snprintf(s, sizeof(s), "%u.%u s", ms / 1000, ms % 1000 / 100);
+    char s[24]; snprintf(s, sizeof(s), "%u%s%u s", ms / 1000, CIUKI_SIZEFMT_DECIMAL(), ms % 1000 / 100);   /* user's decimal separator */
     text(a, id, s);
 }
 
@@ -207,7 +207,7 @@ static int ac_wiz_event(struct cp_app *a, const struct du_event *e)
         if (!act) return 1;
         if (a->ac_wiz_page == WZ_FINISH) { a->ac_view = AC_V_MAIN; build(a); return 1; }
         a->ac_wiz_page = ac_wiz_step(a->ac_wiz_page, a->ac_wiz_options, 1); build(a); return 1;
-    case C_AC_WZ_BACK: if (act) { a->ac_wiz_page = ac_wiz_step(a->ac_wiz_page, a->ac_wiz_options, -1); build(a); } return 1;
+    case C_AC_WZ_BACK: if (act && a->ac_wiz_page) { a->ac_wiz_page = ac_wiz_step(a->ac_wiz_page, a->ac_wiz_options, -1); build(a); } return 1;
     case C_AC_WZ_CANCEL: if (act) ac_wiz_cancel(a); return 1;
     case C_AC_WZ_TEXT0: case C_AC_WZ_TEXT1: case C_AC_WZ_TEXT2:
         if (pick) { a->ac_wiz_text = e->id - C_AC_WZ_TEXT0; if (a->ac_wiz_font) ac_wiz_font_apply(a); } return 1;
@@ -267,7 +267,9 @@ static int ac_wiz_event(struct cp_app *a, const struct du_event *e)
     }
     return 0;
 }
-static void ac_save(struct cp_app *a) { changed(a); }
+/* upd13b: in the wizard every page applies at once and Cancel restores at once, as Windows 98's Accessibility
+ * Wizard (the sheet's Apply is not under it any more). */
+static void ac_save(struct cp_app *a) { changed(a); if (a->preferences && a->ac_view == AC_V_WIZARD) (void)preferences_apply(a, 0); }
 static void ac_refresh_from_file(struct cp_app *a)
 {
     if(preferences_dirty(a)) return;
@@ -334,7 +336,7 @@ static void ac_build_main(struct cp_app *a)
         fit(add(a, DU_BUTTON, C_AC_STICKY_SET, 436, 66, 88, 24, _("S&ettings...")));
         add(a, DU_GROUP, 2101, 20, 136, 516, 88, _("FilterKeys"));
         ac_check(a, C_AC_FILTER_ON, 32, 156, 360, _("Use &FilterKeys"), s->filter, ACC_ON);
-        ac_note(a, C_AC_NOTE1, 32, 178, 380, _("Use FilterKeys if you want Windows to ignore brief or repeated keystrokes, or slow the repeat rate."));
+        ac_note(a, C_AC_NOTE1, 32, 178, 380, _("Use FilterKeys if you want CiukiOS to ignore brief or repeated keystrokes, or slow the repeat rate."));
         fit(add(a, DU_BUTTON, C_AC_FILTER_SET, 436, 162, 88, 24, _("Se&ttings...")));
         add(a, DU_GROUP, 2102, 20, 232, 516, 88, _("ToggleKeys"));
         ac_check(a, C_AC_TOGGLE_ON, 32, 252, 360, _("Use &ToggleKeys"), s->toggle, ACC_ON);
@@ -344,7 +346,7 @@ static void ac_build_main(struct cp_app *a)
     case AC_SOUND:
         add(a, DU_GROUP, 2100, 20, 40, 516, 100, _("SoundSentry"));
         ac_check(a, C_AC_SENTRY_ON, 32, 60, 360, _("Use Sound&Sentry"), s->sentry, ACC_ON);
-        ac_note(a, C_AC_NOTE0, 32, 84, 390, _("Use SoundSentry if you want Windows to use visual warnings when your system makes a sound."));
+        ac_note(a, C_AC_NOTE0, 32, 84, 390, _("Use SoundSentry if you want CiukiOS to use visual warnings when your system makes a sound."));
         fit(add(a, DU_BUTTON, C_AC_SENTRY_SET, 436, 66, 88, 24, _("S&ettings...")));
         add(a, DU_GROUP, 2101, 20, 150, 516, 100, _("ShowSounds"));
         ac_check(a, C_AC_SHOW_ON, 32, 170, 400, _("Use S&howSounds"), s->show_sounds ? ACC_ON : 0, ACC_ON);
@@ -354,7 +356,7 @@ static void ac_build_main(struct cp_app *a)
     case AC_DISPLAY:
         add(a, DU_GROUP, 2100, 20, 40, 516, 76, _("High Contrast"));
         ac_check(a, C_AC_HC_ON, 32, 58, 380, _("Use &High Contrast"), s->contrast, ACC_ON);
-        ac_note(a, C_AC_NOTE0, 32, 80, 390, _("Use High Contrast if you want Windows to use colors and fonts designed for easy reading."));
+        ac_note(a, C_AC_NOTE0, 32, 80, 390, _("Use High Contrast if you want CiukiOS to use colors and fonts designed for easy reading."));
         fit(add(a, DU_BUTTON, C_AC_HC_SET, 436, 62, 88, 24, _("Se&ttings...")));
         add(a, DU_GROUP, 2101, 20, 124, 516, 116, _("Mouse pointer"));
         for (unsigned k = 0; k < ACC_POINTERS; k++) a->ac_items[k] = (struct du_item){.text = {acc_pointer_names[k]}, .selected = k == s->pointer};
@@ -431,11 +433,11 @@ static void ac_build_wizard(struct cp_app *a)
         break;
     case WZ_COLOR: {
         int on = (s->contrast & ACC_ON) != 0;
-        ac_note(a, C_AC_NOTE0, 28, 46, 500, _("Choose a colour scheme:"));
-        ac_wiz_radio(a, C_AC_WZ_COLOR0, 40, 64, 480, _("Default colour scheme"), 2, !on);
+        ac_note(a, C_AC_NOTE0, 28, 46, 500, _("Choose a color scheme:"));
+        ac_wiz_radio(a, C_AC_WZ_COLOR0, 40, 64, 480, _("Default color scheme"), 2, !on);
         for (unsigned k = 0; k < 4; k++) {
             const char *name = acc_high_contrast_names[ac_wiz_scheme(k, (unsigned)a->ac_wiz_text)];
-            ac_wiz_radio(a, C_AC_WZ_COLOR0 + 1 + (int)k, 40, 88 + 24 * (int)k, 480, _(name), 2, on && !strcmp(s->scheme, name));
+            ac_wiz_radio(a, C_AC_WZ_COLOR0 + 1 + (int)k, 40, 88 + 24 * (int)k, 480, D_("desktop", name), 2, on && !strcmp(s->scheme, name));
         }
         add(a, DU_LABEL, C_AC_NOTE1, 28, 192, 500, 16, _("Choose a mouse pointer:"));
         for (unsigned k = 0; k < ACC_POINTERS; k++)
@@ -475,11 +477,16 @@ static void ac_build_wizard(struct cp_app *a)
         break;
     }
     }
-    if (a->ac_wiz_page) fit(add(a, DU_BUTTON, C_AC_WZ_BACK, CP_WIDTH - 290, CP_HEIGHT - 110, 84, 24, _("< &Back")));
-    struct du_widget *next = add(a, DU_BUTTON, C_AC_WZ_NEXT, CP_WIDTH - 196, CP_HEIGHT - 110, 84, 24,
+    /* upd13b: on the window's command row (app.c leaves it to the wizard), Back and Next together, Cancel apart. */
+    /* upd13c: on the first page Back is there, unavailable, as in every Windows 98 wizard. */
+    {
+        struct du_widget *back = fit(add(a, DU_BUTTON, C_AC_WZ_BACK, CP_WIDTH - 278, CP_HEIGHT - 34, 84, 24, _("< &Back")));
+        back->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; back->disabled = !a->ac_wiz_page;
+    }
+    struct du_widget *next = add(a, DU_BUTTON, C_AC_WZ_NEXT, CP_WIDTH - 194, CP_HEIGHT - 34, 84, 24,
                                  a->ac_wiz_page == WZ_FINISH ? _("Finish") : _("&Next >"));
-    next->def = 1;
-    add(a, DU_BUTTON, C_AC_WZ_CANCEL, CP_WIDTH - 104, CP_HEIGHT - 110, 84, 24, _("Cancel"));
+    next->def = 1; next->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+    add(a, DU_BUTTON, C_AC_WZ_CANCEL, CP_WIDTH - 92, CP_HEIGHT - 34, 84, 24, _("Cancel"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
 }
 static void ac_build_sub(struct cp_app *a)
 {
@@ -543,9 +550,9 @@ static void ac_build_sub(struct cp_app *a)
         ac_hotkey_block(a, 50, s->contrast, _("&Use shortcut (Press left Alt+left Shift+Print Screen to turn High Contrast on or off)"));
         add(a, DU_LABEL, C_AC_NOTE0, 28, 128, 300, 16, _("Choose a high contrast scheme:"));
         for (unsigned k = 0; acc_high_contrast_names[k]; k++)
-            a->ac_items[k] = (struct du_item){.text = {acc_high_contrast_names[k], hc_palettes[k].description}, .selected = !strcmp(s->scheme, acc_high_contrast_names[k])};
+            a->ac_items[k] = (struct du_item){.text = {D_("desktop", acc_high_contrast_names[k]), D_("desktop", hc_palettes[k].description)}, .selected = !strcmp(s->scheme, acc_high_contrast_names[k])};
         w = add(a, DU_LISTVIEW, C_AC_SCHEMES, 28, 148, 500, 90, ""); w->items = a->ac_items; w->count = HC_COUNT; w->view = DU_DETAILS;
-        w->column_count = 2; w->columns[0] = (struct du_column){_("Scheme"), 278, 0}; w->columns[1] = (struct du_column){_("Colours"), 202, 0};
+        w->column_count = 2; w->columns[0] = (struct du_column){_("Scheme"), 254, 0}; w->columns[1] = (struct du_column){_("Colors"), 226, 0};
         for (unsigned k = 0; k < HC_COUNT; k++) if (!strcmp(s->scheme, acc_high_contrast_names[k])) w->active = k;
         du_list_ensure(w,w->active);
         ac_note(a, C_AC_NOTE1, 28, 246, 500, _("The scheme applies to the desktop, the Control Panel and every program that follows the system theme."));
@@ -580,7 +587,7 @@ static void ac_build_sub(struct cp_app *a)
         ac_check(a, C_AC_G_MOUSE, 48, 156, 210, _("Follow &mouse cursor"), s->mag_follow, ACC_MAG_MOUSE);
         ac_check(a, C_AC_G_FOCUS, 48, 180, 210, _("Follow &keyboard focus"), s->mag_follow, ACC_MAG_FOCUS);
         ac_check(a, C_AC_G_TEXT, 48, 204, 210, _("Follow &text editing"), s->mag_follow, ACC_MAG_TEXT);
-        ac_check(a, C_AC_G_INVERT, 28, 232, 230, _("&Invert colours"), s->mag_invert ? ACC_ON : 0, ACC_ON);
+        ac_check(a, C_AC_G_INVERT, 28, 232, 230, _("&Invert colors"), s->mag_invert ? ACC_ON : 0, ACC_ON);
         /* Windows 98 Magnifier, Colors: "Use High Contrast scheme" switches the system-wide High Contrast flag. */
         ac_check(a, C_AC_G_CONTRAST, 28, 256, 230, _("Use &High Contrast scheme"), s->contrast, ACC_ON);
         w = add(a, DU_RADIO, C_AC_G_TOP, 270, 156, 240, 22, _("Dock at the &top")); w->total = 4; w->value = s->mag_dock == ACC_DOCK_TOP;

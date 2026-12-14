@@ -358,6 +358,21 @@ static void primitives(struct savage_ddx *d,struct savage_ddx *r,struct model *a
     PAIR(dpms,0);
 #undef PAIR
 }
+/* fx-biosfast round 2: the pre-clear's prospective extent is the lDelta
+ * upstream SavageSetGBD then programs (tiled 128 / untiled 32-byte rounding)
+ * times the rows, whole 16-row tiles when tiled; and a width whose packed row
+ * is not 32-byte aligned (1400x16 bpp: 2800 -> 2816) is padded. */
+static void frame_bytes_match(const struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned depth)
+{
+    uint32_t rows=savage_ddx_tiled(d)?((uint32_t)m->VDisplay+15u)&~15u:(uint32_t)m->VDisplay;
+    assert(savage_ddx_frame_bytes(d,(unsigned)m->HDisplay,(unsigned)m->VDisplay,depth)==savage_ddx_pitch(d)*rows);
+    unsigned bpp=depth==15?16:depth;
+    uint32_t pitch=1400u*(bpp/8u),align=savage_ddx_tiled(d)?128u:32u;
+    pitch=(pitch+align-1u)&~(align-1u);
+    assert(savage_ddx_frame_bytes(d,1400,1050,depth)==pitch*(savage_ddx_tiled(d)?1056u:1050u));
+    assert(!savage_ddx_frame_bytes(NULL,640,480,depth) && !savage_ddx_frame_bytes(d,0,480,depth) &&
+           !savage_ddx_frame_bytes(d,640,480,24));
+}
 static void cases(void)
 {
     static const uint16_t chips[]={0x8a20,0x8a21,0x8a22,0x8a25,0x8a26,0x8c10,0x8c11,0x8c12,0x8c13,
@@ -388,11 +403,13 @@ static void cases(void)
         assert(!reference_savage_ddx_screen_init(r,&m,depth));
         equal(a,b);assert(savage_ddx_state(d)==SAVAGE_DDX_ACTIVE);
         assert(savage_ddx_pitch(d)==(uint32_t)((640*(bpp/8)+(savage_ddx_tiled(d)?127:31))&~(savage_ddx_tiled(d)?127u:31u)));
+        frame_bytes_match(d,&m,depth); /* fx-biosfast round 2 */
         unsigned px,py;assert(!savage_ddx_panel(d,&px,&py));assert(!px || (px==1024 && py==768));
         for(unsigned i=1;i<4;i++) {
             clear_trace(a);clear_trace(b);m=mode(i%3);
             assert(!savage_ddx_switch_mode(d,&m,depth));assert(!reference_savage_ddx_switch_mode(r,&m,depth));
             equal(a,b);assert(a->delay<=80100); /* Two upstream 40ms resets plus PLL latch. */
+            frame_bytes_match(d,&m,depth);
             /* SavageModeInit CR67: 15bpp 0x20 (0x30 on the mobile series, 2 pixels/clock), 16bpp 0x40/0x50 */
             const bool mobile=chips[chip]>=0x8c10 && chips[chip]<=0x8c2f;
             assert((a->cr[0][0x67]&0xf0)==(depth==32?0xd0:depth==8?0:depth==15?(mobile?0x30:0x20):(mobile?0x50:0x40)));
@@ -737,6 +754,70 @@ static void exa_hooks(void)
     printf("Savage DDX: fx-deskaccel EXA record (SavageEXAInit), Solid 16 bpp/XAA 32 bpp, Copy/Upload/WaitMarker traces, VerticalRetraceWait bounded, page flip AdjustFrame then retrace (%u cases) PASS\n",checked);
     printf("Savage DDX: fx-wormsflick checked retrace wait: upstream VerticalRetraceWait's reads, 0 only for an observed transition into retrace, timeout when stuck in or out of retrace, CRTC-off when CR17 bit 7 is clear (upstream answers 0 for all three), no fault (%u cases) PASS\n",retrace_checked);
 }
+/* fx-hlblack: the display start of the resident-primary flip on the trial
+ * machine's chip (5333:8c2e; upstream savage_driver.c 173 and 248 match
+ * PCI_CHIP_SUPSAV_IXCSDR to S3_SUPERSAVAGE) with the production options
+ * (DisableTile, the linear fbdev owner; upstream forces it on SuperSavage
+ * anyway) for every mode the 1024x768 panel shows, 16 and 32 bpp, with and
+ * without panel expansion. Upstream 2.3.9 savage_driver.c SavageAdjustFrame
+ * (4048-4057) calls SavageDoAdjustFrame (4061-4123) with crtc2 FALSE unless
+ * IsSecondary; its untiled branch computes address = y*lDelta +
+ * (x - x%64)*Bpp, rounds it down to 32 bytes and adds fbOffset (0); the
+ * S3_SUPERSAVAGE IGA1 branch (4103-4107) stores 0x80000000 in
+ * PRI_STREAM_FBUF_ADDR0 (MM81C0) and address & ~7 in PRI_STREAM_FBUF_ADDR1
+ * (MM81C4), in that order, and nothing else: no IGA2 stream address
+ * (MM81B0/MM81B4), no CRTC start address (CR0C/CR0D/CR69) and no stride.
+ * The flip row the presenter uses is the first multiple of 32 at or below
+ * the visible height (480, 608, 768); the address is the first byte of that
+ * row at the mode's pitch, which is where fbdev's resident WRITE/FILL/COPY
+ * put row `row + y` (fbdev.c fbdev_resident_command, device.pitch ==
+ * lDelta). The owner's diagnostic readback returns the same two words. */
+static void ix_panel_flip(void)
+{
+    struct model *a=malloc(sizeof(*a));assert(a);
+    unsigned checked=0;
+    for (unsigned expanded=0;expanded<2;expanded++)
+    for (unsigned index=0;index<3;index++)
+    for (unsigned bpp=16;bpp<=32;bpp+=16) {
+        init_model(a,0x8c2e,expanded);
+        struct savage_ddx_config c=config(0x8c2e);c.use_bios=false;c.disable_tile=true;
+        void *storage=calloc(1,savage_ddx_context_bytes());assert(storage);
+        struct savage_ddx *d=NULL;struct savage_ddx_services sa=services(a);
+        assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&sa,&d));
+        struct savage_ddx_mode m=mode(index);
+        assert(!savage_ddx_screen_init(d,&m,bpp));
+        uint32_t pitch=savage_ddx_pitch(d);
+        assert(!savage_ddx_tiled(d) && pitch==(uint32_t)m.HDisplay*(bpp/8));
+        uint32_t row=((uint32_t)m.VDisplay+31u)&~31u;
+        for (unsigned home=0;home<2;home++) {
+            uint32_t at=home ? 0 : row, address=at*pitch;
+            assert(!(address&31u));
+            clear_trace(a);assert(!savage_ddx_flip(d,at,!home));
+            unsigned writes=0;
+            for (unsigned i=0;i<a->count;i++) {
+                const struct event *e=&a->events[i];
+                if (e->type!=WRITE) continue;
+                /* The index write of the wait's CR17 read is not a
+                 * start-address program; every other write must be one of
+                 * the two stream stores, in upstream's order. */
+                if (e->offset==0x83d4 && e->width==1 && e->value==0x17) continue;
+                assert(e->width==4);
+                assert(writes ? e->offset==0x81c4u && e->value==(address&0xfffffff8u) :
+                                e->offset==0x81c0u && e->value==0x80000000u);
+                writes++;
+            }
+            assert(writes==2);
+            uint32_t stream[2]={1,1};
+            clear_trace(a);assert(!savage_ddx_scanout_read(d,stream));
+            assert(stream[0]==0x80000000u && stream[1]==address);
+            for (unsigned i=0;i<a->count;i++) assert(a->events[i].type==READ);
+            assert(a->count==2 && savage_ddx_state(d)==SAVAGE_DDX_ACTIVE);
+        }
+        assert(!savage_ddx_close(d));free(storage);checked++;
+    }
+    free(a);
+    printf("Savage DDX: fx-hlblack 5333:8c2e display start (SavageDoAdjustFrame, S3_SUPERSAVAGE IGA1, untiled): MM81C0=80000000 then MM81C4=row*pitch for 640x480, 800x600 and 1024x768 at 16/32 bpp, with and without panel expansion, home restores 0, readback equal; no other register written (%u cases) PASS\n",checked);
+}
 /* fx-panelbios: the T23's video BIOS with its own panel state off (boot 77).
  * Every 4F02h it performs programs SR31 bit 4 (the flat panel) from that
  * state; 4F14h/0103h answers its device set and 4F14h/0003h changes it.
@@ -854,4 +935,4 @@ static void panel_bios_cases(void)
     panel_bios_case(0,1,"panel dark before the mode set (DPMS off): left dark, no 4F14h/0003h");
     panel_bios_case_lcd(0,1,1,"round 2: panel dark (DPMS off by SR31) while the BIOS has the LCD on: ScreenInit and SwitchMode light it, the guard switches it off again by register, LeaveVT keeps it dark");
 }
-int main(void) { setvbuf(stdout,NULL,_IONBF,0);clocks();cases();failures();catalogue_outputs();duoview();mmio_enable_order();palette_dri();shared_services();exa_hooks();panel_bios_cases();return 0; }
+int main(void) { setvbuf(stdout,NULL,_IONBF,0);clocks();cases();failures();catalogue_outputs();duoview();mmio_enable_order();palette_dri();shared_services();exa_hooks();ix_panel_flip();panel_bios_cases();return 0; }

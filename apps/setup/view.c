@@ -29,12 +29,13 @@ const char *st_pool(struct st_app *a, const char *fmt, ...)
 void st_view_reset(struct st_view *v, int id, struct du_rect box)
 {
     memset(v, 0, sizeof(*v));
+    v->lines=v->local;v->capacity=sizeof(v->local)/sizeof(v->local[0]);
     v->id = id; v->box = box; v->selected = -1;
 }
 
 void st_view_add(struct st_view *v, const char *text, int entry, int font, uint32_t ink, int mark)
 {
-    if (v->count >= sizeof(v->lines) / sizeof(v->lines[0])) return;
+    if (v->count >= v->capacity) return;
     v->lines[v->count++] = (struct st_line){.text = text, .entry = (uint8_t)entry, .font = (uint8_t)font,
                                             .mark = (uint8_t)mark, .ink = ink};
 }

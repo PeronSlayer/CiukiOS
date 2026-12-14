@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"   /* CIUKI_SIZEFMT_DECIMAL: the user's decimal separator */
 static const unsigned save_rates[]={8000,11025,16000,22050,32000,44100,48000};
 static const char *const rate_names[]={N_("8000 Hz"),N_("11025 Hz"),N_("16000 Hz"),N_("22050 Hz"),N_("32000 Hz"),N_("44100 Hz"),N_("48000 Hz")};
 static const struct du_item channel_items_en[]={{.text={N_("Mono")}},{.text={N_("Stereo")}}};
@@ -50,8 +51,9 @@ static void show(struct recorder_app *a)
     for (unsigned i=0;i<8;i++) a->edit_menu[i].flags=a->recording || a->playing ? DU_ITEM_DISABLED : 0;
     for (unsigned i=0;i<6;i++) a->effects_menu[i].flags=a->recording || a->playing || !a->frames ? DU_ITEM_DISABLED : 0;
     struct du_widget *w=du_get(a->ui,REC_STATUS);
-    char text[256]; snprintf(text,sizeof(text),"%s  %u.%02u / %u.%02u s%s",a->status,
-        a->position/REC_RATE,a->position%REC_RATE/480,a->frames/REC_RATE,a->frames%REC_RATE/480,
+    const char *point=CIUKI_SIZEFMT_DECIMAL();   /* the user's decimal separator, as Windows 98's Sound Recorder */
+    char text[256]; snprintf(text,sizeof(text),"%s  %u%s%02u / %u%s%02u s%s",a->status,
+        a->position/REC_RATE,point,a->position%REC_RATE/480,a->frames/REC_RATE,point,a->frames%REC_RATE/480,
         a->dirty ? _("  (unsaved)") : "");
     if (w && strcmp(w->text,text)) { du_set_text(w,text); du_invalidate(a->ui,w->box); }
     for (unsigned i=0;i<a->ui->count;i++) {
@@ -106,9 +108,16 @@ void recorder_inputs(struct recorder_app *a,unsigned mask,unsigned preferred)
         while (preferred<4 && !(a->inputs & (1u<<preferred))) preferred++;
     }
     a->source=preferred<4 ? preferred : 0;
-    char text[64]; snprintf(text,sizeof(text),_("Source: %s"),a->inputs ? _(names[a->source]) : _("Unavailable"));
+    /* upd13b: a drop-down list of the inputs the device has (a push button whose caption carried the input broke
+     * design-language principle 4; Windows 98 chooses the recording source in a list). */
+    unsigned count=0, selected=0;
+    for (unsigned i=0;i<4;i++) if (a->inputs & (1u<<i)) {
+        if (i==a->source) selected=count;
+        a->source_map[count]=i; a->source_items[count++]=(struct du_item){.text={_(names[i])}};
+    }
+    if (!count) a->source_items[count++]=(struct du_item){.text={_("Unavailable")}};
     struct du_widget *w=du_get(a->ui,REC_SOURCE);
-    if (w) { du_set_text(w,text); du_invalidate(a->ui,w->box); }
+    if (w) { du_combo_set(w,a->source_items,count,(int)selected); du_invalidate(a->ui,w->box); }
     show(a);
 }
 static void stop(struct recorder_app *a)
@@ -302,13 +311,13 @@ static void properties_text(struct recorder_app *a,char *text,size_t size)
     if (!f->rate && a->frames) f=&editing_format;
     unsigned count=f->rate ? (unsigned)((uint64_t)a->frames*f->rate/REC_RATE) : 0;
     if (f->rate && f->tag==49) snprintf(text,size,
-        _("GSM 6.10, %u Hz, %s\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
-        f->rate,f->channels==1 ? _("mono") : _("stereo"),count,count/f->rate,
+        _("GSM 6.10, %u Hz, %s\n%u frames, %u%s%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
+        f->rate,f->channels==1 ? _("mono") : _("stereo"),count,count/f->rate,CIUKI_SIZEFMT_DECIMAL(),
         (unsigned)((uint64_t)(count%f->rate)*1000/f->rate));
     else if (f->rate) snprintf(text,size,
-        _("%s, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
+        _("%s, %u Hz, %s, %u-bit\n%u frames, %u%s%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
         f->tag==1 ? "PCM" /* l10n-ignore: format identifier */ : f->tag==2 ? _("Microsoft ADPCM") : _(bit_items_en[format_index(f)].text[0]),f->rate,f->channels==1 ? _("mono") : _("stereo"),
-        f->bits,count,count/f->rate,
+        f->bits,count,count/f->rate,CIUKI_SIZEFMT_DECIMAL(),
         (unsigned)((uint64_t)(count%f->rate)*1000/f->rate));
     else snprintf(text,size,"%s",_("No file opened or saved.\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"));
 }
@@ -443,6 +452,7 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
         else if (e->id==REC_RATE_CHOICE && index==7 && du_get(u,REC_RATE_CHOICE)->count==8)
             a->save_format.rate=a->file_format.rate;
         if (e->id==REC_CHANNELS && index<2) a->save_format.channels=index+1;
+        if (e->id==REC_SOURCE && a->inputs && index<4 && (a->inputs & (1u<<a->source_map[index]))) a->source=a->source_map[index];
         if (e->id==REC_BITS && index<FORMAT_ITEMS) {
             a->save_format.bits=format_bits[index];
             a->save_format.tag=format_tags[index];
@@ -517,11 +527,6 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
             du_file_dialog(u,e->id==REC_INSERT ? REC_D_INSERT : REC_D_MIX,0,
                 e->id==REC_INSERT ? _("Insert WAV at current position") : _("Mix WAV at current position"),
                 profile_home(),"",NULL,NULL);
-            break;
-        case REC_SOURCE:
-            for (unsigned i=1;i<=4;i++) if (a->inputs & (1u<<((a->source+i)%4))) {
-                recorder_inputs(a,a->inputs,(a->source+i)%4); break;
-            }
             break;
         case REC_PASTE_INSERT: case REC_PASTE_MIX: {
             int error=recorder_paste(a,e->id==REC_PASTE_MIX);
@@ -641,7 +646,8 @@ void recorder_attach(struct recorder_app *a,struct du_ui *u,struct du_window *w,
     for (unsigned i=0;i<11;i++) du_add(u,DU_BUTTON,REC_RECORD+(int)i,
         (struct du_rect){12+(int)(i%4)*116,12+(int)(i/4)*32,110,26},labels[i]);
     du_add(u,DU_BUTTON,REC_PROPERTIES,(struct du_rect){360,76,110,26},_("Properties"));
-    du_add(u,DU_BUTTON,REC_SOURCE,(struct du_rect){12,116,210,26},_("Source: Microphone"));
+    du_add(u,DU_LABEL,1696,(struct du_rect){12,120,64,20},_("&Source:"))->buddy=REC_SOURCE;
+    du_add(u,DU_COMBO,REC_SOURCE,(struct du_rect){78,116,150,26},"");
     du_add(u,DU_LABEL,1699,(struct du_rect){244,116,112,20},_("Input level:"));
     struct du_widget *v=du_add(u,DU_TRACKBAR,REC_GAIN,(struct du_rect){350,114,110,24},"");
     du_trackbar_set(v,0,100,100,5,20,0);

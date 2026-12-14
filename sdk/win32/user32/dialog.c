@@ -87,7 +87,7 @@ int u32_muldiv(int a, int b, int c) {
 }
 
 /* ---- resources ---------------------------------------------------------- */
-static void resource_record(HINSTANCE instance, const char *name, unsigned type, DWORD size, BOOL ok) {
+static void resource_record(HINSTANCE instance, const char *name, unsigned type, DWORD size, BOOL ok, DWORD elapsed) {
   static UINT records;
   if ((type!=5 && type!=6) || records>=128) return;
   records++;
@@ -96,8 +96,8 @@ static void resource_record(HINSTANCE instance, const char *name, unsigned type,
   extern int wsprintfA(char *, const char *, ...);
   if ((uintptr_t)name<=65535) wsprintfA(key,"#%u",(UINT)(uintptr_t)name);
   else for (UINT i=0;i<32 && name[i];i++) key[i]=(unsigned char)name[i]>=32 ? name[i] : '?';
-  wsprintfA(line,"[user32] resource module=%u type=%u name=%s bytes=%u result=%u error=%u",
-      U32_PTR(instance),type,key,size,ok,ok ? 0 : saved);
+  wsprintfA(line,"[user32] resource module=%u type=%u name=%s bytes=%u result=%u error=%u ms=%u",
+      U32_PTR(instance),type,key,size,ok,ok ? 0 : saved,elapsed);
 #ifdef W32_HOST_MODEL
   const struct w32_services *s=w32_get_services ? w32_get_services() : 0;
   if (s && s->diagnostic) s->diagnostic(s->opaque,"info","user32.dll",line);
@@ -108,14 +108,15 @@ static void resource_record(HINSTANCE instance, const char *name, unsigned type,
 }
 const void *u32_resource(HINSTANCE instance, const char *name, unsigned type,
                          DWORD *size) {
+  DWORD started=u32_ticks();
   HANDLE r = FindResourceA(instance, name, (void *)(uintptr_t)type);
   if (!r) {
-    resource_record(instance,name,type,0,0);
+    resource_record(instance,name,type,0,0,u32_ticks()-started);
     return 0;
   }
   const void *p = LoadResource(instance, r);
   DWORD n = SizeofResource(instance, r);
-  resource_record(instance,name,type,n,p && n);
+  resource_record(instance,name,type,n,p && n,u32_ticks()-started);
   if (!p || !n)
     return 0;
   if (size)
@@ -281,7 +282,7 @@ static HANDLE dib_resampled(const struct u32_graphics *g, const uint8_t *dib,
     }
     void *bits = 0;
     bitmap = g->dib_section(0, info, 0, &bits, 0, 0);
-  } else if (dib_monochrome(dib, d)) {
+  } else if ((flags & 1u /* LR_MONOCHROME */) || dib_monochrome(dib, d)) {
     bitmap = g->create_bitmap ? g->create_bitmap(w, h, 1, 1, 0) : 0;
   } else if (g->compatible_bitmap) {
     DWORD screen = g->display_dc ? g->display_dc() : g->memory_dc(0);
@@ -350,8 +351,12 @@ static HANDLE dib_to_bitmap_fixed(const uint8_t *dib, DWORD size, DWORD bits_off
     w32_put32(patched + 20, rle);
     dib = patched;
   }
-  DWORD dc = g->memory_dc(0);
-  /* A display-compatible bitmap, as LoadBitmap returns. */
+  /* A new memory DC selects a 1x1 monochrome bitmap. CreateDIBitmap
+   * inherits that depth: retain it for monochrome loads, use the screen
+   * DC for ordinary colour loads. Same-size 1-bpp input keeps its indices. */
+  BOOL mono=(flags & 1u) || dib_monochrome(dib,&d);
+  DWORD dc = mono ? g->memory_dc(0) : g->display_dc ? g->display_dc() : 0;
+  if (!dc) { if (patched) u32_free(patched); return (HANDLE)(uintptr_t)u32_fail(120); }
   DWORD bitmap = g->dib_bitmap(dc, dib, 4, dib + at, dib, 0);
   g->delete_dc(dc);
   if (patched) u32_free(patched);
@@ -496,7 +501,7 @@ HANDLE W32API LoadImageA(HINSTANCE instance, const char *name, UINT type,
    * requested size are stretched as Wine's BITMAP_Load does (fx-ddraw8b). */
   if (type == 0)
     return flags & 0x10 ? bitmap_file(name, flags, cx, cy)
-           : (flags & (U32_LR_CREATEDIBSECTION | U32_LR_LOADTRANSPARENT |
+           : (flags & (1u /* LR_MONOCHROME */ | U32_LR_CREATEDIBSECTION | U32_LR_LOADTRANSPARENT |
                        U32_LR_LOADMAP3DCOLORS)) || cx || cy
                ? resource_bitmap(instance, name, flags, cx, cy)
                : LoadBitmapA(instance, name);

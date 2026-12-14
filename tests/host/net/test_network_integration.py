@@ -21,7 +21,7 @@ def compile_fixture(extra=(), *, profile=False):
     binary = OUT/'network-integration-test'
     if profile:
         sources[0] = 'tests/host/net/network_profile_test.c'
-        sources += ['src/kernel/fs/network_smb.c', 'apps/files/smb_client.c']
+        sources += ['src/kernel/fs/network_smb.c', 'apps/files/smb_client.c', 'src/kernel/fs/pwl_crypt.c', 'src/kernel/lib/sha256.c']
         binary = OUT/'network-profile-test'
     else:
         sources += ['src/kernel/vm/dos_file.c','src/kernel/vm/dos_unified.c','src/kernel/vm/dos_unified_ifs.c']

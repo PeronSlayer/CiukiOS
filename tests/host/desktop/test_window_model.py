@@ -50,6 +50,19 @@ class WindowModelTests(unittest.TestCase):
             self.assertIn('PASS fx-15 window model',result.stdout)
             print(result.stdout,end='')
 
+    def test_monitor_poweroff_retry_after_a_busy_driver(self):
+        """fx-followups8 (m64true review R4): -EBUSY is retried after a 1, 2, 4, 8 s back-off."""
+        source=(ROOT/'tests/host/desktop/window_model_test.c').read_text()
+        rows=source.split('static void (*const rows[])(unsigned)=',1)[1].split('};',1)[0]
+        index=re.findall(r'\brow_\w+',rows).index('row_saver')
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='saver-model-',dir=parent) as temp:
+            binary=build_fixture(Path(temp))
+            result=subprocess.run([str(binary),'0'],capture_output=True,text=True,
+                                  env={**os.environ,'WM_ROW':str(index),'WM_ROWS_ONLY':'1'})
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr[-4000:])
+            self.assertIn('PASS fx-followups8 monitor power-off retry',result.stdout)
+
     def test_g8_file_operation_dialogs_redraw(self):
         from .test_file_operations import run_ui_replay
         run_ui_replay(self)

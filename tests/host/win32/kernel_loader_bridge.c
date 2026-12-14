@@ -37,8 +37,10 @@ void klog(const char *fmt, ...) {
     va_end(args);
     putchar('\n');
 }
+static unsigned startup_opens,startup_reads;
+static uint64_t startup_bytes;
 static int disk_read(void *cookie, uint32_t off, void *dst, uint32_t n) {
-    FILE *f = cookie;
+    FILE *f = cookie;startup_reads++;startup_bytes+=n;
     if (fseek(f, (long)off, SEEK_SET))
         return -EIO;
     return fread(dst, 1, n, f) == n ? 0 : -EIO;
@@ -49,7 +51,7 @@ static int search_choice;
 static unsigned search_seen;
 static const char *search_paths[]={"/EXE/target.exe","/target.exe","/WINDOWS/SYSTEM/target.exe","/WINDOWS/target.exe","/TOOLS/target.exe"};
 static int disk_open(void *cwd, const char *path, struct ciuki_file *file) {
-    (void)cwd;
+    (void)cwd;startup_opens++;
     if(observing_search && strstr(path,"target.exe")) {
         CHECK(search_seen<5&&!strcmp(path,search_paths[search_seen]));
         unsigned at=search_seen++;
@@ -229,11 +231,29 @@ void w32_kernel_model_init(const char *root, uint32_t *pid, uint32_t *tid) {
     *tid = model_thread->tid;
     sync_from_kernel();
 }
+/* fx-commitwait round 2: the harness's commit model (kernel_core_test.c) for
+ * the SDK loader suite: section admissions (MM_USER_SHARED: image sections
+ * and their relocated copies) are refused beyond `headroom` pages unless the
+ * modelled pagefile grows (by up to `growable` pages); a negative headroom
+ * lifts the limit. Returns the growths so far. */
+unsigned w32_kernel_model_commit_sections(long long headroom, long long growable) {
+    unsigned growths = commit_growths;
+    if (headroom < 0) {
+        commit_limit = -1; commit_owner = -1; commit_swap = commit_growable = 0;
+        return growths;
+    }
+    commit_owner = MM_USER_SHARED;
+    commit_limit = commit_total() + headroom;
+    commit_swap = 0;
+    commit_growable = growable;
+    return growths;
+}
 /* fx-is5win16b: the Win16 launch below moves the model into the spawned
  * host process; its launcher is discarded with it at the end. */
 static struct process *model_launcher;
 void w32_kernel_model_finish(void) {
     sync_to_kernel();
+    printf("FILE_IO opens=%u reads=%u bytes=%llu\n",startup_opens,startup_reads,(unsigned long long)startup_bytes);
     printf("KERNEL_MODEL peak_pages=%u peak_bytes=%u cow_credits=%u loader_calls=%u vm_calls=%u "
            "protect_calls=%u word_calls=%u\n",
            peak_pages, peak_pages * PAGE_SIZE, peak_cow, operations[W32_LOADER],

@@ -49,6 +49,8 @@ struct radeon3d_device {
      * CP firmware and chip identity are prepared for this generation. */
     struct radeon_mesa_owner *mesa_owner;
     void (*lost_notify)(void *);
+    int (*reserve)(void *);
+    void (*unreserve)(void *);
     uint64_t writes, triangles, copies, fifo_waits;
     uint64_t slice_started;
     uint32_t failed_phase, expected, actual, guard_offset;
@@ -89,7 +91,9 @@ void radeon3d_bind_vfs(struct vfs *);
 void radeon3d_boot_diagnostic(struct radeon_engine *, const struct fb_device *);
 int radeon3d_owner_stop(struct radeon_engine *);
 int radeon3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
-/* fx-gap61: the Mesa DRM port shares this owner's qualified heap mapping. */
+/* fx-gap61: the Mesa DRM port shares this owner's exact qualified heap.
+ * A parked heap returns NULL but fills its metadata; reserve makes its
+ * mapping live before the first hardware context or DRM client. */
 struct vfs;
 volatile uint8_t *radeon3d_owner_heap(uint32_t, struct render3d_extent *, struct radeon_engine **, struct vfs **);
 void radeon3d_owner_bind_mesa(struct radeon_mesa_owner *);

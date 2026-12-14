@@ -23,9 +23,15 @@
 static struct ciuki_message tc_inbox[4];
 static unsigned tc_inbox_n;
 static int tc_inbox_fd = -1;
+static unsigned tc_receive_cost_us, tc_receives[64];
 int ciuki_channel_recv(int fd, struct ciuki_message *m, uint32_t flags)
 {
     (void)flags;
+    if (tc_receive_cost_us) {
+        assert(fd>=0 && fd<64);
+        tc_receives[fd]++; model_us+=tc_receive_cost_us;
+        errno=EAGAIN; return -1;
+    }
     if (fd == tc_inbox_fd && tc_inbox_n) { *m = tc_inbox[--tc_inbox_n]; return 1; }
     errno = EAGAIN; return -1;
 }
@@ -57,6 +63,154 @@ static int tc_window(struct desktop *d, int root, int fd, unsigned id, unsigned 
     assert(!desk_v3_receive(d, root, &m));
     for (int i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].v3_peer == (unsigned)root + 1 && d->clients[i].v3_id == id) return i;
     assert(0); return -1;
+}
+
+/* Only clock and poll timeout are modeled. Heartbeat dispatch, frame
+ * admission, drawing, damage retirement and phase advance are production. */
+static uint64_t tc_frame_clock(void) { return monotonic(); }
+static int tc_composed_timeout(struct desktop *d)
+{
+    uint64_t now=monotonic();
+    uint64_t wait=desktop_pause_ns(d,now,0,UINT64_MAX);
+    assert(wait && wait!=UINT64_MAX);
+    desk_turn_due_sleep(&turn_due,now,wait);
+    model_us+=(wait+999)/1000; /* the poll timed out; no input/IPC wake */
+    now=monotonic(); desktop_turn_begin(now);
+    desk_turn_due_begin(&turn_due,now); turn_due.ipc_only=0;
+    d->now_ns=now;
+    if(d->shell && !d->power.state) { desktop_wait("shell-tick"); desk_shell_tick(d); }
+    desktop_turn_heartbeat(d,now,0);
+    desk_scene_reconcile(d);
+    int ready; fake_presents=0;
+    int result=desktop_turn_frame(d,0,&ready);
+    assert(!ready || (!result && fake_presents));
+    return ready;
+}
+static void tc_animation_ipc(void)
+{
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,320,240);
+    for (int fd=20;fd<23;fd++) { fake_channel(fd); assert(desk_add_client(&d,fd)>=0); }
+    timing_model=1; model_us=50000000; d.time_ns=tc_frame_clock;
+    memset(&precise_clock,0,sizeof(precise_clock)); /* a new fixture's clock epoch */
+    d.animation.active=1; d.next_frame_ns=monotonic()+DESK_FRAME_NS;
+    tc_receive_cost_us=6000; memset(tc_receives,0,sizeof(tc_receives));
+    /* A slow transport consumes the time budget. Resume after it next
+     * turn, including across elapsed frame deadlines; no channel starves. */
+    for (unsigned turn=0;turn<6;turn++) {
+        /* Each fresh render phase leaves a service slot. */
+        d.next_frame_ns=monotonic()+DESK_FRAME_NS;
+        uint64_t before=model_us;
+        desktop_receive_clients(&d,0);
+        if (model_us-before!=tc_receive_cost_us)
+            fprintf(stderr,"animation IPC turn=%u elapsed_us=%llu expected=%u now=%llu next=%u\n",
+                turn,(unsigned long long)(model_us-before),tc_receive_cost_us,
+                (unsigned long long)monotonic(),d.receive_next);
+        assert(model_us-before==tc_receive_cost_us);
+    }
+    for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==2);
+    /* A due frame admits zero requests, even if the first would stall.
+     * Fairness cursor and EAGAIN/PONG evidence survive the deferral. */
+    d.next_frame_ns=monotonic();
+    unsigned next=d.receive_next; uint64_t before=model_us;
+    tc_receive_cost_us=51091;
+    desktop_receive_clients(&d,0);
+    assert(model_us==before && d.receive_next==next);
+    for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==2);
+    tc_receive_cost_us=6000;
+    d.animation.active=0;
+    d.animation.hold.active=1;
+    /* Decoration ended, but the final staging still owns refresh slots. */
+    for (unsigned turn=0;turn<3;turn++) {
+        d.next_frame_ns=monotonic()+DESK_FRAME_NS;
+        uint64_t start=model_us;
+        desktop_receive_clients(&d,0);
+        assert(model_us-start==tc_receive_cost_us);
+    }
+    for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==3);
+    d.animation.hold.active=0;
+    desktop_receive_clients(&d,0);
+    for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==4);
+    tc_receive_cost_us=0; timing_model=0;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].channel>=0) desk_drop_client(&d,i);
+    fake_reset();
+    puts("PASS fx-animhw2 production IPC: animation time budget, fair resumption, ordinary drain restored");
+}
+static void tc_composed_frames(void)
+{
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,320,240); desk_shell_enable(&d); d.sh.gate=0;
+    d.pixels=calloc((size_t)d.width*d.height,4); assert(d.pixels);
+    timing_model=1; model_us=50000000; d.time_ns=tc_frame_clock; d.now_ns=monotonic();
+    d.v3_lease_state=1; d.v3_lease_composed=1;
+    memset(&turn_due,0,sizeof(turn_due));
+    fake_presents=0; assert(!desk_redraw(&d) && fake_presents && d.next_frame_ns>d.now_ns);
+    /* Seed a moving image only; the loop must create all subsequent damage
+     * and deadlines. Its starting scene has already drained completely. */
+    assert(!d.damage.count && !d.move_damage.count && !d.present_damage.count);
+    d.animation.active=1; d.animation.started=d.now_ns; d.animation.duration=100000000ull;
+    d.animation.client=-1; d.animation.e_hi=4096;
+    d.animation.from=(struct desk_box){40,60,20,20}; d.animation.to=(struct desk_box){200,120,40,40};
+    d.animation.box=d.animation.from;
+    d.animation.sprite.img=malloc(20*20*4); assert(d.animation.sprite.img);
+    for(unsigned i=0;i<20*20;i++) d.animation.sprite.img[i]=0x1234ab;
+    d.animation.sprite.img_w=d.animation.sprite.img_h=20;
+    d.animation.sprite.alpha=256;
+    unsigned frames=0,moved=0,images=0; uint64_t phase=d.next_frame_ns;
+    for(unsigned turn=0;turn<32 && (d.animation.active || d.damage.count ||
+            d.move_damage.count || d.present_damage.count || d.cursor_dirty);turn++) {
+        if(!tc_composed_timeout(&d)) continue; /* e.g. final small-damage rate cap */
+        frames++;
+        assert(d.next_frame_ns>phase); phase=d.next_frame_ns;
+        moved+=d.animation.box.x>d.animation.from.x;
+        for(unsigned i=0;i<d.width*d.height;i++) if(d.pixels[i]==0x1234ab) { images++; break; }
+        assert(!d.damage.count && !d.move_damage.count && !d.present_damage.count);
+        if (turn==1 && d.animation.active) {
+            /* Hardware upd13c: post-render work crosses the planned wake
+             * after damage drained. The next image is due, not an empty
+             * slot to discard. Exercise the actual native pause decision. */
+            model_us=(d.next_frame_ns+1000999ull)/1000ull;
+            uint64_t late=monotonic(), old_turn=d.now_ns;
+            uint64_t wait=desktop_pause_ns(&d,late,0,UINT64_MAX);
+            assert(wait<=1000000ull && d.next_frame_ns<=late);
+            assert(desk_frame_due(&d,late) && d.now_ns==old_turn);
+        }
+    }
+    assert(!d.animation.active && frames>=4 && moved>=3 && images>=3);
+    /* A real hover deadline opens the clock tooltip. Later internal
+     * deadlines must drive its fade and actually change composed pixels. */
+    int saved_active=desk_appearance_active;
+    struct appearance saved_appearance=desk_appearance,tip_appearance;
+    ap_default(&tip_appearance,0); tip_appearance.effects|=AP_MENU_ANIMATION;
+    desk_appearance_apply(&tip_appearance);
+    struct desk_box clock=desk_shell_clock_box(&d);
+    d.mouse_x=clock.x+clock.w/2; d.mouse_y=clock.y+clock.h/2;
+    d.sh.hover_target=1; d.sh.hover_since=d.now_ns;
+    unsigned steps=0,painted=0,last_step=0,changed=0; uint64_t last_hash=0;
+    for(unsigned turn=0;turn<80;turn++) {
+        int ready=tc_composed_timeout(&d);
+        if(d.sh.tooltip && ready) {
+            unsigned step=d.sh.tooltip_fade_step;
+            if(step>last_step) steps++;
+            last_step=step; painted++;
+            uint64_t hash=0;
+            for(unsigned i=0;i<d.width*d.height;i++) hash=hash*33+d.pixels[i];
+            if(last_hash && hash!=last_hash) changed++;
+            last_hash=hash;
+            if(!d.sh.tooltip_shown_ns) break;
+        }
+    }
+    if(d.sh.tooltip!=1 || d.sh.tooltip_shown_ns || last_step!=SH_TIP_FADE_STEPS)
+        fprintf(stderr,"composed tooltip: now=%llu hover=%d since=%llu tooltip=%d shown=%llu step=%u frames=%u steps=%u changed=%u pause=%u mouse=%d,%d clock=%d,%d,%d,%d\n",
+            (unsigned long long)d.now_ns,d.sh.hover_target,(unsigned long long)d.sh.hover_since,d.sh.tooltip,
+            (unsigned long long)d.sh.tooltip_shown_ns,last_step,painted,steps,changed,pause_reason,
+            d.mouse_x,d.mouse_y,clock.x,clock.y,clock.w,clock.h);
+    assert(d.sh.tooltip==1 && !d.sh.tooltip_shown_ns && last_step==SH_TIP_FADE_STEPS);
+    assert(steps>=4 && painted>=4 && changed>=3);
+    desk_appearance_apply(saved_active ? &saved_appearance : NULL);
+    desk_render_release(&d); free(d.pixels); free(d.sh.wall);
+    sh_icons_free(&d); free(d.sh.autoplay.workspace); fake_reset(); timing_model=0;
+    puts("PASS fx-u13glerror production turns: composed animation completes with real presents/drained damage/compositor phases; hover deadline opens tooltip and fade changes pixels without external wakes");
 }
 
 /* ---- policy ---------------------------------------------------------- */
@@ -126,11 +280,47 @@ static void tc_policy(void)
     d.session.state = 0; d.dosmode.state = 1; assert(desk_heartbeat_owed(&d));
     d.dosmode.state = 0; d.power.state = 1; assert(desk_heartbeat_owed(&d));
     d.power.state = 0; d.animation.active = 1; assert(desk_heartbeat_owed(&d));
+    /* A preparation shifted the motion origin away from the frame phase.
+     * With no damage yet, wake once for the next compositor frame, rather
+     * than once for the old motion tick and again for that frame. */
+    d.damage.count=d.move_damage.count=d.present_damage.count=0; d.cursor_dirty=0;
+    d.animation.started=base-6000000ull;
+    d.next_frame_ns=base+DESK_FRAME_NS;
+    assert(desktop_pause_ns(&d,base,0,UINT64_MAX)==DESK_FRAME_NS);
+    assert(!desktop_pause_ns(&d,base,1,UINT64_MAX));
+    /* No redraw: both an overdue phase and positions rounded to the same
+     * pixels must still sample only once per frame. Keep the original
+     * phase, including when several refreshes elapsed in another service. */
+    d.next_frame_ns=base-3*DESK_FRAME_NS;
+    d.animation.started=base; d.animation.duration=500*ms;
+    d.animation.kind=DESK_ANIM_CLOSE; d.animation.client=-1;
+    d.animation.from=d.animation.to=d.animation.box=(struct desk_box){10,10,20,20};
+    d.animation.sprite.alpha=256;
+    uint64_t empty_now=base;
+    unsigned empty_turns=0;
+    while (empty_now<base+200*ms) {
+        d.now_ns=empty_now; desk_animation_tick(&d);
+        assert(!desk_frame_due(&d,empty_now));
+        uint64_t wait=desktop_pause_ns(&d,empty_now,0,UINT64_MAX);
+        assert(wait>ms && wait<=DESK_FRAME_NS);
+        assert(d.next_frame_ns>empty_now && (d.next_frame_ns-base)%DESK_FRAME_NS==0);
+        empty_now+=wait; empty_turns++;
+    }
+    assert(empty_turns==12);
+    assert(desktop_pause_ns(&d,empty_now,1,UINT64_MAX)==0);
+    d.animation.started=d.next_frame_ns=0;
+    puts("PASS fx-u13anim animation tick shares the compositor phase");
     d.animation.active = 0; d.sh.gate = 1; assert(desk_heartbeat_owed(&d));
+    d.animation.hold.active=1; d.next_frame_ns=base+ms;
+    assert(!desk_frame_due(&d,base) && desk_frame_due(&d,base+ms));
+    assert(desktop_pause_ns(&d,base,0,UINT64_MAX)==ms);
+    d.animation.hold.active=0; d.next_frame_ns=0;
     d.sh.gate = 0; assert(!desk_heartbeat_owed(&d));
     /* The Win32 poll's owed work without the Win32 adapter: none (weak). */
     assert(!desk_w32_poll_owed(&d));
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace = NULL;
+    tc_composed_frames();
+    tc_animation_ipc();
     puts("PASS fx-turncost policy: full wakes, first runs, owed work and planned deadlines run a service at once; "
          "client-only turns defer it to their first turn after 100 ms, a timer at 200 ms at the latest; "
          "hang-up, error, input, completion and watch wakes are full turns; "
@@ -431,9 +621,129 @@ static void tc_replay(unsigned rate, unsigned seconds, size_t game_mib)
            (double)after.busy_cycles / ((double)after.cycles / ((double)after.ns / 1000.0)) / after.turns);
     free(tc_game); tc_game = NULL;
 }
+/* fx-uiperf round 2: the frame decision's fixed work (the turn-cost record's "frame-prep": desk_scene_reconcile,
+ * the shell's reconcile with it) on a shell desktop with 1 and with 16 windows, one call a turn and the cache
+ * made cold between turns as above. Trial upd13t boot 159, the Wise installer's progress: frame-prep 112 ms in
+ * 105 turns (1.07 ms a turn), 42 frames in 2,024 ms. The shell's reconcile placed each task button with
+ * desk_task_button (two passes over the 320 client slots, the toolbar walked twice) and the frame reconcile hit-
+ * tested the title buttons with a pass over the slots for each shown window: the cost grew with the windows
+ * shown times the 320 slots, and the task buttons' change check looked up each window's icon name (catalogue
+ * searches) though a Win32 window's button shows its own icon. Now one pass places every button, one hit test
+ * serves every window and a window's own icon is its button's key, so the cost of 16 windows stays within
+ * twice the cost of one. */
+static double tc_frameprep_us(unsigned windows, unsigned turns)
+{
+    static struct desktop d;
+    fake_reset(); struct desk_ops ops = fake_ops;
+    desk_init(&d, &ops, 1024, 768); desk_shell_enable(&d); d.sh.gate = 0;
+    d.pixels = calloc(1024 * 768, 4); assert(d.pixels);
+    d.now_ns = monotonic();
+    for (unsigned k = 0; k < windows; k++) {   /* Win32 windows with their class icon, as the installer's GLBSInstall */
+        int peer = tc_peer(&d, 10 + (int)k, 60 + k), w = tc_window(&d, peer, 40 + (int)k, 1, 300, 200);
+        struct desk_client *c = &d.clients[w];
+        c->v3_icon16 = calloc(256 + 1024, sizeof(uint32_t)); assert(c->v3_icon16);
+        c->v3_icon32 = c->v3_icon16 + 256; c->v3_icon_mask = 3;
+    }
+    unsigned tasks = 0;
+    for (int i = 0; i < DESK_CLIENTS; i++) tasks += desk_task_visible(&d.clients[i]) && desk_scene_visible(&d, &d.clients[i]);
+    assert(tasks == windows);
+    for (int i = 0; i < DESK_CLIENTS; i++) desk_flush(&d, i);
+    desk_scene_reconcile(&d);   /* the first records what is shown */
+    for (int i = 0; i < DESK_CLIENTS; i++) {   /* every button is placed as desk_task_button places it */
+        struct desk_box b = desk_task_button(&d, i);
+        assert(!memcmp(&b, &d.task_shown[i].box, sizeof(b)));
+    }
+    uint64_t total = 0, best = UINT64_MAX;
+    for (unsigned t = 0; t < turns; t++) {
+        tc_play();
+        d.damage.count = 0;
+        uint64_t t0 = tc_ns(); desk_scene_reconcile(&d); uint64_t spent = tc_ns() - t0;
+        total += spent; if (spent < best) best = spent;
+    }
+    for (int i = 0; i < DESK_CLIENTS; i++) desk_drop_client(&d, i);
+    desk_render_release(&d); free(d.pixels); d.pixels = NULL;
+    sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
+    d.sh.wall = d.sh.background = NULL; d.v3_links = NULL;
+    free(d.sh.autoplay.workspace); d.sh.autoplay.workspace = NULL;
+    printf("FRAMEPREP windows=%u turns=%u reconcile_us=%.1f best_us=%.1f\n", windows, turns, total / 1000.0 / turns, best / 1000.0);
+    return total / 1000.0 / turns;
+}
+static void tc_frameprep(void)
+{
+    tc_game_size = 8u << 20; tc_game = calloc(1, tc_game_size); assert(tc_game);
+    double one = tc_frameprep_us(1, 400), many = tc_frameprep_us(16, 400);
+    free(tc_game); tc_game = NULL; tc_game_size = 0;
+    printf("FRAMEPREP ratio=%.2f\n", many / one);
+    assert(many <= 2.0 * one);
+    printf("PASS fx-uiperf frame-prep: the frame decision's reconcile costs %.1f us with 16 windows, %.1f us with 1 "
+           "(cold cache, this host): one pass places every task button\n", many, one);
+}
+/* Boot 159 Wise installer: 42 frames/2024 ms, 491564 scene pixels and
+ * 1.446 ms fixed composite work/frame. Model its four damage rectangles,
+ * plus 15 background windows and sparse peers. Check every frame against
+ * the independent full scene (which does not use the frame's compact walk).
+ * Pricing the slot checks at 1.446ms/6256 (the instrumented parent replay) charges the
+ * whole old composite intercept to these walks; this is a projection of
+ * that component, never a claim about hardware's total busy percentage. */
+static void tc_painter(void)
+{
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,1024,768);
+    /* Only progress is damaged here. Freeze the scene clock so the full
+     * oracle cannot redraw an undamaged top-bar second between frames. */
+    timing_model=1; model_us=50000000; d.time_ns=tc_frame_clock;
+    d.pixels=calloc(1024*768,4); assert(d.pixels);
+    int top=-1;
+    for (unsigned k=0;k<16;k++) {
+        int peer=tc_peer(&d,10+(int)k,60+k);
+        top=tc_window(&d,peer,40+(int)k,1,479,333);
+        /* These are running installer windows, with an already published
+         * first image, rather than native launch placeholders. */
+        struct ciuki_message m; desk_v3_message(&m,DESK_DAMAGE,16,++tc_token,1,1);
+        m.sender_pid=d.clients[peer].pid;
+        desk_put32(m.data+24,479); desk_put32(m.data+28,333);
+        assert(!desk_v3_receive(&d,peer,&m));
+    }
+    d.now_ns=monotonic(); assert(!desk_redraw(&d));
+    struct desk_box content=desk_content(&d.clients[top]);
+    uint32_t *expected=calloc(1024*768,4); assert(expected);
+    uint64_t visits=0, elapsed=0;
+    for (unsigned frame=0;frame<42;frame++) {
+        for (unsigned r=0;r<4;r++) {
+            struct desk_box b={content.x+20+(int)r*70,content.y+40,1,20};
+            for (int y=0;y<20;y++) ((uint32_t *)d.clients[top].pixels)[(size_t)(40+y)*479+20+r*70]^=0x5a5a5a;
+            desk_damage_add(&d.damage,b,d.width,d.height);
+        }
+        fake_presents=0;
+        d.now_ns=monotonic(); uint64_t start=tc_ns(); assert(!desk_redraw(&d)); elapsed+=tc_ns()-start;
+        visits+=d.frame_stats.painter_slots;
+        struct desktop *oracle=malloc(sizeof(*oracle)); assert(oracle); *oracle=d; oracle->pixels=expected;
+        desk_composite(oracle,(struct desk_box){0,0,1024,768});
+        if (memcmp(expected,d.pixels,1024*768*4)) {
+            for (unsigned p=0;p<1024*768;p++) if (expected[p]!=d.pixels[p]) {
+                fprintf(stderr,"PAINTER mismatch frame=%u x=%u y=%u expected=%08x actual=%08x\n",
+                    frame,p%1024,p/1024,expected[p],d.pixels[p]); break;
+            }
+            assert(!"painter differs from full scene");
+        }
+        free(oracle);
+    }
+    double projected=visits*(1446000.0/6256.0)/1e6;
+    printf("PAINTER frames=42 rects=4 windows=16 slots_per_frame=%.1f host_us_per_frame=%.1f fixed_projection_ms=%.3f old_fixed_ms=60.732 window_ms=2024\n",
+        visits/42.0,elapsed/42000.0,projected); fflush(stdout);
+    assert(visits && visits<=42u*6256u/3u);
+    assert(projected<60.732/3);   /* at least two thirds of the priced slot work removed */
+    free(expected);
+    for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+    desk_render_release(&d); free(d.pixels); d.pixels=NULL;
+    timing_model=0;
+    puts("PASS fx-uiperf round 4 painter: installer damage exact; occupied-window walks replace sparse-table walks");
+}
 static void test_turncost(const char *which)
 {
     if (!strcmp(which, "policy")) tc_policy();
+    else if (!strcmp(which, "frameprep")) tc_frameprep();
+    else if (!strcmp(which, "painter")) tc_painter();
     else if (!strcmp(which, "replay")) tc_replay(150, 4, 8);
     else if (!strcmp(which, "replay-warm")) tc_replay(150, 4, 0);
     else if (!strcmp(which, "replay-200")) tc_replay(200, 4, 8);

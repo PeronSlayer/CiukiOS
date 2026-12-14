@@ -176,6 +176,7 @@ int file_description_close(struct file_description *);
 /* Metadata reference only; does not enable mmap or create a dirty page copy. */
 int file_mapping_identity(struct file_description *, uint64_t page_index, struct vfs_page_identity **);
 int file_close(struct process *, int32_t fd);
+int file_socket_close_wait_udp(struct process *, int32_t fd);
 int file_dup(struct process *, int32_t fd, int32_t target, bool exact, uint32_t flags);
 int file_fcntl(struct process *, int32_t fd, uint32_t cmd, uint32_t arg);
 /* fx-11: the F_SETFL argument as POSIX.1-2017 fcntl() and Linux fcntl(2)
@@ -191,7 +192,12 @@ static inline int file_setfl_bits(uint32_t arg)
     return (arg & ~(uint32_t)(O_APPEND | O_NONBLOCK)) ? -EINVAL : (int)arg;
 }
 int file_open(struct process *, const char *, uint32_t flags, uint32_t mode);
+/* Private Point and Print source, ordinary retained read-only/CLOEXEC fd. */
+int file_network_source_open(struct process *,const char *);
 int file_seek_locked(struct file_description *, int64_t off, uint32_t whence, int64_t *out);
+/* fx-q3load: cached read at the description's position under one namespace
+ * hold; false (nothing consumed) when file_io_locked must run instead. */
+bool file_read_cached_locked(struct file_description *, void *, size_t, size_t *done);
 int file_io_locked(struct file_description *, void *, size_t, bool write,
                     bool positioned, uint64_t offset, size_t *done);
 int file_truncate_locked(struct file_description *, uint64_t length);

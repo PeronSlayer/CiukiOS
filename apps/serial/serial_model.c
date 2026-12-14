@@ -82,7 +82,7 @@ void serial_disconnect(struct serial_term *t)
 {
     if (t->call==SERIAL_CALL_TAPI) {      /* lineDrop while the call is set up */
         serial_tapi_drop(t->tapi); t->call=SERIAL_CALL_NONE;
-        snprintf(t->message,sizeof(t->message),"%s",_("Call cancelled"));
+        snprintf(t->message,sizeof(t->message),"%s",_("Call canceled"));
         return;
     }
     if (!t->connected) return;
@@ -93,7 +93,7 @@ void serial_disconnect(struct serial_term *t)
         serial_xmodem_cancel(t); xmodem_cancel(&t->xm);
         if (t->xm_file) { fclose(t->xm_file); t->xm_file = NULL; }
         if (!t->xm_sending && !t->transfer) remove(t->xm_path);
-        snprintf(t->message, sizeof(t->message), _("Transfer cancelled: the port was closed"));
+        snprintf(t->message, sizeof(t->message), _("Transfer canceled: the port was closed"));
         t->xm_active = 0;
         drop_temp(t);
         free(t->transfer);t->transfer=NULL;
@@ -165,12 +165,12 @@ static int call_begin(struct serial_term *t,int answering,const char *phone)
     int e=serial_tapi_open(t->tapi,t->tapi->device);
     if (!e) e=answering ? serial_tapi_answer(t->tapi,t) : serial_tapi_make_call(t->tapi,t,phone);
     if (e) {
-        snprintf(t->message,sizeof(t->message),"%s",e==-EINVAL ? _("The number cannot be dialled with the current dialing properties") : _("The modem could not be opened"));
+        snprintf(t->message,sizeof(t->message),"%s",e==-EINVAL ? _("The number cannot be dialed with the current dialing properties") : _("The modem could not be opened"));
         return e;
     }
     t->call=SERIAL_CALL_TAPI; t->answering=answering; t->carrier_seen=0;
     if (answering) snprintf(t->message,sizeof(t->message),"%s",_("Waiting for a call"));
-    else snprintf(t->message,sizeof(t->message),_("Dialling %.80s"),t->tapi->displayable);
+    else snprintf(t->message,sizeof(t->message),_("Dialing %.80s"),t->tapi->displayable);
     return 0;
 }
 int serial_dial(struct serial_term *t,const char *phone)
@@ -198,7 +198,7 @@ static void call_complete(struct serial_term *t,int result)
     const char *why=result==TC_CALL_BUSY ? _("The line is busy") : result==TC_CALL_NOANSWER ? _("There was no answer") :
         result==TC_CALL_NODIALTONE ? _("There is no dial tone") : result==TC_CALL_NOCARRIER ? _("The modem could not connect (NO CARRIER)") :
         result==TC_CALL_ERROR ? _("The modem reported an error") : result==TC_CALL_TIMEOUT ? _("The modem did not respond") :
-        result==TC_CALL_CANCELLED ? _("Call cancelled") : result==TC_CALL_BADADDRESS ? _("The number cannot be dialled with the current dialing properties") :
+        result==TC_CALL_CANCELLED ? _("Call canceled") : result==TC_CALL_BADADDRESS ? _("The number cannot be dialed with the current dialing properties") :
         _("The modem port could not be used");
     snprintf(t->message,sizeof(t->message),"%s",why);
 }
@@ -522,10 +522,10 @@ static void transfer_finish(struct serial_term *t,unsigned elapsed_ms)
         if(!t->xm_sending && x->state==1 && !bad && rename(t->transfer_temp,t->xm_path))bad=1;
         if(bad)x->state=-1;
         drop_temp(t);
-        snprintf(t->message,sizeof(t->message),x->state==1 ? _("Transfer complete: %u bytes") : x->state==-2 ? _("Transfer cancelled: %u bytes") : _("Transfer failed: %u bytes"),x->position);
+        snprintf(t->message,sizeof(t->message),x->state==1 ? _("Transfer complete: %u bytes") : x->state==-2 ? _("Transfer canceled: %u bytes") : _("Transfer failed: %u bytes"),x->position);
     }
     if(!t->xm_sending && x->state==1 && (t->xm_linger_ms+=elapsed_ms)<3000)return;
-    snprintf(t->message,sizeof(t->message),x->state==1 ? P_("Transfer complete: %u file","Transfer complete: %u files",x->files) : x->state==-2 ? P_("Transfer cancelled: %u file","Transfer cancelled: %u files",x->files) : P_("Transfer failed: %u file","Transfer failed: %u files",x->files),x->files);
+    snprintf(t->message,sizeof(t->message),x->state==1 ? P_("Transfer complete: %u file","Transfer complete: %u files",x->files) : x->state==-2 ? P_("Transfer canceled: %u file","Transfer canceled: %u files",x->files) : P_("Transfer failed: %u file","Transfer failed: %u files",x->files),x->files);
     free(t->transfer);t->transfer=NULL;t->xm_active=0;batch_clear(t);
 }
 static void deliver(struct serial_term *,const uint8_t *,size_t);
@@ -572,7 +572,7 @@ static void xm_finish_if_done(struct serial_term *t, unsigned elapsed_ms)
     }
     t->xm_linger_ms = 0;
     if (t->xm_file) { fclose(t->xm_file); t->xm_file = NULL; }
-    snprintf(t->message, sizeof(t->message), t->xm.state == XM_DONE ? _("Transfer complete: %s") : t->xm.state == XM_CANCELLED ? _("Transfer cancelled: %s") : _("Transfer failed: %s"), t->xm.message);
+    snprintf(t->message, sizeof(t->message), t->xm.state == XM_DONE ? _("Transfer complete: %s") : t->xm.state == XM_CANCELLED ? _("Transfer canceled: %s") : _("Transfer failed: %s"), t->xm.message);
     if ((t->xm.state == XM_FAILED || t->xm.state == XM_CANCELLED) && !t->xm_sending) remove(t->xm_path);   /* never leave a half-received file */
     t->xm_active = 0;
 }

@@ -1,6 +1,6 @@
 # fx-q3vbe: firmware VBE timeout after a Savage activation
 
-Directive: [fx-q3vbe](../directives/fx-q3vbe.md). Evidence: the private T23
+Directive: fx-q3vbe (`docs/directives/fx-q3vbe.md`, in git history). Evidence: the private T23
 disk log of image `712f000a` (SuperSavage IX/C, PCI 5333:8C2E), read in place.
 
 ## What the log shows

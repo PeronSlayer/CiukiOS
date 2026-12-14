@@ -183,7 +183,12 @@ static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t byt
     return e;
 }
 static int present(void *ctx,const struct fb_device *fb) {
-    struct client *c=ctx;int e=section(c->owner);if(e) return e;
+    struct client *c=ctx;
+    /* fx-d3d89 round 4 (lead decision 3): a screen of another depth than the client's plane is refused before
+     * the section, touching nothing: a request error, not a device fault (driver rule 1), so it does not
+     * quarantine the service (drm.c refuses the pair at OPEN; a later mode is a new generation). */
+    if(fb && !drm_depth_matches(fb,c->config.color_bits)) return -EACCES;
+    int e=section(c->owner);if(e) return e;
     /* fx-legacydrm round 6: the frame's bus-master run drained and the 2D
      * context back before the 2D blit to the scanout (L.8.1). */
     e=drop(c->owner);

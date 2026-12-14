@@ -37,7 +37,10 @@ struct pe_image {
     uint8_t *image;
     struct pe_error *error;
     const struct pe_ops *ops;
+    uint32_t notes;   /* fx-gta3: PE_NOTE_* diagnostics already reported for this image */
 };
+#define PE_NOTE_THUNK_UNALIGNED 1u
+#define PE_NOTE_LOOKUP_OUTSIDE 2u
 
 static inline uint16_t pe_u16(const void *v) {
     const uint8_t *p=v; return (uint16_t)(p[0] | (uint16_t)p[1]<<8);

@@ -32,19 +32,36 @@ static inline const char *sh_quick_folder(char *out,size_t cap)
 { return profile_machine_child(44,"Microsoft/Internet Explorer/Quick Launch",SH_QUICK_FOLDER,out,cap); } /* l10n-ignore: filesystem path, not UI text */
 static inline const char *sh_links_folder(char *out,size_t cap)
 { return profile_machine_child(42,"Links",SH_LINKS_FOLDER,out,cap); }
-#define SH_FOLDERS 32
-#define SH_ENTRIES 256
+/* fx-startmenu: one snapshot holds every folder of the Start menu, the
+ * toolbars and Favorites. 32 folders (21 after the roots) and one global
+ * "truncated" flag dropped the deepest installer groups (trial upd13s,
+ * Programs\Rockstar Games\GTAIII) and put "More... Open Folder" in every
+ * menu. Windows 98 enumerates a Start menu folder when it opens and has no
+ * capacity limit (Resource Kit wrkapph_5: "custom scrolling menus"); these
+ * bounds are sized past any realistic Start menu instead (the trial machine
+ * had 37 folders and 111 entries; the snapshot is 273 KiB on i686, 126 KiB
+ * before), and a folder that still exceeds them marks only itself (cut[]). */
+#define SH_FOLDERS 128
+#define SH_ENTRIES 512
 #define SH_FOLDER_ITEMS 24   /* one edit request (drop, reorder) */
 /* fx-iconaudit: entries one Start-menu folder scans and its menu shows (the
  * menu scrolls); beyond it the folder is truncated and offers Open Folder. */
 #define SH_MENU_FOLDER_ITEMS 72
+/* fx-startmenu: rows one merged menu orders (its All Users and personal folders). */
+#define SH_MENU_MERGED_ITEMS (2*SH_MENU_FOLDER_ITEMS)
 /* root slots stay stable across refreshes, children are assigned after them.
  * SH_ROOT_USER_PROGRAMS (fx-acc4): the logged-on user's own Start Menu\Programs
  * (<profile>/Start Menu/Programs, sec-user-05), empty without a profile; the
  * Programs menu merges it with SH_ROOT_PROGRAMS (All Users), recursively by
  * case-insensitive relative group name; personal shortcuts win collisions.
- * Installers write their groups there (CSIDL_PROGRAMS). */
-enum { SH_ROOT_START, SH_ROOT_PROGRAMS, SH_ROOT_QUICK, SH_ROOT_LINKS, SH_ROOT_DESKTOP, SH_ROOT_CUSTOM, SH_ROOT_FAVORITES=SH_ROOT_CUSTOM+CFG_TOOLBARS, SH_ROOT_USER_PROGRAMS, SH_ROOTS };
+ * Installers write their groups there (CSIDL_PROGRAMS).
+ * SH_ROOT_USER_START (fx-startmenu): the user's own Start Menu, the parent of
+ * that Programs (CSIDL_STARTMENU; Resource Kit wrkc07_3: the profile's "Start
+ * Menu folder that contains the contents of the Start menu and includes the
+ * Programs folder"). The Start menu's top merges it with SH_ROOT_START as
+ * Programs merges its two roots; setups put shortcuts there (Half-Life's
+ * "Utility Sierra"). */
+enum { SH_ROOT_START, SH_ROOT_PROGRAMS, SH_ROOT_QUICK, SH_ROOT_LINKS, SH_ROOT_DESKTOP, SH_ROOT_CUSTOM, SH_ROOT_FAVORITES=SH_ROOT_CUSTOM+CFG_TOOLBARS, SH_ROOT_USER_PROGRAMS, SH_ROOT_USER_START, SH_ROOTS };
 /* icon: the du_icon_name() object of the entry ("program:calc", "menu:games", "type:.txt"), resolved by
  * sh_folder_scan from the shortcut target; empty means the generic folder/program icon. */
 /* own_icon (fx-exeicons): the entry shows its own icon (a shortcut's
@@ -57,8 +74,11 @@ struct sh_folder_snapshot {
     struct fm_meta folder_meta[SH_FOLDERS];
     int folder_meta_known[SH_FOLDERS];
     unsigned count, folders_count;
-    int truncated,native_seeded;
+    int truncated,native_seeded;   /* truncated: some folder is cut (cut[] says which) */
     unsigned char ordered[SH_FOLDERS];   /* fx-iconaudit: the folder has the user's own .order */
+    /* fx-startmenu: the folder lists less than it holds (an entry or a
+     * sub-folder past the bounds above); only its own menu offers Open Folder. */
+    unsigned char cut[SH_FOLDERS];
 };
 enum { SH_EDIT_NONE, SH_EDIT_REFRESH, SH_EDIT_ADD, SH_EDIT_DELETE, SH_EDIT_RENAME, SH_EDIT_ORDER, SH_EDIT_CLEAR, SH_EDIT_TOOLBAR };
 struct sh_edit_request {

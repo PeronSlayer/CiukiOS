@@ -39,6 +39,11 @@ int main(int argc, char **argv)
     at_tap(&ui,DU_KEY_PGDN); assert(last.action==MUSIC_NEXT);
     at_tap(&ui,DU_KEY_PGUP); assert(last.action==MUSIC_PREV);
     at_tap(&ui,DU_KEY_RIGHT); assert(last.action==MUSIC_SEEK && last.value==48000*28);
+    /* fx-explorerkeys round 2: the arrows still seek while the playlist (Details) has the focus; Down stays the list's. */
+    du_focus(&ui,M_LIST); unsigned seeks=sends;
+    at_tap(&ui,DU_KEY_LEFT); assert(sends==seeks+1 && last.action==MUSIC_SEEK && last.value==48000*18);
+    at_tap(&ui,DU_KEY_DOWN); assert(sends==seeks+1 && du_focused(&ui)==M_LIST);
+    ui.focus=-1;
     at_tap(&ui,0x1f); assert(last.action==MUSIC_STOP);
     struct du_event open={.type=DU_EV_OPEN,.id=M_LIST,.index=2}; music_event(&ui,&open,&app); assert(last.action==MUSIC_SELECT && last.value==2);
     /* fx-19 WM_DROPFILES: a dropped song plays now; further items join the playlist; a dropped folder replaces it. */

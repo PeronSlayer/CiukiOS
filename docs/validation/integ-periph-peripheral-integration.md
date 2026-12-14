@@ -1,6 +1,6 @@
 # Peripheral integration research and decisions
 
-This integration follows `docs/directives/integ-periph-peripheral-integration.md`.
+This integration follows `docs/directives/integ-periph-peripheral-integration.md` (in git history).
 The individual driver design/validation records and retained donor notices
 remain the source for controller-specific algorithms and admission limits.
 

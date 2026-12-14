@@ -45,7 +45,10 @@ void cp_joystick_result(struct cp_app *a, const struct ciuki_joystick_control *c
     if (error) {
         a->joystick_calibrating=0; a->joystick_capture_pending=0;
         if (c->operation==CIUKI_JOY_NEXT) { a->joystick.device=0; a->joystick.generation=0; }
-        text(a,C_STATUS,error==-ENODEV ? _("No matching controller. Next restarts discovery.") : _("Change refused. Check connection and calibration points."));
+        /* upd13b: a discovery (the query when the page opens, Next) that finds no controller is not a refused change
+         * (upd13 self-test: "Change refused" shown on opening with no controller connected). */
+        int discovery=c->operation==CIUKI_JOY_QUERY || c->operation==CIUKI_JOY_NEXT;
+        text(a,C_STATUS,error==-ENODEV || discovery ? _("No matching controller. Next restarts discovery.") : _("Change refused. Check connection and calibration points."));
         return;
     }
     if (c->operation==CIUKI_JOY_SAVE_STATUS) {
@@ -116,7 +119,7 @@ static void joystick_event(struct cp_app *a, int id)
     if (id==J_CALIBRATE) {
         if (a->joystick_busy) return;
         a->joystick_calibrating=1; a->joystick_step=0;
-        text(a,J_INSTRUCTIONS,_("Move all axes to minimum, then Capture. Next: centre, then maximum.")); return;
+        text(a,J_INSTRUCTIONS,_("Move all axes to minimum, then Capture. Next: center, then maximum.")); return;
     }
     if (id==J_CAPTURE && a->joystick_calibrating==1 && !a->joystick_busy) {
         a->joystick_capture_pending=1; joystick_query(a,CIUKI_JOY_QUERY);
@@ -130,10 +133,10 @@ static void joystick_capture(struct cp_app *a)
         /* Validate every axis before changing any calibration. */
         for (unsigned i=0;i<4;i++) if ((a->joystick.axes&(1u<<i)) &&
             (a->joystick_points[i][0]>=a->joystick_points[i][1] || a->joystick_points[i][1]>=a->joystick_points[i][2])) {
-            a->joystick_calibrating=0; text(a,C_STATUS,_("Invalid points. Start again with minimum < centre < maximum.")); return;
+            a->joystick_calibrating=0; text(a,C_STATUS,_("Invalid points. Start again with minimum < center < maximum.")); return;
         }
         a->joystick_calibrating=2; a->joystick_axis=0; joystick_axis_calibrate(a);
-    } else text(a,J_INSTRUCTIONS,a->joystick_step==1 ? _("Release axes to their centre, then Capture.") : _("Move all axes to maximum, then Capture."));
+    } else text(a,J_INSTRUCTIONS,a->joystick_step==1 ? _("Release axes to their center, then Capture.") : _("Move all axes to maximum, then Capture."));
 }
 
 static void joystick_build(struct cp_app *a)

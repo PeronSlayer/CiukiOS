@@ -1,6 +1,6 @@
 # F2-23: channel receive signal injection on hardware
 
-Directive: [f2-23](../directives/f2-23-channel-eintr-hardware.md).
+Directive: f2-23 (`docs/directives/f2-23-channel-eintr-hardware.md`, in git history).
 Date: 2026-10-11. Qualification: host evidence only; QEMU/hardware pending.
 
 ## Research and repository comparison

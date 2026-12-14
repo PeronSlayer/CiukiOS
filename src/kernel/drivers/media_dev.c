@@ -1,5 +1,6 @@
 /* Copied removable-media control. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/pager.h>
+#include <ciuki/kpages.h>
 #include <ciuki/system_settings.h>
 #include "../fs/pagefile.h"
 #pragma weak pager_snapshot
@@ -13,6 +14,12 @@
 #include <ciuki/usb.h>
 #include <ciuki/media_events.h>
 #include "media_network.h"
+#include "isomount.h"
+#pragma weak optical_image_mount
+#pragma weak optical_image_list
+#pragma weak optical_image_visible
+#pragma weak optical_image_eject_as
+#pragma weak optical_eject_as
 #pragma weak np_volume
 
 static int media_fs_name(const char *a,const char *b) { while (*a && *a==*b) { a++; b++; } return *a==*b; }
@@ -30,6 +37,12 @@ uint32_t usb_unrecognized_devices(void) __attribute__((weak));
 static bool floppy_drive(unsigned d) { return d<2 && floppy_drive_present && floppy_drive_present(d); }
 /* f5-12B2: CD audio devctls (MEDIA_CD_*) live in media_cd.c. */
 int media_cd_devctl(struct process *p, struct storage *s, uint32_t op, uint32_t address, uint32_t bytes);
+/* fx-safedisc round 4: MEDIA_CD_SCSI with the caller's storage role. */
+int media_cd_removal_devctl(struct process *, struct storage *, uint32_t, uint32_t, bool);
+int media_cd_scsi_devctl(struct process *p, struct storage *s, uint32_t address, uint32_t bytes, bool admin);
+int media_cd_class_devctl(struct process *,struct storage *,uint32_t,uint32_t,bool);
+int media_cd_file_devctl(struct file_description *,struct storage *,uint32_t,uint32_t,uint32_t);
+int media_cd_policy_devctl(struct storage *,uint32_t,uint32_t,bool);
 /* fx-26: Windows 98 broadcasts WM_DEVICECHANGE (DBT_DEVICEARRIVAL,
  * DBT_DEVICEREMOVECOMPLETE) when a volume arrives or leaves; here every
  * drive publication/withdrawal, optical media transition or USB enumeration
@@ -180,15 +193,28 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
     if (subject!=p->subject && !security_device_system(p)) return -EPERM;
     struct storage *s=storage_get();
     bool admin=security_storage_admin(subject);
+    if (op==MEDIA_IMAGE_MOUNT || op==MEDIA_IMAGE_LIST) {
+        struct ciuki_media_image r;
+        if (bytes!=sizeof(r)) return -EINVAL;
+        int e=copy_from_user(&r,address,sizeof(r)); if (e) return e;
+        if (r.version!=CIUKI_MEDIA_IMAGE_VERSION) return -EOPNOTSUPP;
+        if (r.size!=sizeof(r) || (op==MEDIA_IMAGE_LIST && r.drive>=26)) return -EINVAL;
+        if (!optical_image_mount || !optical_image_list) return -ENOSYS;
+        e=op==MEDIA_IMAGE_MOUNT ? optical_image_mount(s,(struct security_subject *)subject,&r) : optical_image_list(s,subject,&r);
+        if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) return -EBUSY;
+        return e ? px_error(e) : copy_to_user(address,&r,sizeof(r));
+    }
     switch (op) {
     case MEDIA_FLOPPY_READ: case MEDIA_FLOPPY_WRITE:
     case MEDIA_FORMAT: case MEDIA_CANCEL_FORMAT: case MEDIA_CONVERT: case MEDIA_DEFRAG_ANALYZE: case MEDIA_DEFRAG_STEP:
         if (!admin) return -EPERM;
         break;
-    case MEDIA_SAFE_REMOVE: case MEDIA_FLOPPY_LOAD:
+    case MEDIA_FLOPPY_LOAD:
     case MEDIA_CD_READ_AUDIO: case MEDIA_CD_TRAY: case MEDIA_CD_PLAY: case MEDIA_CD_PAUSE:
+    case MEDIA_CD_REMOVAL: case MEDIA_CD_SCSI: case MEDIA_CD_CLASS_PACKET: case MEDIA_CD_EJECTION: case MEDIA_CD_MCN: case MEDIA_CD_POLICY:
         if (!security_device_session(p) && !security_device_system(p)) return -EPERM;
         break;
+    case MEDIA_SAFE_REMOVE: /* authority checked on the copied target below */
     case MEDIA_GET_STATE: case MEDIA_GET_VOLUME: case MEDIA_GET_SPACE: case MEDIA_GET_BLOCKERS:
     case MEDIA_GET_LABEL: case MEDIA_SET_LABEL: case MEDIA_GET_FORMAT: case MEDIA_GET_FORMAT_STATUS: case MEDIA_GET_CONVERT:
     case MEDIA_CD_STATE: case MEDIA_CD_INFO: case MEDIA_CD_TOC: case MEDIA_CD_POSITION:
@@ -198,6 +224,18 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
     default: return -ENOTTY;
     }
     if (op==MEDIA_FLOPPY_READ || op==MEDIA_FLOPPY_WRITE) return floppy_image_call(p,subject,s,op,address,bytes);
+    if (op==MEDIA_CD_REMOVAL) return media_cd_removal_devctl(p,s,address,bytes,admin);
+    if (op==MEDIA_CD_SCSI) return media_cd_scsi_devctl(p,s,address,bytes,admin);
+    if (op==MEDIA_CD_CLASS_PACKET) return media_cd_class_devctl(p,s,address,bytes,(f->flags&O_ACCMODE)!=O_RDONLY);
+    if (op==MEDIA_CD_POLICY) return media_cd_policy_devctl(s,address,bytes,(f->flags&O_ACCMODE)!=O_RDONLY);
+    if (op==MEDIA_CD_EJECTION || op==MEDIA_CD_MCN) {
+        /* A blocking class operation owns its file object even if another
+         * thread closes the issuing descriptor. Final cleanup follows it. */
+        f->object.retain(&f->object);
+        int e=media_cd_file_devctl(f,s,op,address,bytes);
+        f->object.release(&f->object);
+        return e;
+    }
     if (op>=MEDIA_CD_STATE && op<=MEDIA_CD_POSITION) return media_cd_devctl(p,s,op,address,bytes);
     if (op==MEDIA_GET_LABEL || op==MEDIA_SET_LABEL) return media_label(p,subject,s,op,address,bytes);
     if (op==MEDIA_GET_CONVERT || op==MEDIA_CONVERT) {
@@ -265,12 +303,17 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
     /* Namespace publication selects immutable mount identity/label fields.
      * Queries never invoke filesystem/transport callbacks or reserve a drive. */
     if (op==MEDIA_GET_BLOCKERS) {
-        /* Static copied output avoids a large device-worker stack frame.
-         * No wait between clearing/filling this record and copying it out. */
+        /* Namespace protects shared output. Input must remain per-call even
+         * when preempted immediately after the complete user copy. */
         static struct ciuki_media_blockers out;
         struct ciuki_media_remove r;
         if (bytes!=sizeof(out)) return -EINVAL;
-        int e=copy_from_user(&r,address,sizeof(r)); if (e) return e;
+        struct ciuki_media_blockers *input=kpages_alloc(sizeof(*input));
+        if (!input) return -ENOMEM;
+        int e=copy_from_user(input,address,sizeof(*input));
+        if (!e) r=(struct ciuki_media_remove){input->version,input->size,input->drive,input->generation};
+        kpages_free(input,sizeof(*input));
+        if (e) return e;
         if (r.version!=CIUKI_MEDIA_VERSION) return -EOPNOTSUPP;
         if (r.size!=sizeof(out) || r.drive<3 || r.drive>=26 || !r.generation) return -EINVAL;
         if (!s || !s->ready || s->stopped) return -ENODEV;
@@ -473,7 +516,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
             if (ro && ro->ops==&iso9660_ops && !ro->dev->quarantined && ro->dev->media_generation==ro->mount_generation) {
                 v.flags=CIUKI_MEDIA_OPTICAL; v.generation=s->vfs.generation[d];
                 ksnprintf(v.id,sizeof(v.id),"iso-%016llx",(unsigned long long)ro->volume_identity);
-                memcpy(v.label,ro->volume_label,sizeof(v.label));
+                fs_ro_label_copy(v.label,sizeof(v.label),ro->volume_label);
             }
             vfs_unlock(&s->vfs);
         }
@@ -535,13 +578,14 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
                 }
             }
             for (unsigned d=3;d<26;d++) {
+                if (optical_image_visible && !optical_image_visible(&s->vfs,d,subject)) continue;
                 /* fx-emptydrive: a CD-ROM drive is listed at its letter with
                  * or without a disc (Windows 98 My Computer); the bit and
                  * the generation only while a disc is mounted. */
                 if (vfs_drive_slot(&s->vfs,d)==VFS_SLOT_OPTICAL && !state.type[d]) state.type[d]=CIUKI_MEDIA_OPTICAL;
                 struct fs_ro_volume *ro=s->vfs.ro_volumes[d];
                 if (!ro || ro->dev->quarantined || ro->mount_generation!=ro->dev->media_generation) continue;
-                for (unsigned slot=0;slot<STORAGE_DISKS;slot++) if (ro==&s->optical[slot]) {
+                if (ro->ops==&iso9660_ops) {
                     state.removable_mask|=1u<<d; state.generation[d]=ro->dev->media_generation;
                     state.type[d]=CIUKI_MEDIA_OPTICAL;
                 }
@@ -559,13 +603,22 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         if (r.version!=CIUKI_MEDIA_VERSION && r.version!=CIUKI_MEDIA_VERSION_1) return -EOPNOTSUPP;
         if (r.size!=sizeof(r) || r.drive<3 || r.drive>=26 || !r.generation) return -EINVAL;
         if (!s || !s->ready) return -ENODEV;
-        vfs_lock(&s->vfs,0);
+        vfs_lock(&s->vfs,vfs_drive_mask(r.drive));
+        bool image=s->vfs.image_session[r.drive]!=0;
+        bool physical=security_device_session(p) || security_device_system(p);
         bool live=security_subject_live(subject) && security_process_live(p);
         bool protected=security_storage_system_drive(s,r.drive);
         vfs_unlock(&s->vfs);
         if (!live) return -EACCES;
         if (protected) return -EBUSY;
-        e=optical_eject(s,r.drive,r.generation);
+        if (image) {
+            e=optical_image_eject_as ? optical_image_eject_as(s,r.drive,r.generation,subject) : -FS_ENOENT;
+            if (e!=-FS_ENOENT) return px_error(e);
+        }
+        /* The image could disappear while admission sleeps. Its owner-only
+         * exemption never authorizes a fallback to a physical device. */
+        if (!physical || (!security_device_session(p) && !security_device_system(p))) return -EPERM;
+        e=optical_eject_as ? optical_eject_as(s,r.drive,r.generation,subject) : optical_eject(s,r.drive,r.generation);
         if (e!=-FS_ENOENT) return px_error(e);
         return px_error(usb_storage_eject(s,r.drive,r.generation));
     }

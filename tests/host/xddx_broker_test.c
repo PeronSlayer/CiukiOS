@@ -32,9 +32,14 @@ static void ddx_enter(bool logged,bool lenient){assert(locked && !video_active &
 static void ddx_leave(void){assert(locked && video_active);video_active=false;ddx_budget=0;}
 static void ddx_hardware_changed(void){invalidations++;}
 static const char *ddx_panel_phase; /* fx-panelbios: the transaction's path for the panel record */
+static bool xddx_native_io;
+static struct v86 firmware;
+static uint64_t firmware_clock_us(void){return now*1000u;}
+#include "xddx_meter.inc"
 static int ddx_int10(void *ctx,struct xddx_regs *r)
 {
     assert(!ctx && locked && video_active && ddx_budget>0 && ddx_budget<=2000);calls++;
+    assert(xddx_native_io && video_meter.on);
     assert(ddx_panel_phase && !strcmp(ddx_panel_phase,"savage-ddx"));
     if(variant==1)return -V86_ETIMEDOUT;
     if(variant==2)ledger[3].generation++;
@@ -71,6 +76,7 @@ int main(void)
     assert(!services.int10_data(services.ctx,&r,info,sizeof(info)) && r.ax==0x4f && !r.es);
     uint16_t id;memcpy(&id,info+512,2);assert(id==0x101);uint32_t far;memcpy(&far,info+14,4);assert(!far);
     assert(calls==1 && !disabled && !video_active && !locked && invalidations==1);
+    assert(!xddx_native_io && !video_meter.on);
     r=(struct xddx_regs){.num=0x10,.ax=0x4f09,.cx=1};uint8_t palette[]={7,11,19,0};
     assert(!services.int10_data(services.ctx,&r,palette,sizeof(palette)));
     /* fx-q3native: xf86-video-savage SavageGetBIOSModes, verbatim register

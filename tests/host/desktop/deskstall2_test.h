@@ -382,6 +382,14 @@ static void test_deskstall2(const char *which)
         assert(!w->watch.valid && w->watch.count<=CUSTOM_WATCH_MAX);
         assert(custom_watch_covers("/A/B","/a/b/c") && custom_watch_covers("/A/B","/A/B") && !custom_watch_covers("/A/B","/A/Bc") &&
                custom_watch_covers("/","/x") && !custom_watch_covers("/A/B/C","/A/B"));
+        /* 11. fx-startmenu: the user's own Start Menu root (a setup's root
+         * shortcut, "Utility Sierra") is watched as a subtree that also
+         * covers the user's Programs (one watch, as for All Users). */
+        w2_roots(e); for (unsigned k=0;k<CFG_TOOLBARS;k++) e->folders[SH_ROOT_CUSTOM+k][0]=0;
+        strcpy(e->folders[SH_ROOT_USER_START],"/Profile/Start Menu");
+        w->watch.count=0; custom_watch_arm(w,e);
+        assert(w->watch.valid && w2_watched(&w->watch,"/Profile/Start Menu",1,0));
+        for (unsigned k=0;k<w->watch.count;k++) assert(strcmp(w->watch.path[k],"/Profile/Start Menu/Programs"));
         printf("MENU-WATCH watched=%u opens_without_scan=3 fill_px=%llu screen_px=76800 arms=%u rearms=%u polls=%u\n",
                watched,fill_px,w2.arms,w2.rearms,w2.polls);
         free(e); d.sh.custom=NULL; free(c);   /* a and b were freed when their successors were adopted */

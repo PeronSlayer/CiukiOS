@@ -405,7 +405,7 @@ qualified path. A later acceleration directive must satisfy the device contract.
 lines through the safe VM worker, with the existing spelling and field order:
 
 ```text
-[vm-audio] vm=<id> gen=<generation> attach=<result> base=220 irq=7 dma=1,5 dsp=4.05
+[vm-audio] vm=<id> gen=<generation> attach=<result> base=220 irq=<SB IRQ, 5 by default> dma=1,5 dsp=4.05
 [vm-audio] vm=<id> play_dma=<channel> hz=<rate> units=<DSP sample units>
 [vm-audio] vm=<id> gen=<generation> opl_writes=<count> key_writes=<count>
 ```

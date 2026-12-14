@@ -1449,7 +1449,7 @@ static int channel_security_frame(struct channel *c, unsigned side, const struct
      * sec-user-04: AUTH (service 1) adds ENROLL_SOURCE=8 (LOGON) and LOGON
      * adds its ENROLL_SOURCE=10 relay (LOGON_UI). */
     /* fx-sshcmd: service 7, the console bridge, defines its own operations (apps/desktop). */
-    static const uint32_t max_op[]={0,8,9,14,0xffffffffu,10,0xffffffffu,0xffffffffu};
+    static const uint32_t max_op[]={0,8,9,14,0xffffffffu,10,0xffffffffu,0xffffffffu,0xffffffffu};   /* 8: PRINT defines its own */
     if (!h[4] || h[4]>max_op[c->service]) return -EOPNOTSUPP;
     bool first=!c->exchange;
     if (first) {

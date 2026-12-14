@@ -36,6 +36,9 @@
 #include "engine.h"
 #include "ddx.h"
 #include "tdfx3d.h"
+#include "registers.h"
+#include "../resident_heap.h"
+static struct resident_heap resident;
 
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=2048,
@@ -559,6 +562,62 @@ static void op_set_pause(void *ctx, int (*fn)(void *), void *arg) { (void)ctx; e
 /* The 3D owner's register sections (tdfx3d_owner.c enter/leave and
  * mesa_platform.c submissions): the DDX's command FIFO is drained and shut
  * down, and installed again afterwards. */
+static int resident_release(void *ctx);   /* fx-gpuedges E2: a published heap goes back through it */
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    (void)ctx;
+    if(!live() || !ddx.screen || ddx.released)return 0;
+    const bool published=resident_heap_live(&resident);
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    if(end && tdfx_port_resident_rows(ddx.port,end)) {
+        /* fx-gpuedges E2: a heap the DDX accepted at an earlier query may hold the scanout (flip): it goes
+         * back only through resident_release (sync, display homed to row 0, retrace, then the release), as
+         * upstream homes the frame before off-screen memory returns (xorg-server 1.7.7 xf86DGA.c
+         * xf86SetDGAMode: SetMode(NULL) -> AdjustFrame before EnableDisableFBAccess(TRUE)); a give-back
+         * that cannot be proved quarantines the claim (never offered or reused). A heap claimed by this
+         * query and refused at once was never published: released as before. */
+        if(!published)(void)resident_heap_release(&resident,engine.cpu_safe);
+        else if(resident_release(ctx))(void)resident_heap_release(&resident,false);
+        end=begin=0;
+    }
+    ddx.resident_first=begin;ddx.resident_end=end;
+    if(first)*first=begin;
+    return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    if(!resident_rows(ctx,first))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+/* TDFXAdjustFrame writes VIDDESKTOPSTARTADDR (byte address). The emergency
+ * reset bypasses the X server scope and performs that single MMIO store. */
+static void scanout_home(void *ctx)
+{
+    (void)ctx;
+    if(mapped[C_REGS])hw_write(NULL,VIDEO_DESKTOP_START_ADDR,0);
+}
+static int wait_vblank(void *ctx)
+{ (void)ctx;return live() && ddx.port && !ddx.released?tdfx_port_wait_vblank(ddx.port):-EOPNOTSUPP; }
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    (void)ctx;
+    if(!live() || !ddx.port || ddx.released)return -EIO;
+    if(row && (!resident_heap_live(&resident) || row<ddx.resident_first ||
+       (uint64_t)row+engine.fb.height>ddx.resident_end))return -EINVAL;
+    int e=tdfx_port_adjust_frame(ddx.port,row);
+    return e?e:wait?wait_vblank(&engine):0;
+}
+static int resident_release(void *ctx)
+{
+    if(!resident.initialized || resident.claim<0)return 0;
+    int e=op_sync(ctx);
+    if(!e)scanout_home(ctx);
+    if(!e)e=wait_vblank(ctx);
+    if(!e && ddx.port)e=tdfx_port_resident_rows(ddx.port,0);
+    if(e)return e;
+    ddx.resident_first=ddx.resident_end=0;
+    return resident_heap_release(&resident,engine.cpu_safe);
+}
 static int fifo_release(struct tdfx_engine *e)
 {
     if (e != &engine || !live() || !ddx.screen) return -EIO;
@@ -580,6 +639,7 @@ static int op_stop(void *ctx)
     if (ddx.screen) {
         (void)tdfx_ddx_cursor_show(&ddx, false);
         e = tdfx3d_owner_stop(&engine);
+        if (!e) e = resident_release(&engine);
         if (!e) e = tdfx_ddx_stop(&ddx); /* LeaveVT: the engine state and FIFO; the firmware's mode stays */
         if (e == -ETIMEDOUT) engine.cpu_safe = false;
     } else if (!tdfx_ddx_quiet(&ddx) && !ddx.lease) e = -EIO;
@@ -676,7 +736,9 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
     engine.ops = (struct accel_ops){.ctx = &engine, .sync = op_sync, .copy_rect = op_copy, .fill_rect = op_fill,
         .pattern_rect = op_pattern, .cursor_set = op_cursor_set, .cursor_move = op_cursor_move,
         .cursor_show = op_cursor_show, .stop = op_stop, .capabilities = op_capabilities, .cpu_ready = op_cpu_ready,
-        .set_pause = op_set_pause, .cursor_off = op_cursor_off, .dpms = op_dpms};
+         .set_pause = op_set_pause, .cursor_off = op_cursor_off, .dpms = op_dpms,
+        .offscreen=resident_rows,.offscreen_cpu=resident_cpu,.resident_release=resident_release,
+        .flip=flip,.wait_vblank=wait_vblank,.panic_home=scanout_home};
     int e = tdfx_ddx_start(&ddx, &xpci, f, vram);
     start_log(e, f);
     if (e) {
@@ -697,6 +759,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
         if (engine.cpu_safe && !tdfx_ddx_stop(&ddx)) (void)release();
         return 0;
     }
+    resident_heap_init(&resident,f,layout.fifo,4096,"tdfx-resident");
     engine.reason = "active";
     return &engine.ops;
 }
@@ -943,12 +1006,26 @@ static int provider_begin(uint16_t mode)
 }
 static int provider_set_mode(uint16_t mode)
 {
+    if (published) {
+        /* fx-modeseam round 2: adopt only the presenter's next change lease of the frame fbdev
+         * committed after this publication (fbdev_change_begin: not presented, quiescing, a new
+         * claim); any other call is refused with no side effect. */
+        const struct fb_device *f=fbdev_get();
+        if (!f || f->present || f->phys!=linear_phys || (f->handle==frame_handle && f->generation==frame_generation))
+            return -EIO;
+        int kept_handle=frame_handle; gen_t kept_generation=frame_generation;
+        frame_handle=f->handle; frame_generation=f->generation;
+        if (!frame_leased()) { frame_handle=kept_handle; frame_generation=kept_generation; return -EIO; }
+        published=false;
+    }
     if (!ddx.lease || published) return -EIO;
     if (!dos_video_native_legacy(mode)) return -EOPNOTSUPP;
     if (!frame_leased()) return -EIO;
     linear_mode = 0;
     int e = enter(mode); /* SwitchMode inside one layout, else CloseScreen + ScreenInit */
     if (e) { if (e != -EOPNOTSUPP) strikes++; return e; }
+    if (!linear) linear=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,linear_phys,DOS_VBE_LEGACY_BYTES);
+    if (!linear) return -ENOMEM;
     linear_mode = mode;
     return 0;
 }
@@ -1027,6 +1104,7 @@ extern void tdfx3d_module_release(void);
 extern int tdfx3d_probe_join(void);
 void tdfx_module_exit(void)
 {
+    resident_heap_destroy(&resident);
     (void)tdfx3d_probe_join();
     bool live = acquired || ddx.lease || ddx.screen || linear;
     for (unsigned i = 0; i < NCLAIMS && !live; i++) live = mapped[i] || claims[i] >= 0;

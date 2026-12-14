@@ -239,6 +239,10 @@ static int present(void *ctx,const struct fb_device *fb) {
     /* fx-legacydrm round 5 (L.10): a client that flipped shows its frames
      * by flipping (abi.h CIUKI_DRM_INFO_PAGE_FLIP); nothing is touched. */
     if(r128_mesa_flipping(c->verifier)) return -EINVAL;
+    /* fx-d3d89 round 4 (lead decision 3): a screen of another depth than the client's plane is refused before
+     * the engine is touched, as present_window does: a request error, not a device fault (driver rule 1), so it
+     * does not quarantine the service (drm.c refuses the pair at OPEN; a later mode is a new generation). */
+    if(fb && !drm_depth_matches(fb,c->config.color_bits)) return -EACCES;
     unsigned mode=fb?r128_mesa_convert_mode(&c->config,fb):DRM_CONVERT_NONE;
     int e=convert_ready(c,fb,mode);if(e) return e;
     e=section(c->owner);if(e) return e;

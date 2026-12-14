@@ -416,6 +416,13 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
     *priv = NULL;
     if (!o || o->service != s) return -ENODEV;
     int e = o->layout(o->ctx, s, a, info);
+    /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): PRESENT_PLANE
+     * reaches only an owner that implements it (ld_present_plane), whatever
+     * the owner's layout said. */
+    if (!e) {
+        info->flags &= ~CIUKI_DRM_INFO_PRESENT_PLANE;
+        if (o->present_plane) info->flags |= CIUKI_DRM_INFO_PRESENT_PLANE;
+    }
     if (e || a->kind == CIUKI_DRM_QUERY) return e;
     /* fx-gpuhist round 24: a window drawable's client needs the owner's
      * window present (display_drawable's answer for a family without). */

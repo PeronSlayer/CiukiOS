@@ -410,7 +410,14 @@ struct ciuki_com_mouse {
 };
 enum ciuki_com_chip { CIUKI_COM_UNKNOWN, CIUKI_COM_8250, CIUKI_COM_16450,
     CIUKI_COM_16550, CIUKI_COM_16550A, CIUKI_COM_16650, CIUKI_COM_16750 };
-enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI };
+enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI,
+    CIUKI_COM_PCCARD
+```
+
+fx-cardbus round 2: a 16-bit PC Card UART (serial_cs)
+
+```c
+};
 enum ciuki_com_parity { CIUKI_COM_PARITY_NONE, CIUKI_COM_PARITY_ODD,
     CIUKI_COM_PARITY_EVEN, CIUKI_COM_PARITY_MARK, CIUKI_COM_PARITY_SPACE };
 #define CIUKI_COM_DTR 1u
@@ -1597,6 +1604,15 @@ number was free on `main` (ends at 101) and on every local branch
 
 ```c
 CIUKI_SYS_DRIVER_CONTROL = 106,
+```
+
+fx-cardbus (docs/design/pccard-cardbus.md 8): PC Card (PCMCIA)
+status and Stop. ebx = struct ciuki_pccard_control *, ecx = its size.
+The call number was free on `main` and on this line (both end at 106)
+when fx-cardbus round 1 was written.
+
+```c
+CIUKI_SYS_PCCARD = 107,
 };
 ```
 
@@ -1872,6 +1888,32 @@ the last BEGIN. count: the pins held afterwards.
 #define CIUKI_SECURITY_PATH_PINS_VERSION 1u
 #define CIUKI_SECURITY_PATH_PINS_BEGIN 1u
 #define CIUKI_SECURITY_PATH_PINS_COMMIT 2u
+```
+
+fx-pointprint continuation 17: the Point and Print consent record (docs/design/printing-point-and-print.md,
+"Continuation 17"). One operation, three actions, one record in and back (256 bytes); every other argument
+field 0. GRANT: a live interactive Standard or Administrator session process (never SYSTEM, never Guest, EACCES)
+records its consent for one queue (target \\server\queue) and one manifest digest; the ticket returns in the
+record. The record is bound by the kernel to the caller's uid, session and session generation, expires
+after CIUKI_PRINT_CONSENT_TTL_MS and at the session's end, and is replaced by a later GRANT of the same target.
+REVOKE: the grantor withdraws the ticket (ENOENT when none, EACCES for another subject). CHECK: only the live SYSTEM
+process with role CIUKI_SECURITY_ROLE_PRINT (EPERM otherwise); endpoint_fd is its accepted link, whose
+kernel-retained peer is the subject the record must belong to. ENOENT: no such ticket; EACCES: another subject,
+target or digest; ESTALE: expired or the session ended. With CIUKI_PRINT_CONSENT_CONSUME the record is spent by a
+successful CHECK. A successful CHECK also returns the peer's committed profile path (profile, profile_bytes with the
+NUL): the only location the broker accepts a staged package from. The service itself is service CIUKI_SECURITY_SERVICE_PRINT (8), served by the role image
+/System/Services/printbroker.
+
+```c
+#define CIUKI_SECURITY_PRINT_CONSENT 25u
+#define CIUKI_SECURITY_PRINT_CONSENT_VERSION 1u
+#define CIUKI_PRINT_CONSENT_GRANT 1u
+#define CIUKI_PRINT_CONSENT_REVOKE 2u
+#define CIUKI_PRINT_CONSENT_CHECK 3u
+#define CIUKI_PRINT_CONSENT_CONSUME 1u
+#define CIUKI_PRINT_CONSENT_TTL_MS 600000u
+#define CIUKI_PRINT_CONSENT_MAX 16u
+#define CIUKI_PRINT_TARGET_MAX 128u
 #define CIUKI_PATH_ACCESS_READ 1u
 #define CIUKI_PATH_ACCESS_EXEC 2u
 #define CIUKI_PATH_ACCESS_TRAVERSE 4u
@@ -1911,6 +1953,13 @@ by PID 1 only when the trial configuration or the boot option enables it.
 
 ```c
 #define CIUKI_SECURITY_ROLE_SSHD 9u
+```
+
+fx-pointprint continuation 17: the Point and Print installer broker (/System/Services/printbroker), a SYSTEM role
+started by PID 1 beside the registry broker.
+
+```c
+#define CIUKI_SECURITY_ROLE_PRINT 10u
 #define CIUKI_SECURITY_SERVICE_AUTH 1u
 #define CIUKI_SECURITY_SERVICE_ACCOUNTS 2u
 #define CIUKI_SECURITY_SERVICE_OWNER 3u
@@ -1924,6 +1973,12 @@ session; admitted: a member of a REMOTE session with that session's uid.
 
 ```c
 #define CIUKI_SECURITY_SERVICE_DESKTOP 7u
+```
+
+fx-pointprint continuation 17: the Point and Print installer broker; admitted: any live process of a session.
+
+```c
+#define CIUKI_SECURITY_SERVICE_PRINT 8u
 #define CIUKI_SECURITY_SERVICE_BODY_MAX 8192u
 #define CIUKI_SECURITY_SERVICE_PENDING_MAX 8u
 #define CIUKI_SECURITY_SERVICE_FRAGMENT_MAX 192u
@@ -2261,6 +2316,79 @@ uint32_t count;
 
 ```c
 };
+```
+
+fx-pointprint continuation 17: CIUKI_SECURITY_PRINT_CONSENT (call 101 operation 25).
+
+```c
+struct ciuki_security_print_consent {
+    uint32_t version;
+```
+
+0: CIUKI_SECURITY_PRINT_CONSENT_VERSION
+
+```c
+uint32_t size;
+```
+
+4: 192
+
+```c
+uint32_t action;
+```
+
+8: CIUKI_PRINT_CONSENT_GRANT, _REVOKE or _CHECK
+
+```c
+uint32_t flags;
+```
+
+12: CHECK: CIUKI_PRINT_CONSENT_CONSUME; otherwise 0
+
+```c
+uint32_t ticket_lo;
+```
+
+16: REVOKE and CHECK in; GRANT out
+
+```c
+uint32_t ticket_hi;
+```
+
+20: as ticket_lo
+
+```c
+int32_t endpoint_fd;
+```
+
+24: CHECK: the broker's accepted link; otherwise 0
+
+```c
+uint32_t profile_bytes;
+```
+
+28: 0 in; CHECK out: the length of profile with its NUL
+
+```c
+uint8_t manifest[32];
+```
+
+32: the package manifest digest the consent covers
+
+```c
+char target[128];
+```
+
+64: the canonical \\server\queue, NUL-terminated
+
+```c
+char profile[64];
+```
+
+192: 0 in; CHECK out: the peer's committed profile path, NUL-terminated
+
+```c
+};
 #pragma pack(pop)
 ```
 
@@ -2322,7 +2450,13 @@ extended functions 8000_0005h/8000_0006h (AMD pub. 20734)
 #define CIUKI_DEVICE_SOUND 6u
 #define CIUKI_DEVICE_NETWORK 7u
 #define CIUKI_DEVICE_PORT 8u
-#define CIUKI_DEVICE_CLASSES 9u
+#define CIUKI_DEVICE_PCMCIA 9u
+```
+
+fx-cardbus: Windows 98's "PCMCIA socket" class (CardBus/PC Card controllers)
+
+```c
+#define CIUKI_DEVICE_CLASSES 10u
 #define CIUKI_DEVICE_READY 0u
 #define CIUKI_DEVICE_ABSENT 1u
 #define CIUKI_DEVICE_QUARANTINED 2u
@@ -2331,6 +2465,12 @@ extended functions 8000_0005h/8000_0006h (AMD pub. 20734)
 #define CIUKI_BUS_PCI 1u
 #define CIUKI_BUS_LOADER 2u
 #define CIUKI_BUS_USB 3u
+#define CIUKI_BUS_PCMCIA 4u
+```
+
+fx-cardbus: a 16-bit PC Card function; bus = socket, function = CIS function
+
+```c
 #define CIUKI_RESOURCE_IO 0u
 #define CIUKI_RESOURCE_IRQ 1u
 #define CIUKI_RESOURCE_DMA 2u
@@ -2662,8 +2802,279 @@ out: the KM10.8 reason
 };
 ```
 
+fx-cardbus (docs/design/pccard-cardbus.md 8): call 107. QUERY fills
+`info` (any caller); STOP asks the socket's card to stop as Windows 98's
+PC Card "Stop" does (Linux pccardctl eject: the drivers are told to stop,
+the socket is powered off and the card may then be removed); the caller
+must be an administrator or the interactive user (EACCES otherwise).
+STOP returns once the card is stopped (0), -ENODEV for an empty socket,
+-EALREADY for a stopped one, -ETIMEDOUT after CIUKI_PCCARD_STOP_MS.
+
+```c
+#define CIUKI_PCCARD_VERSION 1u
+#define CIUKI_PCCARD_QUERY 0u
+#define CIUKI_PCCARD_STOP 1u
+#define CIUKI_PCCARD_STOP_MS 5000u
+#define CIUKI_PCCARD_SOCKETS 4u
+#define CIUKI_PCCARD_FUNCTIONS 4u
+```
+
+socket flags
+
+```c
+#define CIUKI_PCCARD_PRESENT 0x0001u
+```
+
+a card is in the socket
+
+```c
+#define CIUKI_PCCARD_CARDBUS 0x0002u
+```
+
+it is a 32-bit CardBus card
+
+```c
+#define CIUKI_PCCARD_POWERED 0x0004u
+```
+
+the socket supplies Vcc
+
+```c
+#define CIUKI_PCCARD_STOPPED 0x0008u
+```
+
+stopped by the user; remove the card
+
+```c
+#define CIUKI_PCCARD_SUSPENDED 0x0010u
+#define CIUKI_PCCARD_POLLED 0x0020u
+```
+
+no PCI interrupt: status polled once a second
+
+```c
+#define CIUKI_PCCARD_SURPRISE 0x0040u
+```
+
+the last card left without Stop
+
+```c
+#define CIUKI_PCCARD_UNSUPPORTED 0x0080u
+```
+
+the card could not be set up (voltage, resources)
+
+function flags
+
+```c
+#define CIUKI_PCCARD_FN_CONFIGURED 0x0001u
+```
+
+its driver enabled the function
+
+```c
+#define CIUKI_PCCARD_FN_BOUND 0x0002u
+```
+
+a driver claimed it
+
+```c
+#define CIUKI_PCCARD_FN_CARDBUS 0x0004u
+```
+
+a PCI function behind the bridge
+
+```c
+#define CIUKI_PCCARD_FN_RESOURCE_FAILED 0x0008u
+```
+
+discovered; resource assignment refused
+
+info flags (round 2)
+
+```c
+#define CIUKI_PCCARD_INFO_MEMORY_MANUAL 0x0001u
+```
+
+Global Settings: Automatic selection off (pccard.cfg memory=)
+
+```c
+struct ciuki_pccard_function {
+    uint32_t number;
+```
+
+16-bit: the CIS function; CardBus: devfn (behind a bridge on the card: bus << 8 | devfn)
+
+```c
+uint32_t flags;
+```
+
+CIUKI_PCCARD_FN_*
+
+```c
+uint32_t manf_id;
+```
+
+16-bit: CISTPL_MANFID manufacturer; CardBus: PCI vendor
+
+```c
+uint32_t card_id;
+```
+
+16-bit: CISTPL_MANFID card; CardBus: PCI device
+
+```c
+uint32_t func_id;
+```
+
+16-bit: CISTPL_FUNCID; CardBus: PCI class code (24 bits)
+
+```c
+uint32_t irq;
+    uint32_t io_start[2];
+    uint32_t io_end[2];
+```
+
+inclusive; 0 with io_start 0: none
+
+```c
+uint32_t mem_start[4];
+    uint32_t mem_end[4];
+    char product[64];
+```
+
+CISTPL_VERS_1 strings joined by a space
+
+```c
+char driver[32];
+};
+struct ciuki_pccard_socket {
+    uint32_t number;
+```
+
+Linux socket number (pcmcia_socket%u)
+
+```c
+uint32_t flags;
+```
+
+CIUKI_PCCARD_*
+
+```c
+uint32_t bus;
+```
+
+the controller's PCI address
+
+```c
+uint32_t devfn;
+    uint32_t vendor;
+    uint32_t device;
+    uint32_t sub_vendor;
+    uint32_t sub_device;
+    uint32_t irq;
+```
+
+the controller's PCI line, 0: polled
+
+```c
+uint32_t vcc;
+```
+
+tenths of a volt
+
+```c
+uint32_t vpp;
+    uint32_t card_bus;
+```
+
+the CardBus bus number
+
+```c
+uint32_t function_count;
+    uint32_t insertions;
+```
+
+cards set up since boot
+
+```c
+uint32_t surprises;
+```
+
+round 2: cards removed without Stop since boot (the tray's warning)
+
+```c
+char controller[32];
+```
+
+Linux's bridge family: "TI12XX", "Ricoh", ...
+
+```c
+struct ciuki_pccard_function functions[4];
+};
+struct ciuki_pccard_info {
+    uint32_t version;
+    uint32_t size;
+    uint32_t generation;
+```
+
+changes with every insertion, removal and Stop
+
+```c
+uint32_t socket_count;
+    uint32_t flags;
+```
+
+CIUKI_PCCARD_INFO_*
+
+```c
+struct ciuki_pccard_socket sockets[4];
+```
+
+round 2: Windows 98's Global Settings "Card services shared memory":
+with CIUKI_PCCARD_INFO_MEMORY_MANUAL the window pccard.cfg names (in
+effect since boot), otherwise the window the sockets read the CIS
+through (rsrc_nonstatic's choice), 0 and 0 before any card was read.
+
+```c
+uint32_t memory_start;
+    uint32_t memory_end;
+```
+
+inclusive
+
+```c
+};
+struct ciuki_pccard_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+```
+
+CIUKI_PCCARD_QUERY or CIUKI_PCCARD_STOP
+
+```c
+uint32_t socket;
+```
+
+STOP: the socket number
+
+```c
+int32_t result;
+```
+
+out: 0 or -errno
+
+```c
+uint32_t reserved;
+    struct ciuki_pccard_info info;
+};
+```
+
 fx-lowres: read-only call 76, exact size; header version/size on input.
 Normal-zone watermarks and reclaim counters come from the memory ledger.
+commit_available_pages is the commit headroom (RAM + published swap) plus
+the swap pages the pagefile can still grow by on its disk (fx-commitwait).
 interactive is true only for the caller owning the visible user console.
 
 ```c
@@ -2910,6 +3321,13 @@ clears the whole list. The list is unlocked at logon, wiped at logoff.
 #define CIUKI_NETWORK_CACHE_ENUM 12u
 ```
 
+fx-pointprint c22: flags bit of CACHE_SET. The entry is kept for this logon session only (never written to the stored password list, gone at logoff):
+"Save this password in your password list" unchecked. Only valid with CACHE_SET.
+
+```c
+#define CIUKI_NETWORK_CACHE_SESSION 32u
+```
+
 fx-gap61 round 3 (NW-12): Windows 9x domain logon record. target holds "\\controller", a NUL, then this
 computer's name (1-15 characters); user/domain/password are the caller's own credentials (as for MAP). The
 kernel sets up a user session on \\controller\IPC$, makes RAP NetWkstaUserLogon (level 1) and disconnects;
@@ -2919,6 +3337,15 @@ but does not answer NetWkstaUserLogon); a refused password or account is EACCES.
 
 ```c
 #define CIUKI_NETWORK_DOMAIN_LOGON 13u
+```
+
+fx-pointprint continuation 16: server security level for the Windows 98 "Enter Network Password" prompt. target
+holds an exact \\server\share, letter/flags/index/user/domain/password are zero; the kernel only negotiates with the
+server (no credential is sent, nothing is kept) and returns index 1 for a user-level server (user name and password)
+or 0 for a share-level server (password only). EOPNOTSUPP when no provider answers.
+
+```c
+#define CIUKI_NETWORK_SECURITY 14u
 #define CIUKI_NETWORK_CACHE_SHARE 6u
 #define CIUKI_NETWORK_CACHE_ANY 256u
 #define CIUKI_NETWORK_REMEMBER 1u
@@ -2947,6 +3374,82 @@ struct ciuki_network_mapping {
 };
 ```
 
+Fixed inert Point and Print discovery. Caller supplies version/size, kind
+and an exact \\server\queue; all output fields must be zero. The kernel
+uses only this live subject's server credentials, on a private IPC$ lease.
+No token, password, arbitrary RPC, installation or executable is returned.
+MODEL_ONLY has only model/environment; FILES has a bounded Win9x file set.
+Download source authorization and installation consent remain separate.
+
+```c
+#define NET_PRINT_DISCOVER 0x4309u
+#define CIUKI_PRINT_DISCOVERY_VERSION 1u
+#define CIUKI_PRINT_DISCOVERY_NT 1u
+#define CIUKI_PRINT_DISCOVERY_WIN98 2u
+#define CIUKI_PRINT_DISCOVERY_FILES 1u
+#define CIUKI_PRINT_DISCOVERY_MODEL_ONLY 2u
+struct ciuki_print_discovery {
+    uint32_t version;
+    uint32_t size;
+    uint32_t kind;
+    uint32_t result;
+    char target[512];
+    uint32_t timeout_ms;
+```
+
+0: default 20000, otherwise 1..20000
+
+```c
+uint32_t revision;
+    char model[128];
+    char environment[32];
+    char source[512];
+    char driver[64];
+    char data[64];
+    char config[64];
+    char help[64];
+    char monitor[64];
+    char datatype[32];
+    uint32_t count;
+    char files[128][64];
+};
+```
+
+Read-only driver-source operations through /dev/net. OPEN returns an
+ordinary O_RDONLY/CLOEXEC file descriptor, owned by this process; close(2)
+releases only its private connection. SNAPSHOT queries its held FID, never
+a path stat. READ is a positioned read under timeout_ms (1..20000 ms).
+fd/path/offset/bytes are input only for the corresponding operation:
+OPEN: path only; SNAPSHOT: fd only; READ: fd, offset and bytes (1..32768).
+Every other field must be zero. Outputs are fd (OPEN), file_bytes,
+last_write (opaque consistency token), attributes (OPEN/SNAPSHOT), or bytes
+and data (READ). No installation authority or signature status is returned.
+The source path is an exact print$/win40/0 or PRINTER$ root and basename.
+Descriptor and current request must retain the same live uid/session.
+
+```c
+#define NET_PRINT_SOURCE 0x430au
+#define CIUKI_PRINT_SOURCE_VERSION 1u
+#define CIUKI_PRINT_SOURCE_OPEN 1u
+#define CIUKI_PRINT_SOURCE_SNAPSHOT 2u
+#define CIUKI_PRINT_SOURCE_READ 3u
+struct ciuki_print_source {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    int32_t fd;
+    uint32_t timeout_ms;
+    uint32_t bytes;
+    uint64_t offset;
+    uint64_t file_bytes;
+    uint64_t last_write;
+    uint32_t attributes;
+    uint32_t reserved;
+    char path[576];
+    uint8_t data[32768];
+};
+```
+
 ACCOUNT prepares only after local authentication, on its worker. LOGON
 binds that attempt to the verified new session before launching programs.
 Queries/reads/finish/prompt are confined to the caller's own live session.
@@ -2965,6 +3468,31 @@ FINISH releases script bytes and the synchronous activation fence.
 #define CIUKI_NETWORK_LOGON_FINISH 5u
 #define CIUKI_NETWORK_LOGON_CANCEL 6u
 #define CIUKI_NETWORK_LOGON_PROMPT 7u
+```
+
+fx-pointprint c23: the per-session key store. ACCOUNT (the only caller, before the session exists, like PREPARE: uid, attempt_lo/hi, session 0) hands
+the kernel the 32-byte key it derived from the logon password in data[0..31] with length 32. The key lives in the logon record, is bound to the session
+by BIND and wiped with the record at logoff or CANCEL; the kernel encrypts and authenticates the user's stored password list (PWL<uid>.PWL) with it and
+never returns it.
+
+```c
+#define CIUKI_NETWORK_LOGON_KEY 8u
+#define CIUKI_NETWORK_LOGON_KEY_BYTES 32u
+```
+
+fx-pointprint c24/c25: re-key the stored password list when the user changes their own account password (Windows 98 "Change Windows Password": the old
+password opens the list, the new one seals it). ACCOUNT only; uid names the user (session 0); data[0..31] is the key of the old password and data[32..63] the
+key of the new one, length 64. The re-key is journalled in three phases chosen by `flags`, so that a crash between the password commit and the re-seal never
+leaves the list unreadable: PREPARE (before the new verifier is written) seals a copy of the list under the new key into a journal file and changes nothing
+else; COMMIT (after the verifier is committed) moves the live sessions of the user and the list to the new key and retires the journal; ABANDON (the change
+failed) removes the journal. At the next logon the key of the current password selects the list or, after a crash between the two, the journal. An
+administrator's reset has no old password and sends none (the list becomes unreadable, as after a reset in Windows 98). `flags` 0 or any other value is EINVAL.
+
+```c
+#define CIUKI_NETWORK_LOGON_REKEY 9u
+#define CIUKI_NETWORK_REKEY_PREPARE 1u
+#define CIUKI_NETWORK_REKEY_COMMIT 2u
+#define CIUKI_NETWORK_REKEY_ABANDON 3u
 #define CIUKI_NETWORK_LOGON_NONE 0u
 #define CIUKI_NETWORK_LOGON_VALIDATED 1u
 #define CIUKI_NETWORK_LOGON_PASSWORD 2u
@@ -3387,6 +3915,27 @@ USB transport quarantined; absent from removable_mask, retained drive letter.
 ```c
 #define CIUKI_MEDIA_USB_QUARANTINED 4u
 #define MEDIA_GET_STATE 0x4d01u
+#define MEDIA_IMAGE_MOUNT 0x4d27u
+#define MEDIA_IMAGE_LIST 0x4d28u
+#define CIUKI_MEDIA_IMAGE_VERSION 1u
+#define CIUKI_MEDIA_IMAGE_PATH 1024u
+```
+
+MOUNT: absolute source path; returns drive/generation/label. LIST: drive
+is the first letter to search, returns the next visible image or ENOENT.
+Eject uses MEDIA_SAFE_REMOVE and its generation, as a physical CD does.
+
+```c
+struct ciuki_media_image {
+    uint32_t version;
+    uint32_t size;
+    uint32_t drive;
+    uint32_t generation;
+    uint32_t sectors;
+    char label[36];
+    char path[CIUKI_MEDIA_IMAGE_PATH];
+};
+
 #define MEDIA_SAFE_REMOVE 0x4d02u
 #define MEDIA_GET_BLOCKERS 0x4d04u
 struct ciuki_media_program {
@@ -3874,6 +4423,12 @@ byte 7 bit 0
 
 page 2Ah was read; without it the bits are unknown
 
+```c
+#define CIUKI_CD_CAP_PACKET_DMA 64u
+```
+
+live driver: block READ(10)/READ CD can use DMA, independent of page 2Ah
+
 MEDIA_CD_POSITION.audio_status (READ SUB-CHANNEL header, MMC-3 Table 219)
 
 ```c
@@ -4083,6 +4638,146 @@ uint32_t track;
     uint32_t absolute_lba;
     uint32_t relative_lba;
     uint32_t reserved[3];
+};
+```
+
+fx-safedisc: SCSI/MMC pass-through to the optical drive of a slot, for the
+Win32 ASPI layer (WNASPI32.DLL; Windows 98 Resource Kit chapter 10: "32-bit
+drivers to support Windows-based ASPI clients"). One packet per call,
+never retried, always by PIO, sent to the drive whatever its medium state
+(TEST UNIT READY must report "no medium" itself). Only the read-only
+commands of atapi_passthrough_allowed reach the drive: device-to-host data
+or none; START STOP UNIT only as a plain spin-up (byte 4 = 01h); no eject,
+tray lock or analog audio transport (MEDIA_CD_TRAY, MEDIA_CD_PLAY and
+MEDIA_CD_PAUSE own those). A command is sent while the drive plays CD
+audio, as Windows 98 sends it: if the drive ends the play for it, the play
+ends (MMC-3 5.11 leaves that to the drive). Same caller rule as
+MEDIA_CD_READ_AUDIO (session or system process). No per-process channel
+budget: one command holds the channel for as long as the drive takes (up
+to its medium deadline), and requests other tasks queued for the channel
+meanwhile run before the caller's next command.
+In: version, size, slot, cdb_length 1..16 (bytes after the drive's packet
+length, 12 or 16, must be zero), cdb, buffer and buffer_bytes (at most
+CIUKI_CD_SCSI_MAX_BYTES; 0 for a command without data), reserved zero.
+Out (the call returns 0): status CIUKI_CD_SCSI_GOOD with done bytes
+placed in the buffer and overrun bytes the drive sent beyond buffer_bytes
+(read and discarded: a data overrun, not an error), or
+CIUKI_CD_SCSI_CHECK_CONDITION with the drive's fixed-format sense in
+sense[0..sense_bytes) and done and overrun 0; generation is the drive's
+media generation after the command.
+Errors: ENODEV no drive in the slot; EPERM a command outside the list;
+E2BIG a command whose own transfer exceeds CIUKI_CD_SCSI_MAX_BYTES (the
+Maximum Transfer Length WNASPI32's host adapter inquiry declares); EINVAL a
+malformed record; EFAULT a bad buffer; ENOMEM no bounce memory; EIO a
+transport failure (timeout, quarantined channel, a drive that sends more
+than the command's own transfer length).
+fx-safedisc round 4 (lead decision, Windows XP SPTI): a caller that
+security_storage_admin admits (the Administrators group, or SYSTEM without
+a session) sends any command, as Windows XP lets administrators send any
+command through IOCTL_SCSI_PASS_THROUGH: eject and load, stop, tray lock,
+the analog audio transport (the kernel's play record follows PLAY AUDIO and
+STOP PLAY/SCAN), writes, MODE SELECT, vendor commands. direction says the
+data phase; for a command outside the read-only list the bound is the
+caller's buffer (data-in beyond it is drained up to CIUKI_CD_SCSI_MAX_BYTES
+and reported as overrun; a drive that wants more data-out than buffer_bytes,
+or moves data the other way, is EIO) and the deadline is the drive's
+medium deadline. Every other caller keeps the read-only list and
+DATA_IN; a DATA_OUT record from it fails EPERM.
+fx-safedisc round 5: an administrator's DATA_OUT record with buffer_bytes
+0 is a command without data, as Windows XP SPTI sends a pass-through
+request whose DataTransferLength is 0 with no data-transfer flag whatever
+its DataIn. timeout_seconds is SPTI's TimeOutValue (seconds the command
+may run; Microsoft: "Do not set this value to 0"): for an administrator
+the command's deadline is timeout_seconds when that is longer than the
+kernel's own deadline for the command (the medium deadline outside the
+read-only list), never shorter; 0 keeps the kernel's deadline. Every other
+caller keeps the kernel's deadline. Above CIUKI_CD_SCSI_TIMEOUT_MAX (30
+hours, the pass-through limit of ReactOS's SPTI library) the record is
+EINVAL. While the command runs it owns the drive's IDE channel.
+
+XP class-driver PREVENT/ALLOW count per physical optical device.
+Record: ciuki_media_cd_tray, generation 0 or the current generation,
+action 0 = unlock (zero count is ignored), 1 = lock.
+Session/system caller, no administrator requirement for class requests.
+A failed drive command leaves the count unchanged. Not an SPTI request.
+
+```c
+#define MEDIA_CD_REMOVAL 0x4d2au
+```
+
+XP optical class commands, independent of arbitrary ASPI/SPTI policy.
+Same ciuki_media_cd_scsi layout. Kernel validates a closed CDB/payload
+set (DVD keys, audio volume, reservation and streaming); no vendor,
+firmware, sector-write or unrestricted MODE SELECT. Session or SYSTEM.
+SEND KEY formats other than challenge, bus-key-2 and invalidate require
+a writable native description; the packet cannot grant itself that right.
+MEDIA_CD_EJECTION and MEDIA_CD_MCN use ciuki_media_cd_tray, action 0/1;
+counts belong to the native file description, shared by dup/inheritance,
+released on its final close, independent of medium generation.
+
+```c
+#define MEDIA_CD_CLASS_PACKET 0x4d2bu
+#define MEDIA_CD_EJECTION 0x4d2cu
+#define MEDIA_CD_MCN 0x4d2du
+```
+
+CLASS_PACKET SET STREAMING only: reserved byte bit 0 retains speed across
+media changes; zero restores defaults after a change, as XP's class driver.
+
+```c
+#define CIUKI_CD_CLASS_SPEED_PERSIST 1u
+```
+
+Persistent optical class removal policy. No caller-supplied path. GET (0)
+returns flags; SET (1) requires a writable /dev/media description. Bit 0
+is DeviceHotplug (surprise removal), zero is orderly removal. The kernel
+stores only this validated setting in the machine Settings folder.
+
+```c
+#define MEDIA_CD_POLICY 0x4d2eu
+struct ciuki_media_cd_policy {
+    uint32_t version;
+    uint32_t size;
+    uint32_t slot;
+    uint32_t operation;
+    uint32_t flags;
+};
+
+#define MEDIA_CD_SCSI 0x4d29u
+#define CIUKI_CD_SCSI_CDB_MAX 16u
+#define CIUKI_CD_SCSI_SENSE_MAX 18u
+#define CIUKI_CD_SCSI_MAX_BYTES 65536u
+#define CIUKI_CD_SCSI_GOOD 0u
+#define CIUKI_CD_SCSI_CHECK_CONDITION 2u
+```
+
+fx-safedisc round 4: direction, the data phase the caller expects.
+DATA_IN (0, the earlier reserved byte) is device-to-host or no data;
+DATA_OUT is host-to-device: the kernel copies buffer_bytes from the buffer
+before the command and the drive may take at most that many. Only an
+administrator's command can be data-out (below).
+
+```c
+#define CIUKI_CD_SCSI_DATA_IN 0u
+#define CIUKI_CD_SCSI_DATA_OUT 1u
+#define CIUKI_CD_SCSI_TIMEOUT_MAX 108000u
+struct ciuki_media_cd_scsi {
+    uint32_t version;
+    uint32_t size;
+    uint32_t slot;
+    uint32_t generation;
+    uint32_t cdb_length;
+    uint8_t cdb[CIUKI_CD_SCSI_CDB_MAX];
+    uint32_t buffer;
+    uint32_t buffer_bytes;
+    uint32_t done;
+    uint32_t overrun;
+    uint32_t status;
+    uint32_t sense_bytes;
+    uint8_t sense[CIUKI_CD_SCSI_SENSE_MAX];
+    uint8_t direction;
+    uint8_t reserved;
+    uint32_t timeout_seconds;
 };
 ```
 
@@ -4684,6 +5379,16 @@ Desktop-owned Win32 input queues; connection-scoped v3 payload.
 #define CIUKI_USER_INPUT_ACTIVE 2u
 #define CIUKI_USER_INPUT_CAPTURE 4u
 #define CIUKI_USER_INPUT_KEYS 8u
+```
+
+fx-q3fps30: set by the desktop in the mask of an answer or notification
+(never CHECK, whose mask is its result; never accepted in a request): the
+thread is the only member of its input group. Its own record then changes
+only by its own requests, so USER reads it without a round trip, as
+Windows reads the calling thread's input queue.
+
+```c
+#define CIUKI_USER_INPUT_PRIVATE 16u
 struct ciuki_user_input {
     uint32_t version;
     uint32_t size;
@@ -5766,7 +6471,11 @@ descriptor, the twin of the Win32 W32_F_WATCH (FindFirstChangeNotification
 / FindNextChangeNotification) over the same VFS watch service (FAT, NTFS,
 CD-ROM media, network shares). ciuki_devctl(dirfd, CIUKI_DIR_WATCH, record,
 sizeof): the first call arms a watch of the directory for `filter`
-(CIUKI_DIR_NOTIFY_* = FILE_NOTIFY_CHANGE_* classes; `subtree` 0 or 1);
+(CIUKI_DIR_NOTIFY_* = FILE_NOTIFY_CHANGE_* classes; `subtree` 0, 1 or,
+fx-q3cpu2 round 2, a number of levels up to CIUKI_DIR_WATCH_LEVELS: the
+directory and that many levels of directories counted from it as level 1,
+for a caller that shows a tree to a fixed depth; a kernel without it
+answers EINVAL and the caller asks for 1);
 every later call re-arms it (FindNextChangeNotification; filter and
 subtree of the first call stay). Once armed, poll() on the descriptor
 reports POLLIN after a matching change until the next re-arm (an unarmed
@@ -5790,6 +6499,7 @@ of its volume (spurious, never lost).
 #define CIUKI_DIR_NOTIFY_SECURITY 0x100u
 #define CIUKI_DIR_NOTIFY_ALL 0x17fu
 #define CIUKI_DIR_WATCH_WIDE 1u
+#define CIUKI_DIR_WATCH_LEVELS 8u
 struct ciuki_dir_watch {
     uint32_t version;
     uint32_t size;
@@ -5802,7 +6512,7 @@ CIUKI_DIR_NOTIFY_*
 uint32_t subtree;
 ```
 
-0 or 1
+0, 1 (the whole subtree) or 2..CIUKI_DIR_WATCH_LEVELS levels
 
 ```c
 uint32_t flags;
@@ -7805,6 +8515,12 @@ fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q
 fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1
 
 ```c
+#define CIUKI_SYSTEM_SETTING_PCCARD 13u
+```
+
+fx-cardbus round 2: C:\SYSTEM\SETTINGS\pccard.cfg, memory=auto|0xSTART-0xEND (Global Settings)
+
+```c
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version;
@@ -8449,6 +9165,13 @@ Exclusive return recovery; query is read-only, Retry requires desktop authority.
 ```c
 #define CIUKI_DISPLAY_RECOVERY_QUERY 8u
 #define CIUKI_DISPLAY_RECOVERY_RETRY 9u
+```
+
+Read-only ciuki_display_info for the desktop saved beneath a temporary
+lease, or the current desktop after a Display Properties change.
+
+```c
+#define CIUKI_DISPLAY_REGISTRY_QUERY 10u
 #define CIUKI_DISPLAY_RECOVERY_VERSION 1u
 #define CIUKI_DISPLAY_RECOVERY_NORMAL 0u
 #define CIUKI_DISPLAY_RECOVERY_SAFE 1u
@@ -8600,6 +9323,20 @@ program can tell it from a 5:6:5 mode before setting it.
 ```c
 #define CIUKI_DISPLAY_MODE_LINEAR 1u
 #define CIUKI_DISPLAY_MODE_X1R5G5B5 2u
+```
+
+fx-m64true: the display driver sets this mode itself (its DDX's mode
+set), not the video BIOS, which does not list it (Mach64 32 bpp).
+
+```c
+#define CIUKI_DISPLAY_MODE_NATIVE 4u
+```
+
+fx-m64true: the display driver's default desktop mode for a user who has
+chosen none (Windows 98 Setup's depth choice): at most one entry.
+
+```c
+#define CIUKI_DISPLAY_MODE_PREFERRED 8u
 struct ciuki_display_mode {
     uint16_t id;
     uint16_t width;
@@ -9607,6 +10344,52 @@ uint32_t clip_height;
 32
 
 ```c
+};
+```
+
+Lease-local DirectDraw HAL surfaces. Handles never encode VRAM addresses.
+Coordinates are native pixels; READ/WRITE use native rows at address,
+stride bytes apart. CREATE takes id=0 and source=PRIMARY or OFFSCREEN,
+returning id/pitch. No user mapping.
+
+```c
+#define CIUKI_PRESENT2D_CREATE 1u
+#define CIUKI_PRESENT2D_DESTROY 2u
+#define CIUKI_PRESENT2D_FILL 3u
+#define CIUKI_PRESENT2D_COPY 4u
+#define CIUKI_PRESENT2D_WRITE 5u
+#define CIUKI_PRESENT2D_READ 6u
+#define CIUKI_PRESENT2D_SHOW 7u
+#define CIUKI_PRESENT2D_PRIMARY 0u
+#define CIUKI_PRESENT2D_OFFSCREEN 1u
+```
+
+SHOW only: zero retains a blocking, retrace-synchronized present.
+
+```c
+#define CIUKI_PRESENT2D_NOVSYNC 1u
+#define CIUKI_PRESENT2D_DONOTWAIT 2u
+struct ciuki_present2d {
+    uint32_t size;
+    uint32_t operation;
+    uint32_t id;
+    uint32_t source;
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    int32_t source_x;
+    int32_t source_y;
+    uint32_t colour;
+    uint32_t address;
+    uint32_t pitch;
+    uint32_t primary;
+```
+
+Optional current-front ID proof; stale -> EAGAIN before pixel work.
+
+```c
+uint32_t flags;
 };
 struct ciuki_accel_request {
     uint32_t size;
@@ -11013,6 +11796,16 @@ the native render3d contract; unknown state is rejected before submission.
 #define W32_RENDER3D 514u
 #define CIUKI_R3D_VERSION 4u
 #define CIUKI_R3D_QUERY 1u
+```
+
+fx-d3d89 round 4 (lead decision 2): a QUERY whose resource is
+CIUKI_R3D_QUERY_SYSTEM_GL asks for the formats the family's system OpenGL
+renders (gdi32's pixel-format ranking): those of its Mesa DRM driver where
+the render3d service has one. resource 0 asks for the native render3d
+encoder's own formats, the ones OPEN/RESOURCE then admit.
+
+```c
+#define CIUKI_R3D_QUERY_SYSTEM_GL 1u
 #define CIUKI_R3D_OPEN 2u
 #define CIUKI_R3D_CLOSE 3u
 #define CIUKI_R3D_RESOURCE 4u
@@ -11069,6 +11862,13 @@ copy_from_user in savage_bci_cmdbuf); commands without a buffer carry
 bytes 0. It runs in the calling thread, as a Linux DRM ioctl, not as a
 display-worker job. Families without it answer EOPNOTSUPP; CONTROL with
 the inline ciuki_drm_cmdbuf record stays accepted.
+fx-q3cpu2 round 2: for a Savage command buffer, format (0 before, and
+still valid) is the skipped vertex prefix: the number of leading bytes
+of the vertex range, a multiple of 4 and at most vertex_bytes, that no
+draw of this command buffer names (the bytes below its lowest vertex).
+The kernel does not read them. A draw that names a vertex below the
+prefix all the same is checked against whatever the client's earlier
+command buffers left at that offset, or zeros.
 fx-q3cpu round 5: the rage128, radeon, unichrome and nouveau ports take
 a ciuki_drm_ioctl_ref instead (address/bytes name it, or bytes 0). The
 kernel copies its argument once (Linux drm_ioctl's copy of the ioctl
@@ -11201,6 +12001,23 @@ heap is freed.
 
 ```c
 #define CIUKI_DRM_INFO_PAGE_FLIP 1u
+```
+
+fx-d3d89 round 3: the family's DRM driver serves CIUKI_DRM_PRESENT_PLANE
+(the GPU copy of an intact FRONT or BACK plane to the present lease's
+scanout, a page flip without a swap). Reported on QUERY and OPEN by the
+family's driver itself; the service clears it when the driver has no
+present_plane, where PRESENT_PLANE answers EOPNOTSUPP (Rage 128, SiS,
+Mach64, Radeon, tdfx, Trident, Riva 128, SiS 315 and the Linux DRM
+module owners without one). It is a capability of the family, not of
+the layout: CIUKI_DRM_BUFFERS keeps the OPEN's. Without it opengl32
+selects no plane (gl_present_source) and a Direct3D 7 full-screen Flip
+is presented by a copy into the back buffer and the ordinary swap, as
+Wine's ddraw presents a flip without page flipping. Earlier SDKs'
+records (CIUKI_DRM_INFO_V1_BYTES) receive no flags.
+
+```c
+#define CIUKI_DRM_INFO_PRESENT_PLANE 2u
 ```
 
 CONTROL command streams: header, command_bytes, vertex_bytes, box_count
@@ -11826,6 +12643,117 @@ struct ciuki_w32_ui_diagnostic {
     char title[32];
     char text[160];
 };
+```
+
+fx-safedisc round 6: protection records. A kind 1 record whose payload is
+"protect check=SITE:DETAIL module=NAME" (tokens only, never program or
+disc bytes) is logged as "[win32] protect" only for a process the kernel
+traces: one whose shim set holds secdrv@1, or a process such a process
+(or a traced one) created. The kernel answers in the record's status:
+TRACED (logged, within the per-process budget), UNTRACED (never logged
+for this process; the caller stops sending), or 0 before the process's
+shim set is configured (ask again later).
+
+```c
+#define CIUKI_W32_DIAG_PROTECT_TRACED 1u
+#define CIUKI_W32_DIAG_PROTECT_UNTRACED 2u
+```
+
+fx-safedisc R12: numeric-only observation, never an execution command.
+Transported in ciuki_w32_diagnostic.payload; kernel owns PID, TID, window
+and budget. A BEGIN can succeed once, only with secdrv@1. END closes the
+window permanently. status returns ON/OFF so the observer stops sending.
+ENTER/LEAVE: id correlates a call, value[0..3] are scalar arguments,
+[4] their valid mask, [5..6] ECX/EDX, [7..8] result EAX/EDX,
+[9] last error, [10] caller PC, [11] target PC, [12] signature known,
+[13] entry-only (a void/non-returning caller-context API).
+Exception events: [0] code, [1] exception address, [2] EIP, [3] handler,
+[4] disposition/status, [5] changed mask; [6..21] EAX EBX ECX EDX ESI
+EDI EBP ESP EFLAGS DR0 DR1 DR2 DR3 DR6 DR7 ContextFlags. Mask bits 0..15
+identify changes to those fields, bit 16 EIP. No exception parameters,
+string contents, buffer contents or arbitrary memory samples.
+CONTEXT supplements a handler/result when segments/FPU/SIMD change:
+[0..4] as above, [5] mask (bits 0..5 CS SS DS ES FS GS, 6 x87, 7 SIMD),
+[6..11] new segments, [12..17] old segments, [18..21] old/new x87 and
+old/new extended-state FNV-1a hashes. Never floating register bytes.
+GAP: value[0] reason (1 metadata/map, 2 depth/thread slots).
+All names are terminated tokens, not arbitrary diagnostic text.
+
+```c
+#define CIUKI_W32_DIAG_TRACE 5u
+#define CIUKI_W32_TRACE_BEGIN 1u
+#define CIUKI_W32_TRACE_END 2u
+#define CIUKI_W32_TRACE_ENTER 3u
+#define CIUKI_W32_TRACE_LEAVE 4u
+#define CIUKI_W32_TRACE_EXCEPTION 5u
+#define CIUKI_W32_TRACE_HANDLER 6u
+#define CIUKI_W32_TRACE_RESULT 7u
+#define CIUKI_W32_TRACE_GAP 8u
+#define CIUKI_W32_TRACE_TRAP 9u
+#define CIUKI_W32_TRACE_CONTEXT 10u
+#define CIUKI_W32_TRACE_ON 1u
+#define CIUKI_W32_TRACE_OFF 2u
+#define CIUKI_W32_TRACE_LIMIT 4096u
+```
+
+Read-only process metadata, W32_S_PROCESS_INFO. Fixed-width copied data;
+image is the NT device image name (UTF-16), times are UTC/durations in 100 ns units.
+
+```c
+#pragma pack(push, 4)
+struct ciuki_w32_process_info {
+    uint64_t creation_time;
+    uint64_t exit_time;
+    uint64_t kernel_time;
+    uint64_t user_time;
+    uint32_t handles;
+    uint16_t image[288];
+};
+#pragma pack(pop)
+
+
+struct ciuki_w32_trace {
+    uint32_t event;
+    uint32_t id;
+    char module[48];
+    char symbol[64];
+    uint32_t value[22];
+};
+```
+
+fx-hlmenu6: lease-only page telemetry, carried by the existing diagnostic
+call. BEGIN starts one root transaction; PUBLISH reports it once; CANCEL
+discards a hidden/destroyed page. Counts and durations are inclusive per
+message kind, so nested WM_DRAWITEM time is also inside WM_PAINT time.
+
+```c
+#define CIUKI_W32_DIAG_PAINT 6u
+#define CIUKI_W32_PAINT_BEGIN 1u
+#define CIUKI_W32_PAINT_PUBLISH 2u
+#define CIUKI_W32_PAINT_CANCEL 3u
+struct ciuki_w32_paint {
+    uint32_t action;
+    uint32_t hwnd;
+    uint32_t wall_ms;
+    uint32_t erase_count;
+    uint32_t erase_ms;
+    uint32_t paint_count;
+    uint32_t paint_ms;
+    uint32_t draw_count;
+    uint32_t draw_ms;
+    uint32_t hold_ms;
+    uint32_t vram_read_lo;
+    uint32_t vram_read_hi;
+    uint32_t invalidations;
+    uint32_t first_caller;
+    uint32_t last_caller;
+    uint32_t owner_tid;
+```
+
+BEGIN: GUI owner, independent of the invalidating caller
+
+```c
+};
 
 
 struct ciuki_w32_diagnostic {
@@ -11914,8 +12842,18 @@ struct ciuki_w32_parameters {
     uint32_t directory;
     uint32_t environment;
 };
+```
 
+CiukiOS's own block of the shared page: a sequence-protected copy of the
+kernel tick, interrupt time (tick * 10000) and system time. fx-safedisc
+round 6 (2026-12-09): it lives at CIUKI_W32_SHARED + CIUKI_W32_SHARED_PRIVATE,
+an offset no Windows KUSER_SHARED_DATA uses; offsets 0-0x337 carry Windows
+XP's layout (struct ciuki_w32_kuser). Until round 5 this block sat at
+offset 0, where XP has TickCountLow, TickCountMultiplier, InterruptTime and
+SystemTime, so code reading XP's fields read CiukiOS values.
 
+```c
+#define CIUKI_W32_SHARED_PRIVATE 0xF00u
 struct ciuki_w32_shared {
     uint32_t sequence;
     uint32_t tick;
@@ -11923,6 +12861,103 @@ struct ciuki_w32_shared {
     uint32_t interrupt_hi;
     uint32_t system_lo;
     uint32_t system_hi;
+};
+```
+
+fx-safedisc round 5 (lead decision 2026-12-09): Windows XP's
+KUSER_SHARED_DATA.TickCount, a KSYSTEM_TIME at offset 0x320 of the shared
+page (0x7FFE0320; present from Windows XP SP2, Geoff Chappell,
+"KUSER_SHARED_DATA"), for programs that read it directly. Written in
+KSYSTEM_TIME order: high2 first, then low, then high1; a reader retries
+while high1 differs from high2. Round 6: the value is the millisecond
+count GetTickCount returns (struct ciuki_w32_kuser).
+
+```c
+#define CIUKI_W32_SHARED_TICK_COUNT 0x320u
+struct ciuki_w32_ksystem_time {
+    uint32_t low;
+    int32_t high1;
+    int32_t high2;
+};
+```
+
+fx-safedisc round 6 (2026-12-09): Windows XP SP2's KUSER_SHARED_DATA at
+CIUKI_W32_SHARED, read-only in every Win32 process (Geoff Chappell,
+"KUSER_SHARED_DATA", offsets of version 5.1; Wine 10.0 include/ddk/wdm.h).
+The kernel (proc/win32/counter.c) publishes, as Wine does
+(programs/wineboot/wineboot.c, server/fd.c):
+- TickCountLow (0) and TickCount (0x320): the millisecond count that
+  GetTickCount returns, with TickCountMultiplier CIUKI_W32_KUSER_TICK_MULTIPLIER
+  (1 << 24), so (TickCount * TickCountMultiplier) >> 24 is GetTickCount;
+  the secdrv answers use the same count (kernel32 ntdevice.c);
+- InterruptTime (100 ns since boot, TickCount * 10000), SystemTime (UTC,
+  100 ns since 1601) and TimeZoneBias (UTC minus local time, 100 ns);
+- the fixed fields when the page is created (sections.c), the ones Wine's
+  wineboot fills: NtSystemRoot "C:\WINDOWS", NtProductType 1 (workstation)
+  with ProductTypeIsValid, the NT version CIUKI_W32_KUSER_NT_MAJOR.
+  CIUKI_W32_KUSER_NT_MINOR (5.1, suite mask 0: what the NT-route version
+  shim reports; Windows 98 has no such page, so no Windows 98 program reads
+  it), ProcessorFeatures as IsProcessorFeaturePresent answers and
+  NumberOfPhysicalPages; and the highest user address (Reserved1,
+  0x7FFEFFFF) and the system range start (Reserved3, 0x80000000), as
+  Chappell describes them.
+Every other field is 0, KdDebuggerEnabled included (no kernel debugger). The system
+call gate CIUKI_W32_GATE (0x7FFE0100) occupies three bytes in the unused
+tail of NtSystemRoot, which XP leaves zero.
+
+```c
+#define CIUKI_W32_KUSER_TICK_MULTIPLIER 0x01000000u
+#define CIUKI_W32_KUSER_NT_MAJOR 5u
+#define CIUKI_W32_KUSER_NT_MINOR 1u
+#define CIUKI_W32_KUSER_SIZE 0x338u
+struct ciuki_w32_kuser {
+    uint32_t tick_count_low;
+    uint32_t tick_count_multiplier;
+    struct ciuki_w32_ksystem_time interrupt_time;
+    struct ciuki_w32_ksystem_time system_time;
+    struct ciuki_w32_ksystem_time time_zone_bias;
+    uint16_t image_number_low;
+    uint16_t image_number_high;
+    uint16_t nt_system_root[260];
+    uint32_t max_stack_trace_depth;
+    uint32_t crypto_exponent;
+    uint32_t time_zone_id;
+    uint32_t reserved2[8];
+    uint32_t nt_product_type;
+    uint8_t product_type_is_valid;
+    uint8_t pad0[3];
+    uint32_t nt_major_version;
+    uint32_t nt_minor_version;
+    uint8_t processor_features[64];
+    uint32_t reserved1;
+    uint32_t reserved3;
+    uint32_t time_slip;
+    uint32_t alternative_architecture;
+    uint32_t pad1;
+    uint32_t system_expiration_date_lo;
+    uint32_t system_expiration_date_hi;
+    uint32_t suite_mask;
+    uint8_t kd_debugger_enabled;
+    uint8_t nx_support_policy;
+    uint8_t pad2[2];
+    uint32_t active_console_id;
+    uint32_t dismount_count;
+    uint32_t com_plus_package;
+    uint32_t last_system_rit_event_tick_count;
+    uint32_t number_of_physical_pages;
+    uint8_t safe_boot_mode;
+    uint8_t pad3[3];
+    uint32_t trace_logging;
+    uint32_t pad4;
+    uint32_t test_ret_instruction_lo;
+    uint32_t test_ret_instruction_hi;
+    uint32_t system_call;
+    uint32_t system_call_return;
+    uint32_t system_call_pad[6];
+    struct ciuki_w32_ksystem_time tick_count;
+    uint32_t tick_count_pad;
+    uint32_t cookie;
+    uint32_t pad5;
 };
 ```
 
@@ -12214,6 +13249,15 @@ v1: both zero. v2 receive: [0] optional output u32 flags pointer
 ```c
 uint32_t reserved[2];
 };
+```
+
+SOCKOPT operation 0 gets, 1 sets. Operation 2 consumes the socket fd and
+waits for final IPv4 UDP endpoint deletion; other references retain it.
+For operation 2, level/name/value/length/reserved must all be zero.
+Syscall CLOSE (35) still reads only EBX and defers transport deletion.
+
+```c
+#define CIUKI_SOCKOPT_CLOSE_WAIT_UDP 2u
 struct ciuki_socket_option {
     uint32_t size;
     uint32_t version;
@@ -12254,6 +13298,19 @@ struct ciuki_socket_timeval {
     int32_t microseconds;
     uint32_t zero;
 };
+```
+
+Authenticated accepted native desktop client identity. W32_SVC_NATIVE_IDENTITY
+takes the accepted client PID in pid, this output address in endpoint.
+Only the owning session desktop may query its retained accepted link.
+
+```c
+struct ciuki_w32_native_identity {
+    uint32_t pid;
+    uint32_t endpoint;
+    char path[260];
+};
+
 #pragma pack(pop)
 #endif
 ```
@@ -12489,6 +13546,24 @@ section 8). POPUP only, never with DESKTOP or MODAL. It is no frame bit: the fra
 
 ```c
 #define DESK_V3_TIP 262144u
+```
+
+DS_SYSMODAL/MB_SYSTEMMODAL: an error composed over a retained exclusive
+drawable. Distinct from ordinary WS_EX_TOPMOST notifications.
+
+```c
+#define DESK_V3_SYSTEM_MODAL 524288u
+```
+
+lead 2026-12-10 (owner: a Win32 message box could be resized and maximised): a captioned Win32 window
+carries its WS_THICKFRAME, WS_MINIMIZEBOX and WS_MAXIMIZEBOX as Windows 98 draws and hit-tests them
+(Microsoft Learn, Window Styles: WS_THICKFRAME "has a sizing border"; WS_MINIMIZEBOX/WS_MAXIMIZEBOX
+"has a minimize/maximize button"): FIXED = no sizing border, NOMINBOX/NOMAXBOX = no such button.
+
+```c
+#define DESK_V3_FIXED 1048576u
+#define DESK_V3_NOMINBOX 2097152u
+#define DESK_V3_NOMAXBOX 4194304u
 #define DESK_V3_ICON_ABOUT 256u
 ```
 
@@ -12496,7 +13571,8 @@ DESK_V3_WINDOW_ICON: the icon is for the next About window (size field 32|256)
 
 ```c
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
-#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON|DESK_V3_TIP)
+#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON|DESK_V3_TIP|DESK_V3_SYSTEM_MODAL|\
+                        DESK_V3_FIXED|DESK_V3_NOMINBOX|DESK_V3_NOMAXBOX)
 ```
 
 The width of a POPUP's captionless frame on each side.
@@ -12527,6 +13603,18 @@ activates through co_IntSetForegroundWindow) do not.
 
 ```c
 #define DESK_V3_ACTIVATE_QUIET 2u
+```
+
+Extended DESK_V3_FLASH uses the Win32 FLASHWINFO flag values.
+
+```c
+#define DESK_FLASH_STOP 0u
+#define DESK_FLASH_CAPTION 1u
+#define DESK_FLASH_TRAY 2u
+#define DESK_FLASH_ALL 3u
+#define DESK_FLASH_TIMER 4u
+#define DESK_FLASH_TIMERNOFG 12u
+#define DESK_FLASH_MASK 15u
 #define DESK_V3_CREATE_STATE_VERSION 1u
 #define DESK_V3_CAPTURE 1u
 #define DESK_V3_CLIP 2u
@@ -12538,6 +13626,12 @@ Internal CDS preflight: one carrier-to-drawable focus handoff.
 
 ```c
 #define DESK_V3_LEASE_CARRIER 2u
+```
+
+USER associates an actual CDS borrower without a mode switch or focus.
+
+```c
+#define DESK_V3_LEASE_BORROW 3u
 ```
 
 fx-alttab: LEASE request bit, with action 1 or 2 (v3 only): the program
@@ -12552,6 +13646,20 @@ wined3d_swapchain_activate: ShowWindow(SW_MINIMIZE)).
 
 ```c
 #define DESK_V3_LEASE_KEEP_WINDOW 4u
+```
+
+An independent request (action 1) made under ChangeDisplaySettings keeps
+CDS composition policy even when its render layout differs from preflight.
+
+```c
+#define DESK_V3_LEASE_CDS 8u
+```
+
+Explicit ChangeDisplaySettings(NULL): restore now, no release grace.
+V3 only, zero dimensions/depth, authenticated to the holder process.
+
+```c
+#define DESK_V3_LEASE_RESTORE 16u
 #define DESK_V3_LEASE_ACTION 3u
 ```
 
@@ -12585,7 +13693,7 @@ TITLE: byte-count,UTF-8; CURSOR: shape,id,visibility-count;
 CURSOR_BITMAP: id,hot-x,hot-y + one 32x32 ARGB8888 surface fd;
 POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y (a request
   is answered DESK_V3_WINDOW_AT before its RESULT 0, fx-wormsmouse round 6);
-LEASE: action (0 release,1 request,2 CDS carrier request; a request may add DESK_V3_LEASE_KEEP_WINDOW),w,h,bpp;
+LEASE: action (0 release,1 request,2 CDS carrier request,3 associate CDS borrower; requests may add KEEP_WINDOW, action 1 may add CDS),w,h,bpp;
 RESULT: request-opcode,signed errno; CONFIGURE: w,h,scale,configure-serial,physical-client-x,physical-client-y,show,style;
 ACTIVATE: focus,active[,opposite-win32-tid] (server extension only); LEASE_EVENT: state,generation,w,h,bpp;
 additive 72-byte LEASE_EVENT: above + token,fb-generation,mode,scale,
@@ -12646,7 +13754,10 @@ G18: TRAY_ICON: action,id,NIF flags,callback,tip-length,UTF-8 tip;
 optional 16x16 ARGB surface iff NIF_ICON. BALLOON: id,title-length,
 text-length,timeout-ms(low16)|NIIF-kind(high16),title,text.
 EVENT: id,callback,mouse-message,screen-x,screen-y.
-FLASH: invert (0/1). All use the authenticated window tuple.
+FLASH: 4 bytes invert (0/1), 8 bytes invert/zero with a caption-state
+reply, or 12 bytes FLASHW flags/count/timeout-ms. Extended RESULTs
+carry the previous caption active state (0/1).
+All use the authenticated window tuple.
 
 ```c
 DESK_V3_TRAY_ICON = 85, DESK_V3_TRAY_BALLOON = 86, DESK_V3_TRAY_EVENT = 90, DESK_V3_FLASH = 91,
@@ -12972,7 +14083,26 @@ Own window only, valid with the band flags; clearing it restores the window.
 #define DESK_NATIVE_DETACHED 8u
 #define DESK_NATIVE_VALID 11u
 #define DESK_RESIZABLE 1u
+```
+
+CREATE opts in to the initial hidden-surface acknowledgement.
+
+```c
+#define DESK_CREATE_FIRST_PAINT 2u
 #define DESK_CONFIGURE_COMMITTED 1u
+```
+
+Initial committed native surface is hidden/erased until its first DAMAGE.
+
+```c
+#define DESK_CONFIGURE_FIRST_PAINT 4u
+```
+
+fx-resize: a resize proposal (not COMMITTED) of a native window the desktop has maximised (SIZE_MAXIMIZED of
+WM_SIZE). libdeskui hides the status bar's size grip while it is set, as comctl32 does for a WS_MAXIMIZE parent.
+
+```c
+#define DESK_CONFIGURE_MAXIMIZED 2u
 #define DESK_CURSOR_API 1u
 enum desk_cursor_shape {
     DESK_CURSOR_ARROW, DESK_CURSOR_BUSY, DESK_CURSOR_ARROW_BUSY,
@@ -13184,8 +14314,9 @@ CLIPBOARD (client to desktop), u32 after the header: serial (nonzero,
   owner token, name byte count, name (REGISTER only, 1..127 UTF-8).
   A PUT with bytes and without DELAYED carries one surface holding the
   bytes from offset 0 (desk_clip_dims); other requests carry none.
-CLIPBOARD_EVENT (desktop to client): serial (0 unsolicited), kind
-  (DESK_CLIP_REPLY..DESTROY), op answered (REPLY) or 0, signed
+CLIPBOARD_EVENT (desktop to client): serial (0 unsolicited; WAIT:
+  the waiting GET's), kind (DESK_CLIP_REPLY..WAIT), op answered
+  (REPLY; WAIT: GET) or 0, signed
   result, format, byte count, sequence, owner token, item count,
   items: count u32 formats, or count name bytes for a NAME reply.
   A successful GET reply with bytes carries one read-only surface.
@@ -13565,8 +14696,52 @@ fx-mail round 4: 133, not 130 (DESK_ACCESS_LISTENERS, fx-t23logs X1);
 tests/host/desk_opcode_unique.py fails when two opcodes share a number.
 
 ```c
-DESK_URL_OPEN = 133
+DESK_URL_OPEN = 133,
+```
+
+fx-filesresident (docs/design/files-explorer-performance.md, round 7):
+Files serves every folder window of the session from one resident
+process, as Windows 98's single-instance Explorer does. The kernel
+passes no message endpoint in a message (channel.c pipe_attachment),
+so the process the desktop starts as the resident Files inherits its
+host connection (DESK_FILES_HOST_FD) and DESK_FILES_SPARES window
+channels (from DESK_FILES_SPARE_FD) and is told so by --host-fds.
+The host connection carries only FOLDER_WINDOW, desktop to Files; the
+desktop holds no client slot for it and learns the PID from the spawn.
+FOLDER_WINDOW (desktop to the host connection, v2, no descriptors): a
+new folder window on spare channel `spare`. Header followed by u32
+offset, total argument bytes (0..DESK_FOLDER_WINDOW_MAX; 0: no
+argument, My Computer, one chunk without bytes), launch serial
+(nonzero, the same in every chunk), spare (0..DESK_FILES_SPARES-1,
+the same in every chunk), then 0..DESK_ARG_MAX bytes: the program
+arguments a spawned Files would have received after its name and
+--channel-fd, each followed by one NUL. Ordered chunks begin at offset
+zero, as FOLDER_OPEN. Files opens the window on that spare once the
+arguments are complete, or closes the spare. A spare serves one
+window. 134-137 are DESK_APPEARANCE_SPI and the fx-xprocwin v3 opcodes.
+
+```c
+DESK_FOLDER_WINDOW = 140,
+```
+
+Files-only canonical target, same chunks as FOLDER_OPEN. Opens the
+parent with target selected. TASK_RESULT uses request LAUNCH.
+
+```c
+DESK_FOLDER_SELECT = 141
 };
+#define DESK_FOLDER_WINDOW_MAX 2200u
+```
+
+two words of at most 1,039 path bytes, prefixes and NULs
+
+fx-filesresident: the resident Files inherits its host connection as DESK_FILES_HOST_FD and DESK_FILES_SPARES window
+channels from DESK_FILES_SPARE_FD on (--host-fds=<host>,<first spare>,<count>).
+
+```c
+#define DESK_FILES_SPARES 8u
+#define DESK_FILES_HOST_FD 4
+#define DESK_FILES_SPARE_FD 5
 #define DESK_URL_OPEN_MAX 2047u
 ```
 
@@ -13739,8 +14914,13 @@ DESKTOP (fx-t23verify): a = 0 the desktop's inline name editor: payload
 
 ```c
 enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,
-       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE, DESK_AT_LAST = DESK_AT_SCOPE };
+       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE,
+       DESK_AT_TERMINATE, DESK_AT_LAST = DESK_AT_TERMINATE };
 ```
+
+TERMINATE a=pid, b=c=0: forced cleanup of a self-test launch after its
+quit failed. Uses the desktop's existing termination authority;
+only authenticated selftest clients may request it. No window required.
 
 Private trial operations: POINTER a=0 move to pixels b,c; a=1/2 left/right
 button b=0/1 (logical buttons, physical swap accounted for at injection).
@@ -13838,7 +15018,13 @@ fx-gap61 DOS-9: DOS-window paths
 ```c
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
-enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };
+```
+
+fx-explorerperf round 4: WAIT (desktop to the requester of a GET that waits for an asynchronous render, below):
+serial = that GET's, op GET, format; no reply limit of the requester's own from then on.
+
+```c
+enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT, DESK_CLIP_WAIT };
 #define DESK_CLIP_DELAYED 1u
 ```
 
@@ -13850,7 +15036,14 @@ PUT: SetClipboardData(format, NULL); owner only, no bytes
 
 PUT: the owner's answer to RENDER; zero bytes declines
 
+PUT, fx-explorerperf round 4: the owner's answer to RENDER that it renders this delayed format asynchronously (a
+shell data object extracting files when asked, IDataObject::GetData). No bytes; owner only, no OPEN needed (as
+RENDERED). A GET of the format then waits without DESK_CLIP_RENDER_NS until a RENDERED PUT gives the data, a
+zero-byte RENDERED PUT declines it (the GET answers -ENOENT; round 6: the format stays listed, as Windows keeps it after a
+WM_RENDERFORMAT that renders nothing, and the next GET asks the owner again) or the owner goes.
+
 ```c
+#define DESK_CLIP_RENDERING 4u
 #define DESK_CLIP_OWNER 1u
 ```
 
@@ -13888,11 +15081,19 @@ one format: the surface limit
 
 all stored formats
 
-```c
-#define DESK_CLIP_RENDER_NS 2000000000ull
-```
+fx-explorerperf round 5 (lead decision 2: follow Windows): an owner that does not answer a RENDER (WM_RENDERFORMAT)
+is waited for as long as Windows waits: "Thirty seconds is the longest the clipboard manager will wait for the
+clipboard data to be rendered" (Raymond Chen, The Old New Thing, 2022-06-09, "How can I wait more than 30 seconds for
+a delay-rendered clipboard format to become rendered?"). No limit once the owner answers RENDERING (round 4); a
+runtime whose owner returns without rendering declines at once (a zero-byte RENDERED PUT), as GetClipboardData
+returns then. A requester's own reply limit: DESK_CLIP_REPLY_NS for what the desktop answers at once,
+DESK_CLIP_GET_REPLY_NS for a GET or DISPLAY, which may wait for the render.
 
-WM_RENDERFORMAT answer
+```c
+#define DESK_CLIP_RENDER_NS 30000000000ull
+#define DESK_CLIP_REPLY_NS 3000000000ull
+#define DESK_CLIP_GET_REPLY_NS (DESK_CLIP_RENDER_NS + DESK_CLIP_REPLY_NS)
+```
 
 Windows clipboard format ids (Winuser.h).
 
@@ -14289,6 +15490,16 @@ too late).
 
 ```c
 int ciuki_driver_control(struct ciuki_driver_control *control);
+```
+
+fx-cardbus (docs/design/pccard-cardbus.md 8). Call 107: the PC Card
+sockets and cards (operation CIUKI_PCCARD_QUERY), or Windows 98's Stop of
+a socket's card (CIUKI_PCCARD_STOP: the interactive session or SYSTEM;
+`result` says how it ended). Set version=CIUKI_PCCARD_VERSION and
+size=sizeof(*control). Returns 0 (info filled), or -1 with errno.
+
+```c
+int ciuki_pccard(struct ciuki_pccard_control *control);
 #endif
 ```
 
@@ -15287,6 +16498,29 @@ way; the kernel then blits each GPU swap only to the published boxes.
 
 ```c
 #define W32_DISPLAY_DRAWABLE 7u
+```
+
+fx-u13glerror: desktop only, authenticated by pid/token/generation.
+first=1 pauses direct presentation and admits desktop composition in the
+held mode; first=0 resumes. No mode or tuple change. Busy work is retried.
+All other payload fields must be zero. Reset/exit still REVOKE normally.
+
+```c
+#define W32_DISPLAY_COMPOSE 8u
+```
+
+Desktop only: fence the holder and clear scanout without admitting desktop
+composition. Used during a same-application mode handover. first=0 resumes.
+
+```c
+#define W32_DISPLAY_BLACK 2u
+#define W32_DISPLAY_GRACE_MS 1500u
+```
+
+Holder only: address names one ciuki_present2d, count is its size.
+
+```c
+#define W32_DISPLAY_SURFACE 9u
 #define CIUKI_DRAWABLE_VERSION 1u
 #define CIUKI_DRAWABLE_BOXES 32u
 #define CIUKI_DRAWABLE_DESTROY 1u
@@ -15415,7 +16649,9 @@ GRANT returns token/generation/scale and the leased surface (its format
 may change only with W32_DISPLAY_GRANT_NATIVE16). PALETTE returns result=1
 or W32_DISPLAY_PALETTE_SHOWN, FRAME result=1 or W32_DISPLAY_FRAME_RETRACE;
 other operations return result=1.
-error is native positive errno. No framebuffer mapping or display grant.
+GRANT/REVOKE return count=mode-programming calls (including recovery).
+Their input count remains zero. error is native positive errno.
+No framebuffer mapping or display grant.
 
 ```c
 struct ciuki_w32_display_args {
@@ -15440,13 +16676,17 @@ Returns 1 for a well-formed record, 0 otherwise.
 ```c
 static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
 {
-    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_DRAWABLE) return 0;
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_SURFACE) return 0;
     if (a->action==W32_DISPLAY_GRANT)
-        return !(a->token || a->generation || a->address || a->count ||
+        return !((!a->token != !a->generation) || a->address || a->count ||
                  (a->first && a->first!=W32_DISPLAY_GRANT_NATIVE16));
     if (a->mode || a->scale) return 0;
     const unsigned char *surface=(const unsigned char *)&a->surface;
     for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_SURFACE)
+        return !a->pid && a->token && a->generation && !a->first && a->address && a->count==sizeof(struct ciuki_present2d);
+    if (a->action==W32_DISPLAY_COMPOSE)
+        return a->pid && a->token && a->generation && a->first<=W32_DISPLAY_BLACK && !a->address && !a->count;
     if (a->action==W32_DISPLAY_DRAWABLE)
         return a->pid && !a->count && (a->first==CIUKI_DRAWABLE_DESTROY ? a->token && !a->address :
             !a->first && a->address && a->generation);
@@ -15964,8 +17204,9 @@ Control Panel, terminal tools).
 Windows 98/ME/XP label sizes bytes / KB / MB / GB / TB on a binary base
 (1 KB = 1024 bytes) and format them with Shell StrFormatByteSize and
 StrFormatKBSize: the largest unit that keeps the integer part below 1000
-(below 1024 for bytes), three significant digits, the locale's decimal
-separator ("1,25 MB" in Italian Windows). Never KiB/MiB/GiB/TiB.
+(below 1024 for bytes), three significant digits, the user's Regional
+Settings decimal separator ("1,25 MB" in Italian Windows), also in programs
+that keep the C locale. Never KiB/MiB/GiB/TiB.
 docs/validation/fx-winunits.md.
 
 Header-only (static inline) so that host tests and SDK programs need no
@@ -15981,6 +17222,30 @@ extra object. SPDX-License-Identifier: MIT
 #include <stdio.h>
 ```
 
+The decimal separator: the user's Regional Settings, as StrFormatByteSize uses them whatever the program's C
+library locale (libciuki, fx-winunits2). Programs built on CiukiOS's C library (newlib with libciuki) take it
+from libciuki; host builds (glibc, where ciuki/abi.h also defines __CIUKIOS__) use the C library's locale.
+
+CIUKI_USER_METRIC: 1 when the Regional Settings measurement system is metric (iMeasure 0): a new page is A4,
+as Windows takes the default paper from the country (LOCALE_IPAPERSIZE); 0 (U.S.): Letter. Host builds: 0.
+
+```c
+#if defined(__CIUKIOS__) && defined(__NEWLIB_H__)
+```
+
+<newlib.h>, included by <stdio.h> above
+
+```c
+const char *__ciuki_user_decimal_point(void);
+int __ciuki_user_metric(void);
+#define CIUKI_SIZEFMT_DECIMAL() __ciuki_user_decimal_point()
+#define CIUKI_USER_METRIC() __ciuki_user_metric()
+#else
+#define CIUKI_SIZEFMT_DECIMAL() (localeconv()->decimal_point)
+#define CIUKI_USER_METRIC() 0
+#endif
+```
+
 StrFormatByteSize: "512 bytes", "1,00 KB", "12,3 MB", "123 GB".
 bytes_format is the translated "%llu bytes" format (NULL: English).
 
@@ -15988,7 +17253,7 @@ bytes_format is the translated "%llu bytes" format (NULL: English).
 static inline void ciuki_format_size_as(char *out, size_t n, uint64_t bytes, const char *bytes_format)
 {
     static const char *const units[] = {"KB", "MB", "GB", "TB"};
-    const char *point = localeconv()->decimal_point;
+    const char *point = CIUKI_SIZEFMT_DECIMAL();
     uint64_t scaled = bytes, hundredths;
     unsigned unit = 0;
     if (!out || !n) return;
@@ -15996,7 +17261,13 @@ static inline void ciuki_format_size_as(char *out, size_t n, uint64_t bytes, con
         snprintf(out, n, bytes_format ? bytes_format : "%llu bytes", (unsigned long long)bytes);
         return;
     }
-    while (scaled >= 1024ull * 1024ull && unit < 3) { scaled /= 1024; unit++; }
+```
+
+fx-winunits2: the next unit from 1000 of the current one, as shlwapi's table (Wine 10.0 dlls/shlwapi/string.c
+StrFormatByteSizeW: KB below 1,024,000 bytes, then MB): 1000 KB is "0.97 MB", never "1000 KB".
+
+```c
+while (scaled >= 1000ull * 1024ull && unit < 3) { scaled /= 1024; unit++; }
     hundredths = scaled * 100 / 1024;
     if (hundredths < 1000)
         snprintf(out, n, "%llu%s%02llu %s", (unsigned long long)(hundredths / 100), point, (unsigned long long)(hundredths % 100), units[unit]);
@@ -16432,16 +17703,22 @@ Additive copied F5-16 records. SPDX-License-Identifier: MIT
 #include <ciuki/abi.h>
 #define W32_COMPAT 0x10du
 #define W32_REPORT 0x10eu
-#define W32_SHIM_COUNT 13u
+#define W32_SHIM_COUNT 14u
 enum w32_shim_id {
     W32_SH_VERSION, W32_SH_DDRAW_555, W32_SH_DDRAW_SCALE,
     W32_SH_DDRAW_WINDOWED, W32_SH_HEAP_ZERO, W32_SH_HEAP_PAD,
     W32_SH_MEMSTATUS_CAP, W32_SH_IO_PIT, W32_SH_IO_GAMEPORT,
     W32_SH_DLL_NATIVE, W32_SH_FPU_CW, W32_SH_W_STUBS,
-    W32_SH_DDRAW_WINED3D
+    W32_SH_DDRAW_WINED3D,
 ```
 
 fx-d3dinteg: ddraw.dll is the Wine 9 DirectDraw/Direct3D 1-7
+
+```c
+W32_SH_SECDRV
+```
+
+fx-safedisc round 4: the \\.\Secdrv service and the SCM's Secdrv answers (path B)
 
 ```c
 };
@@ -16456,7 +17733,22 @@ process uses Wine's DirectDraw.
 
 ```c
 char ddraw_importers[128];
+```
+
+fx-safedisc round 8: the shims of `mask` the process took from its
+parent's compatibility layers (__COMPAT_LAYER in the environment, as
+Windows XP passes a layer to the processes a program starts, KB
+286705), a subset of W32_SHIM_LAYERS; the start record names them.
+
+```c
+uint32_t inherited;
 };
+```
+
+fx-safedisc round 8: the shims that are compatibility layers.
+
+```c
+#define W32_SHIM_LAYERS (W32_SHIM_BIT(W32_SH_VERSION) | W32_SHIM_BIT(W32_SH_SECDRV))
 struct ciuki_w32_compat_args {
     struct ciuki_w32_header header;
     uint32_t action, settings, bytes, timestamp, image_size, file_size;
@@ -16482,6 +17774,15 @@ demand-paged image (its view is never read whole).
 #define W32_COMPAT_VERSION_BYTES 2048u
 #define W32_COMPAT_HAS_VERSION 1u
 #define W32_COMPAT_VERSION_TRUNCATED 2u
+```
+
+fx-safedisc round 4: the section table names both "stxt774" and "stxt371",
+the SafeDisc 2 wrapper's sections (the loader's copy-protection-safedisc2
+diagnostic, fx-gta3); read from the section headers only. A shim database
+entry keys on it with protection=safedisc2.
+
+```c
+#define W32_COMPAT_SAFEDISC2 4u
 struct ciuki_w32_compat_attributes {
     uint32_t flags;
     uint32_t file_size;
@@ -17402,6 +18703,25 @@ entries read from the persistent cache
 looked at again, same icon
 
 ```c
+,
+                            invalidations
+```
+
+whole-cache refreshes
+
+```c
+, scoped
+```
+
+type or path refreshes
+
+```c
+, scoped_entries
+```
+
+entries they marked
+
+```c
 ; };
 ```
 
@@ -17454,6 +18774,12 @@ flags DU_FILE_ICON_DEFAULT
 
 ```c
 const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size, unsigned flags);
+```
+
+Cache-only own pixels: no queue, extraction, stat or file reads.
+
+```c
+const uint32_t *du_file_icon_cached(const char *key, int64_t mtime, unsigned size);
 int du_file_icon_fallback(const char *key, char *out, size_t cap);
 ```
 
@@ -17477,7 +18803,13 @@ void du_file_icons_invalidate(void);
 
 association change; retained pixel pointers keep their grace period
 
+fx-explorerperf round 2: the same for one file type (its registered icon and every cached file of that extension, as
+SHChangeNotify(SHCNE_ASSOCCHANGED) scoped to the changed type) or for one item (SHCNE_UPDATEITEM: a shortcut or a
+folder's desktop.ini edited); nothing else is extracted again. ext with or without its dot.
+
 ```c
+void du_file_icons_invalidate_type(const char *ext);
+void du_file_icons_invalidate_path(const char *path);
 void du_file_icons_stop(void);
 ```
 
@@ -17509,7 +18841,12 @@ int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);
 
 extract on the calling non-UI thread; 1 when the entry has the sizes
 
+Off-UI completion barrier, including work another window queued. Returns
+1 complete (including a resolved default), 0 refused, -ECANCELED stopped.
+
 ```c
+int du_file_icon_warm_wait(const char *key, int64_t mtime, unsigned slot_mask,
+                          int (*cancelled)(void *), void *ctx);
 unsigned du_file_icons_late(unsigned *max_ms);
 ```
 
@@ -17607,6 +18944,15 @@ du_list_positions_changed whenever it writes icon_positions under the same point
 
 ```c
 #define DU_LIST_POSITIONS_INDEX 16u
+```
+
+fx-explorerkeys: the owner says no item has the keyboard focus (a folder just opened, nothing chosen yet): the first
+navigation key goes to the first item (End: the last) instead of moving from item 0, no focus rectangle is drawn
+and Space has no item to select, as a list view whose nFocusedItem is -1 (Wine comctl32 listview.c:
+LISTVIEW_GetNextItem searches from the start for -1, LISTVIEW_KeyDown ignores VK_SPACE without a focused item).
+
+```c
+#define DU_LIST_NO_FOCUS 32u
 
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
@@ -17898,6 +19244,17 @@ like previews, at least count entries while set.
 
 ```c
 const uint8_t *tints;
+```
+
+fx-resize (docs/validation/fx-resize.md): proportional edges, the layout a Windows 98 program writes in its
+WM_SIZE handler. When span_set is nonzero, span[] replaces `anchors`: span[0] the left edge, [1] the right,
+[2] the top, [3] the bottom, each the share of the client area's growth since du_init that the edge follows,
+in thousandths: 0 keeps the edge where it is (DU_ANCHOR_LEFT/TOP), 1000 moves it with the right or bottom edge
+of the window (DU_ANCHOR_RIGHT/BOTTOM), 500 by half the growth. du_span and du_share set them.
+
+```c
+int span_set;
+    short span[4];
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -17906,6 +19263,14 @@ const uint8_t *tints;
 #define DU_ANCHOR_BOTTOM 8u
 #define DU_ANCHOR_GROW_X (DU_ANCHOR_LEFT | DU_ANCHOR_RIGHT)
 #define DU_ANCHOR_GROW_Y (DU_ANCHOR_TOP | DU_ANCHOR_BOTTOM)
+```
+
+fx-resize: the share of the growth an edge follows (struct du_widget span), in thousandths.
+
+```c
+#define DU_SPAN_FULL 1000
+#define DU_AXIS_X 0
+#define DU_AXIS_Y 1
 
 #define DU_ITEM_DISABLED  1u
 #define DU_ITEM_CHECKED   2u
@@ -18488,6 +19853,38 @@ otherwise. The toolkit puts it back before it handles anything else.
 
 ```c
 struct du_dialog_level *dialog_parked;
+```
+
+fx-explorerperf round 4 (appended last): no paint of the main window before this CLOCK_MONOTONIC time (0: none).
+A window whose first contents are milliseconds away (Files' first folder listing) is shown once, with them,
+instead of a frame without them repainted at once (Explorer shows a local folder when its enumeration ends,
+SFVM_BACKGROUNDENUM); the owner clears it when the contents are there; du_window_wait wakes at it.
+
+```c
+uint64_t paint_hold;
+```
+
+fx-explorerkeys: optional application key filter, run for each key down before the toolkit's own handling
+(open combo list, menus, dialogs, accelerators, Tab, the focused control), as a Windows message loop runs its
+own translation before TranslateAccelerator and DispatchMessage. A nonzero return consumes the key. The
+filter sees the modifiers and composed text in the ui (du_key_char); du_key_replay feeds a held key back.
+
+```c
+int (*key_filter)(struct du_ui *, unsigned code, void *);
+    void *key_filter_ctx;
+    int dialog_only;
+```
+
+standalone sheet: no browser/owner widgets in fallback
+
+fx-resize: the client area du_init laid out (the reference of every widget's span), whether the window has a
+sizing border (du_window_open_resizable) and whether the desktop has it maximised (DESK_CONFIGURE_MAXIMIZED).
+A status bar along the bottom of a sizable, not maximised window draws the size grip at its right end
+(SBARS_SIZEGRIP; the desktop then draws none on the frame).
+
+```c
+int design_width, design_height;
+    int sizable, zoomed;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -18498,6 +19895,64 @@ Core
 ```c
 void du_init(struct du_ui *, uint32_t *pixels, int width, int height);
 void du_resize(struct du_ui *, uint32_t *pixels, int width, int height);
+```
+
+fx-resize, the Windows 98 layout rules shared by every window (docs/validation/fx-resize.md):
+du_span sets a widget's proportional edges (struct du_widget span; thousandths of the growth, -1 keeps the axis'
+current rule, taken from `anchors`). du_share lays `count` widgets out side by side along `axis` (DU_AXIS_X: a
+row, left to right; DU_AXIS_Y: a column, top to bottom): the share [from, to] of the growth (thousandths; 0 and
+DU_SPAN_FULL for a row that spans the client area between fixed margins, a container's own span for a row
+inside it) is divided among them in proportion to their built sizes, while the gaps between them and the
+margins stay as built, so two halves stay halves. du_follow gives a widget the edges of the container `parent`
+on `axis` (a control that spans its group box stretches with it). Call them while the client area still has its
+du_init size (when the widgets are built); ids that do not exist are skipped. du_anchor sets plain anchors on
+the widget `id` (no-op when it does not exist).
+
+```c
+void du_span(struct du_widget *, int left, int right, int top, int bottom);
+void du_share(struct du_ui *, int axis, const int *ids, unsigned count, int from, int to);
+void du_follow(struct du_ui *, int id, int parent, int axis);
+void du_anchor(struct du_ui *, int id, unsigned anchors);
+```
+
+du_relayout moves every widget by its anchors or span from a layout made for a from_w x from_h client area to
+the current one (du_resize's step without the canvas swap): a program that rebuilds a page in its built
+coordinates after the window was resized (Control Panel) places it for the current size.
+
+```c
+void du_relayout(struct du_ui *, int from_w, int from_h);
+```
+
+du_auto_anchor gives the widgets from index `first` on that have neither anchors nor a span and lie inside the
+widget `frame` (a tab frame or group that grows with the window) the rules a Windows 98 WM_SIZE handler applies
+to a dialog-template layout: a control whose right edge lies within DU_AUTO_EDGE pixels of its container's
+moves with that edge, and stretches instead when it is a field, list, label, bar or group box that starts in the
+container's first half; a list, tree or text reaching the container's bottom takes the new height and the
+controls below it follow the bottom (a form without one keeps its rows together); a bottom band the page set at
+least 2 * DU_AUTO_EDGE apart from the content above follows the bottom, a row moves together and a group box's
+controls go where the box goes; a control inside a group box follows the box (its innermost one), the box itself
+the frame. DU_AUTO_SCALE replaces the rule across: the
+controls keep their proportions inside the band the page uses (its margins unchanged), fields, lists, labels
+and bars stretching, buttons, check boxes' peers and icons keeping their width at their nearer edge (a
+property page shown in a resizable window, docs/validation/fx-resize.md).
+
+```c
+#define DU_AUTO_EDGE 24
+#define DU_AUTO_SCALE 1u
+#define DU_AUTO_CLIENT 0
+```
+
+frame: the client area itself (a window laid out as one dialog template)
+
+```c
+void du_auto_anchor(struct du_ui *, int frame, unsigned first, unsigned mode);
+```
+
+The size grip of a status bar (SBARS_SIZEGRIP): its box inside the bar, and whether it is shown now (the window
+has a sizing border, is not maximised and the bar reaches the bottom right corner of the client area).
+
+```c
+struct du_rect du_status_grip(const struct du_ui *, const struct du_widget *);
 ```
 
 Keyboard tab order follows visible layout (y, x, registration tie-break).
@@ -18586,6 +20041,14 @@ window glue's DESK_SCROLL.
 ```c
 void du_scroll(struct du_ui *, struct du_rect, int dx, int dy);
 void du_input(struct du_ui *, const struct ciuki_input_event *);
+```
+
+fx-explorerkeys: dispatch one key down again with the modifiers, AltGr state and composed text it had when it was
+pressed (an application that held keys while it was busy, as Windows keeps them queued); code 0 with text is a
+committed character. The ui's current modifier and text state are restored afterwards.
+
+```c
+void du_key_replay(struct du_ui *, unsigned code, unsigned modifiers, int altgr, const unsigned *text, unsigned count);
 void du_window_focus(struct du_ui *, int focused);
 void du_release(struct du_ui *);
 unsigned du_key_char(const struct du_ui *, unsigned code);
@@ -19438,6 +20901,29 @@ fx-bc-ax8: persistent tool windows (du_tool_open).
 
 ```c
 struct du_owned owned_tools[DU_TOOLS];
+```
+
+fx-filesresident: the process's open top-level windows, newest first
+(client.c; internal). One process may serve several windows from one
+UI thread (du_windows_wait), as Files' folder windows do.
+
+```c
+struct du_window *process_next;
+    int dialog_fallback_pending;
+```
+
+retry showing a standalone embedded sheet
+
+fx-resize: DESK_CONFIGURE_MAXIMIZED of the pending proposal, and the state of the surface it replaces.
+
+```c
+int request_zoomed, old_zoomed;
+    int first_paint_safe;
+```
+
+desktop has not exposed the initial client pixels
+
+```c
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 ```
@@ -19585,6 +21071,31 @@ input, pending output, worker completions and application descriptors.
 
 ```c
 int du_window_wait(struct du_window *, uint64_t deadline);
+```
+
+fx-filesresident: one wait for several windows of this process and up to
+DU_WAIT_EXTRA application descriptors (POLLIN; their revents are written
+back). Returns 0 when any window needs a turn, a descriptor is ready or
+the deadline passed; -1 only when poll itself fails. failed[i] (optional)
+is set when window i's descriptors are invalid or its worker completion
+failed: the caller ends that window as du_run would.
+
+```c
+#define DU_WAIT_EXTRA 2u
+#define DU_WAIT_WINDOWS 64u
+```
+
+windows one du_windows_wait serves
+
+```c
+#include <poll.h>
+```
+
+the SDK names it struct ciuki_pollfd (#define pollfd)
+
+```c
+int du_windows_wait(struct du_window *const *windows, unsigned count, struct pollfd *extra, unsigned extra_count,
+                    uint64_t deadline, int *failed);
 uint64_t du_now(void);
 #endif
 ```

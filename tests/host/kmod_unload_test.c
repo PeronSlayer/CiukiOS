@@ -132,8 +132,22 @@ void kmod_plat_protect(uint32_t va, uint32_t pages, bool writable)
     CHECK(!mprotect(band + (va - BAND_VA), pages * 4096u, writable ? PROT_READ | PROT_WRITE : PROT_READ));
     if (writable) unprotects++; else { protects++; tr("protect"); }
 }
-bool kmod_plat_commit(uint32_t pages)
+/* fx-commitwait round 2 (review F1): the waiting admission (it may sleep
+ * until the pagefile grows) is never made with kmod_lock held. on_commit_wait
+ * runs inside it, as another task would while this one sleeps. */
+static int lock_depth;
+static unsigned commit_calls, commit_waits, commit_waits_locked;
+static void (*on_commit_wait)(void);
+bool kmod_plat_commit(uint32_t pages, bool wait)
 {
+    commit_calls++;
+    if (wait) {
+        commit_waits++;
+        if (lock_depth) commit_waits_locked++;
+        void (*during)(void) = on_commit_wait;
+        on_commit_wait = 0;
+        if (during) during();
+    }
     if (commit_fail_at) return false;
     committed_pages += (int)pages;
     return true;
@@ -185,8 +199,14 @@ static uint64_t now_ms;
 uint64_t kmod_plat_ms(void) { return now_ms; }
 static void (*on_yield)(void);
 void kmod_plat_yield(void) { now_ms += 100; if (on_yield) on_yield(); }
-static int lock_depth;
-void kmod_plat_lock(void) { CHECK(lock_depth == 0); lock_depth++; }
+static void (*on_lock)(void);   /* fx-commitwait round 2: runs before the lock is taken */
+void kmod_plat_lock(void)
+{
+    void (*before)(void) = on_lock;
+    on_lock = 0;
+    if (before) before();
+    CHECK(lock_depth == 0); lock_depth++;
+}
 void kmod_plat_unlock(void) { CHECK(lock_depth == 1); lock_depth--; }
 uint32_t kmod_plat_irq_save(void) { return 0x200; }
 void kmod_plat_irq_restore(uint32_t f) { CHECK(f == 0x200); }
@@ -281,6 +301,7 @@ static void fresh(bool drain)
     read_mode = 0; commit_fail_at = 0; band_fail = rw_fail = false;
     store_writable = admit = volume = true; safe_mode = class_skipped = held = false;
     init_plants_timer = 0; on_yield = 0; trace[0] = 0;
+    commit_calls = commit_waits = commit_waits_locked = 0; on_commit_wait = 0; on_lock = 0;
     log_reset();
     kmod_class_register(CKM_DISPLAY, &display_ops);
 }
@@ -788,6 +809,69 @@ static void requests_every_bus(void)
     idle_checks();
 }
 
+/* fx-commitwait round 2 (review F1): a load's commitment is admitted before
+ * kmod_lock (it may wait for the pagefile to grow, ciuki/commit.h); a reused
+ * LIVE module admits nothing; a load that lost the race to another loader
+ * releases its admission; a module released between the unlocked read and
+ * the lock is admitted then, without the lock. */
+static struct kmod_binding race_first, race_second;
+static void race_other_loader(void)
+{
+    struct kmod_error e;
+    CHECK(lock_depth == 0 && !bind_display(&dev_b, &race_second, &e) && modules[0].state == KMOD_LIVE);
+}
+static void race_release(void)
+{
+    struct kmod_error e;
+    CHECK(!kmod_unbind(race_first, KMOD_TRIGGER_OWNER, &e) && modules[0].state == KMOD_RELEASED);
+}
+static void commit_before_lock(void)
+{
+    const int module_pages = (int)(ro_pages_of_fixture + rw_pages_of_fixture);
+    unsigned failed = failures;
+    struct kmod_binding a, b;
+    struct kmod_error e;
+    fresh(true);
+    CHECK(!bind_display(&dev_a, &a, &e));
+    CHECK(commit_waits == 1 && commit_calls == 1 && !commit_waits_locked && committed_pages == module_pages);
+    CHECK(!bind_display(&dev_b, &b, &e) && modules[0].bindings == 2);
+    CHECK(commit_calls == 1 && committed_pages == module_pages);           /* reuse: nothing admitted */
+    kmod_binding_commit(a); kmod_binding_commit(b);
+    CHECK(!kmod_unbind(a, KMOD_TRIGGER_OWNER, &e) && !kmod_unbind(b, KMOD_TRIGGER_OWNER, &e));
+    while (kmod_reclaim_step()) {}
+    idle_checks();
+    /* Refused: the waiting admission ran unlocked, one non-sleeping retry under the lock. */
+    fresh(true); commit_fail_at = 1;
+    CHECK(bind_display(&dev_a, &a, &e) == -ENOMEM && e.reason == KMOD_R_MEMORY);
+    CHECK(commit_waits == 1 && commit_calls == 2 && !commit_waits_locked && modules[0].state == KMOD_FREE);
+    idle_checks();
+    /* Another loader wins while this bind waits: reuse, the admission is released. */
+    fresh(true);
+    unsigned r0 = reads;
+    on_commit_wait = race_other_loader;
+    CHECK(!bind_display(&dev_a, &a, &e) && modules[0].state == KMOD_LIVE && modules[0].bindings == 2);
+    CHECK(reads == r0 + 1 && commit_waits == 2 && !commit_waits_locked && committed_pages == module_pages);
+    CHECK(logged("reuse=1"));
+    kmod_binding_commit(a); kmod_binding_commit(race_second);
+    CHECK(!kmod_unbind(a, KMOD_TRIGGER_OWNER, &e) && !kmod_unbind(race_second, KMOD_TRIGGER_OWNER, &e));
+    while (kmod_reclaim_step()) {}
+    idle_checks();
+    /* LIVE at the unlocked read, released before the lock: admitted then, unlocked. */
+    fresh(true);
+    CHECK(!bind_display(&dev_a, &race_first, &e));
+    kmod_binding_commit(race_first);
+    unsigned waits = commit_waits;
+    on_lock = race_release;
+    CHECK(!bind_display(&dev_b, &b, &e) && modules[0].state == KMOD_LIVE && modules[0].loads == 2);
+    CHECK(commit_waits == waits + 1 && !commit_waits_locked && lock_depth == 0);
+    kmod_binding_commit(b);
+    CHECK(!kmod_unbind(b, KMOD_TRIGGER_OWNER, &e));
+    while (kmod_reclaim_step()) {}
+    idle_checks();
+    printf("%s fx-commitwait kmod: the load's commitment is admitted before kmod_lock (waits under the lock: %u), "
+           "reuse admits nothing, a lost race releases it\n", failures == failed ? "PASS" : "FAIL", commit_waits_locked);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) { fprintf(stderr, "usage: %s FIXTURE.CKM\n", argv[0]); return 2; }
@@ -809,6 +893,7 @@ int main(int argc, char **argv)
     refusals_before_code();
     refusals_after_protect();
     bindings_and_release();
+    commit_before_lock();
     drain_cases();
     refused_unloads();
     retired_watermark();

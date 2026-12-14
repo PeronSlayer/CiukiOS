@@ -121,7 +121,8 @@ static void turn(uint64_t ns)
 }
 static void motion(int x, int y)
 {
-    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .value = x - d->mouse_x, .value2 = y - d->mouse_y, .monotonic_ns = d->now_ns};
+    /* fx-integfix11: pixel destination, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .source = DESK_ACCESS_SOURCE, .value = x - d->mouse_x, .value2 = y - d->mouse_y, .monotonic_ns = d->now_ns};
     desk_input(d, &e);
 }
 static void button(int code, int down)
@@ -357,6 +358,11 @@ static void scenario_animation(void)
 {
     begin("window_open_close_animation");
     /* fx-animfluid round 2: the window's own image (minimise into the taskbar and back). */
+    /* fx-integ13v / fx-uiperf D1: these remain 16 fixed service turns.
+     * CPU scene staging now shares playback instead of preceding it, so
+     * the sampled counters include more playback frames/copies. The
+     * uncounted settle drains the remainder; this row is not a total-
+     * playback cost/cadence measurement. */
     desk_minimize(d, 0);
     for (int k = 0; k < 8; k++) { turn(25000000ull); frame(); }
     desk_minimize(d, 0);

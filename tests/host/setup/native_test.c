@@ -25,6 +25,20 @@
 #undef _SC_THREAD_STACK_MIN
 #endif
 #include <unistd.h>
+#include <time.h>
+void setup_native_host_begin(void);
+int setup_native_host_input(struct ciuki_input_event *, uint32_t);
+void setup_native_host_finish(void);
+static unsigned first_turn, input_reads, idle_calls;
+int __real_nanosleep(const struct timespec *, struct timespec *);
+int __wrap_nanosleep(const struct timespec *t, struct timespec *remaining)
+{
+    if (!first_turn) return __real_nanosleep(t, remaining);
+    assert(!t->tv_sec && t->tv_nsec == 10000000 && !remaining);
+    assert(input_reads == idle_calls + 1); /* one idle per empty UI turn */
+    idle_calls++;
+    return 0;
+}
 /* Headless report: the production operations over a pipe and scripted frames. */
 static int link_mode, link_pair_fds[2], link_spawns;
 static uint8_t link_frames[64][HR_FRAME_MAX]; static size_t link_sizes[64]; static unsigned link_count, link_next;
@@ -50,6 +64,7 @@ int __real_waitpid(pid_t,int *,int);
 int __wrap_waitpid(pid_t pid,int *status,int options){assert(pid==77&&options==WNOHANG);*status=0;return pid;}
 static uint32_t removable;
 static unsigned power_calls, presents;
+static int present_errno;
 static int power_errno, power_query_result;
 static uint32_t source_time_flags=CIUKI_TIME_RTC_LOCAL;
 static int32_t source_time_offset=3600;
@@ -61,8 +76,15 @@ int ciuki_time_zone(struct ciuki_time_zone *q,uint32_t operation)
 int ciuki_display_info(int fd,struct ciuki_framebuffer_info *v){assert(fd==61);v->width=800;v->height=600;v->bpp=32;return 0;}
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t fmt){assert(w==800&&h==600&&fmt==CIUKI_SURFACE_XRGB8888);return open("/dev/null",O_RDWR);}
 void *ciuki_surface_map(int fd,int prot){(void)fd;int zero=open("/dev/zero",O_RDWR);assert(zero>=0);void *p=mmap(NULL,800*600*4,prot,MAP_PRIVATE,zero,0);close(zero);return p;}
-int ciuki_present(int d,int s,const struct ciuki_rect *r){(void)s;assert(d==61&&r->width==800&&r->height==600);presents++;return 0;}
-int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap){(void)e;assert(fd==62&&cap);return 0;}
+int ciuki_present(int d,int s,const struct ciuki_rect *r){(void)s;assert(d==61&&r->width==800&&r->height==600);presents++;if(present_errno){errno=present_errno;return -1;}return 0;}
+int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap)
+{
+    assert(fd==62&&cap);
+    if(!first_turn)return 0;
+    input_reads++;
+    int n=setup_native_host_input(e,cap); /* production grant, no queued event */
+    assert(n==-EAGAIN);errno=-n;return -1; /* SDK syscall errno convention */
+}
 int ciuki_devices(struct ciuki_devices_info *d){d->count=0;return 0;}
 int ciuki_display_query(struct ciuki_display_info *d){d->vbe_version=0x200;return 0;}
 int ciuki_net_status(struct ciuki_net_state *s){s->present=0;return 0;}
@@ -99,13 +121,44 @@ static void put(const char *name,const char *bytes,size_t n){char p[1024];snprin
 static void directory(const char *name){char p[1024];snprintf(p,sizeof(p),ST_NATIVE_ROOT "/%s",name);assert(!mkdir(p,0700));}
 void native_tests(const uint32_t *portrait)
 {
-    directory("system");directory("system/assets");directory("SYSTEM");directory("dev");directory("mnt");directory("mnt/d");directory("mnt/e");directory("mnt/e/SYSTEM");directory("mnt/f");
+    directory("system");directory("system/assets");directory("SYSTEM");directory("dev");directory("mnt");directory("mnt/d");directory("mnt/d/LICENSES");directory("mnt/e");directory("mnt/e/SYSTEM");directory("mnt/f");
     put("system/assets/ciuki-portrait.xrgb",(const char *)portrait,256*256*4);put("dev/media","",0);
     const char *state="phase=installed release=1111111111111111111111111111111111111111111111111111111111111111 firstboot=pending\n";
     put("mnt/e/SYSTEM/SETUP.STATE",state,strlen(state));
     const char *manifest="{\"boot_image\":{\"files\":[{\"component\":\"system\",\"path\":\"/System/VMM.ELF\",\"size\":4097},{\"component\":\"dos-unified\",\"path\":\"/DOS.IMG\",\"size\":1024}]},\"iso_tree\":[{\"path\":\"SOURCES/CIUKIOS.ZIP\",\"size\":8180}]}";
     put("mnt/d/CDMANIFE.JSN",manifest,strlen(manifest));
     struct st_host h;assert(!st_native_open(&h,61,62));removable=1u<<5;
+    {
+        const char *sample="; Setup answer file sample\n",*licence="source licence\n";
+        char bytes[128];size_t length=99;
+        put("mnt/d/SETUPINF.TXT",sample,strlen(sample));put("mnt/d/LICENSES/INDEX.TXT",licence,strlen(licence));
+        assert(h.file_status&&!h.file_status(NULL,"D:\\"));
+        assert(h.file_status(NULL,"D:\\SETUP.INF")==-ENOENT);
+        assert(h.read_file(NULL,"D:\\SETUP.INF",bytes,sizeof(bytes),&length)==-ENOENT&&!length);
+        assert(!h.read_file(NULL,"D:\\SETUPINF.TXT",bytes,sizeof(bytes),&length)&&length==strlen(sample)&&!memcmp(bytes,sample,length));
+        assert(!h.read_file(NULL,"D:\\LICENSES\\INDEX.TXT",bytes,sizeof(bytes),&length)&&length==strlen(licence)&&!memcmp(bytes,licence,length));
+        assert(h.read_file(NULL,"D:\\CDMANIFE.JSN",bytes,16,&length)==-EFBIG); /* oversized payload is not absence */
+    }
+    {
+        directory("system/licenses");
+        for(unsigned i=0;i<420;i++) {
+            char name[96];snprintf(name,sizeof(name),"system/licenses/notice-%04u.txt",i);put(name,"notice\n",7);
+        }
+        assert(h.list_dir(NULL,"C:\\system\\licenses",NULL,0)==420);
+        char (*names)[64]=calloc(420,sizeof(*names));assert(names);
+        assert(h.list_dir(NULL,"C:\\system\\licenses",names,256)==-EOVERFLOW);
+        assert(h.list_dir(NULL,"C:\\system\\licenses",names,420)==420);
+        assert(h.list_dir(NULL,"C:\\system\\licenses",NULL,1)==-EINVAL);
+        free(names);
+    }
+    {
+        char name[1024];snprintf(name,sizeof(name),ST_NATIVE_ROOT "/mnt/d/CDMANIFE.JSN");
+        struct st_size sizes[SETUP_COMP_COUNT];assert(!h.catalogue(NULL,sizes));
+        assert(!unlink(name));assert(h.catalogue(NULL,sizes)==-ENOENT);
+        assert(!mkdir(name,0700));assert(h.catalogue(NULL,sizes)==-EISDIR);
+        assert(!rmdir(name));put("mnt/d/CDMANIFE.JSN","{",1);assert(h.catalogue(NULL,sizes)==-EINVAL);
+        put("mnt/d/CDMANIFE.JSN",manifest,strlen(manifest));
+    }
     int32_t offset=0;assert(h.rtc_offset && !h.rtc_offset(h.ctx,&offset) && offset==3600);
     source_time_flags=CIUKI_TIME_RTC_UNSET;
     assert(!h.rtc_offset(h.ctx,&offset) && offset==3600);
@@ -193,7 +246,41 @@ void native_tests(const uint32_t *portrait)
     struct st_cd cd;assert(!h.cd(NULL,&cd)&&cd.slot==1&&cd.unit==0&&cd.ready);assert(!h.eject(NULL));assert(h.media_present(NULL)==1);
     struct st_volume v[26];int count=h.volumes(NULL,v,26);assert(count==4);int found=0;for(int i=0;i<count;i++)if(v[i].letter=='F'){assert(v[i].usb&&v[i].writable);found=1;}assert(found);
     uint64_t mem=0;assert(!h.memory(NULL,&mem)&&mem==128*1024);
-    uint32_t *pixels=calloc(ST_W*ST_H,4);assert(pixels);h.present(NULL,pixels,ST_W,ST_H);free(pixels);assert(presents==1);
+    uint32_t *pixels=calloc(ST_W*ST_H,4);assert(pixels);
+    for(unsigned failure=0;failure<2;failure++){
+        if(failure){st_native_close();assert(!st_native_open(&h,61,62));present_errno=EBUSY;}
+        int capture[2],saved=dup(2);assert(saved>=0&&!pipe(capture)&&dup2(capture[1],2)==2);close(capture[1]);
+        h.present(NULL,pixels,ST_W,ST_H); /* first attempt, including an error */
+        present_errno=0;h.present(NULL,pixels,ST_W,ST_H);
+        assert(dup2(saved,2)==2);close(saved);
+        char lines[512];ssize_t used=read(capture[0],lines,sizeof(lines)-1);assert(used>0);close(capture[0]);lines[used]=0;
+        const char *first=strstr(lines,"[setup] first-frame elapsed_ms=");assert(first&&!strstr(first+1,"[setup] first-frame"));
+        unsigned long long ms;int result;assert(sscanf(first,"[setup] first-frame elapsed_ms=%llu result=%d",&ms,&result)==2);
+        assert(result==(failure?-EBUSY:0));
+        assert(!!strstr(lines,"[setup] display present failed")==!!failure);
+    }
+    free(pixels);assert(presents==4);
+    puts("PASS fx-setupshow native: exactly one first-frame elapsed/result record per open, success and failed first present");
+    {
+        /* Execute app.c's actual first UI turn, including the production
+         * native EAGAIN adapter, framebuffer copy and nanosleep idle. */
+        st_native_close();assert(!st_native_open(&h,61,62));
+        pixels=calloc(ST_W*ST_H,4);assert(pixels);
+        struct du_ui *ui=calloc(1,sizeof(*ui));assert(ui);
+        struct st_app *app=calloc(1,sizeof(*app));assert(app);
+        du_init(ui,pixels,ST_W,ST_H);ui->focused_window=1;
+        app->ui=ui;app->h=h;app->power_seen=5;st_goto(app,ST_PAGE_WELCOME);
+        assert(ui->dirty);
+        setup_native_host_begin();first_turn=1;
+        unsigned painted=presents;
+        assert(st_turn(app)==0 && !app->quit && app->page==ST_PAGE_WELCOME && !ui->dialog.kind);
+        assert(input_reads==1 && presents==painted+1 && idle_calls==1 && !ui->dirty);
+        assert(st_turn(app)==0 && !app->quit && app->page==ST_PAGE_WELCOME && !ui->dialog.kind);
+        assert(input_reads==2 && presents==painted+1 && idle_calls==2 && !ui->dirty);
+        first_turn=0;setup_native_host_finish();
+        st_free(app);free(app);free(ui);free(pixels);
+        puts("PASS fx-setupshow first UI turn: production empty grant EAGAIN, native adapter, Welcome present without input, continued execution, one 10 ms nanosleep per turn, no idle repaint");
+    }
     assert(!h.reboot(NULL)&&power_calls==1);
     struct ciuki_power_status ps={0};assert(!h.power_status(NULL,&ps)&&ps.shutdown_requests==5&&ps.size==sizeof(ps));
     assert(!h.power_off(NULL)&&power_calls==2);
@@ -203,5 +290,16 @@ void native_tests(const uint32_t *portrait)
     power_errno=0;power_query_result=0;st_native_close();
     const char *invalid[]={"{}","{\"x\":01}","{\"x\":1,}","{\"x\":true garbage}","{\"x\":\"unterminated}","{\"path\":\"/bad\",\"component\":\"system\",\"size\":18446744073709551615}"};
     for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){FILE *in=tmpfile();assert(in);fputs(invalid[i],in);rewind(in);assert(st_manifest_sizes(in,s)<0);fclose(in);}
+    /* Every component id config/cd-components.json lets scripts/build_cd.py
+     * emit must be classified (2026-12-14: radeon-firmware failed closed). */
+    const char *ids=getenv("CIUKI_TEST_CD_COMPONENTS");assert(ids&&*ids);
+    for(const char *c=ids;*c;){
+        const char *e=strchr(c,',');size_t k=e?(size_t)(e-c):strlen(c);char line[256];
+        assert(k&&k<64);
+        snprintf(line,sizeof(line),"{\"files\":[{\"path\":\"/a\",\"component\":\"system\",\"size\":1},{\"path\":\"/b\",\"component\":\"%.*s\",\"size\":1}]}",(int)k,c);
+        FILE *in=tmpfile();assert(in);fputs(line,in);rewind(in);
+        if(st_manifest_sizes(in,s)){fprintf(stderr,"manifest component not classified: %.*s\n",(int)k,c);assert(0);}
+        fclose(in);c+=k;if(*c==',')c++;
+    }
     puts("PASS production VFS adapter, USB provenance, streaming logs, manifest sizes, generic inventories");
 }

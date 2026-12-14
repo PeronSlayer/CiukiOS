@@ -152,7 +152,9 @@ class KernelLoaderTests(unittest.TestCase):
         self.assertIn('op=end count=0 dropped=1',out)
         out=self.command('play-demand-encoding',self.images/'console.exe')
         self.assertEqual(out.count('op=overflow'),1)
-        self.assertIn('op=end count=0 dropped=1',out)
+        self.assertIn('op=library dll=~df394b.tmp symbol=- ok=1',out)
+        self.assertIn('op=lookup dll=~df394b.tmp symbol=Setup ok=1',out)
+        self.assertIn('op=end count=2 dropped=1',out)
 
     def test_kernel32_wrappers_on_kernel_model(self):
         out=self.command("kernel32",self.images/"console.exe")
@@ -244,6 +246,28 @@ class KernelLoaderTests(unittest.TestCase):
         shutil.copyfile(self.images/'exports.dll',directory/'Euro€.dll')
         self.assertIn('PASS kernel32 ACP1252 UTF8 module path round trip',
                       self.command('unicode-paths',self.images/'console.exe'))
+
+    def test_commit_refusal_is_not_enough_memory(self):
+        """fx-commitwait round 2: LoadLibrary of a DLL whose image section the kernel cannot
+        commit (the pagefile cannot grow) fails with ERROR_NOT_ENOUGH_MEMORY (8), as on
+        Windows, not ERROR_BAD_EXE_FORMAT (193): the kernel status crosses the SDK loader
+        services. Uncached, and through the image cache's relocated copy (the trial's
+        Half-Life vgui2.dll case). The same load succeeds once the pagefile can grow."""
+        for cached in (False,True):
+            env=dict(self.env,**({'W32_MODEL_IMAGE_CACHE':'1'} if cached else {}))
+            with self.subTest(cached=cached):
+                result=subprocess.run([self.program,self.images,'commit-memory','/provider.dll','/','observe'],
+                    capture_output=True,text=True,env=env,timeout=30)
+                out=result.stdout+result.stderr
+                self.assertEqual(result.returncode,0,out)
+                mode='cached' if cached else 'uncached'
+                self.assertIn(f'COMMIT_MEMORY {mode} refused module=(nil) error=8',out)
+                self.assertIn('check=commit error=8',out)
+                self.assertNotIn('error=193',out)
+                self.assertIn(f'COMMIT_MEMORY {mode} grown',out)
+                self.assertIn('PASS fx-commitwait LoadLibrary: a refused commitment is ERROR_NOT_ENOUGH_MEMORY (8)',out)
+                self.assertIn('KERNEL_MODEL teardown PASS',out)
+                print(out[out.index('COMMIT_MEMORY'):].split('KERNEL_MODEL')[0],end='')
 
     def test_kernel32_create_process_transaction(self):
         builtins.build(self.images/'System/Win32')
@@ -358,6 +382,15 @@ class KernelLoaderTests(unittest.TestCase):
             self.assertIn(folder/'fixtures'/name,images)
         self.assertIn('tapi32.dll',exports)
         self.assertIn('lineMakeCallA',exports['tapi32.dll'])
+        # fx-cxw32zip (19ca803b9) ships the Open Watcom NE program area-hello16.exe as the W32-7
+        # witness: its module references are resolved by the Win16 NE loader, not a PE import
+        # table. Exactly that image is excluded; any other non-PE image still fails census.inspect.
+        def ne_image(data):
+            at=int.from_bytes(data[0x3c:0x40],'little') if len(data)>=0x40 else 0
+            return data[:2]==b'MZ' and data[at:at+2]==b'NE'
+        ne=[image.name for image in images if ne_image(image.read_bytes())]
+        self.assertEqual(ne,['area-hello16.exe'])
+        images=[image for image in images if image.name not in ne]
         missing=[]
         for image in images:
             for row in census.inspect(image.read_bytes())['imports']:
@@ -453,6 +486,14 @@ class KernelLoaderTests(unittest.TestCase):
         image=importlib.util.module_from_spec(spec);spec.loader.exec_module(image)
         with tempfile.TemporaryDirectory(dir=self.out) as temporary:
             folder=Path(temporary);builtins.build(folder)
+            # The image build stages the cached Voodoo and GL-module DLLs from
+            # build/apps/win32/<name> (there folder is build/apps/win32); the
+            # temporary folder links the same verified caches.
+            from scripts.win32 import voodoo,glmodules
+            for name,module in (('voodoo',voodoo),('glmodules',glmodules)):
+                if not module.manifest_ok(module.OUT):
+                    self.skipTest(f'cached {name} DLLs missing or stale in {module.OUT}; run "make apps"')
+                (folder/name).symlink_to(module.OUT,target_is_directory=True)
             sources,directories,meta=image.win32_payloads(folder)
             self.assertIn('/System/Win32/ntdll.dll',sources)
             self.assertIn('/System/Win32',directories)
@@ -470,15 +511,25 @@ class KernelLoaderTests(unittest.TestCase):
             wsh_twain={'/WINDOWS/SYSTEM/'+n for n in ('jscript.dll','vbscript.dll','scrrun.dll','wshom.ocx','twain_32.dll')}
             # fx-bc-oleoop: RPCSS.EXE, the COM service process, is a program
             # (scripts/win32/wine_upper.py PROGRAM_INSTALL), not a builtin.
-            programs=system&{'/WINDOWS/SYSTEM/RPCSS.EXE'}
+            # Stock programs placed in C:\WINDOWS\SYSTEM (MSCONFIG.EXE) are programs too.
+            from scripts.win32 import stockapps
+            stock_system={row['path'] for row in stockapps.programs() if row['path'].startswith('/WINDOWS/SYSTEM/')}
+            programs=system&({'/WINDOWS/SYSTEM/RPCSS.EXE'}|stock_system)
             system-=programs
             help_names={d['name'] for d in meta['builtins'] if d.get('wine_help') is True}
             help_system={'/WINDOWS/SYSTEM/'+n for n in help_names}
+            # fx-voodoo12, fx-gpuhist: the 3dfx Glide DLLs and the family GL modules are
+            # plain system DLLs; fx-d3d89: the DirectX 8.1 runtime installs its builtins
+            # in C:\WINDOWS\SYSTEM as the redistributable does.
+            voodoo_gl={p for module in (voodoo,glmodules) for p in module.stage(module.OUT)
+                       if p.startswith('/WINDOWS/SYSTEM/')}
+            dx81_system={'/WINDOWS/SYSTEM/'+d['name'] for d in meta['builtins'] if d.get('wine_dx81') is True}
+            self.assertTrue(voodoo_gl and dx81_system)
             # fx-instaccept: Windows Installer 2.0 and its OLE type libraries live in
             # C:\WINDOWS\SYSTEM as on Windows 98 (config/cd-components.json Wine component).
             msi_system={'/WINDOWS/SYSTEM/'+n for n in ('MSI.DLL','MSIEXEC.EXE','MSIHND.DLL','MSIMSG.DLL','MSISIP.DLL',
                                                        'MSPATCHA.DLL','ODBCCP32.DLL','STDOLE2.TLB','STDOLE32.TLB')}
-            self.assertEqual(system,wsh_twain|help_system|(msi_system&system))
+            self.assertEqual(system,wsh_twain|help_system|voodoo_gl|dx81_system|(msi_system&system))
             self.assertEqual(msi_system&system,msi_system)
             combined=directories|{'/System','/system/licenses'}
             self.assertEqual(len(combined),len({d.casefold() for d in combined}))
@@ -490,11 +541,11 @@ class KernelLoaderTests(unittest.TestCase):
             core=json.loads((folder/'builtin-store.json').read_text())['dlls']
             replaced={d['name'] for d in core if d['name'] in staged}
             # Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help.
-            self.assertEqual(len(core),60)  # 60 after the 2026-11-19 lane merges (iccvid from fx-area3d among them); fx-beta-glu GLU; then imm32, mpr (fx-bc-nw1), netapi32 (fx-bc-nw3), tapi32 (fx-tapi), winspool.drv (printing), wab32 (fx-bc-net7 round 4); the test skips in a worktree without the upper cache, so the count went stale
+            self.assertEqual(len(core),61)  # 61 with WNASPI32.DLL (fx-safedisc round 1, no census placeholder); 60 after the 2026-11-19 lane merges (iccvid from fx-area3d among them); fx-beta-glu GLU; then imm32, mpr (fx-bc-nw1), netapi32 (fx-bc-nw3), tapi32 (fx-tapi), winspool.drv (printing), wab32 (fx-bc-net7 round 4); the test skips in a worktree without the upper cache, so the count went stale
             # fx-bc-d3d: the recorded Wine 9 graphics PEs (wined3d, wineddraw, d3d8, d3d9)
             # are staged after the upper build when its cache is current (wine9_d3d.stage).
             wine_d3d={d['name'] for d in meta['builtins'] if d.get('wine_d3d') is True}
-            expected_names={d['name'] for d in core}|staged|help_names|{Path(p).name for p in wsh_twain}|wine_d3d
+            expected_names={d['name'] for d in core}|staged|help_names|{Path(p).name for p in wsh_twain}|wine_d3d|{Path(p).name for p in dx81_system}
             self.assertEqual({d['name'] for d in meta['builtins']},expected_names)
             self.assertEqual(len(meta['builtins']),len(expected_names))
             for name in ('/WINDOWS/WINHLP32.EXE','/WINDOWS/HH.EXE',

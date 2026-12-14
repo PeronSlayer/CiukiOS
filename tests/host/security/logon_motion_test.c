@@ -23,6 +23,7 @@
  *    and its reply collected later; the blocking poll is replayed first).
  */
 #define _DEFAULT_SOURCE 1
+#include "../desktop/present_stub.h"
 #include "../desktop/replay_base.h"
 #define main unused_logon_native_main
 #define LUI_ACCOUNT_PICTURE_SOURCE NULL
@@ -587,7 +588,9 @@ int main(void)
                 owed = step(n ? NULL : &attention, n ? 0 : 1, owed);
                 if (n == 1 && prev_present) second[k] = clock_us_now - prev_present;
                 prev_present = clock_us_now;
-                if (clock_us_now < t0 + LUI_MOTION_FRAME_US) clock_us_now = t0 + LUI_MOTION_FRAME_US;   /* pause_ms */
+                /* The real native loop's millisecond sleep, including its
+                 * render-cost forecast and absolute presentation phase. */
+                clock_us_now += (uint64_t)pause_ms(owed,t0)*1000u;
             }
             replay_level = 0;
             (void)trigger;

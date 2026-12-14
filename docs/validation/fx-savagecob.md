@@ -1,6 +1,6 @@
 # fx-savagecob: Savage command overflow buffer, Quake III submission cost
 
-Directive: `docs/directives/fx-savagecob.md`. Written 2026-11-17 (checked
+Directive: `docs/directives/fx-savagecob.md` (in git history). Written 2026-11-17 (checked
 with `date -Is`: 2026-11-17T15:33+01:00).
 
 ## 1. Hardware figures that started this

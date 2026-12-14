@@ -86,6 +86,33 @@ subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
     '-I',str(ROOT/'tests/host'),'-I',str(out),str(ROOT/'tests/host/savage_cob_test.c'),
     str(ROOT/'src/kernel/lib/fmt.c'),*[str(p) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()],'-o',str(cob)],check=True)
 subprocess.run([str(cob)],check=True)
+# fx-q3submit: the deferred submission queue (drm/submitq.h) alone, then the production owner with it on the timed model.
+submitq=out/'drm_submitq_test'
+subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),'-I',str(ROOT),
+    str(ROOT/'tests/host/drm_submitq_test.c'),'-o',str(submitq)],check=True)
+subprocess.run([str(submitq)],check=True)
+defer=out/'savage_submit_defer_test'
+subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),
+    '-I',str(ROOT/'tests/host'),'-I',str(out),str(ROOT/'tests/host/savage_submit_defer_test.c'),
+    str(ROOT/'src/kernel/lib/fmt.c'),*[str(p) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()],'-o',str(defer)],check=True)
+subprocess.run([str(defer)],check=True)
+# fx-q3cpu2: the bulk BCI store loop's safe point (hw_delay.h hw_poll_bulk_point): the production
+# hw_write_bci, cut out of owner.c, on a counted clock; only the bus cost of a store is modeled.
+import re
+owner_text=(ROOT/'src/kernel/drivers/video/s3savage/owner.c').read_text()
+bulk_at=re.search(r'^static void hw_write_bci\([^\n]*\)\n\{',owner_text,re.M)
+assert bulk_at,'hw_write_bci'
+bulk_end=owner_text.index('\n}\n',bulk_at.start())+3
+bulk_body=owner_text[bulk_at.start():bulk_end]
+assert bulk_body.count('bci[i] = words[i];')==1 and 'owner_wait_point' not in bulk_body,bulk_body
+(out/'savage_bulk_point.inc').write_text(bulk_body.replace('bci[i] = words[i];','store(); bci[i] = words[i];'))
+bulk=out/'savage_bulk_point_test'
+subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),
+    '-I',str(out),str(ROOT/'tests/host/savage_bulk_point_test.c'),'-o',str(bulk)],check=True)
+subprocess.run([str(bulk)],check=True)
 events=out/'mesa_async_event_test'
 subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
     '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),

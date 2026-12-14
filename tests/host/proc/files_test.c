@@ -67,6 +67,8 @@ int com_devctl(struct process *p,int32_t fd,uint32_t op,uint32_t address,uint32_
     mock_com_controls++; return 0;
 }
 #include <ciuki/storage.h>
+#include "../../../src/kernel/drivers/isomount.h"
+#pragma weak optical_image_eject_as
 #include <ciuki/clock.h>
 #include <ciuki/files_probe.h>
 #include <ciuki/desktop.h>
@@ -1437,7 +1439,31 @@ int usb_storage_eject(struct storage *s,unsigned drive,uint32_t gen)
 static unsigned media_cd_calls;
 int media_cd_devctl(struct process *p,struct storage *s,uint32_t op,uint32_t a,uint32_t b)
 { (void)p;(void)s;(void)a;(void)b; media_cd_calls++; return op==MEDIA_CD_STATE ? 0 : -ENOTTY; }
+/* fx-safedisc round 4: MEDIA_CD_SCSI reaches media_cd.c with the caller's
+ * storage role (1 administrator, 0 not; -1 before any call), which
+ * tests/host/security/devices_test.c checks for each role. */
+static int media_cd_scsi_admin=-1;
+int media_cd_scsi_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool admin)
+{ (void)p;(void)s;(void)a;(void)b; media_cd_calls++; media_cd_scsi_admin=admin; return -ENOTTY; }
+static int media_cd_class_write=-1;
+int media_cd_class_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool writable)
+{ (void)p;(void)s;(void)a;(void)b;media_cd_class_write=writable;media_cd_calls++;return -ENOTTY; }
+int media_cd_policy_devctl(struct storage *s,uint32_t a,uint32_t b,bool writable)
+{ (void)s;(void)a;(void)b;(void)writable;media_cd_calls++;return -ENOTTY; }
+int media_cd_removal_devctl(struct process *p,struct storage *s,uint32_t a,uint32_t b,bool admin)
+{ (void)p;(void)s;(void)a;(void)b;(void)admin; media_cd_calls++; return -ENOTTY; }
+static int media_cd_close_fd=-1;
+int media_cd_file_devctl(struct file_description *f,struct storage *s,uint32_t op,uint32_t a,uint32_t b)
+{
+    (void)s;(void)op;(void)a;(void)b;media_cd_calls++;CHECK(f->references>=2);
+    if(media_cd_close_fd>=0){int fd=media_cd_close_fd;media_cd_close_fd=-1;
+        CHECK(!file_close(client,fd)&&f->references==1);}
+    return -ENOTTY;
+}
+static unsigned media_final_closes __attribute__((unused));
+void media_cd_description_close(struct file_description *f){CHECK(f->references==0);media_final_closes++;}
 static unsigned optical_removals;
+#ifndef ISO_PRODUCTION_LIFECYCLE
 int optical_eject(struct storage *s,unsigned drive,uint32_t gen)
 {
     CHECK(s==&media_observation);
@@ -1445,6 +1471,15 @@ int optical_eject(struct storage *s,unsigned drive,uint32_t gen)
     if (gen!=321) return -FS_EIO;
     optical_removals++; return media_result;
 }
+int optical_eject_as(struct storage *s,unsigned drive,uint32_t gen,const struct security_subject *subject)
+{
+    if (optical_image_eject_as) {
+        int e=optical_image_eject_as(s,drive,gen,subject);
+        if (e!=-FS_ENOENT) return e;
+    }
+    return optical_eject(s,drive,gen);
+}
+#endif
 /* fx-usbstick round 2: this observation backend has no USB card reader
  * (the empty-reader letter is tested by test_storage_namespace). Weak:
  * harnesses that also link mount.c (native disk, diskmgmt2) get the real one. */
@@ -1452,12 +1487,21 @@ __attribute__((weak)) struct blkdev *storage_removable_empty_locked(struct stora
 { (void)s;(void)drive; return 0; }
 /* MEDIA_GET_VOLUME formats stable IDs with the production bounded formatter. */
 #include "../../../src/kernel/lib/fmt.c"
+#ifdef ISO_PRODUCTION_LIFECYCLE
+int image_copy_from_user(void *,uint32_t,uint32_t);
+#define copy_from_user image_copy_from_user
+#endif
 #include "../../../src/kernel/drivers/media_dev.c"
+#ifdef ISO_PRODUCTION_LIFECYCLE
+#undef copy_from_user
+#endif
 static void test_media_node(void)
 {
     struct px_path path;CHECK(!resolve_path("/dev/media",&path)&&path.node==space->media);
-    struct ciuki_stat st;CHECK(!locked_stat(path.node,&st)&&st.st_mode==(S_IFCHR|0444)&&st.st_rdev==6);
-    CHECK(file_open(client,"/dev/media",O_RDWR,0)==-EACCES);
+    struct ciuki_stat st;CHECK(!locked_stat(path.node,&st)&&st.st_mode==(S_IFCHR|0666)&&st.st_rdev==6);
+    int class_write=file_open(client,"/dev/media",O_RDWR,0);CHECK(class_write>=0);
+    CHECK((file_fd(client,class_write)->flags&O_ACCMODE)==O_RDWR);
+    CHECK(!file_close(client,class_write));
     int fd=file_open(client,"/dev/media",O_RDONLY|O_CLOEXEC,0);CHECK(fd>=0);
     CHECK(call(CIUKI_SYS_READ,fd,USER,1,0,0)==-EBADF && call(CIUKI_SYS_LSEEK64,fd,0,0,SEEK_SET,USER)==-ESPIPE);
     vfs_init(&media_observation.vfs);media_observation.ready=true;
@@ -1465,7 +1509,7 @@ static void test_media_node(void)
     media_observation.volumes[4]=(struct storage_volume){.present=true,.removable=true,.part={.parent=&b}};
     media_observation.vfs.volumes[4]=&media_observation.volumes[4].fat;
     struct blkdev cd={.media_generation=321};
-    media_observation.optical[2]=(struct fs_ro_volume){.mounted=true,.dev=&cd,.mount_generation=321};
+    media_observation.optical[2]=(struct fs_ro_volume){.ops=&iso9660_ops,.mounted=true,.dev=&cd,.mount_generation=321};
     media_observation.vfs.ro_volumes[3]=&media_observation.optical[2];
     struct ciuki_media_state s={.version=CIUKI_MEDIA_VERSION,.size=sizeof(s)};CHECK(!ua_write(client->memory,USER,&s,sizeof(s)));
     CHECK(!call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_STATE,USER,sizeof(s),0));CHECK(!ua_read(client->memory,&s,USER,sizeof(s)));
@@ -1486,6 +1530,8 @@ static void test_media_node(void)
     CHECK(call(CIUKI_SYS_DEVCTL,fd,MEDIA_CD_POSITION,USER,48,0)==-ENOTTY && media_cd_calls==2);
     CHECK(call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_LABEL,USER,48,0)==-EINVAL && media_cd_calls==2);
     CHECK(call(CIUKI_SYS_DEVCTL,fd,UINT32_MAX,USER,48,0)==-ENOTTY && media_cd_calls==2);
+    CHECK(media_cd_scsi_admin==-1);   /* fx-safedisc round 4: only MEDIA_CD_SCSI reaches its own entry */
+    CHECK(media_cd_class_write==-1); /* ordinary queries do not reach the class-packet entry */
     CHECK(!call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_BLOCKERS,USER,sizeof(blockers),0));
     CHECK(!ua_read(client->memory,&blockers,USER,sizeof(blockers)));
     CHECK(blockers.count==1 && blockers.programs[0].pid==client->pid && !strcmp(blockers.programs[0].name,client->name));
@@ -1866,7 +1912,7 @@ static void test_dir_watch(void)
     /* Validation. */
     CHECK(files_arm(fd, 0, 0, NULL) == -EINVAL);
     CHECK(files_arm(fd, 0x80000000u, 0, NULL) == -EINVAL);
-    CHECK(files_arm(fd, names, 2, NULL) == -EINVAL);
+    CHECK(files_arm(fd, names, CIUKI_DIR_WATCH_LEVELS + 1, NULL) == -EINVAL);   /* fx-q3cpu2 round 2: 2..LEVELS are level counts */
     struct ciuki_dir_watch w = { .version = 2, .size = sizeof(w), .filter = names };
     CHECK(!ua_write(client->memory, USER, &w, sizeof(w)));
     CHECK(call(CIUKI_SYS_DEVCTL, fd, CIUKI_DIR_WATCH, USER, sizeof(w), 0) == -EOPNOTSUPP);

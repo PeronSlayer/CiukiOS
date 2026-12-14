@@ -10,6 +10,13 @@
 
 struct biosvm_regs;
 struct display_match { uint16_t vendor, device; uint8_t class_code, class_mask; };
+/* fx-m64true: one natively set desktop mode (display_mode_provider
+ * desktop_modes). fallback: the firmware (VBE) mode ID display.c sets when
+ * the native set fails (16 bpp at the same size when the BIOS has one). */
+#define DISPLAY_NATIVE_DESKTOP_MAX 16u
+struct display_native_desktop {
+    uint16_t id, width, height, bpp, pitch, fallback;
+};
 /* Kernel-only export, valid until provider end; no user ABI or RAM ownership.
  * A firmware banked lease reports geometry/VRAM bytes with physical=0 and
  * mapped=NULL. Copy through display_fullscreen_write; never borrow PTEs.
@@ -45,7 +52,9 @@ struct display_mode_provider {
     /* Actual component precision programmed and checked by begin for
      * indexed packed modes (6 or 8); unrelated to framebuffer bpp. */
     uint8_t indexed_dac_bits;
-    /* Reprogram an existing DOS lease without replacing its desktop snapshot. */
+    /* Reprogram an existing lease without replacing its desktop snapshot.
+     * For a published Win32 lease fbdev_change_begin has stopped the engine:
+     * reacquire only the current stopped framebuffer, then publish again. */
     int (*set_mode)(uint16_t);
     /* Accept firmware-listed DOS packed tuples. The provider selects the
      * actual native/firmware path (DDX SwitchMode or KMS probed timings).
@@ -86,6 +95,48 @@ struct display_mode_provider {
      * for fbdev_change_commit, never revives an old framebuffer grant. */
     int (*suspend)(void);
     int (*resume)(struct fb_device *);
+    /* fx-modeset round 2, optional: display.c calls return_open(true) just
+     * before the framebuffer stop of a native return (the transaction whose
+     * next provider call is end) and return_open(false) once that end ran or
+     * the transaction failed before it. Only while it is open may the
+     * provider let its own accelerator's stop leave the register restore to
+     * end. Never opened for a recovery ladder, a power stop, an accelerator
+     * fault recovery or a diagnostic. */
+    void (*return_open)(bool open);
+    /* fx-m64true, optional (all three or none): desktop modes the driver
+     * sets itself through its DDX's mode set (xf86-video-mach64 ATIModeSet,
+     * panel expansion by ATIMach64Calculate) because the video BIOS lists
+     * none at that depth, as the Windows 98 ATI driver offers True Color on
+     * a Rage Mobility whose VBE BIOS has no 32 bpp mode. display.c lists
+     * them beside the firmware inventory and routes their IDs here instead
+     * of INT 10h 4F02h.
+     * desktop_modes: read-only, no hardware access. Fills at most cap
+     *   entries (IDs outside the VBE and KMS ranges, stable for the boot),
+     *   omits a mode whose functional check failed this boot, and names in
+     *   *preferred the default desktop mode for a user with no choice (a
+     *   native or a firmware ID; 0: none).
+     * desktop_set: inside an admitted change whose begin stopped the engine.
+     *   0: the mode is programmed, its scanout read back and *out is the
+     *   frame to commit (the engine's next start attaches to it). Error:
+     *   LeaveVT gave the firmware's mode back (or none was set); the mode
+     *   is struck for the boot when its check failed, and the caller takes
+     *   the firmware path (fallback).
+     * desktop_leave: inside an admitted change, before any video BIOS call
+     *   (fx-q3vbe rule: a native set leaves the BIOS's view of the mode
+     *   stale): LeaveVT restores the firmware mode the native set replaced.
+     *   0 also when no native desktop is in force. */
+    unsigned (*desktop_modes)(struct display_native_desktop *, unsigned cap, uint16_t *preferred);
+    int (*desktop_set)(uint16_t id, struct fb_device *out);
+    int (*desktop_leave)(void);
+    /* fx-modeseam round 2, optional: may set_mode move the begun, published
+     * Win32 lease to id in place? The same qualification supported() and
+     * prepare()/lease_prepare() give id against desktop (the frame the
+     * session began from), for a provider whose supported() refuses its own
+     * begun session. Read-only, no hardware access, no state change. NULL:
+     * display.c asks supported(desktop, id), which must then not depend on
+     * the session. false: the service ends the session and the video BIOS
+     * sets id (display.c switch_leave). */
+    bool (*switch_supported)(const struct fb_device *desktop, uint16_t id);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;

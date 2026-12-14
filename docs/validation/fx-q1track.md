@@ -1,6 +1,6 @@
 # fx-q1track: DOS Quake kept the DPMI return tracker armed
 
-Directive: [fx-q1track](../directives/fx-q1track.md). Worktree
+Directive: fx-q1track (`docs/directives/fx-q1track.md`, in git history). Worktree
 `wt/fx-q1track` from `wt/beta-img10` (`676a7b47d`). Host evidence only; no
 QEMU, no image. Report: `build/codex/fx-q1track-report.md`.
 

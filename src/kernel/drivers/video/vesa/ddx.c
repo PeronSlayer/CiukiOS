@@ -366,6 +366,19 @@ int vesa_ddx_leave_vt(void)
     xddx.owner = -1;
     return xddx.error;
 }
+/* fx-duke3dperf round 2: upstream VESALeaveVT is VESASaveRestore(MODE_RESTORE)
+ * alone (vesa.c 1102-1105): 4F04h DL=02h and VBESetVBEMode of the saved
+ * mode, a whole video BIOS mode set. VESAEnterVT needs nothing from it
+ * (VESASetMode of currentMode and VESAAdjustFrame, vesa.c 1091-1099). */
+int vesa_ddx_release(void)
+{
+    if (!xddx.open || xddx.current < 0) return -XDDX_ENODEV;
+    struct xddx_screen *s = &xddx.screens[xddx.current];
+    if (!s->initialized || s->away) return -XDDX_ENODEV;
+    s->scrn.vtSema = FALSE; /* xf86VTSwitch: the server no longer owns the hardware */
+    s->away = true;
+    return 0;
+}
 int vesa_ddx_close_screen(void)
 {
     if (!xddx.open || xddx.current < 0) return -XDDX_ENODEV;

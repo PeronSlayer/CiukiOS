@@ -20,8 +20,6 @@ int mprotect(void *, size_t, int);
 #define HOST_MAP_PRIVATE_ANONYMOUS 0x22
 #include <ucontext.h>
 #include "wine_heap_glue.h"
-/* The glue declares heap.c's critical-section debug hook; unused here. */
-static void *wine_heap_debug_block(void) { return 0; }
 _Thread_local struct w32_teb *w32_model_teb;
 #define END_CHAIN ((struct w32_seh *)~(uintptr_t)0)
 #define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)

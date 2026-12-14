@@ -28,6 +28,64 @@ void ua_unpin(struct uaddr *u,struct ua_pin *pin) { (void)u;(void)pin; }
 int ua_read(const struct uaddr *u,void *out,uint32_t base,uint32_t n)
 { (void)u;(void)out;(void)base;(void)n;return -EFAULT; }
 
+static bool frame_black(void);
+/* Preserve scanout bytes, even when KMS reuses mapping and generation. */
+static unsigned lifecycle_kms_sets;
+static int lifecycle_kms_set(uint16_t id,uint32_t rate)
+{
+    assert(!rate && suspended && switching);
+    const struct ciuki_boot_display_mode *m=listed(id); assert(m);
+    int e=fbdev_kms_begin(); assert(!e);
+    struct fb_device next=*fbdev_get();
+    next.mode_id=id; next.width=m->width; next.height=m->height;
+    next.bpp=m->bpp; next.pitch=m->pitch; next.size=m->pitch*m->height;
+    next.red_size=next.blue_size=m->bpp==16 ? 5 : 8;
+    next.green_size=m->bpp==16 ? 6 : 8;
+    next.red_pos=m->bpp==16 ? 11 : 16;
+    next.green_pos=m->bpp==16 ? 5 : 8; next.blue_pos=0;
+    next.rsvd_size=m->bpp==16 ? 0 : 8; next.rsvd_pos=m->bpp==16 ? 0 : 24;
+    e=fbdev_kms_publish(&next); fbdev_kms_end(!e,false);
+    lifecycle_kms_sets++;
+    return e;
+}
+static int lifecycle_kms_refresh(struct ciuki_display_refresh *out)
+{ out->current_millihz=60000;return 0; }
+/* The merged KMS service identifies inventory providers by their query.
+ * Expose the same fixture modes that the mode setter accepts. */
+static int lifecycle_kms_query(struct ciuki_display_info *out)
+{
+    out->mode_count=0;
+    for (unsigned i=0;i<g_boot.display.mode_count;i++) {
+        const struct ciuki_boot_display_mode *m=&g_boot.display.modes[i];
+        out->modes[out->mode_count++]=(struct ciuki_display_mode){m->id,m->width,m->height,
+            m->bpp,m->pitch,CIUKI_DISPLAY_MODE_LINEAR,m->id==device.mode_id};
+    }
+    return 0;
+}
+static const struct display_kms_provider lifecycle_kms={.query=lifecycle_kms_query,
+    .set=lifecycle_kms_set,.refresh=lifecycle_kms_refresh};
+static void reused_handoffs(void)
+{
+    for (unsigned use_kms=0;use_kms<2;use_kms++) {
+        lifecycle_kms_sets=0;
+        fixture(); desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
+        if (use_kms) kms=&lifecycle_kms;
+        else mode_bind_error=-EBUSY;
+        memset(device.mapped,0x5a,device.size);
+        uint32_t gen=device.generation;
+        struct proc_thread t={.process=&desktop};
+        struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x118,
+            .surface={1024,768,4096,1024*768*4,CIUKI_PRESENT_XRGB8888}};
+        assert(!w32_display_call(&t,&a) && !a.error && a.result);
+        assert(display_present_active() && suspended && device.generation==gen && frame_black());
+        a.action=W32_DISPLAY_REVOKE;
+        assert(!w32_display_call(&t,&a) && !a.error && a.result && !suspended);
+        assert(frame_black() && !switches);
+        assert(lifecycle_kms_sets==(use_kms ? 2u : 0u));
+        kms=0;
+    }
+    puts("PASS fx-fslife reused handoffs: KMS mapping reuse and failed same-layout bind are black on grant/return");
+}
 static void lease(uint16_t mode)
 {
     desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
@@ -35,8 +93,11 @@ static void lease(uint16_t mode)
     struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=other.pid,
         .mode=mode,.scale=1,.surface={640,480,2560,640*480*4,CIUKI_PRESENT_XRGB8888}};
     uint32_t before=fbdev_get()->generation;
-    assert(!w32_display_call(&thread,&a) && !a.error && a.result && a.token && a.generation);
+    assert(!w32_display_call(&thread,&a));
+    if(a.error)fprintf(stderr,"lease mode=%x error=%u path=%s failure=%s\n",mode,a.error,mode_paths,mode_failure_record);
+    assert(!a.error && a.result && a.token && a.generation);
     assert(display_present_active() && suspended && fbdev_get()->present);
+    assert(frame_black()); /* neutral before the client can present */
     /* fx-gamecursor: the granting desktop's cursor requests on the lease's generation only. */
     assert(display_present_cursor_admit(desktop.pid,a.generation));
     assert(!display_present_cursor_admit(other.pid,a.generation) && !display_present_cursor_admit(0,a.generation));
@@ -63,6 +124,7 @@ static void lease(uint16_t mode)
     assert(!display_present_active() && !suspended && !switches && fbdev_get()->present);
     assert(!display_present_cursor_admit(desktop.pid,a.generation));   /* fx-gamecursor: ended with the lease */
     assert(fbdev_get()->mode_id==0x118 && fbdev_get()->pitch==4112);
+    assert(frame_black()); /* native restore cannot expose the game's VRAM */
     if (mode==0x111) assert(native_ends==1 && native_completes==1 && native_recovered);
     g_ticks+=10000;display_watchdog_poll();
     assert(!switches && fbdev_get()->mode_id==0x118 && !awaiting_frame);
@@ -184,6 +246,60 @@ static void finish_probe(void)
     if (probe_frozen_clock) g_ticks--;
     if (++probe_waits==probe_release_after) { fbdev_render3d_prepared(); probe_sleep=0; }
 }
+/* fx-m64true round 2 (lead decision 3): a DirectDraw game's
+ * SetDisplayMode to a natively set 32 bpp mode (the Mach64 DDX's, which the
+ * VBE BIOS lacks) is the same Win32 lease: the grant sets it through the
+ * driver without INT 10h, the revoke leaves it (LeaveVT) before the BIOS
+ * restores the desktop; from a native desktop the revoke sets the desktop's
+ * own native mode again. */
+static void native_lease_cases(void)
+{
+    desk_fixture();
+    desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
+    struct proc_thread thread={.process=&desktop};
+    uint32_t before=fbdev_get()->generation;
+    struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x7c01,.scale=1,
+        .surface={800,600,3200,800*600*4,CIUKI_PRESENT_XRGB8888}};
+    assert(!w32_display_call(&thread,&a) && !a.error && a.result && a.generation!=before);
+    assert(display_present_active() && suspended && desk_sets==1 && desk_in_force==0x7c01 && !switches);
+    assert(fbdev_get()->mode_id==0x7c01 && fbdev_get()->width==800 && fbdev_get()->bpp==32 && fbdev_get()->pitch==3200);
+    assert(frame_black());
+    a.action=W32_DISPLAY_REVOKE;
+    assert(!w32_display_call(&thread,&a) && !a.error && a.result);
+    assert(!display_present_active() && !suspended && desk_leaves==1 && !desk_in_force);
+    assert(fbdev_get()->mode_id==0x118 && fbdev_get()->present && frame_black());
+    g_ticks+=10000; display_watchdog_poll();
+    assert(fbdev_get()->mode_id==0x118 && !desk_in_force);
+    /* A native desktop (1280x1024x32) and the game's native 800x600x32. */
+    desk_fixture();
+    assert(!display_set(&desktop,0x7c00) && desk_in_force==0x7c00); desk_frame();
+    unsigned sets=desk_sets,leaves=desk_leaves,calls=switches;
+    a=(struct ciuki_w32_display_args){.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x7c01,.scale=1,
+        .surface={800,600,3200,800*600*4,CIUKI_PRESENT_XRGB8888}};
+    assert(!w32_display_call(&thread,&a) && !a.error && a.result);
+    assert(desk_sets==sets+1 && desk_in_force==0x7c01 && switches==calls && fbdev_get()->mode_id==0x7c01);
+    a.action=W32_DISPLAY_REVOKE;
+    assert(!w32_display_call(&thread,&a) && !a.error && a.result);
+    assert(desk_sets==sets+2 && desk_in_force==0x7c00 && desk_leaves==leaves && switches==calls);
+    assert(fbdev_get()->mode_id==0x7c00 && fbdev_get()->width==1280 && fbdev_get()->pitch==5120 && frame_black());
+    g_ticks+=10000; display_watchdog_poll();
+    assert(fbdev_get()->mode_id==0x7c00 && desk_in_force==0x7c00);
+    /* The game's native mode failing its check: the driver strikes it, the
+     * kernel's fallback (640x480x16 here) cannot hold the game's 800x600
+     * surface, so SetDisplayMode fails and the grant rolls the desktop's
+     * own native mode back; the struck mode leaves the inventory. */
+    desk_set_error=-EIO; desk_fail_id=0x7c01;
+    a=(struct ciuki_w32_display_args){.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x7c01,.scale=1,
+        .surface={800,600,3200,800*600*4,CIUKI_PRESENT_XRGB8888}};
+    assert(!w32_display_call(&thread,&a) && a.error==EOPNOTSUPP && !a.result);
+    desk_set_error=0; desk_fail_id=0;
+    assert(!display_present_active() && !suspended && fbdev_get()->present);
+    assert(fbdev_get()->mode_id==0x7c00 && desk_in_force==0x7c00 && fbdev_get()->width==1280);
+    struct ciuki_display_info q={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(q)};
+    assert(!display_query(&q));
+    for (unsigned i=0;i<q.mode_count;i++) assert(q.modes[i].id!=0x7c01);
+    puts("PASS fx-m64true round 2 DirectDraw lease: native 32 bpp game mode set by the driver without INT 10h, LeaveVT before the BIOS desktop, native desktop set again on return, failed game mode struck and the desktop rolled back");
+}
 #ifndef DISPLAY_MODE_TEST_MAIN
 #define DISPLAY_MODE_TEST_MAIN main
 #endif
@@ -206,6 +322,7 @@ static void retire_during_init(void)
 }
 int DISPLAY_MODE_TEST_MAIN(void)
 {
+    reused_handoffs();
     fixture(); is_supersavage=native_supported=prepare_failure=true;
     g_boot.display.modes[1].pitch=1280;
     acceleration=&test_acceleration; accel_ports_owned=true;
@@ -241,10 +358,12 @@ int DISPLAY_MODE_TEST_MAIN(void)
     probe_frozen_clock=false;
     puts("boot pin deadline: exact-boundary completion, stalled/frozen clocks retain ownership and permit later entry PASS");
     fixture(); prepare_failure=true;
+    memset(device.mapped,0x5a,device.size);
     g_boot.display.mode_count=3;
     g_boot.display.modes[2]=g_boot.display.modes[0];g_boot.display.modes[2].id=0x112;
     lease(0x112);
     fixture(); is_supersavage=native_supported=prepare_failure=true;
+    aperture_fill=0x5a;
     g_boot.display.modes[1].pitch=1280;
     acceleration=&test_acceleration;accel_ports_owned=true;
     lease(0x111);
@@ -434,6 +553,7 @@ int DISPLAY_MODE_TEST_MAIN(void)
     suspended=false; present_step=0; present_wait=false;
     q3front_cases();
     orphan_proof_cases();
+    native_lease_cases();
     free(aperture);free(window);
     free(firmware_window);
     puts("PASS fx-selftest2 lease transaction: native packed set and restore, repaint request, refusals before any step");

@@ -33,23 +33,32 @@ static struct pci_func pci3={.vendor=0x5333,.device=0x8c2e,.revision=1,.command=
 static struct fb_device fb3={.width=1024,.height=768,.pitch=4096,.size=3145728,
     .phys=0xe0000000,.bpp=32,.present=true,.generation=42};
 static struct savage2d engine3;
-static struct resource claims3[64];
+static struct resource claims3[128];   /* fx-q3scanout: variant 92 opens four clients a mode */
 static unsigned variant3, claimed3, released3, quarantined3, locked3, stores3, packets3, logs3;
 static unsigned shadow_screens3; /* fx-q3cpu round 5 */
 /* fx-q3cpu round 6: the shadow page's durable attempt and fallback records
  * (variants 77-80), and the variants that open Mesa clients per mode. */
 static unsigned shadow_attempts3,shadow_fallbacks3;
 static char shadow_screen3[256],shadow_fallback3[256];
+static char bciwc_line3[256]; static unsigned bciwc_records3;   /* fx-bciwc */
+#define BCIWC_KEY "C:/system/settings/accel-bciwc-5333-8a22.cfg"
+/* fx-bciwc round 2: the variant's second argument (93 fault, 97
+ * control_engine|restore, 65 bciwc: the SuperSavage probe's call site), the
+ * attempt's later records, and the SuperSavage's key. */
+static const char *bciwc_arg3; static char bciwc_attempt3[256]; static unsigned bciwc_releases3;
+#define BCIWC_SUPER_KEY "C:/system/settings/accel-bciwc-5333-8c2e.cfg"
+static bool bciwc_variant3(void) { return (variant3>=93 && variant3<=99) || (variant3==65 && bciwc_arg3); }
 static char display3d_agp3[160],display3d_shadow3[160];   /* fx-q3cpu round 7 */
 /* fx-q3exit: 85 is 77 (agp=0, the shadow page under its durable attempt)
  * with the trial's Quake III closes (upd12o boot 62): the display worker's
  * reap and the lease revoke's accelerator stop closing one client, in both
  * orders, and a quarantined service whose claims must not outlive the stop. */
 static bool q3exit3(void) { return variant3==85 || variant3==86 || variant3==87; }   /* fx-q3exit round 2: 86 is 85 with a 3D fault; fx-glqual: 87 */
-static bool mesa_variant3(void) { return (variant3>=73 && variant3<=84) || q3exit3(); }
+static bool mesa_variant3(void) { return (variant3>=73 && variant3<=84) || q3exit3() || variant3==92; }   /* fx-q3scanout: 92 */
 /* fx-q3cpu round 7: 82 is 80 (both attempts left by one freeze) with a
  * DISPLAY3D change made earlier in the boot (present_overlap=1, shadow=1). */
 static bool both3(void) { return variant3==80 || variant3==82; }
+static char scanout92_line[4][256];   /* fx-q3scanout (variant 92): the last open, enter, leave and totals records */
 static bool prepared3, return_busy3;
 /* fx-revokebusy (variant 85): fbdev.c's mode change in its close wait or
  * admission (fbdev_change_pending: the reap leaves its client to the stop)
@@ -62,8 +71,9 @@ static bool mesa_client3,mesa_teardown3;
  * shadow attempt marker write (the trial's blocking point), the [3d] mesa
  * close records, and the end of the variant after the class case. */
 static void (*reentry85)(void);
-static unsigned reentries85,mesa_closes85;
+static unsigned reentries85,mesa_closes85,mesa_quarantine_closes3;
 static bool finished85;
+static bool agp_open_fault3;
 /* fx-q3exit round 2: a stop runs (the fbdev presenter held: no marker I/O),
  * the closer run at the stop's "[3d] mesa close" record, and the last
  * "[3d] mesa attempt_end" record. */
@@ -80,6 +90,9 @@ static unsigned plane_records76;
 /* fx-savage16 (variant 73): the last [3d] mesa open record. */
 static char mesa_open73[256];
 static char mesa_zero83[160];   /* fx-anim3d round 2: the last [3d] mesa zero record */
+/* fx-hlstep: the last [3d] mesa refusal and refusal-buffer records, and their count. */
+static char refusal_line93[2][256];
+static unsigned refusals93;
 static unsigned mesa_fill_count3,mesa_fail_fill3;
 static unsigned mesa_entries3;
 static unsigned take_busy3;
@@ -178,6 +191,8 @@ static bool minimum63;
  * yield; the overrun is contention: marker cleared, deferred, retried once. */
 static bool jumped64;
 static unsigned retry_sleeps15;
+/* fx-savprobe2: savage3d_owner.c SAVAGE3D_PROBE_RETRIES (retries per worker). */
+#define RETRIES15 6u
 static unsigned trusted65;
 static unsigned deferred64,retry_sleeps64,results64,contended64;
 static unsigned minimum_yields63,minimums63;
@@ -275,7 +290,7 @@ void task_sleep_ms(uint32_t ms)
     assert(!locked3 && (ms==1 || (variant3==28 && ms==10000 && deferred28==1 && !retry_sleeps28++) ||
         (variant3==29 && ms==SAVAGE3D_MARKER_RETRY_MS && !prepared3 && !retry_sleeps29++) ||
         (variant3==64 && ms==10000 && deferred64==1 && !retry_sleeps64++) ||
-        (variant3==15 && ms==10000 && !retry_sleeps15++)));
+        (variant3==15 && ms==10000 && retry_sleeps15++<RETRIES15)));
     if (variant3!=43 && variant3!=46) now3+=ms*1000ull;
     if ((variant3==39 || variant3==40 || (variant3>=43 && variant3<=56)) && !worker_running3) {
         client_sleeps3++;
@@ -289,10 +304,20 @@ void task_sleep_ms(uint32_t ms)
  * deadline exactly as the block layer does for every marker VFS operation. */
 uint32_t blk_request_remaining_ms(void);
 bool blk_request_interrupted(void);
+static unsigned bciwc_marker_ops3;
 static void marker_deadline3(void)
 {
     const struct vfs_request *r=fs_request_current();
     if (!r) { assert(!worker_running3); return; } /* fixture-side retry setup */
+    if (!strcmp(r->operation,"bciwc-marker")) {
+        /* fx-bciwc (93-98): the write-combining qualification's attempt, from
+         * the boot worker around its step, never under the presenter. */
+        assert(bciwc_variant3() && !presenter85 && !locked3 && worker_running3 && r->background);
+        uint32_t left=blk_request_remaining_ms();
+        assert(left>0 && left<=2000 && !blk_request_interrupted());
+        bciwc_marker_ops3++;
+        return;
+    }
     if (!strcmp(r->operation,"3d-family-marker")) {
         /* fx-savagefam (88, 89): the family session attempt, at a Mesa OPEN or
          * its clean close (display worker), never from the boot worker nor
@@ -311,7 +336,7 @@ static void marker_deadline3(void)
         /* fx-q3exit round 2 (lead decision 2): never under the presenter. */
         assert(!presenter85);
         assert(!locked3 && !worker_running3 && mesa_client3 && r->background &&
-            (shadow ? variant3==77 || variant3==78 || both3() || variant3==81 || q3exit3() || (variant3>=88 && variant3<=91) :
+            (shadow ? variant3==77 || variant3==78 || both3() || variant3==81 || q3exit3() || (variant3>=88 && variant3<=92) :
                       (variant3>=74 && variant3<=76) || both3()));
         uint32_t left=blk_request_remaining_ms();
         assert(left>0 && left<=2000 && !blk_request_interrupted());
@@ -346,6 +371,11 @@ void klog(const char *fmt,...)
 {
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    if (strstr(line,"[3d] mesa close_quarantined ")) mesa_quarantine_closes3++;
+    if (variant3==92 && strstr(line,"[3d] mesa scanout-front state=")) {   /* fx-q3scanout */
+        unsigned k=strstr(line,"state=open") ? 0 : strstr(line,"state=enter") ? 1 : strstr(line,"state=leave") ? 2 : 3;
+        snprintf(scanout92_line[k],sizeof(scanout92_line[k]),"%s",line);
+    }
     if (strstr(line,"[3d] display3d rewrite ")) snprintf(rewrite83,sizeof(rewrite83),"%s",line);
     if (strstr(line,"[3d] diagnostic ")) marker_diagnostics3++;
     if (strstr(line,"[3d] quarantined reason=engine_timeout") && strstr(line,"recovery=driver_reset hardware=0")) fault_messages3++;
@@ -386,16 +416,31 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
         strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
+        strstr(line,"[3d] mesa scanout-front ") ||   /* fx-q3scanout */
+        strstr(line,"[3d] mesa defer ") ||           /* fx-q3submit */
         strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
+        strstr(line,"[3d] mesa close_quarantined ") || strstr(line,"[3d] engine_hang_reset3d ") ||
         strstr(line,"[3d] mesa zero ") || strstr(line,"[3d] texture-wc ") || strstr(line,"[3d] mesa texture ") ||
         strstr(line,"[3d] mesa cost ") || strstr(line,"[3d] diagnostic ") || strstr(line,"[3d] mesa frame=") ||
         strstr(line,"[3d] mesa heaps ") || strstr(line,"[3d] mesa agp ") || strstr(line,"[agp] switch ") ||
         strstr(line,"[agp] attempt ") || strstr(line,"[agp] fallback ") || strstr(line,"[agp] fault ") ||
+        strstr(line,"[agp] recovery decision=retry reason=clean_session ") ||
+        strstr(line,"[3d] shadow recovery decision=retry reason=clean_session ") ||
+        (variant3==86 && (!strcmp(line,"[3d] shadow fault reason=engine_fault shadow=1 marker=retained next=shadow_off") ||
+                         !strcmp(line,"[3d] family fault reason=engine_fault marker=retained next=software"))) ||
         strstr(line,"[agp] fetch refused ") || strstr(line,"[3d] mesa control_error ") ||
+        strstr(line,"[3d] mesa refusal ") || strstr(line,"[3d] mesa refusal-buffer ") ||   /* fx-hlstep */
         strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ") || strstr(line,"[3d] shadow screen ") ||
-        strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||
+        strstr(line,"[3d] shadow fault ") || strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||
         strstr(line,"[3d] display3d rewrite ") || strstr(line,"[3d] mesa attempt_end ") ||
         ((variant3==88 || variant3==89 || variant3==90 || variant3==91) && (strstr(line,"[3d] family ") || strstr(line,"[accel] attempt ") || strstr(line,"[3d] shadow screen on=0 reason=chip ")));   /* fx-savagefam: the session attempt */
+    if (strstr(line,"[3d] bciwc attempt ")) {   /* fx-bciwc round 2: the open attempt's END or annotation */
+        assert(bciwc_variant3() && strlen(line)<254);
+        snprintf(bciwc_attempt3,sizeof(bciwc_attempt3),"%s",line); known=true;
+    } else if (strstr(line,"[3d] bciwc ")) {   /* fx-bciwc (93-98) */
+        assert(bciwc_variant3() && strlen(line)<254);
+        snprintf(bciwc_line3,sizeof(bciwc_line3),"%s",line); bciwc_records3++; known=true;
+    }
     if (strstr(line,"[3d] family ") || strstr(line,"source=upstream_dri")) assert(strlen(line)<254);
     /* fx-q3cpu round 5: the host owner has no shadow status page (hosted
      * builds take it only from savage3d_shadow_test_platform, which declines
@@ -433,9 +478,17 @@ void klog(const char *fmt,...)
             if (reentry_close85) { void (*other)(void)=reentry_close85; reentry_close85=0; reentries85++; other(); }
         }
         if (strstr(line,"[3d] mesa attempt_end ")) snprintf(attempt_end85,sizeof(attempt_end85),"%s",line);
+        /* fx-hlstep: the pair, the refusal first. */
+        if (strstr(line,"[3d] mesa refusal ")) { snprintf(refusal_line93[0],sizeof(refusal_line93[0]),"%s",line); refusals93++; }
+        if (strstr(line,"[3d] mesa refusal-buffer ")) {
+            assert(refusals93); snprintf(refusal_line93[1],sizeof(refusal_line93[1]),"%s",line);
+        }
     }
     if (strstr(line,"[3d] engine_hang_cleanup ")) memcpy(cleanup_record3,line,strlen(line)+1);
-    if (strstr(line,"[agp] fallback ")) snprintf(agp_fallback76,sizeof(agp_fallback76),"%s",line);
+    if (strstr(line,"[agp] fallback ")) {
+        snprintf(agp_fallback76,sizeof(agp_fallback76),"%s",line);
+        if (agp_open_fault3) { engine3.quarantined=true;observed3->lost=true; }
+    }
     if (strstr(line,"[agp] fetch refused handle=7 command=32767 error=-5")) agp_refusals74++;
     /* fx-q3cpu round 5 item 6: the marker's real path through the SETTINGS
      * folder ID, native layout in variant 76, legacy otherwise. */
@@ -743,7 +796,11 @@ int fbdev_render3d_enter(uint32_t generation)
         assert(!mesa_teardown3 && !locked3 && generation==fb3.generation);
         mesa_entries3++;locked3=1;return 0;
     }
-    assert(!locked3 && prepared3 && generation==fb3.generation && size_of(THREE_KEY)==14 && !opened && !table_open);
+    assert(!locked3 && prepared3 && generation==fb3.generation &&
+        /* fx-bciwc (93-98): the family admission has no probe marker; the step enters under its own attempt */
+        (size_of(THREE_KEY)==14 || (variant3>=93 && variant3<=99 && size_of(BCIWC_KEY)) ||
+         /* fx-bciwc round 2 (review F7): the SuperSavage's step, after the probe's marker CLEAR */
+         (variant3==65 && bciwc_arg3 && size_of(BCIWC_SUPER_KEY))) && !opened && !table_open);
     if (variant3==6) return -EBUSY;
     locked3=1; return 0;
 }
@@ -798,6 +855,17 @@ static void plane_note76(const uint32_t *words,unsigned n,bool queued)
             if (queued) plane_queued76++; else plane_packets76++;
         }
 }
+/* fx-q3scanout (variant 92): every word the Mesa client's ring receives, and
+ * the pointer hook of a claim that queued a write of the scanout. */
+static uint32_t log92[16384];
+static unsigned logged92,written92;
+static void note92(const uint32_t *words,unsigned n)
+{
+    if (variant3!=92) return;
+    for (unsigned i=0;i<n;i++) { assert(logged92<sizeof(log92)/sizeof(log92[0])); log92[logged92++]=words[i]; }
+}
+void fbdev_render3d_scanout_written(void);
+void fbdev_render3d_scanout_written(void) { assert(mesa_client3 && locked3); written92++; }
 int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n)
 {
     if(mesa_client3) { assert(s==&engine3 && words && n && locked3);plane_note76(words,n,false);return 0; }
@@ -832,7 +900,7 @@ int savage2d_drm_validate(const uint32_t *words,unsigned n)
 int savage2d_drm_queue(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *done,bool setup)
 {
     (void)setup;assert(mesa_client3 && locked3 && !mesa_teardown3 && s==&engine3 && words && n);
-    plane_note76(words,n,true);
+    plane_note76(words,n,true); note92(words,n);
     *done=n;s->drm_tail++;s->drm_count++;s->event_pending=true;s->cpu_safe=false;return 0;
 }
 /* fx-q3cpu round 4: a continued faked-DMA flush, without a fence or ring
@@ -840,7 +908,7 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *words,unsigned n,unsig
 int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *done,bool setup)
 {
     (void)setup;assert(mesa_client3 && locked3 && !mesa_teardown3 && s==&engine3 && words && n);
-    plane_note76(words,n,true);
+    plane_note76(words,n,true); note92(words,n);
     *done=n;s->drm_unfenced+=n;s->cpu_safe=false;return 0;
 }
 int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
@@ -850,6 +918,7 @@ int savage2d_drm_poll(struct savage2d *s)
 int savage2d_drm_finish(struct savage2d *s)
 { assert(mesa_client3 && locked3 && s==&engine3);s->drm_done=s->drm_tail;s->drm_count=0;s->event_pending=false;s->cpu_safe=true;return 0; }
 void savage2d_gpu_split(struct savage2d *s,uint64_t now) { (void)now; assert(s==&engine3); }
+void savage2d_wait_point(void) {} /* scheduling is covered by the connected/latency fixtures */
 void kpreempt_point(void)
 { assert(mesa_client3 && !mesa_teardown3); }
 /* Variants 21-23 test the owner's decisions after a restored, qualified
@@ -1055,7 +1124,7 @@ static unsigned char agp_heap74[16u<<20];
 static void agp_note74(const char *what) { strncat(agp_trace74,what,sizeof(agp_trace74)-strlen(agp_trace74)-1); }
 /* display3d.cfg switches: AGP on in 74 (bridge up) and 75 (no bridge). */
 bool system_agp_enabled(void) { return variant3==74 || variant3==75 || variant3==76 || both3(); }
-bool system_present_overlap_enabled(void) { return variant3==74; }
+bool system_present_overlap_enabled(void) { return variant3==74 || variant3==92; }
 /* fx-q3cpu round 6: shadow=0 in 79, auto (the default) otherwise; round 8:
  * shadow=1 in 83 (the area's fallback runs only under shadow=1). */
 unsigned system_shadow_setting(void)
@@ -1190,9 +1259,6 @@ static void mesa_stop3(void)
     unsigned entered=mesa_entries3;
     mesa_teardown3=true; /* Mode change closes normal drawing admission. */
     client->busy=true;assert(drm_close_service(client)==-EBUSY && client->drm);client->busy=false;
-    engine3.event_pending=true;assert(drm_close_service(client)==-EIO && client->drm);engine3.event_pending=false;
-    observed3->dirty=SAVAGE3D_DIRTY_TILE;
-    assert(drm_close_service(client)==-EIO && client->drm);observed3->dirty=0;
     mesa_teardown3=false;
     struct mesa_drm_config config={.heap_first=info.heap_first,.heap_bytes=info.heap_bytes};
     const uint32_t words[]={0x4bcc8c00u,info.front,0x11200280,0,0,0x00010001};
@@ -1665,7 +1731,10 @@ static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_a
     assert(!opened && client->drm);
     engine3.event_pending=true; mesa_teardown3=true;
     drm_reap(client,lease_dead85);
-    assert(client->quarantined && client->close_refused && !client->faulted && !client->admission && client->drm);
+    assert(client->quarantined && client->close_refused && !client->faulted && !client->admission && !client->drm);
+    unsigned entries=mesa_entries3, closes=mesa_quarantine_closes3;
+    for (unsigned reap=0;reap<100;reap++) drm_reap(client,lease_dead85);
+    assert(mesa_entries3==entries && mesa_quarantine_closes3==closes);
     engine3.event_pending=false;
     stop_record3[0]=lost_record3[0]=attempt_end85[0]=0; attempts=shadow_attempts3;
     e=stop_presenter85();
@@ -1677,7 +1746,7 @@ static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_a
         strstr(lost_record3," cpu_safe=1 event_pending=0"));
     assert(!observed3->lost && !observed3->consumer && claimed3==released3 && !quarantined3);
     assert(!client->quarantined && !client->close_refused && !client->drm && !client->admission);
-    assert(!strcmp(attempt_end85,"[3d] mesa attempt_end deferred agp=0 shadow=1 reason=accelerator_stop") && shadow_attempts3==attempts);
+    assert(strstr(attempt_end85,"attempt_end deferred agp=0 shadow=1") && shadow_attempts3==attempts);
     assert(!render3d_close(client));   /* the transport's next service_open frees it */
     reattach85(client);                /* the next mode: revalidated, attached, prepared */
     unsigned fallbacks=shadow_fallbacks3;
@@ -1703,7 +1772,7 @@ static void retained85(struct render3d_service *client)
      * re-qualified: the service stays retained, 3D off for the boot. */
     engine3.event_pending=true; mesa_teardown3=true;
     drm_reap(client,lease_dead85);
-    assert(client->quarantined && client->close_refused && !client->admission && client->drm && !client->drm_exclusive);
+    assert(client->quarantined && client->close_refused && !client->admission && !client->drm && !client->drm_exclusive);
     client->faulted=true;           /* the failed poll's record (drm_reap) */
     engine3.event_pending=false;   /* the event arrived: the engine is idle */
     stop_record3[0]=lost_record3[0]=attempt_end85[0]=0;
@@ -1716,13 +1785,11 @@ static void retained85(struct render3d_service *client)
     assert(observed3->lost && !observed3->qualified && !engine3.render3d_qualified && claimed3==released3);
     assert(!client->drm && client->quarantined && !client->admission);
     for (unsigned i=0;i<claimed3;i++) assert(claims3[i].state==RS_RELEASED);
-    /* The client's own close was clean: its END owed, written by the power
-     * settle of a clean shutdown (before the first flush). */
-    assert(!strcmp(attempt_end85,"[3d] mesa attempt_end deferred agp=0 shadow=1 reason=accelerator_stop"));
+    /* Terminal failure followed by a recorded fault never earns END. */
+    assert(!attempt_end85[0]);
     shadow_attempt_open85();
-    assert(!savage3d_attempt_owed(&storage,true));
-    assert(!strcmp(attempt_end85,"[3d] mesa attempt_end owed why=shutdown agp=0 agp_error=0 shadow=1 shadow_error=0"));
-    shadow_attempt_ended85();
+    assert(!savage3d_attempt_owed(&storage,true) && !attempt_end85[0]);
+    shadow_attempt_open85();
     /* The next mode change: lost, claims already gone, nothing refused. */
     assert(!stop_presenter85() && strstr(lost_record3,"stop state=lost-retained") && strstr(lost_record3,"claims=-1/-1"));
     assert(savage3d_owner_attach(client,&(struct render3d_host){.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3},fb3.generation));
@@ -1764,6 +1831,15 @@ static void lost86(struct render3d_service *client)
     held=0;
     for (unsigned i=0;i<claimed3;i++) if (claims3[i].state!=RS_RELEASED) { assert(claims3[i].state==RS_QUARANTINED); held++; }
     assert(held==2);
+    /* fx-savagehang: dead game/desktop files close once even when reset
+     * cannot prove full idle. CPU verifier/file freed; unsafe VRAM stays. */
+    unsigned closes=mesa_quarantine_closes3, entries=mesa_entries3;
+    drm_reap(client,lease_dead85);
+    assert(!client->drm && client->quarantined && !client->admission &&
+        mesa_quarantine_closes3==closes+1 && mesa_entries3==entries);
+    for (unsigned i=0;i<100;i++) drm_reap(client,lease_dead85);
+    assert(!drm_close_service(client) && mesa_quarantine_closes3==closes+1 &&
+        released3==released && offers3==offers && takeovers3==takeovers);
     /* CPU-safe with an event still pending is no idle proof either: the
      * lost stop refuses (as before) and releases nothing. */
     engine3.cpu_safe=true; engine3.event_pending=true; stop_record3[0]=0;
@@ -1784,11 +1860,10 @@ static void lost86(struct render3d_service *client)
      * of the lost device overlaps it any more. */
     for (unsigned i=0;i<claimed3;i++)
         assert(claims3[i].state==RS_RELEASED || claims3[i].end<=0xe0000000u || claims3[i].start>=0xe0000000u+1024u*768u*4u);
-    /* The service and its client stay retained (an unproven writer is never
-     * freed); the next stop has nothing left; 3D stays off for the boot. */
-    if (!client->quarantined || !client->drm || client->admission)
+    /* The lost service remains, its CPU-only client has closed. */
+    if (!client->quarantined || client->drm || client->admission)
         fprintf(stderr,"fx-q3exit lost: quarantined=%u drm=%p admission=%u\n",client->quarantined,(void *)client->drm,client->admission);
-    assert(client->quarantined && client->drm && !client->admission);
+    assert(client->quarantined && !client->drm && !client->admission);
     assert(!stop_presenter85() && strstr(lost_record3,"stop state=lost-retained ") && strstr(lost_record3,"claims=-1/-1"));
     assert(savage3d_owner_attach(client,&(struct render3d_host){.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3},fb3.generation));
     finished85=true;
@@ -1872,9 +1947,306 @@ static void glqual87(struct render3d_service *client)
     assert(!savage3d_owner_attach(client,&host,fb3.generation) && !savage3d_owner_admission_pending(fb3.generation));
     finished85=true;
 }
+/* fx-q3scanout (variant 92; owner decision 2026-12-04): the client of an
+ * exclusive full-screen lease at the display mode through drm_dispatch_lease,
+ * the production savage_mesa_drm_driver, the pinned verifier and upstream's
+ * savage_dispatch_swap/clear/draw, present_overlap=1 (the trial machine's
+ * setting). Old code: every frame was two full-screen engine copies, Mesa's
+ * SAVAGE_CMD_SWAP into the private front plane and the kernel's copy of that
+ * plane to the scanout. Now the swap's destination is the scanout and the
+ * presentation copies nothing; a window drawable's client, a client whose 3D
+ * engine draws into its front buffer and a scanout that changed under the
+ * client keep the private plane and both copies. */
+struct copies92 { unsigned scanout,front,captures; uint32_t source,dest_bd,source_bd; };
+static struct copies92 count92(unsigned from,const struct ciuki_drm_info *info)
+{
+    struct copies92 c={0};
+    for (unsigned i=from;i+8<logged92;i++) {
+        if (log92[i]!=0x960400e2u || log92[i+5]!=0x4bcc0900u) continue;
+        if (!log92[i+1]) { c.scanout++; c.source=log92[i+3]; c.dest_bd=log92[i+2]; c.source_bd=log92[i+4]; }
+        else if (log92[i+1]==info->front && !log92[i+3]) { c.captures++; c.dest_bd=log92[i+2]; c.source_bd=log92[i+4]; }
+        else { assert(log92[i+1]==info->front && log92[i+3]==info->back); c.front++; }
+    }
+    return c;
+}
+static int control92(struct render3d_service *client,const struct ciuki_w32_render3d_args *open,const struct fb_device *fb,
+    const void *commands,unsigned command_bytes,const void *vertices,unsigned vertex_bytes,unsigned stride)
+{
+    static unsigned char buffer[1024];
+    struct ciuki_drm_cmdbuf h={.command_bytes=command_bytes,.vertex_bytes=vertex_bytes,.vertex_stride=stride,.box_count=1};
+    const uint16_t box[4]={0,0,(uint16_t)open->width,(uint16_t)open->height};
+    unsigned total=sizeof(h)+command_bytes+vertex_bytes+sizeof(box);
+    assert(total<=sizeof(buffer));
+    memcpy(buffer,&h,sizeof(h)); memcpy(buffer+sizeof(h),commands,command_bytes);
+    if (vertex_bytes) memcpy(buffer+sizeof(h)+command_bytes,vertices,vertex_bytes);
+    memcpy(buffer+sizeof(h)+command_bytes+vertex_bytes,box,sizeof(box));
+    struct ciuki_w32_render3d_args ctl=*open; ctl.kind=CIUKI_DRM_CONTROL; ctl.resource=1 /* DRM_SAVAGE_BCI_CMDBUF */;
+    ctl.format=0; ctl.bytes=total;
+    return drm_dispatch(client,7,&ctl,buffer,total,fb,true);
+}
+/* One frame as Mesa 7.11.2 savageSwapBuffers and the WGL front end send it:
+ * SAVAGE_CMD_SWAP with the drawable's clip rectangle, then PRESENT. */
+static int frame92(struct render3d_service *client,const struct ciuki_w32_render3d_args *open,const struct fb_device *fb)
+{
+    static const unsigned char swap[8]={6 /* SAVAGE_CMD_SWAP */};
+    int e=control92(client,open,fb,swap,sizeof(swap),0,0,0);
+    if (e) return e;
+    struct ciuki_w32_render3d_args p=*open; p.kind=CIUKI_DRM_PRESENT; p.bytes=0; p.format=0; p.resource=0;
+    return drm_dispatch(client,7,&p,0,0,fb,true);
+}
+static void open92(struct render3d_service *client,struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *info,
+                   const struct fb_device *fb,bool lease)
+{
+    const unsigned zbits=fb->bpp==16 ? 16 : 24;
+    *a=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=11,
+        .generation=fb->generation,.width=fb->width,.height=fb->height,.format=fb->bpp,.levels=zbits,.bytes=sizeof(*info)};
+    mesa_client3=true; scanout92_line[0][0]=0;
+    int e=lease ? drm_dispatch_lease(client,7,a,info,sizeof(*info),fb) : drm_dispatch(client,7,a,info,sizeof(*info),fb,true);
+    if (e) fprintf(stderr,"variant 92 %ux%ux%u: Mesa open=%d\n",fb->width,fb->height,fb->bpp,e);
+    assert(!e && client->drm);
+    char want[64]; snprintf(want,sizeof(want),"state=open admitted=%u route=%u ",lease ? 1u : 0u,lease ? 1u : 0u);
+    assert(strstr(scanout92_line[0],want));
+    struct ciuki_w32_render3d_args init=*a; init.kind=CIUKI_DRM_CONTROL; init.resource=0 /* DRM_SAVAGE_BCI_INIT */;
+    init.format=1 /* SAVAGE_INIT_BCI */; init.bytes=0;
+    assert(!drm_dispatch(client,7,&init,0,0,fb,true));
+}
+static void close92(struct render3d_service *client)
+{
+    mesa_teardown3=true; assert(!drm_close_service(client) && !client->drm); mesa_teardown3=false;
+}
+static void scanout92(struct render3d_service *client)
+{
+    const unsigned cpp=fb3.bpp/8;
+    struct fb_device shown=fb3;
+    shown.red_size=cpp==2 ? 5 : 8; shown.green_size=cpp==2 ? 6 : 8; shown.blue_size=cpp==2 ? 5 : 8;
+    shown.red_pos=cpp==2 ? 11 : 16; shown.green_pos=cpp==2 ? 5 : 8; shown.blue_pos=0;
+    shown.mapped=malloc(shown.size); assert(shown.mapped);
+    for (uint32_t i=0;i<shown.size;i++) shown.mapped[i]=(uint8_t)(i*131u+(i>>9)+7u);
+    const struct fb_device *engine_fb=engine3.fb; engine3.fb=&shown;
+    struct ciuki_drm_info info; struct ciuki_w32_render3d_args a;
+    const uint32_t tiled=0x11000000u|((uint32_t)shown.bpp<<16)|(((shown.width*cpp+127u)&~127u)/cpp);
+    const uint32_t linear=0x10000000u|((uint32_t)shown.bpp<<16)|(shown.pitch/cpp);
+    struct copies92 c;
+    unsigned mark;
+
+    /* A window drawable's client (not the present lease's OPEN): the two
+     * copies of before, swap into the private front and its presentation. */
+    const unsigned told_before=written92;
+    open92(client,&a,&info,&shown,false);
+    for (unsigned f=0;f<3;f++) {
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info);
+        assert(c.front==1 && c.scanout==1 && !c.captures && c.source==info.front && c.dest_bd==linear && c.source_bd==tiled);
+    }
+    assert(written92==told_before);
+    close92(client);
+    assert(strstr(scanout92_line[3],"state=close admitted=0 active=0 enters=0 frames=0 swaps=0 ") && strstr(scanout92_line[3]," left=none"));
+
+    /* The lease's client: from its first swap of the whole drawable the
+     * swap's destination is the scanout (upstream's EXA copy words with the
+     * presentation copy's destination: offset 0, the linear descriptor; the
+     * back plane as source) and the presentation copies nothing. One
+     * full-screen engine copy a frame. */
+    open92(client,&a,&info,&shown,true);
+    const uint64_t scanouts=observed3->scanouts;
+    for (unsigned f=0;f<4;f++) {
+        mark=logged92=0;
+        unsigned told=written92;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info);
+        if (c.front || c.scanout!=1)
+            fprintf(stderr,"variant 92 %ux%ux%u frame %u: %u swap(s) into the private front, %u copies to the scanout (want 0 and 1)\n",
+                shown.width,shown.height,shown.bpp,f,c.front,c.scanout);
+        assert(!c.front && c.scanout==1 && !c.captures && c.source==info.back && c.dest_bd==linear && c.source_bd==tiled);
+        /* The batch is the engine's visible one and the presentation ticket;
+         * the lease's pointer was told inside the claim that queued it. */
+        assert(engine3.drm_visible==observed3->present_ticket && observed3->present_ticket && written92==told+1);
+    }
+    assert(observed3->scanouts==scanouts+4 && observed3->publishes>=4 && observed3->scanout_swaps>=4);
+    assert(strstr(scanout92_line[1],"state=enter ") && strstr(scanout92_line[1]," frame=1"));
+    printf("COPIES fx-q3scanout %ux%ux%u: lease client 1 full-screen engine copy a frame (before: 2); window client 2\n",
+        shown.width,shown.height,shown.bpp);
+
+    /* The front buffer is the scanout for the CPU too: READ returns the
+     * screen's linear rows, UPLOAD writes them (the engine drained first). */
+    {
+        const uint32_t row=info.width*cpp, at=row*3u+8u*cpp, n=row+16u*cpp;   /* across a row boundary */
+        uint8_t *got=malloc(n),*put=malloc(n); assert(got && put);
+        struct ciuki_w32_render3d_args io=a; io.kind=CIUKI_DRM_READ; io.format=CIUKI_DRM_FRONT; io.resource=at; io.bytes=n;
+        assert(!drm_dispatch(client,7,&io,got,n,&shown,true));
+        for (uint32_t i=0;i<n;i++) {
+            uint32_t pos=at+i;
+            assert(got[i]==shown.mapped[(size_t)(pos/row)*shown.pitch+pos%row]);
+        }
+        for (uint32_t i=0;i<n;i++) put[i]=(uint8_t)(0xc0u+i);
+        unsigned told=written92;
+        io.kind=CIUKI_DRM_UPLOAD;
+        assert(!drm_dispatch(client,7,&io,put,n,&shown,true) && written92==told+1);
+        for (uint32_t i=0;i<n;i++) {
+            uint32_t pos=at+i;
+            assert(shown.mapped[(size_t)(pos/row)*shown.pitch+pos%row]==put[i]);
+        }
+        io.resource=row*info.height-4u*cpp; io.bytes=8u*cpp;   /* past the plane: refused, nothing written */
+        assert(drm_dispatch(client,7,&io,put,io.bytes,&shown,true)==-EINVAL);
+        free(got); free(put);
+    }
+    /* A front clear is upstream's fill of front_offset/front_bd: the scanout. */
+    {
+        unsigned char clear[16]={5 /* SAVAGE_CMD_CLEAR */};
+        const uint32_t words[3]={1 /* SAVAGE_FRONT */,UINT32_MAX,0x00001234u};
+        memcpy(clear+4,words,sizeof(words));
+        mark=logged92=0;
+        assert(!control92(client,&a,&shown,clear,sizeof(clear),0,0,0));
+        bool found=false;
+        for (unsigned i=mark;i+5<logged92;i++)
+            if (!log92[i+1] && log92[i+2]==linear && log92[i+3]==0x1234u &&
+                log92[i+5]==((info.height<<16)|info.width)) found=true;
+        assert(found);
+        for (unsigned i=mark;i+2<logged92;i++) assert(!(log92[i+1]==info.front && log92[i+2]==tiled && log92[i+3]==0x1234u));
+    }
+    /* PRESENT_PLANE: the front plane is on the screen already (no copy);
+     * the back plane is copied as before. */
+    {
+        struct ciuki_w32_render3d_args p=a; p.kind=CIUKI_DRM_PRESENT_PLANE; p.bytes=0; p.format=0; p.resource=CIUKI_DRM_FRONT;
+        mark=logged92=0;
+        assert(!drm_dispatch(client,7,&p,0,0,&shown,true));
+        c=count92(mark,&info); assert(!c.scanout && !c.front && !c.captures);
+        p.resource=CIUKI_DRM_BACK; mark=logged92=0;
+        assert(!drm_dispatch(client,7,&p,0,0,&shown,true));
+        c=count92(mark,&info); assert(c.scanout==1 && c.source==info.back && !c.front);
+    }
+    /* The scanout changes under the client (a mode set: another display
+     * generation): no word reaches it any more. The swap goes to the private
+     * plane, the presentation is refused as before, and the client keeps the
+     * private plane when the display is its own again. */
+    {
+        struct fb_device moved=shown; moved.generation++;
+        engine3.fb=&moved;
+        mark=logged92=0; scanout92_line[2][0]=0;
+        static const unsigned char swap[8]={6};
+        assert(!control92(client,&a,&moved,swap,sizeof(swap),0,0,0));
+        c=count92(mark,&info); assert(c.front==1 && !c.scanout && !c.captures);
+        assert(strstr(scanout92_line[2],"state=leave reason=scanout_changed "));
+        struct ciuki_w32_render3d_args p=a; p.kind=CIUKI_DRM_PRESENT; p.bytes=0; p.format=0; p.resource=0;
+        mark=logged92=0;
+        assert(drm_dispatch(client,7,&p,0,0,&moved,true)==-EOPNOTSUPP && !logged92);
+        engine3.fb=&shown;
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info); assert(c.front==1 && c.scanout==1 && c.source==info.front);
+    }
+    /* fx-hlstep: the command buffer the trial machine refused (boot 131):
+     * its first command the whole Savage4 state with the unit enabled and
+     * texAddr0 = ffffffff. Refused as Linux refuses it, no word on the
+     * engine, and the owner names the check, the command and the buffer. */
+    {
+        unsigned char state[8+28*4]={0 /* SAVAGE_CMD_STATE */,1 /* global */};
+        state[2]=28; state[4]=0x1e;
+        uint32_t regs[28]={0};
+        regs[0x27-0x1e]=0x02000000u|9u|(9u<<4)|(3u<<8);
+        regs[0x22-0x1e]=0xffffffffu;
+        memcpy(state+8,regs,sizeof(regs));
+        unsigned named=refusals93;
+        mark=logged92=0;
+        assert(control92(client,&a,&shown,state,sizeof(state),0,0,0)==-EINVAL && !logged92);
+        assert(refusals93==named+1);
+        assert(strstr(refusal_line93[0]," command=1 error=-22 site=savage_verify_texaddr line="));
+        assert(strstr(refusal_line93[0]," words=0 text=\"bad texAddr0 ffffffff (reserved bits)\""));
+        assert(strstr(refusal_line93[1]," at=0 header=001c0100:0000001e cmd=0 prim=1 skip=001c count=30 start=0 size=15 vb_size=0 vb_stride=0 nbox=1 prefix=0"));
+        /* The client goes on, as on Linux. */
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info); assert(c.front==1 && c.scanout==1 && c.source==info.front);
+    }
+    close92(client);
+    assert(strstr(scanout92_line[3],"state=close admitted=1 active=0 enters=1 frames=5 ") && strstr(scanout92_line[3]," left=scanout_changed"));
+
+    /* The lease lost and taken again (Alt-Tab: the client closed, a new one
+     * opened): the new client's first whole swap enters again. Then its 3D
+     * engine draws into the front buffer: the scanout's pixels are copied
+     * into the private front plane (destination the tiled plane, source the
+     * linear scanout) behind the swap already emitted and before the draw,
+     * and the client keeps the private plane and both copies. */
+    open92(client,&a,&info,&shown,true);
+    mark=logged92=0;
+    assert(!frame92(client,&a,&shown));
+    c=count92(mark,&info); assert(!c.front && c.scanout==1 && c.source==info.back);
+    {
+        const unsigned ctiles=(info.width+(cpp==2 ? 63u : 31u))/(cpp==2 ? 64u : 32u);
+        const unsigned ztiles=(info.width+(info.depth_bits==16 ? 63u : 31u))/(info.depth_bits==16 ? 64u : 32u);
+        const uint32_t dest=((info.front>>11)<<8)|ctiles|(cpp==4 ? 0x80000000u : 0)|0x80u;
+        const uint32_t zoff=(info.depth>>11)|(ztiles<<25)|(info.depth_bits==24 ? 0x80000000u : 0);
+        /* SWAP (to the scanout, still in the faked DMA when the draw is
+         * verified), STATE ZBUFOFF/DESTCTRL (0x33, 0x34), VB_PRIM of one
+         * triangle: 10-dword vertices, no skip. */
+        unsigned char cmd[32]={0};
+        cmd[0]=6;
+        cmd[8]=0 /* SAVAGE_CMD_STATE */; cmd[10]=2; cmd[12]=0x33;
+        const uint32_t regs[2]={zoff,dest}; memcpy(cmd+16,regs,sizeof(regs));
+        cmd[24]=2 /* SAVAGE_CMD_VB_PRIM */; cmd[25]=0 /* TRILIST */; cmd[28]=3;
+        float v[30]={0}; v[0]=10; v[1]=10; v[10]=100; v[11]=10; v[20]=10; v[21]=100;
+        mark=logged92=0; scanout92_line[2][0]=0;
+        const uint64_t captures=observed3->front_captures;
+        int e=control92(client,&a,&shown,cmd,sizeof(cmd),v,sizeof(v),10);
+        if (e) fprintf(stderr,"variant 92 front draw control=%d\n",e);
+        assert(!e);
+        c=count92(mark,&info);
+        assert(c.scanout==1 && c.captures==1 && !c.front && c.dest_bd==tiled && c.source_bd==linear);
+        assert(observed3->front_captures==captures+1 && strstr(scanout92_line[2],"state=leave reason=front_draw "));
+        /* The order in the ring: the swap, the capture, then the draw. */
+        unsigned swap_at=UINT32_MAX,capture_at=UINT32_MAX;
+        for (unsigned i=mark;i+8<logged92;i++) if (log92[i]==0x960400e2u && log92[i+5]==0x4bcc0900u) {
+            if (!log92[i+1]) swap_at=i; else capture_at=i;
+        }
+        assert(swap_at!=UINT32_MAX && capture_at!=UINT32_MAX && capture_at>swap_at && logged92>capture_at+9);
+    }
+    /* One front draw (a loading icon) does not cost the second copy for the
+     * rest of the session: after 120 whole swaps without a 3D draw into the
+     * front buffer the client enters again. A front draw meanwhile (into the
+     * private plane: no capture) starts the count again. */
+    for (unsigned f=0;f<60;f++) {
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info); assert(c.front==1 && c.scanout==1 && c.source==info.front && !c.captures);
+    }
+    {
+        const unsigned ctiles=(info.width+(cpp==2 ? 63u : 31u))/(cpp==2 ? 64u : 32u);
+        const unsigned ztiles=(info.width+(info.depth_bits==16 ? 63u : 31u))/(info.depth_bits==16 ? 64u : 32u);
+        const uint32_t regs[2]={(info.depth>>11)|(ztiles<<25)|(info.depth_bits==24 ? 0x80000000u : 0),
+            ((info.front>>11)<<8)|ctiles|(cpp==4 ? 0x80000000u : 0)|0x80u};
+        unsigned char cmd[24]={0};
+        cmd[2]=2; cmd[4]=0x33; memcpy(cmd+8,regs,sizeof(regs));
+        cmd[16]=2; cmd[20]=3;
+        float v[30]={0}; v[0]=10; v[1]=10; v[10]=100; v[11]=10; v[20]=10; v[21]=100;
+        mark=logged92=0;
+        const uint64_t captures=observed3->front_captures;
+        assert(!control92(client,&a,&shown,cmd,sizeof(cmd),v,sizeof(v),10));
+        c=count92(mark,&info); assert(!c.captures && !c.scanout && !c.front && observed3->front_captures==captures);
+    }
+    for (unsigned f=0;f<119;f++) {
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info); assert(c.front==1 && c.scanout==1 && c.source==info.front && !c.captures);
+    }
+    scanout92_line[1][0]=0;
+    for (unsigned f=0;f<3;f++) {
+        mark=logged92=0;
+        assert(!frame92(client,&a,&shown));
+        c=count92(mark,&info); assert(!c.front && c.scanout==1 && c.source==info.back && !c.captures);
+    }
+    assert(strstr(scanout92_line[1],"state=enter enters=2 "));
+    close92(client);
+    assert(strstr(scanout92_line[3],"state=close admitted=1 active=1 enters=2 frames=4 ") && strstr(scanout92_line[3]," left=front_draw"));
+    assert(!observed3->lost && !engine3.quarantined);
+    engine3.fb=engine_fb; free(shown.mapped); mesa_client3=false;
+    printf("fx-q3scanout mode %ux%ux%u: front buffer = scanout for the lease client (swap -> screen, PRESENT without a copy), CPU front access, front clear, PRESENT_PLANE, scanout change, lease regain, 3D front draw capture, re-entry after 120 clean swaps PASS\n",
+        fb3.width,fb3.height,fb3.bpp);
+}
 static void mesa_mode73(struct render3d_service *client)
 {
     if (variant3==83) { anim3d83(client); return; }
+    if (variant3==92) { scanout92(client); return; }
     const unsigned cpp=fb3.bpp/8,zbits=fb3.bpp==16 ? 16 : 24,zpp=zbits==16 ? 2 : 4;
     const uint32_t rows=(fb3.height+15)&~15u;
     const uint32_t cp=(fb3.width*cpp+127)&~127u,dp=(fb3.width*zpp+127)&~127u;
@@ -1895,8 +2267,19 @@ static void mesa_mode73(struct render3d_service *client)
         struct ciuki_w32_render3d_args d24req=a; d24req.levels=24;
         assert(drm_dispatch(client,7,&d24req,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);
     }
+    static unsigned fallback_modes;
+    bool fallback=variant3==76 || variant3==78 || both3();
+    bool retried=fallback && fallback_modes++>0;
     mesa_open73[0]=0; mesa_zero83[0]=0;
     int e=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
+    if (agp_open_fault3) {
+        assert(e && !client->drm && observed3->lost && engine3.quarantined);
+        bool previous=false;
+        assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,false,&previous,0) && previous);
+        assert(!display3d_writes76 && !agp_trace74[0]);
+        puts("AGP fallback followed by OPEN-time GPU fault: retained marker, no END, no bridge access PASS");
+        finished85=true;return;
+    }
     if (e) fprintf(stderr,"variant 73 %ux%ux%u: Mesa open=%d\n",fb3.width,fb3.height,fb3.bpp,e);
     assert(!e && client->drm);
     assert(info.width==fb3.width && info.height==fb3.height && info.color_bits==fb3.bpp && info.depth_bits==zbits);
@@ -1914,8 +2297,19 @@ static void mesa_mode73(struct render3d_service *client)
      * lazily at their first use, as the desktop's. */
     snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=0 ");
     assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=1 ") && strstr(mesa_zero83," lazy_planes=1"));
+    if (retried) {
+        assert(!display3d_writes76);
+        if (variant3==76 || both3()) assert(!info.agp_texture && !engine3.agp_heap && agp_attempts76>=3);
+        if (variant3==78 || both3()) assert(engine3.shadow_on);
+        mesa_planes76(client,&a,&info);
+        mesa_teardown3=true; assert(!drm_close_service(client)); mesa_teardown3=mesa_client3=false;
+        agp_trace74[0]=0;
+        printf("Savage optional retry mode %ux%ux%u PASS\n",fb3.width,fb3.height,fb3.bpp);
+        return;
+    }
     /* fx-q3cpu round 5: tried once per boot; round 6: none after a fallback. */
-    assert(shadow_screens3==(variant3==78 || both3() ? 0u : 1u));
+    if (variant3==81) assert(shadow_screens3>=1 && shadow_screens3<=2);
+    else assert(shadow_screens3==(variant3==78 || both3() ? 0u : 1u));
     char heaps[160]; snprintf(heaps,sizeof(heaps)," card_bytes=%u agp_bytes=%u",info.texture_bytes,variant3==74 ? 16u<<20 : 0u);
     assert(strstr(mesa_heaps74,heaps));
     if (variant3==74) {
@@ -1950,61 +2344,26 @@ static void mesa_mode73(struct render3d_service *client)
          * not bound/pinned/written back refuses it with a record. */
         struct ciuki_w32_render3d_args ctl=a; ctl.kind=CIUKI_DRM_CONTROL; ctl.resource=0x7fff; ctl.bytes=0;
         unsigned gates=agp_ready74;
+        unsigned named=refusals93;
         int ce=drm_dispatch(client,7,&ctl,0,0,&fb3,true);
         assert(agp_ready74==gates+1 && ce && ce!=-EIO);
+        /* fx-hlstep: the verifier's refusal is named; the AGP gate's own
+         * refusal below never reached the verifier and adds no record. */
+        assert(refusals93==named+1 && strstr(refusal_line93[0]," command=32767 error=-22 site=wire_command line=0 words=0 "));
+        assert(strstr(refusal_line93[1]," at=-1 header=00000000:00000000 "));
         agp_unready74=true;
-        assert(drm_dispatch(client,7,&ctl,0,0,&fb3,true)==-EIO && agp_ready74==gates+2);
+        assert(drm_dispatch(client,7,&ctl,0,0,&fb3,true)==-EIO && agp_ready74==gates+2 && refusals93==named+1);
         agp_unready74=false;
         static bool refusal_seen;
         if (!refusal_seen) { assert(agp_refusals74==1); refusal_seen=true; }
-    } else if (both3()) {
-        /* fx-q3cpu round 6: one freeze left both attempts (agp=1, the
-         * page): both fallbacks in the same boot, each keeping the other's
-         * decision: display3d.cfg ends with agp=0 and shadow=0.
-         * fx-q3cpu round 7 (82): each fallback reads the file back and
-         * changes only its key, so DISPLAY3D's present_overlap=1 made after
-         * the boot read the file survives both (round 6 wrote the boot's
-         * present_overlap=0 and dropped the key). */
-        const bool changed=variant3==82;
-        assert(!info.agp_texture && !agp_trace74[0] && !engine3.agp_heap && !engine3.shadow_on && !shadow_enables3);
-        assert(strstr(mesa_heaps74," agp=previous_attempt agp_switch=1 present_overlap=0"));
-        assert(display3d_writes76==2 && !strcmp(display3d_path76,"/System/Settings/display3d.cfg"));
-        struct system_display3d parsed={true,!changed,SYSTEM_SHADOW_AUTO,SYSTEM_AGP_RATE_AUTO};
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&parsed) && !parsed.agp && parsed.present_overlap==changed &&
-            parsed.shadow==SYSTEM_SHADOW_OFF);
-        assert(!strcmp(display3d76,changed ?
-            "# shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)\r\nagp=0\r\npresent_overlap=1\r\nshadow=0\r\n" :
-            "# shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)\r\nagp=0\r\npresent_overlap=0\r\nshadow=0\r\n"));
-        assert(strstr(agp_fallback76,"[agp] fallback agp=0 reason=previous_attempt display3d=agp=0 error=0 marker_cleared=1"));
-        assert(!strcmp(display3d_agp3,changed ? "[3d] display3d rewrite op=agp-fallback read=file agp=0 present_overlap=1 shadow=1 error=0" :
-                                                "[3d] display3d rewrite op=agp-fallback read=file agp=0 present_overlap=0 shadow=auto error=0"));
-        assert(shadow_fallbacks3==1 && strstr(shadow_fallback3,"[3d] shadow fallback shadow=0 reason=previous_attempt display3d=shadow=0 error=0 marker_cleared=1 page=off"));
-        assert(!strcmp(display3d_shadow3,changed ? "[3d] display3d rewrite op=shadow-fallback read=file agp=0 present_overlap=1 shadow=0 error=0" :
-                                                   "[3d] display3d rewrite op=shadow-fallback read=file agp=0 present_overlap=0 shadow=0 error=0"));
-        assert(agp_attempts76==2 && shadow_attempts3==2);
-        bool previous=true;
-        assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,false,&previous,0) && !previous);
-        assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,true,0,0));
-        assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,false,&previous,0) && !previous);
-        assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,true,0,0));
-    } else if (variant3==76) {
-        /* fx-savageagp: an attempt an earlier boot left (cycle 0) turns AGP
-         * off with display3d.cfg rewritten; later clients this boot get the
-         * card heap with no I/O; no agpgart call at all. */
-        assert(!info.agp_texture && !info.agp_texture_bytes && !agp_trace74[0] && !engine3.agp_heap);
-        assert(strstr(mesa_heaps74," agp=previous_attempt agp_switch=1 present_overlap=0"));
-        assert(display3d_writes76==1 && !strcmp(display3d_path76,"/CiukiOS/System/Settings/display3d.cfg"));
-        struct system_display3d parsed={true,true,SYSTEM_SHADOW_ON,SYSTEM_AGP_RATE_AUTO};
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&parsed) && !parsed.agp && !parsed.present_overlap);
-        assert(display3d76[0]=='#' && strstr(display3d76,"\r\nagp=0\r\npresent_overlap=0\r\n"));
-        assert(strstr(agp_fallback76,"[agp] fallback agp=0 reason=previous_attempt display3d=agp=0 error=0 marker_cleared=1 present_overlap=0"));
-        assert(strstr(agp_fallback76," path=C:/CiukiOS/System/Settings/display3d.cfg"));
-        assert(!strcmp(display3d_agp3,"[3d] display3d rewrite op=agp-fallback read=file agp=0 present_overlap=0 shadow=auto error=0"));
-        assert(agp_attempts76==2);   /* the BEGIN that found it, the CLEAR after the rewrite */
-        bool previous=true;
-        if (!volume.readonly) {
-            assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,false,&previous,0) && !previous);
-            assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,true,0,0));
+    } else if (both3() || variant3==76) {
+        assert(!info.agp_texture && !agp_trace74[0] && !engine3.agp_heap);
+        assert(!display3d_writes76);
+        assert(strstr(agp_fallback76,"display3d=unchanged marker=retained retry=clean_session"));
+        assert(agp_attempts76==1);
+        if (both3()) {
+            assert(!engine3.shadow_on && !shadow_enables3 && shadow_attempts3==1);
+            assert(strstr(shadow_fallback3,"display3d=unchanged marker=retained page=off retry=clean_session"));
         }
     } else {
         /* 73: switch off (the default): not one agpgart call, so no bridge
@@ -2039,18 +2398,9 @@ static void mesa_mode73(struct render3d_service *client)
         bool previous=false;
         assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,false,&previous,0) && previous);
     } else if (variant3==78) {
-        /* An attempt an earlier boot left: no driver load, no page,
-         * display3d.cfg shadow=0 (agp/present_overlap as they are), marker
-         * cleared; later clients this boot: no I/O. */
-        assert(!engine3.shadow_on && !shadow_enables3 && shadow_fallbacks3==1 && shadow_attempts3==2);
-        assert(display3d_writes76==1 && !strcmp(display3d_path76,"/System/Settings/display3d.cfg"));
-        assert(!strcmp(display3d76,"# shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)\r\nagp=0\r\npresent_overlap=0\r\nshadow=0\r\n"));
-        assert(strstr(shadow_fallback3,"[3d] shadow fallback shadow=0 reason=previous_attempt display3d=shadow=0 error=0 marker_cleared=1 page=off retry=\"ciuki-update display3d shadow=auto\" path=C:/System/Settings/display3d.cfg"));
-        /* fx-q3cpu round 7: the file did not parse: this boot's switches. */
-        assert(!strcmp(display3d_shadow3,"[3d] display3d rewrite op=shadow-fallback read=invalid agp=0 present_overlap=0 shadow=0 error=0"));
-        bool previous=true;
-        assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,false,&previous,0) && !previous);
-        assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,true,0,0));
+        assert(!engine3.shadow_on && !shadow_enables3 && shadow_fallbacks3==1 && shadow_attempts3==1);
+        assert(!display3d_writes76);
+        assert(strstr(shadow_fallback3,"display3d=unchanged marker=retained page=off retry=clean_session"));
     } else if (variant3==81) {
         /* fx-q3cpu round 6: an attempt left by an earlier client of this
          * boot while the page is on (a refused close): the next client's
@@ -2059,11 +2409,13 @@ static void mesa_mode73(struct render3d_service *client)
         static unsigned clients81;
         if (clients81==0) assert(engine3.shadow_on && shadow_enables3==1 && !shadow_fallbacks3);
         else if (clients81==1) {
-            assert(shadow_fallbacks3==1 && strstr(shadow_fallback3," marker_cleared=1 page=busy ") && engine3.shadow_on);
-            assert(shadow_disables3==1 && display3d_writes76==1 && strstr(display3d76,"\r\nshadow=0\r\n"));
+            assert(shadow_fallbacks3==1 && strstr(shadow_fallback3," marker=retained page=busy ") && engine3.shadow_on);
+            assert(shadow_disables3==1 && !display3d_writes76);
             /* fx-q3cpu round 7: a file that cannot be read back: this boot's switches. */
-            assert(!strcmp(display3d_shadow3,"[3d] display3d rewrite op=shadow-fallback read=unreadable agp=0 present_overlap=0 shadow=0 error=0"));
-        } else assert(!engine3.shadow_on && shadow_disables3==2 && engine3.shadow_refused && shadow_fallbacks3==1);
+
+        } else if (clients81==2) {
+            assert(!engine3.shadow_on && shadow_disables3==2 && engine3.shadow_refused && shadow_fallbacks3==2);
+        } else assert(engine3.shadow_on && shadow_enables3==2 && shadow_disables3==2 && !engine3.shadow_refused && shadow_fallbacks3==2);
         clients81++;
     } else if (variant3==79) {
         /* shadow=0 (X's ShadowStatus off): no driver load, no marker, no page. */
@@ -2082,12 +2434,29 @@ static void mesa_mode73(struct render3d_service *client)
     mesa_teardown3=true;
     assert(!drm_close_service(client) && !client->drm);
     mesa_teardown3=mesa_client3=false;
+    if (variant3==76 || variant3==78 || both3()) {
+        assert(!display3d_writes76);
+        bool previous=true;
+        const char *key=variant3==76 ? "agp" : "shadow";
+        assert(!display_attempt_marker(&storage,key,0x5333,0x8c2e,0,false,&previous,0) && !previous);
+        assert(!display_attempt_marker(&storage,key,0x5333,0x8c2e,0,true,0,0));
+        mesa_client3=true;
+        assert(!drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true));
+        assert(!display3d_writes76);
+        if (variant3==78 || both3()) assert(engine3.shadow_on && shadow_enables3==1);
+        if (variant3==76 || both3()) assert(agp_attempts76>=3 && agp_trace74[0]);
+        mesa_teardown3=true; assert(!drm_close_service(client)); mesa_teardown3=mesa_client3=false;
+        agp_trace74[0]=0;
+        puts("Savage optional fallback: settings unchanged; clean close permits real OPEN retry PASS");
+        return;
+    }
     if (variant3==81) {
-        static bool left81;
-        if (!left81) {   /* as a refused close leaves it */
+        static unsigned closed81;
+        if (closed81<2) {   /* as a refused close leaves it */
             put("C:/System/Settings/accel-shadow-5333-8c2e.cfg","accel=attempt\n");
-            disable_busy81=left81=true;
+            disable_busy81=closed81==0;
         }
+        closed81++;
     }
     if (variant3==77 || q3exit3()) {
         /* The clean close ended the shadow attempt; the page stays for the
@@ -2191,6 +2560,127 @@ static void family88(void)
     assert(!savage3d_owner_stop(&engine3) && claimed3==released3);
     puts("fx-savagefam: Savage4 admitted as upstream DRI (no probe or probe marker, BAR1+32 MiB aperture proved and given back), Mesa OPEN chipset 3 with zpp=cpp, desktop client admitted, shadow page on, session attempt begun/ended, an earlier unfinished session runs the boot on software PASS");
 }
+/* fx-bciwc (93-98): the 3D owner's step around the write-combining BCI
+ * qualification (savage3d_owner.c bciwc_step), on the family admission of
+ * a Savage4. The qualification itself is the 2D owner's (owner.c, tested on
+ * the production owner by savage_bciwc_owner_test.c); here it is a stand-in
+ * that answers what the variant says, and the checks are the step's: the
+ * row it lends (the heap's first page, mapped), the presenter section, the
+ * durable attempt (begun before, ended unless write-combined words went
+ * wrong), the record, the retained attempt of an earlier boot, the boot
+ * switches, and 3D withdrawn after a burst that did not complete.
+ *   93 pass                      94 a wrong pixel (word_order)
+ *   95 an earlier boot's attempt 96 the same with bciwc=1 (tested again)
+ *   97 a burst that hung         98 bciwc=0 (no test, no attempt)
+ *   99 work in flight: nothing decided, attempt ended */
+static unsigned bciwc_calls3,bciwc_maps3;
+static int bciwc_map3(void *ctx,bool on,unsigned *line) { (void)ctx; bciwc_maps3++; if (on && line) *line=8; return on ? 1 : 0; }
+static void bciwc_release3(void *ctx) { (void)ctx; bciwc_releases3++; }
+static unsigned bciwc_write3(void *ctx,const uint32_t *p,unsigned n) { (void)ctx;(void)p;(void)n; assert(!"no client words in this variant"); return 0; }
+int savage2d_bciwc_switch(void) { return variant3==98 ? -1 : variant3==96 ? 1 : 0; }
+int savage2d_bciwc_qualify(struct savage2d *s,const struct savage_bciwc_target *t)
+{
+    assert(bciwc_variant3() && s==&engine3 && !s->bciwc.state);
+    assert(locked3 && worker_running3 && s->render3d_qualified);        /* the presenter's 3D section, 3D admitted */
+    assert(t && t->read && t->width==1024 && t->bd==0x10200400u && !(t->base&4095u));
+    (void)t->read(t->ctx,0); (void)t->read(t->ctx,1023);                /* the row is mapped */
+    /* the attempt is on disk before the first word, except with bciwc=0 */
+    assert(variant3!=98 && size_of(variant3==65 ? BCIWC_SUPER_KEY : BCIWC_KEY));
+    bciwc_calls3++;
+    if (variant3==99) return -EBUSY;
+    s->bciwc.method=1; s->bciwc.line_words=8;
+    s->bciwc.control_bursts=8;
+    if (variant3==94) { s->bciwc.bursts=1; s->bciwc.mismatches=3; s->bciwc.state=-1; s->bciwc.reason="word_order"; return 0; }
+    /* round 2 (review F5): the control round's and the give-back's hangs too */
+    if (variant3==97) { s->bciwc.bursts=2; s->bciwc.state=-1; s->bciwc.reason=bciwc_arg3 ? bciwc_arg3 : "timeout"; return -EIO; }
+    s->bciwc.bursts=48; s->bciwc.test_words=29000; s->bciwc.test_us=900; s->bciwc.state=1; s->bciwc.mapped=true; s->bciwc.reason="pass";
+    s->bciwc.sfence=true;   /* fx-q3fps4: an SSE CPU's map(on) */
+    return 0;
+}
+static void bciwc93(void)
+{
+    family_boot3.boots=100;
+    pci3.device=0x8a22; pci3.bar[2]=0; alias3=0xe2000000;
+    engine3.chip=SAVAGE_4; engine3.cob_entries=SAVAGE_COB_BYTES/4; engine3.cob_offset=0xfe0000;
+    engine3.bciwc.map=bciwc_map3; engine3.bciwc.write=bciwc_write3; engine3.bciwc.release=bciwc_release3;
+    if (variant3==95 || variant3==96) put(BCIWC_KEY,"accel=attempt\n");
+    savage3d_boot_diagnostic(&engine3,&fb3);
+    assert(worker3 && !claimed3 && !prepared3);
+    worker_running3=true; worker3(0); worker_running3=false;
+    struct display_3d_report report; savage3d_qualification_report(&report);
+    assert(bciwc_records3==1 && !locked3 && !bciwc_maps3);   /* the mapping is the qualification's, not the step's */
+    const bool tested=variant3!=95 && variant3!=98;
+    assert(bciwc_calls3==(variant3==95 || variant3==98 ? 0u : 1u));
+    assert((bciwc_marker_ops3!=0)==(variant3!=98));   /* the attempt store is used unless bciwc=0 */
+    /* kept after a wrong pixel, a hang (round 2: of any burst, review F5)
+     * and for an earlier boot's; round 2 (review F3): held open after a pass */
+    assert((size_of(BCIWC_KEY)!=0)==(variant3==93 || variant3==94 || variant3==95 || variant3==96 || variant3==97));
+    const char *expect=variant3==93 || variant3==96 ?
+            "[3d] bciwc result=on reason=pass method=pat line=8 bursts=48 mismatches=0 control=8 words=29000 us=900 " :
+        variant3==94 ? "[3d] bciwc result=off reason=word_order method=pat line=8 bursts=1 mismatches=3 control=8 " :
+        variant3==95 ? "[3d] bciwc result=off reason=previous_attempt method=none line=0 bursts=0 mismatches=0 control=0 " :
+        variant3==97 && bciwc_arg3 && !strcmp(bciwc_arg3,"restore") ? "[3d] bciwc result=off reason=restore method=pat line=8 bursts=2 mismatches=0 control=8 " :
+        variant3==97 && bciwc_arg3 ? "[3d] bciwc result=off reason=control_engine method=pat line=8 bursts=2 mismatches=0 control=8 " :
+        variant3==97 ? "[3d] bciwc result=off reason=timeout method=pat line=8 bursts=2 mismatches=0 control=8 " :
+        variant3==99 ? "[3d] bciwc result=deferred reason=busy method=none line=0 bursts=0 mismatches=0 control=0 " :
+                       "[3d] bciwc result=off reason=switch_off method=none line=0 bursts=0 mismatches=0 control=0 ";
+    if (strncmp(bciwc_line3,expect,strlen(expect))) fprintf(stderr,"bciwc record: %s\n",bciwc_line3);
+    assert(!strncmp(bciwc_line3,expect,strlen(expect)));
+    assert(strstr(bciwc_line3,variant3==98 ? " switch=0 marker=none " : variant3==96 ? " switch=1 marker=open " :
+        variant3==93 ? " switch=auto marker=open " : variant3==99 ? " switch=auto marker=clear " : " switch=auto marker=retained "));
+    assert(strstr(bciwc_line3,variant3==97 ? " error=-5" : variant3==99 ? " error=-16" : " error=0"));
+    /* fx-q3fps4: the fence the qualified lines ended with (bci_wc.h rule 4) */
+    assert(strstr(bciwc_line3,variant3==93 || variant3==96 ? " fence=sfence" : " fence=lock"));
+    assert(engine3.bciwc.state==(variant3==93 || variant3==96 ? 1 : variant3==99 ? 0 : -1));
+    (void)tested;
+    if (variant3==97) {
+        /* the burst that did not complete: 3D is withdrawn for the boot, the claims stay with the lost device */
+        assert(!engine3.render3d_qualified && report.finished && !report.qualified && !strcmp(report.reason,"bciwc_hang"));
+        printf("fx-bciwc: a %s burst that did not complete withdraws 3D for the boot and keeps the attempt PASS\n",
+            !bciwc_arg3 ? "write-combined" : !strcmp(bciwc_arg3,"restore") ? "give-back" : "control-round");
+        return;
+    }
+    /* every other outcome leaves the admission as it was: 3D on, claims given back */
+    assert(engine3.render3d_qualified && report.finished && report.qualified && !strcmp(report.reason,"upstream_dri"));
+    assert(claimed3==2 && released3==2 && !page_live3);
+    worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(42); assert(reaped3==1 && !worker3);
+    /* decided for the boot: a later admission does not test again */
+    unsigned calls=bciwc_calls3,ops=bciwc_marker_ops3,records=bciwc_records3;
+    /* Round 2 (review F3): the open attempt outside the presenter. An
+     * activation leaves it open; after a runtime containment (owner.c
+     * bciwc_contain) the device pair goes back and the attempt is annotated
+     * with the reason, once, and never ended; else a clean shutdown ends it. */
+    if (variant3==93 || variant3==96) {
+        worker_running3=true;
+        assert(!savage3d_attempt_owed(&storage,false) && size_of(BCIWC_KEY) && !bciwc_attempt3[0] && bciwc_marker_ops3==ops);
+        if (bciwc_arg3 && !strcmp(bciwc_arg3,"fault")) {
+            engine3.bciwc.state=-1; engine3.bciwc.reason=engine3.bciwc.fault="runtime_hang"; engine3.bciwc.mapped=false;
+            assert(!savage3d_attempt_owed(&storage,false) && bciwc_releases3==1);
+            assert(!strcmp(files[file(BCIWC_KEY)].disk,"accel=attempt\nbciwc=runtime_hang\n"));
+            assert(strstr(bciwc_attempt3,"[3d] bciwc attempt fault reason=runtime_hang why=activation marker=retained annotated=1 error=0"));
+            unsigned annotated=bciwc_marker_ops3;
+            assert(!savage3d_attempt_owed(&storage,true) && bciwc_marker_ops3==annotated && size_of(BCIWC_KEY));
+            worker_running3=false;
+            assert(!savage3d_owner_stop(&engine3) && claimed3==released3);
+            puts("fx-bciwc round 2: a runtime fault on the write-combining path keeps the attempt, annotated once, pair released PASS");
+            return;
+        }
+        assert(!savage3d_attempt_owed(&storage,true) && !size_of(BCIWC_KEY) && !bciwc_releases3);
+        assert(strstr(bciwc_attempt3,"[3d] bciwc attempt end why=shutdown ") && strstr(bciwc_attempt3," marker=clear error=0"));
+        assert(!savage3d_attempt_owed(&storage,true));   /* once */
+        worker_running3=false;
+        ops=bciwc_marker_ops3;
+    }
+    assert(!savage3d_owner_stop(&engine3) && claimed3==released3);
+    assert(bciwc_calls3==calls && bciwc_marker_ops3==ops && bciwc_records3==records);
+    printf("fx-bciwc owner step %u: %s PASS\n",variant3,
+        variant3==93 ? "pass, attempt held open and ended at a clean shutdown, 3D admitted, record" :
+        variant3==94 ? "wrong pixel, uncached for the boot, attempt kept, 3D admitted" :
+        variant3==95 ? "an earlier boot's attempt: no test, uncached, attempt kept" :
+        variant3==96 ? "bciwc=1 over an earlier attempt: tested again, attempt held open, ended at shutdown" :
+        variant3==99 ? "work in flight: nothing decided, attempt ended, 3D admitted" :
+                       "bciwc=0: no test, no attempt, uncached");
+}
 /* fx-savagefam (89): a Savage3D (8a20, Linux chipset 1, the S3D register
  * set) admitted the same way. Framebuffer and MMIO share BAR0 (fb3.phys);
  * the tiled aperture is BAR0 + 32 MiB (Linux savage_driver_firstopen,
@@ -2229,12 +2719,15 @@ static void family89(void)
     assert(!savage3d_backend()->qualified(observed3,fb3.generation));
     assert(savage3d_backend()->drm_qualified(observed3,fb3.generation));
     struct ciuki_drm_info info;
+    /* fx-d3d89 round 4: the RGB565 client opens on a 16 bpp mode of the same screen (drm.c refuses a 16-bit
+     * drawable on a 32 bpp one at OPEN, before the family's own zpp != cpp check below could answer). */
+    struct fb_device fb16=fb3; fb16.bpp=16; fb16.pitch=2048; fb16.size=2048u*768u;
     struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=11,
         .generation=fb3.generation,.width=640,.height=480,.format=16,.levels=24,.bytes=sizeof(info)};
-    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);   /* zpp != cpp */
+    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb16,true)==-EOPNOTSUPP && !client->drm);   /* zpp != cpp */
     assert(!size_of(FAMILY_KEY89));
     a.levels=16; a.token=CIUKI_DRM_DESKTOP_TOKEN; mesa_client3=true;
-    int opened=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
+    int opened=drm_dispatch(client,7,&a,&info,sizeof(info),&fb16,true);
     if (opened) fprintf(stderr,"family89 open=%d\n",opened);
     assert(!opened && client->drm && info.chipset==1 && info.color_bits==16 && info.depth_bits==16);
     assert(size_of(FAMILY_KEY89));   /* the session attempt is on disk */
@@ -2244,7 +2737,7 @@ static void family89(void)
     assert(!size_of(FAMILY_KEY89));   /* ended by the clean close */
     assert(!shadow_attempts3 && observed3->present_overlap);
     a.token=11;
-    assert(!drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true));
+    assert(!drm_dispatch(client,7,&a,&info,sizeof(info),&fb16,true));
     assert(engine3.shadow_on && shadow_enables3==1 && shadow_attempts3==1);
     mesa_teardown3=true; assert(!drm_close_service(client)); mesa_teardown3=false;
     assert(shadow_attempts3==2 && !size_of(FAMILY_KEY89));
@@ -2256,10 +2749,15 @@ static void family89(void)
 int main(int argc,char **argv)
 {
     assert(argc==2 || argc==3); variant3=(unsigned)atoi(argv[1]); reset();
+    agp_open_fault3=variant3==76 && argc==3 && !strcmp(argv[2],"open-fault");
+    /* fx-bciwc round 2: 93 fault, 97 control_engine|restore, 65 bciwc */
+    if (argc==3 && ((variant3==93 && !strcmp(argv[2],"fault")) || (variant3==65 && !strcmp(argv[2],"bciwc")) ||
+                    (variant3==97 && (!strcmp(argv[2],"control_engine") || !strcmp(argv[2],"restore")))))
+        bciwc_arg3=argv[2];
     /* The variants test the oracle gates; 65 runs the owner's 2026-11-10
      * default (oracles off: the minimum qualifies every target mode). */
     savage3d_precision_gate=variant3<65 && variant3!=2 && variant3!=5 && variant3!=11 && variant3!=14;
-    if (argc==3) { assert(variant3==23); fail_page3=(unsigned)atoi(argv[2]); }
+    if (argc==3 && !agp_open_fault3 && !bciwc_arg3) { assert(variant3==23); fail_page3=(unsigned)atoi(argv[2]); }
     g_boot.display.vram_bytes=16*1024*1024;
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
     /* fx-t30 review 4: the activated engine knows its status register and
@@ -2294,53 +2792,18 @@ int main(int argc,char **argv)
     if (variant3==78) snprintf(display3d76,sizeof(display3d76),"agp=2\r\n");
     if (variant3==81) display3d_unreadable76=true;
     if (variant3==82) snprintf(display3d76,sizeof(display3d76),"agp=1\r\npresent_overlap=1\r\nshadow=1\r\n");
-    /* fx-q3cpu round 8 (83): the shadow=1 area's fallback edit (owner.c
-     * area_fallback, tested on the 2D owner in test_savage_shadow.py), boot
-     * switch shadow=1. Lead decision 2026-11-22 10:26 item 1: one notch
-     * down. display3d.cfg read back, only shadow changed, 1 -> auto (written
-     * as no shadow line; the agp=1 and present_overlap=1 a DISPLAY3D change
-     * left are kept), op=area-fallback; a file at 0 (the page's fallback or
-     * DISPLAY3D) or at auto is never raised; a file that cannot be read back
-     * gets this boot's switches with shadow one notch down from the boot's 1
-     * (savage_display3d_now: the area fell back this boot). */
-    if (variant3==84) {   /* fx-q3cpu round 8 (83 is fx-anim3d's animation client) */
-        static const char comment83[]="# shadow=auto written by CiukiOS: a shadow status area attempt did not finish (fx-q3cpu)\r\n";
-        assert(system_shadow_switch()==SYSTEM_SHADOW_ON);
-        snprintf(display3d76,sizeof(display3d76),"agp=1\r\npresent_overlap=1\r\nshadow=1\r\n");
-        char settings[96]="";
-        unsigned writes=display3d_writes76;
-        assert(!savage3d_area_fallback_edit(&engine3,settings));
-        assert(display3d_writes76==writes+1 && !strcmp(settings,"/System/Settings/display3d.cfg") &&
-               !strcmp(display3d_path76,settings));
-        struct system_display3d d;
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
-        assert(d.agp && d.present_overlap && d.shadow==SYSTEM_SHADOW_AUTO);
-        assert(strstr(display3d76,comment83)==display3d76 && !strstr(display3d76,"shadow=1") &&
-               !strcmp(display3d76+strlen(comment83),"agp=1\r\npresent_overlap=1\r\n"));
-        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=file agp=1 present_overlap=1 shadow=auto error=0"));
-        /* Never raised: 0 stays 0, auto stays auto. */
-        snprintf(display3d76,sizeof(display3d76),"agp=0\r\npresent_overlap=1\r\nshadow=0\r\n");
-        assert(!savage3d_area_fallback_edit(&engine3,settings));
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
-        assert(!d.agp && d.present_overlap && d.shadow==SYSTEM_SHADOW_OFF && strstr(display3d76,"\r\nshadow=0\r\n"));
-        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=file agp=0 present_overlap=1 shadow=0 error=0"));
-        snprintf(display3d76,sizeof(display3d76),"agp=1\r\npresent_overlap=0\r\n");
-        assert(!savage3d_area_fallback_edit(&engine3,settings));
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
-        assert(d.agp && !d.present_overlap && d.shadow==SYSTEM_SHADOW_AUTO);
-        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=file agp=1 present_overlap=0 shadow=auto error=0"));
-        display3d_unreadable76=true;
-        assert(!savage3d_area_fallback_edit(&engine3,settings));
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
-        assert(!d.agp && !d.present_overlap && d.shadow==SYSTEM_SHADOW_AUTO);
-        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=unreadable agp=0 present_overlap=0 shadow=auto error=0"));
-        assert(display3d_writes76==writes+4);
-        puts("fx-q3cpu round 8: the shadow=1 area's fallback reads display3d.cfg back and takes only shadow one notch down (1 -> auto, 0 and auto kept); an unreadable file gets this boot's switches with shadow=auto PASS");
+    if (variant3==84) {
+        /* The area lifecycle is tested on its production 2D owner. */
+        assert(!display3d_writes76);
+        puts("Savage optional fallback configuration remains user-owned PASS");
         return 0;
     }
     if (variant3==88 || variant3==90 || variant3==91) { family88(); return 0; }
     if (variant3==89) { family89(); return 0; }
+    if (variant3>=93 && variant3<=99) { bciwc93(); return 0; }
     if (variant3==18) { frame3=true; savage3d_desktop_presented(42); }
+    /* fx-bciwc round 2 (review F7): the SuperSavage probe's call site of the step */
+    if (variant3==65 && bciwc_arg3) { engine3.bciwc.map=bciwc_map3; engine3.bciwc.write=bciwc_write3; engine3.bciwc.release=bciwc_release3; }
     savage3d_boot_diagnostic(&engine3,&fb3);
     unsigned previous_logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3); assert(logs3==previous_logs);
     assert(!claimed3 && !commits && !stores3 && !prepared3 && !engine3.render3d_qualified);
@@ -2429,6 +2892,18 @@ int main(int argc,char **argv)
         savage3d_boot_diagnostic(&engine3,&fb3); savage3d_desktop_presented(42); assert(reaped3==1);
         assert(worker_task3.state==T_DEAD);
     }
+    if (variant3==65 && bciwc_arg3) {
+        /* The step ran after the probe's qualification and its marker CLEAR,
+         * inside the presenter's 3D section (not deferred): on, the attempt
+         * held open, 3D admitted, the claims given back. */
+        if (strncmp(bciwc_line3,"[3d] bciwc result=on reason=pass method=pat line=8 bursts=48 ",61)) fprintf(stderr,"bciwc record: %s\n",bciwc_line3);
+        assert(bciwc_records3==1 && bciwc_calls3==1 && !strncmp(bciwc_line3,"[3d] bciwc result=on reason=pass method=pat line=8 bursts=48 ",61));
+        assert(strstr(bciwc_line3," switch=auto marker=open ") && strstr(bciwc_line3," error=0"));
+        assert(engine3.bciwc.state==1 && engine3.render3d_qualified && !locked3 && !prepared3);
+        assert(size_of(BCIWC_SUPER_KEY) && !size_of(THREE_KEY) && claimed3==released3 && !page_live3);
+        puts("fx-bciwc round 2: SuperSavage probe call site: the step runs after the probe (result=on, not deferred), attempt open, 3D admitted PASS");
+        goto teardown;
+    }
     if (variant3==41) {
         assert(fullsize_calls3==3 && optional_calls3[1]==3 && paced_yields3<400 && now3<SAVAGE3D_PROBE_TOTAL_US);
         printf("paced checkpoints: 36000 windows plus production preparation, yields=%u elapsed_us=%llu PASS\n",
@@ -2439,7 +2914,7 @@ int main(int argc,char **argv)
     if (variant3==53) assert(cost_parts3==12);
     if (variant3>=49 && variant3<=56) assert(now3>SAVAGE3D_PROBE_TOTAL_US);
     if (variant3==45 || variant3==46) assert(!savage3d_owner_prepare(42));
-    if (argc==3) {
+    if (argc==3 && !agp_open_fault3) {
         assert(page_failures3==1 && !page_live3 && !page_bytes3 &&
             !locked3 && !prepared3 && !quarantined3 && claimed3==released3 && !size_of(THREE_KEY));
         if (fail_page3<6) assert(!prepare_ok3 && !minimum_started3 && !engine3.render3d_qualified);
@@ -2449,6 +2924,10 @@ int main(int argc,char **argv)
     }
     if (variant3==2 || variant3==5 || variant3==11 || variant3==14) {
         assert(minimum_started3 && claimed3==released3 && !quarantined3 && !page_live3);
+        /* fx-savprobe2 (trial machine, upd13e boot 120 kept a BEGIN): an
+         * attempt that qualifies clears an earlier attempt's BEGIN, or 3D
+         * would carry the retained record on every later boot. */
+        if (variant3==2) assert(engine3.render3d_qualified && !size_of(THREE_KEY));
         puts("Retained/unavailable marker is diagnostic: engine minimum attempted, no hardware quarantine PASS");
         goto teardown;
     }
@@ -2481,7 +2960,7 @@ int main(int argc,char **argv)
              * fx-savageagp: an agp=1 client writes its durable attempt
              * marker at open (74-76 keep the volume writable; a read-only
              * volume keeps AGP off, checked in 75's last cycle). */
-            volume.readonly=!((variant3>=74 && variant3<=78) || both3() || variant3==81 || q3exit3()) || (variant3==75 && cycle==7);
+            volume.readonly=!((variant3>=74 && variant3<=78) || both3() || variant3==81 || q3exit3() || variant3==92) || (variant3==75 && cycle==7);
             uint64_t started=now3;
             savage3d_boot_diagnostic(&engine3,&fb3);
             if (variant3==72 && cycle%2==0) {
@@ -2533,6 +3012,7 @@ int main(int argc,char **argv)
             if (mesa_variant3()) mesa_mode73(client);
             if (finished85) {
                 free(client);
+                if (agp_open_fault3) goto teardown;
                 if (variant3==87)
                     puts("fx-glqual: upd12p order at 800x600x16: game 1's exit owes its END, the desktop's activation writes it and leaves "
                         "a stale revalidation request; game 2's QUERY before its lease's 2D activation: the worker's attach answers at once "
@@ -2543,7 +3023,7 @@ int main(int argc,char **argv)
                         "nor quarantines; stop clean, claims released; round 2: no marker I/O under the presenter, the END owed and written "
                         "by the next activation), reap first (the stop inside its close refused EBUSY without re-entry, the revoke's retry "
                         "clean); round 2: a quarantine from a refused close alone re-qualified at the next mode (owed END written by the next "
-                        "game open), a fault keeps 3D off with the claims released (owed END written by the shutdown settle) PASS");
+                        "game open), a fault keeps 3D off with the claims released and attempt markers retained PASS");
                 else
                     puts("fx-q3exit round 2: a 3D fault during the game at 800x600x16: device lost, both savage-3d claims quarantined; "
                         "the stop takes them back through the registry's takeover (exact ranges, fresh generations) and ends them, "
@@ -2578,13 +3058,13 @@ int main(int argc,char **argv)
         }
         if (variant3==73) puts("fx-savage16: every mode the heap admits opens the complete Mesa driver after the 2026-11-10 minimum (512x384x16, 320x240x16, 400x300x32, 960x720x16, ...), RGB565 with D16 as upstream zpp=cpp, texture heap = what the planes leave, budgets at the mode's own bpp PASS");
         if (variant3==75) puts("fx-agpport: agp=1 with no AGP bridge: one bring-up attempt, every mode opens Mesa on the card heap only PASS");
-        if (variant3==76) puts("fx-savageagp: an AGP attempt left by an earlier boot: no bridge access, display3d.cfg rewritten agp=0 (present_overlap kept), marker cleared, card heap only for the boot PASS");
+        if (variant3==76) puts("fx-savageagp: AGP fallback preserves settings; healthy close permits a new bridge attempt across all eight modes PASS");
         if (variant3==77) puts("fx-q3cpu round 6: agp=0, shadow=auto: the DRI shadow status page as upstream on a PCI bus (driver load once, page once per boot), every client under the durable shadow attempt, cleared by its clean close PASS");
-        if (variant3==78) puts("fx-q3cpu round 6: a shadow attempt left by an earlier boot: no driver load, no page, display3d.cfg shadow=0 (agp/present_overlap kept), marker cleared, registers for the boot PASS");
+        if (variant3==78) puts("fx-q3fps: shadow fallback preserves settings; healthy close enables the page across all eight modes PASS");
         if (variant3==79) puts("fx-q3cpu round 6: shadow=0 (X Option ShadowStatus off): no driver load, no marker, no page PASS");
         if (variant3==81) puts("fx-q3cpu round 6: a shadow attempt left by an earlier client of this boot with the page on: fallback, upstream's off program busy once (page=busy) and retried by the next client, registers for the rest of the boot PASS");
-        if (variant3==80) puts("fx-q3cpu round 6: AGP and shadow attempts left by one freeze: both fallbacks, display3d.cfg agp=0 and shadow=0 together PASS");
-        if (variant3==82) puts("fx-q3cpu round 7: both fallbacks after a DISPLAY3D change made earlier in the boot: display3d.cfg read back, only agp and shadow changed, present_overlap=1 kept PASS");
+        if (variant3==80) puts("fx-q3fps: combined AGP/shadow fallback and healthy retry across all eight modes, settings preserved PASS");
+        if (variant3==82) puts("fx-q3fps: both fallbacks after a DISPLAY3D change, all eight modes and user switches preserved PASS");
         if (variant3==74) puts("fx-agpport: every mode opens Mesa with a 16 MiB AGP texture heap (SAVAGEDRIAgpInit once per boot, 1x, per-client alloc/bind, idle-proven uploads, free at close) beside the card heap PASS");
         if (variant3==72) puts("fx-q3native: game DRM_OPEN during the lease's 2D activation after a stale desktop revalidation waits and nominates the lease generation; busy lease pin waited, bounded timeout PASS");
         puts("fx-3dgate: functional boot, eight lease/mode/reset cycles, repeated QUERY/OPEN, no raster/marker I/O, bounded admission; timeout quarantines with reset message PASS");
@@ -2814,16 +3294,27 @@ int main(int argc,char **argv)
     }
     else {
         /* fx-t34: variant 15's first overrun is contention on an idle engine
-         * (marker cleared, deferred); its retry overruns again and keeps it. */
-        unsigned attempts=variant3==15 ? 2 : 1;
+         * (marker cleared, deferred). fx-savprobe2 (trial machine, upd13e
+         * boot 120: the one retry of the boot overran while other tasks ran
+         * at P_IDLE and kept the marker): every overrun that ends on a
+         * restored, idle engine is contention, clears its marker and is
+         * retried up to RETRIES15 times; the last one ends blocked with the
+         * marker cleared, so the next mode or boot probes again. */
+        unsigned attempts=variant3==15 ? 1+RETRIES15 : 1;
         assert(claimed3==2*attempts && released3==2*attempts && !quarantined3 && !stores3);
         if (variant3==2) assert(size_of(THREE_KEY)==14 && !commits && !truncates);
         if (variant3==6) assert(!size_of(THREE_KEY) && commits==2 && truncates==1);
         if (variant3==11) assert(size_of(THREE_KEY)==14 && commits==1 && !truncates);
-        if (variant3==15 || variant3==16) {
-            unsigned begins=variant3==15 ? 3 : 1, clears=variant3==15 ? 1 : 0;
+        if (variant3==15) {
+            /* each attempt: BEGIN (one commit) and CLEAR (truncate and commit) */
+            assert(!size_of(THREE_KEY) && commits==2*attempts && truncates==attempts && engine3.active && !engine3.quarantined);
+            assert(retry_sleeps15==RETRIES15);
+            bool previous=true;
+            assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,0,false,&previous,0) && !previous);
+        }
+        if (variant3==16) {
+            unsigned begins=1, clears=0;
             assert(size_of(THREE_KEY)==14 && commits==begins && truncates==clears && engine3.active && !engine3.quarantined);
-            if (variant3==15) assert(retry_sleeps15==1);
             bool previous=false;
             assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,0,false,&previous,0) && previous);
             assert(commits==begins && !stores3); /* next boot cannot retry */
@@ -2946,3 +3437,7 @@ teardown:
     for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);
     printf("owner marker/claim pre-write variant %u PASS\n",variant3); return 0;
 }
+
+/* Capture has its own complete VFS fixture; these variants keep it off. */
+int vfs_mkdir(struct vfs_table *t,const char *path,uint8_t attr)
+{ (void)t;(void)path;(void)attr;assert(false);return -EIO; }

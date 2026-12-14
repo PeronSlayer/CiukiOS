@@ -18,6 +18,7 @@
 #pragma weak bootstat_update_get
 #pragma weak hangdiag_previous
 #pragma weak blackbox_replay
+#include "attempt_recovery.h"
 
 /* One persistence worker/diagnostic at a time; never put a VFS table on the
  * kernel stack. A yielding filesystem call cannot re-enter this table. */
@@ -61,6 +62,44 @@ static int marker_write(const char *path, const char *data, size_t size, bool cl
     if (!err) err=vfs_commit(attempt_table,fd);
     int closed=vfs_close(attempt_table,fd);
     return err ? err : closed;
+}
+/* A quarantine can annotate a marker even when its log tail was lost.
+ * Only a BEGIN and its optional legacy identity fields evidence use alone. Unknown,
+ * diagnostic and malformed payloads keep the existing containment policy. */
+static int marker_resettable(const char *path, uint32_t size, bool *plain)
+{
+    *plain=false;
+    char bytes[256];
+    if (!size || size>sizeof(bytes)) return 0;
+    int fd=vfs_open(attempt_table,path,VFS_READ,VFS_DENY_ALL,0);
+    if (fd<0) return fd;
+    size_t done=0;
+    int err=vfs_read(attempt_table,fd,bytes,size,&done);
+    if (!err && done!=size) err=-FS_EIO;
+    int closed=vfs_close(attempt_table,fd);
+    if (!err) err=closed;
+    if (err) return err;
+    bool begin=false, driver=false, pci=false;
+    for (size_t at=0;at<size;) {
+        size_t end=at;
+        while (end<size && bytes[end]!='\n') end++;
+        if (end==size) return 0;
+        const char *line=bytes+at;
+        size_t n=end-at;
+        if (n==13 && !memcmp(line,"accel=attempt",13) && !begin) begin=true;
+        else if (n>7 && n<=22 && !memcmp(line,"driver=",7) && !driver) {
+            for (size_t i=7;i<n;i++) if (!((line[i]>='a' && line[i]<='z') ||
+                (line[i]>='0' && line[i]<='9') || line[i]=='-' || line[i]=='_')) return 0;
+            driver=true;
+        } else if (n==13 && !memcmp(line,"pci=",4) && line[8]==':' && !pci) {
+            for (size_t i=4;i<n;i++) if (i!=8 && !((line[i]>='0' && line[i]<='9') ||
+                (line[i]>='a' && line[i]<='f') || (line[i]>='A' && line[i]<='F'))) return 0;
+            pci=true;
+        } else return 0;
+        at=end+1;
+    }
+    *plain=begin;
+    return err;
 }
 
 /* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 3): every attempt
@@ -136,7 +175,17 @@ int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
     if (!clear && !diagnostic) {
         struct fat_entry entry;
         err=vfs_stat(attempt_table,path,&entry);
-        if (!err && entry.size) { *previous=true; goto out; }
+        if (!err && entry.size) {
+            if (path_open(path) || !display_reset_retry(true)) { *previous=true; goto out; }
+            bool plain=false;
+            err=marker_resettable(path,entry.size,&plain);
+            if (err) goto out;
+            if (!plain) { *previous=true; goto out; }
+            if (vfs->volumes[2]->readonly) { err=-FS_EROFS; goto out; }
+            err=marker_write(path,0,0,true);
+            if (err) goto out;
+            klog("[accel] attempt recovery driver=%s pci=%04x:%04x decision=retry reason=reset_without_display_fault",id,vendor,device);
+        }
         if (err && err!=-FS_ENOENT) goto out;
         if (legacy_leaf) {
             err=vfs_stat(attempt_table,legacy_path,&entry);
@@ -423,18 +472,36 @@ static int asd_evaluate(struct vfs *vfs, const struct display_driver *d, const s
     char record_path[80];
     if (asd_path(record_path,d->id,p->vendor,p->device)) return -EINVAL;
     unsigned left=0;
+    bool plain=true;
     for (unsigned i=0; i<count; i++) {
         uint32_t size;
         if ((preserved & (1u<<i)) || begun_this_boot(paths[i])) continue;
         int err=attempt_size(paths[i],&size);
         if (err) return err;
-        if (size) left |= 1u<<i;
+        if (size) {
+            left |= 1u<<i;
+            if (display_reset_retry(session)) {
+                bool resettable=false;
+                err=marker_resettable(paths[i],size,&resettable);
+                if (err) return err;
+                plain &= resettable;
+            }
+        }
     }
     struct asd_record r;
     int err=asd_read(record_path,&r);
     if (err) return err;
     bool readonly=vfs->volumes[2]->readonly;
     unsigned cleared=0;
+    if (left && plain && !readonly && display_reset_retry(session)) {
+        /* Retire a held history before its leftovers. A cut in the reverse
+         * order could leave a held session with no marker to re-arm. */
+        if ((err=asd_clear(record_path)) || (err=asd_rearm(paths,count,left,&cleared))) return err;
+        klog("[accel] attempt recovery driver=%s pci=%04x:%04x decision=retry reason=reset_without_display_fault cleared=%u",
+            d->id,p->vendor,p->device,cleared);
+        r=(struct asd_record){0};
+        left=0;
+    }
     switch (kattempt_classify(&r,left!=0,session,readonly,boot->boots)) {
     case KATTEMPT_RESUME: {
         /* A cut stopped the re-arm after the count reached disk. */

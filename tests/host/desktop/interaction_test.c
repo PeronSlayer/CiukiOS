@@ -70,6 +70,18 @@ static void frame_matches(void)
     desk_composite(&d,(struct desk_box){0,0,800,600});
     assert(!memcmp(saved,d.pixels,800*600*4)); free(saved);
 }
+static void motion_prepare(void);
+static void motion_sample(const char *name)
+{
+    /* fx-u13integ2 / fx-u13anim: preparation precedes playback. Drive
+     * actual compositor turns, retaining the one-position-per-tick check. */
+    assert(d.animation.active);
+    motion_prepare();
+    assert(d.now_ns<=d.animation.started+75000000);
+    d.now_ns=d.animation.started+75000000;desk_heartbeat(&d,d.now_ns);
+    assert(d.animation.active && d.animation.step>=1);
+    save(name);
+}
 static void clean(void)
 {
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
@@ -95,6 +107,28 @@ static int window_new(int channel,int surface,unsigned pid)
     uint32_t *p=(uint32_t *)d.clients[i].pixels;
     for (unsigned y=0;y<240;y++) for (unsigned x=0;x<320;x++) p[y*320+x]=0x284052u+((x/8+y/8)%2)*0x527282u;
     return i;
+}
+/* u13anim starts playback after compositor preparation, as the real loop
+ * presents it. Drive those phases before taking a timed motion snapshot. */
+static void motion_prepare(void)
+{
+    for (unsigned n=0; d.animation.active && d.animation.hold.preparing; n++) {
+        assert(n<128);
+        assert(!desk_redraw(&d));
+        /* A clockless host redraw makes preparation ready at now_ns. The
+         * first tick adopts that origin; it must not consume playback. */
+        if (d.animation.hold.preparing!=3) d.now_ns+=DESK_FRAME_NS;
+        desk_heartbeat(&d,d.now_ns);
+    }
+}
+static void motion_settle(void)
+{
+    for (unsigned n=0; d.animation.active || d.animation.hold.active; n++) {
+        assert(n<128);
+        d.now_ns+=DESK_FRAME_NS;
+        desk_heartbeat(&d,d.now_ns);
+        assert(!desk_redraw(&d));
+    }
 }
 static void geometry(void)
 {
@@ -184,11 +218,11 @@ static void geometry(void)
      * hold needs the screen it keeps). Maximise and restore show the window
      * at its new state only when the bands arrive: the outline frames show the
      * old screen under the bands. */
-    desk_zoom(&d,i); d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("maximize-outline");
-    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); frame_matches(); desk_zoom(&d,i);
-    frame_matches(); desk_minimize(&d,i); d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("minimize-outline");
-    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); frame_matches(); desk_minimize(&d,i);
-    d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("restore-outline");
+    desk_zoom(&d,i); motion_sample("maximize-outline");
+    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); motion_settle(); frame_matches(); desk_zoom(&d,i);
+    frame_matches(); desk_minimize(&d,i); motion_sample("minimize-outline");
+    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); motion_settle(); frame_matches(); desk_minimize(&d,i);
+    motion_sample("restore-outline");
 #ifdef DESK_CURSOR_API
     assert(d.animation.active && d.animation.step>=1);   /* fx-deskmotion: one position per tick */
     frame_matches();

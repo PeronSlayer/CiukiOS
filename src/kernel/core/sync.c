@@ -662,7 +662,7 @@ bool ktime_elapsed_us(uint64_t start, uint32_t us)
     return g_cpu_tsc && g_tsc_per_ms && ktime_cycles() - start >= us_cycles(us);
 }
 
-int udelay(uint32_t us)
+__attribute__((noinline)) int udelay(uint32_t us)
 {
     if (us > 1000 || (!(read_eflags() & 0x200) && us > 50))
         return -EINVAL;
@@ -670,12 +670,16 @@ int udelay(uint32_t us)
         return 0;
     if (!g_cpu_tsc || !g_tsc_per_ms)
         return -ENOSYS;
+    struct task *task = g_current;
+    uint32_t previous = task ? task->delay_caller : 0;
+    if (task) task->delay_caller = (uint32_t)(uintptr_t)__builtin_return_address(0);
     uint64_t start = ktime_cycles(), cycles = us_cycles(us);
+    int result = -EFAULT;
     /* A broken clock must not turn pacing into an infinite port-I/O wait. */
     for (unsigned n = 0; n < 1000000; n++)
-        if (ktime_cycles() - start >= cycles)
-            return 0;
-    return -EFAULT;
+        if (ktime_cycles() - start >= cycles) { result = 0; break; }
+    if (task) task->delay_caller = previous;
+    return result;
 }
 
 gen_t gen_alloc(void)
@@ -732,7 +736,17 @@ static bool wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t 
     while (!(ready = cond(arg)) && (d == UINT64_MAX || !deadline_passed(d))) {
         if (q->owner) {
             w.donating = !donation_cycle(w.task, q->owner);
-            if (!w.donating) donation_cycle_record(w.task,q->owner);
+            if (!w.donating) {
+                bool first = !cycle_recorded || g_ticks-cycle_record_tick>=1000;
+                donation_cycle_record(w.task,q->owner);
+                /* fx-e500boot: a task waiting on a queue it owns can only be
+                 * released by itself. The cycle record names two numbers; this
+                 * one names the wait (the caller of the public wait and its
+                 * HT_WAIT_* class), under the same one-per-second limit. */
+                if (first && q->owner == w.task)
+                    klog("[sched] self_wait task=%s#%u site=%08lx kind=%u", w.task->name, w.task->id,
+                         (unsigned long)site, kind);
+            }
             w.task->waiting_on = w.donating ? q : 0;
             donor_add(&w.donor, w.task, w.donating ? q->owner : 0);
             donation_update(q->owner);

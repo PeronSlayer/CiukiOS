@@ -74,7 +74,11 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
         case W32_LOADER: status=w32_loader_call(self,(void *)record);break;
         case W32_WORD: {
             struct ciuki_w32_word_args *a=(void *)record;
+            extern void w32_paint_wait_detail(struct proc_thread *,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint64_t,uint64_t) __attribute__((weak));
+            uint64_t start=g_ticks,blocked=self->task->blocked_ticks;
             int result=a->wake?proc_wake_word(a->address,UINT32_MAX):proc_wait_word(a->address,a->expected,0,CLOCK_MONOTONIC);
+            if (!a->wake && w32_paint_wait_detail)
+                w32_paint_wait_detail(self,W32_WORD,a->address,0,0,a->expected,start,blocked);
             status=result<0 && result!=-EAGAIN && result!=-EINTR ? w32_status(result):0;
             break;
         }
@@ -138,7 +142,7 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
             struct ciuki_w32_diagnostic *a = (void *)record;
             a->pid = self->process->pid; a->tid = self->tid;
             uint32_t enabled=0;
-            if (a->kind != CIUKI_W32_DIAG_UI && play_runtime_diagnostic && play_runtime_diagnostic(self->process,(const char *)a->payload,&enabled)) {
+            if (a->kind != CIUKI_W32_DIAG_UI && a->kind != CIUKI_W32_DIAG_TRACE && play_runtime_diagnostic && play_runtime_diagnostic(self->process,(const char *)a->payload,&enabled)) {
                 a->tid=enabled ? PLAY_QUERY_REPLY : 0u; /* private query, zero PID/TID on input */
                 break;
             }
@@ -177,6 +181,8 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
     uint64_t start, uint64_t end, uint64_t blocked, uint32_t operation, uint32_t action)
 {
     uint64_t elapsed=end-start;
+    extern void w32_paint_blocked(struct proc_thread *,uint32_t,uint32_t,uint64_t) __attribute__((weak));
+    if (w32_paint_blocked) w32_paint_blocked(thread,operation,action,task->blocked_ticks-blocked);
     if (lease_perf_syscall) lease_perf_syscall(thread->process->pid,elapsed,operation,action);
     if (end-task->w32_slow_window>=2000) {
         if (task->w32_slow_suppressed)
@@ -271,6 +277,8 @@ void w32_activity_tick(struct task *task)
 }
 void w32_activity_poll(void)
 {
+    extern void w32_file_load_poll(void) __attribute__((weak));
+    if (w32_file_load_poll) w32_file_load_poll();
     for (unsigned n=0;n<W32_ACTIVITY_CAPACITY;n++) {
         uint32_t flags=irq_save();
         if (!w32_activity_count) { irq_restore(flags); break; }

@@ -40,6 +40,7 @@ import acceptance
 import acceptance_selftest
 import dos_games
 import quiesce
+import setup_cd
 import fault_arm
 from mount_fixtures import place_marker, WriteGate, classify_crash_checker, check_crash_files, check_recovered_fixture
 
@@ -1251,6 +1252,7 @@ def case_kind(case):
     """
     kind = case.get('kind')
     if kind is None and case.get('probe') != NORMAL_BOOT_KIND:return 'probe'
+    if kind == setup_cd.KIND:return setup_cd.validate_case(case)
     if kind == acceptance.KIND:
         # fx-accept: a normal boot driven like a user, judged on serial lines.
         if '_dos_gameplay' in case:
@@ -1900,7 +1902,7 @@ def browser_case(case):
     return 'browser_download' in case or case.get('probe')=='browser' and str(case.get('selector','')).startswith('f6:browser ')
 
 
-def qemu_args(executable,profile,case,run_id,overlay,firmware):
+def qemu_args(executable,profile,case,run_id,overlay,firmware,root=ROOT):
     if 'loader_options' in case:raise res.Refusal('loader_options are unsupported; use the selector')
     try:https_fixture.validate_certificate_case(case)
     except ValueError as e:raise res.Refusal(str(e)) from e
@@ -1908,7 +1910,7 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
     serial_patterns(case.get('expected',{}))
     requested=None
     accept=case_kind(case)==acceptance.KIND
-    normal=(case_kind(case)==NORMAL_BOOT_KIND or accept) and 'browser_download' not in case
+    normal=(case_kind(case) in (NORMAL_BOOT_KIND,setup_cd.KIND) or accept) and 'browser_download' not in case
     if normal:
         # No fw_cfg item and no BOOT.CFG probe line: the loader menu times out
         # into a normal boot, as on a physical PC. A profile platform override
@@ -2058,6 +2060,7 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
             args+=['-drive',f'file=fixture-{index}.iso,format=raw,if=none,readonly=on,id=ciuki-optical',
                    '-device','ide-cd,drive=ciuki-optical,bus=ide.1,unit=1']
     if accept:args+=acceptance.qemu_args(case)
+    if case_kind(case)==setup_cd.KIND:args+=setup_cd.optical_args(case,root)
     if case.get('crash_cut'):args=['stdbuf','-oL',*args]
     return args,request
 
@@ -2115,6 +2118,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     if 'lan_fixture' in case and lan_sync is None:
         raise res.Refusal('authored LAN guest requires the group runner')
     case=json.loads(json.dumps(case))
+    if case_kind(case)==setup_cd.KIND and image.resolve()!=(root/case['iso']).resolve():
+        raise res.Refusal('Setup evidence must identify the canonical boot ISO')
     host=host or Host();runs=root/'build/test-runs';res.check_budget(runs)
     memory=host.preflight(runs)
     run_id=case.get('_run_id') or secrets.token_hex(4)
@@ -2136,7 +2141,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                                                  certificate=case.get('browser_certificate','trusted')).start()
         case={**case,'_browser_ports':(fixture_server.http_port,fixture_server.https_port)}
     try:
-        args,request=qemu_args(executable,profile,case,run_id,overlay,firmware)
+        args,request=qemu_args(executable,profile,case,run_id,overlay,firmware,root=root)
     except BaseException:
         if fixture_server:fixture_server.stop()
         raise
@@ -2168,24 +2173,30 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                   checkers=[],durability_observations=[],patch_manifest=[],marker_manifest=[],digests=[])
     result['operator_confirmation'] = False
     result['operator_confirmation_required'] = case.get('operator_confirmation',False)
-    normal=case_kind(case)==NORMAL_BOOT_KIND
+    setup=case_kind(case)==setup_cd.KIND
+    normal=case_kind(case)==NORMAL_BOOT_KIND or setup
     accept=case_kind(case)==acceptance.KIND;accept_session=None
     win32=case_kind(case) in win32_runner.KINDS;session=None
     # Probe and sweep cases are judged on CIUKI_TEST records; a normal boot on
     # serial milestones and a screendump, with no test request at all.
     result['evidence_kind']=NORMAL_BOOT_KIND if normal else acceptance.KIND if accept else 'ciuki-test-records'
     if win32:result['win32']={'tier':win32_runner.KINDS[case['kind']],'workload':case['win32']['workload'],'scene':case['win32']['scene'],'verdict':None}
+    if setup:result['evidence_kind']=setup_cd.KIND
     if normal:
         result['normal_boot']={'fw_cfg_request':None,'ciuki_test_records_required':False,
                                'settle_seconds':case['expected']['settle_seconds'],
                                'milestones_required':[name for name,_ in NORMAL_BOOT_MILESTONES],
                                'negative_kinds':sorted({name for name,_ in NORMAL_BOOT_NEGATIVE}|{'repeated_milestone'})}
+        if setup:
+            result['normal_boot']['milestones_required']=case['expected']['serial_contains']
+            result['normal_boot']['negative_kinds']=case['expected']['serial_absent']+['CIUKI_TEST ']
         # The case timeout runs from the loader's source selection.
         result['timeout'].update(basis='loader_source',loader_seconds=NORMAL_BOOT_LOADER_SECONDS,phase='loader')
     directory.mkdir(parents=True,exist_ok=False)
     launched=None
     dos_capture=None
     process=qmp=cgroup=None;parser=(SweepParser if case.get('sweep') else NormalBootParser if normal else Parser)(run_id,case['probe']);fd=None;dirfd=None;logs=[]
+    if setup:parser=setup_cd.Parser(run_id,case['probe'],case['expected'])
     if accept:
         if '_dos_gameplay' in case:
             import dos_gameplay
@@ -2242,7 +2253,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if request != 'f3:title run='+run_id+' title='+title['id']:raise res.Refusal('selector/title mismatch')
             dos_titles.ready(title,json.loads((ROOT/'config/dos-titles.json').read_text()),case['fixtures'][0].get('calibrate',False))
         if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed before fixture staging')
-        if shared_overlay is None:
+        if setup:
+            if shared_overlay is not None:raise res.Refusal('Setup cannot share an overlay')
+            subprocess.run([qemu_img,'create','-f','qcow2',str(overlay),str(case['blank_disk_bytes'])],
+                           check=True,stdout=subprocess.DEVNULL,timeout=10)
+            result['blank_disk']={'index':0,'virtual_size':case['blank_disk_bytes'],'sha256_before':setup_cd.zero_sha(case['blank_disk_bytes'])}
+        elif shared_overlay is None:
             subprocess.run([qemu_img,'create','-f','qcow2','-b',str(image),'-F','raw',str(overlay)],check=True,stdout=subprocess.DEVNULL,timeout=10)
         blkdebug_config(case,overlay.parent)
         if case.get('patches'):
@@ -2402,6 +2418,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             res.check_budget(runs)
             ready,_,_=select.select([fd,process.stdout.fileno()],[],[],.025)
             for source in ready:collect(source)
+            if setup and qmp:parser.select_menu(qmp)
             if normal and result['timeout']['phase']=='loader' and 'loader_source' in parser.milestones:
                 # NORMAL_BOOT_LOADER_SECONDS: the case budget starts here.
                 loader_after=parser.milestones['loader_source']['host_elapsed_seconds']
@@ -2487,7 +2504,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         qmp.command('screendump',{'filename':str(normal_shot)})
                         while select.select([fd],[],[],0)[0]:collect(fd)
                         parser.check(case['expected'])
-                        result['screen']=observe_normal_boot_screen(normal_shot,case['expected'].get('screen',{}))
+                        result['screen']=(setup_cd.observe_screen(normal_shot,case['expected']['screen'],root,read_ppm) if setup else
+                                          observe_normal_boot_screen(normal_shot,case['expected'].get('screen',{})))
                         result['normal_boot']['screendump_after_seconds']=round(time.monotonic()-launched,3)
                         if result['screen']['failures']:
                             raise EvidenceError('normal-boot screen heuristic failed: '+', '.join(result['screen']['failures']))
@@ -2809,6 +2827,13 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         sectors=sorted({result['marker_manifest'][0]['sector'],*result['cut_point']['durable_sectors']})
                     else:sectors=extent['sectors']
                     result['crash_overlay']=[{'lba':lba,**host.sector_digest(overlay,directory,lba,1,'qcow2')} for lba in sectors]
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
+                result['outcome']='fail';result['reason']=str(e)
+        if setup and overlay.is_file():
+            try:
+                if not result['cleanup']['clean']:raise EvidenceError('Setup disk check requires verified teardown')
+                result['blank_disk']=setup_cd.verify_disk(host,overlay,directory,case['blank_disk_bytes'],qemu_img,sha)
+                if not result['blank_disk']['unchanged']:raise EvidenceError('Setup changed the blank destination disk')
             except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
                 result['outcome']='fail';result['reason']=str(e)
         if case.get('audio_expectations') and result['outcome'] == 'pass':
@@ -3197,8 +3222,8 @@ def select_cases(suite, identities):
     if not identities:
         return suite
     # fx-accept: any case of an acceptance suite (acc-t23) may be run alone.
-    if not suite.get('acceptance') and any(c.get('kind') not in win32_runner.KINDS for c in suite['cases'] if not c.get('_smoke')):
-        raise res.Refusal('--case currently supports only Win32 acceptance tiers and acceptance suites')
+    if not suite.get('acceptance') and any(c.get('kind') not in (*win32_runner.KINDS,setup_cd.KIND) for c in suite['cases'] if not c.get('_smoke')):
+        raise res.Refusal('--case currently supports only Win32 acceptance tiers, acceptance suites and real Setup')
     missing = set(identities) - {c.get('id') for c in suite['cases']}
     if missing:
         raise res.Refusal('unknown suite case: ' + ', '.join(sorted(missing)))
@@ -3292,6 +3317,9 @@ def main(argv=None):
                 if case.get('selector','').startswith(('f1:','f2:','f3:','f4:','f5:','f6:')) and profile.get('icount')!='shift=1,sleep=on':raise res.Refusal('F1/F2/F3/F4/F5/F6 evidence requires pinned icount profile')
                 if options.suite!='f0-smoke' and profile['accelerator']!='tcg' and not case.get('_smoke'):raise res.Refusal('CPU correctness evidence requires TCG')
                 case_image=image
+                if case_kind(case)==setup_cd.KIND:
+                    case_image=(ROOT/case['iso']).resolve()
+                    if not case_image.is_file():raise res.Refusal('canonical Setup ISO missing')
                 if accept_suite and case.get('base_image'):
                     # fx-hlacc3: a case that starts from its own disk image (acc-hl-play:
                     # Half-Life installed); absent, the case is not run.

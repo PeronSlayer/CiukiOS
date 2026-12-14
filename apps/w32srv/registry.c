@@ -294,10 +294,12 @@ uint32_t wr_tick(struct wr_server *s, uint64_t now)
     return d;
 }
 static void collect_deleted(struct wr_server *);
+static void pc_exit(struct wr_server *, uint32_t pid);
 uint32_t wr_exit(struct wr_server *s, uint32_t pid)
 {
     wc_exit(s,pid);
     if (s->profile_owner==pid) s->profile_owner=0;
+    pc_exit(s,pid);
     if (s->shell_exit) s->shell_exit(s->shell, pid);
     /* A requester that dies before the desktop consumes its request still
      * ends the session: Windows proceeds once ExitWindowsEx has returned,
@@ -354,6 +356,16 @@ static int reserved_subtree(struct wr_server *s,struct wr_key *k)
     for(unsigned l=0;l<2;l++)
         for(struct wr_key *x=l?stash_of(s,k):s->keys;x;x=x->next)
             if(!x->deleted&&wr_reserved_key(x)&&descendant(x,k))return 1;
+    return 0;
+}
+/* fx-safedisc round 2 (D3): a key holding a volatile key below it (the
+ * Configuration Manager keys hardware.inc publishes under HKLM\Enum) is not
+ * deleted: the published keys are read-only for every caller, and deleting
+ * an ancestor would delete them. */
+static int volatile_subtree(struct wr_server *s,struct wr_key *k)
+{
+    for(struct wr_key *x=s->keys;x;x=x->next)
+        if(!x->deleted&&!WR_PERSISTENT(x->hive)&&x!=k&&descendant(x,k))return 1;
     return 0;
 }
 uint32_t wr_key_policy(struct wr_server *s,struct wr_key *k,uint32_t access)
@@ -523,6 +535,7 @@ static uint32_t shutdown_call(struct wr_server *s, uint32_t pid, const struct w3
     if (a->index < W32R_SHUTDOWN_STATUS || a->index > W32R_SHUTDOWN_END) return 87;
     return s->shell_call ? s->shell_call(s->shell, pid, a, path, "", r, bytes, cap) : 120;
 }
+#include "printconn.inc"   /* fx-pointprint c19: the winspool relay */
 #include "hive.inc"   /* fx-xf5: W32R_HIVE (RegLoadKey/RegUnLoadKey/RegSaveKey/RegReplaceKey) */
 uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_t n, void *output, size_t cap, size_t *used)
 {
@@ -602,6 +615,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         r.error = s->shell_call ? s->shell_call(s->shell, pid, &a, path, name, &r, bytes, cap - sizeof(r)) : 120;
         goto done;
     }
+    if (a.op == W32R_PRINT_CONNECT) { r.error = pc_call(s, pid, &a, path, name, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op == W32R_SHUTDOWN) { r.error = shutdown_call(s, pid, &a, path, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op == W32R_HIVE) { r.error = *name ? 87 : wr_hive_call(s, pid, &a, path, data, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op >= W32R_ATOM_ADD) {
@@ -623,10 +637,18 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
      * take the parent with get_hkey_obj(handle, 0)); Windows 9x checks
      * nothing. wr_key_policy still decides every new or opened key for the
      * subject. Wine's MSI walks Registry-table paths one component at a time
-     * with KEY_QUERY_VALUE|KEY_SET_VALUE handles (dlls/msi/action.c open_key). */
+     * with KEY_QUERY_VALUE|KEY_SET_VALUE handles (dlls/msi/action.c open_key).
+     * fx-oopcom: the same holds for deleting a named subkey. Wine 10.0
+     * kernelbase RegDeleteKeyExW opens the subkey with DELETE and calls
+     * NtDeleteKey on that new handle (server/registry.c delete_key checks
+     * DELETE on it), so DELETE is checked on the target below, never on the
+     * parent handle. Wine's UnRegisterTypeLib deletes "0\\win32", "0",
+     * "FLAGS" and "HELPDIR" through a KEY_READ|KEY_WRITE handle; it used to
+     * get 5 here and left the TypeLib tree behind. An empty name is
+     * NtDeleteKey on the handle itself and still needs DELETE on it. */
     uint32_t required = a.op == W32R_SET || a.op == W32R_DELETE_VALUE ? 2 :
                         a.op == W32R_QUERY || a.op == W32R_ENUM_VALUE || a.op == W32R_INFO ? 1 :
-                        a.op == W32R_ENUM_KEY ? 8 : a.op == W32R_DELETE_KEY ? 0x10000 : 0;
+                        a.op == W32R_ENUM_KEY ? 8 : a.op == W32R_DELETE_KEY ? (*path ? 0 : 0x10000) : 0;
     if (a.op == W32R_CLOSE) {
         if (a.key & 0x80000000u) { r.error = resolve(s, pid, a.key, 0, &k); goto done; }
         struct wr_handle **at = &s->handles;
@@ -636,7 +658,22 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         goto done;
     }
     r.error = resolve(s, pid, a.key, required, &k); if (r.error) goto done;
-    if(s->secured&&k==s->roots[1]&&a.op!=W32R_OPEN&&a.op!=W32R_CREATE&&required&~0x20019u){r.error=5;goto done;}
+    /* fx-followups8 (fx-oopcom finding 4): a name made only of separators names no subkey. Wine 10.0 opens it
+     * relative to the handle and server/object.c lookup_named_object refuses a path that starts with a backslash
+     * under a root (STATUS_OBJECT_PATH_SYNTAX_BAD, ERROR_BAD_PATHNAME 161): nothing is deleted. Before, walk()
+     * skipped the one separator and "\\" was the handle's own key, deleted without DELETE on the handle, and
+     * a root constant (HKEY_LOCAL_MACHINE, HKEY_CLASSES_ROOT) was wiped in the normal mode. The only exception is
+     * Wine's: kernelbase RegOpenKeyExW drops one leading backslash for HKEY_CLASSES_ROOT, which makes "\\" the
+     * empty name, a predefined key that is never deleted (5, as for the empty name below). */
+    if (a.op == W32R_DELETE_KEY && *path) {
+        const char *rest = path;
+        while (*rest == '\\') rest++;
+        if (!*rest) {
+            r.error = a.key == 0x80000000u && path[0] == '\\' && !path[1] ? 5 : 161;
+            goto done;
+        }
+    }
+    if(s->secured&&k==s->roots[1]&&a.op!=W32R_OPEN&&a.op!=W32R_CREATE&&(required&~0x20019u||a.op==W32R_DELETE_KEY)){r.error=5;goto done;}
     if((s->secured ? !wr_administrator(s) : pid!=s->compat_writer_pid) &&
        (a.op==W32R_CREATE||a.op==W32R_SET||a.op==W32R_DELETE_VALUE||a.op==W32R_DELETE_KEY)&&
        compat_protected(s,k,(a.op==W32R_CREATE||a.op==W32R_DELETE_KEY)?path:"",a.op==W32R_DELETE_KEY)){
@@ -675,6 +712,11 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
          * handle opened on the key a root names) is never deleted. */
         if ((!*path && ((a.key & 0x80000000u) || predefined(s, k))) || !WR_PERSISTENT(k->hive)) { r.error = 5; goto done; }
         uint32_t d; r.error = walk(s, k, path, 0, &k, &d); if (r.error) goto done;
+        r.error = wr_key_policy(s, k, 0x10000); if (r.error) goto done;   /* DELETE on the target */
+        /* fx-safedisc round 2 (D3): a volatile key, or a key above one, is
+         * the system's (every mode; the secured policy already refuses the
+         * volatile target itself) */
+        if(!WR_PERSISTENT(k->hive)||volatile_subtree(s,k)){r.error=5;goto done;}
         if(s->secured&&predefined(s,k)){r.error=5;goto done;}
         /* fx-instacc round 6: never the broker's subtree, nor an ancestor holding it */
         if(reserved_subtree(s,k)){r.error=5;goto done;}

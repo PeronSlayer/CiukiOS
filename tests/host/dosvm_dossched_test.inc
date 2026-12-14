@@ -58,10 +58,10 @@ static void test_dossched_sb(void)
         CHECK(v->audio.sb.irq_entry_pending && g_need_resched);
         /* A higher-priority timer request must not hide the DSP wake;
          * the guest's PIC still decides which handler runs first. */
-        v->monitor.pic[0].irr |= 1; v->monitor.pic[0].imr = 0x7E;
+        v->monitor.pic[0].irr |= 1; v->monitor.pic[0].imr = 0xDE;
         CHECK(dosvm_task_audio_irq() == v->task);
         CHECK(!dosvm_task_audio_irq()); /* one boost, including guest CLI */
-        v->monitor.pic[0].irr &= ~1u; v->monitor.pic[0].imr = 0x7F;
+        v->monitor.pic[0].irr &= ~1u; v->monitor.pic[0].imr = 0xDF;
         uint64_t backlog = v->audio.sb.irq_backlog_us;
         unsigned delay = delays[i % ARRAY_SIZE(delays)]; fake_tsc += delay;
         unsigned expected = delay + (unsigned)backlog;

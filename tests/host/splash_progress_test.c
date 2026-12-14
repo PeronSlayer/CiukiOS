@@ -274,6 +274,30 @@ static void after_handover_nothing_draws(void)
     free(handed);
 }
 
+static void setup_wake_before_handover(void)
+{
+    screen(1024, 768, 32, true, 800);
+    console_splash_phase(SPLASH_PHASE_SUPERVISOR);
+    CHECK(splash_bar.active && quiet);
+    console_wake(); /* supervisor's Setup boot path, before grants_install */
+    CHECK(!quiet && !splash_bar.active);
+    bool checking = check_claims; check_claims = false;
+    /* Stop an already started console repaint as well as future ones. */
+    g_ticks += 1000; console_service();
+    console_display_owned(true);
+    CHECK(display_owned && !paint.active && !splash_bar.active);
+    memset(lfb, 0x37, lfb_size); /* the GUI owner's first frame */
+    uint8_t *frame = snapshot(); unsigned before = claims;
+    console_wake(); console_pin_page("late console page\n");
+    console_write("[setup] first-frame\n", sizeof("[setup] first-frame\n") - 1);
+    console_splash_phase(SPLASH_PHASE_DESKTOP);
+    console_splash_phase(SPLASH_PHASE_HANDOVER);
+    for (unsigned i = 0; i < 10; i++) { g_ticks += 1000; console_service(); splash_service(); }
+    CHECK(claims == before && !memcmp(frame, lfb, lfb_size));
+    console_pin_page(0); check_claims = checking; free(frame);
+    puts("PASS fx-setupshow console: wake before grant, interrupted repaint, late logs/pinned page/splash cannot overwrite owner pixels");
+}
+
 /* Columns of the moving segment inside the track. */
 static int32_t visible_columns(int32_t segment)
 {
@@ -632,6 +656,7 @@ int main(int argc, char **argv)
     CHECK(pixel(g->bx + g->bw - 1 - g->bh, mid) == pack(splash_blend(SPLASH_FILL_FROM, SPLASH_FILL_TO,
           (g->bw - 1 - g->bh) * 256 / (g->bw - 1))));
     after_handover_nothing_draws();
+    setup_wake_before_handover();
     /* safe=1 phase records end on the same frame. */
     screen(1024, 768, 32, true, 800);
     uint8_t *safe = boot_sequence(safe_boot, sizeof(safe_boot) / sizeof(safe_boot[0]));

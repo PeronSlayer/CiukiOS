@@ -1,6 +1,6 @@
 # DOS window cost investigation
 
-Research checked 2026-10-26. Directive: `docs/directives/fx-doswin3.md`.
+Research checked 2026-10-26. Directive: `docs/directives/fx-doswin3.md` (in git history).
 Host evidence only; the physical measurements refer to image `5bb73dba`.
 
 ## Sources and implementation decision

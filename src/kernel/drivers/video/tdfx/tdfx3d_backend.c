@@ -41,7 +41,7 @@ static bool qualified(void *ctx,uint32_t generation)
 {
     const struct tdfx3d_experiment *d=ctx;
     return d && generation==d->generation && d->qualified && !d->marker_fresh && !d->lost &&
-        d->claimed && d->shadow_valid && (!d->owner_ready || d->owner_ready(d->memory.ctx)) && d->phase_pass[0] && d->phase_pass[1] &&
+        (d->claimed || d->parked) && d->shadow_valid && (!d->owner_ready || d->owner_ready(d->memory.ctx)) && d->phase_pass[0] && d->phase_pass[1] &&
         d->phase_pass[2] && d->phase_pass[3];
 }
 static int validate(void *ctx,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
@@ -66,7 +66,12 @@ static int validate(void *ctx,const struct render3d_request *q,struct render3d_r
     struct tdfx3d_commands image;
     return tdfx3d_encode(d,q,r,&image);
 }
-static int enter(void *ctx) { return qualified(ctx,((struct tdfx3d_experiment *)ctx)->generation) ? 0 : -ENODEV; }
+static int enter(void *ctx)
+{ struct tdfx3d_experiment *d=ctx; return d && d->claimed && !d->parked && qualified(d,d->generation) ? 0 : -ENODEV; }
+static int reserve_context(void *ctx)
+{ struct tdfx3d_experiment *d=ctx; return d && d->reserve ? d->reserve(d->memory.ctx) : 0; }
+static void unreserve_context(void *ctx)
+{ struct tdfx3d_experiment *d=ctx; if (d && d->unreserve) d->unreserve(d->memory.ctx); }
 static void leave(void *ctx) { (void)ctx; }
 static int idle(void *ctx)
 { struct tdfx3d_experiment *d=ctx; return d->lost || !d->restored ? -EIO : 0; }
@@ -88,6 +93,49 @@ static void quarantine(void *ctx) { tdfx3d_fault(ctx,false); }
 static uint32_t pool(void *ctx) { return ((struct tdfx3d_experiment *)ctx)->texture_bytes; }
 static void detach(struct render3d_service *s,void *ctx)
 { struct tdfx3d_experiment *d=ctx; if (d->consumer==s) { d->consumer=0; if (d->detach_notify) d->detach_notify(d->memory.ctx); } }
+/* fx-d3d89 round 3: the depth buffers of the family's OpenGL (the Mesa tdfx
+ * DRI driver through tdfx_mesa_drm_driver, the GL that gdi32 ranks these caps
+ * for: provider.inc query_caps, render3d_filter_caps) at the mode's depth,
+ * copied from upstream: Mesa 7.11.2 src/mesa/drivers/dri/tdfx/tdfx_screen.c
+ * tdfxFillInModes gives a 16 bpp screen depth 0 or 16 without stencil and a
+ * 32 bpp screen depth 0 or 24 with stencil 0 or 8; xf86-video-tdfx
+ * src/tdfx_dri.c runs DRI at 32 bpp only above Voodoo3 (the VSA-100), as
+ * tdfx_mesa_layout admits (16/16, or 32/24 on Napalm). So a 32 bpp mode on
+ * the VSA-100 offers D24S8 and not D16; every other mode D16.
+ * fx-d3d89 round 4 (lead decision 2): these are the system OpenGL's formats
+ * (system_gl_caps below, the QUERY with CIUKI_R3D_QUERY_SYSTEM_GL that
+ * gdi32 ranks pixel formats with), not the native encoder's: the encoder
+ * renders D16 only (tdfx3d_layout) and caps advertises just that. */
+static uint32_t gl_depth_formats(const struct tdfx3d_experiment *d)
+{
+    return d->chip==TDFX3D_VSA100 && d->mode_bpp==32 ? CIUKI_R3D_D24S8 : CIUKI_R3D_D16;
+}
+/* fx-d3d89 round 3 (item 4): the colour buffer of the same GL follows the
+ * mode as well: tdfxFillInModes offers cpp 2 (r5g6b5) on a 16 bpp screen,
+ * so a 16 bpp mode on the VSA-100 is RGB565, as on the H3 chips. The native
+ * encoder's targets are RGB565 on the H3 chips and ARGB8888 on the VSA-100
+ * (validate), whatever the mode: encoder_color_formats, round 4. */
+static uint32_t gl_color_formats(const struct tdfx3d_experiment *d)
+{
+    return tdfx3d_h3(d->chip) || d->mode_bpp==16 ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888;
+}
+static uint32_t encoder_color_formats(const struct tdfx3d_experiment *d)
+{
+    return tdfx3d_h3(d->chip) ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888;
+}
+/* fx-gap61 (G5): the Mesa tdfx/Glide3 port's DRM module (mesa_owner.c);
+ * weak so the 3D fixtures that do not link the port keep a NULL DRM. */
+struct drm_driver;
+extern const struct drm_driver tdfx_mesa_drm_driver __attribute__((weak));
+/* fx-d3d89 round 4 (lead decision 2): the formats of the family's system
+ * OpenGL. Where the Mesa port is linked that is Mesa's tdfx driver
+ * (gl_depth_formats, gl_color_formats); without it, the encoder's. */
+static void system_gl_caps(void *ctx,struct ciuki_r3d_caps *out)
+{
+    const struct tdfx3d_experiment *d=ctx;
+    if (!&tdfx_mesa_drm_driver) return;
+    out->depth_formats=gl_depth_formats(d); out->color_formats=gl_color_formats(d);
+}
 static void caps(void *ctx,struct ciuki_r3d_caps *out)
 {
     struct tdfx3d_experiment *d=ctx;
@@ -97,7 +145,7 @@ static void caps(void *ctx,struct ciuki_r3d_caps *out)
         .features=tdfx3d_backend_chip(d->chip)->features,.max_size=R3D_MAX_SIZE,.max_width=d->mode_width,.max_height=d->mode_height,
         .max_vertices=R3D_VERTICES,.max_pixel_work=4*d->mode_width*d->mode_height,
         .texture_units=tdfx3d_tmus(d->chip),.texture_bytes=d->texture_bytes,.max_texture_size=256,
-        .depth_formats=CIUKI_R3D_D16,.color_formats=tdfx3d_h3(d->chip) ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888,
+        .depth_formats=CIUKI_R3D_D16,.color_formats=encoder_color_formats(d),
         .texture_formats=CIUKI_R3D_RGB565|CIUKI_R3D_ARGB4444|
             (d->chip==TDFX3D_VSA100 ? CIUKI_R3D_ARGB8888|(1u<<R3D_RGBA8888) : 0),
         .depth_functions=255,.alpha_functions=255,
@@ -106,15 +154,11 @@ static void caps(void *ctx,struct ciuki_r3d_caps *out)
 }
 static int execute(void *ctx,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 { return tdfx3d_experiment_run(ctx,q,r); }
-/* fx-gap61 (G5): the Mesa tdfx/Glide3 port's DRM module (mesa_owner.c);
- * weak so the 3D fixtures that do not link the port keep a NULL DRM. */
-struct drm_driver;
-extern const struct drm_driver tdfx_mesa_drm_driver __attribute__((weak));
 #define TDFX3D_BACKEND(mask) {.drm=&tdfx_mesa_drm_driver,.features=(mask),.qualified=qualified, \
         .layout=tdfx3d_layout,.validate=validate,.enter=enter,.leave=leave, \
         .execute=execute, \
         .idle=idle,.quarantine=quarantine,.max_size=R3D_MAX_SIZE,.texture_pool_bytes=pool, \
-        .query_caps=caps,.detach=detach,.attach=tdfx3d_owner_attach}
+        .query_caps=caps,.system_gl_caps=system_gl_caps,.detach=detach,.attach=tdfx3d_owner_attach,.reserve=reserve_context,.unreserve=unreserve_context}
 const struct render3d_backend *tdfx3d_backend(void)
 {
     static const struct render3d_backend b=TDFX3D_BACKEND(TDFX3D_FEATURES);

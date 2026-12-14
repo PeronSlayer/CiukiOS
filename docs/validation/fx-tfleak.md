@@ -1,6 +1,6 @@
 # fx-tfleak: host single steps never reach a DPMI client
 
-Directive `docs/directives/fx-tfleak.md`. Research, decision and host
+Directive `docs/directives/fx-tfleak.md` (in git history). Research, decision and host
 evidence, 2026-10-31. The contract amendment is in
 `docs/design/dos-dpmi-contract.md` ("fx-tfleak amendment").
 

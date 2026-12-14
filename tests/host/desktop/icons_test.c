@@ -9,6 +9,7 @@
  *   sheet LIST OUT.ppm    contact sheet: LIST lines "label<TAB>object", icons at 32 px
  * The store and portrait paths come from -DDU_ICON_STORE_PATH/-DDU_ICON_PORTRAIT_PATH
  * or, when ICONS_STORE/ICONS_PORTRAIT are set, from du_icon_paths(). */
+#include "present_stub.h"
 #include "deskui.h"
 #include <time.h>
 #include <assert.h>

@@ -78,6 +78,9 @@ static int cd_info(struct storage *s, uint32_t address, uint32_t bytes)
             (d->cd_caps[6] & 8 ? CIUKI_CD_CAP_EJECT : 0) | (d->cd_caps[7] & 1 ? CIUKI_CD_CAP_SEPARATE_VOLUME : 0);
         r.volume_levels = (uint32_t)d->cd_caps[10] << 8 | d->cd_caps[11];
     }
+    /* Same live admission state as ata.c:packet_uses_dma. Small/control
+     * packets still use PIO; this describes the adapter's block-read path. */
+    if (d->dma_enabled && d->channel->dma.ops) r.capabilities |= CIUKI_CD_CAP_PACKET_DMA;
     return copy_to_user(address, &r, sizeof(r));
 }
 static int cd_toc(struct storage *s, uint32_t address, uint32_t bytes)
@@ -130,10 +133,116 @@ static int cd_read_audio(struct process *p, struct storage *s, uint32_t address,
     return copy_to_user(address, &r, sizeof(r));
 }
 
-static int cd_tray(struct storage *s, uint32_t address, uint32_t bytes)
+/* XP IOCTL_STORAGE_MEDIA_REMOVAL counts physical-device locks, unlike
+ * SPTI's literal PREVENT/ALLOW command. Outer mutex precedes ATA admission;
+ * neither user-copy nor filesystem locks span the command. */
+static struct kmutex cd_removal_mutex = KMUTEX_CLASS("cd-removal", KMUTEX_LEVEL_OUTER);
+static struct { struct ata_device *device; uint32_t count, secure, mcn; bool prevented; } cd_removal[STORAGE_DISKS];
+struct cd_file_control {
+    struct cd_file_control *next;
+    struct file_description *file;
+    struct ata_device *device;
+    uint32_t slot, secure, mcn;
+};
+static struct cd_file_control *cd_files;
+static void cd_lock_device(unsigned slot,struct ata_device *d){
+    if(cd_removal[slot].device!=d){
+        memset(&cd_removal[slot],0,sizeof(cd_removal[slot]));cd_removal[slot].device=d;
+    }
+}
+static int cd_prevent(unsigned slot,struct ata_device *d,bool prevent){
+    if(cd_removal[slot].prevented==prevent)return 0;
+    uint8_t cdb[12]={0x1e,0,0,0,prevent?1:0};struct atapi_passthrough result;
+    uint32_t generation=d->block.media_generation;
+    int e=atapi_passthrough_full(d,cdb,12,0,0,false,0,&result);
+    if(e==-FS_EIO && result.sense_bytes>=14 && (result.sense[2]&15)==5){
+        if(result.sense[12]==0x20)e=-FS_EOPNOTSUPP;
+        else if(result.sense[12]==0x24)e=-FS_EINVAL;
+    }
+    if(!e)cd_removal[slot].prevented=prevent;
+    return e?cd_error(d,generation,e):0;
+}
+int media_cd_removal_devctl(struct process *p, struct storage *s, uint32_t address, uint32_t bytes, bool admin)
 {
+    (void)p;(void)admin;
     struct ciuki_media_cd_tray r;
-    int e = cd_header(address, bytes, sizeof(r), &r); if (e) return e;
+    int e=cd_header(address,bytes,sizeof(r),&r);if(e)return e;
+    if(r.action>1)return -EINVAL;
+    struct ata_device *d=cd_device(s,r.slot);if(!d)return -ENODEV;
+    kmutex_lock(&cd_removal_mutex);
+    uint32_t generation=d->block.media_generation;
+    if(r.generation && r.generation!=generation){kmutex_unlock(&cd_removal_mutex);return -EAGAIN;}
+    /* UNIT ATTENTION changes the medium, not the physical-device lock
+     * count. Keep matching ALLOWs even after a generation advance. */
+    cd_lock_device(r.slot,d);
+    uint32_t old=cd_removal[r.slot].count;
+    if(r.action && old==UINT32_MAX){kmutex_unlock(&cd_removal_mutex);return -EOVERFLOW;}
+    uint32_t next=r.action ? old+1 : old ? old-1 : 0;
+    e=cd_prevent(r.slot,d,next || cd_removal[r.slot].secure);
+    if(!e)cd_removal[r.slot].count=next;
+    kmutex_unlock(&cd_removal_mutex);
+    return e;
+}
+int media_cd_file_devctl(struct file_description *file,struct storage *s,uint32_t op,uint32_t address,uint32_t bytes){
+    struct ciuki_media_cd_tray r;
+    int e=cd_header(address,bytes,sizeof(r),&r);if(e)return e;
+    if(!file || r.action>1 || (op!=MEDIA_CD_EJECTION&&op!=MEDIA_CD_MCN))return -EINVAL;
+    struct ata_device *d=cd_device(s,r.slot);if(!d)return -ENODEV;
+    kmutex_lock(&cd_removal_mutex);cd_lock_device(r.slot,d);
+    if(r.generation && r.generation!=d->block.media_generation){e=-EAGAIN;goto end;}
+    struct cd_file_control *f;
+    for(f=cd_files;f;f=f->next)if(f->file==file && f->slot==r.slot)break;
+    if(f && f->device!=d){f->device=d;f->secure=f->mcn=0;}
+    if(!f && r.action){
+        f=fs_alloc(sizeof(*f));if(!f){e=-ENOMEM;goto end;}
+        *f=(struct cd_file_control){.next=cd_files,.file=file,.device=d,.slot=r.slot};cd_files=f;
+    }
+    uint32_t *total=op==MEDIA_CD_MCN?&cd_removal[r.slot].mcn:&cd_removal[r.slot].secure;
+    uint32_t *own=f?(op==MEDIA_CD_MCN?&f->mcn:&f->secure):0;
+    if(r.action && (*total==UINT32_MAX || *own==UINT32_MAX)){e=-EOVERFLOW;goto end;}
+    uint32_t next=*total;
+    if(r.action)next++;else if(own&&*own)next--;
+    if(op==MEDIA_CD_EJECTION)e=cd_prevent(r.slot,d,next || cd_removal[r.slot].count);
+    if(!e){*total=next;if(own){if(r.action)(*own)++;else if(*own)(*own)--;}}
+end:kmutex_unlock(&cd_removal_mutex);return e;
+}
+/* Final native-description release covers process exit and dup/inheritance.
+ * No namespace lock spans ATA admission. A failed ALLOW leaves a pending
+ * physical state to retry on the next class lock operation. */
+void media_cd_description_close(struct file_description *file){
+    kmutex_lock(&cd_removal_mutex);
+    struct cd_file_control **at=&cd_files;
+    while(*at){
+        struct cd_file_control *f=*at;
+        if(f->file!=file){at=&f->next;continue;}
+        *at=f->next;unsigned slot=f->slot;
+        if(cd_removal[slot].device==f->device){
+            cd_removal[slot].secure-=f->secure;cd_removal[slot].mcn-=f->mcn;
+            int e=cd_prevent(slot,f->device,cd_removal[slot].secure || cd_removal[slot].count);
+            if(e)klog("[optical] class-unlock slot=%u result=%d",slot,e);
+        }
+        fs_free(f);
+    }
+    kmutex_unlock(&cd_removal_mutex);
+}
+bool media_cd_mcn_disabled(unsigned slot){
+    if(slot>=STORAGE_DISKS)return false;
+    kmutex_lock(&cd_removal_mutex);bool disabled=cd_removal[slot].mcn!=0;kmutex_unlock(&cd_removal_mutex);
+    return disabled;
+}
+static struct {struct ata_device *device;uint32_t generation;bool restore;} cd_speed[STORAGE_DISKS];
+void media_cd_speed_media_changed(unsigned slot,struct ata_device *d){
+    if(slot>=STORAGE_DISKS)return;
+    kmutex_lock(&cd_removal_mutex);
+    if(cd_speed[slot].device==d&&cd_speed[slot].restore&&cd_speed[slot].generation!=d->block.media_generation){
+        uint8_t cdb[12]={0xb6},data[28]={4};cdb[10]=28;struct atapi_passthrough result;
+        if(!atapi_passthrough_full(d,cdb,12,data,28,true,0,&result))cd_speed[slot].generation=d->block.media_generation;
+    }
+    kmutex_unlock(&cd_removal_mutex);
+}
+static int cd_tray_action(struct storage *s,const struct ciuki_media_cd_tray *request)
+{
+    struct ciuki_media_cd_tray r=*request;int e;
     struct ata_device *d = cd_device(s, r.slot); if (!d) return -ENODEV;
     if (r.generation && r.generation != d->block.media_generation) return -EAGAIN;
     if (r.action == CIUKI_CD_TRAY_CLOSE) return cd_error(d, d->block.media_generation, atapi_cd_load(d));
@@ -153,10 +262,176 @@ static int cd_tray(struct storage *s, uint32_t address, uint32_t bytes)
          letter >= 3 && letter < 26 ? 'A' + letter : '-', generation, e);
     return e == -FS_EINVAL ? -EINVAL : px_error(e);
 }
+static int cd_tray(struct storage *s,uint32_t address,uint32_t bytes){
+    struct ciuki_media_cd_tray r;
+    int e=cd_header(address,bytes,sizeof(r),&r);if(e)return e;
+    if(r.action!=CIUKI_CD_TRAY_OPEN&&r.action!=CIUKI_CD_TRAY_CLOSE)return -EINVAL;
+    struct ata_device *d=cd_device(s,r.slot);if(!d)return -ENODEV;
+    kmutex_lock(&cd_removal_mutex);cd_lock_device(r.slot,d);
+    /* classpnp serializes LOAD/EJECT with protected lock changes and
+     * refuses even when the drive ignores physical PREVENT. */
+    e=r.generation&&r.generation!=d->block.media_generation?-EAGAIN:
+        cd_removal[r.slot].secure?-EBUSY:cd_tray_action(s,&r);
+    kmutex_unlock(&cd_removal_mutex);return e;
+}
+
+/* fx-safedisc: MEDIA_CD_SCSI, one read-only packet for the Win32 ASPI
+ * layer (abi.h). The bounce follows cd_read_audio: no user page is touched
+ * while the channel is owned. A CHECK CONDITION is an answer, not an error:
+ * the record carries the drive's sense (SafeDisc's original discs answer
+ * their mastered unreadable sectors with a MEDIUM ERROR, fx-safedisc.md). */
+static void cd_scsi_refused(struct ata_device *d, uint32_t slot, uint8_t opcode)
+{
+    if (!atapi_opcode_once(d->passthrough_refused, opcode)) return;   /* round 5 (R2-6) */
+    klog("[optical] scsi slot=%u opcode=%02x stage=refused", slot, opcode);
+}
+/* Round 3: one limit. WNASPI32's host adapter inquiry declares
+ * CIUKI_CD_SCSI_MAX_BYTES as its Maximum Transfer Length (HA_Unique bytes
+ * 4-7) and answers SS_BUFFER_TO_BIG ("The ASPI manager cannot handle the
+ * given transfer size", Windows 95 DDK, Execute SCSI I/O) above it; the
+ * kernel's E2BIG for a command whose own transfer exceeds it and the
+ * driver's packet limit are that same number. */
+_Static_assert(CIUKI_CD_SCSI_MAX_BYTES == ATAPI_MAX_BYTES, "MEDIA_CD_SCSI limit is the ATAPI packet limit");
+_Static_assert(CIUKI_CD_SCSI_TIMEOUT_MAX == ATAPI_PT_TIMEOUT_MAX_S, "MEDIA_CD_SCSI TimeOutValue limit is the driver's");
+/* Round 4 (lead decision, Windows XP SPTI): `admin` is the caller's
+ * security_storage_admin role (media_dev.c). An administrator sends any
+ * command in either direction (atapi_passthrough_full); every other caller
+ * keeps the read-only list and DATA_IN, a DATA_OUT record being EPERM. */
+/* A closed class-driver operation is distinct from user-supplied SPTI.
+ * Validate both the packet and the captured data-out parameter list. */
+static bool cd_class_packet(const uint8_t *c, uint32_t bytes, bool out, const uint8_t *data)
+{
+    if(atapi_passthrough_allowed(c,12) && !out)return true;
+    uint16_t used=1;
+    switch(c[0]){
+    case 0xa4: /* REPORT KEY */
+        used|=(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<8)|(1u<<9)|(1u<<10);
+        if(out || ((uint32_t)c[8]<<8|c[9])!=bytes ||
+           ((c[10]&0x3f)>8 && (c[10]&0x3f)!=0x3f))return false;
+        break;
+    case 0xa3: { /* SEND KEY; only the defined DVD_KEY_TYPE family */
+        used|=(1u<<8)|(1u<<9)|(1u<<10);
+        unsigned type=c[10]&0x3f,need;
+        switch(type){case 1:need=12;break;case 2:case 3:case 4:need=8;break;case 5:case 6:case 8:need=4;break;case 0:need=2048;break;case 0x3f:need=0;break;default:return false;}
+        if(!bytes && type==0x3f){if(c[8]||c[9])return false;break;}
+        if(!out || bytes!=need+4 || ((uint32_t)c[8]<<8|c[9])!=bytes || !data ||
+           ((uint32_t)data[0]<<8|data[1])!=bytes-2 || data[2]||data[3])return false;
+        break;
+    }
+    case 0xad: /* READ DVD STRUCTURE */
+        used|=0x77cu; /* bytes 2..6, 8..10 plus format byte 7 */
+        used|=1u<<7;
+        if(out || c[7]>4 || ((uint32_t)c[8]<<8|c[9])!=bytes || (c[10]&0x3f))return false;
+        break;
+    case 0xa7: used|=0x3fcu;if(bytes)return false;break; /* SET READ AHEAD */
+    case 0x16:case 0x17:if(bytes)return false;break; /* RESERVE / RELEASE */
+    case 0x55: /* MODE SELECT: exactly one audio page, never block geometry */
+        used|=(1u<<1)|(1u<<8);
+        if(!out || c[1]!=0x10 || c[8]!=24 || bytes!=24 || !data)return false;
+        for(unsigned i=0;i<8;i++)if(data[i])return false;
+        if(data[8]!=0x0e || data[9]!=14)return false;
+        break;
+    case 0xb6: /* SET STREAMING: one 28-byte performance descriptor */
+        used|=(1u<<9)|(1u<<10);
+        if(!out || bytes!=28 || c[9] || c[10]!=28 || !data || (data[0]&~15u)||data[1]||data[2]||data[3])return false;
+        break;
+    default:return false;
+    }
+    for(unsigned i=1;i<12;i++)if(!(used&(1u<<i))&&c[i])return false;
+    return true;
+}
+static int cd_scsi(struct process *p, struct storage *s, uint32_t address, uint32_t bytes, bool admin, bool class_command, bool class_write)
+{
+    struct ciuki_media_cd_scsi r;
+    int e = cd_header(address, bytes, sizeof(r), &r); if (e) return e;
+    struct ata_device *d = cd_device(s, r.slot); if (!d) return -ENODEV;
+    if (!r.cdb_length || r.cdb_length > CIUKI_CD_SCSI_CDB_MAX || r.buffer_bytes > CIUKI_CD_SCSI_MAX_BYTES ||
+        (r.buffer_bytes && !r.buffer) || r.direction > CIUKI_CD_SCSI_DATA_OUT ||
+        (r.reserved && (!class_command || r.reserved!=CIUKI_CD_CLASS_SPEED_PERSIST || r.cdb[0]!=0xb6)) ||
+        r.timeout_seconds > CIUKI_CD_SCSI_TIMEOUT_MAX) return -EINVAL;
+    unsigned length = d->packet_bytes == 16 ? 16 : 12;
+    uint8_t packet[CIUKI_CD_SCSI_CDB_MAX] = {0};
+    for (unsigned i = 0; i < r.cdb_length; i++) {
+        if (i >= length && r.cdb[i]) return -EINVAL;
+        if (i < length) packet[i] = r.cdb[i];
+    }
+    bool out = r.direction == CIUKI_CD_SCSI_DATA_OUT, listed = atapi_passthrough_allowed(packet, r.cdb_length);
+    if (!class_command && !admin && (!listed || out)) { cd_scsi_refused(d, r.slot, packet[0]); return -EPERM; }
+    if(class_command && (r.cdb_length!=12 || r.timeout_seconds))return -EINVAL;
+    /* SEND_KEY's three read-handle formats are also valid native class
+     * operations. Other SEND_KEY2 formats require a real writable native
+     * description; a caller cannot forge that grant in the packet record. */
+    unsigned key=packet[10]&0x3f;
+    if(class_command&&!class_write&&packet[0]==0xa3&&key!=1&&key!=3&&key!=0x3f)return -EPERM;
+    if (listed && out && r.buffer_bytes) return -EINVAL;   /* a read-only command has no data-out */
+    if (listed && atapi_passthrough_transfer(packet, length) > CIUKI_CD_SCSI_MAX_BYTES) return -E2BIG;
+    /* Round 4: the kernel only reads a data-out buffer, so read access is
+     * enough (a const parameter list); a data-in buffer must be writable. */
+    if (r.buffer_bytes && !ua_range(p->memory, r.buffer, r.buffer_bytes, out ? PROT_READ : PROT_READ | PROT_WRITE)) return -EFAULT;
+    uint32_t pages = (r.buffer_bytes + PAGE_SIZE - 1) / PAGE_SIZE, phys = 0;
+    void *bounce = 0;
+    if (pages) {
+        if (!(phys = pmm_alloc_contig(pages))) return -ENOMEM;
+        bounce = P2V(phys);
+        /* Round 2 (F1): defence in depth, as Linux sg zeroes its reserve
+         * buffer (CVE-2017-14991): only bytes the drive sent leave the
+         * kernel, and no stale page content could even if a count were
+         * wrong. */
+        memset(bounce, 0, (size_t)pages * PAGE_SIZE);
+        /* Round 4: data-out bytes are copied in before the channel is
+         * taken; no user page is touched while it is owned. */
+        if (out && (e = copy_from_user(bounce, r.buffer, r.buffer_bytes))) {
+            for (uint32_t i = 0; i < pages; i++) pmm_free(phys + i * PAGE_SIZE);
+            return e;
+        }
+    }
+    if(class_command && !cd_class_packet(packet,r.buffer_bytes,out,bounce)){
+        for(uint32_t i=0;i<pages;i++)pmm_free(phys+i*PAGE_SIZE);
+        return -EPERM;
+    }
+    /* Round 3: no per-process channel budget (Windows 98 has none). A
+     * command keeps its drive's deadline; atapi_passthrough hands the channel
+     * to the requests queued meanwhile (the system disk's among them) before
+     * the caller's next command. */
+    struct atapi_passthrough pt;
+    /* Serialize command + policy against other setters and medium-change
+     * restoration. Same order as restoration: optical mutex, ATA channel.
+     * User copies and bounce allocation/free stay outside this lock. */
+    bool streaming = class_command && packet[0] == 0xb6;
+    if (streaming) kmutex_lock(&cd_removal_mutex);
+    /* Round 5 (review R2-4): an administrator's TimeOutValue goes with the
+     * command; every other caller keeps the kernel's deadline. */
+    e = admin || class_command ? atapi_passthrough_full(d, packet, length, bounce, r.buffer_bytes, out, r.timeout_seconds, &pt)
+              : atapi_passthrough(d, packet, length, bounce, r.buffer_bytes, &pt);
+    bool check = e == -FS_EIO && pt.sense_bytes;
+    if (check) { e = 0; pt.done = pt.overrun = 0; }
+    else if (e == -FS_EOPNOTSUPP) e = -EPERM;
+    else if (e == -FS_EFBIG) e = -E2BIG;
+    else if (e) e = e == -FS_EINVAL ? -EINVAL : -EIO;
+    if (!e && pt.done > r.buffer_bytes) e = -EIO;
+    if(!e&&!check&&streaming){
+        cd_speed[r.slot].device=d;cd_speed[r.slot].generation=d->block.media_generation;
+        cd_speed[r.slot].restore=!(r.reserved&CIUKI_CD_CLASS_SPEED_PERSIST);
+    }
+    if (streaming) kmutex_unlock(&cd_removal_mutex);
+    if (!e && pt.done && !out) e = copy_to_user(r.buffer, bounce, pt.done);
+    for (uint32_t i = 0; i < pages; i++) pmm_free(phys + i * PAGE_SIZE);
+    if (e) return e;
+    r.done = pt.done;
+    r.overrun = pt.overrun;
+    r.status = check ? CIUKI_CD_SCSI_CHECK_CONDITION : CIUKI_CD_SCSI_GOOD;
+    r.sense_bytes = check ? pt.sense_bytes : 0;
+    memset(r.sense, 0, sizeof(r.sense));
+    memcpy(r.sense, pt.sense, r.sense_bytes);
+    r.generation = d->block.media_generation;
+    return copy_to_user(address, &r, sizeof(r));
+}
 
 int media_cd_devctl(struct process *p, struct storage *s, uint32_t op, uint32_t address, uint32_t bytes)
 {
     switch (op) {
+    case MEDIA_CD_SCSI: return cd_scsi(p, s, address, bytes, false, false, false);
+    case MEDIA_CD_CLASS_PACKET: return cd_scsi(p,s,address,bytes,false,true,false);
     case MEDIA_CD_STATE: return cd_state(s, address, bytes);
     case MEDIA_CD_INFO: return cd_info(s, address, bytes);
     case MEDIA_CD_TOC: return cd_toc(s, address, bytes);
@@ -189,4 +464,13 @@ int media_cd_devctl(struct process *p, struct storage *s, uint32_t op, uint32_t 
     }
     }
     return -ENOTTY;
+}
+/* Round 4: MEDIA_CD_SCSI with the caller's role (media_dev.c passes
+ * security_storage_admin of the calling subject). */
+int media_cd_scsi_devctl(struct process *p, struct storage *s, uint32_t address, uint32_t bytes, bool admin)
+{
+    return cd_scsi(p, s, address, bytes, admin, false, false);
+}
+int media_cd_class_devctl(struct process *p,struct storage *s,uint32_t address,uint32_t bytes,bool writable){
+    return cd_scsi(p,s,address,bytes,false,true,writable);
 }

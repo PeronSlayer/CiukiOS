@@ -56,8 +56,12 @@ FPU_ALLOWED = {"fpu_fxsave", "fpu_fxrstor", "fpu_fnsave", "fpu_frstor", "fpu_res
 FPU_ALLOWED_MNEMONICS = {"fxsave", "fxrstor", "fnsave", "frstor", "fninit", "ldmxcsr", "xorps", "fnclex"}
 # Per-function admissions outside the FPU context switch. intel2d flushes CPU
 # cache lines only after its probe saw CPUID.1:EDX[19] (CLFSH); no other
-# function may contain CLFLUSH.
-FPU_ALLOWED_PER_FUNCTION = {"intel2d_clflush_range": {"clflush"}}
+# function may contain CLFLUSH. fx-bciwc round 2: the Savage store into the
+# write-combining BCI alias (SAVAGE.CKM, s3savage/owner.c hw_write_bci_wc,
+# bci_wc.h bci_wc_fence always_inline) drains each WC line with SFENCE only
+# where CPUID.1:EDX[26] (SSE2) is set, as Linux v6.1 wmb() on 32-bit x86;
+# every other CPU takes the locked add.
+FPU_ALLOWED_PER_FUNCTION = {"intel2d_clflush_range": {"clflush"}, "hw_write_bci_wc": {"sfence"}}
 
 
 def frame_flags(source: Path) -> list[str]:
@@ -303,7 +307,10 @@ NOUVEAU61_OWNER_KERNEL_IMPORTS = {
     "task_current", "vmm_release_mmio", "kmalloc", "kfree", "pmm_alloc_normal_run", "pmm_free", "pmm_free_owned",
     "ledger_move", "fbdev_accel_scanout",
     "nouveau_ddx_start", "nouveau_ddx_destroy", "nouveau_ddx_sync",
-    "nouveau_ddx_fill", "nouveau_ddx_copy", "nouveau_ddx_drm_ops"}
+    "nouveau_ddx_fill", "nouveau_ddx_copy", "nouveau_ddx_drm_ops",
+    # fx-hlaccel (merged in upd13d): the resident GDI/DirectDraw primary on the NV30/NV40 owner reserves and
+    # publishes DDX rows (nv2d/ddx/nouveau_port.c) and drains framebuffer writes before a flip (fbdev.c).
+    "nouveau_ddx_reserve_rows", "nouveau_ddx_resident_rows", "nouveau_ddx_surface", "framebuffer_write_drain"}
 # Upstream data the module keeps in .data/.bss at or above the boot-statics
 # limit (tests/host/test_kernel_boot_statics.py): none so far.
 NOUVEAU61_LARGE_STATICS = set()
@@ -1414,6 +1421,16 @@ def main(argv: list[str] | None = None) -> int:
     for c in netlinux_recipe["sources"]():
         o = OBJ / ("netlinux_" + c.stem + ".o")
         run(["clang", *CFLAGS, *netlinux_includes, "-c", str(c), "-o", str(o)])
+        objs.append(o)
+    # fx-cardbus: the unchanged Linux v6.12 PC Card units (drivers/pcmcia:
+    # yenta_socket, cs, cardbus, rsrc_nonstatic, pcmcia_resource, cistpl, ds,
+    # pcmcia_cis), their private Linux API and the CiukiOS platform files
+    # (docs/design/pccard-cardbus.md).
+    pcmcia_recipe = runpy.run_path(str(SRC / "drivers/pcmcia/build.py"))
+    pcmcia_generated = pcmcia_recipe["prepare"](OBJ / "pcmcia-generated")
+    for c in pcmcia_recipe["sources"](pcmcia_generated):
+        o = OBJ / ("pcmcia_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *pcmcia_recipe["includes"](pcmcia_generated), "-c", str(c), "-o", str(o)])
         objs.append(o)
     # Complete Linux v6.12 EMU10K1/Audigy core, P16V and EMU10K1X.
     emu10k1_recipe = runpy.run_path(str(SRC / "drivers/emu10k1/build.py"))

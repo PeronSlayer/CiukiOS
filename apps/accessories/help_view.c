@@ -179,6 +179,14 @@ static void back_state(struct help_app *a)
     }
 }
 static void index_fill(struct help_app *);
+/* A line that starts a numbered step ("1. ", "12) "); a continuation that merely starts with a number ("60 KB.")
+ * is joined to its paragraph (upd13 self-test: "Files may be up to" / "60 KB."). */
+static int numbered_item(const char *s)
+{
+    if (!(*s >= '0' && *s <= '9')) return 0;
+    while (*s >= '0' && *s <= '9') s++;
+    return (*s == '.' || *s == ')') && (s[1] == ' ' || s[1] == '\t');
+}
 static void topic_load(struct help_app *a, int topic)
 {
     if (a->topic<0) search_clear(a);
@@ -194,12 +202,29 @@ static void topic_load(struct help_app *a, int topic)
     char *flow = malloc(tn + 1);
     if (flow) {
         memcpy(flow, body, tn + 1);
+        size_t table_column=0;
         for (size_t i = 0, start = 0; i < tn; i++) {
             if (flow[i] != '\n') continue;
             size_t len = i - start, next = i + 1;
+            /* A menu description continues at the same indented column.
+             * Keep offsets intact, including those used by Find/Back. */
+            size_t indent=next;
+            while (indent<tn && flow[indent]==' ') indent++;
+            if(len && flow[start]!=' ' && flow[start]!='\t') {
+                table_column=0;
+                for(size_t k=start;k+1<i;k++)if(flow[k]==' ' && flow[k+1]==' ') {
+                    while(k<i && flow[k]==' ')k++;
+                    if(k<i)table_column=k-start;
+                    break;
+                }
+            }
+            if (len && table_column && indent-next==table_column && indent<tn && flow[indent]!='\n') {
+                flow[i]=' '; start=next; continue;
+            }
+            table_column=0;
             int wrapped = len >= 50 && next < tn && flow[i - 1] != ':' && flow[next] != '\n' &&
                           flow[next] != ' ' && flow[next] != '-' && flow[next] != '*' && flow[next] != '\t' && flow[next] != '|' &&
-                          !(flow[next] >= '0' && flow[next] <= '9') && flow[start] != ' ' && flow[start] != '\t';
+                          !numbered_item(flow + next) && flow[start] != ' ' && flow[start] != '\t';
             for (size_t k = start; wrapped && k + 1 < i; k++) if (flow[k] == ' ' && flow[k + 1] == ' ') wrapped = 0;
             if (wrapped) { size_t e = next; while (e < tn && flow[e] != '\n') e++;
                 for (size_t k = next; wrapped && k + 1 < e; k++) if (flow[k] == ' ' && flow[k + 1] == ' ') wrapped = 0; }

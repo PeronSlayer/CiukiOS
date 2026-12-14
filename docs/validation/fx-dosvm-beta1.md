@@ -1,7 +1,7 @@
 # fx-dosvm-beta1: DOS VM defects from the Beta calibration (343a6682)
 
 Research and implementation: 2026-10-30/31, directive
-`docs/directives/fx-dosvm-beta1.md`. Host evidence only; the lead reruns the
+`docs/directives/fx-dosvm-beta1.md` (in git history). Host evidence only; the lead reruns the
 titles on QEMU. The implementation report with the exact commands is
 `build/codex/fx-dosvm-beta1-report.md`. These are Windows 98 V86/DPMI
 sources; nothing here is inferred from Windows NT NTVDM.

@@ -355,9 +355,21 @@ static void *create(const struct cm_display *d, void *share)
     c->board = board_open(d);
     if (!c->board) { free(c); return NULL; }
     c->board->contexts++;
+    /* fx-d3d89 round 3: the visual is one of the configs upstream builds.
+     * tdfxInitScreen calls tdfxFillInModes with pixel bits 24 at cpp 4
+     * (tdfx_screen.c 411-425), which passes GL_RGBA/GL_UNSIGNED_INT_8_8_8_8
+     * to driCreateConfigs (tdfx_screen.c 380-389), so every 32 bpp config
+     * is R8G8B8A8 (dri/common/utils.c bits_table row "Any RGBA"), and the
+     * 16 bpp configs are R5G6B5 without alpha. GLX matches a request for
+     * alpha 0 to such a config. tdfxSetSpanFunctions (tdfx_span.c
+     * 1354-1366) takes an 8/8/8/0 visual for a packed 24-bit framebuffer
+     * (tdfx##x##_RGB888: pixel x at byte x*3). On the 4-byte VSA-100 planes
+     * that read and wrote the wrong pixels through misaligned addresses.
+     * WGL's XRGB formats (gdi32 pixelformat.c) ask for alpha 0, so the
+     * request's alpha does not choose the visual. */
     struct gl_config visual = {.rgbMode = GL_TRUE, .doubleBufferMode = d->double_buffer,
         .redBits = d->color_bits == 16 ? 5 : 8, .greenBits = d->color_bits == 16 ? 6 : 8,
-        .blueBits = d->color_bits == 16 ? 5 : 8, .alphaBits = d->alpha_bits, .rgbBits = d->color_bits,
+        .blueBits = d->color_bits == 16 ? 5 : 8, .alphaBits = d->color_bits == 32 ? 8 : 0, .rgbBits = d->color_bits,
         .depthBits = d->depth_bits, .stencilBits = d->stencil_bits,
         .haveDepthBuffer = d->depth_bits ? GL_TRUE : GL_FALSE,
         .haveStencilBuffer = d->stencil_bits ? GL_TRUE : GL_FALSE};

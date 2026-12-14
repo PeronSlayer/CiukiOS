@@ -13,7 +13,7 @@ class SendMailTests(unittest.TestCase):
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="sendmail-", dir=parent) as directory:
             binary = Path(directory) / "sendmail-test"
-            env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", TMPDIR=directory)
+            env = dict(os.environ, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"), TMPDIR=directory)
             subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                 "-DW32_HOST_MODEL", "-DSENDMAIL_HOST", "-fsanitize=address,undefined",
                 "-fno-sanitize-recover=all", "-I" + str(ROOT / "sdk/win32/include"),

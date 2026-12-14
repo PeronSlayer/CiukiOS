@@ -29,6 +29,11 @@ bool deadline_passed(uint64_t d) { return g_ticks>=d; }
 struct dosvm *dosvm_lookup(struct dosvm_key k) { return k.id==1 && k.generation==42 ? &vm : NULL; }
 bool dosvm_valid(struct dosvm_key k) { return dosvm_lookup(k)!=NULL; }
 bool dosvm_irq_raise(struct dosvm_key k,unsigned irq) { (void)k;(void)irq;return 0; }
+/* fx-dukeirq (bca36f075): the UART interrupt output is a level line (dosvm_irq_line); the 8259A
+ * model is outside this fixture, so each line's level is recorded. */
+static bool uart_line[16];
+void dosvm_irq_line(struct dosvm *v,unsigned irq,unsigned source,bool high)
+{ assert(v==&vm && irq<16 && source==DOSVM_IRQ_UART);uart_line[irq]=high; }
 int dosvm_write(struct dosvm *v,uint32_t a,const void *p,unsigned n)
 { assert(v==&vm && a+n<=sizeof(memory));memcpy(memory+a,p,n);return 0; }
 int dosvm_read(struct dosvm *v,uint32_t a,void *p,unsigned n)
@@ -86,7 +91,7 @@ static void reset(void)
 static uint16_t word(unsigned at) { uint16_t x;memcpy(&x,memory+at,2);return x; }
 static void save(struct game_ports_settings *p,unsigned seq)
 { p->sequence=seq;ini_size[seq&1]=game_ports_encode(p,ini[seq&1]); }
-static void close_vm(void) { dosvm_uart_close(&vm);dosvm_lpt_stop(&vm);assert(!dosvm_game_ports_close(&vm)); }
+static void close_vm(void) { dosvm_uart_close(&vm);assert(!uart_line[3] && !uart_line[4]);dosvm_lpt_stop(&vm);assert(!dosvm_game_ports_close(&vm)); }
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);

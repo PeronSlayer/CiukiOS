@@ -20,7 +20,7 @@
    "survey_frontier": null,
    "gdi_sequence": [],
    "screen_crc32": "00000000",
-   "ne_sha256": "bef41168666fbbe249250ce8991e50775681d6c29ee05902a7afe4f914243476",
+   "ne_sha256": "5106c85efb9f496f6936f074d8cc8b8c11ff397eeec8e79919a8e8d68c13066b",
    "source_sha256": {
     "hello16.c": "e9806a6701a0600722ef5a904f78506028bba96ee2b8747da80035cee059edc2"
    },
@@ -53,7 +53,7 @@
     "GDI.TEXTOUT"
    ],
    "screen_crc32": "dc488c97",
-   "ne_sha256": "1ca33588ebfd5211335df7e47c82cf25a5217fdc58540d559e87be271258d4b5",
+   "ne_sha256": "0309d6b09e6af0143d131022dfb9ed64c8522fc90ed6527b3d09109a9b808866",
    "source_sha256": {
     "notepad16.c": "2dda0dd029b5b7dee87cfdc491603f780f27c621342b287a2e4133791cb5cbd3",
     "notepad16.h": "12966700828a029549d1ecfc81c535e4d3eaefe102e6c45b20fc2c1a9840253e",
@@ -109,7 +109,7 @@
     "GDI.ENDDOC"
    ],
    "screen_crc32": "225c6df9",
-   "ne_sha256": "ea78aa04ea81a67a6862f7bb4dfffb1b7002e23915fbd8ff06e7f1fafa17078e",
+   "ne_sha256": "8b9acbe71c9a7e6ff307af121870a05e044896d4d46bc8735e4d25b960cc08be",
    "source_sha256": {
     "write16.c": "2f0c4dfcd32a9e8d5e74c52ca12f51e5d63e968fded870c84b0dc62b90edf329"
    },
@@ -151,7 +151,7 @@
     "GDI.TEXTOUT"
    ],
    "screen_crc32": "d3864c0f",
-   "ne_sha256": "edb780ce7b4e34b4246e40f8a94178332fe795ec8045dc28a9053af8155b8563",
+   "ne_sha256": "b61b506d61f4d8efb16cc9dde4020a793153c63f6a438f3f78d1972db4d065f9",
    "source_sha256": {
     "install16.c": "a725c9dc1d04110238fd013055066260e1a548d09cd6a4d11b34fbb559535386"
    },

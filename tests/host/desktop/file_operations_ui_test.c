@@ -234,6 +234,22 @@ int main(int argc,char **argv)
     static struct desk_launch_record r; assert(!fm_association("/work/a.txt",NULL,&r) && !strcmp(r.target,"/Programs/ciuknote"));
     action(FILES_OPEN_WITH); du_set_text(&ui.dialog.items[3],"/Programs/paint"); ui.dialog.items[4].value=1; ui.dialog.focus=0; accept();
     assert(!fm_association("/work/a.txt",NULL,&r) && !strcmp(r.target,"/Programs/paint"));
+    /* fx-openwith round 2: a program the list names applies its registered command template (Applications\<name>\shell\open\command):
+     * its own switches, the position of %1 and, for a Win32 program, the quoted "%1" as the full Win32 path. A program typed or
+     * browsed gets the file as its only argument, in the same spelling. */
+    fake_file("/Programs/viewtool.exe",4,1);
+    assert(!fm_registry_set("Applications\\viewtool.exe\\shell\\open\\command","","\"C:\\Programs\\viewtool.exe\" /view \"%1\" /quick"));
+    action(FILES_OPEN_WITH); assert(du_dialog_id(&ui)==242);
+    { int row=-1; for (unsigned w=0;w<ui.dialog.count && row<0;w++) if (ui.dialog.items[w].id==4802)
+          for (unsigned i=0;i<ui.dialog.items[w].count;i++) if (!strcmp(ui.dialog.items[w].items[i].text[0],"viewtool.exe")) row=(int)i;
+      assert(row>=0);
+      struct du_event pick={.type=DU_EV_SELECT,.id=4802,.index=row}; ui.dialog.changed(&ui,&pick,ui.dialog.sheet_ctx);
+      assert(!strcmp(ui.dialog.items[3].text,"/Programs/viewtool.exe")); }
+    ui.dialog.items[4].value=0; ui.dialog.focus=0; { unsigned before=launches; accept();
+      assert(launches==before+1 && !strcmp(launched,"/Programs/viewtool.exe") && !strcmp(argument,"/view") && !strcmp(argument2,"C:\\work\\a.txt")); }
+    fake_file("/Programs/plain.exe",4,1);   /* no Applications key names it */
+    action(FILES_OPEN_WITH); du_set_text(&ui.dialog.items[3],"/Programs/plain.exe"); ui.dialog.items[4].value=0; ui.dialog.focus=0;
+    { unsigned before=launches; accept(); assert(launches==before+1 && !strcmp(launched,"/Programs/plain.exe") && !strcmp(argument,"C:\\work\\a.txt") && !argument2[0]); }
     /* fx-explorer: the File Types tab lists real HKCR entries on the worker
      * and delegates Edit/New to the same action/icon editor. */
     action(310); assert(du_dialog_id(&ui)==204); ui.dialog.items[3].active=2;
@@ -361,11 +377,12 @@ int main(int argc,char **argv)
 
     struct fm_model *send=calloc(1,sizeof(*send)); assert(send); fm_init(send,&fake_vfs); strcpy(send->path,FM_SENDTO);
     r=(struct desk_launch_record){.label="Destination",.target="/dest",.show=1}; static char link[FM_PATH]; assert(!fm_shortcut(send,&r,link)); fm_destroy(send); free(send);
-    action(FILES_SEND_TO); assert(app.popup_count==6); action(405); settle(); assert(fake_lookup("/dest/a.txt")>=0);
+    /* fx-explorerperf round 5: six built-in targets (Compressed (zipped) Folder is the sixth); the folder's own entries follow */
+    action(FILES_SEND_TO); assert(app.popup_count==7); action(406); settle(); assert(fake_lookup("/dest/a.txt")>=0);
     send=calloc(1,sizeof(*send)); assert(send); fm_init(send,&fake_vfs); strcpy(send->path,FM_SENDTO);
     r=(struct desk_launch_record){.label="Paint",.target="/Programs/paint",.show=1};
     assert(!fm_shortcut(send,&r,link)); fm_destroy(send); free(send);
-    action(FILES_SEND_TO); assert(app.popup_count==7);
+    action(FILES_SEND_TO); assert(app.popup_count==8);
     int paint_action=0;
     for (unsigned i=0;i<app.popup_count;i++) if (strstr(app.popup[i].label,"Paint")) paint_action=app.popup[i].id;
     assert(paint_action); unsigned launch_count=launches; action(paint_action); settle();
@@ -451,7 +468,7 @@ int main(int argc,char **argv)
     encoded_size=desk_link_encode(&r,encoded,sizeof(encoded)); assert(encoded_size);
     assert(!fm_write_new(&fake_vfs,"/Windows/Profiles/fm2/SendTo/Briefcase.lnk",encoded,encoded_size));
     select_name("a.txt"); assert(fm_select_name(&app.model,"b.txt",1)>=0);
-    action(FILES_SEND_TO); assert(app.popup_count==5); launch_count=launches; action(403); settle();
+    action(FILES_SEND_TO); assert(app.popup_count==6); launch_count=launches; action(403); settle();
     assert(launches==launch_count+1 && !strcmp(launched,"/Programs/paint"));
     assert(!strcmp(argument,"/work/a.txt") && !strcmp(argument2,"/work/b.txt"));
     action(FILES_SEND_TO); launch_count=launches; action(404); settle();
@@ -459,7 +476,10 @@ int main(int argc,char **argv)
     assert(!unsetenv("USERPROFILE"));
     assert(!fm_registry_set(".ciuki\\ShellNew","NullFile","")); action(FILES_NEW_REGISTERED);
     char new_label[260]; assert(!fm_shellnew_label(".ciuki",new_label,sizeof(new_label)));
-    assert(app.popup_count==1 && !strcmp(app.popup[0].label,new_label)); action(460); settle();
+    /* fx-explorerperf round 5: the registry's defaults also offer Compressed (zipped) Folder (.zip ShellNew Data) */
+    int new_action=0, zip_item=0;
+    for (unsigned i=0;i<app.popup_count;i++) { if (!strcmp(app.popup[i].label,new_label)) new_action=app.popup[i].id; if (!strcmp(app.popup[i].label,"Compressed (zipped) Folder")) zip_item=1; }
+    assert(app.popup_count==2 && new_action && zip_item); action(new_action); settle();
     char new_path[FM_PATH]; snprintf(new_path,sizeof(new_path),"/work/New %s.ciuki",new_label); assert(fake_lookup(new_path)>=0);
     assert(app.rename_index>=0 && !du_get(&ui,109)->hidden && !strcmp(app.model.entries[app.rename_index].name,fm_basename(new_path)));
     key(DU_KEY_ESC);

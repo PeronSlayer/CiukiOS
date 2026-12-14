@@ -8,13 +8,18 @@ static int ui_print_prepare(void)
     if(cp_init(ui.print_root))return -errno;
     static const char *const names[]={"Area Text","Area PS","Area PCL"};
     static const char *const files[]={"text.out","ps.out","pcl.out"};
-    struct cp_config config={.magic=CP_CONFIG_MAGIC,.version=1,.default_printer=1};
+    /* about 6 KiB since the printer list holds the user's connections too (continuation 19): not on a 4 KiB frame */
+    struct cp_config *config=calloc(1,sizeof(*config));
+    if(!config)return -ENOMEM;
+    config->magic=CP_CONFIG_MAGIC;config->version=1;config->default_printer=1;
     for(unsigned i=0;i<3;i++) {
-        struct cp_printer *p=&config.printers[i];p->present=1;p->driver=i;cp_page_default(&p->page);
+        struct cp_printer *p=&config->printers[i];p->present=1;p->driver=i;cp_page_default(&p->page);
         snprintf(p->name,sizeof(p->name),"%s",names[i]);
         snprintf(p->port,sizeof(p->port),"%s/%s",ui.print_root,files[i]);
     }
-    if(cp_config_save(ui.print_root,&config))return -errno;
+    int saved=cp_config_save(ui.print_root,config),error=errno;
+    free(config);
+    if(saved)return -error;
     ui.printing=1;return 0;
 }
 static int ui_print_drain(struct app *a)

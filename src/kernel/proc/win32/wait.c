@@ -7,6 +7,7 @@
 #include <ciuki/w32_objects.h>
 #include <ciuki/security.h>
 #include <ciuki/lease_input.h>
+#include "paint_profile.h"
 #pragma weak lease_input_message_call /* fx-sclat */
 struct w32_wait {
     struct w32_wait *next;
@@ -285,7 +286,26 @@ uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
         for (struct w32_object *o = w32_objects; o; o = o->next)
             if (o->type == W32_OBJ_TIMER && o->u.timer.armed && o->u.timer.due < wake && wait_timer(&w, o))
                 wake = o->u.timer.due;
+        /* Name each unresolved object when this wait actually sleeps. For
+         * wait-all, durations are dependencies and may overlap; for wait-any
+         * they are alternatives. Never invent an owner for an event. */
+        uint64_t wait_start=g_ticks,blocked_start=t->task->blocked_ticks;
+        struct w32_wait_observation observations[W32_WAIT_MAX+1];
+        unsigned count=0;
+        if (w.mask || !w.count)
+            observations[count++]=(struct w32_wait_observation){0,W32_OBJ_QUEUE,0,w.mask};
+        for (unsigned i=0;i<w.count;i++) {
+            struct w32_object *o=w.objects[i];
+            uint32_t owner=o->type==W32_OBJ_MUTEX ? o->u.mutex.owner : o->type==W32_OBJ_THREAD ? o->id : 0;
+            if (!object_ready(o,t->tid))
+                observations[count++]=(struct w32_wait_observation){handles[i],o->type,owner,w.all};
+        }
         kwait_wait_until(&object_waits, wait_ready, &w, wake);
+        uint32_t flags=irq_save();
+        uint64_t wait_end=g_ticks,blocked_end=t->task->blocked_ticks;
+        irq_restore(flags);
+        if (w32_paint_wait_batch)
+            w32_paint_wait_batch(t,W32_WAIT,observations,count,wait_start,blocked_start,wait_end,blocked_end);
         if (t->process->state != PROC_LIVE || t->stopped) {
             w.result = W32_WAIT_FAILED;
             a->error = 995;

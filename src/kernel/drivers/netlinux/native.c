@@ -61,6 +61,9 @@ static const struct nlc_port_ops *port_for(const struct netif *d)
     if(d->driver==&nlc_net_3c515)return &nlc_3c515_port;
     if(d->driver==&nlc_net_3c509)return &nlc_3c509_port;
     if(d->driver==&nlc_net_ne_isa)return &nlc_ne_isa_port;
+    /* fx-cardbus round 2: the 16-bit PC Card NICs (pccard.c) */
+    if(d->driver==&nlc_net_pcnet_cs)return &nlc_pcnet_cs_port;
+    if(d->driver==&nlc_net_3c589_cs)return &nlc_3c589_cs_port;
     return 0;
 }
 static int failed(struct nlc_linux *c)

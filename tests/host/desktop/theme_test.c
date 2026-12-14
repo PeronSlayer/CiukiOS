@@ -74,12 +74,15 @@ int main(int argc, char **argv)
     for (int active = 0; active < 2; active++) for (int alert = 0; alert < 2; alert++) {
         struct desk_frame_style frame = {.title = "", .active = active, .alert = alert};
         memset(pixels, 0, sizeof(pixels)); desk_paint_frame(&p, 0, 0, 240, 60, &frame);
+        /* fx-arcade: the caption is a vertical gradient (design language section 9), constant along a row up to the
+         * stripe block; the buttons differ from it. The text sits on the caption left of the stripes (x < 100 here). */
         assert(pixels[10 * 240 + 20] != pixels[10 * 240 + 210]);
-        assert(pixels[10 * 240 + 20] == pixels[15 * 240 + 20]);
-        for (int x = 4; x < 236; x++)
+        assert(pixels[10 * 240 + 20] == pixels[10 * 240 + 90]);
+        assert(pixels[5 * 240 + 20] != pixels[24 * 240 + 20]);
+        for (int x = 4; x < 100; x++)
             pair(alert ? "warning_caption" : "rendered_caption",
                  active ? t->title_text : t->title_text_inactive, pixels[10 * 240 + x]);
     }
-    puts("PASS Blue default, persisted choices, poll fallback and horizontal captions");
+    puts("PASS Blue default, persisted choices, poll fallback and arcade captions");
     return 0;
 }

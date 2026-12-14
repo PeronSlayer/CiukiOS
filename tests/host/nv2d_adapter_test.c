@@ -127,6 +127,19 @@ int registry_mmio_partition(int h,gen_t gen,uint32_t first,uint32_t end,int piec
     }
     return 0;
 }
+int registry_mmio_join(const int pieces[3],const gen_t generations[3],int *handle,gen_t *generation)
+{
+    int first=pieces[0];assert(first>0);
+    struct resource merged=extra[first-1];
+    for(unsigned i=0;i<3;i++)if(pieces[i]>=0){
+        struct resource *r=&extra[pieces[i]-1];
+        assert(r->generation==generations[i] && r->state==RS_QUIESCING);
+        if(i)assert(r->start==merged.end);
+        merged.end=r->end;r->state=RS_RELEASED;
+    }
+    merged.generation+=10;merged.state=RS_CLAIMED;extra[first-1]=merged;
+    *handle=first;*generation=merged.generation;return 0;
+}
 void vmm_revoke_mmio(void *p,uint32_t n) { (void)p;(void)n;revokes++; }
 /* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit gives the windows of this load back once. */
 static unsigned window_releases, mesa_module_releases;
@@ -469,6 +482,11 @@ static void native_handoff(bool consume)
     assert(!nv2d_mesa_native_publish(2u<<20,2u*4096));
     assert(extra[heap_parts[1]-1].state==RS_QUARANTINED && !strcmp(offered[heap_parts[1]-1],"fbdev"));
     assert(!nv2d_mesa_native_reclaim() && heap_generation!=reclaimed);
+    /* A mode change can move and resize the BO. The old split is joined
+     * without a free/reclaim gap, then a different exact front is offered. */
+    assert(!nv2d_mesa_native_publish(3u<<20,4u*4096));
+    assert(heap_hole_phys==view.bar1+(3u<<20) && heap_hole_bytes==4u*4096);
+    assert(!nv2d_mesa_native_reclaim());
     /* Successful retained sleep returns every BAR1 claim, including tail,
      * without unloading BAR0/device; POST precedes fresh heap claims. */
     assert(!nv2d_mesa_heap_release() && !nv2d_mesa_native_pause() && native_grant==1 && io_valid(NULL));

@@ -20,7 +20,38 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../../src/kernel/include/ciuki/system_settings.h"
 #include "../../sdk/private/machine_folders.h" /* fx-folderids */
+#include "../desktop/console_bridge.h"
+#include "../desktop/animation_trace.h"
+#include "../logon/logon_proto.h"
+#include "../logon/sys_ciuki.h"
+
+static int desktop_trace(int argc, char **argv)
+{
+    if (argc!=1 || strncmp(argv[0],"trace=",6)) return 2;
+    const char *s=argv[0]+6;
+    unsigned n=0;
+    if (!*s) return 2;
+    for (;*s;s++) {
+        if (*s<'0' || *s>'9' || n>DESK_TRACE_MAX_ANIMATIONS/10u) return 2;
+        n=n*10u+(unsigned)(*s-'0');
+        if (n>DESK_TRACE_MAX_ANIMATIONS) return 2;
+    }
+    struct desk_bridge_request q={.magic=DESK_BRIDGE_MAGIC,.version=DESK_BRIDGE_VERSION,
+        .op=DESK_BRIDGE_ANIMATION_TRACE,.serial=1,.values={n}};
+    struct desk_bridge_reply r={0};
+    struct lgn_client link;
+    lgn_client_init(&link,&lgn_client_ciuki,CIUKI_SECURITY_SERVICE_DESKTOP,CIUKI_SECURITY_ROLE_DESKTOP);
+    size_t used=0; int status=0;
+    int e=lgn_client_call(&link,q.op,0,&q,sizeof(q),&r,sizeof(r),&used,&status,DESK_BRIDGE_TIMEOUT_MS);
+    lgn_client_close(&link);
+    if (!e) e=status;
+    if (!e && (used!=sizeof(r) || r.magic!=q.magic || r.version!=q.version || r.op!=q.op || r.serial!=q.serial)) e=-EIO;
+    if (!e) e=r.result;
+    printf("desktop trace=%u result=%d\n",n,e); /* l10n-ignore: machine-readable CLI record */
+    return e ? 1 : 0;
+}
 
 static const char *state_name(uint32_t s)
 {
@@ -132,15 +163,22 @@ static int trial(int argc, char **argv)
  * Savage shadow status page (default auto, which is not written, so the file
  * stays valid for kernels that predate the key; system_settings.h).
  * fx-i740 round 5: [agp_rate=auto|1x], Intel's Force1XRate (default auto,
- * not written either). */
+ * not written either).
+ * fx-hlshell round 2: [panel=expand|center], the flat-panel choice for a
+ * full-screen mode smaller than the panel (the S3 driver's Center/Expand;
+ * default expand, not written). A key this command does not set keeps the
+ * file's value: before, a rewrite dropped panel=center. */
 static int display3d(int argc, char **argv)
 {
     const char *values[2] = { "auto", "0" };
     static const char *const keys[] = { "agp", "present_overlap" };
     static const char *const shadows[] = { "auto", "0", "1" };
     const char *shadow = shadows[0];
+    unsigned capture=0;
     static const char *const rates[] = { "auto", "1x" };
     const char *rate = rates[0];
+    static const char *const panels[] = { "expand", "center" };
+    const char *panel = panels[0];
     char spelled[96]; /* fx-folderids */
     FILE *f = fopen(ciuki_settings_path("/System/Settings/display3d.cfg", spelled, sizeof(spelled)), "r");
     if (f) {
@@ -152,11 +190,14 @@ static int display3d(int argc, char **argv)
                 if (n == kl + 2 && !strncmp(line, keys[k], kl) && line[kl] == '=' && (line[kl + 1] == '0' || line[kl + 1] == '1'))
                     values[k] = line[kl + 1] == '1' ? "1" : "0";
             }
+            if (!strncmp(line,"capture=",8) && !system_capture_value(line+8,n-8,&capture)) capture=0;
             if (!strcmp(line, "agp=auto")) values[0] = "auto";
             for (unsigned i = 0; i < 3; i++)
                 if (!strncmp(line, "shadow=", 7) && !strcmp(line + 7, shadows[i])) shadow = shadows[i];
             for (unsigned i = 0; i < 2; i++)
                 if (!strncmp(line, "agp_rate=", 9) && !strcmp(line + 9, rates[i])) rate = rates[i];
+            for (unsigned i = 0; i < 2; i++)
+                if (!strncmp(line, "panel=", 6) && !strcmp(line + 6, panels[i])) panel = panels[i];
         }
         fclose(f);
     }
@@ -171,20 +212,33 @@ static int display3d(int argc, char **argv)
         if (!strcmp(argv[i], "agp=auto")) { values[0] = "auto"; known = true; }
         for (unsigned v = 0; v < 3; v++)
             if (!strncmp(argv[i], "shadow=", 7) && !strcmp(argv[i] + 7, shadows[v])) { shadow = shadows[v]; known = true; }
+        if (!strncmp(argv[i],"capture=",8)) {
+            if (!system_capture_value(argv[i]+8,strlen(argv[i]+8),&capture)) return 2;
+            known=true;
+        }
         for (unsigned v = 0; v < 2; v++)
             if (!strncmp(argv[i], "agp_rate=", 9) && !strcmp(argv[i] + 9, rates[v])) { rate = rates[v]; known = true; }
+        for (unsigned v = 0; v < 2; v++)
+            if (!strncmp(argv[i], "panel=", 6) && !strcmp(argv[i] + 6, panels[v])) { panel = panels[v]; known = true; }
         if (!known) return 2;
     }
     bool explicit_shadow = strcmp(shadow, shadows[0]) != 0, explicit_rate = strcmp(rate, rates[0]) != 0;
-    char text[96];
-    snprintf(text, sizeof(text), "agp=%s\npresent_overlap=%s\n%s%s%s%s%s%s", values[0], values[1],
+    bool explicit_panel = strcmp(panel, panels[0]) != 0;
+    char text[128];
+    snprintf(text, sizeof(text), "agp=%s\npresent_overlap=%s\n%s%s%s%s%s%s%s%s%s", values[0], values[1],
              explicit_shadow ? "shadow=" : "", explicit_shadow ? shadow : "", explicit_shadow ? "\n" : "",
-             explicit_rate ? "agp_rate=" : "", explicit_rate ? rate : "", explicit_rate ? "\n" : "");
+             explicit_rate ? "agp_rate=" : "", explicit_rate ? rate : "", explicit_rate ? "\n" : "",
+             explicit_panel ? "panel=" : "", explicit_panel ? panel : "", explicit_panel ? "\n" : "");
+    if (capture) {
+        size_t used=strlen(text);
+        snprintf(text+used,sizeof(text)-used,"capture=%u\n",capture);
+    }
     if (ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_DISPLAY3D, text, strlen(text))) {
         printf("display3d=refused error=%d\n", errno);
         return 1;
     }
-    printf("display3d=written (next boot)\nagp=%s\npresent_overlap=%s\nshadow=%s\nagp_rate=%s\n", values[0], values[1], shadow, rate); /* l10n-ignore: machine-readable CLI record */
+    printf("display3d=written (next boot)\nagp=%s\npresent_overlap=%s\nshadow=%s\nagp_rate=%s\npanel=%s\n", values[0], values[1], shadow, rate, panel); /* l10n-ignore: machine-readable CLI record */
+    printf("capture=%u\n",capture); /* l10n-ignore: machine-readable CLI record */
     return 0;
 }
 int main(int argc, char **argv)
@@ -196,8 +250,10 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "rollback")) return run(CIUKI_UPDATE_ROLLBACK, 0);
     if (argc >= 3 && !strcmp(argv[1], "trial")) return trial(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "display3d")) return display3d(argc - 2, argv + 2);
+    if (argc >= 2 && !strcmp(argv[1], "desktop")) return desktop_trace(argc - 2, argv + 2);
     const char *package = argc == 3 && !strcmp(argv[1], "stage") ? argv[2] : argc == 2 && argv[1][0] == '/' ? argv[1] : 0;
     if (package) return run(CIUKI_UPDATE_STAGE, package);
     fprintf(stderr, _("usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"));
+    fprintf(stderr,"       ciuki-update desktop trace=0..256\n"); /* l10n-ignore: diagnostic command syntax */
     return 2;
 }

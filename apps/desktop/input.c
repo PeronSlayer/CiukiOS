@@ -1,6 +1,7 @@
 #include "input_text.h"
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+#include "display_default.h"
 extern int desk_shell_notification_hit(const struct desktop *, int, int) __attribute__((weak));   /* fx-notify */
 extern int desk_web_icon_hit(const struct desktop *,int,int) __attribute__((weak));
 extern int desk_console_pointer(struct desktop *) __attribute__((weak));
@@ -14,6 +15,46 @@ extern int desk_console_pointer(struct desktop *) __attribute__((weak));
 #undef _SC_THREAD_KEYS_MAX
 #undef _SC_THREAD_STACK_MIN
 #include <unistd.h>
+/* fx-deskselect (owner, T23 upd13s boot 156: "if I select several items on
+ * the desktop it starts to lag"): the trial log shows a turn of 266 ms in
+ * the input-late drain, then turns of 4,484 ms and 5,688 ms in the pause
+ * stage, whose only input work is this drain, with input pending all along
+ * and PID 1 sleeping 11 and 14 times in 4.5 and 5.8 s (the CPU busy). This
+ * loop read until the queue was empty: while the pointer kept moving (a
+ * rubber band or a drag over several icons) and each move cost about what
+ * the mouse's report interval left, the queue never emptied and no frame
+ * was drawn until the hand stopped.
+ *
+ * Windows does not deliver every mouse report to a window either: "When
+ * mouse messages are posted faster than a thread can process them, the
+ * system discards all but the most recent mouse message" (Microsoft Learn,
+ * About Mouse Input, learn.microsoft.com/windows/win32/inputdev/
+ * about-mouse-input, read 2026-12-08); "The system retains the last 64
+ * mouse coordinates" for a program that wants them (GetMouseMovePointsEx).
+ * The cursor itself follows every report. Here the position (and its pointer
+ * ballistics, the raw DirectInput delta and the trails) still follows
+ * every report; of a run of queued moves only the last reaches the shell,
+ * the window manager and the programs (input.c route_input, MOTION). And a
+ * drain returns after DESK_INPUT_DRAIN_NS of input: what is left stays
+ * queued, the turn draws its frame and the next turn does not sleep. */
+static int coalescable(const struct ciuki_input_event *e)
+{ return e->type==CIUKI_INPUT_MOTION || e->type==CIUKI_INPUT_ABSOLUTE; }
+void desk_input_batch(struct desktop *d, const struct ciuki_input_event *events, int count)
+{
+    for (int i=0;i<count;i++) {
+        const struct ciuki_input_event *e=&events[i], *next=i+1<count ? &events[i+1] : NULL;
+        d->motion_follows=next && coalescable(e) && next->type==e->type && next->source==e->source;
+        /* The events whose handlers run are timed (one clock read each);
+         * the slowest of the record's window is named by its type and code. */
+        uint64_t start=!d->motion_follows && d->time_ns ? d->time_ns() : 0;
+        desk_input(d,e);
+        d->motion_follows=0; d->drain.events++;
+        if (start) {
+            uint64_t spent=d->time_ns()-start;
+            if (spent>d->drain.slow_ns) { d->drain.slow_ns=spent; d->drain.slow_type=(int32_t)e->type; d->drain.slow_code=e->code; }
+        }
+    }
+}
 int desk_drain_input(struct desktop *d, int (*read_events)(int, struct ciuki_input_event *, uint32_t))
 {
     uint64_t begin=d->time_ns ? d->time_ns() : d->now_ns;
@@ -30,14 +71,31 @@ int desk_drain_input(struct desktop *d, int (*read_events)(int, struct ciuki_inp
             return n<0 && error!=EAGAIN && error!=EINTR ? -1 : 0;
         }
         if (d->time_ns) d->now_ns=d->time_ns();
-        for (int i=0;i<n;i++) desk_input(d,&events[i]);
-        if (n>0) total+=n;
+        if (n>0) { desk_input_batch(d,events,n); total+=n; }
+        /* fx-deskselect: the frame comes before the rest of a stream. */
+        if (n>0 && d->time_ns && d->time_ns()-begin>=DESK_INPUT_DRAIN_NS) { d->drain.cut++; break; }
     } while (n>0);
     int error=errno;
     uint64_t elapsed=(d->time_ns ? d->time_ns() : d->now_ns)-begin;
     d->stats.input_ns+=elapsed; d->pending_input_ns+=elapsed;
+    if (elapsed>d->drain.max_ns) d->drain.max_ns=elapsed;
     errno=error;
     return n<0 && error!=EAGAIN && error!=EINTR ? -1 : total;
+}
+/* fx-deskselect: one record per turn-cost window when a drain was cut or
+ * one event's handling took DESK_INPUT_SLOW_NS or more (the next trial log
+ * names the handler: type and code as in abi.h ciuki_input_event). */
+#define DESK_INPUT_SLOW_NS 50000000ull
+int desk_drain_line(struct desktop *d, char *line, size_t size)
+{
+    struct desk_drain_stats *s=&d->drain;
+    int n=0;
+    if (s->cut || s->slow_ns>=DESK_INPUT_SLOW_NS)
+        n=snprintf(line,size,"[desktop] input-drain events=%llu coalesced=%llu cut=%llu drain_max_ms=%llu slow_ms=%llu slow_type=%d slow_code=%d\n",
+            (unsigned long long)s->events,(unsigned long long)s->coalesced,(unsigned long long)s->cut,
+            (unsigned long long)(s->max_ns/1000000ull),(unsigned long long)(s->slow_ns/1000000ull),(int)s->slow_type,(int)s->slow_code);
+    memset(s,0,sizeof(*s));
+    return n>0 && (size_t)n<size ? n : 0;
 }
 /* fx-instfocus: acc-installers inno2/inno3 could not tell where the
  * operator's Enter went (the focus record named the installer's MessageBox).
@@ -334,7 +392,7 @@ void desk_pointer_wake(struct desktop *d)
     if (d->power.state || d->sh.user_gate || d->sh.levels || d->sh.switcher) return;
     for (int k=0;k<DESK_CLIENTS;k++) {
         struct desk_client *c=&d->clients[k];
-        if (!c->window || c->closing || c->version!=DESK_V3_VERSION || c->internal || !c->v3_pointer) continue;
+        if (!c->window || c->closing || c->minimized || c->version!=DESK_V3_VERSION || c->internal || !c->v3_pointer) continue;
         if (!desk_pointer_input_foreground(d,k) || desk_modal_target(d,k)!=k) continue;
         d->v3_pointer_window=k+1;
         if (c->v3_pointer&DESK_V3_CLIP) {
@@ -373,6 +431,12 @@ int desk_same_app_thread(const struct desktop *d, int a, int b)
  * WM_ACTIVATEAPP FALSE. A holder that is gone falls back to the process. */
 static int lease_keeps_activation(const struct desktop *d, int i)
 {
+    if (i>=0 && i<DESK_CLIENTS && (d->clients[i].v3_style&DESK_V3_SYSTEM_MODAL)) return 1;
+    /* A ChangeDisplaySettings mode belongs to the process. fx-hlmenu5:
+     * USER also presents every GUI thread of a GDI screen in that mode.
+     * Other DirectDraw leases follow the focus window's GUI thread
+     * (Wine set_active_window, WM_ACTIVATEAPP). */
+    if (d->v3_lease_cds || desk_v3_gdi_screen(d)) return desk_lease_same_app(d,i,d->v3_lease_pid);
     int holder=d->v3_lease_window ? desk_window_slot(d,d->v3_lease_window) : -1;
     if (holder<0) return desk_lease_same_app(d,i,d->v3_lease_pid);
     return desk_same_app_thread(d,i,holder);
@@ -386,6 +450,8 @@ void desk_focus(struct desktop *d, int i)
     i=desk_modal_target(d,i);
     if (d->power.state && i>=0 && i<DESK_CLIENTS && d->clients[i].internal!=DESK_INTERNAL_POWER) return;
     if (i >= 0 && (i >= DESK_CLIENTS || !d->clients[i].window || d->clients[i].minimized)) return;
+    if (i>=0 && (d->clients[i].flash_flags&DESK_FLASH_TIMERNOFG)==DESK_FLASH_TIMERNOFG)
+        desk_flash_stop(d,i);
     /* fx-t31-ui: an activation change ends menu mode (WM_CANCELMODE); the
      * Start menu never stays over a program that has just been activated,
      * and closing it later never takes the focus back from that program. */
@@ -405,12 +471,13 @@ void desk_focus(struct desktop *d, int i)
         (i<0 || (!d->clients[i].taskman && !d->clients[i].internal))) d->sh.close_program=0;
     if (i == d->focus) {
         if (i>=0 && d->shell && desk_taskbar_above(d,i)) {
+            /* fx-animoff: what the order change uncovers (the window over
+             * a lower window or the taskbar it was under) is reconciled by
+             * desk_stack_damage before the next frame; a window already on
+             * top changes no pixel. Its whole outer box was composed here
+             * on every click into the focused window (a 760x520 window:
+             * 44 ms, and the copy of a drag that followed was given up). */
             d->clients[i].order=++d->order; desk_v3_restack(d);
-            /* fx-anim3d round 3: raising the window changes nothing of the
-             * scene behind it inside its frame (desk_damage_owner). */
-            if (desk_damage_owner) desk_damage_owner(d,i);
-            desk_damage_add(&d->damage,desk_outer(&d->clients[i]),d->width,d->height);
-            if (desk_damage_owner) desk_damage_owner(d,-1);
         }
         return;
     }
@@ -434,8 +501,10 @@ void desk_focus(struct desktop *d, int i)
          * and every such move revoked the 800x600x16 mode (trial upd6). */
         int handoff=0;
         if (d->v3_lease_state==1 && d->v3_lease_carrier==d->v3_lease_window &&
-            d->v3_lease_carrier && d->focus>=0 &&
-            d->clients[d->focus].window_id==d->v3_lease_carrier && i>=0) {
+            d->v3_lease_carrier && i>=0) {
+            /* CDS can run while the console/launcher, rather than its
+             * private helper, is active. The first matching drawable still
+             * consumes the handoff and names what can be covered later. */
             const struct desk_client *c=&d->clients[i];
             struct desk_box b=desk_content(c);
             handoff=c->pid==d->v3_lease_pid && c->version==DESK_V3_VERSION &&
@@ -443,7 +512,7 @@ void desk_focus(struct desktop *d, int i)
                 c->v3_scale && (uint32_t)b.w/c->v3_scale==d->v3_lease_w &&
                 (uint32_t)b.h/c->v3_scale==d->v3_lease_h;
         }
-        if (handoff) d->v3_lease_carrier=0;
+        if (handoff) { d->v3_lease_carrier=0; d->v3_lease_drawable=d->clients[i].window_id; }
         else if (d->v3_lease_state!=1 || !lease_keeps_activation(d,i)) revoke=1;
     }
     /* fx-alttab: activation leaves the old focus's application (WM_ACTIVATEAPP
@@ -481,13 +550,23 @@ void desk_focus(struct desktop *d, int i)
             struct desk_client *old=&d->clients[d->focus]; struct ciuki_message active;
             desk_v3_message(&active,DESK_V3_ACTIVATE,old->v3_win32_tid ? 12 : 8,0,old->v3_id,old->v3_generation);
             if (old->v3_win32_tid) desk_put32(active.data+24,new_tid);
-            desk_put32(active.data+20,desk_same_app_thread(d,i,d->focus));
+            /* A system-modal overlay suspends direct presentation without
+             * deactivating the exclusive application (DirectDraw would
+             * otherwise release its mode on WM_ACTIVATEAPP FALSE). */
+            int overlay=d->v3_lease_state==1 && !revoke && i>=0 &&
+                (d->clients[i].v3_style&DESK_V3_SYSTEM_MODAL);
+            desk_put32(active.data+20,overlay || desk_same_app_thread(d,i,d->focus));
             desk_queue(d,d->focus,&active);
         } else desk_queue(d, d->focus, &m);
         focus_damage(d,d->focus);
     }
     if (revoke) desk_v3_revoke(d);
-    if (left_pid) desk_v3_lease_minimize(d,left_pid);
+    /* A cross-thread CDS/GDI peer changes input activation while retaining
+     * the process's screen. Other DirectDraw leases still apply their
+     * ordinary focus-thread minimization policy. */
+    if (left_pid && !(d->v3_lease_state==1 && i>=0 && (d->clients[i].v3_style&DESK_V3_SYSTEM_MODAL)) &&
+        !((d->v3_lease_cds || desk_v3_gdi_screen(d)) && desk_lease_same_app(d,i,left_pid)))
+        desk_v3_lease_minimize(d,left_pid);
     if (d->focus>=0) {
         d->clients[d->focus].text_caret=(struct desk_box){0};
         d->clients[d->focus].text_caret_stamp=0;
@@ -509,9 +588,6 @@ void desk_focus(struct desktop *d, int i)
             e.type=CIUKI_INPUT_KEY; e.code=(int)modifier_keys[k]; e.value=2;
             d->keys[e.code]=1; route(d,i,DESK_KEY,&e);
         }
-        int raised=0;
-        for (int k=0;k<DESK_CLIENTS;k++) if (k!=i && d->clients[k].window && !d->clients[k].minimized &&
-            d->clients[k].order>d->clients[i].order) raised=1;
         d->clients[i].order = ++d->order;
         if (d->clients[i].version==DESK_V3_VERSION) {
             struct desk_client *next=&d->clients[i]; struct ciuki_message active;
@@ -520,7 +596,11 @@ void desk_focus(struct desktop *d, int i)
             if (next->v3_win32_tid) desk_put32(active.data+24,old_tid);
             desk_queue(d,i,&active);
         } else { desk_put32(m.data + 4, 1); desk_queue(d, i, &m); }
-        if (raised) desk_damage_add(&d->damage,desk_outer(&d->clients[i]),d->width,d->height);
+        /* fx-animoff: what the raise uncovers is the overlap with the
+         * windows that were above it, which desk_stack_damage invalidates
+         * (and owes, Windows' paint order) before the next frame; the rest
+         * of the window is on the screen already. The whole outer box was
+         * composed here in one frame (44 to 57 ms for a 760x520 window). */
         focus_damage(d,i);
     }
     desk_v3_restack(d);
@@ -594,9 +674,15 @@ unsigned desk_resize_hit(const struct desk_client *c, int32_t x, int32_t y)
     if (x >= f.x+f.w-DESK_BORDER) edge |= DESK_EDGE_RIGHT;
     if (y < f.y+DESK_BORDER) edge |= DESK_EDGE_TOP;
     if (y >= f.y+f.h-DESK_BORDER) edge |= DESK_EDGE_BOTTOM;
-    /* Keep the 12 px bottom-right grip below the title buttons, even for
-     * short client surfaces. Title buttons are dispatched before edges. */
-    if (x >= f.x+f.w-12 && y >= f.y+f.h-12 && y >= f.y+DESK_TITLE)
+    /* Keep the bottom-right grip below the title buttons, even for short
+     * client surfaces. Title buttons are dispatched before edges.
+     * fx-resize round 2 (review F5): the corner covers the whole status-bar
+     * size grip libdeskui draws there (DESK_CLIENT_GRIP inside the border),
+     * as Wine 10.0 comctl32/status.c:967-988 STATUSBAR_WMNCHitTest answers
+     * HTBOTTOMRIGHT across the grip's whole width; it was 12 px of frame,
+     * so the grip's outer ridge went to the status bar. */
+    int corner = DESK_BORDER + DESK_CLIENT_GRIP < 12 ? 12 : DESK_BORDER + DESK_CLIENT_GRIP;
+    if (x >= f.x+f.w-corner && y >= f.y+f.h-corner && y >= f.y+DESK_TITLE)
         edge = DESK_EDGE_RIGHT | DESK_EDGE_BOTTOM;
     return edge;
 }
@@ -787,7 +873,7 @@ static int32_t axis(int32_t old, int32_t delta, uint32_t limit)
  * desktop and revoked the lease while the renderer was opening. */
 int desk_lease_screen(const struct desktop *d, struct desk_box *out)
 {
-    if (d->v3_lease_state!=1 || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
+    if (d->v3_lease_state!=1 || d->v3_lease_composed || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
     uint32_t scale=1;
     for (int k=0;k<DESK_CLIENTS;k++) {
         const struct desk_client *c=&d->clients[k];
@@ -822,6 +908,10 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
     if (stamp && stamp<=d->now_ns && (!d->frame_input_ns || stamp<d->frame_input_ns))
         d->frame_input_ns=stamp;
     d->inputs++;
+    /* fx-followups8 (round 2, review F1): ends the native default's attempt, but only a press made once this
+     * desktop instance has drawn a frame: a press at the frozen screen of a crashed instance, or one queued before the
+     * restarted desktop showed anything, is no confirmation of a picture that was never seen. */
+    if (d->presents && desk_dd_confirms(in)) d->confirm_inputs++;
     /* fx-t31-ui: the newest kernel input the desktop's state includes. */
     if (in->sequence && in->source!=DESK_ACCESS_SOURCE && (int32_t)(in->sequence-d->input_sequence)>0)
         d->input_sequence=in->sequence;
@@ -1090,6 +1180,10 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             }
         }
         desk_track_sources(d);
+        /* fx-deskselect: a later move of the same batch is queued: the
+         * position above is kept and that move takes it to the shell, the
+         * window manager and the programs (desk_input_batch). */
+        if (d->motion_follows) { d->drain.coalesced++; break; }
         if (desk_console_pointer && desk_console_pointer(d)) break;
         if (d->shell) desk_shell_motion(d);
         /* fx-19: during a drag the shell owns the pointer; no client sees motion. */
@@ -1140,6 +1234,13 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         uint32_t mask = 1u << (e.code-1);
         if (e.value) d->buttons |= mask; else d->buttons &= ~mask;
         if (!e.value && desk_console_pointer && desk_console_pointer(d)) break;
+        /* fx-stuckfire: a DOS window that received a press receives its
+         * release, before any shell or menu handling (a Start menu opened
+         * with the button held took the release, and the DOS mouse kept the
+         * button down: Duke Nukem 3D kept firing). */
+        if (!e.value && (d->routed_buttons & mask) && !d->routed_popup && d->focus >= 0 && d->clients[d->focus].dosbox) {
+            d->routed_buttons &= ~mask; e.value2 = 0; route(d, d->focus, DESK_BUTTON, &e); break;
+        }
         if (!e.value && e.code == CIUKI_BUTTON_LEFT) title_press(d, 0);
         if (!e.value && d->drag >= 0 && !d->keyboard_geometry && e.code == CIUKI_BUTTON_LEFT) {
             desk_geometry_end(d,0); break;
@@ -1152,6 +1253,12 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             desk_contains(desk_content(&d->clients[i]),d->mouse_x,d->mouse_y)) desk_dos_pointer(d);
         if (d->v3_pointer_window && (d->clients[d->v3_pointer_window-1].v3_pointer&DESK_V3_CAPTURE)) {
             int vi=d->v3_pointer_window-1;
+            /* fx-stuckfire: an exclusive-mouse DOS window's press is routed
+             * too, so a release after the capture ended (menu, switcher)
+             * still reaches it and a focus change releases it (release()). */
+            if (d->clients[vi].dosbox && vi==d->focus) {
+                if (e.value) d->routed_buttons|=mask; else d->routed_buttons&=~mask;
+            }
             e.value2=0; route(d,vi,DESK_BUTTON,&e); break;
         }
         /* fx-owned-dialogs-2: a press outside a program's open menus, lists
@@ -1415,19 +1522,19 @@ static const char *lease_cover_why(const struct desktop *d, int i)
 static const char *lease_route_why(const struct desktop *d, int *target, int *cover)
 {
     *target=-1; *cover=0;
-    if (d->v3_lease_state!=1 || !d->v3_lease_pid) return "no-lease";
+    if (d->v3_lease_state!=1 || d->v3_lease_composed || !d->v3_lease_pid) return "no-lease";
     if (d->focus<0 || d->focus>=DESK_CLIENTS) return "no-focus";
     const struct desk_client *f=&d->clients[d->focus];
     if (f->pid!=d->v3_lease_pid) return "focus-other";
     int pointer=d->v3_pointer_window>=1 && d->v3_pointer_window<=DESK_CLIENTS ? d->v3_pointer_window-1 : -1;
     if (pointer>=0 && d->clients[pointer].pid!=d->v3_lease_pid) return "pointer-other";
     int captor=pointer>=0 && (d->clients[pointer].v3_pointer&DESK_V3_CAPTURE) ? pointer : -1;
-    /* fx-scperf: the focused window covers the leased screen; a pointer
-     * state (capture, clip, relative, hidden) of another window of the
-     * program keeps the desktop's path or the captured route. */
-    const char *covering=pointer>=0 && pointer!=d->focus ? "pointer-window" : lease_cover_why(d,d->focus);
+    /* An uncaptured GDI screen routes to the process; USER hit-tests all
+     * its windows. Other presenters require full coverage or capture,
+     * preserving the pointer window's authority. */
+    const char *covering=captor>=0 && pointer!=d->focus ? "pointer-window" : lease_cover_why(d,d->focus);
     int i;
-    if (!covering) { i=d->focus; *cover=1; }
+    if (!covering || (captor<0 && desk_v3_gdi_screen(d))) { i=d->focus; *cover=1; }
     else if (captor>=0) i=captor;
     else return covering;
     const struct desk_client *c=&d->clients[i];
@@ -1514,12 +1621,15 @@ void desk_lease_route_tick(struct desktop *d)
         .speed=d->shell ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u,
         .origin_x=b.x,.origin_y=b.y,.scale=c->v3_scale ? c->v3_scale : 1u,.window=c->v3_id};
     if (d->shell) { s.rx=d->sh.motion_rx; s.ry=d->sh.motion_ry; }
-    /* fx-scperf: the pointer state the desktop's path applies is the
-     * pointer window's; a COVER route's target has it or none at all. */
-    unsigned pointer_flags=d->v3_pointer_window==i+1 ? c->v3_pointer : 0;
+    /* The route's window is a coordinate origin, not the pointer owner.
+     * Same-thread modeless activation keeps ClipCursor and non-exclusive
+     * relative input (Wine 10.0 server/queue.c set_foreground_input). */
+    const struct desk_client *pointer=d->v3_pointer_window>=1 && d->v3_pointer_window<=DESK_CLIENTS ?
+        &d->clients[d->v3_pointer_window-1] : NULL;
+    unsigned pointer_flags=pointer ? pointer->v3_pointer : 0;
     if (cover) s.flags|=CIUKI_INPUT_LEASE_COVER;
     if (pointer_flags&DESK_V3_RELATIVE) s.flags|=CIUKI_INPUT_LEASE_RELATIVE;
-    if ((pointer_flags&DESK_V3_CLIP) && desk_intersect(c->v3_clip,screen,&clip)) {
+    if ((pointer_flags&DESK_V3_CLIP) && desk_intersect(pointer->v3_clip,screen,&clip)) {
         s.flags|=CIUKI_INPUT_LEASE_CLIP; s.clip_x=clip.x; s.clip_y=clip.y; s.clip_w=clip.w; s.clip_h=clip.h;
     }
     if (d->shell && d->sh.cfg.mouse_swap) s.flags|=CIUKI_INPUT_LEASE_SWAP;

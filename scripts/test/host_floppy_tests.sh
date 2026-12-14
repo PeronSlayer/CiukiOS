@@ -40,6 +40,11 @@ clang "${flags[@]}" -DFS_HOST -D_POSIX_C_SOURCE=200809L \
     "$root/tests/host/floppy_test.c" "$root/src/kernel/drivers/floppy.c" \
     "$root/src/kernel/drivers/floppy_media.c" -o "$out/floppy_test"
 run_test "$out/floppy_test"
+# fx-kstart: the attach worker's boot qualification and fake-controller attach.
+clang "${flags[@]}" -DFS_HOST -D_POSIX_C_SOURCE=200809L \
+    "$root/tests/host/floppy_boot_test.c" "$root/src/kernel/drivers/floppy.c" \
+    "$root/src/kernel/drivers/floppy_media.c" -o "$out/floppy_boot_test"
+run_test "$out/floppy_boot_test"
 python3 "$root/tests/host/vm/prepare_lifecycle.py" "$root" "$out"
 for unit in vm_source opl3 mixer; do
     clang "${flags[@]}" -include "$root/tests/host/vm_audio_shim.h" \

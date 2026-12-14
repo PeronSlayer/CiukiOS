@@ -78,8 +78,7 @@ static void sf_build(struct cp_app *a)
     static const char *const places[3]={N_("Current user"),N_("All users"),N_("Windows folder")};
     for(unsigned i=0;i<a->sf.count;i++) {
         const struct sf_entry *f=&a->sf.fonts[i];
-        unsigned tenths=(unsigned)(((uint64_t)f->info.bytes*10u+524288u)/1048576u);
-        snprintf(a->sf_details[i],sizeof(a->sf_details[i]),_("%u.%u MB"),tenths/10,tenths%10);
+        ciuki_format_size_as(a->sf_details[i],sizeof(a->sf_details[i]),f->info.bytes,_("%llu bytes"));   /* StrFormatByteSize */
         snprintf(a->sf_presets[i],sizeof(a->sf_presets[i]),"%u",f->info.presets);
         a->sf_items[i]=(struct du_item){.text={f->info.name,a->sf_details[i],a->sf_presets[i],_(places[f->location<3 ? f->location : 0]),
             a->sf.active[0] && !strcmp(f->path,a->sf.active) ? _("Default") : ""}};

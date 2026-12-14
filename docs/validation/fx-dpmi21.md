@@ -1,7 +1,7 @@
 # fx-dpmi21: protected-mode INT 21h behind the MS-DOS DPMI extensions
 
 Research and implementation: 2026-10-31, directive
-`docs/directives/fx-dpmi21.md`. Host evidence only (no QEMU, no image); the
+`docs/directives/fx-dpmi21.md` (in git history). Host evidence only (no QEMU, no image); the
 implementation report with the exact commands is
 `build/codex/fx-dpmi21-report.md`. This is the Windows 9x VMM DOS-session
 interface (a DPMI host in a V86 VM), not Windows NT NTVDM.

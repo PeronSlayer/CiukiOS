@@ -81,9 +81,11 @@ static int status_read(void *arg,unsigned word,uint32_t *out)
     *out=0;
     /* -EIO, never -EINVAL: the DDX's callers read -22 as a refused argument. */
     if (!s->ddx_status || word>1) return -EIO;
+    savage2d_wait_point();
     if (s->io.now_us(s->io.ctx)>=s->ddx_deadline) return -ETIMEDOUT;
     *out=s->io.read_status ? s->io.read_status(s->io.ctx,&s->ddx_status[word]) : s->ddx_status[word];
     s->ddx_shadow_reads++;
+    if (s->io.now_us(s->io.ctx)>=s->ddx_deadline) return -ETIMEDOUT;
     return 0;
 }
 static int fb_write(void *arg,uint32_t at,const void *data,uint32_t bytes)
@@ -139,7 +141,8 @@ int savage_engine_ddx_start(struct savage2d *s)
         m=(struct xddx_crtc_mode){.HDisplay=(int)s->fb->width,.VDisplay=(int)s->fb->height};
     }
     e=savage_ddx_open(s->ddx_storage,sizeof(s->ddx_storage),&c,&svc,&s->ddx);
-    if (!e) e=savage_ddx_attach(s->ddx,&m,s->fb->bpp,s->fb->pitch);
+    if (!e) e=s->attach_reset ? savage_ddx_attach_reset(s->ddx,&m,s->fb->bpp,s->fb->pitch) :
+                                savage_ddx_attach(s->ddx,&m,s->fb->bpp,s->fb->pitch);
     /* fx-deskaccel: register the EXA hooks (SavageEXAInit). Its record only
      * describes memory; a refusal keeps the XAA entry points. */
     if (!e) (void)savage_ddx_exa_init(s->ddx,usable);

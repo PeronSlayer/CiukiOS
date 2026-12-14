@@ -150,6 +150,17 @@ PV4.0 Windows 98 driver for interoperability; no vendor code or tables).
     unchanged (the planes are its target as for a lease). opengl32 lists the family among the 16-bit
     window families (`sdk/win32/opengl32/module.c` `gl_module_window16`).
 
+## fx-d3d89 (CiukiOS addition, no upstream file changed)
+
+22. `i740_context.c`: `GL_NV_blend_square` exported. `blend_factor()` already programs the same-colour
+    factors into either field of the blend register and Intel's HAL reports them on both sides
+    (`gfxdd32.dll` PV4.0 `D3DPRIMCAPS` SrcBlendCaps = DestBlendCaps = `0x1B3F`, fx-i740 round 6), but Mesa
+    6.5.3 `main/blend.c` refuses `GL_SRC_COLOR`/`GL_ONE_MINUS_SRC_COLOR` as source and `GL_DST_COLOR`/
+    `GL_ONE_MINUS_DST_COLOR` as destination factors with `GL_INVALID_ENUM` unless the extension is on
+    (https://registry.khronos.org/OpenGL/extensions/NV/NV_blend_square.txt). WineD3D advertises them only
+    with it (`third_party/wine9-d3d/README.md`, fx-d3d89 W1); `tests/host/win32/d3d9` `blend_sweep89`
+    draws each of them on the module with no GL error or fallback.
+
 ## Not done
 
 Hardware qualification (the ledger's exact-chip items). WineD3D over this module runs on the

@@ -64,6 +64,12 @@ bool fdc_geometry(unsigned type, struct fdc_geometry *);
 int fdc_discover(struct fdc_evidence *, uint16_t equipment, uint8_t cmos);
 int fdc_pnp(struct fdc_evidence *, const char *id, uint64_t base,
             uint64_t length, unsigned irq, unsigned dma);
+/* fx-kstart: boot qualification, host-tested. A firmware record names the
+ * primary controller (PNP0700, HID or CID) and qualifies its route; the
+ * gate returns 0 to attach, else the recorded reason. */
+struct ciuki_firmware_record;
+bool fdc_firmware_record(struct fdc_evidence *, const struct ciuki_firmware_record *, bool found);
+const char *fdc_boot_gate(const struct fdc_evidence *, int discovery, bool found, bool irq6_level, uint8_t cmos);
 /* Buffer and token remain pinned until detach returns success. */
 int fdc_attach(struct fdc *, const struct fdc_io *, const struct fdc_evidence *,
                void *bounce, uint32_t physical, const struct mm_pin *);

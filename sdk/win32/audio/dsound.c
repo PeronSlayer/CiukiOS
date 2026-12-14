@@ -317,6 +317,7 @@ static uint32_t API release(struct com *c) {
       stat_live--;
       if (b->source.samples && !--b->source.samples->refs)
         title_free(b->source.samples);
+      title_free((void *)b->source.notify); /* fx-dsnotify */
       release(&b->device->com);
       title_free(b);
     }
@@ -936,29 +937,51 @@ static int32_t API object_path(struct com *c, const struct guid *g, uint32_t i,
     *out = 0;
   return E_NOINTERFACE;
 }
+/* fx-dsnotify: IDirectSoundNotify::SetNotificationPositions. Each buffer
+ * owns a table allocated to the count given, as Wine 10.0
+ * dlls/dsound/buffer.c IDirectSoundNotifyImpl_SetNotificationPositions does
+ * (a sorted copy; no cap below dsound.h DSBNOTIFICATIONS_MAX = 100000 and no
+ * per-process total). A count above DSBNOTIFICATIONS_MAX, a missing array,
+ * a null event or an offset past the buffer is DSERR_INVALIDPARAM; a playing
+ * buffer answers DSERR_INVALIDCALL (DirectX SDK IDirectSoundNotify8::
+ * SetNotificationPositions). The table is title memory, like the buffer's
+ * samples. It is built and sorted before the audio guard; the source's
+ * pointer is swapped under it, so the worker (wa_render, wa_stop) never sees
+ * a partial table, and the old table is freed after. Release frees the
+ * table after voice_drop has cancelled the buffer's queued events; a
+ * duplicate starts with none (wa_source_init). */
 static int32_t API notifications(struct com *c, uint32_t n,
                                  const struct wa_notify *v) {
   struct buffer *b = buf(c);
-  if (n > WA_NOTIFICATIONS || (n && !v))
+  if (n > WA_NOTIFICATIONS_MAX || (n && !v))
     return DSERR_INVALIDPARAM;
+  uint32_t bytes = b->source.samples->bytes;
+  for (uint32_t i = 0; i < n; i++)
+    if (!v[i].event || (v[i].offset != WA_STOP && v[i].offset >= bytes))
+      return DSERR_INVALIDPARAM;
+  struct wa_notify *table = 0;
+  if (n) {
+    table = title_alloc(n * sizeof(*table));
+    struct wa_notify *scratch = table ? title_alloc(n * sizeof(*table)) : 0;
+    if (!scratch) {
+      title_free(table);
+      return E_OUTOFMEMORY; /* DSERR_OUTOFMEMORY */
+    }
+    w32_copy(table, v, n * sizeof(*table));
+    wa_notify_sort(table, scratch, n);
+    title_free(scratch);
+  }
   CiukiAudioLock();
-  uint32_t total = n;
-  for (struct buffer *o = buffer_list; o; o = o->next)
-    if (o != b)
-      total += o->source.notifications;
-  if (total > WA_NOTIFICATIONS || b->source.playing) {
+  if (b->source.playing) {
     CiukiAudioUnlock();
+    title_free(table);
     return DSERR_INVALIDCALL;
   }
-  for (unsigned i = 0; i < n; i++)
-    if (!v[i].event ||
-        (v[i].offset != WA_STOP && v[i].offset >= b->source.samples->bytes)) {
-      CiukiAudioUnlock();
-      return DSERR_INVALIDPARAM;
-    }
-  w32_copy(b->source.notify, v, n * sizeof(*v));
+  const struct wa_notify *old = b->source.notify;
+  b->source.notify = table;
   b->source.notifications = n;
   CiukiAudioUnlock();
+  title_free((void *)old);
   return 0;
 }
 static int32_t API ks_set(struct com *c, const struct guid *g, uint32_t id,

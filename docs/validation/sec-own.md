@@ -1,6 +1,6 @@
 # sec-own: OWNER binding and system-volume publication
 
-Directive: `docs/directives/sec-wave4.md` (first round, row "sec-own").
+Directive: `docs/directives/sec-wave4.md` (in git history) (first round, row "sec-own").
 Contracts: `docs/design/user-security-contract.md` 3.3-3.6, 5.2, 6.1, 8.4;
 `docs/design/user-security-kernel.md` rule table, "Owner metadata and
 consistency" and its sec-own amendment. Inputs: the sec-k03, sec-user-02 and

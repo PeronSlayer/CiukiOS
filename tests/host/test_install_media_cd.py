@@ -73,8 +73,12 @@ class InstallMediaCd(unittest.TestCase):
 
     def test_kernel_maps_the_cd_as_e(self):
         source = (ROOT / 'src/kernel/vm/dos_file_vm.c').read_text()
-        body = source.split('static int dos_e_drive(struct storage *storage)\n{', 1)[1].split('\n}\n', 1)[0]
-        self.assertLess(body.index('VFS_DRIVE_REMOVABLE'), body.index('storage->optical[k]'))
+        # fx-isomount: optical images share the mounted read-only drive table;
+        # select as the retained DOS subject, after checking removable media.
+        body = source.split('static int dos_e_drive(struct storage *storage, struct vfs_table *table)\n{', 1)[1].split('\n}\n', 1)[0]
+        self.assertLess(body.index('VFS_DRIVE_REMOVABLE'), body.index('storage->vfs.ro_volumes[i]'))
+        self.assertIn('ro->ops==&iso9660_ops && ro->mounted', body)
+        self.assertIn('optical_image_visible(&storage->vfs,i,table->subject)', body)
         identity = (ROOT / 'src/kernel/vm/dos_identity.c').read_text()
         self.assertIn('t->vfs->ro_volumes[r.node->drive] != r.node->ro', identity)
         ifs = (ROOT / 'src/kernel/vm/dos_unified_ifs.c').read_text()

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
+#include <w32/seh_try.h>
 #include <ciuki/w32_core.h>
 #define STATUS_INVALID_INFO_CLASS ((NTSTATUS)0xc0000003)
 #define STATUS_INFO_LENGTH_MISMATCH ((NTSTATUS)0xc0000004)
@@ -14,6 +15,7 @@
 #define W32_PTR(p) ((ULONG)(uintptr_t)(p))
 uint64_t w32_divmod64(uint64_t, uint64_t, uint32_t);
 int w32_nt_key_close(void *);
+NTSTATUS w32_status_from_error(ULONG);
 /* Transport result: negative errno-style codes from the copied-record gate,
  * otherwise an NTSTATUS. */
 static NTSTATUS transport(int32_t s) {
@@ -21,6 +23,150 @@ static NTSTATUS transport(int32_t s) {
         return s == -12 ? STATUS_NO_MEMORY : s == -14 ? STATUS_ACCESS_VIOLATION
                                                        : STATUS_INVALID_PARAMETER;
     return s;
+}
+/* NT's native layout (24 bytes on i386, 48 on a native 64-bit host).
+ * The transport itself contains only fixed-width fields, never host pointers. */
+struct process_basic_information {
+    NTSTATUS exit_status;
+    void *peb;
+    uintptr_t affinity;
+    LONG base_priority;
+    uintptr_t pid;
+    uintptr_t parent;
+};
+_Static_assert(sizeof(struct process_basic_information) == (sizeof(void *) == 4 ? 24 : 48),
+               "NT process basic information layout");
+/* Numeric-only compatibility record; native calls never set Win32 last error. */
+static NTSTATUS information_note(const char *api, ULONG kind, NTSTATUS status) {
+    char text[96]; unsigned n=0;
+    while (api[n] && n<60) { text[n]=api[n]; n++; }
+    const char tail[] = ":class-00000000:status-00000000";
+    w32_copy(text+n,tail,sizeof(tail));
+    for (unsigned i=0;i<8;i++) {
+        text[n+7+i]="0123456789abcdef"[(kind>>(28-4*i))&15];
+        text[n+23+i]="0123456789abcdef"[((ULONG)status>>(28-4*i))&15];
+    }
+    ULONG saved=NtCurrentTeb()->LastErrorValue;
+    w32_diag("protect","ntdll.dll",text);
+    NtCurrentTeb()->LastErrorValue=saved;
+    return status;
+}
+static NTSTATUS process_call(void *process, struct ciuki_w32_system_args *a) {
+    a->header=(struct ciuki_w32_header){1,sizeof(*a),W32_SYSTEM,0};
+    a->handle=W32_PTR(process);
+    NTSTATUS status=transport(w32_ciuki_call(a,sizeof(*a)));
+    return status?status:w32_status_from_error(a->error);
+}
+/* NT catches output-copy faults in the system service, returning the actual
+ * exception code (including guard/in-page faults). The general Wine-style
+ * __EXCEPT_PAGE_FAULT helper intentionally catches only access violations;
+ * keep this broader native-service guard private to these output stores. */
+struct information_frame {
+    struct w32_try_frame try;
+    volatile NTSTATUS status;
+};
+static LONG information_fault(struct w32_exception *record,struct w32_seh *frame,
+        struct w32_context *context,struct w32_seh **dispatcher){
+    (void)dispatcher;
+    if(record->ExceptionFlags&(EXCEPTION_UNWINDING|EXCEPTION_EXIT_UNWIND|EXCEPTION_NESTED_CALL))
+        return ExceptionContinueSearch;
+    struct information_frame *f=(void *)frame;
+    f->status=(NTSTATUS)record->ExceptionCode;
+    NTSTATUS status=w32_unwind(frame,record,context);
+    if(status)RtlRaiseStatus(status);
+    w32_pop_frame(frame);
+    __builtin_longjmp(f->try.jmp,1);
+}
+static NTSTATUS information_store(void *out,const void *data,ULONG bytes) {
+    struct information_frame f={.try.frame.Handler=information_fault};
+    if(__builtin_setjmp(f.try.jmp))return f.status;
+    w32_push_frame(&f.try.frame);
+    w32_copy(out,data,bytes);
+    w32_pop_frame(&f.try.frame);
+    return 0;
+}
+NTSTATUS W32API NtQueryInformationProcess(void *process, ULONG kind, void *out, ULONG bytes, ULONG *returned) {
+    struct ciuki_w32_system_args a={.action=W32_S_PROCESS_BASIC};
+    NTSTATUS status=0;
+    ULONG length;
+    switch (kind) {
+    case 0: length=sizeof(struct process_basic_information); break;
+    case 4: length=32; break; /* KERNEL_USER_TIMES: four LARGE_INTEGERs */
+    case 7: case 30: length=sizeof(uintptr_t); break;
+    case 20: case 31: length=sizeof(ULONG); break;
+    case 27: length=0; break; /* UNICODE_STRING followed by its string */
+    default: return information_note("NtQueryInformationProcess",kind,STATUS_INVALID_INFO_CLASS);
+    }
+    /* Native XP fixed records have exact sizes. On errors ReturnLength and
+     * the output stay untouched (the debug-object status is the exception). */
+    if (kind!=27 && bytes!=length) status=STATUS_INFO_LENGTH_MISMATCH;
+    else if (kind!=27 && !out) status=STATUS_ACCESS_VIOLATION;
+    else if (kind!=27 && ((uintptr_t)out&3)) status=(NTSTATUS)0x80000002;
+    else if ((status=process_call(process,&a))==0) {
+        if (kind==0) {
+            struct process_basic_information info={.exit_status=(NTSTATUS)a.extra,
+                .peb=(void *)(uintptr_t)a.high,.affinity=1,.base_priority=(LONG)a.result,
+                .pid=a.value,.parent=a.low};
+            status=information_store(out,&info,sizeof(info));
+        } else if (kind==7 || kind==30) {
+            uintptr_t value=0;status=information_store(out,&value,sizeof(value));
+            if (!status && kind==30) status=(NTSTATUS)0xc0000353; /* STATUS_PORT_NOT_SET */
+        } else if (kind==31) { ULONG value=1;status=information_store(out,&value,4); } /* NoDebugInherit is clear */
+        else {
+            struct ciuki_w32_process_info info;
+            a=(struct ciuki_w32_system_args){.action=W32_S_PROCESS_INFO,
+                .low=W32_PTR(&info),.extra=sizeof(info)};
+            status=process_call(process,&a);
+            if (!status) {
+                if (kind==4) status=information_store(out,&info,32);
+                else if (kind==20) status=information_store(out,&info.handles,4);
+                else {
+                    unsigned chars=0;
+                    while(chars<288&&info.image[chars])chars++;
+                    length=sizeof(UNICODE_STRING)+2*(chars+1);
+                    if (chars==288) status=STATUS_INVALID_PARAMETER;
+                    else if (bytes<length) status=STATUS_INFO_LENGTH_MISMATCH;
+                    else if (!out) status=STATUS_ACCESS_VIOLATION;
+                    else if ((uintptr_t)out&3) status=(NTSTATUS)0x80000002;
+                    else {
+                        UNICODE_STRING name={.Length=(uint16_t)(2*chars),
+                            .MaximumLength=(uint16_t)(2*(chars+1)),.Buffer=(WCHAR *)((UNICODE_STRING *)out+1)};
+                        status=information_store(out,&name,sizeof(name));
+                        if(!status)status=information_store(name.Buffer,info.image,2*(chars+1));
+                    }
+                }
+            }
+        }
+        if (returned && (!status || status==(NTSTATUS)0xc0000353 ||
+            (kind==27 && status==STATUS_INFO_LENGTH_MISMATCH))) {
+            NTSTATUS fault=information_store(returned,&length,4);if(fault)status=fault;
+        }
+    }
+    return information_note("NtQueryInformationProcess",kind,status);
+}
+NTSTATUS W32API NtSetInformationThread(void *thread, ULONG kind, const void *data, ULONG bytes) {
+    (void)data;
+    NTSTATUS status;
+    if (kind!=17) status=STATUS_INVALID_INFO_CLASS;
+    else if (bytes) status=STATUS_INFO_LENGTH_MISMATCH;
+    else {
+        struct ciuki_w32_system_args a={.action=W32_S_THREAD_HIDE,
+            .header={1,sizeof(a),W32_SYSTEM,0},.handle=W32_PTR(thread)};
+        status=transport(w32_ciuki_call(&a,sizeof(a)));
+        if (!status) status=w32_status_from_error(a.error);
+    }
+    return information_note("NtSetInformationThread",kind,status);
+}
+NTSTATUS W32API NtQuerySystemInformation(ULONG kind, void *out, ULONG bytes, ULONG *returned) {
+    NTSTATUS status;
+    if (kind!=35) status=STATUS_INVALID_INFO_CLASS;
+    else {
+        if (bytes<2) status=STATUS_INFO_LENGTH_MISMATCH;
+        else if (!out) status=STATUS_ACCESS_VIOLATION;
+        else { const uint8_t value[2]={0,1};status=information_store(out,value,2); }
+        if (returned) { ULONG length=2;NTSTATUS fault=information_store(returned,&length,4);if(fault)status=fault; }
+    }
+    return information_note("NtQuerySystemInformation",kind,status);
 }
 NTSTATUS w32_status_from_error(ULONG e) {
     switch (e) {
@@ -31,6 +177,7 @@ NTSTATUS w32_status_from_error(ULONG e) {
     case 6: return STATUS_INVALID_HANDLE;
     case 8: case 14: return STATUS_NO_MEMORY;
     case 87: return STATUS_INVALID_PARAMETER;
+    case 998: return STATUS_ACCESS_VIOLATION;
     case 120: return STATUS_NOT_IMPLEMENTED;
     case 122: return STATUS_BUFFER_TOO_SMALL;
     case 1018: return (NTSTATUS)0xc000017c;

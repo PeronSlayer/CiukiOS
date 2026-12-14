@@ -166,6 +166,8 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | BearSSL | 0.6 | MIT | `third_party/bearssl/LICENSE.txt` | image |
 | Mozilla CA bundle (via curl) | 2026-09-25 | MPL-2.0 | `third_party/cacert/MPL-2.0.txt` | image |
 | MicroQuickJS | 2026-10-04 snapshot | MIT | `third_party/jsvendor/LICENSE` | image |
+| ncpfs (NetWare login and signing) | 2.2.6-9 | GPL-2.0+; DDJ permission | `docs/licenses/ncpfs-2.2.6-9-NOTICES.txt` | image |
+| Point and Print trust anchors | NSS 3.4 + 2 Microsoft | MPL-1.1 or GPL-2.0+ | `third_party/pointprint-roots/README.md` | image |
 
 ## Media
 
@@ -177,6 +179,8 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | ALSA Trident trident_main.c | Linux v6.12 | GPL-2.0-or-later | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
 | ALSA ALi ali5451.c | Linux v6.12 | GPL-2.0-or-later | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
 | Linux ALi PCI IRQ readback | Linux v6.12 | GPL-2.0 | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
+| IJG wallpaper decoder | 9f | IJG | `third_party/ijg-wallpaper/README` | image |
+| Wallpaper zlib inflate | 1.3.1 | zlib | `third_party/zlib-wallpaper/LICENSE` | image |
 | stb_image | 2.30 | MIT or Public Domain | `third_party/stb/LICENSE` | image |
 | Linux EMU10K1/Audigy/P16V/EMU10K1X | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-emu10k1/NOTICE.txt` | image |
 | stb_vorbis and dr_libs | pinned | MIT or Unlicense | `third_party/audio/README.md` | image |
@@ -273,7 +277,9 @@ procfs, hwdep, sequencer and rawmidi endpoints are not published.
 
 The retained source inventory also includes `third_party/linux-crystal`,
 `third_party/linux-drm-6.1.100`, `third_party/linux-forcedeth`,
-`third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`, `third_party/linux-sata`,
+`third_party/linux-pata-amd`, `third_party/linux-pcmcia-6.12` (the Linux v6.12 PC Card/CardBus core, yenta
+socket and 16-bit client drivers, CIS firmware and pcmciautils 018, GPL-2.0; see its `NOTICE.txt`),
+`third_party/linux-r8169-6.12`, `third_party/linux-sata`,
 `third_party/xf86-video-ati-6.14.6` (host-tested Radeon DDX, not yet in the image),
 `third_party/linux-sis900`,
 `third_party/python-mako` (the build-time generator of the Gallium modules) and `third_party/xf86-video-sis-0.12.0`; the

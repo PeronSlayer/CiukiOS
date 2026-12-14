@@ -1,6 +1,6 @@
 # fx-safefirst: first boot in Safe Mode, OWNER COMMIT held by a starved reader
 
-Directive: `docs/directives/fx-safefirst.md`. Evidence: QEMU `acc-safe-restart-shutdown`
+Directive: `docs/directives/fx-safefirst.md` (in git history). Evidence: QEMU `acc-safe-restart-shutdown`
 on image `080f5cac` (build `8030b9b2a`). It failed at `s1-welcome` at 04:25 and passed when
 rerun on the same image at 05:13. The defect is a race.
 

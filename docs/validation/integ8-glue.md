@@ -1,6 +1,6 @@
 # Integration 8 glue
 
-Research and implementation decisions for `docs/directives/integ8-glue.md`.
+Research and implementation decisions for `docs/directives/integ8-glue.md` (in git history).
 
 - Wine 10.0's [dplayx entry point](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/dplayx/dplayx_main.c)
   calls [DPLAYX_ConstructData](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/dplayx/dplayx_global.c).

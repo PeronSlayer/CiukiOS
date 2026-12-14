@@ -6,6 +6,7 @@
 #undef free
 #include "xddx.h"
 #include "trident.h"
+#include "trident_regs.h"
 #include "trident_port.h"
 extern DriverRec TRIDENT;
 static bool driver_i2c(void) { return true; } /* shared xddx/i2c.c capability */
@@ -135,6 +136,33 @@ void trident_port_info(const struct xddx *p, struct trident_info *out)
     out->panel_width = t->panelWidth; out->panel_height = t->panelHeight;
     if (!s->open) return;
     out->accel = s->xaa != NULL || s->exa != NULL; out->hw_cursor = s->cursor != NULL && !(t->MUX && s->layout.bpp == 8);
+    if (out->hw_cursor && t->FbBase) out->cursor_image = (const volatile unsigned char *)t->FbBase + t->CursorOffset;
     out->solid_fill = s->exa || (s->xaa && s->xaa->SetupForSolidFill && s->xaa->SubsequentSolidFillRect);
     out->pattern_fill = s->xaa && s->xaa->SetupForMono8x8PatternFill && s->xaa->SubsequentMono8x8PatternFillRect;
+}
+
+int trident_port_resident_rows(struct xddx *p, unsigned rows)
+{ return xddx_resident_rows(p, rows); }
+int trident_port_adjust_frame(struct xddx *p, unsigned row)
+{ return xddx_adjust_frame(p, row); }
+int trident_port_wait_vblank(struct xddx *p)
+{ return xddx_wait_vblank(p); }
+/* Address bits from the upstream AdjustFrame above. The fatal path cannot
+ * call that entry point: it may poll retrace or move a cursor. Direct owner
+ * services bypass the ordinary DDX fault latch and preserve unrelated bits. */
+void trident_port_home(struct xddx *p)
+{
+    if (!p || !p->current || !p->sv) return;
+    const struct xddx_services *sv = p->sv;
+    uint16_t cr = (sv->port_in(sv->ctx, 0x3cc) & 1) ? 0x3d4 : 0x3b4;
+    uint8_t previous = sv->port_in(sv->ctx, cr);
+    sv->port_out(sv->ctx, cr, 0x0c); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, 0x0d); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, CRTCModuleTest);
+    uint8_t value = sv->port_in(sv->ctx, cr + 1) & 0xdf;
+    sv->port_out(sv->ctx, cr + 1, value);
+    sv->port_out(sv->ctx, cr, CRTHiOrd);
+    value = sv->port_in(sv->ctx, cr + 1) & 0xf8;
+    sv->port_out(sv->ctx, cr + 1, value);
+    sv->port_out(sv->ctx, cr, previous);
 }

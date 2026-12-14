@@ -415,7 +415,7 @@ class RadeonDdxTests(unittest.TestCase):
     def test_exa_source_helpers(self):
         self._fixture('exa-helpers', 'radeon_exa_test.c', exa=True,
             extra=[DDX / 'ciuki/gen/radeon_exa_shared.c'],
-            link=['-Wl,--wrap=exaDriverInit,--wrap=exaGetPixmapOffset,--wrap=exaMarkSync,--wrap=exaWaitSync,--wrap=exaMoveInPixmap,--wrap=exaDrawableIsOffscreen'])
+            link=['-Wl,--wrap=exaDriverInit,--wrap=exaGetPixmapOffset,--wrap=exaMarkSync,--wrap=exaWaitSync,--wrap=exaMoveInPixmap,--wrap=exaDrawableIsOffscreen,--wrap=PictureTransformPoint'])
 
     def test_exa_target_compilation_and_symbol_isolation(self):
         self._target_compilation_and_symbol_isolation(True, True)
@@ -489,6 +489,11 @@ class RadeonDdxTests(unittest.TestCase):
             xf86CrtcScreenInit xf86_cursors_init xf86_hide_cursors xf86_reload_cursors
             exaGetPixmapDriverPrivate xf86XVFillKeyHelperDrawable xf86XvMCCreateAdaptorRec xf86XvMCScreenInit
             xf86DiDGAInit xf86InitialConfiguration DamageDamageRegion shadowAdd shadowSetup shadowUpdatePackedWeak xddx_region_intersect'''.split())
+        # fx-ddxnouveau (5c9dbd247): the unified xddx server provides libdrm's device and command entry points
+        # (xddx/drm.c) and EXA's PictureTransformPoint/exaMoveInPixmap (xddx/exa.c, native_helpers.c).
+        server_resolved = set('''drmClose drmCommandNone drmCommandWrite drmCommandWriteRead drmFreeVersion
+            drmGetLibVersion drmGetVersion drmIoctl drmOpen PictureTransformPoint exaMoveInPixmap'''.split())
+        resolved |= server_resolved
         unified_missing = set()
         self.assertFalse((resolved - unified_missing) & missing, sorted((resolved - unified_missing) & missing))
         # Source links resolve; full lifecycle/DRI/KMS admission remains a
@@ -532,6 +537,7 @@ class RadeonDdxTests(unittest.TestCase):
             conditional -= set("exaDriverAlloc exaDriverInit exaDriverFini exaGetPixmapOffset exaMarkSync exaWaitSync exaOffscreenAlloc exaOffscreenFree".split())
             conditional -= {'exaDrawableIsOffscreen', 'exaMoveInPixmap'}
             conditional -= {'ExaOffscreenMarkUsed', 'PictureTransformPoint'}
+        conditional -= server_resolved
         if kms:
             # Explicit source-stage imports, NOT a production allowlist.
             expected = set("""AddGeneralSocket DRI2CloseScreen DRI2ScreenInit ExaOffscreenMarkUsed FlushCallback

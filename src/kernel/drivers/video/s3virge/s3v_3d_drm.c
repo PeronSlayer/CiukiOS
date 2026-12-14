@@ -66,7 +66,9 @@ static void fill_info(struct ciuki_drm_info *info, const struct s3v_3d_mode *m, 
         .color_bits = 16, .depth_bits = 16, .heap_first = m->layout.back, .heap_bytes = end - m->layout.back,
         .front = 0, .back = m->layout.back, .depth = m->layout.depth, .color_pitch = m->pitch,
         .depth_pitch = m->pitch, .texture = m->layout.texture, .texture_bytes = m->layout.texture_bytes,
-        .aperture_pitch = buffers};
+        .aperture_pitch = buffers,
+        /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): drm_present_plane serves PRESENT_PLANE. */
+        .flags = CIUKI_DRM_INFO_PRESENT_PLANE};
 }
 
 static int settle(int e);
@@ -154,7 +156,8 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     fill_info(info, &m, s->generation, 0);
     if (a->kind == CIUKI_DRM_QUERY) return 0;
     if (rec.open || plat.consumer != s || plat.lost) return -EBUSY;
-    e = s3virge_3d_enter(s->generation);
+    /* fx-gpuedges E1: the view claims video memory: the presenter's prepare step first (render3d.h) */
+    e = render3d_vram_enter(s->generation, s3virge_3d_enter);
     if (e) return e;
     rec = (struct s3v_client){.service = s, .token = a->token};
     e = s3virge_3d_session_open(0);
@@ -172,12 +175,12 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
             if (end_client(&rec)) {
                 /* the owner refused to close: the session is retained for the boot, the client unusable */
                 rec.open = false;
-                s3virge_3d_leave();
+                render3d_vram_leave(s3virge_3d_leave);
                 return e;
             }
         }
     }
-    s3virge_3d_leave();
+    render3d_vram_leave(s3virge_3d_leave);
     if (e) { rec = (struct s3v_client){0}; return e; }
     rec.generation = s->generation;
     rec.open = true;
@@ -199,7 +202,10 @@ static int drm_close(void *private)
         if (!e) { e = end_client(c); s3virge_3d_leave(); }
     }
     if (e) return e;
+    const bool stopping = plat.stopping;
+    const uint32_t generation = c->service->generation;
     *c = (struct s3v_client){0};
+    if (!stopping) render3d_vram_returned(generation);   /* fx-gpuedges E1: the 2D rows re-planned without the view */
     return 0;
 }
 

@@ -20,6 +20,8 @@ They are equal except for `unzip.c` (change 1 below).
 | adler32.c | zlib 1.3.1 | 9cd1443a24ff2a3053961695bd432035c58347386a420d3388232376ebabe211 | 9cd1443a24ff2a3053961695bd432035c58347386a420d3388232376ebabe211 |
 | crc32.c | zlib 1.3.1 | 8fd16f0a7714d51c89c2eb37eb98ec15e8a4dc57ba343e7b7398b19144039fda | 8fd16f0a7714d51c89c2eb37eb98ec15e8a4dc57ba343e7b7398b19144039fda |
 | crc32.h | zlib 1.3.1 | 9a2223575183ac2ee8a247f20bf3ac066e8bd0140369556bdbdffc777435749e | 9a2223575183ac2ee8a247f20bf3ac066e8bd0140369556bdbdffc777435749e |
+| deflate.c | zlib 1.3.1 | 3b956337350f94c34987750f785587ef33d9c89ceaebb7c2afb189c956360cbe | 3b956337350f94c34987750f785587ef33d9c89ceaebb7c2afb189c956360cbe |
+| deflate.h | zlib 1.3.1 | 48baf016326d8d5e3e32ac8153cc7e22f854b8e6834830b167b998a7fb1e7989 | 48baf016326d8d5e3e32ac8153cc7e22f854b8e6834830b167b998a7fb1e7989 |
 | gzguts.h | zlib 1.3.1 | 716fa648aca1bb06c219d7b97ad4846d8479206143bc39557bfd8283f5783e04 | 716fa648aca1bb06c219d7b97ad4846d8479206143bc39557bfd8283f5783e04 |
 | inffast.c | zlib 1.3.1 | e6ef64ce5dc0a4cd5c7ad08ceeb2b2a698b8447f6bd156057caeb2edab68c0cb | e6ef64ce5dc0a4cd5c7ad08ceeb2b2a698b8447f6bd156057caeb2edab68c0cb |
 | inffast.h | zlib 1.3.1 | 05cc5dc9ff1da7b8b52a4bd8bda0d8a5c236a2f39efe84b941516ea13857e6c5 | 05cc5dc9ff1da7b8b52a4bd8bda0d8a5c236a2f39efe84b941516ea13857e6c5 |
@@ -32,6 +34,8 @@ They are equal except for `unzip.c` (change 1 below).
 | zlib.h | zlib 1.3.1 | 8a5579af72ea4f427ff00a4150f0ccb3fc5c1e4379f726e101133b1ab9fc600c | 8a5579af72ea4f427ff00a4150f0ccb3fc5c1e4379f726e101133b1ab9fc600c |
 | zutil.c | zlib 1.3.1 | 8ced40d8c88588811edd2bdb35b7439983d5e1f8e9e32b8a3b244731f3c317b7 | 8ced40d8c88588811edd2bdb35b7439983d5e1f8e9e32b8a3b244731f3c317b7 |
 | zutil.h | zlib 1.3.1 | dddb2dc7a1dc339ecf2c8e089b366f08bb731c0839c7110240d17ce731bb4fea | dddb2dc7a1dc339ecf2c8e089b366f08bb731c0839c7110240d17ce731bb4fea |
+| trees.c | zlib 1.3.1 | f63c68c16c05fcd196050529d1a0e7657960e4136b9987d90a6ac3e58a964b0f | f63c68c16c05fcd196050529d1a0e7657960e4136b9987d90a6ac3e58a964b0f |
+| trees.h | zlib 1.3.1 | bb0a9d3ca88ee00c81adb7c636e73b97085f6ef1b52d6d58edbe2b6dc3adeb4d | bb0a9d3ca88ee00c81adb7c636e73b97085f6ef1b52d6d58edbe2b6dc3adeb4d |
 | LICENSE | zlib 1.3.1 | 845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243 | 845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243 |
 | crypt.h | contrib/minizip | 5c978923cff1e80f76baf437eed699d5b4ad1bf515008d669475d3dd0d89ef70 | 5c978923cff1e80f76baf437eed699d5b4ad1bf515008d669475d3dd0d89ef70 |
 | ioapi.c | contrib/minizip | 6dff11ded396f5e3147c632a639423e80ced6705bf7bf75d21cda0c571fdf86b | 6dff11ded396f5e3147c632a639423e80ced6705bf7bf75d21cda0c571fdf86b |
@@ -43,8 +47,12 @@ CiukiOS files (not upstream): `ciukizip.c`, `ciukizip.h` (glue, bounded API), th
 
 `gzguts.h` is copied only because upstream `zutil.c` includes it unless `Z_SOLO` is defined; `Z_SOLO` cannot be
 used because it removes `zcalloc`/`zcfree` and `inflateInit2` then refuses `zalloc == NULL`, which minizip passes.
-Not copied (not needed for reading): deflate side, gz*, infback, compress/uncompress, trees, zip.c, iowin32.c,
-mztools, the minizip command line tools.
+Not copied: gz*, infback, compress/uncompress, minizip's zip.c, iowin32.c, mztools, the minizip command line tools.
+
+fx-explorerperf round 5 (2026-11-30): the deflate side (`deflate.c`, `deflate.h`, `trees.c`, `trees.h`) is added,
+unmodified, from the same pinned tarball (sha256 above), so Files writes compressed (zipped) folders as Windows XP
+does (method 8, APPNOTE.TXT 4.4.5). Files drives it with `deflateInit2(..., -15, ...)` (raw DEFLATE, RFC 1951) from
+its own ZIP writer (`apps/files/zip_write.inc`); minizip's `zip.c` is not used.
 
 ## Changes to upstream code
 

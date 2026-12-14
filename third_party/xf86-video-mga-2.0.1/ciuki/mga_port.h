@@ -38,3 +38,7 @@ int mga_port_palette(struct xddx *,unsigned,unsigned,const uint8_t *);
 /* Serialized indexed lease, only the temporary register aperture is mapped. */
 int mga_port_palette_mapped(struct xddx *,void *,unsigned,unsigned,const uint8_t *);
 #endif
+
+int mga_port_resident_rows(struct xddx *,unsigned);
+int mga_port_adjust_frame(struct xddx *,unsigned);
+int mga_port_wait_vblank(struct xddx *);

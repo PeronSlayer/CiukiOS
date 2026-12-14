@@ -2,11 +2,14 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h> /* sec-k07 */
+#include <ciuki/mm.h>
+#include <ciuki/w32_core.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/security.h>
 #include <ciuki/supervisor.h>
 #include <ciuki/sha256.h>
 #include "../../probes/play_observer.h"
+#include "paint_profile.h"
 #pragma weak play_runtime_diagnostic
 #pragma weak play_runtime_exit
 #pragma weak play_runtime_shims
@@ -15,6 +18,44 @@
 #pragma weak w32_compat_attributes
 #pragma weak w32_changed_wake /* wait.c; fixtures without it model the wait */
 struct w32_stub_record {struct w32_stub_record *next;char name[212];};
+/* Seven snapshots nearly fill one small-heap allocation; the pointer table and hot
+ * counters exist only after a traced process opens its observation window. */
+#define TRACE_CHUNK 7u
+#define TRACE_CHUNKS ((CIUKI_W32_TRACE_LIMIT+TRACE_CHUNK-1)/TRACE_CHUNK)
+#define TRACE_HOT 64u
+struct trace_snapshot {
+    struct ciuki_w32_trace r;
+    uint32_t tid, seq, tick, tick_delta, published, clock, valid, prior, module_base;
+    uint64_t ms, delta, value, elapsed;
+};
+struct trace_hot { char module[48], symbol[64]; uint64_t calls; };
+#define CD_CODE_LIMIT 64u
+#define DEVICE_TAIL 16u
+#include "gdi_profile.h"
+/* Separate tails: a font/resource read storm cannot evict the last control
+ * or Secdrv result. All are scalar facts, with no user buffer contents. */
+#define DEVICE_KINDS 3u
+struct device_operation {
+    uint32_t kind,code,command,in,out,result,tid,handle,bytes,duration,answer,written;
+    /* Kind-specific scalar aliases keep the bounded dump below its kernel
+     * frame guard. CD controls use command/opcode, written/requested and
+     * answer/packed sense; file events retain their original fields. */
+    union { uint32_t drive; uint32_t sectors; };
+    uint64_t ms,offset;
+    union { uint64_t file; struct { uint32_t scsi_status, transferred; }; };
+};
+struct trace_ring {
+    struct trace_snapshot *chunks[TRACE_CHUNKS];
+    struct trace_hot hot[TRACE_HOT];
+    uint32_t count, next, hot_count;
+    uint64_t overwritten;
+};
+struct w32_profile_modules {
+    bool building;
+    unsigned count;
+    struct {uint32_t base,bytes;char name[64];} entries[128];
+};
+struct w32_wait_trace {uint32_t tid,count,dropped;uint64_t second;};
 struct w32_diagnostic_state {
     struct w32_stub_record *stubs;
     struct w32_stub_record *demands;
@@ -27,6 +68,28 @@ struct w32_diagnostic_state {
     uint32_t startup_stage;
     uint32_t modules;  /* fx-gamesquit round 4: [win32] module records */
     uint32_t winsock;  /* fx-dplaylan round 4: [win32] winsock failure records */
+    uint32_t wine;     /* fx-oopcom: [win32] wine records (Wine ERR/FIXME sites) */
+    uint32_t protect,protect_faults; /* fx-safedisc round 6: [win32] protect records */
+    uint32_t protect_access;         /* fx-safedisc round 10: delivered page faults */
+    uint32_t cd_codes[CD_CODE_LIMIT],cd_code_count;
+    bool cd_suppressed;
+    struct device_operation device_tail[DEVICE_KINDS][DEVICE_TAIL];
+    uint32_t device_next[DEVICE_KINDS],device_count[DEVICE_KINDS];
+    uint32_t trace_state,trace_count,trace_tick,trace_time_valid,trace_tick_valid;
+    uint32_t trace_logged;
+    bool trace_flushing,exit_checkpointed;
+    uint64_t trace_ms,trace_time[3];
+    struct trace_ring *trace_ring;
+    struct w32_profile_modules *profile_modules;
+    struct w32_paint_slot paints[W32_PAINT_SLOTS];
+    struct w32_gdi_thread gdi[W32_GDI_THREADS];
+    struct w32_wait_trace wait_trace[W32_GDI_THREADS];
+    uint32_t wait_trace_dropped;
+    uint32_t gdi_dropped;
+    uint64_t frame_second;
+    uint32_t frame_records,frame_dropped;
+    uint32_t paint_records,paint_dropped;
+    uint64_t paint_second;
     uint32_t ui_dialogs,ui_windows;
     uint32_t refused;
     uint64_t pit_last;
@@ -34,6 +97,14 @@ struct w32_diagnostic_state {
     uint8_t pit_byte;
     bool configured,crashed,exited,dialog_queued,pit_latched;
 };
+static void gdi_cost_report(uint32_t pid,const struct w32_gdi_thread *v,uint32_t dropped) {
+    static const char *const paths[]={"rows","mono","expand","rop16"};
+    for (unsigned k=0;k<W32_GDI_PATHS;k++) {
+        const struct w32_gdi_cost *c=&v->costs[k];if (!c->calls) continue;
+        w32_log("[gdi32] conversion pid=%u tid=%u path=%s calls=%u user_ms=%llu kernel_ms=%llu wall_ms=%llu max_ms=%llu dropped=%u",
+            pid,v->tid,paths[k],c->calls,c->user,c->kernel,c->wall,c->max_wall,dropped);
+    }
+}
 static struct ciuki_w32_fault w32_fault_queue[16];
 static unsigned w32_fault_head,w32_fault_count;
 static uint32_t w32_fault_session[16];
@@ -77,7 +148,7 @@ static void diag_name(char *out,unsigned cap,const char *name){
     const char *base=name?name:"unknown";
     for(const char *p=base;*p;p++)if(*p=='/'||*p=='\\')base=p+1;
     unsigned n=0;for(;base[n]&&n+1<cap;n++){
-        unsigned c=(uint8_t)base[n];out[n]=(char)((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='@'||c=='?'||c=='$'||c==':'?c:'_');
+        unsigned c=(uint8_t)base[n];out[n]=(char)((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='@'||c=='?'||c=='$'||c==':'||c=='~'?c:'_');
     }out[n]=0;
 }
 static void diag_path(char out[260],const char *path){
@@ -85,9 +156,11 @@ static void diag_path(char out[260],const char *path){
         out[n]=(char)((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='/'||c=='\\'||c==':'?c:'_');}
     out[n]=0;
 }
+/* fx-safedisc round 10: '~' too, the first character of the temporary
+ * modules GetTempFileName names with a "~df"/"~de" prefix (~df394b.tmp). */
 static bool diag_token(const char *s){
     if(!*s)return false;
-    for(;*s;s++){unsigned c=(uint8_t)*s;if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='!'||c=='@'||c=='?'||c=='$'||c==':'||c=='#'))return false;}
+    for(;*s;s++){unsigned c=(uint8_t)*s;if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='!'||c=='@'||c=='?'||c=='$'||c==':'||c=='#'||c=='~'))return false;}
     return true;
 }
 /* fx-gamesquit round 4: "relocated:PPPPPPPP:BBBBBBBB:SSSSSSSS", the
@@ -122,8 +195,460 @@ static void diag_module(struct process *p,uint32_t eip,char name[64],uint32_t *b
         if(next==row[0])return;next=row[0];
     }
 }
+/* Refresh on the process's own loader/page diagnostic boundary. The
+ * profiler worker never faults a foreign/exiting process's loader memory.
+ * Publishing COUNT last gives it a completed, kernel-owned module map. */
+static void profile_refresh(struct process *p) {
+    struct w32_diagnostic_state *s=diag_state(p);
+    if (!s || !p->w32_peb) return;
+    if (!s->profile_modules) {
+        struct w32_profile_modules *fresh=w32_alloc(sizeof(*fresh));
+        uint32_t f=irq_save();
+        if (!s->profile_modules) {s->profile_modules=fresh;fresh=0;}
+        irq_restore(f);
+        if (fresh) w32_free(fresh,sizeof(*fresh));
+    }
+    struct w32_profile_modules *m=s->profile_modules;
+    if (!m) return;
+    uint32_t f=irq_save();
+    if (m->building) {irq_restore(f);return;}
+    m->building=true;m->count=0;irq_restore(f);
+    uint32_t ldr=0,next=0;unsigned count=0;
+    if (ua_read(p->memory,&ldr,p->w32_peb+12,4) || !ldr || ldr>UINT32_MAX-12 ||
+        ua_read(p->memory,&next,ldr+12,4)) goto done;
+    for (unsigned n=0;next && next!=ldr+12 && n<128;n++) {
+        uint32_t row[13];
+        if (next>UINT32_MAX-sizeof(row) || ua_read(p->memory,row,next,sizeof(row))) break;
+        unsigned bytes=row[11]&65535u;uint32_t wide=row[12];
+        if (row[8] && !(bytes&1) && bytes<=510 && wide<=UINT32_MAX-bytes) {
+            uint16_t wide_name[63];unsigned chars=bytes/2<63 ? bytes/2 : 63;
+            if (chars && !ua_read(p->memory,wide_name,wide,chars*2)) {
+                m->entries[count].base=row[6];m->entries[count].bytes=row[8];
+                memset(m->entries[count].name,0,64);
+                for (unsigned at=0;at<chars;at++) {
+                    uint16_t ch=wide_name[at];
+                    m->entries[count].name[at]=(ch>32 && ch<127 && ch!='=') ? (char)ch : '_';
+                }
+                count++;
+            }
+        }
+        if (next==row[0]) break;
+        next=row[0];
+    }
+done:
+    f=irq_save();m->count=count;m->building=false;irq_restore(f);
+}
+bool w32_profile_resolve(uint32_t pid,uint32_t address,char name[64],uint32_t *base) {
+    uint32_t f=irq_save();
+    struct process *p=proc_find(pid);
+    struct w32_diagnostic_state *s=p && p->state==PROC_LIVE && p->w32 ? p->w32->diagnostics : 0;
+    const struct w32_profile_modules *m=s ? s->profile_modules : 0;
+    bool found=false;
+    if (m && !m->building) for (unsigned i=0;i<m->count;i++) {
+        if (address>=m->entries[i].base && address-m->entries[i].base<m->entries[i].bytes) {
+            memcpy(name,m->entries[i].name,64);*base=m->entries[i].base;found=true;break;
+        }
+    }
+    irq_restore(f);return found;
+}
 static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
     if(!s->demand_overflow){s->demand_overflow=true;klog("[win32] demand pid=%u op=overflow",t->process->pid);}
+}
+/* R12: the kernel owns the window and total record budget. Binary records
+ * never pass through the text observer bridge. No allocation, memory read
+ * or clock sampling for an unshimmed/inactive process. */
+/* File scope also lets gen_log_schema.py infer the closed event enum. */
+static const char *const trace_events[]={"","begin","end","enter","leave","exception","handler","result","gap","trap","context"};
+/* R14: a bounded tail, not a first-N cutoff. Snapshot all derived values
+ * while the program is still running; flushing never reads its buffers. */
+static void trace_emit(struct process *p,const struct trace_snapshot *e){
+    struct ciuki_w32_trace r=e->r;const uint32_t *v=r.value;
+    uint32_t seq=e->seq,tick=e->tick,tick_delta=e->tick_delta,published=e->published,
+        clock=e->clock,valid=e->valid,prior=e->prior;
+    uint64_t ms=e->ms,delta=e->delta,value=e->value,elapsed=e->elapsed;
+    if(r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE){
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s id=%u module=%s function=%s args=%x:%08x:%08x:%08x:%08x ecx=%08x edx=%08x result=%08x:%08x error=%u caller=%08x target=%08x known=%u entry_only=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u clock=%u valid=%u prior=%u value=%llu delta=%llu",
+            p->pid,e->tid,seq,trace_events[r.event],r.id,r.module,r.symbol,v[4],v[0],v[1],v[2],v[3],v[5],v[6],v[8],v[7],v[9],v[10],v[11],v[12],v[13],
+            (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published,clock,valid?1u:0u,prior,(unsigned long long)value,(unsigned long long)elapsed);
+    }else if(r.event==CIUKI_W32_TRACE_CONTEXT){
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=context code=%08x address=%08x eip=%08x handler=%08x result=%08x changed=%02x segments=%08x:%08x:%08x:%08x:%08x:%08x old_segments=%08x:%08x:%08x:%08x:%08x:%08x x87_hash=%08x:%08x simd_hash=%08x:%08x tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+            p->pid,e->tid,seq,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],
+            (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
+    }else if(r.event>=CIUKI_W32_TRACE_EXCEPTION&&r.event!=CIUKI_W32_TRACE_GAP){
+        const char *clean=r.module; uint32_t base=e->module_base;
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s code=%08x address=%08x module=%s offset=%08x eip=%08x handler=%08x result=%08x changed=%05x regs=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x debug=%08x:%08x:%08x:%08x:%08x:%08x context=%08x tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+            p->pid,e->tid,seq,trace_events[r.event],v[0],v[1],clean,v[1]-base,v[2],v[3],v[4],v[5],
+            v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],
+            (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
+    }else if(r.event==CIUKI_W32_TRACE_GAP){
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=gap reason=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+            p->pid,e->tid,seq,v[0],(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
+    }else if(r.event==CIUKI_W32_TRACE_END){
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=end records=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+            p->pid,e->tid,seq,seq,(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
+    }else{
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s imports=%u lost=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+            p->pid,e->tid,seq,trace_events[r.event],v[0],v[1],(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
+    }
+
+}
+
+/* Exact API names, not prefixes that could hide a timing/debug API. These
+ * routines have no buffer contents worth recording. Count ENTERs only. */
+static bool trace_hot_name(const char *s){
+    static const char *const names[]={"memcpy","memmove","memset","memcmp","bzero",
+        "RtlMoveMemory","RtlCopyMemory","RtlFillMemory","RtlZeroMemory","RtlCompareMemory",
+        "w32_copy","w32_fill","w32_strlen","strlen","strnlen","wcslen","wcsnlen",
+        "lstrlen","lstrlenA","lstrlenW","RtlEnterCriticalSection","RtlLeaveCriticalSection",
+        "RtlTryEnterCriticalSection","EnterCriticalSection","LeaveCriticalSection","TryEnterCriticalSection"};
+    for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++)if(!diag_cmp(s,names[i]))return true;
+    return false;
+}
+/* R18: detach a ring before the logger can schedule; no application
+ * buffer is read during a flush. Checkpoints share the original 4096-line
+ * budget, retaining 1024 lines for the final MessageBox/exit tail. */
+static void trace_ring_free(struct trace_ring *ring){
+    if(!ring)return;
+    for(unsigned i=0;i<TRACE_CHUNKS;i++)w32_free(ring->chunks[i],TRACE_CHUNK*sizeof(struct trace_snapshot));
+    w32_free(ring,sizeof(*ring));
+}
+static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct trace_ring *ring,const char *reason,uint32_t lines){
+    /* A checkpoint and process exit can reach this with allowances sampled
+     * before either dump. Reserve against the live counter atomically. */
+    uint32_t flags=irq_save(),remaining=CIUKI_W32_TRACE_LIMIT-s->trace_logged;
+    if(lines>remaining)lines=remaining;
+    if(!lines){irq_restore(flags);return;}
+    struct device_operation operations[DEVICE_KINDS*DEVICE_TAIL];unsigned ops=0;
+    if(!diag_cmp(reason,"nonzero-exit")||!diag_cmp(reason,"exit")){
+        /* Reserve newest entries fairly even at the last few log lines. */
+        for(unsigned age=0;age<DEVICE_TAIL&&ops+1<lines;age++)
+            for(unsigned k=0;k<DEVICE_KINDS&&ops+1<lines;k++)if(age<s->device_count[k])
+                operations[ops++]=s->device_tail[k][(s->device_next[k]+DEVICE_TAIL-1-age)%DEVICE_TAIL];
+    }
+    uint32_t hot=ring->hot_count;
+    if(hot>lines-1-ops)hot=lines-1-ops;
+    uint32_t budget=lines-1-hot-ops,count=ring->count;
+    uint32_t omitted=count>budget?count-budget:0;
+    count-=omitted;
+    uint32_t at=(ring->next+CIUKI_W32_TRACE_LIMIT-count)%CIUKI_W32_TRACE_LIMIT;
+    /* Reserve the lines before the first potentially scheduling log call. */
+    s->trace_logged+=1+count+hot+ops;
+    irq_restore(flags);
+    w32_log("[win32] trace pid=%u event=ring records=%u overwritten=%llu hot=%u reason=%s",
+        p->pid,count,(unsigned long long)(ring->overwritten+omitted),hot,reason);
+    for(unsigned n=0;n<count;n++,at=(at+1)%CIUKI_W32_TRACE_LIMIT)
+        trace_emit(p,&ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK]);
+    for(unsigned n=0;n<hot;n++){
+        struct trace_hot *h=&ring->hot[n];
+        w32_log("[win32] trace pid=%u event=count module=%s function=%s calls=%llu",
+            p->pid,h->module,h->symbol,(unsigned long long)h->calls);
+    }
+    for(unsigned n=0;n<ops;n++){
+        const struct device_operation *o=&operations[n];
+        if(o->kind==3)
+            w32_log("[win32] trace pid=%u event=optical-file tid=%u api=%s handle=%08x drive=%u file_id=%llu offset=%llu requested=%u bytes=%u result=%u ms=%u tick_ms=%llu",
+                p->pid,o->tid,o->command==W32_F_READ?"ReadFile":"SetFilePointer",o->handle,o->drive,
+                (unsigned long long)o->file,(unsigned long long)o->offset,o->in,o->bytes,o->result,o->duration,(unsigned long long)o->ms);
+        else if(o->kind==1 && (o->code==0x2403e || o->code==0x4d004 || o->code==0x4d014))
+            w32_log("[win32] trace pid=%u event=operation device=cdrom code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u offset=%llu sectors=%u requested=%u transferred=%u scsi_status=%08x sense_bytes=%u key=%02x asc=%02x ascq=%02x",
+                p->pid,o->code,o->command,o->in,o->out,o->result,(unsigned long long)o->ms,o->tid,o->handle,o->bytes,o->duration,
+                (unsigned long long)o->offset,o->sectors,o->written,o->transferred,o->scsi_status,
+                o->answer>>24,(o->answer>>16)&15,(o->answer>>8)&255,o->answer&255);
+        else
+            w32_log("[win32] trace pid=%u event=operation device=%s code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u written=%u driver_value=%08x",
+                p->pid,o->kind==1?"cdrom":"secdrv",o->code,o->command,o->in,o->out,o->result,(unsigned long long)o->ms,
+                o->tid,o->handle,o->bytes,o->duration,o->written,o->answer);
+    }
+}
+static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const char *reason){
+    uint32_t flags=irq_save();
+    if(s->trace_state!=1 || !s->trace_ring){irq_restore(flags);return;}
+    s->trace_state=2;
+    struct trace_ring *ring=s->trace_ring;
+    uint32_t remaining=CIUKI_W32_TRACE_LIMIT-s->trace_logged;
+    irq_restore(flags);
+    trace_dump(p,s,ring,reason,remaining);
+}
+static void trace_checkpoint(struct process *p,struct w32_diagnostic_state *s,const char *reason){
+    bool decision=!diag_cmp(reason,"nonzero-exit")&&!s->exit_checkpointed;
+    uint32_t ceiling=CIUKI_W32_TRACE_LIMIT-(decision?512:1024);
+    if(s->trace_state!=1 || s->trace_flushing || s->trace_logged>=ceiling)return;
+    struct trace_ring *fresh=w32_alloc(sizeof(*fresh));
+    if(!fresh)return; /* optional diagnostics must not affect program behavior */
+    uint32_t flags=irq_save();
+    if(s->trace_state!=1 || s->trace_flushing || s->trace_logged>=ceiling){
+        irq_restore(flags);trace_ring_free(fresh);return;
+    }
+    struct trace_ring *frozen=s->trace_ring;
+    s->trace_ring=fresh;s->trace_flushing=true;
+    if(decision)s->exit_checkpointed=true;
+    uint32_t lines=ceiling-s->trace_logged;
+    if(lines>512)lines=512;
+    irq_restore(flags);
+    trace_dump(p,s,frozen,reason,lines);
+    trace_ring_free(frozen);
+    s->trace_flushing=false;
+}
+static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
+    struct process *p=t->process;
+    struct w32_diagnostic_state *s=p->w32?p->w32->diagnostics:0;
+    a->status=CIUKI_W32_TRACE_OFF;
+    if(!s||!p->w32->secdrv)return;
+    struct ciuki_w32_trace r;memcpy(&r,a->payload,sizeof(r));
+    if(r.event<CIUKI_W32_TRACE_BEGIN||r.event>CIUKI_W32_TRACE_CONTEXT)return;
+    if(r.event==CIUKI_W32_TRACE_BEGIN){
+        if(s->trace_state)return;
+        struct trace_ring *ring=w32_alloc(sizeof(*ring));
+        if(s->trace_state){w32_free(ring,sizeof(*ring));return;}
+        if(!ring){s->trace_state=2;w32_log("[win32] trace pid=%u event=unavailable reason=memory",p->pid);return;}
+        s->trace_ring=ring;s->trace_state=1;
+    }
+    if(s->trace_state!=1)return;
+    struct trace_ring *ring=s->trace_ring;
+    a->status=CIUKI_W32_TRACE_ON;
+    if((r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE)&&trace_hot_name(r.symbol)){
+        if(r.event==CIUKI_W32_TRACE_LEAVE)return;
+        for(unsigned n=0;n<ring->hot_count;n++){
+            struct trace_hot *h=&ring->hot[n];
+            if(!diag_cmp(h->module,r.module)&&!diag_cmp(h->symbol,r.symbol)){
+                if(h->calls!=UINT64_MAX)h->calls++;return;
+            }
+        }
+        if(ring->hot_count<TRACE_HOT){
+            struct trace_hot *h=&ring->hot[ring->hot_count++];
+            memcpy(h->module,r.module,sizeof(h->module));memcpy(h->symbol,r.symbol,sizeof(h->symbol));h->calls=1;return;
+        }
+        /* An unexpectedly broad import set keeps ordinary records instead
+         * of silently dropping a function when the counter table is full. */
+    }
+    struct trace_snapshot e={.r=r,.tid=t->tid,.clock=3};
+    uint32_t *v=e.r.value;
+    if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"GetTickCount")){e.clock=0;e.value=v[7];e.valid=1;}
+    else if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"winmm.dll")&&!diag_cmp(r.symbol,"timeGetTime")){e.clock=1;e.value=v[7];e.valid=1;}
+    else if(r.event==CIUKI_W32_TRACE_LEAVE&&((!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"QueryPerformanceCounter")&&v[7])||
+            (!diag_cmp(r.module,"ntdll.dll")&&!diag_cmp(r.symbol,"NtQueryPerformanceCounter")&&!v[7]))){
+        e.clock=2;e.valid=(v[4]&1)&&v[0]<=UINT32_MAX-8&&!ua_read(p->memory,&e.value,v[0],8);
+    }
+    if(r.event>=CIUKI_W32_TRACE_EXCEPTION&&r.event!=CIUKI_W32_TRACE_GAP&&r.event!=CIUKI_W32_TRACE_CONTEXT){
+        char module[64]="unknown";diag_module(p,v[1],module,&e.module_base);
+        memset(e.r.module,0,sizeof(e.r.module));diag_name(e.r.module,sizeof(e.r.module),module);
+    }
+    /* Allocate outside IRQ masking; recheck the window after every possible
+     * scheduling point. The kernel is UP and non-preemptive between them. */
+    if(s->trace_state!=1)return;
+    ring=s->trace_ring;
+    unsigned chunk=ring->next/TRACE_CHUNK;
+    if(!ring->chunks[chunk]){
+        struct trace_snapshot *page=w32_alloc(TRACE_CHUNK*sizeof(*page));
+        if(s->trace_state!=1){w32_free(page,TRACE_CHUNK*sizeof(*page));return;}
+        if(!page){trace_flush(p,s,"memory");a->status=CIUKI_W32_TRACE_OFF;return;}
+        /* A peer may have allocated this chunk while allocation waited. */
+        ring=s->trace_ring;
+        chunk=ring->next/TRACE_CHUNK;
+        if(ring->chunks[chunk])w32_free(page,TRACE_CHUNK*sizeof(*page));else ring->chunks[chunk]=page;
+    }
+    uint32_t flags=irq_save();
+    if(s->trace_state!=1){irq_restore(flags);a->status=CIUKI_W32_TRACE_OFF;return;}
+    ring=s->trace_ring;
+    e.ms=w32_shared_ms(w32_now());
+    if(w32_shared_frame){
+        const volatile struct ciuki_w32_kuser *k=P2V(w32_shared_frame);
+        uint32_t multiplier=k->tick_count_multiplier;
+        if(multiplier&&k->tick_count.high1==k->tick_count.high2){
+            uint32_t low=k->tick_count.low,high=(uint32_t)k->tick_count.high1;
+            e.tick=(uint32_t)((((uint64_t)low*multiplier)>>24)+(((uint64_t)high*multiplier)<<8));e.published=1;
+        }
+    }
+    e.seq=++s->trace_count;e.delta=e.seq>1?e.ms-s->trace_ms:0;
+    e.tick_delta=e.seq>1&&e.published&&s->trace_tick_valid?e.tick-s->trace_tick:0;
+    s->trace_ms=e.ms;s->trace_tick=e.tick;s->trace_tick_valid=e.published;
+    if(e.clock<3){
+        e.prior=(s->trace_time_valid>>e.clock)&1;
+        e.elapsed=e.valid&&e.prior?e.value-s->trace_time[e.clock]:0;
+        if(e.clock<2)e.elapsed=(uint32_t)e.elapsed;
+        if(e.valid){s->trace_time[e.clock]=e.value;s->trace_time_valid|=1u<<e.clock;}
+    }
+    *(&ring->chunks[ring->next/TRACE_CHUNK][ring->next%TRACE_CHUNK])=e;
+    ring->next=(ring->next+1)%CIUKI_W32_TRACE_LIMIT;
+    if(ring->count<CIUKI_W32_TRACE_LIMIT)ring->count++;else ring->overwritten++;
+    irq_restore(flags);
+    if(r.event==CIUKI_W32_TRACE_END){trace_flush(p,s,"end");a->status=CIUKI_W32_TRACE_OFF;}
+    else if(r.event==CIUKI_W32_TRACE_ENTER && !r.id){
+        if(!diag_cmp(r.module,"kernel32.dll")){
+            if(!diag_cmp(r.symbol,"CreateProcessA")||!diag_cmp(r.symbol,"CreateProcessW"))trace_checkpoint(p,s,"child");
+            else if(!diag_cmp(r.symbol,"FreeLibrary")||!diag_cmp(r.symbol,"FreeLibraryAndExitThread"))trace_checkpoint(p,s,"unload");
+            else if(!diag_cmp(r.symbol,"ExitProcess")&&(r.value[4]&1)&&r.value[0])trace_checkpoint(p,s,"nonzero-exit");
+        }
+    }
+}
+void w32_trace_trap(struct proc_thread *t,const struct ciuki_w32_exception *e,const struct ciuki_w32_context *c){
+    struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
+    if(!s||s->trace_state!=1||!t->process->w32->secdrv)return;
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_TRAP};
+    r.value[0]=e->code;r.value[1]=e->address;r.value[2]=c->eip;
+    const uint32_t registers[]={c->eax,c->ebx,c->ecx,c->edx,c->esi,c->edi,c->ebp,c->esp,c->eflags,
+        c->debug[0],c->debug[1],c->debug[2],c->debug[3],c->debug[4],c->debug[5],c->flags};
+    memcpy(r.value+6,registers,sizeof(registers));
+    struct ciuki_w32_diagnostic a={.kind=CIUKI_W32_DIAG_TRACE};memcpy(a.payload,&r,sizeof(r));trace_record(t,&a);
+}
+/* fx-safedisc round 6: protection records for the SafeDisc process (shim
+ * secdrv@1) and every process it, or a traced process, creates (its cleanup
+ * child). They name the API or exception a protection check used, never
+ * program or disc bytes. Bounded per process: 256 API records and 128
+ * exception records, then one suppressed line each. Never allocates: the
+ * state exists once the shim set is configured. */
+#define W32_PROTECT_RECORDS 256u
+#define W32_PROTECT_FAULTS 128u
+/* fx-safedisc round 10: page faults delivered to the program (an access
+ * violation or a guard-page exception its own handler may expect) have
+ * their own budget, so a run of them never hides the later debug-related
+ * exceptions; category "access". */
+#define W32_PROTECT_ACCESS 64u
+enum {PROTECT_API,PROTECT_FAULT,PROTECT_ACCESS};
+bool w32_protect_traced(const struct process *p){return p->w32&&(p->w32->secdrv||p->w32->protect_trace);}
+/* Four closed scalar fields, never an application string/buffer. This
+ * typed record also survives the public log collector's text redaction. */
+static bool device_values(const char *p,const char *const *names,unsigned count,uint32_t *value){
+    if(!p)return false;
+    for(unsigned n=0;n<count;n++){
+        unsigned len=(unsigned)strlen(names[n]);if(strncmp(p,names[n],len))return false;p+=len;
+        uint32_t v=0;unsigned digits=0;
+        while((*p>='0'&&*p<='9')||(*p>='a'&&*p<='f')){
+            if(++digits>8)return false;
+            v=(v<<4)|(uint32_t)(*p<='9'?*p-'0':*p-'a'+10);p++;
+        }
+        if(!digits)return false;value[n]=v;
+        if(n+1<count){if(*p++!=':')return false;}else if(*p)return false;
+    }
+    return true;
+}
+static void device_remember(struct w32_diagnostic_state *s,const struct device_operation *op){
+    unsigned k=op->kind-1;
+    uint32_t flags=irq_save();s->device_tail[k][s->device_next[k]]=*op;
+    s->device_next[k]=(s->device_next[k]+1)%DEVICE_TAIL;
+    if(s->device_count[k]<DEVICE_TAIL)s->device_count[k]++;
+    irq_restore(flags);
+}
+/* Internal producer for both file frontends. Caller holds the description's
+ * cursor serialization; this copies scalars only, with no allocation/log. */
+void w32_protect_file(struct proc_thread *t,uint32_t handle,uint32_t action,uint32_t drive,uint64_t file,
+                      uint64_t offset,uint32_t requested,uint32_t bytes,uint32_t error,uint32_t duration){
+    struct process *p=t?t->process:0;
+    if(!p||!w32_protect_traced(p)||(action!=W32_F_READ&&action!=W32_F_SEEK))return;
+    struct w32_diagnostic_state *s=p->w32->diagnostics;if(!s)return;
+    struct device_operation op={.kind=3,.command=action,.handle=handle,.drive=drive,.file=file,.offset=offset,
+        .in=requested,.bytes=bytes,.result=error,.duration=duration,.ms=w32_now(),.tid=t->tid};
+    device_remember(s,&op);
+}
+static void protect_note(struct proc_thread *t,unsigned category,const char *site,const char *detail){
+    struct process *p=t->process;
+    struct w32_diagnostic_state *s=p->w32?p->w32->diagnostics:0;
+    bool cd_site=!diag_cmp(site,"nt-cdrom-ioctl");
+    if(!s||(!w32_protect_traced(p)&&!(p->w32->nt_version&&cd_site)))return;
+    static const char *const cd_names[]={"code-","in-","out-","result-"};
+    static const char *const cd_full[]={"code-","in-","out-","result-","h-","n-","ms-"};
+    static const char *const file_names[]={"a-","h-","l-","u-","n-","r-","e-","ms-"};
+    static const char *const sec_names[]={"code-","cmd-","in-","out-","error-","written-","answer-"};
+    static const char *const cd_v2[]={"v2-","","","","","","","","","","","","","",""};
+    uint32_t v[15];
+    bool extended_cd=cd_site&&device_values(detail,cd_v2,15,v);
+    bool full_cd=extended_cd||(cd_site&&device_values(detail,cd_full,7,v));
+    if(cd_site&&(full_cd||device_values(detail,cd_names,4,v))){
+        uint64_t ms=w32_now();
+        struct device_operation op={.kind=1,.code=v[0],.command=UINT32_MAX,.in=v[1],.out=v[2],.result=v[3],.ms=ms,
+            .tid=t->tid,.handle=full_cd?v[4]:0,.bytes=full_cd?v[5]:0,.duration=full_cd?v[6]:0};
+        if(extended_cd){
+            op.offset=(uint64_t)v[8]<<32|v[7];op.sectors=v[9];op.command=v[10];
+            op.written=v[11];op.transferred=v[12];op.scsi_status=v[13];op.answer=v[14];
+        }else{op.offset=UINT64_MAX;op.scsi_status=UINT32_MAX;}
+        device_remember(s,&op);
+        uint32_t flags=irq_save();unsigned i;
+        for(i=0;i<s->cd_code_count;i++)if(s->cd_codes[i]==v[0])break;
+        bool fresh=i==s->cd_code_count&&i<CD_CODE_LIMIT;
+        bool full=i==CD_CODE_LIMIT&&!s->cd_suppressed;
+        if(full)s->cd_suppressed=true;
+        if(fresh)s->cd_codes[s->cd_code_count++]=v[0];
+        irq_restore(flags);
+        /* Unsupported controls must always retain their numeric evidence,
+         * even on a repeated code, after saturation and after tail wrap. */
+        if(fresh||v[3]==1){
+            klog("[win32] nt-cdrom-ioctl pid=%u code=%08x in=%u out=%u result=%u tick_ms=%llu",
+                p->pid,v[0],v[1],v[2],v[3],(unsigned long long)ms);
+            if(v[3]==1)klog("[win32] nt-cdrom-ioctl-unsupported pid=%u code=%08x",p->pid,v[0]);
+        }
+        if(full)klog("[win32] nt-cdrom-ioctl-suppressed pid=%u limit=%u",p->pid,CD_CODE_LIMIT);
+        return;
+    }
+    if(!w32_protect_traced(p))return;
+    if(!diag_cmp(site,"nt-cdrom-file")){
+        if(device_values(detail,file_names,8,v)&&(v[0]==W32_F_READ||v[0]==W32_F_SEEK))
+            w32_protect_file(t,v[1],v[0],26,0,(uint64_t)v[3]<<32|v[2],v[4],v[5],v[6],v[7]);
+        return;
+    }
+    if(!diag_cmp(site,"secdrv-ioctl")&&device_values(detail,sec_names,7,v)){
+        struct device_operation op={.kind=2,.code=v[0],.command=v[1],.in=v[2],.out=v[3],.result=v[4],.ms=w32_now(),
+            .tid=t->tid,.written=v[5],.answer=v[6]};
+        device_remember(s,&op);
+    }
+    uint32_t *count=category==PROTECT_FAULT?&s->protect_faults:category==PROTECT_ACCESS?&s->protect_access:&s->protect;
+    uint32_t limit=category==PROTECT_FAULT?W32_PROTECT_FAULTS:category==PROTECT_ACCESS?W32_PROTECT_ACCESS:W32_PROTECT_RECORDS;
+    if(*count>=limit){
+        if(*count==limit){(*count)++;klog("[win32] protect pid=%u category=%s suppressed",p->pid,
+                                       category==PROTECT_FAULT?"exception":category==PROTECT_ACCESS?"access":"api");}
+        return;
+    }
+    (*count)++;
+    /* Clock samples precede the record's possible serial backpressure.
+     * The raw P6 TSC is diagnostic, not a millisecond clock or a serialized
+     * instruction timing. Together these samples bound checkpoints around
+     * the protection's user-mode timing/SEH probes without changing them. */
+    uint64_t cycles=read_tsc_unserialized(),ms=w32_now();
+    klog("[win32] protect pid=%u tid=%u site=%s detail=%s tick_ms=%llu shared_ms=%u tsc=%llu",p->pid,t->tid,site,detail&&*detail?detail:"-",
+         (unsigned long long)ms,(uint32_t)w32_shared_ms(ms),(unsigned long long)cycles);
+}
+void w32_protect_note(struct proc_thread *t,bool fault,const char *site,const char *detail){
+    protect_note(t,fault?PROTECT_FAULT:PROTECT_API,site,detail);
+}
+/* A CPU exception (vector) or a RaiseException (vector UINT32_MAX) about to
+ * be dispatched to the process. #NM and the x87/SIMD faults are not
+ * protection checks and stay unrecorded; of the raised codes only the
+ * debug-related ones (ntstatus.h) are recorded. A #GP whose error code has
+ * the IDT bit names the software interrupt the IDT refused at CPL 3 (Intel
+ * SDM Vol. 3A 6.13 "Error Code"): int 2Dh, int 2Eh, int 41h.
+ * fx-safedisc round 10: a page fault delivered to the program (one the
+ * kernel did not resolve: exception.c sets task->fault_cr2 before this
+ * call) is recorded with its error code (Intel SDM Vol. 3A 4.7: bit 0
+ * present, bit 1 write, bit 2 user, bit 4 instruction fetch), the exception
+ * code (access violation, guard page, in-page error) and the faulting
+ * address, never the bytes there. */
+void w32_protect_fault(struct proc_thread *t,uint32_t vector,uint32_t error,uint32_t code,uint32_t address){
+    if(!w32_protect_traced(t->process))return;
+    char detail[96];
+    if(vector==14){
+        ksnprintf(detail,sizeof(detail),"vector-14:error-%x:code-%08x:eip-%08x:address-%08x",error,code,address,t->task->fault_cr2);
+        protect_note(t,PROTECT_ACCESS,"exception",detail);
+        return;
+    }
+    if(vector==UINT32_MAX){
+        /* fx-safedisc round 10: and a raised access violation or guard-page
+         * code (0xC0000005, 0x80000001), raised on purpose for a handler. */
+        if(code!=0x80000003u&&code!=0x80000004u&&code!=0xC0000008u&&code!=0xC0000096u&&code!=0x40010005u&&
+           code!=0x40010006u&&code!=0x40010007u&&code!=0x406D1388u&&code!=0xC000001Du&&code!=0xC0000005u&&code!=0x80000001u)return;
+        ksnprintf(detail,sizeof(detail),"raise:code-%08x:eip-%08x",code,address);
+    }else if(vector==7||vector==16||vector==19)return;
+    else if(vector==13&&(error&2))ksnprintf(detail,sizeof(detail),"vector-13:int-%02x:code-%08x:eip-%08x",(error>>3)&255,code,address);
+    else ksnprintf(detail,sizeof(detail),"vector-%u:error-%x:code-%08x:eip-%08x",vector,error,code,address);
+    protect_note(t,vector==UINT32_MAX&&(code==0xC0000005u||code==0x80000001u)?PROTECT_ACCESS:PROTECT_FAULT,"exception",detail);
+}
+/* A traced process's CreateProcess (process.c w32_process_call): the
+ * creation flags (DEBUG_PROCESS 1 and DEBUG_ONLY_THIS_PROCESS 2 are not
+ * creation flags CiukiOS accepts: ERROR_INVALID_PARAMETER), the error and
+ * the child, which is traced in turn. */
+void w32_protect_spawn(struct proc_thread *t,uint32_t flags,uint32_t error,uint32_t child){
+    if(!w32_protect_traced(t->process))return;
+    char detail[64];
+    ksnprintf(detail,sizeof(detail),"flags-%08x:error-%u:child-%u",flags,error,child);
+    w32_protect_note(t,false,"CreateProcess",detail);
 }
 /* UI strings are untrusted and can fill the entire wire array. Strip
  * control characters and quoting delimiters before formatting one line. */
@@ -139,6 +664,10 @@ static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,const
     uint32_t event=ui.event & ~CIUKI_W32_UI_RESULT;
     if(event<CIUKI_W32_UI_MESSAGE || event>CIUKI_W32_UI_DESTROY || a->status ||
         (event>=CIUKI_W32_UI_SHOW && (ui.event&CIUKI_W32_UI_RESULT)))return;
+    if(event==CIUKI_W32_UI_MESSAGE&&!(ui.event&CIUKI_W32_UI_RESULT)){
+        struct ciuki_w32_trace end={.event=CIUKI_W32_TRACE_END};
+        struct ciuki_w32_diagnostic stop={.kind=CIUKI_W32_DIAG_TRACE};memcpy(stop.payload,&end,sizeof(end));trace_record(t,&stop);
+    }
     bool window=event>=CIUKI_W32_UI_SHOW;
     uint32_t *count=window?&s->ui_windows:&s->ui_dialogs,limit=window?512u:128u;
     if(*count>=limit){
@@ -153,13 +682,139 @@ static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,const
         w32_log("[win32] ui pid=%u hwnd=%08x api=%s title=\"%s\" text=\"%s\" buttons=%08x result=pending",t->process->pid,ui.hwnd,events[event],title,text,ui.buttons);
     else w32_log("[win32] ui pid=%u hwnd=%08x api=%s title=\"%s\" text=\"%s\" buttons=%08x result=%d",t->process->pid,ui.hwnd,events[event],title,text,ui.buttons,(int32_t)ui.result);
 }
-void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnostic *a){
+/* Completed syscall blocked time (not callback wall time). Called by both
+ * Win32 and native latency boundaries; the GUI page owns its thread's waits. */
+void w32_paint_wait_batch(struct proc_thread *t,uint32_t op,
+        const struct w32_wait_observation *objects,unsigned count,
+        uint64_t start,uint64_t blocked_start,uint64_t end,uint64_t blocked_end) {
+    struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
+    if (!s || !t->task) return;
+    uint32_t f=irq_save();
+    /* Charge every dependency before serial admission can block this task
+     * or let another thread publish a page. All use the same wake endpoint. */
+    for (unsigned i=0;i<W32_PAINT_SLOTS;i++) {
+        struct w32_paint_slot *p=&s->paints[i];
+        if (!p->hwnd || p->tid!=t->tid) continue;
+        uint64_t since=start>p->start ? start : p->start;
+        uint64_t base=blocked_start>p->blocked_start ? blocked_start : p->blocked_start;
+        if (end>since) for (unsigned j=0;j<count;j++) {
+            const struct w32_wait_observation *o=&objects[j];
+            w32_paint_wait_charge(p,op,o->object,o->type,o->owner,o->value,
+                end-since,blocked_end>base?blocked_end-base:0);
+        }
+    }
+    /* A click can wait before any new page has started. Reserve this
+     * batch's bounded records now; logging never changes its time window. */
+    unsigned emit=0;uint32_t dropped=0;
+    if (count && end-start>=50) {
+        unsigned i=0;
+        while (i<W32_GDI_THREADS && s->wait_trace[i].tid && s->wait_trace[i].tid!=t->tid) i++;
+        if (i<W32_GDI_THREADS) {
+            struct w32_wait_trace *v=&s->wait_trace[i];v->tid=t->tid;
+            if (end-v->second>=1000) {v->second=end;v->count=0;}
+            while (emit<count && v->count<2) {v->count++;emit++;}
+            if (emit) {dropped=v->dropped;v->dropped=0;}
+            v->dropped+=count-emit;
+        } else s->wait_trace_dropped+=count;
+    }
+    irq_restore(f);
+    for (unsigned i=0;i<emit;i++) {
+        const struct w32_wait_observation *o=&objects[i];
+        w32_log("[win32] wait-object pid=%u tid=%u op=%u object=%08x type=%u owner_tid=%u expected=%08x wall_ms=%llu blocked_ms=%llu suppressed=%u",
+            t->process->pid,t->tid,op,o->object,o->type,o->owner,o->value,end-start,
+            blocked_end>blocked_start?blocked_end-blocked_start:0,i?0:dropped);
+    }
+}
+void __attribute__((weak)) w32_paint_wait_detail(struct proc_thread *t,uint32_t op,uint32_t object,
+        uint32_t type,uint32_t owner,uint32_t value,uint64_t start,uint64_t blocked_start) {
+    if (!t->task) return;
+    uint32_t f=irq_save();
+    uint64_t end=g_ticks,blocked_end=t->task->blocked_ticks;
+    irq_restore(f);
+    const struct w32_wait_observation observation={object,type,owner,value};
+    w32_paint_wait_batch(t,op,&observation,1,start,blocked_start,end,blocked_end);
+}
+void __attribute__((weak)) w32_paint_blocked(struct proc_thread *t,uint32_t op,uint32_t action,uint64_t ms) {
+    struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
+    if (!s || !ms || !t->task) return;
+    uint32_t f=irq_save();w32_paint_charge(s->paints,t->tid,op,action,ms,t->task->blocked_ticks);irq_restore(f);
+}
+void __attribute__((weak)) w32_paint_vram(struct proc_thread *t,uint64_t bytes) {
+    struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
+    if (!s) return;
+    uint32_t f=irq_save();
+    for (unsigned i=0;i<W32_PAINT_SLOTS;i++)
+        if (s->paints[i].hwnd && s->paints[i].tid==t->tid) s->paints[i].vram_read+=bytes;
+    irq_restore(f);
+}
+static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
+    struct w32_diagnostic_state *s=diag_state(t->process);
+    if (!s) return;
+    struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
+    if (!q.hwnd) return;
+    uint32_t f=irq_save();
+    struct w32_paint_slot *p=w32_paint_find(s->paints,q.hwnd);
+    if (q.action==CIUKI_W32_PAINT_BEGIN) {
+        struct proc_thread *owner=proc_thread_find(t->process,q.owner_tid);
+        if (!owner || !owner->task) {irq_restore(f);return;}
+        if (!p) p=w32_paint_find(s->paints,0);
+        if (p) *p=(struct w32_paint_slot){.hwnd=q.hwnd,.tid=owner->tid,.start=g_ticks,
+            .blocked_start=owner->task->blocked_ticks+
+                (owner->task->blocked_open ? g_ticks-owner->task->blocked_since : 0)};
+        else s->paint_dropped++;
+        irq_restore(f);return;
+    }
+    if (!p) {irq_restore(f);return;}
+    if (q.action==CIUKI_W32_PAINT_CANCEL) {*p=(struct w32_paint_slot){0};irq_restore(f);return;}
+    if (q.action!=CIUKI_W32_PAINT_PUBLISH) {irq_restore(f);return;}
+    struct w32_paint_slot v=*p;*p=(struct w32_paint_slot){0};
+    struct proc_thread *owner=proc_thread_find(t->process,v.tid);
+    /* A presenter can finish another GUI thread's page while that owner
+     * still sleeps. The scheduler commits the open interval only on wake. */
+    struct task *task=owner ? owner->task : 0;
+    uint64_t blocked=task ? task->blocked_ticks+
+        (task->blocked_open ? g_ticks-task->blocked_since : 0)-v.blocked_start : 0;
+    uint32_t dropped=s->paint_dropped;s->paint_dropped=0;
+    /* One record/page, at most 4 records/second/process; no first-N cap.
+     * Suppression is explicit in the next record, so a busy session stays
+     * bounded without silently stopping measurement after 48 callbacks. */
+    if (g_ticks-s->paint_second>=1000) {s->paint_second=g_ticks;s->paint_records=0;}
+    bool emit=s->paint_records++<4;
+    if (!emit) s->paint_dropped+=dropped+1;
+    irq_restore(f);
+    if (!emit) return;
+    for (unsigned i=0;i<W32_PAINT_WAITS;i++) {
+        const struct w32_paint_wait_detail *w=&v.waits[i];
+        if (!w->count) continue;
+        w32_log("[user32] paint-wait pid=%u tid=%u hwnd=%u op=%u object=%08x type=%u owner_tid=%u expected=%08x count=%u blocked_ms=%llu wall_ms=%llu max_ms=%llu dropped=%u",
+            t->process->pid,v.tid,q.hwnd,w->op,w->object,w->type,w->owner,w->value,w->count,w->blocked,w->wall,w->max_wall,v.wait_dropped);
+    }
+    uint64_t known=v.word+v.ipc,other=blocked>known?blocked-known:0;
+    w32_log("[user32] paint-page pid=%u tid=%u hwnd=%u wall_ms=%u erase=%u:%u paint=%u:%u draw=%u:%u blocked_ms=%llu word_ms=%llu ipc_ms=%llu other_ms=%llu longest_wait=%u:%u:%llu vram_read=%llu hold_ms=%u invalidations=%u first_caller=%08x last_caller=%08x suppressed=%u",
+        t->process->pid,v.tid,q.hwnd,q.wall_ms,q.erase_count,q.erase_ms,q.paint_count,q.paint_ms,q.draw_count,q.draw_ms,
+        blocked,v.word,v.ipc,other,v.wait_op,v.wait_action,v.wait_ms,v.vram_read,q.hold_ms,q.invalidations,q.first_caller,q.last_caller,dropped);
+}
+void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
+    if(a->kind==CIUKI_W32_DIAG_PAINT){
+        struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
+        struct w32_diagnostic_state *s=diag_state(t->process);
+        paint_record(t,a); /* begin attribution before an owner-thread module-map page-in */
+        if(q.action==CIUKI_W32_PAINT_BEGIN && s &&
+            (!s->profile_modules || !s->profile_modules->count))profile_refresh(t->process);
+        return;
+    }
+    if(a->kind==CIUKI_W32_DIAG_TRACE){trace_record(t,a);return;}
     /* The resident observer bridge precedes diagnostic allocation/logging. */
     uint32_t enabled=0;
     if(a->kind!=CIUKI_W32_DIAG_UI && play_runtime_diagnostic && play_runtime_diagnostic(t->process,(const char *)a->payload,&enabled))return;
     struct w32_diagnostic_state *s=diag_state(t->process);if(!s)return;
     if(a->kind==CIUKI_W32_DIAG_UI){ui_record(t,s,a);return;}
     const char *p=(const char *)a->payload;
+    /* Loader list mutations, after insertion/removal and before any module
+     * can execute or its address be reused. Not deduplicated like demands. */
+    if(a->kind==1 && !strncmp(p,"module-map check=changed module=",32) && diag_token(p+32)) {
+        profile_refresh(t->process);return;
+    }
     if(a->kind==3){
         if(strncmp(p,"stub ",5)||!diag_token(p+5))return;
         for(struct w32_stub_record *r=s->stubs;r;r=r->next)if(!diag_cmp(r->name,p+5))return;
@@ -171,7 +826,7 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
     }
     /* Legacy payload shape is event check=reason module=basename. Never
      * accept arbitrary debug/dialog text at this protected boundary. */
-    char event[16],reason[128],module[64];unsigned i=0;
+    char event[16],reason[160],module[64];unsigned i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(event)){event[i]=p[i];i++;}event[i]=0;
     bool demand=!diag_cmp(event,"library") || !diag_cmp(event,"library-miss") ||
         !diag_cmp(event,"lookup") || !diag_cmp(event,"lookup-miss") ||
@@ -192,7 +847,20 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
     /* fx-dplaylan round 4: a Winsock call that failed (wsock32 fail_at,
      * sdk/win32/offline/wsock.c), "SITE:ERROR" from the wsock32 image. */
     bool winsock=!diag_cmp(event,"winsock");
-    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    /* fx-oopcom: a reused Wine DLL reached an ERR or FIXME message
+     * (sdk/win32/ntdll/wine_debug.c): "err:FUNCTION" or "fixme:FUNCTION" from
+     * the debug channel MODULE. Never the message text. */
+    bool wine=!diag_cmp(event,"wine");
+    bool gdi=!diag_cmp(event,"gdi-cpu"),frames=!diag_cmp(event,"frames");
+    /* fx-safedisc round 6: "SITE:DETAIL" from KERNEL32 (k32_protect) in a
+     * traced process; the answer tells the caller whether to keep sending. */
+    bool cd_request=!diag_cmp(event,"cdrom-ioctl"),cd_file=!diag_cmp(event,"cdrom-file");
+    bool protect=!diag_cmp(event,"protect");
+    if(protect){
+        a->status=w32_protect_traced(t->process)?CIUKI_W32_DIAG_PROTECT_TRACED:s->configured?CIUKI_W32_DIAG_PROTECT_UNTRACED:0;
+        if(a->status!=CIUKI_W32_DIAG_PROTECT_TRACED)return;
+    }
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!gdi&&!frames&&!protect&&!cd_request&&!cd_file&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -221,6 +889,71 @@ demand_overflow:
         return;
     }
     diag_name(module,sizeof(module),p+i+8);
+    if (gdi) {
+        static const char *const paths[]={"rows","mono","expand","rop16"};
+        if (diag_cmp(module,"gdi32.dll") || !t->task) return;
+        bool begin=!strncmp(reason,"begin:",6);
+        if (!begin && strncmp(reason,"end:",4)) return;
+        const char *path=reason+(begin?6:4);unsigned n=0;
+        while (n<W32_GDI_PATHS && diag_cmp(paths[n],path)) n++;
+        if (n==W32_GDI_PATHS) return;
+        uint32_t flags=irq_save();
+        unsigned slot=0;
+        while (slot<W32_GDI_THREADS && s->gdi[slot].tid && s->gdi[slot].tid!=t->tid) slot++;
+        if (slot==W32_GDI_THREADS) {s->gdi_dropped++;irq_restore(flags);return;}
+        struct w32_gdi_thread *v=&s->gdi[slot];
+        if (!v->tid) {v->tid=t->tid;v->report_at=g_ticks;}
+        w32_gdi_charge(v,n,begin,t->task->user_ticks,t->task->kernel_ticks,g_ticks);
+        bool emit=!v->depth && g_ticks-v->report_at>=1000;
+        struct w32_gdi_thread snapshot={0};
+        uint32_t dropped=s->gdi_dropped;
+        if (emit) {
+            snapshot=*v;memset(v->costs,0,sizeof(v->costs));v->report_at=g_ticks;
+        }
+        irq_restore(flags);
+        if (emit) gdi_cost_report(t->process->pid,&snapshot,dropped);
+        return;
+    }
+    if (frames) {
+        if (diag_cmp(module,"comctl32.dll") && diag_cmp(module,"msvfw32.dll")) return;
+        uint32_t values[8]={0};unsigned pos=0;
+        for (unsigned k=0;k<8;k++) {
+            if (reason[pos]<'0' || reason[pos]>'9') return;
+            while (reason[pos]>='0' && reason[pos]<='9') {
+                unsigned digit=reason[pos++]-'0';
+                if (values[k]>(UINT32_MAX-digit)/10) return;
+                values[k]=values[k]*10+digit;
+            }
+            if (k<7 ? reason[pos++]!=':' : reason[pos]!=0) return;
+        }
+        if (!values[1]) return;
+        uint32_t flags=irq_save();
+        if (g_ticks-s->frame_second>=1000) {s->frame_second=g_ticks;s->frame_records=0;}
+        if (s->frame_records++>=16) {s->frame_dropped++;irq_restore(flags);return;}
+        uint32_t dropped=s->frame_dropped;s->frame_dropped=0;irq_restore(flags);
+        /* Producer emits at most one summary per stream per second and
+         * one final summary. Payload is numbers only, never media text. */
+        w32_log("[win32] frames pid=%u tid=%u module=%s stream=%u frames=%u avg_us=%llu max_ms=%u mask_hits=%u source=%ux%u@%u suppressed=%u",
+            t->process->pid,t->tid,module,values[0],values[1],(uint64_t)values[2]*1000/values[1],values[3],values[4],values[5],values[6],values[7],dropped);
+        return;
+    }
+    if(relocated || startup || !diag_cmp(event,"load"))profile_refresh(t->process);
+    if(cd_request){
+        if(t->process->w32->nt_version)protect_note(t,PROTECT_API,"nt-cdrom-ioctl",reason);
+        return;
+    }
+    if(cd_file){protect_note(t,PROTECT_API,"nt-cdrom-file",reason);return;}
+    if(protect){
+        /* fx-safedisc round 7: "query" only asks for the answer above
+         * (ntdll prologue.c, before it measures a DLL's exports). */
+        if(!diag_cmp(reason,"query"))return;
+        unsigned colon=0;while(reason[colon]&&reason[colon]!=':')colon++;
+        if(!colon)return;
+        const char *detail=reason[colon]?reason+colon+1:"";
+        reason[colon]=0;
+        w32_protect_note(t,false,reason,detail);
+        return;
+    }
     if(winsock){
         /* Bounded per process: 64 records, then one suppressed line. The
          * payload is untrusted: a function name, a colon, a decimal error. */
@@ -233,6 +966,21 @@ demand_overflow:
         }
         s->winsock++;reason[colon]=0;
         klog("[win32] winsock pid=%u tid=%u site=%s error=%s",t->process->pid,t->tid,reason,reason+colon+1);
+        return;
+    }
+    if(wine){
+        /* Bounded per process: 64 records, then one suppressed line. The
+         * payload is untrusted: a class, a colon and a function token. */
+        unsigned colon=0;while(reason[colon]&&reason[colon]!=':')colon++;
+        if(!reason[colon]||!reason[colon+1])return;
+        reason[colon]=0;
+        if(diag_cmp(reason,"err")&&diag_cmp(reason,"fixme"))return;
+        if(s->wine>=64){
+            if(s->wine==64){s->wine++;klog("[win32] wine pid=%u suppressed",t->process->pid);}
+            return;
+        }
+        s->wine++;
+        klog("[win32] wine pid=%u tid=%u class=%s channel=%s function=%s",t->process->pid,t->tid,reason,module,reason+colon+1);
         return;
     }
     if(is5){
@@ -275,7 +1023,11 @@ demand_overflow:
     }
     bool warning=!diag_cmp(event,"warning")||!diag_cmp(reason,"newer-subsystem-version")||
         !diag_cmp(reason,"raw-data-zero-filled")||!diag_cmp(reason,"delay-iat-without-names")||
-        !diag_cmp(reason,"bound-iat-without-names");
+        !diag_cmp(reason,"bound-iat-without-names")||
+        /* fx-gta3: an accepted misaligned import table and an ignored
+         * out-of-image OriginalFirstThunk (sdk/pe/pe.c) */
+        !diag_cmp(reason,"import-thunk-unaligned-accepted")||
+        !diag_cmp(reason,"import-lookup-outside-image-ignored");
     if(warning&&s->warnings>=64){if(s->suppressed!=UINT32_MAX)s->suppressed++;return;}
     if(warning)s->warnings++;
     klog("[win32] %s check=%s module=%s pid=%u tid=%u",event,reason,module,t->process->pid,t->tid);
@@ -573,13 +1325,20 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
         s->timestamp=a->timestamp;s->image_size=a->image_size;
         a->file_size=bytes;return 0;
     }
+    /* fx-safedisc round 9 (review L2): the settings record is exactly this
+     * kernel's struct ciuki_w32_compat (932 bytes since round 8). An NTDLL
+     * built for another size (928 bytes before round 8) is refused before
+     * anything is read, here as in the dispatcher's record check (records.c),
+     * never copied past its buffer. */
+    if(a->bytes!=sizeof(struct ciuki_w32_compat))return W32_STATUS_INVALID_PARAMETER;
     struct w32_diagnostic_state *s=diag_state(p);if(!s)return W32_STATUS_NO_MEMORY;
     if(s->configured)return W32_STATUS_ACCESS_DENIED;
     struct ciuki_w32_compat c;if(copy_from_user(&c,a->settings,sizeof(c)))return W32_STATUS_ACCESS_VIOLATION;
     if(c.mask&~(W32_SHIM_BIT(W32_SHIM_COUNT)-1u)||c.heap_pad>65536||c.memory_mib>4096||c.version>5||c.scale>8||c.width>2048||c.height>2048||
-        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||((c.mask&W32_SHIM_BIT(W32_SH_FPU_CW))&&!(c.fpu_cw&0x40))||c.native_dlls[255]||c.w_exports[511]||c.ddraw_importers[127])return W32_STATUS_INVALID_PARAMETER;
+        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||((c.mask&W32_SHIM_BIT(W32_SH_FPU_CW))&&!(c.fpu_cw&0x40))||c.native_dlls[255]||c.w_exports[511]||c.ddraw_importers[127]||
+        (c.inherited&~c.mask)||(c.inherited&~W32_SHIM_LAYERS))return W32_STATUS_INVALID_PARAMETER;
     char list[1024];unsigned at=0;list[0]=0;
-    const char *names[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d"};
+    const char *names[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d","secdrv"};
     _Static_assert(sizeof(names)/sizeof(names[0])==W32_SHIM_COUNT,"shim names");
     for(unsigned i=0;i<W32_SHIM_COUNT;i++)if(c.mask&W32_SHIM_BIT(i)){
         int n=ksnprintf(list+at,sizeof(list)-at,"%s%s@1",at?",":"",names[i]);if(n<0||(unsigned)n>=sizeof(list)-at)return W32_STATUS_INVALID_PARAMETER;at+=(unsigned)n;
@@ -595,11 +1354,34 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
         else n=0;
         if(n<0||(unsigned)n>=sizeof(list)-at)return W32_STATUS_INVALID_PARAMETER;at+=(unsigned)n;
     }
+    /* fx-safedisc round 8: the layers taken from the parent's __COMPAT_LAYER
+     * (ntdll shim_start.c), named as in shims=. */
+    char inherited[40];unsigned in_at=0;inherited[0]=0;
+    for(unsigned i=0;i<W32_SHIM_COUNT;i++)if(c.inherited&W32_SHIM_BIT(i)){
+        const char *v[]={"","95","me","nt4","2000","xp"};
+        int n=i==W32_SH_VERSION?ksnprintf(inherited+in_at,sizeof(inherited)-in_at,"%s%s@1(%s)",in_at?",":"",names[i],v[c.version]):
+                                ksnprintf(inherited+in_at,sizeof(inherited)-in_at,"%s%s@1",in_at?",":"",names[i]);
+        if(n<0||(unsigned)n>=sizeof(inherited)-in_at)return W32_STATUS_INVALID_PARAMETER;in_at+=(unsigned)n;
+    }
+    /* fx-safedisc round 10: the version layer also answers in the PEB.
+     * OSMajorVersion (0xa4), OSMinorVersion (0xa8), OSBuildNumber with
+     * OSCSDVersion (0xac) and OSPlatformId (0xb0) are what NT's
+     * RtlGetVersion and a program reading the PEB directly see; Wine's
+     * version_init writes the per-program version there the same way.
+     * personality.c fills them with this system's own 4.10.2222 at process
+     * creation; GetVersionEx's answer (ntdll shims.c w32_shim_version, the
+     * same table, no service pack) must not disagree with them. */
+    if((c.mask&W32_SHIM_BIT(W32_SH_VERSION))&&c.version){
+        static const uint32_t peb_versions[5][4]={{4,0,950,1},{4,90,3000,1},{4,0,1381,2},{5,0,2195,2},{5,1,2600,2}};
+        if(!p->w32_peb||ua_write(p->memory,p->w32_peb+0xa4,peb_versions[c.version-1],sizeof(peb_versions[0])))return W32_STATUS_ACCESS_VIOLATION;
+    }
     s->mask=c.mask;s->cw=c.fpu_cw;s->configured=true;
+    p->w32->secdrv=(c.mask&W32_SHIM_BIT(W32_SH_SECDRV))!=0;   /* fx-safedisc round 5: files.c secdrv_file */
+    p->w32->nt_version=(c.mask&W32_SHIM_BIT(W32_SH_VERSION))&&c.version>=3;   /* fx-safedisc round 7: exception.c */
     if(play_runtime_shims)play_runtime_shims(p,c.mask);
     uint32_t stamp=s->timestamp,image=s->image_size;
     char exe[260];diag_path(exe,p->w32_source_name[0]?p->w32_source_name:p->name);
-    w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s tick_ms=%llu",p->pid,exe,stamp,image,list,(unsigned long long)w32_now());
+    w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s inherited=%s tick_ms=%llu",p->pid,exe,stamp,image,list,inherited,(unsigned long long)w32_now());
     if(c.mask&W32_SHIM_BIT(W32_SH_FPU_CW)){
         struct ciuki_w32_context context={0};fpu_w32_export(t->task,&context);context.flags=W32_CONTEXT_FLOAT;
         context.floating.control=c.fpu_cw;fpu_w32_import(t->task,&context);
@@ -628,6 +1410,12 @@ void w32_diagnostic_exit(struct process *p){
     if(play_runtime_exit)play_runtime_exit(p);
     struct w32_diagnostic_state *s=p->w32->diagnostics;
     if(p->personality!=PROC_WIN32||!p->published||!s||s->exited)return;s->exited=true;
+    for (unsigned i=0;i<W32_GDI_THREADS;i++) if (s->gdi[i].tid) gdi_cost_report(p->pid,&s->gdi[i],s->gdi_dropped);
+    if (s->wait_trace_dropped) w32_log("[win32] wait-object pid=%u table_dropped=%u",p->pid,s->wait_trace_dropped);
+    if(s->trace_state==1) {
+        /* The process can exit without a MessageBox or an END from NTDLL. */
+        trace_flush(p,s,"exit");
+    }
     if(s->suppressed)klog("[win32] warning pid=%u suppressed=%u",p->pid,s->suppressed);
     if(s->demand_started)klog("[win32] demand pid=%u op=end count=%u dropped=%u",p->pid,s->demand_count,s->demand_overflow?1u:0u);
     const char *reasons[]={"normal","crash","killed","restart"};unsigned reason=p->w32->exit_reason;if(reason>3)reason=2;
@@ -639,12 +1427,14 @@ void w32_process_stopping(struct process *p,uint32_t signal){
     if(signal&&p->w32->exit_reason==W32_EXIT_NORMAL)p->w32->exit_reason=W32_EXIT_KILLED;
     if(!s->configured){
         char name[260];diag_path(name,p->w32_source_name[0]?p->w32_source_name:p->name);
-        w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims= tick_ms=%llu",p->pid,name,s->timestamp,s->image_size,(unsigned long long)w32_now());s->configured=true;
+        w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims= inherited= tick_ms=%llu",p->pid,name,s->timestamp,s->image_size,(unsigned long long)w32_now());s->configured=true;
     }
 }
 void w32_diagnostic_cleanup(struct process *p){
     struct w32_diagnostic_state *s=p->w32->diagnostics;if(!s)return;
     while(s->stubs){struct w32_stub_record *r=s->stubs;s->stubs=r->next;w32_free(r,sizeof(*r));}
     while(s->demands){struct w32_stub_record *r=s->demands;s->demands=r->next;w32_free(r,sizeof(*r));}
+    trace_ring_free(s->trace_ring);
+    if(s->profile_modules)w32_free(s->profile_modules,sizeof(*s->profile_modules));
     w32_free(s,sizeof(*s));p->w32->diagnostics=0;
 }

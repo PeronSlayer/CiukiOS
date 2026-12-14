@@ -37,6 +37,8 @@ static int info(const char *path,struct ciuki_file_info *out)
         .flags=(refuse ? CIUKI_FILE_INFO_READ_ONLY_MEDIUM : 0) | (compressible ? CIUKI_FILE_INFO_COMPRESSIBLE : 0)};
     strcpy(out->short_name,"LONGNA~1.TXT"); return 0;
 }
+int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
+{ int result=info(path,out);if(result<0){errno=-result;return -1;}return result; }
 /* fx-ntfswrite round 3: the Compress attribute, applied on Files' worker
  * (never the window's thread); "Locked" refuses. Round 4: in steps (system
  * call 98, CIUKI_FILE_INFO_COMPRESSION_STEP), as the engine: a compression
@@ -146,8 +148,10 @@ static uint32_t source_generation=33;
 static int source_media(struct ciuki_media_state *out)
 { memset(out,0,sizeof(*out));out->generation[2]=source_generation;return 0; }
 static char opened_target[FM_PATH];
+static unsigned target_calls;
+static int target_error;
 static int target_open(struct files_app *a,const char *path)
-{ (void)a;snprintf(opened_target,sizeof(opened_target),"%s",path);return 0; }
+{ (void)a;target_calls++;snprintf(opened_target,sizeof(opened_target),"%s",path);return target_error; }
 static unsigned sharing_calls;
 static int sharing(struct files_app *a,const char *path)
 { (void)a;assert(!strcmp(path,"/Documents/Sub"));sharing_calls++;return 0; }
@@ -285,7 +289,7 @@ static void fx_props_cases(const char *frames)
     ui.dialog.focus=2; press(DU_KEY_ENTER);
     assert(strstr(ui.dialog.text,"Cannot save the shortcut")); press(DU_KEY_ESC); cancel();
     sheet("/Documents/Editor.lnk"); select_page(1);
-    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     files_test_wait(&app); assert(!strcmp(app.model.path,"/Documents"));
     assert(app.model.active<app.model.count && !strcmp(app.model.entries[app.model.active].name,"Long name.txt") && app.model.entries[app.model.active].selected);
     /* Identical bytes on replaced media must never bind to the old sheet. */
@@ -296,7 +300,7 @@ static void fx_props_cases(const char *frames)
     /* Runtime opens a second Files window and preserves this sheet's draft. */
     sheet("/Documents/Editor.lnk");select_page(1);du_set_text(&ui.dialog.items[15],"--pending");
     app.target_open=target_open;
-    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     assert(ui.dialog.sheet && !strcmp(ui.dialog.items[15].text,"--pending") && !strcmp(opened_target,"/Documents/Long name.txt"));
     cancel();app.target_open=NULL;
     /* The same command from the Files context menu, including another drive. */
@@ -325,6 +329,123 @@ static void fx_props_cases(const char *frames)
     dump(frames,"fx-props-permissions"); cancel();
     puts("PASS fx-props file/folder, native link, Start-menu Duke fixture, staged shortcut edits, stale source refusal, owned icon dialog, permissions and Find Target folder/selection on C and D");
 }
+int deskprops_target_open(struct files_app *,const char *);
+void deskprops_reply(struct files_app *,unsigned,int);
+void deskprops_other_launch(void);
+static struct ciuki_message target_wire[16];
+static unsigned target_chunks;
+static int target_queue_error;
+int du_window_queue(struct du_window *window,struct ciuki_message *message)
+{
+    (void)window;
+    if (target_queue_error) { errno=target_queue_error;return -1; }
+    assert(target_chunks<16);message->data[0]=DESK_SHELL_VERSION;
+    target_wire[target_chunks++]=*message;return 0;
+}
+static void find_button(void)
+{ ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); }
+static void deskprops_async_cases(const char *source)
+{
+    app.target_open=deskprops_target_open;
+    sheet(source);unsigned serial=ui.dialog.serial;
+    du_set_text(&ui.dialog.items[15],"--draft-survives");
+    find_button();files_test_wait(&app);
+    unsigned request=app.property_launch_serial;assert(request && ui.dialog.serial==serial);
+    deskprops_reply(&app,request+7,-ENOENT);assert(ui.dialog.sheet && ui.dialog.serial==serial);
+    /* Later generic launches must not steal ownership of the Find Target reply. */
+    deskprops_other_launch();
+    deskprops_reply(&app,request,-EACCES);
+    assert(ui.dialog_depth==1 && strstr(ui.dialog.text,"Cannot open the target folder"));
+    press(DU_KEY_ESC);assert(ui.dialog.serial==serial && !strcmp(ui.dialog.items[15].text,"--draft-survives"));
+    find_button();files_test_wait(&app);request=app.property_launch_serial;assert(request);
+    deskprops_reply(&app,request,42);assert(ui.dialog.sheet && ui.dialog.serial==serial && !app.property_launch_serial);
+    /* Worker completion waits below Change Icon; it must not launch until the child closes. */
+    unsigned before=target_chunks;
+    find_button();
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=481},&app);
+    assert(ui.dialog_depth==1 && ui.dialog.id==484);
+    files_test_wait(&app);assert(target_chunks==before && app.property_target_state==1);
+    press(DU_KEY_ESC);assert(target_chunks>before && app.property_launch_serial);
+    request=app.property_launch_serial;
+    /* A delayed launch failure also waits below an open child. */
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=481},&app);
+    deskprops_reply(&app,request,-ENOMEM);assert(ui.dialog.id==484);
+    press(DU_KEY_ESC);assert(ui.dialog_depth==1 && strstr(ui.dialog.text,"Cannot open the target folder"));
+    press(DU_KEY_ESC);assert(!strcmp(ui.dialog.items[15].text,"--draft-survives"));
+    /* Owned alerts consume their close callback rather than posting DU_EV_DIALOG. */
+    find_button();files_test_wait(&app);request=app.property_launch_serial;
+    du_dialog_alert(&ui,DU_DLG_ICON_ERROR,"Other operation","An owned child");
+    deskprops_reply(&app,request,-EIO);assert(ui.dialog_depth==1 && !strcmp(ui.dialog.title,"Other operation"));
+    press(DU_KEY_ESC);assert(ui.dialog.sheet && !ui.dialog_depth);
+    files_event(&ui,&(struct du_event){.type=DU_EV_TICK,.id=2},&app);
+    assert(ui.dialog_depth==1 && strstr(ui.dialog.text,"Cannot open the target folder"));
+    press(DU_KEY_ESC);assert(!strcmp(ui.dialog.items[15].text,"--draft-survives"));
+    /* Cancelling and replacing the sheet invalidates the late reply. */
+    find_button();files_test_wait(&app);request=app.property_launch_serial;cancel();
+    sheet(source);serial=ui.dialog.serial;deskprops_reply(&app,request,-ENOENT);
+    assert(ui.dialog.sheet && ui.dialog.serial==serial && !ui.dialog_depth);cancel();
+    /* Context Find Target stays alive through rejection and through acceptance. */
+    for (unsigned fail=0;fail<2;fail++) {
+        app.property_find_pending=1;files_properties_path(&app,source);
+        while(app.job_active) { files_event(&ui,&(struct du_event){.type=DU_EV_TICK,.id=1},&app); struct timespec pause={0,1000000};nanosleep(&pause,NULL); }
+        files_test_wait(&app);request=app.property_launch_serial;assert(request && ui.dialog.sheet);
+        deskprops_reply(&app,request,fail ? -EIO : 42);
+        if(fail) { assert(ui.dialog_depth==1);press(DU_KEY_ESC);assert(ui.dialog.sheet);cancel(); }
+        else assert(!du_dialog_id(&ui));
+    }
+    /* Real existing long target: button -> worker stat -> native sender chunks.
+     * The launcher suite replays these exact messages through desk_receive. */
+    char folder[FM_PATH]="/Documents/",target[FM_PATH];
+    memset(folder+11,'a',180);folder[191]=0;fake_create(folder,FM_DIR);
+    snprintf(target,sizeof(target),"%s/Existing target.txt",folder);fake_file(target,10,1);
+    assert(strlen(target)>151);assert(!fake_vfs.unlink(fake_vfs.ctx,source));link_fixture(source,target,"");sheet(source);
+    target_chunks=0;find_button();files_test_wait(&app);assert(target_chunks>=2 && app.property_launch_serial);
+    const char *path=getenv("CIUKI_DESKPROPS_WIRE");
+    if(path) { FILE *f=fopen(path,"wb");assert(f && fwrite(target_wire,sizeof(*target_wire),target_chunks,f)==target_chunks && !fclose(f)); }
+    deskprops_reply(&app,app.property_launch_serial,42);assert(ui.dialog.sheet);cancel();
+    target_chunks=0;
+    app.target_open=target_open;app.user=NULL;
+    puts("PASS fx-u13deskprops delayed TASK_RESULT, stacked worker/launch completion, cancellation, temporary owners and real long-target sender");
+}
+static void deskprops_cases(void)
+{
+    fake_reset();fake_image_tree();memset(&app,0,sizeof(app));
+    fake_file("/Documents/Long name.txt",10,1);fake_create("/Documents/Sub",FM_DIR);fake_create("/Documents/Start Menu",FM_DIR);
+    du_init(&ui,pixels,760,520);assert(!files_setup(&app,&ui,&fake_vfs,"/Documents"));
+    /* fx-deskprops: desktop and Start use a sheet-only owner; shortcuts initially show Shortcut. */
+    fake_create("/Documents/Desktop",FM_DIR);
+    const char *sources[]={"/Documents/Desktop/Visible.lnk","/Documents/Start Menu/Visible.lnk"};
+    app.target_open=target_open; app.property_standalone=1;
+    for (unsigned source=0;source<2;source++) {
+        link_fixture(sources[source],"/Documents/Long name.txt","");
+        sheet(sources[source]); assert(ui.dialog.items[3].active==1);
+        unsigned before=target_calls, serial=ui.dialog.serial;
+        du_set_text(&ui.dialog.items[13],"/Documents/Missing target.exe");
+        du_set_text(&ui.dialog.items[15],"--unsaved");
+        ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
+        assert(target_calls==before && ui.dialog_depth==1 && strstr(ui.dialog.text,"has been changed or moved"));
+        press(DU_KEY_ESC); assert(ui.dialog.sheet && ui.dialog.serial==serial && !strcmp(ui.dialog.items[15].text,"--unsaved"));
+        du_set_text(&ui.dialog.items[13],"/Documents/Sub");
+        target_error=-EACCES;
+        ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
+        assert(target_calls==before+1 && ui.dialog_depth==1 && strstr(ui.dialog.text,"Cannot open the target folder"));
+        press(DU_KEY_ESC);target_error=0;
+        ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
+        assert(target_calls==before+2 && !strcmp(opened_target,"/Documents/Sub") && ui.dialog.sheet);
+        /* A pending check must not open anything after its sheet was cancelled. */
+        ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+        cancel(); files_test_wait(&app); assert(target_calls==before+2);
+        /* Context Find Target has no persistent sheet; the success closes its temporary owner. */
+        app.property_find_pending=1;files_properties_path(&app,sources[source]);
+        while(app.job_active) { files_event(&ui,&(struct du_event){.type=DU_EV_TICK,.id=1},&app); struct timespec pause={0,1000000};nanosleep(&pause,NULL); }
+        files_test_wait(&app);
+        assert(!du_dialog_id(&ui) && !strcmp(opened_target,"/Documents/Long name.txt"));
+    }
+    deskprops_async_cases(sources[0]);
+    app.property_standalone=0;app.target_open=NULL;
+    puts("PASS fx-deskprops Shortcut tab on desktop/Start, missing target and launch refusal retain drafts, directory target, cancelled check discarded, context Find Target closes temporary sheet");
+    files_destroy(&app);du_dialog_close(&ui);fake_assert_clean();
+}
 static struct dosbox_profile dos_saved;
 static unsigned composed_saves;
 static int profile_read(const char *path,const char *command,struct dosbox_profile *p)
@@ -351,11 +472,22 @@ static int query_private(struct ciuki_dosvm_private_entry *r)
     else if (!r->cursor) { strcpy(r->name,"DUKE3D.BAT"); r->cursor=1; r->attributes=32; }
     return 0;
 }
+static int private_target_stat(const char *path,struct fm_meta *meta)
+{
+    assert(!pthread_equal(main_thread,pthread_self()));
+    if (!fm_dos_path(path)) return fake_vfs.stat_path(fake_vfs.ctx,path,meta);
+    /* The fixture includes the custom commands edited below, too. */
+    if (!strcmp(path,FM_DOS_ROOT "/WORK/RUN.BAT") || !strcmp(path,FM_DOS_ROOT "/OTHER/NEXT.BAT")) {
+        *meta=(struct fm_meta){.type=FM_FILE}; return 0;
+    }
+    struct fm_dos_vfs dos; fm_dos_init(&dos,query_private);
+    return dos.fs.stat_path(dos.fs.ctx,path,meta);
+}
 static unsigned closes;
 static void count_close(struct files_app *a) { (void)a; closes++; }
 static void composed_cases(void)
 {
-    app.dos_profile_read=profile_read; app.dos_profile_write=profile_write; app.target_open=target_open;
+    app.dos_profile_read=profile_read; app.dos_profile_write=profile_write; app.target_open=target_open; app.target_stat=private_target_stat;
     const char *link="/Documents/Start Menu/Duke Nukem 3D.lnk";
     sheet(link);assert(ui.dialog.items[3].count==8 && app.property_dos_page==2);
     select_page(2); assert(!strcmp(dos_control(800)->text,"C:\\DUKE3D\\DUKE3D.BAT"));
@@ -369,19 +501,19 @@ static void composed_cases(void)
     assert(!strcmp(hot->text,"Ctrl+Alt+D"));
     select_page(4); /* Memory, then back to Program: drafts survive tab changes. */
     select_page(2); assert(!strcmp(dos_control(802)->text,"C:\\PREP.BAT"));
-    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     assert(!strcmp(opened_target,FM_DOS_ROOT "/DUKE3D/DUKE3D.BAT") && ui.dialog.sheet);
     apply(); assert(composed_saves==1 && dos_saved.hotkey==('D'|0x600) && !strcmp(dos_saved.directory,"C:\\DUKE3D"));
     du_set_text(dos_control(802),"C:\\CANCEL.BAT");cancel();assert(!strcmp(dos_saved.batch,"C:\\PREP.BAT"));
     link_fixture("/Documents/Custom DOS.lnk","C:\\Programs\\DOSBOX","--name=Fixture \"C:\\WORK\\RUN.BAT -x\"");
     sheet("/Documents/Custom DOS.lnk");assert(!app.property_game && app.property_dos && ui.dialog.items[3].count==8);
-    select_page(1);ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    select_page(1);ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     assert(!strcmp(opened_target,FM_DOS_ROOT "/WORK/RUN.BAT"));
     du_set_text(&ui.dialog.items[13],"/Documents/Long name.txt");
-    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     assert(!strcmp(opened_target,"/Documents/Long name.txt"));
     du_set_text(&ui.dialog.items[13],"/Programs/dosbox");du_set_text(&ui.dialog.items[15],"C:\\OTHER\\NEXT.BAT");
-    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     assert(!strcmp(opened_target,FM_DOS_ROOT "/OTHER/NEXT.BAT"));cancel();
     strcpy(opened_target,FM_DOS_ROOT "/DUKE3D/DUKE3D.BAT");
     strcpy(dos_saved.key,"C:\\DUKE3D\\DUKE3D.BAT");
@@ -558,7 +690,7 @@ static void tint_readability_cases(void)
 static void compress_progress_cases(const char *frames)
 {
     /* The "Applying attributes..." window after OK: the object, the bar,
-     * Cancel at a step boundary ("Cancelling..." until the step in progress
+     * Cancel at a step boundary ("Canceling..." until the step in progress
      * ends), no error after Cancel, the file's mark telling its state. */
     int big=fake_file("/Documents/Big.bin",200,1); assert(big>=0);
     compression_steps=0; compressions=0; step_set(0);
@@ -574,7 +706,7 @@ static void compress_progress_cases(const char *frames)
     assert(du_dialog_id(&ui)==433 && ui.dialog.progress==500 && ui.dialog.progress_total==1000);
     dump(frames,"fx-ntfswrite-r4-progress");
     ui.dialog.focus=0; press(DU_KEY_ENTER);                       /* Cancel */
-    assert(du_dialog_id(&ui)==433 && strstr(ui.dialog.text,"Cancelling...") && ui.dialog.items[0].disabled);
+    assert(du_dialog_id(&ui)==433 && strstr(ui.dialog.text,"Canceling...") && ui.dialog.items[0].disabled);
     step_set(-1); compress_wait();
     assert(!du_dialog_id(&ui) && compression_steps==3 && !compressions);     /* stopped after the step in progress */
     assert(fake_nodes[big].meta.attributes & CIUKI_ATTR_COMPRESSED);         /* marked at the first step */
@@ -691,7 +823,7 @@ int main(int argc,char **argv)
     sheet("/Documents/Sub"); assert(app.job.files==1 && app.job.bytes==11 && app.job.allocated==4096);
     assert(strstr(app.property_general[6],"1 Files, 0 Folders"));   /* fx-w98audit: a folder keeps Contains: */ dump(argv[1],"g6-folder"); cancel();
     sheet("/"); assert(app.property_drive==2 && app.property_have_space && ui.dialog.items[3].count==3);
-    assert(!strcmp(app.property_rows[0],"102,400 bytes 0 MB") && !strcmp(app.property_rows[1],"307,200 bytes 0 MB") && !strcmp(app.property_rows[2],"409,600 bytes 0 MB") && !ui.dialog.text[0]); dump(argv[1],"g6-drive");
+    assert(!strcmp(app.property_rows[0],"102400 bytes\t100 KB") && !strcmp(app.property_rows[1],"307200 bytes\t300 KB") && !strcmp(app.property_rows[2],"409600 bytes\t400 KB") && !ui.dialog.text[0]);   /* fx-winunits2: StrFormatByteSize, C locale (no separator) */ dump(argv[1],"g6-drive");
     du_set_text(&ui.dialog.items[4],"DATA"); apply(); assert(label_sets==1 && !strcmp(label,"DATA"));
     struct ciuki_input_event ctrl={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LCTRL,.value=1};
     du_input(&ui,&ctrl); press(DU_KEY_TAB); ctrl.value=0; du_input(&ui,&ctrl);
@@ -707,7 +839,7 @@ int main(int argc,char **argv)
            !ui.dialog.items[7].hidden && ui.dialog.items[7].id==410 && !strcmp(ui.dialog.items[7].text,"Check &Now...")); dump(argv[1],"g6-tools"); cancel();
     counting=1; sheet("/"); assert(strstr(app.property_rows[0],"calculating...") && strstr(app.property_rows[1],"calculating...")); dump(argv[1],"g6-counting"); cancel();
     counting=0;volume_total=76544;volume_free=0;sheet("/");
-    assert(strstr(app.property_rows[2],"313,524,224 bytes 299 MB") && strstr(app.property_rows[1],"0 bytes 0 MB"));
+    assert(strstr(app.property_rows[2],"313524224 bytes\t299 MB") && strstr(app.property_rows[1],"0 bytes\t0 bytes"));
     du_render(&ui);
     unsigned top_blue=0,top_purple=0,front=0;
     for (unsigned i=0;i<760*520;i++) {
@@ -716,7 +848,7 @@ int main(int argc,char **argv)
     }
     assert(top_blue>5000 && top_purple<=100 && front>1000);cancel();
     volume_free=volume_total;sheet("/");du_render(&ui);cancel();
-    volume_total=0;volume_free=0;sheet("/");assert(!strcmp(app.property_rows[2],"0 bytes 0 MB"));du_render(&ui);cancel();
+    volume_total=0;volume_free=0;sheet("/");assert(!strcmp(app.property_rows[2],"0 bytes\t0 bytes"));du_render(&ui);cancel();
     volume_total=100;volume_free=75;
     /* View options filter only browser listings; Properties includes hidden children. */
     assert(!files_navigate(&app,"/Documents/Sub") && app.model.count==0);
@@ -894,6 +1026,7 @@ int main(int argc,char **argv)
     assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Locked.bin") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/CSub/Child.txt") &&
            !fake_vfs.rmdir(fake_vfs.ctx,"/Documents/CSub") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/Compress me.txt"));
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
+    deskprops_cases();
     puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals; script Script page and .wsh");
     return 0;
 }

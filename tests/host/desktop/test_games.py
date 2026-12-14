@@ -34,7 +34,7 @@ TESTS = {
                "apps/serial/serial_tapi.c", "apps/serial/serial_registry.c", "sdk/win32/tapi32/core_modem.c", "sdk/win32/tapi32/core_store.c",
                "sdk/win32/tapi32/core_text.c", "sdk/win32/tapi32/core_translate.c", "tests/host/win32/tapi/memreg.c", "tests/host/win32/tapi/modem_fixture.c",
                # fx-gap61 axr2 (AX-8): File > Print / Page Setup and Capture to Printer through the production spool; SHA-256 of received files
-               "apps/libprint/print.c", "apps/libprint/render.c", "apps/libprint/dialog.c", "src/kernel/lib/sha256.c"],
+               "apps/libprint/print.c", "tests/host/desktop/print_spawn_stub.c", "apps/libprint/render.c", "apps/libprint/dialog.c", "src/kernel/lib/sha256.c"],
     "hearts": [GAMES + "hearts_model.c", GAMES + "hearts_view.c", GAMES + "cards.c"],
     "solitaire": [GAMES + "solitaire_model.c", GAMES + "solitaire_view.c", GAMES + "cards.c"],
 }
@@ -54,15 +54,15 @@ RENDERS = {
     "serial-selection.xrgb": "beb07f2743677087040e3a9b4bc12b34d383215b69b2f05b6d2c943723cab6ee",
     "serial-properties.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-transfer.xrgb": "PIN-FROM-FIRST-RUN",
-    "serial-modem-dialling.xrgb": "b4c16b8ac4e0104035b93387f1cd880bf4431a263bd6e156ae84e016b7615466",  # fx-bc-net7: TAPI Initializing, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
-    "serial-modem-phone.xrgb": "3906cf2496d20658b908c46dfc439a9aa4b6ccd88229a789bc933f959c98d49f",  # fx-bc-net7: canonical numbers, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
+    "serial-modem-dialling.xrgb": "7f23122d08156fb18e54e75106dd69a19e9c68b354ecf74cd38d61d33a9807e2",  # fx-bc-net7: TAPI Initializing, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
+    "serial-modem-phone.xrgb": "99e6e7006a2254145a18e000c23c7adc5ac977a22116f4dac2a3247fb6136eb0",  # fx-bc-net7: canonical numbers, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
     # fx-gap61 axr2 (AX-8), reviewed: the menus and the capture frames are pinned. The libprint dialog frames (page-setup, print,
     # print-selection, print-queued) belong to libprint's own design and the folder dialog shows a temporary path: not pinned.
-    "serial-file-menu.xrgb": "4a790f6c59fb2eab5ca9f5863215a3d18162ebed86b0bc2a565be715f894bdb1",
-    "serial-transfer-menu.xrgb": "c89bee602a52d1b0989b7ad51a8556f3b0bcaa5bccaed42cd77d2eb5c8f9cdf5",
-    "serial-help-menu.xrgb": "422d608ebafb70e226edc819f0074e922a5e3bb8985d5cd7637442e6fb2d5891",
+    "serial-file-menu.xrgb": "311cc6f25a07c7a1de9898836a608c5a7376ce72f25927aed0d9767d7c83ce5b",
+    "serial-transfer-menu.xrgb": "356beb137cd2b1a86ab6752c5e7467ad8554cd16ee1075c285631c436f2206f6",
+    "serial-help-menu.xrgb": "ca94ddf57ae28d3e5a4e9249115a6a4a04465ceef97e5ca8819c435fed28bf41",
     "serial-capture-printer.xrgb": "f459bac9f1a53d137261fa525a7f576dacac17cd79a4424ca36f1ebfb30f39ce",
-    "serial-capture-no-printer.xrgb": "73c60be29f4f1e0e3527fa0f09eb10c63cb095420ccce9e1f6167fd0b28ef7bd",
+    "serial-capture-no-printer.xrgb": "4b76a57e85fbb50f6f7c75919ead95cb3d715c326f76d50fca5d3c0f6aca5de3",
     "serial-page-setup.xrgb": "PIN-FROM-FIRST-RUN", "serial-print.xrgb": "PIN-FROM-FIRST-RUN", "serial-print-selection.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-print-queued.xrgb": "PIN-FROM-FIRST-RUN", "serial-zc-receive.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-pass.xrgb": "PIN-FROM-FIRST-RUN",
@@ -107,6 +107,15 @@ class GamesTests(unittest.TestCase):
             return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(renders.glob("*.xrgb"))}
 
     def check_renders(self, actual):
+        if os.environ.get("CIUKI_RECORD_GAME_GOLDENS") == "1":
+            path = Path(__file__)
+            text = path.read_text()
+            for name, digest in actual.items():
+                if name in RENDERS and RENDERS[name] != "PIN-FROM-FIRST-RUN":
+                    text = re.sub(r'("' + re.escape(name) + r'": ")[a-f0-9]{64}(?=")',
+                                  lambda m: m[1] + digest, text)
+                    RENDERS[name] = digest
+            path.write_text(text)
         for name, digest in actual.items():
             self.assertIn(name, RENDERS)
             if RENDERS[name] != "PIN-FROM-FIRST-RUN":

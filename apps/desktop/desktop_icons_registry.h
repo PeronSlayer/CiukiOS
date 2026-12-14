@@ -35,6 +35,7 @@ static inline int cfg_icon_registry_value(cfg_icon_exchange exchange, unsigned o
     if(reply.error) return cfg_icon_registry_error(reply.error);
     if(reply.version!=W32R_VERSION) return EIO;
     if(op==W32R_OPEN || op==W32R_CREATE) *key=reply.key;
+    if(op==W32R_INFO) *value=reply.disposition>0x7fffffffu ? 0x7fffffff : (int)reply.disposition;   /* the value count */
     if(op==W32R_QUERY) {
         if(reply.type!=4 || reply.data_bytes!=4 || reply.name_bytes || used!=sizeof(reply)+4) return EINVAL;
         const unsigned char *d=output+sizeof(reply);
@@ -58,6 +59,15 @@ static inline int cfg_icons_registry(int hidden[CFG_SYSTEM_ICONS], cfg_icon_exch
         int e=cfg_icon_registry_value(exchange,writing ? W32R_CREATE : W32R_OPEN,&key,branches[b],"",&dummy);
         if(e==ENOENT && !writing) continue;
         if(e) return e;
+        /* fx-uiperf round 2: a key without values (the usual case: no icon hidden) answers every query "absent";
+         * RegQueryInfoKey's value count says so in one request instead of five (Files reads this on each
+         * window's first scan and each 1 s media scan: 2 x (open, 5 queries, close) = 14 requests before). */
+        int values=1;
+        if(!writing && !cfg_icon_registry_value(exchange,W32R_INFO,&key,"","",&values) && !values) {
+            int closed=cfg_icon_registry_value(exchange,W32R_CLOSE,&key,"","",&dummy);
+            if(closed) return closed;
+            continue;
+        }
         for(unsigned i=0;i<CFG_SYSTEM_ICONS;i++) {
             if(!writing && (found&(1u<<i))) continue;
             int value=hidden[i];

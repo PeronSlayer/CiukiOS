@@ -21,6 +21,8 @@
  * (mesa_platform.c) runs on this owner for the 3D Rage Pro and later (the
  * upstream DRI rule); after each submission the DDX restores its 2D context
  * (m64_port_dri_sync). */
+#include "../resident_heap.h"
+#include "../aperture_trap.h"
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
@@ -87,9 +89,16 @@ static int claims[NCLAIMS]={-1,-1,-1,-1,-1,-1,-1,-1};
 static gen_t generations[NCLAIMS];
 static void *windows[NCLAIMS];
 static volatile uint8_t *mapped[NCLAIMS];
-static uint32_t register_phys,io_base,vram,cursor_page_offset;
+static uint32_t register_phys,io_base,vram,cursor_page_offset,cursor_offset;
 static int chip=-1;               /* upstream ATI_CHIP_* of the bound adapter */
 static bool acquired,cursor_ok,cursor_in_registers,blocked,marker_owned,wake_ports;
+/* fx-e500cursor: the port's cursor image was found outside the mapped page
+ * (start cross-check or an upload guard): no hardware cursor this binding. */
+static bool cursor_refused;
+static unsigned cursor_refusals;
+/* fx-e500cursor round 2: the aperture base the port gets when no page of
+ * the aperture is mapped for it (aperture_trap.h); never &engine again. */
+static struct aperture_trap trap;
 /* The firmware scanout the driver found (CRTC_GEN_CNTL, CRTC_OFF_PITCH) and
  * re-reads after every DDX exit: the evidence that the picture was kept. */
 static uint32_t firmware_crtc,firmware_pitch;
@@ -98,6 +107,14 @@ static const char *reason="pending";
 static bool recorded,last_active,last_quarantined,last_safe;
 static const char *last_reason;
 static unsigned logs,log_panning,dropped_ports;
+/* fx-m64true: the native desktop (below the provider). desktop_in_force:
+ * index of the desktop mode the DDX set; desktop_suspended: an application
+ * or DOS mode of this provider replaced it, provider end sets it again. */
+static int desktop_in_force=-1;
+static bool desktop_suspended;
+static bool desktop_native(void) { return desktop_in_force>=0 && !desktop_suspended; }
+static int desktop_enter(unsigned index);
+static int desktop_suspend(void);
 /* 32-bit access to the leased register page (host fixtures route it to the
  * register model). */
 #ifndef MACH64_REG_READ
@@ -242,20 +259,29 @@ static int acquire(const struct pci_func *p,uint32_t frame_phys,uint32_t frame_b
      * has block 0 at +C00h. The chip ID rule is upstream ATIMach64ChipID's. */
     chip=m64_port_chip(p->device,MACH64_REG_READ(mapped[C_REGISTERS],CONFIG_CHIP_ID));
     if (chip<0) { (void)release(); return -ENODEV; }
-    vram=m64_port_video_ram_kb(chip,MACH64_REG_READ(mapped[C_REGISTERS],MEM_CNTL))*1024u;
+    uint32_t mem_cntl=MACH64_REG_READ(mapped[C_REGISTERS],MEM_CNTL);
+    /* vram: what this driver lets the presenter, the resident rows and the
+     * 3D heaps use, MEM_CNTL's size within the firmware's VBE total. */
+    vram=m64_port_video_ram_kb(chip,mem_cntl)*1024u;
     if (vram>bootinfo_get()->display.vram_bytes && bootinfo_get()->display.vram_bytes) vram=bootinfo_get()->display.vram_bytes;
     if (frame_bytes>vram || vram<2*PAGE_SIZE) { (void)release(); return -EINVAL; }
-    /* The 1 KiB cursor image ATIPreInit places at the top of the usable
-     * aperture: VideoRAM - 1 KiB, or below the MMIO area when the registers
-     * live in the linear aperture or the chip predates the 264VT-B
-     * (AcceleratorVideoRAM - 2 KiB). */
-    uint32_t top=vram;
-    if ((!p->bar[2] || m64_port_chip_early(chip)) && top>0x800000u-2048u) top=0x800000u-2048u;
-    uint32_t cursor=top-1024u;
-    cursor_page_offset=cursor&~(PAGE_SIZE-1u);
+    /* fx-e500cursor: the 1 KiB cursor image is where ATIPreInit puts it
+     * (CursorOffset, atipreinit.c 1783-1852): from MEM_CNTL's VideoRAM and
+     * CONFIG_CNTL's LinearSize, never from the firmware's VBE total. The
+     * Armada E500 (Rage Mobility 4c4d, 8 MiB, auxiliary BAR2) reports
+     * TotalMemory 127 x 64 KiB (8323072 bytes): a cursor page computed from
+     * that clamp was 7EF000h while the DDX stored at 7FFC00h, 10C00h past
+     * the mapped page (boot 148, kernel page fault in
+     * ATIMach64LoadCursorImage). The page is checked against the port's own
+     * CursorOffset after the start (cursor_mismatch). */
+    cursor_refused=false;
+    cursor_offset=m64_port_cursor_offset(chip,mem_cntl,MACH64_REG_READ(mapped[C_REGISTERS],CONFIG_CNTL),!p->bar[2]);
+    cursor_page_offset=cursor_offset&~(PAGE_SIZE-1u);
     uint32_t phys=frame_phys+cursor_page_offset;
     cursor_ok=cursor_in_registers=false;
-    if (cursor_page_offset>=frame_bytes && phys==register_phys) {
+    if (!cursor_offset || (cursor_offset&(PAGE_SIZE-1u))>PAGE_SIZE-1024u || cursor_offset>0x800000u-1024u) {
+        cursor_page_offset=0;   /* no image PreInit could place: SWCursor */
+    } else if (cursor_page_offset>=frame_bytes && phys==register_phys) {
         cursor_ok=cursor_in_registers=true;   /* ATIMapApertures: pCursorImage inside pMMIO */
     } else if (cursor_page_offset>=frame_bytes && (uint64_t)frame_phys+cursor_page_offset+PAGE_SIZE<=UINT32_MAX &&
                safe_extent(phys,PAGE_SIZE) && !claim(C_CURSOR,RES_MMIO,phys,PAGE_SIZE) && !window(C_CURSOR,phys,PAGE_SIZE)) {
@@ -269,7 +295,8 @@ static int acquire(const struct pci_func *p,uint32_t frame_phys,uint32_t frame_b
 static const char *scanout_mismatch(const struct fb_device *f)
 {
     uint32_t gen=hw_peek(CRTC_GEN_CNTL),pitch=hw_peek(CRTC_OFF_PITCH);
-    unsigned width=f->bpp==32 ? 6u : f->green_size==6 ? 4u : 3u;
+    /* PIX_WIDTH_* of atiregs.h: 15 bpp 3, 16 bpp 4, 24 bpp 5, 32 bpp 6. */
+    unsigned width=f->bpp==32 ? 6u : f->bpp==24 ? 5u : f->green_size==6 ? 4u : 3u;
     firmware_crtc=gen; firmware_pitch=pitch; firmware_known=true;
     if ((gen&(M64_CRTC_EN|M64_CRTC_EXT_DISP_EN))!=(M64_CRTC_EN|M64_CRTC_EXT_DISP_EN)) return "firmware_vga_mode";
     if ((gen&M64_CRTC_PIX_WIDTH)!=width<<8) return "firmware_depth_mismatch";
@@ -294,11 +321,49 @@ static int sv_map(void *ctx,enum xddx_map_kind kind,uint64_t physical,uint32_t b
     if (kind==XDDX_MAP_FRAMEBUFFER && physical==pci_id.bar0 && bytes>=vram && bytes<=0x1000000u) {
         /* The driver dereferences the linear aperture only for the cursor
          * image at CursorOffset; that page alone is mapped. Without it the
-         * port runs with Option "SWCursor" and never dereferences this. */
-        *out=cursor_ok && !cursor_in_registers ? (void *)((uintptr_t)mapped[C_CURSOR]-cursor_page_offset) : (void *)&engine;
-        return 0;
+         * port runs with Option "SWCursor" (or keeps the image in the
+         * register page) and never dereferences this: it gets a reserved,
+         * never-mapped window, so a stray store faults in this module. */
+        *out=cursor_ok && !cursor_in_registers ? (void *)((uintptr_t)mapped[C_CURSOR]-cursor_page_offset) :
+             aperture_trap_base(&trap,bytes);
+        return *out ? 0 : -ENOMEM;
     }
     return -EINVAL;
+}
+/* fx-e500cursor: the port's own cursor image (pATI->pCursorImage, where
+ * ATIMach64LoadCursorImage stores 1 KiB) must be the CursorOffset this
+ * driver mapped: inside the cursor page, or the register page when
+ * ATIMapApertures found the image there. 0: consistent (or no hardware
+ * cursor, Option "SWCursor": the port never dereferences the aperture). */
+static const char *cursor_mismatch(const struct m64_info *info)
+{
+    if (!info->hw_cursor) return 0;
+    if (!cursor_ok) return "unmapped";
+    if (info->cursor_offset!=cursor_offset) return "offset";
+    uintptr_t page=(uintptr_t)(cursor_in_registers ? mapped[C_REGISTERS] : mapped[C_CURSOR]);
+    uintptr_t image=(uintptr_t)info->cursor_image;
+    if (!page || image<page || image-page>PAGE_SIZE-1024u || image-page!=(cursor_offset&(PAGE_SIZE-1u)))
+        return "outside_page";
+    return 0;
+}
+/* A refusal is a record, never a store: the hardware cursor stays off. */
+static void cursor_refuse(const char *why,const struct m64_info *info)
+{
+    cursor_refused=true;
+    if (cursor_refusals++<4)
+        klog("[mach64] cursor refused reason=%s ddx_offset=%x ddx_image=%x mapped_offset=%x page=%x in_registers=%u "
+             "video_ram=%uK vram=%u firmware_vram=%u",why,info->cursor_offset,(unsigned)(uintptr_t)info->cursor_image,
+             cursor_offset,(unsigned)(uintptr_t)(cursor_in_registers ? mapped[C_REGISTERS] : mapped[C_CURSOR]),
+             (unsigned)cursor_in_registers,info->video_ram_kb,vram,bootinfo_get()->display.vram_bytes);
+}
+static bool cursor_guard(void)
+{
+    if (cursor_refused) return false;
+    struct m64_info info;
+    m64_port_info(ddx.port,&info);
+    const char *why=cursor_mismatch(&info);
+    if (why) cursor_refuse(why,&info);
+    return !why;
 }
 static void sv_unmap(void *ctx,enum xddx_map_kind kind,void *address,uint32_t bytes)
 { (void)ctx; (void)kind; (void)address; (void)bytes; /* leases end in release() */ }
@@ -440,16 +505,41 @@ static int op_fill(void *ctx,const struct fb_rect *r,uint32_t c)
 { (void)ctx; if (!admitted()) return -EIO; engine.cpu_safe=false; engine.touched=true; return outcome(m64ddx_fill(&ddx,r,c)); }
 static int op_copy(void *ctx,const struct fb_rect *r,int32_t x,int32_t y)
 { (void)ctx; if (!admitted()) return -EIO; engine.cpu_safe=false; engine.touched=true; return outcome(m64ddx_copy(&ddx,r,x,y)); }
+/* fx-e500vid: at 24 bpp the engine runs at 8 bpp with x tripled, and the
+ * programmed 8x8 mono pattern is indexed by the engine's x, a byte, not a
+ * pixel (the DDX triples only colour-expansion source bits,
+ * TRIPLE_BITS_24BPP; xf86-video-mach64 6.9.7 atimach64accel.c registers the
+ * same Mono8x8 hooks at XModifier 3 and only triples x and width in
+ * ATIMach64SubsequentMono8x8PatternFillRect). Round 2: a pattern whose
+ * every row is all ones or all zeros draws the same whichever x selects the
+ * bit, so it takes the upstream path unchanged; any other pattern stays
+ * with the software renderer (nothing submitted): its 8-pixel period is 24
+ * bytes, which an 8-bit pattern row cannot hold. */
+static bool rows_uniform(const uint8_t bits[8])
+{
+    for (unsigned i=0;i<8;i++) if (bits[i]!=0 && bits[i]!=0xff) return false;
+    return true;
+}
 static int op_pattern(void *ctx,const struct fb_rect *r,const uint8_t bits[8],uint32_t fg,uint32_t bg)
-{ (void)ctx; if (!admitted()) return -EIO; engine.cpu_safe=false; engine.touched=true; return outcome(m64ddx_pattern(&ddx,r,bits,fg,bg)); }
+{
+    (void)ctx; if (!admitted()) return -EIO;
+    if (engine.fb.bpp==24 && (!bits || !rows_uniform(bits))) return -EOPNOTSUPP;
+    engine.cpu_safe=false; engine.touched=true; return outcome(m64ddx_pattern(&ddx,r,bits,fg,bg));
+}
+/* fx-e500cursor: every image upload is checked against the mapped page
+ * first (cursor_guard); a refused cursor is not offered again. */
 static int op_cursor_set(void *ctx,const struct accel_cursor *c)
-{ (void)ctx; if (!admitted()) return -EIO; return m64ddx_cursor_set(&ddx,c); }
+{ (void)ctx; if (!admitted()) return -EIO; if (!cursor_guard()) return -EOPNOTSUPP; return m64ddx_cursor_set(&ddx,c); }
 static int op_cursor_move(void *ctx,int32_t x,int32_t y)
-{ (void)ctx; if (!admitted()) return -EIO; return m64ddx_cursor_move(&ddx,x,y); }
+{ (void)ctx; if (!admitted()) return -EIO; if (cursor_refused) return -EOPNOTSUPP; return m64ddx_cursor_move(&ddx,x,y); }
 static int op_cursor_show(void *ctx,bool show)
-{ (void)ctx; if (show && !admitted()) return -EIO; return m64ddx_cursor_show(&ddx,show); }
+{
+    (void)ctx; if (show && !admitted()) return -EIO;
+    if (cursor_refused && show) return -EOPNOTSUPP;
+    return m64ddx_cursor_show(&ddx,show);
+}
 static int op_dpms(void *ctx,int mode) { (void)ctx; return admitted() ? m64ddx_dpms(&ddx,mode) : -EOPNOTSUPP; }
-static unsigned op_caps(void *ctx) { (void)ctx; return admitted() ? m64ddx_capabilities(&ddx) : 0; }
+static unsigned op_caps(void *ctx) { (void)ctx; return admitted() ? m64ddx_capabilities(&ddx)&(cursor_refused ? ~2u : ~0u) : 0; }
 static bool op_cpu_ready(void *ctx) { (void)ctx; return engine.cpu_safe; }
 static void op_pause(void *ctx,int (*pause)(void *),void *arg) { (void)ctx; engine.pause=pause; engine.pause_arg=arg; }
 /* Both 3D owners close before the 2D stop; either refusing keeps the 2D
@@ -457,12 +547,77 @@ static void op_pause(void *ctx,int (*pause)(void *),void *arg) { (void)ctx; engi
  * firmware's mode was kept) before any other owner (DOS session, firmware,
  * mode provider) touches the adapter, and the leases end. On a published
  * application mode only the engine and cursor stop; the provider ends it. */
+static int resident_flip(void *ctx,uint32_t row,bool wait)
+{
+    struct m64_engine *s=ctx;if(!s->active || s->quarantined)return -EOPNOTSUPP;
+    if(row && (!ddx.resident_end || row<ddx.resident_first ||
+        (uint64_t)row+s->fb.height>ddx.resident_end))return -EINVAL;
+    if(row)ddx.resident_scanout=true;
+    int e=m64ddx_adjust_frame(&ddx,row);if(!e)ddx.scanout_row=row;
+    if(!e && wait)e=m64ddx_wait_vblank(&ddx);return e;
+}
+static int resident_vblank(void *ctx)
+{ struct m64_engine *s=ctx;return s->active&&!s->quarantined?m64ddx_wait_vblank(&ddx):-EOPNOTSUPP; }
+static void resident_panic_home(void *ctx)
+{
+    struct m64_engine *s=ctx;if(!s || !s->touched || !s->io.write)return;
+    s->io.write(s->io.ctx,CRTC_OFF_PITCH,(s->fb.pitch/(s->fb.bpp/8u)/8u)<<22);ddx.scanout_row=0;
+}
+static struct resident_heap resident;
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct m64_engine *s=ctx;if(first)*first=0;
+    /* fx-e500vid: the DDX keeps no offscreen pixmaps at 24 bpp (XModifier
+     * != 1: no OFFSCREEN_PIXMAPS / PIXMAP_CACHE), so no resident rows. */
+    if(!s->active || s->quarantined || s->fb.bpp==24)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    if(end && m64ddx_resident_rows(&ddx,begin,end))return 0;
+    if(first)*first=begin;return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    uint32_t begin=0;if(!resident_rows(ctx,&begin))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct m64_engine *s=ctx;uint32_t first=0;
+    if(!resident_rows(s,&first) || !clip || !resident_heap_band(&resident,clip->y,clip->height,0))return -EOPNOTSUPP;
+    int e=op_sync(s);if(e)return e;if(!s->cpu_safe)return -EIO;
+    return resident_heap_write(&resident,dst,clip,rows,stride,s->fb.bpp/8u);
+}
+static int resident_release(void *ctx)
+{
+    struct m64_engine *s=ctx;
+    if(!resident_heap_live(&resident)) {
+        /* fx-gpuedges E3: a claim that is no longer valid (quarantined) is not live: its
+         * rows leave the DDX's record on this branch too, as upstream empties the
+         * off-screen manager whatever becomes of the memory (xorg-server 1.7.7
+         * exa_offscreen.c ExaOffscreenSwapOut/ExaOffscreenFini on disable): no flip or
+         * DDX-side check accepts a row of it again. The claim itself stays retained. */
+        if(resident.initialized && resident.claim>=0) {
+            (void)m64ddx_resident_rows(&ddx,0,0);
+            ddx.resident_first=ddx.resident_end=0;
+        }
+        return resident_heap_release(&resident,s->cpu_safe);
+    }
+    int e=op_sync(s);
+    /* A prior home write may have timed out before it latched. Prove a
+     * fresh home retrace on every release attempt, even with cached row 0. */
+    if(!e && ddx.resident_scanout)e=resident_flip(s,0,true);
+    if(!e)e=m64ddx_resident_rows(&ddx,0,0);
+    if(e)return e;
+    ddx.resident_scanout=false;
+    return resident_heap_release(&resident,true);
+}
+
 static int op_stop(void *ctx)
 {
     (void)ctx;
     int e=mach64_mesa_owner_stop ? mach64_mesa_owner_stop(&engine) : 0;
     if (!e && mach64_3d_owner_stop) e=mach64_3d_owner_stop(&engine);
     if (e) return e;
+    e=resident_release(&engine);if(e)return e;
     engine.active=false;
     if (engine.touched && !engine.quarantined) {
         e=m64_idle_proof(&engine);
@@ -603,24 +758,45 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     m64_attach(&engine,d,&io,cursor_ok && !cursor_in_registers ? (uint8_t *)mapped[C_CURSOR] : 0,cursor_page_offset);
     engine.vram_bytes=vram;
     engine.mem_cntl=hw_read(0,MEM_CNTL);
+    /* Below the cursor page and inside the firmware's VBE total. */
+    resident_heap_init(&resident,d,cursor_ok && cursor_page_offset<vram ? cursor_page_offset : vram,16384,"mach64-resident");
     engine.render3d_stop=0; /* op_stop closes the 3D owners itself */
     engine.idle=owner_idle; engine.hide=owner_hide; engine.dri_sync=owner_dri_sync;
     engine.ops=(struct accel_ops){.ctx=&engine,.sync=op_sync,.fill_rect=op_fill,.copy_rect=op_copy,.pattern_rect=op_pattern,
         .cursor_set=op_cursor_set,.cursor_move=op_cursor_move,.cursor_show=op_cursor_show,.stop=op_stop,
-        .capabilities=op_caps,.cpu_ready=op_cpu_ready,.set_pause=op_pause,.dpms=op_dpms};
+        .capabilities=op_caps,.cpu_ready=op_cpu_ready,.set_pause=op_pause,.dpms=op_dpms,.offscreen=resident_rows,.offscreen_cpu=resident_cpu,
+        .resident_release=resident_release,.write_rect=resident_write,.flip=resident_flip,.wait_vblank=resident_vblank,.panic_home=resident_panic_home};
     ddx.services=&services;
     logs=log_panning=0;
     engine.touched=true; engine.cpu_safe=false;
     ddx_ran=true;
+    aperture_trap_clear_refusal(&trap);
     e=m64ddx_start(&ddx,&pci_id,d,vram,cursor_ok);
     struct m64_info info;
     m64_port_info(ddx.port,&info);
+    /* fx-e500cursor: the port's own CursorOffset after PreInit decides. A
+     * cursor image outside the mapped page is refused before any upload;
+     * the port restarts with Option "SWCursor" (no aperture dereference). */
+    const char *why_cursor=e ? 0 : cursor_mismatch(&info);
+    if (why_cursor) {
+        cursor_refuse(why_cursor,&info);
+        if (!ddx.lease) {
+            e=m64ddx_stop(&ddx);
+            cursor_ok=false;
+            if (!e) e=m64ddx_start(&ddx,&pci_id,d,vram,false);
+            m64_port_info(ddx.port,&info);
+        }
+    }
     klog("[mach64] ddx start result=%d reason=%s chip=%04x class=%d vram=%uK mode=%ux%ux%u pitch=%u kept=%u panel=%d %ux%u "
-         "clock=%ukHz bios=%u/%s refclk=%ukHz cursor=%u@%x mmio=%x cpio=%x wake=%u arena_peak=%u",
-         e,ddx.reason ? ddx.reason : "none",p->device,chip,info.video_ram_kb,d->width,d->height,d->bpp,d->pitch,
+         "clock=%ukHz bios=%u/%s refclk=%ukHz cursor=%u@%x mmio=%x cpio=%x wake=%u arena_peak=%u "
+         "cursor_page=%x hw_cursor=%u cursor_refused=%u firmware_vram=%u trap_refused=%u method=%s",
+         e,e ? aperture_trap_reason(&trap,ddx.reason ? ddx.reason : "none") : ddx.reason ? ddx.reason : "none",p->device,chip,info.video_ram_kb,d->width,d->height,d->bpp,d->pitch,
          (unsigned)info.scanout_kept,info.panel_id,info.panel_width,info.panel_height,info.panel_clock_khz,info.bios_bytes,
          rom_reason,info.ref_clock_khz,(unsigned)cursor_ok,info.cursor_offset,register_phys,info.cpio_base,
-         (unsigned)wake_ports,arena.peak);
+         (unsigned)wake_ports,arena.peak,cursor_ok ? cursor_page_offset : 0u,(unsigned)info.hw_cursor,
+         (unsigned)cursor_refused,bootinfo_get()->display.vram_bytes,aperture_trap_refused(&trap),
+         /* fx-m64true: who set the mode the engine starts on */
+         !ddx.lease ? "firmware" : desktop_native() ? "native" : "application");
     if (e) {
         /* The port left the adapter in the firmware's mode: kept, never
          * reprogrammed, and a failed ScreenInit was undone by LeaveVT. Only
@@ -632,7 +808,8 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
             klog("[mach64] fallback=firmware reason=engine_timeout picture=%s",picture());
             return 0;
         }
-        const char *why=ddx.reason ? ddx.reason : "mode_refused";
+        /* fx-followups7 (e500cursor L2): a refused trap reservation is named. */
+        const char *why=aperture_trap_reason(&trap,ddx.reason ? ddx.reason : "mode_refused");
         if (!ddx.lease) m64ddx_close(&ddx);
         engine.touched=false; engine.cpu_safe=true;
         return firmware_fallback(why);
@@ -748,7 +925,7 @@ static bool supported(const struct fb_device *f,uint16_t mode)
 static int prepare(const struct fb_device *f,uint16_t mode)
 {
     if (!supported(f,mode)) return -EOPNOTSUPP;
-    if (ddx.lease || linear) return -EBUSY;
+    if ((ddx.lease && !desktop_native()) || linear) return -EBUSY;
     mode_pci=single_adapter();
     linear_phys=f->phys;
     frame_handle=f->handle; frame_generation=f->generation;
@@ -783,23 +960,37 @@ static int enter(uint16_t mode)
         return e==-EINVAL || e==-ENODEV ? -EOPNOTSUPP : e; /* an overlapping owner: the firmware path decides */
     }
     logs=log_panning=0;
+    aperture_trap_clear_refusal(&trap);
     e=m64ddx_lease_begin(&ddx,&pci_id,m->width,m->height,m->bpp,m->pitch,vram,cursor_ok);
     if (e) m64ddx_arena_trim(&arena);
     struct m64_info info;
     m64_port_info(ddx.port,&info);
-    klog("[display] native_mach64 phase=enter mode=%x %ux%ux%u result=%d panel=%d stretch=%u clock=%ukHz",
+    /* fx-e500cursor: as at start; the application's mode stays, without a
+     * hardware cursor. */
+    const char *why_cursor=e ? 0 : cursor_mismatch(&info);
+    if (why_cursor) cursor_refuse(why_cursor,&info);
+    klog("[display] native_mach64 phase=enter mode=%x %ux%ux%u result=%d panel=%d stretch=%u clock=%ukHz trap_refused=%u",
          mode,m->width,m->height,m->bpp,e,info.panel_id,
-         (unsigned)(info.panel_id>=0 && (m->width<info.panel_width || m->height<info.panel_height)),info.clock_khz);
+         (unsigned)(info.panel_id>=0 && (m->width<info.panel_width || m->height<info.panel_height)),info.clock_khz,
+         aperture_trap_refused(&trap));   /* fx-followups7 (e500cursor L2) */
     return e;
 }
 static int provider_begin(uint16_t mode)
 {
     linear_mode=0; published=false; restore_failed=false;
     if (strikes>=NATIVE_STRIKES) return -EOPNOTSUPP;
-    if (!mode_pci || !linear_window || ddx.lease || ddx.screen) return -EBUSY;
+    if (!mode_pci || !linear_window || (ddx.lease && !desktop_native()) || ddx.screen) return -EBUSY;
     int e=display_fullscreen_checkpoint("native-claim",0);
     if (e) return e;
     if (!frame_leased()) return -EIO;
+    /* fx-m64true: the application's ScreenInit must save the firmware's
+     * state (its LeaveVT restores it), so the native desktop leaves first;
+     * provider end sets it again. */
+    if (desktop_native()) {
+        e=desktop_suspend();
+        if (e) return e;
+        m64ddx_close(&ddx); /* a new server for the application's layout (arena room) */
+    }
     e=enter(mode);
     if (e) {
         if (e!=-EOPNOTSUPP) strikes++;
@@ -812,12 +1003,26 @@ static int provider_begin(uint16_t mode)
 }
 static int provider_set_mode(uint16_t mode)
 {
+    if (published) {
+        /* fx-modeseam round 2: adopt only the presenter's next change lease of the frame fbdev
+         * committed after this publication (fbdev_change_begin: not presented, quiescing, a new
+         * claim); any other call is refused with no side effect. */
+        const struct fb_device *f=fbdev_get();
+        if (!f || f->present || f->phys!=linear_phys || (f->handle==frame_handle && f->generation==frame_generation))
+            return -EIO;
+        int kept_handle=frame_handle; gen_t kept_generation=frame_generation;
+        frame_handle=f->handle; frame_generation=f->generation;
+        if (!frame_leased()) { frame_handle=kept_handle; frame_generation=kept_generation; return -EIO; }
+        published=false;
+    }
     if (!ddx.lease || published) return -EIO;
     if (!dos_video_native_legacy(mode)) return -EOPNOTSUPP;
     if (!frame_leased()) return -EIO;
     linear_mode=0;
     int e=enter(mode); /* SwitchMode inside one layout, else CloseScreen + ScreenInit */
     if (e) { if (e!=-EOPNOTSUPP) strikes++; return e; }
+    if (!linear) linear=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,linear_phys,DOS_VBE_LEGACY_BYTES);
+    if (!linear) return -ENOMEM;
     linear_mode=mode;
     return 0;
 }
@@ -826,7 +1031,8 @@ static int provider_end(void)
     linear_mode=0;
     if (linear) vmm_revoke_mmio((void *)linear,DOS_VBE_LEGACY_BYTES);
     linear=0;
-    if (!ddx.lease && !acquired) return 0; /* begin never reached the mode_pci */
+    bool desktop=desktop_in_force>=0 && desktop_suspended;
+    if (!ddx.lease && !acquired && !desktop) return 0; /* begin never reached the mode_pci */
     int e=0;
     const char *seen="untouched";
     if (ddx.lease) {
@@ -835,6 +1041,11 @@ static int provider_end(void)
         if (!e) e=m64ddx_lease_end(&ddx); /* LeaveVT: the saved firmware mode, panel and DAC */
         if (!e && firmware_known) seen=picture()[0]=='k' ? "restored" : "changed";
         else if (!e) seen="restored";
+    }
+    /* fx-m64true: the desktop this lease replaced was the driver's own. */
+    if (!e && desktop) {
+        e=desktop_enter((unsigned)desktop_in_force);
+        seen=e ? "native_failed" : "native";
     }
     klog("[display] native_mach64 phase=restore result=%d picture=%s",e,seen);
     restore_failed=e!=0;
@@ -881,7 +1092,349 @@ static int provider_publish(struct fb_device *out)
     /* fbdev claims the layout next; the engine's start takes the leases again. */
     return release();
 }
+/* ---- fx-m64true: the native desktop ----
+ * Lead decision 2026-12-07 (owner request 16:17): the Mach64 desktop runs at
+ * 32 bpp (depth 24) where the DDX's own mode set qualifies, else 16 bpp;
+ * packed 24 bpp only when the user chooses it. The Armada E500's VBE BIOS
+ * lists no 32 bpp mode (Rage Mobility 4c4d, modes 100h-118h); Windows 98's
+ * ATI driver offers True Color there by programming the chip itself. So
+ * does this one: a desktop layout the BIOS lacks is a lease of the DDX
+ * (m64ddx_lease_begin: ATIPreInit, ATIScreenInit with ATIModeSet of
+ * ATIModeCalculate/ATIMach64Calculate, panel expansion included), entered
+ * inside the display service's change and kept while the engine stops and
+ * starts on it. Its LeaveVT restores the firmware mode its ScreenInit saved
+ * (OldHW): that is how every video BIOS call finds the BIOS's own mode
+ * (desktop_leave; display.c calls it before INT 10h), and how an
+ * application or DOS lease of this provider starts from it.
+ * Driver rule 1: a mode is offered once the DDX validates it; it stays only
+ * if it scans out as asked (register read-back after the set), draws (the
+ * engine's activation on the next start) and restores (the firmware's
+ * CRTC after LeaveVT); a failed check strikes it for the boot and the
+ * display service takes its firmware 16 bpp fallback. */
+#define M64_DESKTOP_FIRST 0x7c00u     /* outside VBE (<= 7FFFh OEM, 140h-1FFh detected) and KMS (8000h+) */
+#define M64_DESKTOP_MAX 12u
+#define M64_DESKTOP_RESERVE 0x10000u  /* cursor page and the resident minimum above the frame */
+static struct m64_desktop {
+    uint16_t width,height,bpp,pitch,fallback;
+    bool failed;
+} desktops[M64_DESKTOP_MAX];
+static unsigned desktop_count;
+static bool desktops_built;
+static uint32_t desktop_crtc,desktop_off_pitch;   /* the firmware scanout the set replaced */
+static bool desktop_reference;
+/* fx-m64true round 3 (review F1): the panel side of the functional check.
+ * On the LT/LT Pro/XL/Mobility, ATIModeSet also rewrites the panel
+ * interface (atimode.c 870-894 and 985-1042: LCD_CONFIG_PANEL,
+ * LCD_GEN_CNTL with LCD_ON/CRT_ON, the stretch registers, LCD_INDEX
+ * without LCD_DISPLAY_DIS), with values ATIModePreInit/ATIModeCalculate
+ * derive from the firmware's (atimode.c 286-334, 540-664: the panel size
+ * fields, the outputs lit, the panel configuration are kept; stretching is
+ * on exactly when the mode is smaller than the panel). A CRTC that reads
+ * back right says nothing about a panel left dark or mistimed, so the
+ * check also compares those registers with the firmware's values read
+ * before the set. Register file: atiregs.h LCD_INDEX 29h, LCD_DATA 2Ah
+ * (LT Pro and later, index in bits 0-5, ATIMach64GetLCDReg of
+ * atimach64io.h), the 264LT's HORZ_STRETCHING 32h, VERT_STRETCHING 33h,
+ * LCD_GEN_CTRL 35h; block 0 at page + C00h as registers.h. */
+#define M64_LCD_INDEX (0x0c00+0x29u*4u)
+#define M64_LCD_DATA (0x0c00+0x2au*4u)
+#define M64_LT_HORZ_STRETCHING (0x0c00+0x32u*4u)
+#define M64_LT_VERT_STRETCHING (0x0c00+0x33u*4u)
+#define M64_LT_LCD_GEN_CTRL (0x0c00+0x35u*4u)
+#define M64_LCD_REG_INDEX 0x3fu
+#define M64_LCD_DISPLAY_DIS 0x100u
+#define M64_LCD_CRT_ON 0x1u
+#define M64_LCD_LCD_ON 0x2u
+#define M64_LCD_STRETCH_EN 0x80000000u   /* HORZ_STRETCH_EN, VERT_STRETCH_EN */
+#define M64_LCD_HORZ_PANEL_SIZE 0x0ff00000u
+#define M64_LCD_VERT_PANEL_SIZE 0x003ff800u
+#define M64_LCD_DONT_SHADOW_HEND 0x4000u
+/* LCD register indices (atiregs.h 2295-2301). */
+enum { M64_LCD_CONFIG_PANEL=0, M64_LCD_GEN_CNTL=1, M64_LCD_HORZ_STRETCHING=4, M64_LCD_VERT_STRETCHING=5,
+       M64_LCD_EXT_VERT_STRETCH=6 };
+struct m64_panel_regs { uint32_t index,config,gen,horz,vert,ext_vert; };
+static struct m64_panel_regs desktop_panel;   /* the firmware's, read before the set */
+static int desktop_panel_io;                  /* m64_port_chip_panel_io of the chip; 0: none read */
+static uint32_t desktop_panel_gen;            /* LCD_GEN_CNTL after the set (the record) */
+/* The firmware's linear mode with this geometry (16 bpp means 5:6:5). */
+static uint16_t firmware_mode(unsigned width,unsigned height,unsigned bpp)
+{
+    const struct ciuki_boot_display *b=&bootinfo_get()->display;
+    for (unsigned i=0;i<b->mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *m=&b->modes[i];
+        if (m->linear && m->width==width && m->height==height && m->bpp==bpp && (bpp!=16 || m->green_size!=5))
+            return m->id;
+    }
+    return 0;
+}
+static void desktops_build(void)
+{
+    if (desktops_built) return;
+    desktops_built=true; desktop_count=0;
+    const struct pci_func *p=single_adapter();
+    const struct ciuki_boot_display *b=&bootinfo_get()->display;
+    uint32_t vram_bytes=b->vram_bytes;
+    /* The 88800GX/CX: depth 8 only (ATIPreInit NoDepth24Support, 6-bit DAC). */
+    if (!p || !vram_bytes || m64_port_chip_dac_bits(m64_port_chip(p->device,p->device))!=8) return;
+    for (unsigned i=0;i<b->mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *s=&b->modes[i];
+        /* Desktop sizes only (Windows 98 Display Properties starts at 640x480). */
+        bool seen=!s->linear || s->bpp<8 || s->width<640 || s->height<480;
+        for (unsigned j=0;j<i && !seen;j++)
+            seen=b->modes[j].linear && b->modes[j].width==s->width && b->modes[j].height==s->height;
+        if (seen) continue;
+        /* Sizes the firmware lists (the panel or monitor shows them), at the
+         * depths it lacks; the VBE path stays for the modes it has. */
+        for (unsigned bpp=32;bpp>=16;bpp-=16) {
+            struct xddx_layout l;
+            struct xddx_mode m;
+            unsigned pitch=(s->width*(bpp/8u)+63u)&~63u;   /* pitchInc 64 bytes (264VT-B and later) */
+            if (firmware_mode(s->width,s->height,bpp) || (uint64_t)pitch*s->height+M64_DESKTOP_RESERVE>vram_bytes ||
+                !m64ddx_desktop_mode(p->device,s->width,s->height,bpp,pitch,vram_bytes,&l,&m)) continue;
+            if (desktop_count==M64_DESKTOP_MAX) return;
+            uint16_t fallback=firmware_mode(s->width,s->height,16);
+            desktops[desktop_count++]=(struct m64_desktop){(uint16_t)s->width,(uint16_t)s->height,(uint16_t)bpp,
+                (uint16_t)pitch,fallback ? fallback : s->id,false};
+        }
+    }
+}
+static int desktop_index(uint16_t id)
+{
+    desktops_build();
+    unsigned i=(unsigned)id-M64_DESKTOP_FIRST;
+    return id>=M64_DESKTOP_FIRST && i<desktop_count ? (int)i : -1;
+}
+/* The default depth (Windows 98 Setup's choice) at the loader's size:
+ * 32 bpp, set natively while it qualifies, else 16 bpp. */
+static uint16_t desktop_preferred(void)
+{
+    const struct ciuki_boot_info *bi=bootinfo_get();
+    for (unsigned bpp=32;bpp>=16;bpp-=16) {
+        uint16_t id=firmware_mode(bi->fb_width,bi->fb_height,bpp);
+        if (id) return id;
+        for (unsigned i=0;i<desktop_count;i++)
+            if (!desktops[i].failed && desktops[i].width==bi->fb_width && desktops[i].height==bi->fb_height &&
+                desktops[i].bpp==bpp) return (uint16_t)(M64_DESKTOP_FIRST+i);
+    }
+    return 0;
+}
+static unsigned provider_desktop_modes(struct display_native_desktop *out,unsigned cap,uint16_t *preferred)
+{
+    desktops_build();
+    unsigned n=0;
+    *preferred=0;
+    /* A quarantined owner programs no new mode (contain real faults). */
+    if (engine.quarantined && !desktop_native()) return 0;
+    for (unsigned i=0;i<desktop_count && n<cap;i++) {
+        const struct m64_desktop *d=&desktops[i];
+        if (d->failed) continue;
+        out[n++]=(struct display_native_desktop){(uint16_t)(M64_DESKTOP_FIRST+i),d->width,d->height,d->bpp,d->pitch,d->fallback};
+    }
+    *preferred=desktop_preferred();
+    return n;
+}
+/* Scans out as asked: the CRTC the DDX programmed, read back (PIX_WIDTH of
+ * atiregs.h: 16 bpp 4, 32 bpp 6; CRTC_OFF_PITCH pitch in 8-pixel units,
+ * offset 0) and the port's own screen. */
+static const char *desktop_check(const struct m64_desktop *d,const struct m64_info *info)
+{
+    if (info->state!=XDDX_ACTIVE || info->width!=d->width || info->height!=d->height || info->bpp!=d->bpp ||
+        info->pitch_bytes!=d->pitch) return "geometry";
+    uint32_t gen=hw_peek(CRTC_GEN_CNTL),pitch=hw_peek(CRTC_OFF_PITCH);
+    if ((gen&(M64_CRTC_EN|M64_CRTC_EXT_DISP_EN))!=(M64_CRTC_EN|M64_CRTC_EXT_DISP_EN)) return "crtc_disabled";
+    if ((gen&M64_CRTC_PIX_WIDTH)!=(d->bpp==32 ? 6u : 4u)<<8) return "pixel_width";
+    if (pitch!=(uint32_t)(d->pitch/(d->bpp/8u)/8u)<<22) return "pitch";
+    return 0;
+}
+static uint32_t panel_reg(uint32_t index,unsigned which)
+{
+    hw_write(0,M64_LCD_INDEX,(index&~M64_LCD_REG_INDEX)|which);
+    return hw_peek(M64_LCD_DATA);
+}
+/* The panel registers as ATIModeSave reads them; LCD_INDEX is given back. */
+static void panel_read(int io,struct m64_panel_regs *r)
+{
+    *r=(struct m64_panel_regs){0};
+    if (io==1) {
+        r->gen=hw_peek(M64_LT_LCD_GEN_CTRL);
+        r->horz=hw_peek(M64_LT_HORZ_STRETCHING); r->vert=hw_peek(M64_LT_VERT_STRETCHING);
+    } else if (io==2) {
+        uint32_t index=hw_peek(M64_LCD_INDEX);
+        r->index=index;
+        r->config=panel_reg(index,M64_LCD_CONFIG_PANEL); r->gen=panel_reg(index,M64_LCD_GEN_CNTL);
+        r->horz=panel_reg(index,M64_LCD_HORZ_STRETCHING); r->vert=panel_reg(index,M64_LCD_VERT_STRETCHING);
+        r->ext_vert=panel_reg(index,M64_LCD_EXT_VERT_STRETCH);
+        hw_write(0,M64_LCD_INDEX,index);
+    }
+}
+/* After the set: every output the firmware lit is still lit, the panel is
+ * not display-disabled, its configuration and size are the firmware's, and
+ * stretching is on exactly when the mode is smaller than the panel (and the
+ * driver drives it, OptionPanelDisplay). 0 when the panel is as asked. */
+static const char *panel_check(const struct m64_desktop *d,const struct m64_info *info)
+{
+    if (info->panel_id<0 || !desktop_panel_io) return 0;
+    struct m64_panel_regs now;
+    panel_read(desktop_panel_io,&now);
+    desktop_panel_gen=now.gen;
+    const struct m64_panel_regs *was=&desktop_panel;
+    uint32_t lit=was->gen&(M64_LCD_LCD_ON|M64_LCD_CRT_ON);
+    if ((now.gen&lit)!=lit) return "panel_off";
+    if (desktop_panel_io==2) {
+        if (!(was->index&M64_LCD_DISPLAY_DIS) && (now.index&M64_LCD_DISPLAY_DIS)) return "panel_disabled";
+        if ((now.config^was->config)&~M64_LCD_DONT_SHADOW_HEND) return "panel_config";
+        if (((now.horz^was->horz)&M64_LCD_HORZ_PANEL_SIZE) || ((now.ext_vert^was->ext_vert)&M64_LCD_VERT_PANEL_SIZE))
+            return "panel_size";
+    }
+    bool h=info->panel_display && d->width<info->panel_width, v=info->panel_display && d->height<info->panel_height;
+    if (!!(now.horz&M64_LCD_STRETCH_EN)!=h || !!(now.vert&M64_LCD_STRETCH_EN)!=v) return "panel_stretch";
+    return 0;
+}
+/* After LeaveVT: the firmware's outputs and stretching are back. */
+static bool panel_restored(void)
+{
+    if (!desktop_panel_io) return true;
+    struct m64_panel_regs now;
+    panel_read(desktop_panel_io,&now);
+    const struct m64_panel_regs *was=&desktop_panel;
+    return !((now.gen^was->gen)&(M64_LCD_LCD_ON|M64_LCD_CRT_ON)) && !((now.horz^was->horz)&M64_LCD_STRETCH_EN) &&
+           !((now.vert^was->vert)&M64_LCD_STRETCH_EN) && !((now.index^was->index)&M64_LCD_DISPLAY_DIS);
+}
+static void desktop_pci(const struct pci_func *p)
+{
+    pci_id=(struct xddx_pci){.vendor=p->vendor,.device=p->device,.revision=p->revision,.bar0=p->bar[0]&~15u,.primary=true};
+    pci_id.bar[0]=pci_id.bar0; pci_id.bar_bytes[0]=0x1000000u;
+    pci_id.bar[1]=p->bar[1]&~3u; pci_id.bar_bytes[1]=256;
+    pci_id.bar[2]=p->bar[2]&~15u; pci_id.bar_bytes[2]=p->bar[2] ? PAGE_SIZE : 0;
+}
+/* LeaveVT of the screen in force (the desktop's or, for desktop_suspend,
+ * the desktop's before an application lease): the firmware mode back. */
+static int desktop_leave_vt(const char *why)
+{
+    const struct pci_func *p=single_adapter();
+    const struct m64_desktop *d=&desktops[desktop_in_force];
+    int e=p ? acquire(p,p->bar[0]&~15u,(uint32_t)d->pitch*d->height) : -ENODEV;
+    if (!e) e=m64ddx_lease_end(&ddx);
+    const char *seen=e ? "failed" : !desktop_reference ? "unproved" :
+        !((hw_peek(CRTC_GEN_CNTL)^desktop_crtc)&M64_CRTC_DISPLAY_BITS) && hw_peek(CRTC_OFF_PITCH)==desktop_off_pitch &&
+        panel_restored() ? "restored" : "changed";
+    klog("[mach64] desktop leave mode=%ux%ux%u why=%s result=%d picture=%s",d->width,d->height,d->bpp,why,e,seen);
+    /* Restores: a LeaveVT that left another scanout strikes the mode. */
+    if (!e && seen[0]=='c') desktops[desktop_in_force].failed=true;
+    (void)release();
+    return e;
+}
+static int desktop_suspend(void)
+{
+    int e=desktop_leave_vt("application");
+    if (!e) desktop_suspended=true;
+    else { m64_quarantine(&engine,"desktop_leave_failed"); desktop_in_force=-1; desktop_suspended=false; }
+    return e;
+}
+/* Inside an admitted change (or a provider end): the engine is stopped. */
+static int desktop_enter(unsigned index)
+{
+    struct m64_desktop *d=&desktops[index];
+    const struct pci_func *p=single_adapter();
+    if (!p || engine.active) return -EBUSY;
+    uint32_t bytes=(uint32_t)d->pitch*d->height;
+    desktop_pci(p);
+    ddx.services=&services;
+    if (m64ddx_arena_reserve(&arena)) {
+        klog("[mach64] desktop mode=%ux%ux%u method=native result=%d reason=arena_no_memory",d->width,d->height,d->bpp,-ENOMEM);
+        return -ENOMEM;
+    }
+    int e=acquire(p,pci_id.bar0,bytes);
+    if (e) {
+        m64ddx_arena_trim(&arena);
+        return e==-EINVAL || e==-ENODEV ? -EOPNOTSUPP : e;
+    }
+    /* The firmware scanout this set replaces: LeaveVT must give it back. */
+    desktop_crtc=hw_peek(CRTC_GEN_CNTL); desktop_off_pitch=hw_peek(CRTC_OFF_PITCH); desktop_reference=true;
+    desktop_panel_io=m64_port_chip_panel_io(chip);
+    panel_read(desktop_panel_io,&desktop_panel);
+    /* A new X server for the new configuration: the screens the idle port
+     * retains (the firmware's kept one, an earlier desktop or application
+     * layout) would not leave the arena room for a third PreInit. Nothing
+     * of them is on the screen: their LeaveVT already ran. */
+    if (ddx.port && !ddx.lease && !ddx.screen) m64ddx_close(&ddx);
+    if (m64ddx_arena_reserve(&arena)) { (void)release(); return -ENOMEM; }   /* the close may have returned it */
+    logs=log_panning=0;
+    ddx_ran=true;
+    e=m64ddx_lease_begin(&ddx,&pci_id,d->width,d->height,d->bpp,d->pitch,vram,cursor_ok);
+    struct m64_info info;
+    m64_port_info(ddx.port,&info);
+    desktop_panel_gen=0;
+    const char *check=e ? "enter" : desktop_check(d,&info);
+    if (!check) check=panel_check(d,&info);   /* round 3 (F1) */
+    int left=0;
+    if (!e && check) {
+        e=-EIO;
+        left=m64ddx_lease_end(&ddx);   /* LeaveVT: the firmware mode back */
+        if (left) m64_quarantine(&engine,"desktop_restore_failed");
+    }
+    /* fx-e500cursor: as at start; the desktop stays, without a hardware cursor. */
+    const char *why_cursor=e ? 0 : cursor_mismatch(&info);
+    if (why_cursor) cursor_refuse(why_cursor,&info);
+    klog("[mach64] desktop mode=%ux%ux%u id=%x method=native result=%d check=%s panel=%d %ux%u stretch=%u clock=%ukHz "
+         "pitch=%u fallback=%x leave=%d lcd=%x/%x",d->width,d->height,d->bpp,M64_DESKTOP_FIRST+index,e,
+         check ? check : "pass",info.panel_id,info.panel_width,info.panel_height,
+         (unsigned)(info.panel_id>=0 && (d->width<info.panel_width || d->height<info.panel_height)),info.clock_khz,
+         d->pitch,d->fallback,left,desktop_panel.gen&(M64_LCD_LCD_ON|M64_LCD_CRT_ON),
+         desktop_panel_gen&(M64_LCD_LCD_ON|M64_LCD_CRT_ON));
+    if (e) {
+        /* A refusal before any register write (-EOPNOTSUPP, -ENOMEM,
+         * -EBUSY) is not a fault; anything after is (driver rule 1). */
+        if (e!=-EOPNOTSUPP && e!=-ENOMEM && e!=-EBUSY) d->failed=true;
+        if (desktop_in_force==(int)index) { desktop_in_force=-1; desktop_suspended=false; }
+        (void)release();
+        m64ddx_arena_trim(&arena);
+        return e;
+    }
+    desktop_in_force=(int)index; desktop_suspended=false;
+    /* The engine's start (fbdev's commit) takes the leases again. */
+    return release();
+}
+static int provider_desktop_set(uint16_t id,struct fb_device *out)
+{
+    int index=desktop_index(id);
+    if (index<0 || desktops[index].failed || !out) return -EOPNOTSUPP;
+    if (engine.quarantined) return -EOPNOTSUPP;
+    if (engine.active || ddx.screen || linear || (ddx.lease && !desktop_native())) return -EBUSY;
+    int e=0;
+    if (desktop_native()) {   /* another native mode: the firmware's first */
+        e=desktop_leave_vt("switch");
+        desktop_in_force=-1;
+        if (e) return e;
+    }
+    e=desktop_enter((unsigned)index);
+    if (e) return e;
+    const struct m64_desktop *d=&desktops[index];
+    const struct pci_func *p=single_adapter();
+    *out=(struct fb_device){.phys=p->bar[0]&~15u,.size=(uint32_t)d->pitch*d->height,.pitch=d->pitch,
+        .width=d->width,.height=d->height,.bpp=(uint8_t)d->bpp,.mode_id=id};
+    if (d->bpp==32) { out->red_size=out->green_size=out->blue_size=8; out->red_pos=16; out->green_pos=8; }
+    else { out->red_size=5; out->red_pos=11; out->green_size=6; out->green_pos=5; out->blue_size=5; }
+    return 0;
+}
+static int provider_desktop_leave(void)
+{
+    if (desktop_in_force<0) return 0;
+    if (desktop_suspended) {
+        /* An application lease holds the screen; its end restores the
+         * firmware mode and no desktop is set again. */
+        desktop_in_force=-1; desktop_suspended=false;
+        return 0;
+    }
+    if (engine.active) return -EBUSY;
+    int e=desktop_leave_vt("firmware");
+    desktop_in_force=-1;
+    if (e) m64_quarantine(&engine,"desktop_leave_failed");
+    return e;
+}
+
 static const struct display_mode_provider modes={
+    .desktop_modes=provider_desktop_modes,.desktop_set=provider_desktop_set,.desktop_leave=provider_desktop_leave,
     .supported=supported,.prepare=prepare,.begin=provider_begin,
     .write=provider_write,.end=provider_end,.complete=provider_complete,
     .lfb=provider_lfb,.publish=provider_publish,
@@ -905,12 +1458,14 @@ void mach64_module_exit(void)
     bool live=acquired || ddx.lease || ddx.screen || linear;
     for (unsigned i=0;i<NCLAIMS && !live;i++) live=mapped[i] || claims[i]>=0;
     if (!live) {
+        resident_heap_destroy(&resident);
         for (unsigned i=0;i<NCLAIMS;i++) {
             if (windows[i] && sizes[i]) vmm_release_mmio(windows[i],sizes[i]);
             windows[i]=0;
         }
         if (linear_window) vmm_release_mmio(linear_window,DOS_VBE_LEGACY_BYTES);
         linear_window=0;
+        aperture_trap_release(&trap);
     }
     mach64_3d_module_release();
     mach64_mesa_module_release();
@@ -930,7 +1485,9 @@ struct m64_engine *mach64_mesa_display(uint32_t generation);
 struct m64_engine *mach64_mesa_display(uint32_t generation)
 {
     const struct fb_device *fb=fbdev_get();
+    /* fx-e500vid: not on a packed 24 bpp desktop (the Mesa driver renders 16/32). */
     if (!engine.active || engine.quarantined || !m64_port_chip_dri(chip) || !fb || fb->generation!=generation ||
+        !m64_format_3d(&engine.fb) ||
         engine.fb.generation!=generation || !mapped[C_REGISTERS] || claims[C_REGISTERS]<0 ||
         !registry_valid(claims[C_REGISTERS],generations[C_REGISTERS])) return 0;
     return &engine;

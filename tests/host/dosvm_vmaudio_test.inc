@@ -173,8 +173,8 @@ static void vg_fill(struct vg *g, unsigned half, unsigned seq)
 static void vg_service(void *arg)
 {
     struct vg *g = arg; struct dosvm *v = g->v;
-    for (unsigned guard = 0; guard < 64 && g->eligible && v86_irq_pending(&v->monitor) == 7; guard++) {
-        CHECK(dosvm_pic_ack(&v->monitor) == 0x0F);
+    for (unsigned guard = 0; guard < 64 && g->eligible && v86_irq_pending(&v->monitor) == 5; guard++) {
+        CHECK(dosvm_pic_ack(&v->monitor) == 0x0D);
         CHECK(mixer_r(v, 0x82) & (g->bits16 ? 2 : 1));
         g->serviced++;
         vg_fill(g, g->half, g->seq++); g->half ^= 1;
@@ -738,7 +738,7 @@ static void test_doom_late_ack_cadence(void)
          * EOI alone no longer means the handler has returned. */
         const uint16_t ivt[2] = {0, 0x210};
         const uint8_t iret = 0xCF;
-        CHECK(!dosvm_write(v, 15 * 4, ivt, sizeof(ivt)) && !dosvm_write(v, 0x2100, &iret, 1));
+        CHECK(!dosvm_write(v, 13 * 4, ivt, sizeof(ivt)) && !dosvm_write(v, 0x2100, &iret, 1));
         vq_time(1200); vq_run(2);
         uint8_t bytes[1024];
         for (unsigned i = 0; i < 256; i++) {
@@ -764,15 +764,15 @@ static void test_doom_late_ack_cadence(void)
                 g_ticks - v->audio.sb.irq_tick >= delay) {
                 struct v86_frame f = { .tf = { .cs=0x200, .user_ss=0x300,
                     .user_esp=0x100, .eflags=V86_VM|V86_IF|2 } };
-                uint32_t entries = v->monitor.stats.delivered[7];
-                CHECK(dosvm_deliver_irq(v, &f) >= 0 && v->monitor.stats.delivered[7] == entries + 1);
-                dosvm_audio_irq_enter(v, 7); /* simulated CPU's IRET into ISR */
+                uint32_t entries = v->monitor.stats.delivered[5];
+                CHECK(dosvm_deliver_irq(v, &f) >= 0 && v->monitor.stats.delivered[5] == entries + 1);
+                dosvm_audio_irq_enter(v, 5); /* simulated CPU's IRET into ISR */
                 uint32_t units = v->audio.sb.units;
                 a_in(v, SB + 0xE); CHECK(v->audio.sb.causes == 2); /* wrong width does not ack */
                 a_in(v, SB + 0xF);
                 CHECK(!v->audio.sb.causes && v->audio.sb.units == units);
                 a_out(v, 0x20, 0x20);
-                CHECK(device_trap(v, &f, 13) && !dosvm_irq_held(v, 7) && v->monitor.vif);
+                CHECK(device_trap(v, &f, 13) && !dosvm_irq_held(v, 5) && v->monitor.vif);
             }
             audio.played_output = played + t * 48;
             if (audio.played_output > audio.output && audio.played_output - audio.output > underrun)
@@ -813,7 +813,7 @@ static void sb_schedule_edge(void)
 static void sb_worker_entry(const struct v86_frame *f)
 {
     struct dosvm *v = sb_schedule_vm;
-    CHECK(f == &v->frame && v->monitor.stats.delivered[7] == 1 &&
+    CHECK(f == &v->frame && v->monitor.stats.delivered[5] == 1 &&
           v->audio.sb.cadence.irq_entries == 1 && !v->audio.sb.irq_entry_pending);
     guest_enter_hook = 0;
     CHECK(!dosvm_stop(v->info.key, DOSVM_TERMINATE));
@@ -826,12 +826,12 @@ static void test_sb_irq_entry_latency(void)
         struct dosvm *v = mode ? dpmi_vm(true) : audio_vm_create();
         if (mode) {
             v86_start(); enter(v, mode == 2);
-            v->dpmi.vec[15] = (struct dpmi_vec){ .sel=(uint16_t)cur.tf.cs, .off=0x700 };
+            v->dpmi.vec[13] = (struct dpmi_vec){ .sel=(uint16_t)cur.tf.cs, .off=0x700 };
         } else cur = (struct v86_frame){ .tf = { .cs=0x200, .user_ss=0x300,
             .user_esp=0x100, .eflags=V86_VM|V86_IF|2 } };
-        device_pic_reset(v, 1); a_out(v, 0x21, 0x7F); a_out(v, 0xA1, 0xFF);
+        device_pic_reset(v, 1); a_out(v, 0x21, 0xDF); a_out(v, 0xA1, 0xFF);
         v->started = true; v->ticks = g_ticks; /* dpmi_vm does not boot a worker */
-        uint16_t ivt[2] = {0, 0x200}; CHECK(!dosvm_write(v, 15*4, ivt, sizeof(ivt)));
+        uint16_t ivt[2] = {0, 0x200}; CHECK(!dosvm_write(v, 13*4, ivt, sizeof(ivt)));
         dsp_reset(v); dma16(v, 5, 0x30000, 511, true);
         dsp(v, 0x41); dsp(v, 0x2B); dsp(v, 0x11);
         dsp(v, 0xB6); dsp(v, 0x30); dsp(v, 0xFF); dsp(v, 0);
@@ -844,7 +844,7 @@ static void test_sb_irq_entry_latency(void)
         step(v, 0x20, 0); CHECK(!v->audio.sb.cadence.irq_entries);
         cur.tf.eip++; step(v, 0x20, 0); /* the successor retired */
         uint32_t expected = (uint32_t)((v->audio.clock - v->audio.sb.irq_at) * 1000000u / DOSVM_AUDIO_HZ);
-        CHECK(v->monitor.stats.delivered[7] == 1 && !v->audio.sb.irq_entry_pending);
+        CHECK(v->monitor.stats.delivered[5] == 1 && !v->audio.sb.irq_entry_pending);
         CHECK(v->audio.sb.cadence.irq_entries == 1 &&
               v->audio.sb.cadence.irq_latency_max_us == expected &&
               v->audio.sb.cadence.irq_latency_sum_us == expected && expected > 3000);
@@ -858,15 +858,15 @@ static void test_sb_irq_entry_latency(void)
         v = mode ? dpmi_vm(true) : audio_vm_create();
         if (mode) {
             v86_start(); enter(v, mode == 2);
-            v->dpmi.vec[15] = (struct dpmi_vec){ .sel=(uint16_t)cur.tf.cs, .off=0x700 };
+            v->dpmi.vec[13] = (struct dpmi_vec){ .sel=(uint16_t)cur.tf.cs, .off=0x700 };
         } else cur = (struct v86_frame){ .tf = { .cs=0x200, .user_ss=0x300,
             .user_esp=0x100, .eflags=V86_VM|V86_IF|2 } };
-        device_pic_reset(v, 1); a_out(v, 0x21, 0x7F); a_out(v, 0xA1, 0xFF);
-        CHECK(!dosvm_write(v, 15*4, ivt, sizeof(ivt)));
+        device_pic_reset(v, 1); a_out(v, 0x21, 0xDF); a_out(v, 0xA1, 0xFF);
+        CHECK(!dosvm_write(v, 13*4, ivt, sizeof(ivt)));
         v->monitor.vif = true;
         sb_schedule_vm = v; sb_schedule_calls = 0; schedule_hook = sb_schedule_edge; g_need_resched = true;
         step(v, 0x20, 0);
-        CHECK(sb_schedule_calls == 2 && !schedule_hook && v->monitor.stats.delivered[7] == 1);
+        CHECK(sb_schedule_calls == 2 && !schedule_hook && v->monitor.stats.delivered[5] == 1);
         CHECK(v->audio.sb.cadence.irq_entries == 1 && !v->audio.sb.irq_entry_pending);
         CHECK(mode ? cur.tf.eip == 0x700 : cur.tf.cs == 0x200);
         destroy(v, true); empty();
@@ -878,7 +878,7 @@ static void test_sb_irq_entry_latency(void)
     v->launch_exec = true; v->launch_cs = 0x200; v->launch_ip = 0;
     v->launch_ss = 0x300; v->launch_sp = 0x100;
     dsp(v, 0xF3); step(v, 0x20, 0);
-    CHECK(v->launch_failed && v->launch_error == 2 && v->monitor.stats.delivered[7] == 1);
+    CHECK(v->launch_failed && v->launch_error == 2 && v->monitor.stats.delivered[5] == 1);
     destroy(v, true); empty();
     /* Calibrated TSC measures sub-tick wall time, including time after
      * constructing the ISR frame but before returning to the guest. */
@@ -894,7 +894,7 @@ static void test_sb_irq_entry_latency(void)
     CHECK(v->audio.sb.cadence.descheduled == 2 && v->audio.sb.cadence.parked == 2 &&
           !v->audio.sb.cadence.if_clear);
     fake_tsc += 4123000;
-    dosvm_audio_irq_enter(v, 7);
+    dosvm_audio_irq_enter(v, 5);
     CHECK(v->audio.sb.cadence.irq_latency_max_us == 4123 && v->audio.sb.cadence.irq_latency_sum_us == 4123);
     destroy(v, true); empty();
     g_tsc_per_ms = calibration; fake_tsc = tsc;
@@ -902,15 +902,15 @@ static void test_sb_irq_entry_latency(void)
      * do not end its measurement at the return to the kernel worker. */
     g_tsc_per_ms = 0;
     v = dpmi_vm(true); v86_start(); enter(v, true);
-    v->dpmi.vec[15] = (struct dpmi_vec){ .sel=(uint16_t)cur.tf.cs, .off=0x700 };
+    v->dpmi.vec[13] = (struct dpmi_vec){ .sel=(uint16_t)cur.tf.cs, .off=0x700 };
     cur = (struct v86_frame){ .tf = { .cs=0x200, .user_ss=0x300,
         .user_esp=0x100, .eflags=V86_VM|V86_IF|2 } };
-    device_pic_reset(v, 1); a_out(v, 0x21, 0x7F); a_out(v, 0xA1, 0xFF);
+    device_pic_reset(v, 1); a_out(v, 0x21, 0xDF); a_out(v, 0xA1, 0xFF);
     v->started = true; v->ticks = g_ticks; v->monitor.vif = true;
     dsp(v, 0xF3); step(v, 0x20, 0);
     CHECK(left && in_pm() && cur.tf.eip == 0x700 && v->audio.sb.irq_entry_ready &&
           v->audio.sb.irq_entry_pending && !v->audio.sb.cadence.irq_entries);
-    ms(3); dosvm_audio_irq_enter(v, 7); /* worker's final CLI/reentry seam */
+    ms(3); dosvm_audio_irq_enter(v, 5); /* worker's final CLI/reentry seam */
     CHECK(v->audio.sb.cadence.irq_latency_max_us == 3000 && v->audio.sb.cadence.descheduled == 3);
     destroy(v, true); empty(); g_tsc_per_ms = calibration;
     /* Also exercise the production worker when the line first rises in

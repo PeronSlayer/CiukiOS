@@ -11,9 +11,11 @@
 #pragma weak np_print_request
 #pragma weak np_drive_mask
 #pragma weak np_volume
+extern bool optical_image_visible(struct vfs *, unsigned, const struct security_subject *) __attribute__((weak));
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_objects.h>
+#pragma weak w32_protect_file /* isolated filesystem host fixtures */
 #include <ciuki/w32_fonts.h>
 #include <ciuki/com.h>
 #include <ciuki/security_device.h>
@@ -149,6 +151,34 @@ static bool driver_destination(const char *full){
   unsigned n=(unsigned)strlen(full);if(n<4||full[n-4]!='.')return false;
   char ext[4];for(unsigned i=0;i<3;i++)ext[i]=(char)path_upper((uint8_t)full[n-3+i]);ext[3]=0;
   return !strncmp(ext,"VXD",4)||!strncmp(ext,"SYS",4)||!strncmp(ext,"DRV",4);
+}
+/* fx-safedisc round 5 (lead decision 2026-12-09): a SafeDisc 2 title
+ * answered through the NT route (shim secdrv@1, w32_process.secdrv) may
+ * store its own secdrv.sys, which Windows XP keeps in
+ * C:\WINDOWS\System32\drivers and which drvmgt.dll copies there when needed
+ * (Wine bug 30155: "secdrv.sys copied to system32\drivers" by 2.05.030;
+ * the image has Windows 98's empty System32\Drivers, Resource Kit "Setup
+ * Files Overview"). C:\WINDOWS\SYSTEM\DRIVERS\SECDRV.SYS is the same copy as
+ * the title computes it from GetSystemDirectory, which answers Windows 98's
+ * C:\WINDOWS\SYSTEM (dirs.c) whatever the version shim. The file is stored
+ * and never loaded: CiukiOS loads no Windows driver, and the
+ * title's \\.\Secdrv is KERNEL32's user-mode answer (ntdevice.c). The same
+ * file extracted first into the Windows 98 default TEMP (C:\WINDOWS\TEMP and
+ * below, the TEMP of a session without a profile) is the copy's source and is
+ * stored too. Every other driver file, and secdrv.sys from any other process,
+ * keeps the driver refusal. */
+static bool upper_prefix(const char *full,const char *literal){
+  for(;*literal;full++,literal++)if(!*full||path_upper((uint8_t)*full)!=(uint8_t)*literal)return false;
+  return true;
+}
+static bool secdrv_file(const struct process *p,const char *full){
+  if(!p->w32||!p->w32->secdrv)return false;
+  static const char drivers[]="C:\\WINDOWS\\SYSTEM32\\DRIVERS\\SECDRV.SYS",system[]="C:\\WINDOWS\\SYSTEM\\DRIVERS\\SECDRV.SYS",
+                    name[]="\\SECDRV.SYS";
+  size_t n=strlen(full);
+  if(n<sizeof(name)-1||!upper_prefix(full+n-(sizeof(name)-1),name))return false;
+  return (n==sizeof(drivers)-1&&upper_prefix(full,drivers))||(n==sizeof(system)-1&&upper_prefix(full,system))||
+         upper_prefix(full,"C:\\WINDOWS\\TEMP\\");
 }
 /* Trim each component before lexical normalization, so ".. " is a parent.
  * UNC and device prefixes are classified before slash conversion. */
@@ -366,6 +396,99 @@ struct find_state {
    * (vfs_find_next_at). */
   struct fat_dir_hint hint;
 };
+/* fx-fslife: slow-call thresholds miss archive loaders made of tiny reads
+ * and seeks. Keep lossless interval totals per file object/PID, including
+ * failed calls and EOF, and flush the remainder at close. A duplicate
+ * handle shares the object; a different caller starts a separately tagged
+ * interval. No allocation, no path lookup and no logging under VFS locks. */
+extern void w32_load_observer(const char *) __attribute__((weak));
+struct load_record {
+  struct w32_file_profile value;
+  uint32_t file,drive;
+  uint64_t size,identity;
+  char name[49];
+};
+static void load_take_locked(struct w32_object *o, struct load_record *out) {
+  struct w32_file_profile *v=&o->u.file.profile;
+  if (!v->reads && !v->seeks) return;
+  out->value=*v; out->file=o->id;
+  const struct px_node *n=o->u.file.description->node;
+  out->drive=n->drive;out->identity=n->ro?n->ro_id+1:0;
+  out->size=n->network ? n->network->info.size : n->ro ? n->ro_size : n->entry.size;
+  unsigned i=0;
+  for (;i<sizeof(out->name)-1 && n->entry.name[i];i++) {
+    unsigned char c=(unsigned char)n->entry.name[i];
+    out->name[i]=c>32 && c<127 ? (char)c : '_';
+  }
+  out->name[i]=0;
+  *v=(struct w32_file_profile){.sequence=v->sequence+1};
+}
+/* One ReadFile or SetFilePointer in the object's interval totals; the VFS
+ * namespace is held. PREVIOUS and RECORD are published after the unlock. */
+static void load_account_locked(struct process *p, struct w32_object *o, const struct ciuki_w32_file_args *a,
+    uint32_t error, uint32_t load_start, uint64_t load_position, uint32_t load_kernel, uint32_t load_blocked,
+    uint64_t *seek_distance, struct load_record *previous, struct load_record *record) {
+  struct file_description *d=o->u.file.description;
+  uint32_t end=fs_now_ms(), ms=end-load_start;
+  struct w32_file_profile *v=&o->u.file.profile;
+  if (v->pid && v->pid!=p->pid) load_take_locked(o,previous);
+  if (!v->reads && !v->seeks) { v->pid=p->pid; v->first_ms=load_start; }
+  v->last_ms=end; v->wall_ms+=ms;
+#ifndef FS_HOST
+  if (g_current) {
+    v->kernel_ms+=(uint32_t)g_current->kernel_ticks-load_kernel;
+    v->blocked_ms+=(uint32_t)g_current->blocked_ticks-load_blocked;
+  }
+#else
+  (void)load_kernel; (void)load_blocked;
+#endif
+  if (ms>v->max_ms) v->max_ms=ms;
+  if (error) v->errors++;
+  if (a->action==W32_F_READ) {
+    v->reads++; v->requested+=a->bytes; v->bytes+=a->result;
+    const struct vfs_request *request=fs_request_current();
+    const struct fs_read_evidence *r=request ? request->read_evidence : 0;
+    if (r) { v->hits+=r->hits; v->chain_steps+=r->chain_steps; v->fat_reads+=r->fat_reads; }
+    if (request && request->wait && request->wait->valid) v->wait_us+=request->wait->elapsed_us;
+  } else {
+    v->seeks++;
+    if (!error) {
+      uint64_t distance=d->position>load_position ? d->position-load_position : load_position-d->position;
+      v->seek_bytes+=distance;
+      *seek_distance=distance;
+    }
+  }
+  if (d->position>v->high_position) v->high_position=d->position;
+  if (end-v->first_ms>=4000) load_take_locked(o,record);
+}
+static void load_line(const char *line) {
+  if (w32_load_observer) w32_load_observer(line);
+#ifndef FS_HOST
+  else klog_periodic("%s",line);
+#endif
+}
+static void load_publish(const struct load_record *r, const char *why) {
+  const struct w32_file_profile *v=&r->value;
+  if (!v->reads && !v->seeks) return;
+  char line[240];
+  ksnprintf(line,sizeof(line),"[win32] file-load pid=%u file=%u seq=%u at=%s name=%s size=%llu start_ms=%u end_ms=%u",
+    v->pid,r->file,v->sequence,why,r->name,(unsigned long long)r->size,v->first_ms,v->last_ms);
+  load_line(line);
+  ksnprintf(line,sizeof(line),"[win32] file-load-io pid=%u file=%u seq=%u reads=%u seeks=%u bytes=%llu requested=%llu errors=%u",
+    v->pid,r->file,v->sequence,v->reads,v->seeks,(unsigned long long)v->bytes,(unsigned long long)v->requested,
+    v->errors);
+  load_line(line);
+  ksnprintf(line,sizeof(line),"[win32] file-load-position pid=%u file=%u seq=%u seek_bytes=%llu high=%llu drive=%u file_id=%llu",
+    v->pid,r->file,v->sequence,(unsigned long long)v->seek_bytes,(unsigned long long)v->high_position,r->drive,(unsigned long long)r->identity);
+  load_line(line);
+  ksnprintf(line,sizeof(line),"[win32] file-load-work pid=%u file=%u seq=%u ms=%u max_ms=%u kernel_ms=%u blocked_ms=%u",
+    v->pid,r->file,v->sequence,v->wall_ms,v->max_ms,v->kernel_ms,v->blocked_ms);
+  load_line(line);
+  ksnprintf(line,sizeof(line),"[win32] file-load-cache pid=%u file=%u seq=%u cache_hits=%llu chain_steps=%llu fat_reads=%llu wait_us=%llu",
+    v->pid,r->file,v->sequence,(unsigned long long)v->hits,
+    (unsigned long long)v->chain_steps,(unsigned long long)v->fat_reads,(unsigned long long)v->wait_us);
+  load_line(line);
+}
 void w32_find_destroy(struct w32_object *o) {
   w32_free(o->u.section, sizeof(struct find_state));
 }
@@ -399,7 +522,9 @@ void w32_file_handle_close(struct process *p,struct w32_object *o) {
   struct file_description *d=o->u.file.description;
   if (!d || !d->node) return;
   struct vfs *v=d->node->space->vfs;
+  struct load_record record={0};
   vfs_lock(v,0);
+  load_take_locked(o,&record);
   for (unsigned i=0;i<VFS_RANGE_LOCKS;i++) {
     struct vfs_range_lock *l=&v->range_locks[i];
     if (l->description==&d->lock_description && l->owner_type==VFS_OWNER_WIN32 && l->owner==p->pid)
@@ -408,6 +533,7 @@ void w32_file_handle_close(struct process *p,struct w32_object *o) {
   if (d->delete_on_close && !d->node->network && !system_node(d->node)) d->node->delete_pending=true;
   fs_event_wake(&v->volume_changed);
   vfs_unlock(v);
+  load_publish(&record,"close");
 }
 /* fx-ntfswrite round 4: DeviceIoControl(FSCTL_GET_COMPRESSION /
  * FSCTL_SET_COMPRESSION) on a file handle, as Windows XP NTFS answers them
@@ -712,7 +838,92 @@ static void w32_fail_publish(struct proc_thread *t, const struct ciuki_w32_file_
   memcpy(line + at, suffix, end + 1);
   w32_fail_emit(line);
 }
-static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
+/* fx-q3load: SetFilePointer, and a ReadFile of at most W32_CACHED_READ bytes
+ * at the file pointer, on a FAT file. Quake III's pk3 directory scan is one
+ * such pair per archive entry (unzip.c through MSVCRT: fseek, then a
+ * 512-byte _read), 3,300 pairs a second on the trial machine, every byte
+ * already in the cache. The complete relay below takes the namespace three
+ * times for the seek and four for the read (the relay turn, the operation,
+ * the reader's unlocked phase, the interval totals), with a reservation
+ * request, a reader record and a nested request scope each time: about 95 us
+ * per call there. Windows 98 serves both from the file's open instance and
+ * VCACHE with no disk request (Resource Kit ch. 10, "Technical Notes on Disk
+ * Device Support", and ch. 28, "Installable File Systems").
+ * Here the call holds the namespace once. Synchronous calls on duplicated
+ * handles stay serialized: that hold spans the whole operation, and a relay
+ * turn in flight (win32_relay_active) sends the call to the complete path.
+ * So does everything file_read_cached_locked refuses; nothing is consumed
+ * then. The limit is one relay piece from the kernel heap: a larger read
+ * would need several pieces, each with its own identity check, stream
+ * training and sector copies, and costs no less than the complete path.
+ * Returns true when the call is complete. */
+#define W32_CACHED_READ KHEAP_MAX_REQUEST
+#ifdef FS_HOST
+bool w32_cached_handle_off; /* host replays: the complete path only (tests/host/fs/q3load_paths.c) */
+#endif
+static bool cached_handle_call(struct proc_thread *t, struct ciuki_w32_file_args *a, struct w32_object *o,
+                               struct cost_probe *cost, uint32_t *error, uint64_t *seek_distance) {
+  struct process *p = t->process;
+  struct file_description *d = o->u.file.description;
+  struct vfs *v = d->node->space->vfs;
+  bool read = a->action == W32_F_READ;
+  uint32_t load_start = fs_now_ms(), load_kernel = 0, load_blocked = 0;
+#ifndef FS_HOST
+  if (g_current) { load_kernel = (uint32_t)g_current->kernel_ticks; load_blocked = (uint32_t)g_current->blocked_ticks; }
+#endif
+  struct ua_pin pin;
+  uint8_t *buffer = 0;
+  if (read) {
+    cost_switch(cost, COST_PIN);
+    int pinned = ua_pin(p->memory, &pin, a->buffer, a->bytes, true);
+    cost_switch(cost, COST_RELAY);
+    if (!pinned) buffer = w32_alloc(a->bytes);
+    cost_switch(cost, COST_OTHER);
+    if (pinned) return false; /* the complete path reports it */
+    if (!buffer) { ua_unpin(p->memory, &pin); return false; }
+  }
+  struct load_record previous = {0}, record = {0};
+  bool served = false;
+  cost_switch(cost, COST_ADMIT);
+  vfs_lock(v, 0);
+  cost_switch(cost, COST_OTHER);
+  if (!d->win32_relay_active) {
+    uint64_t load_position = d->position;
+    int e = 0;
+    if (!read) {
+      int64_t pos = 0;
+      e = file_seek_locked(d, (int64_t)(((uint64_t)a->high << 32) | a->low), a->flags, &pos);
+      if (!e) { a->low = (uint32_t)pos; a->high = (uint32_t)((uint64_t)pos >> 32); }
+      served = true;
+    } else {
+      size_t copied = 0;
+      served = file_read_cached_locked(d, buffer, a->bytes, &copied);
+      if (served) {
+        cost_switch(cost, COST_COPY);
+        if (copied && copy_to_user(a->buffer, buffer, (uint32_t)copied)) e = -EFAULT;
+        cost_switch(cost, COST_OTHER);
+        a->result = (uint32_t)copied; /* short at the end of the file */
+      }
+    }
+    if (served) {
+      *error = file_node_error(e, d->node);
+      load_account_locked(p, o, a, *error, load_start, load_position, load_kernel, load_blocked,
+                          seek_distance, &previous, &record);
+    }
+  }
+  vfs_unlock(v);
+  if (read) {
+    cost_switch(cost, COST_RELAY);
+    w32_free(buffer, a->bytes);
+    cost_switch(cost, COST_PIN);
+    ua_unpin(p->memory, &pin);
+    cost_switch(cost, COST_OTHER);
+  }
+  load_publish(&previous, "caller");
+  load_publish(&record, "window");
+  return served;
+}
+static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, uint64_t *seek_distance) {
   struct process *p = t->process;
   struct px_node *cwd = p->cwd;
   if (!cwd) {
@@ -835,7 +1046,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
      * CD-ROM or floppy drive without a medium (Windows 98 reserves one
      * letter per removable-media drive at startup). */
     for (unsigned i = 0; i < 26; i++)
-      if (v->volumes[i] || v->ro_volumes[i] || vfs_drive_slot(v, i))
+      if ((v->volumes[i] || v->ro_volumes[i] || vfs_drive_slot(v, i)) &&
+          (!optical_image_visible || optical_image_visible(v,i,p->subject)))
         info.drives |= 1u << i;
     struct np_identity identity={0};
     const struct ciuki_credential *credential=security_subject_credential(p->subject);
@@ -1060,7 +1272,25 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
     }
     w32_retain(o);
     struct file_description *d = o->u.file.description;
+    uint32_t load_start=fs_now_ms();
+    uint64_t load_position=0;
+#ifndef FS_HOST
+    uint32_t load_kernel=g_current ? (uint32_t)g_current->kernel_ticks : 0;
+    uint32_t load_blocked=g_current ? (uint32_t)g_current->blocked_ticks : 0;
+#endif
     bool relay_owned=false;
+    /* fx-q3load: the cached path first; false leaves the call as it was. */
+    if ((a->action==W32_F_SEEK || (a->action==W32_F_READ && !(a->flags&0x10000u) && a->bytes &&
+                                   a->bytes<=W32_CACHED_READ && (o->u.file.access&0x80000000u))) &&
+        d->node->kind==PX_FILE && !d->node->network && d->node->volume && !d->node->ro &&
+#ifdef FS_HOST
+        !w32_cached_handle_off &&
+#endif
+        true) {
+      bool served=cached_handle_call(t,a,o,cost,&error,seek_distance);
+      if (t->w32) { if (served) t->w32->file_cached++; else t->w32->file_handed++; }
+      if (served) goto release;
+    }
     if (d->node->kind==PX_FILE && a->action!=W32_F_COMM && a->action!=W32_F_LOCK && a->action!=W32_F_UNLOCK) {
       /* Synchronous calls on duplicated handles share a file pointer. Keep
        * that serialization per description while FAT drops namespace for
@@ -1072,6 +1302,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       vfs_unlock(s->vfs);
       cost_switch(cost, COST_OTHER);
       if (admission) { error=dos_error(px_error(admission)); goto release; }
+      load_position=d->position; /* serialized by win32_relay_active */
     }
     if (a->action == W32_F_COMM) {
       if(d->node->kind!=PX_COM) {error=6;goto release;}
@@ -1358,10 +1589,26 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
     if (cost && cost->barriers && lease_perf_path)
       lease_perf_path(p->pid,a->action,a->flags,d->node->entry.name);
     if (relay_owned) {
+      struct load_record previous={0}, record={0};
       vfs_lock(s->vfs,0);
+      if (w32_protect_file && d->node->ro && d->node->ro->ops &&
+          (path_equal(d->node->ro->ops->name,"CDFS") || path_equal(d->node->ro->ops->name,"ISO9660")))
+        w32_protect_file(t,a->handle,a->action,d->node->drive,d->node->ro_id+1,
+          a->action==W32_F_SEEK ? (error?load_position:(uint64_t)a->high<<32|a->low) :
+          a->flags&0x10000u ? (uint64_t)a->high<<32|a->low : load_position,
+          a->bytes,a->result,error,fs_now_ms()-load_start);
+      if (a->action==W32_F_READ || a->action==W32_F_SEEK)
+        load_account_locked(p,o,a,error,load_start,load_position,
+#ifndef FS_HOST
+          load_kernel,load_blocked,
+#else
+          0,0,
+#endif
+          seek_distance,&previous,&record);
       d->win32_relay_active=false;
       fs_event_wake(&s->vfs->volume_changed);
       vfs_unlock(s->vfs);
+      load_publish(&previous,"caller"); load_publish(&record,"window");
     }
     w32_release(o);
     goto done;
@@ -1400,7 +1647,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
     if(!px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&r) &&
        (windows_fonts(r.node) || windows_root(r.node)))error=5;
   }
-  if(write&&(driver_destination(full)||(a->path2&&driver_destination(full2)))){
+  if(write&&((driver_destination(full)&&!secdrv_file(p,full))||
+              (a->path2&&driver_destination(full2)&&!secdrv_file(p,full2)))){
     error=5;w32_refusal_queue(p,W32_REFUSE_DRIVER,a->path2?full2:full,5);
   }
   int e = 0;
@@ -1771,8 +2019,121 @@ static void w32_cost_window_publish(struct proc_thread *t, struct w32_thread *w)
                 n[W32_F_DISK] + n[W32_F_LOCK] + n[W32_F_UNLOCK] + n[W32_F_COMM]);
   klog_periodic("[win32] file-cost-window-work pid=%u tid=%u pmm_runs=%u pmm_words=%u locks=%u donations=%u scopes=%u",
                 pid, tid, w->file_pmm_runs, w->file_pmm_words, w->file_locks, w->file_donations, w->file_scopes);
+  /* fx-q3load: reads and seeks the cached path served, and those it gave to the complete path. */
+  klog_periodic("[win32] file-cost-window-cached pid=%u tid=%u cached=%u complete=%u", pid, tid, w->file_cached,
+                w->file_handed);
 }
 #endif
+/* Totals are cumulative, so busy and idle samples can be differenced even
+ * when archives stay open or threads use different handles. No global cache
+ * counters: all read evidence and cost belong to this synchronous call. */
+static void process_load_publish(uint32_t pid, const struct w32_file_totals *v, const char *why) {
+  char line[240];
+  ksnprintf(line,sizeof(line),"[win32] process-load pid=%u seq=%u at=%s start_ms=%u end_ms=%u last_ms=%u calls=%llu opens=%llu in_flight=%u",
+    pid,v->sequence,why,v->first_ms,v->report_ms,v->last_ms,(unsigned long long)v->calls,
+    (unsigned long long)v->opens,v->in_flight);
+  load_line(line);
+  ksnprintf(line,sizeof(line),"[win32] process-load-io pid=%u seq=%u reads=%llu seeks=%llu bytes=%llu requested=%llu errors=%llu",
+    pid,v->sequence,(unsigned long long)v->reads,(unsigned long long)v->seeks,(unsigned long long)v->bytes,
+    (unsigned long long)v->requested,(unsigned long long)v->errors);
+  load_line(line);
+  ksnprintf(line,sizeof(line),"[win32] process-load-work pid=%u seq=%u wall_us=%llu kernel_ms=%llu blocked_ms=%llu wait_us=%llu seek_bytes=%llu",
+    pid,v->sequence,(unsigned long long)v->wall_us,(unsigned long long)v->kernel_ms,(unsigned long long)v->blocked_ms,
+    (unsigned long long)v->wait_us,(unsigned long long)v->seek_bytes);
+  load_line(line);
+  ksnprintf(line,sizeof(line),"[win32] process-load-cache pid=%u seq=%u cache_hits=%llu chain_steps=%llu fat_reads=%llu lookups=%llu barriers=%llu",
+    pid,v->sequence,(unsigned long long)v->hits,(unsigned long long)v->chain_steps,(unsigned long long)v->fat_reads,
+    (unsigned long long)v->lookups,(unsigned long long)v->barriers);
+  load_line(line);
+}
+/* Caller holds IRQ exclusion and copies the record before logging. */
+static bool process_load_take(struct w32_file_totals *v, struct w32_file_totals *out, uint32_t now, bool final) {
+  bool idle=!v->in_flight && now-v->last_ms>=1000;
+  if (!v->calls) return false;
+  if (!final) {
+    if (idle ? v->idle_reported_calls==v->calls : v->reported_calls==v->calls) return false;
+    if (!idle && now-v->report_ms<4000) return false;
+  }
+  if (idle) v->idle_reported_calls=v->calls;
+  v->sequence++; v->report_ms=now; v->reported_calls=v->calls; *out=*v;
+  return true;
+}
+/* Archives often stay open through play. At an I/O-idle boundary drain
+ * their outstanding file intervals as well. Retain one handle chunk at a
+ * time, so neither the process nor its handle table is borrowed across a
+ * wait/log. Duplicate handles drain the shared object only once. */
+static void process_load_files(uint32_t pid, uint32_t cutoff) {
+  for (unsigned c=0;c<64;c++) {
+    struct w32_object *files[64]; unsigned count=0;
+    uint32_t flags=irq_save();
+    struct process *p=proc_find(pid);
+    bool live=p && p->w32 && !p->w32->closing;
+    if (live && p->w32->chunks[c]) for (unsigned i=0;i<64;i++) {
+      struct w32_object *o=p->w32->chunks[c][i].object;
+      if (o && o->type==W32_OBJ_FILE) { w32_retain(o); files[count++]=o; }
+    }
+    irq_restore(flags);
+    if (!live) break;
+    for (unsigned i=0;i<count;i++) {
+      struct w32_object *o=files[i];
+      struct file_description *d=o->u.file.description;
+      if (d && d->node) {
+        struct load_record record={0};
+        struct vfs *v=d->node->space->vfs;
+        vfs_lock(v,0);
+        struct w32_file_profile *profile=&o->u.file.profile;
+        if (profile->pid==pid && (int32_t)(cutoff-profile->last_ms)>=0) load_take_locked(o,&record);
+        vfs_unlock(v);
+        load_publish(&record,"idle");
+      }
+      w32_release(o);
+    }
+  }
+}
+void w32_file_load_poll(void) {
+  for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++) {
+    struct w32_file_totals snapshot;
+    uint32_t pid=0, flags=irq_save(), now=fs_now_ms();
+    struct process *p=proc_at_slot(i);
+    if (p && p->w32 && !p->w32->closing && process_load_take(&p->w32->file_totals,&snapshot,now,false)) pid=p->pid;
+    irq_restore(flags);
+    /* No borrowed process/state pointer survives an interruptible log. */
+    if (pid) {
+      bool idle=!snapshot.in_flight && now-snapshot.last_ms>=1000;
+      process_load_publish(pid,&snapshot,idle ? "idle" : "window");
+      if (idle) process_load_files(pid,snapshot.last_ms);
+    }
+  }
+}
+void w32_file_load_exit(struct process *p) {
+  struct w32_file_totals snapshot;
+  uint32_t flags=irq_save();
+  bool have=p->w32 && process_load_take(&p->w32->file_totals,&snapshot,fs_now_ms(),true);
+  irq_restore(flags);
+  if (have) process_load_publish(p->pid,&snapshot,"exit");
+}
+static void process_load_account(struct process *p, const struct ciuki_w32_file_args *a,
+    const struct fs_read_evidence *r, const struct vfs_wait_info *wait, const struct cost_probe *probe,
+    uint32_t end, uint32_t kernel_ms, uint32_t blocked_ms, uint64_t seek_distance) {
+  if (!p->w32) return;
+  uint64_t cycles=0;
+  for (unsigned i=0;i<COST_PHASES;i++) cycles+=probe->cycles[i];
+  uint32_t flags=irq_save();
+  struct w32_file_totals *v=&p->w32->file_totals;
+  v->in_flight--;
+  v->calls++; v->last_ms=end; v->wall_us+=w32_cost_us(cycles);
+  v->seek_bytes+=seek_distance;
+  v->kernel_ms+=kernel_ms; v->blocked_ms+=blocked_ms;
+  /* OPEN_ALWAYS/CREATE_ALWAYS may succeed with ERROR_ALREADY_EXISTS. */
+  if (a->action==W32_F_OPEN) { v->opens++; if (!a->result || (a->error && a->error!=183)) v->errors++; }
+  else if (a->error) v->errors++;
+  if (a->action==W32_F_SEEK) v->seeks++;
+  if (a->action==W32_F_READ) { v->reads++; v->bytes+=a->result; v->requested+=a->bytes; }
+  v->hits+=r->hits; v->chain_steps+=r->chain_steps; v->fat_reads+=r->fat_reads;
+  v->lookups+=probe->lookups; v->barriers+=probe->barriers;
+  if (wait->valid) v->wait_us+=wait->elapsed_us;
+  irq_restore(flags);
+}
 uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
 {
   struct vfs_wait_info wait={0};
@@ -1798,11 +2159,19 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
   struct fs_request_scope scope __attribute__((cleanup(fs_request_leave)));
   fs_request_enter(&scope,&request);
   uint32_t start=fs_now_ms();
+  if (t->process->w32) {
+    uint32_t flags=irq_save();
+    struct w32_file_totals *v=&t->process->w32->file_totals;
+    if (!v->calls && !v->in_flight) { v->first_ms=start; v->report_ms=start; }
+    v->in_flight++;
+    irq_restore(flags);
+  }
   probe.mark=probe.now();
 #ifndef FS_HOST
   if (g_current) __atomic_store_n(&g_current->cost,&probe,__ATOMIC_RELEASE);
 #endif
-  uint32_t result=file_call(t,a), end=fs_now_ms();
+  uint64_t seek_distance=0;
+  uint32_t result=file_call(t,a,&seek_distance), end=fs_now_ms();
   cost_switch(&probe,COST_OTHER);
 #ifndef FS_HOST
   if (g_current) __atomic_store_n(&g_current->cost,saved_cost,__ATOMIC_RELEASE);
@@ -1835,6 +2204,7 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
       if (w) {
         memset(w->file_cycles,0,sizeof(w->file_cycles)); memset(w->file_actions,0,sizeof(w->file_actions));
         w->file_pmm_runs=w->file_pmm_words=w->file_locks=w->file_donations=w->file_scopes=0;
+        w->file_cached=w->file_handed=0;
       }
     }
     if (w) {
@@ -1852,6 +2222,13 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
 #else
   if (w32_cost_observer) w32_cost_publish(t,a,&probe,end-start,0,0);
 #endif
+  process_load_account(t->process,a,&read,&wait,&probe,end,
+#ifndef FS_HOST
+    kernel_ms,blocked_ms,seek_distance
+#else
+    0,0,seek_distance
+#endif
+  );
   if (outer && outer->wait && wait.valid) *outer->wait=wait;
   if (outer && outer->flush_evidence) { outer->flush_evidence->bytes+=flush.bytes; outer->flush_evidence->ms+=flush.ms; }
   extern void w32_file_observer(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t) __attribute__((weak));

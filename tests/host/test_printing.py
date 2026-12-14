@@ -4,10 +4,12 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import runpy
 import subprocess
 import tempfile
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
+POINTPRINT, W32SRV = (runpy.run_path(str(ROOT / "tests/host/pointprint_sources.py"))[k] for k in ("POINTPRINT", "W32SRV"))
 class PrintingTests(unittest.TestCase):
     def run_case(self, ui):
         parent = ROOT / "build/host"
@@ -16,28 +18,57 @@ class PrintingTests(unittest.TestCase):
             sources = ["tests/host/desktop/printers_test.c" if ui else "tests/host/printing_test.c", "apps/libprint/print.c"]
             if ui:
                 sources += ["apps/files/model.c", "apps/libprint/render.c", "apps/libprint/dialog.c", "apps/accessories/acc.c", "apps/accessories/viewer_model.c", "apps/accessories/viewer_stb.c"]
+                sources += POINTPRINT + W32SRV   # tests/host/pointprint_sources.py: the units apps/printers/main.c links
                 sources += ["apps/libdeskui/" + s + ".c" for s in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")]
                 sources += ["apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/desktop/protocol.c"]
-                sources += ["apps/w32srv/"+n+".c" for n in ("registry","storage","defaults","directory","protocol","posix_io")]
             else:
                 sources += ["apps/libprint/render.c"]
             binary = Path(scratch) / "printing"
             flags = ["clang", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-pthread", "-I", str(ROOT / "src/kernel/include")]
             if ui:
                 flags += ["-I", str(ROOT / "sdk/win32/include")]
+                flags += ["-DHAVE_INTTYPES_H=1", "-I", str(ROOT / "sdk/win32/lz32/mspack")]
+                flags += ["-I", str(ROOT / "third_party/bearssl/inc"), "-I", str(ROOT / "third_party/bearssl/src"), "-Wno-sign-compare", "-Wno-implicit-fallthrough"]
             env = dict(os.environ, TMPDIR=scratch)
             if ui:
                 env.setdefault('CIUKI_PR_FRAMES', str(Path(scratch)/'frames'))
                 Path(env['CIUKI_PR_FRAMES']).mkdir(parents=True,exist_ok=True)
+                media = Path(scratch)/'media'; (media/'disk').mkdir(parents=True)
+                vectors = runpy.run_path(str(ROOT/'tests/host/net/pointprint_binary_cases.py'))
+                (media/'disk'/'SOURCE.DLL').write_bytes(vectors['ne']())
+                vectors = runpy.run_path(str(ROOT/'tests/host/net/pointprint_media_cases.py'))
+                (media/'Printer.INF').write_bytes(vectors['media_inf']().replace(b'Authored Printer', b'Authored Laser Printer'))
+                env['CIUKI_PR_MEDIA'] = str(media/'Printer.INF')
             if not ui:
                 flags.append("-Wl,--wrap=open")  # printing_test.c counts the library's opens
             subprocess.run([*flags, *(str(ROOT / s) for s in sources), "-o", str(binary)], check=True, env=env)
             result=subprocess.run([str(binary)], env=env)
             if ui:
-                expected=json.loads((ROOT/'tests/host/desktop/cxsmb-printer-goldens.json').read_text())
-                actual={name:hashlib.sha256((Path(env['CIUKI_PR_FRAMES'])/(name+'.xrgb')).read_bytes()).hexdigest() for name in expected}
-                self.assertEqual(actual,expected)
+                result.check_returncode()  # never record frames from a failed model run
+                pins=ROOT/'tests/host/desktop/cxsmb-printer-goldens.json'
+                names=('printers-point-print-discovery-error','printers-point-print-confirm','printers-point-print-local-driver')
+                actual={name:hashlib.sha256((Path(env['CIUKI_PR_FRAMES'])/(name+'.xrgb')).read_bytes()).hexdigest() for name in names}
+                if os.environ.get('CIUKI_RECORD_PRINTER_GOLDENS')=='1':
+                    pins.write_text(json.dumps(actual,indent=2,sort_keys=True)+'\n')
+                self.assertEqual(actual,json.loads(pins.read_text()))
             result.check_returncode()
+    def test_user_connections(self):
+        """fx-pointprint continuation 19: per-user printer connections over the production libprint, machine folder unwritable."""
+        import shutil
+        scratch = Path(tempfile.mkdtemp(prefix="cpc-", dir="/tmp"))   # short: the profile root is limited to 96 bytes
+        try:
+            machine = scratch / "spool"; profiles = scratch / "profiles"
+            machine.mkdir(); (profiles / "alice").mkdir(parents=True); (profiles / "bob").mkdir()
+            binary = scratch / "connections-test"
+            flags = ["clang", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                     "-fno-sanitize-recover=undefined", "-pthread", "-I", str(ROOT / "src/kernel/include"),
+                     f'-DCP_ROOT="{machine}"', f'-DCP_PROFILES="{profiles}/"']
+            sources = ["tests/host/print_connections_test.c", "apps/libprint/print.c", "apps/libprint/render.c"]
+            subprocess.run([*flags, *(str(ROOT / s) for s in sources), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, env=dict(os.environ, TMPDIR=str(scratch)), timeout=300)
+        finally:
+            os.chmod(scratch / "spool", 0o755) if (scratch / "spool").exists() else None
+            shutil.rmtree(scratch, ignore_errors=True)
     def spool_wait(self, spool_source):
         """Build apps/printers/spool.c (or a given source) over libprint, in a scratch queue."""
         parent = ROOT / "build/host"
@@ -48,7 +79,8 @@ class PrintingTests(unittest.TestCase):
             # The target header's declarations; ciuki/abi.h itself collides with the host's signal.h.
             (shim / "channel.h").write_text("#include <stdint.h>\n"
                                             "struct ciuki_timespec { int64_t tv_sec; int32_t tv_nsec; uint32_t reserved; };\n"
-                                            "int ciuki_wait_word(uint32_t *,uint32_t,const struct ciuki_timespec *,int);\n")
+                                            "int ciuki_wait_word(uint32_t *,uint32_t,const struct ciuki_timespec *,int);\n"
+                                            "int ciuki_wake_word(uint32_t *,uint32_t);\n")
             binary = Path(scratch) / "spool-wait"
             root = Path(scratch) / "spool"
             subprocess.run(["clang", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",

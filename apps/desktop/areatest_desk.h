@@ -21,6 +21,10 @@ int desk_areatest_claim(const char *program);
 struct at_request;
 /* Starts /Programs/areatest with the request on argv (atfix). */
 int desk_areatest_start(struct desktop *, const struct at_request *);
+/* A pending trial request waits for the user's interactive session to end. */
+const char *desk_areatest_busy(const struct desktop *, uint32_t *pid);
+int desk_areatest_interrupted(const struct desktop *);
+#pragma weak desk_areatest_interrupted
 /* DESK_AREATEST from client index i (protocol.h). */
 void desk_areatest_request(struct desktop *, int i, const struct desk_packet *);
 /* The LAUNCH of a selftest client: "shell-open" with an absolute path opens

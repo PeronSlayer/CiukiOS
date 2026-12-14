@@ -322,6 +322,13 @@ int savage_ddx_open(void *memory, size_t bytes, const struct savage_ddx_config *
     }
     _Static_assert(offsetof(SavageModeTableRec,Modes)==offsetof(struct savage_ddx,table.Modes)-offsetof(struct savage_ddx,table),"DDX BIOS table prefix");
     d->sav.ModeTable=(SavageModeTablePtr)&d->table;
+    /* fx-hlshell: a catalogue enumerated earlier in this boot for this depth
+     * (upstream builds it once, at PreInit): catalogue() keeps it. */
+    if (count && c->bios_modes_depth) {
+        if (c->bios_modes_depth!=8 && c->bios_modes_depth!=15 && c->bios_modes_depth!=16 && c->bios_modes_depth!=32)
+            return -22;
+        d->catalogue_bpp=c->bios_modes_depth;
+    }
     d->page_phys=c->shadow_status ? c->shadow_physical : 0;
     d->entity_private.ptr=&d->entity;
     d->entity.HasSecondary=c->primary || c->secondary;
@@ -484,7 +491,7 @@ int savage_ddx_screen_init(struct savage_ddx *d, const struct savage_ddx_mode *m
     d->state=d->error ? SAVAGE_DDX_FAULT : SAVAGE_DDX_ACTIVE;
     return d->error;
 }
-int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned bpp,unsigned pitch)
+static int attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned bpp,unsigned pitch,bool reset)
 {
     if (!d || d->state!=SAVAGE_DDX_READY || !m || m->HDisplay<1 || m->VDisplay<1 ||
         m->HDisplay>2048 || m->VDisplay>2048 || (bpp!=8 && bpp!=15 && bpp!=16 && bpp!=32) ||
@@ -499,6 +506,11 @@ int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsig
     d->screen.virtualX=d->screen.displayWidth=(int)(pitch/(storage_bits(bpp)/8u));
     d->sav.Bpl=(int)pitch;
     SavageSave(&d->screen);
+    /* fx-modeset round 2 (F4): upstream EnterVT's order, SavageModeInit ->
+     * SavageWriteMode(..., TRUE): SavageGEReset "if (Entering)" before
+     * SavageInitialize2DEngine and SavageSetGBD (xf86-video-savage 2.3.9
+     * savage_driver.c 2875-2876, 2904-2909); from_timeout 0 as there. */
+    if (!d->error && reset) SavageGEReset(&d->screen,0,__LINE__,__FILE__);
     if (!d->error) {
         shadow_program(d);
         SavageInitialize2DEngine(&d->screen);
@@ -507,6 +519,10 @@ int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsig
     d->state=d->error?SAVAGE_DDX_FAULT:SAVAGE_DDX_ACTIVE;
     return d->error;
 }
+int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned bpp,unsigned pitch)
+{ return attach(d,m,bpp,pitch,false); }
+int savage_ddx_attach_reset(struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned bpp,unsigned pitch)
+{ return attach(d,m,bpp,pitch,true); }
 int savage_ddx_switch_mode(struct savage_ddx *d, const struct savage_ddx_mode *m, unsigned bpp)
 {
     if (!d || d->state!=SAVAGE_DDX_ACTIVE) return -16;
@@ -580,11 +596,68 @@ enum savage_ddx_state savage_ddx_state(const struct savage_ddx *d)
 uint32_t savage_ddx_pitch(const struct savage_ddx *d)
 { return d ? (uint32_t)d->sav.lDelta : 0; }
 bool savage_ddx_tiled(const struct savage_ddx *d) { return d && d->sav.bTiled; }
+/* fx-biosfast round 2: the bytes the next mode's frame will cover, before
+ * its SavageSetGBD has run (the mode-set pre-clear, platform.c
+ * platform_blank). The pitch is the lDelta upstream SavageSetGBD computes
+ * (xf86-video-savage 2.3.9 savage_accel.c 241-268): virtualX * Bpp, rounded
+ * to 128 bytes when tiling 16/32 bpp (!bDisableTile), otherwise to 32 bytes
+ * ("Alignment for nontiled mode"); set_format makes virtualX the mode's
+ * HDisplay, as here. A tiled frame covers whole 16-row tiles (Mesa 7.11.2 and
+ * savage3d_owner.c target_plane round the height the same way). The host
+ * tests compare it with savage_ddx_pitch after each mode set. */
+uint32_t savage_ddx_frame_bytes(const struct savage_ddx *d, unsigned width, unsigned height, unsigned bpp)
+{
+    unsigned bits=storage_bits(bpp);
+    if (!d || !width || !height || (bits!=8 && bits!=16 && bits!=32) || width>2048 || height>2048) return 0;
+    uint32_t pitch=(uint32_t)width*(bits>>3);
+    bool tiled=!d->sav.bDisableTile && (bits==16 || bits==32);
+    if (tiled) { pitch=((pitch+127)>>7)<<7; height=(height+15u)&~15u; }
+    else pitch=((pitch+31)>>5)<<5;
+    return pitch*height;
+}
 int savage_ddx_panel(const struct savage_ddx *d, unsigned *width, unsigned *height)
 {
     if (!d || !width || !height) return -22;
     *width=(unsigned)d->sav.PanelX; *height=(unsigned)d->sav.PanelY;
     return 0;
+}
+int savage_ddx_panel_active(const struct savage_ddx *d, unsigned *width, unsigned *height)
+{
+    if (!d || !width || !height) return -22;
+    if (d->sav.DisplayType!=MT_LCD || !S3_SAVAGE_MOBILE_SERIES(d->sav.Chipset) ||
+        d->sav.PanelX<=0 || d->sav.PanelY<=0) return -19;
+    *width=(unsigned)d->sav.PanelX; *height=(unsigned)d->sav.PanelY;
+    /* fx-hlshell round 2 (H2): SavageGetPanelInfo's (SR61 + (SR66&2)<<7 + 1)
+     * * 8 reads an SXGA+ panel as 1408 wide; upstream corrects it where it
+     * uses the panel size for expansion (xf86-video-savage 2.3.9
+     * savage_streams.c 492 InitStreamsForExpansion: "if( PanelSizeX == 1408 )
+     * PanelSizeX = 1400;"). Without it the panel's native 1400x1050 mode
+     * counted as a smaller mode and got expansion written. */
+    if (*width==1408) *width=1400;
+    return 0;
+}
+int savage_ddx_saved_panel(const struct savage_ddx *d, uint8_t out[4])
+{
+    if (!d || !out) return -22;
+    if (!d->saved || !S3_SAVAGE_MOBILE_SERIES(d->sav.Chipset)) return -19;
+    memcpy(out,d->sav.SavedReg.SR54,4);
+    return 0;
+}
+unsigned savage_ddx_catalogue(const struct savage_ddx *d, unsigned *depth, struct savage_ddx_bios_mode *out,
+                              unsigned capacity)
+{
+    if (!d || !depth || !d->catalogue_bpp || !d->sav.UseBIOS) return 0;
+    unsigned n=d->table.NumModes;
+    if (n>SAVAGE_DDX_MAX_BIOS_MODES || n>capacity || (n && !out)) return 0;
+    for (unsigned i=0;i<n;i++) {
+        const SavageModeEntry *m=&d->table.Modes[i];
+        if (!m->RefreshCount || m->RefreshCount>SAVAGE_DDX_MAX_REFRESH || !m->RefreshRate) return 0;
+        out[i]=(struct savage_ddx_bios_mode){(uint16_t)m->Width,(uint16_t)m->Height,(uint16_t)m->VesaMode,
+            (uint8_t)m->RefreshCount,{0}};
+        memcpy(out[i].refresh,m->RefreshRate,m->RefreshCount);
+    }
+    *depth=d->catalogue_bpp;
+    return n;
 }
 
 static int active(struct savage_ddx *d)
@@ -696,6 +769,19 @@ int savage_ddx_flip(struct savage_ddx *d, uint32_t row, bool wait)
     SavageAdjustFrame(ADJUST_FRAME_ARGS(&d->screen,0,(int)row));
     if (wait) { SavagePtr psav=&d->sav; VerticalRetraceWait(); }
     return operation_done(d);
+}
+/* fx-hlblack: what the chip holds after SavageDoAdjustFrame's stores, for the
+ * owner's one record per shown page (savage_streams.h PRI_STREAM_FBUF_ADDR0
+ * 0x81c0, PRI_STREAM_FBUF_ADDR1 0x81c4). Diagnostic: nothing is decided on
+ * the values, and a failed read leaves the DDX active. */
+int savage_ddx_scanout_read(struct savage_ddx *d, uint32_t address[2])
+{
+    int e=active(d);if (e) return e;
+    SavagePtr psav=&d->sav;
+    address[0]=INREG32(PRI_STREAM_FBUF_ADDR0);
+    address[1]=INREG32(PRI_STREAM_FBUF_ADDR1);
+    e=d->error;d->error=0;
+    return e;
 }
 /* fx-hlplay round 5: also after a transport error. port_write drops every
  * register write once d->error holds the entry's first error (the X server

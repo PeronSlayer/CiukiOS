@@ -111,7 +111,10 @@ int main(int argc, char **argv)
     struct app *a = calloc(1, sizeof(*a));
     if (!a) return 1;
     a->test = test;
-    if (du_window_open(&a->window, &a->ui, channel, STUI_W, STUI_H, _("Scheduled Tasks"))) {
+    /* fx-resize: the folder is resizable (its default size the minimum track size); the Maintenance Wizard that
+     * Welcome opens is a fixed wizard dialog, as on Windows 98. */
+    if (maintenance ? du_window_open(&a->window, &a->ui, channel, STUI_W, STUI_H, _("Scheduled Tasks"))
+                    : du_window_open_resizable(&a->window, &a->ui, channel, STUI_W, STUI_H, _("Scheduled Tasks"), STUI_W, STUI_H)) {
         fprintf(stderr, "schedtask: desktop connection failed: %s\n", strerror(errno)); free(a); return 1;
     }
     a->host = (struct stui_host){ .ctx = a, .now_minutes = now_minutes, .load = load, .save = save,

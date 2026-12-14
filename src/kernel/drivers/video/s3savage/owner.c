@@ -13,9 +13,12 @@
 #include "savage2d.h"
 #include "savage_family.h"
 #include "engine_ddx.h"
+#include "bci_wc.h"
 #include <ciuki/display_driver.h>
 #include <ciuki/task.h>
+#include <ciuki/hw_delay.h>
 #include <ciuki/timing.h>
+#include <ciuki/tsc_scale.h>
 #include <ciuki/registry_value.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/blackbox.h>
@@ -88,6 +91,17 @@ extern int savage3d_owner_stop(struct savage2d *) __attribute__((weak));
 /* fx-q3exit round 2: the attempt ENDs the 3D owner's Mesa close owed while it
  * ran inside the accelerator stop (savage3d_owner.c attempt_end_owed). */
 extern int savage3d_attempt_owed(struct vfs *, bool shutdown) __attribute__((weak));
+/* fx-modeset: platform.c (the same module), weak for the fixtures that link
+ * the owner alone: whether the published native lease shown on `fb` will be
+ * restored by the provider's own LeaveVT at its end. */
+extern bool savage_display_lease_restores(const struct fb_device *) __attribute__((weak));
+/* fx-modeset round 3 (N1): drivers/fbdev.c (<ciuki/fbdev.h>), weak for the
+ * fixtures that link the owner without fbdev (no answer: no handover). */
+#pragma weak fbdev_change_stopping
+/* fx-modeset round 2 (F4): a handover stop left this engine to the
+ * provider's LeaveVT (its SavageGEReset); until that LeaveVT is confirmed
+ * (savage2d_lease_end), the next attach resets the engine first. */
+static bool handover_reset_owed;
 static bool recover_pending;
 static unsigned recoveries;
 /* fx-t29: the next activation re-initialises an engine whose 3D unit only
@@ -106,6 +120,7 @@ static void init_record(const char *, uint32_t, unsigned, uint32_t, uint32_t);
 static void init_failure_readback(struct savage2d *);
 static void relinquish_access(void);
 static void runtime_fault(struct savage2d *);
+static void bciwc_contain(struct savage2d *, const char *);
 static bool lockup_fallback(const struct savage2d *);
 static bool raw_observed(const struct savage2d *);
 static void note_used(void);
@@ -150,11 +165,16 @@ static bool idle_status(struct savage2d *s, uint32_t value) { return savage2d_st
  * deadline as before (render3d_hang). */
 #define RENDER3D_WAIT_US 500000u
 #define RENDER3D_POLLS (RENDER3D_WAIT_US / POLL_US + 1u)
-struct bci_budget { uint64_t start, last, max_gap, deadline, yield_after; unsigned reads; bool untimed; };
-/* Untimed waits: past WAIT_US of the window, yield every SLICE_US. */
+struct bci_budget { uint64_t start, last, max_gap, deadline, yield_after; unsigned reads; bool untimed;
+    /* fx-q3submit: nowait = a FIFO credit read without room returns at once
+     * (blocked set, -EAGAIN, no wait counted) instead of waiting; wrote =
+     * the words fifo_send_budget has written under this budget. */
+    bool nowait, blocked; unsigned wrote; };
+/* fx-kstall: runtime waits yield from the first SLICE_US, including when
+ * sleeping is unavailable/refused. No 20 ms grace in a kernel CPU hold. */
 static void stream_yield_slice(struct savage2d *s, const struct bci_budget *budget, uint64_t now, uint64_t *last)
 {
-    if (!budget || !budget->untimed || !s->stream_yield || now < budget->yield_after || now - *last < SLICE_US) return;
+    if (!budget || !budget->untimed || !s->stream_yield || now - *last < SLICE_US) return;
     s->stream.yields++;
     s->stream_yield(s->stream_yield_arg);
     *last = s->io.now_us(s->io.ctx);
@@ -208,6 +228,11 @@ static void stream_yield_slice(struct savage2d *s, const struct bci_budget *budg
  *     after a sleep is a starved sleep, charged with the sleep's length
  *     (an upper bound). Records: [3d] feed (savage3d_owner.c). */
 #define FEED_TICK_US 1000u        /* one scheduler tick until a sleep is measured */
+/* fx-kstall supersedes the completion part of the feed rule above: after
+ * 500 us a fence/final idle sleeps even without queued words or a measured
+ * drain rate. FIFO-credit waits retain the feed rule and immediate credit.
+ * The following status read still audits sleeps; completing during a sleep
+ * is expected and can now increment starved_sleeps (at most one tick). */
 #define FEED_RATE_WINDOW_US 1000000u
 #define FEED_SAMPLE_US 500u       /* drain-rate samples span at least half a tick */
 #define FEED_ENGINE_BITS(s) ((s)->idle_mask & ~0x0001ffffu)
@@ -431,7 +456,11 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
             uint64_t now = s->io.now_us(s->io.ctx), elapsed = now - start;
             /* A stream wait is bounded by its window's shared deadline. */
             bool over = untimed ? now >= budget->deadline : elapsed >= bound;
-            if (over && !untimed) break;
+            /* fx-savprobe: a timed wait also ends on one last read taken
+             * after its bound, never on the clock alone: time taken from
+             * this loop between two reads (an interrupt, an SMI) is not
+             * the engine's, and upstream decides a timeout on a status
+             * read (Linux v6.1 savage_bci.c wait loops; X.Org WaitIdle). */
             final = over; /* paced, then one last read */
             if (sliced && now - slice >= SLICE_US) {
                 /* The engine runs on; the next read follows the usual pacing. */
@@ -441,11 +470,11 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
             }
             stream_yield_slice(s, budget, now, &yielded);
             uint32_t delay = interval;
-            uint64_t left = untimed ? deadline_left(budget, now) : bound - elapsed;
+            uint64_t left = untimed ? deadline_left(budget, now) : elapsed < bound ? bound - elapsed : 0;
             if (!final && delay > left) delay = (uint32_t)left;
-            /* fx-savageagp: a runtime idle wait sleeps only while the words
-             * the last read still found queued cover two ticks. */
-            if (!final && may_sleep && feed_covers_sleep(s, s->last_raw & s->fifo_mask) &&
+            /* fx-kstall: completion waits give up the CPU after a short
+             * spin even when the FIFO is empty (raster work can remain). */
+            if (!final && may_sleep && elapsed >= SLICE_US / 2u &&
                 wait_sleep(s, &s->idle_sleeps))
                 yielded = s->io.now_us(s->io.ctx);
             else if (s->io.delay_us(s->io.ctx, delay)) { s->reason = "delay_failed"; break; }
@@ -510,6 +539,7 @@ static int fault(struct savage2d *s)
          * This buffers reads: no serial output or yield inside a probe. */
         if (initializing) init_failure_readback(s);
         s->quarantined = true; s->active = false; s->timeouts++;
+        bciwc_contain(s, s->render3d_hang ? "runtime_hang" : "runtime_fault");   /* fx-bciwc round 2 */
         /* Cursor is not an engine writer; hide it without touching scanout.
          * Never reset/re-enable or release an engine with unproven idle. */
         if (s->ddx) (void)savage_ddx_cursor_quiesce(s->ddx);
@@ -763,7 +793,13 @@ static bool stream_notice(struct savage2d *s, unsigned flush_ms, const char *fmt
 static int render3d_hang(struct savage2d *s)
 {
     if (s->quarantined) return -EIO;
+    bciwc_contain(s, "runtime_hang");   /* fx-bciwc round 2: before the reset and the state replay */
+    /* fx-q3submit: words that never reached the engine are dropped with the
+     * hung stream; like the ring's tickets after a reset, theirs never
+     * complete (the 3D owner ends the client). */
+    drm_submitq_discard(&s->defer); s->defer_blocked=false;
     s->render3d_hang = true; s->render3d_reset = false; s->ge_idle = false;
+    s->hang_shadow=s->shadow_on;
     /* The failing wait's own last read, not the retained completed status. */
     s->hang_status = s->last_raw ? s->last_raw : s->status;
     s->hang_first = s->render3d_first; s->hang_end = s->render3d_end;
@@ -805,12 +841,17 @@ static int render3d_hang(struct savage2d *s)
             s->drm_visible > s->drm_done ? 1u : 0u))
         s->hang_notices++;
     int e = -ENODEV;
+    s->reset3d_done=false; s->reset3d_error=-ENODEV; s->reset3d_step="ddx_unavailable";
+    s->reset_cr66_before=s->reset_cr66_after=0;
     if (s->touched && s->io.read_port && s->io.write_port) {
         s->reason = 0;
         /* H2: the raw status at every step, for the next T23 log. */
         s->reset_raw[0] = s->hang_status; s->reset_raw[1] = s->reset_raw[2] = s->reset_raw[3] = 0;
-        s->reset3d_done = false; s->reset3d_error = 0;
+        s->reset_cr66_before=port_cr_read(s,0x66);
+        s->reset3d_step="upstream_ge_cr66";
         e = reset_engine(s);
+        s->reset3d_done=!e;
+        s->reset_cr66_after=port_cr_read(s,0x66);
         if (!e) s->reset_raw[1] = status_raw(s);
         /* Do not add a second independent 3D reset around the DDX. */
         int e3d=e;
@@ -826,6 +867,7 @@ static int render3d_hang(struct savage2d *s)
         if (!e && s->render3d_restore) (void)s->render3d_restore(s->render3d_restore_ctx);
     }
     s->hang_reset_error = e;
+    s->reset3d_error=e;
     s->render3d_reset = !e;
     s->reason = why;
     s->render3d_fault = true;
@@ -859,7 +901,27 @@ static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n
         s->io.write32(s->io.ctx, SAVAGE_BCI + (n + 1) * 4, BCI_EVENT | s->event_tag);
     }
     /* UC read flushes posted command writes before observing completion. */
-    int err = wait_idle(s);
+    int err;
+    if (render3d) {
+        /* fx-savprobe: a 3D packet's completion is waited for like a 3D
+         * stream's (the block comment at RENDER3D_WAIT_US: upstream bounds
+         * a 3D wait by seconds, Linux v6.1 savage_bci.c
+         * SAVAGE_DEFAULT_USEC_TIMEOUT 1 s and SAVAGE_EVENT_USEC_TIMEOUT
+         * 5 s, never by the 20 ms of one 2D fill): one deadline of
+         * RENDER3D_WAIT_US and a last read after it. An engine that is
+         * still drawing after 20 ms (a clear right after a mode change, a
+         * triangle while the 2D engine finishes the desktop's fill) is
+         * working, not hung; one that never completes is contained by
+         * render3d_hang as before. No yield or sleep: the caller holds
+         * the presenter across this global-state transition. */
+        uint64_t start = s->io.now_us(s->io.ctx), last = s->stream.last_read_us;
+        void (*yield)(void *) = s->stream_yield;
+        int (*sleep)(void *) = s->stream_sleep;
+        s->stream_yield = 0; s->stream_sleep = 0; s->stream.last_read_us = 0;
+        struct bci_budget budget = {.untimed = true, .deadline = start + RENDER3D_WAIT_US, .yield_after = start + WAIT_US};
+        err = wait_idle_budget(s, &budget);
+        s->stream_yield = yield; s->stream_sleep = sleep; s->stream.last_read_us = last;
+    } else err = wait_idle(s);
     if (event && initializing)
         init_record("event", savage_family_event_reg(s->chip), 32, s->event_tag, s->event_status);
     if (err) return render3d ? render3d_hang(s) : fault(s);
@@ -986,6 +1048,7 @@ static int fifo_space_shadow(struct savage2d *s, unsigned need, struct bci_budge
             return 0;
         }
         fifo_free = 0;
+        if (budget && budget->nowait) { budget->blocked = true; return -EAGAIN; }   /* fx-q3submit */
         s->fifo_waits++;                 /* a read without room, as the MMIO wait counts */
         if (!waited) s->shadow_waits++;  /* one credit wait answered from the page */
         waited = true;
@@ -996,10 +1059,46 @@ failed:
     if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx) - start);
     return -EIO;
 }
+/* fx-q3cpu3 (docs/validation/fx-q3cpu3.md): the credit of a feed that does
+ * not wait (bci_budget.nowait: the deferred queue's hand-overs and the
+ * direct feed in front of it).
+ *
+ * Upstream has two FIFO rules. savage_bci_wait_fifo_shadow (Linux v6.1.100
+ * savage_bci.c 53-79) admits a faked-DMA page whenever status word 0 of the
+ * page is below bci_threshold_hi; the chip rewrites that word only when the
+ * queue crosses a threshold, so the rule never learns how much room there
+ * is and writes its page on a word that may be a threshold crossing old.
+ * savage_bci_wait_fifo_s4 (103-123) and X's WaitQueue4 (xf86-video-savage
+ * 2.3.9 savage_driver.c 501-516) read MM48C60 and admit n words at
+ * used <= cob_size + 32 - n. A waiting caller may use either: it has
+ * nothing else to do. The feed that does not wait exists to hand the CPU
+ * back to the game, and on the trial machine its words were the slow ones:
+ * about 55 ns a word written in front of an empty queue, about 100 ns a
+ * word handed over from the queue, rising with the engine's busy share
+ * (upd13k, boot 131). The chip holds the bus when it cannot take a word
+ * (X's pci_retry option relies on that: WaitQueue4 returns at once without
+ * NoPCIRetry), so a word sent without room costs the engine's time for an
+ * entry, not the bus's.
+ *
+ * So this feed writes only what the exact count proves, and the rest stays
+ * queued:
+ *   - one MM48C60 read gives the used entries; the room is counted down by
+ *     the words written since (only this CPU adds words), so no word is
+ *     written on an old observation and a new read is needed only when the
+ *     counted room is gone;
+ *   - with the status page on, the room ends at bci_threshold_hi, the
+ *     bound of the page rule, so no word is written that either upstream
+ *     rule would refuse (the 2560 entries above it stay free);
+ *   - a burst is admitted whole (the faked-DMA page, or the rest of the
+ *     batch when shorter), as BEGIN_BCI(n) admits n: a queue at its bound
+ *     is not fed entry by entry at the engine's pace.
+ * Waiting callers keep the page rule unchanged. */
+static bool feed_nowait(const struct bci_budget *budget) { return budget && budget->nowait; }
 static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budget)
 {
     if (fifo_free >= need) return 0;
-    if (s->shadow_on) return fifo_space_shadow(s, need, budget);
+    const bool nowait = feed_nowait(budget);
+    if (s->shadow_on && !nowait) return fifo_space_shadow(s, need, budget);
     uint64_t start = s->io.now_us(s->io.ctx), slice = start, yielded = start;
     bool sliced = s->pause && !initializing && !probing;
     const bool untimed = final_observation(budget);
@@ -1024,10 +1123,13 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
         /* Busy reads keep the completion wait's pacing; a queue that covers
          * two ticks of engine work sleeps (fx-q3disp, fx-savageagp). */
         if (i && sleeping && !final && wait_sleep(s, &s->fifo_sleeps)) yielded = s->io.now_us(s->io.ctx);
-        else if ((i || fifo_busy) && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; goto failed; }
+        /* fx-q3cpu3: the read of a feed that does not wait is paced by the
+         * burst written before it, not by a delay in the caller. */
+        else if ((i || fifo_busy) && !nowait && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; goto failed; }
         if (!budget_read(s,budget)) goto failed;
         uint32_t status = s->io.read32(s->io.ctx, s->status_reg);
         s->mmio_reads++;
+        if (nowait) s->exact_reads++;
         s->last_raw = status;
         if (status == UINT32_MAX) { s->reason = "dead_mmio"; goto failed; }
         uint32_t used = status & s->fifo_mask;
@@ -1039,6 +1141,9 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
         fifo_busy = used != 0;
         const unsigned capacity = BCI_FIFO_WORDS + s->cob_entries;
         fifo_free = used < capacity ? capacity - used : 0;
+        /* fx-q3cpu3: with the status page on, the non-waiting feed stops
+         * at the page rule's bound. */
+        if (nowait && s->shadow_on) fifo_free = used < s->shadow_hi ? s->shadow_hi - used : 0;
         /* fx-savageagp: Linux savage_bci_wait_fifo_s4 returns as soon as
          * the words fit (used <= cob_size + 32 - n); the fx-q3disp
          * low-water mark (refill only from half) is gone. */
@@ -1046,6 +1151,7 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
             if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx)-start);
             return 0;
         }
+        if (nowait) { s->exact_blocked++; budget->blocked = true; return -EAGAIN; }   /* fx-q3submit */
         s->fifo_waits++;
         waited=true;
         sleeping = may_sleep && feed_covers_sleep(s, used);
@@ -1056,6 +1162,32 @@ failed:
     if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx)-start);
     return -EIO;
 }
+/* fx-q3cpu3: what a BCI store costs, measured where it is written. Bursts
+ * of STORE_SAMPLE_WORDS or more are timed (two clock reads a burst) and
+ * counted apart for the direct feed, for the deferred queue's hand-overs
+ * that do not wait and for those that wait: a burst at 100 ns a word or
+ * more is slow (about twice the cost of a word in front of an empty queue
+ * on the trial machine), at 400 ns or more stalled (the engine's pace for
+ * an entry, or the writer preempted at the loop's safe point: the classes
+ * are preempted alike, so the difference between them is the bus).
+ * Evidence for [3d] store (savage3d_owner.c); nothing is decided from it. */
+#define STORE_SAMPLE_WORDS 256u
+#define STORE_SLOW_NS 100u
+#define STORE_STALLED_NS 400u
+static unsigned store_class;   /* SAVAGE_STORE_*: where the burst comes from */
+static void store_sample(struct savage2d *s, unsigned words, uint64_t us)
+{
+    struct savage_store_stats *t = &s->store[store_class];
+    t->words += words; t->us += us; t->bursts++;
+    if (us > t->max_us) t->max_us = us;
+    if (us * 1000u >= (uint64_t)words * STORE_STALLED_NS) t->stalled++;
+    else if (us * 1000u >= (uint64_t)words * STORE_SLOW_NS) t->slow++;
+}
+/* fx-bciwc: the feed's words take the write-combining path once this
+ * machine qualified (state 1) or during the qualification's own WC bursts,
+ * while the alias is mapped. */
+static bool bciwc_use(const struct savage2d *s)
+{ return (s->bciwc.state > 0 || s->bciwc.testing) && s->bciwc.mapped && s->bciwc.write; }
 /* Chunked BCI writes, each chunk from the window start like every packet
  * here (X.Org rewinds with BCI_RESET, savage_bci.h:48; the queue does not
  * decode the offset). */
@@ -1063,13 +1195,29 @@ static int fifo_send_budget(struct savage2d *s, const uint32_t *words, unsigned 
                             struct bci_budget *budget)
 {
     while (n) {
-        /* As many entries as the last read proved free, at least one. */
-        if (budget_expired(s,budget) || fifo_space(s,1,budget)) return -EIO;
-        unsigned chunk = n < fifo_free ? n : fifo_free;
+        /* As many entries as the last read proved free, at least one.
+         * fx-q3cpu3: a feed that does not wait asks for its whole burst
+         * (fifo_space), a page or the rest of the words. */
         const unsigned page = s->cob_entries ? DMA_PAGE_WORDS : FIFO_CHUNK;
+        const unsigned need = feed_nowait(budget) ? (n < page ? n : page) : 1u;
+        if (budget_expired(s,budget) || fifo_space(s,need,budget)) return -EIO;
+        unsigned chunk = n < fifo_free ? n : fifo_free;
         if (chunk > page) chunk = page;
-        for (unsigned i = 0; i < chunk; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
+        const bool timed = chunk >= STORE_SAMPLE_WORDS;
+        const uint64_t before = timed ? s->io.now_us(s->io.ctx) : 0;
+        /* fx-bciwc: on a machine that passed the word-order qualification
+         * the whole buffer lines of the chunk go through the write-combining
+         * alias (bci_wc.h); nothing is left in a WC buffer when the call
+         * returns, so the credit read, the fence and every wait below and
+         * in the callers see the engine with all these words. */
+        unsigned combined = 0;
+        if (bciwc_use(s)) combined = s->bciwc.write(s->io.ctx, words, chunk);
+        else if (s->io.write_bci) s->io.write_bci(s->io.ctx, words, chunk);
+        else for (unsigned i = 0; i < chunk; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
+        s->bciwc.wc_words += combined; s->bciwc.uc_words += chunk - combined; s->bciwc.wc_total += combined;
+        if (timed) store_sample(s, chunk, s->io.now_us(s->io.ctx) - before);
         fifo_free -= chunk; words += chunk; n -= chunk;
+        if (budget) budget->wrote += chunk;
         feed_wrote(chunk);
     }
     return 0;
@@ -1125,7 +1273,10 @@ static unsigned mesa_packet_size(const struct savage2d *s,const uint32_t *w,unsi
     if(w[0]==0x960400e2u && left>=9 && w[5]==0x4bcc0900u) return 9;
     return mesa_packet_words_chip(w[0],s && savage_family_s3d(s->chip));
 }
-static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa,bool setup_mask)
+/* fx-bciwc: span = the validated packets handed to the FIFO as one span of
+ * words (as the deferred queue hands over its spans) instead of packet by
+ * packet, never cut by the window: the qualification's bursts. */
+static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa,bool setup_mask,bool span)
 {
     if (consumed) *consumed=0;
     /* Only validated triangle-list packets may enter this stream. Validate
@@ -1170,7 +1321,7 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
             /* The window is a submission limit checked between commands
              * only; the first command always goes (progress per window). */
             if (at && window_closed(s,&window)) { s->stream.closed=true; break; }
-            unsigned size=mesa ? mesa_packet_size(s,words+at,n-at) : words[at]==0x800300c8u ? 22 : 28;
+            unsigned size=span ? n : mesa ? mesa_packet_size(s,words+at,n-at) : words[at]==0x800300c8u ? 22 : 28;
             struct bci_budget command={.start=s->io.now_us(s->io.ctx),.untimed=true,.deadline=deadline,.yield_after=yield_after};
             e=fifo_send_budget(s,words+at,size,&command);
             stream_merge(s,&command);
@@ -1199,11 +1350,182 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
     s->pause=pause; return e;
 }
 int savage2d_render3d_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
-{ return render3d_stream(s,p,n,done,false,false); }
+{ return render3d_stream(s,p,n,done,false,false,false); }
 int savage2d_drm_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
-{ return render3d_stream(s,p,n,done,true,true); }
+{ return render3d_stream(s,p,n,done,true,true,false); }
 int savage2d_drm_continue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
-{ return render3d_stream(s,p,n,done,true,false); }
+{ return render3d_stream(s,p,n,done,true,false,false); }
+/* fx-bciwc (owner decision 2026-12-06 11:25; docs/validation/fx-bciwc.md;
+ * a deviation from upstream, listed in docs/validation/fx-mesasavage.md):
+ * the word-order qualification of the write-combining BCI path, run once a
+ * boot by the 3D owner inside its qualification (savage3d_owner.c
+ * bciwc_step) before any client's words can take that path.
+ *
+ * The test is functional (driver rule 1): bursts of Mesa's clear, the
+ * rectangle fill to an explicit destination of Linux v6.1.100
+ * savage_state.c savage_dispatch_clear (0x4bcc8c00, offset, descriptor,
+ * colour, X_Y, W_H: six words), into one row the caller owns. Command i of
+ * a burst of n fills the pixels [i, n) with colour i, so the row reads
+ * colour(x) at every x only if every command ran, complete, after all the
+ * commands before it: two commands exchanged leave the earlier colour on a
+ * pixel, a command whose words arrived mixed draws something else or stops
+ * the engine. Six-word commands in eight- or sixteen-word buffer lines put
+ * the line boundaries at every position inside a command. Each burst goes
+ * to the FIFO as one span through the production feed (fifo_send_budget,
+ * the store of bci_wc.h), is fenced (WAIT, event tag) and proven complete
+ * like any stream, then read back. Sizes: from three lines to more than a
+ * faked-DMA page (two chunks, the second with an uncached tail).
+ *
+ * Round 0 sends the bursts through the uncached path: if the row is wrong
+ * there, the test does not hold on this chip and the write-combining path
+ * stays off without a word having been combined (reason=control). Then
+ * BCIWC_ROUNDS rounds through the alias, smallest bursts first, stopped at
+ * the first burst with a wrong pixel (reason=word_order) or at an engine
+ * that did not complete (reason=timeout: render3d_hang contained it, the
+ * error is returned and the caller withdraws 3D as for any hang). The
+ * colours are 16-bit values (0x0000ssii): read as a size they have no rows,
+ * read as a position they are in row 0.
+ *
+ * The test leaves the engine as it found it: the write mask and the PBD/SBD
+ * descriptors are read before the first burst and given back after the
+ * last with the packet every 3D job uses (savage2d_drm_restore).
+ *
+ * Returns 0 with bciwc.state decided (1 on, -1 off, reason), -EBUSY with
+ * nothing decided (work in flight), or the engine's fault. */
+#define BCIWC_ROUNDS 6u
+#define BCIWC_MAX_COMMANDS 255u
+static uint32_t bciwc_words[BCIWC_MAX_COMMANDS * 6u];
+static uint32_t bciwc_colour(unsigned seed, unsigned i) { return ((seed & 255u) << 8) | ((i * 37u + seed) & 255u); }
+static int bciwc_off(struct savage2d *s, const char *reason)
+{
+    if (s->bciwc.mapped && s->bciwc.map) (void)s->bciwc.map(s->io.ctx, false, 0);
+    s->bciwc.mapped = false; s->bciwc.testing = false;
+    s->bciwc.state = -1; s->bciwc.reason = reason;
+    return 0;
+}
+/* Round 2 (review F6): a qualification that refuses the path also gives
+ * back what the mapping took (the device MTRR pair of the MTRR method). */
+static int bciwc_refuse(struct savage2d *s, const char *reason)
+{
+    (void)bciwc_off(s, reason);
+    if (s->bciwc.release) s->bciwc.release(s->io.ctx);
+    return 0;
+}
+/* Round 2 (review F3, driver rule 1: contain real faults): a hang or an
+ * engine fault on a machine whose words went write-combined this boot
+ * switches the feed to the uncached path for the rest of the boot, before
+ * the reset and the replay of the shared state. The 3D owner keeps the
+ * durable attempt it holds open while the path is on, so the next boots run
+ * uncached (reason=previous_attempt) until bciwc=1; the record says so
+ * (bciwc_fault_record, outside the presenter). Whether the write-combined
+ * words caused it is not known: every such fault counts. The device MTRR
+ * pair is given back later, outside the hang path (savage3d_owner.c). */
+static void bciwc_contain(struct savage2d *s, const char *why)
+{
+    if (s->bciwc.state <= 0 || !s->bciwc.wc_total) return;
+    (void)bciwc_off(s, why);
+    s->bciwc.fault = why;
+}
+/* The boot switch: "bciwc=0" forces the uncached path (-1), "bciwc=1" asks
+ * for the qualification again although an earlier attempt's marker is
+ * retained (1); 0 without either. */
+int savage2d_bciwc_switch(void)
+{
+    const char *o = bootinfo_get()->options;
+    const unsigned size = sizeof(bootinfo_get()->options);
+    for (unsigned i = 0; i < size && o[i];) {
+        unsigned start = i;
+        while (i < size && o[i] && o[i] != ' ' && o[i] != '\r' && o[i] != '\n') i++;
+        if (i - start == 7 && !memcmp(o + start, "bciwc=", 6) && (o[start + 6] == '0' || o[start + 6] == '1'))
+            return o[start + 6] == '0' ? -1 : 1;
+        if (i < size && o[i]) i++;
+    }
+    return 0;
+}
+int savage2d_bciwc_qualify(struct savage2d *s, const struct savage_bciwc_target *t)
+{
+    if (!s || !t || !t->read || t->width < 16u || (t->bd & 0x00ff0000u) != 0x00200000u) return -EINVAL;
+    struct savage_bciwc *b = &s->bciwc;
+    if (b->state) return 0;   /* decided for the boot */
+    b->method = BCI_WC_NONE; b->line_words = 0;
+    b->bursts = b->mismatches = b->control_bursts = 0; b->test_us = b->test_words = 0;
+    if (savage2d_bciwc_switch() < 0) return bciwc_refuse(s, "switch_off");
+    if (!s->bciwc.map || !s->bciwc.write) return bciwc_refuse(s, "no_transport");
+    if (!s->active || s->quarantined) return -EIO;
+    if (!s->render3d_qualified || !savage_family_dri(s->chip)) return -EOPNOTSUPP;
+    if (!s->cpu_safe || s->event_pending || s->drm_count || drm_submitq_pending(&s->defer)) return -EBUSY;
+    unsigned line = 0;
+    int method = s->bciwc.map(s->io.ctx, true, &line);
+    b->line_words = line;
+    /* Round 2 (review F6): the mapping refuses an unknown line itself. */
+    if (method <= 0)
+        return bciwc_refuse(s, method < 0 ? "map_failed" : line != 8u && line != 16u ? "wc_line" : "no_wc_mapping");
+    b->mapped = true; b->method = method;
+    if (line != 8u && line != 16u) return bciwc_refuse(s, "wc_line");
+    static const uint16_t sizes[] = {4, 12, 20, 44, 84, 170, 171, BCIWC_MAX_COMMANDS};
+    /* The bursts load the write mask and the PBD (their explicit
+     * destination): the shared 2D state every 3D job reads first and gives
+     * back (savage3d.c save_state, mesa_restore_state; halfword readback). */
+    const uint32_t saved_mask = read_2d(s, 0x8128);
+    uint32_t saved_bitmap[4];
+    for (unsigned i = 0; i < 4; i++) saved_bitmap[i] = read_2d(s, 0x8170 + i * 4);
+    const uint64_t start = s->io.now_us(s->io.ctx);
+    const char *reason = 0;
+    int e = 0;
+    bool combined = false;
+    for (unsigned round = 0; round <= BCIWC_ROUNDS && !e && !reason; round++) {
+        unsigned last = 0;
+        combined = round != 0;
+        for (unsigned k = 0; k < ARRAY_SIZE(sizes) && !e && !reason; k++) {
+            unsigned n = sizes[k] < t->width ? sizes[k] : t->width;
+            if (n == last) break;   /* the row is narrower than the remaining sizes */
+            last = n;
+            const unsigned seed = round * ARRAY_SIZE(sizes) + k + 1u;
+            for (unsigned i = 0; i < n; i++) {
+                uint32_t *w = bciwc_words + i * 6u;
+                w[0] = 0x4bcc8c00u; w[1] = t->base; w[2] = t->bd; w[3] = bciwc_colour(seed, i);
+                w[4] = i; w[5] = (1u << 16) | (n - i);
+            }
+            unsigned done = 0;
+            b->testing = round != 0;
+            e = render3d_stream(s, bciwc_words, n * 6u, &done, true, true, true);
+            b->testing = false;
+            if (e) break;
+            unsigned wrong = 0;
+            for (unsigned x = 0; x < n; x++)
+                if ((t->read(t->ctx, x) & 0x00ffffffu) != bciwc_colour(seed, x)) wrong++;
+            if (!round) { b->control_bursts++; if (wrong) reason = "control"; }
+            else { b->bursts++; b->test_words += n * 6u; b->mismatches += wrong; if (wrong) reason = "word_order"; }
+        }
+    }
+    b->test_us = s->io.now_us(s->io.ctx) - start;
+    if (e) {
+        /* The engine did not complete a burst (render3d_hang ran). During
+         * the control round the write-combining path is not the cause. */
+        (void)bciwc_refuse(s, combined ? "timeout" : "control_engine");
+        return e;
+    }
+    /* Give the shared state back with the jobs' own packet (uncached,
+     * completion proven); an engine that does not take it has faulted. */
+    e = sync_engine(s);
+    if (!e) e = savage2d_drm_restore(s, saved_mask, saved_bitmap);
+    if (e) { (void)bciwc_refuse(s, "restore"); return e; }
+    if (reason) return bciwc_refuse(s, reason);
+    b->state = 1; b->reason = "pass";
+    return 0;
+}
+/* The register mapping went (a stop) or came back (an activation): the
+ * alias goes and comes with it; a machine that qualified stays qualified. */
+static void bciwc_registers(struct savage2d *s, bool live)
+{
+    if (!s->bciwc.map) return;
+    if (!live) { if (s->bciwc.mapped) (void)s->bciwc.map(s->io.ctx, false, 0); s->bciwc.mapped = false; return; }
+    if (s->bciwc.state <= 0 || s->bciwc.mapped) return;
+    unsigned line = 0;
+    int method = s->bciwc.map(s->io.ctx, true, &line);
+    if (method == s->bciwc.method && line == s->bciwc.line_words) s->bciwc.mapped = true;
+    else if (method > 0) (void)s->bciwc.map(s->io.ctx, false, 0);
+}
 /* The retained Mesa owner is the only writer of these tags. A tag proves
  * its ordered prefix (WAIT both engines precedes it), never later work.
  * Do not use Linux's BIOS-zero shortcut: a reset invalidates our tickets. */
@@ -1220,7 +1542,17 @@ static uint32_t drm_event_word(struct savage2d *s)
     s->mmio_reads++;
     return s->io.read32(s->io.ctx,savage_family_event_reg(s->chip));
 }
-int savage2d_drm_poll(struct savage2d *s)
+static int defer_drain(struct savage2d *,int,uint64_t,unsigned,const uint32_t *);
+enum { DEFER_NOWAIT, DEFER_ALL, DEFER_TICKET, DEFER_ROOM };
+/* fx-q3submit: the ticket's fence still waits in the deferred queue (the
+ * queue's fences hold the newest tickets, drm_tail downwards). */
+static bool drm_unwritten(const struct savage2d *s,uint64_t ticket)
+{
+    const unsigned fences=drm_submitq_fences(&s->defer);
+    return fences && ticket>s->drm_tail-fences;
+}
+/* The ring alone: observed events retire tickets, the oldest batch's bound. */
+static int drm_poll_ring(struct savage2d *s)
 {
     if (!s || !s->active || s->quarantined) return -EIO;
     if (!s->drm_count) return 0;
@@ -1228,7 +1560,15 @@ int savage2d_drm_poll(struct savage2d *s)
     s->event_status=raw;
     if (raw==UINT32_MAX) { s->reason="dead_event_mmio"; return render3d_hang(s); }
     uint16_t tag=(uint16_t)raw;
-    if (tag!=s->drm_observed) {
+    /* Linux savage_bci_wait_event_{reg,shadow}: an observation older than
+     * the requested event means keep waiting, including across ffff -> 1.
+     * A stale status read must not reset a busy, working engine. The ring
+     * spans at most 64 tags; an exact issued tag still proves retirement.
+     * Zero is not a BIOS idle proof while this owner has work in flight. */
+    uint16_t oldest=s->drm_ring[s->drm_head].tag;
+    bool older=tag && (uint16_t)(tag-oldest)>0x7fffu;
+    if (tag!=s->drm_observed && older) s->drm_stale_events++;
+    if (tag!=s->drm_observed && !older) {
         unsigned i;
         for (i=0;i<s->drm_count;i++)
             if (s->drm_ring[(s->drm_head+i)%SAVAGE_DRM_RING].tag==tag) break;
@@ -1249,7 +1589,7 @@ int savage2d_drm_poll(struct savage2d *s)
             if (s->drm_ring[s->drm_head].deadline<bound) s->drm_ring[s->drm_head].deadline=bound;
         }
     }
-    s->event_pending=s->drm_count!=0;
+    s->event_pending=s->drm_count!=0 || drm_submitq_pending(&s->defer);
     if (s->gpu_pending_open) gpu_ring_read(s,s->io.now_us(s->io.ctx));
     /* Even an empty ring needs strict idle before CPU access/restoration. */
     if (s->drm_count && s->io.now_us(s->io.ctx)>=s->drm_ring[s->drm_head].deadline) {
@@ -1257,7 +1597,17 @@ int savage2d_drm_poll(struct savage2d *s)
     }
     return 0;
 }
-int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
+/* fx-q3submit: every poll also hands the engine the deferred words that fit
+ * now (the display worker's poll, a wait's iterations: the engine stays fed
+ * while the caller waits for an older ticket). Never waits. */
+int savage2d_drm_poll(struct savage2d *s)
+{
+    int e=drm_poll_ring(s);
+    if (!e && drm_submitq_pending(&s->defer)) e=defer_drain(s,DEFER_NOWAIT,0,0,0);
+    return e;
+}
+/* The wait for a ticket whose fence the engine holds (!drm_unwritten). */
+static int drm_wait_written(struct savage2d *s,uint64_t ticket)
 {
     if (!s || !s->active || s->quarantined || ticket>s->drm_tail) return -EIO;
     if (ticket<=s->drm_done) return 0;
@@ -1283,16 +1633,13 @@ int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
                 s->late_notices++;
             now=s->io.now_us(s->io.ctx);
         }
-        /* fx-savageagp: the event wait sleeps a tick only while the words
-         * still queued (one status-word read; every entry ahead of and
-         * behind the awaited tag) cover two ticks of engine work, so the
-         * engine never idles because this CPU sleeps; otherwise it polls
-         * every POLL_US as Linux savage_bci_wait_event_reg does. */
+        /* Keep the status/feed audit, but completion is independent of
+         * queue occupancy: an empty FIFO can still have a busy rasterizer.
+         * After 500 us sleep a tick, regardless of drain-rate estimates. */
         if (may_sleep && s->shadow_on) {
-            /* fx-q3cpu round 5: the page's word 0 at or above threshold_hi
-             * proves threshold_lo entries queued (fifo_space_shadow). */
-            uint32_t used=s->shadow[0]&s->fifo_mask; s->shadow_reads++;
-            if (used>=s->shadow_hi && feed_covers_sleep(s,s->shadow_lo) && wait_sleep(s,&s->fence_sleeps)) {
+            /* drm_poll already read the exact event tag from the page.
+             * No queue-count read/estimate is needed to let the CPU go. */
+            if (now-start>=SLICE_US/2u && wait_sleep(s,&s->fence_sleeps)) {
                 feed_slept=false; feed_slept_us=0;
                 yielded=s->io.now_us(s->io.ctx); continue;
             }
@@ -1302,7 +1649,7 @@ int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
             if (raw!=UINT32_MAX) {
                 s->last_raw=raw; now=s->io.now_us(s->io.ctx);
                 feed_observe(s,raw,now);
-                if (feed_covers_sleep(s,raw&s->fifo_mask) && wait_sleep(s,&s->fence_sleeps)) {
+                if (now-start>=SLICE_US/2u && wait_sleep(s,&s->fence_sleeps)) {
                     yielded=s->io.now_us(s->io.ctx); continue;
                 }
             }
@@ -1314,8 +1661,198 @@ int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
     if (!e && s->drm_done<ticket) { s->reason="render3d_poll_limit"; e=render3d_hang(s); }
     return e;
 }
+/* fx-q3submit: the deferred queue (savage2d.h `defer`, ../drm/submitq.h).
+ *
+ * Upstream: Linux v6.1.100 savage_bci.c. With command DMA the ioctl copies
+ * its words into DMA pages (savage_dma_alloc 381-436), savage_dma_flush
+ * (438-520) tells the engine to fetch them and returns, and the caller
+ * waits only for a page the engine still owes (savage_dma_wait 353-378).
+ * On the SuperSavage command DMA is off (xf86-video-savage 2.3.9
+ * savage_driver.c 1598-1603: "DMA is not supported on SuperSavages"; Mesa
+ * 7.11.2 savage_xmesa.c 506-507), the pages are the faked buffer and
+ * savage_fake_dma_flush (523-558) writes them into the BCI in the caller,
+ * each behind BEGIN_BCI's savage_bci_wait_fifo_shadow (53-79). That wait is
+ * the caller's: on the trial machine about 5 ms of every Quake III frame at
+ * 1024x768 (boot 124, [3d] sleep), in which the game cannot prepare the
+ * next frame although the engine, not the CPU, is at work.
+ *
+ * Here the words the FIFO has no room for go into kernel memory, which
+ * stands for the DMA pages, and the submission returns as savage_dma_flush
+ * does. They reach the BCI later through the same fifo_send_budget (the
+ * same credit rule, page size and status source) in exactly the order
+ * upstream's flush would have written them, with the fence each batch was
+ * promised (its ticket and tag issued at acceptance, so every wait that
+ * names a ticket still means "this and everything before it"). Nothing
+ * else writes the BCI meanwhile: the retained Mesa claim is the only
+ * writer while it is active, and every path that needs the engine idle or
+ * the CPU in its memory goes through savage2d_drm_wait/_finish, which hand
+ * the queue over first with the old bounded waits.
+ *
+ * mode: DEFER_NOWAIT writes what fits and returns (a blocked FIFO for
+ * RENDER3D_WAIT_US across such calls without one word accepted is the
+ * FIFO wait's timeout: fifo_timeout, render3d_hang); DEFER_ALL until the
+ * queue is empty, DEFER_TICKET until `ticket`'s fence is written,
+ * DEFER_ROOM until `room` more words fit the queue (fx-q3net2: the words at
+ * `room_words`, which a free chunk may take as they are): these wait as the
+ * direct submission did (sleeps counted in fifo_sleeps, each slice with its
+ * own RENDER3D_WAIT_US bound, the ring's oldest ticket when all
+ * SAVAGE_DRM_RING slots are owed). 0, or the hang's error. */
+#define DEFER_SLICE_WORDS 4096u   /* one faked-DMA buffer (SAVAGE_FAKE_DMA_SIZE dwords) per bounded wait */
+#define DEFER_CHECK_US 1000u      /* the dry check's status read, at most one a tick */
+static bool defer_active(const struct savage2d *s)
+{ return drm_submitq_ready(&s->defer) && s->drm_overlap && s->stream_sleep && !initializing && !probing; }
+static uint16_t drm_next_tag(const struct savage2d *s)
+{ uint16_t tag=(uint16_t)(s->event_tag+1u); return tag ? tag : 1; }
+static uint64_t defer_checked_us;
+static int defer_drain(struct savage2d *s,int mode,uint64_t ticket,unsigned room,const uint32_t *room_words)
+{
+    struct drm_submitq *q=&s->defer;
+    static bool draining;   /* a wait inside the hand-over polls: no nested hand-over */
+    if (draining || !drm_submitq_pending(q)) return 0;
+    draining=true;
+    const bool wait=mode!=DEFER_NOWAIT;
+    uint64_t now=s->io.now_us(s->io.ctx);
+    /* Evidence for the records: words waited here while the engine had
+     * nothing left (idle engines, empty queue). One MM48C60 read, the
+     * register X's WaitQueue4 reads, at most once a tick. */
+    if (!wait && (!defer_checked_us || now-defer_checked_us>=DEFER_CHECK_US)) {
+        defer_checked_us=now;
+        uint32_t raw=s->io.read32(s->io.ctx,s->status_reg);
+        s->mmio_reads++; s->defer_checks++;
+        if (raw!=UINT32_MAX && !(raw&s->fifo_mask) && savage2d_status_idle(s,raw)) s->defer_dry++;
+    }
+    s->io.drain(s->io.ctx); fifo_free=0; fifo_busy=false;
+    int e=0; bool blocked=false; uint64_t words=0;
+    while (!e && drm_submitq_pending(q)) {
+        if (mode==DEFER_TICKET && !drm_unwritten(s,ticket)) break;
+        if (mode==DEFER_ROOM && drm_submitq_room_for(q,room_words,room)) break;
+        const struct drm_submitq_batch *b=drm_submitq_front(q);
+        now=s->io.now_us(s->io.ctx);
+        const uint64_t deadline=now+RENDER3D_WAIT_US;
+        struct bci_budget budget={.untimed=true,.deadline=deadline,.yield_after=now+WAIT_US,.nowait=!wait};
+        uint32_t n=0; const uint32_t *span=drm_submitq_span(q,&n);
+        if (n) {
+            if (n>DEFER_SLICE_WORDS) n=DEFER_SLICE_WORDS;
+            store_class=wait ? SAVAGE_STORE_QUEUE_WAIT : SAVAGE_STORE_QUEUE;
+            int sent=fifo_send_budget(s,span,n,&budget);
+            store_class=SAVAGE_STORE_DIRECT;
+            if (budget.wrote) {
+                drm_submitq_consume(q,budget.wrote); words+=budget.wrote;
+                s->drm_open=true; s->defer_blocked=false;
+            }
+            if (sent && budget.blocked) { blocked=true; break; }
+            if (sent) e=render3d_hang(s);
+            continue;
+        }
+        if (b->fence) {
+            if (s->drm_count==SAVAGE_DRM_RING) {
+                if (wait) e=drm_wait_written(s,s->drm_ring[s->drm_head].ticket);
+                else {
+                    e=drm_poll_ring(s);
+                    if (!e && s->drm_count==SAVAGE_DRM_RING) break;   /* the ring's own deadline bounds this */
+                }
+                fifo_free=0; fifo_busy=false;
+                continue;
+            }
+            /* The fence goes whole: WAIT both engines, then the tag. */
+            int space=fifo_space(s,2,&budget);
+            if (space && budget.blocked) { blocked=true; break; }
+            const uint32_t fence[]={BCI_WAIT_2D|0x00010000u,BCI_EVENT|b->tag};
+            if (space || fifo_send_budget(s,fence,2,&budget)) { e=render3d_hang(s); continue; }
+            unsigned slot=(s->drm_head+s->drm_count)%SAVAGE_DRM_RING;
+            s->drm_open=false; s->defer_blocked=false;
+            s->drm_ring[slot].tag=b->tag; s->drm_ring[slot].ticket=b->ticket;
+            s->drm_ring[slot].deadline=deadline; s->drm_count++;
+            if (s->drm_count>s->drm_high_water) s->drm_high_water=s->drm_count;
+            s->drm_ring[slot].queued_us=s->io.now_us(s->io.ctx);
+            gpu_ring_queued(s,s->drm_ring[slot].queued_us);
+        } else gpu_ring_queued(s,now);   /* the unfenced run has caught up */
+        (void)drm_submitq_pop(q);
+    }
+    if (!e) {
+        fifo_free=0; fifo_busy=false;
+        if (words) { s->defer_drained_words+=words; if (!wait) s->defer_drains++; }
+        if (blocked) {
+            now=s->io.now_us(s->io.ctx);
+            if (!s->defer_blocked) { s->defer_blocked=true; s->defer_blocked_since=now; }
+            else if (now-s->defer_blocked_since>=RENDER3D_WAIT_US) { s->reason="fifo_timeout"; e=render3d_hang(s); }
+        }
+    }
+    draining=false;
+    return e;
+}
+int savage2d_drm_defer_attach(struct savage2d *s,uint32_t *storage,uint32_t words,uint32_t chunk_words,unsigned chunks)
+{
+    if (!s || (storage && !words)) return -EINVAL;
+    /* fx-q3net2: the last chunks*chunk_words words are the emitter's lendable
+     * chunks (submitq.h drm_submitq_chunks); the ring keeps at least as many. */
+    const uint64_t lent=(uint64_t)chunk_words*chunks;
+    if (storage && chunks && (chunks<2 || chunks>DRM_SUBMITQ_CHUNKS || !chunk_words || lent*2u>words)) return -EINVAL;
+    if (storage && drm_submitq_pending(&s->defer)) return -EBUSY;
+    /* Detaching drops what still waits (a client that ends on a lost
+     * engine; after a clean close's idle proof the queue is empty). */
+    drm_submitq_init(&s->defer,storage,storage ? words-(uint32_t)lent : 0);
+    if (storage && chunks) (void)drm_submitq_chunks(&s->defer,storage+(words-(uint32_t)lent),chunk_words,chunks);
+    s->defer_blocked=false;
+    return 0;
+}
+/* fx-q3net2: the emitter's chunk of the attached queue (NULL without one):
+ * the buffer the verifier writes its next faked-DMA words into. */
+uint32_t *savage2d_drm_defer_buffer(struct savage2d *s,const uint32_t *storage)
+{ return s && storage && s->defer.capacity && s->defer.words==storage ? drm_submitq_buffer(&s->defer) : 0; }
+/* A batch accepted behind words that still wait: `fence` closes it with the
+ * next ticket and tag. The caller checked the room. */
+static int defer_accept(struct savage2d *s,const uint32_t *p,unsigned n,bool fence)
+{
+    const uint16_t tag=fence ? drm_next_tag(s) : 0;
+    if (!drm_submitq_accept(&s->defer,p,n,fence,s->drm_tail+1u,tag)) return -ENOSPC;   /* fx-q3net2: lent or copied */
+    if (fence) { s->drm_tail++; s->event_tag=tag; }
+    else s->drm_unfenced+=n;
+    s->event_pending=true; s->cpu_safe=false; s->submitted=true;
+    s->defer_returns++;
+    return 0;
+}
+/* Before a submission's own words: the older ones first. With the queue
+ * active they go without a wait and a batch that finds words still waiting
+ * joins them (*queued); a full queue is the back-pressure (the old bounded
+ * waits until the batch fits). */
+static int defer_before(struct savage2d *s,const uint32_t *p,unsigned n,bool fence,bool *queued)
+{
+    *queued=false;
+    if (!drm_submitq_pending(&s->defer)) return 0;
+    int e=defer_drain(s,defer_active(s) ? DEFER_NOWAIT : DEFER_ALL,0,0,0);
+    if (e || !drm_submitq_pending(&s->defer)) return e;
+    if (!drm_submitq_room_for(&s->defer,p,n)) {
+        s->defer_backpressure++;
+        e=defer_drain(s,DEFER_ROOM,0,n,p);
+        if (e || !drm_submitq_pending(&s->defer)) return e;
+    }
+    e=defer_accept(s,p,n,fence);
+    if (!e) *queued=true;
+    return e;
+}
+int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
+{
+    if (!s || !s->active || s->quarantined || ticket>s->drm_tail) return -EIO;
+    if (ticket<=s->drm_done) return 0;
+    /* fx-q3submit: a ticket whose fence still waits in the queue. */
+    if (drm_unwritten(s,ticket)) {
+        s->defer_backpressure++;
+        int e=defer_drain(s,DEFER_TICKET,ticket,0,0);
+        if (e) return e;
+        if (drm_unwritten(s,ticket)) return -EIO;
+    }
+    return drm_wait_written(s,ticket);
+}
 int savage2d_drm_finish(struct savage2d *s)
 {
+    if (!s || !s->active || s->quarantined) return -EIO;
+    /* fx-q3submit: unfenced words too, which no ticket names. */
+    if (drm_submitq_pending(&s->defer)) {
+        s->defer_backpressure++;
+        int drained=defer_drain(s,DEFER_ALL,0,0,0);
+        if (drained) return drained;
+    }
     int e=savage2d_drm_wait(s,s->drm_tail);
     if (e) return e;
     uint64_t start=s->io.now_us(s->io.ctx);
@@ -1353,6 +1890,16 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     if (!s->render3d_qualified || !drm_chip(s)) return -EOPNOTSUPP;
     if (s->drm_tail==UINT64_MAX) return -ENOSPC;
     if (settle_marked(s)) return -EIO;   /* fx-deskmotion2: the queued copy first */
+    /* fx-q3submit: older deferred words first; behind words that still wait
+     * this batch is accepted whole, with its ticket and tag. */
+    bool queued=false;
+    int before=defer_before(s,p,n,true,&queued);
+    if (before) return before;
+    if (queued) {
+        s->stream=(struct savage_stream_record){.stage="deferred",.total=n,.event_expected=s->event_tag};
+        *done=n; return 0;
+    }
+    const bool defer=defer_active(s);
     if (s->drm_count==SAVAGE_DRM_RING) {
         int e=savage2d_drm_wait(s,s->drm_ring[s->drm_head].ticket);
         if (e) return e;
@@ -1384,18 +1931,51 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
         const uint32_t mask[]={0x960100d7u,UINT32_MAX};
         e=fifo_send_budget(s,mask,2,&budget);
     }
+    /* fx-q3submit: from here a FIFO without room ends the direct feed: the
+     * rest of the batch (from the very word, the BCI is one stream) and its
+     * fence wait in the queue and the caller returns. Only a rest larger
+     * than the whole queue is still fed with the old waits. */
+    bool deferred=false;
+    unsigned accepted=0;   /* words of this call the queue took */
+    budget.nowait=defer;
     while (!e && at<n) {
         if (at && (window_closed(s,&window) || budget.reads>=SLICED_POLLS)) { s->stream.closed=true; break; }
         unsigned size=mesa_packet_size(s,p+at,n-at);
+        budget.wrote=0;
         e=fifo_send_budget(s,p+at,size,&budget);
+        if (!e) { at+=size; s->stream.commands++; continue; }
+        if (!budget.blocked) break;
+        const unsigned part=budget.wrote;
+        budget.blocked=false; e=0;
+        if (drm_submitq_accept(&s->defer,p+at+part,n-at-part,true,s->drm_tail+1u,tag)) {   /* fx-q3net2 */
+            at+=part; accepted=n-at; deferred=true; break;
+        }
+        budget.nowait=false;
+        e=fifo_send_budget(s,p+at+part,size-part,&budget);
         if (!e) { at+=size; s->stream.commands++; }
     }
     const uint32_t fence[]={BCI_WAIT_2D|0x00010000u,BCI_EVENT|tag};
-    if (!e) e=fifo_send_budget(s,fence,2,&budget);
+    if (!e && !deferred && budget.nowait && fifo_space(s,2,&budget)) {
+        /* The fence alone waits (never half of it). */
+        if (!budget.blocked) e=-EIO;
+        else if (drm_submitq_push(&s->defer,0,0,true,s->drm_tail+1u,tag)) deferred=true;
+        else budget.nowait=false;
+        budget.blocked=false;
+    }
+    if (!e && !deferred) e=fifo_send_budget(s,fence,2,&budget);
     fifo_free=0; fifo_busy=false;
     stream_merge(s,&budget); s->stream.words=at; s->stream.error=e;
     s->stream.us=s->io.now_us(s->io.ctx)-start;
     if (e) return render3d_hang(s);
+    if (deferred) {
+        /* The ticket is issued now; the ring slot when the fence is written
+         * (defer_drain). Words already in the engine are unfenced until then. */
+        s->drm_tail++; s->drm_open=true; s->defer_returns++;
+        s->defer_blocked=true; s->defer_blocked_since=s->io.now_us(s->io.ctx);
+        /* A window that closed before the end leaves the rest to the
+         * caller's next call, as before; only its fence waits here. */
+        s->stream.stage="deferred"; *done=at+accepted; return 0;
+    }
     unsigned slot=(s->drm_head+s->drm_count)%SAVAGE_DRM_RING;
     s->drm_open=false;   /* fx-q3cpu round 7: this fence covers the unfenced words before it */
     s->drm_ring[slot].tag=tag; s->drm_ring[slot].ticket=++s->drm_tail;
@@ -1426,6 +2006,15 @@ int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *p,unsigned n,unsi
     if (!s->active || s->quarantined) return -EIO;
     if (!s->render3d_qualified || !drm_chip(s)) return -EOPNOTSUPP;
     if (settle_marked(s)) return -EIO;
+    /* fx-q3submit: as savage2d_drm_queue, without a fence. */
+    bool queued=false;
+    int before=defer_before(s,p,n,false,&queued);
+    if (before) return before;
+    if (queued) {
+        s->stream=(struct savage_stream_record){.stage="deferred",.total=n};
+        *done=n; return 0;
+    }
+    const bool defer=defer_active(s);
     if (s->cpu_safe) {
         /* fx-q3cpu round 5: the rebase after an idle proof stays on the
          * register (the engine's own tag, not a wait); counted. */
@@ -1446,16 +2035,31 @@ int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *p,unsigned n,unsi
         const uint32_t mask[]={0x960100d7u,UINT32_MAX};
         e=fifo_send_budget(s,mask,2,&budget);
     }
+    bool deferred=false;
+    budget.nowait=defer;   /* fx-q3submit */
     while (!e && at<n) {
         if (at && (window_closed(s,&window) || budget.reads>=SLICED_POLLS)) { s->stream.closed=true; break; }
         unsigned size=mesa_packet_size(s,p+at,n-at);
+        budget.wrote=0;
         e=fifo_send_budget(s,p+at,size,&budget);
+        if (!e) { at+=size; s->stream.commands++; continue; }
+        if (!budget.blocked) break;
+        const unsigned part=budget.wrote;
+        budget.blocked=false; e=0;
+        if (drm_submitq_accept(&s->defer,p+at+part,n-at-part,false,0,0)) { at+=part; deferred=true; break; }   /* fx-q3net2 */
+        budget.nowait=false;
+        e=fifo_send_budget(s,p+at+part,size-part,&budget);
         if (!e) { at+=size; s->stream.commands++; }
     }
     fifo_free=0; fifo_busy=false;
     stream_merge(s,&budget); s->stream.words=at; s->stream.error=e;
     s->stream.us=s->io.now_us(s->io.ctx)-start;
     if (e) return render3d_hang(s);
+    if (deferred) {
+        s->drm_unfenced+=n; s->drm_open=true; s->defer_returns++;
+        s->defer_blocked=true; s->defer_blocked_since=s->io.now_us(s->io.ctx);
+        s->stream.stage="deferred"; *done=n; return 0;
+    }
     s->drm_unfenced+=at;
     s->drm_open=true;    /* fx-q3cpu round 7: until a fence or an idle proof */
     gpu_ring_queued(s,s->io.now_us(s->io.ctx));
@@ -1605,7 +2209,17 @@ static int display_flip(void *ctx, uint32_t row, bool wait)   /* fx-hlplay round
         return -EINVAL;
     ddx_wake(s);
     int e=savage_ddx_flip(s->ddx,row,wait);
+    /* fx-hlblack: one record per shown page and mode set, so a trial log
+     * tells a display start the chip holds from a page nobody wrote. */
+    uint32_t stream[2]={0,0};
+    bool report=!e && row && s->flip_reported!=row;
+    int read=report ? savage_ddx_scanout_read(s->ddx,stream) : 0;
     ddx_block(s);
+    if (report) {
+        s->flip_reported=row;
+        klog("[accel] savage flip row=%u pitch=%u start=%08x mm81c0=%08x mm81c4=%08x read=%d source=xorg-2.3.9-SavageDoAdjustFrame",
+             row,savage_ddx_pitch(s->ddx),row*savage_ddx_pitch(s->ddx),stream[0],stream[1],read);
+    }
     if (e==-22) return -EINVAL;
     /* fx-hlplay round 5: the display start may already hold the new row
      * (an error after the AdjustFrame stores): the quarantine homes it. */
@@ -1774,19 +2388,92 @@ static int cursor_move(void *ctx,int32_t x,int32_t y)
     int e=savage_ddx_cursor_move(s->ddx,x,y);
     return e ? fail(s,"upstream_cursor_move") : 0;
 }
-static int stop_engine(void *ctx)
+/* fx-modeset: the engine DDX on a native lease scanout whose provider
+ * restores the desktop with its own LeaveVT (platform.c
+ * savage_display_lease_restores). That LeaveVT rewrites every register this
+ * DDX's LeaveVT would (the same SavageWriteMode register branch, from the
+ * provider's ScreenInit snapshot) and resets the engine (SavageGEReset), so
+ * the engine DDX ends as X ends a screen that does not own the VT: idle
+ * proven (sync_engine above), the hardware cursor hidden (what its LeaveVT's
+ * CR45 restore gave: the lease mode starts with the cursor off,
+ * SavageWriteMode's BIOS branch "Disable HW cursor"), then SavageUnmapMem
+ * (SavageDisableMMIO and the unmaps, savage_ddx_commit). This saves one
+ * SavageGEReset (40.1 ms) and two VerticalRetraceWait per return. Any other
+ * state (no such lease, a faulted DDX, the display reset's stop) keeps the
+ * LeaveVT.
+ * fx-modeset round 2: only the stop of a clean runtime engine (F1: not
+ * quarantined, no owed fault, no render3d fault or hang: those stops are
+ * recoveries whose reset is this DDX's own LeaveVT), and only while the
+ * provider has a return transaction open (platform.c return_window: never
+ * a fault recovery, power stop or diagnostic) and only in the stop of that
+ * return's own admission (round 3, N1: stop_engine). A failed cursor hide or
+ * unmap falls back to the DDX's own LeaveVT (F3) and has its own record
+ * (F6); a handover owes the next attach a reset until the provider's
+ * LeaveVT is confirmed (F4, savage2d_lease_end). */
+static const char *stop_leave_vt="none"; /* fx-modeset: for runtime_stop's cost record */
+static bool lease_handover(const struct savage2d *s, bool allowed)
 {
-    struct savage2d *s=ctx;
+    return allowed && s->ddx && s->fb && savage_display_lease_restores &&
+        !s->quarantined && !s->fault_owed && !s->render3d_fault && !s->render3d_hang &&
+        savage_ddx_state(s->ddx)==SAVAGE_DDX_ACTIVE && savage_display_lease_restores(s->fb);
+}
+static int stop_engine_as(struct savage2d *s, bool handover_allowed)
+{
     if (!s->touched) return s->cpu_safe ? 0 : sync_engine(s);
     /* fx-deskaccel round 3; fx-hlplay round 5: before the idle proof, so a
      * stop that fails it (-EIO, the engine kept) still shows row 0, which
      * the CPU fallback draws. A display start write is no engine access. */
     if (s->scanout_row && s->ddx) { savage_ddx_scanout_home(s->ddx); s->scanout_row=0; }
     if (sync_engine(s)) return -EIO;
-    int e=s->ddx ? savage_ddx_close(s->ddx) : 0;
+    int e=0;
+    if (lease_handover(s,handover_allowed)) {
+        const char *step="quiesce";
+        e=savage_ddx_cursor_quiesce(s->ddx);
+        if (!e) { step="unmap"; e=savage_ddx_commit(s->ddx); }
+        if (!e) {
+            stop_leave_vt="provider"; handover_reset_owed=true;
+            klog("[accel] savage stop leave_vt=provider mode=%ux%ux%u error=%d",
+                 s->fb->width,s->fb->height,s->fb->bpp,e);
+        } else {
+            /* F3: a refused hide/unmap (a DDX error held while ACTIVE)
+             * leaves the DDX's own LeaveVT, which accepts it, as before
+             * this lane. A partial unmap (the DDX away, its registers gone)
+             * cannot restore: the provider's LeaveVT still runs and the
+             * next attach owes the reset. */
+            enum savage_ddx_state was=savage_ddx_state(s->ddx);
+            bool leave=was==SAVAGE_DDX_ACTIVE; /* not away: close runs LeaveVT */
+            int own=was==SAVAGE_DDX_CLOSED ? 0 : savage_ddx_close(s->ddx); /* the unmap completed */
+            bool restored=leave && !own;
+            if (!restored) handover_reset_owed=true;
+            stop_leave_vt=restored ? "own" : "provider";
+            klog("[accel] savage stop handover=failed step=%s mode=%ux%ux%u error=%d fallback=%s result=%d",
+                 step,s->fb->width,s->fb->height,s->fb->bpp,e,leave ? "leave_vt" : "unmap",own);
+            if (own) return fail(s,leave ? "upstream_leave_vt" : "upstream_unmap"); /* round 3 (N3) */
+            e=0;
+        }
+    } else if (s->ddx) { e=savage_ddx_close(s->ddx); stop_leave_vt="own"; }
     if (e) return fail(s,"upstream_leave_vt");
     s->active=false;s->touched=false;s->cursor_loaded=false;s->mmio_saved=false;s->ddx=NULL;
     return 0;
+}
+/* fx-modeset round 2 (F4): platform.c's end, once its LeaveVT ran (0) or
+ * failed (its error). A handover's engine is reset by that LeaveVT; when it
+ * failed, the next attach resets it (upstream EnterVT's SavageGEReset). */
+void savage2d_lease_end(int leave_vt_error)
+{
+    if (!handover_reset_owed) return;
+    if (!leave_vt_error) { handover_reset_owed=false; return; }
+    klog("[accel] savage handover reset=owed reason=provider_leave_vt error=%d",leave_vt_error);
+}
+/* fx-modeset round 3 (N1): accel_ops.stop. The handover is allowed only
+ * for the stop inside a mode change's own admission (fbdev change_admit,
+ * on its task): the return window opens before fbdev_change_begin, whose
+ * waits can sleep up to 5 s, and a restart's fbdev_power_stop meanwhile
+ * keeps the DDX's own LeaveVT (its SavageGEReset before the video POST). */
+static int stop_engine(void *ctx)
+{
+    bool (*const stopping)(void)=fbdev_change_stopping;
+    return stop_engine_as(ctx,stopping && stopping());
 }
 /* fx-accellost: a 3D quarantine taken without the presenter left the cursor
  * enabled and the leases held (savage2d_render3d_fault). Presenter held:
@@ -1844,7 +2531,7 @@ bool savage2d_cob_span(const struct fb_device *d,uint32_t vram,uint32_t *offset)
 }
 static bool mode_supported(const struct fb_device *d)
 {
-    return d && d->present && (d->bpp==16 || d->bpp==32) && d->width && d->height &&
+    return d && d->present && (d->bpp==8 || d->bpp==16 || d->bpp==32) && d->width && d->height &&
         d->width<=2048 && d->height<=2048 && !(d->pitch%(16*(d->bpp/8))) &&
         d->pitch/(d->bpp/8)<=4095 && d->pitch>=d->width*(d->bpp/8) &&
         (uint64_t)d->pitch*d->height<=d->size;
@@ -2023,6 +2710,19 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
         !io->read_port || !io->write_port || !io->now_us || !io->delay_us || !io->drain ||
         !mode_supported(d) || chip==SAVAGE_UNKNOWN) return -EINVAL;
     s->io=*io;s->fb=d;s->width=d->width;s->height=d->height;s->rows=d->height;
+    /* fx-hlmenu4 round 2 (T23 upd13r boot 151): the write proof belongs to
+     * the frame buffer layout it ran on. A proof taken while the 3D owner
+     * held the off-screen rows (the GL game's lease: "savage write_test
+     * result=ok ... offscreen=0 rows=768-768") stayed write_state=1 with
+     * offscreen_ok=false into the next activation, so verify_write never
+     * ran again and offscreen_rows answered 0 for the whole Half-Life menu
+     * lease after it ("savage offscreen first=480 end=2048 claim=1", then
+     * "present2d primary ... row=0 first=480 end=0": the menu composed in
+     * view, its windows refused "resident-refused kind=window ... error=12").
+     * Each activation proves its own layout, as savage2d_cache_transfer
+     * does when the rows come back; a failed gate is never retried. */
+    if (s->write_state>0) s->write_state=0;
+    s->offscreen_ok=false;
     s->cursor=cursor;s->cursor_offset=cursor_offset;s->chip=chip;s->supersavage=chip==SAVAGE_SUPER;
     s->cob_offset=cob_offset;s->status_reg=early_chip(chip)?SAVAGE_EARLY_STATUS:SAVAGE_STATUS;
     s->cob_entries=cob_offset && chip!=SAVAGE_2000 ? SAVAGE_COB_BYTES/4u : 0;
@@ -2038,13 +2738,28 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
         .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=display_flip,.panic_home=panic_home,
         .crtc_lines=crtc_lines,.copy_mark=copy_mark,.offscreen_cpu=offscreen_cpu};
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
+    drm_submitq_discard(&s->defer); s->defer_blocked=false;   /* fx-q3submit */
     s->area_on=false; s->drm_open=false; s->ddx_status=0;   /* fx-q3cpu round 7 */
     s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
+    s->flip_reported=0;
     s->event_pending=s->fault_owed=false;
     s->render3d_fault=s->render3d_hang=s->render3d_reset=false;
     s->hang_offscreen=s->lockup_confirmed=s->ge_idle=false;
     s->cpu_safe=false;s->touched=true;s->status_ready=true;s->submitted=false;
+    /* fx-modeset round 2 (F4): the last handover's restore (the provider's
+     * LeaveVT) did not complete: this attach resets the engine first, as
+     * upstream EnterVT does (SavageWriteMode Entering: SavageGEReset). */
+    s->attach_reset=handover_reset_owed;
+    uint64_t attach_start=s->attach_reset ? s->io.now_us(s->io.ctx) : 0;
     int e=savage_engine_ddx_start(s);
+    if (s->attach_reset) {
+        /* attach_us: the whole attach (map, save, reset, 2D set-up); the
+         * activation's reset_us keeps the owner's own reset_engine time. */
+        uint64_t took=s->io.now_us(s->io.ctx)-attach_start;
+        if (!e) handover_reset_owed=false;
+        klog("[accel] savage attach-reset reason=handover error=%d attach_us=%llu",e,(unsigned long long)took);
+        s->attach_reset=false;
+    }
     s->mmio_saved=s->ddx!=NULL;
     if (e) {if(!s->submitted)s->cpu_safe=true;return fail(s,"upstream_screen_init");}
     s->descriptor=savage_ddx_descriptor(s->ddx);
@@ -2052,6 +2767,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     if (savage_ddx_sync(s->ddx)) return fail(s,"upstream_idle");
     if(wait_idle(s))return fail(s,"upstream_owner_idle");
     s->cpu_safe=true;
+    bciwc_registers(s,true);   /* fx-bciwc: a qualified machine gets its alias back */
     /* fx-q3cpu round 5: the attach reprogrammed the page; prove it again.
      * fx-q3cpu round 7: or, with shadow=1 and no page, X's frame-buffer
      * area (SavageInitShadowStatus before SavageInitialize2DEngine). */
@@ -2152,12 +2868,33 @@ static struct {
 } init_records[INIT_RECORDS];
 static unsigned init_count;
 static bool init_failure_fresh;
+/* fx-q3dm17: the owner's microsecond clock by multiply and shift
+ * (ciuki/tsc_scale.h, Linux cycles_2_ns), computed once from the boot
+ * calibration. It read the calibration three times and divided by it three
+ * times per call (two __udivdi3, one __umoddi3); the submission path reads
+ * this clock per job, chunk and credit wait (about 0.57 ms of udivmod64 a
+ * frame on the T23 q3dm17 segment of boot 147). The scale is written once
+ * (the calibration never changes after boot): a second writer stores the
+ * same values, and per_ms goes last, so a reader that sees it sees mult
+ * and shift. A machine without a scale (TSC under 1 MHz) keeps the exact
+ * division. */
+static struct tsc_scale hw_scale;
 static uint64_t hw_now(void *ctx)
 {
     (void)ctx;
-    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks() * 1000;
-    uint64_t cycles = ktime_cycles();
-    return cycles / ktime_tsc_per_ms() * 1000 + cycles % ktime_tsc_per_ms() * 1000 / ktime_tsc_per_ms();
+    const uint64_t per_ms = cpu_tsc_available() ? ktime_tsc_per_ms() : 0;
+    if (!per_ms) return ktime_ticks() * 1000;
+    const uint64_t cycles = ktime_cycles();
+    if (hw_scale.per_ms != per_ms) {
+        struct tsc_scale s;
+        if (!tsc_scale_init(&s, per_ms))
+            return cycles / per_ms * 1000 + cycles % per_ms * 1000 / per_ms;
+        hw_scale.mult = s.mult; hw_scale.shift = s.shift;
+        __asm__ volatile("" ::: "memory");
+        hw_scale.per_ms = per_ms;
+        return tsc_scale_us(&s, cycles);
+    }
+    return tsc_scale_us(&hw_scale, cycles);
 }
 static uint64_t (*activation_now)(void *) = hw_now;
 static void *activation_ctx;
@@ -2240,48 +2977,174 @@ static void init_report(struct savage2d *s)
     }
     trace_us += activation_now(activation_ctx) - start;
 }
+static struct hw_poll_budget owner_poll_budget;
+static void owner_wait_point(void)
+{
+    hw_poll_point(&owner_poll_budget);
+}
+/* Shadow, MMIO, ports and bulk emission share one elapsed/access budget. */
+void savage2d_wait_point(void) { owner_wait_point(); }
 static uint32_t hw_read(void *ctx, uint32_t offset)
 {
     (void)ctx;
+    owner_wait_point();
     uint32_t value = registers ? *(volatile uint32_t *)(registers + offset) : UINT32_MAX;
     return value;
 }
 static uint8_t hw_read8(void *ctx, uint32_t offset)
 {
     (void)ctx;
+    owner_wait_point();
     uint8_t value = registers ? registers[offset] : 0xff;
     return value;
 }
 static void hw_write8(void *ctx, uint32_t offset, uint8_t value)
 {
     (void)ctx;
+    owner_wait_point();
     if (registers) registers[offset] = value;
 }
 static void hw_write(void *ctx, uint32_t offset, uint32_t value)
 {
     (void)ctx;
+    owner_wait_point();
     if (registers) *(volatile uint32_t *)(registers + offset) = value;
+}
+static void hw_write_bci(void *ctx, const uint32_t *words, unsigned count)
+{
+    (void)ctx;
+    if (!registers) return;
+    volatile uint32_t *bci = (volatile uint32_t *)(registers + SAVAGE_BCI);
+    /* Linux savage_fake_dma_flush: one ascending MMIO store per word.
+     * No status read, WC alias or SIMD; the caller owns proven FIFO credit.
+     * fx-q3cpu2: upstream's loop has nothing between the stores; the safe
+     * point is offered once per HW_POLL_BULK_WORDS of them (hw_delay.h). */
+    for (unsigned i = 0; i < count; i++) {
+        if (!(i & (HW_POLL_BULK_WORDS - 1u)))
+            hw_poll_bulk_point(&owner_poll_budget, count - i < HW_POLL_BULK_WORDS ? count - i : HW_POLL_BULK_WORDS);
+        bci[i] = words[i];
+    }
+}
+/* fx-bciwc: the write-combining alias of the BCI window (BAR0 + 0x10000,
+ * 64 KiB) beside the uncached register mapping, and the store through it.
+ * See bci_wc.h for the rules and docs/validation/fx-bciwc.md for the
+ * sources; a deviation from upstream by the owner's decision of 2026-12-06.
+ * bciwc_alias is NULL whenever the alias is not mapped: the store then is
+ * the uncached loop above. */
+extern void *vmm_alias_device_wc(void *, uint32_t, uint32_t, uint32_t, int *) __attribute__((weak));
+#pragma weak mtrr_device_release
+#pragma weak hangdiag_nmi_counter
+static void *bciwc_window;
+static volatile uint32_t *bciwc_alias;
+static unsigned bciwc_line;
+static bool bciwc_sfence;
+static uint32_t register_base;   /* bus address of `registers` */
+static void hw_bciwc_unmap(void)
+{
+    volatile uint32_t *alias = bciwc_alias;
+    bciwc_alias = 0;
+    __asm__ volatile("" ::: "memory");
+    if (alias) vmm_revoke_mmio((void *)alias, BCI_WC_WINDOW_BYTES);
+}
+/* fx-bciwc round 2 (review F6): the one device MTRR pair the MTRR method
+ * took (mtrr_device_write_combining) goes back once the path is refused for
+ * the boot or the device goes away, so a Voodoo board can still have it.
+ * The alias is revoked first; the register mapping is PCD|PWT, UC under
+ * either MTRR type (Intel SDM Vol. 3A Tables 12-6, 12-7). */
+static uint32_t bciwc_pair_phys;   /* nonzero while this driver holds the pair */
+static void hw_bciwc_release(void *ctx)
+{
+    (void)ctx;
+    hw_bciwc_unmap();
+    const uint32_t phys = bciwc_pair_phys;
+    bciwc_pair_phys = 0;
+    if (phys && mtrr_device_release) mtrr_device_release(phys, BCI_WC_WINDOW_BYTES);
+}
+static int hw_bciwc_map(void *ctx, bool on, unsigned *line_words)
+{
+    (void)ctx;
+    if (!on) { hw_bciwc_unmap(); return 0; }
+    if (line_words) *line_words = bciwc_line;
+    if (bciwc_alias) return engine.bciwc.method;
+    if (!registers || !register_base || !vmm_alias_device_wc) return BCI_WC_NONE;
+    /* The line of this CPU's WC buffers and its fence (bci_wc.h). */
+    uint32_t a, b, c, d, vendor[3] = {0};
+    cpuid(0, &a, &vendor[0], &vendor[2], &vendor[1]);
+    if (a < 1) return BCI_WC_NONE;
+    const bool intel = !memcmp(vendor, "GenuineIntel", 12), amd = !memcmp(vendor, "AuthenticAMD", 12);
+    cpuid(1, &a, &b, &c, &d);
+    engine.bciwc.cpu = a;   /* round 2: the record names the CPU (the PAT erratum, review F2) */
+    const unsigned family = ((a >> 8) & 15u) + (((a >> 8) & 15u) == 15u ? (a >> 20) & 255u : 0u);
+    bciwc_line = bci_wc_line_words(intel, amd, family, (d >> 19) & 1u, ((b >> 8) & 255u) * 8u);
+    /* The fence of Linux's 32-bit wmb() (bci_wc.h rule 4): SFENCE with SSE,
+     * a locked add otherwise. fx-q3fps4: SSE, not SSE2, as Linux from
+     * 2.6.24 to 2016 and its 2026 fix d824ed130768; the Pentium III takes
+     * SFENCE. The qualification (savage2d_bciwc_qualify) streams through
+     * this same store, so the boot test exercises the fence production
+     * uses. */
+    bciwc_sfence = bci_wc_use_sfence(d);
+    engine.bciwc.sfence = bciwc_sfence;   /* the records' fence= */
+    if (line_words) *line_words = bciwc_line;
+    /* Round 2 (review F6): an unknown line never takes a mapping, nor the
+     * device MTRR pair of the MTRR method (the caller says wc_line). */
+    if (bciwc_line != 8u && bciwc_line != 16u) return BCI_WC_NONE;
+    if (!bciwc_window) bciwc_window = vmm_reserve_mmio(BCI_WC_WINDOW_BYTES);
+    if (!bciwc_window) return -ENOMEM;
+    int method = VMM_DEVICE_WC_NONE;
+    volatile uint32_t *alias = vmm_alias_device_wc(bciwc_window, BCI_WC_WINDOW_BYTES, register_base + SAVAGE_BCI,
+                                                   BCI_WC_WINDOW_BYTES, &method);
+    if (!alias) return BCI_WC_NONE;
+    bciwc_alias = alias;
+    if (method == VMM_DEVICE_WC_MTRR) bciwc_pair_phys = register_base + SAVAGE_BCI;
+    return method == VMM_DEVICE_WC_PAT ? BCI_WC_PAT : BCI_WC_MTRR;
+}
+static unsigned hw_write_bci_wc(void *ctx, const uint32_t *words, unsigned count)
+{
+    volatile uint32_t *wc = bciwc_alias;
+    if (!registers || !wc || !bciwc_line || count > BCI_WC_WINDOW_BYTES / 4u) { hw_write_bci(ctx, words, count); return 0; }
+    volatile uint32_t *uc = (volatile uint32_t *)(registers + SAVAGE_BCI);
+    /* Round 2 (review F4): the kernel's NMI count, read around every line. */
+    const volatile uint32_t *nmi = hangdiag_nmi_counter ? hangdiag_nmi_counter() : 0;
+    unsigned done = 0;
+    /* Whole buffer lines: write-combined, each drained by its fence before
+     * the next store (bci_wc.h). The safe point of hw_write_bci, between
+     * lines only, once per HW_POLL_BULK_WC_WORDS stores (fx-q3dm17,
+     * hw_delay.h: the lined stores are about ten times faster than the
+     * uncached ones the 32-word interval was set for). */
+    while (count - done >= bciwc_line) {
+        unsigned part = count - done < HW_POLL_BULK_WC_WORDS ? count - done : HW_POLL_BULK_WC_WORDS;
+        hw_poll_bulk_point(&owner_poll_budget, part);
+        done += bci_wc_lines(wc + done, words + done, part, bciwc_line, bciwc_sfence, nmi, &engine.bciwc.nmi_in_line);
+    }
+    /* The rest of the burst (less than a line): uncached, as upstream. */
+    if (done < count) hw_poll_bulk_point(&owner_poll_budget, count - done);
+    for (unsigned i = done; i < count; i++) BCI_UC_STORE(uc, i, words[i]);
+    return done;
 }
 static uint16_t hw_read16(void *ctx, uint32_t offset)
 {
     (void)ctx;
+    owner_wait_point();
     uint16_t value = registers ? *(volatile uint16_t *)(registers + offset) : UINT16_MAX;
     return value;
 }
 static void hw_write16(void *ctx, uint32_t offset, uint16_t value)
 {
     (void)ctx;
+    owner_wait_point();
     if (registers) *(volatile uint16_t *)(registers + offset) = value;
 }
 static uint8_t hw_port_read(void *ctx, uint16_t port)
 {
     (void)ctx;
+    owner_wait_point();
     uint8_t value = ciuki_vga_color_port(port) ? inb(port) : 0xff;
     return value;
 }
 static void hw_port_write(void *ctx, uint16_t port, uint8_t value)
 {
     (void)ctx;
+    owner_wait_point();
     if (ciuki_vga_color_port(port)) outb(port, value);
 }
 static int hw_delay(void *ctx, uint32_t us)
@@ -2294,9 +3157,9 @@ static int hw_delay(void *ctx, uint32_t us)
         us -= part;
         /* fx-q3audio: a kernel safe point between 500 us steps (f0-42 R1):
          * the engine waits of a 3D job or a GE reset no longer hold the CPU
-         * from the audio refill. Probes keep their uninterrupted timing. */
+         * from the audio refill. The mutex stays held during probe waits. */
         if (initializing && !probing) task_yield();
-        else if (!probing) kpreempt_point();
+        else owner_wait_point();
     }
     return 0;
 }
@@ -2378,6 +3241,7 @@ static bool probe_check(struct bci_probe *p, uint32_t left, uint32_t right, bool
  * detect the T23 failure (b6b6b6b6, 66666666, e8e8e8e8, 4a4a4a4a). */
 static uint32_t probe_marker(uint32_t before, unsigned bytes)
 {
+    if (bytes==1) return (before^0x5au)&0xffu;
     uint32_t mask = bytes == 2 ? 0xffffu : 0xffffffu;
     uint32_t marker = (before ^ 0x005aa55au) & mask;
     uint32_t repeated = (marker & 0xffu) * (bytes == 2 ? 0x0101u : 0x01010101u);
@@ -2509,7 +3373,8 @@ static bool register_idle(int handle, gen_t generation)
      * it from an NMI or the timer interrupt and must never see a revoked
      * window. */
     volatile uint8_t *window=registers;
-    registers=0;
+    hw_bciwc_unmap(); engine.bciwc.mapped=false;   /* fx-bciwc: the alias goes with the registers */
+    registers=0; register_base=0;
     __asm__ volatile("" ::: "memory");
     if (window) vmm_revoke_mmio((void *)window,SAVAGE_MMIO_BYTES);
     return true;
@@ -2727,21 +3592,33 @@ void savage2d_evidence(struct display_driver_evidence *out, bool read_cursor)
     out->recoveries = recoveries;
     out->cursor = read_cursor ? cursor_readback() : -ENODEV;
 }
+/* fx-modeset: the phases of a successful stop, for one cost record per
+ * mode transaction (T23 boot 143: the framebuffer stop took 91 ms before
+ * the 640x480 lease and 118 ms before the desktop restore, with no
+ * breakdown). leave_vt: own (upstream LeaveVT of the engine DDX), provider
+ * (the native lease's end restores, see stop_engine_as) or none. */
+static uint64_t stop_now(const struct savage2d *s) { return s->io.now_us ? s->io.now_us(s->io.ctx) : 0; }
 static int runtime_stop(void *ctx)
 {
     /* fx-war2fs: the shared 3D owner requires proven idle, whereas its stop
      * check does not drain the 2D engine. Prove completion while fbdev has
      * excluded new submissions, before releasing either owner's resources.
      * Linux savagefb_set_par_int likewise waits before mode programming. */
+    struct savage2d *cost=ctx;
+    uint64_t t0=stop_now(cost),t1,t2,t3;
     owed_fault(ctx);
     int err=sync_engine(ctx);
     if (err && ctx==&engine && engine.touched && activated) err=stop_reset(ctx);
     if (err) { stop_failure("engine-idle",err,reg_claim,reg_generation); hw_fault(0); return err; }
+    t1=stop_now(cost);
     if (savage3d_owner_stop) {
         int e=savage3d_owner_stop(ctx);
         if (e) return stop_failure("render3d-owner",e,reg_claim,reg_generation);
     }
+    t2=stop_now(cost);
+    stop_leave_vt="none";
     err = stop_engine(ctx);
+    t3=stop_now(cost);
     if (err || engine.quarantined) {
         if (err) stop_failure("engine-restore",err,reg_claim,reg_generation);
         /* fx-t29 review: the stop's final observation kept the 3D-only
@@ -2793,6 +3670,10 @@ static int runtime_stop(void *ctx)
      * dump can enter hang_report (the Linux analogue: a notifier is
      * unregistered before its module text goes, kernel/notifier.c v6.12). */
     if (hangdiag_display_reporter) hangdiag_display_reporter(0);
+    uint64_t t4=stop_now(cost);
+    klog("[accel] savage stop-cost us=%llu sync_us=%llu render3d_us=%llu engine_us=%llu release_us=%llu leave_vt=%s",
+         (unsigned long long)(t4-t0),(unsigned long long)(t1-t0),(unsigned long long)(t2-t1),
+         (unsigned long long)(t3-t2),(unsigned long long)(t4-t3),stop_leave_vt);
     return 0;
 }
 /* Private migration mapping; generic storage and filename policy live in the
@@ -2804,7 +3685,7 @@ static uint16_t marker_vendor, marker_device;
  * status area's durable attempt (area_attempt_run below). pending: this
  * activation found the area eligible and has not run the area step yet;
  * open: a BEGIN of this boot not yet cleared; fallen: a fallback ran this
- * boot (no area until the next boot); settled: the power settle ended it
+ * session (no area until a healthy stop); settled: the power settle ended it
  * with the area still programmed (a refused shutdown begins it again);
  * timeouts: engine.timeouts at its BEGIN (a quarantine since then keeps it);
  * vendor/device: the PCI identity pinned at its BEGIN. */
@@ -2864,7 +3745,12 @@ extern void console_splash_accel(bool, bool, const char *) __attribute__((weak))
 /* f2-92: `used` turns true at the first drawing request the engine executes
  * for a presenter (self-test, setup and cursor excluded); until then the
  * engine is "OK (drawing: software)", never "acceleration: YES". */
-static struct { bool decided, accelerated, used, used_pending, fault_pending; char reason[40]; uint64_t fault_us; } summary_state;
+static struct {
+    bool decided, accelerated, used, used_pending, fault_pending;
+    bool recovery_pending, recovery_ready, recovery_used_pending;
+    char reason[40];
+    uint64_t fault_us, recovery_us;
+} summary_state;
 static void summary_record(void)
 {
     klog("[accel] summary accelerated=%u driver=savage reason=%s used=%u",
@@ -2879,6 +3765,11 @@ static void summary(bool accelerated, const char *reason)
     summary_state.reason[n] = 0;
     summary_state.decided = true; summary_state.accelerated = accelerated;
     summary_record();
+    if (accelerated && summary_state.recovery_pending) {
+        summary_state.recovery_pending=false; summary_state.recovery_ready=true;
+        klog("[accel] savage recovery result=ready self_test=passed requires_mode_change=0 elapsed_us=%llu recoveries=%u",
+            engine.io.now_us(engine.io.ctx)-summary_state.recovery_us,recoveries);
+    }
     if (console_splash_accel)
         console_splash_accel(accelerated, summary_state.used, accelerated ? 0 : summary_state.reason);
 }
@@ -2886,6 +3777,9 @@ static void summary(bool accelerated, const char *reason)
  * the splash text copy; savage2d_record emits after the lock is released. */
 static void note_used(void)
 {
+    if (summary_state.accelerated && summary_state.recovery_ready) {
+        summary_state.recovery_ready=false; summary_state.recovery_used_pending=true;
+    }
     if (summary_state.used || !summary_state.decided || !summary_state.accelerated) return;
     summary_state.used = summary_state.used_pending = true;
     if (console_splash_accel) console_splash_accel(true, true, 0);
@@ -2895,8 +3789,22 @@ static void runtime_fault(struct savage2d *s)
     summary_state.fault_pending = true;
     summary_state.fault_us = s->io.now_us ? s->io.now_us(s->io.ctx) : 0;
 }
+/* fx-bciwc round 2 (review F3): the containment's record, once, outside
+ * the presenter like the quarantine record. "fault" and "marker=retained"
+ * in a [3d] record also tell the next boot's attempt recovery that this
+ * boot's attempt is not to be retried (attempt_recovery.h). */
+static bool bciwc_fault_logged;
+static void bciwc_fault_record(void)
+{
+    if (!engine.bciwc.fault || bciwc_fault_logged) return;
+    bciwc_fault_logged = true;
+    klog("[3d] bciwc fault reason=%s method=%s wc_words=%llu nmi_in_line=%u path=uc next=uncached marker=retained",
+        engine.bciwc.fault, engine.bciwc.method == BCI_WC_PAT ? "pat" : engine.bciwc.method == BCI_WC_MTRR ? "mtrr" : "none",
+        (unsigned long long)engine.bciwc.wc_total, engine.bciwc.nmi_in_line);
+}
 static void fault_record(void)
 {
+    bciwc_fault_record();
     if (!summary_state.fault_pending) return;
     summary_state.fault_pending = false;
     const char *reason = engine.reason ? engine.reason : "engine_fault";
@@ -2914,14 +3822,17 @@ static void fault_record(void)
         engine.render3d_fault ? "render3d" : "2d", engine.last_raw,
         now >= summary_state.fault_us ? now - summary_state.fault_us : 0,
         engine.render3d_hang ? 1u : 0u, engine.hang_status);
-    /* fx-t30 review H1/H2: the 3D reset of this hang and the raw status at
-     * each step (before, after CR66, after CR3F, after the idle check). */
+    /* fx-savagehang: the DDX replaced CR3F's independent reset. Say what
+     * actually ran, including its register evidence and final idle proof. */
     if (engine.render3d_hang)
-        klog("[accel] savage reset3d applied=%u error=%d step=%s cr39=%02x cr3f=%02x cr6f=%02x bytes=%02x/%02x/%02x/%02x raw=%08x/%08x/%08x/%08x",
+        klog("[accel] savage reset3d applied=%u error=%d step=%s cr66=%02x/%02x cpu_safe=%u event_pending=%u raw=%08x/%08x/%08x/%08x",
             engine.reset3d_done ? 1u : 0u, engine.reset3d_error, engine.reset3d_step ? engine.reset3d_step : "none",
-            engine.reset3d_cr39, engine.reset3d_cr3f, engine.reset3d_cr6f,
-            engine.reset3d_bytes[0], engine.reset3d_bytes[1], engine.reset3d_bytes[2], engine.reset3d_bytes[3],
+            engine.reset_cr66_before,engine.reset_cr66_after,engine.cpu_safe,engine.event_pending,
             engine.reset_raw[0], engine.reset_raw[1], engine.reset_raw[2], engine.reset_raw[3]);
+    if (engine.render3d_hang && engine.drm_count)
+        klog("[accel] savage event_fault source=%s sample=%04x observed=%04x oldest=%04x newest=%04x stale_reads=%llu",
+            engine.hang_shadow ? "shadow" : "mmio",(uint16_t)engine.event_status,engine.drm_observed,
+            engine.drm_ring[engine.drm_head].tag,engine.event_tag,engine.drm_stale_events);
     summary(false, reason);
 }
 /* Desktop and device list: false until a decision exists. */
@@ -2940,7 +3851,8 @@ bool savage2d_summary(bool *accelerated, bool *used, const char **reason)
  * full-screen drawing claim held by the caller): a 4x2 image write into
  * its right half, then, with offscreen rows, the same image written to the
  * first offscreen row and copied into the left half; each read back exactly
- * through the LFB, the 16 pixels restored after proven idle. A mismatch
+ * through the LFB, the 16 pixels restored after proven idle (fx-hlmenu4
+ * round 4: and the 4x2 off-screen block, written back by the engine). A mismatch
  * disables only writes (and offscreen rows), or only offscreen rows; an
  * engine fault quarantines like any drawing request. */
 struct write_record { bool pending, write_ok, offscreen_ok; const char *phase; uint32_t wrote, read, first, rows; int error; };
@@ -2954,7 +3866,7 @@ static int verify_write(void *ctx)
         return -ENODEV;
     if (sync_engine(s)) return -EIO;
     unsigned bytes = d->bpp / 8u;
-    uint32_t saved[PROBE_PIXELS], image[PROBE_W * PROBE_H], mask = bytes == 2 ? 0xffffu : 0xffffffu;
+    uint32_t saved[PROBE_PIXELS], image[PROBE_W * PROBE_H], mask = bytes == 1 ? 0xffu : bytes == 2 ? 0xffffu : 0xffffffu;
     uint8_t rows[PROBE_W * PROBE_H * 4];
     s->io.drain(s->io.ctx);
     for (unsigned i = 0; i < PROBE_PIXELS; i++) saved[i] = probe_read(d, i);
@@ -2981,7 +3893,25 @@ static int verify_write(void *ctx)
     if (!err && offscreen) {
         write_test.phase = "offscreen";
         struct fb_rect below = {0, (int32_t)s->offscreen_first, (int32_t)PROBE_W, (int32_t)PROBE_H};
-        err = write_rect(s, &below, &below, rows, PROBE_W * bytes);
+        /* fx-hlmenu4 round 4 (review F6): the off-screen block's own pixels
+         * go back after the proof, as the visible block's do. They are read
+         * through the visible block's left half (saved above): copied there
+         * first, then written back from that copy. The proof runs at every
+         * activation; at a lease's second page (fbdev_flip_page) these rows
+         * can be the page still shown, and the 4x2 probe stayed on it. */
+        uint8_t below_saved[PROBE_W * PROBE_H * 4];
+        err = copy_rect(s, &below, left.x, left.y);
+        bool below_read = !err;
+        if (below_read) {
+            s->io.drain(s->io.ctx);
+            for (unsigned i = 0; i < PROBE_PIXELS; i++) {
+                if (i % (2u * PROBE_W) >= PROBE_W) continue;
+                uint32_t v = probe_read(d, i);
+                unsigned at = ((i / (2u * PROBE_W)) * PROBE_W + i % (2u * PROBE_W)) * bytes;
+                for (unsigned b = 0; b < bytes; b++) below_saved[at + b] = (uint8_t)(v >> (8 * b));
+            }
+        }
+        if (!err) err = write_rect(s, &below, &below, rows, PROBE_W * bytes);
         if (!err) err = copy_rect(s, &below, left.x, left.y);
         offscreen_ok = !err;
         for (unsigned i = 0; offscreen_ok && i < PROBE_PIXELS; i++) {
@@ -2989,6 +3919,10 @@ static int verify_write(void *ctx)
             uint32_t want = image[(i / (2u * PROBE_W)) * PROBE_W + i % (2u * PROBE_W)];
             uint32_t got = probe_read(d, i) & mask;
             if (got != want) { offscreen_ok = false; write_test.wrote = want; write_test.read = got; }
+        }
+        if (below_read && !s->quarantined) {
+            int restored = write_rect(s, &below, &below, below_saved, PROBE_W * bytes);
+            if (!err) err = restored;
         }
     }
     probing = was;
@@ -3030,6 +3964,11 @@ void savage2d_record(void)
             write_test.first, write_test.rows);
     }
     fault_record();
+    if (summary_state.recovery_used_pending) {
+        summary_state.recovery_used_pending=false;
+        klog("[accel] savage recovery result=drawing accelerated=1 elapsed_us=%llu operations=%llu",
+            engine.io.now_us(engine.io.ctx)-summary_state.recovery_us,engine.operations);
+    }
     /* fx-accellost: outside the presenter, once the 3D attempt or job that
      * faulted has released its pin and drawing claim (EBUSY: next record). */
     if (recover_pending && fbdev_accel_recover("render3d_fault") != -EBUSY)
@@ -3181,6 +4120,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
         if (hangdiag_display_reporter) hangdiag_display_reporter(hang_report);   /* fx-hangdiag */
         if (!register_window) register_window=vmm_reserve_mmio(SAVAGE_MMIO_BYTES);
         registers = register_window ? vmm_replace_mmio(register_window,SAVAGE_MMIO_BYTES,base,SAVAGE_MMIO_BYTES) : 0;
+        register_base = base;   /* fx-bciwc: the BCI window's alias maps base + SAVAGE_BCI */
         if (!registers || registry_activate(reg_claim, reg_generation)) {
             hw_fault(0); engine.quarantined = true; return decline("register_map_failed");
         }
@@ -3367,56 +4307,21 @@ int savage2d_attempt_failed(struct vfs *vfs)
     return err;
 }
 
-/* fx-q3cpu round 8 (lead decision 2026-11-22 08:21 item 2): the shadow=1
- * status area gets the durable attempt and the automatic fallback the DRI
- * page has had since round 6 (savage3d_owner.c savage_shadow_client): key
- * "shadow-area" (accel-shadow-area-<vendor>-<device>.cfg in the SETTINGS
- * folder, display_attempt_marker). Its consumer is the 2D activation, as X
- * keeps the area from SavageScreenInit to SavageCloseScreen
- * (xf86-video-savage 2.3.9 savage_driver.c 3256-3257, 3985-3988).
- * - Begun once the 2D attempt has ended (savage2d_attempt_end, in the
- *   display marker worker: no presenter, file I/O allowed; fbdev admits no
- *   drawing request, batch or 3D pin while accel_initializing), before the
- *   area is programmed. The program and the proof then run with the
- *   presenter and the drawing claim held (fbdev_accel_exclusive), since the
- *   activation's ops are already published and a CPU drawer still calls
- *   their sync/cpu_ready; a drawer holding the claim leaves the area off for
- *   that activation (reason=busy) and ends the attempt.
- *   Programming it on the running engine is X's own sequence for a setting
- *   that changes after ScreenInit ("Resetting ShadowStatus":
- *   SavageInitShadowStatus, SavageInitialize2DEngine, savage_driver.c
- *   3483-3486; ddx.c savage_ddx_shadow_config), the order in which the page
- *   is programmed after the 2D activation too. A freeze while the area is
- *   programmed or proven therefore leaves only this marker: the next boot
- *   keeps its 2D acceleration and turns the area off by itself, instead of
- *   finding the 2D attempt retained.
- * - A marker found at BEGIN (a freeze, a reset, an engine fault of an earlier
- *   activation of this boot or of an earlier boot) is the fallback: no area
- *   for the rest of the boot, display3d.cfg shadow one notch down, 1 ->
- *   auto (lead decision 2026-11-22 10:26 item 1: only the area goes, the DRI
- *   page keeps its own attempt; auto and 0 stay), with the other keys as the
- *   file has them (savage3d_owner.c savage3d_area_fallback_edit, the page
- *   fallback's edit), then the marker cleared once the file carries the
- *   decision. `ciuki-update display3d shadow=1` enables it again.
- * - A marker that cannot be written keeps the area off (fail closed).
- * - A refused area (area_qualify ran X's off program) ends the attempt at
- *   once; an engine fault keeps it.
- * - The area's clean close ends it: the engine's healthy stop (the next
- *   activation's attempt_retire, before its BEGIN) or the power settle of a
- *   clean shutdown, when no quarantine happened since the BEGIN; otherwise
- *   it is kept and the next BEGIN falls back, as the page's attempt is kept
- *   by an engine fault.
- * - The page replaces the area while it is on (savage_dri.c 658-686): the
- *   attempt then stays open, since the area returns when the page goes
- *   (shadow_off). */
-extern int savage3d_area_fallback_edit(struct savage2d *, char settings[96]) __attribute__((weak));
+/* fx-q3fps: the area has its own durable attempt. A fault falls back
+ * until a healthy stop/settle, without changing the user's shadow switch. */
 static bool area_retained_logged;
 static int area_marker_io(struct vfs *vfs, bool clear, bool *previous, const char *why)
 {
     if (!clear) { area_attempt.vendor = marker_vendor; area_attempt.device = marker_device; }
     uint64_t start = hw_now(0);
     int err = display_attempt_marker(vfs, "shadow-area", area_attempt.vendor, area_attempt.device, 0, clear, previous, 0);
-    if (!err && clear) area_attempt.open = false;
+    if (!err && clear) {
+        area_attempt.open = false;
+        if (area_attempt.fallen) {
+            area_attempt.fallen = false;
+            klog("[accel] savage shadow area recovery decision=retry reason=clean_session display3d=unchanged");
+        }
+    }
     else if (!err && !*previous) {
         area_attempt.open = true; area_attempt.timeouts = engine.timeouts; area_retained_logged = false;
     }
@@ -3428,17 +4333,15 @@ static int area_marker_io(struct vfs *vfs, bool clear, bool *previous, const cha
         previous && *previous ? 1u : 0u, err, hw_now(0) - start);
     return err;
 }
-/* A marker an earlier activation or boot left: no area this boot,
- * display3d.cfg shadow=auto for the next boots (one notch down). */
+/* END is owed only after a healthy fallback activation stops. */
 static void area_fallback(struct vfs *vfs)
 {
+    (void)vfs;
     area_attempt.fallen = true;
+    area_attempt.open = true;
+    area_attempt.timeouts = engine.timeouts;
     engine.area_reason = "previous_attempt";
-    char settings[96] = "";
-    int written = savage3d_area_fallback_edit ? savage3d_area_fallback_edit(&engine, settings) : -ENODEV;
-    int cleared = written ? -EAGAIN : area_marker_io(vfs, true, 0, "fallback");
-    klog("[accel] savage shadow area fallback shadow=auto reason=previous_attempt display3d=%s error=%d marker_cleared=%u waits=mmio retry=\"ciuki-update display3d shadow=1\" path=C:%s",
-        written ? "unchanged" : "shadow=auto", written, cleared ? 0u : 1u, settings);
+    klog("[accel] savage shadow area fallback shadow=auto reason=previous_attempt display3d=unchanged marker=retained waits=mmio retry=clean_session");
 }
 /* The area on the running engine: X's sequence with the option on, then the
  * owner's proof (area_qualify). With the DRI page programmed the DDX only
@@ -3581,6 +4484,10 @@ bool savage2d_recoverable(const char *trigger, const char **why)
         recoveries >= SAVAGE_RECOVERIES ? "budget" : 0;
     return !*why;
 }
+/* A new successful activation (active, strict idle checked by the caller)
+ * must follow the fault; an old active bit alone is no reset proof. */
+uint32_t savage2d_recovery_epoch(const struct savage2d *s)
+{ return s==&engine ? recoveries : 0; }
 int savage2d_recover(const char **why)
 {
     /* The stop resolved any owed hide and proved idle; never re-arm without. */
@@ -3598,6 +4505,8 @@ int savage2d_recover(const char **why)
     }
     fault_record(); /* never after the new activation's summary */
     recoveries++; recover_pending = false;
+    summary_state.recovery_pending=true;
+    summary_state.recovery_us=summary_state.fault_us;
     engine.quarantined = false; engine.active = false; engine.reason = 0;
     engine.final_idle_checked = false;
     *why = "render3d_fault";
@@ -3611,7 +4520,9 @@ const struct accel_ops *savage2d_init(const struct fb_device *d, struct vfs *vfs
 {
     if (savage_display_reserve) (void)savage_display_reserve();
     const struct savage_io io = {0, hw_read, hw_write, hw_now, hw_delay,
-        hw_drain, hw_fault, hw_read8, hw_write8, hw_port_read, hw_port_write, hw_read16, hw_write16, NULL};
+        hw_drain, hw_fault, hw_read8, hw_write8, hw_port_read, hw_port_write, hw_read16, hw_write16, NULL, hw_write_bci};
+    engine.bciwc.map = hw_bciwc_map; engine.bciwc.write = hw_write_bci_wc;   /* fx-bciwc */
+    engine.bciwc.release = hw_bciwc_release;
     return init_with_io(d, vfs, &io);
 }
 
@@ -3629,7 +4540,7 @@ int savage2d_display_reset(const struct fb_device *d)
     display_resets++;activated=false;
     int e=reset_engine(&engine);
     if (!e) { engine.event_pending=false;e=wait_idle(&engine); }
-    if (!e) e=stop_engine(&engine);
+    if (!e) e=stop_engine_as(&engine,false); /* fx-modeset: the reset keeps its LeaveVT */
     if (!e) { display_reset_rearm=true;recover_pending=false; }
     else { engine.quarantined=true;engine.cpu_safe=false; }
     relinquish_access();return e;
@@ -3658,7 +4569,7 @@ int savage2d_sweep_model(struct savage2d *s,const struct savage_io *io,const str
         else out->passed=out->completed=1;
     }
     if (s->cpu_safe) { memcpy(scratch,saved,sizeof(saved));io->drain(io->ctx); }
-    int stopped=stop_engine(s);out->restored=!stopped;
+    int stopped=stop_engine_as(s,false);out->restored=!stopped; /* fx-modeset round 2: a diagnostic keeps its LeaveVT */
     if (!e) e=stopped;
     if (e==-ETIMEDOUT) out->timeouts++;
     if (out->passed) out->first=0;
@@ -3727,7 +4638,7 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
     }
     if (!e) {
         const struct savage_io io={0,hw_read,hw_write,hw_now,hw_delay,hw_drain,0,
-            hw_read8,hw_write8,hw_port_read,hw_port_write,hw_read16,hw_write16,NULL};
+            hw_read8,hw_write8,hw_port_read,hw_port_write,hw_read16,hw_write16,NULL,hw_write_bci};
         /* lowmem2: the sweep's engine record (about 34 KiB) is a NORMAL
          * page run for the duration of this hardware check, not image .bss
          * inside the 16 MiB boot map. */
@@ -3748,7 +4659,8 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
     if (safe) {
         if (scratch) vmm_revoke_mmio(scratch,SAVAGE_SWEEP_BYTES);
         volatile uint8_t *window=registers;   /* fx-hangdiag2: as register_idle */
-        registers=0;
+        hw_bciwc_unmap(); engine.bciwc.mapped=false;
+        registers=0; register_base=0;
         __asm__ volatile("" ::: "memory");
         if (window) vmm_revoke_mmio((void *)window,SAVAGE_MMIO_BYTES);
     }
@@ -3801,8 +4713,11 @@ static int hang_report(char *out, size_t cap, bool live)
  * binding QUARANTINED and never reaches exit, and the guard keeps the windows then. */
 void savage2d_module_release(void)
 {
-    if (registers || cursor_mapping || offscreen_alias || reg_claim >= 0 || cursor_claim >= 0 ||
+    if (registers || cursor_mapping || offscreen_alias || bciwc_alias || reg_claim >= 0 || cursor_claim >= 0 ||
         port_claim >= 0 || offscreen_claim >= 0 || cob_claim >= 0) return;
+    if (bciwc_window) vmm_release_mmio(bciwc_window, BCI_WC_WINDOW_BYTES);   /* fx-bciwc */
+    bciwc_window = 0;
+    hw_bciwc_release(0);   /* fx-bciwc round 2 (review F6): the device MTRR pair goes with the device */
     if (register_window) vmm_release_mmio(register_window, SAVAGE_MMIO_BYTES);
     if (cursor_window) vmm_release_mmio(cursor_window, PAGE_SIZE);
     if (mmio_window) vmm_release_mmio(mmio_window, SAVAGE_MMIO_BYTES);

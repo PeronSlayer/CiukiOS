@@ -76,7 +76,7 @@ class GamesEditionTests(unittest.TestCase):
         for row in self.titles[0]["installed"]["files"]:
             data = run("mcopy", "-i", image, "::/GAME/FIX0/" + row["path"], "-").stdout
             self.assertEqual(hashlib.sha256(data).hexdigest(), row["sha256"])
-        self.assertEqual(run("mcopy", "-i", image, "::/GAME/FIX0/SOUND.CFG", "-").stdout, b"port=220 irq=7\n")
+        self.assertEqual(run("mcopy", "-i", image, "::/GAME/FIX0/SOUND.CFG", "-").stdout, b"port=220 irq=5\n")
         self.assertEqual(metadata["registrations"], [{"title": "fixture0", "kind": "DOSC", "location": "dosc:C:\\GAME\\FIX0"}])
         notice = sources["/system/licenses/games/fixture0/LICENSE.TXT"]
         self.assertEqual(edition.digest(notice), self.pins[0]["licence"]["sha256"])

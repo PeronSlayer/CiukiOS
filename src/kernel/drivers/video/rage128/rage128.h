@@ -24,6 +24,8 @@ struct r128_engine {
     struct accel_ops ops;
     volatile uint8_t *cursor;
     uint32_t cursor_offset, master, rgb_mask, status;
+    uint32_t resident_first,resident_end,scanout_row;
+    bool resident_scanout;
     bool active, quarantined, cpu_safe, touched, submitted, cursor_loaded;
     bool cursor_hidden;
     const char *reason;

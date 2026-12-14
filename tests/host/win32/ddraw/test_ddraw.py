@@ -126,6 +126,13 @@ def is5_extract(cab, wanted, root):
         written.append(wanted[key])
     return written
 
+def one_image_flags(source):
+    """ddraw.dll and gdi32.dll each define the MSVC float marker _fltused (ddraw/d3dbridge.c since fx-d3dquery
+    round 2, 9fefc6aa5; gdi32/path.c): separate images in production. These replays link both into one EXE, so
+    gdi32's definition is renamed; compiler references to _fltused resolve to ddraw's (fx-integfix11)."""
+    return ['-D_fltused=gdi32_replay_fltused'] if Path(source).parent.name == 'gdi32' else []
+
+
 class DirectDrawTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -183,6 +190,12 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('window-caps')
         self.assertIn('PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED',out)
         self.assertEqual(len(re.findall(r'^GLCAPS ',out,re.M)),7)
+    def test_authored_adapter_identity(self):
+        # fx-d3d89 round 2 item 3: the display adapter's PCI ids and name (opengl32
+        # gl_adapter_query, the kernel's display record), the generic name without it.
+        out=self.execute('adapter-identity')
+        self.assertIn('PASS fx-d3d89 authored GetDeviceIdentifier',out)
+        self.assertEqual(len(re.findall(r'^ADAPTER ',out,re.M)),5)
     def test_direct3d_decided_at_queryinterface(self):
         # fx-wormsdd: a 2D session (Worms Armageddon's DirectX2D.dll sequence) never reaches Wine's
         # DirectDraw; QueryInterface(IID_IDirect3D*) on a pristine object hands it over.
@@ -220,6 +233,7 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('damage')
         self.assertIn('PASS fx-scperf primary damage',out)
         self.assertIn('PASS fx-scperf frame without the DirectDraw lock',out)
+    def test_resident_primary_driver(self):self.execute('resident')
     def test_pacing_on_the_kernel_grid(self):
         # fx-scperf round 2: ddraw's slot grid is the kernel FRAME's own
         # (cvp_present_deadline, from the completion tick), so no FRAME call
@@ -322,7 +336,7 @@ class DirectDrawTests(unittest.TestCase):
             objects = []
             for i, source in enumerate(sources):
                 obj = out/f'{i}.obj'
-                subprocess.run(['clang', *gdi32.FLAGS, '-ffunction-sections', '-fdata-sections',
+                subprocess.run(['clang', *gdi32.FLAGS, '-ffunction-sections', '-fdata-sections', *one_image_flags(source),
                                 '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(ROOT/'src/kernel/include'),
                                 '-c', str(source), '-o', str(obj)], check=True)
                 objects.append(str(obj))
@@ -364,7 +378,7 @@ class DirectDrawTests(unittest.TestCase):
         objects=[]
         for i,source in enumerate(sources):
             obj=out/f'{i}.obj'
-            subprocess.run(['clang',*gdi32.FLAGS,'-ffunction-sections','-fdata-sections',
+            subprocess.run(['clang',*gdi32.FLAGS,'-ffunction-sections','-fdata-sections',*one_image_flags(source),
                             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
                             '-c',str(source),'-o',str(obj)],check=True)
             objects.append(str(obj))

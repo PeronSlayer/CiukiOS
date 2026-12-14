@@ -2,7 +2,7 @@
 ; run all the time. Runs in VM 1 (VMFORK from VMSTEST); the command tail is
 ; the TSC rate in kHz (8 hex digits). Begins the DOS window session and the
 ; device model with SB16 and AC'97 output, then plays a 220 Hz square wave
-; (8-bit unsigned C0h/40h, 11025 Hz, auto-init DMA channel 1, IRQ 7) for 12
+; (8-bit unsigned C0h/40h, 11025 Hz, auto-init DMA channel 1, IRQ 5) for 12
 ; blocks while the system VM keeps running. COM1: "[VMS1] ..." lines.
 ; With a VM digit after the rate (VMATEST: "<kHz> 2") it names itself
 ; "[VMS2]", plays 220 Hz for VM 1 and 551 Hz (half period 10 samples) for
@@ -141,20 +141,20 @@ start:
     xor bx,bx
 .next:
     loop .fill
-    ; IRQ 7 handler and its line unmasked in the virtual PIC.
+    ; IRQ 5 handler and its line unmasked in the virtual PIC.
     push es
     xor ax,ax
     mov es,ax
     cli
-    mov eax,[es:0Fh*4]
-    mov [old_irq7],eax
-    mov word [es:0Fh*4],irq7
-    mov [es:0Fh*4+2],cs
+    mov eax,[es:0Dh*4]
+    mov [old_irq5],eax
+    mov word [es:0Dh*4],irq5
+    mov [es:0Dh*4+2],cs
     sti
     pop es
     in al,21h
     mov [old_mask],al
-    and al,7Fh
+    and al,0DFh
     out 21h,al
     ; DSP reset.
     mov dx,SB_BASE+6
@@ -271,8 +271,8 @@ fail_irq:
     xor ax,ax
     mov es,ax
     cli
-    mov eax,[old_irq7]
-    mov [es:0Fh*4],eax
+    mov eax,[old_irq5]
+    mov [es:0Dh*4],eax
     sti
     pop es
     pop bx
@@ -301,7 +301,7 @@ exit:
     mov ah,4Ch
     int 21h
 
-irq7:
+irq5:
     push ax
     push dx
     mov dx,SB_BASE+0Eh                  ; 8-bit acknowledge
@@ -412,7 +412,7 @@ held db 0
 entry dd 0
 tsc_khz dd 0
 wave_linear dd 0
-old_irq7 dd 0
+old_irq5 dd 0
 blocks dw 0
 old_mask db 0
     align 16

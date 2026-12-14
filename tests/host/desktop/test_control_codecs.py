@@ -28,7 +28,7 @@ class ControlCodecs(unittest.TestCase):
         review=load('cp_codec_review',ROOT/'tests/host/desktop/frame_review.py')
         out=ROOT/'build/codex/cp-final';out.mkdir(parents=True,exist_ok=True)
         frames=out/'codec-ui-frames';frames.mkdir(exist_ok=True)
-        sources=['tests/host/desktop/control_codecs_test.c','apps/control/app.c',
+        sources=['tests/host/desktop/control_codecs_test.c','apps/control/app.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c',
                  'apps/desktop/power_policy.c','apps/systools/devctl.c','apps/systools/profiles.c',
                  'apps/control/driver_pack_ui.c','apps/control/display.c','apps/control/fonts.c',
                  'sdk/libfont/font.c','src/kernel/lib/sha256.c','apps/libdeskui/text_ttf.c','apps/desktop/protocol.c',

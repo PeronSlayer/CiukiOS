@@ -6,12 +6,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <w32/services.h>
+#include "../user32/gdi_test_hooks.h"
 long gdi_host_allocations, gdi_host_bytes;
 static void *allocate(void *opaque, uint32_t bytes) {
   (void)opaque;
-  void *p = malloc(bytes ? bytes : 1);
+  /* The shared resident fixture uses PE32 service records with DWORD
+   * addresses. DIB allocations must fit them, like the USER GDI host. */
+  size_t length = ((size_t)(bytes ? bytes : 1) + 4095) & ~(size_t)4095;
+  void *p = mmap(0, length, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+  if (p == MAP_FAILED) return 0;
   if (p) {
     gdi_host_allocations++;
     gdi_host_bytes += bytes;
@@ -23,15 +30,17 @@ static void release(void *opaque, void *p, uint32_t bytes) {
   if (p) {
     gdi_host_allocations--;
     gdi_host_bytes -= bytes;
-    free(p);
+    size_t length = ((size_t)(bytes ? bytes : 1) + 4095) & ~(size_t)4095;
+    munmap(p, length);
   }
 }
 static uint32_t tid(void *opaque) {
   (void)opaque;
-  return 1;
+  return host_gdi_thread_id ? host_gdi_thread_id() : 1;
 }
 static void wait_word(void *opaque, volatile uint32_t *p, uint32_t value) {
   (void)opaque, (void)p, (void)value;
+  if (host_gdi_wait_word) host_gdi_wait_word();
 }
 static void wake_word(void *opaque, volatile uint32_t *p) {
   (void)opaque, (void)p;

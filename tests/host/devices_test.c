@@ -157,12 +157,17 @@ static struct ciuki_resource_status user_resource;
 static struct ciuki_driver_catalog user_catalog;   /* fx-kmod K1 */
 #include <ciuki/ledger.h>
 #include <ciuki/desktop.h>
+#include "../../apps/desktop/low_resources.h"   /* fx-commitwait: the notice's rule */
 static struct mm_ledger resource_memory;
 static struct grants_console_state resource_console;
 static int64_t resource_commit;
 static bool resource_fullscreen, resource_present;
 void ledger_snapshot(struct mm_ledger *out) { *out=resource_memory; }
 int64_t ledger_commit_headroom(void) { return resource_commit; }
+/* fx-commitwait: the pages the pagefile can still grow by (core/pager.c). */
+static uint32_t resource_growable;
+#include <ciuki/pager.h>
+uint32_t pager_growable_pages(void) { return resource_growable; }
 void grants_console_snapshot(struct grants_console_state *out) { *out=resource_console; }
 bool display_fullscreen_active(void) { return resource_fullscreen; }
 bool display_present_active(void) { return resource_present; }
@@ -211,8 +216,25 @@ bool kmod_module_status(unsigned m, struct kmod_module_status *out)
 { if (m >= fake_header.module_count) return false; *out = fake_status[m]; return true; }
 uint32_t kmod_generation(void) { return fake_generation; }
 uint32_t kmod_request_completions(void) { return fake_completions; }
+
 const char *kmod_reason_name(enum kmod_reason r) { return r == KMOD_R_ASD_SKIPPED ? "asd_skipped" : r == KMOD_R_HASH ? "hash" : "other"; }
 #include "../../src/kernel/core/devices.c"
+static bool pccard_oom_visible;
+int pccard_kernel_query(struct ciuki_pccard_info *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!pccard_oom_visible) return 0;
+    out->socket_count = 1;
+    out->sockets[0].number = 1;
+    out->sockets[0].flags = CIUKI_PCCARD_PRESENT | CIUKI_PCCARD_CARDBUS;
+    out->sockets[0].function_count = 2;
+    struct ciuki_pccard_function *f = &out->sockets[0].functions[0];
+    f->flags = CIUKI_PCCARD_FN_CARDBUS | CIUKI_PCCARD_FN_RESOURCE_FAILED;
+    f->manf_id = 0x10ec; f->card_id = 0x8139; f->func_id = 0x020000;
+    strcpy(f->product, "CardBus 10ec:8139");
+    out->sockets[0].functions[1].flags = CIUKI_PCCARD_FN_CARDBUS | CIUKI_PCCARD_FN_CONFIGURED;
+    return 0;
+}
 
 static unsigned changes;
 static void change_generation(void)
@@ -322,6 +344,28 @@ static void resource_query_test(void)
     assert(!devices_query(0x1000,sizeof(user_resource)));
     assert(user_resource.free_pages==1234 && user_resource.low_pages==1024 && user_resource.high_pages==2048);
     assert(user_resource.commit_available_pages==-12 && user_resource.pressure==1);
+    /* fx-commitwait: swap the pagefile can still grow by is available commit,
+     * as the Windows 98 dynamic swap file is (Resource Kit ch. 26), so the
+     * desktop's low-memory notice does not fire while the store can grow. */
+    resource_growable=6000;
+    assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.commit_available_pages==6000-12);
+    /* The desktop's own rule (apps/desktop/low_resources.h): without memory
+     * pressure and 100 pages of RAM headroom, the notice is raised only when
+     * the pagefile cannot grow. */
+    resource_memory.pressure=false; resource_commit=100;
+    struct lr_state notice={0};
+    resource_growable=0;
+    assert(!devices_query(0x1000,sizeof(user_resource)));
+    lr_memory_sample(&notice,&user_resource);
+    assert(notice.memory_pending);
+    notice=(struct lr_state){0};
+    resource_growable=6000;
+    assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.commit_available_pages==6100);
+    lr_memory_sample(&notice,&user_resource);
+    assert(!notice.memory_pending && !notice.memory_active);
+    resource_growable=0; resource_memory.pressure=true; resource_commit=-12;
+    puts("PASS fx-commitwait resource status: commit_available_pages counts the growable pagefile; "
+         "no low-memory notice while the pagefile can grow");
     assert(user_resource.reclaim_stalls==7 && user_resource.reclaim_episodes==9);
     assert(user_resource.interactive && !user_resource.fullscreen);
     resource_fullscreen=true; assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.fullscreen);
@@ -515,6 +559,14 @@ static void control_target_cases(void)
 }
 int main(void)
 {
+    pccard_oom_visible = true;
+    devices_snapshot(&snapshot);
+    const struct ciuki_device_record *failed_card = device(0x74010u);
+    assert(failed_card && failed_card->state == CIUKI_DEVICE_ABSENT && failed_card->class_id == CIUKI_DEVICE_NETWORK);
+    assert(failed_card->vendor == 0x10ec && failed_card->device == 0x8139 && !failed_card->driver[0] && !failed_card->resource_count);
+    assert(strstr(failed_card->reason, "not configured"));
+    for (unsigned i = 0; i < snapshot.count; i++) assert(snapshot.devices[i].id != 0x74011u);
+    pccard_oom_visible = false;
     struct devices_buffers *bootmap_backing=devices_storage;
     devices_storage=NULL;
     devices_snapshot(&snapshot);
@@ -792,6 +844,9 @@ int main(void)
     res[nres++]=(struct resource){RES_PORT,0x920,0x923,"lpt1",91,RS_ACTIVE,false};
     res[nres++]=(struct resource){RES_DMA,1,2,"lpt1",92,RS_ACTIVE,false};
     res[nres++]=(struct resource){RES_IRQ,7,8,"lpt1",94,RS_ACTIVE,false};
+    /* fx-pirq: the lines PCI steering holds are one legacy row, as Windows 98 shows its holder. */
+    res[nres++]=(struct resource){RES_IRQ,10,11,"pci-steering",95,RS_CLAIMED,true};
+    res[nres++]=(struct resource){RES_IRQ,11,12,"pci-steering",96,RS_CLAIMED,true};
     lpt_record=(struct ciuki_lpt_status){.number=1,.base=0x378,.base_hi=0x920,.origin=CIUKI_LPT_PNP,
         .flags=CIUKI_LPT_READY|CIUKI_LPT_OPEN|CIUKI_LPT_VM|CIUKI_LPT_RAW,.generation=93,
         .capabilities=31,.owner_id=2,.owner_generation=9,.dma_channel=1};
@@ -803,6 +858,11 @@ int main(void)
     assert(lpt->resource_count==4 && lpt->resources[0].end==0x380 && lpt->resources[1].start==0x920);
     assert(lpt->resources[3].type==RES_IRQ && lpt->resources[3].start==7);
     assert(lpt->generation==93 && strstr(lpt->reason,"VM raw") && strstr(lpt->reason,"2:9"));
+    const struct ciuki_device_record *holder=device(0x20000u+4);
+    assert(!strcmp(holder->name,"IRQ holder for PCI steering") && !strcmp(holder->driver,"pci-inventory"));
+    assert(holder->bus_type==CIUKI_BUS_LEGACY && holder->state==CIUKI_DEVICE_READY && holder->resource_count==2);
+    assert(holder->resources[0].type==RES_IRQ && holder->resources[0].start==10 && holder->resources[1].start==11);
+    for (unsigned i=0;i<snapshot.count;i++) assert(snapshot.devices[i].id!=0x20000u+5); /* one row for both lines */
     bool driver=false;
     for (unsigned i=0;i<snapshot.driver_count;i++) if (!strcmp(snapshot.drivers[i].name,"lpt"))
         { assert(snapshot.drivers[i].bound_devices==1); driver=true; }

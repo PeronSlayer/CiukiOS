@@ -21,10 +21,13 @@
 #include "sound_storage.h"
 #include "media_notice.h"
 #include "settings_io.h"
+#include "display_default.h"   /* fx-m64true round 2 */
 #include "users_worker.h"
 #include "shortcut_io.h"
 #include "schedsvc.h"
+#include "printconn.h"   /* fx-pointprint c20 */
 #include "resources.h"
+#include "pccard.h"   /* fx-cardbus round 2 */
 #include "wallpaper_io.h"
 #include "diag_record.h"
 #include "profile.h" /* sec-user-05: session profile root and temp */
@@ -295,6 +298,9 @@ static struct links_pace links_pace;
 static int links_starting;   /* the shell thread's desk_launch_starting, read by a running scan */
 #pragma weak desk_launch_starting   /* input.c; harnesses without it never hold */
 #define LINKS_WATCH_MAX 8u          /* fx-idlework2: shortcut roots with a directory watch */
+#include "links_watch.h"            /* fx-duke3dperf: what a folder signal re-arms */
+#include "lease_watch.h"            /* fx-q3cpu2: the watches polled under an exclusive lease */
+#include "settings_memo.h"          /* fx-duke3dperf round 3: desktop.cfg only when its text changed */
 static uint64_t input_settings_retry_ns;
 static uint64_t mouse_registry_deadline(const struct desktop *d);
 static uint64_t endtask_registry_deadline(const struct desktop *d);   /* fx-endsession round 2 */
@@ -306,11 +312,13 @@ static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsi
     if (left<*wait) { *wait=left; pause_reason=reason; }
 }
 #define loop_deadline(now,deadline,wait) loop_deadline_for(now,deadline,wait,reason)
-static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_pending,uint64_t timer)
+static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pending,uint64_t timer)
 {
     uint64_t wait=input_pending ? 0 : UINT64_MAX;
     unsigned reason=PAUSE_FRAME;
     pause_reason=input_pending ? PAUSE_INPUT : PAUSE_IDLE;
+    if (d->v3_mode_hold_until) loop_deadline(now,d->v3_mode_hold_until,&wait);
+    if (d->v3_mode_black_pending) loop_deadline(now,now+DESK_FRAME_NS,&wait);
     /* fx-t26 review: a contended mailbox is retried within the frame, not
      * every millisecond. The desktop's threads share one CPU reservation
      * (5 % beside a full-screen VM, kernel task.c); a 1 ms retry loop spent
@@ -318,39 +326,43 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if (d->mailbox_retry) loop_deadline_for(now,now+DESK_MAILBOX_RETRY_NS,&wait,PAUSE_MAILBOX);
     /* fx-animhw: a zoom waiting at its end for its last off-screen slices
      * runs a frame without damage (compositor.c desk_frame_due). */
-    if (!d->v3_lease_state && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty ||
+    if ((!d->v3_lease_state || d->v3_lease_composed) && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty ||
+                               (!d->animation.active && d->animation.hold.active) ||
                                (d->animation.active && desk_hold_pending(d))))
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
     /* fx-lockspin: an animated pointer is not drawn while the display
      * refuses frames (hidden console, full-screen session); its frames
      * would only wake the loop for another refused retry. */
-    if (!d->v3_lease_state && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
+    if ((!d->v3_lease_state || d->v3_lease_composed) && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
     /* fx-gamecursor2: the next frame of an animated pointer over a lease. */
-    if (d->v3_lease_state==1 && d->lease_pointer.next_ns) loop_deadline(now,d->lease_pointer.next_ns,&wait);
-    /* fx-deskmotion: one outline position per refresh while it runs, on the
-     * animation's own clock (desk_animation_tick). */
-    if (!d->v3_lease_state && d->animation.active) {
-        uint64_t age=now>d->animation.started ? now-d->animation.started : 0;
-        loop_deadline(now,d->animation.started+(age/DESK_FRAME_NS+1)*DESK_FRAME_NS,&wait);
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed) && d->lease_pointer.next_ns) loop_deadline(now,d->lease_pointer.next_ns,&wait);
+    /* u13anim: sample motion on the compositor's frame phase. Composition
+     * in a held CDS mode needs the same wake even after damage drains. */
+    if ((!d->v3_lease_state || d->v3_lease_composed) && d->animation.active) {
+        loop_deadline(now,desk_animation_wake(d,now),&wait);
     }
     /* fx-deskmotion2: a fading tooltip, one step a refresh (shell.c). */
-    if (!d->v3_lease_state && d->shell && d->sh.tooltip && d->sh.tooltip_shown_ns) {
+    if ((!d->v3_lease_state || d->v3_lease_composed) && d->shell && d->sh.tooltip && d->sh.tooltip_shown_ns) {
         uint64_t step=SH_TIP_FADE_NS/SH_TIP_FADE_STEPS, age=now>d->sh.tooltip_shown_ns ? now-d->sh.tooltip_shown_ns : 0;
         loop_deadline(now,d->sh.tooltip_shown_ns+(age/step+1)*step,&wait);
     }
     /* fx-followups1: tooltip windows fading in, tooltips fading out (client.c desk_tip_deadline). */
-    if (!d->v3_lease_state) { uint64_t tip=desk_tip_deadline(d); if (tip) loop_deadline(now,tip,&wait); }
-    if (!d->v3_lease_state) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
+    if (!d->v3_lease_state || d->v3_lease_composed) { uint64_t tip=desk_tip_deadline(d); if (tip) loop_deadline(now,tip,&wait); }
+    if (!d->v3_lease_state || d->v3_lease_composed) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
+    /* fx-explorerperf round 3: a Files drag whose copies are still being extracted is read again (shell.c dnd_retry) */
+    if (d->shell && !d->power.state) { uint64_t retry=desk_shell_drag_retry_deadline(d); if (retry) loop_deadline(now,retry,&wait); }
     loop_deadline(now,mouse_registry_deadline(d),&wait);
     loop_deadline(now,endtask_registry_deadline(d),&wait);
     loop_deadline(now,icon_retry_deadline(),&wait);   /* fx-b2acc */
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
-    if(!d->v3_lease_state && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
+    if((!d->v3_lease_state || d->v3_lease_composed) && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
+    /* fx-animhw2 round 7: an armed capture waiting for its worker or copying a snapshot across refreshes */
+    if (d->workload_trace) loop_deadline(now,desk_trace_wake(d,now),&wait);
     extern uint64_t desk_w32_storage_deadline(void) __attribute__((weak));
     if (desk_w32_storage_deadline) loop_deadline(now,desk_w32_storage_deadline(),&wait);
     /* fx-idlework2: the saver (idle deadlines, its frames, a due policy
@@ -360,7 +372,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         uint64_t idle=desk_idle_wake(d,now,desk_display_refused(d));
         /* fx-q3msg: the saver is suppressed during a lease; the fallback
          * (polled) cadence waits for the lease turn. */
-        if (d->v3_lease_state==1 && idle<now+DESK_LEASE_TURN_NS) idle=now+DESK_LEASE_TURN_NS;
+        if ((d->v3_lease_state==1 && !d->v3_lease_composed) && idle<now+DESK_LEASE_TURN_NS) idle=now+DESK_LEASE_TURN_NS;
         loop_deadline(now,idle,&wait);
     }
     /* fx-idlework2: a watched shortcut folder changed. fx-q3msg: its scan
@@ -381,14 +393,17 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (desk_modal_alert_deadline(d)!=UINT64_MAX) { reason=PAUSE_TIMER; loop_deadline(now,desk_modal_alert_deadline(d),&wait); }
+    if (!d->v3_lease_state || d->v3_lease_composed)
+        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].flash_next_ns)
+            loop_deadline(now,d->clients[i].flash_next_ns,&wait);
     if (d->v3_lease_state==2 || (d->v3_lease_state==3 && d->v3_lease_poll)) {
         reason=PAUSE_TIMER; loop_deadline(now,d->v3_revoke_after,&wait);
     }
     if (d->shell && !d->power.state) {
         reason=PAUSE_TIMER;
-        for (int i=0;!d->v3_lease_state && i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
+        for (int i=0;(!d->v3_lease_state || d->v3_lease_composed) && i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
             loop_deadline(now,d->clients[i].notice_flash_ns,&wait);
-        if (!d->v3_lease_state && d->sh.band) {
+        if ((!d->v3_lease_state || d->v3_lease_composed) && d->sh.band) {
             int scrolling=d->mouse_x<=0 && d->sh.icon_scroll>0;
             if (d->mouse_x>=(int)d->width-1) for (int k=0;k<d->sh.icon_count;k++)
                 if (d->sh.icons[k].box.x+d->sh.icons[k].box.w>(int)d->width) { scrolling=1; break; }
@@ -406,9 +421,11 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         reason=PAUSE_ACCESS;
         if (desk_access_wake) { uint64_t access=desk_access_wake(d,now); if (access) loop_deadline(now,access,&wait); }
         if (desk_serialkeys_wake) { uint64_t serial=desk_serialkeys_wake(d,now); if (serial) loop_deadline(now,serial,&wait); }
+        reason=PAUSE_TIMER;
+        loop_deadline(now,desk_pccard_deadline(d),&wait);   /* fx-cardbus: once a second, only on a machine with PC Card sockets, never behind a full-screen program */
         reason=PAUSE_HOVER;
-        if (!d->v3_lease_state && d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
-        if (!d->v3_lease_state && !d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
+        if ((!d->v3_lease_state || d->v3_lease_composed) && d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
+        if ((!d->v3_lease_state || d->v3_lease_composed) && !d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
             !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open)
             loop_deadline(now,d->sh.hover_since+600000000ull,&wait);
         /* fx-powerdisp: the brightness OSD's end (its 200 ms read is in desk_idle_wake; fx-lockspin: not while the display refuses frames). */
@@ -452,6 +469,15 @@ static int loop_record_line(char *line,size_t size,uint64_t now,uint64_t window_
     }
     uint64_t quiet=loop_turns.quiet_ns; memset(&loop_turns,0,sizeof(loop_turns)); loop_turns.quiet_ns=quiet;
     return n>0 && (size_t)n<size ? n : 0;
+}
+/* fx-uiperf: the record above was written for a loop over 150 turns a second
+ * (its "turns=" over 150 a second of its window). */
+static int loop_record_busy(const char *line)
+{
+    const char *t=strstr(line," turns="), *w=strstr(line," window_ms=");
+    if (!t || !w) return 0;
+    unsigned long long turns=strtoull(t+7,NULL,10), ms=strtoull(w+11,NULL,10);
+    return ms && turns*1000ull>150ull*ms;
 }
 static int scenario_hold(const struct desktop *d, uint64_t now)
 {
@@ -625,13 +651,17 @@ struct launch_job {
     char *cwd;
     char *argv[LAUNCH_ARGV], *env[16]; /* sec-user-05: +USERPROFILE/TEMP/TMP */
     char strings[LAUNCH_STRINGS], display[40], keymap[24], tz[8 + CIUKI_TIME_RULE_MAX], language[20], messages[24];
-    struct ciuki_spawn_fd mapping[5];
+    struct ciuki_spawn_fd mapping[5+1+DESK_FILES_SPARES];   /* fx-filesresident: + host connection and spares */
     uint32_t mappings;
     int pipe_fds[3], pipe_on; /* fx-bc-dospipe: DOS_PIPE's descriptors, closed after the spawn */
     int (*mark)(uint32_t, ciuki_pid_t, uint64_t);
     struct desk_launch_request request;
     ciuki_pid_t pid;
     int error;
+    uint32_t env_sig;   /* fx-filesresident: FNV-1a of the environment strings, nonzero */
+    int files_host;     /* fx-filesresident: this launch starts the resident Files */
+    int files_prestart; /* fx-uiperf round 2 (D2): ... at session idle (no client slot, no completion notice) */
+    int host_child[1+DESK_FILES_SPARES]; unsigned host_children;   /* the child's ends, closed after the spawn */
 };
 static struct {
     pthread_mutex_t lock;
@@ -830,7 +860,7 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     const char *argv[LAUNCH_ARGV]={program->name};
     unsigned at=1;
     /* The program record grants the window channel (catalog.h; f6-19: also NetSurf). */
-    if (graphical) argv[at++]="--channel-fd=3";
+    if (graphical && !d->launch_files_prestart) argv[at++]="--channel-fd=3";   /* fx-uiperf round 2: an idle start has no window */
     /* The scenario's program gets --test=<its name> (apps/desktop/gate.h scenarios). */
     if (graphical && d->app_test && kind==d->app_test) argv[at++]=kind==DESK_APP_NOTE ? "--test=ciuknote" : "--test=files";
     /* f2-33: only the Task Manager receives the delegated termination
@@ -845,6 +875,13 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
      * profile and PIF apply, or Files' "--settings=<path>". */
     if (graphical && (kind || takes_file || !strcmp(program->name,"dosbox") || !strcmp(program->name,"netshare") ||
                       desk_welcome_argument(program->name,d->launch_arg)) && d->launch_arg) argv[at++]=d->launch_arg;   /* fx-bc-ux1 */
+    /* fx-filesresident: the resident Files' inherited connection and spare window channels */
+    static char host_fds[48];
+    if (d->launch_files_host && graphical && kind==DESK_APP_FILES) {
+        snprintf(host_fds,sizeof(host_fds),"--host-fds=%d,%d,%u",DESK_FILES_HOST_FD,DESK_FILES_SPARE_FD,DESK_FILES_SPARES);
+        argv[at++]=host_fds;
+        if (d->launch_files_prestart) argv[at++]="--host-only";   /* fx-uiperf round 2 (D2) */
+    }
     /* Run dialog: the typed arguments after the desktop's own. */
     if (d->launch_argv[0]) for (unsigned k=0; k<CIUKI_ARGV_MAX && d->launch_argv[k] && at<LAUNCH_ARGV-1; k++) argv[at++]=d->launch_argv[k];
     unsigned used=0;
@@ -877,6 +914,11 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     const char *env[]={job->language,job->tz,home,temp,"PATH=/Programs",job->display,job->keymap,user,settings,profile,job->messages,
                        root ? userprofile : NULL,temp_var,tmp_var,NULL};
     for (unsigned k=0;env[k];k++) if (launch_strings(job,&used,env[k],&job->env[k])) return E2BIG;
+    /* fx-filesresident: a window the resident Files opens inherits that process's environment, so the desktop
+     * routes there only while this signature is the one the resident process was started with. */
+    uint32_t sig=2166136261u;
+    for (unsigned k=0;env[k];k++) { for (const char *c=env[k];*c;c++) sig=(sig^(uint8_t)*c)*16777619u; sig=(sig^0xffu)*16777619u; }
+    job->env_sig=sig ? sig : 1;
     job->mappings=tasks && d->authority_fd>=0 ? 2 : 1;
     job->mapping[1]=(struct ciuki_spawn_fd){d->authority_fd,4};
     job->request=d->launch_request;
@@ -899,24 +941,19 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
 }
 static void launch_pipe_close(struct launch_job *job)
 {
+    /* fx-filesresident: the resident Files' inherited ends go with the launch's other attachments */
+    for (unsigned k=0;k<job->host_children;k++) close(job->host_child[k]);
+    job->host_children=0;
     if (!job->pipe_on) return;
     for (unsigned k=0;k<3;k++) close(job->pipe_fds[k]);
     job->pipe_on=0;
 }
-static void launch_bind(struct desktop *d, int index, const struct desk_program *program, uint64_t click_ns)
+static void launch_bind(struct desktop *d, int index, const struct desk_program *program, uint64_t click_ns, uint32_t env)
 {
     struct desk_client *c=&d->clients[index];
-    int kind=desk_program_kind(program->name);
-    snprintf(c->application,sizeof(c->application),"%s",program->name);
-    snprintf(c->application_path,sizeof(c->application_path),"%s",program->path);
-    c->program=kind;
-    c->taskman=!strcmp(program->name,"tasks");
-    c->sysapp=!strcmp(program->name,"sysinfo") || !strcmp(program->name,"sysmon") || !strcmp(program->name,"schedtask") || !strcmp(program->name,"resmeter");
+    c->launch_env=env;   /* fx-filesresident */
+    desk_bind_application(c,program);
     c->selftest=desk_areatest_claim && desk_areatest_claim(program->name);   /* fx-area-selftest */
-    c->gfxdemo=!strcmp(program->name,"gfxdemo");
-    c->dosbox=!strcmp(program->name,"dosbox");
-    c->mixer=!strcmp(program->name,"mixer") || !strcmp(program->name,"music") || !strcmp(program->name,"terminal");
-    c->awaiting_frame=desk_program_graphical(program->name);
     c->initial_show=d->launch_show;
     c->launch_origin=d->launch_request.origin;
     /* fx-xprocwin round 2: started for the user, it may take the foreground (client.c desk_fg_allowed). */
@@ -931,6 +968,115 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
         desk_animate_launch(d,index,(struct desk_box){d->mouse_x-16,d->mouse_y-16,32,32});
         c->launch_zoomed=0;
     }
+}
+/* fx-filesresident (docs/design/files-explorer-performance.md, round 7): a folder window opens in the session's
+ * resident Files process, as Windows 98 hands an Explorer window request to the running Explorer. The arguments must
+ * be ones that process serves (apps/files/files.c files_request_plain): no argument (My Computer), a folder or
+ * namespace name, --select=<path>, --explore or --open. A launch with a working directory, a self-test scenario or a
+ * changed environment starts a process as before. 0: not routed (the caller spawns); otherwise the host's PID. */
+static int files_host_word(const char *w)
+{
+    if (!strcmp(w,"--explore") || !strcmp(w,"--open")) return 1;
+    if (!strncmp(w,"--select=/",10)) return 1;
+    return w[0] && w[0]!='-' && !strchr(w,':');
+}
+static struct launch_job files_host_job;   /* the input thread's: the environment the routed window would get */
+void desk_files_host_retire(struct desktop *d, const char *why)
+{
+    if (!d->files_host_on) return;
+    char line[96]; int n=snprintf(line,sizeof(line),"[desktop] files host retired pid=%u reason=%s",(unsigned)d->files_host_pid,why);
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+    desk_files_host_close(d);
+}
+/* The words of a launch the resident Files serves (none counts: My Computer); 0 when the launch is another kind. */
+static int files_host_words(struct desktop *d, const struct desk_program *program, char *args, unsigned *total, unsigned *count)
+{
+    if (strcmp(program->name,"files") || d->app_test || d->launch_cwd || d->launch_pipe_on) return 0;
+    const char *words[CIUKI_ARGV_MAX+1]; unsigned n=0;
+    if (d->launch_arg) words[n++]=d->launch_arg;
+    for (unsigned k=0;k<CIUKI_ARGV_MAX && d->launch_argv[k];k++) { if (n==2) return 0; words[n++]=d->launch_argv[k]; }
+    unsigned used=0;
+    for (unsigned k=0;k<n;k++) {
+        size_t len=strlen(words[k]);
+        if (!files_host_word(words[k]) || len+1>DESK_FOLDER_WINDOW_MAX-used || !desk_utf8_valid((const uint8_t *)words[k],(unsigned)len)) return 0;
+        if (args) memcpy(args+used,words[k],len+1);
+        used+=(unsigned)len+1;
+    }
+    if (total) *total=used;
+    if (count) *count=n;
+    return 1;
+}
+static int launch_files_host(struct desktop *d, const struct desk_program *program, uint64_t click_ns)
+{
+    if (!d->files_host_on || !d->files_host_pid || d->launch_files_private) return 0;   /* none, not reported yet, or self-test scope */
+    char args[DESK_FOLDER_WINDOW_MAX]; unsigned total=0, count=0;
+    if (!files_host_words(d,program,args,&total,&count)) return 0;
+    /* A process whose windows do not answer: a process of its own, as before. */
+    for (int k=0;k<DESK_CLIENTS;k++)
+        if (d->clients[k].channel>=0 && d->clients[k].pid==d->files_host_pid && d->clients[k].unresponsive) return 0;
+    if (launch_prepare(d,program,&files_host_job)) return 0;
+    if (files_host_job.env_sig!=d->files_host_env) { desk_files_host_retire(d,"environment"); return 0; }
+    /* Every spare used: the next launch starts a new resident Files with new spares; this one ends with its windows. */
+    if (!d->files_spare_free) { desk_files_host_retire(d,"spares"); return 0; }
+    unsigned chunks=total ? (total+DESK_ARG_MAX-1)/DESK_ARG_MAX : 1;
+    unsigned spare=(unsigned)__builtin_ctz(d->files_spare_free);
+    int fd=d->files_spare[spare];
+    d->files_spare_free&=~(1u<<spare);   /* the slot owns the end from here */
+    int index=desk_add_client_tier(d,fd,DESK_SLOT_PROGRAM);
+    if (index<0) { close(fd); return 0; }
+    d->clients[index].pid=d->files_host_pid;
+    launch_bind(d,index,program,click_ns,d->files_host_env);
+    if (!++d->files_host_serial) ++d->files_host_serial;
+    for (unsigned c=0,offset=0;c<chunks;c++) {
+        unsigned bytes=total-offset>DESK_ARG_MAX ? DESK_ARG_MAX : total-offset;
+        struct ciuki_message m; desk_message(&m,DESK_FOLDER_WINDOW,20+bytes); m.data[0]=DESK_SHELL_VERSION;
+        desk_put32(m.data+4,offset); desk_put32(m.data+8,total); desk_put32(m.data+12,d->files_host_serial);
+        desk_put32(m.data+16,spare);
+        if (bytes) memcpy(m.data+20,args+offset,bytes);
+        if (d->ops.send(d->files_host_fd,&m,DONTWAIT|CIUKI_CHANNEL_NOTIFY)<0) {
+            /* gone or backed up: this window starts a process of its own; the next folder window a new resident Files */
+            desk_drop_client(d,index); desk_files_host_retire(d,errno==EAGAIN ? "busy" : "gone"); return 0;
+        }
+        offset+=bytes;
+    }
+    char line[160];   /* no kernel launch mark: no process starts */
+    int n=snprintf(line,sizeof(line),"[desktop] launch name=files pid=%u route=host slot=%d words=%u spare=%u queue_ms=%llu",
+                   (unsigned)d->files_host_pid,index,count,spare,(unsigned long long)((monotonic()-click_ns)/1000000u));
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+    return (int)d->files_host_pid;
+}
+/* Starts this Files launch as the session's resident Files: its host connection and spare window channels, the child's
+ * ends mapped into the launch (job->mapping), the desktop's kept in d->files_host_fd and d->files_spare (no client
+ * slot: the desktop only sends there). 1, or 0 (an ordinary launch; nothing changed). Runs after launch_prepare, which
+ * saw d->launch_files_host. */
+static int launch_files_host_spawn(struct desktop *d, struct launch_job *job)
+{
+    int pairs[1+DESK_FILES_SPARES][2]; unsigned made=0;
+    for (; made<1+DESK_FILES_SPARES; made++) {
+        if (ciuki_channel_pair(pairs[made])) break;
+        if (fcntl(pairs[made][1],F_SETFD,0)) { close(pairs[made][0]); close(pairs[made][1]); break; }
+    }
+    /* within the descriptor budget: the host connection and the spares, beside a slot for this launch's window */
+    if (made<1+DESK_FILES_SPARES || desk_client_descriptors(d)+(int)(1+DESK_FILES_SPARES)+2>DESK_CLIENT_DESCRIPTORS-DESK_TASKMAN_DESCRIPTORS) {
+        for (unsigned k=0;k<made;k++) { close(pairs[k][0]); close(pairs[k][1]); }
+        return 0;
+    }
+    d->files_host_on=1; d->files_host_fd=pairs[0][0]; d->files_host_env=job->env_sig;
+    d->files_host_pid=0;   /* the spawn reports it (launch_program, launch_service) */
+    for (unsigned k=0;k<DESK_FILES_SPARES;k++) { d->files_spare[k]=pairs[1+k][0]; d->files_spare_free|=1u<<k; }
+    job->mapping[job->mappings++]=(struct ciuki_spawn_fd){pairs[0][1],DESK_FILES_HOST_FD};
+    for (unsigned k=0;k<DESK_FILES_SPARES;k++) job->mapping[job->mappings++]=(struct ciuki_spawn_fd){pairs[1+k][1],DESK_FILES_SPARE_FD+(int32_t)k};
+    for (unsigned k=0;k<1+DESK_FILES_SPARES;k++) job->host_child[job->host_children++]=pairs[k][1];
+    job->files_host=1;
+    return 1;
+}
+/* The resident Files' spawn reported its PID: routed windows are bound to it from here. */
+static void files_host_started(struct desktop *d, uint32_t pid)
+{
+    if (!d->files_host_on || d->files_host_pid) return;
+    d->files_host_pid=pid;
+    char line[64]; int n=snprintf(line,sizeof(line),"[desktop] files host pid=%u spares=%u",(unsigned)pid,DESK_FILES_SPARES);
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
 }
 static int launch_program(struct desktop *d, const struct desk_program *program)
 {
@@ -953,6 +1099,8 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
         (d->now_ns < d->launch_click_ns || d->now_ns - d->launch_click_ns > DESK_LAUNCH_CLICK_NS));
     uint64_t click_ns = d->launch_click_ns && !stale ? d->launch_click_ns : monotonic();
     d->launch_click_ns = 0;
+    int hosted=launch_files_host(d,program,click_ns);   /* fx-filesresident */
+    if (hosted>0) return hosted;
     int child=-1;
     for (int j=0; j<DESK_CLIENTS; j++) if (!d->children[j].pid && !d->children[j].pending) { child=j; break; }
     if (child<0) return launch_failed(program,EAGAIN,"child-slot");
@@ -966,10 +1114,21 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
         if (!job) return launch_failed(program,EAGAIN,"launch-queue");
     }
     /* A FREE job belongs to the input thread until it is queued. */
+    /* fx-filesresident: in the ordinary desktop (its launcher worker running; gate scenarios and harnesses launch
+     * synchronously and keep one process a Files window), a folder window while the session has no resident Files
+     * starts it. */
+    d->launch_files_host=d->launch_async && !d->files_host_on && !d->power.state && !d->launch_files_private &&
+                         files_host_words(d,program,NULL,NULL,NULL);
     int error=launch_prepare(d,program,job);
+    int resident=d->launch_files_host && !error;
+    d->launch_files_host=0;
     if (error) return launch_failed(program,error,"arguments");
+    if (resident && !launch_files_host_spawn(d,job)) {
+        /* No connection for it: an ordinary Files (its --host-fds names no descriptor, so it stays single-window). */
+        resident=0;
+    }
     int pair[2];
-    if (ciuki_channel_pair(pair)) { error=errno; launch_pipe_close(job); return launch_failed(program,error,"channel-pair"); }
+    if (ciuki_channel_pair(pair)) { error=errno; launch_pipe_close(job); if (resident) desk_files_host_retire(d,"spawn"); return launch_failed(program,error,"channel-pair"); }
     job->mapping[0]=(struct ciuki_spawn_fd){pair[1],3};
     job->click_ns=click_ns; job->mark=d->launch_mark;
     int index=-1;
@@ -986,7 +1145,7 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     if (index>=0 && d->launch_async) {
         /* The slot shows the AppStarting cursor at once; its channel is
          * neither read nor polled until the PID is bound (launch_service). */
-        launch_bind(d,index,program,click_ns);
+        launch_bind(d,index,program,click_ns,job->env_sig);
         d->clients[index].spawn_pending=1;
         d->children[child].pending=1;
         job->client=index; job->child=child; job->channel=pair[0]; job->child_fd=pair[1];
@@ -1012,18 +1171,118 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     }
     error=errno;
     close(pair[1]);
+    int resident_job=job->files_host;
     launch_pipe_close(job);
     if (pid<0) {
+        if (resident_job) desk_files_host_retire(d,"spawn");   /* fx-filesresident */
         if (index>=0) desk_drop_client(d,index); else close(pair[0]);
         return launch_failed(program,error,operation);
     }
+    if (resident_job) files_host_started(d,(uint32_t)pid);   /* fx-filesresident */
     /* Bind launch ownership before accepting the first kernel-stamped message.
      * This also permits cleanup if a child exits without ever sending HELLO. */
     d->clients[index].pid=(uint32_t)pid;
-    launch_bind(d,index,program,click_ns);
+    launch_bind(d,index,program,click_ns,job->env_sig);
     d->children[child].pid=(uint32_t)pid;
     desk_dos_pipe_started(d,child,&d->launch_request,(uint32_t)pid);
     return pid;
+}
+/* fx-uiperf round 2 (lead decision D2): the session's resident Files starts at session idle, so the first folder window
+ * opens in the running process (launch_files_host), as Windows 98's folder windows are threads of the Explorer that
+ * runs from logon (Raymond Chen, The Old New Thing, 2011-03-25; ReactOS browseui desktopipc.cpp: docs/design/
+ * files-explorer-performance.md round 7). Trial upd13t boot 159: the first Files window of the session spent most of
+ * its open in the process start (spawn, ELF load, toolkit setup), which the resident host already did.
+ * Never before the logon handed the console over and the first desktop frame was presented, nor before the StartUp
+ * programs finished launching (round 3), nor at the logon dialog or the lock screen; only after DESK_FILES_PRESTART_QUIET_NS without input, launch in flight, motion, power sequence,
+ * game lease, screen saver or memory notice, and at most DESK_FILES_PRESTARTS times a session (a host that exits or
+ * is retired is started again at a later idle). The same process, connection and spares as the first folder window's
+ * start (launch_files_host_spawn), so its memory is what that window's process held, without the window: the host
+ * records its resident size ("[files] host resident when=idle"). No client slot: the desktop only sends there. */
+#define DESK_FILES_PRESTART_QUIET_NS 3000000000ull
+#define DESK_FILES_PRESTART_RETRY_NS 60000000000ull
+#define DESK_FILES_PRESTARTS 3u
+/* fx-uiperf round 3 (review finding 3): a launched program's own start (its first frame; trial boot 159: Half-Life
+ * 2.7-7.3 s) shares the disk with the 2.7 MB Files spawn, so the prestart waits for it, up to this bound (a program
+ * that never presents a frame does not keep the host from starting for the whole session). */
+#define DESK_FILES_PRESTART_START_NS 30000000000ull
+static uint64_t files_prestart_quiet_ns, files_prestart_ns;
+static unsigned files_prestarts;
+/* fx-uiperf round 3: the attempts are counted per session. A Log Off keeps this process (user_logoff opens the logon
+ * dialog in it), so the next user's session begins with all DESK_FILES_PRESTARTS attempts again. */
+static void files_prestart_session_reset(void) { files_prestart_quiet_ns=files_prestart_ns=0; files_prestarts=0; }
+/* fx-uiperf round 3: StartUp's worker launches its entries through w32srv (startup.c startup_launch), outside this
+ * launcher; d->startup.done only says the worker began. started==completed: no StartUp pass is running (the same
+ * test as win32_native.c's settle). Weak: hosts without startup.c have no pass. */
+extern unsigned desk_startup_started(void) __attribute__((weak));
+extern unsigned desk_startup_completed(void) __attribute__((weak));
+static int files_prestart_startup_finished(const struct desktop *d)
+{
+    if (!d->startup.done) return 0;
+    if (!desk_startup_started || !desk_startup_completed) return 1;
+    return desk_startup_started()==desk_startup_completed();
+}
+static int files_prestart_programs_started(const struct desktop *d, uint64_t now)
+{
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i];
+        if (c->spawn_pending) return 0;
+        if (c->window && c->awaiting_frame && !c->internal &&
+            (!c->launched_ns || now<c->launched_ns || now-c->launched_ns<DESK_FILES_PRESTART_START_NS)) return 0;
+    }
+    return 1;
+}
+static int files_host_prestart(struct desktop *d)
+{
+    uint64_t now=d->now_ns;
+    /* fx-uiperf round 3: never at the logon dialog or the lock screen (user_gate; a LOGON session's lock conceals
+     * the console, which arms the reveal), nor in a shell gate scenario. */
+    int quiet=now && d->shell && d->launch_async && launcher.started && !d->files_host_on && !d->power.state &&
+              !d->launch_files_private && !d->app_test && d->presents && d->frame_valid && !d->reveal.armed &&
+              !d->sh.user_gate && !d->sh.gate && files_prestart_startup_finished(d) && files_prestart_programs_started(d,now) &&
+              !launcher.ui_owned && !d->saver_active && !d->v3_lease_state && !desk_session_busy(d) &&
+              !d->animation.active && !d->animation.hold.active && !d->copy_pending && !d->sh.lowres.memory_active &&
+              !d->sh.lowres.memory_pending && (!d->logon_session || (desk_logon_ready_sent() && desk_logon_programs_ready())) &&
+              !d->launch_arg && !d->launch_argv[0] && !d->launch_cwd && !d->launch_pipe_on &&
+              files_prestarts<DESK_FILES_PRESTARTS && (!files_prestart_ns || now-files_prestart_ns>=DESK_FILES_PRESTART_RETRY_NS) &&
+              (!d->last_input_ns || now<d->last_input_ns || now-d->last_input_ns>=DESK_FILES_PRESTART_QUIET_NS);
+    if (!quiet) { files_prestart_quiet_ns=0; return 0; }
+    if (!files_prestart_quiet_ns) { files_prestart_quiet_ns=now; return 0; }
+    if (now-files_prestart_quiet_ns<DESK_FILES_PRESTART_QUIET_NS) return 0;
+    files_prestart_quiet_ns=0;
+    const struct desk_program *program=NULL;
+    for (unsigned k=0;k<d->program_count && !program;k++) if (!strcmp(d->programs[k].name,"files")) program=&d->programs[k];
+    int child=-1;
+    for (int j=0;j<DESK_CLIENTS && child<0;j++) if (!d->children[j].pid && !d->children[j].pending) child=j;
+    struct launch_job *job=NULL; unsigned slot=0;
+    for (unsigned i=0;i<DESK_LAUNCH_JOBS && !job;i++) if (!(launcher.ui_owned&(1ull<<i))) { job=&launcher.jobs[i]; slot=i; }
+    if (!program || child<0 || !job) return 0;
+    files_prestarts++; files_prestart_ns=now;
+    memset(&d->launch_request,0,sizeof(d->launch_request));
+    d->launch_files_host=1; d->launch_files_prestart=1;
+    int error=launch_prepare(d,program,job);
+    d->launch_files_host=0; d->launch_files_prestart=0;
+    if (error || !launch_files_host_spawn(d,job)) {
+        if (!error) launch_pipe_close(job);
+        char line[96]; int n=snprintf(line,sizeof(line),"[desktop] files host prestart refused error=%d",error ? error : EMFILE);
+        if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+        return 0;
+    }
+    /* No window channel (--host-only): the host connection takes the mapping launch_prepare left for it. */
+    job->mapping[0]=job->mapping[--job->mappings];
+    job->files_prestart=1; job->click_ns=monotonic(); job->mark=NULL;
+    job->client=-1; job->child=child; job->channel=-1; job->child_fd=-1;
+    d->children[child].pending=1;
+    job->sequence=++launcher.sequence;
+    launcher.ui_prepared|=1ull<<slot;
+    launcher.ui_owned|=1ull<<slot;
+    if (!du_mailbox_trylock(&launcher.lock,&d->mailbox_retry)) {
+        for (unsigned i=0;i<DESK_LAUNCH_JOBS;i++) if (launcher.ui_prepared&(1ull<<i)) launcher.jobs[i].state=LAUNCH_QUEUED;
+        launcher.ui_prepared=0;
+        pthread_cond_signal(&launcher.changed); pthread_mutex_unlock(&launcher.lock);
+    }
+    char line[96]; int n=snprintf(line,sizeof(line),"[desktop] files host prestart attempt=%u spares=%u",files_prestarts,DESK_FILES_SPARES);
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+    return 1;
 }
 /* One line per worker launch, also in quiet boots (the trial had none):
  * the queue wait from the click and the kernel's spawn time. */
@@ -1032,9 +1291,11 @@ static void launch_timing_record(const struct launch_job *job)
     char line[200];
     uint64_t queued=job->begin_ns>job->click_ns ? job->begin_ns-job->click_ns : 0;
     uint64_t spawn=job->end_ns>job->begin_ns ? job->end_ns-job->begin_ns : 0;
-    int n=snprintf(line,sizeof(line),"[desktop] launch name=%.40s pid=%d error=%d queue_ms=%llu spawn_ms=%llu",
+    /* fx-uiperf round 3: prestart=1 marks the session-idle Files host (no click), apart from user launches. */
+    int n=snprintf(line,sizeof(line),"[desktop] launch name=%.40s pid=%d error=%d queue_ms=%llu spawn_ms=%llu%s",
                    job->program.name,job->pid<0 ? 0 : (int)job->pid,job->pid<0 ? job->error : 0,
-                   (unsigned long long)(queued/1000000u),(unsigned long long)(spawn/1000000u));
+                   (unsigned long long)(queued/1000000u),(unsigned long long)(spawn/1000000u),
+                   job->files_prestart ? " prestart=1" : "");
     if (n<=0 || (size_t)n>=sizeof(line)) return;
 #ifdef __i386__
     (void)ciuki_raw_debug_write(CU_PTR(line),(uint32_t)n,0,0,0,0);
@@ -1143,27 +1404,30 @@ static unsigned launch_service(struct desktop *d)
         if (!next) break;
         count++;
         launch_timing_record(job);
-        close(job->child_fd);
+        if (job->child_fd>=0) close(job->child_fd);   /* fx-uiperf round 2: an idle Files start has none */
         launch_pipe_close(job);
         d->children[job->child].pending=0;
         struct desk_client *c=job->client>=0 ? &d->clients[job->client] : NULL;
         int live=c && c->channel==job->channel && c->spawn_pending;
         if (job->pid<0) {
+            if (job->files_host) desk_files_host_retire(d,"spawn");   /* fx-filesresident */
             if (live) desk_drop_client(d,job->client); /* a dropped slot already closed its channel */
             (void)launch_failed(&job->program,job->error,"spawn");
-            desk_launch_completed(d,&job->request,job->program.name,-job->error);
+            if (!job->files_prestart) desk_launch_completed(d,&job->request,job->program.name,-job->error);
             continue;
         }
         uint32_t pid=(uint32_t)job->pid;
+        if (job->files_host) files_host_started(d,pid);   /* fx-filesresident */
         int exit_status=0, gone=launch_exited(pid,&exit_status);
+        if (gone && job->files_host) desk_files_host_retire(d,"exited");
         if (live) {
             c->spawn_pending=0; c->pid=pid;
             /* Keep the request time: a slow spawn must also time out. */
         }
         if (!gone) d->children[job->child].pid=pid;
-        desk_launch_completed(d,&job->request,job->program.name,(int)pid);
+        if (!job->files_prestart) desk_launch_completed(d,&job->request,job->program.name,(int)pid);
         desk_dos_pipe_started(d,job->child,&job->request,pid);
-        if (gone) desk_schedsvc_exited(d,pid,exit_status);
+        if (gone) { desk_schedsvc_exited(d,pid,exit_status); desk_printconn_exited(d,pid,exit_status); }
         if (gone && live) desk_drop_client(d,job->client);
     }
     if (count) desk_cursor_update(d);
@@ -1254,10 +1518,12 @@ static void session_folders(struct user_profile *p)
 static int settings_writer_started, verbose_boot, statistics_boot;
 static int settings_reload_pending, settings_reload_request, settings_reload_wallpaper;
 static int settings_snapshot_loaded, settings_snapshot_error;
+static struct cfg_save_memo settings_memo;   /* fx-duke3dperf round 3 */
 static char settings_directory_notice[USERS_PATH];
 static int theme_read_pending;
 static struct desk_wall_worker wallpaper_worker;
 static int wallpaper_worker_started, wallpaper_worker_failed;
+static char wallpaper_cache_directory[512];
 static struct desk_wall_request wallpaper_request;
 static unsigned wallpaper_serial;
 /* fx-b2acc: an icon lookup the UI was refused (the cache's lock was held)
@@ -1292,6 +1558,13 @@ static unsigned wallpaper_serial;
  *    at a doubling interval up to ICON_RETRY_MAX_NS, and two repaints are
  *    never closer than that interval, so icon debt cannot make the frame
  *    thread busy whatever holds the lock. */
+/* fx-ptdesk: why the shortcut worker's next scan was asked for (the
+ * links-scan record's why= bits): the logon, a new directory watch armed,
+ * the pacing of watch bursts, a shortcut edited, the 60 s fallback without
+ * a watch, or any other request (a program's last window closed, the
+ * Programs menu, a desktop refresh, a Windows program's change, settings). */
+enum { LINKS_WHY_LOGON=1u, LINKS_WHY_WATCH=2u, LINKS_WHY_PACE=4u, LINKS_WHY_EDIT=8u, LINKS_WHY_RESCAN=16u, LINKS_WHY_OTHER=32u };
+static unsigned links_why;   /* desktop thread: the reasons of the pending forced request */
 #define ICON_RETRY_FAST 8u
 #define ICON_RETRY_MIN_NS 20000000ull
 #define ICON_RETRY_MAX_NS 1000000000ull
@@ -1336,6 +1609,27 @@ static void icon_retry_turn(struct desktop *d)
     d->sh.icon_generation=UINT32_MAX;
     desk_render_release(d);
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+}
+/* fx-ptdesk: what the icon debt did since the last record, one line in a
+ * performance sample that had any: probes that found a cache held (waits),
+ * whole-screen repaints it made (each drops the render cache and the
+ * wallpaper/icon layer, desk_render_release, so the next frame repairs the
+ * whole screen from the top, compositor.c completion_repair_begin), the
+ * normal step lent to the shortcut worker (links_priority_lend: it then
+ * competes with the frame thread at the same priority), the debt still owed
+ * and the retry interval. A lease return that is slow to repaint shows
+ * whether the icon debt repainted or lent during it. */
+static unsigned links_lends;   /* every lend, i386 and host */
+static struct { unsigned waits, repaints, lends; } icon_retry_seen;
+static int icon_retry_record_line(char *line, size_t size)
+{
+    unsigned waits=icon_retry.waits-icon_retry_seen.waits, repaints=icon_retry.repaints-icon_retry_seen.repaints,
+             lends=links_lends-icon_retry_seen.lends;
+    if (!waits && !repaints && !lends) return 0;
+    icon_retry_seen.waits=icon_retry.waits; icon_retry_seen.repaints=icon_retry.repaints; icon_retry_seen.lends=links_lends;
+    int n=snprintf(line,size,"[desktop] icon-retry waits=%u repaints=%u lends=%u owed=%u interval_ms=%llu\n",
+        waits,repaints,lends,icon_retry.owed,(unsigned long long)(icon_retry.interval_ns/1000000ull));
+    return n>0 && (size_t)n<size ? n : 0;
 }
 /* Completion tokens can be consumed before the worker releases its mailbox.
  * Retain explicit retry debt for that case and for contended submissions. */
@@ -1390,6 +1684,12 @@ static uint32_t turn_count;
  * desktop_turn_begin) and its largest single stage. */
 static uint64_t turn_busy_cycles, turn_top_cycles;
 static const char *turn_top_name;
+/* fx-explorerperf: a client message's handling is the "ipc-message" stage; the slow-turn record names the
+ * message (header version << 8 | opcode) and its sender when that stage was the turn's largest (trial boot 96:
+ * top=ipc-message top_ms=259 as Files' window first showed, 325 ms as a DOS game started from it; the record
+ * did not say which message). */
+static const char turn_ipc_message[]="ipc-message";
+static unsigned turn_stage_kind, turn_stage_pid, turn_next_kind, turn_next_pid, turn_top_kind, turn_top_pid;
 static uint64_t turn_tsc(void)
 {
 #if defined(__i386__) || defined(__x86_64__)
@@ -1428,9 +1728,10 @@ static void turn_mark(const char *name)
         }
         uint64_t spent=now-turn_mark_at;
         turn_busy_cycles+=spent;
-        if (spent>turn_top_cycles) { turn_top_cycles=spent; turn_top_name=turn_mark_name; }
+        if (spent>turn_top_cycles) { turn_top_cycles=spent; turn_top_name=turn_mark_name; turn_top_kind=turn_stage_kind; turn_top_pid=turn_stage_pid; }
     }
     turn_mark_name=name; turn_mark_at=now;
+    turn_stage_kind=name==turn_ipc_message ? turn_next_kind : 0u; turn_stage_pid=name==turn_ipc_message ? turn_next_pid : 0u;
 }
 /* fx-deskspin: a single loop turn that worked TURN_SLOW_MS or more could
  * neither draw a frame nor read input meanwhile; it says what it was busy
@@ -1444,13 +1745,14 @@ static uint64_t turn_slow_ns;
 static int turn_slow_line(char *line,size_t size,uint64_t now_ns,unsigned mhz)
 {
     uint64_t busy=turn_busy_cycles,top=turn_top_cycles; const char *name=turn_top_name;
-    turn_busy_cycles=turn_top_cycles=0; turn_top_name=NULL;
+    unsigned kind=turn_top_kind,pid=turn_top_pid;
+    turn_busy_cycles=turn_top_cycles=0; turn_top_name=NULL; turn_top_kind=turn_top_pid=0;
     if (!mhz || busy/((uint64_t)mhz*1000ull)<TURN_SLOW_MS) return 0;
     if (turn_slow_records>=4 && turn_slow_ns && now_ns-turn_slow_ns<10000000000ull) { turn_slow_skipped++; return 0; }
     turn_slow_records++; turn_slow_ns=now_ns ? now_ns : 1;
-    int n=snprintf(line,size,"[desktop] slow-turn ms=%llu top=%s top_ms=%llu skipped=%u\n",
+    int n=snprintf(line,size,"[desktop] slow-turn ms=%llu top=%s top_ms=%llu skipped=%u message=0x%04x pid=%u\n",
                    (unsigned long long)(busy/((uint64_t)mhz*1000ull)),name ? name : "-",
-                   (unsigned long long)(top/((uint64_t)mhz*1000ull)),turn_slow_skipped);
+                   (unsigned long long)(top/((uint64_t)mhz*1000ull)),turn_slow_skipped,kind,pid);
     turn_slow_skipped=0;
     return n>0 && (size_t)n<size ? n : 0;
 }
@@ -1477,7 +1779,10 @@ static int desktop_receive(int fd,struct ciuki_message *m,uint32_t flags)
 {
     desktop_wait("ipc-recv");
     int r=ciuki_channel_recv(fd,m,flags);
-    if (r==1) desktop_wait("ipc-message");
+    if (r==1) {
+        turn_next_kind=m->length>=2 ? (unsigned)m->data[0]<<8 | m->data[1] : 0u; turn_next_pid=(unsigned)m->sender_pid;
+        desktop_wait(turn_ipc_message);
+    }
     /* fx-turncost: a read that found nothing ends the transport's turn;
      * its replies are sent then (desk_receive_turn's desk_flush). The T23
      * record charged that send, and the rest of the client loop, to the
@@ -1559,7 +1864,7 @@ static void desktop_watchdog_work(const struct desktop *d)
      * exclusive DirectDraw owner. That retained damage is no frame debt: the
      * T23 trial d44cde08 (boot 47) logged 41 of its 43 "stall stage=idle
      * work_pending=1" records during Worms Armageddon's lease. */
-    if (d->v3_lease_state==1) work=0;
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed)) work=0;
     if (work && !__atomic_load_n(&desktop_watchdog.work,__ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&desktop_watchdog.pending,__ATOMIC_ACQUIRE))
         __atomic_store_n(&desktop_watchdog.frame_ms,desktop_watchdog_now(),__ATOMIC_RELEASE);
@@ -1955,6 +2260,7 @@ static void settings_load(struct desktop *d)
     }
     settings_snapshot_error=0;
     if (user_worker.settings_present) settings_snapshot_loaded=1;
+    cfg_save_memo_forget(&settings_memo);   /* fx-duke3dperf round 3: a new session's file */
     d->sh.cfg=user_worker.settings;
     d->input_volatile_mask=0; /* a new session replaces the input configuration */
     desk_spi_durable_end(d);   /* fx-xprocwin round 5: a new session has no session-only SPI write */
@@ -1976,6 +2282,7 @@ static void settings_load(struct desktop *d)
      * starts with the frame loop's first shell_reads_service. */
     if (d->sh.power_machine_set && !d->sh.power_machine.hibernate_set) shell_reads_request(SHELL_READ_POWER);
     d->sh.power_meter_hidden=!d->sh.power_cfg.show_meter;
+    desk_shell_pccard_config(d);   /* fx-cardbus: the pccard_* lines */
     d->sh.power_disk_sent=CIUKI_POWER_UNKNOWN;   /* the first poll programs the drive timer, Never included */
 
 }
@@ -1994,6 +2301,7 @@ static int theme_poll_async(struct desktop *d,uint64_t now)
     if (!cfg_writer_read_result(&settings_writer,text,&n,&error)) return 0;
     theme_read_pending=0;
     if (error) return 0; /* polling must never replace a durable theme with defaults */
+    cfg_save_memo_read(&settings_memo,text,n);   /* fx-duke3dperf round 3: another writer's text forgets ours */
     static struct ciuki_settings incoming;
     cfg_defaults(&incoming);
     if(!error) (void)cfg_parse(&incoming,text,n);
@@ -2038,9 +2346,16 @@ static int settings_save(struct desktop *d)
     size_t n=cfg_format(&durable,text,sizeof(text));
     if (!n) { errno=ENOSPC; return -1; }
     if (!settings_writer_started) { errno=EIO; return -1; }
+    /* fx-duke3dperf round 3: the file already holds this text (settings_memo.h); no temporary file, rename
+     * and two fsyncs for a save request that changed nothing. */
+    if (cfg_save_memo_same(&settings_memo,text,n)) {
+        if (cfg_save_memo_skip(&settings_memo))
+            fprintf(stderr,"[desktop] settings unchanged skipped=%u written=%u bytes=%zu\n",settings_memo.skipped,settings_memo.written,n);
+        return 0;
+    }
     int result=cfg_writer_try_submit(&settings_writer,text,n);
     if (result && errno==EAGAIN) { d->sh.want_save=1; return 0; }
-    if (!result) settings_snapshot_loaded=1;
+    if (!result) { settings_snapshot_loaded=1; cfg_save_memo_submitted(&settings_memo,text,n); }
     return result;
 }
 static int media_busy(void);
@@ -2061,6 +2376,7 @@ static int shutdown_wait(struct desktop *d)
     if (endtask_registry.job.started) return 0;
     if (desk_autoplay_busy(d)) return 0;
     if (desk_folder_busy(d)) return 0;
+    if (!desk_pccard_idle()) return 0;   /* fx-cardbus: a Stop or a QUERY in flight (at most CIUKI_PCCARD_STOP_MS) */
     if (wallpaper_worker_started && desk_wall_worker_busy(&wallpaper_worker)) return 0;
     if (settings_writer_started && cfg_writer_busy(&settings_writer)) return 0;
     return !audio_shutdown_wait || audio_shutdown_wait(d);
@@ -2195,10 +2511,10 @@ static int desk_turn_cost_line(char *line,size_t size,uint64_t now)
 static int desk_turn_cost_render(char *line,size_t size,int n,const struct desk_frame_stats *s)
 {
     if (n<=0 || line[n-1]!='\n') return n;
-    int m=snprintf(line+n-1,size-(size_t)(n-1)," frames=%llu scene_px=%llu lfb_bytes=%llu composite_ms=%llu present_ms=%llu frame_max_us=%llu\n",
+    int m=snprintf(line+n-1,size-(size_t)(n-1)," frames=%llu scene_px=%llu lfb_bytes=%llu composite_ms=%llu present_ms=%llu frame_max_us=%llu painter_slots=%llu\n",
         (unsigned long long)s->frames,(unsigned long long)s->scene_px,(unsigned long long)s->lfb_bytes,
         (unsigned long long)(s->composite_ns/1000000ull),(unsigned long long)(s->present_ns/1000000ull),
-        (unsigned long long)(s->frame_max_ns/1000ull));
+        (unsigned long long)(s->frame_max_ns/1000ull),(unsigned long long)s->painter_slots);
     if (m<=0 || (size_t)m>=size-(size_t)(n-1)) { line[n-1]='\n'; line[n]=0; return n; }
     return n-1+m;
 }
@@ -2226,17 +2542,32 @@ static void performance_sample(struct desktop *d, uint64_t now)
     int publish=statistics_boot || verbose_boot || !next_publication || now>=next_publication;
     if (publish) { next_publication=now+60000000000ull; accel_record(d,now); }
     /* Reset the loop counters every sample even when its record is quiet. */
-    { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns); if (n && publish) (void)write(STDERR_FILENO,line,(size_t)n); }
-    { char line[448]; int n=desk_turn_cost_line(line,sizeof(line),now);
+    /* fx-uiperf: a loop over 150 turns a second writes its record in every
+     * sample, not only once a minute: trial upd13t boot 159 ran 395-531
+     * turns per 2 s with no frame for 6 s after a game's crash (turn-cost
+     * frames=0, heartbeat on every turn) and no record said which deadline
+     * woke it (loop_record_line's top= pause reason). */
+    { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns);
+      if (n && (publish || (d->sample_ns && loop_record_busy(line)))) (void)write(STDERR_FILENO,line,(size_t)n); }
+    { char line[640]; int n=desk_turn_cost_line(line,sizeof(line),now);
       if (n) n=desk_turn_cost_render(line,sizeof(line),n,&d->sample);
       if (n) (void)write(STDERR_FILENO,line,(size_t)n);
       /* fx-turncost: with that record, or in a sample of 50 or more turns
        * woken by client traffic alone, what the fixed services did. */
       int due=n || turn_due.ipc_turns>=50;
       char record[200]; int m=desk_turn_due_line(&turn_due,record,sizeof(record),d->sample_ns);
-      if (due && m) (void)write(STDERR_FILENO,record,(size_t)m); }
+      if (due && m) (void)write(STDERR_FILENO,record,(size_t)m);
+      /* fx-doswin: beside that record, how a visible DOS window's damage
+       * reached the screen: straight from its surface (direct_px) or composed,
+       * counted by the first reason the direct path refused the frame. */
+      m=n ? desk_dos_direct_line(&d->sample,record,sizeof(record)) : 0;
+      if (m) (void)write(STDERR_FILENO,record,(size_t)m); }
+    /* fx-deskselect: a drain cut by its frame budget, or an input handler of 50 ms or more, in this sample. */
+    { char line[200]; int n=desk_drain_line(d,line,sizeof(line)); if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
+    /* fx-ptdesk: the icon debt's repaints and lends in this sample. */
+    { char line[128]; int n=icon_retry_record_line(line,sizeof(line)); if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
-    { char line[400]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
+    { char line[560]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
         const struct desk_frame_stats *s=&d->sample;
         char line[CFG_LOG_MAX];
@@ -2271,6 +2602,12 @@ static int display_apply(struct desktop *d, uint16_t id)
 /* Read the cheap notification counter on service turns; copy the inventory
  * only when it changes. Allocation failure keeps the old
  * surface private and lets the kernel watchdog restore its previous mode. */
+/* fx-leasecompose: where the last poll of a composed lease ended, for the
+ * stall record (desktop_compose_stall). */
+static const char *display_poll_step="none";
+static int display_poll_error;
+static void display_poll_at(const char *step,int error) { display_poll_step=step; display_poll_error=error; }
+static unsigned display_poll_cached;   /* fx-hlquit round 2: composed turns answered without the inventory */
 static void display_poll(struct desktop *d)
 {
     /* fx-q3msg: a lease in another mode changed the counter, and every
@@ -2278,45 +2615,214 @@ static void display_poll(struct desktop *d)
      * without updating it. The holder's return bumps the counter again
      * (display_present_returned); a kernel revoke is found by
      * desk_w32_presenter_poll, which then ends the lease state. */
-    if (d->v3_lease_state==1) return;
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed)) return;
     uint32_t counter;
-    if (read(d->display, &counter, sizeof(counter)) != sizeof(counter)) return;
-    if (counter==d->display_counter) return;
-    /* fx-fsload: the display changed hands; a refused-frame wait ends now. */
-    if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }
+    if (read(d->display, &counter, sizeof(counter)) != sizeof(counter)) { display_poll_at("read",errno); return; }
+    if (counter==d->display_counter && !d->v3_lease_composed) return;
+    /* fx-hlquit round 2: a composed lease reached the 128-mode inventory copy
+     * below on every turn (fx-q3msg warned about that cost). With the counter
+     * unchanged, the framebuffer query (the one redraw_frame makes for every
+     * composed frame) says whether the surface already follows the leased
+     * mode; only a mismatch, a new generation or a refusal reads the
+     * inventory. */
+    if (counter==d->display_counter) {
+        struct ciuki_framebuffer_info now;
+        if (!ciuki_display_info(d->display,&now) && now.width==d->width && now.height==d->height &&
+            now.generation==d->accel_generation) { display_poll_at("same",0); display_poll_cached++; return; }
+    }
+    /* fx-fsload: the display changed hands; a refused-frame wait ends now.
+     * fx-leasecompose: once for each change. A composed lease reaches this
+     * line on every turn (its counter is the one the lease's mode set left),
+     * and ending the wait every turn kept a refused composition at the frame
+     * rate, or at 1 ms, for as long as it lasted. The poll that adopts the
+     * display below ends the wait as well. */
+    static uint32_t wait_ended_counter; static int wait_ended;
+    if (d->refused_frames && (!wait_ended || wait_ended_counter!=counter)) { d->refused_frames=0; d->next_frame_ns=0; }
+    wait_ended=1; wait_ended_counter=counter;
     struct ciuki_display_info info = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(info)};
-    if (ciuki_display_query(&info)) return;
+    int query=ciuki_display_query(&info);
+    if (query) { display_poll_at("query",query<0 ? -query : errno); return; }
     uint16_t mode = 0;
     for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].current) mode = info.modes[i].id;
-    if (counter == d->display_counter && mode == d->display_mode) return;
-    if (!info.width || !info.height || info.width > 2048 || info.height > 2048) return;
+    if (counter == d->display_counter && mode == d->display_mode && info.width==d->width && info.height==d->height) { display_poll_at("same",0); return; }
+    if (!info.width || !info.height || info.width > 2048 || info.height > 2048) { display_poll_at("limits",0); return; }
     struct ciuki_framebuffer_info fb;
-    if (ciuki_display_info(d->display,&fb) || fb.width!=info.width || fb.height!=info.height) return;
+    if (ciuki_display_info(d->display,&fb)) { display_poll_at("info",errno); return; }
+    if (fb.width!=info.width || fb.height!=info.height) { display_poll_at("mismatch",0); return; }
     desktop_watchdog_resume(); /* ownership returned: observe the foreground turn */
+    /* fx-hlquit round 2: a mode in force while a program holds the display
+     * (or a DOS session is full screen) is temporary. It never acknowledges a
+     * pending Display Properties or boot-time request (desk_display_frame_commit
+     * would answer the applet with the game's mode, or save the game's mode
+     * as the owner's preference); the request stays pending until the mode
+     * it asked for is in force. */
+    int temporary=desk_display_temporary(d);
     /* Full-screen return changes the lease, usually with the same layout.
      * Learn its generation and damage it without allocating another surface. */
     if (info.width==d->width && info.height==d->height) {
         desk_accel_reset(d,fb.generation);
         d->display_counter=counter; d->display_mode=mode;
-        d->lfb_bytes_per_pixel=(info.bpp+7)/8; d->display_pending=mode;
+        d->lfb_bytes_per_pixel=(info.bpp+7)/8;
+        if (!temporary) d->display_pending=mode;
+        if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }   /* adopted: the frame is due */
+        display_poll_at("regenerated",0);
         return;
     }
     int output = ciuki_surface_create(info.width, info.height, CIUKI_SURFACE_XRGB8888);
+    if (output < 0) display_poll_at("surface-create",errno ? errno : -output);
     uint32_t *pixels = output < 0 ? MAP_FAILED : ciuki_surface_map(output, PROT_READ | PROT_WRITE);
-    if (pixels == MAP_FAILED) { if (output >= 0) close(output); return; }
+    if (pixels == MAP_FAILED) { if (output >= 0) { display_poll_at("surface-map",errno); close(output); } return; }
     munmap(d->pixels, ((size_t)d->width * d->height * 4 + CIUKI_PAGE_SIZE - 1) & ~(size_t)(CIUKI_PAGE_SIZE - 1));
     if (desk_fd_unguard) desk_fd_unguard(d->output);   /* fx-picfreeze round 2: the desktop's own replacement */
     close(d->output);
     d->pixels = pixels; d->output = output;
     if (desk_fd_guard) desk_fd_guard(d->output, DESK_FD_OUTPUT);
-    desk_display_relayout(d, info.width, info.height);
+    /* fx-hlquit round 2: a temporary mode resizes the drawing surface only;
+     * the session's windows, restore rectangles and icons keep the layout
+     * of its own mode, which the return to that mode finds unchanged. */
+    int how=desk_display_resize(d, info.width, info.height, temporary);
     desk_accel_reset(d,fb.generation);
     if (d->shell) wallpaper_update(d);
     d->display_counter = counter;
     d->display_mode = mode;
     d->lfb_bytes_per_pixel=(info.bpp+7)/8;
     /* Includes rollback; observing scanout never changes the preference. */
-    d->display_pending = mode;
+    if (!temporary) d->display_pending = mode;
+    if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }   /* adopted: the frame is due */
+    display_poll_at(how==DESK_DISPLAY_TEMPORARY ? "resized-temporary" : how==DESK_DISPLAY_RESTORED ? "resized-restored" : "resized",0);
+}
+/* fx-leasecompose: the stall record of a composition that presents nothing
+ * (compositor.c desk_lease_compose_stall_line), with the step the display
+ * poll of the same turns ended at: "resized", "resized-temporary" or "same"
+ * when the composition surface follows the leased mode, otherwise the call
+ * that refused. poll_cached: composed turns that found the surface current
+ * without the mode inventory (fx-hlquit round 2). */
+static int desktop_compose_stall(struct desktop *d,char *line,size_t size)
+{
+    int n=desk_lease_compose_stall_line(d,line,size);
+    if (n<=0) return 0;
+    int m=snprintf(line+n,size-(size_t)n," poll=%s poll_error=%d poll_cached=%u\n",display_poll_step,display_poll_error,display_poll_cached);
+    if (m<=0 || (size_t)m>=size-(size_t)n) { line[0]=0; return 0; }
+    return n+m;
+}
+/* fx-m64true: with no saved choice, the desktop starts in the mode the
+ * display driver marks preferred (the Mach64 DDX: 32 bpp at the panel size
+ * when its native set qualifies, else 16 bpp). It is never saved: Display
+ * Properties owns the durable choice, and a refusal or the kernel's
+ * firmware fallback leaves the mode in force without a notice.
+ * Round 2 (decision 4): a natively set default that failed its test on an
+ * earlier boot of the same adapter and driver is not applied again; its
+ * firmware 16 bpp mode is used instead (display_default.h). */
+static struct desk_display_default display_default_record;
+static struct desk_dd_pending display_default_pending;
+static void display_default_store(const struct desk_display_default *r,const char *why)
+{
+    char text[DESK_DISPLAY_DEFAULT_TEXT];
+    int n=desk_dd_format(r,text,sizeof(text));
+    int e=n>0 ? cfg_write_at(DESK_DISPLAY_DEFAULT_PATH,DESK_DISPLAY_DEFAULT_TEMP,text,(size_t)n) : EINVAL;
+    fprintf(stderr,"[desktop] display_default record=%s mode=%ux%ux%u why=%s error=%d\n",
+        r->state==DESK_DD_FAILED ? "failed" : "attempt",r->width,r->height,r->bpp,why,e);
+}
+/* Round 3 (review F2a): the removal is as durable as the attempt it ends:
+ * a power cut after it must not leave the attempt on disk (the next boot
+ * would count it as failed). The parent directory's fsync commits the FAT
+ * volume's directory entry, as the settings writers' (wallpaper_io.c,
+ * dialup.c). */
+static void display_default_remove(const char *why)
+{
+    char spelled[256];
+    const char *path=ciuki_settings_path(DESK_DISPLAY_DEFAULT_PATH,spelled,sizeof(spelled));
+    int e=unlink(path) ? errno : 0, synced=0;
+    if (e==ENOENT) e=0;
+    else if (!e) {
+        char parent[256];
+        size_t n=strlen(path);
+        const char *slash=strrchr(path,'/');
+        if (!slash || n>=sizeof(parent)) synced=EINVAL;
+        else {
+            size_t keep=slash==path ? 1 : (size_t)(slash-path);
+            memcpy(parent,path,keep); parent[keep]=0;
+            int dir=open(parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+            if (dir<0) synced=errno;
+            else { if (fsync(dir)) synced=errno; if (close(dir) && !synced) synced=errno; }
+        }
+    }
+    fprintf(stderr,"[desktop] display_default record=removed why=%s error=%d sync=%d\n",why,e,synced);
+}
+/* The kernel replaced the default (its fallback) or refused it: "failed"
+ * only when the driver struck the mode (desk_dd_struck); otherwise the
+ * refusal was no failed test and the record goes. An inventory that cannot
+ * be read keeps the safe answer (failed). */
+static void display_default_replaced(const char *why)
+{
+    struct ciuki_display_info info={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(info)};
+    int queried=!ciuki_display_query(&info);
+    int struck=!queried || desk_dd_struck(&info,&display_default_record);
+    fprintf(stderr,"[desktop] display_default replaced mode=%ux%ux%u why=%s struck=%d queried=%d\n",
+        display_default_record.width,display_default_record.height,display_default_record.bpp,why,struck,queried);
+    if (struck) { display_default_record.state=DESK_DD_FAILED; display_default_store(&display_default_record,why); }
+    else display_default_remove("not-struck");
+}
+static void display_start_preferred(struct desktop *d,const struct ciuki_display_info *info)
+{
+    char text[DESK_DISPLAY_DEFAULT_TEXT];
+    size_t n=0;
+    struct desk_display_default record,next;
+    int have=!cfg_read_at(DESK_DISPLAY_DEFAULT_PATH,text,sizeof(text),&n);
+    int malformed=have && desk_dd_parse(text,n,&record);
+    if (malformed) { display_default_remove("malformed"); have=0; }
+    struct ciuki_recovery_status status;
+    unsigned boot=desk_dd_boot_number(!ciuki_recovery_status(&status),&status);
+    int action,skipped,resumed;
+    uint16_t mode=desk_dd_choose(info,&record,have,d->build_identity,boot,&action,&next,&skipped,&resumed);
+    if (resumed) {
+        /* Round 4 (review R3): this start's own attempt, native mode in force: a desktop that PID 1 restarted
+         * within the same start. The attempt stays and the first real press ends it. */
+        display_default_record=next;
+        display_default_pending=(struct desk_dd_pending){.armed=1,.shown=1,.inputs=d->confirm_inputs};
+        fprintf(stderr,"[desktop] display_default resumed mode=%ux%ux%u boot=%u until=first_input\n",
+            next.width,next.height,next.bpp,boot);
+        return;
+    }
+    if (skipped) fprintf(stderr,"[desktop] display_default skipped mode=%ux%ux%u state=%s instead=%u\n",
+        record.width,record.height,record.bpp,record.state==DESK_DD_ATTEMPT ? "attempt-unended" : "failed",mode);
+    if (action==DESK_DD_REMOVE) display_default_remove("identity");
+    else if (action==DESK_DD_WRITE && next.state==DESK_DD_FAILED) display_default_store(&next,"unended");
+    if (!mode) return;
+    /* The attempt is durable before the mode is set: a boot that never
+     * finishes it leaves it, and the next boot counts it as failed. */
+    int armed=action==DESK_DD_WRITE && next.state==DESK_DD_ATTEMPT;
+    if (armed) display_default_store(&next,"before-set");
+    display_default_record=next;
+    int e=display_apply(d,mode);
+    if (e) {
+        /* A refusal before any change is no failed test; -EIO is the
+         * kernel's failed set without a fallback in force, a failure only
+         * when the driver struck the mode (round 3). */
+        if (armed && e==-EIO) display_default_replaced("set");
+        else if (armed) display_default_remove("refused");
+        return;
+    }
+    d->display_start_mode=mode; d->display_start_default=1;
+    display_default_pending=(struct desk_dd_pending){.armed=armed};
+}
+/* Each turn, after the frame commit (desk_display_frame_commit): the record
+ * of a natively set default is removed on the first user input after a
+ * complete frame showed it (round 3, review F1), and is "failed" when the
+ * kernel's fallback replaced a mode the driver struck (review F2b). */
+static void display_default_settle(struct desktop *d)
+{
+    int outcome=d->display_default_outcome;
+    d->display_default_outcome=0;
+    switch (desk_dd_settle(&display_default_pending,outcome,d->confirm_inputs)) {
+    case DESK_DD_SETTLE_SHOWN:
+        fprintf(stderr,"[desktop] display_default shown mode=%ux%ux%u until=first_input\n",
+            display_default_record.width,display_default_record.height,display_default_record.bpp);
+        break;
+    case DESK_DD_SETTLE_CONFIRMED: display_default_remove("input"); break;
+    case DESK_DD_SETTLE_REPLACED: display_default_replaced("fallback"); break;
+    default: break;
+    }
 }
 static void display_start(struct desktop *d)
 {
@@ -2329,7 +2835,9 @@ static void display_start(struct desktop *d)
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) == sizeof(counter)) d->display_counter = counter;
     uint16_t wanted = d->sh.cfg.display_mode;
-    if (d->safe_mode || d->sh.gate || !wanted || (wanted == d->display_mode && !d->sh.cfg.display_refresh)) return;
+    if (d->safe_mode || d->sh.gate) return;
+    if (!wanted) { display_start_preferred(d,&info); return; }
+    if (wanted == d->display_mode && !d->sh.cfg.display_refresh) return;
     for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].id == wanted) {
         const struct ciuki_display_mode *m=&info.modes[i];
         /* The kernel skips identical layouts even when firmware IDs alias.
@@ -2421,7 +2929,9 @@ static void wallpaper_preload(struct desktop *d)
     if (!d->shell || d->sh.gate || !d->sh.wallpaper_pending || wallpaper_worker_failed) return;
     uint32_t *pixels=NULL;
     uint64_t preload_begin=monotonic();
-    int preload_error=desk_wall_preload(&wallpaper_request,DESK_WALL_CACHE,&pixels,startup_stage);
+    const char *runtime=desk_wall_runtime_cache(wallpaper_cache_directory);
+    int preload_error=runtime ? desk_wall_preload(&wallpaper_request,runtime,&pixels,startup_stage) : ENOENT;
+    if (preload_error) preload_error=desk_wall_preload(&wallpaper_request,DESK_WALL_CACHE,&pixels,startup_stage);
     wallpaper_record(d,!preload_error && pixels ? "preload" : "miss",monotonic()-preload_begin,!preload_error && pixels,preload_error);
     if (preload_error || !pixels) return;
     if (d->scanout_valid) { free(pixels); return; }
@@ -2438,7 +2948,7 @@ static void wallpaper_preload(struct desktop *d)
 static void wallpaper_worker_prepare(struct desktop *d)
 {
     if (!d->shell || d->sh.gate || wallpaper_worker_started || wallpaper_worker_failed) return;
-    int e=desk_wall_worker_start(&wallpaper_worker,DESK_WALL_CACHE,startup_stage);
+    int e=desk_wall_worker_start(&wallpaper_worker,desk_wall_runtime_cache(wallpaper_cache_directory),startup_stage);
     if (e) { wallpaper_worker_failed=1; desk_shell_notify_error(d,_("The wallpaper cannot be shown"),e); return; }
     wallpaper_worker.notify=d->wake; wallpaper_worker.notify_ctx=d->wake_ctx;
     wallpaper_worker_started=1;
@@ -2449,7 +2959,7 @@ static void wallpaper_poll(struct desktop *d)
     wallpaper_update(d);
     if (!d->sh.wallpaper_pending) return;
     if (!wallpaper_worker_started && !wallpaper_worker_failed) {
-        int e=desk_wall_worker_start(&wallpaper_worker,DESK_WALL_CACHE,startup_stage);
+        int e=desk_wall_worker_start(&wallpaper_worker,desk_wall_runtime_cache(wallpaper_cache_directory),startup_stage);
         if (e) {
             wallpaper_worker_failed=1; d->sh.wallpaper_pending=0;
             desk_shell_notify_error(d,_("The wallpaper cannot be shown"),e); return;
@@ -3388,12 +3898,19 @@ static int launch_pending(struct desktop *d)
 /* G30: the scheduled-tasks service is linked by build_desktop.py (schedsvc.c); host replays run without it. */
 __attribute__((weak)) int desk_schedsvc_start(struct desktop *d) { (void)d; return 0; }
 __attribute__((weak)) void desk_schedsvc_tick(struct desktop *d) { (void)d; }
+/* fx-pointprint c20: the winspool relay's desktop side (printconn.c); host replays run without it. */
+__attribute__((weak)) void desk_printconn_tick(struct desktop *d) { (void)d; }
+__attribute__((weak)) void desk_printconn_exited(struct desktop *d, uint32_t pid, int status) { (void)d; (void)pid; (void)status; }
 /* fx-sshcmd round 2: the same-user console bridge (console_bridge_desktop.c); host replays run without it. */
 __attribute__((weak)) int desk_console_bridge_start(struct desktop *d) { (void)d; return 0; }
 __attribute__((weak)) void desk_console_bridge_tick(struct desktop *d) { (void)d; }
 __attribute__((weak)) void desk_schedsvc_exited(struct desktop *d, uint32_t pid, int status)
 { (void)d; (void)pid; (void)status; }
 __attribute__((weak)) void desk_resources_poll(struct desktop *d) { (void)d; }
+/* fx-cardbus round 2: pccard.c (the SHELL list); a host model without it has no PC Card control. */
+__attribute__((weak)) void desk_pccard_service(struct desktop *d) { (void)d; }
+__attribute__((weak)) uint64_t desk_pccard_deadline(const struct desktop *d) { (void)d; return UINT64_MAX; }
+__attribute__((weak)) int desk_pccard_idle(void) { return 1; }
 __attribute__((weak)) int desk_v3_fixture_active(void) { return 0; }
 __attribute__((weak)) int desk_v3_fixture_begin(struct desktop *d) { (void)d; return -ENOSYS; }
 __attribute__((weak)) void desk_v3_fixture_tick(struct desktop *d) { (void)d; }
@@ -3735,6 +4252,7 @@ static void logon_end(struct desktop *d, unsigned notice)
 static void user_logoff(struct desktop *d)
 {
     if (d->logon_session) logon_end(d,LGN_NOTICE_LOGOFF);   /* sec-user-03: G3 has closed the programs */
+    files_prestart_session_reset();   /* fx-uiperf round 3: the next logon is a new session */
     user_initial=0; user_switch_saving=user_default_loading=user_default_ready=0;
     desk_logon_open(d,1);
     d->sh.user_request.operation=USERS_READ; d->sh.user_want=1;
@@ -3810,6 +4328,7 @@ static void user_service(struct desktop *d)
     memset(&settings_writer,0,sizeof(settings_writer));
     settings_writer.notify=d->wake; settings_writer.notify_ctx=d->wake_ctx; settings_writer.run_job=run_job;
     settings_writer.run_aux=run_aux;
+    cfg_save_memo_forget(&settings_memo);   /* fx-duke3dperf round 3: another profile's file */
     desk_folder_destroy(d);
     settings_reload_pending=settings_reload_request=settings_reload_wallpaper=theme_read_pending=0;
     s->cfg=user_worker.settings;
@@ -3839,7 +4358,7 @@ static void user_service(struct desktop *d)
     int error=d->autoplay_fs ? desk_folder_init_async(d,d->autoplay_fs) : -ENOSYS;
     settings_writer_started=!cfg_writer_start(&settings_writer,s->profile.settings,s->profile.temporary);
     wallpaper_load(d); wallpaper_update(d);
-    d->v3_links_force|=DESK_LINKS_SCAN;
+    d->v3_links_force|=DESK_LINKS_SCAN; links_why|=LINKS_WHY_LOGON;
     desk_logon_done(d); user_switch_saving=user_default_ready=user_initial=0;
     if (error) desk_shell_notify_error(d,_("Desktop folder unavailable"),error);
     if (!settings_writer_started) desk_shell_notify_error(d,_("Your settings cannot be saved"),EIO);
@@ -3966,6 +4485,7 @@ static void shell_service(struct desktop *d)
     int save_error;
     desktop_wait("settings-save-result");
     if (settings_writer_started && cfg_writer_result(&settings_writer,&save_error)) {
+        cfg_save_memo_completed(&settings_memo,save_error);   /* fx-duke3dperf round 3 */
         if (!save_error) settings_directory_notice[0]=0;
         else settings_save_failed(d,save_error);
         if (save_error && sh->user_gate && user_switch_saving) {
@@ -4031,6 +4551,8 @@ static void shell_service(struct desktop *d)
     if (settings_reload_pending && !settings_reload_request && settings_writer_started &&
         cfg_writer_read_result(&settings_writer,reload_text,&reload_size,&reload_error)) {
         settings_reload_pending=0;
+        if (reload_error) cfg_save_memo_forget(&settings_memo);   /* fx-duke3dperf round 3 */
+        else cfg_save_memo_read(&settings_memo,reload_text,reload_size);
         if (reload_error && (reload_error!=ENOENT || settings_snapshot_loaded)) {
             settings_snapshot_error=reload_error;
             if (reload_error==EISDIR) settings_save_failed(d,reload_error);
@@ -4071,6 +4593,7 @@ static void shell_service(struct desktop *d)
             if (d->wake) shell_reads_request(SHELL_READ_POWER); /* keep the cached machine policy while reading */
             else power_machine_load(d);
             desk_shell_power_config(d);   /* G11: Control Panel's power_* lines */
+            desk_shell_pccard_config(d);  /* fx-cardbus: Control Panel's pccard_* lines */
             desk_pointer_reload(d);       /* WM-21: Browse changes one role without a scheme change */
 
             /* Explicit desktop Refresh also updates the launch inventory;
@@ -4150,8 +4673,10 @@ static void shell_service(struct desktop *d)
     media_poll(d);
     desktop_wait("autoplay-service"); desk_autoplay_service(d);
     desk_schedsvc_tick(d);
+    desk_printconn_tick(d);        /* fx-pointprint c20: AddPrinterConnection requests of Win32 programs */
     desk_console_bridge_tick(d);   /* fx-sshcmd: requests of the same user's remote session */
     desk_resources_poll(d);
+    desktop_wait("pccard"); desk_pccard_service(d);   /* fx-cardbus: the PC Card control's record and its Stop */
     desktop_wait("autoplay-done");
     sh->want_reload=0;
     wallpaper_poll(d);
@@ -4254,6 +4779,7 @@ static int link_read(struct desktop *d, const char *path, struct desk_launch_rec
  * and program tree six times a minute at an otherwise idle desktop. */
 #define DESK_LINKS_RESCAN_NS 60000000000ull
 struct link_stamp { uint64_t size; int64_t mtime; };
+#define LINKS_PROGRAMS_DEPTH 3u   /* the user's Programs: links_list's walk and its watch (links_watch_roots) */
 static const char *links_roots[]={"/Windows/Start Menu/Programs","/Windows/Desktop","/Games","/Programs"};
 static const unsigned links_depth[]={3,1,3,3}, links_budget[]={128,128,256,256}, links_on_desktop[]={0,1,0,0};
 struct links_scan {
@@ -4368,7 +4894,7 @@ static int links_list(struct links_scan *s)
     if (s->programs[0] && strcmp(s->programs,common)) {
         /* sec-user-05: the user's Programs leave the All Users Start Menu at
          * least a quarter of the snapshot (Quake III, installed games). */
-        s->budget=128; links_directory(s,s->programs,0,s->cap/4,3);
+        s->budget=128; links_directory(s,s->programs,0,s->cap/4,LINKS_PROGRAMS_DEPTH);
     }
     for (unsigned r=0;r<sizeof(links_roots)/sizeof(*links_roots);r++) {
         s->budget=links_budget[r];
@@ -4411,6 +4937,8 @@ struct links_worker {
     uint64_t scanned_ns;                       /* f2-95: last completed scan, 0 = none yet */
     unsigned scans, game_scans, stats, reads;  /* f2-95: totals for tests and diagnostics */
     unsigned published_gen;                    /* fx-deskspin: moves with every change of the published snapshot */
+    unsigned why, scan_why;                    /* fx-ptdesk: LINKS_WHY_* of the pending request, of the scan running */
+    uint64_t asked_ns, scan_asked_ns;          /* fx-ptdesk: the first request since the last scan began, the running scan's */
     char source[260];
     char profile_programs[USERS_PATH];
     int edit_requested, edit_busy, edit_done, edit_result;
@@ -4553,6 +5081,7 @@ static void links_priority_lend(void)
 {
     struct links_worker *w=links_worker;
     if (!w) return;
+    links_lends++;   /* fx-ptdesk: icon_retry_record_line */
 #ifdef __i386__
     (void)pthread_setschedprio(w->thread,CIUKI_THREAD_PRIORITY_NORMAL);
 #else
@@ -4565,16 +5094,19 @@ static void links_priority_lend(void)
  * every 30 s (with the scans not recorded since). */
 static unsigned links_record_count, links_record_skipped;
 static uint64_t links_record_ns;
-static char links_record_last[256];   /* the last record (host tests) */
-static void links_scan_record(unsigned scan,const struct links_scan *s,uint64_t start,uint64_t walked,uint64_t end,int games,int prio)
+static char links_record_last[320];   /* the last record (host tests) */
+static void links_scan_record(unsigned scan,const struct links_scan *s,uint64_t start,uint64_t walked,uint64_t end,int games,int prio,
+                              unsigned why,uint64_t asked)
 {
     if (links_record_count>=8 && links_record_ns && end-links_record_ns<30000000000ull) { links_record_skipped++; return; }
     links_record_count++; links_record_ns=end ? end : 1;
     int n=snprintf(links_record_last,sizeof(links_record_last),
-            "[desktop] links-scan n=%u ms=%llu walk_ms=%llu icons_ms=%llu held_ms=%llu pauses=%u dirs=%u entries=%u links=%u stats=%u reads=%u games=%d prio=%d skipped=%u\n",
+            "[desktop] links-scan n=%u ms=%llu walk_ms=%llu icons_ms=%llu held_ms=%llu pauses=%u dirs=%u entries=%u links=%u stats=%u reads=%u games=%d prio=%d skipped=%u "
+            "why=0x%x queued_ms=%llu start_ms=%llu\n",
             scan,(unsigned long long)((end-start)/1000000ull),(unsigned long long)((walked-start)/1000000ull),
             (unsigned long long)((end-walked)/1000000ull),(unsigned long long)(s->held_ns/1000000ull),s->pauses,s->dirs,s->entries,
-            s->count,s->stats,s->reads,games,prio,links_record_skipped);
+            s->count,s->stats,s->reads,games,prio,links_record_skipped,
+            why,(unsigned long long)(asked && start>asked ? (start-asked)/1000000ull : 0),(unsigned long long)(start/1000000ull));
     links_record_skipped=0;
     if (n>0 && (size_t)n<sizeof(links_record_last)) (void)write(STDERR_FILENO,links_record_last,(size_t)n);
 }
@@ -4632,7 +5164,7 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
     pthread_mutex_unlock(&w->mutex);
     int prio=links_priority_step;
     links_priority(CIUKI_THREAD_PRIORITY_NORMAL);
-    links_scan_record(scan,&s,start,walked,end,games,prio);
+    links_scan_record(scan,&s,start,walked,end,games,prio,w->scan_why,w->scan_asked_ns);
     desk_wake(w->desktop);
 }
 static int open_with_record(const char *path,struct desk_launch_record *record)
@@ -4812,9 +5344,10 @@ static void *links_thread(void *arg)
         else if (history) { w->history_requested=0; w->history_busy=1; }
         else if (browse) { w->browse_requested=0; w->browse_busy=1; }
         else if (launch) { memcpy(path,w->source,sizeof(path)); w->launch_requested=0; w->launch_busy=1;
-            w->completed_origin=launch==3 ? w->requested_origin : 0; w->requested_origin=0;
+            w->completed_origin=w->requested_origin; w->requested_origin=0;
             w->completed_fg=w->requested_fg; w->requested_fg=1; }
-        else { w->scan_requested=0; games=w->games_requested; w->games_requested=0; w->scanning=1; }
+        else { w->scan_requested=0; games=w->games_requested; w->games_requested=0; w->scanning=1;
+            w->scan_why=w->why; w->scan_asked_ns=w->asked_ns; w->why=0; w->asked_ns=0; }
         pthread_mutex_unlock(&w->mutex);
         if(edit){
             int result=links_edit_once(w);
@@ -4906,11 +5439,13 @@ static void links_request(struct links_worker *w, struct desktop *d, uint64_t no
     unsigned force=d->v3_links_force;
     if (force && !w->scanning) {
         w->scan_requested=1; if (force&DESK_LINKS_GAMES) w->games_requested=1;
+        w->why|=links_why ? links_why : LINKS_WHY_OTHER; links_why=0; if (!w->asked_ns) w->asked_ns=now ? now : 1;
         d->v3_links_force=0; pthread_cond_signal(&w->changed);
     } else if (!force && !d->links_watched && !w->scan_requested && !w->scanning && w->scanned_ns &&
                now-w->scanned_ns>=DESK_LINKS_RESCAN_NS && !links_seeding(d) &&
                !__atomic_load_n(&links_starting,__ATOMIC_ACQUIRE)) {   /* fx-deskspin: not during a seed or a program start */
         /* fx-idlework2: only while a shortcut root has no directory watch. */
+        w->why|=LINKS_WHY_RESCAN; if (!w->asked_ns) w->asked_ns=now ? now : 1;
         w->scan_requested=1; pthread_cond_signal(&w->changed);
     }
 }
@@ -4919,27 +5454,28 @@ static void links_request(struct links_worker *w, struct desktop *d, uint64_t no
  * folders (FindFirstChangeNotification, SHChangeNotify), not by rescanning.
  * Every root links_list walks gets a CIUKI_DIR_WATCH (subtree where the walk
  * descends); a root that does not exist yet is watched through its nearest
- * existing ancestor (names only) and the set is armed again when it fires.
+ * existing ancestor (names only); when it fires, the missing roots it serves
+ * are probed and only a root that now exists is armed (links_watch.h).
  * A change is re-armed at once and its burst scanned once (links_pace.h,
  * fx-deskspin: an installer or the Start menu seed writes many files); the
  * 60 s rescan remains only while a root
  * could not be watched (links_request). Opening and arming do directory
  * I/O, so they run in a job, never on the input thread; the job also
- * closes the previous set, which the input thread stops polling first. */
+ * closes what the previous set no longer needs, which the input thread
+ * stops polling first. */
 #define LINKS_WATCH_FILTER (CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME|CIUKI_DIR_NOTIFY_LAST_WRITE)
 #define LINKS_WATCH_NAMES (CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME)
-struct links_watch_set {
-    int fd[LINKS_WATCH_MAX];
-    unsigned char ancestor[LINKS_WATCH_MAX];
-    unsigned count, roots, unwatched, wide, ancestors;
-};
+/* fx-duke3dperf: the set and its rules are links_watch.h's. */
 static struct links_watch_set links_watch;
 static struct links_watch_job {
     struct cp_job job;
     char programs[USERS_PATH];
     struct links_watch_set old, fresh;
+    unsigned probe, ended; int full;
+    uint64_t ms;
 } links_watch_job;
 static int links_watch_stale=1;
+static unsigned links_watch_probe, links_watch_ended;   /* roots the next job probes / arms again */
 static char links_watch_programs[USERS_PATH];
 static unsigned links_watch_scans;
 /* The roots links_list walks, in its order; subtree where it descends. */
@@ -4947,53 +5483,93 @@ static unsigned links_watch_roots(const char *programs, char out[][260], unsigne
 {
     unsigned n=0;
     const char *common=profile_common_folder(36);
-    if (programs[0] && (!common || strcmp(programs,common)) && n<cap) { snprintf(out[n],260,"%s",programs); subtree[n++]=1; }
+    if (programs[0] && (!common || strcmp(programs,common)) && n<cap) { snprintf(out[n],260,"%s",programs); subtree[n++]=LINKS_PROGRAMS_DEPTH; }
     for (unsigned r=0;r<sizeof(links_roots)/sizeof(*links_roots) && n<cap;r++) {
         const char *root=r==0?common:r==1 && profile_native(profile_root_path())?profile_common_folder(34):links_roots[r];
         if (!root) continue;
-        snprintf(out[n],260,"%s",root); subtree[n++]=links_depth[r]>1;
+        /* fx-q3cpu2 round 2: the levels links_list walks under this root
+         * (links_directory's depth), not its whole subtree: C:/Games holds
+         * installed games' own trees, far more directories than the kernel
+         * follows exactly, and a watch that cannot follow its tree signals
+         * every write on the volume (abi.h CIUKI_DIR_WATCH_WIDE). */
+        snprintf(out[n],260,"%s",root); subtree[n++]=(unsigned char)(links_depth[r]>1 ? links_depth[r] : 0);
     }
     if (n<cap && links_builtin_path(programs,out[n],260)) subtree[n++]=0;
     return n;
 }
+/* fx-duke3dperf round 2: the kind of each root of links_watch_roots, in its
+ * order, for the record (no path: a profile path names its user): u the
+ * user's Programs, c common Programs, d Desktop, g /Games, p /Programs,
+ * b the built-in entries' Settings/Shell Links. */
+static unsigned links_watch_kinds(const char *programs, char *out, unsigned cap)
+{
+    unsigned n=0;
+    const char *common=profile_common_folder(36);
+    static const char kind[]={'c','d','g','p'};
+    if (programs[0] && (!common || strcmp(programs,common)) && n<cap) out[n++]='u';
+    for (unsigned r=0;r<sizeof(links_roots)/sizeof(*links_roots) && n<cap;r++) {
+        const char *root=r==0?common:r==1 && profile_native(profile_root_path())?profile_common_folder(34):links_roots[r];
+        if (root) out[n++]=r<sizeof(kind) ? kind[r] : '?';
+    }
+    if (n<cap) out[n++]='b';
+    return n;
+}
+/* The kinds of the roots watched through an ancestor ("-": none). */
+static void links_watch_missing(const struct links_watch_set *w, const char *programs, char *out, size_t cap)
+{
+    char kinds[LINKS_WATCH_MAX+8]; unsigned n=links_watch_kinds(programs,kinds,sizeof(kinds)); size_t at=0;
+    unsigned mask=0;
+    for (unsigned k=0;k<w->count && k<LINKS_WATCH_MAX;k++) if (w->ancestor[k]) mask|=w->serves[k];
+    for (unsigned r=0;r<n && r<32 && at+1<cap;r++) if (mask&(1u<<r)) out[at++]=kinds[r];
+    if (!at && cap>1) out[at++]='-';
+    if (cap) out[at<cap ? at : cap-1]=0;
+}
+static int links_watch_open_dir(void *ctx, const char *path)
+{
+    (void)ctx;
+    int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    return fd>=0 ? fd : -errno;
+}
+static int links_watch_arm(void *ctx, int fd, int ancestor, int subtree, int *wide)
+{
+    (void)ctx;
+    /* fx-q3cpu2 round 2: subtree is the number of levels the scan walks
+     * (links_watch_roots); a kernel that knows only the whole subtree
+     * refuses a level count with EINVAL and gets the old request. */
+    struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
+        .filter=ancestor ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER,.subtree=(uint32_t)subtree};
+    if (ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w))) {
+        if (errno!=EINVAL || subtree<2) return errno ? -errno : -EIO;
+        w=(struct ciuki_dir_watch){.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
+            .filter=ancestor ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER,.subtree=1u};
+        fprintf(stderr,"[desktop] links watch levels=%d refused: whole subtree\n",subtree);
+        if (ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w))) return errno ? -errno : -EIO;
+    }
+    *wide=!!(w.flags&CIUKI_DIR_WATCH_WIDE);
+    return 0;
+}
+static void links_watch_close(void *ctx, int fd) { (void)ctx; close(fd); }
 __attribute__((noinline)) static void links_watch_work(void *ctx)
 {
     struct links_watch_job *j=ctx; desk_worker_role("links-watch");
-    for (unsigned k=0;k<j->old.count;k++) if (j->old.fd[k]>=0) close(j->old.fd[k]);
-    j->old=(struct links_watch_set){0};
-    static char roots[LINKS_WATCH_MAX][260], opened[LINKS_WATCH_MAX][260];
+    static char roots[LINKS_WATCH_MAX][260];
     unsigned char subtree[LINKS_WATCH_MAX];
-    struct links_watch_set *set=&j->fresh; *set=(struct links_watch_set){0};
-    set->roots=links_watch_roots(j->programs,roots,subtree,LINKS_WATCH_MAX);
-    for (unsigned i=0;i<set->roots;i++) {
-        char *at=opened[set->count]; snprintf(at,260,"%s",roots[i]);
-        int ancestor=0, fd=open(at,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-        while (fd<0 && errno==ENOENT && strcmp(at,"/")) {
-            char *slash=strrchr(at,'/');
-            if (!slash) break;
-            if (slash==at) slash[1]=0; else *slash=0;
-            ancestor=1; fd=open(at,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-        }
-        if (fd<0) { set->unwatched++; continue; }
-        int duplicate=0;
-        for (unsigned k=0;k<set->count;k++) if (!strcmp(opened[k],at) && set->ancestor[k]==ancestor) duplicate=1;
-        if (duplicate) { close(fd); continue; }
-        struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
-            .filter=ancestor ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER,.subtree=ancestor ? 0u : subtree[i]};
-        if (ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w))) { close(fd); set->unwatched++; continue; }
-        set->wide+=!!(w.flags&CIUKI_DIR_WATCH_WIDE); set->ancestors+=ancestor;
-        set->ancestor[set->count]=(unsigned char)ancestor; set->fd[set->count++]=fd;
-    }
+    uint64_t start=monotonic();
+    unsigned n=links_watch_roots(j->programs,roots,subtree,LINKS_WATCH_MAX);
+    const struct links_watch_io io={links_watch_open_dir,links_watch_arm,links_watch_close,NULL};
+    links_watch_build(&io,roots,subtree,n,&j->old,j->probe,j->ended,j->full,&j->fresh);
+    j->ms=(monotonic()-start)/1000000ull;
 }
-static void links_watch_submit(struct desktop *d)
+static void links_watch_submit(struct desktop *d, int full)
 {
     struct links_watch_job *j=&links_watch_job;
     if (j->job.started) return;
     snprintf(j->programs,sizeof(j->programs),"%s",d->sh.profile.programs);
+    j->full=full; j->probe=links_watch_probe; j->ended=links_watch_ended;
     j->old=links_watch; links_watch=(struct links_watch_set){0};   /* no longer polled */
     d->links_watched=0;
     if (cp_job_start(&j->job,links_watch_work,j,d->wake,d->wake_ctx)) { links_watch=j->old; j->old=(struct links_watch_set){0}; return; }
-    links_watch_stale=0;
+    links_watch_stale=0; links_watch_probe=links_watch_ended=0;
     snprintf(links_watch_programs,sizeof(links_watch_programs),"%s",d->sh.profile.programs);
 }
 static void links_watch_turn(struct desktop *d)
@@ -5002,18 +5578,26 @@ static void links_watch_turn(struct desktop *d)
     if (cp_job_ready(&j->job)) {
         cp_job_finish(&j->job);
         links_watch=j->fresh; j->fresh=(struct links_watch_set){0};
-        d->links_watched=links_watch.count && !links_watch.unwatched;
-        fprintf(stderr,"[desktop] links watch roots=%u watched=%u unwatched=%u wide=%u ancestors=%u\n",
-                links_watch.roots,links_watch.count,links_watch.unwatched,links_watch.wide,links_watch.ancestors);
-        /* A change between the last scan and the arming is not lost. */
-        d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0;
+        d->links_watched=links_watch_complete(&links_watch);   /* fx-q3cpu2 round 2: a wide root keeps the rescan */
+        char missing[16];
+        links_watch_missing(&links_watch,j->programs,missing,sizeof(missing));
+        fprintf(stderr,"[desktop] links watch roots=%u watched=%u unwatched=%u wide=%u ancestors=%u reason=%s kept=%u probed=%u armed=%u closed=%u ms=%llu missing=%s names_only=%u\n",
+                links_watch.roots,links_watch.count,links_watch.unwatched,links_watch.wide,links_watch.ancestors,
+                links_watch_why(links_watch.why),links_watch.kept,links_watch.probed,links_watch.armed,links_watch.closed,
+                (unsigned long long)j->ms,missing,links_watch.names_only);   /* fx-q3cpu2 round 2 */
+        /* A change between the last scan and the arming of a new watch is
+         * not lost. Kept watches stayed armed, and a probe that found its
+         * roots still missing armed nothing: no scan (fx-duke3dperf). */
+        if (links_watch.armed) { d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0; links_why|=LINKS_WHY_WATCH; }
     }
-    if (!j->job.started && d->shell && !d->power.state && !d->sh.gate && links_worker &&
-        (links_watch_stale || strcmp(links_watch_programs,d->sh.profile.programs))) links_watch_submit(d);
+    if (!j->job.started && d->shell && !d->power.state && !d->sh.gate && links_worker) {
+        int full=links_watch_stale || strcmp(links_watch_programs,d->sh.profile.programs);
+        if (full || links_watch_probe || links_watch_ended) links_watch_submit(d,full);
+    }
     int starting=desk_launch_starting && desk_launch_starting(d);
     __atomic_store_n(&links_starting,starting,__ATOMIC_RELEASE);   /* a running scan pauses (links_scan_pause) */
     if (links_pace_due(&links_pace,d->now_ns,starting || links_seeding(d))) {
-        d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0;
+        d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0; links_why|=LINKS_WHY_PACE;
     }
     /* A finished scan is shown on the turn its worker woke, not at the
      * next 2 s refresh turn (which an idle session may not have). */
@@ -5033,14 +5617,20 @@ static unsigned links_watch_poll_set(const struct desktop *d, struct pollfd *out
 static void links_watch_result(struct desktop *d, const struct pollfd *p, unsigned n)
 {
     for (unsigned k=0;k<n && k<links_watch.count;k++) {
-        if (p[k].revents&(POLLNVAL|POLLERR|POLLHUP)) { links_watch_stale=1; d->links_watched=0; continue; }
-        if (!(p[k].revents&POLLIN)) continue;
-        /* FindNextChangeNotification before the scan: a change during it signals again. */
-        struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
-            .filter=links_watch.ancestor[k] ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER};
-        if (ciuki_devctl(links_watch.fd[k],CIUKI_DIR_WATCH,&w,sizeof(w))) { links_watch_stale=1; d->links_watched=0; }
-        if (links_watch.ancestor[k]) links_watch_stale=1;   /* the missing root may exist now */
-        links_pace_signal(&links_pace,d->now_ns);
+        int rearm=0;
+        if ((p[k].revents&POLLIN) && !(p[k].revents&(POLLNVAL|POLLERR|POLLHUP))) {
+            /* FindNextChangeNotification before the scan: a change during it signals again. */
+            struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
+                .filter=links_watch.ancestor[k] ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER};
+            rearm=ciuki_devctl(links_watch.fd[k],CIUKI_DIR_WATCH,&w,sizeof(w)) ? -1 : 0;
+        }
+        unsigned ended=links_watch_ended;
+        /* fx-duke3dperf: an ancestor's signal probes its missing roots in
+         * the next job; an ended watch arms its own roots again; the other
+         * watches stay. Only a root's own watch paces a scan. */
+        if (links_watch_event(&links_watch,k,p[k].revents,rearm,&links_watch_probe,&links_watch_ended))
+            links_pace_signal(&links_pace,d->now_ns);
+        if (links_watch_ended!=ended) d->links_watched=0;
     }
 }
 static int links_snapshot(struct desktop *d, struct desk_link_entry *out, unsigned cap)
@@ -5149,7 +5739,7 @@ static int link_launch_async(struct desktop *d,const struct desk_launch_record *
     const char *source=NULL;
     for (unsigned k=0;k<d->v3_link_count;k++) if (!memcmp(record,&d->v3_links[k].launch,sizeof(*record))) source=d->v3_links[k].source;
     if (!desk_launch_valid(record)) { pthread_mutex_unlock(&w->mutex); return -EINVAL; }
-    if (source) { snprintf(w->source,sizeof(w->source),"%s",source); w->launch_requested=1;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); w->requested_origin=0; }
+    if (source) { snprintf(w->source,sizeof(w->source),"%s",source); w->launch_requested=1;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); w->requested_origin=d->launch_request.origin; }
     else { w->requested_record=*record; w->launch_requested=3;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); w->requested_origin=d->launch_request.origin; }
     w->requested_fg=desk_fg_request_grants(d);   /* fx-xprocwin round 3 */
     d->launch_link_until=d->now_ns+5000000000ull;
@@ -5193,7 +5783,9 @@ static int shell_open_path(struct desktop *d,const char *path)
     else {
         d->launch_link_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->source,path); w->launch_requested=4;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE);
         w->requested_fg=desk_fg_request_grants(d);   /* fx-xprocwin round 3: the requester's right, kept by the queue */
-        w->open_requested=(d->launch_request.origin==DESK_LAUNCH_CLIENT && d->launch_request.opcode==DESK_LAUNCH) ||
+        w->requested_origin=d->launch_request.origin;
+        w->open_requested=((d->launch_request.origin==DESK_LAUNCH_CLIENT ||
+                            d->launch_request.origin==DESK_LAUNCH_SELFTEST) && d->launch_request.opcode==DESK_LAUNCH) ||
                           d->launch_request.origin==DESK_LAUNCH_BRIDGE;   /* fx-sshfix L6: the bridge's reply waits */
         if (w->open_requested) { w->open_request=d->launch_request; d->launch_deferred=1; }   /* filesperf3: TASK_RESULT at completion */
         w->open_missing=0;
@@ -5354,7 +5946,7 @@ static void links_service(struct desktop *d)
         else link_repair_answer(d,0);
     }
     if(edit_done){
-        d->v3_links_force|=DESK_LINKS_SCAN;d->v3_links_next=0;
+        d->v3_links_force|=DESK_LINKS_SCAN;d->v3_links_next=0;links_why|=LINKS_WHY_EDIT;
         if(edit_result<0)desk_shell_notice(d,_("Shortcut Properties"),_("The shortcut could not be saved. Check that the file is still available and writable."),1);
     }
     if (save_done) desk_game_data_result(d,save_game,save_op,save_result,&save_command);
@@ -5525,6 +6117,10 @@ static void shell_setup(struct desktop *d, int gate)
     } else if (!gate) { desktop_watchdog_arm(d); desktop_watchdog_start(d); }   /* sec-user-03: LOGON authenticated this session */
     /* fx-8: ordinary desktops spawn on the launcher worker. */
     if (!gate) { int error=launcher_start(d); if (error) desk_shell_notify_error(d,_("Program launcher unavailable"),error); }
+    /* fx-animhw2 round 7: the animation capture's worker exists before any
+     * capture is armed (SSH `desktop trace=N`): it sleeps on its condition
+     * and costs no wake-up. Without it arming answers EAGAIN. */
+    if (!gate) (void)desk_trace_prepare();
 }
 extern void desk_recovery_init(struct desktop *, int, int) __attribute__((weak));
 extern void desk_recovery_start(struct desktop *) __attribute__((weak));
@@ -5548,14 +6144,30 @@ static int firstboot_turn(struct desktop *d, int *pending, int ready)
  * record, 320 slots a turn. */
 static void desktop_receive_clients(struct desktop *d,int gate)
 {
-    int quiet=!gate && d->v3_lease_state==1 && rx_polled_valid;
-    for (int i=0; i<DESK_CLIENTS; i++) {
+    int quiet=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) && rx_polled_valid;
+    int motion=!gate && (d->animation.active || d->animation.hold.active) && (!d->v3_lease_state || d->v3_lease_composed);
+    uint64_t until=0;
+    if (motion) {
+        uint64_t now=monotonic();
+        until=now+DESK_FRAME_NS/8u;
+        if (d->next_frame_ns<until) until=d->next_frame_ns;
+    }
+    unsigned first=motion ? d->receive_next%DESK_CLIENTS : 0;
+    for (unsigned n=0; n<DESK_CLIENTS; n++) {
+        unsigned i=(first+n)%DESK_CLIENTS;
         int open=d->clients[i].channel>=0;
         if (quiet && open && rx_polled[i] && rx_polled_fd[i]==d->clients[i].channel &&
             desk_receive_skip(d,i,rx_polled_ns)) { desk_lease_turns.skipped++; continue; }
         if (!open) continue;
+        /* A ready frame runs before any new potentially blocking request.
+         * Leave the cursor and unread/PONG state intact until service resumes. */
+        if (motion && (d->animation.active || d->animation.hold.active) && monotonic()>=until) break;
         if (lease_turn_start && open) desk_lease_turns.receives++;
         desk_receive_turn(d,i,desktop_receive);
+        d->receive_next=(i+1)%DESK_CLIENTS;
+        /* Preserve progress of every channel without letting a collection
+         * of individually bounded receives consume the animation frame. */
+        if (motion && (d->animation.active || d->animation.hold.active) && monotonic()>=until) break;
     }
     rx_polled_valid=0;
 }
@@ -5576,6 +6188,19 @@ static void desktop_turn_w32(struct desktop *d,int gate)
 {
     if (!gate && !desk_turn_due(&turn_due,DESK_DUE_W32,desk_w32_poll_owed(d))) return;
     desktop_wait("w32-poll"); desk_w32_poll(d);
+}
+/* Shared with the host turn replay: the production frame admission,
+ * compositor and watchdog dispatch. The caller supplies scene reconciliation. */
+static int desktop_turn_frame(struct desktop *d,int gate,int *ready)
+{
+    int lease_frame=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed);
+    *ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));
+    if (lease_frame && desk_frame_due(d,monotonic())) { desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d); }
+    uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_watchdog_render(*ready);
+    if (!*ready) errno=0;
+    int redraw=*ready ? desk_redraw(d) : -1;
+    if (!gate) desktop_watchdog_frame(d,presents_before,lease_frame ? 0 : redraw);
+    return redraw;
 }
 /* fx-turncost: finished launches and exited children. A child's exit has
  * no wake of its own unless it held a channel (whose hang-up is a full
@@ -5612,6 +6237,9 @@ static void turn_mark_sleep(void)
 {
     turn_mark("sleep");
     turn_mark_name=NULL;
+    /* fx-deskselect: "wait=idle" in a stall record now means the poll itself
+     * (the pause's parts name themselves: pause-cache, pause-input, pause). */
+    __atomic_store_n(&desktop_watchdog.wait,"idle",__ATOMIC_RELEASE);
 }
 int main(int argc, char **argv)
 {
@@ -5681,7 +6309,8 @@ int main(int argc, char **argv)
         channel_count+demo_count+(victim != NULL) > DESK_CLIENTS) return 2;
     for (int i=0; i<channel_count; i++) if (channels[i]==display || channels[i]==input) return 2;
     /* Kernel channel_send posts SIGPIPE as well as returning EPIPE. */
-    if (desk_ignore_sigpipe()) return gate_setup_error(gate,GATE_SETUP_SIGPIPE,errno);
+    /* Failure policy (fx-upd12xfails round 3): log and continue, as every service. */
+    if (desk_ignore_sigpipe()) fprintf(stderr,"desktop: start-failed stage=sigpipe errno=%d\n",errno);
     struct ciuki_framebuffer_info info = {.size=sizeof(info)};
     if (ciuki_display_info(display,&info)) {
         fprintf(stderr,"desktop: display unavailable (errno=%d); console ready\n",errno);
@@ -5805,7 +6434,7 @@ int main(int argc, char **argv)
         d->mailbox_retry=0;
         desktop_turn_begin(now);
         desk_turn_due_begin(&turn_due,now);   /* fx-turncost */
-        lease_turn_start=!gate && d->v3_lease_state==1 ? now : 0;   /* fx-scperf */
+        lease_turn_start=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) ? now : 0;   /* fx-scperf */
         if (lease_turn_start) desk_lease_turns.turns++;
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
@@ -6000,6 +6629,7 @@ int main(int argc, char **argv)
         }
         launch_pending(d);
         launch_service(d);   /* fx-8: bind or report spawns the launcher worker completed */
+        if (!gate) (void)files_host_prestart(d);   /* fx-uiperf round 2 (D2): the resident Files at session idle */
         desktop_watchdog_work(d); desktop_stage(STALL_SHELL);
         if (d->sh.want_reload&1) desktop_input_pending();
         shell_service(d);
@@ -6037,13 +6667,8 @@ int main(int argc, char **argv)
          * no-op frame's outcome (desk_lease_frame_skipped) and the watchdog
          * sees the completed frame desk_redraw reported. The lease pointer is
          * served by desk_lease_pointer_turn below. */
-        int lease_frame=!gate && d->v3_lease_state==1;
-        int render_ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));
-        if (lease_frame && desk_frame_due(d,monotonic())) { desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d); }
-        uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_watchdog_render(render_ready);
-        if (!render_ready) errno=0; /* the watchdog reads errno only from a frame */
-        int redraw = render_ready ? desk_redraw(d) : -1;
-        if (!gate) desktop_watchdog_frame(d,presents_before,lease_frame ? 0 : redraw);
+        int render_ready;
+        int redraw=desktop_turn_frame(d,gate,&render_ready);
         /* fx-picfreeze: once per run of refused frames (was once per boot:
          * upd12o's second failure would have left no line), and the display
          * watchdog for a display that keeps refusing while it is ours. */
@@ -6058,6 +6683,10 @@ int main(int argc, char **argv)
         if (!gate) {
             char line[256];
             if (desk_display_watchdog(d,monotonic(),line,sizeof(line))>=0 && line[0]) (void)write(STDERR_FILENO,line,strlen(line));
+        }
+        if (!gate) {   /* fx-leasecompose: a composition over a lease that presents nothing */
+            char line[400]; int n=desktop_compose_stall(d,line,sizeof(line));
+            if (n>0) (void)write(STDERR_FILENO,line,(size_t)n);
         }
         if (!gate && render_ready && !redraw && d->presents) startup_stage("first_frame_presented");
         if (!gate && d->shell && d->sh.start_open_ns && render_ready && !redraw) {
@@ -6090,6 +6719,7 @@ int main(int argc, char **argv)
         desk_upper_fixture_tick(d);
         desk_w32_fixture_tick(d);
         int mode_frame=desk_display_frame_commit(d,redraw);
+        display_default_settle(d);   /* fx-m64true round 2 */
         if (mode_frame) {
             desk_display_reply(d,d->display_reply_mode && d->display_reply_mode!=d->display_mode ? -EIO : 0);
         }
@@ -6103,9 +6733,11 @@ int main(int argc, char **argv)
                 (void)write(STDERR_FILENO,line,(size_t)n);
             /* fx-deskmotion: one record per finished window animation. */
             if ((n=desk_animation_line(d,line,sizeof(line)))>0) {
+                if (d->workload_trace) desk_trace_bytes(d,DT_RESULT,line,(size_t)n);
                 (void)write(STDERR_FILENO,line,(size_t)n);
                 /* fx-animsmooth: its frames' time attributed, a line of its own */
                 if ((n=desk_animation_time_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
+                if ((n=desk_animation_worst_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
             }
             /* fx-animfluid: the desktop's rise out of LOGON's screen. */
             if ((n=desk_reveal_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
@@ -6172,7 +6804,11 @@ int main(int argc, char **argv)
             victim_pid=spawn_demo(d,victim,0);
         /* Input and completed work share a turn; feature deadlines remain explicit. */
         desktop_stage(STALL_IDLE);
-        turn_mark("pause");   /* fx-turncost: until the poll (turn_mark_sleep) */
+        /* fx-turncost: until the poll (turn_mark_sleep). fx-deskselect: the
+         * pause is split (pause-cache, pause-input, pause), and the watchdog's
+         * stall record names the part a long turn is in (T23 boot 156:
+         * "stage=idle wait=idle" for 4.5 s could not tell them apart). */
+        desktop_wait("pause-cache");
         /* f2-92: offscreen-cache uploads and checks between frames, one
          * bounded engine request per turn while nothing is due. */
         int cache_more=!gate && !d->damage.count && !d->move_damage.count && !d->present_damage.count &&
@@ -6182,22 +6818,31 @@ int main(int argc, char **argv)
          * sleep ends at its frame instead of after a further idle wait. */
         int late_input=0;
         if (!gate && fifo_count==0) {
+            desktop_wait("pause-input");
             /* One kernel entry when nothing arrived (the common idle turn). */
             struct ciuki_input_event late[CIUKI_INPUT_READ_MAX];
             int n=ciuki_input_read(d->input,late,CIUKI_INPUT_READ_MAX);
             if (n>0) {
                 d->now_ns=monotonic(); late_input=1;
-                for (int i=0;i<n;i++) desk_input(d,&late[i]);
+                /* fx-deskselect: moves coalesced, then a drain bounded by DESK_INPUT_DRAIN_NS. */
+                desk_input_batch(d,late,n);
                 (void)desk_drain_input(d,ciuki_input_read);
                 for (int i=0;i<DESK_CLIENTS;i++) desk_flush(d,i);
             }
         }
+        desktop_wait("pause");
         desk_pointer_tick(d);
         desk_lease_route_tick(d);   /* fx-dinputdirect: arm/disarm the kernel's mouse route */
         /* fx-gamecursor2: the lease pointer's animation, shape and tracker
          * without waiting for a frame (a lease composes none). */
-        if (d->v3_lease_state==1) desk_lease_pointer_turn(d);
+        if ((d->v3_lease_state==1 && !d->v3_lease_composed)) desk_lease_pointer_turn(d);
+        if (d->workload_trace) desk_trace_idle(d);
         uint64_t sleep_now=monotonic();
+        if (d->v3_mode_hold_until && (d->v3_mode_black_pending || sleep_now>=d->v3_mode_hold_until)) {
+            d->now_ns=sleep_now;
+            desk_v3_present_update(d);
+            sleep_now=monotonic();
+        }
         if (lease_turn_start && sleep_now>lease_turn_start) desk_lease_turns.busy_ns+=sleep_now-lease_turn_start;
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
         uint64_t timer=d->shell && !gate && !d->power.state ? mixer_poll_next : UINT64_MAX;
@@ -6232,7 +6877,7 @@ int main(int argc, char **argv)
              * fx-q3msg: the clock is lease-gated (nothing is composed), so a
              * lease never turns the loop faster than its 2 s turn. */
             uint64_t edge=desktop_clock_edge_ns(d->sh.cfg.clock_seconds || storage_scan_watched());
-            if (d->v3_lease_state==1 && edge<DESK_LEASE_TURN_NS) edge=DESK_LEASE_TURN_NS;
+            if ((d->v3_lease_state==1 && !d->v3_lease_composed) && edge<DESK_LEASE_TURN_NS) edge=DESK_LEASE_TURN_NS;
             if (edge<wait) wait=edge;
         }
         /* +1: the SerialKeys port (fx-bc-acc1); fx-idlework2: +2 /dev/session and /dev/net, +LINKS_WATCH_MAX folder watches */
@@ -6246,7 +6891,11 @@ int main(int argc, char **argv)
         }
         /* fx-26: state-change watches (mixer master, drive namespace). */
         unsigned watched=nfds; int mixer_at=-1, media_at=-1;
-        int watch=gate ? -1 : mixer_watch_fd(d);
+        /* fx-q3cpu2: under an exclusive lease the mixer and shortcut-folder
+         * watches stay signalled in the kernel and are read on the first
+         * turn after it (lease_watch.h). */
+        const int lease_quiet=!gate && d->v3_lease_state==1 && !d->v3_lease_composed;
+        int watch=gate || !desk_lease_watch_polled(lease_quiet,DESK_WATCH_MIXER) ? -1 : mixer_watch_fd(d);
         if (watch>=0) { mixer_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
         watch=gate ? -1 : media_watch_fd(d);
         if (watch>=0) { media_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
@@ -6267,11 +6916,14 @@ int main(int argc, char **argv)
         if (watch>=0) { session_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
         watch=gate ? -1 : net_watch_fd(d);
         if (watch>=0) { net_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
-        unsigned links_n=gate ? 0 : links_watch_poll_set(d,fds+nfds,LINKS_WATCH_MAX);
+        unsigned links_n=gate || !desk_lease_watch_polled(lease_quiet,DESK_WATCH_LINKS) ? 0 :
+            links_watch_poll_set(d,fds+nfds,LINKS_WATCH_MAX);
         if (links_n) { links_at=(int)nfds; nfds+=links_n; }
         desk_turn_due_sleep(&turn_due,sleep_now,wait);   /* fx-turncost: the sleep's deadline; a full wake until proven */
+        uint64_t trace_wait_begin=d->workload_trace ? monotonic() : 0;
         turn_mark_sleep();
         int ready=poll(fds,nfds,du_wait_ms(sleep_now,wait==UINT64_MAX ? UINT64_MAX : sleep_now+wait));
+        DESK_TRACE(d,DT_WAIT,trace_wait_begin,monotonic(),wait,ready);
         if (ready<0) {
             int saved=errno;
             if (saved==EINTR) continue;
@@ -6295,7 +6947,7 @@ int main(int argc, char **argv)
         /* fx-scperf round 3: which clients this poll found quiet, and what
          * woke a lease turn. */
         if (ready>=0) {
-            int lease_wake=!gate && d->v3_lease_state==1, ipc=0;
+            int lease_wake=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed), ipc=0;
             memset(rx_polled,0,sizeof(rx_polled));
             for (unsigned k=0;k<watched;k++) if (fd_slot[k]>=0) {
                 int quiet=!(fds[k].revents&(POLLIN|POLLHUP|POLLERR|POLLNVAL));
@@ -6307,7 +6959,21 @@ int main(int argc, char **argv)
                 if (!ready) desk_lease_turns.wake_timer++;
                 else if (fds[0].revents) desk_lease_turns.wake_input++;
                 else if (ipc) desk_lease_turns.wake_ipc++;
-                else desk_lease_turns.wake_other++;
+                else {
+                    desk_lease_turns.wake_other++;
+                    /* fx-q3fps30: which watch it was */
+                    int links=0;
+                    for (unsigned k=0;links_at>=0 && k<links_n;k++) links|=fds[links_at+(int)k].revents;
+                    unsigned kind=fds[1].revents ? DESK_LEASE_WAKE_COMPLETION :
+                        mixer_at>=0 && fds[mixer_at].revents ? DESK_LEASE_WAKE_MIXER :
+                        media_at>=0 && fds[media_at].revents ? DESK_LEASE_WAKE_MEDIA :
+                        listen_at>=0 && fds[listen_at].revents ? DESK_LEASE_WAKE_LISTEN :
+                        spool_at>=0 && fds[spool_at].revents ? DESK_LEASE_WAKE_SPOOL :
+                        session_at>=0 && fds[session_at].revents ? DESK_LEASE_WAKE_SESSION :
+                        net_at>=0 && fds[net_at].revents ? DESK_LEASE_WAKE_NET :
+                        links ? DESK_LEASE_WAKE_LINKS : DESK_LEASE_WAKE_MISC;
+                    desk_lease_turns.other[kind]++;
+                }
             }
         }
         if (ready>=0) watch_result(d,mixer_at>=0 ? fds[mixer_at].revents : -1,media_at>=0 ? fds[media_at].revents : -1);

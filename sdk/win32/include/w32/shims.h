@@ -20,6 +20,9 @@ enum w32_shim_string { W32_SHIM_COMPANY_NAME, W32_SHIM_FILE_DESCRIPTION, W32_SHI
 #define W32_SHIM_ID_CHECKSUM 1u /* checksum valid */
 #define W32_SHIM_ID_VERSION 2u  /* a VS_FIXEDFILEINFO was found */
 #define W32_SHIM_ID_STRINGS 4u  /* a StringFileInfo table was found */
+/* fx-safedisc round 4: W32_COMPAT_SAFEDISC2, the SafeDisc 2 wrapper's
+ * sections; an entry keys on it with protection=safedisc2. */
+#define W32_SHIM_ID_SAFEDISC2 8u
 struct w32_shim_identity {
     const char *exe;
     uint32_t timestamp, image_size, file_size;

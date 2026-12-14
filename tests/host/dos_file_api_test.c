@@ -1023,6 +1023,15 @@ static void unified_drive_tests(bool devices_only) {
     if (!devices_only) layout_ifs_tests(&back);
     CHECK(fs_rd16(guest+0x94000)==0 && fs_rd16(guest+0x94002)==0x9700);
     CHECK(!memcmp(floppy,guest+0x97000,0x19) && !memcmp(floppy+0x1d,guest+0x9701d,61-0x1d));
+    /* Layout mutations can leave pending frees. DOS reports the native
+     * allocatable count, not the raw FAT count before those frees commit. */
+    uint64_t native_free_bytes=0; uint32_t native_cluster_bytes=0;
+    OK(vfs_free_space(&table,2,&native_free_bytes,&native_cluster_bytes));
+    CHECK(native_cluster_bytes==(uint32_t)volume.spc*512 &&
+          !(native_free_bytes%native_cluster_bytes));
+    uint64_t native_free=native_free_bytes/native_cluster_bytes;
+    CHECK(native_free<=volume.clusters && native_free<=0xfffe);
+    uint16_t dpb_free=vfs_free_space_known(&table,2) ? (uint16_t)native_free : 0xffff;
     for (unsigned drive=3;drive<=4;drive++) {
         const uint8_t *c=guest+0x90000+(drive-1)*88;
         CHECK(fs_rd16(c+0x43)==0x4000 && c[0x51]==2);
@@ -1041,7 +1050,7 @@ static void unified_drive_tests(bool devices_only) {
                 CHECK(!(k.ax&255) && dp[0]==drive-1 && fs_rd16(dp+2)==512 && dp[0x17]==0xf8);
                 CHECK(dp[4]==volume.spc-1 && dp[8]==volume.fats && fs_rd16(dp+6)==volume.reserved);
                 CHECK(fs_rd16(dp+0xb)==volume.data_sector && fs_rd16(dp+0xf)==volume.fat_sectors);
-                CHECK(fs_rd16(dp+0xd)==volume.clusters+1 && fs_rd16(dp+0x1f)==volume.free_clusters);
+                CHECK(fs_rd16(dp+0xd)==volume.clusters+1 && fs_rd16(dp+0x1f)==dpb_free);
                 CHECK(fs_rd16(c+0x45)==k.bx && fs_rd16(c+0x47)==k.ds);
             } else if (queries[i]==0x1c00) CHECK((k.ax&255)==volume.spc && k.cx==512 && guest[((uint32_t)k.ds<<4)+k.bx]==0xf8);
             else if (queries[i]==0x3600) CHECK(k.ax==volume.spc && k.cx==512 && k.bx<=k.dx);

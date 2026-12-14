@@ -14,6 +14,9 @@
  * inside the call; the desktop no longer polls the service every 500 ms to
  * find out. */
 #define W32C_WATCH_SESSION 0x57435353u
+/* fx-pointprint c20: a one-word message on the same channel telling the desktop that a Point and Print connection request
+ * (W32R_PRINT_CONNECT) waits for its TAKE; the desktop also takes once when it enrolls and at a slow safety interval. */
+#define W32C_WATCH_PRINTCONN 0x57435043u
 enum {
   W32C_ALLOC = 1,
   W32C_ATTACH,
@@ -53,6 +56,9 @@ enum {
   W32C_ACTIVATE
 };
 #define W32C_LAST W32C_ACTIVATE
+/* ALLOC request flags (fx-followups8): bit 0 makes a console no window shows (CREATE_NO_WINDOW). The desktop's
+ * ENUM never lists it. */
+#define W32C_ALLOC_NO_WINDOW 1u
 #define W32C_INPUT_HANDLE 0x7fffeff3u
 #define W32C_OUTPUT_HANDLE 0x7fffeff7u
 /* CreateConsoleScreenBuffer handles: 3 modulo 4, so never a native standard
@@ -71,7 +77,8 @@ enum {
 /* Request: index=action, key=handle (client) or console ID (desktop),
  * type/flags/access action arguments, data fixed records or UTF16 text.
  * Reply count=items, key=console ID; type=mode (GETMODE) or revision (ENUM),
- * disposition=inherited Ctrl+C ignore flag (ALLOC/ATTACH).
+ * disposition=inherited Ctrl+C ignore flag (ALLOC/ATTACH), first live
+ * represented PID (desktop-only ENUM; the window is hosted by the desktop).
  * Empty READ/EVENTS gives error 232; clients wait outside the RPC lock.
  * CONTROL type=private worker TID enrolls/rearms its W32SRV latch. Input
  * changes notify that worker, which signals the process's waiting readers.

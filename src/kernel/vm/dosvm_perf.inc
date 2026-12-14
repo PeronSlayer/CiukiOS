@@ -284,6 +284,26 @@ static void cad_switch(struct dosvm *out, struct dosvm *in, const struct task *b
         c->out_by = by ? (uint16_t)by->id : 0;
         for (unsigned i = 0; i < sizeof(c->out_name); i++)
             c->out_name[i] = by && i + 1 < sizeof(c->out_name) ? by->name[i] : 0;
+        c->out_slot = DOSVM_PRE_TASKS;
+        if (c->out_ready) {
+            /* fx-duke3dperf round 3: who preempted the ready VM, and why
+             * (the pick of this same schedule(): task.c sets it first). */
+            struct dosvm_cad_window *w = &c->w[c->bank];
+            unsigned reason = sched_pick_reason ? sched_pick_reason() : SCHED_PICK_NONE;
+            w->pre_reason[reason < DOSVM_PRE_REASONS ? reason : SCHED_PICK_NONE]++;
+            unsigned slot = DOSVM_PRE_TASKS;
+            for (unsigned i = 0; i < DOSVM_PRE_TASKS && slot == DOSVM_PRE_TASKS; i++)
+                if (!w->pre_task[i].count || w->pre_task[i].id == c->out_by) slot = i;
+            if (slot < DOSVM_PRE_TASKS) {
+                struct dosvm_pre_task *e = &w->pre_task[slot];
+                if (!e->count) {
+                    e->id = c->out_by;
+                    for (unsigned i = 0; i < sizeof(e->name); i++) e->name[i] = c->out_name[i];
+                }
+                e->count++; e->reason = (uint8_t)reason;
+                c->out_slot = (uint8_t)slot; c->out_bank = (uint8_t)c->bank;
+            } else w->pre_other++;
+        }
         cad_bucket(out, now);
     }
     if (in) {
@@ -297,6 +317,7 @@ static void cad_switch(struct dosvm *out, struct dosvm *in, const struct task *b
                     w->by_id = c->out_by;
                 }
                 cad_hist(&w->ready, gap, cad_ready_us);
+                if (c->out_slot < DOSVM_PRE_TASKS && c->out_bank == c->bank) w->pre_task[c->out_slot].wait += gap;
             } else {
                 w->blocks++;
                 if (gap > w->block_max) w->block_max = gap;
@@ -790,6 +811,52 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
  * uniprocessor one store detaches the bank: no IF-clear work is added to
  * the report (f3-31). The detached bank is read, formatted and cleared
  * with IF set; buckets close at switches only. */
+/* fx-duke3dperf round 3: vm_perf_preempt, the window's preemptions of the
+ * full-screen VM by the scheduler's reason, and the foreground slice counters
+ * (task.c sched_fg_snapshot, deltas: slices, background turns, picks that kept
+ * ordinary work waiting, device turns inside a slice, the longest slice in
+ * ticks since boot); vm_perf_preempt_by, the four tasks that preempted it most
+ * (name#id:reason:count/summed ready wait in us) and the rest. Two rows only
+ * while the VM holds the full screen, in place of the presenter rows the full
+ * screen skips (perf_disk_live), so the f1-86 four-VM budget holds. */
+static const char *const pre_reason_names[DOSVM_PRE_REASONS] = {
+    "none", "svc", "sb", "starved", "dev", "boost", "share", "over", "present", "focus", "fwd", "order", "idle",
+    "r13", "r14", "r15" };
+static void perf_preempt_live(struct dosvm *v, const struct dosvm_cad_window *c, unsigned n)
+{
+    static struct sched_fg_stats base;
+    struct sched_fg_stats fg = {0};
+    if (sched_fg_snapshot) sched_fg_snapshot(&fg);
+    const uint32_t *r = c->pre_reason;
+    unsigned id = v->info.key.id, gen = v->info.key.generation;
+    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_preempt vm=%u gen=%u n=%u pre=%u svc=%u sb=%u starved=%u dev=%u boost=%u share=%u over=%u present=%u other=%u fg=%u/%u/%u/%u/%u",
+        id, gen, n, c->ready.count, r[SCHED_PICK_SERVICE], r[SCHED_PICK_AUDIO_IRQ], r[SCHED_PICK_STARVED], r[SCHED_PICK_DEVICE],
+        r[SCHED_PICK_BOOST], r[SCHED_PICK_SHARE], r[SCHED_PICK_OVER_VM], r[SCHED_PICK_PRESENT],
+        r[SCHED_PICK_NONE] + r[SCHED_PICK_FOCUS] + r[SCHED_PICK_FORWARD] + r[SCHED_PICK_ORDER] + r[SCHED_PICK_IDLE],
+        fg.slices - base.slices, fg.background_turns - base.background_turns, fg.deferred - base.deferred,
+        fg.device_turns - base.device_turns, fg.slice_max);
+    base = fg;
+    /* The four largest counts, in order, by selection (no sort buffer);
+     * an unused slot prints none#0:none:0/0. */
+    const struct dosvm_pre_task *top[4] = {0};
+    static const struct dosvm_pre_task empty = {.name = "none"};
+    uint8_t taken = 0;
+    for (unsigned k = 0; k < 4; k++) {
+        unsigned best = DOSVM_PRE_TASKS;
+        for (unsigned i = 0; i < DOSVM_PRE_TASKS; i++)
+            if (c->pre_task[i].count && !(taken & (1u << i)) &&
+                (best == DOSVM_PRE_TASKS || c->pre_task[i].count > c->pre_task[best].count)) best = i;
+        if (best < DOSVM_PRE_TASKS) { taken |= (uint8_t)(1u << best); top[k] = &c->pre_task[best]; }
+        else top[k] = &empty;
+    }
+    uint32_t rest = c->pre_other;
+    for (unsigned i = 0; i < DOSVM_PRE_TASKS; i++) if (!(taken & (1u << i))) rest += c->pre_task[i].count;
+#define PRE_TOP(e) (e)->name[0] ? (e)->name : "none", (unsigned)(e)->id, \
+        pre_reason_names[(e)->reason < DOSVM_PRE_REASONS ? (e)->reason : 0], (e)->count, (unsigned long long)perf_us((e)->wait)
+    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_preempt_by vm=%u gen=%u n=%u top=%s#%u:%s:%u/%llu,%s#%u:%s:%u/%llu,%s#%u:%s:%u/%llu,%s#%u:%s:%u/%llu rest=%u",
+        id, gen, n, PRE_TOP(top[0]), PRE_TOP(top[1]), PRE_TOP(top[2]), PRE_TOP(top[3]), rest);
+#undef PRE_TOP
+}
 static uint32_t cad_permille(uint64_t run, uint64_t length)
 { return length ? (uint32_t)(run * 1000u / length) : 0; }
 static void perf_cadence_live(struct dosvm *v, unsigned n, bool fullscreen)
@@ -808,6 +875,7 @@ static void perf_cadence_live(struct dosvm *v, unsigned n, bool fullscreen)
             c->buckets ? cad_permille(c->max_run, c->max_len) : 0, c->buckets,
             r->count, perf_us(r->sum) / 1000, perf_us(r->max) / 1000, r->bins[0], r->bins[1], r->bins[2], r->bins[3], r->bins[4],
             c->by_name[0] ? c->by_name : "none", c->by_id, c->blocks, perf_us(c->block_max) / 1000);
+        if (fullscreen) perf_preempt_live(v, c, n);
         if (c->irq[0].count || c->irq[1].count) {
             const struct dosvm_cad_hist *a = &c->irq[0], *b = &c->irq[1];
             rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_irqlat vm=%u gen=%u n=%u irq0=%u/%llu/%llu h0=%u,%u,%u,%u,%u sb=%u:%u/%llu/%llu hsb=%u,%u,%u,%u,%u",

@@ -94,6 +94,8 @@ static bool valid(struct intel_engine *s)
     if (!s->io.valid(s->io.ctx) || rd(s,INTEL_PGTBL)!=s->pgtbl) return false;
     if (s->mapped) for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
         if (s->io.pte(s->io.ctx,s->first+i)!=(s->physical+i*4096u+1u)) return false;
+    if (s->resident_pages) for(unsigned i=0;i<s->resident_pages;i++)
+        if(s->io.pte(s->io.ctx,s->resident_gtt+i)!=((s->resident_pfn+i)*4096u|1u))return false;
     if (s->touched && (rd(s,INTEL_START)!=s->gpu ||
         rd(s,INTEL_HWS)!=s->physical+INTEL_RING_BYTES ||
         rd(s,INTEL_CTL)!=((INTEL_RING_BYTES-4096u)|1u))) return false;
@@ -288,6 +290,7 @@ int intel_engine_handover(struct intel_engine *s, struct intel_handover *out)
     if (!s || !out || !s->chip || !s->active || s->quarantined || s->handed) return -EINVAL;
     /* Entries below `first` are never this owner's: the scan needs no stop,
      * and a board without a free run keeps its 2D ring running. */
+    if(s->ops.resident_release){int e=s->ops.resident_release(s);if(e)return e;}
     unsigned first,count;
     free_run(s,&first,&count);
     if (!count) return -ENOSPC;
@@ -322,7 +325,9 @@ static bool rect_valid(struct intel_engine *s, const struct fb_rect *r)
 {
     return r && r->x>=0 && r->y>=0 && r->width>0 && r->height>0 &&
         (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
-        (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height;
+        ((uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height ||
+         (s->resident_end && (uint32_t)r->y>=s->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->resident_end));
 }
 static uint32_t command(struct intel_engine *s, uint32_t opcode)
 { return opcode | (s->fb.bpp==32 ? 0x00300000u : 0); }
@@ -382,6 +387,53 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t dx, int32_t dy)
         }
     }
     s->operations++; return 0;
+}
+/* Gen2/3 PIPESTAT bit 1 is the saved-vblank latch; preserve interrupt
+ * enables while acknowledging it. DSPABASE latches the new linear GGTT
+ * origin at vblank (i9xx_plane.c i9xx_update_plane, i915_reg.h). */
+static int wait_vblank(void *ctx)
+{
+    struct intel_engine *s=ctx;
+    if(!s->active || s->quarantined || s->handed || !valid(s))return -EOPNOTSUPP;
+    uint32_t reg=0x70024u+s->scanout_pipe*0x1000u,v=rd(s,reg);
+    if(v==UINT32_MAX)return -EIO;
+    wr(s,reg,(v&0xffff0000u)|2u);
+    struct intel_wait b=budget(s);
+    for(;;) {
+        v=rd(s,reg);if(v==UINT32_MAX)return -EIO;
+        if(v&2u) {
+            /* i830/i845 ALM026: reads report the last latched address.
+             * Do not compare the new origin before its vblank latch. */
+            if(s->scanout_pending) {
+                if(rd(s,0x70184u)!=s->scanout_row*s->fb.pitch)return -EIO;
+                s->scanout_pending=false;
+            }
+            return 0;
+        }
+        int e=checkpoint(s,&b);if(e)return e;
+        s->io.relax(s->io.ctx);
+    }
+}
+static void panic_home(void *ctx)
+{
+    struct intel_engine *s=ctx;
+    if(!s || !s->touched || !s->io.write)return;
+    s->scanout_previous_row=s->scanout_row;
+    wr(s,0x70184u,0);s->scanout_row=0;s->scanout_pending=true;
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct intel_engine *s=ctx;
+    if(!s->active || s->quarantined || s->handed || !valid(s))return -EOPNOTSUPP;
+    if(row && (!s->resident_end || row<s->resident_first ||
+        (uint64_t)row+s->fb.height>s->resident_end))return -EINVAL;
+    uint64_t offset=(uint64_t)row*s->fb.pitch;
+    if((offset&4095u) || offset>UINT32_MAX)return -EINVAL;
+    int e=sync_engine(s);if(e)return e;
+    if(s->scanout_pending){e=wait_vblank(s);if(e)return e;}
+    s->scanout_previous_row=s->scanout_row;s->scanout_pending=true;
+    wr(s,0x70184u,(uint32_t)offset);s->scanout_row=row;
+    return wait?wait_vblank(s):0;
 }
 static bool cpu_ready(void *ctx) { return ((struct intel_engine *)ctx)->cpu_safe; }
 
@@ -465,7 +517,7 @@ int intel_reserve(struct intel_engine *s, const struct fb_device *fb, const stru
         s->saved_ptes[i-s->first]=p;
     }
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
-        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause};
+        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,.flip=flip,.wait_vblank=wait_vblank,.panic_home=panic_home};
     return 0;
 }
 int intel_engine_start(struct intel_engine *s)
@@ -508,6 +560,7 @@ int intel_engine_start(struct intel_engine *s)
 }
 int intel_engine_stop(struct intel_engine *s)
 {
+    if(s && s->ops.resident_release) {int e=s->ops.resident_release(s);if(e)return e;}
     if (!s || !s->mapped) return 0;
     struct intel_wait b=budget(s);
     /* Even a partial GTT setup may be rolled back only while the original

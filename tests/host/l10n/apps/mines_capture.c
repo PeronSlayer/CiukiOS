@@ -1,5 +1,6 @@
 /* fx-l10n apps: Minesweeper (Game menu, Best Times) in the language of the environment.
  * SPDX-License-Identifier: MIT */
+#include "../../desktop/present_stub.h"
 #include "mines.h"
 #include "acc_test.h"
 int main(int argc, char **argv)

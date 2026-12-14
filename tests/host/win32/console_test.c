@@ -118,6 +118,7 @@ static int record_spawn, split_spawn, split_misses;
 static DWORD spawn_command_address;
 static char spawn_image[300], spawn_command[600];
 static unsigned spawn_show, idle_waits;
+static DWORD spawn_startup_flags;   /* fx-followups8: the startup record's flags of the last W32_PROCESS call */
 static uintptr_t idle_process;
 static DWORD idle_timeout;
 static DWORD W32API fake_wait_input_idle(HANDLE process, DWORD ms) {
@@ -308,6 +309,7 @@ int32_t w32_ciuki_call(void *args, uint32_t size) {
     }
     spawn_flags = a->flags;
     spawn_handle_flags = a->handle_flags;
+    spawn_startup_flags = ((const struct ciuki_w32_startup *)(((uintptr_t)args & ~(uintptr_t)UINT32_MAX) | a->startup))->flags;
     a->pid = spawn_pid;
     a->tid = 100 + spawn_pid;
     a->process_handle = 0x800;
@@ -713,7 +715,7 @@ static void input_tests(void) {
 static void sharing_security_tests(void) {
   struct w32r_reply r;
   assert(!rpc(1, W32C_ENUM, 0, 0, 0, NULL, 0, NULL, 0, &r) &&
-         r.key == console_id);
+         r.key == console_id && r.disposition==10);
   assert(rpc(99, W32C_ENUM, 0, 0, 0, NULL, 0, NULL, 0, &r) == 5);
   assert(rpc(99, W32C_INJECT, console_id, 0, 0, NULL, 0, NULL, 0, &r) == 5);
   assert(rpc(99, W32C_SNAPSHOT, console_id, 0, 0, NULL, 0, NULL, 0, &r) == 5);
@@ -746,6 +748,7 @@ static void sharing_security_tests(void) {
   select_process(0);
   assert(FreeConsole());
   assert(!rpc(1, W32C_ENUM, 0, 0, 0, NULL, 0, NULL, 0, &r));
+  assert(r.disposition==11); /* the first member left; the child owns the view */
   select_process(1);
   assert(WriteConsoleA(GetStdHandle(STD_OUTPUT_HANDLE), "child", 5, &n, 0));
   assert(!wr_exit(&server, 11));
@@ -821,6 +824,20 @@ static void anonymous_pipes(void) {
   assert((spawn_handle_flags & 0x10) && ((spawn_handle_flags >> 8) & 0xff) == 0 && ((spawn_handle_flags >> 16) & 0xff) == 1 && ((spawn_handle_flags >> 24) & 0xff) == 2);
   assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0x10, env, NULL, &plain, &child) && !(spawn_handle_flags & 0x10));
   assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0x8, env, NULL, &plain, &child) && !(spawn_handle_flags & 0x10));
+  /* fx-followups8 (fx-oopcom finding 2): DETACHED_PROCESS asks for no console, CREATE_NO_WINDOW for a console no
+   * window shows, CREATE_NEW_CONSOLE wins over both and DETACHED over NO_WINDOW (Wine create_process_params); a
+   * caller's own 0x60000000 startup bits are private to this hand-over and never reach the child. */
+  assert((spawn_startup_flags & W32_STARTF_CONSOLE_PRIVATE) == W32_STARTF_NO_CONSOLE);
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0x08000000, env, NULL, &plain, &child) &&
+         (spawn_startup_flags & W32_STARTF_CONSOLE_PRIVATE) == W32_STARTF_NO_WINDOW);
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0x08000008, env, NULL, &plain, &child) &&
+         (spawn_startup_flags & W32_STARTF_CONSOLE_PRIVATE) == W32_STARTF_NO_CONSOLE);
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0x10, env, NULL, &plain, &child) && !(spawn_startup_flags & W32_STARTF_CONSOLE_PRIVATE));
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0x08000010, env, NULL, &plain, &child) && !(spawn_startup_flags & W32_STARTF_CONSOLE_PRIVATE));
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0x18, env, NULL, &plain, &child) && !(spawn_startup_flags & W32_STARTF_CONSOLE_PRIVATE));
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0, env, NULL, &plain, &child) && !(spawn_startup_flags & W32_STARTF_CONSOLE_PRIVATE));
+  struct startup_a forged = {.size = sizeof(forged), .flags = 0x60000000u | 0x1};
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0, env, NULL, &forged, &child) && (spawn_startup_flags & ~0x100u) == 0x1);
   assert(k32_native_close(ir) && k32_native_close(iw));
   puts("PASS anonymous pipes: CreatePipe, inheritance, DuplicateHandle, broken pipe, STARTF pipe ends and bridged children map to descriptors 0-2");
 }
@@ -863,6 +880,30 @@ static void native_standard_streams(const char *scratch) {
   puts("PASS native standard streams: pipes, files, partial writes, EOF/broken pipe, no reader, close");
 }
 
+/* fx-followups8 (fx-oopcom finding 2): a console made for a CREATE_NO_WINDOW child (ConsoleFlags bit left by the
+ * start-up code) works like any console for its program but the desktop's enumeration never lists it, so no window
+ * is made for it; the next console, asked for without the bit, is listed. */
+static unsigned visible_consoles(void) {
+  unsigned n = 0;
+  struct w32r_reply r = {0};
+  while (n < 16 && !rpc(1, W32C_ENUM, n, 0, 0, NULL, 0, NULL, 0, &r)) n++;
+  return n;
+}
+static void hidden_console_test(void) {
+  select_process(2);
+  assert(FreeConsole());
+  unsigned before = visible_consoles();
+  parameters[2].ConsoleFlags = W32_CONSOLE_FLAG_NO_WINDOW;
+  assert(AllocConsole() && parameters[2].ConsoleHandle);
+  DWORD n;
+  assert(WriteConsoleA(GetStdHandle(STD_OUTPUT_HANDLE), "quiet", 5, &n, 0) && n == 5);
+  assert(visible_consoles() == before);
+  assert(FreeConsole());
+  parameters[2].ConsoleFlags = 0;
+  assert(AllocConsole());
+  assert(visible_consoles() == before + 1);
+  puts("PASS fx-followups8 CREATE_NO_WINDOW console: made, written, never enumerated for the desktop; a plain AllocConsole is");
+}
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   assert(argc == 2);
@@ -930,6 +971,7 @@ int main(int argc, char **argv) {
   assert(terminated==37 && snapshot_closes==3 && watched_tid==9 && simulated_ms-start==60000);
   puts("PASS production control loop: 60 s idle, zero wakes/RPC; thread-object exit closes last application thread");
   for (unsigned i=0;i<64;i++)assert(!events[i].used);
+  hidden_console_test();
   wr_destroy(&server);
   puts("PASS interactive CUI production client/server");
   return 0;

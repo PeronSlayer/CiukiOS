@@ -3,7 +3,10 @@
 #define U32_INTERNAL_H
 #include "../../../apps/libdeskui/v3.h"
 #include <w32/server.h>
+#include <w32/teb_thread.h>
 #include <w32/user_surface.h>
+/* Private display format query for GDI: width, height, bpp and three RGB masks. */
+BOOL W32API w32_user_display_format(DWORD *);
 #include "../../../apps/desktop/appearance.h"
 void u32_appearance_load(const char *);
 /* fx-xprocwin round 4 (lead decision 1): the desktop's record with its DESK_INPUT_SKIN_CAPTION flag. */
@@ -125,15 +128,41 @@ struct u32_window {
   char title[256];
   RECT rect;
   UINT z;
+  const struct u32_region *paint_old_visible;
   uint32_t wire, generation, serial, ping;
   uint32_t limits[4]; /* G4: WM_GETMINMAXINFO track sizes the desktop was told (client pixels) */
   struct u32_surface surface;
+  /* Private live paint backing; SURFACE remains the desktop's completed picture. */
+  struct u32_surface paint_surface;
+  BOOL paint_buffered; /* keep the publication rule across lease release and later show */
+  BOOL paint_first_show; /* one initial desktop frame, then ordinary windowed publication */
+  DWORD paint_first_show_at; /* absolute first-show bound; drawing never renews it */
   struct u32_region update, damage;
+  /* fx-hltrain: the bounding box (surface coordinates) of everything drawn
+   * on this root's surface since the surface was made; empty: nothing yet
+   * (a fresh kernel surface is zero, black). The lease composition shows a
+   * top-level window only inside it (display.c u32_display_drawn). */
+  RECT drawn;
   /* fx-deskaccel round 2: a scroll of the root surface not yet published
    * (DESK_SCROLL, sent by the flush before this window's DAMAGE batch):
    * scroll_dest (root-surface coordinates) holds what was at
    * scroll_dest - (scroll_dx, scroll_dy). */
   BOOL scroll_pending;
+  /* fx-hlmenu4: a top-level window's publication held since this tick
+   * (paint.c paint_hold), 0 when not held. */
+  struct ciuki_w32_paint paint_metrics;
+  DWORD paint_exposed_at, paint_published_at, paint_metric_depth, paint_metric_epoch;
+  uint64_t paint_read_start;
+  BOOL paint_measuring;
+  struct u32_region paint_present_pending; /* this page's queued lease damage, screen coordinates */
+  DWORD paint_stage_epoch, paint_desktop_epoch;
+  DWORD paint_hold_at;
+  DWORD paint_progress_at; /* last new paint damage in a held tree; polling never renews it */
+  BOOL paint_hold_timed_out; /* an individual stall occurred in this update; telemetry only */
+  DWORD paint_wait_at; /* this window is painting, or is its thread's next queued paint */
+  DWORD paint_wait_progress_at; /* new pixels from this window alone renew its bound */
+  DWORD paint_write_at; /* atomic GDI producer tick; consumed under USER, never at DC release */
+  DWORD paint_wait_paused_at; /* queued behind an open paint on this GUI thread */
   RECT scroll_dest;
   int scroll_dx, scroll_dy;
   struct u32_prop *props;
@@ -145,6 +174,8 @@ struct u32_window {
   HWND lease_carrier; /* borrowed grant: release the actual carrier synchronously */
   DWORD lease_w, lease_h, lease_bpp;
   BOOL lease_wanted;
+  BOOL lease_pending; /* mode RPC in flight: no GDI publication through the previous tuple */
+  BOOL lease_cds; /* explicit CDS drawable membership survives moves and regrants */
   /* fx-alttab: DirectDraw's cooperative level had DDSCL_NOWINDOWCHANGES:
    * the window's lease requests carry DESK_V3_LEASE_KEEP_WINDOW, so the
    * desktop never minimises it on deactivation. */
@@ -276,6 +307,11 @@ struct u32_input_state {
 };
 struct u32_thread {
   BOOL input_registered, input_busy, input_attempted;
+  /* fx-q3fps30: the desktop's last answer or notification for this thread
+   * said that no other thread shares its input (CIUKI_USER_INPUT_PRIVATE).
+   * The local record is then the thread's whole input state: reads and
+   * key-state updates stay in the process (u32_shared_input). */
+  BOOL input_private;
   DWORD input_target;
   DWORD input_token;
   struct ciuki_user_input input_reply;
@@ -385,6 +421,12 @@ void u32_window_end_refresh(void);
 extern struct u32_class u32_classes[U32_CLASSES];
 extern struct u32_timer u32_timers[U32_TIMERS];
 extern const struct u32_gdi *u32_gdi;
+HDC u32_window_dc(struct u32_window *, const struct u32_surface *, POINT,
+                  const RECT *, UINT, const RECT *, UINT);
+BOOL u32_gdi_tracks_writes(void);
+BOOL u32_gdi_transaction(BOOL (*)(void *), void *);
+typedef int (W32API *u32_resident_call)(void *, unsigned, const RECT *, const void *, const POINT *, DWORD);
+BOOL u32_gdi_resident_surface(const struct u32_surface *, u32_resident_call, void *);
 extern struct du3_connection u32_desktop;
 void u32_shell_changed(DWORD pid);
 extern HWND u32_capture, u32_foreground;
@@ -399,8 +441,63 @@ extern UINT u32_suspends;
 void u32_resume(UINT);
 const struct u32_wait_hooks *u32_block_begin(void); /* f5-19b P2: around blocking waits only */
 void u32_block_end(const struct u32_wait_hooks *);
+DWORD u32_tid(void);
+/* fx-safedisc round 7: the uncontended USER lock in the caller.
+ *
+ * SafeDisc 2.x disassembles every named export of KERNEL32, USER32 and
+ * GDI32 and fails when 60 % or more of them call within their first eight
+ * instructions (Wine bugs 10273, 27349). Every USER export opened with a
+ * call to u32_lock (65 % of USER32's exports, fx-safedisc round 6). The
+ * guard now takes a free lock or a recursion in the caller, with the same
+ * rules as u32_lock's first two steps: the owner word equal to the calling
+ * thread (TEB.ClientId.UniqueThread, what u32_backend.tid returns in a
+ * process, runtime.c current_tid) adds one level; a free word (0) taken by
+ * a compare-and-swap starts at depth 1. Anything else (another owner, a
+ * pending handoff U32_HANDOFF, a lost race) calls u32_lock, whose body is
+ * unchanged and re-runs both steps before it waits, so a contended or
+ * handed-off acquisition behaves exactly as before. The release is
+ * u32_unlock's: the outermost level stores 0, or hands the lock to a
+ * waiter in u32_lock_release (fx-hlblack3) when one is counted.
+ * Host models that link stand-in u32_lock/u32_unlock keep the calls; the
+ * production host tests opt in with W32_LOCK_INLINE. */
+extern volatile DWORD u32_lock_owner, u32_lock_waiters;
+extern UINT u32_lock_depth;
+void u32_lock_release(void);
+#if !defined(W32_HOST_MODEL) || defined(W32_LOCK_INLINE)
+static inline __attribute__((always_inline)) DWORD u32_self(void) {
+#ifdef W32_HOST_MODEL
+  return u32_tid();
+#else
+  return w32_teb_thread_id(); /* TEB.ClientId.UniqueThread (w32/teb_thread.h) */
+#endif
+}
+static inline __attribute__((always_inline)) void u32_enter(void) {
+  DWORD tid = u32_self(), held = __atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE);
+  if (held == tid) {
+    u32_lock_depth++;
+    return;
+  }
+  if (__builtin_expect(!held && __sync_bool_compare_and_swap(&u32_lock_owner, 0, tid), 1)) {
+    u32_lock_depth = 1;
+    return;
+  }
+  u32_lock();
+}
+static inline __attribute__((always_inline)) void u32_leave(int *unused) {
+  (void)unused;
+  if (--u32_lock_depth)
+    return;
+  if (__builtin_expect(__atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE) != 0, 0))
+    u32_lock_release();
+  else
+    __atomic_store_n(&u32_lock_owner, 0, __ATOMIC_RELEASE);
+}
+#define U32_GUARD                                                              \
+  int u32_guard __attribute__((cleanup(u32_leave))) = (u32_enter(), 0)
+#else
 #define U32_GUARD                                                              \
   int u32_guard __attribute__((cleanup(u32_unlock))) = (u32_lock(), 0)
+#endif
 void u32_gdi_ensure(void);
 void u32_set_backend(const struct u32_backend *);
 /* fx-q3msg: queue status page and records (messages.c); NULL means "make
@@ -425,6 +522,17 @@ DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_repl
 
 BOOL u32_input_attached(DWORD, DWORD);
 BOOL u32_shared_input(struct u32_thread *, UINT, DWORD, UINT);
+extern unsigned u32_input_local_reads, u32_input_local_keys, u32_input_round_trips; /* fx-q3fps30 */
+/* fx-q3load: bring the thread's input record (focus, active window, key
+ * state) up to date before a read. FALSE when no desktop answer was taken
+ * (the thread is alone in its group, or is not registered): the caller uses
+ * its own record. TRUE: input_reply holds the desktop's answer. */
+BOOL u32_input_current(struct u32_thread *);
+#ifdef W32_HOST_MODEL
+/* Host fixtures only: the behaviour before fx-q3load (a request per input
+ * read, hidden frames painted, whole-text EDIT layout), to measure it. */
+extern BOOL u32_before_q3load;
+#endif
 void u32_shared_input_answer(const struct ciuki_user_input *,DWORD);
 void u32_shared_input_set(struct u32_thread *, UINT);
 void u32_input_detach(DWORD);
@@ -480,7 +588,12 @@ void u32_caret_sync(void);
 void u32_caret_input(void);
 void u32_flush(void);
 void u32_flush_now(void); /* fx-claude-w32ui: publish paced damage before blocking */
+BOOL u32_paint_ready(void);
+BOOL u32_paint_tree_ready(struct u32_window *, DWORD);
+void u32_paint_hidden(struct u32_window *);
+DWORD u32_paint_hold_due(void); /* fx-hlmenu4 round 4: ms until a lease paint hold runs out, or 0xffffffff */
 BOOL u32_held_drawn(void); /* fx-hlplay: a held window DC drew (gdi_bridge.c) */
+void u32_display_drawn(struct u32_window *root, RECT r); /* fx-hltrain: display.c */
 BOOL u32_try_lock(void); /* fx-hlplay: USER lock only if free; u32_unlock releases */
 void u32_pump_without_session(void); /* fx-hlplay: u32_pump minus the session poll */
 void u32_yield(void); /* fx-hlplay: give up the processor, USER lock released */
@@ -573,6 +686,7 @@ void u32_handle_retired(HWND h);     /* fx-wormsplay: a handle this process dest
 BOOL u32_handle_is_retired(HWND h);
 extern UINT u32_directory_rpcs; /* fx-xprocwin round 7: w32srv requests made (runtime.c) */
 BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
+extern UINT u32_paint_holds, u32_paint_hold_expired, u32_paint_hold_max_ms; /* fx-hlmenu4: paint.c paint_hold */
 /* fx-wormsmouse: SetCursorPos on the desktop's path queues the mouse move at the new position (desktop.c);
  * round 4: FROM is the cursor before the warp, where the events pending from before it start. Round 5:
  * called at the warp's RESULT (u32_warp_result) with ROOT, the receiver the desktop named (0: none here). */
@@ -594,6 +708,11 @@ struct u32_window *u32_pointer_top(POINT screen);
 /* fx-wormsmatch: nothing of W's top-level window can be seen (covered by
  * this process's windows above it, or off the leased screen): no WM_PAINT. */
 BOOL u32_display_obscured(struct u32_window *w);
+void u32_display_foreground(void); /* fx-ddrawtop round 2: u32_foreground changed (lease composition order) */
+/* fx-ddrawtop round 4: the foreground lease peer the desktop shows above the top-level windows whose stacking
+ * serial is at most *ABOVE (display.c compose_peer), or 0. Round 5: a topmost
+ * peer is not lifted. */
+const struct u32_window *u32_display_peer(UINT *above);
 void u32_paint_scan(BOOL begin); /* fx-wormsmatch: a paint scan in progress (display.c memo) */
 /* fx-wormsmatch: a mouse button message queued (time: the event's) and
  * removed by the program: the click-delay record (input.c). */
@@ -609,8 +728,18 @@ DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0x
  * on the screen copy; release: before writing or replacing ROOT's surface. */
 const struct u32_surface *u32_display_target(struct u32_window *root);
 BOOL u32_display_primary(const struct u32_window *root);
+void u32_paint_page_begin(struct u32_window *);
+void u32_paint_page_invalidate(HWND, DWORD);
+void u32_paint_page_end(struct u32_window *, BOOL);
+void u32_paint_page_desktop(struct u32_window *);
+BOOL u32_display_desktop_composing(void);
+DWORD u32_paint_page_message(HWND, UINT, DWORD, BOOL, DWORD);
+void u32_paint_page_hold(struct u32_window *, DWORD);
+uint64_t u32_display_read_bytes(void);
 void u32_debug_line(const char *line); /* area3d round 2 diagnostics */
-void u32_display_primary_release(struct u32_window *root);
+BOOL u32_display_primary_release(struct u32_window *root);
+BOOL u32_display_publish(struct u32_window *root);
+BOOL u32_display_gpu_handoff(void);
 BOOL u32_resize(struct u32_window *);
 void u32_clipboard_owned_clear(void);
 void u32_clipboard_changed(DWORD);
@@ -670,7 +799,9 @@ struct u32_window *u32_wire_owner(struct u32_window *); /* the owner the desktop
 BOOL u32_dialog_modal(struct u32_window *);
 BOOL u32_dialog_ended(HWND); /* fx-gamesquit: EndDialog was called */
 void u32_region_add(struct u32_region *, RECT);
+void u32_region_coalesce(struct u32_region *r, UINT max); /* fx-uiperf */
 void u32_region_sub(struct u32_region *, RECT);
+BOOL u32_region_sub_exact(struct u32_region *, RECT);
 void u32_damage(struct u32_window *, RECT);
 void u32_scroll_damage(struct u32_window *, RECT, int, int); /* fx-deskaccel: DESK_SCROLL */
 UINT u32_mark(void); /* fx-turncost: returns this thread's QS_PAINT|QS_TIMER as scanned */
@@ -853,4 +984,26 @@ BOOL u32_send_detached_from(HWND, const COPYDATASTRUCT *, HWND);
 BOOL u32_send_detached(HWND, const COPYDATASTRUCT *); /* w32r4_ports.c: a send nobody waits for */
 /* fx-glwindow (paint.c): the GL window's GPU region. */
 int32_t W32API w32_user_gl_window(DWORD dc, DWORD action, DWORD *out);
+/* Wine 10.0 server/window.c expose_window uses the OLD visible region,
+ * not the child's bounding rectangle. Only WS_CLIPSIBLINGS excludes higher
+ * opaque siblings: an unclipped child can draw over them. Keep exact pieces; overflow conservatively
+ * repaints, rather than losing a real exposure. */
+static inline struct u32_region u32_child_old_visible(struct u32_window *w, RECT old) {
+  struct u32_region exposed={0};
+  struct u32_window *p=u32_window(w->parent);
+  RECT client;
+  if (!p || !IsWindowVisible(p->handle)) return exposed;
+  GetClientRect(p->handle,&client);
+  if (!IntersectRect(&old,&old,&client)) return exposed;
+  exposed.n=1;exposed.r[0]=old;
+  if (!(w->style&WS_CLIPSIBLINGS)) return exposed;
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *s=&u32_windows[i];
+    if (!s->handle || s==w || s->parent!=w->parent || s->z<=w->z ||
+        !(s->style&WS_VISIBLE) || (s->exstyle&0x20u /* WS_EX_TRANSPARENT */)) continue;
+    struct u32_region next=exposed;
+    if (u32_region_sub_exact(&next,s->rect)) exposed=next;
+  }
+  return exposed;
+}
 #endif

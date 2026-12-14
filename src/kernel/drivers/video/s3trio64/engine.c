@@ -62,7 +62,7 @@ static int configure(struct s3_device *s)
     w(s,MULTIFUNC_CNTL,SCISSORS_L,16);
     w(s,MULTIFUNC_CNTL,SCISSORS_T,16);
     w(s,MULTIFUNC_CNTL,SCISSORS_R|(s->fb.width-1),16);
-    w(s,MULTIFUNC_CNTL,SCISSORS_B|(s->fb.height-1),16);
+    w(s,MULTIFUNC_CNTL,SCISSORS_B|2047,16);
     w(s,WRT_MASK,0xffff,32);
     return 0;
 }
