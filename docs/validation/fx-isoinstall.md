@@ -110,3 +110,23 @@ grace, rather than a page wait timeout, and performs no further input or
 HDD boot after the error. This is serial failure evidence; QMP
 [input-send-event](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html#command-input-send-event)
 still acknowledges input injection only.
+
+## Raw verification error context (Round 3)
+
+The [Microsoft FAT specification, section 6.7](https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf)
+defines the mapping from a file's allocated cluster to its first data sector.
+The host adapter's `s_cluster()` follows that mapping; `verify_record()` reads
+those sectors through `disk_read_raw()`. The disk library knows the operation,
+LBA and count, while only the transaction walker knows the file path. Previously
+the walker attached that path after `disk_result()` had emitted the serial
+record, leaving `path=read` in serial even though the last-error API named the
+file. Pass the file context into `disk_result()` before `fail()` emits either
+diagnostic. Calls without a single file retain the disk operation description.
+Error classes, errno, LBA/count, retry behavior and publication ordering stay
+unchanged.
+
+The native transaction host regression injects EIO at the raw backend read of
+the installed `System/VMM.ELF` cluster. It checks the complete serial record
+against the last-error API (including file path and sector range), and verifies
+that the incomplete-install MBR remains in place and configuration never runs.
+This fault is a host diagnostic regression, not hardware sector qualification.

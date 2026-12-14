@@ -54,6 +54,9 @@ static struct {
     bool bad_native_marker, native_marker_written, bad_native_readback;
     int native_marker_error;
     bool projected_anchor, bad_anchor_attr;
+    bool fail_verify_read;
+    uint64_t verify_lba;
+    unsigned verify_read_failures;
     enum setup_phase fail_flush_phase;
     struct fs_ro_volume reserved;
 } S;
@@ -161,6 +164,7 @@ static int s_cluster(void *ctx,char d,const char *p,uint32_t index,uint64_t *lba
     if(!cluster || cluster>=0x0ffffff8)return -ENOENT;
     if(cluster<2 || cluster>=vol->clusters+2)return -EIO;
     *lba=DISK_PART_LBA+vol->start+vol->data_sector+(uint64_t)(cluster-2)*vol->spc;
+    if(S.fail_verify_read && !strcmp(p,"System/VMM.ELF") && !index)S.verify_lba=*lba;
     if(S.corrupt && !S.corrupted) {
         uint8_t sector[512]; OK(fake_raw_read(&S.m.vol,*lba-DISK_PART_LBA,sector)); sector[0]^=1;
         OK(fake_raw_write(&S.m.vol,*lba-DISK_PART_LBA,sector)); S.corrupted=true;
@@ -285,6 +289,10 @@ static int setup_pwrite(void *ctx,int h,const void *buf,uint32_t n,uint64_t offs
 }
 static int setup_pread(void *ctx,int h,void *buf,uint32_t n,uint64_t offset)
 {
+    if(S.fail_verify_read && S.verify_lba && offset==S.verify_lba*512 && n==DISK_SPC*512) {
+        S.verify_read_failures++;
+        return -EIO;
+    }
     if(S.publishing_mbr && S.publication_cut==3 && offset==0)return -EIO;
     return b_pread(ctx,h,buf,n,offset);
 }
@@ -736,6 +744,25 @@ static void test_error_records(void)
     CHECK(!S.m.head.writes && !S.m.vol.writes); end();
     puts("PASS Setup errors: prepare/source/nonretryable/execute records without callbacks, errno, attempt and encoded paths");
 }
+static void test_verify_error_record(void)
+{
+    struct setup_answers a=answers(); struct setup_plan p;
+    char lines[4096],expected[512]; struct setup_error error;
+    begin(2097152); OK(setup_txn_prepare(&a,&p)); S.fail_verify_read=true;
+    OK(st_error_capture_begin());
+    int result=setup_txn_execute(&p,&callbacks,NULL);
+    OK(st_error_capture_end(lines,sizeof(lines)));
+    expect_error(result,SETUP_ERR_DEST_WRITE,SETUP_PHASE_COPY);
+    OK(setup_txn_last_error(&error));
+    CHECK(S.verify_lba && S.verify_read_failures==1);
+    CHECK(error.err==EIO && !strcmp(error.path,"System/VMM.ELF"));
+    CHECK(error.lba==S.verify_lba && error.count==DISK_SPC && !error.attempt && !error.retryable);
+    snprintf(expected,sizeof(expected),"[setup] error class=%u errno=%d phase=%u attempt=0 lba=%llu count=%u retryable=0 path=System/VMM.ELF\n",
+        (unsigned)SETUP_ERR_DEST_WRITE,EIO,(unsigned)SETUP_PHASE_COPY,(unsigned long long)S.verify_lba,DISK_SPC);
+    CHECK(!strcmp(lines,expected));
+    CHECK(!S.configure_calls && !S.native_marker_written); expect_stub(); end();
+    puts("PASS Setup raw verification EIO: serial and last-error API name System/VMM.ELF with the same sector range; publication blocked");
+}
 #include "libsetup_real_media.inc"
 int main(int argc,char **argv)
 {
@@ -746,6 +773,7 @@ int main(int argc,char **argv)
     work=argv[1];
     if(argc==3) {
         native_fixture=true;
+        test_verify_error_record();
         struct setup_answers a=answers(); struct setup_plan p;
         a.components=SETUP_COMP_SYSTEM|SETUP_COMP_SOURCES;
         begin(2097152); S.projected_anchor=true;
