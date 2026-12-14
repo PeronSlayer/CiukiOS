@@ -97,11 +97,38 @@ static void check_palette(void) {
   DeleteDC(colour);
   DeleteDC(mono);
 }
+/* Review regression: Wine's nine-bit packing gives 0x7f80, whereas
+ * the established spare-bit fallback encodes red 255 as 0x7fc0. */
+static void check_spare_bits(void) {
+  for (int top=0;top<2;top++) {
+    struct { BITMAPINFOHEADER h; DWORD masks[3]; } info={
+      {40,16,top?-4:4,1,16,3,0,0,0,0,0},{0x7fc0,0x0038,0x0007}};
+    HDC colour=CreateCompatibleDC(0),mono=CreateCompatibleDC(0);
+    void *raw=0;
+    HBITMAP image=CreateDIBSection(colour,(const BITMAPINFO *)&info,0,&raw,0,0);
+    HBITMAP mask=CreateBitmap(16,4,1,1,0);
+    assert(image && mask && raw);
+    HGDIOBJ old_image=SelectObject(colour,image),old_mask=SelectObject(mono,mask);
+    for (unsigned i=0;i<64;i++) {
+      static const uint16_t values[]={0x7fc0,0xffc0,0x7f80,0xff80};
+      ((uint16_t *)raw)[i]=values[i%4];
+    }
+    SetBkColor(colour,RGB(255,0,0));
+    assert(BitBlt(mono,0,0,16,4,colour,0,0,SRCCOPY));
+    uint8_t rows[8];assert(GetBitmapBits(mask,sizeof(rows),rows)==sizeof(rows));
+    for (int y=0;y<4;y++) for (int x=0;x<16;x++)
+      assert(bit(rows,x,y)==(x%4<2));
+    assert(SelectObject(colour,old_image) && SelectObject(mono,old_mask));
+    assert(DeleteObject(image) && DeleteObject(mask) && DeleteDC(colour) && DeleteDC(mono));
+  }
+  puts("PASS monomask spare-bit BI_BITFIELDS: both orientations, ignored spare bit, exact key");
+}
 int main(void) {
   setbuf(stdout, 0);
   check_layout(0xf800, 0x7e0, 0x1f, "RGB565");
   check_layout(0x7c00, 0x3e0, 0x1f, "XRGB1555");
   check_palette();
+  check_spare_bits();
   puts("PASS monomask: SetBkColor key matches 16-bit and palette sources in their own encoding");
   return 0;
 }

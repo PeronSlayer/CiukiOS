@@ -74,7 +74,11 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
         case W32_LOADER: status=w32_loader_call(self,(void *)record);break;
         case W32_WORD: {
             struct ciuki_w32_word_args *a=(void *)record;
+            extern void w32_paint_wait_detail(struct proc_thread *,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint64_t,uint64_t) __attribute__((weak));
+            uint64_t start=g_ticks,blocked=self->task->blocked_ticks;
             int result=a->wake?proc_wake_word(a->address,UINT32_MAX):proc_wait_word(a->address,a->expected,0,CLOCK_MONOTONIC);
+            if (!a->wake && w32_paint_wait_detail)
+                w32_paint_wait_detail(self,W32_WORD,a->address,0,0,a->expected,start,blocked);
             status=result<0 && result!=-EAGAIN && result!=-EINTR ? w32_status(result):0;
             break;
         }

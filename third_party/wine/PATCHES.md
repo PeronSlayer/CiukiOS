@@ -701,3 +701,25 @@ implementation unit of these modules is compiled.
 
 Sources, the DirectX 8.1 file list and evidence:
 `docs/validation/fx-d3d89-dx81.md`.
+
+## Animate frame masks (fx-hlmenu8)
+
+`patches/0057-comctl32-animate-frames.patch` changes Wine 10.0
+`dlls/comctl32/animate.c`. The control retains its monochrome bitmap and
+compares a snapshot of the decoded frame bytes, header and palette before
+reusing its contents. The key and destination channel precision are part
+of the comparison. Pointer identity and frame index never qualify a hit.
+Indexed destinations, unsupported layouts and allocation failure regenerate
+the mask. Snapshot reads are bounded by the decoded buffer capacity. Failed
+snapshot preparation invalidates cache eligibility independently of a
+successful uncached mask draw; A, B-fallback, A always regenerates A's mask.
+Failed private-frame preparation is discarded before the window copy, and failed
+window copies are excluded from frame counts. The existing control critical
+section protects this state; stream close frees it after stopping the worker.
+
+One numeric summary per stream per second, plus its final summary, counts
+frames, total/maximum drawing milliseconds and mask hits. It uses the
+existing `__wine_dbg_output` boundary with a private numeric prefix; NTDLL
+validates that prefix before forwarding it as a `frames` diagnostic. Ordinary
+Wine debug text remains disabled. Host evidence and the remaining boot 176
+acceptance work are described in `docs/validation/fx-hlmenu8.md`.

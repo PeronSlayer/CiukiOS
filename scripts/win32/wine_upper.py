@@ -115,7 +115,9 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            # (killed, crashed, or ended without its cleanup) no longer keeps
            # its local server alive: RPCSS releases them ([MS-DCOM] 3.2.6.1,
            # 3.1.2.6).
-           '0054-combase-client-rundown.patch')
+           '0054-combase-client-rundown.patch',
+           # fx-hlmenu8: unchanged decoded Animate frames reuse their mask.
+           '0057-comctl32-animate-frames.patch')
 # fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
 # class table, running object table and endpoint mapper) runs from the
 # Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.

@@ -7,6 +7,7 @@
 #include <w32/printing.h>
 #include <w32/pixelformat.h>
 #include <w32/services.h>
+#include <string.h>
 extern unsigned W32API GetMetaFileBitsEx(DWORD,unsigned,void *);
 extern DWORD W32API SetMetaFileBitsEx(unsigned,const void *);
 extern unsigned W32API GetEnhMetaFileBits(DWORD,unsigned,void *);
@@ -70,6 +71,10 @@ static int process_exit(void *opaque) {
 }
 static void diagnostic(void *opaque, const char *level, const char *module, const char *line) {
   (void)opaque;
+  /* The kernel aggregates these private entry/exit markers. Printing each
+   * one here inflates generated scheduling logs; their handlers have the
+   * dedicated hlmenu8 diagnostic fixture. Keep ordinary GDI diagnostics. */
+  if (level && !strcmp(level,"gdi-cpu")) return;
   extern void w32_diag(const char *, const char *, const char *);
   w32_diag(level,module,line);
 }

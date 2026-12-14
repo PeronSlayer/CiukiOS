@@ -2,6 +2,20 @@
 #include "internal.h"
 #include "../../../apps/libdeskui/dibparse.h"
 #include <w32/printing.h>
+/* Private conversion CPU attribution through the existing diagnostic
+ * service. The kernel supplies the task's CPU accounting; no clock or
+ * counter state is shared between drawing threads here. */
+int gdi_conversion_begin(unsigned path) {
+  static const char *const names[]={"begin:rows","begin:mono","begin:expand","begin:rop16"};
+  const struct w32_services *s=w32_get_services();
+  if (path<4 && s && s->diagnostic) s->diagnostic(s->opaque,"gdi-cpu","gdi32.dll",names[path]);
+  return (int)path;
+}
+void gdi_conversion_end(int *path) {
+  static const char *const names[]={"end:rows","end:mono","end:expand","end:rop16"};
+  const struct w32_services *s=w32_get_services();
+  if ((unsigned)*path<4 && s && s->diagnostic) s->diagnostic(s->opaque,"gdi-cpu","gdi32.dll",names[*path]);
+}
 HBITMAP W32API CreateDiscardableBitmap(HDC h,int w,int height) {return CreateCompatibleBitmap(h,w,height);}
 BOOL W32API FloodFill(HDC h,int x,int y,COLORREF c) {return ExtFloodFill(h,x,y,c,0);}
 BOOL W32API GetAspectRatioFilterEx(HDC h,SIZE *p) {

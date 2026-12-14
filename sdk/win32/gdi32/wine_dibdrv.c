@@ -33,6 +33,8 @@
 #include "../../../third_party/wine/dibdrv/bitblt_free_heap_bits.c"
 #pragma clang diagnostic pop
 #include "wine_dib.h"
+extern int gdi_conversion_begin(unsigned);
+extern void gdi_conversion_end(int *);
 
 /* gdi32's allocator (objects.c); it needs the size back, kept in front. */
 void *gdi_alloc(DWORD);
@@ -165,6 +167,68 @@ static DWORD glue_keep_mask(const struct wine_dib *w) {
 static uint8_t *glue_row(const struct wine_dib *w, int y) {
   return w->bits + (size_t)(w->top_down ? y : w->height - 1 - y) * (size_t)w->pitch;
 }
+/* The Animate mask expands to only two device colours. Build four-pixel
+ * groups once, instead of extracting and encoding each bit on every row.
+ * Other formats/dithering retain Wine's converter unchanged. */
+static BOOL convert_mono_16(dib_info *dst, const dib_info *src, const RECT *r) {
+  if (dst->bit_count != 16 || src->bit_count != 1 || src->color_table_size != 2 || (r->left & 7))
+    return FALSE;
+  int conversion __attribute__((cleanup(gdi_conversion_end))) =
+      (uint64_t)(r->right-r->left)*(r->bottom-r->top)>=4096 ? gdi_conversion_begin(2) : -1;
+  WORD colors[2] = {rgbquad_to_pixel_masks(dst, src->color_table[0]),
+                    rgbquad_to_pixel_masks(dst, src->color_table[1])};
+  WORD groups[16][4];
+  for (unsigned n=0;n<16;n++)
+    for (unsigned k=0;k<4;k++) groups[n][k]=colors[(n>>(3-k))&1];
+  int width=r->right-r->left;
+  for (int y=0;y<r->bottom-r->top;y++) {
+    const BYTE *in=get_pixel_ptr_1(src,r->left,r->top+y);
+    WORD *out=get_pixel_ptr_16(dst,0,y);
+    int x=0;
+    for (;x+8<=width;x+=8,in++,out+=8) {
+      memcpy(out,groups[*in>>4],8);memcpy(out+4,groups[*in&15],8);
+    }
+    for (;x<width;x++) *out++=colors[(*in>>(7-(x&7)))&1];
+    memset(out,0,((dst->width+1)&~1)*2-width*2);
+  }
+  return TRUE;
+}
+/* Common two-input 565 ROPs operate on two pixels at a time. Avoid the
+ * generic ROP-code interpreter's masks/shifts for every WORD. Overlap and
+ * spare-bit layouts keep the upstream path. */
+static BOOL rop_565(const dib_info *dst,const RECT *target,const dib_info *src,const RECT *sr,
+                    const struct clipped_rects *clips,unsigned rop,
+                    void (*notify)(void *,const struct wine_rect *),void *opaque) {
+  if (!src || dst->bit_count!=16 || src->bit_count!=16 ||
+      dst->red_mask!=0xf800 || dst->green_mask!=0x7e0 || dst->blue_mask!=31 ||
+      src->red_mask!=dst->red_mask || src->green_mask!=dst->green_mask || src->blue_mask!=dst->blue_mask ||
+      (rop!=0x88 && rop!=0xee && rop!=0x66)) return FALSE;
+  uintptr_t d0=(uintptr_t)dst->bits.ptr,s0=(uintptr_t)src->bits.ptr;
+  uintptr_t dn=(uintptr_t)get_pixel_ptr_16(dst,0,dst->height-1),sn=(uintptr_t)get_pixel_ptr_16(src,0,src->height-1);
+  uintptr_t dlo=d0<dn?d0:dn,dhi=(d0>dn?d0:dn)+(size_t)dst->width*2;
+  uintptr_t slo=s0<sn?s0:sn,shi=(s0>sn?s0:sn)+(size_t)src->width*2;
+  if (dlo<shi && slo<dhi) return FALSE;
+  int conversion __attribute__((cleanup(gdi_conversion_end))) =
+      (uint64_t)(target->right-target->left)*(target->bottom-target->top)>=4096 ? gdi_conversion_begin(3) : -1;
+  for (int i=0;i<clips->count;i++) {
+    const RECT *r=&clips->rects[i];
+    for (int y=r->top;y<r->bottom;y++) {
+      BYTE *out=(BYTE *)get_pixel_ptr_16(dst,r->left,y);
+      const BYTE *in=(const BYTE *)get_pixel_ptr_16(src,sr->left+r->left-target->left,sr->top+y-target->top);
+      int x=r->left;
+      for (;x+2<=r->right;x+=2,in+=4,out+=4) {
+        DWORD a,b;memcpy(&a,out,4);memcpy(&b,in,4);
+        a=rop==0x88 ? a&b : rop==0xee ? a|b : a^b;memcpy(out,&a,4);
+      }
+      if (x<r->right) {
+        WORD a,b;memcpy(&a,out,2);memcpy(&b,in,2);
+        a=rop==0x88 ? a&b : rop==0xee ? a|b : a^b;memcpy(out,&a,2);
+      }
+      if (notify) {struct wine_rect row={r->left,y,r->right,y+1};notify(opaque,&row);}
+    }
+  }
+  return TRUE;
+}
 static BOOL glue_spare_save(struct glue_spare *s, const struct wine_dib *w, const RECT *r, int n) {
   s->saved = NULL;
   s->keep = glue_keep_mask(w);
@@ -265,7 +329,8 @@ int wine_dib_rop_written(const struct wine_dib *dst, const struct wine_rect *dst
         return 0;
       }
       have_converted = TRUE;
-      converted.funcs->convert_to(&converted, &s.dib, &src_rect, FALSE);
+      if (!convert_mono_16(&converted,&s.dib,&src_rect))
+        converted.funcs->convert_to(&converted, &s.dib, &src_rect, FALSE);
       src_rect = (RECT){0, 0, width, height};
       source = &converted;
     }
@@ -297,7 +362,8 @@ int wine_dib_rop_written(const struct wine_dib *dst, const struct wine_rect *dst
   else {
     POINT origin = {org_x, org_y};
     RECT unused = {0, 0, width, height};
-    if (execute_rop(&pdev, &target, source, source ? &src_rect : &unused, &clipped, &origin,
+    if (!rop_565(&pdev.dib,&target,source,&src_rect,&clipped,rop3,notify,opaque) &&
+        execute_rop(&pdev, &target, source, source ? &src_rect : &unused, &clipped, &origin,
                     rop3 << 16))
       ok = 0;
     glue_spare_restore(&spare, dst, clipped.rects, clipped.count,notify,opaque);
@@ -327,15 +393,39 @@ int wine_dib_convert(const struct wine_dib *dst, int dx, int dy,
 }
 int wine_dib_mono(const struct wine_dib *dst, const struct wine_dib *src, uint32_t key) {
   /* Wine compares whole source pixels; gdi32 has always ignored the bits a
-   * pixel does not use (the X of XRGB), so such sources keep its loop. */
-  if (dst->bpp != 1 || !wine_dib_supported(src) || glue_keep_mask(src) || dst->width < src->width ||
-      dst->height < src->height || dst->pitch < get_dib_stride(src->width, 1))
+   * pixel does not use (the X of XRGB), so such sources keep its loop.
+   * Their key encoding must also remain w32_dib_encode's: Wine packs
+   * nine-bit fields differently (e.g. red in mask 0x7fc0). */
+  if (dst->bpp != 1 || !wine_dib_supported(src) || dst->width < src->width ||
+      dst->height < src->height || dst->pitch < get_dib_stride(src->width, 1) ||
+      glue_keep_mask(src))
     return 0;
   struct glue_dib s, d;
   glue_init(&s, src);
   /* nulldrv_StretchBlt: a 1-bit destination without a colour table gets
    * the one-entry table of the source DC's background colour. */
   RGBQUAD background = {(BYTE)key, (BYTE)(key >> 8), (BYTE)(key >> 16), 0};
+  if (src->bpp==16) {
+    int conversion __attribute__((cleanup(gdi_conversion_end))) =
+        (uint64_t)src->width*src->height>=4096 ? gdi_conversion_begin(1) : -1;
+    WORD value=rgbquad_to_pixel_masks(&s.dib,background);
+    WORD mask=src->masks[0]|src->masks[1]|src->masks[2];
+    for (int y=0;y<src->height;y++) {
+      const BYTE *in=glue_row(src,y);BYTE *out=glue_row(dst,y);
+      int x=0;
+      for (;x<src->width;x+=8) {
+        BYTE bits=0;
+        int n=src->width-x<8 ? src->width-x : 8;
+        for (int k=0;k<n;k++) {
+          WORD pixel;memcpy(&pixel,in+2*(x+k),2);
+          bits|=((pixel&mask)==value)<<(7-k);
+        }
+        out[x/8]=bits;
+      }
+      memset(out+(src->width+7)/8,0,(src->width+31)/32*4-(src->width+7)/8);
+    }
+    return 1;
+  }
   BITMAPINFOHEADER bi = {sizeof(bi), src->width, dst->top_down ? -src->height : src->height, 1, 1,
                          BI_RGB, 0, 0, 0, 1, 0};
   init_dib_info(&d.dib, &bi, dst->pitch, NULL, &background, dst->bits);

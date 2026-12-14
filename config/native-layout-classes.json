@@ -35865,6 +35865,7 @@
     "src/kernel/proc/win32/diagnostics.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0df183026e7d8518c5a33a65993988c04428919298625574a547c8ca08bc0839", [863]],
          ["7bc17b261b37b257e19afcda0d027234db86cfa3836678ea2a42f80a6f59066d", [38]],
          ["1720a0f80c6af39018ce7073a402c21c42739f97659fb7c35f6a19474c551cf2", [40]],
          ["d9a9a4874049511aa03286683fa0088551509e6f63e76bb4bd2273db1e72c9b1", [337]],
@@ -35876,7 +35877,6 @@
          ["2b6a1ebcb1e502f8521eb551ffbec79f340e0da9a3f96d46c523835cbcb52750", [513]],
          ["e3c0ffe4bcd3f55308935e272af5b3811126f9ef6c2b5e31c7d1b116fab41159", [530]],
          ["9e916871a28d8b4e470c33446106e0e18b61f31a6dee8ad7e93ca12a33f5c8de", [557]],
-         ["b1ceb6609ef5a3298a3c40116637cb52d5fd02d0b53e5adb751fafbda73531e1", [774]],
          ["a40c050441fdbcdff9bd5ade76daac893ea667320786d89c3069064b3cb564a0", [711]],
          ["84e0acd0d6960fc67c3a2ff164fefd0519b0917ccd158642c7bf6ff76a3a8ea0", [379]],
          ["f5b2934b0b61b8b3d5f98e49185af609b01fa4d677e47bd3dff524984e23c9e4", [436]],
