@@ -1283,3 +1283,31 @@ units and server dispatch, full OpRegion/ACPI mailboxes, and complete DDX/
 Mesa/WGL/DOS-session admission remain required. Intel ledger tiers remain
 partial; their basis is regenerated through `hwledger.py`, recording only
 this host-model evidence. No physical-board or operational-DDX claim follows.
+
+
+## Round 3 continuation: shared legacy DRM client services
+
+The next DRI1 dependency is the original libdrm core's legacy context,
+lock, SAREA, map, DMA-buffer and AGP interface. The retained libdrm
+**2.4.110** `xf86drm.c` is already the unified server's core version;
+ATI currently compiles its legacy wrappers inside its driver recipe.
+Move those complete routines to the shared server, add the missing original
+context and buffer-query routines there, and remove the private composition.
+Keep the pristine source, copyright and hash identity unchanged. Native
+allocation, errno, mmap and checked release use the existing server services.
+Two-pass lists must reject negative, overflowing or growing counts; allocation
+failure must release temporaries. Hardware-lock failure must return the
+bounded native ioctl error rather than repeating an unsuccessful operation
+forever. These are native lifetime/error adaptations, not a graphics algorithm.
+
+Primary references rechecked before implementation: [DRM primary files and
+master authentication](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+[i915 services](https://docs.kernel.org/6.1/gpu/i915.html),
+[DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and the [Intel 2.21.15 release](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2).
+The archive endpoint refused browser retrieval; exact i810 DRI1 and UXA
+sequences use retained hash-verified files. The read-only Resource Kit
+`wrkc24_3.htm:202–214` supplies shared drawing/fallback policy only.
+This service work cannot admit a DRI1 screen: the original server screen,
+GLX, DMA/SAREA/pageflip and production-owner lifetime still require their
+own complete composition and tests. Full UXA/DRI2 and OpRegion remain open.

@@ -515,6 +515,7 @@ class RadeonDdxTests(unittest.TestCase):
             drmCtlUninstHandler drmDMA drmFreeVersion drmGetInterruptFromBusID drmGetLibVersion
             drmGetVersion drmIoctl drmMap drmMapBufs drmOpen drmScatterGatherAlloc
             drmScatterGatherFree drmUnmap drmUnmapBufs xf86ForceHWCursor""".split())
+        conditional -= set(runpy.run_path(str(VIDEO / 'xddx/drm_legacy_generate.py'))['LEGACY_DRM'])
         conditional.discard('xf86ForceHWCursor')  # design 21.22: the shared ramdac service
         # fx-gpumerge round 3: resolved by the shared server's libdrm personality (xddx/drm.c,
         # fx-ddxnouveau) over the provider's DRM transport; the other DRI1 entries stay missing.
