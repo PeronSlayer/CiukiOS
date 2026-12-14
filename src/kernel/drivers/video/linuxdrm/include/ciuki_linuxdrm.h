@@ -470,6 +470,9 @@ void ldrm_dev_printk(const struct device *, const char *level, const char *fmt, 
 
 /* ---- BUG/WARN: quarantine + unwind, record + continue (doc section 6) ---- */
 void ldrm_bug(const char *file, int line) __attribute__((noreturn));
+/* A revoked I/O authority is a device error, not a BUG. Quarantine and
+ * unwind an active driver entry; outside an entry return -EIO safely. */
+int ldrm_io_fault(const char *reason);
 int ldrm_warn(const char *file, int line, const char *what);
 #define BUG() ldrm_bug(__FILE__, __LINE__)
 #define BUG_ON(condition) do { if (unlikely(condition)) BUG(); } while (0)

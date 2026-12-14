@@ -63,6 +63,13 @@ struct nv61_io {
     /* Cached external supply: 0 battery, 1 external, -errno unknown/fault.
      * Absent callback has Linux's no-power-class-device mains default. */
     int (*system_supplied)(void *);
+    /* Read-only enumerated PCI peers, for the original chipset discovery.
+     * The owner checks the BDF and identity; no peer write is permitted. */
+    int (*peer_read)(void *, uint16_t bdf, unsigned offset, unsigned width, uint32_t *);
+    /* A retained PM owner must first drain clients/IRQ and revoke CPU/BAR
+     * views. 0 proves that boundary for the requested native D-state.
+     * Without this callback a state-changing request is refused. */
+    int (*power_ready)(void *, int state);
 };
 
 /* The adapter as the owner found it. bar_bus/bar_bytes are the PCI BARs
@@ -84,7 +91,7 @@ struct nv61_config {
 struct nv61_stats {
     uint64_t reads, writes, irqs, works, warnings, lock_faults, bugs;
     uint32_t excluded_calls;          /* constructors/functions of excluded.c reached */
-    uint32_t pm_calls;                /* round 4: recorded runtime-PM/PCI-PM no-ops */
+    uint32_t pm_calls;                /* runtime-PM calls with runtime PM disabled */
     uint32_t verified_pushes, refused_pushes; /* round 4: GEM_PUSHBUF ranges through the verifier */
     uint32_t verifier_syncs;          /* round 4: verified prefixes executed before a memory read */
     uint32_t owned_programs;          /* round 4: draws whose fragment program the GPU read from a kernel copy */

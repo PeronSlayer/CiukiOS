@@ -336,24 +336,22 @@ void ciuki_nv61_pci_set_master(struct pci_dev *p);
 #define pci_enable_device(p) ciuki_nv61_pci_enable_device(p)
 #define pci_disable_device(p) ciuki_nv61_pci_disable_device(p)
 #define pci_set_master(p) ciuki_nv61_pci_set_master(p)
-static inline int pcie_capability_read_word(struct pci_dev *p, int pos, u16 *v) { (void)p; (void)pos; *v = 0; return -EINVAL; }
-static inline int pcie_capability_read_dword(struct pci_dev *p, int pos, u32 *v) { (void)p; (void)pos; *v = 0; return -EINVAL; }
-static inline int pcie_capability_write_word(struct pci_dev *p, int pos, u16 v) { (void)p; (void)pos; (void)v; return -EINVAL; }
+int pcie_capability_read_word(struct pci_dev *, int, u16 *);
+int pcie_capability_read_dword(struct pci_dev *, int, u32 *);
+int pcie_capability_write_word(struct pci_dev *, int, u16);
 static inline int pci_enable_msi(struct pci_dev *p) { (void)p; return -ENOSYS; }
 static inline void pci_disable_msi(struct pci_dev *p) { (void)p; }
 static inline struct pci_dev *pci_upstream_bridge(struct pci_dev *p) { (void)p; return NULL; }
 static inline void *pci_get_drvdata(struct pci_dev *p) { return p->dev.driver_data; }
 static inline void pci_set_drvdata(struct pci_dev *p, void *d) { p->dev.driver_data = d; }
-static inline int pci_bus_read_config_dword(struct pci_bus *b, unsigned int devfn, int w, u32 *v) { (void)b; (void)devfn; (void)w; *v = ~0u; return -ENODEV; }
-static inline struct pci_dev *pci_get_domain_bus_and_slot(int d, unsigned int b, unsigned int devfn) { (void)d; (void)b; (void)devfn; return NULL; }
-static inline void pci_dev_put(struct pci_dev *p) { (void)p; }
-/* Power management of the function: the owner keeps it in D0 (lead
- * decision 7); saving, restoring and D-state changes are recorded no-ops
- * (port.c counts them). */
+int pci_bus_read_config_dword(struct pci_bus *, unsigned int, int, u32 *);
+struct pci_dev *pci_get_domain_bus_and_slot(int, unsigned int, unsigned int);
+void pci_dev_put(struct pci_dev *);
+/* Native conventional PCI PM. No successful state-changing placeholder. */
 void ciuki_nv61_pm_call(const char *what);
-static inline int pci_save_state(struct pci_dev *p) { (void)p; ciuki_nv61_pm_call("pci_save_state"); return 0; }
-static inline void pci_restore_state(struct pci_dev *p) { (void)p; ciuki_nv61_pm_call("pci_restore_state"); }
-static inline int pci_set_power_state(struct pci_dev *p, pci_power_t s) { (void)p; (void)s; ciuki_nv61_pm_call("pci_set_power_state"); return 0; }
+int pci_save_state(struct pci_dev *);
+void pci_restore_state(struct pci_dev *);
+int pci_set_power_state(struct pci_dev *, pci_power_t);
 static inline void pci_ignore_hotplug(struct pci_dev *p) { (void)p; }
 static inline bool pci_is_thunderbolt_attached(struct pci_dev *p) { (void)p; return false; }
 /* drivers/pci/pci-driver.c: the driver is recorded; the owner's function is

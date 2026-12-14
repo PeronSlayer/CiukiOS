@@ -92,6 +92,7 @@ static void outl(uint16_t port, uint32_t v)
 }
 static uint32_t inl(uint16_t port)
 {
+    if (port == 0xcf8) return cf8;
     assert(port == 0xcfc);
     unsigned i = cfg_index();
     return i == 1 && (command_inaccessible || (command_readback_lost && command_writes)) ? UINT32_MAX : cfg[i];

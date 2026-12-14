@@ -294,7 +294,7 @@ NOUVEAU61_OWNER_KERNEL_IMPORTS = {
     "drm_frame_conversion", "drm_convert_copy",   # fx-gpuhist round 26: the converted copy (drm.h)
     "linuxdrm_kernel_init", "linuxdrm_kernel_owner_hooks", "mtrr_framebuffer_extend", "nv2d_3d_port",
     "nv2d_architecture", "nv2d_mesa_heap_release", "nv2d_mesa_restart", "nv2d_mesa_unlend", "nv2d_mesa_view",
-    "nv2d_nv61_heap", "nv2d_nv61_lend", "nv2d_tail_bytes", "pci_bar_bytes", "registry_activate",
+    "nv2d_nv61_heap", "nv2d_nv61_lend", "nv2d_tail_bytes", "pci_bar_bytes", "pci_count", "pci_get", "registry_activate",
     "registry_claim", "registry_get", "registry_quarantine", "registry_quiesce", "registry_release",
     "render3d_close", "render3d_close_retained", "render3d_device_lost", "render3d_init",
     "vmm_alias_write_combined", "vmm_cache_alias_ok", "vmm_replace_mmio", "vmm_reserve_mmio", "vmm_revoke_mmio",

@@ -146,6 +146,13 @@ void ldrm_hang(const char *file, int line)
     unwind(-ETIMEDOUT);
 }
 
+int ldrm_io_fault(const char *reason)
+{
+    quarantine(-EIO, "device_io", 0, reason ? reason : "I/O fault");
+    if (ldrm.frame) unwind(-EIO);
+    return -EIO;
+}
+
 int ldrm_warn(const char *file, int line, const char *what)
 {
     const char *base = file;

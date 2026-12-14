@@ -8,7 +8,7 @@
 #include <ciuki/registry.h>
 #include <ciuki/display_driver.h>
 #include <ciuki/cpu.h>
-static int nv2d_pci_master_command(int enabled)
+static inline int nv2d_pci_master_command(int enabled)
 {
     const struct pci_func *p = display_driver_owner();
     if (!p) return -ENODEV;
@@ -28,7 +28,7 @@ static int nv2d_pci_master_command(int enabled)
  * against interrupt users. The registry supplies identities, not writable
  * address authority for arbitrary functions. Original nForce detection may
  * read enumerated peers; every write is limited to the bound owner. */
-static const struct pci_func *nv2d_pci_function(bool lost, uint16_t bdf)
+static inline const struct pci_func *nv2d_pci_function(bool lost, uint16_t bdf)
 {
     const struct pci_func *owner=display_driver_owner();
     if (!owner || lost) return NULL;
@@ -38,7 +38,7 @@ static const struct pci_func *nv2d_pci_function(bool lost, uint16_t bdf)
     }
     return NULL;
 }
-static int nv2d_pci_read(bool lost, uint16_t bdf, unsigned offset, unsigned width, uint32_t *value)
+static inline int nv2d_pci_read(bool lost, uint16_t bdf, unsigned offset, unsigned width, uint32_t *value)
 {
     if (!value || (width!=1 && width!=2 && width!=4) || offset>256-width || (offset&(width-1))) return -EINVAL;
     *value=UINT32_MAX;
@@ -56,7 +56,7 @@ static int nv2d_pci_read(bool lost, uint16_t bdf, unsigned offset, unsigned widt
     outl(0xcf8,saved);irq_restore(flags);
     return e;
 }
-static int nv2d_pci_write(bool lost, uint16_t bdf, unsigned offset, unsigned width, uint32_t value)
+static inline int nv2d_pci_write(bool lost, uint16_t bdf, unsigned offset, unsigned width, uint32_t value)
 {
     if ((width!=1 && width!=2 && width!=4) || offset>256-width || (offset&(width-1))) return -EINVAL;
     const struct pci_func *p=nv2d_pci_function(lost,bdf), *owner=display_driver_owner();

@@ -3249,3 +3249,29 @@ power_supply_core.c:322-352 and pinned nvkm/subdev/clk/base.c:308-315.
 Power-change notification, original monitoring/backlight publication,
 VGA/console reconciliation and full retained NV61 PM remain incomplete.
 UMA backing ownership and same-mode hang recovery still block admission.
+
+## 29. fx-nvops continuation: owner-mediated PCI services
+
+Primary-source comparison before implementation used Linux v6.1
+[PCI services](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/pci/pci.c)
+(`pci_save_pcie_state:1404-1427`, `pci_save_state:1548-1572`,
+`pci_restore_state:1657-1689`, `do_pci_disable_device:2067-2077`,
+`pci_power_up:1129-1181`) and
+[configuration access](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/pci/access.c).
+The [PCI PM contract](https://docs.kernel.org/power/pci.html) distinguishes
+native D3hot from firmware power removal. The pinned v6.1.100
+`nouveau_drm.c:974-994` calls these OS services around its original retained
+suspend/resume; successful no-ops cannot supply that contract.
+
+The private NV61 PCI adapter must validate object/BDF/identity and width,
+keep peer handles read-only for their bound lifetime, and preserve failed
+configuration as a retained-owner fault. Normal-header restore saves all
+header words but replays only writable controls, with PCIe controls before
+BARs and Command last; Status/PME W1C bits are never replayed. AGP state
+belongs to the existing requester bridge. Device disable clears bus mastering
+without withdrawing inherited VGA/MMIO decode, matching Linux's x86 service.
+D0/D3hot require actual PMCSR writes, delay and readback. A state-changing
+request additionally requires the native owner's explicit drained-IRQ,
+client and CPU/BAR-view boundary; absent proof refuses it. This supplies
+PCI services and does not by itself complete retained NV61 console PM.
+No device reset, mode change, memory limit or new panic is introduced.

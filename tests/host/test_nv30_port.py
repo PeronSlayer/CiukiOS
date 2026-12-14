@@ -711,14 +711,35 @@ def acpi_test(san, out):
     subprocess.run([str(binary)], check=True, env=ENV)
 
 
+def pci_test(san, out):
+    recipe = load('nv61_pci_recipe', PORT / 'build.py')
+    out.mkdir(parents=True, exist_ok=True)
+    binary = out / 'nv61_pci_test'
+    subprocess.run(['clang', '-ffreestanding', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-fsanitize=' + san, '-fno-sanitize-recover=all',
+                    *recipe.flags(PORT / 'pci.c'), *recipe.includes(), '-I', str(ROOT),
+                    str(ROOT / 'tests/host/nv61_pci_test.c'), '-o', str(binary)], check=True)
+    # This fixture includes two .c units. Inspect the external definitions
+    # before executing; the complete module gate also compares the layer.
+    symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(binary)], text=True)
+    names = [s.split()[-1] for s in symbols.splitlines() if len(s.split()) == 3]
+    assert len(names) == len(set(names))
+    subprocess.run([str(binary)], check=True, env=ENV)
+
+
 def main():
     ubsan = '--ubsan' in sys.argv
     san = 'undefined' if ubsan else 'address,undefined'
     out = ROOT / 'build/host' / ('nv30-port-ubsan' if ubsan else 'nv30-port-sanitize')
     check_hashes()
+    if '--pci-only' in sys.argv:
+        pci_test(san, out)
+        return
     acpi_test(san, out)
     if '--acpi-only' in sys.argv:
         return
+    pci_test(san, out)
     check_link_switch_records()
     check_listed_changes()
     check_methods()

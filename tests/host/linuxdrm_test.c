@@ -43,6 +43,9 @@ const char *ciuki_dmabuf_filter(void);
 int ciuki_adapter_tests(struct linuxdrm_device *);
 int ciuki_workqueue_tests(void);
 int ciuki_test_kmod_callbacks(void);
+int ciuki_test_io_fault(void *);
+int ciuki_test_io_outside(void);
+extern unsigned ciuki_test_io_after;
 int ciuki_test_current_pid_is(void *);
 int ciuki_test_same_pid(void *);
 
@@ -475,6 +478,24 @@ static void hang_path(void)
            (unsigned long long)(waited / 1000000ull));
 }
 
+static void io_fault_path(void)
+{
+    CHECK(ciuki_test_io_outside() == -5); /* no entry frame: error, no trap */
+    CHECK(!linuxdrm_bind(&ciuki_test_module,
+                        &(struct linuxdrm_owner){.size = sizeof(struct linuxdrm_owner)}, &dev));
+    struct linuxdrm_file *f;
+    CHECK(!linuxdrm_open(dev, 60, 0, &f));
+    (void)create(f, 4096);
+    CHECK(linuxdrm_call(ciuki_test_io_fault, f) == -5);
+    struct linuxdrm_stats st = stats();
+    CHECK(!st.bugs && !st.hangs && st.quarantined == 1 && linuxdrm_quarantined(dev));
+    CHECK(!ciuki_test_io_after && ciuki_test_objects == 1 && strstr(st.last_bug, "pci_config_read"));
+    CHECK(linuxdrm_poll(dev) == -5 && linuxdrm_close(f) == -5 && linuxdrm_unbind(dev) == -16);
+    unsigned passed, failed;
+    CHECK(!ciuki_run_kunit(&passed, &failed) && passed == 19);
+    puts("I/O fault: non-panicking EIO unwind, no continued driver access, locks released, backing retained PASS");
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "main";
@@ -498,6 +519,8 @@ int main(int argc, char **argv)
         bug_path();
     } else if (!strcmp(mode, "hang")) {
         hang_path();
+    } else if (!strcmp(mode, "iofault")) {
+        io_fault_path();
     } else {
         fprintf(stderr, "unknown mode %s\n", mode);
         return 2;

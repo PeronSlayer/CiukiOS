@@ -149,7 +149,7 @@ LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
 # Round 3: verify.c, the CiukiOS pushbuffer verifier (gpuplat D5; methods.h is
 # generated from the Mesa 21.3.9 rnndb headers by gen_methods.py).
 # Round 4: vpush.c, the verified submissions of listed changes 1 and 2.
-GLUE = ("port.c", "excluded.c", "excluded_drm.c", "device.c", "verify.c", "vpush.c", "acpi.c")
+GLUE = ("port.c", "pci.c", "excluded.c", "excluded_drm.c", "device.c", "verify.c", "vpush.c", "acpi.c")
 
 
 def upstream():

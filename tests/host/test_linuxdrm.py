@@ -407,7 +407,7 @@ def main():
     if not ubsan and '--no-kernel' not in sys.argv:
         kernel_object()
     binary, r3_binary, kms_binary = host_build(san, out)
-    for mode in ('main', 'bug', 'hang'):
+    for mode in ('main', 'bug', 'hang', 'iofault'):
         run([binary, mode], cwd=ROOT, env=ENV)
     for mode in ('main', 'irqbug', 'vsyncstuck', 'vsyncbusy', 'detachbusy', 'probebusy'):
         run([r3_binary, mode], cwd=ROOT, env=ENV)

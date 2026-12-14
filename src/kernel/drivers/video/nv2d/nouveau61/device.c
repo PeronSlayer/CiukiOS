@@ -410,7 +410,12 @@ static int bind_module(const struct nv61_io *io, const struct nv61_config *cfg, 
     }
     ret = linuxdrm_bind(module, owner, &nv->ldev);
     if (ret) {
-        ciuki_nv61_env = NULL;
+        /* An I/O unwind retains the original device, callbacks and PCI
+         * handles. Never clear the environment or permit another bind. */
+        if (!nv->env.pci_failed) {
+            ciuki_nv61_pci_cleanup();
+            ciuki_nv61_env = NULL;
+        }
         return ret;
     }
     ret = linuxdrm_call(kernel_idle, nv);
@@ -440,9 +445,11 @@ int nv61_unbind(struct nv61 *nv)
     int ret;
     if (!nv || nv != &instance || !nv->ldev)
         return -EINVAL;
+    if (nv->env.pci_failed || nv->env.pci_d3) return -EIO;
     ret = linuxdrm_unbind(nv->ldev);
     if (ret)
         return ret;
+    ciuki_nv61_pci_cleanup();
     nv->ldev = NULL;
     ciuki_nv61_env = NULL;
     return 0;

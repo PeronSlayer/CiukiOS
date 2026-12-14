@@ -99,6 +99,7 @@ struct host {
     struct nv40gm g;
     int live, verbose;
     uint32_t config_reads;
+    uint16_t config_command;
     uint16_t pci_device;
     int pcie;                  /* round 6: a PCI Express capability instead of the AGP one */
     const uint8_t *pci_rom, *platform_rom;
@@ -176,7 +177,7 @@ static int h_config_read(void *c, int where, uint32_t *val, int bytes)
     h->config_reads++;
     switch (where & ~3) {
     case 0x00: dw = (uint32_t)h->pci_device << 16 | 0x10de; break;
-    case 0x04: dw = 0x02b00007; break;
+    case 0x04: dw = 0x02b00000u | h->config_command; break;
     case 0x08: dw = 0x030000a1; break;
     case 0x34: dw = 0x00000044; break;
     /* AGP 3.0 (PCI 3.0 H: id 02, revision 3.0) or, round 6, PCI Express
@@ -190,8 +191,19 @@ static int h_config_read(void *c, int where, uint32_t *val, int bytes)
     *val = bytes == 4 ? dw : bytes == 2 ? (dw >> ((where & 2) * 8)) & 0xffff : (dw >> ((where & 3) * 8)) & 0xff;
     return 0;
 }
-static int h_config_write(void *c, int where, uint32_t val, int bytes) { (void)c; (void)where; (void)val; (void)bytes; return 0; }
-static int h_bus_master(void *c, int on) { (void)c; (void)on; return 0; }
+static int h_config_write(void *c, int where, uint32_t val, int bytes)
+{
+    struct host *h = c;
+    if (where != 4 || bytes != 2) return -EINVAL;
+    h->config_command = (uint16_t)val;
+    return 0;
+}
+static int h_bus_master(void *c, int on)
+{
+    struct host *h = c;
+    h->config_command = on ? h->config_command | 4u : h->config_command & ~4u;
+    return 0;
+}
 static const void *h_rom(void *c, int platform, size_t *bytes)
 {
     struct host *h = c;
@@ -659,6 +671,7 @@ static uint8_t rom[VBIOS_BYTES];
 static int board_up(const struct chip *c, enum rom_source source)
 {
     memset(&H, 0, sizeof(H));
+    H.config_command = 7;
     H.verbose = getenv("NV30_VERBOSE") != NULL;
     H.pci_device = c->pci_device;
     H.pcie = c->pcie;

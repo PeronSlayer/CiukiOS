@@ -201,51 +201,41 @@ static bool owner_valid(void)
 }
 static void lose(void) { nv.lost = true; }
 
-/* ---- PCI configuration of the owner's function ---------------------------- */
-static uint32_t cfg_address(int where)
+/* ---- PCI configuration: the shared bound-owner backend ---------------- */
+#include "mesa_pci.h"
+static int config_peer_read(void *ctx, uint16_t bdf, unsigned offset, unsigned width, uint32_t *value)
 {
-    const struct pci_func *p = nv.pci;
-    return 0x80000000u | (uint32_t)p->bus << 16 | (uint32_t)p->dev << 11 | (uint32_t)p->fn << 8 | ((uint32_t)where & 0xfcu);
+    (void)ctx;
+    return nv2d_pci_read(nv.lost, bdf, offset, width, value);
 }
-static uint32_t cfg_read32(int where) { outl(0xcf8, cfg_address(where)); return inl(0xcfc); }
-/* The Command register is written as a word (Linux pci_write_config_word):
- * a dword write would also write the Status register, whose error bits are
- * write-1-to-clear (PCI Local Bus 3.0 6.2.3), and clear them. */
-static void cfg_write_command(uint16_t v) { outl(0xcf8, cfg_address(4)); cpu_outw(0xcfc, v); }
-
 static int config_read(void *ctx, int where, uint32_t *value, int bytes)
 {
     (void)ctx;
-    if (!nv.pci || where < 0 || where > 255 || (bytes != 1 && bytes != 2 && bytes != 4) || (where & (bytes - 1)))
-        return -EINVAL;
-    uint32_t f = irq_save();
-    uint32_t d = cfg_read32(where);
-    irq_restore(f);
-    d >>= 8u * ((uint32_t)where & 3u);
-    *value = bytes == 4 ? d : bytes == 2 ? d & 0xffffu : d & 0xffu;
-    return 0;
+    if (!nv.pci) return -ENODEV;
+    /* Configuration remains reachable for DMA disable after MMIO loss. */
+    return nv2d_pci_read(false, (uint16_t)nv.pci->bus << 8 | nv.pci->dev << 3 | nv.pci->fn,
+                        (unsigned)where, (unsigned)bytes, value);
 }
-/* nvkm writes configuration space only for bus mastering (pci_set_master);
- * anything else is refused and recorded (D9: no write the owner did not
- * review reaches the function). */
 static int config_write(void *ctx, int where, uint32_t value, int bytes)
 {
     (void)ctx;
-    if (!nv.pci || where != 4 || bytes != 2) {
-        klog("[3d] nouveau61 config write refused where=%d bytes=%d", where, bytes);
-        return -EPERM;
+    if (!nv.pci) return -ENODEV;
+    if (nv.lost) {
+        /* Loss never authorizes other writes or another DMA enable. */
+        if (where != 4 || bytes != 2 || (value & 4u)) return -EIO;
+        int e = nv2d_pci_master_command(0);
+        if (!e) nv.master = false;
+        return e;
     }
-    uint32_t f = irq_save();
-    uint32_t d = cfg_read32(4);
-    int e = ((d ^ value) & 0xfffbu) ? -EPERM : 0;
-    if (!e) {
-        cfg_write_command((uint16_t)value);
-        /* A posted or lost command write is not a DMA ownership proof.
-         * Read only Command back; never replay Status's W1C bits. */
-        if ((cfg_read32(4) & 0xffffu) != (value & 0xffffu)) e = -EIO;
+    uint16_t bdf = (uint16_t)nv.pci->bus << 8 | nv.pci->dev << 3 | nv.pci->fn;
+    int e = nv2d_pci_write(nv.lost, bdf, (unsigned)where, (unsigned)bytes, value);
+    if (!e && where == 4 && bytes == 2) {
+        uint32_t got;
+        e = config_read(NULL, where, &got, bytes);
+        if (!e && got != (value & 0xffffu)) e = -EIO;
+        /* Clearing DMA ownership requires verified Command readback. */
+        if (!e) nv.master = !!(value & 4u);
     }
-    irq_restore(f);
-    if (e) klog("[3d] nouveau61 command write refused old=%04x new=%04x", d & 0xffffu, value & 0xffffu);
     return e;
 }
 static int bus_master(void *ctx, int enabled)
@@ -460,7 +450,7 @@ static int system_supplied(void *ctx)
  * kernel platform (struct linuxdrm_platform); the owner gives the module only
  * its function's registers, configuration cycles and VGA ports. */
 static const struct nv61_io io = {.read = read32, .write = write32, .read16 = read16, .write16 = write16,
-    .read8 = read8, .write8 = write8, .config_read = config_read, .config_write = config_write,
+    .read8 = read8, .write8 = write8, .config_read = config_read, .config_write = config_write, .peer_read = config_peer_read,
     .port_in = port_in, .port_out = port_out, .bus_master = bus_master,
     .panel_edid = panel_edid, .lid_open = lid_open, .system_supplied = system_supplied};
 
@@ -767,6 +757,7 @@ static int port_up(struct nv61_config *cfg, bool *lent, int *created)
         if (!e) e = *created = nv.display ? nv61_bind_display(&io, cfg, &owner, &port) :
                                            nv61_bind(&io, cfg, &owner, &port);
         if (!e) nv.port = port;
+        else if (e == -EIO || e == -ETIMEDOUT) lose();
     }
     return e;
 }
