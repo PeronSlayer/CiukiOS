@@ -43,6 +43,12 @@ int file_setup_fat(struct process *p,struct file_description *d,uint32_t op,stru
     if (!e && !n->linked) e=-ENOENT;
     if (!e && ((q->mount_generation && q->mount_generation!=n->generation) ||
                (q->chain_generation && q->chain_generation!=n->entry.chain_generation))) e=-EAGAIN;
+    /* A read-only description is required for directory and read-only-file
+     * metadata inspection. Only the live boot Setup role above may perform
+     * this separate operation; recheck its current object policy without
+     * widening the description's frozen grants. */
+    if (!e) e=px_policy_check_locked(n,px_process_subject(p),
+        op==CIUKI_SETUP_FAT_ATTRIB ? POLICY_META : POLICY_READ);
     if (!e && op==CIUKI_SETUP_FAT_ATTRIB) {
         if (q->attributes>63 || ((q->attributes^n->entry.attr)&(FAT_ATTR_DIR|FAT_ATTR_VOLUME))) e=-EINVAL;
         else if (px_write_denied(n) || n->volume->readonly) e=-EROFS;
