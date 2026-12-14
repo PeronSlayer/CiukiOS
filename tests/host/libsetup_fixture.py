@@ -6,6 +6,15 @@ import json
 from pathlib import Path
 import sys
 out = Path(sys.argv[1])
+root = Path(__file__).resolve().parents[2]
+components = json.loads((root/'config/cd-components.json').read_text())['components']
+system_components = {c['id'] for c in components if c.get('system_component', False)}
+required_paths = {'/system/licenses/jitterentropy-LICENSE.txt': 'jitterentropy',
+                  '/system/licenses/lwip-LICENSE.txt': 'lwip',
+                  '/System/firmware/R100_cp.bin': 'radeon-firmware'}
+def annotate(records):
+    for record in records:
+        record['system_component'] = record['component'] in system_components
 if '--native' in sys.argv:
     import importlib.util
     root = Path(__file__).resolve().parents[2]
@@ -22,6 +31,7 @@ if '--native' in sys.argv:
              '/Programs/terminal/terminal', '/Programs/ThirdParty/readme.txt',
              '/Program Files/Common Files/shared.dll', '/Documents/Readme.txt',
              '/Documents/Desktop/Welcome.lnk', '/Documents/Music/tune.mid', '/tmp/keep.txt']
+    paths.extend(required_paths)
     raw = out/'native-source'; raw.mkdir(exist_ok=True)
     sources = {}
     for i,p in enumerate(paths):
@@ -37,7 +47,8 @@ if '--native' in sys.argv:
         host='system'+physical[7:] if physical.startswith('/System/') else physical[1:]
         target=out/'C'/host; target.parent.mkdir(parents=True,exist_ok=True); target.write_bytes(source.read_bytes())
         records.append(dict(path=logical,physical_path=physical,size=source.stat().st_size,
-                            sha256=hashlib.sha256(source.read_bytes()).hexdigest(),component='system',attributes=32))
+                            sha256=hashlib.sha256(source.read_bytes()).hexdigest(),component=required_paths.get(logical,'system'),attributes=32))
+    annotate(records)
     for directory in dirs:
         host='system'+directory[7:] if directory.startswith('/System/') else 'system' if directory=='/System' else directory[1:]
         (out/'C'/host).mkdir(parents=True,exist_ok=True)
@@ -70,6 +81,8 @@ for i in range(220):
     put(f'Tree/Directory {i % 9}/Long filename number {i:03d}.bin', bytes((i + j) % 256 for j in range(4100 if i % 7 == 0 else i * 3)), attributes=33 if i % 2 else 38)
 records[0]['component'] = 'lwip'
 records[1]['component'] = 'jitterentropy'
+records[2]['component'] = 'radeon-firmware'
+annotate(records)
 put('system/RELEASE.JSON', b'{"disk_image_sha256":"' + b'1' * 64 + b'"}\n')
 put('system/BOOT.CFG', b'version=1 serial=1 setup=1\n')
 # These must never be copied, even if a future manifest includes them.

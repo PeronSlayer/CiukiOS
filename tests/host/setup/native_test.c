@@ -323,18 +323,33 @@ void native_tests(const uint32_t *portrait)
     power_query_result=CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN;
     assert(h.power_query(NULL)==power_query_result);
     power_errno=0;power_query_result=0;st_native_close();
-    const char *invalid[]={"{}","{\"x\":01}","{\"x\":1,}","{\"x\":true garbage}","{\"x\":\"unterminated}","{\"path\":\"/bad\",\"component\":\"system\",\"size\":18446744073709551615}"};
+    const char *invalid[]={"{}","{\"x\":01}","{\"x\":1,}","{\"x\":true garbage}","{\"x\":\"unterminated}","{\"path\":\"/bad\",\"component\":\"system\",\"size\":18446744073709551615}",
+        "{\"path\":\"/bad\",\"component\":\"system\",\"size\":1,\"system_component\":1}",
+        "{\"path\":\"/bad\",\"component\":\"system\",\"size\":1,\"system_component\":\"true\"}",
+        "{\"path\":\"/bad\",\"component\":\"system\",\"size\":1,\"system_component\":true,\"system_component\":false}",
+        "{\"path\":\"/bad\",\"component\":\"\",\"size\":1,\"system_component\":true}",
+        "{\"path\":\"/bad\",\"size\":1,\"system_component\":true}",
+        "{\"path\":\"/bad\",\"component\":\"unknown\",\"size\":1,\"system_component\":false}"};
     for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){FILE *in=tmpfile();assert(in);fputs(invalid[i],in);rewind(in);assert(st_manifest_sizes(in,s)<0);fclose(in);}
-    /* Every component id config/cd-components.json lets scripts/build_cd.py
-     * emit must be classified (2026-12-14: radeon-firmware failed closed). */
+    /* Every emitted id uses its configuration property, in both layouts and
+     * either member order. A future mandatory id needs no mapper edit. */
     const char *ids=getenv("CIUKI_TEST_CD_COMPONENTS");assert(ids&&*ids);
     for(const char *c=ids;*c;){
-        const char *e=strchr(c,',');size_t k=e?(size_t)(e-c):strlen(c);char line[256];
-        assert(k&&k<64);
-        snprintf(line,sizeof(line),"{\"files\":[{\"path\":\"/a\",\"component\":\"system\",\"size\":1},{\"path\":\"/b\",\"component\":\"%.*s\",\"size\":1}]}",(int)k,c);
-        FILE *in=tmpfile();assert(in);fputs(line,in);rewind(in);
-        if(st_manifest_sizes(in,s)){fprintf(stderr,"manifest component not classified: %.*s\n",(int)k,c);assert(0);}
-        fclose(in);c+=k;if(*c==',')c++;
+        const char *e=strchr(c,',');size_t k=e?(size_t)(e-c):strlen(c);
+        const char *colon=memchr(c,':',k);assert(colon);int required=colon[1]=='t';
+        size_t n=(size_t)(colon-c);assert(n&&n<64);
+        for(unsigned layout=0;layout<2;layout++)for(unsigned order=0;order<2;order++){
+            char line[512],fields[160];
+            if(order)snprintf(fields,sizeof(fields),"\"component\":\"%.*s\",\"system_component\":%.*s",(int)n,c,(int)(k-n-1),colon+1);
+            else snprintf(fields,sizeof(fields),"\"system_component\":%.*s,\"component\":\"%.*s\"",(int)(k-n-1),colon+1,(int)n,c);
+            snprintf(line,sizeof(line),"{\"components\":{\"rows\":[{\"id\":\"test\",\"system_component\":true}]},\"boot_image\":{\"image_layout\":%u,\"files\":[{\"path\":\"/a\",\"component\":\"system\",\"size\":1},{\"path\":\"/b\",%s%s,\"size\":4097}]}}",layout,fields,layout ? ",\"physical_path\":\"/CiukiOS/System/b\"" : "");
+            FILE *in=tmpfile();assert(in);fputs(line,in);rewind(in);
+            if(st_manifest_sizes(in,s)){fprintf(stderr,"manifest component not classified: %.*s\n",(int)n,c);assert(0);}
+            assert(s[0].files==(unsigned)(required||!strncmp(c,"system:",7)?2:1));
+            if(required)assert(s[0].bytes==4098&&s[0].alloc_bytes==12288);
+            fclose(in);
+        }
+        c+=k;if(*c==',')c++;
     }
     puts("PASS production VFS adapter, USB provenance, streaming logs, manifest sizes, generic inventories");
 }

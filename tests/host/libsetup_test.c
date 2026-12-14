@@ -457,6 +457,7 @@ static void test_prepare(void)
     CHECK(rtc_writes==1 && last_clock.offset_minutes==a.tz_minutes && last_clock.rtc_local==(a.clock==SETUP_CLOCK_LOCAL));
     end();
 }
+#include "libsetup_components.inc"
 static void test_complete(void)
 {
     begin(2097152); struct setup_answers a=answers(); struct setup_plan p;
@@ -490,6 +491,8 @@ static void test_complete(void)
     struct fat_entry f; CHECK(vfs_stat(&H.table,"E:/SYSTEM/PAGEFILE.SWP",&f)==-ENOENT);
     CHECK(vfs_stat(&H.table,"E:/Optional/DOS component.txt",&f)==-ENOENT);
     OK(vfs_stat(&H.table,"E:/Empty directory",&f)); CHECK(f.attr&16);
+    /* The first three records have the runtime/firmware component ids and
+     * metadata. System-only installation must copy them byte-for-byte too. */
     for(unsigned i=0;i<220;i++) {
         char path[260]; snprintf(path,sizeof(path),"Tree/Directory %u/Long filename number %03u.bin",i%9,i);
         struct st_info src,dst; OK(s_info(NULL,'C',path,&src)); OK(s_info(NULL,'E',path,&dst));
@@ -786,6 +789,7 @@ int main(int argc,char **argv)
     }
     if(argc!=2 && argc!=3)return 2;
     work=argv[1];
+    test_component_metadata();
     if(argc==3) {
         native_fixture=true;
         test_verify_error_record();
@@ -820,6 +824,7 @@ int main(int argc,char **argv)
         CHECK(b_read_file(NULL,'E',"CiukiOS/System/Security/bootstrap.state",data,sizeof(data))==CIUKI_PROVISION_STATE_BYTES);
         CHECK(b_read_file(NULL,'E',"CiukiOS/System/Sources/CIUKIOS.ZIP",data,sizeof(data))==30);
         CHECK(b_read_file(NULL,'E',"System/Update/NATIVE.LAY",data,sizeof(data))>0);
+        check_system_dependencies();
         struct fat_entry e; OK(vfs_stat(&H.table,"E:/CiukiOS/Users",&e));
         CHECK(vfs_stat(&H.table,"E:/Windows",&e)==-ENOENT);
         CHECK(vfs_stat(&H.table,"E:/SOURCES",&e)==-ENOENT);

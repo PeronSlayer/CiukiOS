@@ -169,32 +169,39 @@ static uint32_t component(const char *s)
      * /Programs/Installers) is a Win32 program and installs with Windows. */
     if(!strcmp(s,"war2-demo") || !strcmp(s,"duke3d-shareware"))return SETUP_COMP_GAMES;
     if(!strcmp(s,"q3a-demo"))return SETUP_COMP_WINDOWS;
-    /* The Radeon CP microcode (system firmware folder, f7-24 D-F5) installs with
-     * the system, as the runtime libraries do. */
-    if(!strcmp(s,"jitterentropy") || !strcmp(s,"lwip") || !strcmp(s,"radeon-firmware"))return SETUP_COMP_SYSTEM;
     return 0;
 }
 static int record(struct reader *r, char drive, bool directory)
 {
     struct st_record f={.drive=drive,.directory=directory,.component=drive=='D' ? SETUP_COMP_SOURCES : 0};
-    unsigned seen=0; char key[128], value[260];
+    unsigned seen=0; char key[128], value[260]; bool system_component=false, named_component=false;
     if (take(r,'{')) return -EINVAL;
     do {
         if (string(r,key,sizeof(key)) || take(r,':')) return -EINVAL;
-        unsigned bit = !strcmp(key,"path") ? 1 : !strcmp(key,"size") ? 2 : !strcmp(key,"sha256") ? 4 : !strcmp(key,"component") ? 8 : !strcmp(key,"attributes") ? 16 : !strcmp(key,"physical_path") ? 32 : 0;
+        unsigned bit = !strcmp(key,"path") ? 1 : !strcmp(key,"size") ? 2 : !strcmp(key,"sha256") ? 4 : !strcmp(key,"component") ? 8 : !strcmp(key,"attributes") ? 16 : !strcmp(key,"physical_path") ? 32 : !strcmp(key,"system_component") ? 64 : 0;
         if (bit && (seen&bit)) return -EINVAL;
         seen|=bit; int e=0;
         if (bit==1) e=string(r,f.path,sizeof(f.path));
         else if (bit==32) e=string(r,f.physical_path,sizeof(f.physical_path));
         else if (bit==2) e=number(r,&f.size);
         else if (bit==4) { e=string(r,value,sizeof(value)); if (!e) e=st_hex_decode(value,f.sha); }
-        else if (bit==8) { e=string(r,value,sizeof(value)); if (!e && !(f.component=component(value))) e=-EINVAL; }
+        else if (bit==8) { e=string(r,value,sizeof(value)); if (!e) { f.component=component(value); named_component=value[0]!=0; } }
+        else if (bit==64) {
+            space(r); const char *literal=r->ch=='t' ? "true" : r->ch=='f' ? "false" : NULL;
+            if (!literal) return -EINVAL;
+            system_component=r->ch=='t';
+            for (; *literal; literal++) { if (r->ch!=*literal) return -EINVAL; next(r); }
+        }
         else if (bit==16) { uint64_t n=0; e=number(r,&n); if (!e && n>63) e=-EINVAL; f.attr=(uint8_t)n; f.has_attr=true; }
         else e=skip(r,1);
         if (e) return e;
         space(r); if (r->ch=='}') { next(r); break; }
         if (take(r,',')) return -EINVAL;
     } while (true);
+    /* Classification follows metadata after the whole object, independent
+     * of JSON member order. Unknown unmarked components still fail closed. */
+    if (system_component) { if (!named_component) return -EINVAL; f.component=SETUP_COMP_SYSTEM; }
+    if ((seen&8) && !f.component) return -EINVAL;
     if (!(seen&1) || (!directory && ((seen&7)!=7 || !f.component)) || !st_path_valid(f.path)) return -EINVAL;
     if ((seen&32) && !st_path_valid(f.physical_path)) return -EINVAL;
     if (drive=='D' && strncmp(f.path,"SOURCES/",8)) return 0;

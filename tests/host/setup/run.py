@@ -24,25 +24,11 @@ SOURCES = [*(f"apps/setup/{n}.c" for n in ("app", "pages", "hw", "catalog", "tex
            *(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")),
            *(f"apps/desktop/{n}.c" for n in ("theme", "settings", "compositor", "sounds"))]
 def cd_component_ids():
-    """Every component id scripts/build_cd.py can write into CDMANIFE.JSN."""
-    return [row["id"] for row in json.loads((ROOT/"config/cd-components.json").read_text())["components"]]
-def check_component_mappers():
-    # 2026-12-14: radeon-firmware (config/cd-components.json since e5062b9e3)
-    # was unknown to both mappers, so the real CD manifest failed closed with
-    # EINVAL. Each mapper must classify every id the CD build can emit.
-    import re
-    for source in ("apps/setup/media.c", "sdk/libsetup/manifest.c"):
-        text=(ROOT/source).read_text()
-        body=re.search(r" component\(const char \*\w+\)\n\{(.*?)\n\}", text, re.S)
-        assert body, f"{source}: component() not found"
-        # The eight wizard components (setup_component_names in inf.c) match
-        # by name in both mappers; the other ids are listed literally.
-        names=re.search(r"setup_component_names\[SETUP_COMP_COUNT\] = \{(.*?)\}", (ROOT/"apps/setup/inf.c").read_text(), re.S)
-        known=set(re.findall(r'"([a-z0-9-]+)"', body.group(1)))|set(re.findall(r'"([a-z0-9-]+)"', names.group(1)))
-        missing=[i for i in cd_component_ids() if i not in known]
-        assert not missing, f"{source}: component() does not classify {missing}"
+    """Exercise every emitted id with its data-driven installation property."""
+    return [row["id"] + (":true" if row.get("system_component", False) else ":false")
+            for row in json.loads((ROOT/"config/cd-components.json").read_text())["components"]] + ["future-system:true"]
 def main():
-    check_component_mappers()
+    subprocess.run([sys.executable,"-B",str(ROOT/"tests/host/test_setup_system_components.py")],check=True)
     # fx-isodevices: driver/IRQ models remain isolated ELF namespaces; only
     # their explicit snapshots/events reach the production Setup fixture.
     sys.path.insert(0,str(ROOT/'tests/host/isodevices'))
