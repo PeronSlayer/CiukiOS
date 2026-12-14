@@ -317,6 +317,38 @@ static void init(void){
     du_init(&ui,pixels,ST_W,ST_H);ui.focused_window=1;assert(!st_init(&a,&ui,&h));
 }
 static void no_writes(void){assert(!setup_fake.execute_calls&&!setup_fake.mutations&&!f.writes);}
+/* fx-isodevices: optional device absence/refusal must remain a warning,
+ * with usable navigation. Transport and grants are tested by usb/run.sh;
+ * this checks the actual Setup consumer's verdict and dialog behaviour. */
+static void isodevices_hardware(void)
+{
+    static const char *const inputs[]={"PS/2", "UHCI USB", "OHCI USB", "PS/2 and USB"};
+    static const unsigned states[]={CIUKI_DEVICE_READY,CIUKI_DEVICE_ABSENT,CIUKI_DEVICE_QUARANTINED};
+    for(unsigned input_kind=0;input_kind<4;input_kind++)for(unsigned state=0;state<3;state++) {
+        fixture();init();
+        a.devices_ok=1;a.devices.count=4;
+        const unsigned classes[]={CIUKI_DEVICE_KEYBOARD,CIUKI_DEVICE_MOUSE,CIUKI_DEVICE_SOUND,CIUKI_DEVICE_NETWORK};
+        for(unsigned i=0;i<4;i++) {
+            a.devices.devices[i]=(struct ciuki_device_record){.class_id=classes[i],
+                .state=i<2 ? CIUKI_DEVICE_READY : states[state]};
+            snprintf(a.devices.devices[i].name,sizeof(a.devices.devices[i].name),"%s device %u",inputs[input_kind],i);
+        }
+        st_hw_evaluate(&a);
+        assert(a.stop==ST_STOP_NONE && !ui.dialog.kind);
+        unsigned checked=0;
+        for(unsigned i=0;i<a.row_count;i++) {
+            struct st_hw_row *r=&a.rows[i];
+            if(!strcmp(r->name,"Input")) {assert(r->mark==ST_MARK_OK);checked++;}
+            if(!strcmp(r->name,"Audio") || !strcmp(r->name,"Network")) {
+                assert(r->mark==(state ? ST_MARK_WARN : ST_MARK_OK));checked++;
+            }
+        }
+        assert(checked==3);st_goto(&a,ST_PAGE_HARDWARE);
+        tap(DU_KEY_ENTER);assert(a.page==ST_PAGE_DISK && !ui.dialog.kind);
+        no_writes();st_free(&a);
+    }
+    puts("PASS fx-isodevices Setup: PS/2, UHCI, OHCI and combined inventory; absent/refused audio/NIC warn, navigation continues without error dialogs");
+}
 static void focus(int id){for(unsigned i=0;i<ui.count+1;i++){if(ui.focus>=0&&ui.widgets[ui.focus].id==id)return;tap(DU_KEY_TAB);}assert(!"missing keyboard focus");}
 static void type(const char *s){
     static const char keys[]="qwertyuiop";static const char keys2[]="asdfghjkl";static const char keys3[]="zxcvbnm";
@@ -1357,4 +1389,4 @@ static void reportdest_frames(void)
         assert(!st_language_choose(&a,"en"));st_free(&a);
     }
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}isodevices_hardware();parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

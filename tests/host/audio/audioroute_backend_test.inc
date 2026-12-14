@@ -19,6 +19,7 @@ static void test_audioroute_backend(void)
         CHECK(audioroute_backend_pins==2);
         audio.ready=true;
         struct audio_frame quantum[AUDIO_QUANTUM]={0};
+        isodevices_audio_mix(quantum);
         CHECK(!audio_dma_publish(d,quantum) && !audio_dma_publish(d,quantum));
         CHECK(!audio_dma_start(d));second_sleep(&second,1);
         CHECK(!audio_dma_progress(d));CHECK(!audio_dma_stop(d));
@@ -118,7 +119,8 @@ static void test_audioroute_ich_backend(void)
     CHECK(!audioroute_native_resources(d));
     int e=backend_dma_init(d);if(e)printf("audioroute ICH init e=%d reason=%s\n",e,d->reason?d->reason:"none");
     CHECK(!e && d->audioroute && d->irq_attached && audioroute_backend_pins==2);
-    struct audio_frame quantum[AUDIO_QUANTUM]={0};CHECK(!audio_dma_publish(d,quantum) && !audio_dma_publish(d,quantum));
+    struct audio_frame quantum[AUDIO_QUANTUM];isodevices_audio_mix(quantum);
+    CHECK(!audio_dma_publish(d,quantum) && !audio_dma_publish(d,quantum));
     CHECK(!audio_dma_start(d));audioroute_ich_sleep(&hw,1);CHECK(!audio_dma_progress(d));
     CHECK(d->state.fetched);
     hw.civ=1;hw.remaining=512;hw.sr=AC97_BCIS;hw.global_status|=1u<<6;

@@ -1798,6 +1798,35 @@ static void test_persistence(void)
     proc_discard(child);CHECK(!file_close(client,delegated));supervisor->cwd=0;
     puts("audio settings: defaults, public refusal/delegation, alternating durable records and applied-unsaved/last saved restoration PASS");
 }
+/* fx-isodevices: feed actual two-stream mixer output to each matrix
+ * transport. Keep the fixture's other sources/preferences outside this
+ * measurement and restore them before returning. */
+void isodevices_audio_mix(struct audio_frame *out)
+{
+    bool ready = audio.ready, vm = vm_nonzero_hook;
+    struct ciuki_mixer_master master = audio.master;
+    unsigned baseline = pages_used;
+    audio.ready = true; vm_nonzero_hook = false;
+    audio.master = (struct ciuki_mixer_master){.left=100,.right=100};
+    struct audio_stream *a, *b;
+    CHECK(!audio_stream_open(&a) && !audio_stream_open(&b));
+    a->rate = b->rate = audio_output_rate();
+    a->source = b->source = CIUKI_AUDIO_MIXED;
+    a->playback_endpoint = b->playback_endpoint = 0;
+    struct audio_frame first[AUDIO_QUANTUM], second_pcm[AUDIO_QUANTUM];
+    for (unsigned i=0;i<AUDIO_QUANTUM;i++) {
+        first[i]=(struct audio_frame){1000,-2000};
+        second_pcm[i]=(struct audio_frame){234,-345};
+    }
+    CHECK(audio_stream_enqueue(a,first,sizeof(first)) == sizeof(first));
+    CHECK(audio_stream_enqueue(b,second_pcm,sizeof(second_pcm)) == sizeof(second_pcm));
+    audio_mix_endpoint(out,AUDIO_QUANTUM,0,audio_output_rate(),0,false);
+    for (unsigned i=0;i<AUDIO_QUANTUM;i++) CHECK(out[i].left==1234 && out[i].right==-2345);
+    CHECK(a->consumed==AUDIO_QUANTUM && b->consumed==AUDIO_QUANTUM);
+    audio_stream_close(a); audio_stream_close(b);
+    CHECK(pages_used==baseline);
+    audio.ready=ready; audio.master=master; vm_nonzero_hook=vm;
+}
 #include "second_set_test.inc"
 #include "audioroute_test.inc"
 #include "ac97_qualification_test.inc"
@@ -2166,6 +2195,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_codec();test_physical_codec();test_diagnostic_records();test_cs4297a_codec();test_ich3_bringup();test_codec_power_policy();test_controller_reset_models();test_boot_transport();test_bdl();test_cursor_handoff();test_formats();test_shutdown();test_shutdown_lock_order();test_safe_mode_quiesce();test_codec_failure_release();test_idle_tail_drain();test_idle_tail_cursor_error();test_t23_cursor_replay();test_late_refill();test_exhausted_recovery();test_lead_hold_replay();test_lead_decay_running();test_publication_retry();test_recovery_failure_record();test_wide_failure_record();test_cheap_arithmetic();test_deferred_service_logs();test_fullscreen_refill_wait();test_service_budget();test_stream_syscalls();test_midi_syscalls();test_persistence();test_registry_master();test_thinkpad_ec();test_second_set();test_ymfpci();test_pipeline();
     test_maestro();
     test_refill_demand();
+    test_iso_silent_failures();
     test_producer_lead();
     test_ac97_qualification();
     test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();

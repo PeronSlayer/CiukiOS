@@ -12,6 +12,23 @@ static void outb(uint16_t port, uint8_t value) { (void)port; (void)value; }
 int udelay(uint32_t us) { (void)us; assert(!"unexpected physical i8042 access"); return -EINVAL; }
 uint64_t ktime_cycles(void) { assert(!"unexpected physical i8042 clock access"); return 0; }
 #include "../../../src/kernel/drivers/i8042.c"
+/* fx-isodevices: wire bytes at the existing privileged i8042 boundary.
+ * Both decoders and the queue remain production code. No controller
+ * commands run here: native initialization is covered by i8042_test.c. */
+void isodevices_ps2_active(bool active)
+{
+    assert(native_storage);
+    native_storage->stats.active = active;
+    native_storage->stats.firmware = false;
+    native_storage->stats.generation = 91;
+}
+void isodevices_ps2_byte(bool mouse, uint8_t byte, uint64_t tick)
+{
+    assert(native_storage && native_storage->stats.active && !native_storage->stats.quarantined);
+    uint32_t saved = irq_save();
+    capture_at(native_storage, OBF | (mouse ? AUX : 0), byte, tick);
+    irq_restore(saved);
+}
 bool kwork_queue(kwork_fn fn, void *arg)
 { (void)fn; (void)arg; assert(!"unexpected native IRQ work in merged-queue fixture"); return false; }
 /* fx-w32wake round 3: the PS/2 hand-off is a latch (work.h); as unexpected here. */

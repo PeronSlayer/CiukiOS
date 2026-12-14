@@ -1050,6 +1050,57 @@ static void test_profile_admission(void)
     CHECK(!model_attach(&h, &d)); CHECK(!netif_stop(&d)); g30_driver = NULL;
     puts("PASS G30B NIC disabled/wrong-driver admission: no resource, DMA, PCI writes or IRQ changes");
 }
+/* fx-isodevices: real controller callbacks under the common worker, across
+ * cable removal/reinsertion. NE2000 has no carrier sensor; UNKNOWN must
+ * remain usable instead of inventing a cable state. DHCP itself is covered
+ * by the real lwIP stack_test.c exchange and link-recovery peer. */
+static void test_iso_link_cycle(void)
+{
+    uint8_t frame[60] = {0x52,0x54,0,0x12,0x34,0x56};
+    for (unsigned row = 0; row < 6; row++) {
+        struct model first; struct second_model second;
+        struct netif *d = devices[0];
+        enum model_kind kind = row == 0 ? M_RTL : row == 1 ? M_E100 : M_NE;
+        enum second_kind skind = row == 3 ? S_E1000 : row == 4 ? S_PCNET : S_3COM;
+        if (row < 3) { model_setup(&first, d, kind); CHECK(!model_attach(&first, d)); }
+        else { second_setup(&second, d, skind); CHECK(!second_attach(&second, d)); }
+        device_count = 1; net_set_input(worker_ingress, NULL); worker_frames = 0;
+        gen_t generation = d->generation; unsigned pages = page_count, adds = irq_adds;
+        for (unsigned cycle = 0; cycle < 3; cycle++) {
+            if (!row) first.reg[0x58] |= 4;
+            else if (row == 1) first.mii_status &= ~4u;
+            else if (row >= 3) second_link(&second, false);
+            g_ticks += 1000; net_worker_step();
+            CHECK(d->link == (row == 2 ? NET_LINK_UNKNOWN : NET_LINK_DOWN));
+            CHECK(d->running && d->ready && !d->quarantined);
+            if (!row) first.reg[0x58] &= ~4u;
+            else if (row == 1) { first.mii_status |= 4; first.latch_low = true; }
+            else if (row >= 3) second_link(&second, true);
+            g_ticks += 1000; net_worker_step();
+            CHECK(d->link == (row == 2 ? NET_LINK_UNKNOWN : NET_LINK_UP));
+            CHECK(!netif_transmit(d, generation, frame, sizeof(frame)));
+            if (row < 3) model_receive(&first, frame, sizeof(frame), false);
+            else second_receive(&second, frame, sizeof(frame), false);
+            uint32_t f = irq_save(); CHECK(netif_irq(d)); irq_restore(f);
+            net_worker_step(); net_worker_step();
+            CHECK(worker_frames == cycle + 1 && d->stats.tx_completed == cycle + 1);
+            CHECK(d->generation == generation && page_count == pages && irq_adds == adds);
+        }
+        printf("PASS fx-isodevices %s: three cable cycles, worker carrier, RX/TX recovery, retained generation/DMA/IRQ%s\n",
+               d->driver->name, row == 2 ? " (carrier unavailable: UNKNOWN)" : "");
+        CHECK(!netif_stop(d) && !page_count); device_count = 0; net_set_input(NULL, NULL);
+    }
+    /* No claimed NIC: initialization and the offline worker do no I/O,
+     * allocate no DMA and expose an absent public state. */
+    struct model h; struct netif d; model_setup(&h, &d, M_RTL);
+    memset(functions, 0, sizeof(functions)); initialized = shutting_down = false;
+    CHECK(!net_init() && !device_count && !page_count && !resource_count && !config_writes && !h.writes);
+    struct ciuki_net_state state; net_state_snapshot(&state);
+    CHECK(!state.present && state.link == CIUKI_NET_LINK_UNKNOWN);
+    CHECK(net_worker_step() == NET_WORKER_IDLE_MS);
+    initialized = false;
+    puts("PASS fx-isodevices no NIC: offline init, public state and idle worker without DMA, IRQ or device I/O");
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -1081,6 +1132,7 @@ int main(int argc, char **argv)
     test_power_barrier();
     test_external_power_barrier();
     test_worker_events();
+    test_iso_link_cycle();
     printf("net: %u checks PASS (framework/reference NIC regressions, nine register/DMA models, ARP)\n", checks);
     return 0;
 }
