@@ -1,4 +1,4 @@
-/* ciuki_boot_info version 3 (v1 prefix preserved): loader -> Ciuki VMM handoff.
+/* ciuki_boot_info version 4 (v1 prefix preserved): loader -> Ciuki VMM handoff.
  * Frozen layout; the authority is docs/design/boot-memory.md.
  * SPDX-License-Identifier: GPL-2.0-only
  */
@@ -9,10 +9,12 @@
 
 #define CIUKI_BOOT_MAGIC_EAX   0x4B554943u /* "CIUK" in EAX at kernel entry */
 #define CIUKI_BOOT_INFO_MAGIC  0x31494243u /* "CBI1" */
-#define CIUKI_BOOT_INFO_VER    3u
+#define CIUKI_BOOT_INFO_VER    4u
 #define CIUKI_BOOT_INFO_V1_SIZE 0x10F0u
 #define CIUKI_BOOT_INFO_V2_SIZE 0x1344u
-#define CIUKI_BOOT_INFO_SIZE   0x1954u
+#define CIUKI_BOOT_INFO_V3_SIZE 0x1954u
+#define CIUKI_BOOT_INFO_SIZE   0x1964u
+#define CBI_DISK_ID_TAG        0x44494243u /* CBID */
 #define CBI_DISPLAY_TAG       0x50534944u /* "DISP" */
 #define CBI_DISPLAY_MAX       128u
 #define CBI_EDID_BLOCKS       4u
@@ -176,6 +178,10 @@ struct ciuki_boot_info {
     uint16_t panel_width;
     uint16_t panel_height;
     uint32_t panel_source;
+    uint32_t disk_id_tag;           /* 0x1954: BIOS-read volume identity */
+    uint32_t disk_signature;
+    uint32_t volume_id;
+    uint32_t partition_count;
 } __attribute__((packed));
 
 #define CBI_ASSERT_OFF(f, o) \
@@ -203,6 +209,10 @@ CBI_ASSERT_OFF(edid_extensions, 0x17CC);
 CBI_ASSERT_OFF(panel_width, 0x194C);
 CBI_ASSERT_OFF(panel_height, 0x194E);
 CBI_ASSERT_OFF(panel_source, 0x1950);
+CBI_ASSERT_OFF(disk_id_tag, 0x1954);
+CBI_ASSERT_OFF(disk_signature, 0x1958);
+CBI_ASSERT_OFF(volume_id, 0x195C);
+CBI_ASSERT_OFF(partition_count, 0x1960);
 _Static_assert(sizeof(struct ciuki_boot_display) == 1748, "display block");
 _Static_assert(sizeof(struct ciuki_e820) == 24, "e820 entry");
 _Static_assert(sizeof(struct ciuki_boot_info) == CIUKI_BOOT_INFO_SIZE, "size");

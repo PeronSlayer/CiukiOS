@@ -42,7 +42,7 @@ static uint32_t pixels[ST_W*ST_H], portrait[256*256];
 static const char *folder;
 static const char valid[]="[Setup]\nVersion=2\nAcceptLicences=yes\nEraseDisk=yes\nDisk=auto\nReinstall=no\nComponents=dos,windows,netsurf,games,devtools,soundfont,sources\nUserName=Ciuki\nComputerName=CIUKI-PC\nKeyboard=us\nTimeZone=+01:00\nClock=local\nNetwork=dhcp\nIPX=yes\nRestart=wait\n";
 struct fixture {
-    struct st_disk disks[4]; int disks_n;
+    struct st_disk disks[16]; int disks_n;
     struct st_volume volumes[4]; int volumes_n;
     const char *cd_inf, *usb_inf;
     unsigned reads, writes, enumerations, dialogs, frames;
@@ -252,7 +252,7 @@ static int power_status(void *c,struct ciuki_power_status *s){
     (void)c;assert(s->version==CIUKI_POWER_VERSION&&s->size==sizeof(*s));
     s->provider=CIUKI_POWER_PROVIDER_ACPI;s->shutdown_requests=f.power_requests;return 0;
 }
-static char letter(void *c){(void)c;return 'E';}
+static char letter(void *c,unsigned disk){(void)disk;(void)c;return 'E';}
 static int entropy(void *c,void *out,size_t n){(void)c;f.entropy_calls++;if(f.entropy_fail)return -EAGAIN;for(size_t i=0;i<n;i++)((uint8_t *)out)[i]=(uint8_t)(f.entropy_calls*31u+i*7u+1u);return 0;}
 static struct acct_posix_io repair_posix;
 static int repair_io(void *c,char l,struct acct_io *out){(void)c;if(!f.repair_root[0]||l!=f.repair_letter)return -ENOENT;return acct_io_posix(&repair_posix,f.repair_root,out);}
@@ -471,13 +471,22 @@ static void parser(void){
         {"[Setup]\nVersion=1\nLanguage=fr\n",SETUP_ST_VALUE,"Language"}};
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++){assert(setup_inf_parse(bad[i].text,strlen(bad[i].text),&ans,&st)<0);assert(!strcmp(st.reason,bad[i].reason)&&!strcmp(st.key,bad[i].key));}
     assert(!setup_inf_parse("[setup] ; comment\nversion=1\n",strlen("[setup] ; comment\nversion=1\n"),&ans,&st));assert(setup_inf_complete(&ans,&st)<0&&!strcmp(st.key,"AcceptLicences"));
-    struct setup_inf_disk d[4]={{.present=1,.occupied=1}};strcpy(d[0].model,"GENERIC ATA");strcpy(d[0].serial,"DISK-0001");
+    struct setup_inf_disk d[16]={{.present=1,.occupied=1}};strcpy(d[0].model,"GENERIC ATA");strcpy(d[0].serial,"DISK-0001");
     assert(!setup_inf_parse(valid,strlen(valid),&ans,&st));assert(!setup_inf_disk_rules(&ans,d,"sha",&st));
     d[1].present=1;assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0&&!strcmp(st.reason,SETUP_ST_AMBIGUOUS));d[1].present=0;
     ans.disk=SETUP_DISK_MATCH;strcpy(ans.disk_model,"other");assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0&&!strcmp(st.reason,SETUP_ST_NOT_FOUND));
     strcpy(ans.disk_model,d[0].model);strcpy(ans.disk_serial,"wrong");assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0);strcpy(ans.disk_serial,d[0].serial);assert(!setup_inf_disk_rules(&ans,d,"sha",&st));
     ans.erase_disk=0;assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0&&!strcmp(st.reason,SETUP_ST_CONSENT));ans.erase_disk=1;
     d[0].installed=1;strcpy(d[0].release,"sha");assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0&&!strcmp(st.reason,SETUP_ST_INSTALLED));ans.reinstall=1;assert(!setup_inf_disk_rules(&ans,d,"sha",&st));
+    { /* fx-isosata: all slots and unique matching, including disk 15 alone. */
+        struct setup_answers pick=ans;struct setup_inf_disk all[16]={0};all[15]=d[0];
+        pick.disk=SETUP_DISK_AUTO;assert(!setup_inf_disk_rules(&pick,all,"sha",&st));
+        pick.disk=SETUP_DISK_MATCH;assert(!setup_inf_disk_rules(&pick,all,"sha",&st));
+        all[4]=all[15];assert(setup_inf_disk_rules(&pick,all,"sha",&st)<0 && !strcmp(st.reason,SETUP_ST_AMBIGUOUS));
+        const char *answer="[Setup]\nVersion=2\nDisk=ATA15\n";
+        assert(!setup_inf_parse(answer,strlen(answer),&pick,&st) && pick.disk==SETUP_DISK_SLOT_BASE+15);
+        pick.erase_disk=pick.reinstall=1;assert(!setup_inf_disk_rules(&pick,all,"sha",&st));
+    }
     /* fx-l10n: Language=en|it (default en), stored lower case. */
     assert(!setup_inf_parse(valid,strlen(valid),&ans,&st)&&!strcmp(ans.language,"en"));
     {const char *it="[Setup]\nVersion=2\nLanguage=IT\n";assert(!setup_inf_parse(it,strlen(it),&ans,&st)&&!strcmp(ans.language,"it")&&(ans.present&(1u<<SETUP_KEY_LANGUAGE)));}
@@ -517,6 +526,8 @@ static void renders_italian(void){
     assert(st_language_choose(&a,"de")<0);
     st_page_build(&a);assert(du_get(&ui,ST_ID_LANG_IT)->value&&!du_get(&ui,ST_ID_LANG_EN)->value);
     assert(!strcmp(ciuki_dgettext("setup","Next >"),"Avanti >"));
+    assert(strstr(ciuki_dgettext("setup","Space required: \001%s\001 · available on the selected disk: %s"),"disco selezionato"));
+    assert(strstr(ciuki_dgettext("setup","Space required: \001—\001 · available on the selected disk: %s"),"disco selezionato"));
     /* Every zone of tzdata.h has its catalog entry (Windows Italian names). */
     assert(st_zone_names_count==st_zone_count);
     for(unsigned i=0;i<st_zone_count;i++){
@@ -1466,4 +1477,16 @@ static void reportdest_frames(void)
         assert(!st_language_choose(&a,"en"));st_free(&a);
     }
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}isodevices_hardware();parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_upload();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+static void disk_selection(void)
+{
+    fixture();f.disks_n=2;f.disks[1]=f.disks[0];f.disks[1].slot=7;f.disks[1].unit=1;
+    strcpy(f.disks[1].serial,"SATA-15");init();st_goto(&a,ST_PAGE_DISK);
+    assert(st_selected_disk(&a)==&a.disks[0]);
+    st_action(&a,ST_ID_DISK_NEXT);assert(st_selected_disk(&a)==&a.disks[1]);
+    frame("sata-destination");no_writes();
+    st_action(&a,ST_ID_NEXT);assert(a.answers.disk==SETUP_DISK_SLOT_BASE+15);no_writes();st_free(&a);
+    fixture();f.disks[0].slot=6;f.disks[0].unit=1;init();
+    assert(a.stop==ST_STOP_NONE && st_selected_disk(&a)->slot==6);st_free(&a);
+    puts("PASS fx-isosata Setup selection: two disks, slot 15 selected, SATA-only hardware accepted");
+}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}isodevices_hardware();parser();disk_selection();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_upload();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

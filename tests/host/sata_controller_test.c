@@ -25,11 +25,12 @@ struct model {
     struct pci_func pci;
     struct sata_host host;
     struct sata_port port;
-    uint8_t regs[8][4096],id[512],media[65536];
+    uint8_t regs[8][8192],id[512],media[65536];
     _Alignas(4096) uint8_t table[4096],bounce[65536];
     unsigned tfbar,base,stride,ctlbar,ctl,bm,bm2,scrbar,scr,number;
     unsigned words,offset,bytes,command,selected,commands,starts,writes,seq;
     unsigned command_order,start_order,order,acks,prd_entries;
+    unsigned pcs_reads,pcs_writes;
     uint8_t low[8],high[8],status;
     uint64_t us,lba,ready_at,bad,result;
     bool absent[2],write,dma,bm_running,stuck,reset_stuck,packet,ready_stuck,result_set;
@@ -37,16 +38,16 @@ struct model {
 };
 static uint32_t raw(struct model *m,unsigned b,unsigned r,unsigned w)
 {
-    CHECK(b<8 && r<=4096-w);
-    if(b>=8 || r>4096-w)return UINT32_MAX;
+    CHECK(b<8 && r<=sizeof(m->regs[0])-w);
+    if(b>=8 || r>sizeof(m->regs[0])-w)return UINT32_MAX;
     if(w==4)return fs_rd32(m->regs[b]+r);
     if(w==2)return fs_rd16(m->regs[b]+r);
     return m->regs[b][r];
 }
 static void store(struct model *m,unsigned b,unsigned r,unsigned w,uint32_t v)
 {
-    CHECK(b<8 && r<=4096-w);
-    if(b>=8 || r>4096-w)return;
+    CHECK(b<8 && r<=sizeof(m->regs[0])-w);
+    if(b>=8 || r>sizeof(m->regs[0])-w)return;
     if(w==4)fs_wr32(m->regs[b]+r,v);
     else if(w==2)fs_wr16(m->regs[b]+r,(uint16_t)v);
     else m->regs[b][r]=(uint8_t)v;
@@ -143,6 +144,7 @@ static void decode(struct model *m,unsigned command)
 static uint32_t model_read(void *ctx,unsigned b,unsigned r,unsigned w)
 {
     struct model *m=ctx;enum sata_kind k=m->host.id ? m->host.id->kind : SATA_NONE;
+    if(b==SATA_CONFIG && r==0x92) {CHECK(w==2);m->pcs_reads++;}
     if(k==SATA_AHCI) {
         if(m->ready_at && !m->ready_stuck && m->us>=m->ready_at) {
             unsigned port=0x100+0x80*m->number;
@@ -185,6 +187,7 @@ static void model_write(void *ctx,unsigned b,unsigned r,unsigned w,uint32_t v)
 {
     struct model *m=ctx;enum sata_kind k=m->host.id ? m->host.id->kind : SATA_NONE;
     m->writes++;
+    if(b==SATA_CONFIG && r==0x92) {CHECK(w==2);m->pcs_writes++;}
     if(k==SATA_NV && b==5 && (r==0x10 || r==0x440)) {store(m,b,r,w,raw(m,b,r,w)&~v);return;}
     if(k==SATA_PDC && b==3 && (r==0x60 || r==0x6c)) {
         store(m,b,r,w,(v&~0xffu)|(raw(m,b,r,w)&~v&0xff));return;
@@ -299,6 +302,9 @@ static void fixture(struct model *m,unsigned vendor,unsigned device,bool ahci)
     else if(vendor==0x10b9) {m->scrbar=SATA_CONFIG;m->scr=0x90;}
     else if(vendor==0x1106 && device==0x3249){m->ctl=10;m->ctlbar=0;}
     else if(ahci) {m->scr=0x128;store(m,5,0x124,4,0x101);store(m,5,0,4,3);store(m,5,0x0c,4,15);}
+    if(ahci && (device==0x2922 || vendor==0x15ad)) {
+        store(m,5,0,4,5);store(m,5,0x0c,4,63); /* q35/VMware: six ports */
+    }
     m->status=0x50;
     if(vendor!=0x1095)store(m,m->scrbar,m->scr,4,3);
     if(ahci)store(m,5,0x120,4,0x50);
@@ -489,8 +495,59 @@ static void compatibility_ports(void)
     }
     free(m);puts("PASS ICH compatibility ports: legacy taskfiles, PIO identify and DMA on both channels");
 }
+static void ahci_inventory_and_pcs(void)
+{
+    unsigned before=failures;
+    struct model *m=aligned_alloc(4096,sizeof(*m));CHECK(m);if(!m)return;
+    /* Linux v6.12's two board_ahci_pcs_quirk assignments in this review;
+     * same IDs at other vendors and other Intel IDs get no new quirk. */
+    const unsigned chips[][3]={{0x8086,0x2922,1},{0x8086,0x2829,1},
+        {0x15ad,0x2922,0},{0x15ad,0x2829,0},{0x8086,0x1234,0},{0x8086,0x2652,0}};
+    for(unsigned i=0;i<sizeof(chips)/sizeof(chips[0]);i++) {
+        fixture(m,chips[i][0],chips[i][1],true);
+        m->host.configured=false;m->pcs_reads=m->pcs_writes=0;
+        store(m,5,0,4,5);store(m,5,0x0c,4,0x25);
+        store(m,SATA_CONFIG,0x91,1,0x6a);store(m,SATA_CONFIG,0x92,2,0xa500);store(m,SATA_CONFIG,0x94,1,0x5b);
+        CHECK(!sata_host_configure(&m->host));
+        CHECK(m->host.ports==6 && m->host.implemented==0x25);
+        CHECK(raw(m,SATA_CONFIG,0x92,2)==(chips[i][2] ? 0xa525u : 0xa500u));
+        CHECK(m->pcs_reads==chips[i][2] && m->pcs_writes==chips[i][2]);
+        CHECK(raw(m,SATA_CONFIG,0x91,1)==0x6a && raw(m,SATA_CONFIG,0x94,1)==0x5b);
+        /* Firmware already enabled every PI bit: no PCS write. */
+        m->host.configured=false;m->pcs_reads=m->pcs_writes=0;store(m,SATA_CONFIG,0x92,2,0xa525);
+        CHECK(!sata_host_configure(&m->host) && !m->pcs_writes);
+        CHECK(m->pcs_reads==chips[i][2] && raw(m,SATA_CONFIG,0x92,2)==0xa525);
+    }
+    fixture(m,0x15ad,0x07e0,true);m->host.configured=false;
+    store(m,5,0,4,5);store(m,5,0x0c,4,(1u<<2)|(1u<<29));
+    CHECK(!sata_host_configure(&m->host));
+    CHECK(m->host.ports==30 && m->host.implemented==((1u<<2)|(1u<<29)));
+    m->host.configured=false;m->host.bar_bytes[5]=8192;
+    store(m,5,0,4,31);store(m,5,0x0c,4,UINT32_MAX);
+    CHECK(!sata_host_configure(&m->host) && m->host.ports==32 && m->host.implemented==UINT32_MAX);
+    m->host.configured=false;m->host.bar_bytes[5]=512;
+    unsigned writes=m->writes;
+    CHECK(sata_host_configure(&m->host)==-FS_EINVAL && m->writes==writes);
+    free(m);
+    printf("%s AHCI PI extent and Intel 2922/2829 PCS: sparse ports, 32-bit PI, word access, preserved bits, idempotence, exact IDs\n",
+        failures==before ? "PASS" : "FAIL");
+}
 int main(void)
 {
+    ahci_inventory_and_pcs();
+    /* Class-only AHCI: ICH9/q35, VirtualBox and VMware, including port 5.
+     * Unsupported RAID/IDE functions must not inherit the generic match. */
+    const unsigned generic[][3]={{0x8086,0x2922,6},{0x8086,0x2829,4},{0x15ad,0x07e0,6},{0x1234,0x5678,4}};
+    for(unsigned i=0;i<sizeof(generic)/sizeof(generic[0]);i++) {
+        struct pci_func pci={.vendor=generic[i][0],.device=generic[i][1],.class_code=1,.subclass=6,.prog_if=1};
+        const struct sata_id *id=sata_match(&pci);
+        CHECK(id && id->kind==SATA_AHCI && !id->vendor);
+        pci.prog_if=0;CHECK(!sata_match(&pci));pci.prog_if=1;
+        pci.subclass=4;CHECK(!sata_match(&pci));pci.subclass=6;
+        pci.class_code=2;CHECK(!sata_match(&pci));pci.class_code=1;
+        pci.header_type=1;CHECK(!sata_match(&pci));
+        for(unsigned n=0;n<generic[i][2];n++)exercise(generic[i][0],generic[i][1],true,n,0);
+    }
     for(unsigned i=0;sata_id_at(i);i++) {
         const struct sata_id *id=sata_id_at(i);bool ahci=id->kind==SATA_AHCI;
         struct pci_func pci={.vendor=id->vendor,.device=id->device,.class_code=1,

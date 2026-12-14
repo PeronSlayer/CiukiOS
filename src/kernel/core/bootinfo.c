@@ -21,9 +21,9 @@ int bootinfo_validate(const struct ciuki_boot_info *bi, const char **why)
         *why = "ok";
     if (bi->magic != CIUKI_BOOT_INFO_MAGIC)
         FAIL("magic");
-    if (bi->version != 1 && bi->version != 2 && bi->version != CIUKI_BOOT_INFO_VER)
+    if (bi->version != 1 && bi->version != 2 && bi->version != 3 && bi->version != CIUKI_BOOT_INFO_VER)
         FAIL("version");
-    if (bi->size != (bi->version == 1 ? CIUKI_BOOT_INFO_V1_SIZE : bi->version == 2 ? CIUKI_BOOT_INFO_V2_SIZE : CIUKI_BOOT_INFO_SIZE))
+    if (bi->size != (bi->version == 1 ? CIUKI_BOOT_INFO_V1_SIZE : bi->version == 2 ? CIUKI_BOOT_INFO_V2_SIZE : bi->version == 3 ? CIUKI_BOOT_INFO_V3_SIZE : CIUKI_BOOT_INFO_SIZE))
         FAIL("size");
     if (bi->flags & ~CBI_F_DEFINED_MASK)
         FAIL("undefined_flag_bits");

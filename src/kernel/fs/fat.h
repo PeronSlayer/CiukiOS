@@ -440,6 +440,10 @@ void fat_pin_moved(struct fat_volume *, const struct fat_entry *before, const st
 int fat_convert_plan(struct fat_volume *, uint32_t *cluster_bytes);
 int fat_convert(struct fat_volume *, struct blkdev *parent, uint64_t start);
 int fat_convert_recover(struct blkdev *parent, uint64_t start, uint64_t sectors);
+struct fat_convert_view;
+int fat_convert_view_open(struct blkdev *, uint64_t, uint64_t, struct fat_convert_view **);
+int fat_convert_view_read(struct fat_convert_view *, uint64_t, uint32_t, void *);
+void fat_convert_view_close(struct fat_convert_view *);
 int fat_convert_boot(struct fat_volume *, struct blkdev *, uint64_t);
 int fat_convert_boot_loader(struct blkdev *, uint64_t, uint64_t);
 int fat_convert_boot_schedule(struct fat_volume *, struct blkdev *, uint64_t);

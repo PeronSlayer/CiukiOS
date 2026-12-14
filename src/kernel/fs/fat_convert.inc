@@ -230,12 +230,35 @@ static int cv_build(struct cv_plan *p, uint8_t boot[512], uint8_t mbr[512])
     if ((e=cv_append(p,UINT32_MAX,mbr))) return e;
     return cv_append(p,0,boot); /* primary boot MUST be the final record */
 }
-int fat_convert_recover(struct blkdev *dev, uint64_t start, uint64_t sectors)
+/* A validated journal can also supply Setup's read-only post-replay view.
+ * Keep an in-memory sector index, not a second disk image. Each payload is
+ * CRC checked again when read; no unvalidated view is ever published. */
+struct cv_view_entry {
+    struct cv_view_entry *next;
+    uint32_t target, source, crc;
+};
+struct cv_view_page {
+    struct cv_view_page *next;
+    unsigned used;
+    struct cv_view_entry entries[(4096-sizeof(void *)-sizeof(unsigned)-_Alignof(struct cv_view_entry))/sizeof(struct cv_view_entry)];
+};
+_Static_assert(sizeof(struct cv_view_page)<=4096,"conversion index page");
+struct fat_convert_view {
+    struct blkdev *dev;
+    uint64_t start, sectors;
+    struct cv_view_page *pages;
+    struct cv_view_entry *buckets[128];
+};
+typedef int (*cv_record_fn)(void *, uint32_t, uint64_t, const uint8_t *);
+/* Returns 1 for a validated committed journal, 0 for an ordinary BPB.
+ * Consumers may build private state here, but must not expose it or write
+ * until a complete validation pass has succeeded. */
+static int cv_visit(struct blkdev *dev, uint64_t start, uint64_t sectors,
+                    cv_record_fn consume, void *ctx)
 {
     if (!dev || start>=dev->capacity || !sectors || sectors>dev->capacity-start) return -FS_EINVAL;
     uint8_t locator[512]; int e=cv_read(dev,start,locator); if (e) return e;
     if (memcmp(locator+3,CV_MAGIC,8)) return 0;
-    if (!dev->write || !blkdev_durable(dev)) return -FS_EROFS;
     if (memcmp(locator+96,"CVT1",4) || fs_rd32(locator+124)!=cv_crc(locator+96,28) ||
         fs_rd32(locator+112)!=sectors || fs_rd32(locator+116)!=start || start>UINT32_MAX || sectors>UINT32_MAX)
         return -FS_EIO;
@@ -247,7 +270,7 @@ int fat_convert_recover(struct blkdev *dev, uint64_t start, uint64_t sectors)
     if ((e=cv_read(dev,table_lba,table))) return e;
     /* Validate the ENTIRE journal first, then replay. A bad record cannot
      * cause partial application of a corrupt transaction. */
-    for (unsigned pass=0;pass<2;pass++) for (uint32_t i=0;i<count;i++) {
+    for (uint32_t i=0;i<count;i++) {
         uint8_t h[512],b[512]; uint64_t pos=start+journal+2*i;
         if ((e=cv_read(dev,pos,h)) || (e=cv_read(dev,pos+1,b))) return e;
         uint32_t target=fs_rd32(h+8);
@@ -262,13 +285,73 @@ int fat_convert_recover(struct blkdev *dev, uint64_t start, uint64_t sectors)
             for (unsigned j=0;j<512;j++)
                 if (j!=450+16*slot && b[j]!=table[j]) return -FS_EIO;
         }
-        if (pass) {
-            if (i+1==count && (e=cv_flush(dev))) return e;
-            if ((e=cv_write(dev,target==UINT32_MAX ? table_lba : start+target,b))) return e;
-        }
+        if (consume && (e=consume(ctx,target,target==UINT32_MAX ? table_lba : pos+1,b))) return e;
         fs_service();
     }
-    return cv_flush(dev);
+    return 1;
+}
+struct cv_replay { struct blkdev *dev; uint64_t start; };
+static int cv_replay_record(void *ctx,uint32_t target,uint64_t source,const uint8_t *b)
+{
+    struct cv_replay *r=ctx;
+    int e=target==0 ? cv_flush(r->dev) : 0;
+    return e ? e : cv_write(r->dev,target==UINT32_MAX ? source : r->start+target,b);
+}
+int fat_convert_recover(struct blkdev *dev, uint64_t start, uint64_t sectors)
+{
+    int e=cv_visit(dev,start,sectors,0,0);
+    if (e<=0) return e;
+    if (!dev->write || !blkdev_durable(dev)) return -FS_EROFS;
+    struct cv_replay r={dev,start};
+    e=cv_visit(dev,start,sectors,cv_replay_record,&r);
+    return e<0 ? e : cv_flush(dev);
+}
+void fat_convert_view_close(struct fat_convert_view *v)
+{
+    if (!v) return;
+    while (v->pages) {
+        struct cv_view_page *p=v->pages; v->pages=p->next; fs_page_free(p);
+    }
+    fs_free(v);
+}
+static int cv_index_record(void *ctx,uint32_t target,uint64_t source,const uint8_t *b)
+{
+    struct fat_convert_view *v=ctx;
+    if (target==UINT32_MAX) return 0; /* partition type, not partition data */
+    struct cv_view_page *p=v->pages;
+    if (!p || p->used==sizeof(p->entries)/sizeof(p->entries[0])) {
+        p=fs_page_alloc(); if (!p) return -FS_ENOMEM;
+        p->used=0; p->next=v->pages; v->pages=p;
+    }
+    unsigned bucket=target%128;
+    struct cv_view_entry *entry=&p->entries[p->used++];
+    *entry=(struct cv_view_entry){v->buckets[bucket],target,(uint32_t)(source-v->start),cv_crc(b,512)};
+    v->buckets[bucket]=entry; /* last redo of a sector wins, as in replay */
+    return 0;
+}
+int fat_convert_view_open(struct blkdev *dev,uint64_t start,uint64_t sectors,struct fat_convert_view **out)
+{
+    if (!out) return -FS_EINVAL;
+    *out=0;
+    struct fat_convert_view *v=fs_alloc(sizeof(*v)); if (!v) return -FS_ENOMEM;
+    memset(v,0,sizeof(*v)); v->dev=dev; v->start=start; v->sectors=sectors;
+    int e=cv_visit(dev,start,sectors,cv_index_record,v);
+    if (e<=0) { fat_convert_view_close(v); return e; }
+    *out=v; return 0;
+}
+int fat_convert_view_read(struct fat_convert_view *v,uint64_t lba,uint32_t count,void *buf)
+{
+    if (!v || !buf || !count || lba>=v->sectors || count>v->sectors-lba) return -FS_EINVAL;
+    uint8_t *b=buf;
+    for (unsigned i=0;i<count;i++,lba++,b+=512) {
+        struct cv_view_entry *entry=v->buckets[lba%128];
+        while (entry && entry->target!=lba) entry=entry->next;
+        /* File reads retain the caller's demand/background priority. */
+        int e=v->dev->read(v->dev,v->start+(entry ? entry->source : lba),1,b);
+        if (e) return e;
+        if (entry && cv_crc(b,512)!=entry->crc) return -FS_EIO;
+    }
+    return 0;
 }
 static int cv_find_table(struct cv_plan *p, uint8_t table[512])
 {

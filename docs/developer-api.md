@@ -4875,7 +4875,45 @@ ciuki_disk_resize; fx-diskresize FAT resize/move
 struct ciuki_disk_recheck
 
 ```c
-#define CIUKI_DISK_SLOTS 4u
+#define CIUKI_DISK_SLOTS 16u
+```
+
+fx-isosata: additive topology query; existing disk-info v1 stays intact.
+
+```c
+#define DISK_GET_PATH 0x440eu
+struct ciuki_disk_path {
+    uint32_t version;
+    uint32_t size;
+    uint32_t controller;
+```
+
+PCI BDF + 1; zero for a legacy task file
+
+```c
+uint32_t hardware;
+```
+
+PCI vendor | device << 16
+
+```c
+uint32_t channel;
+```
+
+controller-local port/channel
+
+```c
+uint32_t unit;
+    uint32_t taskfile;
+    uint32_t control;
+    uint32_t generation;
+    uint32_t install_refused;
+```
+
+unsafe controller/RAID membership
+
+```c
+};
 #define CIUKI_DISK_SECTOR 512u
 #define CIUKI_DISK_IO_MAX 65536u
 #define CIUKI_DISK_LBA28 (1ull << 28)
@@ -21569,7 +21607,7 @@ fx-l10n: Language=en|it, the machine's UI language
 ```c
 SETUP_KEY_COUNT
 };
-enum setup_disk_select { SETUP_DISK_UNSET, SETUP_DISK_ATA0, SETUP_DISK_MATCH, SETUP_DISK_AUTO };
+enum setup_disk_select { SETUP_DISK_UNSET, SETUP_DISK_ATA0, SETUP_DISK_MATCH, SETUP_DISK_AUTO, SETUP_DISK_SLOT_BASE=16 };
 enum setup_net_mode { SETUP_NET_UNSET, SETUP_NET_DHCP, SETUP_NET_STATIC, SETUP_NET_NONE };
 enum setup_clock { SETUP_CLOCK_LOCAL, SETUP_CLOCK_UTC };
 enum setup_restart { SETUP_RESTART_EJECT, SETUP_RESTART_WAIT, SETUP_RESTART_FORCE };
@@ -21801,10 +21839,10 @@ struct setup_inf_disk { uint8_t present, occupied, installed; char model[41], se
 ```
 
 Disk=auto/ata0/model+serial, already_installed (unless Reinstall=yes) and
-the EraseDisk consent, against disks[0..3] (index = ATA slot). 0 or -1.
+the EraseDisk consent, against disks[0..15] (index = ATA slot). 0 or -1.
 
 ```c
-int setup_inf_disk_rules(const struct setup_answers *, const struct setup_inf_disk disks[4],
+int setup_inf_disk_rules(const struct setup_answers *, const struct setup_inf_disk disks[16],
                          const char *release, struct setup_inf_status *);
 ```
 
@@ -21885,7 +21923,7 @@ retryable after reinsert
     SETUP_ERR_DEST_WRITE, SETUP_ERR_DEST_FLUSH, SETUP_ERR_DEST_FULL, SETUP_ERR_DEST_CHANGED,
     SETUP_ERR_LEASE, SETUP_ERR_CONSISTENCY, SETUP_ERR_CANCELLED, SETUP_ERR_MEMORY, SETUP_ERR_INTERNAL };
 struct setup_disk_identity { char model[41], serial[21]; uint64_t sectors; uint8_t table_fingerprint[32]; };
-#define SETUP_TXN_VERSION 2u
+#define SETUP_TXN_VERSION 3u
 #define SETUP_ERASED_MAX 16u
 struct setup_erased_partition {
     uint8_t type;
@@ -21896,7 +21934,7 @@ struct setup_erased_partition {
 struct setup_plan {
 ```
 
-version 2; produced by prepare, shown before confirmation
+version 3; produced by prepare, shown before confirmation
 
 ```c
 uint32_t version;
@@ -21933,6 +21971,12 @@ uint64_t payload_bytes;
 ```
 
 embedded CDMANIFE.JSN SHA-256 (media identity)
+
+```c
+uint32_t destination_disk;
+```
+
+verified ATA slot; BIOS drive is independent
 
 ```c
 };

@@ -1,5 +1,31 @@
 # CiukiOS Setup from CD — plan for the 1.0 Beta distribution
 
+> **fx-isosata amendment (2026-12-14):** the lead's directive
+> `docs/directives/fx-isosata.md` supersedes this plan's disk-0-only limits.
+> Setup enumerates all 16 driven ATA slots. The wizard selects a destination;
+> `Disk=ata0` remains supported and `Disk=ata1` through `Disk=ata15` select an
+> explicit slot. `Disk=auto` requires exactly one present disk; model/serial
+> selection requires exactly one match across all slots. The prepared plan
+> (interface version 3) appends `destination_disk`. Controller BDF/hardware,
+> controller-local channel, unit, taskfile, media generation, IDENTIFY strings,
+> capacity and table fingerprint are checked under the exclusive lease before
+> partitioning. Identity is checked again for later destructive steps, and the
+> transport re-reads IDENTIFY under its write lock. Existing P1/P2/P5 ordering,
+> read-back verification, barriers and final-MBR publication stay in force.
+> The fresh MBR signature, FAT volume ID and partition extent join this verified
+> destination to the boot loader's v4 handoff; the kernel binds C: by a unique
+> match, independently of BIOS drive and ATA slot numbers. The old-loader path
+> remains compatible. Research and host evidence: `docs/validation/fx-isosata.md`.
+>
+> Round 2: Setup mounts committed FAT conversions through a validated,
+> read-only redo view. Unselected disks receive no replay writes. On the
+> selected disk, acquisition detaches the view; after libdisk verifies the
+> original table fingerprint, the first authorized raw write completes the
+> existing physical replay under the lease before writing any new layout.
+> Guarded flushes reread live IDENTIFY just as data writes do. Boot binding
+> reads the same committed BPB as the loader, including an interrupted
+> conversion whose physical locator has bytes-per-sector set to zero.
+
 Status: plan approved by the owner on 2026-10-21 (dev diary 2026-10-21-06), then
 reworked on 2026-10-21 after the Codex plan review (`build/f9-plan-review.md`,
 15 findings, verdict rework) under the lead's fourteen binding decisions in

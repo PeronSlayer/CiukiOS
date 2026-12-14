@@ -127,6 +127,12 @@ static void test_bootinfo(void)
     uint8_t *v2=malloc(CIUKI_BOOT_INFO_V2_SIZE);
     CHECK(v2!=0);memcpy(v2,&bi,CIUKI_BOOT_INFO_V2_SIZE);
     CHECK(bootinfo_validate((const struct ciuki_boot_info *)v2,&why)==0);free(v2);
+    good_info(&bi);bi.version=3;bi.size=CIUKI_BOOT_INFO_V3_SIZE;
+    uint8_t *v3=malloc(CIUKI_BOOT_INFO_V3_SIZE);
+    CHECK(v3!=0);memcpy(v3,&bi,CIUKI_BOOT_INFO_V3_SIZE);
+    CHECK(bootinfo_validate((const struct ciuki_boot_info *)v3,&why)==0);free(v3);
+    _Static_assert(CIUKI_BOOT_INFO_VER==4 && CIUKI_BOOT_INFO_SIZE==0x1964,"boot v4 extent");
+    _Static_assert(CBI_DISK_ID_TAG==0x44494243,"boot volume identity tag");
     NEG(bi.display.tag = 0, "display_tag_size");
     NEG(bi.display.size--, "display_tag_size");
     NEG(bi.display.mode_count = CBI_DISPLAY_MAX+1, "display_count");
@@ -155,7 +161,7 @@ static void test_bootinfo(void)
     CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_duplicate"));
     bi.display.modes[1].id = 0x111; bi.display.modes[1].pitch = 1279;
     CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_mode"));
-    NEG(bi.version = 4, "version");
+    NEG(bi.version = 5, "version");
     NEG(bi.edid_blocks=CBI_EDID_BLOCKS+1,"monitor_handoff");
     NEG(bi.edid_port=4,"monitor_handoff");
     NEG(bi.panel_width=1024,"monitor_handoff");
@@ -170,7 +176,7 @@ static void test_bootinfo(void)
     for (unsigned version = 1; version <= CIUKI_BOOT_INFO_VER; version++)
         for (unsigned state = CBI_UART_UNKNOWN; state <= CBI_UART_BUDGET; state++) {
             good_info(&bi); bi.version = version;
-            bi.size = version == 1 ? CIUKI_BOOT_INFO_V1_SIZE : version==2 ? CIUKI_BOOT_INFO_V2_SIZE : CIUKI_BOOT_INFO_SIZE;
+            bi.size = version == 1 ? CIUKI_BOOT_INFO_V1_SIZE : version==2 ? CIUKI_BOOT_INFO_V2_SIZE : version==3 ? CIUKI_BOOT_INFO_V3_SIZE : CIUKI_BOOT_INFO_SIZE;
             if (version==2) bi.display.size=596;
             bi.uart_state = state;
             CHECK(bootinfo_validate(&bi, &why) == 0);

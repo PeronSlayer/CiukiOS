@@ -125,7 +125,6 @@ fatal:
 ; BIOS scratch/data are part of the reclaimable loader extent.
 align 16, db 0
 boot_info times CIUKI_BOOT_INFO_SIZE db 0
-mode_buffer times 256 db 0
 align 8, db 0
 gdt:
     dq 0
@@ -212,6 +211,11 @@ mode_palette equ raw_map
 %error ELF program headers must fit the raw E820 scratch
 %endif
 mode_list resw 512
+; fx-isosata: both mode_query (256 bytes) and display_panel_read (32 bytes)
+; clear every byte they consume before calling firmware. This scratch fits
+; the already reserved real-mode segment; loader_end and every limit stay put.
+alignb 4
+mode_buffer resb 256
 loader_segment_end:
 %if loader_segment_end-mode_scores > 40960
 %error Converter buffers must fit the loader segment

@@ -181,6 +181,12 @@ static void test_chip_errata(enum ata_family family)
     CHECK(!chip_model.writes);registry_init();
     printf("ATA chipset family=%u revision/firmware/errata refusals: PASS\n",family);
 }
+/* Keep the ATA resource gate independent of the native owner's mapping
+ * tests: even a wider reported inventory must not reject the whole HBA. */
+static bool wide_sata_test;
+bool sata_native_match(const struct pci_func *p)
+{return wide_sata_test && p && p->vendor==0x15ad && p->device==0x07e0;}
+unsigned sata_native_channels(const struct pci_func *p) {(void)p;return 30;}
 static void test_chip_resources(void)
 {
     struct pci_func p={.vendor=0x1106,.device=0x0571,.class_code=1,.subclass=1,.prog_if=0x85,.command=1,
@@ -204,6 +210,14 @@ static void test_chip_resources(void)
     pci[0].command=1;ata_test_route=true;CHECK(!ata_bind_resources(&f.channel,0)&&f.channel.native_irq&&f.channel.base==0xd000);
     npci=2;pci[1]=pci[0];CHECK(ata_bind_resources(&f.channel,0)==-FS_EBUSY);
     CHECK(!f.writes);registry_init();
+    npci=1;pci[0]=(struct pci_func){.vendor=0x15ad,.device=0x07e0,.class_code=1,.subclass=6,.prog_if=1};
+    wide_sata_test=true;
+    for(unsigned i=2;i<ATA_CHANNELS;i++) {
+        fresh(&f,false);CHECK(!ata_bind_resources(&f.channel,i));
+        CHECK(f.channel.pci==&pci[0] && f.channel.chipset.channel==i-2 && !f.writes);
+    }
+    wide_sata_test=false;npci=0;
+    puts("ATA wide SATA resource gate: available channels bind without rejecting the controller: PASS");
     puts("ATA native/mixed/legacy BAR, alias, decode, route, ambiguity, ICH3 resource matrix: PASS");
 }
 static void test_chip_layouts(enum ata_family family)

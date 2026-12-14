@@ -1590,16 +1590,16 @@ static void test_com_nodes(void)
 {
     /* Check all eight possible COM and LPT ports, including absent ones,
      * against all ATA slots and the fixed devices using the production stat
-     * path: fixed 1..7 (fx-idlework2: session 7), COM 16..23, LPT 24..31, ATA 32..35. */
-    uint32_t numbers[7+4+CIUKI_COM_MAX+CIUKI_LPT_MAX]; unsigned count=0;
+     * path: fixed 1..7 (fx-idlework2: session 7), COM 16..23, LPT 24..31, ATA 32..47. */
+    uint32_t numbers[7+CIUKI_DISK_SLOTS+CIUKI_COM_MAX+CIUKI_LPT_MAX]; unsigned count=0;
     struct px_node *fixed[]={space->null,space->console,space->audio,space->mixer,space->net,space->media,space->session};
     struct ciuki_stat device_stat;
     for (unsigned i=0;i<7;i++) {
         CHECK(!locked_stat(fixed[i],&device_stat) && device_stat.st_rdev==i+1);
         numbers[count++]=device_stat.st_rdev;
     }
-    for (unsigned i=0;i<4;i++) {
-        char name[]="/dev/ata0"; name[8]+=(char)i;
+    for (unsigned i=0;i<CIUKI_DISK_SLOTS;i++) {
+        char name[16]; ksnprintf(name,sizeof(name),"/dev/ata%u",i);
         struct px_path disk_path;
         CHECK(!resolve_path(name,&disk_path) && disk_path.node==space->disks[i]);
         CHECK(!locked_stat(disk_path.node,&device_stat) && device_stat.st_rdev==32+i);
@@ -1641,12 +1641,14 @@ static void test_com_nodes(void)
     int dir=file_open(client,"/dev",O_RDONLY|O_DIRECTORY,0); CHECK(dir>=0);
     struct ciuki_dirent entry;
     const char *names[]={".","..","null","console","audio","mixer","net","media","session",
-                         "ata0","ata1","ata2","ata3","com1","com2","dri"};
+                         "ata0","ata1","ata2","ata3","ata4","ata5","ata6","ata7",
+                         "ata8","ata9","ata10","ata11","ata12","ata13","ata14","ata15",
+                         "com1","com2","dri"};
     for (unsigned pass=0;pass<2;pass++) {
         for (unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++) {
             CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
             CHECK(!strcmp(entry.d_name,names[i]) && entry.d_off==(int64_t)i+1);
-            CHECK(entry.d_type==(i<2 || i==15 ? DT_DIR : DT_CHR));
+            CHECK(entry.d_type==(i<2 || i==sizeof(names)/sizeof(names[0])-1 ? DT_DIR : DT_CHR));
         }
         uint64_t end=file_fd(client,dir)->position;
         CHECK(!locked_dents(file_fd(client,dir),&entry) && file_fd(client,dir)->position==end);
@@ -1656,16 +1658,16 @@ static void test_com_nodes(void)
     /* Sparse/unlinked ports must be skipped without dereferencing NULL or
      * disturbing the fixed-device and ATA prefix. Restore the fixture. */
     space->com[0]->linked=false;
-    file_fd(client,dir)->position=13;   /* fx-idlework2: one more fixed node (session) */
+    file_fd(client,dir)->position=9+CIUKI_DISK_SLOTS;
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
-    CHECK(!strcmp(entry.d_name,"com2") && entry.d_off==14);
+    CHECK(!strcmp(entry.d_name,"com2") && entry.d_off==10+CIUKI_DISK_SLOTS);
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry) && !strcmp(entry.d_name,"dri"));
     CHECK(!locked_dents(file_fd(client,dir),&entry));
     space->com[0]->linked=true;
     struct px_node *first=space->com[0]; space->com[0]=0;
-    file_fd(client,dir)->position=13;   /* fx-idlework2: one more fixed node (session) */
+    file_fd(client,dir)->position=9+CIUKI_DISK_SLOTS;
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
-    CHECK(!strcmp(entry.d_name,"com2") && entry.d_off==14);
+    CHECK(!strcmp(entry.d_name,"com2") && entry.d_off==10+CIUKI_DISK_SLOTS);
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry) && !strcmp(entry.d_name,"dri"));
     CHECK(!locked_dents(file_fd(client,dir),&entry));
     space->com[0]=first;
@@ -1726,10 +1728,12 @@ static void test_lpt_nodes(void)
     while (locked_dents(file_fd(client,dir),&entry)>0)
         if (!strcmp(entry.d_name,"lpt2")) { CHECK(entry.d_type==DT_CHR); seen++; }
     CHECK(seen==1);
-    /* Combined order: fixed nodes, ata0..3, linked COM, then linked LPT.
+    /* Combined order: fixed nodes, ata0..15, linked COM, then linked LPT.
      * LPT slot 0 is a hole (only lpt2 is discovered); rewind reproduces it. */
     const char *names[]={".","..","null","console","audio","mixer","net","media","session",
-                         "ata0","ata1","ata2","ata3","com1","com2","lpt2","dri"};
+                         "ata0","ata1","ata2","ata3","ata4","ata5","ata6","ata7",
+                         "ata8","ata9","ata10","ata11","ata12","ata13","ata14","ata15",
+                         "com1","com2","lpt2","dri"};
     CHECK(!space->lpt[0] && space->lpt[1]);
     for (unsigned pass=0;pass<2;pass++) {
         int64_t pos; CHECK(!locked_seek(file_fd(client,dir),0,SEEK_SET,&pos) && !pos);
@@ -1742,9 +1746,9 @@ static void test_lpt_nodes(void)
     }
     /* An unlinked COM port shifts the LPT entry down without a NULL access. */
     space->com[1]->linked=false;
-    file_fd(client,dir)->position=14;   /* fx-idlework2: one more fixed node (session) */
+    file_fd(client,dir)->position=10+CIUKI_DISK_SLOTS;
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
-    CHECK(!strcmp(entry.d_name,"lpt2") && entry.d_off==15);
+    CHECK(!strcmp(entry.d_name,"lpt2") && entry.d_off==11+CIUKI_DISK_SLOTS);
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry) && !strcmp(entry.d_name,"dri"));
     CHECK(!locked_dents(file_fd(client,dir),&entry));
     space->com[1]->linked=true;

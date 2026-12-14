@@ -1,6 +1,6 @@
 /* f9-02 raw whole-disk access and the destination-disk lease, the kernel
  * half of docs/design/cd-setup-plan.md 5.3 (lead decisions D5, D7). The
- * device nodes /dev/ata0..3 (drivers/disk_dev.c) only copy records: every
+ * device nodes /dev/ata0..15 (drivers/disk_dev.c) only copy records: every
  * decision is here, so the host suite runs it against file-backed disks.
  *
  * Authority (sec-k04): geometry/state are public. Raw reads require an
@@ -40,13 +40,9 @@ _Static_assert(CIUKI_FAT_RO_REQUEST == FAT_RO_REQUEST && CIUKI_FAT_RO_DURABILITY
                CIUKI_FAT_RO_COPIES == FAT_RO_COPIES && CIUKI_FAT_RO_CORRUPT == FAT_RO_CORRUPT &&
                CIUKI_FAT_RO_LOST == FAT_RO_LOST && CIUKI_FAT_RO_WRITE_ERROR == FAT_RO_WRITE_ERROR &&
                CIUKI_FAT_RO_ACTIVE_ONLY == FAT_RO_ACTIVE_ONLY, "FAT read-only reasons ABI");
-/* The kernel tracks every ATA slot (STORAGE_DISKS, add-in PATA channels
- * included); the raw-node ABI publishes slots 0..3 as /dev/ata0..3
- * (posixpath.c), so a node's slot always indexes raw[]. Slots 0..3 are
- * channels 0 and 1, the on-board controller: add-in Promise/HighPoint
- * channels start at index 2 (ata.c ata_bind_resources) and only they carry
- * RAID members, so f1-123's Setup gate (ata_setup_install_allowed: no
- * add-in disk, no RAID member) holds for every raw node. */
+/* Every driven ATA slot has a raw node. The topology query carries the
+ * controller's installation refusal (unsupported path or RAID member),
+ * independent of its position in enumeration. */
 _Static_assert(STORAGE_DISKS >= CIUKI_DISK_SLOTS, "raw disk slots");
 _Static_assert(STORAGE_LEASE_PHASE == sizeof(((struct ciuki_disk_lease *)0)->phase), "lease phase text");
 _Static_assert(STORAGE_LEASE_REASON == sizeof(((struct ciuki_disk_lease *)0)->reason), "lease reason text");
@@ -87,7 +83,8 @@ static void record(unsigned disk, uint32_t pid, const char *state, const char *r
 static bool system_disk(const struct storage *s, unsigned disk)
 {
     const struct blkdev *dev=s->raw[disk].dev;
-    return (!s->setup_mode && (!disk || (dev && dev==s->raw[0].dev))) ||
+    return (!s->setup_mode && (disk==s->system_disk ||
+        (s->system_disk<STORAGE_DISKS && dev && dev==s->raw[s->system_disk].dev))) ||
         (s->volumes[2].present && !s->volumes[2].optical &&
          (s->volumes[2].disk==disk || (dev && dev==s->volumes[2].part.parent)));
 }
@@ -183,7 +180,7 @@ static const char *busy_locked(struct storage *s, unsigned disk)
     struct storage_disk *r = &s->raw[disk];
     const char *lease_busy=disk_lease_busy_locked(s,r->dev);
     if (lease_busy) return lease_busy;
-    if (disk == 0 && s == storage_get() && blackbox_available && blackbox_available()) return "disk_log";
+    if (disk == s->system_disk && s == storage_get() && blackbox_available && blackbox_available()) return "disk_log";
     /* The most specific dependency is reported; any of them is EBUSY. */
     for (unsigned d = 2; d < 26; d++) {
         struct storage_volume *v = &s->volumes[d];
@@ -230,6 +227,7 @@ static int detach_locked(struct storage *s, unsigned disk)
         cache_invalidate(&s->cache, &v->io, true);
         s->vfs.drive_flags[d] = 0;
         v->fat.mounted = false; v->present = false;
+        fat_convert_view_close(v->conversion); v->conversion=0;
     }
     for (unsigned i = 0; i < STORAGE_NTFS; i++) {
         struct storage_ntfs *n = &s->ntfs[i];
@@ -257,6 +255,7 @@ static int acquire_locked(struct storage *s, unsigned disk, const struct storage
         text(r->lease.reason,sizeof(r->lease.reason),lease_busy);
         record(disk,c->pid,"refused",lease_busy);return -EBUSY;
     }
+    if(!editor && (r->install_refused || r->dev->quarantined))return -EOPNOTSUPP;
     /* A mount already preparing without the namespace lock must finish
      * before an editor can validate any extent on this device. */
     for (unsigned n=0;n<STORAGE_NTFS;n++)
@@ -299,9 +298,11 @@ static int acquire_locked(struct storage *s, unsigned disk, const struct storage
         record(disk, c->pid, "refused", "detach");
         return abi_error(e);
     }
+    r->dev->identity_guard=true;
     r->lease.partition_tool=editor;
     r->lease.state = CIUKI_DISK_LEASE_HELD; r->lease.holder = c->pid; r->lease.generation++;
     r->lease.drive = 0; r->lease.reasons = 0;
+    r->lease.recovery_pending=true;
     text(r->lease.phase, sizeof(r->lease.phase), "");
     text(r->lease.reason, sizeof(r->lease.reason), "acquire");
     record(disk, c->pid, "held", "acquire");
@@ -323,6 +324,7 @@ static int release_locked(struct storage *s, unsigned disk, const struct storage
     /* The published volume stays mounted; nobody may write it afterwards
      * (storage_disk_write_denied). Its accepted writes become durable now. */
     e = commit_published(s, disk);
+    if(!published(s,disk))r->dev->identity_guard=false;
     r->lease.state = CIUKI_DISK_LEASE_RELEASED;
     r->lease.formatted=false;
     text(r->lease.reason, sizeof(r->lease.reason), e ? "release_commit_error" : "release");
@@ -453,9 +455,10 @@ int storage_disk_control(struct storage *s, unsigned disk, const struct storage_
                          uint32_t op, void *record_in, uint32_t size)
 {
     if (!s || !s->ready || disk >= STORAGE_DISKS) return -ENXIO;
-    if (op < DISK_GET_INFO || op > DISK_PARTITION_RESIZE) return -ENOTTY;
+    if (op < DISK_GET_INFO || op > DISK_GET_PATH) return -ENOTTY;
     if (!record_in) return -EINVAL;
-    uint32_t want = op == DISK_GET_INFO || op == DISK_LEASE_ACQUIRE || op == DISK_PARTITION_ACQUIRE ? sizeof(struct ciuki_disk_info) :
+    uint32_t want = op == DISK_GET_PATH ? sizeof(struct ciuki_disk_path) :
+        op == DISK_GET_INFO || op == DISK_LEASE_ACQUIRE || op == DISK_PARTITION_ACQUIRE ? sizeof(struct ciuki_disk_info) :
         op == DISK_LEASE_RELEASE || op == DISK_FLUSH ? sizeof(struct ciuki_disk_request) :
         op == DISK_RECHECK ? sizeof(struct ciuki_disk_recheck) :
         op == DISK_PARTITION_FORMAT || op == DISK_PARTITION_INFO ? sizeof(struct ciuki_disk_format) :
@@ -480,6 +483,14 @@ int storage_disk_control(struct storage *s, unsigned disk, const struct storage_
     struct storage_disk *r = &s->raw[disk];
     int e = r->dev ? 0 : -ENXIO;
     if (!e) switch (op) {
+    case DISK_GET_PATH: {
+        struct ciuki_disk_path *p=record_in;
+        *p=(struct ciuki_disk_path){ .version=CIUKI_DISK_VERSION,.size=sizeof(*p),
+            .controller=r->controller,.hardware=r->hardware,.channel=r->channel,.unit=r->unit,
+            .taskfile=r->taskfile,.control=r->control,.generation=r->dev->media_generation,
+            .install_refused=r->install_refused || r->dev->quarantined };
+        break;
+    }
     case DISK_GET_INFO: info_locked(s, disk, record_in); break;
     case DISK_LEASE_STATE: lease_locked(s, disk, record_in); break;
     case DISK_LEASE_ACQUIRE: e = acquire_locked(s, disk, c, record_in, false); break;
@@ -508,6 +519,22 @@ int storage_disk_control(struct storage *s, unsigned disk, const struct storage_
     return e;
 }
 
+/* First raw write follows libdisk's post-lease identity/table verification.
+ * Finish conversion before that write can replace the partition table. */
+static int recover_selected(struct blkdev *dev)
+{
+    struct partition_table *parts=fs_alloc(sizeof(*parts));
+    if (!parts) return -FS_ENOMEM;
+    int e=partition_scan(dev,parts);
+    if (e==-FS_EINVAL) e=0; /* blank or whole-volume media */
+    for (unsigned i=0;!e && i<parts->count;i++) {
+        const struct partition *p=&parts->entries[i];
+        if (p->type==4 || p->type==6 || p->type==0x0e || p->type==0x0b || p->type==0x0c)
+            e=fat_convert_recover(dev,p->start,p->count);
+    }
+    fs_free(parts);return e;
+}
+
 int storage_disk_io(struct storage *s, unsigned disk, const struct storage_caller *c, bool write,
                     uint64_t offset, void *buffer, uint32_t bytes)
 {
@@ -532,6 +559,8 @@ int storage_disk_io(struct storage *s, unsigned disk, const struct storage_calle
         if (v && lba < v->part.start + v->io.capacity && v->part.start < lba + count) e = -EBUSY;
         else if (!blkdev_durable(dev)) e = -EROFS;
     }
+    bool recovery=write && !editor && r->lease.recovery_pending;
+    if (!e && recovery && r->lease.io_active) e=-EBUSY;
     if (!e) r->lease.io_active++;
     if (!e && metadata) {
         e=editor_table_io(s,disk,write,lba,buffer);
@@ -542,7 +571,11 @@ int storage_disk_io(struct storage *s, unsigned disk, const struct storage_calle
     }
     vfs_unlock(&s->vfs);
     if (e) return e;
-    e = write ? dev->write(dev, lba, count, buffer) : dev->read(dev, lba, count, buffer);
+    if (recovery) e=recover_selected(dev);
+    if (!e && recovery) {
+        vfs_lock(&s->vfs,0);r->lease.recovery_pending=false;vfs_unlock(&s->vfs);
+    }
+    if (!e) e = write ? dev->write(dev, lba, count, buffer) : dev->read(dev, lba, count, buffer);
     vfs_lock(&s->vfs, 0);
     r->lease.io_active--;
     if (!e) { if (write) r->lease.writes += count; else r->lease.reads += count; }

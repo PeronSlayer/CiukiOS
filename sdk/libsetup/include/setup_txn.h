@@ -21,7 +21,7 @@ enum setup_error_class { SETUP_ERR_NONE, SETUP_ERR_SOURCE_READ /* retryable */,
     SETUP_ERR_DEST_WRITE, SETUP_ERR_DEST_FLUSH, SETUP_ERR_DEST_FULL, SETUP_ERR_DEST_CHANGED,
     SETUP_ERR_LEASE, SETUP_ERR_CONSISTENCY, SETUP_ERR_CANCELLED, SETUP_ERR_MEMORY, SETUP_ERR_INTERNAL };
 struct setup_disk_identity { char model[41], serial[21]; uint64_t sectors; uint8_t table_fingerprint[32]; };
-#define SETUP_TXN_VERSION 2u
+#define SETUP_TXN_VERSION 3u
 #define SETUP_ERASED_MAX 16u
 struct setup_erased_partition {
     uint8_t type;
@@ -29,7 +29,7 @@ struct setup_erased_partition {
     uint64_t count;
     char label[12];
 };
-struct setup_plan { /* version 2; produced by prepare, shown before confirmation */
+struct setup_plan { /* version 3; produced by prepare, shown before confirmation */
     uint32_t version;
     struct setup_disk_identity disk;
     unsigned erased_partitions; /* represented prefix */
@@ -46,6 +46,7 @@ struct setup_plan { /* version 2; produced by prepare, shown before confirmation
     struct setup_answers answers;
     char source_image_sha[65];
     char source_iso_sha[65]; /* embedded CDMANIFE.JSN SHA-256 (media identity) */
+    uint32_t destination_disk; /* verified ATA slot; BIOS drive is independent */
 };
 struct setup_progress { enum setup_phase phase; const char *step; uint64_t bytes_done, bytes_total; uint32_t files_done, files_total; uint32_t elapsed_ms, eta_ms, throughput_kbps; };
 struct setup_error { enum setup_error_class cls; int err; enum setup_phase phase; char path[260]; uint64_t lba, count; unsigned attempt; bool retryable; };

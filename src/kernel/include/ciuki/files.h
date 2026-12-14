@@ -90,7 +90,7 @@ struct px_namespace {
     struct px_node *dri, *drm; /* shared /dev/dri/card0 control endpoint */
     struct px_node *com[CIUKI_COM_MAX];
     struct px_node *lpt[CIUKI_LPT_MAX];
-    struct px_node *disks[CIUKI_DISK_SLOTS]; /* f9-02 /dev/ata0..3; node->drive is the ATA slot */
+    struct px_node *disks[CIUKI_DISK_SLOTS]; /* f9-02 /dev/ata0..15; node->drive is the ATA slot */
     struct file_description *descriptions;
     uint64_t next_ino;
     uint64_t share_clock; /* fx-chainwalk round 2: recency of shared runs */

@@ -372,11 +372,18 @@ int setup_txn_prepare(const struct setup_answers *a,struct setup_plan *out)
     int e=T.io->preflight(T.io->ctx,a); if(e)return fail(SETUP_ERR_INTERNAL,e,"platform preflight",0,0,0);
     struct disk_list *disks=&inventory;
     e=disk_enumerate(disks); if(e)return disk_result(e,NULL);
-    struct disk_entry *d=&disks->disk[0];
-    if(a->disk<SETUP_DISK_ATA0 || a->disk>SETUP_DISK_AUTO || !d->present ||
-        (a->disk==SETUP_DISK_MATCH && (strcmp(d->id.model,a->disk_model) || strcmp(d->id.serial,a->disk_serial))))
-        return fail(SETUP_ERR_DEST_CHANGED,ENODEV,"ata0",0,0,0);
-    if(a->disk==SETUP_DISK_AUTO)for(unsigned i=1;i<DISK_SLOTS;i++)if(disks->disk[i].present)return fail(SETUP_ERR_DEST_CHANGED,EBUSY,"ambiguous disk",0,0,0);
+    unsigned selected=DISK_SLOTS, matches=0;
+    for(unsigned i=0;i<DISK_SLOTS;i++)if(disks->disk[i].present) {
+        const struct disk_entry *candidate=&disks->disk[i];
+        bool match=a->disk==SETUP_DISK_AUTO || (a->disk==SETUP_DISK_ATA0 && i==0) ||
+            (a->disk>=SETUP_DISK_SLOT_BASE && a->disk<SETUP_DISK_SLOT_BASE+DISK_SLOTS &&
+             i==(unsigned)a->disk-SETUP_DISK_SLOT_BASE) ||
+            (a->disk==SETUP_DISK_MATCH && (!a->disk_model[0] || !strcmp(candidate->id.model,a->disk_model)) &&
+             (!a->disk_serial[0] || !strcmp(candidate->id.serial,a->disk_serial)));
+        if(match) { selected=i; matches++; }
+    }
+    if(matches!=1)return fail(SETUP_ERR_DEST_CHANGED,matches ? EBUSY : ENODEV,"destination disk",0,0,0);
+    struct disk_entry *d=&disks->disk[selected];
     if((d->table_present || d->partitions || d->volumes) && !a->erase_disk)return fail(SETUP_ERR_INTERNAL,EPERM,"EraseDisk",0,0,0);
     e=identities(false); if(e)return fail(source_class(e),e,ST_MANIFEST,0,0,0);
     e=st_manifest_read(T.io,&T.manifest,NULL,NULL,NULL); if(e)return fail(manifest_class(e),e,ST_MANIFEST,0,0,0);
@@ -407,11 +414,12 @@ int setup_txn_prepare(const struct setup_answers *a,struct setup_plan *out)
     disk_payload_add_file(&payload,4096); disk_payload_add_file(&payload,SETUP_LOG_BYTES);
     disk_payload_add_file(&payload,a->hardware_report_length); disk_payload_add_file(&payload,127);
     disk_payload_add_file(&payload,65536); payload.directories+=4;
-    e=disk_plan_whole(0,&payload,&T.disk);
+    e=disk_plan_whole(selected,&payload,&T.disk);
     struct setup_plan *p=&T.plan;
     memcpy(p->disk.model,T.disk.id.model,sizeof(p->disk.model)); memcpy(p->disk.serial,T.disk.id.serial,sizeof(p->disk.serial));
     p->disk.sectors=T.disk.id.sectors; memcpy(p->disk.table_fingerprint,T.disk.id.table_fingerprint,32);
     p->partition_start=T.disk.geo.part_start; p->partition_count=T.disk.geo.part_sectors;
+    p->destination_disk=selected;
     p->version=SETUP_TXN_VERSION; p->payload_bytes=payload.bytes;
     p->required_bytes=T.disk.required_bytes; p->overhead_bytes=T.disk.overhead_bytes;
     p->reserve_bytes=T.disk.reserve_bytes; p->free_after_bytes=T.disk.free_after_bytes;
@@ -491,7 +499,7 @@ static int provision(const struct setup_answers *a)
     if(!e) { int m=T.io->mkdir(T.io->ctx,T.dest,profiles); if(m && m!=-EEXIST)e=destination(m,profiles,false); }
     if(!e)e=write_file(seed,a->account_seed,(unsigned)a->account_seed_length);
     if(!e)e=write_file(bootstrap,state,CIUKI_PROVISION_STATE_BYTES);
-    if(!e)e=disk_result(disk_flush(0),NULL);
+    if(!e)e=disk_result(disk_flush(T.disk.disk),NULL);
     if(!e)e=read_back(seed,a->account_seed,(unsigned)a->account_seed_length);
     if(!e)e=read_back(bootstrap,state,CIUKI_PROVISION_STATE_BYTES);
     if(!e)event("accounts staged origin=setup records=3",NULL);
@@ -504,7 +512,7 @@ static int marker(const char *name)
     int n=snprintf(text,sizeof(text),"phase=%s\nrelease=%s\ndisk_signature=%08x\nfirstboot=pending\ndone=%u\n",
         name,T.plan.source_image_sha,T.disk.disk_signature,T.progress.files_done);
     int e=write_file(st_install_path(T.manifest.image_layout,"SYSTEM/SETUP.STATE"),text,(unsigned)n);
-    return e ? e : disk_result(disk_flush(0),NULL);
+    return e ? e : disk_result(disk_flush(T.disk.disk),NULL);
 }
 static int copy_record(void *ctx,const struct st_record *f)
 {
@@ -576,7 +584,7 @@ static int verify_record(void *ctx,const struct st_record *f)
         uint64_t first=T.disk.geo.part_start+T.disk.geo.data_sector;
         uint64_t end=first+(uint64_t)T.disk.geo.clusters*DISK_SPC;
         if(lba<first || lba>end-DISK_SPC || (lba-first)%DISK_SPC)return fail(SETUP_ERR_CONSISTENCY,EINVAL,p,lba,8,0);
-        r=disk_read_raw(0,lba,DISK_SPC,buffer); if(r)return disk_result(r,p);
+        r=disk_read_raw(T.disk.disk,lba,DISK_SPC,buffer); if(r)return disk_result(r,p);
         unsigned n=left<4096 ? (unsigned)left : 4096;
         disk_sha256_update(&s,buffer,n); left-=n; progress(p);
     }
@@ -693,7 +701,7 @@ int setup_txn_execute(const struct setup_plan *plan,const struct setup_callbacks
         phase(SETUP_PHASE_COPY); T.progress.files_total=T.files; T.progress.bytes_total=T.copy_bytes;
         e=walk(copy_record);
         if(!e)e=walk(finish_directory);
-        if(!e)e=disk_result(disk_flush(0),NULL);
+        if(!e)e=disk_result(disk_flush(T.disk.disk),NULL);
         if(!e)e=walk(verify_record);
         if(!e)e=marker("copy");
     }
@@ -726,7 +734,7 @@ int setup_txn_execute(const struct setup_plan *plan,const struct setup_callbacks
     free(loader);
     /* Never write a failure marker after publication: libdisk may have
      * already sealed the volume. Retain the previous durable phase marker. */
-    int release=disk_release(0);
+    int release=disk_release(T.disk.disk);
     free(native_marker);
     st_native_install_layout(0,0);
     if(!e && release)e=disk_result(release,NULL);

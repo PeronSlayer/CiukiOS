@@ -941,6 +941,21 @@ never requires extension bytes. Unknown versions/tags/sizes are refused.
 OEM strings and the bounded mode inventory are copied values, never live
 firmware pointers. This amendment supersedes the earlier version-1-only check.
 
+### fx-isosata amendment: boot disk identity (2026-12-14)
+
+The current loader emits version 4, size `0x1964`. Versions 1, 2 and 3
+(`0x1954`) remain accepted with their original extents. The v3 prefix stays
+unchanged. Four little-endian dwords are appended: `disk_id_tag` at `0x1954`
+(`CBID`, `0x44494243`), `disk_signature` at `0x1958` (MBR offset 440),
+`volume_id` at `0x195C` (BPB offset 67 for FAT32, 39 for FAT16), and `partition_count` at
+`0x1960` (MBR first primary count). Existing `partition_lba` supplies the
+start. The loader reads these through the incoming BIOS DL after resize
+replay, so a BIOS boot-order change cannot turn them into an ATA slot.
+The kernel resolves one unique matching disk/extent before mounting or
+starting disk services. Missing or duplicate identity leaves C: unbound;
+it never falls back to slot 0 for a v4 identity. Older loaders retain the
+existing slot-0 policy. See `docs/validation/fx-isosata.md` for sources.
+
 ### fx-edid amendment: bootinfo version 3 (2026-11-13)
 
 The v1 prefix remains frozen. The current loader emits version 3, size

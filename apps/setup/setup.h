@@ -63,6 +63,7 @@ struct st_disk {
     uint8_t fingerprint[32];
     unsigned part_count; struct st_part parts[ST_PARTS];
     uint8_t occupied;                     /* any partition or filesystem, including an unpartitioned volume */
+    uint32_t controller, hardware, channel;
     uint8_t installable; char refusal[64]; /* libdisk's reason when not installable */
     uint8_t install; char release[65];    /* SETUP.STATE on its first volume */
 };
@@ -108,7 +109,7 @@ struct st_host {
     int (*reboot)(void *);
     int (*power_off)(void *);
     int (*power_status)(void *, struct ciuki_power_status *);            /* call 73 STATUS, read-only */
-    char (*dest_letter)(void *);                                          /* published destination */
+    char (*dest_letter)(void *, unsigned disk);                                          /* published destination */
     const uint32_t *portrait;                                             /* 256x256 XRGB or NULL */
     /* sec-user-02: kernel entropy (all bytes or -errno, never a fallback) for
      * password salts, and the protected /System/Security store of an
@@ -204,7 +205,8 @@ struct st_app {
     unsigned fb_w, fb_h, fb_bpp; int fb_ok;
     struct ciuki_net_state net; int net_ok;
     uint64_t mem_kib; int mem_ok;
-    struct st_disk disks[4]; int disk_count;
+    struct st_disk disks[16]; int disk_count;
+    unsigned selected_disk;
     struct st_volume volumes[26]; int volume_count;
     struct st_cd cd; int cd_ok;
     struct st_size sizes[SETUP_COMP_COUNT]; int sizes_ok;
@@ -278,6 +280,7 @@ enum {
     ST_ID_LANG_EN = 90, ST_ID_LANG_IT,     /* fx-l10n: the Welcome page language choice */
     ST_ID_RECOVERY = 92, ST_ID_RECOVERY_RUN, /* fx-bc-st2: System Recovery */
     ST_ID_RECOVERY_SET = 110,              /* + set index (4) */
+    ST_ID_DISK_PREV = 120, ST_ID_DISK_NEXT,
     ST_ID_RECOVERY_TARGET = 114,           /* + installation index (4) */
     ST_ID_UPLOAD = 118, ST_ID_UPLOAD_DESCRIPTION,
     ST_DLG_EXIT = 100, ST_DLG_HELP, ST_DLG_ERROR, ST_DLG_CANCEL, ST_DLG_MESSAGE, ST_DLG_PREPARE, ST_DLG_SHUTDOWN,
@@ -302,6 +305,7 @@ void st_components_defaults(struct st_app *);
 void st_inventory(struct st_app *);
 void st_hw_evaluate(struct st_app *);
 const char *st_stop_code(enum st_stop);
+const struct st_disk *st_selected_disk(const struct st_app *);
 void st_disk_size(char *out, size_t cap, uint64_t bytes);
 const char *st_part_name(uint8_t type);
 void st_disk_contents(const struct st_disk *, char *out, size_t cap);

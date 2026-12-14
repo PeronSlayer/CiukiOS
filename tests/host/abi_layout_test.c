@@ -1979,13 +1979,27 @@ _Static_assert(__builtin_offsetof(struct desk_clip_wire,result)==36,"clipboard r
 _Static_assert(__builtin_offsetof(struct desk_clip_wire,formats)==40,"clipboard formats");
 _Static_assert(__builtin_offsetof(struct desk_clip_wire,name)==40,"clipboard name");
 _Static_assert(__builtin_offsetof(struct desk_packet,clipboard_fd)==__builtin_offsetof(struct desk_packet,clip)+232,"clipboard attachment slot");
+#include "../../sdk/libdisk/include/libdisk.h"
+_Static_assert(DISK_SLOTS==16u,"all ATA slots exposed");
+_Static_assert(DISK_REFUSE_CONTROLLER==9,"unsafe disk refusal");
 #include "../../sdk/libsetup/include/setup_txn.h"
-_Static_assert(SETUP_TXN_VERSION==2u,"Setup interface version");
+_Static_assert(SETUP_DISK_SLOT_BASE==16,"explicit destination selector base");
+_Static_assert(SETUP_TXN_VERSION==3u,"Setup interface version");
 _Static_assert(SETUP_ERASED_MAX==16u,"Setup preview capacity");
 #if defined(__i386__)
+_Static_assert(sizeof(struct disk_identity)==144,"disk identity with topology");
+#define DISK_ID_OFFSET(f,o) _Static_assert(__builtin_offsetof(struct disk_identity,f)==o,"disk identity " #f)
+DISK_ID_OFFSET(controller,116);
+DISK_ID_OFFSET(hardware,120);
+DISK_ID_OFFSET(channel,124);
+DISK_ID_OFFSET(unit,128);
+DISK_ID_OFFSET(taskfile,132);
+DISK_ID_OFFSET(control,136);
+DISK_ID_OFFSET(generation,140);
+#undef DISK_ID_OFFSET
 _Static_assert(sizeof(struct setup_erased_partition)==32,"Setup erased record");
 _Static_assert(_Alignof(struct setup_erased_partition)==4,"Setup erased alignment");
-_Static_assert(sizeof(struct setup_plan)==1212,"Setup plan version 2 (sec-user-02 provisioning seed, fx-l10n language in the answers)");
+_Static_assert(sizeof(struct setup_plan)==1216,"Setup plan version 3 (sec-user-02 provisioning seed, fx-l10n language in the answers)");
 #define SETUP_OFFSET(field, expected) _Static_assert(__builtin_offsetof(struct setup_plan,field)==expected,"Setup plan " #field)
 SETUP_OFFSET(version,0);
 SETUP_OFFSET(disk,4);
@@ -2003,6 +2017,7 @@ SETUP_OFFSET(components,684);
 SETUP_OFFSET(answers,688);
 SETUP_OFFSET(source_image_sha,1080);
 SETUP_OFFSET(source_iso_sha,1145);
+SETUP_OFFSET(destination_disk,1212);
 _Static_assert(__builtin_offsetof(struct setup_erased_partition,type)==0,"erased type");
 _Static_assert(__builtin_offsetof(struct setup_erased_partition,start)==4,"erased start");
 _Static_assert(__builtin_offsetof(struct setup_erased_partition,count)==12,"erased count");
@@ -5466,7 +5481,20 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DISK_PUBLISHED", CIUKI_DISK_PUBLISHED, 16u},
     {"constant.CIUKI_DISK_RECHECK_SEAL", CIUKI_DISK_RECHECK_SEAL, 1u},
     {"constant.CIUKI_DISK_SECTOR", CIUKI_DISK_SECTOR, 512u},
-    {"constant.CIUKI_DISK_SLOTS", CIUKI_DISK_SLOTS, 4u},
+    {"constant.DISK_GET_PATH", DISK_GET_PATH, 0x440eu},
+    {"sizeof.ciuki_disk_path", sizeof(struct ciuki_disk_path), 40u},
+    {"alignof.ciuki_disk_path", _Alignof(struct ciuki_disk_path), 4u},
+    {"offsetof.ciuki_disk_path.version", __builtin_offsetof(struct ciuki_disk_path,version), 0u},
+    {"offsetof.ciuki_disk_path.size", __builtin_offsetof(struct ciuki_disk_path,size), 4u},
+    {"offsetof.ciuki_disk_path.controller", __builtin_offsetof(struct ciuki_disk_path,controller), 8u},
+    {"offsetof.ciuki_disk_path.hardware", __builtin_offsetof(struct ciuki_disk_path,hardware), 12u},
+    {"offsetof.ciuki_disk_path.channel", __builtin_offsetof(struct ciuki_disk_path,channel), 16u},
+    {"offsetof.ciuki_disk_path.unit", __builtin_offsetof(struct ciuki_disk_path,unit), 20u},
+    {"offsetof.ciuki_disk_path.taskfile", __builtin_offsetof(struct ciuki_disk_path,taskfile), 24u},
+    {"offsetof.ciuki_disk_path.control", __builtin_offsetof(struct ciuki_disk_path,control), 28u},
+    {"offsetof.ciuki_disk_path.generation", __builtin_offsetof(struct ciuki_disk_path,generation), 32u},
+    {"offsetof.ciuki_disk_path.install_refused", __builtin_offsetof(struct ciuki_disk_path,install_refused), 36u},
+    {"constant.CIUKI_DISK_SLOTS", CIUKI_DISK_SLOTS, 16u},
     {"constant.CIUKI_DISK_VERSION", CIUKI_DISK_VERSION, 1u},
     {"constant.CIUKI_DISK_VOLUMES_MAX", CIUKI_DISK_VOLUMES_MAX, 8u},
     {"constant.CIUKI_DISK_VOLUME_READONLY", CIUKI_DISK_VOLUME_READONLY, 1u},
