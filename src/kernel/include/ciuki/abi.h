@@ -1165,7 +1165,49 @@ enum ciuki_syscall {
      * The call number was free on `main` and on this line (both end at 106)
      * when fx-cardbus round 1 was written. */
     CIUKI_SYS_PCCARD = 107,
+    /* Exclusive block transaction worker, ebx=record, ecx=sizeof(record).
+     * Only the process granted the current operation may use this call. */
+    CIUKI_SYS_BLOCK_JOB = 108,
 };
+
+/* Independent disk utility interface. No filesystem engine data crosses it.
+ * READ/WRITE use absolute 512-byte disk sectors, at most 128 per request.
+ * WRITE is staged by the kernel transaction; SYNC never commits it. DONE
+ * reports the utility result. Process exit revokes the grant. */
+#define CIUKI_BLOCK_JOB_VERSION 1u
+#define CIUKI_BLOCK_JOB_START 0u
+#define CIUKI_BLOCK_JOB_READ 1u
+#define CIUKI_BLOCK_JOB_WRITE 2u
+#define CIUKI_BLOCK_JOB_SYNC 3u
+#define CIUKI_BLOCK_JOB_PROGRESS 4u
+#define CIUKI_BLOCK_JOB_DONE 5u
+#define CIUKI_BLOCK_JOB_QUERY 0u
+#define CIUKI_BLOCK_JOB_APPLY 1u
+#define CIUKI_BLOCK_JOB_SECTORS 128u
+#pragma pack(push, 4)
+struct ciuki_block_job {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t mode;
+    uint64_t disk_sectors;
+    uint64_t old_start;
+    uint64_t old_count;
+    uint64_t new_start;
+    uint64_t new_count;
+    uint64_t min_sectors;
+    uint64_t used_sectors;
+    uint64_t sector;
+    uint32_t count;
+    uint32_t buffer;
+    uint32_t percent;
+    uint32_t peak_kib;
+    int32_t result;
+    char phase[16];
+    char reason[96];
+    uint32_t reserved;
+};
+#pragma pack(pop)
 /* fx-threadprio: native priorities, syscall 104 (CIUKI_SYS_PRIORITY):
  * ebx=operation (GET/SET), ecx=scope, edx=id, esi=encoding, edi=SET value;
  * ebp=0. Scope PROCESS: id is a PID (0 = the caller's process); SET applies

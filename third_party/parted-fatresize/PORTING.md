@@ -5,9 +5,9 @@ probe of the BPB, cluster-information walk, cluster duplication
 (`clstdup.c`), new FAT construction, directory tree reconstruction, boot
 sector and FSInfo generation (`resize.c` `fat_resize`) and the resize
 constraint (`fat.c` `fat_get_resize_constraint`). CiukiOS supplies the
-libparted subset the code is written against (`src/kernel/fs/fatresize/`:
+libparted subset the code is written against (`apps/fatresz/parted/`:
 `include/parted/*.h`, `ped_shim.c`, freestanding `libc/` headers) and the
-glue (`src/kernel/fs/fatresize.c`): block I/O on the whole disk through the
+glue (`src/kernel/fs/fatresize.c` (GPL-2 kernel journal only)): block I/O on the whole disk through the
 resize journal, the partition-table entry, progress and cancellation.
 The glue also lets the caller rewrite records that name the volume's physical
 layout inside the same journal, after libparted built the new file system
@@ -37,7 +37,15 @@ with upstream `fatresize`; a shrink below 65525 clusters is refused by C10
 (the glue says so first: `fatresize_fat32_floor`).
 `fat_table_alloc_cluster` keeps upstream's wrap-around search.
 
-The kernel build compiles these files with `src/kernel/fs/fatresize/build.py`
-and links them into one object that exports only the `frp_*` seam of
-`src/kernel/fs/fatresize/bridge.h`, so the vendored names (`fat_open`,
-`fat_create`...) never meet the kernel's own FAT driver.
+The private port headers now use libc's snprintf/vsnprintf directly instead
+of mapping them to kernel formatters. No kernel C object is linked into the
+utility. This changes only the port headers, not upstream sources.
+
+The native utility build (`apps/fatresz/build.py`) compiles and localizes the
+vendored symbols into `/System/fatresz` (GPL-3.0-or-later). None of these
+sources, port headers or objects enter the kernel. The independent utility
+uses only the OS block-job system call; its libparted structures stay private.
+
+fx-isoresize changes no upstream file. The port directory moved from
+`src/kernel/fs/fatresize/` to `apps/fatresz/parted/`; ped_shim.c's bridge include
+now names `bridge.h` directly. C1–C11 above are the complete upstream changes.

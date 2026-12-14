@@ -185,13 +185,14 @@ fi
 run_journal_place_tests() {
     clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror -Wno-macro-redefined \
         -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
-        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c tests/host/fs/test_journal_place.c \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/fatview.c tests/host/fs/test_journal_place.c \
         -o build/host/fs/test_journal_place
     build/host/fs/test_journal_place
     rm -f build/host/fs/test_journal_place
 }
 if [[ ${1:-} == --diskresize ]]; then
     ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/test_isoresize.py
     run_journal_place_tests
     python3 -B tests/host/fs/test_fatresize.py
     python3 -B tests/host/test_loader_resize.py
@@ -1111,6 +1112,7 @@ group_diskresize() {
 # fx-diskresize: GNU parted 3.6's FAT resizer with the CiukiOS journal on
 # mkfs.fat images (fsck.fat -n, mtools), power cuts, the production stack
 # with a restart, and the loader's replay of a committed journal.
+python3 -B tests/host/fs/test_isoresize.py
 run_journal_place_tests
 python3 -B tests/host/fs/test_fatresize.py
 python3 -B tests/host/test_loader_resize.py

@@ -777,28 +777,19 @@ def fragmented(found):
 
 # ---- the production resizer on the host ------------------------------------------------------
 
-PARTED = ROOT / 'third_party/parted-fatresize/libparted/fs/r'
 RESIZER_RECORDS = ('resize_records', 'owner_relocate', 'fatview')
 
 
 def build_resizer(directory, sanitize=False):
-    """Build tests/host/fs/fatresize_tool.c (the production glue and the vendored resizer) into
+    """Build the kernel transaction harness and its separate FAT utility into
     `directory`; returns the executable. Same sources and flags as test_fatresize.build()."""
     out = Path(directory)
     out.mkdir(parents=True, exist_ok=True)
     san = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if sanitize else []
     opt = ['-O1', '-g'] if sanitize else ['-O2']
-    parted = sorted((PARTED / 'fat').glob('*.c')) + [PARTED / 'filesys.c', ROOT / 'src/kernel/fs/fatresize/ped_shim.c']
-    flags = ['-std=c17', *opt, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',
-             '-Wno-pointer-sign', '-Wno-format', '-ffreestanding', *san,
-             '-I', str(ROOT / 'src/kernel/fs/fatresize/libc'), '-I', str(ROOT / 'src/kernel/fs/fatresize/include'),
-             '-I', str(PARTED / 'fat')]
+    import runpy
+    runpy.run_path(str(ROOT / 'apps/fatresz/build.py'))['build'](out / 'fatresz', 'clang', True)
     env = dict(os.environ, TMPDIR=str(out))
-    objects = []
-    for source in parted:
-        obj = out / ('p_' + source.stem + '.o')
-        subprocess.run(['clang', *flags, '-c', str(source), '-o', str(obj)], check=True, env=env, timeout=600)
-        objects.append(str(obj))
     tool = out / 'fatresize_tool'
     subprocess.run(['clang', '-std=c17', *opt, '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined', *san, '-DFS_HOST',
                     '-D_POSIX_C_SOURCE=200809L', '-pthread', '-I', str(ROOT / 'src/kernel/include'),
@@ -806,9 +797,8 @@ def build_resizer(directory, sanitize=False):
                     str(ROOT / 'src/kernel/fs/fatresize.c'), str(ROOT / 'src/kernel/fs/scandisk.c'),
                     *(str(ROOT / ('src/kernel/fs/%s.c' % n)) for n in RESIZER_RECORDS),
                     str(ROOT / 'src/kernel/lib/sha256.c'), str(ROOT / 'src/kernel/fs/fs_port.c'),
-                    str(ROOT / 'src/kernel/lib/fmt.c'), *objects, '-o', str(tool)], check=True, env=env, timeout=600)
-    for obj in objects:
-        Path(obj).unlink()
+                    str(ROOT / 'src/kernel/lib/fmt.c'), str(ROOT / 'tests/host/fs/resize_program.c'),
+                    '-DCIUKI_FATRESZ_HOST_PATH="' + str((out / 'fatresz').resolve()) + '"', '-o', str(tool)], check=True, env=env, timeout=600)
     return tool
 
 

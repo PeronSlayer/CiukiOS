@@ -519,6 +519,7 @@ int storage_add_disk(struct storage *s,unsigned disk,struct blkdev *dev)
 /* fx-diskresize (fs/storage_resize.c): an interrupted or scheduled resize
  * completes before the disk's table is read for mounting. */
 void storage_resize_boot(struct storage *, unsigned, struct blkdev *) __attribute__((weak));
+void resize_program_source(struct blkdev *) __attribute__((weak));
 /* Match the volume the loader actually read through BIOS DL. Numbers from
  * BIOS and ATA enumeration are intentionally never compared. No write here. */
 static int resolve_boot_disk(struct storage *s,struct blkdev *const devices[STORAGE_DISKS])
@@ -550,6 +551,9 @@ int storage_add_disks(struct storage *s,struct blkdev *const devices[STORAGE_DIS
 {
     if(!s || !s->ready || s->stopped || !devices)return -FS_EINVAL;
     int identity=resolve_boot_disk(s,devices);if(identity)return identity;
+    /* fx-isoresize + fx-isosata: FATRESZ is read from the disk the loader
+     * booted from (resolved above), not from slot 0; none when ambiguous. */
+    if(resize_program_source)resize_program_source(s->system_disk<STORAGE_DISKS ? devices[s->system_disk] : 0);
     if(storage_resize_boot)for(unsigned d=0;d<STORAGE_DISKS;d++)if(devices[d] && !s->disks[d])storage_resize_boot(s,d,devices[d]);
     struct boot_disk_scan *scans[STORAGE_DISKS]={0};unsigned primary[STORAGE_DISKS];
     int error=0;

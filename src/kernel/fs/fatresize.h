@@ -1,5 +1,6 @@
-/* fx-diskresize: FAT partition resize/move (GNU parted 3.6's FAT resizer,
- * third_party/parted-fatresize) with a power-loss redo journal.
+/* fx-diskresize: kernel transaction for FAT partition resize/move. The GNU
+ * parted engine runs in the separate /System/fatresz native executable.
+ * This interface and the power-loss redo journal are GPL-2 kernel code.
  *
  * All extents are absolute 512-byte LBAs of the whole-disk device. One
  * operation changes one partition-table entry (table_lba: 0 for the MBR, else

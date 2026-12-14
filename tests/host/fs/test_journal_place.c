@@ -13,19 +13,28 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
 #include <stdio.h>
+#define journal_place journal_place_impl
 #include "../../../src/kernel/fs/fatresize.c"
+#undef journal_place
 
-long long ciuki_fat32_reserved_sectors = 32;
 #define CLUSTERS 6000u
 static uint8_t new_free[CLUSTERS + 4], old_used[CLUSTERS + 4];
-int frp_open(struct fr_io *io, uint64_t s, uint64_t c, struct fr_layout *l) { (void)io; (void)s; (void)c; (void)l; return -1; }
-bool frp_old_used(uint32_t index) { return index < CLUSTERS && old_used[index]; }
-int frp_resize(uint64_t s, uint64_t c, struct fr_layout *l) { (void)s; (void)c; (void)l; return -1; }
-bool frp_new_free(uint32_t cluster) { return cluster >= 2 && cluster < CLUSTERS + 2 && new_free[cluster]; }
-void frp_close(void) {}
+static uint8_t old_bits[(CLUSTERS + 7) / 8], new_bits[(CLUSTERS + 7) / 8];
+int resize_program_run(struct blkdev *d, struct ciuki_block_job *j, resize_program_io call, void *ctx)
+{ (void)d; (void)j; (void)call; (void)ctx; return -FS_EIO; }
+static int journal_place(struct fr_io *io, const struct resize_layout *nl, uint32_t need, struct header *h)
+{
+    memset(old_bits, 0, sizeof(old_bits)); memset(new_bits, 0, sizeof(new_bits));
+    for (unsigned c = 0; c < CLUSTERS; c++) {
+        if (old_used[c]) old_bits[c / 8] |= (uint8_t)(1u << (c % 8));
+        if (!new_free[c + 2]) new_bits[c / 8] |= (uint8_t)(1u << (c % 8));
+    }
+    io->old_used = old_bits; io->new_used = new_bits;
+    return journal_place_impl(io, nl, need, h);
+}
 
 static struct fr_io io;
-static struct fr_layout nl;
+static struct resize_layout nl;
 
 static void setup(void)
 {
@@ -33,7 +42,7 @@ static void setup(void)
     memset(&io, 0, sizeof(io));
     io.old_start = io.new_start = 2048;
     io.old_count = io.new_count = 8 * CLUSTERS + 2000;
-    io.old = (struct fr_layout){ .fat_type = 32, .cluster_sectors = 8, .cluster_count = CLUSTERS, .cluster_offset = 1000 };
+    io.old = (struct resize_layout){ .fat_type = 32, .cluster_sectors = 8, .cluster_count = CLUSTERS, .cluster_offset = 1000 };
     nl = io.old;
 }
 static void make_free(uint32_t first, uint32_t count) { for (uint32_t c = first; c < first + count; c++) new_free[c] = 1; }

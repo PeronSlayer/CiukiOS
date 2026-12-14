@@ -1,14 +1,10 @@
-"""fx-diskresize: GNU parted 3.6's FAT resizer (libparted/fs/r/fat and
-libparted/fs/r/filesys.c, vendored in third_party/parted-fatresize with the
-changes listed in its PORTING.md) and the libparted subset it needs
-(fs/fatresize/ped_shim.c). The CiukiOS glue is fs/fatresize.c, compiled with
-the rest of fs/. These sources see only the freestanding headers of
-fs/fatresize/libc and fs/fatresize/include (shared with the host tests in
-tests/host/fs/test_fatresize.py)."""
+"""GNU parted 3.6 FAT engine, linked only into apps/fatresz's native utility.
+The upstream changes are listed in third_party/parted-fatresize/PORTING.md.
+Host and native builds use the identical engine sources and private headers."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[3]
 PARTED = ROOT / "third_party/parted-fatresize/libparted/fs/r"
 HERE = Path(__file__).resolve().parent
 

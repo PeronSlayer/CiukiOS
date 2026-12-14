@@ -4,6 +4,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+_Static_assert(CIUKI_SYS_BLOCK_JOB == 108u, "block job syscall");
+_Static_assert(CIUKI_BLOCK_JOB_VERSION == 1u, "block job VERSION");
+_Static_assert(CIUKI_BLOCK_JOB_START == 0u, "block job START");
+_Static_assert(CIUKI_BLOCK_JOB_READ == 1u, "block job READ");
+_Static_assert(CIUKI_BLOCK_JOB_WRITE == 2u, "block job WRITE");
+_Static_assert(CIUKI_BLOCK_JOB_SYNC == 3u, "block job SYNC");
+_Static_assert(CIUKI_BLOCK_JOB_PROGRESS == 4u, "block job PROGRESS");
+_Static_assert(CIUKI_BLOCK_JOB_DONE == 5u, "block job DONE");
+_Static_assert(CIUKI_BLOCK_JOB_QUERY == 0u, "block job QUERY");
+_Static_assert(CIUKI_BLOCK_JOB_APPLY == 1u, "block job APPLY");
+_Static_assert(CIUKI_BLOCK_JOB_SECTORS == 128u, "block job SECTORS");
+
 _Static_assert(CIUKI_MIXER_BASS==7u,"hardware bass line");
 _Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
 #include "../../sdk/libzip/ciukizip.h"
@@ -5524,6 +5536,39 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_disk_format.flags", __builtin_offsetof(struct ciuki_disk_format, flags), 16u},
     {"offsetof.ciuki_disk_format.filesystem", __builtin_offsetof(struct ciuki_disk_format, filesystem), 20u},
     {"offsetof.ciuki_disk_format.label", __builtin_offsetof(struct ciuki_disk_format, label), 24u},
+    {"constant.CIUKI_SYS_BLOCK_JOB", CIUKI_SYS_BLOCK_JOB, 108u},
+    {"constant.CIUKI_BLOCK_JOB_VERSION", CIUKI_BLOCK_JOB_VERSION, 1u},
+    {"constant.CIUKI_BLOCK_JOB_START", CIUKI_BLOCK_JOB_START, 0u},
+    {"constant.CIUKI_BLOCK_JOB_READ", CIUKI_BLOCK_JOB_READ, 1u},
+    {"constant.CIUKI_BLOCK_JOB_WRITE", CIUKI_BLOCK_JOB_WRITE, 2u},
+    {"constant.CIUKI_BLOCK_JOB_SYNC", CIUKI_BLOCK_JOB_SYNC, 3u},
+    {"constant.CIUKI_BLOCK_JOB_PROGRESS", CIUKI_BLOCK_JOB_PROGRESS, 4u},
+    {"constant.CIUKI_BLOCK_JOB_DONE", CIUKI_BLOCK_JOB_DONE, 5u},
+    {"constant.CIUKI_BLOCK_JOB_QUERY", CIUKI_BLOCK_JOB_QUERY, 0u},
+    {"constant.CIUKI_BLOCK_JOB_APPLY", CIUKI_BLOCK_JOB_APPLY, 1u},
+    {"constant.CIUKI_BLOCK_JOB_SECTORS", CIUKI_BLOCK_JOB_SECTORS, 128u},
+    {"sizeof.ciuki_block_job", sizeof(struct ciuki_block_job), 216u},
+    {"alignof.ciuki_block_job", _Alignof(struct ciuki_block_job), 4u},
+    {"offsetof.ciuki_block_job.version", __builtin_offsetof(struct ciuki_block_job, version), 0u},
+    {"offsetof.ciuki_block_job.size", __builtin_offsetof(struct ciuki_block_job, size), 4u},
+    {"offsetof.ciuki_block_job.operation", __builtin_offsetof(struct ciuki_block_job, operation), 8u},
+    {"offsetof.ciuki_block_job.mode", __builtin_offsetof(struct ciuki_block_job, mode), 12u},
+    {"offsetof.ciuki_block_job.disk_sectors", __builtin_offsetof(struct ciuki_block_job, disk_sectors), 16u},
+    {"offsetof.ciuki_block_job.old_start", __builtin_offsetof(struct ciuki_block_job, old_start), 24u},
+    {"offsetof.ciuki_block_job.old_count", __builtin_offsetof(struct ciuki_block_job, old_count), 32u},
+    {"offsetof.ciuki_block_job.new_start", __builtin_offsetof(struct ciuki_block_job, new_start), 40u},
+    {"offsetof.ciuki_block_job.new_count", __builtin_offsetof(struct ciuki_block_job, new_count), 48u},
+    {"offsetof.ciuki_block_job.min_sectors", __builtin_offsetof(struct ciuki_block_job, min_sectors), 56u},
+    {"offsetof.ciuki_block_job.used_sectors", __builtin_offsetof(struct ciuki_block_job, used_sectors), 64u},
+    {"offsetof.ciuki_block_job.sector", __builtin_offsetof(struct ciuki_block_job, sector), 72u},
+    {"offsetof.ciuki_block_job.count", __builtin_offsetof(struct ciuki_block_job, count), 80u},
+    {"offsetof.ciuki_block_job.buffer", __builtin_offsetof(struct ciuki_block_job, buffer), 84u},
+    {"offsetof.ciuki_block_job.percent", __builtin_offsetof(struct ciuki_block_job, percent), 88u},
+    {"offsetof.ciuki_block_job.peak_kib", __builtin_offsetof(struct ciuki_block_job, peak_kib), 92u},
+    {"offsetof.ciuki_block_job.result", __builtin_offsetof(struct ciuki_block_job, result), 96u},
+    {"offsetof.ciuki_block_job.phase", __builtin_offsetof(struct ciuki_block_job, phase), 100u},
+    {"offsetof.ciuki_block_job.reason", __builtin_offsetof(struct ciuki_block_job, reason), 116u},
+    {"offsetof.ciuki_block_job.reserved", __builtin_offsetof(struct ciuki_block_job, reserved), 212u},
     {"sizeof.ciuki_disk_resize", sizeof(struct ciuki_disk_resize), 128u},
     {"alignof.ciuki_disk_resize", _Alignof(struct ciuki_disk_resize), 4u},
     {"offsetof.ciuki_disk_resize.version", __builtin_offsetof(struct ciuki_disk_resize, version), 0u},

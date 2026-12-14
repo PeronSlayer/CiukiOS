@@ -12,6 +12,8 @@ const struct ciuki_credential *security_credential(const struct process *p);
 bool security_system(const struct process *p);
 bool security_admin(const struct process *p);
 bool security_process_live(const struct process *p);
+/* Internal worker restrictions, checked before any native syscall dispatch. */
+bool security_syscall_permitted(const struct process *p, uint32_t nr);
 bool security_same(const struct process *a, const struct process *b);
 int security_subject_get(struct security_subject *subject);
 /* A session-owned resource retains credentials beyond the mounting process,

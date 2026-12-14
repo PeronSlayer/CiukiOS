@@ -10,6 +10,7 @@
 #include <ciuki/setup_mode.h>
 #include <ciuki/print_consent.h>   /* fx-pointprint continuation 17 */
 #include "../fs/native_layout_names.h"
+#include "../fs/resize_program.h"
 #include "../../shared/profile_legacy.h"
 #pragma weak desktop_close
 #include <ciuki/desktop.h>
@@ -51,6 +52,7 @@ struct security_subject {
     uint32_t refs;
     bool live;
     bool session_resource;
+    bool resize_worker;
     uint32_t pid, process_generation, role, role_generation;
     struct security_peer peer; /* only endpoint-acquired worker leases */
     struct security_subject *origin;
@@ -224,12 +226,52 @@ int security_process_prepare(struct process *child, const struct process *parent
     s->pid = child->pid;
     s->process_generation = ++process_high_water;
     s->credential = *security_credential(parent);
+    s->resize_worker = parent->subject->resize_worker;
     s->session = parent->subject->session;
     s->refs = 1;
     s->live = true;
     if (s->session) s->session->refs++;
     child->subject = s;
     return 0;
+}
+int security_resize_prepare(struct process *p)
+{
+    if (!p || p->published || p->state != PROC_PREPARING || p->threads ||
+        !security_system(p) || !security_process_live(p) || p->subject->refs != 1 ||
+        p->subject->session || p->subject->role || p->subject->origin || !p->fds)
+        return -EACCES;
+    /* proc_prepare creates a fresh descriptor table. Refuse an unexpected
+     * inherited capability rather than silently carrying it into the worker. */
+    for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++)
+        if (p->fds[i].object) return -EACCES;
+    p->subject->credential = (struct ciuki_credential){
+        .version = 1, .size = sizeof(struct ciuki_credential),
+        .uid = CIUKI_UID_GUEST, .primary_gid = CIUKI_GID_GUESTS,
+        .group_count = 1, .groups = { CIUKI_GID_GUESTS } };
+    p->subject->resize_worker = true;
+    void *cwd = p->cwd;
+    p->cwd = 0;
+    if (cwd && p->cwd_release) p->cwd_release(cwd);
+    p->cwd_retain = 0;
+    p->cwd_release = 0;
+    return 0;
+}
+bool security_syscall_permitted(const struct process *p, uint32_t nr)
+{
+    if (!p || !p->subject || !p->subject->resize_worker) return true;
+    if (!security_process_live(p)) return nr == CIUKI_SYS_EXIT;
+    switch (nr) {
+    case CIUKI_SYS_EXIT:
+    case CIUKI_SYS_BRK:
+    case CIUKI_SYS_MMAP:
+    case CIUKI_SYS_MUNMAP:
+    case CIUKI_SYS_WAIT_WORD:
+    case CIUKI_SYS_WAKE_WORD:
+    case CIUKI_SYS_BLOCK_JOB:
+        return true;
+    default:
+        return false;
+    }
 }
 void security_process_stopping(struct process *p)
 {

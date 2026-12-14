@@ -15,7 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "fat.h"
-#include "../bridge.h"
+#include "bridge.h"
 
 /* ---- one operation at a time ------------------------------------------ */
 static struct {

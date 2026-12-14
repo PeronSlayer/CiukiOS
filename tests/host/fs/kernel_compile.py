@@ -69,20 +69,11 @@ for source in sources:
     subprocess.run(['clang',*flags,'-I'+str(root/'src/kernel/include'),
                     *(bear_includes if source.name=='update_sign.c' else []),'-fstack-usage','-c',str(source),
                     '-o',str(out/(source.stem+'.o'))],check=True)
-# fx-diskresize: the vendored GNU parted FAT resizer, as the kernel build
-# compiles it (recipe flags/includes) and combines it (only frp_* exported).
-resize_recipe=runpy.run_path(str(root/'src/kernel/fs/fatresize/build.py'))
-resize_objs=[]
-for source in resize_recipe['sources']():
-    obj=out/('fatresize_'+source.stem+'.o')
-    subprocess.run(['clang',*flags,*resize_recipe['flags'](),*resize_recipe['includes'](),'-fstack-usage','-c',str(source),
-                    '-o',str(obj)],check=True)
-    resize_objs.append(obj)
-combined=resize_recipe['combine'](lambda cmd: subprocess.run(cmd,check=True),resize_objs,out/'fatresize_parted.o')
-exported={line.split()[-1] for line in subprocess.check_output(['nm','-g','--defined-only',str(combined)],text=True).splitlines()}
-assert exported and all(n.startswith('frp_') or n=='ciuki_fat32_reserved_sectors' for n in exported), exported
-for obj in resize_objs: obj.unlink()
-sources += resize_recipe['sources']()
+# fx-isoresize: no GPL-3 resizer object or header enters the kernel build.
+for source in sources:
+    assert 'parted-fatresize' not in str(source) and '/apps/fatresz/' not in str(source), source
+for obj in out.glob('*.o'):
+    if obj.name.startswith('fatresize_'): obj.unlink()  # obsolete outputs from the old build
 # fx-usbstick round 4: exfatprogs mkfs.exfat over its port, as the kernel
 # build compiles and combines it (only the exfat_mkfs_* bridge exported).
 mkfs_recipe=runpy.run_path(str(root/'src/kernel/fs/exfat/mkfs/build.py'))
