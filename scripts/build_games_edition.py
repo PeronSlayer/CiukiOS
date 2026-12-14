@@ -130,8 +130,8 @@ def notice_pins(title, pin, read_json):
     return rows
 
 
-def archive_notice(root, stage, title, pin, row, read_json):
-    """Original terms can differ from the installer's calibrated copy. Keep both pins."""
+def notice_archive(root, title, pin, row):
+    """Use the same pinned, unlinked archive for preflight and notice extraction."""
     name = pin.get("archive", "")
     require(re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", name) is not None, "archive basename")
     candidates = [root / "third_party/games" / (title["id"] + "-shareware") / name]
@@ -141,8 +141,15 @@ def archive_notice(root, stage, title, pin, row, read_json):
     if pin.get("package"):
         require(re.fullmatch(r"[a-z0-9-]+", pin["package"]) is not None, "package directory")
         candidates.insert(0, root / "third_party/games" / pin["package"] / name)
+    candidates.append(root / "build/downloads/dos-titles" / name)
     source = next((p for p in candidates if p.is_file()), candidates[0])
-    checked_file(root, source, pin["sha256"], pin.get("size"))
+    return checked_file(root, source, pin["sha256"], pin.get("size"))
+
+
+def archive_notice(root, stage, title, pin, row, read_json):
+    """Original terms can differ from the installer's calibrated copy. Keep both pins."""
+    source = notice_archive(root, title, pin, row)
+    directory = row.get("directory")
     data = source.read_bytes()
     outer = build_games_disk.zip_members(data)
     collections = [outer]
@@ -201,12 +208,9 @@ def public_input_status(root=ROOT, *, expected_count=20):
                 candidates.append(root / row["directory"] / row["name"])
             if any(p.is_file() and digest(p) == row["sha256"] for p in candidates):
                 continue
-            candidates = [root / "third_party/games" / (title["id"] + "-shareware") / pin["archive"]]
-            if pin.get("package"):
-                candidates.append(root / "third_party/games" / pin["package"] / pin["archive"])
-            if row.get("directory"):
-                candidates.append(root / row["directory"] / pin["archive"])
-            if not any(p.is_file() and digest(p) == pin["sha256"] for p in candidates):
+            try:
+                notice_archive(root, title, pin, row)
+            except ValueError:
                 findings.append("original notice " + row["name"] + "; provide pinned " + pin["archive"])
         result.append({"title": title["id"], "installed_directory": title["installed"]["directory"],
                        "missing_or_changed": findings, "status": "available" if not findings else "missing inputs"})

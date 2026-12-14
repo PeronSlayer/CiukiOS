@@ -48,6 +48,7 @@ COMMIT = "a" * 40
 # fx-relbeta: the built commit's corresponding-source inventory for the fixture
 # media (one vendored import, the pinned Wine archive) and its third_party/ tree.
 FIXTURE_IMPORTS = ["wine"]
+CACHE_NOTICE = b"Original synthetic package distribution terms\n"
 FIXTURE_INVENTORY = {
     "schema_version": 1,
     "vendored": {"wine": {"licence": "LGPL-2.1-or-later", "shipped": "binary", "source": "CIUKIOS.TXZ",
@@ -137,7 +138,14 @@ def fixture(root, stage="stable"):
              release.RELEASE_SOURCES: json.dumps(FIXTURE_INVENTORY).encode(),
              release.TESTER_README: (ROOT / release.TESTER_README).read_bytes()}
     write_json(root / "config/release-signing.json", {"schema_version": 1, "key_id": "B" * 40})
-    installed_fixture(root, 20)
+    _, pins = installed_fixture(root, 20)
+    # Exercise cache-only original terms through staging, release audit and packaging.
+    archive = root / "build/downloads/dos-titles/fixture.zip"
+    with zipfile.ZipFile(archive, "w") as stream:
+        stream.writestr("LICENSE.TXT", CACHE_NOTICE)
+    pins[0].update(archive=archive.name, size=archive.stat().st_size, sha256=release.digest(archive))
+    pins[0]["licence"]["sha256"] = hashlib.sha256(CACHE_NOTICE).hexdigest()
+    write_json(root / release.build_games_edition.PINS, {"schema_version": 1, "titles": pins})
     for name in (release.build_games_edition.CATALOG, release.build_games_edition.PINS):
         blobs[name] = (root / name).read_bytes()
     source_files = {}
@@ -398,11 +406,15 @@ class StableReleaseTests(unittest.TestCase):
             with image.open("r+b") as stream: stream.truncate(original_size)
 
     def test_real_audit(self):
+        self.assertTrue(all(row["status"] == "available" for row in
+                            release.build_games_edition.public_input_status(self.root)))
         with tempfile.TemporaryDirectory(dir=self.root) as temporary:
-            tree, sources, notices = release.audit_inputs(self.info(), Path(temporary))
+            info = self.info()
+            tree, sources, notices = release.audit_inputs(info, Path(temporary))
             self.assertTrue((tree / "CIUKBOOT.IMG").is_file())
             self.assertEqual({p.name for p in sources}, {"CIUKIOS.TXZ", "WINE100.TXZ"})
             self.assertEqual(len(notices), 3)
+            self.assertIn(CACHE_NOTICE, [p.read_bytes() for p in info["games_notices"]])
 
     def test_games_approval_commit_and_missing_pin_refused(self):
         for key, value, message in (("git_revision", "f" * 40, "source commit"),

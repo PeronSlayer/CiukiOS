@@ -133,6 +133,17 @@ individual edition). Publication still requires Base, Games and VM together;
 an edition that cannot be assembled from public inputs requires an owner
 decision through the lead, not a policy change in the packager.
 
+Original Games notices can also come from the pinned archives in
+`build/downloads/dos-titles/`, the cache populated by
+`scripts/test/dos_games.py fetch`. Preflight and notice staging share archive
+lookup and enforce the same SHA-256, pinned size and refusal of symlinks in any
+path component.
+Existing package/provenance archive locations retain priority; the cache is
+the final candidate. Notice extraction still checks the exact original member
+hash, and release auditing checks that notice on the Games disk against the
+built revision's catalogue. Run preflight on the integration tree with a real
+download directory: lane worktree cache symlinks are deliberately refused.
+
 `config/release-signing.json` selects the owner's full OpenPGP fingerprint:
 `3ED811E6B0F7A9A8629F05F95228562F1CA9E303`. Its `keyring_directory` setting
 defaults to `legacy/local/release-signing/gnupg`, relative to the repository

@@ -54,6 +54,74 @@ class ShortcutTests(unittest.TestCase):
             self.assertIn(b"PASS",run(helper,native).stdout)
 
 
+class NoticeArchiveTests(unittest.TestCase):
+    def setUp(self):
+        parent = ROOT / "build/host"; parent.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(dir=parent, prefix="notice-cache-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.titles, self.pins = installed_fixture(self.root)
+        self.original = b"Original package distribution terms\n"
+        self.archive = self.root / "build/downloads/dos-titles/fixture.zip"
+        with zipfile.ZipFile(self.archive, "w") as stream:
+            stream.writestr("LICENSE.TXT", self.original)
+        pin = self.pins[0]
+        pin.update(archive=self.archive.name, size=self.archive.stat().st_size,
+                   sha256=edition.digest(self.archive))
+        pin["licence"]["sha256"] = hashlib.sha256(self.original).hexdigest()
+        self.write_pins()
+
+    def write_pins(self):
+        (self.root / edition.PINS).write_text(json.dumps({"schema_version": 1, "titles": self.pins}))
+
+    def test_cache_only_notice_preflight_and_staging_agree(self):
+        rows = edition.public_input_status(self.root, expected_count=1)
+        self.assertEqual(rows[0]["missing_or_changed"], [])
+        self.assertEqual(rows[0]["status"], "available")
+        stage = self.root / "stage"
+        self.assertFalse(stage.exists())
+        sources, _, metadata = edition.payloads(stage, self.root, expected_count=1)
+        notice = sources["/system/licenses/games/fixture0/LICENSE.TXT"]
+        self.assertEqual(notice.read_bytes(), self.original)
+        self.assertEqual(metadata["notices"][0]["sha256"], self.pins[0]["licence"]["sha256"])
+        self.assertEqual(edition.digest(sources["/GAME/FIX0/LICENSE.TXT"]),
+                         self.titles[0]["installed"]["files"][-1]["sha256"])
+
+    def assert_notice_unavailable(self):
+        rows = edition.public_input_status(self.root, expected_count=1)
+        self.assertEqual(rows[0]["status"], "missing inputs")
+        self.assertIn("original notice LICENSE.TXT; provide pinned fixture.zip", rows[0]["missing_or_changed"])
+        read_json = lambda name: json.loads((self.root / name).read_text())
+        row = edition.notice_pins(self.titles[0], self.pins[0], read_json)[0]
+        with self.assertRaises(ValueError):
+            edition.archive_notice(self.root, self.root / "stage", self.titles[0], self.pins[0], row, read_json)
+        self.assertFalse((self.root / "stage").exists())
+
+    def test_changed_cache_archive_refused(self):
+        data = bytearray(self.archive.read_bytes())
+        data[-1] ^= 1
+        self.archive.write_bytes(data)
+        self.assert_notice_unavailable()
+
+    def test_cache_archive_size_pin_enforced(self):
+        self.pins[0]["size"] += 1
+        self.write_pins()
+        self.assert_notice_unavailable()
+
+    def test_cache_archive_symlink_refused(self):
+        target = self.root / "fixture.zip"
+        self.archive.rename(target)
+        self.archive.symlink_to(target)
+        self.assert_notice_unavailable()
+
+    def test_linked_download_cache_refused(self):
+        downloads = self.root / "build/downloads"
+        target = self.root / "download-target"
+        downloads.rename(target)
+        downloads.symlink_to(target, target_is_directory=True)
+        self.assert_notice_unavailable()
+
+
 @unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mcopy", "mmd", "mdir", "fsck.fat", "mattrib")), "requires FAT tools")
 class GamesEditionTests(unittest.TestCase):
     def setUp(self):
