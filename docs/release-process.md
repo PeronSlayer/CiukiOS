@@ -202,7 +202,7 @@ Tests generate a disposable key when GnuPG and its agent socket are available;
 synthetic old/new packet fixtures always run. Private-key directories
 themselves, including empty `private-keys-v1.d` directories, are refused too.
 
-The sole source-content exception is the reviewed public test-key
+Source-content exceptions are confined to the reviewed public test-fixture
 allowlist, `config/release-public-test-keys.json`. Upstream rows pin the immediate
 upstream container's exact SHA-256, its case-sensitive member path and that
 member's exact SHA-256, with a project/version/file provenance note. An ordinary
@@ -226,6 +226,24 @@ their origin and use. These rows apply only to the selected repository members
 of CIUKIOS.TXZ; moving a key, changing its bytes, or placing it in another
 nested archive does not grant an exception. Installed-byte checks and all
 keyring-path guards still apply. The allowlist comes from the built revision.
+
+Round 8 adds ten `compressed_fixtures` rows in the same allowlist for
+[NetSurf 3.11's original full-source release](https://www.netsurf-browser.org/downloads/source/):
+four `libnsbmp/test/afl-bmp` and six `libnsbmp/test/afl-ico` AFL corpus inputs.
+Each row pins the original `NETSURF.TGZ` SHA-256, exact case-sensitive member
+path, member SHA-256, byte size and project/version/file provenance. These
+intentionally malformed inputs begin with gzip magic but cannot be inflated;
+[RFC 1952 sections 2.3.1 and 2.3.1.2](https://www.rfc-editor.org/rfc/rfc1952)
+define the header, compression method and validation requirements. The decision
+is to preserve upstream sources unchanged and exempt only these exact source
+members from the decompression-failure refusal. Unlisted or modified malformed
+archives still fail. The exception never bypasses key, path or private-payload
+checks, never applies to installed files or standalone repository files, and
+never suppresses findings in decompressed content. Renaming a member, changing
+its size or bytes, or repacking its immediate container invalidates the match.
+Hits use the existing `public_test_key_hits` manifest field (the field now also
+records these non-key fixtures), including all pins, provenance and nested path.
+The built-revision allowlist rule applies to these rows too.
 
 The pinned [Dropbear 2026.94 upstream release](https://matt.ucc.asn.au/dropbear/releases/)
 (`DROPBEAR.TBZ`, archive SHA-256

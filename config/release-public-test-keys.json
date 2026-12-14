@@ -29,5 +29,77 @@
       "member_sha256": "0c065311f03e0fb1fb0474bc15d1dfec99e773518183b0771b3e965c15e61c1e",
       "provenance": "CiukiOS f6-browser test fixture, public, never a trust anchor; tests/suites/fixtures/f6-browser/README.md; fx-isopkg Round 7 lead disposition."
     }
+  ],
+  "compressed_fixtures": [
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-bmp/id:000470,src:000045,op:havoc,rep:32,+cov.bmp",
+      "member_sha256": "4853c1ee3cfb144a32c77edf9e0c1b2554d435ea55759dca37dda7e9426f79b5",
+      "size": 100,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-bmp/id:000470,src:000045,op:havoc,rep:32,+cov.bmp; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-bmp/id:001339,src:000470,op:havoc,rep:16,+cov.bmp",
+      "member_sha256": "57db234b2988f62baf923eaed514064dd1326cf366d29d38d4475388f0944aac",
+      "size": 4,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-bmp/id:001339,src:000470,op:havoc,rep:16,+cov.bmp; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-bmp/id:002134,src:000470+001055,op:splice,rep:4,+cov.bmp",
+      "member_sha256": "289681a14eca2eed9e5cd252a5af9533993b805a68fa15ebf05e874b1c2df3b0",
+      "size": 16,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-bmp/id:002134,src:000470+001055,op:splice,rep:4,+cov.bmp; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-bmp/id:002135,src:002134,op:flip1,pos:14,+cov.bmp",
+      "member_sha256": "96c2dbde1fa9929f7f5af002a12c1bd1bb290208dd18a45dbfd03b0d3b0d2bdf",
+      "size": 16,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-bmp/id:002135,src:002134,op:flip1,pos:14,+cov.bmp; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:000630,src:000558,op:havoc,rep:64,+cov.ico",
+      "member_sha256": "1724b23a40541bf9d26bbd11122a3deb2cac1ffdd5a8453f3c5cb32937054f8c",
+      "size": 8,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-ico/id:000630,src:000558,op:havoc,rep:64,+cov.ico; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:000702,src:000630,op:havoc,rep:1,+cov.ico",
+      "member_sha256": "0e93265b83932eef80aad8a49efa31a9b779903fec7f2a05418464b052b009b2",
+      "size": 4,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-ico/id:000702,src:000630,op:havoc,rep:1,+cov.ico; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:001393,src:000702+000504,op:splice,rep:16,+cov.ico",
+      "member_sha256": "105a5103e9a3c435a8450210861a223caa870ccda8b117c06a689c81d62839a5",
+      "size": 20,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-ico/id:001393,src:000702+000504,op:splice,rep:16,+cov.ico; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:001399,src:001393,op:int16,pos:15,val:+0,+cov.ico",
+      "member_sha256": "93e567abff5c7750f2481edfb0f71d119a25d9f16722feb90c6949daf645d550",
+      "size": 16,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-ico/id:001399,src:001393,op:int16,pos:15,val:+0,+cov.ico; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:001400,src:001393,op:havoc,rep:4.ico",
+      "member_sha256": "521bdf8d8c27c754b9a1b187eab62733181255a568eb3c72171d97000fdbe299",
+      "size": 13,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-ico/id:001400,src:001393,op:havoc,rep:4.ico; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:001401,src:001393,op:havoc,rep:1.ico",
+      "member_sha256": "63ea67fa9f8cb41c5904021a68ea7f4dff87d8022f54b19f4b2810e4eb52c809",
+      "size": 14,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-ico/id:001401,src:001393,op:havoc,rep:1.ico; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    }
   ]
 }

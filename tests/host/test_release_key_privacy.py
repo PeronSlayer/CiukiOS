@@ -554,6 +554,118 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
             with archive.extractfile(name) as source:
                 release.PayloadAudit(root, [], set()).member(source, name, self.root, 1, scan=False)
 
+    def compressed_fixture(self, data=b"\x1f\x8b\x08\xff"):
+        member = "upstream/tests/fuzz.bmp"
+        path = self.root / "upstream.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(member, data)
+        row = dict(archive_sha256=release.digest(path), member=member,
+                   member_sha256=release.hashlib.sha256(data).hexdigest(), size=len(data),
+                   provenance="Disposable public upstream fuzz corpus, version 1, tests/fuzz.bmp")
+        config = {"schema_version": 1, "keys": [], "compressed_fixtures": [row]}
+        (self.root / release.PUBLIC_TEST_KEYS).write_text(json.dumps(config))
+        return path, data, config
+
+    def test_round8_compressed_fixture_exact_match_and_nested_container(self):
+        path, data, config = self.compressed_fixture()
+        audit = release.PayloadAudit(self.root, [], set())
+        audit.file(path, "SOURCES/UPSTREAM.ZIP", self.root, scan=False)
+        self.assertEqual(audit.findings, [])
+        self.assertEqual(audit.allowlist_hits, [dict(config["compressed_fixtures"][0],
+            path="SOURCES/UPSTREAM.ZIP:upstream/tests/fuzz.bmp")])
+        # The unchanged upstream container can be shipped inside another tarball.
+        audit.file(self.archive({"upstream.zip": path.read_bytes()}), "CIUKIOS.TXZ", self.root, scan=False)
+        self.assertEqual(len(audit.allowlist_hits), 2)
+        self.assertTrue(audit.allowlist_hits[-1]["path"].endswith("upstream.zip:upstream/tests/fuzz.bmp"))
+
+    def test_round8_compressed_fixture_mismatches_still_refused(self):
+        path, data, config = self.compressed_fixture()
+        original = path.read_bytes()
+        row = config["compressed_fixtures"][0]
+        # Isolate each pin by changing only that allowlist field.
+        for field, value in (("archive_sha256", "0" * 64), ("member", "other/fuzz.bmp"),
+                             ("member_sha256", "0" * 64), ("size", len(data) + 1)):
+            altered = dict(config, compressed_fixtures=[dict(row, **{field: value})])
+            with self.subTest(field=field), self.assertRaisesRegex(release.Refusal, "unreadable compressed archive"):
+                release.PayloadAudit(self.root, [], set(), public_test_keys=altered).file(
+                    path, "SOURCES/UPSTREAM.ZIP", self.root, scan=False)
+        # Repacking, renaming and changing bytes invalidate the original pins.
+        for member, body, extra in ((row["member"], data, True), ("other.bmp", data, False),
+                                    (row["member"], data + b"x", False)):
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(member, body)
+                if extra:
+                    archive.writestr("extra.txt", b"repacked")
+            with self.subTest(member=member, extra=extra), self.assertRaisesRegex(release.Refusal, "unreadable compressed archive"):
+                release.PayloadAudit(self.root, [], set()).file(path, "SOURCES/UPSTREAM.ZIP", self.root, scan=False)
+        path.write_bytes(original)
+        # A newer live allowlist cannot grant an exception to a built revision.
+        with self.assertRaisesRegex(release.Refusal, "unreadable compressed archive"):
+            release.PayloadAudit(self.root, [], set(), public_test_keys={"schema_version": 1, "keys": []}).file(
+                path, "SOURCES/UPSTREAM.ZIP", self.root, scan=False)
+        with self.assertRaisesRegex(release.Refusal, "unreadable compressed archive"):
+            release.PayloadAudit(self.root, [], set()).file(path, "installed.zip", self.root)
+        path.write_bytes(data)
+        with self.assertRaisesRegex(release.Refusal, "unreadable compressed archive"):
+            release.PayloadAudit(self.root, [], set()).file(path, row["member"], self.root, scan=False)
+        audit = release.PayloadAudit(self.root, [], {row["member_sha256"]})
+        with self.assertRaisesRegex(release.Refusal, "unreadable compressed archive"):
+            audit.file(path, row["member"], self.root, 1, scan=False, container_sha="0" * 64)
+        self.assertEqual(audit.allowlist_hits, [])
+
+    def test_round8_compressed_exception_does_not_bypass_other_guards(self):
+        # Exact fuzz pins do not authorize a key hidden in malformed compression.
+        path, _, _ = self.compressed_fixture(b"\x1f\x8b\x08\xff\n-----BEGIN RSA PRIVATE KEY-----\nfixture\n")
+        audit = release.PayloadAudit(self.root, [], set())
+        with self.assertRaisesRegex(release.Refusal, "private key"):
+            audit.file(path, "SOURCES/UPSTREAM.ZIP", self.root, scan=False)
+        self.assertEqual(audit.allowlist_hits, [])
+        # Nor may a matching valid compressed stream hide a secret after inflation.
+        path, _, _ = self.compressed_fixture(gzip.compress(secret_packet(), mtime=0))
+        audit = release.PayloadAudit(self.root, [], set())
+        with self.assertRaisesRegex(release.Refusal, "private key"):
+            audit.file(path, "SOURCES/UPSTREAM.ZIP", self.root, scan=False)
+        self.assertEqual(audit.allowlist_hits, [])
+
+    def test_round8_compressed_fixture_schema_is_strict(self):
+        _, data, config = self.compressed_fixture()
+        row = config["compressed_fixtures"][0]
+        for field, value in (("size", True), ("size", -1), ("size", str(len(data))),
+                             ("archive_sha256", "bad"), ("member_sha256", "bad"),
+                             ("member", "../fuzz.bmp"), ("provenance", ""),
+                             ("repository_path", "upstream/tests/fuzz.bmp")):
+            altered = dict(config, compressed_fixtures=[dict(row, **{field: value})])
+            with self.subTest(field=field, value=value), self.assertRaises(release.Refusal):
+                release.PayloadAudit(self.root, [], set(), public_test_keys=altered)
+        with self.assertRaises(release.Refusal):
+            release.PayloadAudit(self.root, [], set(), public_test_keys=dict(config, compressed_fixtures={}))
+
+    def test_round8_real_netsurf_fuzz_inputs_are_allowlisted(self):
+        root = Path(__file__).resolve().parents[2]
+        config = json.loads((root / release.PUBLIC_TEST_KEYS).read_text())
+        rows = config["compressed_fixtures"]
+        path = root / "build/downloads/netsurf/netsurf-all-3.11.tar.gz"
+        self.assertEqual(len(rows), 10)
+        self.assertEqual(len({r["member"] for r in rows}), 10)
+        pin = json.loads((root / "config/netsurf.json").read_text())["archive"]["sha256"]
+        self.assertEqual({r["archive_sha256"] for r in rows}, {pin})
+        if not path.is_file():
+            self.skipTest("pinned NetSurf archive absent (synthetic exact-match tests still run)")
+        self.assertEqual(release.digest(path), pin)
+        with tarfile.open(path) as archive:
+            for row in rows:
+                with self.subTest(member=row["member"]):
+                    data = archive.extractfile(row["member"]).read()
+                    self.assertEqual(len(data), row["size"])
+                    self.assertEqual(release.hashlib.sha256(data).hexdigest(), row["member_sha256"])
+                    with self.assertRaises((OSError, EOFError)):
+                        gzip.decompress(data)
+        audit = release.PayloadAudit(root, [], set())
+        audit.file(path, "SOURCES/NETSURF.TGZ", self.root, scan=False)
+        self.assertEqual(audit.findings, [])
+        self.assertEqual(len(audit.allowlist_hits), 10)
+        self.assertEqual({r["member"] for r in audit.allowlist_hits}, {r["member"] for r in rows})
+
 
 if __name__ == "__main__":
     unittest.main()

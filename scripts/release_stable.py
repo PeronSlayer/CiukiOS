@@ -429,6 +429,7 @@ class PayloadAudit:
         self.private_digests: dict[int, set[str]] = {}
         self.keyring_roots = release_signing.private_keyring_roots(root)
         self.public_test_keys = []
+        self.compressed_fixtures = []
         self.allowlist_hits: list[dict] = []
         allowlist = root / PUBLIC_TEST_KEYS
         data = public_test_keys
@@ -454,6 +455,19 @@ class PayloadAudit:
                             and safe_name(row["member"], source_member=True) == row["member"],
                             "invalid upstream test-key allowlist row")
                 self.public_test_keys.append(row)
+            fixtures = data.get("compressed_fixtures", [])
+            require(isinstance(fixtures, list), "invalid compressed-fixture allowlist")
+            for row in fixtures:
+                require(isinstance(row, dict)
+                        and isinstance(row.get("archive_sha256"), str) and SHA256.fullmatch(row["archive_sha256"])
+                        and isinstance(row.get("member"), str)
+                        and safe_name(row["member"], source_member=True) == row["member"]
+                        and isinstance(row.get("member_sha256"), str) and SHA256.fullmatch(row["member_sha256"])
+                        and type(row.get("size")) is int and row["size"] > 0
+                        and isinstance(row.get("provenance"), str) and bool(row["provenance"].strip())
+                        and "repository_path" not in row,
+                        "invalid compressed-fixture allowlist row")
+                self.compressed_fixtures.append(row)
         for relative in set(PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(private_roots)):
             require(not Path(relative).is_absolute() and ".." not in Path(relative).parts,
                     "private roots must be repository-relative")
@@ -568,7 +582,17 @@ class PayloadAudit:
                     with opener(path, "rb") as source:
                         self.member(source, child, scratch, depth + 1, scan, inner, sha)
                 except (OSError, EOFError, lzma.LZMAError) as error:
-                    raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
+                    # Public upstream fuzz inputs may intentionally look like
+                    # broken gzip streams. Only the exact reviewed source member
+                    # in its original container may bypass this one refusal;
+                    # all path, key and private-payload guards ran above.
+                    row = next((r for r in self.compressed_fixtures
+                                if not scan and depth > 0 and r["member"] == name
+                                and r["archive_sha256"] == container_sha
+                                and r["member_sha256"] == sha and r["size"] == size), None)
+                    if row is None:
+                        raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
+                    self.allowlist_hits.append(dict(row, path=where + name))
             elif magic.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")) or magic[257:262] == b"ustar":
                 raise Refusal(f"unsupported or unreadable archive: {inner[:-1]}")
             elif fat_volume(path) is not None:
