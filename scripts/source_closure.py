@@ -91,6 +91,18 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
     required = defaultdict(set)
     pending = deque(n for n in entries if n in files)
     visited = set()
+    # Conservative union of the build's include search directories. Generated
+    # -I directories are harmless: only tracked include files can be selected.
+    asm_include_dirs = {"."}
+
+    def include_flags(arguments):
+        previous = False
+        for choices in arguments:
+            if previous:
+                asm_include_dirs.update(posixpath.normpath(p) for p in choices)
+            asm_include_dirs.update(posixpath.normpath(p[2:]) for p in choices
+                                    if p.startswith(("-I", "-i")) and len(p) > 2)
+            previous = bool(choices & {"-I", "-i"})
 
     def recipe(name):
         # Vendored source scripts are already covered by the enclosing source
@@ -256,6 +268,11 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                     break
             ancestors = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
             for node in ast.walk(tree):
+                arguments = (node.elts if isinstance(node, (ast.List, ast.Tuple)) else
+                             node.args if isinstance(node, ast.Call) else ())
+                choices = [value(arg) for arg in arguments]
+                if any(posixpath.basename(p) == "nasm" for group in choices for p in group):
+                    include_flags(choices)
                 parent = ancestors.get(node)
                 if isinstance(parent, ast.BinOp) and isinstance(parent.op, (ast.Div, ast.Add)):
                     continue
@@ -318,8 +335,37 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
             # Otherwise $TASK_ROOT/sdk/... is mistaken for TASK_ROOT/sdk/...
             # and the canonical SDK recipe is silently skipped.
             text = re.sub(r"\$(?:\{(?:TASK_ROOT|ROOT)\}|\((?:TASK_ROOT|ROOT)\)|(?:TASK_ROOT|ROOT))(?=/)", "", text)
+            for line in text.splitlines():
+                if re.search(r"\bnasm\b", line):
+                    # Preserve separated and joined -I/-i flags. Root-variable
+                    # expansion above leaves '/path'; these paths are rooted
+                    # at the repository, not the host filesystem.
+                    for directory in re.findall(r"(?:^|\s)-[Ii]\s*[\"']?([^\s\"']+)", line):
+                        asm_include_dirs.add(posixpath.normpath(directory.lstrip("/")))
             for path in re.findall(r"(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.*?\[\]-]*", text):
                 add(path, name)
+
+    # Follow the assembler graph after reading recipes so even later-discovered
+    # command-line search paths apply. NASM searches the build working directory
+    # and -I directories; also retain including-file-relative candidates as the
+    # directive requires. A conservative union avoids losing conditional inputs.
+    asm_pending = deque(n for n in required if n.endswith((".asm", ".inc")))
+    asm_seen = set()
+    while asm_pending:
+        name = asm_pending.popleft()
+        if name in asm_seen:
+            continue
+        asm_seen.add(name)
+        text = read(name).decode("utf-8", errors="replace")
+        for number, line in enumerate(text.splitlines(), 1):
+            match = re.match(r"\s*%include\s+[\"'`]([^\"'`]+)[\"'`]", line, re.IGNORECASE)
+            if not match:
+                continue
+            for directory in asm_include_dirs | {str(PurePosixPath(name).parent)}:
+                path = posixpath.normpath(posixpath.join(directory, match[1]))
+                if path in files and not any(under(path, p) for p in forbidden):
+                    add(path, f"{name}:{number}")
+                    asm_pending.append(path)
     return {n: sorted(w) for n, w in sorted(required.items())}
 
 

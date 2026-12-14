@@ -94,6 +94,17 @@ FreeType's `record["archive"]` resolves from `config/sdk-pins.json`;
 removing `FTYPE.TXZ` from the packaging configuration must fail independently
 of any literal Makefile path. Packaging inventories cannot supply these values.
 
+NASM `%include` dependencies are followed recursively, including cycles,
+relative to the including file, the repository build working directory and
+the conservative union of `-I`/`-i` paths derived from build commands. This
+follows NASM's [include search options](https://www.nasm.us/doc/nasm02.html#section-2.1.18)
+and [include directive](https://www.nasm.us/doc/nasm05.html#section-5.9.1).
+Generated includes have no tracked member to package; their generating recipe
+remains required. The real `ciukldr.asm` → `disk.inc` → `convert.inc` chain
+and `memory.inc` are regression fixtures independent of broad `src/` inclusion.
+As with Python paths, macro-generated include names need explicit scanner
+coverage when introduced; this is a conservative static check.
+
 Directory frontiers deliberately include more than the minimal input set
 (notably host probes and optional public source imports). This is a static
 recipe audit, not a syscall trace or proof about arbitrary Python execution;
@@ -138,6 +149,10 @@ Original Games notices can also come from the pinned archives in
 `scripts/test/dos_games.py fetch`. Preflight and notice staging share archive
 lookup and enforce the same SHA-256, pinned size and refusal of symlinks in any
 path component.
+Standalone installed/provenance notices use the same `checked_file()` path
+guard in preflight and staging, before hashing. Missing or changed regular
+files can fall back to an archive; a linked or escaped candidate is refused
+even if its bytes match a notice pin or a valid archive is also available.
 Existing package/provenance archive locations retain priority; the cache is
 the final candidate. Notice extraction still checks the exact original member
 hash, and release auditing checks that notice on the Games disk against the
@@ -168,6 +183,38 @@ hash exemptions. External configured homes are also matched by their full
 path if copied into an archive. This guard checks member and link-target
 paths. Source-code strings mentioning a header and public-key exports remain
 permitted; the installed-byte owner-log and host-path checks remain separate.
+Binary secret-key and secret-subkey packets (tags 5 and 7) at the start of
+files are also refused, including members at every archive nesting level.
+The guard follows key-export packet streams, including a public primary key
+before a secret subkey, using old and new length encodings; it never searches
+arbitrary binary offsets for packet bytes. This follows
+[RFC 9580 packet framing and key types](https://www.rfc-editor.org/rfc/rfc9580.html#section-4.2).
+GnuPG documents the binary fixture operation in
+[secret-key export](https://gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html).
+Tests generate a disposable key when GnuPG and its agent socket are available;
+synthetic old/new packet fixtures always run. Private-key directories
+themselves, including empty `private-keys-v1.d` directories, are refused too.
+
+The recursive reader recognizes ZIP and tar containers by content. Its tar
+suffix aliases cover `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz`/`.tbz2`
+and `.tar.xz`/`.txz`, without case sensitivity; this includes `DROPBEAR.TBZ`.
+Recognized archive suffixes with corrupt or unsupported formats (including
+7z and RAR) cause refusal instead of bypassing recursion. The formats follow
+Python's [tar reader](https://docs.python.org/3/library/tarfile.html)
+and [ZIP reader](https://docs.python.org/3/library/zipfile.html).
+Known unsupported signatures are refused even after renaming, as defined by
+upstream libarchive's readers for
+[7z](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_7zip.c),
+[RAR](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_rar.c),
+[CAB](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_cab.c),
+[ar](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_ar.c),
+[cpio](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_cpio.c)
+and [Zstandard](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_filter_zstd.c).
+Single-file [gzip](https://docs.python.org/3.13/library/gzip.html),
+[bzip2](https://docs.python.org/3.13/library/bz2.html) and
+[xz](https://docs.python.org/3.13/library/lzma.html) streams are also decompressed and recursively checked,
+including renamed containers. This preserves existing public compressed
+GeoJSON and patch inputs while checking their contents with the same guards.
 This follows GnuPG's documented [agent private-key storage](https://www.gnupg.org/documentation/manuals/gnupg/Agent-Configuration.html)
 and [default home and legacy secret keyring](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Configuration.html).
 A null `key_id` permits dry runs only. Every edition's prefixed checksum file,

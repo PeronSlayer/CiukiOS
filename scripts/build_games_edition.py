@@ -173,14 +173,30 @@ def archive_notice(root, stage, title, pin, row, read_json):
     return output
 
 
-def checked_file(root, path, sha, size=None):
+def checked_file(root, path, sha, size=None, *, optional=False):
+    """Optional regular-file pins may miss; linked/escaped paths always fail."""
     root = root.resolve()
     require(path.resolve().is_relative_to(root) and
             not any(p.is_symlink() for p in (path, *path.parents) if p.is_relative_to(root)),
             f"linked or escaped input: {path.name}")
-    require(path.is_file() and digest(path) == sha and (size is None or path.stat().st_size == size),
+    valid = path.is_file() and digest(path) == sha and (size is None or path.stat().st_size == size)
+    if optional and not valid:
+        return None
+    require(valid,
             f"missing or changed pin: {path.name}")
     return path
+
+
+def standalone_notice(root, tree, row):
+    """Identical checked candidates and precedence for preflight and staging."""
+    candidates = [tree / row["name"]]
+    if row.get("directory"):
+        candidates.append(root / row["directory"] / row["name"])
+    for path in candidates:
+        source = checked_file(root, path, row["sha256"], optional=True)
+        if source is not None:
+            return source
+    return None
 
 
 def public_input_status(root=ROOT, *, expected_count=20):
@@ -203,13 +219,9 @@ def public_input_status(root=ROOT, *, expected_count=20):
             except ValueError:
                 findings.append(path.relative_to(root).as_posix())
         for row in notice_pins(title, pin, read_json):
-            candidates = [tree / row["name"]]
-            if row.get("directory"):
-                candidates.append(root / row["directory"] / row["name"])
-            if any(p.is_file() and digest(p) == row["sha256"] for p in candidates):
-                continue
             try:
-                notice_archive(root, title, pin, row)
+                if standalone_notice(root, tree, row) is None:
+                    notice_archive(root, title, pin, row)
             except ValueError:
                 findings.append("original notice " + row["name"] + "; provide pinned " + pin["archive"])
         result.append({"title": title["id"], "installed_directory": title["installed"]["directory"],
@@ -234,10 +246,7 @@ def payloads(stage, root=ROOT, *, expected_count=20):
             for row in title["installed"]["files"]:
                 sources[install_path(title, row["path"])] = checked_file(root, tree / row["path"], row["sha256"], row["size"])
             for row in notice_pins(title, pin, read_json):
-                candidates = [tree / row["name"]]
-                if row.get("directory"):
-                    candidates.append(root / row["directory"] / row["name"])
-                source = next((p for p in candidates if p.is_file() and digest(p) == row["sha256"]), None)
+                source = standalone_notice(root, tree, row)
                 if source is None:
                     source = archive_notice(root, stage, title, pin, row, read_json)
                 checked_file(root, source, row["sha256"])

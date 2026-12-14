@@ -121,6 +121,22 @@ class NoticeArchiveTests(unittest.TestCase):
         downloads.symlink_to(target, target_is_directory=True)
         self.assert_notice_unavailable()
 
+    def test_standalone_linked_notice_preflight_and_staging_agree(self):
+        directory = self.root / "third_party/games/fixture0-shareware"
+        directory.mkdir(parents=True)
+        target = self.root / "original-notice.txt"
+        target.write_bytes(self.original)
+        (directory / "LICENSE.TXT").symlink_to(target)
+        upstream = directory / "UPSTREAM.json"
+        upstream.write_text(json.dumps({"sha256": self.pins[0]["sha256"], "license_files": [
+            {"name": "LICENSE.TXT", "sha256": hashlib.sha256(self.original).hexdigest()}]}))
+        self.pins[0]["provenance"] = upstream.relative_to(self.root).as_posix()
+        self.write_pins()
+        rows = edition.public_input_status(self.root, expected_count=1)
+        self.assertEqual(rows[0]["status"], "missing inputs")
+        with self.assertRaisesRegex(ValueError, "linked or escaped input"):
+            edition.payloads(self.root / "stage", self.root, expected_count=1)
+
 
 @unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mcopy", "mmd", "mdir", "fsck.fat", "mattrib")), "requires FAT tools")
 class GamesEditionTests(unittest.TestCase):

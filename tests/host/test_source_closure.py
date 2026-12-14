@@ -170,6 +170,46 @@ def source():
         self.assertIn("missing build archive: build/downloads/freetype/freetype-2.13.3.tar.xz", "\n".join(result["findings"]))
         self.assertEqual(len(result["findings"]), 1)
 
+    def test_real_ciukldr_include_chain_is_required(self):
+        root = Path(__file__).resolve().parents[2]
+        files = closure.git_tree(root)
+        read = closure.reader(root, files)
+        # Start from the real image recipe, without a broad src/ selection to
+        # mask omitted assembler dependencies. convert.inc is nested in disk.inc.
+        required = closure.discover(files, read, ("scripts/build_image.py",))
+        for missing in ("disk.inc", "memory.inc", "convert.inc"):
+            path = "src/boot/ciukldr/" + missing
+            with self.subTest(missing=missing):
+                self.assertTrue(path in required, "missing assembler dependency: " + path)
+                result = closure.check(files, read, set(files) - {path}, {}, {},
+                                       ("src/boot/ciukldr.asm",))
+                self.assertIn("missing build input: " + path, "\n".join(result["findings"]))
+
+    def test_nasm_relative_and_command_line_include_paths_and_cycles(self):
+        for flags in ('"-I", "search/"', '"-Isearch/"', '"-i", "search/"', '"-isearch/"'):
+            for command in (f'run(["nasm", {flags}, "src/main.asm"])',
+                            f'run("nasm", {flags}, "src/main.asm")'):
+                data = {"scripts/build.py": command.encode(),
+                        "src/main.asm": b'%include "local.inc"\n%include "via-path.inc"\n',
+                        "src/local.inc": b'%include "nested.inc"\n',
+                        "src/nested.inc": b'%include "local.inc"\n',
+                        "search/via-path.inc": b"db 1\n"}
+                with self.subTest(command=command):
+                    selected = {"scripts/build.py", "src/main.asm"}
+                    result = self.check(data, selected)
+                    for missing in set(data) - selected:
+                        self.assertIn("missing build input: " + missing, "\n".join(result["findings"]))
+
+    def test_nasm_shell_include_paths_are_followed(self):
+        for flag in ('-I search/', '-Isearch/', '-i "search/"', '-i"search/"'):
+            data = {"scripts/build.py": b'run("bash", "scripts/assemble.sh")',
+                    "scripts/assemble.sh": f'nasm {flag} src/main.asm\n'.encode(),
+                    "src/main.asm": b'%include "leaf.inc"\n',
+                    "search/leaf.inc": b"db 1\n"}
+            with self.subTest(flag=flag):
+                result = self.check(data, set(data) - {"search/leaf.inc"})
+                self.assertIn("missing build input: search/leaf.inc", "\n".join(result["findings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

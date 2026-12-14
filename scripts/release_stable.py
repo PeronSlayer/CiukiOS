@@ -11,10 +11,13 @@ for the approval and source contract and docs/validation/fx-relbeta.md.
 from __future__ import annotations
 
 import argparse
+import bz2
 from contextlib import contextmanager
 import fcntl
+import gzip
 import hashlib
 import json
+import lzma
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -55,6 +58,17 @@ VSSD = "http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_VirtualSystemSetti
 DISK_FORMAT = "http://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized"
 PRIVATE_ROOTS = ("legacy/local", "third_party/mswin98rskt", "third_party/drivers")
 MAX_AUDIT_DEPTH = 6
+# Suffix aliases share the formats actually opened by the recursive reader.
+TAR_FORMATS = {"tar": (".tar",), "gz": (".tar.gz", ".tgz"),
+               "bz2": (".tar.bz2", ".tbz", ".tbz2"), "xz": (".tar.xz", ".txz")}
+TAR_SUFFIXES = tuple(suffix for aliases in TAR_FORMATS.values() for suffix in aliases)
+COMPRESSED_FORMATS = ((b"\x1f\x8b", gzip.open, ".gz"), (b"BZh", bz2.open, ".bz2"),
+                      (b"\xfd7zXZ\0", lzma.open, ".xz"))
+ARCHIVE_SUFFIXES = (*TAR_SUFFIXES, ".zip", ".7z", ".rar", ".cab", ".gz", ".bz2", ".xz",
+                    ".lz", ".lzma", ".zst", ".tzst", ".z", ".jar", ".whl", ".a", ".ar",
+                    ".deb", ".rpm", ".cpio", ".lha", ".lzh")
+UNSUPPORTED_ARCHIVE_MAGIC = (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"MSCF", b"!<arch>\n",
+                             b"!<thin>\n", b"\x28\xb5\x2f\xfd", b"070701", b"070702")
 # fx-relbeta: tester-facing documents and the corresponding-source inventory,
 # both read from the built commit.
 TESTER_README = "docs/beta-testers.md"
@@ -103,11 +117,76 @@ def digest(path: Path, algorithm: str = "sha256") -> str:
     return result.hexdigest()
 
 
+def binary_secret_key(stream) -> bool:
+    """Inspect an OpenPGP packet stream starting at byte zero (RFC 9580 4.2).
+
+    Skip framed bodies, never search arbitrary binary bytes for tag values.
+    Secret tags are refused even with a truncated body. Public packets and
+    partial lengths can precede a secret subkey. No key bytes are logged.
+    """
+    end = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
+    first_packet = True
+    while stream.tell() < end:
+        header = stream.read(1)[0]
+        if not header & 0x80:
+            return False
+        modern = bool(header & 0x40)
+        tag = header & 0x3f if modern else (header >> 2) & 0x0f
+        if tag in (5, 7):
+            return True
+        # A transferable key starts with a key packet (optionally a marker).
+        # Do not mistake unrelated binary file headers for a packet stream.
+        if first_packet and tag not in (6, 10, 14):
+            return False
+        if tag not in (2, 6, 10, 12, 13, 14, 17):
+            return False
+        first_packet = False
+        while True:
+            partial = False
+            if modern:
+                first = stream.read(1)
+                if not first:
+                    return False
+                first = first[0]
+                if first < 192:
+                    length = first
+                elif first < 224:
+                    extra = stream.read(1)
+                    if not extra:
+                        return False
+                    length = ((first - 192) << 8) + extra[0] + 192
+                elif first < 255:
+                    length, partial = 1 << (first & 0x1f), True
+                else:
+                    extra = stream.read(4)
+                    if len(extra) != 4:
+                        return False
+                    length = int.from_bytes(extra, "big")
+            else:
+                kind = header & 3
+                if kind == 3:  # Legacy indeterminate body consumes the file.
+                    return False
+                extra = stream.read(1 << kind)
+                if len(extra) != 1 << kind:
+                    return False
+                length = int.from_bytes(extra, "big")
+            if length > end - stream.tell():
+                return False
+            stream.seek(length, os.SEEK_CUR)
+            if not partial:
+                break
+    return False
+
+
 def digest_scan(path: Path, source: bool = False) -> tuple[str, set[str]]:
     """SHA-256 plus the private-data kinds found in the bytes (fx-relbeta).
     Blocks overlap by 64 bytes so a marker across a boundary is still seen."""
     result, kinds, tail = hashlib.sha256(), set(), b""
     with path.open("rb") as stream:
+        if binary_secret_key(stream):
+            kinds.add("private key")
+        stream.seek(0)
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             result.update(block)
             window = tail + block
@@ -224,8 +303,7 @@ class PayloadAudit:
         parts = PurePosixPath(name.casefold()).parts
         require(not any(p == "." or "/" + p.casefold() + "/" in lower for p in self.keyring_roots),
                 f"private keyring path: {name}")
-        require(not (parts[-1] == "secring.gpg" or
-                     ("private-keys-v1.d" in parts[:-1] and parts[-1].endswith(".key"))),
+        require(not (parts[-1] == "secring.gpg" or "private-keys-v1.d" in parts),
                 f"private GnuPG key file: {name}")
 
     def file(self, path: Path, name: str, scratch: Path, depth: int = 0,
@@ -272,7 +350,7 @@ class PayloadAudit:
                     if not entry.is_dir():
                         with archive.open(entry) as source:
                             self.member(source, entry.filename, scratch, depth + 1, scan, inner)
-        elif name.lower().endswith((".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2")):
+        elif tarfile.is_tarfile(path):
             with tarfile.open(path, "r|*") as archive:
                 names = set()
                 for entry in archive:
@@ -296,6 +374,28 @@ class PayloadAudit:
                     elif entry.isfile():
                         with archive.extractfile(entry) as source:
                             self.member(source, child, scratch, depth + 1, scan, inner)
+        elif name.lower().endswith(TAR_SUFFIXES):
+            raise Refusal(f"unsupported or unreadable archive: {inner[:-1]}")
+        else:
+            # Tracked public inputs also contain single-file compressed data
+            # (GeoJSON and upstream patches), not just tarballs. Audit their
+            # decompressed bytes, including renamed containers, with the same
+            # depth/path/key guards rather than accepting them as opaque data.
+            with path.open("rb") as source:
+                magic = source.read(8)
+            require(not magic.startswith(UNSUPPORTED_ARCHIVE_MAGIC),
+                    f"unsupported archive: {inner[:-1]}")
+            compression = next((row for row in COMPRESSED_FORMATS if magic.startswith(row[0])), None)
+            if compression:
+                _, opener, suffix = compression
+                child = name[:-len(suffix)] if name.lower().endswith(suffix) else name + ".unpacked"
+                try:
+                    with opener(path, "rb") as source:
+                        self.member(source, child, scratch, depth + 1, scan, inner)
+                except (OSError, EOFError, lzma.LZMAError) as error:
+                    raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
+            elif name.lower().endswith(ARCHIVE_SUFFIXES):
+                raise Refusal(f"unsupported or unreadable archive: {inner[:-1]}")
 
     def member(self, source, name: str, scratch: Path, depth: int,
                scan: bool = True, where: str = "") -> None:
