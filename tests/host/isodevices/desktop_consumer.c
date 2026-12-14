@@ -51,5 +51,5 @@ void iso_desktop_drain(int (*read)(int,struct ciuki_input_event *,uint32_t),
 void iso_desktop_end(void)
 {
     desk_drop_client(desktop,0);assert(!fake_live());
-    free(desktop->sh.autoplay.workspace);free(desktop);desktop=NULL;
+    sh_icons_free(desktop);free(desktop->sh.autoplay.workspace);free(desktop);desktop=NULL;
 }
