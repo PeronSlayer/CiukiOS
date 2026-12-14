@@ -7,6 +7,7 @@ import io
 import http.server
 import os
 from pathlib import Path
+import runpy
 import socket
 import subprocess
 import tempfile
@@ -15,6 +16,37 @@ import unittest
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+class LogUploadTarget(unittest.TestCase):
+    def test_stack_frames(self):
+        """Generate i686 code: syntax-only and native host builds miss guest frames."""
+        sysroot = Path(os.environ.get("CIUKI_LOGUPLOAD_SYSROOT", ROOT / "build/tools/ciuki-sdk/sysroot"))
+        self.assertTrue((sysroot / "include/reent.h").is_file(),
+                        "prepared SDK headers required; CIUKI_LOGUPLOAD_SYSROOT may select a read-only SDK")
+        flags = runpy.run_path(str(ROOT / "sdk/build_sdk.py"))["flags"]()
+        self.assertIn("--target=i686-unknown-elf", flags)
+        self.assertIn("-Wframe-larger-than=4096", flags)
+        self.assertIn("-Werror", flags)
+        resource = Path(subprocess.check_output(["clang", "-print-resource-dir"], text=True).strip()) / "include"
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="logupload-target-", dir=parent) as tmp:
+            for source in ("apps/hwreport/upload.c", "apps/hwreport/upload_native.c", "apps/hwreport/collect_ui.c",
+                           "apps/setup/app.c", "apps/setup/pages.c", "apps/setup/rescue.c", "apps/setup/native.c"):
+                with self.subTest(source=source):
+                    result = subprocess.run([
+                        "clang", *flags, "-nostdinc",
+                        "-I", str(ROOT / "sdk/sysroot-overlay/include"),
+                        "-isystem", str(sysroot / "include"), "-isystem", str(resource),
+                        "-idirafter", str(ROOT / "src/kernel/include"),
+                        "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "sdk/win32/include"),
+                        "-I", str(ROOT / "sdk/libsetup/include"), "-I", str(ROOT / "apps/setup"),
+                        "-I", str(ROOT / "sdk/libzip"), "-I", str(ROOT / "third_party/bearssl/inc"),
+                        "-DCIUKI_TLS_NO_TEST_HOOKS", "-c", str(ROOT / source),
+                        "-o", str(Path(tmp) / (source.replace("/", "_") + ".o")),
+                    ], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class LogUpload(unittest.TestCase):
@@ -34,7 +66,7 @@ class LogUpload(unittest.TestCase):
                         "-I", str(ROOT / "src/kernel/include")]
         core = [str(ROOT / "apps/hwreport/upload.c"), str(ROOT / "sdk/netsurf/port/http.c")]
         subprocess.run([*flags, str(ROOT / "tests/host/logupload_test.c"), *core,
-                        "-lz", "-o", str(cls.binary)], check=True)
+                        "-Wl,--wrap=malloc,--wrap=calloc,--wrap=free", "-lz", "-o", str(cls.binary)], check=True)
         subprocess.run(["clang", "-I", str(includes), *flags[1:], "-I", str(ROOT / "third_party/bearssl/inc"),
                         "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                         "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),

@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #define EARLY_REPLY (-100)
+#define STREAM_READ 16384u
+#define STREAM_BUFFER (STREAM_READ + 64u)
 
 int hr_upload_check(const struct hr_upload_wait *w, uint64_t now)
 {
@@ -47,16 +49,15 @@ static int send_all(const struct hr_upload_io *io, const struct hr_upload_wait *
 }
 /* Check across read boundaries too. The ZIP is streamed, never copied into
  * a second archive-sized allocation. */
-static int boundary(const struct hr_upload_request *r, const struct hr_upload_io *io, char out[64])
+static int boundary(const struct hr_upload_request *r, const struct hr_upload_io *io, char out[64], unsigned char *buf)
 {
-    unsigned char buf[16448];
     for (unsigned candidate=0;candidate<32;candidate++) {
         snprintf(out,64,"CiukiOSLogBoundary%032u",candidate);
         if (strstr(r->description,out) || strstr(r->version,out)) continue;
         size_t at=0, carry=0, len=strlen(out); int found=0;
         while (at<r->source.bytes) {
             int e=hr_upload_check(&r->wait,io->now_ms(io->ctx)); if (e) return e;
-            size_t want=r->source.bytes-at; if (want>16384) want=16384;
+            size_t want=r->source.bytes-at; if (want>STREAM_READ) want=STREAM_READ;
             long n=r->source.read(r->source.ctx,at,buf+carry,want);
             if (n<=0 || (size_t)n>want) return -HR_UPLOAD_FILE;
             size_t total=carry+(size_t)n;
@@ -96,16 +97,16 @@ static enum hr_upload_status verdict(unsigned status, struct response *r, char c
 }
 static int attempt(const struct hr_upload_request *r, const struct hr_upload_io *io,
                    const char *prefix, size_t prefix_n, const char *tail, const char *headers,
-                   struct hr_upload_result *out)
+                   struct hr_upload_result *out, unsigned char *data)
 {
     int e=io->open(io->ctx,&r->wait);
     if (e) return e;
     e=send_all(io,&r->wait,headers,strlen(headers));
     if (!e) e=send_all(io,&r->wait,prefix,prefix_n);
-    unsigned char data[16384]; size_t at=0;
+    size_t at=0;
     while (!e && at<r->source.bytes) {
         e=hr_upload_check(&r->wait,io->now_ms(io->ctx)); if (e) break;
-        size_t want=r->source.bytes-at; if (want>sizeof(data)) want=sizeof(data);
+        size_t want=r->source.bytes-at; if (want>STREAM_READ) want=STREAM_READ;
         long n=r->source.read(r->source.ctx,at,data,want);
         if (n<=0 || (size_t)n>want) { e=-HR_UPLOAD_FILE; break; }
         e=send_all(io,&r->wait,data,(size_t)n); at+=(size_t)n;
@@ -119,9 +120,9 @@ static int attempt(const struct hr_upload_request *r, const struct hr_upload_io 
         while (!e && !http->done) {
             e=hr_upload_check(&r->wait,io->now_ms(io->ctx)); if (e) break;
             if (ciuki_http_pending(http)) { if (!ciuki_http_drain(http)) e=-HR_UPLOAD_PROTOCOL; continue; }
-            long n=io->recv(io->ctx,data,sizeof(data),&r->wait);
+            long n=io->recv(io->ctx,data,STREAM_READ,&r->wait);
             if (n<0) e=(int)n;
-            else if ((size_t)n>sizeof(data)) e=-HR_UPLOAD_PROTOCOL;
+            else if ((size_t)n>STREAM_READ) e=-HR_UPLOAD_PROTOCOL;
             else if (!n) { if (!ciuki_http_eof(http)) e=-HR_UPLOAD_CONNECTION; }
             else if (!ciuki_http_feed(http,data,(size_t)n)) e=-HR_UPLOAD_PROTOCOL;
         }
@@ -150,8 +151,13 @@ void hr_upload(const struct hr_upload_request *request, const struct hr_upload_i
     int e=hr_upload_check(&r.wait,io->now_ms(io->ctx));
     if (e) { out->status=(enum hr_upload_status)-e; return; }
     if (!io->online(io->ctx)) { out->status=HR_UPLOAD_OFFLINE; return; }
-    char b[64]; e=boundary(&r,io,b); if (e) { out->status=(enum hr_upload_status)-e; return; }
-    char *prefix=malloc(18000); if (!prefix) { out->status=HR_UPLOAD_FILE; return; }
+    /* One bounded buffer for the scan (including boundary carry), transfer
+     * and response, reused across retries without consuming the task stack. */
+    unsigned char *data=malloc(STREAM_BUFFER);
+    if (!data) { out->status=HR_UPLOAD_UNAVAILABLE; return; }
+    char *prefix=NULL;
+    char b[64]; e=boundary(&r,io,b,data); if (e) { out->status=(enum hr_upload_status)-e; goto done; }
+    prefix=malloc(18000); if (!prefix) { out->status=HR_UPLOAD_FILE; goto done; }
     int n=snprintf(prefix,18000,
         "--%s\r\nContent-Disposition: form-data; name=\"client\"\r\n\r\nciukios\r\n"
         "--%s\r\nContent-Disposition: form-data; name=\"version\"\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n"
@@ -160,19 +166,21 @@ void hr_upload(const struct hr_upload_request *request, const struct hr_upload_i
         "--%s\r\nContent-Disposition: form-data; name=\"log\"; filename=\"CIUKILOG.ZIP\"\r\nContent-Type: application/zip\r\n\r\n",
         b,b,r.version,b,r.lang,b,r.description,b);
     char tail[80], headers[512]; snprintf(tail,sizeof(tail),"\r\n--%s--\r\n",b);
-    if (n<0 || n>=18000) { free(prefix); return; }
+    if (n<0 || n>=18000) goto done;
     size_t bytes=(size_t)n+r.source.bytes+strlen(tail);
     snprintf(headers,sizeof(headers),"POST /report/upload.php?client=ciukios&lang=%s HTTP/1.1\r\nHost: ciukios.com\r\n" /* l10n-ignore: HTTP wire protocol */
         "Content-Type: multipart/form-data; boundary=%s\r\nContent-Length: %zu\r\nAccept: text/plain\r\nConnection: close\r\n\r\n",r.lang,b,bytes); /* l10n-ignore: HTTP wire protocol */
     for (unsigned i=0;i<2;i++) {
         e=hr_upload_check(&r.wait,io->now_ms(io->ctx)); if (e) break;
         out->attempts++;
-        e=attempt(&r,io,prefix,(size_t)n,tail,headers,out);
+        e=attempt(&r,io,prefix,(size_t)n,tail,headers,out,data);
         /* open() must also clean up a failed partial connection. */
         if (e!=-HR_UPLOAD_CONNECTION && e!=-HR_UPLOAD_TLS) break;
     }
     if (e) out->status=(enum hr_upload_status)-e;
+done:
     free(prefix);
+    free(data);
 }
 const char *hr_upload_message(enum hr_upload_status s)
 {

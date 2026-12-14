@@ -9,6 +9,31 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+/* Account for uploader allocations on every case, including injected OOM.
+ * Leave the real allocator under ASan/LSan; no sanitizer policy is changed. */
+static unsigned tracking, allocations, live_allocations, fail_allocation, stream_allocations;
+void *__real_malloc(size_t);
+void *__real_calloc(size_t,size_t);
+void __real_free(void *);
+void *__wrap_malloc(size_t n)
+{
+    if (tracking && ++allocations==fail_allocation) return NULL;
+    void *p=__real_malloc(n);
+    if (tracking && p) { live_allocations++; if (n==16448) stream_allocations++; }
+    return p;
+}
+void *__wrap_calloc(size_t n,size_t size)
+{
+    if (tracking && ++allocations==fail_allocation) return NULL;
+    void *p=__real_calloc(n,size);
+    if (tracking && p) live_allocations++;
+    return p;
+}
+void __wrap_free(void *p)
+{
+    if (tracking && p) { assert(live_allocations); live_allocations--; }
+    __real_free(p);
+}
 static const unsigned char zip[]={
     0x50,0x4b,0x03,0x04,0x14,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x21,0x00,0x13,0x2e,
     0x9f,0x82,0x13,0x00,0x00,0x00,0x13,0x00,0x00,0x00,0x0c,0x00,0x00,0x00,0x4d,0x41,
@@ -26,6 +51,9 @@ struct fake {
     int online, fail, first_fail, early, fd, port;
     unsigned cut_bytes;
     int cut_first, receive_fail;
+    const unsigned char *source;
+    size_t source_bytes, read_limit, largest_read;
+    int read_failure;
     uint64_t now, advance;
     volatile int cancel;
 };
@@ -68,25 +96,33 @@ static void close_peer(void *ctx) { struct fake *f=ctx; f->closes++; if(f->port)
 static long read_zip(void *ctx,size_t offset,void *p,size_t n)
 {
     struct fake *f=ctx; f->reads++;
-    if(offset>=sizeof(zip))return 0;
-    if(n>sizeof(zip)-offset)n=sizeof(zip)-offset;
-    if(n>7)n=7;
-    memcpy(p,zip+offset,n); return (long)n;
+    assert(n<=16384);
+    if(n>f->largest_read)f->largest_read=n;
+    if(f->read_failure && (f->read_failure==1 || f->opens))return -1;
+    if(offset>=f->source_bytes)return 0;
+    if(n>f->source_bytes-offset)n=f->source_bytes-offset;
+    if(n>f->read_limit)n=f->read_limit;
+    memcpy(p,f->source+offset,n); return (long)n;
 }
 static struct hr_upload_request request(struct fake *f)
 {
     return (struct hr_upload_request){.window_open=1,.checked=1,.version="CiukiOS 1.0 Beta build-test",
-        .lang="it",.description="A problem: perch\xc3\xa9?\r\nNext line.",.source={f,sizeof(zip),read_zip},
+        .lang="it",.description="A problem: perch\xc3\xa9?\r\nNext line.",.source={f,f->source_bytes,read_zip},
         .wait={.cancel=&f->cancel,.tick=tick,.ctx=f}};
 }
 static struct hr_upload_result run(struct fake *f,struct hr_upload_request *r)
 {
     const struct hr_upload_io io={f,now,online,open_peer,send_peer,recv_peer,close_peer};
-    struct hr_upload_result out; hr_upload(r,&io,&out); return out;
+    allocations=live_allocations=stream_allocations=0;tracking=1;
+    struct hr_upload_result out; hr_upload(r,&io,&out);
+    tracking=0;
+    assert(!live_allocations && stream_allocations<=1);
+    return out;
 }
 static void response(struct fake *f,unsigned status,const char *body)
 {
     memset(f,0,sizeof(*f)); f->online=1;
+    f->source=zip;f->source_bytes=sizeof(zip);f->read_limit=7;
     snprintf(f->response,sizeof(f->response),"HTTP/1.1 %u Reply\r\nContent-Type: text/plain\r\nContent-Length: %zu\r\n\r\n%s",status,strlen(body),body);
 }
 static void wire(struct fake *f)
@@ -117,6 +153,28 @@ int main(int argc,char **argv)
         assert(out.attempts==1); return 0;
     }
     assert(argc==1);
+    for (unsigned fail=1;fail<=3;fail++) {
+        response(&f,200,"OK ABCD1234\n");r=request(&f);fail_allocation=fail;out=run(&f,&r);
+        assert(out.status==(fail==1 ? HR_UPLOAD_UNAVAILABLE : HR_UPLOAD_FILE));
+        assert(allocations==fail && out.attempts==(fail==3 ? 1u : 0u) && f.closes==out.attempts);
+        if(fail==1)assert(!f.reads);
+    }
+    fail_allocation=0;
+    for (int fail=1;fail<=2;fail++) {
+        response(&f,200,"OK ABCD1234\n");r=request(&f);f.read_failure=fail;out=run(&f,&r);
+        assert(out.status==HR_UPLOAD_FILE && out.attempts==(fail==1 ? 0u : 1u) && f.closes==out.attempts);
+    }
+    /* Candidate zero straddles the 16 KiB scan edge, including a full read
+     * plus carry. The transfer must preserve every byte and select candidate one. */
+    static unsigned char large[17000];memset(large,'z',sizeof(large));
+    const char *collision="CiukiOSLogBoundary00000000000000000000000000000000";
+    memcpy(large+16384-20,collision,strlen(collision));
+    response(&f,200,"OK ABCD1234\n");f.source=large;f.source_bytes=sizeof(large);f.read_limit=16384;
+    r=request(&f);out=run(&f,&r);
+    assert(out.status==HR_UPLOAD_OK && stream_allocations==1 && f.largest_read==16384);
+    assert(strstr(f.sent,"boundary=CiukiOSLogBoundary00000000000000000000000000000001"));
+    const char *payload=strstr(f.sent,"Content-Type: application/zip\r\n\r\n");assert(payload);
+    payload+=strlen("Content-Type: application/zip\r\n\r\n");assert(!memcmp(payload,large,sizeof(large)));
     response(&f,200,"OK ABCD1234\n"); r=request(&f); out=run(&f,&r);
     assert(out.status==HR_UPLOAD_OK && !strcmp(out.code,"ABCD1234") && out.attempts==1 && f.closes==1); wire(&f);
     const struct { unsigned status; const char *text; enum hr_upload_status expected; } cases[]={

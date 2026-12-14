@@ -70,3 +70,17 @@ the deployed protocol. There is no queue or subsequent automatic retry.
 The ZIP limit is 32 MiB; description is valid UTF-8, at most 4000 characters,
 and version at most 100. Only the already filtered archive and explicitly
 entered description are transmitted. No ABI or public SDK extension is needed.
+
+Round 3 stack budget: the SDK inherits the canonical i686 flags and 4096-byte
+frame limit from `scripts/build_kernel.py`. [Clang's frame diagnostic](https://clang.llvm.org/docs/DiagnosticsReference.html#wframe-larger-than)
+measures generated frames, so the upload host suite must compile objects with
+those flags rather than only checking host syntax. [Clang's cross-compilation
+guide](https://clang.llvm.org/docs/CrossCompilation.html) requires explicit
+target headers; the test uses the SDK sysroot (an existing read-only SDK can be
+selected with `CIUKI_LOGUPLOAD_SYSROOT`) and the application's build includes.
+Allocate one 16448-byte streaming buffer per upload, share it between boundary
+scanning and both transfer attempts, and free it on every exit. Keep each read
+at 16384 bytes and retain the boundary carry so delimiters spanning reads are
+still excluded, as required by RFC 7578 section 4.1 above. Streaming-buffer
+allocation failure uses the existing localized upload-start error; it never
+terminates the app.
