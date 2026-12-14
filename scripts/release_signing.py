@@ -5,26 +5,42 @@ import re
 import subprocess
 
 
-def key_id(root):
+DEFAULT_KEYRING_DIRECTORY = "legacy/local/release-signing/gnupg"
+
+
+def configuration(root):
     record = json.loads((Path(root) / "config/release-signing.json").read_text())
     if record.get("schema_version") != 1:
         raise ValueError("unsupported release signing configuration")
+    return record
+
+
+def key_id(root):
+    record = configuration(root)
     key = record.get("key_id")
     if key is not None and (not isinstance(key, str) or not re.fullmatch(r"(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})", key)):
         raise ValueError("release signing key_id must be a full OpenPGP fingerprint")
     return key.upper() if key else None
 
 
-def signing_command(sums, key):
-    return ["gpg", "--batch", "--yes", "--local-user", key or "<owner-key-fingerprint>",
+def keyring_directory(root):
+    directory = configuration(root).get("keyring_directory", DEFAULT_KEYRING_DIRECTORY)
+    if not isinstance(directory, str) or not directory.strip() or "\0" in directory:
+        raise ValueError("release signing keyring_directory must be a nonempty directory path")
+    # Do not resolve/stat the private directory: previews must not access it.
+    return Path(root).absolute() / directory
+
+
+def signing_command(sums, key, *, keyring_directory):
+    return ["gpg", "--homedir", str(keyring_directory), "--batch", "--yes", "--local-user", key or "<owner-key-fingerprint>",
             "--detach-sign", "--armor", "--output", str(sums) + ".asc", str(sums)]
 
 
-def verify(sums, key, run=subprocess.run):
+def verify(sums, key, run=subprocess.run, *, keyring_directory):
     signature = Path(str(sums) + ".asc")
     if not key or not signature.is_file() or signature.is_symlink():
         raise ValueError(f"unsigned release checksums: {sums}")
-    result = run(["gpg", "--batch", "--status-fd", "1", "--verify", str(signature), str(sums)],
+    result = run(["gpg", "--homedir", str(keyring_directory), "--batch", "--status-fd", "1", "--verify", str(signature), str(sums)],
                  check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     # VALIDSIG names the signing subkey first and its primary key last. Match
     # the configured fingerprint rather than accepting any key in the keyring.
@@ -34,11 +50,11 @@ def verify(sums, key, run=subprocess.run):
         raise ValueError(f"checksum signature is not from configured key: {sums}")
 
 
-def sign(sums, key, dry_run=False, run=subprocess.run):
+def sign(sums, key, dry_run=False, run=subprocess.run, *, keyring_directory):
     sums = Path(sums)
     if not sums.is_file() or sums.is_symlink():
         raise ValueError(f"missing checksum input: {sums}")
-    args = signing_command(sums, key)
+    args = signing_command(sums, key, keyring_directory=keyring_directory)
     if dry_run:
         # Never invoke GnuPG, use the owner's keyring or leave a fake signature.
         return {"input": sums.name, "status": "planned", "command": args}
@@ -48,7 +64,7 @@ def sign(sums, key, dry_run=False, run=subprocess.run):
     signature.unlink(missing_ok=True)
     try:
         run(args, check=True)
-        verify(sums, key, run)
+        verify(sums, key, run, keyring_directory=keyring_directory)
     except Exception:
         signature.unlink(missing_ok=True)
         raise

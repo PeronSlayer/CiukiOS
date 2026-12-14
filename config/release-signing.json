@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
-  "key_id": null,
-  "description": "Owner-controlled OpenPGP signing key fingerprint (40 or 64 hex digits). No private key belongs in this repository. A null value permits a dry-run preview only; publication requires a usable key."
+  "key_id": "3ED811E6B0F7A9A8629F05F95228562F1CA9E303",
+  "keyring_directory": "legacy/local/release-signing/gnupg",
+  "description": "Owner-controlled full OpenPGP signing fingerprint. keyring_directory is relative to the repository root or an absolute path, passed explicitly to gpg --homedir for signing and verification. The local-only keyring is never packaged or committed. A null key_id permits dry-run previews only."
 }

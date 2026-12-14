@@ -114,6 +114,62 @@ for folder in ("one", "two"):
                 build_cd.source_tree_archive({"source_tree": {"include": ["scripts/"]}},
                                              Path("unused-fixture.txz"), 0, ["CIUKIOS.TXZ"])
 
+    def test_canonical_sdk_shell_wrapper_is_followed(self):
+        root = Path(__file__).resolve().parents[2]
+        for prefix in ("$TASK_ROOT", "${TASK_ROOT}", "$(ROOT)", "${ROOT}", "$ROOT"):
+            with self.subTest(prefix=prefix):
+                # The actual wrapper is the reviewed failure; exercise the
+                # other supported root spellings without a separate entry point.
+                wrapper = (root / "scripts/build_sdk.sh").read_bytes().replace(b"$TASK_ROOT/sdk", (prefix + "/sdk").encode())
+                data = {
+                    "Makefile": b"build-full: sdk\nsdk:\n\tbash scripts/build_sdk.sh\n",
+                    "scripts/build_sdk.sh": wrapper,
+                    "sdk/build_sdk.py": b'from pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nconsume(ROOT / "misc/sdk-only.txt")\n',
+                    "misc/sdk-only.txt": b"required by SDK only",
+                }
+                result = closure.check(data, data.__getitem__, set(data) - {"misc/sdk-only.txt"}, {}, {}, ("Makefile",))
+                self.assertIn("missing build input: misc/sdk-only.txt", "\n".join(result["findings"]))
+                self.assertIn("sdk/build_sdk.py", result["recipes"])
+
+    def test_json_derived_archive_is_independent_of_archive_inventory(self):
+        # Match FreeType's pin() -> record["archive"] construction, with no
+        # Makefile literal or full path elsewhere to hide a missed JSON suffix.
+        data = {
+            "sdk/freetype/build.py": b'''import json
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[2]
+def pin():
+    return json.loads((ROOT / "config/pins.json").read_text())["freetype"]
+def source():
+    record = pin()
+    alias = record
+    archive = ROOT / "build/downloads/freetype" / alias["archive"]
+    consume(archive)
+''',
+            "config/pins.json": b'{"freetype": {"archive": "from-json.tar.xz"}, "unused": {"archive": "unused.tar.xz"}}',
+        }
+        path = "build/downloads/freetype/from-json.tar.xz"
+        archives = {"FTYPE.TXZ": {"file": path, "kind": "pinned"}}
+        result = closure.check(data, data.__getitem__, set(data), {}, {}, ("sdk/freetype/build.py",), archives)
+        self.assertEqual(result["findings"], [])
+        self.assertEqual(result["build_archives"], [{"file": path, "archives": ["FTYPE.TXZ"], "status": "pinned source"}])
+        result = closure.check(data, data.__getitem__, set(data), {}, {}, ("sdk/freetype/build.py",), {})
+        self.assertIn("missing build archive: " + path, "\n".join(result["findings"]))
+
+    def test_real_freetype_recipe_requires_ftype_pin(self):
+        root = Path(__file__).resolve().parents[2]
+        files = closure.git_tree(root)
+        read = closure.reader(root, files)
+        config = json.loads(read("config/cd-components.json"))
+        inventory = json.loads(read("config/release-sources.json"))
+        policy = json.loads(read("config/release-policy.json"))
+        del config["archives"]["FTYPE.TXZ"]
+        selected = {n for n in files if not any(closure.under(n, p) for p in closure.private_roots(inventory, policy))}
+        result = closure.check(files, read, selected, inventory, policy,
+                               ("sdk/freetype/build.py",), config["archives"])
+        self.assertIn("missing build archive: build/downloads/freetype/freetype-2.13.3.tar.xz", "\n".join(result["findings"]))
+        self.assertEqual(len(result["findings"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

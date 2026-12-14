@@ -31,7 +31,7 @@ from games_edition_fixture import installed_fixture
 
 
 
-def fake_sign(sums, key, dry_run=False):
+def fake_sign(sums, key, dry_run=False, *, keyring_directory):
     if not dry_run:
         if not key:
             raise ValueError("unsigned release checksums")
@@ -39,7 +39,7 @@ def fake_sign(sums, key, dry_run=False):
     return {"input": Path(sums).name, "status": "planned" if dry_run else "signed"}
 
 
-def fake_verify(sums, key):
+def fake_verify(sums, key, *, keyring_directory):
     if not key or Path(str(sums) + ".asc").read_text() != "FIXTURE signature " + release.digest(sums):
         raise ValueError("unsigned or altered release checksums")
 
@@ -464,8 +464,18 @@ class StableReleaseTests(unittest.TestCase):
         previous = self.root / "build/releases/v0.9.2"
         previous.mkdir(parents=True)
         (previous / "old").write_text("previous release")
-        with io.StringIO() as output, redirect_stdout(output):
+        config = self.root / "config/release-signing.json"
+        config.write_text(json.dumps({"schema_version": 1, "key_id": "B" * 40,
+                                      "keyring_directory": "isolated-test-keyring"}))
+        with io.StringIO() as output, redirect_stdout(output), \
+             patch.object(release.release_signing, "sign", wraps=fake_sign) as sign, \
+             patch.object(release.release_signing, "verify", wraps=fake_verify) as verify:
             destination = release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
+        self.assertEqual(sign.call_count, 7)  # Prefix, global, edition checksum files.
+        self.assertEqual(verify.call_count, 14)  # All seven, before and after staging.
+        for call in (*sign.call_args_list, *verify.call_args_list):
+            self.assertEqual(call.kwargs["keyring_directory"], self.root / "isolated-test-keyring")
+        self.assertFalse((self.root / "isolated-test-keyring").exists())
         self.assertEqual(destination.name, "v1.0.0")
         self.assertFalse(previous.exists())
         self.assertEqual({p.name for p in destination.iterdir()}, set(release.artifacts({"version": "1.0.0"})) | {"base", "games", "vm"})

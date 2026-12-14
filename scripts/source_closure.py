@@ -27,6 +27,7 @@ ENTRY_POINTS = ("Makefile", "scripts/build_kernel.py", "scripts/build_image.py",
                 "scripts/build_ui_icons.py", "scripts/build_fonts.py", "scripts/l10n.py")
 PRIVATE_ROOTS = ("legacy/local", "third_party/mswin98rskt", "third_party/drivers")
 TEXT_RECIPE = (".py", ".sh", ".json", ".mk")
+PACKAGE_INVENTORIES = ("config/cd-components.json", "config/release-sources.json", "config/release-policy.json")
 
 
 def git_tree(root, commit=None):
@@ -125,6 +126,59 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
         if name.endswith(".py"):
             tree = ast.parse(text, filename=name)
             env = {"ROOT": {"."}, "__file__": {name}}
+            definitions = defaultdict(list)
+            functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                        if isinstance(target, ast.Name):
+                            definitions[target.id].append(node.value)
+            catalogues, evaluating = {}, set()
+
+            def json_values(node):
+                """Resolve literal JSON lookups and zero-argument pin helpers.
+
+                Read through the supplied revision reader, never execute a
+                recipe, and never let packaging inventories prove themselves.
+                Cyclic aliases/helpers have no finite JSON value.
+                """
+                if node in evaluating:
+                    return []
+                evaluating.add(node)
+                try:
+                    if isinstance(node, ast.Name):
+                        return [item for expr in definitions[node.id] for item in json_values(expr)]
+                    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
+                        key = node.slice.value
+                        result = []
+                        for obj in json_values(node.value):
+                            if isinstance(obj, dict) and isinstance(key, str) and key in obj:
+                                result.append(obj[key])
+                            elif isinstance(obj, list) and type(key) is int and -len(obj) <= key < len(obj):
+                                result.append(obj[key])
+                        return result
+                    if isinstance(node, ast.Call):
+                        if isinstance(node.func, ast.Name) and not node.args and not node.keywords:
+                            func = functions.get(node.func.id)
+                            if func and not (func.args.args or func.args.kwonlyargs or func.args.posonlyargs or func.args.vararg or func.args.kwarg):
+                                return [item for ret in ast.walk(func) if isinstance(ret, ast.Return)
+                                        for item in json_values(ret.value)]
+                        if (isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                                and node.func.value.id == "json" and node.func.attr == "loads" and node.args):
+                            arg = node.args[0]
+                            if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr in ("read_text", "read_bytes"):
+                                result = []
+                                for path in value(arg.func.value):
+                                    path = posixpath.normpath(path)
+                                    if path in files and path.endswith(".json") and path not in PACKAGE_INVENTORIES and not any(under(path, p) for p in forbidden):
+                                        if path not in catalogues:
+                                            catalogues[path] = json.loads(read(path))
+                                        add(path, f"{name}:{node.lineno}")
+                                        result.append(catalogues[path])
+                                return result
+                    return []
+                finally:
+                    evaluating.remove(node)
 
             def value(node):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -165,6 +219,8 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                         return {str(PurePosixPath(base).parents[node.slice.value])
                                 if node.slice.value < len(PurePosixPath(base).parents) else "."
                                 for base in value(node.value.value)}
+                if isinstance(node, ast.Subscript):
+                    return {item for item in json_values(node) if isinstance(item, str)}
                 return set()
 
             # Bind finite literal loops, including (notice, source) catalogues.
@@ -223,7 +279,7 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                     for val in obj:
                         strings(val)
             # The packaging list cannot supply evidence for itself.
-            if name not in ("config/cd-components.json", "config/release-sources.json", "config/release-policy.json"):
+            if name not in PACKAGE_INVENTORIES:
                 strings(json.loads(text))
         else:
             # Shell/Make recipes: rooted relative path tokens, including paths
@@ -255,6 +311,10 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                 chosen.extend(line for line in text.splitlines()
                               if re.match(r"^(?:[A-Z_]+\s*[:?]?=| +[a-z])", line))
                 text = "\n".join(chosen)
+            # Strip only the repository-root variables used by our recipes.
+            # Otherwise $TASK_ROOT/sdk/... is mistaken for TASK_ROOT/sdk/...
+            # and the canonical SDK recipe is silently skipped.
+            text = re.sub(r"\$(?:\{(?:TASK_ROOT|ROOT)\}|\((?:TASK_ROOT|ROOT)\)|(?:TASK_ROOT|ROOT))(?=/)", "", text)
             for path in re.findall(r"(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.*?\[\]-]*", text):
                 add(path, name)
     return {n: sorted(w) for n, w in sorted(required.items())}

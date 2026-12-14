@@ -467,6 +467,7 @@ def inputs(root: Path, version: str, approved_sha: str | None,
             "channel_notes": channel_notes, "games_image": games_image, "games_disk": games_disk,
             "games_manifest": games_manifest, "games_sha256": games_sha, "approved": not candidate,
             "selected_editions": editions, "signing_key": release_signing.key_id(root),
+            "signing_keyring": release_signing.keyring_directory(root),
             "cd_size": cd_size(cd), "findings": []}
 
 
@@ -1204,7 +1205,8 @@ def edition_notes(info: dict, edition: str) -> str:
 
 
 def signature_step(info: dict, sums: Path) -> None:
-    step = release_signing.sign(sums, info.get("signing_key"), info.get("dry_run", False))
+    step = release_signing.sign(sums, info.get("signing_key"), info.get("dry_run", False),
+                                keyring_directory=info["signing_keyring"])
     info.setdefault("signature_steps", []).append(step)
 
 
@@ -1298,12 +1300,15 @@ def prepared_releases(info: dict, directory: Path) -> None:
             name = "ciukios-" + info["version"] + "-" + edition + "-SHA256SUMS.asc"
             require((directory / name).is_file() and not (directory / name).is_symlink(), "unsigned release checksums")
             expected += f"{digest(directory / name)}  {name}\n"
-            release_signing.verify(directory / name.removesuffix(".asc"), info.get("signing_key"))
-            release_signing.verify(control / "SHA256SUMS", info.get("signing_key"))
+            release_signing.verify(directory / name.removesuffix(".asc"), info.get("signing_key"),
+                                   keyring_directory=info["signing_keyring"])
+            release_signing.verify(control / "SHA256SUMS", info.get("signing_key"),
+                                   keyring_directory=info["signing_keyring"])
         expected += f"{digest(control / 'RELEASE-NOTES.md')}  RELEASE-NOTES.md\n"
         require((control / "SHA256SUMS").read_text() == expected, f"{edition} release checksum mismatch")
     if not info.get("dry_run"):
-        release_signing.verify(directory / "SHA256SUMS", info.get("signing_key"))
+        release_signing.verify(directory / "SHA256SUMS", info.get("signing_key"),
+                               keyring_directory=info["signing_keyring"])
     global_names = sorted(n for n in artifacts(info) if n not in ("SHA256SUMS", "SHA256SUMS.asc")
                           and (not info.get("dry_run") or not n.endswith(".asc")))
     global_expected = "".join(f"{digest(directory / name)}  {name}\n" for name in global_names)

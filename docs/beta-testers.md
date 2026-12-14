@@ -39,11 +39,17 @@ or `certutil -hashfile <file> SHA256` on Windows.
 Public releases also carry `SHA256SUMS.asc`, an OpenPGP detached signature.
 Download both files from the same edition. Obtain the owner's public release
 key and compare its full fingerprint with the fingerprint published through
-a trusted CiukiOS channel before importing it. On Linux, with GnuPG installed:
+a trusted CiukiOS channel before importing it.
+
+The configured release-key fingerprint is
+`3ED811E6B0F7A9A8629F05F95228562F1CA9E303`; confirm it through that trusted
+channel when obtaining the public key.
+
+On Linux, with GnuPG installed:
 
 ```bash
 gpg --import ciukios-release-key.asc
-gpg --fingerprint <published-full-fingerprint>
+gpg --fingerprint 3ED811E6B0F7A9A8629F05F95228562F1CA9E303
 gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 ```

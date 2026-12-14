@@ -85,6 +85,15 @@ entry points fail if a required file is absent from the source archive or a
 private/local-only member is selected. It does not derive requirements from
 `source_tree.include`, `cd-components` or the release inventory itself.
 
+Shell/Make paths rooted at `$TASK_ROOT`, `${TASK_ROOT}`, `$ROOT`, `${ROOT}`
+or `$(ROOT)` are interpreted relative to the repository, so the canonical
+`scripts/build_sdk.sh` wrapper leads to `sdk/build_sdk.py`. Literal JSON
+subscripts, aliases and zero-argument pin helpers resolve filenames from
+referenced catalogues through the same revision reader. For example,
+FreeType's `record["archive"]` resolves from `config/sdk-pins.json`;
+removing `FTYPE.TXZ` from the packaging configuration must fail independently
+of any literal Makefile path. Packaging inventories cannot supply these values.
+
 Directory frontiers deliberately include more than the minimal input set
 (notably host probes and optional public source imports). This is a static
 recipe audit, not a syscall trace or proof about arbitrary Python execution;
@@ -124,16 +133,24 @@ individual edition). Publication still requires Base, Games and VM together;
 an edition that cannot be assembled from public inputs requires an owner
 decision through the lead, not a policy change in the packager.
 
-Set `key_id` in `config/release-signing.json` to the owner's full OpenPGP
-fingerprint (40 or 64 hexadecimal digits). Keep the private key in the owner's
-keyring or hardware token, outside this repository. A null value permits dry
-runs only. Every edition's prefixed checksum file, the top-level checksum file
-and each edition's uploaded `SHA256SUMS` receive a detached armored signature:
+`config/release-signing.json` selects the owner's full OpenPGP fingerprint:
+`3ED811E6B0F7A9A8629F05F95228562F1CA9E303`. Its `keyring_directory` setting
+defaults to `legacy/local/release-signing/gnupg`, relative to the repository
+root; an absolute path is also accepted. This local-only directory and its
+private keys must never be copied into an artifact or committed. Only the
+configuration path and fingerprint belong in source control. The lead supplies
+the public key separately. Both signing and verification explicitly pass
+`--homedir`, overriding ambient `GNUPGHOME` and the user's default keyring.
+The dry run resolves the configured path without inspecting the directory.
+A null `key_id` permits dry runs only. Every edition's prefixed checksum file,
+the top-level checksum file and each edition's uploaded `SHA256SUMS` receive a
+detached armored signature:
 
 ```bash
-gpg --batch --yes --local-user <owner-full-fingerprint> --detach-sign --armor \
+gpg --homedir <configured-keyring-directory> --batch --yes \
+  --local-user 3ED811E6B0F7A9A8629F05F95228562F1CA9E303 --detach-sign --armor \
   --output SHA256SUMS.asc SHA256SUMS
-gpg --batch --verify SHA256SUMS.asc SHA256SUMS
+gpg --homedir <configured-keyring-directory> --batch --verify SHA256SUMS.asc SHA256SUMS
 ```
 
 The packager immediately verifies each signature and requires the configured
@@ -149,6 +166,7 @@ in `config/release-policy.json`.
 This follows the primary GnuPG documentation for
 [detached signatures and explicit verification inputs](https://gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html),
 [ASCII armor and output files](https://gnupg.org/documentation/manuals/gnupg/GPG-Input-and-Output.html),
+[explicit home-directory selection](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Configuration-Options.html),
 and the upstream [machine-readable VALIDSIG status](https://raw.githubusercontent.com/gpg/gnupg/gnupg-2.4.7/doc/DETAILS).
 The [Gpg4win compendium](https://www.gpg4win.org/doc/en/gpg4win-compendium.html)
 documents the Windows tools. Testers on Linux should import the public release
