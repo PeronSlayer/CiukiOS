@@ -65,7 +65,8 @@ TAR_SUFFIXES = tuple(suffix for aliases in TAR_FORMATS.values() for suffix in al
 COMPRESSED_FORMATS = ((b"\x1f\x8b", gzip.open, ".gz"), (b"BZh", bz2.open, ".bz2"),
                       (b"\xfd7zXZ\0", lzma.open, ".xz"))
 UNSUPPORTED_ARCHIVE_MAGIC = (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"MSCF", b"!<arch>\n",
-                             b"!<thin>\n", b"\x28\xb5\x2f\xfd", b"070701", b"070702")
+                             b"!<thin>\n", b"\x28\xb5\x2f\xfd", b"070701", b"070702",
+                             b"\x60\xea", b"LZIP", b"\x1f\x9d")  # ARJ, lzip, compress
 # fx-relbeta: tester-facing documents and the corresponding-source inventory,
 # both read from the built commit.
 TESTER_README = "docs/beta-testers.md"
@@ -282,10 +283,15 @@ def binary_secret_key(stream) -> bool:
                     length = int.from_bytes(extra, "big")
             if length > end - stream.tell():
                 return False
+            packet_end = stream.tell() + length
             if tag in (5, 7):
                 # RFC 9580 forbids partial lengths for key packets.
-                return not partial and secret_key_body(stream, length)
-            stream.seek(length, os.SEEK_CUR)
+                if not partial and secret_key_body(stream, length):
+                    return True
+                # GNU dummy/card stubs contain no secret MPIs, but subsequent
+                # packets can. Resume at the framed boundary, not wherever the
+                # body recognizer stopped (including unrecognized S2K fields).
+            stream.seek(packet_end)
             if not partial:
                 break
     return False
@@ -322,6 +328,67 @@ def readable_tar(path: Path) -> bool:
         # A truncated compression header can escape tarfile's ReadError
         # handler. The content guard below still refuses the damaged stream.
         return False
+
+
+def lzma_alone_header(data: bytes) -> bool:
+    """Match liblzma's FORMAT_AUTO header checks; .lzma has no fixed magic.
+
+    Validate all 13 bytes: lc/lp/pb, dictionary size, and uncompressed size,
+    plus the required zero initialization byte of the range coder.
+    These are the same false-positive filters as alone_decoder's picky mode;
+    never infer compression from a suffix or a properties byte alone.
+    """
+    if len(data) < 14 or data[13] != 0 or data[0] >= 225:
+        return False
+    lc, lp = data[0] % 9, (data[0] // 9) % 5
+    if lc + lp > 4:
+        return False
+    dictionary = int.from_bytes(data[1:5], "little")
+    # 0 and UINT32_MAX are also accepted by liblzma's auto decoder.
+    valid_dictionary = dictionary in (0, 1, 0xffffffff) or any(
+        dictionary == n << shift for n in (2, 3) for shift in range(31))
+    size = int.from_bytes(data[5:13], "little")
+    return valid_dictionary and (size == 0xffffffffffffffff or size < 1 << 38)
+
+
+def validate_zip_names(path: Path, archive: zipfile.ZipFile, *, source_member: bool) -> None:
+    """Check both raw headers, including directories ZipFile.open never reads.
+
+    ZipInfo.filename has already lost any NUL suffix. orig_filename retains
+    the central name, but only the header bytes reveal local/central mismatch.
+    Offsets and fixed header sizes follow APPNOTE 4.3.7 and 4.3.12; ZipFile
+    supplies ZIP64/preamble-adjusted local offsets and central start offset.
+    """
+    with path.open("rb") as raw:
+        central_offset = archive.start_dir
+        for entry in archive.infolist():
+            safe_name(entry.orig_filename, source_member=source_member)
+            raw.seek(central_offset)
+            central = raw.read(46)
+            require(len(central) == 46 and central[:4] == b"PK\x01\x02", "invalid ZIP central header")
+            length, extra, comment = struct.unpack_from("<HHH", central, 28)
+            central_name = raw.read(length)
+            require(len(central_name) == length, "truncated ZIP central name")
+            central_offset = raw.tell() + extra + comment
+            raw.seek(entry.header_offset)
+            local = raw.read(30)
+            require(len(local) == 30 and local[:4] == b"PK\x03\x04", "invalid ZIP local header")
+            length = struct.unpack_from("<H", local, 26)[0]
+            local_name = raw.read(length)
+            require(len(local_name) == length, "truncated ZIP local name")
+            require(not any(c < 32 or c == 127 for c in central_name + local_name),
+                    "control-character ZIP name")
+            require(local_name == central_name, "ZIP header name mismatch")
+            flags = struct.unpack_from("<H", central, 8)[0]
+            require((struct.unpack_from("<H", local, 6)[0] ^ flags) & 0x800 == 0,
+                    "ZIP header name encoding mismatch")
+            try:
+                name = central_name.decode("utf-8" if flags & 0x800 else archive.metadata_encoding or "cp437")
+            except UnicodeDecodeError as error:
+                raise Refusal("invalid ZIP name encoding") from error
+            require(not any(127 <= ord(c) <= 159 for c in name), "control-character ZIP name")
+            safe_name(name, source_member=source_member)
+            require(name == entry.orig_filename == entry.filename, "ZIP decoded name mismatch")
 
 
 def git_bytes(root: Path, commit: str, path: str) -> bytes:
@@ -526,6 +593,7 @@ class PayloadAudit:
         # Detect containers before interpreting incidental bytes as a FAT BPB.
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as archive:
+                validate_zip_names(path, archive, source_member=not scan)
                 names = set()
                 for entry in archive.infolist():
                     self.key_path(safe_name(entry.filename, source_member=not scan))
@@ -575,6 +643,8 @@ class PayloadAudit:
             require(not magic.startswith(UNSUPPORTED_ARCHIVE_MAGIC),
                     f"unsupported archive: {inner[:-1]}")
             compression = next((row for row in COMPRESSED_FORMATS if magic.startswith(row[0])), None)
+            if compression is None and lzma_alone_header(magic):
+                compression = (b"", lzma.open, ".lzma")
             if compression:
                 _, opener, suffix = compression
                 child = name[:-len(suffix)] if name.lower().endswith(suffix) else name + ".unpacked"

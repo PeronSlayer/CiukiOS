@@ -185,6 +185,13 @@ paths. Source-code strings mentioning a header and public-key exports remain
 permitted; the installed-byte owner-log and host-path checks remain separate.
 Binary secret-key and secret-subkey packets (tags 5 and 7) at the start of
 files are also refused, including members at every archive nesting level.
+The reader walks the complete framed packet stream: a GNU dummy primary key
+or smartcard stub contains no secret material but cannot hide a later real
+secret subkey. Framed packets resume at their declared boundary after body
+inspection. This follows the packet framing and key fields in
+[RFC 9580 sections 4.2 and 5.5](https://www.rfc-editor.org/rfc/rfc9580.html),
+GnuPG's [GNU S2K extension parser](https://raw.githubusercontent.com/gpg/gnupg/master/g10/parse-packet.c)
+and its [secret-subkey export documentation](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html).
 The guard follows key-export packet streams, including a public primary key
 before a secret subkey, using old and new length encodings; it never searches
 arbitrary binary offsets for packet bytes. A tag alone does not classify raster
@@ -285,6 +292,32 @@ Single-file [gzip](https://docs.python.org/3.13/library/gzip.html),
 [xz](https://docs.python.org/3.13/library/lzma.html) streams are also decompressed and recursively checked,
 including renamed containers. This preserves existing public compressed
 GeoJSON and patch inputs while checking their contents with the same guards.
+
+Legacy LZMA-alone streams also recurse, regardless of filename. They have no
+fixed magic string: their full 13-byte properties/dictionary/uncompressed-size
+header and mandatory zero range-coder initialization byte identify them,
+using the same header acceptance checks as liblzma's auto decoder. Identified
+but damaged streams are refused. This follows the upstream
+[LZMA-alone format](https://raw.githubusercontent.com/tukaani-project/xz/master/doc/lzma-file-format.txt),
+[auto-detection checks](https://raw.githubusercontent.com/tukaani-project/xz/master/src/liblzma/common/alone_decoder.c),
+[range-coder initialization](https://raw.githubusercontent.com/ip7z/7zip/main/C/LzmaDec.c)
+and Python's [FORMAT_AUTO support](https://docs.python.org/3/library/lzma.html).
+ARJ (`60 ea`), lzip (`LZIP`) and Unix compress (`1f 9d`) signatures join
+the unsupported-format refusals. Their signatures are recorded in the upstream
+[file magic database](https://raw.githubusercontent.com/file/file/master/magic/Magdir/archive)
+and libarchive's [compress reader](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_filter_compress.c).
+Plain data with an archive suffix still passes the container classification.
+
+ZIP path checks run on `ZipInfo.orig_filename` and on raw filename bytes from
+both the local and central headers before reading members, including empty
+directories. NUL, control characters (including decoded Unicode C1 controls),
+different names or different name encodings in those headers are refused.
+Valid CP437/UTF-8 names, ZIP64 offsets
+and self-extracting preambles retain support. The header layout follows
+[PKWARE APPNOTE sections 4.3.7 and 4.3.12](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT);
+the separate raw check is necessary because
+[CPython ZipInfo](https://raw.githubusercontent.com/python/cpython/3.13/Lib/zipfile/__init__.py)
+truncates `filename` at the first NUL while retaining `orig_filename`.
 
 Archive content is classified before the FAT heuristic, including self-extracting
 ZIPs: incidental partition bytes in FreeDOS `rescue/fdisk.zip` must not prevent
