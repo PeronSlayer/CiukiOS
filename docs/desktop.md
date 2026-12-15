@@ -679,13 +679,12 @@ keeps `applications-games`), Clock `appointment-new` (Date & Time keeps
 banner) are area-averaged conversions of the approved portrait, whose
 `#375564` surround is made transparent.
 
-Own icons (fx-exeicons, 2026-10-27; [file icons](design/file-icons.md)): a
-program or library, an icon file, a shortcut (its IconLocation or its
-target's icon), a PIF, an Internet shortcut, a read-only or system folder
+Since 2026-10-27, a program or library, an icon file, a shortcut (its
+IconLocation or its target's icon), a PIF, an Internet shortcut, a read-only or system folder
 with a desktop.ini and a CD with an AUTORUN.INF `icon=` show their own icon
 wherever the shell shows them; the Tango icon above stays their type's
-default. libdeskui extracts them on a worker (`du_file_icon`, the bounded
-`iconx` core); the shell repaints its icons, open menus, AutoPlay and the
+default. See [file icons](design/file-icons.md). libdeskui extracts them on a
+worker (`du_file_icon`, the bounded `iconx` core); the shell repaints its icons, open menus, AutoPlay and the
 taskbar when the worker publishes. Win32 windows send their icon
 (`DESK_V3_WINDOW_ICON`: WM_SETICON, the class icon, else the executable's)
 for the caption, the taskbar button and Alt+Tab.
@@ -1009,7 +1008,7 @@ held clicks land on the moved window. Motivation: on image `2fdd515a` Files was 
 the typed keys went to the survivor, the shell's Alt+F4 closed it (`survivor_exit:0`) and `keys=0`.
 The shell scenario counts its A edges whenever they follow F12 (still published only at stage 6): its
 last step is a mouse click, and the 8042 hands out a pending keyboard byte before queued aux bytes
-(QEMU `hw/input/pckbd.c` `kbd_update_irq`), so on the `qemu-e500` firmware input path the A edges
+(QEMU `hw/input/pckbd.c` `kbd_update_irq`), so on the emulated firmware's input path the A edges
 reached the desktop before the close click (image `639bcca5`: stage 6, `keys=0`). Task Manager and the
 app scenarios keep the arrival rule (their last steps are keyboard input). Host replay models:
 `late-start` (programs ready 8 s after spawn) and `--i8042-stall-*` (`app_replay.c`).
@@ -1638,7 +1637,7 @@ The names and measurements below record the earlier build, before the
 | --- | ---: | ---: | ---: | ---: | ---: |
 | /bin/desktop | 505828 | 74716 | 1840 | 1636 | 86016 |
 | /bin/demo | 396804 | 46872 | 1840 | 1636 | 53248 |
-| /system/assets/ciuki-portrait.xrgb | 262144 | — | — | — | — |
+| /system/assets/ciuki-portrait.xrgb | 262144 | N/A | N/A | N/A | N/A |
 
 Desktop ELF SHA-256:
 `67cabe89ea3ffd21e64ca7b21acc7728a8acae28eaefab69f5f8bf1cfa3e3eab`.
@@ -1799,9 +1798,8 @@ The actions are **Open folder to view files**, **Play music** for WAV, MP3,
 OGG or FLAC at the root or in a case-insensitive Music folder, **View pictures**
 for PNG, JPEG, BMP, GIF or XRGB at the root or in Pictures, **Run program**
 when declared by AUTORUN.INF, and **Do nothing**. When AUTORUN.INF names a
-program the medium can start, **Run program** is selected by default
-(fx-autorun, below). Music Player receives the
-containing directory and builds its playlist through its existing directory
+program the medium can start, **Run program** is selected by default. Music
+Player receives the containing directory and builds its playlist through its existing directory
 loader; Image Viewer opens the first matching picture (path order).
 The Music Player's existing directory loader includes subdirectories.
 The UI uses the current shell theme and beveled controls. Up/Down/Tab selects
@@ -1821,14 +1819,14 @@ defines the extended signature offset in the MZ stub. DOS COM/BAT and MZ
 EXE entries are offered, including small DOS headers described by the
 [Microsoft MS-DOS Encyclopedia](https://www.pcjs.org/documents/books/mspl13/msdos/encyclopedia/section2/).
 Windows programs (PE, and 16-bit Windows NE such as InstallShield 5 setup
-stubs) start through the Win32 personality since fx-autorun (below); LE/LX
+stubs) start through the Win32 personality; LE/LX
 and OS/2 NE executables are MS-DOS programs. A missing, unreadable or
 unsupported entry stays visible and disabled with its reason ("Run
 MISSING.EXE (not found)"). Explicit DOS commands such as
 `D:\SETUP\INSTALL.COM /S` type three lines: `D:`, `CD \SETUP`, then
 `INSTALL.COM /S`, setting the drive and working directory before execution.
 
-**Windows CD autoruns (fx-autorun, 2026-10-27).** Research:
+**Windows CD autoruns (2026-10-27).** Research:
 [Microsoft, Autorun.inf Entries](https://learn.microsoft.com/en-us/windows/win32/shell/autorun-cmds)
 (`open=[exepath\]exefile [param1 [param2] ...]`, a bare name in the drive's
 root, a path relative to the root otherwise; `icon=` represents the drive;
@@ -1873,7 +1871,7 @@ choice, so Enter starts it and **Always do this** remembers it.
   probe completes, skips AutoPlay for that insertion
   (`[desktop] autoplay skipped drive=D reason=shift`); the drive is mounted
   and usable.
-- **ICON=**: the dialog and the drive show the disc's icon (fx-exeicons).
+- **ICON=**: the dialog and the drive show the disc's icon.
 - **My Computer** (Files): a drive whose AUTORUN.INF names a startable
   program has **AutoPlay** as the first, bold item of its shortcut menu, and
   double-click/Enter on the drive runs it, as on Windows; **Open** still
@@ -1951,7 +1949,7 @@ content scan. The original USB removal query and ABI remain unchanged.
 Host coverage: `tests/host/desktop/test_autoplay.py` runs the production shell
 against fake mounted files and real libreg storage under ASan/UBSan, covering
 music, CD autorun, pictures, saved choices across insertions/letters, Windows
-autoruns (fx-autorun), eject during confirmation, replacement and queued media,
+autoruns, eject during confirmation, replacement and queued media,
 parser bounds, unavailable saved actions, launch failures and optional sound
 notifications. The Control Panel desktop harness also checks listing, resetting,
 empty state and registry-read errors. Kernel file tests verify the new copied
@@ -1960,15 +1958,16 @@ No QEMU or hardware evidence is claimed here.
 
 ## DOS full screen (2026-10-14, F3-20)
 
-A DOS window's taskbar context menu offers **Full screen — Alt+Enter**. The
-kernel also recognizes Alt+Enter before guest input, in a window and in full
-screen. Alt+Tab returns to the desktop. The default keeps DOS running in its
+A DOS window's taskbar context menu offers **Full screen** with the Alt+Enter
+shortcut. The kernel also recognizes Alt+Enter before guest input, in a window
+and in full screen. Alt+Tab returns to the desktop. The default keeps DOS running in its
 window; `/Programs/dosbox --pause-background` instead pauses it until focus or
 full-screen entry resumes it. The window and taskbar entry survive throughout.
-Its retained surface says “Running full screen — Alt+Enter to return”. A refused
-entry reports its reason temporarily, while the DOS session remains available.
+Its retained surface shows a full-screen status message and the Alt+Enter
+shortcut for returning to the window. A refused entry reports its reason
+temporarily, while the DOS session remains available.
 
-Since fx-dosfull (owner decision 2026-10-27) a DOS game starts full screen by
+Since the owner decision of 2026-10-27, a DOS game starts full screen by
 itself at its first graphics mode, as Windows 98 does; its text screens and the
 DOS prompt stay in the window. Alt+Enter, the toolbar's Full screen and the
 menu entry are remembered per program as the Screen tab's Usage (DOS Box
@@ -2028,13 +2027,13 @@ acceleration and the attempt marker `C:\system\settings\accel.cfg` is empty.
 engine, or the marker was left non-empty by an earlier hang. Control Panel >
 Display offers "Retry acceleration after restart", which only empties that
 marker. The wizard decides nothing per machine model.
-Since fx-glacc (2026-11-24) the marker follows the Windows 98 Automatic Skip
+Since 2026-11-24, the marker follows the Windows 98 Automatic Skip
 Driver rule: a marker left by one failed start is tried again once at the next
 start, and only a second consecutive failed start keeps the driver off; a panic
 of another task during the attempt does not count. The retry (Control Panel's
 "Retry after restart" button, or `CIUKI-ACCEL RETRY` at the command prompt and
 over SSH) also clears that record ([DM8](design/display-driver-model.md),
-[fx-glacc](validation/fx-glacc.md)). This record is the display driver's only
+[acceleration validation](validation/fx-glacc.md)). This record is the display driver's only
 Automatic Skip Driver count: System Configuration never skips the display class
 on its own, so the retry always reaches the driver at the next normal start
 (safe mode, selective startup and Step-by-step still keep it off while chosen).

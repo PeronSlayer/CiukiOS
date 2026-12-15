@@ -39,7 +39,7 @@ disk: every converted disk must compare equal to its original logical sectors.
   formats and compare every conversion to the approved raw disk.
 - [QEMU invocation](https://www.qemu.org/docs/master/system/invocation.html)
   and [i440fx devices](https://www.qemu.org/docs/master/system/i386/pc.html):
-  retain the repository's qemu-t23 machine, Pentium III, 512 MiB, one CPU,
+  retain the packaged i440FX virtual PC with one Pentium III CPU, 512 MiB,
   standard VGA, AC'97 and PS/2, with E1000 user networking and local RTC.
   Launchers prefer the host's KVM/WHPX/HVF accelerator where available, then
   TCG. Apple Silicon needs TCG for this x86 guest. Emulators are installed
@@ -161,14 +161,14 @@ python3 scripts/release_stable.py --version 1.0.0-beta.1 \
   --approved-games-image-sha256 <games-sha256>
 ```
 
-### Candidate dry run without the owner (fx-relbeta)
+### Candidate dry run without the owner
 
 Omit both `--approved-*` hashes for a candidate dry run. It reads no approval
 from `config/release-policy.json`, takes the candidate hashes from the build
 manifests, runs every audit below and prints the manifest of each artifact
 (final SHA-256 of copied files, members of the ZIP/OVA containers); publication
 stays refused until the owner approves both hashes. See
-[fx-relbeta validation](validation/fx-relbeta.md) for the edition matrix and the
+[candidate release validation](validation/fx-relbeta.md) for the edition matrix and the
 lead's QEMU checklist.
 
 ```bash

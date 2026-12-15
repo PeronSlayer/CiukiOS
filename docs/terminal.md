@@ -150,10 +150,10 @@ and `TRACERT host` traces a route. `NET USE` manages mapped drives,
 network time. `FORMAT`
 uses G29's generation-checked removable-media formatter: `FORMAT A: /Q /FS:FAT12 /V:DISK YES`.
 Without `/Q`, a full format checks the surface (floppy FORMAT TRACK included).
-`/FS:EXFAT` (fx-usbstick round 4) formats a USB volume exFAT with the ported
+`/FS:EXFAT` formats a USB volume exFAT with the ported
 exfatprogs 1.4.5 mkfs.exfat, e.g. `FORMAT E: /Q /FS:EXFAT /V:Stick YES`; an
 exFAT label keeps its case and may have 11 characters of any script
-(fx-usbstick round 5; a FAT label stays at 11 bytes). Without `/V:` the
+(a FAT label stays at 11 bytes). Without `/V:` the
 volume keeps its own label. Disks over 2 TiB show their whole capacity and
 are offered exFAT only, up to 256 TiB.
 Omit `YES` to query capacity and see the warning without writing. Formatting
