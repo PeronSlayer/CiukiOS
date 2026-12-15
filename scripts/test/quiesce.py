@@ -39,12 +39,14 @@ crash marker, interrupted-file checks) are never quiesced.
 A declared media refusal has no published destination and no writer. Its
 no-destination-publication policy retains serial collection and rejects every
 [disk] publish attempt, then permits the offline unchanged-disk check without
-a writeback record. Writable installation cases cannot declare this policy.
+a writeback record. Only the setup-install/sata-cd refusal can declare this
+policy; suite loading and Drain construction both enforce that restriction.
 """
 import re
 
 from evidence import EvidenceError
 from guest_time import GuestTime
+from resources import Refusal
 
 DRAINED = re.compile(r'^\[storage\] writeback drained seq=(?P<seq>\d+) state=(?P<state>idle|stopped) '
                      r'errors=(?P<errors>\d+) accepted=(?P<accepted>\d+) tick_ms=(?P<tick_ms>\d+)$')
@@ -52,6 +54,17 @@ BOOT = re.compile(r'^L:CPU signature=')
 QUIESCE_SECONDS = 30.0
 NO_DESTINATION = 'no-destination-publication'
 DESTINATION_PUBLICATION = re.compile(r'^\[disk\] publish\b')
+
+
+def validate_drain_policy(case):
+    """Reject policy declarations outside the SATA optical refusal, globally."""
+    if 'drain_policy' not in case:
+        return False
+    if (case.get('kind') != 'setup-install' or case.get('variant') != 'sata-cd' or
+            case['drain_policy'] != NO_DESTINATION):
+        raise Refusal('drain_policy is reserved for setup-install variant sata-cd '
+                      'with no-destination-publication')
+    return True
 
 
 def consumers(case):
@@ -102,10 +115,10 @@ class Drain:
     """Serial lines in arrival order; begin() when the case's observation is
     complete, then ready() each runner turn until it returns True."""
     def __init__(self, case, host_origin=0.0):
+        self.no_destination = validate_drain_policy(case)
         self.consumers = consumers(case)
         # A media refusal has no writer: prove that no destination was ever
         # published instead. Keep collecting serial for its offline disk check.
-        self.no_destination = case.get('drain_policy') == NO_DESTINATION
         self.publication = None
         self.count = 0                 # serial lines seen
         self.boot = 0

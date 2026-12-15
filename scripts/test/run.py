@@ -343,7 +343,7 @@ def load_suite(name):
                 suite['browser_wan'] = part['browser_wan']
     for part_name in names:add(part_name, name != 'all')
     for case in suite['cases']:
-        case_kind(case)  # refuse a malformed normal-boot case before any boot
+        case_kind(case)  # validate all case kinds and drain policies before any boot
         if operator_confirmation_case(case):case['operator_confirmation'] = True
     return suite
 
@@ -1252,6 +1252,9 @@ def case_kind(case):
     stimulus, fixture, patch, fault, reboot sequence or device exception.
     Input topology (usb/i8042) may be declared as on a profile.
     """
+    # This must precede the ordinary probe return and every kind's validator:
+    # probe schemas otherwise allow arbitrary keys, including drain_policy.
+    quiesce.validate_drain_policy(case)
     kind = case.get('kind')
     if kind is None and case.get('probe') != NORMAL_BOOT_KIND:return 'probe'
     if kind == setup_cd.KIND:return setup_cd.validate_case(case)

@@ -89,6 +89,38 @@ class MatrixDefinitions(unittest.TestCase):
             with self.subTest(case=invalid), self.assertRaises(runner.res.Refusal):
                 install.validate_case(invalid)
 
+    def test_refusal_policy_is_rejected_globally_before_probe_dispatch(self):
+        fat = next(c for c in runner.load_suite('f1-fat32')['cases'] if c['id'] == 'fat-write')
+        self.assertIn('checks', runner.quiesce.consumers(fat))
+        self.assertIn('digests', runner.quiesce.consumers(fat))
+        self.assertEqual(runner.case_kind(fat), 'probe')
+        self.assertFalse(runner.quiesce.Drain(fat).ready(1))
+        for declared in (fat, {**fat, 'variant': 'sata-cd'}, case('ahci'), case('lowmem'),
+                         {'kind': 'normal-boot'}, {'kind': 'setup-cd'},
+                         {'kind': 'acceptance'}, {'kind': 'unknown'}):
+            for policy in (runner.quiesce.NO_DESTINATION, 'skip', None, ''):
+                c = {**declared, 'drain_policy': policy}
+                with self.subTest(case=c), self.assertRaisesRegex(runner.res.Refusal, 'drain_policy'):
+                    runner.case_kind(c)
+        self.assertEqual(runner.case_kind(case('sata-cd')), install.KIND)
+
+    def test_suite_load_rejects_probe_policy_in_requested_suite_or_prerequisite(self):
+        fat = next(c for c in runner.load_suite('f1-fat32')['cases'] if c['id'] == 'fat-write')
+        fat['drain_policy'] = runner.quiesce.NO_DESTINATION
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            suites = root / 'tests/suites'
+            suites.mkdir(parents=True)
+            (suites / 'f1-fat32.json').write_text(json.dumps({
+                'schema_version': 1, 'image': 'full', 'cases': [fat]}))
+            (suites / 'refusal-parent.json').write_text(json.dumps({
+                'schema_version': 1, 'image': 'full', 'prerequisites': ['f1-fat32'],
+                'cases': [case('sata-cd')]}))
+            with patch.object(runner, 'ROOT', root):
+                for name in ('f1-fat32', 'refusal-parent'):
+                    with self.subTest(suite=name), self.assertRaisesRegex(runner.res.Refusal, 'drain_policy'):
+                        runner.load_suite(name)
+
     def test_lowmem_runtime_ram_vga_and_provider_oracle(self):
         c, args = self.command('lowmem', 'firstboot')
         self.assertEqual(options(args, '-m'), ['128'])

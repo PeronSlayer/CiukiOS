@@ -46,6 +46,14 @@ describes `quit` as process termination; it cannot supply a missing guest
 writeback record. Ordinary installation and persistence boots retain their
 existing drain/shutdown policy.
 
+Round 3 confines this exemption globally to `kind: setup-install`,
+`variant: sata-cd` and the exact declared policy value. The runner validates
+every loaded case, including prerequisites, before case selection or boot;
+ordinary probes cannot declare `drain_policy`, even with a null or unknown
+value. `Drain` also enforces this restriction when constructed directly.
+This follows the QMP termination semantics above: an ordinary disk consumer
+still needs its guest writeback/shutdown evidence before offline inspection.
+
 Before accepting missing optical media, require the successful native bind
 and IDENTIFY record emitted by `sata_native_bind`: `[ata2] transport=ahci
 pci=8086:2922 port=0 unit=0 capacity=8388608 dma=... raid=plain`. This combined
