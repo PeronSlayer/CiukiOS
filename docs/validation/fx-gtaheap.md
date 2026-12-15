@@ -198,10 +198,10 @@ protection or the public interface.
 
 The earlier four-word prefix format is retired. On an API boundary,
 `readable & 1` identifies a recognized eight-byte Wine header. Its fields
-are `units`, `tail`, `base_offset`, `block_type` and `block_flags`. On an
-allocation failure only an exact retained result can be sampled. Bits
-0x40 and 0x80 indicate a resident candidate and a recognized header,
-respectively. An extent match by itself never enables a read.
+are `units`, `tail`, `base_offset`, `block_type` and `block_flags`. Round 4
+below supersedes failed-request sampling: even an exact retained result
+cannot authorize a fresh header read. Bits 0x01, 0x40 and 0x80 remain clear
+and the decoded header fields remain zero on these failures.
 
 For named HeapAlloc imports in the active window, requests of at least
 64 KiB use the resident entry route. The kernel strips the extra register
@@ -219,3 +219,37 @@ return-slot preservation, a real mapped synthetic PE, executable data
 exclusion, cyclic and overlong frame chains, source mutation before dump,
 and exact losses under overwrite and budget pressure. The i386 executions
 and original-disc trial remain with the lead.
+
+## Round 4: retained addresses cannot certify current metadata
+
+Rechecked [Wine 10.0's allocator](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/heap.c)
+against `third_party/wine/ntdll/heap.c:907`: freeing adjacent blocks merges
+their storage, and a later allocation can put application payload over an
+old block header. [Microsoft HeapFree](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapfree)
+explicitly disallows relying on freed memory, including size queries.
+The [HeapSize contract](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapsize)
+also requires a block belonging to the specified heap. A plausible tag and
+an exact retained address establish neither ownership nor liveness.
+
+For failed allocations and reallocations, keep the address/history match
+and already captured comparisons, but omit all fresh block-header reads,
+including matches marked unreleased: direct RTL operations bypass this
+history. This supersedes Round 3's permission to sample an exact retained
+result. The observer has no current block lookup under the heap's own lock,
+so it omits the optional sample entirely. Bits 0x01/0x40/0x80 stay clear
+and decoded header fields stay zero on these failures. Do not acquire the
+user heap lock or introduce a heap walk in the resident capture path;
+[Microsoft's loader-lock guidance](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-best-practices)
+and the bounded resident transport remain applicable. Register snapshots,
+return chains and verified code windows retain Round 3's behavior.
+
+`heap_observation_reuse.c` allocates adjacent A/B blocks with the production
+RTL heap, frees both, then reuses the coalesced space through an unobserved
+RTL allocation. Its locked production heap walk confirms that the old B
+address is no longer a live base. It writes convincing free/used header
+patterns inside the replacement payload and checks failed HeapAlloc and
+HeapReAlloc with both released and stale-unreleased history entries. Both
+variants fail on `aba97e2a1` at the forbidden resident read and pass after
+the change: no candidate bytes are read, no header validity or contents
+escape, the payload stays unchanged, and the original history entry and
+address survive. The lock and walk are test setup only.

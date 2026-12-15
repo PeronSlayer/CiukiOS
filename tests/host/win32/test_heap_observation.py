@@ -10,6 +10,20 @@ sys.path.insert(0, str(ROOT))
 
 
 class HeapObservationTests(unittest.TestCase):
+    def test_retained_address_after_direct_rtl_reuse(self):
+        from tests.host.win32 import test_kernel32
+        builder = test_kernel32.Kernel32Files()
+        native = builder.build_heap('observation-reuse',
+                                    ('tests/host/win32/heap_observation_reuse.c',),
+                                    ['-O1', '-g', '-fsanitize=address,undefined',
+                                     '-fno-sanitize-recover=all'])
+        for state in ('released', 'unreleased'):
+            with self.subTest(state=state):
+                result = subprocess.run([native, state], capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+                self.assertIn('PASS retained '+state+' address', result.stdout)
+                print(result.stdout, end='')
+
     def test_no_traced_memory_imports(self):
         """Check the actual COFF code, including compiler-generated calls."""
         from scripts.win32 import builtins

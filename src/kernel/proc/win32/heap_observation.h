@@ -221,12 +221,10 @@ static struct heap_match heap_observe(struct process *p, struct heap_history *h,
     if (!v[7]) {
         if (!freeing) {
             heap_compare(h,v,bytes,&m);
-            /* Even a convincing tag inside a live payload is not a header.
-             * Never probe a failed size without a matching allocation base. */
-            if (m.ptr && m.ptr == bytes) {
-                v[6] = bytes;
-                v[5] |= heap_header(p,bytes,v + 16,m.released != 0);
-            }
+            /* History cannot prove current metadata ownership, even for an
+             * unreleased exact base: direct RTL reuse can make it payload.
+             * Retain the match without re-reading any candidate bytes. */
+            if (m.ptr && m.ptr == bytes) v[6] = bytes;
         }
         return m;
     }

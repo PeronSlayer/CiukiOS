@@ -852,7 +852,8 @@ static void heap_metadata(void){
     heap_trap(p,"HeapAlloc",0,heap,ptr,0,0,peb,0);
     m=&s->trace_ring->heaps[4].match;
     CHECK(m->seq==origin&&m->ptr==ptr&&m->released==freed);
-    CHECK((s->trace_ring->heaps[4].r.value[5]&HEAP_PLAUSIBLE)&&s->trace_ring->heaps[4].r.value[17]==0x01460000);
+    CHECK(!(s->trace_ring->heaps[4].r.value[5]&(HEAP_PREFIX|HEAP_PROBED|HEAP_PLAUSIBLE)));
+    CHECK(!s->trace_ring->heaps[4].r.value[16]&&!s->trace_ring->heaps[4].r.value[17]);
     heap_trap(p,"HeapAlloc",0,heap,process,0,0,peb,0);
     heap_trap(p,"HeapAlloc",0,heap,0x750000,0,0,peb,0);
     for(unsigned i=0;i<100;i++)heap_trap(p,"HeapFree",1,heap+0x10,ptr,0,0,peb,0);
