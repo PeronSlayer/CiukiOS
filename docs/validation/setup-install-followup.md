@@ -30,8 +30,10 @@ trace rounded up. This is a conservative budget for the supported Pentium
 II/III class and TCG, not a claim that the slowest physical machine has been
 measured here. Physical verification timing remains a lead qualification item.
 The wizard displays elapsed waiting seconds and keeps its nonblocking tick.
-At the bound it commits `result=deferred`, never a timeout failure, then
-continues. Deferred results survive an interrupted wizard and the final
+Only catalogue contention through the wizard's own bound commits
+`result=deferred`, then continues. A service timeout, storage error or any
+other query failure keeps its explanation and commits `result=failed`.
+Deferred results survive an interrupted wizard and the final
 `firstboot=done` record does not suppress the desktop's game scan.
 Exiting the wizard with deferred games explicitly requests another desktop
 game scan, even if its initial scan had already finished.
@@ -65,6 +67,32 @@ selection is retained on inventory refresh. Refused disks remain visible for
 diagnosis but cannot proceed; an explicitly selected refused disk gets no
 destination marker. Optical and removable media retain their existing device
 namespace exclusions and installability checks.
+
+## Deadline ownership and runner budget
+
+The registrar distinguishes catalogue contention from negative service
+errors with a desktop-private pending result. The wizard can defer only
+when its own elapsed-time or dead-clock poll bound expires after that
+pending result. A registry RPC returning `-ETIMEDOUT` is a service failure,
+including after an earlier busy query; its diagnostic is preserved.
+This keeps the Resource Kit's finalization work and RunOnce's transient
+completion model without treating unsuccessful service calls as completion.
+
+`apps/desktop/firstboot_limits.def` is the shared C and runner timing
+contract. The automatic limits are acceleration 1 s, sound 10 s, network
+10 s, games 600 s, entropy 5 s and clock 1 s: 627 s total. Summary waits for
+the user and has no automatic deadline. The runner adds a 60 s margin for
+tick transitions, scheduling, rendering and delivery of the summary record,
+giving a 687 s summary wait. The installation runner and diagnostic
+round-trip runner use this same budget. The existing case-wide budgets
+(900 s for the shared installation matrix, 7200 s for the other installed
+boot cases) remain separate limits; a slow installation can still exhaust
+its total shared budget. Earlier logon waits precede the wizard and its
+durable completion is awaited only after Finish, so neither includes the
+games deadline. A compiled host oracle compares the actual C step limits,
+tick and margin with the runner's values; a production state-machine test
+waits through the full automatic duration before accepting deferral and
+the summary.
 
 ## Verification
 

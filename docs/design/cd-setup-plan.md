@@ -760,10 +760,14 @@ inserted (section 12).
   Control Panel already provides. No `accel=0` edit of `BOOT.CFG` is made.
 - Sound and network checks are bounded (≤ 10 s each) and never block
   completion; bundled game registration is idempotent and waits up to ten
-  minutes for a busy catalogue, showing elapsed waiting time. At the bound it
-  is recorded as deferred and the desktop worker completes registration,
+  minutes for a busy catalogue, showing elapsed waiting time. Only expiry of
+  that wizard deadline is recorded as deferred; service errors retain their
+  explanation and failed result. The desktop worker completes registration,
   retrying busy scans after two seconds. See
   [verification and timing basis](../validation/setup-install-followup.md).
+  The shared private timing contract is `apps/desktop/firstboot_limits.def`;
+  installation runners allow the sum of automatic step limits plus 60 s for
+  transitions, scheduling, rendering and delivery of the summary record.
   Entropy collection
   reports the `[entropy]` readiness.
 - RTC: the Copy phase's configuration step writes the RTC from the answers

@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: MIT
+ * Private timing contract consumed by firstboot.c and the installation runner.
+ * Values are milliseconds. SUMMARY waits for Finish without a deadline.
+ * The margin covers tick transitions, scheduling, painting and serial delivery.
+ * Games: twice the longest supplied 54.7 MB verification trace, rounded up.
+ * See docs/validation/setup-install-followup.md for the measurements.
+ */
+FB_STEP(ACCEL, 1000)
+FB_STEP(SOUND, 10000)
+FB_STEP(NETWORK, 10000)
+FB_STEP(GAMES, 600000)
+FB_STEP(ENTROPY, 5000)
+FB_STEP(CLOCK, 1000)
+FB_STEP(SUMMARY, 0)
+FB_TIMING(TICK_MS, 20)
+FB_TIMING(RUNNER_MARGIN_MS, 60000)

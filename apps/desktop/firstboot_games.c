@@ -18,7 +18,7 @@ int desk_register_games(const char *directory,int (*query)(void *,unsigned,int,u
     for(unsigned i=0;i<DESK_GAME_COUNT;i++){
         uint32_t bytes=0;int present=query(ctx,i+1,0,&bytes);
         if(present<0){
-            if(present==-EBUSY){snprintf(text,cap,_("Waiting for the bundled games catalogue..."));return -EAGAIN;}
+            if(present==-EBUSY){snprintf(text,cap,_("Waiting for the bundled games catalogue..."));return FB_GAMES_BUSY;}
             snprintf(text,cap,_("Bundled game %u query failed (error %d)."),i+1,-present);
             return present;
         }

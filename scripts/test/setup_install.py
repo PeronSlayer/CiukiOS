@@ -20,6 +20,7 @@ from evidence import EvidenceError
 import resources as res
 import setup_cd
 import quiesce
+import firstboot_budget
 
 KIND = 'setup-install'
 MATRIX_VARIANTS = ('ahci', 'sata-cd', 'lowmem')
@@ -207,7 +208,8 @@ def steps(case):
     desktop['wait'][1] = desktop['wait'][1].replace(r'(?P<installed_groups>[0-9,]+)',
                                                    r'(?P<installed_groups>(?:[0-9]+,)*544(?:,[0-9]+)*)')
     if phase == 'firstboot':
-        out += [step('wizard-finish', FIRSTBOOT + r'summary=ready$', [keys('f10')], settle=1),
+        out += [step('wizard-finish', FIRSTBOOT + r'summary=ready$', [keys('f10')], settle=1,
+                     timeout=firstboot_budget.SUMMARY_TIMEOUT_SECONDS),
                 step('wizard-durable', FIRSTBOOT + r'state=done$', settle=2)]
     out += [step('run-terminal', actions=[keys('meta_l+r'), {'text': '/Programs/terminal'}, keys('ret')], settle=2),
             step('terminal-ready', PREFIX + r'\[desktop\] focus pid=\d+ window=\d+ titled=1 internal=0 app=(?:Terminal|terminal)$', settle=2)]

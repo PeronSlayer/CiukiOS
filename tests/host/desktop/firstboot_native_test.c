@@ -5,6 +5,15 @@
 static unsigned synced,fail_sync,net_calls,audio_calls,accel_caps=1;
 static const char *accel_reason="active";
 static int entropy_pending,network_pending;
+static int registry_error;
+int __real_reg_set_int32(struct reg_root *,const char *,const char *,int32_t);
+int __wrap_reg_set_int32(struct reg_root *root,const char *key,const char *name,int32_t value)
+{
+    /* A registry call can report an RPC timeout or another service error.
+     * Exercise the real registrar and wizard with that API-boundary reply. */
+    if(registry_error){errno=registry_error;return -1;}
+    return __real_reg_set_int32(root,key,name,value);
+}
 static unsigned loop_reads,loop_move_fail,loop_uploads,loop_pointer_reads,loop_pointer_sets;
 static struct desktop *loop_desktop;
 static int loop_secure;
@@ -116,7 +125,7 @@ static void alternating_query_errors(struct native_fb *n)
     game_error=EBUSY;
     for(unsigned i=0;i<sizeof(games)/sizeof(*games);i++){
         game_error_id=games[i];
-        assert(service(n,FB_GAMES,i==0,text,sizeof(text))==-EAGAIN);
+        assert(service(n,FB_GAMES,i==0,text,sizeof(text))==FB_GAMES_BUSY);
     }
     /* A changed errno is reported; successful queries between identical
      * refusals do not erase the last logged error for that game. */
@@ -152,6 +161,15 @@ int main(void)
     game_state=2;assert(service(&n,FB_GAMES,1,text,sizeof(text))==1); /* pending removal */
     game_state=1;game_error=EIO;
     assert(service(&n,FB_GAMES,1,text,sizeof(text))==-EIO&&strstr(text,"query failed"));
+    const int query_errors[]={ETIMEDOUT,EIO,EAGAIN};
+    for(unsigned i=0;i<sizeof(query_errors)/sizeof(*query_errors);i++){
+        game_error=query_errors[i];
+        struct firstboot error={.host=h,.active=1,.step=FB_GAMES};
+        fb_tick(&error,0);
+        assert(error.result[FB_GAMES]==FB_FAILED&&strstr(error.detail[FB_GAMES],"query failed"));
+    }
+    /* Keep the following durable-deferral fixture independent of failures. */
+    put(FB_ROOT "/SYSTEM/SETUP.STATE",pending,sizeof(pending)-1);
     /* The actual SDK adapter propagates EBUSY. The registrar yields and the
      * engine keeps waiting beyond one second and defers at its deadline. */
     game_error=EBUSY;
@@ -174,6 +192,20 @@ int main(void)
     struct reg_root *gr=reg_open_root_at("Programs",FB_ROOT "/System/Registry");assert(gr);
     assert(!reg_set_int32(gr,"Programs\\BundledGames\\wolf3d-shareware","Installed",0));reg_close_root(gr);
     fail_sync=1;assert(service(&n,FB_GAMES,1,text,sizeof(text))==-EIO&&strstr(text,"Cannot register"));fail_sync=0;
+    const int registry_errors[]={ETIMEDOUT,EIO,EAGAIN,EBUSY};
+    for(unsigned i=0;i<sizeof(registry_errors)/sizeof(*registry_errors);i++){
+        gr=reg_open_root_at("Programs",FB_ROOT "/System/Registry");assert(gr);
+        assert(!reg_set_int32(gr,"Programs\\BundledGames\\wolf3d-shareware","Installed",0));reg_close_root(gr);
+        games=(struct firstboot){.host=h,.active=1,.step=FB_GAMES};
+        game_error=EBUSY;fb_tick(&games,0);assert(games.result[FB_GAMES]==FB_PENDING);
+        game_error=0;registry_error=registry_errors[i];
+        fb_tick(&games,5000);registry_error=0;
+        char expected[96];snprintf(expected,sizeof(expected),"Cannot register bundled game 1 (error %d).",registry_errors[i]);
+        assert(games.result[FB_GAMES]==FB_FAILED&&!strcmp(games.detail[FB_GAMES],expected));
+        assert(read_file(FB_ROOT "/SYSTEM/SETUP.STATE",deferred,sizeof(deferred))>0);
+        assert(strstr(deferred,"step=games result=failed\n"));
+    }
+    puts("PASS registry timeout and service errors after busy catalogue: failed with original explanation");
     assert(!service(&n,FB_GAMES,1,text,sizeof(text)));
     accel_caps=0;assert(service(&n,FB_ACCEL,1,text,sizeof(text))==1&&strstr(text,"Software"));
     /* DM8: the registry's retained-attempt status, not a marker file, makes

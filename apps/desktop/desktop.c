@@ -5163,7 +5163,7 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
         fprintf(stderr,"[desktop] game-registration error=%d detail=%s\n",-game_result,game_detail);
     pthread_mutex_lock(&w->mutex);
     w->games_removed=removed;
-    if(games)w->games_retry_ns=game_result==-EAGAIN || game_result==-EBUSY ? monotonic()+DESK_GAMES_RETRY_NS : 0;
+    if(games)w->games_retry_ns=game_result==FB_GAMES_BUSY || game_result==-EAGAIN || game_result==-EBUSY ? monotonic()+DESK_GAMES_RETRY_NS : 0;
     w->count=count>0 && count<=(int)DESK_LINKS ? (unsigned)count : 0;
     memcpy(w->published,w->scratch,w->count*sizeof(*w->published));
     memcpy(w->published_stamps,w->scratch_stamps,w->count*sizeof(*w->published_stamps));
