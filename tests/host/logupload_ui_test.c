@@ -11,6 +11,7 @@ static unsigned entered;
 int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *p)
 {
     saves++;assert(p && p->cancel);c->saved=save_error;
+    if(p->step){p->step(p->ctx,0,1,1,2);p->step(p->ctx,0,1,2,2);}
     if(!save_error){strcpy(c->saved_path,"/mnt/f/CIUKILOG.ZIP");c->result.bytes=1234;}
     return save_error;
 }
@@ -34,8 +35,9 @@ static struct collect_app *fixture(void)
 }
 static void start(struct collect_app *a)
 {
+    unsigned before=saves;
     struct du_event e={.type=DU_EV_ACTIVATE,.id=C_SAVE};event(&a->ui,&e,a);
-    assert(a->ui.dialog.kind && saves==0);du_dialog_close(&a->ui);
+    assert(a->ui.dialog.kind && saves==before);du_dialog_close(&a->ui);
     e=(struct du_event){.type=DU_EV_DIALOG,.id=C_CONFIRM,.index=0};event(&a->ui,&e,a);
     assert(a->saving && du_get(&a->ui,C_SEND)->disabled && du_get(&a->ui,C_DESCRIPTION)->disabled);
 }
@@ -61,10 +63,21 @@ int main(void)
             assert(a->ui.dialog.kind && strstr(du_get(&a->ui,C_STATUS)->text,"CIUKILOG.ZIP"));
             if(mode==0)assert(strstr(a->ui.dialog.text,"ABCD1234"));
             else assert(strstr(a->ui.dialog.text,CIUKI_REPORT_URL));
+            if(mode==1)assert(strstr(a->ui.dialog.text,"Upload disabled. The ZIP is saved."));
+            if(mode==2)assert(strstr(a->ui.dialog.text,"Offline: no Internet route. The ZIP is saved."));
             assert(a->upload.status==(mode==0?HR_UPLOAD_OK:mode==1?HR_UPLOAD_SKIPPED:mode==2?HR_UPLOAD_OFFLINE:HR_UPLOAD_TLS));
         }
         destroy(a);
     }
+    /* A second failed save must not retain the preceding upload's receipt.
+     * The diagnostic completion record also consumes this state. */
+    struct collect_app *again=fixture();start(again);finish(again);
+    assert(again->upload.status==HR_UPLOAD_OK && again->upload.code[0]);
+    du_dialog_close(&again->ui);save_error=-ENODEV;start(again);
+    for(unsigned i=0;!du_job_ready(&again->job) && i<2000;i++){struct timespec t={.tv_nsec=1000000};nanosleep(&t,NULL);}
+    assert(du_job_ready(&again->job));idle(again);
+    assert(again->c.saved==-ENODEV && again->upload.status==HR_UPLOAD_SKIPPED && !again->upload.code[0]);
+    destroy(again);
     struct collect_app *a=fixture();hold=1;start(a);
     for(unsigned i=0;!__atomic_load_n(&entered,__ATOMIC_ACQUIRE) && i<2000;i++){struct timespec t={.tv_nsec=1000000};nanosleep(&t,NULL);}
     assert(__atomic_load_n(&entered,__ATOMIC_ACQUIRE));idle(a);
