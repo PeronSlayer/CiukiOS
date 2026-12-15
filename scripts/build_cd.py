@@ -284,6 +284,13 @@ def manifest_value(manifest, key):
 def build_archives(config, required, directory, epoch, image_dir=None, manifest=None):
     """Produce every required archive in directory (the ISO's \\SOURCES)."""
     directory.mkdir(parents=True, exist_ok=True)
+    # CIUKIOS.TXZ may reference identical files in these pinned subsets, so
+    # materialize them before the source tree's deduplication pass.
+    for name in sorted(required):
+        spec = config["archives"][name]
+        if "runtime_version" in spec:
+            import openwatcom_runtime
+            openwatcom_runtime.ensure_source_archive(spec["runtime_version"], ROOT)
     records = {}
     for name in sorted(required):
         spec = config["archives"][name]

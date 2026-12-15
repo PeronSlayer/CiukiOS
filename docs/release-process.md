@@ -314,14 +314,14 @@ pinned archives restored from the CD, and verified toolchain prerequisite
 downloads. Existing qualification records, tools or other cache files are
 rejected. `config/toolchain-prerequisites.json` is the single list of imported
 build-only downloads; it references the authoritative records in
-`config/openwatcom.json`. A recipient obtains these two archives upstream
+`config/openwatcom.json` and `config/openwatcom-v2.json`. A recipient obtains these three archives upstream
 before starting the offline check. They are not added to the CD sources.
 `--prerequisites DIR` imports only regular files at their declared relative
 paths, including the `build/downloads/` prefix. Every declared file must be
 present. Undeclared files, directories, links, wrong sizes and wrong hashes
 are refused before staging. Copied bytes are checked again. The supplied
 directory is never mounted in the build namespace. Without these inputs the
-check names both missing paths and the qualification step. It never uses the
+check names each missing path and the qualification step. It never uses the
 developer's download cache or the network. The
 [upstream Open Watcom release](https://github.com/open-watcom/open-watcom-1.9/releases/tag/ow1.9)
 documents the two toolchain assets; the package's SHA-256 pins are authoritative.
@@ -330,30 +330,65 @@ documents the two toolchain assets; the package's SHA-256 pins are authoritative
 | --- | ---: | --- | --- |
 | `build/downloads/openwatcom/open-watcom-c-linux-1.9` | 83959748 | `f7484be27eb70028010303fc16bb2acc5a785679567a568b940c28190ddbf3f3` | [Linux installer](https://github.com/open-watcom/open-watcom-1.9/releases/download/ow1.9/open-watcom-c-linux-1.9) |
 | `build/downloads/openwatcom/open_watcom_1.9.0-src.tar.bz2` | 27927922 | `6d303327988ee2dda60cfabebf3f45a9758aee4da117d41cf3153fccb7e5e4bf` | [Source release](https://github.com/open-watcom/open-watcom-1.9/releases/download/ow1.9/open-watcom-1.9.0-src.tar.bz2) |
+| `build/downloads/openwatcom/ow-snapshot_2026_06_01.tar.xz` | 148913896 | `551c4c8bd7365858da2b9969e30c42d06421a637f25f85c1f2f58beb14e7588d` | [Open Watcom 2.0 snapshot](https://github.com/open-watcom/open-watcom-v2/releases/download/2026-06-01-Build/ow-snapshot.tar.xz) |
 
 `SOURCES/README.TXT` on the CD is generated from that list and carries these
 paths, URLs, sizes, hashes and the rebuild command. Install the system tools
 listed in [Build and run](build-and-run.md#dependencies-linux-host) separately.
-The existing Open Watcom 2.0 installation under `/opt/watcom` is also a system
-compiler prerequisite for `DPMI4GW.EXE`. Its upstream release archive is not
-identified by the current recipe; this inventory does not invent a download
-pin or admit an arbitrary archive as its replacement. No other downloaded
-build-only archive was identified in the canonical recipes. MinGW is a pending
-research toolchain, and NSIS archives supply host fixtures. Neither is imported
-by the canonical rebuild. Shipped dependencies remain restored from CD sources.
+The offline rebuild installs the verified Open Watcom 2.0 snapshot into its
+own empty build directory. It does not mount host `/opt/watcom`. Ordinary
+builds use `/opt/watcom`, or `CIUKI_WATCOM_ROOT` when explicitly set, and verify
+its compiler version and the SHA-256 and size of the compiler, linker, headers,
+DOS libraries and DOS/4GW before compiling. The pinned version is
+`2.0 beta Jun 1 2026 05:47:06 (64-bit)`. The release tag is
+[2026-06-01-Build](https://github.com/open-watcom/open-watcom-v2/releases/tag/2026-06-01-Build),
+commit `ec15f83f62ac025b0be76d34d608f18a6c59da20`.
+No other downloaded build-only archive was identified in the canonical recipes.
+MinGW and NSIS remain outside the canonical rebuild inputs.
 
 Compiler classification does not cover compiler runtimes redistributed with
-applications. [Credits](credits.md#tools) separately identifies the C runtimes
-linked into COMMAND.COM, DOSFSCK.EXE and DPMI4GW.EXE, the embedded CauseWay
-extender and DOS/4GW. CauseWay's source and notices stay in the produced DOS
-source archive. The CD's `LICENSES` directory includes
-[DOS/4GW redistribution evidence](licenses/DOS4GW-REDISTRIBUTION.txt), with the
-historical vendor's conditions and the unresolved exact-release grant. The
-historical evidence does not close that release qualification question.
-The produced source recipe explicitly collects CauseWay sources, but does not
-explicitly collect the Open Watcom C-library source tree. Coverage of the
-linked C runtimes still requires release review. The toolchain prerequisite
-exception must not be used to waive source obligations for those runtime objects.
+applications. The CD always includes `OW19RT.TXZ` for COMMAND.COM and
+DOSFSCK.EXE, and `OW20RT.TXZ` for DPMI4GW.EXE. The source subset recipe checks
+the upstream archive size and SHA-256, preserves complete `bld/clib` and
+`bld/lib_misc` trees, their headers and build support, the original licence,
+and the DOS/4GW documentation. The 2.0 subset excludes `build/external`,
+which holds Windows Help compiler installers unused by the DOS runtime build.
+Each subset includes `RUNTIME.json` with the
+source provenance, library mapping and member hashes. Its bytes, fixed epoch,
+size and SHA-256 are pinned; the offline rebuild restores that exact subset
+from the CD without needing the full 2.0 compiler source download.
+
+The 1.9 source archive is listed above. The 2.0 source is
+[2026-06-01-Build.tar.gz](https://github.com/open-watcom/open-watcom-v2/archive/refs/tags/2026-06-01-Build.tar.gz),
+66939162 bytes, SHA-256
+`f876034fae915bcaacce0a4c4d06cd73b4ac91c644127faa416ede9518f56569`.
+It is needed to generate the initial subset, not imported as a recipient
+prerequisite. `config/openwatcom-runtime.json` records each library's source
+roots and the shared build support. Wlink's library tables establish the
+linked set: 1.9 `lib286/dos/clibs.lib` for the shell and
+`lib386/dos/clib3r.lib` for the checker, and 2.0 `lib386/dos/clib3r.lib`
+for the DPMI client. The build rejects any foreign or unmapped library.
+If a future link adds mathlib or another runtime, its source mapping and
+archive pin must be extended before that build can pass. CauseWay's complete
+sources and notices remain in `UNIDOS.TXZ`.
+The unified DOS source writer also verifies the original FreeDOS outer
+packages when producing its source bundle. Its component therefore requires
+the existing pinned `FDKERNEL.ZIP`, `FDCOM.ZIP` and `FDSHARE.ZIP` archives on
+the CD even when the reference image is absent; the offline rebuild must
+not rely on ignored developer copies of these inputs.
+The checker's DOS-hosted compiler fallback shares the native option list,
+including its port definition and map output. It passes options through the
+[documented WCL386 environment variable](https://open-watcom.github.io/open-watcom-v2-wikidocs/ctools.html),
+using `#` for `=` in DOS SET commands, to keep each command below the DOS
+command tail limit.
+
+The CD `LICENSES` directory includes the Open Watcom licence and
+[DOS/4GW redistribution terms](licenses/DOS4GW-REDISTRIBUTION.txt).
+The exact grant was located in the pinned 1.9 source's
+`OW19/docs/doc/gs/redist.gml` and the matching 2.0 source's
+`docs/doc/gs/redist.gml`. It identifies DOS4GW.EXE and grants redistribution
+with applications subject to its conditions, including retained notices and
+indemnification. [Credits](credits.md#tools) preserves the attributed text.
 
 The kernel uses `SOURCE_DATE_EPOCH`, or the source commit time when it is absent,
 and exports it to child tools. Kernel compiler paths are mapped relative to the

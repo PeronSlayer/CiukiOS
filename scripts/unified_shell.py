@@ -83,6 +83,8 @@ def link_audit(work, tools, pins):
                       if container.endswith(".lib") and container not in OWN_LIBRARIES and container != runtime})
     if foreign or not modules:
         raise ValueError("shell link map names a foreign module container: " + ", ".join(foreign))
+    import openwatcom_runtime
+    openwatcom_runtime.audit_link_map(text, "1.9", tools, own=OWN_LIBRARIES, root=ROOT)
     return dict(libraries=[name if name != runtime else RUNTIME_LIBRARY for name in libraries],
                 runtime=dict(path=RUNTIME_LIBRARY, sha256=pins["support_files"][RUNTIME_LIBRARY]["sha256"],
                              license=pins["license"], modules=sum(c == runtime for c, _ in modules)),

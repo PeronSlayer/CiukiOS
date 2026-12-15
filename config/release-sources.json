@@ -245,7 +245,7 @@
     "ns-sites-2026-10-26": {"shipped": "no", "reason": "private: snapshots of third-party web sites for host browser tests; a private root"},
     "nsis": {"shipped": "no", "reason": "host installer fixtures (config/nsis.json)"},
     "nsis3": {"shipped": "no", "reason": "host installer fixtures (config/nsis3.json)"},
-    "openwatcom": {"shipped": "no", "reason": "host toolchain (config/openwatcom.json); its runtime in DOS tools is covered by the UNIDOS.TXZ notices"},
+    "openwatcom": {"shipped": "no", "reason": "compiler prerequisites pinned in config/openwatcom.json and openwatcom-v2.json; linked runtime sources and original licences are on CD as OW19RT.TXZ and OW20RT.TXZ; CauseWay sources remain in UNIDOS.TXZ"},
     "qemu-hid": {"shipped": "reference", "reason": "QEMU HID descriptors used by host tests"},
     "qemu-w64-setup-20260811.exe": {"shipped": "no", "reason": "0.8-line Windows portable bundle input; never in a release"},
     "quake-shareware": {"shipped": "reference", "reason": "Quake shareware archive; the shipped members are pinned in third_party/games and audited there"},

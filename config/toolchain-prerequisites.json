@@ -2,8 +2,21 @@
   "schema_version": 1,
   "description": "Build-only downloads accepted by the offline recipient rebuild. Paths, URLs, sizes and SHA-256 values are resolved from the named pin records. No compiler archive is a substitute for sources or notices of a redistributed runtime.",
   "prerequisites": [
-    {"title": "Open Watcom 1.9 Linux C/C++ installer", "pin": "config/openwatcom.json", "key": "installer"},
-    {"title": "Open Watcom 1.9 source release (build support and runtime source extraction)", "pin": "config/openwatcom.json", "key": "source"}
+    {
+      "title": "Open Watcom 1.9 Linux C/C++ installer",
+      "pin": "config/openwatcom.json",
+      "key": "installer"
+    },
+    {
+      "title": "Open Watcom 1.9 source release (build support and runtime source extraction)",
+      "pin": "config/openwatcom.json",
+      "key": "source"
+    },
+    {
+      "title": "Open Watcom 2.0 pinned Linux compiler snapshot",
+      "pin": "config/openwatcom-v2.json",
+      "key": "snapshot"
+    }
   ],
-  "system_tools": "Install the Linux host dependencies in docs/build-and-run.md, including the Open Watcom 2.0 compiler at /opt/watcom used by scripts/build_dos_image.py. These installed tools are distinct from the download import directory. MinGW and NSIS downloads are not canonical build inputs. Redistributed dependencies are restored from the CD SOURCES archives."
+  "system_tools": "Install the Linux host dependencies in docs/build-and-run.md. The offline rebuild installs its own pinned Open Watcom 2.0 snapshot; no host /opt/watcom or developer cache is exposed. Redistributed runtime sources are restored from CD SOURCES."
 }

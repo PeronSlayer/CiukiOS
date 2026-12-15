@@ -927,7 +927,8 @@ def corresponding_source(output):
     files["ciukios/third_party/freedos/unified/ciuki/shell.json"] = shell_raw
     files["ciukios/third_party/freedos/unified/" + shell_manifest["patch"]["path"]] = shell_patch
     paths = ["scripts/unified_dos.py", "scripts/unified_fork.py", "scripts/source_archive.py", "docs/licenses/CiukiDOS-unified-kernel-GRANT.md",
-             "scripts/unified_shell.py",
+             "scripts/unified_shell.py", "scripts/openwatcom_runtime.py", "scripts/toolchain_prerequisites.py",
+             "config/openwatcom-runtime.json", "config/openwatcom-v2.json", "config/toolchain-prerequisites.json",
              "scripts/dos_conformance.py", "scripts/build_dos_image.py", "scripts/build_games_disk.py",
              "scripts/test/dos_fixtures.py", "scripts/test/fat_fixtures.py", "scripts/test/evidence.py",
              "scripts/ciukidos_image.py", "src/boot/full_boot.asm", "src/boot/full_stage1_loader.asm",

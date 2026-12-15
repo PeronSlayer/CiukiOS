@@ -71,6 +71,8 @@ def build(output=None):
     inputs = {str(p.relative_to(ROOT)): sha(p) for p in sorted(VENDOR.rglob('*')) if p.is_file()}
     inputs['config/openwatcom.json'] = sha(ROOT / 'config/openwatcom.json')
     inputs['scripts/rescue_fsck.py'] = sha(Path(__file__))
+    for name in ('scripts/openwatcom_runtime.py', 'config/openwatcom-runtime.json'):
+        inputs[name] = sha(ROOT / name)
     record = output / 'manifest.json'
     binary = output / 'DOSFSCK.EXE'
     if record.exists() and binary.exists():
@@ -81,24 +83,31 @@ def build(output=None):
         folder = Path(temporary)
         source = prepare(folder / 'source')
         tools = watcom_tools(folder / 'watcom')
-        env = dict(os.environ, WATCOM=str(tools), INCLUDE=str(tools / 'h'),
+        env = dict(os.environ, WATCOM=str(tools), INCLUDE=str(tools / 'h'), WCL386='',
                    PATH=str(tools / 'binl') + os.pathsep + str(tools / 'binw') + os.pathsep + os.environ.get('PATH', ''))
         # CauseWay embeds its protected-mode host in the executable. No second
         # extender binary, kernel variant or DOS/4GW licence is needed.
-        result = subprocess.run([str(tools / 'binl/wcl386'), '-q', '-bt=dos', '-l=causeway',
-                        '-dCIUKI_RESCUE_PORT', '-za99', '-ox', '-3r', '-fe=DOSFSCK.EXE',
-                        '-k32768', *[name + '.c' for name in UNITS], 'volume.c'],
+        options = ['-q', '-bt=dos', '-l=causeway', '-dCIUKI_RESCUE_PORT', '-za99',
+                   '-ox', '-3r', '-fe=DOSFSCK.EXE', '-k32768', '-fm=DOSFSCK.map']
+        units = [name + '.c' for name in UNITS] + ['volume.c']
+        result = subprocess.run([str(tools / 'binl/wcl386'), *options, *units],
                        cwd=source, env=env)
         if result.returncode == -31:
             # Some managed x86_64 hosts refuse 32-bit Linux syscalls. Run the
             # original DOS-hosted compiler as an ordinary DOSBox application;
             # it compiles the same utility, never boots a kernel or image.
             config = folder / 'compiler.conf'
+            # Keep each DOS command below its 126-byte tail limit. WCL386
+            # accepts identical options via its environment variable; SET
+            # uses # in place of = as documented by the compiler's guide.
+            option_line = 'set WCL386=' + ' '.join(options).replace('=', '#')
+            compile_line = 'wcl386 ' + ' '.join(units) + ' > compile.txt'
+            if max(len(option_line), len(compile_line)) > 126:
+                raise ValueError('DOS compiler command exceeds the command tail limit')
             config.write_text('[sdl]\noutput=surface\n[dosbox]\nmemsize=32\n[mixer]\nnosound=true\n[cpu]\ncycles=max\n[autoexec]\n'
                               'mount w ' + str(tools) + '\nmount c ' + str(source) + '\nc:\n'
                               'set WATCOM=W:\\\nset INCLUDE=W:\\H\nset PATH=W:\\BINW\n'
-                              'wcl386 -q -bt=dos -l=causeway -za99 -ox -3r -fe=DOSFSCK.EXE -k32768 '
-                              + ' '.join(name + '.c' for name in UNITS) + ' volume.c > compile.txt\nexit\n')
+                              + option_line + '\n' + compile_line + '\nexit\n')
             subprocess.run(['dosbox', '-conf', str(config)],
                            env={**os.environ, 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy'},
                            check=True, timeout=180, stdout=subprocess.DEVNULL)
@@ -110,8 +119,14 @@ def build(output=None):
                 raise RuntimeError('DOS-hosted checker compilation failed')
         elif result.returncode:
             raise subprocess.CalledProcessError(result.returncode, result.args)
+        import openwatcom_runtime
+        maps = [p for p in source.iterdir() if p.name.lower() == 'dosfsck.map']
+        if len(maps) != 1:
+            raise ValueError('DOSFSCK runtime link map missing')
+        runtime = openwatcom_runtime.audit_link_map(maps[0].read_text(encoding='latin-1'),
+                                                    '1.9', tools, root=ROOT)
         shutil.copy2(source / 'DOSFSCK.EXE', binary)
-    record.write_text(json.dumps({'inputs': inputs, 'sha256': sha(binary)}, indent=2) + '\n')
+    record.write_text(json.dumps({'inputs': inputs, 'sha256': sha(binary), 'runtime': runtime}, indent=2) + '\n')
     return binary
 
 

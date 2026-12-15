@@ -100,8 +100,8 @@ def readme(root):
         lines += [row["title"], "  " + row["path"], "  " + row["url"],
                   f"  {row['size']} bytes; SHA-256 {row['sha256']}", ""]
     lines += ["Install Linux host tools as documented in ciukios/docs/build-and-run.md.",
-              "This includes the Open Watcom 2.0 system compiler at /opt/watcom for the DOS",
-              "DPMI client. No other downloaded build-only archive is currently imported.",
+              "The rebuild installs Open Watcom 2.0 from the verified snapshot above.",
+              "Runtime source subsets for both compiler versions are on this CD.",
               "Extract CIUKIOS.TXZ, then restore its pinned references:",
               "  python3 ciukios/scripts/source_archive.py --restore ciukios --sources /path/to/CD/SOURCES",
               "Use an empty on-disk parent outside ciukios, then run from ciukios:",

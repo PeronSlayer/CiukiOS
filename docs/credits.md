@@ -211,13 +211,50 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Tiny C Compiler | 0.9.27 | LGPL-2.1-or-later | `third_party/tcc/COPYING` | image |
 | Lua | 5.4.8 | MIT | `sdk/LICENSE` | image |
 | Open Watcom C/C++ | 1.9 | Watcom-1.0 | `config/openwatcom.json` | build only |
-| Open Watcom C/C++ system compiler | 2.0 | Watcom-1.0 | `docs/build-and-run.md` | build only |
-| Open Watcom C runtime | 1.9 | Watcom-1.0 | `third_party/dosfsck/OPENWATCOM-LICENSE.txt`, `config/openwatcom.json` | linked into COMMAND.COM and DOSFSCK.EXE |
-| Open Watcom C runtime | installed 2.0 compiler | Watcom-1.0 | `docs/build-and-run.md`, `docs/licenses/DOS4GW-REDISTRIBUTION.txt` | linked into DPMI4GW.EXE |
+| Open Watcom C/C++ | 2.0, 2026-06-01-Build | Watcom-1.0 | `config/openwatcom-v2.json` | build only |
+| Open Watcom C runtime | 1.9 | Watcom-1.0 | `third_party/dosfsck/OPENWATCOM-LICENSE.txt`, `config/openwatcom.json` | linked into COMMAND.COM and DOSFSCK.EXE; sources in OW19RT.TXZ |
+| Open Watcom C runtime | 2.0, 2026-06-01-Build | Watcom-1.0 | `config/openwatcom-v2.json`, `OW20RT.TXZ` on CD | linked into DPMI4GW.EXE |
 | CauseWay DOS extender | pinned 1.9 distribution | CauseWay notices | `third_party/dosfsck/CAUSEWAY-README.txt` | embedded in DOSFSCK.EXE; sources in UNIDOS.TXZ |
 | DOS/4GW | 1.97 | Tenberry proprietary runtime | `docs/licenses/DOS4GW-REDISTRIBUTION.txt` | image, with DPMI4GW.EXE |
 | GNU parted FAT resizer | 3.6 | GPL-3.0-or-later | `third_party/parted-fatresize/COPYING` | image |
 | exfatprogs mkfs.exfat | 1.4.5 | GPL-2.0-or-later | `third_party/exfatprogs/NOTICE.txt` | image |
+
+DOS/4GW redistribution: the following exact GML source text is from
+`OW19/docs/doc/gs/redist.gml`, lines 1-27, in the pinned 1.9 source release.
+The same grant is preserved in the pinned 2.0 source at
+[`docs/doc/gs/redist.gml`](https://github.com/open-watcom/open-watcom-v2/blob/2026-06-01-Build/docs/doc/gs/redist.gml).
+The GML definitions name the agreement and vendor; the conditions remain
+applicable. Both original files accompany the runtime sources on the CD.
+
+```text
+.sr licagr='Powersoft Language Products Software License Agreement'
+.sr liccmp='Powersoft'
+.*
+.chap Additional Redistribution Rights
+.*
+.np
+Please read carefully the information in the following sections if you
+plan to distribute your application to others.
+.*
+.section Redistributable Components
+.*
+.np
+Subject to the terms and conditions of the &licagr, in addition to any
+Redistribution Rights granted therein, you are hereby granted a
+non-exclusive, royalty-free right to reproduce and distribute the
+Components specified below provided that (a) it is distributed as part
+of and only with your software product; (b) you not suppress, alter or
+remove proprietary rights notices contained therein; and (c) you
+indemnify, hold harmless and defend &liccmp and its suppliers from
+and against any claims or lawsuits, including attorney's fees, that
+arise or result from the use or distribution of your software product.
+.np
+The Tenberry Software (formerly Rational Systems, Inc.)
+and &company Components are:
+.begbull
+.bull
+DOS4GW.EXE Copyright :SF font=7.~C:eSF. 1990-1994 Tenberry Software, Inc.
+```
 
 ## Icons
 

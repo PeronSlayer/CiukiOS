@@ -169,7 +169,9 @@ class RebuildTests(unittest.TestCase):
     def test_real_prerequisite_list_reuses_pins_and_cd_readme_lists_every_hash(self):
         rows = prerequisites.pins(ROOT)
         ow = json.loads((ROOT / "config/openwatcom.json").read_text())
-        self.assertEqual({row["path"] for row in rows}, {ow[role]["path"] for role in ("installer", "source")})
+        ow2 = json.loads((ROOT / "config/openwatcom-v2.json").read_text())
+        self.assertEqual({row["path"] for row in rows},
+                         {ow[role]["path"] for role in ("installer", "source")} | {ow2["snapshot"]["path"]})
         import build_cd
         directory = self.root / "SOURCES"
         # Exercise the production README writer without building any archive or image.
@@ -194,11 +196,12 @@ class RebuildTests(unittest.TestCase):
         directory = self.root / "LICENSES"
         count = build_cd.licence_tree(config, {"dos"}, {}, directory, {}, {}, 123,
                                      dict(version="fixture", git_revision="a" * 40, git_dirty=False))
-        self.assertEqual(count, 1)
+        self.assertEqual(count, 2)
         self.assertEqual((directory / "L0001.TXT").read_bytes(),
                          (ROOT / "docs/licenses/DOS4GW-REDISTRIBUTION.txt").read_bytes())
         self.assertIn("DOS4GW-REDISTRIBUTION.txt", (directory / "INDEX.TXT").read_text())
-        self.assertIn("not been located", (directory / "L0001.TXT").read_text())
+        self.assertIn("non-exclusive, royalty-free right", (directory / "L0001.TXT").read_text())
+        self.assertNotIn("not been located", (directory / "L0001.TXT").read_text())
 
     def test_linked_source_or_destination_parent_is_refused(self):
         tree = self.recipient_tree()
@@ -270,7 +273,7 @@ class RebuildTests(unittest.TestCase):
         self.assertIn("--new-session", cmd)
         self.assertNotIn(str(ROOT), cmd)
         self.assertEqual(cmd[cmd.index("--bind") + 1:cmd.index("--bind") + 3], [str(tree), "/build"])
-        for forbidden in ("/", "/home", "/tmp", str(ROOT / "build")):
+        for forbidden in ("/", "/home", "/tmp", "/opt/watcom", str(ROOT / "build")):
             sources = [cmd[i + 1] for i, word in enumerate(cmd) if word == "--ro-bind"]
             self.assertNotIn(forbidden, sources)
         self.assertEqual(cmd[-len(rebuild.COMMAND):], rebuild.COMMAND)
@@ -300,6 +303,7 @@ class RebuildTests(unittest.TestCase):
         self.assertIsNone(result)
         commands = [call.args[0][call.args[0].index("--") + 1:] for call in run.call_args_list]
         self.assertEqual(commands[-3:], rebuild.BUILD_COMMANDS)
+        self.assertEqual(commands[-4], ["python3", "scripts/openwatcom_runtime.py", "--install"])
         self.assertNotIn("--fork-artifacts", str(commands))
         self.assertIn("developer tree exposed", commands[0][-1])
 

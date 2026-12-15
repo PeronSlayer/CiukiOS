@@ -3,7 +3,7 @@
 
 Run outside the checkout in a capped user scope. No build cache, developer
 checkout, reference binary or network is exposed to the child. System tools
-under /usr and the documented /opt/watcom compiler are build prerequisites.
+under /usr are prerequisites; Open Watcom is installed from its verified snapshot.
 Declared toolchain downloads are verified and staged with --prerequisites.
 All differences fail, even when their cause can be classified.
 """
@@ -31,7 +31,7 @@ DOS_COMMAND = ["bash", "tests/host/dos/run_unified_file.sh"]
 VERIFY_DOS = ["python3", "-c", "import sys; sys.path.insert(0, 'scripts'); "
               "import unified_dos; unified_dos.fork_guest_files()"]
 BUILD_COMMANDS = [DOS_COMMAND, VERIFY_DOS, COMMAND]
-ISOLATION = "bubblewrap-empty-root-no-network-pinned-prerequisites-v3"
+ISOLATION = "bubblewrap-empty-root-no-network-pinned-prerequisites-v4"
 # Deliberately narrow: a changed date is diagnostic evidence, never a waiver.
 DATE = re.compile(rb"\b(?:19|20)[0-9]{2}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\b")
 PATH = re.compile(rb"/(?:home|tmp|build|work)/[^\s\x00\"']+")
@@ -142,7 +142,7 @@ def sandbox_command(tree, args, epoch, *, provenance=None):
     """No bind of /, /home, /tmp, the reference artifacts, or host /build."""
     result = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
               "--clearenv", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
-    for name in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt/watcom"):
+    for name in ("/usr", "/bin", "/sbin", "/lib", "/lib64"):
         if Path(name).exists():
             result += ["--ro-bind", name, name]
     # Only loader configuration is needed from /etc, never host credentials.
@@ -152,7 +152,7 @@ def sandbox_command(tree, args, epoch, *, provenance=None):
     result += ["--bind", str(tree), "/build", "--chdir", "/build"]
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/tmp/home", "TZ": "UTC", "LC_ALL": "C",
            "SOURCE_DATE_EPOCH": str(epoch), "PYTHONHASHSEED": "0", "CIUKI_PRIVATE_PAYLOADS": "none",
-           "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": "/build/build/tmp", "GIT_CONFIG_NOSYSTEM": "1"}
+           "PYTHONDONTWRITEBYTECODE": "1", "CIUKI_WATCOM_ROOT": "/build/build/tools/openwatcom-v2", "TMPDIR": "/build/build/tmp", "GIT_CONFIG_NOSYSTEM": "1"}
     if provenance:
         env.update(CIUKI_REBUILD_REVISION=provenance["revision"], CIUKI_REBUILD_NUMBER=str(provenance["number"]))
     for key, value in env.items():
@@ -261,6 +261,7 @@ subprocess.run(['git', 'update-index', '-z', '--index-info'], input=b''.join(row
         for path in (ROOT, ROOT / "build")))
     commands = [("isolation", ["python3", "-c", probe]),
                 ("source index", ["python3", "-c", initialize]),
+                ("Open Watcom 2.0 installation", ["python3", "scripts/openwatcom_runtime.py", "--install"]),
                 ("DOS qualification", DOS_COMMAND), ("DOS qualification outputs", VERIFY_DOS),
                 ("canonical build", COMMAND)]
     for step, args in commands:
