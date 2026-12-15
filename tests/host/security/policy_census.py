@@ -576,6 +576,8 @@ MAP['devctl'] = {
     'MEDIA_FLOPPY_WRITE': (ADMIN + ' (raw floppy snapshot)', DEV + '::MEDIA_FLOPPY_WRITE'),
     'CIUKI_SETUP_FAT_QUERY': (SETUP + '; READ on the retained object', FILES + '::CIUKI_SETUP_FAT_QUERY'),
     'CIUKI_SETUP_FAT_ATTRIB': (SETUP + '; metadata on the retained object', FILES + '::CIUKI_SETUP_FAT_ATTRIB'),
+    'CIUKI_SETUP_FAT_CREATE': (SETUP + '; creation policy on the retained parent', 'tests/host/libsetup_security.c::CIUKI_SETUP_FAT_CREATE'),
+    'CIUKI_SETUP_FAT_VERIFY_ALIAS': (SETUP + '; READ on the retained object', 'tests/host/libsetup_security.c::CIUKI_SETUP_FAT_VERIFY_ALIAS'),
     'CIUKI_SETUP_CLOCK_SET': (SETUP, 'tests/host/libsetup_test.c::CIUKI_SETUP_CLOCK_SET'),
     'CIUKI_SETUP_NET_QUERY': (SETUP, DEV + '::CIUKI_SETUP_NET_QUERY'),
     'DISPLAY_GET_MONITOR': (GRANT + ' (display fd)', 'tests/host/display_test.c::display_monitor_query'),

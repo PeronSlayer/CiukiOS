@@ -793,6 +793,9 @@ host_run_group libsetup group_libsetup
 group_pagefile() {
 # f0-49: production pagefile adapter: slot map oracle, in-place growth and
 # shrink, exclusivity, reserved records, I/O failures and power cuts.
+# host_run_group gives this group its own subshell. Release disposable images
+# on failure too (including a sanitizer failure after main returns).
+trap 'rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin build/host/fs/pagefile-oracle.bin' EXIT
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
@@ -808,7 +811,6 @@ build/host/fs/test_pagefile build/host/fs/pagefile32.img build/host/fs/pagefile-
 fsck.fat -n build/host/fs/pagefile32.img > /dev/null
 MTOOLSRC=build/host/fs/mtoolsrc mcopy -n -i build/host/fs/pagefile32.img ::/SEED.BIN build/host/fs/pagefile-seed.bin
 cmp build/host/fs/seed.bin build/host/fs/pagefile-seed.bin
-rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin
 
 }
 host_run_group pagefile group_pagefile
@@ -1197,7 +1199,7 @@ allocated=sum(p.stat().st_blocks*512 for p in files)
 # 2026-11-27: 450 MB; fx-vcache (write-behind phases, power cuts), fx-instwin32 (w32alias) and the late-November
 # storage/installer suites (382.6-393.8 MB logical, 246-271 MB allocated: the FAT images are sparse).
 assert logical<450_000_000 and allocated<450_000_000,(logical,allocated)
-print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=320000000')
+print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=450000000')
 
 PY
 

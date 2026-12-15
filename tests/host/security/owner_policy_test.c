@@ -266,6 +266,10 @@ static void test_matrix(void)
         {"/System/Settings",31,3},{"/System/Logs",1,1},{"/System/Settings/Hardware",31,1},{"/System/Settings/ShellLinks",31,1},
         {"/System/Settings/users.dat",1,1},{"/System/Settings/users.new",1,1},{"/System/Settings/users.lock",1,1},
         {"/Windows/USER.CRG",1,1},{"/System/PAGEFILE.SWP",1,1},{"/System/VMM.ELF",31,1},
+        /* fx-isoresize seals the helper in both layouts. The physical
+         * spelling adds two PUBLIC ancestors, anchored against rename. */
+        {"/System/fatresz",31,1},{"/CiukiOS",31,3},{"/CiukiOS/System",31,3},
+        {"/CiukiOS/System/fatresz",31,1},
         {"/System/BOOT.CFG",31,1},{"/Programs",31,3},{"/Programs/setup",31,1},
         {"/Program Files",31,3},{"/Documents",31,15},{"/Documents/Desktop",31,15},
         {"/Documents/Desktop/Quake III Arena Demo",31,3},
