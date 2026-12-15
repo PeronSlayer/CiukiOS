@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "image": "full",
+  "directive": "fx-isovm: native SATA and oldest-profile ISO qualification",
+  "prerequisites": ["f0-smoke"],
+  "cases": [
+    {
+      "id": "setup-install-ahci",
+      "kind": "setup-install",
+      "probe": "setup-install",
+      "profile": "qemu-desktop-2002",
+      "iso": "build/f0/ciukios-setup.iso",
+      "blank_disk_bytes": 4294967296,
+      "timeout": 900,
+      "variant": "ahci",
+      "expected": {"evidence_kind": "setup-install"}
+    },
+    {
+      "id": "setup-install-sata-cd",
+      "kind": "setup-install",
+      "probe": "setup-install",
+      "profile": "qemu-desktop-2002",
+      "iso": "build/f0/ciukios-setup.iso",
+      "blank_disk_bytes": 4294967296,
+      "timeout": 900,
+      "variant": "sata-cd",
+      "expected": {"evidence_kind": "setup-install"}
+    },
+    {
+      "id": "setup-install-lowmem",
+      "kind": "setup-install",
+      "probe": "setup-install",
+      "profile": "qemu-desktop-1998",
+      "iso": "build/f0/ciukios-setup.iso",
+      "blank_disk_bytes": 4294967296,
+      "timeout": 900,
+      "variant": "lowmem",
+      "expected": {"evidence_kind": "setup-install"}
+    }
+  ]
+}

@@ -1913,6 +1913,7 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware,root=ROOT):
     serial_patterns(case.get('expected',{}))
     requested=None
     install=case_kind(case)==setup_install.KIND
+    if install:setup_install.validate_profile(case,profile)
     accept=case_kind(case)==acceptance.KIND or install
     normal=(case_kind(case) in (NORMAL_BOOT_KIND,setup_cd.KIND) or accept) and 'browser_download' not in case
     if normal:
@@ -1993,6 +1994,11 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware,root=ROOT):
           '-monitor','none','-nic','none','-no-shutdown','-S',
           '-drive',drive.replace(',',',,')+',format='+disk_format+',if=ide,index=0,media=disk,cache='+cache+',rerror=report,werror=report'+drive_id,
           '-vga',devices.get('vga',profile['vga']),'-qmp','unix:q,server=on,wait=off']
+    if install:
+        # The install runner owns the target frontend. AHCI must not leave
+        # an implicit IDE system disk alongside the declared SATA disk.
+        position = args.index('-drive')
+        args[position:position + 2] = setup_install.target_args(case, drive, disk_format, cache)
     for index,usb in enumerate(inputs['usb']):
         controller='piix3-usb-uhci' if usb['controller']=='uhci' else 'pci-ohci'
         args+=['-device',f'{controller},id=usb{index}']
@@ -2437,6 +2443,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
             # Give pending serial bytes one collection turn at the boundary;
             # only payload progress may renew a download's outer budget.
+            if install:setup_install.check_deadline(case,now)
             if now>=deadline and not download_budget and not guest_budget and not drain.active:
                 result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
             res.check_budget(runs)

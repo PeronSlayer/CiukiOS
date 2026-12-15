@@ -20,7 +20,8 @@ import setup_install as install
 
 
 def case(variant='default', phase=None):
-    row = copy.deepcopy(next(c for c in json.loads((ROOT / 'tests/suites/f9-setup-install.json').read_text())['cases']
+    suite = 'f9-setup-matrix' if variant in install.MATRIX_VARIANTS else 'f9-setup-install'
+    row = copy.deepcopy(next(c for c in json.loads((ROOT / ('tests/suites/' + suite + '.json')).read_text())['cases']
                              if c['variant'] == variant))
     if phase: row.update(_install_phase=phase, _install_boot=1)
     return row
@@ -44,10 +45,10 @@ class Definitions(unittest.TestCase):
         self.assertTrue(any(c.get('_smoke') for c in suite['cases']))
         selected = runner.select_cases(suite, [case()['id']])
         self.assertEqual(len([c for c in selected['cases'] if not c.get('_smoke')]), 1)
-        profile = runner.load(ROOT / 'tests/profiles/qemu-desktop-2002.json')
         for variant in install.VARIANTS:
             for phase in install.PHASES:
                 c = case(variant, phase)
+                profile = runner.load(ROOT / ('tests/profiles/' + c['profile'] + '.json'))
                 args, request = runner.qemu_args('qemu', profile, c, '12345678', Path('/run/run.qcow2'), Path('/bios'))
                 self.assertIsNone(request); self.assertNotIn('-fw_cfg', args)
                 self.assertIn('-no-reboot', args); self.assertIn('-no-shutdown', args)
