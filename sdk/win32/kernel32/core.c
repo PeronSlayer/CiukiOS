@@ -159,7 +159,9 @@ BOOL W32API HeapDestroy(HANDLE h) {
   return 1;
 }
 void *W32API HeapAlloc(HANDLE h, DWORD f, DWORD n) {
-  return RtlAllocateHeap(h, f, n);
+  void *p=RtlAllocateHeap(h, f, n);
+  k32_trace_heap_result(h,f,n,p);
+  return p;
 }
 void *W32API HeapReAlloc(HANDLE h, DWORD f, void *p, DWORD n) {
   return RtlReAllocateHeap(h, f, p, n);

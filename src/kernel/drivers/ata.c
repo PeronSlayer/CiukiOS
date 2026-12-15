@@ -1224,10 +1224,11 @@ static int packet_eh(struct ata_device *d,const uint8_t *p,unsigned length,void 
     int e=packet_eh_run(d,p,length,buf,cap,done,deadline,allowed,good,pass,&observation);
     uint64_t elapsed=now(d->channel)-start;
     if(length>=10 && (p[0]==0x28 || p[0]==0xbe || p[0]==0xb9 || p[0]==0xa8) && elapsed>=250)
-        klog("[optical] read-result channel=%u unit=%u opcode=%02x address=%u bytes=%u done=%u ms=%llu commands=%llu deadline_ms=%u result=%d key=%02x asc=%02x ascq=%02x sense_valid=%u",
+        klog("[optical] read-result channel=%u unit=%u opcode=%02x address=%u bytes=%u done=%u ms=%llu commands=%llu deadline_ms=%u result=%d key=%02x asc=%02x ascq=%02x sense_valid=%u start_tick=%llu end_tick=%llu",
             d->channel->index,d->unit,p[0],(uint32_t)p[2]<<24|(uint32_t)p[3]<<16|(uint32_t)p[4]<<8|p[5],
             cap,*done,(unsigned long long)elapsed,(unsigned long long)(d->packet_commands-commands),deadline,e,
-            observation.key,observation.asc,observation.ascq,observation.sense_valid);
+            observation.key,observation.asc,observation.ascq,observation.sense_valid,
+            (unsigned long long)start,(unsigned long long)(start+elapsed));
     return e;
 }
 /* fx-safedisc round 3: the pass-through commands a drive executes without

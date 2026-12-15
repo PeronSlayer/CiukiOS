@@ -631,8 +631,51 @@ static void r28_control_history(void){
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS R28 RAW_READ and SPTI scalar history, sense, maximum widths, privacy and budget");
 }
+static void gtasd_clock(void){
+    uint64_t saved_ticks=g_ticks;
+    for(unsigned high=0;high<2;high++){
+        struct process *p;struct proc_thread *t=new_win32(&p);
+        CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;p->w32->nt_version=true;
+        g_ticks=((uint64_t)high<<32)+133350;
+        struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+        struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+        /* Literal PIT units, independent of the production converter. */
+        unsigned long long raw=g_ticks,ms=raw*1193000/1193182;
+        CHECK(ms!=raw);char tick[80],raw_tick[80];
+        snprintf(tick,sizeof(tick),"tick_ms=%llu",ms);
+        snprintf(raw_tick,sizeof(raw_tick),"raw_tick=%llu",raw);
+        diagnostic_log[0]=0;
+        w32_protect_note(t,false,"nt-cdrom-ioctl","code-24000:in-0:out-324:result-0");
+        CHECK(strstr(diagnostic_log,tick)&&strstr(diagnostic_log,raw_tick));
+        w32_protect_note(t,false,"nt-cdrom-ioctl","v2-4d004:12ac:12ac:0:8:3e:0:ffffffff:ffffffff:0:28:800:0:2:12031105");
+        w32_protect_note(t,false,"secdrv-ioctl","code-ef002407:cmd-43:in-514:out-c18:error-0:written-1:answer-0");
+        w32_protect_file(t,8,W32_F_READ,3,77,0,65536,65536,0,2787);
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_LEAVE,.module="kernel32.dll",.symbol="HeapAlloc"};
+        r.value[4]=7;r.value[2]=0x6f8756d0;r.value[9]=8;r.value[12]=1;trace_request(t,&a,&r);
+        /* Saturation of the old protection stream must not hide these tails. */
+        for(unsigned n=0;n<300;n++)w32_protect_note(t,false,"IsDebuggerPresent","result-0");
+        g_ticks+=9;
+        diagnostic_log[0]=0;trace_checkpoint(p,p->w32->diagnostics,"nonzero-exit");
+        unsigned operations=0;
+        for(const char *line=diagnostic_log;line&&*line;){
+            const char *end=strchr(line,'\n');CHECK(end);
+            const char *op=strstr(line,"event=operation"),*file=strstr(line,"event=optical-file");
+            if((op&&op<end)||(file&&file<end)){
+                const char *a=strstr(line,tick),*b=strstr(line,raw_tick);
+                CHECK(a&&a<end&&b&&b<end);operations++;
+            }
+            line=end+1;
+        }
+        CHECK(operations==4);
+        CHECK(strstr(diagnostic_log,"event=leave id=0 module=kernel32.dll function=HeapAlloc"));
+        CHECK(strstr(diagnostic_log,"result=00000000:00000000 error=8")&&strstr(diagnostic_log,"known=1 entry_only=0"));
+        destroy_win32(p);diagnostic_log[0]=0;
+    }
+    g_ticks=saved_ticks;puts("PASS gtasd common PIT clock, 64-bit uptime, retained scalar completions");
+}
 int main(int argc,char **argv){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
+    if(argc==2&&!strcmp(argv[1],"gtasd")){gtasd_clock();return 0;}
     if(argc==2&&!strcmp(argv[1],"r28")){r28_control_history();return 0;}
     if(argc==2&&!strcmp(argv[1],"r27")){r27_device_history();return 0;}
     if(argc==2&&!strcmp(argv[1],"r23-saturated")){r23_saturation(0);return 0;}
@@ -644,7 +687,7 @@ int main(int argc,char **argv){
         if(!strcmp(argv[1],"cd-records"))cd_ioctl_numeric_records();
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
-        r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

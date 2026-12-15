@@ -547,6 +547,9 @@ static void test_packet_spinup(void)
     CHECK(!d->block.read(&d->block,7,1,data) && !memcmp(data,f.bytes,2048));
     CHECK(strstr(captured_logs,"[optical] read-result") && strstr(captured_logs,"opcode=28 address=7 bytes=2048 done=2048"));
     CHECK(strstr(captured_logs,"commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00"));
+    const char *clock=strstr(captured_logs,"start_tick=");unsigned long long packet_start=0,packet_end=0;
+    CHECK(clock&&sscanf(clock,"start_tick=%llu end_tick=%llu",&packet_start,&packet_end)==2);
+    if(clock){CHECK(packet_start>=start&&packet_end==g_ticks&&packet_end-packet_start>=5000);}
     capture_logs=false;
     CHECK(g_ticks-start>=5000 && g_ticks-start<ATAPI_MEDIUM_MS);
     CHECK(!f.disk.channel.stopped && !d->block.quarantined && !f.disk.channel.devices[0].block.quarantined);

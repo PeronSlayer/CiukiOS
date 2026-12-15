@@ -13,6 +13,8 @@ static struct ciuki_w32_compat compat;
 static unsigned calls, operations;
 static const char *expected;
 static DWORD scalar;
+static void *heap_result;
+static DWORD heap_error;
 static jmp_buf exited;
 struct startup_a {
   DWORD size; char *reserved,*desktop,*title;
@@ -37,10 +39,23 @@ int32_t w32_ciuki_call(void *record,uint32_t bytes){
   }
   struct ciuki_w32_diagnostic *a=record;struct ciuki_w32_trace r;
   assert(header->operation==W32_DIAGNOSTIC&&bytes==sizeof(*a)&&a->kind==CIUKI_W32_DIAG_TRACE);
-  memcpy(&r,a->payload,sizeof(r));assert(r.event==CIUKI_W32_TRACE_ENTER&&!r.id);
+  memcpy(&r,a->payload,sizeof(r));
+  if(!strcmp(expected,"HeapAlloc")){
+    assert(r.event==CIUKI_W32_TRACE_LEAVE&&!r.id&&operations==1);
+    assert(!strcmp(r.module,"kernel32.dll")&&!strcmp(r.symbol,expected));
+    assert(r.value[0]==0x10000&&r.value[1]==0&&r.value[2]==scalar&&r.value[4]==7);
+    assert(r.value[7]==(DWORD)(uintptr_t)heap_result&&!r.value[8]);
+    assert(r.value[9]==heap_error&&r.value[12]==1&&!r.value[13]);
+    calls++;SetLastError(999);return 0;
+  }
+  assert(r.event==CIUKI_W32_TRACE_ENTER&&!r.id);
   assert(!strcmp(r.module,"kernel32.dll")&&r.value[4]==1&&r.value[9]==123&&r.value[13]==1);
   assert(!strcmp(r.symbol,expected)&&r.value[0]==scalar&&!operations);
   calls++;SetLastError(999);return 0;
+}
+void *W32API RtlAllocateHeap(void *heap,ULONG flags,uint32_t bytes){
+  assert(heap==(void *)(uintptr_t)0x10000&&!flags&&bytes==scalar&&!calls&&!operations);
+  operations++;SetLastError(heap_error);return heap_result;
 }
 NTSTATUS W32API LdrUnloadDll(void *module){assert(module==(void *)(uintptr_t)0x10000000);boundary();return 0;}
 void W32API CiukiProcessExit(ULONG code){assert(code==scalar);boundary();}
@@ -55,7 +70,14 @@ const struct w32_services *w32_get_services(void){static const struct w32_servic
 static void run(const char *which,int shim) {
   compat.mask=shim?W32_SHIM_BIT(W32_SH_SECDRV):W32_SHIM_BIT(W32_SH_VERSION);
   calls=operations=0;SetLastError(123);
-  if(!strcmp(which,"unload")){
+  if(!strcmp(which,"heap-ok")||!strcmp(which,"heap-fail")){
+    expected="HeapAlloc";int failed=!strcmp(which,"heap-fail");
+    scalar=failed?0x6f8756d0:32;heap_error=failed?8:123;
+    heap_result=failed?0:(void *)(uintptr_t)0x20000;
+    assert(HeapAlloc((void *)(uintptr_t)0x10000,0,scalar)==heap_result);
+    assert(operations==1&&calls==(unsigned)shim&&GetLastError()==heap_error);
+    return;
+  } else if(!strcmp(which,"unload")){
     expected="FreeLibrary";scalar=0x10000000;assert(FreeLibrary((void *)(uintptr_t)scalar));
   } else if(!strcmp(which,"create-a")||!strcmp(which,"create-w")){
     expected="CreateProcessA";scalar=0x30;

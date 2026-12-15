@@ -345,19 +345,22 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
     }
     for(unsigned n=0;n<ops;n++){
         const struct device_operation *o=&operations[n];
+        /* w32_now is raw PIT ticks. Use the API trace's clock here too;
+         * mixing them can reverse the apparent order of nearby events. */
+        unsigned long long ms=w32_shared_ms(o->ms),raw=o->ms;
         if(o->kind==3)
-            w32_log("[win32] trace pid=%u event=optical-file tid=%u api=%s handle=%08x drive=%u file_id=%llu offset=%llu requested=%u bytes=%u result=%u ms=%u tick_ms=%llu",
+            w32_log("[win32] trace pid=%u event=optical-file tid=%u api=%s handle=%08x drive=%u file_id=%llu offset=%llu requested=%u bytes=%u result=%u ms=%u tick_ms=%llu raw_tick=%llu",
                 p->pid,o->tid,o->command==W32_F_READ?"ReadFile":"SetFilePointer",o->handle,o->drive,
-                (unsigned long long)o->file,(unsigned long long)o->offset,o->in,o->bytes,o->result,o->duration,(unsigned long long)o->ms);
+                (unsigned long long)o->file,(unsigned long long)o->offset,o->in,o->bytes,o->result,o->duration,ms,raw);
         else if(o->kind==1 && (o->code==0x2403e || o->code==0x4d004 || o->code==0x4d014))
-            w32_log("[win32] trace pid=%u event=operation device=cdrom code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u offset=%llu sectors=%u requested=%u transferred=%u scsi_status=%08x sense_bytes=%u key=%02x asc=%02x ascq=%02x",
-                p->pid,o->code,o->command,o->in,o->out,o->result,(unsigned long long)o->ms,o->tid,o->handle,o->bytes,o->duration,
+            w32_log("[win32] trace pid=%u event=operation device=cdrom code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u offset=%llu sectors=%u requested=%u transferred=%u scsi_status=%08x sense_bytes=%u key=%02x asc=%02x ascq=%02x raw_tick=%llu",
+                p->pid,o->code,o->command,o->in,o->out,o->result,ms,o->tid,o->handle,o->bytes,o->duration,
                 (unsigned long long)o->offset,o->sectors,o->written,o->transferred,o->scsi_status,
-                o->answer>>24,(o->answer>>16)&15,(o->answer>>8)&255,o->answer&255);
+                o->answer>>24,(o->answer>>16)&15,(o->answer>>8)&255,o->answer&255,raw);
         else
-            w32_log("[win32] trace pid=%u event=operation device=%s code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u written=%u driver_value=%08x",
-                p->pid,o->kind==1?"cdrom":"secdrv",o->code,o->command,o->in,o->out,o->result,(unsigned long long)o->ms,
-                o->tid,o->handle,o->bytes,o->duration,o->written,o->answer);
+            w32_log("[win32] trace pid=%u event=operation device=%s code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u written=%u driver_value=%08x raw_tick=%llu",
+                p->pid,o->kind==1?"cdrom":"secdrv",o->code,o->command,o->in,o->out,o->result,ms,
+                o->tid,o->handle,o->bytes,o->duration,o->written,o->answer,raw);
     }
 }
 static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const char *reason){
@@ -572,8 +575,8 @@ static void protect_note(struct proc_thread *t,unsigned category,const char *sit
         /* Unsupported controls must always retain their numeric evidence,
          * even on a repeated code, after saturation and after tail wrap. */
         if(fresh||v[3]==1){
-            klog("[win32] nt-cdrom-ioctl pid=%u code=%08x in=%u out=%u result=%u tick_ms=%llu",
-                p->pid,v[0],v[1],v[2],v[3],(unsigned long long)ms);
+            klog("[win32] nt-cdrom-ioctl pid=%u code=%08x in=%u out=%u result=%u tick_ms=%llu raw_tick=%llu",
+                p->pid,v[0],v[1],v[2],v[3],(unsigned long long)w32_shared_ms(ms),(unsigned long long)ms);
             if(v[3]==1)klog("[win32] nt-cdrom-ioctl-unsupported pid=%u code=%08x",p->pid,v[0]);
         }
         if(full)klog("[win32] nt-cdrom-ioctl-suppressed pid=%u limit=%u",p->pid,CD_CODE_LIMIT);

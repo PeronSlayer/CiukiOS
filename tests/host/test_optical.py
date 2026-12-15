@@ -6,6 +6,7 @@ import shutil
 import hashlib
 import sys
 import os
+import re
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -623,6 +624,25 @@ class LargeMedium(unittest.TestCase):
                 self.assertEqual(result.returncode,0,result.stdout[-4000:]+'\n'+result.stderr[-4000:])
                 self.assertIn(line,result.stdout)
                 self.assertNotIn('FAIL',result.stderr)
+
+    def test_gtasd_read_trace(self):
+        result=subprocess.run([str(self.binary),'gtasd'],capture_output=True,text=True,timeout=60,env=os.environ)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS gtasd ISO read trace',result.stdout)
+        ids={key:int(value) for key,value in re.findall(r'TRACE_ID (\w+)=(\d+)',result.stdout)}
+        rows=[dict(re.findall(r'(\w+)=(-?\d+)',line)) for line in result.stderr.splitlines()
+              if line.startswith('[optical] file-read ')]
+        self.assertEqual(len(rows),5,result.stderr) # warm success is silent
+        rows=[{key:int(value) for key,value in row.items()} for row in rows]
+        self.assertEqual([r['file_id'] for r in rows],[ids['install'],ids['install'],ids['multi'],ids['multi']+1,ids['install']])
+        self.assertEqual([(r['offset'],r['requested'],r['bytes']) for r in rows],
+                         [(0,65536,65536),(131072,2048,0),(0xfffff800-512,1024,1024),(0,1,0),(0,4096,4096)])
+        self.assertEqual([(r['first_lba'],r['last_lba'],r['steps']) for r in rows],
+                         [(15000,15031,32),(15064,15064,1),(4697150,4800000,2),((1<<64)-1,(1<<64)-1,0),(15000,15002,2)])
+        self.assertEqual([r['elapsed_ticks'] for r in rows],[500,0,300,0,300])
+        self.assertEqual([r['result'] for r in rows[:3]],[0,-5,0])
+        self.assertLess(rows[3]['result'],0)
+        self.assertEqual((rows[4]['result'],rows[4]['start_tick'],rows[4]['end_tick']),(0,0xffffffff-100,199))
 
     def test_eject_reaches_no_empty_drive(self):
         result=subprocess.run([str(self.binary),'eject'],capture_output=True,text=True,timeout=600,
