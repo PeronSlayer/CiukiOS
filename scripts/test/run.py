@@ -42,6 +42,7 @@ import dos_games
 import quiesce
 import setup_cd
 import setup_install
+import iso_selftest
 import fault_arm
 import fixture_lineage
 from mount_fixtures import place_marker, WriteGate, classify_crash_checker, check_crash_files, check_recovered_fixture
@@ -1256,6 +1257,7 @@ def case_kind(case):
     if kind is None and case.get('probe') != NORMAL_BOOT_KIND:return 'probe'
     if kind == setup_cd.KIND:return setup_cd.validate_case(case)
     if kind == setup_install.KIND:return setup_install.validate_case(case)
+    if kind == iso_selftest.KIND:return iso_selftest.validate_case(case)
     if kind == acceptance.KIND:
         # fx-accept: a normal boot driven like a user, judged on serial lines.
         if '_dos_gameplay' in case:
@@ -1912,7 +1914,7 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware,root=ROOT):
     inputs=input_devices(profile,case)
     serial_patterns(case.get('expected',{}))
     requested=None
-    install=case_kind(case)==setup_install.KIND
+    install=case_kind(case) in (setup_install.KIND,iso_selftest.KIND)
     accept=case_kind(case)==acceptance.KIND or install
     normal=(case_kind(case) in (NORMAL_BOOT_KIND,setup_cd.KIND) or accept) and 'browser_download' not in case
     if normal:
@@ -2064,7 +2066,7 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware,root=ROOT):
             args+=['-drive',f'file=fixture-{index}.iso,format=raw,if=none,readonly=on,id=ciuki-optical',
                    '-device','ide-cd,drive=ciuki-optical,bus=ide.1,unit=1']
     if accept and not install:args+=acceptance.qemu_args(case)
-    if install:args+=setup_install.qemu_args(case,root,overlay)
+    if install:args+=(iso_selftest if case_kind(case)==iso_selftest.KIND else setup_install).qemu_args(case,root,overlay)
     if case_kind(case)==setup_cd.KIND:args+=setup_cd.optical_args(case,root)
     if case.get('crash_cut'):args=['stdbuf','-oL',*args]
     return args,request
@@ -2123,7 +2125,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     if 'lan_fixture' in case and lan_sync is None:
         raise res.Refusal('authored LAN guest requires the group runner')
     case=json.loads(json.dumps(case))
-    if case_kind(case) in (setup_cd.KIND,setup_install.KIND) and image.resolve()!=(root/case['iso']).resolve():
+    if case_kind(case) in (setup_cd.KIND,setup_install.KIND,iso_selftest.KIND) and image.resolve()!=(root/case['iso']).resolve():
         raise res.Refusal('Setup evidence must identify the canonical boot ISO')
     host=host or Host();runs=root/'build/test-runs';res.check_budget(runs)
     memory=host.preflight(runs)
@@ -2131,9 +2133,11 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     directory=runs/suite/run_id
     if case.get('sweep'): directory /= 'boot-' + str(case.get('_sweep_boot', 1))
     if case.get('_install_phase'): directory /= 'boot-' + str(case['_install_boot'])
+    if case.get('_iso_phase'): directory /= 'boot-' + str(case['_iso_boot'])
     overlay=shared_overlay or directory/'run.qcow2';fifo=directory/'serial.fifo';gate=directory/'gate'
     unit='ciuki-test-'+run_id+('-boot-'+str(case.get('_sweep_boot',1)) if case.get('sweep') else '')+'.scope';identity=git_identity(root)
     if case.get('_install_phase'):unit='ciuki-test-'+run_id+'-boot-'+str(case['_install_boot'])+'.scope'
+    if case.get('_iso_phase'):unit='ciuki-test-'+run_id+'-boot-'+str(case['_iso_boot'])+'.scope'
     fixture_server=None;sites_absent=None
     if browser_case(case):
         # The fixture lives for this boot only; its ports enter the QEMU
@@ -2183,7 +2187,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     result['operator_confirmation'] = False
     result['operator_confirmation_required'] = case.get('operator_confirmation',False)
     setup=case_kind(case)==setup_cd.KIND
-    install=case_kind(case)==setup_install.KIND
+    install=case_kind(case) in (setup_install.KIND,iso_selftest.KIND)
     normal=case_kind(case)==NORMAL_BOOT_KIND or setup
     accept=case_kind(case)==acceptance.KIND or install;accept_session=None
     win32=case_kind(case) in win32_runner.KINDS;session=None
@@ -2193,8 +2197,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     if win32:result['win32']={'tier':win32_runner.KINDS[case['kind']],'workload':case['win32']['workload'],'scene':case['win32']['scene'],'verdict':None}
     if setup:result['evidence_kind']=setup_cd.KIND
     if install:
-        result['evidence_kind']=setup_install.KIND
-        result['install_phase']=case['_install_phase']
+        result['evidence_kind']=case_kind(case)
+        result['install_phase']=case.get('_iso_phase',case.get('_install_phase'))
         result['disk_cache_mode']='writethrough'
     if normal:
         result['normal_boot']={'fw_cfg_request':None,'ciuki_test_records_required':False,
@@ -2213,7 +2217,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     if setup:parser=setup_cd.Parser(run_id,case['probe'],case['expected'])
     if accept:
         if install:
-            accept_session=setup_install.Session(case,run_id,directory,root,read_ppm=read_ppm,
+            accept_session=(iso_selftest if case_kind(case)==iso_selftest.KIND else setup_install).Session(case,run_id,directory,root,read_ppm=read_ppm,
                                                  observe_screen=observe_normal_boot_screen)
         elif '_dos_gameplay' in case:
             import dos_gameplay
@@ -2273,7 +2277,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if install:
             if shared_overlay is None:
                 setup_install.create_disk(qemu_img,overlay)
-                if case['variant']=='second-disk':setup_install.create_disk(qemu_img,directory/'untouched.qcow2')
+                if case.get('variant')=='second-disk':setup_install.create_disk(qemu_img,directory/'untouched.qcow2')
         elif setup:
             if shared_overlay is not None:raise res.Refusal('Setup cannot share an overlay')
             subprocess.run([qemu_img,'create','-f','qcow2',str(overlay),str(case['blank_disk_bytes'])],
@@ -3123,6 +3127,9 @@ def check_overlay(host,overlay,directory,checks,result):
 
 
 def run_case(root,suite,case,profile,image,executable,firmware,host=None,keep=False,qemu_img='qemu-img'):
+    if case_kind(case)==iso_selftest.KIND:
+        return iso_selftest.run_case(root,suite,case,profile,image,executable,firmware,
+                                    host or Host(),keep,qemu_img,_run_boot,sha)
     if case_kind(case)==setup_install.KIND:
         return setup_install.run_case(root,suite,case,profile,image,executable,firmware,
                                       host or Host(),keep,qemu_img,_run_boot,sha)
@@ -3255,7 +3262,7 @@ def select_cases(suite, identities):
     if not identities:
         return suite
     # fx-accept: any case of an acceptance suite (acc-t23) may be run alone.
-    if not suite.get('acceptance') and any(c.get('kind') not in (*win32_runner.KINDS,setup_cd.KIND,setup_install.KIND) for c in suite['cases'] if not c.get('_smoke')):
+    if not suite.get('acceptance') and any(c.get('kind') not in (*win32_runner.KINDS,setup_cd.KIND,setup_install.KIND,iso_selftest.KIND) for c in suite['cases'] if not c.get('_smoke')):
         raise res.Refusal('--case currently supports only Win32 acceptance tiers, acceptance suites and real Setup')
     missing = set(identities) - {c.get('id') for c in suite['cases']}
     if missing:
@@ -3350,7 +3357,7 @@ def main(argv=None):
                 if case.get('selector','').startswith(('f1:','f2:','f3:','f4:','f5:','f6:')) and profile.get('icount')!='shift=1,sleep=on':raise res.Refusal('F1/F2/F3/F4/F5/F6 evidence requires pinned icount profile')
                 if options.suite!='f0-smoke' and profile['accelerator']!='tcg' and not case.get('_smoke'):raise res.Refusal('CPU correctness evidence requires TCG')
                 case_image=image
-                if case_kind(case) in (setup_cd.KIND,setup_install.KIND):
+                if case_kind(case) in (setup_cd.KIND,setup_install.KIND,iso_selftest.KIND):
                     case_image=(ROOT/case['iso']).resolve()
                     if not case_image.is_file():raise res.Refusal('canonical Setup ISO missing')
                 if accept_suite and case.get('base_image'):

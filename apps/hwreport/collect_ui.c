@@ -37,6 +37,7 @@ struct collect_app {
     volatile int cancel;
     unsigned progress_item, progress_percent; /* 32-bit: atomic on i686 */
     unsigned uploading;
+    unsigned progress_reported;
     int send_checked;
     char description[DU_TEXT_MAX];
     struct hr_upload_result upload;
@@ -125,6 +126,10 @@ static void prepare(void *ctx) { struct collect_app *a=ctx; hr_collect_prepare(&
 static void step(void *ctx,unsigned item,unsigned items,uint64_t done,uint64_t total)
 {
     struct collect_app *a=ctx;
+    if (!a->progress_reported) {
+        a->progress_reported=1;
+        fprintf(stderr,"[collector] event=progress item=%u\n",item); /* l10n-ignore: bounded diagnostic record */
+    }
     (void)items;
     unsigned percent=total ? (unsigned)(done*100u/total) : 0u;
     __atomic_store_n(&a->progress_item,item,__ATOMIC_RELAXED); __atomic_store_n(&a->progress_percent,percent>100u ? 100u : percent,__ATOMIC_RELAXED);
@@ -195,6 +200,9 @@ static void idle(void *ctx)
         dest_names(a);
         if (a->c.dest_count) du_set_text(du_get(&a->ui,C_DEST),a->dest_label[a->c.selected]);
         summary(a); details(a); size_line(a);
+        if (a->c.dest_count) du_focus(&a->ui,C_DETAILS);
+        fprintf(stderr,"[collector] event=ready destinations=%u selected=%u kind=%u plan_error=%d\n", /* l10n-ignore: bounded diagnostic record */
+                a->c.dest_count,a->c.selected,a->c.dest_count ? a->c.dests[a->c.selected].kind : 0,a->c.plan_error);
     } else if (a->saving) {
         a->saving=0; a->finished=1;
         details(a); finished_status(a);
@@ -206,6 +214,8 @@ static void idle(void *ctx)
                        a->upload.status==HR_UPLOAD_OK || a->upload.status==HR_UPLOAD_SKIPPED ? DU_DLG_ICON_INFO : DU_DLG_ICON_WARNING,
                        NULL,0,0,0);
         }
+        fprintf(stderr,"[collector] event=finished error=%d upload=%u code=%s\n", /* l10n-ignore: no paths, description or identities */
+                a->c.saved,(unsigned)a->upload.status,a->upload.code[0] ? a->upload.code : "-");
     }
     buttons(a);
 }
@@ -231,7 +241,8 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
         du_message(ui,C_CONFIRM,_("Collect logs for CiukiOS"),text,DU_DLG_ICON_QUESTION,choices,2,0,1);
     }
     if (e->type==DU_EV_DIALOG && e->id==C_CONFIRM && e->index==0) {
-        a->cancel=0; a->saving=1; a->progress_percent=0; a->progress_item=0; a->uploading=0;
+        a->cancel=0; a->saving=1; a->progress_percent=0; a->progress_item=0; a->uploading=0; a->progress_reported=0;
+        a->upload=(struct hr_upload_result){.status=HR_UPLOAD_SKIPPED};
         a->send_checked=du_get(ui,C_SEND)->value;
         snprintf(a->description,sizeof(a->description),"%s",du_get(ui,C_DESCRIPTION)->text);
         int error=du_job_start_ui(&a->job,save,a,&a->ui);

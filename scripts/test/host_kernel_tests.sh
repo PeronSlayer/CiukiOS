@@ -15,6 +15,17 @@ fi
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
 
 source "$root/tests/host/runner.sh"
+if [[ ${1:-} == --isoselftest ]]; then
+    nice -n 19 python3 -B "$root/tests/host/test_iso_selftest.py"
+    nice -n 19 python3 -B "$root/tests/host/test_setup_install_runner.py"
+    nice -n 19 python3 -B "$root/tests/host/test_setup_cd_runner.py"
+    nice -n 19 python3 -B "$root/tests/host/test_selftest.py"
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.test_acceptance.SelftestAcceptanceTests)
+    nice -n 19 python3 -B "$root/tests/host/test_testerlogs.py"
+    nice -n 19 python3 -B "$root/tests/host/test_logupload.py"
+    nice -n 19 python3 -B "$root/tests/host/test_logupload_tls.py"
+    exit 0
+fi
 if [[ ${1:-} == --updateux ]]; then
     nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
     nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_update_package.py

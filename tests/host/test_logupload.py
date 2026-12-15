@@ -89,7 +89,13 @@ class LogUpload(unittest.TestCase):
                         "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                         str(ROOT / "tests/host/logupload_ui_test.c"), str(ROOT / "apps/hwreport/upload.c"),
                         *(str(ROOT / s) for s in base.TOOLKIT), "-pthread", "-o", str(binary)], check=True)
-        subprocess.run([binary], check=True, timeout=30, env={**os.environ,"LC_ALL":"C"})
+        result = subprocess.run([binary], check=True, timeout=30, capture_output=True, text=True,
+                                env={**os.environ,"LC_ALL":"C"})
+        self.assertIn("event=finished error=-19 upload=1 code=-", result.stderr)
+        self.assertIn("event=progress item=0", result.stderr)
+        self.assertNotIn("A collector problem", result.stderr)
+        self.assertNotIn("/mnt/f", result.stderr)
+        self.assertIn("PASS logupload collector", result.stdout)
 
     def test_local_http_server_protocol(self):
         observed = []

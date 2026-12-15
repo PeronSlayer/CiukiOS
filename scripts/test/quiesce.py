@@ -54,6 +54,8 @@ def consumers(case):
             (case.get('checks') or {}).get('interrupted_files'):
         return ()
     found = []
+    if case.get('kind') == 'iso-selftest':
+        found.append('installed_diagnostics')
     if case.get('kind') == 'setup-install':
         if case.get('_install_phase') == 'interrupt':
             return ()
