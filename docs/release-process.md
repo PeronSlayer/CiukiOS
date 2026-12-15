@@ -180,9 +180,29 @@ establish native extraction support; that requires an actual decoder test.
 The CD limit remains 360,000 sectors of 2,048 bytes. A source-size projection
 must start from the last successful CD manifest, subtract the old rounded
 source extents and add the new rounded extents, including newly required
-archives. At least 7,200 sectors of headroom is the qualification target.
+archives. Include changes to the rounded boot-image extent and subtract loose
+ISO extents that now share verified boot-file storage. Account separately for
+manifest growth. At least 7,200 sectors of headroom is the qualification target.
 If the complete closure cannot meet that target, retain every source
 obligation and report the deficit before producing a hardware image.
+
+The Setup boot volume is immutable. Its planner reserves no runtime allocation
+space: it counts file and directory allocations, enforces the FAT32 minimum,
+and selects the smallest cylinder/CD-aligned image that fits after formatter
+alignment. Setup writes installation records to the destination; Rescue writes
+reports and publication temporaries to a writable USB FAT volume. Disk logs and
+swap are disabled on a Setup boot. The evidence and primary specifications are
+in [the CD storage contract](design/cd-setup-plan.md#read-only-boot-volume-sizing-and-additional-aliases).
+The generated manifest records the computed padding and actual formatted
+capacity; undersized FAT32 volumes fail even when their payload would fit.
+
+Every nonempty loose ISO file matching a boot file by size and SHA-256 shares
+its verified contiguous FAT extent. This includes component files, the component
+catalogue and loose licence texts, with their original names and contents.
+The byte checks and extraction checks apply to every alias. Pinned upstream
+archives retain their internal notices and original hashes; compressed archive
+members cannot be replaced with raw ISO extents. The CD manifest has its own
+contents, including the alias records, so it remains separately stored.
 
 Downloaded archive paths discovered in recipes and their pin catalogues must
 also resolve to a configured pinned source archive or an explicit existing
