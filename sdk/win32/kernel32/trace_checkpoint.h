@@ -4,6 +4,7 @@
 #ifndef K32_TRACE_CHECKPOINT_H
 #define K32_TRACE_CHECKPOINT_H
 #include <w32/shims.h>
+#include "../services/observation.h"
 #ifdef W32_HOST_MODEL
 extern const struct ciuki_w32_compat *w32_shim_current(void) __attribute__((weak));
 #endif
@@ -39,7 +40,8 @@ static inline void k32_trace_heap_result(HANDLE heap, DWORD flags, DWORD bytes, 
   r.value[0]=K32_PTR(heap);r.value[1]=flags;r.value[2]=bytes;r.value[4]=7;
   r.value[7]=K32_PTR(result);r.value[9]=saved;r.value[12]=1;
   for (unsigned i=0;i<sizeof(r);i++) a.payload[i]=((const uint8_t *)&r)[i];
-  w32_ciuki_call(&a,sizeof(a));
+  /* HeapAlloc may run from DllMain with the loader lock held. */
+  w32_observe_resident(&a,sizeof(a),CIUKI_W32_DIAG_TRACE);
   SetLastError(saved);
 }
 #endif

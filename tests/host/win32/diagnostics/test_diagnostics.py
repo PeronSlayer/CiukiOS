@@ -51,13 +51,28 @@ class DiagnosticTests(unittest.TestCase):
                 text=file.read_text();sequences.append(int(text.splitlines()[0].split('=')[1]))
                 self.assertEqual(text.split('Stack:')[1].split(),['12345678']+['????????']*6+['87654321'])
             self.assertEqual(sorted(sequences),list(range(5,13)))
-    def test_kernel_faults_records_and_io(self):
+    @classmethod
+    def kernel_program(cls):
+        if hasattr(cls,'_kernel_program'): return cls._kernel_program
         out=ROOT/'build/host/win32/diagnostics';out.mkdir(parents=True,exist_ok=True)
         program=out/'diagnostics'
         sources=['tests/host/win32/diagnostics/kernel_test.c','src/kernel/fs/path.c','tests/host/proc/signal_legacy.c','tests/host/proc/desktop_legacy.c']
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
             '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'src/kernel/include'),
             *[str(ROOT/s) for s in sources],'-o',str(program)],check=True)
+        cls._kernel_program=program
+        return program
+
+    def test_resident_observation_defers_latency(self):
+        r=subprocess.run([self.kernel_program(),'resident-latency'],capture_output=True,text=True,env=os.environ)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
+    def test_heap_completion_nonblocking(self):
+        r=subprocess.run([self.kernel_program(),'resident-heap'],capture_output=True,text=True,env=os.environ)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
+    def test_kernel_faults_records_and_io(self):
+        program=self.kernel_program()
         r=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
         self.assertIn('PASS AV/divide',r.stdout)

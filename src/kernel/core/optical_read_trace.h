@@ -11,6 +11,8 @@ static bool read_trace_take(uint32_t *flags) { *flags=0; return !pthread_mutex_t
 static void read_trace_drop(uint32_t flags) { (void)flags; pthread_mutex_unlock(&read_trace_lock); }
 #else
 #include <ciuki/cpu.h>
+#include <ciuki/kernel.h>
+#include <ciuki/sync.h>
 #define read_trace_format kvsnprintf
 static bool read_trace_take(uint32_t *flags) { *flags=irq_save(); return true; }
 static void read_trace_drop(uint32_t flags) { irq_restore(flags); }
@@ -21,15 +23,32 @@ static struct {
     char lines[READ_TRACE_RECORDS][READ_TRACE_BYTES];
     unsigned next,count,used;
     uint32_t window,dropped,total_dropped;
-    bool started,summary;
+    bool started;
+    unsigned summary;
 } read_trace;
 static void read_trace_drain(void *unused);
 #ifndef FS_HOST
 static struct kwork_latch read_trace_work=KWORK_LATCH(read_trace_drain,0);
+static struct ktimer read_trace_timer;
+static const uint32_t read_trace_generation=1;
 #endif
 static void read_trace_raise(void) {
 #ifndef FS_HOST
     kwork_latch_raise(&read_trace_work);
+#endif
+}
+/* A summary opens a 1000-tick cooldown independent of producer windows.
+ * Its expiry reconciles late losses even when no further read occurs. The
+ * static timer only raises the worker; it never reaches the serial sink. */
+static inline void read_trace_expire(void *unused,uint32_t generation,unsigned kind) {
+    (void)unused;(void)generation;(void)kind;
+    __atomic_store_n(&read_trace.summary,0,__ATOMIC_RELAXED);
+    read_trace_raise();
+}
+static void read_trace_cooldown(void) {
+#ifndef FS_HOST
+    ktimer_arm(&read_trace_timer,g_ticks+1000,0,&read_trace_timer,
+        &read_trace_generation,read_trace_expire);
 #endif
 }
 static void read_trace_lost(void) {
@@ -38,13 +57,12 @@ static void read_trace_lost(void) {
 }
 static void read_trace_emit(uint32_t tick,const char *fmt,...) {
     uint32_t flags;
-    if(!read_trace_take(&flags)){read_trace_lost();return;}
+    if(!read_trace_take(&flags)){read_trace_lost();read_trace_raise();return;}
     if(!read_trace.started || (uint32_t)(tick-read_trace.window)>=1000){
-        read_trace.started=true;read_trace.window=tick;read_trace.used=0;read_trace.summary=false;
+        read_trace.started=true;read_trace.window=tick;read_trace.used=0;
     }
     if(read_trace.used==READ_TRACE_RECORDS || read_trace.count==READ_TRACE_RECORDS){
-        bool notify=read_trace.count || !read_trace.summary;
-        read_trace_lost();read_trace_drop(flags);if(notify)read_trace_raise();return;
+        read_trace_lost();read_trace_drop(flags);read_trace_raise();return;
     }
     unsigned at=(read_trace.next+read_trace.count)%READ_TRACE_RECORDS;
     va_list ap;va_start(ap,fmt);
@@ -60,18 +78,21 @@ static void read_trace_drain(void *unused) {
     if(read_trace.count){
         memcpy(line,read_trace.lines[read_trace.next],sizeof(line));
         read_trace.next=(read_trace.next+1)%READ_TRACE_RECORDS;read_trace.count--;have=true;
-    }else if(!read_trace.summary){
+    }else if(!__atomic_load_n(&read_trace.summary,__ATOMIC_RELAXED)){
         dropped=__atomic_exchange_n(&read_trace.dropped,0,__ATOMIC_RELAXED);
         total=__atomic_load_n(&read_trace.total_dropped,__ATOMIC_RELAXED);
-        if(dropped)read_trace.summary=true;
+        if(dropped){
+            __atomic_store_n(&read_trace.summary,1,__ATOMIC_RELAXED);
+            read_trace_cooldown();
+        }
     }
-    again=read_trace.count || (have&&!read_trace.summary&&__atomic_load_n(&read_trace.dropped,__ATOMIC_RELAXED));
+    again=read_trace.count || (have&&!__atomic_load_n(&read_trace.summary,__ATOMIC_RELAXED)&&__atomic_load_n(&read_trace.dropped,__ATOMIC_RELAXED));
     window=read_trace.window;
     read_trace_drop(flags);
     /* Only the deferred worker reaches the sink. Its klog publications are
      * droppable (serial_evidence_begin checks kwork_current), never waits.
-     * Eight records plus one cumulative loss summary per 1000 producer ticks.
-     * Further losses in that window are summarized on the next active one. */
+     * Eight records per 1000 producer ticks. Loss summaries have a separate
+     * 1000-kernel-tick cooldown; the timer reports the final quiet delta. */
     if(have)READ_TRACE_LOG("%s",line);
     if(dropped)READ_TRACE_SUMMARY(dropped,total,window);
     if(again)read_trace_raise();
