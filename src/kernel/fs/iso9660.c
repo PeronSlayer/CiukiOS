@@ -12,8 +12,10 @@
 #define READ_TRACE_SUMMARY(...) iso_log("[optical] trace-summary family=file-read dropped=%u total_dropped=%u window_tick=%u",__VA_ARGS__)
 #include "../core/optical_read_trace.h"
 #ifdef FS_HOST
-/* Test-only worker seam: production always runs the latch on kwork. */
-void iso_trace_host_drain(void) {
+/* Test-only worker seam: production always runs the latch on kwork. Not
+ * iso_-prefixed: tests/host/isodevices/modules.py exports every iso_ symbol
+ * of each fixture module, and two modules link this unit. */
+void cd_trace_host_drain(void) {
     while(read_trace.count)read_trace_drain(0);
     read_trace_drain(0);
 }
