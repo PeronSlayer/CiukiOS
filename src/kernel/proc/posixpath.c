@@ -2703,10 +2703,10 @@ int px_mkdir_as_locked(struct px_namespace *s, struct px_node *cwd, const char *
     vfs_turn_drop_locked(s->vfs, turn);
     return err;
 }
-static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *path, uint32_t mode,
-                       const struct security_subject *subject)
+static int create_inner(struct px_namespace *s, struct px_node *cwd, const char *path, uint32_t mode,
+                        uint8_t attr,unsigned hint,const struct security_subject *subject)
 {
-    vfs_tag_locked(s->vfs,"mkdir");
+    vfs_tag_locked(s->vfs,attr&FAT_ATTR_DIR ? "mkdir" : "create");
     vfs_site_locked(s->vfs,"native");
     if (mode & ~0777u) return -EINVAL;
     struct px_path r; int err = px_resolve_as_locked(s, cwd, path, true, subject, &r);
@@ -2715,7 +2715,7 @@ static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *
     if (!r.node && r.parent && r.parent->ro) {
         /* fx-bc-ntfsw: a directory on a writable NTFS volume. */
         if ((err = ro_mutable(r.parent))) return err;
-        int creating = create_authorize(r.parent, r.name, subject,true);
+        int creating = create_authorize(r.parent, r.name, subject,!!(attr&FAT_ATTR_DIR));
         if (creating < 0) return creating;
         struct px_creator creator = { 0 };
         if (creating && (err = creator_reserve(r.parent, r.name, subject, &creator))) {
@@ -2730,24 +2730,38 @@ static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *
     }
     if (r.node) return -EEXIST;
     if (px_write_denied(r.parent)) return -EROFS;
-    int creating = create_authorize(r.parent, r.name, subject,true); /* sec-k03 */
+    int creating = create_authorize(r.parent, r.name, subject,!!(attr&FAT_ATTR_DIR)); /* sec-k03 */
     if (creating < 0) return creating;
-    struct px_node *n = node_new(s, r.parent, PX_DIRECTORY);
+    struct px_node *n = node_new(s, r.parent, attr&FAT_ATTR_DIR ? PX_DIRECTORY : PX_FILE);
     if (!n) return -ENOMEM;
     n->linked = false; n->volume=r.parent->volume; n->drive=r.parent->drive;
     struct px_creator creator = { 0 };
     if (creating && (err = creator_reserve(r.parent, r.name, subject, &creator))) {
         creator_finish(&creator, 0, s->vfs, true); node_forget(n); return err;
     }
-    vfs_tag_locked(s->vfs,"mkdir");
+    vfs_tag_locked(s->vfs,attr&FAT_ATTR_DIR ? "mkdir" : "create");
     vfs_site_locked(s->vfs,"native");
     n->generation=r.parent->generation;
-    err = px_fat_transaction_locked(n,r.parent,0,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent->entry.first,.name=r.name,.attr=FAT_ATTR_DIR,.entry=&n->entry});
+    err = px_fat_transaction_locked(n,r.parent,0,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent->entry.first,.name=r.name,.attr=attr,.alias_hint=hint,.entry=&n->entry});
     if (err) { creator_finish(&creator, 0, s->vfs, true); node_forget(n); return px_error(err); }
     n->linked = true; n->volume = r.parent->volume; n->drive = r.parent->drive;
     n->generation = r.parent->generation;
     px_changed_locked(n); px_changed_locked(r.parent);
     return creator_finish(&creator, n, s->vfs, false);
+}
+
+static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *path, uint32_t mode,
+                       const struct security_subject *subject)
+{ return create_inner(s,cwd,path,mode,FAT_ATTR_DIR,0,subject); }
+int px_create_hint_as_locked(struct px_namespace *s,struct px_node *parent,const char *name,uint8_t attr,
+                             unsigned hint,const struct security_subject *subject)
+{
+    if (!subject) return -EACCES;
+    if (!parent || !parent->volume || parent->kind!=PX_DIRECTORY) return -ENOTDIR;
+    if (vfs_update_blocked()) return -EBUSY;
+    /* Boot Setup holds the mutation turn and volume reservation. Use the
+     * normal creator policy/OWNER transaction, never a direct FAT bypass. */
+    return create_inner(s,parent,name,0777,attr,hint,subject);
 }
 
 /* FAT integration: a detached regular entry uses index UINT32_MAX. FAT must

@@ -23,6 +23,12 @@ struct fat_times { uint16_t create_date, create_time, access_date, write_date, w
  * negative FS error. Collision handling remains private to FAT creation. */
 int fat_alias_basis(const uint16_t *,unsigned,uint8_t out[11]);
 int fat_alias_basis_oem(const uint16_t *,unsigned,uint8_t out[11],unsigned page);
+/* Validate a legal basis-derived alias; return its optional numeric hint.
+ * Verification also checks the unified namespace and the stored identity. */
+int fat_alias_hint(const char *name,const char *alias,unsigned *hint);
+struct fat_volume;
+struct fat_entry;
+int fat_verify_alias(struct fat_volume *,const struct fat_entry *);
 enum fat_publication_stage { FAT_P_DATA, FAT_P_CHAIN, FAT_P_LINK, FAT_P_DIRECTORY,
     FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_INIT, FAT_P_PREPARE, FAT_P_NAMES, FAT_P_STAGES };
 /* FAT_ID_CREATE (fx-gap61 w32r3): a new entry, `before` the published entry.
@@ -288,7 +294,7 @@ struct fat_transaction_args {
     uint32_t directory, capacity;
     uint32_t *directory_cursor;
     uint32_t *capacity_claim; /* exclusive journal's unconsumed cluster promises */
-    uint16_t alias_hint; /* CREATE: preferred numeric alias tail, 0 = ordinary allocator */
+    uint32_t alias_hint; /* CREATE: preferred numeric alias tail, 0 = ordinary allocator */
     uint8_t attr;
     bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA; TRUNCATE: replace attributes */
     /* LOOKUP/NEXT only: run under the short guard (cache-warm retry after

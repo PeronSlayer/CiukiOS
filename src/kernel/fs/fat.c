@@ -1799,6 +1799,40 @@ int fat_alias_basis_oem(const uint16_t *u,unsigned n,uint8_t basis[11],unsigned 
 int fat_alias_basis(const uint16_t *u,unsigned n,uint8_t basis[11]) {
     return fat_alias_basis_oem(u,n,basis,437);
 }
+int fat_alias_hint(const char *name,const char *alias,unsigned *hint) {
+    uint16_t units[256]; unsigned n; uint8_t basis[11],short_basis[11],candidate[11];
+    *hint=0;
+    int e=path_validate_name(name,units,&n); if (e) return e;
+    int lossy=fat_alias_basis(units,n,basis); if (lossy<0) return lossy;
+    e=path_to_ucs2(alias,units,13,&n); if (e) return e;
+    /* A legal SFN round-trips without removal, replacement or truncation. */
+    e=fat_alias_basis(units,n,short_basis); if (e) return e<0 ? e : -FS_EINVAL;
+    if (!lossy && !memcmp(basis,short_basis,11)) return 0;
+    unsigned b=8,end=8; while (b && basis[b-1]==' ') b--;
+    while (end && short_basis[end-1]==' ') end--;
+    unsigned tilde=end; while (tilde && short_basis[tilde-1]!='~') tilde--;
+    if (!tilde || tilde==end || short_basis[tilde]<'1' || short_basis[tilde]>'9') return -FS_EINVAL;
+    unsigned tail=0;
+    for (unsigned i=tilde;i<end;i++) {
+        if (short_basis[i]<'0' || short_basis[i]>'9') return -FS_EINVAL;
+        tail=tail*10+(unsigned)(short_basis[i]-'0');
+    }
+    if (tail>999999) return -FS_EINVAL;
+    alias_tail(basis,b,tail,candidate);
+    if (memcmp(candidate,short_basis,11)) return -FS_EINVAL;
+    *hint=tail; return 0;
+}
+int fat_verify_alias(struct fat_volume *v,const struct fat_entry *entry) {
+    unsigned hint; int e=fat_alias_hint(entry->name,entry->alias,&hint); if (e) return e;
+    struct fat_entry other; uint32_t cursor=0; bool found=false;
+    while (!(e=fat_next(v,entry->parent,&cursor,&other))) {
+        if (!path_equal(other.alias,entry->alias) && !path_equal(other.name,entry->alias)) continue;
+        if (found || other.index!=entry->index || other.first!=entry->first ||
+            !path_equal(other.name,entry->name) || !path_equal(other.alias,entry->alias)) return -FS_EIO;
+        found=true;
+    }
+    return e!=-FS_ENOENT ? e : found ? 0 : -FS_EIO;
+}
 static int make_alias_policy(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11],
                              const struct fat_entry *ignore, unsigned hint, bool strict) {
     uint8_t basis[11]; int lossy=fat_alias_basis(u,n,basis); if (lossy<0) return lossy;

@@ -98,6 +98,7 @@ static void table(void) {
         CHECK(!fat_create(&fat,d.first,t->name,FAT_ATTR_ARCHIVE,&e));
         if (strcmp(e.alias,t->alias)) fprintf(stderr,"%s: expected %s got %s\n",t->name,t->alias,e.alias);
         CHECK(!strcmp(e.alias,t->alias) && !strcmp(e.name,t->name));
+        CHECK(!fat_verify_alias(&fat,&e));
         CHECK(!fat_lookup(&fat,d.first,e.alias,&found) && found.index==e.index);
         /* Win98 keeps lowercase in an LFN, never in the NT case bits. */
         CHECK(!fat_commit(&fat)); uint8_t sector[512];
@@ -140,6 +141,50 @@ static void collisions(void) {
     CHECK(!fat_lookup(&fat,d.first,before.name,&e) && !strcmp(e.alias,before.alias));
     puts("PASS Win98 numeric tails: ~1..~101, gap reuse, preferred ~999999 and collision, cold reopen");
 }
+static void rewrite_alias(const struct fat_entry *e,const uint8_t alias[11]) {
+    CHECK(!fat_commit(&fat)); CHECK(!fat_unmount(&fat)); cache_invalidate(&cache,&disk.dev,true);
+    uint8_t sum=0;
+    for (unsigned i=0;i<11;i++) sum=(uint8_t)((sum>>1)|((sum&1)<<7))+alias[i];
+    for (uint32_t i=e->lfn_index;i<=e->index;i++) {
+        uint8_t sector[512]; uint64_t lba=fat.data_sector+(e->parent-2)*fat.spc+i/16;
+        CHECK(!fake_raw_read(&disk,lba,sector)); uint8_t *slot=sector+(i%16)*32;
+        if (i==e->index) memcpy(slot,alias,11); else slot[13]=sum;
+        CHECK(!fake_raw_write(&disk,lba,sector));
+    }
+    CHECK(!fat_mount(&fat,&cache,&disk.dev,0,disk.dev.capacity,true));
+}
+static void copy_aliases(void) {
+    struct fat_entry d,e,present,priority,fallback;
+    CHECK(!fat_create(&fat,fat.root,"Copy aliases",16,&d));
+    for (unsigned i=1;i<20;i++) {
+        char name[64]; snprintf(name,sizeof(name),"ciuki-%03u.h.txt",i);
+        CHECK(!fat_create(&fat,d.first,name,32,&e));
+    }
+    CHECK(!fat_create_hint(&fat,d.first,"ciuki-present_abi.h.txt",32,20,&present));
+    CHECK(!strcmp(present.alias,"CIUKI~20.TXT"));
+    CHECK(!fat_create(&fat,d.first,"ciuki-priority.h.txt",32,&priority));
+    CHECK(!strcmp(priority.alias,"CIUKI~21.TXT") && !fat_verify_alias(&fat,&priority));
+    CHECK(!fat_remove(&fat,&priority,false));
+    CHECK(!fat_create_hint(&fat,d.first,"ciuki-priority.h.txt",32,22,&priority));
+    CHECK(!strcmp(priority.alias,"CIUKI~22.TXT") && !fat_verify_alias(&fat,&priority));
+    /* A taken source hint must fall back to ~21 and still verify. */
+    CHECK(!fat_create_hint(&fat,d.first,"ciuki-copy.h.txt",32,22,&fallback));
+    CHECK(!strcmp(fallback.alias,"CIUKI~21.TXT") && !fat_verify_alias(&fat,&fallback));
+    unsigned hint;
+    CHECK(!fat_alias_hint("ciuki-priority.h.txt","CIUKI~21.TXT",&hint) && hint==21);
+    const char *bad[]={"WRONG~22.TXT","CIUKI~22.BIN","CIUKI~0.TXT","CIUKI~01.TXT",
+        "CIUKI~22.","CIUKI~22.TXTT","CIUKI+22.TXT",".TXT","", "CIUKI~22.T.X"};
+    for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) CHECK(fat_alias_hint(priority.name,bad[i],&hint)<0);
+    struct fat_entry wrong=priority; snprintf(wrong.alias,sizeof(wrong.alias),"WRONG~22.TXT");
+    CHECK(fat_verify_alias(&fat,&wrong)<0);
+    wrong=priority; snprintf(wrong.alias,sizeof(wrong.alias),"CIUKI~20.TXT");
+    CHECK(fat_verify_alias(&fat,&wrong)<0); /* alias resolves to present */
+    rewrite_alias(&priority,(const uint8_t *)"CIUKI~21TXT");
+    CHECK(fat_verify_alias(&fat,&fallback)<0); /* duplicate stored SFNs */
+    rewrite_alias(&priority,(const uint8_t *)"CIUKI~22TXT");
+    CHECK(!fat_verify_alias(&fat,&fallback));
+    puts("PASS copy aliases: ~20/~22 gap, taken hint -> ~21, wrong basis/extension/grammar/identity and duplicate rejected");
+}
 static void stored_alias(void) {
     struct fat_entry d,e; CHECK(!fat_create(&fat,fat.root,"Legacy",16,&d));
     CHECK(!fat_create(&fat,d.first,"lua-5.4.8-tests",16,&e));
@@ -169,25 +214,31 @@ static uint32_t parent(const char *path) {
     }
     return dir;
 }
-static void replay(void) {
-    char line[FS_PATH_BYTES+80]; unsigned count=0;
+static void replay(bool hints) {
+    char line[FS_PATH_BYTES+80]; unsigned count=0,different=0,inapplicable=0;
     while (fgets(line,sizeof(line),stdin)) {
         char *path=strchr(line,'\t'); CHECK(path); *path++=0;
         char *alias=strchr(path,'\t'); CHECK(alias); *alias++=0;
         alias[strcspn(alias,"\r\n")]=0;
         const char *base=strrchr(path,'/'); CHECK(base); base++;
-        struct fat_entry e; int err=fat_create(&fat,parent(path),base,line[0]=='D' ? 16 : 32,&e);
-        if (err || strcmp(e.alias,alias)) {
-            fprintf(stderr,"FAIL manifest %s: err=%d expected=%s actual=%s\n",path,err,alias,err ? "" : e.alias); exit(1);
-        }
+        unsigned hint=0; bool applicable=!fat_alias_hint(base,alias,&hint);
+        if (!applicable) { hint=0; inapplicable++; }
+        struct fat_entry e; int err=fat_create_hint(&fat,parent(path),base,line[0]=='D' ? 16 : 32,hints ? hint : 0,&e);
+        if (err) { fprintf(stderr,"FAIL manifest %s: err=%d\n",path,err); exit(1); }
+        CHECK(!fat_verify_alias(&fat,&e));
+        if (strcmp(e.alias,alias)) different++;
+        /* In a fresh complete replay every applicable source hint is free.
+         * The ordinary replay deliberately permits different numeric tails. */
+        if (hints && applicable) CHECK(!strcmp(e.alias,alias));
         count++;
     }
-    CHECK(!ferror(stdin) && count); printf("PASS real-manifest production FAT aliases: %u records\n",count);
+    CHECK(!ferror(stdin) && count);
+    printf("PASS real-manifest production FAT aliases: %u records, hints=%u, different=%u, inapplicable=%u\n",count,hints,different,inapplicable);
 }
 int main(int argc,char **argv) {
     CHECK(argc==2 || argc==3); CHECK(!fake_open(&disk,argv[1]));
     CHECK(!cache_init(&cache,1024*1024)); CHECK(!fat_mount(&fat,&cache,&disk.dev,0,disk.dev.capacity,true));
-    if (argc==3) replay(); else { table(); collisions(); stored_alias(); }
+    if (argc==3) replay(!strcmp(argv[2],"--replay-hints")); else { table(); collisions(); copy_aliases(); stored_alias(); }
     CHECK(!fat_unmount(&fat)); cache_destroy(&cache); fake_close(&disk);
     printf("PASS isoalias: %u checks\n",checks); return 0;
 }

@@ -4126,6 +4126,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SETUP_FAT_VERSION", CIUKI_SETUP_FAT_VERSION, 1u},
     {"constant.CIUKI_SETUP_FAT_QUERY", CIUKI_SETUP_FAT_QUERY, 1398013953u},
     {"constant.CIUKI_SETUP_FAT_ATTRIB", CIUKI_SETUP_FAT_ATTRIB, 1398013954u},
+    {"constant.CIUKI_SETUP_FAT_CREATE", CIUKI_SETUP_FAT_CREATE, 1398013960u},
+    {"constant.CIUKI_SETUP_FAT_VERIFY_ALIAS", CIUKI_SETUP_FAT_VERIFY_ALIAS, 1398013961u},
     {"constant.CIUKI_SETUP_CLOCK_SET", CIUKI_SETUP_CLOCK_SET, 1398013955u},
     {"constant.CIUKI_SETUP_INDEX_NONE", CIUKI_SETUP_INDEX_NONE, 4294967295u},
     {"sizeof.ciuki_net_config", sizeof(struct ciuki_net_config), 232u},

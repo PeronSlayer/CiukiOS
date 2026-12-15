@@ -136,10 +136,11 @@ def compare(binary, image, manifest, folder):
     files = sorted(r for r in rows.values() if not r[2])
     text = ''.join(f'{"D" if isdir else "F"}\t{path}\t{alias}\n' for path, alias, isdir in directories + files)
     destination = folder / 'replay.img'
-    blank(destination)
     try:
-        run(str(binary), str(destination), '--replay', input=text, text=True)
-        run('fsck.fat', '-n', str(destination), stdout=subprocess.DEVNULL)
+        for mode in ('--replay', '--replay-hints'):
+            blank(destination)
+            run(str(binary), str(destination), mode, input=text, text=True)
+            run('fsck.fat', '-n', str(destination), stdout=subprocess.DEVNULL)
     finally:
         destination.unlink(missing_ok=True)
     print(f'PASS manifest coverage: {len(record["payloads"])} payloads, {len(directories)} directories, {len(files)} files; source SHA-256={digest}')
@@ -156,10 +157,16 @@ def oracle(binary, folder):
     for name in sorted(directories, key=lambda p: (p.count('/'), p)):
         run('mmd', '-i', str(image), '::' + name, env=env)
     names = ['/System/tests/' + n for n in ('a.b.c', 'readme.txt', '.txt', 'ab+cd.txt')]
-    names += [f'/Collisions/longname {i:03}.txt' for i in range(1, 13)]
+    names += [f'/Collisions/ciuki-{i:03}.h.txt' for i in range(1, 20)]
+    names += ['/Collisions/ciuki-present_abi.h.txt', '/Collisions/ciuki-priority.h.txt']
+    names += [f'/Collisions/ciuki-tail{i:03}.h.txt' for i in range(23, 31)]
     seed = folder/'seed'; seed.write_bytes(b'')
     for name in sorted(names):
         run('mcopy', '-i', str(image), str(seed), '::' + name, env=env)
+    rows = inventory(image)
+    assert rows['/collisions/ciuki-present_abi.h.txt'][1] == 'CIUKI~20.TXT'
+    assert rows['/collisions/ciuki-priority.h.txt'][1] == 'CIUKI~22.TXT'
+    assert 'CIUKI~21.TXT' not in {alias for path, alias, _ in rows.values() if path.startswith('/Collisions/')}
     with image.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     manifest = folder/'manifest.json'
@@ -174,7 +181,7 @@ def oracle(binary, folder):
             listings[parent] = subprocess.check_output(['mdir', '-a', '-i', str(image), '::'+parent+'/*'], env=env, text=True).splitlines()
         stem, _, ext = alias.partition('.')
         assert any(row[:8].rstrip().upper() == stem and row[9:12].rstrip().upper() == ext for row in listings[parent]), (path, alias, listings[parent])
-    print('PASS mtools on-disc SFN oracle (mdir), including ~5 and ~10')
+    print('PASS mtools on-disc SFN oracle (mdir), >20 collisions, ~20/~22 gap at ~21, hinted and ordinary replay')
 
 
 def main():

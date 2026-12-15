@@ -522,8 +522,12 @@ static int copy_record(void *ctx,const struct st_record *f)
     const char *p=source_path(f), *to=record_path(f);
     int e=cancel_point(); if(e)return e;
     if((e=parents(to)))return e;
-    if(f->directory) { e=T.io->mkdir(T.io->ctx,T.dest,to); return e==-EEXIST ? 0 : destination(e,to,false); }
-    if(generated(f->path))return 0;
+    if(!f->directory && generated(f->path))return 0;
+    struct st_info source_metadata;
+    if((e=source_info(f->drive,p,&source_metadata)))return e;
+    e=T.io->create(T.io->ctx,T.dest,to,f->directory,source_metadata.alias);
+    if(e && e!=-EEXIST)return destination(e,to,false);
+    if(f->directory)return 0;
     int source=-1; e=source_open(f->drive,p,0,&source); if(e)return e;
     int dest=T.io->open(T.io->ctx,T.dest,to,true);
     if(dest<0) { T.io->close(T.io->ctx,source); return destination(dest,to,false); }
@@ -569,9 +573,10 @@ static int verify_record(void *ctx,const struct st_record *f)
     int r=source_info(f->drive,source_path(f),&src); if(r)return r;
     r=T.io->info(T.io->ctx,T.dest,p,&dst); if(r)return destination(r,p,false);
     const char *base=strrchr(p,'/'); base=base ? base+1 : p;
-    if((!f->directory && dst.size!=f->size) || dst.attr!=(f->has_attr ? f->attr : src.attr) || strcmp(dst.name,base) ||
-        (src.alias[0] && strcasecmp(src.alias,dst.alias)))
+    if((!f->directory && dst.size!=f->size) || dst.attr!=(f->has_attr ? f->attr : src.attr) || strcmp(dst.name,base))
         return fail(SETUP_ERR_CONSISTENCY,0,p,0,0,0);
+    r=T.io->verify_alias(T.io->ctx,T.dest,p);
+    if(r)return fail(SETUP_ERR_CONSISTENCY,r,p,0,0,0);
     if(f->directory)return 0;
     struct disk_sha256 s; disk_sha256_init(&s);
     uint64_t left=f->size;

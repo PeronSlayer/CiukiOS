@@ -57,7 +57,7 @@ static struct {
     unsigned publication_cut; bool publishing_mbr;
     bool bad_native_marker, native_marker_written, bad_native_readback;
     int native_marker_error;
-    bool projected_anchor, bad_anchor_attr;
+    bool projected_anchor, bad_anchor_attr, taken_hint, alias_fallback;
     bool fail_verify_read;
     uint64_t verify_lba;
     unsigned verify_read_failures;
@@ -159,6 +159,12 @@ static int s_info(void *ctx,char d,const char *p,struct st_info *out)
         /* Fixed mtools/Win98 oracle, independent of the destination's
          * generator: the old first-period basis fails final verification. */
         if(!strcmp(base,"lua-5.4.8-tests"))snprintf(out->alias,sizeof(out->alias),"LUA-54~1.8-T");
+        if(!strcmp(base,"longname hint.txt"))snprintf(out->alias,sizeof(out->alias),"L~999999.TXT");
+        if(strstr(p,"tests/aliases/")) {
+            unsigned tail=0;
+            if(sscanf(base,"ciuki-%u.h.txt",&tail)!=1)tail=!strcmp(base,"ciuki-present_abi.h.txt") ? 20 : 22;
+            snprintf(out->alias,sizeof(out->alias),tail<10 ? "CIUKI-~%u.TXT" : "CIUKI~%u.TXT",tail);
+        }
         return 0;
     }
     if(security_fixture)return st_native_platform()->info(ctx,d,p,out);
@@ -207,7 +213,11 @@ static uint64_t s_ms(void *ctx) { (void)ctx; return S.time_ms; }
 static void s_sleep(void *ctx,unsigned ms) { (void)ctx; S.time_ms+=ms; }
 static int s_restart(void *ctx) { (void)ctx; S.restarts++; if(S.restart_busy){S.restart_busy--;return -EBUSY;}return 0; }
 static int s_power_query(void *ctx) { (void)ctx; S.power_queries++; return S.power_progress; }
-static const struct st_platform platform={NULL,s_preflight,s_open,s_read,s_write,s_seek,s_sync,s_close,s_info,s_mkdir,s_attrib,s_cluster,s_configure,s_media,s_ms,s_sleep,s_restart,s_power_query};
+static int s_create(void *ctx,char d,const char *p,bool dir,const char *alias)
+{ return st_native_platform()->create(ctx,d,p,dir,alias); }
+static int s_verify_alias(void *ctx,char d,const char *p)
+{ return st_native_platform()->verify_alias(ctx,d,p); }
+static const struct st_platform platform={NULL,s_preflight,s_open,s_read,s_write,s_seek,s_sync,s_close,s_info,s_mkdir,s_attrib,s_cluster,s_configure,s_media,s_ms,s_sleep,s_restart,s_power_query,s_create,s_verify_alias};
 /* Production native.c is compiled with only its POSIX entry points renamed.
  * These translate native names/descriptors to the production file-backed VFS
  * fixture. The transaction uses st_native_platform unchanged. */
@@ -271,8 +281,22 @@ long st_native_time(long *out) { if(out)*out=1792700000;return 1792700000; }
 int ciuki_devices(struct ciuki_devices_info *d) { d->count=0;return 0; }
 int st_test_devctl(int h,uint32_t op,void *data,uint32_t bytes)
 {
-    if(security_fixture && h<128 && (op==CIUKI_SETUP_FAT_QUERY || op==CIUKI_SETUP_FAT_ATTRIB))
-        return st_security_devctl(h,op,data,bytes);
+    if(op==CIUKI_SETUP_FAT_CREATE && S.taken_hint &&
+        !strcmp(((struct ciuki_setup_fat *)data)->name,"ciuki-priority.h.txt")) {
+        struct ciuki_setup_fat occupied=*(struct ciuki_setup_fat *)data;
+        snprintf(occupied.name,sizeof(occupied.name),"ciuki-taken.h.txt");
+        OK(st_test_devctl(h,op,&occupied,bytes));
+    }
+    if(security_fixture && h<128 && (op==CIUKI_SETUP_FAT_QUERY || op==CIUKI_SETUP_FAT_ATTRIB ||
+        op==CIUKI_SETUP_FAT_CREATE || op==CIUKI_SETUP_FAT_VERIFY_ALIAS))
+    {
+        int e=st_security_devctl(h,op,data,bytes);
+        struct ciuki_setup_fat *q=data;
+        if(!e && op==CIUKI_SETUP_FAT_VERIFY_ALIAS && S.taken_hint && !strcmp(q->name,"ciuki-priority.h.txt")) {
+            CHECK(!strcmp(q->alias,"CIUKI~21.TXT"));S.alias_fallback=true;
+        }
+        return e;
+    }
     if(h==2001 && op==MEDIA_CD_STATE) {
         struct ciuki_media_cd_state *m=data; m->present=m->mounted=m->slot==1; m->drive=3;
         m->generation=S.generation; m->state=S.removed ? CIUKI_CD_NO_MEDIUM : CIUKI_CD_READY; return 0;
@@ -284,23 +308,45 @@ int st_test_devctl(int h,uint32_t op,void *data,uint32_t bytes)
     }
     if(h==2000 && op==NET_GET_STATE) { CHECK(bytes==sizeof(struct ciuki_net_state));struct ciuki_net_state *n=data;n->present=0;return 0; }
     if(op==CIUKI_SETUP_CLOCK_SET) { CHECK(bytes==sizeof(last_clock));last_clock=*(struct ciuki_setup_clock *)data;rtc_writes++;return 0; }
-    if(op!=CIUKI_SETUP_FAT_QUERY && op!=CIUKI_SETUP_FAT_ATTRIB)return -ENOTSUP;
+    if(op!=CIUKI_SETUP_FAT_QUERY && op!=CIUKI_SETUP_FAT_ATTRIB &&
+        op!=CIUKI_SETUP_FAT_CREATE && op!=CIUKI_SETUP_FAT_VERIFY_ALIAS)return -ENOTSUP;
     CHECK(bytes==sizeof(struct ciuki_setup_fat));struct ciuki_setup_fat *q=data;
     char drive;const char *rel; char path[272];
     if(h>=3000) { CHECK(h<3008 && native_dirs[h-3000].live);drive=native_dirs[h-3000].drive;rel=native_dirs[h-3000].path; }
     else if(h>=1000) { drive='C';rel=S.paths[h-1000]; if(!strcmp(rel,ST_MANIFEST) || !strncmp(rel,"SOURCES/",8))drive='D'; }
     else { CHECK(h>=0 && h<128);drive=native_drive[h];rel=S.paths[h]; }
+    if(op==CIUKI_SETUP_FAT_CREATE) {
+        char child[272];snprintf(child,sizeof(child),"%s%s%s",rel,*rel && rel[strlen(rel)-1]!='/' ? "/" : "",q->name);
+        path_of(path,sizeof(path),drive,child);struct fat_entry entry,parent;
+        int e=vfs_stat(&H.table,path,&entry);if(!e)return -EEXIST;if(e!=-ENOENT)return e;
+        path_of(path,sizeof(path),drive,rel);e=vfs_stat(&H.table,path,&parent);if(e)return e;
+        unsigned hint=0;if(fat_alias_hint(q->name,q->alias,&hint))hint=0;
+        struct fat_volume *vol=H.s->vfs.volumes[drive-'A'];
+        vfs_lock(&H.s->vfs,vfs_drive_mask(drive-'A'));
+        e=vfs_fat_transaction_locked(&H.s->vfs,vol,(struct fat_transaction_args){.op=FAT_TX_CREATE,
+            .directory=parent.first,.name=q->name,.attr=(uint8_t)q->attributes,.alias_hint=hint,.entry=&entry});
+        vfs_unlock(&H.s->vfs);return e;
+    }
+    if(op==CIUKI_SETUP_FAT_VERIFY_ALIAS) {
+        struct fat_entry entry;path_of(path,sizeof(path),drive,rel);
+        int e=vfs_stat(&H.table,path,&entry);if(e)return e;
+        if(S.taken_hint && !strcmp(entry.name,"ciuki-priority.h.txt")) {
+            CHECK(!strcmp(entry.alias,"CIUKI~21.TXT"));S.alias_fallback=true;
+        }
+        if(S.alias_mismatch && strstr(rel,"number 003"))snprintf(entry.alias,sizeof(entry.alias),"WRONG~2.BIN");
+        vfs_lock(&H.s->vfs,vfs_drive_mask(drive-'A'));
+        e=VFS_IO(&H.s->vfs,fat_verify_alias(H.s->vfs.volumes[drive-'A'],&entry));
+        vfs_unlock(&H.s->vfs);return e;
+    }
     if(op==CIUKI_SETUP_FAT_ATTRIB)return s_attrib(NULL,drive,rel,(uint8_t)q->attributes);
     struct st_info info; int e=s_info(NULL,drive,rel,&info);if(e)return e;
     q->attributes=info.attr;q->file_size=info.size;memcpy(q->name,info.name,sizeof(q->name));
     if(q->cluster_index!=CIUKI_SETUP_INDEX_NONE) { if(q->mount_generation!=1 || q->chain_generation!=1)return -EAGAIN;
         e=s_cluster(NULL,drive,rel,q->cluster_index,&q->lba);if(e)return e; }
     q->mount_generation=1;q->chain_generation=1;q->cluster_sectors=8;
-    /* Real-media verification must compare the source's on-disc SFN with
-     * the destination's production FAT alias, not a constant fixture. */
-    const char *leaf=strrchr(rel,'/'); leaf=leaf ? leaf+1 : rel;
-    if(real_source || !strcmp(leaf,"lua-5.4.8-tests"))snprintf(q->alias,sizeof(q->alias),"%s",info.alias);
-    else snprintf(q->alias,sizeof(q->alias),S.alias_mismatch && drive=='E' && strstr(rel,"number 003") ? "ALIAS~2.BIN" : drive=='C' ? "alias~1.bin" : "ALIAS~1.BIN");
+    /* Forward actual destination aliases; synthetic POSIX sources have no
+     * SFN, except explicitly pinned source-oracle cases. */
+    snprintf(q->alias,sizeof(q->alias),"%s",info.alias[0] ? info.alias : "SOURCE.BIN");
     (void)path;return 0;
 }
 static int setup_pwrite(void *ctx,int h,const void *buf,uint32_t n,uint64_t offset)
@@ -468,12 +514,14 @@ static void test_prepare(void)
         CHECK(p.reserve_bytes==32*1024*1024+volume/20);
         CHECK(p.partition_start==2048 && p.partition_count==volume/512);
         CHECK(p.required_bytes+p.free_after_bytes==volume);
-        /* Hand-counted fixture: 222 immutable files, five generated budgets,
-         * 295728 bytes, 281 clusters, 448 conservative directory entries.
+        /* Hand-counted fixture: 243 immutable files, five generated budgets,
+         * 296085 bytes, 302 clusters, 511 conservative directory entries.
+         * Alias regressions add 21 x 17-byte files and 63 ancestor budgets;
+         * directory slots grow by two clusters (84 x 3 x 32 bytes).
          * mkfs.fat geometry: 261357 / 1046256 data clusters at 1 / 4 GiB. */
-        CHECK(p.overhead_bytes==(size==1 ? 4934864ull : 11214032ull));
-        CHECK(p.required_bytes==(size==1 ? 92419686ull : 259760128ull));
-        CHECK(p.free_after_bytes==(size==1 ? 980273562ull : 4034158592ull));
+        CHECK(p.overhead_bytes==(size==1 ? 5286763ull : 11565931ull));
+        CHECK(p.required_bytes==(size==1 ? 92771942ull : 260112384ull));
+        CHECK(p.free_after_bytes==(size==1 ? 979921306ull : 4033806336ull));
         end();
     }
     /* sec-user-02: no seed, a seed for another name or a ready seed is refused before any write. */
@@ -689,6 +737,21 @@ static void test_large_preview(void)
     begin(2097152);S.alias_mismatch=true;st_set_platform(NULL);
     OK(setup_txn_prepare(&a,&p));expect_error(setup_txn_execute(&p,&callbacks,NULL),SETUP_ERR_CONSISTENCY,SETUP_PHASE_COPY);end();
 }
+static void test_alias_copy(void)
+{
+    for(unsigned taken=0;taken<2;taken++) {
+        begin(2097152);S.taken_hint=taken;
+        struct setup_answers a=answers();struct setup_plan p;
+        OK(setup_txn_prepare(&a,&p));OK(setup_txn_execute(&p,&callbacks,NULL));
+        struct fat_entry present,priority;
+        OK(vfs_stat(&H.table,"E:/system/tests/aliases/ciuki-present_abi.h.txt",&present));
+        OK(vfs_stat(&H.table,"E:/system/tests/aliases/ciuki-priority.h.txt",&priority));
+        CHECK(!strcmp(present.alias,"CIUKI~20.TXT"));
+        CHECK(!strcmp(priority.alias,taken ? "CIUKI~21.TXT" : "CIUKI~22.TXT"));
+        CHECK(S.alias_fallback==!!taken);end();
+    }
+    puts("PASS Setup alias copy: source ~20/~22 gap preserved, taken ~22 hint falls back to ~21 and verifies");
+}
 static void test_native_configuration(void)
 {
     for(unsigned mode=SETUP_NET_DHCP;mode<=SETUP_NET_NONE;mode++) {
@@ -838,6 +901,7 @@ static void test_security_transaction(void)
     struct setup_answers a=answers(); struct setup_plan p;
     a.components=SETUP_COMP_SYSTEM|SETUP_COMP_SOURCES;
     begin(2097152);
+    S.taken_hint=true;
     enable_security();
     OK(setup_txn_prepare(&a,&p)); CHECK(!S.m.head.writes && !S.m.vol.writes);
     int e=setup_txn_execute(&p,&callbacks,NULL);
@@ -847,6 +911,7 @@ static void test_security_transaction(void)
         for(unsigned i=0;i<nrecords && i<256;i++)fprintf(stderr,"%s\n",records[i]);
     }
     OK(e);
+    CHECK(S.alias_fallback);
     st_security_verify();
     puts("PASS fx-isocopy: entire native manifest copied and verified by libsetup through production Setup metadata syscalls");
     end();
@@ -858,6 +923,7 @@ int main(int argc,char **argv)
     }
     if(argc!=2 && argc!=3)return 2;
     work=argv[1];
+    if(argc==3 && !strcmp(argv[2],"--alias-copy")) { test_alias_copy();free(H.log_data);return 0; }
     test_component_metadata();
     if(argc==3) {
         native_fixture=true;
@@ -902,7 +968,7 @@ int main(int argc,char **argv)
         puts("PASS native Setup: real transaction, configuration, origin-2 seed, native profile container and marker");
         return 0;
     }
-    test_prepare(); test_complete(); test_errors(); test_cancel_and_cuts(); test_final_mbr_cuts(); test_native_configuration(); test_large_preview(); test_restart(); test_error_records(); test_target_n();
+    test_prepare(); test_complete(); test_errors(); test_cancel_and_cuts(); test_final_mbr_cuts(); test_native_configuration(); test_large_preview(); test_alias_copy(); test_restart(); test_error_records(); test_target_n();
     free(H.log_data);
     printf("PASS libsetup: %u checks; transaction heap peak=%zu bytes; fixed transfer buffers=196608 bytes (libdisk included)\n",checks,heap_peak);
     return 0;

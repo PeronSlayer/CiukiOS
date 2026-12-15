@@ -74,13 +74,21 @@ static void metadata_denials(int fd,struct ciuki_setup_fat original)
     CHECK(st_security_write(fd,"x",1)==-EBADF);
     setup_test_mode=false;
     CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_ATTRIB,&q,sizeof(q))==-EPERM);
+    CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_CREATE,&q,sizeof(q))==-EPERM);
+    CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_VERIFY_ALIAS,&q,sizeof(q))==-EPERM);
     setup_test_mode=true; client->setup_capability=false;
     CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_ATTRIB,&q,sizeof(q))==-EPERM);
+    CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_CREATE,&q,sizeof(q))==-EPERM);
+    CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_VERIFY_ALIAS,&q,sizeof(q))==-EPERM);
     client->setup_capability=true; client->subject->role=0;
     CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_ATTRIB,&q,sizeof(q))==-EPERM);
+    CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_CREATE,&q,sizeof(q))==-EPERM);
+    CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_VERIFY_ALIAS,&q,sizeof(q))==-EPERM);
     client->subject->role=CIUKI_SECURITY_ROLE_SETUP;
     client->subject->credential.uid=1000;
     CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_ATTRIB,&q,sizeof(q))==-EPERM);
+    CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_CREATE,&q,sizeof(q))==-EPERM);
+    CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_VERIFY_ALIAS,&q,sizeof(q))==-EPERM);
     client->subject->credential.uid=0;
     q.mount_generation++;
     CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_ATTRIB,&q,sizeof(q))==-EAGAIN);
@@ -92,6 +100,17 @@ static void metadata_denials(int fd,struct ciuki_setup_fat original)
      * that write gate through its metadata operation. COPY already tested
      * successful attribute writes on every file and directory. */
     q=original; CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_ATTRIB,&q,sizeof(q))==-EROFS);
+    if(file_fd(client,fd)->node->kind==PX_DIRECTORY) {
+        q=(struct ciuki_setup_fat){.version=1,.size=sizeof(q),.attributes=32};
+        snprintf(q.name,sizeof(q.name),"new entry.txt");
+        CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_CREATE,&q,sizeof(q))==-EROFS);
+        snprintf(q.name,sizeof(q.name),"nested/new.txt");
+        CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_CREATE,&q,sizeof(q))==-EINVAL);
+        memset(q.name,'x',sizeof(q.name));
+        CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_CREATE,&q,sizeof(q))==-EINVAL);
+        snprintf(q.name,sizeof(q.name),"new entry.txt");memset(q.alias,'x',sizeof(q.alias));
+        CHECK(st_security_devctl(fd,CIUKI_SETUP_FAT_CREATE,&q,sizeof(q))==-EINVAL);
+    }
 }
 void st_security_verify(void)
 {
@@ -112,6 +131,10 @@ void st_security_verify(void)
     struct ciuki_setup_fat q={.version=1,.size=sizeof(q),.cluster_index=CIUKI_SETUP_INDEX_NONE};
     CHECK(!st_security_devctl(fd,CIUKI_SETUP_FAT_QUERY,&q,sizeof(q)));
     metadata_denials(fd,q); CHECK(!st_security_close(fd));
+    fd=st_security_open("/mnt/e/CiukiOS/System/tests/high/longname hint.txt",O_RDONLY);CHECK(fd>=0);
+    q=(struct ciuki_setup_fat){.version=1,.size=sizeof(q),.cluster_index=CIUKI_SETUP_INDEX_NONE};
+    CHECK(!st_security_devctl(fd,CIUKI_SETUP_FAT_VERIFY_ALIAS,&q,sizeof(q)));
+    CHECK(!strcmp(q.alias,"L~999999.TXT"));CHECK(!st_security_close(fd));
     fd=st_security_open("/mnt/e/CiukiOS/Shared/Documents",O_RDONLY); CHECK(fd>=0);
     q=(struct ciuki_setup_fat){.version=1,.size=sizeof(q),.cluster_index=CIUKI_SETUP_INDEX_NONE};
     CHECK(!st_security_devctl(fd,CIUKI_SETUP_FAT_QUERY,&q,sizeof(q)));

@@ -494,7 +494,8 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
             return lpt_devctl ? lpt_devctl(p,(int32_t)tf->ebx,tf->ecx,tf->edx,tf->esi) : -ENOTTY;
         if (d && d->node->kind==PX_COM)
             return com_devctl ? com_devctl(p,(int32_t)tf->ebx,tf->ecx,tf->edx,tf->esi) : -ENOTTY;
-        if (tf->ecx==CIUKI_SETUP_FAT_QUERY || tf->ecx==CIUKI_SETUP_FAT_ATTRIB) {
+        if (tf->ecx==CIUKI_SETUP_FAT_QUERY || tf->ecx==CIUKI_SETUP_FAT_ATTRIB ||
+            tf->ecx==CIUKI_SETUP_FAT_CREATE || tf->ecx==CIUKI_SETUP_FAT_VERIFY_ALIAS) {
             if (!d) return -EBADF;
             if (tf->esi!=sizeof(struct ciuki_setup_fat)) return -EINVAL;
             struct ciuki_setup_fat q;

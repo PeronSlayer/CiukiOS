@@ -116,20 +116,39 @@ embedded boot **FAT** partition, so its alias comes from the actual short
 directory entry, not Joliet or a manifest alias field. D: is ISO9660/Joliet;
 its PVD alias hint or generated view alias may be visible through the VFS,
 but the native Setup adapter permits an empty alias on D: when the FAT query
-is unsupported. `verify_record()` compares aliases only when the source has
-one; otherwise it compares destination name, attributes, size and file hash.
-The CD manifest records paths, attributes and hashes, not aliases.
+is unsupported. The CD manifest records paths, attributes and hashes, not aliases.
+
+Round 2 supersedes the requirement to reproduce numeric tails exactly.
+[FAT 1.03, p. 31](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=31)
+permits variation in numeric-tail selection. Microsoft's archived
+[KB226403](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/226403)
+also documents aliases changing on copy (the article applies to Windows 2000
+and explicitly contrasts its hash algorithm with Windows 95/98). This does
+not change the Win98 basis and sequential fallback policy above. mtools
+4.0.50 can skip a free tail even on a fresh sorted copy: the integration
+source has `CIUKI~20.TXT`, then `CIUKI~22.TXT`, with `~21` free.
+
+Setup supplies the source alias as a creation hint. The kernel accepts its
+tail only if the alias has the current long name's basis and extension;
+the existing allocator checks both long and short names before using it.
+An absent, inapplicable or taken hint falls back to ordinary allocation.
+Setup verification always requires a legal destination 8.3 alias made from
+that basis, unique across the directory's unified long/short namespace and
+resolving to the retained installed object. The source tail may differ.
+Name, attributes, size, cluster-chain and hash checks remain mandatory.
+The boot-only SYSTEM Setup devctls reuse the existing metadata record for
+hinted creation on a retained parent and alias verification on a retained
+object; normal creation policy and mutation reservations still apply.
 
 Existing on-disk short names are never regenerated at mount or lookup. Only
 new creations and explicit renames use the corrected basis. The manifest
 regression replays names through production FAT creation in physical directory
-order and compares them with the read-only canonical image; the Setup
-real-media harness must forward actual source and destination aliases.
-Directory history can leave gaps in numeric tails. The replay deliberately
-reports those differences too: selecting the source alias's tail as a hint
-would hide a fresh-install verification failure. Such a disk remains readable
-without renaming existing entries, but a release image must pass comparison
-against the creation order used by Setup.
+order, both with source hints (preserving applicable free aliases) and without
+hints (allowing valid tail differences), against the read-only canonical
+image. The Setup real-media harness forwards actual source and destination
+aliases. Directory history and allocator differences can leave gaps; neither
+requires renaming existing entries. Verification rejects a wrong basis,
+extension, illegal alias or duplicate even when file contents match.
 
 ## Layers
 

@@ -3798,6 +3798,17 @@ ATTRIB preserves the directory/volume bits and never changes file data.
 #define CIUKI_SETUP_FAT_ATTRIB 0x53540002u
 #define CIUKI_SETUP_CLOCK_SET 0x53540003u
 #define CIUKI_SETUP_NET_QUERY 0x53540004u
+```
+
+fx-isoalias: same record/version. CREATE on a FAT parent: name is one
+child component, alias an optional basis-compatible source hint, attributes
+ARCHIVE or DIR. EEXIST never changes the existing entry. VERIFY_ALIAS on
+the installed object: legal basis, directory uniqueness and same identity.
+Both require the boot-only SYSTEM Setup authority, like QUERY/ATTRIB.
+
+```c
+#define CIUKI_SETUP_FAT_CREATE 0x53540008u
+#define CIUKI_SETUP_FAT_VERIFY_ALIAS 0x53540009u
 #define CIUKI_SETUP_INDEX_NONE 0xffffffffu
 struct ciuki_setup_fat {
     uint32_t version;
