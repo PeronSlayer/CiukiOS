@@ -344,7 +344,7 @@ def load_suite(name):
                 suite['browser_wan'] = part['browser_wan']
     for part_name in names:add(part_name, name != 'all')
     for case in suite['cases']:
-        case_kind(case)  # refuse a malformed normal-boot case before any boot
+        case_kind(case)  # validate all case kinds and drain policies before any boot
         if operator_confirmation_case(case):case['operator_confirmation'] = True
     return suite
 
@@ -1253,6 +1253,9 @@ def case_kind(case):
     stimulus, fixture, patch, fault, reboot sequence or device exception.
     Input topology (usb/i8042) may be declared as on a profile.
     """
+    # This must precede the ordinary probe return and every kind's validator:
+    # probe schemas otherwise allow arbitrary keys, including drain_policy.
+    quiesce.validate_drain_policy(case)
     kind = case.get('kind')
     if kind is None and case.get('probe') != NORMAL_BOOT_KIND:return 'probe'
     if kind == setup_cd.KIND:return setup_cd.validate_case(case)
@@ -1915,6 +1918,7 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware,root=ROOT):
     serial_patterns(case.get('expected',{}))
     requested=None
     install=case_kind(case) in (setup_install.KIND,iso_selftest.KIND)
+    if case_kind(case)==setup_install.KIND:setup_install.validate_profile(case,profile)
     accept=case_kind(case)==acceptance.KIND or install
     normal=(case_kind(case) in (NORMAL_BOOT_KIND,setup_cd.KIND) or accept) and 'browser_download' not in case
     if normal:
@@ -1995,6 +1999,11 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware,root=ROOT):
           '-monitor','none','-nic','none','-no-shutdown','-S',
           '-drive',drive.replace(',',',,')+',format='+disk_format+',if=ide,index=0,media=disk,cache='+cache+',rerror=report,werror=report'+drive_id,
           '-vga',devices.get('vga',profile['vga']),'-qmp','unix:q,server=on,wait=off']
+    if install:
+        # The install runner owns the target frontend. AHCI must not leave
+        # an implicit IDE system disk alongside the declared SATA disk.
+        position = args.index('-drive')
+        args[position:position + 2] = setup_install.target_args(case, drive, disk_format, cache)
     for index,usb in enumerate(inputs['usb']):
         controller='piix3-usb-uhci' if usb['controller']=='uhci' else 'pci-ohci'
         args+=['-device',f'{controller},id=usb{index}']
@@ -2253,8 +2262,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     fullscreen_arms = {}
     normal_shot = directory/'screen.ppm';desktop_at = failure_at = None
     restart_performed=False;expected_resets=0
-    # fx-quiesce: a verdict read from the disk after the hard quit waits for
-    # the guest's write-behind to drain (scripts/test/quiesce.py).
+    # Disk verdicts require writeback drain, or the explicitly declared media
+    # refusal's absence of destination publication (scripts/test/quiesce.py).
     drain=quiesce.Drain(case)
     try:
         # f5-17B: pins still pending or an unregistered probe end the case as
@@ -2441,6 +2450,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
             # Give pending serial bytes one collection turn at the boundary;
             # only payload progress may renew a download's outer budget.
+            if install:setup_install.check_deadline(case,now)
             if now>=deadline and not download_budget and not guest_budget and not drain.active:
                 result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
             res.check_budget(runs)
