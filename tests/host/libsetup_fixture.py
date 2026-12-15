@@ -31,8 +31,12 @@ if '--native' in sys.argv:
              '/WINDOWS/Start Menu/Programs/Tools.lnk', '/Windows/Profiles/Default/Settings/desktop.cfg',
              '/Programs/terminal/terminal', '/Programs/ThirdParty/readme.txt',
              '/Program Files/Common Files/shared.dll', '/Documents/Readme.txt',
-             '/Documents/Desktop/Welcome.lnk', '/Documents/Music/tune.mid', '/tmp/keep.txt']
+             '/Documents/Desktop/Welcome.lnk', '/Documents/Music/tune.mid', '/tmp/keep.txt',
+             '/System/tests/lua-5.4.8-tests/probe.txt']
     paths.extend(required_paths)
+    paths.extend(f'/System/tests/aliases/ciuki-{i:03}.h.txt' for i in range(1,20))
+    paths.extend('/System/tests/aliases/'+name for name in ('ciuki-present_abi.h.txt','ciuki-priority.h.txt'))
+    paths.append('/System/tests/high/longname hint.txt')
     raw = out/'native-source'; raw.mkdir(exist_ok=True)
     sources = {}
     for i,p in enumerate(paths):
@@ -80,6 +84,10 @@ def put(path, data, component='system', attributes=32):
     records.append(dict(path='/' + path, size=len(data), sha256=hashlib.sha256(data).hexdigest(), component=component, attributes=attributes))
 for i in range(220):
     put(f'Tree/Directory {i % 9}/Long filename number {i:03d}.bin', bytes((i + j) % 256 for j in range(4100 if i % 7 == 0 else i * 3)), attributes=33 if i % 2 else 38)
+for i in range(1,20):
+    put(f'system/tests/aliases/ciuki-{i:03}.h.txt', b'alias regression\n')
+for name in ('ciuki-present_abi.h.txt','ciuki-priority.h.txt'):
+    put('system/tests/aliases/'+name,b'alias regression\n')
 records[0]['component'] = 'lwip'
 records[1]['component'] = 'jitterentropy'
 records[2]['component'] = 'radeon-firmware'

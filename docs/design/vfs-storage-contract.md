@@ -58,6 +58,98 @@ the same VFS through the bridge defined in `dos-dpmi-contract.md`.
   issues INT 13h directly (`src/boot/floppy_stage1.asm`); LFN logic lives in
   `src/lfn/lfn.c`; FAT32 layout and image rules are in `boot-memory.md`.
 
+## fx-isoalias: Windows 98 short-name generation
+
+Research before the FAT write-path change:
+
+- Microsoft [KB142982](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/142982)
+  (Microsoft's archived article, revised 2007-01-19) describes removal of
+  extra periods, spaces, trailing periods, uppercase conversion and numeric
+  tails. Its description of deleting invalid characters is less precise than
+  the replacement rule in the FAT specification.
+- Microsoft [FAT 1.03, pp. 30–31](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=30)
+  gives a sample basis algorithm that stops at the **first** period, despite
+  taking the extension from the last. That NT-modeled example does not give
+  the Windows 98 basis for `lua-5.4.8-tests`. Its numeric tail is `~1` through
+  `~999999`, with room taken from the stem as the digit count grows.
+- Windows 98 Resource Kit, chapter 10, “Long File Name Support in Windows
+  98” (`wrkc10_7.htm`, owner's read-only research copy): lowercase 8.3
+  spellings retain their case in an LFN, with an uppercase alias and no tail.
+- Linux [v6.12, `vfat_create_shortname()`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L308):
+  skips periods/spaces and replaces `+ , ; = [ ]` with underscores. A
+  dot-prefixed name without another separator becomes a stem. Win95 mode
+  uses LFNs for lowercase names; WinNT mode can use case bits. Linux tries
+  nine sequential tails, then a jiffies-derived suffix; that fallback is not
+  the Windows 98 policy adopted here.
+- mtools [`dos_name()` / `TranslateToDos()`](https://android.googlesource.com/platform/external/mtools/+/460cc855f3b04d55bfe2afac1e53cd88166f4e06/file_name.c)
+  and [`autorename_short()`](https://android.googlesource.com/platform/external/mtools/+/6a5d255168182aca6519c3914565fe61e6f1e3d8/vfat.c)
+  (upstream source mirrored at the pinned revisions linked; executable
+  checked: GNU mtools 4.0.50) skip leading dots/spaces, continue the stem
+  across embedded periods and grow numeric tails. Unlike Win98, mtools can
+  store lowercase 8.3 names with NT case bits. Its translation limits and
+  treatment of trailing periods need not match Win98 for arbitrary input;
+  the real-manifest regression checks the actual image aliases, including
+  collisions, rather than assuming equivalence.
+
+Decision: newly generated FAT aliases follow Windows 98. Remove leading
+periods/spaces and trailing periods/spaces before choosing the last remaining
+period as the extension separator; remove other periods/spaces, continuing
+the stem. Replace characters illegal in an SFN with `_`, retain the existing
+CP437 disk / CP850 DOS-session conversion policy, and set the lossy flag for
+removed or replaced characters and truncation. Lowercase alone is not lossy.
+Keep the collision-checked preferred tail or lowest free numeric tail,
+including `~5`, `~10` and larger values; do not introduce an NT hash fallback.
+An empty converted stem retains the existing defensive `_` basis; empty or
+all-dot names are rejected by the creation API. The VFS still rejects raw
+trailing dots/spaces (callers normalize those before creation); the standalone
+basis converter, also used by INT 21h/71A8h, handles them defensively.
+
+`fs_ro_short_name()` validates and uppercases an existing 8.3 spelling; it
+does not manufacture a tail. The read-only view's fallback generator follows
+the same dot/space rules. Driver-supplied aliases are preserved; generated
+read-only aliases remain deterministic in sorted directory order. The broader
+Unicode repertoire of read-only providers still substitutes unrepresentable
+glyphs; FAT creation retains its established `EILSEQ` boundary.
+
+Setup's `source_info()` calls the platform's `info` operation. C: is the
+embedded boot **FAT** partition, so its alias comes from the actual short
+directory entry, not Joliet or a manifest alias field. D: is ISO9660/Joliet;
+its PVD alias hint or generated view alias may be visible through the VFS,
+but the native Setup adapter permits an empty alias on D: when the FAT query
+is unsupported. The CD manifest records paths, attributes and hashes, not aliases.
+
+Round 2 supersedes the requirement to reproduce numeric tails exactly.
+[FAT 1.03, p. 31](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=31)
+permits variation in numeric-tail selection. Microsoft's archived
+[KB226403](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/226403)
+also documents aliases changing on copy (the article applies to Windows 2000
+and explicitly contrasts its hash algorithm with Windows 95/98). This does
+not change the Win98 basis and sequential fallback policy above. mtools
+4.0.50 can skip a free tail even on a fresh sorted copy: the integration
+source has `CIUKI~20.TXT`, then `CIUKI~22.TXT`, with `~21` free.
+
+Setup supplies the source alias as a creation hint. The kernel accepts its
+tail only if the alias has the current long name's basis and extension;
+the existing allocator checks both long and short names before using it.
+An absent, inapplicable or taken hint falls back to ordinary allocation.
+Setup verification always requires a legal destination 8.3 alias made from
+that basis, unique across the directory's unified long/short namespace and
+resolving to the retained installed object. The source tail may differ.
+Name, attributes, size, cluster-chain and hash checks remain mandatory.
+The boot-only SYSTEM Setup devctls reuse the existing metadata record for
+hinted creation on a retained parent and alias verification on a retained
+object; normal creation policy and mutation reservations still apply.
+
+Existing on-disk short names are never regenerated at mount or lookup. Only
+new creations and explicit renames use the corrected basis. The manifest
+regression replays names through production FAT creation in physical directory
+order, both with source hints (preserving applicable free aliases) and without
+hints (allowing valid tail differences), against the read-only canonical
+image. The Setup real-media harness forwards actual source and destination
+aliases. Directory history and allocator differences can leave gaps; neither
+requires renaming existing entries. Verification rejects a wrong basis,
+extension, illegal alias or duplicate even when file contents match.
+
 ## Layers
 
 | Layer | Phase | Responsibility |

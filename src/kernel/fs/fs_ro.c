@@ -456,17 +456,23 @@ static int generate(struct fs_ro_view *v, uint32_t ref)
 {
     struct ro_rec *n = rec_at(v, ref);
     const char *text=n->name,*dot=0;
-    for (const char *p=text;*p;p++) if (*p=='.') dot=p;
+    /* Match FAT's Win98 basis: leading dots do not make an empty stem,
+     * trailing dots do not hide the preceding extension. */
+    while (*text==' ' || *text=='.') text++;
+    const char *end=text+strlen(text);
+    while (end>text && (end[-1]==' ' || end[-1]=='.')) end--;
+    for (const char *p=text;p<end;p++) if (*p=='.') dot=p;
     uint16_t base[8],ext[3]; unsigned nb=0,ne=0;
-    while (*text && text!=dot) {
+    while (text<end && text!=dot) {
         uint16_t ch; path_decode(&text,&ch); ch=upper437(ch);
         if (ch==' ' || ch=='.') continue;
         if (nb<8) base[nb++]=short_character(ch) ? ch : '_';
     }
     if (!nb) base[nb++]='_';
-    text=dot ? dot+1 : "";
-    while (*text && ne<3) {
+    text=dot ? dot+1 : end;
+    while (text<end && ne<3) {
         uint16_t ch; path_decode(&text,&ch); ch=upper437(ch);
+        if (ch==' ' || ch=='.') continue;
         ext[ne++]=short_character(ch) ? ch : '_';
     }
     struct ro_stem *stem; int e = stem_find(v, base, nb, ext, ne, &stem); if (e) return e;

@@ -54,6 +54,15 @@ if [[ ${1:-} == --w32alias ]]; then
     host_summary filesystem-w32alias
     exit
 fi
+group_isoalias() {
+    python3 -B tests/host/fs/isoalias.py "$@"
+}
+if [[ ${1:-} == --isoalias ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group isoalias group_isoalias "${@:2}"
+    host_summary filesystem-isoalias
+    exit
+fi
 group_storage() {
 clang -DFS_HOST -DIS5HL_MEDIA_TEST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -548,6 +557,7 @@ printf '%s\n' 'PASS host compile: clang C17 ASan/UBSan -Wall -Wextra -Werror'
 
 }
 host_run_group compile-fs group_compile_fs
+host_run_group isoalias group_isoalias
 group_blkreq() {
 # F1-83: the same bounded request engine used by cache and ATA/USB adapters.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \

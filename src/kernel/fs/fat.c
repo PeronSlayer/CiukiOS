@@ -1706,7 +1706,7 @@ static int slots(struct fat_volume *v, uint32_t dir, unsigned need, uint32_t *st
     return -FS_ENOSPC;
 }
 static bool short_ok(uint16_t c) {
-    if (c<=32 || c=='.' || c=='"' || c=='*' || c=='+' || c==',' || c=='/' || c==':' || c==';' || c=='<' || c=='=' || c=='>' || c=='?' || c=='[' || c=='\\' || c==']' || c=='|') return false;
+    if (c<=32 || c==127 || c=='.' || c=='"' || c=='*' || c=='+' || c==',' || c=='/' || c==':' || c==';' || c=='<' || c=='=' || c=='>' || c=='?' || c=='[' || c=='\\' || c==']' || c=='|') return false;
     return true;
 }
 /* fx-instwin32: the numeric tail of an alias (Microsoft FAT specification
@@ -1768,12 +1768,16 @@ static __attribute__((noinline)) int alias_pass(struct fat_volume *v, uint32_t d
     return e==-FS_ENOENT ? 0 : e;
 }
 int fat_alias_basis_oem(const uint16_t *u,unsigned n,uint8_t basis[11],unsigned page) {
-    memset(basis,' ',11); unsigned begin=0,last=n;
+    memset(basis,' ',11); unsigned begin=0,end=n;
     while (begin<n && (u[begin]==' ' || u[begin]=='.')) begin++;
-    for (unsigned i=begin;i<n;i++) if (u[i]=='.') last=i;
-    bool lossy=begin!=0; unsigned b=0,x=0; bool dot=false;
-    for (unsigned i=begin;i<n;i++) {
-        if (u[i]=='.') { if (i!=last) lossy=true; dot=true; continue; }
+    while (end>begin && (u[end-1]==' ' || u[end-1]=='.')) end--;
+    unsigned last=end;
+    for (unsigned i=begin;i<end;i++) if (u[i]=='.') last=i;
+    bool lossy=begin!=0 || end!=n; unsigned b=0,x=0;
+    for (unsigned i=begin;i<end;i++) {
+        /* Win98 removes extra periods and continues the primary part;
+         * FAT 1.03's first-period sample is NT-modeled. See fx-isoalias. */
+        if (u[i]=='.') { if (i!=last) lossy=true; continue; }
         if (u[i]==' ') { lossy=true; continue; }
         uint16_t upper=path_upper(u[i]); int cp=path_oem(upper,page);
         /* A case counterpart absent in the page retains the representable glyph. */
@@ -1785,7 +1789,7 @@ int fat_alias_basis_oem(const uint16_t *u,unsigned n,uint8_t basis[11],unsigned 
         if (cp<0 && page==437 && path_oem(u[i],850)>=0) { cp='_'; lossy=true; }
         if (cp<0) return cp;
         if (!short_ok(upper)) { cp='_'; lossy=true; }
-        if (i<last) { if (!dot && b<8) basis[b++]=(uint8_t)cp; else lossy=true; }
+        if (i<last) { if (b<8) basis[b++]=(uint8_t)cp; else lossy=true; }
         else { if (x<3) basis[8+x++]=(uint8_t)cp; else lossy=true; }
     }
     if (!b) { basis[0]='_'; b=1; lossy=true; }
@@ -1794,6 +1798,40 @@ int fat_alias_basis_oem(const uint16_t *u,unsigned n,uint8_t basis[11],unsigned 
 }
 int fat_alias_basis(const uint16_t *u,unsigned n,uint8_t basis[11]) {
     return fat_alias_basis_oem(u,n,basis,437);
+}
+int fat_alias_hint(const char *name,const char *alias,unsigned *hint) {
+    uint16_t units[256]; unsigned n; uint8_t basis[11],short_basis[11],candidate[11];
+    *hint=0;
+    int e=path_validate_name(name,units,&n); if (e) return e;
+    int lossy=fat_alias_basis(units,n,basis); if (lossy<0) return lossy;
+    e=path_to_ucs2(alias,units,13,&n); if (e) return e;
+    /* A legal SFN round-trips without removal, replacement or truncation. */
+    e=fat_alias_basis(units,n,short_basis); if (e) return e<0 ? e : -FS_EINVAL;
+    if (!lossy && !memcmp(basis,short_basis,11)) return 0;
+    unsigned b=8,end=8; while (b && basis[b-1]==' ') b--;
+    while (end && short_basis[end-1]==' ') end--;
+    unsigned tilde=end; while (tilde && short_basis[tilde-1]!='~') tilde--;
+    if (!tilde || tilde==end || short_basis[tilde]<'1' || short_basis[tilde]>'9') return -FS_EINVAL;
+    unsigned tail=0;
+    for (unsigned i=tilde;i<end;i++) {
+        if (short_basis[i]<'0' || short_basis[i]>'9') return -FS_EINVAL;
+        tail=tail*10+(unsigned)(short_basis[i]-'0');
+    }
+    if (tail>999999) return -FS_EINVAL;
+    alias_tail(basis,b,tail,candidate);
+    if (memcmp(candidate,short_basis,11)) return -FS_EINVAL;
+    *hint=tail; return 0;
+}
+int fat_verify_alias(struct fat_volume *v,const struct fat_entry *entry) {
+    unsigned hint; int e=fat_alias_hint(entry->name,entry->alias,&hint); if (e) return e;
+    struct fat_entry other; uint32_t cursor=0; bool found=false;
+    while (!(e=fat_next(v,entry->parent,&cursor,&other))) {
+        if (!path_equal(other.alias,entry->alias) && !path_equal(other.name,entry->alias)) continue;
+        if (found || other.index!=entry->index || other.first!=entry->first ||
+            !path_equal(other.name,entry->name) || !path_equal(other.alias,entry->alias)) return -FS_EIO;
+        found=true;
+    }
+    return e!=-FS_ENOENT ? e : found ? 0 : -FS_EIO;
 }
 static int make_alias_policy(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11],
                              const struct fat_entry *ignore, unsigned hint, bool strict) {
