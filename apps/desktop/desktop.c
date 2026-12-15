@@ -15,6 +15,7 @@
 #include <ciuki/present_abi.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/dosvm.h"
 #include "../gfxdemo/benchmark.h"
+#include "test_program.h"
 #include "sound_runtime.h"
 #include "firstboot.h"
 #include "startup.h"
@@ -571,7 +572,7 @@ static int spawn_demo(struct desktop *d, const char *kind, int gate)
      * display/input grants and the desktop endpoint keep their flags. */
     if (!fcntl(pair[1],F_SETFD,0)) {
         i = desk_add_client(d,pair[0]);
-        if (i >= 0) pid = ciuki_spawn("/Programs/demo",argv,env,&mapping,1,CIUKI_SPAWN_NEW_GROUP);
+        if (i >= 0) pid = ciuki_spawn("/System/tests/demo",argv,env,&mapping,1,CIUKI_SPAWN_NEW_GROUP);
         else errno = ENOSPC;
     }
     int error = errno;
@@ -601,7 +602,18 @@ static int scan_inventory(struct desk_program *programs,unsigned *count)
         int ok=!ferror(file); if (fclose(file)) ok=0;
         if (ok) desk_program_insert(programs,count,entry->d_name,header,n);
     }
-    closedir(dir); return 0;
+    closedir(dir);
+    /* Keep suite helpers launchable without putting them in the user's
+     * Programs directory. Only these explicit installed names are admitted. */
+    static const char *const helpers[]={"demo","gfxdemo","libc_smoke","sectest"};
+    for (unsigned k=0;k<sizeof(helpers)/sizeof(*helpers);k++) {
+        FILE *file=fopen(desk_test_program_path(helpers[k]),"rb");
+        if (!file) continue;
+        uint8_t header[52]; size_t n=fread(header,1,sizeof(header),file);
+        int ok=!ferror(file); if (fclose(file)) ok=0;
+        if (ok) desk_program_insert(programs,count,helpers[k],header,n);
+    }
+    return 0;
 }
 static void scan_programs(struct desktop *d)
 { if (scan_inventory(d->programs,&d->program_count)) snprintf(d->notice,sizeof(d->notice),"%s",_("Programs are unavailable")); }
@@ -3756,7 +3768,8 @@ static __attribute__((noinline)) int run_command(struct desktop *d,char *line)
     if (error) { desk_run_result(d,line,error); return error; }
     char native[FM_PATH];
     if (target[0] && target[1]==':' && !fm_posix_path(native,target) && strlen(native)<sizeof(target)) strcpy(target,native);
-    const char *name=!strncasecmp(target,"/Programs/",10) ? target+10 : target;
+    const char *test_name=desk_test_program_name(target);
+    const char *name=test_name ? test_name : !strncasecmp(target,"/Programs/",10) ? target+10 : target;
     for (unsigned k=0;k<d->program_count;k++) if (!strcasecmp(d->programs[k].name,name)) {
         name=d->programs[k].name;
         char *args[6]; int count=fm_launch_arguments(arguments,args,6);
@@ -3764,6 +3777,9 @@ static __attribute__((noinline)) int run_command(struct desktop *d,char *line)
         desk_launch_origin(d,DESK_LAUNCH_RUN,name);
         snprintf(d->launch_request.run_command,sizeof(d->launch_request.run_command),"%s",line);
         int pid=count ? desk_task_launch_args(d,name,(const char *const *)args,(unsigned)count) : desk_task_launch(d,name,NULL);
+        if (pid>0 && d->shell_test && d->shell_stage<=1 && !strcmp(name,"demo")) {
+            d->shell_pid=(uint32_t)pid; d->shell_stage=2;
+        }
         if (pid>0) desk_run_remember(d,line);
         if (pid) desk_run_result(d,line,pid<0 ? pid : 0);
         if (!pid) snprintf(d->notice,sizeof(d->notice),_("Starting %.32s"),name);
@@ -4496,7 +4512,7 @@ static void shell_service(struct desktop *d)
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
         }
     }
-    if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=sh->want_power_force=sh->want_power_unattended=sh->want_standby=0; sh->want_reload&=~1; sh->want_run[0]=0; }
+    if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=sh->want_power_force=sh->want_power_unattended=sh->want_standby=0; sh->want_reload&=~1; if (!d->shell_test || strcmp(sh->want_run,"demo")) sh->want_run[0]=0; }
     if (d->power.state) {
         mouse_registry_service(d); /* normal shell service below is suspended */
         links_service(d);
@@ -4514,7 +4530,7 @@ static void shell_service(struct desktop *d)
     }
     user_service(d);
     shell_reads_service(d);
-    if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=0; sh->want_reload&=~1; sh->want_run[0]=0; }
+    if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=0; sh->want_reload&=~1; if (!d->shell_test || strcmp(sh->want_run,"demo")) sh->want_run[0]=0; }
     desktop_wait("folder-service"); desk_folder_service(d);
     custom_service(d);
     desk_shell_menu_keys_service(d);   /* fx-verifyinput: type-ahead waiting for the snapshot */

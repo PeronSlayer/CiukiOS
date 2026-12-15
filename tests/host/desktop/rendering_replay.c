@@ -130,7 +130,7 @@ static void replay_trace(const char *portrait, const char *store, const char *th
     d->launch=launch;
     /* Program discovery is not timed; add the same launcher table entry
      * without ELF inspection, which belongs to the runtime inventory. */
-    strcpy(d->programs[0].name,"demo"); strcpy(d->programs[0].path,"/Programs/demo"); d->program_count=1;
+    strcpy(d->programs[0].name,"demo"); strcpy(d->programs[0].path,"/System/tests/demo"); d->program_count=1;
     d->ops.present=replay_present; d->time_ns=realtime_clock;
     d->accel=engine_caps ? replay_accel : NULL;
     virtual_ns=1000000000ull; host_begin=ns(); d->now_ns=virtual_ns;

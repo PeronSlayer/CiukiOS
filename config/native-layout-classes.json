@@ -2,11 +2,839 @@
   "schema": 1,
   "basis": "L0 implementer classification against approved D1-D4 and native-layout-contract; exact-line assessment for lead review, not permission to move files. Fingerprints bind text and tags; line numbers are advisory. Multi-target hits require caller review and planner ownership evidence.",
   "files": {
+    "scripts/test/setup_install.py": [
+      {
+        "action": "reference",
+        "folders": [
+          "PROFILE",
+          "APPLICATIONS",
+          "SYSTEM",
+          "USER_SETTINGS"
+        ],
+        "reason": "Setup runner commands and persisted evidence paths retain both supported layout spellings; profile identity is obtained from the installed session.",
+        "hits": [
+          [
+            "16840a1883d231f111945332c15159ef0c5122eec9d9d59c22199ade6bc8dc49",
+            [
+              207
+            ]
+          ],
+          [
+            "25f627a823490ecdfff2bc5a6ab4d54c9f9f66e41d03ddbd032834d604240179",
+            [
+              372
+            ]
+          ],
+          [
+            "262a4060351db426070ce2ae3fcb3944825a5151fa69aa5cfa6444d6b86118af",
+            [
+              362
+            ]
+          ],
+          [
+            "2b39dcb01c851ee9ade456720bd6714121bf5d3fe1aba0e5a5424327294af7ef",
+            [
+              145
+            ]
+          ],
+          [
+            "4472720c160f2972792d4b428dd903334b38ed9ce99bcbb7fe19cce4be5630ea",
+            [
+              36
+            ]
+          ],
+          [
+            "60bf786d41bbb46e495c9bbdd1fd375afe66ddbaa2d29f2d941a0eeaa51be30a",
+            [
+              383
+            ]
+          ],
+          [
+            "669402909a77a56a4898205651a653909636fa6fa572bc775c32f1ecaf049cd8",
+            [
+              213
+            ]
+          ],
+          [
+            "6f777c126e9c54aba797ee5a9a09061892e8e91bb248bffeb4ab27f7c71236ba",
+            [
+              216
+            ]
+          ],
+          [
+            "853a327a342bcfe3b9a8edeaabdb0eb0ec0b056d3102be84a805ebccdcd31d9c",
+            [
+              346
+            ]
+          ],
+          [
+            "87c11c77987899b2517ff654e8dbd56161bda42f23c9276dad5154c2dff0ba76",
+            [
+              212
+            ]
+          ],
+          [
+            "881f6b3d799b2b1a8d5e8aaf1039e8115a904c289c8a0ab36de7ccc4580e90ee",
+            [
+              242
+            ]
+          ],
+          [
+            "b7c3169d2d2d74ae54bf32b75a4babd67cb776ea25ce020dc5c441baaf7810f6",
+            [
+              298
+            ]
+          ],
+          [
+            "bf682c5eb59c4f4d679483a34878641bf1c13aa386e7e3dd257bea11ac329f6a",
+            [
+              206
+            ]
+          ],
+          [
+            "c3a5f27aa38010a2eedca8a9acc286e77d88055207aa07ce95b652a6f737c593",
+            [
+              64
+            ]
+          ],
+          [
+            "c9c38d9f0b275ff5c45ceeab0012b1d8428759ccae01fa39b5526c52c2561182",
+            [
+              347
+            ]
+          ],
+          [
+            "d1f92040bc8d6bb06ddb621b761c38f9d8fd82be6b4e8c2933d2ab2be57cc87f",
+            [
+              215
+            ]
+          ],
+          [
+            "ea38dac302bcf5fa358b7a2dffce8980f7cafb6f86b96f7af765e8c8107653df",
+            [
+              220
+            ]
+          ],
+          [
+            "efe1f38b9c3f4310b4d182727e766ff196d326b561eec13949511e7069034757",
+            [
+              221
+            ]
+          ],
+          [
+            "f9e718b89fd4ea3409d90c939f8549317f6f570d1ea6be175e887f22c7a655bc",
+            [
+              351
+            ]
+          ]
+        ]
+      }
+    ],
+    "scripts/test/iso_selftest.py": [
+      {
+        "action": "reference",
+        "folders": [
+          "PROFILE",
+          "APPLICATIONS",
+          "SETTINGS",
+          "USER_LOGS",
+          "LOGS"
+        ],
+        "reason": "Runtime ISO self-test commands and evidence use explicit compatibility paths and the discovered committed profile; they are test protocol data, not a new layout allocation.",
+        "hits": [
+          [
+            "048abe70bdc54e3312080a9056eabfa842d4f91a7221246a9de8b46888c7967d",
+            [
+              368
+            ]
+          ],
+          [
+            "167a3f29e1677dad431739055fb5eaa6bf6d9220969a5ada847d1166dcc473ee",
+            [
+              130
+            ]
+          ],
+          [
+            "225eea296328cb880cabc5bac27bf14ed62535e2f2c480c88c75c0ff6b2ab3b5",
+            [
+              71
+            ]
+          ],
+          [
+            "2b39dcb01c851ee9ade456720bd6714121bf5d3fe1aba0e5a5424327294af7ef",
+            [
+              110
+            ]
+          ],
+          [
+            "309e109513420d54d8d7105fb0252bf28eaf19d32ae29b762d1da0911504103f",
+            [
+              532
+            ]
+          ],
+          [
+            "368f3d0b1c5d9a0efd3808bb4d88950ca4f4b6155a992dd2200a7ba8dc0844b6",
+            [
+              440
+            ]
+          ],
+          [
+            "376fc4b48b2b480adf257d71a799b3be41a37218d985e7bcd3737ad10b99c452",
+            [
+              486
+            ]
+          ],
+          [
+            "3f3200a961a140334836065579a1a38bc54942d09774eaf59236fe0f251c15c9",
+            [
+              364
+            ]
+          ],
+          [
+            "4133afa5452e547a34f99b127249d26b52339da1ce6ece23937df80a80a3f985",
+            [
+              133
+            ]
+          ],
+          [
+            "4ca46ba5e89038b75a813006619d0e3d3057d1a5794f95a982708e3e5ea09058",
+            [
+              444
+            ]
+          ],
+          [
+            "54e661b04a71117a626400d61c2930acba6f09c999c433e8dea6267d21066394",
+            [
+              132
+            ]
+          ],
+          [
+            "5780d8dcb24bcf29a1c0f8f8bcb36e6bfffd2f1de93628059177cb0e19a6a9dd",
+            [
+              111
+            ]
+          ],
+          [
+            "5b0e898f63f4f0d4e50fd2d139dfef993c85d4b051257a17776f7b5af10af353",
+            [
+              500
+            ]
+          ],
+          [
+            "677a9ec9c5230e3fd210285eb1c84c2f117ad12b620295eeb22c7263726c18f4",
+            [
+              129
+            ]
+          ],
+          [
+            "6ab60b478c6fb11d6c9f6795d1a8f3728db70ec468869d34ac134b28fa3600bd",
+            [
+              369
+            ]
+          ],
+          [
+            "6b398fa1261680bf2f0e325774cd68deb3207bb9ca0582b2435febdf8e0e08de",
+            [
+              301
+            ]
+          ],
+          [
+            "6eab6c196bfcf23552a52f0fe13a3d9241430505ddf3f27296e35789a433f613",
+            [
+              431
+            ]
+          ],
+          [
+            "819b9f6af83b6cfb3b26778a0ff30f3c29d35ed294d038805b9a7ffa9b2bbe4f",
+            [
+              231
+            ]
+          ],
+          [
+            "87eb17ae583559c588fdc0aa1bff28f2d8e69b42ef99df035b4d040ae6cc9faa",
+            [
+              186
+            ]
+          ],
+          [
+            "9810178e85bfb16d6789e5cd372a441d803c2c4095c83b72262e70a44a4e4a51",
+            [
+              224
+            ]
+          ],
+          [
+            "a4bbce8046e59ef3950670e4d8c40affe6de55100a11d37eed126cf039703c7b",
+            [
+              373
+            ]
+          ],
+          [
+            "a78225d46d50e0ef14de2753eaa941fb490b7f7fcdda0f07fa39bbf0c58bee8c",
+            [
+              135
+            ]
+          ],
+          [
+            "b689088670089b05c23b72ec33a2b6877ae7c57f4b8a40ecd1c6af602adc9f3c",
+            [
+              184
+            ]
+          ],
+          [
+            "b7ad20c7a82495b6af40283e5fc0c1b5c2c3fc35427f487faa428b02dd03f949",
+            [
+              185
+            ]
+          ],
+          [
+            "b82de689a53f2d5d94f80259a3e085eb0549bb78ac2a3951dfae2eea5837ee31",
+            [
+              193
+            ]
+          ],
+          [
+            "c0204d21ae9befb954ba23b64d09ce3f1ae5aa5e8c6c3f62714fb06affe89ab4",
+            [
+              127
+            ]
+          ],
+          [
+            "d49dd6cb6579450eb00cf8fe8e7079b0ef6ba2b77ee11a3bcc06f05913a2325f",
+            [
+              222
+            ]
+          ],
+          [
+            "f60367acf5523e3123f511efa893bb7f1ce88af43459540ce660bdaa0bdddeee",
+            [
+              533
+            ]
+          ],
+          [
+            "f85e5a699d43d562b43d63e98382a9e7ff6666d0139dd7a69f716e5a44877a7b",
+            [
+              370
+            ]
+          ]
+        ]
+      }
+    ],
+    "apps/desktop/firstboot_games.h": [
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Translation text, source references or startup/desktop vocabulary; no installed pathname or folder allocation is introduced by this lexical hit.",
+        "hits": [
+          [
+            "4b8512b4ec8efd1261a36b9838aac20e0f79f343b944ce99f3f26c89811a8dd4",
+            [
+              1
+            ]
+          ]
+        ]
+      }
+    ],
+    "apps/fatresz/build.py": [
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Host build dependencies, library output paths and source-archive notices; these are not installed pathname lookups.",
+        "hits": [
+          [
+            "772744f4f065aa1bb4bd52998848a6a06dc430635d3d4d08c77f6e379fb6f80f",
+            [
+              40
+            ]
+          ]
+        ]
+      }
+    ],
+    "apps/fatresz/NOTICE": [
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Host build dependencies, library output paths and source-archive notices; these are not installed pathname lookups.",
+        "hits": [
+          [
+            "5871c1f3b4930f44e54cdf35316e4c2ccdb59aee79067a716b78e3633f8ca5eb",
+            [
+              10
+            ]
+          ],
+          [
+            "e511e8ff36ba89318d251d2548522085b80a5084b2ccf0d2c98a7560ba4e2b7d",
+            [
+              11
+            ]
+          ]
+        ]
+      }
+    ],
+    "src/kernel/proc/resize_program.c": [
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Existing separate resize executable lookup supports the canonical system path and its compatibility alias; startup and mounted-file lookup retain their existing contract.",
+        "hits": [
+          [
+            "11ea84590efd08bbe28ad807f819beffcc0b19a8279514a27f4a7ce3d24d0b82",
+            [
+              79
+            ]
+          ],
+          [
+            "aa40b430f3de70b8a92b78d53649dc2f486f6a3ac57f1aec8691249750f19e51",
+            [
+              78
+            ]
+          ],
+          [
+            "b1c252eb241fc8cf9ff3ffa76d2e83451466059fbfa84d464d7b48a702daa593",
+            [
+              108
+            ]
+          ],
+          [
+            "c0b74c6fec1807a1a324a0537cba6536286442867c08f46d3c18f28f90c8238b",
+            [
+              109
+            ]
+          ]
+        ]
+      }
+    ],
+    "src/kernel/fs/storage_resize.c": [
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Existing separate resize executable lookup supports the canonical system path and its compatibility alias; startup and mounted-file lookup retain their existing contract.",
+        "hits": [
+          [
+            "d82466714e164854d51c22d7756c5400642d37a6b2be53e1623c9ab0d5ab80db",
+            [
+              11
+            ]
+          ]
+        ]
+      }
+    ],
+    "src/kernel/fs/fatresize.h": [
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Existing separate resize executable lookup supports the canonical system path and its compatibility alias; startup and mounted-file lookup retain their existing contract.",
+        "hits": [
+          [
+            "16040935ad8396cef4e855fe72df4e18df3eada5e29a09289ee2b47beb2e40c2",
+            [
+              2
+            ]
+          ]
+        ]
+      }
+    ],
+    "config/release-gates.json": [
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Release commands, host VM files, source archives or published payload descriptions; these records do not perform installed folder lookup or grant migration ownership.",
+        "hits": [
+          [
+            "1cc304f3636cfa3b24dfb5f6159300022a8f421800e4c45e06838266a937f2f9",
+            [
+              84
+            ]
+          ],
+          [
+            "2069d1ab98958e071c8f359c2dc27ff88b502fb4cfdae6382ff3a2b0b0dfe986",
+            [
+              271
+            ]
+          ],
+          [
+            "247a8d407819bac820415beb39932ede994b757be1513c80e52688cc391c865a",
+            [
+              161
+            ]
+          ],
+          [
+            "2858dd14e35d017a5229193387bc215fb29d35d99fc4e583f5b71b7292325e0b",
+            [
+              249
+            ]
+          ],
+          [
+            "28fd5b39375f0693b3719f2834a8d5bd3ab929829a87ba850c1fb7283d20ce14",
+            [
+              150
+            ]
+          ],
+          [
+            "329d5f63700d92f5408bc892a029be545190d9436d3bb91ebdbda74715246e18",
+            [
+              128
+            ]
+          ],
+          [
+            "3a00b58f42dd90f856a0bca45092b88bb6ef64d1d7caa244aadd041f467640ec",
+            [
+              336
+            ]
+          ],
+          [
+            "43896a803c8ee9608b9211e2966ec57d1f8c0ead998fac742d6e12ee98677414",
+            [
+              282
+            ]
+          ],
+          [
+            "4a81a9cf7c2cb893919a4a5bbd23a31d542bbb2d9dfb830063f57905b2f5246e",
+            [
+              314
+            ]
+          ],
+          [
+            "5325007a96ee128eb3c6a60bff2150b93a9610d1c52b4687347132566519b387",
+            [
+              73
+            ]
+          ],
+          [
+            "534f1531844dde2bfb3dc1232fb3aa1f81e444df9ac1af5db6a7c99a3cb016a9",
+            [
+              369
+            ]
+          ],
+          [
+            "67754924491929bb2d5b473023e946cf539d283b48390af6a9fc2c2c61afae0e",
+            [
+              39
+            ]
+          ],
+          [
+            "6b1e92fb174d7bd2e86a29057c288e49b9786867580dc650c3797958a285b2e4",
+            [
+              95
+            ]
+          ],
+          [
+            "6f5df8c50ffbdc91210d92471f7a470054fdc6b6d890cdabb91426c315e142cb",
+            [
+              62
+            ]
+          ],
+          [
+            "74dd0888fa9ed9e53fa4be85952803572c417fb7e44bce2117b2f9d5b8aac505",
+            [
+              172
+            ]
+          ],
+          [
+            "7bdbfce1a6abf95598e9ee682d83faf8bb28da06faa90e53a7e10def80340a53",
+            [
+              18
+            ]
+          ],
+          [
+            "7e111d4d64c642922672ddb902211819cbe02dec670d7a3cbc56a4327f4b33e1",
+            [
+              216
+            ]
+          ],
+          [
+            "8aa77b96dc2a07064503ad8e7cfdee3ab94b77088c7fb7cf5b6b996d25379fd0",
+            [
+              303
+            ]
+          ],
+          [
+            "9126220cf7a3b5c74051974309ec03368ea41e1206eb96276853e010d9d56c29",
+            [
+              50
+            ]
+          ],
+          [
+            "9508f864878dca2fd202df802f2b80e7ddab30940a11390c6fb7642e6c86a3a2",
+            [
+              292
+            ]
+          ],
+          [
+            "ab5af69f5b74c9607f97fc953d486da6169a7f8fefdf7137110921aa784554f4",
+            [
+              347
+            ]
+          ],
+          [
+            "abe9ceb08b03026cca78b096750037159559d2f4cc39dda2c6c5dfca8afadf6f",
+            [
+              194
+            ]
+          ],
+          [
+            "b3ff6932123ca72955908c573f46ac844f1df545cb99384f5124764213c481c2",
+            [
+              358
+            ]
+          ],
+          [
+            "b9ca6645dba487a828e6eec045935877739f1326ee66d79b0b9854843fa112cd",
+            [
+              117
+            ]
+          ],
+          [
+            "bb2f2ec011c1ef4db6c8bca03d6d95489b9baa3f06096ec080b5d42ce7d21833",
+            [
+              260
+            ]
+          ],
+          [
+            "bb530eefe925104874a2d84d7aeb2f73865a630a0c41c7fb96eba3a81582b62d",
+            [
+              106
+            ]
+          ],
+          [
+            "bc31702ea60151920db03df2156e15c24f6689dafc0674b49a4e8dd0729109c2",
+            [
+              7
+            ]
+          ],
+          [
+            "c03c5d4c324b9fbe57ef02c8299decb825128486ba09c8dc58c5415b7b63a4ad",
+            [
+              238
+            ]
+          ],
+          [
+            "c6dce138b98dffc80ffec83e5c6a12db9ab082e772288f9a227005e76f7cdee0",
+            [
+              29
+            ]
+          ],
+          [
+            "c7cffd08ca093833d33f15b0ac0314ce23209b0f46c893dc67394e336f03d06c",
+            [
+              325
+            ]
+          ],
+          [
+            "d5fe56041569a5adc140299b754524996f435427d6a7aab1d3ab87dcbfc5331f",
+            [
+              205
+            ]
+          ],
+          [
+            "ec2d9e893a94f5c9dcd7b9340376ba66bb64010ae172084833b87e53e324164b",
+            [
+              227
+            ]
+          ],
+          [
+            "f3b88ce13870a86c2652cc1917f6a5d5a639d9bf67e58bcbdd5757b65ab52f22",
+            [
+              139
+            ]
+          ],
+          [
+            "ff501beee0ae67acb87c0f6c5ba9d3c8e48d7195c4c196e7c8c24104376439c3",
+            [
+              183
+            ]
+          ]
+        ]
+      }
+    ],
+    "scripts/vm/ciukios-virtualbox.sh": [
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Release commands, host VM files, source archives or published payload descriptions; these records do not perform installed folder lookup or grant migration ownership.",
+        "hits": [
+          [
+            "03d47e89d9aed772fc7de2e005d1484cf4cd5f5c4fe23373c516024e3eaf64a3",
+            [
+              32
+            ]
+          ],
+          [
+            "24a602b7ff17645dcd85739577465522fd660636d2d53638eee0b703956d2cf1",
+            [
+              34
+            ]
+          ]
+        ]
+      }
+    ],
+    "scripts/source_closure.py": [
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Release commands, host VM files, source archives or published payload descriptions; these records do not perform installed folder lookup or grant migration ownership.",
+        "hits": [
+          [
+            "84696c56d6267de43d156ea89bae3c11f81c92a851fdca709be55b943b0a0a03",
+            [
+              301
+            ]
+          ],
+          [
+            "f1f836dbfae396b8235a0e395682c31af9d4000783b8f5ec3efc012cc41b1feb",
+            [
+              549
+            ]
+          ]
+        ]
+      }
+    ],
+    "scripts/release_signing.py": [
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Release commands, host VM files, source archives or published payload descriptions; these records do not perform installed folder lookup or grant migration ownership.",
+        "hits": [
+          [
+            "aa97aa9c1ef6bf3b03193086ecebd17e5aaa540387030d0ccdc547cebc3e94a4",
+            [
+              99
+            ]
+          ],
+          [
+            "dbe294b872f33d4301f439426d104e2c1700291c1d327317a9020a4daf796af5",
+            [
+              88
+            ]
+          ]
+        ]
+      }
+    ],
+    "scripts/release_gates.py": [
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Release commands, host VM files, source archives or published payload descriptions; these records do not perform installed folder lookup or grant migration ownership.",
+        "hits": [
+          [
+            "2a145bde686ffd23e62475278d89c6d769b04c1f262c75d2cc76bbac8ed4032e",
+            [
+              134
+            ]
+          ],
+          [
+            "4233ac5078ab20f43cc28ac8f305fce31cb2b3c3c284779f2eb6938c9828a3f1",
+            [
+              63
+            ]
+          ],
+          [
+            "6b66d6766f732771521800ebd9619adb749ae99d6a536ab1f4d4df36759bc640",
+            [
+              135
+            ]
+          ],
+          [
+            "7784c8558b2574811af7096eb05d417540b80a7aad898122a59d50488a9cc2a4",
+            [
+              137
+            ]
+          ],
+          [
+            "8805e07d959151762537d6b3ab6d5c53c8cc00d0e11b7f6750ffb884569315d1",
+            [
+              138
+            ]
+          ],
+          [
+            "98b869d80db01f376f8ab8a3b1f670554da12c79bebfb13b2d5629eb8d84be13",
+            [
+              133
+            ]
+          ],
+          [
+            "a818626bc3f40ff278626722bb7bc5fcc3c4848c117eedaaa1ef6695eca8a2ef",
+            [
+              136
+            ]
+          ]
+        ]
+      }
+    ],
+    "apps/desktop/test_program.h": [
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Explicit private suite-helper paths and canonical name resolution; no Programs entries or shortcut groups.",
+        "hits": [
+          [
+            "1b51437e3ced98655bf0fef03aecd03edb9404ecfa26c18bf80069e889d5023e",
+            [
+              9
+            ]
+          ],
+          [
+            "5dc4f6f3435170c3c7c8437514a1478655631f58720df6a200dba723c0565182",
+            [
+              11
+            ]
+          ],
+          [
+            "e495b21e7cfd394787b468e30a59b3f277cc7cec3c63abd22ad66a702eeed31b",
+            [
+              10
+            ]
+          ]
+        ]
+      },
+      {"action": "retain", "folders": ["SYSTEM"], "reason": "fx-isoclean Round 2: the installed graphics area self-tests launch gfxdemo by its preserved bare name under protected System/tests; no user application placement or shortcut.", "hits": [["c394092212a3187e4d5cd014df9e911db35b83dd079197c2e9389dda61eab9d0", [9]]]}
+    ],
     "apps/hwreport/report_destination.h": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Report destination URL (ciukios.com), not an installed path.", "hits": [
-         ["86d88d5c14e3c577af13514e463dde66b321731f107dd9ade5969b33a4078391", [8]]
-       ]}
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Report destination URL, not an installed namespace path.",
+        "hits": [
+          [
+            "5d9fe277f1ae85ead19211c0f18a344fd231b4bc30035bdee6d54722ef81008a",
+            [
+              8
+            ]
+          ]
+        ]
+      }
     ],
     "scripts/report_destination.py": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -573,7 +1401,6 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["856aa33e109b16352eb45abbff645ded643173f2af1e583b44dc3e5bb7e1e8d9", [2282]],
          ["27612fd8c2a8753e8377e5360a9ce3b69f52cc9bfd072713279442ea4a51a55b", [4859]],
          ["fbd1724804105bf4be8f51c03318affc2b2969a7073dab5967665f64ef029139", [4858]]
        ]},
@@ -596,7 +1423,22 @@
          ["a8f350a35a7ffed45b62e4a4d139cd72921598cb441be017220bc849832ab389", [1864]],
          ["c6a873bb784189e36917ddcc5a582b82324bc97f89ce179c623d35a64cf7a9d9", [1715]],
          ["dbc99d36e1f05d2c10b69b31fe72703e2910157db7937ea345c1a5ffe0198b0a", [1840]]
-       ]}
+       ]},
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Translation text, source references or startup/desktop vocabulary; no installed pathname or folder allocation is introduced by this lexical hit.",
+        "hits": [
+          [
+            "c8f575722d7726e8f339fd427e6fe76b045356d7d64738f1891d2fc27816bc8c",
+            [
+              2282
+            ]
+          ]
+        ]
+      }
     ],
     "apps/accessories/quickview.h": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -1585,11 +2427,44 @@
          ["1d6ab36206cab4044414ab6def90c52568ac28dd436a7b850804fdcdb09b25de", [28]],
          ["1ebf0fda902c492ed9302c9bef4901c2fb9764a655eb0c880c3f259d72ead910", [97]],
          ["468dac8a50d8db3782783a4249bbf22631eae915ca388c2313e784d307024f03", [22]],
-         ["935c0f9cd5cefb271e6e6203fa6ae08d79dcf1383473a9a15a65784ad1ff597e", [29]],
          ["a337e0a33ed8fe85e51e8e4cf49a8a102135212c5d5b714af20497c9ae020094", [81]],
          ["c3a56290d05a0a702f509402c0700b5ea7b70873f4902841226ffc19beeea7e7", [31]],
          ["1e1ad4da23f89ade22d29e01c56e921698f352c850d370373fdc8ad38d32aaf8", [73]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "10fa4a11af1bbbb59da76d9c49931f4ac882bcd8e4f42547946eb9ed8bb44621",
+            [
+              37
+            ]
+          ],
+          [
+            "313b16772adba701546b292f64b5cd6265501f29e0aa5e9bf7cb5b5a6064dac6",
+            [
+              33
+            ]
+          ],
+          [
+            "a028508d308dc953b25f6ee4df39a99748ee58f205418fbd158a0380fd4601d2",
+            [
+              29
+            ]
+          ],
+          [
+            "d55f56b5c225c82f63684b72bd45c58146ded48cf5f23ae77d406377e64fb7b6",
+            [
+              34
+            ]
+          ]
+        ]
+      }
     ],
     "apps/ciukide/app.c": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
@@ -3589,7 +4464,6 @@
          ["a75358694cf974a8155c3a74172e80749ae2d458a8e204e6b83af870c42d2236", [293]],
          ["aad4c9a798837acd657056cfbe526c7d4485b8f654ff3adfef55463b2d397214", [82]],
          ["ab1c536c188b9af0a2f44cfd07b59e0651513dbf4902058ab0cb2923638fd851", [332]],
-         ["b47244be0a26cbe5934f58cace8048c45cb4e775e123dcae6b31da725301ffad", [100]],
          ["b8078c433c0f99cdda4a3f67fa46cf4e84a8c91129dc4939c3826c3bcb12fa23", [439]],
          ["bd38b61da0a22e0b451458a63c19315aa959fff03b40109e54e2de813e5a48c9", [195]],
          ["bf65d8093cdc9d06715afa5baf44f58d8594421f5b0ab82ddbc16a32aee20d52", [16]],
@@ -3639,7 +4513,23 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-upd13d Round 3: reviewed exact line; desktop/PCI command/startup API, UI copy, diagnostic text or explanatory settings comment; no installed-path operation.", "hits": [
          ["9de44bbb8b59724487b30626a05320f65176e43c7bf2e74b5378008009ae074d", [83]]
-       ]}
+       ]},
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Host build dependencies, library output paths and source-archive notices; these are not installed pathname lookups.",
+        "hits": [
+          [
+            "a482409a0d47f2bd829cadaafc3c288f4e64aa7754f3a88840082ac9515530bd",
+            [
+              100
+            ]
+          ]
+        ]
+      }
     ],
     "apps/desktop/builtin_link.h": [
       {"action": "move", "folders": ["USER_SETTINGS", "SETTINGS"],
@@ -3716,8 +4606,7 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["0c5a6c8b2652ded15865b61a94cf7d7d5e13f28c9a366a7cd0cabd10cc590848", [5418, 5427]],
          ["7fbd39d2b69ed69ec6b0bd10d7640db408c7235c1e1b7806d864a0aad3fa9706", [5159]],
-         ["ba2d015ace8af4bd63bba77dfe2accf3147fe8503d6caaaf119e4f92b7cf452c", [3608]],
-         ["d486077c8f81e93b1a826b6322eb6e51f8f6051ee2f731de74a9d5fc65cfdf6f", [4326]]
+         ["ba2d015ace8af4bd63bba77dfe2accf3147fe8503d6caaaf119e4f92b7cf452c", [3608]]
        ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -4382,7 +5271,23 @@
          ["f050075d4b61981e8176c052822e889dea02b1f2c0c1459bb3170f18e2efce8c", [514]],
          ["e063c70e2a67931a7a4308de9fd6a6b58589d718d7aadc17f6a0a3e8b2a2236b", [569]],
          ["a0cea6aca425236c16f9de1f19124e8e4f6d2509f99dd411de0c8794fa144425", [582]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "d9b177acfb4ee25214f12a307020d842e5c34abddfb7e0fd2c154ced066abf6e",
+            [
+              4725
+            ]
+          ]
+        ]
+      }
     ],
     "apps/desktop/clipboard.c": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -5432,9 +6337,7 @@
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["086026c0ec979e5ba3e8fdcf9d93112ab51371bb041a7f9a99a177c3670844c7", [3426]],
          ["1824a966979dcd200af6d275cc4e3434a8a3a0149b00d40c9de9740c61177b85", [6019]],
-         ["1a61a8646618a35c025a024d2161421fd82ed429fe754fd0644e20b6c51c65b9", [562]],
          ["403d58d511187fdb607cf57883dc1be3cea265825112a6298e15ec10f3669437", [577]],
          ["45484419342a701a84eb08ebbea4c90fb42a7d1b9debb6f4eb8b8acbd4d3454b", [1340]],
          ["707ad17750cdf4612c0beb8a2968f045b7564a296b196bd64f330715eb8f8fd6", [1327]],
@@ -6091,7 +6994,39 @@
        "reason": "fx-upd13d Round 3: reviewed exact line; desktop/PCI command/startup API, UI copy, diagnostic text or explanatory settings comment; no installed-path operation.", "hits": [
          ["0e6de0725ca30569b6d723978bcb3a6c648893211b1c5c52add79f0da4067187", [3580]],
          ["0b48cbbb4e9b70197db1c0949fe5d9d3a3370a3df5cc76056dfc4452a29fd404", [3581]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "da00d520c559624cd480ee8792fff873b8dec3296852c96cbff3db22e1c7163f",
+            [
+              573
+            ]
+          ]
+        ]
+      },
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "Run resolves an explicit protected test-helper path or a Programs name into the existing internal launch inventory; neither creates a shortcut.",
+        "hits": [
+          [
+            "379a95543eda1b3473d32718a64cae22b199a7c66b5868c870069fa1d2400d26",
+            [
+              3770
+            ]
+          ]
+        ]
+      }
     ],
     "apps/desktop/desktop.h": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
@@ -6823,18 +7758,38 @@
     "apps/desktop/firstboot_games.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["2a57bcb84e4c6f5eb25f7675afb6841e24ac866aebfc4462c5321fdc75dfb3d0", [33]],
          ["2df9c58cf30438bae72c11287cd97993a999d66dccf2c630227790c1bab94d34", [18]],
          ["5485d877324b4e0879959aff9aeaab3bffa32197e6c4c90ecb9a33b1bb54dae7", [27]],
          ["b2ae4e099d8ddb41b56c532ecfcc209ea0b8eb5dcf8628f75833b694d444de89", [32]],
          ["d9d137fdb48bc4da07390c5c898d6ae57e44d26fc7df9b3a53de16719245859b", [20]],
          ["d93243c5f33f6bffb8c78c54477494377d14f3ab0724ac0c8cf07872de907d4a", [28]]
-       ]}
+       ]},
+      {
+        "action": "view",
+        "folders": [
+          "REGISTRY",
+          "PUBLIC"
+        ],
+        "reason": "Existing first-boot registration writes through the registry compatibility path and records the Games image path; preserve the current committed-layout lookup.",
+        "hits": [
+          [
+            "1180a05c54374e0081b567840c9b3029591b0c304503876f3685d40037f886c8",
+            [
+              14
+            ]
+          ],
+          [
+            "805a78f330367b6a3e276dd0d1efa0463dffe1295a6104c9f2b0bd3fac0e6cf4",
+            [
+              45
+            ]
+          ]
+        ]
+      }
     ],
     "apps/desktop/firstboot_native.c": [
       {"action": "move", "folders": ["REGISTRY"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["093fefa64d7189d6b671460bdb349807607de223181061e2d11f5631f2a5d144", [131]],
          ["eacf650eb54d386cd73008d8543135b77749a3c9b408d8ce26a273532a86a67a", [79]]
        ]},
       {"action": "move", "folders": ["SETTINGS"],
@@ -6856,7 +7811,23 @@
          ["9c1be1baee49da27339af116d301e1678191636f4406e41daec60e5cd8b6c7f7", [118]],
          ["c342ab440303b00a6de335c5d36b976274e5297215608313b37e424462e0ec65", [80]],
          ["c351297a2b1e8c2e08553d45fce60343f1d01d8ffc24a9a1c121f13575610ba1", [172]]
-       ]}
+       ]},
+      {
+        "action": "view",
+        "folders": [
+          "REGISTRY",
+          "PUBLIC"
+        ],
+        "reason": "Existing first-boot registration writes through the registry compatibility path and records the Games image path; preserve the current committed-layout lookup.",
+        "hits": [
+          [
+            "aae6d4ab2293e87dfe7f599ef6109368b89de7f5bdea3bd5ef7b4cf7cb3e8e79",
+            [
+              143
+            ]
+          ]
+        ]
+      }
     ],
     "apps/desktop/folder.c": [
       {"action": "move", "folders": ["DESKTOP", "COMMON_DESKTOP"],
@@ -7854,7 +8825,7 @@
          ["021485069c743212013ed1e18a0358b82f65faa72144d00db4cdde41022d8d88", [3921, 3925, 3929, 3933, 3937, 3941, 3945, 3949, 3954, 3958, 3962, 3966, 3970, 3974, 3978, 3982, 3986, 3990, 3994, 3998, 4002, 4006, 4010, 4014, 4018, 4022, 4026, 4030]],
          ["06837f9f323a51cb6cdc877e93cc189e70ae2c0b35086b0635e8856b82cb4385", [4223, 4227, 4231, 4235, 4239, 4243, 4247, 4251, 4255, 4259, 4263, 4267, 4271, 4275, 4279, 4283]],
          ["069602a7fedeb9287fde2ca4e0f19ac8265111a74e1f45a42bc141b2e4ea5997", [347]],
-         ["07f8a72fc0a06a8106a4b9c00acea64624508ef29e567a7fa6c37666992a8074", [1132]],
+         ["07f8a72fc0a06a8106a4b9c00acea64624508ef29e567a7fa6c37666992a8074", [1132, 1136, 1141, 1146, 1151, 1156]],
          ["0a368b492a6855f30ce90ab5db589a44ddfd3c31b9dc55fe9cb936b7bfae4ade", [819]],
          ["0b960847caad3f8d01e8b4f2981905cb286a9f3e040ab4a127779d5462d1ba0d", [1137, 1141, 1145, 1149, 1153, 1157, 1162, 1166, 1170, 1174, 1178, 1182, 1190]],
          ["0c008798ff8831af0d6e5996b35d06bb944e49393b46a2fba886464c2bc7362c", [99]],
@@ -7922,7 +8893,7 @@
          ["769ee5c7b813d593d78f1995c93613c60b3a0d9670ccad9abb303abe0041dad6", [904]],
          ["79c20e71b34045bd01fecd33357e0e184e097d837fed2a2895dacd25bb71358d", [3656]],
          ["7cdae3265384b755fd1d8ba9b52a7edd6a75d0ffcfd8476734e4c4e083b85986", [2336]],
-         ["7d6b6e921dcc003214655a044e14161a60e62a90f6bcbf63b3b43b089f7afe1a", [2285, 2289, 2293, 2297, 2301, 2305, 2309, 2313, 2318, 2327, 2331, 2335, 2339, 2343, 2348, 2353, 2358, 2362, 2367, 2371]],
+         ["7d6b6e921dcc003214655a044e14161a60e62a90f6bcbf63b3b43b089f7afe1a", [2308, 2312, 2316, 2320, 2324, 2328, 2332, 2336, 2341, 2350, 2354, 2358, 2362, 2366, 2370, 2374, 2379, 2384, 2389, 2393, 2398, 2402]],
          ["7f484859c66afd3857e4eb6e782707151c1f44a3784a66bb500fc04afd2a5f08", [4050, 4054, 4102]],
          ["7f4e226f6f2b59daaa8b0533438edb84673b48b840e5bcea8d645abac072acbf", [3653]],
          ["819cb056feccca4deed195b8fc42f21901d33f40f636648824d5b34b76707210", [2380, 2384, 2388]],
@@ -8040,7 +9011,22 @@
          ["10e264f48a9eadac9ee16c98f073f8f1c539854b4ece90b68fdd8514d218125a", [1437]],
          ["9d13c355a6187762971463b77a7d2ed69ad1199f7cc410fdae66977f1e6a1bbd", [4132, 4137, 4141, 4145, 4149, 4153, 4157, 4161, 4165, 4489]],
          ["38de65e61b804a41d1a7ebd50c66bbaf1f7c5b19e7dd04f990d3422da1b96812", [4142]]
-       ]}
+       ]},
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Translation text, source references or startup/desktop vocabulary; no installed pathname or folder allocation is introduced by this lexical hit.",
+        "hits": [
+          [
+            "d82b2d5ab366bee3d8beb5c66003f40d260c1e6638bdc531df0519b170fa8348",
+            [
+              2359
+            ]
+          ]
+        ]
+      }
     ],
     "apps/desktop/pointer_position.h": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -8506,7 +9492,22 @@
          ["d18bcd65c5c6422fcd3e7cc25d298a07bf9d88ea18fd3518d03794b11d8ecea5", [178]],
          ["d3d7774c0342387d9f1767c6b4d24c1e85661be0558cea01523dbc75ccaa439c", [51]],
          ["dae0975a63d77bda5206398932a816263c3b74f76a293376cc440887e223ecb8", [198]]
-       ]}
+       ]},
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Translation text, source references or startup/desktop vocabulary; no installed pathname or folder allocation is introduced by this lexical hit.",
+        "hits": [
+          [
+            "3675b2167f0dc87ab7da0b6e252e9053fc9721ec32b980a33c355e267642e169",
+            [
+              86
+            ]
+          ]
+        ]
+      }
     ],
     "apps/desktop/recovery_view.c": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -9724,7 +10725,7 @@
          ["421b1b1a182a7ca34a5153a6dfdc903ab567db725321c7221ef8508ba4a80772", [9232]],
          ["63499eea730b0cb98b8ce1bee35a5c56a2821afe7cfd26355859a84b3694f14c", [978]],
          ["80dca4ffe9eb449d79d1537fb4f2f222c87faee54861ad524e0b0cd9f80a42ed", [955]],
-         ["83b8abe3c4e09dee281feae7708593f10d25df03e740bdda04c1220e0cf5e68f", [542]],
+         ["1d282f83d2e4a808ce74f61bda4611a32461b8731531dcbbb549e76542048b07", [541]],
          ["88c24ece4f219c3cbcd28571544dcd97636a6f569b800a95b81195b7b844bf54", [9198]],
          ["8c15dfca9ff98fbc879f68b8f83776c69a10acadec10ec7501f076485c404796", [1923]],
          ["933cadc10f8e706476d73a500635e9eaa6e2db5440aa67301be9713978710390", [1656]],
@@ -14024,13 +15025,28 @@
     "apps/lua/README.md": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
-         ["57c0f2ff6df780aab6bf0f2a23a407f3326a104136e98c7580458c181a4db509", [43]],
          ["b9f48f67d3a78fb07448ee8353821fc7635b0da4241f712e65f276129b3a9021", [44]],
          ["c0245055271c10c5c307953046f85f10e80cf2d70beeab599c7fff71ac2b91f5", [58]],
          ["d96625893e4afdb6ae1fcd15cfd7d3743245d5a7dae365eb04064fc30c4857ed", [45]],
          ["dabd13445fcb658a702bee128a7c38afbed732d7d700b2c17a05b4103565d7d3", [28]],
          ["df5be481719b85fda4d0405e8a506fd1cba9f8039097ea0b1b32d7ea39d7a7fd", [57]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "8f4385367f3c2f831f3d87c9fcdfdbae56c1cc71293da9b37aca2c58e1862bbb",
+            [
+              43
+            ]
+          ]
+        ]
+      }
     ],
     "apps/lua/build_lua.py": [
       {"action": "move", "folders": ["PROFILE"],
@@ -14874,14 +15890,52 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["7b53696c86e42c6430ad4c1aa902b83d51a858ab2379a79b68a2ca4716e2a3e8", [90]],
          ["a5111e77dfa09791d96a2a6763dbe0a2500ce0fd46f89f8711dff3cc76782625", [92]],
-         ["d23a0174d897d23fd6fef1193123cb832ccfe2ca87f297f6fe11ebd9e0b4b1f8", [20]],
-         ["da8c3495f85026085dbeab64f156728085a9acda7576e92bf8ceb9d5f9f9d846", [80]],
-         ["e8d9b24ff486685c47bec25716453034c8f3764fdc460737f4263c6c12b3f956", [38]]
+         ["d23a0174d897d23fd6fef1193123cb832ccfe2ca87f297f6fe11ebd9e0b4b1f8", [20]]
        ]},
       {"action": "reference", "folders": ["DESKTOP"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["3167dbfef08cba5e1d2ddfa2b914f370737278838d7499ca1c935cd87962ea89", [27]]
-       ]}
+       ]},
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Host build dependencies, library output paths and source-archive notices; these are not installed pathname lookups.",
+        "hits": [
+          [
+            "076e7382a0b2fc56fc3b8fe81d6a52d27f2bb436bfc21ccbcb86bc97b8a48417",
+            [
+              43
+            ]
+          ],
+          [
+            "72232e8f26b0674f9381e9da54239c9a9b2254a9ca557517d3b585ed050a6d03",
+            [
+              45
+            ]
+          ],
+          [
+            "afac2a0dc310f2b8099f020e1418b224355a5bbad49c20b925fe225c85ed5366",
+            [
+              87
+            ]
+          ],
+          [
+            "c3510161c4633b02600eed4b0d77e3cc6657351f14d98afcf8d3268c9abb0c8a",
+            [
+              88
+            ]
+          ],
+          [
+            "ccf837b057805e760dc14c9c26c9113642e9c395730f78c515be45ffe3157ba8",
+            [
+              89
+            ]
+          ]
+        ]
+      }
     ],
     "apps/setup/catalog.c": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -16012,7 +17066,6 @@
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["4f3563a6a580d7bedfe159eff66975ac2128397f6136dabf698daddec516140a", [114]],
-         ["8e0b3fe552034ddeecab9a1c2dd8078919bbf8b802282773ed9c9fb25822c940", [1]],
          ["a5855fbb879421ba27c5821252a99b4fd42e00fdb1e0815189523a0aef8328c9", [141]],
          ["e97039e9dbc1b720cd127b989484f86f7e4da5c31d2f8ec7da3cdf6c2d83f3cd", [140]]
        ]},
@@ -16041,7 +17094,23 @@
       {"action": "move", "folders": ["SYSBCKUP"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["29a3a77421cfd2f191879df1086eeede15824f94d54fd20e5b92f4dbdb9246c8", [186]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "cde10ddbee66988bf5ebfacb28bb10a405acd51e2562b58d9bcd090899ee5f40",
+            [
+              1
+            ]
+          ]
+        ]
+      }
     ],
     "apps/systools/sectest_model.c": [
       {"action": "move", "folders": ["SECURITY", "SYSBCKUP"],
@@ -16058,15 +17127,27 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["4b3e78b12f78b2a881b3bf998dd14ad9e6a481293bcda1167e3da24b0b77a341", [58]]
        ]},
-      {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["4c06c67ee917865aa12c1a1061963888430e8daa93831e2d7e84cac844407365", [1]]
-       ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["0d49b8b79027f124410477bfbc16a1897ccd31a7e885a37c7903fa80f3394425", [45]],
          ["347cfa8b1f2b36b3eb1358d7de300f59aa52ba8d0d042a075f7ea032423032a9", [44]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "3d7dd12240228e9205e4c60ec91acd1dca18d832a644636143e57d9332a2a4a6",
+            [
+              1
+            ]
+          ]
+        ]
+      }
     ],
     "apps/systools/sectest_profile.h": [
       {"action": "move", "folders": ["USERS", "PROFILE"],
@@ -16553,7 +17634,23 @@
          ["74f7a14bd2ecde220fc11532c6bccc664de4f8d84cc7c9aad8b2e709e2672edc", [271]],
          ["bc4ed0c9f3efe45ff8ae09a609efa8377794c849711e9687525aa7e8323449f7", [276]],
          ["7951614045c1ae7d94aec3fb498ba2c42cbf9d01772a81abeeaea0086a366f18", [289]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "9d30399c2d5ec2308235d85da02c24086e478d70a050f02f4d156f989768142b",
+            [
+              3
+            ]
+          ]
+        ]
+      }
     ],
     "apps/terminal/console.c": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -16674,10 +17771,6 @@
        ]}
     ],
     "apps/terminal/native_commands.c": [
-      {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["8fc9030d204489a47345fc86bdf82d26215e26a81f4d311fd4903800ea2492d0", [112]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["00f36f8b8abbebb955def9ed066831717c91ae6676146b7a09d6d9a7e9fffff6", [26]],
@@ -16698,7 +17791,29 @@
          ["e84797f248509fb53d6ad1b0d19fbba3d97fc23a29d4090f8f23afaa4b4a876e", [9]],
          ["ebdf4ebd42f83828597bc61b31d205afb710bec842542eb02ff2278fe867b4db", [130]],
          ["ecad71c0745a770cfbde790c416a6d171aa3355e757ce09ebf317cf88d85726e", [160]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "48df3376ea665628e949555a69c8a71af0822e9f7e779e8916b7d6c40583eb11",
+            [
+              115
+            ]
+          ],
+          [
+            "9d30399c2d5ec2308235d85da02c24086e478d70a050f02f4d156f989768142b",
+            [
+              9
+            ]
+          ]
+        ]
+      }
     ],
     "apps/terminal/nettime.c": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -18871,25 +19986,21 @@
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["05ab3c8908c95e8eab6177edd8e088c9956efc62d524bb4771add6c237c623af", [212]],
          ["1b24312e9b5760a35043df6f853d0a7c9894c1347b261bb917de62520f491073", [224]],
          ["244358b3176b05bf77355bac7f51b20061dd4512707b4ecbb713b6c5984d2c14", [277]],
          ["2af38cf143638232d28d861d193039f83fbb8d16739fde1939b1ac85763f4dd1", [182]],
          ["419d90da5d2203be5e32920747116b56fa0d4f6811caddb8e1081b07d26edc30", [192]],
-         ["42d24543d8eeabbe96b04b00fc4190521393fdb6d3e3f12f0d1d46629ddb8bd5", [225]],
          ["4bae26af3f3401cfbac0e1ee52c42823418037b53035b22e1cd39dc127de17e6", [213]],
          ["4c4b623f9a45c1022c22880fa130303d7cebf922773c7fd2f3dcdbb3e3e1112f", [223]],
          ["788c978a25a65614c29d51c6fb5dd200f4def19b64921f08eb0a2211c55c671f", [194]],
          ["82c740d44ae2e61886376a27b3c8eda81c609961d76b861b6f50bbbbcec3f480", [180]],
          ["885f25f1dbf4321eecf3724eea6da35d9906b021ea4bbdf0caffc332a54fad3e", [181]],
-         ["8e49cb680b7abde8d4e523944933d1cfba47cf8291d7dc3335ef0965e0a90600", [226]],
          ["b203b324d0bb8b5ac3836ff9843aa85597c78849de8c8e08576dd784cb04223f", [191]],
          ["c0264b4e109d70118f8ebcacce24780f20122cbba6583e2f24f5dc2439d0c9ae", [179]],
          ["cfe5437cd04cc7a5c5215adb49c99774ac4546551f4c74deb528666aaf5535f2", [222]],
          ["db569abba0f6904276186b515c3e9680321f243127095c49d4cd96580b26cedf", [193]],
          ["e6c6ae76188845bfebc5017893e7c4dbda21b65b96772d82bb0913f54aabbe3f", [202]],
-         ["e8aa7f3f74ddebc5fb9e5b501576197deab076a2c2f2d8c47e1671e292704009", [190]],
-         ["fc4a25f5ad43c8463f971fdf16410d417f3b6873121c1d995500d2b3c1804e5d", [211]]
+         ["e8aa7f3f74ddebc5fb9e5b501576197deab076a2c2f2d8c47e1671e292704009", [190]]
        ]},
       {"action": "move", "folders": ["DOS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -18927,7 +20038,6 @@
          ["704cabd8bf8bb55e336bcd5808d392ca70f93203ec9ce89981a142df756d07c7", [137]],
          ["71e75acb218de2534c5feb69eb368334459468c9c9e17ce90adcd6aedb4eae53", [145]],
          ["7d027fe87a4cfe3763032739e07a0585a9368ddbb6f7a69f4db49cf79b41829b", [92]],
-         ["7e75a93897762e91954ef1f12c489f7e079f1a01ce59de283d3d3ea47b21db51", [89]],
          ["b896ce6c0e34b4be3ebac1f09aab4bcd8b7833dfbbe04cc61863f14359817e98", [133]],
          ["e877aba9adc451e2c70366a820f2db19580f12386a42c77abf1505cc2f7c987d", [149]],
          ["eb26ccb06af0b61ea59406445cb6297d789f98f319b678721c7e5d021652c917", [227]],
@@ -18947,20 +20057,14 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["464e0145745c514200e16c2c7931ff63d4fa053830f022e8498d8bdb09582c72", [71]],
          ["08604460a4b5452a525411aec76f20c3cb266e997110ff463cc33bfcbc250560", [100]],
-         ["1147eb3b7bc8dd0fc14439c3833f299b1d5a82e5b00ba76d7b9a0f6307cfaf64", [155]],
          ["18c10e365c80ebf9c64985509de3fc9f0eaaf7514a71325c5405af8f81e7ec2f", [231]],
          ["7be499340f54b7076f671ab86cdcc0aa4917d996a487423d3ced9cbef61c6f7c", [38]],
-         ["7e8ae3ccd76bd3a9267af01e3bd4495de9b5abb80c6e65055d72c6878d503bb9", [88]],
          ["d167e5207b2b0b018368c11fb315536ace11df3263a98d38de16add8988918ea", [307]],
          ["f539883baa8427bea9af654503ed6ad51a9533a4361d9a5489c52386f779a1d5", [306]]
        ]},
       {"action": "view", "folders": ["COMMANDS", "COMPAT_COMMAND"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["c0242a9096bfae87a14cd88acebff4ab8b95550b91a06bb4d4c636c4b49ec532", [267]]
-       ]},
-      {"action": "view", "folders": ["COMMANDS", "COMPAT_COMMAND", "WIN16", "WIN32"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["4b5966ed2ca5124c3246c4b6061f9a1bdff936f7e90151888aedb18be6324b86", [14]]
        ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -18989,10 +20093,6 @@
          ["1fc0c07262cd21748eb156d61bd27f3799a93a06b9a95ca70b486e0496c53d73", [73]],
          ["75cf80ddf4eed28c70e4cb621aa7bb17deb5cd99495ffc0c8b9ee8006d48d1eb", [69]],
          ["5c40e326a112f5cd2bb2e09c6d935316e57a5bb9482d105dd955ae60703e3d96", [52]]
-       ]},
-      {"action": "move", "folders": ["APPLICATIONS", "ASSETS", "COMMANDS", "COMMON_DOCUMENTS", "COMPAT_COMMAND", "HARDWARE", "LOCALE", "MODULES", "PROGRAM_FILES", "REGISTRY", "SECURITY", "SERVICES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["7f239a1f1fdcb543d98c85380387cb149743b87b57bfde06b796e606dfdece09", [90]]
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS", "COMPAT_SYSTEM", "PROGRAM_FILES"],
        "reason": "fx-u13stockapps: component-owned compatibility launchers at their published executable paths.", "hits": [
@@ -19035,7 +20135,47 @@
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
          ["f87da691008b7db1354988767ac41c68a45a18d12a6d0dbf3251320f63090543", [272]],
          ["c4f388c97ab952cefd04e257a5e866092b84689801251daa3dd5f5b3265f08dc", [265]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "144f5f49e541008dbf91ce16e415c90f4e6c9af23a1aa93ebafb1c6bfddbb278",
+            [
+              261
+            ]
+          ],
+          [
+            "7e2ebcd5216fd1a9504740486f18fbdb09c00f823ca7fe59435a668df2dd4b80",
+            [
+              25
+            ]
+          ],
+          [
+            "7f81ca4ccb38d077c093a310c87a9a6a6d00a6d332cc7bb05d26bd3b27239eaf",
+            [
+              195
+            ]
+          ],
+          [
+            "a57a330640a082679136da536bbe4bcb8bc288136e14e631094b30ff87018bda",
+            [
+              194
+            ]
+          ],
+          [
+            "dc32894ce9625e0abbea49298d1017f1e4127656b2c974ad821c16f5afe9bb4e",
+            [
+              193
+            ]
+          ]
+        ]
+      }
     ],
     "config/dos-titles.json": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -19174,7 +20314,35 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
          ["f4af35a34a95349b778b46a09ffe2556416b0d798cd0f512b6915435d5568789", [129]]
-       ]}
+       ]},
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Release commands, host VM files, source archives or published payload descriptions; these records do not perform installed folder lookup or grant migration ownership.",
+        "hits": [
+          [
+            "27a2c9e1fbeebb7bb2dd4ae74b69b1114408e7fde159cf7a27cdb2bbd80238db",
+            [
+              202
+            ]
+          ],
+          [
+            "84f8a87933ac1d5b18ff7a6f50daca262f5ee4a7e871fbe2c6f24018aaf14e63",
+            [
+              129
+            ]
+          ],
+          [
+            "ee820e4ea4084cd082de161baa59ed1d07d43cca19d21d7715823dfb45906815",
+            [
+              5
+            ]
+          ]
+        ]
+      }
     ],
     "config/vm-window/README.TXT": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -19445,9 +20613,7 @@
          ["a2988698def58a287aeede2e331754e203c39c8146fb4bcbe5a63c9238001b64", [959]],
          ["ac95ecdd7ecc2d1193579d133d8aefd32947893d916a894e42b8ff5608cdf080", [918]],
          ["bfbb7efb83f6e0a74529d1f95b211c7e6b1a3f1d4db7dd8361471ebda4f278a4", [894]],
-         ["ceb1fb74cf9e752b260a62bf542d2b09a22c0ec75452f1f3da2d1fec6ebf0c93", [997]],
          ["d03a73bfb49e7cf8d86c906b96fe6187cca76ec367dae78a094266cae31de42c", [439]],
-         ["d87eb93dd0d4d698e19d52da9e5c139866a61160db6dc4047701c90f2c3d374f", [928]],
          ["dd564af5e54e3ff4ba8713abd6d29fc742af36abc9614cde9fad61f326343e98", [447]],
          ["eefad021be546907477580be9d02eedc6dc3f1351bf321a8a03b31b8179b68a8", [294]],
          ["fb72eda6322f0130b62b7f7f534f20d242cf359fe3b2d4d5126bf0ec7791e81c", [963]]
@@ -19459,7 +20625,29 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Host build/output pathname, not an installed namespace operation.", "hits": [
          ["def098a7896311a9f58b2f446f3285a855dee74b192492c7d42e15357a7dafe2", [1080]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Existing CD source/archive placement and release metadata under the system root; preserve the build-map projection.",
+        "hits": [
+          [
+            "22a934749b97701f84431338e6951c8ee2207dd07cdbd41bc907a53b7718c5cf",
+            [
+              1077
+            ]
+          ],
+          [
+            "c4d1b28be0851a92710db0800157620e89867c237ef9673be89ed5993d78a73d",
+            [
+              543
+            ]
+          ]
+        ]
+      }
     ],
     "scripts/build_desktop_assets.py": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -19669,15 +20857,12 @@
          ["136b4403209c0f6754e257671a8cbfb1699c025fba30ae48cba0d899ff84c020", [785]],
          ["2e0f5909ea72330b0c88d04b4ee900cf303e0eb0f9227afbae72e732daebaaa1", [673]],
          ["344131f944cafeb951415dd144b8b9ef3c9efd67ce7063972870920dd2ac3f1a", [670]],
-         ["469017cfb0f6049423b06ec097eff70138388b229dc8d76c92ac47d45047f93a", [787]],
-         ["479e12c6975ccb771febd7d8de2adf2f81c53e31521d1ad1a73d7ebb94e8465e", [660]],
          ["4b9d34fc6218e2753c4baba5eeafd3901bae0d4981e36921435339b0b1cf772b", [656]],
          ["4f8a1c0247aedd99250cef33593d6fc1decde0696fa38d9ff4f79fea02fe6232", [664]],
          ["51edb8bb6839c2032e02d817a0e9dca36ad2ac58269c7463fd049faccb2da87e", [654]],
          ["55a2834c4390aa91b642580d83ec1ba094c6a3fdb1d464daf418823de2dd3fd0", [617]],
          ["5a1077e92066f95c9f46c4c46097117993207c83caba49c0db25a271f8802dea", [666]],
          ["5f5d4b37f60bb12182d4491e5afbb9d07d2ebe044acac08fcdf504682d8090c5", [668]],
-         ["73bb8537b42a3fcb3401103944d2d13a4bbc5ca53feb8186c9659a97d5dc04ba", [651]],
          ["7f83b9b10a73d91b9c38be6b0944449704fe64016dc0f16d4f992f90965a22b8", [667]],
          ["80c6fff1892bc878d825b27b5ad567ad7e71fce43fe56984ac24e899811abfee", [653]],
          ["83cb6e7aad256eaacf73baa9b8a57a3c4dd7b42f5868d8a6f1be6fa8973d5658", [672]],
@@ -19687,8 +20872,6 @@
          ["c0f985f5adbf61de6fc784ea8cdc687751ef29a237b42345ae50d77d0bc369fa", [1108]],
          ["c88e4df152c708dedddc0e5b4c69632369cc29a1906f1bd46baaf6e66bc26e51", [665]],
          ["d2536181ea0a3bc9c3480811ab47697ec58ebb694113f33310a55484dc47ebef", [652]],
-         ["dc62aacb7aa23b3aa82c2a557c4baef212fa73257eeeac33ba5253e8364e7f17", [786]],
-         ["e2ae30786a9c668bfbc384a6581579d4d32dad8f9e9a1375883860f5c23b8f02", [650]],
          ["e76b6cb4e83c7466a3391910681a5693f1ebecdf44cac697c4d0e88a6e79183e", [657]],
          ["ef33b99f57a31993af2c7b9a03672a652672b1941e5d9242d1c052e3913403dd", [671]]
        ]},
@@ -20202,10 +21385,6 @@
          ["c435b160eaf7a60e929e09abe6a4b5845e875a07119f7ae6e917bd5c7466a0af", [637]],
          ["bda763ea1073ad3e1e439ced4b241cd42721dd357ff643597c053530b6e243ab", [638]]
        ]},
-      {"action": "move", "folders": ["APPLICATIONS", "ASSETS", "FONTS", "ICONS", "MODULES", "PROGRAM_FILES", "SYSTEM", "UPDATE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["cb500602c7faa60ac412250945085a6b79d5fc8f702b254155233d7832fb7035", [40]]
-       ]},
       {"action": "move", "folders": ["MODULES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["a2e71060fdc94d83bbabe395bbbeac07f5f12fbcb4ab19b08bbdbfa1b1a565c6", [35]],
@@ -20240,7 +21419,53 @@
       {"action": "retain", "folders": ["SYSTEM"],
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
          ["533df65b502d52e79a465c6e87c5c15114a61f57ad1771a19edef203b613aadc", [1526]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "260e0cf2973d23429416bd581ff65b2770a6a8e9afe072e3b866cae87fb31aae",
+            [
+              661
+            ]
+          ],
+          [
+            "9f4b01e3ffbdb57fa600aba412f0bd9df00f0ea03683ac5576a953a5fa359b04",
+            [
+              659
+            ]
+          ],
+          [
+            "825bdc81402ef8289b0aee925b93d7e871947c963aec7dff822970970434cb2e",
+            [
+              40
+            ]
+          ],
+          [
+            "ad696a9b5909e71456c61a73bcfb94a05e189b92f2bfb6544fc30f772f6a90c3",
+            [
+              651
+            ]
+          ],
+          [
+            "c970539110b0b1e2d3dda17bdc6d7d1a1c74b06b5f9bf99924dd3d2d58af8b0e",
+            [
+              787
+            ]
+          ],
+          [
+            "f14e97e2e1021f652b88beb7f3d49ef458c9123f49f9b335ea591179567e1fed",
+            [
+              456
+            ]
+          ]
+        ]
+      }
     ],
     "scripts/build_jemm_monitor.sh": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -20770,21 +21995,37 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["ed8cd54a1ed151bb9c38dc880656e7cbef87335a5c73a8219bf676f275375a82", [87]]
        ]},
-      {"action": "move", "folders": ["APPLICATIONS", "ASSETS", "FONTS", "ICONS", "MODULES", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["d8c2c0d11d241de80f60cf77d654a7e73f0323c354247fdc7cfe5746ea74fd03", [82]]
-       ]},
       {"action": "move", "folders": ["MODULES", "SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["de152541d3080c82fd11a8d683779ecc85dbaa05b31fe1886eb6b84f1f7cbe83", [119]],
-         ["f2578e75060416d33ed132f682bb7d740a849271e4879430d01dbe5012e8e9d9", [122]],
          ["7fbad7aaed49e533ac2f2bc1a06b981035cd0e843320db6c1fc8ec774e82cfbe", [123]],
-         ["5b2d8d2f62d502c6a27e34e0fde47edede93356d70a3fa8e9a0562a702b511d9", [128]],
          ["212345ac05e505046efe5f93d03ec5d3d700b3c7ff468836dc3ab3172f3df79e", [144]],
          ["c78834d22958ff3e171cc63b2c6008a66368c09463537ca141017398ab84cddc", [149]],
          ["8c226baf732dc7a9ec5c9b87411bcabb3af492ccd248eddddc2bd8f2787c64b9", [150]],
          ["407efc90fd0d95567fdfd56cf6f9a93666af00099c1b25482946c86088d33c5b", [152]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "24f8672993a61b79cbb4ba22918322db91c9a0a6a1f25c988423e78f65b9748f",
+            [
+              123
+            ]
+          ],
+          [
+            "93fe9ebddffaf22ea0efcb46511117774d64ada95bdf5c15576b892fc35f3a0a",
+            [
+              82
+            ]
+          ]
+        ]
+      }
     ],
     "scripts/native_layout_image.py": [
       {"action": "retain", "folders": ["APPLICATIONS"],
@@ -21180,7 +22421,23 @@
        "reason": "Release-audit text (fx-relbeta): names installed paths, notices or third_party imports as audit evidence and source descriptions; not an installed namespace operation.", "hits": [
          ["5d78e109f149ba3b2c0dbdc950ad03b9c735de410c193d6802fd1da77c38a7f4", [650]],
          ["14f04efcbd112553ddbd3c423d2628817f1ef60a8ea73d2278b9f4764373e573", [550]]
-       ]}
+       ]},
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM",
+          "LICENSES"
+        ],
+        "reason": "Release commands, host VM files, source archives or published payload descriptions; these records do not perform installed folder lookup or grant migration ownership.",
+        "hits": [
+          [
+            "4ae869ed35d9c67667e5a96da6c138d633a24cbd0727e0b85cd694e3ea762f2c",
+            [
+              1521
+            ]
+          ]
+        ]
+      }
     ],
     "scripts/rescue_fsck.py": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -21430,7 +22687,7 @@
          ["3ea6a116c2639e832039a6463e01ee266729091f808a97f2d7db7082b758a0f5", [92]],
          ["411c29052f61a1e8d84738ae7aeb15cd765ada41ba7d37858c8847c248b4777b", [574]],
          ["418f4db896a2bfaf467b0a55409cc8871649ecc8b78b8bc50973e3f96aad1943", [323]],
-         ["44d41c199be06e27e72461269101a482fcbe4323875d958d15a2e1fffcbe0004", [111]],
+         ["e898b2b11eac5d3cf679f93bc4ee8e34578a6245fefd17c7dfa5a6fc03ebeaf1", [124]],
          ["48a5474d3b21dc9ff0ef8e8342897365010f1c2ea580c369c0050889c4d0212c", [291]],
          ["4a05e9838b7cbd6bee033735766ed2a85afa065053c06cc49a6253243697d31c", [293]],
          ["4d2fcf0aa8fae02360a50434753807cffc5ad9d7dfdf466ba0e6b10c8ffc2af5", [784]],
@@ -21441,7 +22698,6 @@
          ["59beffa9cd02dbe80af87afe9d73d53c7ff6f50ad2d1fd243834a532bbd9772b", [114]],
          ["5dbe296c2b0a6ecdbca47ff2b0c694bfc5e90dda3947d500d55b76f12541890b", [8]],
          ["5faa8b5093ca27832d8568a661e58b5af52932ff6c542a16bee7b2b5eeef0fa4", [589]],
-         ["60a69820c6e960fb53adb1efacb5bbce17f1da2ede0bc92a1d36984c56b44709", [313]],
          ["613239c30a0f61c2e5f8cb007bbacfb5c7a3df7b97043b7a5560fe21cb1d1e73", [799]],
          ["63a71bc116329205b5914cdc5518987a04ee6eb790a9e0297a41c7a33af47f6f", [321]],
          ["6aac6326b395864c31126295a0b27941dcf1e3937afe46aa568d580a582ad402", [318]],
@@ -21464,7 +22720,6 @@
          ["9a23df34207692f2ed2070fcc06bee6afc44b621a5955e5ae7c1dbd51404126a", [79]],
          ["9a715fa1132ff217bdcd80bf276c5dde10d9a274285df8d6ddfdc46b9a0efcef", [476]],
          ["9c2ec146aeb489906723a7b381e702ba8b7133bd37f4eae388983e309095920b", [785]],
-         ["a1a457f393e0b801e145468399927f624483cc38bd4e6081356188cf44f18adf", [78]],
          ["a20e2718e68dc5cd060f72e97076428d43647c8b02efb2c746dc8753d6dd4f4f", [112]],
          ["a4c70f27245b1275d7903d70fe6dff931e72abaae45c87fad3d5aa0611d19e69", [84]],
          ["a658648854b4386a4673a12b4c29d12e72b510f5e8108bb12167597e06126dc9", [81]],
@@ -21506,7 +22761,36 @@
       {"action": "retain", "folders": ["COMPAT_WINDOWS"],
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
          ["f6389ebc8fea5be25462df7b6d57fc5e2276950852d95be40ecce31f3142e59c", [97]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "2576a5ae281569d5c4ba6a47853cf270ec849f40ce851e22ee1bf47301272df4",
+            [
+              81
+            ]
+          ],
+          [
+            "35ff15a1950f384f66bd2f41e6bbd84dd164654db505477f386eae52f26ed9cf",
+            [
+              636
+            ]
+          ],
+          [
+            "dfadcdc6844a11c342230c194876d9a677929f105c9423f5a2b29f8825610e1a",
+            [
+              506
+            ]
+          ]
+        ]
+      },
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "fx-isoclean Round 2: synthetic CD fixtures cover installed diagnostic helpers as mandatory system payloads, outside optional Programs components.", "hits": [["12f9e2a803e4bde9b99c5c940f0af1000ce9c27738aecb13d8dab83f950b5d1b", [81]], ["c5a6509b9e1fc888b15c250f3cd505b664c57d223ad4c78c5faba3fc9c655e4d", [486]]]}
     ],
     "scripts/test/cdaudio_fixtures.py": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -23615,7 +24899,22 @@
          ["d7dc6218818e8e4b1e67f8388eaa32937be86297ca3066abf7d85ad99cfc80f8", [445]],
          ["ed0dddd8288a686f3e28ce41bb08e57e9f782cb1bf87f66a3cbf14bb5bc3df68", [440]],
          ["f50da02b7f173eb94a69951df51989925c9dde002b351c1ed03f97f90ae8ec26", [341]]
-       ]}
+       ]},
+      {
+        "action": "view",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Existing Setup projection of the system compatibility root onto the native system root; preserve the shared directory projection.",
+        "hits": [
+          [
+            "9a65579c99508e5739992d05a5d4c439fe2c13fe2d7b78c23a54a91c979edd57",
+            [
+              322
+            ]
+          ]
+        ]
+      }
     ],
     "sdk/libzip/UPSTREAM.md": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -29879,7 +31178,22 @@
          ["27a2aa53ca36e62fadac6f3317d0b144bc1afbdde16d6d948b5e22299dec179b", [1393]],
          ["af0199256bb1b0064eea6ef1164117cace4eaad574871da433e120a01f4e0a61", [4424]],
          ["1d8805bb941f801285a655b6956371a95f10f077febb204c742053527e7bd0f3", [213]]
-       ]}
+       ]},
+      {
+        "action": "reference",
+        "folders": [
+          "SYSTEM"
+        ],
+        "reason": "Translation text, source references or startup/desktop vocabulary; no installed pathname or folder allocation is introduced by this lexical hit.",
+        "hits": [
+          [
+            "31ca884983b984ce64fc775dfd2499be30ac3ad7d19f350fc23978a3418fe96c",
+            [
+              2176
+            ]
+          ]
+        ]
+      }
     ],
     "src/kernel/drivers/floppy.c": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -33003,7 +34317,23 @@
       {"action": "retain", "folders": ["USERS"],
        "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
          ["41d87f27518698bbfab16a1a3aeaf1fa1371b24a2caf6ad4001c4113d2dd8530", [5]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "SECURITY"
+        ],
+        "reason": "Existing sealed resize executable aliases and policy capacity; both legacy and native system spellings remain protected, without granting movement authority.",
+        "hits": [
+          [
+            "d12e5da8ad4fedac7b15f32e66070e64d5bec6499a9172d42fc539b2301a9abe",
+            [
+              20
+            ]
+          ]
+        ]
+      }
     ],
     "src/kernel/fs/network_runtime.c": [
       {"action": "move", "folders": ["PROFILE"],
@@ -33329,7 +34659,29 @@
       {"action": "move", "folders": ["DRIVERS"],
        "reason": "fx-u13pp2: SYSTEM-owned printer driver store/backing must follow the approved driver folder mapping while preserving sealed ownership; this annotation authorizes no move.", "hits": [
          ["2164661cc673104e4c64a608341fac20805f17368a3c9ca346f81405f293d1dd", [126]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "SECURITY"
+        ],
+        "reason": "Existing sealed resize executable aliases and policy capacity; both legacy and native system spellings remain protected, without granting movement authority.",
+        "hits": [
+          [
+            "03adafa4c8bc3d4f9a650501194dc9a55dad998693bdb07b361189e78518e2a7",
+            [
+              136
+            ]
+          ],
+          [
+            "c558d484e9b3458c23850d040a965a120cfce118c58d6e687d3381dc09a2b253",
+            [
+              134
+            ]
+          ]
+        ]
+      }
     ],
     "src/kernel/fs/security_policy.h": [
       {"action": "move", "folders": ["SYSTEM", "USERS"],
@@ -33340,10 +34692,22 @@
          ["992390e7b0931e2cd0ab63fca2dce6965fc2eaee037fabbfe69bf70810766b44", [47]],
          ["be560946e0af43ccb13d99d361da7791202093644181be0ba3424f387a20060e", [16]]
        ]},
-      {"action": "retain", "folders": ["SYSTEM"],
-       "reason": "Lead-approved 64-node private capacity; installed legacy table stays 37 nodes.", "hits": [
-         ["c52693263930e6761246839cff917d52bdb4f720b7712469de1c6357a9c1482d", [13]]
-       ]}
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "SECURITY"
+        ],
+        "reason": "Existing sealed resize executable aliases and policy capacity; both legacy and native system spellings remain protected, without granting movement authority.",
+        "hits": [
+          [
+            "5657b802299890bb5709ee3cabfc45315776b375abf320307b7e8a0b8ad476af",
+            [
+              13
+            ]
+          ]
+        ]
+      }
     ],
     "src/kernel/fs/shell_links.c": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
@@ -34852,11 +36216,9 @@
     "src/kernel/probes/f2_probes_desktop.c": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["0712a14f0abf5bd5701877fed558f008b2e33ddc2d37f7a636de6e42126ba033", [1522]],
          ["612f3406f7b96b53346efd31877d235bdf998ec37f4d789e14f7a2210a6f0183", [481]],
          ["86984d45775b648b2d674553efad3a91fd2bcaf5feec0f7c1eb86de958833458", [889]],
-         ["9d8c582cb6296cbf720616b5ec570e44b02c686c5b80a7df7de9d85fb1c6d78a", [967]],
-         ["c158da47d8951a8b2253e11788a8b918b46bad012a8bb8ee50c97dcc11752325", [577]]
+         ["9d8c582cb6296cbf720616b5ec570e44b02c686c5b80a7df7de9d85fb1c6d78a", [967]]
        ]},
       {"action": "move", "folders": ["WIN32"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -34946,7 +36308,29 @@
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["01a2d1d512de8075714e9c115bfb1e25c5fb3ac97ee38e195865ddabcfa4c928", [783]]
-       ]}
+       ]},
+      {
+        "action": "retain",
+        "folders": [
+          "SYSTEM",
+          "APPLICATIONS"
+        ],
+        "reason": "fx-isoclean: explicit image/shell helper placement and public application inventory; test executables stay under protected System/tests, outside Programs and shortcut groups. Existing layout bridge semantics are retained.",
+        "hits": [
+          [
+            "2a6c47f37d6783ddf949d896fb7e5e03ca811df80b442f306a9d6f9ce1849faa",
+            [
+              1522
+            ]
+          ],
+          [
+            "f3e85a292b9b291405a87ae7cfe9291c6a56a1a536ed95875aaecd2128a0056b",
+            [
+              577
+            ]
+          ]
+        ]
+      }
     ],
     "src/kernel/probes/f2_probes_files.c": [
       {"action": "view", "folders": ["SYSTEM_TEMP"],

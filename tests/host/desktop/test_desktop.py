@@ -71,7 +71,7 @@ QCODES = {**{c: s for c, s in zip("qwertyuiop", range(0x10, 0x1a))}, **{c: s for
           "spc": 0x39, "ret": 0x1c, "esc": 0x01, "tab": 0x0f, "backspace": 0x0e, "shift": 0x2a, "ctrl": 0x1d, "alt": 0x38,
           "dot": 0x34, "slash": 0x35, "comma": 0x33, "minus": 0x0c, "f1": 0x3b, "f2": 0x3c, "f4": 0x3e, "f5": 0x3f,
           "f9": 0x43, "f10": 0x44, "f11": 0x57, "f12": 0x58, "up": 0x148, "down": 0x150, "left": 0x14b, "right": 0x14d,
-          "home": 0x147, "end": 0x14f, "delete": 0x153}
+          "meta_l": 0x15b, "home": 0x147, "end": 0x14f, "delete": 0x153}
 # Pacing and guest-speed models of tests/host/desktop/app_replay.c.
 REPLAY_MODELS = {
     # The declared pauses; a launched program's first turn 0.8 s after its spawn.
@@ -167,7 +167,9 @@ class DesktopTests(unittest.TestCase):
                 batches = case["actions"][0]["batches"]
                 keys = [e["data"] for b in batches for e in b["events"] if e["type"] == "key"]
                 self.assertEqual([(k["key"]["data"], k["down"]) for k in keys],
-                                 [("f12", True), ("f12", False), ("a", True), ("a", False)])
+                                 [("f12", True), ("f12", False), ("meta_l", True), ("r", True),
+                                  ("r", False), ("meta_l", False)] +
+                                 [(key, down) for key in ("d", "e", "m", "o", "ret", "a") for down in (True, False)])
                 predicate = next(p for p in case["expected"]["predicates"] if p.get("where", {}).get("stage") == "after")
                 self.assertEqual(predicate["fields"]["keys"], {"eq": 4})
         finally:
@@ -613,7 +615,10 @@ class DesktopTests(unittest.TestCase):
     def test_stfiles_pointer_preparation(self):
         self.test_shell_launcher(pointer_only=True)
 
-    def test_shell_launcher(self, pointer_only=False):
+    def test_areatest_launcher(self):
+        self.test_shell_launcher(areatest_only=True)
+
+    def test_shell_launcher(self, pointer_only=False, areatest_only=False):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="desktop-launch-", dir=parent) as temp:
@@ -664,13 +669,18 @@ class DesktopTests(unittest.TestCase):
                                 "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                                 "-c", str(launcher_source), "-o", str(target)], check=True, env=env)
             sources = [launcher_object if p == launcher_source else p for p in sources]
-            if pointer_only:
+            if pointer_only or areatest_only:
                 subprocess.run([*compile_command, *(str(p) for p in sources), "-o", str(binary)],
                                check=True, env=env)
-                result = subprocess.run([str(binary), "--areatest-shots"], env=env,
+                result = subprocess.run([str(binary), "--areatest-launch" if areatest_only else "--areatest-shots"], env=env,
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("PASS fx-u13stfiles production pointer preparation:", result.stdout)
+                if areatest_only:
+                    for record in ("PASS atfix areatest launch", "PASS fx-areafix1 console programs",
+                                   "PASS fx-areafix-life2 Close on exit", "PASS fx-isoclean gfxdemo:"):
+                        self.assertIn(record, result.stdout)
+                else:
+                    self.assertIn("PASS fx-u13stfiles production pointer preparation:", result.stdout)
                 print(result.stdout, end="")
                 return
             broker_inputs = [broker_object if p == launcher_object else p for p in sources]
@@ -1139,11 +1149,11 @@ class DesktopTests(unittest.TestCase):
         sources, directories, metadata = image.desktop_payloads()
         licenses = image.desktop_license_payloads()
         accessories = {f"/Programs/{n}" for n in ("calc", "charmap", "clipbrd", "clock", "help", "mixer", "viewer")}
-        expected_paths = {"/System/Win32/shell-launch", "/Programs/desktop", "/Programs/demo", "/Programs/gfxdemo", "/Programs/dosbox", "/Programs/files", "/Programs/tasks",
+        expected_paths = {"/System/Win32/shell-launch", "/Programs/desktop", "/System/tests/demo", "/System/tests/gfxdemo", "/Programs/dosbox", "/Programs/files", "/Programs/tasks",
                                         "/Programs/terminal", "/Programs/ciuknote", "/Programs/ciukide", "/Programs/control", "/Programs/regedit", "/Programs/diskmgmt", "/Programs/paint", "/Programs/calc", "/Programs/charmap", "/Programs/clock", "/Programs/help", "/Programs/mixer", "/Programs/viewer", "/Programs/mplayer", "/Programs/music", "/Programs/mines", "/Programs/solitaire", "/Programs/freecell", "/Programs/hearts", "/Programs/serial", "/Programs/dcc", "/Programs/hwreport", "/Programs/clipbrd", "/Programs/logview", "/Programs/printers", "/System/printspool", "/Programs/msconfig", "/Programs/recorder", "/Programs/resmeter", "/Programs/scandisk", "/Programs/schedtask", "/Programs/sysinfo", "/Programs/sysmon", "/Programs/wordpad",
                                         "/Programs/mail", "/Programs/telnet",  # fx-bc-net7
                                         "/Programs/welcome", "/Programs/update",  # fx-bc-ux1: Welcome to CiukiOS and CiukiOS Update (catalog.h)
-                                        "/Programs/sectest",  # U6-4: retained runtime probe, hidden from the menus.
+                                        "/System/tests/sectest",  # U6-4: retained runtime probe, hidden from the menus.
                                         "/WINDOWS/COMMAND/ciuki-update",  # fx-ota: the CiukiOS Update command, off the Start menu.
                                         "/WINDOWS/COMMAND/cmd",  # fx-sshcmd: the console command prompt the SSH session runs.
                                         "/Programs/diskmaint",  # fx-bc: unattended Maintenance Wizard worker.
@@ -1371,7 +1381,7 @@ class AppCaseReplayTests(unittest.TestCase):
         cls.suite = json.loads((ROOT / "tests/suites/f2-desktop.json").read_text())
         cls.suite["cases"] += json.loads((ROOT / "tests/suites/f1-usb.json").read_text())["cases"]
         # The image's /Programs, as the desktop scans it (the menu lists it without the desktop itself).
-        cls.programs = sorted(set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', (ROOT / "scripts/build_image.py").read_text())))
+        cls.programs = sorted({"demo", "gfxdemo", "libc_smoke", "sectest"} | set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', (ROOT / "scripts/build_image.py").read_text())))
 
     @classmethod
     def tearDownClass(cls):
@@ -1452,7 +1462,7 @@ class AppCaseReplayTests(unittest.TestCase):
             self.assertNotIn('title="Files - C:\\System\\Ciuki"', out["text"])
 
     def test_shell_case_replay(self):
-        """desktop-shell-qemu-t23 (F12): the demo launched from the Start menu, dragged by its title, closed and
+        """desktop-shell-qemu-t23 (F12): the hidden demo launched through Run, dragged by its title, closed and
         reaped (stage 6), then the final a press and release. The reap completes without input, so the desktop
         must report it on its own: otherwise the probe keeps the keys=0 of the last input's report."""
         for model, out in self.check("desktop-shell-qemu-t23", "shell", 0, TASKS_WINDOW_S, SHELL_MODELS):
@@ -1491,7 +1501,7 @@ class AppCaseReplayTests(unittest.TestCase):
                 self.assertEqual(out["DESKTOP"]["shell_stage"], "6", model)
                 self.assertRegex(out["text"], r"(?m)^PROC pid=4 ppid=3 name=demo state=1 status=0$", model)
                 self.assertEqual(out["PROBE"]["keys"], "4", model)
-                self.assertEqual(out["USB"]["read_keys"], "4")
+                self.assertEqual(out["USB"]["read_keys"], "18")
                 self.assertEqual(out["USB"]["pending_mouse"], "0")
                 self.assertEqual(out["USB"]["pending_keys"], "0")
                 self.assertEqual((out["USB"]["first_click_x"], out["USB"]["first_click_y"]),
@@ -1512,7 +1522,7 @@ class AppCaseReplayTests(unittest.TestCase):
         self.assertEqual(out["DESKTOP"]["shell_stage"], "1")
         self.assertEqual(out["PROBE"]["keys"], "0")
         self.assertEqual(out["GATE"]["keys"], "2")
-        self.assertEqual(out["USB"]["read_keys"], "4")
+        self.assertEqual(out["USB"]["read_keys"], "18")
         self.assertEqual(out["GATE"]["motion"], "37")   # fx-bc-ux1: the regenerated path to Programs (38 px lower) splits into one more report
         self.assertEqual(out["GATE"]["buttons"], "12")
         reports = re.findall(r'USB mouse report dx=(-?\d+) dy=(-?\d+) buttons=(\d+)', out["text"])

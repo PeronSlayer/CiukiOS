@@ -209,9 +209,14 @@ void fake_image_tree(void)
     static const char *const dirs[] = {"/Programs", "/Documents", "/Documents/Desktop", "/Documents/Trash", "/Games", "/System", "/dev", "/mnt", "/tmp", "/System/assets", "/System/dos", "/System/licenses",
                                        "/System/tests", "/System/tests/lua-5.4.8-tests", "/System/LOGS"};
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) fake_create(dirs[i], FM_DIR);
-    static const char *const programs[] = {"/Programs/demo", "/Programs/desktop", "/Programs/files", "/Programs/hello", "/Programs/libc_smoke", "/Programs/lua"};
+    static const char *const programs[] = {"/System/tests/demo", "/Programs/desktop", "/Programs/files", "/System/tests/libc_smoke", "/Programs/lua"};
     for (unsigned i = 0; i < sizeof(programs) / sizeof(programs[0]); i++) {
         int n = fake_file(programs[i], 1000 + 37 * i, 1); fake_nodes[n].meta.exec = 1; fake_nodes[n].meta.mode = 0100777;
+        if (i == 2) {
+            /* Keep later fixture timestamps stable after hello left the public payload map. */
+            int slot = fake_file("/System/tests/.fixture-slot", 1, 0);
+            fake_nodes[slot].meta.attributes = FM_ATTR_INTERNAL;
+        }
     }
     fake_file("/System/BOOT.CFG", 16, 'a');
     fake_file("/System/VMM.ELF", 30000, 7);

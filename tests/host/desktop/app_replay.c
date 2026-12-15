@@ -67,6 +67,7 @@
 #include <ciuki/shell_probe.h>
 #include "gate.h"
 #include "fake_vfs.h"
+#include "../../../apps/desktop/test_program.h"
 #include "../../../apps/ciuknote/doc.h"
 /* f4-18: desktop.c saves the master volume preference through libreg (sound_storage.c);
  * the replay exercises the application contracts, so the harness supplies the hook. */
@@ -509,7 +510,7 @@ ciuki_pid_t ciuki_spawn(const char *path, char *const argv[], char *const env[],
                         uint32_t count, uint32_t flags)
 {
     static const struct { const char *path; int (*entry)(int, char **); } programs[] = {
-        {"/Programs/files", files_main}, {"/Programs/ciuknote", ciuknote_main}, {"/Programs/tasks", tasks_main}, {"/Programs/demo", demo_main}};
+        {"/Programs/files", files_main}, {"/Programs/ciuknote", ciuknote_main}, {"/Programs/tasks", tasks_main}, {"/System/tests/demo", demo_main}};
     int (*entry)(int, char **) = NULL;
     for (unsigned i = 0; i < sizeof(programs) / sizeof(programs[0]); i++) if (!strcmp(path, programs[i].path)) entry = programs[i].entry;
     if (!entry) {
@@ -523,11 +524,11 @@ ciuki_pid_t ciuki_spawn(const char *path, char *const argv[], char *const env[],
         if (!o || cur->fd[mapping[i].source].cloexec || mapping[i].target < 0 || mapping[i].target >= MAX_FDS) { errno = EBADF; return -1; }
     }
     int argn = 0; while (argv && argv[argn]) argn++;
-    int survivor = !strcmp(path, "/Programs/demo") && argn == 4 && !strcmp(argv[3], "--test=crash-isolation");
+    int survivor = !strcmp(path, "/System/tests/demo") && argn == 4 && !strcmp(argv[3], "--test=crash-isolation");
     /* Separate objects preserve the processes' separate static protocol
      * versions (v1 survivor, v2 launched demo) inside this threaded replay. */
     if (survivor) entry = survivor_demo_main;
-    struct proc *p = proc_create(path + sizeof("/Programs/") - 1, entry, argv, env, cur->pid, flags & CIUKI_SPAWN_NEW_GROUP ? 0 : cur->pgid,
+    struct proc *p = proc_create(strrchr(path,'/')+1, entry, argv, env, cur->pid, flags & CIUKI_SPAWN_NEW_GROUP ? 0 : cur->pgid,
                                  cur->pid == desktop_pid && !survivor ? app_cost_ns : 2 * MS, survivor ? 0 : start_delay_ns);
     if (!p) return -1;
     for (uint32_t i = 0; i < count; i++) {
@@ -854,7 +855,9 @@ DIR *rp_opendir(const char *path)
     if (strcmp(path, "/Programs")) { errno = ENOENT; return NULL; }
     struct rp_dir *d = calloc(1, sizeof(*d)); assert(d);
     char list[512]; snprintf(list, sizeof(list), "%s", bin_list);
-    for (char *s = strtok(list, ","); s && d->count < DESK_MENU_MAX + 1; s = strtok(NULL, ",")) snprintf(d->names[d->count++], 64, "%s", s);
+    for (char *s = strtok(list, ","); s && d->count < DESK_MENU_MAX + 1; s = strtok(NULL, ",")) {
+        if (!desk_test_program_path(s)) snprintf(d->names[d->count++], 64, "%s", s);
+    }
     return (DIR *)d;
 }
 struct dirent *rp_readdir(DIR *dir)
@@ -868,6 +871,7 @@ struct dirent *rp_readdir(DIR *dir)
 int rp_closedir(DIR *dir) { free(dir); return 0; }
 static int in_bin(const char *path)
 {
+    if (desk_test_program_name(path)) return 1;
     if (strncmp(path, "/Programs/", sizeof("/Programs/") - 1)) return 0;
     char name[80], list[520]; snprintf(name, sizeof(name), ",%s,", path + sizeof("/Programs/") - 1); snprintf(list, sizeof(list), ",%s,", bin_list);
     return strstr(list, name) != NULL;

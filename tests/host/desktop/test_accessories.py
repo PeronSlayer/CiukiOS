@@ -609,7 +609,7 @@ class AccessoriesTests(unittest.TestCase):
         self.assertEqual(sorted(installed - system), [])
 
     def test_catalog_registration(self):
-        """Every catalog entry is built, installed in /Programs and has a system icon: a Tango icon in the theme
+        """Every catalog entry is built, installed in its application/helper location and has a system icon: a Tango icon in the theme
         archive or one of the selected Haiku supplements (assets/icons/README.md) in the pinned Haiku archive."""
         catalog = (ROOT / "apps/desktop/catalog.h").read_text()
         entries = re.findall(r'\{"([a-z]+)", "([^"]+)", "([a-z-]+)", ([01]),', catalog)
@@ -622,7 +622,8 @@ class AccessoriesTests(unittest.TestCase):
         self.assertIn("regedit", build.PROGRAMS)
         image = (ROOT / "scripts/build_image.py").read_text()
         for name in names:
-            self.assertIn(f'"/Programs/{name}": DESKTOP / "{name}"', image)
+            directory = "System/tests" if name == "gfxdemo" else "Programs"
+            self.assertIn(f'"/{directory}/{name}": DESKTOP / "{name}"', image)
         licenses = load("acc_image_licenses", ROOT / "scripts/build_image.py").desktop_license_payloads()
         self.assertEqual(licenses["/system/licenses/stb_image.txt"], ROOT / "third_party/stb/LICENSE")
         listing = subprocess.run(["tar", "tzf", str(ROOT / "assets/icons/upstream/tango-icon-theme-0.8.90.tar.gz")],

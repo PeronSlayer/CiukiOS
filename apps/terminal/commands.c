@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "terminal.h"
+#include "../desktop/test_program.h"
 #include "l10n.h"
 #include "../tasks/model.h"
 #include <errno.h>
@@ -521,6 +522,9 @@ static int program(struct terminal *t,int n,char **a,int unknown)
         if(term_path(t,name,path) || !path[0] || t->host.fs.stat_path(t->host.fs.ctx,path,&meta) || meta.type!=FM_FILE)continue;
         return run_found(t,n,a,path);
     }
+    const char *helper=desk_test_program_path(a[0]);
+    if (helper && !t->host.fs.stat_path(t->host.fs.ctx,helper,&meta) && meta.type==FM_FILE)
+        return run_found(t,n,a,helper);
     const char *list=term_getenv(t,"PATH");
     if(!list)list=t->search_path;
     if(!list || strpbrk(a[0],"/\\:"))return unknown;

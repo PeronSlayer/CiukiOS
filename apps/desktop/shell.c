@@ -444,7 +444,8 @@ static const struct program_info programs[] = {
     {"netsurf", "NetSurf", "internet-web-browser", "programs", NULL, ""},
     {"tasks", N_("Task Manager"), "tango-task-manager", "programs", NULL, NULL},
     {"dosbox", "DOS Box", "tango-dos-prompt", "programs", NULL, ""}, /* l10n-ignore */
-    {"demo", "Ciuki Demo", "tango-input-demo", "programs", NULL, "Developer"},   /* the keyboard/mouse input demo */ /* l10n-ignore */
+    {"gfxdemo", N_("Graphics Demo"), "tango-graphics-demo", "hidden", NULL, NULL},
+    {"demo", "Ciuki Demo", "tango-input-demo", "hidden", NULL, NULL},   /* the keyboard/mouse input demo */ /* l10n-ignore */
     {"lua", "Lua", "weather-clear-night", "programs", NULL, "Developer"}, /* l10n-ignore */
     {"printers", N_("Printers"), "printer", "programs", NULL, NULL},
     {"control", N_("Control Panel"), "preferences-desktop", "programs", NULL, NULL},
@@ -456,7 +457,6 @@ static const struct program_info programs[] = {
     {"mail", N_("Mail and News"), "internet-mail", "programs", NULL, ""},   /* fx-bc-net7 NW-9: Outlook Express's place beside the browser */
     {"cdplayer", N_("CD Player"), "tango-cd-player", "accessories", "C:\\WINDOWS\\CDPLAYER.EXE", "Accessories/Entertainment"},
     {"calc", N_("Calculator"), "accessories-calculator", "accessories", NULL, "Accessories"},
-    {"gfxdemo", N_("Graphics Demo"), "tango-graphics-demo", "accessories", NULL, "Developer"},
     {"charmap", N_("Character Map"), "accessories-character-map", "accessories", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     {"wordpad", "WordPad", "tango-wordpad", "accessories", NULL, "Accessories"},
     {"briefcase", N_("Briefcase"), "tango-briefcase", "accessories", NULL, "Accessories"},
@@ -488,10 +488,9 @@ static const struct program_info programs[] = {
     {"update", N_("CiukiOS Update"), "system-software-update", "hidden", NULL, NULL},
     {"regedit", N_("Registry Editor"), "tango-registry-editor", "accessories", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     {"viewer", N_("Image Viewer"), "tango-image-viewer", "accessories", NULL, "Accessories"},
-    {"hello", "Hello", "face-wink", "developer", NULL, "Developer"}, /* l10n-ignore */
     {"ciukide", "CiukIDE", "applications-development", "developer", NULL, "Developer"},
     {"tcc", "Tiny C Compiler", "tango-c-compiler", "developer", NULL, "Developer"}, /* l10n-ignore */
-    {"libc_smoke", "libc smoke test", "tango-library-test", "developer", NULL, "Developer"}, /* l10n-ignore */
+    {"libc_smoke", "libc smoke test", "tango-library-test", "hidden", NULL, NULL}, /* l10n-ignore */
     /* fx-iconaudit: Sound Recorder (Accessories > Entertainment) and Network
      * Neighborhood and Sharing (the desktop icon; no Start shortcut) had no row
      * and fell into Developer. */
@@ -539,8 +538,8 @@ static const char *desk_disk_tool_icon(unsigned k)
 const char *desk_program_start_group(const char *name)
 { const struct program_info *p = program_find(name); return p ? p->group : "Developer"; } /* l10n-ignore: folder path */
 /* fx-areafix1 (LIFE): a bundled /Programs program the Start menu lists that
- * opens no desktop window of its own (Lua, Hello, Tiny C Compiler, libc smoke
- * test). Windows 98 starts a console program in a console window (an MS-DOS
+ * opens no desktop window of its own (Lua and Tiny C Compiler). Windows 98
+ * starts a console program in a console window (an MS-DOS
  * program's window closes at its end only with "Close on exit", Resource Kit
  * ch. 25, wrkc25_3.htm); CiukiOS starts it in the Terminal (task_launch).
  * Hidden system helpers (the self-test driver, Setup's helpers), the bundled
