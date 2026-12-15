@@ -33,6 +33,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 import ciuki_version
 import report_destination
@@ -62,6 +63,7 @@ MAX_AUDIT_DEPTH = 6
 MAX_LZMA_INPUT = 64 * 1024 * 1024
 MAX_LZMA_OUTPUT = 256 * 1024 * 1024
 MAX_LZMA_MEMORY = 64 * 1024 * 1024
+MAX_XZ_MEMORY = 128 * 1024 * 1024  # Includes decoder overhead for preset-9's 64 MiB dictionary.
 MAX_LZMA_SECONDS = 5
 # Suffix aliases share the formats actually opened by the recursive reader.
 TAR_FORMATS = {"tar": (".tar",), "gz": (".tar.gz", ".tgz"),
@@ -412,19 +414,74 @@ def blank(path: Path) -> bool:
 
 def readable_tar(path: Path) -> bool:
     try:
-        # Do not let tarfile's FORMAT_AUTO LZMA probe allocate an unbounded
-        # dictionary before our explicit, limited FORMAT_ALONE decoder runs.
-        with path.open("rb") as source:
-            magic = source.read(6)
-        mode = next((mode for signature, mode in ((b"\x1f\x8b", "r:gz"), (b"BZh", "r:bz2"),
-                                                  (b"\xfd7zXZ\0", "r:xz"))
-                     if magic.startswith(signature)), "r:")
-        with tarfile.open(path, mode):
+        # Compression must pass the exact-consumption reader first. TarFile
+        # otherwise stops at end blocks without validating the outer trailer.
+        with tarfile.open(path, "r:"):
             return True
     except (tarfile.TarError, OSError, EOFError, lzma.LZMAError):
         # A truncated compression header can escape tarfile's ReadError
         # handler. The content guard below still refuses the damaged stream.
         return False
+
+
+def decode_one(source, dest, decoder, length: int | None = None) -> int:
+    """Decode exactly one stream, with bounded buffers and no ignored input.
+
+    High-level bz2/lzma readers discard invalid tails, gzip accepts zero
+    padding, and ZipExtFile can stop before its declared compressed size.
+    Their incremental decoders expose eof/unused_data instead. A second
+    stream is refused too: checking concatenated output alone misses views
+    beginning at later stream boundaries (the Round 15 split-content class).
+    """
+    pending, produced = b"", 0
+    deflated = hasattr(decoder, "unconsumed_tail")
+    while not decoder.eof:
+        if deflated or decoder.needs_input:
+            block, pending = pending, b""
+            if not block:
+                block = source.read(65536 if length is None else min(65536, length))
+                if length is not None:
+                    length -= len(block)
+                if not block:
+                    raise EOFError("truncated compressed archive")
+        else:
+            block = b""
+        output = decoder.decompress(block, max_length=65536)
+        dest.write(output)
+        produced += len(output)
+        if deflated:
+            pending = decoder.unconsumed_tail
+    if decoder.unused_data or pending or (source.read(1) if length is None else length):
+        raise OSError("ignored bytes after compressed archive stream")
+    return produced
+
+
+@contextmanager
+def open_compressed(path: Path, scratch: Path, signature: bytes):
+    decoder = (zlib.decompressobj(31) if signature == b"\x1f\x8b" else
+               bz2.BZ2Decompressor() if signature == b"BZh" else
+               lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=MAX_XZ_MEMORY))
+    with path.open("rb") as source, tempfile.TemporaryFile(dir=scratch) as dest:
+        try:
+            decode_one(source, dest, decoder)
+        except zlib.error as error:
+            raise OSError("invalid gzip archive") from error
+        dest.seek(0)
+        yield dest
+
+
+class PhysicalTarInfo(tarfile.TarInfo):
+    """Retain extension headers which TarFile normally hides from iteration."""
+    def _proc_member(self, archive):
+        require(self.type != tarfile.GNUTYPE_SPARSE, "sparse tar archive refused")
+        archive.physical_headers.append((self.offset, self))
+        return super()._proc_member(archive)
+
+
+class PhysicalTarFile(tarfile.TarFile):
+    def __init__(self, *args, **kwargs):
+        self.physical_headers = []
+        super().__init__(*args, tarinfo=PhysicalTarInfo, **kwargs)
 
 
 def lzma_alone_header(data: bytes) -> bool:
@@ -592,6 +649,126 @@ def validate_zip_names(path: Path, archive: zipfile.ZipFile, *, source_member: b
             require(not any(127 <= ord(c) <= 159 for c in name), "control-character ZIP name")
             safe_name(name, source_member=source_member)
             require(name == entry.orig_filename == entry.filename, "ZIP decoded name mismatch")
+
+
+def zip_layout(path: Path, archive: zipfile.ZipFile):
+    """Account for every physical ZIP record; return metadata/data views.
+
+    Offsets must be physical, with no ZipFile preamble adjustment. APPNOTE
+    descriptors and ZIP64 records are structural bytes, not arbitrary gaps.
+    Unknown records, prefixes, holes, overlaps and trailers fail closed.
+    """
+    metadata, payloads = [], []
+    with path.open("rb") as raw:
+        def exact(length):
+            data = raw.read(length)
+            require(len(data) == length, "truncated ZIP archive record")
+            return data
+
+        def extras(offset, length, zip64=b""):
+            end = offset + length
+            seen64 = False
+            while offset < end:
+                require(end - offset >= 4, "invalid ZIP extra field")
+                raw.seek(offset)
+                kind, size = struct.unpack("<HH", exact(4))
+                require(offset + 4 + size <= end, "truncated ZIP extra field")
+                if kind == 1:
+                    require(not seen64 and exact(size) == zip64, "invalid ZIP64 extra values")
+                    seen64 = True
+                else:
+                    metadata.append((offset + 4, size))
+                offset += 4 + size
+            require(not zip64 or seen64, "missing ZIP64 extra field")
+
+        cursor = 0
+        for entry in sorted(archive.infolist(), key=lambda e: e.header_offset):
+            require(entry.header_offset == cursor, "ZIP archive prefix, gap or overlap refused")
+            raw.seek(cursor)
+            header = exact(30)
+            require(header[:4] == b"PK\x03\x04", "invalid ZIP local record")
+            flags, method = struct.unpack_from("<HH", header, 6)
+            require(flags == entry.flag_bits and method == entry.compress_type,
+                    "ZIP local/central flags or method mismatch")
+            require(not flags & 1, "encrypted ZIP archive refused")
+            name, extra = struct.unpack_from("<HH", header, 26)
+            compressed, size = struct.unpack_from("<II", header, 18)
+            zip64 = b"".join(struct.pack("<Q", value) for declared, value in
+                              ((size, 0 if flags & 8 else entry.file_size),
+                               (compressed, 0 if flags & 8 else entry.compress_size)) if declared == 0xffffffff)
+            extras(cursor + 30 + name, extra, zip64)
+            data = cursor + 30 + name + extra
+            payloads.append((data, entry))
+            cursor = data + entry.compress_size
+            if flags & 8:
+                raw.seek(cursor)
+                crc = exact(4)
+                if crc == b"PK\x07\x08":
+                    cursor += 4
+                    crc = exact(4)
+                wide = struct.unpack_from("<II", header, 18) == (0xffffffff, 0xffffffff)
+                sizes = struct.unpack("<QQ" if wide else "<II", exact(16 if wide else 8))
+                require(int.from_bytes(crc, "little") == entry.CRC
+                        and sizes == (entry.compress_size, entry.file_size), "invalid ZIP data descriptor")
+                cursor += 20 if wide else 12
+            else:
+                crc, compressed, size = struct.unpack_from("<III", header, 14)
+                require(crc == entry.CRC and compressed in (entry.compress_size, 0xffffffff)
+                        and size in (entry.file_size, 0xffffffff), "ZIP local/central size or CRC mismatch")
+        require(cursor == archive.start_dir, "ZIP archive data/directory gap refused")
+        start = cursor
+        for entry in archive.infolist():
+            raw.seek(cursor)
+            header = exact(46)
+            require(header[:4] == b"PK\x01\x02", "invalid ZIP central record")
+            name, extra, comment = struct.unpack_from("<HHH", header, 28)
+            compressed, size = struct.unpack_from("<II", header, 20)
+            disk = struct.unpack_from("<H", header, 34)[0]
+            offset = struct.unpack_from("<I", header, 42)[0]
+            zip64 = b"".join(struct.pack("<Q", value) for declared, value in
+                              ((size, entry.file_size), (compressed, entry.compress_size),
+                               (offset, entry.header_offset)) if declared == 0xffffffff)
+            if disk == 0xffff:
+                zip64 += struct.pack("<I", 0)
+            require(disk in (0, 0xffff), "multi-disk ZIP archive refused")
+            extras(cursor + 46 + name, extra, zip64)
+            metadata.append((cursor + 46 + name + extra, comment))
+            # A local offset changed by ZipFile's concatenation support is
+            # evidence of a preamble even when the first physical offset is 0.
+            offset = struct.unpack_from("<I", header, 42)[0]
+            require(offset == entry.header_offset or offset == 0xffffffff,
+                    "ZIP archive adjusted local offset refused")
+            cursor += 46 + name + extra + comment
+        central_size = cursor - start
+        raw.seek(cursor)
+        signature = exact(4)
+        wide = signature == b"PK\x06\x06"
+        if wide:
+            record = signature + exact(52)
+            length = struct.unpack_from("<Q", record, 4)[0]
+            require(length >= 44, "invalid ZIP64 archive record")
+            disks = struct.unpack_from("<II", record, 16)
+            counts = struct.unpack_from("<QQ", record, 24)
+            size, offset = struct.unpack_from("<QQ", record, 40)
+            require(disks == (0, 0) and counts == (len(archive.infolist()),) * 2
+                    and (size, offset) == (central_size, start), "invalid ZIP64 directory bounds")
+            metadata.append((cursor + 56, length - 44))
+            raw.seek(cursor + 12 + length)
+            locator = exact(20)
+            require(locator[:4] == b"PK\x06\x07" and struct.unpack_from("<IQI", locator, 4) == (0, cursor, 1),
+                    "invalid ZIP64 locator")
+            cursor += 12 + length + 20
+            signature = exact(4)
+        require(signature == b"PK\x05\x06", "ZIP archive directory trailer refused")
+        end = signature + exact(18)
+        disk, central_disk, count, total, size, offset, comment = struct.unpack_from("<HHHHIIH", end, 4)
+        require(disk == central_disk == 0 and count == total
+                and (count == len(archive.infolist()) or wide and count == 0xffff)
+                and (size == central_size or wide and size == 0xffffffff)
+                and (offset == start or wide and offset == 0xffffffff), "invalid ZIP archive directory bounds")
+        metadata.append((cursor + 22, comment))
+        require(cursor + 22 + comment == path.stat().st_size, "ZIP archive comment trailer refused")
+    return metadata, payloads
 
 
 def git_bytes(root: Path, commit: str, path: str) -> bytes:
@@ -783,7 +960,8 @@ class PayloadAudit:
 
     def file(self, path: Path, name: str, scratch: Path, depth: int = 0,
              scan: bool = True, where: str = "", container_sha: str | None = None, *,
-             repository_path: str | None = None, repository_tree: bool = False) -> None:
+             repository_path: str | None = None, repository_tree: bool = False,
+             archive_sha: str | None = None) -> None:
         require(depth <= MAX_AUDIT_DEPTH, "payload nesting limit exceeded")
         name = safe_name(name, source_member=not scan and depth > 0)
         self.key_path(name)
@@ -820,10 +998,25 @@ class PayloadAudit:
             require(sha not in self.private_digests[size] or sha in self.free,
                     f"private payload content: {name}")
         inner = where + name + ":"
+        # A compressed tar's members are pinned to the original archive, not
+        # the intermediate uncompressed tar introduced by strict decoding.
+        member_sha = archive_sha or sha
+        with path.open("rb") as source:
+            magic = source.read(512)
+        compression = next((row for row in COMPRESSED_FORMATS if magic.startswith(row[0])), None)
+        # A ZIP may be a legitimate member near a tar's end, not the outer
+        # format. Select a signed compression or a tar header at offset zero
+        # before ZipFile's backwards search; each reader validates its own
+        # end and recurses into actual members. A ZIP found only by the
+        # backwards search must still pass the no-prefix physical layout.
+        is_tar = compression is None and readable_tar(path)
         # Detect containers before interpreting incidental bytes as a FAT BPB.
-        if zipfile.is_zipfile(path):
+        if compression is None and not is_tar and zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as archive:
                 validate_zip_names(path, archive, source_member=not scan)
+                metadata, payloads = zip_layout(path, archive)
+                self.metadata_views(path, metadata, scratch, depth, scan, inner, member_sha)
+                self.zip_streams(path, payloads, scratch)
                 names = set()
                 for entry in archive.infolist():
                     self.key_path(safe_name(entry.filename, source_member=not scan))
@@ -831,11 +1024,13 @@ class PayloadAudit:
                     require(child not in names, "duplicate archive member")
                     names.add(child)
                     require(not stat.S_ISLNK(entry.external_attr >> 16), "archive symlink refused")
-                    if not entry.is_dir():
+                    if entry.is_dir():
+                        require(entry.file_size == 0, "ZIP archive directory data refused")
+                    else:
                         with archive.open(entry) as source:
-                            self.member(source, entry.filename, scratch, depth + 1, scan, inner, sha)
-        elif readable_tar(path):
-            with tarfile.open(path, "r|*") as archive:
+                            self.member(source, entry.filename, scratch, depth + 1, scan, inner, member_sha)
+        elif is_tar:
+            with PhysicalTarFile.open(path, "r:") as archive:
                 names = set()
                 for entry in archive:
                     # Upstream tarballs commonly prefix names with './'.
@@ -848,6 +1043,7 @@ class PayloadAudit:
                     names.add(child)
                     require(entry.isfile() or entry.isdir() or entry.issym() or entry.islnk(),
                             "special tar member refused")
+                    require(entry.sparse is None, "sparse tar archive refused")
                     if entry.issym() or entry.islnk():
                         target = posixpath.normpath(posixpath.join(
                             str(PurePosixPath(child).parent) if entry.issym() else "", entry.linkname))
@@ -861,18 +1057,16 @@ class PayloadAudit:
                             # of the verified CIUKIOS source tree, never arbitrary
                             # nested upstream archives with a copied path.
                             repo = child[len("ciukios/"):] if repository_tree and child.startswith("ciukios/") else None
-                            self.member(source, child, scratch, depth + 1, scan, inner, sha,
+                            self.member(source, child, scratch, depth + 1, scan, inner, member_sha,
                                         repository_path=repo)
+                self.tar_layout(path, archive, scratch, depth, scan, inner, member_sha)
         else:
             # Tracked public inputs also contain single-file compressed data
             # (GeoJSON and upstream patches), not just tarballs. Audit their
             # decompressed bytes, including renamed containers, with the same
             # depth/path/key guards rather than accepting them as opaque data.
-            with path.open("rb") as source:
-                magic = source.read(512)
             require(not magic.startswith(UNSUPPORTED_ARCHIVE_MAGIC),
                     f"unsupported archive: {inner[:-1]}")
-            compression = next((row for row in COMPRESSED_FORMATS if magic.startswith(row[0])), None)
             signed_container = (compression is not None
                                 or magic.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
                                 or magic[257:262] == b"ustar")
@@ -891,8 +1085,11 @@ class PayloadAudit:
                         handled = self.lzma_members(path, child, scratch, depth + 1, scan, inner, sha,
                                                     repository_probe=repository_probe)
                     else:
-                        with opener(path, "rb") as source:
-                            self.member(source, child, scratch, depth + 1, scan, inner, sha)
+                        if compression[0] == b"\x1f\x8b":
+                            self.gzip_metadata(path, scratch, depth, scan, inner, sha)
+                        with open_compressed(path, scratch, compression[0]) as source:
+                            self.member(source, child, scratch, depth + 1, scan, inner, sha,
+                                        repository_tree=repository_tree, archive_sha=member_sha)
                         handled = True
                 except (OSError, EOFError, lzma.LZMAError) as error:
                     # Upstream exceptions pin the original container and member.
@@ -917,6 +1114,200 @@ class PayloadAudit:
                 if fat_volume(path) is not None:
                     self.fat(path, scratch, depth=depth + 1, scan=scan, where=inner)
 
+    def metadata_views(self, path, views, scratch, depth, scan, where, sha):
+        # A field is an independent byte view. Never pass repository identity
+        # or a parent fixture's member path to synthetic metadata children.
+        with path.open("rb") as source:
+            for offset, length in views:
+                if length:
+                    source.seek(offset)
+                    self.member(source, "metadata.bin", scratch, depth + 1, scan, where, sha, length=length)
+
+    def zip_streams(self, path, payloads, scratch):
+        with path.open("rb") as source, tempfile.TemporaryFile(dir=scratch) as dest:
+            for offset, entry in payloads:
+                source.seek(offset)
+                length = entry.compress_size
+                if entry.compress_type == zipfile.ZIP_STORED:
+                    require(length == entry.file_size, "ZIP stored archive size mismatch")
+                    continue
+                try:
+                    if entry.compress_type == zipfile.ZIP_DEFLATED:
+                        decoder = zlib.decompressobj(-15)
+                    elif entry.compress_type == zipfile.ZIP_BZIP2:
+                        decoder = bz2.BZ2Decompressor()
+                    elif entry.compress_type == zipfile.ZIP_LZMA:
+                        # APPNOTE 5.8: version, property length, LZMA1 properties.
+                        header = source.read(min(length, 9))
+                        require(len(header) == 9 and header[2:4] == b"\x05\0", "invalid ZIP LZMA archive header")
+                        prop = header[4]
+                        lc, lp, pb = prop % 9, prop // 9 % 5, prop // 45
+                        dictionary = int.from_bytes(header[5:9], "little")
+                        require(prop < 225 and lc + lp <= 4 and dictionary <= MAX_LZMA_MEMORY - 1024 * 1024,
+                                "ZIP LZMA archive properties or memory limit")
+                        decoder = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[
+                            dict(id=lzma.FILTER_LZMA1, dict_size=dictionary, lc=lc, lp=lp, pb=pb)])
+                        length -= 9
+                    else:
+                        raise Refusal("unsupported ZIP archive compression")
+                    produced = decode_one(source, dest, decoder, length)
+                    require(produced == entry.file_size, "ZIP archive decoded size mismatch")
+                except (OSError, EOFError, zlib.error, lzma.LZMAError) as error:
+                    raise Refusal("unreadable ZIP member archive stream") from error
+                # The ordinary ZipFile read below still verifies the CRC. Do
+                # not accumulate a second copy of all decoded members here.
+                dest.seek(0)
+                dest.truncate()
+
+    def tar_layout(self, path, archive, scratch, depth, scan, where, sha):
+        metadata, cursor = [], 0
+        extensions = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK,
+                      tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE)
+        with path.open("rb") as source:
+            def zeros(start, end):
+                require(end <= path.stat().st_size, "truncated tar archive padding")
+                source.seek(start)
+                while start < end:
+                    block = source.read(min(65536, end - start))
+                    require(block and not block.strip(b"\0"), "nonzero ignored tar archive bytes")
+                    start += len(block)
+
+            for offset, entry in archive.physical_headers:
+                require(offset == cursor and entry.size >= 0, "tar archive gap or overlap refused")
+                source.seek(offset)
+                header = source.read(512)
+                gnu = header[257:265] == b"ustar  \0"
+                posix = header[257:263] == b"ustar\0"
+                require(gnu or posix or not header[257:265].strip(b"\0"), "unknown tar archive header format")
+                # TarInfo reads owner, group, device numbers and prefix even
+                # with a V7 (zero-magic) header; those are not reserved bytes.
+                fields = [(0, 100), (157, 100), (265, 32), (297, 32)]
+                if not gnu:
+                    fields.append((345, 155))
+                for start, length in fields:
+                    text, _, tail = header[start:start + length].partition(b"\0")
+                    require(not tail.strip(b"\0 "), "ignored tar archive string tail")
+                    if start in (265, 297) or start == 157 and not (entry.issym() or entry.islnk()):
+                        metadata.append((offset + start, len(text)))
+                numeric = [(100, 8), (108, 8), (116, 8), (124, 12), (136, 12), (148, 8), (329, 8), (337, 8)]
+                if gnu:
+                    numeric += [(345, 12), (357, 12), (369, 12)]
+                for start, length in numeric:
+                    field = header[start:start + length]
+                    if field[0] & 0x80:  # Base-256 numeric fields consume every byte.
+                        continue
+                    number, _, tail = field.partition(b"\0")
+                    number = number.strip(b" ")
+                    if number.startswith((b"+", b"-")):
+                        number = number[1:]
+                    require(not tail.strip(b"\0 ") and all(c in b"01234567" for c in number),
+                            "ignored tar archive numeric field bytes")
+                # Old GNU's sparse/extension area is unused for these accepted
+                # non-sparse entries. V7 and POSIX share TarInfo's field layout.
+                reserved = 381 if gnu else 500
+                require(not header[reserved:].strip(b"\0"), "ignored tar archive header padding")
+                data = offset + 512
+                if entry.type in extensions:
+                    metadata.append((data, entry.size))
+                    if entry.type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE):
+                        position, end = data, data + entry.size
+                        while position < end:
+                            source.seek(position)
+                            # Decimal record lengths and standard keyword names
+                            # have short bounds; values remain streamed views.
+                            prefix = source.read(min(32, end - position))
+                            digits, separator, _ = prefix.partition(b" ")
+                            require(separator and digits.isdigit(), "invalid PAX archive record length")
+                            length = int(digits)
+                            value = position + len(digits) + 1
+                            require(length > len(digits) + 3 and position + length <= end,
+                                    "invalid PAX archive record bounds")
+                            source.seek(value)
+                            key = source.read(min(256, position + length - value))
+                            key, equal, _ = key.partition(b"=")
+                            require(equal, "invalid PAX archive keyword")
+                            metadata.append((value, len(key)))
+                            value += len(key) + 1
+                            metadata.append((value, position + length - value - 1))
+                            source.seek(position + length - 1)
+                            require(source.read(1) == b"\n", "invalid PAX archive record terminator")
+                            position += length
+                    else:
+                        source.seek(data)
+                        remaining = entry.size
+                        terminated = False
+                        while remaining:
+                            block = source.read(min(65536, remaining))
+                            require(block, "truncated GNU tar archive name")
+                            remaining -= len(block)
+                            if terminated:
+                                require(not block.strip(b"\0"), "ignored GNU tar archive name tail")
+                            elif b"\0" in block:
+                                _, _, tail = block.partition(b"\0")
+                                require(not tail.strip(b"\0"), "ignored GNU tar archive name tail")
+                                terminated = True
+                else:
+                    require(entry.isfile() or entry.size == 0, "tar archive non-file data refused")
+                    require(not any(k.startswith("GNU.sparse") for k in entry.pax_headers),
+                            "sparse tar archive refused")
+                cursor = data + (entry.size + 511) // 512 * 512
+                zeros(data + entry.size, cursor)
+            size = path.stat().st_size
+            if archive.physical_headers:
+                require(size - cursor >= 1024 and (size - cursor) % 512 == 0, "invalid tar archive end blocks")
+                zeros(cursor, size)
+            else:
+                # Ordinary binary data can have a zero-block prefix which
+                # TarFile interprets as an empty tar. Keep that interpretation
+                # from hiding its tail: audit the remaining nonzero block view
+                # through the complete detector. TarFile stops after the first
+                # zero block, even if a second end block is absent.
+                zeros(0, 512)
+                source.seek(512)
+                offset = 512
+                while offset < size:
+                    block = source.read(512)
+                    if block.strip(b"\0"):
+                        metadata.append((offset, size - offset))
+                        break
+                    offset += len(block)
+        self.metadata_views(path, metadata, scratch, depth, scan, where, sha)
+
+    def gzip_metadata(self, path, scratch, depth, scan, where, sha):
+        metadata = []
+        with path.open("rb") as source:
+            header = source.read(10)
+            if len(header) != 10 or header[3] & 0xe0:
+                raise OSError("invalid gzip archive header")
+            flags = header[3]
+            if flags & 4:
+                size = source.read(2)
+                if len(size) != 2:
+                    raise EOFError("truncated gzip archive extra field")
+                end = source.tell() + int.from_bytes(size, "little")
+                while source.tell() < end:
+                    header = source.read(4)
+                    if len(header) != 4:
+                        raise EOFError("truncated gzip archive extra field")
+                    length = int.from_bytes(header[2:4], "little")
+                    if source.tell() + length > end:
+                        raise OSError("invalid gzip archive extra field")
+                    metadata.append((source.tell(), length))
+                    source.seek(length, os.SEEK_CUR)
+            for flag in (8, 16):
+                if flags & flag:
+                    start = source.tell()
+                    while True:
+                        block = source.read(65536)
+                        if not block:
+                            raise EOFError("unterminated gzip archive metadata")
+                        end = block.find(b"\0")
+                        if end >= 0:
+                            source.seek(end + 1 - len(block), os.SEEK_CUR)
+                            break
+                    metadata.append((start, source.tell() - start - 1))
+        self.metadata_views(path, metadata, scratch, depth, scan, where, sha)
+
     def lzma_members(self, path: Path, name: str, scratch: Path, depth: int,
                      scan: bool, where: str, container_sha: str, *, repository_probe: bool = False) -> bool:
         with open_lzma_alone(path, scratch, repository_probe=repository_probe) as decoded:
@@ -933,7 +1324,8 @@ class PayloadAudit:
 
     def member(self, source, name: str, scratch: Path, depth: int,
                scan: bool = True, where: str = "", container_sha: str | None = None, *,
-               repository_path: str | None = None, length: int | None = None) -> None:
+               repository_path: str | None = None, repository_tree: bool = False,
+               archive_sha: str | None = None, length: int | None = None) -> None:
         with tempfile.TemporaryDirectory(dir=scratch, prefix="member-") as temporary:
             path = Path(temporary) / "payload"
             with path.open("wb") as dest:
@@ -945,7 +1337,8 @@ class PayloadAudit:
                         require(block, "truncated decoded LZMA stream")
                         dest.write(block)
                         length -= len(block)
-            self.file(path, name, scratch, depth, scan, where, container_sha, repository_path=repository_path)
+            self.file(path, name, scratch, depth, scan, where, container_sha,
+                      repository_path=repository_path, repository_tree=repository_tree, archive_sha=archive_sha)
 
     def fat(self, image: Path, scratch: Path, expected: list[dict] | None = None,
             depth: int = 0, scan: bool = True, where: str = "") -> dict[str, dict]:

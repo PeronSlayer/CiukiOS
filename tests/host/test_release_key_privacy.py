@@ -521,7 +521,8 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
         prefix[450], prefix[510:] = 6, b"\x55\xaa"
         synthetic = self.root / "self-extracting.zip"
         synthetic.write_bytes(prefix + zipped.getvalue())
-        with self.assertRaisesRegex(release.Refusal, "private key"):
+        # Round 17 refuses ignored ZIP preambles before opening their members.
+        with self.assertRaisesRegex(release.Refusal, "ZIP archive prefix"):
             audit.file(synthetic, "self-extracting.zip", self.root, scan=False)
 
     def test_round7_posix_source_members_and_strict_cd_paths(self):

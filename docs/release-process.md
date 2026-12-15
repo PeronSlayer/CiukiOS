@@ -375,8 +375,8 @@ dictionary sizes, including values excluded by auto-detection heuristics.
 The probe spools decoded bytes into the audit scratch directory, with limits
 of 64 MiB input, 256 MiB output, 64 MiB decoder memory and five seconds;
 32 KiB input/output chunks bound each native decoder call. Tar detection
-uses explicit compression formats so its auto decoder cannot allocate an
-unlimited LZMA dictionary before this probe. Oversized dictionaries are
+uses only uncompressed input after the strict outer decoder so its auto
+decoder cannot allocate an unlimited LZMA dictionary before this probe. Oversized dictionaries are
 probed with a 63 MiB window: an early data error before any possible reference
 can exceed that window proves invalid data; a valid or inconclusive oversized
 stream refuses the memory budget. Rewritten probe bytes never enter the
@@ -418,21 +418,68 @@ ZIP path checks run on `ZipInfo.orig_filename` and on raw filename bytes from
 both the local and central headers before reading members, including empty
 directories. NUL, control characters (including decoded Unicode C1 controls),
 different names or different name encodings in those headers are refused.
-Valid CP437/UTF-8 names, ZIP64 offsets
-and self-extracting preambles retain support. The header layout follows
+Valid CP437/UTF-8 names and ZIP64 offsets retain support. Round 17 refuses
+self-extracting preambles and other ignored ZIP prefixes. The header layout follows
 [PKWARE APPNOTE sections 4.3.7 and 4.3.12](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT);
 the separate raw check is necessary because
 [CPython ZipInfo](https://raw.githubusercontent.com/python/cpython/3.13/Lib/zipfile/__init__.py)
 truncates `filename` at the first NUL while retaining `orig_filename`.
 
-Archive content is classified before the FAT heuristic, including self-extracting
-ZIPs: incidental partition bytes in FreeDOS `rescue/fdisk.zip` must not prevent
+Archive content is classified before the FAT heuristic: incidental partition
+bytes in FreeDOS `rescue/fdisk.zip` must not prevent
 recursion. A one- or two-sector boot record is source, not a filesystem image.
 For larger candidates, the FAT guard applies when the bytes cover the BPB's
 declared volume or extend beyond the reserved sectors plus one FAT. Complete
 and truncated filesystem images that reach that boundary still undergo the
 FAT payload audit. This uses `BPB_TotSec16/32`, `BPB_RsvdSecCnt` and
 `BPB_FATSz16/32` from Microsoft's [FAT specification, sections 2–3](https://www.scs.stanford.edu/~zyedidia/docs/_other/fat.pdf).
+
+Round 17 accounts for bytes that permissive readers normally skip. Container
+selection uses compression signatures and tar headers at offset zero before
+the ZIP reader's backwards search. This lets a tar contain a ZIP member while
+preventing an appended ZIP from hiding another container. Every ZIP must have
+contiguous local records, member data, optional validated data descriptors,
+the central directory, optional validated ZIP64 end records and the exact
+declared archive comment ending at EOF. Prefixes, gaps, overlaps and trailers
+are refused. ZIP64 numeric extras must match their interpreted values; other
+extra-field payloads and entry/archive comments are independent views through
+the complete recursive detector. Directory data is refused. Stored, deflate,
+bzip2 and LZMA member streams must consume exactly their declared bytes and
+produce exactly their declared size; normal member reads still verify CRCs.
+These boundaries follow [PKWARE APPNOTE 4.3 and 5.8](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT),
+while [Python's ZIP documentation](https://docs.python.org/3/library/zipfile.html#zipfile.ZipFile)
+explains why a backwards search alone accepts appended archives.
+
+Gzip, bzip2 and xz are decoded before tar inspection, in 64 KiB buffers spooled
+to disk. Each must contain exactly one complete stream, with no trailing bytes
+(including padding or another stream). The policy deliberately refuses even
+legal xz stream padding or concatenation unless separately approved: checking
+only combined output misses views beginning at later stream boundaries.
+The incremental decoders expose [zlib unused data](https://docs.python.org/3/library/zlib.html#zlib.Decompress.unused_data),
+[bzip2 unused data](https://docs.python.org/3/library/bz2.html#bz2.BZ2Decompressor.unused_data)
+and [LZMA unused data](https://docs.python.org/3/library/lzma.html#lzma.LZMADecompressor.unused_data).
+The format rules are [RFC 1952, section 2.3](https://www.rfc-editor.org/rfc/rfc1952#section-2.3)
+and [xz sections 2 and 2.2](https://tukaani.org/xz/xz-file-format.txt).
+Gzip optional extra-field payloads, names and comments also receive complete
+independent audits. Xz has a 128 MiB decoder-memory cap, accommodating the
+64 MiB preset-9 dictionary plus overhead ([upstream memory requirements](https://tukaani.org/xz/man/xz.1.html));
+LZMA-alone keeps its earlier budgets.
+
+Uncompressed tar validation retains the physical extension headers normally
+hidden by [CPython's TarInfo processing](https://raw.githubusercontent.com/python/cpython/3.13/Lib/tarfile.py).
+Member padding and end blocks must be zero; nonzero trailers, gaps, overlaps,
+non-file payloads and sparse layouts are refused. PAX records must be complete;
+their keys and values receive independent audits, as do extension payloads.
+GNU long-name fields cannot hide nonzero data after a NUL terminator. An
+unused tar header region must be zero, string fields allow only NUL/space
+padding after their terminator, and ASCII numeric fields cannot hide non-octal data.
+Unused link fields and owner/group strings receive independent audits. An
+empty-tar interpretation of zero-prefixed ordinary binary data receives a
+complete audit of its remaining nonzero block view, rather than silently
+discarding it. A failure in that view remains a refusal. Decompression retains
+the original container digest for approved upstream pins and preserves
+repository identity only through the verified source-tree compression layer.
+No additional fixture pins are implicitly approved by these layout checks.
 
 Only members within source archives use POSIX path rules, permitting `:`, `,`
 and `+` in upstream fuzz-test filenames while refusing absolute paths, `..`,

@@ -271,7 +271,11 @@ class ReleaseDetectorRound9Tests(unittest.TestCase):
                 archive.writestr("unicode/caf\u00e9.txt", b"public")
                 with archive.open("zip64.txt", "w", force_zip64=True) as entry:
                     entry.write(b"public")
-            self.assertEqual(self.audit(stream.getvalue()).findings, [])
+            if preamble:  # Round 17: ignored ZIP prefixes require refusal.
+                with self.assertRaisesRegex(release.Refusal, "ZIP archive prefix"):
+                    self.audit(stream.getvalue())
+            else:
+                self.assertEqual(self.audit(stream.getvalue()).findings, [])
         self.audit(self.zip_names(b"caf\x82.txt", b"caf\x82.txt"))  # CP437
 
 
