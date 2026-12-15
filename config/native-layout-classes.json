@@ -2,6 +2,12 @@
   "schema": 1,
   "basis": "L0 implementer classification against approved D1-D4 and native-layout-contract; exact-line assessment for lead review, not permission to move files. Fingerprints bind text and tags; line numbers are advisory. Multi-target hits require caller review and planner ownership evidence.",
   "files": {
+    "scripts/test/firstboot_budget.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "The first-boot timing contract path is a host-test fixture reference to a source contract, not an installed consumer path.", "hits": [
+         ["35cf574edc807b7f2f226d3252ab172426eb216eff25de66e25f25f957460fa2", [6]]
+       ]}
+    ],
     "scripts/test/setup_install.py": [
       {
         "action": "reference",
@@ -331,6 +337,12 @@
             "4b8512b4ec8efd1261a36b9838aac20e0f79f343b944ce99f3f26c89811a8dd4",
             [
               1
+            ]
+          ],
+          [
+            "1ae810c48fd433159938fe4ec88cfd50eb6b25c2f388e32cb70dda72d79f83ca",
+            [
+              11
             ]
           ]
         ]
@@ -6325,6 +6337,14 @@
        ]}
     ],
     "apps/desktop/desktop.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-layoutfix: a retry deadline helper, the fixed registry compatibility spelling and diagnostic text; no new native layout allocation or relocation is introduced.", "hits": [
+         ["cffe560d2145e58a21556e4a3030fae6541af023caa134151941d88bba7c4c30", [309]],
+         ["d32068549e69a44fa96a7bdc71318d1862a69f56fdf7bbfd016a3abb878b967a", [5133]],
+         ["dccf14bdb5e14fcb50e5c6c371d6ac90ac061a637cb75bc3facd1967a1f4ba0b", [5179]],
+         ["4a8ffc7e465355b678453965cb2c5aab71603e1179df046f72d4d755a2143abe", [5483]],
+         ["0d28651dd03a28607b5a4b64eefc750c08a8b76b353c0c05a390d95fd22a3d64", [5486]]
+       ]},
       {"action": "move", "folders": ["APPLICATIONS", "COMMON_DESKTOP", "COMMON_START_MENU", "COMPAT_WINDOWS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["c29020bcd48fb0f9c5a2a7e144ff2c2ef2d5bbe8fed7a53e55f06a6e80901252", [4450]]
@@ -7736,7 +7756,8 @@
     "apps/desktop/firstboot.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-uismall: documented folder descriptions or lexical UI vocabulary; no installed filesystem path is opened by this text.", "hits": [
-         ["04080ad46deb0b07fba48e8f300b6d7b58b8cb5e7502386a71a8bf62a62d12ad", [83]]
+         ["04080ad46deb0b07fba48e8f300b6d7b58b8cb5e7502386a71a8bf62a62d12ad", [83]],
+         ["1ffe27fdc5d863ec07c281f6e6f379435f9f69a0ab506afe541da004a2a5a9fd", [109]]
        ]}
     ],
     "apps/desktop/firstboot.h": [
@@ -8828,6 +8849,8 @@
          ["07f8a72fc0a06a8106a4b9c00acea64624508ef29e567a7fa6c37666992a8074", [1132, 1136, 1141, 1146, 1151, 1156]],
          ["0a368b492a6855f30ce90ab5db589a44ddfd3c31b9dc55fe9cb936b7bfae4ade", [819]],
          ["0b960847caad3f8d01e8b4f2981905cb286a9f3e040ab4a127779d5462d1ba0d", [1137, 1141, 1145, 1149, 1153, 1157, 1162, 1166, 1170, 1174, 1178, 1182, 1190]],
+         ["c0fccc5eaec941c3313c5639446323988db851ffec4991a78a72827330b6f8ab", [1101]],
+         ["8b60b72134fac7ce48e1f572c310e9a448ee476a6ce85b9856ec87c745d9eade", [1102]],
          ["0c008798ff8831af0d6e5996b35d06bb944e49393b46a2fba886464c2bc7362c", [99]],
          ["0c393d5ace954c3847489d151f9cc909c3fe3dd4b96ace9f0412851862426b8b", [847]],
          ["0e53cf8fa861730b5b64c9c19c611ac49818a2d23cd39cbe7cc7f0e6d7f94b47", [3864]],
@@ -8959,7 +8982,7 @@
          ["e809df30b76e2f1584d9f3cddc6417d3cd53a3d0c0c3cb3e0a262276b21fabc0", [991]],
          ["e8d04a5cf70d4fbc164a3c2b9e78de7ecdb937992df94d11a600dc632cab5bba", [836]],
          ["e956a3ea67b3d2beae4bbdcaba50fa9449d5067f07ed6d1fd4c0391aea59f71c", [2652, 2656, 2660, 2664, 2668, 2672, 2676, 2680, 2684, 2688, 2692, 2696, 2700, 2704, 2708, 2712, 2720, 2724, 2729, 2734, 2739, 2744, 2749, 2754, 2759, 2764, 2769, 2774, 2779, 2785, 2790, 2795, 2800, 2805, 2810, 2815, 2820, 2824, 2828, 2832, 2836, 2840, 2844, 2848, 2853, 2858, 2863, 2868, 2873, 2878, 2883, 2888, 2893, 2898, 2903, 2908, 2913, 2918, 2922, 2927, 2932, 2937, 2942, 2946, 2950, 2954, 2959, 2964, 2969, 2974, 2979, 2984, 2989, 2994, 2999, 3004, 3009, 3014, 3019, 3023, 3027, 3031, 3035, 3039, 3043, 3048, 3053, 3058, 3062, 3066, 3074, 3079, 3084, 3088, 3093, 3098, 3103, 3108, 3113, 3118, 3123, 3128, 3137, 3141, 3145, 3150, 3155, 3160, 3165, 3170, 3175, 3180, 3185, 3190, 3195, 3200, 3205, 3210, 3214, 3218, 3222, 3226, 3230, 3234, 3238, 3242, 3246, 3250, 3254, 3258, 3263, 3267, 3272, 3276, 3280, 3285, 3290, 3295, 3300, 3305, 3309, 3313, 3317, 3321, 3325, 3330, 3334, 3338, 3342, 3347, 3351, 3355, 3359, 3363, 3367, 3374, 3378, 3382, 3386, 3390, 3394, 3398, 3402, 3406, 3410, 3414, 3418, 3423, 3428, 3432, 3436, 3440, 3444, 3448, 3452, 3456, 3460, 3464, 3468, 3472, 3476, 3483, 3488, 3492, 3496, 3500, 3505, 3510, 3514, 3518, 3526, 3534, 3538, 3543, 3548, 3552, 3556, 3560, 3572, 3577, 3593, 3597, 3601, 3605, 3609, 3613, 3618, 3622, 3626, 3630, 3634, 3638, 3642, 3647, 3651, 3655, 3659, 3663, 3667, 3671, 3675, 3679, 3683, 3687, 3691, 3695, 3699, 3703, 3707, 3711, 3715, 3719, 3723, 3728, 3733, 3738, 3743, 3748, 3753, 3758, 3762, 3766, 3770, 3774, 3778, 3782, 3787, 3791, 3795, 3800, 3805, 3809, 3814, 3819, 3823, 3827, 3831, 3835, 3839, 3843, 3847, 3851, 3855, 3859, 3863, 3867, 3871, 3876, 3880, 3885, 3893, 3897, 3901, 3905, 3909, 3913, 3917]],
-         ["eeb669aeb5cc73b6d0dd5560e2b795a1e838ea05c81666f29dc791a0375592a7", [1079, 1083, 1087, 1091, 1095, 1099, 1103, 1108, 1112, 1116, 1120, 1128]],
+         ["eeb669aeb5cc73b6d0dd5560e2b795a1e838ea05c81666f29dc791a0375592a7", [1079, 1083, 1087, 1091, 1095, 1099, 1103, 1108, 1112, 1116, 1120, 1128, 1129, 1137]],
          ["efd7591571590eb8ac7f95906cd3e1ce3c4f047152eeeed7a8e90d1631edd916", [343]],
          ["f0782a1ae88fce9ccda6b1b61fb776f8617a5b8e3c0b7f1566a954636ac54e58", [878]],
          ["f0db4b3afbff465a8ac44b0a0587ed3b5d72dec8e4c45da9be15d54a07f9d050", [351]],
