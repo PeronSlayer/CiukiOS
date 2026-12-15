@@ -90,11 +90,13 @@ def certificates(directory):
     run('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
         '-sha256', '-days', '7', '-subj', '/CN=Ciuki ISO local fixture CA',
         '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
+        '-addext', 'subjectKeyIdentifier=hash', '-addext', 'authorityKeyIdentifier=keyid:always',
         '-keyout', directory / 'ca.key', '-out', directory / 'ca.pem')
     run('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
         '-subj', '/CN=ciukios.com', '-keyout', directory / 'leaf.key', '-out', directory / 'leaf.csr')
     extension = directory / 'leaf.ext'
     extension.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n'
+                         'subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n'
                          'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:ciukios.com\n')
     run('x509', '-req', '-in', directory / 'leaf.csr', '-CA', directory / 'ca.pem',
         '-CAkey', directory / 'ca.key', '-CAcreateserial', '-days', '7', '-sha256',

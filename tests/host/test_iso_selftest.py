@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import ssl
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -48,6 +49,12 @@ BUILD = (b'schema=1\nsource_dirty=0\nsource_commit=' + b'a'*40 + b'\nkernel_elf_
          b'\nbuild_manifest_id=' + b'c'*64 + b'\nbuild_date=2026-12-15T00:00:00Z\n')
 
 
+REPORT = b'complete report checked by separate acc-selftest oracle\n'
+BASELINE = (b'raw validated report\n', REPORT)
+DESTINATION = {'CIUKILOG.ZIP': {'directory': False, 'size': 1, 'sha256': 'seed'},
+               'PREP.BAT': {'directory': False, 'size': 1, 'sha256': 'fixture'}}
+
+
 def bundle(mode='normal'):
     modes = {'normal': 'desktop', 'safe': 'safe mode', 'rescue': 'rescue (Setup CD, installed disk read-only)'}
     missing = ''.join('missing  ' + name + ' log:fixture size=0 read=0 written=0 stored=0 not present\r\n'
@@ -62,7 +69,7 @@ def bundle(mode='normal'):
             'HARDWARE/CIUKIREP.TXT': b'[CPU]\nVendor: GenuineIntel\n[Memory map]\nusable bytes=536870912\n[PCI devices]\n[Build identity]\n'
                                    b'Kernel build: 12345678\n' + b'b'*64 + b'\n' + b'c'*64,
             'SYSTEM/BUILD.TXT': BUILD,
-            'SELFTEST/SELFTEST.LOG': b'complete report checked by separate acc-selftest oracle\n',
+            'SELFTEST/SELFTEST.LOG': REPORT,
             'CRASH/CRASH9.TXT': b'[win32] exe=portable_game.exe user=<user>\n'}
 
 
@@ -154,7 +161,7 @@ class Definitions(unittest.TestCase):
 class Oracles(unittest.TestCase):
     def test_archive_modes_build_privacy_and_missing_reasons(self):
         for mode in ('normal', 'safe', 'rescue'):
-            result = iso.audit_bundle(archive(bundle(mode)), mode, BUILD, '12345678')
+            result = iso.audit_bundle(archive(bundle(mode)), mode, BUILD, '12345678', REPORT)
             self.assertEqual(result['privacy_canaries'], 'absent')
             self.assertEqual(result['missing_part_reasons'][0]['reason'], 'not present')
         mutations = []
@@ -169,9 +176,9 @@ class Oracles(unittest.TestCase):
         files = bundle(); files['HARDWARE/CIUKIREP.TXT'] = b'wrong hardware'; mutations.append(files)
         for files in mutations:
             with self.subTest(files=list(files)), self.assertRaises((ValueError, iso.EvidenceError)):
-                iso.audit_bundle(archive(files), 'normal', BUILD, '12345678')
+                iso.audit_bundle(archive(files), 'normal', BUILD, '12345678', REPORT)
         with self.assertRaises(iso.EvidenceError):
-            iso.audit_bundle(archive(bundle('safe')), 'normal', BUILD, '12345678')
+            iso.audit_bundle(archive(bundle('safe')), 'normal', BUILD, '12345678', REPORT)
 
     def test_bad_zip_crc_traversal_duplicates_and_expansion(self):
         for data in (b'not a zip', archive({'wrong.txt': b'x'}), archive({'../bad': b'x', 'MANIFEST.TXT': b'x'}),
@@ -229,15 +236,23 @@ class Lifecycle(unittest.TestCase):
         self.stack.enter_context(patch.object(iso.install, 'disk_check', side_effect=lambda *a:
             {'persistence': {'file': 'file', 'file_sha256': 'fixed',
                              'settings': r'C:\CiukiOS\Users\isotester\Settings\desktop.cfg', 'setting': 'value'}}))
+        self.stack.enter_context(patch.object(iso, 'usb_inventory', return_value=DESTINATION))
+        self.stack.enter_context(patch.object(iso, 'filtered_selftest', return_value=REPORT))
         self.hashes = []
         self.stack.enter_context(patch.object(iso, 'logical_hash', side_effect=self.logical_hash))
 
     def usb(self, directory, *_):
         target = directory / 'usb.img'; target.write_bytes(b'USB fixture'); return target
 
-    def inspect(self, host, shared, usb, directory, p, requests):
+    def inspect(self, host, shared, usb, directory, p, requests, baseline, destination_before):
         self.assertNotEqual(p, self.dirty_phase)
         self.inspections.append(p)
+        if p == 'selftest':
+            self.assertIsNone(baseline)
+            (directory / 'SELFTEST.LOG').write_bytes(BASELINE[0])
+        else:
+            self.assertEqual(baseline, BASELINE)
+            self.assertEqual(destination_before, DESTINATION)
         return {'fixture': p}
 
     def logical_hash(self, host, shared, directory):
@@ -314,6 +329,9 @@ class RunnerBoundary(unittest.TestCase):
             self.assertIsNotNone(host.process.poll(), 'inspected a live fake guest')
             return {'persistence': {'file': 'file', 'file_sha256': 'hash',
                                      'settings': r'C:\CiukiOS\Users\isotester\Settings\desktop.cfg', 'setting': 'value'}}
+        def diagnostics(host, shared, usb, directory, p, requests, *args):
+            if p == 'selftest': (directory / 'SELFTEST.LOG').write_bytes(BASELINE[0])
+            return disk()
         self.script.write_text(json.dumps({'normal_boot': True, 'records': ['SELECT_READY'],
                                            'writer': True, 'on_key': {'n': ['DONE']}}))
         with patch.dict(os.environ, CIUKI_FAKE_SCRIPT=str(self.script)), \
@@ -321,7 +339,9 @@ class RunnerBoundary(unittest.TestCase):
              patch.object(iso.install, 'steps', side_effect=compact), \
              patch.object(iso, 'steps', side_effect=compact), \
              patch.object(iso.install, 'disk_check', side_effect=disk), \
-             patch.object(iso, 'inspect', side_effect=lambda *a: disk()), \
+             patch.object(iso, 'inspect', side_effect=diagnostics), \
+             patch.object(iso, 'usb_inventory', return_value=DESTINATION), \
+             patch.object(iso, 'filtered_selftest', return_value=REPORT), \
              patch.object(iso, 'logical_hash', return_value='same logical bytes'), \
              patch.object(iso, 'make_usb', side_effect=usb), \
              patch.object(endpoint, 'certificates', return_value='a'*64), \
@@ -379,26 +399,142 @@ class EvidenceTests(unittest.TestCase):
         self.serial.write_bytes(b'Ciuki VMM F0 build 12345678 - CiukiOS\n[collector] code=C10C2026\n'
                                 b'[net] dhcp state=bound iface=en0 ip=10.0.2.15 gw=10.0.2.2 dns=10.0.2.3\n')
         @contextmanager
-        def view(*a): yield lambda *a: BUILD
+        def view(*a): yield lambda path, *a: BASELINE[0] if path.endswith('SELFTEST.LOG') else BUILD
         receipt = {'status': 'pass', 'sha256': hashlib.sha256(data).hexdigest(), 'code': endpoint.CODE,
                    'fields': {'version': 'CiukiOS 12345678'}}
-        with patch.object(iso, 'volume', side_effect=view), patch.object(iso, 'usb_bundle', return_value=data):
-            self.assertEqual(iso.inspect(None, None, None, self.directory, 'normal', [receipt])['bundle']['bytes'], len(data))
+        with patch.object(iso, 'volume', side_effect=view), \
+             patch.object(iso, 'usb_inventory', return_value=DESTINATION), \
+             patch.object(iso, 'usb_bundle', return_value=data):
+            self.assertEqual(iso.inspect(None, None, None, self.directory, 'normal', [receipt], BASELINE, DESTINATION)['bundle']['bytes'], len(data))
             for wrong in ([], [receipt, receipt], [{**receipt, 'sha256': 'wrong'}], [{**receipt, 'status': 'fail'}]):
                 with self.assertRaises(iso.EvidenceError):
-                    iso.inspect(None, None, None, self.directory, 'normal', wrong)
+                    iso.inspect(None, None, None, self.directory, 'normal', wrong, BASELINE, DESTINATION)
             with self.assertRaises(iso.EvidenceError):
-                iso.inspect(None, None, None, self.directory, 'unchecked', [receipt])
-            self.assertEqual(iso.inspect(None, None, None, self.directory, 'offline', [])['uploads'], [])
-        with patch.object(iso, 'usb_bundle', return_value=iso.seed_bundle()):
-            self.assertEqual(iso.inspect(None, None, None, self.directory, 'removal', [])['previous_bundle'], 'unchanged')
+                iso.inspect(None, None, None, self.directory, 'unchecked', [receipt], BASELINE, DESTINATION)
+            self.assertEqual(iso.inspect(None, None, None, self.directory, 'offline', [], BASELINE, DESTINATION)['uploads'], [])
+        with patch.object(iso, 'volume', side_effect=view), \
+             patch.object(iso, 'usb_inventory', return_value=DESTINATION), \
+             patch.object(iso, 'usb_bundle', return_value=iso.seed_bundle()):
+            self.assertEqual(iso.inspect(None, None, None, self.directory, 'removal', [], BASELINE, DESTINATION)['previous_bundle'], 'unchanged')
             with self.assertRaises(iso.EvidenceError):
-                iso.inspect(None, None, None, self.directory, 'cancel', [receipt])
-        with patch.object(iso, 'usb_bundle', return_value=data), self.assertRaises(iso.EvidenceError):
-            iso.inspect(None, None, None, self.directory, 'rescue-cancel', [])
+                iso.inspect(None, None, None, self.directory, 'cancel', [receipt], BASELINE, DESTINATION)
+        with patch.object(iso, 'volume', side_effect=view), \
+             patch.object(iso, 'usb_inventory', return_value=DESTINATION), \
+             patch.object(iso, 'usb_bundle', return_value=data), self.assertRaises(iso.EvidenceError):
+            iso.inspect(None, None, None, self.directory, 'rescue-cancel', [], BASELINE, DESTINATION)
+
+    def test_retained_report_persistence_and_exports_across_every_mode(self):
+        fixtures = ROOT / 'tests/host/fixtures/selftest'
+        raw = (fixtures / 't23.txt').read_bytes()
+        self.serial.write_bytes((fixtures / 't23.serial').read_bytes())
+        persisted = raw
+        @contextmanager
+        def view(*a):
+            yield lambda path, *a: persisted if path.endswith('SELFTEST.LOG') else BUILD
+        with patch.object(iso, 'volume', side_effect=view):
+            self.assertEqual(iso.inspect(None, None, None, self.directory, 'selftest', [])['selftest']['status'], 'pass')
+        filtered = iso.filtered_selftest(ROOT, self.directory, raw)
+        baseline = (raw, filtered)
+        self.assertNotEqual(filtered, raw)
+        self.assertNotIn(b'00:02:b3:11:22:33', filtered)
+        self.assertNotIn(b'192.168.1.23', filtered)
+        self.assertIn(b'free_pages=32000', filtered)
+        self.serial.write_bytes(b'Ciuki VMM F0 build 12345678 - CiukiOS\n[collector] code=C10C2026\n'
+                                b'[net] dhcp state=bound iface=en0 ip=10.0.2.15 gw=10.0.2.2 dns=10.0.2.3\n')
+        for mode, phase in (('normal', 'normal'), ('normal', 'unchecked'), ('safe', 'safe'), ('rescue', 'rescue')):
+            files = bundle(mode); files['SELFTEST/SELFTEST.LOG'] = filtered
+            data = archive(files)
+            requests = [{'status': 'pass', 'sha256': hashlib.sha256(data).hexdigest(), 'code': endpoint.CODE,
+                         'fields': {'version': 'CiukiOS 12345678'}}] if phase == 'normal' else []
+            with self.subTest(mode=mode), patch.object(iso, 'volume', side_effect=view), \
+                 patch.object(iso, 'usb_inventory', return_value=DESTINATION), \
+                 patch.object(iso, 'usb_bundle', return_value=data):
+                result = iso.inspect(None, None, None, self.directory, phase, requests, baseline, DESTINATION)
+                self.assertEqual(result['bundle']['selftest_sha256'], hashlib.sha256(filtered).hexdigest())
+                # Valid ZIP and self-test bytes cannot excuse a corrupted persisted report.
+                for bad in (b'corrupt', raw[:len(raw)//2], raw.replace(b'free_pages=32000', b'free_pages=31000')):
+                    persisted = bad
+                    with self.assertRaisesRegex(iso.EvidenceError, 'persisted SELFTEST.LOG'):
+                        iso.inspect(None, None, None, self.directory, phase, [], baseline, DESTINATION)
+                persisted = raw
+                for bad in (b'corrupt', filtered[:len(filtered)//2], raw,
+                            filtered.replace(b'free_pages=32000', b'free_pages=31000')):
+                    files['SELFTEST/SELFTEST.LOG'] = bad
+                    with patch.object(iso, 'usb_bundle', return_value=archive(files)), \
+                         self.assertRaisesRegex(iso.EvidenceError, 'exported SELFTEST.LOG'):
+                        iso.inspect(None, None, None, self.directory, phase, [], baseline, DESTINATION)
+                files['SELFTEST/SELFTEST.LOG'] = filtered
+                files['MANIFEST.TXT'] = files['MANIFEST.TXT'].replace(
+                    b'ok SELFTEST/SELFTEST.LOG', b'partial SELFTEST/SELFTEST.LOG')
+                with patch.object(iso, 'usb_bundle', return_value=archive(files)), \
+                     self.assertRaisesRegex(iso.EvidenceError, 'partial, replaced or duplicated'):
+                    iso.inspect(None, None, None, self.directory, phase, [], baseline, DESTINATION)
+                with self.assertRaisesRegex(iso.EvidenceError, 'baseline absent'):
+                    iso.inspect(None, None, None, self.directory, phase, [], None, DESTINATION)
+
+    def test_destination_inventory_rejects_extra_files_for_create_cancel_and_removal(self):
+        self.serial.write_bytes(b'fixture serial\n')
+        @contextmanager
+        def view(*a): yield lambda path, *a: BASELINE[0] if path.endswith('SELFTEST.LOG') else BUILD
+        for phase in iso.PHASES[4:]:
+            for name in ('CIUKIL01.ZIP', 'CIUK1234.TMP', 'OTHER', 'subdir'):
+                after = {**DESTINATION, name: {'directory': name == 'subdir', 'size': 0}}
+                with self.subTest(phase=phase, name=name), \
+                     patch.object(iso, 'volume', side_effect=view), \
+                     patch.object(iso, 'usb_inventory', return_value=after), \
+                     self.assertRaisesRegex(iso.EvidenceError, 'destination inventory changed'):
+                    iso.inspect(None, None, None, self.directory, phase, [], BASELINE, DESTINATION)
+        changed = copy.deepcopy(DESTINATION)
+        changed['CIUKILOG.ZIP']['sha256'] = 'new archive'
+        self.assertTrue(iso.audit_destination(DESTINATION, changed, False))
+        with self.assertRaises(iso.EvidenceError): iso.audit_destination(DESTINATION, changed, True)
+        changed['PREP.BAT']['sha256'] = 'changed fixture'
+        with self.assertRaises(iso.EvidenceError): iso.audit_destination(DESTINATION, changed, False)
+        with self.assertRaises(iso.EvidenceError): iso.audit_destination(DESTINATION, {}, True)
 
 
 class LocalTLS(unittest.TestCase):
+    def test_strict_certificate_chain_and_memorybio_without_listener(self):
+        base = ROOT / 'build/host'; base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='iso-strict-tls-', dir=base) as tmp:
+            certs = Path(tmp) / 'certs'
+            endpoint.certificates(certs)
+            verify = ['openssl', 'verify', '-x509_strict', '-purpose', 'sslserver',
+                      '-CAfile', str(certs / 'ca.pem'), '-verify_hostname']
+            result = subprocess.run([*verify, 'ciukios.com', str(certs / 'leaf.pem')],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = subprocess.run([*verify, 'wrong.invalid', str(certs / 'leaf.pem')], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            for name in ('ca', 'leaf'):
+                text = subprocess.check_output(['openssl', 'x509', '-in', str(certs / (name + '.pem')), '-text', '-noout'])
+                for label in (b'Subject Key Identifier', b'Authority Key Identifier', b'Basic Constraints: critical', b'Key Usage: critical'):
+                    self.assertIn(label, text)
+                if name == 'leaf':
+                    self.assertIn(b'TLS Web Server Authentication', text)
+                    self.assertIn(b'DNS:ciukios.com', text)
+            client = ssl.create_default_context(cafile=str(certs / 'ca.pem'))
+            # Add strict checks on older Python too; never clear default flags.
+            client.verify_flags |= ssl.VERIFY_X509_STRICT
+            server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server.load_cert_chain(str(certs / 'leaf.pem'), str(certs / 'leaf.key'))
+            def handshake(hostname, context=client):
+                ci, co, si, so = (ssl.MemoryBIO() for _ in range(4))
+                peers = (context.wrap_bio(ci, co, server_hostname=hostname), server.wrap_bio(si, so, server_side=True))
+                done = [False, False]
+                for _ in range(100):
+                    for i, peer in enumerate(peers):
+                        if not done[i]:
+                            try: peer.do_handshake(); done[i] = True
+                            except ssl.SSLWantReadError: pass
+                    si.write(co.read()); ci.write(so.read())
+                    if all(done): return peers[0]
+                self.fail('MemoryBIO handshake did not finish')
+            peer = handshake('ciukios.com')
+            self.assertEqual(peer.getpeercert()['subjectAltName'], (('DNS', 'ciukios.com'),))
+            with self.assertRaises(ssl.SSLCertVerificationError): handshake('wrong.invalid')
+            with self.assertRaises(ssl.SSLCertVerificationError): handshake('ciukios.com', ssl.create_default_context())
+
     def test_synthetic_ca_and_real_fat16_peripheral(self):
         base = ROOT / 'build/host'; base.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='iso-usb-', dir=base) as tmp:
@@ -408,6 +544,15 @@ class LocalTLS(unittest.TestCase):
             usb = iso.make_usb(directory, certs, ca_id)
             self.assertEqual(iso.usb_bundle(usb), iso.seed_bundle())
             self.assertEqual(usb.stat().st_size, iso.USB_SIZE)
+            before = iso.usb_inventory(usb)
+            self.assertEqual(set(before), {'CIUKILOG.ZIP', 'FIXTURE.CER', 'PREP.BAT'})
+            for name in ('CIUKIL01.ZIP', 'CIUK1234.TMP'):
+                extra = directory / name; extra.write_bytes(b'unexpected publication')
+                subprocess.run(['mcopy', '-i', str(usb), str(extra), '::/' + name], check=True)
+                after = iso.usb_inventory(usb)
+                self.assertIn(name, after)
+                for interrupted in (False, True):
+                    with self.assertRaises(iso.EvidenceError): iso.audit_destination(before, after, interrupted)
             with usb.open('rb') as stream:
                 fat = iso.inventory.FatVolume(stream)
                 self.assertEqual(fat.kind, 16)
@@ -425,6 +570,7 @@ class LocalTLS(unittest.TestCase):
                 self.skipTest('sandbox denies loopback listener: ' + str(error))
             with server:
                 context = ssl.create_default_context(cafile=str(certs / 'ca.pem'))
+                context.verify_flags |= ssl.VERIFY_X509_STRICT
                 # HTTPConnection's transport is loopback; TLS reference name
                 # and the HTTP Host field are independently the production name.
                 import socket

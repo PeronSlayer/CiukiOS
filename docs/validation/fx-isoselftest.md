@@ -55,3 +55,29 @@ Run the host checks and guest command in `build/codex/isoselftest-report.md`.
 The suite is `f9-iso-selftest`. A missing artifact, unexpected upload, missing
 report, incomplete teardown or changed Rescue disk fails the case; it is never
 converted to a pass or an allowed self-test failure.
+
+Round 2 oracle decisions:
+
+- Retain the exact report that passed the installed T-boot disk/serial oracle.
+  Every later diagnostic boot must leave that installed file byte-identical.
+  ZIP reports must equal that retained report after the existing schema privacy
+  filter (`apps/hwreport/scrub.c`), with LF terminators as emitted by
+  `bundle.c:line_out`; no arbitrary placeholders, missing lines, or partial
+  manifest state are accepted. A small host adapter applies the production
+  transformation to the retained input once; the existing testerlogs tests
+  independently exercise the privacy policy. The exported report never supplies
+  its own expected contents. The adapter uses the suite's fixed installed
+  account/computer identities, matching Setup's input plan.
+- Inventory all entries in the USB destination root before and after each
+  operation, including file sizes and content hashes. Only a successful
+  replacement of the root CIUKILOG.ZIP is allowed; cancellation/removal must
+  preserve the whole inventory. Alternate ZIPs, temporary files, removed
+  fixture files, and new directories fail.
+- [RFC 5280 section 4.2.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2.1)
+  specify key identifiers, constraints and usage. [OpenSSL's extension syntax](https://docs.openssl.org/master/man5/x509v3_config/)
+  supplies explicit SKI and AKI for the local CA/leaf, critical CA constraints
+  and key usage, and the leaf's serverAuth EKU and DNS SAN. Preserve strict
+  verification: [Python's default SSL context](https://docs.python.org/3.14/library/ssl.html#ssl.create_default_context)
+  enables VERIFY_X509_STRICT. Test the chain and hostname with strict OpenSSL
+  verification without sockets, and exercise an SSL MemoryBIO handshake with
+  strict verification even where the sandbox denies loopback binding.

@@ -272,7 +272,22 @@ def logical_hash(host, overlay, directory):
     return digest.hexdigest()
 
 
-def audit_bundle(data, mode, build, kernel_build):
+def filtered_selftest(root, directory, data):
+    """Apply only the documented production privacy transform to a baseline."""
+    binary = directory / 'selftest-scrub'
+    try:
+        subprocess.run(['nice', '-n', '19', 'clang', '-std=c17', '-O1', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I', str(root / 'src/kernel/include'), '-I', str(root / 'apps/hwreport'),
+                        str(root / 'scripts/test/iso_selftest_scrub.c'), str(root / 'apps/hwreport/scrub.c'),
+                        '-o', str(binary)], check=True, timeout=120)
+        return subprocess.run([str(binary), install.USER, 'ISO-PC'], input=data, capture_output=True,
+                              check=True, timeout=30).stdout
+    finally:
+        binary.unlink(missing_ok=True)
+
+
+def audit_bundle(data, mode, build, kernel_build, expected_report):
     try:
         files = upload.zip_members(data)
     except (ValueError, zipfile.BadZipFile, RuntimeError, zlib.error) as error:
@@ -281,6 +296,8 @@ def audit_bundle(data, mode, build, kernel_build):
     required = ('README.TXT', 'HARDWARE/CIUKIREP.TXT', 'SYSTEM/BUILD.TXT', 'SELFTEST/SELFTEST.LOG')
     if any(not files.get(name) for name in required):
         raise EvidenceError('missing hardware/build/self-test archive evidence')
+    if not expected_report or files['SELFTEST/SELFTEST.LOG'] != expected_report:
+        raise EvidenceError('exported SELFTEST.LOG differs from validated T-boot report after privacy filtering')
     expected_mode = {'normal': 'desktop', 'safe': 'safe mode', 'rescue': 'rescue (Setup CD, installed disk read-only)'}[mode]
     if 'format=1\r\n' not in manifest or 'mode=' + expected_mode + '\r\n' not in manifest:
         raise EvidenceError('archive mode/format differs')
@@ -292,6 +309,9 @@ def audit_bundle(data, mode, build, kernel_build):
              'SELFTEST/SELFTEST.LOG', 'SELFTEST/AREAREPORT.TXT', 'SYSTEM/BUILD.TXT', 'SYSTEM/BASE.TXT'}
     if not fixed <= {name.upper() for _, name, *_ in items}:
         raise EvidenceError('manifest omits fixed sources and their missing-part reasons')
+    if [(state, source) for state, name, source, _ in items if name.upper() == 'SELFTEST/SELFTEST.LOG'] != [
+            ('ok', 'log:SELFTEST.LOG')]:
+        raise EvidenceError('self-test archive source is partial, replaced or duplicated')
     reasons = []
     for state, name, source, note in items:
         if state in ('missing', 'failed', 'omitted', 'partial'):
@@ -326,6 +346,7 @@ def audit_bundle(data, mode, build, kernel_build):
         raise EvidenceError('privacy filter replacements not evidenced')
     return {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data), 'members': sorted(files),
             'missing_part_reasons': reasons, 'privacy_canaries': 'absent',
+            'selftest_sha256': hashlib.sha256(expected_report).hexdigest(),
             'hardware_build_identity': 'matches installed disk and serial', 'mode': mode}
 
 
@@ -372,13 +393,38 @@ def usb_bundle(path):
         # The existing independent FAT reader accepts a FAT16 superfloppy.
         fat = inventory.FatVolume(stream)
         files = fat.walk()
-        records = [r for p, r in files.items() if p.endswith('\\CIUKILOG.ZIP') and not r['directory']]
+        records = [r for p, r in files.items() if p == 'C:\\CIUKILOG.ZIP' and not r['directory']]
         if len(records) != 1 or records[0]['size'] > upload.MAX_ZIP:
             raise EvidenceError('missing or oversized USB CIUKILOG.ZIP')
         return fat.content(records[0])
 
 
-def inspect(host, overlay, usb, directory, p, requests):
+def usb_inventory(path):
+    """Destination root, including every file and directory, with file digests."""
+    with open(path, 'rb') as stream:
+        fat = inventory.FatVolume(stream)
+        result = {}
+        for name, attr, first, size, _ in fat.entries(0):
+            key = name.upper()
+            if key in result or size > upload.MAX_ZIP:
+                raise EvidenceError('duplicate or oversized USB destination entry')
+            row = {'directory': bool(attr & 0x10), 'size': size}
+            if not row['directory']:
+                row['sha256'] = hashlib.sha256(fat.content({'first': first, 'size': size})).hexdigest()
+            result[key] = row
+        return result
+
+
+def audit_destination(before, after, interrupted):
+    if not before or 'CIUKILOG.ZIP' not in before or set(before) != set(after):
+        raise EvidenceError('USB destination inventory changed: unexpected or missing entry')
+    for name in before:
+        if (interrupted or name != 'CIUKILOG.ZIP') and before[name] != after[name]:
+            raise EvidenceError('USB destination entry changed: ' + name)
+    return {'before': before, 'after': after}
+
+
+def inspect(host, overlay, usb, directory, p, requests, baseline=None, destination_before=None):
     serial = (directory / 'serial.log').read_bytes()
     if p == 'selftest':
         with volume(host, overlay, directory) as read:
@@ -388,14 +434,25 @@ def inspect(host, overlay, usb, directory, p, requests):
         if result['status'] != 'pass':
             raise EvidenceError('installed T boot: ' + str(result))
         return {'selftest': result}
-    data = usb_bundle(usb)
+    if baseline is None:
+        raise EvidenceError('validated T-boot report baseline absent')
+    with volume(host, overlay, directory) as read:
+        persisted = read('/System/Logs/SELFTEST.LOG', st.report.LIMIT)
+        (directory / 'SELFTEST.LOG').write_bytes(persisted)
+        if persisted != baseline[0]:
+            raise EvidenceError('persisted SELFTEST.LOG differs from validated T-boot report')
+        build = read('/System/BUILD.TXT', 65536)
     interrupted = p in ('cancel', 'removal', 'rescue-cancel', 'rescue-removal')
+    destination_after = usb_inventory(usb)
+    (directory / 'destination.json').write_text(json.dumps(
+        {'before': destination_before, 'after': destination_after}, indent=2) + '\n')
+    destination = audit_destination(destination_before, destination_after, interrupted)
+    data = usb_bundle(usb)
     if interrupted:
         if data != seed_bundle() or requests:
             raise EvidenceError('cancel/removal replaced the saved ZIP or sent a request')
-        return {'previous_bundle': 'unchanged', 'uploads': 0}
-    with volume(host, overlay, directory) as read:
-        build = read('/System/BUILD.TXT', 65536)
+        return {'previous_bundle': 'unchanged', 'uploads': 0, 'destination': destination,
+                'persisted_selftest_sha256': hashlib.sha256(persisted).hexdigest()}
     if p in ('normal', 'unchecked') and not re.search(
             rb'^\[net\] dhcp state=bound iface=en\d+ ip=10\.0\.2\.\d+ gw=10\.0\.2\.2 ', serial, re.M):
         raise EvidenceError('online collector has no independently observed DHCP/default route')
@@ -403,7 +460,7 @@ def inspect(host, overlay, usb, directory, p, requests):
     if not kernel:
         raise EvidenceError('serial kernel build identity absent')
     mode = 'rescue' if p == 'rescue' else 'safe' if p == 'safe' else 'normal'
-    bundle = audit_bundle(data, mode, build, kernel[1].decode('ascii'))
+    bundle = audit_bundle(data, mode, build, kernel[1].decode('ascii'), baseline[1])
     (directory / 'CIUKILOG.ZIP').write_bytes(data)
     if p == 'normal':
         if (len(requests) != 1 or requests[0]['status'] != 'pass' or
@@ -413,7 +470,8 @@ def inspect(host, overlay, usb, directory, p, requests):
             raise EvidenceError('uploaded bytes/receipt differ from saved ZIP or report code')
     elif requests:
         raise EvidenceError('unchecked/offline/Safe/Rescue boot sent a request')
-    return {'bundle': bundle, 'uploads': requests}
+    return {'bundle': bundle, 'uploads': requests, 'destination': destination,
+            'persisted_selftest_sha256': hashlib.sha256(persisted).hexdigest()}
 
 
 def run_case(root, suite, case, profile, image, executable, firmware, host, keep, qemu_img, boot, sha):
@@ -425,7 +483,7 @@ def run_case(root, suite, case, profile, image, executable, firmware, host, keep
     parent.mkdir(parents=True, exist_ok=False)
     baseline = sha(image)
     sequence = []
-    shared = profile_path = None
+    shared = profile_path = report_baseline = None
     certs = parent / 'tls'
     aggregate = {'schema_version': 1, 'evidence_kind': KIND, 'profile': case['profile'], 'probe': KIND,
                  'case': case['id'], 'run_id': run_id, 'outcome': 'fail', 'iso_sha256': baseline}
@@ -437,6 +495,7 @@ def run_case(root, suite, case, profile, image, executable, firmware, host, keep
             fixture = parent / ('fixture-' + str(number))
             fixture.mkdir()
             usb = None if p in PHASES[:4] else make_usb(fixture, certs, ca_id)
+            destination_before = usb_inventory(usb) if usb else None
             selected = {**case, '_run_id': run_id, '_iso_boot': number, '_iso_phase': p}
             if profile_path: selected['_iso_profile'] = profile_path
             if usb: selected['_iso_usb'] = str(usb)
@@ -480,8 +539,16 @@ def run_case(root, suite, case, profile, image, executable, firmware, host, keep
                 if server.requests:
                     raise EvidenceError('installation/firstboot sent a report without a collector window')
             else:
-                result['diagnostics'] = inspect(host, shared, usb, directory, p, server.requests)
-            for name in ('SELFTEST.LOG', 'CIUKILOG.ZIP'):
+                result['diagnostics'] = inspect(host, shared, usb, directory, p, server.requests,
+                                                report_baseline, destination_before)
+                if p == 'selftest':
+                    raw = (directory / 'SELFTEST.LOG').read_bytes()
+                    filtered = filtered_selftest(root, directory, raw)
+                    if not filtered:
+                        raise EvidenceError('empty filtered self-test baseline')
+                    (directory / 'SELFTEST.filtered.LOG').write_bytes(filtered)
+                    report_baseline = (raw, filtered)
+            for name in ('SELFTEST.LOG', 'SELFTEST.filtered.LOG', 'CIUKILOG.ZIP', 'destination.json'):
                 path = directory / name
                 if path.is_file():
                     result.setdefault('artifacts', {})[name] = {'sha256': sha(path), 'size': path.stat().st_size}
