@@ -1612,15 +1612,16 @@ __attribute__((noinline)) static void test_netsurf_record(void)
     uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
     fake_reset(); desk_init(&d,&fake_ops,1024,768); desk_shell_enable(&d);
     d.launch=launch_program; d.terminate=fake_terminate; d.authority_fd=-1;
-    desk_program_add(&d,"hello",elf,sizeof(elf)); desk_program_add(&d,"netsurf",elf,sizeof(elf));
+    desk_program_add(&d,"tcc",elf,sizeof(elf)); desk_program_add(&d,"netsurf",elf,sizeof(elf));
     desk_menu_open(&d,SH_MENU_PROGRAMS,0,0);
     int row=item_at(&d.sh.menus[0],"NetSurf");
     assert(row>=0 && !strcmp(d.sh.menus[0].items[row].icon,"internet-web-browser"));
     assert(d.sh.menus[0].items[row].action==SH_ACT_LAUNCH && !strcmp(d.programs[d.sh.menus[0].items[row].arg].name,"netsurf"));
-    assert(item_at(&d.sh.menus[0],"Developer")>=0);   /* hello still has its folder */
+    assert(item_at(&d.sh.menus[0],"Developer")>=0);   /* Tiny C Compiler remains a user-facing developer tool. */
     desk_menu_close(&d);
     desk_menu_open(&d,SH_MENU_DEVELOPER,0,0);
-    assert(item_at(&d.sh.menus[0],"NetSurf")<0 && item_at(&d.sh.menus[0],"netsurf")<0 && item_at(&d.sh.menus[0],"Hello")>=0);
+    assert(item_at(&d.sh.menus[0],"NetSurf")<0 && item_at(&d.sh.menus[0],"netsurf")<0 &&
+           item_at(&d.sh.menus[0],"Tiny C Compiler")>=0 && item_at(&d.sh.menus[0],"Hello")<0);
     desk_menu_close(&d);
     /* Start > Programs > NetSurf with the keyboard, then the pending launch. */
     desk_menu_open(&d,SH_MENU_START,0,0);
@@ -3076,7 +3077,7 @@ int main(int argc,char **argv)
     puts("PASS production launcher: explicit channel-only inheritance/group, CLOEXEC/spawn rollback, PID binding, menu/drag/close/reap evidence, capacity, Files launch/checkpoints");
     /* The Run dialog strips the complete Programs prefix before menu lookup. */
     desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    d.programs[0]=(struct desk_program){"tcc","/Programs/tcc"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};   /* fx-areafix1: Hello opens in the Terminal */
+    d.programs[0]=(struct desk_program){"tcc","/Programs/tcc"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};   /* fx-areafix1: Tiny C Compiler opens in the Terminal */
     d.program_count=2; d.launch=launch_program;
     char command[]="/Programs/tcc";
     assert(run_command(&d,command)>0 && !strcmp(areatest_argv[0],"terminal") && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=tcc"));
