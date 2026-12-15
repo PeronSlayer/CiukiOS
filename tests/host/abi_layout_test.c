@@ -5071,6 +5071,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_W32_PAINT_BEGIN", CIUKI_W32_PAINT_BEGIN, 1u},
     {"constant.CIUKI_W32_PAINT_PUBLISH", CIUKI_W32_PAINT_PUBLISH, 2u},
     {"constant.CIUKI_W32_PAINT_CANCEL", CIUKI_W32_PAINT_CANCEL, 3u},
+    {"constant.CIUKI_W32_PAINT_DRAIN", CIUKI_W32_PAINT_DRAIN, 4u},
     {"sizeof.ciuki_w32_paint", sizeof(struct ciuki_w32_paint), 64u},
     {"alignof.ciuki_w32_paint", _Alignof(struct ciuki_w32_paint), 4u},
     {"offsetof.ciuki_w32_paint.action", __builtin_offsetof(struct ciuki_w32_paint, action), 0u},

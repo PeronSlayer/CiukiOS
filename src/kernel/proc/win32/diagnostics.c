@@ -55,7 +55,6 @@ struct w32_profile_modules {
     unsigned count;
     struct {uint32_t base,bytes;char name[64];} entries[128];
 };
-struct w32_wait_trace {uint32_t tid,count,dropped;uint64_t second;};
 struct w32_diagnostic_state {
     struct w32_stub_record *stubs;
     struct w32_stub_record *demands;
@@ -82,8 +81,9 @@ struct w32_diagnostic_state {
     struct trace_ring *trace_ring;
     struct w32_profile_modules *profile_modules;
     struct w32_paint_slot paints[W32_PAINT_SLOTS];
+    struct w32_paint_report paint_reports[W32_PAINT_REPORTS];
     struct w32_gdi_thread gdi[W32_GDI_THREADS];
-    struct w32_wait_trace wait_trace[W32_GDI_THREADS];
+    struct w32_wait_budget wait_trace[W32_GDI_THREADS];
     uint32_t wait_trace_dropped;
     uint32_t gdi_dropped;
     uint64_t frame_second;
@@ -104,6 +104,23 @@ static void gdi_cost_report(uint32_t pid,const struct w32_gdi_thread *v,uint32_t
         w32_log("[gdi32] conversion pid=%u tid=%u path=%s calls=%u user_ms=%llu kernel_ms=%llu wall_ms=%llu max_ms=%llu dropped=%u",
             pid,v->tid,paths[k],c->calls,c->user,c->kernel,c->wall,c->max_wall,dropped);
     }
+}
+static void wait_report(struct proc_thread *t,uint32_t op,uint32_t object,uint32_t type,
+        uint32_t owner,uint32_t expected,uint64_t wall,uint64_t blocked,uint32_t dropped) {
+    w32_log("[win32] wait-object pid=%u tid=%u op=%u object=%08x type=%u owner_tid=%u expected=%08x wall_ms=%llu blocked_ms=%llu suppressed=%u",
+        t->process->pid,t->tid,op,object,type,owner,expected,wall,blocked,dropped);
+}
+/* Caller holds the IRQ guard. Entries last as long as the process. */
+static struct w32_wait_budget *wait_budget(struct w32_diagnostic_state *s,uint32_t tid,bool create) {
+    for (unsigned i=0;i<W32_GDI_THREADS;i++) {
+        struct w32_wait_budget *v=&s->wait_trace[i];
+        if (!v->tid) {
+            if (!create) return 0;
+            v->tid=tid;
+        }
+        if (v->tid==tid) return v;
+    }
+    return 0;
 }
 static struct ciuki_w32_fault w32_fault_queue[16];
 static unsigned w32_fault_head,w32_fault_count;
@@ -707,22 +724,27 @@ void w32_paint_wait_batch(struct proc_thread *t,uint32_t op,
      * batch's bounded records now; logging never changes its time window. */
     unsigned emit=0;uint32_t dropped=0;
     if (count && end-start>=50) {
-        unsigned i=0;
-        while (i<W32_GDI_THREADS && s->wait_trace[i].tid && s->wait_trace[i].tid!=t->tid) i++;
-        if (i<W32_GDI_THREADS) {
-            struct w32_wait_trace *v=&s->wait_trace[i];v->tid=t->tid;
+        struct w32_wait_budget *v=wait_budget(s,t->tid,true);
+        if (v) {
             if (end-v->second>=1000) {v->second=end;v->count=0;}
             while (emit<count && v->count<2) {v->count++;emit++;}
             if (emit) {dropped=v->dropped;v->dropped=0;}
             v->dropped+=count-emit;
+            if (emit && op==W32_WORD && v->defer_word) {
+                /* WORD always has exactly one untyped dependency. */
+                if (v->pending<2)
+                    v->words[v->pending++]=(struct w32_word_report){end-start,
+                        blocked_end>blocked_start?blocked_end-blocked_start:0,objects[0].object,objects[0].value,dropped};
+                else v->dropped+=dropped+1;
+                emit=0;
+            }
         } else s->wait_trace_dropped+=count;
     }
     irq_restore(f);
     for (unsigned i=0;i<emit;i++) {
         const struct w32_wait_observation *o=&objects[i];
-        w32_log("[win32] wait-object pid=%u tid=%u op=%u object=%08x type=%u owner_tid=%u expected=%08x wall_ms=%llu blocked_ms=%llu suppressed=%u",
-            t->process->pid,t->tid,op,o->object,o->type,o->owner,o->value,end-start,
-            blocked_end>blocked_start?blocked_end-blocked_start:0,i?0:dropped);
+        wait_report(t,op,o->object,o->type,o->owner,o->value,end-start,
+                    blocked_end>blocked_start?blocked_end-blocked_start:0,i?0:dropped);
     }
 }
 void __attribute__((weak)) w32_paint_wait_detail(struct proc_thread *t,uint32_t op,uint32_t object,
@@ -753,10 +775,12 @@ static uint64_t paint_fault_wall(const struct task *t,uint64_t now) {
 static uint64_t paint_fault_blocked(const struct task *t,uint64_t blocked) {
     return t->page_fault_blocked+(t->page_fault_depth ? blocked-t->page_fault_blocked_start : 0);
 }
+static void paint_drain(struct proc_thread *,struct w32_diagnostic_state *);
 static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     struct w32_diagnostic_state *s=diag_state(t->process);
     if (!s) return;
     struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
+    if (q.action==CIUKI_W32_PAINT_DRAIN) {paint_drain(t,s);return;}
     if (!q.hwnd) return;
     uint32_t f=irq_save();
     struct w32_paint_slot *p=w32_paint_find(s->paints,q.hwnd);
@@ -795,29 +819,64 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     uint32_t object=wait ? (uint32_t)(uintptr_t)task->wait_object : 0;
     uint32_t peer=wait ? task->wait_peer : 0;
     uint32_t dependency=task && task->depends_on ? task->depends_on->id : 0;
-    uint32_t dropped=s->paint_dropped;s->paint_dropped=0;
-    /* One record/page, at most 4 records/second/process; no first-N cap.
-     * Suppression is explicit in the next record, so a busy session stays
-     * bounded without silently stopping measurement after 48 callbacks. */
+    /* No serial admission at PUBLISH. Freeze every endpoint together,
+     * including a different thread's open wait. A new BEGIN for this HWND
+     * can now run even while the old presenter is waiting to log. */
     if (g_ticks-s->paint_second>=1000) {s->paint_second=g_ticks;s->paint_records=0;}
-    bool emit=s->paint_records++<4;
-    if (!emit) s->paint_dropped+=dropped+1;
+    if (s->paint_records>=4) {s->paint_dropped++;irq_restore(f);return;}
+    unsigned i=0;
+    while (i<W32_PAINT_REPORTS && s->paint_reports[i].publisher) i++;
+    if (i==W32_PAINT_REPORTS) {
+        /* A terminating presenter can disappear between unlock and
+         * DRAIN. Never evict a live thread's queued observation. */
+        for (i=0;i<W32_PAINT_REPORTS;i++) {
+            uint32_t tid=s->paint_reports[i].publisher;
+            if (tid==t->tid) continue;
+            struct proc_thread *publisher=proc_thread_find(t->process,tid);
+            if (!publisher || !publisher->task) break;
+        }
+        s->paint_dropped++;
+        if (i==W32_PAINT_REPORTS) {irq_restore(f);return;}
+    }
+    s->paint_reports[i]=(struct w32_paint_report){.publisher=t->tid,.slot=v,.page=q,
+        .end=end,.user=user,.kernel=kernel,.blocked=blocked,.fault=fault,.fault_blocked=fault_blocked,
+        .faults=faults,.fault_open=fault_open,.wait=wait,.object=object,.peer=peer,
+        .dependency=dependency,.dropped=s->paint_dropped};
+    s->paint_records++;s->paint_dropped=0;
+    a->status=1;
     irq_restore(f);
-    if (!emit) return;
+}
+static void paint_emit(uint32_t pid,const struct w32_paint_report *r) {
+    const struct w32_paint_slot v=r->slot;
+    const struct ciuki_w32_paint q=r->page;
+    uint64_t user=r->user,kernel=r->kernel,blocked=r->blocked,end=r->end;
     uint64_t accounted=user+kernel+blocked,elapsed=end-v.start;
     w32_log("[user32] paint-time pid=%u tid=%u hwnd=%u start_ms=%llu end_ms=%llu user_ms=%llu kernel_ms=%llu unaccounted_ms=%llu faults=%u fault_ms=%llu fault_blocked_ms=%llu fault_open=%u wait_kind=%u object=%08x peer=%u dependency_task=%u",
-        t->process->pid,v.tid,q.hwnd,v.start,end,user,kernel,elapsed>accounted?elapsed-accounted:0,
-        faults,fault,fault_blocked,fault_open,wait,object,peer,dependency);
+        pid,v.tid,q.hwnd,v.start,end,user,kernel,elapsed>accounted?elapsed-accounted:0,
+        r->faults,r->fault,r->fault_blocked,r->fault_open,r->wait,r->object,r->peer,r->dependency);
     for (unsigned i=0;i<W32_PAINT_WAITS;i++) {
         const struct w32_paint_wait_detail *w=&v.waits[i];
         if (!w->count) continue;
         w32_log("[user32] paint-wait pid=%u tid=%u hwnd=%u op=%u object=%08x type=%u owner_tid=%u expected=%08x count=%u blocked_ms=%llu wall_ms=%llu max_ms=%llu dropped=%u",
-            t->process->pid,v.tid,q.hwnd,w->op,w->object,w->type,w->owner,w->value,w->count,w->blocked,w->wall,w->max_wall,v.wait_dropped);
+            pid,v.tid,q.hwnd,w->op,w->object,w->type,w->owner,w->value,w->count,w->blocked,w->wall,w->max_wall,v.wait_dropped);
     }
     uint64_t known=v.word+v.ipc,other=blocked>known?blocked-known:0;
     w32_log("[user32] paint-page pid=%u tid=%u hwnd=%u wall_ms=%u erase=%u:%u paint=%u:%u draw=%u:%u blocked_ms=%llu word_ms=%llu ipc_ms=%llu other_ms=%llu longest_wait=%u:%u:%llu vram_read=%llu hold_ms=%u invalidations=%u first_caller=%08x last_caller=%08x suppressed=%u",
-        t->process->pid,v.tid,q.hwnd,q.wall_ms,q.erase_count,q.erase_ms,q.paint_count,q.paint_ms,q.draw_count,q.draw_ms,
-        blocked,v.word,v.ipc,other,v.wait_op,v.wait_action,v.wait_ms,v.vram_read,q.hold_ms,q.invalidations,q.first_caller,q.last_caller,dropped);
+        pid,v.tid,q.hwnd,q.wall_ms,q.erase_count,q.erase_ms,q.paint_count,q.paint_ms,q.draw_count,q.draw_ms,
+        blocked,v.word,v.ipc,other,v.wait_op,v.wait_action,v.wait_ms,v.vram_read,q.hold_ms,q.invalidations,q.first_caller,q.last_caller,r->dropped);
+}
+static void paint_drain(struct proc_thread *t,struct w32_diagnostic_state *s) {
+    /* Match the publishing thread, not the owner whose CPU was measured.
+     * Detach one at a time to bound the kernel stack. Never log with IF
+     * clear or let another thread's unlock drain a still-locked producer. */
+    for (unsigned i=0;i<W32_PAINT_REPORTS;i++) {
+        uint32_t f=irq_save();
+        if (s->paint_reports[i].publisher!=t->tid) {irq_restore(f);continue;}
+        struct w32_paint_report r=s->paint_reports[i];
+        s->paint_reports[i].publisher=0;
+        irq_restore(f);
+        paint_emit(t->process->pid,&r);
+    }
 }
 void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
     if(a->kind==CIUKI_W32_DIAG_PAINT){
@@ -917,19 +976,43 @@ demand_overflow:
     if (gdi) {
         static const char *const paths[]={"rows","mono","expand","rop16"};
         if (diag_cmp(module,"gdi32.dll") || !t->task) return;
-        bool begin=!strncmp(reason,"begin:",6);
-        if (!begin && strncmp(reason,"end:",4)) return;
-        const char *path=reason+(begin?6:4);unsigned n=0;
-        while (n<W32_GDI_PATHS && diag_cmp(paths[n],path)) n++;
-        if (n==W32_GDI_PATHS) return;
+        bool flush=!diag_cmp(reason,"flush"),wait=!diag_cmp(reason,"wait");
+        if (wait || flush) {
+            struct w32_word_report words[2];unsigned count=0;
+            uint32_t flags=irq_save();
+            struct w32_wait_budget *v=wait_budget(s,t->tid,wait);
+            if (v) {
+                v->defer_word=wait;
+                if (wait) a->status=1;
+                else {
+                    count=v->pending;v->pending=0;
+                    for (unsigned i=0;i<count;i++) words[i]=v->words[i];
+                }
+            }
+            irq_restore(flags);
+            if (wait) return;
+            for (unsigned i=0;i<count;i++)
+                wait_report(t,W32_WORD,words[i].object,0,0,words[i].expected,
+                            words[i].wall,words[i].blocked,words[i].dropped);
+        }
+        bool begin=!strncmp(reason,"begin:",6),held=!strncmp(reason,"held:",5);
+        unsigned n=0;
+        if (!flush) {
+            if (!begin && !held && strncmp(reason,"end:",4)) return;
+            const char *path=reason+(begin?6:held?5:4);
+            while (n<W32_GDI_PATHS && diag_cmp(paths[n],path)) n++;
+            if (n==W32_GDI_PATHS) return;
+        }
         uint32_t flags=irq_save();
         unsigned slot=0;
         while (slot<W32_GDI_THREADS && s->gdi[slot].tid && s->gdi[slot].tid!=t->tid) slot++;
         if (slot==W32_GDI_THREADS) {s->gdi_dropped++;irq_restore(flags);return;}
         struct w32_gdi_thread *v=&s->gdi[slot];
+        if (flush && !v->tid) {irq_restore(flags);return;}
         if (!v->tid) {v->tid=t->tid;v->report_at=g_ticks;}
-        w32_gdi_charge(v,n,begin,t->task->user_ticks,t->task->kernel_ticks,g_ticks);
+        if (!flush) w32_gdi_charge(v,n,begin,t->task->user_ticks,t->task->kernel_ticks,g_ticks);
         bool emit=!v->depth && g_ticks-v->report_at>=1000;
+        if (held) {a->status=emit;irq_restore(flags);return;}
         struct w32_gdi_thread snapshot={0};
         uint32_t dropped=s->gdi_dropped;
         if (emit) {

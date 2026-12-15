@@ -22,6 +22,17 @@ static struct process *ui_processes[2];
 static struct proc_thread *ui_threads[UI_THREADS];
 static uint32_t buffers[UI_THREADS];
 static unsigned current_thread;
+#ifdef HLMENU9_REPLAY
+void hm9_kernel_observe(void (*observer)(const char *)) { on_klog=observer; }
+void hm9_kernel_wait(void) {
+  struct proc_thread *t=ui_threads[current_thread];
+  w32_paint_wait_detail(t,W32_WORD,0x1234,0,0,777,g_ticks-8,t->task->blocked_ticks);
+}
+void hm9_kernel_word(void) {
+  struct proc_thread *t=ui_threads[current_thread];
+  w32_paint_wait_detail(t,W32_WORD,0x1234,0,0,777,g_ticks-70,t->task->blocked_ticks);
+}
+#endif
 static void (*dispatch)(void);
 static void interleave(void) {
   if (dispatch)

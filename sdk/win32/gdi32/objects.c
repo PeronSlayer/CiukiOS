@@ -156,8 +156,10 @@ void gdi_lock(void) {
     if (owner != tid && w32_exit_takeover() &&
         __sync_bool_compare_and_swap(&gdi_lock_owner, owner, tid))
       break;
-    if (s->wait_word)
+    if (s->wait_word) {
+      gdi_defer_diagnostic(0,"wait");
       s->wait_word(s->opaque, &gdi_lock_owner, owner);
+    }
   }
   __atomic_sub_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   gdi_lock_depth = 1;
@@ -328,6 +330,7 @@ static void slow_report(DWORD now) {
 #undef T
 #undef N
   line[at] = 0;
+  if (gdi_defer_diagnostic(line,0)) return;
 #ifdef W32_HOST_MODEL
   const struct w32_services *s = w32_get_services();
   if (s && s->diagnostic)

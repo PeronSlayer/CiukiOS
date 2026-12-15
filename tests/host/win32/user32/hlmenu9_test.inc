@@ -5,7 +5,7 @@ static DWORD hm9_clock,hm9_erase_ms;
 static UINT hm9_erases,hm9_draws;
 static UINT hm9_presents;
 static DWORD hm9_colour=0x203040,hm9_last[11];
-static BOOL hm9_startup,hm9_placing,hm9_reentrant;
+static BOOL hm9_startup,hm9_placing,hm9_reentrant,hm9_expired,hm9_nested_delayed;
 static HWND hm9_root;
 static DWORD hm9_ticks(void) {return hm9_clock;}
 static void hm9_log_pause(void) {
@@ -43,14 +43,24 @@ static LRESULT W32API hm9_proc(HWND h,UINT m,WPARAM wp,LPARAM lp) {
   return DefWindowProcA(h,m,wp,lp);
 }
 static void hm9_place_hook(const struct ciuki_message *m,BOOL after) {
+  if(hm9_startup && !after && m->data[1]==DESK_V3_PLACE && hm9_placing &&
+     hm9_reentrant && !hm9_expired && !hm9_nested_delayed &&
+     (u32_window(hm9_root)->style&WS_VISIBLE)) {
+    /* The nested transaction itself can be slow before it installs
+     * updates. The original implementation started its clock too early. */
+    hm9_clock+=100;hm9_nested_delayed=1;
+  }
   if(hm9_startup && !after && m->data[1]==DESK_V3_PLACE && !hm9_placing) {
     hm9_placing=1;
     /* The log measures 1152 ms to the first desktop paint, without a
      * placement/erase split. Exercise the permitted slow placement here. */
     hm9_clock+=1152;
     if(hm9_reentrant) {
-      ShowWindow(hm9_root,0);ShowWindow(hm9_root,5);
-      hm9_clock+=250; /* the outer placement has still not returned */
+      /* Keep the 250 ms outer delay. Test both the original 250 ms
+       * visible stall and a turn with 100 ms in nested placement. */
+      ShowWindow(hm9_root,0);
+      ShowWindow(hm9_root,5);
+      hm9_clock+=hm9_expired?250:150;
     }
     u32_flush_now();
     hm9_placing=0;
@@ -77,7 +87,8 @@ static void test_hlmenu9(const char *which) {
     puts("PASS fx-hlmenu9 lock identity and bounded suppression");return;
   }
   BOOL startup=!strncmp(which,"startup",7),native=!strncmp(which,"native",6);
-  hm9_reentrant=!strcmp(which,"startup-reentrant");
+  hm9_expired=!strcmp(which,"startup-reentrant-expired");
+  hm9_reentrant=hm9_expired || !strcmp(which,"startup-reentrant");
   resident_model_enabled=!startup;resident_model_reset();resident_model_bpp=16;
   resident_model_refuse_offscreen=!native;
   WNDCLASSA wc={.lpfnWndProc=hm9_proc,.lpszClassName="hlmenu9 replay"};CHECK(RegisterClassA(&wc));
@@ -115,12 +126,14 @@ static void test_hlmenu9(const char *which) {
         sent_count(DESK_DAMAGE)-before,hm9_erases,hm9_draws);fflush(stdout);
     BOOL log_delay=!strcmp(which,"startup-log-delay");
     if(log_delay)CHECK(hm9_draws==4 && sent_count(DESK_DAMAGE)>before);
+    else if(hm9_expired)CHECK(sent_count(DESK_DAMAGE)>before && hm9_draws==0);
     else CHECK(sent_count(DESK_DAMAGE)==before && hm9_draws==0);
+    if(hm9_reentrant && !hm9_expired)CHECK(hm9_nested_delayed);
     unsigned show_ms=0;const char *timing=strstr(hm9_show_line,"wall_ms=");
     CHECK(hm9_show_records==1 && timing && sscanf(timing,"wall_ms=%u",&show_ms)==1 && show_ms>=1152);
     CHECK(strstr(hm9_show_line,"visible=1"));
     for(UINT i=0;i<4;i++) {UpdateWindow(initial[i]);u32_flush_now();
-      if(i!=3 && !log_delay)CHECK(sent_count(DESK_DAMAGE)==before);}
+      if(i!=3 && !log_delay && !hm9_expired)CHECK(sent_count(DESK_DAMAGE)==before);}
     gm_settle();CHECK(hm9_draws==4 && sent_count(DESK_DAMAGE)>before);
     CHECK(!u32_window(root)->paint_first_show);
     /* boot176 995,1222: exclusive selection follows the initial draws. */

@@ -150,6 +150,7 @@ void gdi_unlock(int *);
  * task's user/kernel ticks. No clock or object metadata is shared here. */
 int gdi_conversion_begin(unsigned);
 void gdi_conversion_end(int *);
+BOOL gdi_defer_diagnostic(const char *line,const char *phase);
 /* fx-safedisc round 7: the uncontended GDI lock in the caller.
  *
  * SafeDisc 2.x disassembles every named export of KERNEL32, USER32 and

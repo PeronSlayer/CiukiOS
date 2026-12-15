@@ -1,5 +1,72 @@
 # fx-hlmenu9: synchronous painting and first-show publication
 
+## Round 3 review decisions
+
+The review of `4a7c29565` found that EndPaint can run the last flush
+while its caller still counts as a painter. The callback then retires
+without offering the completed tree to either presenter. Microsoft
+[synchronous drawing](https://learn.microsoft.com/en-us/windows/win32/gdi/synchronous-and-asynchronous-drawing)
+and [UpdateWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-updatewindow)
+describe an immediate update. Wine 10.0 [UpdateWindow](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/user32/win.c)
+uses UPDATENOW with ALLCHILDREN. Its [update_now](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/dce.c)
+dispatches the pending paints synchronously. Retry retained damage when
+the blocking callback or paint DC retires, even within the pacing interval.
+The same readiness checks must still protect unfinished siblings and
+outer painters. Respect the single refresh of [EndDeferWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enddeferwindowpos).
+[EndPaint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-endpaint)
+releases the paint DC. [ValidateRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-validaterect)
+and [ValidateRgn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-validatergn)
+can remove the last outstanding update without a paint callback. Offer
+already drawn pixels at those boundaries too, without generating a paint.
+The historical idle test assumed a second UpdateWindow within 17 ms
+would wait for the next message operation. Round 3 explicitly requires
+completion even when that operation never comes. Exercise both synchronous
+updates immediately and retain the idle and pre-wait coalescing tests with
+ordinary GetDC/ReleaseDC damage in the same frame interval.
+
+The full-drag regression measured five early damage packets per step
+when the retry ran during child layout. DefWindowProc dispatches
+[WM_SIZE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-size)
+from WM_WINDOWPOSCHANGED. Include that layout in the resize step, then
+publish after the final redraw and before the desktop acknowledgement.
+Position and redraw batches that can call application code hold only
+the affected roots. Nested operations preserve the outer deadline.
+Keep the existing 200 ms escape for a stalled callback.
+
+Wine [window placement](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/window.c)
+and ReactOS [WinPos](https://raw.githubusercontent.com/reactos/reactos/master/win32ss/user/ntuser/winpos.c)
+each process show/erase before the final position notification. A nested
+show can therefore complete before its caller. Separate the outer
+diagnostic scope from paint eligibility. Arm the first visible update
+once, including a nested placement, before activation or erase. Preserve
+the ordinary 200 ms escape and the separate progress rule for leased
+pages. Do not infer a future exclusive request from ShowWindow.
+
+The serial admission loop in `src/kernel/core/serial.c` can sleep. The
+page timing, per-wait and summary records share the same kernel path.
+Freeze their values at publication, retire the live attribution slot
+immediately, then emit the bounded snapshots after USER release. Keep
+USER text and typed UI diagnostics outside the lock too. This applies
+the lock dependency reasoning of [Q125867](https://helparchive.huntertur.net/document/39021)
+and [Win98 DDK Q282028](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/282028)
+to CiukiOS's own separate lock. Microsoft's [cooperative level](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setcooperativelevel)
+and [display mode](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setdisplaymode)
+contracts, [Wine DirectDraw](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ddraw/ddraw.c)
+and [ReactOS cooperative-level checks](https://doxygen.reactos.org/de/da2/ddraw__setcooperativelevel_8c.html)
+support keeping the existing DirectDraw ordering. Microsoft describes
+[Win9x painting stalls with a locked DirectDraw surface](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/directx-9-frequently-asked-questions).
+The historical trace supplies no evidence of that dependency at the
+first partial frame.
+
+The USER to GDI bridge can also take a contended GDI lock, report a
+slow raster operation or finish a conversion. Bind a value-only callback
+beside the existing GDI unlock hook. It must never acquire USER from GDI
+or perform a loader lookup. A contended acquisition marks the thread's
+WORD diagnostics for delayed output until the same outer release.
+Conversion counters still close at the end of the blit. Defer only
+serial output, retaining the existing wait and conversion budgets.
+Message waits already suspend USER before entering the kernel.
+
 ## Round 2 review decisions
 
 The review of `4591673dc` found an unbounded first-show scope and blocking

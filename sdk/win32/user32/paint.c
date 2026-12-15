@@ -486,6 +486,24 @@ void u32_invalidate_children(struct u32_window *w, RECT r, BOOL erase) {
   (void)erase; /* children are always erased (Wine redraw_window) */
   redraw_children(w->handle, &r, 1, 0, RDW_F_ALLCHILDREN | RDW_F_INVALIDATE, 0);
 }
+/* A temporary erase DC also counts as an open painter. Retrying while
+ * it is still live can promote a newly exposed window ahead of the
+ * queued sibling whose progress clock was paused for this callback. */
+static BOOL paint_finished(const struct u32_window *w) {
+  if (!w || w->paint_callback_depth) return 0;
+  for (UINT i=0; i<64; i++)
+    if (dcs[i].dc && dcs[i].hwnd==w->handle && dcs[i].paint) return 0;
+  return 1;
+}
+/* Validation can be the last outstanding work even without WM_PAINT
+ * (GetDC drawing followed by ValidateRect, for example). */
+static void validated(HWND h) {
+  struct u32_window *w=u32_window(h),*root=u32_root(w);
+  if (root && paint_finished(w) &&
+      (root->paint_hold_at || root->paint_first_show || root->paint_buffered || u32_display_leased()) &&
+      (root->damage.n || root->scroll_pending || root->dcs || root->paint_hold_at))
+    u32_flush_now();
+}
 BOOL W32API ValidateRect(HWND h, const RECT *rect) {
   U32_GUARD;
   if (!u32_window(h))
@@ -494,6 +512,7 @@ BOOL W32API ValidateRect(HWND h, const RECT *rect) {
    * validates the children of a parent without WS_CLIPCHILDREN. */
   redraw_tree(h, rect, rect ? 1 : 0, !rect, RDW_F_VALIDATE, 0);
   u32_mark();
+  validated(h);
   return 1;
 }
 BOOL W32API InvalidateRgn(HWND h, HRGN region, BOOL erase) {
@@ -528,6 +547,7 @@ BOOL W32API ValidateRgn(HWND h, HRGN region) {
     return u32_fail(1400);
   redraw_tree(h, r, n, 0, RDW_F_VALIDATE, 0);
   u32_mark();
+  validated(h);
   return 1;
 }
 /* fx-wormsmatch round 2: Windows clips a window's update region to its
@@ -857,10 +877,15 @@ int W32API ReleaseDC(HWND h, HDC dc) {
         const struct u32_graphics *g = u32_graphics();
         if (g && g->delete_object) g->delete_object(U32_PTR(dcs[i].clip_region));
       }
+      BOOL paint=dcs[i].paint;
       w32_fill(&dcs[i], 0, sizeof(dcs[i]));
       if (root)
         u32_resize(root);
-      u32_flush();
+      /* An erase DC can outlive the callback, and BeginPaint may be
+       * called directly. Retiring the last DC is itself a paint turn. */
+      if (paint && paint_finished(u32_window(h)))
+        u32_flush_now();
+      else u32_flush();
       return 1;
     }
   return 0;
@@ -911,6 +936,7 @@ HDC W32API BeginPaint(HWND h, PAINTSTRUCT *ps) {
     u32_fail(87);
     return 0;
   }
+  u32_paint_show_ready(u32_root(w));
   struct u32_region snapshot = w->update;
   u32_caret_paint(h, 0);
   /* fx-bc-w32q round 6: the frame is DefWindowProc(WM_NCPAINT)'s, sent here
@@ -1329,8 +1355,9 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
 }
 /* Check both sides of synchronous paint calls. A queued sibling cannot
  * run during them. Observing only ReleaseDC charged all of a short erase
- * against that sibling, since the DC was already gone by then. These
- * checkpoints update scheduling only: they neither publish nor paint. */
+ * against that sibling, since the DC was already gone by then.
+ * On return retry publication after retiring the callback. EndPaint's
+ * own attempt still saw the callback, and the caller need never pump. */
 void u32_paint_callback(HWND h, BOOL enter) {
   U32_GUARD;
   struct u32_window *w=u32_window(h);
@@ -1338,6 +1365,8 @@ void u32_paint_callback(HWND h, BOOL enter) {
   /* A callback may destroy its own window. Its return still resumes
    * eligible paints on the executing thread; the dead handle owns none. */
   DWORD tid=w ? w->tid : u32_tid();
+  struct u32_window *root=u32_root(w);
+  if (enter) u32_paint_show_ready(root);
   if (enter) w->paint_callback_depth++;
   else if (w && w->paint_callback_depth) w->paint_callback_depth--;
   DWORD now=u32_ticks();
@@ -1365,6 +1394,20 @@ void u32_paint_callback(HWND h, BOOL enter) {
       p->paint_wait_paused_at=0;
     }
   }
+  if (!enter && (!w || !open[w-u32_windows]) &&
+      (!root || root->damage.n || root->scroll_pending || root->paint_hold_at || root->dcs)) {
+    DWORD saved=GetLastError();
+    u32_flush_now();
+    SetLastError(saved);
+  }
+}
+void u32_paint_show_ready(struct u32_window *w) {
+  if (!w || !w->paint_first_show || !(w->style&WS_VISIBLE)) return;
+  w->paint_show_ready=1;
+  if (!w->paint_first_show_at) {
+    DWORD now=u32_ticks();
+    w->paint_first_show_at=now ? now : 1u;
+  }
 }
 void u32_paint_show_done(HWND *h) {
   struct u32_window *w=*h ? u32_window(*h) : 0;
@@ -1377,17 +1420,24 @@ void u32_paint_show_done(HWND *h) {
   u32_defer_first_show(w->handle,w->tid,start,now,!!(w->style&WS_VISIBLE));
 }
 static BOOL paint_hold(struct u32_window *root, DWORD now) {
-  /* Placement can pump before its initial update regions exist. Once
-   * installed, tree completion alone controls publication, including a
-   * completed paint inside activation; open painters have the usual escape. */
-  if (root->paint_first_show && root->paint_show_pending && !root->paint_first_show_at) return 1;
+  if (root->paint_batch_depth && paint_hold_elapsed(now,root->paint_batch_at)<PAINT_HOLD_MS)
+    return 1;
   BOOL expired=0, holding=0;
   BOOL leased=u32_display_leased() || root->paint_buffered || root->paint_first_show;
   /* A retained page can still depend on this thread's ordinary windows
    * after CDS(NULL). They publish normally, but must not erase the queue
    * scheduler's per-window selection while that page is waiting. */
   if (!leased) return 0;
-  BOOL pending=leased && tree_paint_pending(root,now,&holding,&expired);
+  /* A placement pump can offer a surface before any update exists. Bound
+   * that hold from the first attempt too. No zero-clock early return and
+   * no charging the preceding desktop transaction to a queued child. */
+  BOOL setup=root->paint_first_show && root->paint_show_pending && !root->paint_show_ready;
+  if (setup && !root->paint_first_show_at) root->paint_first_show_at=now ? now : 1u;
+  BOOL pending=tree_paint_pending(root,now,&holding,&expired);
+  if (setup) {
+    if (paint_hold_elapsed(now,root->paint_first_show_at)<PAINT_HOLD_MS) pending=holding=1;
+    else root->paint_show_ready=1; /* only the ordinary tree deadlines remain */
+  }
   /* Ordinary first show must also publish an application which never goes
    * idle (Wine 10.0 dce.c flush_window_surfaces). This is an absolute bound
    * from show, independent of each paint's renewable progress deadline. */
@@ -1476,7 +1526,13 @@ DWORD u32_paint_hold_due(void) {
   DWORD now = u32_ticks(), due = 0xffffffffu;
   for (UINT i=0;i<u32_window_end;i++) {
     const struct u32_window *w=&u32_windows[i];
-    if (!w->handle || w->parent || w->destroying || !w->paint_first_show || w->paint_buffered || u32_display_leased() ||
+    if (w->handle && w->paint_batch_depth && !w->destroying && (w->damage.n || w->scroll_pending || w->dcs) &&
+        IsWindowVisible(w->handle) && !IsIconic(w->handle)) {
+      DWORD elapsed=paint_hold_elapsed(now,w->paint_batch_at);
+      if (elapsed<PAINT_HOLD_MS && PAINT_HOLD_MS-elapsed<due) due=PAINT_HOLD_MS-elapsed;
+    }
+    if (!w->handle || w->parent || w->destroying || !w->paint_first_show ||
+        ((w->paint_buffered || u32_display_leased()) && (!w->paint_show_pending || w->paint_show_ready)) ||
         !w->paint_hold_at || !w->paint_first_show_at || !IsWindowVisible(w->handle) || IsIconic(w->handle)) continue;
     DWORD elapsed=paint_hold_elapsed(now,w->paint_first_show_at);
     DWORD remaining=elapsed>=PAINT_HOLD_MS ? 0 : PAINT_HOLD_MS-elapsed;
@@ -1943,6 +1999,7 @@ BOOL W32API RedrawWindow(HWND h, const RECT *r, HRGN region, UINT flags) {
   else if (flags & 512)
     u32_erase_now(h, flags);
   u32_mark();
+  if (flags & (RDW_F_VALIDATE | RDW_F_NOINTERNALPAINT)) validated(h);
   return 1;
 }
 BOOL W32API LockWindowUpdate(HWND h) {

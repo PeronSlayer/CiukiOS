@@ -179,7 +179,9 @@ class Hlmenu8Tests(unittest.TestCase):
             begin=diagnostic.index('void w32_paint_wait_batch(') if revision=='fixed' else \
                 diagnostic.index('void __attribute__((weak)) w32_paint_wait_detail(')
             end=diagnostic.index('void __attribute__((weak)) w32_paint_blocked(',begin)
-            (OUT/'wait_diagnostic_production.inc').write_text(diagnostic[begin:end])
+            helpers=diagnostic[diagnostic.index('static void wait_report('):
+                               diagnostic.index('static struct ciuki_w32_fault')] if revision=='fixed' else ''
+            (OUT/'wait_diagnostic_production.inc').write_text(helpers+diagnostic[begin:end])
             wait=source('wait');begin=wait.index('        uint64_t wait_start=')
             (OUT/'wait_wake_production.inc').write_text(wait[begin:wait.index('        if (t->process->state',begin)])
             binary=OUT/('wait-endpoint-'+revision)

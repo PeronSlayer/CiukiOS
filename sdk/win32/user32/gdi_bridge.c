@@ -251,6 +251,9 @@ static void W32API drawn(void) {
   if (!u32_held_drawn())
     __atomic_store_n(&held_pending, 1, __ATOMIC_RELEASE);
 }
+static BOOL W32API diagnostic(const char *line,const char *phase) {
+  return u32_gdi_diagnostic(line,phase);
+}
 static BOOL fill(HDC dc, const RECT *r, HBRUSH brush) {
   DWORD temporary = 0, h = U32_PTR(brush);
   if (h && h <= 29) {
@@ -562,6 +565,9 @@ void u32_gdi_ensure(void) {
   *(void **)(&unlock_hook) = GetProcAddress(module, "w32_gdi_unlock_hook");
   if (unlock_hook)
     unlock_hook(drawn);
+  void(W32API *diagnostic_hook)(BOOL(W32API *)(const char *,const char *));
+  *(void **)(&diagnostic_hook)=GetProcAddress(module,"w32_gdi_diagnostic_hook");
+  if (diagnostic_hook) diagnostic_hook(diagnostic);
   /* fx-hltrain, optional: GDI gets USER's display queries here, once, and
    * never looks them up through the loader inside its own lock. */
   void(W32API * user_display)(BOOL(W32API *)(DWORD *), BOOL(W32API *)(DWORD *));

@@ -61,6 +61,20 @@ void u32_paint_show_done(HWND *h) {
 }
 '''
         # Preserve relative includes of substituted translation units.
+        if name=='sdk/win32/user32/paint.c' and 'void u32_paint_show_ready(' not in content:
+            content+='\nvoid u32_paint_show_ready(struct u32_window *w) {(void)w;}\n'
+        if name=='sdk/win32/user32/runtime.c' and 'BOOL u32_output_pending;' not in content:
+            content+='''
+BOOL u32_output_pending;
+BOOL u32_defer_line(const char *line) {(void)line;return 0;}
+BOOL u32_gdi_diagnostic(const char *line,const char *phase) {(void)line;(void)phase;return 0;}
+void u32_notice(const char *event,const char *detail) {w32_diag(event,"user32.dll",detail);}
+void u32_paint_report_pending(void) {}
+void u32_ui_record(const struct ciuki_w32_ui_diagnostic *ui) {
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_UI};
+    w32_copy(a.payload,ui,sizeof(*ui));u32_backend.call(&a,sizeof(a));
+}
+'''
         # Value-only diagnostics are new private runtime helpers. Historical
         # runtimes retain their original synchronous output/release behavior.
         if name=='sdk/win32/user32/runtime.c' and 'UINT u32_deferred_count;' not in content:

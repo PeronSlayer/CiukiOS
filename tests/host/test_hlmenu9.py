@@ -11,6 +11,47 @@ BASE='4e11aaef3'
 
 
 class Hlmenu9Tests(unittest.TestCase):
+    def test_round3_review(self):
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        expected={'r3-update':'sent_count(DESK_DAMAGE)>hm9_r3_before',
+                  'r3-redraw':'sent_count(DESK_DAMAGE)>hm9_r3_before',
+                  'r3-wide':'sent_count(DESK_DAMAGE)>hm9_r3_before',
+                  'r3-paced':'sent_count(DESK_DAMAGE)>hm9_r3_before',
+                  'r3-direct':'sent_count(DESK_DAMAGE)>hm9_r3_before',
+                  'r3-validated':'sent_count(DESK_DAMAGE)>hm9_r3_before',
+                  'r3-hold':'!=u32_tid()',
+                  'r3-batch-peer':'sent_count(DESK_DAMAGE)>hm9_r3_before',
+                  'r3-batch-stall':'u32_paint_hold_due()==1',
+                  'r3-nested-modal':'sent_count(DESK_DAMAGE)>hm9_r3_before',
+                  'r3-nested-stall':'u32_paint_hold_due()==1',
+                  'startup-reentrant-expired':'sent_count(DESK_DAMAGE)>before && hm9_draws==0',
+                  'r3-conversion':'!=u32_tid()', 'r3-word':'!=u32_tid()',
+                  'r3-page':'!=u32_tid()', 'r3-ui':'!=u32_tid()', 'r3-text':'!=u32_tid()'}
+        for revision in ('4a7c29565','round3'):
+            flags=['-DHLMENU9_REPLAY']
+            old={}
+            if revision!='round3':
+                kernel='src/kernel/proc/win32/diagnostics.c'
+                old=old_sources((kernel,)+tuple('sdk/win32/user32/'+s+'.c' for s in
+                    ('paint','windows','unicode','runtime','display','paint_metrics','upper')),revision)
+                flags.append('-DW32_DIAGNOSTICS_SOURCE="'+str(old[ROOT/kernel])+'"')
+            binary=build_fixture(OUT/revision,substitute=old,extra_flags=flags)
+            for case,assertion in expected.items():
+                with self.subTest(revision=revision,case=case):
+                    result=subprocess.run([binary],env=dict(user_env(),CIUKI_HLMENU9_ONLY=case),
+                        capture_output=True,text=True,timeout=60,preexec_fn=no_core)
+                    output=result.stdout+result.stderr
+                    (OUT/(revision+'-'+case+'.log')).write_text(output)
+                    print('\n'.join(l for l in output.splitlines() if l.startswith(
+                        ('TRACE fx-hlmenu9','PASS fx-hlmenu9','USER CHECK'))),flush=True)
+                    if revision!='round3':
+                        self.assertNotEqual(result.returncode,0,output)
+                        self.assertIn('USER CHECK',output)
+                        self.assertIn(assertion,output)
+                    else:
+                        self.assertEqual(result.returncode,0,output)
+                        self.assertIn('PASS fx-hlmenu9 '+case,output)
+
     def test_round2_review(self):
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
         for revision in ('round1','round2'):
@@ -128,10 +169,11 @@ class Hlmenu9Tests(unittest.TestCase):
         from scripts import build_kernel
         from scripts.win32 import gdi32
         OUT.mkdir(parents=True,exist_ok=True)
-        for name in ('proc/uaddr','proc/win32/diagnostics','core/task'):
+        for name in ('proc/uaddr','proc/win32/diagnostics','proc/win32/records','core/task'):
             subprocess.run(['clang',*build_kernel.CFLAGS,'-I'+str(ROOT/'src/kernel/include'),
                 '-c',str(ROOT/('src/kernel/'+name+'.c')),'-o',str(OUT/(Path(name).name+'.o'))],check=True)
-        for name in ('paint','windows','unicode','runtime'):
+        for name in ('paint','windows','unicode','runtime','paint_metrics','display','upper',
+                     'desktop','input','clipboard','dialog','progman','session','gdi_bridge'):
             subprocess.run(['clang',*gdi32.FLAGS,'-I'+str(ROOT/'sdk/win32/include'),
                 '-I'+str(ROOT/'src/kernel/include'),'-c',str(ROOT/('sdk/win32/user32/'+name+'.c')),
                 '-o',str(OUT/(name+'.obj'))],check=True)

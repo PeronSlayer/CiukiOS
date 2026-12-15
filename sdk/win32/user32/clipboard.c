@@ -22,7 +22,7 @@ static void clip_record(const char *what, UINT f, UINT source) {
   char line[160];
   wsprintfA(line,"[user32] clipboard %s failed pid=%u tid=%u format=%u source=%u error=%u",what,
             (UINT)GetCurrentProcessId(),u32_tid(),f,source,(UINT)GetLastError());
-  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+  u32_debug_line(line);
 #else
   (void)what; (void)f; (void)source;
 #endif

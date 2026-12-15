@@ -417,12 +417,14 @@ static unsigned hm9_show_records;
 static char hm9_show_line[256];
 static void (*hm9_show_log_hook)(void);
 static void (*hm9_lock_log_hook)(void);
+static void (*hm9_line_hook)(const char *);
 #endif
 static unsigned hlblack3_show_records; /* fx-hlblack3: "[user32] show" records (hlblack3_test.inc) */
 static unsigned hlmenu3_kept_records, hlmenu3_refused_records, hlmenu3_owned_records; /* fx-hlmenu3 round 2 */
 extern void host_play_input_observe(const char *,const char *,const char *) __attribute__((weak));
 void w32_diag(const char *a, const char *b, const char *c) {
 #ifdef HLMENU9_REPLAY
+  if(hm9_line_hook)hm9_line_hook(c);
   if (!strncmp(c,"[user32] lock-wait ",18)) {
     hm9_lock_records++;snprintf(hm9_lock_line,sizeof(hm9_lock_line),"%s",c);
     if(hm9_lock_log_hook)hm9_lock_log_hook();
@@ -6243,6 +6245,7 @@ static void hl_menu_run(BOOL x555) {
 #ifdef HLMENU9_REPLAY
 #include "hlmenu9_test.inc"
 #include "hlmenu9_r2_test.inc"
+#include "hlmenu9_r3_test.inc"
 #endif
 #include "hlmenu4_test.inc" /* fx-hlmenu4 */
 static void test_hl_primary_surface(void) {
@@ -9366,7 +9369,8 @@ static void run(void) {
 #ifdef HLMENU9_REPLAY
   if(getenv("CIUKI_HLMENU9_ONLY")) {
     const char *which=getenv("CIUKI_HLMENU9_ONLY");
-    if(!strncmp(which,"r2-",3))test_hlmenu9_r2(which);
+    if(!strncmp(which,"r3-",3))test_hlmenu9_r3(which);
+    else if(!strncmp(which,"r2-",3))test_hlmenu9_r2(which);
     else test_hlmenu9(which);
     wr_destroy(&server);ui_kernel_finish();return;
   }

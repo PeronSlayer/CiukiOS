@@ -164,7 +164,10 @@ struct u32_window {
   DWORD paint_write_at; /* atomic GDI producer tick; consumed under USER, never at DC release */
   DWORD paint_wait_paused_at; /* queued behind an open paint on this GUI thread */
   UINT paint_callback_depth; /* synchronous PAINT/ERASE/DRAWITEM, including after EndPaint */
-  BOOL paint_show_pending; /* initial show scope; guards publication only until updates exist */
+  BOOL paint_show_pending; /* outer placement owns only the diagnostic scope */
+  BOOL paint_show_ready; /* initial regions installed or a real paint has started */
+  UINT paint_batch_depth;
+  DWORD paint_batch_at; /* first layout in a nested refresh */
   DWORD paint_show_at; /* diagnostic scope start, separate from the eligible-paint clock */
   RECT scroll_dest;
   int scroll_dx, scroll_dy;
@@ -466,6 +469,12 @@ DWORD u32_tid(void);
 extern volatile DWORD u32_lock_owner, u32_lock_waiters;
 extern UINT u32_lock_depth;
 extern UINT u32_deferred_count; /* value-only diagnostics, protected by USER */
+extern BOOL u32_output_pending;
+BOOL u32_defer_line(const char *);
+BOOL u32_gdi_diagnostic(const char *,const char *);
+void u32_notice(const char *event,const char *detail);
+void u32_ui_record(const struct ciuki_w32_ui_diagnostic *);
+void u32_paint_report_pending(void);
 void u32_defer_first_show(HWND, DWORD tid, DWORD start, DWORD end, BOOL visible);
 void u32_lock_release(void);
 #if !defined(W32_HOST_MODEL) || defined(W32_LOCK_INLINE)
@@ -492,7 +501,8 @@ static inline __attribute__((always_inline)) void u32_leave(int *unused) {
   (void)unused;
   if (--u32_lock_depth)
     return;
-  if (__builtin_expect(u32_deferred_count || __atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE) != 0, 0))
+  if (__builtin_expect(u32_deferred_count || u32_output_pending ||
+                       __atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE) != 0, 0))
     u32_lock_release();
   else
     __atomic_store_n(&u32_lock_owner, 0, __ATOMIC_RELEASE);
@@ -597,6 +607,7 @@ BOOL u32_paint_ready(void);
 BOOL u32_paint_tree_ready(struct u32_window *, DWORD);
 void u32_paint_hidden(struct u32_window *);
 void u32_paint_callback(HWND, BOOL);
+void u32_paint_show_ready(struct u32_window *);
 void u32_paint_show_done(HWND *);
 DWORD u32_paint_hold_due(void); /* fx-hlmenu4 round 4: ms until a lease paint hold runs out, or 0xffffffff */
 BOOL u32_held_drawn(void); /* fx-hlplay: a held window DC drew (gdi_bridge.c) */
@@ -925,9 +936,21 @@ void u32_sizemove_step(struct u32_window *, uint32_t serial);
 BOOL u32_limits_update(struct u32_window *);
 /* fx-w32resize (paint.c): what a plain resize of a top-level window exposes
  * (Windows keeps the old client bits at the top left unless the class has
- * CS_HREDRAW/CS_VREDRAW for the dimension that changed); u32_flush_hold
- * keeps one step's paints in one publication. */
+ * CS_HREDRAW/CS_VREDRAW for the dimension that changed). */
 void u32_invalidate_resized(struct u32_window *, RECT old_window, RECT old_client);
+/* Batch only the affected roots across application callbacks. A callback
+ * can destroy its window, pump another tree or enter a modal loop. */
+static inline HWND u32_batch_begin(struct u32_window *w) {
+  struct u32_window *root=u32_root(w);
+  if (!root) return 0;
+  if (!root->paint_batch_depth++) root->paint_batch_at=u32_ticks();
+  return root->handle;
+}
+static inline void u32_batch_end(HWND h) {
+  struct u32_window *w=u32_window(h);
+  if (w && w->paint_batch_depth) w->paint_batch_depth--;
+}
+/* Non-dispatching storage changes still exclude all presenters. */
 extern UINT u32_flush_hold;
 struct u32_child_outline *u32_child_outline_suspend(void);
 void u32_child_outline_resume(struct u32_child_outline **);

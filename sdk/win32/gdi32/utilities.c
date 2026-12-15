@@ -2,6 +2,17 @@
 #include "internal.h"
 #include "../../../apps/libdeskui/dibparse.h"
 #include <w32/printing.h>
+/* USER installs this optional, non-locking sink once at bind time. Never
+ * look up a module or take USER while GDI is locked. */
+typedef BOOL(W32API *diagnostic_sink)(const char *,const char *);
+static diagnostic_sink volatile sink;
+void W32API w32_gdi_diagnostic_hook(diagnostic_sink hook) {
+  __atomic_store_n(&sink,hook,__ATOMIC_RELEASE);
+}
+BOOL gdi_defer_diagnostic(const char *line,const char *phase) {
+  diagnostic_sink hook=__atomic_load_n(&sink,__ATOMIC_ACQUIRE);
+  return hook && hook(line,phase);
+}
 /* Private conversion CPU attribution through the existing diagnostic
  * service. The kernel supplies the task's CPU accounting; no clock or
  * counter state is shared between drawing threads here. */
@@ -13,8 +24,10 @@ int gdi_conversion_begin(unsigned path) {
 }
 void gdi_conversion_end(int *path) {
   static const char *const names[]={"end:rows","end:mono","end:expand","end:rop16"};
+  static const char *const held[]={"held:rows","held:mono","held:expand","held:rop16"};
   const struct w32_services *s=w32_get_services();
-  if ((unsigned)*path<4 && s && s->diagnostic) s->diagnostic(s->opaque,"gdi-cpu","gdi32.dll",names[*path]);
+  if ((unsigned)*path<4 && s && s->diagnostic && !gdi_defer_diagnostic(0,held[*path]))
+    s->diagnostic(s->opaque,"gdi-cpu","gdi32.dll",names[*path]);
 }
 HBITMAP W32API CreateDiscardableBitmap(HDC h,int w,int height) {return CreateCompatibleBitmap(h,w,height);}
 BOOL W32API FloodFill(HDC h,int x,int y,COLORREF c) {return ExtFloodFill(h,x,y,c,0);}

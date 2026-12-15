@@ -98,12 +98,7 @@ static void resource_record(HINSTANCE instance, const char *name, unsigned type,
   else for (UINT i=0;i<32 && name[i];i++) key[i]=(unsigned char)name[i]>=32 ? name[i] : '?';
   wsprintfA(line,"[user32] resource module=%u type=%u name=%s bytes=%u result=%u error=%u ms=%u",
       U32_PTR(instance),type,key,size,ok,ok ? 0 : saved,elapsed);
-#ifdef W32_HOST_MODEL
-  const struct w32_services *s=w32_get_services ? w32_get_services() : 0;
-  if (s && s->diagnostic) s->diagnostic(s->opaque,"info","user32.dll",line);
-#else
-  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
-#endif
+  u32_debug_line(line);
   SetLastError(saved);
 }
 const void *u32_resource(HINSTANCE instance, const char *name, unsigned type,
@@ -1292,7 +1287,7 @@ intptr_t u32_dialog_box(HINSTANCE instance, const void *data, DWORD size,
      * silently; record the first one on the serial log. */
     static volatile uint32_t once;
     if (!__atomic_exchange_n(&once, 1, __ATOMIC_RELAXED))
-      w32_diag("warning", "user32.dll", "dialogbox-create-failed");
+      u32_notice("warning","dialogbox-create-failed");
     return -1;
   }
   return u32_dialog_run(h, owner);

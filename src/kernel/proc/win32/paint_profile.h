@@ -25,6 +25,15 @@ struct w32_paint_slot {
     struct w32_paint_wait_detail waits[W32_PAINT_WAITS];
     uint32_t wait_dropped;
 };
+/* A presenter can finish several roots in one turn. Keep value copies
+ * separate from live HWND slots so re-exposure cannot overwrite them. */
+#define W32_PAINT_REPORTS 4u
+struct w32_paint_report {
+    struct w32_paint_slot slot;
+    struct ciuki_w32_paint page;
+    uint64_t end,user,kernel,blocked,fault,fault_blocked;
+    uint32_t publisher,faults,fault_open,wait,object,peer,dependency,dropped;
+};
 /* WORD's value is an expected word, not necessarily a thread id. Only
  * typed mutex/thread waits supply OWNER. Keep unknown ownership explicit. */
 static inline void w32_paint_wait_charge(struct w32_paint_slot *p,uint32_t op,uint32_t object,

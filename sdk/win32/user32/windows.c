@@ -22,9 +22,7 @@ void u32_ui_log(struct u32_window *w, UINT event, UINT buttons, UINT result, con
   struct ciuki_w32_ui_diagnostic ui = {.event=event, .hwnd=U32_PTR(w->handle), .buttons=buttons, .result=result};
   for (UINT i=0; i<sizeof(ui.title) && w->title[i]; i++) ui.title[i]=w->title[i];
   if (text) for (UINT i=0; i<sizeof(ui.text) && text[i]; i++) ui.text[i]=text[i];
-  struct ciuki_w32_diagnostic a = {.header={1,sizeof(a),W32_DIAGNOSTIC,0}, .kind=CIUKI_W32_DIAG_UI};
-  w32_copy(a.payload, &ui, sizeof(ui));
-  u32_backend.call(&a, sizeof(a));
+  u32_ui_record(&ui);
 }
 static UINT min_maximize(HWND h, int cmd, RECT *rect);
 void u32_restack(struct u32_window *w, HWND after) {
@@ -518,7 +516,7 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
     for(;n<64 && c->name[n];n++)token[n]=(unsigned char)c->name[n]>32 && (unsigned char)c->name[n]<127?c->name[n]:'_';
     token[n]=0;
     wsprintfA(line,"[user32] create pid=%u tid=%u hwnd=%u parent=%u class=%s shown=%u",w->pid,w->tid,U32_PTR(w->handle),U32_PTR(w->parent),token,!!(style&WS_VISIBLE));
-    u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+    u32_debug_line(line);
   }
 #endif
   c->refs++;
@@ -1469,7 +1467,7 @@ static void pos_refused(const struct u32_window *w, UINT flags, const char *stag
   char line[200];
   wsprintfA(line, "[user32] position refused stage=%s pid=%u tid=%u hwnd=%u flags=%04x visible=%u error=%u", stage,
             w->pid, w->tid, U32_PTR(w->handle), flags, !!(w->style & WS_VISIBLE), saved);
-  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE, U32_PTR(line), w32_strlen(line), 0);
+  u32_debug_line(line);
   SetLastError(saved);
 #else
   (void)w;
@@ -1571,6 +1569,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     /* A nested hide/show must not finish the outer placement's scope. */
     w->paint_first_show=1;
     w->paint_show_pending=1;
+    w->paint_show_ready=0;
     w->paint_show_at=u32_ticks();
     w->paint_first_show_at=0;
     first_show=h;
@@ -1673,12 +1672,10 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     else if (!w->parent && (w->style & WS_VISIBLE) && !(flags & SWP_NOCLIENTSIZE))
       u32_invalidate_resized(w, old, old_client); /* fx-w32resize: what the size exposed */
   }
-  /* Initial updates now exist. Bound activation/erase callbacks as well as
-   * later queued painting; slow placement before this was not a paint turn. */
-  if (first_show) {
-    w->paint_first_show_at=u32_ticks();
-    if (!w->paint_first_show_at) w->paint_first_show_at=1u;
-  }
+  /* The first invocation to install updates can be a nested re-show.
+   * Bound activation and erase now. The outer diagnostic scope must
+   * neither delay publication nor restart the nested show's clock. */
+  if (flags & SWP_SHOWWINDOW) u32_paint_show_ready(w);
   /* fx-mdi: a child window SetWindowPos activates gets WM_CHILDACTIVATE;
    * a top-level one is activated (not while minimized: the desktop would
    * restore it); both before WM_WINDOWPOSCHANGED, as on Windows. */
@@ -2221,7 +2218,11 @@ void u32_configure(struct u32_window *w, const struct desk_packet *p) {
   WINDOWPOS pos = {h, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, flags};
   /* An adjusted drag rectangle is the program's own placement: the desktop
    * is told (U32_POS_DESKTOP would take it as the desktop's answer). */
+  /* WM_WINDOWPOSCHANGED can lay out and synchronously erase children in
+   * WM_SIZE. The step's refresh includes that work and its final redraw. */
+  HWND batch=w->desk_sizemove ? u32_batch_begin(w) : 0;
   u32_set_window_pos(&pos, adjusted ? 0 : U32_POS_DESKTOP);
+  if (batch) u32_batch_end(batch);
   if (!(w = u32_window(h)))
     return;
   if (u32_input_exclusive == h)
@@ -2233,6 +2234,7 @@ void u32_configure(struct u32_window *w, const struct desk_packet *p) {
     u32_invalidate_frame(h); /* fx-bc-w32q round 6: menu bar and scroll bars too */
   if (w->desk_sizemove)
     u32_sizemove_step(w, p->serial);
+  else if (batch) u32_flush_now(); /* the placement ended the drag */
 }
 /* fx-w32resize: one step of the desktop's move/size loop is applied: the
  * window and its children paint what the step invalidated now (Wine 10.0
@@ -2245,9 +2247,9 @@ void u32_sizemove_step(struct u32_window *w, uint32_t serial) {
   HWND h = w->handle;
   DWORD start = u32_ticks();
   if (IsWindowVisible(h) && !IsIconic(h)) {
-    u32_flush_hold++;
+    HWND batch=u32_batch_begin(w);
     RedrawWindow(h, 0, 0, 0x100 /* RDW_UPDATENOW */ | 0x80 /* RDW_ALLCHILDREN */);
-    u32_flush_hold--;
+    u32_batch_end(batch);
     u32_flush_now();
   }
   if (!(w = u32_window(h)) || !w->wire || w->closing)
@@ -2297,9 +2299,9 @@ void u32_sizemove_event(struct u32_window *w, const struct desk_packet *p) {
     w->sm_begin = u32_ticks();
     u32_move_size_window = h;
     if (IsWindowVisible(h) && !IsIconic(h)) {
-      u32_flush_hold++;
+      HWND batch=u32_batch_begin(w);
       RedrawWindow(h, 0, 0, 0x100 /* RDW_UPDATENOW */ | 0x80 /* RDW_ALLCHILDREN */);
-      u32_flush_hold--;
+      u32_batch_end(batch);
       u32_flush_now();
     }
     if (u32_window(h))
