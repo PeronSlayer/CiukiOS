@@ -56,8 +56,8 @@ PIT runs, at tick 0, with the segment centred on the track; every later
 sweep position keeps at least one step (1/40 of the sweep, 12 columns at
 1024x768) inside the track, so no frame shows an empty track. A phase that a
 quiet boot reports before the paint is kept, and the first frame shows its
-level. Until the scheduler starts (stack-guard entropy collection, 335 ms on
-the T23 with the 1.0.0 alpha; PIT calibration, 100 ms) no task exists and
+level. Until the scheduler starts (stack-guard entropy collection, measured
+at 335 ms in the 1.0.0 alpha trial; PIT calibration, 100 ms) no task exists and
 that first frame stays as painted. The sweep is then animated by the console
 worker (kernel task `console`, created in `sched_init`): `task_sleep_ms`
 wakes it every 40 ms from its own kernel timer (PIT IRQ 0), never from log
@@ -67,7 +67,7 @@ the desktop spawn (`probes`, `P_INTERACTIVE`, including its I/O completion
 boost), so the wake preempts init at init's next blocking wait or
 `kpreempt_point` (the kernel does not preempt kernel code). At the handover
 or any other end of the bar the worker returns to `P_NORMAL`. The phases (`src/kernel/include/ciuki/splash.h`)
-follow the existing records, with shares weighted by the 1.0.0 alpha T23
+follow the existing records, with shares weighted by the 1.0.0 alpha hardware
 serial timeline (storage and audio dominate):
 
 | Record | Phase | Bar |
@@ -115,7 +115,8 @@ three phases, the sweep driven by worker turns alone, the worker's class
 and the phase records.
 
 Every kernel log line still goes to COM1 and to the disk log
-(`C:\SYSTEM\LOGS`, once storage is qualified) and is kept in the console
+(`C:\CiukiOS\System\Logs` on the native layout, once storage is qualified)
+and is kept in the console
 history. The serial capture is unchanged except for
 `[console] quiet boot: log on serial and disk until the desktop starts`,
 the splash handover line above and the splash phase records;
@@ -143,6 +144,12 @@ Design and Windows 98 sources: [startup-recovery](design/startup-recovery.md).
   30-second countdown restarts at every key; F5, Shift+F5 and Shift+F8 start
   Safe mode, Safe mode command prompt only and Step-by-step at once (also
   during the 3-second window). The serial log records `L:STARTUP=<n>`.
+  When a previous update version is available, choice 0 restores that version
+  before a normal boot.
+- **Logged boot.** Choice 2 enables the on-screen log and detailed runtime
+  diagnostics for that boot. `L` in the initial window enables the same
+  diagnostics and toggles serial logging. Normal boots already retain kernel
+  records on disk once storage activates; Logged adds the diagnostic detail.
 - **Step-by-step.** Nine `[Enter=Y,Esc=N]` questions: the startup log on
   screen, then each driver class (accelerated display, sound, network, USB,
   ports, power management, startup programs) and the desktop.
@@ -172,9 +179,8 @@ boots:
 | Boot | How it is selected |
 | --- | --- |
 | Safe mode | `S` in the menu, Startup menu choices 3, 6 and 7, or `safe=1` in `BOOT.CFG` |
-| Serial log | `L` in the menu (sets boot flag bit 11; still toggles bit 1) |
+| Logged | Startup menu choice 2, or `L` in the initial window; enables verbose and diagnostic flags, with `L` also toggling serial logging |
 | Hardware check | `H` in the menu; bounded diagnostic page instead of the desktop ([contract](design/hardware-check.md)) |
-| Self-test | `T` in the menu or Startup menu choice 9; one unattended run of the hardware checks that ends at the desktop with `C:\SYSTEM\LOGS\SELFTEST.LOG` ([design](design/self-test.md)) |
 | Probe | `P` in the menu and a selector |
 | Test request | QEMU fw_cfg `opt/it.alcybercloud.ciukios/test`, or `probe=` in `BOOT.CFG` (sweeps) |
 | Text console | the loader found no usable VBE linear framebuffer |
@@ -184,6 +190,11 @@ on screen as before. After `S`, `L` or `P` in a normal boot the loader prints
 its remaining lines on screen; the menu text itself stays serial-only there.
 A loader error is always printed on screen.
 
+`T` in the initial window or Startup menu choice 9 starts the unattended
+self-test. It ends at the desktop and saves `SELFTEST.LOG` in the system
+Logs folder ([design](design/self-test.md)). The self-test flag alone does
+not select the verbose console.
+
 The exact `BOOT.CFG` tokens `menu=1`, `autoscan=0` and `autoscan=2` are
 G14's (above); the loader acts on them and leaves them in the copied boot
 options.
@@ -192,24 +203,25 @@ The exact `BOOT.CFG` token `usbscan=0` (f1-87 diagnostic) keeps the initial
 USB enumeration and stops the periodic USB rescans; the loader only accepts
 the token and leaves it in the copied boot options for the kernel.
 
-The ThinkPad EC volume poll reads EC register 30h once every 2 s by default
-(f2-96): each EC transaction costs the T23 two 2.1 ms SMIs, so the poll is
+On firmware with the supported EC volume interface, the poll reads register
+30h once every 2 s by default (f2-96). The recorded hardware trial measured
+two 2.1 ms SMIs per transaction, so the poll is
 one transaction per 2 s, and the desktop mixer follows the volume keys within
 2 s. The exact `BOOT.CFG` token `ecpoll=0` turns the poll off (the mixer then
 follows the keys only when the tray volume popup opens) and wins over
 `ecpoll=1`, which selects the 1 Hz diagnosis rate. The loader only accepts
 the two tokens and leaves them in the copied boot options.
 
-The ThinkPad brightness method (fx-bright, `docs/design/power-display.md`)
+The firmware brightness method described in [power and display control](design/power-display.md)
 reads the exact tokens `tpbright=0` (no software brightness control: the
 level stays read only, the Fn keys keep working), `tpbright=ucms` (the
 firmware `\CMOS` command only, without the EC panel register) and
 `tpbright=ec` (write EC register 31h even when its boot qualification
 disagreed). `0` wins over `ucms`, `ucms` over `ec`; without a token the
-method is chosen at boot. Before fx-bright the loader did not list
+method is chosen at boot. Earlier loaders did not list
 `tpbright=0` and refused a `BOOT.CFG` carrying it as a malformed token.
 
-The `BOOT.CFG` token `netlog=<value>` (fx-ota; 1 to 21 printable
+The `BOOT.CFG` token `netlog=<value>` (1 to 21 printable
 characters: `netlog=<a.b.c.d>[:port]` with a private or link-local
 address, `netlog=broadcast[:port]` under QEMU only, or `netlog=0`) streams the kernel log to a collector on the LAN, like Linux's
 `netconsole=` parameter. The loader only accepts the token and leaves it in
@@ -232,17 +244,19 @@ Current layout (f0-22, f0-23, f0-25, f0-34, f0-36; constants in
 of 2026-10-14 (one 1 MiB file, 8 KiB staging queue, 4 KiB batches) is
 superseded.
 
-`C:\SYSTEM\LOGS` keeps the last three boots within the original 1 MiB
-budget: when storage qualification succeeds, `BOOT1.LOG` becomes
-`BOOT2.LOG`, `BOOT.LOG` becomes `BOOT1.LOG`, and a fresh `BOOT.LOG` gets a
-reserved 320 KiB chain. Until that gate succeeds, including in safe or
-read-only boots, the previous files are left unchanged and capture stays in
-RAM. Loader output and panic/raw output do not enter the disk sink.
+The system Logs folder is `C:\CiukiOS\System\Logs` on the native layout
+and `C:\System\Logs` on the compatibility layout. When storage qualification
+succeeds, `BOOT1.LOG` becomes `BOOT2.LOG`, `BOOT.LOG` becomes `BOOT1.LOG`,
+and a fresh `BOOT.LOG` gets a reserved 2.75 MiB chain. The three main files
+share a 9 MiB budget that includes cluster rounding. Until that gate
+succeeds, including in safe or read-only boots, the previous files stay
+unchanged and capture stays in RAM. Loader output and panic/raw output do
+not enter the disk sink.
 
 | Byte offsets (inclusive) | Contents |
 | --- | --- |
 | 0–131071 | Protected prefix: the black-box replay (at most 64 KiB), then the first ordinary kernel records of this boot, never overwritten during that boot |
-| 131072–327679 | 192 KiB runtime ring: periodic summaries and ordinary output after the prefix fills |
+| 131072–2883583 | 2.625 MiB runtime area: periodic summaries and ordinary output after the prefix fills |
 
 Producers do no disk I/O or allocation. The prefix is kept in RAM
 (128 KiB) until it is written; other records go to a 64 KiB RAM queue of 256
@@ -251,9 +265,16 @@ recurring evidence such as the five-second `vm_perf` rows) or droppable
 (verbose diagnostics); under pressure the oldest droppable record is
 evicted first, whole, and losses are counted per class. The storage task drains aligned 32 KiB blocks about once a second,
 and under pressure up to four blocks or 10 ms per turn; the file length is
-published every 5 s and at shutdown. The ring wraps by durably truncating
-**only** to offset 131072 and appending a new cycle; it never truncates or
-overwrites the protected prefix. After an unclean shutdown the next mount
+published every 5 s and at shutdown. Once the main file fills, runtime output
+continues in 2.625 MiB segments named `BOOT.L01` through `BOOT.L12`, with
+at most 12 segments per boot. Each starts with a sequence and uptime record;
+when all available names are used, the writer reuses the oldest segment.
+Rotation renames earlier boots' segments to `BOOT1.Lnn` and `BOOT2.Lnn`.
+The three boots' segments may use at most one eighth of the free space
+measured at activation, so the segment count can be lower. Without room
+for segments, or after a segment error, the writer wraps the main file by
+durably truncating to offset 131072. The protected prefix survives either
+path. After an unclean shutdown the next mount
 recovers the unpublished tail of the `BOOT*.LOG` files from their reserved
 chains instead of trimming it.
 
@@ -264,7 +285,10 @@ replayed on the serial line before the mount and becomes the immutable
 `[blackbox]` head of the new `BOOT.LOG`.
 
 For recovery, read the files from the disk **before another qualified
-boot** (for example `mcopy -n -o -i <partition> '::/system/logs/*.LOG' .`).
+boot**. Use Collect logs for CiukiOS to include the rotated segments, or
+`ciuki-logs boot`, `ciuki-logs boot1` and `ciuki-logs boot2` in an SSH session
+to print each boot's records in order. A manual filesystem copy must include
+both `BOOT*.LOG` and `BOOT*.Lnn` from the installation's Logs folder.
 The protected records start at byte zero; runtime records start at byte
 131072. Ignore NUL padding between them when reading as text. The physical
 evidence importer imports bounded `f0.log` transcriptions and records the
@@ -295,7 +319,7 @@ At 38400 8N1 the derived line capacity is 3840 bytes/s (3.84 bytes/ms), so a
 shift register from the holding FIFO and advances bytes only with time;
 LSR reads cannot clear the FIFO. It reproduces the ungated chunk-loss
 hypothesis and verifies clean guarded records. This does not establish the
-cause of the T23 capture; physical acceptance remains with the lead.
+cause of the hardware capture; physical acceptance remains with the lead.
 
 [Linux's ring-buffer writer ordering](https://docs.kernel.org/trace/ring-buffer-design.html)
 also documents that interrupt writers can preempt ordinary writers. CiukiOS
