@@ -48,6 +48,18 @@ def old_sources(names, revision=BASE):
         # keep exactly that behavior when linking them with current callers.
         if name=='sdk/win32/user32/display.c' and 'BOOL u32_display_publish(' not in content:
             content+='\nBOOL u32_display_publish(struct u32_window *w) {(void)w;return 1;}\n'
+        # Older paint schedulers observed DCs only at presentation. These
+        # compatibility no-ops let today's call sites link without adding
+        # the new synchronous-callback accounting to an immutable baseline.
+        if name=='sdk/win32/user32/paint.c' and 'void u32_paint_callback(' not in content:
+            content+='\nvoid u32_paint_callback(HWND h,BOOL enter) {(void)h;(void)enter;}\n'
+            content+='''
+void u32_paint_show_done(HWND *h) {
+    struct u32_window *w=*h ? u32_window(*h) : 0;
+    if(w) {w->paint_show_pending=0;w->paint_first_show_at=u32_ticks();
+           if(!w->paint_first_show_at)w->paint_first_show_at=1;}
+}
+'''
         # Preserve relative includes of substituted translation units.
         for line in content.splitlines():
             if line.startswith('#include "'):

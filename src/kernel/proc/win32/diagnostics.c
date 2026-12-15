@@ -747,6 +747,12 @@ void __attribute__((weak)) w32_paint_vram(struct proc_thread *t,uint64_t bytes) 
         if (s->paints[i].hwnd && s->paints[i].tid==t->tid) s->paints[i].vram_read+=bytes;
     irq_restore(f);
 }
+static uint64_t paint_fault_wall(const struct task *t,uint64_t now) {
+    return t->page_fault_ticks+(t->page_fault_depth ? now-t->page_fault_since : 0);
+}
+static uint64_t paint_fault_blocked(const struct task *t,uint64_t blocked) {
+    return t->page_fault_blocked+(t->page_fault_depth ? blocked-t->page_fault_blocked_start : 0);
+}
 static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     struct w32_diagnostic_state *s=diag_state(t->process);
     if (!s) return;
@@ -760,7 +766,12 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
         if (!p) p=w32_paint_find(s->paints,0);
         if (p) *p=(struct w32_paint_slot){.hwnd=q.hwnd,.tid=owner->tid,.start=g_ticks,
             .blocked_start=owner->task->blocked_ticks+
-                (owner->task->blocked_open ? g_ticks-owner->task->blocked_since : 0)};
+                (owner->task->blocked_open ? g_ticks-owner->task->blocked_since : 0),
+            .user_start=owner->task->user_ticks,.kernel_start=owner->task->kernel_ticks,
+            .faults_start=owner->task->page_fault_count,
+            .fault_start=paint_fault_wall(owner->task,g_ticks),
+            .fault_blocked_start=paint_fault_blocked(owner->task,owner->task->blocked_ticks+
+                (owner->task->blocked_open ? g_ticks-owner->task->blocked_since : 0))};
         else s->paint_dropped++;
         irq_restore(f);return;
     }
@@ -774,6 +785,16 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     struct task *task=owner ? owner->task : 0;
     uint64_t blocked=task ? task->blocked_ticks+
         (task->blocked_open ? g_ticks-task->blocked_since : 0)-v.blocked_start : 0;
+    uint64_t end=g_ticks,user=task ? task->user_ticks-v.user_start : 0;
+    uint64_t kernel=task ? task->kernel_ticks-v.kernel_start : 0;
+    uint64_t fault=task ? paint_fault_wall(task,end)-v.fault_start : 0;
+    uint64_t fault_blocked=task ? paint_fault_blocked(task,blocked+v.blocked_start)-v.fault_blocked_start : 0;
+    uint32_t faults=task ? task->page_fault_count-v.faults_start : 0;
+    uint32_t fault_open=task ? task->page_fault_depth : 0;
+    uint32_t wait=task && task->blocked_open ? task->wait_kind : 0;
+    uint32_t object=wait ? (uint32_t)(uintptr_t)task->wait_object : 0;
+    uint32_t peer=wait ? task->wait_peer : 0;
+    uint32_t dependency=task && task->depends_on ? task->depends_on->id : 0;
     uint32_t dropped=s->paint_dropped;s->paint_dropped=0;
     /* One record/page, at most 4 records/second/process; no first-N cap.
      * Suppression is explicit in the next record, so a busy session stays
@@ -783,6 +804,10 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     if (!emit) s->paint_dropped+=dropped+1;
     irq_restore(f);
     if (!emit) return;
+    uint64_t accounted=user+kernel+blocked,elapsed=end-v.start;
+    w32_log("[user32] paint-time pid=%u tid=%u hwnd=%u start_ms=%llu end_ms=%llu user_ms=%llu kernel_ms=%llu unaccounted_ms=%llu faults=%u fault_ms=%llu fault_blocked_ms=%llu fault_open=%u wait_kind=%u object=%08x peer=%u dependency_task=%u",
+        t->process->pid,v.tid,q.hwnd,v.start,end,user,kernel,elapsed>accounted?elapsed-accounted:0,
+        faults,fault,fault_blocked,fault_open,wait,object,peer,dependency);
     for (unsigned i=0;i<W32_PAINT_WAITS;i++) {
         const struct w32_paint_wait_detail *w=&v.waits[i];
         if (!w->count) continue;

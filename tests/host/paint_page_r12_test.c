@@ -31,10 +31,21 @@ struct process *proc_find(uint32_t pid) {return owner && owner->process->pid==pi
 struct proc_thread *proc_thread_find(struct process *p,uint32_t tid) {
     return owner && owner->process==p && owner->tid==tid ? owner : 0;
 }
-static char last[512];static unsigned records;
+static char last[512],timing[512];static unsigned records;
+#ifdef HLMENU9_TEST
+static unsigned timing_records;
+#endif
 void w32_log(const char *format,...) {
-    va_list ap;va_start(ap,format);int n=vsnprintf(last,sizeof(last),format,ap);va_end(ap);
-    assert(n>0 && (unsigned)n<sizeof(last));records++;
+    bool time=!strncmp(format,"[user32] paint-time ",20);
+    va_list ap;va_start(ap,format);int n=vsnprintf(time ? timing : last,sizeof(last),format,ap);va_end(ap);
+    assert(n>0 && (unsigned)n<sizeof(last));
+    if(!time)records++;
+#ifdef HLMENU9_TEST
+    else timing_records++;
+    /* Serial admission may itself block. Every value must already have
+     * been captured at the publication endpoint before the first log. */
+    g_ticks+=37;if(owner)owner->task->blocked_ticks+=37;
+#endif
 }
 #ifdef ROUND13_TEST
 static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {(void)t;(void)a;}
@@ -115,6 +126,33 @@ int main(int argc,char **argv) {
     assert(!w32_profile_resolve(31,0x77000000,module,&base));
     process.state=PROC_STOPPING;assert(!w32_profile_resolve(31,0x76012044,module,&base));process.state=PROC_LIVE;
     assert(!w32_profile_resolve(32,0x76012044,module,&base));
+#ifdef HLMENU9_TEST
+    /* Boot 176's first partial page: 235 wall, only 8 blocked. New
+     * telemetry must retain that distinction, including an open fault
+     * when another thread publishes. Clock work during logging is outside
+     * the fixed endpoint. The CPU/fault distribution is a test input. */
+    g_ticks=1000;task.user_ticks=100;task.kernel_ticks=200;task.page_fault_count=4;
+    task.page_fault_ticks=20;task.page_fault_blocked=10;
+    struct task presenter_task={.user_ticks=9999,.kernel_ticks=8888};
+    struct proc_thread presenter={.process=&process,.task=&presenter_task,.tid=94};
+    struct ciuki_w32_diagnostic event={0};
+    struct ciuki_w32_paint page={.action=CIUKI_W32_PAINT_BEGIN,.hwnd=74757,.owner_tid=93};
+    memcpy(event.payload,&page,sizeof(page));paint_record(&presenter,&event);
+    g_ticks=1235;task.user_ticks+=163;task.kernel_ticks+=30;task.blocked_ticks+=5;
+    task.blocked_open=true;task.blocked_since=1232;
+    task.page_fault_count+=2;task.page_fault_depth=1;task.page_fault_since=1230;
+    task.page_fault_blocked_start=15;task.wait_kind=3;task.wait_object=(void *)0x1234;
+    task.wait_peer=8;struct task dependency={.id=13};task.depends_on=&dependency;
+    page.action=CIUKI_W32_PAINT_PUBLISH;page.wall_ms=235;page.erase_ms=163;page.erase_count=7;
+    memcpy(event.payload,&page,sizeof(page));paint_record(&presenter,&event);
+    assert(timing_records==1 && strstr(timing,"start_ms=1000 end_ms=1235 user_ms=163 kernel_ms=30 unaccounted_ms=34"));
+    assert(strstr(timing,"faults=2 fault_ms=5 fault_blocked_ms=3 fault_open=1"));
+    assert(strstr(timing,"wait_kind=3 object=00001234 peer=8 dependency_task=13"));
+    assert(records==1 && strstr(last,"blocked_ms=8"));
+    paint_record(&presenter,&event);assert(records==1 && timing_records==1);
+    puts("PASS fx-hlmenu9 page CPU, open fault/blocked overlap and wait dependency endpoints");
+    w32_free(state.profile_modules,sizeof(*state.profile_modules));return 0;
+#endif
 #ifdef HLMENU6M_TEST
     assert(argc==2);wait_overlap(&thread,argv[1]);
     w32_free(state.profile_modules,sizeof(*state.profile_modules));return 0;

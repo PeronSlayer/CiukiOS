@@ -1480,6 +1480,7 @@ static void pos_refused(const struct u32_window *w, UINT flags, const char *stag
 #define POS_NOCHANGE (SWP_NOSIZE | SWP_NOMOVE | SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE | SWP_NOZORDER)
 #define POS_STATUS (POS_NOCHANGE | SWP_FRAMECHANGED | SWP_HIDEWINDOW | SWP_SHOWWINDOW)
 static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
+  HWND first_show __attribute__((cleanup(u32_paint_show_done))) = 0;
   HWND h = pos->hwnd;
   struct u32_window *w = u32_window(h);
   UINT orig = pos->flags;
@@ -1566,10 +1567,13 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
    * Keep its erase and queued child paints private before u32_place can
    * pump or acquire another DC (Microsoft BeginPaint; Wine 10.0 dce.c). */
   if ((flags & SWP_SHOWWINDOW) && !(old_style & WS_VISIBLE) && !w->parent && !w->pixel_format &&
-      IsRectEmpty(&w->drawn) && (!u32_gdi || u32_gdi->version>=7)) {
+      !w->paint_show_pending && IsRectEmpty(&w->drawn) && (!u32_gdi || u32_gdi->version>=7)) {
+    /* A nested hide/show must not finish the outer placement's scope. */
     w->paint_first_show=1;
-    w->paint_first_show_at=u32_ticks();
-    if (!w->paint_first_show_at) w->paint_first_show_at=1u;
+    w->paint_show_pending=1;
+    w->paint_show_at=u32_ticks();
+    w->paint_first_show_at=0;
+    first_show=h;
   }
   if (flags & SWP_HIDEWINDOW) {
     w->style &= ~WS_VISIBLE;

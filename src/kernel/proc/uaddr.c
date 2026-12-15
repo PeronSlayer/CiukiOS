@@ -1424,8 +1424,36 @@ done:
     if (pager_order_exit) pager_order_exit(PAGER_ORDER_OBJECT);
     return err;
 }
+/* No output or allocation in fault context. Count nested fault attempts,
+ * but charge the outer service interval once. A page summary can sample
+ * the open interval while this task is asleep in the pager. */
+static struct task *fault_profile_begin(void)
+{
+    struct task *t=g_current;
+    if (!t) return 0;
+    uint32_t flags=irq_save();
+    t->page_fault_count++;
+    if (!t->page_fault_depth++) {
+        t->page_fault_since=g_ticks;
+        t->page_fault_blocked_start=t->blocked_ticks;
+    }
+    irq_restore(flags);
+    return t;
+}
+static void fault_profile_end(struct task **task)
+{
+    struct task *t=*task;
+    if (!t) return;
+    uint32_t flags=irq_save();
+    if (t->page_fault_depth && !--t->page_fault_depth) {
+        t->page_fault_ticks+=g_ticks-t->page_fault_since;
+        t->page_fault_blocked+=t->blocked_ticks-t->page_fault_blocked_start;
+    }
+    irq_restore(flags);
+}
 int ua_fault(struct uaddr *u,uint32_t address,uint32_t error)
 {
+    struct task *probe __attribute__((cleanup(fault_profile_end)))=fault_profile_begin();
     if (reclaim_fault) reclaim_fault(false);
     if (!u || !(error&4) || (error&8) || address>=CIUKI_MAIN_STACK_LIMIT || fault_cancelled(u)) return -EFAULT;
     uint32_t wanted=(error&16)?PROT_EXEC:PROT_READ|((error&2)?PROT_WRITE:0);

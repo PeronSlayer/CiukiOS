@@ -163,6 +163,9 @@ struct u32_window {
   DWORD paint_wait_progress_at; /* new pixels from this window alone renew its bound */
   DWORD paint_write_at; /* atomic GDI producer tick; consumed under USER, never at DC release */
   DWORD paint_wait_paused_at; /* queued behind an open paint on this GUI thread */
+  UINT paint_callback_depth; /* synchronous PAINT/ERASE/DRAWITEM, including after EndPaint */
+  BOOL paint_show_pending; /* first ShowWindow has not finished installing/erasing its update */
+  DWORD paint_show_at; /* diagnostic scope start, separate from the eligible-paint clock */
   RECT scroll_dest;
   int scroll_dx, scroll_dy;
   struct u32_prop *props;
@@ -591,6 +594,8 @@ void u32_flush_now(void); /* fx-claude-w32ui: publish paced damage before blocki
 BOOL u32_paint_ready(void);
 BOOL u32_paint_tree_ready(struct u32_window *, DWORD);
 void u32_paint_hidden(struct u32_window *);
+void u32_paint_callback(HWND, BOOL);
+void u32_paint_show_done(HWND *);
 DWORD u32_paint_hold_due(void); /* fx-hlmenu4 round 4: ms until a lease paint hold runs out, or 0xffffffff */
 BOOL u32_held_drawn(void); /* fx-hlplay: a held window DC drew (gdi_bridge.c) */
 void u32_display_drawn(struct u32_window *root, RECT r); /* fx-hltrain: display.c */

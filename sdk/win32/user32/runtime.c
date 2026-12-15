@@ -153,6 +153,7 @@ void u32_lock(void) {
    * fault, never a busy window (a holder releases USER around every wait).
    * Name it once per acquisition instead of spinning silently. */
   unsigned spins = 0, pending = 0;
+  DWORD started=u32_ticks(),first_owner=__atomic_load_n(&u32_lock_owner,__ATOMIC_ACQUIRE);
   /* The handoff this thread found pending when it arrived is not its own. */
   BOOL arrived = __atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE) == U32_HANDOFF;
   DWORD seen = __atomic_load_n(&lock_handoffs, __ATOMIC_ACQUIRE);
@@ -184,6 +185,22 @@ void u32_lock(void) {
   }
   waiter_leave();
   u32_lock_depth = 1;
+  /* USER's polling wait is a Sleep in the kernel trace, not a WORD wait.
+   * Supply the missing identity after acquisition, with a fixed endpoint
+   * and bounded output. FIRST is an observation, not an ownership history. */
+  DWORD ended=u32_ticks();
+  if ((DWORD)(ended-started)>=50) {
+    static DWORD second;
+    static UINT records,dropped;
+    if ((DWORD)(ended-second)>=1000) {second=ended;records=0;}
+    if (records++<2) {
+      extern int wsprintfA(char *,const char *,...);
+      char line[224];
+      wsprintfA(line,"[user32] lock-wait tid=%u object=%08x first_owner=%u start_ms=%u end_ms=%u wall_ms=%u suppressed=%u",
+          tid,U32_PTR(&u32_lock_owner),first_owner,started,ended,ended-started,dropped);
+      dropped=0;u32_debug_line(line);
+    } else dropped++;
+  }
 }
 void u32_unlock(int *unused) {
   (void)unused;

@@ -18,6 +18,8 @@ struct w32_paint_wait_detail {
 struct w32_paint_slot {
     uint32_t hwnd,tid;
     uint64_t start,blocked_start,word,ipc,vram_read;
+    uint64_t user_start,kernel_start,fault_start,fault_blocked_start;
+    uint32_t faults_start;
     uint32_t wait_op,wait_action;
     uint64_t wait_ms;
     struct w32_paint_wait_detail waits[W32_PAINT_WAITS];

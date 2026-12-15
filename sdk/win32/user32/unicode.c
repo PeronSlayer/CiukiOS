@@ -320,9 +320,12 @@ struct proc_context {
 static LRESULT invoke_proc(void *context, HWND h, UINT m, WPARAM wp,
                            LPARAM lp) {
   WNDPROC proc = ((struct proc_context *)context)->proc;
+  BOOL painting = m == WM_PAINT || m == WM_ERASEBKGND || m == WM_DRAWITEM;
+  if (painting) u32_paint_callback(h, 1);
   UINT saved = u32_suspend();
   LRESULT r = proc(h, m, wp, lp);
   u32_resume(saved);
+  if (painting) u32_paint_callback(h, 0);
   return r;
 }
 LRESULT u32_call_proc(WNDPROC proc, BOOL proc_wide, BOOL msg_wide, HWND h,

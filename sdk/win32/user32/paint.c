@@ -1233,6 +1233,13 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
   BOOL waiting[U32_WINDOWS]={0}, paused[U32_WINDOWS]={0};
   struct { DWORD tid; UINT next; } threads[U32_THREADS];
   UINT count=0;
+  /* A synchronous erase often calls BeginPaint/EndPaint itself. Its
+   * complete lifetime must be visible even when no presenter ran while
+   * the DC was open, and until the callback has returned to USER. */
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (w->handle && w->paint_callback_depth && w->redraw && u32_paintable(w) && !IsIconic(w->handle)) open[i]=1;
+  }
   for (UINT i=0;i<64;i++) if (dcs[i].dc && dcs[i].paint && dcs[i].root) {
     struct u32_window *w=u32_window(dcs[i].hwnd);
     if (w && w->redraw && u32_paintable(w) && !IsIconic(w->handle)) open[w-u32_windows]=1;
@@ -1320,7 +1327,77 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
   }
   return pending;
 }
+/* Check both sides of synchronous paint calls. A queued sibling cannot
+ * run during them. Observing only ReleaseDC charged all of a short erase
+ * against that sibling, since the DC was already gone by then. These
+ * checkpoints update scheduling only: they neither publish nor paint. */
+void u32_paint_callback(HWND h, BOOL enter) {
+  U32_GUARD;
+  struct u32_window *w=u32_window(h);
+  if (!w && enter) return;
+  /* A callback may destroy its own window. Its return still resumes
+   * eligible paints on the executing thread; the dead handle owns none. */
+  DWORD tid=w ? w->tid : u32_tid();
+  if (enter) w->paint_callback_depth++;
+  else if (w && w->paint_callback_depth) w->paint_callback_depth--;
+  DWORD now=u32_ticks();
+  BOOL active=0,open[U32_WINDOWS]={0};
+  for (UINT i=0;i<u32_window_end;i++)
+    if (u32_windows[i].handle && u32_windows[i].tid==tid && u32_windows[i].paint_callback_depth)
+      open[i]=active=1;
+  for (UINT i=0;i<64;i++) if (dcs[i].dc && dcs[i].paint) {
+    struct u32_window *p=u32_window(dcs[i].hwnd);
+    if (p && p->tid==tid) open[p-u32_windows]=active=1;
+  }
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *p=&u32_windows[i];
+    if (!p->handle || p->tid!=tid || !p->paint_wait_at || open[i]) continue;
+    if (active) {
+      if (!p->paint_wait_paused_at) p->paint_wait_paused_at=now ? now : 1u;
+    } else if (p->paint_wait_paused_at) {
+      DWORD pause=paint_hold_elapsed(now,p->paint_wait_paused_at);
+      p->paint_wait_at+=pause;
+      if (!p->paint_wait_at) p->paint_wait_at=1u;
+      if (p->paint_wait_progress_at && (int32_t)(p->paint_wait_progress_at-p->paint_wait_paused_at)<=0) {
+        p->paint_wait_progress_at+=pause;
+        if (!p->paint_wait_progress_at) p->paint_wait_progress_at=1u;
+      }
+      p->paint_wait_paused_at=0;
+    }
+  }
+}
+void u32_paint_show_done(HWND *h) {
+  struct u32_window *w=*h ? u32_window(*h) : 0;
+  if (!w) return;
+  DWORD now=u32_ticks(),start=w->paint_show_at;
+  /* The historical first-frame record combines initialization, placement
+   * and drawing. Time this scope separately, before serial admission. */
+  DWORD elapsed=paint_hold_elapsed(now,start);
+  if (elapsed>=50) {
+    static DWORD second;
+    static UINT records,dropped;
+    if ((DWORD)(now-second)>=1000) {second=now;records=0;}
+    if (records++<2) {
+      extern int wsprintfA(char *,const char *,...);
+      DWORD saved=GetLastError();char line[224];
+      wsprintfA(line,"[user32] first-show hwnd=%u tid=%u start_ms=%u end_ms=%u wall_ms=%u visible=%u suppressed=%u",
+          U32_PTR(w->handle),w->tid,start,now,elapsed,!!(w->style&WS_VISIBLE),dropped);
+      dropped=0;u32_debug_line(line);SetLastError(saved);
+    } else dropped++;
+  }
+  if (!(w=u32_window(*h))) return;
+  w->paint_show_pending=0;
+  /* Placement can pump before initial update regions even exist. Serial
+   * admission can also block; neither is an eligible queued-paint turn.
+   * Finish the scope after both, without charging logging to its deadline. */
+  paint_wait_clear(w);
+  if (w->paint_first_show) {
+    w->paint_first_show_at=u32_ticks();
+    if (!w->paint_first_show_at) w->paint_first_show_at=1u;
+  }
+}
 static BOOL paint_hold(struct u32_window *root, DWORD now) {
+  if (root->paint_show_pending) return 1;
   BOOL expired=0, holding=0;
   BOOL leased=u32_display_leased() || root->paint_buffered || root->paint_first_show;
   /* A retained page can still depend on this thread's ordinary windows

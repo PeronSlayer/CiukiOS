@@ -1,0 +1,112 @@
+"""Boot 176 order replay against the immutable directive base and fixed USER."""
+import subprocess
+import unittest
+from pathlib import Path
+from tests.host.test_hlmenu5 import no_core, old_sources, user_env
+from tests.host.win32.user32.test_user32 import build_fixture
+
+ROOT=Path(__file__).resolve().parents[2]
+OUT=ROOT/'build/codex/hlmenu9'
+BASE='4e11aaef3'
+
+
+class Hlmenu9Tests(unittest.TestCase):
+    def test_boot176(self):
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        for revision in ('base','fixed'):
+            old=old_sources(tuple('sdk/win32/user32/'+s for s in
+                ('paint.c','windows.c','unicode.c','runtime.c')),BASE) if revision=='base' else {}
+            binary=build_fixture(OUT/revision,substitute=old,extra_flags=('-DHLMENU9_REPLAY',))
+            for case in ('startup','startup-reentrant','startup-attribution','startup-log-delay',
+                         'ram','native','ram-late','native-late','lock'):
+                with self.subTest(revision=revision,case=case):
+                    result=subprocess.run([binary],env=dict(user_env(),CIUKI_HLMENU9_ONLY=case),
+                        capture_output=True,text=True,timeout=180,preexec_fn=no_core)
+                    output=result.stdout+result.stderr
+                    (OUT/(revision+'-'+case+'.log')).write_text(output)
+                    print('\n'.join(l for l in output.splitlines() if l.startswith(
+                        ('TRACE fx-hlmenu9','PASS fx-hlmenu9','USER CHECK'))),flush=True)
+                    if revision=='base':
+                        self.assertNotEqual(result.returncode,0,output)
+                        self.assertIn('USER CHECK',output)
+                        expected={'startup':'damage_before_owner_draws=1',
+                                  'startup-reentrant':'sent_count(DESK_DAMAGE)==before && hm9_draws==0',
+                                  'startup-attribution':'hm9_show_records==1',
+                                  'startup-log-delay':'sent_count(DESK_DAMAGE)==before && hm9_draws==0',
+                                  'lock':'hm9_lock_records==2'}
+                        if case.startswith(('ram','native')):
+                            self.assertRegex(output,r'first_fragment damage=\d+ frames=[1-9]\d*')
+                        else:self.assertIn(expected[case],output)
+                    else:
+                        self.assertEqual(result.returncode,0,output)
+                        self.assertIn('PASS fx-hlmenu9 '+case,output)
+
+    def test_page_attribution(self):
+        from tests.host.test_hlmenu6_r13 import page_source
+        OUT.mkdir(parents=True,exist_ok=True)
+        for revision in ('base','fixed'):
+            name='src/kernel/proc/win32/diagnostics.c'
+            source=subprocess.check_output(['git','show',BASE+':'+name],text=True) if revision=='base' else (ROOT/name).read_text()
+            directory=OUT/('timing-'+revision);directory.mkdir(exist_ok=True)
+            (directory/'paint_page_production.inc').write_text(page_source(source))
+            binary=directory/'timing'
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                '-DROUND13_TEST','-DHLMENU9_TEST','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                '-I'+str(directory),'-I'+str(ROOT/'src/kernel/include'),
+                str(ROOT/'tests/host/paint_page_r12_test.c'),str(ROOT/'src/kernel/proc/win32/records.c'),
+                str(ROOT/'src/kernel/proc/win32/memory.c'),'-ffunction-sections','-fdata-sections',
+                '-Wl,--gc-sections','-o',str(binary)],check=True)
+            result=subprocess.run([binary],capture_output=True,text=True,preexec_fn=no_core,timeout=30)
+            (OUT/('timing-'+revision+'.log')).write_text(result.stdout+result.stderr)
+            if revision=='base':
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('timing_records==1',result.stderr)
+            else:self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            print(result.stdout,flush=True)
+
+    def test_fault_service(self):
+        # Production address-space fault path and its real metadata/page
+        # oracle; no i386 execution adapter or image is involved.
+        OUT.mkdir(parents=True,exist_ok=True)
+        old=old_sources(('src/kernel/proc/uaddr.c',),BASE)
+        fixture_path=ROOT/'tests/host/proc/proc_test.c'
+        fixture=fixture_path.read_text()
+        for line in fixture.splitlines():
+            if line.startswith('#include "'):
+                leaf=line.split('"')[1];actual=(fixture_path.parent/leaf).resolve()
+                fixture=fixture.replace('"'+leaf+'"','"'+str(old.get(actual,actual))+'"')
+        base_fixture=OUT/'fault-proc-base.c';base_fixture.write_text(fixture)
+        test_path=ROOT/'tests/host/proc/hlmenu9_fault_test.c'
+        base_test=OUT/'fault-test-base.c'
+        base_test.write_text(test_path.read_text().replace('"proc_test.c"','"'+str(base_fixture)+'"'))
+        for revision,source in (('base',base_test),('fixed',test_path)):
+            binary=OUT/('fault-service-'+revision)
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                '-I'+str(ROOT/'src/kernel/include'),str(source),
+                str(ROOT/'tests/host/proc/signal_legacy.c'),str(ROOT/'tests/host/proc/desktop_legacy.c'),
+                '-o',str(binary)],check=True)
+            result=subprocess.run([binary],capture_output=True,text=True,timeout=60)
+            (OUT/('fault-'+revision+'.log')).write_text(result.stdout+result.stderr)
+            if revision=='base':
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('page_fault_depth==1',result.stderr)
+            else:self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            print(result.stdout,flush=True)
+
+    def test_freestanding_compilation(self):
+        from scripts import build_kernel
+        from scripts.win32 import gdi32
+        OUT.mkdir(parents=True,exist_ok=True)
+        for name in ('proc/uaddr','proc/win32/diagnostics','core/task'):
+            subprocess.run(['clang',*build_kernel.CFLAGS,'-I'+str(ROOT/'src/kernel/include'),
+                '-c',str(ROOT/('src/kernel/'+name+'.c')),'-o',str(OUT/(Path(name).name+'.o'))],check=True)
+        for name in ('paint','windows','unicode','runtime'):
+            subprocess.run(['clang',*gdi32.FLAGS,'-I'+str(ROOT/'sdk/win32/include'),
+                '-I'+str(ROOT/'src/kernel/include'),'-c',str(ROOT/('sdk/win32/user32/'+name+'.c')),
+                '-o',str(OUT/(name+'.obj'))],check=True)
+        print('PASS fx-hlmenu9 i686 production objects and kernel stack-frame bound',flush=True)
+
+
+if __name__=='__main__':
+    unittest.main()

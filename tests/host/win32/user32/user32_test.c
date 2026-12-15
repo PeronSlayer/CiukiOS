@@ -410,10 +410,26 @@ DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {
 }
 int32_t w32_ciuki_call(void *r, uint32_t n) { return ui_kernel_call(r, n); }
 static unsigned imm_diagnostics;
+#ifdef HLMENU9_REPLAY
+static unsigned hm9_lock_records;
+static char hm9_lock_line[256];
+static unsigned hm9_show_records;
+static char hm9_show_line[256];
+static void (*hm9_show_log_hook)(void);
+#endif
 static unsigned hlblack3_show_records; /* fx-hlblack3: "[user32] show" records (hlblack3_test.inc) */
 static unsigned hlmenu3_kept_records, hlmenu3_refused_records, hlmenu3_owned_records; /* fx-hlmenu3 round 2 */
 extern void host_play_input_observe(const char *,const char *,const char *) __attribute__((weak));
 void w32_diag(const char *a, const char *b, const char *c) {
+#ifdef HLMENU9_REPLAY
+  if (!strncmp(c,"[user32] lock-wait ",18)) {
+    hm9_lock_records++;snprintf(hm9_lock_line,sizeof(hm9_lock_line),"%s",c);
+  }
+  if (!strncmp(c,"[user32] first-show ",19)) {
+    hm9_show_records++;snprintf(hm9_show_line,sizeof(hm9_show_line),"%s",c);
+    if(hm9_show_log_hook)hm9_show_log_hook();
+  }
+#endif
   if (host_play_input_observe) host_play_input_observe(a,b,c);
   if (!strcmp(b,"imm32.dll") || !strncmp(c,"Imm",3)) imm_diagnostics++;
   if (!strncmp(c,"[user32] show hwnd=",19)) hlblack3_show_records++;
@@ -6222,6 +6238,9 @@ static void hl_menu_run(BOOL x555) {
 #include "hlmenu6_bench.inc"
 #include "hlmenu6_test.inc"
 #include "hlmenu7_test.inc"
+#ifdef HLMENU9_REPLAY
+#include "hlmenu9_test.inc"
+#endif
 #include "hlmenu4_test.inc" /* fx-hlmenu4 */
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
@@ -9341,6 +9360,12 @@ static void run(void) {
     test_hlmenu6(getenv("CIUKI_HLMENU6_ONLY"));
     wr_destroy(&server);ui_kernel_finish();return;
   }
+#ifdef HLMENU9_REPLAY
+  if(getenv("CIUKI_HLMENU9_ONLY")) {
+    test_hlmenu9(getenv("CIUKI_HLMENU9_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+#endif
 #ifdef HLMENU7_WORK
   if(getenv("CIUKI_HLMENU7_ONLY")){
     test_hlmenu7(getenv("CIUKI_HLMENU7_ONLY"));
