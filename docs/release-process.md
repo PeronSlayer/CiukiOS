@@ -87,22 +87,27 @@ scripts. The same text was checked in the
 [GCC 14.2's upstream licence](https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING3),
 includes the scripts controlling generation, installation and execution.
 The GNU website was unavailable during this implementation's research; the
-upstream copies supplied the licence text. The implementation decision is to
-carry original conversion inputs and build-consumed test sources alongside
-the recipes and pinned upstream archives, rather than relying on agreement
-between an incomplete inclusion list and its own archive verifier.
+upstream copies supplied the licence text. The source package retains whole
+tracked `tests/`, `assets/` and public vendor frontiers, including original
+conversion inputs, generators, their data
+and notices. This preserves the preferred modification sources even when a
+checked-in generated header lets the canonical build skip its generator.
+Explicit build-reference documents supplement these frontiers. Pinned upstream
+archives and offline reconstruction records complete the source package.
 
-`scripts/source_closure.py` independently derives a conservative file set from
-the canonical Make targets, Python path expressions, function-scoped aliases, named literal
-loops, file globs, directory consumers, local imports, referenced shell recipes and
-JSON catalogues. Conversion entry points cover the splash photograph, exact
-approved portrait, Tango archive and upstream fonts even when their converted
-outputs are checked in. Catalogues cover font and locale data. The check never
-executes a recipe. It uses tracked filenames and current recipe bytes for CD
-creation, and Git blobs from the built commit for release verification. Both
-entry points fail if a required file is absent from the source archive or a
-private/local-only member is selected. It does not derive requirements from
-`source_tree.include`, `cd-components` or the release inventory itself.
+`scripts/source_closure.py` is an independent static audit, not the authority
+for narrowing those frontiers or proof of a complete rebuild. It follows known
+canonical Make targets, Python path expressions, function-scoped aliases,
+literal loops, file globs, directory consumers, local imports, referenced shell
+recipes and JSON catalogues. Explicit conversion entry points include the
+splash photograph, exact approved portrait, Tango archive and upstream fonts.
+Other generators and their preferred inputs remain packaged through the
+whole-directory frontiers. The check never executes a recipe. It uses tracked
+filenames and current recipe bytes for CD creation, and Git blobs from the
+built commit for release verification. Both entry points reject discovered
+inputs absent from the source package and selected private/local-only members.
+Requirements do not come from `source_tree.include`, `cd-components` or the
+release inventory itself.
 
 Shell/Make paths rooted at `$TASK_ROOT`, `${TASK_ROOT}`, `$ROOT`, `${ROOT}`
 or `$(ROOT)` are interpreted relative to the repository, so the canonical
@@ -124,27 +129,36 @@ and `memory.inc` are regression fixtures independent of broad `src/` inclusion.
 As with Python paths, macro-generated include names need explicit scanner
 coverage when introduced; this is a conservative static check.
 
-File selection in `source_tree.recipe_inputs` is derived from these witnesses.
-A directory assigned to a variable is only an anchor: its uses select the
-individual files. `glob` and `rglob` select matching tracked members, including
-files at the top level of a recursive glob. Literal names containing square
-brackets are filenames before they are interpreted as patterns. Function-local
-aliases and named literal tables preserve conversion inputs without importing
-unrelated files from the same directory. C/C++ includes are followed through
-the tracked compiler search paths as well as relative to the including file.
-An unresolved source read or dynamic source pattern without matching files
-fails the closure check. A helper consuming a directory retains all its possible
-members. Existing imported source releases and their notices remain included
-where a recipe verifies or consumes the release as a whole. Release verifiers
-and the closure scanner itself are packaged as tools; their audit universes
-are not build inputs.
+A directory assigned to a variable is only an audit anchor. Its uses,
+`glob` and `rglob` supply tracked members, including files at the top level of
+a recursive glob. A helper consuming a directory retains all its possible
+members. Literal names containing square brackets are filenames before they
+are interpreted as patterns. Finite tuple rows and repeated loop variables
+retain their correlations; a later straight-line reassignment replaces its
+earlier value, while conditional alternatives remain in the audit. C/C++
+includes follow tracked compiler search paths and including-file directories.
+Python imports follow local modules, package initializers, `from package
+import module`, relative imports and literal `sys.path` additions, consistent
+with the [Python import statement](https://docs.python.org/3.11/reference/simple_stmts.html#import).
 
-This remains a conservative static recipe audit. New path-construction idioms
-need scanner fixtures and review. Existing pinned/produced archive, imported
-source, notice, installed byte and private-payload audits still apply.
-Data-only imports remain governed by those media audits: original game
-archives never enter CIUKIOS.TXZ, preserving the original game-member and
-DMFAQ exclusions.
+The audit rejects each unresolved alternative in source reads and helper
+arguments that it can derive. Explicit `open`, `read_bytes` and `read_text`
+paths are checked relative to the repository; helper arguments and glob
+patterns are checked under `tests/`, `assets/` and `third_party/`. Known
+in-recipe generated outputs, output-only open modes, absolute host paths,
+private/data-only roots, repository Git metadata and `build/` outputs are
+outside that source-read check. Archive member names and diagnostic messages are not filesystem inputs.
+One existing alternative cannot excuse another missing input. Packaging a
+whole directory also cannot excuse a missing literal file that a recipe reads.
+
+This audit does not interpret arbitrary Python, resolve unknown external
+search paths or establish that every generator is reachable. New
+path-construction idioms need scanner fixtures and review. Release verifiers
+and the scanner are packaged as tools; their audit universes are not build
+inputs. Existing pinned/produced archive, imported source, notice, installed
+byte and private-payload audits still apply. Data-only imports remain governed
+by those media audits: original game archives never enter CIUKIOS.TXZ,
+preserving the original game-member and DMFAQ exclusions.
 
 `source_tree.deduplicate_pinned` replaces byte-identical files already carried
 in a pinned archive on the same CD with references in

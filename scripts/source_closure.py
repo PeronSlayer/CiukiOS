@@ -12,6 +12,7 @@ import argparse
 import ast
 from collections import defaultdict, deque
 import fnmatch
+import itertools
 import json
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -133,8 +134,6 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
             frontier = re.split(r"[*?\[]", value, maxsplit=1)[0].rsplit("/", 1)[0]
             candidates = {n for n in parents.get(frontier, ()) if fnmatch.fnmatchcase(n, value)
                           or ("/**/" in value and fnmatch.fnmatchcase(n, value.replace("/**/", "/")))}
-            if unresolved is not None and not candidates and value.startswith(("assets/", "tests/", "third_party/")) and not any(under(value, p) for p in forbidden):
-                unresolved.add(f"unresolved build input: {value} (recipe {witness})")
         for name in candidates:
             if any(under(name, p) for p in forbidden):
                 continue
@@ -163,15 +162,31 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
             definitions = defaultdict(list)
             functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
             for node in ast.walk(tree):
-                if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
                     for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                         if isinstance(target, ast.Name):
                             definitions[scope(target), target.id].append(node.value)
             def expressions(node):
-                return definitions.get((scope(node), node.id), definitions.get((tree, node.id), []))
+                choices = definitions.get((scope(node), node.id), definitions.get((tree, node.id), []))
+                # A later straight-line reassignment replaces an earlier
+                # value. Retain conditional assignments after that point.
+                containers = set()
+                parent = node
+                while parent in ancestors:
+                    parent = ancestors[parent]
+                    containers.add(parent)
+                preceding = [expr for expr in choices if expr not in containers and
+                             (expr.lineno, expr.col_offset) < (node.lineno, node.col_offset)]
+                dominating = [expr for expr in preceding if ancestors.get(ancestors[expr]) in containers]
+                if dominating:
+                    last = max((expr.lineno, expr.col_offset) for expr in dominating)
+                    return [expr for expr in preceding if (expr.lineno, expr.col_offset) >= last]
+                return preceding or choices
             catalogues, evaluating = {}, set()
             resolving, bindings = set(), defaultdict(set)
             loop_bindings = defaultdict(set)
+            loop_rows = defaultdict(list)
+            value_context = None
 
             def bound_loop(node):
                 child = node
@@ -236,6 +251,29 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                     evaluating.remove(node)
 
             def value(node):
+                """Union finite loop rows without inventing cross-row paths."""
+                nonlocal value_context
+                if value_context is not None:
+                    return expression_value(node)
+                loops, child = [], node
+                while child in ancestors:
+                    parent = ancestors[child]
+                    if isinstance(parent, ast.For) and child is not parent.iter:
+                        loops.append(parent)
+                    elif isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                        loops.extend(g for g in parent.generators if child is not g.iter)
+                    child = parent
+                result = set()
+                try:
+                    rows = [loop_rows[loop] for loop in loops if loop_rows[loop]]
+                    for combination in itertools.product(*rows):
+                        value_context = {key: choices for row in combination for key, choices in row.items()}
+                        result.update(expression_value(node))
+                finally:
+                    value_context = None
+                return result
+
+            def expression_value(node):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     return {node.value}
                 if isinstance(node, ast.Name):
@@ -245,7 +283,7 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                     if loop is not None:
                         # An unknown inner loop shadows earlier literal loops
                         # using the same name; retain a wildcard at its uses.
-                        return loop_bindings[loop, node.id]
+                        return value_context.get((loop, node.id), loop_bindings[loop, node.id])
                     key = (scope(node), node.id)
                     if key in resolving:
                         return set()
@@ -306,13 +344,14 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
             # Bind finite literal loops, including (notice, source) catalogues.
             # This avoids expanding third_party/{folder}/NOTICE.txt to every
             # byte of every optional third-party package.
-            def bind(target, item, loop):
-                if isinstance(target, ast.Name) and isinstance(item, str):
-                    bindings[scope(target), target.id].add(item)
-                    loop_bindings[loop, target.id].add(item)
+            def bind(target, item, loop, row):
+                if isinstance(target, ast.Name):
+                    row[loop, target.id] = {item} if isinstance(item, str) else set()
+                    bindings[scope(target), target.id].update(row[loop, target.id])
+                    loop_bindings[loop, target.id].update(row[loop, target.id])
                 elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(item, (tuple, list)):
                     for child, part in zip(target.elts, item):
-                        bind(child, part, loop)
+                        bind(child, part, loop, row)
             def literals(node, seen=()):
                 if isinstance(node, ast.Name) and node.id not in seen:
                     return [item for expr in expressions(node) for item in literals(expr, (*seen, node.id))]
@@ -324,10 +363,26 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
             for node in ast.walk(tree):
                 if isinstance(node, (ast.For, ast.comprehension)):
                     for item in literals(node.iter):
-                        bind(node.target, item, node)
+                        row = {}
+                        bind(node.target, item, node, row)
+                        loop_rows[node].append(row)
             generated = {p for node in ast.walk(tree) if isinstance(node, ast.Call)
                          and isinstance(node.func, ast.Attribute) and node.func.attr in ("write_bytes", "write_text")
                          for p in value(node.func.value)}
+            import_bases = {".", str(PurePosixPath(name).parent), "scripts"}
+            for call in ast.walk(tree):
+                if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and ast.unparse(call.func.value) == "sys.path" and call.func.attr in ("insert", "append")):
+                    for arg in call.args:
+                        import_bases.update(value(arg))
+
+            def argument_values(arg):
+                if isinstance(arg, (ast.List, ast.Tuple, ast.Set)):
+                    return {p for item in arg.elts for p in argument_values(item)}
+                if isinstance(arg, ast.Starred):
+                    return argument_values(arg.value)
+                return value(arg)
+
             for node in ast.walk(tree):
                 # TarInfo/ZipInfo name a member of an output archive, rather
                 # than an input path on the repository filesystem.
@@ -343,9 +398,12 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                     child = parent
                 if virtual_member:
                     continue
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in ("TarInfo", "ZipInfo")):
+                    continue
                 arguments = (node.elts if isinstance(node, (ast.List, ast.Tuple)) else
                              node.args if isinstance(node, ast.Call) else ())
-                choices = [value(arg) for arg in arguments]
+                choices = [argument_values(arg) for arg in arguments]
                 include_flags(choices)
                 if isinstance(node, ast.Call):
                     called = node.func.id if isinstance(node.func, ast.Name) else (
@@ -359,32 +417,76 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                                     # any member; an alias assignment alone may
                                     # not. Preserve that conservative boundary.
                                     add(path + "/**", f"{name}:{node.lineno}")
-                    if (unresolved is not None and isinstance(node.func, ast.Attribute)
-                            and node.func.attr in ("read_bytes", "read_text")):
-                        paths = {posixpath.normpath(p) for p in value(node.func.value)}
-                        if paths and not any(p in files or p in generated or any(under(p, f) for f in forbidden)
-                                             or any(fnmatch.fnmatchcase(n, p) for n in files) for p in paths):
-                            for path in paths:
-                                if path.startswith(("assets/", "tests/", "third_party/")):
-                                    unresolved.add(f"unresolved build input: {path} (recipe {name}:{node.lineno})")
+                    # Check each consumed alternative independently. Discovery
+                    # of one existing path must never excuse another missing
+                    # input in the same expression (or in an earlier call).
+                    paths = set()
+                    reads = set()
+                    if called in ("read_bytes", "read_text", "open") and isinstance(node.func, ast.Attribute):
+                        reads.update(value(node.func.value))
+                    bound_open = (isinstance(node.func, ast.Attribute) and not
+                                  (isinstance(node.func.value, ast.Name) and node.func.value.id in
+                                   ("io", "tarfile", "gzip", "bz2", "lzma")))
+                    if called == "open" and not bound_open:
+                        if choices:
+                            reads.update(choices[0])
+                        reads.update(p for keyword in node.keywords if keyword.arg in ("file", "filename", "name")
+                                     for p in value(keyword.value))
+                    paths.update(reads)
+                    if called in ("glob", "rglob", "iterdir"):
+                        paths.update(value(node))
+                    if (called not in ("Path", "str", "joinpath", "resolve", "absolute", "write_bytes", "write_text", "require", "print")
+                            and not called.endswith("Error")):
+                        paths.update(p for group in choices for p in group)
+                        paths.update(p for keyword in node.keywords for p in value(keyword.value))
+                    mode_args = node.args if bound_open else node.args[1:]
+                    modes = value(mode_args[0]) if mode_args else set()
+                    modes.update(p for keyword in node.keywords if keyword.arg == "mode" for p in value(keyword.value))
+                    if called == "open" and modes and all(any(flag in mode for flag in "wax") for mode in modes):
+                        paths.clear()  # Output creation, not a source read.
+                    if unresolved is not None:
+                        reads = {posixpath.normpath(p) for p in reads}
+                        for path in map(posixpath.normpath, paths):
+                            explicit_read = (path in reads and path not in (".", "..", ".git")
+                                             and ("/" in path or not any(c in path for c in "*?["))
+                                             and not path.startswith(("/", "../", ".git/", "build/", "http:", "https:")))
+                            if (not (explicit_read or path.startswith(("assets/", "tests/", "third_party/")))
+                                    or path in files or (path in parents and path not in reads) or path in generated
+                                    or any(under(path, f) for f in forbidden)):
+                                continue
+                            pattern = called in ("glob", "rglob", "iterdir") or any(c in path for c in "*?")
+                            matches = pattern and any(fnmatch.fnmatchcase(n, path) or ("/**/" in path and
+                                                       fnmatch.fnmatchcase(n, path.replace("/**/", "/"))) for n in files)
+                            if not matches:
+                                unresolved.add(f"unresolved build input: {path} (recipe {name}:{node.lineno})")
                 parent = ancestors.get(node)
                 if isinstance(parent, ast.BinOp) and isinstance(parent.op, (ast.Div, ast.Add)):
                     continue
                 if isinstance(node, (ast.BinOp, ast.Call, ast.JoinedStr)):
-                    before = set(unresolved) if unresolved is not None else set()
-                    matched = [add(path, f"{name}:{node.lineno}") for path in value(node)]
-                    # Literal tuple loops are a conservative Cartesian union;
-                    # nonexistent cross-pairs are not unresolved expressions.
-                    if unresolved is not None and any(matched):
-                        unresolved.intersection_update(before)
+                    for path in value(node):
+                        add(path, f"{name}:{node.lineno}")
                 elif isinstance(node, ast.Constant) and not isinstance(parent, ast.JoinedStr) and isinstance(node.value, str) and ("/" in node.value or node.value in files):
                     add(node.value, f"{name}:{node.lineno}")
                 elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                    modules = ([a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""])
+                    modules = ([a.name for a in node.names] if isinstance(node, ast.Import) else
+                               [node.module or ""] + [(node.module + "." if node.module else "") + a.name
+                                                         for a in node.names if a.name != "*"])
+                    bases = import_bases
+                    if isinstance(node, ast.ImportFrom) and node.level:
+                        base = PurePosixPath(name).parent
+                        for _ in range(node.level - 1):
+                            base = base.parent
+                        bases = {str(base)}
+                    # Literal sys.path additions are common in build fixtures.
+                    # They supply module search roots, not recursive inputs.
                     for module in modules:
-                        path = module.replace(".", "/") + ".py"
-                        for base in (str(PurePosixPath(name).parent), "scripts"):
-                            add(posixpath.join(base, path), f"{name}:{node.lineno}")
+                        path = module.replace(".", "/")
+                        for base in bases:
+                            for parent in PurePosixPath(path).parents:
+                                if str(parent) != ".":
+                                    add(posixpath.join(base, str(parent), "__init__.py"), f"{name}:{node.lineno}")
+                            for suffix in (".py", "/__init__.py"):
+                                add(posixpath.join(base, path + suffix), f"{name}:{node.lineno}")
         elif name.endswith(".json"):
             def strings(obj):
                 if isinstance(obj, str) and ("/" in obj or obj in files):
@@ -535,7 +637,7 @@ def repository_check(root, config, commit=None, selected=None):
 
 
 def select(files, read, config, inventory=None, policy=None, root=Path(".")):
-    """Expand retained source releases and derive file-level conversion inputs.
+    """Expand conservative source frontiers, with optional recipe selection.
 
     Discovery is independent of these selection roots, so changing a root
     cannot hide a missing required file from check().

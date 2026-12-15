@@ -108,6 +108,84 @@ def fonts():
         data = {"scripts/build.py": b'(ROOT / "assets/missing.png").read_bytes()\n'}
         self.assertIn("unresolved build input: assets/missing.png", "\n".join(self.check(data, set(data))["findings"]))
 
+    def test_unresolved_open_and_helper_inputs_fail_closed(self):
+        for expression in ('open(ROOT / "assets/missing.bin", "rb")',
+                           '(ROOT / "assets/missing.bin").open("rb")',
+                           'io.open(ROOT / "assets/missing.bin", mode="rb")',
+                           'consume(ROOT / "assets/missing.bin")',
+                           'consume(source=ROOT / "assets/missing.bin")',
+                           'open(ROOT / "misc/missing.bin", "rb")',
+                           'open("missing.cfg")',
+                           'tarfile.open(ROOT / "assets/missing.tar", "r")',
+                           'consume([ROOT / "assets/missing.bin"])',
+                           'run(["cc", str(ROOT / "tests/missing.c")])'):
+            with self.subTest(expression=expression):
+                data = {"scripts/build.py": expression.encode()}
+                self.assertIn("unresolved build input:", "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_explicit_file_read_cannot_resolve_to_a_directory(self):
+        data = {"scripts/build.py": b'open(ROOT / "assets/folder", "rb")',
+                "assets/folder/file.bin": b"a directory is not a readable file"}
+        self.assertIn("unresolved build input: assets/folder",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_missing_bracketed_filename_is_not_excused_by_a_glob_match(self):
+        data = {"scripts/build.py": b'consume(ROOT / "assets/font[1].ttf")',
+                "assets/font1.ttf": b"a different filename"}
+        self.assertIn("unresolved build input: assets/font[1].ttf",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_each_consumed_alternative_must_resolve(self):
+        for consumer in ('consume(path)', 'path.read_bytes()', 'open(path, "rb")', 'path.open("rb")'):
+            for choices in ('path = ROOT / ("assets/present.bin" if condition else "assets/missing.bin")',
+                            'path = ROOT / ("assets/present.bin" or "assets/missing.bin")'):
+                with self.subTest(consumer=consumer, choices=choices):
+                    data = {"scripts/build.py": (choices + "\n" + consumer).encode(),
+                            "assets/present.bin": b"present"}
+                    self.assertIn("unresolved build input: assets/missing.bin",
+                                  "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_finite_loop_rows_and_repeated_names_stay_correlated(self):
+        data = {"scripts/build.py": b'''ROWS = (("one", "one.bin"), ("two", "two.bin"))
+for folder, filename in ROWS:
+    consume(ROOT / "assets" / folder / filename)
+for module in ("one", "two"):
+    (ROOT / "tests" / module / (module + ".c")).read_bytes()
+''', "assets/one/one.bin": b"one", "assets/two/two.bin": b"two",
+                "tests/one/one.c": b"one", "tests/two/two.c": b"two"}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+        for missing in ("assets/two/two.bin", "tests/two/two.c"):
+            with self.subTest(missing=missing):
+                incomplete = {p: b for p, b in data.items() if p != missing}
+                self.assertIn("unresolved build input: " + missing,
+                              "\n".join(self.check(incomplete, set(incomplete))["findings"]))
+
+    def test_straight_line_reassignments_and_conditional_alternatives(self):
+        data = {"scripts/build.py": b'''base = ROOT / "assets/one"
+consume(base / "one.bin")
+base = ROOT / "assets/two"
+if condition:
+    base = ROOT / "assets/three"
+consume(base / "two.bin")
+''', "assets/one/one.bin": b"one", "assets/two/two.bin": b"two",
+                "assets/three/two.bin": b"three"}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+        del data["assets/three/two.bin"]
+        self.assertIn("unresolved build input: assets/three/two.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+        data["scripts/build.py"] = b'base = ROOT / "assets/one"; base = ROOT / "assets/two"; consume(base / "two.bin")'
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_output_open_is_not_a_source_read_but_mixed_modes_are(self):
+        for opener in ('open(ROOT / "assets/output.bin", {mode})',
+                       '(ROOT / "assets/output.bin").open({mode})'):
+            with self.subTest(opener=opener):
+                data = {"scripts/build.py": opener.format(mode='"wb"').encode()}
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+                data["scripts/build.py"] = opener.format(mode='"rb" if condition else "wb"').encode()
+                self.assertIn("unresolved build input: assets/output.bin",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
     def test_directory_read_by_helper_keeps_all_possible_members(self):
         data = {"scripts/build.py": b'hashes(ROOT / "assets/source")\n',
                 "assets/source/input.dat": b"required", "assets/source/sub/other.dat": b"also required"}
@@ -147,6 +225,58 @@ def fonts():
         data = self.tree()
         data["scripts/helper.py"] += b"\nimport build\n"
         self.assertEqual(self.check(data, set(data) - {"legacy/local/private.zip"})["findings"], [])
+
+    def test_package_import_chain_and_initializers_are_required(self):
+        data = {"scripts/build.py": b'from scripts.package import builtins\nbuiltins.build()\n',
+                "scripts/package/__init__.py": b'from . import initialization\n',
+                "scripts/package/initialization.py": b'initialized = True\n',
+                "scripts/package/builtins.py": b'from . import fixture\n',
+                "scripts/package/fixture.py": b'from .. import shared\n',
+                "scripts/shared.py": b'consume(ROOT / "tests/host/payload.c")\n',
+                "tests/host/payload.c": b"required"}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+        for missing in set(data) - {"scripts/build.py"}:
+            with self.subTest(missing=missing):
+                self.assertIn("missing build input: " + missing,
+                              "\n".join(self.check(data, set(data) - {missing})["findings"]))
+
+    def test_real_package_imports_retain_rtfm_build_inputs(self):
+        root = Path(__file__).resolve().parents[2]
+        files = closure.git_tree(root)
+        required = closure.discover(files, closure.reader(root, files), ("apps/build_apps.py",))
+        for path in ("scripts/win32/rtfm_fixture.py", "tests/host/win32/codecs/avi_layouts.py",
+                     "tests/host/win16/app_fixtures.py", "tests/host/win16/apps/hello16.c"):
+            with self.subTest(path=path):
+                self.assertIn(path, required)
+
+    def test_real_wallpaper_absent_from_file_universe_fails(self):
+        root = Path(__file__).resolve().parents[2]
+        files = closure.git_tree(root)
+        missing = "assets/wallpapers/ciuki/Ciuk1.png"
+        del files[missing]
+        result = closure.check(files, closure.reader(root, files), set(files), {}, {}, ("scripts/build_image.py",))
+        self.assertIn("unresolved build input: " + missing, "\n".join(result["findings"]))
+
+    def test_conservative_frontiers_retain_generators_and_preferred_inputs(self):
+        root = Path(__file__).resolve().parents[2]
+        files = closure.git_tree(root)
+        read = closure.reader(root, files)
+        config = json.loads(read("config/cd-components.json"))
+        self.assertNotIn("recipe_inputs", config["source_tree"])
+        selected = closure.select(files, read, config)
+        for prefix in ("tests/", "assets/", "third_party/DOSNavigator/", "third_party/audio/",
+                       "third_party/ctmouse/", "third_party/doomgeneric/", "third_party/dosfsck/",
+                       "third_party/freedos/", "third_party/jemm/", "third_party/nsis/",
+                       "third_party/pointprint-roots/", "third_party/python-mako/", "third_party/wolf4sdl/",
+                       "third_party/xf86-video-intel-2.21.15/", "third_party/xf86-video-ati-6.14.6/"):
+            with self.subTest(prefix=prefix):
+                self.assertIn(prefix, config["source_tree"]["include"])
+                self.assertTrue({p for p in files if p.startswith(prefix)} <= selected)
+        for path in ("assets/appearance/generate.py", "assets/maps/generate.py"):
+            self.assertIn(path, selected)
+        cursors = {p for p in files if p.startswith("assets/cursors/") and p.endswith(".svg")}
+        self.assertEqual(len(cursors), 19)
+        self.assertTrue(cursors <= selected)
 
     def test_private_and_inventory_local_only_members_are_refused(self):
         data = self.tree()
