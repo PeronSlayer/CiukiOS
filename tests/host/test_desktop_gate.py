@@ -254,6 +254,8 @@ void klog(const char *f,...) {(void)f;}
             *(str(ROOT/'apps/desktop'/n) for n in ('client.c','protocol.c','input.c','compositor.c','theme.c')),
             *(str(ROOT/'apps/libdeskui'/n) for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','draw.c','widgets.c','list.c','menu.c','dialog.c', 'controls.c', 'commdlg.c','textarea.c','clipboard.c','clipstore.c','clipfile.c')),  # desktop.c's shell icons
             *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c','../files/smb_client.c')),  # desktop shell
+            str(ROOT/'apps/desktop/firstboot_games.c'),
+            *(str(ROOT/'sdk/libreg'/n) for n in ('registry.c','storage.c','hardware.c','transport.c')),
             *bridge,
             '-o',str(binary)],check=True,env=env)
         return binary,env
@@ -409,6 +411,8 @@ void klog(const char *f,...) {(void)f;}
                         *(str(ROOT/'apps/libdeskui'/n) for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','draw.c','widgets.c','list.c','menu.c','dialog.c', 'controls.c', 'commdlg.c','textarea.c','clipboard.c','clipstore.c','clipfile.c')),
                         *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c','../files/smb_client.c')),
                         '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+                        str(ROOT/'apps/desktop/firstboot_games.c'),
+                        *(str(ROOT/'sdk/libreg'/n) for n in ('registry.c','storage.c','hardware.c','transport.c')),
                         *self.kernel_spawn_bridge(env),
                         '-o',str(desktop)],check=True,env=env)
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',

@@ -141,7 +141,7 @@ static int service(void *ctx,unsigned step,int start,char *text,size_t cap)
     }
     if(step==FB_GAMES){
         int r=fb_register_games(FB_ROOT "/System/Registry",game_query,ctx,text,cap);
-        if(r!=-EAGAIN){char line[256];snprintf(line,sizeof(line),"[firstboot] games result_code=%d detail=%s",r,text);record(ctx,line);memset(n->game_errors,0,sizeof(n->game_errors));}
+        if(r!=FB_GAMES_BUSY){char line[256];snprintf(line,sizeof(line),"[firstboot] games result_code=%d detail=%s",r,text);record(ctx,line);memset(n->game_errors,0,sizeof(n->game_errors));}
         return r;
     }
     if(step==FB_ENTROPY){
@@ -249,10 +249,14 @@ int desk_firstboot(struct desktop *d)
         }
         if(draw<0 && !failed)record(NULL,"[firstboot] present=retry");
         failed=draw<0;
-        struct timespec pause={.tv_sec=0,.tv_nsec=20000000};nanosleep(&pause,NULL);
+        struct timespec pause={.tv_sec=0,.tv_nsec=FB_TICK_MS*1000000};nanosleep(&pause,NULL);
     }
 finished:
     if (f.done) record(NULL,"[firstboot] state=done");
+    if(f.result[FB_GAMES]==FB_DEFERRED){
+        d->v3_links_force|=DESK_LINKS_SCAN|DESK_LINKS_GAMES;
+        d->v3_links_next=0;
+    }
     cancel_service(&native,FB_SOUND);
     free(frame.canvas);
     d->system_paint=NULL; d->system_context=NULL;

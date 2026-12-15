@@ -1516,8 +1516,31 @@ static void reportdest_frames(void)
         assert(!st_language_choose(&a,"en"));st_free(&a);
     }
 }
+static void ahci_destination(struct st_disk *d)
+{d->slot=2;d->unit=0;d->controller=1;d->hardware=0x29228086;d->channel=0;}
 static void disk_selection(void)
 {
+    /* Native enumeration is ascending disk number; preserve an installable
+     * selection, otherwise choose the first installable entry. */
+    fixture();ahci_destination(&f.disks[0]);init();st_goto(&a,ST_PAGE_DISK);
+    assert(a.stop==ST_STOP_NONE&&st_selected_disk(&a)==&a.disks[0]);
+    assert(strstr(f.records,"[setup] destination disk=4 install=none\n"));
+    st_action(&a,ST_ID_NEXT);assert(a.answers.disk==SETUP_DISK_SLOT_BASE+4);no_writes();st_free(&a);
+    fixture();f.disks_n=2;f.disks[1]=f.disks[0];ahci_destination(&f.disks[1]);
+    init();st_goto(&a,ST_PAGE_DISK);assert(st_selected_disk(&a)==&a.disks[0]);
+    assert(strstr(f.records,"[setup] destination disk=0 install=none\n"));
+    st_action(&a,ST_ID_DISK_NEXT);assert(st_selected_disk(&a)==&a.disks[1]);
+    assert(strstr(f.records,"[setup] destination disk=4 install=none\n"));
+    st_inventory(&a);assert(st_selected_disk(&a)==&a.disks[1]);
+    st_action(&a,ST_ID_NEXT);assert(a.answers.disk==SETUP_DISK_SLOT_BASE+4);no_writes();st_free(&a);
+    fixture();f.disks_n=2;f.disks[1]=f.disks[0];ahci_destination(&f.disks[1]);f.disks[0].installable=0;
+    init();st_goto(&a,ST_PAGE_DISK);assert(st_selected_disk(&a)==&a.disks[1]);
+    assert(strstr(f.records,"[setup] destination disk=4 install=none\n"));
+    assert(!strstr(f.records,"[setup] destination disk=0 "));
+    st_action(&a,ST_ID_DISK_PREV);assert(st_selected_disk(&a)==&a.disks[0]);
+    struct du_widget *next_disk=du_get(a.ui,ST_ID_NEXT);assert(next_disk&&next_disk->disabled);
+    assert(!strstr(f.records,"[setup] destination disk=0 "));no_writes();st_free(&a);
+    puts("PASS Setup destinations: AHCI-only disk 4, IDE before AHCI, selection retained, refused disk excluded");
     fixture();f.disks_n=2;f.disks[1]=f.disks[0];f.disks[1].slot=7;f.disks[1].unit=1;
     strcpy(f.disks[1].serial,"SATA-15");init();st_goto(&a,ST_PAGE_DISK);
     assert(st_selected_disk(&a)==&a.disks[0]);

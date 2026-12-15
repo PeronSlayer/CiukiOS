@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 int fb_register_games(const char *directory,int (*query)(void *,unsigned,int,uint32_t *),void *ctx,char *text,size_t cap)
+{return desk_register_games(directory,query,ctx,NULL,text,cap);}
+int desk_register_games(const char *directory,int (*query)(void *,unsigned,int,uint32_t *),void *ctx,unsigned *removed,char *text,size_t cap)
 {
     static const char *const ids[]={"wolf3d-shareware","doom-shareware","quake-shareware","war2-demo","duke3d-shareware"};
     struct reg_root *root=NULL;unsigned registered=0;int error=0;
@@ -16,11 +18,14 @@ int fb_register_games(const char *directory,int (*query)(void *,unsigned,int,uin
     for(unsigned i=0;i<DESK_GAME_COUNT;i++){
         uint32_t bytes=0;int present=query(ctx,i+1,0,&bytes);
         if(present<0){
-            if(present==-EBUSY){snprintf(text,cap,_("Waiting for the bundled games catalogue..."));return -EAGAIN;}
+            if(present==-EBUSY){snprintf(text,cap,_("Waiting for the bundled games catalogue..."));return FB_GAMES_BUSY;}
             snprintf(text,cap,_("Bundled game %u query failed (error %d)."),i+1,-present);
             return present;
         }
         states[i]=present;
+    }
+    if(removed)for(unsigned i=0;i<DESK_GAME_COUNT;i++){
+        if(states[i]==1)*removed&=~(1u<<i);else *removed|=1u<<i;
     }
     for(unsigned i=0;i<DESK_GAME_COUNT;i++){
         int present=states[i];

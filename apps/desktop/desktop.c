@@ -305,6 +305,7 @@ static uint64_t input_settings_retry_ns;
 static uint64_t mouse_registry_deadline(const struct desktop *d);
 static uint64_t endtask_registry_deadline(const struct desktop *d);   /* fx-endsession round 2 */
 static uint64_t icon_retry_deadline(void);   /* fx-b2acc */
+static uint64_t links_games_deadline(struct desktop *);
 static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsigned reason)
 {
     if (deadline==UINT64_MAX) return;
@@ -323,6 +324,7 @@ static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pendin
      * every millisecond. The desktop's threads share one CPU reservation
      * (5 % beside a full-screen VM, kernel task.c); a 1 ms retry loop spent
      * it and starved the very worker that held the mailbox. */
+    loop_deadline(now,links_games_deadline(d),&wait);
     if (d->mailbox_retry) loop_deadline_for(now,now+DESK_MAILBOX_RETRY_NS,&wait,PAUSE_MAILBOX);
     /* fx-animhw: a zoom waiting at its end for its last off-screen slices
      * runs a frame without damage (compositor.c desk_frame_due). */
@@ -4932,6 +4934,7 @@ struct links_worker {
     int save_result;
     struct ciuki_dosvm_command save_command;
     unsigned games_removed;
+    uint64_t games_retry_ns; /* a busy catalogue is retried by this worker */
     unsigned count;
     struct desktop *desktop;
     uint64_t scanned_ns;                       /* f2-95: last completed scan, 0 = none yet */
@@ -5110,6 +5113,17 @@ static void links_scan_record(unsigned scan,const struct links_scan *s,uint64_t 
     links_record_skipped=0;
     if (n>0 && (size_t)n<sizeof(links_record_last)) (void)write(STDERR_FILENO,links_record_last,(size_t)n);
 }
+#ifndef DESK_GAMES_REGISTRY
+#define DESK_GAMES_REGISTRY "/System/Registry"
+#endif
+#define DESK_GAMES_RETRY_NS 2000000000ull
+static int links_game_query(void *ctx,unsigned game,int remove,uint32_t *bytes)
+{
+    (void)ctx;if(remove)return -EPERM;
+    struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};c.launch.game=game;
+    if(ciuki_dosvm(CIUKI_DOSVM_GAME_QUERY,&c))return -(errno?errno:EIO);
+    *bytes=c.changed;return (int)c.state;
+}
 /* Its scan state (profile path, scratch) stays out of links_thread's 4 KiB target frame. */
 __attribute__((noinline)) static void links_scan_once(struct links_worker *w, int games)
 {
@@ -5143,14 +5157,13 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
         fm_link_identity(fm_native_vfs(),&w->scratch[k].launch);
     w->dos_scratch_count=dosbox_profile_hotkeys(w->dos_scratch,DESK_DOS_HOTKEYS);
     unsigned removed=w->games_removed;
-    for(unsigned g=1;games && g<=CIUKI_DOSVM_GAME_COUNT;g++){
-        struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};c.launch.game=g;
-        if(!ciuki_dosvm(CIUKI_DOSVM_GAME_QUERY,&c)){
-            if(c.state==1)removed&=~(1u<<(g-1));else removed|=1u<<(g-1);
-        }
-    }
+    char game_detail[192];
+    int game_result=games?desk_register_games(DESK_GAMES_REGISTRY,links_game_query,NULL,&removed,game_detail,sizeof(game_detail)):0;
+    if(games && game_result<0 && game_result!=-EAGAIN && game_result!=-EBUSY)
+        fprintf(stderr,"[desktop] game-registration error=%d detail=%s\n",-game_result,game_detail);
     pthread_mutex_lock(&w->mutex);
     w->games_removed=removed;
+    if(games)w->games_retry_ns=game_result==FB_GAMES_BUSY || game_result==-EAGAIN || game_result==-EBUSY ? monotonic()+DESK_GAMES_RETRY_NS : 0;
     w->count=count>0 && count<=(int)DESK_LINKS ? (unsigned)count : 0;
     memcpy(w->published,w->scratch,w->count*sizeof(*w->published));
     memcpy(w->published_stamps,w->scratch_stamps,w->count*sizeof(*w->published_stamps));
@@ -5437,7 +5450,9 @@ static void *links_thread(void *arg)
 static void links_request(struct links_worker *w, struct desktop *d, uint64_t now)
 {
     unsigned force=d->v3_links_force;
-    if (force && !w->scanning) {
+    int games_due=w->games_retry_ns && now>=w->games_retry_ns;
+    if ((force || games_due) && !w->scanning) {
+        if(games_due){w->games_requested=1;w->games_retry_ns=0;}
         w->scan_requested=1; if (force&DESK_LINKS_GAMES) w->games_requested=1;
         w->why|=links_why ? links_why : LINKS_WHY_OTHER; links_why=0; if (!w->asked_ns) w->asked_ns=now ? now : 1;
         d->v3_links_force=0; pthread_cond_signal(&w->changed);
@@ -5448,6 +5463,14 @@ static void links_request(struct links_worker *w, struct desktop *d, uint64_t no
         w->why|=LINKS_WHY_RESCAN; if (!w->asked_ns) w->asked_ns=now ? now : 1;
         w->scan_requested=1; pthread_cond_signal(&w->changed);
     }
+}
+static uint64_t links_games_deadline(struct desktop *d)
+{
+    struct links_worker *w=links_worker;
+    if(!w || w->desktop!=d)return UINT64_MAX;
+    if(du_mailbox_trylock(&w->mutex,&d->mailbox_retry))return UINT64_MAX;
+    uint64_t next=!w->scanning && w->games_retry_ns ? w->games_retry_ns : UINT64_MAX;
+    pthread_mutex_unlock(&w->mutex);return next;
 }
 /* ---- fx-idlework2: shortcut folder watches. Windows 98's shell learns of
  * new, renamed and removed shortcuts from change notifications on its
@@ -5823,7 +5846,7 @@ static void links_start(struct desktop *d)
     w->session_start=1;
 #endif
     snprintf(w->profile_programs,sizeof(w->profile_programs),"%s",d->sh.profile.programs); /* sec-user-05 */
-    w->scan_requested=w->games_requested=1; /* the first scan also queries the bundled games */
+    w->scan_requested=w->games_requested=1; /* also finishes deferred game registrations */
     w->requested_fg=1;   /* fx-xprocwin round 3: every request sets it */
     fm_registry_exchange=desk_w32_exchange;
     du_registry_exchange=desk_w32_exchange;   /* fx-sshchk round 5: the shell's dialogs read Folder Options there */
@@ -5847,6 +5870,8 @@ static void links_service(struct desktop *d)
         return;
     }
     if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) return;
+    if((d->v3_links_force&DESK_LINKS_GAMES) || (w->games_retry_ns && d->now_ns>=w->games_retry_ns))
+        links_request(w,d,d->now_ns);
     /* fx-syscolor: reflect a changed durable scheme in HKCU (scheme_registry.h). Before the Win32 service
      * answers (early boot) the write fails with -EPIPE and is retried every 2 s; a refusal, or a build
      * without the Win32 transport (-ENOSYS), waits for the next change. */

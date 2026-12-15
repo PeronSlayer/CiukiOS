@@ -14,7 +14,7 @@
 #include <unistd.h>
 static struct {
     char bytes[FB_STATE_BYTES], durable[FB_STATE_BYTES];
-    int absent, commit_error, hang_sound, hang_network, hang_entropy;
+    int absent, commit_error, hang_sound, hang_network, hang_entropy, hang_games, games_error;
     unsigned commits, calls[FB_STEPS], records, actions[2], games, accel_state;
     uint64_t started[FB_STEPS], ended[FB_STEPS];
     char log[4096];
@@ -30,9 +30,13 @@ static int append(void *ctx,const char *text,size_t n)
 static int step(void *ctx,unsigned s,int start,char *text,size_t cap)
 {
     (void)ctx;fat.calls[s]++;(void)start;
+    if(s==FB_GAMES&&fat.games_error){
+        snprintf(text,cap,"Cannot register bundled game 1 (error %d).",fat.games_error);
+        return -fat.games_error;
+    }
     if(s==FB_ACCEL)return fb_accel_outcome(fat.accel_state==0,0,fat.accel_state==2,text,cap);
-    if((s==FB_SOUND&&fat.hang_sound)||(s==FB_NETWORK&&fat.hang_network)||(s==FB_ENTROPY&&fat.hang_entropy)){
-        snprintf(text,cap,"Waiting for service; HTTPS needs ready entropy and a valid clock.");return -EAGAIN;
+    if((s==FB_SOUND&&fat.hang_sound)||(s==FB_NETWORK&&fat.hang_network)||(s==FB_ENTROPY&&fat.hang_entropy)||(s==FB_GAMES&&fat.hang_games)){
+        snprintf(text,cap,"Waiting for service; HTTPS needs ready entropy and a valid clock.");return s==FB_GAMES?FB_GAMES_BUSY:-EAGAIN;
     }
     if(s==FB_GAMES)fat.games|=7;
     snprintf(text,cap,"%s complete",fb_names[s]);return 0;
@@ -86,6 +90,22 @@ static void engine_tests(void)
     reset(pending);fat.hang_sound=1;assert(fb_begin(&f,&host)==1);
     for(unsigned i=0;i<600;i++)fb_tick(&f,0);
     assert(f.result[FB_SOUND]==FB_FAILED);
+    reset(pending);fat.hang_games=1;assert(fb_begin(&f,&host)==1);
+    for(unsigned i=0;i<FB_GAMES_WAIT_MS/20+10;i++)fb_tick(&f,0);
+    assert(f.result[FB_GAMES]==FB_DEFERRED&&!strstr(fat.bytes,"result=failed"));
+    assert(fb_begin(&f,&host)==1&&f.step==FB_SUMMARY);run(&f);
+    assert(f.result[FB_GAMES]==FB_DEFERRED&&!fb_begin(&f,&host));
+    /* A service's error must retain its explanation and normal failure
+     * marker, even when its errno is also used for the wizard deadline. */
+    const int errors[]={ETIMEDOUT,EIO,EAGAIN,EBUSY};
+    for(unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++){
+        reset(pending);fat.games_error=errors[i];assert(fb_begin(&f,&host)==1);run(&f);
+        char expected[96];snprintf(expected,sizeof(expected),"Cannot register bundled game 1 (error %d).",errors[i]);
+        assert(f.result[FB_GAMES]==FB_FAILED&&!strcmp(f.detail[FB_GAMES],expected));
+        assert(strstr(fat.durable,"step=games result=failed\n"));
+        assert(strstr(fat.log,"[firstboot] step=games result=failed ms="));
+        assert(!strstr(fat.durable,"step=games result=deferred"));
+    }
     reset(pending);assert(fb_begin(&f,&host)==1);fat.commit_error=1;fb_tick(&f,0);
     assert(f.error==-EIO&&!fat.records&&!strstr(fat.durable,"step="));
     strcpy(fat.bytes,fat.durable);fat.commit_error=0;assert(fb_begin(&f,&host)==1&&f.step==0);
@@ -119,8 +139,13 @@ static void games_test(const char *directory)
     assert(fb_register_games(directory,game,NULL,text,sizeof(text))==-EIO);
     assert(strstr(text,"query failed (error 5)"));
     query_error=-EBUSY;
-    assert(fb_register_games(directory,game,NULL,text,sizeof(text))==-EAGAIN);
-    assert(strstr(text,"Waiting"));query_error=0;
+    assert(fb_register_games(directory,game,NULL,text,sizeof(text))==FB_GAMES_BUSY);
+    assert(strstr(text,"Waiting"));
+    query_error=-EAGAIN;
+    assert(fb_register_games(directory,game,NULL,text,sizeof(text))==-EAGAIN&&strstr(text,"query failed"));
+    query_error=-ETIMEDOUT;
+    assert(fb_register_games(directory,game,NULL,text,sizeof(text))==-ETIMEDOUT&&strstr(text,"query failed"));
+    query_error=0;
     assert(!fb_register_games(directory,game,NULL,text,sizeof(text)));
     assert(fb_register_games(missing,game,NULL,text,sizeof(text))==-ENOENT);
     assert(strstr(text,"Cannot register"));
@@ -148,6 +173,9 @@ static void frames(const char *directory,const uint32_t *portrait)
 }
 int main(int argc,char **argv)
 {
+    for(unsigned s=0;s<FB_STEPS;s++)printf("FIRSTBOOT_LIMIT %s %u\n",fb_names[s],fb_step_limit_ms(s));
+    printf("FIRSTBOOT_TIMING tick_ms %u\n",FB_TICK_MS);
+    printf("FIRSTBOOT_TIMING runner_margin_ms %u\n",FB_RUNNER_MARGIN_MS);
     assert(argc==3);engine_tests();games_test(argv[1]);
     uint32_t *portrait=malloc(256*256*4);assert(portrait);FILE *p=fopen(argv[2],"rb");assert(p);assert(fread(portrait,4,256*256,p)==256*256);fclose(p);
     frames(argv[1],portrait);free(portrait);return 0;

@@ -132,6 +132,7 @@ static unsigned native_disk_slot;
 int disk_enumerate(struct disk_list *v){
     memset(v,0,sizeof(*v));v->count=DISK_SLOTS;struct disk_entry *d=&v->disk[native_disk_slot];d->disk=native_disk_slot;d->present=d->installable=1;
     strcpy(d->id.model,"Generic disk");strcpy(d->id.serial,"SERIAL");d->id.sector_size=512;d->id.sectors=16*1024*1024;
+    if(native_disk_slot>=4){d->id.controller=1;d->id.hardware=0x29228086;d->id.channel=native_disk_slot/2-2;}
     d->partitions=d->volumes=1;d->partition[0]=(struct disk_partition){.type=12,.start=2048,.count=8*1024*1024};
     d->volume[0]=(struct disk_volume){.letter='E',.fs=32,.readonly=true,.partition=1};return 0;
 }
@@ -267,6 +268,9 @@ void native_tests(const uint32_t *portrait)
     struct st_size s[SETUP_COMP_COUNT];assert(!h.catalogue(NULL,s));assert(s[0].bytes==4097&&s[0].alloc_bytes==8192&&s[1].bytes==1024&&s[7].bytes==8180);
     struct st_disk d[4];assert(h.disks(NULL,d,4)==1&&d[0].install==ST_INSTALL_DONE&&strlen(d[0].release)==64);
     assert(h.dest_letter(NULL,0)=='E' && !h.dest_letter(NULL,15));
+    native_disk_slot=4;
+    assert(h.dest_letter(NULL,4)=='E' && !h.dest_letter(NULL,0));
+    assert(h.disks(NULL,d,4)==1 && d[0].slot==2 && !d[0].unit && d[0].installable && d[0].hardware==0x29228086);
     native_disk_slot=15;
     assert(h.dest_letter(NULL,15)=='E' && !h.dest_letter(NULL,0));
     assert(h.disks(NULL,d,4)==1 && d[0].slot==7 && d[0].unit==1);

@@ -137,6 +137,7 @@ class SessionTests(unittest.TestCase):
     def test_failures_and_second_boot_wizard_are_forbidden(self):
         for text in ('[console] [setup] page=failed', '[console] [setup] status=stopped reason=copy',
                      '[console] [firstboot] step=entropy result=failed ms=5000',
+                     '[console] [firstboot] step=games result=failed ms=5000',
                      '[user 5] [logon] automatic logon requested', 'CIUKI_TEST event=END status=PASS',
                      'Ciuki VMM panic fixture'):
             s = install.Session(case(phase='firstboot'), '12345678', Path('.'), ROOT)
@@ -145,6 +146,42 @@ class SessionTests(unittest.TestCase):
         s = install.Session(case(phase='persisted'), '12345678', Path('.'), ROOT)
         s.parser.feed(b'[console] [firstboot] summary=ready\n')
         with self.assertRaises(runner.EvidenceError): s.parser.check()
+
+    def test_busy_game_registration_can_be_deferred(self):
+        s = install.Session(case(phase='firstboot'), '12345678', Path('.'), ROOT)
+        s.parser.feed(b'[console] [firstboot] step=games result=deferred ms=600000\n')
+        s.parser.check()
+
+    def test_summary_wait_covers_a_full_wizard_before_deferred_games(self):
+        # A network wait, games deadline and the other automatic steps may
+        # all consume their budgets before the summary is presented.
+        import iso_selftest as iso
+        iso_case = json.loads((ROOT / 'tests/suites/f9-iso-selftest.json').read_text())['cases'][0]
+        sessions = [install.Session(case(variant, 'firstboot'), '12345678', Path('.'), ROOT)
+                    for variant in install.VARIANTS if variant != 'sata-cd']
+        sessions.append(iso.Session({**iso_case, '_iso_phase': 'firstboot'}, '12345678', Path('.'), ROOT))
+        for s in sessions:
+            index = next(i for i, step in enumerate(s.steps) if step['name'] == 'wizard-finish')
+            s.steps = [s.steps[index]]; s.state = [s.state[index]]
+            s.tick(0, self.qmp)
+            worst = install.firstboot_budget.AUTOMATIC_MS / 1000
+            s.tick(worst, self.qmp)
+            self.assertFalse(s.failed or s.timeout_dump, s.pending())
+            games_ms = install.firstboot_budget.STEP_LIMITS_MS['games']
+            s.parser.feed(f'[console] [firstboot] step=games result=deferred ms={games_ms}\n'.encode())
+            s.parser.feed(b'[console] [firstboot] summary=ready\n')
+            for after in range(1, 13): s.tick(worst + after, self.qmp)
+            self.assertTrue(s.done)
+            self.assertFalse(s.failed)
+
+    def test_summary_wait_still_times_out_at_derived_budget(self):
+        s = install.Session(case(phase='firstboot'), '12345678', Path('.'), ROOT)
+        index = next(i for i, step in enumerate(s.steps) if step['name'] == 'wizard-finish')
+        s.steps = [s.steps[index]]; s.state = [s.state[index]]
+        s.tick(0, self.qmp)
+        s.tick(install.firstboot_budget.SUMMARY_TIMEOUT_SECONDS, self.qmp)
+        self.assertIsNotNone(s.timeout_dump)
+        self.assertEqual(s.timeout_dump['kind'], 'timeout')
 
     def test_setup_error_immediately_fails_every_variant_with_the_complete_record(self):
         error = ('[console] [setup] error class=2 errno=0 phase=0 attempt=0 '

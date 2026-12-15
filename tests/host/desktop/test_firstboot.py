@@ -4,11 +4,17 @@ import importlib.util
 import json
 import os
 import errno
+import re
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 import unittest
 ROOT=Path(__file__).resolve().parents[3]
+sys.path.insert(0,str(ROOT/'scripts/test'))
+import firstboot_budget
+import setup_install
+import iso_selftest
 
 class FirstbootTests(unittest.TestCase):
     def test_native_services(self):
@@ -25,7 +31,7 @@ class FirstbootTests(unittest.TestCase):
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-D_POSIX_C_SOURCE=200809L',
                             '-fsanitize='+os.environ.get('CIUKI_FIRSTBOOT_SANITIZERS','address,undefined'),
                             '-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-                            '-Wl,--wrap=fsync','-Wl,--wrap=lgn_client_call',f'-DFB_ROOT="{d}"','-include',str(ROOT/'tests/host/desktop/replay_base.h'),
+                            '-Wl,--wrap=fsync','-Wl,--wrap=lgn_client_call','-Wl,--wrap=reg_set_int32',f'-DFB_ROOT="{d}"','-include',str(ROOT/'tests/host/desktop/replay_base.h'),
                             '-I'+str(d/'include'),'-I'+str(ROOT/'src/kernel/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),
                             # fx-netgaps round 2: logon_session.c's network_logon.inc includes win32_adapter.h (<w32/server.h>)
                             '-I'+str(ROOT/'sdk/win32/include'),
@@ -34,6 +40,7 @@ class FirstbootTests(unittest.TestCase):
             print(checked.stdout,end='')
             self.assertIn('[firstboot] summary=ready\n',checked.stderr)
             self.assertIn('[firstboot] state=done\n',checked.stderr)
+            self.assertIn('[firstboot] step=games result=failed ms=5000\n',checked.stderr)
             alternating=checked.stderr.split('isofix2 alternating query errors begin\n')[1].split('isofix2 alternating query errors end\n')[0]
             self.assertCountEqual(alternating.splitlines(), [
                 f'[firstboot] games game_id=1 errno={errno.EBUSY}',
@@ -60,7 +67,25 @@ class FirstbootTests(unittest.TestCase):
                             '-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-include',str(ROOT/'tests/host/desktop/replay_base.h'),
                             '-I'+str(d/'include'),'-I'+str(ROOT/'src/kernel/include'),
                             *map(lambda s:str(ROOT/s),sources),'-o',str(binary)],check=True)
-            subprocess.run([binary,d/'registry',portrait],check=True)
+            checked=subprocess.run([binary,d/'registry',portrait],check=True,text=True,capture_output=True)
+            print(checked.stdout,end='')
+            # Compare the production C lookup and actual generated runner
+            # steps, so changing either side independently fails the oracle.
+            limits={name:int(ms) for name,ms in re.findall(r'^FIRSTBOOT_LIMIT (\w+) (\d+)$',checked.stdout,re.M)}
+            timing={name:int(ms) for name,ms in re.findall(r'^FIRSTBOOT_TIMING (\w+) (\d+)$',checked.stdout,re.M)}
+            self.assertEqual(limits,firstboot_budget.STEP_LIMITS_MS)
+            self.assertEqual(timing,firstboot_budget.TIMING_MS)
+            budget=(sum(limits.values())+timing['runner_margin_ms']+999)//1000
+            for suite in ('f9-setup-install','f9-setup-matrix','f9-iso-selftest'):
+                for case in json.loads((ROOT/'tests/suites'/f'{suite}.json').read_text())['cases']:
+                    if case.get('variant')=='sata-cd':continue
+                    if suite=='f9-iso-selftest':
+                        steps=iso_selftest.steps({**case,'_iso_phase':'firstboot'})
+                    else:
+                        steps=setup_install.steps({**case,'_install_phase':'firstboot'})
+                    summary=next(s for s in steps if s['name']=='wizard-finish')
+                    self.assertEqual(summary['timeout'],budget,case['id'])
+                    self.assertGreater(case['timeout'],summary['timeout'],case['id'])
             actual={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((d/'registry').glob('*.frame'))}
             # fx-redsui (2026-11-24): 'summary' re-pinned for fx-uismall's text ("Installation complete. Records: SETUP.LOG and
             # HARDWARE.TXT in the system folder." instead of the C:\\SYSTEM path); diff confined to that paragraph, reviewed.
