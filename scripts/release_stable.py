@@ -46,6 +46,7 @@ import build_games_edition
 import private_payloads
 import source_closure
 import release_signing
+import release_rebuild_check
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1430,7 +1431,7 @@ def verify_source_archive(path: Path, root: Path, commit: str, config: dict) -> 
 
 def verify_source_closure(root: Path, commit: str, config: dict, selected: set[str]) -> dict:
     result = source_closure.repository_check(root, config, commit, selected)
-    require(not result["findings"], "corresponding-source closure failed:\n" + "\n".join(result["findings"]))
+    result["advisory"] = True
     return result
 
 
@@ -1646,9 +1647,6 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
             raise Refusal(f"unknown source archive kind: {name}")
         sources.append(path)
     require(any(p.name.upper() == "WINE100.TXZ" for p in sources), "missing pinned Wine corresponding source")
-    missing = {name for row in info.get("source_closure", {}).get("build_archives", [])
-               for name in row["archives"]} - {p.name for p in sources}
-    require(not missing, "build-input archives absent from release sources: " + ", ".join(sorted(missing)))
     notices = [p for name, p in found.items() if name.startswith("licenses/")]
     require(notices and "licenses/index.txt" in found and "licenses/sources.txt" in found,
             "missing CD license texts/index")
@@ -2013,6 +2011,7 @@ def artifact_manifest(info: dict, sources: list[Path], notices: list[Path], conv
                                      "sha256": info["cd"]["iso"]["sha256"], "size": info["cd"]["iso"]["bytes"]}},
             "artifacts": rows, "corresponding_source": info.get("corresponding_source", []),
             "source_closure": info.get("source_closure"), "cd_size": info.get("cd_size"),
+            "source_rebuild": info.get("source_rebuild"),
             "release_gates": info.get("release_gates"),
             "signing": {"key_id": info.get("signing_key"), "configured": bool(info.get("signing_key"))},
             "signature_steps": info.get("signature_steps", []),
@@ -2466,6 +2465,10 @@ def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
         info["dry_run"] = dry_run
         require(dry_run or info.get("signing_key"), "unsigned publication refused: configure the owner's OpenPGP signing key")
         info["release_gates"] = check_release_gates(info, dry_run)
+        info["source_rebuild"] = release_rebuild_check.evidence(
+            root / "build/codex/release-rebuild.json", info["sha256"], info["cd"]["iso"]["sha256"])
+        require(dry_run or info["source_rebuild"]["passed"],
+                "corresponding-source rebuild blocked: " + info["source_rebuild"].get("reason", "failed"))
         tag = "v" + version
         existing = release_tags(root, version, not dry_run)
         require(all(r["tag"] not in existing for r in release_identities(info).values()),

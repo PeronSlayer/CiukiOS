@@ -138,7 +138,7 @@
       "docs/release-process.md"
     ],
     "deduplicate_pinned": true,
-    "closure": "fx-isopkg: scripts/source_closure.py derives independent conservative dependencies from canonical recipes, conversions, imports and catalogues; both CD creation and release verification enforce them.",
+    "closure": "scripts/source_closure.py reports advisory dependencies from canonical recipes, conversions, imports and catalogues. scripts/release_rebuild_check.py blocks publication unless the CD sources rebuild every disk and CD file identically in an isolated offline tree.",
     "imports": "Every compiled vendored import and conservative public build-recipe frontier is included; config/release-sources.json classifies every third_party/ directory and build/downloads/ entry, and the release dry run retains its source and notice checks",
     "excluded": {
       "third_party/games/": "shareware data, not source; the games manifest keeps the DOOM DMFAQ66* files out of every medium",

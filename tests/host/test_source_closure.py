@@ -618,14 +618,15 @@ for path in ''' + iterable + ''':
         result = self.check(data, set(data) - {"build.cfg", "assets/new-font.ttf", "legacy/local/private.zip"})
         self.assertEqual(len(result["findings"]), 2)
 
-    def test_cd_refuses_archive_declared_but_not_selected_for_medium(self):
-        result = {"findings": [], "build_archives": [{"archives": ["NEEDED.TGZ"]}]}
+    def test_cd_source_audit_is_advisory_including_archive_inferences(self):
+        result = {"findings": ["unresolved expression"], "build_archives": [{"archives": ["NEEDED.TGZ"]}]}
         with patch.object(build_cd, "git", return_value=b"100644 " + b"a" * 40 + b" 0\tscripts/build.py\0"), \
-             patch.object(closure, "repository_check", return_value=result):
-            with self.assertRaisesRegex(ValueError, "build-input archives absent"):
-                # Refuses before creating or reading any source archive.
-                build_cd.source_tree_archive({"source_tree": {"include": ["scripts/"]}},
-                                             Path("unused-fixture.txz"), 0, ["CIUKIOS.TXZ"])
+             patch.object(closure, "repository_check", return_value=result), \
+             patch.object(build_cd.source_archive, "pinned_references", return_value={}), \
+             patch.object(build_cd.source_archive, "write") as write:
+            build_cd.source_tree_archive({"source_tree": {"include": ["scripts/"]}},
+                                         Path("unused-fixture.txz"), 0, ["CIUKIOS.TXZ"])
+            write.assert_called_once()
 
     def test_canonical_sdk_shell_wrapper_is_followed(self):
         root = Path(__file__).resolve().parents[2]
@@ -681,7 +682,10 @@ def source():
         result = closure.check(files, read, selected, inventory, policy,
                                ("sdk/freetype/build.py",), config["archives"])
         self.assertIn("missing build archive: build/downloads/freetype/freetype-2.13.3.tar.xz", "\n".join(result["findings"]))
-        self.assertEqual(len(result["findings"]), 1)
+        self.assertEqual([row for row in result["build_archives"]
+                          if row["file"] == "build/downloads/freetype/freetype-2.13.3.tar.xz"],
+                         [{"file": "build/downloads/freetype/freetype-2.13.3.tar.xz",
+                           "archives": [], "status": "missing corresponding archive"}])
 
     def test_real_ciukldr_include_chain_is_required(self):
         root = Path(__file__).resolve().parents[2]

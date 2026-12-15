@@ -14,12 +14,12 @@ import re
 import runpy
 import subprocess
 import sys
-import time
 import hashlib
 import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
 SRC = ROOT / "src" / "kernel"
 OUT = ROOT / "build" / "f0"
 OBJ = OUT / "obj"
@@ -43,6 +43,7 @@ KERNEL_VBASE = 0xC0000000
 KERNEL_FRAME_LIMIT = 4096
 APP_GATE_FRAME_LIMIT = 1024
 CFLAGS = [
+    f"-ffile-prefix-map={ROOT}=.",
     "--target=i686-unknown-elf", "-march=pentiumpro", "-ffreestanding", "-fno-pic",
     "-fno-pie", "-fno-builtin", "-nostdlib", "-mno-sse", "-mno-sse2", "-mno-mmx",
     "-mno-80387", "-mno-red-zone", "-fno-omit-frame-pointer", "-fno-strict-aliasing",
@@ -107,6 +108,11 @@ def read_version() -> dict:
 
 def build_id() -> tuple[str, str, int]:
     """(human id, first 8 hex digits of the commit, dirty flag)."""
+    from build_source_identity import rebuild_identity
+    restored = rebuild_identity()
+    if restored is not None:
+        rev = restored[0][:12]
+        return rev, rev[:8], 0
     try:
         rev = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
                              capture_output=True, text=True, check=True).stdout.strip()
@@ -123,6 +129,10 @@ def build_id() -> tuple[str, str, int]:
 def build_number() -> int:
     """fx-aboutui: the build number users read (Windows' "build 2222"): the number of commits in the history of the
     built source. Deterministic for a source state and increasing; not derived from the hash. 0 when unknown."""
+    from build_source_identity import rebuild_identity
+    restored = rebuild_identity()
+    if restored is not None:
+        return restored[1]
     try:
         return int(subprocess.run(["git", "-C", str(ROOT), "rev-list", "--count", "HEAD"],
                                   capture_output=True, text=True, check=True).stdout.strip())
@@ -1214,7 +1224,9 @@ def main(argv: list[str] | None = None) -> int:
     identity = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(identity)
     full_version = identity.with_build(version, bid, bid.removesuffix("-dirty"))
-    epoch = int(os.environ.get("SOURCE_DATE_EPOCH", str(int(time.time()))))
+    from build_source_identity import source_epoch
+    epoch = source_epoch(ROOT)
+    os.environ["SOURCE_DATE_EPOCH"] = str(epoch)
     if epoch < 0 or epoch > 0x7fffffffffffffff:
         raise SystemExit("invalid build epoch")
     # fx-kmod KM14 steps 2-5, before the kernel objects: the generated units

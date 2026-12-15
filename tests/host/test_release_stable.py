@@ -220,6 +220,14 @@ def fixture(root, stage="stable"):
     release.release_gates.record_run(root, FIXTURE_GATES["gates"][0],
                                     release.release_gates.identity(disk["image_sha256"], cd["iso"]["sha256"], COMMIT),
                                     "fixture", result="PASS", note="synthetic host evidence")
+    # Local synthetic lead evidence for publication-policy tests. The actual
+    # archive/build/comparison boundary has its own recipient rebuild fixtures.
+    write_json(root / "build/codex/release-rebuild.json", {
+        "schema_version": 1, "passed": True, "isolation": release.release_rebuild_check.ISOLATION,
+        "command": release.release_rebuild_check.COMMAND,
+        "inputs": {"image_sha256": disk["image_sha256"], "iso_sha256": cd["iso"]["sha256"]},
+        "differences": [], "comparisons": [{"scope": scope, "checked": 1, "differences": []}
+                                            for scope in ("disk", "setup", "iso")]})
     return disk, cd, policy, blobs, source_files
 
 
@@ -314,6 +322,21 @@ class StableReleaseTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.temporary.cleanup()
+
+    def test_publication_requires_current_recipient_rebuild_evidence(self):
+        path = self.root / "build/codex/release-rebuild.json"
+        original = path.read_bytes()
+        try:
+            path.unlink()
+            with self.assertRaisesRegex(release.Refusal, "corresponding-source rebuild blocked"):
+                release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
+            stale = json.loads(original)
+            stale["inputs"]["iso_sha256"] = "0" * 64
+            path.write_text(json.dumps(stale))
+            with self.assertRaisesRegex(release.Refusal, "corresponding-source rebuild blocked"):
+                release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
+        finally:
+            path.write_bytes(original)
 
     def setUp(self):
         self.calls = []

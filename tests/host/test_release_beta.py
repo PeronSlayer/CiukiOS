@@ -229,11 +229,10 @@ class CandidateDryRunTests(unittest.TestCase):
         self.assertEqual(manifest["selected_editions"], ["games"])
         self.assertEqual({row["edition"] for row in manifest["artifacts"]}, {"games"})
 
-    def test_discovered_archive_must_actually_be_carried_on_the_cd(self):
-        closure = {"findings": [], "build_archives": [{"archives": ["MISSING.TGZ"]}]}
+    def test_static_archive_inferences_are_advisory(self):
+        closure = {"findings": ["unresolved expression"], "build_archives": [{"archives": ["MISSING.TGZ"]}]}
         with patch.object(release, "verify_source_closure", return_value=closure):
-            with self.assertRaisesRegex(release.Refusal, "build-input archives absent from release sources"):
-                self.audit()
+            self.audit()
 
     def test_corresponding_source_and_notice_findings(self):
         cases = {

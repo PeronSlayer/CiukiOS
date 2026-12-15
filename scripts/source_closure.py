@@ -901,8 +901,8 @@ def main():
     read = reader(args.root, files, args.commit)
     config = json.loads(read("config/cd-components.json"))
     result = repository_check(args.root, config, args.commit)
+    result["advisory"] = True
     print(json.dumps(result, indent=2))
-    raise SystemExit(bool(result["findings"]))
 
 
 if __name__ == "__main__":
