@@ -1,14 +1,27 @@
-# Stable image releases
+# Image releases
 
 Stable releases are separate from the suspended push prereleases. Only the lead
 runs `scripts/release_stable.py`, after the owner approves the Base and Games disk SHA-256 values.
 The pre-push hook and `main: suspended` policy remain in force.
+
+The first beta ISO is planned for 25 December 2026. Its scope is one Setup
+ISO for ordinary BIOS PCs of 1998–2004 and the three VM hosts below, with
+VESA and software OpenGL where family acceleration is not qualified.
 
 Publication also requires the hash-bound evidence in
 [`config/release-gates.json`](../config/release-gates.json). See
 [recording and reporting release gates](validation/fx-isogates.md). The release
 tool prints the gate table in both modes; missing or stale required evidence
 blocks publication while the dry run continues its existing input audits.
+
+The inventory requires the public build's T1 checks, the manifest and
+public-input audit, the host sweep, boot smoke, the complete automated
+acceptance including self-test, Setup and the named compatibility suites.
+It also requires separate CD boot and install records for QEMU, VirtualBox
+and VMware, plus trials on different early and late BIOS PCs. Host records
+bind to the source commit; the other records bind to both disk and ISO
+SHA-256 values. Changing the gate or suite definition invalidates its old
+record. The lead records this evidence before publication.
 
 ## Research and implementation contract
 
@@ -64,8 +77,9 @@ qualification; host conversions do not establish boot or driver compatibility.
 
 ## Procedure
 
-The lead builds the canonical Base disk and Setup CD from one clean source
-commit with `make build-full`, under the caps in [Build and run](build-and-run.md).
+The lead runs `make build-full` from one clean source commit under the caps
+in [Build and run](build-and-run.md). That target builds the canonical Base
+disk and then the Setup CD; `make cd` invokes the CD recipe separately.
 The separate Games variant uses the same source revision and existing Base disk;
 see [managed DOS capacity validation](validation/fx-relbeta2.md).
 It never replaces the canonical disk, CD, manifests or acceptance input.
@@ -169,9 +183,11 @@ binary has its corresponding source in a verified `\SOURCES` archive and its
 notices installed byte for byte), the private-data scan of installed bytes
 (private keys, the owner's logs, build-host home paths, and the inventory's
 private roots such as `build/rskt` and the Win32 workloads), and the tester
-guide (install steps for every artifact, minimum hardware, Collect logs, and the
-manual upload form on ciukios.com; unresolved destination placeholders are refused). Findings
-are listed together and refuse the run after the manifest is printed.
+guide (install steps for every artifact, minimum hardware and Collect logs).
+The audit also checks the ciukios.com report-page reference, manual form
+upload instructions and report code, and refuses unresolved destination
+placeholders or e-mail addresses in the tester guide. Findings are listed
+together and refuse the run after the manifest is printed.
 `--with-conversions` also converts the VM disks under `build/codex` and records
 their hashes.
 
@@ -195,6 +211,12 @@ Use the raw disk ZIP with Rufus DD mode, balenaEtcher or dd for whole-disk writi
 which erases its destination. Windows/macOS launchers and VMware/VirtualBox imports
 still require lead runtime qualification; host conversions alone do not certify
 boot, drivers or game compatibility.
+
+The release packager produces SHA-256 checksums and operator approval records;
+it has no signing step for the ISO or ZIPs. CiukiOS update packages (`.CUP`)
+use ECDSA P-256 signatures over a SHA-256 manifest digest, checked by the
+kernel with BearSSL. The [update contract](design/ciukios-update.md) describes
+that package format and verification path.
 
 Host verification (one suite at a time):
 

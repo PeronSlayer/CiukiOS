@@ -9,6 +9,10 @@ to collect and send the logs when something goes wrong. It ships as
 The beta is a prerelease. Install it on a computer or a disk whose contents
 you can lose, and keep a backup of anything important.
 
+The first beta ISO is planned for 25 December 2026. It targets BIOS PCs of
+roughly 1998–2004 and virtual machines. Check the hardware support list for
+each device; hardware qualification continues after the ISO.
+
 ## Minimum hardware
 
 CiukiOS targets the desktop and laptop PCs of roughly 1998–2004 with a
@@ -58,10 +62,12 @@ original distribution terms. It contains no commercial game data.
 2. Set the BIOS to start from the CD-ROM drive, insert the CD and restart.
 3. Setup checks the hardware first. A red item means the computer does not
    meet the minimum; a yellow one is a warning you can accept.
-4. Choose the destination disk. **Setup erases the whole destination disk**
-   after you confirm the summary page; it never writes before that page.
-5. Create your administrator account and the CiukiAdministrator recovery
-   password, choose the components, and confirm.
+4. Choose the destination disk. Setup erases that whole disk after you
+   confirm installation on the summary page; it writes no destination data
+   before that confirmation.
+5. Choose the components, create your administrator account and set the
+   CiukiAdministrator recovery password. Review the summary, then choose
+   Install to authorize the disk erase and installation.
 6. When Setup finishes it ejects the CD and restarts. Remove the CD and let
    the computer start from the hard disk. The first start runs a short
    welcome wizard.
@@ -98,6 +104,12 @@ settings: one processor, 512 MB of memory, IDE disk, BIOS (not EFI) firmware.
   settings against the README.
 - **VMware**: extract `-vm-vmware.zip` and open `ciukios.vmx`.
 
+To test installation in a VM, attach `-base-setup.iso` as its IDE CD-ROM and
+give Setup a separate blank 4 GB virtual disk. Keep the BIOS,
+memory and processor settings above. Boot from the CD and follow the Setup
+steps, then boot from the installed disk with the ISO removed. Record the
+hypervisor version and VM settings in your report.
+
 ## Games edition
 
 Write `-games-disk.zip` like the raw Base image; the image is larger than
@@ -119,7 +131,9 @@ When something goes wrong, collect the logs before you restart if you can.
    clear it to save only. You can enter an optional problem description in
    the window. Click **Save**.
 3. The result is one file, **CIUKILOG.ZIP**. Its `MANIFEST.TXT` lists every
-   part and what could not be collected.
+   part and what could not be collected. On a destination where CiukiOS
+   cannot safely replace an earlier archive, it chooses `CIUKIL01.ZIP` or
+   the next free name and shows that name in the window.
 
 Before saving, CiukiOS removes user, computer and network names, user folders
 and personal document names, IP and MAC addresses, e-mail addresses, web
@@ -138,10 +152,12 @@ needs an administrator account.
 - Start it in **Safe mode** (hold Ctrl or press F8 at startup, choose 3) and
   collect the logs there.
 - Or start the computer from the **Setup CD**, open **Rescue** and click
-  **Collect logs to USB**: it reads the installed disk without writing to it
-  and saves `CIUKILOG.ZIP` on the USB stick. The Rescue window offers the same
+  **Collect logs to USB**. Insert a writable FAT USB stick. This action reads
+  the installed disk without writing to it and saves `CIUKILOG.ZIP` on the
+  stick. Rescue shows a size estimate and progress; Cancel or Esc stops the
+  collection. The Rescue window offers the same
   checked send box and optional description. If offline, it keeps the USB file
-  and shows the manual report-page fallback.
+  and shows the configured report link.
 - If the computer stops early during startup, choose **2. Logged (start with
   diagnostic logging)** in the Startup menu once, then start normally, in
   Safe mode or from the Setup CD, and collect the logs.
@@ -153,7 +169,8 @@ upload **CIUKILOG.ZIP** through its form, with a description of the problem.
 The file can be up to 32 MB; the page answers with a report code. You can
 use another computer with Internet access if the upload failed or the send
 box was cleared. Automatic upload happens only from the open collection
-window with that box checked. Include:
+window with that box checked. If an upload failed, include the failure
+message. Include these details with your report:
 
 - which download you used (the file name) and how you installed it;
 - the computer: make and model or motherboard, processor, memory, video card,

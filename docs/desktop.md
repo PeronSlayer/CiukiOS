@@ -29,14 +29,30 @@ Temporary Internet Files for Work Offline. Client for Microsoft Networks
 supports Windows NT domain logon and NETLOGON scripts. Privileged operations
 require the appropriate account role.
 Administrators can open **Disk Management** from Programs > Accessories >
-System Tools to use space that is not part of an existing partition. Create a
-partition, format it as FAT32 with a label, or delete a data partition. The
-tool does not resize existing partitions or change a system, active, mounted
-or busy partition. On the system disk, new space can be prepared without
-altering the existing system partition; if CiukiOS cannot attach the new
-volume while running, it asks for a restart before the drive can be used.
-Formatting and deleting erase the selected partition's contents. Back up
-files first and review the disk and partition shown before confirming.
+System Tools. Its graphical view has one row per disk, with named blocks
+showing each partition's drive letter, label, size and filesystem, plus
+unallocated space. Create a partition, format an unmounted data partition
+as FAT32 with a label, or delete an eligible data partition. Resize/Move
+supports FAT16/FAT32 within the limits shown. C: keeps its starting sector
+and resizes at the next boot. The tool protects system and active partitions
+from deletion and refuses formatting of system, active or mounted volumes.
+Back up files and review the selected disk, partition and operation before
+confirming; formatting and deletion erase data.
+
+Resize a window by dragging its sizing border or the size grip at the right
+end of its status bar. The grip disappears while maximized. Lists, trees and
+text areas grow with the window; buttons and status bars follow their edges.
+Printers, Mail and News, Serial Terminal and Scheduled Tasks now support
+resizing, along with three of the native Classic Games. The shared layout
+also covers the Control Panel home and 32 applet pages. Display and Adapter
+opened directly keep fixed property-sheet windows. Windows programs use
+their requested frame styles, so some windows have no sizing border,
+Minimize or Maximize button.
+
+File sizes and capacities use Windows-style bytes, KB, MB, GB and TB, with
+1 KB equal to 1024 bytes. Decimal separators follow Regional Settings.
+Page Setup, Paint and WordPad choose A4 for metric settings and Letter for
+U.S. settings.
 
 Programs > Games contains native Classic Games and the Base DOS shareware/demo
 set. Games edition adds twenty installed DOS titles and its own shortcuts;
@@ -67,7 +83,13 @@ network names, user folders and personal document names, addresses, e-mail/IRC/T
 names, typed text, keys pressed, window titles and program output are
 removed before saving. Program, executable, module, symbol and Start-menu/shortcut
 names are kept without requiring an installation record; personal accounts and
-directories in their paths are removed. Nothing is uploaded. The filter is an
+directories in their paths are removed. The collection window offers
+**Send to ciukios.com when connected**, checked by default, and an optional
+description. Clear the box to save only. With it checked, that open window
+can send the scrubbed ZIP and description over verified HTTPS and show the
+report code or failure reason. The description is sent as typed. The saved
+file remains available after either result; boot never queues an upload.
+The filter is an
 allow-list: each record keeps only the message texts and the values of the
 kinds its format declares (numbers, codes, device identifiers, diagnostic
 program names and paths under the program/system roots; `log_schema.inc`,
@@ -121,7 +143,8 @@ surface and sends COMMITTED. CREATE_WINDOW alone does not release held input.
 ## Protocol v2.1: client-owned resize surfaces (f2-34)
 
 HELLO negotiates major 2 (header byte 0) and minor 1 (header byte 2).
-Header byte 3 stays reserved. Every later message uses that pair. v1 and v2.0
+Header byte 3 is zero on the base connection; owned-window messages use it
+to identify their window. Every later message uses the negotiated pair. v1 and v2.0
 clients retain their existing lengths, zero byte 2, fixed surfaces and close
 behaviour. Other v2 opcodes retain their fields and directions under v2.1.
 The shared header remains the SDK's `ciuki/desktop.h`; no syscall record or
@@ -133,8 +156,9 @@ kernel mapping right changes.
 | CONFIGURE | Desktop → client | 20 | w@4, h@8, serial@12, flags@16; zero fds |
 | DAMAGE | Client → desktop | 24 | Existing rectangle@4, configure serial@20; zero fds for ordinary damage (serial 0), exactly one replacement surface fd for a resize acknowledgement (nonzero serial) |
 
-CREATE's only capability is `DESK_RESIZABLE=1`. Fixed windows send all seven
-fields as zero. Resizable limits are positive client dimensions, at most 2048,
+CREATE accepts `DESK_RESIZABLE=1` and `DESK_CREATE_FIRST_PAINT=2`. The latter
+opts into hiding an erased initial surface until its first DAMAGE. Fixed
+windows send zero limits and steps. Resizable limits are positive client dimensions, at most 2048,
 contain the initial size and use positive steps. Tracking rounds down to a
 step relative to the minimum. Swap DAMAGE must cover the entire replacement
 surface and its format/stride/page allocation must pass the existing surface
@@ -142,8 +166,11 @@ validator. The window also enforces its advertised limits and steps. Malformed
 messages, invalid serials, attachment types or changed versions close only the
 peer, releasing its descriptors and mappings.
 
-Initial CONFIGURE has serial 0 and `DESK_CONFIGURE_COMMITTED=1`. A resize
-proposal has a new nonzero serial and flags 0. The frame follows pointer motion;
+Initial CONFIGURE has serial 0 and `DESK_CONFIGURE_COMMITTED=1`; an opted-in
+hidden initial surface also has `DESK_CONFIGURE_FIRST_PAINT=4`. A resize
+proposal has a new nonzero serial and flags 0 or
+`DESK_CONFIGURE_MAXIMIZED=2`. MAXIMIZED cannot accompany COMMITTED;
+FIRST_PAINT requires serial 0 and COMMITTED. The frame follows pointer motion;
 the desktop clips the old surface into the requested content well, filling
 newly exposed pixels with the theme's window background. Both old and new frame
 bounds (including the shadow) are damaged. There is no scaling, desktop-side
@@ -167,13 +194,15 @@ and the surface confirmation are retained separately. Client surface/back
 buffer failures or peer closure take the ordinary cleanup path. Surface
 allocations return from two to one after each round trip, and zero at teardown.
 
-The 3 px frame has a 7 px exterior grab margin, eight resize directions and a
-visible bottom-right grip. The pointer uses the existing arrow (no resize
-cursor family exists). The title zoom button toggles the saved user frame and
-the work area between the 32 px top bar and 32 px taskbar, subject to limits
-and steps. Title double-click retains windowshade. Moving/resizing a zoomed
-window exits zoom; fixed clients and built-in About/Run/Shut Down windows do
-not zoom or resize. DOS Box keeps its fixed 640×480 client surface.
+The 3 px frame has a 7 px exterior grab margin and eight resize directions.
+The bottom-right hit area covers the status bar's size grip; the compositor
+draws no second grip on the frame. The pointer selects the horizontal,
+vertical or diagonal resize cursor. The title zoom button and caption
+double-click toggle the saved frame and the work area, subject to limits
+and steps. The default shell reserves a 24 px top bar and 32 px taskbar;
+placement follows the configured taskbar edge. Fixed clients and built-in
+About/Run/Shut Down windows keep their fixed layout. DOS windows use their
+separate font-size zoom rule.
 
 `du_window_open_resizable` advertises per-app minimums, a 2048×2048 maximum and
 unit steps: Files 600×360, CiukNote 440×280, Task Manager 400×420, Control Panel
@@ -328,7 +357,7 @@ and the libdeskui programs, which reuse compositor.c, link without it.
   applies `MIXER_SET_MASTER` through it; without the handle the popup shows
   the public read-only state, without `/dev/mixer` "No audio device".
   Opening the popup also sends `MIXER_REFRESH_MASTER` on the delegated
-  handle (f1-100): on a ThinkPad the kernel reads the EC once, so the popup
+  handle (f1-100): on supported firmware the kernel reads the EC once, so the popup
   shows the hardware volume keys at once; the kernel also reads the EC every
   2 s (f2-96, `BOOT.CFG` `ecpoll=0` turns that poll off).
 - **Desktop icons** (desktop as a folder since f2-42,
@@ -480,8 +509,8 @@ f1-23 owns the actual mode switch and compositor relayout.
 also confirms VIA CLE266 (`1106:3122`), KM400/KN400/P4M800 (`1106:7205`),
 and Intel 865G (`8086:2572`) and 915G (`8086:2582`) for the later baseline.
 
-Since f2-75 (2026-10-16) the Control Panel opens on a two-pane home view of
-seven categories and nine applets taken from one shared catalog
+The Control Panel opens on a two-pane home view of eight categories, with
+one topic per applet, task links and English/Italian search from a shared catalog
 (`apps/desktop/settings_catalog.h`, also used by the Start Settings menu and
 the tray); Display Properties has the Background, Appearance and Settings
 tabs, and System has General, Hardware check, Logs and Drivers
@@ -528,8 +557,8 @@ shutdown, menu open/command, window open/close, minimise/restore, error,
 information/question dialogs, volume steps and removable device connect/disconnect
 have individual assignments. AutoPlay has an assignment and a client event hook
 (the AutoPlay window itself is described under "AutoPlay for removable media and
-CDs" below). Empty recycle remains the existing placeholder until recycling is
-implemented. The initial removable-media snapshot
+CDs" below). Emptying the Recycle Bin uses the `empty_recycle` event.
+The initial removable-media snapshot
 is silent; later arrivals, removals and generation replacements produce events.
 
 `/System/sounds/scheme.cfg` supplies the default WAV basenames. Existing
@@ -761,20 +790,20 @@ the event.
   disables native 2D drivers. The synchronized software reference engine handles visible
   targets; family status is in [the display model](design/display-driver-model.md). The record is `[desktop] accel fills= copies= writes= fallback= frames=
   lfb_bytes=`.
-- **What the T23 measured (image `a4d9454e`, dev diary 2026-10-22-07).** The engine is used
+- **Hardware measurement (image `a4d9454e`, dev diary 2026-10-22-07).** The engine is used
   (`copies=88` in 2 s) but the compositor still composes about 40 full frames per second with
   only the music player open (two desktop threads take 40-50 % of the CPU; idle 8-20 %), and
   `[desktop] stall stage=idle ... no_frame_ms=524-676 input_pending=1` shows the desktop
   sleeping with input queued. The hardware cursor is loaded while the software cursor is
-  still drawn (two cursors), and the ThinkPad volume keys no longer reach the mixer because
+  still drawn (two cursors), and the hardware volume keys no longer reach the mixer because
   the EC poll is off (f1-100).
 - **Decision (owner, 2026-10-22, dev diary 2026-10-22-08).** The compositor is rebuilt on the
   Windows 98/X11 model: clipped, region-driven updates and never a full-frame composition,
   reusing the X11 region algorithms (xorg `miregion.c` / pixman `pixman-region32.c`) and
   pixman's compositing under the MIT licence (directive f2-95, amendment 1). Frame rate
   capped at 30 fps for continuous small damage, wake on input, budget under 10 % CPU at rest
-  on the T23 model. f2-96 removes the duplicate cursor and polls the EC every 2 s; f1-101
-  raises the priority of audio producers. These are open until the next image passes on the T23.
+  on the reference hardware profile. f2-96 removes the duplicate cursor and polls the EC every 2 s; f1-101
+  raises the priority of audio producers. The current driver evidence is tracked in [the hardware support list](../config/hardware-support.json).
 
 ## f2-33 Task Manager and the v2 task extension (2026-10-11)
 
@@ -1048,14 +1077,20 @@ message box, a dedicated text-editor icon (the generic text-document icon is use
 
 Files is the CiukiOS file manager (`/Programs/files`), started from the Ciuki menu
 ("Files", with the Tango file-manager icon). Its window follows the Windows 98
-Explorer layout in the CiukiOS colours.
+Explorer layout in the CiukiOS colours. One resident process serves ordinary
+folder windows and keeps its folder and icon caches between opens. It starts
+at session idle and closes with the session. Opening a folder or changing a
+selection does not synchronously write its view settings to disk.
 
-- **Menus.** File (Open, Open with CiukNote, New Folder, New Text Document,
+- **Menus.** File (Open, Open With, New Folder, New Text Document,
   Delete, Rename, Properties, Close), Edit (Cut, Copy, Paste, Select All,
   Invert Selection), View (Large Icons, List, Details, Sort by Name/Size/Type/
-  Modified, Refresh), Go (Back, Forward, Up One Level, Address Bar, Computer,
-  Programs, Documents, System, Games) and Help (Help Topics, About Files). Alt or F10 opens
-  the menu bar; underlined letters work with Alt and inside open menus.
+  Modified, Refresh, Folder Options), Go (Back, Forward, Up One Level,
+  Address Bar, Computer, Programs, Documents, System, Games), Favorites,
+  Tools (Find, Map Network Drive, Disconnect Network Drive, Go to,
+  Folder Options) and Help. Alt or F10 opens the menu bar; underlined letters
+  work with Alt and inside open menus. Edit includes Undo, Copy To Folder
+  and Move To Folder.
 - **Toolbar.** Back, Forward, Up, Cut, Copy, Paste, Delete, Properties and
   Views (click to cycle views; the arrow lists them).
 - **Address bar.** Shows drive-letter paths such as `C:\Programs` and
@@ -1071,9 +1106,11 @@ Explorer layout in the CiukiOS colours.
   to Computer. Drives open like folders; filesystem operations and Properties
   are disabled at Computer. In `C:\`, only `dev`, `mnt` and `tmp` are hidden,
   in both the list and the tree. The mount directory is presented as Computer.
-  Programs continue to use the POSIX VFS paths.
+  Programs continue to use the POSIX VFS paths. Drive icons and Properties
+  use the available media information, including removable and optical drives.
 - **Views.** Details (Name, Size, Type, Modified; click a header to sort, again
-  to reverse; drag a header edge to resize), Large Icons and List. Folders
+  to reverse; drag a header edge to resize), Large Icons, Small Icons, List
+  and Thumbnails. Folders
   always come first.
 - **Selection.** Click, Ctrl+click (toggle), Shift+click (range),
   Shift+arrows, Ctrl+arrows and Ctrl+Space, Ctrl+A, Invert Selection, and
@@ -1088,19 +1125,28 @@ Explorer layout in the CiukiOS colours.
   (Enter keeps, Esc cancels). Cut/Copy and Paste copy or move files and
   folders in the background with a progress window and Cancel; an existing
   name asks Yes, Yes to All, No or Cancel; copying into the same folder makes
-  "Copy of NAME". Delete asks for confirmation and deletes permanently (there
-  is no Recycle Bin yet). Properties shows type, location, size, contents,
-  modification time and the read-only attribute.
+  "Copy of NAME". Delete sends eligible local files to the user's private
+  Recycle Bin; Shift+Delete requests permanent deletion. The Recycle Bin
+  supports Restore and a per-user quota. Properties provides file and folder
+  attributes, drive space and Tools, and shortcut settings where applicable.
+  In-use files offer Retry or Cancel with the error cause. Drag and drop
+  uses the same file operations.
 - **Opening.** Enter or double-click opens folders; text documents and scripts
-  open in `/Programs/ciuknote` when it is installed; programs run directly.
+  open through their file association. Programs, shortcuts and installers
+  use the desktop launch service for native, DOS and Windows programs.
 - **Keys.** Enter, Backspace (up one level, as in Windows 98), Alt+Left/Right/
-  Up, F2, F4 or Alt+D (address bar), F5, Del, Alt+Enter, Ctrl+C/X/V, Ctrl+A,
-  Alt+F4.
-- **Limits of this release.** Copies cannot keep dates and attributes (the F2
-  system interface has no setter; moves on one volume keep them). Programs
-  started from Files have no desktop window, except CiukNote, which the desktop
-  starts on Files' request (f2-32, LAUNCH with a path). Drag and drop, removable
-  media and the Recycle Bin come later.
+  Up, F2 (rename), F4 (open the address list), Alt+D or Ctrl+G (address bar),
+  F5 (refresh), Del, Shift+Del, Alt+Enter, Ctrl+C/X/V, Ctrl+A, Ctrl+Z and
+  Alt+F4. F6 or Tab moves between panes and the address bar; Shift reverses
+  the order. In the tree, Right expands or selects the first child, Left
+  collapses or selects the parent, and numeric +, - and * expand, collapse
+  or expand the branch. Incremental typing selects names.
+- **Compressed folders.** Open a ZIP as a folder, as in Windows XP. Copy or
+  drag files into or out of it, create folders, rename and delete entries,
+  or choose Extract All. Replacement conflicts offer Yes, Yes to All, No and
+  Cancel. Password-protected entries prompt for a password when needed;
+  unsupported encryption or compression produces an error. File operations
+  and metadata preservation depend on the destination filesystem.
 
 The path presentation follows [Microsoft’s path naming documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file):
 a drive root includes the backslash, and folder separators are backslashes.
@@ -1108,19 +1154,17 @@ Drive-relative forms such as `C:Programs` are rejected; bare `C:` opens its
 root. Absolute slash paths retain their POSIX meaning, consistent with
 [POSIX pathname resolution](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap04.html#tag_04_16).
 Conversion preserves component case and normalises separators. Files resolves
-the stored spelling through its existing FAT-aware canonicaliser. The VFS
-metadata currently has no optical-volume type, so Computer uses the catalog’s
-generic Tango drive icon; no optical type is inferred from names.
+the stored spelling through its existing FAT-aware canonicaliser.
 
 Files updates its title (`Files - C:\Programs`, or `Files - Computer`) as
 locations change, following the window-caption behaviour described by
 [Microsoft’s SetWindowText API](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowtexta).
 The existing protocol had only a creation title, so the additive v2
-`SET_TITLE` request (opcode 23) carries a 32-bit length and 1..63 printable
-ASCII bytes after the 4-byte header. It takes no descriptors or target ID
+`SET_TITLE` request (opcode 23) carries a 32-bit length at offset 4 and
+1..63 valid UTF-8 bytes at offset 8, after the 4-byte header. It takes no descriptors or target ID
 and changes only the sending client’s existing window. The desktop damages
 the frame and taskbar; libdeskui queues the request. Files retries when its
-queue is full and respects the existing 63-character caption limit.
+queue is full and respects the 63-byte caption limit.
 
 Integration check (2026-10-12): the Computer view and the renamed ordinary
 folders remain in place with protocol v2.1 resizing. Files opens a resizable
@@ -1138,7 +1182,9 @@ remains a UI location rather than a VFS directory.
 - **Window glue** (`client.c`): protocol v2 handshake, surface and private back
   buffer, damage limited to changed pixels, PING/PONG, CLOSE_REQUEST with an
   application callback, focus loss and RESYNC releases, and `du_run`, the
-  event loop with timers (no poll/select: nonblocking turns and short sleeps).
+  event loop with timers and poll-based waits for channel activity and
+  worker completions. Dialogs use owned top-level windows; menus, lists and
+  tips can use popup windows.
 - **Drawing** (`draw.c`): clipped integer primitives, Windows 98 edges, the
   compositor's glyphs, Tango icons with selected/ghost/disabled modes
   (`du_icon_blit`, `du_icon_draw`; icons come from the store, `icons.c`).
@@ -1149,8 +1195,9 @@ remains a UI location rather than a VFS directory.
   progress bar, pane headers and separators; menu bar with drop-downs,
   mnemonics and accelerators; context menus; modal message box, input box,
   open/save dialog and progress dialog with Cancel. Tab moves the focus.
-- **Clipboard and timers.** A per-process text clipboard
-  (`du_clipboard_set/get`) and monotonic timers (`du_timer_start/stop`).
+- **Clipboard and timers.** Clipboard APIs (`du_clipboard_set/get`) use the
+  desktop clipboard transport when a live window is available; local storage
+  remains the fallback. Timers use the monotonic clock (`du_timer_start/stop`).
 - Applications receive `du_event`s (activate, select, open, sort, context,
   change, commit, cancel, key, tick, dialog, focus) through one callback.
 
@@ -1171,8 +1218,9 @@ docs/design/f2-acceptance.md, section F2-33. Details: docs/design/f3-acceptance.
 
 ## Games (owner decision 2026-10-12)
 
-Programs > Games lists the Base shareware/demo installations of DOOM,
-Wolfenstein 3D, Quake, Warcraft II and Duke Nukem 3D, plus native Classic Games.
+Programs > Games lists the five Base DOS shareware/demo installations and
+native Classic Games. The [release notes](release-notes-1.0-beta.md#games-edition-twenty-installed-dos-titles)
+contain the game list.
 The larger Windows 3D demo installer is no longer bundled. Games edition adds the
 twenty-title set listed in the [release notes](release-notes-1.0-beta.md).
 
@@ -1733,7 +1781,7 @@ The ABI, transaction/firmware ownership, source research and qualification
 matrix are specified in the [f1-23 acceptance amendment](design/f1-acceptance.md#amendment-f1-23--display-inventory-and-runtime-vbe-modes-2026-10-12).
 Host coverage: `tests/host/test_display_modes.py`, `display_test.c`, the firmware
 worker cases in `v86_test.c`, bootinfo cases in `kernel_lib_test.c`, and RGB565
-reference fixtures in `fbdev_test.c`. Real QEMU/T23/E500 mode changes remain
+reference fixtures in `fbdev_test.c`. QEMU and physical mode changes remain
 lead-owned qualification.
 
 
@@ -1932,18 +1980,20 @@ Presentation/acceleration return EBUSY while the display grant is suspended;
 the desktop keeps servicing its channels and input. This intentional pause does
 not trigger the desktop frame watchdog. Return increments the existing display
 change counter, remaps the confirmed framebuffer generation and forces a full
-repaint through the existing display notification path. Guest VBE mode setting
-remains unavailable. The kernel's independent watchdog handles VM death,
+repaint through the existing display notification path. Guest VBE mode
+discovery uses the firmware information captured at boot. Full-screen
+mode changes use the display service and the supported firmware mode list
+(`src/kernel/vm/dosvm_vga_vbe.c`). The kernel's independent watchdog handles VM death,
 owner death and a stationary guest instruction pointer for 15 seconds; the last
 condition excludes cooperative idle/suspension and is a recovery heuristic, not a general proof that a game has hung.
 
-The `vm-fullscreen-qemu-t23` and `vm-fullscreen-cirrus-qemu-t23` rows run the bundled DOOM demo, uses physical
-Alt+Enter input for entry and return, then freezes the returned VM at its normal
+The `vm-fullscreen-qemu-t23` and `vm-fullscreen-cirrus-qemu-t23` rows run a bundled DOS demo, use physical
+Alt+Enter input for entry and return, then freeze the returned VM at its normal
 worker checkpoint for a second state-transfer round trip. The desktop's runtime
 `--test=vm-fullscreen` option fixes its clock for this observation. The runner
 requires changing full-screen demo frames and exact equality of both entire return screendumps, with no masks or ignored
 pixels, as well as mode and cleanup records. This row has not been run by the
-implementation agent; standard VGA, Cirrus and the T23 remain lead validation.
+implementation agent; standard VGA, Cirrus and physical hardware remain lead validation.
 
 F2-74 fixes removable-media notification repainting over client windows and
 adds explicit close dismissal. The tray's removable-media icon accepts either
