@@ -302,12 +302,33 @@ The check never imports existing `build/` files into that tree. Missing inputs
 must be supplied by correcting the source package or its documented recipe,
 then rebuilding and checking a new canonical artifact pair.
 
+Before that target, the child runs
+`bash tests/host/dos/run_unified_file.sh` without cached-artifact arguments.
+This documented recipe builds and qualifies the DOS kernel, driver and both
+shell languages from source. Its generated qualification record and binaries
+are checked with `unified_dos.fork_guest_files()` before image construction.
+The initial `build/` may contain only the new source index and SHA-256-verified
+pinned archives restored from the CD. Existing qualification records, tools or
+other cache files are rejected. The Open Watcom installer and source archive
+named by `config/openwatcom.json` must be available in those packaged inputs;
+otherwise the check fails with both paths and the missing qualification step.
+It never fills this gap from the developer's downloads or network. The
+[upstream Open Watcom release](https://github.com/open-watcom/open-watcom-1.9/releases/tag/ow1.9)
+documents the two toolchain assets; the package's SHA-256 pins are authoritative.
+
 The kernel uses `SOURCE_DATE_EPOCH`, or the source commit time when it is absent,
 and exports it to child tools. Kernel compiler paths are mapped relative to the
 source root. For an archive-only rebuild, the check passes the original source
 revision and build number from the CD manifest as `CIUKI_REBUILD_REVISION` and
 `CIUKI_REBUILD_NUMBER`. A fresh Git index enumerates the restored source files;
 no developer history is copied and no substitute history is committed.
+Image file and directory timestamps use the build epoch in UTC, including
+wallpapers. [Mtools' copy implementation](https://raw.githubusercontent.com/vapier/mtools/main/mcopy.c)
+preserves source modification times with `-m`, bypassing its normal clock;
+image population therefore uses ordinary copies for every payload.
+[Mtools' clock implementation](https://raw.githubusercontent.com/vapier/mtools/main/misc.c)
+reads `SOURCE_DATE_EPOCH`. This avoids changing source mtimes and gives both
+checkout and extracted-source builds the same FAT timestamp policy.
 Other timestamp formats, upstream path embedding and ordering may still yield
 `other` differences. Classification is diagnostic and never ignores bytes.
 

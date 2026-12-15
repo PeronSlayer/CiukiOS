@@ -25,7 +25,11 @@ import source_archive
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = ["make", "--no-print-directory", "-j1", "CAP=", "build-full"]
-ISOLATION = "bubblewrap-empty-root-no-network-v1"
+DOS_COMMAND = ["bash", "tests/host/dos/run_unified_file.sh"]
+VERIFY_DOS = ["python3", "-c", "import sys; sys.path.insert(0, 'scripts'); "
+              "import unified_dos; unified_dos.fork_guest_files()"]
+BUILD_COMMANDS = [DOS_COMMAND, VERIFY_DOS, COMMAND]
+ISOLATION = "bubblewrap-empty-root-no-network-fresh-dos-v2"
 # Deliberately narrow: a changed date is diagnostic evidence, never a waiver.
 DATE = re.compile(rb"\b(?:19|20)[0-9]{2}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\b")
 PATH = re.compile(rb"/(?:home|tmp|build|work)/[^\s\x00\"']+")
@@ -154,7 +158,74 @@ def sandbox_command(tree, args, epoch, *, provenance=None):
     return result + ["--", *args]
 
 
+def fresh_build_findings(tree):
+    """Only CD-restored, verified archive bytes may seed the build directory.
+
+    This runs before any timestamp writes or child commands. In particular,
+    a qualification record cannot substitute for executing the DOS recipe.
+    """
+    findings = []
+    for path in tree.rglob("*"):
+        if path.is_symlink() or path.relative_to(tree).parts[0] == ".git":
+            findings.append({"file": path.relative_to(tree).as_posix(), "cause": "missing input",
+                             "detail": "fresh source tree required; links and Git caches are refused"})
+    if findings:
+        return findings
+    config = json.loads((tree / "config/cd-components.json").read_text())
+    allowed = {"build/rebuild-index.json"}
+    for spec in config["archives"].values():
+        if spec["kind"] != "pinned":
+            continue
+        name = str(relative(spec["file"]))
+        if not name.startswith("build/"):
+            continue
+        pin = json.loads((tree / str(relative(spec["pin"]))).read_text())
+        for key in spec["key"].split("."):
+            pin = pin[key]
+        path = tree / name
+        if path.is_file() and sha256(path) == pin:
+            allowed.add(name)
+        else:
+            findings.append({"file": name, "cause": "missing input",
+                             "detail": "missing or changed CD-restored pinned archive"})
+    directories = {str(p) for name in allowed for p in PurePosixPath(name).parents}
+    for path in (tree / "build").rglob("*"):
+        name = path.relative_to(tree).as_posix()
+        if name not in (directories if path.is_dir() else allowed):
+            findings.append({"file": name, "cause": "missing input",
+                             "detail": "unexpected build cache; only CD-restored pinned archives and source index allowed"})
+    return findings
+
+
+def dos_prerequisite_findings(tree):
+    """Name every unavailable offline tool input; never borrow host downloads."""
+    pins = json.loads((tree / "config/openwatcom.json").read_text())
+    findings = []
+    for role in ("installer", "source"):
+        pin = pins[role]
+        name = str(relative(pin["path"]))
+        path = tree / name
+        if not path.is_file() or path.stat().st_size != pin["size"] or sha256(path) != pin["sha256"]:
+            findings.append({"file": name, "cause": "missing input",
+                             "detail": "missing or changed pinned Open Watcom " + role +
+                             "; required by scripts/unified_dos.py prepare_tools and the DOS qualification recipe"})
+    return findings
+
+
 def run_build(tree, epoch, log, *, provenance=None):
+    for step, inspect in (("fresh build directory", fresh_build_findings),
+                          ("DOS qualification prerequisites", dos_prerequisite_findings)):
+        try:
+            findings = inspect(tree)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            path = getattr(error, "filename", None)
+            findings = [{"file": str(path) if path else "config", "cause": "missing input",
+                         "detail": str(error)}]
+        if findings:
+            error = dict(findings[0], step=step, command=DOS_COMMAND, missing_inputs=findings)
+            with log.open("ab") as stream:
+                stream.write((json.dumps(error) + "\n").encode())
+            return error
     for path in tree.rglob("*"):
         os.utime(path, (epoch, epoch))
     (tree / "build/tmp").mkdir(parents=True)
@@ -172,8 +243,16 @@ for path in files:
     rows.append(mode + b' ' + oid + b'\t' + str(path).encode() + b'\0')
 subprocess.run(['git', 'update-index', '-z', '--index-info'], input=b''.join(rows), check=True)
 '''
-    commands = [["python3", "-c", initialize], COMMAND]
-    for args in commands:
+    # Verify the original checkout and its caches are inaccessible from the
+    # empty mount namespace, without mounting them even read-only.
+    probe = ("import os; " + "; ".join(
+        f"assert not os.access({str(path)!r}, os.R_OK), 'developer tree exposed'"
+        for path in (ROOT, ROOT / "build")))
+    commands = [("isolation", ["python3", "-c", probe]),
+                ("source index", ["python3", "-c", initialize]),
+                ("DOS qualification", DOS_COMMAND), ("DOS qualification outputs", VERIFY_DOS),
+                ("canonical build", COMMAND)]
+    for step, args in commands:
         with log.open("ab") as stream:
             stream.write((repr(args) + "\n").encode())
             result = subprocess.run(sandbox_command(tree, args, epoch, provenance=provenance),
@@ -184,7 +263,7 @@ subprocess.run(['git', 'update-index', '-z', '--index-info'], input=b''.join(row
                                 r"fatal error: ['\"]([^'\"]+)['\"] file not found|"
                                 r"No rule to make target ['`]([^'`]+)", detail)
             path = next((p for p in missing.groups() if p), "build") if missing else "build"
-            return {"file": path, "cause": "missing input", "command": args,
+            return {"file": path, "cause": "missing input", "command": args, "step": step,
                     "returncode": result.returncode, "detail": detail}
     return None
 
@@ -287,6 +366,7 @@ def check(image, iso, work_parent, log):
     if not work_parent.is_dir():
         raise ValueError(f"missing work parent: {work_parent}")
     result = {"schema_version": 1, "passed": False, "isolation": ISOLATION, "command": COMMAND,
+              "build_commands": BUILD_COMMANDS,
               "inputs": {"image_sha256": sha256(image), "iso_sha256": sha256(iso)},
               "comparisons": [], "differences": []}
     with tempfile.TemporaryDirectory(prefix="ciuki-release-rebuild-", dir=work_parent) as temp:
@@ -344,6 +424,7 @@ def evidence(path, image_sha, iso_sha):
         result = json.loads(Path(path).read_text())
         valid = (result.get("schema_version") == 1 and result.get("passed") is True
                  and result.get("isolation") == ISOLATION and result.get("command") == COMMAND
+                 and result.get("build_commands") == BUILD_COMMANDS
                  and result.get("inputs") == {"image_sha256": image_sha, "iso_sha256": iso_sha}
                  and result.get("differences") == []
                  and {r["scope"] for r in result.get("comparisons", [])} == {"disk", "setup", "iso"}

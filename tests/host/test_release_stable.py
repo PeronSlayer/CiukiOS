@@ -225,6 +225,7 @@ def fixture(root, stage="stable"):
     write_json(root / "build/codex/release-rebuild.json", {
         "schema_version": 1, "passed": True, "isolation": release.release_rebuild_check.ISOLATION,
         "command": release.release_rebuild_check.COMMAND,
+        "build_commands": release.release_rebuild_check.BUILD_COMMANDS,
         "inputs": {"image_sha256": disk["image_sha256"], "iso_sha256": cd["iso"]["sha256"]},
         "differences": [], "comparisons": [{"scope": scope, "checked": 1, "differences": []}
                                             for scope in ("disk", "setup", "iso")]})

@@ -57,6 +57,22 @@ class RebuildTests(unittest.TestCase):
         return rebuild.synthetic_check(self.archive(files), self.expected, self.root / "extracted", 123,
                                        runner=self.fixture_runner)
 
+    def recipient_tree(self):
+        tree = self.root / "recipient"
+        (tree / "config").mkdir(parents=True)
+        (tree / "build/downloads").mkdir(parents=True)
+        (tree / "build/rebuild-index.json").write_text("[]\n")
+        pins, archives = {}, {}
+        for role in ("installer", "source"):
+            name = "build/downloads/" + role
+            path = tree / name
+            path.write_bytes(role.encode())
+            pins[role] = dict(path=name, size=path.stat().st_size, sha256=rebuild.sha256(path))
+            archives[role] = dict(kind="pinned", file=name, pin="config/openwatcom.json", key=role + ".sha256")
+        (tree / "config/openwatcom.json").write_text(json.dumps(pins))
+        (tree / "config/cd-components.json").write_text(json.dumps(dict(archives=archives)))
+        return tree
+
     def test_complete_source_rebuilds_and_passes(self):
         result = self.fixture()
         self.assertTrue(result["passed"])
@@ -126,8 +142,7 @@ class RebuildTests(unittest.TestCase):
         self.assertEqual(cmd[-len(rebuild.COMMAND):], rebuild.COMMAND)
 
     def test_no_fallback_when_isolation_fails(self):
-        tree = self.root / "source"
-        tree.mkdir()
+        tree = self.recipient_tree()
         with patch.object(rebuild.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run:
             result = rebuild.run_build(tree, 123, self.root / "build.log")
         self.assertEqual(result["cause"], "missing input")
@@ -135,8 +150,7 @@ class RebuildTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][0], "bwrap")
 
     def test_build_failure_identifies_a_missing_path_from_diagnostics(self):
-        tree = self.root / "source"
-        tree.mkdir()
+        tree = self.recipient_tree()
         def failed(args, *, stdout, stderr):
             stdout.write(b"FileNotFoundError: [Errno 2] No such file or directory: 'assets/missing.bin'\n")
             return subprocess.CompletedProcess(args, 1)
@@ -145,8 +159,91 @@ class RebuildTests(unittest.TestCase):
         self.assertEqual(result["file"], "assets/missing.bin")
         self.assertEqual(result["cause"], "missing input")
 
+    def test_dos_recipe_and_qualification_validation_precede_image_build(self):
+        tree = self.recipient_tree()
+        with patch.object(rebuild.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            result = rebuild.run_build(tree, 123, self.root / "build.log")
+        self.assertIsNone(result)
+        commands = [call.args[0][call.args[0].index("--") + 1:] for call in run.call_args_list]
+        self.assertEqual(commands[-3:], rebuild.BUILD_COMMANDS)
+        self.assertNotIn("--fork-artifacts", str(commands))
+        self.assertIn("developer tree exposed", commands[0][-1])
+
+    def test_missing_toolchain_names_both_inputs_and_missing_step(self):
+        tree = self.recipient_tree()
+        # Current CD catalogue does not restore either Open Watcom archive.
+        (tree / "config/cd-components.json").write_text('{"archives": {}}')
+        for role in ("installer", "source"):
+            (tree / "build/downloads" / role).unlink()
+        (tree / "build/downloads").rmdir()
+        with patch.object(rebuild.subprocess, "run") as run:
+            result = rebuild.run_build(tree, 123, self.root / "build.log")
+        run.assert_not_called()
+        self.assertEqual(result["step"], "DOS qualification prerequisites")
+        self.assertEqual(result["command"], rebuild.DOS_COMMAND)
+        self.assertEqual([row["file"] for row in result["missing_inputs"]],
+                         ["build/downloads/installer", "build/downloads/source"])
+
+    def test_failed_or_missing_dos_qualification_blocks_image_build(self):
+        for failing in (rebuild.DOS_COMMAND, rebuild.VERIFY_DOS):
+            with self.subTest(failing=failing):
+                tree = self.recipient_tree()
+                def runner(args, *, stdout, stderr):
+                    actual = args[args.index("--") + 1:]
+                    if actual == failing:
+                        stdout.write(b"No such file or directory: 'build/unified-dos/fork-qualified.json'\n")
+                        return subprocess.CompletedProcess(args, 1)
+                    return subprocess.CompletedProcess(args, 0)
+                with patch.object(rebuild.subprocess, "run", side_effect=runner) as run:
+                    result = rebuild.run_build(tree, 123, self.root / "build.log")
+                self.assertEqual(result["command"], failing)
+                self.assertEqual(result["file"], "build/unified-dos/fork-qualified.json")
+                self.assertFalse(any(call.args[0][-len(rebuild.COMMAND):] == rebuild.COMMAND
+                                     for call in run.call_args_list))
+                shutil.rmtree(tree)
+
+    def test_preexisting_qualification_tools_and_links_are_refused_before_writes(self):
+        for name in ("build/unified-dos/fork-qualified.json", "build/tools/compiler", ".git/config", "linked"):
+            with self.subTest(name=name):
+                tree = self.recipient_tree()
+                path = tree / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if name == "linked":
+                    path.symlink_to(self.expected / "app.bin")
+                else:
+                    path.write_bytes(b"developer cache")
+                original_time = (self.expected / "app.bin").stat().st_mtime_ns
+                with patch.object(rebuild.subprocess, "run") as run:
+                    result = rebuild.run_build(tree, 123, self.root / "build.log")
+                run.assert_not_called()
+                self.assertEqual(result["step"], "fresh build directory")
+                self.assertTrue(any(row["file"] == name or name.startswith(row["file"] + "/")
+                                    for row in result["missing_inputs"]))
+                self.assertEqual((self.expected / "app.bin").stat().st_mtime_ns, original_time)
+                shutil.rmtree(tree)
+
+    def test_changed_restored_pin_is_refused(self):
+        tree = self.recipient_tree()
+        (tree / "build/downloads/installer").write_bytes(b"foreign tool")
+        with patch.object(rebuild.subprocess, "run") as run:
+            result = rebuild.run_build(tree, 123, self.root / "build.log")
+        run.assert_not_called()
+        self.assertEqual(result["file"], "build/downloads/installer")
+
+    def test_missing_qualification_configuration_names_the_step(self):
+        tree = self.recipient_tree()
+        (tree / "config/openwatcom.json").unlink()
+        (tree / "config/cd-components.json").write_text('{"archives": {}}')
+        shutil.rmtree(tree / "build/downloads")
+        with patch.object(rebuild.subprocess, "run") as run:
+            result = rebuild.run_build(tree, 123, self.root / "build.log")
+        run.assert_not_called()
+        self.assertEqual(result["step"], "DOS qualification prerequisites")
+        self.assertTrue(result["file"].endswith("config/openwatcom.json"))
+
     def good_evidence(self):
         return {"schema_version": 1, "passed": True, "isolation": rebuild.ISOLATION,
+                "build_commands": rebuild.BUILD_COMMANDS,
                 "command": rebuild.COMMAND, "inputs": {"image_sha256": "a" * 64, "iso_sha256": "b" * 64},
                 "differences": [], "comparisons": [{"scope": scope, "checked": 1, "differences": []}
                                                     for scope in ("disk", "setup", "iso")]}
@@ -157,7 +254,8 @@ class RebuildTests(unittest.TestCase):
         path.write_text(json.dumps(good))
         self.assertTrue(rebuild.evidence(path, "a" * 64, "b" * 64)["passed"])
         self.assertFalse(rebuild.evidence(path, "c" * 64, "b" * 64)["passed"])
-        for key, value in (("isolation", "none"), ("command", ["true"]), ("passed", False), ("comparisons", []),
+        for key, value in (("isolation", "none"), ("command", ["true"]), ("build_commands", [rebuild.COMMAND]),
+                           ("passed", False), ("comparisons", []),
                            ("differences", [{"file": "changed"}])):
             with self.subTest(key=key):
                 path.write_text(json.dumps(dict(good, **{key: value})))
@@ -188,6 +286,7 @@ class RebuildTests(unittest.TestCase):
         self.assertEqual((tree / "build/downloads/pin.tar.gz").read_bytes(), upstream.read_bytes())
         indexed = json.loads((tree / "build/rebuild-index.json").read_text())
         self.assertEqual(indexed, ["config/cd-components.json", "config/pin.json"])
+        self.assertEqual(rebuild.fresh_build_findings(tree), [])
         upstream.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "source hash mismatch"):
             rebuild.prepare_sources(sources, self.root / "bad-pin", rows)

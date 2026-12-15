@@ -161,7 +161,8 @@ def wallpaper_thumbnail_payloads(out=None):
 
 
 def run(*args):
-    subprocess.run([str(a) for a in args], cwd=ROOT, check=True)
+    subprocess.run([str(a) for a in args], cwd=ROOT, check=True,
+                   env=dict(os.environ, TZ="UTC", LC_ALL="C"))
 
 
 def sha256(path):
@@ -1147,11 +1148,9 @@ def populate_payloads(volume, sources, directories, placed=None):
         run("mmd", "-i", volume, "::" + directory)
     for name, source in sorted(sources.items()):
         target = placed.get(name, name)
-        if name.startswith("/system/wallpapers/"):
-            subprocess.run(["mcopy", "-m", "-i", str(volume), str(source), "::" + target], cwd=ROOT,
-                           env=dict(os.environ, TZ="UTC"), check=True)
-        else:
-            run("mcopy", "-i", volume, source, "::" + target)
+        # All FAT timestamps come from mtools' SOURCE_DATE_EPOCH clock,
+        # including wallpapers. -m would instead retain checkout mtimes.
+        run("mcopy", "-i", volume, source, "::" + target)
         if name.startswith("/WINDOWS/FONTS/") and source.parent in (ROOT / "assets/fonts/liberation", ROOT / "assets/fonts/fallback"):
             run("mattrib", "-i", volume, "+r", "::" + target)
 
