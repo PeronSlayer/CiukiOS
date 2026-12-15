@@ -159,8 +159,9 @@ static struct blkdev *refresh_volume(struct storage_volume *v)
     v->io.flush = !v->conversion && p->flush ? volume_flush : 0;
     return p;
 }
-/* Only expose geometry to the private layout journal. Using request_parent
- * on v->io itself would bypass volume_write's gate/trace in blkdev_request. */
+/* Expose geometry to the private layout journal and Setup cluster query.
+ * Using request_parent on v->io itself would bypass volume_write's
+ * gate/trace in blkdev_request. */
 struct blkdev *fat_layout_backing_device(struct blkdev *d)
 {
     return d && d->read==volume_read ? refresh_volume(d->ctx) : 0;

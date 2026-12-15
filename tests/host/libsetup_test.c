@@ -61,6 +61,7 @@ static struct {
     bool fail_verify_read;
     uint64_t verify_lba;
     unsigned verify_read_failures;
+    unsigned native_cluster_queries, native_cluster_eofs;
     enum setup_phase fail_flush_phase;
     struct fs_ro_volume reserved;
 } S;
@@ -182,14 +183,20 @@ static int s_attrib(void *ctx,char d,const char *p,uint8_t attr)
   (void)ctx; char path[272]; path_of(path,sizeof(path),d,p); return vfs_attrib(&H.table,path,attr); }
 static int s_cluster(void *ctx,char d,const char *p,uint32_t index,uint64_t *lba)
 {
-    (void)ctx; char path[272]; path_of(path,sizeof(path),d,p); struct fat_entry f;
-    int e=vfs_stat(&H.table,path,&f); if(e)return e;
-    struct fat_volume *vol=&H.s->volumes[d-'A'].fat;
-    uint32_t cluster=f.first;
-    for(uint32_t i=0;i<index && cluster>=2 && cluster<0x0ffffff8;i++) { e=fat_get_cluster(vol,cluster,&cluster); if(e)return e; }
-    if(!cluster || cluster>=0x0ffffff8)return -ENOENT;
-    if(cluster<2 || cluster>=vol->clusters+2)return -EIO;
-    *lba=DISK_PART_LBA+vol->start+vol->data_sector+(uint64_t)(cluster-2)*vol->spc;
+    if(security_fixture) {
+        /* Native transactions and real media must exercise the retained
+         * description's production query, including storage's gated view. */
+        int e=st_native_platform()->cluster(ctx,d,p,index,lba); if(e)return e;
+    } else {
+        char path[272]; path_of(path,sizeof(path),d,p); struct fat_entry f;
+        int e=vfs_stat(&H.table,path,&f); if(e)return e;
+        struct fat_volume *vol=&H.s->volumes[d-'A'].fat;
+        uint32_t cluster=f.first;
+        for(uint32_t i=0;i<index && cluster>=2 && cluster<0x0ffffff8;i++) { e=fat_get_cluster(vol,cluster,&cluster); if(e)return e; }
+        if(!cluster || cluster>=0x0ffffff8)return -ENOENT;
+        if(cluster<2 || cluster>=vol->clusters+2)return -EIO;
+        *lba=DISK_PART_LBA+vol->start+vol->data_sector+(uint64_t)(cluster-2)*vol->spc;
+    }
     if(S.fail_verify_read && !strcmp(p,"System/VMM.ELF") && !index)S.verify_lba=*lba;
     if(S.corrupt && !S.corrupted) {
         uint8_t sector[512]; OK(fake_raw_read(&S.m.vol,*lba-DISK_PART_LBA,sector)); sector[0]^=1;
@@ -290,7 +297,11 @@ int st_test_devctl(int h,uint32_t op,void *data,uint32_t bytes)
     if(security_fixture && h<128 && (op==CIUKI_SETUP_FAT_QUERY || op==CIUKI_SETUP_FAT_ATTRIB ||
         op==CIUKI_SETUP_FAT_CREATE || op==CIUKI_SETUP_FAT_VERIFY_ALIAS))
     {
+        bool cluster_query=op==CIUKI_SETUP_FAT_QUERY &&
+            ((struct ciuki_setup_fat *)data)->cluster_index!=CIUKI_SETUP_INDEX_NONE;
         int e=st_security_devctl(h,op,data,bytes);
+        if(cluster_query && !e)S.native_cluster_queries++;
+        if(cluster_query && e==-ENOENT)S.native_cluster_eofs++;
         struct ciuki_setup_fat *q=data;
         if(!e && op==CIUKI_SETUP_FAT_VERIFY_ALIAS && S.taken_hint && !strcmp(q->name,"ciuki-priority.h.txt")) {
             CHECK(!strcmp(q->alias,"CIUKI~21.TXT"));S.alias_fallback=true;
@@ -903,7 +914,8 @@ static void test_security_transaction(void)
     begin(2097152);
     S.taken_hint=true;
     enable_security();
-    OK(setup_txn_prepare(&a,&p)); CHECK(!S.m.head.writes && !S.m.vol.writes);
+    OK(setup_txn_prepare(&a,&p)); CHECK(p.partition_start==2048);
+    CHECK(!S.m.head.writes && !S.m.vol.writes);
     int e=setup_txn_execute(&p,&callbacks,NULL);
     if(e) {
         struct setup_error last; OK(setup_txn_last_error(&last));
@@ -911,6 +923,7 @@ static void test_security_transaction(void)
         for(unsigned i=0;i<nrecords && i<256;i++)fprintf(stderr,"%s\n",records[i]);
     }
     OK(e);
+    CHECK(S.native_cluster_queries && S.native_cluster_eofs);
     CHECK(S.alias_fallback);
     st_security_verify();
     puts("PASS fx-isocopy: entire native manifest copied and verified by libsetup through production Setup metadata syscalls");
@@ -948,9 +961,11 @@ int main(int argc,char **argv)
             S.native_marker_error=fault ? 0 : -ENOSPC; S.bad_native_readback=fault;
             CHECK(setup_txn_execute(&p,&callbacks,NULL)<0); expect_stub(); end();
         }
-        begin(2097152); S.projected_anchor=true; st_set_platform(NULL);
-        OK(setup_txn_prepare(&a,&p)); CHECK(!S.m.head.writes && !S.m.vol.writes);
+        begin(2097152); S.projected_anchor=true; enable_security(); st_set_platform(NULL);
+        OK(setup_txn_prepare(&a,&p)); CHECK(p.partition_start==2048);
+        CHECK(!S.m.head.writes && !S.m.vol.writes);
         OK(setup_txn_execute(&p,&callbacks,NULL));
+        CHECK(S.native_cluster_queries && S.native_cluster_eofs);
         char data[4096]={0};
         CHECK(b_read_file(NULL,'E',"CiukiOS/System/SETUP.STATE",data,sizeof(data)-1)>0 && strstr(data,"phase=installed"));
         CHECK(b_read_file(NULL,'E',"System/SETUP.STATE",data,sizeof(data))==-ENOENT);
