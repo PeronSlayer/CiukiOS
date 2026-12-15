@@ -34,3 +34,29 @@ path, not a retrospectively measured errno.
 
 Host evidence and integration commands are recorded in
 `build/codex/isofix2-report.md`. No QEMU or image build is run by the implementer.
+
+Round 2 preserves these choices. The source-driven optional-component model
+also requires the CD producer to describe its CD-only payloads. The full
+FluidR3 bank is staged under a numbered `COMPONEN/` name, outside the boot
+image, so boot-image records alone do not describe availability. Generate
+component metadata for every staged optional file from the catalogue's
+logical destination and `cd-components.json`'s existing eligibility rules.
+Control Panel catalogue IDs (for example `developer`) are not necessarily
+Setup component IDs (`devtools`); do not copy them blindly. Include CD-only
+files in the producer's component inventory, and keep source archives in
+the sources component. Setup can then keep its absence filter without hiding
+present payloads. Audit all optional catalogue rows, both layouts, and the
+canonical default mask `0x5f` using the production manifest writers and parser.
+
+The Microsoft Resource Kit passages and original Microsoft KB188125 article
+above were rechecked for this correction. They support independent optional
+selections; the mapping to CiukiOS's manifest remains an implementation
+decision, not a claim about Windows' internal media format.
+
+Retain the last logged query errno separately for each bundled game across
+retry ticks, so alternating contention does not repeat diagnostics. A changed
+errno is still reported. Regenerate the Hardware Report record schema from
+the final sources so these diagnostics survive its declared-record filter.
+The host filter regression found that `query=` is always personal text, even
+when printed as a number. Name the numeric catalogue ID `game_id=` instead;
+retain the privacy rule and keep IDs/errno available in collected reports.

@@ -439,6 +439,46 @@ def boot_manifest_records(files, directories, tree, assignment, placement=None, 
     return records, folders
 
 
+def iso_manifest_records(files, config, *, image_layout=0):
+    """Describe numbered optional payloads by their logical eligibility row.
+
+    SETUP.LST is the catalogue already validated by stage_cd, including files
+    present only on the CD. Its Control Panel IDs are a different namespace
+    from the wizard's component IDs; classify the destination paths instead.
+    """
+    owners = {}
+    catalogue = files.get("COMPONEN/SETUP.LST")
+    if catalogue is not None:
+        lines = Path(catalogue).read_text(encoding="ascii").splitlines()
+        require(lines and lines[0] == "CIUKICMP1", "unsupported ISO component catalogue")
+        for line in lines[1:]:
+            fields = line.split("\t")
+            if fields[0] != "F":
+                continue
+            require(len(fields) == 6 and re.fullmatch(r"F[0-9]{7}\.BIN", fields[2]),
+                    "invalid ISO component file record")
+            path = "COMPONEN/" + fields[2]
+            require(path not in owners, "duplicate ISO component file: " + path)
+            owner = assign(fields[5], config["components"])
+            require(owner is not None, "ISO component payload without a component: " + fields[5])
+            owners[path] = owner
+    staged = {p for p in files if p.startswith("COMPONEN/") and p != "COMPONEN/SETUP.LST"}
+    require(staged == set(owners), "ISO component files differ from the staged catalogue")
+    records = []
+    for path, source in sorted(files.items()):
+        record = {"path": path, "sha256": sha256_file(source), "size": Path(source).stat().st_size,
+                  "attributes": 32}
+        if path in owners:
+            owner = owners[path]
+            record.update(component=owner["id"], system_component=owner.get("system_component", False))
+        elif path.startswith("SOURCES/"):
+            record["component"] = "sources"
+            if image_layout:
+                record["physical_path"] = "/CiukiOS/System/Sources/" + path[len("SOURCES/"):]
+        records.append(record)
+    return records
+
+
 def native_boot_payloads(files, directories, work, epoch):
     """Use the image planner, retaining logical catalogue and manifest names."""
     layout = module("cd_native_image", ROOT / "scripts/native_layout_image.py")
@@ -934,7 +974,13 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         if image_layout:
             directories, placement = native_boot_payloads(files, directories, work, epoch)
             logical_tree["/System"] = {"H", "S"}
-        cd_paths = sorted({*files, "/system/RELEASE.JSON"})
+        optional_components = module("cd_setup_components", ROOT / "scripts/setup_components.py")
+        # CD-only payloads also participate in eligibility, source closure
+        # and the component inventory, even though they are not installed.
+        full_bank = {}
+        if b"F\tsoundfont\t" in Path(files[optional_components.CATALOG]).read_bytes():
+            full_bank, _ = bi.soundfont_payloads(optional=True)
+        cd_paths = sorted({*files, *full_bank, "/system/RELEASE.JSON"})
         games = [p["name"] for p in manifest.get("games", {}).get("packages", [])]
         included_private = sorted(p for p in files if p.casefold() in private)
         assignment, present, required = eligibility(config, cd_paths, games, included_private)
@@ -947,12 +993,6 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         licence_count = licence_tree(config, present, {p: files[p] for p in files}, iso_tree_dir / "LICENSES",
                                      archives, assignment, epoch, identity)
         (iso_tree_dir / SAMPLE).write_text(ANSWER_SAMPLE)
-        optional_components = module("cd_setup_components", ROOT / "scripts/setup_components.py")
-        # Only a catalogue declaring the optional bank requests its external
-        # bytes. stage_cd still compares the complete catalogue before staging.
-        full_bank = {}
-        if b"F\tsoundfont\t" in Path(files[optional_components.CATALOG]).read_bytes():
-            full_bank, _ = bi.soundfont_payloads(optional=True)
         shared = optional_components.stage_cd(config, payloads, files, iso_tree_dir, optional_sources=full_bank,
                                              shared_boot_paths=optional_components.SHARED_BOOT_PATHS)
         iso_files = {p.relative_to(iso_tree_dir).as_posix(): p for p in iso_tree_dir.rglob("*") if p.is_file()}
@@ -1004,10 +1044,7 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         for p in [iso_tree_dir, *iso_tree_dir.rglob("*")]:
             os.utime(p, (epoch, epoch))
         # Manifest copy on the ISO: everything except the ISO's own identity.
-        iso_records = [{"path": p, "sha256": sha256_file(s), "size": s.stat().st_size, "attributes": 32,
-                        **({"physical_path": "/CiukiOS/System/Sources/" + p[len("SOURCES/"):]}
-                           if image_layout and p.startswith("SOURCES/") else {})}
-                       for p, s in sorted(iso_files.items())]
+        iso_records = iso_manifest_records(iso_files, config, image_layout=image_layout)
         cd = {
             "schema_version": 1,
             "build": {"version": manifest["version"], "version_full": manifest.get("version_full", "unknown"),
