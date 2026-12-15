@@ -863,8 +863,9 @@ window list. The desktop launches `/Programs/tasks` like Files (a graphical menu
 `--authority-fd=4` (absent when PID 1 installed none);
 other programs never receive it.
 
-Runtime test scenario (`tasks-qemu-t23`): at the crash-isolation probe's
-interaction ARM, F9 selects the scenario (F12 is the shell case, F11 the
+The Task Manager runtime scenario in `tests/suites/f2-desktop.json` uses the
+reference laptop profile. At the crash-isolation probe's interaction ARM,
+F9 selects the scenario (F12 is the shell case, F11 the
 Files case, F10 the CiukNote case);
 the desktop tracks stages 1-7 (Tasks launched from the menu, its window, demo
 launched through LAUNCH, its window, END_TASK on that window, demo reaped
@@ -1004,7 +1005,8 @@ grant into a FIFO (512 events). While a graphical program it launched has not se
 spacing (kernel event timestamps), shifted by the wait, so a script no longer depends on how long a
 program takes to start. Files and CiukNote move to their `--test` frame before their first frame, so the
 held clicks land on the moved window. Motivation: on image `2fdd515a` Files was not ready when
-`files-qemu-t23` clicked File at (27,70); the click raised the survivor demo's window (20,52) behind it,
+the Files scenario in `tests/suites/f2-desktop.json` clicked File at (27,70);
+the click raised the survivor demo's window (20,52) behind it,
 the typed keys went to the survivor, the shell's Alt+F4 closed it (`survivor_exit:0`) and `keys=0`.
 The shell scenario counts its A edges whenever they follow F12 (still published only at stage 6): its
 last step is a mouse click, and the 8042 hands out a pending keyboard byte before queued aux bytes
@@ -1020,8 +1022,9 @@ stdout after the frame that follows each event; the digest is FNV-1a 32 of the 6
 surface bytes (little-endian words), which contains no clock, so the host reproduces it
 (`tests/host/desktop/test_ciuknote.py`).
 
-**QEMU case `ciuknote-qemu-t23`** (`tests/suites/f2-desktop.json`; the selector and
-predicates of `files-qemu-t23` with `note-*` records and three checkpoints): F10 down/up;
+The CiukNote QEMU case in `tests/suites/f2-desktop.json` uses the reference
+laptop profile and the Files case's selector and predicates, with `note-*`
+records and three checkpoints. Its input sequence starts with F10 down/up;
 the cursor is clamped to the top-left corner (two (-381, -381) moves); click the
 Ciuki button in the top bar at (16, 16), Programs at (40, 50) and the `ciuknote` row of
 the Programs submenu (`tests/host/desktop/shell_menu.py` models the geometry and
@@ -1032,7 +1035,7 @@ by its mnemonics, Alt+F then X (the clean document closes and CiukNote exits 0; 
 CiukNote nor the desktop binds Alt+F4); A down/up. Several key taps share one QMP batch
 (at most 12 set-2 bytes: QEMU's PS/2 queue drops beyond 16 bytes per batch). 121 batches,
 nominal pacing 10.3 s; at the 0.33 s per 100 ms batch measured in the first QEMU run of
-`files-qemu-t23` about 36 s. After QEMU stops the host checker digests `::/system/tests/note.txt`:
+the Files case, about 36 s. After QEMU stops the host checker digests `::/system/tests/note.txt`:
 bytes `Hello CiukNote\r\nCiuki says woof.\r\n9:41 AM 10/11/2026`, SHA-256
 `8295f4d0977502fc61022209d665ff588382b0bd1564e5e38736f022e57f807d`, plus `fsck.fat -n`
 exit 0. The three `pixel_digest` fields hold the placeholder `PIN-FROM-FIRST-RUN`, as
@@ -1042,8 +1045,9 @@ sorts before them is added; `tasks` (added by f2-33) does move them.
 
 **Host replay of the app cases** (`tests/host/desktop/test_desktop.py`,
 `AppCaseReplayTests`; harness `app_replay.c`, `replay_desktop.c`, `replay_os.h`,
-`replay_base.h`): the exact batches of `files-qemu-t23`, `tasks-qemu-t23` and
-`ciuknote-qemu-t23` go through a model of QEMU's PS/2 devices (16-byte queues per
+`replay_base.h`): the exact batches of the Files, Task Manager and CiukNote
+cases for the reference laptop profile in `tests/suites/f2-desktop.json`
+go through a model of QEMU's PS/2 devices (16-byte queues per
 batch, five 3-byte mouse packets, deltas clamped to +-127 per packet, button state
 sampled at the batch's sync, one sync per QMP command: QEMU `hw/input/ps2.c`
 `ps2_queue_noirq`, `ps2_mouse_send_packet`, `ps2_mouse_sync` and `ui/input.c`
@@ -1986,7 +1990,8 @@ mode changes use the display service and the supported firmware mode list
 owner death and a stationary guest instruction pointer for 15 seconds; the last
 condition excludes cooperative idle/suspension and is a recovery heuristic, not a general proof that a game has hung.
 
-The `vm-fullscreen-qemu-t23` and `vm-fullscreen-cirrus-qemu-t23` rows run a bundled DOS demo, use physical
+The standard-VGA and Cirrus full-screen cases for the reference laptop profile
+in `tests/suites/f3-vm.json` run a bundled DOS demo, use physical
 Alt+Enter input for entry and return, then freeze the returned VM at its normal
 worker checkpoint for a second state-transfer round trip. The desktop's runtime
 `--test=vm-fullscreen` option fixes its clock for this observation. The runner
