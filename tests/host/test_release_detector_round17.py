@@ -131,10 +131,12 @@ class ReleaseDetectorRound17Tests(unittest.TestCase):
         modified[513:513 + len(alone(self.secret))] = alone(self.secret)
         self.assert_wrappers_refused(bytes(modified))
 
-    def test_empty_tar_interpretations_audit_their_remaining_byte_view(self):
-        # Complete detector recursion still refuses a hidden archive/key.
-        for payload in (self.secret, alone(self.secret), alone(b"public") + alone(self.secret)):
-            data = b"\0" * 2048 + payload
+    def test_zero_prefixed_plain_data_keeps_the_raw_key_check(self):
+        # Round 18 supersedes the empty-tar interpretation: zero-prefixed
+        # bytes are plain data, not a tar with a synthetic container tail.
+        # Raw key material at that boundary still receives the key check.
+        for blocks in (1, 4):
+            data = b"\0" * (512 * blocks) + self.secret
             data += b"\0" * (-len(data) % 512)
             self.assert_wrappers_refused(data)
         self.audit(b"\0" * 2048 + b"public" + b"\0" * 506)

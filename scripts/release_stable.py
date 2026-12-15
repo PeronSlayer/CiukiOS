@@ -286,7 +286,7 @@ def secret_key_body(stream, length) -> bool:
 
 
 def binary_secret_key(stream) -> bool:
-    """Inspect an OpenPGP packet stream starting at byte zero (RFC 9580 4.2).
+    """Inspect an OpenPGP packet stream after any zero blocks (RFC 9580 4.2).
 
     Skip framed bodies, never search arbitrary binary bytes for tag values.
     A secret tag alone is not evidence: require a complete framed key body.
@@ -294,6 +294,14 @@ def binary_secret_key(stream) -> bool:
     """
     end = stream.seek(0, os.SEEK_END)
     stream.seek(0)
+    # Zero blocks do not establish a tar archive. Retain the raw-key check
+    # at their boundary without interpreting arbitrary raster/audio tails
+    # as containers or searching their bytes for incidental packet tags.
+    while stream.tell() < end:
+        offset = stream.tell()
+        if stream.read(512) != b"\0" * 512:
+            stream.seek(offset)
+            break
     first_packet, recognized = True, False
 
     def malformed():
@@ -414,13 +422,16 @@ def blank(path: Path) -> bool:
 
 def readable_tar(path: Path) -> bool:
     try:
-        # Compression must pass the exact-consumption reader first. TarFile
-        # otherwise stops at end blocks without validating the outer trailer.
-        with tarfile.open(path, "r:"):
-            return True
-    except (tarfile.TarError, OSError, EOFError, lzma.LZMAError):
-        # A truncated compression header can escape tarfile's ReadError
-        # handler. The content guard below still refuses the damaged stream.
+        # TarFile.open also accepts a zero end block as an empty tar. Require
+        # a physical first header instead, without consuming extension data
+        # or losing a damaged real archive to another format's recognizer.
+        with path.open("rb") as source:
+            header = source.read(512)
+        tarfile.TarInfo.frombuf(header, tarfile.ENCODING, "surrogateescape")
+        return (header[257:265] == tarfile.GNU_MAGIC
+                or header[257:263] == b"ustar\0"
+                or header[257:265] == b"\0" * 8)
+    except (tarfile.HeaderError, ValueError, OSError):
         return False
 
 
@@ -1070,7 +1081,12 @@ class PayloadAudit:
             signed_container = (compression is not None
                                 or magic.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
                                 or magic[257:262] == b"ustar")
-            alone = compression is None and lzma_alone_header(magic)
+            # A whole zero first block is raw data (Round 18), not evidence
+            # for a magic-less LZMA container either. Its zero properties,
+            # dictionary and size only describe degenerate empty streams.
+            # Keep zero headers within an already recognized LZMA stream
+            # subject to the existing complete-decode/multi-stream policy.
+            alone = compression is None and magic != b"\0" * 512 and lzma_alone_header(magic)
             repository_probe = (alone and not signed_container and not scan and repository_path is not None
                                 and any(r.get("repository_path") == repository_path
                                         and r["member_sha256"] == sha and r["size"] == size
@@ -1253,24 +1269,8 @@ class PayloadAudit:
                 cursor = data + (entry.size + 511) // 512 * 512
                 zeros(data + entry.size, cursor)
             size = path.stat().st_size
-            if archive.physical_headers:
-                require(size - cursor >= 1024 and (size - cursor) % 512 == 0, "invalid tar archive end blocks")
-                zeros(cursor, size)
-            else:
-                # Ordinary binary data can have a zero-block prefix which
-                # TarFile interprets as an empty tar. Keep that interpretation
-                # from hiding its tail: audit the remaining nonzero block view
-                # through the complete detector. TarFile stops after the first
-                # zero block, even if a second end block is absent.
-                zeros(0, 512)
-                source.seek(512)
-                offset = 512
-                while offset < size:
-                    block = source.read(512)
-                    if block.strip(b"\0"):
-                        metadata.append((offset, size - offset))
-                        break
-                    offset += len(block)
+            require(size - cursor >= 1024 and (size - cursor) % 512 == 0, "invalid tar archive end blocks")
+            zeros(cursor, size)
         self.metadata_views(path, metadata, scratch, depth, scan, where, sha)
 
     def gzip_metadata(self, path, scratch, depth, scan, where, sha):

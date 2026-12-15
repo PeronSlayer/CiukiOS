@@ -473,10 +473,25 @@ their keys and values receive independent audits, as do extension payloads.
 GNU long-name fields cannot hide nonzero data after a NUL terminator. An
 unused tar header region must be zero, string fields allow only NUL/space
 padding after their terminator, and ASCII numeric fields cannot hide non-octal data.
-Unused link fields and owner/group strings receive independent audits. An
-empty-tar interpretation of zero-prefixed ordinary binary data receives a
-complete audit of its remaining nonzero block view, rather than silently
-discarding it. A failure in that view remains a refusal. Decompression retains
+Unused link fields and owner/group strings receive independent audits. Round 18
+requires a valid first 512-byte header before selecting the tar reader: the
+checksum and numeric fields must parse, with POSIX/GNU magic or a V7 header.
+[CPython's `TarInfo.frombuf`](https://raw.githubusercontent.com/python/cpython/3.13/Lib/tarfile.py)
+distinguishes a zero end block from a member header; opening a `TarFile` alone
+also accepts an empty-tar interpretation and is not sufficient recognition.
+A zero-block prefix therefore stays plain data through the other recognizers,
+without a synthetic tar-tail view or any new exception. The key detector still
+checks a packet stream after leading zero blocks using the same
+[OpenPGP framing and key-body validation](https://www.rfc-editor.org/rfc/rfc9580.html#section-4.2).
+A whole zero first block also does not identify a magic-less LZMA-alone
+container: zero properties, dictionary and output size can be interpreted as
+degenerate empty streams. Initial classification leaves that block as raw
+data. It does not create a decoded/tail view. Other magic-less candidates keep
+the bounded decoder and Round 16 exact-pin rule, including zero headers after
+an already recognized stream. The lack of a fixed signature and permissive
+numeric header decoding are documented by
+[liblzma's alone decoder](https://raw.githubusercontent.com/tukaani-project/xz/master/src/liblzma/common/alone_decoder.c).
+Real tar archives retain all Round 17 padding and trailer refusals. Decompression retains
 the original container digest for approved upstream pins and preserves
 repository identity only through the verified source-tree compression layer.
 No additional fixture pins are implicitly approved by these layout checks.
