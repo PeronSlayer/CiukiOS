@@ -18,6 +18,11 @@
       "support_roots": [
         "bld/hdr",
         "bld/watcom",
+        "bld/comp_cfg",
+        "bld/wmake",
+        "bld/builder",
+        "bld/pmake",
+        "bat",
         "license.txt",
         "docs/doc/gs/redist.gml",
         "docs/doc/pg/rational.gml",
@@ -41,6 +46,11 @@
       "support_roots": [
         "bld/hdr",
         "bld/watcom",
+        "bld/comp_cfg",
+        "bld/d16api",
+        "bld/wmake",
+        "bld/builder",
+        "bld/pmake",
         "build",
         "license.txt",
         "docs/doc/gs/redist.gml",

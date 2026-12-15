@@ -4,7 +4,7 @@
 Run outside the checkout in a capped user scope. No build cache, developer
 checkout, reference binary or network is exposed to the child. System tools
 under /usr are prerequisites; Open Watcom is installed from its verified snapshot.
-Declared toolchain downloads are verified and staged with --prerequisites.
+Declared compiler and original game downloads are staged with --prerequisites.
 All differences fail, even when their cause can be classified.
 """
 # SPDX-License-Identifier: GPL-2.0-only
@@ -31,7 +31,7 @@ DOS_COMMAND = ["bash", "tests/host/dos/run_unified_file.sh"]
 VERIFY_DOS = ["python3", "-c", "import sys; sys.path.insert(0, 'scripts'); "
               "import unified_dos; unified_dos.fork_guest_files()"]
 BUILD_COMMANDS = [DOS_COMMAND, VERIFY_DOS, COMMAND]
-ISOLATION = "bubblewrap-empty-root-no-network-pinned-prerequisites-v4"
+ISOLATION = "bubblewrap-empty-root-no-network-pinned-prerequisites-v5"
 # Deliberately narrow: a changed date is diagnostic evidence, never a waiver.
 DATE = re.compile(rb"\b(?:19|20)[0-9]{2}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\b")
 PATH = re.compile(rb"/(?:home|tmp|build|work)/[^\s\x00\"']+")
@@ -212,13 +212,13 @@ def fresh_build_findings(tree):
 
 
 def dos_prerequisite_findings(tree):
-    """Name every unavailable offline tool input; never borrow host downloads."""
+    """Name every unavailable offline import; never borrow host downloads."""
     findings = []
     for pin in toolchain_prerequisites.pins(tree):
         name = pin["path"]
         if not toolchain_prerequisites.matches(tree / name, pin):
             findings.append({"file": name, "cause": "missing input",
-                             "detail": "missing or changed pinned toolchain prerequisite; supply "
+                             "detail": "missing or changed pinned rebuild prerequisite; supply "
                              "--prerequisites DIR using " + toolchain_prerequisites.CONFIG})
     return findings
 

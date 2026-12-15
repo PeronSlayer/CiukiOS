@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Build-only downloads accepted by the offline recipient rebuild. Paths, URLs, sizes and SHA-256 values are resolved from the named pin records. No compiler archive is a substitute for sources or notices of a redistributed runtime.",
+  "description": "Offline recipient rebuild imports: pinned compiler prerequisites and original public shareware/demo archives. Runtime sources, game package records, our scripts and redistribution texts stay on the CD.",
   "prerequisites": [
     {
       "title": "Open Watcom 1.9 Linux C/C++ installer",
@@ -16,7 +16,32 @@
       "title": "Open Watcom 2.0 pinned Linux compiler snapshot",
       "pin": "config/openwatcom-v2.json",
       "key": "snapshot"
+    },
+    {
+      "title": "Wolfenstein 3-D shareware v1.4 (episode 1) original archive",
+      "pin": "config/game-prerequisites.json",
+      "key": "archives.wolf3d_shareware"
+    },
+    {
+      "title": "DOOM shareware v1.9 (episode 1, Knee-Deep in the Dead) original archive",
+      "pin": "config/game-prerequisites.json",
+      "key": "archives.doom_shareware"
+    },
+    {
+      "title": "Quake shareware 1.06 (episode 1, Dimension of the Doomed) original archive",
+      "pin": "config/game-prerequisites.json",
+      "key": "archives.quake_shareware"
+    },
+    {
+      "title": "Warcraft II: Tides of Darkness DOS demo v1.20elc (shareware, six playable scenarios) original archive",
+      "pin": "config/game-prerequisites.json",
+      "key": "archives.war2_demo"
+    },
+    {
+      "title": "Duke Nukem 3D v1.3d shareware (Episode One) original archive",
+      "pin": "config/game-prerequisites.json",
+      "key": "archives.duke3d_shareware"
     }
   ],
-  "system_tools": "Install the Linux host dependencies in docs/build-and-run.md. The offline rebuild installs its own pinned Open Watcom 2.0 snapshot; no host /opt/watcom or developer cache is exposed. Redistributed runtime sources are restored from CD SOURCES."
+  "system_tools": "Install the Linux host dependencies in docs/build-and-run.md. The offline rebuild installs its own pinned Open Watcom 2.0 snapshot; no host /opt/watcom or developer cache is exposed. Redistributed runtime sources are restored from CD SOURCES. Original game archives are staged at their declared third_party/games paths and revalidated by package_files()."
 }

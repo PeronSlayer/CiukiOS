@@ -171,7 +171,8 @@ class RebuildTests(unittest.TestCase):
         ow = json.loads((ROOT / "config/openwatcom.json").read_text())
         ow2 = json.loads((ROOT / "config/openwatcom-v2.json").read_text())
         self.assertEqual({row["path"] for row in rows},
-                         {ow[role]["path"] for role in ("installer", "source")} | {ow2["snapshot"]["path"]})
+                         {ow[role]["path"] for role in ("installer", "source")} | {ow2["snapshot"]["path"]} |
+                         {row["path"] for row in json.loads((ROOT / "config/game-prerequisites.json").read_text())["archives"].values()})
         import build_cd
         directory = self.root / "SOURCES"
         # Exercise the production README writer without building any archive or image.
@@ -189,6 +190,67 @@ class RebuildTests(unittest.TestCase):
         config = json.loads((ROOT / "config/cd-components.json").read_text())
         for path in ("docs/build-and-run.md", "docs/credits.md"):
             self.assertIn(path, config["source_tree"]["include"])
+
+    def test_canonical_games_are_restored_from_sources_and_pinned_prerequisites(self):
+        """Exercise the same package_files calls as the canonical image recipe.
+
+        Only selected SOURCES members and staged original archives are visible
+        in this fresh recipient. No developer game directory is used by it.
+        """
+        import build_games_disk as games
+        import source_closure
+        parent = ROOT / "build/codex"
+        parent.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="game-recipient-", dir=parent)
+        self.addCleanup(temporary.cleanup)
+        work = Path(temporary.name)
+        config = json.loads((ROOT / "config/cd-components.json").read_text())
+        files = source_closure.git_tree(ROOT)
+        # Include the new inventory before the lead stages the reviewed diff.
+        files["config/game-prerequisites.json"] = "working-tree"
+        selected = source_closure.select(files, None, config)
+        records = {row["path"]: row for row in prerequisites.pins(ROOT)
+                   if row["path"].startswith(games.GAMES + "/")}
+        expected = set()
+        for package in games.PACKAGES:
+            record = games.upstream(package)
+            path = f"{games.GAMES}/{package}/{record['archive']}"
+            expected.add(path)
+            self.assertIn(path, records)
+            self.assertEqual((records[path]["size"], records[path]["sha256"]),
+                             (record["size"], record["sha256"]))
+            self.assertNotIn(path, selected)
+            for name in ["UPSTREAM.json"] + [row["name"] for row in record["license_files"]]:
+                self.assertIn(f"{games.GAMES}/{package}/{name}", selected)
+        self.assertEqual(set(records), expected)
+        recipient = work / "game-recipient"
+        recipient.mkdir()
+        for name in selected:
+            if name.startswith((games.GAMES + "/", "config/")):
+                target = recipient / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((ROOT / name).read_bytes())
+        # A game-only fixture inventory exercises the production import staging;
+        # compiler pins have independent complete-set/refusal fixtures above.
+        inventory = json.loads((recipient / prerequisites.CONFIG).read_text())
+        inventory["prerequisites"] = [p for p in inventory["prerequisites"]
+                                      if p["pin"] == "config/game-prerequisites.json"]
+        (recipient / prerequisites.CONFIG).write_text(json.dumps(inventory))
+        downloads = work / "game-downloads"
+        for name in records:
+            target = downloads / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, target)
+        prerequisites.stage(recipient, downloads)
+        for package in games.PACKAGES:
+            record, files, documents = games.package_files(package, root=recipient)
+            self.assertTrue(files)
+            self.assertTrue(documents)
+            for path, _, _ in files:
+                self.assertNotIn("DMFAQ66", path.upper())
+        (recipient / next(iter(expected))).write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "conflicting prerequisite destination"):
+            prerequisites.stage(recipient, downloads)
 
     def test_dos4gw_redistribution_evidence_is_copied_to_cd_licenses(self):
         import build_cd

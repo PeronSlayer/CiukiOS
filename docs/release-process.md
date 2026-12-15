@@ -201,8 +201,9 @@ path-construction idioms need scanner fixtures and review. Release verifiers
 and the scanner are packaged as tools; their audit universes are not build
 inputs. Existing pinned/produced archive, imported source, notice, installed
 byte and private-payload audits still apply. Data-only imports remain governed
-by those media audits: original game archives never enter CIUKIOS.TXZ,
-preserving the original game-member and DMFAQ exclusions.
+by those media audits. The canonical image's game package records and licence
+texts are included in CIUKIOS.TXZ. Original game archives are declared rebuild
+prerequisites, preserving the original game-member and DMFAQ exclusions.
 
 `source_tree.deduplicate_pinned` replaces byte-identical files already carried
 in a pinned archive on the same CD with references in
@@ -313,11 +314,14 @@ The initial `build/` may contain only the new source index, SHA-256-verified
 pinned archives restored from the CD, and verified toolchain prerequisite
 downloads. Existing qualification records, tools or other cache files are
 rejected. `config/toolchain-prerequisites.json` is the single list of imported
-build-only downloads; it references the authoritative records in
-`config/openwatcom.json` and `config/openwatcom-v2.json`. A recipient obtains these three archives upstream
-before starting the offline check. They are not added to the CD sources.
+downloads; it references the authoritative compiler records in
+`config/openwatcom.json` and `config/openwatcom-v2.json` and the original
+shareware/demo archives in `config/game-prerequisites.json`. Game archive pins
+must also match their packaged UPSTREAM.json records. A recipient obtains
+these eight archives from the listed public release mirrors before starting
+the offline check. They are not added to the CD sources.
 `--prerequisites DIR` imports only regular files at their declared relative
-paths, including the `build/downloads/` prefix. Every declared file must be
+paths, including the `build/downloads/` and `third_party/games/` prefixes. Every declared file must be
 present. Undeclared files, directories, links, wrong sizes and wrong hashes
 are refused before staging. Copied bytes are checked again. The supplied
 directory is never mounted in the build namespace. Without these inputs the
@@ -331,6 +335,11 @@ documents the two toolchain assets; the package's SHA-256 pins are authoritative
 | `build/downloads/openwatcom/open-watcom-c-linux-1.9` | 83959748 | `f7484be27eb70028010303fc16bb2acc5a785679567a568b940c28190ddbf3f3` | [Linux installer](https://github.com/open-watcom/open-watcom-1.9/releases/download/ow1.9/open-watcom-c-linux-1.9) |
 | `build/downloads/openwatcom/open_watcom_1.9.0-src.tar.bz2` | 27927922 | `6d303327988ee2dda60cfabebf3f45a9758aee4da117d41cf3153fccb7e5e4bf` | [Source release](https://github.com/open-watcom/open-watcom-1.9/releases/download/ow1.9/open-watcom-1.9.0-src.tar.bz2) |
 | `build/downloads/openwatcom/ow-snapshot_2026_06_01.tar.xz` | 148913896 | `551c4c8bd7365858da2b9969e30c42d06421a637f25f85c1f2f58beb14e7588d` | [Open Watcom 2.0 snapshot](https://github.com/open-watcom/open-watcom-v2/releases/download/2026-06-01-Build/ow-snapshot.tar.xz) |
+| `third_party/games/wolf3d-shareware/1wolf14.zip` | 856401 | `cb2a2ef7ecef14152c65ff93cc3b84fbd3e8eb0c5c1de41a6fc8cdef559451a8` | [Apogee release mirror](https://www.gamers.org/pub/mirrors/ftp.3drealms.com/share/1wolf14.zip) |
+| `third_party/games/doom-shareware/doom19s.zip` | 2450688 | `cacf0142b31ca1af00796b4a0339e07992ac5f21bc3f81e7532fe1b5e1b486e6` | [id Software release mirror](https://mirrors.lug.mtu.edu/idgames/idstuff/doom/doom19s.zip) |
+| `third_party/games/quake-shareware/quake106.zip` | 9094045 | `ec6c9d34b1ae0252ac0066045b6611a7919c2a0d78a3a66d9387a8f597553239` | [id Software release mirror](https://mirrors.lug.mtu.edu/idgames/idstuff/quake/quake106.zip) |
+| `third_party/games/war2-demo/war2demo.exe` | 11235087 | `f837a7d4ffa8e24c9d20abc5656f3f336a1ad2214dd62209e567ef91e6028131` | [Blizzard demo release mirror](https://www.classicdosgames.com/files/games/blizzard/war2demo.exe) |
+| `third_party/games/duke3d-shareware/3dduke13.zip` | 5924374 | `c67efd179022bc6d9bde54f404c707cbcbdc15423c20be72e277bc2bdddf3d0e` | [Apogee release mirror](https://www.gamers.org/pub/mirrors/ftp.3drealms.com/share/3dduke13.zip) |
 
 `SOURCES/README.TXT` on the CD is generated from that list and carries these
 paths, URLs, sizes, hashes and the rebuild command. Install the system tools
@@ -371,6 +380,42 @@ for the DPMI client. The build rejects any foreign or unmapped library.
 If a future link adds mathlib or another runtime, its source mapping and
 archive pin must be extended before that build can pass. CauseWay's complete
 sources and notices remain in `UNIDOS.TXZ`.
+
+Runtime sources are checked by compiling the mapped libraries from the shipped
+subsets, using the [upstream make architecture](https://open-watcom.github.io/open-watcom-v2-wikidocs/devguide.html).
+The support closure includes `bld/comp_cfg` from the runtime include paths,
+`bld/d16api` for the DOS32 `hook387.c` headers, and `bld/wmake`, `bld/builder`
+and `bld/pmake` for `build.sh preboot`. The 1.9 build also needs `bat/makeinit`
+and `bat/makecomm`. Full support trees retain conditional inputs beyond the
+measured DOS targets. No upstream source is modified.
+
+Extract each runtime source archive to its own directory, or use this recipe
+from the restored CiukiOS source tree. Output directories must not exist:
+
+```bash
+nice -n 19 python3 scripts/rebuild_openwatcom_runtime.py \
+  --version 1.9 --archive /path/to/CD/SOURCES/OW19RT.TXZ \
+  --compiler /path/to/verified/openwatcom-v2 --output build/runtime-check-19
+nice -n 19 python3 scripts/rebuild_openwatcom_runtime.py \
+  --version 2.0 --archive /path/to/CD/SOURCES/OW20RT.TXZ \
+  --compiler /path/to/verified/openwatcom-v2 --output build/runtime-check-20
+```
+
+The recipe copies only pinned compiler, assembler, librarian and make
+executables. It exposes no prebuilt Watcom headers or libraries. GCC builds
+the source generators; the 2.0 subset also bootstraps wmake and builder with
+its original script. The runtime makefiles generate DOS headers and aliases.
+The final makefile's expanded `libs` variable selects every component to
+compile before merging. Wmake's `__MAKEFILES__` and OMF dependency records
+record the actual makefile, source and include closure in `evidence.json`.
+The test removes `dos16.h` and requires the actual compiler to fail.
+
+Both source versions can be rebuilt with the pinned 2.0 Linux compiler tools
+on a 64-bit host. For 1.9, command-line overrides replace bootstrap assembler
+and librarian names, remove the obsolete assembler error-file flag, and
+disable the newer compiler's warnings 303 and 309. ABI, optimization and CPU
+flags remain those of the source makefiles. This is a source-completeness
+test; it does not assert equality with the 1.9 release's prebuilt libraries.
 The unified DOS source writer also verifies the original FreeDOS outer
 packages when producing its source bundle. Its component therefore requires
 the existing pinned `FDKERNEL.ZIP`, `FDCOM.ZIP` and `FDSHARE.ZIP` archives on

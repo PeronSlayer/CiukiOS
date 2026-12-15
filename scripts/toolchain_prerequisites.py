@@ -1,4 +1,4 @@
-"""One inventory for recipient toolchain downloads and their CD instructions."""
+"""One inventory for recipient compiler/game downloads and CD instructions."""
 # SPDX-License-Identifier: GPL-2.0-only
 import hashlib
 import json
@@ -33,11 +33,19 @@ def pins(root):
         for key in spec["key"].split("."):
             pin = pin[key]
         name = str(safe_path(pin["path"]))
-        if (not name.startswith("build/downloads/") or name in rows
+        game_path = (name.startswith("third_party/games/") and len(PurePosixPath(name).parts) == 4
+                     and spec.get("pin") == "config/game-prerequisites.json")
+        if (not (name.startswith("build/downloads/") or game_path) or name in rows
                 or type(pin["size"]) is not int or pin["size"] <= 0
                 or not re.fullmatch(r"[0-9a-f]{64}", pin["sha256"])
                 or not pin["url"].startswith("https://")):
             raise ValueError(f"invalid or duplicate toolchain pin: {name}")
+        if game_path:
+            record = json.loads((root / str(PurePosixPath(name).parent / "UPSTREAM.json")).read_text())
+            if (record["archive"] != PurePosixPath(name).name or
+                    any(record[key] != pin[key] for key in ("size", "sha256")) or
+                    pin["url"] not in record["sources"]):
+                raise ValueError(f"game prerequisite differs from package record: {name}")
         rows[name] = dict(title=spec["title"], path=name, size=pin["size"],
                           sha256=pin["sha256"], url=pin["url"])
     return [rows[name] for name in sorted(rows)]
@@ -51,7 +59,7 @@ def matches(path, pin):
 def stage(tree, directory):
     """Copy only verified downloads; never expose the supplied directory to a child.
 
-    DIR mirrors each pin's repository-relative path, including build/downloads/.
+    DIR mirrors each pin's repository-relative path, including game archives.
     Validate the entire set before writing; validate copied bytes again so a
     changed download cannot enter the build between checking and copying.
     """
@@ -93,7 +101,7 @@ def stage(tree, directory):
 def readme(root):
     lines = ["CiukiOS corresponding-source rebuild", "",
              "The archives on this CD contain the corresponding sources of the shipped system.",
-             "Build-only compiler downloads are obtained separately from upstream before the",
+             "Compiler downloads and original shareware/demo archives are obtained before the",
              "offline rebuild. config/toolchain-prerequisites.json is the single import list.",
              "Create a separate prerequisites directory with exactly these relative paths:", ""]
     for row in pins(root):

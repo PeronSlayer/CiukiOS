@@ -239,6 +239,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue({"binl64/wcl386", "binl64/wcc386", "binl64/wlink", "binw/dos4gw.exe", "lib386/dos/clib3r.lib"} <= pin["used_files"].keys())
         self.assertTrue(any(r["path"] == pin["snapshot"]["path"] for r in prerequisites.pins(ROOT)))
 
+    def test_real_runtime_sources_include_the_build_and_dos32_header_closure(self):
+        # Regression for a source subset that could link prebuilt runtimes but
+        # could not compile its own hook387.c or bootstrap its shipped build.sh.
+        _, pin = runtime.load(ROOT, "2.0")
+        if not (ROOT / pin["source"]["path"]).is_file():
+            self.skipTest("pinned upstream runtime source archive required")
+        files = runtime.source_members(ROOT, "2.0")
+        for name in ("bld/d16api/include/dos16.h", "bld/d16api/include/dosgen.h",
+                     "bld/wmake/posmake",
+                     "bld/builder/preboot", "bld/pmake/pmake.c"):
+            self.assertTrue(name in files, f"runtime source subset omits {name}")
+
     def test_cd_components_require_both_runtime_sources_and_licences(self):
         config = json.loads((ROOT / "config/cd-components.json").read_text())
         component = next(c for c in config["components"] if c["id"] == "dos-unified")

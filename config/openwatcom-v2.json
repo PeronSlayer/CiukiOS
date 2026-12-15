@@ -23,6 +23,14 @@
       "size": 17300,
       "sha256": "56062a0be5f06761b6dd028bf9229d18fa27b020added4013403f74f1b41d35a"
     },
+    "binl64/wasm": {
+      "size": 1402118,
+      "sha256": "cc4bc4a02ec1bf1241126f614dc72026aff54000c286d5bcad2bd1d935e0593e"
+    },
+    "binl64/wcc": {
+      "size": 2228176,
+      "sha256": "aaf78f51837d45d3851cd4c3d84f1a7b9ba1ce65a96d798e8eb65585222ef5f2"
+    },
     "binl64/wcc386": {
       "size": 2244432,
       "sha256": "6cc5bd2fc919b7797aa4e0804559c974586f277645de9dde174fdae6236e4cf5"
@@ -31,6 +39,10 @@
       "size": 1033136,
       "sha256": "c912d007bad6d43bdb80a2068fc635455400ed1f7cb59734ea8172fd21ab19e3"
     },
+    "binl64/wlib": {
+      "size": 1344345,
+      "sha256": "60c88f4785c85ca88b4549212051100d2fda3e3dbff11e9ae57219cb03d65256"
+    },
     "binl64/wlink": {
       "size": 1670488,
       "sha256": "df4386f91052887dc68d0f033ae5c7e90a17f094432b73dad7fd6b62afc38898"
@@ -38,6 +50,10 @@
     "binl64/wlink.lnk": {
       "size": 17300,
       "sha256": "56062a0be5f06761b6dd028bf9229d18fa27b020added4013403f74f1b41d35a"
+    },
+    "binl64/wmake": {
+      "size": 1365497,
+      "sha256": "8b93f3723400dcfd89aecf9b89ff51fd062a9c598fe0581c6c75837af7cda23f"
     },
     "binw/dos4gw.exe": {
       "size": 265396,
@@ -4406,7 +4422,7 @@
   },
   "runtime_archive": {
     "path": "build/downloads/openwatcom/runtime-2.0.tar.xz",
-    "size": 1317936,
-    "sha256": "72adb750431f926abb86448a5eed6c0355bc5651f7df6162bdbf2789cc9d40fe"
+    "size": 1467452,
+    "sha256": "b215f00100179249f3306872cfaace5b082ca09f02025b2e132481565771d94e"
   }
 }
