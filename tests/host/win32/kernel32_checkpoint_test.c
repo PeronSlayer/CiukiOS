@@ -15,6 +15,9 @@ static const char *expected;
 static DWORD scalar;
 static void *heap_result;
 static DWORD heap_error;
+static const char *lookup_name;
+static unsigned lookup_flags;
+static ULONG lookup_status;
 static jmp_buf exited;
 struct startup_a {
   DWORD size; char *reserved,*desktop,*title;
@@ -60,7 +63,27 @@ void *W32API RtlAllocateHeap(void *heap,ULONG flags,uint32_t bytes){
 NTSTATUS W32API LdrUnloadDll(void *module){assert(module==(void *)(uintptr_t)0x10000000);boundary();return 0;}
 void W32API CiukiProcessExit(ULONG code){assert(code==scalar);boundary();}
 W32_NORETURN void w32_terminate(uint32_t code){assert(code==scalar);longjmp(exited,1);}
-ULONG W32API RtlNtStatusToDosError(NTSTATUS status){assert(!status);return 0;}
+ULONG W32API RtlNtStatusToDosError(NTSTATUS status){assert(!status||status==STATUS_DLL_NOT_FOUND);return status?126:0;}
+extern HANDLE W32API GetModuleHandleA(const char *);
+void W32API RtlInitUnicodeString(UNICODE_STRING *u,const WCHAR *s){
+  unsigned n=0;while(s[n])n++;u->Buffer=(WCHAR *)s;u->Length=n*2;u->MaximumLength=(n+1)*2;
+}
+NTSTATUS W32API LdrGetDllHandle(const WCHAR *path,ULONG *flags,UNICODE_STRING *name,void **base){
+  assert(!path&&!flags&&!calls&&GetLastError()==123);
+  assert(!!name==!!lookup_name);operations++;
+  *base=lookup_status?0:(void *)(uintptr_t)0x70000000;
+  return lookup_status;
+}
+void w32_diag(const char *event,const char *name,const char *detail){
+  assert(!strcmp(expected,"GetModuleHandleA")&&!strcmp(event,"module-handle"));
+  assert(!strcmp(name,lookup_flags&3?"-":lookup_flags&4?"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx":
+                       lookup_flags&8?"has_space.dll":"provider.dll"));
+  char want[64];
+  ULONG error=lookup_flags&2?122:lookup_status?126:0;
+  snprintf(want,sizeof(want),"a:%08x:%08x:%08x:%08x:%08x",(ULONG)(uintptr_t)lookup_name,
+           error?0:0x70000000,error,error?error:123,lookup_flags);
+  assert(!strcmp(detail,want)&&operations==!(lookup_flags&2));calls++;SetLastError(999);
+}
 char *W32API GetEnvironmentStringsA(void){static char env[2];return env;}
 BOOL W32API FreeEnvironmentStringsA(char *env){(void)env;return 1;}
 int w32_copy_string(char *out,uint32_t cap,const char *in){if(strlen(in)>=cap)return 0;strcpy(out,in);return 1;}
@@ -70,7 +93,20 @@ const struct w32_services *w32_get_services(void){static const struct w32_servic
 static void run(const char *which,int shim) {
   compat.mask=shim?W32_SHIM_BIT(W32_SH_SECDRV):W32_SHIM_BIT(W32_SH_VERSION);
   calls=operations=0;SetLastError(123);
-  if(!strcmp(which,"heap-ok")||!strcmp(which,"heap-fail")){
+  if(!strncmp(which,"module-",7)){
+    expected="GetModuleHandleA";lookup_name="C:\\private\\provider.dll";lookup_flags=0;lookup_status=0;
+    char long_name[100];memset(long_name,'x',sizeof(long_name)-1);long_name[sizeof(long_name)-1]=0;
+    char too_long[300];memset(too_long,'x',sizeof(too_long)-1);too_long[sizeof(too_long)-1]=0;
+    if(!strcmp(which,"module-null")){lookup_name=0;lookup_flags=1;}
+    else if(!strcmp(which,"module-miss"))lookup_status=STATUS_DLL_NOT_FOUND;
+    else if(!strcmp(which,"module-long")){lookup_name=long_name;lookup_flags=4;}
+    else if(!strcmp(which,"module-escaped")){lookup_name="has space.dll";lookup_flags=8;}
+    else if(!strcmp(which,"module-invalid")){lookup_name=too_long;lookup_flags=2;}
+    else assert(!strcmp(which,"module-ok"));
+    assert(GetModuleHandleA(lookup_name)==(lookup_status||(lookup_flags&2)?0:(void *)(uintptr_t)0x70000000));
+    assert(operations==!(lookup_flags&2)&&calls==(unsigned)shim&&GetLastError()==(lookup_flags&2?122:lookup_status?126:123));
+    return;
+  } else if(!strcmp(which,"heap-ok")||!strcmp(which,"heap-fail")){
     expected="HeapAlloc";int failed=!strcmp(which,"heap-fail");
     scalar=failed?0x6f8756d0:32;heap_error=failed?8:123;
     heap_result=failed?0:(void *)(uintptr_t)0x20000;

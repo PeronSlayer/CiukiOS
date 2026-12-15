@@ -27,6 +27,7 @@ struct trace_snapshot {
     struct ciuki_w32_trace r;
     uint32_t tid, seq, tick, tick_delta, published, clock, valid, prior, module_base;
     uint64_t ms, delta, value, elapsed;
+    uint32_t module_lookup; /* private text producer, not a public trace event */
 };
 struct trace_hot { char module[48], symbol[64]; uint64_t calls; };
 #define CD_CODE_LIMIT 64u
@@ -266,7 +267,12 @@ static void trace_emit(struct process *p,const struct trace_snapshot *e){
     uint32_t seq=e->seq,tick=e->tick,tick_delta=e->tick_delta,published=e->published,
         clock=e->clock,valid=e->valid,prior=e->prior;
     uint64_t ms=e->ms,delta=e->delta,value=e->value,elapsed=e->elapsed;
-    if(r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE){
+    if(e->module_lookup){
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=module-handle api=%s module=%s name_ptr=%08x handle=%08x status=%08x error=%u name_flags=%u header_state=%u lfanew=%08x image_base=%08x image_size=%08x headers=%08x sections=%u export_rva=%08x export_size=%08x section_align=%08x entry_rva=%08x directories=%u tick_ms=%llu",
+            p->pid,e->tid,seq,e->module_lookup==1?"GetModuleHandleA":"LdrGetDllHandle",r.symbol,
+            v[0],v[7],v[1],v[9],v[2],v[3],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],v[10],v[11],
+            (unsigned long long)ms);
+    }else if(r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE){
         w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s id=%u module=%s function=%s args=%x:%08x:%08x:%08x:%08x ecx=%08x edx=%08x result=%08x:%08x error=%u caller=%08x target=%08x known=%u entry_only=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u clock=%u valid=%u prior=%u value=%llu delta=%llu",
             p->pid,e->tid,seq,trace_events[r.event],r.id,r.module,r.symbol,v[4],v[0],v[1],v[2],v[3],v[5],v[6],v[8],v[7],v[9],v[10],v[11],v[12],v[13],
             (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published,clock,valid?1u:0u,prior,(unsigned long long)value,(unsigned long long)elapsed);
@@ -392,7 +398,31 @@ static void trace_checkpoint(struct process *p,struct w32_diagnostic_state *s,co
     trace_ring_free(frozen);
     s->trace_flushing=false;
 }
-static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
+/* Fixed standard fields only; ua_user_read contains unreadable/guarded pages.
+ * States: 0 no handle, 1 unreadable DOS, 2 invalid DOS, 3 unreadable NT,
+ * 4 invalid NT/PE32, 5 readable PE32. Never dereference a caller pointer. */
+static void lookup_header(struct process *p,uint32_t v[22]){
+    uint32_t base=v[7];if(!base)return;
+    uint8_t dos[64],nt[128];v[3]=1;
+    if(base>UINT32_MAX-sizeof(dos)||ua_user_read(p->memory,dos,base,sizeof(dos)))return;
+    v[3]=2;if(dos[0]!='M'||dos[1]!='Z')return;
+    uint32_t off;memcpy(&off,dos+60,4);v[14]=off;v[3]=3;
+    if(off>UINT32_MAX-base||base+off>UINT32_MAX-sizeof(nt)||ua_user_read(p->memory,nt,base+off,120))return;
+    v[3]=4;
+    uint16_t machine,magic,olen,sections;uint32_t signature;
+    memcpy(&signature,nt,4);memcpy(&machine,nt+4,2);memcpy(&sections,nt+6,2);
+    memcpy(&olen,nt+20,2);memcpy(&magic,nt+24,2);
+    if(off<64||signature!=0x4550||machine!=0x14c||magic!=0x10b||olen<96)return;
+    memcpy(&v[15],nt+52,4);memcpy(&v[16],nt+80,4);memcpy(&v[17],nt+84,4);v[18]=sections;
+    memcpy(&v[21],nt+56,4);memcpy(&v[10],nt+40,4);memcpy(&v[11],nt+116,4);
+    if(v[11]){
+        if(olen<104)return;
+        v[3]=3;if(ua_user_read(p->memory,nt+120,base+off+120,8))return;
+        memcpy(&v[19],nt+120,4);memcpy(&v[20],nt+124,4);
+    }
+    v[3]=5;
+}
+static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic *a,unsigned lookup){
     struct process *p=t->process;
     struct w32_diagnostic_state *s=p->w32?p->w32->diagnostics:0;
     a->status=CIUKI_W32_TRACE_OFF;
@@ -409,7 +439,7 @@ static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
     if(s->trace_state!=1)return;
     struct trace_ring *ring=s->trace_ring;
     a->status=CIUKI_W32_TRACE_ON;
-    if((r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE)&&trace_hot_name(r.symbol)){
+    if(!lookup&&(r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE)&&trace_hot_name(r.symbol)){
         if(r.event==CIUKI_W32_TRACE_LEAVE)return;
         for(unsigned n=0;n<ring->hot_count;n++){
             struct trace_hot *h=&ring->hot[n];
@@ -424,8 +454,9 @@ static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
         /* An unexpectedly broad import set keeps ordinary records instead
          * of silently dropping a function when the counter table is full. */
     }
-    struct trace_snapshot e={.r=r,.tid=t->tid,.clock=3};
+    struct trace_snapshot e={.r=r,.tid=t->tid,.clock=3,.module_lookup=lookup};
     uint32_t *v=e.r.value;
+    if(lookup)lookup_header(p,v);
     if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"GetTickCount")){e.clock=0;e.value=v[7];e.valid=1;}
     else if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"winmm.dll")&&!diag_cmp(r.symbol,"timeGetTime")){e.clock=1;e.value=v[7];e.valid=1;}
     else if(r.event==CIUKI_W32_TRACE_LEAVE&&((!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"QueryPerformanceCounter")&&v[7])||
@@ -484,6 +515,7 @@ static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
         }
     }
 }
+static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){trace_record_impl(t,a,0);}
 void w32_trace_trap(struct proc_thread *t,const struct ciuki_w32_exception *e,const struct ciuki_w32_context *c){
     struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
     if(!s||s->trace_state!=1||!t->process->w32->secdrv)return;
@@ -524,6 +556,20 @@ static bool device_values(const char *p,const char *const *names,unsigned count,
         if(n+1<count){if(*p++!=':')return false;}else if(*p)return false;
     }
     return true;
+}
+/* SDK-local grammar over the existing diagnostic transport. Numeric API
+ * results and a sanitized basename only, retained in the ordinary tail. */
+static void module_lookup_record(struct proc_thread *t,const char *reason,const char *name){
+    if(!t->process->w32->secdrv||!diag_token(name)||strlen(name)>=64)return;
+    unsigned api=reason[0]=='a'?1:reason[0]=='l'?2:0;
+    if(!api||reason[1]!=':')return;
+    static const char *const fields[]={"","","","",""};
+    uint32_t v[5];if(!device_values(reason+2,fields,5,v)||v[4]>15)return;
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_LEAVE};
+    memcpy(r.symbol,name,strlen(name)+1);
+    r.value[0]=v[0];r.value[7]=v[1];r.value[1]=v[2];r.value[9]=v[3];r.value[2]=v[4];
+    struct ciuki_w32_diagnostic a={.kind=CIUKI_W32_DIAG_TRACE};memcpy(a.payload,&r,sizeof(r));
+    trace_record_impl(t,&a,api);
 }
 static void device_remember(struct w32_diagnostic_state *s,const struct device_operation *op){
     unsigned k=op->kind-1;
@@ -859,14 +905,16 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
      * traced process; the answer tells the caller whether to keep sending. */
     bool cd_request=!diag_cmp(event,"cdrom-ioctl"),cd_file=!diag_cmp(event,"cdrom-file");
     bool protect=!diag_cmp(event,"protect");
+    bool module_lookup=!diag_cmp(event,"module-handle");
     if(protect){
         a->status=w32_protect_traced(t->process)?CIUKI_W32_DIAG_PROTECT_TRACED:s->configured?CIUKI_W32_DIAG_PROTECT_UNTRACED:0;
         if(a->status!=CIUKI_W32_DIAG_PROTECT_TRACED)return;
     }
-    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!gdi&&!frames&&!protect&&!cd_request&&!cd_file&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!gdi&&!frames&&!protect&&!cd_request&&!cd_file&&!module_lookup&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
+    if(module_lookup){module_lookup_record(t,reason,p+i+8);return;}
     if(demand){
         const char *dll=p+i+8;
         if(!diag_token(dll)||strlen(dll)>=sizeof(module))return;

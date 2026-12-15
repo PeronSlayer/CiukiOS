@@ -105,3 +105,52 @@ findings exactly match the base; there is no added classification debt.
 Exact commands, logs, unrestricted leak/H1 reruns and the next hardware
 capture requirements are recorded in the local report. This evidence does
 not establish a successful original-disc launch or its failure's root cause.
+
+## Round 2: module lookup and mapped headers
+
+The [Microsoft PE specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
+defines the DOS offset, NT signature, PE32 optional header, image/header sizes,
+sections and directories. It does not specify the build-dependent values of
+an unidentified XP DLL. [Wine 10.0 LdrGetDllHandle](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/loader.c)
+and [ReactOS LdrGetDllHandle](https://raw.githubusercontent.com/reactos/reactos/master/dll/ntdll/ldr/ldrapi.c)
+return the loaded image base without increasing its reference count.
+[Microsoft's x86 calling convention](https://learn.microsoft.com/en-us/cpp/cpp/argument-passing-and-naming-conventions?view=msvc-170)
+does not promise preserved ECX/EDX values. Source code from another compiler
+or implementation cannot establish the registers left by an XP binary.
+
+Repository inspection finds that `pe_copy_image` copies SizeOfHeaders bytes
+and `w32_pe_protect` makes header pages readable. `LdrGetDllHandle` returns
+the selected module's mapped image. The old captures record pointer arguments
+but neither their strings nor lookup results. A repeated pointer-like size
+alone does not establish a corrupt header, leaked register or private heap
+layout dependency. Do not fabricate an XP header, alter allocation limits,
+or force volatile registers to a guessed value.
+
+Add protected-process lookup completion records with bounded basename,
+original name pointer, returned handle, status and last error. Retain them
+in the existing observation ring, including after return-gate exhaustion.
+Read only standard PE header fields through checked kernel user access at
+that boundary, with an explicit unreadable/invalid result. No code bytes,
+allocation contents, disc data or protection buffers are collected. Host
+tests compare mapped headers against their source images and the published
+layout, including relocated and builtin-style mappings. This is format and
+diagnostic evidence, not proof of equivalence to an unavailable XP binary.
+
+[Microsoft's GetModuleHandleA contract](https://raw.githubusercontent.com/MicrosoftDocs/sdk-api/docs/sdk-api-src/content/libloaderapi/nf-libloaderapi-getmodulehandlea.md)
+also specifies case-independent matching, NULL for the main image, failure
+as NULL with last error, and exclusion of data-file loads. Tests retain the
+existing lookup behavior; they do not pretend that different DLLs must have
+XP's particular section sizes, export RVAs or preferred bases.
+
+The kernel-backed host inspection also distinguishes the existing two
+relocation paths. The uncached SDK path preserves the preferred ImageBase;
+the image cache writes the relocated base there so the SDK does not apply
+the delta twice (`sections.c`, `w32_image_section_relocate`). All other
+header bytes stay identical, and the synthetic HIGHLOW target receives one
+delta. This is the previously adopted cache convention, not a new change.
+[Wine's mapping-side relocation](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/unix/virtual.c)
+rewrites ImageBase for its dynamic-base mapping, while its ordinary loader
+relocation leaves it intact. That source does not establish that every XP
+collision relocation rewrites the field. The next lookup capture must
+identify the module and its actual/header bases before attributing the
+allocation argument to this distinction. Neither supplied capture does so.

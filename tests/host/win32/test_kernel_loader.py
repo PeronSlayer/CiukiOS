@@ -100,6 +100,23 @@ class KernelLoaderTests(unittest.TestCase):
         print(f"image cache corpus: 137/137 same outcomes; misses={totals['misses']} hits={totals['hits']} "
               f"kernel relocations={totals['relocations']}")
 
+    def test_module_headers_through_kernel_mapping(self):
+        import struct
+        raw=bytearray(fixtures.synthetic({'id':'provider','features':['dll','exports','reloc']}))
+        struct.pack_into('<I',raw,fixtures.O+28,0x10000000)
+        with tempfile.TemporaryDirectory(dir=self.out) as temp:
+            Path(temp,'provider.dll').write_bytes(raw)
+            for cached in ('0','1'):
+                env=dict(self.env);env.pop('W32_MODEL_IMAGE_CACHE',None)
+                if cached=='1':env['W32_MODEL_IMAGE_CACHE']='1'
+                result=subprocess.run([self.program,temp,'module-headers','/provider.dll','/','observe'],
+                    capture_output=True,text=True,env=env,timeout=30)
+                (self.out/('module-headers-'+cached+'.log')).write_text(result.stdout+result.stderr)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS kernel mapped headers:',result.stdout)
+                self.assertIn('KERNEL_MODEL teardown PASS',result.stdout)
+                self.assertEqual('IMAGE_CACHE hits=' in result.stdout,cached=='1')
+
     def test_stub_records_have_process_budget_and_keep_fatal_load_diagnostics(self):
         out=self.command('diagnostics',self.images/'console.exe')
         self.assertEqual(out.count('[win32] stub fixture.dll!FixtureMissing'),1)

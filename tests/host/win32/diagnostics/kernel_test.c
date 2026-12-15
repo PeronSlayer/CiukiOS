@@ -673,9 +673,77 @@ static void gtasd_clock(void){
     }
     g_ticks=saved_ticks;puts("PASS gtasd common PIT clock, 64-bit uptime, retained scalar completions");
 }
+static void gtasd_module_lookup(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);CHECK(!w32_process_init(p));
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
+    strcpy((char *)a.payload,"module-handle check=a:00001234:00400000:00000000:0000007b:00000000 module=provider.dll");
+    w32_diagnostic_record(t,&a);CHECK(!p->w32->diagnostics->trace_ring); /* ordinary process */
+    p->w32->secdrv=true;
+    w32_diagnostic_record(t,&a);CHECK(!p->w32->diagnostics->trace_ring); /* closed window */
+    struct ciuki_w32_diagnostic trace={.header={1,sizeof(trace),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&trace,&r);
+    struct w32_diagnostic_state *s=p->w32->diagnostics;
+    uint8_t header[256]={0};header[0]='M';header[1]='Z';put32(header+60,64);
+    put32(header+64,0x4550);put16(header+68,0x14c);put16(header+70,3);put16(header+84,224);
+    put16(header+88,0x10b);put32(header+104,0x1000);put32(header+116,0x400000);
+    put32(header+120,0x1000);put32(header+144,0x4000);put32(header+148,0x200);
+    put32(header+180,16);put32(header+184,0x2000);put32(header+188,0x180);
+    CHECK(!ua_write(p->memory,0x400000,header,sizeof(header)));
+    uint64_t before=g_ticks;g_ticks=10000;
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    unsigned at=(s->trace_ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
+    struct trace_snapshot *e=&s->trace_ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK];
+    CHECK(e->r.value[3]==5&&e->r.value[15]==0x400000&&e->r.value[16]==0x4000);
+    CHECK(e->r.value[0]==0x1234&&e->r.value[7]==0x400000&&e->r.value[9]==123);
+    /* No re-read at dump: changing the image cannot rewrite past evidence. */
+    put32(header+144,0xdeadbeef);CHECK(!ua_write(p->memory,0x400000,header,sizeof(header)));
+    diagnostic_log[0]=0;trace_emit(p,e);
+    CHECK(strstr(diagnostic_log,"event=module-handle api=GetModuleHandleA module=provider.dll name_ptr=00001234 handle=00400000 status=00000000 error=123"));
+    CHECK(strstr(diagnostic_log,"header_state=5 lfanew=00000040 image_base=00400000 image_size=00004000 headers=00000200 sections=3 export_rva=00002000 export_size=00000180 section_align=00001000 entry_rva=00001000 directories=16"));
+    /* Missing, unreadable, malformed and wrapping headers are observations,
+     * never faults or guessed PE fields. The original memory is unchanged. */
+    for(unsigned mode=0;mode<5;mode++){
+        uint32_t base=mode==0?0:mode==1?0x500000:0x400000;
+        if(mode==2)header[0]=0;
+        if(mode==3){header[0]='M';put32(header+60,0xffffffff);}
+        if(mode==4){put32(header+60,64);put16(header+88,0x20b);}
+        CHECK(!ua_write(p->memory,0x400000,header,sizeof(header)));
+        snprintf((char *)a.payload,sizeof(a.payload),"module-handle check=l:00005678:%08x:00000000:0000007b:00000000 module=provider.dll",base);
+        diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+        at=(s->trace_ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
+        e=&s->trace_ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK];
+        CHECK(e->r.value[3]==mode);
+    }
+    for(unsigned guard=0;guard<2;guard++){
+        uint32_t protection=guard?W32_PAGE_READONLY|W32_PAGE_GUARD:W32_PAGE_NOACCESS;
+        struct ciuki_w32_vm q=request(0x400000,4096,0,protection);CHECK(!w32_vm_protect(p->memory,&q));
+        w32_diagnostic_record(t,&a);
+        at=(s->trace_ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
+        e=&s->trace_ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK];CHECK(e->r.value[3]==1);
+        q=request(0x400000,4096,0,W32_PAGE_READONLY);CHECK(!w32_vm_protect(p->memory,&q)&&q.old_protect==protection);
+    }
+    unsigned count=s->trace_count;
+    const char *bad[]={"x:1:0:0:0:0","a:1:0:0:0:10","a:1:0:0:0","a:1:0:0:0:0:1","a:100000000:0:0:0:0"};
+    for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++){
+        snprintf((char *)a.payload,sizeof(a.payload),"module-handle check=%s module=provider.dll",bad[i]);
+        w32_diagnostic_record(t,&a);CHECK(s->trace_count==count);
+    }
+    /* Late completions remain after a full ring and old protect budget. */
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll",.symbol="VirtualProtect"};
+    memcpy(trace.payload,&r,sizeof(r));
+    for(unsigned i=0;i<CIUKI_W32_TRACE_LIMIT+1;i++)w32_diagnostic_record(t,&trace);
+    for(unsigned i=0;i<300;i++)w32_protect_note(t,false,"IsDebuggerPresent","result-0");
+    strcpy((char *)a.payload,"module-handle check=l:00005678:00000000:c0000135:0000007b:00000000 module=missing.dll");
+    w32_diagnostic_record(t,&a);diagnostic_log[0]=0;trace_checkpoint(p,s,"nonzero-exit");
+    CHECK(strstr(diagnostic_log,"api=LdrGetDllHandle module=missing.dll name_ptr=00005678 handle=00000000 status=c0000135 error=123"));
+    trace_flush(p,s,"end");count=s->trace_count;w32_diagnostic_record(t,&a);CHECK(s->trace_count==count);
+    destroy_win32(p);diagnostic_log[0]=0;g_ticks=before;
+    puts("PASS gtasd module names, actual results, checked mapped headers, bounded late history");
+}
 int main(int argc,char **argv){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
     if(argc==2&&!strcmp(argv[1],"gtasd")){gtasd_clock();return 0;}
+    if(argc==2&&!strcmp(argv[1],"gtasd-modules")){gtasd_module_lookup();return 0;}
     if(argc==2&&!strcmp(argv[1],"r28")){r28_control_history();return 0;}
     if(argc==2&&!strcmp(argv[1],"r27")){r27_device_history();return 0;}
     if(argc==2&&!strcmp(argv[1],"r23-saturated")){r23_saturation(0);return 0;}
@@ -687,7 +755,7 @@ int main(int argc,char **argv){
         if(!strcmp(argv[1],"cd-records"))cd_ioctl_numeric_records();
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
-        gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

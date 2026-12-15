@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
 #include "trace_checkpoint.h"
+#include "../ntdll/module_trace.h"
 HANDLE W32API k32_load_w(const WCHAR *name, HANDLE file, DWORD flags) {
   if (!name || file || flags & ~0xbu) {
     SetLastError(87);
@@ -56,9 +57,13 @@ HANDLE W32API k32_module_w(const WCHAR *name) {
 }
 HANDLE W32API GetModuleHandleA(const char *name) {
   WCHAR w[260];
-  if (name && !MultiByteToWideChar(1252, 0, name, -1, w, 260))
+  if (name && !MultiByteToWideChar(1252, 0, name, -1, w, 260)) {
+    w32_module_trace(1, 0, K32_PTR(name), 0, GetLastError(), 2);
     return 0;
-  return k32_module_w(name ? w : 0);
+  }
+  HANDLE result = k32_module_w(name ? w : 0);
+  w32_module_trace(1, name, K32_PTR(name), result, result ? 0 : GetLastError(), name ? 0 : 1);
+  return result;
 }
 void *W32API GetProcAddress(HANDLE h, const char *name) {
   if (!name) {

@@ -8,6 +8,22 @@ import unittest
 ROOT=Path(__file__).resolve().parents[3]
 
 class ProtectTraceTests(unittest.TestCase):
+    def test_module_lookup_and_mapped_headers(self):
+        import struct
+        from scripts.win32 import fixtures
+        from tests.host.win32.adapter import build
+        from tests.host.win32.test_prologue_share import build_core
+        out=ROOT/'build/host/win32/module-lookup';out.mkdir(parents=True,exist_ok=True)
+        provider=bytearray(fixtures.synthetic({'id':'provider','features':['exports','dll','reloc']}))
+        struct.pack_into('<I',provider,fixtures.O+28,0x70000000)
+        (out/'provider.dll').write_bytes(provider)
+        program=build.build_model(out/'model',ROOT/'tests/host/win32/module_lookup_test.c')
+        dlls=build_core(out/'store')
+        result=subprocess.run([program,out,*dlls.values()],capture_output=True,text=True,env=os.environ,timeout=60)
+        (out/'headers.log').write_text(result.stdout+result.stderr)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS module lookup:',result.stdout)
+
     def test_checkpoint_api_boundary(self):
         out=ROOT/'build/host/win32/protect-trace';out.mkdir(parents=True,exist_ok=True)
         binary=out/'checkpoint'
@@ -19,7 +35,8 @@ class ProtectTraceTests(unittest.TestCase):
             *[str(ROOT/p) for p in ('sdk/win32/kernel32/core.c','sdk/win32/kernel32/modules.c',
                 'sdk/win32/kernel32/process.c','sdk/win32/kernel32/unicode.c','sdk/win32/kernel32/wide.c',
                 'sdk/win32/kernel32/text.c','sdk/win32/services/bytes.c')],'-o',str(binary)],check=True)
-        for case in ('unload','create-a','create-w','exit','heap-ok','heap-fail'):
+        for case in ('unload','create-a','create-w','exit','heap-ok','heap-fail',
+                     'module-ok','module-null','module-miss','module-long','module-escaped','module-invalid'):
             with self.subTest(case=case):
                 result=subprocess.run([binary,case],capture_output=True,text=True,env=os.environ,timeout=60)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
