@@ -165,7 +165,9 @@ class DesktopTests(unittest.TestCase):
                 batches = case["actions"][0]["batches"]
                 keys = [e["data"] for b in batches for e in b["events"] if e["type"] == "key"]
                 self.assertEqual([(k["key"]["data"], k["down"]) for k in keys],
-                                 [("f12", True), ("f12", False), ("a", True), ("a", False)])
+                                 [("f12", True), ("f12", False), ("meta_l", True), ("r", True),
+                                  ("r", False), ("meta_l", False)] +
+                                 [(key, down) for key in ("d", "e", "m", "o", "ret", "a") for down in (True, False)])
                 predicate = next(p for p in case["expected"]["predicates"] if p.get("where", {}).get("stage") == "after")
                 self.assertEqual(predicate["fields"]["keys"], {"eq": 4})
         finally:
@@ -611,7 +613,10 @@ class DesktopTests(unittest.TestCase):
     def test_stfiles_pointer_preparation(self):
         self.test_shell_launcher(pointer_only=True)
 
-    def test_shell_launcher(self, pointer_only=False):
+    def test_areatest_launcher(self):
+        self.test_shell_launcher(areatest_only=True)
+
+    def test_shell_launcher(self, pointer_only=False, areatest_only=False):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="desktop-launch-", dir=parent) as temp:
@@ -662,13 +667,18 @@ class DesktopTests(unittest.TestCase):
                                 "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                                 "-c", str(launcher_source), "-o", str(target)], check=True, env=env)
             sources = [launcher_object if p == launcher_source else p for p in sources]
-            if pointer_only:
+            if pointer_only or areatest_only:
                 subprocess.run([*compile_command, *(str(p) for p in sources), "-o", str(binary)],
                                check=True, env=env)
-                result = subprocess.run([str(binary), "--areatest-shots"], env=env,
+                result = subprocess.run([str(binary), "--areatest-launch" if areatest_only else "--areatest-shots"], env=env,
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("PASS fx-u13stfiles production pointer preparation:", result.stdout)
+                if areatest_only:
+                    for record in ("PASS atfix areatest launch", "PASS fx-areafix1 console programs",
+                                   "PASS fx-areafix-life2 Close on exit", "PASS fx-isoclean gfxdemo:"):
+                        self.assertIn(record, result.stdout)
+                else:
+                    self.assertIn("PASS fx-u13stfiles production pointer preparation:", result.stdout)
                 print(result.stdout, end="")
                 return
             broker_inputs = [broker_object if p == launcher_object else p for p in sources]
@@ -1137,7 +1147,7 @@ class DesktopTests(unittest.TestCase):
         sources, directories, metadata = image.desktop_payloads()
         licenses = image.desktop_license_payloads()
         accessories = {f"/Programs/{n}" for n in ("calc", "charmap", "clipbrd", "clock", "help", "mixer", "viewer")}
-        expected_paths = {"/System/Win32/shell-launch", "/Programs/desktop", "/System/tests/demo", "/Programs/dosbox", "/Programs/files", "/Programs/tasks",
+        expected_paths = {"/System/Win32/shell-launch", "/Programs/desktop", "/System/tests/demo", "/System/tests/gfxdemo", "/Programs/dosbox", "/Programs/files", "/Programs/tasks",
                                         "/Programs/terminal", "/Programs/ciuknote", "/Programs/ciukide", "/Programs/control", "/Programs/regedit", "/Programs/diskmgmt", "/Programs/paint", "/Programs/calc", "/Programs/charmap", "/Programs/clock", "/Programs/help", "/Programs/mixer", "/Programs/viewer", "/Programs/mplayer", "/Programs/music", "/Programs/mines", "/Programs/solitaire", "/Programs/freecell", "/Programs/hearts", "/Programs/serial", "/Programs/dcc", "/Programs/hwreport", "/Programs/clipbrd", "/Programs/logview", "/Programs/printers", "/System/printspool", "/Programs/msconfig", "/Programs/recorder", "/Programs/resmeter", "/Programs/scandisk", "/Programs/schedtask", "/Programs/sysinfo", "/Programs/sysmon", "/Programs/wordpad",
                                         "/Programs/mail", "/Programs/telnet",  # fx-bc-net7
                                         "/Programs/welcome", "/Programs/update",  # fx-bc-ux1: Welcome to CiukiOS and CiukiOS Update (catalog.h)
@@ -1369,7 +1379,7 @@ class AppCaseReplayTests(unittest.TestCase):
         cls.suite = json.loads((ROOT / "tests/suites/f2-desktop.json").read_text())
         cls.suite["cases"] += json.loads((ROOT / "tests/suites/f1-usb.json").read_text())["cases"]
         # The image's /Programs, as the desktop scans it (the menu lists it without the desktop itself).
-        cls.programs = sorted({"demo", "libc_smoke", "sectest"} | set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', (ROOT / "scripts/build_image.py").read_text())))
+        cls.programs = sorted({"demo", "gfxdemo", "libc_smoke", "sectest"} | set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', (ROOT / "scripts/build_image.py").read_text())))
 
     @classmethod
     def tearDownClass(cls):

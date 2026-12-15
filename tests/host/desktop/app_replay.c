@@ -871,10 +871,7 @@ struct dirent *rp_readdir(DIR *dir)
 int rp_closedir(DIR *dir) { free(dir); return 0; }
 static int in_bin(const char *path)
 {
-    if (!strncmp(path,"/System/tests/",14)) {
-        const char *name=path+14;
-        return !strcmp(name,"demo") || !strcmp(name,"libc_smoke") || !strcmp(name,"sectest");
-    }
+    if (desk_test_program_name(path)) return 1;
     if (strncmp(path, "/Programs/", sizeof("/Programs/") - 1)) return 0;
     char name[80], list[520]; snprintf(name, sizeof(name), ",%s,", path + sizeof("/Programs/") - 1); snprintf(list, sizeof(list), ",%s,", bin_list);
     return strstr(list, name) != NULL;

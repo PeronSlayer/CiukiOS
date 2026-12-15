@@ -79,7 +79,7 @@ PUBLIC_HEADER = ROOT / "src/kernel/include/ciuki/update_key.h"
 MAGIC = b"CUP1"
 HEADER = struct.Struct("<4sIII")
 # The mandatory baseline, exactly scripts/build_image.py SFC_INCLUDE.
-INCLUDE = ("/system/tests/demo", "/system/tests/libc_smoke", "/system/tests/sectest", "/programs/", "/system/vmm.elf", "/system/fatresz", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
+INCLUDE = ("/system/tests/demo", "/system/tests/gfxdemo", "/system/tests/libc_smoke", "/system/tests/sectest", "/programs/", "/system/vmm.elf", "/system/fatresz", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
            "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
            "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe",
            "/windows/dialer.exe", "/system/services/", "/windows/command/", "/system/locale/", "/system/dos/bases/",

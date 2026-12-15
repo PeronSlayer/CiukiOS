@@ -13,9 +13,10 @@ and the native layout bundled inventory. The shell scans `/Programs` for launch
 records; its menu groups seed shortcuts. Add/Remove Programs scans application
 and shortcut roots, not `/System/tests`.
 
-Decision: remove unused `hello` and `gfxdemo` from installed payload maps;
-retain `demo` (f2-desktop crash-isolation), `libc_smoke` (f2-runtime libc-smoke)
-and `sectest` (sec-users and acc-t23) in `/System/tests`. Keep their bare launch
+Decision (Round 2 supersedes the original gfxdemo removal): remove unused
+`hello` from installed payload maps; retain `gfxdemo` for the installed area
+self-test checks `gfx.gl_fullscreen` and `gfx.gl_window`, and retain `demo`
+(f2-desktop crash-isolation), `libc_smoke` (f2-runtime libc-smoke) and `sectest` (sec-users and acc-t23) in `/System/tests`. Keep their bare launch
 names in the shell's internal inventory, with hidden categories and no shortcut
 group. Explicit system paths remain usable by the kernel probes. Area Self-Test,
 Hardware Report, Log Viewer and Direct Cable Connection are user diagnostics or
@@ -32,3 +33,12 @@ ISO-runner/profile evidence paths were recorded explicitly in
 were not changed. Final host verification passed the staging/CD, menu/icon,
 security runner, terminal, visibility and native layout checks. The report names
 the sandbox leak-check limit and the optional broad Properties pin mismatch.
+
+Round 2 corrects the five Run-dialog input batches to the runner's allowed
+100 ms maximum, validates every case of both edited suites before guest use,
+and checks the installed area self-test manifest. Host launcher contracts
+distinguish removed `hello`, the hidden `libc_smoke` probe and visible console
+applications. The hidden `gfxdemo` keeps its graphical channel, original bare
+name and benchmark arguments; image/app maps, SFC/update baselines and the CD
+fixture cover its system location. The generated Hardware Report log schema
+was refreshed from the sources. No public ABI or SDK header changed.

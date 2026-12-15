@@ -9,6 +9,7 @@
 #include <string.h>
 struct desk_catalog_entry { const char *name, *label, *tango; int takes_file; const char *extensions; };
 static const struct desk_catalog_entry desk_catalog[] = {
+    {"gfxdemo", "Graphics Demo", "tango-graphics-demo", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"hwreport", "Hardware Report", "tango-hardware-report", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"scandisk", "ScanDisk", "tango-scandisk", 1, ""},
     {"msconfig", "System Configuration", "tango-system-configuration", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */

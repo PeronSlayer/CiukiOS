@@ -1142,8 +1142,10 @@ static void test_media_shell(void)
 }
 static void test_graphics_menu(void)
 {
-    setup(1024,768); strcpy(d.programs[0].name,"calc"); d.program_count=1; desk_shell_enable(&d);
-    assert(desk_program_graphical("calc") && !desk_program_graphical("gfxdemo"));
+    setup(1024,768); strcpy(d.programs[0].name,"calc");
+    strcpy(d.programs[1].name,"gfxdemo"); strcpy(d.programs[1].path,"/System/tests/gfxdemo");
+    d.program_count=2; desk_shell_enable(&d);
+    assert(desk_program_graphical("calc") && desk_program_graphical("gfxdemo"));
     assert(!strcmp(desk_program_category("calc"),"accessories"));
     assert(!strcmp(desk_program_icon_name("calc"),"accessories-calculator"));
     desk_menu_open(&d,SH_MENU_ACCESSORIES,4,32); int graphics=0,calculator=0;
@@ -1152,7 +1154,7 @@ static void test_graphics_menu(void)
         calculator+=!strcmp(d.sh.menus[0].items[i].label,"Calculator");
     }
     assert(!graphics && calculator==1);
-    cleanup(); puts("PASS Accessories keeps Calculator without the removed Graphics Demo");
+    cleanup(); puts("PASS Accessories keeps Calculator with the installed Graphics Demo hidden");
 }
 static unsigned graphics_samples;
 static int graphics_snapshot(int display,uint32_t generation,struct ciuki_accel_info *out)
@@ -1296,6 +1298,9 @@ static void test_menu(void)
     assert(!strcmp(desk_test_program_path("SECTEST"),"/System/tests/sectest"));
     assert(!strcmp(desk_test_program_name("/SYSTEM/TESTS/SECTEST"),"sectest"));
     assert(!desk_test_program_name("/Programs/sectest"));
+    assert(!strcmp(desk_test_program_path("GFXDEMO"),"/System/tests/gfxdemo"));
+    assert(!strcmp(desk_test_program_name("/SYSTEM/TESTS/GFXDEMO"),"gfxdemo"));
+    assert(!desk_test_program_name("/Programs/gfxdemo"));
     assert(!desk_program_add(&d,"demo",elf,sizeof(elf)));
     char longest[64]; memset(longest,'z',sizeof(longest)-1); longest[sizeof(longest)-1]=0;
     assert(desk_program_add(&d,longest,elf,sizeof(elf)));

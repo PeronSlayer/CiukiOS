@@ -816,7 +816,8 @@
             ]
           ]
         ]
-      }
+      },
+      {"action": "retain", "folders": ["SYSTEM"], "reason": "fx-isoclean Round 2: the installed graphics area self-tests launch gfxdemo by its preserved bare name under protected System/tests; no user application placement or shortcut.", "hits": [["c394092212a3187e4d5cd014df9e911db35b83dd079197c2e9389dda61eab9d0", [9]]]}
     ],
     "apps/hwreport/report_destination.h": [
       {
@@ -10724,7 +10725,7 @@
          ["421b1b1a182a7ca34a5153a6dfdc903ab567db725321c7221ef8508ba4a80772", [9232]],
          ["63499eea730b0cb98b8ce1bee35a5c56a2821afe7cfd26355859a84b3694f14c", [978]],
          ["80dca4ffe9eb449d79d1537fb4f2f222c87faee54861ad524e0b0cd9f80a42ed", [955]],
-         ["83b8abe3c4e09dee281feae7708593f10d25df03e740bdda04c1220e0cf5e68f", [542]],
+         ["1d282f83d2e4a808ce74f61bda4611a32461b8731531dcbbb549e76542048b07", [541]],
          ["88c24ece4f219c3cbcd28571544dcd97636a6f569b800a95b81195b7b844bf54", [9198]],
          ["8c15dfca9ff98fbc879f68b8f83776c69a10acadec10ec7501f076485c404796", [1923]],
          ["933cadc10f8e706476d73a500635e9eaa6e2db5440aa67301be9713978710390", [1656]],
@@ -21440,13 +21441,13 @@
             ]
           ],
           [
-            "a835a6475987567737e33513afd9e9380050768a78603d1f193fb1c5fb35277c",
+            "825bdc81402ef8289b0aee925b93d7e871947c963aec7dff822970970434cb2e",
             [
               40
             ]
           ],
           [
-            "b853c48848a09e536089c6858f32a72c09ec8f2c2114f532e8f5ac72315a2da1",
+            "ad696a9b5909e71456c61a73bcfb94a05e189b92f2bfb6544fc30f772f6a90c3",
             [
               651
             ]
@@ -22018,7 +22019,7 @@
             ]
           ],
           [
-            "2da240a1b8956a1d5f5a358858fbca1c86096308fc170f1293e8df61d1e74975",
+            "93fe9ebddffaf22ea0efcb46511117774d64ada95bdf5c15576b892fc35f3a0a",
             [
               82
             ]
@@ -22686,7 +22687,7 @@
          ["3ea6a116c2639e832039a6463e01ee266729091f808a97f2d7db7082b758a0f5", [92]],
          ["411c29052f61a1e8d84738ae7aeb15cd765ada41ba7d37858c8847c248b4777b", [574]],
          ["418f4db896a2bfaf467b0a55409cc8871649ecc8b78b8bc50973e3f96aad1943", [323]],
-         ["44d41c199be06e27e72461269101a482fcbe4323875d958d15a2e1fffcbe0004", [111]],
+         ["e898b2b11eac5d3cf679f93bc4ee8e34578a6245fefd17c7dfa5a6fc03ebeaf1", [124]],
          ["48a5474d3b21dc9ff0ef8e8342897365010f1c2ea580c369c0050889c4d0212c", [291]],
          ["4a05e9838b7cbd6bee033735766ed2a85afa065053c06cc49a6253243697d31c", [293]],
          ["4d2fcf0aa8fae02360a50434753807cffc5ad9d7dfdf466ba0e6b10c8ffc2af5", [784]],
@@ -22788,7 +22789,8 @@
             ]
           ]
         ]
-      }
+      },
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "fx-isoclean Round 2: synthetic CD fixtures cover installed diagnostic helpers as mandatory system payloads, outside optional Programs components.", "hits": [["12f9e2a803e4bde9b99c5c940f0af1000ce9c27738aecb13d8dab83f950b5d1b", [81]], ["c5a6509b9e1fc888b15c250f3cd505b664c57d223ad4c78c5faba3fc9c655e4d", [486]]]}
     ],
     "scripts/test/cdaudio_fixtures.py": [
       {"action": "reference", "folders": ["SYSTEM"],

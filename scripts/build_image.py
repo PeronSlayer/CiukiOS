@@ -37,7 +37,7 @@ ATTEMPT_STORE_SECTORS = 2
 MODULES_DIR = "/system/Modules"
 # G14 System File Checker baseline (docs/design/startup-recovery.md 2.6):
 # system payloads only; mutable and regenerated data stays out.
-SFC_INCLUDE = ("/system/tests/demo", "/system/tests/libc_smoke", "/system/tests/sectest", "/programs/", "/system/vmm.elf", "/system/fatresz", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
+SFC_INCLUDE = ("/system/tests/demo", "/system/tests/gfxdemo", "/system/tests/libc_smoke", "/system/tests/sectest", "/programs/", "/system/vmm.elf", "/system/fatresz", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
                "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
                "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe", "/windows/dialer.exe",
                "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
@@ -648,7 +648,7 @@ def desktop_payloads():
     spec.loader.exec_module(desktop_build)
     desktop = desktop_build.validate_payloads()
     sources = {"/System/Win32/shell-launch": DESKTOP / "shell-launch",
-               "/Programs/desktop": DESKTOP / "desktop", "/System/tests/demo": DESKTOP / "demo", "/Programs/dosbox": DESKTOP / "dosbox",
+               "/Programs/desktop": DESKTOP / "desktop", "/System/tests/demo": DESKTOP / "demo", "/System/tests/gfxdemo": DESKTOP / "gfxdemo", "/Programs/dosbox": DESKTOP / "dosbox",
                "/Programs/files": DESKTOP / "files", "/Programs/tasks": DESKTOP / "tasks", "/Programs/ciuknote": DESKTOP / "ciuknote",
                "/Programs/regedit": DESKTOP / "regedit",
                "/Programs/hwreport": DESKTOP / "hwreport",

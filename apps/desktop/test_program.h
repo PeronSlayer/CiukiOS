@@ -6,6 +6,7 @@
 #include <strings.h>
 static inline const char *desk_test_program_path(const char *name)
 {
+    if (!strcasecmp(name,"gfxdemo")) return "/System/tests/gfxdemo";
     if (!strcasecmp(name,"demo")) return "/System/tests/demo";
     if (!strcasecmp(name,"libc_smoke")) return "/System/tests/libc_smoke";
     if (!strcasecmp(name,"sectest")) return "/System/tests/sectest";

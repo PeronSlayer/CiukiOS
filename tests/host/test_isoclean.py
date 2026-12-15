@@ -2,12 +2,13 @@
 import ast
 import importlib.util
 import json
+import sys
 from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-HELPERS = ('demo', 'libc_smoke', 'sectest')
-REMOVED = ('hello', 'gfxdemo')
+HELPERS = ('demo', 'gfxdemo', 'libc_smoke', 'sectest')
+REMOVED = ('hello',)
 
 
 def load(name):
@@ -37,6 +38,30 @@ class IsoCleanTests(unittest.TestCase):
         cd = (ROOT / 'config/cd-components.json').read_text()
         for name in HELPERS + REMOVED:
             self.assertNotIn('"/Programs/' + name + '"', cd)
+
+    def test_edited_suites_pass_runner_validation(self):
+        sys.path.insert(0, str(ROOT / 'scripts/test'))
+        try:
+            import run as runner
+            for suite in ('f1-usb', 'f2-desktop'):
+                cases = runner.load_suite(suite)['cases']
+                self.assertTrue(cases)
+                for case in cases:
+                    with self.subTest(suite=suite, case=case['id']):
+                        runner.Actions(case.get('actions', []))
+        finally:
+            sys.path.remove(str(ROOT / 'scripts/test'))
+
+    def test_area_graphics_checks_use_installed_helpers(self):
+        sys.path.insert(0, str(ROOT / 'scripts/test'))
+        try:
+            import area_selftest
+            manifest = area_selftest.parse_manifest(area_selftest.MANIFEST.read_text())
+            for name in ('gfx.gl_fullscreen', 'gfx.gl_window'):
+                self.assertEqual(manifest.checks[name].program, 'gfxdemo')
+                self.assertIn(manifest.checks[name].program, HELPERS)
+        finally:
+            sys.path.remove(str(ROOT / 'scripts/test'))
 
     def test_hidden_demo_input_keeps_the_probe_completion_contract(self):
         expected = {'desktop-shell-qemu-t23', 'desktop-shell-qemu-e500',

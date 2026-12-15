@@ -78,6 +78,8 @@ def fake_kernel():
 PAYLOAD = {
     "/system/VMM.ELF": fake_kernel(),
     "/system/BOOT.CFG": b"safe=0 serial=1\n",
+    **{"/System/tests/" + name: b"installed helper fixture\n"
+       for name in ("demo", "gfxdemo", "libc_smoke", "sectest")},
     "/Programs/tcc": bytes((i * 7 + 3) & 255 for i in range(70000)),
     "/Programs/netsurf": b"netsurf placeholder\n" * 100,
     "/Programs/hwreport": b"\x7fELF placeholder hwreport program for the host fixture\n",
@@ -119,7 +121,7 @@ PAYLOAD["/system/SETUP.LST"] = _components.catalogue(
     json.loads(cd.COMPONENTS.read_text()),
     [{"path": p, "sha256": hashlib.sha256(d).hexdigest(), "size": len(d)} for p, d in sorted(PAYLOAD.items())])[0]
 DIRECTORIES = ["/Documents", "/Documents/Desktop", "/Games", "/Program Files", "/Program Files/Common Files",
-               "/Programs", "/System", "/System/Win32", "/System/licenses", "/System/dos", "/System/sdk",
+               "/Programs", "/System", "/System/tests", "/System/Win32", "/System/licenses", "/System/dos", "/System/sdk",
                "/System/sdk/include", "/WINDOWS", "/WINDOWS/FONTS", "/WINDOWS/SYSTEM", "/System/SoundFonts", "/System/Security", "/System/Services"]
 PROVISIONING = {"kind": "ready", "origin": 1, "seed": "/System/Security/provision.seed", "state": "/System/Security/bootstrap.state"}
 CD_PAYLOAD = {p: d for p, d in PAYLOAD.items() if not p.casefold().startswith("/system/security/")}  # what Setup media carry
@@ -480,6 +482,8 @@ class EligibilityTests(unittest.TestCase):
     def test_every_fixture_path_has_a_row(self):
         assignment, present, required = cd.eligibility(self.config, self.paths, self.games)
         self.assertEqual(assignment["/Programs/netsurf"], "netsurf")
+        for name in ("demo", "gfxdemo", "libc_smoke", "sectest"):
+            self.assertEqual(assignment["/System/tests/" + name], "system")
         self.assertEqual(assignment["/system/licenses/WINE-LICENSE"], "windows")
         self.assertEqual(assignment["/system/licenses/wolf3d-shareware-VENDOR.DOC"], "wolf3d")
         self.assertEqual(assignment["/system/licenses/war2-demo-VENDOR.TXT"], "war2-demo")

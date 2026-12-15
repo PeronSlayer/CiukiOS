@@ -603,6 +603,11 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
         if (expect_help_arg) assert(argv[at] && !strcmp(argv[at++],expect_help_arg));
         assert(!argv[at]);
         help_spawns++;
+    } else if (!strcmp(path,"/System/tests/gfxdemo")) {
+        assert(!strcmp(argv[0],"gfxdemo") && !strcmp(argv[1],"--channel-fd=3") && count==1);
+        assert(!strcmp(argv[2],"--benchmark"));
+        if (!strcmp(argv[3],"5")) assert(!strcmp(argv[4],"--fullscreen") && !argv[5]);
+        else assert(!strcmp(argv[3],"3") && !argv[4]);
     } else if (!strcmp(path,"/Programs/hello")) assert(!strcmp(argv[0],"hello") && !argv[1] && count==1);
     else if (!strcmp(path,"/Programs/music")) assert(!strcmp(argv[0],"music") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     else if (!strcmp(path,"/Programs/mplayer")) {
@@ -1487,7 +1492,7 @@ __attribute__((noinline)) static void test_menu_icons(void)
 {
     static struct desktop d;
     uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
-    static const char *const bin[]={"calc","charmap","ciukide","ciuknote","clock","control","demo","dosbox","files","help",
+    static const char *const bin[]={"calc","charmap","ciukide","ciuknote","clock","control","demo","gfxdemo","dosbox","files","help",
                                     "libc_smoke","lua","mixer","netsurf","tasks","tcc","viewer","newtool","sectest"};
     fake_reset(); desk_init(&d,&fake_ops,1024,768); desk_shell_enable(&d);
     for (unsigned i=0;i<sizeof(bin)/sizeof(bin[0]);i++) desk_program_add(&d,bin[i],elf,sizeof(elf));
@@ -1500,6 +1505,7 @@ __attribute__((noinline)) static void test_menu_icons(void)
         d.sh.menu_owner=0; desk_menu_open(&d,kinds[k],0,0);
         const struct sh_menu *m=&d.sh.menus[0];
         assert(item_at(m,"Security Test")<0 && item_at(m,"sectest")<0);
+        assert(item_at(m,"Graphics Demo")<0 && item_at(m,"gfxdemo")<0);
         assert(m->icon==(kinds[k]==SH_MENU_START && !d.sh.cfg.start_small ? 32 : 16));
         for (int a=0;a<m->count;a++) for (int b=a+1;b<m->count;b++) {
             const struct sh_item *x=&m->items[a], *y=&m->items[b];

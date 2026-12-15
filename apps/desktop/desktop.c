@@ -603,7 +603,7 @@ static int scan_inventory(struct desk_program *programs,unsigned *count)
     closedir(dir);
     /* Keep suite helpers launchable without putting them in the user's
      * Programs directory. Only these explicit installed names are admitted. */
-    static const char *const helpers[]={"demo","libc_smoke","sectest"};
+    static const char *const helpers[]={"demo","gfxdemo","libc_smoke","sectest"};
     for (unsigned k=0;k<sizeof(helpers)/sizeof(*helpers);k++) {
         FILE *file=fopen(desk_test_program_path(helpers[k]),"rb");
         if (!file) continue;

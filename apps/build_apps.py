@@ -29,7 +29,7 @@ def validate_payloads():
     for name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "paint", "terminal", "hwreport", "resmeter", "schedtask", "sysinfo", "sysmon", "netshare"):
         files["/Programs/" + name] = {"source": "build/apps/desktop/" + name,
                                "sha256": desktop["files"][name], "elf": desktop["elf"][name]}
-    for name in ("demo", "sectest"):
+    for name in ("demo", "gfxdemo", "sectest"):
         files["/System/tests/" + name] = {"source": "build/apps/desktop/" + name,
             "sha256": desktop["files"][name], "elf": desktop["elf"][name]}
     source = "build/tools/ciuki-sdk/tests/libc_smoke.elf"

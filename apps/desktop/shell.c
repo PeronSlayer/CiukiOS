@@ -444,6 +444,7 @@ static const struct program_info programs[] = {
     {"netsurf", "NetSurf", "internet-web-browser", "programs", NULL, ""},
     {"tasks", N_("Task Manager"), "tango-task-manager", "programs", NULL, NULL},
     {"dosbox", "DOS Box", "tango-dos-prompt", "programs", NULL, ""}, /* l10n-ignore */
+    {"gfxdemo", N_("Graphics Demo"), "tango-graphics-demo", "hidden", NULL, NULL},
     {"demo", "Ciuki Demo", "tango-input-demo", "hidden", NULL, NULL},   /* the keyboard/mouse input demo */ /* l10n-ignore */
     {"lua", "Lua", "weather-clear-night", "programs", NULL, "Developer"}, /* l10n-ignore */
     {"printers", N_("Printers"), "printer", "programs", NULL, NULL},
@@ -537,8 +538,8 @@ static const char *desk_disk_tool_icon(unsigned k)
 const char *desk_program_start_group(const char *name)
 { const struct program_info *p = program_find(name); return p ? p->group : "Developer"; } /* l10n-ignore: folder path */
 /* fx-areafix1 (LIFE): a bundled /Programs program the Start menu lists that
- * opens no desktop window of its own (Lua, Hello, Tiny C Compiler, libc smoke
- * test). Windows 98 starts a console program in a console window (an MS-DOS
+ * opens no desktop window of its own (Lua and Tiny C Compiler). Windows 98
+ * starts a console program in a console window (an MS-DOS
  * program's window closes at its end only with "Close on exit", Resource Kit
  * ch. 25, wrkc25_3.htm); CiukiOS starts it in the Terminal (task_launch).
  * Hidden system helpers (the self-test driver, Setup's helpers), the bundled

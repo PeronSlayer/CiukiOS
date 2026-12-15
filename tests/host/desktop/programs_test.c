@@ -88,6 +88,7 @@ int main(int argc,char **argv)
     file("/Programs/UserNative","\177ELF",4);file("/Programs/control","\177ELF",4);file("/Programs/hwreport","\177ELF",4);
     file("/System/tests/sectest","\177ELF",4);
     file("/System/tests/demo","\177ELF",4);
+    file("/System/tests/gfxdemo","\177ELF",4);
     file("/System/tests/libc_smoke","\177ELF",4);
     struct desk_uninstall_entry limited[4];
     assert(cp_program_list(&store,limited,4)==4 && limited[0].inventory_more);
@@ -99,6 +100,7 @@ int main(int argc,char **argv)
     for(int j=0;j<n;j++) {
         assert(strcasecmp(entries[j].name,"sectest"));
         assert(strcasecmp(entries[j].name,"demo"));
+        assert(strcasecmp(entries[j].name,"gfxdemo"));
         assert(strcasecmp(entries[j].name,"libc_smoke"));
     }
     assert(exists("/System/tests/sectest"));
