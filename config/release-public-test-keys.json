@@ -75,6 +75,13 @@
     },
     {
       "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:001248,src:001210,op:int16,pos:13,val:+1024.ico",
+      "member_sha256": "b2f7948fa91094eafa3292c8e5732bd51ddde3dbedd81f5cd92fb54ce54583c0",
+      "size": 2850,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, public ICO test input; matches LZMA-alone header, invalid compressed data"
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
       "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:001393,src:000702+000504,op:splice,rep:16,+cov.ico",
       "member_sha256": "105a5103e9a3c435a8450210861a223caa870ccda8b117c06a689c81d62839a5",
       "size": 20,

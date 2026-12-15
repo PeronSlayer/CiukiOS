@@ -645,8 +645,8 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
         config = json.loads((root / release.PUBLIC_TEST_KEYS).read_text())
         rows = config["compressed_fixtures"]
         path = root / "build/downloads/netsurf/netsurf-all-3.11.tar.gz"
-        self.assertEqual(len(rows), 10)
-        self.assertEqual(len({r["member"] for r in rows}), 10)
+        self.assertEqual(len(rows), 11)
+        self.assertEqual(len({r["member"] for r in rows}), 11)
         pin = json.loads((root / "config/netsurf.json").read_text())["archive"]["sha256"]
         self.assertEqual({r["archive_sha256"] for r in rows}, {pin})
         if not path.is_file():
@@ -663,7 +663,7 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
         audit = release.PayloadAudit(root, [], set())
         audit.file(path, "SOURCES/NETSURF.TGZ", self.root, scan=False)
         self.assertEqual(audit.findings, [])
-        self.assertEqual(len(audit.allowlist_hits), 10)
+        self.assertEqual(len(audit.allowlist_hits), 11)
         self.assertEqual({r["member"] for r in audit.allowlist_hits}, {r["member"] for r in rows})
 
 
