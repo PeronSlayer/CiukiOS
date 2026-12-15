@@ -32,6 +32,7 @@ import sys
 import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_archive
+import source_closure
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -234,7 +235,7 @@ def git(*args):
     return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True).stdout
 
 
-def source_tree_archive(config, output, epoch):
+def source_tree_archive(config, output, epoch, required_archives=None):
     """Deterministic tar.xz of the tracked files of the listed paths, as they are
     in the working tree that built the binaries (sorted, fixed dates/modes)."""
     include = config["source_tree"]["include"]
@@ -249,6 +250,11 @@ def source_tree_archive(config, output, epoch):
         require(mode in (b"100644", b"100755"), f"unsupported tracked mode {mode.decode()} for {path}")
         entries.append((path, mode == b"100755"))
     require(entries, "empty source tree")
+    closure = source_closure.repository_check(ROOT, config, selected={p for p, _ in entries})
+    require(not closure["findings"], "corresponding-source closure failed:\n" + "\n".join(closure["findings"]))
+    if required_archives is not None:
+        missing = {n for row in closure["build_archives"] for n in row["archives"]} - set(required_archives)
+        require(not missing, "build-input archives absent from CD components: " + ", ".join(sorted(missing)))
     source_archive.write(output, (("ciukios/" + path, (ROOT / path).read_bytes(), executable)
                                  for path, executable in sorted(entries)), epoch)
     return len(entries)
@@ -269,7 +275,7 @@ def build_archives(config, required, directory, epoch, image_dir=None, manifest=
         spec = config["archives"][name]
         target = directory / name
         if spec["kind"] == "source-tree":
-            files = source_tree_archive(config, target, epoch)
+            files = source_tree_archive(config, target, epoch, required)
             records[name] = {"kind": "source-tree", "files": files}
         elif spec["kind"] == "pinned":
             source = ROOT / spec["file"]

@@ -36,6 +36,38 @@ Every beta download group carries its own `SHA256SUMS`. Check the file you
 downloaded before you use it, for example `sha256sum -c SHA256SUMS` on Linux
 or `certutil -hashfile <file> SHA256` on Windows.
 
+Public releases also carry `SHA256SUMS.asc`, an OpenPGP detached signature.
+Download both files from the same edition. Obtain the owner's public release
+key and compare its full fingerprint with the fingerprint published through
+a trusted CiukiOS channel before importing it.
+
+The configured release-key fingerprint is
+`3ED811E6B0F7A9A8629F05F95228562F1CA9E303`; confirm it through that trusted
+channel when obtaining the public key.
+
+On Linux, with GnuPG installed:
+
+```bash
+gpg --import ciukios-release-key.asc
+gpg --fingerprint 3ED811E6B0F7A9A8629F05F95228562F1CA9E303
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+Require a good signature from that fingerprint, then an `OK` checksum for
+every downloaded file. Missing downloads can be ignored; failed checks cannot.
+On Windows, install [Gpg4win](https://www.gpg4win.org/), open PowerShell in
+the download folder and run the same three `gpg` commands. Then run
+`Get-FileHash .\ciukios-1.0.0-beta.1-base-setup.iso -Algorithm SHA256`
+(substitute your downloaded filename) and compare the complete hash with
+that file's line in the verified `SHA256SUMS`.
+
+For checksum-only verification, use the `sha256sum` command above on Linux
+or `certutil -hashfile <downloaded-file> SHA256` on Windows and compare the
+result with `SHA256SUMS`. A matching checksum detects changed bytes; it
+does not authenticate the publisher without a trusted signature. Candidate
+dry runs have no real signature and are not public releases.
+
 | File (name ends with) | What it is | Use it for |
 | --- | --- | --- |
 | `-base-setup.iso` | Setup CD (El Torito, hard-disk emulation) | Installing on a PC from a CD; the CD also offers Rescue |
@@ -149,7 +181,8 @@ needs an administrator account.
 ## Send the logs
 
 Open the [Report a problem page][report-destination] on ciukios.com and
-upload **CIUKILOG.ZIP** through its form, with a description of the problem.
+upload **CIUKILOG.ZIP** through its form, by hand, with a description of the problem.
+The report page is linked above for use from another computer too.
 The file can be up to 32 MB; the page answers with a report code. You can
 use another computer with Internet access if the upload failed or the send
 box was cleared. Automatic upload happens only from the open collection

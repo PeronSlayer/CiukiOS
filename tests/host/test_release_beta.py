@@ -65,7 +65,8 @@ class CandidateDryRunTests(unittest.TestCase):
         for name, value in (("command", transport),
                             ("git_bytes", lambda root, commit, name: self.blobs_now[name]),
                             ("source_files", lambda *args: deepcopy(self.source_files)),
-                            ("tracked_imports", lambda *args: list(self.imports))):
+                            ("tracked_imports", lambda *args: list(self.imports)),
+                            ("verify_source_closure", lambda *args: {"required_files": len(self.source_files), "findings": []})):
             mock = patch.object(release, name, value)
             mock.start()
             self.addCleanup(mock.stop)
@@ -97,11 +98,16 @@ class CandidateDryRunTests(unittest.TestCase):
         printed = self.dry_run(manifest_out=target)
         self.assertFalse(self.network)
         self.assertFalse((self.root / "build/releases").exists())
+
         self.assertIn("candidate: owner approval still required", printed)
         self.assertIn("publication commands: refused", printed)
         manifest = json.loads(target.read_text())
         self.assertTrue(manifest["mode"].startswith("candidate"))
         self.assertEqual(manifest["findings"], [])
+        self.assertTrue(manifest["release_gates"]["ready"])
+        self.assertEqual(manifest["release_gates"]["hashes"], release.release_gates.identity(
+            self.disk["image_sha256"], self.cd["iso"]["sha256"], stable.COMMIT))
+        self.assertEqual(manifest["signing"], {"key_id": "B" * 40, "configured": True})
         self.assertEqual(manifest["inputs"]["base_image"]["sha256"], self.disk["image_sha256"])
         self.assertEqual(manifest["inputs"]["games_image"]["sha256"], self.games["image_sha256"])
         rows = {r["artifact"]: r for r in manifest["artifacts"]}
@@ -118,14 +124,24 @@ class CandidateDryRunTests(unittest.TestCase):
         readme = hashlib.sha256(self.blobs[release.TESTER_README]).hexdigest()
         for edition in groups:
             self.assertEqual(rows[f"{stem}-{edition}-TESTERS.md"]["sha256"], readme)
-            self.assertIsNone(rows[f"{stem}-{edition}-NOTES.md"]["sha256"])   # needs the approval record
+            self.assertRegex(rows[f"{stem}-{edition}-NOTES.md"]["sha256"], r"^[0-9a-f]{64}$")
             sources = {m["name"] for m in rows[f"{stem}-{edition}-sources.zip"]["members"]}
             self.assertEqual(sources, {"SOURCES/CIUKIOS.TXZ", "SOURCES/WINE100.TXZ"})
         qemu = {m["name"]: m for m in rows[stem + "-vm-qemu.zip"]["members"]}
-        self.assertIsNone(qemu["ciukios.qcow2"]["sha256"])
+        self.assertRegex(qemu["ciukios.qcow2"]["sha256"], r"^[0-9a-f]{64}$")
         self.assertEqual(qemu["run-qemu.sh"]["sha256"], hashlib.sha256(release.qemu_launchers()[0].encode()).hexdigest())
         self.assertEqual({r["status"] for r in manifest["corresponding_source"]}, {"ok"})
         self.assertFalse(list((self.root / "build/codex").glob("stable-audit-*")))
+
+    def test_test_key_allowlist_comes_from_built_revision(self):
+        # This built fixture has no exceptions. A newer local configuration
+        # must neither grant an exception nor affect its source audit.
+        path = self.root / release.PUBLIC_TEST_KEYS
+        path.write_text("invalid newer working-tree allowlist")
+        self.addCleanup(path.unlink)
+        info = self.audit()
+        self.assertEqual(info["findings"], [])
+        self.assertEqual(info["public_test_key_hits"], [])
 
     def test_candidate_never_publishes_and_cli_needs_both_hashes(self):
         with self.assertRaisesRegex(release.Refusal, "owner's approval"):
@@ -147,6 +163,32 @@ class CandidateDryRunTests(unittest.TestCase):
         with self.assertRaisesRegex(release.Refusal, "build/releases"):
             self.dry_run(manifest_out=self.root / "build/releases/manifest.json")
 
+    def test_blocked_gates_and_missing_key_still_preview_all_editions(self):
+        target = self.root / "build/codex/blocked-manifest.json"
+        config = self.root / "config/release-signing.json"
+        original = config.read_bytes()
+        self.addCleanup(config.write_bytes, original)
+        stable.write_json(config, {"schema_version": 1, "key_id": None})
+        inventory = deepcopy(stable.FIXTURE_GATES)
+        inventory["gates"][0]["id"] = "not-yet-run"
+        self.blobs_now[release.release_gates.INVENTORY] = json.dumps(inventory).encode()
+        with patch.object(release.release_signing, "sign", wraps=release.release_signing.sign) as sign:
+            printed = self.dry_run(manifest_out=target)
+        manifest = json.loads(target.read_text())
+        self.assertIn("NOT RUN", printed)
+        self.assertFalse(manifest["release_gates"]["ready"])
+        self.assertEqual(manifest["signing"], {"key_id": None, "configured": False})
+        self.assertEqual(manifest["selected_editions"], ["base", "games", "vm"])
+        self.assertEqual(manifest["findings"], [])
+        self.assertTrue(manifest["source_closure"])
+        self.assertTrue(manifest["prepared_files"])
+        self.assertTrue(manifest["signature_steps"])
+        self.assertTrue(all(s["status"] == "planned" for s in manifest["signature_steps"]))
+        self.assertTrue(all(c.kwargs == {"keyring_directory": release.release_signing.keyring_directory(self.root)}
+                            and c.args[1:3] == (None, True) for c in sign.call_args_list))
+        self.assertFalse(self.network)
+        self.assertFalse((self.root / "build/releases").exists())
+
     def test_conversions_fill_vm_member_hashes(self):
         target = self.root / "build/codex/relbeta-converted.json"
         self.dry_run(manifest_out=target, conversions=True)
@@ -158,6 +200,40 @@ class CandidateDryRunTests(unittest.TestCase):
             self.assertRegex(members[member]["sha256"], r"^[0-9a-f]{64}$", suffix)
         self.assertIn("ciukios.ovf", {m["name"] for m in rows[stem + "-vm-appliance.ova"]["members"]})
         self.assertFalse(list((self.root / "build/codex").glob("stable-audit-*")))
+
+    def test_selected_previews_work_without_games_output_but_publication_requires_all(self):
+        image = self.root / "build/games-edition/ciukios.img"
+        hidden = image.with_suffix(".fixture-hidden")
+        image.rename(hidden)
+        try:
+            with self.assertRaisesRegex(release.Refusal, "Games edition needs"):
+                self.dry_run()
+            for editions in (("base",), ("vm",), ("base", "vm")):
+                target = self.root / "build/codex/partial.json"
+                self.dry_run(editions=editions, manifest_out=target)
+                manifest = json.loads(target.read_text())
+                self.assertEqual(set(manifest["selected_editions"]), set(editions))
+                self.assertEqual(manifest["required_publication_editions"], ["base", "games", "vm"])
+                self.assertIsNone(manifest["inputs"]["games_image"])
+                self.assertTrue(all(s["status"] == "planned" for s in manifest["signature_steps"]))
+                self.assertFalse(any(f["name"].endswith(".asc") for f in manifest["prepared_files"]))
+        finally:
+            hidden.rename(image)
+        with self.assertRaisesRegex(release.Refusal, "publication requires all three"):
+            release.release(self.root, VERSION, self.disk["image_sha256"], False, editions=("base",))
+
+    def test_games_preview_alone(self):
+        target = self.root / "build/codex/games-only.json"
+        self.dry_run(editions=("games",), manifest_out=target)
+        manifest = json.loads(target.read_text())
+        self.assertEqual(manifest["selected_editions"], ["games"])
+        self.assertEqual({row["edition"] for row in manifest["artifacts"]}, {"games"})
+
+    def test_discovered_archive_must_actually_be_carried_on_the_cd(self):
+        closure = {"findings": [], "build_archives": [{"archives": ["MISSING.TGZ"]}]}
+        with patch.object(release, "verify_source_closure", return_value=closure):
+            with self.assertRaisesRegex(release.Refusal, "build-input archives absent from release sources"):
+                self.audit()
 
     def test_corresponding_source_and_notice_findings(self):
         cases = {
@@ -287,7 +363,7 @@ class PrivateDataScanTests(unittest.TestCase):
         self.assertEqual(sha, hashlib.sha256(data).hexdigest())
         self.assertEqual(kinds, {"private key"})
 
-    def test_nested_archives_label_and_source_exemption(self):
+    def test_nested_archives_label_and_source_key_guard(self):
         archive = self.work / "inner.zip"
         with zipfile.ZipFile(archive, "w") as stream:
             stream.writestr("keys/id_rsa", b"-----BEGIN RSA PRIVATE KEY-----\nMIIB\n" + b"z" * 64,
@@ -296,9 +372,10 @@ class PrivateDataScanTests(unittest.TestCase):
         audit.file(archive, "Programs/app/BUNDLE.ZIP", self.work)
         self.assertEqual(audit.findings, ["private key in installed file: Programs/app/BUNDLE.ZIP:keys/id_rsa",
                                           "private key file name: Programs/app/BUNDLE.ZIP:keys/id_rsa"])
-        # Upstream source archives are public: their test keys are not findings.
+        # Source text is exempt from host-path/log checks, never private blocks.
         sources = release.PayloadAudit(self.work, [], set())
-        sources.file(archive, "SOURCES/UPSTREAM.ZIP", self.work, scan=False)
+        with self.assertRaisesRegex(release.Refusal, "private key in source archive"):
+            sources.file(archive, "SOURCES/UPSTREAM.ZIP", self.work, scan=False)
         self.assertEqual(sources.findings, [])
         self.assertEqual(sources.installed, set())
 

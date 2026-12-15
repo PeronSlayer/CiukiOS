@@ -30,10 +30,25 @@ import release_stable as release
 from games_edition_fixture import installed_fixture
 
 
+
+def fake_sign(sums, key, dry_run=False, *, keyring_directory):
+    if not dry_run:
+        if not key:
+            raise ValueError("unsigned release checksums")
+        Path(str(sums) + ".asc").write_text("FIXTURE signature " + release.digest(sums))
+    return {"input": Path(sums).name, "status": "planned" if dry_run else "signed"}
+
+
+def fake_verify(sums, key, *, keyring_directory):
+    if not key or Path(str(sums) + ".asc").read_text() != "FIXTURE signature " + release.digest(sums):
+        raise ValueError("unsigned or altered release checksums")
+
+
 COMMIT = "a" * 40
 # fx-relbeta: the built commit's corresponding-source inventory for the fixture
 # media (one vendored import, the pinned Wine archive) and its third_party/ tree.
 FIXTURE_IMPORTS = ["wine"]
+CACHE_NOTICE = b"Original synthetic package distribution terms\n"
 FIXTURE_GATES = {"schema_version": 1, "gates": [{
     "id": "fixture-host", "kind": "host suite", "command": "fixture host check",
     "bindings": ["source_commit"], "required": True}]}
@@ -86,6 +101,10 @@ def fixture(root, stage="stable"):
     image = directory / "ciukios.img"
     with image.open("wb") as stream, volume.open("rb") as source_stream:
         mbr = bytearray(512)
+        # A BIOS entry stub keeps this FAT fixture distinct from a complete
+        # empty LZMA stream header (all-zero boot code is ambiguous). Round 13
+        # deliberately refuses trailing garbage after identified LZMA streams.
+        mbr[:3] = b"\xeb\x3c\x90"
         struct.pack_into("<B3sB3sII", mbr, 446, 0x80, b"\0" * 3, 0x0C, b"\0" * 3,
                          2048, volume.stat().st_size // 512)
         mbr[510:] = b"\x55\xaa"
@@ -126,7 +145,15 @@ def fixture(root, stage="stable"):
              release.RELEASE_SOURCES: json.dumps(FIXTURE_INVENTORY).encode(),
              release.release_gates.INVENTORY: json.dumps(FIXTURE_GATES).encode(),
              release.TESTER_README: (ROOT / release.TESTER_README).read_bytes()}
-    installed_fixture(root, 20)
+    write_json(root / "config/release-signing.json", {"schema_version": 1, "key_id": "B" * 40})
+    _, pins = installed_fixture(root, 20)
+    # Exercise cache-only original terms through staging, release audit and packaging.
+    archive = root / "build/downloads/dos-titles/fixture.zip"
+    with zipfile.ZipFile(archive, "w") as stream:
+        stream.writestr("LICENSE.TXT", CACHE_NOTICE)
+    pins[0].update(archive=archive.name, size=archive.stat().st_size, sha256=release.digest(archive))
+    pins[0]["licence"]["sha256"] = hashlib.sha256(CACHE_NOTICE).hexdigest()
+    write_json(root / release.build_games_edition.PINS, {"schema_version": 1, "titles": pins})
     for name in (release.build_games_edition.CATALOG, release.build_games_edition.PINS):
         blobs[name] = (root / name).read_bytes()
     source_files = {}
@@ -151,7 +178,9 @@ def fixture(root, stage="stable"):
           "build": {"version": disk["version"], "version_full": disk["version_full"], "git_revision": COMMIT, "git_dirty": False,
                     "source_revision": COMMIT, "source_matches_build": True,
                     "disk_image_sha256": disk["image_sha256"]},
-          "iso": {"sha256": release.digest(iso), "bytes": iso.stat().st_size},
+          "iso": {"sha256": release.digest(iso), "bytes": iso.stat().st_size,
+                  "limit_bytes": release.build_cd.CD_LIMIT_SECTORS * 2048,
+                  "headroom_bytes": release.build_cd.CD_LIMIT_SECTORS * 2048 - iso.stat().st_size},
           "iso_tree": [row(p, p.relative_to(tree).as_posix()) for p in tree.rglob("*") if p.is_file()],
           "boot_image": {"iso_path": "CIUKBOOT.IMG", "files": deepcopy(disk["payloads"])},
           "archives": {p.name: row(p) for p in (tree / "SOURCES").iterdir()},
@@ -303,8 +332,13 @@ class StableReleaseTests(unittest.TestCase):
         for name, value in (("command", transport),
                             ("git_bytes", lambda root, commit, name: self.blobs[name]),
                             ("source_files", lambda *args: deepcopy(self.source_files)),
-                            ("tracked_imports", lambda *args: list(FIXTURE_IMPORTS))):
+                            ("tracked_imports", lambda *args: list(FIXTURE_IMPORTS)),
+                            ("verify_source_closure", lambda *args: {"required_files": len(self.source_files), "findings": []})):
             mock = patch.object(release, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        for name, value in (("sign", fake_sign), ("verify", fake_verify)):
+            mock = patch.object(release.release_signing, name, value)
             mock.start()
             self.addCleanup(mock.stop)
         self.reset_metadata()
@@ -383,11 +417,15 @@ class StableReleaseTests(unittest.TestCase):
             with image.open("r+b") as stream: stream.truncate(original_size)
 
     def test_real_audit(self):
+        self.assertTrue(all(row["status"] == "available" for row in
+                            release.build_games_edition.public_input_status(self.root)))
         with tempfile.TemporaryDirectory(dir=self.root) as temporary:
-            tree, sources, notices = release.audit_inputs(self.info(), Path(temporary))
+            info = self.info()
+            tree, sources, notices = release.audit_inputs(info, Path(temporary))
             self.assertTrue((tree / "CIUKBOOT.IMG").is_file())
             self.assertEqual({p.name for p in sources}, {"CIUKIOS.TXZ", "WINE100.TXZ"})
             self.assertEqual(len(notices), 3)
+            self.assertIn(CACHE_NOTICE, [p.read_bytes() for p in info["games_notices"]])
 
     def test_games_approval_commit_and_missing_pin_refused(self):
         for key, value, message in (("git_revision", "f" * 40, "source commit"),
@@ -418,12 +456,12 @@ class StableReleaseTests(unittest.TestCase):
                     with self.assertRaises((ValueError, release.Refusal)):
                         release.audit_inputs(current, Path(temporary))
 
-    def test_dry_run_is_offline_and_does_not_package(self):
-        with io.StringIO() as output, redirect_stdout(output), patch.object(release, "package") as package:
+    def test_dry_run_packages_temporarily_and_is_offline(self):
+        with io.StringIO() as output, redirect_stdout(output), patch.object(release, "package", wraps=release.package) as package:
             destination = release.release(self.root, "1.0.0", self.disk["image_sha256"], True)
             printed = output.getvalue()
         self.assertFalse(self.network)
-        package.assert_not_called()
+        package.assert_called_once()
         self.assertFalse(destination.exists())
         self.assertFalse((self.root / "build/releases").exists())
         self.assertIn("v1.0.0", printed)
@@ -434,12 +472,56 @@ class StableReleaseTests(unittest.TestCase):
         self.assertIn("--target " + COMMIT, printed)
         self.assertFalse(list((self.root / "build/codex").glob("stable-audit-*")))
 
+    def test_unsigned_publication_is_refused_before_network(self):
+        path = self.root / "config/release-signing.json"
+        original = path.read_bytes()
+        try:
+            write_json(path, {"schema_version": 1, "key_id": None})
+            with patch.object(release, "release_tags") as tags, patch.object(release, "package") as package, \
+                    patch.object(release, "audit_inputs") as audit, \
+                    self.assertRaisesRegex(release.Refusal, "unsigned publication"):
+                release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
+            tags.assert_not_called()
+            package.assert_not_called()
+            audit.assert_not_called()
+            self.assertFalse(self.network)
+        finally:
+            path.write_bytes(original)
+
+    def test_blocked_gates_refuse_signed_publication_before_preparation(self):
+        inventory = deepcopy(FIXTURE_GATES)
+        inventory["gates"][0]["id"] = "not-yet-run"
+        original = self.blobs[release.release_gates.INVENTORY]
+        self.addCleanup(self.blobs.__setitem__, release.release_gates.INVENTORY, original)
+        self.blobs[release.release_gates.INVENTORY] = json.dumps(inventory).encode()
+        with patch.object(release, "release_tags") as tags, patch.object(release, "package") as package, \
+                patch.object(release, "audit_inputs") as audit, \
+                patch.object(release.release_signing, "sign") as sign, redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(release.Refusal, "release gates blocked.*not-yet-run"):
+            release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
+        tags.assert_not_called()
+        package.assert_not_called()
+        audit.assert_not_called()
+        sign.assert_not_called()
+        self.assertFalse(self.network)
+        self.assertFalse((self.root / "build/releases").exists())
+
     def test_package_every_conversion_checksums_and_publication(self):
         previous = self.root / "build/releases/v0.9.2"
         previous.mkdir(parents=True)
         (previous / "old").write_text("previous release")
-        with io.StringIO() as output, redirect_stdout(output):
+        config = self.root / "config/release-signing.json"
+        config.write_text(json.dumps({"schema_version": 1, "key_id": "B" * 40,
+                                      "keyring_directory": "isolated-test-keyring"}))
+        with io.StringIO() as output, redirect_stdout(output), \
+             patch.object(release.release_signing, "sign", wraps=fake_sign) as sign, \
+             patch.object(release.release_signing, "verify", wraps=fake_verify) as verify:
             destination = release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
+        self.assertEqual(sign.call_count, 7)  # Prefix, global, edition checksum files.
+        self.assertEqual(verify.call_count, 14)  # All seven, before and after staging.
+        for call in (*sign.call_args_list, *verify.call_args_list):
+            self.assertEqual(call.kwargs["keyring_directory"], self.root / "isolated-test-keyring")
+        self.assertFalse((self.root / "isolated-test-keyring").exists())
         self.assertEqual(destination.name, "v1.0.0")
         self.assertFalse(previous.exists())
         self.assertEqual({p.name for p in destination.iterdir()}, set(release.artifacts({"version": "1.0.0"})) | {"base", "games", "vm"})
@@ -833,6 +915,14 @@ class StableReleaseTests(unittest.TestCase):
 
 
 class SmallReleaseTests(unittest.TestCase):
+    def test_cd_size_budget_requires_limit_and_consistent_headroom(self):
+        row = {"iso": {"bytes": 4096, "limit_bytes": 8192, "headroom_bytes": 4096}}
+        self.assertEqual(release.cd_size(row)["headroom_sectors"], 2)
+        for change in ({"limit_bytes": None}, {"limit_bytes": 8193}, {"headroom_bytes": 0},
+                       {"bytes": 16384, "headroom_bytes": -8192}):
+            with self.subTest(change=change), self.assertRaises(release.Refusal):
+                release.cd_size({"iso": dict(row["iso"], **change)})
+
     def test_actual_git_source_oracle(self):
         # Read-only Git query against an existing tracked file, no fixture commits.
         commit = release.command("git", "rev-parse", "HEAD", root=ROOT)

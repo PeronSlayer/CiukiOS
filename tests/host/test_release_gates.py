@@ -258,7 +258,8 @@ class GateTests(unittest.TestCase):
 
     def test_release_refuses_before_transport_or_packaging_and_dry_run_reports(self):
         info = {"root": self.root, "sha256": self.hashes["disk_sha256"],
-                "cd": {"iso": {"sha256": self.hashes["iso_sha256"]}}, "commit": self.hashes["source_commit"]}
+                "cd": {"iso": {"sha256": self.hashes["iso_sha256"]}}, "commit": self.hashes["source_commit"],
+                "signing_key": "B" * 40}
         def oracle(root, commit, path):
             self.assertEqual(commit, self.hashes["source_commit"])
             return self.data if path == gates.INVENTORY else gates.read_json(root / path)

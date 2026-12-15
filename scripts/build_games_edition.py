@@ -130,8 +130,8 @@ def notice_pins(title, pin, read_json):
     return rows
 
 
-def archive_notice(root, stage, title, pin, row, read_json):
-    """Original terms can differ from the installer's calibrated copy. Keep both pins."""
+def notice_archive(root, title, pin, row):
+    """Use the same pinned, unlinked archive for preflight and notice extraction."""
     name = pin.get("archive", "")
     require(re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", name) is not None, "archive basename")
     candidates = [root / "third_party/games" / (title["id"] + "-shareware") / name]
@@ -141,8 +141,15 @@ def archive_notice(root, stage, title, pin, row, read_json):
     if pin.get("package"):
         require(re.fullmatch(r"[a-z0-9-]+", pin["package"]) is not None, "package directory")
         candidates.insert(0, root / "third_party/games" / pin["package"] / name)
+    candidates.append(root / "build/downloads/dos-titles" / name)
     source = next((p for p in candidates if p.is_file()), candidates[0])
-    checked_file(root, source, pin["sha256"], pin.get("size"))
+    return checked_file(root, source, pin["sha256"], pin.get("size"))
+
+
+def archive_notice(root, stage, title, pin, row, read_json):
+    """Original terms can differ from the installer's calibrated copy. Keep both pins."""
+    source = notice_archive(root, title, pin, row)
+    directory = row.get("directory")
     data = source.read_bytes()
     outer = build_games_disk.zip_members(data)
     collections = [outer]
@@ -166,14 +173,60 @@ def archive_notice(root, stage, title, pin, row, read_json):
     return output
 
 
-def checked_file(root, path, sha, size=None):
+def checked_file(root, path, sha, size=None, *, optional=False):
+    """Optional regular-file pins may miss; linked/escaped paths always fail."""
     root = root.resolve()
     require(path.resolve().is_relative_to(root) and
             not any(p.is_symlink() for p in (path, *path.parents) if p.is_relative_to(root)),
             f"linked or escaped input: {path.name}")
-    require(path.is_file() and digest(path) == sha and (size is None or path.stat().st_size == size),
+    valid = path.is_file() and digest(path) == sha and (size is None or path.stat().st_size == size)
+    if optional and not valid:
+        return None
+    require(valid,
             f"missing or changed pin: {path.name}")
     return path
+
+
+def standalone_notice(root, tree, row):
+    """Identical checked candidates and precedence for preflight and staging."""
+    candidates = [tree / row["name"]]
+    if row.get("directory"):
+        candidates.append(root / row["directory"] / row["name"])
+    for path in candidates:
+        source = checked_file(root, path, row["sha256"], optional=True)
+        if source is not None:
+            return source
+    return None
+
+
+def public_input_status(root=ROOT, *, expected_count=20):
+    """Read-only preflight: enumerate every missing/changed public installation.
+
+    This does not install games, stage files, build a disk or fetch archives.
+    The build/release audits still check original terms and archive members.
+    """
+    root = Path(root).resolve()
+    read_json = lambda name: json.loads((root / name).read_text())
+    titles = validate_catalogue(read_json(CATALOG), read_json(PINS), expected_count)
+    result = []
+    for title, pin in titles:
+        tree = root / title["installed"]["directory"]
+        findings = []
+        for row in title["installed"]["files"]:
+            path = tree / row["path"]
+            try:
+                checked_file(root, path, row["sha256"], row["size"])
+            except ValueError:
+                findings.append(path.relative_to(root).as_posix())
+        for row in notice_pins(title, pin, read_json):
+            try:
+                if standalone_notice(root, tree, row) is None:
+                    notice_archive(root, title, pin, row)
+            except ValueError:
+                findings.append("original notice " + row["name"] + "; provide pinned " + pin["archive"])
+        result.append({"title": title["id"], "installed_directory": title["installed"]["directory"],
+                       "missing_or_changed": findings, "status": "available" if not findings else "missing inputs"})
+    return result
 
 
 def payloads(stage, root=ROOT, *, expected_count=20):
@@ -193,10 +246,7 @@ def payloads(stage, root=ROOT, *, expected_count=20):
             for row in title["installed"]["files"]:
                 sources[install_path(title, row["path"])] = checked_file(root, tree / row["path"], row["sha256"], row["size"])
             for row in notice_pins(title, pin, read_json):
-                candidates = [tree / row["name"]]
-                if row.get("directory"):
-                    candidates.append(root / row["directory"] / row["name"])
-                source = next((p for p in candidates if p.is_file() and digest(p) == row["sha256"]), None)
+                source = standalone_notice(root, tree, row)
                 if source is None:
                     source = archive_notice(root, stage, title, pin, row, read_json)
                 checked_file(root, source, row["sha256"])
@@ -416,7 +466,13 @@ def build(root=ROOT):
 
 
 def main():
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-inputs", action="store_true", help="read-only public-input preflight; never builds an image")
+    args = parser.parse_args()
+    if args.check_inputs:
+        rows = public_input_status()
+        print(json.dumps({"edition": "games", "titles": rows}, indent=2))
+        raise SystemExit(any(row["missing_or_changed"] for row in rows))
     try:
         build()
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:

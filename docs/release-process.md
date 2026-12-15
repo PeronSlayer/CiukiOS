@@ -64,6 +64,523 @@ qualification; host conversions do not establish boot or driver compatibility.
 
 ## Procedure
 
+### Source closure and signing (fx-isopkg)
+
+[GPLv2 section 3](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
+requires the corresponding modules, interfaces and compilation/installation
+scripts. The same text was checked in the
+[Linux v6.12 upstream licence](https://raw.githubusercontent.com/torvalds/linux/v6.12/LICENSES/preferred/GPL-2.0).
+[GPLv3 section 1](https://www.gnu.org/licenses/gpl-3.0.en.html), also checked in
+[GCC 14.2's upstream licence](https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING3),
+includes the scripts controlling generation, installation and execution.
+The GNU website was unavailable during this implementation's research; the
+upstream copies supplied the licence text. The implementation decision is to
+carry original conversion inputs and build-consumed test sources alongside
+the recipes and pinned upstream archives, rather than relying on agreement
+between an incomplete inclusion list and its own archive verifier.
+
+`scripts/source_closure.py` independently derives a conservative file set from
+the canonical Make targets, Python path expressions, aliases, finite literal
+loops, directory/glob frontiers, local imports, referenced shell recipes and
+JSON catalogues. Conversion entry points cover the splash photograph, exact
+approved portrait, Tango archive and upstream fonts even when their converted
+outputs are checked in. Catalogues cover font and locale data. The check never
+executes a recipe. It uses tracked filenames and current recipe bytes for CD
+creation, and Git blobs from the built commit for release verification. Both
+entry points fail if a required file is absent from the source archive or a
+private/local-only member is selected. It does not derive requirements from
+`source_tree.include`, `cd-components` or the release inventory itself.
+
+Shell/Make paths rooted at `$TASK_ROOT`, `${TASK_ROOT}`, `$ROOT`, `${ROOT}`
+or `$(ROOT)` are interpreted relative to the repository, so the canonical
+`scripts/build_sdk.sh` wrapper leads to `sdk/build_sdk.py`. Literal JSON
+subscripts, aliases and zero-argument pin helpers resolve filenames from
+referenced catalogues through the same revision reader. For example,
+FreeType's `record["archive"]` resolves from `config/sdk-pins.json`;
+removing `FTYPE.TXZ` from the packaging configuration must fail independently
+of any literal Makefile path. Packaging inventories cannot supply these values.
+
+NASM `%include` dependencies are followed recursively, including cycles,
+relative to the including file, the repository build working directory and
+the conservative union of `-I`/`-i` paths derived from build commands. This
+follows NASM's [include search options](https://www.nasm.us/doc/nasm02.html#section-2.1.18)
+and [include directive](https://www.nasm.us/doc/nasm05.html#section-5.9.1).
+Generated includes have no tracked member to package; their generating recipe
+remains required. The real `ciukldr.asm` → `disk.inc` → `convert.inc` chain
+and `memory.inc` are regression fixtures independent of broad `src/` inclusion.
+As with Python paths, macro-generated include names need explicit scanner
+coverage when introduced; this is a conservative static check.
+
+Directory frontiers deliberately include more than the minimal input set
+(notably host probes and optional public source imports). This is a static
+recipe audit, not a syscall trace or proof about arbitrary Python execution;
+changes introducing new path construction idioms need scanner fixtures and
+review. Existing pinned/produced archive, imported-source, notice, installed
+byte and private-payload audits still apply. Data-only imports remain governed
+by those media audits: original game archives never enter CIUKIOS.TXZ, preserving
+the original game-member and DMFAQ exclusions. Their provenance/catalogues,
+installed public bytes and exact notices remain checked separately.
+
+Downloaded archive paths discovered in recipes and their pin catalogues must
+also resolve to a configured pinned source archive or an explicit existing
+data/reference/host-tool disposition. The discovered pinned archives must
+actually be present in the CD component set and release sources, not merely
+declared in JSON. This exposed the omitted Lua test-suite input: `LUA548T.TGZ`
+now carries the pinned `lua-5.4.8-tests.tar.gz`. Lua's
+[upstream test-suite page](https://www.lua.org/tests/) publishes the matching
+SHA-256 and explicitly applies its [MIT licence](https://www.lua.org/license.html)
+to the suite. Kenney's download cache is the same archive already vendored
+under `assets/sounds/kenney-interface/`; the pending MinGW archive in the
+toolchain research record is not a selected input. These dispositions do not
+remove any existing source or notice obligation.
+
+Run the check before building, and on the final integrated commit:
+
+```bash
+nice -n 19 python3 scripts/source_closure.py
+nice -n 19 python3 scripts/source_closure.py --commit HEAD
+nice -n 19 python3 scripts/build_games_edition.py --check-inputs
+```
+
+The last command is a read-only preflight of all twenty Games installations,
+listing missing/changed pinned paths and unavailable original notices; it
+downloads nothing and builds no image. A missing Games build is reported
+explicitly. A candidate may preview `--edition base --edition vm` (or any
+individual edition). Publication still requires Base, Games and VM together;
+an edition that cannot be assembled from public inputs requires an owner
+decision through the lead, not a policy change in the packager.
+
+Original Games notices can also come from the pinned archives in
+`build/downloads/dos-titles/`, the cache populated by
+`scripts/test/dos_games.py fetch`. Preflight and notice staging share archive
+lookup and enforce the same SHA-256, pinned size and refusal of symlinks in any
+path component.
+Standalone installed/provenance notices use the same `checked_file()` path
+guard in preflight and staging, before hashing. Missing or changed regular
+files can fall back to an archive; a linked or escaped candidate is refused
+even if its bytes match a notice pin or a valid archive is also available.
+Existing package/provenance archive locations retain priority; the cache is
+the final candidate. Notice extraction still checks the exact original member
+hash, and release auditing checks that notice on the Games disk against the
+built revision's catalogue. Run preflight on the integration tree with a real
+download directory: lane worktree cache symlinks are deliberately refused.
+
+`config/release-signing.json` selects the owner's full OpenPGP fingerprint:
+`3ED811E6B0F7A9A8629F05F95228562F1CA9E303`. Its `keyring_directory` setting
+defaults to `legacy/local/release-signing/gnupg`, relative to the repository
+root; an absolute path is also accepted. This local-only directory and its
+private keys must never be copied into an artifact or committed. Only the
+configuration path and fingerprint belong in source control. The lead supplies
+the public key separately. Both signing and verification explicitly pass
+`--homedir`, overriding ambient `GNUPGHOME` and the user's default keyring.
+The dry run resolves the configured path without inspecting the directory.
+
+Release preparation checks the configured signing fingerprint and the
+[hash-bound gate inventory](validation/fx-isogates.md) before remote tag
+queries or packaging. A missing fingerprint or a required gate without a
+current PASS blocks publication. The gate inventory and suite definitions
+come from the packaged source commit. A dry run continues through source,
+notice, private-payload and edition audits even with blocked gates or no
+signing fingerprint. Its artifact manifest records `release_gates` (including
+the disk, ISO and source identities), `signing` configuration and planned
+`signature_steps`; gate readiness does not grant owner approval. Actual
+signing and explicit detached verification still use the
+[GnuPG commands](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html)
+described below. The corresponding-source requirements and archive audit
+remain mandatory for every edition.
+
+Source closure treats the configured signing home as private even when it is
+under an otherwise included directory such as `assets/`. It refuses tracked
+files beneath that home, including files omitted from the source selection.
+Both the built revision's configuration and the active signing configuration
+are checked. Relative paths and absolute paths inside the repository are
+normalized lexically; no signing directory is opened to derive these roots.
+
+Every source archive, including nested archives, retains a mandatory key
+audit. GnuPG `private-keys-v1.d/*.key`, legacy `secring.gpg`, complete armor
+header lines for private-key blocks, `.gnupg`, the default release keyring
+and the configured keyring paths are refused regardless of public-content
+hash exemptions. External configured homes are also matched by their full
+path if copied into an archive. This guard checks member and link-target
+paths. Source-code strings mentioning a header and public-key exports remain
+permitted; the installed-byte owner-log and host-path checks remain separate.
+Binary secret-key and secret-subkey packets (tags 5 and 7) at the start of
+files are also refused, including members at every archive nesting level.
+The reader walks the complete framed packet stream: a GNU dummy primary key
+or smartcard stub contains no secret material but cannot hide a later real
+secret subkey. Framed packets resume at their declared boundary after body
+inspection. This follows the packet framing and key fields in
+[RFC 9580 sections 4.2 and 5.5](https://www.rfc-editor.org/rfc/rfc9580.html),
+GnuPG's [GNU S2K extension parser](https://raw.githubusercontent.com/gpg/gnupg/master/g10/parse-packet.c)
+and its [secret-subkey export documentation](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html).
+The guard follows key-export packet streams, including a public primary key
+before a secret subkey, using old and new length encodings; it never searches
+arbitrary binary offsets for packet bytes. A tag alone does not classify raster
+data as a key: the complete header must fit the file, and the body must contain
+version 4 or 6, a four-octet creation time, an RFC-defined public-key algorithm,
+its public fields and consistently sized secret fields. Plaintext MPI counts,
+bit lengths and checksums, version 6 counts, and encrypted S2K/IV/trailer
+framing are checked. This is structural recognition, without decrypting keys
+or testing the cryptographic validity of their parameters. All unsigned
+four-octet creation times are valid; no host-clock cutoff is imposed. This follows
+[RFC 9580 packet framing and key types](https://www.rfc-editor.org/rfc/rfc9580.html#section-4.2).
+GnuPG documents the binary fixture operation in
+[secret-key export](https://gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html).
+Tests generate a disposable key when GnuPG and its agent socket are available;
+synthetic old/new packet fixtures always run. Private-key directories
+themselves, including empty `private-keys-v1.d` directories, are refused too.
+Unknown non-critical packets (types 40–63) are skipped at their declared
+boundaries, including partial body lengths, so extensions cannot conceal a
+later secret subkey. Unknown critical packets and malformed lengths in an
+identified key stream are refused, following
+[RFC 9580 section 4.3](https://www.rfc-editor.org/rfc/rfc9580.html#section-4.3).
+Legacy headers can encode only critical types 0–15; tests cover both key
+header formats around modern non-critical extensions. Public-key fields or
+a valid marker identify the stream before malformed framing becomes a
+refusal; a raster prefix resembling a key tag is still insufficient.
+Partial body lengths on any identified key packet (types 5, 6, 7 and 14)
+are refused immediately, including a first packet identified by its public
+fields, following
+[RFC 9580 section 4.2.1.4](https://www.rfc-editor.org/rfc/rfc9580.html#section-4.2.1.4).
+Tests cover a 512-byte partial chunk followed by a definite remainder,
+old/new primary headers and every supported wrapper. Legacy indeterminate
+lengths remain readable as allowed by RFC 9580 section 4.2.2; they are a
+different framing from modern partial lengths.
+
+Source-content exceptions are confined to the reviewed public test-fixture
+allowlist, `config/release-public-test-keys.json`. Upstream rows pin the immediate
+upstream container's exact SHA-256, its case-sensitive member path and that
+member's exact SHA-256, with a project/version/file provenance note. An ordinary
+public-content hash exemption cannot allow a key. The release audit reads the
+allowlist from the built Git revision, so a newer local edit grants no exception.
+This exception applies only
+to source members; it never bypasses keyring paths, private-key directory
+guards, installed-byte scans or any other payload checks. For upstream rows, renaming a member,
+changing its bytes, repacking the container or placing it directly in the
+source tree invalidates the exception. Each hit appears in the candidate
+manifest's `public_test_key_hits` list with its complete nested path and pins.
+
+Round 7 also permits repository rows with an exact `repository_path`, member
+SHA-256 and provenance. Only `tests/suites/fixtures/f6-browser/fixture.key`
+(`cb6e2d6e86def6f41c4c117bf9fe131628197da8722aa64b2cff01c19bb25b52`)
+and `tests/suites/fixtures/f6-browser/untrusted.key`
+(`0c065311f03e0fb1fb0474bc15d1dfec99e773518183b0771b3e965c15e61c1e`)
+are approved: CiukiOS f6-browser test fixture, public, never a trust anchor.
+Their [fixture README](../tests/suites/fixtures/f6-browser/README.md) records
+their origin and use. These rows apply only to the selected repository members
+of CIUKIOS.TXZ; moving a key, changing its bytes, or placing it in another
+nested archive does not grant an exception. Installed-byte checks and all
+keyring-path guards still apply. The allowlist comes from the built revision.
+
+Rounds 8, 10 and 12 add eighteen `compressed_fixtures` rows in the same allowlist for
+[NetSurf 3.11's original full-source release](https://www.netsurf-browser.org/downloads/source/):
+four `libnsbmp/test/afl-bmp` and fourteen `libnsbmp/test/afl-ico` AFL corpus inputs.
+Each row pins the original `NETSURF.TGZ` SHA-256, exact case-sensitive member
+path, member SHA-256, byte size and project/version/file provenance. These
+intentionally malformed inputs match gzip or LZMA-alone headers but cannot be
+inflated. Round 10 adds the exact approved ICO member recognised by the LZMA-alone
+header checks documented below. Round 12 approves seven additional ICO members
+(18–27 bytes each) exposed by the bounded LZMA-alone decoder. Their rows are
+retained exactly as proposed, including the historical pending-disposition
+provenance wording; the Round 12 directive records their approval. The strict
+source-input audit expects 37 exception hits: these eighteen corpus members,
+thirteen Utah-GLX members and one repository GDI32 frame approved in Round 14,
+three Dropbear public test keys and two repository TLS fixtures. For gzip,
+[RFC 1952 sections 2.3.1 and 2.3.1.2](https://www.rfc-editor.org/rfc/rfc1952)
+define the header, compression method and validation requirements. The decision
+is to preserve upstream sources unchanged and exempt only these exact source
+members from the decompression-failure refusal. Unlisted or modified malformed
+archives still fail. The exception never bypasses key, path or private-payload
+checks, never applies to installed files, and
+never suppresses findings in decompressed content. Renaming a member, changing
+its size or bytes, or repacking its immediate container invalidates the match.
+Hits use the existing `public_test_key_hits` manifest field (the field now also
+records these non-key fixtures), including all pins, provenance and nested path.
+The built-revision allowlist rule applies to these rows too.
+
+Round 14 retains the strict concatenated-stream decoder and adds thirteen
+historical Mesa Mac library/resource members from the unchanged
+[Debian Utah-GLX 0.0-cvs-20010702 source tarball](https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz).
+Each is pinned by immediate container SHA-256
+`e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3`,
+full member path, size and member SHA-256. `third_party/utah-glx-historical/UPSTREAM.json`
+records the original acquisition and Debian source-control provenance.
+These binary source-distribution members are not valid compressed archives;
+the exact exceptions preserve the original upstream tarball.
+
+The same `compressed_fixtures` schema also accepts a repository row with
+`repository_path`, `member_sha256`, `size` and `provenance`, with neither
+`member` nor `archive_sha256`. The sole approved row is
+`tests/host/win32/gdi32/frames/rop16-000.bin`, 451 bytes, SHA-256
+`6d576ea99efd8f76450319b5c443056a8d9c5c868bab391cddbbf584a5cdfdff`.
+It is a public GDI32 RGB565 ROP frame, not a compressed stream. Repository
+exceptions require a tracked path under `tests/`, disallow archive and key-like
+extensions/names, and apply only to decompression failure after all existing
+key/path/private-payload guards. Round 15 restricts these repository exceptions
+to opaque data: gzip, bzip2, xz and other recognized container signatures cannot
+receive one, even when decoding or checksum validation fails. LZMA-alone has
+no fixed magic. Round 16 permits a repository exception only if the bounded
+probe fails without returning a single decoded byte across all streams.
+Completing an empty stream does not exclude it: the approved ROP frame has
+an empty-stream prefix and then fails on its remaining 433 bytes. Any output
+before failure excludes the exception, including one byte or output from a
+later stream. Successful output still receives the recursive content audit;
+failed nonempty repository probes refuse the file. When the exact repository
+pin matches, the probe feeds input and requests output one byte at a time
+until the first output, so a later decoder error cannot hide that prefix in
+a larger call. This stricter eligibility probe does not reclassify unrelated
+opaque upstream binary data. CPython's
+[decoder error handling](https://raw.githubusercontent.com/python/cpython/3.14/Modules/_lzmamodule.c)
+discards the call's output buffer on error. Resource-limit refusals remain
+unconditional, and the Round 15 multi-stream policy remains in force. Gzip stays
+identifiable by its [RFC 1952 header](https://www.rfc-editor.org/rfc/rfc1952#section-2.3.1)
+even when its CRC is invalid. The tracked membership comes from the built
+revision's selected source tree (HEAD for standalone host audits). It applies
+to the direct repository input or its direct member in the verified CiukiOS
+source tree, never to an arbitrary or nested archive's copied path. Changed
+bytes, size, path or absent tracked membership invalidate the exception.
+
+[Python's LZMA documentation](https://docs.python.org/3/library/lzma.html)
+describes concatenated-stream handling; these exact data exceptions do not
+restore either Round 13 acceptance branch. Corresponding-source inclusion
+continues to follow [GPLv2 section 3](https://raw.githubusercontent.com/torvalds/linux/v6.12/LICENSES/preferred/GPL-2.0)
+and [GPLv3 section 1](https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING3),
+including build scripts and inputs. Signature behavior remains governed by
+[GnuPG's detached-signature and verification commands](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html).
+
+The pinned [Dropbear 2026.94 upstream release](https://matt.ucc.asn.au/dropbear/releases/)
+(`DROPBEAR.TBZ`, archive SHA-256
+`e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81`)
+contains these public LibTomCrypt test vectors:
+
+| Exact member | Member SHA-256 |
+| --- | --- |
+| `dropbear-2026.94/libtomcrypt/testprof/test.key` | `76ec7faebdc42a4de35ca70024c2d273e9f7856ca61612e89f5f66350ba8cf5f` |
+| `dropbear-2026.94/libtomcrypt/tests/test.key` | `76ec7faebdc42a4de35ca70024c2d273e9f7856ca61612e89f5f66350ba8cf5f` |
+| `dropbear-2026.94/libtomcrypt/tests/test_dsa.key` | `8a44ced5b373b6124f56bb33577a98585cce3d65671e5303384c4236f9b4d41c` |
+
+The RSA files are identical; upstream `tests/rsa_test.c` identifies `test.key`
+as its import/export fixture, and `tests/dsa_test.c` identifies `test_dsa.key`.
+The original archive remains unchanged. Additional upstream exceptions need the same
+reviewed provenance and three exact matches, never a filename wildcard.
+
+The recursive reader recognizes ZIP and tar containers by content. Its tar
+suffix aliases cover `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz`/`.tbz2`
+and `.tar.xz`/`.txz`, without case sensitivity; this includes `DROPBEAR.TBZ`.
+Suffixes are hints only: a DOS DEBUG script named `TEST0C.DEB` is plain data,
+while actual ar bytes starting with `!<arch>\n` are refused under any name.
+Gzip, bzip2, xz, ZIP and tar ustar/GNU signatures identify container content;
+damaged streams with these signatures are refused. Unsupported signatures
+(including 7z and RAR) also cause refusal instead of bypassing recursion.
+An extension by itself cannot establish archive content. The formats follow
+Python's [tar reader](https://docs.python.org/3/library/tarfile.html)
+and [ZIP reader](https://docs.python.org/3/library/zipfile.html).
+Known unsupported signatures are refused even after renaming, as defined by
+upstream libarchive's readers for
+[7z](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_7zip.c),
+[RAR](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_rar.c),
+[CAB](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_cab.c),
+[ar](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_ar.c),
+[cpio](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_cpio.c)
+and [Zstandard](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_filter_zstd.c).
+Single-file [gzip](https://docs.python.org/3.13/library/gzip.html),
+[bzip2](https://docs.python.org/3.13/library/bz2.html) and
+[xz](https://docs.python.org/3.13/library/lzma.html) streams are also decompressed and recursively checked,
+including renamed containers. This preserves existing public compressed
+GeoJSON and patch inputs while checking their contents with the same guards.
+
+Legacy LZMA-alone streams also recurse, regardless of filename. They have no
+fixed magic string. Plausible properties and the mandatory zero range-coder
+initialization byte trigger an explicit `FORMAT_ALONE` decode, with arbitrary
+dictionary sizes, including values excluded by auto-detection heuristics.
+The probe spools decoded bytes into the audit scratch directory, with limits
+of 64 MiB input, 256 MiB output, 64 MiB decoder memory and five seconds;
+32 KiB input/output chunks bound each native decoder call. Tar detection
+uses only uncompressed input after the strict outer decoder so its auto
+decoder cannot allocate an unlimited LZMA dictionary before this probe. Oversized dictionaries are
+probed with a 63 MiB window: an early data error before any possible reference
+can exceed that window proves invalid data; a valid or inconclusive oversized
+stream refuses the memory budget. Rewritten probe bytes never enter the
+recursive audit. Limits and identified truncation refuse the archive.
+Every concatenated LZMA-alone stream is decoded to the end under shared
+input, output and elapsed-time budgets; each decoder has the same memory cap
+and is released before the next allocation. Decoded bytes and stream offsets
+are spooled to scratch. Round 15 refuses files containing more than one
+LZMA-alone stream unless an exact upstream fixture pin authorizes them; no
+release input currently needs such an exception. Checking combined output and
+individual streams alone misses content split across later stream boundaries.
+Single-stream output is recursively audited, including empty streams.
+After any complete stream, invalid trailing bytes or a
+truncated later stream refuse the archive, including after noncanonical
+headers or a declared zero output size, subject only to the exact zero-output
+repository pins described above and the existing upstream pins. This follows Python's
+[concatenated-stream semantics](https://docs.python.org/3/library/lzma.html#lzma.LZMAFile)
+and [unused-data contract](https://docs.python.org/3/library/lzma.html#lzma.LZMADecompressor.unused_data);
+the release audit additionally refuses invalid trailing data and unpinned
+multi-stream files. The upstream [LZMA-alone format, section 1](https://raw.githubusercontent.com/tukaani-project/xz/master/doc/lzma-file-format.txt)
+also describes differences between tools handling concatenated files; the
+single-stream release policy avoids relying on one tool's interpretation.
+Invalid non-magic data with no identifying header
+hint remains ordinary data; previous damaged-container refusals and all
+approved exact-match exceptions remain in force. Short opaque headers unable
+to initialize a range coder are insufficient evidence of compression.
+This follows the upstream
+[LZMA-alone format](https://raw.githubusercontent.com/tukaani-project/xz/master/doc/lzma-file-format.txt),
+[distinction between picky auto-detection and explicit decoding](https://raw.githubusercontent.com/tukaani-project/xz/master/src/liblzma/common/alone_decoder.c),
+[range-coder initialization](https://raw.githubusercontent.com/ip7z/7zip/main/C/LzmaDec.c)
+and Python's [bounded incremental decoder](https://docs.python.org/3/library/lzma.html#lzma.LZMADecompressor).
+ARJ (`60 ea`), lzip (`LZIP`) and Unix compress (`1f 9d`) signatures join
+the unsupported-format refusals. Their signatures are recorded in the upstream
+[file magic database](https://raw.githubusercontent.com/file/file/master/magic/Magdir/archive)
+and libarchive's [compress reader](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_filter_compress.c).
+Plain data with an archive suffix still passes the container classification.
+
+ZIP path checks run on `ZipInfo.orig_filename` and on raw filename bytes from
+both the local and central headers before reading members, including empty
+directories. NUL, control characters (including decoded Unicode C1 controls),
+different names or different name encodings in those headers are refused.
+Valid CP437/UTF-8 names and ZIP64 offsets retain support. Round 17 refuses
+self-extracting preambles and other ignored ZIP prefixes. The header layout follows
+[PKWARE APPNOTE sections 4.3.7 and 4.3.12](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT);
+the separate raw check is necessary because
+[CPython ZipInfo](https://raw.githubusercontent.com/python/cpython/3.13/Lib/zipfile/__init__.py)
+truncates `filename` at the first NUL while retaining `orig_filename`.
+
+Archive content is classified before the FAT heuristic: incidental partition
+bytes in FreeDOS `rescue/fdisk.zip` must not prevent
+recursion. A one- or two-sector boot record is source, not a filesystem image.
+For larger candidates, the FAT guard applies when the bytes cover the BPB's
+declared volume or extend beyond the reserved sectors plus one FAT. Complete
+and truncated filesystem images that reach that boundary still undergo the
+FAT payload audit. This uses `BPB_TotSec16/32`, `BPB_RsvdSecCnt` and
+`BPB_FATSz16/32` from Microsoft's [FAT specification, sections 2–3](https://www.scs.stanford.edu/~zyedidia/docs/_other/fat.pdf).
+
+Round 17 accounts for bytes that permissive readers normally skip. Container
+selection uses compression signatures and tar headers at offset zero before
+the ZIP reader's backwards search. This lets a tar contain a ZIP member while
+preventing an appended ZIP from hiding another container. Every ZIP must have
+contiguous local records, member data, optional validated data descriptors,
+the central directory, optional validated ZIP64 end records and the exact
+declared archive comment ending at EOF. Prefixes, gaps, overlaps and trailers
+are refused. ZIP64 numeric extras must match their interpreted values; other
+extra-field payloads and entry/archive comments are independent views through
+the complete recursive detector. Directory data is refused. Stored, deflate,
+bzip2 and LZMA member streams must consume exactly their declared bytes and
+produce exactly their declared size; normal member reads still verify CRCs.
+These boundaries follow [PKWARE APPNOTE 4.3 and 5.8](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT),
+while [Python's ZIP documentation](https://docs.python.org/3/library/zipfile.html#zipfile.ZipFile)
+explains why a backwards search alone accepts appended archives.
+
+Gzip, bzip2 and xz are decoded before tar inspection, in 64 KiB buffers spooled
+to disk. Each must contain exactly one complete stream, with no trailing bytes
+(including padding or another stream). The policy deliberately refuses even
+legal xz stream padding or concatenation unless separately approved: checking
+only combined output misses views beginning at later stream boundaries.
+The incremental decoders expose [zlib unused data](https://docs.python.org/3/library/zlib.html#zlib.Decompress.unused_data),
+[bzip2 unused data](https://docs.python.org/3/library/bz2.html#bz2.BZ2Decompressor.unused_data)
+and [LZMA unused data](https://docs.python.org/3/library/lzma.html#lzma.LZMADecompressor.unused_data).
+The format rules are [RFC 1952, section 2.3](https://www.rfc-editor.org/rfc/rfc1952#section-2.3)
+and [xz sections 2 and 2.2](https://tukaani.org/xz/xz-file-format.txt).
+Gzip optional extra-field payloads, names and comments also receive complete
+independent audits. Xz has a 128 MiB decoder-memory cap, accommodating the
+64 MiB preset-9 dictionary plus overhead ([upstream memory requirements](https://tukaani.org/xz/man/xz.1.html));
+LZMA-alone keeps its earlier budgets.
+
+Uncompressed tar validation retains the physical extension headers normally
+hidden by [CPython's TarInfo processing](https://raw.githubusercontent.com/python/cpython/3.13/Lib/tarfile.py).
+Member padding and end blocks must be zero; nonzero trailers, gaps, overlaps,
+non-file payloads and sparse layouts are refused. PAX records must be complete;
+their keys and values receive independent audits, as do extension payloads.
+GNU long-name fields cannot hide nonzero data after a NUL terminator. An
+unused tar header region must be zero, string fields allow only NUL/space
+padding after their terminator, and ASCII numeric fields cannot hide non-octal data.
+Unused link fields and owner/group strings receive independent audits. Round 18
+requires a valid first 512-byte header before selecting the tar reader: the
+checksum and numeric fields must parse, with POSIX/GNU magic or a V7 header.
+[CPython's `TarInfo.frombuf`](https://raw.githubusercontent.com/python/cpython/3.13/Lib/tarfile.py)
+distinguishes a zero end block from a member header; opening a `TarFile` alone
+also accepts an empty-tar interpretation and is not sufficient recognition.
+A zero-block prefix therefore stays plain data through the other recognizers,
+without a synthetic tar-tail view or any new exception. The key detector still
+checks a packet stream after leading zero blocks using the same
+[OpenPGP framing and key-body validation](https://www.rfc-editor.org/rfc/rfc9580.html#section-4.2).
+A whole zero first block also does not identify a magic-less LZMA-alone
+container: zero properties, dictionary and output size can be interpreted as
+degenerate empty streams. Initial classification leaves that block as raw
+data. It does not create a decoded/tail view. Other magic-less candidates keep
+the bounded decoder and Round 16 exact-pin rule, including zero headers after
+an already recognized stream. The lack of a fixed signature and permissive
+numeric header decoding are documented by
+[liblzma's alone decoder](https://raw.githubusercontent.com/tukaani-project/xz/master/src/liblzma/common/alone_decoder.c).
+Real tar archives retain all Round 17 padding and trailer refusals. Decompression retains
+the original container digest for approved upstream pins and preserves
+repository identity only through the verified source-tree compression layer.
+No additional fixture pins are implicitly approved by these layout checks.
+
+Only members within source archives use POSIX path rules, permitting `:`, `,`
+and `+` in upstream fuzz-test filenames while refusing absolute paths, `..`,
+NUL and control characters. Files placed on the CD keep the stricter payload
+path rule. The distinction follows the POSIX [filename and pathname definitions](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap03.html)
+and Python's [tar path safety guidance](https://docs.python.org/3/library/tarfile.html#extraction-filters).
+The Open Group site was unavailable during Round 7 research; the Austin
+Group's [POSIX base-definitions draft, filename definition on page 57](https://open-std.org/jtc1/sc22/open/n3232/xbdtext.pdf#page=57)
+supplied the same filename rule. The stricter control/traversal exclusions
+remain release policy.
+This follows GnuPG's documented [agent private-key storage](https://www.gnupg.org/documentation/manuals/gnupg/Agent-Configuration.html)
+and [default home and legacy secret keyring](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Configuration.html).
+A null `key_id` permits dry runs only. Every edition's prefixed checksum file,
+the top-level checksum file and each edition's uploaded `SHA256SUMS` receive a
+detached armored signature:
+
+```bash
+gpg --homedir <configured-keyring-directory> --batch --yes \
+  --local-user 3ED811E6B0F7A9A8629F05F95228562F1CA9E303 --detach-sign --armor \
+  --output SHA256SUMS.asc SHA256SUMS
+gpg --homedir <configured-keyring-directory> --batch --verify SHA256SUMS.asc SHA256SUMS
+```
+
+The packager immediately verifies each signature and requires the configured
+signer fingerprint in GnuPG's `VALIDSIG` status, accepting that primary key's
+signing subkey. It verifies again before uploading. Missing keys, signatures,
+wrong signers, signing failures and verification failures block publication.
+Approval records still bind the images and source; signatures authenticate
+the final checksums and do not replace owner approval. Dry runs use the real
+temporary packager and checksums, but only record signing commands as planned:
+they do not call GnuPG or manufacture `.asc` files. Publication stays suspended
+in `config/release-policy.json`.
+
+This follows the primary GnuPG documentation for
+[detached signatures and explicit verification inputs](https://gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html),
+[ASCII armor and output files](https://gnupg.org/documentation/manuals/gnupg/GPG-Input-and-Output.html),
+[explicit home-directory selection](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Configuration-Options.html),
+and the upstream [machine-readable VALIDSIG status](https://raw.githubusercontent.com/gpg/gnupg/gnupg-2.4.7/doc/DETAILS).
+The [Gpg4win compendium](https://www.gpg4win.org/doc/en/gpg4win-compendium.html)
+documents the Windows tools. Testers on Linux should import the public release
+key, compare its full fingerprint with a trusted CiukiOS announcement, then run:
+
+```bash
+gpg --import ciukios-release-key.asc
+gpg --fingerprint <published-full-fingerprint>
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+On Windows install Gpg4win, run those three `gpg` commands in PowerShell, then
+use `Get-FileHash .\<downloaded-file> -Algorithm SHA256` and compare the entire
+hash with that filename's line in the verified checksum file. Require a good
+signature from the trusted fingerprint and a matching hash for every file
+used. Checksum-only alternatives are `sha256sum --ignore-missing -c SHA256SUMS`
+on Linux and `certutil -hashfile <downloaded-file> SHA256` on Windows. These
+detect corruption but do not authenticate the publisher. These instructions
+also ship in [the tester guide](beta-testers.md).
+
+The dry-run manifest records final temporary artifact hashes, planned signature
+commands and selected/required editions. `cd_size` records actual ISO bytes,
+configured limit and headroom in bytes and 2048-byte sectors. An over-limit ISO,
+missing limit or inconsistent headroom refuses packaging. Rebuild the public
+CD after changing sources: old manifest headroom is not evidence for the new
+archive. The default 360,000-sector limit is 737,280,000 bytes.
+
 The lead builds the canonical Base disk and Setup CD from one clean source
 commit with `make build-full`, under the caps in [Build and run](build-and-run.md).
 The separate Games variant uses the same source revision and existing Base disk;
@@ -152,14 +669,14 @@ python3 scripts/release_stable.py --version 1.0.0-beta.1 \
 Omit both `--approved-*` hashes for a candidate dry run. It reads no approval
 from `config/release-policy.json`, takes the candidate hashes from the build
 manifests, runs every audit below and prints the manifest of each artifact
-(final SHA-256 of copied files, members of the ZIP/OVA containers); publication
+(final SHA-256 of temporary packages, members of ZIP/OVA containers and planned signatures); publication
 stays refused until the owner approves both hashes. See
 [fx-relbeta validation](validation/fx-relbeta.md) for the edition matrix and the
 lead's QEMU checklist.
 
 ```bash
 python3 scripts/release_stable.py --version 1.0.0-beta.1 --dry-run \
-  --manifest-out build/codex/relbeta-manifest.json [--with-conversions]
+  --manifest-out build/codex/relbeta-manifest.json
 ```
 
 The candidate and approved dry runs also check, at the built commit:
@@ -172,12 +689,14 @@ private roots such as `build/rskt` and the Win32 workloads), and the tester
 guide (install steps for every artifact, minimum hardware, Collect logs, and the
 manual upload form on ciukios.com; unresolved destination placeholders are refused). Findings
 are listed together and refuse the run after the manifest is printed.
-`--with-conversions` also converts the VM disks under `build/codex` and records
-their hashes.
+All clean dry runs now create, verify and delete temporary packages under
+`build/codex`, including VM disk conversions. `--with-conversions` remains a
+compatibility alias. No image is rebuilt. Allow disk space for the prepared
+packages and conversions; use the lead's existing capped release scope.
 
 Fetch tags before an offline preview. Dry run validates both disks and the CD,
 prints all three release identities and conversion/publication commands, and writes no
-release outputs or network requests. Exact existing tags are refused locally;
+retained release outputs or network requests. Exact existing tags are refused locally;
 publication checks remote tags too. No GitHub CLI is invoked by the implementer.
 The lead checks `sha256sum -c SHA256SUMS` in the prepared release directory and
 each release's uploaded checksums. Uploads run sequentially after complete local

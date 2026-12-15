@@ -11,10 +11,13 @@ for the approval and source contract and docs/validation/fx-relbeta.md.
 from __future__ import annotations
 
 import argparse
+import bz2
 from contextlib import contextmanager
 import fcntl
+import gzip
 import hashlib
 import json
+import lzma
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -27,8 +30,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 import ciuki_version
 import report_destination
@@ -39,6 +44,8 @@ import build_dos_image
 import build_games_disk
 import build_games_edition
 import private_payloads
+import source_closure
+import release_signing
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,10 +61,25 @@ VSSD = "http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_VirtualSystemSetti
 DISK_FORMAT = "http://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized"
 PRIVATE_ROOTS = ("legacy/local", "third_party/mswin98rskt", "third_party/drivers")
 MAX_AUDIT_DEPTH = 6
+MAX_LZMA_INPUT = 64 * 1024 * 1024
+MAX_LZMA_OUTPUT = 256 * 1024 * 1024
+MAX_LZMA_MEMORY = 64 * 1024 * 1024
+MAX_XZ_MEMORY = 128 * 1024 * 1024  # Includes decoder overhead for preset-9's 64 MiB dictionary.
+MAX_LZMA_SECONDS = 5
+# Suffix aliases share the formats actually opened by the recursive reader.
+TAR_FORMATS = {"tar": (".tar",), "gz": (".tar.gz", ".tgz"),
+               "bz2": (".tar.bz2", ".tbz", ".tbz2"), "xz": (".tar.xz", ".txz")}
+TAR_SUFFIXES = tuple(suffix for aliases in TAR_FORMATS.values() for suffix in aliases)
+COMPRESSED_FORMATS = ((b"\x1f\x8b", gzip.open, ".gz"), (b"BZh", bz2.open, ".bz2"),
+                      (b"\xfd7zXZ\0", lzma.open, ".xz"))
+UNSUPPORTED_ARCHIVE_MAGIC = (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"MSCF", b"!<arch>\n",
+                             b"!<thin>\n", b"\x28\xb5\x2f\xfd", b"070701", b"070702",
+                             b"\x60\xea", b"LZIP", b"\x1f\x9d")  # ARJ, lzip, compress
 # fx-relbeta: tester-facing documents and the corresponding-source inventory,
 # both read from the built commit.
 TESTER_README = "docs/beta-testers.md"
 RELEASE_SOURCES = "config/release-sources.json"
+PUBLIC_TEST_KEYS = "config/release-public-test-keys.json"
 SHIPPED = ("binary", "data", "no", "reference")
 REPORT_PLACEHOLDER = re.compile(r"\[REPORT-DESTINATION(?::[^\]\n]*)?\]")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
@@ -65,10 +87,11 @@ README_HEADINGS = ("Minimum hardware", "Install from the Setup CD", "Install the
                    "Run in a virtual machine", "Games edition", "Collect logs", "Send the logs")
 README_TERMS = ("Collect logs for CiukiOS", "CIUKILOG.ZIP", "CMOV", "128 MB", "VBE 2.0", "E820", "IDE", "PS/2",
                 "SHA256SUMS")
-# Private data in installed bytes (never in the upstream source archives, whose
-# test keys and paths are public): private keys, the owner's logs, and paths of
-# a build host's home directory.
-PRIVATE_KEY = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|PuTTY-User-Key-File-[0-9]+:")
+# Installed-byte checks include keys, owner logs and build-host paths. Source
+# archives additionally have an unconditional private-key guard: public path
+# examples are allowed, private key blocks and GnuPG homes are not.
+PRIVATE_KEY = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-[0-9]+:")
+SOURCE_PRIVATE_KEY = re.compile(rb"^[ \t]*-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[ \t]*\r?$", re.MULTILINE)
 HOST_PATH = re.compile(rb"/home/[a-z_][a-z0-9_.-]{0,31}/")
 KEY_NAME = re.compile(r"id_(?:rsa|dsa|ecdsa|ed25519)|.+_host_key|.+\.ppk", re.IGNORECASE)
 OWNER_LOG = re.compile(r"BOOT[0-9]?\.(?:LOG|L[0-9]{2})|BOOTLOG\.TXT|SELFTEST\.LOG|SCANDISK\.LOG|SFC\.LOG|"
@@ -101,17 +124,293 @@ def digest(path: Path, algorithm: str = "sha256") -> str:
     return result.hexdigest()
 
 
-def digest_scan(path: Path) -> tuple[str, set[str]]:
+class KeyBody:
+    """Bounded RFC 9580 field reader; never allocate a packet-sized buffer."""
+
+    def __init__(self, stream, length):
+        self.stream, self.end = stream, stream.tell() + length
+
+    def take(self, length):
+        if length < 0 or length > self.end - self.stream.tell():
+            raise ValueError("truncated key field")
+        data = self.stream.read(length)
+        if len(data) != length:
+            raise ValueError("truncated key field")
+        return data
+
+    def number(self, length=1):
+        return int.from_bytes(self.take(length), "big")
+
+    def mpi(self):
+        bits = self.number(2)
+        data = self.take((bits + 7) // 8)
+        if bits and (not data or data[0].bit_length() != (bits - 1) % 8 + 1):
+            raise ValueError("invalid MPI bit count")
+        return (bits >> 8) + (bits & 255) + sum(data)
+
+    def public_fields(self):
+        version = self.number()
+        if version not in (4, 6):
+            raise ValueError("unsupported key version")
+        self.take(4)
+        algorithm = self.number()
+        public_size = self.number(4) if version == 6 else None
+        start = self.stream.tell()
+        mpi_counts = {1: (2, 4), 2: (2, 4), 3: (2, 4), 16: (3, 1), 17: (4, 1)}
+        native_sizes = {25: 32, 26: 56, 27: 32, 28: 57}
+        if algorithm in mpi_counts:
+            for _ in range(mpi_counts[algorithm][0]):
+                self.mpi()
+        elif algorithm in (18, 19, 22):
+            oid_length = self.number()
+            if oid_length in (0, 255):
+                raise ValueError("invalid key OID")
+            self.take(oid_length)
+            self.mpi()
+            if algorithm == 18:
+                if (self.take(2) != b"\x03\x01" or self.number() not in (8, 9, 10)
+                        or self.number() not in (7, 8, 9)):
+                    raise ValueError("invalid key KDF")
+        elif algorithm in native_sizes:
+            self.take(native_sizes[algorithm])
+        else:
+            raise ValueError("unsupported key algorithm")
+        if public_size is not None and self.stream.tell() - start != public_size:
+            raise ValueError("invalid public-key size")
+        return version, algorithm, mpi_counts, native_sizes
+
+
+class PartialKeyStream:
+    """Read only public fields across forbidden partial framing to identify it.
+
+    KeyBody requests at most four 65535-bit MPIs (under 33 KiB in total),
+    never a packet-sized allocation. This is only for distinguishing opaque
+    binary data from a first key packet; an identified partial key refuses.
+    """
+
+    def __init__(self, stream, length):
+        self.stream, self.remaining, self.partial, self.position = stream, length, True, 0
+
+    def tell(self):
+        return self.position
+
+    def read(self, length):
+        result = bytearray()
+        while length:
+            if not self.remaining:
+                if not self.partial:
+                    break
+                first = self.stream.read(1)
+                if not first:
+                    break
+                first = first[0]
+                self.partial = 224 <= first < 255
+                if first < 192:
+                    self.remaining = first
+                elif first < 224 or first == 255:
+                    width = 1 if first < 224 else 4
+                    extra = self.stream.read(width)
+                    if len(extra) != width:
+                        break
+                    self.remaining = (((first - 192) << 8) + extra[0] + 192
+                                      if width == 1 else int.from_bytes(extra, "big"))
+                else:
+                    self.remaining = 1 << (first & 0x1f)
+                continue
+            data = self.stream.read(min(length, self.remaining))
+            if not data:
+                break
+            result.extend(data)
+            length -= len(data)
+            self.remaining -= len(data)
+            self.position += len(data)
+        return bytes(result)
+
+
+def secret_key_body(stream, length) -> bool:
+    """Recognize key structure, not cryptographic validity (9580 5.5.2/3/5).
+
+    Encrypted fields cannot be decrypted here; validate their framing, S2K,
+    IV and minimum ciphertext/trailer size. Never use a wall-clock cutoff on
+    creation times: all unsigned four-octet timestamps are defined by 3.5.
+    """
+    body = KeyBody(stream, length)
+    try:
+        version, algorithm, mpi_counts, native_sizes = body.public_fields()
+        usage = body.number()
+        if usage == 0:
+            if algorithm in native_sizes:
+                checksum = sum(body.take(native_sizes[algorithm]))
+            else:
+                checksum = sum(body.mpi() for _ in range(mpi_counts.get(algorithm, (0, 1))[1]))
+            if version == 4 and body.number(2) != checksum % 65536:
+                return False
+            return stream.tell() == body.end
+
+        if version == 6 and usage not in (253, 254):
+            return False
+        parameter_size = body.number() if version == 6 else None
+        start = stream.tell()
+        cipher = body.number() if usage in (253, 254, 255) else usage
+        blocks = {1: 8, 2: 8, 3: 8, 4: 8, 7: 16, 8: 16, 9: 16,
+                  10: 16, 11: 16, 12: 16, 13: 16}
+        if cipher not in blocks:
+            return False
+        aead = body.number() if usage == 253 else None
+        if usage in (253, 254, 255):
+            s2k_size = body.number() if version == 6 else None
+            s2k_start = stream.tell()
+            s2k = body.number()
+            if s2k in (0, 1, 3):
+                if body.number() not in (1, 2, 3, 8, 9, 10, 11, 12, 14):
+                    return False
+                body.take({0: 0, 1: 8, 3: 9}[s2k])
+            elif s2k == 4:
+                body.take(19)  # Argon2 salt, passes, parallelism and memory.
+            else:
+                return False
+            if s2k_size is not None and stream.tell() - s2k_start != s2k_size:
+                return False
+        iv_size = {1: 16, 2: 15, 3: 12}.get(aead) if usage == 253 else blocks[cipher]
+        if iv_size is None or (usage == 253 and blocks[cipher] != 16):
+            return False
+        body.take(iv_size)
+        if parameter_size is not None and stream.tell() - start != parameter_size:
+            return False
+        # MPIs need at least their bit-count fields; native secrets have fixed
+        # widths. Ciphertext also contains an AEAD tag, SHA1 or checksum.
+        secret_min = native_sizes.get(algorithm, 2 * mpi_counts.get(algorithm, (0, 1))[1])
+        trailer = 16 if usage == 253 else 20 if usage == 254 else 2
+        return body.end - stream.tell() >= secret_min + trailer
+    except ValueError:
+        return False
+
+
+def binary_secret_key(stream) -> bool:
+    """Inspect an OpenPGP packet stream after any zero blocks (RFC 9580 4.2).
+
+    Skip framed bodies, never search arbitrary binary bytes for tag values.
+    A secret tag alone is not evidence: require a complete framed key body.
+    Public packets can precede a secret subkey. No key bytes are logged.
+    """
+    end = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
+    # Zero blocks do not establish a tar archive. Retain the raw-key check
+    # at their boundary without interpreting arbitrary raster/audio tails
+    # as containers or searching their bytes for incidental packet tags.
+    while stream.tell() < end:
+        offset = stream.tell()
+        if stream.read(512) != b"\0" * 512:
+            stream.seek(offset)
+            break
+    first_packet, recognized = True, False
+
+    def malformed():
+        # A tag-like raster prefix is not evidence. Once real public-key
+        # fields (or a marker) identify the stream, broken framing refuses it.
+        require(not recognized, "malformed OpenPGP packet stream")
+        return False
+
+    while stream.tell() < end:
+        header = stream.read(1)[0]
+        if not header & 0x80:
+            return malformed()
+        modern = bool(header & 0x40)
+        tag = header & 0x3f if modern else (header >> 2) & 0x0f
+        # A transferable key starts with a key/marker, possibly preceded by
+        # ignorable extensions. Unrelated binary prefixes remain ordinary data
+        # until actual public-key fields establish a key stream.
+        if first_packet and tag < 40 and tag not in (5, 6, 7, 10, 14):
+            return False
+        if tag < 40 and tag not in (2, 5, 6, 7, 10, 12, 13, 14, 17, 21):
+            require(not recognized, "unknown critical OpenPGP packet")
+            return False
+        # RFC 9580 4.3: unknown non-critical types 40..63 are skipped using
+        # their lengths. Legacy headers only encode critical types 0..15.
+        first_packet = False
+        while True:
+            partial = False
+            if modern:
+                first = stream.read(1)
+                if not first:
+                    return malformed()
+                first = first[0]
+                if first < 192:
+                    length = first
+                elif first < 224:
+                    extra = stream.read(1)
+                    if not extra:
+                        return malformed()
+                    length = ((first - 192) << 8) + extra[0] + 192
+                elif first < 255:
+                    length, partial = 1 << (first & 0x1f), True
+                else:
+                    extra = stream.read(4)
+                    if len(extra) != 4:
+                        return malformed()
+                    length = int.from_bytes(extra, "big")
+            else:
+                kind = header & 3
+                if kind == 3:  # Legacy indeterminate body consumes the file.
+                    length = end - stream.tell()
+                else:
+                    extra = stream.read(1 << kind)
+                    if len(extra) != 1 << kind:
+                        return malformed()
+                    length = int.from_bytes(extra, "big")
+            if partial and tag in (5, 6, 7, 14):
+                # Preserve the raster/opaque-data rule: tag bits alone are
+                # insufficient, but even a first partial key is identifiable
+                # from its public fields. Never skip its chunks once known.
+                body_start = stream.tell()
+                if not recognized:
+                    try:
+                        KeyBody(PartialKeyStream(stream, length), end - body_start).public_fields()
+                        recognized = True
+                    except ValueError:
+                        pass
+                    stream.seek(body_start)
+                require(not recognized, "forbidden partial-length OpenPGP key packet")
+            if length > end - stream.tell():
+                return malformed()
+            packet_end = stream.tell() + length
+            body_start = stream.tell()
+            if not recognized and not partial:
+                try:
+                    if tag in (5, 6, 7, 14):
+                        KeyBody(stream, length).public_fields()
+                        recognized = True
+                    elif tag == 10:
+                        recognized = length == 3 and stream.read(3) == b"PGP"
+                except ValueError:
+                    pass
+                stream.seek(body_start)
+            if tag in (5, 7):
+                if secret_key_body(stream, length):
+                    return True
+                # GNU dummy/card stubs contain no secret MPIs, but subsequent
+                # packets can. Resume at the framed boundary, not wherever the
+                # body recognizer stopped (including unrecognized S2K fields).
+            stream.seek(packet_end)
+            if not partial:
+                break
+    return False
+
+
+def digest_scan(path: Path, source: bool = False) -> tuple[str, set[str]]:
     """SHA-256 plus the private-data kinds found in the bytes (fx-relbeta).
     Blocks overlap by 64 bytes so a marker across a boundary is still seen."""
     result, kinds, tail = hashlib.sha256(), set(), b""
     with path.open("rb") as stream:
+        if binary_secret_key(stream):
+            kinds.add("private key")
+        stream.seek(0)
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             result.update(block)
             window = tail + block
-            if PRIVATE_KEY.search(window):
+            if (SOURCE_PRIVATE_KEY if source else PRIVATE_KEY).search(window):
                 kinds.add("private key")
-            if HOST_PATH.search(window):
+            if not source and HOST_PATH.search(window):
                 kinds.add("build-host home path")
             tail = window[-64:]
     return result.hexdigest(), kinds
@@ -120,6 +419,368 @@ def digest_scan(path: Path) -> tuple[str, set[str]]:
 def blank(path: Path) -> bool:
     with path.open("rb") as stream:
         return all(not block.strip(b"\0") for block in iter(lambda: stream.read(1024 * 1024), b""))
+
+
+def readable_tar(path: Path) -> bool:
+    try:
+        # TarFile.open also accepts a zero end block as an empty tar. Require
+        # a physical first header instead, without consuming extension data
+        # or losing a damaged real archive to another format's recognizer.
+        with path.open("rb") as source:
+            header = source.read(512)
+        tarfile.TarInfo.frombuf(header, tarfile.ENCODING, "surrogateescape")
+        return (header[257:265] == tarfile.GNU_MAGIC
+                or header[257:263] == b"ustar\0"
+                or header[257:265] == b"\0" * 8)
+    except (tarfile.HeaderError, ValueError, OSError):
+        return False
+
+
+def decode_one(source, dest, decoder, length: int | None = None) -> int:
+    """Decode exactly one stream, with bounded buffers and no ignored input.
+
+    High-level bz2/lzma readers discard invalid tails, gzip accepts zero
+    padding, and ZipExtFile can stop before its declared compressed size.
+    Their incremental decoders expose eof/unused_data instead. A second
+    stream is refused too: checking concatenated output alone misses views
+    beginning at later stream boundaries (the Round 15 split-content class).
+    """
+    pending, produced = b"", 0
+    deflated = hasattr(decoder, "unconsumed_tail")
+    while not decoder.eof:
+        if deflated or decoder.needs_input:
+            block, pending = pending, b""
+            if not block:
+                block = source.read(65536 if length is None else min(65536, length))
+                if length is not None:
+                    length -= len(block)
+                if not block:
+                    raise EOFError("truncated compressed archive")
+        else:
+            block = b""
+        output = decoder.decompress(block, max_length=65536)
+        dest.write(output)
+        produced += len(output)
+        if deflated:
+            pending = decoder.unconsumed_tail
+    if decoder.unused_data or pending or (source.read(1) if length is None else length):
+        raise OSError("ignored bytes after compressed archive stream")
+    return produced
+
+
+@contextmanager
+def open_compressed(path: Path, scratch: Path, signature: bytes):
+    decoder = (zlib.decompressobj(31) if signature == b"\x1f\x8b" else
+               bz2.BZ2Decompressor() if signature == b"BZh" else
+               lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=MAX_XZ_MEMORY))
+    with path.open("rb") as source, tempfile.TemporaryFile(dir=scratch) as dest:
+        try:
+            decode_one(source, dest, decoder)
+        except zlib.error as error:
+            raise OSError("invalid gzip archive") from error
+        dest.seek(0)
+        yield dest
+
+
+class PhysicalTarInfo(tarfile.TarInfo):
+    """Retain extension headers which TarFile normally hides from iteration."""
+    def _proc_member(self, archive):
+        require(self.type != tarfile.GNUTYPE_SPARSE, "sparse tar archive refused")
+        archive.physical_headers.append((self.offset, self))
+        return super()._proc_member(archive)
+
+
+class PhysicalTarFile(tarfile.TarFile):
+    def __init__(self, *args, **kwargs):
+        self.physical_headers = []
+        super().__init__(*args, tarinfo=PhysicalTarInfo, **kwargs)
+
+
+def lzma_alone_header(data: bytes) -> bool:
+    """A possible FORMAT_ALONE header, requiring a bounded decode to identify.
+
+    Dictionary and output sizes are arbitrary unsigned fields, not magic.
+    FORMAT_AUTO's picky checks exclude streams FORMAT_ALONE can decode.
+    """
+    if len(data) < 14 or data[13] != 0 or data[0] >= 225:
+        return False
+    lc, lp = data[0] % 9, (data[0] // 9) % 5
+    return lc + lp <= 4
+
+
+def lzma_alone_hint(data: bytes) -> bool:
+    """Retain earlier refusals of damaged, auto-identifiable containers.
+
+    This hint is never used to exclude a stream from FORMAT_ALONE decoding.
+    """
+    dictionary = int.from_bytes(data[1:5], "little")
+    valid_dictionary = dictionary in (0, 1, 0xffffffff) or any(
+        dictionary == n << shift for n in (2, 3) for shift in range(31))
+    size = int.from_bytes(data[5:13], "little")
+    return valid_dictionary and (size == 0xffffffffffffffff or size < 1 << 38)
+
+
+class UnrecognizedLzmaError(lzma.LZMAError):
+    """A magic-less probe failed without any decoded output across streams."""
+
+
+@contextmanager
+def open_lzma_alone(path: Path, scratch: Path, *, repository_probe: bool = False):
+    """Identify and decode .lzma with bounded memory, input, output and time.
+
+    Spool into scratch, never RAM; only a complete decode identifies a new
+    stream. Invalid non-magic data is not an archive, but truncation, resource
+    limits and errors in already identified containers fail closed. Yield
+    None for opaque data, or (decoded file, stream-end offsets). Offsets are
+    spooled too, so many empty streams cannot grow an in-memory index. The
+    caller enforces the release policy on the number of decoded streams.
+    """
+    with path.open("rb") as source, tempfile.TemporaryFile(dir=scratch) as dest, \
+            tempfile.TemporaryFile(dir=scratch) as ends:
+        # A non-magic binary header can declare a multi-GiB dictionary. Probe
+        # it with a smaller window before calling it an archive. Before that
+        # window fills, every possible valid back-reference still fits, so an
+        # early data error proves it is invalid even with the declared window.
+        # A successful or inconclusive oversized probe refuses the memory
+        # limit; it never supplies rewritten content to the recursive audit.
+        window = max(4096, MAX_LZMA_MEMORY - 1024 * 1024)
+        start, consumed, produced, completed = time.monotonic(), 0, 0, 0
+        pending = b""
+        while True:
+            require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
+            # unused_data belongs to the next stream. Reuse it instead of
+            # rereading overlapping chunks or counting those bytes twice.
+            if len(pending) < 14:
+                extra = source.read(min(14 - len(pending), MAX_LZMA_INPUT - consumed + 1))
+                consumed += len(extra)
+                require(consumed <= MAX_LZMA_INPUT, "LZMA archive input limit exceeded")
+                pending += extra
+            if not pending:
+                break
+            header = pending[:14]
+            if completed and not lzma_alone_header(header):
+                error = lzma.LZMAError if produced else UnrecognizedLzmaError
+                raise error("invalid trailing LZMA stream")
+            oversized = int.from_bytes(header[1:5], "little") > window
+            decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=MAX_LZMA_MEMORY)
+            stream_input, stream_output = 0, 0
+            try:
+                while not decoder.eof:
+                    require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
+                    block = b""
+                    if decoder.needs_input:
+                        if pending:
+                            block, pending = pending, b""
+                        else:
+                            chunk = 1 if repository_probe and not produced else 32768
+                            block = source.read(min(chunk, MAX_LZMA_INPUT - consumed + 1))
+                            consumed += len(block)
+                            require(consumed <= MAX_LZMA_INPUT, "LZMA archive input limit exceeded")
+                    if oversized and not stream_input:
+                        block = block[:1] + window.to_bytes(4, "little") + block[5:]
+                    stream_input += len(block)
+                    if decoder.needs_input and not block:
+                        size = int.from_bytes(header[5:13], "little")
+                        if (not completed and not stream_output and stream_input < 18
+                                and not lzma_alone_hint(header)
+                                and MAX_LZMA_OUTPUT < size < 0xffffffffffffffff):
+                            # Opaque ICO headers may fit the properties byte
+                            # but cannot even initialize a range coder.
+                            yield None
+                            return
+                        error = EOFError if produced else UnrecognizedLzmaError
+                        raise error("truncated LZMA archive")
+                    # Observe the first byte separately: a corrupt stream can
+                    # otherwise raise within a large call and discard its output.
+                    chunk = 1 if repository_probe and not produced else 32768
+                    decoded = decoder.decompress(block, max_length=min(chunk, MAX_LZMA_OUTPUT - produced + 1))
+                    produced += len(decoded)
+                    stream_output += len(decoded)
+                    require(produced <= MAX_LZMA_OUTPUT, "LZMA archive output limit exceeded")
+                    require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
+                    dest.write(decoded)
+            except UnrecognizedLzmaError:
+                raise
+            except lzma.LZMAError as error:
+                # Preserve ordinary-data classification for unrecognized
+                # probes. Repository eligibility probes cannot ignore output;
+                # across empty streams, only zero output can qualify for a pin.
+                require("Memory usage limit" not in str(error), "LZMA archive memory limit exceeded")
+                if ((repository_probe and produced) or completed or lzma_alone_hint(header)
+                        or (oversized and stream_output + 32768 >= window)):
+                    if not produced:
+                        raise UnrecognizedLzmaError(str(error)) from error
+                    raise
+                yield None
+                return
+            require(not oversized, "LZMA archive memory limit exceeded")
+            pending = decoder.unused_data
+            del decoder  # Release this dictionary before allocating the next.
+            completed += 1
+            ends.write(dest.tell().to_bytes(8, "big"))
+        dest.seek(0)
+        ends.seek(0)
+        yield dest, ends
+
+
+def validate_zip_names(path: Path, archive: zipfile.ZipFile, *, source_member: bool) -> None:
+    """Check both raw headers, including directories ZipFile.open never reads.
+
+    ZipInfo.filename has already lost any NUL suffix. orig_filename retains
+    the central name, but only the header bytes reveal local/central mismatch.
+    Offsets and fixed header sizes follow APPNOTE 4.3.7 and 4.3.12; ZipFile
+    supplies ZIP64/preamble-adjusted local offsets and central start offset.
+    """
+    with path.open("rb") as raw:
+        central_offset = archive.start_dir
+        for entry in archive.infolist():
+            safe_name(entry.orig_filename, source_member=source_member)
+            raw.seek(central_offset)
+            central = raw.read(46)
+            require(len(central) == 46 and central[:4] == b"PK\x01\x02", "invalid ZIP central header")
+            length, extra, comment = struct.unpack_from("<HHH", central, 28)
+            central_name = raw.read(length)
+            require(len(central_name) == length, "truncated ZIP central name")
+            central_offset = raw.tell() + extra + comment
+            raw.seek(entry.header_offset)
+            local = raw.read(30)
+            require(len(local) == 30 and local[:4] == b"PK\x03\x04", "invalid ZIP local header")
+            length = struct.unpack_from("<H", local, 26)[0]
+            local_name = raw.read(length)
+            require(len(local_name) == length, "truncated ZIP local name")
+            require(not any(c < 32 or c == 127 for c in central_name + local_name),
+                    "control-character ZIP name")
+            require(local_name == central_name, "ZIP header name mismatch")
+            flags = struct.unpack_from("<H", central, 8)[0]
+            require((struct.unpack_from("<H", local, 6)[0] ^ flags) & 0x800 == 0,
+                    "ZIP header name encoding mismatch")
+            try:
+                name = central_name.decode("utf-8" if flags & 0x800 else archive.metadata_encoding or "cp437")
+            except UnicodeDecodeError as error:
+                raise Refusal("invalid ZIP name encoding") from error
+            require(not any(127 <= ord(c) <= 159 for c in name), "control-character ZIP name")
+            safe_name(name, source_member=source_member)
+            require(name == entry.orig_filename == entry.filename, "ZIP decoded name mismatch")
+
+
+def zip_layout(path: Path, archive: zipfile.ZipFile):
+    """Account for every physical ZIP record; return metadata/data views.
+
+    Offsets must be physical, with no ZipFile preamble adjustment. APPNOTE
+    descriptors and ZIP64 records are structural bytes, not arbitrary gaps.
+    Unknown records, prefixes, holes, overlaps and trailers fail closed.
+    """
+    metadata, payloads = [], []
+    with path.open("rb") as raw:
+        def exact(length):
+            data = raw.read(length)
+            require(len(data) == length, "truncated ZIP archive record")
+            return data
+
+        def extras(offset, length, zip64=b""):
+            end = offset + length
+            seen64 = False
+            while offset < end:
+                require(end - offset >= 4, "invalid ZIP extra field")
+                raw.seek(offset)
+                kind, size = struct.unpack("<HH", exact(4))
+                require(offset + 4 + size <= end, "truncated ZIP extra field")
+                if kind == 1:
+                    require(not seen64 and exact(size) == zip64, "invalid ZIP64 extra values")
+                    seen64 = True
+                else:
+                    metadata.append((offset + 4, size))
+                offset += 4 + size
+            require(not zip64 or seen64, "missing ZIP64 extra field")
+
+        cursor = 0
+        for entry in sorted(archive.infolist(), key=lambda e: e.header_offset):
+            require(entry.header_offset == cursor, "ZIP archive prefix, gap or overlap refused")
+            raw.seek(cursor)
+            header = exact(30)
+            require(header[:4] == b"PK\x03\x04", "invalid ZIP local record")
+            flags, method = struct.unpack_from("<HH", header, 6)
+            require(flags == entry.flag_bits and method == entry.compress_type,
+                    "ZIP local/central flags or method mismatch")
+            require(not flags & 1, "encrypted ZIP archive refused")
+            name, extra = struct.unpack_from("<HH", header, 26)
+            compressed, size = struct.unpack_from("<II", header, 18)
+            zip64 = b"".join(struct.pack("<Q", value) for declared, value in
+                              ((size, 0 if flags & 8 else entry.file_size),
+                               (compressed, 0 if flags & 8 else entry.compress_size)) if declared == 0xffffffff)
+            extras(cursor + 30 + name, extra, zip64)
+            data = cursor + 30 + name + extra
+            payloads.append((data, entry))
+            cursor = data + entry.compress_size
+            if flags & 8:
+                raw.seek(cursor)
+                crc = exact(4)
+                if crc == b"PK\x07\x08":
+                    cursor += 4
+                    crc = exact(4)
+                wide = struct.unpack_from("<II", header, 18) == (0xffffffff, 0xffffffff)
+                sizes = struct.unpack("<QQ" if wide else "<II", exact(16 if wide else 8))
+                require(int.from_bytes(crc, "little") == entry.CRC
+                        and sizes == (entry.compress_size, entry.file_size), "invalid ZIP data descriptor")
+                cursor += 20 if wide else 12
+            else:
+                crc, compressed, size = struct.unpack_from("<III", header, 14)
+                require(crc == entry.CRC and compressed in (entry.compress_size, 0xffffffff)
+                        and size in (entry.file_size, 0xffffffff), "ZIP local/central size or CRC mismatch")
+        require(cursor == archive.start_dir, "ZIP archive data/directory gap refused")
+        start = cursor
+        for entry in archive.infolist():
+            raw.seek(cursor)
+            header = exact(46)
+            require(header[:4] == b"PK\x01\x02", "invalid ZIP central record")
+            name, extra, comment = struct.unpack_from("<HHH", header, 28)
+            compressed, size = struct.unpack_from("<II", header, 20)
+            disk = struct.unpack_from("<H", header, 34)[0]
+            offset = struct.unpack_from("<I", header, 42)[0]
+            zip64 = b"".join(struct.pack("<Q", value) for declared, value in
+                              ((size, entry.file_size), (compressed, entry.compress_size),
+                               (offset, entry.header_offset)) if declared == 0xffffffff)
+            if disk == 0xffff:
+                zip64 += struct.pack("<I", 0)
+            require(disk in (0, 0xffff), "multi-disk ZIP archive refused")
+            extras(cursor + 46 + name, extra, zip64)
+            metadata.append((cursor + 46 + name + extra, comment))
+            # A local offset changed by ZipFile's concatenation support is
+            # evidence of a preamble even when the first physical offset is 0.
+            offset = struct.unpack_from("<I", header, 42)[0]
+            require(offset == entry.header_offset or offset == 0xffffffff,
+                    "ZIP archive adjusted local offset refused")
+            cursor += 46 + name + extra + comment
+        central_size = cursor - start
+        raw.seek(cursor)
+        signature = exact(4)
+        wide = signature == b"PK\x06\x06"
+        if wide:
+            record = signature + exact(52)
+            length = struct.unpack_from("<Q", record, 4)[0]
+            require(length >= 44, "invalid ZIP64 archive record")
+            disks = struct.unpack_from("<II", record, 16)
+            counts = struct.unpack_from("<QQ", record, 24)
+            size, offset = struct.unpack_from("<QQ", record, 40)
+            require(disks == (0, 0) and counts == (len(archive.infolist()),) * 2
+                    and (size, offset) == (central_size, start), "invalid ZIP64 directory bounds")
+            metadata.append((cursor + 56, length - 44))
+            raw.seek(cursor + 12 + length)
+            locator = exact(20)
+            require(locator[:4] == b"PK\x06\x07" and struct.unpack_from("<IQI", locator, 4) == (0, cursor, 1),
+                    "invalid ZIP64 locator")
+            cursor += 12 + length + 20
+            signature = exact(4)
+        require(signature == b"PK\x05\x06", "ZIP archive directory trailer refused")
+        end = signature + exact(18)
+        disk, central_disk, count, total, size, offset, comment = struct.unpack_from("<HHHHIIH", end, 4)
+        require(disk == central_disk == 0 and count == total
+                and (count == len(archive.infolist()) or wide and count == 0xffff)
+                and (size == central_size or wide and size == 0xffffffff)
+                and (offset == start or wide and offset == 0xffffffff), "invalid ZIP archive directory bounds")
+        metadata.append((cursor + 22, comment))
+        require(cursor + 22 + comment == path.stat().st_size, "ZIP archive comment trailer refused")
+    return metadata, payloads
 
 
 def git_bytes(root: Path, commit: str, path: str) -> bytes:
@@ -133,11 +794,16 @@ def git_json(root: Path, commit: str, path: str) -> dict:
     return json.loads(git_bytes(root, commit, path))
 
 
-def safe_name(name: str) -> str:
-    require(isinstance(name, str) and name and not any(ord(c) < 32 for c in name),
+def safe_name(name: str, *, source_member: bool = False) -> str:
+    require(isinstance(name, str) and name and not any(ord(c) < 32 or ord(c) == 127 for c in name),
             "empty or control-character payload path")
+    if source_member:
+        # Source tarballs stay intact under SOURCES/. POSIX filenames may use
+        # colons (e.g. upstream fuzz corpora), unlike paths placed on the CD.
+        require(not name.startswith(("/", "\\")) and "\\" not in name
+                and not re.match(r"^[A-Za-z]:/", name), f"unsafe source path: {name}")
     name = name.replace("\\", "/")
-    require(not name.startswith("//") and ":" not in name, f"unsafe path: {name}")
+    require(not name.startswith("//") and (source_member or ":" not in name), f"unsafe path: {name}")
     parts = name.lstrip("/").rstrip("/").split("/")
     require(all(p not in ("", ".", "..") for p in parts), f"unsafe path: {name}")
     lower = "/" + "/".join(parts).casefold() + "/"
@@ -166,6 +832,11 @@ def verify_file(path: Path, row: dict) -> None:
 
 
 def fat_volume(image: Path) -> str | None:
+    size = image.stat().st_size
+    # FreeDOS's checked-in boot records are source, not volume images. Their
+    # BPBs may still contain placeholders awaiting the filesystem installer.
+    if size <= 1024:
+        return None
     with image.open("rb") as stream:
         boot = stream.read(512)
         if len(boot) != 512 or boot[510:] != b"\x55\xaa":
@@ -181,7 +852,23 @@ def fat_volume(image: Path) -> str | None:
             offset = 0
     require(len(boot) == 512 and struct.unpack_from("<H", boot, 11)[0] == 512
             and boot[13] in (1, 2, 4, 8, 16, 32, 64, 128), "invalid FAT BPB")
+    reserved = struct.unpack_from("<H", boot, 14)[0]
+    fat = struct.unpack_from("<H", boot, 22)[0] or struct.unpack_from("<I", boot, 36)[0]
+    sectors = struct.unpack_from("<H", boot, 19)[0] or struct.unpack_from("<I", boot, 32)[0]
+    available = size - offset
+    if not ((sectors and available >= sectors * 512) or available > (reserved + fat) * 512):
+        return None
     return str(image) + (f"@@{offset}" if offset else "")
+
+
+def repository_fixture_name(name: str) -> bool:
+    """Only ordinary test data may receive a repository decompression exception."""
+    lower = name.casefold()
+    suffixes = TAR_SUFFIXES + tuple(r[2] for r in COMPRESSED_FORMATS) + (
+        ".zip", ".lzma", ".7z", ".rar", ".cab", ".ar", ".arj", ".lzip", ".lz", ".z",
+        ".key", ".pem", ".asc", ".pgp", ".gpg", ".kbx", ".p12", ".pfx", ".der", ".ppk")
+    return (name.startswith("tests/") and not lower.endswith(suffixes)
+            and not KEY_NAME.fullmatch(PurePosixPath(name).name))
 
 
 class PayloadAudit:
@@ -191,15 +878,18 @@ class PayloadAudit:
     from the content guard, as in build_dos_image; reserved names still apply.
     Scratch storage lives on disk, never in the host's tmpfs.
 
-    fx-relbeta: installed bytes (scan=True: everything except the upstream
-    source archives under \\SOURCES) are also scanned for private keys, the
+    fx-relbeta: installed bytes (scan=True) are also scanned for private keys, the
     owner's logs and build-host home paths. Those hits are collected in
     `findings` (paths only, never content) so one dry run reports all of them;
     `installed` holds the SHA-256 of every scanned file for the notice check.
+    scan=False retains the unconditional source private-key guard at every
+    nesting level, without classifying source examples as installed bytes.
     """
 
     def __init__(self, root: Path, private_roots: list[str], free: set[str],
-                 allowed_text: set[str] | frozenset[str] = frozenset()):
+                 allowed_text: set[str] | frozenset[str] = frozenset(), *,
+                 public_test_keys: dict | None = None,
+                 repository_sources: set[str] | None = None):
         self.root = root
         self.free = free
         self.allowed_text = set(allowed_text)
@@ -207,6 +897,55 @@ class PayloadAudit:
         self.installed: set[str] = set()
         self.private: dict[int, list[Path]] = {}
         self.private_digests: dict[int, set[str]] = {}
+        self.keyring_roots = release_signing.private_keyring_roots(root)
+        self.public_test_keys = []
+        self.compressed_fixtures = []
+        self.repository_sources = repository_sources
+        self.allowlist_hits: list[dict] = []
+        allowlist = root / PUBLIC_TEST_KEYS
+        data = public_test_keys
+        if data is None and allowlist.exists():
+            require(not allowlist.is_symlink(), "linked public test-key allowlist")
+            data = json.loads(allowlist.read_text())
+        if data is not None:
+            require(data.get("schema_version") == 1 and isinstance(data.get("keys"), list),
+                    "invalid public test-key allowlist")
+            for row in data["keys"]:
+                require(isinstance(row, dict) and isinstance(row.get("member_sha256"), str)
+                        and SHA256.fullmatch(row["member_sha256"])
+                        and isinstance(row.get("provenance"), str) and bool(row["provenance"].strip()),
+                        "invalid public test-key allowlist row")
+                if "repository_path" in row:
+                    require("archive_sha256" not in row and "member" not in row
+                            and isinstance(row["repository_path"], str)
+                            and safe_name(row["repository_path"], source_member=True) == row["repository_path"],
+                            "invalid repository test-key allowlist row")
+                else:
+                    require(isinstance(row.get("archive_sha256"), str) and SHA256.fullmatch(row["archive_sha256"])
+                            and isinstance(row.get("member"), str)
+                            and safe_name(row["member"], source_member=True) == row["member"],
+                            "invalid upstream test-key allowlist row")
+                self.public_test_keys.append(row)
+            fixtures = data.get("compressed_fixtures", [])
+            require(isinstance(fixtures, list), "invalid compressed-fixture allowlist")
+            for row in fixtures:
+                require(isinstance(row, dict)
+                        and isinstance(row.get("member_sha256"), str) and SHA256.fullmatch(row["member_sha256"])
+                        and type(row.get("size")) is int and row["size"] > 0
+                        and isinstance(row.get("provenance"), str) and bool(row["provenance"].strip()),
+                        "invalid compressed-fixture allowlist row")
+                if "repository_path" in row:
+                    require("archive_sha256" not in row and "member" not in row
+                            and isinstance(row["repository_path"], str)
+                            and safe_name(row["repository_path"], source_member=True) == row["repository_path"]
+                            and repository_fixture_name(row["repository_path"]),
+                            "invalid repository compressed-fixture allowlist row")
+                else:
+                    require(isinstance(row.get("archive_sha256"), str) and SHA256.fullmatch(row["archive_sha256"])
+                            and isinstance(row.get("member"), str)
+                            and safe_name(row["member"], source_member=True) == row["member"],
+                            "invalid upstream compressed-fixture allowlist row")
+                self.compressed_fixtures.append(row)
         for relative in set(PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(private_roots)):
             require(not Path(relative).is_absolute() and ".." not in Path(relative).parts,
                     "private roots must be repository-relative")
@@ -215,10 +954,29 @@ class PayloadAudit:
                 if path.is_file() and not path.is_symlink() and path.stat().st_size >= 64:
                     self.private.setdefault(path.stat().st_size, []).append(path)
 
+    def tracked_fixture(self, name: str) -> bool:
+        # Release assembly supplies the selected tree at the built commit.
+        # Standalone host audits default to HEAD, never to untracked files.
+        if self.repository_sources is None:
+            self.repository_sources = {p.removeprefix("ciukios/")
+                                       for p in source_files(self.root, "HEAD", ["tests/"])}
+        return name in self.repository_sources
+
+    def key_path(self, name: str) -> None:
+        lower = "/" + name.casefold().strip("/") + "/"
+        parts = PurePosixPath(name.casefold()).parts
+        require(not any(p == "." or "/" + p.casefold() + "/" in lower for p in self.keyring_roots),
+                f"private keyring path: {name}")
+        require(not (parts[-1] == "secring.gpg" or "private-keys-v1.d" in parts),
+                f"private GnuPG key file: {name}")
+
     def file(self, path: Path, name: str, scratch: Path, depth: int = 0,
-             scan: bool = True, where: str = "") -> None:
+             scan: bool = True, where: str = "", container_sha: str | None = None, *,
+             repository_path: str | None = None, repository_tree: bool = False,
+             archive_sha: str | None = None) -> None:
         require(depth <= MAX_AUDIT_DEPTH, "payload nesting limit exceeded")
-        name = safe_name(name)
+        name = safe_name(name, source_member=not scan and depth > 0)
+        self.key_path(name)
         base = PurePosixPath(name).name.upper()
         if scan:
             sha, kinds = digest_scan(path)
@@ -231,7 +989,16 @@ class PayloadAudit:
                 if OWNER_LOG.fullmatch(base) and not blank(path):
                     self.findings.append(f"owner log on the media: {label}")
         else:
-            sha = digest(path)
+            sha, kinds = digest_scan(path, source=True)
+            if kinds == {"private key"}:
+                row = next((r for r in self.public_test_keys if r["member_sha256"] == sha and
+                            (("repository_path" in r and r["repository_path"] == repository_path)
+                             or ("archive_sha256" in r and r["member"] == name
+                                 and r["archive_sha256"] == container_sha))), None)
+                if row is not None:
+                    self.allowlist_hits.append(dict(row, path=where + name))
+                    kinds.clear()
+            require(not kinds, f"private key in source archive: {where + name}")
         require(not build_dos_image.REGISTERED_DATA.fullmatch(base),
                 f"commercial game data: {name}")
         require(base not in build_dos_image.LOCAL_PAYLOAD_NAMES or sha in self.free,
@@ -243,49 +1010,336 @@ class PayloadAudit:
             require(sha not in self.private_digests[size] or sha in self.free,
                     f"private payload content: {name}")
         inner = where + name + ":"
-        if fat_volume(path) is not None:
-            self.fat(path, scratch, depth=depth + 1, scan=scan, where=inner)
-        elif zipfile.is_zipfile(path):
+        # A compressed tar's members are pinned to the original archive, not
+        # the intermediate uncompressed tar introduced by strict decoding.
+        member_sha = archive_sha or sha
+        with path.open("rb") as source:
+            magic = source.read(512)
+        compression = next((row for row in COMPRESSED_FORMATS if magic.startswith(row[0])), None)
+        # A ZIP may be a legitimate member near a tar's end, not the outer
+        # format. Select a signed compression or a tar header at offset zero
+        # before ZipFile's backwards search; each reader validates its own
+        # end and recurses into actual members. A ZIP found only by the
+        # backwards search must still pass the no-prefix physical layout.
+        is_tar = compression is None and readable_tar(path)
+        # Detect containers before interpreting incidental bytes as a FAT BPB.
+        if compression is None and not is_tar and zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as archive:
+                validate_zip_names(path, archive, source_member=not scan)
+                metadata, payloads = zip_layout(path, archive)
+                self.metadata_views(path, metadata, scratch, depth, scan, inner, member_sha)
+                self.zip_streams(path, payloads, scratch)
                 names = set()
                 for entry in archive.infolist():
-                    child = safe_name(entry.filename).casefold()
+                    self.key_path(safe_name(entry.filename, source_member=not scan))
+                    child = safe_name(entry.filename, source_member=not scan).casefold()
                     require(child not in names, "duplicate archive member")
                     names.add(child)
                     require(not stat.S_ISLNK(entry.external_attr >> 16), "archive symlink refused")
-                    if not entry.is_dir():
+                    if entry.is_dir():
+                        require(entry.file_size == 0, "ZIP archive directory data refused")
+                    else:
                         with archive.open(entry) as source:
-                            self.member(source, entry.filename, scratch, depth + 1, scan, inner)
-        elif name.lower().endswith((".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2")):
-            with tarfile.open(path, "r|*") as archive:
+                            self.member(source, entry.filename, scratch, depth + 1, scan, inner, member_sha)
+        elif is_tar:
+            with PhysicalTarFile.open(path, "r:") as archive:
                 names = set()
                 for entry in archive:
                     # Upstream tarballs commonly prefix names with './'.
                     child = entry.name.removeprefix("./")
                     if child in ("", ".") and entry.isdir():
                         continue
-                    safe_name(child)
+                    safe_name(child, source_member=not scan)
+                    self.key_path(child)
                     require(child not in names, "duplicate tar member")
                     names.add(child)
                     require(entry.isfile() or entry.isdir() or entry.issym() or entry.islnk(),
                             "special tar member refused")
+                    require(entry.sparse is None, "sparse tar archive refused")
                     if entry.issym() or entry.islnk():
                         target = posixpath.normpath(posixpath.join(
                             str(PurePosixPath(child).parent) if entry.issym() else "", entry.linkname))
                         require(not target.startswith(("/", "../")) and target != "..",
                                 "unsafe source tar link")
-                        safe_name(target)
+                        safe_name(target, source_member=not scan)
+                        self.key_path(target)
                     elif entry.isfile():
                         with archive.extractfile(entry) as source:
-                            self.member(source, child, scratch, depth + 1, scan, inner)
+                            # Repository identity belongs only to direct members
+                            # of the verified CIUKIOS source tree, never arbitrary
+                            # nested upstream archives with a copied path.
+                            repo = child[len("ciukios/"):] if repository_tree and child.startswith("ciukios/") else None
+                            self.member(source, child, scratch, depth + 1, scan, inner, member_sha,
+                                        repository_path=repo)
+                self.tar_layout(path, archive, scratch, depth, scan, inner, member_sha)
+        else:
+            # Tracked public inputs also contain single-file compressed data
+            # (GeoJSON and upstream patches), not just tarballs. Audit their
+            # decompressed bytes, including renamed containers, with the same
+            # depth/path/key guards rather than accepting them as opaque data.
+            require(not magic.startswith(UNSUPPORTED_ARCHIVE_MAGIC),
+                    f"unsupported archive: {inner[:-1]}")
+            signed_container = (compression is not None
+                                or magic.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
+                                or magic[257:262] == b"ustar")
+            # A whole zero first block is raw data (Round 18), not evidence
+            # for a magic-less LZMA container either. Its zero properties,
+            # dictionary and size only describe degenerate empty streams.
+            # Keep zero headers within an already recognized LZMA stream
+            # subject to the existing complete-decode/multi-stream policy.
+            alone = compression is None and magic != b"\0" * 512 and lzma_alone_header(magic)
+            repository_probe = (alone and not signed_container and not scan and repository_path is not None
+                                and any(r.get("repository_path") == repository_path
+                                        and r["member_sha256"] == sha and r["size"] == size
+                                        for r in self.compressed_fixtures)
+                                and self.tracked_fixture(repository_path))
+            handled = False
+            if compression or alone:
+                _, opener, suffix = compression if compression else (b"", None, ".lzma")
+                child = name[:-len(suffix)] if name.lower().endswith(suffix) else name + ".unpacked"
+                try:
+                    if alone:
+                        handled = self.lzma_members(path, child, scratch, depth + 1, scan, inner, sha,
+                                                    repository_probe=repository_probe)
+                    else:
+                        if compression[0] == b"\x1f\x8b":
+                            self.gzip_metadata(path, scratch, depth, scan, inner, sha)
+                        with open_compressed(path, scratch, compression[0]) as source:
+                            self.member(source, child, scratch, depth + 1, scan, inner, sha,
+                                        repository_tree=repository_tree, archive_sha=member_sha)
+                        handled = True
+                except (OSError, EOFError, lzma.LZMAError) as error:
+                    # Upstream exceptions pin the original container and member.
+                    # Repository pins are only for opaque data: fixed magic or
+                    # any LZMA output excludes that exception, including output
+                    # before decoding or trailing-data errors. Empty streams
+                    # alone do not identify a magic-less container (Round 16).
+                    row = next((r for r in self.compressed_fixtures
+                                if not scan and r["member_sha256"] == sha and r["size"] == size
+                                and (("member" in r and depth > 0 and r["member"] == name
+                                     and r["archive_sha256"] == container_sha)
+                                     or ("repository_path" in r and r["repository_path"] == repository_path
+                                         and alone and isinstance(error, UnrecognizedLzmaError)
+                                         and repository_probe))), None)
+                    if row is None:
+                        raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
+                    self.allowlist_hits.append(dict(row, path=where + name))
+                    handled = True
+            if not handled:
+                if magic.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")) or magic[257:262] == b"ustar":
+                    raise Refusal(f"unsupported or unreadable archive: {inner[:-1]}")
+                if fat_volume(path) is not None:
+                    self.fat(path, scratch, depth=depth + 1, scan=scan, where=inner)
+
+    def metadata_views(self, path, views, scratch, depth, scan, where, sha):
+        # A field is an independent byte view. Never pass repository identity
+        # or a parent fixture's member path to synthetic metadata children.
+        with path.open("rb") as source:
+            for offset, length in views:
+                if length:
+                    source.seek(offset)
+                    self.member(source, "metadata.bin", scratch, depth + 1, scan, where, sha, length=length)
+
+    def zip_streams(self, path, payloads, scratch):
+        with path.open("rb") as source, tempfile.TemporaryFile(dir=scratch) as dest:
+            for offset, entry in payloads:
+                source.seek(offset)
+                length = entry.compress_size
+                if entry.compress_type == zipfile.ZIP_STORED:
+                    require(length == entry.file_size, "ZIP stored archive size mismatch")
+                    continue
+                try:
+                    if entry.compress_type == zipfile.ZIP_DEFLATED:
+                        decoder = zlib.decompressobj(-15)
+                    elif entry.compress_type == zipfile.ZIP_BZIP2:
+                        decoder = bz2.BZ2Decompressor()
+                    elif entry.compress_type == zipfile.ZIP_LZMA:
+                        # APPNOTE 5.8: version, property length, LZMA1 properties.
+                        header = source.read(min(length, 9))
+                        require(len(header) == 9 and header[2:4] == b"\x05\0", "invalid ZIP LZMA archive header")
+                        prop = header[4]
+                        lc, lp, pb = prop % 9, prop // 9 % 5, prop // 45
+                        dictionary = int.from_bytes(header[5:9], "little")
+                        require(prop < 225 and lc + lp <= 4 and dictionary <= MAX_LZMA_MEMORY - 1024 * 1024,
+                                "ZIP LZMA archive properties or memory limit")
+                        decoder = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[
+                            dict(id=lzma.FILTER_LZMA1, dict_size=dictionary, lc=lc, lp=lp, pb=pb)])
+                        length -= 9
+                    else:
+                        raise Refusal("unsupported ZIP archive compression")
+                    produced = decode_one(source, dest, decoder, length)
+                    require(produced == entry.file_size, "ZIP archive decoded size mismatch")
+                except (OSError, EOFError, zlib.error, lzma.LZMAError) as error:
+                    raise Refusal("unreadable ZIP member archive stream") from error
+                # The ordinary ZipFile read below still verifies the CRC. Do
+                # not accumulate a second copy of all decoded members here.
+                dest.seek(0)
+                dest.truncate()
+
+    def tar_layout(self, path, archive, scratch, depth, scan, where, sha):
+        metadata, cursor = [], 0
+        extensions = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK,
+                      tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE)
+        with path.open("rb") as source:
+            def zeros(start, end):
+                require(end <= path.stat().st_size, "truncated tar archive padding")
+                source.seek(start)
+                while start < end:
+                    block = source.read(min(65536, end - start))
+                    require(block and not block.strip(b"\0"), "nonzero ignored tar archive bytes")
+                    start += len(block)
+
+            for offset, entry in archive.physical_headers:
+                require(offset == cursor and entry.size >= 0, "tar archive gap or overlap refused")
+                source.seek(offset)
+                header = source.read(512)
+                gnu = header[257:265] == b"ustar  \0"
+                posix = header[257:263] == b"ustar\0"
+                require(gnu or posix or not header[257:265].strip(b"\0"), "unknown tar archive header format")
+                # TarInfo reads owner, group, device numbers and prefix even
+                # with a V7 (zero-magic) header; those are not reserved bytes.
+                fields = [(0, 100), (157, 100), (265, 32), (297, 32)]
+                if not gnu:
+                    fields.append((345, 155))
+                for start, length in fields:
+                    text, _, tail = header[start:start + length].partition(b"\0")
+                    require(not tail.strip(b"\0 "), "ignored tar archive string tail")
+                    if start in (265, 297) or start == 157 and not (entry.issym() or entry.islnk()):
+                        metadata.append((offset + start, len(text)))
+                numeric = [(100, 8), (108, 8), (116, 8), (124, 12), (136, 12), (148, 8), (329, 8), (337, 8)]
+                if gnu:
+                    numeric += [(345, 12), (357, 12), (369, 12)]
+                for start, length in numeric:
+                    field = header[start:start + length]
+                    if field[0] & 0x80:  # Base-256 numeric fields consume every byte.
+                        continue
+                    number, _, tail = field.partition(b"\0")
+                    number = number.strip(b" ")
+                    if number.startswith((b"+", b"-")):
+                        number = number[1:]
+                    require(not tail.strip(b"\0 ") and all(c in b"01234567" for c in number),
+                            "ignored tar archive numeric field bytes")
+                # Old GNU's sparse/extension area is unused for these accepted
+                # non-sparse entries. V7 and POSIX share TarInfo's field layout.
+                reserved = 381 if gnu else 500
+                require(not header[reserved:].strip(b"\0"), "ignored tar archive header padding")
+                data = offset + 512
+                if entry.type in extensions:
+                    metadata.append((data, entry.size))
+                    if entry.type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE):
+                        position, end = data, data + entry.size
+                        while position < end:
+                            source.seek(position)
+                            # Decimal record lengths and standard keyword names
+                            # have short bounds; values remain streamed views.
+                            prefix = source.read(min(32, end - position))
+                            digits, separator, _ = prefix.partition(b" ")
+                            require(separator and digits.isdigit(), "invalid PAX archive record length")
+                            length = int(digits)
+                            value = position + len(digits) + 1
+                            require(length > len(digits) + 3 and position + length <= end,
+                                    "invalid PAX archive record bounds")
+                            source.seek(value)
+                            key = source.read(min(256, position + length - value))
+                            key, equal, _ = key.partition(b"=")
+                            require(equal, "invalid PAX archive keyword")
+                            metadata.append((value, len(key)))
+                            value += len(key) + 1
+                            metadata.append((value, position + length - value - 1))
+                            source.seek(position + length - 1)
+                            require(source.read(1) == b"\n", "invalid PAX archive record terminator")
+                            position += length
+                    else:
+                        source.seek(data)
+                        remaining = entry.size
+                        terminated = False
+                        while remaining:
+                            block = source.read(min(65536, remaining))
+                            require(block, "truncated GNU tar archive name")
+                            remaining -= len(block)
+                            if terminated:
+                                require(not block.strip(b"\0"), "ignored GNU tar archive name tail")
+                            elif b"\0" in block:
+                                _, _, tail = block.partition(b"\0")
+                                require(not tail.strip(b"\0"), "ignored GNU tar archive name tail")
+                                terminated = True
+                else:
+                    require(entry.isfile() or entry.size == 0, "tar archive non-file data refused")
+                    require(not any(k.startswith("GNU.sparse") for k in entry.pax_headers),
+                            "sparse tar archive refused")
+                cursor = data + (entry.size + 511) // 512 * 512
+                zeros(data + entry.size, cursor)
+            size = path.stat().st_size
+            require(size - cursor >= 1024 and (size - cursor) % 512 == 0, "invalid tar archive end blocks")
+            zeros(cursor, size)
+        self.metadata_views(path, metadata, scratch, depth, scan, where, sha)
+
+    def gzip_metadata(self, path, scratch, depth, scan, where, sha):
+        metadata = []
+        with path.open("rb") as source:
+            header = source.read(10)
+            if len(header) != 10 or header[3] & 0xe0:
+                raise OSError("invalid gzip archive header")
+            flags = header[3]
+            if flags & 4:
+                size = source.read(2)
+                if len(size) != 2:
+                    raise EOFError("truncated gzip archive extra field")
+                end = source.tell() + int.from_bytes(size, "little")
+                while source.tell() < end:
+                    header = source.read(4)
+                    if len(header) != 4:
+                        raise EOFError("truncated gzip archive extra field")
+                    length = int.from_bytes(header[2:4], "little")
+                    if source.tell() + length > end:
+                        raise OSError("invalid gzip archive extra field")
+                    metadata.append((source.tell(), length))
+                    source.seek(length, os.SEEK_CUR)
+            for flag in (8, 16):
+                if flags & flag:
+                    start = source.tell()
+                    while True:
+                        block = source.read(65536)
+                        if not block:
+                            raise EOFError("unterminated gzip archive metadata")
+                        end = block.find(b"\0")
+                        if end >= 0:
+                            source.seek(end + 1 - len(block), os.SEEK_CUR)
+                            break
+                    metadata.append((start, source.tell() - start - 1))
+        self.metadata_views(path, metadata, scratch, depth, scan, where, sha)
+
+    def lzma_members(self, path: Path, name: str, scratch: Path, depth: int,
+                     scan: bool, where: str, container_sha: str, *, repository_probe: bool = False) -> bool:
+        with open_lzma_alone(path, scratch, repository_probe=repository_probe) as decoded:
+            if decoded is None:
+                return False
+            source, ends = decoded
+            # Inspecting combined output and individual streams misses content
+            # split across later boundaries. No release input needs multiple
+            # streams; only an exact upstream fixture pin may excuse refusal.
+            if ends.seek(0, os.SEEK_END) > 8:
+                raise lzma.LZMAError("multi-stream LZMA archive refused")
+            self.member(source, name, scratch, depth, scan, where, container_sha)
+            return True
 
     def member(self, source, name: str, scratch: Path, depth: int,
-               scan: bool = True, where: str = "") -> None:
+               scan: bool = True, where: str = "", container_sha: str | None = None, *,
+               repository_path: str | None = None, repository_tree: bool = False,
+               archive_sha: str | None = None, length: int | None = None) -> None:
         with tempfile.TemporaryDirectory(dir=scratch, prefix="member-") as temporary:
             path = Path(temporary) / "payload"
             with path.open("wb") as dest:
-                shutil.copyfileobj(source, dest, 1024 * 1024)
-            self.file(path, name, scratch, depth, scan, where)
+                if length is None:
+                    shutil.copyfileobj(source, dest, 1024 * 1024)
+                else:
+                    while length:
+                        block = source.read(min(length, 1024 * 1024))
+                        require(block, "truncated decoded LZMA stream")
+                        dest.write(block)
+                        length -= len(block)
+            self.file(path, name, scratch, depth, scan, where, container_sha,
+                      repository_path=repository_path, repository_tree=repository_tree, archive_sha=archive_sha)
 
     def fat(self, image: Path, scratch: Path, expected: list[dict] | None = None,
             depth: int = 0, scan: bool = True, where: str = "") -> dict[str, dict]:
@@ -331,8 +1385,9 @@ def source_files(root: Path, commit: str, includes: list[str]) -> dict[str, tupl
     return files
 
 
-def verify_source_archive(path: Path, root: Path, commit: str, config: dict) -> None:
+def verify_source_archive(path: Path, root: Path, commit: str, config: dict) -> dict:
     wanted = source_files(root, commit, config["source_tree"]["include"])
+    closure = verify_source_closure(root, commit, config, {n.removeprefix("ciukios/") for n in wanted})
     with tarfile.open(path, "r:xz") as archive:
         entries = archive.getmembers()
         require({e.name for e in entries} == wanted.keys() and len(entries) == len(wanted),
@@ -351,14 +1406,36 @@ def verify_source_archive(path: Path, root: Path, commit: str, config: dict) -> 
             require(any(n.startswith(prefix) for n in wanted), f"missing corresponding source: {prefix}")
         for name in ("config/wine-pin.json", "config/wine-upper.json", "third_party/wine/SOURCE-OFFER.txt"):
             require("ciukios/" + name in wanted, f"missing corresponding source: {name}")
+    return closure
+
+
+def verify_source_closure(root: Path, commit: str, config: dict, selected: set[str]) -> dict:
+    result = source_closure.repository_check(root, config, commit, selected)
+    require(not result["findings"], "corresponding-source closure failed:\n" + "\n".join(result["findings"]))
+    return result
 
 
 def clean(value: object) -> bool:
     return value is False or (type(value) is int and value == 0)
 
 
+def cd_size(cd: dict) -> dict:
+    iso = cd["iso"]
+    limit = iso.get("limit_bytes")
+    require(type(limit) is int and 0 < limit <= build_cd.CD_LIMIT_SECTORS * build_cd.CD_BLOCK
+            and limit % build_cd.CD_BLOCK == 0,
+            "missing or invalid configured CD size limit")
+    size = iso["bytes"]
+    sectors = (size + build_cd.CD_BLOCK - 1) // build_cd.CD_BLOCK
+    headroom = limit - sectors * build_cd.CD_BLOCK
+    require(headroom >= 0, f"Setup ISO exceeds configured CD limit by {-headroom} bytes")
+    require(iso.get("headroom_bytes") == headroom, "CD manifest headroom differs from ISO size/limit")
+    return {"bytes": size, "limit_bytes": limit, "headroom_bytes": headroom,
+            "headroom_sectors": headroom // build_cd.CD_BLOCK}
+
+
 def inputs(root: Path, version: str, approved_sha: str | None,
-           approved_games_sha: str | None = None) -> dict:
+           approved_games_sha: str | None = None, editions: tuple[str, ...] | None = None) -> dict:
     """Release inputs. approved_sha None selects the candidate mode of the
     dry run (fx-relbeta): no owner approval is read or required, the manifest
     hashes become the candidate hashes and every other binding still holds.
@@ -369,6 +1446,8 @@ def inputs(root: Path, version: str, approved_sha: str | None,
         raise Refusal(str(error)) from error
     channel = identity_info["stage"]
     candidate = approved_sha is None
+    editions = editions or ("base", "games", "vm")
+    require(set(editions) <= {"base", "games", "vm"}, "unknown release edition")
     require(not candidate or approved_games_sha is None,
             "a games-edition approval needs the base approval too")
     policy = json.loads((root / "config/release-policy.json").read_text())["stable"]
@@ -417,7 +1496,35 @@ def inputs(root: Path, version: str, approved_sha: str | None,
     verify_file(iso, {"sha256": cd["iso"]["sha256"], "size": cd["iso"]["bytes"]})
     games_image = root / "build/games-edition/ciukios.img"
     games_manifest = games_image.parent / "build-manifest.json"
-    games_disk = json.loads(games_manifest.read_text())
+    games_disk = None
+    if "games" in editions:
+        require(games_image.is_file() and games_manifest.is_file(),
+                "Games edition needs build/games-edition/ciukios.img and build-manifest.json; "
+                "prepare the twenty public pinned installations with scripts/build_games_edition.py. "
+                "A Base/VM candidate preview may select --edition base --edition vm; publication still needs all three editions")
+        games_disk = json.loads(games_manifest.read_text())
+        validate_games_input(root, games_image, games_disk, image, commit, version, full, approved_sha, games_sha, candidate)
+        if candidate:
+            games_sha = games_disk["image_sha256"]
+    config = git_json(root, commit, "config/cd-components.json")
+    changelog = git_bytes(root, commit, "CHANGELOG.md").decode()
+    section = changelog_section(changelog, version)
+    channel_notes = ""
+    if channel in ("alpha", "beta", "rc"):
+        channel_notes = git_bytes(root, commit, f"docs/release-notes-1.0-{channel}.md").decode()
+        require(channel_notes.strip(), f"empty {channel} release notes")
+    return {"root": root, "image": image, "iso": iso, "disk": disk, "cd": cd,
+            "disk_manifest": disk_path, "cd_manifest": cd_path, "commit": commit,
+            "version": version, "sha256": approved_sha, "config": config,
+            "policy": policy, "changelog": section, "channel": channel,
+            "channel_notes": channel_notes, "games_image": games_image, "games_disk": games_disk,
+            "games_manifest": games_manifest, "games_sha256": games_sha, "approved": not candidate,
+            "selected_editions": editions, "signing_key": release_signing.key_id(root),
+            "signing_keyring": release_signing.keyring_directory(root),
+            "cd_size": cd_size(cd), "findings": []}
+
+
+def validate_games_input(root, games_image, games_disk, image, commit, version, full, approved_sha, games_sha, candidate):
     if candidate:
         games_sha = games_disk.get("image_sha256")
         require(isinstance(games_sha, str) and SHA256.fullmatch(games_sha),
@@ -434,20 +1541,6 @@ def inputs(root: Path, version: str, approved_sha: str | None,
     require(games_image.stat().st_size >= image.stat().st_size and
             games_image.stat().st_size % 512 == 0, "games disk size/alignment")
     verify_file(games_image, {"sha256": games_sha, "size": games_image.stat().st_size})
-    config = git_json(root, commit, "config/cd-components.json")
-    changelog = git_bytes(root, commit, "CHANGELOG.md").decode()
-    section = changelog_section(changelog, version)
-    channel_notes = ""
-    if channel in ("alpha", "beta", "rc"):
-        channel_notes = git_bytes(root, commit, f"docs/release-notes-1.0-{channel}.md").decode()
-        require(channel_notes.strip(), f"empty {channel} release notes")
-    return {"root": root, "image": image, "iso": iso, "disk": disk, "cd": cd,
-            "disk_manifest": disk_path, "cd_manifest": cd_path, "commit": commit,
-            "version": version, "sha256": approved_sha, "config": config,
-            "policy": policy, "changelog": section, "channel": channel,
-            "channel_notes": channel_notes, "games_image": games_image, "games_disk": games_disk,
-            "games_manifest": games_manifest, "games_sha256": games_sha, "approved": not candidate,
-            "findings": []}
 
 
 def changelog_section(changelog: str, version: str) -> str:
@@ -477,7 +1570,15 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     inventory = load_inventory(info)
     info["private_roots"] = list(info["policy"].get("private_roots", [])) + list(inventory.get("private_roots", []))
     info["allowed_text"] = set(inventory.get("allowed_host_text", []))
-    audit = PayloadAudit(root, info["private_roots"], free, info["allowed_text"])
+    # Exceptions belong to the built revision, just like the source catalogue.
+    # A local edit of the allowlist must not bless an older built artifact.
+    selected = source_files(root, info["commit"], config["source_tree"]["include"])
+    public_test_keys = (git_json(root, info["commit"], PUBLIC_TEST_KEYS)
+                        if "ciukios/" + PUBLIC_TEST_KEYS in selected
+                        else {"schema_version": 1, "keys": []})
+    audit = PayloadAudit(root, info["private_roots"], free, info["allowed_text"],
+                         public_test_keys=public_test_keys,
+                         repository_sources={n.removeprefix("ciukios/") for n in selected})
     audit.fat(info["image"], scratch, disk["payloads"])
     tree = scratch / "iso"
     command("xorriso", "-osirrox", "on", "-indev", str(info["iso"]), "-extract", "/", str(tree), root=root)
@@ -492,8 +1593,10 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     require(found.keys() == expected.keys(), "ISO files differ from manifest (missing/unlisted files)")
     for name, path in found.items():
         verify_file(path, expected[name])
-        # Upstream source archives are public; only installed bytes are scanned.
-        audit.file(path, name, scratch, scan=not name.startswith("sources/"))
+        # Sources retain the unconditional GnuPG path/private-key-block guard;
+        # installed-byte logs and host-path checks do not apply to source text.
+        audit.file(path, name, scratch, scan=not name.startswith("sources/"),
+                   repository_tree=name == ("sources/" + config["source_tree"].get("archive", "CIUKIOS.TXZ")).casefold())
     boot = found[safe_name(cd["boot_image"]["iso_path"]).casefold()]
     audit.fat(boot, scratch, cd["boot_image"]["files"])
     # Enforce the component catalogue recorded at the built commit for both media.
@@ -511,7 +1614,7 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
         path = found[("sources/" + name).casefold()]
         verify_file(path, row)
         if spec["kind"] == "source-tree":
-            verify_source_archive(path, root, info["commit"], config)
+            info["source_closure"] = verify_source_archive(path, root, info["commit"], config)
         elif spec["kind"] == "pinned":
             pin = git_json(root, info["commit"], spec["pin"])
             for key in spec["key"].split("."):
@@ -524,6 +1627,9 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
             raise Refusal(f"unknown source archive kind: {name}")
         sources.append(path)
     require(any(p.name.upper() == "WINE100.TXZ" for p in sources), "missing pinned Wine corresponding source")
+    missing = {name for row in info.get("source_closure", {}).get("build_archives", [])
+               for name in row["archives"]} - {p.name for p in sources}
+    require(not missing, "build-input archives absent from release sources: " + ", ".join(sorted(missing)))
     notices = [p for name, p in found.items() if name.startswith("licenses/")]
     require(notices and "licenses/index.txt" in found and "licenses/sources.txt" in found,
             "missing CD license texts/index")
@@ -538,23 +1644,24 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     for row in disk["payloads"]:
         if row["path"].casefold().startswith("/system/licenses/"):
             require(row["sha256"] in notice_hashes, f"missing installed notice: {row['path']}")
-    games_notices = audit_games(info, scratch, free, notice_hashes)
+    games_notices = audit_games(info, scratch, free, notice_hashes) if "games" in edition_artifacts(info) else []
     info["games_notices"] = games_notices
     # fx-relbeta: findings are collected, not raised one by one, so a single
     # dry run lists every private-data, source, notice and README problem.
-    games_audit = info["games_audit"]
-    installed = audit.installed | games_audit.installed
+    games_audit = info.get("games_audit")
+    installed = audit.installed | (games_audit.installed if games_audit is not None else set())
     installed_paths = {r["path"].casefold().lstrip("/") for r in disk["payloads"]}
     source_findings, summary = check_release_sources(info, inventory, sources, installed, installed_paths)
     readme = tester_readme(info)
     info["corresponding_source"] = summary
     # The manifests are distributed artifacts of their own (base/games groups).
-    for path in (info["disk_manifest"], info["cd_manifest"], info["games_manifest"]):
+    for path in (info["disk_manifest"], info["cd_manifest"], *([info["games_manifest"]] if "games" in edition_artifacts(info) else [])):
         audit.findings += [f"{kind} in distributed manifest: {path.name}" for kind in sorted(digest_scan(path)[1])]
-    findings = (audit.findings + games_audit.findings + source_findings
+    findings = (audit.findings + (games_audit.findings if games_audit is not None else []) + source_findings
                 + (check_tester_readme(readme.decode("utf-8", "replace"), info) if readme is not None
                    else [f"missing tester README {TESTER_README} at the source commit"]))
     info["findings"] = list(dict.fromkeys(findings))   # one line per distinct finding
+    info["public_test_key_hits"] = audit.allowlist_hits
     return tree, sources, notices
 
 
@@ -575,7 +1682,8 @@ def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str
                      lambda name: git_json(root, commit, name)) for t, p in titles}
     free |= {r["sha256"] for rows in title_notices.values() for r in rows}
     audit = PayloadAudit(root, info.get("private_roots", info["policy"].get("private_roots", [])), free,
-                         info.get("allowed_text", frozenset()))
+                         info.get("allowed_text", frozenset()),
+                         public_test_keys={"schema_version": 1, "keys": []})
     info["games_audit"] = audit
     audit.fat(info["games_image"], scratch, disk["payloads"])
     metadata = disk.get("games_edition", {})
@@ -881,10 +1989,15 @@ def artifact_manifest(info: dict, sources: list[Path], notices: list[Path], conv
             "inputs": {"base_image": {"path": str(image.relative_to(info["root"])), "sha256": info["sha256"],
                                       "size": image.stat().st_size},
                        "games_image": {"path": str(games.relative_to(info["root"])), "sha256": info["games_sha256"],
-                                       "size": games.stat().st_size},
+                                       "size": games.stat().st_size} if "games" in edition_artifacts(info) else None,
                        "setup_iso": {"path": str(info["iso"].relative_to(info["root"])),
                                      "sha256": info["cd"]["iso"]["sha256"], "size": info["cd"]["iso"]["bytes"]}},
             "artifacts": rows, "corresponding_source": info.get("corresponding_source", []),
+            "source_closure": info.get("source_closure"), "cd_size": info.get("cd_size"),
+            "release_gates": info.get("release_gates"),
+            "signing": {"key_id": info.get("signing_key"), "configured": bool(info.get("signing_key"))},
+            "signature_steps": info.get("signature_steps", []),
+            "public_test_key_hits": info.get("public_test_key_hits", []),
             "findings": info.get("findings", [])}
 
 
@@ -901,7 +2014,8 @@ def release_tags(root: Path, version: str, remote: bool) -> list[str]:
 
 def artifacts(info: dict) -> list[str]:
     return [name for group in edition_artifacts(info).values() for name in group] + [
-        "RELEASE-NOTES.md", "SHA256SUMS"]
+        name + ".asc" for group in edition_artifacts(info).values() for name in group if name.endswith("-SHA256SUMS")
+    ] + ["RELEASE-NOTES.md", "SHA256SUMS", "SHA256SUMS.asc"]
 
 
 def edition_artifacts(info: dict) -> dict[str, list[str]]:
@@ -911,7 +2025,7 @@ def edition_artifacts(info: dict) -> dict[str, list[str]]:
              "vm": ["qemu.zip", "vmware.zip", "virtualbox.zip", "appliance.ova"]}
     return {edition: [stem + "-" + edition + "-" + name for name in names +
                      ["sources.zip", "notices.zip", "NOTES.md", "TESTERS.md", "SHA256SUMS"]]
-            for edition, names in media.items()}
+            for edition, names in media.items() if edition in info.get("selected_editions", media)}
 
 
 def conversion_commands(image: Path, directory: Path) -> list[list[str]]:
@@ -1127,10 +2241,11 @@ and VirtualBox/VMware runtime qualification must be recorded separately.
 
 
 def notes(info: dict) -> str:
+    candidate = not info.get("approved", True)
     return (f"# {info['title']}\n\nSource commit: `{info['commit']}`\n\n"
-            f"Approved disk SHA-256: `{info['sha256']}`\n\n"
-            f"Approved Games disk SHA-256: `{info['games_sha256']}`\n\n"
-            f"Owner approval: {info['policy']['approval_record']}\n\n"
+            f"{'Candidate' if candidate else 'Approved'} disk SHA-256: `{info['sha256']}`\n\n"
+            f"{'Candidate' if candidate else 'Approved'} Games disk SHA-256: `{info['games_sha256']}`\n\n"
+            f"Owner approval: {'pending; dry-run preview only' if candidate else info['policy']['approval_record']}\n\n"
             + ("This is a pre-release (" + info["channel"] + " channel): expect rough edges; see the known issues below.\n\n"
              if ciuki_version.identity(info["version"])["prerelease_number"] is not None else "")
             + (info["channel_notes"].rstrip() + "\n\n" if info.get("channel_notes") else "")
@@ -1157,11 +2272,19 @@ def edition_notes(info: dict, edition: str) -> str:
     return text + "\n\n" + notes(dict(info, **release_identities(info)[edition]))
 
 
+def signature_step(info: dict, sums: Path) -> None:
+    step = release_signing.sign(sums, info.get("signing_key"), info.get("dry_run", False),
+                                keyring_directory=info["signing_keyring"])
+    info.setdefault("signature_steps", []).append(step)
+
+
 def package(info: dict, directory: Path, scratch: Path, sources: list[Path], notices: list[Path]) -> None:
     version, root = info["version"], info["root"]
     stem = "ciukios-" + version
-    convert_disks(info["image"], scratch, root)
+    if "vm" in edition_artifacts(info):
+        convert_disks(info["image"], scratch, root)
     groups = edition_artifacts(info)
+    info["signature_steps"] = []
     for edition in groups:
         prefix = stem + "-" + edition + "-"
         if edition in ("base", "games"):
@@ -1198,22 +2321,28 @@ def package(info: dict, directory: Path, scratch: Path, sources: list[Path], not
         sums = "".join(f"{digest(directory / name)}  {name}\n" for name in groups[edition]
                        if not name.endswith("-SHA256SUMS"))
         (directory / (prefix + "SHA256SUMS")).write_text(sums, encoding="ascii")
+        signature_step(info, directory / (prefix + "SHA256SUMS"))
     (directory / "RELEASE-NOTES.md").write_text(notes(info), encoding="utf-8")
     require(digest(info["image"]) == info["sha256"] and digest(info["iso"]) == info["cd"]["iso"]["sha256"]
-            and digest(info["games_image"]) == info["games_sha256"], "release input changed during packaging")
+            and ("games" not in groups or digest(info["games_image"]) == info["games_sha256"]), "release input changed during packaging")
     for text in (DISK_README, VM_README, *(p.read_text(encoding="utf-8") for p in directory.glob("*.md"))):
         found = PUBLIC_FORBIDDEN.search(text)
         require(not found, f"public text names a specific PC model: {found and found[0]}")
         require(not REPORT_PLACEHOLDER.search(text), "public text contains an unresolved report destination placeholder")
     sums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(directory.iterdir()))
     (directory / "SHA256SUMS").write_text(sums, encoding="ascii")
+    signature_step(info, directory / "SHA256SUMS")
     for edition, names in groups.items():
         control = directory / edition; control.mkdir()
         text = edition_notes(info, edition)
         (control / "RELEASE-NOTES.md").write_text(text, encoding="utf-8")
         sums = "".join(f"{digest(directory / name)}  {name}\n" for name in names)
+        if not info.get("dry_run"):
+            name = stem + "-" + edition + "-SHA256SUMS.asc"
+            sums += f"{digest(directory / name)}  {name}\n"
         sums += f"{digest(control / 'RELEASE-NOTES.md')}  RELEASE-NOTES.md\n"
         (control / "SHA256SUMS").write_text(sums, encoding="ascii")
+        signature_step(info, control / "SHA256SUMS")
 
 
 def release_identities(info: dict) -> dict[str, dict[str, str]]:
@@ -1230,9 +2359,28 @@ def prepared_releases(info: dict, directory: Path) -> None:
         for name in (*names, "RELEASE-NOTES.md", "SHA256SUMS"):
             path = directory / name if name in names else control / name
             require(path.is_file() and not path.is_symlink(), f"{edition} release not prepared: {name}")
+        prefix_sums = directory / ("ciukios-" + info["version"] + "-" + edition + "-SHA256SUMS")
+        prefix_expected = "".join(f"{digest(directory / name)}  {name}\n"
+                                  for name in names if not name.endswith("-SHA256SUMS"))
+        require(prefix_sums.read_text() == prefix_expected, f"{edition} artifact checksum mismatch")
         expected = "".join(f"{digest(directory / name)}  {name}\n" for name in names)
+        if not info.get("dry_run"):
+            name = "ciukios-" + info["version"] + "-" + edition + "-SHA256SUMS.asc"
+            require((directory / name).is_file() and not (directory / name).is_symlink(), "unsigned release checksums")
+            expected += f"{digest(directory / name)}  {name}\n"
+            release_signing.verify(directory / name.removesuffix(".asc"), info.get("signing_key"),
+                                   keyring_directory=info["signing_keyring"])
+            release_signing.verify(control / "SHA256SUMS", info.get("signing_key"),
+                                   keyring_directory=info["signing_keyring"])
         expected += f"{digest(control / 'RELEASE-NOTES.md')}  RELEASE-NOTES.md\n"
         require((control / "SHA256SUMS").read_text() == expected, f"{edition} release checksum mismatch")
+    if not info.get("dry_run"):
+        release_signing.verify(directory / "SHA256SUMS", info.get("signing_key"),
+                               keyring_directory=info["signing_keyring"])
+    global_names = sorted(n for n in artifacts(info) if n not in ("SHA256SUMS", "SHA256SUMS.asc")
+                          and (not info.get("dry_run") or not n.endswith(".asc")))
+    global_expected = "".join(f"{digest(directory / name)}  {name}\n" for name in global_names)
+    require((directory / "SHA256SUMS").read_text() == global_expected, "global release checksum mismatch")
     stem = "ciukios-" + info["version"]
     require(len({digest(directory / f"{stem}-{e}-sources.zip") for e in edition_artifacts(info)}) == 1,
             "edition corresponding sources differ")
@@ -1242,6 +2390,8 @@ def publication_command(info: dict, directory: Path, edition: str = "base") -> l
     identity = release_identities(info)[edition]
     return ["gh", "release", "create", identity["tag"],
             *(str(directory / name) for name in edition_artifacts(info)[edition]),
+            str(directory / ("ciukios-" + info["version"] + "-" + edition + "-SHA256SUMS.asc")),
+            str(directory / edition / "SHA256SUMS.asc"),
             str(directory / edition / "SHA256SUMS"), str(directory / edition / "RELEASE-NOTES.md"),
             "--target", info["commit"], "--title", identity["title"],
             "--notes-file", str(directory / edition / "RELEASE-NOTES.md"), "-R", REPO,
@@ -1287,13 +2437,16 @@ def check_release_gates(info: dict, dry_run: bool) -> dict:
 
 def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
             approved_games_sha: str | None = None, manifest_out: Path | None = None,
-            conversions: bool = False) -> Path:
+            conversions: bool = False, editions: tuple[str, ...] | None = None) -> Path:
     require(approved_sha is not None or dry_run,
             "publication needs the owner's approval: pass --approved-image-sha256 and --approved-games-image-sha256")
     require(manifest_out is None or dry_run, "--manifest-out belongs to the dry run")
+    require(editions is None or dry_run, "--edition is a dry-run preview only; publication requires all three editions")
     with release_lock(root):
-        info = inputs(root, version, approved_sha, approved_games_sha)
-        check_release_gates(info, dry_run)
+        info = inputs(root, version, approved_sha, approved_games_sha, editions)
+        info["dry_run"] = dry_run
+        require(dry_run or info.get("signing_key"), "unsigned publication refused: configure the owner's OpenPGP signing key")
+        info["release_gates"] = check_release_gates(info, dry_run)
         tag = "v" + version
         existing = release_tags(root, version, not dry_run)
         require(all(r["tag"] not in existing for r in release_identities(info).values()),
@@ -1313,12 +2466,23 @@ def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
         with tempfile.TemporaryDirectory(dir=scratch_parent, prefix="stable-audit-") as temporary:
             scratch = Path(temporary)
             _, sources, notices = audit_inputs(info, scratch)
-            converted = None
-            if conversions:
-                converted = scratch / "converted"
-                converted.mkdir()
-                convert_disks(info["image"], converted, root)
-            manifest = artifact_manifest(info, sources, notices, converted)
+            staging = scratch / "release"
+            # Findings still produce an audit manifest before refusing. A clean
+            # dry run now exercises the real packager, using temporary outputs.
+            if not info["findings"]:
+                staging.mkdir()
+                package(info, staging, scratch, sources, notices)
+                prepared_releases(info, staging)
+            manifest = artifact_manifest(info, sources, notices, scratch if staging.exists() else None)
+            if staging.exists():
+                for row in manifest["artifacts"]:
+                    path = staging / row["artifact"]
+                    if path.is_file():
+                        row.update(sha256=digest(path), size=path.stat().st_size)
+                manifest["prepared_files"] = [file_row(p.relative_to(staging).as_posix(), p)
+                                               for p in sorted(staging.rglob("*")) if p.is_file()]
+            manifest["selected_editions"] = list(edition_artifacts(info))
+            manifest["required_publication_editions"] = ["base", "games", "vm"]
             print(json.dumps({"tag": info["tag"], "title": info["title"], "source_commit": info["commit"],
                               "mode": manifest["mode"],
                               "approved_image_sha256": info["sha256"] if info["approved"] else None,
@@ -1348,14 +2512,10 @@ def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
                 shown = "; ".join(info["findings"][:5]) + ("; ..." if len(info["findings"]) > 5 else "")
                 raise Refusal(f"{len(info['findings'])} release finding(s): {shown}")
             if dry_run:
-                print("[stable-release] dry run: audits passed; no network or release output"
+                print("[stable-release] dry run: audits, temporary packages and checksums passed; signatures planned; no network or retained release output"
                       + ("" if info["approved"] else " (candidate: owner approval still required)"))
                 return destination
             releases.mkdir(parents=True, exist_ok=True)
-            staging = scratch / "release"
-            staging.mkdir()
-            package(info, staging, scratch, sources, notices)
-            prepared_releases(info, staging)
             staging.rename(destination)
         # Preparation succeeded; retain just this release, even if upload fails.
         for previous in old:
@@ -1378,14 +2538,17 @@ def main() -> None:
     parser.add_argument("--manifest-out", type=Path,
                         help="dry run: write the artifact manifest JSON here (default: printed)")
     parser.add_argument("--with-conversions", action="store_true",
-                        help="dry run: also convert the VM disks under build/codex and record their hashes")
+                        help="compatibility option: complete dry runs always convert and verify VM disks")
+    parser.add_argument("--edition", action="append", choices=("base", "games", "vm"),
+                        help="dry-run preview of selected editions; default and publication require all three")
     args = parser.parse_args()
     if (args.approved_image_sha256 is None) != (args.approved_games_image_sha256 is None):
         parser.error("pass both approved hashes, or neither for a candidate dry run")
     try:
         release(ROOT, args.version, args.approved_image_sha256, args.dry_run, args.approved_games_image_sha256,
-                args.manifest_out, args.with_conversions)
-    except (Refusal, OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile, tarfile.TarError) as error:
+                args.manifest_out, args.with_conversions, tuple(args.edition) if args.edition else None)
+    except (Refusal, OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError,
+            zipfile.BadZipFile, tarfile.TarError) as error:
         raise SystemExit(f"[stable-release] refused: {error}") from error
 
 
