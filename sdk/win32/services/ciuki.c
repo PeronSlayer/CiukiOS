@@ -5,6 +5,7 @@
 #include <w32/shims.h>
 #include <w32/server.h>
 #include <ciuki/w32_transport.h>
+#include "observation.h"
 #include "../../../src/probes/win32_play/protocol.h"
 static struct ciuki_w32_header header(uint32_t op, uint32_t size) {
     return (struct ciuki_w32_header){1, size, op, 0};
@@ -204,7 +205,8 @@ static void diagnostic(void *o, const char *event, const char *module, const cha
                 break;
             a.payload[at++] = *p >= 32 && *p <= 126 ? *p : '?';
         }
-    w32_ciuki_call(&a, sizeof(a));
+    if (!w32_strcmp(event,"module-handle")) w32_observe_resident(&a, sizeof(a), 0);
+    else w32_ciuki_call(&a, sizeof(a));
 }
 static int fingerprint(void *o,struct w32_shim_identity *id){
     (void)o;struct w32_file f={0};char *hash=alloc(0,65);if(!hash)return 0;

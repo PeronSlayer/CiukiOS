@@ -549,6 +549,38 @@ static int win16_host(const char *image) {
     host.peb.ProcessHeap=0;
     return 0;
 }
+/* Inspect the actual kernel-backed view, including the image-cache path.
+ * Only ImageBase may differ in its copied headers after relocation. */
+static int module_headers(const char *path){
+    struct w32_loader l;w32_ldr_init(&l,&host.services,&host.peb);w32_ldr_bind(&l);
+    CHECK(w32_ldr_thread_attach(&l,&host.teb));
+    struct w32_file source;CHECK(host.services.open(host.services.opaque,path,&source));
+    ULONG nt=w32_u32(source.bytes+60),preferred=w32_u32(source.bytes+nt+52);
+    for(unsigned relocated=0;relocated<2;relocated++){
+        void *hold=relocated?host.services.map(host.services.opaque,preferred,0x10000,1):0;
+        CHECK(!relocated||hold);struct w32_module *m;
+        CHECK(w32_ldr_load(&l,path,0,&m)); /* H0 adapter models callbacks; no PE execution */
+        const uint8_t *image=m->pe.image;
+        CHECK(w32_u32(image+60)==nt&&w32_u32(image+nt)==0x4550&&w32_u16(image+nt+24)==0x10b);
+        CHECK((m->pe.base!=preferred)==relocated);
+        for(ULONG i=0;i<m->pe.headers;i++)
+            if(i<nt+52||i>=nt+56)CHECK(image[i]==source.bytes[i]);
+        /* Cached images are relocated by the kernel (Wine's mapping-side
+         * convention); the uncached path leaves the preferred header base
+         * and the SDK applies the delta. Both must relocate exactly once. */
+        CHECK(w32_u32(image+nt+52)==(getenv("W32_MODEL_IMAGE_CACHE")?m->pe.base:preferred));
+        CHECK(w32_u32(image+0x1001)==w32_u32(source.bytes+0x201)+m->pe.base-preferred);
+        CHECK(w32_u32(image+nt+80)==m->pe.size&&w32_u32(image+nt+84)==m->pe.headers);
+        printf("KERNEL_HEADER relocated=%u base=%08x lfanew=%08x image_base=%08x image_size=%08x headers=%08x sections=%u\n",
+            relocated,m->pe.base,nt,w32_u32(image+nt+52),m->pe.size,m->pe.headers,m->pe.section_count);
+        CHECK(GetModuleHandleA("provider.dll")==m->pe.image);
+        CHECK(w32_ldr_free(&l,m));
+        if(hold)host.services.unmap(host.services.opaque,hold,0x10000);
+    }
+    host.services.close(host.services.opaque,&source);w32_ldr_shutdown(&l);
+    puts("PASS kernel mapped headers: readable source fields, cache/SDK ImageBase conventions and GetModuleHandleA");
+    return 0;
+}
 int main(int argc, char **argv) {
     if (argc < 4)
         return 2;
@@ -634,6 +666,7 @@ int main(int argc, char **argv) {
         }
     }
     int result = !w32_strcmp(argv[2], "kernel32") ? w32_kernel32_runtime()
+                 : !w32_strcmp(argv[2], "module-headers") ? module_headers(argv[3])
                  : !w32_strcmp(argv[2], "raw-protect") ? raw_protect(argv[3])
                  : !w32_strcmp(argv[2], "fixed-alloc") ? w32_kernel32_fixed_alloc()
                  : !w32_strcmp(argv[2], "restart-startup") ? restart_startup()

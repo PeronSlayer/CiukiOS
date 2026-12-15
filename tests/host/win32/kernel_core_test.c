@@ -316,7 +316,10 @@ int joystick_hid_query(uint32_t operation,void *p) {
 #include "../../../src/kernel/proc/win32/system.c"
 #undef ksnprintf
 #include "../../../src/kernel/proc/win32/snapshot.c"
-#include "../../../src/kernel/proc/win32/syscall.c"
+#ifndef W32_SYSCALL_SOURCE
+#define W32_SYSCALL_SOURCE "../../../src/kernel/proc/win32/syscall.c"
+#endif
+#include W32_SYSCALL_SOURCE
 int px_getcwd_locked(struct px_node *n, char path[CIUKI_PATH_MAX]) { (void)n; strcpy(path, "/"); return 0; }
 /* This fixture mocks the cwd endpoint; no volume admission or I/O occurs. */
 void vfs_lock(struct vfs *v,uint32_t mask) { CHECK(!mask); fs_lock_take(&v->lock); }

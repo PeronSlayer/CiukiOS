@@ -8,6 +8,16 @@
 #else
 #define iso_log klog
 #endif
+#define READ_TRACE_LOG iso_log
+#define READ_TRACE_SUMMARY(...) iso_log("[optical] trace-summary family=file-read dropped=%u total_dropped=%u window_tick=%u",__VA_ARGS__)
+#include "../core/optical_read_trace.h"
+#ifdef FS_HOST
+/* Test-only worker seam: production always runs the latch on kwork. */
+void iso_trace_host_drain(void) {
+    while(read_trace.count)read_trace_drain(0);
+    read_trace_drain(0);
+}
+#endif
 #define ISO_BLOCK 2048u
 #define ISO_DESCRIPTORS 128u
 #define ISO_SECTIONS 128u
@@ -443,7 +453,9 @@ static __attribute__((noinline)) int copy_data(struct fs_ro_volume *v, uint64_t 
 {
     uint8_t data[ISO_BLOCK]; int e=block_run(v,lba,run,data); if (!e) memcpy(out,data+off,n); return e;
 }
-static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, void *buf, size_t bytes, size_t *done)
+struct iso_read_span { uint64_t first, last; uint32_t steps; };
+static int read_file_span(struct fs_ro_volume *v, uint64_t id, uint64_t position, void *buf, size_t bytes, size_t *done,
+                          struct iso_read_span *span)
 {
     *done = 0; struct iso_record first, r; int e = record(v, id, &first); if (e) return e;
     if (first.flags & 2) return -FS_EISDIR;
@@ -470,11 +482,30 @@ static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, voi
         /* Contiguous blocks left in this section; interleaved ones one by one. */
         uint64_t left = ((uint64_t)off + (r.bytes - position) + ISO_BLOCK - 1) / ISO_BLOCK;
         uint32_t run = r.unit ? 1 : left > UINT32_MAX ? UINT32_MAX : (uint32_t)left;
+        if (!span->steps) span->first=lba;
+        span->last=lba;span->steps++;
         e=copy_data(v,lba,run,off,(uint8_t *)buf+*done,n); if (e) return e;
         *done += n; position += n; bytes -= n;
         fs_service();
     }
     return 0;
+}
+static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, void *buf, size_t bytes, size_t *done)
+{
+    uint32_t start=fs_now_ms();
+    struct iso_read_span span={.first=UINT64_MAX,.last=UINT64_MAX};
+    int e=read_file_span(v,id,position,buf,bytes,done,&span);
+    uint32_t end=fs_now_ms(),elapsed=end-start;
+    /* Join the provider ID used by file-load-position to actual attempted
+     * sectors. These are cache traversal endpoints, not packet/retry counts
+     * or a contiguous extent claim. No extra reads, names or payload bytes.
+     * Native fs_now_ms uses low PIT ticks; label that domain explicitly. */
+    if (e || elapsed>=250)
+        read_trace_emit(end,"[optical] file-read session=%llu file_id=%llu offset=%llu requested=%llu bytes=%llu first_lba=%llu last_lba=%llu steps=%u result=%d start_tick=%u end_tick=%u elapsed_ticks=%u",
+            (unsigned long long)v->start,(unsigned long long)(id+1),(unsigned long long)position,
+            (unsigned long long)bytes,(unsigned long long)*done,(unsigned long long)span.first,
+            (unsigned long long)span.last,span.steps,e,start,end,elapsed);
+    return e;
 }
 static uint32_t generation(struct fs_ro_volume *v)
 {

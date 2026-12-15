@@ -4,6 +4,7 @@
 #include <w32/shims.h>
 #include <w32/server.h>
 #include <ciuki/w32_core.h>
+#include "module_trace.h"
 static struct w32_loader *loader;
 void w32_ldr_bind(struct w32_loader *l) {
     loader = l;
@@ -107,14 +108,20 @@ NTSTATUS W32API LdrGetDllHandle(const WCHAR *path, ULONG *flags, UNICODE_STRING 
     char text[W32_PATH_MAX];
     if (base)
         *base = 0;
-    if (!loader || !base || (name && !narrow(text, name)))
+    if (!loader || !base || (name && !narrow(text, name))) {
+        w32_module_trace(2, 0, 0, (ULONG)(uintptr_t)name, 0, STATUS_INVALID_PARAMETER, 2);
         return STATUS_INVALID_PARAMETER;
+    }
     RtlEnterCriticalSection(&loader->lock);
     struct w32_module *m = w32_ldr_module(loader, name ? text : 0);
     if (m)
         *base = m->pe.image;
+    NTSTATUS status = m ? 0 : STATUS_DLL_NOT_FOUND;
+    /* The private diagnostic transport and header capture are resident-only;
+     * retaining this lock pins the image even for recursive loader callers. */
+    w32_module_trace(2, name ? text : 0, sizeof(text), (ULONG)(uintptr_t)name, *base, status, name ? 0 : 1);
     RtlLeaveCriticalSection(&loader->lock);
-    return m ? 0 : STATUS_DLL_NOT_FOUND;
+    return status;
 }
 /* fx-d3dsav round 2: Wine's DirectDraw (wineddraw.dll) hands a process whose
  * GL provider refused WineD3D to the authored DirectDraw (Wine 9 platform

@@ -351,6 +351,19 @@ class TesterLogs(unittest.TestCase):
 
     def test_safedisc_round27_history_survives_the_filter(self):
         lines=[
+            '[win32] nt-cdrom-ioctl pid=28 code=00024000 in=0 out=804 result=0 tick_ms=133329 raw_tick=133350',
+            '[win32] trace pid=28 event=operation device=secdrv code=ef002407 command=00000043 in=1300 out=3096 result=0 tick_ms=133329 tid=70 handle=00000000 bytes=0 ms=0 written=1 driver_value=00000000 raw_tick=133350',
+            '[win32] trace pid=28 event=optical-file tid=73 api=ReadFile handle=00000120 drive=3 file_id=77 offset=0 requested=65536 bytes=65536 result=0 ms=2787 tick_ms=133329 raw_tick=133350',
+            '[win32] trace pid=28 tid=70 seq=36658 event=module-handle api=GetModuleHandleA module=provider.dll name_ptr=00001234 handle=70000000 status=00000000 error=0 name_flags=0 header_state=5 lfanew=00000080 image_base=70000000 image_size=00004000 headers=00000200 sections=2 export_rva=00002200 export_size=00000100 section_align=00001000 entry_rva=00001000 directories=16 tick_ms=133333',
+            '[win32] trace pid=28 tid=70 seq=36657 event=module-handle api=LdrGetDllHandle module=missing.dll name_ptr=00005678 handle=00000000 status=c0000135 error=123 name_flags=0 header_state=0 lfanew=00000000 image_base=00000000 image_size=00000000 headers=00000000 sections=0 export_rva=00000000 export_size=00000000 section_align=00000000 entry_rva=00000000 directories=0 tick_ms=133333',
+            '[optical] file-read session=0 file_id=37021 offset=4294964736 requested=1024 bytes=1024 first_lba=4697150 last_lba=4800000 steps=2 result=0 start_tick=1500 end_tick=1800 elapsed_ticks=300',
+            '[optical] file-read session=0 file_id=37022 offset=0 requested=1 bytes=0 first_lba=18446744073709551615 last_lba=18446744073709551615 steps=0 result=-2 start_tick=1800 end_tick=1800 elapsed_ticks=0',
+            '[optical] trace-summary family=file-read dropped=92 total_dropped=193 window_tick=1000',
+            '[optical] trace-summary family=read-result dropped=92 total_dropped=193 window_tick=1000',
+            '[win32] trace pid=28 event=ring records=16 overwritten=5 hot=0 reason=end module_records=16 module_dropped=92 cd_dropped=4 secdrv_dropped=3 file_dropped=5',
+            '[win32] trace pid=28 event=ring records=16 overwritten=5 hot=0 reason=end module_records=0 module_dropped=2 heap_records=16 heap_dropped=6 cd_dropped=4 secdrv_dropped=3 file_dropped=5',
+            '[optical] trace-summary family=file-read dropped=100 total_dropped=192 window_tick=4294967280',
+            '[optical] trace-summary family=read-result dropped=100 total_dropped=192 window_tick=4294967280',
             '[win32] trace pid=28 event=operation device=cdrom code=0004100c command=ffffffff in=0 out=4096 result=1 tick_ms=2000 tid=73 handle=50000008 bytes=0 ms=7 written=0 driver_value=00000000',
             '[win32] trace pid=28 event=operation device=secdrv code=ef002407 command=00000043 in=1300 out=3096 result=0 tick_ms=2001 tid=73 handle=00000000 bytes=0 ms=0 written=1 driver_value=12345678',
             '[win32] trace pid=28 event=optical-file tid=73 api=ReadFile handle=00000120 drive=3 file_id=77 offset=4294967335 requested=65536 bytes=65536 result=0 ms=2787 tick_ms=2002',

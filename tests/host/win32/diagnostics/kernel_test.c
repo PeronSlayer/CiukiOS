@@ -303,6 +303,12 @@ static void trace_request(struct proc_thread *t,struct ciuki_w32_diagnostic *a,s
         CHECK(!diagnostic_log[0]);
         s=t->process->w32->diagnostics;
         if(s->trace_count!=before){
+#ifdef TRACE_HEAP_RESULTS
+            if(w32_heap_observation(a)){
+                unsigned at=(s->trace_ring->heap_next+TRACE_HEAP_RESULTS-1)%TRACE_HEAP_RESULTS;
+                trace_emit(t->process,&s->trace_ring->heaps[at]);return;
+            }
+#endif
             unsigned at=(s->trace_ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
             trace_emit(t->process,&s->trace_ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK]);
         }
@@ -631,8 +637,259 @@ static void r28_control_history(void){
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS R28 RAW_READ and SPTI scalar history, sense, maximum widths, privacy and budget");
 }
+static void gtasd_clock(void){
+    uint64_t saved_ticks=g_ticks;
+    for(unsigned high=0;high<2;high++){
+        struct process *p;struct proc_thread *t=new_win32(&p);
+        CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;p->w32->nt_version=true;
+        g_ticks=((uint64_t)high<<32)+133350;
+        struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+        struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+        /* Literal PIT units, independent of the production converter. */
+        unsigned long long raw=g_ticks,ms=raw*1193000/1193182;
+        CHECK(ms!=raw);char tick[80],raw_tick[80];
+        snprintf(tick,sizeof(tick),"tick_ms=%llu",ms);
+        snprintf(raw_tick,sizeof(raw_tick),"raw_tick=%llu",raw);
+        diagnostic_log[0]=0;
+        w32_protect_note(t,false,"nt-cdrom-ioctl","code-24000:in-0:out-324:result-0");
+        CHECK(strstr(diagnostic_log,tick)&&strstr(diagnostic_log,raw_tick));
+        w32_protect_note(t,false,"nt-cdrom-ioctl","v2-4d004:12ac:12ac:0:8:3e:0:ffffffff:ffffffff:0:28:800:0:2:12031105");
+        w32_protect_note(t,false,"secdrv-ioctl","code-ef002407:cmd-43:in-514:out-c18:error-0:written-1:answer-0");
+        w32_protect_file(t,8,W32_F_READ,3,77,0,65536,65536,0,2787);
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_LEAVE,.module="kernel32.dll",.symbol="HeapAlloc"};
+        r.value[4]=7;r.value[2]=0x6f8756d0;r.value[9]=8;r.value[12]=1;trace_request(t,&a,&r);
+        /* Saturation of the old protection stream must not hide these tails. */
+        for(unsigned n=0;n<300;n++)w32_protect_note(t,false,"IsDebuggerPresent","result-0");
+        g_ticks+=9;
+        diagnostic_log[0]=0;trace_checkpoint(p,p->w32->diagnostics,"nonzero-exit");
+        unsigned operations=0;
+        for(const char *line=diagnostic_log;line&&*line;){
+            const char *end=strchr(line,'\n');CHECK(end);
+            const char *op=strstr(line,"event=operation"),*file=strstr(line,"event=optical-file");
+            if((op&&op<end)||(file&&file<end)){
+                const char *a=strstr(line,tick),*b=strstr(line,raw_tick);
+                CHECK(a&&a<end&&b&&b<end);operations++;
+            }
+            line=end+1;
+        }
+        CHECK(operations==4);
+        CHECK(strstr(diagnostic_log,"event=leave id=0 module=kernel32.dll function=HeapAlloc"));
+        CHECK(strstr(diagnostic_log,"result=00000000:00000000 error=8")&&strstr(diagnostic_log,"known=1 entry_only=0"));
+        destroy_win32(p);diagnostic_log[0]=0;
+    }
+    g_ticks=saved_ticks;puts("PASS gtasd common PIT clock, 64-bit uptime, retained scalar completions");
+}
+/* R4: the real outer syscall boundary must not publish an overdue latency
+ * summary under the loader lock, even with a fully resident payload. */
+static void resident_latency(void){
+    uint64_t before=g_ticks;struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
+    strcpy((char *)a.payload,"module-handle check=a:00000000:00000000:00000000:0000007b:00000001 module=-");
+    struct ciuki_w32_diagnostic trace={.header={1,sizeof(trace),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&trace,&r);
+    CHECK(!ua_write(p->memory,0x400000,&a,sizeof(a)));
+    t->task->w32_slow_window=1;t->task->w32_slow_suppressed=7;t->task->w32_slow_max=456;
+    g_ticks=10000;diagnostic_log[0]=0;
+    struct trap_frame tf={.ebx=0x400000,.ecx=sizeof(a),.edx=W32_DIAGNOSTIC};
+    CHECK(!w32_syscall(&tf));
+    CHECK(!diagnostic_log[0]);
+    CHECK(t->task->w32_slow_suppressed==7&&t->task->w32_slow_max==456&&t->task->w32_slow_window==1);
+    /* A cold or malformed private observation must not fall through either. */
+    tf.ebx=0x500000;CHECK(w32_syscall(&tf)==-EFAULT&&!diagnostic_log[0]);
+    tf.ebx=0x400000;tf.ecx=16;CHECK(w32_syscall(&tf)==-EINVAL&&!diagnostic_log[0]);
+    tf.ecx=sizeof(a);tf.edx=0;CHECK(!w32_syscall(&tf));
+    CHECK(strstr(diagnostic_log,"syscall-suppressed")&&strstr(diagnostic_log,"count=7 max_ms=456"));
+    CHECK(!t->task->w32_slow_suppressed&&t->task->w32_slow_window==g_ticks);
+    destroy_win32(p);diagnostic_log[0]=0;g_ticks=before;
+    puts("PASS R4 resident observation defers overdue latency reporting to an ordinary syscall");
+}
+static void resident_heap(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+    /* Force the next ordinary record to need a new trace chunk. */
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="fixture.dll",.symbol="Ordinary"};
+    for(unsigned i=1;i<TRACE_CHUNK;i++)trace_request(t,&a,&r);
+    struct w32_diagnostic_state *s=p->w32->diagnostics;unsigned count=s->trace_count;
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_LEAVE,.module="kernel32.dll",.symbol="HeapAlloc"};
+    r.value[0]=0x10000;r.value[2]=32;r.value[4]=7;r.value[7]=0x20000;r.value[9]=123;r.value[12]=1;
+    memcpy(a.payload,&r,sizeof(r));a.status=0;
+    diagnostic_log[0]=0;alloc_fail=0;w32_diagnostic_record(t,&a);alloc_fail=-1;
+    CHECK(!diagnostic_log[0]&&s->trace_state==1&&s->trace_count==count+1);
+    /* Real trap: read-only record, no pins, no allocation attempt, no
+     * copyback. The successful user allocation's scalar result is retained. */
+    a.pid=a.tid=a.status=0;CHECK(!ua_write(p->memory,0x400000,&a,sizeof(a)));
+    struct ciuki_w32_vm q=request(0x400000,4096,0,W32_PAGE_READONLY);CHECK(!w32_vm_protect(p->memory,&q));
+    unsigned backing=p->memory->backing,blocks=heap_blocks;count=s->trace_count;
+    struct trap_frame tf={.ebx=0x400000,.ecx=sizeof(a),.edx=W32_DIAGNOSTIC,.esi=CIUKI_W32_DIAG_TRACE};
+    alloc_fail=1;CHECK(!w32_syscall(&tf));CHECK(alloc_fail==1);alloc_fail=-1;
+    CHECK(!diagnostic_log[0]&&s->trace_state==1&&s->trace_count==count+1);
+    CHECK(!p->memory->pins&&p->memory->backing==backing&&heap_blocks==blocks);
+    /* Reject every event that could allocate, log or inspect user buffers. */
+    q=request(0x400000,4096,0,W32_PAGE_READWRITE);CHECK(!w32_vm_protect(p->memory,&q));
+    unsigned events[]={CIUKI_W32_TRACE_BEGIN,CIUKI_W32_TRACE_END,CIUKI_W32_TRACE_ENTER};
+    for(unsigned i=0;i<sizeof(events)/sizeof(*events);i++){
+        struct ciuki_w32_trace invalid=r;invalid.event=events[i];memcpy(a.payload,&invalid,sizeof(invalid));
+        CHECK(!ua_write(p->memory,0x400000,&a,sizeof(a)));
+        CHECK(w32_syscall(&tf)==-EINVAL&&s->trace_count==count+1&&!diagnostic_log[0]);
+    }
+    memcpy(a.payload,&r,sizeof(r));CHECK(!ua_write(p->memory,0x400000,&a,sizeof(a)));
+    /* Cold input is a loss, not a page-in. */
+    tf.ebx=0x500000;CHECK(w32_syscall(&tf)==-EFAULT&&!diagnostic_log[0]);tf.ebx=0x400000;
+    /* Retain the latest sixteen completions; count the five overwritten
+     * entries plus the cold input, without stopping ordinary capture. */
+    for(unsigned i=0;i<19;i++){alloc_fail=0;CHECK(!w32_syscall(&tf));alloc_fail=-1;}
+    CHECK(s->trace_state==1&&!diagnostic_log[0]);
+    struct ciuki_w32_diagnostic note={.kind=1};
+    strcpy((char *)note.payload,"module-handle check=a:00000000:00000000:00000000:0000007b:00000001 module=-");
+    w32_diagnostic_record(t,&note);
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="fixture.dll",.symbol="AfterHeap"};
+    trace_request(t,&a,&r);diagnostic_log[0]=0;trace_checkpoint(p,s,"test-heaps");
+    CHECK(strstr(diagnostic_log,"heap_records=16 heap_dropped=6"));
+    CHECK(strstr(diagnostic_log,"function=HeapAlloc")&&strstr(diagnostic_log,"result=00000000:00020000 error=123"));
+    CHECK(strstr(diagnostic_log,"function=AfterHeap"));
+    unsigned seq=0,records=0;
+    for(char *line=diagnostic_log;line&&*line;line=strchr(line,'\n')){
+        if(*line=='\n')line++;
+        char *end=strchr(line,'\n'),*field=strstr(line," seq=");
+        if(field&&end&&field<end){unsigned n=(unsigned)strtoul(field+5,0,10);CHECK(n>seq);seq=n;records++;}
+        if(!end)break;
+    }
+    CHECK(records==TRACE_CHUNK+16+2);
+    /* A small remaining dump budget must count each omitted family once
+     * while merging all three streams in original sequence order. */
+    trace_request(t,&a,&r);w32_diagnostic_record(t,&note);
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_LEAVE,.module="kernel32.dll",.symbol="HeapAlloc"};
+    r.value[4]=7;r.value[12]=1;memcpy(a.payload,&r,sizeof(r));
+    for(unsigned i=0;i<20;i++)w32_diagnostic_record(t,&a);
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="fixture.dll",.symbol="AfterHeap"};
+    trace_request(t,&a,&r);diagnostic_log[0]=0;trace_dump(p,s,s->trace_ring,"test-budget",3);
+    CHECK(strstr(diagnostic_log,"records=2 overwritten=1"));
+    CHECK(strstr(diagnostic_log,"module_records=0 module_dropped=1 heap_records=1 heap_dropped=19"));
+    CHECK(strstr(diagnostic_log,"function=HeapAlloc")&&strstr(diagnostic_log,"function=AfterHeap"));
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS R4 HeapAlloc completion uses resident preallocated storage and exact bounded losses");
+}
+static void gtasd_module_lookup(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);CHECK(!w32_process_init(p));
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
+    strcpy((char *)a.payload,"module-handle check=a:00001234:00400000:00000000:0000007b:00000000 module=provider.dll");
+    w32_diagnostic_record(t,&a);CHECK(!p->w32->diagnostics); /* ordinary process, no allocation */
+    p->w32->secdrv=true;
+    w32_diagnostic_record(t,&a);CHECK(!p->w32->diagnostics); /* closed window, no allocation */
+    CHECK(!w32_diagnostic_image(p,0,0)); /* spawn-time initialization, outside lookup */
+    struct ciuki_w32_diagnostic trace={.header={1,sizeof(trace),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&trace,&r);
+    struct w32_diagnostic_state *s=p->w32->diagnostics;
+    uint8_t header[256]={0};header[0]='M';header[1]='Z';put32(header+60,64);
+    put32(header+64,0x4550);put16(header+68,0x14c);put16(header+70,3);put16(header+84,224);
+    put16(header+88,0x10b);put32(header+104,0x1000);put32(header+116,0x400000);
+    put32(header+120,0x1000);put32(header+144,0x4000);put32(header+148,0x200);
+    put32(header+180,16);put32(header+184,0x2000);put32(header+188,0x180);
+    CHECK(!ua_write(p->memory,0x400000,header,sizeof(header)));
+    uint64_t before=g_ticks;g_ticks=10000;
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    unsigned at=(s->trace_ring->lookup_next+TRACE_LOOKUPS-1)%TRACE_LOOKUPS;
+    struct trace_snapshot *e=&s->trace_ring->lookups[at];
+    CHECK(e->r.value[3]==5&&e->r.value[15]==0x400000&&e->r.value[16]==0x4000);
+    CHECK(e->r.value[0]==0x1234&&e->r.value[7]==0x400000&&e->r.value[9]==123);
+    /* No re-read at dump: changing the image cannot rewrite past evidence. */
+    put32(header+144,0xdeadbeef);CHECK(!ua_write(p->memory,0x400000,header,sizeof(header)));
+    diagnostic_log[0]=0;trace_emit(p,e);
+    CHECK(strstr(diagnostic_log,"event=module-handle api=GetModuleHandleA module=provider.dll name_ptr=00001234 handle=00400000 status=00000000 error=123"));
+    CHECK(strstr(diagnostic_log,"header_state=5 lfanew=00000040 image_base=00400000 image_size=00004000 headers=00000200 sections=3 export_rva=00002000 export_size=00000180 section_align=00001000 entry_rva=00001000 directories=16"));
+    /* Missing, unreadable, malformed and wrapping headers are observations,
+     * never faults or guessed PE fields. The original memory is unchanged. */
+    for(unsigned mode=0;mode<5;mode++){
+        uint32_t base=mode==0?0:mode==1?0x500000:0x400000;
+        if(mode==2)header[0]=0;
+        if(mode==3){header[0]='M';put32(header+60,0xffffffff);}
+        if(mode==4){put32(header+60,64);put16(header+88,0x20b);}
+        CHECK(!ua_write(p->memory,0x400000,header,sizeof(header)));
+        snprintf((char *)a.payload,sizeof(a.payload),"module-handle check=l:00005678:%08x:00000000:0000007b:00000000 module=provider.dll",base);
+        diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+        at=(s->trace_ring->lookup_next+TRACE_LOOKUPS-1)%TRACE_LOOKUPS;
+        e=&s->trace_ring->lookups[at];
+        CHECK(e->r.value[3]==mode);
+    }
+    for(unsigned guard=0;guard<2;guard++){
+        uint32_t protection=guard?W32_PAGE_READONLY|W32_PAGE_GUARD:W32_PAGE_NOACCESS;
+        struct ciuki_w32_vm q=request(0x400000,4096,0,protection);CHECK(!w32_vm_protect(p->memory,&q));
+        w32_diagnostic_record(t,&a);
+        at=(s->trace_ring->lookup_next+TRACE_LOOKUPS-1)%TRACE_LOOKUPS;
+        e=&s->trace_ring->lookups[at];CHECK(e->r.value[3]==1);
+        q=request(0x400000,4096,0,W32_PAGE_READONLY);CHECK(!w32_vm_protect(p->memory,&q)&&q.old_protect==protection);
+    }
+    unsigned count=s->trace_count;
+    const char *bad[]={"x:1:0:0:0:0","a:1:0:0:0:10","a:1:0:0:0","a:1:0:0:0:0:1","a:100000000:0:0:0:0"};
+    for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++){
+        snprintf((char *)a.payload,sizeof(a.payload),"module-handle check=%s module=provider.dll",bad[i]);
+        w32_diagnostic_record(t,&a);CHECK(s->trace_count==count);
+    }
+    /* Cold committed header must stay cold, including across a page edge;
+     * a failed snapshot never partially overwrites the destination. */
+    struct ciuki_w32_vm cold=request(0x600000,8192,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(p->memory,&cold));
+    uint32_t backing=p->memory->backing;uint8_t observed[128];memset(observed,0xa5,sizeof(observed));
+    CHECK(ua_user_read_resident(p->memory,observed,0x600000,sizeof(observed))==-EFAULT);
+    CHECK(p->memory->backing==backing&&!p->memory->pins);
+    for(unsigned i=0;i<sizeof(observed);i++)CHECK(observed[i]==0xa5);
+    CHECK(!ua_write(p->memory,0x600000,header,sizeof(header)));
+    backing=p->memory->backing;
+    CHECK(ua_user_read_resident(p->memory,observed,0x600ff0,sizeof(observed))==-EFAULT);
+    CHECK(p->memory->backing==backing);
+    for(unsigned i=0;i<sizeof(observed);i++)CHECK(observed[i]==0xa5);
+    /* Invoke the actual syscall while diagnostics cannot allocate. The
+     * prefix is resident; the complete one-way record needs no pin/copyback. */
+    memset(a.payload,0,sizeof(a.payload));
+    strcpy((char *)a.payload,"module-handle check=l:00005678:00601000:00000000:0000007b:00000000 module=cold.dll");
+    CHECK(!ua_write(p->memory,0x600000,&a,sizeof(a)));
+    cold=request(0x600000,4096,0,W32_PAGE_READONLY);CHECK(!w32_vm_protect(p->memory,&cold));
+    struct trap_frame tf={.ebx=0x600000,.ecx=sizeof(a),.edx=W32_DIAGNOSTIC};uint32_t op=0,action=0;
+    unsigned looked=s->trace_ring->lookup_count;count=s->trace_count;
+    alloc_fail=0;CHECK(!w32_dispatch_record(&tf,t,&op,&action));alloc_fail=-1;
+    CHECK(op==W32_DIAGNOSTIC&&s->trace_count==count+1&&s->trace_ring->lookup_count==looked+1);
+    CHECK(p->memory->backing==backing&&!p->memory->pins);
+    e=&s->trace_ring->lookups[(s->trace_ring->lookup_next+TRACE_LOOKUPS-1)%TRACE_LOOKUPS];
+    CHECK(e->r.value[3]==1&&!strcmp(e->r.symbol,"cold.dll"));
+    /* Resident header + cold remainder: private transport refuses without
+     * faulting the second page in, even with a readable user range. */
+    CHECK(!ua_write(p->memory,0x600fc0,&a,64));tf.ebx=0x600fc0;
+    CHECK(w32_dispatch_record(&tf,t,&op,&action)==-EFAULT&&p->memory->backing==backing);
+    tf.ebx=0x601000; /* even the prefix is cold: there must be no pin fallback */
+    CHECK(w32_dispatch_record(&tf,t,&op,&action)==-EFAULT&&p->memory->backing==backing);
+    CHECK(s->trace_ring->lookup_dropped==2);
+    tf.ebx=0x600000;tf.ecx=16;CHECK(w32_dispatch_record(&tf,t,&op,&action)==-EINVAL);
+    /* Exercise the independent lookup budget and exact overwrite summary. */
+    uint32_t expected_dropped=s->trace_ring->lookup_dropped+s->trace_ring->lookup_count+TRACE_LOOKUPS+3-TRACE_LOOKUPS;
+    for(unsigned i=0;i<TRACE_LOOKUPS+3;i++)w32_diagnostic_record(t,&a);
+    CHECK(s->trace_ring->lookup_count==TRACE_LOOKUPS&&s->trace_ring->lookup_dropped==expected_dropped);
+    diagnostic_log[0]=0;trace_checkpoint(p,s,"test-lookups");
+    char summary[64];snprintf(summary,sizeof(summary),"module_records=16 module_dropped=%u",expected_dropped);
+    CHECK(strstr(diagnostic_log,summary));
+    for(unsigned i=0;i<DEVICE_TAIL+5;i++)w32_protect_file(t,8,W32_F_READ,3,77,0,1,1,0,0);
+    CHECK(s->device_dropped[2]==5);
+    /* Late completions remain after a full ring and old protect budget. */
+    r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll",.symbol="VirtualProtect"};
+    memcpy(trace.payload,&r,sizeof(r));
+    for(unsigned i=0;i<CIUKI_W32_TRACE_LIMIT+1;i++)w32_diagnostic_record(t,&trace);
+    for(unsigned i=0;i<300;i++)w32_protect_note(t,false,"IsDebuggerPresent","result-0");
+    strcpy((char *)a.payload,"module-handle check=l:00005678:00000000:c0000135:0000007b:00000000 module=missing.dll");
+    w32_diagnostic_record(t,&a);diagnostic_log[0]=0;trace_checkpoint(p,s,"nonzero-exit");
+    CHECK(strstr(diagnostic_log,"file_dropped=5"));
+    CHECK(strstr(diagnostic_log,"api=LdrGetDllHandle module=missing.dll name_ptr=00005678 handle=00000000 status=c0000135 error=123"));
+    trace_flush(p,s,"end");count=s->trace_count;w32_diagnostic_record(t,&a);CHECK(s->trace_count==count);
+    destroy_win32(p);diagnostic_log[0]=0;g_ticks=before;
+    puts("PASS gtasd module names, actual results, checked mapped headers, bounded late history");
+}
 int main(int argc,char **argv){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
+    if(argc==2&&!strcmp(argv[1],"gtasd")){gtasd_clock();return 0;}
+    if(argc==2&&!strcmp(argv[1],"gtasd-modules")){gtasd_module_lookup();return 0;}
+    if(argc==2&&!strcmp(argv[1],"resident-latency")){resident_latency();return 0;}
+    if(argc==2&&!strcmp(argv[1],"resident-heap")){resident_heap();return 0;}
     if(argc==2&&!strcmp(argv[1],"r28")){r28_control_history();return 0;}
     if(argc==2&&!strcmp(argv[1],"r27")){r27_device_history();return 0;}
     if(argc==2&&!strcmp(argv[1],"r23-saturated")){r23_saturation(0);return 0;}
@@ -644,7 +901,7 @@ int main(int argc,char **argv){
         if(!strcmp(argv[1],"cd-records"))cd_ioctl_numeric_records();
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
-        r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        resident_latency();resident_heap();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

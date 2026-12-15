@@ -61,6 +61,15 @@ struct medium {
     uint32_t max_run;
 };
 static struct medium medium;
+static bool trace_clock;
+extern void iso_trace_host_drain(void) __attribute__((weak));
+static uint32_t trace_ticks,trace_delay;
+uint32_t fs_host_clock_ms(void)
+{
+    if(trace_clock)return trace_ticks;
+    struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);
+    return (uint32_t)((uint64_t)t.tv_sec*1000+(uint32_t)t.tv_nsec/1000000);
+}
 
 /* Block contents: LBA in bytes 0-3 and its complement in 4-7, then a
  * per-LBA xorshift stream. */
@@ -128,6 +137,7 @@ static int medium_read(struct blkdev *d, uint64_t lba, uint32_t n, void *b)
     /* One READ(10): 32-bit LBA, at most ATAPI_MAX_BYTES. */
     CHECK(lba <= UINT32_MAX && n && n <= 65536u / BLOCK);
     medium.reads++; medium.blocks += n; if (n > medium.max_run) medium.max_run = n;
+    if(trace_clock&&lba>ROOT_LBA)trace_ticks+=trace_delay;
     for (uint32_t i = 0; i < n; i++) {
         if (lba + i == medium.bad_lba) { medium.bad_hits++; return -FS_EIO; } /* 03/11/00 */
         uint8_t *out = (uint8_t *)b + (size_t)i * BLOCK;
@@ -411,6 +421,55 @@ static void case_aliasing(size_t cache_bytes)
     printf("PASS fx-cdread aliasing: 6000 random reads, cache %zu KiB, no block served for another LBA\n", cache_bytes / 1024);
 }
 
+static void case_trace(void)
+{
+    trace_clock=true;trace_ticks=1000;trace_delay=500;
+    CHECK(!mount_all(4u<<20,true));
+    struct fs_ro_node node;
+    CHECK(!volume.ops->lookup(&volume,ROOT_LBA*BLOCK,"INSTALL.EXE",&node));
+    printf("TRACE_ID install=%llu\n",(unsigned long long)(node.id+1));
+    size_t done=0;
+    CHECK(!volume.ops->read(&volume,node.id,0,got,65536,&done)&&done==65536);
+    expected(install,1,0,65536,expect);CHECK(!memcmp(got,expect,65536));
+    uint64_t reads=medium.reads;
+    CHECK(!volume.ops->read(&volume,node.id,0,got,65536,&done)&&done==65536);
+    CHECK(medium.reads==reads); /* warm cache: no slow record or media read */
+    trace_delay=0;medium.bad_lba=INSTALL_LBA+64;
+    CHECK(volume.ops->read(&volume,node.id,64u*BLOCK,got,BLOCK,&done)==-FS_EIO&&!done);
+    medium.bad_lba=UINT64_MAX;
+    CHECK(!volume.ops->lookup(&volume,ROOT_LBA*BLOCK,"MULTI.BIN",&node));
+    printf("TRACE_ID multi=%llu\n",(unsigned long long)(node.id+1));
+    trace_delay=150;
+    CHECK(!volume.ops->read(&volume,node.id,BIG_SIZE-512,got,1024,&done)&&done==1024);
+    const struct section sections[]={{MULTI_LBA1,BIG_SIZE},{MULTI_LBA2,MULTI_SIZE2}};
+    expected(sections,2,BIG_SIZE-512,1024,expect);CHECK(!memcmp(got,expect,1024));
+    /* No data-block attempt on invalid metadata; diagnostic uses sentinels. */
+    CHECK(volume.ops->read(&volume,node.id+1,0,got,1,&done)<0&&!done);
+    unmount_all();
+    /* Interleaving: the endpoints must follow the actual gap calculation. */
+    unsigned at=0;uint8_t *root=medium.descriptors[2];
+    while(at<BLOCK&&root[at]&&memcmp(root+at+33,"INSTALL.EXE;1",13))at+=root[at];
+    CHECK(at<BLOCK&&root[at]);root[at+26]=1;root[at+27]=1;
+    trace_ticks=UINT32_MAX-100; /* elapsed and endpoints survive timer wrap */
+    CHECK(!mount_all(4u<<20,true));
+    CHECK(!volume.ops->lookup(&volume,ROOT_LBA*BLOCK,"INSTALL.EXE",&node));
+    CHECK(!volume.ops->read(&volume,node.id,0,got,2*BLOCK,&done)&&done==2*BLOCK);
+    fill(INSTALL_LBA,expect);fill(INSTALL_LBA+2,expect+BLOCK);CHECK(!memcmp(got,expect,2*BLOCK));
+    unmount_all();if(iso_trace_host_drain)iso_trace_host_drain();trace_clock=false;
+    puts("PASS gtasd ISO read trace: cold/warm, failed, multi-extent, interleaved, wrap; exact bytes");
+}
+static void case_trace_budget(void)
+{
+    trace_clock=true;trace_ticks=1000;trace_delay=0;
+    CHECK(!mount_all(4u<<20,true));struct fs_ro_node node;
+    CHECK(!volume.ops->lookup(&volume,ROOT_LBA*BLOCK,"INSTALL.EXE",&node));
+    medium.bad_lba=INSTALL_LBA+64;size_t done;
+    for(unsigned i=0;i<100;i++)CHECK(volume.ops->read(&volume,node.id,64u*BLOCK,got,BLOCK,&done)==-FS_EIO&&!done);
+    /* No FS/volume pointers survive unmount. The worker owns copied lines. */
+    unmount_all();if(iso_trace_host_drain)iso_trace_host_drain();trace_clock=false;
+    puts("PASS gtasd ISO read budget: 100 unchanged EIO results, deferred copied evidence after unmount");
+}
+
 int main(int argc, char **argv)
 {
     master();
@@ -423,6 +482,8 @@ int main(int argc, char **argv)
     RUN("eject-io", case_eject_io());
     RUN("badblock", case_badblock());
     RUN("aliasing", (case_aliasing(128u * 1024u), case_aliasing(4u << 20)));
+    RUN("gtasd",case_trace());
+    RUN("gtasd-budget",case_trace_budget());
     printf("COUNTERS\treads=%llu\tblocks=%llu\tafter_removal=%llu\n", (unsigned long long)medium.reads,
            (unsigned long long)medium.blocks, (unsigned long long)medium.after_removal);
     return failures ? 1 : 0;

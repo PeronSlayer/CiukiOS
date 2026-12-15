@@ -496,6 +496,7 @@ static void test_packet_r28(const char *name)
         read[0]=0xa8;read[8]=0;read[9]=1;f.spinup_ms=500;
         capture_logs=true;captured_logs[0]=0;
         CHECK(!atapi_packet(d,read,12,data,2048,&done)&&done==2048);
+        while(read_trace.count)read_trace_drain(0);
         CHECK(strstr(captured_logs,"opcode=a8 address=7 bytes=2048 done=2048"));
         CHECK(strstr(captured_logs,"result=0 key=00 asc=00 ascq=00 sense_valid=0"));
     }else{
@@ -507,6 +508,7 @@ static void test_packet_r28(const char *name)
         else {CHECK(!strcmp(name,"valid-sense"));f.check=true;f.sense_key=3;f.asc=0x11;f.ascq=5;f.spinup_ms=500;}
         capture_logs=true;captured_logs[0]=0;
         CHECK(atapi_packet(d,read,12,data,2048,&done)==-FS_EIO&&!done);
+        while(read_trace.count)read_trace_drain(0);
         CHECK(strstr(captured_logs,"[optical] read-result")&&strstr(captured_logs,"opcode=28 address=7"));
         if(!strcmp(name,"stale-sense")){
             CHECK(strstr(captured_logs,"key=00 asc=00 ascq=00 sense_valid=0"));
@@ -545,8 +547,12 @@ static void test_packet_spinup(void)
     f.spinup_ms=5000; uint64_t start=g_ticks;
     capture_logs=true;captured_logs[0]=0;
     CHECK(!d->block.read(&d->block,7,1,data) && !memcmp(data,f.bytes,2048));
+    while(read_trace.count)read_trace_drain(0);
     CHECK(strstr(captured_logs,"[optical] read-result") && strstr(captured_logs,"opcode=28 address=7 bytes=2048 done=2048"));
     CHECK(strstr(captured_logs,"commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00"));
+    const char *clock=strstr(captured_logs,"start_tick=");unsigned long long packet_start=0,packet_end=0;
+    CHECK(clock&&sscanf(clock,"start_tick=%llu end_tick=%llu",&packet_start,&packet_end)==2);
+    if(clock){CHECK(packet_start>=start&&packet_end==g_ticks&&packet_end-packet_start>=5000);}
     capture_logs=false;
     CHECK(g_ticks-start>=5000 && g_ticks-start<ATAPI_MEDIUM_MS);
     CHECK(!f.disk.channel.stopped && !d->block.quarantined && !f.disk.channel.devices[0].block.quarantined);
