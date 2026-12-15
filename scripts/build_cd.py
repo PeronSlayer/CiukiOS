@@ -239,7 +239,7 @@ def source_tree_archive(config, output, epoch, required_archives=None):
     """Deterministic tar.xz of the tracked files of the listed paths, as they are
     in the working tree that built the binaries (sorted, fixed dates/modes)."""
     include = config["source_tree"]["include"]
-    tracked = git("ls-files", "-z", "-s", "--", *include).split(b"\0")
+    tracked = git("ls-files", "-z", "-s", "--", *([] if config["source_tree"].get("recipe_inputs") else include)).split(b"\0")
     entries = []
     for line in tracked:
         if not line:
@@ -249,15 +249,30 @@ def source_tree_archive(config, output, epoch, required_archives=None):
         path = name.decode()
         require(mode in (b"100644", b"100755"), f"unsupported tracked mode {mode.decode()} for {path}")
         entries.append((path, mode == b"100755"))
+    if config["source_tree"].get("recipe_inputs"):
+        files = source_closure.git_tree(ROOT)
+        selected = source_closure.select(files, source_closure.reader(ROOT, files), config, root=ROOT)
+        entries = [(p, executable) for p, executable in entries if p in selected]
     require(entries, "empty source tree")
     closure = source_closure.repository_check(ROOT, config, selected={p for p, _ in entries})
     require(not closure["findings"], "corresponding-source closure failed:\n" + "\n".join(closure["findings"]))
     if required_archives is not None:
         missing = {n for row in closure["build_archives"] for n in row["archives"]} - set(required_archives)
         require(not missing, "build-input archives absent from CD components: " + ", ".join(sorted(missing)))
-    source_archive.write(output, (("ciukios/" + path, (ROOT / path).read_bytes(), executable)
-                                 for path, executable in sorted(entries)), epoch)
-    return len(entries)
+    available = {name: ROOT / row["file"] for name, row in config.get("archives", {}).items()
+                 if row.get("kind") == "pinned" and (required_archives is None or name in required_archives)}
+    references = source_archive.pinned_references(ROOT, config, {p for p, _ in entries},
+                                                 lambda p: (ROOT / p).read_bytes(), available)
+    for path, executable in entries:
+        if path in references:
+            references[path]["mode"] = "0755" if executable else "0644"
+    members = {"ciukios/" + p: (p, executable) for p, executable in entries if p not in references}
+    if references:
+        require(source_archive.REFERENCE_MEMBER not in members, "reserved source reference manifest path")
+        members[source_archive.REFERENCE_MEMBER] = (None, False)
+    source_archive.write(output, ((name, (ROOT / path).read_bytes() if path else source_archive.reference_bytes(references), executable)
+                                 for name, (path, executable) in sorted(members.items())), epoch)
+    return len(members)
 
 
 def manifest_value(manifest, key):

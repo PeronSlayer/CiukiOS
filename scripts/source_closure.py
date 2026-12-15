@@ -1,9 +1,9 @@
 """Conservative, offline source-input closure of repository build recipes.
 
 This is deliberately independent of cd-components' inclusion list. Paths and
-directory frontiers come from Python recipes, their local imports, shell/Make
-recipes and JSON catalogues. A dynamic suffix requires the entire known parent
-directory, including conversion sources, rather than guessing loop values.
+inputs come from Python recipes, their local imports, shell/Make recipes and
+JSON catalogues. Directory anchors are refined at their uses and globs resolve
+against the tracked file universe. No input is inferred from packaging lists.
 No recipe is executed. Git supplies the file universe and the built revision.
 """
 from __future__ import annotations
@@ -30,6 +30,10 @@ ENTRY_POINTS = ("Makefile", "scripts/build_kernel.py", "scripts/build_image.py",
 PRIVATE_ROOTS = ("legacy/local", "third_party/mswin98rskt", "third_party/drivers")
 TEXT_RECIPE = (".py", ".sh", ".json", ".mk")
 PACKAGE_INVENTORIES = ("config/cd-components.json", "config/release-sources.json", "config/release-policy.json")
+# These modules verify packaging/release evidence, rather than compile or
+# embed their test fixtures. Include their source, but do not mistake the
+# verifier's universe (all tests/imports) for inputs to the product recipes.
+AUDIT_RECIPES = ("scripts/source_closure.py", "scripts/release_stable.py", "scripts/release_gates.py")
 
 
 def git_tree(root, commit=None):
@@ -73,7 +77,7 @@ def under(name, prefix):
     return prefix == "." or name == prefix.rstrip("/") or name.startswith(prefix.rstrip("/") + "/")
 
 
-def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
+def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, unresolved=None):
     """Return required files -> recipe witnesses, without consulting includes.
 
     This overapproximates conditional/public build branches. Private branches
@@ -107,7 +111,7 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
     def recipe(name):
         # Vendored source scripts are already covered by the enclosing source
         # directory; their upstream developer/test recipes are not our build.
-        return not name.startswith("third_party/") and (
+        return name not in AUDIT_RECIPES and not name.startswith("third_party/") and (
             name.endswith(TEXT_RECIPE) or PurePosixPath(name).name in ("Makefile", "makefile"))
 
     def add(value, witness):
@@ -121,15 +125,23 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                 c in value for c in "*?[") and not any(under(value, p) for p in forbidden):
             downloads.setdefault(value, set()).add(witness)
         candidates = ({value} if value in files else parents.get(value, set()))
-        if any(c in value for c in "*?["):
+        # A Path anchor is not a recursive directory read. Its individual
+        # uses, glob/rglob and catalogue paths below supply the actual files.
+        if value in parents and value.startswith(("tests/", "assets/")):
+            candidates = set()
+        if value not in files and any(c in value for c in "*?["):
             frontier = re.split(r"[*?\[]", value, maxsplit=1)[0].rsplit("/", 1)[0]
-            candidates = {n for n in parents.get(frontier, ()) if fnmatch.fnmatchcase(n, value)}
+            candidates = {n for n in parents.get(frontier, ()) if fnmatch.fnmatchcase(n, value)
+                          or ("/**/" in value and fnmatch.fnmatchcase(n, value.replace("/**/", "/")))}
+            if unresolved is not None and not candidates and value.startswith(("assets/", "tests/", "third_party/")) and not any(under(value, p) for p in forbidden):
+                unresolved.add(f"unresolved build input: {value} (recipe {witness})")
         for name in candidates:
             if any(under(name, p) for p in forbidden):
                 continue
             required[name].add(witness)
             if name == value and recipe(name) and name not in visited:
                 pending.append(name)
+        return bool(candidates)
 
     while pending:
         name = pending.popleft()
@@ -140,6 +152,13 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
         text = read(name).decode("utf-8")
         if name.endswith(".py"):
             tree = ast.parse(text, filename=name)
+            ancestors = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+            def scope(node):
+                while node in ancestors:
+                    node = ancestors[node]
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                        return node
+                return tree
             env = {"ROOT": {"."}, "__file__": {name}}
             definitions = defaultdict(list)
             functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
@@ -147,8 +166,29 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                 if isinstance(node, (ast.Assign, ast.AnnAssign)):
                     for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                         if isinstance(target, ast.Name):
-                            definitions[target.id].append(node.value)
+                            definitions[scope(target), target.id].append(node.value)
+            def expressions(node):
+                return definitions.get((scope(node), node.id), definitions.get((tree, node.id), []))
             catalogues, evaluating = {}, set()
+            resolving, bindings = set(), defaultdict(set)
+            loop_bindings = defaultdict(set)
+
+            def bound_loop(node):
+                child = node
+                while child in ancestors:
+                    parent = ancestors[child]
+                    if isinstance(parent, ast.For) and child is not parent.iter:
+                        if any(isinstance(t, ast.Name) and t.id == node.id for t in ast.walk(parent.target)):
+                            return parent
+                    if isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                        if child not in parent.generators:
+                            for generator in reversed(parent.generators):
+                                if any(isinstance(t, ast.Name) and t.id == node.id for t in ast.walk(generator.target)):
+                                    return generator
+                    if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                        break
+                    child = parent
+                return None
 
             def json_values(node):
                 """Resolve literal JSON lookups and zero-argument pin helpers.
@@ -162,7 +202,7 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                 evaluating.add(node)
                 try:
                     if isinstance(node, ast.Name):
-                        return [item for expr in definitions[node.id] for item in json_values(expr)]
+                        return [item for expr in expressions(node) for item in json_values(expr)]
                     if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
                         key = node.slice.value
                         result = []
@@ -199,7 +239,25 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     return {node.value}
                 if isinstance(node, ast.Name):
-                    return env.get(node.id, set())
+                    if node.id in env:
+                        return env[node.id]
+                    loop = bound_loop(node)
+                    if loop is not None:
+                        # An unknown inner loop shadows earlier literal loops
+                        # using the same name; retain a wildcard at its uses.
+                        return loop_bindings[loop, node.id]
+                    key = (scope(node), node.id)
+                    if key in resolving:
+                        return set()
+                    resolving.add(key)
+                    try:
+                        return bindings[key] | {p for expr in expressions(node) for p in value(expr)}
+                    finally:
+                        resolving.remove(key)
+                if isinstance(node, ast.IfExp):
+                    return value(node.body) | value(node.orelse)
+                if isinstance(node, ast.BoolOp):
+                    return {p for expr in node.values for p in value(expr)}
                 if isinstance(node, ast.JoinedStr):
                     if any(isinstance(part, ast.Constant) and re.search(r"[\s:]", str(part.value)) for part in node.values):
                         return set()   # diagnostic/command text, not a path expression
@@ -212,8 +270,11 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                     return result
                 if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):
                     left, right = value(node.left), value(node.right)
+                    if isinstance(node.op, ast.Add):
+                        if left or right:
+                            left, right = left or {"*"}, right or {"*"}
                     if not right:
-                        return left if isinstance(node.op, ast.Div) else set()
+                        right = {"*"} if isinstance(node.op, ast.Div) else set()
                     return {(posixpath.join(a, b) if isinstance(node.op, ast.Div) else a + b)
                             for a in left for b in right}
                 if isinstance(node, ast.Call):
@@ -221,8 +282,12 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                         return value(node.args[0])
                     if isinstance(node.func, ast.Attribute):
                         base = value(node.func.value)
-                        if node.func.attr in ("resolve", "absolute", "glob", "rglob", "iterdir"):
+                        if node.func.attr in ("resolve", "absolute"):
                             return base
+                        if node.func.attr in ("glob", "rglob", "iterdir"):
+                            patterns = value(node.args[0]) if node.args else {"*"}
+                            return {posixpath.join(a, "**" if node.func.attr == "rglob" else "", b)
+                                    for a in base for b in patterns}
                         if node.func.attr == "joinpath":
                             for arg in node.args:
                                 base = {posixpath.join(a, b) for a in base for b in (value(arg) or {"*"})}
@@ -241,44 +306,77 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
             # Bind finite literal loops, including (notice, source) catalogues.
             # This avoids expanding third_party/{folder}/NOTICE.txt to every
             # byte of every optional third-party package.
-            def bind(target, item):
+            def bind(target, item, loop):
                 if isinstance(target, ast.Name) and isinstance(item, str):
-                    env.setdefault(target.id, set()).add(item)
+                    bindings[scope(target), target.id].add(item)
+                    loop_bindings[loop, target.id].add(item)
                 elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(item, (tuple, list)):
                     for child, part in zip(target.elts, item):
-                        bind(child, part)
+                        bind(child, part, loop)
+            def literals(node, seen=()):
+                if isinstance(node, ast.Name) and node.id not in seen:
+                    return [item for expr in expressions(node) for item in literals(expr, (*seen, node.id))]
+                try:
+                    obj = ast.literal_eval(node)
+                    return list(obj) if isinstance(obj, (tuple, list, dict)) else []
+                except (ValueError, TypeError):
+                    return []
             for node in ast.walk(tree):
                 if isinstance(node, (ast.For, ast.comprehension)):
-                    try:
-                        for item in ast.literal_eval(node.iter):
-                            bind(node.target, item)
-                    except (ValueError, TypeError):
-                        pass
-            assignments = [n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign))]
-            for _ in range(12):
-                changed = False
-                for node in assignments:
-                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                    val = value(node.value)
-                    for target in targets:
-                        if isinstance(target, ast.Name) and target.id != "ROOT" and val and target.id not in env:
-                            env[target.id] = val
-                            changed = True
-                if not changed:
-                    break
-            ancestors = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+                    for item in literals(node.iter):
+                        bind(node.target, item, node)
+            generated = {p for node in ast.walk(tree) if isinstance(node, ast.Call)
+                         and isinstance(node.func, ast.Attribute) and node.func.attr in ("write_bytes", "write_text")
+                         for p in value(node.func.value)}
             for node in ast.walk(tree):
+                # TarInfo/ZipInfo name a member of an output archive, rather
+                # than an input path on the repository filesystem.
+                child = node
+                virtual_member = False
+                while child in ancestors:
+                    parent = ancestors[child]
+                    if (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Attribute)
+                            and parent.func.attr in ("TarInfo", "ZipInfo") and parent.args
+                            and child is parent.args[0]):
+                        virtual_member = True
+                        break
+                    child = parent
+                if virtual_member:
+                    continue
                 arguments = (node.elts if isinstance(node, (ast.List, ast.Tuple)) else
                              node.args if isinstance(node, ast.Call) else ())
                 choices = [value(arg) for arg in arguments]
-                if any(posixpath.basename(p) == "nasm" for group in choices for p in group):
-                    include_flags(choices)
+                include_flags(choices)
+                if isinstance(node, ast.Call):
+                    called = node.func.id if isinstance(node.func, ast.Name) else (
+                        node.func.attr if isinstance(node.func, ast.Attribute) else "")
+                    if called not in ("Path", "str", "joinpath", "resolve", "absolute"):
+                        for group in choices:
+                            for path in group:
+                                path = posixpath.normpath(path)
+                                if path in parents and path.startswith(("assets/", "tests/")):
+                                    # A helper consuming a directory may read
+                                    # any member; an alias assignment alone may
+                                    # not. Preserve that conservative boundary.
+                                    add(path + "/**", f"{name}:{node.lineno}")
+                    if (unresolved is not None and isinstance(node.func, ast.Attribute)
+                            and node.func.attr in ("read_bytes", "read_text")):
+                        paths = {posixpath.normpath(p) for p in value(node.func.value)}
+                        if paths and not any(p in files or p in generated or any(under(p, f) for f in forbidden)
+                                             or any(fnmatch.fnmatchcase(n, p) for n in files) for p in paths):
+                            for path in paths:
+                                if path.startswith(("assets/", "tests/", "third_party/")):
+                                    unresolved.add(f"unresolved build input: {path} (recipe {name}:{node.lineno})")
                 parent = ancestors.get(node)
                 if isinstance(parent, ast.BinOp) and isinstance(parent.op, (ast.Div, ast.Add)):
                     continue
                 if isinstance(node, (ast.BinOp, ast.Call, ast.JoinedStr)):
-                    for path in value(node):
-                        add(path, f"{name}:{node.lineno}")
+                    before = set(unresolved) if unresolved is not None else set()
+                    matched = [add(path, f"{name}:{node.lineno}") for path in value(node)]
+                    # Literal tuple loops are a conservative Cartesian union;
+                    # nonexistent cross-pairs are not unresolved expressions.
+                    if unresolved is not None and any(matched):
+                        unresolved.intersection_update(before)
                 elif isinstance(node, ast.Constant) and not isinstance(parent, ast.JoinedStr) and isinstance(node.value, str) and ("/" in node.value or node.value in files):
                     add(node.value, f"{name}:{node.lineno}")
                 elif isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -366,6 +464,25 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None):
                 if path in files and not any(under(path, p) for p in forbidden):
                     add(path, f"{name}:{number}")
                     asm_pending.append(path)
+    # Compiler inputs can include host fixtures outside src/. Follow both
+    # quoted and angle includes through the compiler's tracked -I directories.
+    c_pending = deque(n for n in required if n.endswith((".c", ".h", ".cc", ".cpp", ".hpp", ".inc")))
+    c_seen = set()
+    while c_pending:
+        name = c_pending.popleft()
+        if name in c_seen:
+            continue
+        c_seen.add(name)
+        text = read(name).decode("utf-8", errors="replace")
+        for number, line in enumerate(text.splitlines(), 1):
+            match = re.match(r'\s*#\s*include\s*[<"]([^>"]+)[>"]', line)
+            if not match:
+                continue
+            for directory in asm_include_dirs | {str(PurePosixPath(name).parent)}:
+                path = posixpath.normpath(posixpath.join(directory, match[1]))
+                if path in files and not any(under(path, p) for p in forbidden):
+                    add(path, f"{name}:{number}")
+                    c_pending.append(path)
     return {n: sorted(w) for n, w in sorted(required.items())}
 
 
@@ -380,13 +497,15 @@ def check(files, read, selected, inventory, policy, entries=ENTRY_POINTS, archiv
     data_roots = ["third_party/" + n for n, row in inventory.get("vendored", {}).items()
                   if row.get("shipped") == "data" and row.get("source") is None]
     downloads = {}
-    required = discover(files, read, entries, (*forbidden, *data_roots), downloads)
+    unresolved = set()
+    required = discover(files, read, entries, (*forbidden, *data_roots), downloads, unresolved)
     findings = [f"private/local-only corresponding-source member: {n}"
                 for n in sorted(selected) if any(under(n, p) for p in forbidden)]
     findings += [f"private keyring tracked in repository: {n}" for n in sorted(set(files) - set(selected))
                  if any(under(n, p) for p in keyrings)]
     findings += [f"missing build input: {n} (recipe {', '.join(required[n][:3])})"
                  for n in sorted(required.keys() - set(selected))]
+    findings += sorted(unresolved)
     archive_rows = []
     for path, witnesses in sorted(downloads.items()):
         names = [name for name, row in (archives or {}).items() if row.get("file") == path and row.get("kind") == "pinned"]
@@ -411,9 +530,28 @@ def repository_check(root, config, commit=None, selected=None):
     inventory = json.loads(read("config/release-sources.json"))
     policy = json.loads(read("config/release-policy.json"))
     if selected is None:
-        selected = {n for n in files if any(under(n, p) if p.endswith("/") else n == p
-                    for p in config["source_tree"]["include"])}
+        selected = select(files, read, config, inventory, policy, root)
     return check(files, read, selected, inventory, policy, archives=config.get("archives", {}), root=root)
+
+
+def select(files, read, config, inventory=None, policy=None, root=Path(".")):
+    """Expand retained source releases and derive file-level conversion inputs.
+
+    Discovery is independent of these selection roots, so changing a root
+    cannot hide a missing required file from check().
+    """
+    spec = config["source_tree"]
+    selected = {n for n in files if any(under(n, p) if p.endswith("/") else n == p
+                                      for p in spec["include"])}
+    if spec.get("recipe_inputs"):
+        inventory = inventory if inventory is not None else json.loads(read("config/release-sources.json"))
+        policy = policy if policy is not None else json.loads(read("config/release-policy.json"))
+        forbidden = private_roots(inventory, policy, root=root)
+        forbidden += ["third_party/" + n for n, row in inventory.get("vendored", {}).items()
+                      if row.get("shipped") == "data" and row.get("source") is None]
+        required = discover(files, read, forbidden=forbidden)
+        selected.update(n for n in required if any(under(n, p) for p in spec["recipe_inputs"]))
+    return selected
 
 
 def main():

@@ -93,8 +93,8 @@ the recipes and pinned upstream archives, rather than relying on agreement
 between an incomplete inclusion list and its own archive verifier.
 
 `scripts/source_closure.py` independently derives a conservative file set from
-the canonical Make targets, Python path expressions, aliases, finite literal
-loops, directory/glob frontiers, local imports, referenced shell recipes and
+the canonical Make targets, Python path expressions, function-scoped aliases, named literal
+loops, file globs, directory consumers, local imports, referenced shell recipes and
 JSON catalogues. Conversion entry points cover the splash photograph, exact
 approved portrait, Tango archive and upstream fonts even when their converted
 outputs are checked in. Catalogues cover font and locale data. The check never
@@ -124,15 +124,65 @@ and `memory.inc` are regression fixtures independent of broad `src/` inclusion.
 As with Python paths, macro-generated include names need explicit scanner
 coverage when introduced; this is a conservative static check.
 
-Directory frontiers deliberately include more than the minimal input set
-(notably host probes and optional public source imports). This is a static
-recipe audit, not a syscall trace or proof about arbitrary Python execution;
-changes introducing new path construction idioms need scanner fixtures and
-review. Existing pinned/produced archive, imported-source, notice, installed
-byte and private-payload audits still apply. Data-only imports remain governed
-by those media audits: original game archives never enter CIUKIOS.TXZ, preserving
-the original game-member and DMFAQ exclusions. Their provenance/catalogues,
-installed public bytes and exact notices remain checked separately.
+File selection in `source_tree.recipe_inputs` is derived from these witnesses.
+A directory assigned to a variable is only an anchor: its uses select the
+individual files. `glob` and `rglob` select matching tracked members, including
+files at the top level of a recursive glob. Literal names containing square
+brackets are filenames before they are interpreted as patterns. Function-local
+aliases and named literal tables preserve conversion inputs without importing
+unrelated files from the same directory. C/C++ includes are followed through
+the tracked compiler search paths as well as relative to the including file.
+An unresolved source read or dynamic source pattern without matching files
+fails the closure check. A helper consuming a directory retains all its possible
+members. Existing imported source releases and their notices remain included
+where a recipe verifies or consumes the release as a whole. Release verifiers
+and the closure scanner itself are packaged as tools; their audit universes
+are not build inputs.
+
+This remains a conservative static recipe audit. New path-construction idioms
+need scanner fixtures and review. Existing pinned/produced archive, imported
+source, notice, installed byte and private-payload audits still apply.
+Data-only imports remain governed by those media audits: original game
+archives never enter CIUKIOS.TXZ, preserving the original game-member and
+DMFAQ exclusions.
+
+`source_tree.deduplicate_pinned` replaces byte-identical files already carried
+in a pinned archive on the same CD with references in
+`ciukios/config/source-archive-references.json` inside CIUKIOS.TXZ. Each reference
+records the CD archive, its pinned SHA-256, the exact member, source SHA-256,
+size and Git executable mode. Patches and changed files stay in CIUKIOS.TXZ.
+The CD producer compares working-tree bytes; release verification independently
+compares the built Git blobs and the pinned archives extracted from the ISO.
+A file stored both directly and by reference, a missing member or a changed
+reference manifest fails archive verification.
+
+After extracting CIUKIOS.TXZ, restore the referenced inputs offline before
+building, using a host with Python 3.11 or later:
+
+```bash
+python3 ciukios/scripts/source_archive.py --restore ciukios --sources /path/to/CD/SOURCES
+```
+
+The restore command checks archive and source hashes, restores executable
+modes, refuses changed destination files and symlink destinations, and never
+extracts upstream paths onto the host filesystem.
+
+Generated source archives use a single solid xz stream, preset 9 extreme,
+a 64 MiB dictionary and path-sorted tar members with fixed modes, owners and
+timestamps. The same writer serves the system and unified DOS source archives.
+Pinned upstream archives retain their original bytes. The
+[upstream xz manual](https://tukaani.org/xz/man/xz.1.html) documents approximately
+65 MiB decoder memory at this preset, within the release audit's existing
+128 MiB xz decoder cap. Suffix sorting and preset 6 produced larger system
+source archives in the size comparison. Compression settings alone do not
+establish native extraction support; that requires an actual decoder test.
+
+The CD limit remains 360,000 sectors of 2,048 bytes. A source-size projection
+must start from the last successful CD manifest, subtract the old rounded
+source extents and add the new rounded extents, including newly required
+archives. At least 7,200 sectors of headroom is the qualification target.
+If the complete closure cannot meet that target, retain every source
+obligation and report the deficit before producing a hardware image.
 
 Downloaded archive paths discovered in recipes and their pin catalogues must
 also resolve to a configured pinned source archive or an explicit existing

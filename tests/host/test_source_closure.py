@@ -51,6 +51,84 @@ for folder in ("one", "two"):
                 result = self.check(data, set(data) - {missing, "legacy/local/private.zip"})
                 self.assertTrue(any("missing build input: " + missing in f for f in result["findings"]))
 
+    def test_glob_does_not_copy_its_directory_anchor(self):
+        data = self.tree()
+        data["tests/host/proc/uncompiled.bin"] = b"not an input"
+        required = closure.discover(data, data.__getitem__, ("scripts/build.py",))
+        self.assertIn("tests/host/proc/payload.asm", required)
+        self.assertNotIn("tests/host/proc/uncompiled.bin", required)
+
+    def test_dynamic_filename_preserves_its_literal_extension(self):
+        data = {"scripts/build.py": b'base = dynamic_name()\nconsume(ROOT / "tests/specs" / base / (base + ".spec"))',
+                "tests/specs/example/example.spec": b"required", "tests/specs/example/Makefile.in": b"not read"}
+        required = closure.discover(data, data.__getitem__, ("scripts/build.py",))
+        self.assertIn("tests/specs/example/example.spec", required)
+        self.assertNotIn("tests/specs/example/Makefile.in", required)
+
+    def test_output_archive_member_is_not_a_filesystem_input(self):
+        data = {"scripts/build.py": b'info = tarfile.TarInfo("assets/svg/" + dynamic_name())\n'}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_named_literal_loops_and_function_local_aliases(self):
+        data = {"scripts/build.py": b'''ROOT = Path(__file__).resolve().parents[1]
+NAMES = ("one.png", "two.png")
+def wallpapers():
+    folder = ROOT / "assets/wallpapers"
+    for name in NAMES:
+        consume(folder / name)
+def fonts():
+    folder = ROOT / "assets/fonts"
+    for name in ("one.ttf",):
+        consume(folder / name)
+''', "assets/wallpapers/one.png": b"one", "assets/wallpapers/two.png": b"two",
+                "assets/wallpapers/rejected.png": b"not selected", "assets/fonts/one.ttf": b"font"}
+        result = self.check(data, set(data) - {"assets/wallpapers/two.png"})
+        self.assertEqual(len(result["findings"]), 1)
+        self.assertIn("missing build input: assets/wallpapers/two.png", result["findings"][0])
+        required = closure.discover(data, data.__getitem__, ("scripts/build.py",))
+        self.assertNotIn("assets/wallpapers/rejected.png", required)
+
+    def test_unknown_loop_shadows_an_earlier_literal_loop(self):
+        data = {"scripts/build.py": b'''def build():
+    for source in ("unrelated.c",):
+        compile(source)
+    for source in catalogue():
+        consume((ROOT / "assets/brand" / source).read_bytes())
+''', "assets/brand/portrait.png": b"required"}
+        result = self.check(data, {"scripts/build.py"})
+        self.assertIn("missing build input: assets/brand/portrait.png", "\n".join(result["findings"]))
+
+    def test_unresolved_dynamic_input_fails_closed(self):
+        data = {"scripts/build.py": b'consume(ROOT / "assets/new" / dynamic_name())\n',
+                "assets/existing/file.png": b"unrelated"}
+        result = self.check(data, set(data))
+        self.assertIn("unresolved build input: assets/new/*", "\n".join(result["findings"]))
+
+    def test_unresolved_read_fails_closed(self):
+        data = {"scripts/build.py": b'(ROOT / "assets/missing.png").read_bytes()\n'}
+        self.assertIn("unresolved build input: assets/missing.png", "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_directory_read_by_helper_keeps_all_possible_members(self):
+        data = {"scripts/build.py": b'hashes(ROOT / "assets/source")\n',
+                "assets/source/input.dat": b"required", "assets/source/sub/other.dat": b"also required"}
+        self.assertIn("missing build input: assets/source/input.dat",
+                      "\n".join(self.check(data, set(data) - {"assets/source/input.dat"})["findings"]))
+
+    def test_compiled_host_fixture_keeps_header_include_chain(self):
+        data = {"scripts/build.py": b'run(["cc", "-I", "tests/include", "tests/host/main.c"])',
+                "tests/host/main.c": b'#include "entry.h"\n',
+                "tests/include/entry.h": b'#include "nested.h"\n',
+                "tests/include/nested.h": b"required"}
+        result = self.check(data, set(data) - {"tests/include/nested.h"})
+        self.assertIn("missing build input: tests/include/nested.h", "\n".join(result["findings"]))
+
+    def test_rglob_keeps_top_level_and_nested_inputs(self):
+        data = {"scripts/build.py": b'for p in (ROOT / "tests/payloads").rglob("*.asm"): consume(p)',
+                "tests/payloads/top.asm": b"top", "tests/payloads/sub/nested.asm": b"nested",
+                "tests/payloads/host.log": b"unused"}
+        required = closure.discover(data, data.__getitem__, ("scripts/build.py",))
+        self.assertEqual(set(required), set(data) - {"tests/payloads/host.log"})
+
     def test_new_glob_input_and_changed_recipe_are_found(self):
         data = self.tree()
         result = self.check(data, set(data) - {"tests/host/proc/new_payload.asm", "legacy/local/private.zip"})

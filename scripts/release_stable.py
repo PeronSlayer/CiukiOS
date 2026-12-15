@@ -1369,7 +1369,12 @@ class PayloadAudit:
         return found
 
 
-def source_files(root: Path, commit: str, includes: list[str]) -> dict[str, tuple[str, str]]:
+def source_files(root: Path, commit: str, includes: list[str], config=None) -> dict[str, tuple[str, str]]:
+    if config and config["source_tree"].get("recipe_inputs"):
+        tree = source_closure.git_tree(root, commit)
+        selected = source_closure.select(tree, source_closure.reader(root, tree, commit), config, root=root)
+        require(selected, "empty corresponding-source Git tree")
+        includes = sorted(selected)
     result = subprocess.run(["git", "ls-tree", "-rz", commit, "--", *includes], cwd=root,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     require(result.returncode == 0, "cannot read corresponding-source Git tree")
@@ -1386,8 +1391,22 @@ def source_files(root: Path, commit: str, includes: list[str]) -> dict[str, tupl
 
 
 def verify_source_archive(path: Path, root: Path, commit: str, config: dict) -> dict:
-    wanted = source_files(root, commit, config["source_tree"]["include"])
+    wanted = source_files(root, commit, config["source_tree"]["include"], config)
     closure = verify_source_closure(root, commit, config, {n.removeprefix("ciukios/") for n in wanted})
+    import source_archive
+    available = {name: path.parent / name for name, row in config.get("archives", {}).items()
+                 if row.get("kind") == "pinned" and (path.parent / name).is_file()}
+    references = source_archive.pinned_references(root, config, {n.removeprefix("ciukios/") for n in wanted},
+                                                 lambda n: git_bytes(root, commit, n), available,
+                                                 objects={n.removeprefix("ciukios/"): row[1] for n, row in wanted.items()})
+    for name, row in references.items():
+        mode, _ = wanted.pop("ciukios/" + name)
+        row["mode"] = "0755" if mode == "100755" else "0644"
+    reference_data = source_archive.reference_bytes(references)
+    if references:
+        require(source_archive.REFERENCE_MEMBER not in wanted, "reserved source reference manifest path")
+        blob = hashlib.sha1(f"blob {len(reference_data)}\0".encode() + reference_data).hexdigest()
+        wanted[source_archive.REFERENCE_MEMBER] = ("100644", blob)
     with tarfile.open(path, "r:xz") as archive:
         entries = archive.getmembers()
         require({e.name for e in entries} == wanted.keys() and len(entries) == len(wanted),
@@ -1572,7 +1591,7 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     info["allowed_text"] = set(inventory.get("allowed_host_text", []))
     # Exceptions belong to the built revision, just like the source catalogue.
     # A local edit of the allowlist must not bless an older built artifact.
-    selected = source_files(root, info["commit"], config["source_tree"]["include"])
+    selected = source_files(root, info["commit"], config["source_tree"]["include"], config)
     public_test_keys = (git_json(root, info["commit"], PUBLIC_TEST_KEYS)
                         if "ciukios/" + PUBLIC_TEST_KEYS in selected
                         else {"schema_version": 1, "keys": []})
