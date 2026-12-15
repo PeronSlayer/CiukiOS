@@ -51,6 +51,162 @@ for folder in ("one", "two"):
                 result = self.check(data, set(data) - {missing, "legacy/local/private.zip"})
                 self.assertTrue(any("missing build input: " + missing in f for f in result["findings"]))
 
+    def test_glob_does_not_copy_its_directory_anchor(self):
+        data = self.tree()
+        data["tests/host/proc/uncompiled.bin"] = b"not an input"
+        required = closure.discover(data, data.__getitem__, ("scripts/build.py",))
+        self.assertIn("tests/host/proc/payload.asm", required)
+        self.assertNotIn("tests/host/proc/uncompiled.bin", required)
+
+    def test_dynamic_filename_preserves_its_literal_extension(self):
+        data = {"scripts/build.py": b'base = dynamic_name()\nconsume(ROOT / "tests/specs" / base / (base + ".spec"))',
+                "tests/specs/example/example.spec": b"required", "tests/specs/example/Makefile.in": b"not read"}
+        required = closure.discover(data, data.__getitem__, ("scripts/build.py",))
+        self.assertIn("tests/specs/example/example.spec", required)
+        self.assertNotIn("tests/specs/example/Makefile.in", required)
+
+    def test_output_archive_member_is_not_a_filesystem_input(self):
+        data = {"scripts/build.py": b'info = tarfile.TarInfo("assets/svg/" + dynamic_name())\n'}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_named_literal_loops_and_function_local_aliases(self):
+        data = {"scripts/build.py": b'''ROOT = Path(__file__).resolve().parents[1]
+NAMES = ("one.png", "two.png")
+def wallpapers():
+    folder = ROOT / "assets/wallpapers"
+    for name in NAMES:
+        consume(folder / name)
+def fonts():
+    folder = ROOT / "assets/fonts"
+    for name in ("one.ttf",):
+        consume(folder / name)
+''', "assets/wallpapers/one.png": b"one", "assets/wallpapers/two.png": b"two",
+                "assets/wallpapers/rejected.png": b"not selected", "assets/fonts/one.ttf": b"font"}
+        result = self.check(data, set(data) - {"assets/wallpapers/two.png"})
+        self.assertEqual(len(result["findings"]), 1)
+        self.assertIn("missing build input: assets/wallpapers/two.png", result["findings"][0])
+        required = closure.discover(data, data.__getitem__, ("scripts/build.py",))
+        self.assertNotIn("assets/wallpapers/rejected.png", required)
+
+    def test_unknown_loop_shadows_an_earlier_literal_loop(self):
+        data = {"scripts/build.py": b'''def build():
+    for source in ("unrelated.c",):
+        compile(source)
+    for source in catalogue():
+        consume((ROOT / "assets/brand" / source).read_bytes())
+''', "assets/brand/portrait.png": b"required"}
+        result = self.check(data, {"scripts/build.py"})
+        self.assertIn("missing build input: assets/brand/portrait.png", "\n".join(result["findings"]))
+
+    def test_unresolved_dynamic_input_fails_closed(self):
+        data = {"scripts/build.py": b'consume(ROOT / "assets/new" / dynamic_name())\n',
+                "assets/existing/file.png": b"unrelated"}
+        result = self.check(data, set(data))
+        self.assertIn("unresolved build input: assets/new/*", "\n".join(result["findings"]))
+
+    def test_unresolved_read_fails_closed(self):
+        data = {"scripts/build.py": b'(ROOT / "assets/missing.png").read_bytes()\n'}
+        self.assertIn("unresolved build input: assets/missing.png", "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_unresolved_open_and_helper_inputs_fail_closed(self):
+        for expression in ('open(ROOT / "assets/missing.bin", "rb")',
+                           '(ROOT / "assets/missing.bin").open("rb")',
+                           'io.open(ROOT / "assets/missing.bin", mode="rb")',
+                           'consume(ROOT / "assets/missing.bin")',
+                           'consume(source=ROOT / "assets/missing.bin")',
+                           'open(ROOT / "misc/missing.bin", "rb")',
+                           'open("missing.cfg")',
+                           'tarfile.open(ROOT / "assets/missing.tar", "r")',
+                           'consume([ROOT / "assets/missing.bin"])',
+                           'run(["cc", str(ROOT / "tests/missing.c")])'):
+            with self.subTest(expression=expression):
+                data = {"scripts/build.py": expression.encode()}
+                self.assertIn("unresolved build input:", "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_explicit_file_read_cannot_resolve_to_a_directory(self):
+        data = {"scripts/build.py": b'open(ROOT / "assets/folder", "rb")',
+                "assets/folder/file.bin": b"a directory is not a readable file"}
+        self.assertIn("unresolved build input: assets/folder",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_missing_bracketed_filename_is_not_excused_by_a_glob_match(self):
+        data = {"scripts/build.py": b'consume(ROOT / "assets/font[1].ttf")',
+                "assets/font1.ttf": b"a different filename"}
+        self.assertIn("unresolved build input: assets/font[1].ttf",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_each_consumed_alternative_must_resolve(self):
+        for consumer in ('consume(path)', 'path.read_bytes()', 'open(path, "rb")', 'path.open("rb")'):
+            for choices in ('path = ROOT / ("assets/present.bin" if condition else "assets/missing.bin")',
+                            'path = ROOT / ("assets/present.bin" or "assets/missing.bin")'):
+                with self.subTest(consumer=consumer, choices=choices):
+                    data = {"scripts/build.py": (choices + "\n" + consumer).encode(),
+                            "assets/present.bin": b"present"}
+                    self.assertIn("unresolved build input: assets/missing.bin",
+                                  "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_finite_loop_rows_and_repeated_names_stay_correlated(self):
+        data = {"scripts/build.py": b'''ROWS = (("one", "one.bin"), ("two", "two.bin"))
+for folder, filename in ROWS:
+    consume(ROOT / "assets" / folder / filename)
+for module in ("one", "two"):
+    (ROOT / "tests" / module / (module + ".c")).read_bytes()
+''', "assets/one/one.bin": b"one", "assets/two/two.bin": b"two",
+                "tests/one/one.c": b"one", "tests/two/two.c": b"two"}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+        for missing in ("assets/two/two.bin", "tests/two/two.c"):
+            with self.subTest(missing=missing):
+                incomplete = {p: b for p, b in data.items() if p != missing}
+                self.assertIn("unresolved build input: " + missing,
+                              "\n".join(self.check(incomplete, set(incomplete))["findings"]))
+
+    def test_straight_line_reassignments_and_conditional_alternatives(self):
+        data = {"scripts/build.py": b'''base = ROOT / "assets/one"
+consume(base / "one.bin")
+base = ROOT / "assets/two"
+if condition:
+    base = ROOT / "assets/three"
+consume(base / "two.bin")
+''', "assets/one/one.bin": b"one", "assets/two/two.bin": b"two",
+                "assets/three/two.bin": b"three"}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+        del data["assets/three/two.bin"]
+        self.assertIn("unresolved build input: assets/three/two.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+        data["scripts/build.py"] = b'base = ROOT / "assets/one"; base = ROOT / "assets/two"; consume(base / "two.bin")'
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_output_open_is_not_a_source_read_but_mixed_modes_are(self):
+        for opener in ('open(ROOT / "assets/output.bin", {mode})',
+                       '(ROOT / "assets/output.bin").open({mode})'):
+            with self.subTest(opener=opener):
+                data = {"scripts/build.py": opener.format(mode='"wb"').encode()}
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+                data["scripts/build.py"] = opener.format(mode='"rb" if condition else "wb"').encode()
+                self.assertIn("unresolved build input: assets/output.bin",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_directory_read_by_helper_keeps_all_possible_members(self):
+        data = {"scripts/build.py": b'hashes(ROOT / "assets/source")\n',
+                "assets/source/input.dat": b"required", "assets/source/sub/other.dat": b"also required"}
+        self.assertIn("missing build input: assets/source/input.dat",
+                      "\n".join(self.check(data, set(data) - {"assets/source/input.dat"})["findings"]))
+
+    def test_compiled_host_fixture_keeps_header_include_chain(self):
+        data = {"scripts/build.py": b'run(["cc", "-I", "tests/include", "tests/host/main.c"])',
+                "tests/host/main.c": b'#include "entry.h"\n',
+                "tests/include/entry.h": b'#include "nested.h"\n',
+                "tests/include/nested.h": b"required"}
+        result = self.check(data, set(data) - {"tests/include/nested.h"})
+        self.assertIn("missing build input: tests/include/nested.h", "\n".join(result["findings"]))
+
+    def test_rglob_keeps_top_level_and_nested_inputs(self):
+        data = {"scripts/build.py": b'for p in (ROOT / "tests/payloads").rglob("*.asm"): consume(p)',
+                "tests/payloads/top.asm": b"top", "tests/payloads/sub/nested.asm": b"nested",
+                "tests/payloads/host.log": b"unused"}
+        required = closure.discover(data, data.__getitem__, ("scripts/build.py",))
+        self.assertEqual(set(required), set(data) - {"tests/payloads/host.log"})
+
     def test_new_glob_input_and_changed_recipe_are_found(self):
         data = self.tree()
         result = self.check(data, set(data) - {"tests/host/proc/new_payload.asm", "legacy/local/private.zip"})
@@ -69,6 +225,58 @@ for folder in ("one", "two"):
         data = self.tree()
         data["scripts/helper.py"] += b"\nimport build\n"
         self.assertEqual(self.check(data, set(data) - {"legacy/local/private.zip"})["findings"], [])
+
+    def test_package_import_chain_and_initializers_are_required(self):
+        data = {"scripts/build.py": b'from scripts.package import builtins\nbuiltins.build()\n',
+                "scripts/package/__init__.py": b'from . import initialization\n',
+                "scripts/package/initialization.py": b'initialized = True\n',
+                "scripts/package/builtins.py": b'from . import fixture\n',
+                "scripts/package/fixture.py": b'from .. import shared\n',
+                "scripts/shared.py": b'consume(ROOT / "tests/host/payload.c")\n',
+                "tests/host/payload.c": b"required"}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+        for missing in set(data) - {"scripts/build.py"}:
+            with self.subTest(missing=missing):
+                self.assertIn("missing build input: " + missing,
+                              "\n".join(self.check(data, set(data) - {missing})["findings"]))
+
+    def test_real_package_imports_retain_rtfm_build_inputs(self):
+        root = Path(__file__).resolve().parents[2]
+        files = closure.git_tree(root)
+        required = closure.discover(files, closure.reader(root, files), ("apps/build_apps.py",))
+        for path in ("scripts/win32/rtfm_fixture.py", "tests/host/win32/codecs/avi_layouts.py",
+                     "tests/host/win16/app_fixtures.py", "tests/host/win16/apps/hello16.c"):
+            with self.subTest(path=path):
+                self.assertIn(path, required)
+
+    def test_real_wallpaper_absent_from_file_universe_fails(self):
+        root = Path(__file__).resolve().parents[2]
+        files = closure.git_tree(root)
+        missing = "assets/wallpapers/ciuki/Ciuk1.png"
+        del files[missing]
+        result = closure.check(files, closure.reader(root, files), set(files), {}, {}, ("scripts/build_image.py",))
+        self.assertIn("unresolved build input: " + missing, "\n".join(result["findings"]))
+
+    def test_conservative_frontiers_retain_generators_and_preferred_inputs(self):
+        root = Path(__file__).resolve().parents[2]
+        files = closure.git_tree(root)
+        read = closure.reader(root, files)
+        config = json.loads(read("config/cd-components.json"))
+        self.assertNotIn("recipe_inputs", config["source_tree"])
+        selected = closure.select(files, read, config)
+        for prefix in ("tests/", "assets/", "third_party/DOSNavigator/", "third_party/audio/",
+                       "third_party/ctmouse/", "third_party/doomgeneric/", "third_party/dosfsck/",
+                       "third_party/freedos/", "third_party/jemm/", "third_party/nsis/",
+                       "third_party/pointprint-roots/", "third_party/python-mako/", "third_party/wolf4sdl/",
+                       "third_party/xf86-video-intel-2.21.15/", "third_party/xf86-video-ati-6.14.6/"):
+            with self.subTest(prefix=prefix):
+                self.assertIn(prefix, config["source_tree"]["include"])
+                self.assertTrue({p for p in files if p.startswith(prefix)} <= selected)
+        for path in ("assets/appearance/generate.py", "assets/maps/generate.py"):
+            self.assertIn(path, selected)
+        cursors = {p for p in files if p.startswith("assets/cursors/") and p.endswith(".svg")}
+        self.assertEqual(len(cursors), 19)
+        self.assertTrue(cursors <= selected)
 
     def test_private_and_inventory_local_only_members_are_refused(self):
         data = self.tree()

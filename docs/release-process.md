@@ -87,22 +87,27 @@ scripts. The same text was checked in the
 [GCC 14.2's upstream licence](https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING3),
 includes the scripts controlling generation, installation and execution.
 The GNU website was unavailable during this implementation's research; the
-upstream copies supplied the licence text. The implementation decision is to
-carry original conversion inputs and build-consumed test sources alongside
-the recipes and pinned upstream archives, rather than relying on agreement
-between an incomplete inclusion list and its own archive verifier.
+upstream copies supplied the licence text. The source package retains whole
+tracked `tests/`, `assets/` and public vendor frontiers, including original
+conversion inputs, generators, their data
+and notices. This preserves the preferred modification sources even when a
+checked-in generated header lets the canonical build skip its generator.
+Explicit build-reference documents supplement these frontiers. Pinned upstream
+archives and offline reconstruction records complete the source package.
 
-`scripts/source_closure.py` independently derives a conservative file set from
-the canonical Make targets, Python path expressions, aliases, finite literal
-loops, directory/glob frontiers, local imports, referenced shell recipes and
-JSON catalogues. Conversion entry points cover the splash photograph, exact
-approved portrait, Tango archive and upstream fonts even when their converted
-outputs are checked in. Catalogues cover font and locale data. The check never
-executes a recipe. It uses tracked filenames and current recipe bytes for CD
-creation, and Git blobs from the built commit for release verification. Both
-entry points fail if a required file is absent from the source archive or a
-private/local-only member is selected. It does not derive requirements from
-`source_tree.include`, `cd-components` or the release inventory itself.
+`scripts/source_closure.py` is an independent static audit, not the authority
+for narrowing those frontiers or proof of a complete rebuild. It follows known
+canonical Make targets, Python path expressions, function-scoped aliases,
+literal loops, file globs, directory consumers, local imports, referenced shell
+recipes and JSON catalogues. Explicit conversion entry points include the
+splash photograph, exact approved portrait, Tango archive and upstream fonts.
+Other generators and their preferred inputs remain packaged through the
+whole-directory frontiers. The check never executes a recipe. It uses tracked
+filenames and current recipe bytes for CD creation, and Git blobs from the
+built commit for release verification. Both entry points reject discovered
+inputs absent from the source package and selected private/local-only members.
+Requirements do not come from `source_tree.include`, `cd-components` or the
+release inventory itself.
 
 Shell/Make paths rooted at `$TASK_ROOT`, `${TASK_ROOT}`, `$ROOT`, `${ROOT}`
 or `$(ROOT)` are interpreted relative to the repository, so the canonical
@@ -124,15 +129,94 @@ and `memory.inc` are regression fixtures independent of broad `src/` inclusion.
 As with Python paths, macro-generated include names need explicit scanner
 coverage when introduced; this is a conservative static check.
 
-Directory frontiers deliberately include more than the minimal input set
-(notably host probes and optional public source imports). This is a static
-recipe audit, not a syscall trace or proof about arbitrary Python execution;
-changes introducing new path construction idioms need scanner fixtures and
-review. Existing pinned/produced archive, imported-source, notice, installed
+A directory assigned to a variable is only an audit anchor. Its uses,
+`glob` and `rglob` supply tracked members, including files at the top level of
+a recursive glob. A helper consuming a directory retains all its possible
+members. Literal names containing square brackets are filenames before they
+are interpreted as patterns. Finite tuple rows and repeated loop variables
+retain their correlations; a later straight-line reassignment replaces its
+earlier value, while conditional alternatives remain in the audit. C/C++
+includes follow tracked compiler search paths and including-file directories.
+Python imports follow local modules, package initializers, `from package
+import module`, relative imports and literal `sys.path` additions, consistent
+with the [Python import statement](https://docs.python.org/3.11/reference/simple_stmts.html#import).
+
+The audit rejects each unresolved alternative in source reads and helper
+arguments that it can derive. Explicit `open`, `read_bytes` and `read_text`
+paths are checked relative to the repository; helper arguments and glob
+patterns are checked under `tests/`, `assets/` and `third_party/`. Known
+in-recipe generated outputs, output-only open modes, absolute host paths,
+private/data-only roots, repository Git metadata and `build/` outputs are
+outside that source-read check. Archive member names and diagnostic messages are not filesystem inputs.
+One existing alternative cannot excuse another missing input. Packaging a
+whole directory also cannot excuse a missing literal file that a recipe reads.
+
+This audit does not interpret arbitrary Python, resolve unknown external
+search paths or establish that every generator is reachable. New
+path-construction idioms need scanner fixtures and review. Release verifiers
+and the scanner are packaged as tools; their audit universes are not build
+inputs. Existing pinned/produced archive, imported source, notice, installed
 byte and private-payload audits still apply. Data-only imports remain governed
-by those media audits: original game archives never enter CIUKIOS.TXZ, preserving
-the original game-member and DMFAQ exclusions. Their provenance/catalogues,
-installed public bytes and exact notices remain checked separately.
+by those media audits: original game archives never enter CIUKIOS.TXZ,
+preserving the original game-member and DMFAQ exclusions.
+
+`source_tree.deduplicate_pinned` replaces byte-identical files already carried
+in a pinned archive on the same CD with references in
+`ciukios/config/source-archive-references.json` inside CIUKIOS.TXZ. Each reference
+records the CD archive, its pinned SHA-256, the exact member, source SHA-256,
+size and Git executable mode. Patches and changed files stay in CIUKIOS.TXZ.
+The CD producer compares working-tree bytes; release verification independently
+compares the built Git blobs and the pinned archives extracted from the ISO.
+A file stored both directly and by reference, a missing member or a changed
+reference manifest fails archive verification.
+
+After extracting CIUKIOS.TXZ, restore the referenced inputs offline before
+building, using a host with Python 3.11 or later:
+
+```bash
+python3 ciukios/scripts/source_archive.py --restore ciukios --sources /path/to/CD/SOURCES
+```
+
+The restore command checks archive and source hashes, restores executable
+modes, refuses changed destination files and symlink destinations, and never
+extracts upstream paths onto the host filesystem.
+
+Generated source archives use a single solid xz stream, preset 9 extreme,
+a 64 MiB dictionary and path-sorted tar members with fixed modes, owners and
+timestamps. The same writer serves the system and unified DOS source archives.
+Pinned upstream archives retain their original bytes. The
+[upstream xz manual](https://tukaani.org/xz/man/xz.1.html) documents approximately
+65 MiB decoder memory at this preset, within the release audit's existing
+128 MiB xz decoder cap. Suffix sorting and preset 6 produced larger system
+source archives in the size comparison. Compression settings alone do not
+establish native extraction support; that requires an actual decoder test.
+
+The CD limit remains 360,000 sectors of 2,048 bytes. A source-size projection
+must start from the last successful CD manifest, subtract the old rounded
+source extents and add the new rounded extents, including newly required
+archives. Include changes to the rounded boot-image extent and subtract loose
+ISO extents that now share verified boot-file storage. Account separately for
+manifest growth. At least 7,200 sectors of headroom is the qualification target.
+If the complete closure cannot meet that target, retain every source
+obligation and report the deficit before producing a hardware image.
+
+The Setup boot volume is immutable. Its planner reserves no runtime allocation
+space: it counts file and directory allocations, enforces the FAT32 minimum,
+and selects the smallest cylinder/CD-aligned image that fits after formatter
+alignment. Setup writes installation records to the destination; Rescue writes
+reports and publication temporaries to a writable USB FAT volume. Disk logs and
+swap are disabled on a Setup boot. The evidence and primary specifications are
+in [the CD storage contract](design/cd-setup-plan.md#read-only-boot-volume-sizing-and-additional-aliases).
+The generated manifest records the computed padding and actual formatted
+capacity; undersized FAT32 volumes fail even when their payload would fit.
+
+Every nonempty loose ISO file matching a boot file by size and SHA-256 shares
+its verified contiguous FAT extent. This includes component files, the component
+catalogue and loose licence texts, with their original names and contents.
+The byte checks and extraction checks apply to every alias. Pinned upstream
+archives retain their internal notices and original hashes; compressed archive
+members cannot be replaced with raw ISO extents. The CD manifest has its own
+contents, including the alias records, so it remains separately stored.
 
 Downloaded archive paths discovered in recipes and their pin catalogues must
 also resolve to a configured pinned source archive or an explicit existing

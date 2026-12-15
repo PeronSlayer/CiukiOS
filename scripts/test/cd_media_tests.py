@@ -13,6 +13,7 @@ Run: nice -n 19 python3 scripts/test/cd_media_tests.py
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
+import tempfile
 import unittest
 from unittest import mock
 from types import SimpleNamespace
@@ -219,6 +222,25 @@ def make_config(work):
     return path, config
 
 
+def fixture_source_tree_archive(config, output, epoch, required_archives=None):
+    """The media fixture is not a build of this repository or its upstreams.
+
+    Real closure and pinned-reference behaviour have dedicated source tests.
+    Keep the synthetic three-file bundle independent of those build inputs.
+    """
+    names = ("Makefile", "LICENSE", "VERSION")
+    if config["source_tree"]["include"] != list(names):
+        raise ValueError("unexpected media fixture source selection")
+    import source_archive
+    source_archive.write(output, (("ciukios/" + p, (ROOT / p).read_bytes(), False) for p in names), epoch)
+    return len(names)
+
+
+def build_fixture(*args, **kwargs):
+    with mock.patch.object(cd, "source_tree_archive", fixture_source_tree_archive):
+        return cd.build(*args, **kwargs)
+
+
 def make_fixture_disks(work):
     blank = work / "blank.img"
     with blank.open("wb") as f:
@@ -250,6 +272,169 @@ def make_fixture_disks(work):
     return blank, work / "fat.img", work / "ntfs.img"
 
 
+class GeometryTests(unittest.TestCase):
+    def plan(self, clusters):
+        with mock.patch.object(Path, "stat", return_value=SimpleNamespace(st_size=clusters * 4096)):
+            return cd.plan_geometry({"/payload": "unused"}, [])
+
+    def test_payload_and_computed_reserve_fit_without_percentage(self):
+        partition, plan = self.plan(100000)
+        self.assertEqual(plan["planned_clusters"], 100001)  # includes the root directory
+        self.assertEqual(plan["runtime_reserve_clusters"], 0)
+        self.assertEqual(plan["minimum_padding_clusters"], 0)
+        self.assertEqual(partition + cd.PART_LBA, 835380)
+        self.assertEqual(plan["formatted_clusters"], 103938)
+        cd.check_boot_capacity(cd.fat32_geometry(partition), plan)
+
+    def test_minimum_and_rounding_boundaries(self):
+        for clusters in (0, 65523, 65524, 65525, 65526, 98219, 100000, 103937, 103938, 200000):
+            with self.subTest(clusters=clusters):
+                partition, plan = self.plan(clusters)
+                self.assertEqual(plan["planned_clusters"], max(65525, clusters + 1))
+                self.assertEqual(plan["minimum_padding_clusters"], max(0, 65525 - clusters - 1))
+                image = partition + cd.PART_LBA
+                self.assertEqual(image % cd.IMAGE_GRANULE, 0)
+                self.assertLess(plan["track_tail_sectors"], cd.SPT)
+                facts = cd.fat32_geometry(partition)
+                cd.check_boot_capacity(facts, plan)
+                self.assertEqual((cd.PART_LBA + cd.FAT_RESERVED + 2 * facts["fat_sectors"]) * cd.SECTOR % cd.CD_BLOCK,
+                                 0)
+                # The preceding allowed geometry cannot fit this allocation.
+                self.assertLess(cd.fat32_geometry(partition - cd.IMAGE_GRANULE)["clusters"],
+                                plan["planned_clusters"])
+
+    def test_shrink_below_fat32_minimum_is_refused(self):
+        cd.check_boot_capacity({"clusters": 65525, "fat_sectors": 512})
+        with self.assertRaisesRegex(ValueError, "FAT32 cluster count"):
+            cd.check_boot_capacity({"clusters": 65524, "fat_sectors": 512}, {"planned_clusters": 1})
+        with self.assertRaisesRegex(ValueError, "FAT32 cluster count"):
+            cd.check_boot_capacity({"clusters": 65525, "fat_sectors": 511})
+        with self.assertRaisesRegex(ValueError, "planned allocation"):
+            cd.check_boot_capacity({"clusters": 65525, "fat_sectors": 512}, {"planned_clusters": 65526})
+
+    def test_directory_growth_is_counted_before_sizing(self):
+        names = {"/folder/" + str(i) + "a" * 120: "unused" for i in range(100)}
+        with mock.patch.object(Path, "stat", return_value=SimpleNamespace(st_size=0)):
+            _, plan = cd.plan_geometry(names, ["/folder"])
+        self.assertEqual(plan["payload_clusters"], 0)
+        self.assertEqual(plan["directory_clusters"], 11)  # root + ten grown directory clusters
+
+
+class SharingTests(unittest.TestCase):
+    def test_synthetic_source_producer_is_isolated_and_restored(self):
+        original = cd.source_tree_archive
+        config = {"source_tree": {"include": ["Makefile", "LICENSE", "VERSION"]}}
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "source.txz"
+            def synthetic_build():
+                return cd.source_tree_archive(config, output, EPOCH)
+            with mock.patch.object(cd, "build", side_effect=synthetic_build):
+                self.assertEqual(build_fixture(), 3)
+            self.assertIs(cd.source_tree_archive, original)
+            with tarfile.open(output, "r:xz") as archive:
+                self.assertEqual(archive.getnames(), ["ciukios/" + p for p in ("Makefile", "LICENSE", "VERSION")])
+                for member in archive:
+                    self.assertEqual(archive.extractfile(member).read(),
+                                     (ROOT / member.name.removeprefix("ciukios/")).read_bytes())
+
+    def test_identical_files_share_without_truncating_hardlinked_sources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            boot_a, boot_b = work / "a", work / "b"
+            boot_a.write_bytes(b"same notice")
+            boot_b.write_bytes(boot_a.read_bytes())
+            tree = work / "tree"
+            (tree / "COMPONEN").mkdir(parents=True)
+            (tree / "LICENSES").mkdir()
+            (tree / "COMPONEN/F1.BIN").hardlink_to(boot_a)
+            (tree / "LICENSES/L1.TXT").write_bytes(boot_a.read_bytes())
+            (tree / "COMPONEN/SETUP.LST").write_bytes(b"catalogue differs")
+            (tree / "LICENSES/EMPTY.TXT").touch()
+            (tree / cd.MANIFEST_COPY).write_bytes(boot_a.read_bytes())
+            iso_files = {p.relative_to(tree).as_posix(): p for p in tree.rglob("*") if p.is_file()}
+            shared = {}
+            sources = {"/b": boot_b, "/a": boot_a}
+            cd.share_boot_files(tree, iso_files, sources, shared)
+            self.assertEqual(shared, {"COMPONEN/F1.BIN": "/a", "LICENSES/L1.TXT": "/a"})
+            self.assertEqual(boot_a.read_bytes(), b"same notice")
+            self.assertEqual(boot_b.read_bytes(), b"same notice")
+            for path in shared:
+                self.assertEqual((tree / path).read_bytes(), b"")
+                self.assertEqual(iso_files[path].read_bytes(), b"same notice")
+            self.assertEqual((tree / "COMPONEN/SETUP.LST").read_bytes(), b"catalogue differs")
+            self.assertEqual((tree / cd.MANIFEST_COPY).read_bytes(), b"same notice")
+            # Repeated selection preserves the real sources behind existing placeholders.
+            cd.share_boot_files(tree, iso_files, sources, shared)
+            self.assertEqual(len(shared), 2)
+
+    def test_repeated_aliases_reuse_one_verified_contiguous_run(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            source = work / "payload"
+            source.write_bytes(b"notice" * 800)
+            boot = work / "boot-bytes"
+            boot.write_bytes(bytes(2048) + source.read_bytes() + bytes(4096))
+            shared = {"COMPONEN/F1.BIN": "/notice", "LICENSES/L1.TXT": "/notice"}
+            with mock.patch.object(cd, "PART_LBA", 0), \
+                 mock.patch.object(cd, "boot_image_facts", return_value={"sectors_per_cluster": 8,
+                                   "bytes_per_sector": 512, "data_start": 4, "clusters": 10}), \
+                 mock.patch.object(cd, "run", return_value=SimpleNamespace(stdout="::/native/notice <2-3>\n")) as run:
+                rows = cd.shared_boot_extents(boot, shared, {"/notice": source}, {"/notice": "/native/notice"}, 0)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[1], dict(rows[0], path="LICENSES/L1.TXT"))
+            self.assertEqual(rows[0]["boot_offset"], 2048)
+
+    @staticmethod
+    def record(name, block, size, directory=False):
+        name = name.encode("ascii")
+        row = bytearray(33 + len(name) + (len(name) % 2 == 0))
+        row[0] = len(row)
+        row[2:10] = struct.pack("<I", block) + struct.pack(">I", block)
+        row[10:18] = struct.pack("<I", size) + struct.pack(">I", size)
+        row[25] = 2 if directory else 0
+        row[32] = len(name)
+        row[33:33 + len(name)] = name
+        return row
+
+    def test_component_catalogue_and_licence_records_point_at_same_bytes(self):
+        # A tiny byte fixture exercises the real directory parser and patcher.
+        raw = bytearray(32 * 2048)
+        raw[16 * 2048 + 156:16 * 2048 + 190] = self.record("\0", 19, 2048, True)
+        root = (self.record(cd.BOOT_IMAGE + ";1", 22, 8 * 2048) +
+                self.record("COMPONEN", 20, 2048, True) + self.record("LICENSES", 21, 2048, True))
+        raw[19 * 2048:19 * 2048 + len(root)] = root
+        component = self.record("F1.BIN;1", 0, 0) + self.record("SETUP.LST;1", 0, 0)
+        raw[20 * 2048:20 * 2048 + len(component)] = component
+        licence = self.record("L1.TXT;1", 0, 0)
+        raw[21 * 2048:21 * 2048 + len(licence)] = licence
+        data = b"catalogue or notice bytes"
+        raw[23 * 2048:23 * 2048 + len(data)] = data
+        rows = [dict(path=p, boot_offset=2048, size=len(data), sha256=hashlib.sha256(data).hexdigest())
+                for p in ("COMPONEN/F1.BIN", "COMPONEN/SETUP.LST", "LICENSES/L1.TXT")]
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = Path(temporary) / "directory-bytes"
+            fixture.write_bytes(raw)
+            bad = [dict(rows[0]), dict(rows[1], sha256="0" * 64)]
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                cd.patch_shared_extents(fixture, bad)
+            self.assertEqual(fixture.read_bytes(), raw)  # no partially published aliases
+            cd.patch_shared_extents(fixture, rows)
+            after = fixture.read_bytes()
+            self.assertEqual(after[22 * 2048:], raw[22 * 2048:])  # boot bytes are untouched
+            files = {}
+            cd.iso_tree(io.BytesIO(after), 19, 2048, "", files, [])
+            cd.check_shared_extents(io.BytesIO(after), files, rows)
+            for row in rows:
+                self.assertEqual(files[row["path"]], (23, len(data)))
+            # Restoring a separately stored copy violates the shared-storage contract.
+            wrong = dict(files, **{"LICENSES/L1.TXT": (24, len(data))})
+            with self.assertRaisesRegex(ValueError, "pointer"):
+                cd.check_shared_extents(io.BytesIO(after), wrong, rows)
+            with self.assertRaisesRegex(ValueError, "not an empty file"):
+                cd.patch_shared_extents(fixture, rows)
+
+
 class Fixture:
     built = None
 
@@ -266,7 +451,7 @@ class Fixture:
         setup.write_bytes(b"\x7fELF placeholder setup program for the host fixture\n")
         outputs = {}
         for name in ("a", "b"):
-            outputs[name] = cd.build(image, WORK / name, setup, config_path=config_path, allow_source_mismatch=True)
+            outputs[name] = build_fixture(image, WORK / name, setup, config_path=config_path, allow_source_mismatch=True)
         cls.built = {"image": image, "mbr_code": mbr_code, "loader": loader, "config_path": config_path, "config": config,
                      "setup": setup, "manifests": outputs, "a": WORK / "a", "b": WORK / "b"}
         return cls.built
@@ -417,8 +602,13 @@ class MediaTests(unittest.TestCase):
 
     def test_shared_component_storage_and_rejection(self):
         rows = self.manifest['shared_boot_extents']
-        self.assertEqual({r['boot_path'].casefold() for r in rows},
-                         {p.casefold() for p in _components.SHARED_BOOT_PATHS})
+        boot_content = {(r['size'], r['sha256']) for r in self.manifest['boot_image']['files'] if r['size']}
+        self.assertEqual({r['path'] for r in rows},
+                         {r['path'] for r in self.manifest['iso_tree'] if (r['size'], r['sha256']) in boot_content})
+        self.assertTrue({p.casefold() for p in _components.SHARED_BOOT_PATHS}.issubset(
+                        {r['boot_path'].casefold() for r in rows}))
+        self.assertIn('COMPONEN/SETUP.LST', {r['path'] for r in rows})
+        self.assertTrue(any(r['path'].startswith('LICENSES/') for r in rows))
         with self.iso.open('rb') as stream:
             root = cd.read_block(stream, 16)[156:190]
             files = {}
@@ -440,10 +630,11 @@ class MediaTests(unittest.TestCase):
                 bad = dict(rows[0], **{field: value})
                 with self.assertRaisesRegex(ValueError, error):
                     cd.check_shared_extents(stream, files, [bad])
-        with self.assertRaisesRegex(ValueError, 'not an empty component'):
+        with self.assertRaisesRegex(ValueError, 'not an empty file'):
             cd.patch_shared_extents(self.iso, rows)
 
-        row = rows[0]; logical = row['boot_path']
+        row = next(r for r in rows if r['boot_path'].casefold() == '/system/dos/unified.img')
+        logical = row['boot_path']
         sources = {logical: self.f['image'].parent.parent/'payload'/logical.lstrip('/')}
         shared = {row['path']: logical}
         # Allocation failures are fatal, with no fallback duplicate hidden in the ISO.
@@ -465,8 +656,8 @@ class MediaTests(unittest.TestCase):
         # Conservative bound from the lead's failed ISO: SF3 saving alone.
         # Leave the boot extent and source sizes unchanged here; removing the
         # installer and compressing sources can only improve that projection.
-        self.assertEqual({r['boot_path'] for r in self.manifest['shared_boot_extents']},
-                         set(_components.SHARED_BOOT_PATHS))
+        self.assertTrue(set(_components.SHARED_BOOT_PATHS).issubset(
+                        {r['boot_path'] for r in self.manifest['shared_boot_extents']}))
         inventory = json.loads((ROOT/'assets/audio/soundfonts/inventory.json').read_text())
         full = next(b for b in inventory['banks'] if b['file']=='FluidR3_GM.sf3')
         saved = (-(-148398306//cd.CD_BLOCK) - -(-full['bytes']//cd.CD_BLOCK))*cd.CD_BLOCK
@@ -474,7 +665,7 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(projected, 663701504)
         margin = cd.CD_LIMIT_SECTORS * cd.CD_BLOCK - projected
         self.assertGreater(margin - 2*1024*1024, 68*1024*1024)
-        self.assertEqual(cd.HEADROOM_PERCENT, 5)
+        self.assertEqual(self.manifest['boot_image']['plan']['runtime_reserve_clusters'], 0)
         print(f'[cd-test] projected canonical bytes={projected} margin={margin}; not a completed canonical ISO')
 
     def test_no_account_state_on_setup_media(self):
@@ -738,7 +929,7 @@ class MediaTests(unittest.TestCase):
         limit = self.manifest["iso"]["sectors"] - 1
         target = WORK / "oversize"
         with self.assertRaisesRegex(ValueError, rf"over the {limit}-sector CD-R limit"):
-            cd.build(self.f["image"], target, self.f["setup"], config_path=self.f["config_path"],
+            build_fixture(self.f["image"], target, self.f["setup"], config_path=self.f["config_path"],
                      limit_sectors=limit, allow_source_mismatch=True)
         self.assertFalse((target / "ciukios-setup.iso").exists())
         shutil.rmtree(target, ignore_errors=True)
@@ -809,13 +1000,13 @@ class KernelModelTests(unittest.TestCase):
         work = WORK/'native-input'; work.mkdir(exist_ok=True)
         image, _, _ = make_disk_image(work,native=True)
         target = WORK/'native-cd'
-        manifest = cd.build(image,target,f['setup'],config_path=f['config_path'],allow_source_mismatch=True)
+        manifest = build_fixture(image,target,f['setup'],config_path=f['config_path'],allow_source_mismatch=True)
         self.assertEqual(manifest['boot_image']['image_layout'],1)
         self.check_setup_namespace(target/'ciukios-setup.iso', 1)
         volume = f"{target/'ciukios-setup-boot.img'}@@{2048*512}"
         records = manifest['boot_image']['files']
         by_path = {r['path']:r for r in records}
-        self.assertEqual(len(manifest['shared_boot_extents']), 1)
+        self.assertGreater(len(manifest['shared_boot_extents']), 1)
         for row in manifest['shared_boot_extents']:
             self.assertEqual(row['physical_path'], by_path[row['boot_path']]['physical_path'])
         self.assertEqual(by_path['/Programs/setup']['physical_path'],'/CiukiOS/System/Applications/setup')
@@ -849,7 +1040,7 @@ class KernelModelTests(unittest.TestCase):
             capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn(', 0 failures',result.stdout)
-        again=cd.build(image,WORK/'native-cd-again',f['setup'],config_path=f['config_path'],allow_source_mismatch=True)
+        again=build_fixture(image,WORK/'native-cd-again',f['setup'],config_path=f['config_path'],allow_source_mismatch=True)
         self.assertEqual(again['boot_image']['sha256'],manifest['boot_image']['sha256'])
         self.assertEqual(again['iso']['sha256'],manifest['iso']['sha256'])
 
