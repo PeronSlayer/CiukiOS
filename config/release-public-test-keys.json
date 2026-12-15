@@ -107,6 +107,55 @@
       "member_sha256": "63ea67fa9f8cb41c5904021a68ea7f4dff87d8022f54b19f4b2810e4eb52c809",
       "size": 14,
       "provenance": "NetSurf 3.11 libnsbmp AFL corpus, test input; netsurf-all-3.11/libnsbmp/test/afl-ico/id:001401,src:001393,op:havoc,rep:1.ico; https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz (SOURCES/NETSURF.TGZ). Lead-approved fx-isopkg Round 8 malformed-gzip fixture exception."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:000147,src:000000,op:havoc,rep:16.ico",
+      "member_sha256": "16edce691523d8ffa23bf0e3e2e19dcd87390ec0f2baf13d44cf1159a7c0c328",
+      "size": 22,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, public upstream ICO test input (pending lead disposition)."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:000188,src:000000,op:havoc,rep:16.ico",
+      "member_sha256": "c097e2dd98c4984d4a07998dffe3aa1602cb7b97d0e936a5be0d361b7fdce039",
+      "size": 18,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, public upstream ICO test input (pending lead disposition)."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:000464,src:000243,op:havoc,rep:4.ico",
+      "member_sha256": "9d55ceb0ff3b662cfe0a62433fecf6fc67ab43ab81f4fee02d6c852989fbb197",
+      "size": 20,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, public upstream ICO test input (pending lead disposition)."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:000554,src:000425,op:arith8,pos:7,val:-30.ico",
+      "member_sha256": "eb4d2f520bf14468da890226cf44b24abb339c7539b984e3ed05f34b4f165878",
+      "size": 27,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, public upstream ICO test input (pending lead disposition)."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:001589,src:000555,op:havoc,rep:8.ico",
+      "member_sha256": "5130eaf4a9ce6c5febfa30fd95102bda4f50dbab54c3965c8347e271b10dac6f",
+      "size": 27,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, public upstream ICO test input (pending lead disposition)."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:001590,src:000555,op:havoc,rep:2.ico",
+      "member_sha256": "6fe2382c606cdb83651d84fe03999c2478dae73a9c4f03a81f5bb2f3e64763c0",
+      "size": 27,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, public upstream ICO test input (pending lead disposition)."
+    },
+    {
+      "archive_sha256": "4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b",
+      "member": "netsurf-all-3.11/libnsbmp/test/afl-ico/id:001591,src:000555,op:havoc,rep:1.ico",
+      "member_sha256": "ebc5676d43190a30498b708b74d83e3848cdb07334fb683f083a394276b72c4d",
+      "size": 27,
+      "provenance": "NetSurf 3.11 libnsbmp AFL corpus, public upstream ICO test input (pending lead disposition)."
     }
   ]
 }

@@ -243,14 +243,19 @@ of CIUKIOS.TXZ; moving a key, changing its bytes, or placing it in another
 nested archive does not grant an exception. Installed-byte checks and all
 keyring-path guards still apply. The allowlist comes from the built revision.
 
-Rounds 8 and 10 add eleven `compressed_fixtures` rows in the same allowlist for
+Rounds 8, 10 and 12 add eighteen `compressed_fixtures` rows in the same allowlist for
 [NetSurf 3.11's original full-source release](https://www.netsurf-browser.org/downloads/source/):
-four `libnsbmp/test/afl-bmp` and seven `libnsbmp/test/afl-ico` AFL corpus inputs.
+four `libnsbmp/test/afl-bmp` and fourteen `libnsbmp/test/afl-ico` AFL corpus inputs.
 Each row pins the original `NETSURF.TGZ` SHA-256, exact case-sensitive member
 path, member SHA-256, byte size and project/version/file provenance. These
 intentionally malformed inputs match gzip or LZMA-alone headers but cannot be
 inflated. Round 10 adds the exact approved ICO member recognised by the LZMA-alone
-header checks documented below. For gzip,
+header checks documented below. Round 12 approves seven additional ICO members
+(18–27 bytes each) exposed by the bounded LZMA-alone decoder. Their rows are
+retained exactly as proposed, including the historical pending-disposition
+provenance wording; the Round 12 directive records their approval. The strict
+source-input audit expects 23 exception hits: these eighteen corpus members,
+three Dropbear public test keys and two repository TLS fixtures. For gzip,
 [RFC 1952 sections 2.3.1 and 2.3.1.2](https://www.rfc-editor.org/rfc/rfc1952)
 define the header, compression method and validation requirements. The decision
 is to preserve upstream sources unchanged and exempt only these exact source
