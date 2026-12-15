@@ -452,11 +452,11 @@ def lzma_alone_hint(data: bytes) -> bool:
 
 
 class UnrecognizedLzmaError(lzma.LZMAError):
-    """A non-magic probe failed before any output or complete stream."""
+    """A magic-less probe failed without any decoded output across streams."""
 
 
 @contextmanager
-def open_lzma_alone(path: Path, scratch: Path):
+def open_lzma_alone(path: Path, scratch: Path, *, repository_probe: bool = False):
     """Identify and decode .lzma with bounded memory, input, output and time.
 
     Spool into scratch, never RAM; only a complete decode identifies a new
@@ -490,7 +490,8 @@ def open_lzma_alone(path: Path, scratch: Path):
                 break
             header = pending[:14]
             if completed and not lzma_alone_header(header):
-                raise lzma.LZMAError("invalid trailing LZMA stream")
+                error = lzma.LZMAError if produced else UnrecognizedLzmaError
+                raise error("invalid trailing LZMA stream")
             oversized = int.from_bytes(header[1:5], "little") > window
             decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=MAX_LZMA_MEMORY)
             stream_input, stream_output = 0, 0
@@ -502,7 +503,8 @@ def open_lzma_alone(path: Path, scratch: Path):
                         if pending:
                             block, pending = pending, b""
                         else:
-                            block = source.read(min(32768, MAX_LZMA_INPUT - consumed + 1))
+                            chunk = 1 if repository_probe and not produced else 32768
+                            block = source.read(min(chunk, MAX_LZMA_INPUT - consumed + 1))
                             consumed += len(block)
                             require(consumed <= MAX_LZMA_INPUT, "LZMA archive input limit exceeded")
                     if oversized and not stream_input:
@@ -517,20 +519,27 @@ def open_lzma_alone(path: Path, scratch: Path):
                             # but cannot even initialize a range coder.
                             yield None
                             return
-                        raise EOFError("truncated LZMA archive")
-                    decoded = decoder.decompress(block, max_length=min(32768, MAX_LZMA_OUTPUT - produced + 1))
+                        error = EOFError if produced else UnrecognizedLzmaError
+                        raise error("truncated LZMA archive")
+                    # Observe the first byte separately: a corrupt stream can
+                    # otherwise raise within a large call and discard its output.
+                    chunk = 1 if repository_probe and not produced else 32768
+                    decoded = decoder.decompress(block, max_length=min(chunk, MAX_LZMA_OUTPUT - produced + 1))
                     produced += len(decoded)
                     stream_output += len(decoded)
                     require(produced <= MAX_LZMA_OUTPUT, "LZMA archive output limit exceeded")
                     require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
                     dest.write(decoded)
+            except UnrecognizedLzmaError:
+                raise
             except lzma.LZMAError as error:
-                # Only an unrecognized first probe may fall back to opaque
-                # data. After EOF identifies a stream, every trailing byte
-                # must belong to another complete stream, including empty ones.
+                # Preserve ordinary-data classification for unrecognized
+                # probes. Repository eligibility probes cannot ignore output;
+                # across empty streams, only zero output can qualify for a pin.
                 require("Memory usage limit" not in str(error), "LZMA archive memory limit exceeded")
-                if completed or lzma_alone_hint(header) or (oversized and stream_output + 32768 >= window):
-                    if not completed and not stream_output:
+                if ((repository_probe and produced) or completed or lzma_alone_hint(header)
+                        or (oversized and stream_output + 32768 >= window)):
+                    if not produced:
                         raise UnrecognizedLzmaError(str(error)) from error
                     raise
                 yield None
@@ -864,14 +873,23 @@ class PayloadAudit:
             require(not magic.startswith(UNSUPPORTED_ARCHIVE_MAGIC),
                     f"unsupported archive: {inner[:-1]}")
             compression = next((row for row in COMPRESSED_FORMATS if magic.startswith(row[0])), None)
+            signed_container = (compression is not None
+                                or magic.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
+                                or magic[257:262] == b"ustar")
             alone = compression is None and lzma_alone_header(magic)
+            repository_probe = (alone and not signed_container and not scan and repository_path is not None
+                                and any(r.get("repository_path") == repository_path
+                                        and r["member_sha256"] == sha and r["size"] == size
+                                        for r in self.compressed_fixtures)
+                                and self.tracked_fixture(repository_path))
             handled = False
             if compression or alone:
                 _, opener, suffix = compression if compression else (b"", None, ".lzma")
                 child = name[:-len(suffix)] if name.lower().endswith(suffix) else name + ".unpacked"
                 try:
                     if alone:
-                        handled = self.lzma_members(path, child, scratch, depth + 1, scan, inner, sha)
+                        handled = self.lzma_members(path, child, scratch, depth + 1, scan, inner, sha,
+                                                    repository_probe=repository_probe)
                     else:
                         with opener(path, "rb") as source:
                             self.member(source, child, scratch, depth + 1, scan, inner, sha)
@@ -879,15 +897,16 @@ class PayloadAudit:
                 except (OSError, EOFError, lzma.LZMAError) as error:
                     # Upstream exceptions pin the original container and member.
                     # Repository pins are only for opaque data: fixed magic or
-                    # any recognized LZMA stream/output excludes that exception,
-                    # including decoding, trailing-data and checksum errors.
+                    # any LZMA output excludes that exception, including output
+                    # before decoding or trailing-data errors. Empty streams
+                    # alone do not identify a magic-less container (Round 16).
                     row = next((r for r in self.compressed_fixtures
                                 if not scan and r["member_sha256"] == sha and r["size"] == size
                                 and (("member" in r and depth > 0 and r["member"] == name
                                      and r["archive_sha256"] == container_sha)
                                      or ("repository_path" in r and r["repository_path"] == repository_path
                                          and alone and isinstance(error, UnrecognizedLzmaError)
-                                         and self.tracked_fixture(repository_path)))), None)
+                                         and repository_probe))), None)
                     if row is None:
                         raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
                     self.allowlist_hits.append(dict(row, path=where + name))
@@ -899,8 +918,8 @@ class PayloadAudit:
                     self.fat(path, scratch, depth=depth + 1, scan=scan, where=inner)
 
     def lzma_members(self, path: Path, name: str, scratch: Path, depth: int,
-                     scan: bool, where: str, container_sha: str) -> bool:
-        with open_lzma_alone(path, scratch) as decoded:
+                     scan: bool, where: str, container_sha: str, *, repository_probe: bool = False) -> bool:
+        with open_lzma_alone(path, scratch, repository_probe=repository_probe) as decoded:
             if decoded is None:
                 return False
             source, ends = decoded

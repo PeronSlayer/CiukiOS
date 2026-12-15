@@ -298,11 +298,20 @@ extensions/names, and apply only to decompression failure after all existing
 key/path/private-payload guards. Round 15 restricts these repository exceptions
 to opaque data: gzip, bzip2, xz and other recognized container signatures cannot
 receive one, even when decoding or checksum validation fails. LZMA-alone has
-no fixed magic, so its bounded probe must fail before producing any output or
-completing a stream for a repository exception to be considered. A recognized
-stream followed by garbage cannot receive one. The approved ROP frame fails
-the complete-file decode despite an empty-stream prefix; under the Round 15
-rule that recognized prefix also excludes a repository exception. Gzip stays
+no fixed magic. Round 16 permits a repository exception only if the bounded
+probe fails without returning a single decoded byte across all streams.
+Completing an empty stream does not exclude it: the approved ROP frame has
+an empty-stream prefix and then fails on its remaining 433 bytes. Any output
+before failure excludes the exception, including one byte or output from a
+later stream. Successful output still receives the recursive content audit;
+failed nonempty repository probes refuse the file. When the exact repository
+pin matches, the probe feeds input and requests output one byte at a time
+until the first output, so a later decoder error cannot hide that prefix in
+a larger call. This stricter eligibility probe does not reclassify unrelated
+opaque upstream binary data. CPython's
+[decoder error handling](https://raw.githubusercontent.com/python/cpython/3.14/Modules/_lzmamodule.c)
+discards the call's output buffer on error. Resource-limit refusals remain
+unconditional, and the Round 15 multi-stream policy remains in force. Gzip stays
 identifiable by its [RFC 1952 header](https://www.rfc-editor.org/rfc/rfc1952#section-2.3.1)
 even when its CRC is invalid. The tracked membership comes from the built
 revision's selected source tree (HEAD for standalone host audits). It applies
@@ -382,7 +391,8 @@ individual streams alone misses content split across later stream boundaries.
 Single-stream output is recursively audited, including empty streams.
 After any complete stream, invalid trailing bytes or a
 truncated later stream refuse the archive, including after noncanonical
-headers or a declared zero output size. This follows Python's
+headers or a declared zero output size, subject only to the exact zero-output
+repository pins described above and the existing upstream pins. This follows Python's
 [concatenated-stream semantics](https://docs.python.org/3/library/lzma.html#lzma.LZMAFile)
 and [unused-data contract](https://docs.python.org/3/library/lzma.html#lzma.LZMADecompressor.unused_data);
 the release audit additionally refuses invalid trailing data and unpinned

@@ -92,10 +92,18 @@ class ReleaseDetectorRound15Tests(unittest.TestCase):
 
     def test_repository_pin_cannot_excuse_recognized_lzma_followed_by_garbage(self):
         for dictionary in (4096, 5000):
+            # Round 16 permits exact pins after empty-only magic-less probes.
+            # Keep the Round 15 refusal for every nonempty decoded stream.
             for payload in (self.secret, b"", b"public patch"):
                 with self.subTest(dictionary=dictionary, payload_size=len(payload)):
-                    with self.assertRaisesRegex(release.Refusal, "unreadable compressed archive"):
-                        self.audit(alone(payload, dictionary) + b"garbage", pinned=True)
+                    data = alone(payload, dictionary) + b"garbage"
+                    if not payload:
+                        self.assertEqual(len(self.audit(data, pinned=True).allowlist_hits), 1)
+                        with self.assertRaisesRegex(release.Refusal, "unreadable compressed archive"):
+                            self.audit(data)
+                    else:
+                        with self.assertRaisesRegex(release.Refusal, "unreadable compressed archive"):
+                            self.audit(data, pinned=True)
 
     def test_repository_pin_cannot_excuse_gzip_with_invalid_crc(self):
         compressed = bytearray(gzip.compress(self.secret, mtime=0))
@@ -110,8 +118,14 @@ class ReleaseDetectorRound15Tests(unittest.TestCase):
                            ("xz", lzma.compress(self.secret)[:-5]),
                            ("lzma", alone(self.secret)[:-1]),
                            ("lzma-empty", alone(b"")[:-1])):
-            with self.subTest(format=name), self.assertRaisesRegex(release.Refusal, "archive"):
-                self.audit(data, pinned=True)
+            with self.subTest(format=name):
+                if name == "lzma-empty":  # Round 16: zero output, exact pin only.
+                    self.assertEqual(len(self.audit(data, pinned=True).allowlist_hits), 1)
+                    with self.assertRaisesRegex(release.Refusal, "archive"):
+                        self.audit(data)
+                else:
+                    with self.assertRaisesRegex(release.Refusal, "archive"):
+                        self.audit(data, pinned=True)
 
     def test_single_streams_keep_recursing_and_opaque_suffixes_remain_data(self):
         self.audit(b"ordinary public test data")
