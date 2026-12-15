@@ -237,6 +237,12 @@ void w32_trace_bound(struct w32_loader *l,struct w32_module *m){
      * results retain their real addresses, including prologue inspection. */
     for(unsigned n=0;n<g->count;n++){
         struct trace_import *d=&g->imports[n];
+        /* The resident heap observer checks its scope under the loader
+         * lock. Tracing that private check would itself allocate shadow
+         * storage and issue an ordinary diagnostic. Keep the bound call. */
+        if(m->builtin && !w32_stricmp(m->name,"kernel32.dll") &&
+           !w32_strcmp(d->module,"ntdll.dll") && !w32_strcmp(d->symbol,"w32_shim_current"))
+            continue;
         int executable=0;
         uintptr_t pc=(uintptr_t)d->target;
         for(struct w32_module *dep=l->modules;dep;dep=dep->next){

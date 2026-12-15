@@ -12,6 +12,7 @@ _Thread_local struct w32_teb *w32_model_teb;
 static struct w32_teb teb;
 static struct ciuki_w32_compat compat;
 static unsigned calls, operations;
+static int resident_heap;
 static const char *expected;
 static DWORD scalar;
 static void *heap_result;
@@ -46,6 +47,7 @@ int32_t w32_ciuki_call(void *record,uint32_t bytes){
   assert(header->operation==W32_DIAGNOSTIC&&bytes==sizeof(*a)&&a->kind==CIUKI_W32_DIAG_TRACE);
   memcpy(&r,a->payload,sizeof(r));
   if(!strcmp(expected,"HeapAlloc")){
+    assert(resident_heap);
     assert(r.event==CIUKI_W32_TRACE_LEAVE&&!r.id&&operations==1);
     assert(!strcmp(r.module,"kernel32.dll")&&!strcmp(r.symbol,expected));
     assert(r.value[0]==0x10000&&r.value[1]==0&&r.value[2]==scalar&&r.value[4]==7);
@@ -57,6 +59,10 @@ int32_t w32_ciuki_call(void *record,uint32_t bytes){
   assert(!strcmp(r.module,"kernel32.dll")&&r.value[4]==1&&r.value[9]==123&&r.value[13]==1);
   assert(!strcmp(r.symbol,expected)&&r.value[0]==scalar&&!operations);
   calls++;SetLastError(999);return 0;
+}
+void w32_model_observe_resident(void *record,uint32_t bytes,uint32_t kind){
+  assert(kind==CIUKI_W32_DIAG_TRACE&&!resident_heap);
+  resident_heap=1;w32_ciuki_call(record,bytes);resident_heap=0;
 }
 void *W32API RtlAllocateHeap(void *heap,ULONG flags,uint32_t bytes){
   assert(heap==(void *)(uintptr_t)0x10000&&!flags&&bytes==scalar&&!calls&&!operations);

@@ -79,6 +79,19 @@ static void import_metadata(void){
     assert(w32_u32(image+0x48)==0x500900); /* no thunk for data exports */
     assert(trace_groups->imports[0].target==(void *)0x500100);
     w32_trace_drop(&l,&m);assert(!allocations&&!maps&&!trace_import_count);
+    /* The heap observer's own shim check must never allocate shadow
+     * stack storage or issue a regular diagnostic under the loader lock. */
+    strcpy(m.name,"KERNEL32.DLL");m.builtin=1;
+    imports[1].name="w32_shim_current";
+    w32_put32(image+0x40,0x200);w32_trace_imports(&l,&m);
+    w32_put32(image+0x40,0x500100);w32_put32(image+0x44,0x500110);w32_trace_bound(&l,&m);
+    assert(w32_u32(image+0x44)==0x500110);
+    assert(w32_u32(image+0x40)==(ULONG)(uintptr_t)trace_groups->code);
+    w32_trace_drop(&l,&m);
+    m.builtin=0;w32_put32(image+0x40,0x200);w32_trace_imports(&l,&m);
+    w32_put32(image+0x44,0x500110);w32_trace_bound(&l,&m);
+    assert(w32_u32(image+0x44)==(ULONG)(uintptr_t)((uint8_t *)trace_groups->code+16));
+    w32_trace_drop(&l,&m);
     w32_put32(image+0x40,0x200);w32_trace_imports(&l,&m);fail_protect=1;
     w32_put32(image+0x40,0x500100);w32_trace_bound(&l,&m);
     assert(w32_u32(image+0x40)==0x500100&&!trace_groups&&!allocations&&!maps&&trace_lost==1);

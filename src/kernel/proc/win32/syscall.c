@@ -18,7 +18,8 @@ extern uint32_t w32_process_call(struct proc_thread *,struct ciuki_w32_spawn_arg
 extern uint32_t w32_file_call(struct proc_thread *,struct ciuki_w32_file_args *);
 extern uint32_t w32_system_call(struct proc_thread *,struct ciuki_w32_system_args *);
 extern uint32_t w32_render3d_call(struct proc_thread *,struct ciuki_w32_render3d_args *);
-extern void w32_module_observation_lost(struct proc_thread *);
+extern void w32_observation_lost(struct proc_thread *,bool);
+extern bool w32_heap_observation(const struct ciuki_w32_diagnostic *);
 static uint32_t create_thread(struct proc_thread *self, struct ciuki_w32_thread *a)
 {
     struct process *p = self->process;
@@ -45,7 +46,9 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
     if (!self || self->process->state != PROC_LIVE) {
         tf->eax = (uint32_t)-EPERM; return -EPERM;
     }
-    if ((tf->edx && tf->edx!=W32_DIAGNOSTIC) || tf->esi || tf->edi || tf->ebp || tf->ecx < 16 || tf->ecx > 240) {
+    if ((tf->edx && tf->edx!=W32_DIAGNOSTIC) ||
+        (tf->esi && (tf->edx!=W32_DIAGNOSTIC || tf->esi!=CIUKI_W32_DIAG_TRACE)) ||
+        tf->edi || tf->ebp || tf->ecx < 16 || tf->ecx > 240) {
         *operation = W32_REFUSED_RECORD;
         tf->eax = (uint32_t)-EINVAL; return -EINVAL;
     }
@@ -62,9 +65,10 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
         bool copied=!err;
         struct ciuki_w32_diagnostic *a=(void *)record;
         if(!err)err=w32_record_validate(record,bytes,self->process->personality==PROC_WIN32);
-        if(!err&&(a->header.operation!=W32_DIAGNOSTIC||a->kind!=1||
-           strncmp((const char *)a->payload,"module-handle check=",20)))err=-EINVAL;
-        if(err==-EFAULT)w32_module_observation_lost(self);
+        bool heap=tf->esi==CIUKI_W32_DIAG_TRACE;
+        if(!err&&(a->header.operation!=W32_DIAGNOSTIC || (heap?!w32_heap_observation(a):
+           (a->kind!=1 || strncmp((const char *)a->payload,"module-handle check=",20)))))err=-EINVAL;
+        if(err==-EFAULT)w32_observation_lost(self,heap);
         w32_record_key(record,bytes,copied,!err,operation,action);
         if(!err){a->pid=self->process->pid;a->tid=self->tid;w32_diagnostic_record(self,a);}
         tf->eax=(uint32_t)err;return err;
@@ -234,6 +238,13 @@ int32_t w32_syscall(struct trap_frame *tf)
 {
     struct task *task=g_current;
     struct proc_thread *thread=proc_thread_for(task);
+    /* A resident observation can run under the user loader lock. Even the
+     * latency rollover can log and wait for UART space: leave its pending
+     * counters untouched until an ordinary syscall performs bookkeeping. */
+    if(tf->edx==W32_DIAGNOSTIC){
+        uint32_t operation=0,action=0;
+        return w32_dispatch_record(tf,thread,&operation,&action);
+    }
     uint64_t start=w32_now(), blocked=task->blocked_ticks;
     uint32_t operation=0, action=0;
     if (thread) { task->w32_activity_pid=thread->process->pid; task->w32_activity_tid=thread->tid; }

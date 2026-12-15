@@ -1,0 +1,136 @@
+# Heap metadata observation for fx-gtaheap
+
+The decision before implementation was to retain the production allocator. Entry-only
+captures do not identify the instruction or operand that produced the large
+allocation request. Add bounded observations of heap API outcomes and resident
+metadata. No application, protection, heap policy or memory limit is changed.
+
+## Research
+
+- The [XP SP2 x86 type listing](https://msdn.mirt.net/winxpsp2_x86.html)
+  and XP SP3 symbol layouts for
+  [HEAP](https://www.vergiliusproject.com/kernels/x86/windows-xp/sp3/_HEAP),
+  [HEAP_SEGMENT](https://www.vergiliusproject.com/kernels/x86/windows-xp/sp3/_HEAP_SEGMENT),
+  [HEAP_ENTRY](https://www.vergiliusproject.com/kernels/x86/windows-xp/sp3/_HEAP_ENTRY)
+  and [PEB](https://www.vergiliusproject.com/kernels/x86/windows-xp/sp3/_PEB)
+  agree on the relevant 32-bit offsets. HEAP (0x588 bytes) holds Flags and
+  ForceFlags at 0x0c and 0x10, 64 segment pointers at 0x58, 128 list heads
+  at 0x178 and the front end pointer/type at 0x580/0x586. A segment (0x3c)
+  has a heap backpointer and bounds for its entries. A normal entry starts
+  with Size and PreviousSize in eight-byte units, then SmallTagIndex, Flags,
+  UnusedBytes and SegmentIndex. SP2 introduced a header cookie. PEB has
+  ProcessHeap at 0x18, NtGlobalFlag at 0x68 and heap count/capacity/array at
+  0x88/0x8c/0x90. See also [Chappell's PEB history](https://geoffchappell.com/studies/windows/km/ntoskrnl/inc/api/pebteb/peb/index.htm)
+  and [RtlGetNtGlobalFlags](https://geoffchappell.com/studies/windows/win32/ntdll/api/rtl/regutil/getntglobalflags.htm).
+- Microsoft describes the [default process heap](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-getprocessheap)
+  and the distinction between [process and private heaps](https://learn.microsoft.com/en-us/previous-versions/ms810603%28v%3Dmsdn.10%29).
+  [HeapAlloc](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapalloc)
+  returns the pointer or NULL on ordinary failure. Its contract supplies
+  no extended error via GetLastError. Error 8 is an observation of our
+  implementation. [HeapDestroy](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapdestroy)
+  excludes the default process heap. Both trials reach RtlDestroyHeap via
+  HeapDestroy, past the explicit ProcessHeap rejection in kernel32/core.c.
+  Treat this as a private heap and verify its identity against the PEB.
+- [Microsoft HeapSetInformation](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapsetinformation), [LFH policy](https://learn.microsoft.com/en-us/windows/win32/memory/low-fragmentation-heap)
+  and [HEAP_INFORMATION_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-heap_information_class)
+  describe XP/Server 2003 fixed-size lookaside lists enabled by default on
+  eligible heaps. The [2003 MSDN account](https://learn.microsoft.com/en-us/archive/msdn-magazine/2003/june/improved-system-info-and-kernel-debugging-security-and-ui-apis)
+  also documents explicit LFH activation via HeapSetInformation on each heap.
+  This is a real policy difference from our automatically enabled Wine LFH.
+- [HeapSize](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapsize),
+  [HeapReAlloc](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heaprealloc),
+  [HeapWalk](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapwalk),
+  and [HeapValidate](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapvalidate)
+  define the public behavior. HeapSize reports the block size or SIZE_T(-1). Reallocation preserves
+  the common prefix and leaves the original intact on failure. In-place-only
+  forbids moving. Walk starts with NULL lpData, advances an unchanged entry,
+  and ends with FALSE and ERROR_NO_MORE_ITEMS. Serialize against changes.
+  Validate checks one allocated block or the whole heap for NULL. These contracts do not promise
+  adjacency, a particular heap address, or a public block-header layout.
+- In [Wine 10.0 heap.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/heap.c),
+  eight-byte block headers contain size, tail size, base offset, type and flags.
+  Regions start on a 64 KiB boundary and vary in size. Growth begins at
+  1 MiB. Frequent small bins activate LFH. Ordinary i386 requests of 0xf70
+  bytes occupy 0xf78 bytes with the header. CiukiOS's glue reserves top-down
+  and already mirrors XP Flags/ForceFlags at heap+0x0c/+0x10.
+- [ReactOS heap.h](https://raw.githubusercontent.com/reactos/reactos/master/sdk/lib/rtl/heap.h)
+  and [heap.c](https://raw.githubusercontent.com/reactos/reactos/master/sdk/lib/rtl/heap.c)
+  show an independent RTL implementation, including segments, free lists and
+  conditional debug fills. Its source explicitly leaves a lookaside FIXME. Its current HEAP/HEAP_SEGMENT and
+  HEAP_ENTRY definitions include Vista-era fields, so they cannot serve as an XP
+  SP2/SP3 binary-layout oracle. No ReactOS code is imported.
+- [Microsoft PEB](https://learn.microsoft.com/en-us/windows/win32/api/winternl/ns-winternl-peb),
+  [heap debugger](https://learn.microsoft.com/en-us/windows-hardware/drivers/debuggercmds/-heap),
+  [tail checking](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/enable-heap-tail-checking)
+  and [free checking](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/enable-heap-free-checking)
+  document internal process fields and optional validation state. The tail,
+  free and [parameter checks](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/enable-heap-parameter-checking)
+  use global bits 0x10, 0x20 and 0x40. Together they explain the synthetic
+  0x70 in the kernel test. Neither trial records that value in the PEB.
+  Wine/ReactOS use 0xab tail bytes (0xabababab as a DWORD) and
+  0xfeeefeee free-fill words when their relevant debug flags are enabled.
+  Our glue's RtlGetNtGlobalFlags is zero. An application can read the
+  PEB directly, so observe the actual mapped word.
+- [Microsoft heap hardening history](https://www.microsoft.com/en-us/msrc/blog/2009/08/preventing-the-exploitation-of-user-mode-heap-corruption-vulnerabilities)
+  places randomized heap bases in Vista and later. This does not establish a
+  required low address for every XP process or imply all segments must lie
+  above the first heap region.
+- [Macrovision SafeDisc datasheet](https://exatech.lu/wp-content/uploads/2017/services/safedisc.pdf)
+  describes authentication and anti-hacking mechanisms without publishing
+  HEAP_ENTRY/PEB operands. The [SafeDiscShim author's issue 1](https://github.com/RibShark/SafeDiscShim/issues/1)
+  reports compatibility failures even with the official driver. The discussion of
+  heap corruption contains no instruction trace of this executable. Searches
+  did not find a primary source establishing which heap field this version
+  reads. Generic anti-debug techniques cannot supply that missing evidence.
+- [Microsoft DLL best practices](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-best-practices)
+  explain why observation during DLL initialization must avoid waiting on
+  other threads. The observer also avoids IAT calls that allocate trace storage.
+- The local Windows 98 Resource Kit, `wrkc25_1.htm:22–24`, describes the
+  application resource benefits of 32-bit heaps. It provides no XP layout.
+
+## Evidence limits and observation design
+
+The supplied private captures remain under ignored `build/evidence/`. No
+commercial bytes or paths are copied into tracked files. The handoff report
+records their exact line references. Missing allocation returns, overwritten
+history and absent instruction operands prevent an exact full-run replay.
+The host test replays the visible request/free pattern and separately tests
+the inferred fixed-stride case, explicitly distinguishing the two.
+
+Use the lead's fx-gtasd round 4 resident-only trace transport (27c24c849).
+Keep the existing scalar HeapAlloc completion and actual caller PC. Extend
+the same closed set to HeapFree, HeapReAlloc and HeapSize. Snapshot before
+mutation, preserve return values and LastError, and check accessibility
+through ua_user_read_resident. The PEB offset 0x68 is outside the SDK's
+short named PEB prefix. Read it only as a checked guest address. Keep the
+heap history bounded across checkpoints, so a failed size can be compared
+with earlier addresses, block extents and actual metadata values after
+intervening import records have rolled out. No arbitrary instruction or
+application payload capture, heap walks, guest code modification or title
+checks. A match is evidence of equality. Establishing which instruction
+consumed that word may still require an independent instruction trace.
+
+## Host evidence and the next trial
+
+The kernel VM rejects the observed request when just the caller's page
+occupies the ordinary Win32 range. The production RTL test constrains
+relative offsets in two possible histories. Both reproduce the visible
+calls, including three reuse cycles, growth, failure and teardown. At the
+same offset, one history has an allocation start and the other an interior
+address. Native alignment is 16 bytes. The i686 fixture builds with 8-byte
+alignment and awaits execution outside the sandbox.
+
+The `secdrv` window keeps 64 heap records and an index of the last 128
+successful allocation results across checkpoints. A failed request of at
+least 64 KiB focuses free records on its heap. Count other omitted frees in
+`heap_dropped`. Check the readable mask before interpreting any sampled
+word. Compare the actual process heap with the argument, then compare the
+failed size with the returned base, extent, release sequence, header and
+matched word address. Matching a previous free-list link is meaningful
+only for a tracked ordinary free whose header survived coalescing.
+
+The kernel reads resident memory only. Kernel32 preserves LastError and
+does not pass application buffers to the tracer. Its private shim check
+keeps the original binding in the builtin DLL. A production COFF test
+checks the heap wrappers for compiler-generated memory imports. The log
+filter accepts both the complete pre-free and failed allocation records.

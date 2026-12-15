@@ -24,10 +24,16 @@ struct w32_stub_record {struct w32_stub_record *next;char name[212];};
 #define TRACE_CHUNKS ((CIUKI_W32_TRACE_LIMIT+TRACE_CHUNK-1)/TRACE_CHUNK)
 #define TRACE_HOT 64u
 #define TRACE_LOOKUPS 16u
+#include "heap_observation.h"
+#define TRACE_HEAP_RESULTS 64u
 struct trace_snapshot {
     struct ciuki_w32_trace r;
     uint32_t tid, seq, tick, tick_delta, published, clock, valid, prior, module_base;
-    uint64_t ms, delta, value, elapsed;
+    uint64_t ms;
+    union {
+        struct {uint64_t delta, value, elapsed;};
+        struct heap_match match;
+    };
     uint32_t module_lookup; /* private text producer, not a public trace event */
 };
 struct trace_hot { char module[48], symbol[64]; uint64_t calls; };
@@ -53,6 +59,10 @@ struct trace_ring {
     struct trace_snapshot lookups[TRACE_LOOKUPS];
     uint32_t lookup_count, lookup_next;
     uint64_t lookup_dropped;
+    struct heap_history history;
+    struct trace_snapshot heaps[TRACE_HEAP_RESULTS];
+    uint32_t heap_count, heap_next;
+    uint64_t heap_dropped;
     struct trace_hot hot[TRACE_HOT];
     uint32_t count, next, hot_count;
     uint64_t overwritten;
@@ -273,6 +283,14 @@ static void trace_emit(struct process *p,const struct trace_snapshot *e){
     struct ciuki_w32_trace r=e->r;const uint32_t *v=r.value;
     uint32_t seq=e->seq,tick=e->tick,tick_delta=e->tick_delta,published=e->published,
         clock=e->clock,valid=e->valid,prior=e->prior;
+    if(!e->module_lookup && heap_boundary(&r)){
+        const struct heap_match *m=&e->match;
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s id=0 module=kernel32.dll function=%s args=%x:%08x:%08x:%08x:%08x result=00000000:%08x error=%u caller=%08x known=1 entry_only=%u tick_ms=%llu peb=%08x sample=%08x readable=%x before16=%08x:%08x:%08x:%08x heap_flags=%08x force_flags=%08x process_heap=%08x nt_global_flag=%08x alloc_seq=%u alloc_ptr=%08x alloc_bytes=%08x released_seq=%u match_addr=%08x match_word=%08x",
+            p->pid,e->tid,seq,trace_events[r.event],r.symbol,v[4],v[0],v[1],v[2],v[3],v[7],v[9],v[10],v[13],
+            (unsigned long long)e->ms,v[11],v[6],v[5],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],
+            m->seq,m->ptr,m->bytes,m->released,m->address,m->word);
+        return;
+    }
     uint64_t ms=e->ms,delta=e->delta,value=e->value,elapsed=e->elapsed;
     if(e->module_lookup){
         w32_log("[win32] trace pid=%u tid=%u seq=%u event=module-handle api=%s module=%s name_ptr=%08x handle=%08x status=%08x error=%u name_flags=%u header_state=%u lfanew=%08x image_base=%08x image_size=%08x headers=%08x sections=%u export_rva=%08x export_size=%08x section_align=%08x entry_rva=%08x directories=%u tick_ms=%llu",
@@ -325,6 +343,25 @@ static void trace_ring_free(struct trace_ring *ring){
     for(unsigned i=0;i<TRACE_CHUNKS;i++)w32_free(ring->chunks[i],TRACE_CHUNK*sizeof(struct trace_snapshot));
     w32_free(ring,sizeof(*ring));
 }
+struct trace_cursor {
+    struct trace_ring *ring;
+    uint32_t at, normal, lookup_at, lookups, heap_at, heaps;
+};
+static const struct trace_snapshot *trace_next(struct trace_cursor *c){
+    struct trace_ring *ring=c->ring;
+    const struct trace_snapshot *e=c->normal?&ring->chunks[c->at/TRACE_CHUNK][c->at%TRACE_CHUNK]:0;
+    unsigned kind=0;
+    if(c->lookups&&(!e||ring->lookups[c->lookup_at].seq<e->seq)){
+        e=&ring->lookups[c->lookup_at];kind=1;
+    }
+    if(c->heaps&&(!e||ring->heaps[c->heap_at].seq<e->seq)){
+        e=&ring->heaps[c->heap_at];kind=2;
+    }
+    if(kind==1){c->lookup_at=(c->lookup_at+1)%TRACE_LOOKUPS;c->lookups--;}
+    else if(kind==2){c->heap_at=(c->heap_at+1)%TRACE_HEAP_RESULTS;c->heaps--;}
+    else {c->at=(c->at+1)%CIUKI_W32_TRACE_LIMIT;c->normal--;}
+    return e;
+}
 static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct trace_ring *ring,const char *reason,uint32_t lines){
     /* A checkpoint and process exit can reach this with allowances sampled
      * before either dump. Reserve against the live counter atomically. */
@@ -345,31 +382,26 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
     }
     uint32_t hot=ring->hot_count;
     if(hot>lines-1-ops)hot=lines-1-ops;
-    uint32_t budget=lines-1-hot-ops,count=ring->count+ring->lookup_count;
+    uint32_t budget=lines-1-hot-ops,count=ring->count+ring->lookup_count+ring->heap_count;
     uint32_t omitted=count>budget?count-budget:0;
     count-=omitted;
-    uint32_t at=(ring->next+CIUKI_W32_TRACE_LIMIT-ring->count)%CIUKI_W32_TRACE_LIMIT;
-    uint32_t lookup_at=(ring->lookup_next+TRACE_LOOKUPS-ring->lookup_count)%TRACE_LOOKUPS;
-    uint32_t normal=ring->count,lookups=ring->lookup_count,lookup_omitted=0;
+    struct trace_cursor cursor={ring,
+        (ring->next+CIUKI_W32_TRACE_LIMIT-ring->count)%CIUKI_W32_TRACE_LIMIT,ring->count,
+        (ring->lookup_next+TRACE_LOOKUPS-ring->lookup_count)%TRACE_LOOKUPS,ring->lookup_count,
+        (ring->heap_next+TRACE_HEAP_RESULTS-ring->heap_count)%TRACE_HEAP_RESULTS,ring->heap_count};
     /* Merge by sequence so the separate allocation-free tail keeps the
      * original ordering, including when a dump retains only its last lines. */
-    for(unsigned n=0;n<omitted;n++){
-        bool take=lookups&&(!normal||ring->lookups[lookup_at].seq<ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK].seq);
-        if(take){lookup_at=(lookup_at+1)%TRACE_LOOKUPS;lookups--;lookup_omitted++;}
-        else {at=(at+1)%CIUKI_W32_TRACE_LIMIT;normal--;}
-    }
+    for(unsigned n=0;n<omitted;n++)trace_next(&cursor);
+    uint32_t lookup_omitted=ring->lookup_count-cursor.lookups,heap_omitted=ring->heap_count-cursor.heaps;
     /* Reserve the lines before the first potentially scheduling log call. */
     s->trace_logged+=1+count+hot+ops;
     irq_restore(flags);
-    w32_log("[win32] trace pid=%u event=ring records=%u overwritten=%llu hot=%u reason=%s module_records=%u module_dropped=%llu cd_dropped=%llu secdrv_dropped=%llu file_dropped=%llu",
-        p->pid,count,(unsigned long long)(ring->overwritten+omitted-lookup_omitted),hot,reason,
-        lookups,(unsigned long long)(ring->lookup_dropped+lookup_omitted),
+    w32_log("[win32] trace pid=%u event=ring records=%u overwritten=%llu hot=%u reason=%s module_records=%u module_dropped=%llu heap_records=%u heap_dropped=%llu cd_dropped=%llu secdrv_dropped=%llu file_dropped=%llu",
+        p->pid,count,(unsigned long long)(ring->overwritten+omitted-lookup_omitted-heap_omitted),hot,reason,
+        cursor.lookups,(unsigned long long)(ring->lookup_dropped+lookup_omitted),
+        cursor.heaps,(unsigned long long)(ring->heap_dropped+heap_omitted),
         (unsigned long long)device_dropped[0],(unsigned long long)device_dropped[1],(unsigned long long)device_dropped[2]);
-    for(unsigned n=0;n<count;n++){
-        bool take=lookups&&(!normal||ring->lookups[lookup_at].seq<ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK].seq);
-        if(take){trace_emit(p,&ring->lookups[lookup_at]);lookup_at=(lookup_at+1)%TRACE_LOOKUPS;lookups--;}
-        else {trace_emit(p,&ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK]);at=(at+1)%CIUKI_W32_TRACE_LIMIT;normal--;}
-    }
+    for(unsigned n=0;n<count;n++)trace_emit(p,trace_next(&cursor));
     for(unsigned n=0;n<hot;n++){
         struct trace_hot *h=&ring->hot[n];
         w32_log("[win32] trace pid=%u event=count module=%s function=%s calls=%llu",
@@ -415,6 +447,7 @@ static void trace_checkpoint(struct process *p,struct w32_diagnostic_state *s,co
         irq_restore(flags);trace_ring_free(fresh);return;
     }
     struct trace_ring *frozen=s->trace_ring;
+    fresh->history=frozen->history;
     s->trace_ring=fresh;s->trace_flushing=true;
     if(decision)s->exit_checkpointed=true;
     uint32_t lines=ceiling-s->trace_logged;
@@ -454,6 +487,7 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
     a->status=CIUKI_W32_TRACE_OFF;
     if(!s||!p->w32->secdrv)return;
     struct ciuki_w32_trace r;memcpy(&r,a->payload,sizeof(r));
+    bool heap=!lookup && heap_boundary(&r);
     if(r.event<CIUKI_W32_TRACE_BEGIN||r.event>CIUKI_W32_TRACE_CONTEXT)return;
     if(r.event==CIUKI_W32_TRACE_BEGIN){
         if(s->trace_state)return;
@@ -482,6 +516,16 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
     }
     struct trace_snapshot e={.r=r,.tid=t->tid,.clock=3,.module_lookup=lookup};
     uint32_t *v=e.r.value;
+    struct heap_match match={0};
+    if(heap){
+        /* After an oversized failure keep the associated teardown even
+         * when unrelated heaps generate many frees in the exit window. */
+        if(r.symbol[4]=='F' && ring->history.focus && v[0]!=ring->history.focus){
+            ring->heap_dropped++;
+            return;
+        }
+        match=heap_observe(p,&ring->history,&e.r,s->trace_count+1);
+    }
     if(lookup)lookup_header(p,v);
     if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"GetTickCount")){e.clock=0;e.value=v[7];e.valid=1;}
     else if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"winmm.dll")&&!diag_cmp(r.symbol,"timeGetTime")){e.clock=1;e.value=v[7];e.valid=1;}
@@ -498,7 +542,7 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
     if(s->trace_state!=1)return;
     ring=s->trace_ring;
     unsigned chunk=ring->next/TRACE_CHUNK;
-    if(!lookup&&!ring->chunks[chunk]){
+    if(!lookup&&!heap&&!ring->chunks[chunk]){
         struct trace_snapshot *page=w32_alloc(TRACE_CHUNK*sizeof(*page));
         if(s->trace_state!=1){w32_free(page,TRACE_CHUNK*sizeof(*page));return;}
         if(!page){trace_flush(p,s,"memory");a->status=CIUKI_W32_TRACE_OFF;return;}
@@ -532,6 +576,11 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
         ring->lookups[ring->lookup_next]=e;
         ring->lookup_next=(ring->lookup_next+1)%TRACE_LOOKUPS;
         if(ring->lookup_count<TRACE_LOOKUPS)ring->lookup_count++;else ring->lookup_dropped++;
+    }else if(heap){
+        e.match=match;
+        ring->heaps[ring->heap_next]=e;
+        ring->heap_next=(ring->heap_next+1)%TRACE_HEAP_RESULTS;
+        if(ring->heap_count<TRACE_HEAP_RESULTS)ring->heap_count++;else ring->heap_dropped++;
     }else{
         *(&ring->chunks[ring->next/TRACE_CHUNK][ring->next%TRACE_CHUNK])=e;
         ring->next=(ring->next+1)%CIUKI_W32_TRACE_LIMIT;
@@ -550,10 +599,12 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
 static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){trace_record_impl(t,a,0);}
 /* A private observation whose user record is cold must remain visible as a
  * loss, even though its payload cannot be inspected without faulting. */
-void w32_module_observation_lost(struct proc_thread *t){
+void w32_observation_lost(struct proc_thread *t,bool heap){
     struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
     uint32_t flags=irq_save();
-    if(s&&t->process->w32->secdrv&&s->trace_state==1&&s->trace_ring)s->trace_ring->lookup_dropped++;
+    if(s&&t->process->w32->secdrv&&s->trace_state==1&&s->trace_ring){
+        if(heap)s->trace_ring->heap_dropped++;else s->trace_ring->lookup_dropped++;
+    }
     irq_restore(flags);
 }
 void w32_trace_trap(struct proc_thread *t,const struct ciuki_w32_exception *e,const struct ciuki_w32_context *c){
