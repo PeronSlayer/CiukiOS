@@ -290,6 +290,8 @@ the checkout, then run the blocking rebuild sequentially under the build cap:
 mkdir -p ../CiukiOS-release-rebuild
 systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- \
   nice -n 19 python3 scripts/release_rebuild_check.py \
+  --image /path/to/ciukios.img --iso /path/to/ciukios-setup.iso \
+  --prerequisites /path/to/prerequisites \
   --work-parent ../CiukiOS-release-rebuild \
   --report build/codex/release-rebuild.json
 ```
@@ -307,14 +309,51 @@ Before that target, the child runs
 This documented recipe builds and qualifies the DOS kernel, driver and both
 shell languages from source. Its generated qualification record and binaries
 are checked with `unified_dos.fork_guest_files()` before image construction.
-The initial `build/` may contain only the new source index and SHA-256-verified
-pinned archives restored from the CD. Existing qualification records, tools or
-other cache files are rejected. The Open Watcom installer and source archive
-named by `config/openwatcom.json` must be available in those packaged inputs;
-otherwise the check fails with both paths and the missing qualification step.
-It never fills this gap from the developer's downloads or network. The
+The initial `build/` may contain only the new source index, SHA-256-verified
+pinned archives restored from the CD, and verified toolchain prerequisite
+downloads. Existing qualification records, tools or other cache files are
+rejected. `config/toolchain-prerequisites.json` is the single list of imported
+build-only downloads; it references the authoritative records in
+`config/openwatcom.json`. A recipient obtains these two archives upstream
+before starting the offline check. They are not added to the CD sources.
+`--prerequisites DIR` imports only regular files at their declared relative
+paths, including the `build/downloads/` prefix. Every declared file must be
+present. Undeclared files, directories, links, wrong sizes and wrong hashes
+are refused before staging. Copied bytes are checked again. The supplied
+directory is never mounted in the build namespace. Without these inputs the
+check names both missing paths and the qualification step. It never uses the
+developer's download cache or the network. The
 [upstream Open Watcom release](https://github.com/open-watcom/open-watcom-1.9/releases/tag/ow1.9)
 documents the two toolchain assets; the package's SHA-256 pins are authoritative.
+
+| Prerequisite path within DIR | Bytes | SHA-256 | Upstream |
+| --- | ---: | --- | --- |
+| `build/downloads/openwatcom/open-watcom-c-linux-1.9` | 83959748 | `f7484be27eb70028010303fc16bb2acc5a785679567a568b940c28190ddbf3f3` | [Linux installer](https://github.com/open-watcom/open-watcom-1.9/releases/download/ow1.9/open-watcom-c-linux-1.9) |
+| `build/downloads/openwatcom/open_watcom_1.9.0-src.tar.bz2` | 27927922 | `6d303327988ee2dda60cfabebf3f45a9758aee4da117d41cf3153fccb7e5e4bf` | [Source release](https://github.com/open-watcom/open-watcom-1.9/releases/download/ow1.9/open-watcom-1.9.0-src.tar.bz2) |
+
+`SOURCES/README.TXT` on the CD is generated from that list and carries these
+paths, URLs, sizes, hashes and the rebuild command. Install the system tools
+listed in [Build and run](build-and-run.md#dependencies-linux-host) separately.
+The existing Open Watcom 2.0 installation under `/opt/watcom` is also a system
+compiler prerequisite for `DPMI4GW.EXE`. Its upstream release archive is not
+identified by the current recipe; this inventory does not invent a download
+pin or admit an arbitrary archive as its replacement. No other downloaded
+build-only archive was identified in the canonical recipes. MinGW is a pending
+research toolchain, and NSIS archives supply host fixtures. Neither is imported
+by the canonical rebuild. Shipped dependencies remain restored from CD sources.
+
+Compiler classification does not cover compiler runtimes redistributed with
+applications. [Credits](credits.md#tools) separately identifies the C runtimes
+linked into COMMAND.COM, DOSFSCK.EXE and DPMI4GW.EXE, the embedded CauseWay
+extender and DOS/4GW. CauseWay's source and notices stay in the produced DOS
+source archive. The CD's `LICENSES` directory includes
+[DOS/4GW redistribution evidence](licenses/DOS4GW-REDISTRIBUTION.txt), with the
+historical vendor's conditions and the unresolved exact-release grant. The
+historical evidence does not close that release qualification question.
+The produced source recipe explicitly collects CauseWay sources, but does not
+explicitly collect the Open Watcom C-library source tree. Coverage of the
+linked C runtimes still requires release review. The toolchain prerequisite
+exception must not be used to waive source obligations for those runtime objects.
 
 The kernel uses `SOURCE_DATE_EPOCH`, or the source commit time when it is absent,
 and exports it to child tools. Kernel compiler paths are mapped relative to the

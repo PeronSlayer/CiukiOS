@@ -4,6 +4,7 @@
 Run outside the checkout in a capped user scope. No build cache, developer
 checkout, reference binary or network is exposed to the child. System tools
 under /usr and the documented /opt/watcom compiler are build prerequisites.
+Declared toolchain downloads are verified and staged with --prerequisites.
 All differences fail, even when their cause can be classified.
 """
 # SPDX-License-Identifier: GPL-2.0-only
@@ -22,6 +23,7 @@ import tarfile
 import tempfile
 
 import source_archive
+import toolchain_prerequisites
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = ["make", "--no-print-directory", "-j1", "CAP=", "build-full"]
@@ -29,7 +31,7 @@ DOS_COMMAND = ["bash", "tests/host/dos/run_unified_file.sh"]
 VERIFY_DOS = ["python3", "-c", "import sys; sys.path.insert(0, 'scripts'); "
               "import unified_dos; unified_dos.fork_guest_files()"]
 BUILD_COMMANDS = [DOS_COMMAND, VERIFY_DOS, COMMAND]
-ISOLATION = "bubblewrap-empty-root-no-network-fresh-dos-v2"
+ISOLATION = "bubblewrap-empty-root-no-network-pinned-prerequisites-v3"
 # Deliberately narrow: a changed date is diagnostic evidence, never a waiver.
 DATE = re.compile(rb"\b(?:19|20)[0-9]{2}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\b")
 PATH = re.compile(rb"/(?:home|tmp|build|work)/[^\s\x00\"']+")
@@ -188,27 +190,36 @@ def fresh_build_findings(tree):
         else:
             findings.append({"file": name, "cause": "missing input",
                              "detail": "missing or changed CD-restored pinned archive"})
+    try:
+        tool_pins = toolchain_prerequisites.pins(tree)
+    except FileNotFoundError:
+        # Configuration absence is named by the qualification prerequisite
+        # step. It cannot authorize any additional build-directory files.
+        tool_pins = []
+    for pin in tool_pins:
+        # Absence is diagnosed by the prerequisite step with the exact path.
+        # Presence never admits a compiled tool tree or qualification record.
+        if toolchain_prerequisites.matches(tree / pin["path"], pin):
+            allowed.add(pin["path"])
     directories = {str(p) for name in allowed for p in PurePosixPath(name).parents}
     for path in (tree / "build").rglob("*"):
         name = path.relative_to(tree).as_posix()
         if name not in (directories if path.is_dir() else allowed):
             findings.append({"file": name, "cause": "missing input",
-                             "detail": "unexpected build cache; only CD-restored pinned archives and source index allowed"})
+                             "detail": "unexpected build cache; only pinned CD archives, declared toolchain downloads "
+                             "and source index allowed"})
     return findings
 
 
 def dos_prerequisite_findings(tree):
     """Name every unavailable offline tool input; never borrow host downloads."""
-    pins = json.loads((tree / "config/openwatcom.json").read_text())
     findings = []
-    for role in ("installer", "source"):
-        pin = pins[role]
-        name = str(relative(pin["path"]))
-        path = tree / name
-        if not path.is_file() or path.stat().st_size != pin["size"] or sha256(path) != pin["sha256"]:
+    for pin in toolchain_prerequisites.pins(tree):
+        name = pin["path"]
+        if not toolchain_prerequisites.matches(tree / name, pin):
             findings.append({"file": name, "cause": "missing input",
-                             "detail": "missing or changed pinned Open Watcom " + role +
-                             "; required by scripts/unified_dos.py prepare_tools and the DOS qualification recipe"})
+                             "detail": "missing or changed pinned toolchain prerequisite; supply "
+                             "--prerequisites DIR using " + toolchain_prerequisites.CONFIG})
     return findings
 
 
@@ -358,7 +369,7 @@ def synthetic_check(archive, expected, destination, epoch, runner=run_build):
     return {"passed": not result["differences"], **result}
 
 
-def check(image, iso, work_parent, log):
+def check(image, iso, work_parent, log, *, prerequisites=None):
     work_parent = work_parent.resolve()
     if (work_parent.is_relative_to(ROOT) or ROOT.is_relative_to(work_parent)
             or work_parent.is_relative_to(Path("/tmp")) or work_parent.is_relative_to(Path("/dev/shm"))):
@@ -378,6 +389,10 @@ def check(image, iso, work_parent, log):
             if cd["build"]["disk_image_sha256"] != result["inputs"]["image_sha256"]:
                 raise ValueError("CD belongs to another disk image")
             tree = prepare_sources(expected_iso / "SOURCES", work / "source", cd["archives"])
+            if prerequisites is not None:
+                result["prerequisites"] = toolchain_prerequisites.stage(tree, prerequisites)
+            else:
+                result["prerequisites"] = toolchain_prerequisites.pins(tree)
             epoch = cd["build"]["build_epoch"]
             result["source_date_epoch"] = epoch
             # Version metadata is deterministic source identity, not a binary
@@ -425,6 +440,7 @@ def evidence(path, image_sha, iso_sha):
         valid = (result.get("schema_version") == 1 and result.get("passed") is True
                  and result.get("isolation") == ISOLATION and result.get("command") == COMMAND
                  and result.get("build_commands") == BUILD_COMMANDS
+                 and result.get("prerequisites") == toolchain_prerequisites.pins(ROOT)
                  and result.get("inputs") == {"image_sha256": image_sha, "iso_sha256": iso_sha}
                  and result.get("differences") == []
                  and {r["scope"] for r in result.get("comparisons", [])} == {"disk", "setup", "iso"}
@@ -440,13 +456,16 @@ def main():
     parser.add_argument("--image", type=Path, default=ROOT / "build/f0/ciukios.img")
     parser.add_argument("--iso", type=Path, default=ROOT / "build/f0/ciukios-setup.iso")
     parser.add_argument("--work-parent", type=Path, required=True)
+    parser.add_argument("--prerequisites", type=Path,
+                        help="directory mirroring declared toolchain pin paths, including build/downloads/")
     parser.add_argument("--report", type=Path, default=ROOT / "build/codex/release-rebuild.json")
     args = parser.parse_args()
     args.report.parent.mkdir(parents=True, exist_ok=True)
     log = args.report.with_suffix(".log")
     log.write_bytes(b"")
     try:
-        result = check(args.image.resolve(), args.iso.resolve(), args.work_parent, log)
+        result = check(args.image.resolve(), args.iso.resolve(), args.work_parent, log,
+                       prerequisites=args.prerequisites)
     except (OSError, ValueError) as error:
         result = {"schema_version": 1, "passed": False, "differences": [
             {"file": "rebuild", "cause": "missing input", "detail": str(error)}]}

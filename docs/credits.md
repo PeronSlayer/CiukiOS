@@ -211,6 +211,11 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Tiny C Compiler | 0.9.27 | LGPL-2.1-or-later | `third_party/tcc/COPYING` | image |
 | Lua | 5.4.8 | MIT | `sdk/LICENSE` | image |
 | Open Watcom C/C++ | 1.9 | Watcom-1.0 | `config/openwatcom.json` | build only |
+| Open Watcom C/C++ system compiler | 2.0 | Watcom-1.0 | `docs/build-and-run.md` | build only |
+| Open Watcom C runtime | 1.9 | Watcom-1.0 | `third_party/dosfsck/OPENWATCOM-LICENSE.txt`, `config/openwatcom.json` | linked into COMMAND.COM and DOSFSCK.EXE |
+| Open Watcom C runtime | installed 2.0 compiler | Watcom-1.0 | `docs/build-and-run.md`, `docs/licenses/DOS4GW-REDISTRIBUTION.txt` | linked into DPMI4GW.EXE |
+| CauseWay DOS extender | pinned 1.9 distribution | CauseWay notices | `third_party/dosfsck/CAUSEWAY-README.txt` | embedded in DOSFSCK.EXE; sources in UNIDOS.TXZ |
+| DOS/4GW | 1.97 | Tenberry proprietary runtime | `docs/licenses/DOS4GW-REDISTRIBUTION.txt` | image, with DPMI4GW.EXE |
 | GNU parted FAT resizer | 3.6 | GPL-3.0-or-later | `third_party/parted-fatresize/COPYING` | image |
 | exfatprogs mkfs.exfat | 1.4.5 | GPL-2.0-or-later | `third_party/exfatprogs/NOTICE.txt` | image |
 

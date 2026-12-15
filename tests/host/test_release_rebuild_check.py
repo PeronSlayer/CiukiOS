@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import release_rebuild_check as rebuild
 import build_source_identity as identity
 import release_stable as release
+import toolchain_prerequisites as prerequisites
 
 
 class RebuildTests(unittest.TestCase):
@@ -67,9 +68,12 @@ class RebuildTests(unittest.TestCase):
             name = "build/downloads/" + role
             path = tree / name
             path.write_bytes(role.encode())
-            pins[role] = dict(path=name, size=path.stat().st_size, sha256=rebuild.sha256(path))
+            pins[role] = dict(path=name, size=path.stat().st_size, sha256=rebuild.sha256(path),
+                              url="https://example.org/" + role)
             archives[role] = dict(kind="pinned", file=name, pin="config/openwatcom.json", key=role + ".sha256")
         (tree / "config/openwatcom.json").write_text(json.dumps(pins))
+        (tree / prerequisites.CONFIG).write_text(json.dumps({"schema_version": 1, "prerequisites": [
+            dict(title=role, pin="config/openwatcom.json", key=role) for role in pins]}))
         (tree / "config/cd-components.json").write_text(json.dumps(dict(archives=archives)))
         return tree
 
@@ -77,6 +81,136 @@ class RebuildTests(unittest.TestCase):
         result = self.fixture()
         self.assertTrue(result["passed"])
         self.assertEqual(result["checked"], 1)
+
+    def prerequisite_directory(self, tree):
+        directory = self.root / "prerequisites"
+        for row in prerequisites.pins(tree):
+            path = directory / row["path"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(tree / row["path"], path)
+        (tree / "config/cd-components.json").write_text('{"archives": {}}')
+        return directory
+
+    def test_complete_declared_prerequisites_are_staged_and_build_passes(self):
+        tree = self.recipient_tree()
+        directory = self.prerequisite_directory(tree)
+        rows = prerequisites.stage(tree, directory)
+        self.assertEqual(rows, prerequisites.pins(tree))
+        self.assertEqual(rebuild.fresh_build_findings(tree), [])
+        self.assertEqual(rebuild.dos_prerequisite_findings(tree), [])
+        for row in rows:
+            self.assertEqual((tree / row["path"]).read_bytes(), (directory / row["path"]).read_bytes())
+        with patch.object(rebuild.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertIsNone(rebuild.run_build(tree, 123, self.root / "build.log"))
+        self.assertTrue(all(str(directory) not in call.args[0] for call in run.call_args_list))
+
+    def test_synthetic_recipient_build_consumes_only_staged_prerequisite_bytes(self):
+        tree = self.recipient_tree()
+        directory = self.prerequisite_directory(tree)
+        files = {path.relative_to(tree).as_posix(): path.read_bytes()
+                 for path in (tree / "config").iterdir()}
+        files["build.py"] = (b"from pathlib import Path\nPath('output').mkdir()\n"
+                             b"Path('output/app.bin').write_bytes(Path('build/downloads/installer').read_bytes())\n")
+        (self.expected / "app.bin").write_bytes(b"installer")
+        def recipient_runner(restored, epoch, log):
+            prerequisites.stage(restored, directory)
+            return self.fixture_runner(restored, epoch, log)
+        result = rebuild.synthetic_check(self.archive(files), self.expected, self.root / "extracted", 123,
+                                         runner=recipient_runner)
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["checked"], 1)
+
+    def test_wrong_hash_and_size_are_refused_before_any_file_is_staged(self):
+        for data in (b"SOURCE", b"wrong length"):
+            with self.subTest(data=data):
+                tree = self.recipient_tree()
+                directory = self.prerequisite_directory(tree)
+                (directory / "build/downloads/source").write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "size/SHA-256 mismatch: build/downloads/source"):
+                    prerequisites.stage(tree, directory)
+                self.assertFalse((tree / "build/downloads/installer").exists())
+                shutil.rmtree(tree)
+                shutil.rmtree(directory)
+
+    def test_undeclared_files_links_directories_and_missing_prerequisites_are_refused(self):
+        for kind in ("file", "link", "directory", "missing", "fifo"):
+            with self.subTest(kind=kind):
+                tree = self.recipient_tree()
+                directory = self.prerequisite_directory(tree)
+                extra = directory / "extra"
+                if kind == "file":
+                    extra.write_bytes(b"not declared")
+                elif kind == "link":
+                    path = directory / "build/downloads/source"
+                    path.unlink()
+                    path.symlink_to(directory / "build/downloads/installer")
+                elif kind == "directory":
+                    extra.mkdir()
+                elif kind == "fifo":
+                    os.mkfifo(extra)
+                else:
+                    (directory / "build/downloads/source").unlink()
+                with self.assertRaises(ValueError):
+                    prerequisites.stage(tree, directory)
+                self.assertFalse((tree / "build/downloads/installer").exists())
+                shutil.rmtree(tree)
+                shutil.rmtree(directory)
+
+    def test_changed_during_copy_is_refused(self):
+        tree = self.recipient_tree()
+        directory = self.prerequisite_directory(tree)
+        def changed(src, dst):
+            dst.write(b"changed after verification")
+        with patch.object(prerequisites.shutil, "copyfileobj", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "changed while copying"):
+                prerequisites.stage(tree, directory)
+        self.assertFalse((tree / "build/downloads/installer").exists())
+
+    def test_real_prerequisite_list_reuses_pins_and_cd_readme_lists_every_hash(self):
+        rows = prerequisites.pins(ROOT)
+        ow = json.loads((ROOT / "config/openwatcom.json").read_text())
+        self.assertEqual({row["path"] for row in rows}, {ow[role]["path"] for role in ("installer", "source")})
+        import build_cd
+        directory = self.root / "SOURCES"
+        # Exercise the production README writer without building any archive or image.
+        self.assertEqual(build_cd.build_archives({"archives": {}}, [], directory, 123), {})
+        readme = (directory / "README.TXT").read_text()
+        for row in rows:
+            for value in (row["path"], row["url"], row["sha256"], str(row["size"])):
+                self.assertIn(value, readme)
+        self.assertIn("--prerequisites /path/to/prerequisites", readme)
+        self.assertEqual((directory / "README.TXT").stat().st_mtime, 123)
+        docs = (ROOT / "docs/release-process.md").read_text()
+        for row in rows:
+            for value in (row["path"], row["url"], row["sha256"], str(row["size"])):
+                self.assertIn(value, docs)
+        config = json.loads((ROOT / "config/cd-components.json").read_text())
+        for path in ("docs/build-and-run.md", "docs/credits.md"):
+            self.assertIn(path, config["source_tree"]["include"])
+
+    def test_dos4gw_redistribution_evidence_is_copied_to_cd_licenses(self):
+        import build_cd
+        config = json.loads((ROOT / "config/cd-components.json").read_text())
+        directory = self.root / "LICENSES"
+        count = build_cd.licence_tree(config, {"dos"}, {}, directory, {}, {}, 123,
+                                     dict(version="fixture", git_revision="a" * 40, git_dirty=False))
+        self.assertEqual(count, 1)
+        self.assertEqual((directory / "L0001.TXT").read_bytes(),
+                         (ROOT / "docs/licenses/DOS4GW-REDISTRIBUTION.txt").read_bytes())
+        self.assertIn("DOS4GW-REDISTRIBUTION.txt", (directory / "INDEX.TXT").read_text())
+        self.assertIn("not been located", (directory / "L0001.TXT").read_text())
+
+    def test_linked_source_or_destination_parent_is_refused(self):
+        tree = self.recipient_tree()
+        directory = self.prerequisite_directory(tree)
+        alias = self.root / "alias"
+        alias.symlink_to(directory, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "real directory"):
+            prerequisites.stage(tree, alias)
+        shutil.rmtree(tree / "build/downloads")
+        (tree / "build/downloads").symlink_to(directory / "build/downloads", target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "linked prerequisite destination"):
+            prerequisites.stage(tree, directory)
 
     def test_omitted_input_fails_with_path(self):
         result = self.fixture(omit=True)
@@ -243,6 +377,7 @@ class RebuildTests(unittest.TestCase):
 
     def good_evidence(self):
         return {"schema_version": 1, "passed": True, "isolation": rebuild.ISOLATION,
+                "prerequisites": prerequisites.pins(ROOT),
                 "build_commands": rebuild.BUILD_COMMANDS,
                 "command": rebuild.COMMAND, "inputs": {"image_sha256": "a" * 64, "iso_sha256": "b" * 64},
                 "differences": [], "comparisons": [{"scope": scope, "checked": 1, "differences": []}
@@ -255,6 +390,7 @@ class RebuildTests(unittest.TestCase):
         self.assertTrue(rebuild.evidence(path, "a" * 64, "b" * 64)["passed"])
         self.assertFalse(rebuild.evidence(path, "c" * 64, "b" * 64)["passed"])
         for key, value in (("isolation", "none"), ("command", ["true"]), ("build_commands", [rebuild.COMMAND]),
+                           ("prerequisites", []),
                            ("passed", False), ("comparisons", []),
                            ("differences", [{"file": "changed"}])):
             with self.subTest(key=key):

@@ -1,0 +1,32 @@
+DOS/4GW runtime redistribution evidence
+
+DOS4GW.EXE is Copyright (C) 1990-1994 Tenberry Software, Inc.
+It is a proprietary runtime, separate from the Sybase Open Watcom Public
+License governing the compiler's own code. CiukiOS redistributes the pinned
+1.97 runtime with its Open Watcom-built DPMI4GW.EXE client, inside DOSBOOT.IMG.
+The runtime SHA-256 is
+b8265123ac8a189637448618409ef3ecd2e9f3e1a47062c685a02240f688dec1.
+
+Primary sources:
+https://open-watcom.github.io/open-watcom-1.9/c_readme.html
+https://open-watcom.github.io/open-watcom-v2-wikidocs/c_readme.html
+Both describe DOS/4GW as a royalty-free run-time supplied with the compiler.
+
+https://openwatcom.org/ftp/archive/11.0c/docs/creadme.pdf
+Watcom C/C++ Getting Started, Edition 11.0c, section 8.1, printed page 59:
+the additional redistribution rights identify DOS4GW.EXE and grant a
+non-exclusive, royalty-free distribution right, subject to the Powersoft
+Language Products Software License Agreement. The stated conditions require
+distribution only as part of and with the distributor's software product,
+preservation of proprietary notices, and indemnification, defence and holding
+harmless of Powersoft and its suppliers against claims and lawsuits,
+including attorney fees, arising from use or distribution of that product.
+This paragraph summarizes those conditions; consult the original agreement
+and manual for their exact text.
+
+The historical manual is evidence of the redistribution conditions, not a
+new licence grant for an unidentified compiler release. The exact grant
+accompanying the installed Open Watcom 2.0 build and this 1.97 runtime has
+not been located. That existing release qualification question remains open.
+Compiler downloads are build prerequisites; their classification does not
+remove runtime source, attribution or licence obligations from the medium.

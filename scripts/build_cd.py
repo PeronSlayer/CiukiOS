@@ -33,6 +33,7 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_archive
 import source_closure
+import toolchain_prerequisites
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -307,6 +308,9 @@ def build_archives(config, required, directory, epoch, image_dir=None, manifest=
             records[name] = {"kind": "produced", "source": spec["beside_image"], "pin": f"build-manifest.json:{spec['manifest_key']}"}
         os.utime(target, (epoch, epoch))
         records[name].update({"sha256": sha256_file(target), "size": target.stat().st_size, "describes": spec["describes"]})
+    readme = directory / "README.TXT"
+    readme.write_text(toolchain_prerequisites.readme(ROOT), encoding="utf-8")
+    os.utime(readme, (epoch, epoch))
     return records
 
 
