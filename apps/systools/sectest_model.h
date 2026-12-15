@@ -1,4 +1,4 @@
-/* sec-user-06: /Programs/sectest, the runtime security probe of the
+/* sec-user-06: /System/tests/sectest, the runtime security probe of the
  * acceptance (tests/suites/acc-t23.json) and security (sec-users.json)
  * suites. It runs as whoever starts it (from Run, in that user's session),
  * attempts each operation through the production entry point (kernel VFS,

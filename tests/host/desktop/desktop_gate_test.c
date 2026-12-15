@@ -262,7 +262,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
         assert(!flags);
         errno=ENOENT; return -1; /* Printing and sharing are qualified by their own host fixtures. */
     }
-    assert(!strcmp(path,"/Programs/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") &&
+    assert(!strcmp(path,"/System/tests/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") &&
         (normal_spawn ? !argv[3] : !strcmp(argv[3],"--test=crash-isolation")) && !argv[4]);
     assert(env && !strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !strcmp(env[2],"LC_MESSAGES=en_US") && !env[3] &&
         mapping && count==1 && mapping->target==3 && flags==CIUKI_SPAWN_NEW_GROUP);

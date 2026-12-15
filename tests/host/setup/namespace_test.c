@@ -64,7 +64,7 @@ int main(int argc,char **argv)
     CHECK(!security_role(&setup)&&!setup.setup_capability);
     CHECK(security_role_prepare(&supervisor,&setup,CIUKI_SECURITY_ROLE_SETUP,"/Programs/setup")==-EPERM);
     memcpy(g_boot.options,options,sizeof(options));
-    CHECK(security_role_prepare(&supervisor,&setup,CIUKI_SECURITY_ROLE_SETUP,"/Programs/hello")==-EACCES);
+    CHECK(security_role_prepare(&supervisor,&setup,CIUKI_SECURITY_ROLE_SETUP,"/Programs/tcc")==-EACCES);
     OK(security_role_prepare(&supervisor,&setup,CIUKI_SECURITY_ROLE_SETUP,"/Programs/setup"));
     setup.cwd=supervisor.cwd;px_retain(setup.cwd);setup.fds=proc_fds_new();CHECK(setup.fds);
     setup.setup_capability=true;setup.state=PROC_LIVE;setup.published=true;current=&setup;
@@ -83,7 +83,7 @@ int main(int argc,char **argv)
     read_prefix("/mnt/d/LICENSES/INDEX.TXT","CiukiOS Setup CD licence texts.");
     read_prefix("/mnt/d/CDMANIFE.JSN","{");
     read_prefix("/system/licenses/WINE-LICENSE","Wine LGPL fixture notice");
-    read_prefix("/Programs/hello",""); /* boot-image payload through its native view */
+    read_prefix("/Programs/tcc",""); /* boot-image payload through its native view */
     CHECK(file_open(&setup,"/mnt/d/NEW.TXT",O_WRONLY|O_CREAT,0600)==-EROFS);
     CHECK(file_open(&setup,"//server/share/file",O_RDONLY,0)==-EACCES);
     struct security_subject *subject=setup.subject;setup.subject=0;

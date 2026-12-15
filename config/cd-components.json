@@ -312,10 +312,8 @@
     {
       "id": "multimedia",
       "title": "Multimedia samples",
-      "description": "Graphics Demo, Ciuki Demo, Sound Recorder and installed sample media.",
+      "description": "Sound Recorder and installed sample media.",
       "paths": [
-        "/Programs/gfxdemo",
-        "/Programs/demo",
         "/Programs/recorder",
         "/Documents/Music/"
       ]
@@ -328,8 +326,6 @@
         "/Programs/tcc",
         "/Programs/ciukide",
         "/Programs/lua",
-        "/Programs/hello",
-        "/Programs/libc_smoke",
         "/System/sdk/"
       ]
     },

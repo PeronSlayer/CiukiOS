@@ -69,7 +69,7 @@ QCODES = {**{c: s for c, s in zip("qwertyuiop", range(0x10, 0x1a))}, **{c: s for
           "spc": 0x39, "ret": 0x1c, "esc": 0x01, "tab": 0x0f, "backspace": 0x0e, "shift": 0x2a, "ctrl": 0x1d, "alt": 0x38,
           "dot": 0x34, "slash": 0x35, "comma": 0x33, "minus": 0x0c, "f1": 0x3b, "f2": 0x3c, "f4": 0x3e, "f5": 0x3f,
           "f9": 0x43, "f10": 0x44, "f11": 0x57, "f12": 0x58, "up": 0x148, "down": 0x150, "left": 0x14b, "right": 0x14d,
-          "home": 0x147, "end": 0x14f, "delete": 0x153}
+          "meta_l": 0x15b, "home": 0x147, "end": 0x14f, "delete": 0x153}
 # Pacing and guest-speed models of tests/host/desktop/app_replay.c.
 REPLAY_MODELS = {
     # The declared pauses; a launched program's first turn 0.8 s after its spawn.
@@ -1137,11 +1137,11 @@ class DesktopTests(unittest.TestCase):
         sources, directories, metadata = image.desktop_payloads()
         licenses = image.desktop_license_payloads()
         accessories = {f"/Programs/{n}" for n in ("calc", "charmap", "clipbrd", "clock", "help", "mixer", "viewer")}
-        expected_paths = {"/System/Win32/shell-launch", "/Programs/desktop", "/Programs/demo", "/Programs/gfxdemo", "/Programs/dosbox", "/Programs/files", "/Programs/tasks",
+        expected_paths = {"/System/Win32/shell-launch", "/Programs/desktop", "/System/tests/demo", "/Programs/dosbox", "/Programs/files", "/Programs/tasks",
                                         "/Programs/terminal", "/Programs/ciuknote", "/Programs/ciukide", "/Programs/control", "/Programs/regedit", "/Programs/diskmgmt", "/Programs/paint", "/Programs/calc", "/Programs/charmap", "/Programs/clock", "/Programs/help", "/Programs/mixer", "/Programs/viewer", "/Programs/mplayer", "/Programs/music", "/Programs/mines", "/Programs/solitaire", "/Programs/freecell", "/Programs/hearts", "/Programs/serial", "/Programs/dcc", "/Programs/hwreport", "/Programs/clipbrd", "/Programs/logview", "/Programs/printers", "/System/printspool", "/Programs/msconfig", "/Programs/recorder", "/Programs/resmeter", "/Programs/scandisk", "/Programs/schedtask", "/Programs/sysinfo", "/Programs/sysmon", "/Programs/wordpad",
                                         "/Programs/mail", "/Programs/telnet",  # fx-bc-net7
                                         "/Programs/welcome", "/Programs/update",  # fx-bc-ux1: Welcome to CiukiOS and CiukiOS Update (catalog.h)
-                                        "/Programs/sectest",  # U6-4: retained runtime probe, hidden from the menus.
+                                        "/System/tests/sectest",  # U6-4: retained runtime probe, hidden from the menus.
                                         "/WINDOWS/COMMAND/ciuki-update",  # fx-ota: the CiukiOS Update command, off the Start menu.
                                         "/WINDOWS/COMMAND/cmd",  # fx-sshcmd: the console command prompt the SSH session runs.
                                         "/Programs/diskmaint",  # fx-bc: unattended Maintenance Wizard worker.
@@ -1369,7 +1369,7 @@ class AppCaseReplayTests(unittest.TestCase):
         cls.suite = json.loads((ROOT / "tests/suites/f2-desktop.json").read_text())
         cls.suite["cases"] += json.loads((ROOT / "tests/suites/f1-usb.json").read_text())["cases"]
         # The image's /Programs, as the desktop scans it (the menu lists it without the desktop itself).
-        cls.programs = sorted(set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', (ROOT / "scripts/build_image.py").read_text())))
+        cls.programs = sorted({"demo", "libc_smoke", "sectest"} | set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', (ROOT / "scripts/build_image.py").read_text())))
 
     @classmethod
     def tearDownClass(cls):
@@ -1450,7 +1450,7 @@ class AppCaseReplayTests(unittest.TestCase):
             self.assertNotIn('title="Files - C:\\System\\Ciuki"', out["text"])
 
     def test_shell_case_replay(self):
-        """desktop-shell-qemu-t23 (F12): the demo launched from the Start menu, dragged by its title, closed and
+        """desktop-shell-qemu-t23 (F12): the hidden demo launched through Run, dragged by its title, closed and
         reaped (stage 6), then the final a press and release. The reap completes without input, so the desktop
         must report it on its own: otherwise the probe keeps the keys=0 of the last input's report."""
         for model, out in self.check("desktop-shell-qemu-t23", "shell", 0, TASKS_WINDOW_S, SHELL_MODELS):
@@ -1489,7 +1489,7 @@ class AppCaseReplayTests(unittest.TestCase):
                 self.assertEqual(out["DESKTOP"]["shell_stage"], "6", model)
                 self.assertRegex(out["text"], r"(?m)^PROC pid=4 ppid=3 name=demo state=1 status=0$", model)
                 self.assertEqual(out["PROBE"]["keys"], "4", model)
-                self.assertEqual(out["USB"]["read_keys"], "4")
+                self.assertEqual(out["USB"]["read_keys"], "18")
                 self.assertEqual(out["USB"]["pending_mouse"], "0")
                 self.assertEqual(out["USB"]["pending_keys"], "0")
                 self.assertEqual((out["USB"]["first_click_x"], out["USB"]["first_click_y"]),
@@ -1510,7 +1510,7 @@ class AppCaseReplayTests(unittest.TestCase):
         self.assertEqual(out["DESKTOP"]["shell_stage"], "1")
         self.assertEqual(out["PROBE"]["keys"], "0")
         self.assertEqual(out["GATE"]["keys"], "2")
-        self.assertEqual(out["USB"]["read_keys"], "4")
+        self.assertEqual(out["USB"]["read_keys"], "18")
         self.assertEqual(out["GATE"]["motion"], "37")   # fx-bc-ux1: the regenerated path to Programs (38 px lower) splits into one more report
         self.assertEqual(out["GATE"]["buttons"], "12")
         reports = re.findall(r'USB mouse report dx=(-?\d+) dy=(-?\d+) buttons=(\d+)', out["text"])

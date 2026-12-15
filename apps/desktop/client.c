@@ -24,6 +24,7 @@ void desk_console_bridge_completed(struct desktop *, uint32_t token, int result)
 #include "profile.h"
 #include "../dosbox/autorun.h"   /* fx-dosmode: the DOS Box command rules */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
+#include "test_program.h"
 #include "console_program.h"   /* fx-areafix-life2: Close on exit */
 #include "appearance_spi.h"   /* fx-xprocwin round 5 */
 #include "../mail/attachment_open.h"   /* fx-mail: attachment open admission */
@@ -4719,7 +4720,9 @@ int desk_program_insert(struct desk_program *programs, unsigned *program_count,
     memmove(programs+at+1,programs+at,(count-at-1)*sizeof(*programs));
     struct desk_program *p = &programs[at];
     memcpy(p->name,name,len+1);
-    snprintf(p->path,sizeof(p->path),"/Programs/%s",name);
+    const char *test_path=desk_test_program_path(name);
+    if (test_path) snprintf(p->path,sizeof(p->path),"%s",test_path);
+    else snprintf(p->path,sizeof(p->path),"/Programs/%s",name);
     *program_count = count;
     return 1;
 }
@@ -5820,6 +5823,8 @@ int desk_task_launch_args(struct desktop *d, const char *name, const char *const
     for (unsigned a=0;a<count;a++) copy[a]=args[a];
     launch_clear(d);
     if (desk_session_busy(d) || dosmode_running(d)) return launch_done(d,-EBUSY);
+    const char *test_name=desk_test_program_name(name);
+    if (test_name) name=test_name;
     if (!strncmp(name,"/Programs/",sizeof("/Programs/")-1)) name+=sizeof("/Programs/")-1;
     for (unsigned k=0; k<d->program_count; k++) if (!strcmp(d->programs[k].name,name))
         return launch_done(d,task_launch(d,&d->programs[k],NULL,copy,count));
@@ -5829,6 +5834,8 @@ int desk_task_launch(struct desktop *d, const char *name, const char *argument)
 {
     launch_clear(d);
     if (desk_session_busy(d) || dosmode_running(d)) return launch_done(d,-EBUSY);
+    const char *test_name=desk_test_program_name(name);
+    if (test_name) name=test_name;
     if (!strncmp(name,"/Programs/",sizeof("/Programs/")-1)) name+=sizeof("/Programs/")-1;
     if(!strcmp(name,"files") && argument && !strcmp(argument,"dialup:")) {
         for(int k=0;k<DESK_CLIENTS;k++) {

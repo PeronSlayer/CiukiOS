@@ -574,7 +574,7 @@ static int native_crash_isolation(void)
     if (made<0) { rec_emit(name,"ERROR","server=desktop reason=desktop_launch error=%d",made); native_launch_record(launch_start,"desktop_launch"); pass=false; goto cleanup; }
     server->ppid=owner->pid;
     native_reports.active=true; native_reports.server=server->pid;
-    rec_emit(name,"DATA","case=payload server=desktop path=/Programs/desktop clients=/Programs/demo");
+    rec_emit(name,"DATA","case=payload server=desktop path=/Programs/desktop clients=/System/tests/demo");
     uint32_t server_pid=server->pid,server_cr3=server->memory->as.pd_phys,server_pgid=server->pgid;
     uint64_t deadline=g_ticks+10000;
     while (native_live(server) && !native_reports.survivor_stage && g_ticks<deadline) task_sleep_ms(1);
@@ -1519,7 +1519,7 @@ int probe_f2_libc_smoke(void)
     if (setup) { rec_emit(name, "END", "status=FAIL reason=write_gate"); return 1; }
     const char *argv[] = { "libc_smoke", 0 };
     struct process *app = 0;
-    int result = supervisor_spawn("/Programs/libc_smoke", argv, 0, false, &app);
+    int result = supervisor_spawn("/System/tests/libc_smoke", argv, 0, false, &app);
     if (result < 0) {
         rec_emit(name, "ERROR", "status=not_run reason=%s error=%d",
                  result == -ENOENT ? "missing_payload" : "application_setup", result);

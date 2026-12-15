@@ -40,7 +40,7 @@ the installed SDK and license hashes before building and verifies the untouched
 upstream files afterwards. Unchanged inputs and matching output hashes reuse
 the build; a digest mismatch is rejected before replacing existing outputs.
 
-The image contains `/Programs/lua`, `/Programs/hello`, `/Programs/libc_smoke`, the complete
+The image contains `/Programs/lua`, the hidden `/System/tests/libc_smoke`, the complete
 `/system/tests/lua-5.4.8-tests/` directory (including `libs/P1/`), and the
 separate `/system/tests/ciuki-f2.lua`. `/tmp` and `/Documents` are initially empty.
 Kernel, boot options and license files also appear in the payload inventory.

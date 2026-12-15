@@ -636,7 +636,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
         areatest_spawns++; areatest_argc=0;
         for (unsigned i=0;argv[i] && i<8;i++) { snprintf(areatest_argv[i],sizeof(areatest_argv[i]),"%s",argv[i]); areatest_argc++; }
     }
-    else assert(!strcmp(path,"/Programs/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
+    else assert(!strcmp(path,"/System/tests/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     if (fail_spawn) { errno=fail_spawn==1 ? ENOEXEC : fail_spawn; return -1; }
     if (timing_model) {
         launch_timing.spawn_us=model_us; launch_timing.bytes=model_elf_bytes;
@@ -1048,7 +1048,7 @@ __attribute__((noinline)) static void test_tasks_scenario(void)
     d.children[2].pid=302; assert(request(&d,0,300,DESK_END_TASK,0,302,0)==0 && terminated_pid==302 && terminated_signal==SIGTERM);
     assert(d.children[2].term_sent);
     /* "/Programs/" names resolve to the same admitted program list. */
-    int again=request(&d,0,300,DESK_LAUNCH,0,0,"/Programs/demo"); assert(again==302 || again==303);
+    int again=request(&d,0,300,DESK_LAUNCH,0,0,"/System/tests/demo"); assert(again==302 || again==303);
     for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].channel>=0 || d.clients[i].internal) desk_drop_client(&d,i);
     gate_keys=0; d.tasks_test=0;
     fake_reset();
@@ -1487,7 +1487,7 @@ __attribute__((noinline)) static void test_menu_icons(void)
 {
     static struct desktop d;
     uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
-    static const char *const bin[]={"calc","charmap","ciukide","ciuknote","clock","control","demo","dosbox","files","hello","help",
+    static const char *const bin[]={"calc","charmap","ciukide","ciuknote","clock","control","demo","dosbox","files","help",
                                     "libc_smoke","lua","mixer","netsurf","tasks","tcc","viewer","newtool","sectest"};
     fake_reset(); desk_init(&d,&fake_ops,1024,768); desk_shell_enable(&d);
     for (unsigned i=0;i<sizeof(bin)/sizeof(bin[0]);i++) desk_program_add(&d,bin[i],elf,sizeof(elf));
@@ -1508,7 +1508,7 @@ __attribute__((noinline)) static void test_menu_icons(void)
                 !(x->action==SH_ACT_SUBMENU && y->action==SH_ACT_SUBMENU && !strcmp(x->icon,"folder"))) assert(strcmp(x->icon,y->icon));
         }
         if (kinds[k]==SH_MENU_DEVELOPER) {   /* only programs outside Programs and Accessories */
-            assert(m->count==5 && item_at(m,"Hello")>=0 && item_at(m,"libc smoke test")>=0 && item_at(m,"newtool")>=0 &&
+            assert(m->count==3 && item_at(m,"Ciuki Demo")<0 && item_at(m,"libc smoke test")<0 && item_at(m,"newtool")>=0 &&
                    item_at(m,"CiukIDE")>=0 && item_at(m,"Tiny C Compiler")>=0);
             assert(item_at(m,"Calculator")<0 && item_at(m,"CiukNote")<0);
         }
@@ -1707,7 +1707,7 @@ __attribute__((noinline)) static void test_music_mixer(void)
     assert(queued(&d,0,DESK_TASK_RESULT,reply)==1 && !reply[0].result && music_mixer_calls==1);
     d.power.state=DESK_POWER_CLOSING; drain(&d,0); v2(&d,0,(uint32_t)pid,&m);
     assert(queued(&d,0,DESK_TASK_RESULT,reply)==1 && reply[0].result==-EBUSY && music_mixer_calls==1);
-    d.power.state=DESK_POWER_IDLE; program=(struct desk_program){"demo","/Programs/demo"};
+    d.power.state=DESK_POWER_IDLE; program=(struct desk_program){"demo","/System/tests/demo"};
     pid=launch_program(&d,&program); assert(pid>0 && !d.clients[1].mixer);
     window(&d,1,(uint32_t)pid,61,"Music Player"); /* a forged title grants no mixer rights */
     drain(&d,1); v2(&d,1,(uint32_t)pid,&m);
@@ -1938,11 +1938,11 @@ __attribute__((noinline)) static void test_network_service(void)
 static void test_g9_run(void)
 {
     static struct desktop d; desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    /* fx-areafix1: Hello is a console program; Run starts it in the Terminal. */
-    d.programs[0]=(struct desk_program){"hello","/Programs/hello"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};
+    /* fx-areafix1: Tiny C Compiler is a console program; Run starts it in the Terminal. */
+    d.programs[0]=(struct desk_program){"tcc","/Programs/tcc"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};
     d.program_count=2; d.launch=launch_program;
-    assert(!setenv("CIUKIRUN","C:\\PROGRAMS\\HELLO",1));
-    char env_command[]="%ciukirun%"; assert(run_command(&d,env_command)>0 && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=hello"));   /* fx-areafix-life2: Hello keeps its window */
+    assert(!setenv("CIUKIRUN","C:\\PROGRAMS\\TCC",1));
+    char env_command[]="%ciukirun%"; assert(run_command(&d,env_command)>0 && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=tcc"));   /* fx-areafix-life2: Tiny C Compiler keeps its window */
     assert(d.sh.run_save_count==1 && !strcmp(d.sh.run_saves[0],env_command)); assert(!unsetenv("CIUKIRUN"));
     drop_all(&d); fake_reset();
     desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
@@ -2954,7 +2954,7 @@ int main(int argc,char **argv)
     test_picfreeze();   /* fx-picfreeze */
     static struct desktop d;
     fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    struct desk_program program={"demo","/Programs/demo"};
+    struct desk_program program={"demo","/System/tests/demo"};
     static struct launch_job regional_job;
     reg_defaults(&d.sh.cfg.regional,1);
     assert(!launch_prepare(&d,&program,&regional_job) && !strcmp(regional_job.env[0],"LANG=it_IT"));
@@ -2966,14 +2966,18 @@ int main(int argc,char **argv)
     assert(launch_failed(&long_program,EIO,"channel-inherit")==-1 && errno==EIO);
     assert(strlen(launch_record)<=240 && strstr(launch_record,"... operation=channel-inherit"));
     fail_mapping=1; assert(launch_program(&d,&program)==-1 && errno==EBADF && !fake_live());
-    assert(!strcmp(launch_record,"[launch] name=demo error=9 path=/Programs/demo operation=channel-inherit"));
+    assert(!strcmp(launch_record,"[launch] name=demo error=9 path=/System/tests/demo operation=channel-inherit"));
     fail_mapping=0; fail_spawn=1;
     assert(launch_program(&d,&program)==-1 && errno==ENOEXEC && !fake_live());
-    assert(!strcmp(launch_record,"[launch] name=demo error=8 path=/Programs/demo operation=spawn"));
+    assert(!strcmp(launch_record,"[launch] name=demo error=8 path=/System/tests/demo operation=spawn"));
     fail_spawn=0;
     d.shell_test=1; d.mouse_x=DESK_START_X+DESK_START_W/2; d.mouse_y=DESK_START_Y+DESK_START_H/2;   /* the Ciuki button in the top bar */
     assert(desk_shell_click(&d) && d.menu_open && d.shell_stage==1);
-    int pid=launch_program(&d,&program);
+    desk_menu_close(&d);
+    d.programs[0]=program; d.program_count=1; d.launch=launch_program;
+    char run_demo[]="demo";
+    int pid=run_command(&d,run_demo);
+    assert(d.shell_stage==2 && d.shell_pid==(uint32_t)pid);
     assert(pid==100 && d.clients[0].pid==100 && d.children[0].pid==100 && fake_live()==1);
     assert(!strcmp(d.clients[0].application,"demo"));
     d.shell_pid=(unsigned)pid; d.shell_stage=2;
@@ -3066,10 +3070,10 @@ int main(int argc,char **argv)
     puts("PASS production launcher: explicit channel-only inheritance/group, CLOEXEC/spawn rollback, PID binding, menu/drag/close/reap evidence, capacity, Files launch/checkpoints");
     /* The Run dialog strips the complete Programs prefix before menu lookup. */
     desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    d.programs[0]=hello; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};   /* fx-areafix1: Hello opens in the Terminal */
+    d.programs[0]=(struct desk_program){"tcc","/Programs/tcc"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};   /* fx-areafix1: Hello opens in the Terminal */
     d.program_count=2; d.launch=launch_program;
-    char command[]="/Programs/hello";
-    assert(run_command(&d,command)>0 && !strcmp(areatest_argv[0],"terminal") && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=hello"));
+    char command[]="/Programs/tcc";
+    assert(run_command(&d,command)>0 && !strcmp(areatest_argv[0],"terminal") && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=tcc"));
     drop_all(&d); fake_reset();
     {
         int saved_errno=errno;

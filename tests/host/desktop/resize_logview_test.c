@@ -32,7 +32,7 @@ int main(int argc, char **argv)
         length += (size_t)snprintf(boot + length, 120, "[%5u.%03u] %s\r\n", line / 8, line * 37 % 1000, events[line % 7]);
     put(root, "/system/logs/BOOT.LOG", boot, length);
     put(root, "/SYSTEM/SETUP.LOG", "Setup started\nCopying files\nSetup done\n", 40);
-    static const char crash1[] = "CiukiOS crash sequence=5\nExecutable: /Programs/demo\nPID: 7 TID: 9\nNative fault\nPage fault: write of unmapped address 00000010\n";
+    static const char crash1[] = "CiukiOS crash sequence=5\nExecutable: /System/tests/demo\nPID: 7 TID: 9\nNative fault\nPage fault: write of unmapped address 00000010\n";
     static const char crash2[] = "CiukiOS crash sequence=4\nExecutable: C:\\GAMES\\QUAKE.EXE\nPID: 12 TID: 14\nWin32 exception C0000005\n";
     put(root, "/system/logs/CRASH0.TXT", crash1, sizeof(crash1) - 1);
     put(root, "/WINDOWS/CRASH/CRASH0.TXT", crash2, sizeof(crash2) - 1);

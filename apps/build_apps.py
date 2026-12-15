@@ -26,11 +26,17 @@ def validate_payloads():
     checker = lua.checker()
     files = {"/System/Win32/shell-launch": {"source": "build/apps/desktop/shell-launch",
              "sha256": desktop["files"]["shell-launch"], "elf": desktop["elf"]["shell-launch"]}}
-    for name in ("desktop", "demo", "gfxdemo", "dosbox", "files", "tasks", "ciuknote", "ciukide", "paint", "terminal", "hwreport", "resmeter", "schedtask", "sysinfo", "sysmon", "sectest", "netshare"):
+    for name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "paint", "terminal", "hwreport", "resmeter", "schedtask", "sysinfo", "sysmon", "netshare"):
         files["/Programs/" + name] = {"source": "build/apps/desktop/" + name,
                                "sha256": desktop["files"][name], "elf": desktop["elf"][name]}
-    for name, source in (("lua", "build/apps/lua/lua"), ("hello", "build/tools/ciuki-sdk/tests/hello.elf"),
-                         ("libc_smoke", "build/tools/ciuki-sdk/tests/libc_smoke.elf")):
+    for name in ("demo", "sectest"):
+        files["/System/tests/" + name] = {"source": "build/apps/desktop/" + name,
+            "sha256": desktop["files"][name], "elf": desktop["elf"][name]}
+    source = "build/tools/ciuki-sdk/tests/libc_smoke.elf"
+    path = ROOT / source
+    files["/System/tests/libc_smoke"] = {"source": source,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "elf": checker.inspect(path)}
+    for name, source in (("lua", "build/apps/lua/lua"),):
         path = ROOT / source
         files["/Programs/" + name] = {"source": source, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                                "elf": checker.inspect(path)}

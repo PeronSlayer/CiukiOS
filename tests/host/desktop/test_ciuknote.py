@@ -228,7 +228,7 @@ class CiuknoteTests(unittest.TestCase):
         # Disk Management belongs to the existing System Tools group, so it adds no Programs row.
         # areatest (fx-area-selftest, 04c07c1ae) is installed but hidden in shell.c: it adds no Programs row, and as
         # a program outside the known groups it would only count toward Developer, which other programs already show.
-        expected = ["areatest", "briefcase", "calc", "charmap", "ciukide", "ciuknote", "clipbrd", "clock", "control", "dcc", "demo", "diskmaint", "diskmgmt", "dosbox", "files", "freecell", "gfxdemo", "hearts", "hello", "help", "hwreport", "libc_smoke", "logview", "lua", "mail", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "sectest", "serial", "solitaire", "sysinfo", "sysmon", "tasks", "tcc", "telnet", "terminal", "update", "viewer", "welcome", "wordpad"]
+        expected = ["areatest", "briefcase", "calc", "charmap", "ciukide", "ciuknote", "clipbrd", "clock", "control", "dcc", "diskmaint", "diskmgmt", "dosbox", "files", "freecell", "hearts", "help", "hwreport", "logview", "lua", "mail", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "tasks", "tcc", "telnet", "terminal", "update", "viewer", "welcome", "wordpad"]
         self.assertEqual(programs, expected,
                          "the image's /Programs changed: check the Programs submenu rows of the desktop cases")
         menu = load("note_shell_menu", ROOT / "tests/host/desktop/shell_menu.py")

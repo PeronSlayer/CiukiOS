@@ -613,7 +613,7 @@ class ImagePayloadTests(unittest.TestCase):
                          image.TEST_PATH + "/libs/P1"}.issubset(directories))
         self.assertEqual(metadata["lua"]["archives"],
                          json.loads((ROOT / "config/sdk-pins.json").read_text())["lua"])
-        for name in ("/Programs/lua", "/Programs/hello", "/Programs/libc_smoke", "/system/tests/ciuki-f2.lua"):
+        for name in ("/Programs/lua", "/System/tests/libc_smoke", "/system/tests/ciuki-f2.lua"):
             self.assertIn(name, sources)
         self.assertIn(image.TEST_PATH + "/ciuki-f2.lua", sources)
         self.assertIn("/system/tests/app-gate.meta", sources)

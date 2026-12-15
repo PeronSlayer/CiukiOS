@@ -6,6 +6,7 @@
 #include <signal.h>
 #include <fcntl.h>
 #include "terminal.h"
+#include "../desktop/test_program.h"
 #include "../desktop/protocol.h"   /* fx-bc-dospipe: DOS_PIPE limits */
 #include <ciuki/spawn.h>
 #include <ciuki/proc.h>
@@ -109,7 +110,9 @@ int term_run_command(struct terminal *t,int n,char **a)
     if (interactive && !t->host.pump) return -ENOSYS;
     char path[FM_PATH]; int e=0;
     if (!strpbrk(a[0],"/\\:")) {
-        int len=snprintf(path,sizeof(path),"/Programs/%s",a[0]);
+        const char *test_path=desk_test_program_path(a[0]);
+        int len=test_path ? snprintf(path,sizeof(path),"%s",test_path) :
+                           snprintf(path,sizeof(path),"/Programs/%s",a[0]);
         if (len<0 || (size_t)len>=sizeof(path)) return -ENAMETOOLONG;
     } else if ((e=term_path(t,a[0],path))) return e;
     enum term_image kind=image_kind(t,path);

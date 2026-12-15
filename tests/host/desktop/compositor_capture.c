@@ -134,7 +134,7 @@ int main(int argc,char **argv)
     const char *mode=argv[3];
     if (!strcmp(mode,"shell")) {
         desk_shell_enable(d);
-        strcpy(d->programs[0].name,"demo"); strcpy(d->programs[0].path,"/Programs/demo");
+        strcpy(d->programs[0].name,"demo"); strcpy(d->programs[0].path,"/System/tests/demo");
         d->program_count=1; d->menu_open=1;
     } else if (!strcmp(mode,"about")) {
         desk_shell_enable(d); strcpy(d->build_identity,"f2-30-host-preview"); desk_about(d); about_fixture(d,0);

@@ -1,3 +1,4 @@
+#include "test_program.h"
 /* SPDX-License-Identifier: MIT */
 #include "fake.h"
 #include "../../../apps/libdeskui/deskui.h"
@@ -1141,13 +1142,17 @@ static void test_media_shell(void)
 }
 static void test_graphics_menu(void)
 {
-    setup(1024,768); strcpy(d.programs[0].name,"gfxdemo"); d.program_count=1; desk_shell_enable(&d);
-    assert(desk_program_graphical("gfxdemo"));
-    assert(!strcmp(desk_program_category("gfxdemo"),"accessories"));
-    assert(!strcmp(desk_program_icon_name("gfxdemo"),"tango-graphics-demo"));   /* fx-iconaudit: not the display device icon */
-    desk_menu_open(&d,SH_MENU_ACCESSORIES,4,32); int graphics=0;
-    for (int i=0;i<d.sh.menus[0].count;i++) graphics+=!strcmp(d.sh.menus[0].items[i].label,"Graphics Demo");
-    assert(graphics==1); cleanup(); puts("PASS Graphics Demo in Accessories");
+    setup(1024,768); strcpy(d.programs[0].name,"calc"); d.program_count=1; desk_shell_enable(&d);
+    assert(desk_program_graphical("calc") && !desk_program_graphical("gfxdemo"));
+    assert(!strcmp(desk_program_category("calc"),"accessories"));
+    assert(!strcmp(desk_program_icon_name("calc"),"accessories-calculator"));
+    desk_menu_open(&d,SH_MENU_ACCESSORIES,4,32); int graphics=0,calculator=0;
+    for (int i=0;i<d.sh.menus[0].count;i++) {
+        graphics+=!strcmp(d.sh.menus[0].items[i].label,"Graphics Demo");
+        calculator+=!strcmp(d.sh.menus[0].items[i].label,"Calculator");
+    }
+    assert(!graphics && calculator==1);
+    cleanup(); puts("PASS Accessories keeps Calculator without the removed Graphics Demo");
 }
 static unsigned graphics_samples;
 static int graphics_snapshot(int display,uint32_t generation,struct ciuki_accel_info *out)
@@ -1287,7 +1292,10 @@ static void test_menu(void)
     uint8_t elf[52]={0}; memcpy(elf,"\177ELF\1\1\1",7);
     elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
     assert(desk_program_add(&d,"lua",elf,sizeof(elf)));
-    assert(desk_program_add(&d,"demo",elf,sizeof(elf)) && !strcmp(d.programs[0].path,"/Programs/demo"));
+    assert(desk_program_add(&d,"demo",elf,sizeof(elf)) && !strcmp(d.programs[0].path,"/System/tests/demo"));
+    assert(!strcmp(desk_test_program_path("SECTEST"),"/System/tests/sectest"));
+    assert(!strcmp(desk_test_program_name("/SYSTEM/TESTS/SECTEST"),"sectest"));
+    assert(!desk_test_program_name("/Programs/sectest"));
     assert(!desk_program_add(&d,"demo",elf,sizeof(elf)));
     char longest[64]; memset(longest,'z',sizeof(longest)-1); longest[sizeof(longest)-1]=0;
     assert(desk_program_add(&d,longest,elf,sizeof(elf)));

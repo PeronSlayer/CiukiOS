@@ -1,4 +1,4 @@
-/* sec-user-06: /Programs/sectest, the native binding of sectest_model.h.
+/* sec-user-06: /System/tests/sectest, the native binding of sectest_model.h.
  * Usage (from Start > Run, as the account under test):
  *   sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--check=NAME]...
  *   sectest saver

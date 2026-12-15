@@ -78,7 +78,7 @@ def fake_kernel():
 PAYLOAD = {
     "/system/VMM.ELF": fake_kernel(),
     "/system/BOOT.CFG": b"safe=0 serial=1\n",
-    "/Programs/hello": bytes((i * 7 + 3) & 255 for i in range(70000)),
+    "/Programs/tcc": bytes((i * 7 + 3) & 255 for i in range(70000)),
     "/Programs/netsurf": b"netsurf placeholder\n" * 100,
     "/Programs/hwreport": b"\x7fELF placeholder hwreport program for the host fixture\n",
     "/System/Win32/kernel32.dll": bytes(range(256)) * 20,
@@ -503,7 +503,7 @@ class EligibilityTests(unittest.TestCase):
         elf.write_bytes(b"\x7fELF fixture\n")
         text = target / "text"
         text.write_bytes(b"not an elf\n")
-        both = {"/Programs/setup": elf, "/Programs/hwreport": elf, "/Programs/hello": text}
+        both = {"/Programs/setup": elf, "/Programs/hwreport": elf, "/Programs/tcc": text}
         cd.check_setup_programs(both)
         cd.check_setup_programs({"/PROGRAMS/SETUP": elf, "/programs/HWREPORT": elf})   # FAT case-insensitive
         with self.assertRaisesRegex(ValueError, "Setup CD payload lacks /Programs/hwreport"):

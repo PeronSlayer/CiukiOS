@@ -37,7 +37,7 @@ ATTEMPT_STORE_SECTORS = 2
 MODULES_DIR = "/system/Modules"
 # G14 System File Checker baseline (docs/design/startup-recovery.md 2.6):
 # system payloads only; mutable and regenerated data stays out.
-SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fatresz", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
+SFC_INCLUDE = ("/system/tests/demo", "/system/tests/libc_smoke", "/system/tests/sectest", "/programs/", "/system/vmm.elf", "/system/fatresz", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
                "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
                "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe", "/windows/dialer.exe",
                "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
@@ -648,8 +648,7 @@ def desktop_payloads():
     spec.loader.exec_module(desktop_build)
     desktop = desktop_build.validate_payloads()
     sources = {"/System/Win32/shell-launch": DESKTOP / "shell-launch",
-               "/Programs/desktop": DESKTOP / "desktop", "/Programs/demo": DESKTOP / "demo", "/Programs/dosbox": DESKTOP / "dosbox",
-               "/Programs/gfxdemo": DESKTOP / "gfxdemo",
+               "/Programs/desktop": DESKTOP / "desktop", "/System/tests/demo": DESKTOP / "demo", "/Programs/dosbox": DESKTOP / "dosbox",
                "/Programs/files": DESKTOP / "files", "/Programs/tasks": DESKTOP / "tasks", "/Programs/ciuknote": DESKTOP / "ciuknote",
                "/Programs/regedit": DESKTOP / "regedit",
                "/Programs/hwreport": DESKTOP / "hwreport",
@@ -659,7 +658,7 @@ def desktop_payloads():
                "/Programs/diskmgmt": DESKTOP / "diskmgmt",
                "/System/fatresz": DESKTOP / "fatresz",
                "/Programs/sysinfo": DESKTOP / "sysinfo", "/Programs/sysmon": DESKTOP / "sysmon",
-               "/Programs/sectest": DESKTOP / "sectest",   # sec-user-06: runtime security probe
+               "/System/tests/sectest": DESKTOP / "sectest",   # sec-user-06: runtime security probe
                "/Programs/areatest": DESKTOP / "areatest",   # fx-area-selftest: trial self-test driver
                "/WINDOWS/COMMAND/cmd": DESKTOP / "cmd",   # fx-sshcmd: the command interpreter without a window (the SSH session's prompt)
                "/WINDOWS/COMMAND/ciuki-update": DESKTOP / "ciuki-update",   # fx-ota: CiukiOS Update command (Win98 model: command tools in C:\\WINDOWS\\COMMAND, not on the Start menu)
@@ -785,8 +784,7 @@ def application_payloads(stage=None):
     require(lua_build.current_build(expected), "missing/stale Lua payloads; run make lua")
     inspect = lua_build.checker().inspect
     sources = {"/Programs/lua": LUA / "lua",
-               "/Programs/hello": SDK / "tests/hello.elf",
-               "/Programs/libc_smoke": SDK / "tests/libc_smoke.elf",
+               "/System/tests/libc_smoke": SDK / "tests/libc_smoke.elf",
                "/system/tests/ciuki-f2.lua": LUA / "ciuki-f2.lua",
                f"{TEST_PATH}/ciuki-f2.lua": LUA / "ciuki-f2.lua",
                "/system/licenses/lua-5.4.8.txt": LUA / "LUA-LICENSE.txt",
