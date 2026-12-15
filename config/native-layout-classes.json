@@ -20081,7 +20081,6 @@
          ["464e0145745c514200e16c2c7931ff63d4fa053830f022e8498d8bdb09582c72", [71]],
          ["08604460a4b5452a525411aec76f20c3cb266e997110ff463cc33bfcbc250560", [100]],
          ["18c10e365c80ebf9c64985509de3fc9f0eaaf7514a71325c5405af8f81e7ec2f", [231]],
-         ["7be499340f54b7076f671ab86cdcc0aa4917d996a487423d3ced9cbef61c6f7c", [38]],
          ["d167e5207b2b0b018368c11fb315536ace11df3263a98d38de16add8988918ea", [307]],
          ["f539883baa8427bea9af654503ed6ad51a9533a4361d9a5489c52386f779a1d5", [306]]
        ]},
@@ -20111,7 +20110,6 @@
          ["5b82f67321447b87c31bb194dfd008d08a07508508c94a91d2a8ed41fc0b6139", [164]],
          ["b3383cc1fd29786c4cdbc3c9114c5e523ea2e3d590f02dda9b4fc9c5b5a3d30c", [153]],
          ["b12ef4c2cadaee754791b159519814ce248358d27971a74f8ec57c11bba810ff", [129]],
-         ["0d66ff18f2c0ea4d5492defc85a4b372100b1ebc146c30213438246111d58ee4", [113]],
          ["00adad1ade95ba79681d17a318ceda89bc53fe1935f954feb567259c71b2b43d", [97]],
          ["1fc0c07262cd21748eb156d61bd27f3799a93a06b9a95ca70b486e0496c53d73", [73]],
          ["75cf80ddf4eed28c70e4cb621aa7bb17deb5cd99495ffc0c8b9ee8006d48d1eb", [69]],
@@ -20198,7 +20196,27 @@
             ]
           ]
         ]
-      }
+      },
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/release tooling, pinned source prerequisites, and CD names describe build inputs, artifacts, or installed media paths; they do not resolve user data or claim migration ownership.", "hits": [
+         ["0803af0e7f42fc0e765d84fcb3cadc9075233a0498ad0c58545b9dc67707453f", [151]],
+         ["1019d12b8463fc2e3eb5644671c3923b783f59913089aa037d15c29c5329d157", [208]],
+         ["14d87b05e9cfbd3a2606ad4f1f0756de7cc703ad05577b8985375f29ece16770", [150]],
+         ["27fa73abf88469117f40efafb5668ed70cceca9fb0cbcaeca95858829c04288c", [154]],
+         ["3cb86faeeda27e11f92e6e781b4ecf44b740e81f4819a4e3cdbf8cced04c8d9a", [147]],
+         ["5549a8c72ab096f591fc01283b168cb0a3781927cea915b1e7d911e891ac01c8", [149]],
+         ["5be76da83bcca220f3bb14f61140300e3bafc3663772e0f4ac2b06f422e28252", [144]],
+         ["683045466b98793fba7fe5d8657168ed2f219ac36bcc1cfcd0af2b91b84c3f9b", [148]],
+         ["6d76c5bcd4635140f7d37e693f12f4908b9f337800c71829b97b4d07f1e96b57", [143]],
+         ["720febbdeb6f39866a23cd3de71e89ac482634721146c952879cff6022ad7bd9", [145]],
+         ["7ae5bea20769a33964475baf0d62cfc45f440e1cf426938c6f511a8823c6ebc6", [153]],
+         ["b8238ce70b73c3fd1c1685ba8b475f86f0d17b1656a208fa81e6c2009d8dd471", [152]],
+         ["b902b4b264289d7bbc8e1512f099a71e4697b4a9f8466fa9eadbb299f251d1d2", [146]],
+         ["d7a7422e1fed531fc67b439774ba28da9cd7448a29fe57c051dd9a188535226f", [141]],
+         ["e62447c366309bf93b7524e01cd95903dbb1dc20e542f27420e1b26eeccacd38", [142]],
+         ["ede29b9e6a35a97def4613ec0cce78acb6c7b38c0ac2a55d62d35dbcbcf1a565", [160]],
+         ["f1810b0e623aba3a5f461cc9205a7d24cbb82f90c8121a58645ca0cdbe56b226", [239]]
+       ]}
     ],
     "config/dos-titles.json": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -21244,7 +21262,6 @@
          ["5c441d89332e3a9229ff1cde694728388b93299dc2849d06a7a36d24a5f6484e", [701]],
          ["88ef0a79454ece3ba702f4a014cb453d3e5a9222e745efcd06a38065586d0128", [157]],
          ["9b74adbb623889aa01d35b867fc95604031f95886f08e8cf6f451828a659f4d9", [108]],
-         ["c501567f4fa5ff8d7798f772ba7f7ebe2e8d17bbbbc12a5bb5e8e1ff6bbd67a1", [1147]],
          ["d95928b9be08119490ce567420069736d2250f5e871115a2152bdba3500d8edc", [699]]
        ]},
       {"action": "move", "folders": ["WIN16"],
@@ -22466,6 +22483,11 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["965f9109dded1d72b41a2f2d3661aac5273d80f5c4bbf1517ce54b6e2595cd69", [1]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/release tooling, pinned source prerequisites, and CD names describe build inputs, artifacts, or installed media paths; they do not resolve user data or claim migration ownership.", "hits": [
+         ["0ecbeaad9e560b2c2ed466a121386d82012e286dd844b856fb3a9ce3672aba04", [106]],
+         ["7b55a191784b469d944c4399fecaf3fb39bfe4508b62fde6e215e9e73a5362c0", [100]]
        ]}
     ],
     "scripts/run_f0.sh": [
@@ -43361,6 +43383,76 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["b6e3b24855f0dda773aceb8f64fe2d72f6247342da590c140cfe8b005ec7425e", [11]]
+       ]}
+    ],
+    "scripts/rebuild_openwatcom_runtime.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/release tooling, pinned source prerequisites, and CD names describe build inputs, artifacts, or installed media paths; they do not resolve user data or claim migration ownership.", "hits": [
+         ["31bedb9cc99d0661bb929d9873f5671fab48a20ccac66688c0c713aa76d8d5be", [75]],
+         ["895b84b126f433aa17f9c21ad69111b251d1088ba8aa90b636c132f1f0d35c34", [131]],
+         ["ec48728b7c705de056f2a5fd37a3e1212abea5138aa508e8e4c38b0bb4cc4255", [133]],
+         ["f34b6defa23d16252da3c1d339819acbb06e67f229e9e12513a2f901a67e5af6", [136]],
+         ["f8bc174d9dcb23b45e538288e503a743beba72cbe0a19ac87269efa3b229f4f2", [135]]
+       ]}
+    ],
+    "scripts/release_rebuild_check.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/release tooling, pinned source prerequisites, and CD names describe build inputs, artifacts, or installed media paths; they do not resolve user data or claim migration ownership.", "hits": [
+         ["0eca99e86e0595064a9ddb5bea5063bd7cd0950351ed6f7b261d86ff28c09ab2", [380]],
+         ["11fd0e8ea9dbcc432f6bd509ec50e454b93e40a6b8d51e876d1bf5eee6bec056", [266]],
+         ["27610c0c24964dbf4d53e7ab3b927073505f4fb50fc121177969d3d8b0e6d364", [242]],
+         ["288a0f66d31f7287e7060866c0c5f3734652518e45f5e5af02988b30a2eb7b11", [144]],
+         ["3c859254865921141088620a9de86ee78b3e62309f3a1594857fcda2c4bb838d", [33]],
+         ["41f2b89969ed7813a067c0ddd734da9e503b0af1360e20478708d9365613abef", [142]],
+         ["4f1f923d7c3547968b686b432440dac578a53e54a17e951f44dcec36b9c1061d", [56]],
+         ["54ed58073edc2443b386be40226f8ab6033ff13fe4ae243f7dd0c4b79b686f4f", [52]],
+         ["66762029b4ec01365a3b6e908b5f81fa4f7a8b553aef52332ff63eef263c2b2c", [414]],
+         ["7c8fd3e7f40c40890b3aabfa82e7bf0e9811e567618ec263b8aad3374d8cbd0c", [29]],
+         ["9c45d9e70a7bc7801b89887837286e24be7acd7faba3845a3abe063332eb6f1a", [359]],
+         ["9ce0388d8e2f53a219a7c9495ad9c7aebfc31013df65dd844488346e2192b7c7", [442]],
+         ["b0d49900b4477084fa85ad2bfb498affaea450b18df8d581272681c1e0b5b52a", [333]],
+         ["bb1d6c6bc3d79f196b34f761b8ae085c72cbc9da8450deb519ee78a1e99b9107", [376]],
+         ["def098a7896311a9f58b2f446f3285a855dee74b192492c7d42e15357a7dafe2", [457]],
+         ["e3bb41f0ff47de709137b5ea4bcb35f5a2126230d129f710a62fd0d160b5b23b", [345]],
+         ["e88abd01a883327971da8bfeb61bb91391475c8b82a7fb655e05b3026a7f027c", [236]],
+         ["f4dd5fb18a491a503444339a806f7ad9749afd64ef05af98bbb9a62916fe9561", [278]],
+         ["f8a6f810c723dd696bb49b0d18e1679233c7e0db0cee31f65ec1a12af68530fb", [155]],
+         ["fff1b0e820f09ee4de2930b846883df3db0b74acdd8f527cdf4114ea69b3f3af", [153]]
+       ]}
+    ],
+    "scripts/toolchain_prerequisites.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/release tooling, pinned source prerequisites, and CD names describe build inputs, artifacts, or installed media paths; they do not resolve user data or claim migration ownership.", "hits": [
+         ["06b6a5f21d2b7f71ec581c4b577445a3f3ffaa0794dfdbd08613d3d322e7bd9c", [36]],
+         ["c71c7a280d4afdc78bd93cce5d22515382ad853f52f312689e9269b5325a5ba9", [119]]
+       ]}
+    ],
+    "config/game-prerequisites.json": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/release tooling, pinned source prerequisites, and CD names describe build inputs, artifacts, or installed media paths; they do not resolve user data or claim migration ownership.", "hits": [
+         ["09be9a99f74d8e30318994ad9e2649f50ead8e61d0403b6a93ad56c21a7b4b8f", [20]],
+         ["1370d32c25f98bbc3045d379cbbd108a1f1cf634caa5a7be68cc1f3ac341e09d", [6]],
+         ["2710c86e081c4daf1adb0556d40b51c4e700a2ad3fc4d13947334b1c27742373", [28]],
+         ["6656423bced1740e51128f5e8431db7dab9bc1bbedbb4913d029a2fdd06aa204", [13]],
+         ["a0881040efa35a964ed67dee0984e99cc5b76bcaaf57fd5231f1ba9d52b4ab81", [34]],
+         ["b613e7258cf418111bd3b50abe8fd2b84b4c19a342f37402448a4e51a916ead2", [27]]
+       ]}
+    ],
+    "config/openwatcom-v2.json": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/release tooling, pinned source prerequisites, and CD names describe build inputs, artifacts, or installed media paths; they do not resolve user data or claim migration ownership.", "hits": [
+         ["536569b59990fe8512335238841430a5dd741114b02f880d270e9aaa48e8abea", [2050]],
+         ["859e77834ccca5558ae09f8beaca781e2601cc32513c7f14460b14580645da48", [2006]],
+         ["afdbbe3e4baade4dc21c9f579afbd7d1a5cc9eb12e11ad921ab7efd01039d4ed", [50]],
+         ["b39684a19828ba2b9464d32c412d5b22f2e233d36e60df1ee270084f68e23d1b", [3094]],
+         ["bfb2f3ba74f337f65d2995aabf69a56768e85852ee0d4260c627b4f7fcfe85fc", [22]],
+         ["d5141e59a73a554418e439c187c060103dcd33e5f3044ccf94509b4a43367d29", [2046]]
+       ]}
+    ],
+    "config/toolchain-prerequisites.json": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Host build/release tooling, pinned source prerequisites, and CD names describe build inputs, artifacts, or installed media paths; they do not resolve user data or claim migration ownership.", "hits": [
+         ["f5dedac7d2b5623223d36a721be37b00f859219432310c12bcbbf15dcfd80da1", [46]]
        ]}
     ]
   }
