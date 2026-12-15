@@ -24,6 +24,7 @@
       "blank_disk_bytes": 4294967296,
       "timeout": 900,
       "variant": "sata-cd",
+      "drain_policy": "no-destination-publication",
       "expected": {"evidence_kind": "setup-install"}
     },
     {

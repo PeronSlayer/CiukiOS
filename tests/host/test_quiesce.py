@@ -170,6 +170,33 @@ class DrainTests(unittest.TestCase):
             self.assertTrue(d.ready(1001.5))
         self.assertFalse(d.active)
 
+    def test_refusal_proves_no_publication_without_a_writer_or_shutdown(self):
+        d = quiesce.Drain({'kind': 'setup-install', 'drain_policy': quiesce.NO_DESTINATION})
+        self.assertTrue(d.needed)  # collect serial even though no drain is owed
+        d.observe('[setup] media missing', 1)
+        self.assertTrue(d.ready(2))
+        self.assertEqual(d.summary()['status'], 'no_destination_publication')
+        self.assertEqual(d.records, 0)
+        self.assertFalse(d.active)
+
+    def test_refusal_rejects_any_publication_attempt_even_across_a_reset(self):
+        for line in ('[disk] publish disk=4 pid=9 drive=E reasons=0x0 clusters=123',
+                     '[disk] publish disk=0 pid=9 result=-5 reason=writer'):
+            d = quiesce.Drain({'kind': 'setup-install', 'drain_policy': quiesce.NO_DESTINATION})
+            d.observe(line, 1)
+            d.observe('L:CPU signature=1', 2)
+            d.observe(STOPPED % (1, 0, 1000), 3)
+            with self.subTest(line=line), self.assertRaisesRegex(EvidenceError, 'published a destination'):
+                d.ready(4, [{'event': 'SHUTDOWN', 'data': {'reason': 'guest-shutdown'}}])
+            self.assertEqual(d.summary()['publication']['line'], 1)
+
+    def test_refusal_does_not_cache_success_over_later_publication(self):
+        d = quiesce.Drain({'kind': 'setup-install', 'drain_policy': quiesce.NO_DESTINATION})
+        self.assertTrue(d.ready(1))
+        d.observe('[disk] publish disk=4 pid=9 drive=E reasons=0x0 clusters=123', 2)
+        with self.assertRaises(EvidenceError):
+            d.ready(3)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -35,6 +35,11 @@ for: nothing can drain them). Cases whose guest powered itself off (QMP
 SHUTDOWN, reason guest-shutdown) already drained through Shut Down and are
 unchanged; deliberate power cuts (crash cuts, crash observation, a preboot
 crash marker, interrupted-file checks) are never quiesced.
+
+A declared media refusal has no published destination and no writer. Its
+no-destination-publication policy retains serial collection and rejects every
+[disk] publish attempt, then permits the offline unchanged-disk check without
+a writeback record. Writable installation cases cannot declare this policy.
 """
 import re
 
@@ -45,6 +50,8 @@ DRAINED = re.compile(r'^\[storage\] writeback drained seq=(?P<seq>\d+) state=(?P
                      r'errors=(?P<errors>\d+) accepted=(?P<accepted>\d+) tick_ms=(?P<tick_ms>\d+)$')
 BOOT = re.compile(r'^L:CPU signature=')
 QUIESCE_SECONDS = 30.0
+NO_DESTINATION = 'no-destination-publication'
+DESTINATION_PUBLICATION = re.compile(r'^\[disk\] publish\b')
 
 
 def consumers(case):
@@ -96,6 +103,10 @@ class Drain:
     complete, then ready() each runner turn until it returns True."""
     def __init__(self, case, host_origin=0.0):
         self.consumers = consumers(case)
+        # A media refusal has no writer: prove that no destination was ever
+        # published instead. Keep collecting serial for its offline disk check.
+        self.no_destination = case.get('drain_policy') == NO_DESTINATION
+        self.publication = None
         self.count = 0                 # serial lines seen
         self.boot = 0
         self.last_other = -1           # index of the latest line that is not a drained record
@@ -124,6 +135,8 @@ class Drain:
             self.stopped = None
         index = self.count
         self.count += 1
+        if self.no_destination and self.publication is None and DESTINATION_PUBLICATION.match(text):
+            self.publication = {'line': index + 1, 'text': text}
         self.guest_time.observe({'t': now, 'boot': self.boot, 'text': text})
         match = DRAINED.match(text)
         if not match:
@@ -153,6 +166,15 @@ class Drain:
 
     def ready(self, now, events=()):
         """True when the runner may stop QEMU; EvidenceError past the bound."""
+        if self.no_destination:
+            if self.publication is not None:
+                self.result = {'status': 'destination_publication', 'policy': NO_DESTINATION,
+                               'publication': self.publication, 'consumers': list(self.consumers)}
+                raise EvidenceError('media refusal published a destination: serial line %d: %s'
+                                    % (self.publication['line'], self.publication['text']))
+            self.result = {'status': 'no_destination_publication', 'policy': NO_DESTINATION,
+                           'consumers': list(self.consumers), 'serial_lines': self.count}
+            return True
         if self.result is not None:
             return True
         if not self.needed:

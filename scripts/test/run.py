@@ -2255,8 +2255,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     fullscreen_arms = {}
     normal_shot = directory/'screen.ppm';desktop_at = failure_at = None
     restart_performed=False;expected_resets=0
-    # fx-quiesce: a verdict read from the disk after the hard quit waits for
-    # the guest's write-behind to drain (scripts/test/quiesce.py).
+    # Disk verdicts require writeback drain, or the explicitly declared media
+    # refusal's absence of destination publication (scripts/test/quiesce.py).
     drain=quiesce.Drain(case)
     try:
         # f5-17B: pins still pending or an unregistered probe end the case as

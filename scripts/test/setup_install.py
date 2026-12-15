@@ -19,6 +19,7 @@ import acceptance as acc
 from evidence import EvidenceError
 import resources as res
 import setup_cd
+import quiesce
 
 KIND = 'setup-install'
 MATRIX_VARIANTS = ('ahci', 'sata-cd', 'lowmem')
@@ -52,11 +53,14 @@ class Timeline(acc.Timeline):
 
 def validate_case(case):
     allowed = {'id', 'kind', 'probe', 'profile', 'timeout', 'iso', 'blank_disk_bytes',
-               'variant', 'expected', '_run_id', '_prune_keep', 'attempt',
+               'variant', 'expected', 'drain_policy', '_run_id', '_prune_keep', 'attempt',
                '_install_phase', '_install_boot', '_install_peer', '_install_recovery', '_install_deadline'}
     if set(case) - allowed:
         raise res.Refusal('Setup install refuses keys: ' + ', '.join(sorted(set(case) - allowed)))
     variant = case.get('variant')
+    if ((variant == 'sata-cd' and case.get('drain_policy') != quiesce.NO_DESTINATION) or
+            (variant != 'sata-cd' and 'drain_policy' in case)):
+        raise res.Refusal('only SATA optical refusal requires no-destination-publication drain policy')
     profile = 'qemu-desktop-1998' if variant == 'lowmem' else 'qemu-desktop-2002'
     minimum = 1 if '_install_phase' in case else 600
     maximum = 900 if variant in MATRIX_VARIANTS else 7200
@@ -147,7 +151,18 @@ def steps(case):
     out = [step('loader', r'^SELECT_READY$', [keys('n')]),
            step('kernel', [r'^L:SELECT_SOURCE=menu$', r'^Ciuki VMM F0 build [!-~]+ - CiukiOS$'])]
     if case['variant'] == 'sata-cd':
-        return out + [step('expected-media-refusal',
+        # sata_native_bind emits the controller identity and IDENTIFY result
+        # together, after successful native host and transfer-mode setup.
+        return out + [step('ahci-native-disk',
+                          [r'^\[ata2\] transport=ahci pci=8086:2922 port=0 unit=0 capacity=' +
+                           str(setup_cd.SIZE // 512) + r' dma=[01] raid=plain$',
+                           r'^\[init\] ata result=ready error=0 reason=native_discovery '
+                           r'activation_seq=\d+ tick=\d+ safe_flag_before=0$',
+                           # A zero disk has no MBR signature (-EINVAL), but
+                           # has been enumerated and read through native AHCI.
+                           r'^\[storage\] kind=1 disk=4 part=0 mode=ro error=-22 writes=0 '
+                           r'qualified=0 reason=disk_scan activation_seq=\d+$']),
+                      step('expected-media-refusal',
                           [r'^\[setup\] media missing$', '^' + re.escape(MEDIA_REFUSAL) + '$'], settle=3)]
     if cd_boot(case):
         disk = str(target_disk(case))
@@ -225,7 +240,12 @@ class Session(acc.Session):
         if case['variant'] == 'sata-cd':
             generated['forbid'] += [r'^\[setup\] media bound ',
                                     r'^\[supervisor\] bootstrap: spawning /Programs/setup$',
-                                    SETUP + r'(?:page=|install |status=complete)']
+                                    SETUP + r'(?:page=|install |status=complete)',
+                                    r'^\[ata\d+\] transport=(?:sata|ahci) .*\berror=',
+                                    r'^\[ata\d+\] mode=pio unavailable=1 reason=resources\b',
+                                    r'^\[ata\d+\] .*\b(?:quarantined=1|recovery=failed)\b',
+                                    r'^\[init\] ata result=(?!ready\b)',
+                                    r'^\[storage\] (?:unavailable|fixed enumeration unavailable)\b']
         if case['variant'] == 'lowmem':
             # Inspect the boot-wide provider record: it precedes logon input.
             generated['steps'].insert(2, step('lowmem-display',

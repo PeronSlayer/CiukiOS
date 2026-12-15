@@ -19,6 +19,9 @@ import setup_install as install
 import test_setup_install_runner as controls
 case = controls.case
 QMP = controls.QMP
+AHCI_DISK = '[ata2] transport=ahci pci=8086:2922 port=0 unit=0 capacity=8388608 dma=1 raid=plain'
+ATA_READY = '[init] ata result=ready error=0 reason=native_discovery activation_seq=4 tick=8 safe_flag_before=0'
+DISK_ENUM = '[storage] kind=1 disk=4 part=0 mode=ro error=-22 writes=0 qualified=0 reason=disk_scan activation_seq=5'
 
 spec = importlib.util.spec_from_file_location('vmware_config', ROOT / 'scripts/vm/ciukios-vmware.py')
 vmware = importlib.util.module_from_spec(spec)
@@ -78,6 +81,14 @@ class MatrixDefinitions(unittest.TestCase):
                          ['ide-cd,drive=setup-iso,bus=setup-ahci.1'])
         self.assertIn('ide-hd,drive=setup-target,bus=setup-ahci.0', devices)
 
+    def test_refusal_policy_is_explicit_and_unavailable_to_writable_installations(self):
+        c = case('sata-cd')
+        self.assertEqual(c.pop('drain_policy'), 'no-destination-publication')
+        for invalid in (c, {**c, 'drain_policy': 'skip'},
+                        {**case('ahci'), 'drain_policy': 'no-destination-publication'}):
+            with self.subTest(case=invalid), self.assertRaises(runner.res.Refusal):
+                install.validate_case(invalid)
+
     def test_lowmem_runtime_ram_vga_and_provider_oracle(self):
         c, args = self.command('lowmem', 'firstboot')
         self.assertEqual(options(args, '-m'), ['128'])
@@ -105,6 +116,27 @@ class MatrixDefinitions(unittest.TestCase):
         for line in ('[supervisor] bootstrap: spawning /Programs/setup',
                      '[setup] media bound slot=6 system=C iso=D result=0',
                      '[console] [setup] page=welcome', 'Ciuki VMM panic fixture'):
+            session = install.Session(case('sata-cd', 'install'), '12345678', Path('.'), ROOT)
+            session.parser.feed((line + '\n').encode())
+            with self.subTest(line=line), self.assertRaises(runner.EvidenceError):
+                session.tick(1, QMP())
+
+    def test_refusal_requires_exact_native_disk_identity_and_rejects_initialization_failures(self):
+        waits = next(s['wait'] for s in install.steps(case('sata-cd')) if s['name'] == 'ahci-native-disk')
+        for line, wait in zip((AHCI_DISK, ATA_READY, DISK_ENUM), waits, strict=True):
+            self.assertRegex(line, wait)
+        for before, after in (('ata2', 'ata0'), ('transport=ahci', 'transport=piix'),
+                              ('8086:2922', '8086:7111'), ('port=0', 'port=1'),
+                              ('unit=0', 'unit=1'), ('8388608', '0')):
+            self.assertIsNone(re.search(waits[0], AHCI_DISK.replace(before, after)))
+        for before, after in (('disk=4', 'disk=0'), ('error=-22', 'error=-5'), ('writes=0', 'writes=1')):
+            self.assertIsNone(re.search(waits[2], DISK_ENUM.replace(before, after)))
+        for line in ('[ata2] transport=sata pci=8086:2922 port=0 error=-5',
+                     '[ata3] transport=sata pci=8086:2922 port=1 error=-12',
+                     '[ata2] transport=ahci error=-5 recovery=failed quarantined=1',
+                     '[ata2] mode=pio unavailable=1 reason=resources error=-16',
+                     '[init] ata result=failed error=-5 reason=native_discovery activation_seq=4 tick=8 safe_flag_before=0',
+                     '[storage] fixed enumeration unavailable error=-12'):
             session = install.Session(case('sata-cd', 'install'), '12345678', Path('.'), ROOT)
             session.parser.feed((line + '\n').encode())
             with self.subTest(line=line), self.assertRaises(runner.EvidenceError):
@@ -174,6 +206,75 @@ class MatrixBoundary(unittest.TestCase):
     setUp = controls.RunnerBoundaryTests.setUp
     run_boundary = controls.RunnerBoundaryTests.run_boundary
 
+    def refusal(self, native=True, enumerated=True, extra=(), timeout=None):
+        from test_runner import FakeHost
+        host = FakeHost(self.cgroup)
+        hook = ['L:SELECT_SOURCE=menu', 'Ciuki VMM F0 build fixture - CiukiOS',
+                *([AHCI_DISK] if native else []), ATA_READY, *([DISK_ENUM] if enumerated else []),
+                '[setup] media missing', install.MEDIA_REFUSAL, *extra]
+        # No writer, drain record, mocked boot/session/steps or guest shutdown.
+        self.script.write_text(json.dumps({'normal_boot': True, 'records': ['SELECT_READY'],
+                                           'on_key': {'n': hook}}))
+        checker = host.checker
+        def offline_check(*args, **kwargs):
+            self.assertIsNotNone(host.process.poll(), 'blank-disk oracle ran on a live guest')
+            return checker(*args, **kwargs)
+        selected = case('sata-cd') if timeout is None else {**case('sata-cd', 'install'), 'timeout': timeout}
+        with patch.dict(os.environ, CIUKI_FAKE_SCRIPT=str(self.script)), \
+             patch.object(runner, 'git_identity', return_value={'revision': 'fixture', 'dirty': False}), \
+             patch.object(host, 'checker', side_effect=offline_check) as checked, \
+             runner.res.ExclusiveLock(self.root / 'common.lock'):
+            result, directory = (runner.run_case if timeout is None else runner._run_boot)(
+                self.root, 'suite', selected, self.profile, self.iso,
+                str(ROOT / 'tests/host/fake_qemu.py'), self.bios, host=host, qemu_img=str(self.img))
+        self.assertTrue(result['cleanup']['clean'])
+        self.assertFalse(host.scope_pids(self.cgroup))
+        return result, directory, checked.call_count
+
+    def test_refusal_real_runner_finishes_without_writer_and_checks_unchanged_disk_after_teardown(self):
+        result, directory, checks = self.refusal()
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertEqual(checks, 1)
+        self.assertEqual(len(result['installation_boots']), 1)
+        self.assertEqual(result['quiesce']['status'], 'no_destination_publication')
+        self.assertTrue(result['blank_disk']['unchanged'])
+        self.assertFalse(result['expected_refusal']['installation_qualified'])
+        serial = (directory / 'boot-1/serial.log').read_text()
+        self.assertIn(AHCI_DISK, serial)
+        self.assertIn(DISK_ENUM, serial)
+        self.assertNotIn('writeback drained', serial)
+        self.assertFalse(list(directory.glob('**/*.qcow2')))
+
+    def test_refusal_real_runner_rejects_publication_before_unchanged_disk_check(self):
+        result, directory, checks = self.refusal(extra=[
+            '[disk] publish disk=4 pid=9 drive=E reasons=0x0 clusters=123'])
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertIn('published a destination', result['reason'])
+        self.assertEqual(result['quiesce']['status'], 'destination_publication')
+        self.assertEqual(checks, 0)
+        self.assertTrue((directory / 'boot-1/run.qcow2').exists())
+
+    def test_refusal_real_runner_cannot_pass_without_native_ahci_evidence(self):
+        result, _, checks = self.refusal(native=False, timeout=2)
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertTrue(result['timeout']['occurred'])
+        self.assertEqual(checks, 0)
+
+    def test_refusal_real_runner_cannot_pass_without_disk_enumeration(self):
+        result, _, checks = self.refusal(enumerated=False, timeout=2)
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertTrue(result['timeout']['occurred'])
+        self.assertEqual(checks, 0)
+
+    def test_refusal_real_runner_rejects_late_controller_initialization_failure(self):
+        line = '[ata3] transport=sata pci=8086:2922 port=1 error=-5'
+        result, directory, checks = self.refusal(extra=[line])
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertIn(line, result['reason'])
+        self.assertFalse(result['timeout']['occurred'])
+        self.assertEqual(checks, 0)
+        self.assertIn(line, (directory / 'boot-1/serial.log').read_text())
+
     def test_ahci_three_launches_use_real_collectors_and_owned_child_teardown(self):
         result = self.run_boundary('ahci')
         for boot in result['installation_boots']:
@@ -207,19 +308,126 @@ class VMConfigurations(unittest.TestCase):
         self.root = Path(tmp.name)
         self.iso = self.root / 'ISO with spaces $(literal).iso'; self.iso.write_bytes(b'local ISO')
         self.doc = (ROOT / 'docs/validation/iso-vm-configurations.md').read_text()
+        ledger = json.loads((ROOT / 'config/hardware-support.json').read_text())
+        self.assertEqual(ledger['schema'], 'ciukios-hardware-support/1')
+        self.families = {f['id']: f for f in ledger['families']}
 
-    def test_generated_vmx_keys_types_and_documented_controllers(self):
+    def hardware_table(self, document, column):
+        section = document.split('## Exact hardware\n', 1)[1].split('\n## ', 1)[0]
+        lines = [line for line in section.splitlines() if line.startswith('|')]
+        header = [s.strip() for s in lines[0].strip('|').split('|')]
+        index = header.index(column)
+        rows = {}
+        for line in lines[2:]:
+            cells = [s.strip().replace('`', '') for s in line.strip('|').split('|')]
+            self.assertEqual(len(cells), len(header), line)
+            self.assertNotIn(cells[0], rows)
+            rows[cells[0]] = cells[index]
+        return rows
+
+    def assert_hardware_table(self, column, expected, audio_family, document=None, families=None):
+        rows = self.hardware_table(self.doc if document is None else document, column)
+        for setting, value in expected.items():
+            self.assertEqual(rows[setting], value, f'{column}: {setting}')
+        families = self.families if families is None else families
+        for setting, family in {'Disk': 'storage.intel.piix', 'CD': 'storage.intel.piix',
+                                'NIC': 'net.intel.e1000', 'Sound': audio_family,
+                                'Video': 'display.vmware.svga'}.items():
+            identities = re.findall(r'\b([0-9a-f]{4}):([0-9a-f]{4})\b', rows[setting])
+            self.assertEqual(len(identities), 1, setting)
+            supported = {(i['vendor'], i['device']) for i in families[family]['ids'] if i['bus'] == 'pci'}
+            self.assertIn(identities[0], supported, f'{column}: {setting}: unsupported hardware identity')
+        if audio_family == 'audio.intel.ich-ac97':
+            codec = re.search(r'STAC9700 \(([0-9a-f]{8})\)', rows['Sound'])
+            self.assertIsNotNone(codec)
+            self.assertIn(codec[1], {i['codec'] for i in families['audio.ac97.codecs']['ids']})
+
+    def assert_vmware_hardware(self, keys, disk_args, document=None, families=None):
+        # These identities describe the hardware-10/i440bx devices selected
+        # by VMX; they must also remain in the driver's actual support ledger.
+        self.assertEqual(keys['virtualHW.version'], '10')
+        self.assertEqual(keys['chipset.motherboardLayout'], 'i440bx')
+        for key in ('ide0:0.present', 'ide1:0.present', 'ide1:0.startConnected',
+                    'ethernet0.present', 'ethernet0.startConnected', 'sound.present',
+                    'sound.startConnected', 'sound.autodetect', 'serial0.present', 'serial0.startConnected'):
+            self.assertEqual(keys[key], 'TRUE', key)
+        self.assertEqual(keys['ide0:0.deviceType'], 'ata-hardDisk')
+        self.assertEqual(keys['ide1:0.deviceType'], 'cdrom-image')
+        self.assertEqual(options(disk_args, '-a'), ['ide'])
+        self.assertEqual(options(disk_args, '-t'), ['0'])
+        self.assertEqual(int(keys['svga.vramSize']) % 1048576, 0)
+        expected = {
+            'Chipset / virtual hardware': f'440BX-compatible legacy PC, VM hardware {keys["virtualHW.version"]}',
+            'Firmware': {'bios': 'BIOS (not EFI)'}[keys['firmware']],
+            'CPU / RAM': f'{keys["numvcpus"]} virtual CPU, {keys["memsize"]} MiB',
+            'Disk': f'New sparse {options(disk_args, "-s")[0].removesuffix("GB")} GiB VMDK, '
+                    'PIIX4 IDE (8086:7111) primary master ide0:0, enabled',
+            'CD': 'ISO, PIIX4 IDE (8086:7111) secondary master ide1:0, enabled and connected',
+            'NIC': {'e1000': 'e1000 (8086:100f)'}[keys['ethernet0.virtualDev']] + ', ' +
+                   keys['ethernet0.connectionType'].upper() + ', enabled and connected',
+            'Sound': {'es1371': 'ES1371 (1274:1371)'}[keys['sound.virtualDev']] + ', enabled, host default output',
+            'Video': f'VMware SVGA (15ad:0405), {int(keys["svga.vramSize"]) // 1048576} MiB VRAM, 3D ' +
+                     {'TRUE': 'enabled', 'FALSE': 'disabled'}[keys['mks.enable3d']],
+        }
+        self.assert_hardware_table('VMware Workstation BIOS', expected, 'audio.ensoniq.es1371', document, families)
+
+    def assert_vbox_hardware(self, calls, document=None, families=None):
+        def value(args, option):
+            found = options(args, option)
+            self.assertEqual(len(found), 1, option)
+            return found[0]
+        modify = next(c for c in calls if c[0] == 'modifyvm')
+        controller = next(c for c in calls if c[0] == 'storagectl')
+        medium = next(c for c in calls if c[0] == 'createmedium')
+        attached = {value(c, '--type'): c for c in calls if c[0] == 'storageattach'}
+        self.assertEqual(set(attached), {'hdd', 'dvddrive'})
+        for key in ('--audio-enabled', '--audio-out', '--audio-in', '--cable-connected1'):
+            self.assertEqual(value(modify, key), 'on', key)
+        self.assertEqual(value(modify, '--audio-driver'), 'default')
+        self.assertEqual(value(controller, '--add'), 'ide')
+        self.assertEqual(value(controller, '--bootable'), 'on')
+        for device in attached.values():
+            self.assertEqual(value(device, '--storagectl'), value(controller, '--name'))
+        storage = {'PIIX4': 'PIIX4 IDE (8086:7111)'}[value(controller, '--controller')]
+        expected = {
+            'Chipset / virtual hardware': value(modify, '--chipset').upper() + ', ACPI ' +
+                value(modify, '--acpi') + ', IOAPIC ' + value(modify, '--ioapic'),
+            'Firmware': {'bios': 'BIOS (not EFI)'}[value(modify, '--firmware')],
+            'CPU / RAM': f'{value(modify, "--cpus")} virtual CPU, {value(modify, "--memory")} MiB',
+            'Disk': f'New dynamic {value(medium, "--size")} MiB {value(medium, "--format")}, ' + storage +
+                f' port {value(attached["hdd"], "--port")}/device {value(attached["hdd"], "--device")}, enabled',
+            'CD': 'ISO, ' + storage + f' port {value(attached["dvddrive"], "--port")}/device ' +
+                value(attached['dvddrive'], '--device') + ', enabled',
+            'NIC': {'82540EM': 'Intel 82540EM e1000 (8086:100e)'}[value(modify, '--nic-type1')] + ', ' +
+                value(modify, '--nic1').upper() + ', enabled and connected',
+            'Sound': {'ac97': "ICH AC'97 (8086:2415)"}[value(modify, '--audio-controller')] + ' / ' +
+                {'stac9700': 'STAC9700 (83847600)'}[value(modify, '--audio-codec')] + ', enabled, host default output',
+            'Video': {'vmsvga': 'VMSVGA (15ad:0405)'}[value(modify, '--graphicscontroller')] + ', ' +
+                value(modify, '--vram') + ' MiB VRAM, 3D ' +
+                {'on': 'enabled', 'off': 'disabled'}[value(modify, '--accelerate-3d')],
+        }
+        self.assertEqual(value(medium, '--variant'), 'Standard')
+        self.assert_hardware_table('VirtualBox 7.1 BIOS', expected, 'audio.intel.ich-ac97', document, families)
+
+    def generate_vmx(self):
         directory = self.root / 'VMware with spaces'
         with patch.object(vmware.subprocess, 'run') as command:
             path = vmware.create(self.iso, directory)
         command.assert_called_once_with(['vmware-vdiskmanager', '-c', '-s', '4GB', '-a', 'ide', '-t', '0',
-                                         str(directory / 'ciukios.vmdk')], check=True)
+                                        str(directory / 'ciukios.vmdk')], check=True)
         keys = {}
         for line in path.read_text().splitlines():
             if not line or line.startswith('#'): continue
             match = re.fullmatch(r'([.\w:]+) = "([^"\r\n]*)"', line)
             self.assertIsNotNone(match, line)
             self.assertNotIn(match[1], keys); keys[match[1]] = match[2]
+        return path, keys, command.call_args.args[0]
+
+    def test_generated_vmx_keys_types_and_documented_controllers(self):
+        path, keys, disk_args = self.generate_vmx()
+        directory = path.parent
+        self.assertEqual(disk_args, ['vmware-vdiskmanager', '-c', '-s', '4GB', '-a', 'ide', '-t', '0',
+                                    str(directory / 'ciukios.vmdk')])
         for key, value in {'firmware': 'bios', 'virtualHW.version': '10', 'memsize': '512', 'numvcpus': '1',
                            'chipset.motherboardLayout': 'i440bx', 'bios.hddOrder': 'ide0:0',
                            'ide0:0.deviceType': 'ata-hardDisk', 'ide1:0.deviceType': 'cdrom-image',
@@ -229,8 +437,7 @@ class VMConfigurations(unittest.TestCase):
                            'serial0.fileName': str(directory / 'serial.log')}.items():
             self.assertEqual(keys[key], value)
         self.assertNotIn('@ISO@', path.read_text())
-        for word in ('ES1371', 'e1000', '32 MiB', '512 MiB', 'ide0:0', 'ide1:0', 'serial.log'):
-            self.assertIn(word, self.doc)
+        self.assert_vmware_hardware(keys, disk_args)
 
     def test_vmware_refuses_missing_iso_existing_vm_and_vmx_injection_before_creation(self):
         for iso, directory in ((self.root / 'missing.iso', self.root / 'new'),
@@ -283,8 +490,51 @@ if sys.argv[1] == os.environ.get('VBOX_FAIL'): sys.exit(9)
         self.assertEqual(options(calls[6], '--port'), ['1'])
         self.assertEqual(options(calls[6], '--medium'), [str(self.iso)])
         self.assertFalse(any(c[0] in ('startvm', 'unattended', 'clonemedium') for c in calls))
-        for word in ('PIIX3', 'PIIX4', '82540EM', 'STAC9700', 'VMSVGA'):
-            self.assertIn(word, self.doc)
+        self.assert_vbox_hardware(calls)
+
+    def test_hardware_table_changes_cannot_hide_behind_research_paragraphs(self):
+        _, keys, disk_args = self.generate_vmx()
+        result, calls = self.vbox()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = ('CPU / RAM', 'Disk', 'CD', 'NIC', 'Sound', 'Video')
+        for column, check in (('VMware Workstation BIOS', lambda d: self.assert_vmware_hardware(keys, disk_args, d)),
+                              ('VirtualBox 7.1 BIOS', lambda d: self.assert_vbox_hardware(calls, d))):
+            for setting in rows:
+                old = self.hardware_table(self.doc, column)[setting]
+                # Mutate just this cell (including backtick-marked cells).
+                lines = self.doc.splitlines()
+                row = next(i for i, line in enumerate(lines) if line.startswith('| ' + setting + ' |'))
+                cells = lines[row].split('|')
+                index = 2 if column.startswith('VMware') else 3
+                cells[index] = ' HDA, unsupported fixture '
+                lines[row] = '|'.join(cells)
+                changed = '\n'.join(lines) + '\n' + old  # words elsewhere must not satisfy the table
+                with self.subTest(column=column, setting=setting), self.assertRaises(AssertionError):
+                    check(changed)
+
+    def test_disabled_devices_and_unsupported_identities_are_detected(self):
+        import copy
+        _, keys, disk_args = self.generate_vmx()
+        for key in ('sound.present', 'sound.startConnected', 'ethernet0.present',
+                    'ethernet0.startConnected', 'ide0:0.present', 'ide1:0.present'):
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                self.assert_vmware_hardware({**keys, key: 'FALSE'}, disk_args)
+        result, calls = self.vbox()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for option in ('--audio-enabled', '--audio-out', '--cable-connected1'):
+            changed = copy.deepcopy(calls)
+            modify = next(c for c in changed if c[0] == 'modifyvm')
+            modify[modify.index(option) + 1] = 'off'
+            with self.subTest(option=option), self.assertRaises(AssertionError):
+                self.assert_vbox_hardware(changed)
+        for family in ('storage.intel.piix', 'net.intel.e1000', 'audio.ensoniq.es1371',
+                       'audio.intel.ich-ac97', 'audio.ac97.codecs', 'display.vmware.svga'):
+            changed = copy.deepcopy(self.families); changed[family]['ids'] = []
+            check = (lambda: self.assert_vbox_hardware(calls, families=changed)) if family in (
+                'audio.intel.ich-ac97', 'audio.ac97.codecs') else (
+                lambda: self.assert_vmware_hardware(keys, disk_args, families=changed))
+            with self.subTest(family=family), self.assertRaises(AssertionError):
+                check()
 
     def test_vbox_stops_on_existing_name_bad_name_missing_iso_and_failed_command(self):
         result, calls = self.vbox(VBOX_EXISTS='0')

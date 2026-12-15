@@ -34,6 +34,32 @@ is the nearest installation configuration. When native ATAPI is implemented,
 replace the refusal oracle with the full install/two-cold-boot oracle; do not
 accept either outcome opportunistically.
 
+Round 2 keeps the refusal separate from a writable installation. The case
+declares `drain_policy: no-destination-publication`: Setup without bound media
+never starts its writer (`storage_start_policy` in `ciuki/storage.h`), while
+`disklease.c` logs every destination-publication attempt as `[disk] publish`.
+The runner must observe none of those records, even failed attempts, rather
+than wait for a writeback-drained record from a writer that never started.
+It still verifies teardown and every logical byte of the blank disk.
+The [QEMU QMP reference](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
+describes `quit` as process termination; it cannot supply a missing guest
+writeback record. Ordinary installation and persistence boots retain their
+existing drain/shutdown policy.
+
+Before accepting missing optical media, require the successful native bind
+and IDENTIFY record emitted by `sata_native_bind`: `[ata2] transport=ahci
+pci=8086:2922 port=0 unit=0 capacity=8388608 dma=... raid=plain`. This combined
+record identifies both the ICH9 controller and its enumerated 4 GiB disk
+(disk 4), and follows host configuration, IDENTIFY and transfer-mode selection.
+Also require `[init] ata result=ready error=0` and the separate storage
+enumeration record `[storage] kind=1 disk=4 part=0 mode=ro error=-22 writes=0
+qualified=0 reason=disk_scan ...` from `core/init.c` and `fs/mount.c`.
+`-22` is the expected missing MBR signature on the explicitly zero-filled
+fixture (`partition_scan`), not an accepted transport or controller error.
+Reject SATA controller/port errors, resource failures, quarantine and fixed
+enumeration failures throughout the observation, including after the refusal.
+Missing native evidence must fail, even if the refusal and zero disk match.
+
 VMware's [Workstation User's Manual, Virtual Machine Specifications](https://www.manuallib.com/download/pdf1/WORKSTATION-6.0-USER-MANUAL.PDF)
 describes the 440BX motherboard, IDE disks, IDE optical media, SVGA and virtual
 sound hardware. It is an older vendor manual, not proof of a current Workstation
@@ -51,6 +77,15 @@ documents the VMX `ata-hardDisk`, `cdrom-image`, `e1000` and file serial
 keys used here. VMware's [ES1371 explanation](https://community.broadcom.com/vmware-cloud-foundation/discussion/sound-breaking-really-bad-after-update-but-video-is-better)
 includes a vendor employee's description of the emulated sound device. VMX
 parsing by Workstation and audible playback remain lead checks.
+
+The upstream VMX parser treats device `present` and `startConnected` values
+as gates; Oracle separately documents `--audio-enabled` and `--audio-out`.
+Round 2 host checks therefore parse the hardware table below and compare its
+actual cells with generated VMX values and captured VBoxManage arguments,
+including enablement, RAM and VRAM. Device models resolve to the PCI/codec
+identities in `config/hardware-support.json`; descriptive words in research
+paragraphs cannot satisfy those comparisons. Vendor VMX parser/startup and
+live PCI enumeration remain guest qualification requirements.
 
 Oracle's [virtual hardware guide](https://docs.oracle.com/en/virtualization/virtualbox/7.1/user/BasicConcepts.html)
 describes VMSVGA as VMware SVGA emulation; the repository has `display.vmware.svga`
@@ -74,11 +109,11 @@ No memory threshold, driver admission policy or kernel path is changed here.
 | Chipset / virtual hardware | 440BX-compatible legacy PC, VM hardware 10 | PIIX3, ACPI on, IOAPIC off |
 | CPU / RAM | 1 virtual CPU, 512 MiB | 1 virtual CPU, 512 MiB |
 | Firmware | BIOS (not EFI) | BIOS (not EFI) |
-| Disk | New sparse 4 GiB VMDK, IDE primary master `ide0:0` | New dynamic 4096 MiB VDI, PIIX4 IDE port 0/device 0 |
-| CD | ISO, IDE secondary master `ide1:0` | ISO, PIIX4 IDE port 1/device 0 |
-| NIC | e1000, NAT, connected | Intel 82540EM e1000, NAT, connected |
-| Sound | ES1371, host default output | ICH AC'97 / STAC9700, host default output |
-| Video | VMware SVGA, 32 MiB VRAM, 3D enabled | VMSVGA, 32 MiB VRAM, 3D enabled |
+| Disk | New sparse 4 GiB VMDK, PIIX4 IDE (8086:7111) primary master `ide0:0`, enabled | New dynamic 4096 MiB VDI, PIIX4 IDE (8086:7111) port 0/device 0, enabled |
+| CD | ISO, PIIX4 IDE (8086:7111) secondary master `ide1:0`, enabled and connected | ISO, PIIX4 IDE (8086:7111) port 1/device 0, enabled |
+| NIC | e1000 (8086:100f), NAT, enabled and connected | Intel 82540EM e1000 (8086:100e), NAT, enabled and connected |
+| Sound | ES1371 (1274:1371), enabled, host default output | ICH AC'97 (8086:2415) / STAC9700 (83847600), enabled, host default output |
+| Video | VMware SVGA (15ad:0405), 32 MiB VRAM, 3D enabled | VMSVGA (15ad:0405), 32 MiB VRAM, 3D enabled |
 | Input | PS/2 keyboard and mouse | PS/2 keyboard and mouse |
 | Serial | COM1 file `serial.log` in VM directory | 16550A COM1 0x3f8 IRQ4, absolute `serial.log` in VM directory |
 | First boot order | CD, HDD | DVD, disk |
@@ -98,7 +133,7 @@ named VMSVGA run. Keep sound and network tests even if those devices fail.
 | Case | Runtime hardware | Required result |
 |---|---|---|
 | `setup-install-ahci` | qemu-desktop-2002, ICH9 AHCI disk on port 0, IDE CD | Install to disk 4, two cold boots from that SATA disk, profile/settings persistence |
-| `setup-install-sata-cd` | Same, CD on AHCI port 1 | Exact media-missing/refusal records, blank disk unchanged; limitation only |
+| `setup-install-sata-cd` | Same, CD on AHCI port 1 | Successful native ICH9 AHCI bind/IDENTIFY of disk 4, no initialization failure or destination publication, exact media-missing/refusal records, blank disk unchanged; limitation only |
 | `setup-install-lowmem` | qemu-desktop-1998: Pentium II, 128 MiB, Cirrus, PIIX IDE | Install, first boot and second cold persistence boot; desktop in VESA/Cirrus mode |
 
 Each new case has one 900-second wall-clock budget shared by its launches and
