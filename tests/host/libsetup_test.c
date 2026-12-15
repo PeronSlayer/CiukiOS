@@ -143,7 +143,9 @@ static int s_info(void *ctx,char d,const char *p,struct st_info *out)
         if(real_source) {
             char full[272]; path_of(full,sizeof(full),d,p); struct fat_entry f;
             int e=vfs_stat(real_source,full,&f); if(e)return e;
-            out->size=f.size; out->attr=f.attr; return 0;
+            out->size=f.size; out->attr=f.attr;
+            snprintf(out->name,sizeof(out->name),"%s",f.name);
+            snprintf(out->alias,sizeof(out->alias),"%s",f.alias); return 0;
         }
         if(S.phase==SETUP_PHASE_COPY && strstr(p,"Long filename number 003") && S.fail_info_reads) { S.fail_info_reads--; return -EIO; }
         if(S.missing && strstr(p,"Long filename number 003"))return -ENOENT;
@@ -154,12 +156,16 @@ static int s_info(void *ctx,char d,const char *p,struct st_info *out)
         if(native_fixture && dir && !strcasecmp(p,"System") && S.projected_anchor)out->attr=S.bad_anchor_attr ? 17 : 16;
         unsigned i;
         if(sscanf(base,"Long filename number %u.bin",&i)==1)out->attr=i%2 ? 33 : 38;
+        /* Fixed mtools/Win98 oracle, independent of the destination's
+         * generator: the old first-period basis fails final verification. */
+        if(!strcmp(base,"lua-5.4.8-tests"))snprintf(out->alias,sizeof(out->alias),"LUA-54~1.8-T");
         return 0;
     }
     if(security_fixture)return st_native_platform()->info(ctx,d,p,out);
     char path[272]; path_of(path,sizeof(path),d,p); struct fat_entry f;
     int e=vfs_stat(&H.table,path,&f); if(e)return e;
-    out->size=f.size; out->attr=f.attr; snprintf(out->name,sizeof(out->name),"%s",f.name); return 0;
+    out->size=f.size; out->attr=f.attr; snprintf(out->name,sizeof(out->name),"%s",f.name);
+    snprintf(out->alias,sizeof(out->alias),"%s",f.alias); return 0;
 }
 static int s_mkdir(void *ctx,char d,const char *p) {
     if(security_fixture) { char full[280]; snprintf(full,sizeof(full),"/mnt/%c/%s",d-'A'+'a',p); return st_security_mkdir(full); }
@@ -289,7 +295,12 @@ int st_test_devctl(int h,uint32_t op,void *data,uint32_t bytes)
     q->attributes=info.attr;q->file_size=info.size;memcpy(q->name,info.name,sizeof(q->name));
     if(q->cluster_index!=CIUKI_SETUP_INDEX_NONE) { if(q->mount_generation!=1 || q->chain_generation!=1)return -EAGAIN;
         e=s_cluster(NULL,drive,rel,q->cluster_index,&q->lba);if(e)return e; }
-    q->mount_generation=1;q->chain_generation=1;q->cluster_sectors=8;snprintf(q->alias,sizeof(q->alias),S.alias_mismatch && drive=='E' && strstr(rel,"number 003") ? "ALIAS~2.BIN" : drive=='C' ? "alias~1.bin" : "ALIAS~1.BIN");
+    q->mount_generation=1;q->chain_generation=1;q->cluster_sectors=8;
+    /* Real-media verification must compare the source's on-disc SFN with
+     * the destination's production FAT alias, not a constant fixture. */
+    const char *leaf=strrchr(rel,'/'); leaf=leaf ? leaf+1 : rel;
+    if(real_source || !strcmp(leaf,"lua-5.4.8-tests"))snprintf(q->alias,sizeof(q->alias),"%s",info.alias);
+    else snprintf(q->alias,sizeof(q->alias),S.alias_mismatch && drive=='E' && strstr(rel,"number 003") ? "ALIAS~2.BIN" : drive=='C' ? "alias~1.bin" : "ALIAS~1.BIN");
     (void)path;return 0;
 }
 static int setup_pwrite(void *ctx,int h,const void *buf,uint32_t n,uint64_t offset)

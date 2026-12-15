@@ -31,7 +31,8 @@ if '--native' in sys.argv:
              '/WINDOWS/Start Menu/Programs/Tools.lnk', '/Windows/Profiles/Default/Settings/desktop.cfg',
              '/Programs/terminal/terminal', '/Programs/ThirdParty/readme.txt',
              '/Program Files/Common Files/shared.dll', '/Documents/Readme.txt',
-             '/Documents/Desktop/Welcome.lnk', '/Documents/Music/tune.mid', '/tmp/keep.txt']
+             '/Documents/Desktop/Welcome.lnk', '/Documents/Music/tune.mid', '/tmp/keep.txt',
+             '/System/tests/lua-5.4.8-tests/probe.txt']
     paths.extend(required_paths)
     raw = out/'native-source'; raw.mkdir(exist_ok=True)
     sources = {}
