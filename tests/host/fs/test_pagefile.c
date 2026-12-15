@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/wait.h>
+#include <sanitizer/allocator_interface.h>
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "FAIL pagefile:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 #define MIB (1024u * 1024u)
 static unsigned checks;
@@ -247,10 +248,18 @@ static void cut_reopen(uint32_t allowed_low, uint32_t allowed_high, unsigned *lo
 static void abandon(void)
 {
     /* Power is gone: drop volatile state without flushing anything. */
+    uint64_t reads = f.reads, writes = f.writes;
+    unsigned flushes = f.flush_calls, events = f.events;
     if (pf.in.live) CHECK(!blk_request_unreserve(&pf.in));
     if (pf.out.live) CHECK(!blk_request_unreserve(&pf.out));
+    /* Destroy the host objects before memset loses their allocated caches.
+     * Do not close the file or detach the volume: those paths may finish an
+     * interrupted shrink or flush metadata, which a power cut cannot do. */
+    if (pf.table_live) vfs_table_destroy(&pf.table);
+    vfs_destroy(&space);
     memset(&pf, 0, sizeof(pf)); memset(&space, 0, sizeof(space));
     cache_destroy(&cache);
+    CHECK(f.reads == reads && f.writes == writes && f.flush_calls == flushes && f.events == events);
 }
 static void open_system_pagefile(uint32_t *existing)
 {
@@ -259,7 +268,9 @@ static void open_system_pagefile(uint32_t *existing)
 }
 static void persistent_reboots(void)
 {
-    CHECK(!fake_open(&f, image)); mount();
+    CHECK(!fake_open(&f, image));
+    size_t live_bytes = __sanitizer_get_current_allocated_bytes();
+    mount();
     struct vfs_table t; CHECK(!vfs_table_init(&space, &t, 2));
     CHECK(!vfs_mkdir(&t, "C:/SYSTEM", FAT_ATTR_SYSTEM)); vfs_table_destroy(&t);
     uint32_t existing; open_system_pagefile(&existing); CHECK(!existing && pf.created);
@@ -282,12 +293,19 @@ static void persistent_reboots(void)
     CHECK(!pagefile_backend.shrink(&pf, 0)); pagefile_close(&pf);
     CHECK(!vfs_table_init(&space, &t, 2));
     CHECK(!vfs_delete(&t, "C:/SYSTEM/PAGEFILE.SWP") && !vfs_rmdir(&t, "C:/SYSTEM"));
-    vfs_table_destroy(&t); unmount(); clean_scan(false); CHECK(!fsck_status()); fake_close(&f);
+    vfs_table_destroy(&t); unmount(); clean_scan(false); CHECK(!fsck_status());
+    CHECK(__sanitizer_get_current_allocated_bytes() == live_bytes);
+    fake_close(&f);
     puts("TRACE f0-49c persistence path=C:/SYSTEM/PAGEFILE.SWP hidden+system=1 clean_reboot=2_extents unclean_reboot=2_extents maps=identical reopen_writes=0");
 }
 static void power_cuts(void)
 {
-    CHECK(!fake_open(&f, image)); mount();
+    CHECK(!fake_open(&f, image));
+    /* ASan's live-byte counter works without LSan/ptrace. Earlier lifecycle
+     * tests have warmed stdio and the reserved request pool. Every simulated
+     * boot below must release its host allocations, even after power loss. */
+    size_t live_bytes = __sanitizer_get_current_allocated_bytes();
+    mount();
     uint32_t existing; open_pagefile(&existing); CHECK(existing == 1);
     CHECK(!pagefile_backend.grow(&pf, 0, &base_map));
     pagefile_close(&pf); unmount();
@@ -350,6 +368,9 @@ static void power_cuts(void)
     printf("TRACE M4-FS power_cut shrink cuts=%u (all events) fsck=0/1 extent0_runs=unchanged lost_repaired_at_mount=%u total_trials=%u\n",
            shrink_cuts, lost, trials);
     f.undo_enabled = false; fake_reset(&f);
+    size_t after = __sanitizer_get_current_allocated_bytes();
+    printf("TRACE M4-FS power_cut live_bytes=%zu->%zu\n", live_bytes, after);
+    CHECK(after == live_bytes);
     fake_close(&f);
 }
 

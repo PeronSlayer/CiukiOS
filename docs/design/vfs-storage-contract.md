@@ -150,6 +150,24 @@ aliases. Directory history and allocator differences can leave gaps; neither
 requires renaming existing entries. Verification rejects a wrong basis,
 extension, illegal alias or duplicate even when file contents match.
 
+Round 3 qualification preserves these naming rules and the boot-only SYSTEM
+Setup boundary. The policy census must map both hinted creation and alias
+verification to that same boundary, including the production syscall denials
+in `tests/host/libsetup_security.c`. The existing sealed `fatresz` paths in
+both layouts and their anchored ancestors belong in the independent policy
+rights oracle; their protection is unchanged.
+
+A simulated pagefile power cut must release the discarded host VFS, including
+its lookup cache, before initializing the next boot. It must not flush or
+unmount the lost volume. Reopening on a live VFS retains a bounded cache;
+`vfs_destroy()` frees it. The pagefile harness checks both zero teardown I/O
+and unchanged live allocation bytes across its power-cut battery using
+LLVM's [sanitizer allocator interface](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/compiler-rt/include/sanitizer/allocator_interface.h#L40).
+This allocation check runs with ASan even when LeakSanitizer cannot run.
+Disposable pagefile fixtures must be removed on test failure as well as
+success; the artifact budget continues to count all retained files, with
+the existing 450 MB limit.
+
 ## Layers
 
 | Layer | Phase | Responsibility |
