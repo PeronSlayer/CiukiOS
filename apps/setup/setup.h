@@ -327,6 +327,8 @@ int64_t st_clock_basis(struct st_app *, int64_t utc);
 extern const char *const st_tips[]; extern const unsigned st_tip_count;
 int st_zone_index(int minutes);   /* first bundled zone with this standard offset */
 uint64_t st_required_estimate(const struct st_app *, uint32_t components);
+uint32_t st_components_available(const struct st_app *);
+uint32_t st_components_select(const struct st_app *, uint32_t);
 uint64_t st_partition_sectors(uint64_t capacity);
 const char *st_error_title(enum setup_error_class);
 const char *st_error_text(enum setup_error_class);

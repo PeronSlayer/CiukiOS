@@ -5,6 +5,7 @@
 #include "../../../apps/registry/restart.h"
 #include "../../../sdk/libreg/internal.h"
 #include "../../../sdk/libreg/transport.h"
+#include "../../../apps/desktop/firstboot_games.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -83,6 +84,23 @@ static void native_cases(void){
     assert(reg_remote_commit(&stale,candidate,5)==-1&&errno==EAGAIN&&f.writes==writes_before);
     reg_remote_close(&stale);reg_tree_free(candidate);
     puts("H07 native: no backing access, rights, generation, staged >8192 root, revoke, cleanup PASS");
+}
+static int bundled_query(void *ctx,unsigned game,int remove,uint32_t *bytes)
+{assert(game>=1&&game<=5&&!remove);*bytes=4096;return *(int *)ctx;}
+static void native_games_cases(void)
+{
+    char text[192];int present=0;unsigned writes=f.writes;
+    assert(fb_register_games("/System/Registry",bundled_query,&present,text,sizeof(text))==1&&f.writes==writes);
+    present=-EIO;assert(fb_register_games("/System/Registry",bundled_query,&present,text,sizeof(text))==-EIO&&f.writes==writes);
+    present=1;assert(!fb_register_games("/System/Registry",bundled_query,&present,text,sizeof(text))&&f.writes==writes+25);
+    assert(!fb_register_games("/System/Registry",bundled_query,&present,text,sizeof(text))&&f.writes==writes+25);
+    struct reg_root *r=reg_open_root_at("Programs","/System/Registry");assert(r);
+    assert(!reg_set_int32(r,"Programs\\BundledGames\\wolf3d-shareware","Installed",0));reg_close_root(r);
+    writes=f.writes;f.peer[0].groups[0]=545;
+    assert(fb_register_games("/System/Registry",bundled_query,&present,text,sizeof(text))==-EACCES&&f.writes==writes);
+    assert(strstr(text,"Cannot register"));f.peer[0].groups[0]=544;
+    assert(!fb_register_games("/System/Registry",bundled_query,&present,text,sizeof(text)));
+    puts("PASS fx-isofix2 firstboot production registry broker: absent, query failure, installed, idempotent, write refusal");
 }
 /* hive_writes: hive slot bodies written (a created slot, or since fx-w32fix
  * round 2 one rewritten in place: patch at offset 0); hive_truncations: the
@@ -1080,7 +1098,7 @@ int main(void){
 #ifdef W32FIX_HEAD
     (void)a;(void)s;w32fix_commit_cases();return 0;
 #endif
-    assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);native_profile_cases();remote_session_cases();stash_delete_cases();admin_load_cases();
+    assert(!rb_init(&broker,&a,&s,NULL));native_cases();native_games_cases();win32_cases();rb_destroy(&broker);native_profile_cases();remote_session_cases();stash_delete_cases();admin_load_cases();
     w32fix_commit_cases();w32fix_flow_cases();token_cases();restart_cases();maintenance_cases();
     free(f.user_file);
     for(unsigned i=0;i<2;i++)free(f.roots[i]);for(unsigned i=0;i<3;i++)assert(!f.refs[i]);

@@ -1130,9 +1130,32 @@ msgid "Tab: choose   Enter: open   F10: Finish"
 msgstr "Tab: scegli   Invio: apri   F10: Fine"
 
 #: apps/desktop/firstboot_games.c
+msgid "Waiting for the bundled games catalogue..."
+msgstr "Attesa del catalogo dei giochi inclusi..."
+
+#: apps/desktop/firstboot_games.c
+#, c-format
+msgid "Bundled game %u query failed (error %d)."
+msgstr "Interrogazione del gioco incluso %u non riuscita (errore %d)."
+
+#: apps/desktop/firstboot_games.c
+#, c-format
+msgid "Cannot open the games registry (error %d)."
+msgstr "Impossibile aprire il registro dei giochi (errore %d)."
+
+#: apps/desktop/firstboot_games.c
+#, c-format
+msgid "Cannot register bundled game %u (error %d)."
+msgstr "Impossibile registrare il gioco incluso %u (errore %d)."
+
+#: apps/desktop/firstboot_games.c
 #, c-format
 msgid "%u bundled games registered in Programs > Games and Add/Remove Programs."
 msgstr "%u giochi inclusi registrati in Programmi > Giochi e in Installazione applicazioni."
+
+#: apps/desktop/firstboot_games.c
+msgid "No bundled games are installed; game registration was skipped."
+msgstr "Nessun gioco incluso è installato; registrazione dei giochi saltata."
 
 #: apps/desktop/firstboot_native.c
 msgid "Startup sound is disabled in settings."

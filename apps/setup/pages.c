@@ -370,6 +370,7 @@ static void build_components(struct st_app *a)
     int h = para(F_UI, CW, LP, _(C_P)); a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 10;
     int line = BTN_Y - 10 - LS, ry = y + 4;
     for (unsigned i = 0; i < SETUP_COMP_COUNT; i++) {
+        if(!(st_components_available(a)&st_components[i].bit))continue;
         int rh = para(F_UI, comp_label_width(), LS, _(st_components[i].label));
         if (rh < 19) rh = 19;
         struct du_widget *w = add(a, DU_CHECKBOX, ST_ID_COMP + (int)i, (struct du_rect){CX + 8, ry, 16, 17}, NULL);
@@ -798,7 +799,7 @@ void st_page_collect(struct st_app *a)
     case ST_PAGE_COMPONENTS: {
         uint32_t c = SETUP_COMP_SYSTEM;
         for (unsigned i = 1; i < SETUP_COMP_COUNT; i++) if (value_of(a, ST_ID_COMP + (int)i)) c |= st_components[i].bit;
-        s->components = c;
+        s->components = st_components_select(a,c);
         if (!(c & SETUP_COMP_WINDOWS)) s->lobby = 0;
         break;
     }
@@ -1022,6 +1023,7 @@ static void paint_components(struct st_app *a, struct du_canvas *c)
     uint32_t chosen = 0;
     for (unsigned i = 0; i < SETUP_COMP_COUNT; i++) {
         struct du_widget *w = du_get(a->ui, ST_ID_COMP + (int)i);
+        if(!w)continue;
         if (w && w->value) chosen |= st_components[i].bit;
         uint32_t ink = w && w->disabled ? GREY : DU_INK;
         struct du_rect r = a->r[8 + i];
@@ -1610,10 +1612,15 @@ static int canvas_key(struct st_app *a, int id, unsigned code)
 
 static void components_changed(struct st_app *a)
 {
-    struct du_widget *dos = du_get(a->ui, ST_ID_COMP + 1), *games = du_get(a->ui, ST_ID_COMP + 4);
-    if (dos && games) {
-        games->disabled = !dos->value;
-        if (!dos->value) games->value = 0;
+    uint32_t selected=SETUP_COMP_SYSTEM;
+    for(unsigned i=1;i<SETUP_COMP_COUNT;i++){
+        struct du_widget *w=du_get(a->ui,ST_ID_COMP+(int)i);
+        if(w && w->value)selected|=st_components[i].bit;
+    }
+    selected=st_components_select(a,selected);
+    for(unsigned i=1;i<SETUP_COMP_COUNT;i++){
+        struct du_widget *w=du_get(a->ui,ST_ID_COMP+(int)i);
+        if(w){w->disabled=!!(st_components[i].requires & ~selected);w->value=!!(selected&st_components[i].bit);}
     }
     a->ui->dirty = 1;
 }

@@ -74,7 +74,7 @@ class Win32BrokerTests(unittest.TestCase):
         env=dict(os.environ,TMPDIR=str(out))
         sources=['tests/host/security/win32_broker_test.c','apps/registry/broker.c','apps/registry/restart.c',
                  'apps/w32srv/registry.c','apps/w32srv/storage.c','apps/w32srv/defaults.c','apps/w32srv/directory.c',
-                 'sdk/libreg/registry.c','sdk/libreg/transport.c']
+                 'sdk/libreg/registry.c','sdk/libreg/transport.c','apps/desktop/firstboot_games.c']
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                         '-DCIUKI_REG_REMOTE','-DCIUKI_REG_TRANSPORT_FAKE','-Wno-misleading-indentation',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',

@@ -4,6 +4,7 @@
 #include "../libdeskui/deskui.h"
 #include <stddef.h>
 #include <stdint.h>
+#include "firstboot_games.h"
 #define FB_STATE_BYTES 16384u
 #define FB_STEPS 7u
 enum fb_step { FB_ACCEL, FB_SOUND, FB_NETWORK, FB_GAMES, FB_ENTROPY, FB_CLOCK, FB_SUMMARY };
@@ -34,7 +35,6 @@ struct firstboot {
     uint64_t began;
 };
 int fb_accel_outcome(unsigned, unsigned, int, char *, size_t);
-int fb_register_games(const char *, int (*)(void *,unsigned,int,uint32_t *), void *, char *, size_t);
 extern const char *const fb_names[FB_STEPS];
 extern const char *const fb_results[4];
 int fb_begin(struct firstboot *, const struct fb_host *);

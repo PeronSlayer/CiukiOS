@@ -38,6 +38,8 @@ struct native_fb {
     uint8_t *wav;
     int audio;
     unsigned actions;
+    int game_error;
+    unsigned game_error_id;
 };
 static uint64_t milliseconds(void)
 {struct timespec t={0};if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000+(unsigned)t.tv_nsec/1000000;}
@@ -102,9 +104,18 @@ static int sound(struct native_fb *n,int start,char *text,size_t cap)
 }
 static int game_query(void *ctx,unsigned game,int remove,uint32_t *bytes)
 {
-    (void)ctx;if(remove)return -EPERM;
+    struct native_fb *n=ctx;if(remove)return -EPERM;
     struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};c.launch.game=game;
-    if(ciuki_dosvm(CIUKI_DOSVM_GAME_QUERY,&c))return -errno;
+    if(ciuki_dosvm(CIUKI_DOSVM_GAME_QUERY,&c)){
+        int error=errno?errno:EIO;
+        /* One diagnostic per distinct failure; a busy reader can span many
+         * wizard ticks. Preserve the errno before writing the serial record. */
+        if(n->game_error!=error || n->game_error_id!=game){
+            char line[128];snprintf(line,sizeof(line),"[firstboot] games query=%u errno=%d",game,error);record(ctx,line);
+            n->game_error=error;n->game_error_id=game;
+        }
+        return -error;
+    }
     *bytes=c.changed;return (int)c.state;
 }
 static int service(void *ctx,unsigned step,int start,char *text,size_t cap)
@@ -128,7 +139,11 @@ static int service(void *ctx,unsigned step,int start,char *text,size_t cap)
         if(net.address_configured){snprintf(text,cap,_("Network address: %u.%u.%u.%u"),net.ipv4[0],net.ipv4[1],net.ipv4[2],net.ipv4[3]);return 0;}
         snprintf(text,cap,_("Waiting for the configured network service (at most 10 seconds)..."));return -EAGAIN;
     }
-    if(step==FB_GAMES)return fb_register_games(FB_ROOT "/System/Registry",game_query,NULL,text,cap);
+    if(step==FB_GAMES){
+        int r=fb_register_games(FB_ROOT "/System/Registry",game_query,ctx,text,cap);
+        if(r!=-EAGAIN){char line[256];snprintf(line,sizeof(line),"[firstboot] games result_code=%d detail=%s",r,text);record(ctx,line);n->game_error=0;n->game_error_id=0;}
+        return r;
+    }
     if(step==FB_ENTROPY){
         unsigned char byte;int r=getentropy(&byte,1);byte=0;
         if(!r){snprintf(text,cap,_("Kernel entropy is ready. HTTPS also needs an RTC-set clock dated 2026 or later."));return 0;}
