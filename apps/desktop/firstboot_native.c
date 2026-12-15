@@ -253,6 +253,10 @@ int desk_firstboot(struct desktop *d)
     }
 finished:
     if (f.done) record(NULL,"[firstboot] state=done");
+    if(f.result[FB_GAMES]==FB_DEFERRED){
+        d->v3_links_force|=DESK_LINKS_SCAN|DESK_LINKS_GAMES;
+        d->v3_links_next=0;
+    }
     cancel_service(&native,FB_SOUND);
     free(frame.canvas);
     d->system_paint=NULL; d->system_context=NULL;

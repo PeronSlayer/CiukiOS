@@ -336,12 +336,11 @@ void st_goto(struct st_app *a, enum st_page p)
     st_page_build(a);
     st_record(a, "[setup] page=%s", st_page_name(p));
     if (p == ST_PAGE_DISK) {
-        for (int i = 0; i < a->disk_count; i++) if (!a->disks[i].slot && !a->disks[i].unit) {
-            st_record(a, "[setup] destination disk=0 install=%s",
-                      a->disks[i].install == ST_INSTALL_INCOMPLETE ? "incomplete" :
-                      a->disks[i].install == ST_INSTALL_DONE ? "installed" : "none");
-            break;
-        }
+        const struct st_disk *d=st_selected_disk(a);
+        if(d && d->installable)
+            st_record(a, "[setup] destination disk=%u install=%s",d->slot*2u+d->unit,
+                      d->install == ST_INSTALL_INCOMPLETE ? "incomplete" :
+                      d->install == ST_INSTALL_DONE ? "installed" : "none");
     }
 }
 
@@ -1077,7 +1076,7 @@ void st_action(struct st_app *a, int id)
         if(a->page==ST_PAGE_DISK && a->disk_count>0) {
             unsigned n=(unsigned)a->disk_count;
             a->selected_disk=(a->selected_disk+(id==ST_ID_DISK_NEXT ? 1u : n-1u))%n;
-            a->plan_ok=0;st_page_build(a);
+            a->plan_ok=0;st_goto(a,ST_PAGE_DISK);
         }
         break;
     case ST_ID_NEXT: { struct du_widget *w = du_get(a->ui, ST_ID_NEXT); if (w && !w->disabled) next(a); break; }

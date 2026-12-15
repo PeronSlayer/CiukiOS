@@ -1093,6 +1093,15 @@ msgid "Installation complete. Records: SETUP.LOG and HARDWARE.TXT in the system 
 msgstr "Installazione completata. Registri: SETUP.LOG e HARDWARE.TXT nella cartella di sistema. Scegliere Fine per avviare il desktop."
 
 #: apps/desktop/firstboot.c
+#, c-format
+msgid "Waiting for the bundled games catalogue... (%u s elapsed)"
+msgstr "Attesa del catalogo dei giochi inclusi... (%u s trascorsi)"
+
+#: apps/desktop/firstboot.c
+msgid "Game registration is deferred. The desktop will finish when the catalogue is ready."
+msgstr "La registrazione dei giochi è rinviata. Il desktop la completerà quando il catalogo sarà pronto."
+
+#: apps/desktop/firstboot.c
 msgid "No network; you can configure it later."
 msgstr "Nessuna rete; è possibile configurarla in seguito."
 

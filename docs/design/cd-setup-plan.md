@@ -749,7 +749,7 @@ inserted (section 12).
   spawns the desktop normally, and the desktop runs the first-boot wizard
   (screen 11) before the ordinary session. Each finishing step is
   idempotent and records its own line in `SETUP.STATE` (`step=<name>
-  result=<ok|skipped|failed>`), `fsync` after each; the wizard resumes at the
+  result=<ok|skipped|failed|deferred>`), `fsync` after each; the wizard resumes at the
   first step without a result.
 - Accelerator: the kernel's own marker (`accel=attempt` in
   `C:/system/settings/accel.cfg`, written and committed before the engine
@@ -759,7 +759,12 @@ inserted (section 12).
   rendering is in use; retry from Control Panel") and offers the retry that
   Control Panel already provides. No `accel=0` edit of `BOOT.CFG` is made.
 - Sound and network checks are bounded (≤ 10 s each) and never block
-  completion; bundled game registration is idempotent; entropy collection
+  completion; bundled game registration is idempotent and waits up to ten
+  minutes for a busy catalogue, showing elapsed waiting time. At the bound it
+  is recorded as deferred and the desktop worker completes registration,
+  retrying busy scans after two seconds. See
+  [verification and timing basis](../validation/setup-install-followup.md).
+  Entropy collection
   reports the `[entropy]` readiness.
 - RTC: the Copy phase's configuration step writes the RTC from the answers
   (local or UTC convention, `Clock=`), and first boot shows the resulting

@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE 1
 #include "desktop.h"
+#include "../../../sdk/sysroot-overlay/include/ciuki/registry.h"
 #undef DT_UNKNOWN
 #undef DT_CHR
 #undef DT_DIR
@@ -67,13 +68,18 @@ __attribute__((unused)) static uint32_t gate_display_call(uintptr_t op,uintptr_t
 #define mmap gate_mmap
 #define main desktop_main
 #define profile_common_folder gate_profile_common_folder
+static const char *games_registry="/missing/registry";
+static int games_registry_fd=-1;
+#define DESK_GAMES_REGISTRY games_registry
 #include "recovery_status_fixture.h"   /* fx-followups9: desktop.c reads the boot number */
 #include "../../../apps/desktop/desktop.c"
 #undef profile_common_folder
 /* The deterministic gate has no bundled-volume backend. */
 static unsigned game_queries;
+static int game_busy;
+static unsigned game_removed;
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
-{if(op==CIUKI_DOSVM_GAME_QUERY){game_queries++;c->state=1;return 0;}errno=ENOSYS;return -1;}
+{if(op==CIUKI_DOSVM_GAME_QUERY){game_queries++;if(game_busy){errno=EBUSY;return -1;}c->state=game_removed&(1u<<(c->launch.game-1))?2:1;return 0;}errno=ENOSYS;return -1;}
 /* fx-glwindow: the gate has no Win32 display transport (win32_presenter.c); a GPU window region request is
  * refused (ENOSYS) as in replay_desktop.c, and the client keeps presenting from RAM. */
 int desk_drawable_kernel(struct desktop *d,struct ciuki_w32_display_args *a,struct ciuki_present_drawable *r)
@@ -404,7 +410,11 @@ int desk_load_portrait(uint32_t *out)
     assert(!fclose(source)); return 0;
 }
 int open(const char *path,int flags,...) {
-    (void)flags;
+    if(!strncmp(path,games_registry,strlen(games_registry))){
+        assert(games_registry_fd<0);
+        int mode=0;if(flags&O_CREAT){va_list ap;va_start(ap,flags);mode=va_arg(ap,int);va_end(ap);}
+        return games_registry_fd=(int)syscall(SYS_openat,AT_FDCWD,path,flags,mode);
+    }
     int result=desktop_spawn_host_open_node(path);
     if (result<0) { errno=-result; return -1; }
     return result;
@@ -419,6 +429,7 @@ int fcntl(int fd,int cmd,...) {
     return result;
 }
 int close(int fd) {
+    if(fd>=0 && fd==games_registry_fd){games_registry_fd=-1;return (int)syscall(SYS_close,fd);}
     if(fd>=124 && fd<=125 && g18_surfaces) { g18_closed++; return 0; }
     if ((burst || flush_timeout) && fd==127) return 0;
     int result=desktop_spawn_host_close(fd);
@@ -790,6 +801,7 @@ static void links_policy_test(void)
      * round 4 reads the open folder through it during a scan). */
     struct desktop *d=calloc(1,sizeof(*d)); assert(d); w->desktop=d;
     unsigned queries=game_queries;
+    char registry[260];snprintf(registry,sizeof(registry),"%s/registry",base);assert(!mkdir(registry,0700));games_registry=registry;
     links_scan_once(w,1);
     assert(w->count==3 && !strcmp(w->published[0].launch.label,"Alpha") && w->published[0].desktop==1);
     assert(!strcmp(w->published[1].launch.label,"Beta") && !strcmp(w->published[2].launch.label,"Gamma"));
@@ -851,6 +863,38 @@ static void links_policy_test(void)
         if (w->scan_requested) { scans++; games+=w->games_requested; w->scan_requested=w->games_requested=0; w->scanned_ns=now; }
     }
     assert(scans==1 && !games);
+    /* A deferred wizard leaves no registrations. The actual desktop scan
+     * must retry even when shortcut roots are watched, then write Programs. */
+    char regpath[300];snprintf(regpath,sizeof(regpath),"%s/Programs.reg",registry);assert(!unlink(regpath));
+    game_busy=1;links_scan_once(w,1);
+    assert(w->games_retry_ns&&access(regpath,F_OK)<0);
+    w->scan_requested=w->games_requested=0;d->links_watched=1;
+    uint64_t retry=w->games_retry_ns;
+    links_worker=w;
+    assert(links_games_deadline(d)==retry);
+    assert(desktop_pause_ns(d,retry-1,0,UINT64_MAX)==1);
+    links_request(w,d,retry-1);assert(!w->scan_requested&&!w->games_requested);
+    d->now_ns=retry;links_service(d);
+    assert(w->scan_requested&&w->games_requested&&!w->games_retry_ns);
+    assert(links_games_deadline(d)==UINT64_MAX);links_worker=NULL;
+    w->scan_requested=w->games_requested=0;game_busy=0;game_removed=1u<<1;
+    links_scan_once(w,1);assert(!w->games_retry_ns&&w->games_removed==game_removed);
+    struct reg_root *registered=reg_open_root_at("Programs",registry);assert(registered);
+    int32_t installed=0;char name[96];size_t name_bytes=sizeof(name);
+    assert(!reg_get_int32(registered,"Programs\\BundledGames\\wolf3d-shareware","Installed",&installed)&&installed==1);
+    assert(!reg_get_string(registered,"Programs\\BundledGames\\wolf3d-shareware","Name",name,&name_bytes)&&!strcmp(name,desk_games[0].label));
+    assert(reg_get_int32(registered,"Programs\\BundledGames\\doom-shareware","Installed",&installed)<0&&errno==ENOENT);
+    unsigned game_keys=0;char key[257];while(!reg_enum_keys(registered,"Programs\\BundledGames",game_keys,key,sizeof(key)))game_keys++;
+    assert(game_keys==DESK_GAME_COUNT-1);
+    uint64_t generation=reg_generation(registered);reg_close_root(registered);
+    links_worker=w;d->v3_links_force=DESK_LINKS_SCAN|DESK_LINKS_GAMES;
+    links_service(d);assert(w->scan_requested&&w->games_requested&&!d->v3_links_force);links_worker=NULL;
+    int requested=w->games_requested;w->scan_requested=w->games_requested=0;
+    links_scan_once(w,requested);registered=reg_open_root_at("Programs",registry);assert(registered&&reg_generation(registered)==generation);reg_close_root(registered);
+    assert(!w->games_retry_ns);game_removed=0;
+    puts("PASS desktop deferred games: busy retry with directory watches, real registry contents, removed title excluded, idempotent rescan");
+    assert(!unlink(regpath));
+    assert(!rmdir(registry));games_registry="/missing/registry";
     for (unsigned r=0;r<4;r++) links_roots[r]=saved[r];
     links_common_roots[0]=links_common_roots[1]=NULL;
     if (saved_profile) { assert(!setenv("USERPROFILE",saved_profile,1)); free(saved_profile); }

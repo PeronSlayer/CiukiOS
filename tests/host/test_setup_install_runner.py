@@ -146,6 +146,11 @@ class SessionTests(unittest.TestCase):
         s.parser.feed(b'[console] [firstboot] summary=ready\n')
         with self.assertRaises(runner.EvidenceError): s.parser.check()
 
+    def test_busy_game_registration_can_be_deferred(self):
+        s = install.Session(case(phase='firstboot'), '12345678', Path('.'), ROOT)
+        s.parser.feed(b'[console] [firstboot] step=games result=deferred ms=600000\n')
+        s.parser.check()
+
     def test_setup_error_immediately_fails_every_variant_with_the_complete_record(self):
         error = ('[console] [setup] error class=2 errno=0 phase=0 attempt=0 '
                  'lba=0 count=0 retryable=0 path=System/' + 'a' * 250)

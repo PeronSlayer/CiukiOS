@@ -7,11 +7,13 @@
 #include "firstboot_games.h"
 #define FB_STATE_BYTES 16384u
 #define FB_STEPS 7u
+#define FB_GAMES_WAIT_MS 600000u
 enum fb_step { FB_ACCEL, FB_SOUND, FB_NETWORK, FB_GAMES, FB_ENTROPY, FB_CLOCK, FB_SUMMARY };
-enum fb_result { FB_PENDING, FB_OK, FB_SKIPPED, FB_FAILED };
+enum fb_result { FB_PENDING, FB_OK, FB_SKIPPED, FB_FAILED, FB_DEFERRED };
 enum fb_action { FB_DISPLAY, FB_CHANGE_CLOCK };
 /* service is a single nonblocking turn: 0=ok, 1=skipped, -EAGAIN=pending,
- * other negative errno=failed. append must commit the complete record. */
+ * other negative errno=failed (games timeout=deferred).
+ * append must commit the complete record. */
 struct fb_host {
     void *ctx;
     int (*read)(void *, char *, size_t, size_t *);
@@ -36,7 +38,7 @@ struct firstboot {
 };
 int fb_accel_outcome(unsigned, unsigned, int, char *, size_t);
 extern const char *const fb_names[FB_STEPS];
-extern const char *const fb_results[4];
+extern const char *const fb_results[5];
 int fb_begin(struct firstboot *, const struct fb_host *);
 void fb_tick(struct firstboot *, uint64_t ms);
 void fb_finish(struct firstboot *);

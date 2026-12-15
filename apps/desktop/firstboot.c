@@ -14,7 +14,7 @@ int fb_accel_outcome(unsigned caps,unsigned quarantined,int marker,char *text,si
     return on?0:1;
 }
 const char *const fb_names[FB_STEPS]={"accel","sound","network","games","entropy","clock","summary"};
-const char *const fb_results[4]={"pending","ok","skipped","failed"};
+const char *const fb_results[5]={"pending","ok","skipped","failed","deferred"};
 int fb_begin(struct firstboot *f,const struct fb_host *h)
 {
     memset(f,0,sizeof(*f)); f->host=*h;
@@ -33,7 +33,7 @@ int fb_begin(struct firstboot *f,const struct fb_host *h)
         else if(!strncmp(line,"phase=",6))installed=0;
         if(!strcmp(line,"firstboot=pending"))pending=1;
         else if(!strncmp(line,"firstboot=",10))pending=0;
-        for(unsigned s=0;s<FB_STEPS;s++)for(unsigned k=FB_OK;k<=FB_FAILED;k++){
+        for(unsigned s=0;s<FB_STEPS;s++)for(unsigned k=FB_OK;k<=FB_DEFERRED;k++){
             char expected[64];snprintf(expected,sizeof(expected),"step=%s result=%s",fb_names[s],fb_results[k]);
             if(!strcmp(line,expected))f->result[s]=(enum fb_result)k;
         }
@@ -55,7 +55,9 @@ int fb_begin(struct firstboot *f,const struct fb_host *h)
     while(f->step<FB_STEPS && f->result[f->step])f->step++;
     return 1;
 }
-static unsigned limit(unsigned s){return s==FB_SOUND||s==FB_NETWORK?10000:s==FB_ENTROPY?5000:1000;}
+/* 54.7 MB verification took up to 299717 ms in the supplied traces.
+ * Allow twice that duration; see docs/validation/setup-install-followup.md. */
+static unsigned limit(unsigned s){return s==FB_GAMES?FB_GAMES_WAIT_MS:s==FB_SOUND||s==FB_NETWORK?10000:s==FB_ENTROPY?5000:1000;}
 static int commit(struct firstboot *f,unsigned s,enum fb_result result,uint64_t elapsed)
 {
     char line[160];int n=snprintf(line,sizeof(line),"\nstep=%s result=%s\n",fb_names[s],fb_results[result]);
@@ -88,11 +90,14 @@ void fb_tick(struct firstboot *f,uint64_t ms)
     /* One tick per 20 ms in production; finite polls also cover a dead clock. */
     int r=(s!=FB_SUMMARY && (elapsed>=bound || f->polls++>=bound/20+1))?-ETIMEDOUT:
         f->host.service(f->host.ctx,s,start,f->detail[s],sizeof(f->detail[s]));
-    if(r==-EAGAIN)return;
+    if(r==-EAGAIN){
+        if(s==FB_GAMES)snprintf(f->detail[s],sizeof(f->detail[s]),_("Waiting for the bundled games catalogue... (%u s elapsed)"),(unsigned)(elapsed/1000));
+        return;
+    }
     if(f->host.cancel)f->host.cancel(f->host.ctx,s);
-    if(r==-ETIMEDOUT && s!=FB_ENTROPY)snprintf(f->detail[s],sizeof(f->detail[s]),s==FB_NETWORK?_("No network; you can configure it later."):_("Check timed out; you can try again from Control Panel."));
+    if(r==-ETIMEDOUT && s!=FB_ENTROPY)snprintf(f->detail[s],sizeof(f->detail[s]),s==FB_GAMES?_("Game registration is deferred. The desktop will finish when the catalogue is ready."):s==FB_NETWORK?_("No network; you can configure it later."):_("Check timed out; you can try again from Control Panel."));
     if(r<0 && !f->detail[s][0])snprintf(f->detail[s],sizeof(f->detail[s]),_("Check failed (error %d). You can configure this later."),-r);
-    enum fb_result result=r==0?FB_OK:r==1 || (s==FB_NETWORK && r==-ETIMEDOUT)?FB_SKIPPED:FB_FAILED;
+    enum fb_result result=s==FB_GAMES && r==-ETIMEDOUT?FB_DEFERRED:r==0?FB_OK:r==1 || (s==FB_NETWORK && r==-ETIMEDOUT)?FB_SKIPPED:FB_FAILED;
     if(!commit(f,s,result,elapsed)){f->step++;f->started=0;}
 }
 void fb_finish(struct firstboot *f){if(f->step==FB_SUMMARY)f->finish=1;}

@@ -14,7 +14,7 @@
 #include <unistd.h>
 static struct {
     char bytes[FB_STATE_BYTES], durable[FB_STATE_BYTES];
-    int absent, commit_error, hang_sound, hang_network, hang_entropy;
+    int absent, commit_error, hang_sound, hang_network, hang_entropy, hang_games;
     unsigned commits, calls[FB_STEPS], records, actions[2], games, accel_state;
     uint64_t started[FB_STEPS], ended[FB_STEPS];
     char log[4096];
@@ -31,7 +31,7 @@ static int step(void *ctx,unsigned s,int start,char *text,size_t cap)
 {
     (void)ctx;fat.calls[s]++;(void)start;
     if(s==FB_ACCEL)return fb_accel_outcome(fat.accel_state==0,0,fat.accel_state==2,text,cap);
-    if((s==FB_SOUND&&fat.hang_sound)||(s==FB_NETWORK&&fat.hang_network)||(s==FB_ENTROPY&&fat.hang_entropy)){
+    if((s==FB_SOUND&&fat.hang_sound)||(s==FB_NETWORK&&fat.hang_network)||(s==FB_ENTROPY&&fat.hang_entropy)||(s==FB_GAMES&&fat.hang_games)){
         snprintf(text,cap,"Waiting for service; HTTPS needs ready entropy and a valid clock.");return -EAGAIN;
     }
     if(s==FB_GAMES)fat.games|=7;
@@ -86,6 +86,11 @@ static void engine_tests(void)
     reset(pending);fat.hang_sound=1;assert(fb_begin(&f,&host)==1);
     for(unsigned i=0;i<600;i++)fb_tick(&f,0);
     assert(f.result[FB_SOUND]==FB_FAILED);
+    reset(pending);fat.hang_games=1;assert(fb_begin(&f,&host)==1);
+    for(unsigned i=0;i<FB_GAMES_WAIT_MS/20+10;i++)fb_tick(&f,0);
+    assert(f.result[FB_GAMES]==FB_DEFERRED&&!strstr(fat.bytes,"result=failed"));
+    assert(fb_begin(&f,&host)==1&&f.step==FB_SUMMARY);run(&f);
+    assert(f.result[FB_GAMES]==FB_DEFERRED&&!fb_begin(&f,&host));
     reset(pending);assert(fb_begin(&f,&host)==1);fat.commit_error=1;fb_tick(&f,0);
     assert(f.error==-EIO&&!fat.records&&!strstr(fat.durable,"step="));
     strcpy(fat.bytes,fat.durable);fat.commit_error=0;assert(fb_begin(&f,&host)==1&&f.step==0);
