@@ -295,7 +295,16 @@ The same `compressed_fixtures` schema also accepts a repository row with
 It is a public GDI32 RGB565 ROP frame, not a compressed stream. Repository
 exceptions require a tracked path under `tests/`, disallow archive and key-like
 extensions/names, and apply only to decompression failure after all existing
-key/path/private-payload guards. The tracked membership comes from the built
+key/path/private-payload guards. Round 15 restricts these repository exceptions
+to opaque data: gzip, bzip2, xz and other recognized container signatures cannot
+receive one, even when decoding or checksum validation fails. LZMA-alone has
+no fixed magic, so its bounded probe must fail before producing any output or
+completing a stream for a repository exception to be considered. A recognized
+stream followed by garbage cannot receive one. The approved ROP frame fails
+the complete-file decode despite an empty-stream prefix; under the Round 15
+rule that recognized prefix also excludes a repository exception. Gzip stays
+identifiable by its [RFC 1952 header](https://www.rfc-editor.org/rfc/rfc1952#section-2.3.1)
+even when its CRC is invalid. The tracked membership comes from the built
 revision's selected source tree (HEAD for standalone host audits). It applies
 to the direct repository input or its direct member in the verified CiukiOS
 source tree, never to an arbitrary or nested archive's copied path. Changed
@@ -366,15 +375,20 @@ recursive audit. Limits and identified truncation refuse the archive.
 Every concatenated LZMA-alone stream is decoded to the end under shared
 input, output and elapsed-time budgets; each decoder has the same memory cap
 and is released before the next allocation. Decoded bytes and stream offsets
-are spooled to scratch. Both the combined logical output and each stream
-are recursively audited, so neither a split key nor benign prefix output
-can hide a later binary key or nested archive. Empty streams receive the
-same inspection. After any complete stream, invalid trailing bytes or a
+are spooled to scratch. Round 15 refuses files containing more than one
+LZMA-alone stream unless an exact upstream fixture pin authorizes them; no
+release input currently needs such an exception. Checking combined output and
+individual streams alone misses content split across later stream boundaries.
+Single-stream output is recursively audited, including empty streams.
+After any complete stream, invalid trailing bytes or a
 truncated later stream refuse the archive, including after noncanonical
 headers or a declared zero output size. This follows Python's
 [concatenated-stream semantics](https://docs.python.org/3/library/lzma.html#lzma.LZMAFile)
 and [unused-data contract](https://docs.python.org/3/library/lzma.html#lzma.LZMADecompressor.unused_data);
-the release audit additionally refuses invalid trailing data.
+the release audit additionally refuses invalid trailing data and unpinned
+multi-stream files. The upstream [LZMA-alone format, section 1](https://raw.githubusercontent.com/tukaani-project/xz/master/doc/lzma-file-format.txt)
+also describes differences between tools handling concatenated files; the
+single-stream release policy avoids relying on one tool's interpretation.
 Invalid non-magic data with no identifying header
 hint remains ordinary data; previous damaged-container refusals and all
 approved exact-match exceptions remain in force. Short opaque headers unable

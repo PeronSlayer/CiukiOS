@@ -451,6 +451,10 @@ def lzma_alone_hint(data: bytes) -> bool:
     return valid_dictionary and (size == 0xffffffffffffffff or size < 1 << 38)
 
 
+class UnrecognizedLzmaError(lzma.LZMAError):
+    """A non-magic probe failed before any output or complete stream."""
+
+
 @contextmanager
 def open_lzma_alone(path: Path, scratch: Path):
     """Identify and decode .lzma with bounded memory, input, output and time.
@@ -459,8 +463,8 @@ def open_lzma_alone(path: Path, scratch: Path):
     stream. Invalid non-magic data is not an archive, but truncation, resource
     limits and errors in already identified containers fail closed. Yield
     None for opaque data, or (decoded file, stream-end offsets). Offsets are
-    spooled too, so many empty streams cannot grow an in-memory index. Audit
-    both the combined logical content and each stream's content separately.
+    spooled too, so many empty streams cannot grow an in-memory index. The
+    caller enforces the release policy on the number of decoded streams.
     """
     with path.open("rb") as source, tempfile.TemporaryFile(dir=scratch) as dest, \
             tempfile.TemporaryFile(dir=scratch) as ends:
@@ -526,6 +530,8 @@ def open_lzma_alone(path: Path, scratch: Path):
                 # must belong to another complete stream, including empty ones.
                 require("Memory usage limit" not in str(error), "LZMA archive memory limit exceeded")
                 if completed or lzma_alone_hint(header) or (oversized and stream_output + 32768 >= window):
+                    if not completed and not stream_output:
+                        raise UnrecognizedLzmaError(str(error)) from error
                     raise
                 yield None
                 return
@@ -871,15 +877,16 @@ class PayloadAudit:
                             self.member(source, child, scratch, depth + 1, scan, inner, sha)
                         handled = True
                 except (OSError, EOFError, lzma.LZMAError) as error:
-                    # Reviewed public fixtures can resemble broken compressed
-                    # streams. Only an exact upstream container/member or tracked
-                    # repository test fixture may bypass this one refusal;
-                    # all path, key and private-payload guards ran above.
+                    # Upstream exceptions pin the original container and member.
+                    # Repository pins are only for opaque data: fixed magic or
+                    # any recognized LZMA stream/output excludes that exception,
+                    # including decoding, trailing-data and checksum errors.
                     row = next((r for r in self.compressed_fixtures
                                 if not scan and r["member_sha256"] == sha and r["size"] == size
                                 and (("member" in r and depth > 0 and r["member"] == name
-                                      and r["archive_sha256"] == container_sha)
+                                     and r["archive_sha256"] == container_sha)
                                      or ("repository_path" in r and r["repository_path"] == repository_path
+                                         and alone and isinstance(error, UnrecognizedLzmaError)
                                          and self.tracked_fixture(repository_path)))), None)
                     if row is None:
                         raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
@@ -897,20 +904,12 @@ class PayloadAudit:
             if decoded is None:
                 return False
             source, ends = decoded
-            # Inspect the logical output first, including keys/archives split
-            # across streams. Then inspect each independent stream so benign
-            # prefix data cannot conceal a later binary key or nested archive.
-            self.member(source, name, scratch, depth, scan, where, container_sha)
+            # Inspecting combined output and individual streams misses content
+            # split across later boundaries. No release input needs multiple
+            # streams; only an exact upstream fixture pin may excuse refusal.
             if ends.seek(0, os.SEEK_END) > 8:
-                ends.seek(0)
-                offset, index = 0, 0
-                for raw in iter(lambda: ends.read(8), b""):
-                    end = int.from_bytes(raw, "big")
-                    source.seek(offset)
-                    index += 1
-                    self.member(source, f"{name}.stream-{index}", scratch, depth, scan,
-                                where, container_sha, length=end - offset)
-                    offset = end
+                raise lzma.LZMAError("multi-stream LZMA archive refused")
+            self.member(source, name, scratch, depth, scan, where, container_sha)
             return True
 
     def member(self, source, name: str, scratch: Path, depth: int,

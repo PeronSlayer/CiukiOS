@@ -44,6 +44,19 @@ class ReleaseDetectorRound13Tests(unittest.TestCase):
             with self.subTest(wrapper=kind), self.assertRaisesRegex(release.Refusal, reason):
                 self.audit(wrapped)
 
+    def decode(self, data):
+        # Round 15 refuses multi-stream files at the release-policy layer.
+        # Keep Round 13's bounded decoder/offset checks independently of that
+        # stricter policy, including shared budgets and chunk boundaries.
+        path = self.root / "decoder.dat"
+        path.write_bytes(data)
+        with release.open_lzma_alone(path, self.root) as decoded:
+            self.assertIsNotNone(decoded)
+            source, ends = decoded
+            combined = source.read()
+            offsets = [int.from_bytes(raw, "big") for raw in iter(lambda: ends.read(8), b"")]
+            return combined, tuple(combined[start:end] for start, end in zip([0] + offsets, offsets))
+
     def test_benign_stream_cannot_hide_a_later_key_stream(self):
         for dictionary in (4096, 5000):
             for known in (False, True):
@@ -51,7 +64,7 @@ class ReleaseDetectorRound13Tests(unittest.TestCase):
                     with self.subTest(dictionary=dictionary, known=known, armored=encoded.startswith(b"-")):
                         data = alone(b"public patch", dictionary, known) + alone(encoded)
                         self.assertEqual(lzma.decompress(data, format=lzma.FORMAT_ALONE), b"public patch" + encoded)
-                        self.assert_wrappers_refused(data, "private key")
+                        self.assert_wrappers_refused(data, "archive")
 
     def test_empty_stream_cannot_hide_a_later_key_stream(self):
         for dictionary in (4096, 5000):
@@ -60,37 +73,36 @@ class ReleaseDetectorRound13Tests(unittest.TestCase):
                     with self.subTest(dictionary=dictionary, known=known, inner=kind):
                         data = alone(b"", dictionary, known) + alone(secret)
                         self.assertEqual(lzma.decompress(data, format=lzma.FORMAT_ALONE), secret)
-                        self.assert_wrappers_refused(data, "private key")
+                        self.assert_wrappers_refused(data, "archive")
 
-    def test_all_streams_and_their_combined_output_are_audited(self):
+    def test_decoder_preserves_all_streams_and_policy_refuses_multiple_streams(self):
         pieces = (b"first public patch", b"", b"last public patch")
         data = b"".join(alone(piece, known=True) for piece in pieces)
-        audit = self.audit(data, scan=True)
-        for piece in (*pieces, b"".join(pieces)):
-            self.assertIn(release.hashlib.sha256(piece).hexdigest(), audit.installed)
+        self.assertEqual(self.decode(data), (b"".join(pieces), pieces))
+        self.assert_wrappers_refused(data, "archive")
         # A key may also straddle two compressed streams. Checking streams
         # separately must not replace auditing their combined logical content.
         secret = packet(7, key_body(), "new")
-        self.assert_wrappers_refused(alone(secret[:1]) + alone(secret[1:]), "private key")
+        self.assert_wrappers_refused(alone(secret[:1]) + alone(secret[1:]), "archive")
 
     def test_later_streams_are_recursively_audited(self):
         for kind, secret in containers(packet(7, key_body(), "new")):
             with self.subTest(inner=kind):
-                self.assert_wrappers_refused(alone(b"public patch") + alone(b"") + alone(secret), "private key")
+                self.assert_wrappers_refused(alone(b"public patch") + alone(b"") + alone(secret), "archive")
 
     def test_stream_boundaries_across_decoder_chunks_match_python(self):
         rng = random.Random(13)
         pieces = tuple(b"public data:" + rng.randbytes(size) for size in (40000, 0, 70000))
         data = b"".join(alone(piece, known=True) for piece in pieces)
         self.assertEqual(lzma.decompress(data, format=lzma.FORMAT_ALONE), b"".join(pieces))
-        audit = self.audit(data, scan=True)
-        for piece in (*pieces, b"".join(pieces)):
-            self.assertIn(release.hashlib.sha256(piece).hexdigest(), audit.installed)
+        self.assertEqual(self.decode(data), (b"".join(pieces), pieces))
+        self.assert_wrappers_refused(data, "archive")
         # A tiny empty-stream budget demonstrates that unread buffered bytes
         # are reused, rather than charged again for every concatenated stream.
         compressed = alone(b"") * 20
         with patch.object(release, "MAX_LZMA_INPUT", len(compressed)):
-            self.audit(compressed)
+            self.assertEqual(self.decode(compressed), (b"", (b"",) * 20))
+            self.assert_wrappers_refused(compressed, "archive")
 
     def test_garbage_or_truncated_stream_after_any_complete_stream_is_refused(self):
         for dictionary in (4096, 5000):
