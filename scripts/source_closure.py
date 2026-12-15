@@ -182,12 +182,18 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                 return tree
             env = {"ROOT": {"."}, "__file__": {name}}
             definitions = defaultdict(list)
+            loop_targets = {}
             functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
             for node in ast.walk(tree):
                 if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
                     for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                         if isinstance(target, ast.Name):
                             definitions[scope(target), target.id].append(node.value)
+                elif isinstance(node, ast.For):
+                    for target in ast.walk(node.target):
+                        if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
+                            definitions[scope(target), target.id].append(target)
+                            loop_targets[target] = node
             def expressions(node):
                 choices = definitions.get((scope(node), node.id), definitions.get((tree, node.id), []))
                 containers = set()
@@ -198,9 +204,17 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                 consumer_suites = {(owner, field): index for stmt in containers
                                    if stmt in suites for owner, field, index in [suites[stmt]]}
                 preceding = [expr for expr in choices if expr not in containers and
-                             (expr.lineno, expr.col_offset) < (node.lineno, node.col_offset)]
+                             (expr.lineno, expr.col_offset) < (node.lineno, node.col_offset)
+                             and not (expr in loop_targets and
+                                      (loop_targets[expr].iter is node or loop_targets[expr].iter in containers))]
                 dominating = []
                 for expr in preceding:
+                    # The target is assigned afresh before each iteration's
+                    # body. Its binding participates in the same kill/union
+                    # rules as later assignments, not an early-return alias.
+                    if expr in loop_targets and (loop_targets[expr], "body") in consumer_suites:
+                        dominating.append(expr)
+                        continue
                     suite = suites.get(ancestors[expr])
                     if suite and consumer_suites.get(suite[:2], -1) > suite[2]:
                         dominating.append(expr)
@@ -330,8 +344,11 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                 if isinstance(node, ast.Name):
                     if node.id in env:
                         return env[node.id]
+                    if node in loop_targets:
+                        loop = loop_targets[node]
+                        return value_context.get((loop, node.id), loop_bindings[loop, node.id])
                     loop = bound_loop(node)
-                    if loop is not None:
+                    if isinstance(loop, ast.comprehension):
                         # An unknown inner loop shadows earlier literal loops
                         # using the same name; retain a wildcard at its uses.
                         return value_context.get((loop, node.id), loop_bindings[loop, node.id])
@@ -340,7 +357,10 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                         return set()
                     resolving.add(key)
                     try:
-                        return bindings[key] | {p for expr in expressions(node) for p in value(expr)}
+                        # A loop's target shadows comprehension aliases with
+                        # the same spelling; its own binding is a definition.
+                        aliases = set() if loop is not None else bindings[key]
+                        return aliases | {p for expr in expressions(node) for p in value(expr)}
                     finally:
                         resolving.remove(key)
                 if isinstance(node, ast.IfExp):
@@ -402,7 +422,8 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
             def bind(target, item, loop, row):
                 if isinstance(target, ast.Name):
                     row[loop, target.id] = {item} if isinstance(item, str) else set()
-                    bindings[scope(target), target.id].update(row[loop, target.id])
+                    if isinstance(loop, ast.comprehension):
+                        bindings[scope(target), target.id].update(row[loop, target.id])
                     loop_bindings[loop, target.id].update(row[loop, target.id])
                 elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(item, (tuple, list)):
                     for child, part in zip(target.elts, item):

@@ -231,6 +231,71 @@ else:
                 self.assertIn("unresolved build input: assets/missing.bin",
                               "\n".join(self.check(data, set(data))["findings"]))
 
+    def test_loop_target_reassignment_reaches_opposite_conditional_arm(self):
+        data = {"scripts/build.py": b'''for path in ("assets/present.bin",):
+    path = ROOT / "assets/missing.bin"
+    if condition:
+        path = ROOT / "assets/present.bin"
+    else:
+        open(path, "rb")
+''', "assets/present.bin": b"present"}
+        self.assertIn("unresolved build input: assets/missing.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_loop_target_straight_line_reassignment_reaches_consumer(self):
+        data = {"scripts/build.py": b'''for path in ("assets/present.bin",):
+    path = ROOT / "assets/missing.bin"
+    open(path, "rb")
+''', "assets/present.bin": b"present"}
+        self.assertIn("unresolved build input: assets/missing.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_loop_target_reassignment_reaches_exception_handler(self):
+        data = {"scripts/build.py": b'''for path in ("assets/present.bin",):
+    path = ROOT / "assets/missing.bin"
+    try:
+        path = ROOT / "assets/present.bin"
+    except Exception:
+        open(path, "rb")
+''', "assets/present.bin": b"present"}
+        self.assertIn("unresolved build input: assets/missing.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_loop_target_binding_and_conditional_assignment_both_reach_consumer(self):
+        data = {"scripts/build.py": b'''for path in ("assets/initial.bin",):
+    if condition:
+        path = ROOT / "assets/assigned.bin"
+    open(path, "rb")
+''', "assets/initial.bin": b"initial", "assets/assigned.bin": b"assigned"}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+        for missing in ("assets/initial.bin", "assets/assigned.bin"):
+            with self.subTest(missing=missing):
+                incomplete = {p: b for p, b in data.items() if p != missing}
+                self.assertIn("unresolved build input: " + missing,
+                              "\n".join(self.check(incomplete, set(incomplete))["findings"]))
+
+    def test_loop_target_binding_obeys_assignment_and_iteration_kills(self):
+        for body in ('''    path = ROOT / "assets/missing.bin"
+    path = ROOT / "assets/present.bin"
+    open(path, "rb")
+''', '''    open(path, "rb")
+    path = ROOT / "assets/missing.bin"
+'''):
+            with self.subTest(body=body):
+                data = {"scripts/build.py": ('path = ROOT / "assets/prior-missing.bin"\n'
+                        'for path in ("assets/present.bin",):\n' + body).encode(),
+                        "assets/present.bin": b"present"}
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_comprehension_binding_does_not_leak_into_loop_target(self):
+        for iterable in ('("present.bin",)', 'catalogue()'):
+            with self.subTest(iterable=iterable):
+                data = {"scripts/build.py": ('''[path for path in ("comprehension-missing.bin",)]
+for path in ''' + iterable + ''':
+    open(ROOT / "assets" / path, "rb")
+''').encode(), "assets/present.bin": b"present"}
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+
     def test_keyword_containers_validate_each_nested_input(self):
         for argument in ('[ROOT / "assets/missing.bin"]',
                          '([ROOT / "assets/missing.bin"],)',

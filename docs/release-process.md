@@ -139,6 +139,9 @@ Unknown computed path fragments retain a separate internal marker and
 conservatively enumerate matching tracked files, escaping literal fragments.
 This approximation cannot establish which computed filename a recipe will use.
 Finite tuple rows and repeated loop variables retain their correlations.
+Loop-target bindings enter the same reaching-definition analysis as body
+assignments. Each iteration resets its targets; subsequent assignments can
+replace their bindings or add alternatives before a consumer.
 A later straight-line reassignment in the same statement suite replaces its
 earlier value. Assignments in other conditional arms, exception handlers or
 possibly empty loops cannot do so. The audit conservatively retains possible
