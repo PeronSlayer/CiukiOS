@@ -132,18 +132,27 @@ coverage when introduced; this is a conservative static check.
 A directory assigned to a variable is only an audit anchor. Its uses,
 `glob` and `rglob` supply tracked members, including files at the top level of
 a recursive glob. A helper consuming a directory retains all its possible
-members. Literal names containing square brackets are filenames before they
-are interpreted as patterns. Finite tuple rows and repeated loop variables
-retain their correlations; a later straight-line reassignment replaces its
-earlier value, while conditional alternatives remain in the audit. C/C++
-includes follow tracked compiler search paths and including-file directories.
+members. Literal reads require exact filenames, including any `*`, `?` or
+square brackets; only explicit glob helpers interpret filename patterns,
+consistent with [Python's Path.open and Path.glob](https://docs.python.org/3.11/library/pathlib.html#pathlib.Path.open).
+Unknown computed path fragments retain a separate internal marker and
+conservatively enumerate matching tracked files, escaping literal fragments.
+This approximation cannot establish which computed filename a recipe will use.
+Finite tuple rows and repeated loop variables retain their correlations.
+A later straight-line reassignment in the same statement suite replaces its
+earlier value. Assignments in other conditional arms, exception handlers or
+possibly empty loops cannot do so. The audit conservatively retains possible
+definitions across these suites and loop iterations, following
+[Python's compound statement rules](https://docs.python.org/3.11/reference/compound_stmts.html).
+C/C++ includes follow tracked compiler search paths and including-file directories.
 Python imports follow local modules, package initializers, `from package
 import module`, relative imports and literal `sys.path` additions, consistent
 with the [Python import statement](https://docs.python.org/3.11/reference/simple_stmts.html#import).
 
 The audit rejects each unresolved alternative in source reads and helper
-arguments that it can derive. Explicit `open`, `read_bytes` and `read_text`
-paths are checked relative to the repository; helper arguments and glob
+arguments that it can derive. Positional and keyword list, tuple and set
+arguments use the same recursive path extraction. Explicit `open`, `read_bytes`
+and `read_text` paths are checked relative to the repository; helper arguments and glob
 patterns are checked under `tests/`, `assets/` and `third_party/`. Known
 in-recipe generated outputs, output-only open modes, absolute host paths,
 private/data-only roots, repository Git metadata and `build/` outputs are

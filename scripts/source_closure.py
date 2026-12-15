@@ -35,6 +35,22 @@ PACKAGE_INVENTORIES = ("config/cd-components.json", "config/release-sources.json
 # embed their test fixtures. Include their source, but do not mistake the
 # verifier's universe (all tests/imports) for inputs to the product recipes.
 AUDIT_RECIPES = ("scripts/source_closure.py", "scripts/release_stable.py", "scripts/release_gates.py")
+# NUL cannot occur in a filesystem path. Keep unknown computed fragments
+# distinct from literal filename metacharacters throughout alias evaluation.
+UNKNOWN = "\0u"
+PATH_TOKENS = {UNKNOWN: "*", "\0*": "*", "\0?": "?", "\0[": "["}
+
+
+def path_pattern(path, escape_literals=True):
+    """Only synthetic fragments and explicit glob tokens carry wildcards."""
+    escapes = {"*": "[*]", "?": "[?]", "[": "[[]"} if escape_literals else {}
+    return "".join(PATH_TOKENS.get(token, escapes.get(token, token))
+                   for token in re.findall(r"\0.|[^\0]", path))
+
+
+def matches_path(name, pattern):
+    return fnmatch.fnmatchcase(name, pattern) or (
+        "/**/" in pattern and fnmatch.fnmatchcase(name, pattern.replace("/**/", "/")))
 
 
 def git_tree(root, commit=None):
@@ -123,17 +139,17 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
             return
         if downloads is not None and value.startswith("build/downloads/") and value.endswith(
                 (".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".tbz", ".zip")) and not any(
-                c in value for c in "*?[") and not any(under(value, p) for p in forbidden):
+                c in value for c in "*?[\0") and not any(under(value, p) for p in forbidden):
             downloads.setdefault(value, set()).add(witness)
         candidates = ({value} if value in files else parents.get(value, set()))
         # A Path anchor is not a recursive directory read. Its individual
         # uses, glob/rglob and catalogue paths below supply the actual files.
         if value in parents and value.startswith(("tests/", "assets/")):
             candidates = set()
-        if value not in files and any(c in value for c in "*?["):
-            frontier = re.split(r"[*?\[]", value, maxsplit=1)[0].rsplit("/", 1)[0]
-            candidates = {n for n in parents.get(frontier, ()) if fnmatch.fnmatchcase(n, value)
-                          or ("/**/" in value and fnmatch.fnmatchcase(n, value.replace("/**/", "/")))}
+        if value not in files and any(c in value for c in "*?[\0"):
+            frontier = re.split(r"[*?\[\0]", value, maxsplit=1)[0].rsplit("/", 1)[0]
+            pattern = path_pattern(value) if "\0" in value else value
+            candidates = {n for n in parents.get(frontier, ()) if matches_path(n, pattern)}
         for name in candidates:
             if any(under(name, p) for p in forbidden):
                 continue
@@ -152,6 +168,12 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
         if name.endswith(".py"):
             tree = ast.parse(text, filename=name)
             ancestors = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+            # Suites must be distinguished by field as well as owner: an
+            # if.body assignment is not on the path through if.orelse.
+            suites = {stmt: (owner, field, index)
+                      for owner in ast.walk(tree) for field, items in ast.iter_fields(owner)
+                      if isinstance(items, list) for index, stmt in enumerate(items)
+                      if isinstance(stmt, ast.stmt)}
             def scope(node):
                 while node in ancestors:
                     node = ancestors[node]
@@ -168,20 +190,49 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                             definitions[scope(target), target.id].append(node.value)
             def expressions(node):
                 choices = definitions.get((scope(node), node.id), definitions.get((tree, node.id), []))
-                # A later straight-line reassignment replaces an earlier
-                # value. Retain conditional assignments after that point.
                 containers = set()
                 parent = node
                 while parent in ancestors:
                     parent = ancestors[parent]
                     containers.add(parent)
+                consumer_suites = {(owner, field): index for stmt in containers
+                                   if stmt in suites for owner, field, index in [suites[stmt]]}
                 preceding = [expr for expr in choices if expr not in containers and
                              (expr.lineno, expr.col_offset) < (node.lineno, node.col_offset)]
-                dominating = [expr for expr in preceding if ancestors.get(ancestors[expr]) in containers]
+                dominating = []
+                for expr in preceding:
+                    suite = suites.get(ancestors[expr])
+                    if suite and consumer_suites.get(suite[:2], -1) > suite[2]:
+                        dominating.append(expr)
+                # Only a preceding assignment in an enclosing, identical
+                # suite can kill earlier values. Other arms, handlers and
+                # possibly empty loop bodies merely add alternatives.
                 if dominating:
                     last = max((expr.lineno, expr.col_offset) for expr in dominating)
-                    return [expr for expr in preceding if (expr.lineno, expr.col_offset) >= last]
-                return preceding or choices
+                    preceding = [expr for expr in preceding if (expr.lineno, expr.col_offset) >= last]
+                # A lexically later definition may reach this consumer on a
+                # subsequent iteration. Keep these loop back-edge values too.
+                loops = {p for p in containers if isinstance(p, (ast.For, ast.AsyncFor, ast.While))
+                         and ((p, "body") in consumer_suites or isinstance(p, ast.While)
+                              and (p.test is node or p.test in containers))}
+                # A dominating assignment executed inside a loop also kills
+                # that loop's carried values before this particular consumer.
+                for expr in dominating:
+                    parent = expr
+                    while parent in ancestors:
+                        parent = ancestors[parent]
+                        loops.discard(parent)
+                reaching = list(preceding)
+                for expr in choices:
+                    if expr in containers or (expr.lineno, expr.col_offset) <= (node.lineno, node.col_offset):
+                        continue
+                    parent = expr
+                    while parent in ancestors:
+                        parent = ancestors[parent]
+                        if parent in loops:
+                            reaching.append(expr)
+                            break
+                return reaching or choices
             catalogues, evaluating = {}, set()
             resolving, bindings = set(), defaultdict(set)
             loop_bindings = defaultdict(set)
@@ -302,17 +353,17 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                     result = {""}
                     for part in node.values:
                         choices = value(part.value) if isinstance(part, ast.FormattedValue) else value(part)
-                        result = {a + b for a in result for b in (choices or {"*"})}
+                        result = {a + b for a in result for b in (choices or {UNKNOWN})}
                         if len(result) > 1024:
-                            return {"".join(str(p.value) if isinstance(p, ast.Constant) else "*" for p in node.values)}
+                            return {"".join(str(p.value) if isinstance(p, ast.Constant) else UNKNOWN for p in node.values)}
                     return result
                 if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):
                     left, right = value(node.left), value(node.right)
                     if isinstance(node.op, ast.Add):
                         if left or right:
-                            left, right = left or {"*"}, right or {"*"}
+                            left, right = left or {UNKNOWN}, right or {UNKNOWN}
                     if not right:
-                        right = {"*"} if isinstance(node.op, ast.Div) else set()
+                        right = {UNKNOWN} if isinstance(node.op, ast.Div) else set()
                     return {(posixpath.join(a, b) if isinstance(node.op, ast.Div) else a + b)
                             for a in left for b in right}
                 if isinstance(node, ast.Call):
@@ -324,11 +375,15 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                             return base
                         if node.func.attr in ("glob", "rglob", "iterdir"):
                             patterns = value(node.args[0]) if node.args else {"*"}
-                            return {posixpath.join(a, "**" if node.func.attr == "rglob" else "", b)
+                            # Preserve glob provenance through aliases without
+                            # turning every matched .py fixture into a recipe.
+                            glob_tokens = str.maketrans({c: "\0" + c for c in "*?["})
+                            return {posixpath.join(a, "\0*\0*" if node.func.attr == "rglob" else "",
+                                                   b.translate(glob_tokens))
                                     for a in base for b in patterns}
                         if node.func.attr == "joinpath":
                             for arg in node.args:
-                                base = {posixpath.join(a, b) for a in base for b in (value(arg) or {"*"})}
+                                base = {posixpath.join(a, b) for a in base for b in (value(arg) or {UNKNOWN})}
                             return base
                 if isinstance(node, ast.Attribute) and node.attr == "parent":
                     return {posixpath.dirname(base) or "." for base in value(node.value)}
@@ -404,12 +459,14 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                 arguments = (node.elts if isinstance(node, (ast.List, ast.Tuple)) else
                              node.args if isinstance(node, ast.Call) else ())
                 choices = [argument_values(arg) for arg in arguments]
+                keyword_choices = ([argument_values(keyword.value) for keyword in node.keywords]
+                                   if isinstance(node, ast.Call) else [])
                 include_flags(choices)
                 if isinstance(node, ast.Call):
                     called = node.func.id if isinstance(node.func, ast.Name) else (
                         node.func.attr if isinstance(node.func, ast.Attribute) else "")
                     if called not in ("Path", "str", "joinpath", "resolve", "absolute"):
-                        for group in choices:
+                        for group in choices + keyword_choices:
                             for path in group:
                                 path = posixpath.normpath(path)
                                 if path in parents and path.startswith(("assets/", "tests/")):
@@ -431,14 +488,14 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                         if choices:
                             reads.update(choices[0])
                         reads.update(p for keyword in node.keywords if keyword.arg in ("file", "filename", "name")
-                                     for p in value(keyword.value))
+                                     for p in argument_values(keyword.value))
                     paths.update(reads)
                     if called in ("glob", "rglob", "iterdir"):
                         paths.update(value(node))
                     if (called not in ("Path", "str", "joinpath", "resolve", "absolute", "write_bytes", "write_text", "require", "print")
                             and not called.endswith("Error")):
                         paths.update(p for group in choices for p in group)
-                        paths.update(p for keyword in node.keywords for p in value(keyword.value))
+                        paths.update(p for group in keyword_choices for p in group)
                     mode_args = node.args if bound_open else node.args[1:]
                     modes = value(mode_args[0]) if mode_args else set()
                     modes.update(p for keyword in node.keywords if keyword.arg == "mode" for p in value(keyword.value))
@@ -448,17 +505,20 @@ def discover(files, read, entries=ENTRY_POINTS, forbidden=(), downloads=None, un
                         reads = {posixpath.normpath(p) for p in reads}
                         for path in map(posixpath.normpath, paths):
                             explicit_read = (path in reads and path not in (".", "..", ".git")
-                                             and ("/" in path or not any(c in path for c in "*?["))
+                                             and ("/" in path or UNKNOWN not in path)
                                              and not path.startswith(("/", "../", ".git/", "build/", "http:", "https:")))
                             if (not (explicit_read or path.startswith(("assets/", "tests/", "third_party/")))
                                     or path in files or (path in parents and path not in reads) or path in generated
                                     or any(under(path, f) for f in forbidden)):
                                 continue
-                            pattern = called in ("glob", "rglob", "iterdir") or any(c in path for c in "*?")
-                            matches = pattern and any(fnmatch.fnmatchcase(n, path) or ("/**/" in path and
-                                                       fnmatch.fnmatchcase(n, path.replace("/**/", "/"))) for n in files)
+                            # Only glob helpers interpret literal metacharacters.
+                            # Unknown computed fragments enumerate a conservative
+                            # tracked-file union, escaping all literal fragments.
+                            pattern = (path_pattern(path) if "\0" in path else
+                                       path if called in ("glob", "rglob", "iterdir") else None)
+                            matches = pattern is not None and any(matches_path(n, pattern) for n in files)
                             if not matches:
-                                unresolved.add(f"unresolved build input: {path} (recipe {name}:{node.lineno})")
+                                unresolved.add(f"unresolved build input: {path_pattern(path, False)} (recipe {name}:{node.lineno})")
                 parent = ancestors.get(node)
                 if isinstance(parent, ast.BinOp) and isinstance(parent.op, (ast.Div, ast.Add)):
                     continue

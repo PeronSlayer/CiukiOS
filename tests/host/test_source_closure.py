@@ -176,6 +176,114 @@ consume(base / "two.bin")
         data["scripts/build.py"] = b'base = ROOT / "assets/one"; base = ROOT / "assets/two"; consume(base / "two.bin")'
         self.assertEqual(self.check(data, set(data))["findings"], [])
 
+    def test_conditional_arm_assignment_does_not_dominate_other_arm(self):
+        data = {"scripts/build.py": b'''path = ROOT / "assets/missing.bin"
+if condition:
+    path = ROOT / "assets/present.bin"
+else:
+    open(path, "rb")
+''', "assets/present.bin": b"present"}
+        self.assertIn("unresolved build input: assets/missing.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_exception_and_loop_assignments_keep_reaching_definitions(self):
+        for body in ('''try:
+    path = ROOT / "assets/present.bin"
+except Exception:
+    open(path, "rb")
+''', '''try:
+    risky()
+except FirstError:
+    path = ROOT / "assets/present.bin"
+except SecondError:
+    open(path, "rb")
+''', '''try:
+    path = ROOT / "assets/present.bin"
+finally:
+    open(path, "rb")
+''', '''for item in items:
+    path = ROOT / "assets/present.bin"
+open(path, "rb")
+''', '''while condition:
+    path = ROOT / "assets/present.bin"
+else:
+    open(path, "rb")
+''', '''for item in items:
+    if condition:
+        path = ROOT / "assets/present.bin"
+    else:
+        open(path, "rb")
+'''):
+            with self.subTest(body=body):
+                data = {"scripts/build.py": ('path = ROOT / "assets/missing.bin"\n' + body).encode(),
+                        "assets/present.bin": b"present"}
+                self.assertIn("unresolved build input: assets/missing.bin",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_later_loop_assignment_can_reach_next_iteration_consumer(self):
+        for header in ('for item in items:', 'while condition:'):
+            with self.subTest(header=header):
+                data = {"scripts/build.py": ('''path = ROOT / "assets/present.bin"
+''' + header + '''
+    open(path, "rb")
+    path = ROOT / "assets/missing.bin"
+''').encode(), "assets/present.bin": b"present"}
+                self.assertIn("unresolved build input: assets/missing.bin",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_keyword_containers_validate_each_nested_input(self):
+        for argument in ('[ROOT / "assets/missing.bin"]',
+                         '([ROOT / "assets/missing.bin"],)',
+                         '{ROOT / "assets/missing.bin"}',
+                         '[*[ROOT / "assets/missing.bin"]]'):
+            with self.subTest(argument=argument):
+                data = {"scripts/build.py": ('consume(sources=' + argument + ')').encode()}
+                self.assertIn("unresolved build input: assets/missing.bin",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_loop_straight_line_reassignment_replaces_earlier_value(self):
+        for suffix in ('', '    path = ROOT / "assets/later-missing.bin"\n'):
+            data = {"scripts/build.py": ('''for item in items:
+    path = ROOT / "assets/missing.bin"
+    path = ROOT / "assets/present.bin"
+    open(path, "rb")
+''' + suffix).encode(), "assets/present.bin": b"present"}
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_literal_read_metacharacters_require_exact_filename(self):
+        for filename in ('missing?.bin', 'missing*.bin', 'missing[1].bin'):
+            for consumer in ('open(path, "rb")', 'path.open("rb")', 'path.read_bytes()',
+                             'path.read_text()', 'consume(path)'):
+                with self.subTest(filename=filename, consumer=consumer):
+                    path = 'assets/' + filename
+                    data = {"scripts/build.py": (f'path = ROOT / "{path}"\n' + consumer).encode(),
+                            "assets/missing1.bin": b"a different filename"}
+                    self.assertIn("unresolved build input: " + path,
+                                  "\n".join(self.check(data, set(data))["findings"]))
+                    # A separate glob with identical spelling must not turn
+                    # the literal read into a pattern through shared state.
+                    data["scripts/build.py"] += f'\nconsume((ROOT / "assets").glob("{filename}"))'.encode()
+                    self.assertIn("unresolved build input: " + path,
+                                  "\n".join(self.check(data, set(data))["findings"]))
+                    data[path] = b"the exact filename"
+                    self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_explicit_glob_helpers_still_accept_patterns(self):
+        for helper in ('glob', 'rglob'):
+            data = {"scripts/build.py": f'for path in (ROOT / "assets").{helper}("missing?.bin"): open(path, "rb")'.encode(),
+                    "assets/missing1.bin": b"matched"}
+            with self.subTest(helper=helper):
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_unknown_fragments_do_not_turn_literal_fragments_into_patterns(self):
+        data = {"scripts/build.py": b'consume(ROOT / "assets" / dynamic_name() / "file?.bin")',
+                "assets/folder/file1.bin": b"wrong literal suffix"}
+        self.assertIn("unresolved build input: assets/*/file?.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+        data["assets/folder/file?.bin"] = b"exact literal suffix"
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+
     def test_output_open_is_not_a_source_read_but_mixed_modes_are(self):
         for opener in ('open(ROOT / "assets/output.bin", {mode})',
                        '(ROOT / "assets/output.bin").open({mode})'):
