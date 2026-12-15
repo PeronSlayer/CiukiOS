@@ -8,7 +8,12 @@ static DWORD hm9_colour=0x203040,hm9_last[11];
 static BOOL hm9_startup,hm9_placing,hm9_reentrant;
 static HWND hm9_root;
 static DWORD hm9_ticks(void) {return hm9_clock;}
-static void hm9_log_pause(void) {hm9_clock+=300;}
+static void hm9_log_pause(void) {
+  /* Admission is now outside USER. Painting can complete while the record
+   * is delayed; it must not depend on the serial call returning. */
+  CHECK(RedrawWindow(hm9_root,0,0,0x100|0x80));
+  hm9_clock+=300;
+}
 static DWORD hm9_lock_until;
 static void hm9_lock_pause(DWORD ms) {
   hm9_clock+=ms;
@@ -108,12 +113,14 @@ static void test_hlmenu9(const char *which) {
     if(!strcmp(which,"startup-attribution"))CHECK(hm9_show_records==1);
     printf("TRACE fx-hlmenu9 startup damage_before_owner_draws=%u erases=%u draws=%u\n",
         sent_count(DESK_DAMAGE)-before,hm9_erases,hm9_draws);fflush(stdout);
-    CHECK(sent_count(DESK_DAMAGE)==before && hm9_draws==0);
+    BOOL log_delay=!strcmp(which,"startup-log-delay");
+    if(log_delay)CHECK(hm9_draws==4 && sent_count(DESK_DAMAGE)>before);
+    else CHECK(sent_count(DESK_DAMAGE)==before && hm9_draws==0);
     unsigned show_ms=0;const char *timing=strstr(hm9_show_line,"wall_ms=");
     CHECK(hm9_show_records==1 && timing && sscanf(timing,"wall_ms=%u",&show_ms)==1 && show_ms>=1152);
     CHECK(strstr(hm9_show_line,"visible=1"));
     for(UINT i=0;i<4;i++) {UpdateWindow(initial[i]);u32_flush_now();
-      if(i!=3)CHECK(sent_count(DESK_DAMAGE)==before);}
+      if(i!=3 && !log_delay)CHECK(sent_count(DESK_DAMAGE)==before);}
     gm_settle();CHECK(hm9_draws==4 && sent_count(DESK_DAMAGE)>before);
     CHECK(!u32_window(root)->paint_first_show);
     /* boot176 995,1222: exclusive selection follows the initial draws. */

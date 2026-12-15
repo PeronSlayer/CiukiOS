@@ -1673,6 +1673,12 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     else if (!w->parent && (w->style & WS_VISIBLE) && !(flags & SWP_NOCLIENTSIZE))
       u32_invalidate_resized(w, old, old_client); /* fx-w32resize: what the size exposed */
   }
+  /* Initial updates now exist. Bound activation/erase callbacks as well as
+   * later queued painting; slow placement before this was not a paint turn. */
+  if (first_show) {
+    w->paint_first_show_at=u32_ticks();
+    if (!w->paint_first_show_at) w->paint_first_show_at=1u;
+  }
   /* fx-mdi: a child window SetWindowPos activates gets WM_CHILDACTIVATE;
    * a top-level one is activated (not while minimized: the desktop would
    * restore it); both before WM_WINDOWPOSCHANGED, as on Windows. */
@@ -1697,6 +1703,10 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     if (!(w = u32_window(h)))
       return 1;
   }
+  /* Wine/Windows finish the synchronous show erasure before the final
+   * position notification. That handler or a WinEvent hook can paint and
+   * enter a modal loop: it must be able to publish the completed owner. */
+  u32_paint_show_done(&first_show);
   if ((flags & POS_STATUS) != POS_NOCHANGE) {
     *pos = (WINDOWPOS){h, after, w->rect.left, w->rect.top, w->rect.right - w->rect.left,
                        w->rect.bottom - w->rect.top, flags};

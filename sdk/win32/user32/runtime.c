@@ -86,8 +86,8 @@ void u32_set_gdi(const struct u32_gdi *g) {
 /* fx-safedisc round 7: the lock word, the recursion depth and the count of
  * waiters are USER-internal globals, so the header's inline fast path
  * (internal.h u32_enter/u32_leave, the U32_GUARD of every export) reaches
- * them; the bodies below are unchanged and still run every contended or
- * handed-off acquisition. */
+ * them; the bodies below still run every contended or handed-off
+ * acquisition. Release also drains the bounded diagnostic snapshots. */
 volatile DWORD u32_lock_owner;
 UINT u32_lock_depth;
 /* fx-hlblack3: the USER lock is handed to a thread that waits for it.
@@ -127,12 +127,67 @@ UINT u32_lock_depth;
 #define U32_HANDOFF_SPINS 16u
 volatile DWORD u32_lock_waiters;
 static volatile DWORD lock_handoffs;
+/* fx-hlmenu9 round 2: serial queue admission may sleep. Capture only values
+ * under USER; detach the entire bounded batch before releasing ownership.
+ * No window pointer survives output or a reentrant diagnostic callback. */
+#define U32_DEFERRED_MAX 4u
+struct deferred_record {
+  BOOL show;
+  DWORD object, tid, owner, start, end, visible, suppressed;
+};
+static struct deferred_record deferred[U32_DEFERRED_MAX];
+UINT u32_deferred_count;
+static void defer_record(struct deferred_record record) {
+  static struct { DWORD second; UINT records, dropped; } budget[2];
+  UINT type=!!record.show;
+  if ((DWORD)(record.end-record.start)<50) return;
+  if ((DWORD)(record.end-budget[type].second)>=1000) {
+    budget[type].second=record.end;
+    budget[type].records=0;
+  }
+  if (budget[type].records>=2 || u32_deferred_count>=U32_DEFERRED_MAX) {
+    budget[type].dropped++;
+    return;
+  }
+  record.suppressed=budget[type].dropped;
+  budget[type].dropped=0;
+  budget[type].records++;
+  deferred[u32_deferred_count++]=record;
+}
+void u32_defer_first_show(HWND h, DWORD tid, DWORD start, DWORD end, BOOL visible) {
+  defer_record((struct deferred_record){.show=1,.object=U32_PTR(h),.tid=tid,
+      .start=start,.end=end,.visible=!!visible});
+}
 void u32_lock_release(void) {
+  struct deferred_record batch[U32_DEFERRED_MAX];
+  UINT count=u32_deferred_count;
+  for (UINT i=0;i<count;i++) batch[i]=deferred[i];
+  u32_deferred_count=0;
   if (__atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE)) {
     __atomic_add_fetch(&lock_handoffs, 1, __ATOMIC_ACQ_REL);
     __atomic_store_n(&u32_lock_owner, U32_HANDOFF, __ATOMIC_RELEASE);
   } else
     __atomic_store_n(&u32_lock_owner, 0, __ATOMIC_RELEASE);
+  /* Ownership is gone on both release paths. Another thread can acquire
+   * USER while this output waits; neither recursion nor a later release
+   * can steal or overwrite this stack-owned batch. At most four records
+   * are emitted here, with no drain/retry loop. */
+  if (count) {
+    extern int wsprintfA(char *,const char *,...);
+    DWORD saved=GetLastError();
+    for (UINT i=0;i<count;i++) {
+      const struct deferred_record *r=&batch[i];
+      char line[224];
+      if (r->show)
+        wsprintfA(line,"[user32] first-show hwnd=%u tid=%u start_ms=%u end_ms=%u wall_ms=%u visible=%u suppressed=%u",
+            r->object,r->tid,r->start,r->end,r->end-r->start,r->visible,r->suppressed);
+      else
+        wsprintfA(line,"[user32] lock-wait tid=%u object=%08x first_owner=%u start_ms=%u end_ms=%u wall_ms=%u suppressed=%u",
+            r->tid,r->object,r->owner,r->start,r->end,r->end-r->start,r->suppressed);
+      u32_debug_line(line);
+    }
+    SetLastError(saved);
+  }
 }
 static void waiter_leave(void) {
   DWORD n = __atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE);
@@ -186,21 +241,11 @@ void u32_lock(void) {
   waiter_leave();
   u32_lock_depth = 1;
   /* USER's polling wait is a Sleep in the kernel trace, not a WORD wait.
-   * Supply the missing identity after acquisition, with a fixed endpoint
-   * and bounded output. FIRST is an observation, not an ownership history. */
+   * Snapshot its identity after acquisition; output waits until release.
+   * FIRST is an observation, not an ownership history. */
   DWORD ended=u32_ticks();
-  if ((DWORD)(ended-started)>=50) {
-    static DWORD second;
-    static UINT records,dropped;
-    if ((DWORD)(ended-second)>=1000) {second=ended;records=0;}
-    if (records++<2) {
-      extern int wsprintfA(char *,const char *,...);
-      char line[224];
-      wsprintfA(line,"[user32] lock-wait tid=%u object=%08x first_owner=%u start_ms=%u end_ms=%u wall_ms=%u suppressed=%u",
-          tid,U32_PTR(&u32_lock_owner),first_owner,started,ended,ended-started,dropped);
-      dropped=0;u32_debug_line(line);
-    } else dropped++;
-  }
+  defer_record((struct deferred_record){.object=U32_PTR(&u32_lock_owner),.tid=tid,
+      .owner=first_owner,.start=started,.end=ended});
 }
 void u32_unlock(int *unused) {
   (void)unused;

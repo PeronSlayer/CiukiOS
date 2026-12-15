@@ -1368,36 +1368,19 @@ void u32_paint_callback(HWND h, BOOL enter) {
 }
 void u32_paint_show_done(HWND *h) {
   struct u32_window *w=*h ? u32_window(*h) : 0;
+  *h=0; /* an explicit completion also disarms the scope cleanup */
   if (!w) return;
   DWORD now=u32_ticks(),start=w->paint_show_at;
-  /* The historical first-frame record combines initialization, placement
-   * and drawing. Time this scope separately, before serial admission. */
-  DWORD elapsed=paint_hold_elapsed(now,start);
-  if (elapsed>=50) {
-    static DWORD second;
-    static UINT records,dropped;
-    if ((DWORD)(now-second)>=1000) {second=now;records=0;}
-    if (records++<2) {
-      extern int wsprintfA(char *,const char *,...);
-      DWORD saved=GetLastError();char line[224];
-      wsprintfA(line,"[user32] first-show hwnd=%u tid=%u start_ms=%u end_ms=%u wall_ms=%u visible=%u suppressed=%u",
-          U32_PTR(w->handle),w->tid,start,now,elapsed,!!(w->style&WS_VISIBLE),dropped);
-      dropped=0;u32_debug_line(line);SetLastError(saved);
-    } else dropped++;
-  }
-  if (!(w=u32_window(*h))) return;
   w->paint_show_pending=0;
-  /* Placement can pump before initial update regions even exist. Serial
-   * admission can also block; neither is an eligible queued-paint turn.
-   * Finish the scope after both, without charging logging to its deadline. */
-  paint_wait_clear(w);
-  if (w->paint_first_show) {
-    w->paint_first_show_at=u32_ticks();
-    if (!w->paint_first_show_at) w->paint_first_show_at=1u;
-  }
+  /* Freeze the scope before position/WinEvent callbacks, without renewing
+   * its paint deadline or performing serial admission under USER. */
+  u32_defer_first_show(w->handle,w->tid,start,now,!!(w->style&WS_VISIBLE));
 }
 static BOOL paint_hold(struct u32_window *root, DWORD now) {
-  if (root->paint_show_pending) return 1;
+  /* Placement can pump before its initial update regions exist. Once
+   * installed, tree completion alone controls publication, including a
+   * completed paint inside activation; open painters have the usual escape. */
+  if (root->paint_first_show && root->paint_show_pending && !root->paint_first_show_at) return 1;
   BOOL expired=0, holding=0;
   BOOL leased=u32_display_leased() || root->paint_buffered || root->paint_first_show;
   /* A retained page can still depend on this thread's ordinary windows

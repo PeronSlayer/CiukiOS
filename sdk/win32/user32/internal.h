@@ -164,7 +164,7 @@ struct u32_window {
   DWORD paint_write_at; /* atomic GDI producer tick; consumed under USER, never at DC release */
   DWORD paint_wait_paused_at; /* queued behind an open paint on this GUI thread */
   UINT paint_callback_depth; /* synchronous PAINT/ERASE/DRAWITEM, including after EndPaint */
-  BOOL paint_show_pending; /* first ShowWindow has not finished installing/erasing its update */
+  BOOL paint_show_pending; /* initial show scope; guards publication only until updates exist */
   DWORD paint_show_at; /* diagnostic scope start, separate from the eligible-paint clock */
   RECT scroll_dest;
   int scroll_dx, scroll_dy;
@@ -456,8 +456,8 @@ DWORD u32_tid(void);
  * thread (TEB.ClientId.UniqueThread, what u32_backend.tid returns in a
  * process, runtime.c current_tid) adds one level; a free word (0) taken by
  * a compare-and-swap starts at depth 1. Anything else (another owner, a
- * pending handoff U32_HANDOFF, a lost race) calls u32_lock, whose body is
- * unchanged and re-runs both steps before it waits, so a contended or
+ * pending handoff U32_HANDOFF, a lost race) calls u32_lock, which
+ * re-runs both steps before it waits, so a contended or
  * handed-off acquisition behaves exactly as before. The release is
  * u32_unlock's: the outermost level stores 0, or hands the lock to a
  * waiter in u32_lock_release (fx-hlblack3) when one is counted.
@@ -465,6 +465,8 @@ DWORD u32_tid(void);
  * production host tests opt in with W32_LOCK_INLINE. */
 extern volatile DWORD u32_lock_owner, u32_lock_waiters;
 extern UINT u32_lock_depth;
+extern UINT u32_deferred_count; /* value-only diagnostics, protected by USER */
+void u32_defer_first_show(HWND, DWORD tid, DWORD start, DWORD end, BOOL visible);
 void u32_lock_release(void);
 #if !defined(W32_HOST_MODEL) || defined(W32_LOCK_INLINE)
 static inline __attribute__((always_inline)) DWORD u32_self(void) {
@@ -490,7 +492,7 @@ static inline __attribute__((always_inline)) void u32_leave(int *unused) {
   (void)unused;
   if (--u32_lock_depth)
     return;
-  if (__builtin_expect(__atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE) != 0, 0))
+  if (__builtin_expect(u32_deferred_count || __atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE) != 0, 0))
     u32_lock_release();
   else
     __atomic_store_n(&u32_lock_owner, 0, __ATOMIC_RELEASE);

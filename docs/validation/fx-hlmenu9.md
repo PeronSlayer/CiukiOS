@@ -1,5 +1,48 @@
 # fx-hlmenu9: synchronous painting and first-show publication
 
+## Round 2 review decisions
+
+The review of `4591673dc` found an unbounded first-show scope and blocking
+diagnostic admission under USER. These decisions supersede the scope and
+diagnostic-admission descriptions below; the boot-176 findings remain valid.
+
+[Microsoft synchronous drawing](https://learn.microsoft.com/en-us/windows/win32/gdi/synchronous-and-asynchronous-drawing)
+requires UpdateWindow/RedrawWindow to draw immediately, including when a
+position-change handler subsequently enters a modal loop. Wine 10.0
+[set_window_pos](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/window.c)
+and ReactOS [co_WinPosSetWindowPos](https://raw.githubusercontent.com/reactos/reactos/master/win32ss/user/ntuser/winpos.c)
+perform the initial synchronous erasure before WM_WINDOWPOSCHANGED and
+the following location notification. Finish the first-show setup scope
+at that boundary, before application position/WinEvent callbacks. Start
+the existing 200 ms escape when placement has installed the initial update
+regions, before activation or erasure can run application code; check it
+even while setup is pending. Placement before those regions exist is not
+an eligible paint turn. Once they exist, the setup flag no longer blocks
+a completed tree: even a WM_ACTIVATE handler that paints and enters a
+modal loop can publish immediately. The later scope endpoint still times
+initial erasure. Do not renew that absolute deadline on scope exit
+or diagnostic admission. This preserves the slow-placement startup replay
+without holding an initialized window behind a modal callback or stalled
+initial painter.
+
+The actual diagnostic transport reaches
+`src/kernel/core/serial.c:serial_evidence_begin`, whose capacity wait can
+sleep. Queue value-only lock-wait/first-show snapshots under USER, then
+detach a fixed-size batch and release USER before formatting or output.
+Keep the two-records-per-second budget per type, suppression counts and
+fixed endpoints; bound queue capacity and each release's output count.
+Recursive unlocks must retain the batch; outer unlocks (including the
+inline guard) and suspension must detach it. Output must preserve LastError
+and tolerate a GUI call reentering during serial admission. This follows
+the lock-dependency discipline in Microsoft's
+[Win16Mutex article](https://helparchive.huntertur.net/document/39021) and
+[Win98/ME DDK Q282028](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/282028),
+without identifying CiukiOS USER with either historical mutex. The local
+Resource Kit `wrkc28_8.htm` was rechecked: Win32 threads have separate
+message queues, while Win16 applications share one. No scheduler,
+DirectDraw, clipping or background-erasure policy change is justified by
+these review defects.
+
 ## Research and implementation boundary
 
 The local boot-176 evidence distinguishes two intervals. Lines 1310–1374
@@ -13,7 +56,7 @@ Lines 1430–1442 show further 19–21 ms erases; 1577 reports 69 ms for a late
 paint, while the accumulated hold is already 1549 ms. These are different
 measurement intervals, not a 69 ms rendering of the entire menu.
 
-The current scheduler observes open BeginPaint DCs only when a presenter
+The directive base's scheduler observes open BeginPaint DCs only when a presenter
 checks readiness. A complete synchronous erase/paint between checks is
 invisible to that accounting: ReleaseDC removes the DC before checking.
 The thread cannot service a queued WM_PAINT during that synchronous call.
@@ -22,12 +65,13 @@ deciding whether the queued control had an opportunity to run. Retain the
 existing no-progress bound for an open painter and for an eligible queued
 control; unrelated threads and ordinary GetDC drawing cannot renew it.
 
-First show has a separate ordering defect: set_pos marks the first-show
+In that base, first show has a separate ordering defect: set_pos marks the first-show
 clock before synchronous desktop placement, but invalidates the tree only
 after placement returns. Internal IPC pumping can flush in that interval.
 Keep the initial publication unready until ShowWindow has installed and
-erased its update regions. Start the existing ordinary-window escape at
-that completion boundary, not during the preceding desktop transaction.
+erased its update regions, subject to the existing ordinary-window escape.
+Start that escape after installing the regions and before activation or
+erasure, not during the preceding desktop transaction.
 No application-name check, future-exclusive inference or extra delay is
 appropriate. The boot-176 desktop first-frame precedes the four initial
 owner draws (981–989); cooperative-level/exclusive mode comes later.
@@ -93,10 +137,12 @@ deadlines pause while another paint on the same thread runs; no queued
 window is nominated merely by entering a callback. Open callbacks remain
 visible to readiness checks after EndPaint, and destroying the callback's
 window still resumes the thread's queued deadlines at return. First-show
-placement has a scope that ends on every return path, including refusal or
-window destruction; a nested hide/show cannot release an outer scope.
-It prevents publication during placement and starts
-the existing ordinary-window escape when the synchronous show finishes.
+placement has a scope that ends before the final position/WinEvent callbacks
+and on every earlier return path, including refusal or window destruction;
+a nested hide/show cannot release an outer scope. It prevents publication
+during placement. Once the initial updates exist, the ordinary-window
+escape also bounds activation and initial synchronous painting; completing
+the scope never renews that deadline.
 The 200 ms no-progress limit is unchanged.
 
 New bounded diagnostics supplement hlmenu8's existing global `wait-object`
@@ -106,12 +152,15 @@ and page `paint-wait` records:
   the later eligibility deadline, with start/end, visibility and suppression.
   It reports scopes of at least 50 ms, at most twice per second. Together
   with desktop first-frame timestamps it separates that scope from later
-  queued painting. It includes synchronous erasure/position callbacks but
+  queued painting. It includes initial synchronous erasure but excludes
+  the final WM_WINDOWPOSCHANGED/WinEvent callbacks and
   excludes earlier ShowWindow callbacks; it is not placement-only cost or
   the elapsed time of the whole public API. The endpoint precedes record
-  emission, while publication stays guarded until emission returns. The
-  later first-frame interval therefore also includes diagnostic admission;
-  the paint deadline does not charge that admission as an eligible turn.
+  emission, which occurs only after USER release; publication and its
+  absolute escape no longer wait for serial admission. A completed tree
+  painted by an activation callback can publish before this setup scope
+  ends; neither record order nor first-frame minus scope-end is a general
+  measure of queued-paint latency.
 - `paint-time` shares the four-page-per-second gate and records the owner
   thread's CPU/blocked accounting interval, fault-service count and elapsed
   time, blocked time within faults, and any open wait's kind/object/peer and
@@ -127,6 +176,12 @@ and page `paint-wait` records:
   Sleep in the kernel activity trace. The first owner is an observation,
   not a claim that ownership stayed constant throughout the interval;
   `4294967295` is USER's existing handoff sentinel, not a thread ID.
+  Both USER diagnostic types share four fixed value-only queue slots,
+  detached before an outer unlock or suspension publishes its lock release.
+  Formatting and emission run afterward, at most four records per release,
+  and preserve LastError across reentry. Overflow joins the per-type
+  suppression count; two successful captures per second per type remain
+  the rate budget. Recursive unlocks do not drain the queue.
 
 The host replay follows the logged show/erase/owner-draw order, including
 the late Load control and animation child. It uses authored pixels and an
@@ -142,8 +197,23 @@ has disappeared.
 
 Host replay results and exact lead reruns are recorded in the local
 `build/codex/hlmenu9-report.md`. Raw logs and private resources stay untracked.
-All 41 applicable host methods pass after the documented test-oracle
+Round 1's 41 applicable host methods passed after the documented test-oracle
 corrections; the i386 H1 method is skipped under the sandbox restriction.
-The final nine-case base/fixed replay checks zero startup damage before the
+Its final nine-case base/fixed replay checked zero startup damage before the
 initial owner draws and one complete RAM/native menu frame with expected
 pixels. LeakSanitizer/H1 and T23 acceptance remain lead validation items.
+
+Round 2 validation: 42 applicable host methods pass, with the single
+prescribed H1 skip. The final five-method hlmenu9 rerun passes all nine
+original base/fixed replays plus seven review cases against Round 1:
+activation/position/WinEvent callbacks that paint and enter a real modal
+loop; an initialized first painter still open at 199/200 ms; first-show
+and lock-wait output with another host thread acquiring USER during slow
+admission; and queue budgets, recursive/inline release, suspension and
+LastError preservation. Activation is supplied as the actual desktop v3
+notification during the initial activation RPC. Every review case fails
+on `4591673dc` for its expected defect and passes fixed. The full hlmenu6–8
+and general USER/GL checks, 129 previous schedules, kernel fault/page
+attribution and Wine symbol-namespace check pass. Exact commands,
+intermediate fixture corrections and outside-sandbox reruns are in the
+local report above. Hardware acceptance remains a lead qualification item.

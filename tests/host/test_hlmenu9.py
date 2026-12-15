@@ -11,6 +11,36 @@ BASE='4e11aaef3'
 
 
 class Hlmenu9Tests(unittest.TestCase):
+    def test_round2_review(self):
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        for revision in ('round1','round2'):
+            old=old_sources(tuple('sdk/win32/user32/'+s for s in
+                ('paint.c','windows.c','unicode.c','runtime.c')),'4591673dc') if revision=='round1' else {}
+            binary=build_fixture(OUT/revision,substitute=old,extra_flags=('-DHLMENU9_REPLAY',))
+            for case in ('r2-activate-modal','r2-pos-modal','r2-event-modal','r2-paint-stall',
+                         'r2-lock-log','r2-first-show-log','r2-release-budget'):
+                with self.subTest(revision=revision,case=case):
+                    result=subprocess.run([binary],env=dict(user_env(),CIUKI_HLMENU9_ONLY=case),
+                        capture_output=True,text=True,timeout=60,preexec_fn=no_core)
+                    output=result.stdout+result.stderr
+                    (OUT/(revision+'-'+case+'.log')).write_text(output)
+                    print('\n'.join(l for l in output.splitlines() if l.startswith(
+                        ('TRACE fx-hlmenu9','PASS fx-hlmenu9','USER CHECK'))),flush=True)
+                    if revision=='round1':
+                        self.assertNotEqual(result.returncode,0,output)
+                        self.assertIn('USER CHECK',output)
+                        expected={'r2-activate-modal':'sent_count(DESK_DAMAGE)>hm9_r2_before',
+                                  'r2-pos-modal':'sent_count(DESK_DAMAGE)>hm9_r2_before',
+                                  'r2-event-modal':'sent_count(DESK_DAMAGE)>hm9_r2_before',
+                                  'r2-paint-stall':'u32_paint_hold_due()==1',
+                                  'r2-lock-log':'!=u32_tid()',
+                                  'r2-first-show-log':'!=u32_tid()',
+                                  'r2-release-budget':'hm9_show_records==1'}
+                        self.assertIn(expected[case],output)
+                    else:
+                        self.assertEqual(result.returncode,0,output)
+                        self.assertIn('PASS fx-hlmenu9 '+case,output)
+
     def test_boot176(self):
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
         for revision in ('base','fixed'):
@@ -32,7 +62,7 @@ class Hlmenu9Tests(unittest.TestCase):
                         expected={'startup':'damage_before_owner_draws=1',
                                   'startup-reentrant':'sent_count(DESK_DAMAGE)==before && hm9_draws==0',
                                   'startup-attribution':'hm9_show_records==1',
-                                  'startup-log-delay':'sent_count(DESK_DAMAGE)==before && hm9_draws==0',
+                                  'startup-log-delay':'hm9_draws==4 && sent_count(DESK_DAMAGE)>before',
                                   'lock':'hm9_lock_records==2'}
                         if case.startswith(('ram','native')):
                             self.assertRegex(output,r'first_fragment damage=\d+ frames=[1-9]\d*')

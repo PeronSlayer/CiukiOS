@@ -61,6 +61,15 @@ void u32_paint_show_done(HWND *h) {
 }
 '''
         # Preserve relative includes of substituted translation units.
+        # Value-only diagnostics are new private runtime helpers. Historical
+        # runtimes retain their original synchronous output/release behavior.
+        if name=='sdk/win32/user32/runtime.c' and 'UINT u32_deferred_count;' not in content:
+            content+='''
+UINT u32_deferred_count;
+void u32_defer_first_show(HWND h,DWORD tid,DWORD start,DWORD end,BOOL visible) {
+    (void)h;(void)tid;(void)start;(void)end;(void)visible;
+}
+'''
         for line in content.splitlines():
             if line.startswith('#include "'):
                 leaf=line.split('"')[1]
