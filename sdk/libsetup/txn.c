@@ -38,6 +38,7 @@ static struct {
     bool prepared, executing;
     struct st_record native_marker;
     unsigned native_markers;
+    uint8_t component_installed[16384/8];
 } T;
 /* Transfer storage is allocated once. libdisk has two 64 KiB static buffers;
  * these + ring + streaming reader remain <256 KiB. Native publication also
@@ -303,7 +304,7 @@ static int prepare_record(void *ctx,const struct st_record *f)
 {
     struct disk_payload *payload=ctx;
     if(security_file(f))return fail(SETUP_ERR_SOURCE_MISMATCH,EPERM,f->path,0,0,0);
-    if (f->physical_path[0] && !T.manifest.image_layout)
+    if (f->drive=='C' && f->physical_path[0] && !T.manifest.image_layout)
         return fail(SETUP_ERR_SOURCE_MISMATCH,EINVAL,f->path,0,0,0);
     if (layout_marker(f)) {
         if (!T.manifest.image_layout || f->directory || f->component!=SETUP_COMP_SYSTEM ||
@@ -312,6 +313,8 @@ static int prepare_record(void *ctx,const struct st_record *f)
         T.native_marker=*f;
     }
     if(!(T.plan.components&f->component))return 0;
+    if(f->catalogue_index!=UINT32_MAX)
+        T.component_installed[f->catalogue_index/8]|=(uint8_t)(1u<<(f->catalogue_index%8));
     const char *path=record_path(f);
     struct st_info info;
     int e=source_info(f->drive,source_path(f),&info);
@@ -481,6 +484,31 @@ static int read_back(const char *path,const void *data,unsigned n)
     int c=T.io->close(T.io->ctx,h); if(!e)e=c;
     if(e)return destination(e,path,false);
     return got!=n || memcmp(buffer,data,n) ? fail(SETUP_ERR_CONSISTENCY,EIO,path,0,0,0) : 0;
+}
+static int component_state(void)
+{
+    bool changed=false;
+    for(unsigned i=0;i<sizeof(T.component_installed);i++)if(T.component_installed[i])changed=true;
+    if(!changed)return 0;
+    /* CD-only records were initially absent on the ready disk. Preserve the
+     * catalogue fingerprint and all other bits, clearing only files copied
+     * by this transaction. Publish/verify this state before sealing the disk. */
+    const char *path=st_install_path(T.manifest.image_layout,"System/SFC.CMP");
+    uint8_t state[32+sizeof(T.component_installed)];
+    struct st_info info;int e=T.io->info(T.io->ctx,T.dest,path,&info);
+    if(!e && info.size!=sizeof(state))e=-EINVAL;
+    if(e)return destination(e,path,false);
+    int h=T.io->open(T.io->ctx,T.dest,path,false);if(h<0)return destination(h,path,false);
+    unsigned got=0;
+    while(!e && got<sizeof(state)) {
+        int n=T.io->read(T.io->ctx,h,state+got,sizeof(state)-got);
+        if(n<=0 || (unsigned)n>sizeof(state)-got)e=n<0?n:-EIO;else got+=(unsigned)n;
+    }
+    int c=T.io->close(T.io->ctx,h);if(!e)e=c;
+    if(e)return destination(e,path,false);
+    for(unsigned i=0;i<sizeof(T.component_installed);i++)state[32+i]&=(uint8_t)~T.component_installed[i];
+    e=write_file(path,state,sizeof(state));
+    return e?e:read_back(path,state,sizeof(state));
 }
 static int provision(const struct setup_answers *a)
 {
@@ -713,6 +741,7 @@ int setup_txn_execute(const struct setup_plan *plan,const struct setup_callbacks
     if(!e) {
         phase(SETUP_PHASE_CONFIGURE); e=cancel_point();
         if(!e)e=destination(T.io->configure(T.io->ctx,T.dest,&plan->answers),"configuration writers",false);
+        if(!e)e=component_state();
         if(!e)e=cancel_point();
         if(!e)e=provision(&plan->answers);   /* sec-user-02 */
         if(!e)e=cancel_point();

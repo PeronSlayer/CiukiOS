@@ -1,6 +1,7 @@
 #include "../desktop/tabnav_walk.h"
 /* SPDX-License-Identifier: MIT */
 #include "../../../apps/setup/setup.h"
+#include "../../../apps/setup/native.h"
 #include "../../../sdk/libsetup/fake/fake.h"
 #include "../../../apps/hwreport/textframe.h"
 #include "../../../apps/accounts/accounts.h"
@@ -68,6 +69,7 @@ struct fixture {
     int crash_error, profiles_error, profile_ibm, cancel_on_collect, decline_collect;
     int cd_answer_error, usb_answer_error, source_error, answer_root_error, answer_stat_error;
     int catalogue_error, release_error, licence_list_error, licence_text_error;
+    const char *component_manifest;
     unsigned licence_inventory;int licence_changed;
     unsigned collect_dialogs, progress_seen; char collect_text[800];
     /* Round 4: the USB writing's progress steps and a Cancel during it; a
@@ -89,7 +91,9 @@ static int display(void *c,struct ciuki_display_info *d){(void)c;d->width=640;d-
 static int disks(void *c,struct st_disk *out,unsigned cap){(void)c;assert(cap>=4);f.enumerations++;memcpy(out,f.disks,sizeof(f.disks));return f.disks_n;}
 static int volumes(void *c,struct st_volume *out,unsigned cap){(void)c;assert(cap>=4);memcpy(out,f.volumes,sizeof(f.volumes));return f.volumes_n;}
 static int cd(void *c,struct st_cd *out){(void)c;*out=(struct st_cd){.present=1,.ready=f.refusal!=ST_STOP_NO_CD};strcpy(out->model,"Generic ATAPI CD");return 0;}
-static int sizes(void *c,struct st_size *out){(void)c;if(f.catalogue_error)return f.catalogue_error;for(unsigned i=0;i<SETUP_COMP_COUNT;i++)out[i]=(struct st_size){.known=1,.bytes=1024*1024*(i+1),.files=10*(i+1)};return 0;}
+static int sizes(void *c,struct st_size *out){(void)c;if(f.catalogue_error)return f.catalogue_error;
+    if(f.component_manifest){FILE *m=tmpfile();assert(m);size_t n=strlen(f.component_manifest);assert(fwrite(f.component_manifest,1,n,m)==n);rewind(m);int e=st_manifest_sizes(m,out);assert(!fclose(m));return e;}
+    for(unsigned i=0;i<SETUP_COMP_COUNT;i++)out[i]=(struct st_size){.known=1,.bytes=1024*1024*(i+1),.files=10*(i+1)};return 0;}
 static int release(void *c,char *out,size_t cap){(void)c;if(f.release_error)return f.release_error;snprintf(out,cap,"%064d",1);return 0;}
 /* fx-testerlogs: the installed system (partition E:, disk 0:0) as Rescue reads it. */
 static const char *installed_file(const char *path){
@@ -337,6 +341,41 @@ static void init(void){
     du_init(&ui,pixels,ST_W,ST_H);ui.focused_window=1;assert(!st_init(&a,&ui,&h));
 }
 static void no_writes(void){assert(!setup_fake.execute_calls&&!setup_fake.mutations&&!f.writes);}
+static void component_availability(void)
+{
+    /* Media without the optional payload, then media with it. Use the actual
+     * CD parser, initial answers, widgets, Defaults, and prepared plan. */
+    static const char *const manifests[]={
+        "{\"files\":[{\"path\":\"/System/kernel\",\"component\":\"system\",\"size\":1},{\"path\":\"/system/dos/UNIFIED.IMG\",\"component\":\"dos-unified\",\"size\":512}]}",
+        "{\"files\":[{\"path\":\"/System/kernel\",\"component\":\"system\",\"size\":1},{\"path\":\"/system/dos/UNIFIED.IMG\",\"component\":\"dos-unified\",\"size\":512},{\"path\":\"/Games/title\",\"component\":\"games\",\"size\":0}]}"
+    };
+    for(unsigned games=0;games<2;games++){
+        fixture();f.component_manifest=manifests[games];init();
+        uint32_t expected=SETUP_COMP_SYSTEM|SETUP_COMP_DOS|(games?SETUP_COMP_GAMES:0);
+        assert(st_components_available(&a)==expected&&a.answers.components==expected);
+        st_goto(&a,ST_PAGE_COMPONENTS);
+        assert(!!du_get(&ui,ST_ID_COMP+4)==!!games);
+        assert(!du_get(&ui,ST_ID_COMP+2)); /* absent Windows payload */
+        if(games){assert(du_get(&ui,ST_ID_COMP+4)->value&&!du_get(&ui,ST_ID_COMP+4)->disabled);}
+        st_components_defaults(&a);st_page_collect(&a);assert(a.answers.components==expected);
+        /* Defaults cannot restore an absent payload; an unchecked dependency
+         * cannot be recovered merely by collecting an old games check. */
+        du_get(&ui,ST_ID_COMP+1)->value=0;st_page_collect(&a);
+        assert(a.answers.components==SETUP_COMP_SYSTEM);
+        st_components_defaults(&a);st_page_collect(&a);
+        assert(a.answers.components==expected);
+        a.answers.components=SETUP_COMP_ALL; /* also sanitize before prepare */
+        st_goto(&a,ST_PAGE_NETWORK);
+        st_action(&a,ST_ID_NEXT);
+        assert(a.page==ST_PAGE_SUMMARY&&a.plan_ok);
+        assert(a.plan.components==expected&&a.plan.answers.components==expected);
+        st_free(&a);
+        /* Explicit INF selections still cannot request files absent on media. */
+        fixture();f.component_manifest=manifests[games];f.cd_inf=valid;init();
+        assert(a.answers.components==expected&&!setup_fake.execute_calls);st_free(&a);
+    }
+    puts("PASS Setup manifest availability: absent/present games, defaults, dependencies, INF and transaction selection");
+}
 #ifdef CIUKI_ISO_SETUP
 static void isodevices_click_next(bool usb)
 {
@@ -1489,4 +1528,4 @@ static void disk_selection(void)
     assert(a.stop==ST_STOP_NONE && st_selected_disk(&a)->slot==6);st_free(&a);
     puts("PASS fx-isosata Setup selection: two disks, slot 15 selected, SATA-only hardware accepted");
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}isodevices_hardware();parser();disk_selection();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_upload();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);component_availability();if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}isodevices_hardware();parser();disk_selection();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_upload();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

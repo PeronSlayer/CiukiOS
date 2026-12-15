@@ -6,6 +6,7 @@
 #include "native.h"
 #include <limits.h>
 #include <string.h>
+#include <strings.h>
 struct reader { FILE *f; int ch; unsigned depth, records; struct st_size *out; };
 static void advance(struct reader *r){r->ch=fgetc(r->f);}
 static void space(struct reader *r){while(r->ch==' '||r->ch=='\n'||r->ch=='\r'||r->ch=='\t')advance(r);}
@@ -60,7 +61,7 @@ static int unsigned_number(struct reader *r,uint64_t *out)
 }
 static int object(struct reader *r)
 {
-    char id[48]="",path[300]="";uint64_t size=0;int has_size=0,system_component=0,has_system=0;
+    char id[48]="",path[300]="",destination[300]="";uint64_t size=0;int has_size=0,system_component=0,has_system=0;
     advance(r);space(r);
     if(r->ch=='}'){advance(r);return 0;}
     for(;;){
@@ -75,6 +76,7 @@ static int object(struct reader *r)
             for(;*literal;literal++){if(r->ch!=*literal)return -1;advance(r);}
         }
         else if(!strcmp(key,"path")){if(string(r,path,sizeof(path)))return -1;}
+        else if(!strcmp(key,"physical_path")){if(string(r,destination,sizeof(destination)))return -1;}
         else if(!strcmp(key,"size")){if(unsigned_number(r,&size))return -1;has_size=1;}
         else if(value(r))return -1;
         space(r);if(r->ch=='}'){advance(r);break;}
@@ -83,6 +85,13 @@ static int object(struct reader *r)
     if(system_component && has_size && path[0] && !id[0])return -1;
     if(has_size && path[0] && (id[0] || !strncmp(path,"SOURCES/",8))){
         int c=system_component?0:id[0]?component(id):7;if(c<0)return -1;struct st_size *s=&r->out[c];
+        /* Numbered catalogue copies without a destination are already in
+         * boot_image.files. Match libsetup's CD-only copy selection. */
+        if(!strncmp(path,"COMPONEN/",9) && !destination[0])return 0;
+        const char *relative=path[0]=='/'?path+1:path;
+        if(!strcasecmp(relative,"SYSTEM/BOOT.CFG") || !strcasecmp(relative,"SYSTEM/SETUP.STATE") ||
+           !strcasecmp(relative,"SYSTEM/SETUP.LOG") || !strcasecmp(relative,"SYSTEM/HARDWARE.TXT") ||
+           !strcasecmp(relative,"SYSTEM/PAGEFILE.SWP"))return 0;
         if(size>UINT64_MAX-4095)return -1;
         uint64_t alloc=(size+4095)&~4095ull;
         if(s->bytes>UINT64_MAX-size || s->alloc_bytes>UINT64_MAX-alloc || s->files==UINT32_MAX)return -1;

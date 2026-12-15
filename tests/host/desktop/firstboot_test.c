@@ -97,8 +97,9 @@ static void engine_tests(void)
     puts("PASS firstboot triggers, crash/resume, durability, idempotence, time bounds, actions");
 }
 static unsigned present=31,queries;
+static int query_error;
 static int game(void *ctx,unsigned id,int remove,uint32_t *bytes)
-{(void)ctx;assert(!remove&&id>=1&&id<=5);queries++;*bytes=4096;return !!(present&(1u<<(id-1)));}
+{(void)ctx;assert(!remove&&id>=1&&id<=5);queries++;*bytes=4096;return query_error?query_error:!!(present&(1u<<(id-1)));}
 int ciuki_devices(struct ciuki_devices_info *v){(void)v;errno=ENOSYS;return -1;}
 static void games_test(const char *directory)
 {
@@ -110,6 +111,21 @@ static void games_test(const char *directory)
     unsigned keys=0;char key[257];while(!reg_enum_keys(r,"Programs\\BundledGames",keys,key,sizeof(key)))keys++;
     assert(keys==DESK_GAME_COUNT&&queries==2*DESK_GAME_COUNT);reg_close_root(r);
     present=0;assert(fb_register_games(directory,game,NULL,text,sizeof(text))==1);
+    assert(strstr(text,"No bundled games are installed")&&strstr(text,"skipped"));
+    /* No title means no registry I/O, even if its directory is unavailable. */
+    char missing[1024];snprintf(missing,sizeof(missing),"%s/missing/registry",directory);
+    assert(fb_register_games(missing,game,NULL,text,sizeof(text))==1);
+    present=31;query_error=-EIO;
+    assert(fb_register_games(directory,game,NULL,text,sizeof(text))==-EIO);
+    assert(strstr(text,"query failed (error 5)"));
+    query_error=-EBUSY;
+    assert(fb_register_games(directory,game,NULL,text,sizeof(text))==-EAGAIN);
+    assert(strstr(text,"Waiting"));query_error=0;
+    assert(!fb_register_games(directory,game,NULL,text,sizeof(text)));
+    assert(fb_register_games(missing,game,NULL,text,sizeof(text))==-ENOENT);
+    assert(strstr(text,"Cannot register"));
+    assert(fb_register_games("relative",game,NULL,text,sizeof(text))==-EINVAL);
+    assert(strstr(text,"open the games registry"));
     puts("PASS catalogue registrations: exact identities, unchanged generation on second run, no resurrection");
 }
 static void frames(const char *directory,const uint32_t *portrait)

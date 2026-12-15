@@ -210,6 +210,25 @@ class TesterLogs(unittest.TestCase):
                                     env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_isofix2_query_and_component_records_survive_the_filter(self):
+        lines = [
+            "[firstboot] games game_id=1 errno=16",
+            "[console] [firstboot] games game_id=2 errno=5",
+            "[setup] components unavailable=0x40 selected=0x1f",
+            "[console] [setup] components unavailable=0x10 selected=0x4f",
+            "[firstboot] games result_code=-5 detail=Bundled game 1 query failed (error 5).",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-isofix2-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        output = result.stdout.split("\n")[:len(lines)]
+        self.assertEqual(output[:-1], lines[:-1])
+        self.assertTrue(output[-1].startswith("[firstboot] games result_code=-5 detail="), output[-1])
+
     def test_setup_transaction_errors_survive_the_filter(self):
         lines = [
             "[console] [setup] error class=2 errno=0 phase=0 attempt=0 lba=0 count=0 retryable=0 path=System",

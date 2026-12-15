@@ -87,6 +87,12 @@ int main(int argc,char **argv)
     vfs_init(&storage.vfs);assert(!vfs_attach(&storage.vfs,2,outer));storage.ready=true;
     struct vfs_table table;assert(!vfs_table_init(&storage.vfs,&table,2));
     uint32_t size;assert(!dosvm_game_program(2,false,&size) && size);
+    const char *busy_step,*busy_detail;unsigned busy_writes=disk.writes;
+    owner.busy=true;size=1;
+    assert(dosvm_game_program_checked(2,false,&size,&busy_step,&busy_detail)==-FS_EBUSY);
+    assert(!size&&!strcmp(busy_step,"owner-busy")&&disk.writes==busy_writes);
+    owner.busy=false;assert(!dosvm_game_program(2,false,&size)&&size);
+    puts("PASS fx-isofix2 catalogue contention: error=-16 step=owner-busy; retry succeeds without writes");
     unsigned writes=disk.writes;
     assert(dosvm_game_program(2,true,&size)==-FS_EROFS && writes==disk.writes && !reservations);
     assert(!fat_enable_write(outer));

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT -- same catalogue keys as Setup configuration. */
-#include "firstboot.h"
+#include "firstboot_games.h"
 #include "l10n.h"   /* fx-l10n */
 #include "catalog.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/registry.h"
@@ -10,11 +10,23 @@ int fb_register_games(const char *directory,int (*query)(void *,unsigned,int,uin
 {
     static const char *const ids[]={"wolf3d-shareware","doom-shareware","quake-shareware","war2-demo","duke3d-shareware"};
     struct reg_root *root=NULL;unsigned registered=0;int error=0;
+    int states[DESK_GAME_COUNT];
+    /* Query before writing: an initial desktop scan owns the same kernel
+     * reader. Yield on contention; fb_tick bounds the retry by its deadline. */
     for(unsigned i=0;i<DESK_GAME_COUNT;i++){
         uint32_t bytes=0;int present=query(ctx,i+1,0,&bytes);
-        if(present<0){error=present;break;}
+        if(present<0){
+            if(present==-EBUSY){snprintf(text,cap,_("Waiting for the bundled games catalogue..."));return -EAGAIN;}
+            snprintf(text,cap,_("Bundled game %u query failed (error %d)."),i+1,-present);
+            return present;
+        }
+        states[i]=present;
+    }
+    for(unsigned i=0;i<DESK_GAME_COUNT;i++){
+        int present=states[i];
         if(present!=1)continue; /* absent and pending removal stay absent */
-        if(!root){root=reg_open_root_at("Programs",directory);if(!root){error=-errno;break;}}
+        if(!root){root=reg_open_root_at("Programs",directory);if(!root){error=-(errno?errno:EIO);
+            snprintf(text,cap,_("Cannot open the games registry (error %d)."),-error);break;}}
         char key[96],command[128],name[96],image[64];int32_t installed=0;
         snprintf(key,sizeof(key),"Programs\\BundledGames\\%s",ids[i]);
         size_t nc=sizeof(command),nn=sizeof(name),ni=sizeof(image);
@@ -30,10 +42,13 @@ int fb_register_games(const char *directory,int (*query)(void *,unsigned,int,uin
         if(same){registered++;continue;}
         if(reg_create_key(root,key) || reg_set_string(root,key,"Name",desk_games[i].label) ||
            reg_set_string(root,key,"Command",desk_games[i].command) ||
-           reg_set_string(root,key,"Image","C:\\Games\\CIUKIGAM.IMG") || reg_set_int32(root,key,"Installed",1)){error=-errno;break;}
+           reg_set_string(root,key,"Image","C:\\Games\\CIUKIGAM.IMG") || reg_set_int32(root,key,"Installed",1)){error=-(errno?errno:EIO);
+            snprintf(text,cap,_("Cannot register bundled game %u (error %d)."),i+1,-error);break;}
         registered++;
     }
     if(root)reg_close_root(root);
-    snprintf(text,cap,_("%u bundled games registered in Programs > Games and Add/Remove Programs."),registered);
-    return error?error:registered?0:1;
+    if(error)return error;
+    if(registered)snprintf(text,cap,_("%u bundled games registered in Programs > Games and Add/Remove Programs."),registered);
+    else snprintf(text,cap,_("No bundled games are installed; game registration was skipped."));
+    return registered?0:1;
 }

@@ -237,6 +237,11 @@ int st_init(struct st_app *a, struct du_ui *u, const struct st_host *h)
     }
     if(licences || !a->release[0] || !a->sizes_ok)a->failed_class=SETUP_ERR_SOURCE_READ;
     int answers = st_answers_load(a);
+    uint32_t requested=a->answers.components;
+    a->answers.components=st_components_select(a,requested);
+    if(!(a->answers.components&SETUP_COMP_WINDOWS))a->answers.lobby=0;
+    if(requested!=a->answers.components)
+        st_record(a,"[setup] components unavailable=0x%02x selected=0x%02x",requested&~a->answers.components,a->answers.components);
     /* fx-l10n: Setup speaks the answer file's Language (English otherwise)
      * until the language page changes it (st_language_choose). */
     ciuki_intl_set_language(!strcmp(a->answers.language, "it") ? "it" : "en");
@@ -462,6 +467,7 @@ static int validate(struct st_app *a)
 static void prepare(struct st_app *a)
 {
     struct setup_answers *s = &a->answers;
+    s->components=st_components_select(a,s->components);
     if (!s->unattended) { s->erase_disk = 1; }   /* consent: Install on the summary */
     s->hardware_report = a->report; s->hardware_report_length = a->report_length;
     s->log = &a->log;

@@ -70,6 +70,7 @@ if (( ${#real_media[@]} )); then
     exit 0
 fi
 "$out/test" "$out"
+python3 tests/host/libsetup_component_media.py "$out"
 python3 tests/host/libsetup_fixture.py "$out" --native
 "$out/test" "$out" --native
 # The production boot probe/resolver reads a volume written by Setup itself.

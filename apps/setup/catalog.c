@@ -20,6 +20,26 @@ const struct st_component st_components[SETUP_COMP_COUNT] = {
     {SETUP_COMP_SOURCES, "sources", N_("Install the source archives"), 0},
 };
 
+uint32_t st_components_available(const struct st_app *a)
+{
+    uint32_t mask=0;
+    if(a->sizes_ok)for(unsigned i=0;i<SETUP_COMP_COUNT;i++)
+        if(a->sizes[i].known && a->sizes[i].files)mask|=st_components[i].bit;
+    return mask;
+}
+uint32_t st_components_select(const struct st_app *a,uint32_t selected)
+{
+    selected&=st_components_available(a);
+    /* A removed dependency can in turn remove another selected component. */
+    uint32_t before;
+    do{
+        before=selected;
+        for(unsigned i=0;i<SETUP_COMP_COUNT;i++)
+            if(st_components[i].requires & ~selected)selected&=~st_components[i].bit;
+    }while(before!=selected);
+    return selected;
+}
+
 /* Mockup order; the ids are cfg_keyboard_names (apps/desktop/settings.c). */
 const struct st_keyboard st_keyboards[] = {
     {"it", N_("Italian (QWERTY, 142)")},
@@ -73,7 +93,7 @@ uint64_t st_required_estimate(const struct st_app *a, uint32_t components)
     for (unsigned i = 0; i < SETUP_COMP_COUNT; i++) {
         const struct st_size *s = &a->sizes[i];
         if (!(components & st_components[i].bit) || !s->known) continue;
-        total += s->alloc_bytes ? s->alloc_bytes : s->bytes + (uint64_t)s->files * 2048u;
+        total += s->alloc_bytes || !s->bytes ? s->alloc_bytes : s->bytes + (uint64_t)s->files * 2048u;
     }
     return total;
 }

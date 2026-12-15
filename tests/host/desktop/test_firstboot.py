@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import errno
 from pathlib import Path
 import subprocess
 import tempfile
@@ -33,6 +34,12 @@ class FirstbootTests(unittest.TestCase):
             print(checked.stdout,end='')
             self.assertIn('[firstboot] summary=ready\n',checked.stderr)
             self.assertIn('[firstboot] state=done\n',checked.stderr)
+            alternating=checked.stderr.split('isofix2 alternating query errors begin\n')[1].split('isofix2 alternating query errors end\n')[0]
+            self.assertCountEqual(alternating.splitlines(), [
+                f'[firstboot] games game_id=1 errno={errno.EBUSY}',
+                f'[firstboot] games game_id=2 errno={errno.EBUSY}',
+                f'[firstboot] games game_id=5 errno={errno.EBUSY}',
+                f'[firstboot] games game_id=1 errno={errno.EIO}'])
 
     def test_engine_registration_and_frames(self):
         out=ROOT/'build/host';out.mkdir(parents=True,exist_ok=True)

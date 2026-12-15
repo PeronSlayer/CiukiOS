@@ -88,8 +88,10 @@ int ciuki_net_status(struct ciuki_net_state *out)
 {net_calls++;out->present=1;out->address_configured=!network_pending;out->ipv4[0]=192;out->ipv4[1]=0;out->ipv4[2]=2;out->ipv4[3]=5;return 0;}
 int ciuki_devctl(int fd,uint32_t op,void *out,uint32_t bytes)
 {(void)fd;(void)bytes;audio_calls++;if(op==AUDIO_SET_FORMAT)return 0;if(op==AUDIO_GET_STATUS){struct ciuki_audio_status *s=out;s->queued_frames=0;return 0;}errno=ENOTSUP;return -1;}
+static int game_error,game_state=1;
+static unsigned game_error_id;
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *out)
-{assert(op==CIUKI_DOSVM_GAME_QUERY);out->state=1;return 0;}
+{assert(op==CIUKI_DOSVM_GAME_QUERY);if(game_error && (!game_error_id || game_error_id==out->launch.game)){errno=game_error;return -1;}out->state=(uint32_t)game_state;return 0;}
 int getentropy(void *out,size_t bytes)
 {assert(bytes==1);if(entropy_pending){errno=EAGAIN;return -1;}memset(out,0,bytes);return 0;}
 int ciuki_devices(struct ciuki_devices_info *out){(void)out;errno=ENOSYS;return -1;}
@@ -106,12 +108,33 @@ int sound_load_at(struct sound_scheme *s,const char *a,const char *b,const char 
 static void put(const char *path,const void *bytes,size_t count)
 {FILE *f=fopen(path,"wb");assert(f);assert(fwrite(bytes,1,count,f)==count);assert(!fclose(f));}
 static void dir(const char *path){assert(!mkdir(path,0700));}
+static void alternating_query_errors(struct native_fb *n)
+{
+    char text[192];uint32_t bytes=0;
+    static const unsigned games[]={1,2,1,2,DESK_GAME_COUNT,1,DESK_GAME_COUNT,2};
+    fputs("isofix2 alternating query errors begin\n",stderr);
+    game_error=EBUSY;
+    for(unsigned i=0;i<sizeof(games)/sizeof(*games);i++){
+        game_error_id=games[i];
+        assert(service(n,FB_GAMES,i==0,text,sizeof(text))==-EAGAIN);
+    }
+    /* A changed errno is reported; successful queries between identical
+     * refusals do not erase the last logged error for that game. */
+    game_error_id=1;game_error=EIO;
+    assert(game_query(n,1,0,&bytes)==-EIO);
+    game_error=0;assert(game_query(n,1,0,&bytes)==1);
+    game_error=EIO;assert(game_query(n,1,0,&bytes)==-EIO);
+    fputs("isofix2 alternating query errors end\n",stderr);
+    game_error=0;game_error_id=0;memset(n->game_errors,0,sizeof(n->game_errors));
+    puts("PASS per-game query diagnostics: alternating contention and changed errno");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     dir(FB_ROOT "/SYSTEM");dir(FB_ROOT "/System");dir(FB_ROOT "/System/Registry");
     dir(FB_ROOT "/system");dir(FB_ROOT "/system/settings");dir(FB_ROOT "/system/sounds");dir(FB_ROOT "/dev");
     struct desktop d={.display=61,.accel_generation=7};struct native_fb n={.desktop=&d,.audio=-1};
+    alternating_query_errors(&n);
     struct fb_host h={&n,state_read,append,service,cancel_service,record,action,NULL};struct firstboot f;
     assert(fb_begin(&f,&h)==0);
     const char pending[]="phase=installed\nfirstboot=pending\n";
@@ -125,6 +148,24 @@ int main(void)
     assert(fb_begin(&f,&h)==1);fb_tick(&f,0);assert(synced==1&&f.result[0]==FB_OK);
     fail_sync=1;assert(append(&n,"\nstep=sound result=ok\n",22)==-EIO);fail_sync=0;
     char text[192];assert(!service(&n,FB_ACCEL,1,text,sizeof(text))&&strstr(text,"is on"));
+    game_state=0;assert(service(&n,FB_GAMES,1,text,sizeof(text))==1&&strstr(text,"No bundled games"));
+    game_state=2;assert(service(&n,FB_GAMES,1,text,sizeof(text))==1); /* pending removal */
+    game_state=1;game_error=EIO;
+    assert(service(&n,FB_GAMES,1,text,sizeof(text))==-EIO&&strstr(text,"query failed"));
+    /* The actual SDK adapter propagates EBUSY. The registrar yields and the
+     * existing engine deadline still turns persistent contention into failed. */
+    game_error=EBUSY;
+    struct firstboot games={.host=h,.active=1,.step=FB_GAMES};
+    fb_tick(&games,0);assert(games.result[FB_GAMES]==FB_PENDING&&games.step==FB_GAMES);
+    game_error=0;fb_tick(&games,20);assert(games.result[FB_GAMES]==FB_OK&&games.step==FB_ENTROPY);
+    game_error=EBUSY;games=(struct firstboot){.host=h,.active=1,.step=FB_GAMES};
+    fb_tick(&games,0);fb_tick(&games,1000);assert(games.result[FB_GAMES]==FB_FAILED);
+    game_error=0;
+    /* Force a new value through durable registry storage, not an idempotent read. */
+    struct reg_root *gr=reg_open_root_at("Programs",FB_ROOT "/System/Registry");assert(gr);
+    assert(!reg_set_int32(gr,"Programs\\BundledGames\\wolf3d-shareware","Installed",0));reg_close_root(gr);
+    fail_sync=1;assert(service(&n,FB_GAMES,1,text,sizeof(text))==-EIO&&strstr(text,"Cannot register"));fail_sync=0;
+    assert(!service(&n,FB_GAMES,1,text,sizeof(text)));
     accel_caps=0;assert(service(&n,FB_ACCEL,1,text,sizeof(text))==1&&strstr(text,"Software"));
     /* DM8: the registry's retained-attempt status, not a marker file, makes
      * this boot software; a leftover shared marker alone changes nothing. */
