@@ -3789,7 +3789,10 @@ uint32_t reserved[2];
 f9-04b: DEVCTL on a retained FAT file/directory description. Setup mode
 and setup_capability are mandatory. INDEX_NONE queries metadata only.
 Continuations must echo mount_generation and chain_generation. A changed
-mount/chain returns EAGAIN; EOF is ENOENT. lba is an absolute disk sector.
+mount/chain returns EAGAIN; EOF is ENOENT. cluster_index is zero-based
+within the file. lba is the absolute backing-disk LBA in 512-byte sectors,
+including the partition offset, suitable for whole-disk raw reads;
+cluster_sectors counts 512-byte sectors. Metadata-only queries set lba=0.
 ATTRIB preserves the directory/volume bits and never changes file data.
 
 ```c

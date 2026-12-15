@@ -4,6 +4,7 @@
 #include <ciuki/security_device.h>
 #include <ciuki/files.h>
 #include <ciuki/setup_mode.h>
+#include "../fs/native_layout.h"
 
 static bool chain_end(const struct fat_volume *v,uint32_t c)
 { return c >= (v->type==12 ? 0xff8u : v->type==16 ? 0xfff8u : 0x0ffffff8u); }
@@ -106,14 +107,15 @@ int file_setup_fat(struct process *p,struct file_description *d,uint32_t op,stru
             if (!e && (!c->cluster || chain_end(vol,c->cluster))) e=index==count ? -ENOENT : -EIO;
             else if (!e && (index==count || c->cluster<2 || c->cluster>=vol->clusters+2)) e=-EIO;
             else if (!e) {
-                lba=vol->start+vol->data_sector+(uint64_t)(c->cluster-2)*vol->spc;
-                const struct blkdev *dev=vol->dev;
-                for (unsigned depth=0;dev->request_parent && depth<8;depth++) {
-                    if (lba>UINT64_MAX-dev->request_offset) { e=-EOVERFLOW; break; }
-                    lba+=dev->request_offset; dev=dev->request_parent;
-                }
-                if (!e && dev->request_parent) e=-EIO;
-                if (!e && (lba>=dev->capacity || vol->spc>dev->capacity-lba)) e=-EIO;
+                /* The storage write-gate wrapper hides request_parent to
+                 * preserve its I/O calldown. Use the journal's checked,
+                 * geometry-only mapping to the physical disk instead. */
+                struct vfs_io_state io=vfs_io_begin_locked(v);
+                uint64_t base=fat_layout_base(vol);
+                vfs_io_end_locked(v,io);
+                uint64_t sector=vol->data_sector+(uint64_t)(c->cluster-2)*vol->spc;
+                if (base==UINT64_MAX || sector>=vol->sectors || vol->spc>vol->sectors-sector) e=-EIO;
+                else lba=base+sector;
             }
             if (e && e!=-ENOENT) *c=(struct fat_cursor){0};
         }

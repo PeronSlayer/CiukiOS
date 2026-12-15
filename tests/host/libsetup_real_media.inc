@@ -61,6 +61,7 @@ static void test_real_media(const char *iso,const char *metadata)
     if(e) { struct setup_error last; OK(setup_txn_last_error(&last));
         fprintf(stderr,"real ISO prepare: class=%u errno=%d path=%s attempt=%u\n",last.cls,last.err,last.path,last.attempt); }
     OK(e); CHECK(plan.version==SETUP_TXN_VERSION && plan.components==defaults.components);
+    CHECK(plan.partition_start==2048);
     CHECK(!S.m.head.writes && !S.m.vol.writes && !source.dev.write);
     printf("PASS real ISO Setup prepare: default components=0x%x, physical /System attr=0x%x, view attr=0x%x, payload=%llu, no writes\n",
         plan.components,raw.attr,view.attr,(unsigned long long)plan.payload_bytes);
@@ -69,6 +70,7 @@ static void test_real_media(const char *iso,const char *metadata)
     if(e) { struct setup_error last; OK(setup_txn_last_error(&last));
         fprintf(stderr,"real ISO execute: class=%u errno=%d phase=%u path=%s\n",last.cls,last.err,last.phase,last.path); }
     OK(e); CHECK(!S.opens && !source.dev.write);
+    CHECK(S.native_cluster_queries && S.native_cluster_eofs);
     printf("PASS fx-isocopy real ISO: entire selected plan copied, final attributes and raw SHA-256 verified; components=0x%x files=%u bytes=%llu\n",
         plan.components,S.completed_files,(unsigned long long)S.completed_bytes);
     real_source=NULL; end(); free(H.log_data);

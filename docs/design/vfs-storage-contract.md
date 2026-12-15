@@ -168,6 +168,47 @@ Disposable pagefile fixtures must be removed on test failure as well as
 success; the artifact budget continues to count all retained files, with
 the existing 450 MB limit.
 
+### Round 4: Setup cluster-query sector units
+
+Microsoft [FAT 1.03, p. 14](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=14)
+defines `FirstDataSector + (cluster - 2) * BPB_SecPerClus` relative to the
+FAT volume, whose sector zero can differ from disk sector zero. Linux
+[v6.12 `fat_clus_to_blknr()`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/fat.h#L229)
+uses that same volume-relative calculation. The partition offset must be
+added when exporting a location for whole-disk reads.
+
+Decision: `CIUKI_SETUP_FAT_QUERY.lba` is the absolute sector on the backing
+disk, in 512-byte units, for the requested file cluster. `cluster_index` is
+zero-based within the file; `cluster_sectors` is a count of 512-byte sectors.
+Metadata-only queries return zero in `lba`. The native adapter forwards this
+value without adding a partition offset. Verification bounds it against
+`part_start + data_sector` and passes it unchanged to `disk_read_raw()`.
+
+Storage's gated volume wrapper deliberately has no `request_parent`: adding
+one would let block requests bypass its write gate and accounting. Setup's
+old walk therefore missed the partition offset. Reuse `fat_layout_base()`'s
+existing geometry-only unwrapping, including checked parent offsets,
+generations and physical capacity, then bound the cluster within the volume.
+Do not change I/O routing. The old cluster calculation and libsetup's raw
+verification were unchanged by Rounds 1–3; this is a pre-existing defect.
+
+The audit of the other Setup boundaries found no further unit mismatch:
+
+| Boundary | Unit and translation |
+| --- | --- |
+| Partition plan and publication | `geo.part_start` and MBR partition starts are absolute 512-byte disk sectors; Setup uses start 2048. `blkpart` adds that start once for filesystem I/O. |
+| Format, boot/FSInfo, FAT copies, root, loader | Planned `disk_range.lba` values already include `part_start`; `data_sector`, reserved offsets and loader positions within the BPB remain volume-relative. |
+| Native raw reads and final verification | `disk_read_raw()` takes absolute sectors; libdisk converts them to byte offsets for `/dev/ataN`, and `storage_disk_io()` converts bytes back to sectors without another partition offset. |
+| Rescue raw log collection | The collector uses volume-relative sectors; `rescue.c:raw_read()` adds the selected partition start before the native whole-disk read. |
+| Configure and transaction journal | Settings, `SETUP.STATE`, log, provisioning files and `NATIVE.LAY` use file paths and byte offsets. P5's FAT clean-bit checks add `part_start`; they do not consume file-cluster LBAs. |
+| Reserved disk log and layout journal | The blackbox descriptor stores volume-relative offsets; format ranges add `part_start`. The layout journal already uses `fat_layout_base()` for physical mappings. |
+
+The host native and real-media transactions retain their target partition at
+LBA 2048 and now use the production retained-description cluster devctl,
+rather than a test calculation that supplied the missing offset. They must
+reach raw content hashing and end-of-chain queries through that path. The
+Windows 98 alias decisions and stored aliases from Rounds 1–3 are preserved.
+
 ## Layers
 
 | Layer | Phase | Responsibility |
