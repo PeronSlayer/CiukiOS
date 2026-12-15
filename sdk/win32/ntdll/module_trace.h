@@ -7,10 +7,10 @@
 extern const struct ciuki_w32_compat *w32_shim_current(void) __attribute__((weak));
 extern void w32_diag(const char *, const char *, const char *) __attribute__((weak));
 #endif
-/* NAME is an already validated API string (or the loader's converted copy).
+/* NAME is a private converted copy, bounded by BYTES (including its NUL).
  * Missing/invalid names have distinct flags; paths never enter the record.
  * Bits: 1 NULL, 2 invalid conversion, 4 shortened, 8 escaped. */
-static inline void w32_module_trace(unsigned api, const char *name, ULONG input,
+static inline void w32_module_trace(unsigned api, const char *name, unsigned bytes, ULONG input,
                                     void *handle, ULONG status, unsigned flags) {
 #ifdef W32_HOST_MODEL
     if (!w32_shim_current || !w32_diag) return;
@@ -19,19 +19,22 @@ static inline void w32_module_trace(unsigned api, const char *name, ULONG input,
     if (!compat || !(compat->mask & W32_SHIM_BIT(W32_SH_SECDRV))) return;
     struct w32_teb *teb = NtCurrentTeb();
     ULONG saved = teb->LastErrorValue;
-    const char *base = name;
-    if (name) for (const char *p = name; *p; p++)
-        if (*p == '/' || *p == '\\') base = p + 1;
-    if (!base || !*base) base = "-";
+    unsigned begin = 0, end = 0;
+    if (name) for (; end < bytes && name[end]; end++)
+        if (name[end] == '/' || name[end] == '\\') begin = end + 1;
+    if (name && end == bytes) flags |= 4;
+    const char *base = name ? name + begin : "-";
+    unsigned length = name ? end - begin : 1;
+    if (!length) { base = "-"; length = 1; }
     char token[64]; unsigned n = 0;
-    for (; base[n] && n + 1 < sizeof(token); n++) {
+    for (; n < length && n + 1 < sizeof(token); n++) {
         unsigned c = (uint8_t)base[n];
         int valid = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                     (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '~';
         token[n] = valid ? (char)c : '_';
         if (!valid) flags |= 8;
     }
-    if (base[n]) flags |= 4;
+    if (n < length) flags |= 4;
     token[n] = 0;
     ULONG values[] = {input, (ULONG)(uintptr_t)handle, status, saved, flags};
     char detail[48]; unsigned at = 0;

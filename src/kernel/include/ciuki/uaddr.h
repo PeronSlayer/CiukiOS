@@ -187,6 +187,10 @@ CKM_EXPORT int ua_write(const struct uaddr *u, uint32_t dst, const void *src, ui
 /* Permission-checked transfers. Reserve only for the copy, without a separate
  * residency pin walk; no reservation survives the return to the caller. */
 int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
+/* Optional observations only: at most 256 bytes, already-present owned RAM,
+ * with user read permissions. No faults, pins, allocations or scheduling.
+ * Failure leaves DST untouched; guard and accessed/dirty state are unchanged. */
+int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
 int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes);
 int copy_from_user(void *dst, uint32_t src, uint32_t bytes);
 int copy_to_user(uint32_t dst, const void *src, uint32_t bytes);

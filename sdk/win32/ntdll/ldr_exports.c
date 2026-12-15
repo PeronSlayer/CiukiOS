@@ -109,7 +109,7 @@ NTSTATUS W32API LdrGetDllHandle(const WCHAR *path, ULONG *flags, UNICODE_STRING 
     if (base)
         *base = 0;
     if (!loader || !base || (name && !narrow(text, name))) {
-        w32_module_trace(2, 0, (ULONG)(uintptr_t)name, 0, STATUS_INVALID_PARAMETER, 2);
+        w32_module_trace(2, 0, 0, (ULONG)(uintptr_t)name, 0, STATUS_INVALID_PARAMETER, 2);
         return STATUS_INVALID_PARAMETER;
     }
     RtlEnterCriticalSection(&loader->lock);
@@ -117,8 +117,9 @@ NTSTATUS W32API LdrGetDllHandle(const WCHAR *path, ULONG *flags, UNICODE_STRING 
     if (m)
         *base = m->pe.image;
     NTSTATUS status = m ? 0 : STATUS_DLL_NOT_FOUND;
-    /* Observe while the lookup's loader lock still pins the mapped image. */
-    w32_module_trace(2, name ? text : 0, (ULONG)(uintptr_t)name, *base, status, name ? 0 : 1);
+    /* The private diagnostic transport and header capture are resident-only;
+     * retaining this lock pins the image even for recursive loader callers. */
+    w32_module_trace(2, name ? text : 0, sizeof(text), (ULONG)(uintptr_t)name, *base, status, name ? 0 : 1);
     RtlLeaveCriticalSection(&loader->lock);
     return status;
 }

@@ -677,9 +677,10 @@ static void gtasd_module_lookup(void){
     struct process *p;struct proc_thread *t=new_win32(&p);CHECK(!w32_process_init(p));
     struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
     strcpy((char *)a.payload,"module-handle check=a:00001234:00400000:00000000:0000007b:00000000 module=provider.dll");
-    w32_diagnostic_record(t,&a);CHECK(!p->w32->diagnostics->trace_ring); /* ordinary process */
+    w32_diagnostic_record(t,&a);CHECK(!p->w32->diagnostics); /* ordinary process, no allocation */
     p->w32->secdrv=true;
-    w32_diagnostic_record(t,&a);CHECK(!p->w32->diagnostics->trace_ring); /* closed window */
+    w32_diagnostic_record(t,&a);CHECK(!p->w32->diagnostics); /* closed window, no allocation */
+    CHECK(!w32_diagnostic_image(p,0,0)); /* spawn-time initialization, outside lookup */
     struct ciuki_w32_diagnostic trace={.header={1,sizeof(trace),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
     struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&trace,&r);
     struct w32_diagnostic_state *s=p->w32->diagnostics;
@@ -691,8 +692,8 @@ static void gtasd_module_lookup(void){
     CHECK(!ua_write(p->memory,0x400000,header,sizeof(header)));
     uint64_t before=g_ticks;g_ticks=10000;
     diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
-    unsigned at=(s->trace_ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
-    struct trace_snapshot *e=&s->trace_ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK];
+    unsigned at=(s->trace_ring->lookup_next+TRACE_LOOKUPS-1)%TRACE_LOOKUPS;
+    struct trace_snapshot *e=&s->trace_ring->lookups[at];
     CHECK(e->r.value[3]==5&&e->r.value[15]==0x400000&&e->r.value[16]==0x4000);
     CHECK(e->r.value[0]==0x1234&&e->r.value[7]==0x400000&&e->r.value[9]==123);
     /* No re-read at dump: changing the image cannot rewrite past evidence. */
@@ -710,16 +711,16 @@ static void gtasd_module_lookup(void){
         CHECK(!ua_write(p->memory,0x400000,header,sizeof(header)));
         snprintf((char *)a.payload,sizeof(a.payload),"module-handle check=l:00005678:%08x:00000000:0000007b:00000000 module=provider.dll",base);
         diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
-        at=(s->trace_ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
-        e=&s->trace_ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK];
+        at=(s->trace_ring->lookup_next+TRACE_LOOKUPS-1)%TRACE_LOOKUPS;
+        e=&s->trace_ring->lookups[at];
         CHECK(e->r.value[3]==mode);
     }
     for(unsigned guard=0;guard<2;guard++){
         uint32_t protection=guard?W32_PAGE_READONLY|W32_PAGE_GUARD:W32_PAGE_NOACCESS;
         struct ciuki_w32_vm q=request(0x400000,4096,0,protection);CHECK(!w32_vm_protect(p->memory,&q));
         w32_diagnostic_record(t,&a);
-        at=(s->trace_ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
-        e=&s->trace_ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK];CHECK(e->r.value[3]==1);
+        at=(s->trace_ring->lookup_next+TRACE_LOOKUPS-1)%TRACE_LOOKUPS;
+        e=&s->trace_ring->lookups[at];CHECK(e->r.value[3]==1);
         q=request(0x400000,4096,0,W32_PAGE_READONLY);CHECK(!w32_vm_protect(p->memory,&q)&&q.old_protect==protection);
     }
     unsigned count=s->trace_count;
@@ -728,6 +729,49 @@ static void gtasd_module_lookup(void){
         snprintf((char *)a.payload,sizeof(a.payload),"module-handle check=%s module=provider.dll",bad[i]);
         w32_diagnostic_record(t,&a);CHECK(s->trace_count==count);
     }
+    /* Cold committed header must stay cold, including across a page edge;
+     * a failed snapshot never partially overwrites the destination. */
+    struct ciuki_w32_vm cold=request(0x600000,8192,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(p->memory,&cold));
+    uint32_t backing=p->memory->backing;uint8_t observed[128];memset(observed,0xa5,sizeof(observed));
+    CHECK(ua_user_read_resident(p->memory,observed,0x600000,sizeof(observed))==-EFAULT);
+    CHECK(p->memory->backing==backing&&!p->memory->pins);
+    for(unsigned i=0;i<sizeof(observed);i++)CHECK(observed[i]==0xa5);
+    CHECK(!ua_write(p->memory,0x600000,header,sizeof(header)));
+    backing=p->memory->backing;
+    CHECK(ua_user_read_resident(p->memory,observed,0x600ff0,sizeof(observed))==-EFAULT);
+    CHECK(p->memory->backing==backing);
+    for(unsigned i=0;i<sizeof(observed);i++)CHECK(observed[i]==0xa5);
+    /* Invoke the actual syscall while diagnostics cannot allocate. The
+     * prefix is resident; the complete one-way record needs no pin/copyback. */
+    memset(a.payload,0,sizeof(a.payload));
+    strcpy((char *)a.payload,"module-handle check=l:00005678:00601000:00000000:0000007b:00000000 module=cold.dll");
+    CHECK(!ua_write(p->memory,0x600000,&a,sizeof(a)));
+    cold=request(0x600000,4096,0,W32_PAGE_READONLY);CHECK(!w32_vm_protect(p->memory,&cold));
+    struct trap_frame tf={.ebx=0x600000,.ecx=sizeof(a),.edx=W32_DIAGNOSTIC};uint32_t op=0,action=0;
+    unsigned looked=s->trace_ring->lookup_count;count=s->trace_count;
+    alloc_fail=0;CHECK(!w32_dispatch_record(&tf,t,&op,&action));alloc_fail=-1;
+    CHECK(op==W32_DIAGNOSTIC&&s->trace_count==count+1&&s->trace_ring->lookup_count==looked+1);
+    CHECK(p->memory->backing==backing&&!p->memory->pins);
+    e=&s->trace_ring->lookups[(s->trace_ring->lookup_next+TRACE_LOOKUPS-1)%TRACE_LOOKUPS];
+    CHECK(e->r.value[3]==1&&!strcmp(e->r.symbol,"cold.dll"));
+    /* Resident header + cold remainder: private transport refuses without
+     * faulting the second page in, even with a readable user range. */
+    CHECK(!ua_write(p->memory,0x600fc0,&a,64));tf.ebx=0x600fc0;
+    CHECK(w32_dispatch_record(&tf,t,&op,&action)==-EFAULT&&p->memory->backing==backing);
+    tf.ebx=0x601000; /* even the prefix is cold: there must be no pin fallback */
+    CHECK(w32_dispatch_record(&tf,t,&op,&action)==-EFAULT&&p->memory->backing==backing);
+    CHECK(s->trace_ring->lookup_dropped==2);
+    tf.ebx=0x600000;tf.ecx=16;CHECK(w32_dispatch_record(&tf,t,&op,&action)==-EINVAL);
+    /* Exercise the independent lookup budget and exact overwrite summary. */
+    uint32_t expected_dropped=s->trace_ring->lookup_dropped+s->trace_ring->lookup_count+TRACE_LOOKUPS+3-TRACE_LOOKUPS;
+    for(unsigned i=0;i<TRACE_LOOKUPS+3;i++)w32_diagnostic_record(t,&a);
+    CHECK(s->trace_ring->lookup_count==TRACE_LOOKUPS&&s->trace_ring->lookup_dropped==expected_dropped);
+    diagnostic_log[0]=0;trace_checkpoint(p,s,"test-lookups");
+    char summary[64];snprintf(summary,sizeof(summary),"module_records=16 module_dropped=%u",expected_dropped);
+    CHECK(strstr(diagnostic_log,summary));
+    for(unsigned i=0;i<DEVICE_TAIL+5;i++)w32_protect_file(t,8,W32_F_READ,3,77,0,1,1,0,0);
+    CHECK(s->device_dropped[2]==5);
     /* Late completions remain after a full ring and old protect budget. */
     r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll",.symbol="VirtualProtect"};
     memcpy(trace.payload,&r,sizeof(r));
@@ -735,6 +779,7 @@ static void gtasd_module_lookup(void){
     for(unsigned i=0;i<300;i++)w32_protect_note(t,false,"IsDebuggerPresent","result-0");
     strcpy((char *)a.payload,"module-handle check=l:00005678:00000000:c0000135:0000007b:00000000 module=missing.dll");
     w32_diagnostic_record(t,&a);diagnostic_log[0]=0;trace_checkpoint(p,s,"nonzero-exit");
+    CHECK(strstr(diagnostic_log,"file_dropped=5"));
     CHECK(strstr(diagnostic_log,"api=LdrGetDllHandle module=missing.dll name_ptr=00005678 handle=00000000 status=c0000135 error=123"));
     trace_flush(p,s,"end");count=s->trace_count;w32_diagnostic_record(t,&a);CHECK(s->trace_count==count);
     destroy_win32(p);diagnostic_log[0]=0;g_ticks=before;

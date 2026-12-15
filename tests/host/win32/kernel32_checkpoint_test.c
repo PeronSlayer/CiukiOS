@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include "../../../sdk/win32/ntdll/module_trace.h"
 _Thread_local struct w32_teb *w32_model_teb;
 static struct w32_teb teb;
 static struct ciuki_w32_compat compat;
@@ -16,6 +17,7 @@ static DWORD scalar;
 static void *heap_result;
 static DWORD heap_error;
 static const char *lookup_name;
+static char *released_name;
 static unsigned lookup_flags;
 static ULONG lookup_status;
 static jmp_buf exited;
@@ -71,6 +73,7 @@ void W32API RtlInitUnicodeString(UNICODE_STRING *u,const WCHAR *s){
 NTSTATUS W32API LdrGetDllHandle(const WCHAR *path,ULONG *flags,UNICODE_STRING *name,void **base){
   assert(!path&&!flags&&!calls&&GetLastError()==123);
   assert(!!name==!!lookup_name);operations++;
+  if(released_name){free(released_name);released_name=0;}
   *base=lookup_status?0:(void *)(uintptr_t)0x70000000;
   return lookup_status;
 }
@@ -102,7 +105,14 @@ static void run(const char *which,int shim) {
     else if(!strcmp(which,"module-long")){lookup_name=long_name;lookup_flags=4;}
     else if(!strcmp(which,"module-escaped")){lookup_name="has space.dll";lookup_flags=8;}
     else if(!strcmp(which,"module-invalid")){lookup_name=too_long;lookup_flags=2;}
-    else assert(!strcmp(which,"module-ok"));
+    else if(!strcmp(which,"module-bounded")){
+      char bounded[64];memset(bounded,'x',sizeof(bounded));lookup_name=bounded;lookup_flags=4;operations=1;
+      w32_module_trace(1,bounded,sizeof(bounded),K32_PTR(bounded),(void *)(uintptr_t)0x70000000,0,0);
+      assert(calls==(unsigned)shim&&GetLastError()==123);
+      return;
+    }else if(!strcmp(which,"module-released")){
+      released_name=malloc(64);assert(released_name);strcpy(released_name,lookup_name);lookup_name=released_name;
+    }else assert(!strcmp(which,"module-ok"));
     assert(GetModuleHandleA(lookup_name)==(lookup_status||(lookup_flags&2)?0:(void *)(uintptr_t)0x70000000));
     assert(operations==!(lookup_flags&2)&&calls==(unsigned)shim&&GetLastError()==(lookup_flags&2?122:lookup_status?126:123));
     return;

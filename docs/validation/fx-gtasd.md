@@ -154,3 +154,70 @@ relocation leaves it intact. That source does not establish that every XP
 collision relocation rewrites the field. The next lookup capture must
 identify the module and its actual/header bases before attributing the
 allocation argument to this distinction. Neither supplied capture does so.
+
+## Round 3: observational safety under loader and storage locks
+
+This amendment supersedes Round 2's page-in-capable header observation and
+Round 1's synchronous optical read records. The API answers, allocation and
+disc retry policies remain those reviewed in the earlier rounds.
+
+[Microsoft's DLL best practices](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-best-practices)
+describe loader serialization and lock-order risks during DLL callbacks.
+The [GetModuleHandleA contract](https://raw.githubusercontent.com/MicrosoftDocs/sdk-api/docs/sdk-api-src/content/libloaderapi/nf-libloaderapi-getmodulehandlea.md)
+warns that a returned image can be unloaded by another thread and does not
+acquire a reference. Keep the lookup lock while observing its image; make
+the observation itself incapable of faulting, allocating or waiting.
+The [PE specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
+still supplies only the standard field layout, not an unidentified XP DLL's
+values. An unavailable resident header is missing evidence, not a bad image.
+
+`ua_user_read_resident` checks user read permissions and already-present
+owned RAM for a complete span of at most 256 bytes before copying it under
+IRQ exclusion. It does not resolve pages, reserve memory, allocate, wait,
+clear guards or modify user mappings. Driver-owned shared/device areas are excluded.
+The private module-completion transport uses `EDX=W32_DIAGNOSTIC` as a
+one-way observation hint, reusing the existing operation constant without
+a new record, public constant or export. It bypasses the ordinary syscall
+pin/copyback transaction; a cold record (including a wholly cold prefix)
+is refused without resolving it. Malformed hinted records never fall back
+to the ordinary transaction. This family needs no user reply; other callers
+continue using EDX=0.
+The kernel parses it before optional diagnostic-state allocation. Lookup
+records use a preallocated 16-entry tail, merged by sequence with the main
+trace at dump time. `module_dropped` counts cold-transport, overwritten or dump-omitted
+lookup snapshots; the existing total dump-line budget still applies.
+The ring summary also reports per-family overwritten/omitted CD, secdrv and
+optical-file history entries (`cd_dropped`, `secdrv_dropped`, `file_dropped`).
+Header states 1 and 3 now include nonresident pages as well as unreadable
+ones. A state of 5 means the standard prefix was resident and readable.
+
+`GetModuleHandleA` captures its observation from its one bounded Unicode
+conversion before lookup. Neither API boundary revisits the caller's ANSI
+buffer. The private basename encoder has an explicit input bound and uses
+only a private converted copy. Last error, lookup results and module
+reference counts retain their original semantics.
+
+[Linux's primary printk documentation](https://www.kernel.org/doc/html/latest/core-api/printk-basics.html)
+explains synchronous serial-console backpressure and recommends deferral
+and bounded logging. It is an engineering comparison, not an XP driver
+oracle. In this repository `serial_evidence_begin` waits for queue space in
+ordinary task context; `kwork_current` explicitly excludes the deferred
+worker from that wait. Both new optical families now copy bounded formatted
+records into their own static queue and raise a work latch. They never call
+the sink while the filesystem or ATA owner is capturing a read result.
+Each family has eight 512-byte slots and accepts at most eight records per
+1000 producer-clock ticks. The worker emits one queued record per turn and
+at most one loss summary per active window. Summaries contain newly reported
+and cumulative drop counts. Further losses after a summary are retained for
+the next active window; a quiet end of capture can therefore leave a final
+unreported loss delta. UART-level drops remain visible through the existing
+serial evidence counters. No volume, drive or caller pointers are retained.
+
+Host regressions cover unchanged error/data results, deferred snapshots
+surviving unmount, a 100-error burst bounded to eight records with 92 drops,
+timer wrap, contention, a released ANSI buffer, bounded non-NUL name input,
+cold/cross-page headers, a read-only diagnostic record, cold transport
+prefix/remainder and allocation failure while recording a lookup. Exact commands,
+old-source comparisons and sandbox reruns are in the local report. This
+round does not settle the oversized allocation's origin or qualify a game
+launch on hardware.

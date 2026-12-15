@@ -22,6 +22,21 @@ int32_t w32_ciuki_call(void *record, uint32_t size) {
     return result;
 #endif
 }
+/* Private one-way observation hint. The existing diagnostic operation in
+ * EDX lets the kernel refuse a wholly cold record without first paging its
+ * header in to discover its type. No ordinary caller uses this convention. */
+static void module_observation(void *record, uint32_t size) {
+#ifdef W32_KERNEL_MODEL
+    w32_ciuki_call(record, size); /* H0 bridge; real trap transport tested separately */
+#else
+    int32_t ignored;
+    __asm__ volatile("pushl %%ebp; xorl %%ebp,%%ebp; int $0x80; popl %%ebp"
+                     : "=a"(ignored)
+                     : "a"(CIUKI_SYS_W32), "b"(record), "c"(size), "d"(W32_DIAGNOSTIC), "S"(0), "D"(0)
+                     : "memory", "cc");
+    (void)ignored;
+#endif
+}
 static void *map(void *o, uint32_t at, uint32_t n, int exact) {
     (void)o;
     struct ciuki_w32_vm a = {.header = header(W32_VM_ALLOC, sizeof(a)),
@@ -204,7 +219,8 @@ static void diagnostic(void *o, const char *event, const char *module, const cha
                 break;
             a.payload[at++] = *p >= 32 && *p <= 126 ? *p : '?';
         }
-    w32_ciuki_call(&a, sizeof(a));
+    if (!w32_strcmp(event,"module-handle")) module_observation(&a, sizeof(a));
+    else w32_ciuki_call(&a, sizeof(a));
 }
 static int fingerprint(void *o,struct w32_shim_identity *id){
     (void)o;struct w32_file f={0};char *hash=alloc(0,65);if(!hash)return 0;

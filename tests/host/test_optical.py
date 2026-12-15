@@ -599,6 +599,16 @@ class LargeMedium(unittest.TestCase):
     generated 8,000,000-block medium whose blocks name their LBA
     (tests/host/fs/test_cd_large_read.c); removal of the disc mid-file, a bad
     block and cache aliasing. No image file is written."""
+    def test_deferred_read_trace_mechanism(self):
+        out=ROOT/'build/host/optical-read-trace';out.mkdir(parents=True,exist_ok=True)
+        program=out/'queue'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DFS_HOST','-pthread',
+                        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-Isrc/kernel/include',
+                        'tests/host/optical_read_trace_test.c','-o',str(program)],cwd=ROOT,check=True)
+        result=subprocess.run([program],capture_output=True,text=True,env=os.environ,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS optical trace:',result.stdout)
+
     CASES={'scp':'PASS fx-cdread scp: 625753278 bytes in 2048- and 65,535-byte reads, LBA 15000..320543',
            'offsets':'PASS fx-cdread offsets:','multi':'PASS fx-cdread multi:',
            'eject':'PASS fx-cdread eject:','eject-io':'PASS fx-cdread eject-io:',
@@ -643,6 +653,13 @@ class LargeMedium(unittest.TestCase):
         self.assertEqual([r['result'] for r in rows[:3]],[0,-5,0])
         self.assertLess(rows[3]['result'],0)
         self.assertEqual((rows[4]['result'],rows[4]['start_tick'],rows[4]['end_tick']),(0,0xffffffff-100,199))
+
+    def test_gtasd_read_budget(self):
+        result=subprocess.run([str(self.binary),'gtasd-budget'],capture_output=True,text=True,timeout=60,env=os.environ)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS gtasd ISO read budget',result.stdout)
+        self.assertEqual(result.stderr.count('[optical] file-read '),8,result.stderr)
+        self.assertIn('[optical] trace-summary family=file-read dropped=92 total_dropped=92',result.stderr)
 
     def test_eject_reaches_no_empty_drive(self):
         result=subprocess.run([str(self.binary),'eject'],capture_output=True,text=True,timeout=600,

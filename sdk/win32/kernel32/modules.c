@@ -57,12 +57,22 @@ HANDLE W32API k32_module_w(const WCHAR *name) {
 }
 HANDLE W32API GetModuleHandleA(const char *name) {
   WCHAR w[260];
-  if (name && !MultiByteToWideChar(1252, 0, name, -1, w, 260)) {
-    w32_module_trace(1, 0, K32_PTR(name), 0, GetLastError(), 2);
+  int chars = name ? MultiByteToWideChar(1252, 0, name, -1, w, 260) : 0;
+  if (name && !chars) {
+    w32_module_trace(1, 0, 0, K32_PTR(name), 0, GetLastError(), 2);
     return 0;
   }
+  /* Observe the same single conversion used by lookup. Never revisit the
+   * caller's ANSI buffer after the loader may have waited. */
+  char captured[260];
+  unsigned capture_flags = name ? 0 : 1;
+  for (int i = 0; i < chars; i++) {
+    captured[i] = w[i] < 128 ? (char)w[i] : '_';
+    if (w[i] >= 128) capture_flags |= 8;
+  }
   HANDLE result = k32_module_w(name ? w : 0);
-  w32_module_trace(1, name, K32_PTR(name), result, result ? 0 : GetLastError(), name ? 0 : 1);
+  w32_module_trace(1, name ? captured : 0, (unsigned)chars, K32_PTR(name), result,
+                   result ? 0 : GetLastError(), capture_flags);
   return result;
 }
 void *W32API GetProcAddress(HANDLE h, const char *name) {

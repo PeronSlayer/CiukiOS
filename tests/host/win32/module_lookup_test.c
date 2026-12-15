@@ -10,6 +10,9 @@ static unsigned notes;
 static char last_name[64],last_detail[80];
 static void observe(void *ctx,const char *event,const char *name,const char *detail){
     (void)ctx;if(strcmp(event,"module-handle"))return;
+    /* Observation remains inside the lock to pin the image; its kernel
+     * transport, scalar tail and reads must therefore never wait. */
+    if(!strstr(detail,":c000000d:"))CHECK(NtCurrentTeb()->ProcessEnvironmentBlock->FastPebLock->RecursionCount>0);
     CHECK(strlen(name)<sizeof(last_name)&&strlen(detail)<sizeof(last_detail));
     strcpy(last_name,name);strcpy(last_detail,detail);notes++;
     NtCurrentTeb()->LastErrorValue=999; /* observing must not alter last error */

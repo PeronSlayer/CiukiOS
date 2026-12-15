@@ -62,6 +62,7 @@ struct medium {
 };
 static struct medium medium;
 static bool trace_clock;
+extern void iso_trace_host_drain(void) __attribute__((weak));
 static uint32_t trace_ticks,trace_delay;
 uint32_t fs_host_clock_ms(void)
 {
@@ -454,8 +455,19 @@ static void case_trace(void)
     CHECK(!volume.ops->lookup(&volume,ROOT_LBA*BLOCK,"INSTALL.EXE",&node));
     CHECK(!volume.ops->read(&volume,node.id,0,got,2*BLOCK,&done)&&done==2*BLOCK);
     fill(INSTALL_LBA,expect);fill(INSTALL_LBA+2,expect+BLOCK);CHECK(!memcmp(got,expect,2*BLOCK));
-    unmount_all();trace_clock=false;
+    unmount_all();if(iso_trace_host_drain)iso_trace_host_drain();trace_clock=false;
     puts("PASS gtasd ISO read trace: cold/warm, failed, multi-extent, interleaved, wrap; exact bytes");
+}
+static void case_trace_budget(void)
+{
+    trace_clock=true;trace_ticks=1000;trace_delay=0;
+    CHECK(!mount_all(4u<<20,true));struct fs_ro_node node;
+    CHECK(!volume.ops->lookup(&volume,ROOT_LBA*BLOCK,"INSTALL.EXE",&node));
+    medium.bad_lba=INSTALL_LBA+64;size_t done;
+    for(unsigned i=0;i<100;i++)CHECK(volume.ops->read(&volume,node.id,64u*BLOCK,got,BLOCK,&done)==-FS_EIO&&!done);
+    /* No FS/volume pointers survive unmount. The worker owns copied lines. */
+    unmount_all();if(iso_trace_host_drain)iso_trace_host_drain();trace_clock=false;
+    puts("PASS gtasd ISO read budget: 100 unchanged EIO results, deferred copied evidence after unmount");
 }
 
 int main(int argc, char **argv)
@@ -471,6 +483,7 @@ int main(int argc, char **argv)
     RUN("badblock", case_badblock());
     RUN("aliasing", (case_aliasing(128u * 1024u), case_aliasing(4u << 20)));
     RUN("gtasd",case_trace());
+    RUN("gtasd-budget",case_trace_budget());
     printf("COUNTERS\treads=%llu\tblocks=%llu\tafter_removal=%llu\n", (unsigned long long)medium.reads,
            (unsigned long long)medium.blocks, (unsigned long long)medium.after_removal);
     return failures ? 1 : 0;

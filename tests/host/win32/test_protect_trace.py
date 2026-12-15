@@ -36,7 +36,7 @@ class ProtectTraceTests(unittest.TestCase):
                 'sdk/win32/kernel32/process.c','sdk/win32/kernel32/unicode.c','sdk/win32/kernel32/wide.c',
                 'sdk/win32/kernel32/text.c','sdk/win32/services/bytes.c')],'-o',str(binary)],check=True)
         for case in ('unload','create-a','create-w','exit','heap-ok','heap-fail',
-                     'module-ok','module-null','module-miss','module-long','module-escaped','module-invalid'):
+                     'module-ok','module-null','module-miss','module-long','module-escaped','module-invalid','module-released','module-bounded'):
             with self.subTest(case=case):
                 result=subprocess.run([binary,case],capture_output=True,text=True,env=os.environ,timeout=60)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)

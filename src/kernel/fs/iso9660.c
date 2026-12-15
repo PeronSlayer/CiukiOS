@@ -8,6 +8,16 @@
 #else
 #define iso_log klog
 #endif
+#define READ_TRACE_LOG iso_log
+#define READ_TRACE_SUMMARY(...) iso_log("[optical] trace-summary family=file-read dropped=%u total_dropped=%u window_tick=%u",__VA_ARGS__)
+#include "../core/optical_read_trace.h"
+#ifdef FS_HOST
+/* Test-only worker seam: production always runs the latch on kwork. */
+void iso_trace_host_drain(void) {
+    while(read_trace.count)read_trace_drain(0);
+    read_trace_drain(0);
+}
+#endif
 #define ISO_BLOCK 2048u
 #define ISO_DESCRIPTORS 128u
 #define ISO_SECTIONS 128u
@@ -491,7 +501,7 @@ static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, voi
      * or a contiguous extent claim. No extra reads, names or payload bytes.
      * Native fs_now_ms uses low PIT ticks; label that domain explicitly. */
     if (e || elapsed>=250)
-        iso_log("[optical] file-read session=%llu file_id=%llu offset=%llu requested=%llu bytes=%llu first_lba=%llu last_lba=%llu steps=%u result=%d start_tick=%u end_tick=%u elapsed_ticks=%u",
+        read_trace_emit(end,"[optical] file-read session=%llu file_id=%llu offset=%llu requested=%llu bytes=%llu first_lba=%llu last_lba=%llu steps=%u result=%d start_tick=%u end_tick=%u elapsed_ticks=%u",
             (unsigned long long)v->start,(unsigned long long)(id+1),(unsigned long long)position,
             (unsigned long long)bytes,(unsigned long long)*done,(unsigned long long)span.first,
             (unsigned long long)span.last,span.steps,e,start,end,elapsed);

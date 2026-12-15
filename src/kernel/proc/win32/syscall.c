@@ -18,6 +18,7 @@ extern uint32_t w32_process_call(struct proc_thread *,struct ciuki_w32_spawn_arg
 extern uint32_t w32_file_call(struct proc_thread *,struct ciuki_w32_file_args *);
 extern uint32_t w32_system_call(struct proc_thread *,struct ciuki_w32_system_args *);
 extern uint32_t w32_render3d_call(struct proc_thread *,struct ciuki_w32_render3d_args *);
+extern void w32_module_observation_lost(struct proc_thread *);
 static uint32_t create_thread(struct proc_thread *self, struct ciuki_w32_thread *a)
 {
     struct process *p = self->process;
@@ -44,13 +45,30 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
     if (!self || self->process->state != PROC_LIVE) {
         tf->eax = (uint32_t)-EPERM; return -EPERM;
     }
-    if (tf->edx || tf->esi || tf->edi || tf->ebp || tf->ecx < 16 || tf->ecx > 240) {
+    if ((tf->edx && tf->edx!=W32_DIAGNOSTIC) || tf->esi || tf->edi || tf->ebp || tf->ecx < 16 || tf->ecx > 240) {
         *operation = W32_REFUSED_RECORD;
         tf->eax = (uint32_t)-EINVAL; return -EINVAL;
     }
     struct uaddr *u = self->process->memory;
     uint32_t record[60];
     uint32_t va = tf->ebx, bytes = tf->ecx;
+    /* Private one-way observation hint, matching services/ciuki.c. It must
+     * remain nonfaulting even when the entire record has been reclaimed
+     * between SDK capture and syscall entry. Never fall back to pin/copyback
+     * on this route, including malformed records. EDX=0 keeps the ordinary
+     * transport. There is no new record, public constant or SDK export. */
+    if(tf->edx==W32_DIAGNOSTIC){
+        int err=bytes!=sizeof(struct ciuki_w32_diagnostic)?-EINVAL:ua_user_read_resident(u,record,va,bytes);
+        bool copied=!err;
+        struct ciuki_w32_diagnostic *a=(void *)record;
+        if(!err)err=w32_record_validate(record,bytes,self->process->personality==PROC_WIN32);
+        if(!err&&(a->header.operation!=W32_DIAGNOSTIC||a->kind!=1||
+           strncmp((const char *)a->payload,"module-handle check=",20)))err=-EINVAL;
+        if(err==-EFAULT)w32_module_observation_lost(self);
+        w32_record_key(record,bytes,copied,!err,operation,action);
+        if(!err){a->pid=self->process->pid;a->tid=self->tid;w32_diagnostic_record(self,a);}
+        tf->eax=(uint32_t)err;return err;
+    }
     struct ua_pin pin;
     int err = ua_pin(u, &pin, va, bytes, true);
     if (err) { *operation = W32_REFUSED_RECORD; tf->eax = (uint32_t)err; return err; }

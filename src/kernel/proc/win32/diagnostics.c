@@ -23,6 +23,7 @@ struct w32_stub_record {struct w32_stub_record *next;char name[212];};
 #define TRACE_CHUNK 7u
 #define TRACE_CHUNKS ((CIUKI_W32_TRACE_LIMIT+TRACE_CHUNK-1)/TRACE_CHUNK)
 #define TRACE_HOT 64u
+#define TRACE_LOOKUPS 16u
 struct trace_snapshot {
     struct ciuki_w32_trace r;
     uint32_t tid, seq, tick, tick_delta, published, clock, valid, prior, module_base;
@@ -47,6 +48,11 @@ struct device_operation {
 };
 struct trace_ring {
     struct trace_snapshot *chunks[TRACE_CHUNKS];
+    /* Preallocated at BEGIN/checkpoint, never allocated by a lookup under
+     * the user loader lock. Keep the latest completions, not the first ones. */
+    struct trace_snapshot lookups[TRACE_LOOKUPS];
+    uint32_t lookup_count, lookup_next;
+    uint64_t lookup_dropped;
     struct trace_hot hot[TRACE_HOT];
     uint32_t count, next, hot_count;
     uint64_t overwritten;
@@ -76,6 +82,7 @@ struct w32_diagnostic_state {
     bool cd_suppressed;
     struct device_operation device_tail[DEVICE_KINDS][DEVICE_TAIL];
     uint32_t device_next[DEVICE_KINDS],device_count[DEVICE_KINDS];
+    uint64_t device_dropped[DEVICE_KINDS];
     uint32_t trace_state,trace_count,trace_tick,trace_time_valid,trace_tick_valid;
     uint32_t trace_logged;
     bool trace_flushing,exit_checkpointed;
@@ -325,25 +332,44 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
     if(lines>remaining)lines=remaining;
     if(!lines){irq_restore(flags);return;}
     struct device_operation operations[DEVICE_KINDS*DEVICE_TAIL];unsigned ops=0;
+    uint64_t device_dropped[DEVICE_KINDS];memcpy(device_dropped,s->device_dropped,sizeof(device_dropped));
     if(!diag_cmp(reason,"nonzero-exit")||!diag_cmp(reason,"exit")){
         /* Reserve newest entries fairly even at the last few log lines. */
         for(unsigned age=0;age<DEVICE_TAIL&&ops+1<lines;age++)
             for(unsigned k=0;k<DEVICE_KINDS&&ops+1<lines;k++)if(age<s->device_count[k])
                 operations[ops++]=s->device_tail[k][(s->device_next[k]+DEVICE_TAIL-1-age)%DEVICE_TAIL];
+        for(unsigned k=0;k<DEVICE_KINDS;k++){
+            unsigned kept=0;for(unsigned n=0;n<ops;n++)kept+=operations[n].kind==k+1;
+            device_dropped[k]+=s->device_count[k]-kept;
+        }
     }
     uint32_t hot=ring->hot_count;
     if(hot>lines-1-ops)hot=lines-1-ops;
-    uint32_t budget=lines-1-hot-ops,count=ring->count;
+    uint32_t budget=lines-1-hot-ops,count=ring->count+ring->lookup_count;
     uint32_t omitted=count>budget?count-budget:0;
     count-=omitted;
-    uint32_t at=(ring->next+CIUKI_W32_TRACE_LIMIT-count)%CIUKI_W32_TRACE_LIMIT;
+    uint32_t at=(ring->next+CIUKI_W32_TRACE_LIMIT-ring->count)%CIUKI_W32_TRACE_LIMIT;
+    uint32_t lookup_at=(ring->lookup_next+TRACE_LOOKUPS-ring->lookup_count)%TRACE_LOOKUPS;
+    uint32_t normal=ring->count,lookups=ring->lookup_count,lookup_omitted=0;
+    /* Merge by sequence so the separate allocation-free tail keeps the
+     * original ordering, including when a dump retains only its last lines. */
+    for(unsigned n=0;n<omitted;n++){
+        bool take=lookups&&(!normal||ring->lookups[lookup_at].seq<ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK].seq);
+        if(take){lookup_at=(lookup_at+1)%TRACE_LOOKUPS;lookups--;lookup_omitted++;}
+        else {at=(at+1)%CIUKI_W32_TRACE_LIMIT;normal--;}
+    }
     /* Reserve the lines before the first potentially scheduling log call. */
     s->trace_logged+=1+count+hot+ops;
     irq_restore(flags);
-    w32_log("[win32] trace pid=%u event=ring records=%u overwritten=%llu hot=%u reason=%s",
-        p->pid,count,(unsigned long long)(ring->overwritten+omitted),hot,reason);
-    for(unsigned n=0;n<count;n++,at=(at+1)%CIUKI_W32_TRACE_LIMIT)
-        trace_emit(p,&ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK]);
+    w32_log("[win32] trace pid=%u event=ring records=%u overwritten=%llu hot=%u reason=%s module_records=%u module_dropped=%llu cd_dropped=%llu secdrv_dropped=%llu file_dropped=%llu",
+        p->pid,count,(unsigned long long)(ring->overwritten+omitted-lookup_omitted),hot,reason,
+        lookups,(unsigned long long)(ring->lookup_dropped+lookup_omitted),
+        (unsigned long long)device_dropped[0],(unsigned long long)device_dropped[1],(unsigned long long)device_dropped[2]);
+    for(unsigned n=0;n<count;n++){
+        bool take=lookups&&(!normal||ring->lookups[lookup_at].seq<ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK].seq);
+        if(take){trace_emit(p,&ring->lookups[lookup_at]);lookup_at=(lookup_at+1)%TRACE_LOOKUPS;lookups--;}
+        else {trace_emit(p,&ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK]);at=(at+1)%CIUKI_W32_TRACE_LIMIT;normal--;}
+    }
     for(unsigned n=0;n<hot;n++){
         struct trace_hot *h=&ring->hot[n];
         w32_log("[win32] trace pid=%u event=count module=%s function=%s calls=%llu",
@@ -398,16 +424,16 @@ static void trace_checkpoint(struct process *p,struct w32_diagnostic_state *s,co
     trace_ring_free(frozen);
     s->trace_flushing=false;
 }
-/* Fixed standard fields only; ua_user_read contains unreadable/guarded pages.
+/* Fixed standard fields only; no page-in, reservation, allocation or wait.
  * States: 0 no handle, 1 unreadable DOS, 2 invalid DOS, 3 unreadable NT,
  * 4 invalid NT/PE32, 5 readable PE32. Never dereference a caller pointer. */
 static void lookup_header(struct process *p,uint32_t v[22]){
     uint32_t base=v[7];if(!base)return;
     uint8_t dos[64],nt[128];v[3]=1;
-    if(base>UINT32_MAX-sizeof(dos)||ua_user_read(p->memory,dos,base,sizeof(dos)))return;
+    if(base>UINT32_MAX-sizeof(dos)||ua_user_read_resident(p->memory,dos,base,sizeof(dos)))return;
     v[3]=2;if(dos[0]!='M'||dos[1]!='Z')return;
     uint32_t off;memcpy(&off,dos+60,4);v[14]=off;v[3]=3;
-    if(off>UINT32_MAX-base||base+off>UINT32_MAX-sizeof(nt)||ua_user_read(p->memory,nt,base+off,120))return;
+    if(off>UINT32_MAX-base||base+off>UINT32_MAX-sizeof(nt)||ua_user_read_resident(p->memory,nt,base+off,120))return;
     v[3]=4;
     uint16_t machine,magic,olen,sections;uint32_t signature;
     memcpy(&signature,nt,4);memcpy(&machine,nt+4,2);memcpy(&sections,nt+6,2);
@@ -417,7 +443,7 @@ static void lookup_header(struct process *p,uint32_t v[22]){
     memcpy(&v[21],nt+56,4);memcpy(&v[10],nt+40,4);memcpy(&v[11],nt+116,4);
     if(v[11]){
         if(olen<104)return;
-        v[3]=3;if(ua_user_read(p->memory,nt+120,base+off+120,8))return;
+        v[3]=3;if(ua_user_read_resident(p->memory,nt+120,base+off+120,8))return;
         memcpy(&v[19],nt+120,4);memcpy(&v[20],nt+124,4);
     }
     v[3]=5;
@@ -472,7 +498,7 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
     if(s->trace_state!=1)return;
     ring=s->trace_ring;
     unsigned chunk=ring->next/TRACE_CHUNK;
-    if(!ring->chunks[chunk]){
+    if(!lookup&&!ring->chunks[chunk]){
         struct trace_snapshot *page=w32_alloc(TRACE_CHUNK*sizeof(*page));
         if(s->trace_state!=1){w32_free(page,TRACE_CHUNK*sizeof(*page));return;}
         if(!page){trace_flush(p,s,"memory");a->status=CIUKI_W32_TRACE_OFF;return;}
@@ -502,9 +528,15 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
         if(e.clock<2)e.elapsed=(uint32_t)e.elapsed;
         if(e.valid){s->trace_time[e.clock]=e.value;s->trace_time_valid|=1u<<e.clock;}
     }
-    *(&ring->chunks[ring->next/TRACE_CHUNK][ring->next%TRACE_CHUNK])=e;
-    ring->next=(ring->next+1)%CIUKI_W32_TRACE_LIMIT;
-    if(ring->count<CIUKI_W32_TRACE_LIMIT)ring->count++;else ring->overwritten++;
+    if(lookup){
+        ring->lookups[ring->lookup_next]=e;
+        ring->lookup_next=(ring->lookup_next+1)%TRACE_LOOKUPS;
+        if(ring->lookup_count<TRACE_LOOKUPS)ring->lookup_count++;else ring->lookup_dropped++;
+    }else{
+        *(&ring->chunks[ring->next/TRACE_CHUNK][ring->next%TRACE_CHUNK])=e;
+        ring->next=(ring->next+1)%CIUKI_W32_TRACE_LIMIT;
+        if(ring->count<CIUKI_W32_TRACE_LIMIT)ring->count++;else ring->overwritten++;
+    }
     irq_restore(flags);
     if(r.event==CIUKI_W32_TRACE_END){trace_flush(p,s,"end");a->status=CIUKI_W32_TRACE_OFF;}
     else if(r.event==CIUKI_W32_TRACE_ENTER && !r.id){
@@ -516,6 +548,14 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
     }
 }
 static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){trace_record_impl(t,a,0);}
+/* A private observation whose user record is cold must remain visible as a
+ * loss, even though its payload cannot be inspected without faulting. */
+void w32_module_observation_lost(struct proc_thread *t){
+    struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
+    uint32_t flags=irq_save();
+    if(s&&t->process->w32->secdrv&&s->trace_state==1&&s->trace_ring)s->trace_ring->lookup_dropped++;
+    irq_restore(flags);
+}
 void w32_trace_trap(struct proc_thread *t,const struct ciuki_w32_exception *e,const struct ciuki_w32_context *c){
     struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
     if(!s||s->trace_state!=1||!t->process->w32->secdrv)return;
@@ -575,7 +615,7 @@ static void device_remember(struct w32_diagnostic_state *s,const struct device_o
     unsigned k=op->kind-1;
     uint32_t flags=irq_save();s->device_tail[k][s->device_next[k]]=*op;
     s->device_next[k]=(s->device_next[k]+1)%DEVICE_TAIL;
-    if(s->device_count[k]<DEVICE_TAIL)s->device_count[k]++;
+    if(s->device_count[k]<DEVICE_TAIL)s->device_count[k]++;else s->device_dropped[k]++;
     irq_restore(flags);
 }
 /* Internal producer for both file frontends. Caller holds the description's
@@ -844,6 +884,17 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
         blocked,v.word,v.ipc,other,v.wait_op,v.wait_action,v.wait_ms,v.vram_read,q.hold_ms,q.invalidations,q.first_caller,q.last_caller,dropped);
 }
 void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
+    /* Lookup completions may arrive inside a recursive user loader lock.
+     * Parse the fixed private grammar before any state allocation, observer
+     * refresh, logging or other potentially scheduling diagnostic path. */
+    if(a->kind==1&&!strncmp((const char *)a->payload,"module-handle check=",20)){
+        const char *text=(const char *)a->payload+20;char reason[64];unsigned n=0;
+        while(n+1<sizeof(reason)&&text[n]&&text[n]!=' '){reason[n]=text[n];n++;}
+        reason[n]=0;
+        if(!strncmp(text+n," module=",8)&&t->process->w32)
+            module_lookup_record(t,reason,text+n+8);
+        return;
+    }
     if(a->kind==CIUKI_W32_DIAG_PAINT){
         struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
         struct w32_diagnostic_state *s=diag_state(t->process);

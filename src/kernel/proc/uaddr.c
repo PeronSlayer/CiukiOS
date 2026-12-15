@@ -1911,6 +1911,41 @@ int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t byte
 int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
 { return transfer(u,src,dst,bytes,false,false); }
 
+int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
+{
+    if (!u || bytes > 256) return -EFAULT;
+    uint32_t flags = irq_save();
+    bool readable = !u->closing && ua_range(u, src, bytes, PROT_READ);
+    /* Validate the complete bounded span before copying anything. The UP
+     * kernel cannot unmap/reclaim these frames in this IF-clear section. */
+    uint32_t at = src, left = bytes;
+    while (readable && left) {
+        const struct ua_extent *e = ua_find(u, at);
+        uint32_t *p = pte((struct uaddr *)u, at, false);
+        /* Driver-owned UA_SHARED pages can name MMIO even without a fault
+         * callback. Image/section RAM uses the separate UA_W32 mappings. */
+        if (e->kind == UA_SHARED || !p ||
+            (*p & (PTE_P | PTE_U | PTE_OWN)) != (PTE_P | PTE_U | PTE_OWN)) {
+            readable = false; break;
+        }
+        uint32_t n = PAGE_SIZE - (at & (PAGE_SIZE - 1));
+        if (n > left) n = left;
+        at += n; left -= n;
+    }
+    if (readable) {
+        uint8_t *out = dst; at = src; left = bytes;
+        while (left) {
+            uint32_t *p = pte((struct uaddr *)u, at, false);
+            uint32_t off = at & (PAGE_SIZE - 1), n = PAGE_SIZE - off;
+            if (n > left) n = left;
+            memcpy(out, P2V((*p & ~(PAGE_SIZE - 1)) + off), n);
+            at += n; out += n; left -= n;
+        }
+    }
+    irq_restore(flags);
+    return readable ? 0 : -EFAULT;
+}
+
 int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes)
 { return transfer(u,dst,(void *)src,bytes,true,false); }
 
