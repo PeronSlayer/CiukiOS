@@ -206,18 +206,18 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 
 ## Tools
 
-| Component | Version / pin | Licence | Notice | Status |
-| --- | --- | --- | --- | --- |
-| Tiny C Compiler | 0.9.27 | LGPL-2.1-or-later | `third_party/tcc/COPYING` | image |
-| Lua | 5.4.8 | MIT | `sdk/LICENSE` | image |
-| Open Watcom C/C++ | 1.9 | Watcom-1.0 | `config/openwatcom.json` | build only |
-| Open Watcom C/C++ | 2.0, 2026-06-01-Build | Watcom-1.0 | `config/openwatcom-v2.json` | build only |
-| Open Watcom C runtime | 1.9 | Watcom-1.0 | `third_party/dosfsck/OPENWATCOM-LICENSE.txt`, `config/openwatcom.json` | linked into COMMAND.COM and DOSFSCK.EXE; sources in OW19RT.TXZ |
-| Open Watcom C runtime | 2.0, 2026-06-01-Build | Watcom-1.0 | `config/openwatcom-v2.json`, `OW20RT.TXZ` on CD | linked into DPMI4GW.EXE |
-| CauseWay DOS extender | pinned 1.9 distribution | CauseWay notices | `third_party/dosfsck/CAUSEWAY-README.txt` | embedded in DOSFSCK.EXE; sources in UNIDOS.TXZ |
-| DOS/4GW | 1.97 | Tenberry proprietary runtime | `docs/licenses/DOS4GW-REDISTRIBUTION.txt` | image, with DPMI4GW.EXE |
-| GNU parted FAT resizer | 3.6 | GPL-3.0-or-later | `third_party/parted-fatresize/COPYING` | image |
-| exfatprogs mkfs.exfat | 1.4.5 | GPL-2.0-or-later | `third_party/exfatprogs/NOTICE.txt` | image |
+| Component | Version / pin | Licence | Notice | Status | Description |
+| --- | --- | --- | --- | --- | --- |
+| Tiny C Compiler | 0.9.27 | LGPL-2.1-or-later | `third_party/tcc/COPYING` | image |  |
+| Lua | 5.4.8 | MIT | `sdk/LICENSE` | image |  |
+| Open Watcom C/C++ 1.9 | 1.9 | Watcom-1.0 | `config/openwatcom.json` | build only | Compiler and linker used to build DOS components. |
+| Open Watcom C/C++ 2.0 | 2.0, 2026-06-01-Build | Watcom-1.0 | `config/openwatcom-v2.json` | build only | Compiler and linker used to build DOS components. |
+| Open Watcom C runtime 1.9 | 1.9 | Watcom-1.0 | `third_party/dosfsck/OPENWATCOM-LICENSE.txt` | image | Linked into COMMAND.COM and DOSFSCK.EXE; corresponding sources are in OW19RT.TXZ. |
+| Open Watcom C runtime 2.0 | 2.0, 2026-06-01-Build | Watcom-1.0 | `third_party/dosfsck/OPENWATCOM-LICENSE.txt` | image | Linked into DPMI4GW.EXE; corresponding sources are in OW20RT.TXZ. |
+| CauseWay DOS extender | 1.9 | CauseWay notices | `third_party/dosfsck/CAUSEWAY-README.txt` | image | Embedded in DOSFSCK.EXE; corresponding sources are in UNIDOS.TXZ. |
+| DOS/4GW | 1.97 | Tenberry proprietary runtime | `docs/licenses/DOS4GW-REDISTRIBUTION.txt` | image | Distributed with DPMI4GW.EXE. |
+| GNU parted FAT resizer | 3.6 | GPL-3.0-or-later | `third_party/parted-fatresize/COPYING` | image | FAT resize utility. |
+| exfatprogs mkfs.exfat | 1.4.5 | GPL-2.0-or-later | `third_party/exfatprogs/NOTICE.txt` | image | exFAT format utility. |
 
 DOS/4GW redistribution: the following exact GML source text is from
 `OW19/docs/doc/gs/redist.gml`, lines 1-27, in the pinned 1.9 source release.
