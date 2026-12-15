@@ -955,10 +955,10 @@ watchpoints); `ciuki/dpmi.h` is kernel-internal (no native ABI).
 - DOS/4GW: `binw/dos4gw.doc` of Open Watcom 2.0 (the DOS16M switch mode is
   set automatically when DPMI is active); without HDPMI, VCPI or raw XMS
   access in a Ciuki VMM VM the extender can only run as a client of this
-  host. Redistribution: [Watcom bundled the royalty-free DOS/4GW runtime
-  for programs built with Watcom C/C++](https://en.wikipedia.org/wiki/DOS/4G);
-  no redistribution text for the exact 1.97 binary was found in the
-  Open Watcom 2.0 tree (open question, below).
+  host. Redistribution: the pinned Open Watcom 1.9 and 2.0 sources include
+  the explicit grant in `docs/doc/gs/redist.gml`, naming DOS4GW.EXE. The
+  exact text and conditions are preserved in
+  [DOS/4GW redistribution terms](../licenses/DOS4GW-REDISTRIBUTION.txt).
 - [libx86emu](https://github.com/wfeldt/libx86emu) 3.7 for the host runner;
   its `ENTER` sizes the frame-pointer push by the stack size instead of the
   operand size (`ops.c`, `x86emuOp_enter`), which corrupted DOS/4GW's 16-bit
@@ -1105,8 +1105,9 @@ so one QEMU run reports the whole row (the first error decides). Suite
 - CIUKIDOS terminations that do not pass through INT 21h/4Ch (internal
   aborts) are not intercepted; EXEC nesting deeper than four frames still
   exceeds the personality.
-- DOS/4GW 1.97 redistribution text not located; the payload stays a local
-  test client until the owner decides.
+- DOS/4GW 1.97 redistribution terms are now located in the pinned source
+  releases and preserved in [the licence notice](../licenses/DOS4GW-REDISTRIBUTION.txt);
+  the original licence question is resolved by that source evidence.
 - Promotion: `DOSVM_DPMI_PUBLIC` stays 0 until the QEMU cases pass.
 
 ### First QEMU run (2026-10-12) and fixes
@@ -1422,9 +1423,10 @@ worktree's three compile fixes, applied identically):
   registered build); the script tolerates it, the pinned digests do not.
 - Mode 13h chained stores (chain-4) still trap per instruction; only
   unchained single-plane stores use the direct window.
-- DOS/4GW 1.97 (`DPMI4GW.EXE`'s extender) redistribution text is still not
-  located (`redistribution=open_question`); DOOM's bound 1.95 extender is
-  part of the owner's local payload.
+- The historical `redistribution=open_question` result for DOS/4GW 1.97
+  is superseded by the exact grant in the pinned Open Watcom source releases
+  ([notice and conditions](../licenses/DOS4GW-REDISTRIBUTION.txt)). DOOM's
+  bound 1.95 extender remains part of its original payload.
 
 ### Amendment 2026-10-12: bundled shareware games
 

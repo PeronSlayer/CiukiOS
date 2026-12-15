@@ -95,7 +95,27 @@ checked-in generated header lets the canonical build skip its generator.
 Explicit build-reference documents supplement these frontiers. Pinned upstream
 archives and offline reconstruction records complete the source package.
 
-`scripts/source_closure.py` is an independent static audit, not the authority
+`scripts/release_rebuild_check.py` is the blocking corresponding-source check.
+It rebuilds from the actual CD source archives in an empty directory outside
+the checkout. Bubblewrap exposes only system tools, the documented compiler
+installation and this extracted tree, with a separate network namespace and
+no developer tree, release artifacts or existing build caches mounted inside.
+The host compares the original and rebuilt disk files, Setup boot files and
+ISO files by SHA-256. Every difference blocks, including a timestamp-only
+difference. Missing build inputs include the failing command and diagnostic
+path in the evidence. A failed isolation setup never falls back to a normal
+build. A successful report is bound to the exact disk and ISO hashes and is
+required for publication; dry runs record missing or failed rebuild evidence.
+
+This implements the compilation-script obligations above by exercising the
+recipient's build, rather than treating static Python analysis as a proof.
+The [SOURCE_DATE_EPOCH specification](https://reproducible-builds.org/specs/source-date-epoch/)
+defines the reproducible UTC build timestamp used for this rebuild. The
+[Bubblewrap manual](https://github.com/containers/bubblewrap/blob/main/bwrap.xml)
+documents the empty mount namespace and network isolation used by the check.
+These are build-host requirements, not additions to the installed system.
+
+`scripts/source_closure.py` is an independent advisory static audit, not the authority
 for narrowing those frontiers or proof of a complete rebuild. It follows known
 canonical Make targets, Python path expressions, function-scoped aliases,
 literal loops, file globs, directory consumers, local imports, referenced shell
@@ -104,8 +124,9 @@ splash photograph, exact approved portrait, Tango archive and upstream fonts.
 Other generators and their preferred inputs remain packaged through the
 whole-directory frontiers. The check never executes a recipe. It uses tracked
 filenames and current recipe bytes for CD creation, and Git blobs from the
-built commit for release verification. Both entry points reject discovered
-inputs absent from the source package and selected private/local-only members.
+built commit for release verification. Findings are retained in release
+evidence but do not by themselves reject a CD or release. Archive hashes,
+private-source exclusions and archive member verification remain blocking.
 Requirements do not come from `source_tree.include`, `cd-components` or the
 release inventory itself.
 
@@ -115,8 +136,9 @@ or `$(ROOT)` are interpreted relative to the repository, so the canonical
 subscripts, aliases and zero-argument pin helpers resolve filenames from
 referenced catalogues through the same revision reader. For example,
 FreeType's `record["archive"]` resolves from `config/sdk-pins.json`;
-removing `FTYPE.TXZ` from the packaging configuration must fail independently
-of any literal Makefile path. Packaging inventories cannot supply these values.
+removing `FTYPE.TXZ` from the packaging configuration produces an archive
+finding independently of any literal Makefile path. Packaging inventories
+cannot supply these values.
 
 NASM `%include` dependencies are followed recursively, including cycles,
 relative to the including file, the repository build working directory and
@@ -130,26 +152,48 @@ As with Python paths, macro-generated include names need explicit scanner
 coverage when introduced; this is a conservative static check.
 
 A directory assigned to a variable is only an audit anchor. Its uses,
-`glob` and `rglob` supply tracked members, including files at the top level of
-a recursive glob. A helper consuming a directory retains all its possible
-members. Literal names containing square brackets are filenames before they
-are interpreted as patterns. Finite tuple rows and repeated loop variables
-retain their correlations; a later straight-line reassignment replaces its
-earlier value, while conditional alternatives remain in the audit. C/C++
-includes follow tracked compiler search paths and including-file directories.
+`glob` and `rglob` supply tracked members, including repository-root patterns
+and files at the top level of a recursive glob. Positional patterns and
+`pattern=` keywords use the same evaluation. A helper consuming a directory retains all its possible
+members. Literal reads require exact filenames, including any `*`, `?` or
+square brackets; only explicit glob helpers interpret filename patterns,
+consistent with [Python's Path.open and Path.glob](https://docs.python.org/3.11/library/pathlib.html#pathlib.Path.open).
+Unknown computed path fragments retain a separate internal marker and
+conservatively enumerate matching tracked files, escaping literal fragments.
+This approximation cannot establish which computed filename a recipe will use.
+Finite tuple rows and repeated loop variables retain their correlations,
+including rows containing Path expressions rather than only string literals.
+Loop-target bindings enter the same reaching-definition analysis as body
+assignments. Each iteration resets its targets; subsequent assignments can
+replace their bindings or add alternatives before a consumer.
+A later straight-line reassignment in the same statement suite replaces its
+earlier value. Assignments in other conditional arms, exception handlers or
+possibly empty loops cannot do so. The audit conservatively retains possible
+definitions across these suites and loop iterations, following
+[Python's compound statement rules](https://docs.python.org/3.11/reference/compound_stmts.html).
+C/C++ includes follow tracked compiler search paths and including-file directories.
 Python imports follow local modules, package initializers, `from package
 import module`, relative imports and literal `sys.path` additions, consistent
 with the [Python import statement](https://docs.python.org/3.11/reference/simple_stmts.html#import).
 
-The audit rejects each unresolved alternative in source reads and helper
-arguments that it can derive. Explicit `open`, `read_bytes` and `read_text`
-paths are checked relative to the repository; helper arguments and glob
-patterns are checked under `tests/`, `assets/` and `third_party/`. Known
+The audit reports each unresolved alternative in source reads and helper
+arguments with repository path provenance. Positional and keyword containers
+use the same recursive path extraction through aliases, nested elements and
+branch assignments. Unsupported path transformations and empty or unknown
+explicit-read bindings produce expression findings instead of disappearing
+from the check. Ordinary helper data and decoded file contents do not become
+paths merely because they are passed to a function. Explicit `open`, `read_bytes`
+and `read_text` paths, helper arguments with path provenance and glob patterns
+are checked relative to the repository. Bare helper strings also retain the
+checks under `tests/`, `assets/` and `third_party/`. Known
 in-recipe generated outputs, output-only open modes, absolute host paths,
 private/data-only roots, repository Git metadata and `build/` outputs are
 outside that source-read check. Archive member names and diagnostic messages are not filesystem inputs.
 One existing alternative cannot excuse another missing input. Packaging a
 whole directory also cannot excuse a missing literal file that a recipe reads.
+An unresolved expression may describe generated data or a host-only input
+whose provenance the static analysis cannot prove. It remains a finding until
+the construction is modeled and covered by fixtures.
 
 This audit does not interpret arbitrary Python, resolve unknown external
 search paths or establish that every generator is reachable. New
@@ -157,8 +201,9 @@ path-construction idioms need scanner fixtures and review. Release verifiers
 and the scanner are packaged as tools; their audit universes are not build
 inputs. Existing pinned/produced archive, imported source, notice, installed
 byte and private-payload audits still apply. Data-only imports remain governed
-by those media audits: original game archives never enter CIUKIOS.TXZ,
-preserving the original game-member and DMFAQ exclusions.
+by those media audits. The canonical image's game package records and licence
+texts are included in CIUKIOS.TXZ. Original game archives are declared rebuild
+prerequisites, preserving the original game-member and DMFAQ exclusions.
 
 `source_tree.deduplicate_pinned` replaces byte-identical files already carried
 in a pinned archive on the same CD with references in
@@ -218,11 +263,11 @@ archives retain their internal notices and original hashes; compressed archive
 members cannot be replaced with raw ISO extents. The CD manifest has its own
 contents, including the alias records, so it remains separately stored.
 
-Downloaded archive paths discovered in recipes and their pin catalogues must
-also resolve to a configured pinned source archive or an explicit existing
-data/reference/host-tool disposition. The discovered pinned archives must
-actually be present in the CD component set and release sources, not merely
-declared in JSON. This exposed the omitted Lua test-suite input: `LUA548T.TGZ`
+Downloaded archive paths discovered in recipes and their pin catalogues are
+reported against configured pinned sources and existing data/reference/host-tool
+dispositions. The rebuild establishes whether the packaged inputs suffice;
+inferred requirements alone do not block release. Component-declared archives
+still require actual bytes and verified pins. This exposed the omitted Lua test-suite input: `LUA548T.TGZ`
 now carries the pinned `lua-5.4.8-tests.tar.gz`. Lua's
 [upstream test-suite page](https://www.lua.org/tests/) publishes the matching
 SHA-256 and explicitly applies its [MIT licence](https://www.lua.org/license.html)
@@ -231,7 +276,7 @@ under `assets/sounds/kenney-interface/`; the pending MinGW archive in the
 toolchain research record is not a selected input. These dispositions do not
 remove any existing source or notice obligation.
 
-Run the check before building, and on the final integrated commit:
+Run the advisory reports before building, and on the final integrated commit:
 
 ```bash
 nice -n 19 python3 scripts/source_closure.py
@@ -239,7 +284,174 @@ nice -n 19 python3 scripts/source_closure.py --commit HEAD
 nice -n 19 python3 scripts/build_games_edition.py --check-inputs
 ```
 
-The last command is a read-only preflight of all twenty Games installations,
+After the canonical build, create an empty parent on a disk filesystem outside
+the checkout, then run the blocking rebuild sequentially under the build cap:
+
+```bash
+mkdir -p ../CiukiOS-release-rebuild
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- \
+  nice -n 19 python3 scripts/release_rebuild_check.py \
+  --image /path/to/ciukios.img --iso /path/to/ciukios-setup.iso \
+  --prerequisites /path/to/prerequisites \
+  --work-parent ../CiukiOS-release-rebuild \
+  --report build/codex/release-rebuild.json
+```
+
+The child runs `make --no-print-directory -j1 CAP= build-full`, the same image,
+application, module and CD targets as the canonical build. `CAP=` suppresses
+nested scopes inside the already capped, isolated process. Temporary extraction
+and build outputs are removed on exit; the report and adjacent `.log` remain.
+The check never imports existing `build/` files into that tree. Missing inputs
+must be supplied by correcting the source package or its documented recipe,
+then rebuilding and checking a new canonical artifact pair.
+
+Before that target, the child runs
+`bash tests/host/dos/run_unified_file.sh` without cached-artifact arguments.
+This documented recipe builds and qualifies the DOS kernel, driver and both
+shell languages from source. Its generated qualification record and binaries
+are checked with `unified_dos.fork_guest_files()` before image construction.
+The initial `build/` may contain only the new source index, SHA-256-verified
+pinned archives restored from the CD, and verified toolchain prerequisite
+downloads. Existing qualification records, tools or other cache files are
+rejected. `config/toolchain-prerequisites.json` is the single list of imported
+downloads; it references the authoritative compiler records in
+`config/openwatcom.json` and `config/openwatcom-v2.json` and the original
+shareware/demo archives in `config/game-prerequisites.json`. Game archive pins
+must also match their packaged UPSTREAM.json records. A recipient obtains
+these eight archives from the listed public release mirrors before starting
+the offline check. They are not added to the CD sources.
+`--prerequisites DIR` imports only regular files at their declared relative
+paths, including the `build/downloads/` and `third_party/games/` prefixes. Every declared file must be
+present. Undeclared files, directories, links, wrong sizes and wrong hashes
+are refused before staging. Copied bytes are checked again. The supplied
+directory is never mounted in the build namespace. Without these inputs the
+check names each missing path and the qualification step. It never uses the
+developer's download cache or the network. The
+[upstream Open Watcom release](https://github.com/open-watcom/open-watcom-1.9/releases/tag/ow1.9)
+documents the two toolchain assets; the package's SHA-256 pins are authoritative.
+
+| Prerequisite path within DIR | Bytes | SHA-256 | Upstream |
+| --- | ---: | --- | --- |
+| `build/downloads/openwatcom/open-watcom-c-linux-1.9` | 83959748 | `f7484be27eb70028010303fc16bb2acc5a785679567a568b940c28190ddbf3f3` | [Linux installer](https://github.com/open-watcom/open-watcom-1.9/releases/download/ow1.9/open-watcom-c-linux-1.9) |
+| `build/downloads/openwatcom/open_watcom_1.9.0-src.tar.bz2` | 27927922 | `6d303327988ee2dda60cfabebf3f45a9758aee4da117d41cf3153fccb7e5e4bf` | [Source release](https://github.com/open-watcom/open-watcom-1.9/releases/download/ow1.9/open-watcom-1.9.0-src.tar.bz2) |
+| `build/downloads/openwatcom/ow-snapshot_2026_06_01.tar.xz` | 148913896 | `551c4c8bd7365858da2b9969e30c42d06421a637f25f85c1f2f58beb14e7588d` | [Open Watcom 2.0 snapshot](https://github.com/open-watcom/open-watcom-v2/releases/download/2026-06-01-Build/ow-snapshot.tar.xz) |
+| `third_party/games/wolf3d-shareware/1wolf14.zip` | 856401 | `cb2a2ef7ecef14152c65ff93cc3b84fbd3e8eb0c5c1de41a6fc8cdef559451a8` | [Apogee release mirror](https://www.gamers.org/pub/mirrors/ftp.3drealms.com/share/1wolf14.zip) |
+| `third_party/games/doom-shareware/doom19s.zip` | 2450688 | `cacf0142b31ca1af00796b4a0339e07992ac5f21bc3f81e7532fe1b5e1b486e6` | [id Software release mirror](https://mirrors.lug.mtu.edu/idgames/idstuff/doom/doom19s.zip) |
+| `third_party/games/quake-shareware/quake106.zip` | 9094045 | `ec6c9d34b1ae0252ac0066045b6611a7919c2a0d78a3a66d9387a8f597553239` | [id Software release mirror](https://mirrors.lug.mtu.edu/idgames/idstuff/quake/quake106.zip) |
+| `third_party/games/war2-demo/war2demo.exe` | 11235087 | `f837a7d4ffa8e24c9d20abc5656f3f336a1ad2214dd62209e567ef91e6028131` | [Blizzard demo release mirror](https://www.classicdosgames.com/files/games/blizzard/war2demo.exe) |
+| `third_party/games/duke3d-shareware/3dduke13.zip` | 5924374 | `c67efd179022bc6d9bde54f404c707cbcbdc15423c20be72e277bc2bdddf3d0e` | [Apogee release mirror](https://www.gamers.org/pub/mirrors/ftp.3drealms.com/share/3dduke13.zip) |
+
+`SOURCES/README.TXT` on the CD is generated from that list and carries these
+paths, URLs, sizes, hashes and the rebuild command. Install the system tools
+listed in [Build and run](build-and-run.md#dependencies-linux-host) separately.
+The offline rebuild installs the verified Open Watcom 2.0 snapshot into its
+own empty build directory. It does not mount host `/opt/watcom`. Ordinary
+builds use `/opt/watcom`, or `CIUKI_WATCOM_ROOT` when explicitly set, and verify
+its compiler version and the SHA-256 and size of the compiler, linker, headers,
+DOS libraries and DOS/4GW before compiling. The pinned version is
+`2.0 beta Jun 1 2026 05:47:06 (64-bit)`. The release tag is
+[2026-06-01-Build](https://github.com/open-watcom/open-watcom-v2/releases/tag/2026-06-01-Build),
+commit `ec15f83f62ac025b0be76d34d608f18a6c59da20`.
+No other downloaded build-only archive was identified in the canonical recipes.
+MinGW and NSIS remain outside the canonical rebuild inputs.
+
+Compiler classification does not cover compiler runtimes redistributed with
+applications. The CD always includes `OW19RT.TXZ` for COMMAND.COM and
+DOSFSCK.EXE, and `OW20RT.TXZ` for DPMI4GW.EXE. The source subset recipe checks
+the upstream archive size and SHA-256, preserves complete `bld/clib` and
+`bld/lib_misc` trees, their headers and build support, the original licence,
+and the DOS/4GW documentation. The 2.0 subset excludes `build/external`,
+which holds Windows Help compiler installers unused by the DOS runtime build.
+Each subset includes `RUNTIME.json` with the
+source provenance, library mapping and member hashes. Its bytes, fixed epoch,
+size and SHA-256 are pinned; the offline rebuild restores that exact subset
+from the CD without needing the full 2.0 compiler source download.
+
+The 1.9 source archive is listed above. The 2.0 source is
+[2026-06-01-Build.tar.gz](https://github.com/open-watcom/open-watcom-v2/archive/refs/tags/2026-06-01-Build.tar.gz),
+66939162 bytes, SHA-256
+`f876034fae915bcaacce0a4c4d06cd73b4ac91c644127faa416ede9518f56569`.
+It is needed to generate the initial subset, not imported as a recipient
+prerequisite. `config/openwatcom-runtime.json` records each library's source
+roots and the shared build support. Wlink's library tables establish the
+linked set: 1.9 `lib286/dos/clibs.lib` for the shell and
+`lib386/dos/clib3r.lib` for the checker, and 2.0 `lib386/dos/clib3r.lib`
+for the DPMI client. The build rejects any foreign or unmapped library.
+If a future link adds mathlib or another runtime, its source mapping and
+archive pin must be extended before that build can pass. CauseWay's complete
+sources and notices remain in `UNIDOS.TXZ`.
+
+Runtime sources are checked by compiling the mapped libraries from the shipped
+subsets, using the [upstream make architecture](https://open-watcom.github.io/open-watcom-v2-wikidocs/devguide.html).
+The support closure includes `bld/comp_cfg` from the runtime include paths,
+`bld/d16api` for the DOS32 `hook387.c` headers, and `bld/wmake`, `bld/builder`
+and `bld/pmake` for `build.sh preboot`. The 1.9 build also needs `bat/makeinit`
+and `bat/makecomm`. Full support trees retain conditional inputs beyond the
+measured DOS targets. No upstream source is modified.
+
+Extract each runtime source archive to its own directory, or use this recipe
+from the restored CiukiOS source tree. Output directories must not exist:
+
+```bash
+nice -n 19 python3 scripts/rebuild_openwatcom_runtime.py \
+  --version 1.9 --archive /path/to/CD/SOURCES/OW19RT.TXZ \
+  --compiler /path/to/verified/openwatcom-v2 --output build/runtime-check-19
+nice -n 19 python3 scripts/rebuild_openwatcom_runtime.py \
+  --version 2.0 --archive /path/to/CD/SOURCES/OW20RT.TXZ \
+  --compiler /path/to/verified/openwatcom-v2 --output build/runtime-check-20
+```
+
+The recipe copies only pinned compiler, assembler, librarian and make
+executables. It exposes no prebuilt Watcom headers or libraries. GCC builds
+the source generators; the 2.0 subset also bootstraps wmake and builder with
+its original script. The runtime makefiles generate DOS headers and aliases.
+The final makefile's expanded `libs` variable selects every component to
+compile before merging. Wmake's `__MAKEFILES__` and OMF dependency records
+record the actual makefile, source and include closure in `evidence.json`.
+The test removes `dos16.h` and requires the actual compiler to fail.
+
+Both source versions can be rebuilt with the pinned 2.0 Linux compiler tools
+on a 64-bit host. For 1.9, command-line overrides replace bootstrap assembler
+and librarian names, remove the obsolete assembler error-file flag, and
+disable the newer compiler's warnings 303 and 309. ABI, optimization and CPU
+flags remain those of the source makefiles. This is a source-completeness
+test; it does not assert equality with the 1.9 release's prebuilt libraries.
+The unified DOS source writer also verifies the original FreeDOS outer
+packages when producing its source bundle. Its component therefore requires
+the existing pinned `FDKERNEL.ZIP`, `FDCOM.ZIP` and `FDSHARE.ZIP` archives on
+the CD even when the reference image is absent; the offline rebuild must
+not rely on ignored developer copies of these inputs.
+The checker's DOS-hosted compiler fallback shares the native option list,
+including its port definition and map output. It passes options through the
+[documented WCL386 environment variable](https://open-watcom.github.io/open-watcom-v2-wikidocs/ctools.html),
+using `#` for `=` in DOS SET commands, to keep each command below the DOS
+command tail limit.
+
+The CD `LICENSES` directory includes the Open Watcom licence and
+[DOS/4GW redistribution terms](licenses/DOS4GW-REDISTRIBUTION.txt).
+The exact grant was located in the pinned 1.9 source's
+`OW19/docs/doc/gs/redist.gml` and the matching 2.0 source's
+`docs/doc/gs/redist.gml`. It identifies DOS4GW.EXE and grants redistribution
+with applications subject to its conditions, including retained notices and
+indemnification. [Credits](credits.md#tools) preserves the attributed text.
+
+The kernel uses `SOURCE_DATE_EPOCH`, or the source commit time when it is absent,
+and exports it to child tools. Kernel compiler paths are mapped relative to the
+source root. For an archive-only rebuild, the check passes the original source
+revision and build number from the CD manifest as `CIUKI_REBUILD_REVISION` and
+`CIUKI_REBUILD_NUMBER`. A fresh Git index enumerates the restored source files;
+no developer history is copied and no substitute history is committed.
+Image file and directory timestamps use the build epoch in UTC, including
+wallpapers. [Mtools' copy implementation](https://raw.githubusercontent.com/vapier/mtools/main/mcopy.c)
+preserves source modification times with `-m`, bypassing its normal clock;
+image population therefore uses ordinary copies for every payload.
+[Mtools' clock implementation](https://raw.githubusercontent.com/vapier/mtools/main/misc.c)
+reads `SOURCE_DATE_EPOCH`. This avoids changing source mtimes and gives both
+checkout and extracted-source builds the same FAT timestamp policy.
+Other timestamp formats, upstream path embedding and ordering may still yield
+`other` differences. Classification is diagnostic and never ignores bytes.
+
+The Games input command is a read-only preflight of all twenty Games installations,
 listing missing/changed pinned paths and unavailable original notices; it
 downloads nothing and builds no image. A missing Games build is reported
 explicitly. A candidate may preview `--edition base --edition vm` (or any

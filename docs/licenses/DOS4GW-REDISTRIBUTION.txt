@@ -1,0 +1,51 @@
+DOS/4GW runtime redistribution terms
+
+The shipped DOS4GW.EXE (SHA-256
+b8265123ac8a189637448618409ef3ecd2e9f3e1a47062c685a02240f688dec1)
+is the unmodified runtime from the pinned Open Watcom 2.0 snapshot. It is
+shipped with the Open Watcom-built DPMI4GW.EXE application. Tenberry's
+proprietary runtime is separate from the compiler's Watcom-1.0 code.
+
+Exact source text, including the GML definitions of the agreement and vendor:
+Open Watcom 1.9 source, OW19/docs/doc/gs/redist.gml, lines 1-27.
+Source archive SHA-256:
+6d303327988ee2dda60cfabebf3f45a9758aee4da117d41cf3153fccb7e5e4bf
+The same text appears at docs/doc/gs/redist.gml in Open Watcom 2.0
+source tag 2026-06-01-Build, commit ec15f83f62ac025b0be76d34d608f18a6c59da20.
+Both original files are included in the CD runtime source archives.
+
+.sr licagr='Powersoft Language Products Software License Agreement'
+.sr liccmp='Powersoft'
+.*
+.chap Additional Redistribution Rights
+.*
+.np
+Please read carefully the information in the following sections if you
+plan to distribute your application to others.
+.*
+.section Redistributable Components
+.*
+.np
+Subject to the terms and conditions of the &licagr, in addition to any
+Redistribution Rights granted therein, you are hereby granted a
+non-exclusive, royalty-free right to reproduce and distribute the
+Components specified below provided that (a) it is distributed as part
+of and only with your software product; (b) you not suppress, alter or
+remove proprietary rights notices contained therein; and (c) you
+indemnify, hold harmless and defend &liccmp and its suppliers from
+and against any claims or lawsuits, including attorney's fees, that
+arise or result from the use or distribution of your software product.
+.np
+The Tenberry Software (formerly Rational Systems, Inc.)
+and &company Components are:
+.begbull
+.bull
+DOS4GW.EXE Copyright :SF font=7.~C:eSF. 1990-1994 Tenberry Software, Inc.
+
+The quoted conditions apply, including preservation of notices and the
+indemnification condition. This notice does not replace those conditions.
+
+Upstream source and release:
+https://github.com/open-watcom/open-watcom-1.9/releases/tag/ow1.9
+https://github.com/open-watcom/open-watcom-v2/blob/2026-06-01-Build/docs/doc/gs/redist.gml
+https://github.com/open-watcom/open-watcom-v2/releases/tag/2026-06-01-Build

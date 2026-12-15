@@ -566,5 +566,10 @@
       "size": 31232,
       "sha256": "6b3c60dc654d690abbeaf44022222b9a352863fcc67693ddd639bfa3bfcf1c95"
     }
+  },
+  "runtime_archive": {
+    "path": "build/downloads/openwatcom/runtime-1.9.tar.xz",
+    "size": 1318480,
+    "sha256": "cd086887891557e1ac0cb049bef650bae543849f418ee8234965dc960b9b0f26"
   }
 }

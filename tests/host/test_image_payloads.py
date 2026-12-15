@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -29,6 +30,41 @@ lua = load("lua_payload_build", ROOT / "apps/lua/build_lua.py")
 
 
 class ImagePayloadTests(unittest.TestCase):
+    @unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy")), "mtools required")
+    def test_wallpapers_use_epoch_instead_of_checkout_mtimes(self):
+        source = self.work / "wall.bin"
+        source.write_bytes(b"identical wallpaper bytes")
+        normal = self.work / "normal.bin"
+        normal.write_bytes(b"ordinary payload")
+        volumes = []
+        for index, mtime in enumerate((1609459200, 946684800)):
+            volume = self.work / f"timestamps-{index}.fat"
+            with volume.open("wb") as stream:
+                stream.truncate(4 * 1024 * 1024)
+            subprocess.run(["mkfs.fat", "--invariant", str(volume)], check=True, stdout=subprocess.DEVNULL)
+            os.utime(source, (mtime, mtime))
+            os.utime(normal, (mtime, mtime))
+            # Deliberately different host timezone, independent of both source
+            # mtimes. The production helper must force UTC for directories too.
+            with patch.dict(os.environ, SOURCE_DATE_EPOCH="1262347200", TZ="Pacific/Honolulu"):
+                image.populate_payloads(volume, {"/system/wallpapers/wall.bin": source, "/normal.bin": normal},
+                                        {"/system", "/system/wallpapers"})
+            self.assertEqual(source.stat().st_mtime, mtime)
+            self.assertEqual(normal.stat().st_mtime, mtime)
+            volumes.append(volume.read_bytes())
+        self.assertEqual(volumes[0], volumes[1])
+        # Inspect the on-disk short entries independently of mtools' listing:
+        # creation, access and write dates all carry the build epoch (UTC).
+        from datetime import datetime, timezone
+        stamp = datetime.fromtimestamp(1262347200, timezone.utc)
+        fat_date = ((stamp.year - 1980) << 9) | (stamp.month << 5) | stamp.day
+        fat_time = (stamp.hour << 11) | (stamp.minute << 5) | (stamp.second // 2)
+        for name in (b"WALL    BIN", b"NORMAL  BIN", b"SYSTEM     ", b"WALLPA~1   "):
+            offset = volumes[0].index(name)
+            entry = volumes[0][offset:offset + 32]
+            self.assertEqual(struct.unpack_from("<HHH", entry, 14), (fat_time, fat_date, fat_date))
+            self.assertEqual(struct.unpack_from("<HH", entry, 22), (fat_time, fat_date))
+
     def test_volume_serial_from_build_clock(self):
         """fx-sshchk: FORMAT's date/time serial from the build clock; mkfs.fat takes -i after --invariant."""
         # 2026-11-21 16:45:30 UTC: (11<<8|21)+(30<<8) = 0x2915, (16<<8|45)+2026 = 0x1817

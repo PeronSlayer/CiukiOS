@@ -18,6 +18,7 @@ import zlib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 SECTOR = 512
 PART_LBA = 2048
 FAT_RESERVED = 160
@@ -160,7 +161,8 @@ def wallpaper_thumbnail_payloads(out=None):
 
 
 def run(*args):
-    subprocess.run([str(a) for a in args], cwd=ROOT, check=True)
+    subprocess.run([str(a) for a in args], cwd=ROOT, check=True,
+                   env=dict(os.environ, TZ="UTC", LC_ALL="C"))
 
 
 def sha256(path):
@@ -1144,11 +1146,9 @@ def populate_payloads(volume, sources, directories, placed=None):
         run("mmd", "-i", volume, "::" + directory)
     for name, source in sorted(sources.items()):
         target = placed.get(name, name)
-        if name.startswith("/system/wallpapers/"):
-            subprocess.run(["mcopy", "-m", "-i", str(volume), str(source), "::" + target], cwd=ROOT,
-                           env=dict(os.environ, TZ="UTC"), check=True)
-        else:
-            run("mcopy", "-i", volume, source, "::" + target)
+        # All FAT timestamps come from mtools' SOURCE_DATE_EPOCH clock,
+        # including wallpapers. -m would instead retain checkout mtimes.
+        run("mcopy", "-i", volume, source, "::" + target)
         if name.startswith("/WINDOWS/FONTS/") and source.parent in (ROOT / "assets/fonts/liberation", ROOT / "assets/fonts/fallback"):
             run("mattrib", "-i", volume, "+r", "::" + target)
 
@@ -1872,6 +1872,7 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     # Refuse a kernel compiled with another version before the long steps; the
     # record is absent only for kernels built before the version existed.
     build_clock = json.loads((kernel.parent / "build-clock.json").read_text())
+    os.environ["SOURCE_DATE_EPOCH"] = str(build_clock["utc_epoch"])
     built = build_clock.get("version")
     wanted = read_version()["version"]
     require(built in (None, wanted),
@@ -2091,6 +2092,10 @@ def write_symbol_map(image, sources, kernel, image_sha):
 
 def git_identity():
     """Commit and dirty state of the sources that produce the image."""
+    from build_source_identity import rebuild_identity
+    restored = rebuild_identity()
+    if restored is not None:
+        return restored[0], False
     try:
         rev = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
                              capture_output=True, text=True, check=True).stdout.strip()

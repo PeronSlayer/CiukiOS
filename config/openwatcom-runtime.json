@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "versions": {
+    "1.9": {
+      "pin": "config/openwatcom.json",
+      "source_prefix": "OW19",
+      "epoch": 1780272000,
+      "libraries": {
+        "lib286/dos/clibs.lib": [
+          "bld/clib",
+          "bld/lib_misc"
+        ],
+        "lib386/dos/clib3r.lib": [
+          "bld/clib",
+          "bld/lib_misc"
+        ]
+      },
+      "support_roots": [
+        "bld/hdr",
+        "bld/watcom",
+        "bld/comp_cfg",
+        "bld/wmake",
+        "bld/builder",
+        "bld/pmake",
+        "bat",
+        "license.txt",
+        "docs/doc/gs/redist.gml",
+        "docs/doc/pg/rational.gml",
+        "bld/build",
+        "build.sh",
+        "cmnvars.sh",
+        "setvars.sh",
+        "readme.txt"
+      ]
+    },
+    "2.0": {
+      "pin": "config/openwatcom-v2.json",
+      "source_prefix": "open-watcom-v2-2026-06-01-Build",
+      "epoch": 1780272000,
+      "libraries": {
+        "lib386/dos/clib3r.lib": [
+          "bld/clib",
+          "bld/lib_misc"
+        ]
+      },
+      "support_roots": [
+        "bld/hdr",
+        "bld/watcom",
+        "bld/comp_cfg",
+        "bld/d16api",
+        "bld/wmake",
+        "bld/builder",
+        "bld/pmake",
+        "build",
+        "license.txt",
+        "docs/doc/gs/redist.gml",
+        "docs/doc/pg/rational.gml",
+        "build.sh",
+        "cmnvars.sh",
+        "setvars.sh",
+        "README.md"
+      ],
+      "excluded_roots": [
+        "build/external"
+      ]
+    }
+  }
+}

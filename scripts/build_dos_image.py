@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -49,11 +50,11 @@ def assemble(source, output, definitions=None):
 # scripts/build_pmirqsb_dos4gw.sh) and the extender shipped with it, found
 # by the stub through the CIUKIDOS PATH (C:\SYSTEM). Same output name in a
 # fresh directory gives byte-identical builds (the module name is embedded).
-WATCOM = Path("/opt/watcom")
+WATCOM = Path(os.environ.get("CIUKI_WATCOM_ROOT", "/opt/watcom"))
 DOS4GW_SHA256 = "b8265123ac8a189637448618409ef3ecd2e9f3e1a47062c685a02240f688dec1"
-DOS4GW_STATUS = ("DOS/4GW 1.97 runtime from Open Watcom 2.0 binw/dos4gw.exe, distributed with "
-                 "Open Watcom for applications it builds (Tenberry); shipped by the 0.8 images; "
-                 "exact 1.97 redistribution text not located (open question, f3-acceptance.md f3-04)")
+DOS4GW_STATUS = ("DOS/4GW 1.97 from the pinned Open Watcom 2.0 snapshot; redistribution "
+                 "with Open Watcom-built applications under docs/doc/gs/redist.gml, "
+                 "reproduced in docs/licenses/DOS4GW-REDISTRIBUTION.txt")
 
 
 # f3-06: owner-local commercial DOS games (ignored by git). They reach a DOS
@@ -102,6 +103,8 @@ def refuse_local_payloads(payloads, root=ROOT, free=frozenset()):
 
 
 def watcom_build(source, name, work):
+    runtime_sources = script_module("openwatcom_runtime")
+    runtime_sources.verify_installation(WATCOM, ROOT)
     wcl = WATCOM / "binl64/wcl386"
     extender = WATCOM / "binw/dos4gw.exe"
     if not wcl.is_file() or not extender.is_file():
@@ -111,8 +114,10 @@ def watcom_build(source, name, work):
     env = {"WATCOM": str(WATCOM), "INCLUDE": str(WATCOM / "h"),
            "PATH": f"{WATCOM / 'binl64'}:{WATCOM / 'binl'}:/usr/bin:/bin"}
     stem = name.split(".")[0]
-    subprocess.run([str(wcl), "-zq", "-bt=dos", "-l=dos4g", f"-fo={stem}.o", f"-fe={name}", str(ROOT / source)],
+    subprocess.run([str(wcl), "-zq", "-bt=dos", "-l=dos4g", f"-fm={stem}.map", f"-fo={stem}.o", f"-fe={name}", str(ROOT / source)],
                    cwd=folder, env=env, check=True, stdout=subprocess.DEVNULL)
+    runtime_sources.audit_link_map((folder / (stem + ".map")).read_text(encoding="latin-1"),
+                                   "2.0", WATCOM, root=ROOT)
     data = (folder / name).read_bytes()
     runtime = extender.read_bytes()
     if hashlib.sha256(runtime).hexdigest() != DOS4GW_SHA256:

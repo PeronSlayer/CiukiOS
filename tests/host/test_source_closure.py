@@ -58,6 +58,138 @@ for folder in ("one", "two"):
         self.assertIn("tests/host/proc/payload.asm", required)
         self.assertNotIn("tests/host/proc/uncompiled.bin", required)
 
+    def test_root_glob_matches_are_required_and_absent_patterns_fail(self):
+        for pattern in ('"*.bin"', 'pattern="*.bin"'):
+            with self.subTest(pattern=pattern):
+                data = {"scripts/build.py": f'for path in ROOT.glob({pattern}): open(path, "rb")'.encode(),
+                        "payload.bin": b"required"}
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+                self.assertIn("missing build input: payload.bin",
+                              "\n".join(self.check(data, {"scripts/build.py"})["findings"]))
+                del data["payload.bin"]
+                self.assertIn("unresolved build input: *.bin",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_loop_path_expressions_resolve_and_validate_every_element(self):
+        for iterable in ('[ROOT / "assets/missing.bin"]',
+                         '(ROOT / "assets/missing.bin",)',
+                         '{ROOT / "assets/missing.bin"}',
+                         'paths'):
+            with self.subTest(iterable=iterable):
+                data = {"scripts/build.py": ('paths = [ROOT / "assets/missing.bin"]\n'
+                        f'for path in {iterable}: open(path, "rb")').encode()}
+                self.assertIn("unresolved build input: assets/missing.bin",
+                              "\n".join(self.check(data, set(data))["findings"]))
+                data["assets/missing.bin"] = b"now present"
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_path_expression_loop_rows_keep_correlated_targets(self):
+        data = {"scripts/build.py": b'''rows = [(ROOT / "assets/one", "one.bin"), (ROOT / "assets/two", "two.bin")]
+for folder, filename in rows:
+    open(folder / filename, "rb")
+''', "assets/one/one.bin": b"one", "assets/two/two.bin": b"two"}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+        del data["assets/two/two.bin"]
+        self.assertIn("unresolved build input: assets/two/two.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_aliased_keyword_containers_follow_all_reaching_definitions(self):
+        for container in ('[ROOT / "assets/missing.bin"]',
+                          '([ROOT / "assets/missing.bin"],)',
+                          '{ROOT / "assets/missing.bin"}',
+                          '{"source": ROOT / "assets/missing.bin"}'):
+            for assignment in (f'paths = {container}',
+                               f'paths = {container}\nalias = paths\npaths = alias',
+                               f'paths = {container}\nif condition:\n    paths = [ROOT / "assets/present.bin"]',
+                               f'if condition:\n    paths = {container}\nelse:\n    paths = [ROOT / "assets/present.bin"]'):
+                with self.subTest(container=container, assignment=assignment):
+                    data = {"scripts/build.py": (assignment + '\nconsume(sources=paths)').encode(),
+                            "assets/present.bin": b"present"}
+                    self.assertIn("unresolved build input: assets/missing.bin",
+                                  "\n".join(self.check(data, set(data))["findings"]))
+                    data["assets/missing.bin"] = b"now present"
+                    self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_keyword_glob_patterns_validate_each_alternative(self):
+        for helper in ('glob', 'rglob'):
+            for pattern in ('"absent*.png"', '"*.txt" if condition else "absent*.png"'):
+                with self.subTest(helper=helper, pattern=pattern):
+                    data = {"scripts/build.py": f'(ROOT / "assets").{helper}(pattern={pattern})'.encode(),
+                            "assets/readme.txt": b"unrelated"}
+                    expected = "assets/" + ("**/" if helper == "rglob" else "") + "absent*.png"
+                    self.assertIn("unresolved build input: " + expected,
+                                  "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_unknown_glob_pattern_is_reported_even_when_directory_has_files(self):
+        for pattern in ('unknown_pattern()', 'pattern=unknown_pattern()'):
+            with self.subTest(pattern=pattern):
+                data = {"scripts/build.py": f'(ROOT / "assets").glob({pattern})'.encode(),
+                        "assets/readme.txt": b"a match cannot prove an unknown pattern"}
+                self.assertIn("unresolved build input expression: unknown_pattern()",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_unknown_path_construct_is_reported_through_aliases_and_containers(self):
+        for expression in ('(ROOT / "assets/present.bin").unknown_transform()',
+                           'unknown_transform(ROOT / "assets/present.bin")',
+                           '[unknown_transform(ROOT / "assets/present.bin")]',
+                           '[ROOT / "assets/present.bin", unknown_transform()]',
+                           'ROOT / "assets/present.bin" if condition else unknown_transform()'):
+            with self.subTest(expression=expression):
+                data = {"scripts/build.py": f'paths = {expression}\nalias = paths\nconsume(sources=alias)'.encode(),
+                        "assets/present.bin": b"present"}
+                self.assertIn("unresolved build input expression: alias",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_empty_or_unknown_explicit_read_bindings_are_findings(self):
+        for prelude in ('path = unknown_transform()', 'path = []', 'path = ""',
+                        'path = alias\nalias = path', 'for path in unknown_iterable():'):
+            with self.subTest(prelude=prelude):
+                consumer = '    open(path, "rb")' if prelude.startswith('for ') else 'open(path, "rb")'
+                data = {"scripts/build.py": (prelude + '\n' + consumer).encode()}
+                self.assertIn("unresolved build input expression: path",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_unknown_loop_alternative_cannot_disappear_beside_finite_rows(self):
+        data = {"scripts/build.py": b'''paths = [ROOT / "assets/present.bin"] if condition else unknown_iterable()
+for path in paths:
+    open(path, "rb")
+''', "assets/present.bin": b"present"}
+        self.assertIn("unresolved build input expression: path",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_consumed_data_and_path_predicates_are_not_path_outputs(self):
+        data = {"scripts/build.py": b'''consume((ROOT / "assets/present.bin").read_bytes())
+consume(1 if (ROOT / "assets/present.bin").is_file() else 2)
+consume([ROOT / "assets/present.bin", 123])
+''', "assets/present.bin": b"present"}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_helper_path_provenance_validates_inputs_outside_asset_frontiers(self):
+        for path in ('misc/missing.bin', 'sdk/missing.c', 'payload.bin'):
+            with self.subTest(path=path):
+                data = {"scripts/build.py": f'paths = [ROOT / "{path}"]\nconsume(sources=paths)'.encode()}
+                self.assertIn("unresolved build input: " + path,
+                              "\n".join(self.check(data, set(data))["findings"]))
+                data[path] = b"now present"
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_path_constructor_segments_and_unsupported_segment_unpacking(self):
+        data = {"scripts/build.py": b'open(Path(ROOT, "assets", "missing.bin"), "rb")'}
+        self.assertIn("unresolved build input: assets/missing.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+        for expression in ('Path(*unknown_segments())', '(ROOT / "assets").glob()'):
+            with self.subTest(expression=expression):
+                data["scripts/build.py"] = f'open({expression}, "rb")'.encode()
+                self.assertIn("unresolved build input expression:",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_unknown_output_open_is_exempt_and_root_file_read_is_invalid(self):
+        data = {"scripts/build.py": b'open((ROOT / "assets/output.bin").unknown_transform(), "wb")'}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+        data["scripts/build.py"] = b'open(ROOT, "rb")'
+        self.assertIn("unresolved build input: .",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
     def test_dynamic_filename_preserves_its_literal_extension(self):
         data = {"scripts/build.py": b'base = dynamic_name()\nconsume(ROOT / "tests/specs" / base / (base + ".spec"))',
                 "tests/specs/example/example.spec": b"required", "tests/specs/example/Makefile.in": b"not read"}
@@ -174,6 +306,179 @@ consume(base / "two.bin")
         self.assertIn("unresolved build input: assets/three/two.bin",
                       "\n".join(self.check(data, set(data))["findings"]))
         data["scripts/build.py"] = b'base = ROOT / "assets/one"; base = ROOT / "assets/two"; consume(base / "two.bin")'
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_conditional_arm_assignment_does_not_dominate_other_arm(self):
+        data = {"scripts/build.py": b'''path = ROOT / "assets/missing.bin"
+if condition:
+    path = ROOT / "assets/present.bin"
+else:
+    open(path, "rb")
+''', "assets/present.bin": b"present"}
+        self.assertIn("unresolved build input: assets/missing.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_exception_and_loop_assignments_keep_reaching_definitions(self):
+        for body in ('''try:
+    path = ROOT / "assets/present.bin"
+except Exception:
+    open(path, "rb")
+''', '''try:
+    risky()
+except FirstError:
+    path = ROOT / "assets/present.bin"
+except SecondError:
+    open(path, "rb")
+''', '''try:
+    path = ROOT / "assets/present.bin"
+finally:
+    open(path, "rb")
+''', '''for item in items:
+    path = ROOT / "assets/present.bin"
+open(path, "rb")
+''', '''while condition:
+    path = ROOT / "assets/present.bin"
+else:
+    open(path, "rb")
+''', '''for item in items:
+    if condition:
+        path = ROOT / "assets/present.bin"
+    else:
+        open(path, "rb")
+'''):
+            with self.subTest(body=body):
+                data = {"scripts/build.py": ('path = ROOT / "assets/missing.bin"\n' + body).encode(),
+                        "assets/present.bin": b"present"}
+                self.assertIn("unresolved build input: assets/missing.bin",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_later_loop_assignment_can_reach_next_iteration_consumer(self):
+        for header in ('for item in items:', 'while condition:'):
+            with self.subTest(header=header):
+                data = {"scripts/build.py": ('''path = ROOT / "assets/present.bin"
+''' + header + '''
+    open(path, "rb")
+    path = ROOT / "assets/missing.bin"
+''').encode(), "assets/present.bin": b"present"}
+                self.assertIn("unresolved build input: assets/missing.bin",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_loop_target_reassignment_reaches_opposite_conditional_arm(self):
+        data = {"scripts/build.py": b'''for path in ("assets/present.bin",):
+    path = ROOT / "assets/missing.bin"
+    if condition:
+        path = ROOT / "assets/present.bin"
+    else:
+        open(path, "rb")
+''', "assets/present.bin": b"present"}
+        self.assertIn("unresolved build input: assets/missing.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_loop_target_straight_line_reassignment_reaches_consumer(self):
+        data = {"scripts/build.py": b'''for path in ("assets/present.bin",):
+    path = ROOT / "assets/missing.bin"
+    open(path, "rb")
+''', "assets/present.bin": b"present"}
+        self.assertIn("unresolved build input: assets/missing.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_loop_target_reassignment_reaches_exception_handler(self):
+        data = {"scripts/build.py": b'''for path in ("assets/present.bin",):
+    path = ROOT / "assets/missing.bin"
+    try:
+        path = ROOT / "assets/present.bin"
+    except Exception:
+        open(path, "rb")
+''', "assets/present.bin": b"present"}
+        self.assertIn("unresolved build input: assets/missing.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_loop_target_binding_and_conditional_assignment_both_reach_consumer(self):
+        data = {"scripts/build.py": b'''for path in ("assets/initial.bin",):
+    if condition:
+        path = ROOT / "assets/assigned.bin"
+    open(path, "rb")
+''', "assets/initial.bin": b"initial", "assets/assigned.bin": b"assigned"}
+        self.assertEqual(self.check(data, set(data))["findings"], [])
+        for missing in ("assets/initial.bin", "assets/assigned.bin"):
+            with self.subTest(missing=missing):
+                incomplete = {p: b for p, b in data.items() if p != missing}
+                self.assertIn("unresolved build input: " + missing,
+                              "\n".join(self.check(incomplete, set(incomplete))["findings"]))
+
+    def test_loop_target_binding_obeys_assignment_and_iteration_kills(self):
+        for body in ('''    path = ROOT / "assets/missing.bin"
+    path = ROOT / "assets/present.bin"
+    open(path, "rb")
+''', '''    open(path, "rb")
+    path = ROOT / "assets/missing.bin"
+'''):
+            with self.subTest(body=body):
+                data = {"scripts/build.py": ('path = ROOT / "assets/prior-missing.bin"\n'
+                        'for path in ("assets/present.bin",):\n' + body).encode(),
+                        "assets/present.bin": b"present"}
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_comprehension_binding_does_not_leak_into_loop_target(self):
+        for iterable in ('("present.bin",)', 'catalogue()'):
+            with self.subTest(iterable=iterable):
+                data = {"scripts/build.py": ('''[path for path in ("comprehension-missing.bin",)]
+for path in ''' + iterable + ''':
+    open(ROOT / "assets" / path, "rb")
+''').encode(), "assets/present.bin": b"present"}
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_keyword_containers_validate_each_nested_input(self):
+        for argument in ('[ROOT / "assets/missing.bin"]',
+                         '([ROOT / "assets/missing.bin"],)',
+                         '{ROOT / "assets/missing.bin"}',
+                         '[*[ROOT / "assets/missing.bin"]]'):
+            with self.subTest(argument=argument):
+                data = {"scripts/build.py": ('consume(sources=' + argument + ')').encode()}
+                self.assertIn("unresolved build input: assets/missing.bin",
+                              "\n".join(self.check(data, set(data))["findings"]))
+
+    def test_loop_straight_line_reassignment_replaces_earlier_value(self):
+        for suffix in ('', '    path = ROOT / "assets/later-missing.bin"\n'):
+            data = {"scripts/build.py": ('''for item in items:
+    path = ROOT / "assets/missing.bin"
+    path = ROOT / "assets/present.bin"
+    open(path, "rb")
+''' + suffix).encode(), "assets/present.bin": b"present"}
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_literal_read_metacharacters_require_exact_filename(self):
+        for filename in ('missing?.bin', 'missing*.bin', 'missing[1].bin'):
+            for consumer in ('open(path, "rb")', 'path.open("rb")', 'path.read_bytes()',
+                             'path.read_text()', 'consume(path)'):
+                with self.subTest(filename=filename, consumer=consumer):
+                    path = 'assets/' + filename
+                    data = {"scripts/build.py": (f'path = ROOT / "{path}"\n' + consumer).encode(),
+                            "assets/missing1.bin": b"a different filename"}
+                    self.assertIn("unresolved build input: " + path,
+                                  "\n".join(self.check(data, set(data))["findings"]))
+                    # A separate glob with identical spelling must not turn
+                    # the literal read into a pattern through shared state.
+                    data["scripts/build.py"] += f'\nconsume((ROOT / "assets").glob("{filename}"))'.encode()
+                    self.assertIn("unresolved build input: " + path,
+                                  "\n".join(self.check(data, set(data))["findings"]))
+                    data[path] = b"the exact filename"
+                    self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_explicit_glob_helpers_still_accept_patterns(self):
+        for helper in ('glob', 'rglob'):
+            data = {"scripts/build.py": f'for path in (ROOT / "assets").{helper}("missing?.bin"): open(path, "rb")'.encode(),
+                    "assets/missing1.bin": b"matched"}
+            with self.subTest(helper=helper):
+                self.assertEqual(self.check(data, set(data))["findings"], [])
+
+    def test_unknown_fragments_do_not_turn_literal_fragments_into_patterns(self):
+        data = {"scripts/build.py": b'consume(ROOT / "assets" / dynamic_name() / "file?.bin")',
+                "assets/folder/file1.bin": b"wrong literal suffix"}
+        self.assertIn("unresolved build input: assets/*/file?.bin",
+                      "\n".join(self.check(data, set(data))["findings"]))
+        data["assets/folder/file?.bin"] = b"exact literal suffix"
         self.assertEqual(self.check(data, set(data))["findings"], [])
 
     def test_output_open_is_not_a_source_read_but_mixed_modes_are(self):
@@ -313,14 +618,15 @@ consume(base / "two.bin")
         result = self.check(data, set(data) - {"build.cfg", "assets/new-font.ttf", "legacy/local/private.zip"})
         self.assertEqual(len(result["findings"]), 2)
 
-    def test_cd_refuses_archive_declared_but_not_selected_for_medium(self):
-        result = {"findings": [], "build_archives": [{"archives": ["NEEDED.TGZ"]}]}
+    def test_cd_source_audit_is_advisory_including_archive_inferences(self):
+        result = {"findings": ["unresolved expression"], "build_archives": [{"archives": ["NEEDED.TGZ"]}]}
         with patch.object(build_cd, "git", return_value=b"100644 " + b"a" * 40 + b" 0\tscripts/build.py\0"), \
-             patch.object(closure, "repository_check", return_value=result):
-            with self.assertRaisesRegex(ValueError, "build-input archives absent"):
-                # Refuses before creating or reading any source archive.
-                build_cd.source_tree_archive({"source_tree": {"include": ["scripts/"]}},
-                                             Path("unused-fixture.txz"), 0, ["CIUKIOS.TXZ"])
+             patch.object(closure, "repository_check", return_value=result), \
+             patch.object(build_cd.source_archive, "pinned_references", return_value={}), \
+             patch.object(build_cd.source_archive, "write") as write:
+            build_cd.source_tree_archive({"source_tree": {"include": ["scripts/"]}},
+                                         Path("unused-fixture.txz"), 0, ["CIUKIOS.TXZ"])
+            write.assert_called_once()
 
     def test_canonical_sdk_shell_wrapper_is_followed(self):
         root = Path(__file__).resolve().parents[2]
@@ -376,7 +682,10 @@ def source():
         result = closure.check(files, read, selected, inventory, policy,
                                ("sdk/freetype/build.py",), config["archives"])
         self.assertIn("missing build archive: build/downloads/freetype/freetype-2.13.3.tar.xz", "\n".join(result["findings"]))
-        self.assertEqual(len(result["findings"]), 1)
+        self.assertEqual([row for row in result["build_archives"]
+                          if row["file"] == "build/downloads/freetype/freetype-2.13.3.tar.xz"],
+                         [{"file": "build/downloads/freetype/freetype-2.13.3.tar.xz",
+                           "archives": [], "status": "missing corresponding archive"}])
 
     def test_real_ciukldr_include_chain_is_required(self):
         root = Path(__file__).resolve().parents[2]

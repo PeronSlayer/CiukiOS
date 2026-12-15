@@ -17,6 +17,8 @@ def load_markdown():
             group = line[3:].strip()
         elif line.startswith("| ") and group in GROUPS and not line.startswith("| Component") and not line.startswith("| ---"):
             cells = [c.strip() for c in line.strip().strip("|").split(" | ")]
+            if len(cells) == 5:
+                cells.append("")
             rows.append((group, *cells))
     return rows
 
@@ -73,13 +75,15 @@ class CreditsTests(unittest.TestCase):
         self.assertIn("WHENCE.maestro3", " ".join(inventory["linux-maestro3"]["notices"]))
 
     def test_rows_are_complete_and_one_line_in_the_dialog(self):
-        for group, name, version, licence, notice, status in self.md:
+        for group, name, version, licence, notice, status, description in self.md:
             with self.subTest(name=name):
                 self.assertTrue(all((name, version, licence, notice)))
                 self.assertIn(status, STATUSES)
+                self.assertRegex(notice, r"^`[^`]+`$", "notice must be one repository path")
                 self.assertLessEqual(len(name), 40)       # the About columns fit one line each
                 self.assertLessEqual(len(version), 22)
                 self.assertLessEqual(len(licence), 28)
+                self.assertIsNotNone(description)
 
     def test_the_credits_page_shows_no_internal_tags(self):
         # fx-aboutui: the Credits and Licences pages are for users; directive ids and "(integrating)" stay in the
@@ -91,7 +95,7 @@ class CreditsTests(unittest.TestCase):
                     self.assertIsNone(tag.search(text), text)
 
     def test_notice_paths_exist(self):
-        for group, name, version, licence, notice, status in self.md:
+        for group, name, version, licence, notice, status, description in self.md:
             with self.subTest(name=name):
                 path = ROOT / notice.strip("`")
                 if status == "integrating" and not path.exists():
@@ -128,7 +132,8 @@ class CreditsTests(unittest.TestCase):
             "newlib C library": re.search(r"newlib-([0-9.]+?)\.tar", pin("config/sdk-pins.json", "newlib", "archive")).group(1),
             "Lua": re.search(r"lua-([0-9.]+?)\.tar", pin("config/sdk-pins.json", "lua", "source", "archive")).group(1),
             "jitterentropy-library": pin("config/jitterentropy.json", "version"),
-            "Open Watcom C/C++": pin("config/openwatcom.json", "version"),
+            "Open Watcom C/C++ 1.9": pin("config/openwatcom.json", "version"),
+            "Open Watcom C/C++ 2.0": pin("config/openwatcom-v2.json", "version"),
             "lwIP": pin("src/kernel/net/lwip/import.json", "version"),
             "NetSurf and its libraries": re.search(r"netsurf-all-([0-9.]+?)\.tar", pin("config/netsurf.json", "archive", "file")).group(1),
             "zlib": re.search(r"zlib-([0-9.]+?)\.tar", pin("config/netsurf.json", "zlib", "file")).group(1),
@@ -169,7 +174,8 @@ class CreditsTests(unittest.TestCase):
 
     def test_licences_follow_the_pins(self):
         lic = lambda name: self.by_name[name][3]
-        self.assertEqual(lic("Open Watcom C/C++"), pin("config/openwatcom.json", "license"))
+        self.assertEqual(lic("Open Watcom C/C++ 1.9"), pin("config/openwatcom.json", "license"))
+        self.assertEqual(lic("Open Watcom C/C++ 2.0"), pin("config/openwatcom-v2.json", "license"))
         self.assertEqual(lic("FreeType").split()[0], pin("config/sdk-pins.json", "freetype", "license_choice"))
         self.assertIn(pin("src/kernel/acpi/manifest.json", "license"), lic("ACPICA"))
         self.assertIn("BSD-3", lic("jitterentropy-library"))

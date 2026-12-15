@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "description": "Original unmodified public game archives consumed by the canonical image recipe. Records and redistribution texts remain in CD SOURCES. URLs are public mirrors of the named original upstream releases; all bytes are checked against the existing package pins.",
+  "archives": {
+    "wolf3d_shareware": {
+      "path": "third_party/games/wolf3d-shareware/1wolf14.zip",
+      "url": "https://www.gamers.org/pub/mirrors/ftp.3drealms.com/share/1wolf14.zip",
+      "size": 856401,
+      "sha256": "cb2a2ef7ecef14152c65ff93cc3b84fbd3e8eb0c5c1de41a6fc8cdef559451a8",
+      "original_location": "ftp://ftp.3drealms.com/share/1wolf14.zip (3D Realms/Apogee shareware directory)"
+    },
+    "doom_shareware": {
+      "path": "third_party/games/doom-shareware/doom19s.zip",
+      "url": "https://mirrors.lug.mtu.edu/idgames/idstuff/doom/doom19s.zip",
+      "size": 2450688,
+      "sha256": "cacf0142b31ca1af00796b4a0339e07992ac5f21bc3f81e7532fe1b5e1b486e6",
+      "original_location": "ftp://ftp.idsoftware.com/idstuff/doom/doom19s.zip (id Software's FTP, mirrored as idgames/idstuff)"
+    },
+    "quake_shareware": {
+      "path": "third_party/games/quake-shareware/quake106.zip",
+      "url": "https://mirrors.lug.mtu.edu/idgames/idstuff/quake/quake106.zip",
+      "size": 9094045,
+      "sha256": "ec6c9d34b1ae0252ac0066045b6611a7919c2a0d78a3a66d9387a8f597553239",
+      "original_location": "ftp://ftp.idsoftware.com/idstuff/quake/quake106.zip"
+    },
+    "war2_demo": {
+      "path": "third_party/games/war2-demo/war2demo.exe",
+      "url": "https://www.classicdosgames.com/files/games/blizzard/war2demo.exe",
+      "size": 11235087,
+      "sha256": "f837a7d4ffa8e24c9d20abc5656f3f336a1ad2214dd62209e567ef91e6028131",
+      "original_location": "Blizzard's 1996 electronic demo release (war2demo.exe, file date 1996-05-07), distributed free of charge on BBSes, online services and FTP mirrors"
+    },
+    "duke3d_shareware": {
+      "path": "third_party/games/duke3d-shareware/3dduke13.zip",
+      "url": "https://www.gamers.org/pub/mirrors/ftp.3drealms.com/share/3dduke13.zip",
+      "size": 5924374,
+      "sha256": "c67efd179022bc6d9bde54f404c707cbcbdc15423c20be72e277bc2bdddf3d0e",
+      "original_location": "ftp://ftp.3drealms.com/share/3dduke13.zip"
+    }
+  }
+}
