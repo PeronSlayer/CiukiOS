@@ -197,7 +197,8 @@ The audit of the other Setup boundaries found no further unit mismatch:
 | Boundary | Unit and translation |
 | --- | --- |
 | Partition plan and publication | `geo.part_start` and MBR partition starts are absolute 512-byte disk sectors; Setup uses start 2048. `blkpart` adds that start once for filesystem I/O. |
-| Format, boot/FSInfo, FAT copies, root, loader | Planned `disk_range.lba` values already include `part_start`; `data_sector`, reserved offsets and loader positions within the BPB remain volume-relative. |
+| Format, boot/FSInfo, FAT copies, root | Planned `disk_range.lba` values already include `part_start`; `data_sector` and reserved offsets within the BPB remain volume-relative. |
+| Loader in the boot gap | Written at absolute disk LBA 1 (`sdk/libdisk/disk.c`, P5 publication), in the gap before the partition; no `part_start` translation applies. |
 | Native raw reads and final verification | `disk_read_raw()` takes absolute sectors; libdisk converts them to byte offsets for `/dev/ataN`, and `storage_disk_io()` converts bytes back to sectors without another partition offset. |
 | Rescue raw log collection | The collector uses volume-relative sectors; `rescue.c:raw_read()` adds the selected partition start before the native whole-disk read. |
 | Configure and transaction journal | Settings, `SETUP.STATE`, log, provisioning files and `NATIVE.LAY` use file paths and byte offsets. P5's FAT clean-bit checks add `part_start`; they do not consume file-cluster LBAs. |
