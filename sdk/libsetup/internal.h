@@ -51,6 +51,7 @@ struct st_record {
     char path[260]; uint64_t size; uint8_t sha[32], attr;
     char physical_path[260];
     uint32_t component; char drive; bool directory, has_attr;
+    uint32_t catalogue_index; /* CD-only file's bit in private SFC.CMP */
 };
 struct st_manifest {
     char image_sha[65], loader_sha[65], boot_image[260], boot_cfg[128];

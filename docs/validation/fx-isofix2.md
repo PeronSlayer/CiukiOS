@@ -60,3 +60,29 @@ the final sources so these diagnostics survive its declared-record filter.
 The host filter regression found that `query=` is always personal text, even
 when printed as a number. Name the numeric catalogue ID `game_id=` instead;
 retain the privacy rule and keep IDs/errno available in collected reports.
+
+Round 3 accounts for installation destinations, not the number of copies on
+the medium. Numbered `COMPONEN` files whose destination, component, size and
+digest match a boot-image file remain described for Control Panel, but do
+not acquire another Setup copy destination. CD-only files acquire an explicit
+`physical_path`, using the existing native-layout projection on layout 1.
+Both Setup's size reader and libsetup must select that same inventory. This
+also closes the existing omission of the selected CD-only soundfont from
+libsetup's copy/verification passes; availability and defaults stay `0x5f`.
+CD-only records carry their catalogue file index. After copying and verifying
+them, Setup clears only their initial absent bits in `SFC.CMP`, preserving
+the catalogue fingerprint and the other verification bits, then flushes and
+reads back the state before publishing the installed volume. Without this,
+Control Panel would report the newly copied bank as an incomplete job.
+Generated boot configuration/state/log/hardware/pagefile records are excluded
+from immutable payload accounting, as in the transaction. Empty files need
+no data clusters. The final transaction still separately budgets generated
+files, directories, FAT metadata and the pagefile reserve.
+
+The Resource Kit passages above and original Microsoft KB188125 were read
+again. Microsoft's [disk-space list documentation](https://learn.microsoft.com/en-us/windows/win32/setupapi/using-the-disk-space-list)
+and [SetupAddToDiskSpaceList](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupaddtodiskspacelistw)
+describe estimates in terms of copy operations and destination file sizes.
+The current API page targets XP and later; it is supporting guidance for
+destination accounting, not evidence about Windows 98 internals. CiukiOS's
+manifest projection and duplicate validation are implementation decisions.

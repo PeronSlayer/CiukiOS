@@ -173,12 +173,13 @@ static uint32_t component(const char *s)
 }
 static int record(struct reader *r, char drive, bool directory)
 {
-    struct st_record f={.drive=drive,.directory=directory,.component=drive=='D' ? SETUP_COMP_SOURCES : 0};
+    struct st_record f={.drive=drive,.directory=directory,.component=drive=='D' ? SETUP_COMP_SOURCES : 0,
+                        .catalogue_index=UINT32_MAX};
     unsigned seen=0; char key[128], value[260]; bool system_component=false, named_component=false;
     if (take(r,'{')) return -EINVAL;
     do {
         if (string(r,key,sizeof(key)) || take(r,':')) return -EINVAL;
-        unsigned bit = !strcmp(key,"path") ? 1 : !strcmp(key,"size") ? 2 : !strcmp(key,"sha256") ? 4 : !strcmp(key,"component") ? 8 : !strcmp(key,"attributes") ? 16 : !strcmp(key,"physical_path") ? 32 : !strcmp(key,"system_component") ? 64 : 0;
+        unsigned bit = !strcmp(key,"path") ? 1 : !strcmp(key,"size") ? 2 : !strcmp(key,"sha256") ? 4 : !strcmp(key,"component") ? 8 : !strcmp(key,"attributes") ? 16 : !strcmp(key,"physical_path") ? 32 : !strcmp(key,"system_component") ? 64 : !strcmp(key,"catalogue_index") ? 128 : 0;
         if (bit && (seen&bit)) return -EINVAL;
         seen|=bit; int e=0;
         if (bit==1) e=string(r,f.path,sizeof(f.path));
@@ -193,6 +194,7 @@ static int record(struct reader *r, char drive, bool directory)
             for (; *literal; literal++) { if (r->ch!=*literal) return -EINVAL; next(r); }
         }
         else if (bit==16) { uint64_t n=0; e=number(r,&n); if (!e && n>63) e=-EINVAL; f.attr=(uint8_t)n; f.has_attr=true; }
+        else if (bit==128) { uint64_t n=0; e=number(r,&n); if (!e && n>=16384) e=-EINVAL; f.catalogue_index=(uint32_t)n; }
         else e=skip(r,1);
         if (e) return e;
         space(r); if (r->ch=='}') { next(r); break; }
@@ -204,7 +206,13 @@ static int record(struct reader *r, char drive, bool directory)
     if ((seen&8) && !f.component) return -EINVAL;
     if (!(seen&1) || (!directory && ((seen&7)!=7 || !f.component)) || !st_path_valid(f.path)) return -EINVAL;
     if ((seen&32) && !st_path_valid(f.physical_path)) return -EINVAL;
-    if (drive=='D' && strncmp(f.path,"SOURCES/",8)) return 0;
+    bool cd_component=drive=='D' && !strncmp(f.path,"COMPONEN/",9) && f.physical_path[0];
+    if (!!(seen&128)!=cd_component) return -EINVAL;
+    /* Numbered catalogue copies install only when the producer supplies a
+     * destination absent from the boot image. Other copies stay CD sources
+     * for Control Panel, without another installation/space charge. */
+    if (drive=='D' && strncmp(f.path,"SOURCES/",8) &&
+        (strncmp(f.path,"COMPONEN/",9) || !f.physical_path[0])) return 0;
     if (directory) r->m->directories++; else r->m->files++;
     return r->visit ? r->visit(r->ctx,&f) : 0;
 }

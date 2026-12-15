@@ -93,7 +93,7 @@ uint64_t st_required_estimate(const struct st_app *a, uint32_t components)
     for (unsigned i = 0; i < SETUP_COMP_COUNT; i++) {
         const struct st_size *s = &a->sizes[i];
         if (!(components & st_components[i].bit) || !s->known) continue;
-        total += s->alloc_bytes ? s->alloc_bytes : s->bytes + (uint64_t)s->files * 2048u;
+        total += s->alloc_bytes || !s->bytes ? s->alloc_bytes : s->bytes + (uint64_t)s->files * 2048u;
     }
     return total;
 }

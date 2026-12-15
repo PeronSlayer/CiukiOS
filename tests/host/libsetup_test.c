@@ -931,6 +931,9 @@ static void test_security_transaction(void)
 }
 int main(int argc,char **argv)
 {
+    if(argc==4 && !strcmp(argv[2],"--component-media")) {
+        work=argv[1];native_fixture=atoi(argv[3])!=0;test_component_install();return 0;
+    }
     if(argc==5 && !strcmp(argv[2],"--real-media")) {
         work=argv[1]; test_real_media(argv[3],argv[4]); return 0;
     }

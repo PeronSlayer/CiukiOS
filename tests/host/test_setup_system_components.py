@@ -93,9 +93,9 @@ class ManifestAvailability(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def manifest(self, work, *, layout=0, games_edition=False, absent=()):
+    def manifest(self, work, *, layout=0, games_edition=False, absent=(), empty_bank=False):
         work.mkdir()
-        paths = {'/system/VMM.ELF'}
+        paths = {'/system/VMM.ELF', '/system/BOOT.CFG', '/system/RELEASE.JSON'}
         for row in self.config['optional_components']:
             paths.update(p+'fixture.bin' if p.endswith('/') else p for p in row['paths'])
         for row in self.config['components']:
@@ -110,6 +110,13 @@ class ManifestAvailability(unittest.TestCase):
                 continue
             source = work / str(i)
             source.write_bytes(path.encode('ascii'))
+            if owner in ('dos-unified', 'dos-reference'):
+                # Identical bytes at distinct destinations must both count.
+                source.write_bytes(b'd' * 8193)
+            if owner == 'soundfont':
+                source.write_bytes(b'' if empty_bank else b's' * 4097)
+            if path == '/system/BOOT.CFG':
+                source.write_bytes(b'version=1 serial=1 setup=1\n')
             (extra if owner == 'soundfont' else sources)[path] = source
         optional_records = [dict(path=p, size=s.stat().st_size, sha256=cd.sha256_file(s))
                             for p, s in extra.items()]
@@ -121,7 +128,7 @@ class ManifestAvailability(unittest.TestCase):
             directories, placement = cd.native_boot_payloads(sources, [], work, 1234567890)
         assignment, present, _ = cd.eligibility(self.config, {*sources, *extra}, [])
         self.assertEqual('soundfont' in present, bool(extra))
-        boot, folders = cd.boot_manifest_records(sources, directories, {}, assignment, placement,
+        boot, folders = cd.boot_manifest_records(sources, directories, {'/System': {'H', 'S'}} if layout else {}, assignment, placement,
             system_components={r['id'] for r in self.config['components'] if r.get('system_component', False)})
         iso = work/'iso'
         shared = self.optional.stage_cd(self.config, payloads, sources, iso, optional_sources=extra,
@@ -131,15 +138,55 @@ class ManifestAvailability(unittest.TestCase):
             (iso/'SOURCES/CIUKIOS.TXZ').write_bytes(b'source archive stand-in')
         iso_files = {p.relative_to(iso).as_posix(): p for p in iso.rglob('*') if p.is_file()}
         iso_files.update({p: sources[logical] for p, logical in shared.items()})
-        records = cd.iso_manifest_records(iso_files, self.config, image_layout=layout)
+        records = cd.iso_manifest_records(iso_files, self.config, boot_records=boot, image_layout=layout)
         manifest = work/'manifest.json'
-        manifest.write_text(json.dumps(dict(boot_image=dict(files=boot, directories=folders), iso_tree=records)))
+        template = 'version=1 serial=1\n'
+        manifest.write_text(json.dumps(dict(schema_version=1,
+            build=dict(disk_image_sha256='1'*64, loader_sha256='0'*64),
+            boot_image=dict(files=boot, directories=folders, image_layout=layout, iso_path='CIUKBOOT.IMG',
+                            bytes=512, boot_options='version=1 serial=1 setup=1\n', boot_cfg_template=template,
+                            boot_cfg_sha256=cd.sha256_bytes(template.encode())), iso_tree=records)))
         return manifest, records, iso_files
 
     def selection(self, manifest):
         output = subprocess.check_output([self.binary, manifest], text=True)
-        available, selected, banks = output.split()
+        available, selected, banks = output.splitlines()[0].split()
         return int(available, 16), int(selected, 16), int(banks)
+
+    def test_sizes_count_destinations_once(self):
+        ids = {'system': 0, 'radeon-firmware': 0, 'dos': 1, 'dos-unified': 1, 'dos-reference': 1,
+               'windows': 2, 'netsurf': 3, 'games': 4, 'doom': 4, 'quake': 4, 'wolf3d': 4,
+               'war2-demo': 4, 'duke3d-shareware': 4, 'devtools': 5, 'soundfont': 6, 'sources': 7}
+        for layout in (0, 1):
+            for edition in ('base', 'games'):
+                for empty in (False, True):
+                    with self.subTest(layout=layout, edition=edition, empty_bank=empty):
+                        manifest, records, files = self.manifest(self.work/f'sizes-{layout}-{edition}-{empty}',
+                            layout=layout, games_edition=edition == 'games', empty_bank=empty)
+                        data = json.loads(manifest.read_text())
+                        expected = [[0, 0, 0] for _ in range(8)]
+                        # Independent inventory: boot files once, the one
+                        # CD-only bank, and the optional source archive.
+                        payload = [r for r in data['boot_image']['files'] if r['path'] != '/system/BOOT.CFG']
+                        bank = next(r for r in records if r.get('component') == 'soundfont')
+                        payload += [bank, next(r for r in records if r['path'].startswith('SOURCES/'))]
+                        for record in payload:
+                            row = expected[ids[record['component']]]
+                            row[0] += record['size']
+                            row[1] += (record['size'] + 4095) // 4096 * 4096
+                            row[2] += 1
+                        output = subprocess.check_output([self.binary, manifest], text=True).splitlines()
+                        self.assertEqual([list(map(int, row.split())) for row in output[1:9]], expected)
+                        self.assertEqual(list(map(int, output[9].split())),
+                                         [sum(r[1] for i, r in enumerate(expected) if mask & (1 << i))
+                                          for mask in (0x5f, 0xff)])
+                        self.assertEqual(self.selection(manifest), (0xff, 0x5f, 1))
+                        self.assertEqual(bank['physical_path'],
+                            '/CiukiOS/System/SoundFonts/FluidR3_GM.sf3' if layout else '/system/SoundFonts/FluidR3_GM.sf3')
+                        # Every other numbered copy is already installed
+                        # from boot_image, including the shared DOS image.
+                        self.assertTrue(all('physical_path' not in r for r in records
+                            if r['path'].startswith('COMPONEN/') and r.get('component') != 'soundfont'))
 
     def test_canonical_defaults_and_every_optional_catalogue_row(self):
         expected = {'soundfont': {'soundfont'}, 'games-native': {'system'}, 'accessories': {'system'},
@@ -201,10 +248,20 @@ class ManifestAvailability(unittest.TestCase):
         config = copy.deepcopy(self.config)
         next(c for c in config['components'] if c['id'] == 'soundfont')['paths'] = []
         with self.assertRaisesRegex(ValueError, 'without a component'):
-            cd.iso_manifest_records(files, config)
+            cd.iso_manifest_records(files, config, boot_records=[])
         unlisted = dict(files, **{'COMPONEN/F9999999.BIN': next(iter(files.values()))})
         with self.assertRaisesRegex(ValueError, 'differ from the staged catalogue'):
-            cd.iso_manifest_records(unlisted, self.config)
+            cd.iso_manifest_records(unlisted, self.config, boot_records=[])
+
+    def test_boot_copy_identity_is_checked(self):
+        manifest, _, files = self.manifest(self.work/'copy-identity')
+        boot = json.loads(manifest.read_text())['boot_image']['files']
+        for field, value in (('size', 1), ('sha256', '0'*64), ('component', 'games')):
+            with self.subTest(field=field):
+                broken = copy.deepcopy(boot)
+                next(r for r in broken if r['component'] == 'dos-unified')[field] = value
+                with self.assertRaisesRegex(ValueError, 'differs from boot payload'):
+                    cd.iso_manifest_records(files, self.config, boot_records=broken)
 
 
 if __name__ == '__main__':
