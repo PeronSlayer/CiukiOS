@@ -134,3 +134,30 @@ does not pass application buffers to the tracer. Its private shim check
 keeps the original binding in the builtin DLL. A production COFF test
 checks the heap wrappers for compiler-generated memory imports. The log
 filter accepts both the complete pre-free and failed allocation records.
+
+## Round 2: integration with fx-gtasd round 4
+
+Rechecked [Microsoft DLL best practices](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-best-practices)
+and the [HeapAlloc contract](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapalloc)
+before resolving the merge. DllMain holds the loader lock and may allocate
+memory. Observation must preserve the allocation result without introducing
+waits. [Wine 10.0's block layout](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/heap.c)
+remains the metadata interpretation; this integration changes no allocator
+policy or protection behavior.
+
+Keep the heap observer's exact closed admission set for HeapAlloc/HeapSize
+completions and HeapFree/HeapReAlloc pre-mutation/completion records. All use
+the private resident-only one-way transport and bypass syscall latency
+bookkeeping, including rejected records. Preserve the 64 preallocated heap
+slots, 128-result history across checkpoints and drop accounting. Retain the
+round 4 module capture and optical deferred-loss timer. The older scalar-only
+HeapAlloc helper is superseded by the existing heap boundary helper, which
+also records caller/PEB scalars and avoids compiler-generated memory imports.
+
+The production kernel trap regression now makes latency suppression overdue
+at every heap boundary and verifies unchanged pending counters, no output,
+no allocation attempt, no pins and unchanged backing. It covers both accepted
+and rejected records, including cold/guarded metadata, history rollover and
+the closed observation window. Regenerate the log schema from the combined
+producers rather than merging generated table entries. Exact host results
+and unrestricted sanitizer/i386 reruns are in `build/codex/gtaheap-report.md`.

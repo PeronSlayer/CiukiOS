@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #ifndef W32_OBSERVATION_H
 #define W32_OBSERVATION_H
-/* kind=0 retains the module observation convention; DIAG_TRACE selects
- * scalar HeapAlloc completions. Neither route copies a response back. */
+/* kind=0 retains the module observation convention; DIAG_TRACE selects the
+ * closed set of scalar heap boundaries. Neither route copies a response back. */
 #if defined(W32_HOST_MODEL) || defined(W32_KERNEL_MODEL)
 extern void w32_model_observe_resident(void *,uint32_t,uint32_t) __attribute__((weak));
 #endif

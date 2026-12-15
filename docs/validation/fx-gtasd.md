@@ -221,3 +221,31 @@ prefix/remainder and allocation failure while recording a lookup. Exact commands
 old-source comparisons and sandbox reruns are in the local report. This
 round does not settle the oversized allocation's origin or qualify a game
 launch on hardware.
+
+## Round 4: end-to-end nonblocking capture and final loss accounting
+
+Research checked on 2026-12-15 before implementation:
+[Microsoft DLL best practices](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-best-practices)
+states that DllMain runs with the loader lock held and permits memory
+allocation there. The [HeapAlloc contract](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapalloc)
+defines the returned pointer; diagnostic delivery must preserve that pointer
+and the caller's last error. The [Linux printk guidance](https://www.kernel.org/doc/html/latest/core-api/printk-basics.html#avoiding-lockups-from-excessive-printk-use)
+explains why synchronous serial output must be deferred from lock owners.
+These are API and logging contracts, not evidence about a protection verdict.
+
+The reviewed resident transport still enters syscall latency reporting,
+whose two-second suppression rollover can call klog. HeapAlloc completion
+still uses ordinary pinning transport and allocates trace chunks, flushing
+synchronously on failure. Optical loss reporting becomes quiet after its
+first summary even when subsequent errors are lost.
+
+Decision: resident observations bypass latency bookkeeping entirely, leaving
+pending suppression counters for the next ordinary call. HeapAlloc scalar
+completions use the same one-way resident transport and a separate fixed
+tail reserved at trace BEGIN/checkpoint; overflow and cold transport count
+as losses. Capture never allocates, pins, flushes or emits. Merge this tail
+with the existing records by sequence at ordinary checkpoints. Reconcile
+optical loss deltas with a preallocated timer, limiting summary publication
+to once per 1000 kernel ticks even after producers stop. The timer only
+raises deferred work. No API answer, retry policy, deadline or last error is
+changed. Verification and final semantics are recorded in the local report.

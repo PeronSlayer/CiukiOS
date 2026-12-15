@@ -5,6 +5,7 @@
 #include <w32/shims.h>
 #include <w32/server.h>
 #include <ciuki/w32_transport.h>
+#include "observation.h"
 #include "../../../src/probes/win32_play/protocol.h"
 static struct ciuki_w32_header header(uint32_t op, uint32_t size) {
     return (struct ciuki_w32_header){1, size, op, 0};
@@ -20,21 +21,6 @@ int32_t w32_ciuki_call(void *record, uint32_t size) {
                      : "a"(CIUKI_SYS_W32), "b"(record), "c"(size), "d"(0), "S"(0), "D"(0)
                      : "memory", "cc");
     return result;
-#endif
-}
-/* Private one-way observation hint. The existing diagnostic operation in
- * EDX lets the kernel refuse a wholly cold record without first paging its
- * header in to discover its type. No ordinary caller uses this convention. */
-static void module_observation(void *record, uint32_t size) {
-#ifdef W32_KERNEL_MODEL
-    w32_ciuki_call(record, size); /* H0 bridge; real trap transport tested separately */
-#else
-    int32_t ignored;
-    __asm__ volatile("pushl %%ebp; xorl %%ebp,%%ebp; int $0x80; popl %%ebp"
-                     : "=a"(ignored)
-                     : "a"(CIUKI_SYS_W32), "b"(record), "c"(size), "d"(W32_DIAGNOSTIC), "S"(0), "D"(0)
-                     : "memory", "cc");
-    (void)ignored;
 #endif
 }
 static void *map(void *o, uint32_t at, uint32_t n, int exact) {
@@ -219,7 +205,7 @@ static void diagnostic(void *o, const char *event, const char *module, const cha
                 break;
             a.payload[at++] = *p >= 32 && *p <= 126 ? *p : '?';
         }
-    if (!w32_strcmp(event,"module-handle")) module_observation(&a, sizeof(a));
+    if (!w32_strcmp(event,"module-handle")) w32_observe_resident(&a, sizeof(a), 0);
     else w32_ciuki_call(&a, sizeof(a));
 }
 static int fingerprint(void *o,struct w32_shim_identity *id){

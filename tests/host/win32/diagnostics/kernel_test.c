@@ -787,10 +787,19 @@ static void heap_trap(struct process *p, const char *api, bool before, uint32_t 
     CHECK(!ua_write(p->memory,0x400000,&a,sizeof(a)));
     struct trap_frame tf={.ebx=0x400000,.ecx=sizeof(a),.edx=W32_DIAGNOSTIC,.esi=CIUKI_W32_DIAG_TRACE};
     unsigned backing=p->memory->backing,blocks=heap_blocks;
+    /* Every admitted heap boundary, including the pre-mutation events,
+     * must defer overdue latency output while the loader lock is held.
+     * Rejected private records have the same nonscheduling guarantee. */
+    struct task *task=g_current;
+    uint64_t ticks=g_ticks;g_ticks=10000;
+    task->w32_slow_window=1;task->w32_slow_suppressed=7;task->w32_slow_max=456;
     diagnostic_log[0]=0;alloc_fail=1;
     CHECK(w32_syscall(&tf)==status);
     CHECK(alloc_fail==1&&!diagnostic_log[0]&&!p->memory->pins);
     CHECK(p->memory->backing==backing&&heap_blocks==blocks);
+    CHECK(task->w32_slow_window==1&&task->w32_slow_suppressed==7&&task->w32_slow_max==456);
+    task->w32_slow_window=task->w32_slow_suppressed=task->w32_slow_max=0;
+    g_ticks=ticks;
     alloc_fail=-1;
 }
 static void heap_metadata(void){

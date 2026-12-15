@@ -609,6 +609,16 @@ class LargeMedium(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS optical trace:',result.stdout)
 
+    def test_final_read_trace_losses(self):
+        out=ROOT/'build/host/optical-read-trace';out.mkdir(parents=True,exist_ok=True)
+        program=out/'timer'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-Isrc/kernel/include',
+                        'tests/host/optical_read_trace_timer_test.c','-o',str(program)],cwd=ROOT,check=True)
+        result=subprocess.run([program],capture_output=True,text=True,env=os.environ,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS R4 optical timer',result.stdout)
+
     CASES={'scp':'PASS fx-cdread scp: 625753278 bytes in 2048- and 65,535-byte reads, LBA 15000..320543',
            'offsets':'PASS fx-cdread offsets:','multi':'PASS fx-cdread multi:',
            'eject':'PASS fx-cdread eject:','eject-io':'PASS fx-cdread eject-io:',
