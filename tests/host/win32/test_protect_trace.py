@@ -54,7 +54,8 @@ class ProtectTraceTests(unittest.TestCase):
             str(ROOT/'sdk/win32/ntdll/exception.c'),'-o',str(binary)],check=True)
         result=subprocess.run([binary],capture_output=True,text=True,env=os.environ,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertEqual(result.stdout.count('PASS '),8,result.stdout)
+        self.assertIn('PASS resident HeapAlloc entry',result.stdout)
+        self.assertEqual(result.stdout.count('PASS '),9,result.stdout)
 
     def test_signature_table_is_current(self):
         subprocess.run(['python3','-B','-m','scripts.win32.trace_signatures','--check'],cwd=ROOT,check=True)

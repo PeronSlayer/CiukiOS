@@ -22,6 +22,16 @@ enum { HOST_PROT_RW=PROT_READ|PROT_WRITE, HOST_MAP_PRIVATE=MAP_PRIVATE };
 _Thread_local struct w32_teb *w32_model_teb;
 static struct ciuki_w32_compat compat;
 static struct ciuki_w32_trace records[15000];
+static struct ciuki_w32_trace resident;
+static unsigned resident_count;
+void w32_model_observe_resident(void *p,uint32_t bytes,uint32_t kind){
+    struct ciuki_w32_diagnostic *a=p;
+    assert(bytes==sizeof(*a)&&kind==CIUKI_W32_DIAG_TRACE&&a->kind==kind);
+    assert(a->header.operation==W32_DIAGNOSTIC&&!a->status&&!a->pid&&!a->tid);
+    memcpy(&resident,a->payload,sizeof(resident));
+    resident_count++;
+    NtCurrentTeb()->LastErrorValue=999;
+}
 static unsigned record_count,allocations,maps,protects,walks,fail_alloc,fail_protect;
 static ULONG last_status=CIUKI_W32_TRACE_ON;
 static struct pe_import imports[3];
@@ -109,6 +119,34 @@ static void leave(struct trace_regs *r){
     int gate=return_index(r->ret);assert(gate>=0);
     r->target=(ULONG)gate;w32_trace_leave_c(r);
     r->ret=r->target; /* a tail-return gateway executes the next gateway */
+}
+static void heap_entry(void){
+    struct {struct trace_regs r;uintptr_t args[3];} stack={
+        .r={.di=6,.si=5,.bp=7,.sp=0xdead,.bx=2,.dx=4,.cx=3,.ax=1,.flags=0x246},
+        .args={0x20000,8,0x6f8756d0}
+    };
+    struct w32_teb teb={0};w32_model_teb=&teb;
+    teb.Tib.StackLimit=&stack;teb.Tib.StackBase=&stack+1;teb.LastErrorValue=71;
+    struct trace_import d={.target=(void *)0x70001234,.module="kernel32.dll",.symbol="HeapAlloc"};
+    d.words=signature(d.module,d.symbol,&d.known);assert(d.known&&d.words==3);
+    enter(&stack.r,&d,0x400201);assert(!resident_count&&!record_count);
+    compat.mask=W32_SHIM_BIT(W32_SH_SECDRV);w32_trace_begin();
+    for(unsigned n=0;n<2;n++){
+        trace_return_count=n?W32_TRACE_RETURNS:0;
+        stack.args[2]=n?0x400600:0x6f8756d0;
+        enter(&stack.r,&d,0x400201);
+        assert(resident_count==n+1&&record_count==1&&!allocations);
+        assert(stack.r.ret==0x400201&&teb.LastErrorValue==71&&trace_return_count==(n?W32_TRACE_RETURNS:0));
+        assert(resident.event==CIUKI_W32_TRACE_ENTER&&resident.id==n+1);
+        assert(!strcmp(resident.module,d.module)&&!strcmp(resident.symbol,d.symbol));
+        const ULONG expected[]={0x20000,8,stack.args[2],0,7,3,4,0,0,71,0x400201,0x70001234,1,1,
+                                1,2,5,6,7,(ULONG)(uintptr_t)&stack.r.ret,0x246,1};
+        assert(!memcmp(resident.value,expected,sizeof(expected)));
+    }
+    trace_return_count=0;stack.args[2]=32;
+    enter(&stack.r,&d,0x400201);assert(record_count==2&&resident_count==2);
+    leave(&stack.r);assert(stack.r.ret==0x400201&&teb.LastErrorValue==71);
+    reset();puts("PASS resident HeapAlloc entry preserves registers, caller, last error and return gates");
 }
 static const char *const hot_names[]={"memcpy","memmove","memset","memcmp","bzero",
     "RtlMoveMemory","RtlCopyMemory","RtlFillMemory","RtlZeroMemory","RtlCompareMemory",
@@ -449,5 +487,5 @@ static void exceptions(void){
 }
 int main(void){
     struct w32_teb init={0};w32_model_teb=&init;
-    import_metadata();retained_entries();calls();context_and_migration();resolved_contexts();exceptions();hot_calls();ordinal_hot_calls();return 0;
+    import_metadata();heap_entry();retained_entries();calls();context_and_migration();resolved_contexts();exceptions();hot_calls();ordinal_hot_calls();return 0;
 }

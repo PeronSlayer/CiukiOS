@@ -161,3 +161,61 @@ and rejected records, including cold/guarded metadata, history rollover and
 the closed observation window. Regenerate the log schema from the combined
 producers rather than merging generated table entries. Exact host results
 and unrestricted sanitizer/i386 reruns are in `build/codex/gtaheap-report.md`.
+
+## Round 3 review and capture design
+
+[Wine 10.0](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/heap.c)
+and the vendored allocator both assert an eight-byte `struct block`.
+For two adjacent 0xf70 requests at a stride of 0xf78, the previous
+allocation owns every byte up to the second header. Restrict the sample
+to that header, validate the Wine type, flags and size fields, and omit
+untyped failed-size probes. A numeric size alone establishes no ownership.
+
+The [x86 CONTEXT](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-context-r2)
+and [x86 calling conventions](https://learn.microsoft.com/en-us/cpp/cpp/argument-passing-and-naming-conventions?view=msvc-170)
+describe the registers and stack at entry. The existing import assembly
+in `ntdll/context.S` saves EFLAGS and all eight integer registers before C.
+The address of the original return slot is entry ESP. Use this snapshot
+before the observer can replace the return PC or allocate shadow storage.
+Route candidate HeapAlloc entries through the private resident transport.
+Retain extended context only for requests above half the ordinary Win32
+address span or equal to a retained, unreleased same-heap result. This
+threshold selects diagnostics and changes no allocation or memory limit.
+
+Follow at most four aligned, increasing frame links within the current
+thread stack, retaining executable return PCs only. [Frame pointer
+omission](https://learn.microsoft.com/en-us/cpp/build/reference/oy-frame-pointer-omission?view=msvc-170)
+can shorten this chain. Never scan the stack for substitutes. Use the
+[PE section characteristics](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
+and the kernel image mapping to restrict the 64 bytes immediately before
+the caller PC to resident executable code. A missing, cold or invalid
+source leaves a short or absent sample. Keep the existing
+[loader-lock constraints](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-best-practices)
+and flush only frozen records. No changes to the allocator, title,
+protection or the public interface.
+
+### Reading the revised records
+
+The earlier four-word prefix format is retired. On an API boundary,
+`readable & 1` identifies a recognized eight-byte Wine header. Its fields
+are `units`, `tail`, `base_offset`, `block_type` and `block_flags`. On an
+allocation failure only an exact retained result can be sampled. Bits
+0x40 and 0x80 indicate a resident candidate and a recognized header,
+respectively. An extent match by itself never enables a read.
+
+For named HeapAlloc imports in the active window, requests of at least
+64 KiB use the resident entry route. The kernel strips the extra register
+fields on a nonmatch. Extended entries carry `target` (entry EIP), the
+original `caller`, and `regs` in EAX, EBX, ECX, EDX, ESI, EDI, EBP, ESP,
+EFLAGS order. The first `depth` entries of `returns` are older callers.
+Read `code_hex` left to right, dropping separators and retaining exactly
+`code_bytes` bytes starting at `code_start`. Padding contains no evidence.
+Correlate the entry with the id-zero completion on the same thread.
+An address match or a missing instruction does not establish a producer.
+
+The host regression exercises adjacent allocations, a header bordering
+a guard page, a false header inside an allocation, original register and
+return-slot preservation, a real mapped synthetic PE, executable data
+exclusion, cyclic and overlong frame chains, source mutation before dump,
+and exact losses under overwrite and budget pressure. The i386 executions
+and original-disc trial remain with the lead.

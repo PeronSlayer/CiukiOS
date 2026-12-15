@@ -773,17 +773,9 @@ static void resident_heap(void){
     puts("PASS R4 HeapAlloc completion uses resident preallocated storage and exact bounded losses");
 }
 /* Heap boundary transport and provenance across frozen trace windows. */
-static void heap_trap(struct process *p, const char *api, bool before, uint32_t heap,
-                      uint32_t third, uint32_t fourth, uint32_t result, uint32_t peb, int status){
+static void heap_submit(struct process *p,const struct ciuki_w32_trace *r,int status){
     struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
-    struct ciuki_w32_trace r={.event=before?CIUKI_W32_TRACE_ENTER:CIUKI_W32_TRACE_LEAVE,.module="kernel32.dll"};
-    strcpy(r.symbol,api);
-    r.value[0]=heap;r.value[2]=third;r.value[3]=fourth;r.value[4]=!strcmp(api,"HeapReAlloc")?15:7;
-    r.value[7]=result;r.value[9]=result?123:8;r.value[10]=0x10040432;r.value[11]=peb;
-    r.value[12]=1;r.value[13]=before;
-    /* Never trust asserted validity or prefilled header bytes. */
-    r.value[5]=r.value[16]=r.value[21]=0xdeadbeef;
-    memcpy(a.payload,&r,sizeof(r));
+    memcpy(a.payload,r,sizeof(*r));
     CHECK(!ua_write(p->memory,0x400000,&a,sizeof(a)));
     struct trap_frame tf={.ebx=0x400000,.ecx=sizeof(a),.edx=W32_DIAGNOSTIC,.esi=CIUKI_W32_DIAG_TRACE};
     unsigned backing=p->memory->backing,blocks=heap_blocks;
@@ -801,6 +793,17 @@ static void heap_trap(struct process *p, const char *api, bool before, uint32_t 
     task->w32_slow_window=task->w32_slow_suppressed=task->w32_slow_max=0;
     g_ticks=ticks;
     alloc_fail=-1;
+}
+static void heap_trap(struct process *p, const char *api, bool before, uint32_t heap,
+                      uint32_t third, uint32_t fourth, uint32_t result, uint32_t peb, int status){
+    struct ciuki_w32_trace r={.event=before?CIUKI_W32_TRACE_ENTER:CIUKI_W32_TRACE_LEAVE,.module="kernel32.dll"};
+    strcpy(r.symbol,api);
+    r.value[0]=heap;r.value[2]=third;r.value[3]=fourth;r.value[4]=!strcmp(api,"HeapReAlloc")?15:7;
+    r.value[7]=result;r.value[9]=result?123:8;r.value[10]=0x10040432;r.value[11]=peb;
+    r.value[12]=1;r.value[13]=before;
+    /* Never trust asserted validity or prefilled header bytes. */
+    r.value[5]=r.value[16]=r.value[21]=0xdeadbeef;
+    heap_submit(p,&r,status);
 }
 static void heap_metadata(void){
     struct process *p;struct proc_thread *t=new_win32(&p);
@@ -833,10 +836,13 @@ static void heap_metadata(void){
     heap_trap(p,"HeapReAlloc",0,heap,ptr,0x222,0,peb,0); /* old extent survives */
     trace_checkpoint(p,s,"unload");
     CHECK(strstr(diagnostic_log,"function=HeapSize")&&strstr(diagnostic_log,"function=HeapReAlloc"));
+    /* A payload can contain a perfect imitation of a used header. */
+    CHECK(!ua_write(p->memory,ptr+8,words+2,8));
     heap_trap(p,"HeapAlloc",0,heap,ptr+16,0,0,peb,0);
     const struct heap_match *m=&s->trace_ring->heaps[0].match;
     CHECK(m->seq==origin&&m->ptr==ptr&&m->bytes==0xf70&&!m->released&&!m->address);
-    CHECK((s->trace_ring->heaps[0].r.value[5] & (HEAP_PROBED|HEAP_PLAUSIBLE))==HEAP_PROBED);
+    CHECK(!(s->trace_ring->heaps[0].r.value[5] & (HEAP_PROBED|HEAP_PLAUSIBLE)));
+    CHECK(!s->trace_ring->heaps[0].r.value[16]&&!s->trace_ring->heaps[0].r.value[17]);
     heap_trap(p,"HeapFree",1,heap,ptr,0,0,peb,0);
     uint32_t free_words[]={0x1ef,0x01460000,0x6f8756d0,0x400820};
     CHECK(!ua_write(p->memory,ptr-8,free_words,sizeof(free_words)));
@@ -854,7 +860,8 @@ static void heap_metadata(void){
     trace_checkpoint(p,s,"nonzero-exit");
     CHECK(strstr(diagnostic_log,"event=enter id=0 module=kernel32.dll function=HeapFree"));
     CHECK(strstr(diagnostic_log,"result=00000000:00000001 error=123 caller=10040432 known=1 entry_only=0"));
-    CHECK(strstr(diagnostic_log,"before16=10203040:11223344:000001ef:00750000"));
+    CHECK(!strstr(diagnostic_log,"10203040")&&!strstr(diagnostic_log,"11223344"));
+    CHECK(strstr(diagnostic_log,"units=01ef tail=0000 base_offset=0000 block_type=75 block_flags=00"));
     CHECK(strstr(diagnostic_log,"heap_flags=00001002 force_flags=00000000 process_heap=6fe50000 nt_global_flag=00000070"));
     CHECK(strstr(diagnostic_log,"match_addr=00400600 match_word=6f8756d0"));
     CHECK(strstr(diagnostic_log,"match_addr=00400318 match_word=6fe50000"));
@@ -890,11 +897,112 @@ static void heap_metadata(void){
     heap_trap(p,"HeapAlloc",0,heap,ptr,0,0,peb,0);
     unsigned last=(s->trace_ring->heap_next+TRACE_HEAP_RESULTS-1)%TRACE_HEAP_RESULTS;
     CHECK(!s->trace_ring->heaps[last].match.ptr&&(s->trace_ring->heaps[last].r.value[5]&HEAP_HISTORY_WRAPPED));
+    /* The eight-byte header is sufficient even with p-16 on a guard page. */
+    CHECK(!ua_write(p->memory,0x601000,words+2,8));
+    heap_trap(p,"HeapFree",1,heap,0x601008,0,0,peb,0);
+    observed=&s->trace_ring->heaps[(last+1)%TRACE_HEAP_RESULTS].r;
+    CHECK((observed->value[5]&HEAP_PREFIX)&&observed->value[16]==0x1ef&&observed->value[17]==0x750000);
+    CHECK(ua_find(p->memory,0x600000)->w32_protect&W32_PAGE_GUARD);
+    /* Two adjacent Win32 0xf70 allocations. Exercise both mutation paths
+     * with the final eight bytes of the first block set to sentinels. */
+    const uint32_t first=0x601008, second=first+0xf78;
+    CHECK(!ua_write(p->memory,second-16,words,sizeof(words)));
+    heap_trap(p,"HeapAlloc",0,heap,0xf70,0,first,peb,0);
+    heap_trap(p,"HeapAlloc",0,heap,0xf70,0,second,peb,0);
+    heap_trap(p,"HeapReAlloc",1,heap,second,0x2000,0,peb,0);
+    heap_trap(p,"HeapFree",1,heap,second,0,0,peb,0);
+    for(unsigned i=1;i<=2;i++){
+        observed=&s->trace_ring->heaps[(s->trace_ring->heap_next+TRACE_HEAP_RESULTS-i)%TRACE_HEAP_RESULTS].r;
+        CHECK(!observed->value[14]&&!observed->value[15]&&observed->value[16]==0x1ef&&observed->value[17]==0x750000);
+    }
     trace_flush(p,s,"exit");
+    CHECK(!strstr(diagnostic_log,"10203040")&&!strstr(diagnostic_log,"11223344"));
     unsigned count=s->trace_count;
     heap_trap(p,"HeapAlloc",0,heap,16,0,ptr,peb,0);CHECK(s->trace_count==count);
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS heap pre-mutation snapshots, private heap, traps, bounds, history and matched words");
+}
+static void heap_origin_test(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace begin={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&begin);
+    struct w32_diagnostic_state *s=p->w32->diagnostics;
+    const uint32_t base=0x10000000,pc=base+0x1040,heap=0x400200,ptr=0x400600;
+    uint32_t sp=t->stack_base+t->stack_bytes-256,bp=sp+32;
+    /* A real kernel image view, with a synthetic load, argument setup and call.
+     * The next page is executable too, but its PE section contains data. */
+    make_pe(pe_data,false);put32(pe_data+0x98+28,base);put16(pe_data+0x86,2);
+    uint8_t *section=pe_data+0x98+224+40;
+    put32(section+8,4096);put32(section+12,0x2000);put32(section+16,512);
+    put32(section+20,1024);put32(section+36,0x60000040);
+    memset(pe_data+512,0x90,64);memset(pe_data+1024,0xab,64);
+    const uint8_t instructions[]={0x8b,0x4e,0xf8,0x51,0x6a,0,0x52,0xff,0x15,0x10,0x20,0x00,0x10};
+    memcpy(pe_data+512+64-sizeof(instructions),instructions,sizeof(instructions));
+    struct ciuki_file file={pe_data,sizeof(pe_data),pe_read,0};struct w32_image im;
+    CHECK(!w32_pe_validate(&file,&im)&&!w32_image_map(p,&file,&im,false));
+    uint8_t byte;
+    CHECK(!ua_read(p->memory,&byte,base,1)&&!ua_read(p->memory,&byte,pc-1,1));
+    CHECK(!ua_read(p->memory,&byte,pc+4095,1));
+    uint32_t frames[]={bp+16,pc+32,0xc0ffee11,0xc0ffee22,bp+16,pc+64};
+    CHECK(!ua_write(p->memory,bp,frames,sizeof(frames)));
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_ENTER,.id=57,.module="kernel32.dll",.symbol="HeapAlloc",
+        .value={heap,0,0x6f8756d0,0,7,3,4,0,0,71,pc,0x70001234,1,1,1,2,5,6,bp,sp,0x246,1}};
+    r.value[21]=0;heap_submit(p,&r,-EINVAL);r.value[21]=1;
+    r.value[4]=3;heap_submit(p,&r,-EINVAL);r.value[4]=7;
+    r.value[2]=32;heap_submit(p,&r,-EINVAL);r.value[2]=0x6f8756d0;
+    heap_submit(p,&r,0);
+    /* Change both sources before emitting the frozen record. */
+    memset(frames,0,sizeof(frames));CHECK(!ua_write(p->memory,bp,frames,sizeof(frames)));
+    CHECK(!ua_write(p->memory,pc-4,frames,4));
+    trace_checkpoint(p,s,"unload");
+    char expected[180];
+    snprintf(expected,sizeof(expected),"regs=00000001:00000002:00000003:00000004:00000005:00000006:%08x:%08x:00000246",bp,sp);
+    CHECK(strstr(diagnostic_log,expected)&&!strstr(diagnostic_log,"c0ffee"));
+    CHECK(strstr(diagnostic_log,"caller=10001040 target=70001234")&&strstr(diagnostic_log,"event=enter id=57"));
+    CHECK(strstr(diagnostic_log,"depth=2 returns=10001060:10001080:00000000:00000000"));
+    CHECK(strstr(diagnostic_log,"code_start=10001000 code_bytes=64 code_hex=90909090:"));
+    CHECK(strstr(diagnostic_log,"9090908b:4ef8516a:0052ff15:10200010"));
+    /* Only the newest same-heap unreleased base qualifies below the threshold. */
+    heap_trap(p,"HeapAlloc",0,heap,0x40,0,ptr,0,0);unsigned origin=s->trace_count;
+    trace_checkpoint(p,s,"unload");
+    r.value[2]=ptr;r.value[0]=heap+16;heap_submit(p,&r,0);
+    r.value[0]=heap;r.value[2]=ptr+8;heap_submit(p,&r,0);
+    trace_checkpoint(p,s,"unload");CHECK(!strstr(diagnostic_log,"code_hex="));
+    r.value[2]=ptr;r.value[10]=base+0x1004;heap_submit(p,&r,0);
+    trace_checkpoint(p,s,"unload");snprintf(expected,sizeof(expected),"live_seq=%u ",origin);
+    CHECK(strstr(diagnostic_log,expected)&&strstr(diagnostic_log,"code_start=10001000 code_bytes=4 code_hex=90909090:00000000"));
+    heap_trap(p,"HeapFree",0,heap,ptr,0,1,0,0);heap_submit(p,&r,0);
+    trace_checkpoint(p,s,"unload");CHECK(!strstr(diagnostic_log,"code_hex="));
+    /* Non-code image sections, private RWX pages, invalid stack links and
+     * out-of-range addresses never supply bytes or unverified stack words. */
+    r.value[2]=0x6f8756d0;
+    const uint32_t pcs[]={pc+4096,0x400380,0,0xfffffffc,base+32};
+    memset(frames,0xab,sizeof(frames));CHECK(!ua_write(p->memory,0x400370,frames,sizeof(frames)));
+    frames[1]=0x400380;CHECK(!ua_write(p->memory,bp,frames,sizeof(frames)));
+    for(unsigned i=0;i<sizeof(pcs)/sizeof(*pcs);i++){
+        r.value[10]=pcs[i];heap_submit(p,&r,0);trace_checkpoint(p,s,"unload");
+        CHECK(strstr(diagnostic_log,"depth=0 returns=00000000:")&&strstr(diagnostic_log,"code_bytes=0 code_hex=00000000:"));
+        CHECK(!strstr(diagnostic_log,"abababab"));
+    }
+    r.value[10]=pc;r.value[18]=bp+1;
+    struct ciuki_w32_vm guard=request(base+0x1000,PAGE_SIZE,0,W32_PAGE_EXECUTE_READ|W32_PAGE_GUARD);
+    CHECK(!w32_vm_protect(p->memory,&guard));
+    heap_submit(p,&r,0);trace_checkpoint(p,s,"unload");
+    CHECK(strstr(diagnostic_log,"code_bytes=0 ")&&(ua_find(p->memory,pc)->w32_protect&W32_PAGE_GUARD));
+    guard=request(base+0x1000,PAGE_SIZE,0,W32_PAGE_EXECUTE_READ);
+    CHECK(!w32_vm_protect(p->memory,&guard));
+    uint32_t chain[10];
+    for(unsigned i=0;i<5;i++){chain[2*i]=bp+8*(i+1);chain[2*i+1]=pc+i*4;}
+    CHECK(!ua_write(p->memory,bp,chain,sizeof(chain)));
+    r.value[18]=bp;heap_submit(p,&r,0);trace_checkpoint(p,s,"unload");
+    CHECK(strstr(diagnostic_log,"depth=4 returns=10001040:10001044:10001048:1000104c "));
+    r.value[18]=bp+1;
+    for(unsigned i=0;i<TRACE_HEAP_RESULTS+3;i++)heap_submit(p,&r,0);
+    trace_dump(p,s,s->trace_ring,"test-budget",3);
+    CHECK(strstr(diagnostic_log,"heap_records=2 heap_dropped=65")&&strstr(diagnostic_log,"depth=0 "));
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS resident HeapAlloc origin, scoped registers, bounded stack, executable PE bytes and losses");
 }
 static void gtasd_module_lookup(void){
     struct process *p;struct proc_thread *t=new_win32(&p);CHECK(!w32_process_init(p));
@@ -1014,6 +1122,7 @@ int main(int argc,char **argv){
     if(argc==2&&!strcmp(argv[1],"gtasd-modules")){gtasd_module_lookup();return 0;}
     if(argc==2&&!strcmp(argv[1],"resident-latency")){resident_latency();return 0;}
     if(argc==2&&!strcmp(argv[1],"heap-metadata")){heap_metadata();return 0;}
+    if(argc==2&&!strcmp(argv[1],"heap-origin")){heap_origin_test();return 0;}
     if(argc==2&&!strcmp(argv[1],"resident-heap")){resident_heap();return 0;}
     if(argc==2&&!strcmp(argv[1],"r28")){r28_control_history();return 0;}
     if(argc==2&&!strcmp(argv[1],"r27")){r27_device_history();return 0;}
@@ -1026,7 +1135,7 @@ int main(int argc,char **argv){
         if(!strcmp(argv[1],"cd-records"))cd_ioctl_numeric_records();
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
-        heap_metadata();resident_latency();resident_heap();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        heap_metadata();heap_origin_test();resident_latency();resident_heap();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
