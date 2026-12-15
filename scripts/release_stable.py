@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -58,6 +59,10 @@ VSSD = "http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_VirtualSystemSetti
 DISK_FORMAT = "http://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized"
 PRIVATE_ROOTS = ("legacy/local", "third_party/mswin98rskt", "third_party/drivers")
 MAX_AUDIT_DEPTH = 6
+MAX_LZMA_INPUT = 64 * 1024 * 1024
+MAX_LZMA_OUTPUT = 256 * 1024 * 1024
+MAX_LZMA_MEMORY = 64 * 1024 * 1024
+MAX_LZMA_SECONDS = 5
 # Suffix aliases share the formats actually opened by the recursive reader.
 TAR_FORMATS = {"tar": (".tar",), "gz": (".tar.gz", ".tgz"),
                "bz2": (".tar.bz2", ".tbz", ".tbz2"), "xz": (".tar.xz", ".txz")}
@@ -140,6 +145,37 @@ class KeyBody:
             raise ValueError("invalid MPI bit count")
         return (bits >> 8) + (bits & 255) + sum(data)
 
+    def public_fields(self):
+        version = self.number()
+        if version not in (4, 6):
+            raise ValueError("unsupported key version")
+        self.take(4)
+        algorithm = self.number()
+        public_size = self.number(4) if version == 6 else None
+        start = self.stream.tell()
+        mpi_counts = {1: (2, 4), 2: (2, 4), 3: (2, 4), 16: (3, 1), 17: (4, 1)}
+        native_sizes = {25: 32, 26: 56, 27: 32, 28: 57}
+        if algorithm in mpi_counts:
+            for _ in range(mpi_counts[algorithm][0]):
+                self.mpi()
+        elif algorithm in (18, 19, 22):
+            oid_length = self.number()
+            if oid_length in (0, 255):
+                raise ValueError("invalid key OID")
+            self.take(oid_length)
+            self.mpi()
+            if algorithm == 18:
+                if (self.take(2) != b"\x03\x01" or self.number() not in (8, 9, 10)
+                        or self.number() not in (7, 8, 9)):
+                    raise ValueError("invalid key KDF")
+        elif algorithm in native_sizes:
+            self.take(native_sizes[algorithm])
+        else:
+            raise ValueError("unsupported key algorithm")
+        if public_size is not None and self.stream.tell() - start != public_size:
+            raise ValueError("invalid public-key size")
+        return version, algorithm, mpi_counts, native_sizes
+
 
 def secret_key_body(stream, length) -> bool:
     """Recognize key structure, not cryptographic validity (9580 5.5.2/3/5).
@@ -150,35 +186,7 @@ def secret_key_body(stream, length) -> bool:
     """
     body = KeyBody(stream, length)
     try:
-        version = body.number()
-        if version not in (4, 6):
-            return False
-        body.take(4)
-        algorithm = body.number()
-        public_size = body.number(4) if version == 6 else None
-        start = stream.tell()
-        mpi_counts = {1: (2, 4), 2: (2, 4), 3: (2, 4), 16: (3, 1), 17: (4, 1)}
-        native_sizes = {25: 32, 26: 56, 27: 32, 28: 57}
-        if algorithm in mpi_counts:
-            for _ in range(mpi_counts[algorithm][0]):
-                body.mpi()
-        elif algorithm in (18, 19, 22):
-            oid_length = body.number()
-            if oid_length in (0, 255):
-                return False
-            body.take(oid_length)
-            body.mpi()
-            if algorithm == 18:
-                if body.take(2) != b"\x03\x01":
-                    return False
-                if body.number() not in (8, 9, 10) or body.number() not in (7, 8, 9):
-                    return False
-        elif algorithm in native_sizes:
-            body.take(native_sizes[algorithm])
-        else:
-            return False  # Reserved, unassigned and experimental IDs aren't evidence.
-        if public_size is not None and stream.tell() - start != public_size:
-            return False
+        version, algorithm, mpi_counts, native_sizes = body.public_fields()
         usage = body.number()
         if usage == 0:
             if algorithm in native_sizes:
@@ -237,40 +245,51 @@ def binary_secret_key(stream) -> bool:
     """
     end = stream.seek(0, os.SEEK_END)
     stream.seek(0)
-    first_packet = True
+    first_packet, recognized = True, False
+
+    def malformed():
+        # A tag-like raster prefix is not evidence. Once real public-key
+        # fields (or a marker) identify the stream, broken framing refuses it.
+        require(not recognized, "malformed OpenPGP packet stream")
+        return False
+
     while stream.tell() < end:
         header = stream.read(1)[0]
         if not header & 0x80:
-            return False
+            return malformed()
         modern = bool(header & 0x40)
         tag = header & 0x3f if modern else (header >> 2) & 0x0f
-        # A transferable key starts with a key packet (optionally a marker).
-        # Do not mistake unrelated binary file headers for a packet stream.
-        if first_packet and tag not in (5, 6, 7, 10, 14):
+        # A transferable key starts with a key/marker, possibly preceded by
+        # ignorable extensions. Unrelated binary prefixes remain ordinary data
+        # until actual public-key fields establish a key stream.
+        if first_packet and tag < 40 and tag not in (5, 6, 7, 10, 14):
             return False
-        if tag not in (2, 5, 6, 7, 10, 12, 13, 14, 17, 21):
+        if tag < 40 and tag not in (2, 5, 6, 7, 10, 12, 13, 14, 17, 21):
+            require(not recognized, "unknown critical OpenPGP packet")
             return False
+        # RFC 9580 4.3: unknown non-critical types 40..63 are skipped using
+        # their lengths. Legacy headers only encode critical types 0..15.
         first_packet = False
         while True:
             partial = False
             if modern:
                 first = stream.read(1)
                 if not first:
-                    return False
+                    return malformed()
                 first = first[0]
                 if first < 192:
                     length = first
                 elif first < 224:
                     extra = stream.read(1)
                     if not extra:
-                        return False
+                        return malformed()
                     length = ((first - 192) << 8) + extra[0] + 192
                 elif first < 255:
                     length, partial = 1 << (first & 0x1f), True
                 else:
                     extra = stream.read(4)
                     if len(extra) != 4:
-                        return False
+                        return malformed()
                     length = int.from_bytes(extra, "big")
             else:
                 kind = header & 3
@@ -279,11 +298,22 @@ def binary_secret_key(stream) -> bool:
                 else:
                     extra = stream.read(1 << kind)
                     if len(extra) != 1 << kind:
-                        return False
+                        return malformed()
                     length = int.from_bytes(extra, "big")
             if length > end - stream.tell():
-                return False
+                return malformed()
             packet_end = stream.tell() + length
+            body_start = stream.tell()
+            if not recognized and not partial:
+                try:
+                    if tag in (5, 6, 7, 14):
+                        KeyBody(stream, length).public_fields()
+                        recognized = True
+                    elif tag == 10:
+                        recognized = length == 3 and stream.read(3) == b"PGP"
+                except ValueError:
+                    pass
+                stream.seek(body_start)
             if tag in (5, 7):
                 # RFC 9580 forbids partial lengths for key packets.
                 if not partial and secret_key_body(stream, length):
@@ -323,7 +353,15 @@ def blank(path: Path) -> bool:
 
 def readable_tar(path: Path) -> bool:
     try:
-        return tarfile.is_tarfile(path)
+        # Do not let tarfile's FORMAT_AUTO LZMA probe allocate an unbounded
+        # dictionary before our explicit, limited FORMAT_ALONE decoder runs.
+        with path.open("rb") as source:
+            magic = source.read(6)
+        mode = next((mode for signature, mode in ((b"\x1f\x8b", "r:gz"), (b"BZh", "r:bz2"),
+                                                  (b"\xfd7zXZ\0", "r:xz"))
+                     if magic.startswith(signature)), "r:")
+        with tarfile.open(path, mode):
+            return True
     except (tarfile.TarError, OSError, EOFError, lzma.LZMAError):
         # A truncated compression header can escape tarfile's ReadError
         # handler. The content guard below still refuses the damaged stream.
@@ -331,24 +369,98 @@ def readable_tar(path: Path) -> bool:
 
 
 def lzma_alone_header(data: bytes) -> bool:
-    """Match liblzma's FORMAT_AUTO header checks; .lzma has no fixed magic.
+    """A possible FORMAT_ALONE header, requiring a bounded decode to identify.
 
-    Validate all 13 bytes: lc/lp/pb, dictionary size, and uncompressed size,
-    plus the required zero initialization byte of the range coder.
-    These are the same false-positive filters as alone_decoder's picky mode;
-    never infer compression from a suffix or a properties byte alone.
+    Dictionary and output sizes are arbitrary unsigned fields, not magic.
+    FORMAT_AUTO's picky checks exclude streams FORMAT_ALONE can decode.
     """
     if len(data) < 14 or data[13] != 0 or data[0] >= 225:
         return False
     lc, lp = data[0] % 9, (data[0] // 9) % 5
-    if lc + lp > 4:
-        return False
+    return lc + lp <= 4
+
+
+def lzma_alone_hint(data: bytes) -> bool:
+    """Retain earlier refusals of damaged, auto-identifiable containers.
+
+    This hint is never used to exclude a stream from FORMAT_ALONE decoding.
+    """
     dictionary = int.from_bytes(data[1:5], "little")
-    # 0 and UINT32_MAX are also accepted by liblzma's auto decoder.
     valid_dictionary = dictionary in (0, 1, 0xffffffff) or any(
         dictionary == n << shift for n in (2, 3) for shift in range(31))
     size = int.from_bytes(data[5:13], "little")
     return valid_dictionary and (size == 0xffffffffffffffff or size < 1 << 38)
+
+
+@contextmanager
+def open_lzma_alone(path: Path, scratch: Path):
+    """Identify and decode .lzma with bounded memory, input, output and time.
+
+    Spool into scratch, never RAM; only a complete decode identifies a new
+    stream. Invalid non-magic data is not an archive, but truncation, resource
+    limits and errors in already identified containers fail closed. Yield
+    None for opaque data, or the decoded file for the normal recursive audit.
+    """
+    with path.open("rb") as source, tempfile.TemporaryFile(dir=scratch) as dest:
+        header = source.read(14)
+        source.seek(0)
+        # A non-magic binary header can declare a multi-GiB dictionary. Probe
+        # it with a smaller window before calling it an archive. Before that
+        # window fills, every possible valid back-reference still fits, so an
+        # early data error proves it is invalid even with the declared window.
+        # A successful or inconclusive oversized probe refuses the memory
+        # limit; it never supplies rewritten content to the recursive audit.
+        window = max(4096, MAX_LZMA_MEMORY - 1024 * 1024)
+        oversized = int.from_bytes(header[1:5], "little") > window
+        decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=MAX_LZMA_MEMORY)
+        start, consumed, produced = time.monotonic(), 0, 0
+        try:
+            while not decoder.eof:
+                require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
+                block = source.read(min(32768, MAX_LZMA_INPUT - consumed + 1)) if decoder.needs_input else b""
+                if oversized and not consumed:
+                    block = block[:1] + window.to_bytes(4, "little") + block[5:]
+                consumed += len(block)
+                require(consumed <= MAX_LZMA_INPUT, "LZMA archive input limit exceeded")
+                if decoder.needs_input and not block:
+                    size = int.from_bytes(header[5:13], "little")
+                    if (not produced and consumed < 18 and not lzma_alone_hint(header)
+                            and MAX_LZMA_OUTPUT < size < 0xffffffffffffffff):
+                        # Short binary headers (notably ICO) can satisfy the
+                        # properties byte but cannot initialize a range coder.
+                        # There is no decoded content or identifying size hint.
+                        yield None
+                        return
+                    raise EOFError("truncated LZMA archive")
+                # Bound each native decoder call as well as cumulative work.
+                decoded = decoder.decompress(block, max_length=min(32768, MAX_LZMA_OUTPUT - produced + 1))
+                produced += len(decoded)
+                require(produced <= MAX_LZMA_OUTPUT, "LZMA archive output limit exceeded")
+                require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
+                dest.write(decoded)
+        except lzma.LZMAError as error:
+            # Python exposes liblzma's memory-limit status only as text.
+            require("Memory usage limit" not in str(error), "LZMA archive memory limit exceeded")
+            if lzma_alone_hint(header) or (oversized and produced + 32768 >= window):
+                raise
+            yield None
+            return
+        if decoder.unused_data or source.read(1):
+            if not produced and header[5:13] == b"\0" * 8:
+                # With a declared size of zero, liblzma can report EOF after
+                # the header alone. Zero-filled boot images match that header
+                # without containing a compressed stream; let the FAT guard
+                # inspect them instead of treating them as empty containers.
+                yield None
+                return
+            if lzma_alone_hint(header):
+                raise lzma.LZMAError("trailing bytes in LZMA archive")
+            # AppleDouble stubs can decode as tiny noncanonical streams plus
+            # unrelated trailing bytes. Still audit the decoded prefix: a
+            # secret-bearing stream must not pass just by appending garbage.
+        require(not oversized, "LZMA archive memory limit exceeded")
+        dest.seek(0)
+        yield dest
 
 
 def validate_zip_names(path: Path, archive: zipfile.ZipFile, *, source_member: bool) -> None:
@@ -644,13 +756,16 @@ class PayloadAudit:
                     f"unsupported archive: {inner[:-1]}")
             compression = next((row for row in COMPRESSED_FORMATS if magic.startswith(row[0])), None)
             if compression is None and lzma_alone_header(magic):
-                compression = (b"", lzma.open, ".lzma")
+                compression = (b"", lambda path, mode: open_lzma_alone(path, scratch), ".lzma")
+            handled = False
             if compression:
                 _, opener, suffix = compression
                 child = name[:-len(suffix)] if name.lower().endswith(suffix) else name + ".unpacked"
                 try:
                     with opener(path, "rb") as source:
-                        self.member(source, child, scratch, depth + 1, scan, inner, sha)
+                        if source is not None:
+                            handled = True
+                            self.member(source, child, scratch, depth + 1, scan, inner, sha)
                 except (OSError, EOFError, lzma.LZMAError) as error:
                     # Public upstream fuzz inputs may intentionally look like
                     # broken gzip streams. Only the exact reviewed source member
@@ -663,10 +778,12 @@ class PayloadAudit:
                     if row is None:
                         raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
                     self.allowlist_hits.append(dict(row, path=where + name))
-            elif magic.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")) or magic[257:262] == b"ustar":
-                raise Refusal(f"unsupported or unreadable archive: {inner[:-1]}")
-            elif fat_volume(path) is not None:
-                self.fat(path, scratch, depth=depth + 1, scan=scan, where=inner)
+                    handled = True
+            if not handled:
+                if magic.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")) or magic[257:262] == b"ustar":
+                    raise Refusal(f"unsupported or unreadable archive: {inner[:-1]}")
+                if fat_volume(path) is not None:
+                    self.fat(path, scratch, depth=depth + 1, scan=scan, where=inner)
 
     def member(self, source, name: str, scratch: Path, depth: int,
                scan: bool = True, where: str = "", container_sha: str | None = None, *,

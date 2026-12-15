@@ -208,6 +208,15 @@ GnuPG documents the binary fixture operation in
 Tests generate a disposable key when GnuPG and its agent socket are available;
 synthetic old/new packet fixtures always run. Private-key directories
 themselves, including empty `private-keys-v1.d` directories, are refused too.
+Unknown non-critical packets (types 40–63) are skipped at their declared
+boundaries, including partial body lengths, so extensions cannot conceal a
+later secret subkey. Unknown critical packets and malformed lengths in an
+identified key stream are refused, following
+[RFC 9580 section 4.3](https://www.rfc-editor.org/rfc/rfc9580.html#section-4.3).
+Legacy headers can encode only critical types 0–15; tests cover both key
+header formats around modern non-critical extensions. Public-key fields or
+a valid marker identify the stream before malformed framing becomes a
+refusal; a raster prefix resembling a key tag is still insufficient.
 
 Source-content exceptions are confined to the reviewed public test-fixture
 allowlist, `config/release-public-test-keys.json`. Upstream rows pin the immediate
@@ -296,14 +305,30 @@ including renamed containers. This preserves existing public compressed
 GeoJSON and patch inputs while checking their contents with the same guards.
 
 Legacy LZMA-alone streams also recurse, regardless of filename. They have no
-fixed magic string: their full 13-byte properties/dictionary/uncompressed-size
-header and mandatory zero range-coder initialization byte identify them,
-using the same header acceptance checks as liblzma's auto decoder. Identified
-but damaged streams are refused. This follows the upstream
+fixed magic string. Plausible properties and the mandatory zero range-coder
+initialization byte trigger an explicit `FORMAT_ALONE` decode, with arbitrary
+dictionary sizes, including values excluded by auto-detection heuristics.
+The probe spools decoded bytes into the audit scratch directory, with limits
+of 64 MiB input, 256 MiB output, 64 MiB decoder memory and five seconds;
+32 KiB input/output chunks bound each native decoder call. Tar detection
+uses explicit compression formats so its auto decoder cannot allocate an
+unlimited LZMA dictionary before this probe. Oversized dictionaries are
+probed with a 63 MiB window: an early data error before any possible reference
+can exceed that window proves invalid data; a valid or inconclusive oversized
+stream refuses the memory budget. Rewritten probe bytes never enter the
+recursive audit. Limits and identified truncation refuse the archive.
+Decoded content is recursively audited, including noncanonical streams with
+trailing bytes, so appending garbage cannot hide a compressed key. Empty
+zero-size header matches fall through to the FAT checks instead of concealing
+a zero-filled boot image. Invalid non-magic data with no identifying header
+hint remains ordinary data; previous damaged-container refusals and all
+approved exact-match exceptions remain in force. Short opaque headers unable
+to initialize a range coder are insufficient evidence of compression.
+This follows the upstream
 [LZMA-alone format](https://raw.githubusercontent.com/tukaani-project/xz/master/doc/lzma-file-format.txt),
-[auto-detection checks](https://raw.githubusercontent.com/tukaani-project/xz/master/src/liblzma/common/alone_decoder.c),
+[distinction between picky auto-detection and explicit decoding](https://raw.githubusercontent.com/tukaani-project/xz/master/src/liblzma/common/alone_decoder.c),
 [range-coder initialization](https://raw.githubusercontent.com/ip7z/7zip/main/C/LzmaDec.c)
-and Python's [FORMAT_AUTO support](https://docs.python.org/3/library/lzma.html).
+and Python's [bounded incremental decoder](https://docs.python.org/3/library/lzma.html#lzma.LZMADecompressor).
 ARJ (`60 ea`), lzip (`LZIP`) and Unix compress (`1f 9d`) signatures join
 the unsupported-format refusals. Their signatures are recorded in the upstream
 [file magic database](https://raw.githubusercontent.com/file/file/master/magic/Magdir/archive)

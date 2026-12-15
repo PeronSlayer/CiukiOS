@@ -140,6 +140,11 @@ class ReleaseDetectorRound9Tests(unittest.TestCase):
             self.assertIn(7, [tag for tag, _ in records])
             for framing in ("old", "new"):
                 self.assert_wrapped_secret_refused(b"".join(packet(t, b, framing) for t, b in records))
+                # Round 11: unknown non-critical extensions must not stop the
+                # walker between this real GNU dummy and the secret subkey.
+                extended = records[:1] + [(60, b"public extension")] + records[1:]
+                self.assert_wrapped_secret_refused(b"".join(
+                    packet(t, b, "new" if t == 60 else framing) for t, b in extended))
             self.audit(gpg("--export", fingerprint))
         finally:
             subprocess.run(["gpgconf", "--homedir", str(home), "--kill", "gpg-agent"],
