@@ -177,6 +177,53 @@ class KeyBody:
         return version, algorithm, mpi_counts, native_sizes
 
 
+class PartialKeyStream:
+    """Read only public fields across forbidden partial framing to identify it.
+
+    KeyBody requests at most four 65535-bit MPIs (under 33 KiB in total),
+    never a packet-sized allocation. This is only for distinguishing opaque
+    binary data from a first key packet; an identified partial key refuses.
+    """
+
+    def __init__(self, stream, length):
+        self.stream, self.remaining, self.partial, self.position = stream, length, True, 0
+
+    def tell(self):
+        return self.position
+
+    def read(self, length):
+        result = bytearray()
+        while length:
+            if not self.remaining:
+                if not self.partial:
+                    break
+                first = self.stream.read(1)
+                if not first:
+                    break
+                first = first[0]
+                self.partial = 224 <= first < 255
+                if first < 192:
+                    self.remaining = first
+                elif first < 224 or first == 255:
+                    width = 1 if first < 224 else 4
+                    extra = self.stream.read(width)
+                    if len(extra) != width:
+                        break
+                    self.remaining = (((first - 192) << 8) + extra[0] + 192
+                                      if width == 1 else int.from_bytes(extra, "big"))
+                else:
+                    self.remaining = 1 << (first & 0x1f)
+                continue
+            data = self.stream.read(min(length, self.remaining))
+            if not data:
+                break
+            result.extend(data)
+            length -= len(data)
+            self.remaining -= len(data)
+            self.position += len(data)
+        return bytes(result)
+
+
 def secret_key_body(stream, length) -> bool:
     """Recognize key structure, not cryptographic validity (9580 5.5.2/3/5).
 
@@ -300,6 +347,19 @@ def binary_secret_key(stream) -> bool:
                     if len(extra) != 1 << kind:
                         return malformed()
                     length = int.from_bytes(extra, "big")
+            if partial and tag in (5, 6, 7, 14):
+                # Preserve the raster/opaque-data rule: tag bits alone are
+                # insufficient, but even a first partial key is identifiable
+                # from its public fields. Never skip its chunks once known.
+                body_start = stream.tell()
+                if not recognized:
+                    try:
+                        KeyBody(PartialKeyStream(stream, length), end - body_start).public_fields()
+                        recognized = True
+                    except ValueError:
+                        pass
+                    stream.seek(body_start)
+                require(not recognized, "forbidden partial-length OpenPGP key packet")
             if length > end - stream.tell():
                 return malformed()
             packet_end = stream.tell() + length
@@ -315,8 +375,7 @@ def binary_secret_key(stream) -> bool:
                     pass
                 stream.seek(body_start)
             if tag in (5, 7):
-                # RFC 9580 forbids partial lengths for key packets.
-                if not partial and secret_key_body(stream, length):
+                if secret_key_body(stream, length):
                     return True
                 # GNU dummy/card stubs contain no secret MPIs, but subsequent
                 # packets can. Resume at the framed boundary, not wherever the
@@ -399,11 +458,12 @@ def open_lzma_alone(path: Path, scratch: Path):
     Spool into scratch, never RAM; only a complete decode identifies a new
     stream. Invalid non-magic data is not an archive, but truncation, resource
     limits and errors in already identified containers fail closed. Yield
-    None for opaque data, or the decoded file for the normal recursive audit.
+    None for opaque data, or (decoded file, stream-end offsets). Offsets are
+    spooled too, so many empty streams cannot grow an in-memory index. Audit
+    both the combined logical content and each stream's content separately.
     """
-    with path.open("rb") as source, tempfile.TemporaryFile(dir=scratch) as dest:
-        header = source.read(14)
-        source.seek(0)
+    with path.open("rb") as source, tempfile.TemporaryFile(dir=scratch) as dest, \
+            tempfile.TemporaryFile(dir=scratch) as ends:
         # A non-magic binary header can declare a multi-GiB dictionary. Probe
         # it with a smaller window before calling it an archive. Before that
         # window fills, every possible valid back-reference still fits, so an
@@ -411,56 +471,72 @@ def open_lzma_alone(path: Path, scratch: Path):
         # A successful or inconclusive oversized probe refuses the memory
         # limit; it never supplies rewritten content to the recursive audit.
         window = max(4096, MAX_LZMA_MEMORY - 1024 * 1024)
-        oversized = int.from_bytes(header[1:5], "little") > window
-        decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=MAX_LZMA_MEMORY)
-        start, consumed, produced = time.monotonic(), 0, 0
-        try:
-            while not decoder.eof:
-                require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
-                block = source.read(min(32768, MAX_LZMA_INPUT - consumed + 1)) if decoder.needs_input else b""
-                if oversized and not consumed:
-                    block = block[:1] + window.to_bytes(4, "little") + block[5:]
-                consumed += len(block)
+        start, consumed, produced, completed = time.monotonic(), 0, 0, 0
+        pending = b""
+        while True:
+            require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
+            # unused_data belongs to the next stream. Reuse it instead of
+            # rereading overlapping chunks or counting those bytes twice.
+            if len(pending) < 14:
+                extra = source.read(min(14 - len(pending), MAX_LZMA_INPUT - consumed + 1))
+                consumed += len(extra)
                 require(consumed <= MAX_LZMA_INPUT, "LZMA archive input limit exceeded")
-                if decoder.needs_input and not block:
-                    size = int.from_bytes(header[5:13], "little")
-                    if (not produced and consumed < 18 and not lzma_alone_hint(header)
-                            and MAX_LZMA_OUTPUT < size < 0xffffffffffffffff):
-                        # Short binary headers (notably ICO) can satisfy the
-                        # properties byte but cannot initialize a range coder.
-                        # There is no decoded content or identifying size hint.
-                        yield None
-                        return
-                    raise EOFError("truncated LZMA archive")
-                # Bound each native decoder call as well as cumulative work.
-                decoded = decoder.decompress(block, max_length=min(32768, MAX_LZMA_OUTPUT - produced + 1))
-                produced += len(decoded)
-                require(produced <= MAX_LZMA_OUTPUT, "LZMA archive output limit exceeded")
-                require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
-                dest.write(decoded)
-        except lzma.LZMAError as error:
-            # Python exposes liblzma's memory-limit status only as text.
-            require("Memory usage limit" not in str(error), "LZMA archive memory limit exceeded")
-            if lzma_alone_hint(header) or (oversized and produced + 32768 >= window):
-                raise
-            yield None
-            return
-        if decoder.unused_data or source.read(1):
-            if not produced and header[5:13] == b"\0" * 8:
-                # With a declared size of zero, liblzma can report EOF after
-                # the header alone. Zero-filled boot images match that header
-                # without containing a compressed stream; let the FAT guard
-                # inspect them instead of treating them as empty containers.
+                pending += extra
+            if not pending:
+                break
+            header = pending[:14]
+            if completed and not lzma_alone_header(header):
+                raise lzma.LZMAError("invalid trailing LZMA stream")
+            oversized = int.from_bytes(header[1:5], "little") > window
+            decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=MAX_LZMA_MEMORY)
+            stream_input, stream_output = 0, 0
+            try:
+                while not decoder.eof:
+                    require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
+                    block = b""
+                    if decoder.needs_input:
+                        if pending:
+                            block, pending = pending, b""
+                        else:
+                            block = source.read(min(32768, MAX_LZMA_INPUT - consumed + 1))
+                            consumed += len(block)
+                            require(consumed <= MAX_LZMA_INPUT, "LZMA archive input limit exceeded")
+                    if oversized and not stream_input:
+                        block = block[:1] + window.to_bytes(4, "little") + block[5:]
+                    stream_input += len(block)
+                    if decoder.needs_input and not block:
+                        size = int.from_bytes(header[5:13], "little")
+                        if (not completed and not stream_output and stream_input < 18
+                                and not lzma_alone_hint(header)
+                                and MAX_LZMA_OUTPUT < size < 0xffffffffffffffff):
+                            # Opaque ICO headers may fit the properties byte
+                            # but cannot even initialize a range coder.
+                            yield None
+                            return
+                        raise EOFError("truncated LZMA archive")
+                    decoded = decoder.decompress(block, max_length=min(32768, MAX_LZMA_OUTPUT - produced + 1))
+                    produced += len(decoded)
+                    stream_output += len(decoded)
+                    require(produced <= MAX_LZMA_OUTPUT, "LZMA archive output limit exceeded")
+                    require(time.monotonic() - start < MAX_LZMA_SECONDS, "LZMA archive time limit exceeded")
+                    dest.write(decoded)
+            except lzma.LZMAError as error:
+                # Only an unrecognized first probe may fall back to opaque
+                # data. After EOF identifies a stream, every trailing byte
+                # must belong to another complete stream, including empty ones.
+                require("Memory usage limit" not in str(error), "LZMA archive memory limit exceeded")
+                if completed or lzma_alone_hint(header) or (oversized and stream_output + 32768 >= window):
+                    raise
                 yield None
                 return
-            if lzma_alone_hint(header):
-                raise lzma.LZMAError("trailing bytes in LZMA archive")
-            # AppleDouble stubs can decode as tiny noncanonical streams plus
-            # unrelated trailing bytes. Still audit the decoded prefix: a
-            # secret-bearing stream must not pass just by appending garbage.
-        require(not oversized, "LZMA archive memory limit exceeded")
+            require(not oversized, "LZMA archive memory limit exceeded")
+            pending = decoder.unused_data
+            del decoder  # Release this dictionary before allocating the next.
+            completed += 1
+            ends.write(dest.tell().to_bytes(8, "big"))
         dest.seek(0)
-        yield dest
+        ends.seek(0)
+        yield dest, ends
 
 
 def validate_zip_names(path: Path, archive: zipfile.ZipFile, *, source_member: bool) -> None:
@@ -755,17 +831,18 @@ class PayloadAudit:
             require(not magic.startswith(UNSUPPORTED_ARCHIVE_MAGIC),
                     f"unsupported archive: {inner[:-1]}")
             compression = next((row for row in COMPRESSED_FORMATS if magic.startswith(row[0])), None)
-            if compression is None and lzma_alone_header(magic):
-                compression = (b"", lambda path, mode: open_lzma_alone(path, scratch), ".lzma")
+            alone = compression is None and lzma_alone_header(magic)
             handled = False
-            if compression:
-                _, opener, suffix = compression
+            if compression or alone:
+                _, opener, suffix = compression if compression else (b"", None, ".lzma")
                 child = name[:-len(suffix)] if name.lower().endswith(suffix) else name + ".unpacked"
                 try:
-                    with opener(path, "rb") as source:
-                        if source is not None:
-                            handled = True
+                    if alone:
+                        handled = self.lzma_members(path, child, scratch, depth + 1, scan, inner, sha)
+                    else:
+                        with opener(path, "rb") as source:
                             self.member(source, child, scratch, depth + 1, scan, inner, sha)
+                        handled = True
                 except (OSError, EOFError, lzma.LZMAError) as error:
                     # Public upstream fuzz inputs may intentionally look like
                     # broken gzip streams. Only the exact reviewed source member
@@ -785,13 +862,42 @@ class PayloadAudit:
                 if fat_volume(path) is not None:
                     self.fat(path, scratch, depth=depth + 1, scan=scan, where=inner)
 
+    def lzma_members(self, path: Path, name: str, scratch: Path, depth: int,
+                     scan: bool, where: str, container_sha: str) -> bool:
+        with open_lzma_alone(path, scratch) as decoded:
+            if decoded is None:
+                return False
+            source, ends = decoded
+            # Inspect the logical output first, including keys/archives split
+            # across streams. Then inspect each independent stream so benign
+            # prefix data cannot conceal a later binary key or nested archive.
+            self.member(source, name, scratch, depth, scan, where, container_sha)
+            if ends.seek(0, os.SEEK_END) > 8:
+                ends.seek(0)
+                offset, index = 0, 0
+                for raw in iter(lambda: ends.read(8), b""):
+                    end = int.from_bytes(raw, "big")
+                    source.seek(offset)
+                    index += 1
+                    self.member(source, f"{name}.stream-{index}", scratch, depth, scan,
+                                where, container_sha, length=end - offset)
+                    offset = end
+            return True
+
     def member(self, source, name: str, scratch: Path, depth: int,
                scan: bool = True, where: str = "", container_sha: str | None = None, *,
-               repository_path: str | None = None) -> None:
+               repository_path: str | None = None, length: int | None = None) -> None:
         with tempfile.TemporaryDirectory(dir=scratch, prefix="member-") as temporary:
             path = Path(temporary) / "payload"
             with path.open("wb") as dest:
-                shutil.copyfileobj(source, dest, 1024 * 1024)
+                if length is None:
+                    shutil.copyfileobj(source, dest, 1024 * 1024)
+                else:
+                    while length:
+                        block = source.read(min(length, 1024 * 1024))
+                        require(block, "truncated decoded LZMA stream")
+                        dest.write(block)
+                        length -= len(block)
             self.file(path, name, scratch, depth, scan, where, container_sha, repository_path=repository_path)
 
     def fat(self, image: Path, scratch: Path, expected: list[dict] | None = None,

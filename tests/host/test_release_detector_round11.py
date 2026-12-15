@@ -77,7 +77,9 @@ class ReleaseDetectorRound11Tests(unittest.TestCase):
         secret = packet(7, key_body(), "new")
         for kind, wrapped in containers(secret):
             with self.subTest(inner=kind):
-                self.assert_containers_refused(self.lzma_stream(wrapped, 5000) + b"trailing data", "private key")
+                # Round 13 validates the complete concatenated stream before
+                # exposing output: invalid trailing bytes now refuse earlier.
+                self.assert_containers_refused(self.lzma_stream(wrapped, 5000) + b"trailing data", "archive")
 
     def test_oversized_dictionary_is_bounded_without_classifying_invalid_data(self):
         dictionary = release.MAX_LZMA_MEMORY + 5000

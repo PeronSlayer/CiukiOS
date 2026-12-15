@@ -98,6 +98,10 @@ def fixture(root, stage="stable"):
     image = directory / "ciukios.img"
     with image.open("wb") as stream, volume.open("rb") as source_stream:
         mbr = bytearray(512)
+        # A BIOS entry stub keeps this FAT fixture distinct from a complete
+        # empty LZMA stream header (all-zero boot code is ambiguous). Round 13
+        # deliberately refuses trailing garbage after identified LZMA streams.
+        mbr[:3] = b"\xeb\x3c\x90"
         struct.pack_into("<B3sB3sII", mbr, 446, 0x80, b"\0" * 3, 0x0C, b"\0" * 3,
                          2048, volume.stat().st_size // 512)
         mbr[510:] = b"\x55\xaa"

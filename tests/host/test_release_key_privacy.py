@@ -298,8 +298,11 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
         body = key_body()
         malformed = [bytes([tag]) for tag in (0x94, 0x95, 0x96, 0xc5, 0xc7)]
         malformed += [valid[:n] for n in range(1, len(valid))]
-        malformed += [b"\xc5\xff\xff\xff\xff\xff", b"\xc5\xc0", b"\x96\0\0",
-                      b"\xc5\xe9" + body, b"\xc5\x01\x04"]
+        malformed += [b"\xc5\xff\xff\xff\xff\xff", b"\xc5\xc0", b"\x96\0\0", b"\xc5\x01\x04"]
+        # Round 13 refuses forbidden partial framing once public fields
+        # identify the key, without requiring the complete secret body.
+        with self.assertRaisesRegex(release.Refusal, "partial-length OpenPGP key"):
+            release.binary_secret_key(io.BytesIO(b"\xc5\xe9" + body))
         for offset, value in ((0, 3), (0, 5), (5, 0), (5, 99), (5, 20)):
             changed = bytearray(body)
             changed[offset] = value
@@ -334,7 +337,7 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
                     for path in (direct, zipped, nested):
                         probes += 1
                         with self.subTest(probe=probes, tag=tag, algorithm=body[5]), \
-                             self.assertRaisesRegex(release.Refusal, "private key"):
+                             self.assertRaisesRegex(release.Refusal, "private key|partial-length OpenPGP key"):
                             release.PayloadAudit(self.root, [], set()).file(path, path.name, self.root, scan=False)
         self.assertEqual(probes, 480)
 

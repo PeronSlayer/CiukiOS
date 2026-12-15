@@ -217,6 +217,14 @@ Legacy headers can encode only critical types 0–15; tests cover both key
 header formats around modern non-critical extensions. Public-key fields or
 a valid marker identify the stream before malformed framing becomes a
 refusal; a raster prefix resembling a key tag is still insufficient.
+Partial body lengths on any identified key packet (types 5, 6, 7 and 14)
+are refused immediately, including a first packet identified by its public
+fields, following
+[RFC 9580 section 4.2.1.4](https://www.rfc-editor.org/rfc/rfc9580.html#section-4.2.1.4).
+Tests cover a 512-byte partial chunk followed by a definite remainder,
+old/new primary headers and every supported wrapper. Legacy indeterminate
+lengths remain readable as allowed by RFC 9580 section 4.2.2; they are a
+different framing from modern partial lengths.
 
 Source-content exceptions are confined to the reviewed public test-fixture
 allowlist, `config/release-public-test-keys.json`. Upstream rows pin the immediate
@@ -322,10 +330,19 @@ probed with a 63 MiB window: an early data error before any possible reference
 can exceed that window proves invalid data; a valid or inconclusive oversized
 stream refuses the memory budget. Rewritten probe bytes never enter the
 recursive audit. Limits and identified truncation refuse the archive.
-Decoded content is recursively audited, including noncanonical streams with
-trailing bytes, so appending garbage cannot hide a compressed key. Empty
-zero-size header matches fall through to the FAT checks instead of concealing
-a zero-filled boot image. Invalid non-magic data with no identifying header
+Every concatenated LZMA-alone stream is decoded to the end under shared
+input, output and elapsed-time budgets; each decoder has the same memory cap
+and is released before the next allocation. Decoded bytes and stream offsets
+are spooled to scratch. Both the combined logical output and each stream
+are recursively audited, so neither a split key nor benign prefix output
+can hide a later binary key or nested archive. Empty streams receive the
+same inspection. After any complete stream, invalid trailing bytes or a
+truncated later stream refuse the archive, including after noncanonical
+headers or a declared zero output size. This follows Python's
+[concatenated-stream semantics](https://docs.python.org/3/library/lzma.html#lzma.LZMAFile)
+and [unused-data contract](https://docs.python.org/3/library/lzma.html#lzma.LZMADecompressor.unused_data);
+the release audit additionally refuses invalid trailing data.
+Invalid non-magic data with no identifying header
 hint remains ordinary data; previous damaged-container refusals and all
 approved exact-match exceptions remain in force. Short opaque headers unable
 to initialize a range coder are insufficient evidence of compression.
