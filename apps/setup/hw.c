@@ -66,10 +66,9 @@ static const struct ciuki_device_record *device(const struct st_app *a, unsigned
     return NULL;
 }
 
-static const struct st_disk *disk0(const struct st_app *a)
+const struct st_disk *st_selected_disk(const struct st_app *a)
 {
-    for (int i = 0; i < a->disk_count; i++) if (a->disks[i].present && !a->disks[i].slot && !a->disks[i].unit) return &a->disks[i];
-    return NULL;
+    return a->selected_disk<(unsigned)a->disk_count && a->disks[a->selected_disk].present ? &a->disks[a->selected_disk] : NULL;
 }
 
 void st_inventory(struct st_app *a)
@@ -83,8 +82,10 @@ void st_inventory(struct st_app *a)
     a->fb_ok = h->framebuffer && !h->framebuffer(h->ctx, &a->fb_w, &a->fb_h, &a->fb_bpp);
     a->net.version = CIUKI_NET_VERSION; a->net.size = sizeof(a->net);
     a->net_ok = h->network && !h->network(h->ctx, &a->net);
-    int n = h->disks ? h->disks(h->ctx, a->disks, 4) : -1;
-    a->disk_count = n > 0 && n <= 4 ? n : 0;
+    int n = h->disks ? h->disks(h->ctx, a->disks, 16) : -1;
+    a->disk_count = n > 0 && n <= 16 ? n : 0;
+    if(!st_selected_disk(a) || !st_selected_disk(a)->installable)
+        for(int i=0;i<a->disk_count;i++)if(a->disks[i].installable) { a->selected_disk=(unsigned)i;break; }
     n = h->volumes ? h->volumes(h->ctx, a->volumes, 26) : -1;
     a->volume_count = n > 0 && n <= 26 ? n : 0;
     a->cd_ok = h->cd && !h->cd(h->ctx, &a->cd);
@@ -182,19 +183,19 @@ void st_hw_evaluate(struct st_app *a)
     if (a->mem_ok) row(a, ST_MARK_OK, N_("Memory"), N_("%llu MB usable (minimum 128 MB)"), (unsigned long long)(a->mem_kib / 1024));
     else row(a, ST_MARK_WARN, N_("Memory"), N_("Usable memory not reported (minimum 128 MB)"));
     row(a, ST_MARK_OK, N_("Firmware"), N_("BIOS with E820 map, INT 13h extensions, A20"));
-    const struct st_disk *d = disk0(a);
+    const struct st_disk *d = st_selected_disk(a);
     enum st_stop video = ST_STOP_NONE;
     if (!d) {
-        row(a, ST_MARK_STOP, N_("Hard disk"), N_("No hard disk on ATA 0:0 (primary master). This Beta installs only to that disk."));
+        row(a, ST_MARK_STOP, N_("Hard disk"), N_("No supported installation hard disk was found."));
         if (!a->stop) a->stop = ST_STOP_NO_DISK;
     } else {
         trimmed(model, sizeof(model), d->model);
         st_disk_size(size, sizeof(size), d->sectors * (d->sector_size ? d->sector_size : 512));
         if (!d->installable) {
-            row(a, ST_MARK_STOP, N_("Hard disk"), N_("ATA 0:0 %s, %s: %s"), model, size, d->refusal[0] ? d->refusal : "not supported"); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
+            row(a, ST_MARK_STOP, N_("Hard disk"), N_("Selected disk %s, %s: %s"), model, size, d->refusal[0] ? d->refusal : "not supported"); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
         } else if (d->sectors > ((uint64_t)1 << 28)) {
-            row(a, ST_MARK_WARN, N_("Hard disk"), N_("ATA 0:0 %s, %s%s%s; CiukiOS uses the first 128 GB"), model, size, d->mode[0] ? ", " : "", d->mode);
-        } else row(a, ST_MARK_OK, N_("Hard disk"), N_("ATA 0:0 %s, %s%s%s"), model, size, d->mode[0] ? ", " : "", d->mode);
+            row(a, ST_MARK_WARN, N_("Hard disk"), N_("Selected disk %s, %s%s%s; CiukiOS uses the first 128 GB"), model, size, d->mode[0] ? ", " : "", d->mode);
+        } else row(a, ST_MARK_OK, N_("Hard disk"), N_("Selected disk %s, %s%s%s"), model, size, d->mode[0] ? ", " : "", d->mode);
     }
     if (a->cd_ok && a->cd.present && a->cd.ready) {
         trimmed(model, sizeof(model), a->cd.model);

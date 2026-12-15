@@ -357,7 +357,7 @@ static void test_bundle(const char *zip_path)
     assert(strstr(man->data,"mode=desktop") && strstr(man->data,"boot 2 BOOT2.LOG end=failed kept=1") && strstr(man->data,"boot 1 BOOT1.LOG end=clean kept=1"));
     assert(strstr(man->data,"partial  LOGS/SFC.LOG") && strstr(man->data,"missing  SYSTEM/BASE.TXT") && strstr(man->data,"failed   LOGS/SETUP.LOG"));
     assert(strstr(man->data,"cannot be read (error -13)") && strstr(man->data,"collected=2025-11-24 23:32 UTC"));
-    const struct entry *readme=find(e,n,"README.TXT"); assert(strstr(readme->data,"How to report a problem") && strstr(readme->data,"Nothing was sent anywhere"));
+    const struct entry *readme=find(e,n,"README.TXT"); assert(strstr(readme->data,"How to report a problem") && strstr(readme->data,"with its send box checked") && strstr(readme->data,"saved file is kept"));
     FILE *out=fopen(zip_path,"wb"); assert(out && fwrite(s.p,1,s.n,out)==s.n && !fclose(out));
     free_entries(e,n); free(s.p);
 

@@ -136,7 +136,12 @@ static int copy_value(char *out, size_t cap, const char *v, size_t n)
 /* model="<IDENTIFY model>" serial="<serial>" (either or both, any order). */
 static int disk_selector(struct setup_answers *a, const char *v, size_t n)
 {
-    if (same(v, n, "ata0")) { a->disk = SETUP_DISK_ATA0; return 0; }
+    if(n>=4 && n<=5 && same(v,3,"ata")) {
+        unsigned slot=0;
+        for(size_t i=3;i<n;i++) { if(v[i]<'0' || v[i]>'9')return -1;slot=slot*10+(unsigned)(v[i]-'0'); }
+        if(slot>=16 || (n==5 && v[3]=='0'))return -1;
+        a->disk=slot ? (enum setup_disk_select)(SETUP_DISK_SLOT_BASE+slot) : SETUP_DISK_ATA0;return 0;
+    }
     if (same(v, n, "auto")) { a->disk = SETUP_DISK_AUTO; return 0; }
     const char *p = v, *end = v + n;
     int model = 0, serial = 0;
@@ -404,29 +409,23 @@ static int identity_equal(const char *want, const char *have)
     return strlen(want) == n && !memcmp(want, have, n);
 }
 
-int setup_inf_disk_rules(const struct setup_answers *a, const struct setup_inf_disk d[4],
+int setup_inf_disk_rules(const struct setup_answers *a, const struct setup_inf_disk d[16],
                          const char *release, struct setup_inf_status *st)
 {
-    unsigned count = 0;
-    for (unsigned i = 0; i < 4; i++) count += d[i].present != 0;
-    switch (a->disk) {
-    case SETUP_DISK_UNSET: return stop(st, SETUP_ST_MISSING, "Disk", 0);
-    case SETUP_DISK_AUTO:
-        if (count > 1) return stop(st, SETUP_ST_AMBIGUOUS, "Disk", 0);
-        if (!d[0].present) return stop(st, SETUP_ST_NOT_FOUND, "Disk", 0);
-        break;
-    case SETUP_DISK_ATA0:
-        if (!d[0].present) return stop(st, SETUP_ST_NOT_FOUND, "Disk", 0);
-        break;
-    case SETUP_DISK_MATCH:
-        if (!d[0].present || (a->disk_model[0] && !identity_equal(a->disk_model, d[0].model)) ||
-            (a->disk_serial[0] && !identity_equal(a->disk_serial, d[0].serial)))
-            return stop(st, SETUP_ST_NOT_FOUND, "Disk", 0);
-        break;
+    if(a->disk==SETUP_DISK_UNSET)return stop(st,SETUP_ST_MISSING,"Disk",0);
+    unsigned selected=16,matches=0;
+    for(unsigned i=0;i<16;i++)if(d[i].present) {
+        bool match=a->disk==SETUP_DISK_AUTO || (a->disk==SETUP_DISK_ATA0 && i==0) ||
+            (a->disk>=SETUP_DISK_SLOT_BASE && a->disk<SETUP_DISK_SLOT_BASE+16 && i==(unsigned)a->disk-SETUP_DISK_SLOT_BASE) ||
+            (a->disk==SETUP_DISK_MATCH && (!a->disk_model[0] || identity_equal(a->disk_model,d[i].model)) &&
+             (!a->disk_serial[0] || identity_equal(a->disk_serial,d[i].serial)));
+        if(match) {selected=i;matches++;}
     }
-    if (d[0].installed && release && release[0] && !strcmp(d[0].release, release) && !a->reinstall)
-        return stop(st, SETUP_ST_INSTALLED, "Reinstall", 0);
-    if (d[0].occupied && !a->erase_disk) return stop(st, SETUP_ST_CONSENT, "EraseDisk", 0);
+    if(matches>1)return stop(st,SETUP_ST_AMBIGUOUS,"Disk",0);
+    if(!matches)return stop(st,SETUP_ST_NOT_FOUND,"Disk",0);
+    if(d[selected].installed && release && release[0] && !strcmp(d[selected].release,release) && !a->reinstall)
+        return stop(st,SETUP_ST_INSTALLED,"Reinstall",0);
+    if(d[selected].occupied && !a->erase_disk)return stop(st,SETUP_ST_CONSENT,"EraseDisk",0);
     return 0;
 }
 
@@ -498,12 +497,12 @@ int st_answers_load(struct st_app *a)
     int bad = setup_inf_parse(a->file, length, &a->answers, &a->status);
     snprintf(a->answers.source, sizeof(a->answers.source), "%s", path);
     if (bad || keys_complete(&a->answers, &a->status)) { a->status_valid = 1; return -1; }
-    struct setup_inf_disk disks[4];
+    struct setup_inf_disk disks[16];
     memset(disks, 0, sizeof(disks));
     for (int i = 0; i < a->disk_count; i++) {
         const struct st_disk *d = &a->disks[i];
         unsigned slot = (unsigned)d->slot * 2u + d->unit;
-        if (!d->present || slot > 3) continue;
+        if (!d->present || slot >= 16) continue;
         disks[slot].present = 1;
         disks[slot].occupied = d->occupied || d->part_count > 0 || d->install != ST_INSTALL_NONE;
         disks[slot].installed = d->install == ST_INSTALL_DONE;

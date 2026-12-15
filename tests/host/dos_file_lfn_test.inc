@@ -594,6 +594,8 @@ static void lfn_cp850_tests(struct dfv2_backend *b) {
     CHECK(!memcmp(input+0x315,"\xb7\xd4\xde\xe3\xeb   TXT",11));
     strcpy((char *)input,"\xb7.TXT"); k=lfn_call(b,0x71a8,0,0,0x111,0);
     CHECK(!(k.flags&1) && !strcmp((char *)output,"\xb7.TXT"));
+    strcpy((char *)input,"\xb7.b.c"); k=lfn_call(b,0x71a8,0,0,0x111,0);
+    CHECK(!(k.flags&1) && !strcmp((char *)output,"\xb7" "B.C"));
     /* Opening another locale leaves the native disk names unchanged. */
     ifs->ops.country=country; OK(vfs_stat(&native_table,"C:/CP850/àèìòù.txt",&ent));
     cp850_legacy_alias_tests(b);
@@ -723,6 +725,12 @@ static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {
     CHECK(!strcmp((char *)output,"FAT"));
     strcpy((char *)input,"Mixed File Alpha.txt"); k=lfn_call(b,0x71a8,0,0,0x111,0); CHECK(!(k.flags&1));
     CHECK(!strcmp((char *)output,"MIXEDFIL.TXT"));
+    /* fx-isoalias: 71A8 returns the same Win98 basis as FAT creation,
+     * with embedded dots removed instead of terminating the stem. */
+    strcpy((char *)input,"lua-5.4.8-tests"); k=lfn_call(b,0x71a8,0,0,0x111,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"LUA-54.8-T"));
+    strcpy((char *)input,"...hidden"); k=lfn_call(b,0x71a8,0,0,0x111,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"HIDDEN"));
     const uint16_t unicode_name[]={'L','o','n','g',' ','R',0xe9,'s','u','m',0xe9,'.','t','x','t',0};
     for (unsigned i=0;i<sizeof(unicode_name)/sizeof(unicode_name[0]);i++) fs_wr16(input+i*2,unicode_name[i]);
     k=lfn_call(b,0x71a8,0,0,0x22,0); CHECK(!(k.flags&1));

@@ -32,6 +32,18 @@ PREFIX = r'^\[user \d+\] '
 # use DEBUG_WRITE. Keep the two production envelopes distinct.
 SETUP = r'^\[console\] \[setup\] '
 FIRSTBOOT = r'^\[console\] \[firstboot\] '
+SETUP_ERROR = re.compile(SETUP + r'error\b')
+
+
+class Timeline(acc.Timeline):
+    def feed(self, raw):
+        super().feed(raw)
+        # Keep the entire bounded error record, including long paths, in
+        # result.json's reason (the general acceptance diagnostic caps at 240).
+        text = raw.removesuffix(b'\n').removesuffix(b'\r').decode('ascii', 'backslashreplace')
+        if (SETUP_ERROR.match(text) and self.failure and
+                self.failure['line'] == len(self.lines)):
+            self.failure['text'] = text
 
 
 def validate_case(case):
@@ -152,13 +164,15 @@ class Session(acc.Session):
                      'profile': case['profile'], 'timeout': case['timeout'],
                      'expected': {'evidence_kind': acc.KIND}, 'item': 1,
                      'title': 'Real CD installation', 'steps': steps(case),
-                     'forbid': [SETUP + r'(?:status=stopped|refused|page=(?:failed|stop|status))',
+                     'forbid': [SETUP_ERROR.pattern,
+                                SETUP + r'(?:status=stopped|refused|page=(?:failed|stop|status))',
                                 PREFIX + r'\[logon\] automatic logon requested$',
                                 FIRSTBOOT + r'.*result=failed',
                                 FIRSTBOOT + r'(?:state=unreadable|credential=)']}
         if case.get('_install_phase') == 'persisted':
             generated['forbid'] += [FIRSTBOOT + r'(?:step=|summary=ready|state=done)']
         super().__init__(generated, run_id, directory, root, **kwargs)
+        self.parser = Timeline(run_id, forbid=generated['forbid'])
         self.cut = None
         self._private_values.update(v.encode() for v in PASSWORDS.values())
 
@@ -180,6 +194,7 @@ class Session(acc.Session):
         return super().redact(line)
 
     def tick(self, now, qmp):
+        self.parser.check()
         self.events(qmp.events)
         if self._cut_copy(qmp): return
         super().tick(now, qmp)

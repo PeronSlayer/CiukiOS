@@ -291,6 +291,11 @@ Round 3 amendment (fx-layout R3-1): the pinned bootstrap anchor `/System`
 50 nodes**; the 64-node capacity and the measured structure sizes above are
 unchanged.
 
+fx-isoresize Round 2 adds the SEALED `/CiukiOS/System/fatresz` executable:
+**48 rules and 51 nodes**. Capacity and resident/stack sizes stay unchanged.
+The legacy table now uses 42 nodes with OWNER present (including the
+previous Point and Print addition and both pre-mount helper load paths).
+
 This is not measured free hardware memory or authority to change memory
 limits. The host experiment also records the installed legacy table count.
 That table uses 37 nodes with the system-volume OWNER store present. Host

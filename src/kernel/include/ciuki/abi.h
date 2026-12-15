@@ -1165,7 +1165,49 @@ enum ciuki_syscall {
      * The call number was free on `main` and on this line (both end at 106)
      * when fx-cardbus round 1 was written. */
     CIUKI_SYS_PCCARD = 107,
+    /* Exclusive block transaction worker, ebx=record, ecx=sizeof(record).
+     * Only the process granted the current operation may use this call. */
+    CIUKI_SYS_BLOCK_JOB = 108,
 };
+
+/* Independent disk utility interface. No filesystem engine data crosses it.
+ * READ/WRITE use absolute 512-byte disk sectors, at most 128 per request.
+ * WRITE is staged by the kernel transaction; SYNC never commits it. DONE
+ * reports the utility result. Process exit revokes the grant. */
+#define CIUKI_BLOCK_JOB_VERSION 1u
+#define CIUKI_BLOCK_JOB_START 0u
+#define CIUKI_BLOCK_JOB_READ 1u
+#define CIUKI_BLOCK_JOB_WRITE 2u
+#define CIUKI_BLOCK_JOB_SYNC 3u
+#define CIUKI_BLOCK_JOB_PROGRESS 4u
+#define CIUKI_BLOCK_JOB_DONE 5u
+#define CIUKI_BLOCK_JOB_QUERY 0u
+#define CIUKI_BLOCK_JOB_APPLY 1u
+#define CIUKI_BLOCK_JOB_SECTORS 128u
+#pragma pack(push, 4)
+struct ciuki_block_job {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t mode;
+    uint64_t disk_sectors;
+    uint64_t old_start;
+    uint64_t old_count;
+    uint64_t new_start;
+    uint64_t new_count;
+    uint64_t min_sectors;
+    uint64_t used_sectors;
+    uint64_t sector;
+    uint32_t count;
+    uint32_t buffer;
+    uint32_t percent;
+    uint32_t peak_kib;
+    int32_t result;
+    char phase[16];
+    char reason[96];
+    uint32_t reserved;
+};
+#pragma pack(pop)
 /* fx-threadprio: native priorities, syscall 104 (CIUKI_SYS_PRIORITY):
  * ebx=operation (GET/SET), ecx=scope, edx=id, esi=encoding, edi=SET value;
  * ebp=0. Scope PROCESS: id is a PID (0 = the caller's process); SET applies
@@ -2518,13 +2560,23 @@ _Static_assert(sizeof(struct ciuki_net_control) == 400, "network control ABI");
 /* f9-04b: DEVCTL on a retained FAT file/directory description. Setup mode
  * and setup_capability are mandatory. INDEX_NONE queries metadata only.
  * Continuations must echo mount_generation and chain_generation. A changed
- * mount/chain returns EAGAIN; EOF is ENOENT. lba is an absolute disk sector.
+ * mount/chain returns EAGAIN; EOF is ENOENT. cluster_index is zero-based
+ * within the file. lba is the absolute backing-disk LBA in 512-byte sectors,
+ * including the partition offset, suitable for whole-disk raw reads;
+ * cluster_sectors counts 512-byte sectors. Metadata-only queries set lba=0.
  * ATTRIB preserves the directory/volume bits and never changes file data. */
 #define CIUKI_SETUP_FAT_VERSION 1u
 #define CIUKI_SETUP_FAT_QUERY 0x53540001u
 #define CIUKI_SETUP_FAT_ATTRIB 0x53540002u
 #define CIUKI_SETUP_CLOCK_SET 0x53540003u
 #define CIUKI_SETUP_NET_QUERY 0x53540004u
+/* fx-isoalias: same record/version. CREATE on a FAT parent: name is one
+ * child component, alias an optional basis-compatible source hint, attributes
+ * ARCHIVE or DIR. EEXIST never changes the existing entry. VERIFY_ALIAS on
+ * the installed object: legal basis, directory uniqueness and same identity.
+ * Both require the boot-only SYSTEM Setup authority, like QUERY/ATTRIB. */
+#define CIUKI_SETUP_FAT_CREATE 0x53540008u
+#define CIUKI_SETUP_FAT_VERIFY_ALIAS 0x53540009u
 #define CIUKI_SETUP_INDEX_NONE 0xffffffffu
 struct ciuki_setup_fat {
     uint32_t version;
@@ -3286,7 +3338,21 @@ _Static_assert(sizeof(struct ciuki_media_cd_scsi) == 84, "media cd scsi ABI");
 #define DISK_PARTITION_INFO 0x440cu /* ciuki_disk_format; exact extent in, FAT family/label out */
 #define DISK_PARTITION_RESIZE 0x440du /* ciuki_disk_resize; fx-diskresize FAT resize/move */
 #define DISK_RECHECK 0x4408u        /* struct ciuki_disk_recheck */
-#define CIUKI_DISK_SLOTS 4u
+#define CIUKI_DISK_SLOTS 16u
+/* fx-isosata: additive topology query; existing disk-info v1 stays intact. */
+#define DISK_GET_PATH 0x440eu
+struct ciuki_disk_path {
+    uint32_t version;
+    uint32_t size;
+    uint32_t controller; /* PCI BDF + 1; zero for a legacy task file */
+    uint32_t hardware; /* PCI vendor | device << 16 */
+    uint32_t channel; /* controller-local port/channel */
+    uint32_t unit;
+    uint32_t taskfile;
+    uint32_t control;
+    uint32_t generation;
+    uint32_t install_refused; /* unsafe controller/RAID membership */
+};
 #define CIUKI_DISK_SECTOR 512u
 #define CIUKI_DISK_IO_MAX 65536u
 #define CIUKI_DISK_LBA28 (1ull << 28)

@@ -28,6 +28,8 @@ extern int32_t power_system_call(uint32_t address, uint32_t bytes) __attribute__
 extern int32_t backlight_record_call(uint32_t action, uint32_t address, uint32_t bytes) __attribute__((weak));
 extern int32_t dosvm_client_syscall(struct trap_frame *) __attribute__((weak));
 extern int security_syscall(struct trap_frame *) __attribute__((weak));
+extern bool security_syscall_permitted(const struct process *, uint32_t) __attribute__((weak));
+extern int resize_program_call(uint32_t, uint32_t) __attribute__((weak));
 /* sec-user-06: self-test figures from the desktop (ciuki/selftest.h). */
 extern bool selftest_active(void) __attribute__((weak));
 extern void selftest_submit(const char *) __attribute__((weak));
@@ -133,6 +135,11 @@ static void syscall_dispatch_inner(struct trap_frame *tf)
 {
     int32_t r;
     uint32_t nr = tf->eax;
+    if (security_syscall_permitted && !security_syscall_permitted(proc_current(), nr)) {
+        sys_log(nr, -EPERM, 0);
+        tf->eax = (uint32_t)-EPERM;
+        return;
+    }
     switch (tf->eax) {
     case 0:
         task_exit((int)tf->ebx);
@@ -198,6 +205,9 @@ static void syscall_dispatch_inner(struct trap_frame *tf)
         break;
     case CIUKI_SYS_PCCARD:   /* fx-cardbus: PC Card status and Stop */
         r = pccard_syscall ? pccard_syscall(tf->ebx, tf->ecx) : -ENOSYS;
+        break;
+    case CIUKI_SYS_BLOCK_JOB:
+        r = resize_program_call ? resize_program_call(tf->ebx, tf->ecx) : -ENOSYS;
         break;
     case CIUKI_SYS_DRIVER_CONTROL:
         r = kmod_request_call ? kmod_request_call(tf->ebx, tf->ecx) : -ENOSYS;   /* KM13 */

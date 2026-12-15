@@ -4,6 +4,12 @@ Stable releases are separate from the suspended push prereleases. Only the lead
 runs `scripts/release_stable.py`, after the owner approves the Base and Games disk SHA-256 values.
 The pre-push hook and `main: suspended` policy remain in force.
 
+Publication also requires the hash-bound evidence in
+[`config/release-gates.json`](../config/release-gates.json). See
+[recording and reporting release gates](validation/fx-isogates.md). The release
+tool prints the gate table in both modes; missing or stale required evidence
+blocks publication while the dry run continues its existing input audits.
+
 ## Research and implementation contract
 
 The release tool reads the existing `build_image.py` and `build_cd.py` schemas:
@@ -168,6 +174,21 @@ configuration path and fingerprint belong in source control. The lead supplies
 the public key separately. Both signing and verification explicitly pass
 `--homedir`, overriding ambient `GNUPGHOME` and the user's default keyring.
 The dry run resolves the configured path without inspecting the directory.
+
+Release preparation checks the configured signing fingerprint and the
+[hash-bound gate inventory](validation/fx-isogates.md) before remote tag
+queries or packaging. A missing fingerprint or a required gate without a
+current PASS blocks publication. The gate inventory and suite definitions
+come from the packaged source commit. A dry run continues through source,
+notice, private-payload and edition audits even with blocked gates or no
+signing fingerprint. Its artifact manifest records `release_gates` (including
+the disk, ISO and source identities), `signing` configuration and planned
+`signature_steps`; gate readiness does not grant owner approval. Actual
+signing and explicit detached verification still use the
+[GnuPG commands](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html)
+described below. The corresponding-source requirements and archive audit
+remain mandatory for every edition.
+
 Source closure treats the configured signing home as private even when it is
 under an otherwise included directory such as `assets/`. It refuses tracked
 files beneath that home, including files omitted from the source selection.

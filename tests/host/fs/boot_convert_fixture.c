@@ -1,7 +1,15 @@
 /* Production converter fixture for assembled loader tests; no boot image. */
 #include "fat.h"
 #include "fake.h"
+#include <ciuki/storage.h>
+#include <ciuki/kernel.h>
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmacro-redefined"
+#include <ciuki/abi.h>
+#pragma clang diagnostic pop
 #include <stdio.h>
+struct ciuki_boot_info g_boot;
+void klog(const char *fmt,...) { (void)fmt; }
 static uint32_t start=2048u;
 #define START start
 static uint32_t sectors;
@@ -11,6 +19,98 @@ static struct fake disk;
 static struct block_cache cache;
 static struct fat_volume v;
 static uint8_t payload[65539];
+static struct storage storage;
+static unsigned blank_writes,blank_flushes;
+static int blank_read(struct blkdev *d,uint64_t lba,uint32_t count,void *b)
+{ (void)d;(void)lba;memset(b,0,(size_t)count*512);return 0; }
+static int blank_write(struct blkdev *d,uint64_t lba,uint32_t count,const void *b)
+{ (void)d;(void)lba;(void)b;blank_writes+=count;return 0; }
+static int blank_flush(struct blkdev *d) { (void)d;blank_flushes++;return 0; }
+static void check_file(struct fat_volume *fat)
+{
+    struct fat_entry dir,file;size_t done;uint8_t b[1024];
+    CHECK(fat->mounted && fat->type==32);
+    OK(fat_lookup(fat,0,"SYSTEM",&dir));OK(fat_lookup(fat,dir.first,"VMM.ELF",&file));
+    for (unsigned off=0;off<sizeof(payload);) {
+        unsigned bytes=sizeof(payload)-off;if(bytes>sizeof(b))bytes=sizeof(b);
+        OK(fat_read(fat,&file,off,b,bytes,&done));
+        CHECK(done==bytes && !memcmp(b,payload+off,bytes));off+=bytes;
+    }
+}
+static int (*physical_write)(struct blkdev *,uint64_t,uint32_t,const void *);
+static int leased_write(struct blkdev *d,uint64_t lba,uint32_t count,const void *b)
+{
+    CHECK(storage.raw[12].lease.state==CIUKI_DISK_LEASE_HELD &&
+          storage.raw[12].lease.io_active && d->identity_guard);
+    return physical_write(d,lba,count,b);
+}
+static void conversion_mount_test(const char *mode)
+{
+    bool final=!strcmp(mode,"bind-final");
+    bool setup=strcmp(mode,"bind")!=0 && !final,selected=!strcmp(mode,"lease");
+    struct blkdev blank={.read=blank_read,.write=blank_write,.flush=blank_flush,
+        .capacity=2097152,.sector_size=512,.write_cache_state=BLKDEV_CACHE_ENABLED};
+    struct blkdev *devices[STORAGE_DISKS]={0};devices[12]=&disk.dev;devices[14]=&blank;
+    uint8_t mbr[512],locator[512];OK(fake_raw_read(&disk,0,mbr));OK(fake_raw_read(&disk,START,locator));
+    CHECK(!memcmp(locator+3,"CIUKICVT",8) && !fs_rd16(locator+11));
+    if(final) {
+        /* Power loss after the partition-table redo but before the last
+         * primary BPB write: the MBR says FAT32, the BPB is still a locator. */
+        disk.undo_enabled=true;
+        uint32_t journal=fs_rd32(locator+100),count=fs_rd32(locator+104);
+        for(unsigned i=0;i+1<count;i++) {
+            uint8_t h[512],b[512];
+            OK(fake_raw_read(&disk,START+journal+2*i,h));
+            OK(fake_raw_read(&disk,START+journal+2*i+1,b));
+            uint32_t target=fs_rd32(h+8);
+            OK(fake_raw_write(&disk,target==UINT32_MAX ? fs_rd32(locator+120) : START+target,b));
+        }
+    }
+    OK(storage_setup(&storage,2*1024*1024));
+    storage.setup_mode=setup;storage.next_drive=setup ? 4 : 3;
+    storage.boot_identity=!setup;storage.system_disk=STORAGE_DISKS;
+    storage.boot_signature=fs_rd32(mbr+440);storage.boot_partition_start=START;
+    /* The FAT16 serial is preserved in the committed FAT32 BPB. */
+    storage.boot_partition_count=sectors;storage.boot_volume_id=fs_rd32(locator+39);
+    unsigned before=disk.writes,flushed=disk.flushes;
+    if(setup) { physical_write=disk.dev.write;disk.dev.write=leased_write; }
+    disk.undo_enabled=true;
+    OK(storage_add_disks(&storage,devices));
+    struct storage_volume *vol=&storage.volumes[setup ? 4 : 2];
+    if(vol->error || !vol->read_gate || vol->disk!=12)
+        fprintf(stderr,"conversion mount mode=%s diskerr=%d present=%u disk=%u error=%d reasons=%x gate=%u type=%u\n",
+                mode,storage.disk_errors[12],vol->present,vol->disk,vol->error,vol->fat.ro_reasons,vol->read_gate,vol->fat.type);
+    CHECK(!vol->error && vol->read_gate && vol->disk==12);
+    if(setup) CHECK(vol->fat.readonly && !vol->io.write && !vol->io.flush &&
+                    disk.writes==before && disk.flushes==flushed);
+    else CHECK(storage.system_disk==12);
+    check_file(&vol->fat);
+    if(setup) {
+        struct storage_caller caller={.pid=42,.setup_capability=true,.administrator=true,.system=true};
+        struct ciuki_disk_info info={.version=CIUKI_DISK_VERSION,.size=sizeof(info)};
+        struct ciuki_disk_request request={CIUKI_DISK_VERSION,sizeof(request),0,0};
+        OK(storage_disk_control(&storage,14,&caller,DISK_LEASE_ACQUIRE,&info,sizeof(info)));
+        CHECK(storage_disk_io(&storage,14,&caller,true,0,mbr,512)==512);
+        OK(storage_disk_flush(&storage,14,&caller));
+        OK(storage_disk_control(&storage,14,&caller,DISK_LEASE_RELEASE,&request,sizeof(request)));
+        CHECK(blank_writes==1 && blank_flushes && disk.writes==before && disk.flushes==flushed);
+        check_file(&vol->fat); /* non-target view survives another disk's lease */
+        if(selected) {
+            OK(storage_disk_control(&storage,12,&caller,DISK_LEASE_ACQUIRE,&info,sizeof(info)));
+            CHECK(disk.writes==before && disk.flushes==flushed);
+            /* A first raw write to the unused boot gap must first replay
+             * the old partition table and journal under the same lease. */
+            CHECK(storage_disk_io(&storage,12,&caller,true,512,mbr,512)==512);
+            CHECK(disk.writes>before && disk.flushes>flushed);
+            OK(fake_raw_read(&disk,START,locator));CHECK(fs_rd16(locator+11)==512);
+            OK(storage_disk_control(&storage,12,&caller,DISK_LEASE_RELEASE,&request,sizeof(request)));
+        }
+    }
+    storage_destroy(&storage);
+    if(setup)disk.dev.write=physical_write;
+    fake_reset(&disk); /* sector undo restores this exact committed journal */
+    printf("PASS fx-isosata conversion %s: files visible, correct disk authority and recovery\n",mode);
+}
 static void mount_volume(bool write) {
     OK(cache_init(&cache,2*1024*1024)); OK(fat_mount(&v,&cache,&disk.dev,START,sectors,write));
 }
@@ -54,6 +154,9 @@ int main(int argc,char **argv) {
     CHECK(argc==6 || argc==7);if(argc==7)start=(uint32_t)strtoul(argv[6],0,10); sectors=(uint32_t)strtoul(argv[5],0,10); OK(fake_open(&disk,argv[1]));
     for (unsigned i=0;i<sizeof(payload);i++) payload[i]=(uint8_t)(i*29+(i>>8));
     memcpy(payload,"\177ELF",4);
+    if(!strcmp(argv[4],"setup") || !strcmp(argv[4],"lease") || !strcmp(argv[4],"bind") || !strcmp(argv[4],"bind-final")) {
+        conversion_mount_test(argv[4]);fake_close(&disk);return 0;
+    }
     if(!strcmp(argv[4],"foreign")){foreign_loader(argv[2],argv[3]);fake_close(&disk);return 0;}
     if (!strcmp(argv[4],"seed")) {
         install(argv[2],argv[3]); mount_volume(true);

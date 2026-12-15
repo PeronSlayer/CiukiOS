@@ -37,7 +37,7 @@ ATTEMPT_STORE_SECTORS = 2
 MODULES_DIR = "/system/Modules"
 # G14 System File Checker baseline (docs/design/startup-recovery.md 2.6):
 # system payloads only; mutable and regenerated data stays out.
-SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
+SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fatresz", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
                "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
                "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe", "/windows/dialer.exe",
                "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
@@ -453,6 +453,7 @@ def desktop_license_payloads(nouveau61_link=None):
                          ("vsbhda-DBOPL-GPL-2.txt", "vsbhda/LICENSE")):
         sources[f"/system/licenses/{name}"] = ROOT / "third_party" / source
     sources["/system/licenses/libdrm-intel-NOTICE.txt"] = ROOT / "third_party/libdrm-intel/NOTICE.txt"
+    sources["/system/licenses/fatresz-NOTICE.txt"] = ROOT / "apps/fatresz/NOTICE"
     for name, source in (("I915-NOTICE.txt", "NOTICE.txt"),
                          ("I915-COPYING.txt", "COPYING"),
                          ("I915-GPL-2.txt", "LICENSES/preferred/GPL-2.0"),
@@ -656,6 +657,7 @@ def desktop_payloads():
                "/Programs/netshare": DESKTOP / "netshare",
                "/Programs/resmeter": DESKTOP / "resmeter", "/Programs/schedtask": DESKTOP / "schedtask",
                "/Programs/diskmgmt": DESKTOP / "diskmgmt",
+               "/System/fatresz": DESKTOP / "fatresz",
                "/Programs/sysinfo": DESKTOP / "sysinfo", "/Programs/sysmon": DESKTOP / "sysmon",
                "/Programs/sectest": DESKTOP / "sectest",   # sec-user-06: runtime security probe
                "/Programs/areatest": DESKTOP / "areatest",   # fx-area-selftest: trial self-test driver

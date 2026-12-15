@@ -167,11 +167,7 @@ static void wizard_buttons(struct st_app *a, const char *next, int back_disabled
 }
 static struct du_widget *add(struct st_app *a, enum du_kind k, int id, struct du_rect r, const char *text)
 { return du_add(a->ui, k, id, r, text ? text : ""); }
-static const struct st_disk *disk0(const struct st_app *a)
-{
-    for (int i = 0; i < a->disk_count; i++) if (a->disks[i].present && !a->disks[i].slot && !a->disks[i].unit) return &a->disks[i];
-    return NULL;
-}
+
 static uint64_t fat32_sectors(uint64_t sectors)
 {   /* Microsoft FAT specification: FAT32 FATSz for 8 sectors per cluster, 2 FATs. */
     uint64_t v1 = sectors - 160, v2 = (256u * 8u + 2u) / 2u;
@@ -179,7 +175,7 @@ static uint64_t fat32_sectors(uint64_t sectors)
 }
 static uint64_t available_bytes(const struct st_app *a)
 {
-    const struct st_disk *d = disk0(a);
+    const struct st_disk *d = st_selected_disk(a);
     if (!d) return 0;
     uint64_t part = st_partition_sectors(d->sectors);
     if (part < 160 + 2) return 0;
@@ -210,22 +206,22 @@ int st_page_primary(enum st_page p)
 const char *st_help(enum st_page p)
 {
     switch (p) {
-    case ST_PAGE_WELCOME: return _("Setup installs CiukiOS on ATA disk 0 (the primary master hard disk). Use Tab and Shift+Tab to move, Enter for the highlighted button, Esc to go back, F3 to exit and F10 for the primary action.");
+    case ST_PAGE_WELCOME: return _("Setup installs CiukiOS on the selected hard disk. Use Tab and Shift+Tab to move, Enter for the highlighted button, Esc to go back, F3 to exit and F10 for the primary action.");
     case ST_PAGE_LICENCE: return _("Use the arrow keys to scroll the licenses and Enter to read a full text. Select the check box with Space to accept the licenses; Setup continues only after you accept them.");
-    case ST_PAGE_HARDWARE: return _("A warning means the device works with a fallback. Setup stops only when the display, ATA disk 0, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive.");
-    case ST_PAGE_DISK: return _("This Beta installs only on the whole of ATA disk 0: every partition on it is erased. Nothing is written until you choose Install on the summary page.");
+    case ST_PAGE_HARDWARE: return _("A warning means the device works with a fallback. Setup stops only when the display, the selected disk, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive.");
+    case ST_PAGE_DISK: return _("This Beta installs only on the whole of the selected disk: every partition on it is erased. Nothing is written until you choose Install on the summary page.");
     case ST_PAGE_COMPONENTS: return _("Select components with Space. The games need the DOS personality. Sizes include the space the FAT32 file system needs.");
     case ST_PAGE_USER: return _("Type your user name (up to 20 characters, spaces and accented letters allowed; it becomes the first administrator account) and a computer name for the LAN (letters, digits and hyphens, up to 15 characters). Use the arrow keys to choose the keyboard layout and the time zone. The clock is written to the RTC only while Setup copies the files.");
     case ST_PAGE_ACCOUNT: return _("Type each password twice. A password can have up to 127 characters, or none, and capitals count. Tab moves between the fields and Backspace deletes. Back clears the passwords; nothing is written to the disk until Install.");
     case ST_PAGE_REPAIR: return _("Choose the installation with the arrow keys or the mouse, type the new recovery password twice and choose Reset password. Setup asks for confirmation before it writes anything. Afterwards start CiukiOS in Safe Mode and sign in as CiukiAdministrator.");
     case ST_PAGE_RECOVERY: return _("Choose the recovery set and the installation with the arrow keys or the mouse, then choose Restore. Setup verifies the whole set before it writes anything and asks for confirmation. Logon stays closed until CiukiOS has finished the restore at its next start.");
     case ST_PAGE_NETWORK: return _("Choose Automatic (DHCP) when a router assigns addresses. Choose Manual for a crossover cable or a switch without a router; the gateway and the DNS server may be left empty.");
-    case ST_PAGE_SUMMARY: return _("Install erases ATA disk 0 and installs CiukiOS. Back returns to the previous pages; nothing has been written yet.");
+    case ST_PAGE_SUMMARY: return _("Install erases the selected disk and installs CiukiOS. Back returns to the previous pages; nothing has been written yet.");
     case ST_PAGE_COPY: return _("Setup is copying the files. Cancel stops at the next safe point and leaves the disk unbootable; restart Setup from the CD to install again.");
     case ST_PAGE_RESTART: return _("Remove the CD and restart. The first boot finishes the hardware setup.");
     case ST_PAGE_RESCUE: {
         static char help[1024];
-        snprintf(help,sizeof(help),_("The rescue console reads the disks without writing to them. Collect logs to USB shows the size, then saves CIUKILOG.ZIP on the first USB drive. Names, addresses and typed text are removed. Cancel or Esc stops it, saving nothing. Open %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. Nothing is sent automatically."),CIUKI_REPORT_URL);
+        snprintf(help,sizeof(help),_("The rescue console reads the disks without writing to them. Collect logs to USB saves CIUKILOG.ZIP on the first USB drive after removing names, addresses and typed log text. The send box is checked by default. Only this open window with the box checked sends the scrubbed ZIP and your optional description over verified HTTPS after saving. Cancel or Esc stops collection or upload; a saved ZIP is kept. If offline or sending fails, open %s and upload the ZIP by hand through the form, with a description of the problem."),CIUKI_REPORT_URL);
         return help;
     }
     case ST_PAGE_TEXT: return _("Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page.");
@@ -315,9 +311,11 @@ static void build_hardware(struct st_app *a)
 
 static void build_disk(struct st_app *a)
 {
-    const struct st_disk *d=disk0(a);
+    const struct st_disk *d=st_selected_disk(a);
     int y=CY;
     a->r[0]=(struct du_rect){CX,y,CW,H1};y+=H1+10;
+    add(a,DU_BUTTON,ST_ID_DISK_PREV,(struct du_rect){CX,y,110,24},_("< Previous disk"));
+    add(a,DU_BUTTON,ST_ID_DISK_NEXT,(struct du_rect){CX+116,y,110,24},_("Next disk >")); y+=30;
     const char *labels[3]={_(D_WHOLE),_(D_FREE),_(D_ADV)};
     int heights[3],group=20;
     for(int i=0;i<3;i++){heights[i]=para(F_UI,CW-40,LS,labels[i]);group+=heights[i]+4;}
@@ -328,7 +326,13 @@ static void build_disk(struct st_app *a)
     st_view_reset(&a->view,ST_ID_VIEW,a->r[1]);
     if(d){
         char size[24];st_disk_size(size,sizeof(size),d->sectors*512);
-        st_view_add(&a->view,st_pool(a,_("\001ATA 0:0 %s\001, serial %s, %s"),d->model,d->serial,size),0,F_UI,DU_INK,0);
+        st_view_add(&a->view,st_pool(a,_("\001ATA %u:%u %s\001, serial %s, %s"),d->slot,d->unit,d->model,d->serial,size),0,F_UI,DU_INK,0);
+        if(d->controller) {
+            uint32_t bdf=d->controller-1;
+            st_view_add(&a->view,st_pool(a,_("PCI %02X:%02X.%u (%04X:%04X), port %u, device %u"),
+                bdf>>8,(bdf>>3)&31,bdf&7,d->hardware&65535,d->hardware>>16,d->channel,d->unit),0,F_UI,DU_INK,0);
+        } else st_view_add(&a->view,st_pool(a,_("Legacy IDE channel %u, device %u"),d->channel,d->unit),0,F_UI,DU_INK,0);
+        if(!d->installable)st_view_add(&a->view,d->refusal,0,F_BOLD,WARN_RED,0);
         if(d->install==ST_INSTALL_INCOMPLETE)st_view_add(&a->view,_(D_INCOMPLETE),0,F_BOLD,WARN_RED,0);
         st_view_add(&a->view,_("Everything on this disk will be erased, including every partition and volume listed below."),0,F_BOLD,WARN_RED,0);
         if(!d->part_count)st_view_add(&a->view,_("The disk holds no partitions."),0,F_UI,DU_INK,0);
@@ -355,7 +359,7 @@ static void build_disk(struct st_app *a)
         if(w){w->total=1;w->value=i==0;w->disabled=i!=0;}fy+=heights[i]+4;
     }
     a->r[4]=(struct du_rect){CX,group_y+group,0,0};
-    wizard_buttons(a,_("Next >"),0,a->stop!=ST_STOP_NONE);du_focus(a->ui,ST_ID_VIEW);
+    wizard_buttons(a,_("Next >"),0,a->stop!=ST_STOP_NONE || !d || !d->installable);du_focus(a->ui,ST_ID_VIEW);
 }
 
 static int comp_label_width(void) { return CW - 4 - 8 - 16 - 8 - 8 - 56 - 8; }
@@ -511,7 +515,7 @@ static void build_summary(struct st_app *a)
     snprintf(model, sizeof(model), "%s", p->disk.model);
     for (size_t n = strlen(model); n && model[n - 1] == ' '; n--) model[n - 1] = 0;
     st_disk_size(size, sizeof(size), p->disk.sectors * 512);
-    st_view_add(&a->view, st_pool(a, _("\001Disk:\001 ATA 0:0 %s, serial %.20s, %s (%llu sectors)"), model,
+    st_view_add(&a->view, st_pool(a, _("\001Disk:\001 ATA %u %s, serial %.20s, %s (%llu sectors)"), p->destination_disk, model,
                 p->disk.serial[0] ? p->disk.serial : _("none"), size, (unsigned long long)p->disk.sectors), 0, F_UI, DU_INK, 0);
     hex16(fp, p->disk.table_fingerprint);
     st_view_add(&a->view, st_pool(a, _("\001Partition table fingerprint:\001 %s (SHA-256)"), fp), 0, F_UI, DU_INK, 0);
@@ -675,6 +679,13 @@ static void build_rescue(struct st_app *a)
     int y = CY;
     a->r[0] = (struct du_rect){CX, y, CW, H1}; y += H1 + 8;
     int h = para(F_UI, CW, LP, _(RC_P)); a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 8;
+    struct du_widget *upload=add(a,DU_CHECKBOX,ST_ID_UPLOAD,(struct du_rect){CX,y,CW,19},_("Send to ciukios.com when connected"));
+    if (upload) { upload->value=!a->upload_disabled; upload->disabled=(uint8_t)a->collecting; }
+    y+=23;
+    add(a,DU_LABEL,ST_ID_UPLOAD_DESCRIPTION+1,(struct du_rect){CX,y,CW,17},_("Description (optional):")); y+=19;
+    upload=add(a,DU_EDIT,ST_ID_UPLOAD_DESCRIPTION,(struct du_rect){CX,y,CW,21},a->upload_description);
+    if (upload) upload->disabled=(uint8_t)a->collecting;
+    y+=27;
     a->r[3] = (struct du_rect){CX, BTN_Y - 10 - LS * 2, CW, LS * 2};
     a->r[4] = (struct du_rect){CX, a->r[3].y - 6 - LS - 2, du_label_width(_(RC_REPAIR)) + 8, LS + 2};  /* sec-user-02 */
     a->r[5] = (struct du_rect){CX, a->r[4].y - 2 - LS - 2, du_label_width(_(RC_RECOVERY)) + 8, LS + 2};  /* fx-bc-st2 */
@@ -984,9 +995,9 @@ static void paint_hardware(struct st_app *a, struct du_canvas *c)
 static void paint_disk(struct st_app *a, struct du_canvas *c)
 {
     heading(c,a->r[0],_(D_H));
-    const struct st_disk *d=disk0(a);struct du_rect l=a->r[3];well(c,l);
+    const struct st_disk *d=st_selected_disk(a);struct du_rect l=a->r[3];well(c,l);
     int x=l.x+8,y=l.y+3,w=l.w-16;
-    text_at(c,F_BOLD,x,y,LS,_("Resulting layout on ATA 0:0"),DU_INK);y+=LS+2;
+    text_at(c,F_BOLD,x,y,LS,_("Resulting layout on the selected disk"),DU_INK);y+=LS+2;
     uint64_t sectors=d?d->sectors:0,part=st_partition_sectors(sectors);
     int used=sectors>part+2048?(int)((uint64_t)(w-4)*(part+2048)/sectors):w-4;
     if(used<40)used=40;
@@ -1025,8 +1036,8 @@ static void paint_components(struct st_app *a, struct du_canvas *c)
     st_disk_size(avail, sizeof(avail), available_bytes(a));
     if (a->sizes_ok) {
         st_disk_size(need, sizeof(need), st_required_estimate(a, chosen | SETUP_COMP_SYSTEM));
-        snprintf(line, sizeof(line), _("Space required: \001%s\001 \xc2\xb7 available on disk 0: %s"), need, avail);
-    } else snprintf(line, sizeof(line), _("Space required: \001\xe2\x80\x94\001 \xc2\xb7 available on disk 0: %s"), avail);
+        snprintf(line, sizeof(line), _("Space required: \001%s\001 \xc2\xb7 available on the selected disk: %s"), need, avail);
+    } else snprintf(line, sizeof(line), _("Space required: \001\xe2\x80\x94\001 \xc2\xb7 available on the selected disk: %s"), avail);
     text_at(c, F_UI, a->r[3].x, a->r[3].y, LS, line, DU_INK);
 }
 
@@ -1257,10 +1268,10 @@ static const char *status_text(struct st_app *a)
     if (!strcmp(r, SETUP_ST_VALUE)) return st_pool(a, _("The value of %s is not valid."), k);
     if (!strcmp(r, SETUP_ST_DEPENDENCY)) return _("The shareware games need the DOS personality: add dos to Components.");
     if (!strcmp(r, SETUP_ST_MISSING)) return st_pool(a, _("The answer file has no value for %s."), k);
-    if (!strcmp(r, SETUP_ST_CONSENT)) return _("ATA disk 0 is not empty: EraseDisk=yes is required before Setup erases it.");
-    if (!strcmp(r, SETUP_ST_AMBIGUOUS)) return "Disk=auto needs exactly one ATA disk; this computer has more. Use Disk=ata0 or the disk's model and serial.";
-    if (!strcmp(r, SETUP_ST_NOT_FOUND)) return _("The disk named by Disk= is not ATA disk 0 of this computer.");
-    if (!strcmp(r, SETUP_ST_INSTALLED)) return _("This CiukiOS release is already installed on ATA disk 0. Remove the CD and restart, or set Reinstall=yes to install it again.");
+    if (!strcmp(r, SETUP_ST_CONSENT)) return _("The selected disk is not empty: EraseDisk=yes is required before Setup erases it.");
+    if (!strcmp(r, SETUP_ST_AMBIGUOUS)) return "Disk=auto needs exactly one ATA disk; this computer has more. Use Disk=ataN or the disk's model and serial.";
+    if (!strcmp(r, SETUP_ST_NOT_FOUND)) return _("The disk named by Disk= was not found.");
+    if (!strcmp(r, SETUP_ST_INSTALLED)) return _("This CiukiOS release is already installed on the selected disk. Remove the CD and restart, or set Reinstall=yes to install it again.");
     if (!strcmp(r, SETUP_ST_TOO_LARGE)) return _("The answer file is larger than 16 KB.");
     if (!strcmp(r, SETUP_ST_READ)) return _("The answer file could not be read.");
     return _("The answer file cannot be used.");
@@ -1646,6 +1657,11 @@ int st_page_event(struct st_app *a, const struct du_event *e)
         }
         return 1;
     case DU_EV_CHANGE:
+        if (e->id==ST_ID_UPLOAD) { a->upload_disabled=!e->index; return 1; }
+        if (e->id==ST_ID_UPLOAD_DESCRIPTION) {
+            snprintf(a->upload_description,sizeof(a->upload_description),"%s",text_of(a,ST_ID_UPLOAD_DESCRIPTION));
+            return 1;
+        }
         if (e->id == ST_ID_ACCEPT) {
             a->answers.accept_licences = (uint8_t)e->index;
             struct du_widget *next = du_get(a->ui, ST_ID_NEXT);

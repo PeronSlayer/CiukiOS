@@ -26,7 +26,10 @@ libparted/labels/misc.h is a CiukiOS replacement of the upstream header of
 the same name (port note C7). Every change to upstream code is listed in
 PORTING.md and marked "CiukiOS port note Cn" in the source.
 
-Where CiukiOS uses it: src/kernel/fs/fatresize/ (the libparted subset this
-code is written against, build recipe) and src/kernel/fs/fatresize.c (block
-I/O, journal, partition table), for Disk Management's Resize/Move
-(docs/validation/fx-diskresize.md).
+Where CiukiOS uses it: /System/fatresz, a separate native executable under
+GPL-3.0-or-later, built by apps/fatresz/build.py with apps/fatresz/parted/.
+It is not linked into VMM.ELF (the GPL-2.0-only kernel). Corresponding source,
+including the port and build/install scripts, is in the CD's CIUKIOS.TXZ;
+COPYING and this NOTICE accompany both the disk and CD.
+The kernel's independent journal is src/kernel/fs/fatresize.c. See
+ docs/validation/fx-isoresize.md for the process and system-call boundary.

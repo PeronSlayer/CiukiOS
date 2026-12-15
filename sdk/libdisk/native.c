@@ -5,6 +5,7 @@
 #include "internal.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -16,8 +17,9 @@ int ciuki_devctl(int fd, uint32_t op, void *record, uint32_t size);
 static int n_open(void *ctx, unsigned disk, bool write)
 {
     (void)ctx;
-    char path[] = "/dev/ata0";
-    path[8] = (char)('0' + disk);
+    char path[16];
+    if (disk>=DISK_SLOTS) return -ENXIO;
+    snprintf(path,sizeof(path),"/dev/ata%u",disk);
     int fd = open(path, (write ? O_RDWR : O_RDONLY) | O_CLOEXEC);
     return fd < 0 ? -errno : fd;
 }

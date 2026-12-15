@@ -5,13 +5,13 @@
 #define main usb_model_main
 #include "usb_test.c"
 #undef main
+#include <ciuki/task.h>
 #include <ciuki/boot_buffers.h>   /* i8042_buffers_reserve (fx-bootmap3) */
 volatile uint64_t g_ticks;
-/* No native PS/2 device is active in this merged-queue fixture. Any attempt
- * to enter its command mutex would cross the fake hardware boundary. */
-struct task *g_current;
-void kmutex_lock(struct kmutex *m) { (void)m; assert(!"unexpected native command lock"); }
-void kmutex_unlock(struct kmutex *m) { (void)m; assert(!"unexpected native command unlock"); }
+static struct task ps2_task;
+struct task *g_current=&ps2_task;
+void kmutex_lock(struct kmutex *m) { assert(!m->owner);m->owner=g_current; }
+void kmutex_unlock(struct kmutex *m) { assert(m->owner==g_current);m->owner=NULL; }
 uint64_t deadline_after_ms(uint32_t ms) { return m.now+ms; }
 
 #define REPORTS 24u
@@ -148,6 +148,68 @@ static void fixture(bool ohci,unsigned frame_ms,unsigned gap,unsigned phase,bool
     for (unsigned i=0;i<m.host.device_count;i++) usb_detach(&m.host.devices[i],"fixture_end");
     while(input_read(&stale)) {}
 }
+extern void isodevices_ps2_start(void);
+extern void isodevices_ps2_stop(void);
+extern void isodevices_ps2_byte(bool, uint8_t, uint64_t);
+static void ps2_roundtrip(void)
+{
+    /* Set-2 A down/up and a standard three-byte mouse movement. */
+    isodevices_ps2_byte(false, 0x1c, m.now);
+    isodevices_ps2_byte(false, 0xf0, m.now);
+    isodevices_ps2_byte(false, 0x1c, m.now);
+    isodevices_ps2_byte(true, 8, m.now);
+    isodevices_ps2_byte(true, 3, m.now);
+    isodevices_ps2_byte(true, 0, m.now);
+    struct input_event e; unsigned down = 0, up = 0, text = 0, motion = 0;
+    while (input_read(&e)) {
+        assert(e.source == INPUT_NATIVE);
+        if (e.type == INPUT_KEY && e.code == 0x1e) { if (e.value) down++; else up++; }
+        if (e.type == INPUT_TEXT && e.code == 'a') text++;
+        if (e.type == INPUT_REL && e.code == INPUT_X && e.value == 3) motion++;
+    }
+    assert(down == 1 && up == 1 && text == 1 && motion == 1);
+}
+static void coexistence(bool ohci, bool init_failure)
+{
+    setup(ohci, false);
+    struct input_event e; while (input_read(&e)) {}
+    isodevices_ps2_start();
+    ps2_roundtrip();
+    if (init_failure) {
+        if(ohci)m.ownership_stuck=true;else m.reset_stuck=true;
+        assert(attach() < 0 && !m.host.ready && m.host.quarantined);
+    } else {
+        assert(!attach()); model_step();
+        struct input_devices devices; input_devices_snapshot(&devices);
+        assert(devices.ps2 == 2 && devices.usb == 2);
+        /* Hold USB F12 and a mouse button when the controller fails: the
+         * real quarantine releases both, without touching PS/2 state. */
+        struct peripheral *kbd = &m.dev[0], *mouse = &m.dev[1];
+        kbd->report[2] = 0x45; kbd->report_len = 8;
+        mouse->report[0] = 1; mouse->report_len = 4;
+        model_step();
+        unsigned keys = 0, buttons_down = 0;
+        while (input_read(&e)) {
+            assert(e.source == INPUT_USB);
+            keys += e.type == INPUT_KEY && e.code == 0x58 && e.value == 1;
+            buttons_down += e.type == INPUT_BTN && e.code == 0 && e.value == 1;
+        }
+        assert(keys == 1 && buttons_down == 1);
+        usb_host_quarantine(&m.host, "fixture_controller_failure");
+        unsigned releases = 0;
+        while (input_read(&e)) {
+            assert(e.source == INPUT_USB && !e.value);
+            releases += e.type == INPUT_KEY || e.type == INPUT_BTN;
+        }
+        assert(releases == 2);
+    }
+    struct input_devices devices; input_devices_snapshot(&devices);
+    assert(devices.ps2 == 2 && !devices.usb && !devices.firmware);
+    ps2_roundtrip();
+    isodevices_ps2_stop();
+    printf("PASS fx-isodevices %s %s: PS/2 keyboard/mouse survive, merged USB state released\n",
+           ohci ? "OHCI" : "UHCI", init_failure ? "init timeout" : "controller failure");
+}
 int main(void)
 {
     /* fx-bootmap3: the merged queue's controller is kmain's i8042_buffers_reserve()
@@ -160,6 +222,7 @@ int main(void)
         /* F1-68: sustained reports at the actual 10 ms endpoint interval,
          * under BOT NAKs, rather than sparse isolated pointer samples. */
         fixture(hc,1,0,0,false,10);
+        coexistence(hc, false); coexistence(hc, true);
     }
     puts("PASS USB latency through production merged queue, concurrent bulk, scan/reset, independent frame clock and delayed dispatch");
     return 0;

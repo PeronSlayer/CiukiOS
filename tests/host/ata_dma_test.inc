@@ -4,6 +4,9 @@ static _Alignas(4) struct ata_prd dma_table[ATA_DMA_PRDS];
 static _Alignas(4096) uint8_t dma_bounce[ATA_DMA_BYTES];
 static _Alignas(4096) uint8_t scatter_data[3*4096];
 static bool scatter_mapping;
+/* Optional register-model binding when the production PCI ISR owns the
+ * channel in ata.c's array. Ordinary standalone fixtures use f->channel. */
+static struct ata_channel *dma_model_channel;
 static const uint32_t scatter_phys[3]={0x210000,0x350000,0x280000};
 static void dma_out32(void *ctx, uint16_t port, uint32_t value)
 {
@@ -28,7 +31,7 @@ static bool dma_physical(void *ctx, const void *buf, uint32_t bytes, bool writab
 static const struct ata_dma_ops dma_fake_ops = { fake_in8, fake_out8, dma_out32, dma_physical };
 static void dma_bus_start(struct fake *f)
 {
-    struct ata_dma *m = &f->channel.dma;
+    struct ata_dma *m = dma_model_channel ? &dma_model_channel->dma : &f->channel.dma;
     if (f->hung) { f->bm_status |= 1; return; } /* fx-ataerr: the drive never asserts DMARQ */
     CHECK(f->dma_command && m->armed && f->bm_table == m->prd_phys);
     CHECK(!!(f->bm_command & 8) == !f->writing);
@@ -59,7 +62,7 @@ static void dma_bus_start(struct fake *f)
 }
 static void dma_bus_finish(struct fake *f)
 {
-    struct ata_dma *m = &f->channel.dma;
+    struct ata_dma *m = dma_model_channel ? &dma_model_channel->dma : &f->channel.dma;
     f->dma_in_flight = false;
     CHECK(m->armed && (f->bm_command & 1)); /* never finished after an abort */
     uint32_t bytes = m->bytes;
@@ -103,6 +106,7 @@ static void dma_bus_finish(struct fake *f)
 }
 static void dma_fresh(struct fake *f, bool ext)
 {
+    dma_model_channel=NULL;
     fresh(f, ext);
     f->bm_status = 0x60; f->direct_phys = 0x20ffe0;
     CHECK(!ata_dma_setup(&f->channel, 0xc000, &dma_fake_ops, f,

@@ -131,6 +131,9 @@ int policy_init(struct policy_volume *v,uint64_t id,uint64_t mount,bool system,
         {"/System/Settings/users.lock",POLICY_SECRET},
         {"/Windows/USER.CRG",POLICY_SECRET},
         {"/System/PAGEFILE.SWP",POLICY_SECRET},{"/System/VMM.ELF",POLICY_SEALED},
+        {"/System/fatresz",POLICY_SEALED}, /* fixed system-launched executable */
+        /* Pre-mount loading accepts this physical name in either layout. */
+        {"/CiukiOS/System/fatresz",POLICY_SEALED},
         {"/System/BOOT.CFG",POLICY_SEALED},{"/Programs",POLICY_PROGRAM},{"/Programs/setup",POLICY_SEALED},
         {"/Program Files",POLICY_PROGRAM},{"/Documents",POLICY_SHARED},
         {"/Documents/Desktop",POLICY_SHARED},

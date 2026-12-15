@@ -576,7 +576,15 @@ class ResizedVolumeMountTests(unittest.TestCase):
         self.fs_after_collect = m.read('fs')
         if fs is not None:
             m.write('fs', fs)
-        return m.run('fat_mount')
+        result=m.run('fat_mount')
+        if result:
+            with disk.path.open('rb') as f:
+                mbr=f.read(512);f.seek(2048*512);vbr=f.read(512)
+            handoff=m.info+0x20000
+            self.assertEqual(struct.unpack_from('<4I',m.mem,handoff+0x1954),
+                             (0x44494243,struct.unpack_from('<I',mbr,440)[0],
+                              struct.unpack_from('<I',vbr,67)[0],struct.unpack_from('<I',mbr,458)[0]))
+        return result
 
     def read_kernel(self):
         m = self.m

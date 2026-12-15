@@ -59,6 +59,7 @@ struct optical_binding {
 struct storage_volume {
     struct blkpart part;
     struct blkdev io;                 /* counted forwarding view, never a snapshot copy */
+    struct fat_convert_view *conversion; /* Setup's validated read-only redo view */
     struct fat_volume fat;
     unsigned disk, partition, drive;
     int error;
@@ -134,6 +135,7 @@ struct storage_ntfs {
 #define STORAGE_LEASE_PHASE 32u
 #define STORAGE_LEASE_REASON 24u
 struct storage_lease {
+    bool recovery_pending; /* selected Setup disk: replay before its first raw write */
     bool partition_tool; /* constrained table editor, never Setup publish authority */
     /* Private proof of the empty FAT just durably initialized by this lease.
      * Consumed by selected-extent attachment, discarded on release/acquire. */
@@ -151,6 +153,8 @@ struct storage_disk {
     struct blkdev *dev;                 /* the slot's ATA device, set by storage_add_disk */
     char model[41], serial[21], firmware[9];
     bool lba48;
+    uint32_t controller, hardware, channel, unit, taskfile, control;
+    bool install_refused;
     struct storage_lease lease;
 };
 /* Kernel-created snapshot of the ACTUAL issuer, never user request fields. */
@@ -189,6 +193,9 @@ struct storage {
     /* f9-01 Setup mode (cd-setup-plan.md 3.2/3.3): every ATA volume stays
      * read-only; C: is the boot CD's image view, D: its ISO 9660 tree. */
     bool setup_mode;
+    bool boot_identity;
+    unsigned system_disk;
+    uint32_t boot_signature, boot_volume_id, boot_partition_start, boot_partition_count;
     /* fx-quiesce2: a test-selector (probe) boot. Its writer starts when a
      * probe opens a write gate and keeps the probe contract of no disk sink
      * (black box, boot status, boot log) unless the probe opens one. */
@@ -241,8 +248,9 @@ void storage_setup_records(struct ata_device *devices[STORAGE_DISKS]);
 int storage_setup(struct storage *, size_t cache_bytes);
 void storage_scandisk_policy(struct storage *, uint32_t boot_flags, bool autoscan_disabled);
 void storage_system_volume_settle(struct storage *, struct storage_volume *);
-/* disk is the IDE slot, independent of discovery order. Only MBR primary
- * entry 1 on slot 0 may become C:, all other FAT partitions start at D:. */
+/* disk is the ATA slot, independent of BIOS numbering. The loader identity
+ * selects the system disk; old handoffs retain slot 0. Other FAT volumes
+ * start at D:. Setup mounts fixed disks as data volumes only. */
 int storage_add_disk(struct storage *, unsigned disk, struct blkdev *);
 /* Boot batch: all fixed disks in physical slot order, with first-primary,
  * logical and remaining-primary passes before removable/optical media. */

@@ -1,12 +1,13 @@
 /* fx-diskresize: CiukiOS glue around GNU parted 3.6's FAT resizer
- * (third_party/parted-fatresize, libparted side in fs/fatresize/ped_shim.c).
+ * (the independent GPL-3 utility apps/fatresz).
  * Block I/O on the whole-disk device, the write classification that keeps
  * the old file system intact until the commit, the redo journal and its
  * replay, the partition-table entry, progress and cancellation. See
  * fatresize.h and docs/validation/fx-diskresize.md for the ordering.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "fatresize.h"
-#include "fatresize/bridge.h"
+#include "resize_program.h"
+#include "fatview.h"
 #include "fs_port.h"
 
 #define CHUNK 128u                    /* sectors per device call and per held extent */
@@ -164,11 +165,18 @@ static int table_scan(struct blkdev *d, uint8_t *sector, struct table *t)
 static bool overlap(uint64_t a, uint64_t n, uint64_t b, uint64_t m) { return a < b + m && b < a + n; }
 
 /* ---- the journalled block layer (bridge.h) ------------------------------- */
+/* Kernel-owned on-disk geometry; never shared with the utility. */
+struct resize_layout {
+    uint32_t fat_type, cluster_sectors, cluster_count, fat_count;
+    uint64_t cluster_offset, fat_offset, fat_sectors, sectors;
+    uint64_t used_clusters, dir_clusters, min_sectors;
+    bool clean;
+};
 struct held { uint64_t lba; uint32_t count; uint8_t *data; };
 struct fr_io {
     struct blkdev *disk;
     uint64_t old_start, old_count, new_start, new_count;
-    struct fr_layout old;
+    struct resize_layout old;
     struct held *held;
     uint32_t held_count, held_cap;
     uint64_t held_sectors;
@@ -177,13 +185,16 @@ struct fr_io {
     struct fatresize_result *res;
     unsigned band_lo, band_hi, last_percent;
     bool committed, cancel_seen;
+    uint8_t *old_used, *new_used;
+    size_t old_used_bytes, new_used_bytes;
+    uint32_t program_peak_kib;
 };
 
 /* fx-accextend: memory the operation holds (the libparted tables, the held
  * sectors), its high-water mark and the lowest free-page count seen right
  * after a page-sized allocation: the [resize] record reports both, so a run
  * on a 512 MB machine shows how near the 60 MB FATs of a 59 GB volume came
- * to the physical memory. One operation at a time (frp_open refuses a second). */
+ * to the physical memory. One utility operation at a time. */
 static struct { size_t current, peak; uint32_t low_free_pages; } mem_account;
 static size_t mem_pages_bytes(size_t bytes) { return bytes <= KHEAP_MAX_REQUEST ? bytes : (bytes + 4095) & ~(size_t)4095; }
 void *fr_mem_alloc(size_t bytes)
@@ -243,7 +254,7 @@ static bool held_sector(const struct fr_io *io, uint64_t lba)
     if (rel < io->old.cluster_offset) return true;
     uint64_t c = (rel - io->old.cluster_offset) / io->old.cluster_sectors;
     if (c >= io->old.cluster_count) return false;
-    return frp_old_used((uint32_t)c);
+    return io->old_used && (io->old_used[c / 8] >> (c % 8) & 1);
 }
 static bool inside_operation(const struct fr_io *io, uint64_t lba, uint32_t count)
 {
@@ -362,9 +373,9 @@ static void held_release(struct fr_io *io)
 /* ---- journal placement --------------------------------------------------- */
 /* A new-file-system cluster is usable for the journal when it is free in
  * the new FAT and none of its sectors is used by the old file system. */
-static bool journal_cluster(struct fr_io *io, const struct fr_layout *nl, uint32_t c)
+static bool journal_cluster(struct fr_io *io, const struct resize_layout *nl, uint32_t c)
 {
-    if (!frp_new_free(c)) return false;
+    if (!io->new_used || (io->new_used[(c - 2) / 8] >> ((c - 2) % 8) & 1)) return false;
     uint64_t first = io->new_start + nl->cluster_offset + (uint64_t)(c - 2) * nl->cluster_sectors;
     for (uint64_t lba = first; lba < first + nl->cluster_sectors;) {
         if (held_sector(io, lba)) return false;
@@ -384,7 +395,7 @@ static bool journal_cluster(struct fr_io *io, const struct fr_layout *nl, uint32
  * are used instead; a single run that is long enough ends the scan at once,
  * so the common case reads no more of the FAT than first-fit did. */
 struct crun { uint32_t first, count; };
-static int journal_place(struct fr_io *io, const struct fr_layout *nl, uint32_t need, struct header *h)
+static int journal_place(struct fr_io *io, const struct resize_layout *nl, uint32_t need, struct header *h)
 {
     struct crun best[FATRESIZE_RUNS];
     unsigned kept = 0;
@@ -579,13 +590,103 @@ uint64_t fatresize_fat32_floor(uint32_t cluster_sectors, uint32_t bpb_reserved)
     return UINT64_MAX;
 }
 
+static int view_read_old(void *, uint64_t, uint32_t, void *);
+static int view_read_new(void *, uint64_t, uint32_t, void *);
+
+/* Decode the disk format independently of the resizer, using the existing
+ * Microsoft-spec FAT view. Snapshot ownership before the first write. */
+static int layout_read(struct fr_io *io, bool newer, struct resize_layout *l, bool bitmap)
+{
+    struct fatview *v = fs_page_alloc();
+    if (!v) return -FS_ENOMEM;
+    int e = fatview_open(v, newer ? view_read_new : view_read_old, io);
+    if (!e && v->sectors > (newer ? io->new_count : io->old_count)) e = -FS_EUCLEAN;
+    uint8_t **bits = newer ? &io->new_used : &io->old_used;
+    size_t *bytes = newer ? &io->new_used_bytes : &io->old_used_bytes;
+    if (!e) {
+        memset(l, 0, sizeof(*l));
+        l->fat_type = v->type; l->cluster_sectors = v->spc; l->cluster_count = v->clusters;
+        l->cluster_offset = v->data; l->fat_offset = v->reserved;
+        l->fat_sectors = v->fat_sectors; l->fat_count = v->fats; l->sectors = v->sectors;
+        if (bitmap) {
+            *bytes = (v->clusters + 7u) / 8u;
+            *bits = fr_mem_alloc(*bytes);
+            if (!*bits) e = -FS_ENOMEM;
+            else memset(*bits, 0, *bytes);
+        }
+        unsigned width = v->type == 32 ? 4 : 2, per = 512 / width;
+        for (uint32_t sector = 0; !e && sector * per < v->clusters + 2; sector++) {
+            e = v->read(v->ctx, v->reserved + sector, 1, v->sector);
+            if (e) break;
+            if (!sector) {
+                uint32_t flags = width == 4 ? rd32(v->sector + 4) : rd16(v->sector + 2);
+                uint32_t mask = width == 4 ? 0x0c000000u : 0xc000u;
+                l->clean = (flags & mask) == mask;
+            }
+            for (unsigned k = 0; k < per; k++) {
+                uint32_t c = sector * per + k;
+                if (c < 2 || c >= v->clusters + 2) continue;
+                uint32_t value = width == 4 ? rd32(v->sector + k * 4) & 0x0fffffffu : rd16(v->sector + k * 2);
+                if (value) {
+                    l->used_clusters++;
+                    if (bitmap) (*bits)[(c - 2) / 8] |= (uint8_t)(1u << ((c - 2) % 8));
+                }
+            }
+        }
+    }
+    fs_page_free(v);
+    return e;
+}
+
+static int utility_io(void *ctx, struct ciuki_block_job *job, void *buffer)
+{
+    struct fr_io *io = ctx;
+    uint32_t free_pages = fs_free_pages();
+    if (free_pages < mem_account.low_free_pages) mem_account.low_free_pages = free_pages;
+    switch (job->operation) {
+    case CIUKI_BLOCK_JOB_READ:
+        /* The program probes only the old/new partition extents. */
+        if (!job->count || job->count > CIUKI_BLOCK_JOB_SECTORS || job->sector >= io->disk->capacity ||
+            job->count > io->disk->capacity - job->sector || !inside_operation(io, job->sector, job->count))
+            return -FS_EINVAL;
+        return fr_io_read(io, job->sector, job->count, buffer);
+    case CIUKI_BLOCK_JOB_WRITE:
+        if (job->mode != CIUKI_BLOCK_JOB_APPLY || !job->count || job->count > CIUKI_BLOCK_JOB_SECTORS ||
+            job->sector >= io->disk->capacity || job->count > io->disk->capacity - job->sector)
+            return -FS_EINVAL;
+        return fr_io_write(io, job->sector, job->count, buffer);
+    case CIUKI_BLOCK_JOB_SYNC: return fr_io_sync(io);
+    case CIUKI_BLOCK_JOB_PROGRESS:
+        job->phase[sizeof(job->phase) - 1] = 0;
+        if (job->percent > 100) return -FS_EINVAL;
+        fr_io_progress(io, job->percent, 100, job->phase);
+        return cancelled(io) ? ECANCELED_FR : 0;
+    default: return -FS_EINVAL;
+    }
+}
+static int utility(struct fr_io *io, bool query)
+{
+    struct ciuki_block_job job = { .version = CIUKI_BLOCK_JOB_VERSION, .size = sizeof(job),
+        .mode = query ? CIUKI_BLOCK_JOB_QUERY : CIUKI_BLOCK_JOB_APPLY,
+        .disk_sectors = io->disk->capacity, .old_start = io->old_start, .old_count = io->old_count,
+        .new_start = io->new_start, .new_count = io->new_count };
+    int e = resize_program_run(io->disk, &job, utility_io, io);
+    job.reason[sizeof(job.reason) - 1] = 0;
+    if (e) reason(io->res, job.reason);
+    if (job.peak_kib > io->program_peak_kib) io->program_peak_kib = job.peak_kib;
+    if (!e && query) {
+        io->old.min_sectors = job.min_sectors;
+        /* Preserve the engine's accounting (includes directory relocation). */
+        io->old.used_clusters = job.used_sectors / io->old.cluster_sectors;
+        io->old.dir_clusters = 0;
+    }
+    return e;
+}
 static int open_volume(struct fr_io *io, uint8_t *sector)
 {
-    int e = dev_read(io->disk, io->old_start, 1, sector);
-    if (e) return e;
-    uint16_t reserved = rd16(sector + 14);
-    ciuki_fat32_reserved_sectors = rd16(sector + 17) == 0 ? fat32_kept_reserved(reserved) : 32;
-    return frp_open(io, io->old_start, io->old_count, &io->old);
+    (void)sector;
+    int e = layout_read(io, false, &io->old, false);
+    return e ? e : utility(io, true);
 }
 
 int fatresize_query(struct blkdev *disk, uint64_t start, uint64_t count, struct fatresize_info *out,
@@ -602,7 +703,7 @@ int fatresize_query(struct blkdev *disk, uint64_t start, uint64_t count, struct 
         out->cluster_bytes = io.old.cluster_sectors * 512;
         out->min_sectors = io.old.min_sectors;
         if (io.old.fat_type == 32) {
-            uint64_t floor = fatresize_fat32_floor(io.old.cluster_sectors, (uint32_t)ciuki_fat32_reserved_sectors);
+            uint64_t floor = fatresize_fat32_floor(io.old.cluster_sectors, (uint32_t)io.old.fat_offset);
             if (out->min_sectors < floor) out->min_sectors = floor;
         }
         if (out->min_sectors > count) out->min_sectors = count;
@@ -610,7 +711,6 @@ int fatresize_query(struct blkdev *disk, uint64_t start, uint64_t count, struct 
         out->clean = io.old.clean;
         out->max_sectors = count;
     }
-    frp_close();
     r->error = e;
     return e;
 }
@@ -651,7 +751,7 @@ static int records(struct fr_io *io, bool relocate)
     return e > 0 ? -FS_EIO : e;
 }
 
-static int commit_and_apply(struct fr_io *io, struct header *h, const struct fr_layout *nl, uint8_t *sector)
+static int commit_and_apply(struct fr_io *io, struct header *h, const struct resize_layout *nl, uint8_t *sector)
 {
     struct fatresize_result *r = io->res;
     uint32_t records = io->held_count;
@@ -700,9 +800,15 @@ static int commit_and_apply(struct fr_io *io, struct header *h, const struct fr_
 int fatresize_run(struct blkdev *disk, const struct fatresize_request *req,
                   const struct fatresize_services *services, struct fatresize_result *result)
 {
+    static uint32_t operation_busy;
     struct fatresize_result scratch_result;
     struct fatresize_result *r = result ? result : &scratch_result;
     memset(r, 0, sizeof(*r));
+    if (__atomic_exchange_n(&operation_busy, 1, __ATOMIC_ACQUIRE)) {
+        r->error = -FS_EBUSY;
+        reason(r, "another resize is running");
+        return r->error;
+    }
     r->ran = true;
     uint32_t started = fs_now_ms();
     mem_account.current = mem_account.peak = 0;
@@ -733,15 +839,17 @@ int fatresize_run(struct blkdev *disk, const struct fatresize_request *req,
     if (!e && !io.old.clean) { reason(r, "the drive was not shut down cleanly: run ScanDisk first"); e = -FS_EUCLEAN; }
     if (!e && io.old.sectors > req->old_count) { reason(r, "the file system is bigger than its partition"); e = -FS_EUCLEAN; }
     if (!e && io.old.fat_type == 32 &&
-        req->new_count < fatresize_fat32_floor(io.old.cluster_sectors, (uint32_t)ciuki_fat32_reserved_sectors)) {
+        req->new_count < fatresize_fat32_floor(io.old.cluster_sectors, (uint32_t)io.old.fat_offset)) {
         reason(r, "a FAT32 drive cannot shrink below 65525 clusters"); e = -FS_ENOSPC;
     }
     if (!e && req->new_count < io.old.min_sectors) { reason(r, "not enough free space to shrink the drive this much"); e = -FS_ENOSPC; }
     report(&io, 10, "moving data");
-    struct fr_layout nl;
+    struct resize_layout nl;
     io.band_lo = 10; io.band_hi = 78;
     if (!e) {
-        e = frp_resize(req->new_start, req->new_count, &nl);
+        e = layout_read(&io, false, &io.old, true);
+        if (!e) e = utility(&io, false);
+        if (!e) e = layout_read(&io, true, &nl, true);
         if (e && io.cancel_seen) e = ECANCELED_FR;
     }
     if (!e && cancelled(&io)) e = ECANCELED_FR;
@@ -750,16 +858,18 @@ int fatresize_run(struct blkdev *disk, const struct fatresize_request *req,
     if (!e && cancelled(&io)) e = ECANCELED_FR;
     if (!e) e = commit_and_apply(&io, &h, &nl, sector);
     if (!e) report(&io, 100, "done");
-    frp_close();
     held_release(&io);
+    fr_mem_free(io.old_used, io.old_used_bytes);
+    fr_mem_free(io.new_used, io.new_used_bytes);
     if (io.scratch) fr_mem_free(io.scratch, CHUNK * 512);
     if (sector) fs_page_free(sector);
     if (e == ECANCELED_FR || (e && io.cancel_seen)) { e = ECANCELED_FR; r->reason[0] = 0; }
     if (e && !r->reason[0]) reason(r, e == ECANCELED_FR ? "cancelled" : "the resize could not complete");
     r->error = e;
     r->elapsed_ms = fs_now_ms() - started;
-    r->peak_kib = (uint32_t)(mem_account.peak >> 10);
+    r->peak_kib = (uint32_t)(mem_account.peak >> 10) + io.program_peak_kib;
     r->low_free_kib = mem_account.low_free_pages << 2;
+    __atomic_store_n(&operation_busy, 0, __ATOMIC_RELEASE);
     return e;
 }
 

@@ -172,7 +172,7 @@ class FolderPolicyTests(unittest.TestCase):
         prefixes = {tuple(r['path'].lower().strip('/').split('/')[:i])
                     for r in rules for i in range(1, len(r['path'].strip('/').split('/')) + 1)}
         needed = len(prefixes) + 1
-        self.assertEqual((capacity, needed), (64, 50))
+        self.assertEqual((capacity, needed), (64, 51))
         out = ROOT / 'build/host/native-layout'
         out.mkdir(parents=True, exist_ok=True)
         # Copy just the private header and production trie source to let the
@@ -221,8 +221,9 @@ int main(void) {
                 result = run.stdout
                 print(result, end='', flush=True)
                 self.assertIn(f'capacity={limit}', result)
-                # Point and Print adds the sealed /System/PrintDrivers node.
-                self.assertIn('old=38 ', result)
+                # Both raw-load candidates are sealed, including the absent
+                # alternate native tree in the legacy layout.
+                self.assertIn('old=42 ', result)
                 self.assertIn('result=-28' if limit < needed else f'count={needed} result=0', result)
                 if run.returncode:
                     runtime_errors.append(f'capacity={limit} exit={run.returncode}\n' + run.stderr)

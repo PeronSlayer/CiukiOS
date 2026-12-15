@@ -49,6 +49,9 @@ COMMIT = "a" * 40
 # media (one vendored import, the pinned Wine archive) and its third_party/ tree.
 FIXTURE_IMPORTS = ["wine"]
 CACHE_NOTICE = b"Original synthetic package distribution terms\n"
+FIXTURE_GATES = {"schema_version": 1, "gates": [{
+    "id": "fixture-host", "kind": "host suite", "command": "fixture host check",
+    "bindings": ["source_commit"], "required": True}]}
 FIXTURE_INVENTORY = {
     "schema_version": 1,
     "vendored": {"wine": {"licence": "LGPL-2.1-or-later", "shipped": "binary", "source": "CIUKIOS.TXZ",
@@ -140,6 +143,7 @@ def fixture(root, stage="stable"):
              "third_party/wine/COPYING.LIB": b"fixture component notice\n",
              "CHANGELOG.md": f"# Changelog\n\n## {version} (unreleased)\n\nFixture release.\n\n## 0.9.2\nOld.\n".encode(),
              release.RELEASE_SOURCES: json.dumps(FIXTURE_INVENTORY).encode(),
+             release.release_gates.INVENTORY: json.dumps(FIXTURE_GATES).encode(),
              release.TESTER_README: (ROOT / release.TESTER_README).read_bytes()}
     write_json(root / "config/release-signing.json", {"schema_version": 1, "key_id": "B" * 40})
     _, pins = installed_fixture(root, 20)
@@ -213,6 +217,9 @@ def fixture(root, stage="stable"):
     write_json(games_dir / "build-manifest.json", games)
     policy["stable"]["approved_games_image_sha256"] = games["image_sha256"]
     write_json(root / "config/release-policy.json", policy)
+    release.release_gates.record_run(root, FIXTURE_GATES["gates"][0],
+                                    release.release_gates.identity(disk["image_sha256"], cd["iso"]["sha256"], COMMIT),
+                                    "fixture", result="PASS", note="synthetic host evidence")
     return disk, cd, policy, blobs, source_files
 
 
@@ -470,11 +477,34 @@ class StableReleaseTests(unittest.TestCase):
         original = path.read_bytes()
         try:
             write_json(path, {"schema_version": 1, "key_id": None})
-            with self.assertRaisesRegex(release.Refusal, "unsigned publication"):
+            with patch.object(release, "release_tags") as tags, patch.object(release, "package") as package, \
+                    patch.object(release, "audit_inputs") as audit, \
+                    self.assertRaisesRegex(release.Refusal, "unsigned publication"):
                 release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
+            tags.assert_not_called()
+            package.assert_not_called()
+            audit.assert_not_called()
             self.assertFalse(self.network)
         finally:
             path.write_bytes(original)
+
+    def test_blocked_gates_refuse_signed_publication_before_preparation(self):
+        inventory = deepcopy(FIXTURE_GATES)
+        inventory["gates"][0]["id"] = "not-yet-run"
+        original = self.blobs[release.release_gates.INVENTORY]
+        self.addCleanup(self.blobs.__setitem__, release.release_gates.INVENTORY, original)
+        self.blobs[release.release_gates.INVENTORY] = json.dumps(inventory).encode()
+        with patch.object(release, "release_tags") as tags, patch.object(release, "package") as package, \
+                patch.object(release, "audit_inputs") as audit, \
+                patch.object(release.release_signing, "sign") as sign, redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(release.Refusal, "release gates blocked.*not-yet-run"):
+            release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
+        tags.assert_not_called()
+        package.assert_not_called()
+        audit.assert_not_called()
+        sign.assert_not_called()
+        self.assertFalse(self.network)
+        self.assertFalse((self.root / "build/releases").exists())
 
     def test_package_every_conversion_checksums_and_publication(self):
         previous = self.root / "build/releases/v0.9.2"

@@ -54,11 +54,20 @@ struct ciuki_boot_info g_boot;
 static uint32_t read_eflags(void) { return flags; }
 static uint32_t irq_save(void) { uint32_t f = flags; flags = 0; return f; }
 static void irq_restore(uint32_t f) { flags = f; if ((f & 0x200) && on_restore) on_restore(); }
+#ifdef CIUKI_ISO_ROUTING
+#include "isodevices/pci_model.h"
+static void outb(uint16_t p,uint8_t v) {iso_pci_write(p,v,1);}
+static void outl(uint16_t p,uint32_t v) {iso_pci_write(p,v,4);}
+static uint32_t inl(uint16_t p) {return iso_pci_read(p,4);}
+static uint16_t cpu_inw(uint16_t p) {return iso_pci_read(p,2);}
+static void cpu_outw(uint16_t p,uint16_t v) {iso_pci_write(p,v,2);}
+#else
 static void outb(uint16_t port, uint8_t v) { (void)port; (void)v; writes++; }
 static void outl(uint16_t port, uint32_t v) { (void)port; (void)v; writes++; }
 static uint32_t inl(uint16_t port) { (void)port; return UINT32_MAX; }
 static uint16_t cpu_inw(uint16_t port) { (void)port; return UINT16_MAX; }
 static void cpu_outw(uint16_t port, uint16_t v) { (void)port; (void)v; writes++; }   /* registry.c pci_write16 */
+#endif
 void *(kzalloc)(size_t n) { if (n > KHEAP_MAX_REQUEST) return 0; return calloc(1, n); }
 void kfree(void *p) { free(p); }
 

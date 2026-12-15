@@ -104,6 +104,10 @@ class CandidateDryRunTests(unittest.TestCase):
         manifest = json.loads(target.read_text())
         self.assertTrue(manifest["mode"].startswith("candidate"))
         self.assertEqual(manifest["findings"], [])
+        self.assertTrue(manifest["release_gates"]["ready"])
+        self.assertEqual(manifest["release_gates"]["hashes"], release.release_gates.identity(
+            self.disk["image_sha256"], self.cd["iso"]["sha256"], stable.COMMIT))
+        self.assertEqual(manifest["signing"], {"key_id": "B" * 40, "configured": True})
         self.assertEqual(manifest["inputs"]["base_image"]["sha256"], self.disk["image_sha256"])
         self.assertEqual(manifest["inputs"]["games_image"]["sha256"], self.games["image_sha256"])
         rows = {r["artifact"]: r for r in manifest["artifacts"]}
@@ -158,6 +162,32 @@ class CandidateDryRunTests(unittest.TestCase):
     def test_manifest_never_written_to_build_releases(self):
         with self.assertRaisesRegex(release.Refusal, "build/releases"):
             self.dry_run(manifest_out=self.root / "build/releases/manifest.json")
+
+    def test_blocked_gates_and_missing_key_still_preview_all_editions(self):
+        target = self.root / "build/codex/blocked-manifest.json"
+        config = self.root / "config/release-signing.json"
+        original = config.read_bytes()
+        self.addCleanup(config.write_bytes, original)
+        stable.write_json(config, {"schema_version": 1, "key_id": None})
+        inventory = deepcopy(stable.FIXTURE_GATES)
+        inventory["gates"][0]["id"] = "not-yet-run"
+        self.blobs_now[release.release_gates.INVENTORY] = json.dumps(inventory).encode()
+        with patch.object(release.release_signing, "sign", wraps=release.release_signing.sign) as sign:
+            printed = self.dry_run(manifest_out=target)
+        manifest = json.loads(target.read_text())
+        self.assertIn("NOT RUN", printed)
+        self.assertFalse(manifest["release_gates"]["ready"])
+        self.assertEqual(manifest["signing"], {"key_id": None, "configured": False})
+        self.assertEqual(manifest["selected_editions"], ["base", "games", "vm"])
+        self.assertEqual(manifest["findings"], [])
+        self.assertTrue(manifest["source_closure"])
+        self.assertTrue(manifest["prepared_files"])
+        self.assertTrue(manifest["signature_steps"])
+        self.assertTrue(all(s["status"] == "planned" for s in manifest["signature_steps"]))
+        self.assertTrue(all(c.kwargs == {"keyring_directory": release.release_signing.keyring_directory(self.root)}
+                            and c.args[1:3] == (None, True) for c in sign.call_args_list))
+        self.assertFalse(self.network)
+        self.assertFalse((self.root / "build/releases").exists())
 
     def test_conversions_fill_vm_member_hashes(self):
         target = self.root / "build/codex/relbeta-converted.json"
@@ -380,8 +410,8 @@ class TesterReadmeTests(unittest.TestCase):
         cases = {
             "placeholder": (text + "\n[REPORT-DESTINATION: pending]", "unresolved report destination placeholder"),
             "destination": (text.replace(release.report_destination.report_url(), "https://invalid.test/"), "manual report destination"),
-            "manual": (text.replace("by hand", ""), "manual report destination"),
-            "form": (text.replace("through the form", ""), "manual report destination"),
+            "manual": (text.replace("Report a problem page", "page"), "manual report destination"),
+            "form": (text.replace("through its form", ""), "manual report destination"),
             "e-mail": (text + "\ntester@example.org",
                        "e-mail address"),
             "pc model": (text + "\nTested on a ThinkPad.\n", "specific PC model"),

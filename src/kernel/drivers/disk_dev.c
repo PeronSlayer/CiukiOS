@@ -1,4 +1,4 @@
-/* f9-02 raw whole-disk nodes /dev/ata0..3: copy records and the calling
+/* f9-02 raw whole-disk nodes /dev/ata0..15: copy records and the calling
  * process's identity into the lease code (fs/disklease.c), which decides.
  * The caller is the process issuing THIS request, so a descriptor that was
  * inherited, duplicated or passed keeps no authority of its opener.
@@ -65,9 +65,10 @@ int disk_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, ui
     if (!file_fd_object(p, fd)) return -EBADF;
     struct file_description *d = file_fd(p, fd);
     if (!d || d->node->kind != PX_DISK) return -ENOTTY;
-    if (op < DISK_GET_INFO || op > DISK_PARTITION_RESIZE) return -ENOTTY;
+    if (op < DISK_GET_INFO || op > DISK_GET_PATH) return -ENOTTY;
     union {
         struct ciuki_disk_info info;
+        struct ciuki_disk_path path;
         struct ciuki_disk_request request;
         struct ciuki_disk_lease lease;
         struct ciuki_disk_recheck recheck;

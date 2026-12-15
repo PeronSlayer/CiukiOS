@@ -4,6 +4,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+_Static_assert(CIUKI_SYS_BLOCK_JOB == 108u, "block job syscall");
+_Static_assert(CIUKI_BLOCK_JOB_VERSION == 1u, "block job VERSION");
+_Static_assert(CIUKI_BLOCK_JOB_START == 0u, "block job START");
+_Static_assert(CIUKI_BLOCK_JOB_READ == 1u, "block job READ");
+_Static_assert(CIUKI_BLOCK_JOB_WRITE == 2u, "block job WRITE");
+_Static_assert(CIUKI_BLOCK_JOB_SYNC == 3u, "block job SYNC");
+_Static_assert(CIUKI_BLOCK_JOB_PROGRESS == 4u, "block job PROGRESS");
+_Static_assert(CIUKI_BLOCK_JOB_DONE == 5u, "block job DONE");
+_Static_assert(CIUKI_BLOCK_JOB_QUERY == 0u, "block job QUERY");
+_Static_assert(CIUKI_BLOCK_JOB_APPLY == 1u, "block job APPLY");
+_Static_assert(CIUKI_BLOCK_JOB_SECTORS == 128u, "block job SECTORS");
+
 _Static_assert(CIUKI_MIXER_BASS==7u,"hardware bass line");
 _Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
 #include "../../sdk/libzip/ciukizip.h"
@@ -1979,13 +1991,27 @@ _Static_assert(__builtin_offsetof(struct desk_clip_wire,result)==36,"clipboard r
 _Static_assert(__builtin_offsetof(struct desk_clip_wire,formats)==40,"clipboard formats");
 _Static_assert(__builtin_offsetof(struct desk_clip_wire,name)==40,"clipboard name");
 _Static_assert(__builtin_offsetof(struct desk_packet,clipboard_fd)==__builtin_offsetof(struct desk_packet,clip)+232,"clipboard attachment slot");
+#include "../../sdk/libdisk/include/libdisk.h"
+_Static_assert(DISK_SLOTS==16u,"all ATA slots exposed");
+_Static_assert(DISK_REFUSE_CONTROLLER==9,"unsafe disk refusal");
 #include "../../sdk/libsetup/include/setup_txn.h"
-_Static_assert(SETUP_TXN_VERSION==2u,"Setup interface version");
+_Static_assert(SETUP_DISK_SLOT_BASE==16,"explicit destination selector base");
+_Static_assert(SETUP_TXN_VERSION==3u,"Setup interface version");
 _Static_assert(SETUP_ERASED_MAX==16u,"Setup preview capacity");
 #if defined(__i386__)
+_Static_assert(sizeof(struct disk_identity)==144,"disk identity with topology");
+#define DISK_ID_OFFSET(f,o) _Static_assert(__builtin_offsetof(struct disk_identity,f)==o,"disk identity " #f)
+DISK_ID_OFFSET(controller,116);
+DISK_ID_OFFSET(hardware,120);
+DISK_ID_OFFSET(channel,124);
+DISK_ID_OFFSET(unit,128);
+DISK_ID_OFFSET(taskfile,132);
+DISK_ID_OFFSET(control,136);
+DISK_ID_OFFSET(generation,140);
+#undef DISK_ID_OFFSET
 _Static_assert(sizeof(struct setup_erased_partition)==32,"Setup erased record");
 _Static_assert(_Alignof(struct setup_erased_partition)==4,"Setup erased alignment");
-_Static_assert(sizeof(struct setup_plan)==1212,"Setup plan version 2 (sec-user-02 provisioning seed, fx-l10n language in the answers)");
+_Static_assert(sizeof(struct setup_plan)==1216,"Setup plan version 3 (sec-user-02 provisioning seed, fx-l10n language in the answers)");
 #define SETUP_OFFSET(field, expected) _Static_assert(__builtin_offsetof(struct setup_plan,field)==expected,"Setup plan " #field)
 SETUP_OFFSET(version,0);
 SETUP_OFFSET(disk,4);
@@ -2003,6 +2029,7 @@ SETUP_OFFSET(components,684);
 SETUP_OFFSET(answers,688);
 SETUP_OFFSET(source_image_sha,1080);
 SETUP_OFFSET(source_iso_sha,1145);
+SETUP_OFFSET(destination_disk,1212);
 _Static_assert(__builtin_offsetof(struct setup_erased_partition,type)==0,"erased type");
 _Static_assert(__builtin_offsetof(struct setup_erased_partition,start)==4,"erased start");
 _Static_assert(__builtin_offsetof(struct setup_erased_partition,count)==12,"erased count");
@@ -4099,6 +4126,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SETUP_FAT_VERSION", CIUKI_SETUP_FAT_VERSION, 1u},
     {"constant.CIUKI_SETUP_FAT_QUERY", CIUKI_SETUP_FAT_QUERY, 1398013953u},
     {"constant.CIUKI_SETUP_FAT_ATTRIB", CIUKI_SETUP_FAT_ATTRIB, 1398013954u},
+    {"constant.CIUKI_SETUP_FAT_CREATE", CIUKI_SETUP_FAT_CREATE, 1398013960u},
+    {"constant.CIUKI_SETUP_FAT_VERIFY_ALIAS", CIUKI_SETUP_FAT_VERIFY_ALIAS, 1398013961u},
     {"constant.CIUKI_SETUP_CLOCK_SET", CIUKI_SETUP_CLOCK_SET, 1398013955u},
     {"constant.CIUKI_SETUP_INDEX_NONE", CIUKI_SETUP_INDEX_NONE, 4294967295u},
     {"sizeof.ciuki_net_config", sizeof(struct ciuki_net_config), 232u},
@@ -5466,7 +5495,20 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DISK_PUBLISHED", CIUKI_DISK_PUBLISHED, 16u},
     {"constant.CIUKI_DISK_RECHECK_SEAL", CIUKI_DISK_RECHECK_SEAL, 1u},
     {"constant.CIUKI_DISK_SECTOR", CIUKI_DISK_SECTOR, 512u},
-    {"constant.CIUKI_DISK_SLOTS", CIUKI_DISK_SLOTS, 4u},
+    {"constant.DISK_GET_PATH", DISK_GET_PATH, 0x440eu},
+    {"sizeof.ciuki_disk_path", sizeof(struct ciuki_disk_path), 40u},
+    {"alignof.ciuki_disk_path", _Alignof(struct ciuki_disk_path), 4u},
+    {"offsetof.ciuki_disk_path.version", __builtin_offsetof(struct ciuki_disk_path,version), 0u},
+    {"offsetof.ciuki_disk_path.size", __builtin_offsetof(struct ciuki_disk_path,size), 4u},
+    {"offsetof.ciuki_disk_path.controller", __builtin_offsetof(struct ciuki_disk_path,controller), 8u},
+    {"offsetof.ciuki_disk_path.hardware", __builtin_offsetof(struct ciuki_disk_path,hardware), 12u},
+    {"offsetof.ciuki_disk_path.channel", __builtin_offsetof(struct ciuki_disk_path,channel), 16u},
+    {"offsetof.ciuki_disk_path.unit", __builtin_offsetof(struct ciuki_disk_path,unit), 20u},
+    {"offsetof.ciuki_disk_path.taskfile", __builtin_offsetof(struct ciuki_disk_path,taskfile), 24u},
+    {"offsetof.ciuki_disk_path.control", __builtin_offsetof(struct ciuki_disk_path,control), 28u},
+    {"offsetof.ciuki_disk_path.generation", __builtin_offsetof(struct ciuki_disk_path,generation), 32u},
+    {"offsetof.ciuki_disk_path.install_refused", __builtin_offsetof(struct ciuki_disk_path,install_refused), 36u},
+    {"constant.CIUKI_DISK_SLOTS", CIUKI_DISK_SLOTS, 16u},
     {"constant.CIUKI_DISK_VERSION", CIUKI_DISK_VERSION, 1u},
     {"constant.CIUKI_DISK_VOLUMES_MAX", CIUKI_DISK_VOLUMES_MAX, 8u},
     {"constant.CIUKI_DISK_VOLUME_READONLY", CIUKI_DISK_VOLUME_READONLY, 1u},
@@ -5496,6 +5538,39 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_disk_format.flags", __builtin_offsetof(struct ciuki_disk_format, flags), 16u},
     {"offsetof.ciuki_disk_format.filesystem", __builtin_offsetof(struct ciuki_disk_format, filesystem), 20u},
     {"offsetof.ciuki_disk_format.label", __builtin_offsetof(struct ciuki_disk_format, label), 24u},
+    {"constant.CIUKI_SYS_BLOCK_JOB", CIUKI_SYS_BLOCK_JOB, 108u},
+    {"constant.CIUKI_BLOCK_JOB_VERSION", CIUKI_BLOCK_JOB_VERSION, 1u},
+    {"constant.CIUKI_BLOCK_JOB_START", CIUKI_BLOCK_JOB_START, 0u},
+    {"constant.CIUKI_BLOCK_JOB_READ", CIUKI_BLOCK_JOB_READ, 1u},
+    {"constant.CIUKI_BLOCK_JOB_WRITE", CIUKI_BLOCK_JOB_WRITE, 2u},
+    {"constant.CIUKI_BLOCK_JOB_SYNC", CIUKI_BLOCK_JOB_SYNC, 3u},
+    {"constant.CIUKI_BLOCK_JOB_PROGRESS", CIUKI_BLOCK_JOB_PROGRESS, 4u},
+    {"constant.CIUKI_BLOCK_JOB_DONE", CIUKI_BLOCK_JOB_DONE, 5u},
+    {"constant.CIUKI_BLOCK_JOB_QUERY", CIUKI_BLOCK_JOB_QUERY, 0u},
+    {"constant.CIUKI_BLOCK_JOB_APPLY", CIUKI_BLOCK_JOB_APPLY, 1u},
+    {"constant.CIUKI_BLOCK_JOB_SECTORS", CIUKI_BLOCK_JOB_SECTORS, 128u},
+    {"sizeof.ciuki_block_job", sizeof(struct ciuki_block_job), 216u},
+    {"alignof.ciuki_block_job", _Alignof(struct ciuki_block_job), 4u},
+    {"offsetof.ciuki_block_job.version", __builtin_offsetof(struct ciuki_block_job, version), 0u},
+    {"offsetof.ciuki_block_job.size", __builtin_offsetof(struct ciuki_block_job, size), 4u},
+    {"offsetof.ciuki_block_job.operation", __builtin_offsetof(struct ciuki_block_job, operation), 8u},
+    {"offsetof.ciuki_block_job.mode", __builtin_offsetof(struct ciuki_block_job, mode), 12u},
+    {"offsetof.ciuki_block_job.disk_sectors", __builtin_offsetof(struct ciuki_block_job, disk_sectors), 16u},
+    {"offsetof.ciuki_block_job.old_start", __builtin_offsetof(struct ciuki_block_job, old_start), 24u},
+    {"offsetof.ciuki_block_job.old_count", __builtin_offsetof(struct ciuki_block_job, old_count), 32u},
+    {"offsetof.ciuki_block_job.new_start", __builtin_offsetof(struct ciuki_block_job, new_start), 40u},
+    {"offsetof.ciuki_block_job.new_count", __builtin_offsetof(struct ciuki_block_job, new_count), 48u},
+    {"offsetof.ciuki_block_job.min_sectors", __builtin_offsetof(struct ciuki_block_job, min_sectors), 56u},
+    {"offsetof.ciuki_block_job.used_sectors", __builtin_offsetof(struct ciuki_block_job, used_sectors), 64u},
+    {"offsetof.ciuki_block_job.sector", __builtin_offsetof(struct ciuki_block_job, sector), 72u},
+    {"offsetof.ciuki_block_job.count", __builtin_offsetof(struct ciuki_block_job, count), 80u},
+    {"offsetof.ciuki_block_job.buffer", __builtin_offsetof(struct ciuki_block_job, buffer), 84u},
+    {"offsetof.ciuki_block_job.percent", __builtin_offsetof(struct ciuki_block_job, percent), 88u},
+    {"offsetof.ciuki_block_job.peak_kib", __builtin_offsetof(struct ciuki_block_job, peak_kib), 92u},
+    {"offsetof.ciuki_block_job.result", __builtin_offsetof(struct ciuki_block_job, result), 96u},
+    {"offsetof.ciuki_block_job.phase", __builtin_offsetof(struct ciuki_block_job, phase), 100u},
+    {"offsetof.ciuki_block_job.reason", __builtin_offsetof(struct ciuki_block_job, reason), 116u},
+    {"offsetof.ciuki_block_job.reserved", __builtin_offsetof(struct ciuki_block_job, reserved), 212u},
     {"sizeof.ciuki_disk_resize", sizeof(struct ciuki_disk_resize), 128u},
     {"alignof.ciuki_disk_resize", _Alignof(struct ciuki_disk_resize), 4u},
     {"offsetof.ciuki_disk_resize.version", __builtin_offsetof(struct ciuki_disk_resize, version), 0u},

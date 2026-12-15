@@ -54,6 +54,15 @@ if [[ ${1:-} == --w32alias ]]; then
     host_summary filesystem-w32alias
     exit
 fi
+group_isoalias() {
+    python3 -B tests/host/fs/isoalias.py "$@"
+}
+if [[ ${1:-} == --isoalias ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group isoalias group_isoalias "${@:2}"
+    host_summary filesystem-isoalias
+    exit
+fi
 group_storage() {
 clang -DFS_HOST -DIS5HL_MEDIA_TEST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -185,13 +194,14 @@ fi
 run_journal_place_tests() {
     clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror -Wno-macro-redefined \
         -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
-        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c tests/host/fs/test_journal_place.c \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/fatview.c tests/host/fs/test_journal_place.c \
         -o build/host/fs/test_journal_place
     build/host/fs/test_journal_place
     rm -f build/host/fs/test_journal_place
 }
 if [[ ${1:-} == --diskresize ]]; then
     ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/test_isoresize.py
     run_journal_place_tests
     python3 -B tests/host/fs/test_fatresize.py
     python3 -B tests/host/test_loader_resize.py
@@ -547,6 +557,7 @@ printf '%s\n' 'PASS host compile: clang C17 ASan/UBSan -Wall -Wextra -Werror'
 
 }
 host_run_group compile-fs group_compile_fs
+host_run_group isoalias group_isoalias
 group_blkreq() {
 # F1-83: the same bounded request engine used by cache and ATA/USB adapters.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
@@ -782,6 +793,9 @@ host_run_group libsetup group_libsetup
 group_pagefile() {
 # f0-49: production pagefile adapter: slot map oracle, in-place growth and
 # shrink, exclusivity, reserved records, I/O failures and power cuts.
+# host_run_group gives this group its own subshell. Release disposable images
+# on failure too (including a sanitizer failure after main returns).
+trap 'rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin build/host/fs/pagefile-oracle.bin' EXIT
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
@@ -797,7 +811,6 @@ build/host/fs/test_pagefile build/host/fs/pagefile32.img build/host/fs/pagefile-
 fsck.fat -n build/host/fs/pagefile32.img > /dev/null
 MTOOLSRC=build/host/fs/mtoolsrc mcopy -n -i build/host/fs/pagefile32.img ::/SEED.BIN build/host/fs/pagefile-seed.bin
 cmp build/host/fs/seed.bin build/host/fs/pagefile-seed.bin
-rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin
 
 }
 host_run_group pagefile group_pagefile
@@ -1111,6 +1124,7 @@ group_diskresize() {
 # fx-diskresize: GNU parted 3.6's FAT resizer with the CiukiOS journal on
 # mkfs.fat images (fsck.fat -n, mtools), power cuts, the production stack
 # with a restart, and the loader's replay of a committed journal.
+python3 -B tests/host/fs/test_isoresize.py
 run_journal_place_tests
 python3 -B tests/host/fs/test_fatresize.py
 python3 -B tests/host/test_loader_resize.py
@@ -1185,7 +1199,7 @@ allocated=sum(p.stat().st_blocks*512 for p in files)
 # 2026-11-27: 450 MB; fx-vcache (write-behind phases, power cuts), fx-instwin32 (w32alias) and the late-November
 # storage/installer suites (382.6-393.8 MB logical, 246-271 MB allocated: the FAT images are sparse).
 assert logical<450_000_000 and allocated<450_000_000,(logical,allocated)
-print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=320000000')
+print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=450000000')
 
 PY
 

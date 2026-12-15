@@ -266,7 +266,7 @@ static struct storage *start(struct model *m, unsigned slot)
 }
 static void stop(void)
 {
-    (void)disk_release(0); (void)disk_release(1);
+    for(unsigned d=0;d<DISK_SLOTS;d++)(void)disk_release(d);
     if (H.table_ready) vfs_table_destroy(&H.table);
     H.table_ready = false;
     storage_destroy(H.s);
@@ -398,6 +398,7 @@ static void refuse(const char *label, uint64_t capacity, unsigned slot, uint8_t 
     m.dev.write_cache_state = cache;
     if (!flush) m.dev.flush = 0;
     start(&m, slot);
+    H.s->raw[slot].install_refused=want==DISK_REFUSE_CONTROLLER;
     struct disk_entry e;
     OK(disk_probe(slot, &e));
     CHECK(e.present && !e.installable && e.refusal == want);
@@ -410,7 +411,7 @@ static void refuse(const char *label, uint64_t capacity, unsigned slot, uint8_t 
 }
 static void test_refusals(void)
 {
-    refuse("disk1", 2097152, 1, 0, 512, BLKDEV_CACHE_ENABLED, true, DISK_REFUSE_NOT_DISK0);
+    refuse("controller", 2097152, 15, 0, 512, BLKDEV_CACHE_ENABLED, true, DISK_REFUSE_CONTROLLER);
     refuse("512MiB", 1048576, 0, 0, 512, BLKDEV_CACHE_ENABLED, true, DISK_REFUSE_TOO_SMALL);
     refuse("gpt", 2097152, 0, 0xee, 512, BLKDEV_CACHE_ENABLED, true, DISK_REFUSE_GPT);
     refuse("overlay", 2097152, 0, 0x55, 512, BLKDEV_CACHE_ENABLED, true, DISK_REFUSE_OVERLAY);
@@ -441,7 +442,7 @@ static void test_enumeration(void)
     static struct disk_list list;
     OK(disk_enumerate(&list));
     struct disk_entry *e = &list.disk[0];
-    CHECK(list.count == 4 && e->present && e->installable && e->table_present && !e->table_error && !e->stub_mbr);
+    CHECK(list.count == DISK_SLOTS && e->present && e->installable && e->table_present && !e->table_error && !e->stub_mbr);
     CHECK(e->partitions == 3 && e->ebrs == 1);
     CHECK(e->partition[0].type == 0x0c && e->partition[0].start == 63 && e->partition[0].bootable);
     CHECK(e->partition[1].type == 0x05 && e->partition[1].extended);
@@ -712,7 +713,7 @@ static void test_authority(void)
     bad.version = 1; bad.size = 8; CHECK(ctl(0, DISK_LEASE_RELEASE, &bad, sizeof(bad)) == -EINVAL);
     CHECK(ctl(0, DISK_LEASE_RELEASE, &q, 8) == -EINVAL);
     /* fx-diskmgmt/fx-diskresize use 0x4409..0x440d; 0x440e is unused. */
-    CHECK(ctl(0, 0x440e, &q, sizeof(q)) == -ENOTTY && ctl(0, 0x4301, &q, sizeof(q)) == -ENOTTY);
+    CHECK(ctl(0, 0x440f, &q, sizeof(q)) == -ENOTTY && ctl(0, 0x4301, &q, sizeof(q)) == -ENOTTY);
     /* Holder 42. */
     OK(acquire(0));
     CHECK(saw("[disk] lease disk=0 pid=42 state=held reason=acquire"));
@@ -1040,6 +1041,59 @@ static void test_consistency(void)
     printf("PASS libdisk consistency check: f1-22 fixtures dirty, error-flag, fat-divergence, chain-corruption, torn-sector, bad-bpb; FAT[0] copy divergence, lost cluster\n");
 }
 
+/* fx-isosata: production raw nodes/lease/formatter with a target beyond the
+ * legacy four slots, independent non-target media, and a renumbered boot. */
+static void test_isosata(void)
+{
+    struct model target,other;
+    model_open(&target,"sata-target",2097152,0);model_open(&other,"untouched",2097152,0);
+    start(&target,15);(void)storage_add_disk(H.s,0,&other.dev);
+    H.s->raw[15].controller=0x100;H.s->raw[15].hardware=0x27c18086;
+    H.s->raw[15].channel=3;H.s->raw[15].unit=1;
+    static struct disk_list list;OK(disk_enumerate(&list));
+    CHECK(list.count==16 && list.disk[15].present && list.disk[15].installable && list.disk[0].present);
+    static struct disk_plan p;
+    OK(disk_plan_whole(15,0,&p));CHECK(p.id.controller==0x100 && p.id.channel==3);
+    H.s->raw[15].controller++;
+    CHECK(disk_execute_p1(&p,0)==DISK_ECHANGED);H.s->raw[15].controller--;
+    H.s->raw[15].dev=NULL;
+    CHECK(disk_execute_p1(&p,0)==DISK_ECHANGED);H.s->raw[15].dev=&target.dev;
+    target.dev.media_generation++;
+    CHECK(disk_execute_p1(&p,0)==DISK_ECHANGED);target.dev.media_generation--;
+    CHECK(!target.head.writes && !target.vol.writes && !other.head.writes && !other.vol.writes);
+    OK(disk_execute_p1(&p,0));
+    H.s->raw[15].serial[0]='X';
+    CHECK(disk_execute_p2(&p,0,NULL)==DISK_ECHANGED);H.s->raw[15].serial[0]='F';
+    char letter;OK(disk_execute_p2(&p,0,&letter));CHECK(letter=='D');
+    struct disk_publish pub={loader,loader_bytes,boot_cfg,installed_state};
+    OK(disk_execute_p5(&p,&pub,0));OK(disk_release(15));
+    CHECK(target.head.writes && target.vol.writes && !other.head.writes && !other.vol.writes);
+    uint8_t mbr[512],vbr[512];OK(fake_raw_read(&target.head,0,mbr));OK(fake_raw_read(&target.vol,0,vbr));
+    stop();
+    /* The BIOS boots this volume as 80h; the ATA slot is 12, not 0 or 15. */
+    struct blkdev *devices[STORAGE_DISKS]={0};devices[0]=&other.dev;devices[12]=&target.dev;
+    for(unsigned unreadable=0;unreadable<2;unreadable++) {
+        other.head.fail_read=unreadable ? 0 : UINT64_MAX;
+        OK(storage_setup(H.s,0));H.s->boot_identity=true;H.s->system_disk=STORAGE_DISKS;
+        H.s->boot_signature=disk_rd32(mbr+440);H.s->boot_volume_id=disk_rd32(vbr+67);
+        H.s->boot_partition_start=disk_rd32(mbr+454);H.s->boot_partition_count=disk_rd32(mbr+458);
+        OK(storage_add_disks(H.s,devices));CHECK(H.s->system_disk==12 && H.s->volumes[2].disk==12 && H.s->volumes[2].read_gate);
+        if(unreadable)CHECK(H.s->disk_errors[0]==-FS_EIO);
+        CHECK(!other.head.writes && !other.vol.writes);storage_destroy(H.s);
+    }
+    other.head.fail_read=UINT64_MAX;
+    /* Cloned identity and missing identity must both leave C: unbound. */
+    for(unsigned missing=0;missing<2;missing++) {
+        OK(storage_setup(H.s,0));H.s->boot_identity=true;H.s->system_disk=STORAGE_DISKS;
+        H.s->boot_signature=p.disk_signature;H.s->boot_volume_id=p.volume_id;
+        H.s->boot_partition_start=p.geo.part_start;H.s->boot_partition_count=p.geo.part_sectors;
+        devices[0]=missing ? &other.dev : &target.dev;devices[12]=missing ? NULL : &target.dev;
+        CHECK(storage_add_disks(H.s,devices)<0 && !H.s->volumes[2].present);storage_destroy(H.s);
+    }
+    model_close(&target);model_close(&other);
+    puts("PASS fx-isosata: slot 15, topology/incarnation/unplug refusal, P1/P2/P5, untouched disk 0, boot slot 12, missing/duplicate boot identity");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) { fprintf(stderr, "usage: libdisk_test WORKDIR\n"); return 2; }
@@ -1051,6 +1105,7 @@ int main(int argc, char **argv)
     CHECK(sectors > 0 && sectors <= 1023);
     loader_bytes = (uint32_t)sectors * 512;
     OK(hf_read(path, 0, loader, loader_bytes));
+    test_isosata();
     test_primitives();
     test_geometry();
     test_refusals();

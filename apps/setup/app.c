@@ -13,6 +13,7 @@
 #include "../hwreport/report_destination.h"
 #include "../hwreport/textframe.h"
 #include "../hwreport/bundle.h"       /* fx-testerlogs round 3: the collection's progress and Cancel */
+#include "../libdeskui/job.h"
 #include "../accounts/adapter.h"   /* sec-user-02: struct acct_io of the repair target */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include <errno.h>
@@ -449,7 +450,10 @@ static int validate(struct st_app *a)
     }
     if (a->page == ST_PAGE_DISK) {
         if (a->stop) return -1;
-        s->disk = SETUP_DISK_ATA0; s->present |= 1u << SETUP_KEY_DISK;
+        const struct st_disk *d=st_selected_disk(a);
+        if(!d || !d->installable)return -1;
+        s->disk=d->slot || d->unit ? (enum setup_disk_select)(SETUP_DISK_SLOT_BASE+d->slot*2u+d->unit) : SETUP_DISK_ATA0;
+        s->present |= 1u << SETUP_KEY_DISK;
     }
     return 0;
 }
@@ -458,7 +462,7 @@ static int validate(struct st_app *a)
 static void prepare(struct st_app *a)
 {
     struct setup_answers *s = &a->answers;
-    if (!s->unattended) { s->erase_disk = 1; s->disk = SETUP_DISK_ATA0; }   /* consent: Install on the summary */
+    if (!s->unattended) { s->erase_disk = 1; }   /* consent: Install on the summary */
     s->hardware_report = a->report; s->hardware_report_length = a->report_length;
     s->log = &a->log;
     if (a->acct.seed_ready) { s->account_seed = a->acct.seed; s->account_seed_length = sizeof(a->acct.seed); }
@@ -689,7 +693,7 @@ static void install_run(struct st_app *a)
     a->executing = 1; a->cancel = 0; a->error_valid = 0;
     memset(&a->progress, 0, sizeof(a->progress)); a->step[0] = 0;
     a->tip = 0; a->tip_deadline = now_ns(a) + (uint64_t)ST_TIP_S * 1000000000ull;
-    st_record(a, "[setup] install disk=0 components=0x%02x unattended=%d", a->plan.components, a->unattended);
+    st_record(a, "[setup] install disk=%u components=0x%02x unattended=%d", a->plan.destination_disk, a->plan.components, a->unattended);
     st_goto(a, ST_PAGE_COPY);
     pump(a, 0);
     static const struct setup_callbacks callbacks = {cb_progress, cb_error, cb_cancel, cb_log};
@@ -702,9 +706,9 @@ static void install_run(struct st_app *a)
     st_log(a, "execute result=%d", r); /* l10n-ignore: log */
     if (r == 0) {
         a->progress.phase = SETUP_PHASE_COMPLETE;
-        a->dest_letter = a->h.dest_letter ? a->h.dest_letter(a->h.ctx) : 0;
+        a->dest_letter = a->h.dest_letter ? a->h.dest_letter(a->h.ctx,a->plan.destination_disk) : 0;
         char line[200];
-        snprintf(line, sizeof(line), "[setup] status=complete release=%s disk=0 letter=%c", a->release[0] ? a->release : "unknown",
+        snprintf(line, sizeof(line), "[setup] status=complete release=%s disk=%u letter=%c", a->release[0] ? a->release : "unknown", a->plan.destination_disk,
                  a->dest_letter ? a->dest_letter : '?');
         st_record(a, "%s", line);
         status_file(a, line + 8);
@@ -797,8 +801,8 @@ static void rescue_open(struct st_app *a)
 {
     a->rescue_return = a->page;
     st_record(a,"[rescue] action=inventory result=ok");
-    int disks = a->h.disks ? a->h.disks(a->h.ctx, a->disks, 4) : -1;
-    a->disk_count = disks > 0 && disks <= 4 ? disks : 0;
+    int disks = a->h.disks ? a->h.disks(a->h.ctx, a->disks, 16) : -1;
+    a->disk_count = disks > 0 && disks <= 16 ? disks : 0;
     int n = a->h.volumes ? a->h.volumes(a->h.ctx, a->volumes, 26) : -1;   /* a USB drive may be new */
     a->volume_count = n > 0 && n <= 26 ? n : 0;
     a->status_line[0] = 0;
@@ -974,15 +978,43 @@ void st_rescue_result(struct st_app *a, const char *result, int error)
     char text[700];
     snprintf(text,sizeof(text),"%s",result);
     if (!error) {
+        if (a->upload_result_valid) {
+            size_t used=strlen(text);
+            snprintf(text+used,sizeof(text)-used,"\n\n%s %s",hr_upload_message(a->upload_result.status),a->upload_result.code);
+        }
         size_t used = strlen(text);
-        snprintf(text + used, sizeof(text) - used, _("\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Nothing is sent automatically."), CIUKI_REPORT_URL);
+        if (!a->upload_result_valid || a->upload_result.status!=HR_UPLOAD_OK)
+            snprintf(text + used, sizeof(text) - used, _("\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Only the checked box in this window allows sending."), CIUKI_REPORT_URL);
     }
     snprintf(a->status_line,sizeof(a->status_line),"%s",result);
     st_message(a, _("Collect logs to USB"), text, error ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO);
 }
+struct upload_work { struct st_app *a; const void *data; size_t bytes; };
+static void rescue_upload_work(void *ctx)
+{
+    struct upload_work *w=ctx; struct st_app *a=w->a;
+    a->h.upload_log(a->h.ctx,w->data,w->bytes,a->upload_description,
+        &a->collect_cancel,NULL,NULL,&a->upload_result);
+}
+void st_rescue_upload(struct st_app *a, const void *data, size_t bytes)
+{
+    a->upload_result=(struct hr_upload_result){.status=HR_UPLOAD_OFFLINE};
+    a->upload_result_valid=1;
+    snprintf(a->status_line,sizeof(a->status_line),"%s",_("Sending the saved ZIP to ciukios.com... Cancel stops the upload."));
+    a->ui->dirty=1; pump(a,0);
+    if (a->h.upload_log) {
+        struct du_job job={0}; struct upload_work work={a,data,bytes};
+        if (du_job_start_ui(&job,rescue_upload_work,&work,a->ui)) a->upload_result.status=HR_UPLOAD_UNAVAILABLE;
+        else {
+            while (!du_job_ready(&job)) if (pump(a,1)<0 || a->quit) a->collect_cancel=1;
+            du_job_finish(&job);
+        }
+    }
+}
 
 static void rescue_collect_ui(struct st_app *a)
 {
+    a->upload_result_valid=0; a->upload_requested=0;
     snprintf(a->status_line, sizeof(a->status_line), _("Preparing the log collection..."));
     a->ui->dirty = 1; pump(a, 0);
     struct st_rescue_job *job = NULL;
@@ -997,7 +1029,7 @@ static void rescue_collect_ui(struct st_app *a)
     char text[700];
     snprintf(text, sizeof(text), _("CIUKILOG.ZIP will hold the logs of the installed system, its hardware report and Setup's records. "
                                    "User and computer names, addresses, file names in user folders and anything typed are removed first. "
-                                   "Nothing is sent anywhere.\n\nEstimated size: about %u KB (at most %u KB) on %c:.\n\nCollect the logs now?"),
+                                   "Only the checked box in this window allows sending the scrubbed ZIP and your description to ciukios.com.\n\nEstimated size: about %u KB (at most %u KB) on %c:.\n\nCollect the logs now?"),
              (unsigned)((estimate + 1023) / 1024), (unsigned)((upper + 1023) / 1024), st_rescue_drive(job));
     const char *const buttons[] = {_("Collect"), _("Cancel")};
     du_message(a->ui, ST_DLG_COLLECT, _("Collect logs to USB"), text, DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
@@ -1008,10 +1040,14 @@ static void rescue_collect_ui(struct st_app *a)
         a->ui->dirty = 1; return;
     }
     a->collecting = 1; a->collect_cancel = 0;
+    a->upload_requested=!a->upload_disabled;
+    a->upload_result=(struct hr_upload_result){.status=HR_UPLOAD_SKIPPED};
+    a->upload_result_valid=!a->upload_requested;
     st_page_build(a);
     snprintf(a->status_line, sizeof(a->status_line), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), 0u, 1u, 1u);
     struct hr_bundle_progress progress = {a, collect_step, &a->collect_cancel};
     e = st_rescue_run(a, job, &progress, result, sizeof(result));
+    a->upload_requested=0;
     st_rescue_free(job);
     a->collecting = 0;
     st_page_build(a);
@@ -1031,6 +1067,13 @@ void st_action(struct st_app *a, int id)
     }
     if (a->executing && id != ST_ID_CANCEL) return;
     switch (id) {
+    case ST_ID_DISK_PREV: case ST_ID_DISK_NEXT:
+        if(a->page==ST_PAGE_DISK && a->disk_count>0) {
+            unsigned n=(unsigned)a->disk_count;
+            a->selected_disk=(a->selected_disk+(id==ST_ID_DISK_NEXT ? 1u : n-1u))%n;
+            a->plan_ok=0;st_page_build(a);
+        }
+        break;
     case ST_ID_NEXT: { struct du_widget *w = du_get(a->ui, ST_ID_NEXT); if (w && !w->disabled) next(a); break; }
     case ST_ID_BACK: back(a); break;
     case ST_ID_EXIT: exit_request(a); break;

@@ -79,7 +79,7 @@ PUBLIC_HEADER = ROOT / "src/kernel/include/ciuki/update_key.h"
 MAGIC = b"CUP1"
 HEADER = struct.Struct("<4sIII")
 # The mandatory baseline, exactly scripts/build_image.py SFC_INCLUDE.
-INCLUDE = ("/programs/", "/system/vmm.elf", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
+INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fatresz", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
            "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
            "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe",
            "/windows/dialer.exe", "/system/services/", "/windows/command/", "/system/locale/", "/system/dos/bases/",
@@ -116,17 +116,18 @@ DEFERRABLE = ("/system/dos/", "/system/fonts/", "/system/icons/", "/system/curso
               "/system/wallpapers/", "/system/assets/", "/system/netsurf/", "/system/web/", "/windows/fonts/")
 
 
+# fx-isofix1: the sealed resize helper also travels with the core executables.
 # fx-kmod KM16: a kernel and its modules are one unit. /system/modules/ is NOT in
 # DEFERRABLE (module files are code that the kernel of the same package verifies),
 # and every target, intermediate ones included, must satisfy the closure check below.
-KMOD_UNIT = ("/system/vmm.elf", "/system/modules/")
+KMOD_UNIT = ("/system/vmm.elf", "/system/modules/", "/system/fatresz")
 assert not any("/system/modules/".startswith(d) for d in DEFERRABLE)
 
 
 def split_core_pool(changes):
     """The automatic splitter's first part (`core`) and the changes it may move to later
-    parts (`pool`). /system/vmm.elf and /system/modules/ always travel in the first part,
-    together (KM16): a split can never separate a kernel from its modules."""
+    parts (`pool`). The kernel, modules and sealed resize helper always travel
+    in the first part together (KM16, fx-isofix1)."""
     core = [e for e in changes if e[3].casefold().startswith(KMOD_UNIT) or not e[3].casefold().startswith(DEFERRABLE)]
     pool = [e for e in changes if e[3].casefold().startswith(DEFERRABLE) and e not in core]
     return core, pool
@@ -473,6 +474,16 @@ def defer_files(image: Path, new_files, old_files, defer, overrides, exclude=fro
     payload free): paths under a --defer prefix keep their base record, and
     SFC.LST is regenerated for that intermediate file set (the identity)."""
     prefixes = tuple(d.casefold() for d in defer)
+    # Manual prefixes must not bypass the automatic splitter's atomic code
+    # group. Check the original diff, including additions and removals, before
+    # constructing an intermediate identity that would bless a mixed set.
+    group = [e[3] for e in diff_entries(old_files, new_files) if e[3].casefold().startswith(KMOD_UNIT)]
+    deferred = [p for p in group if p.casefold().startswith(prefixes)]
+    applied = [p for p in group if not p.casefold().startswith(prefixes)]
+    if deferred and applied:
+        raise SystemExit("make_update: --defer splits the atomic kernel/modules/FATRESZ group; "
+                         "defer all changed members or none. Deferred: " + ", ".join(deferred) +
+                         "; not deferred: " + ", ".join(applied))
     sfc_key = next(p for p in new_files if p.casefold() == "/system/sfc.lst")
     image_sfc = mcopy_out(image, sfc_key)
     if sfc_list_text(new_files, exclude).encode("ascii") != image_sfc:

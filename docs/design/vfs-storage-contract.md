@@ -58,6 +58,158 @@ the same VFS through the bridge defined in `dos-dpmi-contract.md`.
   issues INT 13h directly (`src/boot/floppy_stage1.asm`); LFN logic lives in
   `src/lfn/lfn.c`; FAT32 layout and image rules are in `boot-memory.md`.
 
+## fx-isoalias: Windows 98 short-name generation
+
+Research before the FAT write-path change:
+
+- Microsoft [KB142982](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/142982)
+  (Microsoft's archived article, revised 2007-01-19) describes removal of
+  extra periods, spaces, trailing periods, uppercase conversion and numeric
+  tails. Its description of deleting invalid characters is less precise than
+  the replacement rule in the FAT specification.
+- Microsoft [FAT 1.03, pp. 30–31](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=30)
+  gives a sample basis algorithm that stops at the **first** period, despite
+  taking the extension from the last. That NT-modeled example does not give
+  the Windows 98 basis for `lua-5.4.8-tests`. Its numeric tail is `~1` through
+  `~999999`, with room taken from the stem as the digit count grows.
+- Windows 98 Resource Kit, chapter 10, “Long File Name Support in Windows
+  98” (`wrkc10_7.htm`, owner's read-only research copy): lowercase 8.3
+  spellings retain their case in an LFN, with an uppercase alias and no tail.
+- Linux [v6.12, `vfat_create_shortname()`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L308):
+  skips periods/spaces and replaces `+ , ; = [ ]` with underscores. A
+  dot-prefixed name without another separator becomes a stem. Win95 mode
+  uses LFNs for lowercase names; WinNT mode can use case bits. Linux tries
+  nine sequential tails, then a jiffies-derived suffix; that fallback is not
+  the Windows 98 policy adopted here.
+- mtools [`dos_name()` / `TranslateToDos()`](https://android.googlesource.com/platform/external/mtools/+/460cc855f3b04d55bfe2afac1e53cd88166f4e06/file_name.c)
+  and [`autorename_short()`](https://android.googlesource.com/platform/external/mtools/+/6a5d255168182aca6519c3914565fe61e6f1e3d8/vfat.c)
+  (upstream source mirrored at the pinned revisions linked; executable
+  checked: GNU mtools 4.0.50) skip leading dots/spaces, continue the stem
+  across embedded periods and grow numeric tails. Unlike Win98, mtools can
+  store lowercase 8.3 names with NT case bits. Its translation limits and
+  treatment of trailing periods need not match Win98 for arbitrary input;
+  the real-manifest regression checks the actual image aliases, including
+  collisions, rather than assuming equivalence.
+
+Decision: newly generated FAT aliases follow Windows 98. Remove leading
+periods/spaces and trailing periods/spaces before choosing the last remaining
+period as the extension separator; remove other periods/spaces, continuing
+the stem. Replace characters illegal in an SFN with `_`, retain the existing
+CP437 disk / CP850 DOS-session conversion policy, and set the lossy flag for
+removed or replaced characters and truncation. Lowercase alone is not lossy.
+Keep the collision-checked preferred tail or lowest free numeric tail,
+including `~5`, `~10` and larger values; do not introduce an NT hash fallback.
+An empty converted stem retains the existing defensive `_` basis; empty or
+all-dot names are rejected by the creation API. The VFS still rejects raw
+trailing dots/spaces (callers normalize those before creation); the standalone
+basis converter, also used by INT 21h/71A8h, handles them defensively.
+
+`fs_ro_short_name()` validates and uppercases an existing 8.3 spelling; it
+does not manufacture a tail. The read-only view's fallback generator follows
+the same dot/space rules. Driver-supplied aliases are preserved; generated
+read-only aliases remain deterministic in sorted directory order. The broader
+Unicode repertoire of read-only providers still substitutes unrepresentable
+glyphs; FAT creation retains its established `EILSEQ` boundary.
+
+Setup's `source_info()` calls the platform's `info` operation. C: is the
+embedded boot **FAT** partition, so its alias comes from the actual short
+directory entry, not Joliet or a manifest alias field. D: is ISO9660/Joliet;
+its PVD alias hint or generated view alias may be visible through the VFS,
+but the native Setup adapter permits an empty alias on D: when the FAT query
+is unsupported. The CD manifest records paths, attributes and hashes, not aliases.
+
+Round 2 supersedes the requirement to reproduce numeric tails exactly.
+[FAT 1.03, p. 31](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=31)
+permits variation in numeric-tail selection. Microsoft's archived
+[KB226403](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/226403)
+also documents aliases changing on copy (the article applies to Windows 2000
+and explicitly contrasts its hash algorithm with Windows 95/98). This does
+not change the Win98 basis and sequential fallback policy above. mtools
+4.0.50 can skip a free tail even on a fresh sorted copy: the integration
+source has `CIUKI~20.TXT`, then `CIUKI~22.TXT`, with `~21` free.
+
+Setup supplies the source alias as a creation hint. The kernel accepts its
+tail only if the alias has the current long name's basis and extension;
+the existing allocator checks both long and short names before using it.
+An absent, inapplicable or taken hint falls back to ordinary allocation.
+Setup verification always requires a legal destination 8.3 alias made from
+that basis, unique across the directory's unified long/short namespace and
+resolving to the retained installed object. The source tail may differ.
+Name, attributes, size, cluster-chain and hash checks remain mandatory.
+The boot-only SYSTEM Setup devctls reuse the existing metadata record for
+hinted creation on a retained parent and alias verification on a retained
+object; normal creation policy and mutation reservations still apply.
+
+Existing on-disk short names are never regenerated at mount or lookup. Only
+new creations and explicit renames use the corrected basis. The manifest
+regression replays names through production FAT creation in physical directory
+order, both with source hints (preserving applicable free aliases) and without
+hints (allowing valid tail differences), against the read-only canonical
+image. The Setup real-media harness forwards actual source and destination
+aliases. Directory history and allocator differences can leave gaps; neither
+requires renaming existing entries. Verification rejects a wrong basis,
+extension, illegal alias or duplicate even when file contents match.
+
+Round 3 qualification preserves these naming rules and the boot-only SYSTEM
+Setup boundary. The policy census must map both hinted creation and alias
+verification to that same boundary, including the production syscall denials
+in `tests/host/libsetup_security.c`. The existing sealed `fatresz` paths in
+both layouts and their anchored ancestors belong in the independent policy
+rights oracle; their protection is unchanged.
+
+A simulated pagefile power cut must release the discarded host VFS, including
+its lookup cache, before initializing the next boot. It must not flush or
+unmount the lost volume. Reopening on a live VFS retains a bounded cache;
+`vfs_destroy()` frees it. The pagefile harness checks both zero teardown I/O
+and unchanged live allocation bytes across its power-cut battery using
+LLVM's [sanitizer allocator interface](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/compiler-rt/include/sanitizer/allocator_interface.h#L40).
+This allocation check runs with ASan even when LeakSanitizer cannot run.
+Disposable pagefile fixtures must be removed on test failure as well as
+success; the artifact budget continues to count all retained files, with
+the existing 450 MB limit.
+
+### Round 4: Setup cluster-query sector units
+
+Microsoft [FAT 1.03, p. 14](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=14)
+defines `FirstDataSector + (cluster - 2) * BPB_SecPerClus` relative to the
+FAT volume, whose sector zero can differ from disk sector zero. Linux
+[v6.12 `fat_clus_to_blknr()`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/fat.h#L229)
+uses that same volume-relative calculation. The partition offset must be
+added when exporting a location for whole-disk reads.
+
+Decision: `CIUKI_SETUP_FAT_QUERY.lba` is the absolute sector on the backing
+disk, in 512-byte units, for the requested file cluster. `cluster_index` is
+zero-based within the file; `cluster_sectors` is a count of 512-byte sectors.
+Metadata-only queries return zero in `lba`. The native adapter forwards this
+value without adding a partition offset. Verification bounds it against
+`part_start + data_sector` and passes it unchanged to `disk_read_raw()`.
+
+Storage's gated volume wrapper deliberately has no `request_parent`: adding
+one would let block requests bypass its write gate and accounting. Setup's
+old walk therefore missed the partition offset. Reuse `fat_layout_base()`'s
+existing geometry-only unwrapping, including checked parent offsets,
+generations and physical capacity, then bound the cluster within the volume.
+Do not change I/O routing. The old cluster calculation and libsetup's raw
+verification were unchanged by Rounds 1–3; this is a pre-existing defect.
+
+The audit of the other Setup boundaries found no further unit mismatch:
+
+| Boundary | Unit and translation |
+| --- | --- |
+| Partition plan and publication | `geo.part_start` and MBR partition starts are absolute 512-byte disk sectors; Setup uses start 2048. `blkpart` adds that start once for filesystem I/O. |
+| Format, boot/FSInfo, FAT copies, root | Planned `disk_range.lba` values already include `part_start`; `data_sector` and reserved offsets within the BPB remain volume-relative. |
+| Loader in the boot gap | Written at absolute disk LBA 1 (`sdk/libdisk/disk.c`, P5 publication), in the gap before the partition; no `part_start` translation applies. |
+| Native raw reads and final verification | `disk_read_raw()` takes absolute sectors; libdisk converts them to byte offsets for `/dev/ataN`, and `storage_disk_io()` converts bytes back to sectors without another partition offset. |
+| Rescue raw log collection | The collector uses volume-relative sectors; `rescue.c:raw_read()` adds the selected partition start before the native whole-disk read. |
+| Configure and transaction journal | Settings, `SETUP.STATE`, log, provisioning files and `NATIVE.LAY` use file paths and byte offsets. P5's FAT clean-bit checks add `part_start`; they do not consume file-cluster LBAs. |
+| Reserved disk log and layout journal | The blackbox descriptor stores volume-relative offsets; format ranges add `part_start`. The layout journal already uses `fat_layout_base()` for physical mappings. |
+
+The host native and real-media transactions retain their target partition at
+LBA 2048 and now use the production retained-description cluster devctl,
+rather than a test calculation that supplied the missing offset. They must
+reach raw content hashing and end-of-chain queries through that path. The
+Windows 98 alias decisions and stored aliases from Rounds 1–3 are preserved.
+
 ## Layers
 
 | Layer | Phase | Responsibility |

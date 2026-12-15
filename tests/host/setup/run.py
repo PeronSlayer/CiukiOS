@@ -18,30 +18,26 @@ SOURCES = [*(f"apps/setup/{n}.c" for n in ("app", "pages", "hw", "catalog", "tex
            # fx-bc-st2: System Recovery and the Registry Checker engine it imports into
            "apps/setup/recovery.c", "apps/sysrecovery/recovery_offline.c", "apps/sysrecovery/recovery_set.c", "apps/sysrecovery/recovery_store.c",
            "sdk/libsetup/fake/fake.c", "src/kernel/lib/tzrule.c", "apps/hwreport/report.c", "apps/hwreport/textlink.c", "apps/hwreport/bundle.c", "apps/hwreport/scrub.c", "apps/hwreport/archive.c",
+           "apps/hwreport/upload.c", "sdk/netsurf/port/http.c",
            # fx-testerlogs: the rescue test reads CIUKILOG.ZIP back with the XF-6 reader
            *(f"sdk/libzip/{n}" for n in sorted(p.name for p in (ROOT/"sdk/libzip").glob("*.c"))), "tests/host/setup/setup_test.c", "tests/host/setup/native_test.c", "tests/host/setup/link_test.c",
            *(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")),
            *(f"apps/desktop/{n}.c" for n in ("theme", "settings", "compositor", "sounds"))]
 def cd_component_ids():
-    """Every component id scripts/build_cd.py can write into CDMANIFE.JSN."""
-    return [row["id"] for row in json.loads((ROOT/"config/cd-components.json").read_text())["components"]]
-def check_component_mappers():
-    # 2026-12-14: radeon-firmware (config/cd-components.json since e5062b9e3)
-    # was unknown to both mappers, so the real CD manifest failed closed with
-    # EINVAL. Each mapper must classify every id the CD build can emit.
-    import re
-    for source in ("apps/setup/media.c", "sdk/libsetup/manifest.c"):
-        text=(ROOT/source).read_text()
-        body=re.search(r" component\(const char \*\w+\)\n\{(.*?)\n\}", text, re.S)
-        assert body, f"{source}: component() not found"
-        # The eight wizard components (setup_component_names in inf.c) match
-        # by name in both mappers; the other ids are listed literally.
-        names=re.search(r"setup_component_names\[SETUP_COMP_COUNT\] = \{(.*?)\}", (ROOT/"apps/setup/inf.c").read_text(), re.S)
-        known=set(re.findall(r'"([a-z0-9-]+)"', body.group(1)))|set(re.findall(r'"([a-z0-9-]+)"', names.group(1)))
-        missing=[i for i in cd_component_ids() if i not in known]
-        assert not missing, f"{source}: component() does not classify {missing}"
+    """Exercise every emitted id with its data-driven installation property."""
+    return [row["id"] + (":true" if row.get("system_component", False) else ":false")
+            for row in json.loads((ROOT/"config/cd-components.json").read_text())["components"]] + ["future-system:true"]
 def main():
-    check_component_mappers()
+    subprocess.run([sys.executable,"-B",str(ROOT/"tests/host/test_setup_system_components.py")],check=True)
+    # fx-isodevices: driver/IRQ models remain isolated ELF namespaces; only
+    # their explicit snapshots/events reach the production Setup fixture.
+    sys.path.insert(0,str(ROOT/'tests/host/isodevices'))
+    import modules
+    if "--ubsan" in sys.argv:
+        modules.OUT=modules.OUT/'ubsan'
+        modules.FLAGS=[f.replace('address,undefined','undefined') for f in modules.FLAGS]
+    device_objects=modules.build()
+    device_objects.append(modules.module('detect',['tests/host/isodevices/detection.c','src/kernel/drivers/ac97_codec.c']))
     with tempfile.TemporaryDirectory(prefix="ciuki-setup-") as temp:
         folder=Path(temp)
         spec=importlib.util.spec_from_file_location("portrait",ROOT/"apps/desktop/convert_portrait.py")
@@ -71,11 +67,12 @@ def main():
         # Keep the historical visual fixture identity independent of production config.
         subprocess.run(["clang",'-DCIUKI_HUMAN_NAME="CiukiOS 1.0 Beta"',"-std=c17","-O1","-g","-Wall","-Wextra","-Werror","-D_POSIX_C_SOURCE=200809L",
                         ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),"-fno-sanitize-recover=undefined","-ffunction-sections","-fdata-sections","-Wl,--gc-sections", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=waitpid,--wrap=nanosleep","-DUSE_FILE32API",
-                        f'-DST_NATIVE_ROOT="{temp}"', "-idirafter",str(ROOT/"sdk/sysroot-overlay/include"),
+                        '-DCIUKI_ISO_SETUP', f'-DST_NATIVE_ROOT="{temp}"', "-idirafter",str(ROOT/"sdk/sysroot-overlay/include"),
                         "-I",str(ROOT/"src/kernel/include"),"-I",str(ROOT/"sdk/libsetup/include"),
+                        "-I",str(ROOT/"sdk/libzip"),
                         *(str(ROOT/s) for s in SOURCES),str(ROOT/"tests/host/proc/signal_legacy.c"),
                         str(ROOT/"src/kernel/lib/fmt.c"),str(ROOT/"src/kernel/probes/selector.c"),
-                        *engine,"-o",str(binary)],check=True)
+                        *engine, *map(str,device_objects),"-o",str(binary)],check=True)
         names=[line.split()[-1] for line in subprocess.check_output(["nm","-g","--defined-only",str(binary)],text=True).splitlines() if line.split()]
         assert len(names)==len(set(names)), "duplicate exported symbol"
         # fx-l10n: the Italian frames read the compiled catalogs.

@@ -8,8 +8,8 @@
  * gathers both for a support provider. "Logged (\Bootlog.txt)" keeps the
  * startup records (ch. 5 "System Startup Files", wrkc05_4.htm; ch. 27
  * "Troubleshooting Procedures", wrkc27_3.htm). CiukiOS gathers the same
- * classes into one archive, but never uploads it (owner decision
- * 2026-11-25): the tester saves it and sends it. */
+ * classes into one saved archive. This builder has no network operations;
+ * the open collector owns upload consent and transfer (fx-logupload). */
 #include "bundle.h"
 #include <errno.h>
 #include <stdarg.h>
@@ -587,7 +587,8 @@ int hr_bundle_summary(const struct hr_bundle_plan *p,char *out,size_t cap)
             "files in user folders, IP and MAC addresses, network and share names, e-mail, IRC and Telegram\r\n" /* l10n-ignore: archive text */
             "identifiers, web addresses and host names, the names of programs that are not installed,\r\n" /* l10n-ignore: archive text */
             "what programs printed and anything typed (titles, commands, keys).\r\n" /* l10n-ignore: archive text */
-            "Nothing was sent anywhere: this file stays where it was saved until you send it.\r\n"); /* l10n-ignore: archive text */
+            "Only the open Collect logs window, with its send box checked, can send this scrubbed ZIP\r\n" /* l10n-ignore: archive text */
+            "to ciukios.com after saving. The saved file is kept even if upload fails or is canceled.\r\n"); /* l10n-ignore: archive text */
     return 0;
 }
 static void manifest(struct writer *w,char *buf,size_t cap,int64_t seconds)

@@ -261,6 +261,8 @@ MAP = {
         'CIUKI_SYS_DRIVER_CONTROL': ('administrator or SYSTEM (as call99 SETTING); QUERY/CANCEL the same', 'tests/host/kmod_request_test.c::kmod_request_call'),
         # fx-cardbus: the PC Card sockets; Stop as USB safe removal (lead decision, round 2 item 4).
         'CIUKI_SYS_PCCARD': ('QUERY any live process; STOP the interactive session or SYSTEM (as USB safe removal)', 'tests/host/pcmcia/syscall_test.c::STOP for the interactive session or SYSTEM'),
+        'CIUKI_SYS_BLOCK_JOB': ('private invocation grant: only the kernel-selected worker task; bounded journal I/O, revoked on completion',
+                                'tests/host/security/resize_helper_test.inc::test_resize_helper'),
     },
     'call101': {
         'CIUKI_SECURITY_QUERY_SELF': (ANY, CRED + '::security_args(1)'),
@@ -511,6 +513,7 @@ MAP['devctl'] = {
                      'tests/host/com_test.c::COM_TRANSFER::com_transfer_user(&d,&t,cancelled)==-EBADF'),
     'COM_CANCEL': ('own-session port owner (COM handle, generation)', 'tests/host/com_test.c::COM_CANCEL'),
     'DISK_GET_INFO': (ANY + ' (copied geometry)', 'tests/host/libdisk_test.c::DISK_GET_INFO'),
+    'DISK_GET_PATH': (ADMIN + ' (bounded controller path/ports; actual issuer)', DEV + '::DISK_GET_PATH'),
     'DISK_LEASE_STATE': (ANY + ' (bounded lease state)', 'tests/host/proc/disk_test.c::DISK_LEASE_STATE'),
     'DISK_LEASE_ACQUIRE': (SETUP, DEV + '::DISK_LEASE_ACQUIRE'),
     'DISK_LEASE_RELEASE': ('current lease holder', DEV + '::DISK_LEASE_RELEASE'),
@@ -573,6 +576,8 @@ MAP['devctl'] = {
     'MEDIA_FLOPPY_WRITE': (ADMIN + ' (raw floppy snapshot)', DEV + '::MEDIA_FLOPPY_WRITE'),
     'CIUKI_SETUP_FAT_QUERY': (SETUP + '; READ on the retained object', FILES + '::CIUKI_SETUP_FAT_QUERY'),
     'CIUKI_SETUP_FAT_ATTRIB': (SETUP + '; metadata on the retained object', FILES + '::CIUKI_SETUP_FAT_ATTRIB'),
+    'CIUKI_SETUP_FAT_CREATE': (SETUP + '; creation policy on the retained parent', 'tests/host/libsetup_security.c::CIUKI_SETUP_FAT_CREATE'),
+    'CIUKI_SETUP_FAT_VERIFY_ALIAS': (SETUP + '; READ on the retained object', 'tests/host/libsetup_security.c::CIUKI_SETUP_FAT_VERIFY_ALIAS'),
     'CIUKI_SETUP_CLOCK_SET': (SETUP, 'tests/host/libsetup_test.c::CIUKI_SETUP_CLOCK_SET'),
     'CIUKI_SETUP_NET_QUERY': (SETUP, DEV + '::CIUKI_SETUP_NET_QUERY'),
     'DISPLAY_GET_MONITOR': (GRANT + ' (display fd)', 'tests/host/display_test.c::display_monitor_query'),

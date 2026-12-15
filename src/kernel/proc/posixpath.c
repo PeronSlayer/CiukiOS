@@ -501,7 +501,7 @@ int files_attach(struct vfs *v, struct px_namespace **out)
             for (unsigned i = 0; !err && i < CIUKI_DISK_SLOTS; i++) {
                 s->disks[i] = node_new(s, s->dev, PX_DISK);
                 if (!s->disks[i]) err = -ENOMEM;
-                else { memcpy(s->disks[i]->entry.name, "ata0", 5); s->disks[i]->entry.name[3] = (char)('0' + i); s->disks[i]->drive = i; }
+                else { ksnprintf(s->disks[i]->entry.name, sizeof(s->disks[i]->entry.name), "ata%u", i); s->disks[i]->drive = i; }
             }
         }
         if (!err) {
@@ -672,9 +672,9 @@ static int child_lookup_namespace(struct px_node *p, const char *name, struct px
         else if (path_equal(name, "media")) *out = s->media;
         else if (path_equal(name, "session")) *out = s->session;
         else if (path_equal(name,"dri")) *out=s->dri;
-        else if (path_equal(name, "ata0") || path_equal(name, "ata1") || path_equal(name, "ata2") || path_equal(name, "ata3"))
-            *out = s->disks[name[3] - '0'];
         else {
+            for (unsigned i=0;i<CIUKI_DISK_SLOTS;i++)
+                if (s->disks[i] && path_equal(name,s->disks[i]->entry.name)) { *out=s->disks[i];return 0; }
             for (unsigned i=0;i<CIUKI_COM_MAX;i++) {
                 struct px_node *n=s->com[i];
                 if (n && n->linked && path_equal(name,n->entry.name)) { *out=n; return 0; }
@@ -2243,12 +2243,12 @@ static int px_stat_fill(struct px_node *n, struct ciuki_stat *out, uint32_t chai
     }
     if (!n->volume) {
         /* Disjoint character-device numbers: fixed nodes 1..6 (session 7), COM1..8
-         * 16..23, LPT1..8 24..31, ATA0..3 32..35. COM and ATA keep their
+         * 16..23, LPT1..8 24..31, ATA0..15 32..47. COM and ATA keep their
          * merged values; LPT moved from 32 + slot, which overlapped ATA. */
         _Static_assert(7 < 16, "fixed and COM device numbers overlap");
         _Static_assert(16 + CIUKI_COM_MAX <= 24, "COM and LPT device numbers overlap");
         _Static_assert(24 + CIUKI_LPT_MAX <= 32, "LPT and ATA device numbers overlap");
-        _Static_assert(CIUKI_DISK_SLOTS == 4, "ATA device numbers 32..35 and the ata0..3 names cover four slots");
+        _Static_assert(32 + CIUKI_DISK_SLOTS <= 64, "ATA and DRM device numbers overlap");
         out->st_rdev = n->kind == PX_NULL ? 1 : n->kind == PX_CONSOLE ? 2 :
             n->kind == PX_AUDIO ? 3 : n->kind == PX_MIXER ? 4 :
             n->kind == PX_NET ? 5 : n->kind == PX_MEDIA ? 6 : n->kind == PX_SESSION ? 7 :
@@ -2703,10 +2703,10 @@ int px_mkdir_as_locked(struct px_namespace *s, struct px_node *cwd, const char *
     vfs_turn_drop_locked(s->vfs, turn);
     return err;
 }
-static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *path, uint32_t mode,
-                       const struct security_subject *subject)
+static int create_inner(struct px_namespace *s, struct px_node *cwd, const char *path, uint32_t mode,
+                        uint8_t attr,unsigned hint,const struct security_subject *subject)
 {
-    vfs_tag_locked(s->vfs,"mkdir");
+    vfs_tag_locked(s->vfs,attr&FAT_ATTR_DIR ? "mkdir" : "create");
     vfs_site_locked(s->vfs,"native");
     if (mode & ~0777u) return -EINVAL;
     struct px_path r; int err = px_resolve_as_locked(s, cwd, path, true, subject, &r);
@@ -2715,7 +2715,7 @@ static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *
     if (!r.node && r.parent && r.parent->ro) {
         /* fx-bc-ntfsw: a directory on a writable NTFS volume. */
         if ((err = ro_mutable(r.parent))) return err;
-        int creating = create_authorize(r.parent, r.name, subject,true);
+        int creating = create_authorize(r.parent, r.name, subject,!!(attr&FAT_ATTR_DIR));
         if (creating < 0) return creating;
         struct px_creator creator = { 0 };
         if (creating && (err = creator_reserve(r.parent, r.name, subject, &creator))) {
@@ -2730,24 +2730,38 @@ static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *
     }
     if (r.node) return -EEXIST;
     if (px_write_denied(r.parent)) return -EROFS;
-    int creating = create_authorize(r.parent, r.name, subject,true); /* sec-k03 */
+    int creating = create_authorize(r.parent, r.name, subject,!!(attr&FAT_ATTR_DIR)); /* sec-k03 */
     if (creating < 0) return creating;
-    struct px_node *n = node_new(s, r.parent, PX_DIRECTORY);
+    struct px_node *n = node_new(s, r.parent, attr&FAT_ATTR_DIR ? PX_DIRECTORY : PX_FILE);
     if (!n) return -ENOMEM;
     n->linked = false; n->volume=r.parent->volume; n->drive=r.parent->drive;
     struct px_creator creator = { 0 };
     if (creating && (err = creator_reserve(r.parent, r.name, subject, &creator))) {
         creator_finish(&creator, 0, s->vfs, true); node_forget(n); return err;
     }
-    vfs_tag_locked(s->vfs,"mkdir");
+    vfs_tag_locked(s->vfs,attr&FAT_ATTR_DIR ? "mkdir" : "create");
     vfs_site_locked(s->vfs,"native");
     n->generation=r.parent->generation;
-    err = px_fat_transaction_locked(n,r.parent,0,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent->entry.first,.name=r.name,.attr=FAT_ATTR_DIR,.entry=&n->entry});
+    err = px_fat_transaction_locked(n,r.parent,0,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent->entry.first,.name=r.name,.attr=attr,.alias_hint=hint,.entry=&n->entry});
     if (err) { creator_finish(&creator, 0, s->vfs, true); node_forget(n); return px_error(err); }
     n->linked = true; n->volume = r.parent->volume; n->drive = r.parent->drive;
     n->generation = r.parent->generation;
     px_changed_locked(n); px_changed_locked(r.parent);
     return creator_finish(&creator, n, s->vfs, false);
+}
+
+static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *path, uint32_t mode,
+                       const struct security_subject *subject)
+{ return create_inner(s,cwd,path,mode,FAT_ATTR_DIR,0,subject); }
+int px_create_hint_as_locked(struct px_namespace *s,struct px_node *parent,const char *name,uint8_t attr,
+                             unsigned hint,const struct security_subject *subject)
+{
+    if (!subject) return -EACCES;
+    if (!parent || !parent->volume || parent->kind!=PX_DIRECTORY) return -ENOTDIR;
+    if (vfs_update_blocked()) return -EBUSY;
+    /* Boot Setup holds the mutation turn and volume reservation. Use the
+     * normal creator policy/OWNER transaction, never a direct FAT bypass. */
+    return create_inner(s,parent,name,0777,attr,hint,subject);
 }
 
 /* FAT integration: a detached regular entry uses index UINT32_MAX. FAT must
@@ -3257,12 +3271,13 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
     if (d->position < 2) { name = d->position ? ".." : "."; n = d->position ? dir->parent : dir; }
     else if (dir == dir->space->dev) {
         int e=px_lpt_refresh_locked(dir->space); if (e) return e;
-        /* Stable order: fixed nodes, ata0..3, linked COM, then linked LPT. */
+        /* Stable order: fixed nodes, ata0..15, linked COM, then linked LPT. */
         struct px_node *devices[] = { dir->space->null, dir->space->console, dir->space->audio, dir->space->mixer, dir->space->net, dir->space->media,
-                                      dir->space->session /* fx-idlework2 */,
-                                      dir->space->disks[0], dir->space->disks[1], dir->space->disks[2], dir->space->disks[3] };
-        const unsigned first_port = 2 + sizeof(devices) / sizeof(devices[0]);
-        if (d->position < first_port) n = devices[d->position - 2];
+                                      dir->space->session /* fx-idlework2 */ };
+        const unsigned first_disk = 2 + sizeof(devices) / sizeof(devices[0]);
+        const unsigned first_port = first_disk + CIUKI_DISK_SLOTS;
+        if (d->position < first_disk) n = devices[d->position - 2];
+        else if (d->position < first_port) n = dir->space->disks[d->position - first_disk];
         else {
             unsigned index=0;
             for (unsigned port=0;port<CIUKI_COM_MAX;port++) {

@@ -3018,7 +3018,7 @@ static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enu
     d->granted=grant.granted; /* sec-k03 */
     description_publish(v,d,node);
     if (create) {
-        if ((e=vfs_fat_transaction_locked(v,vol,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent,.name=r.name,.attr=attr,.alias_hint=(uint16_t)hint,.entry=&node->entry}))) goto undo;
+        if ((e=vfs_fat_transaction_locked(v,vol,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent,.name=r.name,.attr=attr,.alias_hint=hint,.entry=&node->entry}))) goto undo;
         ent=node->entry;
     }
     if (node->refs==1) { node->volume=vol; node->drive=r.drive; node->generation=v->generation[r.drive]; node->entry=ent; node->log_capacity=0; }

@@ -20,12 +20,13 @@ const struct disk_backend *disk_native_backend(void);
 static const struct disk_backend *installed;
 static struct disk_error_info last;
 static struct {
-    bool open, leased, published;
+    bool open, leased, published, verify;
     int handle;
     unsigned disk;
     char letter;
     const void *native_marker;
     uint32_t native_bytes;
+    struct disk_identity identity;
 } session;
 static uint8_t io_buffer[DISK_IO_SECTORS * DISK_SECTOR];
 static uint8_t check_buffer[DISK_IO_SECTORS * DISK_SECTOR];
@@ -61,7 +62,8 @@ const char *disk_refusal_text(enum disk_refusal r)
     switch (r) {
     case DISK_INSTALLABLE: return "installable";
     case DISK_REFUSE_ABSENT: return "no ATA disk in this slot";
-    case DISK_REFUSE_NOT_DISK0: return "only ATA disk 0 (primary master) in this Beta";
+    case DISK_REFUSE_NOT_DISK0: return "reserved refusal";
+    case DISK_REFUSE_CONTROLLER: return "unsafe controller or RAID member";
     case DISK_REFUSE_SECTOR_SIZE: return "sectors are not 512 bytes";
     case DISK_REFUSE_TOO_SMALL: return "smaller than 1 GB";
     case DISK_REFUSE_GPT: return "GPT (non-MBR) partition scheme";
@@ -85,12 +87,14 @@ static int raw_read(int h, unsigned disk, uint64_t lba, uint32_t count, void *bu
     }
     return 0;
 }
+static int verify_destination(void);
 static int raw_write(int h, unsigned disk, uint64_t lba, uint32_t count, const void *buf)
 {
     const struct disk_backend *b = backend();
     const uint8_t *p = buf;
     while (count) {
         uint32_t n = count < DISK_IO_SECTORS ? count : DISK_IO_SECTORS;
+        int guard=verify_destination(); if(guard)return guard;
         int r = b->pwrite(b->ctx, h, p, n * DISK_SECTOR, lba * DISK_SECTOR);
         if (r != (int)(n * DISK_SECTOR)) {
             int code = r == -EPERM || r == -EACCES ? DISK_ELEASE : r == -EROFS ? DISK_EFLUSH :
@@ -108,6 +112,7 @@ static int control(uint32_t op, void *record, uint32_t size)
 }
 static int flush_disk(unsigned disk)
 {
+    int guard=verify_destination();if(guard)return guard;
     struct ciuki_disk_request q = { CIUKI_DISK_VERSION, sizeof(q), 0, 0 };
     int r = control(DISK_FLUSH, &q, sizeof(q));
     if (r) return fail(r == -EPERM || r == -EACCES ? DISK_ELEASE : DISK_EFLUSH, r, disk, 0, 0, "flush");
@@ -191,6 +196,12 @@ int disk_probe(unsigned disk, struct disk_entry *e)
     info.version = CIUKI_DISK_VERSION; info.size = sizeof(info);
     int r = b->devctl(b->ctx, h, DISK_GET_INFO, &info, sizeof(info));
     if (r) { if (own) b->close(b->ctx, h); return fail(DISK_EINTERNAL, r, disk, 0, 0, "DISK_GET_INFO"); }
+    struct ciuki_disk_path path={.version=CIUKI_DISK_VERSION,.size=sizeof(path)};
+    r=b->devctl(b->ctx,h,DISK_GET_PATH,&path,sizeof(path));
+    if(r) { if(own)b->close(b->ctx,h);return fail(DISK_EINTERNAL,r,disk,0,0,"DISK_GET_PATH"); }
+    e->id.controller=path.controller; e->id.hardware=path.hardware;
+    e->id.channel=path.channel; e->id.unit=path.unit;
+    e->id.taskfile=path.taskfile; e->id.control=path.control; e->id.generation=path.generation;
     e->present = info.flags & CIUKI_DISK_PRESENT;
     info.model[40] = info.serial[20] = info.firmware[8] = 0;
     memcpy(e->id.model, info.model, sizeof(e->id.model));
@@ -231,7 +242,7 @@ int disk_probe(unsigned disk, struct disk_entry *e)
     }
     bool durable = e->write_cache == CIUKI_DISK_CACHE_DISABLED ||
                    (e->write_cache == CIUKI_DISK_CACHE_ENABLED && (e->flags & CIUKI_DISK_FLUSH_CACHE));
-    e->refusal = !e->present ? DISK_REFUSE_ABSENT : disk ? DISK_REFUSE_NOT_DISK0 :
+    e->refusal = !e->present ? DISK_REFUSE_ABSENT : path.install_refused ? DISK_REFUSE_CONTROLLER :
         e->id.sector_size != DISK_SECTOR ? DISK_REFUSE_SECTOR_SIZE : !readable ? DISK_REFUSE_UNREADABLE :
         e->gpt ? DISK_REFUSE_GPT : e->overlay ? DISK_REFUSE_OVERLAY :
         e->id.sectors < DISK_MIN_SECTORS ? DISK_REFUSE_TOO_SMALL : !durable ? DISK_REFUSE_DURABILITY : DISK_INSTALLABLE;
@@ -496,6 +507,23 @@ static int same_identity(const struct disk_identity *a, const struct ciuki_disk_
     return !strncmp(a->model, b->model, sizeof(a->model)) && !strncmp(a->serial, b->serial, sizeof(a->serial)) &&
            !strncmp(a->firmware, b->firmware, sizeof(a->firmware));
 }
+static int verify_destination(void)
+{
+    if(!session.verify)return 0;
+    if(!session.leased)return fail(DISK_ELEASE,0,session.disk,0,0,"no lease");
+    struct ciuki_disk_info info={.version=CIUKI_DISK_VERSION,.size=sizeof(info)};
+    struct ciuki_disk_path path={.version=CIUKI_DISK_VERSION,.size=sizeof(path)};
+    int e=control(DISK_GET_INFO,&info,sizeof(info));
+    if(!e)e=control(DISK_GET_PATH,&path,sizeof(path));
+    const struct disk_identity *id=&session.identity;
+    if(e || !(info.flags&CIUKI_DISK_PRESENT) || !same_identity(id,&info) ||
+       info.disk!=session.disk || info.sectors!=id->sectors || info.sector_size!=id->sector_size ||
+       path.install_refused || path.controller!=id->controller || path.hardware!=id->hardware ||
+       path.channel!=id->channel || path.unit!=id->unit || path.taskfile!=id->taskfile ||
+       path.control!=id->control || path.generation!=id->generation)
+        return fail(DISK_ECHANGED,e,session.disk,0,0,"destination identity");
+    return 0;
+}
 /* Plan 5.3: open, acquire, then revalidate identity, capacity and table
  * fingerprint immediately; any difference releases the lease. */
 static int begin_session(const struct disk_plan *p)
@@ -505,7 +533,7 @@ static int begin_session(const struct disk_plan *p)
     if (session.open && session.disk != p->disk) return fail(DISK_EINTERNAL, EBUSY, p->disk, 0, 0, "another disk in use");
     if (!session.open) {
         int h = b->open(b->ctx, p->disk, true);
-        if (h < 0) return fail(DISK_EINTERNAL, h, p->disk, 0, 0, "open");
+        if (h < 0) return fail(h==-ENXIO || h==-ENODEV || h==-ENOENT ? DISK_ECHANGED : DISK_EINTERNAL, h, p->disk, 0, 0, "open");
         session.open = true; session.handle = h; session.disk = p->disk;
     }
     if (session.leased) return 0;
@@ -515,6 +543,7 @@ static int begin_session(const struct disk_plan *p)
     int r = control(DISK_LEASE_ACQUIRE, &info, sizeof(info));
     if (r) { end_session(); return fail(lease_code(r), r, p->disk, 0, 0, "DISK_LEASE_ACQUIRE"); }
     session.leased = true;
+    session.identity=p->id;session.verify=true;
     const char *changed = !same_identity(&p->id, &info) ? "identity" :
         info.sectors != p->id.sectors || info.sector_size != p->id.sector_size ? "capacity" : 0;
     if (!changed) {
@@ -529,6 +558,8 @@ static int begin_session(const struct disk_plan *p)
         end_session();
         return fail(DISK_ECHANGED, 0, p->disk, 0, 0, changed);
     }
+    int guard=verify_destination();
+    if(guard) { struct disk_error_info keep=last;end_session();last=keep;return guard; }
     return 0;
 }
 static int need_session(const struct disk_plan *p, bool published)
@@ -536,7 +567,7 @@ static int need_session(const struct disk_plan *p, bool published)
     if (!p || p->disk >= DISK_SLOTS) return fail(DISK_EINTERNAL, EINVAL, 0, 0, 0, "plan");
     if (!session.leased || session.disk != p->disk) return fail(DISK_ELEASE, 0, p->disk, 0, 0, "no lease");
     if (session.published != published) return fail(DISK_EINTERNAL, 0, p->disk, 0, 0, published ? "not published" : "already published");
-    return 0;
+    return verify_destination();
 }
 
 int disk_execute_p1(const struct disk_plan *p, const struct disk_callbacks *cb)

@@ -23,6 +23,7 @@ extern void channel_fd_closed(struct process *, struct proc_object *) __attribut
 extern int channel_process_prepare(struct process *) __attribute__((weak));
 extern void channel_process_publish(struct process *) __attribute__((weak));
 extern void channel_process_abort(struct process *) __attribute__((weak));
+extern void resize_program_stopping(struct process *) __attribute__((weak));
 
 static struct process *processes[CIUKI_PROCESS_MAX];
 static struct process supervisor;
@@ -404,6 +405,7 @@ void proc_stop(struct process *p, int raw_code, uint32_t signal)
     p->state = PROC_STOPPING;            /* no new syscall/creation can publish */
     p->raw_exit = raw_code;
     p->status = signal ? (int32_t)(signal & 0x7f) : (raw_code & 0xff) << 8;
+    if (resize_program_stopping) resize_program_stopping(p);
     security_process_stopping(p);
     /* fx-pollherd: every poll of this process scans again and sees
      * PROC_STOPPING (its revoked channels already told their peers). */

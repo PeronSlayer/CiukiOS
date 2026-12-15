@@ -82,7 +82,7 @@ PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "di
 # Desktop shell (shell.c and friends): shell, startup, users, files, scheduler and resource meter.
 SHELL = ["access.c", "access_desktop.c", "serialkeys.c", "serialkeys_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "printconn.c", "printconn_exec.c", "resources.c", "pccard.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
 
-OUTPUTS = {*PROGRAMS, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES}
+OUTPUTS = {*PROGRAMS, "fatresz", "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES}
 
 
 def module(name, path):
@@ -97,7 +97,7 @@ def digest(path):
 
 
 def inputs():
-    files = [p for directory in (ROOT / "apps/desktop", ROOT / "apps/demo", ROOT / "apps/gfxdemo", ROOT / "apps/dosbox", ROOT / "apps/libdeskui",
+    files = [p for directory in (ROOT / "apps/fatresz", ROOT / "third_party/parted-fatresize", ROOT / "apps/desktop", ROOT / "apps/demo", ROOT / "apps/gfxdemo", ROOT / "apps/dosbox", ROOT / "apps/libdeskui",
                                  ROOT / "apps/files", ROOT / "apps/netshare", ROOT / "apps/tasks", ROOT / "apps/ciuknote", ROOT / "apps/control",
                                  ROOT / "apps/ciukide", ROOT / "apps/wordpad", ROOT / "apps/regedit", ROOT / "apps/hwreport", ROOT / "apps/systools", ROOT / "apps/accessories", ROOT / "apps/paint",
                                  ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/mail", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "apps/update", ROOT / "apps/areatest", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "third_party/ijg-wallpaper", ROOT / "third_party/zlib-wallpaper", ROOT / "assets/fonts/native")
@@ -120,8 +120,9 @@ def inputs():
                  "src/kernel/lib/sha256.c", "src/kernel/include/ciuki/sha256.h"))
     files.extend(ROOT / n for n in ("sdk/netsurf/port/trust_store.h", "sdk/netsurf/port/client_identity.h", "apps/control/certificate_sources.py"))
     # NW-9 Mail and News TLS: the browser's port, the whole pinned BearSSL, the CA bundle and its generator.
-    files.extend(ROOT / n for n in ("sdk/netsurf/port/tls.c", "sdk/netsurf/port/tls.h", "sdk/netsurf/port/l10n.h", "sdk/netsurf/anchors.c",
+    files.extend(ROOT / n for n in ("sdk/netsurf/port/http.c", "sdk/netsurf/port/http.h", "sdk/netsurf/port/tls.c", "sdk/netsurf/port/tls.h", "sdk/netsurf/port/l10n.h", "sdk/netsurf/anchors.c",
                                     "sdk/netsurf/build.py", "third_party/cacert/CACERT.PEM"))
+    files.extend(ROOT / n for n in ("sdk/libzip/zlib.h", "sdk/libzip/zconf.h"))
     # fx-mail: the libparserutils codecs come from the pinned NetSurf archive (apps/mail/parserutils.py).
     files.extend(ROOT / n for n in ("config/netsurf.json", "build/downloads/netsurf/netsurf-all-3.11.tar.gz"))
     files.extend(p for p in (ROOT / "third_party/bearssl").rglob("*") if p.is_file())
@@ -327,7 +328,8 @@ def build():
     sources["cmd"] = ["../terminal/console_main.c", "../terminal/console.c", "../terminal/console_io.c", *[p for p in sources["terminal"] if p not in ("../terminal/main.c", "../terminal/app.c")]]
     sources["hwreport"] = ["../hwreport/main.c", "../hwreport/native.c", "../hwreport/report.c", "../hwreport/archive.c", "../hwreport/textlink.c",
                            "../hwreport/scrub.c", "../hwreport/bundle.c", "../hwreport/collect.c", "../hwreport/collect_ui.c", "../accessories/acc.c",
-                           "../hwreport/uninstall.c", "../hwreport/hwmanifest.c"]  # fx-testerlogs (round 4: the Uninstall key through libreg's registry broker, -lreg below)
+                           "../hwreport/uninstall.c", "../hwreport/hwmanifest.c", "../hwreport/upload.c", "../hwreport/upload_native.c",
+                           "../../sdk/netsurf/port/tls.c", "../../sdk/netsurf/port/http.c"]  # fx-logupload: the browser's verified TLS and HTTP framing
 
     systools = ["../systools/sysinfo.c", "../systools/resmeter.c", "../systools/monitor.c", "../systools/devctl.c", "../systools/sched.c", "../systools/profiles.c",
                 "../systools/service.c", "../accessories/acc.c"]
@@ -408,6 +410,7 @@ def build():
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
     sources["areatest"] += ["../libprint/emf.c"]
     mail_flags, mail_libs = mail_tls(temp / "mail-tls")
+    upload_flags, upload_libs = list(mail_flags), list(mail_libs)
     pu_flags, pu_libs = mail_parserutils(temp / "mail-parserutils")
     mail_flags, mail_libs = [*mail_flags, *pu_flags], [*mail_libs, *pu_libs]
     # fx-anim3d: large window animations through the 3D engine link the complete
@@ -426,10 +429,12 @@ def build():
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name in ("printers", "printspool") else []),   # fx-pointprint c25: NDS arithmetic
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="netshare" else []),
                           *(mail_flags if name == "mail" else []),
+                          *([*upload_flags, "-I", str(ROOT / "sdk/libzip")] if name == "hwreport" else []),
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
+                          *(upload_libs if name == "hwreport" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name in ("terminal", "cmd") else []),
-                          *(["-lzip"] if name in ("files", "printers") else []),
+                          *(["-lzip"] if name in ("files", "printers", "hwreport") else []),
                           *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []),
                           # fx-picfreeze round 2: fd_guard.c protects the desktop's display, input and output descriptors.
                           *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers", "printspool", "hwreport") else []), "-o", str(OUT / name)]
@@ -442,6 +447,8 @@ def build():
                         "-o", str(obj)], check=True, env=env)
         audit_integer(obj, sdk)
         obj.unlink()
+    module("fatresz_build", ROOT / "apps/fatresz/build.py").build(OUT / "fatresz", SDK / "bin/ciuki-cc")
+    evidence["fatresz"] = lua.checker().inspect(OUT / "fatresz")
     (OUT / "ciuki-portrait.xrgb").write_bytes(data)
     for name, content in icons.payloads().items():
         (OUT / name).write_bytes(content)
@@ -450,7 +457,7 @@ def build():
     m = {"schema_version": 1, "application": "Ciuki desktop", "protocol_version": 1,
          "protocol_extensions": [2],
          "inputs": expected, "commands": commands, "elf": evidence,
-         "files": {name: digest(OUT / name) for name in (*sources, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES)},
+         "files": {name: digest(OUT / name) for name in (*sources, "fatresz", "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES)},
          "portrait": portrait_record(c), "icons": icon_record(icons), "integer_compositor_audit": "PASS",
          "graphics_demo_audit": "SDK x87; no SSE/MMX",
          "guest_qualification": "not_run"}   # fx-redsd item 3: no timing (TinyCC pins this manifest's SHA-256)

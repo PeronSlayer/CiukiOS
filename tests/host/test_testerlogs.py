@@ -210,6 +210,40 @@ class TesterLogs(unittest.TestCase):
                                     env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_setup_transaction_errors_survive_the_filter(self):
+        lines = [
+            "[console] [setup] error class=2 errno=0 phase=0 attempt=0 lba=0 count=0 retryable=0 path=System",
+            "[console] [setup] error class=2 errno=22 phase=0 attempt=0 lba=0 count=0 retryable=0 path=BOOT.CFG%20template",
+            "[console] [setup] error class=1 errno=5 phase=3 attempt=5 lba=0 count=0 retryable=1 path=System/VMM.ELF",
+            "[console] [setup] error class=10 errno=0 phase=3 attempt=0 lba=0 count=0 retryable=0 path=-",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-setup-errors-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        # Collection retains the diagnostic fields and applies the existing
+        # path privacy policy; the original path remains in raw serial.log.
+        expected = [line.rsplit(' path=', 1)[0] + ' path=' + path
+                    for line, path in zip(lines, ('<name>', '<name>', '<path>', '-'))]
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], expected)
+
+    def test_isosata_unassigned_ports_survive_the_filter(self):
+        lines = [
+            "[ata] pci=15ad:07e0 bus=0 device=16 function=0 port=29 present=1 reason=channel_capacity limit=8",
+            "[ata] pci=15ad:07e0 bus=0 device=16 function=0 port=28 present=0 reason=channel_capacity limit=8",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-isosata-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     # fx-irqchain round 3: the records the shared-IRQ-chain work writes. The
     # schema is an allow-list, so a record of a format it does not declare
     # is stripped from the testers' bundles (the trial's analysers would

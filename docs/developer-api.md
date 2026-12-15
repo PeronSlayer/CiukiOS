@@ -1613,7 +1613,56 @@ when fx-cardbus round 1 was written.
 
 ```c
 CIUKI_SYS_PCCARD = 107,
+```
+
+Exclusive block transaction worker, ebx=record, ecx=sizeof(record).
+Only the process granted the current operation may use this call.
+
+```c
+CIUKI_SYS_BLOCK_JOB = 108,
 };
+```
+
+Independent disk utility interface. No filesystem engine data crosses it.
+READ/WRITE use absolute 512-byte disk sectors, at most 128 per request.
+WRITE is staged by the kernel transaction; SYNC never commits it. DONE
+reports the utility result. Process exit revokes the grant.
+
+```c
+#define CIUKI_BLOCK_JOB_VERSION 1u
+#define CIUKI_BLOCK_JOB_START 0u
+#define CIUKI_BLOCK_JOB_READ 1u
+#define CIUKI_BLOCK_JOB_WRITE 2u
+#define CIUKI_BLOCK_JOB_SYNC 3u
+#define CIUKI_BLOCK_JOB_PROGRESS 4u
+#define CIUKI_BLOCK_JOB_DONE 5u
+#define CIUKI_BLOCK_JOB_QUERY 0u
+#define CIUKI_BLOCK_JOB_APPLY 1u
+#define CIUKI_BLOCK_JOB_SECTORS 128u
+#pragma pack(push, 4)
+struct ciuki_block_job {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t mode;
+    uint64_t disk_sectors;
+    uint64_t old_start;
+    uint64_t old_count;
+    uint64_t new_start;
+    uint64_t new_count;
+    uint64_t min_sectors;
+    uint64_t used_sectors;
+    uint64_t sector;
+    uint32_t count;
+    uint32_t buffer;
+    uint32_t percent;
+    uint32_t peak_kib;
+    int32_t result;
+    char phase[16];
+    char reason[96];
+    uint32_t reserved;
+};
+#pragma pack(pop)
 ```
 
 fx-threadprio: native priorities, syscall 104 (CIUKI_SYS_PRIORITY):
@@ -3740,7 +3789,10 @@ uint32_t reserved[2];
 f9-04b: DEVCTL on a retained FAT file/directory description. Setup mode
 and setup_capability are mandatory. INDEX_NONE queries metadata only.
 Continuations must echo mount_generation and chain_generation. A changed
-mount/chain returns EAGAIN; EOF is ENOENT. lba is an absolute disk sector.
+mount/chain returns EAGAIN; EOF is ENOENT. cluster_index is zero-based
+within the file. lba is the absolute backing-disk LBA in 512-byte sectors,
+including the partition offset, suitable for whole-disk raw reads;
+cluster_sectors counts 512-byte sectors. Metadata-only queries set lba=0.
 ATTRIB preserves the directory/volume bits and never changes file data.
 
 ```c
@@ -3749,6 +3801,17 @@ ATTRIB preserves the directory/volume bits and never changes file data.
 #define CIUKI_SETUP_FAT_ATTRIB 0x53540002u
 #define CIUKI_SETUP_CLOCK_SET 0x53540003u
 #define CIUKI_SETUP_NET_QUERY 0x53540004u
+```
+
+fx-isoalias: same record/version. CREATE on a FAT parent: name is one
+child component, alias an optional basis-compatible source hint, attributes
+ARCHIVE or DIR. EEXIST never changes the existing entry. VERIFY_ALIAS on
+the installed object: legal basis, directory uniqueness and same identity.
+Both require the boot-only SYSTEM Setup authority, like QUERY/ATTRIB.
+
+```c
+#define CIUKI_SETUP_FAT_CREATE 0x53540008u
+#define CIUKI_SETUP_FAT_VERIFY_ALIAS 0x53540009u
 #define CIUKI_SETUP_INDEX_NONE 0xffffffffu
 struct ciuki_setup_fat {
     uint32_t version;
@@ -4875,7 +4938,45 @@ ciuki_disk_resize; fx-diskresize FAT resize/move
 struct ciuki_disk_recheck
 
 ```c
-#define CIUKI_DISK_SLOTS 4u
+#define CIUKI_DISK_SLOTS 16u
+```
+
+fx-isosata: additive topology query; existing disk-info v1 stays intact.
+
+```c
+#define DISK_GET_PATH 0x440eu
+struct ciuki_disk_path {
+    uint32_t version;
+    uint32_t size;
+    uint32_t controller;
+```
+
+PCI BDF + 1; zero for a legacy task file
+
+```c
+uint32_t hardware;
+```
+
+PCI vendor | device << 16
+
+```c
+uint32_t channel;
+```
+
+controller-local port/channel
+
+```c
+uint32_t unit;
+    uint32_t taskfile;
+    uint32_t control;
+    uint32_t generation;
+    uint32_t install_refused;
+```
+
+unsafe controller/RAID membership
+
+```c
+};
 #define CIUKI_DISK_SECTOR 512u
 #define CIUKI_DISK_IO_MAX 65536u
 #define CIUKI_DISK_LBA28 (1ull << 28)
@@ -21569,7 +21670,7 @@ fx-l10n: Language=en|it, the machine's UI language
 ```c
 SETUP_KEY_COUNT
 };
-enum setup_disk_select { SETUP_DISK_UNSET, SETUP_DISK_ATA0, SETUP_DISK_MATCH, SETUP_DISK_AUTO };
+enum setup_disk_select { SETUP_DISK_UNSET, SETUP_DISK_ATA0, SETUP_DISK_MATCH, SETUP_DISK_AUTO, SETUP_DISK_SLOT_BASE=16 };
 enum setup_net_mode { SETUP_NET_UNSET, SETUP_NET_DHCP, SETUP_NET_STATIC, SETUP_NET_NONE };
 enum setup_clock { SETUP_CLOCK_LOCAL, SETUP_CLOCK_UTC };
 enum setup_restart { SETUP_RESTART_EJECT, SETUP_RESTART_WAIT, SETUP_RESTART_FORCE };
@@ -21801,10 +21902,10 @@ struct setup_inf_disk { uint8_t present, occupied, installed; char model[41], se
 ```
 
 Disk=auto/ata0/model+serial, already_installed (unless Reinstall=yes) and
-the EraseDisk consent, against disks[0..3] (index = ATA slot). 0 or -1.
+the EraseDisk consent, against disks[0..15] (index = ATA slot). 0 or -1.
 
 ```c
-int setup_inf_disk_rules(const struct setup_answers *, const struct setup_inf_disk disks[4],
+int setup_inf_disk_rules(const struct setup_answers *, const struct setup_inf_disk disks[16],
                          const char *release, struct setup_inf_status *);
 ```
 
@@ -21885,7 +21986,7 @@ retryable after reinsert
     SETUP_ERR_DEST_WRITE, SETUP_ERR_DEST_FLUSH, SETUP_ERR_DEST_FULL, SETUP_ERR_DEST_CHANGED,
     SETUP_ERR_LEASE, SETUP_ERR_CONSISTENCY, SETUP_ERR_CANCELLED, SETUP_ERR_MEMORY, SETUP_ERR_INTERNAL };
 struct setup_disk_identity { char model[41], serial[21]; uint64_t sectors; uint8_t table_fingerprint[32]; };
-#define SETUP_TXN_VERSION 2u
+#define SETUP_TXN_VERSION 3u
 #define SETUP_ERASED_MAX 16u
 struct setup_erased_partition {
     uint8_t type;
@@ -21896,7 +21997,7 @@ struct setup_erased_partition {
 struct setup_plan {
 ```
 
-version 2; produced by prepare, shown before confirmation
+version 3; produced by prepare, shown before confirmation
 
 ```c
 uint32_t version;
@@ -21933,6 +22034,12 @@ uint64_t payload_bytes;
 ```
 
 embedded CDMANIFE.JSN SHA-256 (media identity)
+
+```c
+uint32_t destination_disk;
+```
+
+verified ATA slot; BIOS drive is independent
 
 ```c
 };

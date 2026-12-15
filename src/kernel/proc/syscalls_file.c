@@ -494,17 +494,20 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
             return lpt_devctl ? lpt_devctl(p,(int32_t)tf->ebx,tf->ecx,tf->edx,tf->esi) : -ENOTTY;
         if (d && d->node->kind==PX_COM)
             return com_devctl ? com_devctl(p,(int32_t)tf->ebx,tf->ecx,tf->edx,tf->esi) : -ENOTTY;
-        if (tf->ecx==CIUKI_SETUP_FAT_QUERY || tf->ecx==CIUKI_SETUP_FAT_ATTRIB) {
+        if (tf->ecx==CIUKI_SETUP_FAT_QUERY || tf->ecx==CIUKI_SETUP_FAT_ATTRIB ||
+            tf->ecx==CIUKI_SETUP_FAT_CREATE || tf->ecx==CIUKI_SETUP_FAT_VERIFY_ALIAS) {
             if (!d) return -EBADF;
             if (tf->esi!=sizeof(struct ciuki_setup_fat)) return -EINVAL;
             struct ciuki_setup_fat q;
             int e=copy_from_user(&q,tf->edx,sizeof(q));
             if (e) return e;
             d->object.retain(&d->object);
-            /* sec-k03: Setup FAT attrib is MODIFY_METADATA on the retained
-             * object (query: READ), checked before the Setup adapter. */
+            /* The adapter's boot-only SYSTEM Setup operation checks META
+             * on the retained object under its mutation reservation. Its
+             * read description identifies files/directories without granting
+             * general metadata or data writes (fx-isocopy). */
             vfs_lock(d->node->space->vfs,0);
-            e=file_description_authorize_locked(d,tf->ecx==CIUKI_SETUP_FAT_ATTRIB ? POLICY_META : POLICY_READ);
+            e=file_description_authorize_locked(d,POLICY_READ);
             vfs_unlock(d->node->space->vfs);
             if (!e) e=file_setup_fat ? file_setup_fat(p,d,tf->ecx,&q) : -ENOSYS;
             d->object.release(&d->object);

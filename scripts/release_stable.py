@@ -37,6 +37,7 @@ import zlib
 
 import ciuki_version
 import report_destination
+import release_gates
 
 import build_cd
 import build_dos_image
@@ -1885,7 +1886,7 @@ def check_tester_readme(text: str, info: dict) -> list[str]:
     if REPORT_PLACEHOLDER.search(text):
         findings.append("tester README contains an unresolved report destination placeholder")
     destination = report_destination.report_url()
-    for term in ("[report-destination]: " + destination, "through the form", "by hand", "description", "report page is linked"):
+    for term in ("[report-destination]: " + destination, "Report a problem page", "through its form", "description", "report code"):
         if term not in flat:
             findings.append(f"tester README lacks manual report destination instruction: {term}")
     if EMAIL.search(text):
@@ -1993,6 +1994,8 @@ def artifact_manifest(info: dict, sources: list[Path], notices: list[Path], conv
                                      "sha256": info["cd"]["iso"]["sha256"], "size": info["cd"]["iso"]["bytes"]}},
             "artifacts": rows, "corresponding_source": info.get("corresponding_source", []),
             "source_closure": info.get("source_closure"), "cd_size": info.get("cd_size"),
+            "release_gates": info.get("release_gates"),
+            "signing": {"key_id": info.get("signing_key"), "configured": bool(info.get("signing_key"))},
             "signature_steps": info.get("signature_steps", []),
             "public_test_key_hits": info.get("public_test_key_hits", []),
             "findings": info.get("findings", [])}
@@ -2411,6 +2414,27 @@ def release_lock(root: Path):
         yield
 
 
+def check_release_gates(info: dict, dry_run: bool) -> dict:
+    """Use the inventory and suite definitions of the packaged source commit.
+
+    Evidence is local lead input, never a bypass of the existing payload,
+    licence, source, owner-approval or publication-policy checks.
+    """
+    hashes = release_gates.identity(info["sha256"], info["cd"]["iso"]["sha256"], info["commit"])
+    try:
+        reader = lambda path: git_json(info["root"], info["commit"], path)
+        result = release_gates.report(info["root"], reader(release_gates.INVENTORY), hashes, reader)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        result = {"schema_version": 1, "hashes": hashes, "gates": [],
+                  "errors": ["release gate inventory/evidence unavailable: " + str(error)], "ready": False}
+    print(release_gates.format_report(result))
+    if not dry_run:
+        blocked = [r["id"] + ": " + r["result"] + " (" + r["reason"] + ")"
+                   for r in result["gates"] if r["required"] and r["result"] != "PASS"]
+        require(result["ready"], "release gates blocked: " + "; ".join([*blocked, *result["errors"]]))
+    return result
+
+
 def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
             approved_games_sha: str | None = None, manifest_out: Path | None = None,
             conversions: bool = False, editions: tuple[str, ...] | None = None) -> Path:
@@ -2421,7 +2445,8 @@ def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
     with release_lock(root):
         info = inputs(root, version, approved_sha, approved_games_sha, editions)
         info["dry_run"] = dry_run
-        require(dry_run or info["signing_key"], "unsigned publication refused: configure the owner's OpenPGP signing key")
+        require(dry_run or info.get("signing_key"), "unsigned publication refused: configure the owner's OpenPGP signing key")
+        info["release_gates"] = check_release_gates(info, dry_run)
         tag = "v" + version
         existing = release_tags(root, version, not dry_run)
         require(all(r["tag"] not in existing for r in release_identities(info).values()),

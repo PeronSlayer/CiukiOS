@@ -8,6 +8,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stdint.h>
+#ifdef CIUKI_ISO_STACK
+#include <pthread.h>
+#include "../isodevices/stack_peer.h"
+static pthread_mutex_t iso_mutex=PTHREAD_MUTEX_INITIALIZER;
+#endif
+static void (*wire_tx)(const uint8_t *,unsigned);
 #include <ciuki/kernel.h>
 #include <ciuki/task.h>
 #include <ciuki/net.h>
@@ -19,7 +26,7 @@ static const char *g30_driver;
 bool system_device_allowed(uint32_t id, const char *driver)
 { (void)id; return g30_enabled && (!g30_driver || !driver || !strcmp(g30_driver, driver)); }
 
-static uint32_t host_flags = 0x200;
+static _Thread_local uint32_t host_flags = 0x200;
 static unsigned sleeps, yields, page_count, releases, quarantines, config_writes, irq_adds, irq_removes;
 static int claim_fail, allocation_fail, irq_add_fail, release_fail;
 static unsigned map_calls, unmap_calls;
@@ -64,7 +71,14 @@ int udelay(uint32_t us) { cycles += us; return 0; }
 gen_t gen_alloc(void) { static gen_t n; return ++n; }
 void klog(const char *fmt, ...) { (void)fmt; }
 void kmutex_init(struct kmutex *m) { memset(m, 0, sizeof(*m)); }
-void kmutex_lock(struct kmutex *m) { CHECK(host_flags & 0x200); CHECK(!m->owner); m->owner = (void *)(uintptr_t)1; }
+void kmutex_lock(struct kmutex *m) {
+#ifdef CIUKI_ISO_STACK
+    CHECK(!pthread_mutex_lock(&iso_mutex));
+#else
+    CHECK(host_flags & 0x200);
+#endif
+    CHECK(!m->owner); m->owner = (void *)(uintptr_t)1;
+}
 static int power_lock_fault = -1;
 bool kmutex_lock_until(struct kmutex *m, uint64_t deadline)
 { if (!power_lock_fault || deadline_passed(deadline)) return false; if (power_lock_fault>0) power_lock_fault--; kmutex_lock(m); return true; }
@@ -73,7 +87,11 @@ static bool power_worker_alive;
 static unsigned power_reaps;
 bool task_alive(const struct task *t) { CHECK(t); return power_worker_alive; }
 void task_reap(struct task *t) { CHECK(t && !power_worker_alive); power_reaps++; }
-void kmutex_unlock(struct kmutex *m) { CHECK(m->owner); m->owner = 0; }
+void kmutex_unlock(struct kmutex *m) { CHECK(m->owner); m->owner = 0;
+#ifdef CIUKI_ISO_STACK
+    CHECK(!pthread_mutex_unlock(&iso_mutex));
+#endif
+}
 void task_sleep_ms(uint32_t ms)
 {
     CHECK(host_flags & 0x200); sleeps++; g_ticks += ms; cycles += ms * 1000;
@@ -165,7 +183,18 @@ unsigned pci_count(void) { return 2; }
 const struct pci_func *pci_get(unsigned n) { return n < 2 ? &functions[n] : 0; }
 
 #include "../../../src/kernel/core/irq_budget.c"
+#ifdef CIUKI_ISO_ROUTER
+/* Cross-module hardware fixture: keep the actual PIRQ query in the common
+ * registry namespace; standalone model rows use their own production router. */
+static bool (*iso_route_delegate)(const struct pci_func *);
+static bool iso_driver_routed(const struct pci_func *p)
+{return iso_route_delegate?iso_route_delegate(p):pci_irq_routed(p);}
+#define pci_irq_routed iso_driver_routed
+#endif
 #include "../../../src/kernel/drivers/net.c"
+#ifdef CIUKI_ISO_ROUTER
+#undef pci_irq_routed
+#endif
 /* fx-bootmap: net.c allocates a NIC record per attached device; the
  * fixture supplies resident records so every reset reuses them. */
 static struct netif test_netifs[NETIF_MAX];
@@ -175,7 +204,9 @@ static void reset_netifs(void)
     for (unsigned i=0;i<NETIF_MAX;i++) devices[i]=&test_netifs[i];
 }
 static bool service_pending;
+#ifndef CIUKI_ISO_STACK
 bool net_stack_driver_service(void) { stack_service_needs_yield=true; return service_pending; }
+#endif
 #include "../../../src/kernel/core/pci_irq.c"
 #include "../../../src/kernel/drivers/net_rtl8139.c"
 #include "../../../src/kernel/drivers/net_e100.c"
@@ -242,7 +273,7 @@ struct model {
     unsigned rfd_status_extra; /* f6-22: error/information bits a test adds */
     bool trace_scb;
     struct model_scb_write scb_writes[32];
-    bool reset_stuck, dma_stuck, command_stuck, mdi_stuck, tx_auto, config_reject, latch_low, ee_absent;
+    bool reset_stuck, dma_stuck, command_stuck, mdi_stuck, tx_auto, config_reject, latch_low, ee_absent, cable_down;
     unsigned dma_address, dma_count;
 };
 static uint32_t model_get(const uint8_t *p, unsigned width)
@@ -322,7 +353,8 @@ static void model_write(void *arg, uint16_t port, uint32_t value, unsigned width
             unsigned slot = (reg - 0x10) / 4, bytes = value & 0x1fff;
             CHECK(bytes >= 60 && bytes <= NET_FRAME_MAX);
             uint32_t phys = model_get(h->reg + 0x20 + slot * 4, 4);
-            (void)model_dma(phys, bytes); h->packet_io++;
+            const uint8_t *frame=model_dma(phys, bytes); h->packet_io++;
+            if(wire_tx && !h->cable_down)wire_tx(frame,bytes);
             model_put(h->reg + reg, h->tx_auto ? 0xa000 : 0, 4); return;
         }
     }
@@ -369,6 +401,7 @@ static void model_write(void *arg, uint16_t port, uint32_t value, unsigned width
                 if ((cb->command & 7) == 4) {
                     CHECK(cb->buffer == 0xffffffff && (cb->count & 0x3fff) >= 60);
                     CHECK(cb->size == 8); h->packet_io++;
+                    if(wire_tx && !h->cable_down)wire_tx((const uint8_t *)cb+16,cb->count&0x3fff);
                     if (!h->tx_auto) { h->reg[0] |= 0x80; return; }
                 }
                 cb->status = 0xa000; h->reg[0] &= ~0xc0;
@@ -394,7 +427,10 @@ static void model_write(void *arg, uint16_t port, uint32_t value, unsigned width
             if (value & 2) h->reg[7] &= ~0x80u;
             if (value & 4) {
                 h->packet_io++;
-                if (h->tx_auto) { h->reg[7] |= 2; h->reg[4] = 1; }
+                if (h->tx_auto) {
+                    h->reg[7]|=h->cable_down?8:2;h->reg[4]=h->cable_down?8:1;
+                    if(wire_tx && !h->cable_down)wire_tx(h->card+(NE_TX_PAGE<<8),h->reg[5]|(unsigned)h->reg[6]<<8);
+                }
             }
             if ((value & 0x38) == 8 || (value & 0x38) == 0x10) {
                 h->dma_address = h->reg[8] | (unsigned)h->reg[9] << 8;
@@ -1050,10 +1086,69 @@ static void test_profile_admission(void)
     CHECK(!model_attach(&h, &d)); CHECK(!netif_stop(&d)); g30_driver = NULL;
     puts("PASS G30B NIC disabled/wrong-driver admission: no resource, DMA, PCI writes or IRQ changes");
 }
+/* fx-isodevices: real controller callbacks under the common worker, across
+ * cable removal/reinsertion. NE2000 has no carrier sensor; UNKNOWN must
+ * remain usable instead of inventing a cable state. The integrated physical
+ * NIC/DHCP/cable matrix is tests/host/isodevices/net_stack_matrix.inc. */
+static void test_iso_link_cycle(void)
+{
+    uint8_t frame[60] = {0x52,0x54,0,0x12,0x34,0x56};
+    for (unsigned row = 0; row < 6; row++) {
+        struct model first; struct second_model second;
+        struct netif *d = devices[0];
+        enum model_kind kind = row == 0 ? M_RTL : row == 1 ? M_E100 : M_NE;
+        enum second_kind skind = row == 3 ? S_E1000 : row == 4 ? S_PCNET : S_3COM;
+        if (row < 3) { model_setup(&first, d, kind); CHECK(!model_attach(&first, d)); }
+        else { second_setup(&second, d, skind); CHECK(!second_attach(&second, d)); }
+        device_count = 1; net_set_input(worker_ingress, NULL); worker_frames = 0;
+        gen_t generation = d->generation; unsigned pages = page_count, adds = irq_adds;
+        for (unsigned cycle = 0; cycle < 3; cycle++) {
+            if (!row) first.reg[0x58] |= 4;
+            else if (row == 1) first.mii_status &= ~4u;
+            else if (row == 2) first.cable_down=true;
+            else if (row >= 3) second_link(&second, false);
+            g_ticks += 1000; net_worker_step();
+            CHECK(d->link == (row == 2 ? NET_LINK_UNKNOWN : NET_LINK_DOWN));
+            CHECK(d->running && d->ready && !d->quarantined);
+            if (!row) first.reg[0x58] &= ~4u;
+            else if (row == 1) { first.mii_status |= 4; first.latch_low = true; }
+            else if (row == 2) first.cable_down=false;
+            else if (row >= 3) second_link(&second, true);
+            g_ticks += 1000; net_worker_step();
+            CHECK(d->link == (row == 2 ? NET_LINK_UNKNOWN : NET_LINK_UP));
+            CHECK(!netif_transmit(d, generation, frame, sizeof(frame)));
+            if (row < 3) model_receive(&first, frame, sizeof(frame), false);
+            else second_receive(&second, frame, sizeof(frame), false);
+            uint32_t f = irq_save(); CHECK(netif_irq(d)); irq_restore(f);
+            net_worker_step(); net_worker_step();
+            CHECK(worker_frames == cycle + 1 && d->stats.tx_completed == cycle + 1);
+            CHECK(d->generation == generation && page_count == pages && irq_adds == adds);
+        }
+        printf("PASS fx-isodevices %s: three cable cycles, worker carrier, RX/TX recovery, retained generation/DMA/IRQ%s\n",
+               d->driver->name, row == 2 ? " (carrier unavailable: UNKNOWN)" : "");
+        CHECK(!netif_stop(d) && !page_count); device_count = 0; net_set_input(NULL, NULL);
+    }
+    /* No claimed NIC: initialization and the offline worker do no I/O,
+     * allocate no DMA and expose an absent public state. */
+    struct model h; struct netif d; model_setup(&h, &d, M_RTL);
+    memset(functions, 0, sizeof(functions)); initialized = shutting_down = false;
+    CHECK(!net_init() && !device_count && !page_count && !resource_count && !config_writes && !h.writes);
+    struct ciuki_net_state state; net_state_snapshot(&state);
+    CHECK(!state.present && state.link == CIUKI_NET_LINK_UNKNOWN);
+    CHECK(net_worker_step() == NET_WORKER_IDLE_MS);
+    initialized = false;
+    puts("PASS fx-isodevices no NIC: offline init, public state and idle worker without DMA, IRQ or device I/O");
+}
+#ifdef CIUKI_ISO_STACK
+#include "../isodevices/net_stack_matrix.inc"
+#endif
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
     reset_netifs();
+#ifdef CIUKI_ISO_STACK
+    if(argc==3 && !strcmp(argv[1],"--iso-stack"))return iso_stack_matrix((unsigned)atoi(argv[2]));
+#endif
     if (argc == 2 && !strcmp(argv[1], "--sis900")) {
         test_sis900(); printf("SiS900: %u checks PASS\n", checks); return 0;
     }
@@ -1081,6 +1176,7 @@ int main(int argc, char **argv)
     test_power_barrier();
     test_external_power_barrier();
     test_worker_events();
+    test_iso_link_cycle();
     printf("net: %u checks PASS (framework/reference NIC regressions, nine register/DMA models, ARP)\n", checks);
     return 0;
 }

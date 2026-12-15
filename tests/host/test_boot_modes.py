@@ -149,12 +149,12 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(data[entry:entry + len(prefix)], prefix)
         offset = entry + len(prefix)
         boot_info, = struct.unpack_from('<H', data, offset)
-        self.assertEqual(data[offset + 2:offset + 8], bytes.fromhex('b95419 f3aa fb'))
+        self.assertEqual(data[offset + 2:offset + 8], bytes.fromhex('b96419 f3aa fb'))
         self.assertEqual(data[offset + 8:offset + 12], b'\x88\x16' + struct.pack('<H', boot_info + 0xC))
-        self.assertEqual(data[boot_info:boot_info + 0x1954], bytes(0x1954))
+        self.assertEqual(data[boot_info:boot_info + 0x1964], bytes(0x1964))
         # Every field, including the C/NASM policy byte at 0x00E, is cleared
         # on cold entry and re-entry after stale in-memory state.
-        self.assertLess(boot_info + 0x1954, LOADER_BYTES)
+        self.assertLess(boot_info + 0x1964, LOADER_BYTES)
 
     def test_e500_detection_sets_provenance_before_a20_unless_forced(self):
         loader = (ROOT / 'src/boot/ciukldr.asm').read_text()
@@ -193,6 +193,7 @@ class LoaderTests(unittest.TestCase):
                 text = listing.read_text()
                 self.assertRegex(text, r'00006000 <res 400h>\s+mode_scores resw 512')
                 self.assertRegex(text, r'00006400 <res 41h>\s+selector_buffer resb 65')
+                self.assertRegex(text, r'<res 100h>\s+mode_buffer resb 256')
                 self.assertIn('mov dword [B(loader_end)], LOAD_BASE+loader_bss_end', text)
 
     def test_menu_stages_keep_serial_and_quiet_only_the_screen(self):

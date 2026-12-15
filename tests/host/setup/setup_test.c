@@ -24,13 +24,25 @@ void *__real_calloc(size_t,size_t);
 static unsigned fail_allocation, allocation;
 void *__wrap_malloc(size_t n) { if(fail_allocation && ++allocation==fail_allocation)return NULL;return __real_malloc(n); }
 void *__wrap_calloc(size_t n,size_t s) { if(fail_allocation && ++allocation==fail_allocation)return NULL;return __real_calloc(n,s); }
+#ifdef CIUKI_ISO_SETUP
+#include "../isodevices/device_fixture.h"
+#include "../../../apps/setup/native.h"
+static bool iso_setup_live;
+static struct st_host iso_native;
+void isodevices_native_files(const uint32_t *);
+void isodevices_native_files_finish(void);
+bool isodevices_setup_live(void) {return iso_setup_live;}
+void setup_native_host_begin(void);
+void setup_native_host_finish(void);
+int setup_native_host_input(struct ciuki_input_event *,uint32_t);
+#endif
 static struct st_app a;
 static struct du_ui ui;
 static uint32_t pixels[ST_W*ST_H], portrait[256*256];
 static const char *folder;
 static const char valid[]="[Setup]\nVersion=2\nAcceptLicences=yes\nEraseDisk=yes\nDisk=auto\nReinstall=no\nComponents=dos,windows,netsurf,games,devtools,soundfont,sources\nUserName=Ciuki\nComputerName=CIUKI-PC\nKeyboard=us\nTimeZone=+01:00\nClock=local\nNetwork=dhcp\nIPX=yes\nRestart=wait\n";
 struct fixture {
-    struct st_disk disks[4]; int disks_n;
+    struct st_disk disks[16]; int disks_n;
     struct st_volume volumes[4]; int volumes_n;
     const char *cd_inf, *usb_inf;
     unsigned reads, writes, enumerations, dialogs, frames;
@@ -61,13 +73,18 @@ struct fixture {
     /* Round 4: the USB writing's progress steps and a Cancel during it; a
      * native LOGS folder whose listing fails while its files are readable. */
     unsigned write_steps, cancel_on_write, saving_seen; int native_logs_error;
+    unsigned uploads;
 } f;
 static void tap(unsigned code){st_key(&a,code,1);st_key(&a,code,0);}
 static uint64_t mono(void *c){return ((struct fixture *)c)->now;}
 static int64_t rtc(void *c){(void)c;return 1792713600;}
 static int mem(void *c,uint64_t *k){(void)c;*k=128*1024;return 0;}
 static int fb(void *c,unsigned *w,unsigned *h,unsigned *b){(void)c;*w=640;*h=480;*b=32;return f.refusal==ST_STOP_VIDEO ? -1:0;}
-static int dev(void *c,struct ciuki_devices_info *d){(void)c;strcpy(d->cpu_brand,"Generic i686 CPU");d->count=1;d->devices[0].class_id=CIUKI_DEVICE_NETWORK;d->devices[0].state=f.no_nic?CIUKI_DEVICE_ABSENT:CIUKI_DEVICE_READY;strcpy(d->devices[0].name,"Generic PCI Ethernet");return 0;}
+static int dev(void *c,struct ciuki_devices_info *d){(void)c;
+#ifdef CIUKI_ISO_SETUP
+if(iso_setup_live){iso_detect_snapshot(d);return 0;}
+#endif
+strcpy(d->cpu_brand,"Generic i686 CPU");d->count=1;d->devices[0].class_id=CIUKI_DEVICE_NETWORK;d->devices[0].state=f.no_nic?CIUKI_DEVICE_ABSENT:CIUKI_DEVICE_READY;strcpy(d->devices[0].name,"Generic PCI Ethernet");return 0;}
 static int display(void *c,struct ciuki_display_info *d){(void)c;d->width=640;d->height=480;d->bpp=32;d->vbe_version=0x200;strcpy(d->product,"Generic software display");return 0;}
 static int disks(void *c,struct st_disk *out,unsigned cap){(void)c;assert(cap>=4);f.enumerations++;memcpy(out,f.disks,sizeof(f.disks));return f.disks_n;}
 static int volumes(void *c,struct st_volume *out,unsigned cap){(void)c;assert(cap>=4);memcpy(out,f.volumes,sizeof(f.volumes));return f.volumes_n;}
@@ -235,7 +252,7 @@ static int power_status(void *c,struct ciuki_power_status *s){
     (void)c;assert(s->version==CIUKI_POWER_VERSION&&s->size==sizeof(*s));
     s->provider=CIUKI_POWER_PROVIDER_ACPI;s->shutdown_requests=f.power_requests;return 0;
 }
-static char letter(void *c){(void)c;return 'E';}
+static char letter(void *c,unsigned disk){(void)disk;(void)c;return 'E';}
 static int entropy(void *c,void *out,size_t n){(void)c;f.entropy_calls++;if(f.entropy_fail)return -EAGAIN;for(size_t i=0;i<n;i++)((uint8_t *)out)[i]=(uint8_t)(f.entropy_calls*31u+i*7u+1u);return 0;}
 static struct acct_posix_io repair_posix;
 static int repair_io(void *c,char l,struct acct_io *out){(void)c;if(!f.repair_root[0]||l!=f.repair_letter)return -ENOENT;return acct_io_posix(&repair_posix,f.repair_root,out);}
@@ -254,6 +271,9 @@ static void present(void *c,const uint32_t *p,int w,int h){(void)c;(void)p;asser
 /* Dialog input is delivered through the ordinary toolkit route. Every
  * retry dialog is captured and checked before sending its default key. */
 static int input(void *c,struct ciuki_input_event *out,unsigned cap){
+#ifdef CIUKI_ISO_SETUP
+    if(iso_setup_live)return iso_native.input(NULL,out,cap);
+#endif
     (void)c;assert(cap>=1);f.now+=60000000;
     /* fx-testerlogs round 3 (P2-12): the collection's progress, Cancel by Esc. */
     if(!ui.dialog.kind && strstr(a.status_line,"Collecting logs:")){
@@ -295,7 +315,7 @@ static int input(void *c,struct ciuki_input_event *out,unsigned cap){
 static void idle(void *c,uint64_t ns){(void)c;f.now+=ns;}
 static void entered(void *c){(void)c;assert(a.page==ST_PAGE_COPY&&a.execute_calls==1&&a.plan_ok);assert(setup_fake.prepare_calls==1);}
 static void fixture(void){
-    memset(&f,0,sizeof(f));setup_fake_reset();f.now=1000000000;f.media=1;
+    free(f.zip);memset(&f,0,sizeof(f));setup_fake_reset();f.now=1000000000;f.media=1;
     /* fx-testerlogs round 3: the Hardware Report the rescue collection generates itself. */
     f.report_text="CiukiOS Hardware Report\nCIUKIREP.TXT\n\n[CPU]\nVendor: GenuineIntel\nBrand: Generic i686 CPU\n\n[SMBIOS]\nVendor: IBM\nProduct: 2647LG4\nBIOS vendor: IBM\n";
     f.disks_n=1;f.disks[0]=(struct st_disk){.present=1,.sectors=16ull*1024*1024,.sector_size=512,.installable=1,.part_count=2};
@@ -317,6 +337,66 @@ static void init(void){
     du_init(&ui,pixels,ST_W,ST_H);ui.focused_window=1;assert(!st_init(&a,&ui,&h));
 }
 static void no_writes(void){assert(!setup_fake.execute_calls&&!setup_fake.mutations&&!f.writes);}
+#ifdef CIUKI_ISO_SETUP
+static void isodevices_click_next(bool usb)
+{
+    struct du_widget *next=du_get(&ui,ST_ID_NEXT);assert(next && !next->disabled);
+    int x=next->box.x+next->box.w/2,y=next->box.y+next->box.h/2;
+    int px=ui.mouse_x,py=ui.mouse_y;
+    while(px!=x || py!=y) {
+        int dx=x-px,dy=y-py;
+        if(dx>127)dx=127;if(dx< -127)dx= -127;
+        if(dy>127)dy=127;if(dy< -127)dy= -127;
+        iso_topology_pointer(usb,dx,dy,false);st_turn(&a);px+=dx;py+=dy;
+        assert(ui.mouse_x==px && ui.mouse_y==py && a.page==ST_PAGE_HARDWARE);
+    }
+    iso_topology_pointer(usb,0,0,true);st_turn(&a);
+    assert(a.page==ST_PAGE_HARDWARE && ui.buttons==1 && ui.capture>=0);
+    iso_topology_pointer(usb,0,0,false);st_turn(&a);
+    assert(a.page==ST_PAGE_DISK && !ui.buttons && !ui.dialog.kind);
+}
+#endif
+/* Each topology initializes real controllers, then production devices_snapshot
+ * builds the inventory consumed by st_init. Keys cross the real input grant. */
+static void isodevices_hardware(void)
+{
+#ifdef CIUKI_ISO_SETUP
+    static const char *const names[]={"PS/2", "UHCI", "OHCI", "PS/2+UHCI", "PS/2+OHCI", "PS/2+failed UHCI", "PS/2+failed OHCI"};
+    isodevices_native_files(portrait);
+    for(unsigned topology=0;topology<7;topology++)for(unsigned state=0;state<3;state++) {
+        fixture();iso_topology_begin(topology);iso_net_begin(state);
+        if(state!=1)(void)iso_audio_setup(state==2);
+        iso_setup_live=true;setup_native_host_begin();assert(!st_native_open(&iso_native,61,62));init();
+        assert(a.devices_ok && a.devices.count>4 && a.stop==ST_STOP_NONE && !ui.dialog.kind);
+        unsigned checked=0;
+        for(unsigned i=0;i<a.row_count;i++) {
+            struct st_hw_row *r=&a.rows[i];
+            if(!strcmp(r->name,"Input")) {assert(r->mark==ST_MARK_OK);checked++;}
+            if(!strcmp(r->name,"Audio") || !strcmp(r->name,"Network")) {
+                assert(r->mark==(state?ST_MARK_WARN:ST_MARK_OK));checked++;
+            }
+        }
+        assert(checked==3);st_goto(&a,ST_PAGE_HARDWARE);
+        bool usb=topology==1 || topology==2;
+        iso_topology_mouse(usb);st_turn(&a);
+        assert(ui.mouse_x==ST_W/2+3 && ui.mouse_y==ST_H/2 && !ui.dialog.kind);
+        iso_topology_key(usb,true);st_turn(&a);
+        assert(a.page==ST_PAGE_DISK && !ui.dialog.kind);
+        iso_topology_key(usb,false);st_turn(&a);
+        st_goto(&a,ST_PAGE_HARDWARE);isodevices_click_next(usb);
+        if(topology==3 || topology==4) {
+            st_goto(&a,ST_PAGE_HARDWARE);iso_topology_mouse(true);st_turn(&a);
+            iso_topology_key(true,true);st_turn(&a);assert(a.page==ST_PAGE_DISK);
+            iso_topology_key(true,false);st_turn(&a);
+            st_goto(&a,ST_PAGE_HARDWARE);isodevices_click_next(true);
+        }
+        no_writes();st_free(&a);
+        st_native_close();iso_setup_live=false;setup_native_host_finish();iso_topology_end();iso_net_end();iso_audio_end();
+        printf("PASS fx-isodevices Setup %s optional=%u: live inventory -> warnings; real grant -> native pointer accumulation -> position/button/click navigation, keyboard navigation\n",names[topology],state);
+    }
+    isodevices_native_files_finish();
+#endif
+}
 static void focus(int id){for(unsigned i=0;i<ui.count+1;i++){if(ui.focus>=0&&ui.widgets[ui.focus].id==id)return;tap(DU_KEY_TAB);}assert(!"missing keyboard focus");}
 static void type(const char *s){
     static const char keys[]="qwertyuiop";static const char keys2[]="asdfghjkl";static const char keys3[]="zxcvbnm";
@@ -391,13 +471,22 @@ static void parser(void){
         {"[Setup]\nVersion=1\nLanguage=fr\n",SETUP_ST_VALUE,"Language"}};
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++){assert(setup_inf_parse(bad[i].text,strlen(bad[i].text),&ans,&st)<0);assert(!strcmp(st.reason,bad[i].reason)&&!strcmp(st.key,bad[i].key));}
     assert(!setup_inf_parse("[setup] ; comment\nversion=1\n",strlen("[setup] ; comment\nversion=1\n"),&ans,&st));assert(setup_inf_complete(&ans,&st)<0&&!strcmp(st.key,"AcceptLicences"));
-    struct setup_inf_disk d[4]={{.present=1,.occupied=1}};strcpy(d[0].model,"GENERIC ATA");strcpy(d[0].serial,"DISK-0001");
+    struct setup_inf_disk d[16]={{.present=1,.occupied=1}};strcpy(d[0].model,"GENERIC ATA");strcpy(d[0].serial,"DISK-0001");
     assert(!setup_inf_parse(valid,strlen(valid),&ans,&st));assert(!setup_inf_disk_rules(&ans,d,"sha",&st));
     d[1].present=1;assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0&&!strcmp(st.reason,SETUP_ST_AMBIGUOUS));d[1].present=0;
     ans.disk=SETUP_DISK_MATCH;strcpy(ans.disk_model,"other");assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0&&!strcmp(st.reason,SETUP_ST_NOT_FOUND));
     strcpy(ans.disk_model,d[0].model);strcpy(ans.disk_serial,"wrong");assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0);strcpy(ans.disk_serial,d[0].serial);assert(!setup_inf_disk_rules(&ans,d,"sha",&st));
     ans.erase_disk=0;assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0&&!strcmp(st.reason,SETUP_ST_CONSENT));ans.erase_disk=1;
     d[0].installed=1;strcpy(d[0].release,"sha");assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0&&!strcmp(st.reason,SETUP_ST_INSTALLED));ans.reinstall=1;assert(!setup_inf_disk_rules(&ans,d,"sha",&st));
+    { /* fx-isosata: all slots and unique matching, including disk 15 alone. */
+        struct setup_answers pick=ans;struct setup_inf_disk all[16]={0};all[15]=d[0];
+        pick.disk=SETUP_DISK_AUTO;assert(!setup_inf_disk_rules(&pick,all,"sha",&st));
+        pick.disk=SETUP_DISK_MATCH;assert(!setup_inf_disk_rules(&pick,all,"sha",&st));
+        all[4]=all[15];assert(setup_inf_disk_rules(&pick,all,"sha",&st)<0 && !strcmp(st.reason,SETUP_ST_AMBIGUOUS));
+        const char *answer="[Setup]\nVersion=2\nDisk=ATA15\n";
+        assert(!setup_inf_parse(answer,strlen(answer),&pick,&st) && pick.disk==SETUP_DISK_SLOT_BASE+15);
+        pick.erase_disk=pick.reinstall=1;assert(!setup_inf_disk_rules(&pick,all,"sha",&st));
+    }
     /* fx-l10n: Language=en|it (default en), stored lower case. */
     assert(!setup_inf_parse(valid,strlen(valid),&ans,&st)&&!strcmp(ans.language,"en"));
     {const char *it="[Setup]\nVersion=2\nLanguage=IT\n";assert(!setup_inf_parse(it,strlen(it),&ans,&st)&&!strcmp(ans.language,"it")&&(ans.present&(1u<<SETUP_KEY_LANGUAGE)));}
@@ -437,6 +526,8 @@ static void renders_italian(void){
     assert(st_language_choose(&a,"de")<0);
     st_page_build(&a);assert(du_get(&ui,ST_ID_LANG_IT)->value&&!du_get(&ui,ST_ID_LANG_EN)->value);
     assert(!strcmp(ciuki_dgettext("setup","Next >"),"Avanti >"));
+    assert(strstr(ciuki_dgettext("setup","Space required: \001%s\001 · available on the selected disk: %s"),"disco selezionato"));
+    assert(strstr(ciuki_dgettext("setup","Space required: \001—\001 · available on the selected disk: %s"),"disco selezionato"));
     /* Every zone of tzdata.h has its catalog entry (Windows Italian names). */
     assert(st_zone_names_count==st_zone_count);
     for(unsigned i=0;i<st_zone_count;i++){
@@ -683,6 +774,35 @@ static char *zip_entry(const char *name){
     if(ciukizip_locate(z,name,1,&e)==CIUKIZIP_OK){out=malloc(e.uncompressed_size+1);assert(out);size_t got=0;
         assert(ciukizip_extract(z,NULL,out,e.uncompressed_size+1,&got)==CIUKIZIP_OK);out[got]=0;}
     ciukizip_close(z);return out;
+}
+static void upload_log(void *ctx,const void *data,size_t bytes,const char *description,volatile int *cancel,
+                       void (*tick)(void *),void *tick_ctx,struct hr_upload_result *result)
+{
+    (void)ctx;assert(a.page==ST_PAGE_RESCUE && a.collecting && a.upload_requested);
+    assert(f.publishes==1 && bytes==f.zip_length && !memcmp(data,f.zip,bytes));
+    assert(!strcmp(description,"A Rescue problem") && cancel==&a.collect_cancel && !tick && !tick_ctx);
+    f.uploads++;
+    *result=(struct hr_upload_result){.status=HR_UPLOAD_OK,.code="ABCD1234",.attempts=1};
+}
+static void rescue_upload(void)
+{
+    for(unsigned mode=0;mode<5;mode++) {
+        fixture();f.installed=1;init();st_goto(&a,ST_PAGE_RESCUE);
+        assert(du_get(a.ui,ST_ID_UPLOAD)->value==1);
+        assert(du_get(a.ui,ST_ID_UPLOAD_DESCRIPTION)->kind==DU_EDIT);
+        a.h.upload_log=upload_log;
+        a.collecting=mode!=1; /* headless collection cannot upload */
+        a.upload_requested=mode!=2; /* cleared box */
+        if(mode==3)f.publish_error=-EIO;
+        if(mode==4)a.page=ST_PAGE_WELCOME; /* no open collection window */
+        strcpy(a.upload_description,"A Rescue problem");
+        char text[200];int e=st_rescue_collect(&a,text,sizeof(text));
+        assert(e==(mode==3 ? -EIO : 0));
+        assert(f.uploads==(mode==0 ? 1u : 0u));
+        if(mode==0)assert(a.upload_result_valid && a.upload_result.status==HR_UPLOAD_OK && !strcmp(a.upload_result.code,"ABCD1234"));
+        st_free(&a);
+    }
+    puts("PASS logupload Rescue: checked default, optional description, exact published ZIP, no upload after save failure, cleared box, headless or closed window");
 }
 static void rescue_collect(void){
     for(int native=0;native<2;native++){
@@ -1346,7 +1466,7 @@ static void reportdest_frames(void)
             assert(ui.dialog.kind && strstr(ui.dialog.text,"https://"));
             assert(strstr(ui.dialog.text,it?"modulo":"form"));
             assert(strstr(ui.dialog.text,it?"descrizione":"description"));
-            assert(strstr(ui.dialog.text,it?"automaticamente":"automatically"));
+            assert(strstr(ui.dialog.text,it?"casella":"box"));
             if(partial) assert(strstr(ui.dialog.text,"MANIFEST.TXT"));
             frame(it?(partial?"it-report-partial":"it-report-destination"):(partial?"report-partial":"report-destination"));
             tap(DU_KEY_ESC);
@@ -1357,4 +1477,16 @@ static void reportdest_frames(void)
         assert(!st_language_choose(&a,"en"));st_free(&a);
     }
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+static void disk_selection(void)
+{
+    fixture();f.disks_n=2;f.disks[1]=f.disks[0];f.disks[1].slot=7;f.disks[1].unit=1;
+    strcpy(f.disks[1].serial,"SATA-15");init();st_goto(&a,ST_PAGE_DISK);
+    assert(st_selected_disk(&a)==&a.disks[0]);
+    st_action(&a,ST_ID_DISK_NEXT);assert(st_selected_disk(&a)==&a.disks[1]);
+    frame("sata-destination");no_writes();
+    st_action(&a,ST_ID_NEXT);assert(a.answers.disk==SETUP_DISK_SLOT_BASE+15);no_writes();st_free(&a);
+    fixture();f.disks[0].slot=6;f.disks[0].unit=1;init();
+    assert(a.stop==ST_STOP_NONE && st_selected_disk(&a)->slot==6);st_free(&a);
+    puts("PASS fx-isosata Setup selection: two disks, slot 15 selected, SATA-only hardware accepted");
+}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}isodevices_hardware();parser();disk_selection();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_upload();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

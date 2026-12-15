@@ -8,6 +8,7 @@
 extern int crystal_host_backend_init(void);
 extern void crystal_host_backend_shutdown(void);
 extern bool crystal_host_irq(void);
+extern void isodevices_audio_mix(struct audio_frame *);
 extern void crystal_host_reset_resources(void);
 extern void crystal_host_external_reset(void);
 #define BASE 0xe000u
@@ -184,7 +185,7 @@ static void setup(u16 vendor,u16 device,u8 rev)
 }
 static void play(void)
 {
-    struct audio_frame pcm[AUDIO_QUANTUM];for(unsigned i=0;i<AUDIO_QUANTUM;i++)pcm[i]=(struct audio_frame){1234,-2345};
+    struct audio_frame pcm[AUDIO_QUANTUM];isodevices_audio_mix(pcm);
     for(unsigned i=0;i<8;i++)CHECK(!audio_dma_publish(&audio_dma,pcm));
     CHECK(!audio_dma_start(&audio_dma));
 }

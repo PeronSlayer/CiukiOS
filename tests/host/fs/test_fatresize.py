@@ -31,58 +31,36 @@ OUT = ROOT / 'build/host/fatresize'
 TOOL = OUT / 'fatresize_tool'
 ENV = dict(os.environ, MTOOLS_SKIP_CHECK='1', MTOOLS_NO_VFAT='0', LC_ALL='C.UTF-8', TZ='UTC')
 FAST = os.environ.get('FATRESIZE_FAST') == '1'
-PARTED = ROOT / 'third_party/parted-fatresize/libparted/fs/r'
-PARTED_SOURCES = sorted((PARTED / 'fat').glob('*.c')) + [PARTED / 'filesys.c',
-                                                          ROOT / 'src/kernel/fs/fatresize/ped_shim.c']
 # fx-resizeowner: the resizer's record services (layout-bound records follow
 # the resize inside its journal or refuse it).
 RECORDS = ('resize_records', 'owner_relocate', 'fatview')
-PARTED_FLAGS = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-                '-Wno-sign-compare', '-Wno-pointer-sign', '-Wno-format', '-ffreestanding',
-                '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                '-I', str(ROOT / 'src/kernel/fs/fatresize/libc'), '-I', str(ROOT / 'src/kernel/fs/fatresize/include'),
-                '-I', str(PARTED / 'fat')]
 
 
 def build():
     OUT.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, TMPDIR=str(OUT))
-    objects = []
-    for source in PARTED_SOURCES:
-        obj = OUT / ('p_' + source.stem + '.o')
-        subprocess.run(['clang', *PARTED_FLAGS, '-c', str(source), '-o', str(obj)], check=True, env=env)
-        objects.append(str(obj))
+    import runpy
+    runpy.run_path(str(ROOT / 'apps/fatresz/build.py'))['build'](OUT / 'fatresz', 'clang', True)
     subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined',
+                    '-DCIUKI_FATRESZ_HOST_PATH="' + str(OUT / 'fatresz') + '"',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-DFS_HOST',
                     '-D_POSIX_C_SOURCE=200809L', '-pthread', '-I', str(ROOT / 'src/kernel/include'),
                     '-I', str(ROOT / 'src/kernel/fs'), str(ROOT / 'tests/host/fs/fatresize_tool.c'),
                     str(ROOT / 'src/kernel/fs/fatresize.c'), str(ROOT / 'src/kernel/fs/scandisk.c'),
                     *(str(ROOT / f'src/kernel/fs/{n}.c') for n in RECORDS), str(ROOT / 'src/kernel/lib/sha256.c'),
-                    str(ROOT / 'src/kernel/fs/fs_port.c'), str(ROOT / 'src/kernel/lib/fmt.c'), *objects,
+                    str(ROOT / 'src/kernel/fs/fs_port.c'), str(ROOT / 'src/kernel/lib/fmt.c'), str(ROOT / 'tests/host/fs/resize_program.c'),
                     '-o', str(TOOL)], check=True, env=env)
-    for obj in objects:
-        Path(obj).unlink()
 
 
 def build_stack():
     """The integrated host binary: storage, editor lease, libdisk, the Disk
-    Management model, storage_resize.c and the combined resizer object."""
+    Management model, storage_resize.c and the independent resizer process."""
     env = dict(os.environ, TMPDIR=str(OUT))
-    import runpy
-    recipe = runpy.run_path(str(ROOT / 'src/kernel/fs/fatresize/build.py'))
-    objects = []
-    for source in PARTED_SOURCES:
-        obj = OUT / ('s_' + source.stem + '.o')
-        subprocess.run(['clang', *PARTED_FLAGS, '-c', str(source), '-o', str(obj)], check=True, env=env)
-        objects.append(obj)
-    combined = recipe['combine'](lambda cmd: subprocess.run(cmd, check=True, env=env), objects,
-                                 OUT / 'parted_host.o', linker=('ld',), objcopy='objcopy')
-    for obj in objects:
-        obj.unlink()
     binary = OUT / 'diskresize_stack'
     kernel = ['fs_port', 'blkreq', 'cache', 'partition', 'path', 'fat', 'vfs', 'fs_ro', 'iso9660', 'ntfs_ro',
               'ntfs_fs', 'mount', 'disklease', 'pagefile', 'storage_resize', 'fatresize', 'scandisk', *RECORDS]
     subprocess.run(['clang', '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-std=c17', '-Wall', '-Wextra', '-Werror',
+                    '-DCIUKI_FATRESZ_HOST_PATH="' + str(OUT / 'fatresz') + '"',
                     '-g', '-O1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-pthread',
                     '-Wno-macro-redefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
@@ -91,9 +69,8 @@ def build_stack():
                     str(ROOT / 'src/kernel/drivers/blkpart.c'), str(ROOT / 'src/kernel/lib/fmt.c'),
                     str(ROOT / 'src/kernel/lib/sha256.c'), str(ROOT / 'sdk/libdisk/disk.c'), str(ROOT / 'sdk/libdisk/format.c'), str(ROOT / 'sdk/libdisk/sha256.c'),
                     str(ROOT / 'apps/systools/diskmgmt_model.c'), str(ROOT / 'tests/host/fs/fake.c'),
-                    str(ROOT / 'tests/host/fs/test_diskresize_stack.c'), str(combined), '-o', str(binary)],
+                    str(ROOT / 'tests/host/fs/test_diskresize_stack.c'), str(ROOT / 'tests/host/fs/resize_program.c'), '-o', str(binary)],
                    check=True, env=env)
-    combined.unlink()
     return binary
 
 
@@ -470,6 +447,57 @@ class FatResizeTests(unittest.TestCase):
         self.assertEqual(disk.entry(0, 0), (4096, 480000))
         self.check_volume(disk, 4096, 480000, hashes, listing)
         print('PASS FAT16 extend and start moved right')
+        disk.unlink()
+
+    def test_program_exit_before_commit_keeps_old_layout(self):
+        disk = Disk('program-killed', 1 << 20)
+        disk.set_entry(0, 0, 2048, 400000, kind=0x0e)
+        disk.format(2048, 400000, fat=16, spc=8, label='SIXTEEN')
+        hashes = fill(disk, 2048, [('/KEEP.BIN', 200000)])
+        r = tool(disk.path, 'run', 0, 0, 2048, 400000, 4096, 480000,
+                 env=dict(ENV, CIUKI_FATRESZ_KILL_AFTER_WRITES='3'))
+        self.assertNotEqual(r['result'], '0')
+        self.assertEqual(disk.entry(0, 0), (2048, 400000))
+        self.assertEqual(disk.read(2047), bytes(512))
+        self.check_volume(disk, 2048, 400000, hashes, resized=False)
+        r = tool(disk.path, 'run', 0, 0, 2048, 400000, 4096, 480000)
+        self.assertEqual(r['result'], '0', r['_text'])
+        self.check_volume(disk, 4096, 480000, hashes)
+        disk.unlink()
+
+    def test_missing_program_preserves_layout(self):
+        disk = Disk('program-missing', 1 << 20)
+        disk.set_entry(0, 0, 2048, 400000, kind=0x0e)
+        disk.format(2048, 400000, fat=16, spc=8, label='SIXTEEN')
+        hashes = fill(disk, 2048, [('/KEEP.BIN', 200000)])
+        r = tool(disk.path, 'run', 0, 0, 2048, 400000, 4096, 480000,
+                 env=dict(ENV, CIUKI_FATRESZ_HOST='/bin/false'))
+        self.assertNotEqual(r['result'], '0')
+        self.assertEqual(r['writes'], '0')
+        self.assertEqual(disk.entry(0, 0), (2048, 400000))
+        self.check_volume(disk, 2048, 400000, hashes, resized=False)
+        disk.unlink()
+
+    def test_committed_recovery_needs_no_program(self):
+        disk = Disk('program-free-replay', 1 << 20)
+        disk.set_entry(0, 0, 2048, 400000, kind=0x0e)
+        disk.format(2048, 400000, fat=16, spc=8, label='SIXTEEN')
+        hashes = fill(disk, 2048, [('/KEEP.BIN', 200000)])
+        template = OUT / 'program-free-replay-template.img'
+        shutil.copyfile(disk.path, template)
+        target = (0, 0, 2048, 400000, 4096, 480000)
+        clean = tool(disk.path, 'run', *target)
+        self.assertEqual(clean['result'], '0', clean['_text'])
+        shutil.copyfile(template, disk.path)
+        cut = tool(disk.path, 'run', *target, 'cut=' + str(int(clean['writes']) - 1), 'keep')
+        self.assertEqual(cut['power_cut'], '1')
+        self.assertEqual(tool(disk.path, 'pending')['pending_state'], '2')
+        replay = tool(disk.path, 'boot', env=dict(ENV, CIUKI_FATRESZ_HOST='/bin/false'))
+        self.assertEqual(replay['result'], '0', replay['_text'])
+        self.assertEqual(replay['replayed'], '1')
+        self.assertEqual(disk.entry(0, 0), (4096, 480000))
+        self.check_volume(disk, 4096, 480000, hashes)
+        template.unlink()
         disk.unlink()
 
     def test_refusals_leave_the_disk_unchanged(self):

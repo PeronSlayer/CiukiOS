@@ -11,6 +11,9 @@ struct ciuki_tls_cert { size_t offset,bytes; };
 struct ciuki_tls;
 bool ciuki_tls_clock(uint32_t *,uint32_t *);
 struct ciuki_tls *ciuki_tls_create(const char *,const br_x509_trust_anchor *,size_t,enum ciuki_tls_error *);
+/* Private port API for reporting: identical server verification/trust, but
+ * never load a personal identity or install a client-certificate handler. */
+struct ciuki_tls *ciuki_tls_create_anonymous(const char *,const br_x509_trust_anchor *,size_t,enum ciuki_tls_error *);
 void ciuki_tls_free(struct ciuki_tls *);
 /* Nonblocking record movement: at most *budget bytes, no waits. Set the
  * optional flag only on an application-data record's positive socket send;

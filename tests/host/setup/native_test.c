@@ -27,8 +27,19 @@
 #include <unistd.h>
 #include <time.h>
 void setup_native_host_begin(void);
+/* No real network in the disk/input adapter fixture. The uploader has its
+ * own authenticated transport and endpoint tests (test_logupload.py). */
+void hr_upload_memory(const void *p,size_t n,const char *description,volatile int *cancel,
+                      void (*tick)(void *),void *ctx,struct hr_upload_result *result)
+{
+    (void)p;(void)n;(void)description;(void)cancel;(void)tick;(void)ctx;
+    *result=(struct hr_upload_result){.status=HR_UPLOAD_OFFLINE};
+}
 int setup_native_host_input(struct ciuki_input_event *, uint32_t);
 void setup_native_host_finish(void);
+#ifdef CIUKI_ISO_SETUP
+bool isodevices_setup_live(void);
+#endif
 static unsigned first_turn, input_reads, idle_calls;
 int __real_nanosleep(const struct timespec *, struct timespec *);
 int __wrap_nanosleep(const struct timespec *t, struct timespec *remaining)
@@ -80,6 +91,12 @@ int ciuki_present(int d,int s,const struct ciuki_rect *r){(void)s;assert(d==61&&
 int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap)
 {
     assert(fd==62&&cap);
+#ifdef CIUKI_ISO_SETUP
+    if(isodevices_setup_live()) {
+        int n=setup_native_host_input(e,cap);
+        if(n<0){errno=-n;return -1;}return n;
+    }
+#endif
     if(!first_turn)return 0;
     input_reads++;
     int n=setup_native_host_input(e,cap); /* production grant, no queued event */
@@ -111,14 +128,27 @@ int disk_read_raw(unsigned disk,uint64_t lba,uint32_t count,void *buf)
     return 0;
 }
 const struct disk_error_info *disk_last_error(void){return &raw_error_info;}
+static unsigned native_disk_slot;
 int disk_enumerate(struct disk_list *v){
-    memset(v,0,sizeof(*v));v->count=4;struct disk_entry *d=&v->disk[0];d->present=d->installable=1;
+    memset(v,0,sizeof(*v));v->count=DISK_SLOTS;struct disk_entry *d=&v->disk[native_disk_slot];d->disk=native_disk_slot;d->present=d->installable=1;
     strcpy(d->id.model,"Generic disk");strcpy(d->id.serial,"SERIAL");d->id.sector_size=512;d->id.sectors=16*1024*1024;
     d->partitions=d->volumes=1;d->partition[0]=(struct disk_partition){.type=12,.start=2048,.count=8*1024*1024};
     d->volume[0]=(struct disk_volume){.letter='E',.fs=32,.readonly=true,.partition=1};return 0;
 }
 static void put(const char *name,const char *bytes,size_t n){char p[1024];snprintf(p,sizeof(p),ST_NATIVE_ROOT "/%s",name);FILE *f=fopen(p,"wb");assert(f);assert(fwrite(bytes,1,n,f)==n);assert(!fclose(f));}
 static void directory(const char *name){char p[1024];snprintf(p,sizeof(p),ST_NATIVE_ROOT "/%s",name);assert(!mkdir(p,0700));}
+void isodevices_native_files(const uint32_t *portrait)
+{
+    directory("system");directory("system/assets");directory("dev");
+    put("system/assets/ciuki-portrait.xrgb",(const char *)portrait,256*256*4);
+    put("dev/media","",0);
+}
+void isodevices_native_files_finish(void)
+{
+    assert(!unlink(ST_NATIVE_ROOT "/dev/media"));assert(!rmdir(ST_NATIVE_ROOT "/dev"));
+    assert(!unlink(ST_NATIVE_ROOT "/system/assets/ciuki-portrait.xrgb"));
+    assert(!rmdir(ST_NATIVE_ROOT "/system/assets"));assert(!rmdir(ST_NATIVE_ROOT "/system"));
+}
 void native_tests(const uint32_t *portrait)
 {
     directory("system");directory("system/assets");directory("SYSTEM");directory("dev");directory("mnt");directory("mnt/d");directory("mnt/d/LICENSES");directory("mnt/e");directory("mnt/e/SYSTEM");directory("mnt/f");
@@ -236,6 +266,11 @@ void native_tests(const uint32_t *portrait)
     assert(!h.read_file(NULL,"E:\\SYSTEM\\SETUP.STATE",data,sizeof(data),&n)&&n==strlen(state)&&!memcmp(data,state,n));
     struct st_size s[SETUP_COMP_COUNT];assert(!h.catalogue(NULL,s));assert(s[0].bytes==4097&&s[0].alloc_bytes==8192&&s[1].bytes==1024&&s[7].bytes==8180);
     struct st_disk d[4];assert(h.disks(NULL,d,4)==1&&d[0].install==ST_INSTALL_DONE&&strlen(d[0].release)==64);
+    assert(h.dest_letter(NULL,0)=='E' && !h.dest_letter(NULL,15));
+    native_disk_slot=15;
+    assert(h.dest_letter(NULL,15)=='E' && !h.dest_letter(NULL,0));
+    assert(h.disks(NULL,d,4)==1 && d[0].slot==7 && d[0].unit==1);
+    native_disk_slot=0;
     directory("mnt/e/CiukiOS");directory("mnt/e/CiukiOS/System");directory("mnt/e/CiukiOS/System/Security");
     put("mnt/e/CiukiOS/System/SETUP.STATE",state,strlen(state));
     put("mnt/e/CiukiOS/System/Security/probe","native",6);
@@ -288,18 +323,33 @@ void native_tests(const uint32_t *portrait)
     power_query_result=CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN;
     assert(h.power_query(NULL)==power_query_result);
     power_errno=0;power_query_result=0;st_native_close();
-    const char *invalid[]={"{}","{\"x\":01}","{\"x\":1,}","{\"x\":true garbage}","{\"x\":\"unterminated}","{\"path\":\"/bad\",\"component\":\"system\",\"size\":18446744073709551615}"};
+    const char *invalid[]={"{}","{\"x\":01}","{\"x\":1,}","{\"x\":true garbage}","{\"x\":\"unterminated}","{\"path\":\"/bad\",\"component\":\"system\",\"size\":18446744073709551615}",
+        "{\"path\":\"/bad\",\"component\":\"system\",\"size\":1,\"system_component\":1}",
+        "{\"path\":\"/bad\",\"component\":\"system\",\"size\":1,\"system_component\":\"true\"}",
+        "{\"path\":\"/bad\",\"component\":\"system\",\"size\":1,\"system_component\":true,\"system_component\":false}",
+        "{\"path\":\"/bad\",\"component\":\"\",\"size\":1,\"system_component\":true}",
+        "{\"path\":\"/bad\",\"size\":1,\"system_component\":true}",
+        "{\"path\":\"/bad\",\"component\":\"unknown\",\"size\":1,\"system_component\":false}"};
     for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){FILE *in=tmpfile();assert(in);fputs(invalid[i],in);rewind(in);assert(st_manifest_sizes(in,s)<0);fclose(in);}
-    /* Every component id config/cd-components.json lets scripts/build_cd.py
-     * emit must be classified (2026-12-14: radeon-firmware failed closed). */
+    /* Every emitted id uses its configuration property, in both layouts and
+     * either member order. A future mandatory id needs no mapper edit. */
     const char *ids=getenv("CIUKI_TEST_CD_COMPONENTS");assert(ids&&*ids);
     for(const char *c=ids;*c;){
-        const char *e=strchr(c,',');size_t k=e?(size_t)(e-c):strlen(c);char line[256];
-        assert(k&&k<64);
-        snprintf(line,sizeof(line),"{\"files\":[{\"path\":\"/a\",\"component\":\"system\",\"size\":1},{\"path\":\"/b\",\"component\":\"%.*s\",\"size\":1}]}",(int)k,c);
-        FILE *in=tmpfile();assert(in);fputs(line,in);rewind(in);
-        if(st_manifest_sizes(in,s)){fprintf(stderr,"manifest component not classified: %.*s\n",(int)k,c);assert(0);}
-        fclose(in);c+=k;if(*c==',')c++;
+        const char *e=strchr(c,',');size_t k=e?(size_t)(e-c):strlen(c);
+        const char *colon=memchr(c,':',k);assert(colon);int required=colon[1]=='t';
+        size_t n=(size_t)(colon-c);assert(n&&n<64);
+        for(unsigned layout=0;layout<2;layout++)for(unsigned order=0;order<2;order++){
+            char line[512],fields[160];
+            if(order)snprintf(fields,sizeof(fields),"\"component\":\"%.*s\",\"system_component\":%.*s",(int)n,c,(int)(k-n-1),colon+1);
+            else snprintf(fields,sizeof(fields),"\"system_component\":%.*s,\"component\":\"%.*s\"",(int)(k-n-1),colon+1,(int)n,c);
+            snprintf(line,sizeof(line),"{\"components\":{\"rows\":[{\"id\":\"test\",\"system_component\":true}]},\"boot_image\":{\"image_layout\":%u,\"files\":[{\"path\":\"/a\",\"component\":\"system\",\"size\":1},{\"path\":\"/b\",%s%s,\"size\":4097}]}}",layout,fields,layout ? ",\"physical_path\":\"/CiukiOS/System/b\"" : "");
+            FILE *in=tmpfile();assert(in);fputs(line,in);rewind(in);
+            if(st_manifest_sizes(in,s)){fprintf(stderr,"manifest component not classified: %.*s\n",(int)n,c);assert(0);}
+            assert(s[0].files==(unsigned)(required||!strncmp(c,"system:",7)?2:1));
+            if(required)assert(s[0].bytes==4098&&s[0].alloc_bytes==12288);
+            fclose(in);
+        }
+        c+=k;if(*c==',')c++;
     }
     puts("PASS production VFS adapter, USB provenance, streaming logs, manifest sizes, generic inventories");
 }

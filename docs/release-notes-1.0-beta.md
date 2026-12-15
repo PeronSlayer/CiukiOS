@@ -258,8 +258,9 @@ its logs. One action collects everything we need in one file.
 Open the [Report a problem page][report-destination] on ciukios.com and
 upload **CIUKILOG.ZIP** through its form, with a description of the problem.
 The file can be up to 32 MB; the page answers with a report code. You can
-use another computer with Internet access. CiukiOS never sends the file
-automatically.
+use another computer with Internet access. If the collection window's send
+box is checked and the computer is online, CiukiOS sends the file itself over
+verified HTTPS and shows the report code; the saved file is kept either way.
 
 What the file contains: the hardware report, the installed build, the logs of
 this boot, the previous one and the last one that did not end normally, the
@@ -276,8 +277,8 @@ names, program/executable/module and symbol names, and Start-menu/shortcut
 names, regardless of installation provenance. Personal accounts and directories
 in paths are removed. These diagnostic names stay only in the messages
 CiukiOS itself writes, in the form each message has; anything else in a log
-line is replaced. Nothing is sent automatically; the file stays where you
-saved it until you send it. Reading the system logs needs an administrator
+line is replaced. Nothing is sent at boot or queued for later, and nothing
+is sent with the send box cleared; the saved file stays where you saved it. Reading the system logs needs an administrator
 account; another account saves the other parts.
 
 When CiukiOS does not start:

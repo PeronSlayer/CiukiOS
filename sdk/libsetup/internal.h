@@ -38,6 +38,10 @@ struct st_platform {
     void (*sleep_ms)(void *, unsigned);
     int (*restart)(void *);
     int (*power_query)(void *);  /* call 73 QUERY bits or -errno */
+    /* Create without replacing an existing entry; alias is a source hint.
+     * Verification checks the kernel basis, uniqueness and alias identity. */
+    int (*create)(void *, char, const char *, bool, const char *alias);
+    int (*verify_alias)(void *, char, const char *);
 };
 void st_set_platform(const struct st_platform *); /* host injection; NULL native */
 const struct st_platform *st_native_platform(void);
