@@ -646,7 +646,7 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
     def test_round8_real_netsurf_fuzz_inputs_are_allowlisted(self):
         root = Path(__file__).resolve().parents[2]
         config = json.loads((root / release.PUBLIC_TEST_KEYS).read_text())
-        rows = config["compressed_fixtures"]
+        rows = [r for r in config["compressed_fixtures"] if "member" in r and r["member"].startswith("netsurf-all-3.11/")]
         path = root / "build/downloads/netsurf/netsurf-all-3.11.tar.gz"
         self.assertEqual(len(rows), 18)
         self.assertEqual(sum("/afl-bmp/" in r["member"] for r in rows), 4)

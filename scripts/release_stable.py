@@ -657,6 +657,16 @@ def fat_volume(image: Path) -> str | None:
     return str(image) + (f"@@{offset}" if offset else "")
 
 
+def repository_fixture_name(name: str) -> bool:
+    """Only ordinary test data may receive a repository decompression exception."""
+    lower = name.casefold()
+    suffixes = TAR_SUFFIXES + tuple(r[2] for r in COMPRESSED_FORMATS) + (
+        ".zip", ".lzma", ".7z", ".rar", ".cab", ".ar", ".arj", ".lzip", ".lz", ".z",
+        ".key", ".pem", ".asc", ".pgp", ".gpg", ".kbx", ".p12", ".pfx", ".der", ".ppk")
+    return (name.startswith("tests/") and not lower.endswith(suffixes)
+            and not KEY_NAME.fullmatch(PurePosixPath(name).name))
+
+
 class PayloadAudit:
     """Read live payloads, including nested FAT/ZIP/tar containers, fail closed.
 
@@ -674,7 +684,8 @@ class PayloadAudit:
 
     def __init__(self, root: Path, private_roots: list[str], free: set[str],
                  allowed_text: set[str] | frozenset[str] = frozenset(), *,
-                 public_test_keys: dict | None = None):
+                 public_test_keys: dict | None = None,
+                 repository_sources: set[str] | None = None):
         self.root = root
         self.free = free
         self.allowed_text = set(allowed_text)
@@ -685,6 +696,7 @@ class PayloadAudit:
         self.keyring_roots = release_signing.private_keyring_roots(root)
         self.public_test_keys = []
         self.compressed_fixtures = []
+        self.repository_sources = repository_sources
         self.allowlist_hits: list[dict] = []
         allowlist = root / PUBLIC_TEST_KEYS
         data = public_test_keys
@@ -714,14 +726,21 @@ class PayloadAudit:
             require(isinstance(fixtures, list), "invalid compressed-fixture allowlist")
             for row in fixtures:
                 require(isinstance(row, dict)
-                        and isinstance(row.get("archive_sha256"), str) and SHA256.fullmatch(row["archive_sha256"])
-                        and isinstance(row.get("member"), str)
-                        and safe_name(row["member"], source_member=True) == row["member"]
                         and isinstance(row.get("member_sha256"), str) and SHA256.fullmatch(row["member_sha256"])
                         and type(row.get("size")) is int and row["size"] > 0
-                        and isinstance(row.get("provenance"), str) and bool(row["provenance"].strip())
-                        and "repository_path" not in row,
+                        and isinstance(row.get("provenance"), str) and bool(row["provenance"].strip()),
                         "invalid compressed-fixture allowlist row")
+                if "repository_path" in row:
+                    require("archive_sha256" not in row and "member" not in row
+                            and isinstance(row["repository_path"], str)
+                            and safe_name(row["repository_path"], source_member=True) == row["repository_path"]
+                            and repository_fixture_name(row["repository_path"]),
+                            "invalid repository compressed-fixture allowlist row")
+                else:
+                    require(isinstance(row.get("archive_sha256"), str) and SHA256.fullmatch(row["archive_sha256"])
+                            and isinstance(row.get("member"), str)
+                            and safe_name(row["member"], source_member=True) == row["member"],
+                            "invalid upstream compressed-fixture allowlist row")
                 self.compressed_fixtures.append(row)
         for relative in set(PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(private_roots)):
             require(not Path(relative).is_absolute() and ".." not in Path(relative).parts,
@@ -730,6 +749,14 @@ class PayloadAudit:
             for path in folder.rglob("*") if folder.is_dir() else ():
                 if path.is_file() and not path.is_symlink() and path.stat().st_size >= 64:
                     self.private.setdefault(path.stat().st_size, []).append(path)
+
+    def tracked_fixture(self, name: str) -> bool:
+        # Release assembly supplies the selected tree at the built commit.
+        # Standalone host audits default to HEAD, never to untracked files.
+        if self.repository_sources is None:
+            self.repository_sources = {p.removeprefix("ciukios/")
+                                       for p in source_files(self.root, "HEAD", ["tests/"])}
+        return name in self.repository_sources
 
     def key_path(self, name: str) -> None:
         lower = "/" + name.casefold().strip("/") + "/"
@@ -844,14 +871,16 @@ class PayloadAudit:
                             self.member(source, child, scratch, depth + 1, scan, inner, sha)
                         handled = True
                 except (OSError, EOFError, lzma.LZMAError) as error:
-                    # Public upstream fuzz inputs may intentionally look like
-                    # broken gzip streams. Only the exact reviewed source member
-                    # in its original container may bypass this one refusal;
+                    # Reviewed public fixtures can resemble broken compressed
+                    # streams. Only an exact upstream container/member or tracked
+                    # repository test fixture may bypass this one refusal;
                     # all path, key and private-payload guards ran above.
                     row = next((r for r in self.compressed_fixtures
-                                if not scan and depth > 0 and r["member"] == name
-                                and r["archive_sha256"] == container_sha
-                                and r["member_sha256"] == sha and r["size"] == size), None)
+                                if not scan and r["member_sha256"] == sha and r["size"] == size
+                                and (("member" in r and depth > 0 and r["member"] == name
+                                      and r["archive_sha256"] == container_sha)
+                                     or ("repository_path" in r and r["repository_path"] == repository_path
+                                         and self.tracked_fixture(repository_path)))), None)
                     if row is None:
                         raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
                     self.allowlist_hits.append(dict(row, path=where + name))
@@ -1136,7 +1165,8 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
                         if "ciukios/" + PUBLIC_TEST_KEYS in selected
                         else {"schema_version": 1, "keys": []})
     audit = PayloadAudit(root, info["private_roots"], free, info["allowed_text"],
-                         public_test_keys=public_test_keys)
+                         public_test_keys=public_test_keys,
+                         repository_sources={n.removeprefix("ciukios/") for n in selected})
     audit.fat(info["image"], scratch, disk["payloads"])
     tree = scratch / "iso"
     command("xorriso", "-osirrox", "on", "-indev", str(info["iso"]), "-extract", "/", str(tree), root=root)

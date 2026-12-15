@@ -156,6 +156,103 @@
       "member_sha256": "ebc5676d43190a30498b708b74d83e3848cdb07334fb683f083a394276b72c4d",
       "size": 27,
       "provenance": "NetSurf 3.11 libnsbmp AFL corpus, public upstream ICO test input (pending lead disposition)."
+    },
+    {
+      "repository_path": "tests/host/win32/gdi32/frames/rop16-000.bin",
+      "member_sha256": "6d576ea99efd8f76450319b5c443056a8d9c5c868bab391cddbbf584a5cdfdff",
+      "size": 451,
+      "provenance": "CiukiOS GDI32 RGB565 ROP frame fixture; engine_test.c frames(), ROP 0; public test bytes, Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/libraries/3DfxGlideLib2.x.stub",
+      "member_sha256": "7caccb9160cb9aae3308db99c832bfd71b1d51e78a9c84ec2cafad55d9d148b8",
+      "size": 12946,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/libraries/3DfxGlideLib3.x.stub",
+      "member_sha256": "92ea9725e1028e96267f1dc2412cdade717339ba2c22143f183d9ba708e2a2b9",
+      "size": 3826,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/libraries/GLUTLibraryStub",
+      "member_sha256": "16241e0bb9347ece7f46ca2cec63928fae1cb22126c46b64818c6843067842a0",
+      "size": 4487,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/libraries/OpenGLLibraryStub",
+      "member_sha256": "0d10aeb81d265cd64e3af99f4a40e9d0bb8ce0157b96e3ecd4268a7812597964",
+      "size": 15233,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/libraries/OpenGLMemoryStub",
+      "member_sha256": "46e3702fd9eea7b12632e1da490ada6a70dcd7874dc3dcbc2b79079f7170b7ea",
+      "size": 1366,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/libraries/OpenGLUtilityStub",
+      "member_sha256": "356e48c8d53796acedc7a369b25743a00a6f529f8a00bef0ecd7a542c88dc549",
+      "size": 2289,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/resources/ShdLib CFM68K.rsrc",
+      "member_sha256": "05949fdb6e65c96ce78f84240727ba664f490f1a2f6467866e7219f7a2fa620a",
+      "size": 707,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/resources/ShdLib PPC.rsrc",
+      "member_sha256": "71eb698feb57d78739b28dc6246a3a2bfca963dcafbdd17787d6b0ad88dac96a",
+      "size": 684,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/resources/ShdLib XPlane.rsrc",
+      "member_sha256": "bdcc23ab3ff394eeb64e74cd84bfcf1cace141effb366c47e706e6f9d0232c00",
+      "size": 669,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/resources/ShdLib debug.rsrc",
+      "member_sha256": "46e20867b7d9510ab5ff00176dca79f0cba70d8438e065e5f8f146cba172e986",
+      "size": 658,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/resources/ShdLib optimized.rsrc",
+      "member_sha256": "25fec6ad359f4283b763b0050f0df5eac0eb1f9bf2a032bbf095d197ab2d163a",
+      "size": 652,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/resources/ShdLib.rsrc",
+      "member_sha256": "d02a3c19f00de89aa489f17849147c3187ee5c7b7ecf58172a3d306e21695aed",
+      "size": 1302,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
+    },
+    {
+      "archive_sha256": "e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3",
+      "member": "utah-glx-0.0-cvs-20010702/mesa/macos/resources/ShdLibIcon.rsrc",
+      "member_sha256": "ef895ada071102e10236b834478853612cce403e25db7820dc4b7a53d7cb4231",
+      "size": 3430,
+      "provenance": "Unmodified historical Mesa Mac library/resource member of Debian Utah-GLX 0.0-cvs-20010702 orig source tarball; third_party/utah-glx-historical/UPSTREAM.json; https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz; Lead-approved fx-isopkg Round 14 exception."
     }
   ]
 }

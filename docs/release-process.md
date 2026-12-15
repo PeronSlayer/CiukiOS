@@ -262,19 +262,52 @@ header checks documented below. Round 12 approves seven additional ICO members
 (18–27 bytes each) exposed by the bounded LZMA-alone decoder. Their rows are
 retained exactly as proposed, including the historical pending-disposition
 provenance wording; the Round 12 directive records their approval. The strict
-source-input audit expects 23 exception hits: these eighteen corpus members,
+source-input audit expects 37 exception hits: these eighteen corpus members,
+thirteen Utah-GLX members and one repository GDI32 frame approved in Round 14,
 three Dropbear public test keys and two repository TLS fixtures. For gzip,
 [RFC 1952 sections 2.3.1 and 2.3.1.2](https://www.rfc-editor.org/rfc/rfc1952)
 define the header, compression method and validation requirements. The decision
 is to preserve upstream sources unchanged and exempt only these exact source
 members from the decompression-failure refusal. Unlisted or modified malformed
 archives still fail. The exception never bypasses key, path or private-payload
-checks, never applies to installed files or standalone repository files, and
+checks, never applies to installed files, and
 never suppresses findings in decompressed content. Renaming a member, changing
 its size or bytes, or repacking its immediate container invalidates the match.
 Hits use the existing `public_test_key_hits` manifest field (the field now also
 records these non-key fixtures), including all pins, provenance and nested path.
 The built-revision allowlist rule applies to these rows too.
+
+Round 14 retains the strict concatenated-stream decoder and adds thirteen
+historical Mesa Mac library/resource members from the unchanged
+[Debian Utah-GLX 0.0-cvs-20010702 source tarball](https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702.orig.tar.gz).
+Each is pinned by immediate container SHA-256
+`e29dd047e6f3a150a59668a8e7568da141cc12894d51ac36af146117b027fee3`,
+full member path, size and member SHA-256. `third_party/utah-glx-historical/UPSTREAM.json`
+records the original acquisition and Debian source-control provenance.
+These binary source-distribution members are not valid compressed archives;
+the exact exceptions preserve the original upstream tarball.
+
+The same `compressed_fixtures` schema also accepts a repository row with
+`repository_path`, `member_sha256`, `size` and `provenance`, with neither
+`member` nor `archive_sha256`. The sole approved row is
+`tests/host/win32/gdi32/frames/rop16-000.bin`, 451 bytes, SHA-256
+`6d576ea99efd8f76450319b5c443056a8d9c5c868bab391cddbbf584a5cdfdff`.
+It is a public GDI32 RGB565 ROP frame, not a compressed stream. Repository
+exceptions require a tracked path under `tests/`, disallow archive and key-like
+extensions/names, and apply only to decompression failure after all existing
+key/path/private-payload guards. The tracked membership comes from the built
+revision's selected source tree (HEAD for standalone host audits). It applies
+to the direct repository input or its direct member in the verified CiukiOS
+source tree, never to an arbitrary or nested archive's copied path. Changed
+bytes, size, path or absent tracked membership invalidate the exception.
+
+[Python's LZMA documentation](https://docs.python.org/3/library/lzma.html)
+describes concatenated-stream handling; these exact data exceptions do not
+restore either Round 13 acceptance branch. Corresponding-source inclusion
+continues to follow [GPLv2 section 3](https://raw.githubusercontent.com/torvalds/linux/v6.12/LICENSES/preferred/GPL-2.0)
+and [GPLv3 section 1](https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING3),
+including build scripts and inputs. Signature behavior remains governed by
+[GnuPG's detached-signature and verification commands](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html).
 
 The pinned [Dropbear 2026.94 upstream release](https://matt.ucc.asn.au/dropbear/releases/)
 (`DROPBEAR.TBZ`, archive SHA-256
