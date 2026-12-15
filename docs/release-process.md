@@ -130,15 +130,17 @@ As with Python paths, macro-generated include names need explicit scanner
 coverage when introduced; this is a conservative static check.
 
 A directory assigned to a variable is only an audit anchor. Its uses,
-`glob` and `rglob` supply tracked members, including files at the top level of
-a recursive glob. A helper consuming a directory retains all its possible
+`glob` and `rglob` supply tracked members, including repository-root patterns
+and files at the top level of a recursive glob. Positional patterns and
+`pattern=` keywords use the same evaluation. A helper consuming a directory retains all its possible
 members. Literal reads require exact filenames, including any `*`, `?` or
 square brackets; only explicit glob helpers interpret filename patterns,
 consistent with [Python's Path.open and Path.glob](https://docs.python.org/3.11/library/pathlib.html#pathlib.Path.open).
 Unknown computed path fragments retain a separate internal marker and
 conservatively enumerate matching tracked files, escaping literal fragments.
 This approximation cannot establish which computed filename a recipe will use.
-Finite tuple rows and repeated loop variables retain their correlations.
+Finite tuple rows and repeated loop variables retain their correlations,
+including rows containing Path expressions rather than only string literals.
 Loop-target bindings enter the same reaching-definition analysis as body
 assignments. Each iteration resets its targets; subsequent assignments can
 replace their bindings or add alternatives before a consumer.
@@ -153,15 +155,23 @@ import module`, relative imports and literal `sys.path` additions, consistent
 with the [Python import statement](https://docs.python.org/3.11/reference/simple_stmts.html#import).
 
 The audit rejects each unresolved alternative in source reads and helper
-arguments that it can derive. Positional and keyword list, tuple and set
-arguments use the same recursive path extraction. Explicit `open`, `read_bytes`
-and `read_text` paths are checked relative to the repository; helper arguments and glob
-patterns are checked under `tests/`, `assets/` and `third_party/`. Known
+arguments with repository path provenance. Positional and keyword containers
+use the same recursive path extraction through aliases, nested elements and
+branch assignments. Unsupported path transformations and empty or unknown
+explicit-read bindings produce expression findings instead of disappearing
+from the check. Ordinary helper data and decoded file contents do not become
+paths merely because they are passed to a function. Explicit `open`, `read_bytes`
+and `read_text` paths, helper arguments with path provenance and glob patterns
+are checked relative to the repository. Bare helper strings also retain the
+checks under `tests/`, `assets/` and `third_party/`. Known
 in-recipe generated outputs, output-only open modes, absolute host paths,
 private/data-only roots, repository Git metadata and `build/` outputs are
 outside that source-read check. Archive member names and diagnostic messages are not filesystem inputs.
 One existing alternative cannot excuse another missing input. Packaging a
 whole directory also cannot excuse a missing literal file that a recipe reads.
+An unresolved expression may describe generated data or a host-only input
+whose provenance the static analysis cannot prove. It remains a finding until
+the construction is modeled and covered by fixtures.
 
 This audit does not interpret arbitrary Python, resolve unknown external
 search paths or establish that every generator is reachable. New
