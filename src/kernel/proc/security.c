@@ -29,6 +29,7 @@ struct security_session {
     struct ciuki_credential credential;
     struct ciuki_security_profile profile;
     uint32_t state, refs;
+    uint64_t created_ms; /* internal console-session timing, never a credential */
     bool bootstrap, initial_activation, constructing;
     uint32_t generation;
     struct ciuki_security_console console;
@@ -489,6 +490,13 @@ static struct security_session *console_session_record(void)
         if (security_sessions[i].state == CIUKI_SECURITY_SESSION_ACTIVE) return &security_sessions[i];
     return 0;
 }
+bool security_console_created(uint64_t *ms)
+{
+    struct security_session *s = console_session_record();
+    if (!s) return false;
+    *ms = s->created_ms;
+    return true;
+}
 static void console_session_active(uint32_t *id, uint32_t *uid)
 {
     struct security_session *s = console_session_record();
@@ -864,6 +872,7 @@ static int session_reserve(const struct ciuki_credential *c,
     slot->console.session_generation = 1;
     slot->console.authentication_required = 0;
     slot->initial_activation = true;
+    slot->created_ms = g_ticks;
     slot->state = CIUKI_SECURITY_SESSION_ACTIVE;
     *id = session_high_water;
     return 0;

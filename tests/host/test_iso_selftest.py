@@ -111,6 +111,20 @@ class Definitions(unittest.TestCase):
         self.assertLess(names.index('usb-ready'), names.index('installed-welcome'))
         self.assertIn('prepare-fixture', names)
 
+    def test_selftest_types_installed_secret_before_waiting_for_report(self):
+        steps = iso.steps(case('selftest'))
+        names = [s['name'] for s in steps]
+        self.assertLess(names.index('st-begin'), names.index('installed-welcome'))
+        self.assertLess(names.index('installed-display'), names.index('st-end'))
+        self.assertLess(names.index('st-end'), names.index('st-log'))
+        normal = {s['name']: s for s in iso.steps(case('normal'))}
+        for s in steps:
+            if s['name'].startswith('installed-'):
+                self.assertEqual(s, normal[s['name']])
+        typed = next(s for s in steps if s['name'] == 'installed-typed')
+        self.assertEqual(typed['actions'][-2:], [{'secret': 'user'}, {'keys': 'ret'}])
+        self.assertEqual(sum(a.get('secret') == 'user' for s in steps for a in s.get('actions', [])), 1)
+
     def test_unsafe_definitions_refused(self):
         for change in ({'selector': 'f0:boot'}, {'steps': []}, {'fixtures': []}, {'patches': []},
                        {'profile': 'qemu-desktop-2002'}, {'iso': 'other.iso'}, {'_iso_phase': 'other'},
@@ -366,6 +380,13 @@ class EvidenceTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(dir=base); self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
         self.serial = self.directory / 'serial.log'
+
+    def test_logon_wait_and_failure_reason_survive_production_privacy_filter(self):
+        data = (b'PASS desktop.start ms=135000 pid=77 frames=40 logon_ms=120000 wait_ms=10000 '
+                b'deaths=0 restarts=0 session=1 session_ms=5000\n'
+                b'FAIL desktop.start ms=600000 pid=0 frames=1 logon_ms=600000 wait_ms=0 '
+                b'deaths=0 restarts=0 session=0 session_ms=0 reason=no_logon\n')
+        self.assertEqual(iso.filtered_selftest(ROOT, self.directory, data), data)
 
     def test_installed_partition_is_read_from_overlay_mbr(self):
         mbr = bytearray(512); mbr[510:] = b'\x55\xaa'

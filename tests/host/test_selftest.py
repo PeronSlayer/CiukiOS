@@ -71,6 +71,10 @@ class SelftestTests(unittest.TestCase):
     def test_model_sequencing_bounds_and_framing(self):
         self.assertIn('selftest model: 17 records, 0 failures', self.model_out)
 
+    def test_desktop_start_has_separate_logon_and_startup_clocks(self):
+        self.assertIn('fx-isoselftest3: bounded logon wait, exact session deadline, frames and display ownership',
+                      self.checks_out)
+
     def test_check_table_skips_cleanly_and_passes_the_t23_profile(self):
         # sec-user-06: security.kdf passes on any CPU; registry_backup and lock_latency need the desktop.
         # fx-selftest2: the six basics skip on the bare machine and pass on the T23 profile.
@@ -111,7 +115,7 @@ class SelftestTests(unittest.TestCase):
         self.assertEqual(report.compare(log, report.load(self.dir / 'bare-serial.txt')), [])
         status, text = self.cli(self.dir / 'BARE.LOG')
         self.assertEqual(status, 1)
-        self.assertIn('FAIL desktop.start (89800 ms): ', text)
+        self.assertIn('FAIL desktop.start (600000 ms): ', text)
 
     def test_trial_report_names_every_basic(self):
         # fx-selftest2: the whole table in the state of the T23 trial (image
@@ -260,7 +264,7 @@ class SelftestTests(unittest.TestCase):
         self.assertEqual(phase_max, 40)
         for phase in ('selftest_phase1', 'selftest_phase2'):
             self.assertLessEqual(sum(row[0] == phase for row in rows), phase_max)
-        self.assertLessEqual(sum(row[2] for row in rows), 720000)  # fx-selftest2: worst case twelve minutes
+        self.assertLessEqual(sum(row[2] for row in rows), 1320000)  # includes the bounded logon wait
         design = (ROOT / 'docs/design/self-test.md').read_text()
         for phase, check_id, limit in rows:
             self.assertRegex(design, rf'\| `{re.escape(check_id)}` \| {limit // 1000} s \|')
