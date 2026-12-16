@@ -113,6 +113,10 @@ static int b_security(void *ctx, struct ciuki_security_args *a, const void *in, 
     int e = proc_syscall(&tf);
     if (!e) {
         CHECK(!ua_read(p->memory, &c, U_ARGS, 64));
+        if (a->operation == CIUKI_SECURITY_SESSION_CREATE) {
+            uint64_t created;
+            CHECK(security_console_created(&created) && created == g_ticks);
+        }
         a->result = c.result; a->state = c.state;
         if (out) CHECK(!ua_read(p->memory, out, U_OUT, out_bytes));
     }

@@ -811,6 +811,13 @@ EAGAIN for refresh. Return EACCES/EPERM for denied operations, EBUSY for active
 accounts/transactions, EINVAL for malformed fields, ENOSPC for bounds, EIO for
 storage corruption, and ENOMEM for allocation failure. No new panic path.
 
+Self-test timing (fx-isoselftest3): choosing T preserves this authentication
+and launch sequence. The self-test observes the console session's kernel
+creation time through an internal read-only accessor, excluding up to ten
+minutes of pre-session logon wait from its 90 s desktop startup budget. A late
+or absent logon fails `desktop.start` as `no_logon`; it never enables a default
+session or changes automatic-logon policy. See [self-test timing](self-test.md#installed-systems-with-a-password-fx-isoselftest3).
+
 On successful authentication ACCOUNT reports the correlated result to LOGON,
 which calls SESSION_CREATE, SESSION_LAUNCH (w32srv, then desktop) and LAUNCH_POLL
 through the kernel half. Both ready handshakes must succeed before user input/

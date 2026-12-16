@@ -116,14 +116,19 @@ def step(name, wait=None, actions=(), **kw):
             **({'wait': wait} if wait else {}), **({'actions': list(actions)} if actions else {}), **kw}
 
 
-def desktop_steps(case):
-    safe = phase(case) == 'safe'
-    out = acc.boot_template('installed', 'roundtrip', safe=safe, settle=3,
-                            logon=(install.USER, ''))
+def installed_logon(out):
+    """Use the installed account and the runner's redacted secret action."""
     typed = next(s for s in out if s['name'] == 'installed-typed')
     typed['actions'].insert(-1, {'secret': 'user'})
     auth = next(s for s in out if s['name'] == 'installed-auth')
     auth['wait'] = auth['wait'].replace(r'(?P<installed_uid>\d+)', r'(?P<installed_uid>1000)')
+    return out
+
+
+def desktop_steps(case):
+    safe = phase(case) == 'safe'
+    out = installed_logon(acc.boot_template('installed', 'roundtrip', safe=safe, settle=3,
+                                          logon=(install.USER, '')))
     # Mounts are announced during startup, before the Welcome screen.
     out.insert(2, step('usb-ready', USB, settle=2))
     out += [step('terminal', actions=[install.keys('meta_l+r'), {'text': '/Programs/terminal'}, install.keys('ret')], settle=2),
@@ -142,7 +147,10 @@ def steps(case):
     if installing(case):
         return install.steps(install_case(case))
     if p == 'selftest':
-        return st.boot_steps('st', 'roundtrip', case['timeout'])
+        out = st.boot_steps('st', 'roundtrip', case['timeout'])
+        logon = installed_logon(acc.logon_steps('installed', 'roundtrip', install.USER, '', settle=3))
+        end = next(i for i, s in enumerate(out) if s['name'] == 'st-end')
+        return out[:end] + logon + out[end:]
     if p.startswith('rescue'):
         out = [step('loader', '^SELECT_READY$', [install.keys('n')]),
                step('welcome', install.SETUP + 'page=welcome$', [install.keys(['shift+tab', 'ret'])], settle=1),

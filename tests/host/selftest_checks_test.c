@@ -57,6 +57,7 @@ struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
 struct audio_state audio;
 static bool t23, desktop_running, no_3d;
+static uint64_t desktop_at, frames_at, display_at, session_observed_at;
 
 /* ---- report sinks (as probes/selftest.c, without the disk) -------------- */
 static char log_text[65536], serial_out[131072];
@@ -440,7 +441,7 @@ static uint16_t lease_mode_seen;
 void display_selftest_info(struct display_selftest_info *out)
 {
     if (frame_pending) frame_pending = false;  /* the desktop repaints on the next look */
-    *out = (struct display_selftest_info){ .desktop_frames = desktop_running ? 40 : 0, .last_provider = 2,
+    *out = (struct display_selftest_info){ .desktop_frames = desktop_running && g_ticks >= frames_at ? 40 : 0, .last_provider = 2,
         .mode_failures = mode_failures, .failed_mode = mode_failures ? lease_mode_seen : 0,
         .failed_error = mode_failures ? -5 : 0, .failed_stage = mode_failures ? "framebuffer-begin" : 0 };
 }
@@ -581,7 +582,7 @@ void kheap_snapshot(struct kheap_ledger *out) { *out = (struct kheap_ledger){ .p
 uint32_t pmm_free_count(void) { return 32000; }
 uint32_t pmm_total_usable(void) { return 65000; }
 uint32_t pmm_refusals(void) { return 0; }
-uint32_t supervisor_desktop_pid(void) { return desktop_running ? 77 : 0; }
+uint32_t supervisor_desktop_pid(void) { return desktop_running && g_ticks >= desktop_at ? 77 : 0; }
 /* fx-selftest2: the scheduler's cumulative window counters and the boot-log
  * writer. Per mille figures are exact per tick; switches and log bytes step
  * once every 10 s, so a 10,000 ms window sees exactly one step. */
@@ -600,7 +601,13 @@ void bootlog_snapshot(struct bootlog_stats *out)
 /* The logon session's desktop owns the display some time after the trusted
  * logon screen's first frames (acc-selftest 2026-10-29: about 30 s on QEMU). */
 static uint64_t session_at;
-uint32_t grants_display_pid(void) { return desktop_running && g_ticks >= session_at ? 78 : 0; }
+bool security_console_created(uint64_t *ms)
+{
+    if (!t23 || g_ticks < session_at || g_ticks < session_observed_at) return false;
+    *ms = session_at;
+    return true;
+}
+uint32_t grants_display_pid(void) { return desktop_running && g_ticks >= session_at && g_ticks >= display_at ? 78 : 0; }
 uint32_t supervisor_desktop_deaths(void) { return 0; }
 uint32_t supervisor_desktop_restarts(void) { return 0; }
 
@@ -694,6 +701,8 @@ const struct usb_host *usb_get(unsigned i) { return t23 && i < 3 ? &hosts[i] : 0
 static void machine(bool profile)
 {
     t23 = profile; desktop_running = false;
+    desktop_at = frames_at = display_at = session_observed_at = 0;
+    session_at = UINT64_MAX;
     g_ticks = 5000; seq = 0; log_text[0] = serial_out[0] = 0; details_used = 0; details[0] = 0;
     memset(&g_boot, 0, sizeof(g_boot)); memset(&audio, 0, sizeof(audio)); memset(&fb, 0, sizeof(fb));
     memset(&fake_storage, 0, sizeof(fake_storage)); memset(&vbe_state, 0, sizeof(vbe_state));
@@ -791,7 +800,7 @@ static void run(bool profile, bool unscheduled_3d, const char *folder)
                 fprintf(stderr, "%s: %s %s (expected %s)\n", c->id, selftest_status_text(r->status), r->figures, expected);
             CHECK(!strcmp(selftest_status_text(r->status), expected));
             if (r->status == SELFTEST_SKIP) CHECK(selftest_has_token(r->figures, "reason"));
-            if (!strcmp(c->id, "desktop.start")) CHECK(strstr(r->figures, profile ? " session=1 session_ms=25" : " session=0 "));
+            if (!strcmp(c->id, "desktop.start")) CHECK(strstr(r->figures, profile ? "logon_ms=25000" : "reason=no_logon"));
         }
     CHECK(took <= limit_total);
     printf("%s: %u passed, %u failed, %u skipped in %llu ms (bounds %u ms), %u records\n",
@@ -804,9 +813,9 @@ static void run(bool profile, bool unscheduled_3d, const char *folder)
         return;
     }
     if (profile) {
-        /* fx-selftest2: twelve minutes in the worst case (713 s of bounds), about
-         * two on the expected path. */
-        CHECK(took < 120000 && limit_total <= 720000);
+        /* fx-isoselftest3: the wall bound includes ten minutes for logon;
+         * automatic logon still completes in the original expected time. */
+        CHECK(took < 120000 && limit_total <= 1320000);
         CHECK(fsprog_runs == 1 && fullscreen_entries == 2 && !vm_live_flag && !overlay_exists && !fs_active);
         CHECK(strstr(log_text, "PASS dos.return ") && strstr(log_text, " overlay_left=0"));
         CHECK(strstr(log_text, "PASS display.fs_640x480x8 ") && strstr(log_text, " provider=firmware"));
@@ -912,6 +921,51 @@ static struct selftest_result one(const char *id)
     if (r.ms > c->limit_ms) fprintf(stderr, "%s overran: %u > %u\n", id, r.ms, c->limit_ms);
     CHECK(r.ms <= c->limit_ms && !selftest_has_token(r.figures, "deadline_exceeded"));
     return r;
+}
+static void test_logon_timing(void)
+{
+    /* Real check and model, independent session creation, desktop launch,
+     * frame and activation clocks; no credentials or logon bypass. */
+    static const struct {
+        uint64_t logon, desktop, frames, display, observed;
+        const char *reason;
+        uint32_t elapsed, logon_ms;
+    } cases[] = {
+        { 0, 0, 0, 0, 0, 0, 0, 0 },                      /* autologon already done */
+        { 25000, 25000, 25000, 25000, 0, 0, 25000, 25000 },
+        { 120000, 125000, 130000, 135000, 0, 0, 135000, 120000 },
+        { 600000, 601000, 601000, 601000, 0, 0, 601000, 600000 },
+        { 600010, 600010, 600010, 600010, 0, "no_logon", 600000, 600000 },
+        { UINT64_MAX, 0, 0, 0, 0, "no_logon", 600000, 600000 },
+        { 120000, UINT64_MAX, 120000, 120000, 0, "no_desktop", 209800, 120000 },
+        { 120000, 120000, UINT64_MAX, 120000, 0, "no_frame", 209800, 120000 },
+        { 120000, 120000, 120000, UINT64_MAX, 0, "no_session", 209800, 120000 },
+        /* Observing a session late must not restart its startup deadline. */
+        { 100000, 200000, 200000, 200000, 150000, "no_desktop", 189800, 100000 },
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        desktop_machine();
+        uint64_t start = g_ticks;
+        session_at = cases[i].logon == UINT64_MAX ? UINT64_MAX : start + cases[i].logon;
+        desktop_at = cases[i].desktop == UINT64_MAX ? UINT64_MAX : start + cases[i].desktop;
+        frames_at = cases[i].frames == UINT64_MAX ? UINT64_MAX : start + cases[i].frames;
+        display_at = cases[i].display == UINT64_MAX ? UINT64_MAX : start + cases[i].display;
+        session_observed_at = start + cases[i].observed;
+        struct selftest_result r = one("desktop.start");
+        CHECK(r.status == (cases[i].reason ? SELFTEST_FAIL : SELFTEST_PASS));
+        if (cases[i].reason) {
+            char token[64]; snprintf(token, sizeof(token), "reason=%s", cases[i].reason);
+            CHECK(strstr(r.figures, token));
+        } else CHECK(!selftest_has_token(r.figures, "reason"));
+        char token[64]; snprintf(token, sizeof(token), "logon_ms=%u", cases[i].logon_ms);
+        CHECK(strstr(r.figures, token));
+        CHECK(r.ms == cases[i].elapsed);
+    }
+    /* A session created before the check cannot acquire a fresh 90 s. */
+    desktop_machine(); session_at = 0; g_ticks = 100000;
+    struct selftest_result old = one("desktop.start");
+    CHECK(old.status == SELFTEST_FAIL && old.ms == 0);
+    puts("fx-isoselftest3: bounded logon wait, exact session deadline, frames and display ownership");
 }
 static void expect(const char *id, const struct selftest_result *r, enum selftest_status status, const char *reason)
 {
@@ -1232,6 +1286,7 @@ static void test_report3d_entry(void)
 }
 int main(int argc, char **argv)
 {
+    test_logon_timing();
     test_kdf_timing();
     test_dos_mode();
     test_nic_ids();

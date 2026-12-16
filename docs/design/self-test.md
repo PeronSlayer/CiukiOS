@@ -87,14 +87,46 @@ flag bit 23 is set) and:
   `CiukiOS self-test` naming `C:\SYSTEM\LOGS\SELFTEST.LOG` (information icon when nothing failed,
   warning otherwise).
 
+### Installed systems with a password (fx-isoselftest3)
+
+The tester logs on through the ordinary trusted Welcome screen. Waiting for that
+logon is separate from desktop startup: allow 600 s from the start of
+`desktop.start` for LOGON to create the console session, then 90 s from the
+kernel's session-creation timestamp for the desktop frame and display ownership.
+Ten minutes lets a tester reach the keyboard and enter credentials, while a
+forgotten logon still ends with a useful report. This is a CiukiOS diagnostic
+policy, not a Windows logon timeout. A session created at the 600 s boundary is
+accepted; one created later, or none, fails with `reason=no_logon`. A session
+already created before the check uses no logon allowance and keeps its original
+startup deadline. A trusted-screen frame alone cannot pass the check.
+
+`ms` remains wall time, `logon_ms` is the part before session creation (capped
+at 600000 on `no_logon`), `wait_ms` measures the observed desktop wait after
+logon, and `session_ms` measures the subsequent wait for display ownership.
+The total check bound is 690 s, including the 90 s startup budget; the model and
+stall watchdog enforce that wall bound. Automatic logon follows the same path
+without input or any extra delay. Neither self-test entry nor a timeout creates
+credentials, changes automatic-logon eligibility or skips authentication.
+
+Research: the Windows 98 Resource Kit chapter 18, **Logging on to Windows 98**
+(`wrkc18_2.htm`, read-only extraction), describes the user/password prompt and
+Family Logon's account list. Chapter 7, **How User Profiles Work**
+(`wrkc07_3.htm`), associates profile selection with logon; its default-profile
+cancellation is superseded by CiukiOS's security contract. Microsoft's
+[Initializing Winlogon](https://learn.microsoft.com/en-us/windows/win32/secauthn/initializing-winlogon)
+distinguishes the trusted authentication desktop from the application desktop
+created after successful logon. CiukiOS keeps its existing LOGON-only
+SESSION_CREATE authority ([security contract](user-security-contract.md)); only
+read-only kernel timing is added. No Windows NT DOS/NTVDM behavior is involved.
+
 ## 3. Checks
 
 Each check has a bound and returns PASS, FAIL or SKIP with its figures. The model fails a check
 that returns after its bound (`deadline_exceeded=1 limit_ms=<bound>`, measured figures kept).
 Every check skips with a reason when its device or subsystem is absent, so the same image runs on
 every supported machine. The table is `selftest_phase1` and `selftest_phase2` in
-`selftest_checks.c`; the bounds add up to 719 s in the worst case (fx-selftest2 added 114 s, fx-gap61 `dos.mode` 5 s
-and `network.adapters` 1 s; twelve minutes is the documented ceiling), while the host T23 profile completes in about 53 s of
+`selftest_checks.c`; the bounds add up to 1319 s in the worst case (fx-selftest2 added 114 s, fx-gap61 `dos.mode` 5 s
+and `network.adapters` 1 s; twenty-two minutes including the optional ten-minute logon wait is the documented ceiling), while the host T23 profile completes in about 53 s of
 check time plus the real desktop, 3D and DOS start-up times.
 
 | Check | Bound | What it observes | PASS / SKIP |
@@ -104,7 +136,7 @@ check time plus the real desktop, 3D and DOS start-up times.
 | `display.info` | 2 s | mode, geometry, VBE version, VRAM, mode count, EDID panel size (first detailed timing), bound driver and PCI id; Details: OEM strings and the loader's mode list | SKIP no framebuffer |
 | `display.mode_640x480x8` | 12 s | BIOS VBE 4F02 set of the listed 640x480x8 linear mode (Warcraft II's resolution) through the H page transaction, 300 ms on the panel, restore of the desktop mode | PASS set, geometry and exact restore; SKIP not listed / is the desktop mode |
 | `display.mode_640x480x32` | 12 s | the same for 640x480x32 | as above |
-| `desktop.start` | 90 s | desktop process and its first full frame of the current mode generation; then, within the same bound, the logon session's desktop owning the display (`session`, `session_ms`: the trusted logon screen draws first, autologon follows on a first boot) | FAIL without a desktop (then the full-screen summary) |
+| `desktop.start` | 690 s | up to 600 s for console session creation (`logon_ms`), then 90 s from its creation for the desktop process, first full frame of the current mode generation and display ownership (`wait_ms`, `session`, `session_ms`) | FAIL `no_logon` after the logon bound; otherwise `no_desktop`, `no_frame` or `no_session` (then the full-screen summary) |
 | `power.apm` | 25 s | APM discovery result: state, connected, version, flags, capabilities, units, last BIOS function and error, the last firmware-VM fault | PASS connected; SKIP no APM BIOS or ACPI owner |
 | `power.acpi_s5` | 10 s | RSDP, the parsed `\_S5` soft-off data (PM1a/b control ports, SLP_TYPa/b, SMI command, ACPI enable, SCI, FADT flags), qualification state, AC/battery; read only, never enters S5 | PASS PM1a control known; SKIP no ACPI or policy |
 | `power.thinkpad_ec` | 3 s | SMBIOS verdict, vendor, product, BIOS, EC poll interval, master volume in the EC | SKIP not a ThinkPad |
@@ -255,6 +287,9 @@ check, SKIP without reason, log/serial differences) or unreadable.
   overlay rule; fx-selftest2: the whole table in the state of the T23 trial of image 74f361b1
   (each basic FAILs with the trial's reason; `TRIAL.LOG` feeds the parser) and every basic's
   thresholds at their edges and skip reasons;
+- fx-isoselftest3: automatic logon, delayed logon within, at and beyond the
+  ten-minute limit, no logon, delayed session observation, an expired existing
+  session deadline, and independent desktop, frame and display-owner failures;
 - `tests/host/desktop/test_accel.py` `test_selftest_frames`: the desktop's display scripts through
   the production compositor (engine and software moves, no window, a frame that never comes);
 - `tests/host/test_display_driver_model.py` `test_savage_accellost`: `fbdev_selftest`'s counters and

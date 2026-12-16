@@ -150,6 +150,12 @@ titles are under Programs > Games, with the shortcuts labelled
 "Games edition". Inclusion of a title is not a compatibility guarantee:
 please report how each one behaves on your hardware.
 
+## Run the self-test
+
+Press **T** at the loader menu to run the self-test and save its report in
+`C:\SYSTEM\LOGS\SELFTEST.LOG`. Log on when the logon screen appears; the
+self-test continues on the desktop.
+
 ## Collect logs
 
 When something goes wrong, collect the logs before you restart if you can.
