@@ -19,6 +19,15 @@ static void rn_free(struct rename_images *p) {
     fs_page_free(p->page[0]); fs_page_free(p->page[1]);
     memset(p,0,sizeof(*p));
 }
+/* Move, never allocate, the committed plan into the mounted read view.
+ * This must also work after cancellation, when recovery I/O is forbidden. */
+static void rn_overlay(struct fat_volume *v,struct rename_images *p,uint32_t header_sector) {
+    v->defrag_redo=p->page[0]; v->defrag_redo_more=p->page[1];
+    v->defrag_redo_count=p->count; v->defrag_log_sector=header_sector;
+    for (unsigned i=0;i<p->count;i++) v->defrag_redo_sector[i]=p->sector[i];
+    p->page[0]=p->page[1]=0;
+    if (v->prepare_cache) memset(v->prepare_cache->count,0,sizeof(v->prepare_cache->count));
+}
 static int rn_slot(struct fat_volume *v,struct rename_images *p,uint32_t dir,uint32_t index,
                    const uint8_t *entry) {
     uint32_t sector; int e=dir_sector(v,dir,index,&sector); if (e) return e;
@@ -87,7 +96,8 @@ static int rn_log(struct fat_volume *v,struct fat_entry *log) {
     return e;
 }
 static int rn_commit(struct fat_volume *v,struct rename_images *p,struct fat_entry *log,
-                     const struct fat_entry *file,const struct fat_entry *replacement,const struct fat_entry *dest) {
+                     const struct fat_entry *file,const struct fat_entry *replacement,const struct fat_entry *dest,
+                     uint32_t *header_sector) {
     uint8_t h[512]={0}; int e;
     memcpy(h,"CFRLOG1",8); fs_wr32(h+8,1); fs_wr32(h+12,v->volume_serial);
     fs_wr32(h+16,v->clusters); fs_wr32(h+20,v->fat_sectors); fs_wr32(h+24,p->count); fs_wr32(h+28,v->type);
@@ -108,14 +118,17 @@ static int rn_commit(struct fat_volume *v,struct rename_images *p,struct fat_ent
     }
     if ((e=barrier(v))) return e;
     fs_wr32(h+508,df_crc(h,508)); uint32_t sector;
-    if ((e=df_sector(v,log,0,&sector)) || (e=writesec(v,sector,h))) return e;
+    if ((e=df_sector(v,log,0,&sector))) return e;
+    *header_sector=sector;
+    if ((e=writesec(v,sector,h))) return e;
     return barrier(v);
 }
 static int rename_publish(struct fat_volume *v,struct fat_entry *file,struct fat_entry *replacement,
                           struct fat_entry *dest,const uint16_t *u,unsigned n,const uint8_t alias[11]) {
     bool strict=v->transaction && v->transaction->strict_durability;
     bool lazy=v->write_behind;
-    struct rename_images plan={0}; struct fat_entry *log=0; bool journal_started=false; int e=barrier(v);
+    struct rename_images plan={0}; struct fat_entry *log=0;
+    bool journal_started=false,committed=false; uint32_t header_sector=0; int e=barrier(v);
     if (e) goto out;
 again:
     if ((e=slots(v,dest->parent,dest->lfn_count+1,&dest->lfn_index))) goto out;
@@ -139,13 +152,17 @@ again:
     }
     /* No chunk boundary may expose an intermediate namespace to readers. */
     if (v->transaction && (plan.count>FAT_TX_SECTORS || plan.count>2*v->cache->dirty_budget/512u)) { e=-FS_ENOSPC; goto out; }
-    if (log && plan.count>1) { journal_started=true; if ((e=rn_commit(v,&plan,log,file,replacement,dest))) goto out; }
-    if ((e=publication_stage(v,FAT_P_RENAME))) goto out;
+    if (log && plan.count>1) {
+        journal_started=true;
+        if ((e=rn_commit(v,&plan,log,file,replacement,dest,&header_sector))) goto out;
+        committed=true;
+    }
     if (v->transaction) {
         struct fat_transaction *t=v->transaction;
         t->meta->visible=*dest; t->visible_pending=true;
         if (replacement) { t->meta->unlink_entry=*replacement; t->unlink_pending=true; t->unlink_replacement=true; }
     }
+    if ((e=publication_stage(v,FAT_P_RENAME))) goto out;
     for (unsigned i=0;i<plan.count;i++) if ((e=writesec(v,plan.sector[i],rn_image(&plan,i)))) goto out;
     if ((e=barrier(v))) goto out;
     if (!v->transaction && replacement) identity_changed(v,replacement,0,FAT_ID_UNLINK);
@@ -154,8 +171,17 @@ again:
         if ((e=df_sector(v,log,0,&sector)) || (e=writesec(v,sector,zero)) || (e=barrier(v))) goto out;
     }
 out:
+    if (e && committed) {
+        rn_overlay(v,&plan,header_sector);
+        /* Physical retirement installs the overlay and any still-pending
+         * visibility notifications together under the source guard. */
+        if (!v->transaction) {
+            identity_changed(v,file,dest,FAT_ID_RENAME);
+            if (replacement) identity_changed(v,replacement,0,FAT_ID_UNLINK);
+        }
+    }
     /* A cancelled commit may already be durable. No later writer may reuse
-     * the journal or these slots until mount replay has resolved it. */
+     * the journal or these slots until recovery has resolved it. */
     if (e && journal_started) { v->ro_reasons|=FAT_RO_CORRUPT; fat_revoke_write(v,"rename_recovery",file->first); }
     rn_free(&plan); fs_page_free(log); v->write_behind=lazy;
     if (v->transaction) v->transaction->strict_durability=strict;
@@ -225,11 +251,7 @@ static int rename_log_load(struct fat_volume *v,const struct fat_entry *log,cons
             e=-FS_EIO; if (s==plan.sector[i]) goto out;
         }
     }
-    v->defrag_redo=plan.page[0]; v->defrag_redo_more=plan.page[1];
-    v->defrag_redo_count=count; v->defrag_log_sector=hs;
-    for (unsigned i=0;i<count;i++) v->defrag_redo_sector[i]=plan.sector[i];
-    plan.page[0]=plan.page[1]=0;
-    if (v->prepare_cache) memset(v->prepare_cache->count,0,sizeof(v->prepare_cache->count));
+    rn_overlay(v,&plan,hs);
     e=0;
 out:
     rn_free(&plan); return e;

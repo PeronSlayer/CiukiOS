@@ -129,6 +129,18 @@ write requires replay. Replacement chains are reclaimed only after the new
 namespace is durable and the redo header is cleared. Runtime transaction
 readers receive the entire directory change in one guarded publication.
 The legacy compaction log format remains readable.
+Round 6: after a committed rename stops early, retain its complete after-images
+in the mounted read overlay before releasing the writer turn. A cancelled
+request must not perform recovery I/O or allocate memory on its error exit.
+The existing plan supplies the overlay pages; unmount of an interrupted
+writable session replays them before discarding the view, and a failed replay
+keeps them for retry. Read-only mounts remain nonwriting on unmount. The journal
+and write revocation continue to prevent reuse until recovery. Physical
+transactions transfer a newly retained overlay under their retirement guard.
+Linux v6.12's [vfat_rename error exits](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L954)
+restore inode attachment and remove a newly created destination before
+unlocking; CiukiOS instead uses its committed redo endpoint. This is a
+mounted-view guarantee of the CiukiOS journal, not a Linux FAT crash guarantee.
 The reusable hidden/system log grows from its legacy 2,560-byte size to
 5,632 bytes: one commit sector plus up to ten after-image sectors. Its
 directory format is `CFRLOG1`; geometry, entry-set descriptors, exact slot

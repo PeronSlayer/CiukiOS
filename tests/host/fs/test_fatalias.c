@@ -358,6 +358,40 @@ static void pad(uint32_t dir,unsigned count) {
     static unsigned serial;
     for (unsigned i=0;i<count;i++) { char name[16]; snprintf(name,sizeof(name),"PAD%u",serial++); (void)create(dir,name,0); }
 }
+static bool early_cancelled;
+static bool early_cancel(void *arg) { (void)arg; return early_cancelled; }
+static void early_visible(void *ctx,const struct fat_entry *entry) {
+    (*(unsigned *)ctx)++; CHECK(entry->first!=0);
+}
+static void early_publication(void *ctx,uint64_t group,enum fat_publication_stage stage,char event,int error) {
+    (void)ctx; (void)group; (void)error;
+    if (event=='G' && stage==FAT_P_RENAME) early_cancelled=true;
+}
+static void early_transaction(void) {
+    uint32_t dir=folder("EARLY"); pad(dir,13);
+    struct fat_entry source=create(dir,"Longname original document alpha.txt",0);
+    CHECK(source.lfn_index==15 && source.index==18);
+    size_t done; OK(fat_write(&volume,&source,0,"new",3,&done)); CHECK(done==3);
+    OK(fat_commit(&volume));
+    struct cut_case c={.from=dir,.to=dir,.first=source.first,.rename_only=true,
+        .source_name="Longname original document alpha.txt",.new_name="Longname modified document omega.txt"};
+    volume.publication_observer=early_publication;
+    struct vfs_request request={.cancelled=early_cancel}; struct fs_request_scope scope;
+    early_cancelled=false; fs_request_enter(&scope,&request);
+    unsigned visible=0;
+    int e=tx((struct fat_transaction_args){.op=FAT_TX_RENAME,.directory=dir,.entry=&source,.name=c.new_name,
+        .visible=early_visible,.visible_ctx=&visible});
+    fs_request_leave(&scope); volume.publication_observer=0;
+    CHECK(e==-VFS_ECANCELLED && early_cancelled && volume.readonly && volume.defrag_redo_count==2 && visible==1);
+    early_cancelled=false; cut_namespace(&c);
+    CHECK(!strcmp(source.name,c.new_name)); /* guarded visibility updates the caller too */
+    struct fat_entry ent; OK(fat_lookup(&volume,dir,c.new_name,&ent)); CHECK(!strcmp(ent.name,c.new_name));
+    CHECK(fat_prepare_unmount(&volume)==-FS_EROFS && !volume.defrag_redo_count);
+    volume.writable_session=false; OK(fat_unmount(&volume)); cache_destroy(&cache);
+    mount_volume(); cut_namespace(&c); OK(fat_lookup(&volume,dir,c.new_name,&ent));
+    CHECK(!strcmp(ent.name,c.new_name) && !volume.defrag_redo_count);
+    puts("PASS physical transaction cancellation: retained source overlay, guarded identity, unmount replay and same cold endpoint");
+}
 static void cuts(void) {
     /* Exercise first-time log provisioning, not only a preallocated journal. */
     struct fat_entry log; OK(fat_lookup(&volume,volume.root,"CIUKIDF.LOG",&log)); OK(fat_remove(&volume,&log,false));
@@ -412,7 +446,7 @@ static void cuts(void) {
                 mount_volume(); unsigned before=disk.events;
                 if (cut<=before) { cache_destroy(&cache); fake_reset(&disk); continue; }
                 disk.cut_at=cut; int error=cut_operation(&c); CHECK(error<0 && disk.cut);
-                cache_destroy(&cache); fake_power_loss(&disk);
+                fat_discard_pending(&volume); cache_destroy(&cache); fake_power_loss(&disk);
                 /* Read-only recovery overlays the committed namespace without
                  * modifying the medium, even if raw owner sectors disagree. */
                 unsigned writes=disk.writes; OK(cache_init(&cache,2*1024*1024));
@@ -447,7 +481,7 @@ static void cuts(void) {
 }
 int main(int argc,char **argv) {
     CHECK(argc==2); OK(fake_open(&disk,argv[1])); mount_volume();
-    imported(); creation(); replacements(); renames(); layout_plans(); cuts();
+    imported(); creation(); replacements(); renames(); layout_plans(); early_transaction(); cuts();
     OK(fat_unmount(&volume)); cache_destroy(&cache); fake_close(&disk);
     printf("PASS fatalias: %u checks\n",checks); return 0;
 }

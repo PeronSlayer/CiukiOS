@@ -30,7 +30,10 @@ static bool fatalias_dos_rename(struct dfv2_backend *back,const char *from,const
     path_set(from); strcpy((char *)guest+0x50200,to);
     struct dos_file_frame f=frame(0x5600); f.dx=0x100; f.di=0x200;
     enum dos_file_result result=dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21);
-    CHECK(result==DOS_FILE_DONE || (rename_power_lost && result==DOS_FILE_PENDING));
+    if (rename_stop_write && result==DOS_FILE_PENDING && bridge.critical) {
+        result=dos_file_complete(&bridge,bridge.token,3,&f);
+    }
+    CHECK(result==DOS_FILE_DONE || ((rename_power_lost || (rename_stop_write && cancel_request)) && result==DOS_FILE_PENDING));
     return result==DOS_FILE_DONE && !(f.flags&1);
 }
 static void fatalias_namespace(struct fat_volume *v,uint32_t dir,uint32_t first,
@@ -236,4 +239,85 @@ static void fatalias_live_tests(void) {
                lfn ? "AX=7156h" : "AH=56h",mode==0 ? "listing" : mode==1 ? "TX_LOOKUP" : "TX_NEXT",strict,strict ? "enabled" : "disabled");
     }
     device.write_cache_state=BLKDEV_CACHE_DISABLED;
+}
+
+/* Round 6: a recoverable provider failure leaves the device online. Inspect
+ * the mounted namespace after DOS has returned, before any recovery/remount. */
+static struct {
+    uint64_t sector;
+    unsigned after,seen,kind;
+    bool fired;
+} fatalias_early;
+static int fatalias_early_sector(uint64_t lba) {
+    if (fatalias_early.fired || (lba!=fatalias_early.sector && lba!=fatalias_early.sector+1)) return 0;
+    /* Ignore reservation writes that expose empty destination slots. */
+    if (disk[fatalias_early.sector*512+15*32]!=0xe5) return 0;
+    if (++fatalias_early.seen!=fatalias_early.after) return 0;
+    fatalias_early.fired=true;
+    if (!fatalias_early.kind) { cancel_request=true; return 0; }
+    return fatalias_early.kind==1 ? -FS_ENOSPC : -FS_EIO;
+}
+static void fatalias_early_view(uint32_t dir,uint32_t first) {
+    fatalias_namespace(&volume,dir,first,fatalias_live_old,fatalias_live_new);
+    struct vfs_find find; struct fat_entry ent;
+    OK(vfs_find_first(&native_table,"C:/EARLY/Longname*",0,&find,&ent));
+    CHECK(ent.first==first && !strcmp(ent.name,fatalias_live_new));
+    CHECK(vfs_find_next(&native_table,&find,&ent)==-FS_ENOENT);
+    CHECK(!space.turn_depth[2] && !space.active && !space.reserved);
+}
+static void fatalias_early_tests(void) {
+    unsigned cases=0;
+    CHECK(device.logical);
+    for (unsigned lfn=0;lfn<2;lfn++) for (unsigned strict=0;strict<2;strict++)
+    for (unsigned flush=0;flush<2;flush++) for (unsigned kind=0;kind<3;kind++) for (unsigned after=1;after<=2;after++) {
+        device.write_cache_state=flush ? BLKDEV_CACHE_ENABLED : BLKDEV_CACHE_DISABLED;
+        setup(); volume.strict_names=strict;
+        struct dos_unified u; struct dfv2_ifs ifs; struct dfv2_backend back;
+        if (lfn) fatalias_ifs_bind(&u,&ifs,&back);
+        OK(vfs_mkdir(&native_table,"C:/EARLY",0));
+        for (unsigned i=0;i<13;i++) { char p[40]; snprintf(p,sizeof(p),"C:/EARLY/PAD%u",i); lfn_native_file(p,""); }
+        char from[100],to[100]; snprintf(from,sizeof(from),"C:/EARLY/%s",fatalias_live_old); snprintf(to,sizeof(to),"C:/EARLY/%s",fatalias_live_new);
+        lfn_native_file(from,"payload");
+        struct fat_entry dir,source; OK(vfs_stat(&native_table,"C:/EARLY",&dir)); OK(vfs_stat(&native_table,from,&source));
+        CHECK(source.lfn_index==15 && source.index==18);
+        OK(vfs_flush_drive(&native_table,2));
+        fatalias_early.sector=volume.data_sector+(dir.first-2)*volume.spc;
+        fatalias_early.after=after; fatalias_early.seen=0; fatalias_early.kind=kind; fatalias_early.fired=false;
+        rename_stop_write=fatalias_early_sector;
+        CHECK(!fatalias_dos_rename(lfn ? &back : 0,from,to));
+        rename_stop_write=0;
+        CHECK(fatalias_early.fired && fatalias_early.seen==after && !rename_power_lost);
+        cancel_request=false;
+        unsigned before=writes;
+        fatalias_early_view(dir.first,source.first); CHECK(writes==before);
+        CHECK(volume.readonly && volume.defrag_redo_count==2);
+        /* Even a failed unmount replay retains the same complete endpoint.
+         * Half the cases instead simulate a cold restart without cleanup I/O. */
+        if (after==2) {
+            fail_write=1; CHECK(fat_prepare_unmount(&volume)==-FS_EIO); fail_write=0;
+            CHECK(volume.defrag_redo_count==2); fatalias_early_view(dir.first,source.first);
+            /* The fixture acknowledges the prior write error for disposal;
+             * production replay does not clear the session's error status. */
+            CHECK(fat_prepare_unmount(&volume)==-FS_EROFS);
+            CHECK(!volume.defrag_redo_count);
+        }
+        if (lfn) back.destroy(back.arg);
+        if (after==1) fat_discard_pending(&volume);
+        volume.writable_session=false; before=writes;
+        teardown(); CHECK(writes==before);
+        static struct fat_volume recovered; static struct block_cache cold;
+        OK(cache_init(&cold,65536)); before=writes;
+        OK(fat_mount(&recovered,&cold,&device,0,8192,false)); CHECK(writes==before);
+        fatalias_namespace(&recovered,dir.first,source.first,fatalias_live_old,fatalias_live_new);
+        struct fat_entry ent; OK(fat_lookup(&recovered,dir.first,fatalias_live_new,&ent));
+        CHECK(!strcmp(ent.name,fatalias_live_new));
+        CHECK(after==1 ? recovered.defrag_redo_count==2 : !recovered.defrag_redo_count);
+        OK(fat_enable_write(&recovered)); CHECK(!recovered.defrag_redo_count && !recovered.readonly);
+        fatalias_namespace(&recovered,dir.first,source.first,fatalias_live_old,fatalias_live_new);
+        OK(fat_unmount(&recovered)); cache_destroy(&cold); cases++;
+        printf("PASS fatalias early %s %s after sector=%u strict=%u cache=%s: mounted endpoint, replay retry and same cold endpoint\n",
+               lfn ? "AX=7156h" : "AH=56h",kind==0 ? "cancel" : kind==1 ? "ENOSPC" : "EIO",after,strict,flush ? "enabled" : "disabled");
+    }
+    device.write_cache_state=BLKDEV_CACHE_DISABLED;
+    printf("PASS fatalias early: %u logical error exits, zero live allocation/request leaks\n",cases);
 }

@@ -55,6 +55,7 @@ static bool io_tracking,transport_hold,legacy_volume_claim;
 static unsigned rename_events,rename_cut_at;
 static bool rename_tracking,rename_power_lost;
 static void (*rename_live_write)(uint64_t);
+static int (*rename_stop_write)(uint64_t);
 static pthread_mutex_t disk_lock=PTHREAD_MUTEX_INITIALIZER;
 static int rename_event(void) {
     if (rename_tracking && ++rename_events==rename_cut_at) { rename_power_lost=true; return -FS_EIO; }
@@ -94,6 +95,7 @@ static int block_write(struct blkdev *dev,uint64_t lba,uint32_t count,const void
     for (unsigned i=0;i<count;i++) {
         pthread_mutex_lock(&disk_lock); memcpy(disk+(lba+i)*512,(const uint8_t *)buf+i*512,512); pthread_mutex_unlock(&disk_lock);
         if (rename_live_write) rename_live_write(lba+i);
+        if (rename_stop_write) { int e=rename_stop_write(lba+i); if (e) return e; }
         int e=rename_event(); if (e) return e;
     }
     return 0;
@@ -1252,10 +1254,13 @@ static void vcache_close_tests(void) {
 #include "dos/fatalias_test.inc"
 int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--fatalias")) {
-        fatalias_dos_tests(); fatalias_live_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+        fatalias_dos_tests(); fatalias_live_tests(); fatalias_early_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
     }
     if (argc==2 && !strcmp(argv[1],"--fatalias-live")) {
         fatalias_live_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"--fatalias-early")) {
+        fatalias_early_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
     }
     if (argc==2 && !strcmp(argv[1],"--vcache")) {
         vcache_close_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
@@ -1292,7 +1297,7 @@ int main(int argc,char **argv) {
         /* LFN hints and replacement metadata must also cross physical FAT
          * transaction publication, beyond the private logical provider. */
         device.logical=false; unified_drive_tests(false); device.logical=true;
-        fatalias_dos_tests(); fatalias_live_tests();
+        fatalias_dos_tests(); fatalias_live_tests(); fatalias_early_tests();
     }
     assert(!blk_request_pool_host_cleanup()); assert(!allocations_live);
     puts("PASS dos_file_api final cleanup: zero live allocations and transport requests");

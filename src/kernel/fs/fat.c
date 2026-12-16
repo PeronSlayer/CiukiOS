@@ -3883,6 +3883,9 @@ int fat_prepare_unmount(struct fat_volume *v) {
     if (!v->dev->logical) v->unmount_phase=0;
     int e;
     if (!v->unmount_phase) {
+        /* An interrupted committed rename owns this view until replay is
+         * durable. A failed/cancelled unmount must retain its overlay. */
+        if (v->writable_session && v->defrag_redo_count && (e=defrag_redo_apply(v))) return e;
         /* Ordinary mirror repair still owns ordinary admission. It must
          * not consume either of the two promised clean-flag records. */
         e=0;
@@ -4015,6 +4018,28 @@ static void transaction_retry_record(struct fat_transaction *t,const char *phase
     if (klog) klog("[storage] publication_retry task=%s#%u op=%s phase=%s attempts=%u elapsed_ms=%u generation=%u",
         task.name,task.id,op,phase,*attempts,now-start,t->generation);
 }
+/* Called only under the source guard, for a cache publication or a retained
+ * committed redo. Both make the same complete namespace visible. */
+static void transaction_visible(struct fat_transaction *t) {
+    if (t->visible_pending && t->target) {
+        *t->target=t->meta->visible; t->meta->original=t->meta->visible; t->target_initialized=true;
+        if ((t->op==FAT_TX_RENAME || t->op==FAT_TX_RENAME_REPLACE) && t->source->identity_changed) {
+            t->source->identity_changed(t->source->identity_ctx,t->source,&t->entry,&t->meta->visible,FAT_ID_RENAME);
+            t->rename_notified=true;
+        }
+        if (t->on_visible) t->on_visible(t->visible_ctx,&t->meta->visible);
+        t->visible_pending=false;
+    }
+    if (t->unlink_pending) {
+        bool replacement=t->unlink_replacement;
+        struct fat_entry *target=replacement ? t->replacement_target : t->target;
+        if (target) target->index=UINT32_MAX;
+        if (!replacement) t->meta->original.index=UINT32_MAX;
+        if (t->source->identity_changed) t->source->identity_changed(t->source->identity_ctx,t->source,&t->meta->unlink_entry,0,FAT_ID_UNLINK);
+        if (t->on_unlinked) t->on_unlinked(t->visible_ctx,replacement);
+        t->unlink_pending=false; t->unlink_notified=true;
+    }
+}
 /* durable: a real barrier() (a C2 boundary) publishes what is buffered,
  * then waits for durability outside the guard. !durable: the 16-sector
  * overflow inside one C2 group publishes only, in the group's open cache
@@ -4125,24 +4150,7 @@ retry:
             v->publication_frontier=reservation.group;
             t->source->publication_frontier=reservation.group;
             t->source->publication_generation=t->generation;
-            if (t->visible_pending && t->target) {
-                *t->target=t->meta->visible; t->meta->original=t->meta->visible; t->target_initialized=true;
-                if ((t->op==FAT_TX_RENAME || t->op==FAT_TX_RENAME_REPLACE) && t->source->identity_changed) {
-                    t->source->identity_changed(t->source->identity_ctx,t->source,&t->entry,&t->meta->visible,FAT_ID_RENAME);
-                    t->rename_notified=true;
-                }
-                if (t->on_visible) t->on_visible(t->visible_ctx,&t->meta->visible);
-                t->visible_pending=false;
-            }
-            if (t->unlink_pending) {
-                bool replacement=t->unlink_replacement;
-                struct fat_entry *target=replacement ? t->replacement_target : t->target;
-                if (target) target->index=UINT32_MAX;
-                if (!replacement) t->meta->original.index=UINT32_MAX;
-                if (t->source->identity_changed) t->source->identity_changed(t->source->identity_ctx,t->source,&t->meta->unlink_entry,0,FAT_ID_UNLINK);
-                if (t->on_unlinked) t->on_unlinked(t->visible_ctx,replacement);
-                t->unlink_pending=false; t->unlink_notified=true;
-            }
+            transaction_visible(t);
             if (v->publication_observer) v->publication_observer(v->publication_ctx,v->publication_group,v->publication_stage,'G',0);
         }
         t->guard.leave(t->guard.ctx);
@@ -4420,6 +4428,17 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
             if (a->cursor && t->meta) *a->cursor=t->meta->cursor;
             if (a->op!=FAT_TX_LOOKUP) source->completion=v->completion;
             if (a->op==FAT_TX_SET_LABEL) memcpy(source->volume_label,v->volume_label,sizeof(source->volume_label));
+        }
+        if (v->defrag_redo && v->defrag_redo!=source->defrag_redo) {
+            if (source->mounted && source->dev->media_generation==t->generation) {
+                source->defrag_redo=v->defrag_redo; source->defrag_redo_more=v->defrag_redo_more;
+                source->defrag_redo_count=v->defrag_redo_count; source->defrag_log_sector=v->defrag_log_sector;
+                memcpy(source->defrag_redo_sector,v->defrag_redo_sector,sizeof(source->defrag_redo_sector));
+                v->defrag_redo=v->defrag_redo_more=0; v->defrag_redo_count=0;
+                if (source->prepare_cache) memset(source->prepare_cache->count,0,sizeof(source->prepare_cache->count));
+                if (source->mutation_sequence!=UINT64_MAX) source->mutation_sequence++;
+                transaction_visible(t);
+            } else defrag_redo_forget(v);
         }
         if (v->readonly && !source->readonly && (current || (v->ro_reasons&FAT_RO_WRITE_ERROR)) && source->dev->media_generation==t->generation) {
             source->ro_reasons|=v->ro_reasons;
