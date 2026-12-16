@@ -112,9 +112,18 @@ static volatile LONG bindings_lock;
 static volatile LONG held_pending;
 static void bindings_enter(void) {
   while (__sync_lock_test_and_set(&bindings_lock, 1))
-    __builtin_ia32_pause();
+    /* The presenter can outrank the GDI writer holding this lock. Sleep
+     * gives that writer CPU time; a high-priority pure spin cannot. */
+    u32_backend.pause(1);
 }
 static void bindings_leave(void) { __sync_lock_release(&bindings_lock); }
+#ifdef W32_HOST_MODEL
+/* Test scheduler: preempt a writer at this real lock, without substituting
+ * either the lock or the presenter's acquisition path. */
+void u32_host_bindings_hold(void (*preempt)(void)) {
+  bindings_enter();preempt();bindings_leave();
+}
+#endif
 static void written(void *opaque, const RECT *r) {
   struct binding *b = opaque;
   (void)r;

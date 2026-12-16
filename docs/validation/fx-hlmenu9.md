@@ -1,5 +1,55 @@
 # fx-hlmenu9: synchronous painting and first-show publication
 
+## Round 5 review decisions
+
+Research rechecked after `date` returned `Wed Dec 16 04:07:17 CET 2026`:
+Microsoft [drawing](https://learn.microsoft.com/en-us/windows/win32/gdi/synchronous-and-asynchronous-drawing)
+and Wine 10.0 [surface flushing](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/dce.c)
+support making completed drawing visible independently of subsequent application
+work. This applies to ordinary paced repaints as well as a first show. Every
+retained drawing attempt must schedule USER's independent worker.
+Post-GDI notification also covers drawing that finishes while a peer owns
+USER: an atomic sequence wakes the existing worker, and the next release
+starts it if needed. No GDI caller waits for USER or enters the loader.
+
+Microsoft [ExitThread](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-exitthread)
+specifies termination when the final application thread exits, including a
+return from its thread procedure. The internal presenter must be excluded from
+that decision. Register the worker as background on entry; registration itself
+checks for the last application thread, covering exit before the worker starts.
+Keep total live-thread accounting for teardown and enumeration.
+
+Microsoft [scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities)
+requires high-priority work to wait for lower-priority dependencies. Binding
+damage acquisition must sleep on contention rather than spin at presenter
+priority. The USER worker must also never enter serial admission: preserve its
+bounded USER diagnostic queue for application releases; discard and count
+records that cannot be transferred, including its per-thread kernel paint drain.
+Kernel conversion summaries and wait reports are also per-thread. Background
+services retire due conversion reports and count suppressed waits without
+serial admission, while preserving page-attribution charges. An application's
+release cannot stand in for a worker's kernel diagnostic drain.
+
+The original Windows 98 comparison remains applicable: read-only Resource Kit
+`wrkc28_8.htm` lines 25–35 describes USER and per-thread Win32 queues; archived
+Microsoft [Q125867](https://helparchive.huntertur.net/document/39021) and
+[DDK Q282028](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/282028)
+describe Win9x mutex constraints. CiukiOS's process-local locks are separate.
+[WM_ERASEBKGND](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-erasebkgnd),
+[window styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-styles),
+[ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow),
+[RedrawWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-redrawwindow),
+[ReactOS positioning](https://raw.githubusercontent.com/reactos/reactos/master/win32ss/user/ntuser/winpos.c),
+Microsoft [SetCooperativeLevel](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setcooperativelevel),
+[SetDisplayMode](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setdisplaymode),
+Wine [DirectDraw](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ddraw/ddraw.c)
+and [ReactOS DirectDraw](https://doxygen.reactos.org/de/da2/ddraw__setcooperativelevel_8c.html)
+support retaining erase, clipping, callbacks and explicit display-mode ordering.
+The [DirectX FAQ](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/directx-9-frequently-asked-questions)
+also describes Win16 locking risks with DirectDraw. No new game-specific timing
+policy or display-mode prediction is justified. The 200 ms escape is CiukiOS
+policy, not a reconstruction of a private Windows timer.
+
 ## Round 4 review decisions
 
 The review of `255ce40ca` identified two remaining common-layer gaps.

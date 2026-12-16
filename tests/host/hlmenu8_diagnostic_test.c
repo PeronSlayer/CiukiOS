@@ -21,6 +21,7 @@ void w32_log(const char *format,...) {
 struct w32_diagnostic_state {
     struct w32_gdi_thread gdi[W32_GDI_THREADS];uint32_t gdi_dropped;
     struct w32_wait_budget wait_trace[W32_GDI_THREADS];
+    uint32_t wait_trace_dropped;
     uint64_t frame_second;uint32_t frame_records,frame_dropped;
 };
 #include "gdi_report_production.inc"
@@ -45,6 +46,15 @@ int main(void) {
     g_ticks+=300;task.user_ticks+=100;
     dispatch(&thread,&state,true,false,"flush","gdi32.dll");
     assert(records==2 && strstr(last,"path=rows calls=1 user_ms=55 kernel_ms=0 wall_ms=1100 max_ms=1100"));
+    thread.background=true;
+    dispatch(&thread,&state,true,false,"begin:rows","gdi32.dll");g_ticks+=1100;
+    dispatch(&thread,&state,true,false,"held:rows","gdi32.dll");
+    assert(records==2 && !reply.status && state.gdi_dropped==1 && !state.gdi[0].costs[0].calls);
+    struct w32_wait_budget *wait=wait_budget(&state,thread.tid,true);
+    assert(wait);wait->pending=1;wait->defer_word=true;
+    dispatch(&thread,&state,true,false,"flush","gdi32.dll");
+    assert(records==2 && !wait->pending && state.wait_trace_dropped==1);
+    thread.background=false;
     unsigned before=records;
     dispatch(&thread,&state,true,false,"end:bogus","gdi32.dll");
     dispatch(&thread,&state,true,false,"begin:mono","other.dll");assert(records==before);

@@ -11,6 +11,37 @@ BASE='4e11aaef3'
 
 
 class Hlmenu9Tests(unittest.TestCase):
+    def test_round5_review(self):
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        cases={'r5-diagnostics':'__atomic_load_n(&hm9_r5_published,__ATOMIC_ACQUIRE)',
+               'r5-paced':'__atomic_load_n(&hm9_r5_published,__ATOMIC_ACQUIRE)',
+               'r5-held':'__atomic_load_n(&hm9_r5_published,__ATOMIC_ACQUIRE)',
+               'r5-contention':'__atomic_load_n(&hm9_r5_published,__ATOMIC_ACQUIRE)',
+               'r5-binding':'yielded',
+               'r5-lifetime':'p->state==PROC_STOPPING'}
+        for revision in ('3504e4497','round5'):
+            old={};flags=['-DHLMENU9_REPLAY']
+            if revision!='round5':
+                names=tuple('sdk/win32/user32/'+s+'.c' for s in ('paint','runtime','presentation','gdi_bridge'))
+                old=old_sources(names+('src/kernel/proc/process.c',),revision)
+                flags.append('-DPROC_PROCESS_SOURCE="'+str(old[ROOT/'src/kernel/proc/process.c'])+'"')
+            binary=build_fixture(OUT/revision,gl=True,substitute=old,extra_flags=flags)
+            run_cases=list(cases) if old else list(cases)+['r5-menus','r5-dialogs','r5-resize','r5-ddraw','r5-opengl']
+            for case in run_cases:
+                with self.subTest(revision=revision,case=case):
+                    result=subprocess.run([binary],env=dict(user_env(),CIUKI_HLMENU9_ONLY=case),
+                        capture_output=True,text=True,timeout=60,preexec_fn=no_core)
+                    output=result.stdout+result.stderr
+                    (OUT/(revision+'-'+case+'.log')).write_text(output)
+                    print('\n'.join(l for l in output.splitlines() if l.startswith(
+                        ('TRACE fx-hlmenu9','PASS fx-hlmenu9','USER CHECK','CHECK'))),flush=True)
+                    if old:
+                        self.assertNotEqual(result.returncode,0,output)
+                        self.assertIn(cases[case],output)
+                    else:
+                        self.assertEqual(result.returncode,0,output)
+                        self.assertIn('PASS fx-hlmenu9 '+case,output)
+
     def test_round4_review(self):
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
         cases=('r4-sleep','r4-compute','r4-wait','r4-open','r4-nested','r4-batch-complete','r4-rearm','r4-paced','r4-startup',
@@ -223,7 +254,8 @@ class Hlmenu9Tests(unittest.TestCase):
         from scripts import build_kernel
         from scripts.win32 import gdi32
         OUT.mkdir(parents=True,exist_ok=True)
-        for name in ('proc/uaddr','proc/win32/diagnostics','proc/win32/records','core/task'):
+        for name in ('proc/uaddr','proc/process','proc/thread','proc/win32/system',
+                     'proc/win32/diagnostics','proc/win32/records','core/task'):
             subprocess.run(['clang',*build_kernel.CFLAGS,'-I'+str(ROOT/'src/kernel/include'),
                 '-c',str(ROOT/('src/kernel/'+name+'.c')),'-o',str(OUT/(Path(name).name+'.o'))],check=True)
         for name in ('paint','windows','unicode','runtime','presentation','paint_metrics','display','upper',

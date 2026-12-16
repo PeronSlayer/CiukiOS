@@ -7694,6 +7694,9 @@ _Static_assert(sizeof(struct ciuki_w32_trace) == 208, "trace payload size");
 #define CIUKI_W32_PAINT_PUBLISH 2u
 #define CIUKI_W32_PAINT_CANCEL 3u
 #define CIUKI_W32_PAINT_DRAIN 4u
+/* Non-emitting retirement for a publisher with presentation duties.
+ * Discarded snapshots contribute to the next paint summary's suppression. */
+#define CIUKI_W32_PAINT_DISCARD 5u
 struct ciuki_w32_paint {
     uint32_t action;
     uint32_t hwnd;

@@ -125,6 +125,7 @@ struct proc_thread {
     void (*cleanup)(void *operation);
     void *operation;
     bool detached, exiting, stopped, retained, in_handler, interrupted, in_syscall;
+    bool background; /* internal service; excluded from last-application-thread exit */
     /* fx-threadprio: the native thread's nice value (priority.c table). */
     int8_t nice;
 };
@@ -194,6 +195,7 @@ void proc_thread_collect(struct proc_thread *thread);
 void proc_thread_cleanup(struct proc_thread *thread);
 int proc_thread_create(uint32_t args);
 __attribute__((noreturn)) void proc_thread_exit(uint32_t value);
+void proc_check_last_application_thread(struct process *p);
 int proc_thread_join(uint32_t tid, uint32_t value);
 int proc_thread_detach(uint32_t tid);
 int proc_tls_set(uint32_t base, uint32_t bytes);

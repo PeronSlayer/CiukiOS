@@ -12,6 +12,18 @@ static volatile DWORD wake_word, started;
 static volatile DWORD sleeping,until,requested_at;
 static BOOL requested; /* earliest unobserved request, protected by USER */
 BOOL u32_presentation_pending; /* protected by USER, including the inline release */
+volatile DWORD u32_presenter_tid;
+volatile DWORD u32_drawing_pending;
+
+void u32_presentation_drawn(void) {
+  /* GDI finished while a peer owned USER. Never acquire USER or the loader
+   * here: its current holder starts the worker after release if needed.
+   * An existing worker observes this sequence even in its scan/wait gap. */
+  __atomic_store_n(&u32_drawing_pending,1,__ATOMIC_RELEASE);
+  __atomic_add_fetch(&wake_word,1,__ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&sleeping,__ATOMIC_SEQ_CST))
+    u32_backend.gate(CIUKI_SYS_WAKE_WORD,U32_PTR(&wake_word),1,0);
+}
 
 void u32_presentation_arm(DWORD delay) {
   DWORD at=u32_ticks()+(delay==0xffffffffu ? 17u : delay);
@@ -50,6 +62,12 @@ static void wait_for_work(DWORD seen,DWORD delay) {
 }
 static DWORD W32API present_worker(void *arg) {
   (void)arg;
+  __atomic_store_n(&u32_presenter_tid,u32_tid(),__ATOMIC_RELEASE);
+  /* Registration also handles the last application thread exiting before
+   * CreateThread's new thread gets its first dispatch. No USER/GDI lock. */
+  struct ciuki_w32_system_args background={.header={1,sizeof(background),W32_SYSTEM,0},
+      .action=W32_S_THREAD_BACKGROUND};
+  if (u32_backend.call(&background,sizeof(background)) || background.error) return 0;
   for (;;) {
     DWORD seen=__atomic_load_n(&wake_word,__ATOMIC_SEQ_CST);
     /* Join USER's existing waiter handoff: a GUI thread repeatedly taking
@@ -66,8 +84,8 @@ static DWORD W32API present_worker(void *arg) {
      * advances the sequence, including the check-to-wait race. */
     u32_presentation_pending=0;
     u32_unlock(0);
-    /* Post-release diagnostics or preemption may consume the remaining
-     * interval. Never start a fresh relative timeout after that work. */
+    /* Preemption consumes the remaining interval. Diagnostics never drain
+     * on this thread, including through suspend or nested GDI releases. */
     if (delay!=0xffffffffu) {
       int32_t left=(int32_t)(at-u32_ticks());
       if (left<=0) continue;

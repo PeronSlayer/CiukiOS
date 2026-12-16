@@ -722,6 +722,12 @@ void w32_paint_wait_batch(struct proc_thread *t,uint32_t op,
     }
     /* A click can wait before any new page has started. Reserve this
      * batch's bounded records now; logging never changes its time window. */
+    if (t->background) {
+        /* A presentation service must not enter serial admission, even
+         * outside USER. Keep page charges, count omitted wait records. */
+        if (count && end-start>=50) s->wait_trace_dropped+=count;
+        irq_restore(f);return;
+    }
     unsigned emit=0;uint32_t dropped=0;
     if (count && end-start>=50) {
         struct w32_wait_budget *v=wait_budget(s,t->tid,true);
@@ -781,6 +787,14 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     if (!s) return;
     struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
     if (q.action==CIUKI_W32_PAINT_DRAIN) {paint_drain(t,s);return;}
+    if (q.action==CIUKI_W32_PAINT_DISCARD) {
+        uint32_t f=irq_save();
+        for (unsigned i=0;i<W32_PAINT_REPORTS;i++)
+            if (s->paint_reports[i].publisher==t->tid) {
+                s->paint_reports[i].publisher=0;s->paint_dropped++;
+            }
+        irq_restore(f);return;
+    }
     if (!q.hwnd) return;
     uint32_t f=irq_save();
     struct w32_paint_slot *p=w32_paint_find(s->paints,q.hwnd);
@@ -987,6 +1001,7 @@ demand_overflow:
                 else {
                     count=v->pending;v->pending=0;
                     for (unsigned i=0;i<count;i++) words[i]=v->words[i];
+                    if (t->background) {s->wait_trace_dropped+=count;count=0;}
                 }
             }
             irq_restore(flags);
@@ -1012,6 +1027,13 @@ demand_overflow:
         if (!v->tid) {v->tid=t->tid;v->report_at=g_ticks;}
         if (!flush) w32_gdi_charge(v,n,begin,t->task->user_ticks,t->task->kernel_ticks,g_ticks);
         bool emit=!v->depth && g_ticks-v->report_at>=1000;
+        if (emit && t->background) {
+            /* Per-thread costs cannot be drained by another thread's
+             * release. Retire them here without output, including held
+             * markers whose caller will never request a normal DRAIN. */
+            for (unsigned k=0;k<W32_GDI_PATHS;k++) if (v->costs[k].calls) s->gdi_dropped++;
+            memset(v->costs,0,sizeof(v->costs));v->report_at=g_ticks;emit=false;
+        }
         if (held) {a->status=emit;irq_restore(flags);return;}
         struct w32_gdi_thread snapshot={0};
         uint32_t dropped=s->gdi_dropped;

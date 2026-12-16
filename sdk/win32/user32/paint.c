@@ -1585,9 +1585,10 @@ static void flush(BOOL force) {
       const struct u32_window *w=&u32_windows[i];
       if (w->handle && !w->parent && !w->destroying &&
           !(w->paint_first_show && w->paint_show_pending && !w->paint_show_ready) &&
-          (w->damage.n || w->scroll_pending || w->dcs) &&
-          (w->paint_first_show || w->paint_buffered || w->paint_batch_depth || u32_display_leased())) {
-        u32_presentation_arm(u32_paint_hold_due());break;
+          (w->damage.n || w->scroll_pending || w->dcs) && w->redraw &&
+          IsWindowVisible(w->handle) && !IsIconic(w->handle)) {
+        DWORD hold=u32_paint_hold_due(),frame=(DWORD)(next_frame-now);
+        u32_presentation_arm(hold<frame ? hold : frame);break;
       }
     }
     return;
@@ -1684,16 +1685,21 @@ void u32_flush_now(void) { flush(1); }
 BOOL u32_held_drawn(void) {
   /* Any GDI caller runs this (a DllMain under the loader lock, a thread
    * another USER call waits for): take USER only if it is free. */
-  if (!u32_try_lock())
+  if (!u32_try_lock()) {
+    if (__atomic_load_n(&u32_lock_owner,__ATOMIC_ACQUIRE)!=u32_tid())
+      u32_presentation_drawn();
     return 0;
-  BOOL due = (int32_t)(u32_ticks() - next_frame) >= 0;
+  }
+  DWORD now=u32_ticks();
+  BOOL due = (int32_t)(now - next_frame) >= 0;
   if (due)
     flush(0);
   else for (UINT i=0;i<u32_window_end;i++) {
     const struct u32_window *w=&u32_windows[i];
-    if (w->handle && !w->parent && w->dcs &&
-        (w->paint_first_show || w->paint_buffered || w->paint_batch_depth || u32_display_leased())) {
-      u32_presentation_arm(u32_paint_hold_due());break;
+    if (w->handle && !w->parent && w->dcs && !w->destroying && w->redraw &&
+        IsWindowVisible(w->handle) && !IsIconic(w->handle)) {
+      DWORD hold=u32_paint_hold_due(),frame=(DWORD)(next_frame-now);
+      u32_presentation_arm(hold<frame ? hold : frame);break;
     }
   }
   u32_unlock(0);

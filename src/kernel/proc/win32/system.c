@@ -401,6 +401,10 @@ uint32_t w32_system_call(struct proc_thread *t,
     } else
       task_yield();
   }
+  else if (a->action == W32_S_THREAD_BACKGROUND) {
+    t->background=true;
+    proc_check_last_application_thread(t->process);
+  }
   else if (a->action == W32_S_THREAD_EXIT)
     proc_thread_exit(a->value);
   else if (a->action == W32_S_EXIT_THREADS)

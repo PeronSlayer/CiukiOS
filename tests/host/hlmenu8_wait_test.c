@@ -76,6 +76,10 @@ int main(void) {
     g_ticks=1080;task.blocked_ticks=170;records=0;expected=1;
     w32_paint_wait_detail(&thread,W32_WORD,0x703c1234,0,0,93,1000,100);
     assert(records==1 && !page->waits[0].owner && page->waits[0].value==93);
+    thread.background=true;records=0;
+    memset(&state,0,sizeof(state));*page=(struct w32_paint_slot){.hwnd=74757,.tid=84};
+    w32_paint_wait_detail(&thread,W32_WORD,0x703c1234,0,0,93,1000,100);
+    assert(!records && state.wait_trace_dropped==1 && page->waits[0].count==1);
     puts("PASS Round 2 wait-any/all and WORD: frozen endpoint, all charges precede blocking output, queue/owner/value and suppression preserved");
     return 0;
 }

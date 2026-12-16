@@ -9346,6 +9346,10 @@ static void test_creation_round_trips(void) {
   puts("PASS fx-w32first dialog creation: complete ALLOC records, one directory update per control before WM_INITDIALOG");
 }
 #include "modeseam_test.inc"
+#ifdef HLMENU9_REPLAY
+extern void host_hm9_ddraw_release(void *);
+#include "hlmenu9_r5_test.inc"
+#endif
 static void run(void) {
   win98_text_surface();
   puts("STEP init");
@@ -9376,7 +9380,8 @@ static void run(void) {
 #ifdef HLMENU9_REPLAY
   if(getenv("CIUKI_HLMENU9_ONLY")) {
     const char *which=getenv("CIUKI_HLMENU9_ONLY");
-    if(!strncmp(which,"r4-",3))test_hlmenu9_r4(which);
+    if(!strncmp(which,"r5-",3))test_hlmenu9_r5(which);
+    else if(!strncmp(which,"r4-",3))test_hlmenu9_r4(which);
     else if(!strncmp(which,"r3-",3))test_hlmenu9_r3(which);
     else if(!strncmp(which,"r2-",3))test_hlmenu9_r2(which);
     else test_hlmenu9(which);

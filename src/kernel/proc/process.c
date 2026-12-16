@@ -427,6 +427,16 @@ unsigned proc_stop_reinterrupt(struct process *p)
     return in_call;
 }
 
+void proc_check_last_application_thread(struct process *p)
+{
+    if (p->state != PROC_LIVE) return;
+    for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct proc_thread *t=proc_thread_slot(i);
+        if (t && t->process==p && !t->stopped && !t->background) return;
+    }
+    proc_stop(p,0,0);
+}
+
 bool proc_task_exiting(struct task *task, int code)
 {
     struct proc_thread *t = proc_thread_for(task);
@@ -456,8 +466,7 @@ bool proc_task_exiting(struct task *task, int code)
         ww_interrupt(&t->word_wait, -ECANCELED);
         task->wake_tick = 0;
     }
-    if (!p->live_threads && p->state == PROC_LIVE)
-        proc_stop(p, 0, 0);
+    proc_check_last_application_thread(p);
     proc_notify();
     return true;                        /* FPU release belongs to deferred teardown */
 }

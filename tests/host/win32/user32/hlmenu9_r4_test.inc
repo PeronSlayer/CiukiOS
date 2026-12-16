@@ -13,6 +13,21 @@ static UINT hm9_r4_priorities;
 static DWORD hm9_r4_published,hm9_r4_wait_at;
 static DWORD hm9_r4_reply_at;
 static const char *hm9_r4_case;
+static DWORD hm9_r4_worker_tid,hm9_r4_waits;
+static DWORD hm9_r4_wait_delay,hm9_r4_waiting;
+static DWORD hm9_r4_registrations;
+static int32_t (*hm9_r4_saved_call)(void *,DWORD);
+extern void hm9_kernel_background_lifetime(void);
+static int32_t hm9_r4_call(void *record,DWORD bytes) {
+  struct ciuki_w32_header *h=record;
+  if(h->operation==W32_SYSTEM && ((struct ciuki_w32_system_args *)record)->action==W32_S_THREAD_BACKGROUND) {
+    /* A native pthread has no slot in this deterministic kernel adapter.
+     * Exercise registration/last-thread teardown on real kernel processes. */
+    if(hm9_r4_case && !strcmp(hm9_r4_case,"r5-lifetime"))hm9_kernel_background_lifetime();
+    __atomic_add_fetch(&hm9_r4_registrations,1,__ATOMIC_RELEASE);return 0;
+  }
+  return hm9_r4_saved_call(record,bytes);
+}
 static DWORD hm9_r4_tid(void) {return (DWORD)syscall(SYS_gettid);}
 BOOL W32API hm9_thread_priority(HANDLE thread,int priority) {
   CHECK(thread==PACING_WORKER && priority==2);
@@ -30,13 +45,17 @@ static void hm9_r4_pause(DWORD ms) {
   struct timespec delay={.tv_sec=ms/1000,.tv_nsec=(ms%1000)*1000000};
   CHECK(!nanosleep(&delay,0));
 }
-static void *hm9_r4_run(void *arg) {(void)arg;hm9_r4_entry(hm9_r4_arg);return 0;}
+static void *hm9_r4_run(void *arg) {
+  (void)arg;__atomic_store_n(&hm9_r4_worker_tid,hm9_r4_tid(),__ATOMIC_RELEASE);
+  hm9_r4_entry(hm9_r4_arg);return 0;
+}
 BOOL u32_host_thread_start(DWORD(W32API *entry)(void *),void *arg) {
   if(hm9_r4_case) {
     CHECK(!hm9_gdi_owned());CHECK(__atomic_load_n(&u32_lock_owner,__ATOMIC_ACQUIRE)!=u32_tid());
   }
   if(!hm9_r4_enabled)return 0;
-  CHECK(!hm9_r4_started);hm9_r4_started=1;hm9_r4_entry=entry;hm9_r4_arg=arg;
+  if(hm9_r4_started)return 0; /* existing DirectDraw pacer remains a separate fixture handle */
+  hm9_r4_started=1;hm9_r4_entry=entry;hm9_r4_arg=arg;
   /* The production syscall records carry 32-bit addresses. Match the
    * harness's existing low-address ucontext stacks for this real thread. */
   hm9_r4_stack=mmap(0,2u<<20,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
@@ -47,9 +66,13 @@ BOOL u32_host_thread_start(DWORD(W32API *entry)(void *),void *arg) {
 }
 void u32_host_presentation_wait(volatile DWORD *word,DWORD expected,DWORD delay) {
   __atomic_store_n(&hm9_r4_word,word,__ATOMIC_SEQ_CST);
+  __atomic_store_n(&hm9_r4_wait_delay,delay,__ATOMIC_RELEASE);
+  __atomic_add_fetch(&hm9_r4_waits,1,__ATOMIC_RELEASE);
   if(__atomic_load_n(&hm9_r4_quit,__ATOMIC_SEQ_CST))pthread_exit(0);
   struct timespec timeout={.tv_sec=delay/1000,.tv_nsec=(delay%1000)*1000000};
+  __atomic_store_n(&hm9_r4_waiting,1,__ATOMIC_RELEASE);
   syscall(SYS_futex,word,FUTEX_WAIT_PRIVATE,expected,delay==0xffffffffu ? 0 : &timeout,0,0);
+  __atomic_store_n(&hm9_r4_waiting,0,__ATOMIC_RELEASE);
   if(__atomic_load_n(&hm9_r4_quit,__ATOMIC_SEQ_CST))pthread_exit(0);
 }
 static void hm9_r4_snapshot(BOOL published) {
@@ -131,6 +154,7 @@ static void test_hlmenu9_r4(const char *which) {
   host_modules=real_gdi=1;host_help=1;u32_gdi=0;u32_gdi_ensure();
   gm_brush=host_gdi_proc("CreateSolidBrush");gm_delete=host_gdi_proc("DeleteObject");
   struct u32_backend saved=u32_backend;u32_backend.tid=hm9_r4_tid;
+  hm9_r4_saved_call=u32_backend.call;u32_backend.call=hm9_r4_call;
   WNDCLASSA wc={.lpfnWndProc=hm9_r4_proc,.lpszClassName="hlmenu9 independent"};CHECK(RegisterClassA(&wc));
   hm9_root=CreateWindowExA(0,wc.lpszClassName,"",WS_POPUP,0,0,100,100,0,0,0,0);CHECK(hm9_root);
   if(strstr(which,"gdi")) {

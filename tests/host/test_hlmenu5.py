@@ -43,6 +43,12 @@ def old_sources(names, revision=BASE):
         target=OUT/'base'/revision/name
         target.parent.mkdir(parents=True,exist_ok=True)
         content=subprocess.check_output(['git','show',revision+':'+name],cwd=ROOT,text=True)
+        if name=='src/kernel/proc/process.c' and 'void proc_check_last_application_thread(' not in content:
+            content+='\nvoid proc_check_last_application_thread(struct process *p) {(void)p;}\n'
+        if name=='sdk/win32/user32/gdi_bridge.c' and 'void u32_host_bindings_hold(' not in content:
+            content+='\n#ifdef W32_HOST_MODEL\nvoid u32_host_bindings_hold(void (*preempt)(void)) {bindings_enter();preempt();bindings_leave();}\n#endif\n'
+        if name=='sdk/win32/user32/presentation.c' and 'volatile DWORD u32_drawing_pending;' not in content:
+            content+='\nvolatile DWORD u32_drawing_pending;\n'
         # Round 5 split shared-surface publication from native retirement.
         # Historical implementations wrote the shared backing immediately;
         # keep exactly that behavior when linking them with current callers.

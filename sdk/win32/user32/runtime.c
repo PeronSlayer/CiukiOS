@@ -168,6 +168,7 @@ struct user_output {
 };
 static struct user_output output[U32_OUTPUT_MAX];
 static UINT output_count,output_dropped;
+static volatile DWORD presenter_dropped;
 static BOOL paint_reports,gdi_reports;
 BOOL u32_output_pending;
 static BOOL owns_user(void) {
@@ -185,6 +186,12 @@ static void copy_output(struct user_output *r,const char *line) {
 }
 static void W32API emit_output(const void *);
 static BOOL defer_output(const struct user_output *record) {
+  /* A warning before acquisition (or output detached by GDI) has no USER
+   * queue protection. The presenter cannot wait for serial admission. */
+  if (u32_is_presenter() && !owns_user()) {
+    __atomic_add_fetch(&presenter_dropped,1,__ATOMIC_RELAXED);
+    return 1;
+  }
   if (!owns_user()) return u32_gdi_defer_output(emit_output,record,sizeof(*record));
   struct user_output *r=reserve_output();
   if (r) *r=*record;
@@ -215,6 +222,15 @@ static void drain_paint(void) {
   u32_backend.call(&a,sizeof(a));
 }
 void u32_paint_report_pending(void) {
+  if (u32_is_presenter()) {
+    /* Kernel snapshots belong to their publishing thread. Retire this
+     * thread's bounded reports without entering the serial sink; the
+     * kernel counts each discard in the next paint summary. */
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
+    w32_put32(a.payload,CIUKI_W32_PAINT_DISCARD);
+    u32_backend.call(&a,sizeof(a));
+    return;
+  }
   if (owns_user()) u32_output_pending=paint_reports=1;
   else {
     const struct user_output r={.type=OUTPUT_PAINT};
@@ -232,6 +248,10 @@ static BOOL gdi_marker(const char *phase) {
 BOOL u32_gdi_diagnostic(const char *line,const char *phase) {
   if (line) return u32_defer_line(line);
   if (!owns_user()) {
+    if (u32_is_presenter() && !__builtin_strcmp(phase,"flush")) {
+      __atomic_add_fetch(&presenter_dropped,1,__ATOMIC_RELAXED);
+      return 1;
+    }
     if (__builtin_strncmp(phase,"held:",5)) return 0;
     DWORD saved=GetLastError();
     BOOL ready=gdi_marker(phase);
@@ -254,6 +274,7 @@ static void W32API emit_output(const void *data) {
 }
 static void release_owner(void) {
   BOOL present=u32_presentation_pending;
+  if (__atomic_exchange_n(&u32_drawing_pending,0,__ATOMIC_ACQ_REL)) present=1;
   u32_presentation_pending=0;
   if (__atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE)) {
     __atomic_add_fetch(&lock_handoffs, 1, __ATOMIC_ACQ_REL);
@@ -265,7 +286,8 @@ static void release_owner(void) {
 static __attribute__((noinline)) void release_with_output(void) {
   struct deferred_record batch[U32_DEFERRED_MAX];
   struct user_output lines[U32_OUTPUT_MAX];
-  UINT count=u32_deferred_count,n=output_count,dropped=output_dropped;
+  UINT count=u32_deferred_count,n=output_count,
+      dropped=output_dropped+__atomic_exchange_n(&presenter_dropped,0,__ATOMIC_RELAXED);
   BOOL drain=paint_reports,gdi=gdi_reports;
   for (UINT i=0;i<count;i++) batch[i]=deferred[i];
   for (UINT i=0;i<n;i++) lines[i]=output[i];
@@ -300,6 +322,9 @@ static __attribute__((noinline)) void release_with_output(void) {
   SetLastError(saved);
 }
 void u32_lock_release(void) {
+  /* Keep the queue for a releasing application thread. This covers every
+   * outer release and temporary USER suspension, not just the worker loop. */
+  if (u32_is_presenter()) {release_owner();return;}
   if (u32_deferred_count || u32_output_pending) release_with_output();
   else release_owner();
 }

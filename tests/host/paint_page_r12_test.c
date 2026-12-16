@@ -192,6 +192,23 @@ int main(int argc,char **argv) {
     page.action=CIUKI_W32_PAINT_PUBLISH;memcpy(event.payload,&page,sizeof(page));paint_turn(&presenter,&event);
     assert(records==6 && timing_records==6 && strstr(last,"suppressed=1"));
     puts("PASS fx-hlmenu9 page CPU, open fault/blocked overlap and wait dependency endpoints");
+    /* A publication worker must not block draining its own evidence.
+     * Discard only its frozen reports, preserve peers, and count losses. */
+    g_ticks+=1000;
+    page.action=CIUKI_W32_PAINT_BEGIN;memcpy(event.payload,&page,sizeof(page));paint_record(&presenter,&event);
+    page.action=CIUKI_W32_PAINT_PUBLISH;memcpy(event.payload,&page,sizeof(page));paint_record(&presenter,&event);
+    struct ciuki_w32_diagnostic discard={.header={1,sizeof(discard),W32_DIAGNOSTIC,0},
+        .kind=CIUKI_W32_DIAG_PAINT,.payload={CIUKI_W32_PAINT_DISCARD}};
+    assert(!w32_record_validate(&discard,sizeof(discard),true));
+    discard.payload[4]=1;assert(w32_record_validate(&discard,sizeof(discard),true));discard.payload[4]=0;
+    paint_record(&thread,&discard);assert(!state.paint_dropped);
+    paint_record(&presenter,&discard);assert(state.paint_dropped==1);
+    paint_record(&presenter,&drain);assert(records==6 && timing_records==6);
+    event.status=0;g_ticks+=1000;
+    page.action=CIUKI_W32_PAINT_BEGIN;memcpy(event.payload,&page,sizeof(page));paint_record(&presenter,&event);
+    page.action=CIUKI_W32_PAINT_PUBLISH;memcpy(event.payload,&page,sizeof(page));paint_turn(&presenter,&event);
+    assert(records==7 && timing_records==7 && strstr(last,"suppressed=1"));
+    puts("PASS fx-hlmenu9 presenter discard: no output, per-publisher isolation, counted suppression");
     w32_free(state.profile_modules,sizeof(*state.profile_modules));return 0;
 #endif
 #ifdef HLMENU6M_TEST
