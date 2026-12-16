@@ -4,6 +4,7 @@
 #include "fake.h"
 #include "scan.h"
 #include "native_layout.h"
+#include "vfs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +31,9 @@ static void mount_volume(void) {
 }
 static struct fat_entry create(uint32_t dir,const char *name,uint8_t attr) {
     struct fat_entry e;
-    OK(tx((struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=dir,.name=name,.attr=attr,.entry=&e}));
+    int error=tx((struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=dir,.name=name,.attr=attr,.entry=&e});
+    if (error) fprintf(stderr,"create %s parent=%u error=%d readonly=%d reason=%s\n",name,dir,error,volume.readonly,volume.readonly_reason);
+    OK(error);
     return e;
 }
 static uint32_t folder(const char *name) { return create(volume.root,name,FAT_ATTR_DIR).first; }
@@ -60,6 +63,21 @@ static void creation(void) {
         check_name(parent,names[i],"README.TXT",i ? 1 : 0);
         struct fat_entry e;
         CHECK(tx((struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=parent,.name="readme.TXT",.entry=&e})==-FS_EEXIST);
+    }
+    /* All CP437 lowercase characters without a simple uppercase mapping,
+     * including sharp s whose full uppercase expands to two characters. */
+    const uint16_t uncased_lower[]={0x00df,0x00aa,0x00ba,0x207f};
+    for (unsigned i=0;i<sizeof(uncased_lower)/sizeof(*uncased_lower);i++) {
+        uint16_t units[]={uncased_lower[i],'.','T','X','T'}; char name[16],folder_name[8];
+        OK(path_from_ucs2(units,5,name,sizeof(name))); CHECK(path_cp437(units[0])>=128);
+        CHECK(path_upper(units[0])==units[0]);
+        snprintf(folder_name,sizeof(folder_name),"LOW%u",i); uint32_t dir=folder(folder_name);
+        struct fat_entry e=create(dir,name,0); check_name(dir,name,name,1);
+        units[4]='Z'; OK(path_from_ucs2(units,5,name,sizeof(name)));
+        OK(tx((struct fat_transaction_args){.op=FAT_TX_RENAME,.entry=&e,.directory=dir,.name=name}));
+        check_name(dir,name,name,1);
+        struct fat_entry tmp=create(dir,"TEMP.TMP",0);
+        OK(replace(&tmp,&e,dir,name,false)); check_name(dir,name,name,1);
     }
     const char *extended[]={"CAFÉ.TXT","café.txt","à.TXT"};
     const char *aliases[]={"CAFÉ.TXT","CAFÉ.TXT","à.TXT"};
@@ -111,6 +129,19 @@ static void replacements(void) {
     puts("PASS rename-replace: collector roundtrip, requested case, retained old data, both ignored identities and surviving collisions");
 }
 static void renames(void) {
+    uint32_t grow=folder("GROW");
+    struct fat_entry fresh=create(grow,"README.TXT",0),dot,parent_entry;
+    CHECK(fresh.index==2 && !fresh.lfn_count);
+    size_t done; OK(fat_write(&volume,&fresh,0,"grow",4,&done)); CHECK(done==4);
+    uint32_t first=fresh.first;
+    OK(tx((struct fat_transaction_args){.op=FAT_TX_RENAME,.entry=&fresh,.directory=grow,.name="Readme.txt"}));
+    CHECK(fresh.index!=2 && fresh.first==first); check_name(grow,"Readme.txt","README.TXT",1);
+    OK(fat_lookup(&volume,grow,".",&dot)); OK(fat_lookup(&volume,grow,"..",&parent_entry));
+    CHECK(dot.first==grow && !parent_entry.first);
+    char bytes[4]; OK(fat_read(&volume,&fresh,0,bytes,4,&done)); CHECK(done==4 && !memcmp(bytes,"grow",4));
+    uint32_t cursor=0; unsigned owners=0; int error;
+    while (!(error=fat_next(&volume,grow,&cursor,&dot))) if (strcmp(dot.name,".") && strcmp(dot.name,"..")) owners++;
+    CHECK(error==-FS_ENOENT && owners==1);
     uint32_t a=folder("MOVEA"),b=folder("MOVEB");
     struct fat_entry e=create(a,"Mixed.txt",0);
     OK(tx((struct fat_transaction_args){.op=FAT_TX_RENAME,.entry=&e,.directory=a,.name="UPPER.TXT"}));
@@ -197,52 +228,194 @@ static void layout_plans(void) {
     }
     puts("PASS FAT32 journal relocation plans: exact slot masks, uppercase/mixed/lower, imported NT bits cleared, old records accepted, no writes during planning");
 }
-static int cut_operation(uint32_t dir,const char *name) {
-    mount_volume(); struct fat_entry old,tmp;
-    OK(fat_lookup(&volume,dir,"CIUKILOG.ZIP",&old)); OK(fat_lookup(&volume,dir,"CIUK5678.TMP",&tmp));
-    int e=replace(&tmp,&old,dir,name,false);
-    if (!e) e=fat_commit(&volume);
-    cache_destroy(&cache); return e;
+struct cut_case {
+    uint32_t from,to,first;
+    unsigned kind;
+    const char *source_name,*old_name,*new_name;
+    bool rename_only,directory;
+};
+static int cut_operation(const struct cut_case *c) {
+    struct fat_entry source,target;
+    OK(fat_lookup(&volume,c->from,c->source_name,&source));
+    if (!c->rename_only) OK(fat_lookup(&volume,c->to,c->old_name,&target));
+    int e=c->rename_only ? tx((struct fat_transaction_args){.op=FAT_TX_RENAME,.entry=&source,.directory=c->to,.name=c->new_name}) :
+        replace(&source,&target,c->to,c->new_name,false);
+    return e ? e : fat_commit(&volume);
+}
+static void cut_namespace(const struct cut_case *c) {
+    struct fat_entry target,source,e; unsigned owners=0; int error;
+    int dest=fat_lookup(&volume,c->to,c->new_name,&target);
+    int src=fat_lookup(&volume,c->from,c->source_name,&source);
+    CHECK(!dest || dest==-FS_ENOENT); CHECK(!src || src==-FS_ENOENT);
+    /* A missing destination always requires the complete original source.
+     * An old replacement at the destination also requires that source. */
+    if (dest || target.first!=c->first) CHECK(!src && source.first==c->first);
+    else if (c->from!=c->to || !path_equal(c->source_name,c->new_name)) CHECK(src==-FS_ENOENT);
+    for (unsigned d=0;d<(c->from==c->to ? 1u : 2u);d++) {
+        uint32_t dir=d ? c->to : c->from,cursor=0;
+        while (!(error=fat_next(&volume,dir,&cursor,&e))) {
+            if (e.first!=c->first || !strcmp(e.name,".") || !strcmp(e.name,"..")) continue;
+            owners++;
+            CHECK((dir==c->from && !strcmp(e.name,c->source_name)) || (dir==c->to && !strcmp(e.name,c->new_name)));
+            if (!c->directory) {
+                char data[3]; size_t done; OK(fat_read(&volume,&e,0,data,3,&done)); CHECK(done==3 && !memcmp(data,"new",3));
+            } else {
+                struct fat_entry up; OK(fat_lookup(&volume,e.first,"..",&up)); CHECK(up.first==dir);
+            }
+        }
+        CHECK(error==-FS_ENOENT);
+    }
+    CHECK(owners==1); /* Never neither, never two names for the same chain. */
+}
+static unsigned runtime_publications;
+static void namespace_publication(void *ctx,uint64_t group,enum fat_publication_stage stage,char event,int error) {
+    (void)group; (void)stage; (void)error;
+    if (event=='G') { runtime_publications++; cut_namespace(ctx); }
+}
+static void restore_crash(const struct fake_sector *saved,unsigned count) {
+    fake_power_loss(&disk);
+    for (unsigned i=0;i<disk.undo_count;i++) {
+        /* Recovery can touch additional FAT/flag sectors: those were still
+         * baseline bytes in the captured crash state. No image copy. */
+        const struct fake_sector *s=i<count ? &saved[i] : &disk.undo[i];
+        OK(fake_raw_write(&disk,s->lba,s->data));
+    }
+    disk.events=disk.writes=disk.flushes=disk.flush_calls=0;
+}
+static unsigned replay_cuts(const struct cut_case *c) {
+    unsigned count=disk.undo_count;
+    struct fake_sector *saved=calloc(count,sizeof(*saved)); CHECK(saved);
+    for (unsigned i=0;i<count;i++) {
+        saved[i].lba=disk.undo[i].lba; OK(fake_raw_read(&disk,saved[i].lba,saved[i].data));
+    }
+    disk.events=0; mount_volume(); cut_namespace(c); unsigned events=disk.events;
+    cache_destroy(&cache);
+    for (unsigned cut=1;cut<=events;cut++) {
+        restore_crash(saved,count); disk.cut_at=cut; OK(cache_init(&cache,2*1024*1024));
+        int error=fat_mount(&volume,&cache,&disk.dev,0,disk.dev.capacity,true);
+        CHECK(disk.cut && (error<0 || volume.readonly));
+        fat_discard_pending(&volume); cache_destroy(&cache); fake_power_loss(&disk);
+        mount_volume(); cut_namespace(c);
+        for (unsigned copy=0;copy<2;copy++) {
+            struct scan_result s=independent_scan(disk.fd,copy); CHECK(!s.lost && !s.divergent && !s.corrupt && !s.crosslinks);
+        }
+        cache_destroy(&cache);
+    }
+    restore_crash(saved,count); free(saved); return events;
+}
+static void deferred_namespace(const struct cut_case *c,bool damaged) {
+    static struct vfs space;
+    static struct vfs_table table;
+    for (unsigned background=0;background<2;background++) {
+        unsigned writes=disk.writes,flushes=disk.flushes;
+        OK(cache_init(&cache,2*1024*1024));
+        OK(fat_prepare_removable(&volume,&cache,&disk.dev,0,disk.dev.capacity)); volume.preparing=false;
+        CHECK(volume.defrag_find && volume.layout_probe_pending);
+        if (background) {
+            int e; do { e=fat_layout_probe_step(&volume,3); } while (!e);
+            CHECK(e==1 && !volume.layout_probe_pending && volume.defrag_find);
+        }
+        vfs_init(&space); OK(vfs_attach(&space,2,&volume)); OK(vfs_table_init(&space,&table,2));
+        /* Enumerate the 255-character case rather than passing a complete
+         * path longer than VFS's independent 260-character path limit. */
+        char path[32]; snprintf(path,sizeof(path),"C:/CUT%u%c%s",c->kind,c->from==c->to ? 'A' : 'B',background ? "/*" : "");
+        struct fat_entry e;
+        for (unsigned repeat=0;repeat<2;repeat++) {
+            struct vfs_find find;
+            int error=background ? vfs_find_first(&table,path,FAT_ATTR_DIR|VFS_FIND_LFN,&find,&e) : vfs_stat(&table,path,&e);
+            if (background && !damaged) while (!error && e.first!=c->first) error=vfs_find_next(&table,&find,&e);
+            if (damaged) {
+                if (error!=-FS_EIO || !volume.defrag_find)
+                    fprintf(stderr,"deferred damaged background=%u repeat=%u error=%d find=%d layout=%d mounted=%d\n",
+                        background,repeat,error,volume.defrag_find,volume.layout_probe_pending,volume.mounted);
+                CHECK(error==-FS_EIO && volume.defrag_find);
+            }
+            else { OK(error); CHECK(e.first==(background ? c->first : c->to) && !volume.defrag_find); cut_namespace(c); }
+        }
+        vfs_table_destroy(&table); OK(vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
+        CHECK(disk.writes==writes && disk.flushes==flushes);
+    }
+}
+static void damaged_log(const struct cut_case *c,uint64_t sector) {
+    uint8_t saved[512],bad[512]; OK(fake_raw_read(&disk,sector,saved)); memcpy(bad,saved,512); bad[400]^=1;
+    OK(fake_raw_write(&disk,sector,bad)); unsigned writes=disk.writes;
+    OK(cache_init(&cache,2*1024*1024));
+    CHECK(fat_mount(&volume,&cache,&disk.dev,0,disk.dev.capacity,false)==-FS_EIO);
+    CHECK(disk.writes==writes); fat_discard_pending(&volume); cache_destroy(&cache);
+    deferred_namespace(c,true);
+    OK(fake_raw_write(&disk,sector,saved));
+}
+static void pad(uint32_t dir,unsigned count) {
+    static unsigned serial;
+    for (unsigned i=0;i<count;i++) { char name[16]; snprintf(name,sizeof(name),"PAD%u",serial++); (void)create(dir,name,0); }
 }
 static void cuts(void) {
-    uint32_t dir=folder("CUTS"); struct fat_entry old=create(dir,"CIUKILOG.ZIP",0),tmp=create(dir,"CIUK5678.TMP",0);
-    size_t done; OK(fat_write(&volume,&old,0,"old",3,&done)); OK(fat_write(&volume,&tmp,0,"new",3,&done));
-    OK(fat_unmount(&volume)); cache_destroy(&cache);
-    disk.undo_enabled=true; unsigned trials=0;
-    const char *names[]={"CIUKILOG.ZIP","CiukiLog.zip"};
-    for (unsigned spelling=0;spelling<2;spelling++) for (unsigned mode=0;mode<4;mode++) {
-        fake_reset(&disk); disk.reorder=mode!=0; disk.cut_mode=mode-1;
-        OK(cut_operation(dir,names[spelling])); unsigned events=disk.events; CHECK(events>0);
-        fake_reset(&disk);
-        for (unsigned cut=1;cut<=events;cut++) {
-            /* Mount is part of the baseline event count, but arm only after
-             * mount to allow the usual mount recovery assertions. */
-            mount_volume(); struct fat_entry target,source;
-            OK(fat_lookup(&volume,dir,"CIUKILOG.ZIP",&target)); OK(fat_lookup(&volume,dir,"CIUK5678.TMP",&source));
-            unsigned before=disk.events;
-            if (cut<=before) { cache_destroy(&cache); fake_reset(&disk); continue; }
-            disk.cut_at=cut;
-            int error=replace(&source,&target,dir,names[spelling],false);
-            if (!error) error=fat_commit(&volume);
-            CHECK(error<0 && disk.cut);
-            cache_destroy(&cache); fake_power_loss(&disk);
-            for (unsigned copy=0;copy<2;copy++) {
-                struct scan_result s=independent_scan(disk.fd,copy); CHECK(!s.crosslinks && !s.corrupt);
-            }
-            mount_volume();
-            struct scan_result s=independent_scan(disk.fd,0); CHECK(!s.lost && !s.divergent && !s.corrupt && !s.crosslinks);
-            struct fat_entry e; int r=fat_lookup(&volume,dir,"CIUKILOG.ZIP",&e);
-            if (!r) {
-                CHECK(!strcmp(e.alias,"CIUKILOG.ZIP"));
-                CHECK(!strcmp(e.name,"CIUKILOG.ZIP") || !strcmp(e.name,names[spelling]));
-                CHECK(e.lfn_count==(!strcmp(e.name,"CIUKILOG.ZIP") ? 0u : 1u));
-                char data[3]; OK(fat_read(&volume,&e,0,data,3,&done)); CHECK(done==3 && (!memcmp(data,"old",3) || !memcmp(data,"new",3)));
-            } else CHECK(r==-FS_ENOENT); /* existing tombstone crash frontier */
-            cache_destroy(&cache); fake_reset(&disk); trials++;
+    /* Exercise first-time log provisioning, not only a preallocated journal. */
+    struct fat_entry log; OK(fat_lookup(&volume,volume.root,"CIUKIDF.LOG",&log)); OK(fat_remove(&volume,&log,false));
+    unsigned trials=0,replays=0,max_redo=0;
+    for (unsigned kind=0;kind<5;kind++) {
+        char folder_name[8],long_source[256],long_target[256];
+        snprintf(folder_name,sizeof(folder_name),"CUT%uA",kind); uint32_t a=folder(folder_name),b=a;
+        if (kind==1 || kind==4) { snprintf(folder_name,sizeof(folder_name),"CUT%uB",kind); b=folder(folder_name); }
+        struct cut_case c={.from=a,.to=b,.kind=kind,.source_name="CIUK5678.TMP",.old_name="CIUKILOG.ZIP",.new_name="CIUKILOG.ZIP"};
+        if (kind==3) { c.rename_only=true; c.source_name="README.TXT"; c.new_name="Readme.txt"; }
+        if (kind==4) {
+            memset(long_source,'a',255); long_source[255]=0; memset(long_target,'b',255); long_target[255]=0;
+            c.source_name=long_source; c.old_name=c.new_name=long_target; c.directory=true; pad(a,13); pad(b,13);
         }
+        struct fat_entry target={0};
+        if (!c.rename_only) target=create(b,c.old_name,c.directory ? FAT_ATTR_DIR : 0);
+        if (kind==1) pad(b,12); /* Destination LFN straddles a sector. */
+        if (kind==2) pad(a,13); /* Source and target owners occupy different sectors. */
+        if (kind==4) pad(b,27); /* Ten distinct source/target/destination/.. sectors. */
+        struct fat_entry source=create(a,c.source_name,c.directory ? FAT_ATTR_DIR : 0); c.first=source.first;
+        size_t done;
+        if (!c.directory) {
+            if (!c.rename_only) OK(fat_write(&volume,&target,0,"old",3,&done));
+            OK(fat_write(&volume,&source,0,"new",3,&done)); c.first=source.first;
+        }
+        if (kind==3) pad(a,13); /* Block growth in front and force multi-sector relocation. */
+        OK(fat_unmount(&volume)); cache_destroy(&cache); disk.undo_enabled=true;
+        for (unsigned spelling=0;spelling<(kind<3 ? 2u : 1u);spelling++) for (unsigned mode=0;mode<4;mode++) {
+            bool replayed=false;
+            if (kind<3) c.new_name=spelling ? "CiukiLog.zip" : "CIUKILOG.ZIP";
+            fake_reset(&disk); disk.reorder=mode!=0; disk.cut_mode=mode-1;
+            mount_volume(); volume.publication_observer=namespace_publication; volume.publication_ctx=&c;
+            OK(cut_operation(&c)); unsigned events=disk.events; CHECK(events>0);
+            cache_destroy(&cache); fake_reset(&disk);
+            for (unsigned cut=1;cut<=events;cut++) {
+                mount_volume(); unsigned before=disk.events;
+                if (cut<=before) { cache_destroy(&cache); fake_reset(&disk); continue; }
+                disk.cut_at=cut; int error=cut_operation(&c); CHECK(error<0 && disk.cut);
+                cache_destroy(&cache); fake_power_loss(&disk);
+                /* Read-only recovery overlays the committed namespace without
+                 * modifying the medium, even if raw owner sectors disagree. */
+                unsigned writes=disk.writes; OK(cache_init(&cache,2*1024*1024));
+                OK(fat_mount(&volume,&cache,&disk.dev,0,disk.dev.capacity,false));
+                CHECK(disk.writes==writes); cut_namespace(&c);
+                bool committed=volume.defrag_redo_count!=0;
+                if (volume.defrag_redo_count>max_redo) max_redo=volume.defrag_redo_count;
+                uint64_t header=0,payload=0;
+                bool damage=committed && !replayed && kind==4 && !spelling && !mode;
+                if (damage) {
+                    struct fat_entry journal; OK(fat_lookup(&volume,volume.root,"CIUKIDF.LOG",&journal));
+                    OK(fat_layout_file_sector(&volume,&journal,0,&header)); OK(fat_layout_file_sector(&volume,&journal,512,&payload));
+                }
+                fat_discard_pending(&volume); cache_destroy(&cache);
+                if (damage) { damaged_log(&c,header); damaged_log(&c,payload); }
+                if (committed && !replayed) { deferred_namespace(&c,false); replays+=replay_cuts(&c); replayed=true; }
+                mount_volume(); cut_namespace(&c);
+                for (unsigned copy=0;copy<2;copy++) {
+                    struct scan_result s=independent_scan(disk.fd,copy);
+                    CHECK(!s.lost && !s.divergent && !s.corrupt && !s.crosslinks);
+                }
+                cache_destroy(&cache); fake_reset(&disk); trials++;
+            }
+        }
+        disk.undo_enabled=false; disk.reorder=false; mount_volume();
     }
-    disk.undo_enabled=false; disk.reorder=false; mount_volume();
-    printf("PASS FAT%u replacement crash cuts: %u, uppercase/mixed, four persistence modes, both FATs crosslinks=0 corrupt=0; recovery lost=0\n",volume.type,trials);
+    CHECK(max_redo==10 && replays>0 && runtime_publications>0);
+    printf("PASS FAT%u replacement/relocation crash cuts: %u, replay cuts: %u, max images: %u, runtime publications: %u; every cut checks source payload, exactly one owner, RO replay no writes, both FATs clean after recovery\n",volume.type,trials,replays,max_redo,runtime_publications);
 }
 int main(int argc,char **argv) {
     CHECK(argc==2); OK(fake_open(&disk,argv[1])); mount_volume();

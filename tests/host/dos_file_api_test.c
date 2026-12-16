@@ -283,6 +283,16 @@ static void mutation_tests(void) {
     path_set("C:/MUTATE.DAT"); strcpy((char *)guest+0x50200,"C:/DIR/MOVED.DAT");
     f=frame(0x5600); f.dx=0x100; f.di=0x200; f=call(f); CHECK(!(f.flags&1));
     OK(vfs_stat(&native_table,"C:/DIR/MOVED.DAT",&ent));
+    /* A fresh uppercase create has no LFN and occupies slot 2. INT 21h
+     * AH=56h must relocate when '..' blocks the required LFN prefix. */
+    f=path_call(0x3900,"C:/GROW"); CHECK(!(f.flags&1));
+    h=create_file("C:/GROW/README.TXT"); close_file(h);
+    OK(vfs_stat(&native_table,"C:/GROW/README.TXT",&ent)); CHECK(ent.index==2 && !ent.lfn_count);
+    path_set("C:/GROW/README.TXT"); strcpy((char *)guest+0x50200,"C:/GROW/Readme.txt");
+    f=frame(0x5600); f.dx=0x100; f.di=0x200; f=call(f); CHECK(!(f.flags&1));
+    OK(vfs_stat(&native_table,"C:/GROW/Readme.txt",&ent));
+    CHECK(ent.index!=2 && ent.lfn_count==1 && !strcmp(ent.name,"Readme.txt") && !strcmp(ent.alias,"README.TXT"));
+    OK(vfs_stat(&native_table,"C:/GROW/..",&ent));
     path_set("C:/EXTENDED.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x42; f.cx=0; f.dx=0x11; f=call(f);
     CHECK(!(f.flags&1) && f.cx==2); close_file(f.ax);
     path_set("C:/EXTENDED.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x42; f.cx=0; f.dx=0x11; f=call(f);

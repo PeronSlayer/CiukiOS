@@ -608,6 +608,17 @@ static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {
     fs_wr16(psp+0x32,20); fs_wr16(psp+0x34,0x18); fs_wr16(psp+0x36,0x2000); memset(psp+0x18,255,20);
     lfn_failure_tests(b);
     struct dfv2_call k;
+    /* fx-fatalias R2: the Win98 LFN DOS rename path on both the private
+     * logical provider and physical FAT transactions, with a warmed cache. */
+    strcpy((char *)input,"C:\\LFGROW"); k=lfn_call(b,0x7139,0,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"C:\\LFGROW\\README.TXT"); k=lfn_call(b,0x716c,0x42,0x20,0x10,0); CHECK(!(k.flags&1));
+    lfn_close(b);
+    struct fat_entry growth; OK(vfs_stat(&native_table,"C:/LFGROW/README.TXT",&growth)); CHECK(growth.index==2 && !growth.lfn_count);
+    strcpy((char *)output,"C:\\LFGROW\\Readme.txt"); k=lfn_call(b,0x7156,0,0,0,0); CHECK(!(k.flags&1));
+    OK(vfs_stat(&native_table,"C:/LFGROW/Readme.txt",&growth));
+    CHECK(growth.index!=2 && growth.lfn_count==1 && !strcmp(growth.name,"Readme.txt") && !strcmp(growth.alias,"README.TXT"));
+    strcpy((char *)input,"C:\\LFGROW\\Readme.txt"); k=lfn_call(b,0x7141,0,0,0,0); CHECK(!(k.flags&1));
+    strcpy((char *)input,"C:\\LFGROW"); k=lfn_call(b,0x713a,0,0,0,0); CHECK(!(k.flags&1));
     strcpy((char *)input,"C:\\Mixed Case Directory"); k=lfn_call(b,0x7139,0,0,0,0); CHECK(!(k.flags&1));
     k=lfn_call(b,0x713b,0,0,0,0); CHECK(!(k.flags&1));
     k=lfn_call(b,0x7147,0,0,3,0x100); CHECK(!(k.flags&1));

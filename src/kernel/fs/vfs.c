@@ -2471,7 +2471,7 @@ static int transaction_once(struct vfs *,struct fat_volume *,struct fat_transact
  * it never reads an ordinary entry while the journal's presence is unknown. */
 __attribute__((noinline)) static int layout_ready(struct vfs *v,struct fat_volume *vol,unsigned drive) {
     if (vol->layout_recovery) return -FS_EUCLEAN;
-    if (!vol->layout_probe_pending) return 0;
+    if (!vol->layout_probe_pending && !vol->defrag_find) return 0;
     if (!(v->active&vfs_drive_mask(drive))) return -FS_EIO;
     uint32_t taken=0;int e=vfs_turn_take_locked(v,vfs_drive_mask(drive),&taken);
     if (!e) e=VFS_IO(v,fat_layout_probe(vol));
@@ -2803,7 +2803,16 @@ static int resolve_once(struct vfs_table *t, const char *path, struct resolved *
         while (*link) {
             struct vfs_cached_path *p=*link;
             if (p->resolved.drive==drive && cached_volume(t->vfs,drive,p->volume,p->sequence,p->generation,p->media,p->epoch) && path_equal(p->path,full)) {
-                *r=p->resolved; *link=p->next; p->next=c->paths; c->paths=p;
+                *r=p->resolved;
+                /* The parent is case-insensitive; a rename/create leaf is
+                 * the caller's spelling, even after a warmed lookup of the
+                 * same path (README.TXT -> Readme.txt). */
+                const char *leaf=full+1;
+                for (const char *s=leaf;*s;s++) if (*s=='/') leaf=s+1;
+                size_t length=strlen(leaf);
+                if (length>=sizeof(r->name)) return -FS_ENAMETOOLONG;
+                memcpy(r->name,leaf,length+1);
+                *link=p->next; p->next=c->paths; c->paths=p;
                 t->vfs->path_cache_hits++; return 0;
             }
             link=&p->next;

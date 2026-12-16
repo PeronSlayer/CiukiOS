@@ -187,7 +187,8 @@ static void wise_pattern(uint32_t user) {
     unsigned writes_before=disk[0].writes, flushes_before=disk[0].flush_calls;
     pthread_t worker; atomic_store(&writer_stop,false); cache.writer_online=true;
     CHECK(!pthread_create(&worker,0,lazy_writer,0));
-    uint64_t total = 0, worst = 0, worst_sectors = 0, pass_total = 0; unsigned worst_at = 0; double start = now_ms(), move_ms = 0;
+    uint64_t total = 0, worst = 0, worst_sectors = 0, pass_total = 0, rename_barriers = 0;
+    unsigned worst_at = 0, fenced_moves = 0; double start = now_ms(), move_ms = 0;
     for (unsigned i = 0; i < DOC_FILES; i++) {
         char name[64], from[160], to[160]; doc_name(i, name);
         snprintf(from, sizeof(from), "%s\\~GLH%04x.TMP", dir_path, i + 2);
@@ -205,8 +206,17 @@ static void wise_pattern(uint32_t user) {
         CHECK(!w32((struct ciuki_w32_file_args){.action=W32_F_ATTR,.path=USER,.flags=0x20}).error);
         close_handle(a.result);
         struct model *m = model_add(name, 0);
-        uint64_t sectors = directory_sectors(dir), before = dir_reads; double t = now_ms();
+        uint64_t sectors = directory_sectors(dir), before = dir_reads, barriers = foreground_barriers; double t = now_ms();
         CHECK(!move_request(from, to));
+        uint64_t fences=foreground_barriers-barriers; rename_barriers+=fences;
+        if (fences) {
+            fenced_moves++;
+            /* R2 old-or-new recovery requires hard redo fences for a
+             * multi-sector ownership move. Bound that work, including the
+             * first fixed-size log allocation, without permitting ordinary
+             * create/write/close to become synchronous. */
+            if (!baseline) CHECK(fences<=(fenced_moves==1 ? 128u : 32u));
+        }
         move_ms += now_ms() - t;
         uint64_t cost = dir_reads - before;
         total += cost; pass_total += sectors;
@@ -234,7 +244,10 @@ static void wise_pattern(uint32_t user) {
            disk[0].flush_calls-flushes_before,atomic_load(&worker_checkpoints),(unsigned long long)(disk[0].writes-writes_before)*512,
            cache.dirty_peak,cache.phase_peak,cache.data_pages*4096,(cache.data_pages+cache.meta_pages+cache.workspace_pages+cache.writeback_pages)*4096,
            cache.hash_pages*4096,cache.dirty_budget,(disk[0].flush_calls-flushes_before)*2.0+(disk[0].writes-writes_before)*0.01,elapsed);
-    if (!baseline && !vcache_policy.disable_write_behind) CHECK(foreground_barriers-barriers_before==1);
+    printf("VCACHE namespace redo fenced_moves=%u rename_barriers=%llu ordinary_barriers=%llu\n",
+           fenced_moves,(unsigned long long)rename_barriers,
+           (unsigned long long)(foreground_barriers-barriers_before-rename_barriers));
+    if (!baseline && !vcache_policy.disable_write_behind) CHECK(foreground_barriers-barriers_before-rename_barriers==1);
     CHECK(!cache.phase_bytes && !cache.dirty_bytes);
     /* Discard volatile device/cache state: check all aliases and all bytes
      * against the model after the explicit frontier, never via dirty hits. */

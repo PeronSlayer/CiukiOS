@@ -62,7 +62,7 @@ struct fat_transaction {
     bool read_overflow;
     /* LOG_WRITE: DATA into owned reserved clusters only (see transaction
      * run). Independent of every other publication's metadata. */
-    bool data_only, buffered;
+    bool data_only, buffered, strict_durability;
     uint64_t read_sectors[FAT_TX_READ_PAGES*FAT_TX_PAGE_SECTORS];
     /* f1-89 Amendment 1 item 1: a C2 group larger than the 16-sector step
      * is published in chunks that share one cache group (open_group) and
@@ -123,7 +123,23 @@ static struct fat_transaction *transaction_alloc(bool mutation) {
 static int transaction_publish(struct fat_volume *, bool durable);
 static int transaction_durable(struct fat_volume *);
 static void defrag_redo_forget(struct fat_volume *);
+static uint8_t *defrag_redo_image(struct fat_volume *v,unsigned i) {
+    return i<8 ? v->defrag_redo+i*512u : v->defrag_redo_more+(i-8)*512u;
+}
+static int rename_publish(struct fat_volume *,struct fat_entry *,struct fat_entry *,struct fat_entry *,
+                          const uint16_t *,unsigned,const uint8_t [11]);
 static int defrag_compact_recover(struct fat_volume *,bool);
+/* Deferred mounts must discover a namespace redo before exposing names,
+ * including read-only browsing. A failed discovery remains a read gate. */
+static int defrag_namespace_ready(struct fat_volume *v) {
+    if (!v->defrag_find) return 0;
+    int e=defrag_compact_recover(v,false);
+    if (e) {
+        v->defrag_find=true; v->defrag_find_cluster=v->root;
+        v->defrag_find_sector=v->defrag_find_clusters=0;
+    } else v->defrag_find=false; /* overlay is ready before readers pass */
+    return e;
+}
 static bool transaction_suspend(struct fat_transaction *);
 static void transaction_resume(struct fat_transaction *);
 static int transaction_enter(struct fat_transaction *t) {
@@ -266,7 +282,7 @@ static struct fat_prepare_cache *alloc_windows(struct fat_volume *v) {
 static int window_sector(struct fat_volume *v, uint64_t s, const uint8_t **out)
 {
     for(unsigned i=0;i<v->defrag_redo_count;i++)if(v->defrag_redo_sector[i]==s) {
-        *out=v->defrag_redo+i*512u;return 0;
+        *out=defrag_redo_image(v,i);return 0;
     }
     struct fat_prepare_cache *p=v->prepare_cache;
     unsigned slot=2, count=1;
@@ -324,7 +340,7 @@ static int readsec_device(struct fat_volume *, uint64_t, void *);
 static int readsec(struct fat_volume *v, uint64_t s, void *b) {
     int interrupted=fs_request_check(); if (interrupted) return interrupted;
     for(unsigned i=0;i<v->defrag_redo_count;i++)if(v->defrag_redo_sector[i]==s) {
-        memcpy(b,v->defrag_redo+i*512u,512);return 0;
+        memcpy(b,defrag_redo_image(v,i),512);return 0;
     }
     struct fat_transaction *t=v->transaction;
     if (t && t->read_only) {
@@ -1865,7 +1881,9 @@ static uint8_t name_lfn_count(const char *name, const uint16_t *u, unsigned n, c
     /* A representable lowercase glyph can survive in the alias when its
      * uppercase counterpart is absent from CP437 (for example a-grave).
      * It still needs an LFN under the Win98 case-preservation rule. */
-    for (unsigned i=0;i<n;i++) if (path_upper(u[i])!=u[i]) return (uint8_t)((n+12)/13);
+    for (unsigned i=0;i<n;i++)
+        if (path_upper(u[i])!=u[i] || u[i]==0x00df || u[i]==0x00aa || u[i]==0x00ba || u[i]==0x207f)
+            return (uint8_t)((n+12)/13);
     char short_name[40];
     if (!alias_text(alias,short_name) && !strncmp(short_name,name,sizeof(short_name))) return 0;
     return (uint8_t)((n+12)/13);
@@ -2647,6 +2665,15 @@ int fat_rename(struct fat_volume *v, struct fat_entry *file, uint32_t parent, co
     dest=*file; dest.parent=parent; dest.lfn_count=name_lfn_count(name,u,n,alias);
     bool in_place=parent==file->parent;
     if (in_place) {
+        /* Grow here only when the complete prefix is available. A short
+         * entry immediately after '..' must relocate instead of ENOSPC. */
+        if (dest.index<dest.lfn_count) in_place=false;
+        else for (uint32_t i=dest.index-dest.lfn_count;i<file->lfn_index;i++) {
+            uint8_t b[32]; if ((e=dir_read(v,parent,i,b))) return e;
+            if (b[0]!=0xe5) { in_place=false; break; }
+        }
+    }
+    if (in_place) {
         if ((e=publication_stage(v,FAT_P_RENAME))) return e;
         /* fx-fatrace: the slots below (at most 21, three sectors) form one
          * publication; start it empty, so no chunk limit splits it
@@ -2654,36 +2681,21 @@ int fat_rename(struct fat_volume *v, struct fat_entry *file, uint32_t parent, co
         if (v->publication_pending && (e=barrier(v))) return e;
         /* Keep the owning short entry at the SAME index. Extend only into
          * contiguous deleted entries before it; never create two owners. */
-        if (dest.index<dest.lfn_count) return -FS_ENOSPC;
         dest.lfn_index=dest.index-dest.lfn_count;
-        for (uint32_t i=dest.lfn_index;i<file->lfn_index;i++) {
-            uint8_t b[32]; if ((e=dir_read(v,parent,i,b))) return e;
-            if (b[0]!=0xe5) return -FS_ENOSPC;
-        }
         for (uint32_t i=file->lfn_index;i<dest.lfn_index;i++) {
             uint8_t b[32]; if ((e=dir_read(v,parent,i,b))) return e; b[0]=0xe5;
             if ((e=dir_write(v,parent,i,b))) return e;
         }
     } else {
-        if ((e=slots(v,parent,dest.lfn_count+1,&dest.lfn_index))) return e;
-        dest.index=dest.lfn_index+dest.lfn_count;
-        if ((e=unlink_entry(v,file))) return e;
-        if (file->attr&FAT_ATTR_DIR) {
-            if ((e=publication_stage(v,FAT_P_RENAME))) return e;
-            uint8_t b[32]; if ((e=dir_read(v,file->first,1,b))) return e;
-            uint32_t first=(parent==v->root || !parent) ? 0 : parent;
-            fs_wr16(b+26,(uint16_t)first); fs_wr16(b+20,v->type==32 ? (uint16_t)(first>>16) : 0);
-            if ((e=dir_write(v,file->first,1,b)) || (e=barrier(v))) return e;
-        }
+        if ((e=rename_publish(v,file,0,&dest,u,n,alias))) return e;
     }
-    if ((e=publish_names(v,&dest,u,n,alias,in_place))) return e;
+    if (in_place && (e=publish_names(v,&dest,u,n,alias,true))) return e;
     identity_changed(v,file,&dest,FAT_ID_RENAME);
     *file=dest; return hints(v);
 }
-/* Native replacement reserves alias and destination capacity before either
- * name disappears. Transaction callers pin both namespace identities across
- * the durable tombstone/new-owner steps. On failure mount recovery reclaims
- * detached chains; no intermediate step creates two owners. */
+/* Replacement reserves names/capacity and publishes one guarded namespace
+ * change. Multi-sector changes commit a redo before retiring either owner;
+ * recovery selects the new namespace before checking cluster ownership. */
 int fat_rename_replace(struct fat_volume *v, struct fat_entry *file,
                        struct fat_entry *replacement, uint32_t parent,
                        const char *name, bool retain_replacement) {
@@ -2709,10 +2721,8 @@ int fat_rename_replace(struct fat_volume *v, struct fat_entry *file,
      * collision. Reserve new slots before publishing either tombstone. */
     uint8_t alias[11]; if ((e=make_alias(v,parent,u,n,alias,file,replacement,0))) return e;
     struct fat_entry dest=*file; dest.parent=parent; dest.lfn_count=name_lfn_count(name,u,n,alias);
-    if ((e=slots(v,parent,dest.lfn_count+1,&dest.lfn_index))) return e;
-    dest.index=dest.lfn_index+dest.lfn_count;
+    if ((e=rename_publish(v,file,replacement,&dest,u,n,alias))) return e;
     if (replacement) {
-        if ((e=unlink_entry(v,replacement))) return e;
         replacement->index=UINT32_MAX;
         if (!retain_replacement) {
             uint32_t chain=replacement->first;
@@ -2721,15 +2731,6 @@ int fat_rename_replace(struct fat_volume *v, struct fat_entry *file,
             if ((e=release_chain(v,chain))) return e;
         }
     }
-    if ((e=unlink_entry(v,file))) return e;
-    if ((file->attr&FAT_ATTR_DIR) && parent!=file->parent) {
-        if ((e=publication_stage(v,FAT_P_RENAME))) return e;
-        uint8_t b[32]; if ((e=dir_read(v,file->first,1,b))) return e;
-        uint32_t first=(parent==v->root || !parent) ? 0 : parent;
-        fs_wr16(b+26,(uint16_t)first); fs_wr16(b+20,v->type==32 ? (uint16_t)(first>>16) : 0);
-        if ((e=dir_write(v,file->first,1,b)) || (e=barrier(v))) return e;
-    }
-    if ((e=publish_names(v,&dest,u,n,alias,false))) return e;
     memcpy(dest.name,name,strlen(name)+1);
     uint8_t raw[32]={0}; memcpy(raw,alias,11); alias_decode(raw,dest.alias);
     identity_changed(v,file,&dest,FAT_ID_RENAME);
@@ -3231,8 +3232,7 @@ int fat_scan(struct fat_volume *v) {
     if (!v->prepare_cache) {
         p=alloc_windows(v);if (!p) return -FS_ENOMEM;v->prepare_cache=p;
     }
-    int e=0;
-    if (v->defrag_find) { v->defrag_find=false;e=defrag_compact_recover(v,false); }
+    int e=defrag_namespace_ready(v);
     if (!e) e=scan_volume(v,false,true);
     v->scan_ms=fs_now_ms()-began;
     if (!e) v->scan_deferred=false;
@@ -3277,6 +3277,7 @@ void fat_pin_moved(struct fat_volume *v,const struct fat_entry *before,const str
         p->moved_parent=after->parent; p->moved_index=after->index; p->moved=true;
     }
 }
+#include "fat_rename_journal.inc"
 #include "fat_defrag_compact.inc"
 
 static int reject(struct fat_volume *v, const char *why) { v->diagnostic=why; v->mounted=false; return -FS_EINVAL; }
@@ -3808,7 +3809,7 @@ int fat_enable_write_removable(struct fat_volume *v) {
     /* The header mount deferred the compaction redo-log lookup. Resolve it
      * and replay a committed redo before the first write of this session:
      * writing on the pre-compaction chain would leave a stale redo log. */
-    if (v->defrag_find) { v->defrag_find=false; if ((e=defrag_compact_recover(v,false))) return e; }
+    if ((e=defrag_namespace_ready(v))) return e;
     if (v->defrag_redo_count && (e=defrag_redo_apply(v))) return e;
     /* Without a trusted free count, count the active FAT now when that is
      * cheap (FAT12/16 and small FAT32: at most FAT_REMOVABLE_CENSUS_BYTES).
@@ -3963,7 +3964,7 @@ static int transaction_durable(struct fat_volume *v) {
     /* fx-dosclose round 2: the frontier was finished after a recorded write
      * fault (hard-error mark durable, failed sectors abandoned): ordering
      * proceeds; the loss is reported to its owners at close. */
-    if (e && v->completion.recorded && v->completion.error==e) e=0;
+    if (e && v->completion.recorded && v->completion.error==e && !t->strict_durability) e=0;
     if (!e) {
         t->dependency=t->last_published; t->durable_group=v->publication_group;
         t->undurable=false; t->open_group=0;

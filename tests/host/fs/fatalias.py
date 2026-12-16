@@ -17,6 +17,9 @@ def run(*args, **kwargs):
 
 
 def oracle(image, bits, env):
+    listing = run('mdir', '-a', '-i', str(image), '::/GROW', env=env,
+                  capture_output=True, text=True).stdout
+    assert 'README   TXT' in listing and 'Readme.txt' in listing, listing
     for i, name in enumerate(('CIUKILOG.ZIP', 'CiukiLog.zip', 'ciukilog.zip')):
         listing = run('mdir', '-a', '-i', str(image), f'::/REPL{i}', env=env,
                       capture_output=True, text=True).stdout
@@ -28,6 +31,14 @@ def oracle(image, bits, env):
     with image.open('rb') as stream:
         volume = FatVolume(stream)
         roots = {e[0]: e for e in volume.entries(0)}
+        # Independently decode the relocated entry and every CP437 lowercase
+        # character whose uppercase is unchanged or expands beyond one unit.
+        chars = [bytes([c]).decode('cp437') for c in range(128, 256)]
+        lowercase = [c for c in chars if c.islower() and (c.upper() == c or len(c.upper()) != 1)]
+        assert set(lowercase) == {'ß', 'ª', 'º', 'ⁿ'}, lowercase
+        for folder, name in [('GROW', 'Readme.txt')] + [(f'LOW{i}', c + '.TXZ') for i, c in enumerate(('ß', 'ª', 'º', 'ⁿ'))]:
+            entries = list(volume.entries(roots[folder][2]))
+            assert len(entries) == 1 and entries[0][0] == name, entries
         for prefix, names in [('CASE', ('README.TXT', 'Readme.txt', 'readme.txt')),
                               ('REPL', ('CIUKILOG.ZIP', 'CiukiLog.zip', 'ciukilog.zip'))]:
             for i, name in enumerate(names):
@@ -57,7 +68,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='fatalias-', dir=out) as temp:
         folder = Path(temp)
         binary = folder / 'fatalias'
-        sources = [f'src/kernel/fs/{s}.c' for s in ('fs_port', 'blkreq', 'cache', 'path', 'fat')]
+        sources = [f'src/kernel/fs/{s}.c' for s in ('fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro')]
         run('clang', '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-std=c17', '-Wall', '-Wextra', '-Werror',
             '-g', '-O1', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
             '-fno-omit-frame-pointer', '-pthread', '-Isrc/kernel/include', '-Isrc/kernel/fs',

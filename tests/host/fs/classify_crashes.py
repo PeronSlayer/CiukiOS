@@ -36,7 +36,7 @@ def classify(text):
         elif re.fullmatch(r'Cluster \d+ out of range \(\d+ > \d+\)\. Setting to EOF\.',line):
             assert bits==12 and oracle['lost']
             counts['unowned_fat12_fragment']+=1
-        elif line=='/Crash A/Crash file long.bin':
+        elif line in {'/Crash A/Crash file long.bin', '/CIUKIDF.LOG'}:
             # Append publishes its live tail before size. Only a longer chain is
             # accepted, with the unchanged published EOF and intact owned chains.
             detail=next(lines,'').strip()
@@ -45,9 +45,17 @@ def classify(text):
             size,bound=map(int,m.groups())
             expected={12:(12588,4096),16:(3372,1024),32:(1836,512)}
             eof,cluster=expected[bits]
-            assert size==eof and bound==((size+cluster-1)//cluster)*cluster
+            if line=='/CIUKIDF.LOG':
+                # First-time zero-header journal provisioning extends a live
+                # chain before publishing its new EOF. The RO mount has
+                # validated the log; only an aligned, incomplete allocation
+                # below its fixed final length is an accepted excess tail.
+                assert 0<=size<5632 and size%512==0
+            else:
+                assert size==eof
+            assert bound==((size+cluster-1)//cluster)*cluster
             assert next(lines,'').strip()==f'Truncating file to {size} bytes.'
-            counts['owned_excess_tail']+=1
+            counts['journal_excess_tail' if line=='/CIUKIDF.LOG' else 'owned_excess_tail']+=1
         elif line=='Long filename fragment "Renamed file." found outside a LFN sequence.':
             # The shorter same-index rename removes an old nonowning LFN part.
             assert next(lines,'').strip()=='(Maybe the start bit is missing on the last fragment)'

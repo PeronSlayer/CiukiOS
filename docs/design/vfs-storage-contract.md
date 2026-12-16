@@ -70,12 +70,60 @@ This applies to files and directories, ordinary/cross-folder rename and
 rename-replace. The latter excludes both source and replacement identities
 (parent plus short-entry index) from alias collisions before reserving the
 actual destination slot count. All other entries still participate. Slot
-reservation, tombstones and publication retain the existing transaction order;
-existing disk names and aliases are never normalized on read.
+reservation uses that count; existing disk names and aliases are never
+normalized on read.
 The journaled layout relocation planner follows the same slot rule and
 clears imported NT case bits in the new owner. Its validator accepts both
 unchanged case bits in older records and zero in newly planned records;
 all other owner metadata retains the existing equality checks.
+
+Round 2: a same-folder rename grows in place only if every additional
+preceding slot is deleted; otherwise it relocates the complete entry set.
+VFS may reuse the parent from a case-insensitive path-cache hit, but takes
+the final component's spelling from the current request. Reusing the cached
+leaf would silently turn a case-only DOS rename into an unchanged spelling.
+A relocation or replacement builds the complete directory change first.
+One-sector changes publish atomically. Multi-sector changes use the existing
+`CIUKIDF.LOG` redo mechanism, extended with a directory-record format and
+at most ten sector images (source, replacement, destination and `..`). The
+payload is durable before the checksummed commit header, and the header
+is durable before any namespace image. Recovery overlays every committed
+image before ownership scanning, then writes them and clears the header
+before admitting writes. Thus recovery chooses the old namespace before
+commit, or the new namespace after commit; a raw interrupted multi-sector
+write requires replay. Replacement chains are reclaimed only after the new
+namespace is durable and the redo header is cleared. Runtime transaction
+readers receive the entire directory change in one guarded publication.
+The legacy compaction log format remains readable.
+The reusable hidden/system log grows from its legacy 2,560-byte size to
+5,632 bytes: one commit sector plus up to ten after-image sectors. Its
+directory format is `CFRLOG1`; geometry, entry-set descriptors, exact slot
+masks and before/after sector checksums are validated before overlaying
+anything. A partial zero-header allocation is harmless and can be extended
+on retry. Two separate pages hold at most ten replay images. Namespace
+reads on deferred mounts finish redo discovery through the existing VFS
+volume turn before any lookup or enumeration, even when the background
+worker already finished the separate layout probe. The discovery flag stays
+set until the overlay is ready; refusal remains a read gate on retry.
+Namespace barriers require real success even if ordinary writeback has recorded an
+ignored write error. An interrupted journal operation revokes writes until
+remount resolves the redo; it cannot overwrite an unresolved commit. A
+multi-sector operation can report ENOSPC if journal space is unavailable,
+while both original names remain intact. Guarantees cover the existing
+sector-write cut model; stale logs and mismatched or damaged sectors are
+refused, rather than applied over unrelated bytes.
+Multi-sector namespace redo adds foreground fences to rename workloads. The
+Wise regression reports and bounds that cost separately; ordinary file
+create/write/close retains its single final explicit commit, and directory
+pass bounds and post-power-loss payload checks remain unchanged. Reducing
+these rename fences would require a separately designed batched redo log.
+
+The lowercase predicate also includes the CP437 lowercase characters with
+no simple uppercase mapping (`ß`, `ª`, `º`, `ⁿ`). Simple uppercasing alone
+cannot classify them. Linux v6.12 `to_shortname_char` clears its uppercase
+flag for high OEM bytes before mapping, so these spellings retain LFNs in
+its Win95 creation mode too. This correction does not change alias decoding
+or imported-volume case bits.
 
 Sources checked before implementation:
 

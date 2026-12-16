@@ -86,7 +86,7 @@ int fat_layout_probe_step(struct fat_volume *v,unsigned budget) {
 }
 int fat_layout_probe(struct fat_volume *v) {
     int e;do { e=fat_layout_probe_step(v,3); } while (!e);
-    return e<0 ? e : 0;
+    return e<0 ? e : defrag_namespace_ready(v);
 }
 int fat_layout_file_sector(struct fat_volume *v,const struct fat_entry *file,uint32_t offset,uint64_t *lba) {
     if (!v || !file || !lba || offset%512 || offset>=file->size || file->attr&FAT_ATTR_DIR) return -FS_EINVAL;
