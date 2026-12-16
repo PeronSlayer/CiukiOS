@@ -1,5 +1,9 @@
 # Heap metadata observation for fx-gtaheap
 
+**Current policy: Round 5 below supersedes all earlier permissions to read
+heap bookkeeping or PEB fields. Ordinary heap observations contain scalars
+from call arguments and results only.**
+
 The decision before implementation was to retain the production allocator. Entry-only
 captures do not identify the instruction or operand that produced the large
 allocation request. Add bounded observations of heap API outcomes and resident
@@ -253,3 +257,33 @@ variants fail on `aba97e2a1` at the forbidden resident read and pass after
 the change: no candidate bytes are read, no header validity or contents
 escape, the payload stays unchanged, and the original history entry and
 address survive. The lock and walk are test setup only.
+
+## Round 5: scalar heap observations only
+
+Rechecked [Microsoft HeapFree](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapfree),
+[Wine 10.0 heap.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/heap.c)
+and [Microsoft DLL best practices](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-best-practices).
+Freed storage can be coalesced and reused before the observation syscall;
+resident accessibility and a plausible header do not establish ownership.
+The lead's Round 5 decision therefore removes every heap header, link,
+heap-flag and PEB-field read from the diagnostic. No heap lock or walk is
+introduced. History retains only observed heap handles, returned addresses,
+requested sizes and allocation/release sequence numbers. Direct RTL calls
+and missed observations still prevent this history from certifying liveness.
+
+Ordinary records retain arguments, results, LastError, caller and PEB
+addresses as scalars, plus extent matches and history rollover. They no
+longer print sampled bytes, decoded headers, heap/PEB contents or matched
+words. The Round 3 oversized HeapAlloc entry record retains its registers,
+bounded return-address chain and verified resident executable-code window.
+This is the sole heap-diagnostic path permitted to inspect program memory.
+The resident transport, bounded preallocated tails, loss accounting and
+deferred output remain in place. The next T23 trial must correlate that
+entry with its completion and scalar history to identify the size producer;
+an absent code window or address equality alone cannot establish it.
+
+The no-read regression instruments every resident-memory read and checks
+HeapFree entry, failure and success, including stale history after reuse.
+It also checks allocation, reallocation and size observations and sanitized
+unused fields. Removed fixtures whose sole purpose was header/link capture;
+the production allocator replay and oversized-entry regressions remain.

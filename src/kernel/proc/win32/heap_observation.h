@@ -9,7 +9,6 @@
 #define HEAP_HISTORY 128u
 struct heap_result {
     uint32_t heap, ptr, bytes, seq, released;
-    uint32_t header[2], links[2];
 };
 struct heap_history {
     struct heap_result blocks[HEAP_HISTORY];
@@ -17,7 +16,7 @@ struct heap_history {
     bool wrapped;
 };
 struct heap_match {
-    uint32_t seq, ptr, bytes, released, address, word;
+    uint32_t seq, ptr, bytes, released;
 };
 
 /* Private extension of a named, entry-only HeapAlloc import. An ordinary
@@ -45,47 +44,7 @@ bool w32_heap_observation(const struct ciuki_w32_diagnostic *a) {
     return heap_boundary(&r);
 }
 
-enum { HEAP_PREFIX = 1, HEAP_FLAGS = 2, HEAP_PROCESS = 4, HEAP_GLOBAL = 8,
-       HEAP_LINKS = 16, HEAP_HISTORY_WRAPPED = 32,
-       HEAP_PROBED = 64, HEAP_PLAUSIBLE = 128 };
-
-/* Wine 10.0 ntdll/heap.c, struct block on i386. The preceding eight
- * bytes can still belong to an adjacent live allocation. Only publish
- * recognized metadata, including on an unsuccessful mutation. */
-static unsigned heap_header(struct process *p, uint32_t ptr, uint32_t *out, bool freed) {
-    uint32_t words[2];
-    if (ptr < CIUKI_W32_LOW + 8 || (ptr & 7) ||
-        ua_user_read_resident(p->memory,words,ptr - 8,sizeof(words))) return 0;
-    uint32_t units = words[0] & 0xffff, tail = words[0] >> 16;
-    uint32_t type = (words[1] >> 16) & 255, flags = words[1] >> 24;
-    if (freed) {
-        if (type != 'F' || (flags != 1 && flags != 0x81) || (!tail && units < 3)) return HEAP_PROBED;
-    } else if (type == 'u') {
-        if ((flags & 5) || units < 3 || tail > units * 8 - 8) return HEAP_PROBED;
-    } else if (type != 'L' || (flags & 0x87) != 4 || units || tail) return HEAP_PROBED;
-    out[0] = words[0];
-    out[1] = words[1];
-    return HEAP_PROBED | HEAP_PLAUSIBLE;
-}
-
-static void heap_sample(struct process *p, struct ciuki_w32_trace *r) {
-    uint32_t *v = r->value, heap = v[0], peb = v[11];
-    bool before = r->event == CIUKI_W32_TRACE_ENTER;
-    bool freeing = r->symbol[4] == 'F';
-    uint32_t ptr = before || freeing || r->symbol[4] == 'S' ? v[2] : v[7];
-    v[5] = v[8] = 0;
-    v[6] = ptr;
-    memset(v + 14,0,8 * sizeof(*v));
-    bool failed = !before && (r->symbol[4] == 'S' ? v[7] == UINT32_MAX : !v[7]);
-    if (!failed && (heap_header(p,ptr,v + 16,freeing && !before) & HEAP_PLAUSIBLE))
-        v[5] |= HEAP_PREFIX;
-    if (heap && heap <= UINT32_MAX - 20 && !ua_user_read_resident(p->memory,v + 18,heap + 12,8))
-        v[5] |= HEAP_FLAGS;
-    if (peb && peb <= UINT32_MAX - 0x6c) {
-        if (!ua_user_read_resident(p->memory,v + 20,peb + 0x18,4)) v[5] |= HEAP_PROCESS;
-        if (!ua_user_read_resident(p->memory,v + 21,peb + 0x68,4)) v[5] |= HEAP_GLOBAL;
-    }
-}
+enum { HEAP_HISTORY_WRAPPED = 32 };
 
 static struct heap_result *heap_recent(struct heap_history *h, unsigned age) {
     return &h->blocks[(h->next + HEAP_HISTORY - 1 - age) % HEAP_HISTORY];
@@ -166,22 +125,11 @@ static bool heap_origin(struct proc_thread *t, struct heap_history *h, const uin
     return true;
 }
 
-/* Compare a failed request with the newest observed extent and with exact
- * DWORDs from actual headers, normal free-list links and XP fields. Report
- * the address and word separately from the extent. Equality is not proof of
- * a load. An unsuccessful allocation never inserts a fabricated pointer. */
-static void heap_compare(struct heap_history *h, uint32_t *v, uint32_t bytes, struct heap_match *m) {
+/* Compare only observed arguments and results. An address or extent match
+ * cannot certify current ownership or identify the instruction that used it. */
+static void heap_compare(struct heap_history *h, const uint32_t *v, uint32_t bytes, struct heap_match *m) {
     if (bytes < 0x10000) return;
     h->focus = v[0];
-    const uint32_t fields[] = {v[0]+12, v[0]+16, v[11]+0x18, v[11]+0x68};
-    const unsigned masks[] = {HEAP_FLAGS,HEAP_FLAGS,HEAP_PROCESS,HEAP_GLOBAL};
-    for (unsigned i=0; i<4; i++) {
-        if ((v[5] & masks[i]) && v[18+i] == bytes) {
-            m->address = fields[i];
-            m->word = v[18+i];
-            break;
-        }
-    }
     for (unsigned i=0; i<HEAP_HISTORY; i++) {
         const struct heap_result *b = heap_recent(h,i);
         if (!b->ptr || b->heap != v[0]) continue;
@@ -191,29 +139,19 @@ static void heap_compare(struct heap_history *h, uint32_t *v, uint32_t bytes, st
             m->bytes = b->bytes;
             m->released = b->released;
         }
-        for (unsigned j=0; !m->address && j<2; j++) {
-            if (b->header[j] == bytes) {
-                m->address = b->ptr - 8 + j*4;
-                m->word = b->header[j];
-            } else if (b->links[j] == bytes) {
-                m->address = b->ptr + j*4;
-                m->word = b->links[j];
-            }
-        }
-        if (m->address && m->ptr) break;
+        if (m->ptr) break;
     }
 }
 
-/* Called on the UP kernel's nonscheduling path, before the ring publication
- * critical section. No links are followed. A successful free can return an
- * entire region, coalesce, or leave LFH data untouched. Only sample a pair
- * of links under a resident, ordinary Wine 'F'/FREE header. Keep them private
- * for comparisons. Never emit arbitrary words from the application payload. */
-static struct heap_match heap_observe(struct process *p, struct heap_history *h,
+/* Scalar-only bookkeeping on the resident observation path. No process or
+ * address-space argument is available here: no heap/PEB/header/link reads,
+ * even before a mutation or after a successful operation. */
+static struct heap_match heap_observe(struct heap_history *h,
                                       struct ciuki_w32_trace *r, uint32_t seq) {
     struct heap_match m = {0};
     uint32_t *v = r->value;
-    heap_sample(p,r);
+    v[5] = v[6] = v[8] = 0;
+    memset(v + 14,0,8 * sizeof(*v));
     if (h->wrapped) v[5] |= HEAP_HISTORY_WRAPPED;
     if (r->event == CIUKI_W32_TRACE_ENTER || r->symbol[4] == 'S') return m;
     bool freeing = r->symbol[4] == 'F', resize = r->symbol[4] == 'R';
@@ -221,10 +159,6 @@ static struct heap_match heap_observe(struct process *p, struct heap_history *h,
     if (!v[7]) {
         if (!freeing) {
             heap_compare(h,v,bytes,&m);
-            /* History cannot prove current metadata ownership, even for an
-             * unreleased exact base: direct RTL reuse can make it payload.
-             * Retain the match without re-reading any candidate bytes. */
-            if (m.ptr && m.ptr == bytes) v[6] = bytes;
         }
         return m;
     }
@@ -234,16 +168,13 @@ static struct heap_match heap_observe(struct process *p, struct heap_history *h,
             if (b->ptr != v[2] || b->heap != v[0]) continue;
             if (b->released) break;
             b->released = seq;
-            if (freeing && (v[5] & HEAP_PREFIX) && (v[17] >> 16) == 0x0146 &&
-                b->ptr <= UINT32_MAX-8 && !ua_user_read_resident(p->memory,b->links,b->ptr,8))
-                v[5] |= HEAP_LINKS;
             break;
         }
     }
     if (!freeing) {
         struct heap_result *b = &h->blocks[h->next];
         if (b->ptr) h->wrapped = true;
-        *b = (struct heap_result){.heap=v[0],.ptr=v[7],.bytes=bytes,.seq=seq,.header={v[16],v[17]}};
+        *b = (struct heap_result){.heap=v[0],.ptr=v[7],.bytes=bytes,.seq=seq};
         h->next = (h->next + 1) % HEAP_HISTORY;
     }
     return m;

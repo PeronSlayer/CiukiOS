@@ -14,7 +14,7 @@ static inline int k32_heap_traced(void) {
 }
 
 /* Pass only scalar arguments. Capture the return address in the exported
- * API body. Pointer metadata is sampled by the kernel without paging it in. */
+ * API body. The kernel retains these scalars without dereferencing them. */
 static inline void k32_heap_trace(const char *api, int before, HANDLE heap, DWORD flags,
                                   DWORD arg3, DWORD arg4, DWORD result, void *caller) {
     struct w32_teb *teb = NtCurrentTeb();
