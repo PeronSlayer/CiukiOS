@@ -3260,16 +3260,16 @@
     "advapi32.dll": "3d5d8cf2498075da100520c09df09459d0ba9975e6313a4968b55384f676b9b3",
     "avifil32.dll": "745367e74c1dddc61634592f33b2430b406fb3059cc9f0bbac9e9126991b4313",
     "ciukishell.dll": "f65d906a1778847b7a4cd5a5c3297a1c253581c82704480c88b7c57ba0dfb927",
-    "comctl32.dll": "8d7eb0beb67752e31f5ff2bc5d51cebd0e1da19d496a029dcefec0909143d1e3",
-    "comdlg32.dll": "859b99b4b82f4aa5bfe8cd8586c1d7743fc4c92131777990aef2561cbce79c8c",
+    "comctl32.dll": "491dd40bf52d8586d1d2c0e225ed0b5ab575044c0cd84e450ca83ef1c2b366ec",
+    "comdlg32.dll": "483c65299232a1afd0ecafc4dbee85079e9728a847d296b5679899e66653f39b",
     "crtdll.dll": "32fab805252cce0bbc804327a86ea9b16490f44b49f1274e4a8b157d64273bef",
     "crypt32.dll": "a06680fcdf0f0fe2c81af2b5ea139721ac431ce04e69a09dd1ea1fdc2c0273e5",
     "cryptui.dll": "ddfa8b07b4c6448b9d6996735ac5de0c950d6fab2eaa62a866d0f01e3ef648b9",
     "ddraw.dll": "43a1e3fd0945557ce61b7a078a519b3d215ec0abff7d217b23069e03a29bd5f9",
     "dhcpcsvc.dll": "6cd7e2b1d0f04d815189d7e5471fe1ef24952b477c32aad96e4a83548e226d9a",
-    "dinput.dll": "2f742f4da49bf7ad95665a238e99250df39c4f66c8345733a829d4635fe33ff3",
+    "dinput.dll": "76fa5855cd695078b7cfed9c28af198c76eb3565e584989519bdd4705e72965b",
     "dinput8.dll": "7e6775a45e72ec9ac3a0905cf55fb41c306b99738ad51f47b4595f42ab66c608",
-    "dplayx.dll": "5ba9965df79b392af4606b94956ae6fdbab4e7e4284898b4e5a813d61e1ea98b",
+    "dplayx.dll": "f95aca55da11098805306cac8b0e9f72bcfdc04d6ff180e2b6cdb6518ca3cf75",
     "dsetup.dll": "a99455f82baea2699e735b43d2b490ed38d2ffd45a8682c1875c97f07dff6e0b",
     "dsetup32.dll": "cc064f001c3173b749a3cb66f2f0c04aabfd80b9660b25697fc0e59a644c28d3",
     "dsound.dll": "2632a8c4e959e86483e39debd22ef369409a1317b2bdad76d7d9851c4aacfed6",
@@ -3281,9 +3281,9 @@
     "imagehlp.dll": "4574cbeba050719777628e1f71b3f1e49daab0e61fa7a436e5872fa1d23aa4d1",
     "imm32.dll": "1c1da4d4dcda44e5a2f678170eccba7809eb41719c2a776806e2b482690c82f1",
     "iphlpapi.dll": "ca137f96241eac9b9599133db68c46b34fa08c5a16e0ecbe69fb30f987583572",
-    "kernel32.dll": "130e4c50bd1d5d4d621e7348cfcd62da76fec5858046080a41fc2e206883fec3",
+    "kernel32.dll": "3da625f9d49704834a64c5420801767623f9f73f6d9331cf8c537797bc6996a6",
     "lz32.dll": "fe21db79476c9ce1d05281316f078536a9c685a6361d2e45baa2f42875ae0f29",
-    "mciavi32.dll": "1ba2df6ae6fcf96ebfb2e9e0881b9591518f25e242e007fa298afd8211573c13",
+    "mciavi32.dll": "b41094b80203c6a227a5a31533888c54e1a1f5dec7b27121d8fc44ab348c9e73",
     "mediaobj.dll": "94a3efaa6c1010fa4abf3ecbca21000e91865fa3892e98a95f6b6d69f5094383",
     "mlang.dll": "09349e478a919d85e8cc78e65516ae4c7e446a29ba9acfd39cbf4c0b559e79b0",
     "mpr.dll": "ebbd70b6c85f4560519de78d09e84f2039a089f67d2f1d25061f4194ae010690",
@@ -3295,28 +3295,28 @@
     "msvfw32.dll": "0642b18f01cd657a208ae905102005fc9c2c456b915f7a04d91eb743ab60f130",
     "msvidc32.dll": "32f50c935c18c09085ab032dd5ccf4df9ad4ed080a7e6c207f39b5bf7368acbb",
     "netapi32.dll": "d6de519b453f47415c7ee58f68ba58996257f57ac60d2cb5f8cd71d0a74949c4",
-    "ntdll.dll": "2a7f0ce44bcdba1492d9dc4ff98d1a8ce236ceb3dede91b5f2595d00623d8d84",
-    "ole32.dll": "f41cd7a4e60118f32d455140bc25d073006dc62f31d5e076b1102f08338ea532",
+    "ntdll.dll": "ed56b352f118b2e7b575f0e76c1ecd8a1700138fd642027b76859c9475eb8670",
+    "ole32.dll": "2aa83a6418f766821924a05b59c22e41a27020991e59ee7550dc131ca4181846",
     "opengl32.dll": "6514869bd029fd6ae13c26730896b9b68c9cccf50170f2e2391df2bde7ab0b51",
     "quartz.dll": "9788cc6a7ce351226d7e9365984e7edb16018a3e84b520965de616aa9f2663f2",
     "secur32.dll": "e6a39fb0259df4868dbeae2988d41140d65d6ef7cd263f80442a021e5f288170",
     "shdocvw.dll": "23353ca1ee6269b313914c2edd07d30b2d2d9e7fb9bab793c25eec099914473b",
-    "shell32.dll": "0eb583699e3f5395c011a306f0f9cbce1ea3e4e12dca7e87d8ca870e9f7ca765",
+    "shell32.dll": "f028f0f5fac9f8f679ae0cb4f720d54088921953c3a3ba815be7571c328492fa",
     "shfolder.dll": "c475bf70c1880b2d15fc015f7bc4fecfcf7c85065448883178c3689b3effba3d",
     "sxs.dll": "64dea9c2e01b5bdeab16d1a1d96d8d0038d9b67a68b968d3c6a4c3015e900b28",
     "tapi32.dll": "ae61e482ce54173d538e5597e670efe7c63da8b7884256432f20a04ec0894aa8",
     "urlmon.dll": "454e14c8e233202f46c21d4933c1d343490ff9689e232fb0f46902d8c83c8ea5",
-    "user32.dll": "83537418a8d15b3224b32903011294558c6cd41ac7a3f33f5a8bae6defa422a5",
+    "user32.dll": "2b7767a8de6cfd5844205ac2342cbefe73b0cbd9cfacd11e4d114625bdeffc98",
     "uxtheme.dll": "20f6a3ff31fac2c2e4fee332ca7db60e8ff4dd7afd22752c4244132e2cb8c314",
     "version.dll": "128f59c8f05685722edfa1dc8f07d8b46d2720c082851933817ef27bc1689eb5",
     "wab32.dll": "f2335f05463765be57a6af208d6a184f89075264dcd64ac3e84b70076cd72531",
     "windowscodecs.dll": "0008fea0d9326be552a2b34ab3b4a61d22be79d341e53f13f796f4aa9c918c79",
-    "winmm.dll": "23d4def9aedd6f147e3e16b00eb73b570c3dfb3c037903fbc9e4a97b996f62b9",
+    "winmm.dll": "9ca20d54c6ece6ffa48de9e86e30156a301df81fea37189a650f53ed276d3f75",
     "winspool.drv": "a4a75b5c293c874009a87448c4baaba039a6970443e8ee685c37ef2d50a71db5",
     "wintrust.dll": "a4e8f475b169b79566c96b2130176b1b28070dfe10e7dd897f7b82fef2db8677",
-    "wnaspi32.dll": "c33bedfcb6c19edb97ceaef540367ca38853e0a2b8eff64d9639820342c8ade7",
+    "wnaspi32.dll": "dcd43cd9e010b60c24626e8269f01c807def6db948152eebb3b209650a5a3b3f",
     "ws2_32.dll": "fe6b8233a0256d29b04d454b90615c7520c07a8f14af6a71d1f0a26300829550",
-    "wsock32.dll": "7f465733ec9528b498b10f8972756bb52781a22b8d49c324a5ae907c59304a0f"
+    "wsock32.dll": "a7be7e1e6a366eb8f45475e13d5465aebfc68d2367d9fd245326bb123a882fb2"
   },
   "decisions": [
     {
@@ -27003,19 +27003,6 @@
       "symbol": "NtUserUpdateInputContext"
     },
     {
-      "action": "not-reused",
-      "audit": "f5-20c",
-      "importer": "imm32.dll",
-      "kind": "import",
-      "linked": "ntdll.dll",
-      "name": "RtlSetLastWin32Error",
-      "owner": "imm32.dll",
-      "provider": "ntdll.dll",
-      "retarget": null,
-      "rule": "not-reused",
-      "symbol": "RtlSetLastWin32Error"
-    },
-    {
       "action": "w21-unresolved-forwarder",
       "audit": "f5-20c",
       "importer": "shlwapi.dll",
@@ -28757,7 +28744,7 @@
       }
     },
     "imm32.dll": {
-      "eager_missing": 37,
+      "eager_missing": 36,
       "forwarders": 0,
       "forwarders_unresolved": [],
       "imports": {
@@ -28811,10 +28798,8 @@
           "required": 21
         },
         "ntdll.dll": {
-          "missing": [
-            "RtlSetLastWin32Error"
-          ],
-          "present": 1,
+          "missing": [],
+          "present": 2,
           "required": 2
         },
         "ole32.dll (delayed)": {

@@ -356,7 +356,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | dplay.dll | 0 | 0 | 0 | 0 |
 | dplayx.dll | 0 | 0 | 0 | 0 |
 | dpwsockx.dll | 0 | 0 | 0 | 1 |
-| imm32.dll | 37 | 0 | 0 | 0 |
+| imm32.dll | 36 | 0 | 0 | 0 |
 | msi.dll | 0 | 0 | 0 | 15 |
 | msimsg.dll | 0 | 0 | 0 | 0 |
 | msisip.dll | 0 | 0 | 0 | 2 |
@@ -390,7 +390,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | f5-20b | `core-implement` | 257 |
 | f5-20c | `core-implement` | 10 |
 | f5-20c | `core-w21-stub` | 41 |
-| f5-20c | `not-reused` | 37 |
+| f5-20c | `not-reused` | 36 |
 | f5-20c | `w21-unresolved-forwarder` | 2 |
 | fx-bc | `w21-stub-dll` | 4 |
 
@@ -490,7 +490,7 @@ Unique names per audit, rule and owning DLL:
 - f5-20c `core-census-w21` → sxs.dll (1): CreateAssemblyCache
 - f5-20c `core-census-w21` → urlmon.dll (1): URLDownloadToCacheFileW
 - f5-20c `core-census-w21` → wintrust.dll (3): WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain, WinVerifyTrustEx
-- f5-20c `not-reused` → imm32.dll (37): DelayLoadFailureHook, EnterCriticalSection, FreeLibrary, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetModuleHandleA, GetModuleHandleW, GetProcAddress, GetTickCount, GlobalAlloc, GlobalFree, HeapAlloc, HeapReAlloc, InitOnceExecuteOnce, IsDBCSLeadByte, LCMapStringW, LeaveCriticalSection, LoadLibraryW, MultiByteToWideChar, NtUserAssociateInputContext, NtUserBuildHimcList, NtUserCallHwnd, NtUserCallTwoParam, NtUserCreateInputContext, NtUserDestroyInputContext, NtUserDisableThreadIme, NtUserMessageCall, NtUserNotifyIMEStatus, NtUserQueryInputContext, NtUserQueryWindow, NtUserUpdateInputContext, RaiseException, ResolveDelayLoadedAPI, RtlSetLastWin32Error, User32InitializeImmEntryTable, VerQueryValueW, WideCharToMultiByte
+- f5-20c `not-reused` → imm32.dll (36): DelayLoadFailureHook, EnterCriticalSection, FreeLibrary, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetModuleHandleA, GetModuleHandleW, GetProcAddress, GetTickCount, GlobalAlloc, GlobalFree, HeapAlloc, HeapReAlloc, InitOnceExecuteOnce, IsDBCSLeadByte, LCMapStringW, LeaveCriticalSection, LoadLibraryW, MultiByteToWideChar, NtUserAssociateInputContext, NtUserBuildHimcList, NtUserCallHwnd, NtUserCallTwoParam, NtUserCreateInputContext, NtUserDestroyInputContext, NtUserDisableThreadIme, NtUserMessageCall, NtUserNotifyIMEStatus, NtUserQueryInputContext, NtUserQueryWindow, NtUserUpdateInputContext, RaiseException, ResolveDelayLoadedAPI, User32InitializeImmEntryTable, VerQueryValueW, WideCharToMultiByte
 - fx-bc `absent-dll-application-probe` → uxtheme.dll (4): GetThemeAppProperties, IsAppThemed, IsThemeActive, IsThemeDialogTextureEnabled
 
 ### Load and DllMain evidence (generated)
