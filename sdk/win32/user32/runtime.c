@@ -969,6 +969,7 @@ void u32_paint_hidden(struct u32_window *hidden) {
       __atomic_store_n(&w->paint_write_at,0,__ATOMIC_RELEASE);
       w->paint_hold_at=w->paint_progress_at=0;
       w->paint_hold_timed_out=0;
+      w->paint_first_busy=0;
     }
   }
 }

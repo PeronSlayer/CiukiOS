@@ -68,6 +68,37 @@
   unpainted holes available to lower windows. Check every individual
   transfer, including when offscreen allocation is refused.
 
+## Round 4 review decisions
+
+* Wine 10.0 [flush_window_surfaces](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L748-L764)
+  also flushes a busy client. Keep CiukiOS's existing 200 ms first-show
+  limit from paint readiness. Apply it to leased and retained surfaces
+  as well as ordinary windows, including the presenter's second readiness
+  check after the desktop copy. This supersedes the first-show exception
+  in [fx-hlmenu7](fx-hlmenu7.md). Subsequent updates keep their individual
+  progress deadlines. Test an open paint with writes every 100 ms for 10 s.
+  Keep the queue position of a still-pending paint when its pixels become
+  publishable. Clearing that position at the bound reproduced the earlier
+  lease-handoff failure on schedule 654. With the queue preserved, the USER
+  harness passed 68,040 handoff schedules with no partial or black observations.
+* Microsoft [ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow)
+  describes activation on normal show and restore. Wine 10.0
+  [show_window](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/window.c#L4629-L4686)
+  exits before placement even on an inactive normal window when already
+  visible. Follow those branches after startup command resolution. Keep
+  activation through placement on a real show or restoration. The existing
+  WS_VISIBLE creation path already requests activation for top-level windows.
+* Use the process's existing read-only millisecond tick (published by
+  kernel win32/counter.c) for the 50 ms gate. Check eligibility before
+  reading owner counters or taking cycle stamps. Cache the earliest
+  possible next eligibility under the GDI lock. A new page cannot qualify
+  sooner than 50 ms after BEGIN. Only calls starting at or beyond the
+  threshold contribute to paint-gdi and paint-call. USER page totals still
+  cover the whole page. With a simulated age of 49 ms, 2,000 SetBkColor
+  calls took 574.620 µs on 774c18bc2 and 551.370 µs after the change
+  (median of 41 host thread CPU measurements). On the eligible 2,197-call
+  batch the recorder added 1.60%. These figures describe the host fixture.
+
 ## Host evidence
 
 Run `nice -n 19 python3 -B -m unittest -v tests.host.win32.test_hlpaint3`.

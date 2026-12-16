@@ -41,9 +41,11 @@ class Hlmenu7Tests(unittest.TestCase):
                     (OUT/('r2-'+label+'-'+case+'.log')).write_text(output)
                     print('\n'.join(line for line in output.splitlines() if line.startswith(
                         ('TRACE fx-hlmenu7','PASS fx-hlmenu7','USER CHECK'))),flush=True)
-                    if label=='review' and case not in ('scrolldc','lease-progress'):
+                    if label=='review' and case!='scrolldc':
                         self.assertNotEqual(result.returncode,0,output)
                         self.assertIn('USER CHECK',output)
+                        if case=='lease-progress':
+                            self.assertIn('u32_paint_hold_due()==1',output)
                         print('PASS fx-hlmenu7 a9e936758 rejected '+case,flush=True)
                     else:
                         self.assertEqual(result.returncode,0,output)

@@ -1897,20 +1897,8 @@ static UINT min_maximize(HWND h, int cmd, RECT *rect) {
     *rect = w->normal;
   return swp | SWP_STATECHANGED;
 }
-/* CreateWindowEx here shows a WS_VISIBLE top-level window without the
- * ShowWindow(SW_SHOW) that activates it on Windows, so an activating
- * command can still activate it here. SW_SHOWNORMAL on a normal visible
- * window is already complete (Wine 10.0 show_window). Even an activation
- * callback could synchronously change the update region or placement. */
-static BOOL unchanged(struct u32_window *w, int cmd, BOOL old) {
-  struct u32_thread *t = u32_thread();
-  if (old && !w->parent && (cmd == 3 || cmd == 5 || cmd == 9 || cmd == 10) && t &&
-      t->input->active != w->handle)
-    u32_set_active(w->handle, 1); /* fx-xprocwin round 4: ShowWindow's activation flashes when refused */
-  return old;
-}
 /* fx-winpos: ShowWindow as SetWindowPos (Wine 10.0 win32u/window.c
- * show_window; Microsoft Learn, ShowWindow and WM_SHOWWINDOW). A command
+ * show_window lines 4629-4686; Microsoft Learn, ShowWindow and WM_SHOWWINDOW). A command
  * that changes nothing does nothing (fx-hlrun: no placement, activation or
  * repaint) and returns the previous visibility: hiding a hidden window,
  * SW_SHOW of a visible one, SW_SHOWNORMAL, SW_SHOWNOACTIVATE, SW_RESTORE or
@@ -2034,14 +2022,14 @@ static BOOL show_window(HWND h, int cmd, BOOL startup, uintptr_t caller) {
     if (!(w = u32_window(h)))
       return old;
     if ((style & WS_MAXIMIZE) && old)
-      return unchanged(w, cmd, old);
+      return old;
     break;
   case 8: /* SW_SHOWNA */
     swp = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE | (child ? SWP_NOZORDER : 0);
     break;
   case 5: /* SW_SHOW */
     if (old)
-      return unchanged(w, cmd, old);
+      return old;
     swp = SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE | (child ? SWP_NOACTIVATE | SWP_NOZORDER : 0);
     break;
   case 4: /* SW_SHOWNOACTIVATE */
@@ -2058,7 +2046,7 @@ static BOOL show_window(HWND h, int cmd, BOOL startup, uintptr_t caller) {
         return old;
     } else {
       if (old)
-        return unchanged(w, cmd, old);
+        return old;
       swp |= SWP_NOSIZE | SWP_NOMOVE;
     }
     if (child && !(swp & SWP_STATECHANGED))

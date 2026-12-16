@@ -127,6 +127,11 @@ void gdi_paint_model(const struct ciuki_w32_paint_call *q) {
 #endif
 #else
 extern const struct ciuki_w32_paint_batch *W32API w32_gdi_paint_page(const struct ciuki_w32_paint *,DWORD);
+#ifdef HLPAINT3_R3
+static volatile DWORD gdi_paint_model_tick; /* pre-gate comparison */
+#else
+extern volatile DWORD gdi_paint_model_tick;
+#endif
 static struct ciuki_w32_paint record;
 static void start_page(void) {
   record=(struct ciuki_w32_paint){.action=CIUKI_W32_PAINT_BEGIN,.hwnd=0x789,
@@ -176,6 +181,8 @@ void hlpaint3_replay(DWORD dc) {
   pthread_t thread;
   assert(!pthread_barrier_init(&overlap,0,2));
   start_page();
+  /* Place the measured batch in the slow part of the containing page. */
+  gdi_paint_model_tick+=CIUKI_W32_PAINT_SLOW_MS;
   assert(!pthread_create(&thread,0,animate,&checksum));
   draw_page();
   assert(!pthread_join(thread,0) && checksum);
@@ -196,9 +203,9 @@ static int compare_time(const void *a,const void *b) {
   uint64_t x=*(const uint64_t *)a,y=*(const uint64_t *)b;
   return (x>y)-(x<y);
 }
-static uint64_t measure(unsigned calls,int enabled) {
+static uint64_t measure(unsigned calls,int enabled,DWORD ms) {
 #ifdef HLPAINT3_OLD
-  (void)enabled;
+  (void)enabled;(void)ms;
 #ifndef HLPAINT3_DISABLED
   traps=0;capture=1;
 #endif
@@ -207,12 +214,15 @@ static uint64_t measure(unsigned calls,int enabled) {
 #endif
   uint64_t begin=cpu_ns();
 #ifndef HLPAINT3_OLD
-  if (enabled) start_page();
+  if (enabled) {
+    start_page();
+    gdi_paint_model_tick+=ms<CIUKI_W32_PAINT_SLOW_MS ? ms : CIUKI_W32_PAINT_SLOW_MS;
+  }
 #endif
   if (calls==2197) draw_page();
   else for (unsigned i=0;i<calls;i++) SetBkColor(page,i);
 #ifndef HLPAINT3_OLD
-  if (enabled) batch=stop_page(840);
+  if (enabled) batch=stop_page(ms);
 #endif
   uint64_t ns=cpu_ns()-begin;
 #ifdef HLPAINT3_OLD
@@ -220,7 +230,8 @@ static uint64_t measure(unsigned calls,int enabled) {
   capture=0;assert(traps==calls*2);
 #endif
 #else
-  if (enabled) check_counts(batch,calls);
+  if (enabled && ms>=CIUKI_W32_PAINT_SLOW_MS) check_counts(batch,calls);
+  else assert(!batch);
 #endif
   return ns;
 }
@@ -242,6 +253,38 @@ int main(void) {
 #ifndef HLPAINT3_OLD
   start_page(); SetBkColor(page,0); assert(!stop_page(CIUKI_W32_PAINT_SLOW_MS-1));
   start_page(); record.action=CIUKI_W32_PAINT_CANCEL; assert(!w32_gdi_paint_page(&record,0));
+#ifndef HLPAINT3_R3
+  /* Reuse the slot, cross tick wrap and overlap a younger page. Publishing
+   * a slow page exposes any samples mistakenly collected while still fast. */
+  gdi_paint_model_tick=UINT32_MAX-24u;
+  start_page();
+  for (unsigned i=0;i<2000;i++) {
+    gdi_paint_model_tick=UINT32_MAX-24u+i/40;
+    SetBkColor(page,i);
+  }
+  struct ciuki_w32_paint peer=record;
+  peer.hwnd++;
+  assert(!w32_gdi_paint_page(&peer,1));
+  gdi_paint_model_tick++;
+  SetBkColor(page,1);
+  const struct ciuki_w32_paint_batch *b=stop_page(50);
+  assert(b && b->count==1 && !b->dropped && b->totals[0].count==1);
+  gdi_paint_model_tick+=48;
+  SetBkColor(page,2);
+  gdi_paint_model_tick++;
+  SetBkColor(page,3);
+  peer.action=CIUKI_W32_PAINT_PUBLISH;peer.wall_ms=50;
+  b=w32_gdi_paint_page(&peer,0);
+  assert(b && b->count==1 && !b->dropped && b->totals[0].count==1);
+  puts("PASS 2000 untimed calls, 49/50 ms, overlap, slot reuse and tick wrap");
+#endif
+  {
+    enum { N=41 };
+    uint64_t times[N];
+    for (unsigned i=0;i<N;i++) times[i]=measure(2000,1,CIUKI_W32_PAINT_SLOW_MS-1);
+    qsort(times,N,sizeof(uint64_t),compare_time);
+    printf("FAST calls=2000 ms=49 ns=%llu\n",(unsigned long long)times[N/2]);
+  }
 #endif
 #ifdef HLPAINT3_DISABLED
   const int selected=0;
@@ -253,12 +296,12 @@ int main(void) {
   for (unsigned calls=2000;calls<=2197;calls+=197) {
     enum { N=41 };
     uint64_t times[2][N];
-    measure(calls,1);
+    measure(calls,1,840);
     for (int i=0;i<N;i++)
       for (int k=0;k<2;k++) {
         int on=k^(i&1);
         if (selected>=0 && selected!=on) continue;
-        times[on][i]=measure(calls,on);
+        times[on][i]=measure(calls,on,840);
       }
     for (int on=0;on<=1;on++) {
       if (selected>=0 && selected!=on) continue;

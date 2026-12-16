@@ -32,6 +32,103 @@ static LRESULT W32API hp_proc(HWND h,UINT m,WPARAM wp,LPARAM lp) {
   u32_flush_now();
   return 1;
 }
+/* Use one open BeginPaint. The ordinary idle deadline is never reached. */
+static void hp_busy(const char *mode) {
+  extern volatile DWORD gdi_paint_model_tick;
+  BOOL native=!strcmp(mode,"resident"),buffered=!strcmp(mode,"buffered");
+  BOOL leased=native || !strcmp(mode,"lease");
+  gdi_paint_model_tick=hm9_clock;
+  if (native) {
+    resident_model_enabled=1;resident_model_reset();resident_model_bpp=16;
+  }
+  WNDCLASSA wc={.lpfnWndProc=gm_proc,.lpszClassName="busy first paint"};
+  CHECK(RegisterClassA(&wc));
+  HWND h=CreateWindowExA(0,wc.lpszClassName,"",WS_POPUP,0,0,640,480,0,0,0,0);
+  CHECK(h);
+  struct u32_window *w=u32_window(h);
+  if (leased || buffered) {
+    struct dd_lease l;
+    CHECK(!w32_user_display_lease(U32_PTR(h),640,480,16,&l));
+    gm_scanout_pitch=l.pitch;gm_scanout_bpp=16;gm_scanout_w=640;gm_scanout_h=480;
+    if (buffered) w32_user_display_release(U32_PTR(h));
+    CHECK(w->paint_buffered && !!u32_display_leased()==leased);
+  }
+  CHECK(!ShowWindow(h,5));
+  PAINTSTRUCT ps;
+  HDC dc=BeginPaint(h,&ps);
+  CHECK(dc && w->paint_first_show && w->paint_first_show_at);
+  DWORD start=w->paint_first_show_at;
+  for (unsigned i=0;i<100;i++) {
+    gdi_paint_model_tick=hm9_clock=start+i*100;
+    DWORD rgb=i%2 ? 0x00ff00 : 0xff0000;
+    gm_fill(dc,(RECT){0,0,16,16},rgb);
+    u32_flush_now();
+    if (i<2) {
+      CHECK(w->paint_first_show && u32_paint_hold_due()==200-i*100);
+      CHECK(!hm6_r11_pixel(h,5,5));
+      if (native) CHECK(!resident_model_shown);
+      else if (leased) CHECK(!hm6_pixel(5,5));
+    } else {
+      CHECK(!w->paint_first_show && w->dcs);
+      if (leased) CHECK(hm6_pixel(5,5)==hl_pack(16,rgb));
+      else if (buffered || i==2) CHECK(hm6_r11_pixel(h,5,5)==rgb);
+    }
+  }
+  gdi_paint_model_tick=hm9_clock=start+10000;
+  CHECK(EndPaint(h,&ps));u32_flush_now();
+  CHECK(!w->paint_first_busy && !w->paint_hold_at);
+  if (leased || buffered) {
+    /* A subsequent, unrelated paint still has its own progress bound. */
+    CHECK(InvalidateRect(h,0,0));
+    dc=BeginPaint(h,&ps);CHECK(dc);
+    gm_fill(dc,(RECT){0,0,16,16},0x0000ff);u32_flush_now();
+    CHECK(!u32_paint_tree_ready(w,hm9_clock));
+    CHECK(EndPaint(h,&ps));
+  }
+  if (leased) w32_user_display_release(U32_PTR(h));
+  CHECK(DestroyWindow(h));
+  if (native) {resident_model_enabled=0;resident_model_reset();}
+  printf("PASS busy first paint %s writes=100 interval=100ms elapsed=10000ms published=200ms\n",mode);
+}
+static UINT hp_effects;
+static LRESULT W32API hp_show_proc(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if (m==WM_ACTIVATE || m==WM_NCACTIVATE || m==WM_SHOWWINDOW || m==WM_WINDOWPOSCHANGING ||
+      m==WM_WINDOWPOSCHANGED || m==WM_ERASEBKGND || m==WM_PAINT) hp_effects++;
+  return gm_proc(h,m,wp,lp);
+}
+static void hp_shows(void) {
+  WNDCLASSA wc={.lpfnWndProc=hp_show_proc,.lpszClassName="show activation"};
+  CHECK(RegisterClassA(&wc));
+  /* The desktop fixture acknowledges requests without sending focus
+   * events. Exercise USER's synchronous background activation path. */
+  activate_fixture_error=-13;
+  HWND h=CreateWindowExA(0,wc.lpszClassName,"",WS_POPUP,0,0,160,120,0,0,0,0);
+  HWND other=CreateWindowExA(0,wc.lpszClassName,"",WS_POPUP|WS_VISIBLE,200,0,80,40,0,0,0,0);
+  CHECK(h && other && GetActiveWindow()==other);
+  CHECK(!ShowWindow(h,1) && GetActiveWindow()==h);
+  static const int normal[]={5,1,4,9,10};
+  for (unsigned zoom=0;zoom<2;zoom++) {
+    if (zoom) CHECK(ShowWindow(h,3) && IsZoomed(h) && GetActiveWindow()==h);
+    SetActiveWindow(other);gm_settle();
+    CHECK(GetActiveWindow()==other && !GetUpdateRect(h,0,0));
+    struct u32_window *w=u32_window(h);
+    HWND focus=GetFocus();
+    UINT requests=sent_count(DESK_V3_ACTIVATE);
+    RECT rect=w->rect;
+    hp_effects=0;
+    for (unsigned i=0;i<(zoom ? 1 : sizeof(normal)/sizeof(*normal));i++) {
+      CHECK(ShowWindow(h,zoom ? 3 : normal[i]));
+      CHECK(GetActiveWindow()==other && GetFocus()==focus && !hp_effects);
+      CHECK(sent_count(DESK_V3_ACTIVATE)==requests);
+      CHECK(EqualRect(&rect,&w->rect) && !GetUpdateRect(h,0,0) && !w->damage.n);
+      CHECK(!w->paint_first_show && !w->paint_hold_at);
+    }
+  }
+  CHECK(ShowWindow(h,1) && !IsZoomed(h) && GetActiveWindow()==h);
+  activate_fixture_error=0;
+  CHECK(DestroyWindow(h) && DestroyWindow(other));
+  puts("PASS redundant shows and real show/restore activation");
+}
 static void test_hlpaint3(void) {
   /* H0 runs the real resident reader but has no boot calibration. Give
    * the host TSC the units used by the production kernel. */
@@ -45,6 +142,13 @@ static void test_hlpaint3(void) {
   gm_brush=host_gdi_proc("CreateSolidBrush");gm_delete=host_gdi_proc("DeleteObject");
   DWORD (*ticks)(void)=u32_backend.ticks;
   hm9_clock=u32_ticks()+1;u32_backend.ticks=hm9_ticks;
+  const char *scenario=getenv("CIUKI_PAINT_CASE");
+  if (scenario) {
+    if (!strcmp(scenario,"shows")) hp_shows();
+    else hp_busy(scenario);
+    u32_backend.ticks=ticks;host_gdi_thread_id=0;
+    return;
+  }
   resident_model_enabled=1;resident_model_reset();resident_model_bpp=16;
   resident_model_refuse_offscreen=!getenv("CIUKI_PAINT_NATIVE");
   WNDCLASSA wc={.lpfnWndProc=hp_proc,.lpszClassName="boot 181 replay"};
@@ -93,8 +197,8 @@ static void test_hlpaint3(void) {
   CHECK(!hp_work && hp_seen==511 && hp_observed>2);
   resident_model_observe=0;gm_frame_hook=0;
   /* Distinguish the old redundant activation path, too. */
-  ShowWindow(owner,5);
-  CHECK(GetActiveWindow()!=root);
+  u32_activate(u32_window(owner),1,1);
+  CHECK(GetActiveWindow()==owner);
   HWND active=GetActiveWindow();
   CHECK(ShowWindow(root,1) && GetActiveWindow()==active);
   CHECK(DestroyWindow(root));
