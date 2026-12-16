@@ -52,8 +52,10 @@ class MatrixDefinitions(unittest.TestCase):
             self.assertEqual(install.validate_case(c), install.KIND)
             selected = runner.select_cases(suite, [c['id']])
             self.assertEqual(sum(not c.get('_smoke') for c in selected['cases']), 1)
+            budget = 900 if variant == 'sata-cd' else 5400
+            self.assertEqual(c['timeout'], budget)
             with self.assertRaises(runner.res.Refusal):
-                install.validate_case({**c, 'timeout': 901})
+                install.validate_case({**c, 'timeout': budget + 1})
             with self.assertRaises(runner.res.Refusal):
                 install.validate_case({**c, 'selector': 'f0:boot'})
 
@@ -198,8 +200,8 @@ class MatrixOrchestration(unittest.TestCase):
             result, _, _ = self.run_install(variant)
             self.assertEqual(result['outcome'], 'pass')
             self.assertEqual(self.checked, ['install', 'firstboot', 'persisted'])
-            self.assertEqual(result['case_budget_seconds'], 900)
-            self.assertLessEqual(result['duration_seconds'], 900)
+            self.assertEqual(result['case_budget_seconds'], 5400)
+            self.assertLessEqual(result['duration_seconds'], 5400)
             self.assertEqual(result['virtual_hardware']['destination_disk'], 4 if variant == 'ahci' else 0)
 
     def test_optical_refusal_never_calls_install_oracle_or_hdd_boot(self):
@@ -208,6 +210,7 @@ class MatrixOrchestration(unittest.TestCase):
         self.assertFalse(self.checked)
         self.assertEqual([p for p, _ in self.calls], ['install'])
         self.assertFalse(result['expected_refusal']['installation_qualified'])
+        self.assertEqual(result['case_budget_seconds'], 900)
         self.assertIn('refusal', result['reason'])
 
     def test_optical_refusal_rejects_disk_changes(self):
@@ -222,16 +225,37 @@ class MatrixOrchestration(unittest.TestCase):
             selected = args[2]
             deadlines.append(selected['_install_deadline']); timeouts.append(selected['timeout'])
             result = boot(*args, **kwargs)
-            clock[0] += 460
+            clock[0] += 2701
             return result
         with patch.object(install.time, 'monotonic', side_effect=lambda: clock[0]), \
              patch.object(self, 'boot', side_effect=delayed):
             result, parent, _ = self.run_install('ahci')
         self.assertEqual(result['outcome'], 'fail')
         self.assertEqual([p for p, _ in self.calls], ['install', 'firstboot'])
-        self.assertEqual(deadlines, [1000, 1000]); self.assertEqual(timeouts, [900, 440])
+        self.assertEqual(deadlines, [5500, 5500]); self.assertEqual(timeouts, [5400, 2699])
         self.assertIn('wall-clock budget', result['reason'])
         self.assertTrue((parent / 'boot-1/run.qcow2').exists())
+
+    def test_measured_install_and_two_boot_allowances_fit_shared_budget(self):
+        for variant in ('ahci', 'lowmem'):
+            self.calls.clear(); self.checked.clear()
+            clock = [100.0]; boot = self.boot; timeouts = []; deadlines = []
+            durations = iter((2379, 900, 900))
+            def delayed(*args, **kwargs):
+                selected = args[2]
+                timeouts.append(selected['timeout'])
+                deadlines.append(selected['_install_deadline'])
+                result = boot(*args, **kwargs)
+                clock[0] += next(durations)
+                return result
+            with patch.object(install.time, 'monotonic', side_effect=lambda: clock[0]), \
+                 patch.object(self, 'boot', side_effect=delayed):
+                result, _, _ = self.run_install(variant)
+            self.assertEqual(result['outcome'], 'pass')
+            self.assertEqual(self.checked, ['install', 'firstboot', 'persisted'])
+            self.assertEqual(timeouts, [5400, 3021, 2121])
+            self.assertEqual(deadlines, [5500, 5500, 5500])
+            self.assertEqual(result['duration_seconds'], 4179)
 
 
 class MatrixBoundary(unittest.TestCase):

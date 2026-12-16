@@ -64,7 +64,9 @@ def validate_case(case):
         raise res.Refusal('only SATA optical refusal requires no-destination-publication drain policy')
     profile = 'qemu-desktop-1998' if variant == 'lowmem' else 'qemu-desktop-2002'
     minimum = 1 if '_install_phase' in case else 600
-    maximum = 900 if variant in MATRIX_VARIANTS else 7200
+    # TCG installation: 2379 s measured + 50% margin + 1800 s for two
+    # cold boots/offline checks, rounded up (see iso-vm-configurations.md).
+    maximum = 900 if variant == 'sata-cd' else (5400 if variant in MATRIX_VARIANTS else 7200)
     if (case.get('kind') != KIND or case.get('probe') != KIND or
             case.get('iso') != setup_cd.ISO or case.get('blank_disk_bytes') != setup_cd.SIZE or
             variant not in VARIANTS or case.get('profile') != profile or

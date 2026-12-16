@@ -144,9 +144,27 @@ named VMSVGA run. Keep sound and network tests even if those devices fail.
 | `setup-install-sata-cd` | Same, CD on AHCI port 1 | Successful native ICH9 AHCI bind/IDENTIFY of disk 4, no initialization failure or destination publication, exact media-missing/refusal records, blank disk unchanged; limitation only |
 | `setup-install-lowmem` | qemu-desktop-1998: Pentium II, 128 MiB, Cirrus, PIIX IDE | Install, first boot and second cold persistence boot; desktop in VESA/Cirrus mode |
 
-Each new case has one 900-second wall-clock budget shared by its launches and
-offline checks. Resource teardown may extend this by the runner's bounded
-cleanup grace. Timeout is a failure, never an excuse to widen the budget.
+The installing cases (`ahci`, `lowmem`) each have one 5,400-second wall-clock
+budget shared by installation, both cold boots and offline checks. The SATA-CD
+refusal retains its 900-second shared budget. Resource teardown may extend
+these by the runner's bounded cleanup grace; expiry still fails the case.
+
+Budget evidence (2026-12-16, lead's isobuild10 run, ISO SHA-256 prefix
+`a2a4919fa8bfe343`): `f9-setup-install` passed all three cases. Its default
+installation boot took 2,379 seconds to copy 391,944,270 bytes within the
+existing 7,200-second install-suite limit. The matrix AHCI case expired at
+899 seconds while normally copying phase 3, at 319,850,486 bytes (82%).
+The new matrix allowance is `ceil((2379 * 1.5 + 1800) / 100) * 100 = 5400`
+seconds: a 50% installation margin plus 1,800 seconds reserved for the two
+cold boots and offline checks, rounded up to 100 seconds. The boot/check
+allowance and margin are planning allowances, not measured low-memory boot
+times; complete AHCI and low-memory qualification remains pending. The limit
+stays below 7,200 seconds and is never reset between launches.
+[QEMU's accelerator documentation](https://www.qemu.org/docs/master/system/introduction.html#virtualisation-accelerators)
+identifies TCG as CPU emulation; the timing basis here is the lead's actual
+TCG run, not a hardware-virtualization estimate. `setup_install.run_case` uses
+one host monotonic deadline for matrix launches and offline checks; validation
+now admits the measured budget only for the two installing matrix variants.
 These are real normal boots: the existing install runner deliberately sends
 **no fw_cfg test selector**. Adding one would select a probe rather than the
 interactive Setup/account/wizard paths under qualification. All selection is

@@ -34,6 +34,17 @@ class QMP:
 
 
 class Definitions(unittest.TestCase):
+    def test_install_budget_caps_keep_refusal_short_and_existing_suite_unchanged(self):
+        for variant in install.VARIANTS:
+            budget = (900 if variant == 'sata-cd' else
+                      5400 if variant in install.MATRIX_VARIANTS else 7200)
+            for phase in (None, *install.PHASES):
+                selected = case(variant, phase)
+                self.assertEqual(selected['timeout'], budget)
+                self.assertEqual(install.validate_case(selected), install.KIND)
+                with self.assertRaises(res.Refusal):
+                    install.validate_case({**selected, 'timeout': budget + 1})
+
     def test_disk_observers_drain_but_deliberate_copy_cut_does_not(self):
         import quiesce
         for phase in ('install', 'firstboot', 'persisted'):
