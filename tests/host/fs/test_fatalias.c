@@ -79,15 +79,23 @@ static void creation(void) {
         struct fat_entry tmp=create(dir,"TEMP.TMP",0);
         OK(replace(&tmp,&e,dir,name,false)); check_name(dir,name,name,1);
     }
-    const char *extended[]={"CAFÉ.TXT","café.txt","à.TXT"};
-    const char *aliases[]={"CAFÉ.TXT","CAFÉ.TXT","à.TXT"};
-    for (unsigned i=0;i<3;i++) {
+    /* High OEM bytes require an LFN even for uppercase and nonletters,
+     * in either the basename or extension. Keep the untailed short alias. */
+    const char *extended[]={"CAFÉ.TXT","café.txt","à.TXT","A.É","─.TXT","\xc2\xa0.TXT"};
+    const char *aliases[]={"CAFÉ.TXT","CAFÉ.TXT","à.TXT","A.É","─.TXT","\xc2\xa0.TXT"};
+    for (unsigned i=0;i<sizeof(extended)/sizeof(*extended);i++) {
         char name[8]; snprintf(name,sizeof(name),"EXT%u",i); uint32_t dir=folder(name);
         struct fat_entry e=create(dir,extended[i],0);
-        check_name(dir,extended[i],aliases[i],i ? 1 : 0);
+        check_name(dir,extended[i],aliases[i],1);
         if (i==2) {
             OK(tx((struct fat_transaction_args){.op=FAT_TX_RENAME,.entry=&e,.directory=dir,.name="à.BIN"}));
             check_name(dir,"à.BIN","à.BIN",1);
+        }
+        if (i==0) {
+            OK(tx((struct fat_transaction_args){.op=FAT_TX_RENAME,.entry=&e,.directory=dir,.name="CAFÉ.BIN"}));
+            check_name(dir,"CAFÉ.BIN","CAFÉ.BIN",1);
+            struct fat_entry tmp=create(dir,"TEMP.TMP",0);
+            OK(replace(&tmp,&e,dir,extended[i],false)); check_name(dir,extended[i],aliases[i],1);
         }
     }
     uint32_t dir=folder("DIRS");
@@ -240,6 +248,7 @@ static int cut_operation(const struct cut_case *c) {
     if (!c->rename_only) OK(fat_lookup(&volume,c->to,c->old_name,&target));
     int e=c->rename_only ? tx((struct fat_transaction_args){.op=FAT_TX_RENAME,.entry=&source,.directory=c->to,.name=c->new_name}) :
         replace(&source,&target,c->to,c->new_name,false);
+    if (!e && c->kind>=5) CHECK(source.index!=18);
     return e ? e : fat_commit(&volume);
 }
 static void cut_namespace(const struct cut_case *c) {
@@ -353,7 +362,7 @@ static void cuts(void) {
     /* Exercise first-time log provisioning, not only a preallocated journal. */
     struct fat_entry log; OK(fat_lookup(&volume,volume.root,"CIUKIDF.LOG",&log)); OK(fat_remove(&volume,&log,false));
     unsigned trials=0,replays=0,max_redo=0;
-    for (unsigned kind=0;kind<5;kind++) {
+    for (unsigned kind=0;kind<8;kind++) {
         char folder_name[8],long_source[256],long_target[256];
         snprintf(folder_name,sizeof(folder_name),"CUT%uA",kind); uint32_t a=folder(folder_name),b=a;
         if (kind==1 || kind==4) { snprintf(folder_name,sizeof(folder_name),"CUT%uB",kind); b=folder(folder_name); }
@@ -363,12 +372,28 @@ static void cuts(void) {
             memset(long_source,'a',255); long_source[255]=0; memset(long_target,'b',255); long_target[255]=0;
             c.source_name=long_source; c.old_name=c.new_name=long_target; c.directory=true; pad(a,13); pad(b,13);
         }
+        /* These all used the in-place branch. Slots 15..18 cross a
+         * sector, and the same-alias case can decode a valid hybrid LFN.
+         * Also cover retiring a longer prefix and growing into a deleted
+         * prefix that moves the first LFN slot across the boundary. */
+        struct fat_entry prefix={0};
+        if (kind>=5) {
+            c.rename_only=true;
+            c.source_name=kind==7 ? "Longname original.txt" : "Longname original document alpha.txt";
+            c.new_name=kind==6 ? "UPPER.TXT" : "Longname modified document omega.txt";
+            pad(a,13);
+            if (kind==7) prefix=create(a,"PREFIX",0);
+        }
         struct fat_entry target={0};
         if (!c.rename_only) target=create(b,c.old_name,c.directory ? FAT_ATTR_DIR : 0);
         if (kind==1) pad(b,12); /* Destination LFN straddles a sector. */
         if (kind==2) pad(a,13); /* Source and target owners occupy different sectors. */
         if (kind==4) pad(b,27); /* Ten distinct source/target/destination/.. sectors. */
         struct fat_entry source=create(a,c.source_name,c.directory ? FAT_ATTR_DIR : 0); c.first=source.first;
+        if (kind>=5) {
+            CHECK(source.index==18 && source.lfn_index==(kind==7 ? 16u : 15u));
+            if (kind==7) { CHECK(prefix.index==15); OK(fat_remove(&volume,&prefix,false)); }
+        }
         size_t done;
         if (!c.directory) {
             if (!c.rename_only) OK(fat_write(&volume,&target,0,"old",3,&done));
@@ -411,11 +436,14 @@ static void cuts(void) {
                 }
                 cache_destroy(&cache); fake_reset(&disk); trials++;
             }
+            /* Growing from slot 16 can relocate wholly inside sector 1;
+             * the other two spanning cases must exercise durable redo. */
+            if (kind==5 || kind==6) CHECK(replayed);
         }
         disk.undo_enabled=false; disk.reorder=false; mount_volume();
     }
     CHECK(max_redo==10 && replays>0 && runtime_publications>0);
-    printf("PASS FAT%u replacement/relocation crash cuts: %u, replay cuts: %u, max images: %u, runtime publications: %u; every cut checks source payload, exactly one owner, RO replay no writes, both FATs clean after recovery\n",volume.type,trials,replays,max_redo,runtime_publications);
+    printf("PASS FAT%u replacement/relocation/spanning-in-place crash cuts: %u, replay cuts: %u, max images: %u, runtime publications: %u; every cut checks source payload, exactly one owner, RO replay no writes, both FATs clean after recovery\n",volume.type,trials,replays,max_redo,runtime_publications);
 }
 int main(int argc,char **argv) {
     CHECK(argc==2); OK(fake_open(&disk,argv[1])); mount_volume();

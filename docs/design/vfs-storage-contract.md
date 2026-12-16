@@ -60,12 +60,13 @@ the same VFS through the bridge defined in `dos-dpmi-contract.md`.
 
 ## fx-fatalias: create and replacing rename
 
-New entries use no LFN slots when their requested spelling has no lowercase
-characters and equals the decoded short alias exactly. Every other spelling
-retains its Unicode LFN, including lowercase or mixed-case 8.3 names;
+New entries use no LFN slots when their requested spelling contains only
+ASCII uppercase/nonletter characters and equals the decoded short alias
+exactly. Every other spelling retains its Unicode LFN, including lowercase
+or mixed-case 8.3 names;
 NT case bits remain unused.
-A lowercase OEM glyph whose uppercase is absent from CP437 also retains
-an LFN, even when the existing alias converter preserves that glyph.
+Every OEM byte >= `0x7f` requires an LFN, including uppercase and nonletter
+glyphs, even when the existing alias converter preserves that glyph.
 This applies to files and directories, ordinary/cross-folder rename and
 rename-replace. The latter excludes both source and replacement identities
 (parent plus short-entry index) from alias collisions before reserving the
@@ -79,6 +80,15 @@ all other owner metadata retains the existing equality checks.
 
 Round 2: a same-folder rename grows in place only if every additional
 preceding slot is deleted; otherwise it relocates the complete entry set.
+Round 3: keeping the owner at its current index also requires the union of
+the old and new slot sets to fit in one sector. Otherwise the rename uses
+the existing journaled relocation below. This includes retired LFN slots
+when shrinking and reused deleted slots when growing. An unchanged short
+alias has an unchanged LFN checksum, so a partially persisted multi-sector
+in-place update can decode as a valid hybrid; a guarded cache publication
+alone does not provide the required durability. Relocation avoids changing
+the journal format or its disjoint-entry-set validation. It can require
+free destination slots even when the old set itself would fit the new name.
 VFS may reuse the parent from a case-insensitive path-cache hit, but takes
 the final component's spelling from the current request. Reusing the cached
 leaf would silently turn a case-only DOS rename into an unchanged spelling.
@@ -118,12 +128,13 @@ create/write/close retains its single final explicit commit, and directory
 pass bounds and post-power-loss payload checks remain unchanged. Reducing
 these rename fences would require a separately designed batched redo log.
 
-The lowercase predicate also includes the CP437 lowercase characters with
-no simple uppercase mapping (`ß`, `ª`, `º`, `ⁿ`). Simple uppercasing alone
-cannot classify them. Linux v6.12 `to_shortname_char` clears its uppercase
-flag for high OEM bytes before mapping, so these spellings retain LFNs in
-its Win95 creation mode too. This correction does not change alias decoding
-or imported-volume case bits.
+The LFN predicate now follows Linux v6.12 `to_shortname_char`: every OEM byte
+>= `0x7f` clears the uppercase flag before mapping, and Win95 creation
+omits LFNs only when both name parts keep that flag. This replaces the four
+special lowercase exceptions (`ß`, `ª`, `º`, `ⁿ`) and includes `CAFÉ.TXT`
+and nonletter OEM glyphs. ASCII lowercase still requires an LFN. Alias
+decoding and imported-volume case bits do not change; byte `0x7f` itself
+remains rejected by the existing name validator.
 
 Sources checked before implementation:
 
@@ -132,7 +143,9 @@ Sources checked before implementation:
 - Windows 98 Resource Kit chapter 10, `wrkc10_7.htm`, “Long File Name
   Support in Windows 98” (read-only research copy): lowercase requires an
   LFN, while a fitting lowercase name has the uppercase, untailored alias.
-- [Linux v6.12 `vfat_create_shortname` and `vfat_build_slots`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L421)
+- [Linux v6.12 `to_shortname_char`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L281)
+  supplies the Round 3 OEM-byte predicate;
+  [`vfat_create_shortname` and `vfat_build_slots`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L421)
   distinguish Win95 creation from NT case-bit encoding;
   [VFAT documentation](https://www.kernel.org/doc/html/latest/filesystems/vfat.html)
   defines `shortname=mixed` as Win95 creation with NT display rules.

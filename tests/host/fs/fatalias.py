@@ -39,6 +39,14 @@ def oracle(image, bits, env):
         for folder, name in [('GROW', 'Readme.txt')] + [(f'LOW{i}', c + '.TXZ') for i, c in enumerate(('ß', 'ª', 'º', 'ⁿ'))]:
             entries = list(volume.entries(roots[folder][2]))
             assert len(entries) == 1 and entries[0][0] == name, entries
+        for i, name in enumerate(('CAFÉ.TXT', 'café.txt', 'à.BIN', 'A.É', '─.TXT', '\u00a0.TXT')):
+            first = roots[f'EXT{i}'][2]
+            entries = list(volume.entries(first))
+            assert len(entries) == 1 and entries[0][0] == name, entries
+            raw = volume.directory_bytes(first)
+            live = [raw[at:at+32] for at in range(0, len(raw), 32)
+                    if raw[at] not in (0, 0xe5) and raw[at:at+1] != b'.']
+            assert sum(e[11] == 15 for e in live) == 1, (name, live)
         for prefix, names in [('CASE', ('README.TXT', 'Readme.txt', 'readme.txt')),
                               ('REPL', ('CIUKILOG.ZIP', 'CiukiLog.zip', 'ciukilog.zip'))]:
             for i, name in enumerate(names):

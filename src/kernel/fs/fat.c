@@ -1874,28 +1874,23 @@ static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, uns
                       const struct fat_entry *ignore, const struct fat_entry *replacement, unsigned hint) {
     return make_alias_policy(v,dir,u,n,alias,ignore,replacement,hint,v->strict_names);
 }
-/* Win98/Win95 creation (Linux vfat shortname=mixed): only an exact short
- * spelling omits the LFN. Preserve every other spelling without NT case bits.
+/* Win98/Win95 creation (Linux vfat shortname=mixed): only an exact ASCII
+ * uppercase short spelling omits the LFN. Preserve all others without NT bits.
  * Count before slot reservation so the transaction journals the same layout. */
 static uint8_t name_lfn_count(const char *name, const uint16_t *u, unsigned n, const uint8_t alias[11]) {
-    /* A representable lowercase glyph can survive in the alias when its
-     * uppercase counterpart is absent from CP437 (for example a-grave).
-     * It still needs an LFN under the Win98 case-preservation rule. */
+    /* Linux to_shortname_char clears its uppercase flag for every OEM byte
+     * >= 0x7f before uppercasing, including uppercase and nonletter glyphs. */
     for (unsigned i=0;i<n;i++)
-        if (path_upper(u[i])!=u[i] || u[i]==0x00df || u[i]==0x00aa || u[i]==0x00ba || u[i]==0x207f)
+        if (path_cp437(u[i])>=0x7f || path_upper(u[i])!=u[i])
             return (uint8_t)((n+12)/13);
     char short_name[40];
     if (!alias_text(alias,short_name) && !strncmp(short_name,name,sizeof(short_name))) return 0;
     return (uint8_t)((n+12)/13);
 }
-/* in_place (fx-fatrace): a same-folder rename rewrites the long-name slots
- * in front of the short entry it keeps; every slot of the change goes out in
- * one publication, so a reader sees the old name or the new one, never the
- * old short entry behind the new long name (lfn_bad_checksum) or the tail of
- * the old long name (lfn_invalid). A crash before that publication is
- * durable leaves the old name; one that tears its sectors leaves a checksum
- * mismatch, as the two publications did before. Otherwise the long-name
- * slots are published before the short entry that owns them. */
+/* in_place (fx-fatrace): a same-folder rename keeps its short entry only
+ * when all old and new slots share one sector, published as one change.
+ * A spanning rename instead uses rename_publish and its redo journal;
+ * an unchanged alias checksum cannot detect a partially persisted LFN. */
 static int publish_names(struct fat_volume *v, struct fat_entry *e, const uint16_t *u, unsigned n, const uint8_t alias[11], bool in_place) {
     int stage_error=in_place ? 0 : publication_stage(v,FAT_P_NAMES); if (stage_error) return stage_error;
     /* LFN entries own no clusters. Make them durable before the sole owning
@@ -2674,10 +2669,16 @@ int fat_rename(struct fat_volume *v, struct fat_entry *file, uint32_t parent, co
         }
     }
     if (in_place) {
+        uint32_t start=dest.index-dest.lfn_count;
+        if (file->lfn_index<start) start=file->lfn_index;
+        /* Include retired slots when shrinking, and reused deleted slots
+         * when growing. A cache publication alone cannot make multiple
+         * sectors durable atomically; relocate with the existing redo. */
+        if (start/16!=dest.index/16) in_place=false;
+    }
+    if (in_place) {
         if ((e=publication_stage(v,FAT_P_RENAME))) return e;
-        /* fx-fatrace: the slots below (at most 21, three sectors) form one
-         * publication; start it empty, so no chunk limit splits it
-         * (writesec: four metadata sectors per chunk). */
+        /* Start the one-sector namespace publication empty. */
         if (v->publication_pending && (e=barrier(v))) return e;
         /* Keep the owning short entry at the SAME index. Extend only into
          * contiguous deleted entries before it; never create two owners. */
