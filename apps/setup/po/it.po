@@ -1905,3 +1905,6 @@ msgstr "I registri sono troppo grandi per la console di ripristino (errore %d)."
 #, c-format
 msgid "Collecting the logs failed (error %d)."
 msgstr "Raccolta dei registri non riuscita (errore %d)."
+
+msgid "Finalising the ZIP. Esc cancels."
+msgstr "Completamento dello ZIP. Esc annulla."

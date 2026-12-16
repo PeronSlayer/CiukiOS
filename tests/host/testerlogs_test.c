@@ -251,7 +251,7 @@ struct progress { unsigned calls; int cancel_after; volatile int cancel; };
 static void step(void *ctx,unsigned item,unsigned items,uint64_t done,uint64_t total)
 {
     struct progress *p=ctx; p->calls++;
-    assert(item<items && done<=total);
+    assert((item<items || item==HR_PROGRESS_FINALISING) && done<=total);
     if (p->cancel_after && (int)p->calls>=p->cancel_after) p->cancel=1;
 }
 static const char boot0_head[]=

@@ -832,3 +832,12 @@ msgstr "Impossibile avviare l’invio. Lo ZIP è salvato."
 #: apps/hwreport/upload.c
 msgid "Invalid reply from the report server. The ZIP is saved."
 msgstr "Risposta del server delle segnalazioni non valida. Lo ZIP è salvato."
+
+msgid "Syncing the ZIP. Keep the medium connected. Cancel stops saving."
+msgstr "Sincronizzazione dello ZIP. Lascia collegato il supporto. Annulla interrompe il salvataggio."
+
+msgid "Publishing CIUKILOG.ZIP. Keep the medium connected."
+msgstr "Pubblicazione di CIUKILOG.ZIP. Lascia collegato il supporto."
+
+msgid "Finalising the ZIP. Keep the medium connected. Cancel stops saving."
+msgstr "Completamento dello ZIP. Lascia collegato il supporto. Annulla interrompe il salvataggio."

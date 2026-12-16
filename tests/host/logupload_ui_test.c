@@ -8,10 +8,17 @@ static unsigned saves, uploads;
 static int save_error, hold;
 static enum hr_upload_status outcome;
 static unsigned entered;
+static unsigned hold_stage;
 int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *p)
 {
     saves++;assert(p && p->cancel);c->saved=save_error;
     if(p->step){p->step(p->ctx,0,1,1,2);p->step(p->ctx,0,1,2,2);}
+    if (hold_stage) {
+        p->step(p->ctx,hold_stage,1,2,2);
+        __atomic_store_n(&entered,1,__ATOMIC_RELEASE);
+        for (unsigned i=0;!*p->cancel && i<2000;i++) {struct timespec t={.tv_nsec=1000000};nanosleep(&t,NULL);}
+        c->saved=-ECANCELED;return c->saved;
+    }
     if(!save_error){strcpy(c->saved_path,"/mnt/f/CIUKILOG.ZIP");c->result.bytes=1234;}
     return save_error;
 }
@@ -31,7 +38,7 @@ static struct collect_app *fixture(void)
     assert(!du_ta_init(&a->details,16384));build_widgets(a);
     a->prepared=1;a->c.dest_count=1;a->c.dests[0].kind=HR_DEST_USB;a->c.dests[0].drive=5;
     strcpy(a->dest_label[0],"F: USB");du_set_text(du_get(&a->ui,C_DESCRIPTION),"A collector problem");
-    buttons(a);saves=uploads=entered=0;save_error=hold=0;outcome=HR_UPLOAD_OK;return a;
+    buttons(a);saves=uploads=entered=hold_stage=0;save_error=hold=0;outcome=HR_UPLOAD_OK;return a;
 }
 static void start(struct collect_app *a)
 {
@@ -63,7 +70,7 @@ int main(void)
             assert(a->ui.dialog.kind && strstr(du_get(&a->ui,C_STATUS)->text,"CIUKILOG.ZIP"));
             if(mode==0)assert(strstr(a->ui.dialog.text,"ABCD1234"));
             else assert(strstr(a->ui.dialog.text,CIUKI_REPORT_URL));
-            if(mode==1)assert(strstr(a->ui.dialog.text,"Upload disabled. The ZIP is saved."));
+            if(mode==1)assert(!a->uploading && strstr(a->ui.dialog.text,"Upload disabled. The ZIP is saved."));
             if(mode==2)assert(strstr(a->ui.dialog.text,"Offline: no Internet route. The ZIP is saved."));
             assert(a->upload.status==(mode==0?HR_UPLOAD_OK:mode==1?HR_UPLOAD_SKIPPED:mode==2?HR_UPLOAD_OFFLINE:HR_UPLOAD_TLS));
         }
@@ -82,8 +89,20 @@ int main(void)
     for(unsigned i=0;!__atomic_load_n(&entered,__ATOMIC_ACQUIRE) && i<2000;i++){struct timespec t={.tv_nsec=1000000};nanosleep(&t,NULL);}
     assert(__atomic_load_n(&entered,__ATOMIC_ACQUIRE));idle(a);
     assert(strstr(du_get(&a->ui,C_STATUS)->text,"ciukios.com"));
+    a->ui.dirty=0;idle(a);assert(!a->ui.dirty); /* unchanged progress must let du_run block */
     struct du_event close={.type=DU_EV_ACTIVATE,.id=C_CLOSE};event(&a->ui,&close,a);
     assert(a->cancel);finish(a);assert(a->upload.status==HR_UPLOAD_CANCELED && strstr(a->ui.dialog.text,CIUKI_REPORT_URL));destroy(a);
+    const unsigned stages[]={HR_PROGRESS_FINALISING,HR_PROGRESS_SYNCING,HR_PROGRESS_PUBLISHING};
+    const char *const names[]={"Finalising","Syncing","Publishing"};
+    for (unsigned i=0;i<3;i++) {
+        a=fixture();hold_stage=stages[i];start(a);
+        for(unsigned j=0;!__atomic_load_n(&entered,__ATOMIC_ACQUIRE) && j<2000;j++){struct timespec t={.tv_nsec=1000000};nanosleep(&t,NULL);}
+        assert(__atomic_load_n(&entered,__ATOMIC_ACQUIRE));idle(a);
+        assert(strstr(du_get(&a->ui,C_STATUS)->text,names[i]));
+        a->ui.dirty=0;idle(a);assert(!a->ui.dirty);
+        event(&a->ui,&close,a);assert(strstr(du_get(&a->ui,C_STATUS)->text,"Canceling"));
+        finish(a);assert(a->c.saved==-ECANCELED && !uploads);destroy(a);
+    }
     puts("PASS logupload collector: checked default, confirmation before save, consent/description snapshot, worker progress and cancel, saved path preserved, report code/failure/manual fallback, no upload after save failure");
     return 0;
 }

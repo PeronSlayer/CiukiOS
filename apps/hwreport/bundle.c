@@ -384,7 +384,17 @@ struct writer {
     char *out; size_t out_n, out_cap; int out_error;
     char *records[3]; size_t records_n[3]; int records_full[3];
     struct ring *rings;
+    const struct hr_zip_sink *sink;
+    int finishing;
 };
+static int bundle_output(void *ctx,const void *data,size_t bytes)
+{
+    struct writer *w=ctx;
+    if (w->finishing && w->progress && w->progress->step)
+        w->progress->step(w->progress->ctx,HR_PROGRESS_FINALISING,w->plan->count,w->done,w->plan->raw);
+    if (w->progress && w->progress->cancel && *w->progress->cancel) return -ECANCELED;
+    return w->sink->write(w->sink->ctx,data,bytes);
+}
 static int grow(struct writer *w,size_t need)
 {
     if (w->out_n+need<=w->out_cap) return 0;
@@ -622,13 +632,14 @@ int hr_bundle_write(struct hr_bundle_plan *p,const struct hr_bundle_io *io,const
                     const struct hr_bundle_extra *extras,unsigned extra_count,const struct hr_zip_sink *sink,
                     int64_t seconds,const struct hr_bundle_progress *progress,struct hr_bundle_result *r)
 {
-    if (!p || !io || !io->read || !sink || !r || (extra_count && !extras)) return -EINVAL;
+    if (!p || !io || !io->read || !sink || !sink->write || !r || (extra_count && !extras)) return -EINVAL;
     memset(r,0,sizeof(*r));
     struct writer *w=calloc(1,sizeof(*w));
     if (!w) return r->error=-ENOMEM;
-    w->io=io; w->id=id; w->r=r; w->progress=progress; w->plan=p;
+    w->io=io; w->id=id; w->r=r; w->progress=progress; w->plan=p; w->sink=sink;
     w->chunk=malloc(CHUNK_BYTES); w->carry=malloc(LINE_MAX_BYTES); w->rings=calloc(CLASSES,sizeof(*w->rings));
-    hr_zip_begin(&w->zip,sink,seconds);
+    struct hr_zip_sink checked={w,bundle_output};
+    hr_zip_begin(&w->zip,&checked,seconds);
     int e=!w->chunk || !w->carry ? -ENOMEM : w->zip.error;
     for (unsigned i=0;!e && i<p->count;i++) {
         struct hr_bundle_item *it=&p->items[i];
@@ -643,8 +654,12 @@ int hr_bundle_write(struct hr_bundle_plan *p,const struct hr_bundle_io *io,const
          * here, whatever entry it was (the last one included). */
         if (!e && (w->cancelled || cancelled(w))) e=-ECANCELED;
     }
+    w->finishing=1;
+    if (!e && progress && progress->step) progress->step(progress->ctx,HR_PROGRESS_FINALISING,p->count,w->done,p->raw);
+    if (!e && cancelled(w)) e=-ECANCELED;
     /* Generated texts: the hardware report, live states (filtered again). */
     for (unsigned i=0;!e && i<extra_count;i++) {
+        if (cancelled(w)) { e=-ECANCELED; break; }
         const struct hr_bundle_extra *x=&extras[i];
         char note[160]; const char *text=x->text; size_t n=x->length;
         if (x->error || !text) {

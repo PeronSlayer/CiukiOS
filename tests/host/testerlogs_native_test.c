@@ -3,12 +3,14 @@
  * the host. Paths are redirected under argv[1]; the SYSTEM log service, the
  * media device and the recovery calls are scripted. */
 #include "desktop/replay_base.h"
+#include "../../apps/hwreport/report.h"
 #include <assert.h>
 #include <dirent.h>
 #include <stdarg.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 static const char *root;
+int t_hr_format(const struct hr_source *,char *,size_t,size_t *);
 static char *map(const char *path,char out[4096]) { snprintf(out,4096,"%s%s",root,path); return out; }
 /* Round 4: on_claim runs when a final .ZIP name is created exclusively
  * (another collector publishing that same name first). */
@@ -43,9 +45,17 @@ static int t_rename(const char *a,const char *b)
 }
 static int t_unlink(const char *a) { char x[4096]; return unlink(map(a,x)); }
 static size_t write_budget=(size_t)-1;
+static int fail_central;
+static void (*during_sync)(void);
+static int t_fsync(int fd)
+{
+    void (*hook)(void)=during_sync;during_sync=NULL;if(hook)hook();
+    return fsync(fd);
+}
 static void (*during_write)(void);   /* round 2: a second collector runs while the first one writes */
 static ssize_t t_write(int fd,const void *p,size_t n)
 {
+    if (fail_central && n>=4 && !memcmp(p,"PK\1\2",4)) { errno=ENODEV;return -1; }
     if (n>write_budget) { errno=ENOSPC; return -1; }
     write_budget-=n;
     void (*hook)(void)=during_write; during_write=NULL; if (hook) hook();
@@ -59,6 +69,7 @@ static ssize_t t_write(int fd,const void *p,size_t n)
 #define rename t_rename
 #define unlink t_unlink
 #define write t_write
+#define fsync t_fsync
 #include "../../apps/hwreport/collect.c"
 #undef hr_format
 #undef open
@@ -68,10 +79,12 @@ static ssize_t t_write(int fd,const void *p,size_t n)
 #undef rename
 #undef unlink
 #undef write
+#undef fsync
 #include "../../sdk/libzip/ciukizip.h"
 /* ---- scripted kernel ---- */
 static int log_service=1;           /* 1 serves <root>/logs, 0 ENOSYS, 2 EPERM */
 static uint32_t generation=5;
+static void remove_at_sync(void) { generation++; }
 static const char *filesystem_f="FAT32";   /* MEDIA_GET_FILESYSTEM of F: (NULL: no answer) */
 static const char *logs_dir(char out[4096]) { snprintf(out,4096,"%s/system/logs",root); return out; }
 int ciuki_system_log_read(unsigned scope,const char *name,uint32_t offset,void *buffer,size_t capacity,size_t *got,uint32_t *total)
@@ -165,6 +178,18 @@ static void other_collector(const char *path)
 {
     char m[4096]; FILE *f=fopen(map(path,m),"wb"); assert(f);
     fputs("another collector's archive",f); fclose(f);
+}
+static unsigned cancel_phase;
+static void final_step(void *ctx,unsigned item,unsigned items,uint64_t done,uint64_t total)
+{
+    (void)items;(void)done;(void)total;
+    if (item==cancel_phase) *(volatile int *)ctx=1;
+}
+static uint32_t archive_crc(const char *path)
+{
+    char name[4096],b[1024];FILE *f=fopen(map(path,name),"rb");assert(f);
+    uint32_t crc=0;size_t n;while((n=fread(b,1,sizeof(b),f)))crc=hr_crc32_update(crc,b,n);
+    assert(!ferror(f));fclose(f);return crc;
 }
 int main(int argc,char **argv)
 {
@@ -365,6 +390,29 @@ int main(int argc,char **argv)
     assert(missing && strstr(missing,"Not collected: error")); free(missing);
     c->manifest_error=0;
     assert(!hr_collect_save(c,NULL));
+    /* Production formatter -> production scrubber -> ZIP -> sync -> publish,
+     * including generated entries after the last input reached 100%. */
+    assert(!hr_format(&n->source,c->report,HR_TEXT_MAX,&c->report_length));
+    for (unsigned mode=HR_MODE_DESKTOP;mode<=HR_MODE_SAFE;mode++) {
+        c->mode=mode;hr_collect_select(c,0);assert(!hr_collect_save(c,NULL));
+        char *real=entry(c->saved_path,"HARDWARE/CIUKIREP.TXT");
+        assert(real && strstr(real,"[CPU]") && strstr(real,"[Memory map]"));free(real);
+    }
+    uint32_t previous=archive_crc(c->saved_path);
+    /* The medium disappears during central-directory output or during sync.
+     * Neither path may replace the previous complete ZIP or leak a temporary. */
+    fail_central=1;assert(hr_collect_save(c,NULL)==-ENODEV);fail_central=0;
+    assert(!temporaries("/mnt/f") && archive_crc(c->saved_path)==previous);
+    during_sync=remove_at_sync;assert(hr_collect_save(c,NULL)==-ENODEV);generation=5;
+    assert(!temporaries("/mnt/f") && archive_crc(c->saved_path)==previous);
+    const unsigned phases[]={HR_PROGRESS_FINALISING,HR_PROGRESS_SYNCING,HR_PROGRESS_PUBLISHING};
+    for (unsigned i=0;i<3;i++) {
+        cancel=0;cancel_phase=phases[i];
+        struct hr_bundle_progress final_progress={(void *)&cancel,final_step,&cancel};
+        assert(hr_collect_save(c,&final_progress)==-ECANCELED);
+        assert(!temporaries("/mnt/f") && archive_crc(c->saved_path)==previous);
+    }
+    cancel=0;assert(!hr_collect_save(c,NULL));
     hr_collect_free(c); free(c); free(n);
     puts("PASS collect adapter: log service and ulog listing, older-kernel folder fallback, EPERM for a non-administrator, names from accounts/sharing, Safe Mode, compact on a small destination, atomic save, medium change, full disk, cancel");
     puts("PASS collect adapter round 2: exclusive per-collection temporary, another program's CIUKILOG.TMP untouched, two collectors at once, refused replacement keeps the old archive, no replacement off FAT (next free CIUKILnn.ZIP)");

@@ -495,11 +495,15 @@ int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *progre
                                       {"STATE/STATE.TXT",c->state,c->state_length,c->state_error},
                                       {"HARDWARE/HWMANIFEST.JSON",c->manifest,c->manifest_length,c->manifest_error}};
     e=hr_bundle_write(&c->plan,&c->io,&c->id,extras,3,&zs,(int64_t)time(NULL),progress,&c->result);
+    if (!e && progress && progress->step) progress->step(progress->ctx,HR_PROGRESS_SYNCING,c->plan.count,0,0);
+    if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
     if (!e && fsync(fd)) e=-errno;
     if (close(fd) && !e) e=-errno;
-    if (!e) e=same_medium(d);
     /* Cancel pressed while the archive was synced: still nothing published. */
     if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
+    if (!e && progress && progress->step) progress->step(progress->ctx,HR_PROGRESS_PUBLISHING,c->plan.count,0,0);
+    if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
+    if (!e) e=same_medium(d);
     if (!e) e=publish(d,temporary,final,sizeof(final));
     if (e) (void)unlink(temporary);
     else snprintf(c->saved_path,sizeof(c->saved_path),"%s",final);

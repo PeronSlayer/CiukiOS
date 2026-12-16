@@ -418,7 +418,7 @@ class EvidenceTests(unittest.TestCase):
     def test_saved_uploaded_byte_identity_and_zero_upload_modes(self):
         data = archive(bundle())
         self.serial.write_bytes(b'Ciuki VMM F0 build 12345678 - CiukiOS\n[collector] code=C10C2026\n'
-                                b'[net] dhcp state=bound iface=en0 ip=10.0.2.15 gw=10.0.2.2 dns=10.0.2.3\n')
+                                b'[net] dhcp state=bound iface=en0 ip=10.0.2.15 gw=0.0.0.0 dns=0.0.0.0,0.0.0.0 mask=255.255.255.0 lease=86400\n')
         @contextmanager
         def view(*a): yield lambda path, *a: BASELINE[0] if path.endswith('SELFTEST.LOG') else BUILD
         receipt = {'status': 'pass', 'sha256': hashlib.sha256(data).hexdigest(), 'code': endpoint.CODE,
@@ -427,6 +427,15 @@ class EvidenceTests(unittest.TestCase):
              patch.object(iso, 'usb_inventory', return_value=DESTINATION), \
              patch.object(iso, 'usb_bundle', return_value=data):
             self.assertEqual(iso.inspect(None, None, None, self.directory, 'normal', [receipt], BASELINE, DESTINATION)['bundle']['bytes'], len(data))
+            observed=self.serial.read_bytes()
+            for bad in (observed.replace(b'gw=0.0.0.0',b'gw=10.0.2.2'),
+                        observed.replace(b'mask=255.255.255.0',b'mask=255.255.0.0'),
+                        observed.replace(b'ip=10.0.2.15',b'ip=0.0.0.0'),
+                        observed.replace(b'dhcp state=bound',b'dhcp state=offer')):
+                self.serial.write_bytes(bad)
+                with self.assertRaises(iso.EvidenceError):
+                    iso.inspect(None,None,None,self.directory,'normal',[receipt],BASELINE,DESTINATION)
+            self.serial.write_bytes(observed)
             for wrong in ([], [receipt, receipt], [{**receipt, 'sha256': 'wrong'}], [{**receipt, 'status': 'fail'}]):
                 with self.assertRaises(iso.EvidenceError):
                     iso.inspect(None, None, None, self.directory, 'normal', wrong, BASELINE, DESTINATION)
@@ -461,7 +470,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn(b'192.168.1.23', filtered)
         self.assertIn(b'free_pages=32000', filtered)
         self.serial.write_bytes(b'Ciuki VMM F0 build 12345678 - CiukiOS\n[collector] code=C10C2026\n'
-                                b'[net] dhcp state=bound iface=en0 ip=10.0.2.15 gw=10.0.2.2 dns=10.0.2.3\n')
+                                b'[net] dhcp state=bound iface=en0 ip=10.0.2.15 gw=0.0.0.0 dns=0.0.0.0,0.0.0.0 mask=255.255.255.0 lease=86400\n')
         for mode, phase in (('normal', 'normal'), ('normal', 'unchecked'), ('safe', 'safe'), ('rescue', 'rescue')):
             files = bundle(mode); files['SELFTEST/SELFTEST.LOG'] = filtered
             data = archive(files)

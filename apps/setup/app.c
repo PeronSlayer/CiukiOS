@@ -970,7 +970,8 @@ static void collect_step(void *ctx, unsigned item, unsigned items, uint64_t done
     if (percent > 100) percent = 100;
     /* fx-testerlogs round 4 (review 3 finding 11): item == items is the
      * writing of the complete archive to the USB drive, also cancellable. */
-    if (item >= items) snprintf(a->status_line, sizeof(a->status_line), _("Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."), percent);
+    if (item == HR_PROGRESS_FINALISING) snprintf(a->status_line, sizeof(a->status_line), "%s", _("Finalising the ZIP. Esc cancels."));
+    else if (item >= items) snprintf(a->status_line, sizeof(a->status_line), _("Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."), percent);
     else snprintf(a->status_line, sizeof(a->status_line), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), percent, item + 1, items);
     a->ui->dirty = 1;
     uint64_t now = now_ns(a);

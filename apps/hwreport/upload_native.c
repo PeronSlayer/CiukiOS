@@ -23,14 +23,21 @@ static uint64_t now_ms(void *ctx)
     (void)ctx; struct timespec t={0}; clock_gettime(CLOCK_MONOTONIC,&t);
     return (uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u;
 }
-static int online(void *ctx)
+static int route_to(uint32_t address,int resolved)
 {
-    (void)ctx; struct ciuki_net_routes r={0};
+    struct ciuki_net_routes r={0};
     if (ciuki_net_info(CIUKI_NET_INFO_ROUTES,&r,sizeof(r)) || r.version!=1 || r.size!=sizeof(r) || r.count>CIUKI_NET_ROUTES_MAX) return 0;
-    /* A configured default route, rather than cable carrier alone. */
-    for (unsigned i=0;i<r.count;i++) if (!r.routes[i].destination && !r.routes[i].mask && r.routes[i].interface_address) return 1;
+    /* A directly connected server needs no gateway (including the isolated
+     * guestfwd fixture). Carrier alone, or a route to some other subnet, is
+     * insufficient. Check again against the resolved fixed endpoint. */
+    for (unsigned i=0;i<r.count;i++) {
+        const struct ciuki_net_route *p=&r.routes[i];
+        if (p->interface_address && (ntohl(p->interface_address)>>24)!=127 &&
+            (!resolved || (address&p->mask)==p->destination)) return 1;
+    }
     return 0;
 }
+static int online(void *ctx) { (void)ctx; return route_to(0,0); }
 static void disconnect(void *ctx)
 {
     struct transport *t=ctx; ciuki_tls_free(t->tls); t->tls=NULL;
@@ -39,12 +46,23 @@ static void disconnect(void *ctx)
 }
 static int wait_socket(struct transport *t, short events, const struct hr_upload_wait *w)
 {
-    int e=hr_upload_check(w,now_ms(NULL)); if (e) return e;
+    uint64_t before=now_ms(NULL);
+    int e=hr_upload_check(w,before); if (e) return e;
     struct pollfd p={t->fd,events,0};
     int n=poll(&p,1,50);
     if (n<0 && errno!=EINTR) return -HR_UPLOAD_CONNECTION;
     if (n>0 && (p.revents&(POLLERR|POLLNVAL))) return -HR_UPLOAD_CONNECTION;
-    return hr_upload_check(w,now_ms(NULL));
+    /* POLLIN|POLLHUP can still hold the server's final response. Drain it;
+     * a bare HUP (or a send-side HUP) cannot make further progress. */
+    if (n>0 && (p.revents&POLLHUP) && !(events==POLLIN && (p.revents&POLLIN))) return -HR_UPLOAD_CONNECTION;
+    /* Level readiness can remain set without TLS progress. Even then the
+     * next turn must yield the CPU; poll alone need not block. */
+    if (n!=0 || now_ms(NULL)==before) {
+        struct timespec delay={.tv_nsec=10000000};
+        if (nanosleep(&delay,NULL) && errno!=EINTR) return -HR_UPLOAD_CONNECTION;
+    }
+    e=hr_upload_check(w,now_ms(NULL));
+    return e ? e : n>0 && (p.revents&events) ? 1 : 0;
 }
 static int tls_turn(struct transport *t, const struct hr_upload_wait *w)
 {
@@ -54,21 +72,30 @@ static int tls_turn(struct transport *t, const struct hr_upload_wait *w)
     if (err) return err==CIUKI_TLS_IO || err==CIUKI_TLS_EOF ? -HR_UPLOAD_CONNECTION : -HR_UPLOAD_TLS;
     unsigned state=ciuki_tls_state(t->tls);
     if (state&BR_SSL_CLOSED) return ciuki_tls_engine_error(t->tls) ? -HR_UPLOAD_TLS : -HR_UPLOAD_CONNECTION;
-    if (budget==16384) return wait_socket(t,(short)((state&BR_SSL_SENDREC) ? POLLOUT : POLLIN),w);
+    if (budget==16384) {
+        e=wait_socket(t,(short)((state&BR_SSL_SENDREC) ? POLLOUT : POLLIN),w);
+        return e<0 ? e : 0;
+    }
     return 0;
 }
 static int connect_tls(void *ctx, const struct hr_upload_wait *w)
 {
     struct transport *t=ctx; struct ciuki_resolve_query q={0}; int e=0;
+    struct hr_upload_wait dns=*w;
+    uint64_t dns_end=now_ms(NULL)+5000u;
+    if (dns.end_ms>dns_end) dns.end_ms=dns_end;
     if (ciuki_resolve4_begin("ciukios.com",&q)) return -HR_UPLOAD_CONNECTION;
     while (q.status==4) {
-        e=hr_upload_check(w,now_ms(NULL)); if (e) break;
-        struct timespec delay={.tv_nsec=10000000}; nanosleep(&delay,NULL);
+        e=hr_upload_check(&dns,now_ms(NULL)); if (e) break;
+        struct timespec delay={.tv_nsec=10000000};
+        if (nanosleep(&delay,NULL) && errno!=EINTR) { e=-HR_UPLOAD_CONNECTION; break; }
+        e=hr_upload_check(&dns,now_ms(NULL)); if (e) break;
         q.action=CIUKI_RESOLVE_POLL;
         if (ciuki_resolve4_query(&q)) { e=-HR_UPLOAD_CONNECTION; break; }
     }
     if (e) { q.action=CIUKI_RESOLVE_CANCEL; (void)ciuki_resolve4_query(&q); return e; }
     if (q.status) return -HR_UPLOAD_CONNECTION;
+    if (!route_to(q.address,1)) return -HR_UPLOAD_OFFLINE;
     e=hr_upload_check(w,now_ms(NULL)); if (e) return e;
     t->fd=socket(AF_INET,SOCK_STREAM,0);
     if (t->fd<0) return -HR_UPLOAD_CONNECTION;
@@ -78,13 +105,11 @@ static int connect_tls(void *ctx, const struct hr_upload_wait *w)
     if (connect(t->fd,(const struct sockaddr *)&peer,sizeof(peer))) {
         if (errno!=EINPROGRESS) e=-HR_UPLOAD_CONNECTION;
         else for (;;) {
-            e=hr_upload_check(w,now_ms(NULL)); if (e) break;
-            struct pollfd p={t->fd,POLLOUT,0}; int n=poll(&p,1,50);
-            if (n<0 && errno==EINTR) continue;
-            if (n<0) { e=-HR_UPLOAD_CONNECTION; break; }
+            int n=wait_socket(t,POLLOUT,w);
+            if (n<0) { e=n; break; }
             if (!n) continue;
             int error=0; socklen_t len=sizeof(error);
-            if (getsockopt(t->fd,SOL_SOCKET,SO_ERROR,&error,&len) || error || (p.revents&POLLNVAL)) e=-HR_UPLOAD_CONNECTION;
+            if (getsockopt(t->fd,SOL_SOCKET,SO_ERROR,&error,&len) || error) e=-HR_UPLOAD_CONNECTION;
             break;
         }
     }

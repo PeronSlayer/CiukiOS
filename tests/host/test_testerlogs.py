@@ -69,6 +69,19 @@ def numeric_pattern_matcher(patterns):
 
 
 class TesterLogs(unittest.TestCase):
+    def test_numeric_finalisation_budget(self):
+        parent=ROOT / "build/host"
+        parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="isocollect-filter-",dir=parent) as temp:
+            binary=Path(temp) / "filter"
+            subprocess.run(["clang","-std=c17","-O1","-g","-Wall","-Wextra","-Werror",*SAN,
+                            "-I",str(ROOT / "src/kernel/include"),
+                            str(ROOT / "tests/host/isocollect_filter_test.c"),
+                            str(ROOT / "apps/hwreport/bundle.c"),str(ROOT / "apps/hwreport/archive.c"),
+                            "-o",str(binary)],check=True)
+            result=subprocess.run([binary],capture_output=True,text=True,timeout=5)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_bundle_filter_and_zip(self):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
@@ -591,7 +604,7 @@ class TesterLogs(unittest.TestCase):
             root = Path(temp) / "root"
             root.mkdir()
             result = subprocess.run([str(binary), str(root)], capture_output=True, text=True,
-                                    env={**os.environ, "TMPDIR": temp})
+                                    env={**os.environ, "TMPDIR": temp}, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS collect adapter", result.stdout)
             self.assertIn("PASS collect adapter round 2", result.stdout)
