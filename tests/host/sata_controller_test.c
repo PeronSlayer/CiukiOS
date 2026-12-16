@@ -35,11 +35,17 @@ struct model {
     uint8_t low[8],high[8],status;
     uint64_t us,lba,ready_at,bad,result;
     bool absent[2],write,dma,bm_running,stuck,reset_stuck,packet,ready_stuck,result_set;
-    bool fis_stuck,pending,pio_tfd_drq,stale_tfd,irq_dispatch;
+    bool fis_stuck,pending,pio_tfd_drq,stale_tfd,irq_dispatch,qemu,initial_d2h;
     uint32_t inject_irq;
     unsigned completion_us,ready_us,stop_cr_us,stop_fr_us,fre_stops,resets;
     unsigned serr_ack,port_ack,host_ack,ack_order;
     unsigned retained_slots,retired_slots;
+    unsigned ae_writes,ae_hold,diagnostics,diagnostic_port;
+    bool reset_clear_ae;
+    const char *diagnostic_step;
+    int diagnostic_error;
+    uint64_t diagnostic_wait;
+    uint32_t diagnostic_regs[10];
     uint32_t signature;
     uint64_t complete_at,cr_until,fr_until;
     enum fault fault;
@@ -132,6 +138,13 @@ static void complete(struct model *m,bool hba)
         if(!bad) {
             memset(fis,0,20);fis[0]=pio_in && m->fault!=DEVICE_ERROR ? 0x5f : 0x34;
             fis[2]=m->status;fis[3]=m->fault==DEVICE_ERROR ? 4 : 0;fis[15]=m->status;
+            if(m->qemu && pio_in && m->fault==GOOD) {
+                /* QEMU 11.1.4 ahci_write_fis_pio saves the status before
+                 * the data transfer. ahci_cmd_done subsequently sends D2H. */
+                fis[2]=fis[15]=0x58;
+                uint8_t *d2h=m->table+1024+0x40;
+                memset(d2h,0,20);d2h[0]=0x34;d2h[1]=0x40;d2h[2]=0x50;
+            }
         }
         /* QEMU v9.2.0 ahci_clear_cmd_issue: failed/busy/data-requesting
          * commands keep their slot until the command engine is stopped.
@@ -142,7 +155,8 @@ static void complete(struct model *m,bool hba)
               pio_in && m->pio_tfd_drq ? 8 : 0));
         if(m->stale_tfd)store(m,5,b+0x20,4,0x50);
         fs_wr32(m->table+4,m->bytes);
-        store(m,5,b+0x10,4,(m->fault==GOOD || (m->fault==BAD_SECTOR && !bad) ? 1 : 1u<<30)|m->inject_irq);
+        store(m,5,b+0x10,4,(m->fault==GOOD || (m->fault==BAD_SECTOR && !bad) ?
+              (m->qemu && pio_in ? 3u : 1u) : 1u<<30)|m->inject_irq);
         store(m,5,8,4,1u<<m->number);
         if(m->irq_dispatch)CHECK(sata_port_irq(&m->port));
     } else if(k==SATA_PDC) {store(m,3,0x40,4,1u<<m->seq);store(m,3,m->base+0x48,4,m->fault==DMA_ERROR ? 0x100 : 0);}
@@ -168,6 +182,27 @@ static void decode(struct model *m,unsigned command)
     if(!m->dma && m->bytes && bad_in(m) && m->bad==m->lba && m->host.id->kind!=SATA_AHCI)bad_end(m);
     if(m->packet && command==0xec)m->status=0x51;
     if(m->dma && m->bm_running)complete(m,false);
+}
+/* QEMU v11.1.4 ahci_reset_port / ahci_init_d2h. Unlike the older
+ * ready-at-entry fixture, a signature requires an enabled, mapped FB. */
+static void qemu_initial_d2h(struct model *m)
+{
+    unsigned p=0x100+0x80*m->number;
+    if(m->initial_d2h || (raw(m,5,p+0x18,4)&0x4010)!=0x4010)return;
+    uint8_t *fis=physical(m,raw(m,5,p+8,4)+0x40,20);
+    memset(fis,0,20);fis[0]=0x34;fis[1]=0x40;fis[2]=0x30;fis[3]=1;
+    fis[4]=fis[12]=1;
+    store(m,5,p+0x20,4,0x130);store(m,5,p+0x24,4,0x101);
+    store(m,5,p+0x10,4,raw(m,5,p+0x10,4)|1);m->initial_d2h=true;
+}
+static void qemu_reset_port(struct model *m)
+{
+    unsigned p=0x100+0x80*m->number;
+    store(m,5,p+0x20,4,0x7f);store(m,5,p+0x24,4,UINT32_MAX);
+    store(m,5,p+0x28,4,0x113);store(m,5,p+0x30,4,0);
+    store(m,5,p+0x34,4,0);store(m,5,p+0x38,4,0);
+    m->status=0x30;m->initial_d2h=false;m->pending=false;m->ready_at=0;
+    qemu_initial_d2h(m);
 }
 static uint32_t model_read(void *ctx,unsigned b,unsigned r,unsigned w)
 {
@@ -235,7 +270,28 @@ static void model_write(void *ctx,unsigned b,unsigned r,unsigned w,uint32_t v)
     }
     if(k==SATA_AHCI && b==5) {
         unsigned p=0x100+0x80*m->number;
-        if(r==4 && (v&1)) {store(m,b,r,w,m->reset_stuck ? v : v&~1u);return;}
+        if(r==4 && (v&1)) {
+            CHECK(raw(m,5,4,4)&0x80000000u); /* AE must precede HR. */
+            if(m->qemu && !m->reset_stuck) {
+                store(m,5,8,4,0);
+                for(unsigned i=0;i<6;i++) {
+                    unsigned port=0x100+128*i;
+                    store(m,5,port+0x18,4,6);store(m,5,port+0x10,4,0);
+                    store(m,5,port+0x14,4,0);store(m,5,port+0x2c,4,0);
+                    store(m,5,port+0x20,4,0x7f);store(m,5,port+0x24,4,UINT32_MAX);
+                    store(m,5,port+0x28,4,0);store(m,5,port+0x30,4,0);
+                    store(m,5,port+0x34,4,0);store(m,5,port+0x38,4,0);
+                }
+                qemu_reset_port(m);v=0x80000000u;
+            }
+            if(m->reset_clear_ae && !m->reset_stuck)v&=~0x80000000u;
+            store(m,b,r,w,m->reset_stuck ? v : v&~1u);return;
+        }
+        if(r==4 && !(raw(m,5,4,4)&0x80000000u) && (v&0x80000000u)) {
+            m->ae_writes++;
+            if(m->ae_hold) {m->ae_hold--;v&=~0x80000000u;}
+            store(m,b,r,w,v);return;
+        }
         if(r==p+0x18) {
             unsigned old=raw(m,b,r,w);
             if((old&1) && !(v&1)) {
@@ -250,10 +306,17 @@ static void model_write(void *ctx,unsigned b,unsigned r,unsigned w,uint32_t v)
                 m->fr_until=m->stop_fr_us ? m->us+m->stop_fr_us : 0;
             }
             if(!(old&1) && (v&1))CHECK(!(old&0x8000));
+            if(m->qemu) {
+                if(!(old&1) && (v&1))CHECK(raw(m,5,p,4)==0x200000);
+                if(!(old&0x10) && (v&0x10))CHECK(raw(m,5,p+8,4)==0x200400);
+                v&=~(0xfu<<28); /* QEMU masks ICC and engine RO bits. */
+            }
             v=(v&~0xc000u)|((v&1) || m->stuck || m->cr_until ? 0x8000 : 0)|
                 ((v&0x10) || m->fis_stuck || m->fr_until ? 0x4000 : 0);
-            store(m,b,r,w,v);return;
+            store(m,b,r,w,v);if(m->qemu)qemu_initial_d2h(m);return;
         }
+        if(r==p || r==p+4)CHECK(!(raw(m,5,p+0x18,4)&0x8001));
+        if(r==p+8 || r==p+12)CHECK(!(raw(m,5,p+0x18,4)&0x4010));
         if(r==p+0x10 || r==8 || r==p+0x30) {
             if(r==p+0x30)m->serr_ack=++m->ack_order;
             else if(r==p+0x10)m->port_ack=++m->ack_order;
@@ -266,6 +329,7 @@ static void model_write(void *ctx,unsigned b,unsigned r,unsigned w,uint32_t v)
         }
         if(r==p+0x2c && ((v^raw(m,b,r,w))&0xf0))CHECK((v&15)==4);
         if(r==p+0x2c && (raw(m,b,r,w)&15)==1 && !(v&15)) {
+            if(m->qemu) {qemu_reset_port(m);store(m,b,r,w,v);return;}
             /* DET reports an online PHY before the signature FIS arrives. */
             m->ready_at=m->us+(m->ready_us ? m->ready_us : 200000);
             store(m,5,p+0x20,4,0x80);store(m,5,p+0x24,4,UINT32_MAX);store(m,5,p+0x38,4,0);
@@ -356,7 +420,15 @@ static void model_write(void *ctx,unsigned b,unsigned r,unsigned w,uint32_t v)
 }
 static uint64_t model_now(void *ctx) {return ((struct model *)ctx)->us/1000;}
 static int model_delay(void *ctx,unsigned us) {((struct model *)ctx)->us+=us;return 0;}
-static const struct sata_io io={.read=model_read,.write=model_write,.now=model_now,.delay=model_delay};
+static void model_start_failed(void *ctx,unsigned port,const char *step,int error,uint64_t waited)
+{
+    struct model *m=ctx;unsigned b=0x100+0x80*port;
+    m->diagnostics++;m->diagnostic_port=port;m->diagnostic_step=step;
+    m->diagnostic_error=error;m->diagnostic_wait=waited;
+    const unsigned offsets[]={4,0,0x0c,b+0x18,b+0x20,b+0x28,b+0x30,b+0x10,b+0x24,b+0x38};
+    for(unsigned i=0;i<ARRAY_SIZE(offsets);i++)m->diagnostic_regs[i]=model_read(m,5,offsets[i],4);
+}
+static const struct sata_io io={.read=model_read,.write=model_write,.now=model_now,.delay=model_delay,.start_failed=model_start_failed};
 
 static void fixture(struct model *m,unsigned vendor,unsigned device,bool ahci)
 {
@@ -751,8 +823,105 @@ static void ahci_eh_regressions(void)
     printf("%s fx-ahcieh: asynchronous data/FLUSH, PIO E_Status, retained error slots, running-engine hardreset, absolute EH deadlines, LBA-mid/high classification, SPD and CR/FR fences\n",
            failures==before ? "PASS" : "FAIL");
 }
+static void ahci_qemu_start(void)
+{
+    unsigned before=failures;
+    struct model *m=aligned_alloc(4096,sizeof(*m));CHECK(m);if(!m)return;
+    for(unsigned port=0;port<=5;port+=5) {
+        fixture(m,0x8086,0x2922,true);if(port)move_port(m,port);
+        CHECK(sata_port_stop(&m->port));
+        memset(m->regs,0,sizeof(m->regs));m->qemu=true;m->commands=m->resets=0;
+        m->host.configured=false;
+        /* ahci_reg_init: 6 ports, 32 slots, Gen1, NCQ, SAM, 64-bit DMA. */
+        store(m,5,0,4,0xc0141f05);store(m,5,0x0c,4,0x3f);
+        store(m,5,0x10,4,0x10000);store(m,5,4,4,0x80000000u);
+        CHECK(!sata_host_configure(&m->host));
+        unsigned b=0x100+128*port;
+        CHECK(raw(m,5,4,4)==0x80000000u && raw(m,5,b+0x18,4)==6);
+        CHECK(raw(m,5,b+0x20,4)==0x7f && raw(m,5,b+0x24,4)==UINT32_MAX);
+        CHECK(raw(m,5,b+0x28,4)==0x113 && !m->initial_d2h);
+        CHECK(!sata_port_layout(&m->port,&m->host,port));
+        CHECK(!sata_port_start(&m->port,m->table,0x200000,m->bounce,0x210000));
+        CHECK((raw(m,5,b+0x18,4)&0xc011)==0xc011 && m->initial_d2h);
+        CHECK(raw(m,5,b+0x24,4)==0x101 && raw(m,5,b+0x20,4)==0x130);
+        uint8_t id[512],data[512];
+        int e=sata_probe(&m->port,0,id);
+        CHECK(e==0);
+        if(e) {
+            fprintf(stderr,"ich9-ahci port=%u failed IDENTIFY: result=%d CI=%08x TFD=%08x PIO.E_Status=%02x D2H.status=%02x\n",
+                port,e,raw(m,5,b+0x38,4),raw(m,5,b+0x20,4),m->table[1024+0x20+15],m->table[1024+0x40+2]);
+            continue;
+        }
+        CHECK(m->resets==1 && m->commands==1 && !memcmp(id,m->id,512));
+        CHECK(m->port.status==0x58 && !m->port.err_mask && m->table[1024+0x42]==0x50);
+        m->completion_us=2000;
+        CHECK(!sata_rw(&m->port,0,true,7,1,data,false,true));
+        CHECK(!memcmp(data,m->media+7*512,512));
+        memset(data,0xa7,512);
+        CHECK(!sata_rw(&m->port,0,true,7,1,data,true,true));
+        CHECK(!memcmp(data,m->media+7*512,512));
+        CHECK(!sata_flush(&m->port,0,true));
+        CHECK(m->commands==4 && !raw(m,5,b+0x38,4) && !m->diagnostics);
+        CHECK(sata_port_stop(&m->port) && !(raw(m,5,b+0x18,4)&0xc011));
+    }
+    free(m);
+    printf("%s fx-ahciqemu: QEMU 11.1.4 reset, CR/FR, initial signature, IDENTIFY PIO/D2H, sector read/write/FLUSH on ports 0/5\n",
+        failures==before ? "PASS" : "FAIL");
+}
+static void ahci_start_failures(void)
+{
+    unsigned before=failures;
+    struct model *m=aligned_alloc(4096,sizeof(*m));CHECK(m);if(!m)return;
+    fixture(m,0x8086,0x2922,true);
+    m->host.configured=false;m->reset_clear_ae=true;m->ae_hold=2;m->ae_writes=0;
+    store(m,5,4,4,0);uint64_t begin=m->us;
+    CHECK(!sata_host_configure(&m->host));
+    CHECK(m->ae_writes==4 && m->us-begin==20000 && !m->diagnostics);
+    fixture(m,0x8086,0x2922,true);
+    m->host.configured=false;m->ae_hold=5;m->ae_writes=0;store(m,5,4,4,0);
+    CHECK(sata_host_configure(&m->host)==SATA_TIMEOUT && m->ae_writes==5);
+    CHECK(m->diagnostics==6 && !strcmp(m->diagnostic_step,"enable-ae") && m->diagnostic_wait==50);
+    fixture(m,0x8086,0x2922,true);m->host.configured=false;m->reset_stuck=true;
+    CHECK(sata_host_configure(&m->host)==SATA_TIMEOUT);
+    CHECK(m->diagnostics==6 && !strcmp(m->diagnostic_step,"host-reset") && m->diagnostic_wait==1000);
+    CHECK(m->diagnostic_regs[0]&1); /* captured before owner containment */
+    fixture(m,0x8086,0x2922,true);m->stuck=true;
+    CHECK(sata_port_start(&m->port,m->table,0x200000,m->bounce,0x210000)==-FS_EIO);
+    CHECK(m->diagnostics==1 && !strcmp(m->diagnostic_step,"stop-cr") && m->diagnostic_wait==500);
+    CHECK(m->diagnostic_error==SATA_TIMEOUT && (m->diagnostic_regs[3]&0x8000));
+    CHECK(!sata_port_stop(&m->port) && m->diagnostics==1); /* one per port */
+    fixture(m,0x8086,0x2922,true);m->fis_stuck=true;
+    CHECK(sata_port_start(&m->port,m->table,0x200000,m->bounce,0x210000)==-FS_EIO);
+    CHECK(m->diagnostics==1 && !strcmp(m->diagnostic_step,"stop-fr") && m->diagnostic_wait==1000);
+    CHECK((m->diagnostic_regs[3]&0xc000)==0x4000);
+    uint8_t id[512];
+    fixture(m,0x8086,0x2922,true);store(m,5,0x128,4,1);
+    CHECK(sata_probe(&m->port,0,id)==SATA_TIMEOUT);
+    CHECK(m->diagnostics==1 && !strcmp(m->diagnostic_step,"link-reset") && m->diagnostic_wait==5201);
+    fixture(m,0x8086,0x2922,true);m->ready_stuck=true;
+    CHECK(sata_probe(&m->port,0,id)==SATA_TIMEOUT);
+    CHECK(m->diagnostics==1 && !strcmp(m->diagnostic_step,"tfd-ready") && m->diagnostic_wait==29694);
+    CHECK(m->diagnostic_regs[4]==0x80 && m->diagnostic_regs[8]==UINT32_MAX && !m->commands);
+    fixture(m,0x8086,0x2922,true);m->signature=0xeb140101;
+    CHECK(sata_probe(&m->port,0,id)==-FS_EOPNOTSUPP);
+    CHECK(m->diagnostics==1 && !strcmp(m->diagnostic_step,"signature") && m->diagnostic_regs[8]==0xeb140101);
+    fixture(m,0x8086,0x2922,true);m->fault=TIMEOUT;
+    CHECK(sata_probe(&m->port,0,id)==SATA_TIMEOUT);
+    CHECK(m->diagnostics==1 && !strcmp(m->diagnostic_step,"identify") && m->diagnostic_wait==30000);
+    CHECK(m->diagnostic_regs[9]==1 && (m->diagnostic_regs[3]&1)); /* before ST cleanup */
+    fixture(m,0x8086,0x2922,true);m->fault=DEVICE_ERROR;
+    CHECK(sata_probe(&m->port,0,id)==-FS_EIO);
+    CHECK(m->diagnostics==1 && !strcmp(m->diagnostic_step,"identify") && !m->diagnostic_wait);
+    CHECK(m->port.err_mask==ATA_AC_DEV && m->diagnostic_regs[4]==0x451 && m->diagnostic_regs[9]==1);
+    free(m);
+    printf("%s AHCI start failures: AE retries/re-enable, host reset, CR/FR, PHY, readiness, signature, IDENTIFY, wait times and one snapshot per port\n",
+        failures==before ? "PASS" : "FAIL");
+}
 int main(int argc,char **argv)
 {
+    ahci_qemu_start();
+    if(argc==2 && !strcmp(argv[1],"--ahciqemu"))return failures ? 1 : 0;
+    ahci_start_failures();
     ahci_eh_regressions();
     if(argc==2 && !strcmp(argv[1],"--ahcieh"))return failures ? 1 : 0;
     ahci_inventory_and_pcs();
