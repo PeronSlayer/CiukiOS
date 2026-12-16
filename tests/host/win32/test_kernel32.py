@@ -177,8 +177,9 @@ class Kernel32Files(unittest.TestCase):
         extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {','void *gl_alloc(','gl_lock.inc',
                 skip=('/* The calling thread\'s record, taking a free one','/* fx-q3mesa: the lock word'))
         # fx-syscolor's w32_gdi_system_brush sits between gdi_lock and gdi_unlock (it uses GDI objects).
+        # fx-hlpaint's release_gdi and release_gdi_output follow it and are part of the unlock body.
         extract('sdk/win32/gdi32/objects.c','static volatile uint32_t lock_waiters;','static void init(void) {','gdi_lock.inc',
-                skip=('BOOL W32API w32_gdi_system_brush(','void gdi_unlock(int *unused) {'))
+                skip=('BOOL W32API w32_gdi_system_brush(','static void release_gdi(void) {'))
         extract('sdk/win32/ddraw/objects.c','static volatile uint32_t lock_waiters;','void dd_resume(DWORD depth) {','dd_lock.inc')
         program=out/'lock'
         for sanitizer in ('thread','address,undefined'):

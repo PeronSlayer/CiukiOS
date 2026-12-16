@@ -71,6 +71,16 @@ static void gdi_resident_end_call(void) {
   CHECK(!gdi_lock_depth && __atomic_load_n(&gdi_lock_owner, __ATOMIC_SEQ_CST) == thread_id(0));
   resident_ends++;
 }
+/* fx-hlpaint (rounds 1-2, gdi32/objects.c): the lock wait records a deferred
+ * diagnostic, and gdi_unlock hands buffered paint output to release_gdi_output
+ * when gdi_output_pending is set. The model has no deferred records and no
+ * buffered output, so the unlock always takes release_gdi, the wake path the
+ * test checks. */
+static int gdi_defer_diagnostic(const char *line, const char *phase) { (void)line; (void)phase; return 0; }
+static int gdi_output_pending;
+struct gdi_output_batch { int unused; };
+static void gdi_output_take(struct gdi_output_batch *b) { (void)b; }
+static void gdi_output_emit(struct gdi_output_batch *b) { (void)b; }
 #include "gdi_lock.inc"
 #define lock_owner dd_owner
 #define lock_depth dd_depth
