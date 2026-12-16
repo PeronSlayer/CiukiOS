@@ -55,12 +55,14 @@ static void finish_page(void) {
   assert(SelectObject(page,previous_font) && DeleteObject(font));
   assert(SelectObject(source,saved) && DeleteObject(image) && DeleteDC(source));
 }
-#ifdef HLPAINT3_USER
+#if defined(HLPAINT3_USER) || defined(HLPAINT3_OWNERS)
 static pthread_barrier_t overlap;
 static void rendezvous(void) {
   int rc=pthread_barrier_wait(&overlap);
   assert(!rc || rc==PTHREAD_BARRIER_SERIAL_THREAD);
 }
+#endif
+#ifdef HLPAINT3_USER
 static void publish_frame(HDC window) {
   assert(BitBlt(page,0,70,FW,FH,window,0,70,SRCCOPY));
 }
@@ -203,6 +205,63 @@ static int compare_time(const void *a,const void *b) {
   uint64_t x=*(const uint64_t *)a,y=*(const uint64_t *)b;
   return (x>y)-(x<y);
 }
+#ifdef HLPAINT3_OWNERS
+/* The harness counts entries to the active-slot walk in both revisions.
+ * The barriers also serialize USER page boundaries and model tick writes. */
+unsigned owner_scans;
+enum { OWNER_RUNS=41 };
+static void *slow_owner(void *unused) {
+  (void)unused;
+  struct ciuki_w32_paint slow={.action=CIUKI_W32_PAINT_BEGIN,.hwnd=0x456,
+      .owner_tid=(DWORD)syscall(SYS_gettid)};
+  assert(!w32_gdi_paint_page(&slow,1));
+  gdi_paint_model_tick+=CIUKI_W32_PAINT_SLOW_MS;
+  for (unsigned i=0;i<OWNER_RUNS;i++) {
+    SetBkColor(page,1);
+    rendezvous();
+    rendezvous();
+    SetBkColor(page,2); /* switch back to A halfway through B's page */
+    rendezvous();
+    rendezvous();
+  }
+  slow.action=CIUKI_W32_PAINT_PUBLISH;
+  slow.wall_ms=(OWNER_RUNS+1)*CIUKI_W32_PAINT_SLOW_MS;
+  const struct ciuki_w32_paint_batch *b=w32_gdi_paint_page(&slow,0);
+  assert(b && b->totals[0].count==2*OWNER_RUNS && b->count+b->dropped==2*OWNER_RUNS);
+  return 0;
+}
+static void measure_owners(void) {
+  uint64_t times[OWNER_RUNS];
+  unsigned scans=0;
+  pthread_t thread;
+  assert(!pthread_barrier_init(&overlap,0,2));
+  assert(!pthread_create(&thread,0,slow_owner,0));
+  for (unsigned i=0;i<OWNER_RUNS;i++) {
+    rendezvous();
+    start_page();
+    gdi_paint_model_tick+=CIUKI_W32_PAINT_SLOW_MS-1;
+    times[i]=0;
+    for (unsigned half=0;half<2;half++) {
+      if (half) {rendezvous();rendezvous();}
+      unsigned before=owner_scans;
+      uint64_t start=cpu_ns();
+      for (unsigned j=0;j<1000;j++) SetBkColor(page,j);
+      times[i]+=cpu_ns()-start;
+      scans+=owner_scans-before;
+    }
+    gdi_paint_model_tick++;
+    SetBkColor(page,3);
+    const struct ciuki_w32_paint_batch *b=stop_page(CIUKI_W32_PAINT_SLOW_MS);
+    assert(b && b->count==1 && !b->dropped && b->totals[0].count==1);
+    rendezvous();
+  }
+  assert(!pthread_join(thread,0));
+  assert(!pthread_barrier_destroy(&overlap));
+  qsort(times,OWNER_RUNS,sizeof(*times),compare_time);
+  printf("OWNERS calls=2000 ms=49 ns=%llu scans=%u runs=%u\n",
+      (unsigned long long)times[OWNER_RUNS/2],scans,OWNER_RUNS);
+}
+#endif
 static uint64_t measure(unsigned calls,int enabled,DWORD ms) {
 #ifdef HLPAINT3_OLD
   (void)enabled;(void)ms;
@@ -285,6 +344,9 @@ int main(void) {
     qsort(times,N,sizeof(uint64_t),compare_time);
     printf("FAST calls=2000 ms=49 ns=%llu\n",(unsigned long long)times[N/2]);
   }
+#ifdef HLPAINT3_OWNERS
+  measure_owners();
+#endif
 #endif
 #ifdef HLPAINT3_DISABLED
   const int selected=0;

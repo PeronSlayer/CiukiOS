@@ -10,18 +10,34 @@ from tests.host.win32.test_gdi32 import HERE, ROOT
 OUT = ROOT / 'build/codex/hlpaint3'
 BASE = '64077716f'
 ROUND3 = '774c18bc2'
+ROUND4 = '85e6a2d43'
 
 
 class Paint3Tests(unittest.TestCase):
     def test_boot181(self):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True, exist_ok=True)
-        for revision in ('fixed', ROUND3, BASE):
-            old = old_sources(('sdk/win32/user32/display.c',), BASE) if revision == BASE else {}
+        for revision in (ROUND4, 'fixed', ROUND3, BASE):
+            old = old_sources(('sdk/win32/user32/display.c',), revision) if revision in (BASE, ROUND4) else {}
             if revision == ROUND3:
                 old = old_sources(('sdk/win32/user32/paint.c', 'sdk/win32/user32/windows.c'), ROUND3)
             binary = build_fixture(OUT/revision, extra_sources=[HERE/'animate_bench.c'], substitute=old,
                                    extra_flags=['-DHLMENU9_REPLAY', '-DHLPAINT3_REPLAY', '-DHLPAINT3_USER'])
+            if revision in (ROUND4, 'fixed'):
+                for case in ('trees-ram', 'trees-resident', 'trees-primary', 'trees-app'):
+                    with self.subTest(revision=revision, case=case):
+                        env = dict(user_env(), CIUKI_HLMENU9_ONLY='paint3', CIUKI_PAINT_CASE=case)
+                        p = subprocess.run([binary], env=env, capture_output=True, text=True,
+                                           timeout=90, preexec_fn=no_core)
+                        print(revision, case, p.stdout+p.stderr, flush=True)
+                        if old:
+                            self.assertNotEqual(p.returncode, 0)
+                            self.assertIn('hm6_pixel(85,45)==green && hm6_pixel(117,45)==green', p.stderr)
+                        else:
+                            self.assertEqual(p.returncode, 0)
+                            self.assertIn('scanout=200ms gap preserved', p.stdout)
+            if revision == ROUND4:
+                continue
             if revision != BASE:
                 for case in ('lease', 'resident', 'buffered', 'ordinary', 'shows'):
                     with self.subTest(revision=revision, case=case):
@@ -61,12 +77,25 @@ class Paint3Tests(unittest.TestCase):
         gdi = HlpaintTests.gdi()
         OUT.mkdir(parents=True, exist_ok=True)
         sources = [s for s in gdi.sources if s.name != 'engine_test.c']
-        for label in ('old-off', 'old', 'r3', 'new'):
+        for label in ('old-off', 'old', 'r3', 'r4', 'new'):
             old = old_gdi_sources(BASE) if label.startswith('old') else {}
             flags = ['-DHLPAINT3_OLD'] if old else []
             if label == 'r3':
                 old = old_sources(('sdk/win32/gdi32/resident.c',), ROUND3)
                 flags = ['-DHLPAINT3_R3']
+            if label in ('r4', 'new'):
+                # Count the actual scan, including walks that take no sample.
+                # Apply the same probe to both host builds only.
+                name = 'sdk/win32/gdi32/resident.c'
+                unit = ROOT/name
+                source = old_sources((name,), ROUND4)[unit] if label == 'r4' else unit
+                marker = 'gdi_interval.mask=0;'
+                body = source.read_text()
+                self.assertEqual(body.count(marker), 1)
+                probe = OUT/f'{label}-resident.c'
+                probe.write_text(body.replace(marker, 'extern unsigned owner_scans; owner_scans++; '+marker))
+                old[unit] = probe
+                flags = ['-DHLPAINT3_OWNERS', '-I'+str(unit.parent)]
             if label == 'old-off':
                 flags.append('-DHLPAINT3_DISABLED')
             binary = OUT/('bench-'+label)
@@ -85,6 +114,15 @@ class Paint3Tests(unittest.TestCase):
                 self.assertEqual(expected, hashes)
             if label == 'r3':
                 before = int(re.search(r'FAST calls=2000 ms=49 ns=(\d+)', log)[1])
+            if label in ('r4', 'new'):
+                ns, scans, runs = map(int, re.search(
+                    r'OWNERS calls=2000 ms=49 ns=(\d+) scans=(\d+) runs=(\d+)', log).groups())
+                if label == 'r4':
+                    self.assertEqual(scans, 2000*runs)
+                    concurrent_before = ns
+                else:
+                    self.assertLessEqual(scans, runs)
+                    print(f'OWNERS before={concurrent_before} after={ns} scans={scans}/{runs}', flush=True)
             if label == 'new':
                 self.assertIn('PASS 2000 untimed calls', log)
                 after = int(re.search(r'FAST calls=2000 ms=49 ns=(\d+)', log)[1])

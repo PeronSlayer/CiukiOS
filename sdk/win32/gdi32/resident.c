@@ -75,34 +75,41 @@ static inline uint64_t paint_stamp(void) {
 /* The start stamps are private to the GDI lock. A lookup outside that
  * lock can interrupt an API, so never pair unequal sequence numbers. */
 void gdi_paint_begin(unsigned kind) {
-  /* GDI owns this hint. Even a concurrent BEGIN cannot qualify earlier
-   * than one full threshold after this scan. Until then the only clock
-   * access is an aligned load of the shared millisecond tick. */
-  static DWORD sequence, scanned, delay;
-  DWORD now=paint_tick();
+  /* The lock already identifies this caller. Keep the next possible
+   * scan local to that owner, including when another owner is recording.
+   * Probe past live hints on a TID collision. Eviction can only cause
+   * an early scan. USER never touches this table, and a concurrent BEGIN
+   * cannot qualify until a full threshold after the current tick. */
+  static struct paint_gate { DWORD tid,scanned,delay; } gates[CIUKI_PROCESS_THREAD_MAX];
+  static DWORD sequence;
+  DWORD tid=gdi_lock_owner,now=paint_tick();
+  unsigned at=tid%CIUKI_PROCESS_THREAD_MAX;
 #ifdef W32_HOST_MODEL
-  if (gdi_paint_model) delay=0; /* independent raster probe without a USER page */
+  if (!gdi_paint_model) /* independent raster probe without a USER page */
 #endif
-  if (now-scanned<delay) return;
-  scanned=now;
-  delay=CIUKI_W32_PAINT_SLOW_MS;
+  for (unsigned n=0;n<CIUKI_PROCESS_THREAD_MAX;n++) {
+    const struct paint_gate *gate=&gates[at];
+    if (now-gate->scanned>=gate->delay) break;
+    if (gate->tid==tid) return;
+    at=(at+1)%CIUKI_PROCESS_THREAD_MAX;
+  }
+  DWORD delay=CIUKI_W32_PAINT_SLOW_MS;
   gdi_interval.mask=0;
   for (DWORD mask=__atomic_load_n(&active,__ATOMIC_ACQUIRE);mask;mask&=mask-1) {
     unsigned i=__builtin_ctz(mask);
     DWORD generation=__atomic_load_n(&pages[i].generation,__ATOMIC_ACQUIRE);
-    if (!generation) continue;
+    if (!generation || __atomic_load_n(&pages[i].tid,__ATOMIC_RELAXED)!=tid) continue;
     DWORD age=now-__atomic_load_n(&pages[i].started,__ATOMIC_RELAXED);
     if ((int32_t)age<0) continue; /* BEGIN raced the tick read */
     if (age<CIUKI_W32_PAINT_SLOW_MS) {
       if (CIUKI_W32_PAINT_SLOW_MS-age<delay) delay=CIUKI_W32_PAINT_SLOW_MS-age;
       continue;
     }
-    delay=0;
-    if (__atomic_load_n(&pages[i].tid,__ATOMIC_RELAXED)!=__atomic_load_n(&gdi_lock_owner,__ATOMIC_RELAXED)) continue;
     gdi_interval.slots[i].generation=generation;
     gdi_interval.slots[i].clock=clocks[i];
     gdi_interval.mask|=1u<<i;
   }
+  if (!gdi_interval.mask) gates[at]=(struct paint_gate){tid,now,delay};
 #ifdef W32_HOST_MODEL
   if (!gdi_interval.mask && !gdi_paint_model) return;
 #else

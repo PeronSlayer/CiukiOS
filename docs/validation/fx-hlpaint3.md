@@ -99,6 +99,37 @@
   (median of 41 host thread CPU measurements). On the eligible 2,197-call
   batch the recorder added 1.60%. These figures describe the host fixture.
 
+## Round 5 review decisions
+
+* Wine 10.0 [flush_window_surfaces](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L748-L764)
+  walks the surfaces even for a busy client. Its [visible region calculation](https://github.com/wine-mirror/wine/blob/wine-10.0/server/window.c#L1229-L1289)
+  leaves top-level sibling clipping to the native window system. The
+  Windows 98 Resource Kit, chapter 28, Graphics Subsystem
+  (`wrkc28_8.htm` lines 73–85), describes direct DIB engine output.
+  At 85e6a2d43 USER releases a first show at 200 ms but the lease presenter
+  still requires every tree to be ready and excludes partly drawn surfaces
+  from independent transfers. Apply readiness per tree through scanout.
+  Transfer just the visible, drawn pieces of a ready tree, preserve the
+  front under a held paint and keep its work pending. Test the screen
+  separately from the desktop snapshot. The 200 ms limit is CiukiOS policy.
+* Microsoft documents [GdiFlush](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-gdiflush)
+  in terms of the calling thread. CiukiOS diagnostics are private and
+  already attribute calls to the page owner. The process-wide scan delay
+  in 85e6a2d43 lets an eligible peer defeat the 50 ms gate. Cache the
+  earliest possible eligibility separately for each caller under the GDI
+  lock. Check the number of scans as well as CPU time while two owners
+  have overlapping pages.
+
+The two-thread queue replay rejected 85e6a2d43 at the scanout check
+on all four paths. At 200 ms the new presenter displayed both 16×16
+patches and preserved the 16-column gap on RAM, resident, primary-only
+and renderer-owned RAM screens. A kept drawing every 100 ms through
+1 s. The separate pthread benchmark counted 82,000 slot walks before
+and 41 after the change across 41 batches of 2,000 calls at age 49 ms.
+Median thread CPU time per batch fell from 568.101 to 547.801 µs with
+the same host scan probe. B's first eligible call at 50 ms was recorded
+once and A retained all 82 of its calls.
+
 ## Host evidence
 
 Run `nice -n 19 python3 -B -m unittest -v tests.host.win32.test_hlpaint3`.
