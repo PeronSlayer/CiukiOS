@@ -798,3 +798,30 @@ before any age deadline; a flush failure fails the waiting producer and
 stays sticky). `tests/host/fs/test_cache_adaptive.c` C4's occasional failure
 at line 518 is not related to this decision: it fails the same way without
 it (see the fx-integfix11 report).
+
+## Rename cancellation scopes (fx-fatalias round 7)
+
+The physical rename cancellation fixture enters a request with only a
+`cancelled` callback. Its first cache status query previously called the
+missing `now` callback in `fs_lock_take_request`, before acquiring the cache
+lock. `cache_error`'s use of `fs_lock_retake` intentionally acquires the lock
+even after cancellation, then releases it once; it is not evidence that the
+caller already owned the lock.
+
+Filesystem request helpers now accept cancellation-only scopes: absent a
+clock, there is no deadline or elapsed-time evidence; absent a pause
+callback, waiting uses the platform's one-millisecond sleep. Clocked scopes
+retain their supplied deadlines and callbacks. The VFS and block request
+paths use the same helpers, including retirement after cancellation. No
+scope allocation or record layout changes are needed. Remaining-time
+rounding avoids overflow when the endpoint is `UINT64_MAX`.
+
+This is CiukiOS request bookkeeping, not a claim about a Windows internal
+interface. Linux v6.12's [VFAT rename error cleanup](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L946)
+retains its filesystem lock through cleanup; [directory locking](https://docs.kernel.org/filesystems/directory-locking.html)
+requires readers and renames to serialize. These support retaining the
+existing cleanup/lock order, not bypassing it to avoid a null callback.
+The [FAT 1.03 naming rules](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=30)
+and [Linux Win95 short-name predicate](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L421)
+remain unchanged. The original physical cancellation, logical DOS error-exit,
+crash-cut and live-reader tests remain required.

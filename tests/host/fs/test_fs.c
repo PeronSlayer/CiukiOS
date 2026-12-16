@@ -212,6 +212,19 @@ static void publication_observe(void *ctx,uint64_t group,enum fat_publication_st
     if (event=='G') { CHECK(stage!=FAT_P_FSINFO || vol.type==32); CHECK(stage!=FAT_P_FLAGS || vol.type!=12); CHECK(group>publication_last); publication_last=group; publication_started[stage]++; }
     if (event=='B') { CHECK(!error && group==publication_last); publication_finished[stage]++; }
 }
+/* A committed namespace redo is recovery evidence, not a second live owner.
+ * Validate it without writes, then replay before the independent raw/fsck
+ * oracle. Non-journal crash states still reach that oracle unchanged. */
+static void replay_namespace(struct fake *f) {
+    unsigned writes=f->writes;
+    OK(cache_init(&cache,2*1024*1024)); OK(fat_mount(&vol,&cache,&f->dev,0,f->dev.capacity,false));
+    CHECK(f->writes==writes); bool replay=vol.defrag_redo_count!=0;
+    fat_discard_pending(&vol); cache_destroy(&cache);
+    if (replay) {
+        OK(cache_init(&cache,2*1024*1024)); OK(fat_mount(&vol,&cache,&f->dev,0,f->dev.capacity,true));
+        CHECK(!vol.readonly && !vol.defrag_redo_count); cache_destroy(&cache);
+    }
+}
 static void crash_tests(struct fake *f) {
     f->undo_enabled=true; unsigned trials=0,divergent=0,lost=0,dirty=0;
     /* 2 MiB cache provides mount ownership scratch for all fixtures. */
@@ -221,6 +234,7 @@ static void crash_tests(struct fake *f) {
         for (unsigned cut=1;cut<=events;cut++) {
             f->cut_at=cut; int e=crash_workload(f); CHECK(e<0 && f->cut);
             fake_power_loss(f);
+            replay_namespace(f);
             struct scan_result s=independent_scan(f->fd,0),second=independent_scan(f->fd,1);
             crash_fsck(f,mode,cut,vol.type,&s);
             if (s.crosslinks || second.crosslinks || s.corrupt || second.corrupt) fprintf(stderr,"crash details mode=%u cut=%u/%u cross=%u/%u corrupt=%u/%u\n",mode,cut,events,s.crosslinks,second.crosslinks,s.corrupt,second.corrupt);
@@ -247,6 +261,7 @@ static void crash_tests(struct fake *f) {
         CHECK(crash_workload(f)<0);
         CHECK((kind ? f->flush_calls : f->writes)==call); /* no uncertain retry */
         fake_power_loss(f);
+        replay_namespace(f);
         struct scan_result scan=independent_scan(f->fd,0),second=independent_scan(f->fd,1);
         CHECK(!scan.crosslinks && !scan.corrupt && !second.crosslinks && !second.corrupt);
         OK(cache_init(&cache,2*1024*1024)); OK(fat_mount(&vol,&cache,&f->dev,0,f->dev.capacity,true));

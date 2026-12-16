@@ -334,7 +334,7 @@ static bool read_compatible(const char *op) {
 }
 static void request_wait(const struct vfs_request *r,uint64_t begin,uint32_t mask,enum vfs_wait_reason reason,int outcome) {
     if (!r || !r->wait) return;
-    uint64_t elapsed=r->now(r->arg)-begin;
+    uint64_t elapsed=fs_request_now(r)-begin;
     if ((elapsed || outcome) && (!r->wait->valid || !r->wait->outcome)) *r->wait=(struct vfs_wait_info){r->owner,elapsed,mask,reason,outcome,true};
 }
 /* f1-98 (R2): whom a waiter for drive d depends on: the holder of the
@@ -415,7 +415,7 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
     memcpy(waiter.owner.site,site,sizeof(site));
     struct vfs_hold_info owner=holder>='A' && holder<='Z' ? v->holds[holder-'A'] : (struct vfs_hold_info){0};
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) v->diagnostic_waiters[d]++;
-    uint64_t request_start=request ? request->now(request->arg) : 0;
+    uint64_t request_start=request ? fs_request_now(request) : 0;
     struct vfs_pending_waits pending=waits_detach(v);
     int error=0;
     for (;;) {
@@ -439,7 +439,7 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
         }
         fs_depend(needed,object,FS_DEPEND_DRIVE);
         if (request) {
-            fs_lock_drop(&v->lock); request->pause(request->arg); (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE);
+            fs_lock_drop(&v->lock); fs_request_pause(request); (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE);
         } else fs_event_wait(&v->volume_changed,&v->lock);
     }
     fs_depend(0,0,0);
@@ -516,7 +516,7 @@ static int admit_request(struct vfs *v,uint32_t mask,const struct vfs_request *r
     if (!request) request=fs_request_current();
     if (!request) { vfs_lock(v,mask); return 0; }
     if (request->wait && !request->wait->valid) request->wait->drives=mask;
-    int error; uint32_t start=fs_now_ms(); uint64_t begin=request->now(request->arg);
+    int error; uint32_t start=fs_now_ms(); uint64_t begin=fs_request_now(request);
     struct vfs_hold_info owner=holder_snapshot(&v->namespace_owner);
     struct fs_task_identity task=fs_request_identity(request);
     char holder=__atomic_load_n(&v->holder,__ATOMIC_RELAXED);
@@ -535,7 +535,7 @@ static int admit_request(struct vfs *v,uint32_t mask,const struct vfs_request *r
         }
         /* f1-98: the namespace owner holds the drives being reserved. */
         blocked=true; fs_depend(fs_lock_holder(&v->lock),&v->lock,FS_DEPEND_DRIVE);
-        request->pause(request->arg);
+        fs_request_pause(request);
     }
     if (blocked) fs_depend(0,0,0);
     request_wait(request,begin,mask,VFS_WAIT_NAMESPACE,0);
@@ -2077,8 +2077,9 @@ static int normalize(struct vfs_table *t, const char *s, unsigned *drive, char o
  * merge on return (Amendment 1 item 4). It is acquired before volume
  * admission and waited for with namespace only, so the order is turn ->
  * namespace -> volumes -> cache; nobody waits for it while holding cache
- * pins. Readers never touch it; they are excluded from publication steps
- * only by the short guard. */
+ * pins. Physical readers are excluded from publication steps by the short
+ * guard. Logical directory readers also take the turn: provider windows
+ * release that guard between the sectors of a namespace publication. */
 /* f1-93: logical volumes too. Their mutations give the volume guard up
  * around provider I/O (device windows), so the turn is what keeps a
  * second mutator out for the operation's life. */
@@ -2471,7 +2472,7 @@ static int transaction_once(struct vfs *,struct fat_volume *,struct fat_transact
  * it never reads an ordinary entry while the journal's presence is unknown. */
 __attribute__((noinline)) static int layout_ready(struct vfs *v,struct fat_volume *vol,unsigned drive) {
     if (vol->layout_recovery) return -FS_EUCLEAN;
-    if (!vol->layout_probe_pending) return 0;
+    if (!vol->layout_probe_pending && !vol->defrag_find) return 0;
     if (!(v->active&vfs_drive_mask(drive))) return -FS_EIO;
     uint32_t taken=0;int e=vfs_turn_take_locked(v,vfs_drive_mask(drive),&taken);
     if (!e) e=VFS_IO(v,fat_layout_probe(vol));
@@ -2523,12 +2524,12 @@ __attribute__((noinline)) int vfs_fat_transaction_locked(struct vfs *v, struct f
      * device windows give the volume guard up). */
     /* A logical commit also repairs an interrupted mirror intent. It must
      * hold the writer turn, just like the supervisor's volume flush. */
-    if ((transaction_read_only(a.op) && !(vol->dev->logical && a.op==FAT_TX_COMMIT)) ||
+    if ((transaction_read_only(a.op) && !vol->dev->logical) ||
         (a.op==FAT_TX_LOG_WRITE && !vol->dev->logical)) return transaction_once(v,vol,a,drive);
-    /* A mutation outside a writer-admitted operation (node-based callers
-     * such as final close of an unlinked file or a native write) takes the
-     * turn here. Its entry is the live node entry, copied by the
-     * transaction after any wait, so no borrowed name can be stale. */
+    /* Logical namespace scans exclude multi-sector provider publications.
+     * Mutations from node-based callers (final close of an unlinked file
+     * or a native write) also take the turn here. Their live node entries
+     * are copied by the transaction after any wait. */
     uint32_t lazy=0;
     if (!vfs_turn_held_locked(v,1u<<drive)) {
         int e=vfs_turn_take_locked(v,1u<<drive,&lazy); if (e) return e;
@@ -2538,15 +2539,26 @@ __attribute__((noinline)) int vfs_fat_transaction_locked(struct vfs *v, struct f
     vfs_turn_drop_locked(v,lazy);
     return e;
 }
+/* fx-fatalias: acquire before a logical scan, without retaining a volume
+ * reservation while waiting. The turn survives every provider window,
+ * excluding the entire multi-sector publication, including a writer that
+ * starts while the scan is in flight. A nested writer already owns it. */
+static int logical_read_turn(struct vfs *v,struct fat_volume *vol,unsigned drive,uint32_t *taken) {
+    *taken=0;
+    if (vfs_turn_held_locked(v,1u<<drive)) return 0;
+    int e=vfs_turn_take_locked(v,1u<<drive,taken);
+    if (!e && (!(v->active&(1u<<drive)) || v->volumes[drive]!=vol)) e=-FS_EIO;
+    if (e) { vfs_turn_drop_locked(v,*taken); *taken=0; }
+    return e;
+}
 /* f1-93: a logical provider (no block cache, no reserved publication) runs
  * the FAT operation directly on the source volume, but never holds its
  * volume guard across a provider call: the turn holder's calls are FREE
- * windows, a barrier is FREE, a reader's are VALIDATE windows (EAGAIN:
- * the caller's walk restarts, as for an unguarded physical lookup). */
-static __attribute__((noinline)) int logical_once(struct vfs *v,struct fat_volume *vol,const struct fat_transaction_args *pa,unsigned drive) {
+ * windows. Lookup/next also hold the turn for their complete scan: sequence
+ * validation alone cannot reject a scan begun between two planned writes. */
+static __attribute__((noinline)) int logical_once(struct vfs *v,struct fat_volume *vol,const struct fat_transaction_args *pa) {
     struct fat_transaction_args a=*pa;
-    enum vfs_window m=vfs_turn_held_locked(v,1u<<drive) || a.op==FAT_TX_COMMIT ? VFS_WINDOW_FREE :
-        a.op==FAT_TX_LOOKUP || a.op==FAT_TX_NEXT ? VFS_WINDOW_VALIDATE : VFS_WINDOW_NONE;
+    enum vfs_window m=VFS_WINDOW_FREE; /* every logical transaction owns the turn */
     switch (a.op) {
     case FAT_TX_LOOKUP: return VFS_IO_MODE(v,m,fat_lookup(vol,a.directory,a.name,a.entry));
     case FAT_TX_CREATE: return VFS_IO_MODE(v,m,fat_create_hint(vol,a.directory,a.name,a.attr,a.alias_hint,a.entry));
@@ -2572,7 +2584,7 @@ static __attribute__((noinline)) int logical_once(struct vfs *v,struct fat_volum
     return -FS_EINVAL;
 }
 static int transaction_once(struct vfs *v,struct fat_volume *vol,struct fat_transaction_args a,unsigned drive) {
-    if (vol->dev->logical) return logical_once(v,vol,&a,drive);
+    if (vol->dev->logical) return logical_once(v,vol,&a);
     struct transaction_guard g={.v=v,.mask=v->active,.drive=drive,.default_drive=v->default_drive,
         .read_only=transaction_read_only(a.op)};
     memcpy(g.op,v->holds[drive].op,sizeof(g.op)); memcpy(g.site,v->holds[drive].site,sizeof(g.site));
@@ -2653,15 +2665,12 @@ retry:
  * a cold device read (vfs.h). A physical step reads resident sectors only
  * under the guard; the first miss is read with nothing held (warm_sector)
  * and the step restarts from the same cursor, so a completed step saw one
- * consistent state. A logical step uses device windows. Bounded: every
- * restart warms a whole read-ahead run, and an exhausted bound falls back
- * to the guarded cold read (counted; zero in every host gate). */
+ * consistent state. A logical step retains the turn across device windows.
+ * Physical restarts warm a whole read-ahead run, and an exhausted bound
+ * falls back to the guarded cold read (counted; zero in every host gate). */
 static unsigned volume_drive(struct vfs *v,struct fat_volume *vol) {
     for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) return d;
     return 26;
-}
-static enum vfs_window reader_window(struct vfs *v,unsigned drive) {
-    return vfs_turn_held_locked(v,1u<<drive) ? VFS_WINDOW_FREE : VFS_WINDOW_VALIDATE;
 }
 static int dir_step_cold(struct fat_volume *vol,uint32_t dir,const char *name,uint32_t *cursor,struct fat_entry *e,bool labels) {
     return name ? fat_lookup(vol,dir,name,e) : labels ? fat_next_dos(vol,dir,cursor,e) : fat_next(vol,dir,cursor,e);
@@ -2671,6 +2680,14 @@ __attribute__((noinline)) int vfs_dir_walk_locked(struct vfs *v,struct fat_volum
     unsigned drive=volume_drive(v,vol);
     if (drive==26 || !(v->active&(1u<<drive))) return -FS_EIO;
     uint32_t scratch=0; if (!cursor) cursor=&scratch;
+    if (vol->dev->logical) {
+        uint32_t taken; int r=logical_read_turn(v,vol,drive,&taken); if (r) return r;
+        uint32_t pos=*cursor;
+        r=VFS_IO_MODE(v,VFS_WINDOW_FREE,dir_step_cold(vol,dir,name,&pos,e,labels));
+        if (!name && r!=-FS_EAGAIN) *cursor=pos;
+        vfs_turn_drop_locked(v,taken);
+        return r;
+    }
     struct fat_dir_hint local={0}; if (!hint) hint=&local;
     /* start: the step's first slot (a lookup's is 0); at: where the next
      * section resumes (the first entry not yet settled). */
@@ -2680,14 +2697,6 @@ __attribute__((noinline)) int vfs_dir_walk_locked(struct vfs *v,struct fat_volum
     for (unsigned attempt=0;;attempt++) {
         int r;
         if (++sections>VFS_STEP_SECTIONS) attempt=VFS_STEP_ATTEMPTS;
-        if (vol->dev->logical) {
-            enum vfs_window m=attempt<VFS_STEP_ATTEMPTS ? reader_window(v,drive) : VFS_WINDOW_NONE;
-            if (m==VFS_WINDOW_NONE) v->cold_fallbacks++;
-            uint32_t pos=start;
-            r=VFS_IO_MODE(v,m,dir_step_cold(vol,dir,name,&pos,e,labels));
-            if (r!=-FS_EAGAIN || m!=VFS_WINDOW_VALIDATE) { if (!name) *cursor=pos; return r; }
-            continue;
-        }
         if (attempt>=VFS_STEP_ATTEMPTS) {
             /* Bounded: only restarts after a publication and warms that made
              * no progress count; then the old guarded cold step (counted). */
@@ -2720,20 +2729,22 @@ __attribute__((noinline)) int vfs_dir_step_locked(struct vfs *v,struct fat_volum
 __attribute__((noinline)) int vfs_chain_clusters_locked(struct vfs *v,struct fat_volume *vol,uint32_t first,uint32_t *clusters) {
     unsigned drive=volume_drive(v,vol);
     if (drive==26 || !(v->active&(1u<<drive))) return -FS_EIO;
+    uint32_t taken=0;
+    if (vol->dev->logical) { int r=logical_read_turn(v,vol,drive,&taken); if (r) return r; }
     struct fat_chain_walk w={first,first,0};
     uint64_t sequence=vol->mutation_sequence;
     for (unsigned attempt=0;;attempt++) {
         bool logical=vol->dev->logical, fallback=attempt>=4*VFS_STEP_ATTEMPTS;
-        enum vfs_window m=logical && !fallback ? reader_window(v,drive) : VFS_WINDOW_NONE;
+        enum vfs_window m=logical ? VFS_WINDOW_FREE : VFS_WINDOW_NONE;
         uint64_t miss; int r;
         if (fallback) v->cold_fallbacks++;
         r=VFS_IO_MODE(v,m,fat_chain_clusters(vol,&w,!logical && !fallback,&miss));
-        if (r!=-FS_EAGAIN) { if (!r) *clusters=w.count; return r; }
+        if (r!=-FS_EAGAIN) { if (!r) *clusters=w.count; vfs_turn_drop_locked(v,taken); return r; }
         /* A miss is warmed, a full section yields; either releases the
          * guard. A walk that saw a publication restarts from first. */
         if (miss==FAT_CACHE_YIELD) miss=UINT64_MAX; /* never from a chain walk; a yield if it were */
         if (!logical && miss!=UINT64_MAX) v->warm_restarts++;
-        if ((r=warm_sector(v,vol,drive,logical ? UINT64_MAX : miss))) return r;
+        if ((r=warm_sector(v,vol,drive,logical ? UINT64_MAX : miss))) { vfs_turn_drop_locked(v,taken); return r; }
         if (vol->mutation_sequence!=sequence) { w=(struct fat_chain_walk){first,first,0}; sequence=vol->mutation_sequence; }
     }
 }
@@ -2803,7 +2814,16 @@ static int resolve_once(struct vfs_table *t, const char *path, struct resolved *
         while (*link) {
             struct vfs_cached_path *p=*link;
             if (p->resolved.drive==drive && cached_volume(t->vfs,drive,p->volume,p->sequence,p->generation,p->media,p->epoch) && path_equal(p->path,full)) {
-                *r=p->resolved; *link=p->next; p->next=c->paths; c->paths=p;
+                *r=p->resolved;
+                /* The parent is case-insensitive; a rename/create leaf is
+                 * the caller's spelling, even after a warmed lookup of the
+                 * same path (README.TXT -> Readme.txt). */
+                const char *leaf=full+1;
+                for (const char *s=leaf;*s;s++) if (*s=='/') leaf=s+1;
+                size_t length=strlen(leaf);
+                if (length>=sizeof(r->name)) return -FS_ENAMETOOLONG;
+                memcpy(r->name,leaf,length+1);
+                *link=p->next; p->next=c->paths; c->paths=p;
                 t->vfs->path_cache_hits++; return 0;
             }
             link=&p->next;
@@ -3131,7 +3151,7 @@ static int file_wait_locked(struct vfs *v,uint32_t mask,const struct vfs_request
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) v->diagnostic_waiters[d]++;
     struct vfs_pending_waits pending=waits_detach(v);
     if (!request) fs_event_wait(&v->volume_changed,&v->lock);
-    else { fs_lock_drop(&v->lock); request->pause(request->arg); (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE); }
+    else { fs_lock_drop(&v->lock); fs_request_pause(request); (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE); }
     fs_depend(0,0,0);
     v->diagnostic_pending=pending;
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) v->diagnostic_waiters[d]--;
@@ -3154,7 +3174,7 @@ static bool image_guard_owned(struct vfs *v,struct vfs_description *d) {
         io_guard_owned(v,d->node->drive);
 }
 static int handle_lock_mode(struct vfs_table *t,int h,bool wait) {
-    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? t->request->now(t->request->arg) : 0;
+    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? fs_request_now(t->request) : 0;
     for (;;) {
         int error=vfs_admit(t->vfs,0,t->request); if (error) return error;
         struct vfs_description *desc=h>=0 && h<(int)VFS_HANDLES ? t->handles[h] : 0;
@@ -3318,7 +3338,7 @@ int vfs_read_identity_lent_locked(struct vfs *v,struct vfs_file_identity *id,str
     if (!mask || !vfs_identity_live(v,id)) return -FS_EIO;
     uint32_t start=fs_now_ms(); const struct vfs_request *r=fs_request_current();
     struct file_wait_evidence evidence={0};
-    uint64_t begin=r ? r->now(r->arg) : 0;
+    uint64_t begin=r ? fs_request_now(r) : 0;
     /* Existing multi-path kernel consumers may have borrowed other names
      * under their complete reservation set. Preserve that contract. Native
      * read syscalls enter with namespace only and use the per-file phase. */
@@ -3576,7 +3596,7 @@ int vfs_request_check(const struct vfs_request *r) {
     if (!r) r=fs_request_current();
     if (!r) return 0;
     if (r->cancelled && r->cancelled(r->arg)) return -VFS_ECANCELLED;
-    uint64_t now=r->now(r->arg),end=fs_request_deadline(r);
+    uint64_t now=fs_request_now(r),end=fs_request_deadline(r);
     return now>=end ? -VFS_ETIMEOUT : 0;
 }
 static unsigned dos_deny(unsigned mode) {
@@ -3831,7 +3851,7 @@ static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *do
     int handled=0,net=vn_handle(t,h,0,buf,n,done,0,0,&handled); if(handled) return net;
     int live=table_live(t); if (live) return live; /* sec-k03 */
     struct vfs *v=t->vfs;
-    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? t->request->now(t->request->arg) : 0;
+    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? fs_request_now(t->request) : 0;
     struct file_wait_evidence evidence={0};
     /* Open identities pin the chain against namespace removal. A published
      * writer names its node before dropping namespace. Never borrow a mutable
@@ -3951,7 +3971,7 @@ int vfs_write(struct vfs_table *t, int h, const void *buf, size_t n, size_t *don
 }
 int vfs_seek(struct vfs_table *t, int h, int64_t off, enum vfs_whence whence, uint64_t *position) {
     if (!position || whence>VFS_SEEK_END) return -FS_EINVAL;
-    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? t->request->now(t->request->arg) : 0;
+    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? fs_request_now(t->request) : 0;
     for (;;) {
         int error=vfs_admit(t->vfs,0,t->request); if (error) return error;
         struct vfs_description *desc=get(t,h);

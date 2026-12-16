@@ -143,11 +143,11 @@ struct fat_volume {
     uint32_t mount_ms, repair_ms, scan_ms;
     uint32_t repaired_lost, repaired_logs, repaired_copies, log_directory;
     struct fat_prepare_cache *prepare_cache; /* private, freed before publication */
-    /* Validated compaction redo: a read-only mount sees the committed FAT
-     * image without modifying media. Applied after ownership proof at the
-     * writable gate. One owned page, borrowed by reader views. */
-    uint8_t *defrag_redo;
-    uint32_t defrag_redo_sector[4], defrag_log_sector;
+    /* Validated compaction/directory redo: read-only mounts overlay the
+     * committed image before ownership proof. Two separate owned pages at
+     * most (ten directory sectors), borrowed by transaction reader views. */
+    uint8_t *defrag_redo, *defrag_redo_more;
+    uint32_t defrag_redo_sector[10], defrag_log_sector;
     unsigned defrag_redo_count;
     /* A lazy fixed mount finds CIUKIDF.LOG in bounded census turns instead
      * of a mount-time root-directory lookup (fx-diskmgmt2 mount budget). */

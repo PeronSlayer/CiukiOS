@@ -37,6 +37,9 @@ struct vfs_request {
      * deadline instead; the wall-clock ceiling applies to both. */
     uint64_t (*deadline_at)(void *);
     uint64_t hard_deadline;
+    /* A scope may carry cancellation alone. Without a clock it has no
+     * deadline or elapsed-time evidence; an omitted pause uses the platform
+     * wait. Use fs_request_now/pause rather than calling these directly. */
     uint64_t (*now)(void *);
     bool (*cancelled)(void *);
     void (*pause)(void *);
@@ -61,6 +64,7 @@ struct vfs_request {
     struct cost_probe *cost; /* fx-q3io: per-phase cost of a synchronous Win32 file call */
 };
 static inline uint64_t fs_request_deadline(const struct vfs_request *r) {
+    if (!r->now) return UINT64_MAX;
     uint64_t end=r->deadline_at ? r->deadline_at(r->arg) : r->deadline;
     return r->hard_deadline && end>r->hard_deadline ? r->hard_deadline : end;
 }
@@ -405,10 +409,23 @@ static inline struct fs_task_identity fs_request_identity(const struct vfs_reque
     }
     return out;
 }
+static inline uint64_t fs_request_now(const struct vfs_request *r) {
+    return r && r->now ? r->now(r->arg) : 0;
+}
+static inline void fs_request_pause(const struct vfs_request *r) {
+    if (r && r->pause) r->pause(r->arg);
+    else {
+#ifdef FS_HOST
+        struct timespec delay={0,1000000}; nanosleep(&delay,0);
+#else
+        task_sleep_ms(1);
+#endif
+    }
+}
 static inline int fs_lock_take_request(fs_lock *lock,enum vfs_wait_reason reason) {
     const struct vfs_request *r=fs_request_current();
     if (!r) { fs_lock_take(lock); return 0; }
-    uint64_t begin=r->now(r->arg); int error=fs_request_check(); bool blocked=false;
+    uint64_t begin=fs_request_now(r); int error=fs_request_check(); bool blocked=false;
 #ifndef FS_HOST
     uint32_t start=(uint32_t)deadline_after_ms(0); bool reported=false;
 #endif
@@ -417,7 +434,7 @@ static inline int fs_lock_take_request(fs_lock *lock,enum vfs_wait_reason reason
         if (!blocked) fs_lock_self_check(lock,false); /* fx-e500boot: a polled self-wait leaves no donation record */
 #endif
         blocked=true; fs_depend(fs_lock_holder(lock),lock,fs_lock_reason(lock));
-        r->pause(r->arg); error=fs_request_check();
+        fs_request_pause(r); error=fs_request_check();
 #ifndef FS_HOST
         uint32_t waited=(uint32_t)deadline_after_ms(0)-start;
         if (!reported && fs_lock_long_wait && waited>=FS_LOCK_LONG_WAIT_MS) {
@@ -437,7 +454,7 @@ static inline int fs_lock_retake(fs_lock *lock,enum vfs_wait_reason reason) {
         const struct vfs_request *r=fs_request_current();
         bool blocked=false;
         while (!fs_lock_try_take(lock)) {
-            blocked=true; fs_depend(fs_lock_holder(lock),lock,fs_lock_reason(lock)); r->pause(r->arg);
+            blocked=true; fs_depend(fs_lock_holder(lock),lock,fs_lock_reason(lock)); fs_request_pause(r);
         }
         if (blocked) fs_depend(0,0,0);
     }
@@ -446,8 +463,8 @@ static inline int fs_lock_retake(fs_lock *lock,enum vfs_wait_reason reason) {
 static inline int fs_event_wait_request(struct fs_event *event,fs_lock *lock,enum vfs_wait_reason reason) {
     const struct vfs_request *r=fs_request_current();
     if (!r) { fs_event_wait(event,lock); return 0; }
-    uint64_t begin=r->now(r->arg);
-    fs_lock_drop(lock); r->pause(r->arg);
+    uint64_t begin=fs_request_now(r);
+    fs_lock_drop(lock); fs_request_pause(r);
     int error=fs_lock_retake(lock,reason);
     if (!error) error=fs_request_check();
     fs_request_wait(reason,begin,error); return error;

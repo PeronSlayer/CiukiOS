@@ -3,10 +3,22 @@
 #include "cache.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 
 static unsigned checks, writes, flushes;
 static uint64_t now;
 static bool stopped;
+static fs_lock *contended_lock;
+static atomic_bool holder_ready, holder_release;
+void fs_host_depend(uintptr_t holder,const void *object,unsigned reason) {
+    (void)holder; (void)reason;
+    if (object==contended_lock) atomic_store(&holder_release,true);
+}
+static void *hold_cache(void *arg) {
+    fs_lock *lock=arg; fs_lock_take(lock); atomic_store(&holder_ready,true);
+    while (!atomic_load(&holder_release)) fs_request_pause(NULL);
+    fs_lock_drop(lock); return NULL;
+}
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr,"barrier request line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 static uint64_t clock_now(void *arg) { (void)arg; return now; }
 /* The cache's own clock (barrier ms evidence) follows the fixture clock. */
@@ -112,7 +124,36 @@ static void interrupted_flush(int error,bool already_durable) {
     }
     cache_destroy(&cache);
 }
+static void cancellation_only(void) {
+    struct block_cache cache;
+    struct blkdev dev={.read=read_blocks,.write=write_blocks,.flush=flush_blocks,
+        .capacity=8192,.sector_size=512,.media_generation=7,.write_cache_state=BLKDEV_CACHE_ENABLED};
+    CHECK(!cache_init(&cache,65536)); CHECK(!cache_attach(&cache,&dev));
+    /* A cancellation-only scope has no now/pause callbacks. Retaking the
+     * bookkeeping lock must still retire it, even after cancellation. */
+    struct vfs_request request={.cancelled=request_stopped};
+    for (unsigned cancel=0;cancel<2;cancel++) {
+        struct fs_request_scope scope; stopped=cancel; fs_request_enter(&scope,&request);
+        CHECK(fs_request_check()==(cancel ? -VFS_ECANCELLED : 0));
+        CHECK(blk_request_remaining_ms()==(cancel ? 0u : UINT32_MAX));
+        CHECK(cache_error(&cache,&dev)==0);
+        contended_lock=&cache.lock; atomic_store(&holder_ready,false); atomic_store(&holder_release,false);
+        pthread_t holder; CHECK(!pthread_create(&holder,NULL,hold_cache,contended_lock));
+        while (!atomic_load(&holder_ready)) fs_request_pause(NULL);
+        CHECK(cache_error(&cache,&dev)==0);
+        CHECK(!pthread_join(holder,NULL)); contended_lock=NULL;
+        CHECK(atomic_load(&holder_release)); /* both acquisition paths actually waited */
+        CHECK(fs_lock_try_take(&cache.lock)); fs_lock_drop(&cache.lock);
+        CHECK(fs_lock_take_request(&cache.lock,VFS_WAIT_CACHE)==(cancel ? -VFS_ECANCELLED : 0));
+        if (!cancel) fs_lock_drop(&cache.lock);
+        else { CHECK(fs_lock_try_take(&cache.lock)); fs_lock_drop(&cache.lock); }
+        fs_request_leave(&scope); CHECK(!fs_request_current());
+    }
+    stopped=false; cache_destroy(&cache);
+    puts("PASS cancellation-only scopes: uncontended/contended cache lock acquisition and cancelled retake balance");
+}
 int main(void) {
+    cancellation_only();
     for (unsigned which=WRITE_ADMISSION;which<=OWN_BATCH;which++) {
         cancelled_wait((enum wait_case)which,false);
         cancelled_wait((enum wait_case)which,true);

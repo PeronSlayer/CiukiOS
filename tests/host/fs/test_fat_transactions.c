@@ -345,7 +345,9 @@ static void guarded_lookup_scenario(void) {
     format(); assert(!cache_init(&cache,0) && !fat_mount(&volume,&cache,&dev,0,2880,true));
     struct fat_entry big, file;
     assert(!fat_create(&volume,0,"BIG",FAT_ATTR_DIR,&big));
-    for (unsigned i=0;i<280;i++) { char name[16]; snprintf(name,sizeof(name),"F%03u.BIN",i); assert(!fat_create(&volume,big.first,name,0,&file)); }
+    /* Uppercase 8.3 creates occupy one slot (fx-fatalias). Keep this
+     * fixture beyond 32 sectors without relying on redundant LFNs. */
+    for (unsigned i=0;i<560;i++) { char name[16]; snprintf(name,sizeof(name),"F%03u.BIN",i); assert(!fat_create(&volume,big.first,name,0,&file)); }
     assert(!fat_create(&volume,big.first,"ZZZ.BIN",0,&file) && file.index/16>=32);
     vfs_init(&space); assert(!vfs_attach(&space,2,&volume)); assert(!vfs_table_init(&space,&peer,2));
     assert(!cache.dirty_bytes); cache_invalidate(&cache,&dev,false);

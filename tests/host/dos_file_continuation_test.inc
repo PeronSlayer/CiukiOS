@@ -152,7 +152,7 @@ static void fault_teardown(void) {
     if (e) {
         CHECK(e==-FS_EIO || e==-FS_EROFS || e==-FS_EUCLEAN); failed_unmounts++;
         /* Fixture media removal after recording refused durable unmount. */
-        space.volumes[2]=0; volume.mounted=false;
+        space.volumes[2]=0; fat_discard_pending(&volume); volume.mounted=false;
     }
     for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) CHECK(!space.descriptions[i].refs);
     for (unsigned i=0;i<VFS_NODES;i++) CHECK(!space.nodes[i].refs);

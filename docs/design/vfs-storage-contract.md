@@ -58,6 +58,144 @@ the same VFS through the bridge defined in `dos-dpmi-contract.md`.
   issues INT 13h directly (`src/boot/floppy_stage1.asm`); LFN logic lives in
   `src/lfn/lfn.c`; FAT32 layout and image rules are in `boot-memory.md`.
 
+## fx-fatalias: create and replacing rename
+
+New entries use no LFN slots when their requested spelling contains only
+ASCII uppercase/nonletter characters and equals the decoded short alias
+exactly. Every other spelling retains its Unicode LFN, including lowercase
+or mixed-case 8.3 names;
+NT case bits remain unused.
+Every OEM byte >= `0x7f` requires an LFN, including uppercase and nonletter
+glyphs, even when the existing alias converter preserves that glyph.
+This applies to files and directories, ordinary/cross-folder rename and
+rename-replace. The latter excludes both source and replacement identities
+(parent plus short-entry index) from alias collisions before reserving the
+actual destination slot count. All other entries still participate. Slot
+reservation uses that count; existing disk names and aliases are never
+normalized on read.
+The journaled layout relocation planner follows the same slot rule and
+clears imported NT case bits in the new owner. Its validator accepts both
+unchanged case bits in older records and zero in newly planned records;
+all other owner metadata retains the existing equality checks.
+
+Round 2: a same-folder rename grows in place only if every additional
+preceding slot is deleted; otherwise it relocates the complete entry set.
+Round 3: keeping the owner at its current index also requires the union of
+the old and new slot sets to fit in one sector. Otherwise the rename uses
+the existing journaled relocation below. This includes retired LFN slots
+when shrinking and reused deleted slots when growing. An unchanged short
+alias has an unchanged LFN checksum, so a partially persisted multi-sector
+in-place update can decode as a valid hybrid; a guarded cache publication
+alone does not provide the required durability. Relocation avoids changing
+the journal format or its disjoint-entry-set validation. It can require
+free destination slots even when the old set itself would fit the new name.
+Round 4: the in-place branch constructs the complete sector image, including
+all new LFN slots, the owner and any retired prefix, then calls `writesec`
+once. Separate slot writes are not atomic even inside one sector: DOS
+logical providers bypass the physical transaction buffer and can persist
+each call directly. The same one-sector limit and journaled relocation
+apply to logical and physical providers. DOS AH=56h and AX=7156h crash tests
+check both endpoints after every sector write and provider flush, using
+cold read-only overlay and writable recovery. The FAT specification's LFN
+ordinal/checksum association cannot detect a same-alias hybrid; this is a
+CiukiOS publication guarantee under the existing whole-sector write model,
+not an atomic-rename guarantee attributed to Linux or Windows.
+Round 5: logical LOOKUP/NEXT transactions, directory scans (including DOS
+find) and chain walks acquire the existing volume writer turn before
+reading. Waiting drops their volume reservation; nesting under the writer
+does not reacquire the turn. Provider calls still release the VFS guard,
+but the turn covers the complete scan or planned sector publication. A
+reader starting after the first sector's sequence announcement therefore
+waits for the whole rename, rather than accepting an intermediate name.
+Physical readers retain their existing guarded cache publication. This
+serializes each logical scan with mutations; separate find-first/find-next
+calls remain a live enumeration, without a new snapshot/iterator ABI.
+Linux's [directory locking rules](https://docs.kernel.org/filesystems/directory-locking.html)
+likewise exclude directory reads from rename updates with directory locks;
+this comparison supports mutual exclusion, not a Linux crash guarantee.
+VFS may reuse the parent from a case-insensitive path-cache hit, but takes
+the final component's spelling from the current request. Reusing the cached
+leaf would silently turn a case-only DOS rename into an unchanged spelling.
+A relocation or replacement builds the complete directory change first.
+One-sector changes publish atomically. Multi-sector changes use the existing
+`CIUKIDF.LOG` redo mechanism, extended with a directory-record format and
+at most ten sector images (source, replacement, destination and `..`). The
+payload is durable before the checksummed commit header, and the header
+is durable before any namespace image. Recovery overlays every committed
+image before ownership scanning, then writes them and clears the header
+before admitting writes. Thus recovery chooses the old namespace before
+commit, or the new namespace after commit; a raw interrupted multi-sector
+write requires replay. Replacement chains are reclaimed only after the new
+namespace is durable and the redo header is cleared. Runtime transaction
+readers receive the entire directory change in one guarded publication.
+The legacy compaction log format remains readable.
+Round 6: after a committed rename stops early, retain its complete after-images
+in the mounted read overlay before releasing the writer turn. A cancelled
+request must not perform recovery I/O or allocate memory on its error exit.
+The existing plan supplies the overlay pages; unmount of an interrupted
+writable session replays them before discarding the view, and a failed replay
+keeps them for retry. Read-only mounts remain nonwriting on unmount. The journal
+and write revocation continue to prevent reuse until recovery. Physical
+transactions transfer a newly retained overlay under their retirement guard.
+Linux v6.12's [vfat_rename error exits](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L954)
+restore inode attachment and remove a newly created destination before
+unlocking; CiukiOS instead uses its committed redo endpoint. This is a
+mounted-view guarantee of the CiukiOS journal, not a Linux FAT crash guarantee.
+The reusable hidden/system log grows from its legacy 2,560-byte size to
+5,632 bytes: one commit sector plus up to ten after-image sectors. Its
+directory format is `CFRLOG1`; geometry, entry-set descriptors, exact slot
+masks and before/after sector checksums are validated before overlaying
+anything. A partial zero-header allocation is harmless and can be extended
+on retry. Two separate pages hold at most ten replay images. Namespace
+reads on deferred mounts finish redo discovery through the existing VFS
+volume turn before any lookup or enumeration, even when the background
+worker already finished the separate layout probe. The discovery flag stays
+set until the overlay is ready; refusal remains a read gate on retry.
+Namespace barriers require real success even if ordinary writeback has recorded an
+ignored write error. An interrupted journal operation revokes writes until
+remount resolves the redo; it cannot overwrite an unresolved commit. A
+multi-sector operation can report ENOSPC if journal space is unavailable,
+while both original names remain intact. Guarantees cover the existing
+sector-write cut model; stale logs and mismatched or damaged sectors are
+refused, rather than applied over unrelated bytes.
+Multi-sector namespace redo adds foreground fences to rename workloads. The
+Wise regression reports and bounds that cost separately; ordinary file
+create/write/close retains its single final explicit commit, and directory
+pass bounds and post-power-loss payload checks remain unchanged. Reducing
+these rename fences would require a separately designed batched redo log.
+
+The LFN predicate now follows Linux v6.12 `to_shortname_char`: every OEM byte
+>= `0x7f` clears the uppercase flag before mapping, and Win95 creation
+omits LFNs only when both name parts keep that flag. This replaces the four
+special lowercase exceptions (`ß`, `ª`, `º`, `ⁿ`) and includes `CAFÉ.TXT`
+and nonletter OEM glyphs. ASCII lowercase still requires an LFN. Alias
+decoding and imported-volume case bits do not change; byte `0x7f` itself
+remains rejected by the existing name validator.
+
+Sources checked before implementation:
+
+- [Microsoft FAT 1.03, pp. 25–31](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=25):
+  LFN layout and the loss/length/collision conditions for numeric tails.
+- Windows 98 Resource Kit chapter 10, `wrkc10_7.htm`, “Long File Name
+  Support in Windows 98” (read-only research copy): lowercase requires an
+  LFN, while a fitting lowercase name has the uppercase, untailored alias.
+- [Linux v6.12 `to_shortname_char`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L281)
+  supplies the Round 3 OEM-byte predicate;
+  [`vfat_create_shortname` and `vfat_build_slots`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L421)
+  distinguish Win95 creation from NT case-bit encoding;
+  [VFAT documentation](https://www.kernel.org/doc/html/latest/filesystems/vfat.html)
+  defines `shortname=mixed` as Win95 creation with NT display rules.
+- [Microsoft MoveFileExA](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexa)
+  documents replacing file contents, but does not specify short-alias
+  allocation. The directive's absent-target alias rule is the required
+  CiukiOS policy, not a measured Windows result. Linux replacing rename
+  reuses the destination dirent rather than recalculating it, so it is not
+  evidence for that stronger claim. A native Windows FAT comparison remains
+  lead validation; it does not block this directed correction.
+  The [archived Microsoft SDK reference](https://techshelps.github.io/MSDN/WINBASE/devdoc/live/pdwbase/filesio_9oe0.htm)
+  explicitly lists MoveFileEx as unsupported on Windows 95/98, so that API
+  cannot itself establish the Windows 98 comparison.
+
 ## fx-isoalias: Windows 98 short-name generation
 
 Research before the FAT write-path change:
