@@ -49,6 +49,14 @@ static bool provider_revoked;
 static bool stop_on_read;
 static unsigned io_calls,io_fault,io_stop,flush_fault;
 static bool io_tracking,transport_hold,legacy_volume_claim;
+/* fx-fatalias: a power cut lands one whole sector, then the provider stays
+ * offline through DOS error handling. Reads resume only for cold recovery. */
+static unsigned rename_events,rename_cut_at;
+static bool rename_tracking,rename_power_lost;
+static int rename_event(void) {
+    if (rename_tracking && ++rename_events==rename_cut_at) { rename_power_lost=true; return -FS_EIO; }
+    return 0;
+}
 bool px_volume_busy(struct vfs *v,struct fat_volume *fat) { (void)v; (void)fat; return legacy_volume_claim; }
 static int fault_io(void) {
     if (!io_tracking) return 0;
@@ -57,6 +65,7 @@ static int fault_io(void) {
     return n==io_fault ? -FS_EIO : 0;
 }
 static int block_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buf) {
+    if (rename_power_lost) return -FS_EIO;
     CHECK(!blkdev_range(dev,lba,count)); reads++; wall_time+=3; monitor_time++;
     if (fail_lba && lba<=fail_lba && count>fail_lba-lba) { fail_lba=0; return -FS_EIO; }
     if (transport_hold) {
@@ -71,14 +80,23 @@ static int block_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buf) 
     return 0;
 }
 static int block_write(struct blkdev *dev,uint64_t lba,uint32_t count,const void *buf) {
+    if (rename_power_lost) return -FS_EIO;
     if (provider_revoked) { writes++; return -FS_EACCES; }
     CHECK(!blkdev_range(dev,lba,count)); writes++; wall_time+=3; monitor_time++;
     int fault=fault_io(); if (fault) return fault;
     if (fail_write && !--fail_write) return -FS_EIO;
     if (lba<=fail_write_lba && count>fail_write_lba-lba) return -FS_EIO;
-    memcpy(disk+lba*512,buf,(size_t)count*512); return 0;
+    for (unsigned i=0;i<count;i++) {
+        memcpy(disk+(lba+i)*512,(const uint8_t *)buf+i*512,512);
+        int e=rename_event(); if (e) return e;
+    }
+    return 0;
 }
-static int block_flush(struct blkdev *dev) { (void)dev; barriers++; int e=fault_io(); if (e) return e; return flush_fault && !--flush_fault ? -FS_EIO : 0; }
+static int block_flush(struct blkdev *dev) {
+    (void)dev; if (rename_power_lost) return -FS_EIO;
+    barriers++; int e=fault_io(); if (e) return e;
+    return flush_fault && !--flush_fault ? -FS_EIO : rename_event();
+}
 static struct blkdev device={.read=block_read,.write=block_write,.flush=block_flush,
     .capacity=8192,.sector_size=512,.write_cache_state=BLKDEV_CACHE_DISABLED,.logical=true};
 static bool memory_check(void *arg,uint32_t linear,size_t n,bool write) {
@@ -1225,7 +1243,11 @@ static void vcache_close_tests(void) {
     puts("PASS VCACHE DOS physical close buffered; 68h and 6Ch auto-commit including close durable");
 }
 #include "dos/dosclose_test.inc"
+#include "dos/fatalias_test.inc"
 int main(int argc,char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--fatalias")) {
+        fatalias_dos_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"--vcache")) {
         vcache_close_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
     }
@@ -1261,6 +1283,7 @@ int main(int argc,char **argv) {
         /* LFN hints and replacement metadata must also cross physical FAT
          * transaction publication, beyond the private logical provider. */
         device.logical=false; unified_drive_tests(false); device.logical=true;
+        fatalias_dos_tests();
     }
     assert(!blk_request_pool_host_cleanup()); assert(!allocations_live);
     puts("PASS dos_file_api final cleanup: zero live allocations and transport requests");

@@ -1887,12 +1887,8 @@ static uint8_t name_lfn_count(const char *name, const uint16_t *u, unsigned n, c
     if (!alias_text(alias,short_name) && !strncmp(short_name,name,sizeof(short_name))) return 0;
     return (uint8_t)((n+12)/13);
 }
-/* in_place (fx-fatrace): a same-folder rename keeps its short entry only
- * when all old and new slots share one sector, published as one change.
- * A spanning rename instead uses rename_publish and its redo journal;
- * an unchanged alias checksum cannot detect a partially persisted LFN. */
-static int publish_names(struct fat_volume *v, struct fat_entry *e, const uint16_t *u, unsigned n, const uint8_t alias[11], bool in_place) {
-    int stage_error=in_place ? 0 : publication_stage(v,FAT_P_NAMES); if (stage_error) return stage_error;
+static int publish_names(struct fat_volume *v, struct fat_entry *e, const uint16_t *u, unsigned n, const uint8_t alias[11]) {
+    int stage_error=publication_stage(v,FAT_P_NAMES); if (stage_error) return stage_error;
     /* LFN entries own no clusters. Make them durable before the sole owning
      * short entry, including when entries span multiple sectors. */
     uint8_t b[32]; uint8_t sum=checksum(alias);
@@ -1901,8 +1897,8 @@ static int publish_names(struct fat_volume *v, struct fat_entry *e, const uint16
         for (unsigned k=0;k<13;k++) { unsigned pos=(ord-1)*13+k; fs_wr16(b+lfn_offsets[k],pos<n ? u[pos] : pos==n ? 0 : 0xffff); }
         int err=dir_write(v,e->parent,e->lfn_index+j,b); if (err) return err;
     }
-    int err=in_place ? 0 : barrier(v); if (err) return err;
-    if (!in_place && (err=publication_stage(v,FAT_P_DIRECTORY))) return err;
+    int err=barrier(v); if (err) return err;
+    if ((err=publication_stage(v,FAT_P_DIRECTORY))) return err;
     memset(b,0,sizeof(b)); memcpy(b,alias,11); encode_entry(v,b,e);
     if (v->transaction) {
         alias_decode(b,e->alias); path_from_ucs2(u,n,e->name,sizeof(e->name));
@@ -1960,7 +1956,7 @@ int fat_create_hint(struct fat_volume *v, uint32_t dir, const char *name, uint8_
         b[1]='.'; dot.first=(dir==v->root || !dir) ? 0 : dir; encode_entry(v,b,&dot);
         if ((e=dir_write(v,out->first,1,b)) || (e=barrier(v))) return e;
     }
-    if ((e=publish_names(v,out,u,n,alias,false))) return e;
+    if ((e=publish_names(v,out,u,n,alias))) return e;
     identity_changed(v,out,0,FAT_ID_CREATE); /* fx-gap61 w32r3: directory watches */
     return hints(v);
 }
@@ -2648,6 +2644,34 @@ int fat_remove(struct fat_volume *v, struct fat_entry *file, bool directory) {
     if ((e=release_chain(v,file->first))) return e;
     return hints(v);
 }
+/* The caller proves that old and new sets, including retired slots, share
+ * one sector. Build that complete image before writesec: a logical DOS
+ * provider has no transaction buffer to coalesce separate slot writes. */
+static int rename_in_place(struct fat_volume *v,const struct fat_entry *file,struct fat_entry *dest,
+                           const uint16_t *u,unsigned n,const uint8_t alias[11]) {
+    uint32_t sector; uint8_t image[512];
+    int e=dir_sector(v,dest->parent,dest->index,&sector); if (e) return e;
+    if ((e=readsec(v,sector,image))) return e;
+    for (uint32_t i=file->lfn_index;i<dest->lfn_index;i++) image[(i%16)*32]=0xe5;
+    uint8_t sum=checksum(alias);
+    for (unsigned j=0;j<dest->lfn_count;j++) {
+        uint8_t *b=image+((dest->lfn_index+j)%16)*32;
+        unsigned ord=dest->lfn_count-j; memset(b,0,32);
+        b[0]=(uint8_t)(ord|(j ? 0 : 64)); b[11]=15; b[13]=sum;
+        for (unsigned k=0;k<13;k++) {
+            unsigned pos=(ord-1)*13+k; fs_wr16(b+lfn_offsets[k],pos<n ? u[pos] : pos==n ? 0 : 0xffff);
+        }
+    }
+    uint8_t *owner=image+(dest->index%16)*32;
+    memset(owner,0,32); memcpy(owner,alias,11); encode_entry(v,owner,dest);
+    alias_decode(owner,dest->alias);
+    if ((e=path_from_ucs2(u,n,dest->name,sizeof(dest->name)))) return e;
+    if (v->transaction) {
+        v->transaction->meta->visible=*dest; v->transaction->visible_pending=true;
+    }
+    if ((e=writesec(v,sector,image))) return e;
+    return barrier(v);
+}
 int fat_rename(struct fat_volume *v, struct fat_entry *file, uint32_t parent, const char *name) {
     context(v,file->name);
     int e=writable(v); if (e) return e;
@@ -2683,14 +2707,10 @@ int fat_rename(struct fat_volume *v, struct fat_entry *file, uint32_t parent, co
         /* Keep the owning short entry at the SAME index. Extend only into
          * contiguous deleted entries before it; never create two owners. */
         dest.lfn_index=dest.index-dest.lfn_count;
-        for (uint32_t i=file->lfn_index;i<dest.lfn_index;i++) {
-            uint8_t b[32]; if ((e=dir_read(v,parent,i,b))) return e; b[0]=0xe5;
-            if ((e=dir_write(v,parent,i,b))) return e;
-        }
+        if ((e=rename_in_place(v,file,&dest,u,n,alias))) return e;
     } else {
         if ((e=rename_publish(v,file,0,&dest,u,n,alias))) return e;
     }
-    if (in_place && (e=publish_names(v,&dest,u,n,alias,true))) return e;
     identity_changed(v,file,&dest,FAT_ID_RENAME);
     *file=dest; return hints(v);
 }

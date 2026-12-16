@@ -89,6 +89,17 @@ in-place update can decode as a valid hybrid; a guarded cache publication
 alone does not provide the required durability. Relocation avoids changing
 the journal format or its disjoint-entry-set validation. It can require
 free destination slots even when the old set itself would fit the new name.
+Round 4: the in-place branch constructs the complete sector image, including
+all new LFN slots, the owner and any retired prefix, then calls `writesec`
+once. Separate slot writes are not atomic even inside one sector: DOS
+logical providers bypass the physical transaction buffer and can persist
+each call directly. The same one-sector limit and journaled relocation
+apply to logical and physical providers. DOS AH=56h and AX=7156h crash tests
+check both endpoints after every sector write and provider flush, using
+cold read-only overlay and writable recovery. The FAT specification's LFN
+ordinal/checksum association cannot detect a same-alias hybrid; this is a
+CiukiOS publication guarantee under the existing whole-sector write model,
+not an atomic-rename guarantee attributed to Linux or Windows.
 VFS may reuse the parent from a case-insensitive path-cache hit, but takes
 the final component's spelling from the current request. Reusing the cached
 leaf would silently turn a case-only DOS rename into an unchanged spelling.
