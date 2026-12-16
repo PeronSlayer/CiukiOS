@@ -122,7 +122,8 @@ static int open_image(void *o, const char *path, struct w32_file *f) {
     *f = (struct w32_file){(void *)(uintptr_t)a.address, a.bytes, (void *)(uintptr_t)a.address, a.source};
     return 1;
 }
-static void *image(void *o, const struct w32_file *f, uint32_t at, int exact, int builtin, uint32_t *status) {
+static void *image(void *o, const struct w32_file *f, uint32_t at, int exact, int builtin, uint32_t *status,
+                   int *relocated) {
     (void)o;
     struct ciuki_w32_loader_args a = {.header = header(W32_LOADER, sizeof(a)),
                                       .action = W32_LDR_IMAGE,
@@ -136,6 +137,7 @@ static void *image(void *o, const struct w32_file *f, uint32_t at, int exact, in
     uint32_t result = (uint32_t)w32_ciuki_call(&a, sizeof(a));
     if (status)
         *status = result;
+    *relocated = !result && (a.flags & W32_LDR_RELOCATED);
     return result ? 0 : (void *)(uintptr_t)a.address;
 }
 static uint32_t tid(void *o) {

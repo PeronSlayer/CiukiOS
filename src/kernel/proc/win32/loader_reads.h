@@ -58,11 +58,29 @@ static bool loader_private(const struct uaddr *u, uint32_t va, uint32_t size) {
         e->w32_state == W32_MEM_COMMIT && !(e->prot & PROT_EXEC) &&
         (e->prot & PROT_READ) && size <= e->end - va;
 }
+/* The i386 PEB points at the loader's critical section in ntdll data.
+ * The UP return path has interrupts disabled through the walk and arm.
+ * Never enter the lock or fault in a missing owner word. */
+static bool loader_can_sample(const struct proc_thread *t, uint32_t ntdll) {
+    const struct process *p = t->process;
+    const struct uaddr *u = p->memory;
+    uint32_t lock, owner;
+    if (!loader_private(u,p->w32_peb,0x210) ||
+        ua_user_read_resident(u,&lock,p->w32_peb+0xa0,4) || (lock & 3))
+        return false;
+    const struct ua_extent *e = ua_find(u,lock);
+    if (!e || e->kind != UA_W32 || e->w32_state != W32_MEM_COMMIT ||
+        (e->w32_type != W32_MEM_PRIVATE &&
+         (e->w32_type != W32_MEM_IMAGE || e->w32_allocation != ntdll)) ||
+        (e->prot & PROT_EXEC) || e->end-lock < 0x10 ||
+        ua_user_read_resident(u,&owner,lock+0x0c,4))
+        return false;
+    return !owner || owner == t->tid;
+}
 static void loader_ranges(struct loader_window *w, struct process *p) {
     struct uaddr *u = p->memory;
     w->pages = w->ranges = 0;
     uint32_t ldr, next;
-    if (!loader_private(u,p->w32_peb,0x210)) { w->sample.missed++; return; }
     loader_range(w,p->w32_peb,0x210,READ_PEB);
     if (ua_user_read_resident(u,&ldr,p->w32_peb+12,4) || !loader_private(u,ldr,0x28) ||
         ua_user_read_resident(u,&next,ldr+12,4)) { w->sample.missed++; return; }
@@ -102,6 +120,15 @@ static void loader_arm(struct loader_window *w, struct proc_thread *t) {
         (!w->retry && w->intervals >= READ_INTERVALS)) {
         w->sample.missed++;
         t->task->w32_loader_reads = false;
+        return;
+    }
+    /* A retry can follow a scheduling point. Discard its saved ranges if
+     * the list may be changing, even when no new walk was due. */
+    if (!loader_can_sample(t,w->ntdll)) {
+        w->pages = w->ranges = 0;
+        w->retry = false;
+        w->intervals++;
+        w->sample.missed++;
         return;
     }
     if (!w->retry) {

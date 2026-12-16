@@ -668,21 +668,18 @@ static int initialize(struct w32_loader *l, struct w32_module *m) {
     m->busy--;
     return 1;
 }
-/* The cache already normalizes ImageBase. Do the same for the uncached
- * view only after relocation, preserving the original preference in pe. */
+/* On XP DllBase is the live address. ImageBase remains the preference
+ * from which a reader can compute the relocation delta. */
 static int mapped_header(struct w32_module *m) {
     struct w32_pe *p = &m->pe;
     ULONG nt = w32_u32(p->image + 60);
     if (nt > p->headers || p->headers - nt < 88 ||
         w32_u32(p->image + nt) != 0x4550 || w32_u16(p->image + nt + 24) != 0x10b ||
+        w32_u32(p->image + nt + 52) != p->preferred ||
         w32_u32(p->image + nt + 80) != p->size ||
         w32_u32(p->image + nt + 84) != p->headers ||
         w32_u32(p->image + nt + 40) != p->entry)
         return pe_fail(p, "mapped-image-headers");
-    if (w32_u32(p->image + nt + 52) != p->base) {
-        if (!w32_pe_write(p, nt + 52, 4)) return 0;
-        w32_put32(p->image + nt + 52, p->base);
-    }
     m->entry.TimeDateStamp = w32_u32(p->image + nt + 8);
     return 1;
 }
@@ -806,9 +803,10 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
                 preferred = 0;
             }
             uint32_t status = 0;
+            int relocated = 0;
             void *image = l->services->image
                 ? l->services->image(l->services->opaque, &f, preferred, exact, (builtin?1:0)|((flags&W32_LOAD_DATAFILE)?2:0),
-                                     &status)
+                                     &status, &relocated)
                 : l->services->map(l->services->opaque, preferred, m->pe.size, exact);
             /* fx-commitwait round 2: a kernel refusal for memory (its
              * commitment, after the pagefile could not grow) is
@@ -820,16 +818,10 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
                 ok = error(l, 193, "relocation-base-collision", name, 0);
             else {
                 m->pe.image = image;
-                /* fx-dllcache: a kernel-mapped image relocated for its base
-                 * says so in its mapped OptionalHeader.ImageBase (as Wine's
-                 * map_image_into_view): its absolute addresses (TLS, then
-                 * relocation) are checked against that base, no delta. The
-                 * headers lie inside the image (w32_pe_parse checks). */
-                if (l->services->image) {
-                    ULONG lfanew = w32_u32(m->pe.image + 60);
-                    if (lfanew <= m->pe.headers && m->pe.headers - lfanew >= 56)
-                        m->pe.base = w32_u32(m->pe.image + lfanew + 52);
-                }
+                /* Validate TLS against the base to which the current
+                 * absolute addresses refer. pe_relocate still checks the
+                 * blocks, but applies no second delta to a cached variant. */
+                if (relocated) m->pe.base = (ULONG)(uintptr_t)image;
                 ok = (l->services->image || w32_pe_copy_image(&m->pe, image)) &&
                      w32_pe_validate(&m->pe);
             }

@@ -111,6 +111,14 @@ class Kernel32Files(unittest.TestCase):
             self.assertIn('PASS fx-q3cpu Wine 10.0 heap',result.stdout)
             print(result.stdout,end='')
 
+    def test_heap_publication_rollback(self):
+        program=self.build_heap('publication',('tests/host/win32/heap_publication_test.c',),
+            ['-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+             '-Wl,--wrap=RtlLeaveCriticalSection'])
+        result=subprocess.run([program],capture_output=True,text=True,timeout=60)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS 64 concurrent heap destroys',result.stdout)
+
     def test_wine_heap_against_previous_heap(self):
         """fx-q3cpu: the previous heap (heap_oracle.c) as an oracle of behaviour; timing of both (heap_scale_test.c)."""
         sources=('tests/host/win32/heap_scale_test.c','tests/host/win32/heap_oracle_unit.c')

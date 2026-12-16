@@ -17,7 +17,9 @@ static void walk(LIST_ENTRY *head, size_t link, struct w32_module **order, unsig
         const uint8_t *base = e->DllBase;
         CHECK(base == order[i]->pe.image);
         const uint8_t *nt = base + w32_u32(base + 60);
-        CHECK(w32_u32(nt + 52) == (ULONG)(uintptr_t)base);
+        CHECK(w32_u32(nt + 52) == order[i]->pe.preferred);
+        CHECK(order[i]->pe.base == (ULONG)(uintptr_t)base);
+        CHECK(!!(e->Flags & 0x200000) == (order[i]->pe.base != order[i]->pe.preferred));
         CHECK(w32_u32(nt + 80) == e->SizeOfImage && e->TimeDateStamp == w32_u32(nt + 8));
         CHECK(e->TimeDateStamp == 0x12345678);
         ULONG entry = w32_u32(nt + 40);

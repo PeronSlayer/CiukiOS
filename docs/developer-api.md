@@ -12599,9 +12599,9 @@ the length OPEN would have returned; the file is read and hashed only when
 its content version is not cached. W32_STATUS_NOT_IMPLEMENTED means "not
 cacheable" (network file, invalid image, changed while read): use OPEN.
 IMAGE with W32_LDR_CACHED maps the image whose headers HEADERS returned
-(source/bytes: that snapshot), with the same placement flags; a cached
-image mapped at another base is relocated already and its mapped
-OptionalHeader.ImageBase is the base it was relocated for.
+(source/bytes: that snapshot), with the same placement flags. On success
+the output-only W32_LDR_RELOCATED flag means fixups are already applied
+for address. OptionalHeader.ImageBase retains the file's preferred base.
 fx-dllcache2: for the process's own image path while the spawn's source
 is still retained, HEADERS binds that source once: a cached EXE (the
 bytes whose SHA-256 selected the shims) is returned as above, a retained
@@ -12618,6 +12618,7 @@ snapshot answers W32_STATUS_NOT_IMPLEMENTED (OPEN binds it as before).
 #define W32_LDR_BUILTIN 2u
 #define W32_LDR_DATAFILE 4u
 #define W32_LDR_CACHED 8u
+#define W32_LDR_RELOCATED 16u
 struct ciuki_w32_loader_args {
     struct ciuki_w32_header header;
     uint32_t action;

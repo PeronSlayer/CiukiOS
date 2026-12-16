@@ -122,7 +122,7 @@ Length at +0 (2), MaximumLength at +2 (2) and Buffer at +4 (4).
 | LDR_DATA_TABLE_ENTRY, 50 bytes | SP2/SP3 field and width | Earlier CiukiOS |
 |---|---|---|
 | 00, 08, 10 | InLoadOrderLinks, InMemoryOrderLinks, InInitializationOrderLinks (8 each) | Correct offsets, different membership |
-| 18, 1c, 20 | DllBase, EntryPoint, SizeOfImage | Zero entry RVA incorrectly gave base |
+| 18, 1c, 20 | DllBase (actual mapping), EntryPoint, SizeOfImage (matches NT+50) | Zero entry RVA incorrectly gave base |
 | 24, 2c | FullDllName, BaseDllName (8 each) | Both present |
 | 34, 38, 3a | Flags, LoadCount (2), TlsIndex (2) | Flags zero, external count only, internal TLS slot exposed |
 | 3c, 40 | HashLinks (8), aliases SectionPointer and CheckSum | Path storage |
@@ -201,12 +201,10 @@ addresses. Keep internal TLS slots private and mark static TLS in the entry.
 | Datafile | Omitted | Omitted from all four |
 
 [Microsoft PE/COFF](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
-defines ImageBase as preferred. For the directive's mapped-base agreement,
-retain the file preference in pe.preferred and normalize the live header
-after applying the delta once, matching the existing cache convention. This
-is a CiukiOS mapping decision. No XP binary identity is inferred. Compare
-the other mapped header bytes with the input in the host model. Use the
-COFF timestamp, mapped base, image size and nullable entry RVA for the
+defines ImageBase as preferred. Round 3 supersedes the earlier decision to
+normalize the live header. Keep the file preference in pe.preferred and in
+the mapped header. Compare the complete headers with the input in the host
+model. Use the COFF timestamp, mapped base, image size and nullable entry RVA for the
 loader entry. Preserve directory order and the actual build's exports.
 
 | Structure and relative offsets | PE32 fields in order |
@@ -216,7 +214,7 @@ loader entry. Preserve directory order and the actual build's exports.
 | NT 00, 04, 06, 08 | Signature, Machine (2), NumberOfSections (2), TimeDateStamp |
 | NT 0c, 10, 14, 16 | PointerToSymbolTable, NumberOfSymbols, SizeOfOptionalHeader (2), Characteristics (2) |
 | NT 18, 1a, 1b, 1c, 20, 24 | Magic (2), MajorLinkerVersion (1), MinorLinkerVersion (1), SizeOfCode, SizeOfInitializedData, SizeOfUninitializedData |
-| NT 28, 2c, 30, 34, 38, 3c | AddressOfEntryPoint, BaseOfCode, BaseOfData, ImageBase, SectionAlignment, FileAlignment |
+| NT 28, 2c, 30, 34, 38, 3c | AddressOfEntryPoint, BaseOfCode, BaseOfData, ImageBase (preferred even after relocation), SectionAlignment, FileAlignment |
 | NT 40–4a (2 each) | MajorOperatingSystemVersion, MinorOperatingSystemVersion, MajorImageVersion, MinorImageVersion, MajorSubsystemVersion, MinorSubsystemVersion |
 | NT 4c, 50, 54, 58, 5c, 5e | Win32VersionValue, SizeOfImage, SizeOfHeaders, CheckSum, Subsystem (2), DllCharacteristics (2) |
 | NT 60, 64, 68, 6c, 70, 74 | SizeOfStackReserve, SizeOfStackCommit, SizeOfHeapReserve, SizeOfHeapCommit, LoaderFlags, NumberOfRvaAndSizes |
@@ -276,3 +274,57 @@ budget exhaustion, cancellation and deferred output. Collection preserves
 the records with the generated schema. These are host observations. No
 original-disc result or causal explanation of the allocation follows yet.
 The local Round 2 report lists exact commands and unexecuted gates.
+
+## Round 3 — Relocation, heap publication and loader sampling
+
+[Microsoft PE/COFF](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#optional-header-windows-specific-fields-image-only)
+defines PE32 ImageBase at optional header +1c as the preferred address.
+[ReactOS LdrRelocateImageWithBias](https://raw.githubusercontent.com/reactos/reactos/master/sdk/lib/rtl/image.c)
+and [Wine 10.0 perform_relocations](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/loader.c)
+compute a delta from it and apply the relocation blocks. Wine's separate
+[dynamic-base mapper](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/unix/virtual.c)
+can change ImageBase. The XP collision model follows the ordinary loaders.
+The SDK and cached section paths both used to write the live base. DllBase
+now names the mapping and the entry takes SizeOfImage from the PE header.
+W32_LDR_IMAGE reports completed fixups with the output-only flag
+W32_LDR_RELOCATED (0x10) on both new and reused variants. The 40-byte
+record keeps its layout. The SDK sets pe.base before TLS validation only
+when the flag is present. A rejected relocation block can still produce
+an unrelocated view for SDK validation. Merely landing away from the
+preferred address cannot establish completion.
+
+[Wine 10.0 heap.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/heap.c)
+uses the process heap critical section for insertion, removal and
+enumeration. An undersized enumeration leaves the destination untouched.
+[Microsoft critical sections](https://learn.microsoft.com/en-us/windows/win32/sync/critical-section-objects)
+support recursive acquisition. Hold that same lock across the Wine operation,
+PEB publication and any failed-growth rollback. The loader creates the
+first heap during single-threaded startup. Compare the committed vector
+with [GetProcessHeaps](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-getprocessheaps)
+under serialization or after workers quiesce.
+
+[ReactOS process initialization](https://raw.githubusercontent.com/reactos/reactos/master/dll/ntdll/ldr/ldrinit.c)
+publishes the loader critical section in the PEB. The
+[XP SP2 x86 types](https://msdn.mirt.net/winxpsp2_x86.html) place LoaderLock
+at PEB+a0 and OwningThread at critical section +0c. CiukiOS publishes
+the lock in the static ntdll loader and uses a thread ID as its owner.
+Check the resident owner on every arm, including retries, before walking
+or reusing any ranges. Skip foreign owners and unknown lock state without
+waiting. The [Microsoft DLL guidance](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-best-practices)
+also explains why callbacks can run with the calling thread owning the lock.
+
+### Round 3 host evidence
+
+The new tests reproduced all three findings on the Round 2 implementation.
+After the fixes the following checks pass on the native host.
+
+| Case | Result |
+|---|---|
+| Ordinary and cached collision | Complete fixture headers match the source, including ImageBase 10000000 at DllBase 00150000. The HIGHLOW target and TLS pointers receive one delta. Two collisions reuse one cache variant. Both corpus paths pass 137/137. |
+| Cache state and pressure | The kernel rejects the output bit on input and leaves it clear for a rejected block. An 840-page clone survives a commitment wait. A clean header is evicted and reread with the preferred value while the dirty fixup page stays resident. |
+| Heap growth failure | A VM reservation ceiling forces vector growth to fail at heap 893. A second thread destroys a live heap at the first full unlock after failure for 64 rounds. Three threads then race for the final slot for 64 rounds. The vector, count and cleared tail match RTL after each round. Normal growth to 893 and teardown to one still pass. |
+| Interrupted loader updates | A foreign owner prevents a walk between insertion stores and prevents a retry between removal stores. No sampled PTEs remain. The current owner can sample, a completed removal refreshes the ranges, and a cold lock consumes a miss without page-in. |
+
+These are host results. The local Round 3 report lists the exact commands
+and deferred i386 and leak checks. No hardware launch or cause of the
+oversized allocation has been established.

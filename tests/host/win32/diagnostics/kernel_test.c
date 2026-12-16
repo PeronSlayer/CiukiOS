@@ -961,6 +961,10 @@ static void gtantdll_loader_reads(void){
     struct w32_diagnostic_state *s=p->w32->diagnostics;
     const uint32_t base=0x10000000,ldr=0x601100,entry=0x602100;
     make_pe(pe_data,false);put32(pe_data+0x98+28,base);
+    /* The real process_loader and its lock reside in ntdll's writable data. */
+    const uint32_t lock=base+0x2100,head=ldr+12;
+    uint8_t *data=pe_data+0x98+224+40;
+    put16(pe_data+0x86,2);put32(data+8,4096);put32(data+12,0x2000);put32(data+36,0xc0000080);
     struct ciuki_file file={pe_data,sizeof(pe_data),pe_read,0};struct w32_image im;
     CHECK(!w32_pe_validate(&file,&im)&&!w32_image_map(p,&file,&im,false));
     uint8_t byte;CHECK(!ua_read(p->memory,&byte,base,1));
@@ -968,7 +972,11 @@ static void gtantdll_loader_reads(void){
     CHECK(!w32_vm_alloc(p->memory,&vm));p->w32_peb=vm.address;
     uint32_t fields[9]={ldr+12,ldr+12,0,0,0,0,base,0,im.bytes};
     CHECK(!ua_write(p->memory,p->w32_peb+12,&ldr,4));
-    CHECK(!ua_write(p->memory,ldr+12,&entry,4));
+    CHECK(!ua_write(p->memory,p->w32_peb+0xa0,&lock,4));
+    uint32_t owner=t->tid+1;
+    CHECK(!ua_user_write(p->memory,lock+12,&owner,4));
+    CHECK(!ua_write(p->memory,head,&entry,4));
+    CHECK(!ua_write(p->memory,head+4,&head,4));
     CHECK(!ua_write(p->memory,entry,fields,sizeof(fields)));
     uint32_t pages[]={p->w32_peb,ldr,entry,base},original[4];
     for(unsigned i=0;i<4;i++)original[i]=*pte(p->memory,pages[i],false);
@@ -981,6 +989,37 @@ static void gtantdll_loader_reads(void){
     w32_diagnostic_record(t,&note);CHECK(t->task->w32_loader_reads);
     CHECK(!ua_sample_page(p->memory,0x400000,0)); /* executable */
     CHECK(!ua_sample_page(p->memory,0x603000,0)); /* cold */
+    struct loader_window *window=&s->trace_ring->reading;
+    /* Interrupted list_add after prev->Flink, before head->Blink. Even a
+     * forward walk with valid entry backlinks must skip this interval. */
+    w32_loader_read_return(t);
+    CHECK(!window->pages&&!window->ranges&&!window->sample.count&&window->sample.missed==1);
+    for(unsigned i=0;i<4;i++)CHECK(*pte(p->memory,pages[i],false)==original[i]);
+    CHECK(!w32_loader_read_trap(t,&tf,entry+0x44));
+    CHECK(!ua_write(p->memory,head+4,&entry,4));
+    owner=t->tid;CHECK(!ua_user_write(p->memory,lock+12,&owner,4));
+    w32_loader_read_return(t);
+    CHECK(w32_loader_read_trap(t,&tf,entry+0x44)&&window->retry&&window->sample.count==1);
+    /* Interrupted list_remove after next->Blink, before prev->Flink.
+     * A pending retry must not rearm the old page set for a foreign owner. */
+    owner=t->tid+1;CHECK(!ua_user_write(p->memory,lock+12,&owner,4));
+    CHECK(!ua_write(p->memory,head+4,&head,4));
+    w32_loader_read_return(t);
+    CHECK(!window->retry&&!window->pages&&!window->ranges&&window->sample.missed==2);
+    for(unsigned i=0;i<4;i++)CHECK(*pte(p->memory,pages[i],false)==original[i]);
+    CHECK(!w32_loader_read_trap(t,&tf,base+60)&&window->sample.count==1);
+    CHECK(!ua_write(p->memory,head,&head,4));
+    owner=0;CHECK(!ua_user_write(p->memory,lock+12,&owner,4));
+    w32_loader_read_return(t);
+    CHECK(window->ranges==2&&window->pages==2); /* newly empty list */
+    tf.vector=32;CHECK(!w32_loader_read_trap(t,&tf,0));tf.vector=14;
+    CHECK(!ua_write(p->memory,head,&entry,4)&&!ua_write(p->memory,head+4,&entry,4));
+    uint32_t cold=0x603000;
+    CHECK(!ua_write(p->memory,p->w32_peb+0xa0,&cold,4));
+    w32_loader_read_return(t);
+    CHECK(!window->pages&&!window->ranges&&window->sample.missed==3);
+    CHECK(!ua_write(p->memory,p->w32_peb+0xa0,&lock,4));
+    w32_diagnostic_record(t,&note);
     uint32_t offsets[]={12,0x14,0x44,60};
     for(unsigned n=0;n<4;n++){
         w32_loader_read_return(t);

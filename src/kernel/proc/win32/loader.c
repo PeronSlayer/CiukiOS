@@ -18,7 +18,8 @@ static int loader_native_path(struct process *p, const char *name, char path[CIU
 extern void proc_update_image_used(struct process *,const char *) __attribute__((weak));
 /* fx-dllcache (imagecache.c); weak for the fixtures linking this file alone. */
 extern int w32_image_cache_headers(struct process *, const char *, uint32_t *, uint32_t *, uint32_t *) __attribute__((weak));
-extern int w32_image_cache_image(struct process *, uint32_t, uint32_t, uint32_t *, uint32_t, const char **) __attribute__((weak));
+extern int w32_image_cache_image(struct process *, uint32_t, uint32_t, uint32_t *, uint32_t, bool *,
+                                 const char **) __attribute__((weak));
 /* fx-commitwait (sections.c): a section commitment of this task was refused
  * after the pagefile wait since the counter read `before`. */
 extern uint32_t w32_commit_refusals __attribute__((weak));
@@ -180,8 +181,12 @@ uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a)
     if (a->action == W32_LDR_IMAGE && (a->flags & W32_LDR_CACHED)) {
         const char *failure = 0;
         uint32_t refusals = commit_refusals();
-        int err = w32_image_cache_image ? w32_image_cache_image(p, a->source, a->bytes, &a->address, a->flags, &failure)
-                                        : -EINVAL;
+        bool relocated = false;
+        int err = w32_image_cache_image
+            ? w32_image_cache_image(p, a->source, a->bytes, &a->address, a->flags, &relocated, &failure)
+            : -EINVAL;
+        if (!err && relocated)
+            a->flags |= W32_LDR_RELOCATED;
         /* The image itself was validated at its miss. fx-commitwait: the step
          * that failed, as im->failure names the uncached check (a refused
          * commitment was reported as relocation-base-collision before). */

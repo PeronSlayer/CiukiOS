@@ -622,6 +622,7 @@ _Static_assert(sizeof(((struct w32_loader *)0)->hash) == 32 * sizeof(LIST_ENTRY)
 #if defined(__i386__)
 #define XP_OFFSET(record, field, offset) \
     _Static_assert(offsetof(struct record, field) == (offset), #record "." #field)
+_Static_assert(offsetof(RTL_CRITICAL_SECTION, OwningThread) == 0x0c, "XP loader lock owner");
 _Static_assert(sizeof(struct w32_ldr_entry) == 0x50, "XP w32_ldr_entry");
 XP_OFFSET(w32_ldr_entry, InLoadOrderLinks, 0x00);
 XP_OFFSET(w32_ldr_entry, InMemoryOrderLinks, 0x08);
@@ -4972,6 +4973,7 @@ static const struct expectation expectations[] = {
     {"constant.W32_LDR_BUILTIN", W32_LDR_BUILTIN, 2u},
     {"constant.W32_LDR_DATAFILE", W32_LDR_DATAFILE, 4u},
     {"constant.W32_LDR_CACHED", W32_LDR_CACHED, 8u},
+    {"constant.W32_LDR_RELOCATED", W32_LDR_RELOCATED, 16u},
     {"sizeof.ciuki_w32_loader_args", sizeof(struct ciuki_w32_loader_args), 40u},
     {"alignof.ciuki_w32_loader_args", _Alignof(struct ciuki_w32_loader_args), 4u},
     {"offsetof.ciuki_w32_loader_args.header", __builtin_offsetof(struct ciuki_w32_loader_args, header), 0u},

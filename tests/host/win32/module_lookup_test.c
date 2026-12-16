@@ -49,9 +49,8 @@ static void exports(struct w32_pe *pe){
 static void headers(const char *name,struct w32_pe *pe,const uint8_t *source){
     const uint8_t *mapped=pe->image;
     ULONG nt=w32_u32(mapped+60),o=nt+24,sections=o+w32_u16(mapped+nt+20);
-    CHECK(w32_u32(source+o+28)==pe->preferred && w32_u32(mapped+o+28)==pe->base);
-    for (ULONG i=0;i<pe->headers;i++)
-        if (i<o+28 || i>=o+32) CHECK(mapped[i]==source[i]);
+    CHECK(w32_u32(source+o+28)==pe->preferred && pe->base==(ULONG)(uintptr_t)mapped);
+    CHECK(!memcmp(mapped,source,pe->headers));
     CHECK(w32_u16(mapped)==0x5a4d&&w32_u32(mapped+nt)==0x4550&&w32_u16(mapped+o)==0x10b);
     CHECK(w32_u32(mapped+o+56)==pe->size&&w32_u32(mapped+o+60)==pe->headers);
     printf("PE %s base=%08x lfanew=%08x machine=%04x magic=%04x image_base=%08x image_size=%08x headers=%08x section_align=%08x file_align=%08x entry_rva=%08x sections=%u directories=%u\n",
@@ -150,6 +149,6 @@ int host_main(int argc,char **argv){
         host.services.unmap(&host,image,pe.size);host.services.close(&host,&file);
     }
     CHECK(!host.allocations&&!host.mappings);
-    puts("PASS module lookup: builtin/relocated, case-insensitive counted names, NULL/missing/invalid, unchanged refs/errors, mapped header base and size");
+    puts("PASS module lookup: builtin/relocated, case-insensitive counted names, NULL/missing/invalid, unchanged refs/errors, preferred header base and size");
     return 0;
 }

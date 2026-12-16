@@ -2602,6 +2602,13 @@ static uint32_t cache_image(struct proc_thread *t, const struct ciuki_w32_loader
     struct ciuki_w32_loader_args a = { .action = W32_LDR_IMAGE, .source = h->address, .bytes = h->bytes,
                                        .flags = W32_LDR_CACHED | flags };
     uint32_t status = w32_loader_call(t, &a);
+    if (!status) {
+        struct w32_view *v = t->process->w32->views;
+        while (v && v->base != a.address) v = v->next;
+        CHECK(v && v->image);
+        const struct section_data *section = v->section->u.section;
+        CHECK(!!(a.flags & W32_LDR_RELOCATED) == section->relocated);
+    }
     *address = a.address;
     return status;
 }
@@ -2646,7 +2653,8 @@ static void test_image_cache(void)
     bad = (struct ciuki_w32_loader_args){ .header = wire, .action = W32_LDR_IMAGE, .source = 0x1000, .bytes = 512,
                                           .flags = W32_LDR_CACHED | W32_LDR_EXACT };
     CHECK(!w32_record_validate(&bad, sizeof(bad), true));
-    bad.flags = 16; CHECK(w32_record_validate(&bad, sizeof(bad), true) == -EINVAL);
+    bad.flags |= W32_LDR_RELOCATED;
+    CHECK(w32_record_validate(&bad, sizeof(bad), true) == -EINVAL);
     /* ntdll through the cache at spawn: the first spawn reads it, later ones do not. */
     unsigned reads = model_key_reads;
     struct process *p, *q, *r, *s;
@@ -2726,7 +2734,7 @@ static void test_image_cache(void)
     uint32_t relocations = image_cache_stats.relocations;
     uint32_t moved = cache_load(tr, "/fixture.dll", 0);
     CHECK(moved != 0x10000000 && model_key_reads == reads && sha256_bytes_hashed == hashed);
-    CHECK(mapped32(r, moved + 0x1010) == 0x10001000 + (moved - 0x10000000) && mapped32(r, moved + 0x98 + 28) == moved);
+    CHECK(mapped32(r, moved + 0x1010) == moved + 0x1000 && mapped32(r, moved + 0x98 + 28) == 0x10000000);
     CHECK(image_cache_stats.relocations == relocations + 1 && r->w32->ldr_relocated == 1);
     struct ciuki_w32_loader_args exact;
     CHECK(!cache_headers(tr, "/fixture.dll", &exact));
@@ -2736,11 +2744,12 @@ static void test_image_cache(void)
     hold = request(0x10000000, 0x10000, W32_MEM_RESERVE, W32_PAGE_READWRITE);
     CHECK(!w32_vm_alloc(s->memory, &hold));
     CHECK(cache_load(ts, "/fixture.dll", 0) == moved && image_cache_stats.relocations == relocations + 1);
+    CHECK(mapped32(s, moved + 0x98 + 28) == 0x10000000);
     CHECK(mapped32(s, moved + 0x1010) == 0x10001000 + (moved - 0x10000000) && !s->w32->ldr_relocated);
     CHECK(mapped_frame(r, moved + 0x1000) == mapped_frame(s, moved + 0x1000));
     /* The unrelocated section is never found by the digest lookup's relocated twin. */
     CHECK(e->variant[0].section && ((struct section_data *)e->variant[0].section->u.section)->relocated);
-    puts("w32 image cache: relocated once per base, variant reused by the next process, ImageBase rewritten, EXACT refused PASS");
+    puts("w32 image cache: relocated once per base, variant reused by the next process, preferred ImageBase preserved, EXACT refused PASS");
     /* Held headers are released with the process. */
     g_current = ts->task;
     CHECK(!cache_headers(ts, "/fixture.dll", &h) && e->refs == 1);
@@ -2759,6 +2768,16 @@ static void test_image_cache(void)
     headers_release(p, h.address);
     unmap.address = base; CHECK(!w32_loader_call(tp, &unmap));
     dll_data[512] = 0xc3;
+    /* A rejected relocation block still maps for SDK validation. Merely
+     * landing away from the preference must not signal completed fixups. */
+    model_key_files[0].generation++;
+    put16(dll_data + 1032, 0x7010);
+    base = cache_load(tp, "/fixture.dll", 0);
+    CHECK(base != 0x10000000 && mapped32(p, base + 0x1010) == 0x10001000);
+    CHECK(mapped32(p, base + 0x98 + 28) == 0x10000000);
+    unmap.address = base; CHECK(!w32_loader_call(tp, &unmap));
+    put16(dll_data + 1032, 0x3010);
+    model_key_files[0].generation++;
     /* Removal, denial: resolved and authorized every time, the cache is no grant. */
     model_key_files[0].gone = true;
     CHECK(cache_headers(tp, "/fixture.dll", &h) == W32_STATUS_OBJECT_NAME_NOT_FOUND);
