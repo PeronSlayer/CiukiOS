@@ -14,6 +14,9 @@ bool security_admin(const struct process *p);
 bool security_process_live(const struct process *p);
 /* Internal worker restrictions, checked before any native syscall dispatch. */
 bool security_syscall_permitted(const struct process *p, uint32_t nr);
+/* Kernel-only: strip ambient authority before the private resize worker has
+ * a thread. No public credential setter or new ABI is exposed. */
+int security_resize_prepare(struct process *p);
 bool security_same(const struct process *a, const struct process *b);
 int security_subject_get(struct security_subject *subject);
 /* A session-owned resource retains credentials beyond the mounting process,

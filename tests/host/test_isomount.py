@@ -32,7 +32,7 @@ class ImageMountTests(unittest.TestCase):
     def test_i686_kernel_units_compile(self):
         # Read the canonical flags without executing the image builder.
         tree=ast.parse((ROOT/'scripts/build_kernel.py').read_text())
-        values={}
+        values={'ROOT':ROOT}
         for node in tree.body:
             if isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name):
                 name=node.targets[0].id

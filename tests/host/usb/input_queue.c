@@ -128,6 +128,7 @@ static const uint64_t ps2_clock_rate=1000; /* ktime_cycles: one cycle/us */
 #define deadline_after_ms ps2_deadline
 #include "../../../src/kernel/drivers/i8042.c"
 #undef deadline_after_ms
+#undef g_tsc_per_ms
 bool drivers_input_native_first(void) {return true;}
 static void ps2_deliver(void)
 {

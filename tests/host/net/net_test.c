@@ -181,6 +181,17 @@ int registry_pci_hotplug_register(registry_pci_hotplug_fn fn) { CHECK(fn); retur
 static struct pci_func functions[2];
 unsigned pci_count(void) { return 2; }
 const struct pci_func *pci_get(unsigned n) { return n < 2 ? &functions[n] : 0; }
+/* IRQ instrumentation retains pci_irq_init as well as the NIC path. Keep
+ * its inventory update boundary consistent with the production registry. */
+int registry_pci_set_irq_line(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t line)
+{
+    for (unsigned i=0; i<ARRAY_SIZE(functions); i++)
+        if (functions[i].bus==bus && functions[i].dev==dev && functions[i].fn==fn && functions[i].vendor!=0xffff) {
+            functions[i].irq_line=line;
+            return 0;
+        }
+    return -ENOENT;
+}
 
 #include "../../../src/kernel/core/irq_budget.c"
 #ifdef CIUKI_ISO_ROUTER

@@ -55,6 +55,9 @@ RETAINED = {
     'src/kernel/include/ciuki/win32.h': 'the guest-visible dosagent image path (a Win32 command line)',
     'src/kernel/ndis/package.h': 'the input-path grammar of a driver image handed to the NDIS loader',
     'src/kernel/proc/security.c': 'role images are compared with the spawn path as given',
+    'src/kernel/proc/resize_program.c': 'the sealed resize helper is located through raw FAT before the layout '
+                                      'namespace binds, probing both physical spellings; its mounted lookup '
+                                      'uses the existing compatibility view (also classified retain)',
     'src/kernel/proc/supervisor.c': 'a Lua test-suite path of the supervisor self-test',
     'src/kernel/proc/syscalls_sysvc.c': 'a comment naming an SFC list path',
     'src/kernel/proc/win32/': 'Win32 compatibility: guest-visible spellings, builtin image keys and lexical guards',

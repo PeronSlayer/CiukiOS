@@ -9,6 +9,10 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # gates when the lead requests the sandbox subset. Never change sanitizer
 # defaults in the tests themselves.
 skip_h1=false
+if [[ ${CIUKI_SKIP_H1:-0} == 1 || ${CIUKI_SKIP_I386:-0} == 1 ]]; then
+    skip_h1=true
+    export CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1
+fi
 # fx-r300 c24 (lead decision 4 of 2026-11-29 10:52; the script's owner fx-kmod
 # is merged and gone): --group PATTERN (repeatable; a bash glob on the group
 # name, e.g. 'k2-unbind-*') runs only the matching groups, so a lane can run

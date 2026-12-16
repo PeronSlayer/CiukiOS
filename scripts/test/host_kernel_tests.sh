@@ -15,6 +15,17 @@ fi
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
 
 source "$root/tests/host/runner.sh"
+# Explicit sandbox subset. Defaults still run every gate; callers record the
+# printed invocations for the lead to rerun outside the sandbox.
+host_h1() {
+    if [[ ${CIUKI_SKIP_H1:-0} == 1 || ${CIUKI_SKIP_I386:-0} == 1 ]]; then
+        printf 'SKIP sandbox H1/i386:'
+        printf ' %q' "$@"
+        printf '\n'
+    else
+        "$@"
+    fi
+}
 if [[ ${1:-} == --isoselftest ]]; then
     nice -n 19 python3 -B "$root/tests/host/test_iso_selftest.py"
     nice -n 19 python3 -B "$root/tests/host/test_setup_install_runner.py"
@@ -65,7 +76,7 @@ fi
 # fx-kmod K1: loadable kernel modules (loader, shared services, CKA1, build,
 # Device Manager, display class and CIRRUS.CKM); docs/design/kernel-modules.md section 6.
 if [[ ${1:-} == --kmod ]]; then
-    bash "$root/scripts/test/host_kmod_tests.sh"
+    bash "$root/scripts/test/host_kmod_tests.sh" "${@:2}"
     exit $?
 fi
 if [[ ${1:-} == --bootmap3 ]]; then
@@ -371,7 +382,11 @@ python3 -B "$root/tests/host/test_mesa_r128.py"
 python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
 python3 -B "$root/tests/host/test_mesa_radeon.py"
 python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
-python3 -B "$root/tests/host/test_radeon_kms.py"
+if [[ ${CIUKI_SKIP_H1:-0} == 1 || ${CIUKI_SKIP_I386:-0} == 1 ]]; then
+    python3 -B "$root/tests/host/test_radeon_kms.py" --skip-h1
+else
+    python3 -B "$root/tests/host/test_radeon_kms.py"
+fi
 python3 -B "$root/tests/host/test_gallium_r300.py"
 python3 -B "$root/tests/host/test_mesa_tdfx.py"
 python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py"
@@ -382,11 +397,11 @@ python3 -B "$root/tests/host/test_i8103d.py"
 python3 -B "$root/tests/host/test_matrox3d.py"
 python3 -B "$root/tests/host/test_mach64_3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d.py"
-python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
+host_h1 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
 # fx-svga: the Linux 6.1.100 vmwgfx module (transport, TTM/GMR/MOB, resources,
 # execbuf verifier, clients through vmw_ioctls[]) against the SVGA II model.
 python3 -B "$root/tests/host/test_vmwgfx_port.py"
-python3 -B "$root/tests/host/test_vmwgfx_port.py" --m32
+host_h1 python3 -B "$root/tests/host/test_vmwgfx_port.py" --m32
 # fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model;
 # round 3: the 2D owner glue (vmwaresvga/ddx.c) on it and the owner measurement (test_owner_glue).
 nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"
@@ -395,7 +410,7 @@ python3 -B "$root/tests/host/test_gallium_svga.py"
 # fx-svga round 2: Mesa svga -> libdrm personality -> Linux 6.1.100 vmwgfx port -> SVGA II model, all sanitized.
 python3 -B "$root/tests/host/test_gallium_svga_e2e.py"
 python3 -B "$root/tests/host/test_sis3d.py"
-python3 -B "$root/tests/host/test_sis3d_h1.py"
+host_h1 python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
 # fx-followups9: as a module from the repo root, so its in-test imports (tests.host.*) resolve as they do for a
 # direct `python3 -m unittest tests.host.test_presenter_display`; run as a script, sys.path[0] is tests/host.
@@ -527,13 +542,13 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 clang -m32 -std=c17 -D_POSIX_C_SOURCE=200809L -O2 -g -fno-builtin -mno-sse -mno-mmx -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_string_test.c" -o "$out/kernel_string_test"
-"$out/kernel_string_test"
+host_h1 "$out/kernel_string_test"
 # fx-q3dm17: TSC cycles to microseconds by multiply and shift (ciuki/tsc_scale.h,
 # the Savage owner's clock) against the exact division, built for i386.
 clang -m32 -std=c17 -D_POSIX_C_SOURCE=200809L -O2 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I "$root/src/kernel/include" "$root/tests/host/tsc_scale_test.c" -o "$out/tsc_scale_test"
-"$out/tsc_scale_test"
+host_h1 "$out/tsc_scale_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/runtime_init_test.c" -o "$out/runtime_init_test"
@@ -1697,7 +1712,7 @@ python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel_loade
 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel32.py
 # fx-gtaheap: resident heap observations and the exact IA-32 layout replay.
 nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_heap_observation.py
-nice -n 19 "$root/build/host/win32/heap-wine/observation-layout32"
+host_h1 nice -n 19 "$root/build/host/win32/heap-wine/observation-layout32"
 python3 -B "$root/tests/host/win32/test_winsock.py"
 python3 -B "$root/tests/host/test_winsock_probe.py"
 # f3-63: the classic-kernel H50 CPU boot is retired. Native DOS file API

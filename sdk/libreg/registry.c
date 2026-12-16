@@ -232,8 +232,10 @@ static char *unquote(char **cursor)
 }
 static int hex_digit(unsigned char c)
 {
-    if (c >= '0' && c <= '9') return c - '0'; if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10; return -1;
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
 }
 static int parse_literal(struct rt *t, const char *key, const char *name, char *text)
 {
@@ -245,7 +247,8 @@ static int parse_literal(struct rt *t, const char *key, const char *name, char *
     }
     if (!strncmp(text, "hex:", 4)) {
         text += 4; size_t n = strlen(text);
-        if (n & 1) return reg_fail(EINVAL); if (n / 2 > REG_DATA_MAX) return reg_fail(E2BIG);
+        if (n & 1) return reg_fail(EINVAL);
+        if (n / 2 > REG_DATA_MAX) return reg_fail(E2BIG);
         unsigned char *s = malloc(n / 2 + 1); if (!s) return -1;
         for (size_t i = 0; i < n; i += 2) {
             int a = hex_digit((unsigned char)text[i]), b = hex_digit((unsigned char)text[i + 1]);
@@ -324,7 +327,8 @@ failed: { int e = errno; free(comments.s); reg_tree_free(t); free(copy); errno =
 static char *root_file(struct reg_root *r)
 {
     size_t n = strlen(r->directory) + strlen(r->name) + 7; char *p = malloc(n);
-    if (p) snprintf(p, n, "%s/%s.reg", r->directory, r->name); return p;
+    if (p) snprintf(p, n, "%s/%s.reg", r->directory, r->name);
+    return p;
 }
 int reg_load(struct reg_root *r)
 {
@@ -478,12 +482,14 @@ static int set(struct reg_root *r, const char *key, const char *name, enum reg_t
 }
 int reg_set_string(struct reg_root *r, const char *k, const char *n, const char *s)
 {
-    if (!s) return reg_fail(EINVAL); return set(r, k, n, REG_STRING, s, strlen(s) + 1);
+    if (!s) return reg_fail(EINVAL);
+    return set(r, k, n, REG_STRING, s, strlen(s) + 1);
 }
 int reg_set_int32(struct reg_root *r, const char *k, const char *n, int32_t v) { return set(r, k, n, REG_INT32, &v, sizeof(v)); }
 int reg_set_bool(struct reg_root *r, const char *k, const char *n, int v)
 {
-    if (v != 0 && v != 1) return reg_fail(EINVAL); int32_t b = v; return set(r, k, n, REG_BOOL, &b, sizeof(b));
+    if (v != 0 && v != 1) return reg_fail(EINVAL);
+    int32_t b = v; return set(r, k, n, REG_BOOL, &b, sizeof(b));
 }
 int reg_set_binary(struct reg_root *r, const char *k, const char *n, const void *s, size_t size) { return set(r, k, n, REG_BINARY, s, size); }
 int reg_set_text(struct reg_root *r, const char *k, const char *n, const char *text)
@@ -500,7 +506,8 @@ int reg_create_key(struct reg_root *r, const char *key)
     if (writable(r, key)) return -1;
     uint64_t g = r->tree->generation; if (reg_key(r->tree, key)) return 0;
     free(r->snapshot); r->snapshot = NULL;
-    if (!reg_ensure(r->tree, key)) return -1; return reg_commit(r, r->tree, g);
+    if (!reg_ensure(r->tree, key)) return -1;
+    return reg_commit(r, r->tree, g);
 }
 static struct rk *read_key(struct reg_root *r, const char *key)
 {
@@ -527,21 +534,25 @@ int reg_get_string(struct reg_root *r, const char *k, const char *n, char *s, si
 int reg_get_binary(struct reg_root *r, const char *k, const char *n, void *s, size_t *size) { return copy_value(read_value(r, k, n), REG_BINARY, s, size); }
 int reg_get_int32(struct reg_root *r, const char *k, const char *n, int32_t *v)
 {
-    if (!v) return reg_fail(EINVAL); size_t size = sizeof(*v); return copy_value(read_value(r, k, n), REG_INT32, v, &size);
+    if (!v) return reg_fail(EINVAL);
+    size_t size = sizeof(*v); return copy_value(read_value(r, k, n), REG_INT32, v, &size);
 }
 int reg_get_bool(struct reg_root *r, const char *k, const char *n, int *v)
 {
-    if (!v) return reg_fail(EINVAL); int32_t b; size_t size = sizeof(b);
+    if (!v) return reg_fail(EINVAL);
+    int32_t b; size_t size = sizeof(b);
     int result = copy_value(read_value(r, k, n), REG_BOOL, &b, &size); if (!result) *v = (int)b; return result;
 }
 int reg_get_text(struct reg_root *r, const char *k, const char *n, char *s, size_t *size)
 {
-    if (!size) return reg_fail(EINVAL); struct rv *v = read_value(r, k, n); if (!v) return -1;
+    if (!size) return reg_fail(EINVAL);
+    struct rv *v = read_value(r, k, n); if (!v) return -1;
     struct buffer b = {0}; literal(&b, v);
     if (b.error) { free(b.s); return reg_fail(b.error); }
     size_t cap = *size; *size = b.n + 1;
     int result = s && cap < b.n + 1 ? reg_fail(ERANGE) : 0;
-    if (!result && s) memcpy(s, b.s, b.n + 1); free(b.s); return result;
+    if (!result && s) memcpy(s, b.s, b.n + 1);
+    free(b.s); return result;
 }
 int reg_enum_keys(struct reg_root *r, const char *key, unsigned index, char *out, size_t cap)
 {
@@ -557,7 +568,8 @@ int reg_enum_keys(struct reg_root *r, const char *key, unsigned index, char *out
 }
 int reg_enum_values(struct reg_root *r, const char *key, unsigned index, struct reg_value_info *out)
 {
-    if (!out) return reg_fail(EINVAL); struct rk *k = read_key(r, key); if (!k) return -1;
+    if (!out) return reg_fail(EINVAL);
+    struct rk *k = read_key(r, key); if (!k) return -1;
     for (struct rv *v = k->values; v; v = v->next) if (!index--) {
         memset(out, 0, sizeof(*out)); strcpy(out->name, v->name); out->type = v->type; out->size = v->size; return 0;
     }
@@ -570,7 +582,8 @@ int reg_delete(struct reg_root *r, const char *key, const char *name)
     if (name) {
         if (!name_valid(name)) return reg_fail(EINVAL);
         struct rv **p = &k->values; while (*p && !reg_name_equal((*p)->name, name)) p = &(*p)->next;
-        if (!*p) return reg_fail(ENOENT); struct rv *v = *p; *p = v->next; value_free(v); r->tree->nv--;
+        if (!*p) return reg_fail(ENOENT);
+        struct rv *v = *p; *p = v->next; value_free(v); r->tree->nv--;
     } else {
         if (reg_name_equal(key, r->name)) return reg_fail(EACCES);
         struct rk **p = &r->tree->keys;

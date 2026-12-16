@@ -110,6 +110,13 @@ BOOL W32API RedrawWindow(HWND h,const RECT *r,HRGN region,UINT flags)
 void u32_region_add(struct u32_region *region,RECT r) { (void)region;(void)r; assert(!"no resident surface here"); }
 /* fx-hltrain round 2: display.c's uncovered() (windows above a GDI window); no GDI window draws here. */
 void u32_region_sub(struct u32_region *region,RECT r) { (void)region;(void)r; assert(!"no GDI drawing here"); }
+/* Lease-only windows are hidden to USER and have no GDI surface. The
+ * display handoff/placement code links these paint boundaries, but neither
+ * may run in this fixture; keep a future scope change visible as a failure. */
+BOOL u32_paint_tree_ready(struct u32_window *w,DWORD now)
+{ (void)w;(void)now; assert(!"no GDI painting here"); return 0; }
+void u32_paint_page_begin(struct u32_window *w)
+{ (void)w; assert(!"no visible painted window here"); }
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD error) { last_error=error; }
 int wsprintfA(char *out,const char *format,...)
@@ -132,6 +139,7 @@ static DWORD gate(DWORD call,DWORD op,DWORD address,DWORD unused)
 }
 struct u32_backend u32_backend={.gate=gate};
 extern int owner_mode_request(unsigned,uint32_t *);
+static unsigned registry_restores;
 BOOL u32_wire(struct u32_window *w,UINT operation,const void *payload,UINT bytes,int reply)
 {
     assert(operation==DESK_V3_LEASE && bytes==16 && reply==-1);
@@ -139,6 +147,13 @@ BOOL u32_wire(struct u32_window *w,UINT operation,const void *payload,UINT bytes
     unsigned acquire=desk_get32(p);
     if (acquire==DESK_V3_LEASE_BORROW) { assert(w!=u32_windows && u32_windows[0].lease.active); return 1; }
     assert(w==u32_windows);
+    /* CDS(NULL) now uses the explicit, immediate registry restore action.
+     * Exercise the real framebuffer revoke, with a cleared lease reply. */
+    if (acquire==DESK_V3_LEASE_RESTORE) {
+        assert(w->lease.active && !desk_get32(p+4) && !desk_get32(p+8) && !desk_get32(p+12));
+        registry_restores++;
+        acquire=0;
+    }
     /* The SDK reply gained a word; copy only from a complete reply-sized
      * fixture, including zeroed fields the mode bridge does not supply. */
     uint32_t tuple[sizeof(w->lease)/sizeof(uint32_t)]={0};
@@ -153,6 +168,7 @@ BOOL u32_wire(struct u32_window *w,UINT operation,const void *payload,UINT bytes
 }
 void owner_mode_cds(void)
 {
+    unsigned restores_before=registry_restores;
     HWND game=(HWND)(uintptr_t)9;
     u32_windows[1]=(struct u32_window){.handle=game,.tid=1,.wire=2,.generation=1,
         .style=WS_POPUP|WS_VISIBLE,.rect={0,0,640,480}};
@@ -167,6 +183,7 @@ void owner_mode_cds(void)
     assert(SetForegroundWindow(game) && !w32_user_display_lease((uintptr_t)game,640,480,16,&lease));
     assert(lease.active && lease.token==u32_windows[0].lease.token && lease.pitch==1280);
     assert(ChangeDisplaySettingsA(0,0)==0 && !u32_windows[0].handle && !locks);
+    assert(registry_restores==restores_before+1);
     w32_user_display_poll((uintptr_t)game,&lease); assert(!lease.active);
     assert(DestroyWindow(game));
     puts("fx-q3lease render3d CDS: production captionless tool style admitted, RGB565 grant/drawable alias/restoration PASS");

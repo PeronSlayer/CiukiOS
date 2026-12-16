@@ -10,6 +10,9 @@
 #endif
 #define READ_TRACE_LOG iso_log
 #define READ_TRACE_SUMMARY(...) iso_log("[optical] trace-summary family=file-read dropped=%u total_dropped=%u window_tick=%u",__VA_ARGS__)
+#ifdef FS_HOST
+#define READ_TRACE_HOST_DRAIN
+#endif
 #include "../core/optical_read_trace.h"
 #ifdef FS_HOST
 /* Test-only worker seam: production always runs the latch on kwork. Not

@@ -110,6 +110,7 @@ static uint32_t expected_flags;
 static int fb_result, input_result, bios_result, adapter_result, ata_result;
 static bool usb_blocked;
 static bool disk, quarantined, fail_expected;
+static bool install_allowed = true;
 static struct fb_device display;
 struct ciuki_boot_info g_boot;
 
@@ -132,9 +133,12 @@ int ata_init(void) { called('A'); return ata_result; }
 
 struct ata_device *ata_device_get(unsigned c, unsigned u)
 {
-    static struct ata_device d;
+    static struct ata_channel channel;
+    static struct ata_device d = { .channel = &channel };
     return disk && !c && !u ? &d : 0;
 }
+bool ata_setup_install_allowed(const struct ata_device *d)
+{ CHECK(d && d == ata_device_get(0, 0)); return install_allowed; }
 static unsigned finished_checks;
 unsigned registry_check_leaks(const char *owner) {
     CHECK(owner != 0);
@@ -575,6 +579,7 @@ int main(void)
     reset(0, false, true); disk = setup_requested = true;
     storage_init();
     CHECK(system_storage->setup_mode && system_storage->volumes[4].fat.readonly);
+    CHECK(!system_storage->raw[0].install_refused);
     CHECK(!writer_creates && !writer_starts && !write_enables && !log_starts && !pagefile_binds);
     CHECK(setup_media_calls == 1 && setup_record_calls == 1 && optical_starts == 1);
     storage_init();
@@ -587,8 +592,10 @@ int main(void)
      * was before; the rest of storage_init (activation records, optical
      * poller, boot services, writer) still runs. */
     reset(0, false, true); disk = true; add_disks_error = -FS_ENOMEM;
+    install_allowed = false;
     unsigned creates = writer_creates, starts = writer_starts, opticals = optical_starts;
     storage_init();
+    CHECK(system_storage->raw[0].install_refused);
     CHECK(add_disks_calls == 2 && system_storage->disk_errors[0] == -FS_ENOMEM && !system_storage->volumes[2].present);
     CHECK(writer_creates == creates + 2 && writer_starts == starts + 2 && optical_starts == opticals + 1);
     CHECK(drivers_activation_count() == 2);

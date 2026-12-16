@@ -26,8 +26,8 @@ static struct {
     bool started;
     unsigned summary;
 } read_trace;
-static void read_trace_drain(void *unused);
 #ifndef FS_HOST
+static void read_trace_drain(void *unused);
 static struct kwork_latch read_trace_work=KWORK_LATCH(read_trace_drain,0);
 static struct ktimer read_trace_timer;
 static const uint32_t read_trace_generation=1;
@@ -45,12 +45,14 @@ static inline void read_trace_expire(void *unused,uint32_t generation,unsigned k
     __atomic_store_n(&read_trace.summary,0,__ATOMIC_RELAXED);
     read_trace_raise();
 }
+#if !defined(FS_HOST) || defined(READ_TRACE_HOST_DRAIN)
 static void read_trace_cooldown(void) {
 #ifndef FS_HOST
     ktimer_arm(&read_trace_timer,g_ticks+1000,0,&read_trace_timer,
         &read_trace_generation,read_trace_expire);
 #endif
 }
+#endif
 static void read_trace_lost(void) {
     __atomic_fetch_add(&read_trace.dropped,1,__ATOMIC_RELAXED);
     __atomic_fetch_add(&read_trace.total_dropped,1,__ATOMIC_RELAXED);
@@ -72,6 +74,9 @@ static void read_trace_emit(uint32_t tick,const char *fmt,...) {
     else {read_trace.count++;read_trace.used++;}
     read_trace_drop(flags);read_trace_raise();
 }
+/* Host producers have no kwork dispatcher. Compile the consumer only when a
+ * fixture supplies an explicit drain seam; kernel producers always have it. */
+#if !defined(FS_HOST) || defined(READ_TRACE_HOST_DRAIN)
 static void read_trace_drain(void *unused) {
     (void)unused;char line[READ_TRACE_BYTES];uint32_t flags,dropped=0,total=0,window;bool have=false,again=false;
     if(!read_trace_take(&flags)){read_trace_raise();return;}
@@ -97,6 +102,8 @@ static void read_trace_drain(void *unused) {
     if(dropped)READ_TRACE_SUMMARY(dropped,total,window);
     if(again)read_trace_raise();
 }
+#endif
+#undef READ_TRACE_HOST_DRAIN
 #undef read_trace_format
 #undef READ_TRACE_LOG
 #undef READ_TRACE_SUMMARY

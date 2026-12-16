@@ -53,6 +53,10 @@ nice -n 19 clang "${cflags[@]}" "${objs[@]}" "$out/obj/cis_firmware.o" "$out/obj
 nice -n 19 clang "${cflags[@]}" "${objs[@]}" "${dobjs[@]}" "$out/obj/cis_firmware.o" "$out/obj/probe.o" "$out/obj/sim.o" \
     "$out/obj/drivers_test.o" -o "$out/drivers_test"
 cd "$root"
+if [[ ${1:-} != --native-model && ( ${CIUKI_SKIP_H1:-0} == 1 || ${CIUKI_SKIP_I386:-0} == 1 ) ]]; then
+    printf 'SKIP sandbox H1/i386: %q and %q; supplemental native model follows\n' "$out/pcmcia_test" "$out/drivers_test"
+    exec nice -n 19 bash "$root/tests/host/pcmcia/run.sh" --native-model
+fi
 status=0
 timeout 300 nice -n 19 "$out/pcmcia_test" >"$out/pcmcia_test.log" 2>&1 || status=$?
 tail -c 20000 "$out/pcmcia_test.log"

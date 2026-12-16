@@ -145,7 +145,8 @@ int reg_remote_commit(struct reg_remote *r,struct rt *tree,uint64_t generation)
 }
 int reg_remote_win32(struct reg_remote *r,const void *input,size_t n,void *output,size_t cap,size_t *used)
 {
-    if(!input||!output||!used||n>72000)return reg_fail(EINVAL);*used=0;
+    if(!input||!output||!used||n>72000)return reg_fail(EINVAL);
+    *used=0;
     uint8_t *body=malloc(RB_BODY_MAX);if(!body)return -1;uint8_t reply[32];size_t bytes=0;int error=0;
     if(n<=RB_BODY_MAX){
         if(reg_registry_rpc(r,RB_WIN32,input,n,body,RB_BODY_MAX,&bytes)){error=errno;goto done;}
@@ -160,7 +161,8 @@ int reg_remote_win32(struct reg_remote *r,const void *input,size_t n,void *outpu
         if(reg_registry_rpc(r,RB_WIN32_BEGIN,body,32,reply,32,&bytes))error=errno;
         for(size_t at=0;!error&&at<n;){size_t take=n-at;if(take>RB_PAGE)take=RB_PAGE;
             memset(body,0,32);wr32(body,1);wr32(body+8,(uint32_t)at);wr32(body+12,(uint32_t)n);memcpy(body+32,(const uint8_t *)input+at,take);
-            if(reg_registry_rpc(r,RB_WIN32_PART,body,32+take,reply,32,&bytes))error=errno;at+=take;
+            if(reg_registry_rpc(r,RB_WIN32_PART,body,32+take,reply,32,&bytes))error=errno;
+            at+=take;
         }
         if(!error){memset(body,0,32);wr32(body,1);wr32(body+12,(uint32_t)n);
             if(reg_registry_rpc(r,RB_WIN32_COMMIT,body,32,reply,32,&bytes))error=errno;
@@ -173,7 +175,8 @@ int reg_remote_win32(struct reg_remote *r,const void *input,size_t n,void *outpu
         memset(reply,0,32);wr32(reply,1);wr32(reply+8,at);wr32(reply+12,total);
         if(reg_registry_rpc(r,RB_WIN32_READ,reply,32,body,RB_BODY_MAX,&bytes))error=errno;
         else if(bytes!=32+take||rd32(body)!=1||rd32(body+4)||rd32(body+8)!=at||rd32(body+12)!=total||rd64(body+16)||rd64(body+24))error=EINVAL;
-        if(!error)memcpy((uint8_t *)output+at,body+32,take);at+=take;
+        if(!error)memcpy((uint8_t *)output+at,body+32,take);
+        at+=take;
     }
     if(!error)*used=total;
 done:

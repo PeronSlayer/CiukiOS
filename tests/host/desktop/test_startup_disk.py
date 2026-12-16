@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -28,7 +29,8 @@ class StartupDiskTests(unittest.TestCase):
         parent=ROOT/'build/host';parent.mkdir(exist_ok=True,parents=True)
         with tempfile.TemporaryDirectory(prefix='form-policy-',dir=parent) as directory:
             work=Path(directory);tree=work/'netsurf/content/handlers/html';tree.mkdir(parents=True)
-            source=ROOT/'build/external/netsurf-all-3.11/netsurf/content/handlers/html/form.c'
+            recipe=runpy.run_path(str(ROOT/'sdk/netsurf/build.py'))
+            source=recipe['sources']()['archive']/'netsurf/content/handlers/html/form.c'
             (tree/'form.c').write_bytes(source.read_bytes())
             subprocess.run(['patch','--batch','--fuzz=0','-p1','-i',str(ROOT/'sdk/netsurf/patches/0026-fx-bc-form-policy.patch')],cwd=work,check=True)
             patched=(tree/'form.c').read_text()
