@@ -11,6 +11,49 @@ BASE='4e11aaef3'
 
 
 class Hlmenu9Tests(unittest.TestCase):
+    def test_round6_native_accounting(self):
+        # Replay the presenter's native trap through the production accounting,
+        # proc_syscall and word queue. There is no host futex wait in this test.
+        cases = {'wait-classification': 'slow_records==0',
+                 'background-wait': '!proc_thread_for(g_current)->background',
+                 'background-latency': '!proc_thread_for(g_current)->background',
+                 'background-summary': '!proc_thread_for(g_current)->background'}
+        for revision in ('03d1ecea9', 'round6'):
+            directory = OUT / revision / 'native-accounting'
+            directory.mkdir(parents=True, exist_ok=True)
+            name = 'src/kernel/proc/win32/syscall.c'
+            source = (subprocess.check_output(['git', 'show', revision+':'+name], text=True)
+                      if revision != 'round6' else (ROOT/name).read_text())
+            begin = source.index('static void w32_latency_begin(')
+            end = source.index('int32_t w32_syscall(', begin)
+            (directory/'syscall_latency_policy.inc').write_text(
+                '#include "'+str(ROOT/'src/kernel/core/lease_perf.h')+'"\n'+source[begin:end])
+            (directory/'native_latency_hooks.inc').write_text(
+                source[source.index('/* Native calls issued by the Win32 personality'):])
+            native = (ROOT/'src/kernel/core/syscall.c').read_text()
+            (directory/'native_latency_dispatch.inc').write_text(
+                native[native.index("/* USER's desktop transport"):])
+            binary = directory/'native-accounting'
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                '-I'+str(ROOT/'src/kernel/include'), '-I'+str(directory),
+                str(ROOT/'tests/host/proc/hlmenu9_native_test.c'),
+                str(ROOT/'tests/host/proc/signal_legacy.c'),
+                str(ROOT/'tests/host/proc/desktop_legacy.c'), '-o', str(binary)], check=True)
+            for case in (*cases, 'foreground'):
+                with self.subTest(revision=revision, case=case):
+                    result = subprocess.run([binary, case], capture_output=True, text=True,
+                                            timeout=30, preexec_fn=no_core)
+                    output = result.stdout+result.stderr
+                    (directory/(case+'.log')).write_text(output)
+                    print(output, end='', flush=True)
+                    if revision != 'round6' and case in cases:
+                        self.assertNotEqual(result.returncode, 0, output)
+                        self.assertIn(cases[case], output)
+                    else:
+                        self.assertEqual(result.returncode, 0, output)
+                        self.assertIn('PASS fx-hlmenu9 round6 '+case, output)
+
     def test_round5_review(self):
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
         cases={'r5-diagnostics':'__atomic_load_n(&hm9_r5_published,__ATOMIC_ACQUIRE)',
@@ -255,7 +298,7 @@ class Hlmenu9Tests(unittest.TestCase):
         from scripts.win32 import gdi32
         OUT.mkdir(parents=True,exist_ok=True)
         for name in ('proc/uaddr','proc/process','proc/thread','proc/win32/system',
-                     'proc/win32/diagnostics','proc/win32/records','core/task'):
+                     'proc/win32/diagnostics','proc/win32/records','proc/win32/syscall','core/task'):
             subprocess.run(['clang',*build_kernel.CFLAGS,'-I'+str(ROOT/'src/kernel/include'),
                 '-c',str(ROOT/('src/kernel/'+name+'.c')),'-o',str(OUT/(Path(name).name+'.o'))],check=True)
         for name in ('paint','windows','unicode','runtime','presentation','paint_metrics','display','upper',

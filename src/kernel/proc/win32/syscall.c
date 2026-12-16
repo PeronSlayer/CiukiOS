@@ -184,7 +184,11 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
     extern void w32_paint_blocked(struct proc_thread *,uint32_t,uint32_t,uint64_t) __attribute__((weak));
     if (w32_paint_blocked) w32_paint_blocked(thread,operation,action,task->blocked_ticks-blocked);
     if (lease_perf_syscall) lease_perf_syscall(thread->process->pid,elapsed,operation,action);
-    if (end-task->w32_slow_window>=2000) {
+    /* A background service (notably USER's deadline presenter) must never
+     * enter serial admission. Keep its suppression count/max for inspection,
+     * including records accumulated before registration, without draining a
+     * rollover summary on that thread. Paint/activity accounting stays live. */
+    if (!thread->background && end-task->w32_slow_window>=2000) {
         if (task->w32_slow_suppressed)
             klog("[win32] syscall-suppressed pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu count=%u max_ms=%u",
                 thread->process->pid,thread->tid,task->id,task->w32_slow_window,end,
@@ -192,12 +196,15 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
         task->w32_slow_window=end; task->w32_slow_count=task->w32_slow_suppressed=task->w32_slow_max=0;
     }
     if (w32_latency_slow(task,elapsed,task->blocked_ticks-blocked)) {
-        if (task->w32_slow_count++<8)
+        if (!thread->background && task->w32_slow_count++<8)
             klog("[win32] syscall-slow pid=%u tid=%u task=%u name=%s op=%u action=%u start_ms=%llu end_ms=%llu ms=%llu wait=%s blocked_ms=%llu peer=%u",
                 thread->process->pid,thread->tid,task->id,w32_call_name(operation,action),operation,action,
                 start,end,elapsed,w32_wait_name(task->w32_wait_kind,task->blocked_ticks-blocked,operation),task->blocked_ticks-blocked,
                 task->w32_call_peer);
-        else { task->w32_slow_suppressed++; if (elapsed>task->w32_slow_max) task->w32_slow_max=elapsed>UINT32_MAX?UINT32_MAX:(uint32_t)elapsed; }
+        else {
+            if (task->w32_slow_suppressed!=UINT32_MAX) task->w32_slow_suppressed++;
+            if (elapsed>task->w32_slow_max) task->w32_slow_max=elapsed>UINT32_MAX?UINT32_MAX:(uint32_t)elapsed;
+        }
     }
     /* fx-acc10: name the longest call of the activity window, so a window
      * that is all blocked time says what the thread waited in. IRQ0 copies
@@ -350,6 +357,14 @@ void w32_native_call_begin(const struct trap_frame *tf,uint64_t *start,uint64_t 
         if ((int32_t)tf->edx < -1) break;
         g_current->w32_deliberate_wait=true;
         g_current->w32_wait_timeout=tf->edx;
+        break;
+    case CIUKI_SYS_WAIT_WORD:
+        /* edx is an optional absolute timespec address, not milliseconds.
+         * proc_wait_word validates/enforces that deadline. Exclude measured
+         * blocking here without a second user copy; runnable time above
+         * the normal 250 ms budget still qualifies as a slow syscall. */
+        g_current->w32_deliberate_wait=true;
+        g_current->w32_wait_timeout=W32_INFINITE;
         break;
     }
 }

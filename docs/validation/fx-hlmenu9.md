@@ -1,5 +1,50 @@
 # fx-hlmenu9: synchronous painting and first-show publication
 
+## Round 6 review decisions
+
+Research rechecked after `date --iso-8601=seconds` returned
+`2026-12-16T06:36:52+01:00`. The review of `03d1ecea9` identifies a
+remaining synchronous output path in kernel syscall latency accounting:
+`WAIT_WORD` is not a declared wait, and both `syscall-slow` and
+`syscall-suppressed` can enter serial admission on a background thread.
+USER's own non-emitting drain therefore does not suffice.
+
+Microsoft [synchronous/asynchronous drawing](https://learn.microsoft.com/en-us/windows/win32/gdi/synchronous-and-asynchronous-drawing)
+and Wine 10.0 [surface flushing](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/dce.c)
+remain the drawing references. Microsoft [scheduling priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities)
+also explains why dependencies must block rather than monopolize execution.
+The CiukiOS presenter must not add a diagnostic dependency to publication.
+For every background thread, retain slow-call suppression counts and maxima
+without synchronous output or window-rollover summaries. Saturate counts
+instead of wrapping. Foreground rate limits, summaries, paint charges and
+activity attribution remain active. This is diagnostic policy, not a claim
+about a private Windows logging implementation.
+
+Classify native `CIUKI_SYS_WAIT_WORD` as deliberate. Its timeout argument is
+an optional absolute userspace timespec, not a relative millisecond value.
+The production wait queue already validates and enforces that deadline;
+latency accounting must neither reinterpret the pointer as a timeout nor
+copy it a second time. Exclude only measured blocked time, continuing to
+diagnose more than 250 ms spent outside the wait. Replay the production
+native dispatcher and accounting around `proc_syscall`/`proc_wait_word`,
+including actual queue enrollment and wake/timeout, with controlled host
+scheduling rather than a Linux futex replacement.
+
+Rechecked compatibility boundaries: Microsoft [WM_ERASEBKGND](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-erasebkgnd),
+[window styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-styles),
+[ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow),
+[RedrawWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-redrawwindow),
+[SetCooperativeLevel](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setcooperativelevel),
+[Wine DirectDraw](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ddraw/ddraw.c)
+and [ReactOS positioning](https://raw.githubusercontent.com/reactos/reactos/master/win32ss/user/ntuser/winpos.c)
+do not justify changing erase, clipping, callbacks or display transitions.
+Read-only Resource Kit `wrkc28_8.htm` lines 25–45, archived Microsoft
+[Q125867](https://helparchive.huntertur.net/document/39021) and
+[Win98/ME DDK Q282028](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/282028)
+retain the Win9x mutex/thunk distinction. The DDK reference is an archived
+Microsoft article; the full DDK manual is not claimed read. A word wait by
+itself does not identify Win16Mutex. No ABI extension or new panic is needed.
+
 ## Round 5 review decisions
 
 Research rechecked after `date` returned `Wed Dec 16 04:07:17 CET 2026`:
