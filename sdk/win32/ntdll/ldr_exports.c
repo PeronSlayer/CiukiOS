@@ -152,6 +152,8 @@ NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordi
         return locked;
     struct w32_module *m = handle(base);
     if (!m || !address) {
+        w32_proc_trace(m ? m->name : 0, 0, ordinal, base, 0, STATUS_INVALID_PARAMETER,
+                       (ULONG)(uintptr_t)__builtin_return_address(0), 2);
         RtlLeaveCriticalSection(&loader->lock);
         return STATUS_INVALID_PARAMETER;
     }
@@ -159,6 +161,8 @@ NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordi
     const char *symbol = 0;
     if (name) {
         if (name->Length >= sizeof(text) || (!name->Buffer && name->Length)) {
+            w32_proc_trace(m->name, 0, ordinal, base, 0, STATUS_INVALID_PARAMETER,
+                           (ULONG)(uintptr_t)__builtin_return_address(0), 2);
             RtlLeaveCriticalSection(&loader->lock);
             return STATUS_INVALID_PARAMETER;
         }
@@ -168,6 +172,8 @@ NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordi
     }
     *address = w32_ldr_proc(loader, m, symbol, ordinal, 0xffffffffu);
     NTSTATUS status = *address ? 0 : result();
+    w32_proc_trace(m->name, symbol, ordinal, base, *address, status,
+                   (ULONG)(uintptr_t)__builtin_return_address(0), 0);
     char number[12];
     if (!symbol) {
         unsigned at = 0, value = ordinal;
@@ -190,6 +196,7 @@ NTSTATUS W32API LdrDisableThreadCalloutsForDll(void *base) {
     if (m->tls_index != 0xffffffffu)
         return STATUS_INVALID_PARAMETER;
     m->disable_threads = 1;
+    m->entry.Flags |= 0x40000; /* LDRP_DONT_CALL_FOR_THREADS */
     return 0;
 }
 /* LDR_ADDREF_DLL_PIN (1) keeps the module loaded for the life of the process
@@ -204,7 +211,8 @@ NTSTATUS W32API LdrAddRefDll(ULONG flags, void *base) {
             m->references = 0x7fffffffu;
         else if (m->references < 0x7fffffffu)
             m->references++;
-        m->entry.LoadCount = (flags & 1) || m->references > 65535 ? 65535 : m->references;
+        if (m->entry.LoadCount != 0xffff)
+            m->entry.LoadCount = (flags & 1) || m->references > 65535 ? 65535 : m->references;
     }
     RtlLeaveCriticalSection(&loader->lock);
     return m ? 0 : STATUS_DLL_NOT_FOUND;

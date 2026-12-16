@@ -27,6 +27,7 @@ extern void ndis_user_timer(void) __attribute__((weak));
 extern char copy_user_fault_start[], copy_user_fault_end[], copy_user_fixup[];
 
 extern bool w32_fault(struct trap_frame *, uint32_t) __attribute__((weak));
+extern bool w32_loader_read_trap(struct proc_thread *, struct trap_frame *, uint32_t) __attribute__((weak));
 /* f5-19b P1 (proc/win32/win16.c): a ring-3 trap of a thread running 16-bit
  * code inside RUN, or an LDT CS outside RUN; and the frame re-check before
  * every return to a 16-bit frame (a stale selector ends RUN, never a kernel
@@ -166,6 +167,13 @@ void trap_dispatch(struct trap_frame *tf)
         return;
     }
     bool from_user = (tf->cs & 3) == 3;
+    /* Restore transient user permissions before an IRQ, syscall, scheduler
+     * or pager can inspect this address space. A sampled #PF just retries. */
+    if (from_user && g_current && g_current->w32_loader_reads && w32_loader_read_trap &&
+        w32_loader_read_trap(proc_thread_for(g_current), tf, tf->vector == 14 ? read_cr2() : 0)) {
+        user_return(tf);
+        return;
+    }
     if (from_user && ndis_user_trap && ndis_user_trap(tf)) {
         cpu_user_return();
         return;

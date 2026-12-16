@@ -9,10 +9,9 @@
  * restarting a program shortly after closing it runs much of it from the
  * cache) and shares system DLLs among processes (ch. 28 "Memory Paging",
  * wrkc28_4.htm). Its cache shrinks when the system needs memory (ch. 26
- * "Optimizing Paging", wrkc26_4.htm). Wine relocates a non-preferred image
- * on the mapping side and records the new ImageBase in the mapped headers,
- * so its ntdll sees no delta (Wine 10.0 dlls/ntdll/unix/virtual.c
- * map_image_into_view, dlls/ntdll/loader.c perform_relocations).
+ * "Optimizing Paging", wrkc26_4.htm). The XP loader keeps the preferred
+ * ImageBase in the headers. Report a relocated variant to ntdll separately
+ * so it validates absolute addresses without applying the delta twice.
  *
  * Key: the file's content version (files.h struct file_image_key: volume
  * attachment and media generation, f3-51c write generation of its location,
@@ -951,7 +950,7 @@ int w32_image_cache_source_attributes(struct process *p, struct ciuki_w32_compat
 /* A relocated view for e: an existing variant whose base is free here, or
  * a new one relocated once for the base this process gets. */
 static int map_relocated(struct process *p, struct image_entry *e, const struct w32_image *im, uint32_t *address,
-                         const char **failure)
+                         bool *relocated, const char **failure)
 {
     uint32_t refusals = w32_commit_refusals;
     for (unsigned i = 0; i < W32_IMAGE_CACHE_VARIANTS; i++) {
@@ -960,6 +959,7 @@ static int map_relocated(struct process *p, struct image_entry *e, const struct 
         if (v->section && !w32_image_view_map(p, v->section, im, false, &base)) {
             v->used = ++image_cache_clock;
             *address = base;
+            *relocated = true;
             return 0;
         }
         /* fx-commitwait: the view's credits were refused after the pagefile
@@ -994,6 +994,7 @@ static int map_relocated(struct process *p, struct image_entry *e, const struct 
         w32_image_view_unmap(p, base);
     }
     else {
+        *relocated = true;
         /* A free variant slot, else the least recently used idle one;
          * with every variant mapped somewhere this one is not kept. */
         struct image_variant *slot = 0;
@@ -1024,8 +1025,9 @@ static int map_relocated(struct process *p, struct image_entry *e, const struct 
 /* W32_LDR_IMAGE|W32_LDR_CACHED: w32_loader_image's placement rules over
  * the cached sections (sections.c). */
 int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, uint32_t *address, uint32_t flags,
-                          const char **failure)
+                          bool *relocated, const char **failure)
 {
+    *relocated = false;
     const char *step = "image";
     uint32_t refusals = w32_commit_refusals;
     /* fx-commitwait round 2 (review F4): the early refusals are named too, so
@@ -1068,7 +1070,7 @@ int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, ui
         bool refused = err && w32_commit_refused_since(refusals);
         if (err && !refused && !datafile && !(flags & W32_LDR_EXACT) && !builtin && im->directories[11] &&
             !(im->flags & 1))
-            err = map_relocated(p, e, im, &base, &step);
+            err = map_relocated(p, e, im, &base, relocated, &step);
         fresh = !err;
         if (!err)
             preferred = base;

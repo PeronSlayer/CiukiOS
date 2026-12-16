@@ -102,8 +102,19 @@ class KernelLoaderTests(unittest.TestCase):
 
     def test_module_headers_through_kernel_mapping(self):
         import struct
-        raw=bytearray(fixtures.synthetic({'id':'provider','features':['dll','exports','reloc']}))
-        struct.pack_into('<I',raw,fixtures.O+28,0x10000000)
+        raw=bytearray(fixtures.synthetic({'id':'provider','features':['dll','exports','reloc','tls']}))
+        preferred=0x10000000
+        struct.pack_into('<I',raw,fixtures.O+28,preferred)
+        struct.pack_into('<I',raw,0x201,preferred+0x2000)
+        # Absolute TLS addresses must validate before and after the SDK's
+        # relocation pass, including when the cache already applied fixups.
+        data=0x400
+        offsets=(0x600,0x604,0x608,0x60c,0x640)
+        for offset in offsets:
+            address,=struct.unpack_from('<I',raw,data+offset)
+            struct.pack_into('<I',raw,data+offset,preferred+address-0x400000)
+        struct.pack_into('<II6H',raw,data+0x700+12,0x2000,20,*(0x3000+o for o in offsets),0)
+        struct.pack_into('<I',raw,fixtures.O+96+5*8+4,12+20)
         with tempfile.TemporaryDirectory(dir=self.out) as temp:
             Path(temp,'provider.dll').write_bytes(raw)
             for cached in ('0','1'):
@@ -114,6 +125,9 @@ class KernelLoaderTests(unittest.TestCase):
                 (self.out/('module-headers-'+cached+'.log')).write_text(result.stdout+result.stderr)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                 self.assertIn('PASS kernel mapped headers:',result.stdout)
+                self.assertEqual(result.stdout.count('KERNEL_HEADER relocated=1 '),2)
+                if cached=='1':
+                    self.assertIn('relocations=1 variants=1 ',result.stdout)
                 self.assertIn('KERNEL_MODEL teardown PASS',result.stdout)
                 self.assertEqual('IMAGE_CACHE hits=' in result.stdout,cached=='1')
 

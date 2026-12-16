@@ -128,8 +128,49 @@ static SIZE_T shim_size(uint32_t size) {
     uint32_t pad = w32_shims.heap_pad;
     return size > 0xffffffffu - pad ? ~(SIZE_T)0 : (SIZE_T)size + pad;
 }
+/* The caller holds Wine's recursive process heap lock from before the list
+ * mutation through publication or rollback. The first heap is created at
+ * single-threaded startup, before there is a lock or a vector to grow.
+ * The host adapters can supply a standalone PEB without a trailing page. */
+static void *initial_heaps[(4096 - 0x210) / 4];
+static void **heap_vector;
+static ULONG heap_capacity, heap_count;
+static int publish_heaps_locked(void) {
+    struct w32_teb *teb = NtCurrentTeb();
+    struct w32_peb *peb = teb ? teb->ProcessEnvironmentBlock : 0;
+    if (!peb || !process_heap) return 1;
+    if (!heap_vector) {
+        heap_capacity = ARRAY_SIZE(initial_heaps);
+        heap_vector = peb->ProcessHeaps == (void **)(peb + 1) &&
+                      peb->MaximumNumberOfHeaps == heap_capacity ? peb->ProcessHeaps : initial_heaps;
+    }
+    ULONG count = wine_RtlGetProcessHeaps(heap_capacity, heap_vector);
+    if (count > heap_capacity) {
+        ULONG capacity = heap_capacity;
+        while (capacity < count) capacity *= 2;
+        void **larger = wine_RtlAllocateHeap(process_heap, 0, capacity * sizeof(void *));
+        /* Wine leaves an undersized destination untouched. A failed
+         * growth can therefore roll back without republishing it. */
+        if (!larger) return 0;
+        wine_RtlGetProcessHeaps(capacity, larger);
+        void **old = heap_capacity > ARRAY_SIZE(initial_heaps) ? heap_vector : 0;
+        heap_vector = larger;
+        heap_capacity = capacity;
+        peb->ProcessHeaps = larger;
+        if (old) wine_RtlFreeHeap(process_heap, 0, old);
+    }
+    for (ULONG i = count; i < heap_count; i++) heap_vector[i] = 0;
+    heap_count = count;
+    peb->ProcessHeap = process_heap;
+    peb->ProcessHeaps = heap_vector;
+    peb->MaximumNumberOfHeaps = heap_capacity;
+    peb->NumberOfHeaps = count;
+    return 1;
+}
 void *W32API RtlCreateHeap(ULONG flags, void *base, uint32_t reserve, uint32_t commit, void *lock,
                            void *params) {
+    RTL_CRITICAL_SECTION *cs = process_heap ? (void *)&process_heap->cs : 0;
+    if (cs && RtlEnterCriticalSection(cs)) return 0;
     struct heap *heap = wine_RtlCreateHeap(flags, base, reserve, commit, lock, params);
     /* The allocator uses Wine's modern prefix. XP programs inspect Flags
      * at 0x0C and ForceFlags at 0x10; these otherwise-unused words mirror
@@ -137,10 +178,23 @@ void *W32API RtlCreateHeap(ULONG flags, void *base, uint32_t reserve, uint32_t c
     if (heap) {
         heap->auto_flags = heap->flags;
         heap->unknown2[0] = heap->force_flags;
+        if (!publish_heaps_locked()) {
+            wine_RtlDestroyHeap(heap);
+            heap = 0;
+        }
     }
+    if (cs) RtlLeaveCriticalSection(cs);
     return heap;
 }
-void *W32API RtlDestroyHeap(void *heap) { return wine_RtlDestroyHeap(heap); }
+void *W32API RtlDestroyHeap(void *heap) {
+    if (!heap || !process_heap) return heap;
+    RTL_CRITICAL_SECTION *cs = (void *)&process_heap->cs;
+    if (RtlEnterCriticalSection(cs)) return heap;
+    void *result = wine_RtlDestroyHeap(heap);
+    if (!result) publish_heaps_locked(); /* removal cannot require growth */
+    RtlLeaveCriticalSection(cs);
+    return result;
+}
 void *W32API RtlAllocateHeap(void *heap, ULONG flags, uint32_t size) {
     return wine_RtlAllocateHeap(heap, shim_flags(flags) | heap_exceptions(heap), shim_size(size));
 }

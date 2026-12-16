@@ -95,7 +95,7 @@ static void cw_image_cache(void)
                 commit_waits, commit_growths, commit_wait_locked);
     CHECK(!status && base && base != 0x10000000 && !cw_records);
     CHECK(image_cache_stats.relocations == relocations + 1 && p->w32->ldr_relocated == 1);
-    CHECK(mapped32(p, base + 0x1010) == 0x10001000 + (base - 0x10000000) && mapped32(p, base + 0x98 + 28) == base);
+    CHECK(mapped32(p, base + 0x1010) == base + 0x1000 && mapped32(p, base + 0x98 + 28) == 0x10000000);
     CHECK(commit_growths >= 1 && !commit_wait_locked && commit_swap >= CW_IMAGE_PAGES - 64);
     headers_release(p, h.address);
     printf("PASS fx-commitwait image cache: 840-page relocated clone with 64 pages of headroom loads at %#x "

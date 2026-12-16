@@ -67,7 +67,8 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
         if(!err)err=w32_record_validate(record,bytes,self->process->personality==PROC_WIN32);
         bool heap=tf->esi==CIUKI_W32_DIAG_TRACE;
         if(!err&&(a->header.operation!=W32_DIAGNOSTIC || (heap?!w32_heap_observation(a):
-           (a->kind!=1 || strncmp((const char *)a->payload,"module-handle check=",20)))))err=-EINVAL;
+           (a->kind!=1 || (strncmp((const char *)a->payload,"module-handle check=",20) &&
+                          strncmp((const char *)a->payload,"proc-address check=",19))))))err=-EINVAL;
         if(err==-EFAULT)w32_observation_lost(self,heap);
         w32_record_key(record,bytes,copied,!err,operation,action);
         if(!err){a->pid=self->process->pid;a->tid=self->tid;w32_diagnostic_record(self,a);}

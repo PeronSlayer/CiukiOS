@@ -8,6 +8,30 @@ import unittest
 ROOT=Path(__file__).resolve().parents[3]
 
 class ProtectTraceTests(unittest.TestCase):
+    def test_xp_loader_lists(self):
+        import struct
+        from scripts.win32 import fixtures
+        from tests.host.win32.adapter import build
+        out=ROOT/'build/host/win32/xp-loader'
+        out.mkdir(parents=True,exist_ok=True)
+        for name,base in [('main.exe',0x400000),('ntdll.dll',0x70000000),
+                          ('kernel32.dll',0x70100000),('next.dll',0x10000000),
+                          ('client.dll',0x10100000),('provider.dll',0x10200000)]:
+            features=['tls'] if name=='main.exe' else ['dll']
+            if name=='client.dll': features.append('import-name')
+            if name=='provider.dll': features.append('exports')
+            image=bytearray(fixtures.synthetic({'id':name,'features':features}))
+            struct.pack_into('<I',image,fixtures.O+28,base)
+            struct.pack_into('<I',image,0x88,0x12345678)
+            if name=='ntdll.dll': struct.pack_into('<I',image,fixtures.O+16,0)
+            (out/name).write_bytes(image)
+        program=build.build_model(out/'model',ROOT/'tests/host/win32/xp_loader_test.c')
+        for bootstrap in ('0','1'):
+            with self.subTest(preloaded=bootstrap):
+                result=subprocess.run([program,out,bootstrap],capture_output=True,text=True,timeout=60)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS XP loader lists',result.stdout)
+
     def test_module_lookup_and_mapped_headers(self):
         import struct
         from scripts.win32 import fixtures

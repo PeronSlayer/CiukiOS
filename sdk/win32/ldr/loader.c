@@ -95,6 +95,33 @@ static void list_remove(LIST_ENTRY *e) {
         e->Flink = e->Blink = 0;
     }
 }
+static void init_lists(struct w32_peb_ldr *data) {
+    data->Length = sizeof(*data);
+    data->Initialized = 1;
+    list_init(&data->InLoadOrderModuleList);
+    list_init(&data->InMemoryOrderModuleList);
+    list_init(&data->InInitializationOrderModuleList);
+}
+/* A real process first registers the kernel-mapped ntdll, before the
+ * executable's imports are available. Create XP's process-heap list heads
+ * before publishing that first entry. Standalone image inspections have
+ * no process heap and keep the bootstrap heads for their whole lifetime. */
+static int process_lists(struct w32_loader *l) {
+    if (!l->peb || l->loader_heap || l->modules) return 1;
+    if (!l->peb->ProcessHeap)
+        l->peb->ProcessHeap = RtlCreateHeap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0);
+    if (!l->peb->ProcessHeap) return 0;
+    struct w32_peb_ldr *data = RtlAllocateHeap(l->peb->ProcessHeap, HEAP_ZERO_MEMORY, sizeof(*data));
+    if (!data) return 0;
+    init_lists(data);
+    l->loader_heap = l->peb->ProcessHeap;
+    l->peb->Ldr = l->data = data;
+    return 1;
+}
+static void free_module(struct w32_loader *l, struct w32_module *m) {
+    if (l->loader_heap) RtlFreeHeap(l->loader_heap, 0, m);
+    else l->services->free(l->services->opaque, m, sizeof(*m));
+}
 static void wide(UNICODE_STRING *s, WCHAR *buf, const char *name) {
     if (!w32_utf8_path(name,buf,W32_PATH_MAX)) buf[0]=0;
     ULONG n=0;while (buf[n]) n++;
@@ -138,14 +165,16 @@ void w32_ldr_init(struct w32_loader *l, const struct w32_services *s, struct w32
     w32_copy_string(l->current_directory, sizeof(l->current_directory), "C:\\");
     w32_copy_string(l->system_directory, sizeof(l->system_directory), "C:\\WINDOWS\\SYSTEM");
     w32_copy_string(l->windows_directory, sizeof(l->windows_directory), "C:\\WINDOWS");
-    l->lists.Length = sizeof(l->lists);
-    l->lists.Initialized = 1;
-    list_init(&l->lists.InLoadOrderModuleList);
-    list_init(&l->lists.InMemoryOrderModuleList);
-    list_init(&l->lists.InInitializationOrderModuleList);
+    l->data = &l->lists;
+    init_lists(l->data);
+    for (unsigned i = 0; i < 32; i++) list_init(&l->hash[i]);
     if (peb) {
-        peb->Ldr = &l->lists;
+        peb->Ldr = l->data;
         peb->FastPebLock = &l->lock;
+        peb->FastPebLockRoutine = RtlEnterCriticalSection;
+        peb->FastPebUnlockRoutine = RtlLeaveCriticalSection;
+        peb->LoaderLock = &l->lock;
+        peb->NumberOfProcessors = 1;
     }
 }
 struct w32_module *w32_ldr_module(struct w32_loader *l, const char *name) {
@@ -538,7 +567,9 @@ static int prepare_tls(struct w32_loader *l, struct w32_module *m) {
     m->tls_alignment = alignment ? 1u << (alignment - 1) : 4;
     m->tls_index = index;
     l->tls_used[index] = 1;
-    m->entry.TlsIndex = index;
+    /* XP marks TLS-bearing entries with -1. Only AddressOfIndex and the
+     * thread's vector use the zero-based slot, including slot zero. */
+    m->entry.TlsIndex = 0xffff;
     if(!w32_pe_write(&m->pe,w32_u32(d+8)-m->pe.base,4))return 0;
     w32_put32(m->pe.image + w32_u32(d + 8) - m->pe.base, index);
     return 1;
@@ -616,8 +647,17 @@ static int initialize(struct w32_loader *l, struct w32_module *m) {
             m->busy--;
             return 0;
         }
+    if ((m->pe.flags & 0x2000) && !(m->load_flags & W32_LOAD_DATAFILE)) {
+        LIST_ENTRY *head = &l->data->InInitializationOrderModuleList;
+        if (m->builtin && !w32_stricmp(m->name,"ntdll.dll")) head = head->Flink;
+        list_add(head, &m->entry.InInitializationOrderLinks);
+        m->entry.Flags |= 0x4000; /* LDRP_ENTRY_PROCESSED */
+        if (m->pe.entry) m->entry.Flags |= 0x80000; /* LDRP_PROCESS_ATTACH_CALLED */
+    }
     if (!notify(l, m, 1)) {
         notify(l, m, 0);
+        list_remove(&m->entry.InInitializationOrderLinks);
+        m->entry.Flags &= ~(0x4000u | 0x80000u);
         m->state = M_BOUND;
         m->busy--;
         return error(l, 1114, "dllmain-attach-failed", m->name, 0);
@@ -625,9 +665,63 @@ static int initialize(struct w32_loader *l, struct w32_module *m) {
     if (m==l->main) play_notify("loader","tls");
     m->state = M_READY;
     m->initialization_order = ++l->sequence;
-    if (!(m->load_flags & W32_LOAD_DATAFILE))
-        list_add(&l->lists.InInitializationOrderModuleList, &m->entry.InInitializationOrderLinks);
     m->busy--;
+    return 1;
+}
+/* On XP DllBase is the live address. ImageBase remains the preference
+ * from which a reader can compute the relocation delta. */
+static int mapped_header(struct w32_module *m) {
+    struct w32_pe *p = &m->pe;
+    ULONG nt = w32_u32(p->image + 60);
+    if (nt > p->headers || p->headers - nt < 88 ||
+        w32_u32(p->image + nt) != 0x4550 || w32_u16(p->image + nt + 24) != 0x10b ||
+        w32_u32(p->image + nt + 52) != p->preferred ||
+        w32_u32(p->image + nt + 80) != p->size ||
+        w32_u32(p->image + nt + 84) != p->headers ||
+        w32_u32(p->image + nt + 40) != p->entry)
+        return pe_fail(p, "mapped-image-headers");
+    m->entry.TimeDateStamp = w32_u32(p->image + nt + 8);
+    return 1;
+}
+static void insert_module(struct w32_loader *l, struct w32_module *m) {
+    struct w32_ldr_entry *e = &m->entry;
+    LIST_ENTRY *load = &l->data->InLoadOrderModuleList;
+    LIST_ENTRY *memory = &l->data->InMemoryOrderModuleList;
+    if (m->load_flags & W32_LOAD_EXECUTABLE) {
+        /* ntdll is already running. Insert before its links in both lists. */
+        load = load->Flink;
+        memory = memory->Flink;
+        /* Visible to import resolution, TLS and DllMain callbacks. */
+        l->main = m;
+        e->Flags = 0x4000;
+        if (l->peb) {
+            l->peb->ImageBaseAddress = e->DllBase;
+            l->peb->ImageSubsystem = m->pe.subsystem;
+            l->peb->ImageSubsystemMajorVersion = m->pe.subsystem_major;
+            l->peb->ImageSubsystemMinorVersion = m->pe.subsystem_minor;
+        }
+    } else if (m->pe.flags & 0x2000) {
+        e->Flags = 4; /* LDRP_IMAGE_DLL */
+        if (l->process_start && w32_stricmp(m->name, "ntdll.dll")) e->Flags |= 2;
+    }
+    if (m->pe.base != m->pe.preferred) e->Flags |= 0x200000; /* IMAGE_NOT_AT_BASE */
+    e->LoadCount = l->process_start || m->builtin || (m->load_flags & W32_LOAD_EXECUTABLE)
+        ? 0xffff : 1;
+    list_add(load, &e->InLoadOrderLinks);
+    list_add(memory, &e->InMemoryOrderLinks);
+    list_add(&l->hash[e->BaseDllName.Buffer[0] & 31], &e->HashLinks);
+}
+/* A Win32 EXE can use the system DLLs without importing either of them.
+ * Bind the actual store providers ahead of ordinary imports. */
+static int system_dependencies(struct w32_loader *l, struct w32_module *m, ULONG depth) {
+    static const char *const names[] = {"ntdll.dll", "kernel32.dll"};
+    for (unsigned i = 0; i < 2; i++)
+        for (ULONG j = 0; j < l->builtin_count; j++)
+            if (!w32_stricmp(l->builtins[j].name, names[i])) {
+                struct w32_module *d = load_one(l, names[i], 0, depth + 1);
+                if (!d || !dependency(l, m, d)) return 0;
+                break;
+            }
     return 1;
 }
 static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG flags,
@@ -650,7 +744,8 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     const struct w32_builtin *builtin;
     if (!locate(l, name, path, &f, &builtin, !!(flags & W32_LOAD_EXECUTABLE)))
         return 0;
-    struct w32_module *m = l->services->alloc(l->services->opaque, sizeof(*m));
+    struct w32_module *m = l->loader_heap ? RtlAllocateHeap(l->loader_heap, 0, sizeof(*m))
+        : l->services->alloc(l->services->opaque, sizeof(*m));
     if (!m) {
         l->services->close(l->services->opaque, &f);
         error(l, 8, "module-allocation", name, 0);
@@ -658,7 +753,6 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     }
     w32_fill(m, 0, sizeof(*m));
     m->tls_index = 0xffffffffu;
-    m->entry.TlsIndex = 65535;
     m->load_flags = flags;
     w32_copy_string(m->path, sizeof(m->path), path);
     dllname(m->name, name);
@@ -709,9 +803,10 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
                 preferred = 0;
             }
             uint32_t status = 0;
+            int relocated = 0;
             void *image = l->services->image
                 ? l->services->image(l->services->opaque, &f, preferred, exact, (builtin?1:0)|((flags&W32_LOAD_DATAFILE)?2:0),
-                                     &status)
+                                     &status, &relocated)
                 : l->services->map(l->services->opaque, preferred, m->pe.size, exact);
             /* fx-commitwait round 2: a kernel refusal for memory (its
              * commitment, after the pagefile could not grow) is
@@ -723,16 +818,10 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
                 ok = error(l, 193, "relocation-base-collision", name, 0);
             else {
                 m->pe.image = image;
-                /* fx-dllcache: a kernel-mapped image relocated for its base
-                 * says so in its mapped OptionalHeader.ImageBase (as Wine's
-                 * map_image_into_view): its absolute addresses (TLS, then
-                 * relocation) are checked against that base, no delta. The
-                 * headers lie inside the image (w32_pe_parse checks). */
-                if (l->services->image) {
-                    ULONG lfanew = w32_u32(m->pe.image + 60);
-                    if (lfanew <= m->pe.headers && m->pe.headers - lfanew >= 56)
-                        m->pe.base = w32_u32(m->pe.image + lfanew + 52);
-                }
+                /* Validate TLS against the base to which the current
+                 * absolute addresses refer. pe_relocate still checks the
+                 * blocks, but applies no second delta to a cached variant. */
+                if (relocated) m->pe.base = (ULONG)(uintptr_t)image;
                 ok = (l->services->image || w32_pe_copy_image(&m->pe, image)) &&
                      w32_pe_validate(&m->pe);
             }
@@ -742,13 +831,14 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     m->pe.file = 0;
     m->pe.file_size = 0;
     if (ok && !(flags & W32_LOAD_DATAFILE))
-        ok = w32_pe_relocate(&m->pe, (ULONG)(uintptr_t)m->pe.image) && w32_pe_validate(&m->pe);
+        ok = w32_pe_relocate(&m->pe, (ULONG)(uintptr_t)m->pe.image) &&
+             w32_pe_validate(&m->pe) && mapped_header(m);
     if (!ok) {
         if (!l->error.module[0])
             w32_copy_string(l->error.module, sizeof(l->error.module), name);
         if (m->pe.image)
             l->services->unmap(l->services->opaque, m->pe.image, m->pe.size);
-        l->services->free(l->services->opaque, m, sizeof(*m));
+        free_module(l, m);
         return 0;
     }
     m->builtin = builtin != 0;
@@ -768,16 +858,16 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     l->modules = m;
     l->module_count++;
     m->entry.DllBase = m->pe.image;
-    m->entry.EntryPoint = m->pe.image + m->pe.entry;
+    m->entry.EntryPoint = m->pe.entry ? m->pe.image + m->pe.entry : 0;
     m->entry.SizeOfImage = m->pe.size;
     wide(&m->entry.FullDllName, m->wide_path, m->path);
     wide(&m->entry.BaseDllName, m->wide_name, m->name);
     if (!(flags & W32_LOAD_DATAFILE)) {
-        list_add(&l->lists.InLoadOrderModuleList, &m->entry.InLoadOrderLinks);
-        list_add(&l->lists.InMemoryOrderModuleList, &m->entry.InMemoryOrderLinks);
+        insert_module(l, m);
         /* Identify the notifier, not the DLL: valid module names can
          * contain spaces/Unicode or exceed the diagnostic token bound. */
         w32_diag("module-map","ntdll.dll","changed");
+        if ((flags & W32_LOAD_EXECUTABLE) && !system_dependencies(l, m, depth)) return 0;
         if (!bind_imports(l, m, depth)) return 0;
         if (flags & W32_LOAD_EXECUTABLE) play_notify("loader","imports");
         if (!prepare_tls(l,m)) return 0;
@@ -805,6 +895,7 @@ static void destroy_module(struct w32_loader *l, struct w32_module *m) {
     list_remove(&m->entry.InLoadOrderLinks);
     list_remove(&m->entry.InMemoryOrderLinks);
     list_remove(&m->entry.InInitializationOrderLinks);
+    list_remove(&m->entry.HashLinks);
     if (!(m->load_flags & W32_LOAD_DATAFILE)) w32_diag("module-map","ntdll.dll","changed");
     struct w32_module **link = &l->modules;
     while (*link && *link != m)
@@ -813,12 +904,15 @@ static void destroy_module(struct w32_loader *l, struct w32_module *m) {
         *link = m->next;
     if (l->main == m) {
         l->main = 0;
-        if (l->peb)
+        if (l->peb) {
             l->peb->ImageBaseAddress = 0;
+            l->peb->ImageSubsystem = 0;
+            l->peb->ImageSubsystemMajorVersion = l->peb->ImageSubsystemMinorVersion = 0;
+        }
     }
     l->module_count--;
     l->services->unmap(l->services->opaque, m->pe.image, m->pe.size);
-    l->services->free(l->services->opaque, m, sizeof(*m));
+    free_module(l, m);
 }
 static void mark(struct w32_module *m) {
     if (m->mark)
@@ -852,6 +946,8 @@ static void collect(struct w32_loader *l, int shutdown) {
             break;
         latest->state = M_BOUND;
         notify(l, latest, 0);
+        list_remove(&latest->entry.InInitializationOrderLinks);
+        latest->entry.Flags &= ~(0x4000u | 0x80000u);
         mark_roots(l, shutdown);
     }
     struct w32_module *m = l->modules;
@@ -910,6 +1006,10 @@ int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32
     if (RtlEnterCriticalSection(&l->lock))
         return 0;
     clear_error(l);
+    if (l->process_start && !process_lists(l)) {
+        RtlLeaveCriticalSection(&l->lock);
+        return error(l, 8, "loader-memory", name, 0);
+    }
     if (!w32_builtin_validate(l->builtins, l->builtin_count, &l->error)) {
         RtlLeaveCriticalSection(&l->lock);
         return 0;
@@ -950,24 +1050,14 @@ int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32
     struct w32_module *m = load_one(l, name, flags & ~W32_LOAD_ALTERED_SEARCH, 0);
     l->altered_directory=saved_directory;
     if(altered)l->services->free(l->services->opaque,altered,directory_bytes+1);
-    /* The main module is visible to GetModuleHandle(NULL) inside TLS and
-     * DllMain callbacks, before its initialization transaction commits. */
-    if(m && (flags&W32_LOAD_EXECUTABLE)){
-        l->main=m;
-        if(l->peb)l->peb->ImageBaseAddress=m->pe.image;
-    }
     if (m && (flags & W32_LOAD_EXECUTABLE)) w32_diag("startup",m->name,"bound");
     int ok = m && initialize(l, m);
     if (ok && (flags & W32_LOAD_EXECUTABLE)) w32_diag("startup",m->name,"ready");
     if (ok) {
         m->references++;
-        m->entry.LoadCount = m->references > 65535 ? 65535 : m->references;
+        if (m->entry.LoadCount != 0xffff)
+            m->entry.LoadCount = m->references > 65535 ? 65535 : m->references;
         *out = m;
-        if (flags & W32_LOAD_EXECUTABLE) {
-            l->main = m;
-            if (l->peb)
-                l->peb->ImageBaseAddress = m->pe.image;
-        }
         collect(l, 0);
     } else {
         struct w32_error saved = l->error;
@@ -1041,7 +1131,8 @@ int w32_ldr_free(struct w32_loader *l, struct w32_module *m) {
     }
     if (!m->builtin)
         m->references--;
-    m->entry.LoadCount = m->references > 65535 ? 65535 : m->references;
+    if (m->entry.LoadCount != 0xffff)
+        m->entry.LoadCount = m->references > 65535 ? 65535 : m->references;
     collect(l, 0);
     RtlLeaveCriticalSection(&l->lock);
     return 1;
@@ -1151,6 +1242,11 @@ void w32_ldr_shutdown(struct w32_loader *l) {
         if (t->teb == NtCurrentTeb())
             t->teb->ThreadLocalStoragePointer = 0;
         l->services->free(l->services->opaque, t, sizeof(*t));
+    }
+    if (l->loader_heap) {
+        RtlFreeHeap(l->loader_heap, 0, l->data);
+        l->loader_heap = 0;
+        l->peb->Ldr = l->data = &l->lists;
     }
     RtlLeaveCriticalSection(&l->lock);
     if((w32_shim_current()->mask&W32_SHIM_BIT(W32_SH_SECDRV))&&w32_trace_loader_drop)

@@ -559,18 +559,18 @@ static void test_paged_image(void)
     CHECK(moved && moved != 0x10000000 && ed && ed->paged && ed->variant[0].section);
     struct section_data *vd = ed->variant[0].section->u.section;
     CHECK(vd->paged && vd->relocated && vd->backing == ed->backing);
-    CHECK(mapped32(b, moved + 0x1010) == 0x10001000 + (moved - 0x10000000) && mapped32(b, moved + 0x98 + 28) == moved);
-    CHECK((vd->paged_flags[0] & PAGED_DIRTY) && (vd->paged_flags[1] & PAGED_DIRTY) && !(vd->paged_flags[2] & PAGED_DIRTY));
+    CHECK(mapped32(b, moved + 0x1010) == moved + 0x1000 && mapped32(b, moved + 0x98 + 28) == 0x10000000);
+    CHECK(!(vd->paged_flags[0] & PAGED_DIRTY) && (vd->paged_flags[1] & PAGED_DIRTY) && !(vd->paged_flags[2] & PAGED_DIRTY));
     CHECK(big_mapped(b, moved + bd->payload_rva + 5) == big_byte(bd, bd->payload_off + 5));
     model_pressure = true;
     for (unsigned i = 0; i < 4; i++) w32_image_cache_trim();
     model_pressure = false;
-    CHECK(vd->pages[0] && vd->pages[1] && !vd->pages[2]); /* .reloc (clean) went, fixups stayed */
-    CHECK(mapped32(b, moved + 0x1010) == 0x10001000 + (moved - 0x10000000) && mapped32(b, moved + 0x98 + 28) == moved);
+    CHECK(!vd->pages[0] && vd->pages[1] && !vd->pages[2]); /* clean headers and .reloc went */
+    CHECK(mapped32(b, moved + 0x1010) == moved + 0x1000 && mapped32(b, moved + 0x98 + 28) == 0x10000000);
     CHECK(big_mapped(b, moved + bd->payload_rva + 5) == big_byte(bd, bd->payload_off + 5));
     struct ciuki_w32_loader_args unmap = { .action = W32_LDR_UNMAP, .address = moved };
     CHECK(!w32_loader_call(tb, &unmap));
-    puts("PASS fx-peimage relocated paged DLL: fixup and ImageBase pages dirty and kept under pressure, clean pages re-read");
+    puts("PASS fx-peimage relocated paged DLL: fixups kept under pressure, clean preferred ImageBase re-read");
     /* OPEN of a retained paged image path is refused: OPEN copies the file. */
     CHECK(!w32_image_cache_exec_open(parent->cwd, parent->subject, "/bigsigned.exe", &f));
     struct image_entry *es = image_cache_entry_for("/bigsigned.exe");

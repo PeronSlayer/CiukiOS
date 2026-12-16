@@ -1998,8 +1998,6 @@ int w32_image_section_relocate(struct w32_object *o, const struct w32_image *im,
         err = reloc_walk(s, im, 0, false);
     if (!err)
         err = reloc_walk(s, im, base - s->image_base, true);
-    if (!err)
-        err = reloc_put(s, lfanew + 52, 4, base);
     if (!err) {
         s->image_base = base;
         s->relocated = true;

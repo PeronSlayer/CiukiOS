@@ -4,6 +4,7 @@
 #include <w32/kernel32.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "../../../src/probes/win32_dialogs/controller.h"
 #include "../../../src/probes/win32_restart/controller.h"
 #include "../../../src/probes/win32_upper/controller.h"
@@ -549,27 +550,29 @@ static int win16_host(const char *image) {
     host.peb.ProcessHeap=0;
     return 0;
 }
-/* Inspect the actual kernel-backed view, including the image-cache path.
- * Only ImageBase may differ in its copied headers after relocation. */
+/* Inspect the actual kernel-backed view, including reuse of a cached variant. */
 static int module_headers(const char *path){
     struct w32_loader l;w32_ldr_init(&l,&host.services,&host.peb);w32_ldr_bind(&l);
     CHECK(w32_ldr_thread_attach(&l,&host.teb));
     struct w32_file source;CHECK(host.services.open(host.services.opaque,path,&source));
     ULONG nt=w32_u32(source.bytes+60),preferred=w32_u32(source.bytes+nt+52);
-    for(unsigned relocated=0;relocated<2;relocated++){
+    for(unsigned pass=0;pass<3;pass++){
+        unsigned relocated=pass!=0;
         void *hold=relocated?host.services.map(host.services.opaque,preferred,0x10000,1):0;
         CHECK(!relocated||hold);struct w32_module *m;
         CHECK(w32_ldr_load(&l,path,0,&m)); /* H0 adapter models callbacks; no PE execution */
         const uint8_t *image=m->pe.image;
         CHECK(w32_u32(image+60)==nt&&w32_u32(image+nt)==0x4550&&w32_u16(image+nt+24)==0x10b);
         CHECK((m->pe.base!=preferred)==relocated);
-        for(ULONG i=0;i<m->pe.headers;i++)
-            if(i<nt+52||i>=nt+56)CHECK(image[i]==source.bytes[i]);
-        /* Cached images are relocated by the kernel (Wine's mapping-side
-         * convention); the uncached path leaves the preferred header base
-         * and the SDK applies the delta. Both must relocate exactly once. */
-        CHECK(w32_u32(image+nt+52)==(getenv("W32_MODEL_IMAGE_CACHE")?m->pe.base:preferred));
-        CHECK(w32_u32(image+0x1001)==w32_u32(source.bytes+0x201)+m->pe.base-preferred);
+        CHECK(!memcmp(image,source.bytes,m->pe.headers));
+        CHECK(w32_u32(image+nt+52)==preferred && m->pe.preferred==preferred);
+        CHECK(m->pe.base==(ULONG)(uintptr_t)image && !!(m->entry.Flags&0x200000)==relocated);
+        CHECK(m->entry.DllBase==image && m->entry.SizeOfImage==m->pe.size);
+        CHECK(m->entry.TimeDateStamp==w32_u32(image+nt+8));
+        ULONG delta=(ULONG)(uintptr_t)m->entry.DllBase-w32_u32(image+nt+52);
+        CHECK(!!delta==relocated && w32_u32(image+0x1001)==w32_u32(source.bytes+0x201)+delta);
+        CHECK(m->tls_template==0x2680 && w32_u32(image+0x2608)==m->pe.base+0x2690);
+        CHECK(w32_u32(image+0x2640)==m->pe.base+0x1000 && w32_u32(image+0x2690)==m->tls_index);
         CHECK(w32_u32(image+nt+80)==m->pe.size&&w32_u32(image+nt+84)==m->pe.headers);
         printf("KERNEL_HEADER relocated=%u base=%08x lfanew=%08x image_base=%08x image_size=%08x headers=%08x sections=%u\n",
             relocated,m->pe.base,nt,w32_u32(image+nt+52),m->pe.size,m->pe.headers,m->pe.section_count);
@@ -578,7 +581,7 @@ static int module_headers(const char *path){
         if(hold)host.services.unmap(host.services.opaque,hold,0x10000);
     }
     host.services.close(host.services.opaque,&source);w32_ldr_shutdown(&l);
-    puts("PASS kernel mapped headers: readable source fields, cache/SDK ImageBase conventions and GetModuleHandleA");
+    puts("PASS kernel mapped headers: preferred ImageBase, one delta and GetModuleHandleA");
     return 0;
 }
 int main(int argc, char **argv) {

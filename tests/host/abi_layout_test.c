@@ -614,6 +614,122 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #define W32_HOST_MODEL
 #define ABI_LOCAL_HOST_MODEL
 #endif
+/* fx-gtantdll: XP x86 loader records have native pointers. The ABI
+ * runner compiles this section with -m32 even without i386 execution. */
+#include "../../sdk/win32/include/w32/ldr.h"
+_Static_assert(offsetof(struct w32_module, entry) == 0, "LDR heap allocation base");
+_Static_assert(sizeof(((struct w32_loader *)0)->hash) == 32 * sizeof(LIST_ENTRY), "LDR hash heads");
+#if defined(__i386__)
+#define XP_OFFSET(record, field, offset) \
+    _Static_assert(offsetof(struct record, field) == (offset), #record "." #field)
+_Static_assert(offsetof(RTL_CRITICAL_SECTION, OwningThread) == 0x0c, "XP loader lock owner");
+_Static_assert(sizeof(struct w32_ldr_entry) == 0x50, "XP w32_ldr_entry");
+XP_OFFSET(w32_ldr_entry, InLoadOrderLinks, 0x00);
+XP_OFFSET(w32_ldr_entry, InMemoryOrderLinks, 0x08);
+XP_OFFSET(w32_ldr_entry, InInitializationOrderLinks, 0x10);
+XP_OFFSET(w32_ldr_entry, DllBase, 0x18);
+XP_OFFSET(w32_ldr_entry, EntryPoint, 0x1c);
+XP_OFFSET(w32_ldr_entry, SizeOfImage, 0x20);
+XP_OFFSET(w32_ldr_entry, FullDllName, 0x24);
+XP_OFFSET(w32_ldr_entry, BaseDllName, 0x2c);
+XP_OFFSET(w32_ldr_entry, Flags, 0x34);
+XP_OFFSET(w32_ldr_entry, LoadCount, 0x38);
+XP_OFFSET(w32_ldr_entry, TlsIndex, 0x3a);
+XP_OFFSET(w32_ldr_entry, HashLinks, 0x3c);
+XP_OFFSET(w32_ldr_entry, SectionPointer, 0x3c);
+XP_OFFSET(w32_ldr_entry, CheckSum, 0x40);
+XP_OFFSET(w32_ldr_entry, TimeDateStamp, 0x44);
+XP_OFFSET(w32_ldr_entry, LoadedImports, 0x44);
+XP_OFFSET(w32_ldr_entry, EntryPointActivationContext, 0x48);
+XP_OFFSET(w32_ldr_entry, PatchInformation, 0x4c);
+_Static_assert(sizeof(struct w32_peb_ldr) == 0x28, "XP w32_peb_ldr");
+XP_OFFSET(w32_peb_ldr, Length, 0x00);
+XP_OFFSET(w32_peb_ldr, Initialized, 0x04);
+XP_OFFSET(w32_peb_ldr, padding, 0x05);
+XP_OFFSET(w32_peb_ldr, SsHandle, 0x08);
+XP_OFFSET(w32_peb_ldr, InLoadOrderModuleList, 0x0c);
+XP_OFFSET(w32_peb_ldr, InMemoryOrderModuleList, 0x14);
+XP_OFFSET(w32_peb_ldr, InInitializationOrderModuleList, 0x1c);
+XP_OFFSET(w32_peb_ldr, EntryInProgress, 0x24);
+_Static_assert(sizeof(struct w32_peb) == 0x210, "XP w32_peb");
+XP_OFFSET(w32_peb, InheritedAddressSpace, 0x00);
+XP_OFFSET(w32_peb, ReadImageFileExecOptions, 0x01);
+XP_OFFSET(w32_peb, BeingDebugged, 0x02);
+XP_OFFSET(w32_peb, padding, 0x03);
+XP_OFFSET(w32_peb, Mutant, 0x04);
+XP_OFFSET(w32_peb, ImageBaseAddress, 0x08);
+XP_OFFSET(w32_peb, Ldr, 0x0c);
+XP_OFFSET(w32_peb, ProcessParameters, 0x10);
+XP_OFFSET(w32_peb, SubSystemData, 0x14);
+XP_OFFSET(w32_peb, ProcessHeap, 0x18);
+XP_OFFSET(w32_peb, FastPebLock, 0x1c);
+XP_OFFSET(w32_peb, FastPebLockRoutine, 0x20);
+XP_OFFSET(w32_peb, FastPebUnlockRoutine, 0x24);
+XP_OFFSET(w32_peb, EnvironmentUpdateCount, 0x28);
+XP_OFFSET(w32_peb, KernelCallbackTable, 0x2c);
+XP_OFFSET(w32_peb, SystemReserved, 0x30);
+XP_OFFSET(w32_peb, AtlThunkSListPtr32, 0x34);
+XP_OFFSET(w32_peb, FreeList, 0x38);
+XP_OFFSET(w32_peb, TlsExpansionCounter, 0x3c);
+XP_OFFSET(w32_peb, TlsBitmap, 0x40);
+XP_OFFSET(w32_peb, TlsBitmapBits, 0x44);
+XP_OFFSET(w32_peb, ReadOnlySharedMemoryBase, 0x4c);
+XP_OFFSET(w32_peb, ReadOnlySharedMemoryHeap, 0x50);
+XP_OFFSET(w32_peb, ReadOnlyStaticServerData, 0x54);
+XP_OFFSET(w32_peb, AnsiCodePageData, 0x58);
+XP_OFFSET(w32_peb, OemCodePageData, 0x5c);
+XP_OFFSET(w32_peb, UnicodeCaseTableData, 0x60);
+XP_OFFSET(w32_peb, NumberOfProcessors, 0x64);
+XP_OFFSET(w32_peb, NtGlobalFlag, 0x68);
+XP_OFFSET(w32_peb, padding6c, 0x6c);
+XP_OFFSET(w32_peb, CriticalSectionTimeout, 0x70);
+XP_OFFSET(w32_peb, HeapSegmentReserve, 0x78);
+XP_OFFSET(w32_peb, HeapSegmentCommit, 0x7c);
+XP_OFFSET(w32_peb, HeapDeCommitTotalFreeThreshold, 0x80);
+XP_OFFSET(w32_peb, HeapDeCommitFreeBlockThreshold, 0x84);
+XP_OFFSET(w32_peb, NumberOfHeaps, 0x88);
+XP_OFFSET(w32_peb, MaximumNumberOfHeaps, 0x8c);
+XP_OFFSET(w32_peb, ProcessHeaps, 0x90);
+XP_OFFSET(w32_peb, GdiSharedHandleTable, 0x94);
+XP_OFFSET(w32_peb, ProcessStarterHelper, 0x98);
+XP_OFFSET(w32_peb, GdiDCAttributeList, 0x9c);
+XP_OFFSET(w32_peb, LoaderLock, 0xa0);
+XP_OFFSET(w32_peb, OSMajorVersion, 0xa4);
+XP_OFFSET(w32_peb, OSMinorVersion, 0xa8);
+XP_OFFSET(w32_peb, OSBuildNumber, 0xac);
+XP_OFFSET(w32_peb, OSCSDVersion, 0xae);
+XP_OFFSET(w32_peb, OSPlatformId, 0xb0);
+XP_OFFSET(w32_peb, ImageSubsystem, 0xb4);
+XP_OFFSET(w32_peb, ImageSubsystemMajorVersion, 0xb8);
+XP_OFFSET(w32_peb, ImageSubsystemMinorVersion, 0xbc);
+XP_OFFSET(w32_peb, ImageProcessAffinityMask, 0xc0);
+XP_OFFSET(w32_peb, GdiHandleBuffer, 0xc4);
+XP_OFFSET(w32_peb, PostProcessInitRoutine, 0x14c);
+XP_OFFSET(w32_peb, TlsExpansionBitmap, 0x150);
+XP_OFFSET(w32_peb, TlsExpansionBitmapBits, 0x154);
+XP_OFFSET(w32_peb, SessionId, 0x1d4);
+XP_OFFSET(w32_peb, AppCompatFlags, 0x1d8);
+XP_OFFSET(w32_peb, AppCompatFlagsUser, 0x1e0);
+XP_OFFSET(w32_peb, pShimData, 0x1e8);
+XP_OFFSET(w32_peb, AppCompatInfo, 0x1ec);
+XP_OFFSET(w32_peb, CSDVersion, 0x1f0);
+XP_OFFSET(w32_peb, ActivationContextData, 0x1f8);
+XP_OFFSET(w32_peb, ProcessAssemblyStorageMap, 0x1fc);
+XP_OFFSET(w32_peb, SystemDefaultActivationContextData, 0x200);
+XP_OFFSET(w32_peb, SystemAssemblyMap, 0x204);
+XP_OFFSET(w32_peb, MinimumStackCommit, 0x208);
+XP_OFFSET(w32_peb, padding20c, 0x20c);
+XP_OFFSET(w32_teb, Tib.Self, 0x18);
+XP_OFFSET(w32_teb, ClientId.UniqueProcess, 0x20);
+XP_OFFSET(w32_teb, ClientId.UniqueThread, 0x24);
+XP_OFFSET(w32_teb, ThreadLocalStoragePointer, 0x2c);
+XP_OFFSET(w32_teb, ProcessEnvironmentBlock, 0x30);
+XP_OFFSET(w32_teb, LastErrorValue, 0x34);
+XP_OFFSET(w32_teb, TlsSlots, 0xe10);
+XP_OFFSET(w32_teb, HeapVirtualAffinity, 0xfa8);
+XP_OFFSET(w32_teb, CoreTlsGeneration, 0x1000);
+#undef XP_OFFSET
+#endif
 #include "../../sdk/win32/include/w32/gdi32.h"
 _Static_assert(__builtin_types_compatible_p(__typeof__(&w32_gdi_surface_transaction),
     BOOL (W32API *)(BOOL (*)(void *),void *)),"fx-hlmenu6 GDI transaction calling convention");
@@ -4857,6 +4973,7 @@ static const struct expectation expectations[] = {
     {"constant.W32_LDR_BUILTIN", W32_LDR_BUILTIN, 2u},
     {"constant.W32_LDR_DATAFILE", W32_LDR_DATAFILE, 4u},
     {"constant.W32_LDR_CACHED", W32_LDR_CACHED, 8u},
+    {"constant.W32_LDR_RELOCATED", W32_LDR_RELOCATED, 16u},
     {"sizeof.ciuki_w32_loader_args", sizeof(struct ciuki_w32_loader_args), 40u},
     {"alignof.ciuki_w32_loader_args", _Alignof(struct ciuki_w32_loader_args), 4u},
     {"offsetof.ciuki_w32_loader_args.header", __builtin_offsetof(struct ciuki_w32_loader_args, header), 0u},

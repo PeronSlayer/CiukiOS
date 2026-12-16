@@ -98,7 +98,7 @@ int w32_image_section_clone(struct w32_object *source, struct w32_object **out);
 extern uint32_t w32_commit_refusals;
 bool w32_commit_refused_since(uint32_t before);
 /* Apply the image's base relocations for base to a section no view other
- * than the caller's fresh one maps, and set its OptionalHeader.ImageBase:
+ * than the caller's fresh one maps. Keep the preferred OptionalHeader.ImageBase.
  * -ENOEXEC (nothing written) for relocation data the user loader would
  * refuse (sdk/pe/pe.c relocations), which then reports it as before. */
 int w32_image_section_relocate(struct w32_object *o, const struct w32_image *im, uint32_t base);
