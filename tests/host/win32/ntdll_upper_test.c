@@ -39,7 +39,7 @@ const struct w32_services *w32_get_services(void) { return 0; }
 W32_NORETURN void w32_terminate(uint32_t status){(void)status;abort();}
 void W32API RtlRaiseException(struct w32_exception *r){(void)r;abort();}
 void *w32_copy(void *d,const void *s,uint32_t n){
-    if(d==(void *)0x10000){
+    if(d==(void *)0x10000 || s==(void *)0x10000){
         struct w32_exception r={.ExceptionCode=0xc0000005};struct w32_context c={0};
         struct w32_seh *frame=NtCurrentTeb()->Tib.ExceptionList,*dispatch=0;
         frame->Handler(&r,frame,&c,&dispatch);abort();
@@ -77,10 +77,34 @@ static DWORD injected, closed, vm_flags;
 static DWORD wait_result = 258, wait_error, wait_calls, wait_ms, wait_count, wait_alert, wait_handle;
 static int64_t wait_clock = 0x01dc000012345678ll;
 static DWORD apc_registered;
+static DWORD wait_all, signaled;
 int32_t w32_ciuki_call(void *record, uint32_t n) {
   struct ciuki_w32_header *h = record;
   if (transport_status)
     return transport_status;
+  if (h->operation == W32_COUNTER) {
+    struct ciuki_w32_counter *a = record;
+    CHECK(n == sizeof(*a));
+    a->value_lo = 3; a->value_hi = 7; a->frequency_lo = 1193182;
+    return 0;
+  }
+  if (h->operation == W32_VM_QUERY) {
+    struct ciuki_w32_query *a = record;
+    CHECK(n == sizeof(*a));
+    a->info.base = a->address & ~4095u;
+    a->info.region_size = 4096;
+    a->info.protect = 4;
+    return 0;
+  }
+  if (h->operation == W32_VM_PROTECT || h->operation == W32_VM_FREE) {
+    struct ciuki_w32_vm *a = record;
+    CHECK(n == sizeof(*a));
+    if (h->operation == W32_VM_PROTECT) {
+      CHECK(a->address == 0x600123 && a->bytes == 4096 && a->protect == 2);
+      a->old_protect = 4;
+    } else CHECK(a->flags == W32_MEM_RELEASE && !a->bytes);
+    return 0;
+  }
   if (h->operation == W32_VM_ALLOC) {
     struct ciuki_w32_vm *a = record;
     CHECK(n == sizeof(*a));
@@ -90,6 +114,24 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
   }
   if (h->operation == W32_OBJECT) {
     struct ciuki_w32_object_args *a = record;
+    if (a->type) {
+      static ULONG event;
+      CHECK(n==sizeof(*a) && a->handle==0x40);
+      if (a->type==W32_OBJ_EVENT) {
+        a->result=event;
+        CHECK(a->action==W32_OBJ_SET || a->action==W32_OBJ_RESET || a->action==W32_OBJ_PULSE);
+        event=a->action==W32_OBJ_SET;
+      } else {
+        CHECK(a->action==W32_OBJ_RELEASE);
+        if (a->type==W32_OBJ_MUTEX) a->error=W32_ERROR_NOT_OWNER;
+        else {
+          CHECK(a->type==W32_OBJ_SEMAPHORE && a->value);
+          if (a->value>2) a->error=W32_ERROR_TOO_MANY_POSTS;
+          else a->result=3;
+        }
+      }
+      return 0;
+    }
     CHECK(a->action == W32_OBJ_CLOSE);
     if (a->handle != 0x40)
       a->error = 6;
@@ -126,6 +168,8 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
     struct ciuki_w32_wait_args *a = record;
     CHECK(n == sizeof(*a));
     wait_calls++; wait_ms = a->timeout; wait_count = a->count; wait_alert = a->alertable;
+    wait_all = a->all;
+    if (a->signal) { CHECK(a->signal == 0x80); signaled++; }
     wait_handle = a->count ? *(const DWORD *)(uintptr_t)a->handles : 0;
     wait_clock += (int64_t)a->timeout * 10000;
     a->result = wait_result; a->error = wait_error;
@@ -263,11 +307,30 @@ DECL(NTSTATUS, NtCreateKey, (void **, ULONG, const struct object_attributes *, U
                              const UNICODE_STRING *, ULONG, ULONG *));
 DECL(NTSTATUS, NtDeleteKey, (void *));
 DECL(NTSTATUS, NtClose, (void *));
+DECL(NTSTATUS, NtSetEvent, (void *, LONG *));
+DECL(NTSTATUS, NtResetEvent, (void *, LONG *));
+DECL(NTSTATUS, NtClearEvent, (void *));
+DECL(NTSTATUS, NtPulseEvent, (void *, LONG *));
+DECL(NTSTATUS, NtReleaseSemaphore, (void *, LONG, LONG *));
+DECL(NTSTATUS, NtReleaseMutant, (void *, LONG *));
 DECL(NTSTATUS, NtAllocateVirtualMemory, (void *, void **, ULONG, ULONG *, ULONG, ULONG));
 DECL(NTSTATUS, NtQuerySystemTime, (int64_t *));
+DECL(NTSTATUS, NtQueryPerformanceCounter, (int64_t *, int64_t *));
+DECL(NTSTATUS, NtProtectVirtualMemory, (void *, void **, ULONG *, ULONG, ULONG *));
+DECL(NTSTATUS, NtQueryVirtualMemory, (void *, const void *, ULONG, void *, ULONG, ULONG *));
+DECL(NTSTATUS, NtFreeVirtualMemory, (void *, void **, ULONG *, ULONG));
+DECL(NTSTATUS, NtFlushInstructionCache, (void *, const void *, ULONG));
+DECL(NTSTATUS, NtFlushWriteBuffer, (void));
+DECL(NTSTATUS, NtYieldExecution, (void));
+DECL(NTSTATUS, NtSignalAndWaitForSingleObject, (void *, void *, BOOLEAN, const int64_t *));
+DECL(NTSTATUS, NtWaitForMultipleObjects, (ULONG, const ULONG *, ULONG, BOOLEAN, const int64_t *));
 DECL(NTSTATUS, NtDelayExecution, (BOOLEAN, const int64_t *));
 DECL(NTSTATUS, NtWaitForSingleObject, (void *, BOOLEAN, const int64_t *));
 DECL(BOOLEAN, RtlTimeToSecondsSince1970, (const int64_t *, ULONG *));
+DECL(BOOLEAN, RtlTimeToSecondsSince1980, (const int64_t *, ULONG *));
+DECL(void, RtlSecondsSince1970ToTime, (ULONG, int64_t *));
+DECL(void, RtlSecondsSince1980ToTime, (ULONG, int64_t *));
+DECL(ULONG, RtlUniform, (ULONG *));
 DECL(NTSTATUS, NtQueryInformationFile, (void *, void *, void *, ULONG, ULONG));
 struct bitmap {
   ULONG size;
@@ -279,6 +342,43 @@ DECL(BOOLEAN, RtlAreBitsSet, (const struct bitmap *, ULONG, ULONG));
 DECL(BOOLEAN, RtlAreBitsClear, (const struct bitmap *, ULONG, ULONG));
 DECL(ULONG, RtlRandom, (ULONG *));
 DECL(void *, RtlImageRvaToVa, (const void *, void *, ULONG, const void **));
+DECL(const void *, RtlImageRvaToSection, (const void *, void *, ULONG));
+DECL(void, RtlSetAllBits, (struct bitmap *));
+DECL(void, RtlClearAllBits, (struct bitmap *));
+DECL(void, RtlClearBits, (struct bitmap *, ULONG, ULONG));
+DECL(ULONG, RtlFindSetBits, (struct bitmap *, ULONG, ULONG));
+DECL(ULONG, RtlFindClearBits, (struct bitmap *, ULONG, ULONG));
+DECL(ULONG, RtlFindSetBitsAndClear, (struct bitmap *, ULONG, ULONG));
+DECL(ULONG, RtlFindClearBitsAndSet, (struct bitmap *, ULONG, ULONG));
+DECL(int8_t, RtlFindLeastSignificantBit, (uint64_t));
+DECL(int8_t, RtlFindMostSignificantBit, (uint64_t));
+DECL(NTSTATUS, RtlInitUnicodeStringEx, (UNICODE_STRING *, const WCHAR *));
+DECL(BOOLEAN, RtlCreateUnicodeString, (UNICODE_STRING *, const WCHAR *));
+DECL(void, RtlEraseUnicodeString, (UNICODE_STRING *));
+DECL(NTSTATUS, RtlAppendUnicodeToString, (UNICODE_STRING *, const WCHAR *));
+DECL(NTSTATUS, RtlAppendAsciizToString, (ANSI_STRING *, const char *));
+DECL(void, RtlUpperString, (ANSI_STRING *, const ANSI_STRING *));
+DECL(BOOLEAN, RtlEqualString, (const ANSI_STRING *, const ANSI_STRING *, BOOLEAN));
+DECL(BOOLEAN, RtlPrefixString, (const ANSI_STRING *, const ANSI_STRING *, BOOLEAN));
+DECL(BOOLEAN, RtlPrefixUnicodeString, (const UNICODE_STRING *, const UNICODE_STRING *, BOOLEAN));
+DECL(NTSTATUS, RtlHashUnicodeString, (const UNICODE_STRING *, BOOLEAN, ULONG, ULONG *));
+DECL(ULONG, RtlAnsiStringToUnicodeSize, (const ANSI_STRING *));
+DECL(ULONG, RtlUnicodeStringToAnsiSize, (const UNICODE_STRING *));
+DECL(WCHAR, RtlAnsiCharToUnicodeChar, (const char **));
+DECL(NTSTATUS, RtlMultiByteToUnicodeN, (WCHAR *,ULONG,ULONG *,const char *,ULONG));
+DECL(NTSTATUS, RtlMultiByteToUnicodeSize, (ULONG *,const char *,ULONG));
+DECL(NTSTATUS, RtlUpcaseUnicodeToMultiByteN, (char *,ULONG,ULONG *,const WCHAR *,ULONG));
+DECL(ULONG, RtlNumberOfSetBits, (const struct bitmap *));
+DECL(ULONG, RtlNumberOfClearBits, (const struct bitmap *));
+DECL(ULONG, RtlCompareMemory, (const void *, const void *, ULONG));
+DECL(ULONG, RtlCompareMemoryUlong, (const ULONG *, ULONG, ULONG));
+DECL(void, RtlFillMemoryUlong, (ULONG *, ULONG, ULONG));
+DECL(struct w32_peb *, RtlGetCurrentPeb, (void));
+DECL(ULONG, RtlGetNtGlobalFlags, (void));
+DECL(ULONG, RtlGetLastWin32Error, (void));
+DECL(void, RtlSetLastWin32Error, (ULONG));
+DECL(void, RtlCopyString, (ANSI_STRING *, const ANSI_STRING *));
+DECL(void, RtlCopyUnicodeString, (UNICODE_STRING *, const UNICODE_STRING *));
 DECL(BOOLEAN, RtlCreateUnicodeStringFromAsciiz, (UNICODE_STRING *, const char *));
 DECL(NTSTATUS, RtlUnicodeToMultiByteN, (char *, ULONG, ULONG *, const WCHAR *, ULONG));
 DECL(NTSTATUS, RtlUnicodeToMultiByteSize, (ULONG *, const WCHAR *, ULONG));
@@ -454,6 +554,42 @@ static void native(void) {
   CHECK(!NtQuerySystemTime(&now) && now == 0x01dc000012345678ll);
   CHECK(NtQuerySystemTime(0) == (NTSTATUS)0xc0000005);
   {
+    void *self=(void *)(intptr_t)-1, *region=(void *)0x600123;
+    ULONG len=4096, old=0, written=0;
+    struct ciuki_w32_memory_info info;
+    CHECK(!NtQueryVirtualMemory(self,region,0,&info,sizeof(info),&written));
+    CHECK(info.base==0x600000 && info.protect==4 && written==28);
+    CHECK(NtQueryVirtualMemory(self,region,1,&info,28,0)==(NTSTATUS)0xc0000003);
+    CHECK(NtQueryVirtualMemory(self,region,0,&info,27,0)==(NTSTATUS)0xc0000004);
+    CHECK(NtProtectVirtualMemory(self,&region,&len,2,(void *)0x10000)==(NTSTATUS)0xc0000005);
+    CHECK(!NtProtectVirtualMemory(self,&region,&len,2,&old) && old==4 && len==8192 && region==(void *)0x600000);
+    CHECK(!NtFlushInstructionCache(self,region,len) && !NtFlushWriteBuffer());
+    len=0; CHECK(!NtFreeVirtualMemory(self,&region,&len,W32_MEM_RELEASE));
+    int64_t ticks, freq;
+    CHECK(!NtQueryPerformanceCounter(&ticks,&freq) && ticks==0x700000003ll && freq==1193182);
+    CHECK(!NtQueryPerformanceCounter(&ticks,0) && NtQueryPerformanceCounter(0,&freq)==(NTSTATUS)0xc0000005);
+    CHECK(!NtYieldExecution());
+    LONG previous=42;
+    void *obj=(void *)0x40;
+    CHECK(NtSetEvent(obj,(void *)0x10000)==(NTSTATUS)0xc0000005);
+    CHECK(!NtSetEvent(obj,&previous) && previous==0);
+    CHECK(!NtResetEvent(obj,&previous) && previous==1);
+    CHECK(!NtSetEvent(obj,0) && !NtClearEvent(obj));
+    CHECK(!NtPulseEvent(obj,&previous) && previous==0);
+    CHECK(NtReleaseMutant(obj,&previous)==(NTSTATUS)0xc0000046 && !previous);
+    CHECK(NtReleaseSemaphore(obj,-1,0)==STATUS_INVALID_PARAMETER);
+    CHECK(NtReleaseSemaphore(obj,3,0)==(NTSTATUS)0xc0000047);
+    CHECK(!NtReleaseSemaphore(obj,2,&previous) && previous==3);
+    CHECK(NtDelayExecution(0,(void *)0x10000)==(NTSTATUS)0xc0000005);
+    ULONG handles[]={0x40,0x44}; int64_t end=0;
+    CHECK(NtWaitForMultipleObjects(2,handles,0,0,&end)==258 && wait_count==2 && wait_all);
+    CHECK(NtWaitForMultipleObjects(2,handles,1,0,&end)==258 && !wait_all);
+    CHECK(NtWaitForMultipleObjects(65,handles,1,0,&end)==(NTSTATUS)0xc00000ef);
+    end=wait_clock+20000001;
+    CHECK(NtSignalAndWaitForSingleObject((void *)0x80,(void *)0x40,0,&end)==258 && signaled==1);
+    CHECK(wait_handle==0x40 && wait_ms==1 && teb.LastErrorValue==0x1234);
+  }
+  {
     int64_t timeout = -1;
     CHECK(!NtDelayExecution(0, &timeout) && wait_ms == 1 && !wait_count);
     timeout = -10001;
@@ -490,6 +626,10 @@ static void native(void) {
   seconds = 7;
   CHECK(!RtlTimeToSecondsSince1970(&early, &seconds) && seconds == 7);
   CHECK(!RtlTimeToSecondsSince1970(&far, &seconds) && seconds == 7);
+  RtlSecondsSince1970ToTime(315532800,&now);
+  CHECK(now==119600064000000000ll && !RtlTimeToSecondsSince1980(&epoch,&seconds));
+  RtlSecondsSince1980ToTime(UINT32_MAX,&now);
+  CHECK(RtlTimeToSecondsSince1980(&now,&seconds) && seconds==UINT32_MAX);
   struct {
     NTSTATUS status;
     ULONG information;
@@ -527,7 +667,22 @@ static void native(void) {
   RtlSetBits(&map, 60, 5);
   CHECK(bits[1] == 7 && !RtlAreBitsSet(&map, 63, 2) && !RtlAreBitsClear(&map, 64, 1) &&
         !RtlAreBitsSet(&map, 0, 0));
+  map.size=37;RtlSetAllBits(&map);CHECK(RtlNumberOfSetBits(&map)==37);
+  RtlClearBits(&map,30,6);CHECK(RtlNumberOfClearBits(&map)==6 && bits[1]==0xfffffff0);
+  CHECK(RtlFindClearBits(&map,6,32)==30 && RtlFindClearBits(&map,7,32)==UINT32_MAX);
+  CHECK(RtlFindSetBits(&map,0,23)==16 && RtlFindSetBits(&map,2,36)==0);
+  CHECK(RtlFindClearBitsAndSet(&map,6,UINT32_MAX)==30 && RtlNumberOfSetBits(&map)==37);
+  CHECK(RtlFindSetBitsAndClear(&map,3,31)==31 && RtlNumberOfClearBits(&map)==3);
+  CHECK(RtlFindLeastSignificantBit(0)==-1 && RtlFindMostSignificantBit(0)==-1);
+  CHECK(RtlFindLeastSignificantBit(0x8000000000ull)==39 && RtlFindMostSignificantBit(UINT64_MAX)==63);
+  RtlClearAllBits(&map);CHECK(!bits[0]&&!bits[1]);
+  RtlFillMemoryUlong(bits,7,0xababababu);
+  CHECK(RtlCompareMemoryUlong(bits,8,0xababababu)==4 && RtlCompareMemory(bits,"\xab\xab\xab\xab!",5)==4);
+  CHECK(RtlGetCurrentPeb()==&peb && RtlGetNtGlobalFlags()==peb.NtGlobalFlag);
+  RtlSetLastWin32Error(0x1234);CHECK(RtlGetLastWin32Error()==0x1234);
   ULONG seed = 1;
+  CHECK(RtlUniform(&seed)==0x7fffffb1u && seed==0x7fffffb1u);
+  seed=1;
   CHECK(RtlRandom(&seed) == 16807 && seed == 16807 && RtlRandom(&seed) == 282475249);
   seed = 0;
   CHECK(RtlRandom(&seed) == 16807 && !RtlRandom(0));
@@ -550,6 +705,7 @@ static void native(void) {
   w32_put32(section + 40 + 20, 0x600);
   uint8_t file[0x800];
   const void *last = 0;
+  CHECK(RtlImageRvaToSection(headers,file,0x20ff)==section+40 && !RtlImageRvaToSection(headers,file,0x2100));
   CHECK(RtlImageRvaToVa(headers, file, 0x2010, &last) == file + 0x610 && last == section + 40);
   CHECK(RtlImageRvaToVa(headers, file, 0x20ff, &last) == file + 0x6ff);
   CHECK(RtlImageRvaToVa(headers, file, 0x1004, &last) == file + 0x404 && last == section);
@@ -558,6 +714,37 @@ static void native(void) {
   puts("PASS ntdll upper virtual memory handles time file queries bitmaps random image RVAs");
 }
 static void strings(void) {
+  {
+    char copy[3] = {0,0,'!'};
+    ANSI_STRING a={3,4,"abc"}, b={0,2,copy};
+    RtlCopyString(&b,&a);CHECK(b.Length==2 && !memcmp(copy,"ab!",3));
+    WCHAR x[]={'a','b'}, y[]={1,1,1};
+    UNICODE_STRING u={4,4,x}, v={0,6,y};
+    RtlCopyUnicodeString(&v,&u);CHECK(v.Length==4 && !y[2] && y[1]=='b');
+    RtlCopyUnicodeString(&v,0);CHECK(!v.Length);
+    RtlUpperString(&b,&a);
+    CHECK(!memcmp(copy,"AB!",3) && RtlPrefixString(&b,&a,1) && !RtlPrefixString(&b,&a,0));
+    CHECK(RtlAppendAsciizToString(&b,"c")==STATUS_BUFFER_TOO_SMALL);
+    b.MaximumLength=3;
+    CHECK(!RtlAppendAsciizToString(&b,"c") && RtlEqualString(&a,&b,1) && !RtlEqualString(&a,&b,0));
+    const WCHAR word[]={'A','b',0};
+    CHECK(!RtlInitUnicodeStringEx(&v,0) && !v.Buffer && !v.MaximumLength);
+    CHECK(RtlCreateUnicodeString(&v,word) && v.MaximumLength==6 && v.Buffer!=word);
+    CHECK(RtlPrefixUnicodeString(&u,&v,1) && !RtlPrefixUnicodeString(&u,&v,0));
+    ULONG hash;
+    CHECK(!RtlHashUnicodeString(&u,1,1,&hash) && hash==65599u*'A'+'B');
+    CHECK(RtlHashUnicodeString(&u,0,2,&hash)==STATUS_INVALID_PARAMETER);
+    RtlEraseUnicodeString(&v);
+    CHECK(!v.Length && !v.Buffer[0] && !v.Buffer[1] && !RtlAppendUnicodeToString(&v,word));
+    CHECK(RtlAppendUnicodeToString(&v,word)==STATUS_BUFFER_TOO_SMALL);
+    CHECK(RtlAnsiStringToUnicodeSize(&a)==8 && RtlUnicodeStringToAnsiSize(&v)==3);
+    RtlFreeUnicodeString(&v);
+    const char *cursor="\x80x";
+    CHECK(RtlAnsiCharToUnicodeChar(&cursor)==0x20ac && *cursor=='x');
+    CHECK(!RtlMultiByteToUnicodeSize(&hash,cursor,1) && hash==2);
+    CHECK(!RtlMultiByteToUnicodeN(y,3,&hash,cursor-1,2) && hash==2 && y[0]==0x20ac);
+    CHECK(!RtlUpcaseUnicodeToMultiByteN(copy,2,&hash,word,4) && hash==2 && !memcmp(copy,"AB",2));
+  }
   UNICODE_STRING u = {0};
   CHECK(RtlCreateUnicodeStringFromAsciiz(&u, "Caf\xe9\x80") && u.Length == 10 && u.MaximumLength == 12 &&
         u.Buffer[3] == 0xe9 && u.Buffer[4] == 0x20ac && !u.Buffer[5] && heap_blocks == 1);

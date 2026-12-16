@@ -119,6 +119,8 @@ void w32_shared_init(void *base)
     k->product_type_is_valid = 1;
     k->nt_major_version = CIUKI_W32_KUSER_NT_MAJOR;
     k->nt_minor_version = CIUKI_W32_KUSER_NT_MINOR;
+    k->system_call = CIUKI_W32_NT_GATE;
+    k->system_call_return = CIUKI_W32_NT_RETURN;
     k->suite_mask = 0;                 /* as the version shim's OSVERSIONINFOEX */
     k->kd_debugger_enabled = 0;        /* no kernel debugger */
     k->reserved1 = 0x7FFEFFFFu;        /* highest user address (GetSystemInfo) */

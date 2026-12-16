@@ -631,6 +631,12 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
             goto done;
         }
         if(a->action==W32_OBJ_QUERY&&a->type==W32_OBJ_TOKEN&&o->type!=W32_OBJ_TOKEN){error=6;goto done;}
+        /* ntdll supplies a required object type. A mismatched release
+         * must never operate on a different kind of synchronizer. */
+        if (a->type && a->type != o->type &&
+            (a->action == W32_OBJ_SET || a->action == W32_OBJ_RESET ||
+             a->action == W32_OBJ_PULSE || a->action == W32_OBJ_RELEASE))
+            return 0xc0000024u; /* STATUS_OBJECT_TYPE_MISMATCH */
         uint32_t right = (a->action == W32_OBJ_SET || a->action == W32_OBJ_RESET ||
             a->action == W32_OBJ_PULSE || a->action == W32_OBJ_RELEASE ||
             a->action == W32_OBJ_TIMER_SET || a->action == W32_OBJ_TIMER_CANCEL) ?
@@ -644,6 +650,7 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                 error = 6;
                 break;
             }
+            if (a->type) a->result = o->signalled;
             o->signalled = a->action != W32_OBJ_RESET;
             w32_wait_pump();
             if (a->action == W32_OBJ_PULSE)
@@ -655,6 +662,7 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                     error = 288;
                     break;
                 }
+                if (a->type) a->result = 1u - o->u.mutex.recursion;
                 if (!--o->u.mutex.recursion) {
                     o->u.mutex.owner = 0;
                     w32_release(o);

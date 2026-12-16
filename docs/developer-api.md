@@ -11817,6 +11817,13 @@ f5-03a: frozen i386 Win32 records (2026-10-14).
 #define CIUKI_W32_BUILTIN_LIMIT 0x7FFE0000u
 #define CIUKI_W32_SHARED 0x7FFE0000u
 #define CIUKI_W32_GATE 0x7FFE0100u
+```
+
+Fixed ntdll entry points published at KUSER offsets 0x300 and 0x304.
+
+```c
+#define CIUKI_W32_NT_GATE 0x70001000u
+#define CIUKI_W32_NT_RETURN 0x70001010u
 #define CIUKI_W32_LIMIT 0x80000000u
 #define CIUKI_W32_GRANULARITY 0x10000u
 #define W32_IDENTITY 0x1u
@@ -13071,7 +13078,8 @@ The kernel (proc/win32/counter.c) publishes, as Wine does
   NumberOfPhysicalPages; and the highest user address (Reserved1,
   0x7FFEFFFF) and the system range start (Reserved3, 0x80000000), as
   Chappell describes them.
-Every other field is 0, KdDebuggerEnabled included (no kernel debugger). The system
+SystemCall and SystemCallReturn point into the fixed ntdll builtin.
+Remaining fields are zero, including KdDebuggerEnabled. The private
 call gate CIUKI_W32_GATE (0x7FFE0100) occupies three bytes in the unused
 tail of NtSystemRoot, which XP leaves zero.
 

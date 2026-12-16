@@ -305,7 +305,7 @@ void proc_signal_fault(struct trap_frame *tf, uint32_t cr2)
 }
 
 extern void w32_user_return(struct proc_thread *,struct trap_frame *) __attribute__((weak));
-extern void w32_loader_read_return(struct proc_thread *) __attribute__((weak));
+extern void w32_loader_read_return(struct proc_thread *,struct trap_frame *) __attribute__((weak));
 extern bool w32_loader_read_trap(struct proc_thread *, struct trap_frame *, uint32_t) __attribute__((weak));
 extern void ndis_user_return(struct trap_frame *) __attribute__((weak));
 extern void w32_win16_resume(struct trap_frame *) __attribute__((weak));
@@ -350,7 +350,7 @@ static void signal_return(struct trap_frame *tf)
     uint32_t signo = proc_signal_next(t, &from_process);
     if (!signo) {
         if (g_current->w32_loader_reads && w32_loader_read_return && !g_current->w16_run && !(tf->cs & 4))
-            w32_loader_read_return(t);
+            w32_loader_read_return(t,tf);
         return;
     }
     if (signo == SIGKILL || t->process->personality == PROC_WIN32 || t->process->actions[signo].handler == SIG_DFL)

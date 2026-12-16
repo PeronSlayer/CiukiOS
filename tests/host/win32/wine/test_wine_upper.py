@@ -556,6 +556,7 @@ def build_h1_ntdll(out):
     out.mkdir(parents=True, exist_ok=True)
     sources = [s for s in sorted((core / 'ldr').glob('*.c')) + sorted((core / 'ntdll').glob('*.c'))
                if s.name != 'server.c']
+    sources.insert(0, core / 'ntdll/xp_calls.S')
     sources += [core / 'ntdll/context.S', core / 'ntdll/runtime.S', Path(__file__).with_name('h1_transport.c')]
     flags = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-ffreestanding', '-fno-builtin',
              '-fno-stack-protector', '-fno-omit-frame-pointer', '-mno-sse', '-mno-sse2', '-mno-mmx',
@@ -571,7 +572,7 @@ def build_h1_ntdll(out):
     subprocess.run(['llvm-rc', '/fo', str(out / 'version.res'), str(core / 'ntdll/version.rc')], check=True)
     image = out / 'ntdll.dll'
     subprocess.run(['lld-link', '/machine:x86', '/dll', '/noentry', '/nodefaultlib', '/safeseh:no',
-                    '/base:0x70000000', '/subsystem:windows,4.0', '/osversion:4.0', '/timestamp:0',
+                    '/base:0x70000000', '/merge:.rdata=.text', '/subsystem:windows,4.0', '/osversion:4.0', '/timestamp:0',
                     '/incremental:no', '/def:' + str(core / 'ntdll/ntdll.def'), '/out:' + str(image),
                     *objects, str(out / 'version.res')], check=True, timeout=120)
     return image

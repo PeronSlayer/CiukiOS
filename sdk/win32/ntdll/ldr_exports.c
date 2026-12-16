@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
+#include "xp_calls.h"
 #include <w32/shims.h>
 #include <w32/server.h>
 #include <ciuki/w32_core.h>
@@ -31,6 +32,31 @@ static struct w32_module *handle(void *base) {
             if (m->pe.image == base)
                 return m;
     return 0;
+}
+NTSTATUS W32API LdrFindEntryForAddress(const void *pc, struct w32_ldr_entry **out) {
+    NTSTATUS status = (NTSTATUS)0x8000001a; /* STATUS_NO_MORE_ENTRIES */
+    if (!loader) return status;
+    RtlEnterCriticalSection(&loader->lock);
+    for (struct w32_module *m = loader->modules; m; m = m->next) {
+        if (!(m->load_flags & W32_LOAD_DATAFILE) &&
+            (uintptr_t)pc - (uintptr_t)m->pe.image < m->pe.size) {
+            *out = &m->entry;
+            status = 0;
+            break;
+        }
+    }
+    RtlLeaveCriticalSection(&loader->lock);
+    return status;
+}
+void *W32API RtlPcToFileHeader(void *pc, void **base) {
+    struct w32_ldr_entry *entry;
+    void *result = 0;
+    if (loader) {
+        RtlEnterCriticalSection(&loader->lock);
+        if (!LdrFindEntryForAddress(pc, &entry)) result = entry->DllBase;
+        RtlLeaveCriticalSection(&loader->lock);
+    }
+    return *base = result;
 }
 /* UnhandledExceptionFilter: a write fault inside a loaded image's resources. */
 int w32_ldr_resource_write(uintptr_t address) {
@@ -256,13 +282,13 @@ void W32API w32_set_ui_languages(uint16_t user, uint16_t system) {
     ui_user = user ? user : 0x409;
     ui_system = system ? system : 0x409;
 }
-NTSTATUS W32API NtQueryDefaultUILanguage(uint16_t *lang) {
+NTSTATUS W32API NT_SERVICE(NtQueryDefaultUILanguage)(uint16_t *lang) {
     if (!lang)
         return STATUS_INVALID_PARAMETER;
     *lang = ui_user;
     return 0;
 }
-NTSTATUS W32API NtQueryInstallUILanguage(uint16_t *lang) {
+NTSTATUS W32API NT_SERVICE(NtQueryInstallUILanguage)(uint16_t *lang) {
     if (!lang)
         return STATUS_INVALID_PARAMETER;
     *lang = ui_system;

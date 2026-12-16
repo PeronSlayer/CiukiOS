@@ -187,9 +187,9 @@ static struct loader_window *loader_window_for(struct proc_thread *t) {
     t->task->w32_loader_reads = false;
     return NULL;
 }
-void w32_loader_read_return(struct proc_thread *t) {
+void w32_loader_read_return(struct proc_thread *t, struct trap_frame *tf) {
     struct loader_window *w = loader_window_for(t);
-    if (w) loader_arm(w,t);
+    if (w) loader_arm(w,t,tf);
 }
 bool w32_loader_read_trap(struct proc_thread *t, struct trap_frame *tf, uint32_t address) {
     struct loader_window *w = loader_window_for(t);
@@ -203,17 +203,20 @@ static void loader_boundary(struct trace_ring *ring, struct proc_thread *t,
     if ((e->module_lookup == 1 || e->module_lookup == 2) && v[7] && !v[1] && !v[2] &&
         loader_ntdll(e->r.symbol)) {
         if (w->sample.tid && w->sample.tid != t->tid) ring->read_dropped++;
-        w->sample = (struct loader_result){.tid=t->tid,.start=e->seq};
+        w->sample.tid = t->tid;
+        w->sample.start = e->seq;
+        w->sample.count = w->sample.missed = w->sample.excluded = 0;
         w->ntdll = v[7];
         w->tick = (uint32_t)g_ticks;
         w->intervals = w->faults = w->pages = w->ranges = 0;
-        w->retry = false;
+        w->retry = w->pending = w->stepping = false;
         t->task->w32_loader_reads = true;
     } else if (heap && w->sample.tid == t->tid && !e->r.id &&
                e->r.event == CIUKI_W32_TRACE_LEAVE && !diag_cmp(e->r.symbol,"HeapAlloc") && !v[7]) {
         t->task->w32_loader_reads = false;
         if (ring->reads.failure) ring->read_dropped += ring->reads.count + 1;
-        ring->reads = w->sample;
+        memcpy(&ring->reads,&w->sample,__builtin_offsetof(struct loader_result,hits) +
+               w->sample.count * sizeof(struct loader_hit));
         ring->reads.failure = e->seq;
         w->sample.tid = 0;
     }
@@ -440,6 +443,20 @@ static const struct trace_snapshot *trace_next(struct trace_cursor *c){
     else {c->at=(c->at+1)%CIUKI_W32_TRACE_LIMIT;c->normal--;}
     return e;
 }
+/* Up to 2048 distinct loader offsets must fit the normal 512-line
+ * checkpoint together with the lookup, failed call and device tail.
+ * The schema accepts numeric tuples. Each pair is kind:index (16 bits
+ * each in the first word), then byte offset. Unused pairs are zero. */
+static void loader_batch(uint32_t pid, const struct loader_result *r, unsigned first, unsigned count) {
+    uint32_t v[16]={0};
+    for(unsigned i=0;i<count;i++) {
+        const struct loader_hit *h=&r->hits[first+i];
+        v[2*i]=((uint32_t)h->kind<<16)|h->index;
+        v[2*i+1]=h->offset;
+    }
+    w32_log("[win32] trace pid=%u tid=%u event=loader-batch lookup_seq=%u count=%u reads=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x",
+            pid,r->tid,r->start,count,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15]);
+}
 static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct trace_ring *ring,const char *reason,uint32_t lines){
     /* A checkpoint and process exit can reach this with allowances sampled
      * before either dump. Reserve against the live counter atomically. */
@@ -462,7 +479,8 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
     if(hot>lines-1-ops)hot=lines-1-ops;
     uint32_t budget=lines-1-hot-ops,count=ring->count+ring->lookup_count+ring->heap_count;
     const struct loader_result *reads=&ring->reads;
-    uint32_t read_lines=reads->failure ? reads->count+1 : 0;
+    uint32_t stride=reads->count>budget/2 ? 8 : 1;
+    uint32_t read_lines=reads->failure ? (reads->count+stride-1)/stride+1 : 0;
     if(read_lines>budget)read_lines=budget;
     budget-=read_lines;
     uint32_t omitted=count>budget?count-budget:0;
@@ -485,13 +503,27 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
         (unsigned long long)device_dropped[0],(unsigned long long)device_dropped[1],(unsigned long long)device_dropped[2]);
     for(unsigned n=0;n<count;n++)trace_emit(p,trace_next(&cursor));
     if(read_lines){
-        static const char *const structures[]={"PEB","PEB_LDR_DATA","LDR_ENTRY","NTDLL_ENTRY","PE_HEADER","NTDLL_HEADER"};
-        w32_log("[win32] trace pid=%u tid=%u event=loader-window lookup_seq=%u failure_seq=%u samples=%u missed=%u dropped=%u",
-                p->pid,reads->tid,reads->start,reads->failure,read_lines-1,reads->missed,
-                ring->read_dropped+reads->count+1-read_lines);
-        for(unsigned n=0;n+1<read_lines;n++)
-            w32_log("[win32] trace pid=%u tid=%u event=loader-read lookup_seq=%u structure=%s offset=%08x",
-                    p->pid,reads->tid,reads->start,structures[reads->hits[n].kind],reads->hits[n].offset);
+        uint32_t emitted=(read_lines-1)*stride;
+        if(emitted>reads->count)emitted=reads->count;
+        static const char *const structures[]={"PEB","PEB_LDR_DATA","LDR_ENTRY","NTDLL_ENTRY","PE_HEADER","NTDLL_HEADER",
+            "NTDLL_DOS","NTDLL_NT","NTDLL_SECTION","NTDLL_EXPORT","NTDLL_EAT","NTDLL_NAMES","NTDLL_ORDINALS",
+            "NTDLL_NAME","NTDLL_DLL_NAME"};
+        w32_log("[win32] trace pid=%u tid=%u event=loader-window lookup_seq=%u failure_seq=%u samples=%u missed=%u dropped=%u excluded=%u",
+                p->pid,reads->tid,reads->start,reads->failure,emitted,reads->missed,
+                ring->read_dropped+reads->count-emitted,reads->excluded);
+        for(unsigned n=0;n<emitted;n+=stride) {
+            if(stride>1) {
+                loader_batch(p->pid,reads,n,emitted-n<stride?emitted-n:stride);
+                continue;
+            }
+            const struct loader_hit *h=&reads->hits[n];
+            if(h->kind==READ_SECTION || (h->kind>=READ_EAT && h->kind<=READ_NAME))
+                w32_log("[win32] trace pid=%u tid=%u event=loader-read lookup_seq=%u structure=%s offset=%08x index=%u",
+                        p->pid,reads->tid,reads->start,structures[h->kind],h->offset,(unsigned)h->index);
+            else
+                w32_log("[win32] trace pid=%u tid=%u event=loader-read lookup_seq=%u structure=%s offset=%08x",
+                        p->pid,reads->tid,reads->start,structures[h->kind],h->offset);
+        }
     }
     for(unsigned n=0;n<hot;n++){
         struct trace_hot *h=&ring->hot[n];

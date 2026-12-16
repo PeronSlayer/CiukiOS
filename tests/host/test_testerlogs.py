@@ -366,6 +366,9 @@ class TesterLogs(unittest.TestCase):
         lines=[
             '[win32] trace pid=28 tid=70 event=loader-window lookup_seq=36658 failure_seq=36659 samples=1 missed=0 dropped=0',
             '[win32] trace pid=28 tid=70 event=loader-read lookup_seq=36658 structure=NTDLL_ENTRY offset=00000044',
+            '[win32] trace pid=28 tid=70 event=loader-window lookup_seq=36660 failure_seq=36663 samples=1 missed=0 dropped=0 excluded=1',
+            '[win32] trace pid=28 tid=70 event=loader-read lookup_seq=36660 structure=NTDLL_NAME offset=00000002 index=17',
+            '[win32] trace pid=28 tid=70 event=loader-batch lookup_seq=36660 count=2 reads=000d0011:00000002:000a0003:00000001:00000000:00000000:00000000:00000000:00000000:00000000:00000000:00000000:00000000:00000000:00000000:00000000',
             '[win32] trace pid=28 tid=70 seq=36656 event=proc-address api=LdrGetProcedureAddress module=ntdll.dll function=NtQueryInformationProcess handle=70000000 address=70010000 status=00000000 error=123 ordinal=0 name_flags=0 caller=10010000 tick_ms=133333',
             '[win32] trace pid=28 tid=70 seq=36657 event=proc-address api=LdrGetProcedureAddress module=ntdll.dll function=#4096 handle=70000000 address=00000000 status=c0000139 error=123 ordinal=4096 name_flags=1 caller=10010000 tick_ms=133333',
             '[win32] nt-cdrom-ioctl pid=28 code=00024000 in=0 out=804 result=0 tick_ms=133329 raw_tick=133350',

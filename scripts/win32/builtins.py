@@ -18,12 +18,14 @@ def compile_flags():
             '-fno-stack-protector','-fno-omit-frame-pointer','-mno-sse','-mno-sse2','-mno-mmx',
             '-O1','-Wall','-Wextra','-Werror','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include')]
 
-def build(out=None):
-    out=Path(out or ROOT/'build/apps/win32');out.mkdir(parents=True,exist_ok=True)
+def build_ntdll(out):
+    """The first object defines the two fixed entry points of the XP shared page."""
+    out=Path(out)
+    out.mkdir(parents=True,exist_ok=True)
     core=ROOT/'sdk/win32'
     flags=compile_flags()
     objects=[]
-    sources=sorted((core/'ldr').glob('*.c'))+sorted((core/'ntdll').glob('*.c'))+[
+    sources=[core/'ntdll/xp_calls.S']+sorted((core/'ldr').glob('*.c'))+sorted((core/'ntdll').glob('*.c'))+[
         core/'ntdll/context.S',core/'ntdll/runtime.S',core/'services/ciuki.c',core/'services/start.c',
         # fx-inst-dxredist: LZX cabinet folders through the pinned libmspack decoder (memory-only system).
         core/'services/cab_lzx.c',core/'lz32/mspack/lzxd.c']
@@ -43,13 +45,32 @@ def build(out=None):
     (out/'ntdll-version.rc').write_text(win98_versions.apply('ntdll.dll',(core/'ntdll/version.rc').read_text()))
     subprocess.run(['llvm-rc','/fo',str(out/'version.res'),str(out/'ntdll-version.rc')],check=True)
     subprocess.run(['lld-link','/machine:x86','/dll','/entry:CiukiDllMain@12','/nodefaultlib','/safeseh:no',
-        '/base:0x70000000','/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',
-        '/def:'+str(core/'ntdll/ntdll.def'),'/export:CiukiProcessStart=_CiukiProcessStart@4',
+        '/base:0x70000000','/merge:.rdata=.text','/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',
+        '/def:'+str(core/'ntdll/ntdll.def'),'/export:CiukiProcessStart=_CiukiProcessStart@4,@1318',
         '/out:'+str(out/'ntdll.dll'),*objects,str(out/'version.res')],check=True)
-    raw=(out/'ntdll.dll').read_bytes();pe=struct.unpack_from('<I',raw,60)[0]
-    record={'name':'ntdll.dll','path':'ntdll.dll','base':0x70000000,
-        'size':struct.unpack_from('<I',raw,pe+80)[0],'sha256':hashlib.sha256(raw).hexdigest(),
+    raw=(out/'ntdll.dll').read_bytes()
+    from scripts.win32.census import PE
+    image=PE(raw)
+    directory,size=image.dirs[0]
+    base,count,named,table,pointers,ordinals=image.words(directory,10)[4:]
+    if (base!=1 or directory%4096 or size>65536 or named>2048 or
+        any(rva<directory+40 or rva+n>directory+size for rva,n in
+            ((table,count*4),(pointers,named*4),(ordinals,named*2)))):
+        raise ValueError('ntdll export tables outside the loader observation bounds')
+    functions=image.words(table,count)
+    if functions[0] or named!=sum(bool(rva) for rva in functions):
+        raise ValueError('unexpected ntdll ordinal-only export')
+    names={name:functions[e['ordinal']-base] for e in image.exports() for name in e['names']}
+    if image.base!=0x70000000 or names.get('KiFastSystemCall')!=0x1000 or names.get('KiFastSystemCallRet')!=0x1010:
+        raise ValueError('ntdll does not match the fixed KUSER system call targets')
+    return {'name':'ntdll.dll','path':'ntdll.dll','base':0x70000000,
+        'size':image.size,'sha256':hashlib.sha256(raw).hexdigest(),
         'version':stubs.image_version(raw)}
+
+def build(out=None):
+    out=Path(out or ROOT/'build/apps/win32')
+    flags=compile_flags()
+    record=build_ntdll(out)
     # Keep core implementations authoritative if the census later adds ntdll.
     generated=out/'generated'
     from scripts.win32 import upper_dlls

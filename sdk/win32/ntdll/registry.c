@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
+#include "xp_calls.h"
 #include <w32/server.h>
 #define STATUS_OBJECT_NAME_INVALID ((NTSTATUS)0xc0000033)
 #define STATUS_OBJECT_PATH_SYNTAX_BAD ((NTSTATUS)0xc000003b)
@@ -152,13 +153,13 @@ static NTSTATUS open_key(void **out, ULONG access, const struct w32_object_attri
         remember(reply.key);
     return 0;
 }
-NTSTATUS W32API NtOpenKey(void **key, ULONG access, const struct w32_object_attributes *attr) {
+NTSTATUS W32API NT_SERVICE(NtOpenKey)(void **key, ULONG access, const struct w32_object_attributes *attr) {
     return open_key(key, access, attr, W32R_OPEN, 0);
 }
 /* REG_OPTION_VOLATILE is accepted as a persistent key, as Windows 9x does;
  * link and backup options have no Win9x meaning. Class and title index are
  * not stored (classes are returned empty by the service). */
-NTSTATUS W32API NtCreateKey(void **key, ULONG access, const struct w32_object_attributes *attr,
+NTSTATUS W32API NT_SERVICE(NtCreateKey)(void **key, ULONG access, const struct w32_object_attributes *attr,
                             ULONG title, const UNICODE_STRING *cls, ULONG options,
                             ULONG *disposition) {
     (void)title;
@@ -170,7 +171,7 @@ NTSTATUS W32API NtCreateKey(void **key, ULONG access, const struct w32_object_at
 /* Deletion by handle: the f5-07A service deletes only a named subkey of an
  * open key and answers ERROR_ACCESS_DENIED for an empty name, which is
  * returned here unchanged until the service accepts the empty name. */
-NTSTATUS W32API NtDeleteKey(void *key) {
+NTSTATUS W32API NT_SERVICE(NtDeleteKey)(void *key) {
     ULONG k = (ULONG)(uintptr_t)key;
     if (!k)
         return (NTSTATUS)0xc0000008;

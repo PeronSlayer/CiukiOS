@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
+#include "xp_calls.h"
 #include <w32/seh_try.h>
 #include <ciuki/w32_core.h>
 #define STATUS_INVALID_INFO_CLASS ((NTSTATUS)0xc0000003)
@@ -57,10 +58,10 @@ static NTSTATUS process_call(void *process, struct ciuki_w32_system_args *a) {
     NTSTATUS status=transport(w32_ciuki_call(a,sizeof(*a)));
     return status?status:w32_status_from_error(a->error);
 }
-/* NT catches output-copy faults in the system service, returning the actual
+/* NT catches parameter-copy faults in the system service, returning the actual
  * exception code (including guard/in-page faults). The general Wine-style
  * __EXCEPT_PAGE_FAULT helper intentionally catches only access violations;
- * keep this broader native-service guard private to these output stores. */
+ * keep this broader native-service guard private to these copies. */
 struct information_frame {
     struct w32_try_frame try;
     volatile NTSTATUS status;
@@ -85,7 +86,14 @@ static NTSTATUS information_store(void *out,const void *data,ULONG bytes) {
     w32_pop_frame(&f.try.frame);
     return 0;
 }
-NTSTATUS W32API NtQueryInformationProcess(void *process, ULONG kind, void *out, ULONG bytes, ULONG *returned) {
+/* Check write access before performing a non-idempotent operation.
+ * The final copy is independently guarded if the mapping changes. */
+static NTSTATUS probe_long(ULONG *out) {
+    ULONG saved;
+    NTSTATUS s = information_store(&saved, out, sizeof(saved));
+    return s ? s : information_store(out, &saved, sizeof(saved));
+}
+NTSTATUS W32API NT_SERVICE(NtQueryInformationProcess)(void *process, ULONG kind, void *out, ULONG bytes, ULONG *returned) {
     struct ciuki_w32_system_args a={.action=W32_S_PROCESS_BASIC};
     NTSTATUS status=0;
     ULONG length;
@@ -144,7 +152,7 @@ NTSTATUS W32API NtQueryInformationProcess(void *process, ULONG kind, void *out, 
     }
     return information_note("NtQueryInformationProcess",kind,status);
 }
-NTSTATUS W32API NtSetInformationThread(void *thread, ULONG kind, const void *data, ULONG bytes) {
+NTSTATUS W32API NT_SERVICE(NtSetInformationThread)(void *thread, ULONG kind, const void *data, ULONG bytes) {
     (void)data;
     NTSTATUS status;
     if (kind!=17) status=STATUS_INVALID_INFO_CLASS;
@@ -157,7 +165,7 @@ NTSTATUS W32API NtSetInformationThread(void *thread, ULONG kind, const void *dat
     }
     return information_note("NtSetInformationThread",kind,status);
 }
-NTSTATUS W32API NtQuerySystemInformation(ULONG kind, void *out, ULONG bytes, ULONG *returned) {
+NTSTATUS W32API NT_SERVICE(NtQuerySystemInformation)(ULONG kind, void *out, ULONG bytes, ULONG *returned) {
     NTSTATUS status;
     if (kind!=35) status=STATUS_INVALID_INFO_CLASS;
     else {
@@ -186,7 +194,7 @@ NTSTATUS w32_status_from_error(ULONG e) {
 }
 /* MEM_COMMIT/MEM_RESERVE in the calling process only; the kernel rounds the
  * region, so the returned base and size describe the pages it covers. */
-NTSTATUS W32API NtAllocateVirtualMemory(void *process, void **base, ULONG zero_bits,
+NTSTATUS W32API NT_SERVICE(NtAllocateVirtualMemory)(void *process, void **base, ULONG zero_bits,
                                         ULONG *size, ULONG type, ULONG protect) {
     if (process != (void *)(intptr_t)-1)
         return STATUS_INVALID_HANDLE;
@@ -214,7 +222,7 @@ NTSTATUS W32API NtAllocateVirtualMemory(void *process, void **base, ULONG zero_b
  * MEM_RELEASE frees the whole reservation from its base and requires a zero
  * size, as NT does. The kernel reports no extent: a decommit returns the page
  * span it covered, a release the base it was given and a zero size. */
-NTSTATUS W32API NtFreeVirtualMemory(void *process, void **base, ULONG *size, ULONG type) {
+NTSTATUS W32API NT_SERVICE(NtFreeVirtualMemory)(void *process, void **base, ULONG *size, ULONG type) {
     if (process != (void *)(intptr_t)-1)
         return STATUS_INVALID_HANDLE;
     if (!base || !size)
@@ -236,7 +244,91 @@ NTSTATUS W32API NtFreeVirtualMemory(void *process, void **base, ULONG *size, ULO
     }
     return 0;
 }
-NTSTATUS W32API NtClose(void *handle) {
+NTSTATUS W32API NT_SERVICE(NtProtectVirtualMemory)(void *process, void **base, ULONG *size,
+                                                    ULONG protect, ULONG *old) {
+    if (process != (void *)(intptr_t)-1) return STATUS_INVALID_HANDLE;
+    if (!base || !size || !old) return STATUS_ACCESS_VIOLATION;
+    void *region;
+    ULONG bytes;
+    NTSTATUS s = information_store(&region, base, sizeof(region));
+    if (!s) s = information_store(&bytes, size, sizeof(bytes));
+    if (!s) s = probe_long(old);
+    if (s) return s;
+    ULONG start = W32_PTR(region);
+    if (!bytes || bytes > UINT32_MAX - start) return STATUS_INVALID_PARAMETER;
+    struct ciuki_w32_vm a = {.header = {1, sizeof(a), W32_VM_PROTECT, 0},
+                             .address = start, .bytes = bytes, .protect = protect};
+    s = transport(w32_ciuki_call(&a, sizeof(a)));
+    region = (void *)(uintptr_t)(start & ~4095u);
+    bytes = ((start & 4095u) + bytes + 4095u) & ~4095u;
+    if (!s) s = information_store(base, &region, sizeof(region));
+    if (!s) s = information_store(size, &bytes, sizeof(bytes));
+    if (!s) s = information_store(old, &a.old_protect, sizeof(*old));
+    return s;
+}
+NTSTATUS W32API NT_SERVICE(NtQueryVirtualMemory)(void *process, const void *base, ULONG kind,
+                                                 void *out, ULONG bytes, ULONG *written) {
+    if (kind) return STATUS_INVALID_INFO_CLASS;
+    struct ciuki_w32_query a = {.header = {1, sizeof(a), W32_VM_QUERY, 0}, .address = W32_PTR(base)};
+    if (bytes < sizeof(a.info)) return STATUS_INFO_LENGTH_MISMATCH;
+    if (process != (void *)(intptr_t)-1) return STATUS_INVALID_HANDLE;
+    if (!out) return STATUS_ACCESS_VIOLATION;
+    NTSTATUS s = transport(w32_ciuki_call(&a, sizeof(a)));
+    ULONG length = sizeof(a.info);
+    if (!s) s = information_store(out, &a.info, length);
+    if (!s && written) s = information_store(written, &length, sizeof(length));
+    return s;
+}
+NTSTATUS W32API NT_SERVICE(NtFlushInstructionCache)(void *process, const void *address, ULONG bytes) {
+    /* Wine virtual.c, coherent i386 instruction and data caches. */
+    (void)process; (void)address; (void)bytes;
+    __asm__ volatile("" ::: "memory");
+    return 0;
+}
+NTSTATUS W32API NT_SERVICE(NtFlushWriteBuffer)(void) {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return 0;
+}
+NTSTATUS W32API NT_SERVICE(NtQueryPerformanceCounter)(int64_t *value, int64_t *frequency) {
+    if (!value) return STATUS_ACCESS_VIOLATION;
+    struct ciuki_w32_counter a = {.header = {1, sizeof(a), W32_COUNTER, 0}};
+    NTSTATUS s = transport(w32_ciuki_call(&a, sizeof(a)));
+    if (!s) s = information_store(value, &a.value_lo, 8);
+    if (!s && frequency) s = information_store(frequency, &a.frequency_lo, 8);
+    return s;
+}
+static NTSTATUS change_object(void *handle, ULONG type, ULONG action, ULONG value, LONG *previous) {
+    struct ciuki_w32_object_args a = {.header = {1, sizeof(a), W32_OBJECT, 0},
+        .action = action, .type = type, .handle = W32_PTR(handle), .value = value};
+    NTSTATUS s = previous ? probe_long((ULONG *)previous) : 0;
+    if (s) return s;
+    if (type == W32_OBJ_SEMAPHORE && (LONG)value <= 0) return STATUS_INVALID_PARAMETER;
+    s = transport(w32_ciuki_call(&a, sizeof(a)));
+    if (s) return s;
+    if (a.error == W32_ERROR_NOT_OWNER) return (NTSTATUS)0xc0000046;
+    if (a.error == W32_ERROR_TOO_MANY_POSTS) return (NTSTATUS)0xc0000047;
+    if (a.error) return w32_status_from_error(a.error);
+    return previous ? information_store(previous, &a.result, sizeof(a.result)) : 0;
+}
+NTSTATUS W32API NT_SERVICE(NtSetEvent)(void *event, LONG *previous) {
+    return change_object(event, W32_OBJ_EVENT, W32_OBJ_SET, 0, previous);
+}
+NTSTATUS W32API NT_SERVICE(NtResetEvent)(void *event, LONG *previous) {
+    return change_object(event, W32_OBJ_EVENT, W32_OBJ_RESET, 0, previous);
+}
+NTSTATUS W32API NT_SERVICE(NtClearEvent)(void *event) {
+    return change_object(event, W32_OBJ_EVENT, W32_OBJ_RESET, 0, 0);
+}
+NTSTATUS W32API NT_SERVICE(NtPulseEvent)(void *event, LONG *previous) {
+    return change_object(event, W32_OBJ_EVENT, W32_OBJ_PULSE, 0, previous);
+}
+NTSTATUS W32API NT_SERVICE(NtReleaseMutant)(void *mutant, LONG *previous) {
+    return change_object(mutant, W32_OBJ_MUTEX, W32_OBJ_RELEASE, 0, previous);
+}
+NTSTATUS W32API NT_SERVICE(NtReleaseSemaphore)(void *semaphore, LONG count, LONG *previous) {
+    return change_object(semaphore, W32_OBJ_SEMAPHORE, W32_OBJ_RELEASE, count, previous);
+}
+NTSTATUS W32API NT_SERVICE(NtClose)(void *handle) {
     if (w32_nt_key_close(handle))
         return 0;
     struct ciuki_w32_object_args a = {.header = {1, sizeof(a), W32_OBJECT, 0},
@@ -244,7 +336,7 @@ NTSTATUS W32API NtClose(void *handle) {
     NTSTATUS s = transport(w32_ciuki_call(&a, sizeof(a)));
     return s ? s : w32_status_from_error(a.error);
 }
-NTSTATUS W32API NtQuerySystemTime(int64_t *out) {
+NTSTATUS W32API NT_SERVICE(NtQuerySystemTime)(int64_t *out) {
     if (!out)
         return STATUS_ACCESS_VIOLATION;
     struct ciuki_w32_system_args a = {.header = {1, sizeof(a), W32_SYSTEM, 0}, .action = W32_S_TIME};
@@ -272,7 +364,19 @@ static void W32API native_apc(void *routine, ULONG argument, ULONG low, ULONG hi
     w32_ciuki_call(&a, sizeof(a));
     __builtin_trap(); /* APC_RETURN restores the interrupted user context. */
 }
-static NTSTATUS native_wait(void *handle, BOOLEAN alertable, const int64_t *timeout, int delay) {
+NTSTATUS W32API NT_SERVICE(NtYieldExecution)(void) {
+    struct ciuki_w32_system_args a = {.header = {1, sizeof(a), W32_SYSTEM, 0}, .action = W32_S_YIELD};
+    NTSTATUS s = transport(w32_ciuki_call(&a, sizeof(a)));
+    return s ? s : w32_status_from_error(a.error);
+}
+static NTSTATUS native_wait(const ULONG *handles, ULONG count, BOOLEAN all, ULONG signal,
+                            BOOLEAN alertable, const int64_t *timeout) {
+    int64_t interval;
+    if (timeout) {
+        NTSTATUS s = information_store(&interval, timeout, sizeof(interval));
+        if (s) return s;
+        timeout = &interval;
+    }
     uint64_t remaining = ~(uint64_t)0;
     int absolute = timeout && *timeout >= 0;
     if (alertable) {
@@ -285,7 +389,7 @@ static NTSTATUS native_wait(void *handle, BOOLEAN alertable, const int64_t *time
     for (;;) {
         if (absolute) {
             int64_t now;
-            NTSTATUS s = NtQuerySystemTime(&now);
+            NTSTATUS s = NT_SERVICE(NtQuerySystemTime)(&now);
             if (s) return s;
             remaining = now >= *timeout ? 0 : (uint64_t)*timeout - (uint64_t)now;
         }
@@ -293,34 +397,53 @@ static NTSTATUS native_wait(void *handle, BOOLEAN alertable, const int64_t *time
             (w32_divmod64(remaining, 10000, 3) != 0) : 0xffffffffu;
         ULONG slice = ms >= 0xfffffffeu && timeout ? 0xfffffffeu : (ULONG)ms;
         if (absolute && slice > 1000) slice = 1000;
-        if (delay && !slice) {
-            struct ciuki_w32_system_args yield = {.header = {1, sizeof(yield), W32_SYSTEM, 0},
-                .action = W32_S_YIELD};
-            NTSTATUS s = transport(w32_ciuki_call(&yield, sizeof(yield)));
-            if (s || yield.error) return s ? s : w32_status_from_error(yield.error);
+        if (!count && !slice) {
+            NTSTATUS s = NT_SERVICE(NtYieldExecution)();
+            if (s) return s;
         }
-        ULONG value = W32_PTR(handle);
         struct ciuki_w32_wait_args a = {.header = {1, sizeof(a), W32_WAIT, 0},
-            .handles = delay ? 0 : W32_PTR(&value), .count = delay ? 0 : 1,
+            .handles = W32_PTR(handles), .count = count, .all = all, .signal = signal,
             .timeout = slice, .alertable = !!alertable};
+        signal = 0; /* Signal only on enrollment, even for a sliced absolute wait. */
         NTSTATUS s = transport(w32_ciuki_call(&a, sizeof(a)));
         if (s) return s;
         if (a.error) return w32_status_from_error(a.error);
         if (a.result != 258) return (NTSTATUS)a.result;
         if (!timeout) continue;
-        if (ms <= slice) return delay ? 0 : (NTSTATUS)258;
+        if (ms <= slice) return count ? (NTSTATUS)258 : 0;
         if (!absolute) remaining -= (uint64_t)slice * 10000;
     }
 }
-NTSTATUS W32API NtWaitForSingleObject(void *handle, BOOLEAN alertable, const int64_t *timeout) {
-    return native_wait(handle, alertable, timeout, 0);
+NTSTATUS W32API NT_SERVICE(NtWaitForSingleObject)(void *handle, BOOLEAN alertable, const int64_t *timeout) {
+    ULONG value = W32_PTR(handle);
+    return native_wait(&value, 1, 0, 0, alertable, timeout);
 }
-NTSTATUS W32API NtDelayExecution(BOOLEAN alertable, const int64_t *timeout) {
+NTSTATUS W32API NT_SERVICE(NtWaitForMultipleObjects)(ULONG count, const ULONG *handles, ULONG type,
+                                                      BOOLEAN alertable, const int64_t *timeout) {
+    if (!count || count > 64) return (NTSTATUS)0xc00000ef;
+    if (type > 1) return STATUS_INVALID_PARAMETER_3;
+    if (!handles) return STATUS_ACCESS_VIOLATION;
+    return native_wait(handles, count, !type, 0, alertable, timeout);
+}
+NTSTATUS W32API NT_SERVICE(NtSignalAndWaitForSingleObject)(void *signal, void *handle,
+                                                           BOOLEAN alertable, const int64_t *timeout) {
+    if (!signal) return STATUS_INVALID_HANDLE;
+    ULONG value = W32_PTR(handle);
+    return native_wait(&value, 1, 0, W32_PTR(signal), alertable, timeout);
+}
+NTSTATUS W32API NT_SERVICE(NtDelayExecution)(BOOLEAN alertable, const int64_t *timeout) {
     if (!timeout) return STATUS_ACCESS_VIOLATION;
-    return native_wait(0, alertable, timeout, 1);
+    return native_wait(0, 0, 0, 0, alertable, timeout);
 }
 /* 100 ns intervals from 1601-01-01 to 1970-01-01. */
 #define EPOCH_1970 116444736000000000ull
+#define EPOCH_1980 119600064000000000ull
+void W32API RtlSecondsSince1970ToTime(ULONG seconds, int64_t *time) {
+    *time = EPOCH_1970 + (uint64_t)seconds * 10000000;
+}
+void W32API RtlSecondsSince1980ToTime(ULONG seconds, int64_t *time) {
+    *time = EPOCH_1980 + (uint64_t)seconds * 10000000;
+}
 BOOLEAN W32API RtlTimeToSecondsSince1970(const int64_t *time, ULONG *seconds) {
     if (!time || !seconds || *time < (int64_t)EPOCH_1970)
         return 0;
@@ -329,6 +452,11 @@ BOOLEAN W32API RtlTimeToSecondsSince1970(const int64_t *time, ULONG *seconds) {
         return 0;
     *seconds = (ULONG)n;
     return 1;
+}
+BOOLEAN W32API RtlTimeToSecondsSince1980(const int64_t *time, ULONG *seconds) {
+    if (!time || *time < (int64_t)EPOCH_1980) return 0;
+    int64_t adjusted = *time - (int64_t)(EPOCH_1980 - EPOCH_1970);
+    return RtlTimeToSecondsSince1970(&adjusted, seconds);
 }
 /* Days from 1601-01-01 to the first day of year y (Gregorian). */
 static ULONG days_before(ULONG y) {
@@ -360,7 +488,7 @@ static NTSTATUS file_record(struct ciuki_w32_file_args *a) {
 /* FileBasicInformation (4), FileStandardInformation (5) and
  * FilePositionInformation (14) over the open description; FAT keeps local
  * DOS timestamps (UTC in CiukiOS), the change time is the write time. */
-NTSTATUS W32API NtQueryInformationFile(void *handle, struct w32_io_status *io, void *out,
+NTSTATUS W32API NT_SERVICE(NtQueryInformationFile)(void *handle, struct w32_io_status *io, void *out,
                                        ULONG length, ULONG info_class) {
     ULONG needed = info_class == 4 ? 40 : info_class == 5 ? 24 : info_class == 14 ? 8 : 0;
     if (!needed)
@@ -425,6 +553,68 @@ void W32API RtlSetBits(struct w32_bitmap *map, ULONG start, ULONG count) {
     for (ULONG i = start; i < start + count; i++)
         map->Buffer[i / 32] |= 1u << (i % 32);
 }
+void W32API RtlClearBits(struct w32_bitmap *map, ULONG start, ULONG count) {
+    if (range(map, start, count))
+        for (ULONG i = start; i < start + count; i++)
+            map->Buffer[i / 32] &= ~(1u << (i % 32));
+}
+void W32API RtlClearAllBits(struct w32_bitmap *map) {
+    w32_fill(map->Buffer, 0, (map->SizeOfBitMap / 32 + !!(map->SizeOfBitMap % 32)) * 4);
+}
+void W32API RtlSetAllBits(struct w32_bitmap *map) {
+    w32_fill(map->Buffer, 255, (map->SizeOfBitMap / 32 + !!(map->SizeOfBitMap % 32)) * 4);
+}
+ULONG W32API RtlNumberOfSetBits(const struct w32_bitmap *map) {
+    ULONG total = 0;
+    for (ULONG i = 0; i < map->SizeOfBitMap; i++)
+        total += (map->Buffer[i / 32] >> (i % 32)) & 1;
+    return total;
+}
+ULONG W32API RtlNumberOfClearBits(const struct w32_bitmap *map) {
+    return map->SizeOfBitMap - RtlNumberOfSetBits(map);
+}
+/* Search from hint, then consider starts below hint. A run may straddle
+ * hint, but it may never wrap around the end of the bitmap. */
+static ULONG find_bits(const struct w32_bitmap *map, ULONG n, ULONG hint, unsigned set) {
+    if (!map || n > map->SizeOfBitMap) return UINT32_MAX;
+    ULONG size = map->SizeOfBitMap;
+    if (hint >= size) hint = 0;
+    if (!n) return hint & ~7u;
+    for (unsigned pass = 0; pass <= !!hint; pass++) {
+        ULONG end = pass && hint <= size - n ? hint + n - 1 : size;
+        ULONG run = 0;
+        for (ULONG i = pass ? 0 : hint; i < end; i++) {
+            if (((map->Buffer[i / 32] >> (i % 32)) & 1u) != set) run = 0;
+            else if (++run == n) return i + 1 - n;
+        }
+    }
+    return UINT32_MAX;
+}
+ULONG W32API RtlFindSetBits(const struct w32_bitmap *map, ULONG n, ULONG hint) {
+    return find_bits(map, n, hint, 1);
+}
+ULONG W32API RtlFindClearBits(const struct w32_bitmap *map, ULONG n, ULONG hint) {
+    return find_bits(map, n, hint, 0);
+}
+ULONG W32API RtlFindClearBitsAndSet(struct w32_bitmap *map, ULONG n, ULONG hint) {
+    ULONG i = RtlFindClearBits(map, n, hint);
+    if (i != UINT32_MAX) RtlSetBits(map, i, n);
+    return i;
+}
+ULONG W32API RtlFindSetBitsAndClear(struct w32_bitmap *map, ULONG n, ULONG hint) {
+    ULONG i = RtlFindSetBits(map, n, hint);
+    if (i != UINT32_MAX) RtlClearBits(map, i, n);
+    return i;
+}
+int8_t W32API RtlFindLeastSignificantBit(uint64_t x) {
+    return x ? __builtin_ctzll(x) : -1;
+}
+int8_t W32API RtlFindMostSignificantBit(uint64_t x) {
+    return x ? 63 - __builtin_clzll(x) : -1;
+}
+ULONG W32API RtlUniform(ULONG *seed) {
+    return *seed = w32_divmod64((uint64_t)*seed * 0x7fffffedu + 0x7fffffc3u, 0x7fffffffu, 3);
+}
 static BOOLEAN all(const struct w32_bitmap *map, ULONG start, ULONG count, int set) {
     if (!range(map, start, count))
         return 0;
@@ -454,24 +644,29 @@ ULONG W32API RtlRandom(ULONG *seed) {
     return (ULONG)t;
 }
 /* Mapped-file (not loaded) image: section table lookup by raw data size. */
-void *W32API RtlImageRvaToVa(const void *nt, void *base, ULONG rva, const void **last) {
-    if (!nt || !base)
-        return 0;
+const void *W32API RtlImageRvaToSection(const void *nt, void *base, ULONG rva) {
+    (void)base;
+    if (!nt) return 0;
     const uint8_t *headers = nt;
     ULONG count = w32_u16(headers + 6), optional = w32_u16(headers + 20);
-    const uint8_t *table = headers + 24 + optional, *found = 0;
+    const uint8_t *table = headers + 24 + optional;
+    for (ULONG i = 0; i < count; i++) {
+        const uint8_t *s = table + i * 40;
+        ULONG va = w32_u32(s + 12), raw = w32_u32(s + 16);
+        if (rva >= va && rva - va < raw) return s;
+    }
+    return 0;
+}
+void *W32API RtlImageRvaToVa(const void *nt, void *base, ULONG rva, const void **last) {
+    if (!nt || !base) return 0;
+    const uint8_t *found = 0;
     if (last && *last) {
         const uint8_t *s = *last;
         ULONG va = w32_u32(s + 12), raw = w32_u32(s + 16);
         if (rva >= va && rva - va < raw)
             found = s;
     }
-    for (ULONG i = 0; !found && i < count; i++) {
-        const uint8_t *s = table + i * 40;
-        ULONG va = w32_u32(s + 12), raw = w32_u32(s + 16);
-        if (rva >= va && rva - va < raw)
-            found = s;
-    }
+    if (!found) found = RtlImageRvaToSection(nt, base, rva);
     if (!found)
         return 0;
     if (last)

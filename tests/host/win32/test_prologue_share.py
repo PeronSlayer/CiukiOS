@@ -89,25 +89,11 @@ def kind_of(text):
 def build_core(out):
     """ntdll, the census placeholders, KERNEL32, GDI32 and USER32 exactly as scripts/win32/builtins.build makes
     them (its first steps), without the rest of the store."""
-    from scripts.win32 import builtins,stubs,kernel32,gdi32,user32,upper_dlls,win98_versions,imm32
+    from scripts.win32 import builtins,stubs,kernel32,gdi32,user32,upper_dlls,imm32
     from scripts.win32.printing import FORWARDERS
     out=Path(out);out.mkdir(parents=True,exist_ok=True)
-    core=ROOT/'sdk/win32';flags=builtins.compile_flags();objects=[]
-    sources=sorted((core/'ldr').glob('*.c'))+sorted((core/'ntdll').glob('*.c'))+[core/'ntdll/context.S',core/'ntdll/runtime.S',
-        core/'services/ciuki.c',core/'services/start.c',core/'services/cab_lzx.c',core/'lz32/mspack/lzxd.c']
-    for source in sources:
-        obj=out/(source.parent.name+'-'+source.stem+'.obj');extra=[]
-        if source.name=='heap.c' and source.parent.name=='ntdll':
-            extra=['-I'+str(core/'ntdll/wine_heap'),'-I'+str(core/'ntdll/wine_heap/pe'),'-I'+str(ROOT/'third_party/wine/ntdll/include')]
-        if source.name in ('cab_lzx.c','lzxd.c'):
-            extra=['-DMSPACK_NO_DEFAULT_SYSTEM','-DSIZEOF_OFF_T=8','-I'+str(core/'lz32/compat'),'-I'+str(core/'lz32/mspack')]
-            if source.name=='lzxd.c':extra+=['-Wno-unused-parameter','-Wno-sign-compare']
-        subprocess.run(['clang',*flags,*extra,'-c',str(source),'-o',str(obj)],check=True);objects.append(str(obj))
-    (out/'ntdll-version.rc').write_text(win98_versions.apply('ntdll.dll',(core/'ntdll/version.rc').read_text()))
-    subprocess.run(['llvm-rc','/fo',str(out/'version.res'),str(out/'ntdll-version.rc')],check=True)
-    subprocess.run(['lld-link','/machine:x86','/dll','/entry:CiukiDllMain@12','/nodefaultlib','/safeseh:no','/base:0x70000000',
-        '/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no','/def:'+str(core/'ntdll/ntdll.def'),
-        '/export:CiukiProcessStart=_CiukiProcessStart@4','/out:'+str(out/'ntdll.dll'),*objects,str(out/'version.res')],check=True)
+    flags=builtins.compile_flags()
+    builtins.build_ntdll(out)
     research=ROOT/'docs/design/research/win32-layer-2026-10-14.md'
     extra={dll:set(names) for dll,names in upper_dlls.census_stub_amendments().items()}
     for dll,names in stubs.acceptance_extra(stubs.imports(research.read_text())).items(): extra.setdefault(dll,set()).update(names)
