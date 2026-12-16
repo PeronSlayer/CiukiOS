@@ -40,6 +40,7 @@ UINT W32API SendInput(UINT,const void *,int);
 #include <pthread.h>
 #include <sched.h>
 #include <sys/syscall.h>
+#include <linux/futex.h>
 #include <ciuki/present_abi.h>
 #define CHECK(x)                                                               \
   do {                                                                         \
@@ -345,7 +346,10 @@ HANDLE W32API GetModuleHandleA(const char *s) {
                                     : 0;
 }
 #define USER_EXPORT(name) {#name, (void *)name}
+extern BOOL W32API hm9_thread_priority(HANDLE,int) __attribute__((weak));
 void *W32API GetProcAddress(HANDLE h, const char *s) {
+  if(h==HOST_KERNEL && !strcmp(s,"SetThreadPriority"))
+    return hm9_thread_priority ? (void *)hm9_thread_priority : 0;
   if (h==HOST_KERNEL) return !strcmp(s,"GetFullPathNameA") ? (void *)help_fullpath : !strcmp(s,"GetFileAttributesA") ? (void *)help_attributes :
       !strcmp(s,"GetWindowsDirectoryA") ? (void *)help_windows_directory :
       !strcmp(s,"GetModuleFileNameA") ? (void *)help_module_file : 0;
@@ -769,6 +773,8 @@ static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) 
 static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c);
 /* fx-wormsmouse round 5: desk_stall_op holds what the desktop sends from the request with that opcode on. */
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
+  if(call==CIUKI_SYS_WAKE_WORD)
+    return (DWORD)syscall(SYS_futex,(void *)(uintptr_t)a,FUTEX_WAKE_PRIVATE,b,0,0,0);
   const struct ciuki_message *sent = (const void *)(uintptr_t)b;
   if (call == CIUKI_SYS_CHANNEL_SEND && desk_stall_op && sent->data[0] == DESK_V3_VERSION &&
       sent->data[1] == desk_stall_op) {
@@ -6246,6 +6252,7 @@ static void hl_menu_run(BOOL x555) {
 #include "hlmenu9_test.inc"
 #include "hlmenu9_r2_test.inc"
 #include "hlmenu9_r3_test.inc"
+#include "hlmenu9_r4_test.inc"
 #endif
 #include "hlmenu4_test.inc" /* fx-hlmenu4 */
 static void test_hl_primary_surface(void) {
@@ -9369,7 +9376,8 @@ static void run(void) {
 #ifdef HLMENU9_REPLAY
   if(getenv("CIUKI_HLMENU9_ONLY")) {
     const char *which=getenv("CIUKI_HLMENU9_ONLY");
-    if(!strncmp(which,"r3-",3))test_hlmenu9_r3(which);
+    if(!strncmp(which,"r4-",3))test_hlmenu9_r4(which);
+    else if(!strncmp(which,"r3-",3))test_hlmenu9_r3(which);
     else if(!strncmp(which,"r2-",3))test_hlmenu9_r2(which);
     else test_hlmenu9(which);
     wr_destroy(&server);ui_kernel_finish();return;

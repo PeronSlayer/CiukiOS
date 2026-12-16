@@ -63,6 +63,16 @@ void u32_paint_show_done(HWND *h) {
         # Preserve relative includes of substituted translation units.
         if name=='sdk/win32/user32/paint.c' and 'void u32_paint_show_ready(' not in content:
             content+='\nvoid u32_paint_show_ready(struct u32_window *w) {(void)w;}\n'
+        # A historical painter has no independent deadline scheduler. Keep
+        # it idle rather than backporting the fixed mechanism to a control.
+        if name=='sdk/win32/user32/paint.c' and 'DWORD u32_presentation_due(' not in content:
+            content+='\nDWORD u32_presentation_due(void) {return 0xffffffffu;}\n'
+        if name=='sdk/win32/user32/gdi_bridge.c' and 'BOOL u32_gdi_defer_output(' not in content:
+            content+='''
+BOOL u32_gdi_defer_output(void(W32API *emit)(const void *),const void *data,DWORD size) {
+    (void)emit;(void)data;(void)size;return 0;
+}
+'''
         if name=='sdk/win32/user32/runtime.c' and 'BOOL u32_output_pending;' not in content:
             content+='''
 BOOL u32_output_pending;

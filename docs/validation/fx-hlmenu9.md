@@ -1,5 +1,123 @@
 # fx-hlmenu9: synchronous painting and first-show publication
 
+## Round 4 review decisions
+
+The review of `255ce40ca` identified two remaining common-layer gaps.
+Checking a deadline only during a subsequent application flush is not a
+wall-clock escape. A painting callback can complete EndPaint and then sleep,
+wait on an unrelated object or compute without entering USER again.
+Likewise, serial admission during a standalone GDI operation can sleep with
+GDI held, even though USER is free. A second GUI thread can then acquire
+USER and wait for GDI, extending that diagnostic stall to the whole process.
+
+Microsoft's [synchronous and asynchronous drawing](https://learn.microsoft.com/en-us/windows/win32/gdi/synchronous-and-asynchronous-drawing)
+describes drawing immediately through UpdateWindow and RedrawWindow.
+[GdiFlush](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-gdiflush)
+describes flushing drawing batches; it does not authorize retaining completed
+pixels for the rest of an application's callback. Wine 10.0's
+[surface flushing](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/dce.c)
+also handles applications that never go idle, and its
+[DIB driver](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/dibdrv/dc.c)
+separates drawing locks from surface output. These sources motivate the
+completion requirement. The existing 200 ms escape and the new USER worker
+are CiukiOS mechanisms, not claims about Windows 98's private implementation.
+
+USER now owns a process-lifetime presentation worker. A hold or retained
+damage schedules its existing deadline under USER, then wakes or starts the
+worker after release. The worker takes USER, harvests damage and uses the
+normal common presenter without dispatching application messages. It sleeps
+on a sequence word until the earliest hold or display retry, indefinitely
+when idle. The sequence check and earlier-deadline wake cover mutations
+between scanning and sleeping. Unobserved requests retain their earliest
+deadline across nested operations and releasers. Time spent in post-release
+output or preemption consumes the remaining interval instead of restarting
+the timeout. No application timer, message pump or next
+GUI operation is needed. First show, nested setup, open paint DCs, per-window
+progress holds, placement batches and display retries use the same path.
+The worker joins USER's existing waiter handoff, so a busy GUI thread cannot
+repeatedly reacquire a free lock ahead of the deadline presenter.
+It also uses the existing DirectDraw pacer's relative priority of 2,
+resolved at startup outside GUI locks. Microsoft
+[SetThreadPriority](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadpriority)
+documents that new threads start at normal priority and lower-priority
+threads can be excluded by higher-priority CPU work. This bounded, sleeping
+presentation service must remain runnable ahead of ordinary application
+calculation; it does not change the process's priority class.
+Backing-store replacement and destruction retain their short internal
+flush barriers; the worker retries those transactions instead of observing
+half-replaced storage. USER -> GDI ordering and the existing clipping,
+lease and surface-copy transactions remain in force.
+
+Initial placement before its update regions exist is not an eligible paint
+turn. In particular, the logged 1152 ms desktop RPC cannot consume the next
+paint's 200 ms clock. That pre-commit guard ends when placement installs
+updates, a nested show installs its own updates, or a paint starts directly.
+It cannot survive a completed paint or an application paint callback. This
+supersedes the preparatory timeout described in Round 3: an independent
+presenter must not time out an uncommitted first show and expose its first
+partial drawing. A real-time RPC-delay replay paints two halves after the
+placement result and rejects any packet containing an unfinished half.
+
+Worker creation and module retention occur outside USER/GDI. The retained
+USER module reference prevents FreeLibrary from unmapping a live worker.
+ExitProcess reclaims both; DllMain never joins it. This follows Microsoft's
+[DLL lifetime guidance](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-best-practices)
+about loader-lock waits. Thread-creation failure is retried at a subsequent
+release. There is no new fatal failure path. Deadline delivery still needs
+a runnable worker, available internal locks and a functioning display path.
+
+GDI now has its own eight-record value queue. Conversion end markers close
+CPU intervals immediately through the non-emitting kernel action; report
+drain and slow-operation text wait for release. Nested GDI calls retain the
+queue. Both outer release and the temporary loader-lookup release detach
+it before giving up GDI. A detached batch may enter USER's queue if that
+thread still owns USER, or emit directly after both locks are free. The same
+private value seam protects USER text, typed UI records, page drains and
+presenter startup when USER is released inside a GDI transaction. Queue
+overflow is bounded and summarized. The bindings damage lock and resident
+descriptor locks contain no diagnostic emitters or loader lookups.
+Presenter startup has a separate reserved control slot, so a full diagnostic
+queue cannot discard publication work. Its post-GDI callback rechecks USER:
+if a transaction reacquired USER before dropping GDI, startup waits for that
+USER release instead of entering the loader under it.
+
+The primary Windows 98 references remain the local read-only Resource Kit,
+`wrkc28_8.htm` (USER and GDI responsibilities, per-Win32-thread queues),
+Microsoft [Q125867](https://helparchive.huntertur.net/document/39021) and
+[DDK Q282028](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/282028).
+The DDK article was rechecked; the complete DDK manual remains unavailable.
+Microsoft's [DirectX FAQ](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/directx-9-frequently-asked-questions)
+describes the specific Win9x surface-lock painting hazard. This does not
+identify every CiukiOS lock as Win16Mutex. Rechecked
+[WM_ERASEBKGND](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-erasebkgnd),
+[window styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-styles),
+[ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow),
+[RedrawWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-redrawwindow),
+[cooperative level](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setcooperativelevel),
+[display mode](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setdisplaymode),
+[Wine DirectDraw](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ddraw/ddraw.c),
+[ReactOS placement](https://raw.githubusercontent.com/reactos/reactos/master/win32ss/user/ntuser/winpos.c)
+and [ReactOS DirectDraw](https://doxygen.reactos.org/de/da2/ddraw__setcooperativelevel_8c.html)
+support retaining the existing show/erase/clipping and explicit exclusive-mode
+ordering. The worker publishes retained pixels; it does not predict mode
+switches, suppress required messages or change application visibility.
+
+Round 4's host replays run the production worker on a real host thread and
+translate only the native word blocking/wake primitives. They observe actual
+desktop damage and pixels while the callback remains active, with no explicit
+test flush. Historical `255ce40ca` supplies the negative control. Separate
+tests hold GDI without USER while producing conversion or slow-operation
+records and attempt both locks from a real peer during serial output.
+The local report records exact commands, results and sandbox-only omissions.
+The eleven required host modules passed all 164 applicable methods across
+the native matrix and focused reruns. All fifteen new scenarios reject
+`255ce40ca` and pass with the worker and deferred output. Production i686
+objects and USER/GDI PE links passed. The log schema was regenerated for
+the GDI suppression record; four hardware-report tests and schema/API
+generation passed. LeakSanitizer and the four i386 H1-dependent executions
+remain for the lead outside this sandbox. These results do not replace
+image acceptance or a hardware trial.
+
 ## Round 3 review decisions
 
 The review of `4a7c29565` found that EndPaint can run the last flush

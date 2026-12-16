@@ -2,14 +2,88 @@
 #include "internal.h"
 #include "../../../apps/libdeskui/dibparse.h"
 #include <w32/printing.h>
+#include <ciuki/abi.h>
+#if defined(_WIN32) && !defined(W32_HOST_MODEL)
+__declspec(dllimport) DWORD W32API GetLastError(void);
+#else
+extern DWORD W32API GetLastError(void);
+#endif
+extern DWORD w32r_gate(DWORD,DWORD,DWORD,DWORD);
 /* USER installs this optional, non-locking sink once at bind time. Never
  * look up a module or take USER while GDI is locked. */
 typedef BOOL(W32API *diagnostic_sink)(const char *,const char *);
 static diagnostic_sink volatile sink;
+static struct gdi_output_batch output;
+static BOOL conversion_flush;
+BOOL gdi_output_pending;
+BOOL W32API w32_gdi_defer_output(void(W32API *emit)(const void *),const void *data,DWORD size) {
+  if (!gdi_lock_held()) return 0;
+  gdi_output_pending=1;
+  /* The zero-payload control hook starts USER's presenter. Diagnostic
+   * overflow must never discard that independent publication mechanism. */
+  if (!size) {output.after_unlock=emit;return 1;}
+  if (size>GDI_OUTPUT_BYTES || output.count==GDI_OUTPUT_MAX) {output.dropped++;return 1;}
+  struct gdi_output *r=&output.records[output.count++];
+  r->emit=emit;
+  w32_copy(r->data.bytes,data,size);
+  return 1;
+}
+void gdi_output_take(struct gdi_output_batch *batch) {
+  batch->count=output.count;batch->dropped=output.dropped;
+  batch->after_unlock=output.after_unlock;output.after_unlock=0;
+  for (unsigned i=0;i<output.count;i++) batch->records[i]=output.records[i];
+  output.count=output.dropped=0;gdi_output_pending=conversion_flush=0;
+}
+struct diagnostic_output { BOOL phase; char text[CIUKI_DEBUG_WRITE_MAX+1]; };
+static void W32API emit_diagnostic(const void *data) {
+  const struct diagnostic_output *r=data;
+  diagnostic_sink hook=__atomic_load_n(&sink,__ATOMIC_ACQUIRE);
+  if (hook && hook(r->phase ? 0 : r->text,r->phase ? r->text : 0)) return;
+  const struct w32_services *s=w32_get_services();
+  if (s && s->diagnostic) s->diagnostic(s->opaque,r->phase ? "gdi-cpu" : "info","gdi32.dll",r->text);
+#ifndef W32_HOST_MODEL
+  else if (!r->phase) w32r_gate(CIUKI_SYS_DEBUG_WRITE,(DWORD)(uintptr_t)r->text,w32_strlen(r->text),0);
+#endif
+}
+void gdi_output_emit(const struct gdi_output_batch *batch) {
+  DWORD saved=GetLastError();
+  if (batch->after_unlock) batch->after_unlock(0);
+  for (unsigned i=0;i<batch->count;i++) batch->records[i].emit(batch->records[i].data.bytes);
+  if (batch->dropped) {
+    /* A fixed summary keeps overflow bounded even during serial pressure. */
+    const struct diagnostic_output r={.text="[gdi32] diagnostics suppressed"};
+    emit_diagnostic(&r);
+  }
+  SetLastError(saved);
+}
 void W32API w32_gdi_diagnostic_hook(diagnostic_sink hook) {
   __atomic_store_n(&sink,hook,__ATOMIC_RELEASE);
 }
 BOOL gdi_defer_diagnostic(const char *line,const char *phase) {
+  if (gdi_lock_held()) {
+    struct diagnostic_output r={.phase=!line};
+    const char *text=line ? line : phase;
+    /* held:* closes the CPU interval at the blit; only the frozen report
+     * is drained later. These kernel markers never enter serial output. */
+    if (phase && phase[0]=='h' && phase[1]=='e' && phase[2]=='l' && phase[3]=='d' && phase[4]==':') {
+      diagnostic_sink hook=__atomic_load_n(&sink,__ATOMIC_ACQUIRE);
+      BOOL handled=hook ? hook(0,phase) : 0;
+      /* 1: the kernel interval closed, with no report or with USER owning
+       * its drain. 2: a report is due on this GDI-only drawing thread. */
+      if (handled==1) return 1;
+      if (!handled) {
+        const struct w32_services *s=w32_get_services();
+        if (s && s->diagnostic) s->diagnostic(s->opaque,"gdi-cpu","gdi32.dll",phase);
+      }
+      if (conversion_flush) return 1;
+      conversion_flush=1;
+      text="flush";
+    }
+    unsigned n=0;
+    while (text && text[n] && n+1<sizeof(r.text)) {r.text[n]=text[n];n++;}
+    r.text[n]=0;
+    return w32_gdi_defer_output(emit_diagnostic,&r,sizeof(r));
+  }
   diagnostic_sink hook=__atomic_load_n(&sink,__ATOMIC_ACQUIRE);
   return hook && hook(line,phase);
 }

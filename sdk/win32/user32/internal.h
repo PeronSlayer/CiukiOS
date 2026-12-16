@@ -470,6 +470,11 @@ extern volatile DWORD u32_lock_owner, u32_lock_waiters;
 extern UINT u32_lock_depth;
 extern UINT u32_deferred_count; /* value-only diagnostics, protected by USER */
 extern BOOL u32_output_pending;
+extern BOOL u32_presentation_pending;
+void u32_presentation_arm(DWORD delay); /* under USER: wake the independent presenter after release */
+void u32_presentation_start(void); /* no USER/GDI lock */
+DWORD u32_presentation_due(void); /* under USER; relative milliseconds, INFINITE if idle */
+BOOL u32_gdi_defer_output(void(W32API *)(const void *),const void *,DWORD);
 BOOL u32_defer_line(const char *);
 BOOL u32_gdi_diagnostic(const char *,const char *);
 void u32_notice(const char *event,const char *detail);
@@ -501,7 +506,7 @@ static inline __attribute__((always_inline)) void u32_leave(int *unused) {
   (void)unused;
   if (--u32_lock_depth)
     return;
-  if (__builtin_expect(u32_deferred_count || u32_output_pending ||
+  if (__builtin_expect(u32_deferred_count || u32_output_pending || u32_presentation_pending ||
                        __atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE) != 0, 0))
     u32_lock_release();
   else

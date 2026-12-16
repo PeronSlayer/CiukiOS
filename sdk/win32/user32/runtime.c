@@ -163,7 +163,7 @@ void u32_defer_first_show(HWND h, DWORD tid, DWORD start, DWORD end, BOOL visibl
  * including the class, title and dialog text of disappearing windows. */
 #define U32_OUTPUT_MAX 8u
 struct user_output {
-  enum { OUTPUT_LINE, OUTPUT_UI, OUTPUT_STUB, OUTPUT_WARNING } type;
+  enum { OUTPUT_LINE, OUTPUT_UI, OUTPUT_STUB, OUTPUT_WARNING, OUTPUT_PAINT, OUTPUT_GDI } type;
   union { char line[CIUKI_DEBUG_WRITE_MAX+1]; struct ciuki_w32_ui_diagnostic ui; };
 };
 static struct user_output output[U32_OUTPUT_MAX];
@@ -183,22 +183,22 @@ static void copy_output(struct user_output *r,const char *line) {
   while (n+1<sizeof(r->line) && line[n]) {r->line[n]=line[n];n++;}
   r->line[n]=0;
 }
-BOOL u32_defer_line(const char *line) {
-  if (!owns_user()) return 0;
+static void W32API emit_output(const void *);
+static BOOL defer_output(const struct user_output *record) {
+  if (!owns_user()) return u32_gdi_defer_output(emit_output,record,sizeof(*record));
   struct user_output *r=reserve_output();
-  if (r) {
-    r->type=OUTPUT_LINE;
-    copy_output(r,line);
-  }
+  if (r) *r=*record;
   return 1;
 }
+BOOL u32_defer_line(const char *line) {
+  struct user_output r={.type=OUTPUT_LINE};
+  copy_output(&r,line);
+  return defer_output(&r);
+}
 void u32_notice(const char *event,const char *detail) {
-  if (!owns_user()) {w32_diag(event,"user32.dll",detail);return;}
-  struct user_output *r=reserve_output();
-  if (r) {
-    r->type=event[0]=='s' ? OUTPUT_STUB : OUTPUT_WARNING;
-    copy_output(r,detail);
-  }
+  struct user_output r={.type=event[0]=='s' ? OUTPUT_STUB : OUTPUT_WARNING};
+  copy_output(&r,detail);
+  if (!defer_output(&r)) w32_diag(event,"user32.dll",detail);
 }
 static void send_ui(const struct ciuki_w32_ui_diagnostic *ui) {
   struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_UI};
@@ -206,9 +206,8 @@ static void send_ui(const struct ciuki_w32_ui_diagnostic *ui) {
   u32_backend.call(&a,sizeof(a));
 }
 void u32_ui_record(const struct ciuki_w32_ui_diagnostic *ui) {
-  if (!owns_user()) {send_ui(ui);return;}
-  struct user_output *r=reserve_output();
-  if (r) {r->type=OUTPUT_UI;r->ui=*ui;}
+  struct user_output r={.type=OUTPUT_UI,.ui=*ui};
+  if (!defer_output(&r)) send_ui(ui);
 }
 static void drain_paint(void) {
   struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
@@ -217,7 +216,10 @@ static void drain_paint(void) {
 }
 void u32_paint_report_pending(void) {
   if (owns_user()) u32_output_pending=paint_reports=1;
-  else drain_paint();
+  else {
+    const struct user_output r={.type=OUTPUT_PAINT};
+    if (!defer_output(&r)) drain_paint();
+  }
 }
 /* The callback runs on the drawing thread and may hold GDI. Only inspect
  * ownership. A held end marker still closes the kernel's CPU interval now. */
@@ -229,18 +231,36 @@ static BOOL gdi_marker(const char *phase) {
 }
 BOOL u32_gdi_diagnostic(const char *line,const char *phase) {
   if (line) return u32_defer_line(line);
-  if (!owns_user()) return 0;
+  if (!owns_user()) {
+    if (__builtin_strncmp(phase,"held:",5)) return 0;
+    DWORD saved=GetLastError();
+    BOOL ready=gdi_marker(phase);
+    SetLastError(saved);
+    return ready ? 2 : 1; /* GDI queues only an actual report, never a blit */
+  }
   DWORD saved=GetLastError();
-  if (gdi_marker(phase)) u32_output_pending=gdi_reports=1;
+  if (!__builtin_strcmp(phase,"flush") || gdi_marker(phase)) u32_output_pending=gdi_reports=1;
   SetLastError(saved);
   return 1;
 }
+static void W32API emit_output(const void *data) {
+  const struct user_output *r=data;
+  if (defer_output(r)) return;
+  if (r->type==OUTPUT_UI) send_ui(&r->ui);
+  else if (r->type==OUTPUT_PAINT) drain_paint();
+  else if (r->type==OUTPUT_GDI) gdi_marker("flush");
+  else if (r->type==OUTPUT_LINE) u32_debug_line(r->line);
+  else w32_diag(r->type==OUTPUT_STUB ? "stub" : "warning","user32.dll",r->line);
+}
 static void release_owner(void) {
+  BOOL present=u32_presentation_pending;
+  u32_presentation_pending=0;
   if (__atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE)) {
     __atomic_add_fetch(&lock_handoffs, 1, __ATOMIC_ACQ_REL);
     __atomic_store_n(&u32_lock_owner, U32_HANDOFF, __ATOMIC_RELEASE);
   } else
     __atomic_store_n(&u32_lock_owner, 0, __ATOMIC_RELEASE);
+  if (present) u32_presentation_start();
 }
 static __attribute__((noinline)) void release_with_output(void) {
   struct deferred_record batch[U32_DEFERRED_MAX];
@@ -256,14 +276,9 @@ static __attribute__((noinline)) void release_with_output(void) {
    * while admission sleeps. Reentry gets its own, independent batch. */
   extern int wsprintfA(char *,const char *,...);
   DWORD saved=GetLastError();
-  if (drain) drain_paint();
-  if (gdi) gdi_marker("flush");
-  for (UINT i=0;i<n;i++) {
-    const struct user_output *r=&lines[i];
-    if (r->type==OUTPUT_UI) send_ui(&r->ui);
-    else if (r->type==OUTPUT_LINE) u32_debug_line(r->line);
-    else w32_diag(r->type==OUTPUT_STUB ? "stub" : "warning","user32.dll",r->line);
-  }
+  if (drain) {const struct user_output r={.type=OUTPUT_PAINT};emit_output(&r);}
+  if (gdi) {const struct user_output r={.type=OUTPUT_GDI};emit_output(&r);}
+  for (UINT i=0;i<n;i++) emit_output(&lines[i]);
   if (dropped) {
     char line[80];
     wsprintfA(line,"[user32] diagnostics suppressed=%u",dropped);
@@ -334,7 +349,7 @@ void u32_lock(void) {
       break;
     }
     if (++spins == 1000)
-      w32_diag("warning", "user32.dll", "user-lock-wait");
+      u32_notice("warning", "user-lock-wait");
     u32_backend.pause(1);
   }
   waiter_leave();

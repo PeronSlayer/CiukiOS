@@ -1408,6 +1408,10 @@ void u32_paint_show_ready(struct u32_window *w) {
     DWORD now=u32_ticks();
     w->paint_first_show_at=now ? now : 1u;
   }
+  /* A paced flush may not run at all during this callback. Starting the
+   * eligible show itself schedules the independent deadline scan. */
+  DWORD elapsed=paint_hold_elapsed(u32_ticks(),w->paint_first_show_at);
+  u32_presentation_arm(elapsed<PAINT_HOLD_MS ? PAINT_HOLD_MS-elapsed : 0);
 }
 void u32_paint_show_done(HWND *h) {
   struct u32_window *w=*h ? u32_window(*h) : 0;
@@ -1420,8 +1424,10 @@ void u32_paint_show_done(HWND *h) {
   u32_defer_first_show(w->handle,w->tid,start,now,!!(w->style&WS_VISIBLE));
 }
 static BOOL paint_hold(struct u32_window *root, DWORD now) {
-  if (root->paint_batch_depth && paint_hold_elapsed(now,root->paint_batch_at)<PAINT_HOLD_MS)
+  if (root->paint_batch_depth && paint_hold_elapsed(now,root->paint_batch_at)<PAINT_HOLD_MS) {
+    u32_presentation_arm(PAINT_HOLD_MS-paint_hold_elapsed(now,root->paint_batch_at));
     return 1;
+  }
   BOOL expired=0, holding=0;
   BOOL leased=u32_display_leased() || root->paint_buffered || root->paint_first_show;
   /* A retained page can still depend on this thread's ordinary windows
@@ -1432,12 +1438,12 @@ static BOOL paint_hold(struct u32_window *root, DWORD now) {
    * that hold from the first attempt too. No zero-clock early return and
    * no charging the preceding desktop transaction to a queued child. */
   BOOL setup=root->paint_first_show && root->paint_show_pending && !root->paint_show_ready;
-  if (setup && !root->paint_first_show_at) root->paint_first_show_at=now ? now : 1u;
+  /* Placement has not installed its initial update regions yet. There is
+   * no eligible paint turn to time. A nested show or actual paint entry
+   * sets readiness itself; a completed callback can never remain here.
+   * Do not charge a slow desktop RPC against the following first paint. */
+  if (setup) return 1;
   BOOL pending=tree_paint_pending(root,now,&holding,&expired);
-  if (setup) {
-    if (paint_hold_elapsed(now,root->paint_first_show_at)<PAINT_HOLD_MS) pending=holding=1;
-    else root->paint_show_ready=1; /* only the ordinary tree deadlines remain */
-  }
   /* Ordinary first show must also publish an application which never goes
    * idle (Wine 10.0 dce.c flush_window_surfaces). This is an absolute bound
    * from show, independent of each paint's renewable progress deadline. */
@@ -1479,6 +1485,7 @@ static BOOL paint_hold(struct u32_window *root, DWORD now) {
   if (expired) root->paint_hold_timed_out=1;
   /* A stopped window ceases to hold only itself. Another window can still
    * be making progress, or have a fresh queued paint, in this same tree. */
+  if (holding) u32_presentation_arm(u32_paint_hold_due());
   return holding;
 }
 /* Placement damage and another GUI thread can also invoke the presenter.
@@ -1486,8 +1493,8 @@ static BOOL paint_hold(struct u32_window *root, DWORD now) {
  * fx-hlmenu5 review H1: an open BeginPaint holds the presenter for at most
  * PAINT_HOLD_MS too, like a pending update. A WM_PAINT handler that blocks
  * between BeginPaint and EndPaint must not stop every other window of the
- * process (an MCI video, a finished page) for good; u32_paint_hold_due
- * bounds the message waits by the same deadline. */
+ * process (an MCI video, a finished page) for good. The independent USER
+ * presenter and message waits share that deadline. */
 BOOL u32_paint_tree_ready(struct u32_window *w, DWORD now) {
   if (!w->handle || w->parent || w->destroying) return 1;
   if (!w->redraw || !u32_paintable(w) || IsIconic(w->handle)) {
@@ -1514,12 +1521,9 @@ BOOL u32_paint_ready(void) {
     if (!u32_paint_tree_ready(&u32_windows[i],now)) ready=0;
   return ready;
 }
-/* fx-hlmenu4 round 4 (review F1): milliseconds until the first running hold
- * runs out, or 0xffffffff when none runs. The hold is checked only when a
- * flush runs; a thread about to block in its message wait (MsgWait,
- * GetMessage) bounds the wait by it, so a page whose pending window belongs
- * to another thread (busy, hung, or excluded by a GetMessage filter) is
- * can stop holding at its deadline without another message. An expired
+/* Milliseconds until the first running hold runs out, or 0xffffffff when
+ * none runs. Both the independent presenter and message waits use this
+ * schedule. A busy or blocked painter needs no further GUI call. An expired
  * window's wait no longer bounds the message wait; other live blockers in
  * that tree still hold publication and contribute their own deadlines. */
 DWORD u32_paint_hold_due(void) {
@@ -1552,12 +1556,42 @@ DWORD u32_paint_hold_due(void) {
   }
   return due;
 }
+DWORD u32_presentation_due(void) {
+  BOOL pending=0;
+  for (UINT i=0;i<u32_window_end;i++) {
+    const struct u32_window *w=&u32_windows[i];
+    if (w->handle && !w->parent && !w->destroying && w->redraw &&
+        !(w->paint_first_show && w->paint_show_pending && !w->paint_show_ready) &&
+        (w->damage.n || w->scroll_pending) &&
+        IsWindowVisible(w->handle) && !IsIconic(w->handle)) {pending=1;break;}
+  }
+  DWORD due=u32_paint_hold_due();
+  DWORD display=u32_display_gdi_due();
+  if (display<due) due=display;
+  if (!pending && due==0xffffffffu) return due;
+  /* Exact holds sleep until their boundary. GDI busy, a retained DC, a
+   * guarded backing-store replacement or failed transport retries at one
+   * frame, rather than losing its last notification or spinning at zero. */
+  return due==0xffffffffu ? 17u : due ? due : 1u;
+}
 static void flush(BOOL force) {
   if (u32_flush_hold)
     return;
   DWORD now = u32_ticks();
-  if (!force && (int32_t)(now - next_frame) < 0)
+  if (!force && (int32_t)(now - next_frame) < 0) {
+    /* A callback can EndPaint and then block before the next paced frame.
+     * Do not leave its first deadline unobserved until another GUI call. */
+    for (UINT i=0;i<u32_window_end;i++) {
+      const struct u32_window *w=&u32_windows[i];
+      if (w->handle && !w->parent && !w->destroying &&
+          !(w->paint_first_show && w->paint_show_pending && !w->paint_show_ready) &&
+          (w->damage.n || w->scroll_pending || w->dcs) &&
+          (w->paint_first_show || w->paint_buffered || w->paint_batch_depth || u32_display_leased())) {
+        u32_presentation_arm(u32_paint_hold_due());break;
+      }
+    }
     return;
+  }
   /* Observe queued work even when it has no damage yet. After CDS(NULL)
    * there is no leased presenter to do this scan: a hide/show can otherwise
    * lose an eligible wait behind another tree's open paint. */
@@ -1637,6 +1671,8 @@ static void flush(BOOL force) {
   if (any)
     next_frame = now + 17;
   u32_display_gdi_present();
+  DWORD due=u32_presentation_due();
+  if (due!=0xffffffffu) u32_presentation_arm(due);
 }
 void u32_flush(void) { flush(0); }
 void u32_flush_now(void) { flush(1); }
@@ -1653,6 +1689,13 @@ BOOL u32_held_drawn(void) {
   BOOL due = (int32_t)(u32_ticks() - next_frame) >= 0;
   if (due)
     flush(0);
+  else for (UINT i=0;i<u32_window_end;i++) {
+    const struct u32_window *w=&u32_windows[i];
+    if (w->handle && !w->parent && w->dcs &&
+        (w->paint_first_show || w->paint_buffered || w->paint_batch_depth || u32_display_leased())) {
+      u32_presentation_arm(u32_paint_hold_due());break;
+    }
+  }
   u32_unlock(0);
   return due;
 }

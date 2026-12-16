@@ -14,7 +14,7 @@ static const char *hm9_r3_case;
 static UINT hm9_r3_before,hm9_r3_draws,hm9_r3_modal,hm9_r3_lines,hm9_r3_seen;
 static BOOL hm9_r3_nested,hm9_r3_pumped;
 void hm9_gdi_marker(const char *phase) {
-  if(!hm9_r3_case || strcmp(hm9_r3_case,"r3-conversion"))return;
+  if(!hm9_r3_case || (strcmp(hm9_r3_case,"r3-conversion") && strncmp(hm9_r3_case,"r4-",3)))return;
   struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
   snprintf((char *)a.payload,sizeof(a.payload),"gdi-cpu check=%s module=gdi32.dll",phase);
   CHECK(!u32_backend.call(&a,sizeof(a)));

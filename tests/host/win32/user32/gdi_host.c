@@ -161,6 +161,7 @@ BOOL W32API RemoveDirectoryA(const char *name) {
   return 0;
 }
 extern void W32API w32_gdi_diagnostic_hook(BOOL(W32API *)(const char *,const char *)) __attribute__((weak));
+extern BOOL W32API w32_gdi_defer_output(void(W32API *)(const void *),const void *,DWORD) __attribute__((weak));
 #define EXPORT(name) {#name, (void *)name}
 static const struct {
   const char *name;
@@ -196,6 +197,7 @@ static const struct {
                EXPORT(w32_gdi_bind_surface) /* fx-wormsauto: held DCs follow a resize */,
                EXPORT(w32_gdi_unlock_hook) /* fx-hlplay: held DCs publish their drawing */,
                EXPORT(w32_gdi_diagnostic_hook),
+               EXPORT(w32_gdi_defer_output),
                EXPORT(w32_gdi_system_brush) /* fx-syscolor: GetSysColorBrush follows the scheme */,
                EXPORT(w32_gdi_move_surface) /* fx-hlplay round 2: the 16-bit primary surface */,
                EXPORT(w32_gdi_copy_surface) /* fx-hlplay round 3: its back-to-front copy */,

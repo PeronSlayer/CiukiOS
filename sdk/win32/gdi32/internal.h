@@ -151,6 +151,22 @@ void gdi_unlock(int *);
 int gdi_conversion_begin(unsigned);
 void gdi_conversion_end(int *);
 BOOL gdi_defer_diagnostic(const char *line,const char *phase);
+/* Fixed value snapshots under GDI; release detaches before any emitter runs. */
+#define GDI_OUTPUT_MAX 8u
+#define GDI_OUTPUT_BYTES 512u
+struct gdi_output {
+  void(W32API *emit)(const void *);
+  union { uint64_t align; uint8_t bytes[GDI_OUTPUT_BYTES]; } data;
+};
+struct gdi_output_batch {
+  unsigned count,dropped;
+  void(W32API *after_unlock)(const void *); /* reserved control work; never lost to log pressure */
+  struct gdi_output records[GDI_OUTPUT_MAX];
+};
+BOOL W32API w32_gdi_defer_output(void(W32API *)(const void *),const void *,DWORD);
+extern BOOL gdi_output_pending;
+void gdi_output_take(struct gdi_output_batch *);
+void gdi_output_emit(const struct gdi_output_batch *);
 /* fx-safedisc round 7: the uncontended GDI lock in the caller.
  *
  * SafeDisc 2.x disassembles every named export of KERNEL32, USER32 and

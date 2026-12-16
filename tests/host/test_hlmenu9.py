@@ -11,6 +11,60 @@ BASE='4e11aaef3'
 
 
 class Hlmenu9Tests(unittest.TestCase):
+    def test_round4_review(self):
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        cases=('r4-sleep','r4-compute','r4-wait','r4-open','r4-nested','r4-batch-complete','r4-rearm','r4-paced','r4-startup',
+               'r4-gdi-conversion','r4-gdi-slow','r4-gdi-mixed','r4-gdi-unbound','r4-gdi-lookup','r4-gdi-start')
+        for revision in ('255ce40ca','round4'):
+            old={}
+            if revision!='round4':
+                names=tuple('sdk/win32/user32/'+s+'.c' for s in ('paint','windows','runtime','gdi_bridge'))
+                names+=tuple('sdk/win32/gdi32/'+s+'.c' for s in ('objects','utilities'))
+                old=old_sources(names,revision)
+            binary=build_fixture(OUT/revision,substitute=old,extra_flags=('-DHLMENU9_REPLAY',))
+            for case in cases:
+                with self.subTest(revision=revision,case=case):
+                    result=subprocess.run([binary],env=dict(user_env(),CIUKI_HLMENU9_ONLY=case),
+                        capture_output=True,text=True,timeout=60,preexec_fn=no_core)
+                    output=result.stdout+result.stderr
+                    (OUT/(revision+'-'+case+'.log')).write_text(output)
+                    print('\n'.join(l for l in output.splitlines() if l.startswith(
+                        ('TRACE fx-hlmenu9','PASS fx-hlmenu9','USER CHECK'))),flush=True)
+                    if revision!='round4':
+                        self.assertNotEqual(result.returncode,0,output)
+                        self.assertIn('USER CHECK',output)
+                        if case=='r4-startup':
+                            self.assertTrue('__atomic_load_n(&hm9_r4_published,__ATOMIC_ACQUIRE)' in output or
+                                            'hm6_r11_pixel(hm9_root,' in output,output)
+                        elif case=='r4-gdi-start':
+                            self.assertIn('pacing_starts==starts+1',output)
+                        else:
+                            expected='!hm9_gdi_owned()' if 'gdi' in case else '__atomic_load_n(&hm9_r4_published,__ATOMIC_ACQUIRE)'
+                            self.assertIn(expected,output)
+                    else:
+                        self.assertEqual(result.returncode,0,output)
+                        self.assertIn('PASS fx-hlmenu9 '+case,output)
+
+    def test_native_user_pe_link(self):
+        # Compile and link USER itself without the store's i386 toolchain
+        # or H1 adapter. This verifies the worker's real PE32 imports.
+        from scripts.win32 import user32,builtins,stubs,census
+        out=OUT/'pe';out.mkdir(parents=True,exist_ok=True)
+        stubs.generate([ROOT/'docs/design/research/win32-layer-2026-10-14.md'],out/'generated')
+        # The real NTDLL link infers stdcall decoration from its objects.
+        # dlltool's definition-only adapter needs those two heap arities.
+        definition=(ROOT/'sdk/win32/ntdll/ntdll.def').read_text()
+        for name in ('RtlAllocateHeap','RtlFreeHeap'):
+            definition=definition.replace('    '+name+'\n','    '+name+'@12\n')
+        exports=out/'ntdll-exports.def';exports.write_text(definition)
+        subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(exports),
+                        '-l',str(out/'ntdll.lib')],check=True)
+        user32.build(out,0x70400000,builtins.compile_flags())
+        info=census.inspect((out/'user32.dll').read_bytes())
+        imports={symbol for dll in info['imports'] for symbol in dll['symbols']}
+        self.assertTrue({'CreateThread','CloseHandle','LoadLibraryA','FreeLibrary'}<=imports)
+        print('PASS fx-hlmenu9 production USER PE32 link and worker imports',flush=True)
+
     def test_round3_review(self):
         (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
         expected={'r3-update':'sent_count(DESK_DAMAGE)>hm9_r3_before',
@@ -172,7 +226,7 @@ class Hlmenu9Tests(unittest.TestCase):
         for name in ('proc/uaddr','proc/win32/diagnostics','proc/win32/records','core/task'):
             subprocess.run(['clang',*build_kernel.CFLAGS,'-I'+str(ROOT/'src/kernel/include'),
                 '-c',str(ROOT/('src/kernel/'+name+'.c')),'-o',str(OUT/(Path(name).name+'.o'))],check=True)
-        for name in ('paint','windows','unicode','runtime','paint_metrics','display','upper',
+        for name in ('paint','windows','unicode','runtime','presentation','paint_metrics','display','upper',
                      'desktop','input','clipboard','dialog','progman','session','gdi_bridge'):
             subprocess.run(['clang',*gdi32.FLAGS,'-I'+str(ROOT/'sdk/win32/include'),
                 '-I'+str(ROOT/'src/kernel/include'),'-c',str(ROOT/('sdk/win32/user32/'+name+'.c')),

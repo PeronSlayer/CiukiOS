@@ -61,6 +61,12 @@ static struct {
   BOOL(W32API *surface_transaction)(BOOL (*)(void *), void *);
   BOOL(W32API *resident_surface)(const void *, u32_resident_call, void *);
 } g;
+typedef BOOL(W32API *output_sink)(void(W32API *)(const void *),const void *,DWORD);
+static output_sink volatile defer_output;
+BOOL u32_gdi_defer_output(void(W32API *emit)(const void *),const void *data,DWORD size) {
+  output_sink hook=__atomic_load_n(&defer_output,__ATOMIC_ACQUIRE);
+  return hook && hook(emit,data,size);
+}
 /* Only USER-owned, non-dispatching staging actions enter here. Synthetic
  * adapters without a GDI engine serialize their own drawing. The production
  * adapter resolves this seam before it installs any window DC callbacks. */
@@ -566,6 +572,9 @@ void u32_gdi_ensure(void) {
   if (unlock_hook)
     unlock_hook(drawn);
   void(W32API *diagnostic_hook)(BOOL(W32API *)(const char *,const char *));
+  output_sink output;
+  *(void **)(&output)=GetProcAddress(module,"w32_gdi_defer_output");
+  __atomic_store_n(&defer_output,output,__ATOMIC_RELEASE);
   *(void **)(&diagnostic_hook)=GetProcAddress(module,"w32_gdi_diagnostic_hook");
   if (diagnostic_hook) diagnostic_hook(diagnostic);
   /* fx-hltrain, optional: GDI gets USER's display queries here, once, and
