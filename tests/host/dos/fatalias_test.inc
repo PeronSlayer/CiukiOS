@@ -116,3 +116,124 @@ static void fatalias_dos_tests(void) {
     rename_cut_at=rename_events=0;
     printf("PASS fatalias DOS logical crash cuts=%u, committed redo overlays=%u; zero cleanup writes\n",trials,committed);
 }
+
+/* Round 5: stop the writer after the first planned directory sector has
+ * landed, then admit a reader that did not see the write announcement.
+ * It must wait for the retained turn, rather than validate a partial view. */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    bool ready,paused,attempted,completed,waited;
+    unsigned mode,sectors,listings;
+    uint64_t first_sector;
+    uint32_t directory,first;
+    struct vfs_table reader;
+    struct vfs_find pattern;
+} fatalias_live={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER};
+static const char *fatalias_live_old="Longname original document alpha.txt";
+static const char *fatalias_live_new="Longname modified document omega.txt";
+static void fatalias_live_listing(bool after) {
+    struct fat_entry ent; int e;
+    if (!fatalias_live.mode) {
+        /* Restart an already resolved listing: parent lookup must not mask
+         * a missing gate in vfs_dir_walk_locked itself. */
+        struct vfs_find f=fatalias_live.pattern; f.cursor=0;
+        e=vfs_find_next(&fatalias_live.reader,&f,&ent);
+        if (!e) {
+            CHECK(ent.first==fatalias_live.first);
+            CHECK(!strcmp(ent.name,after ? fatalias_live_new : fatalias_live_old));
+            e=vfs_find_next(&fatalias_live.reader,&f,&ent); CHECK(e==-FS_ENOENT);
+            fatalias_live.listings++; return;
+        }
+    } else {
+        vfs_lock(&space,1u<<2); vfs_tag_locked(&space,"find");
+        uint32_t cursor=15;
+        e=vfs_fat_transaction_locked(&space,&volume,(struct fat_transaction_args){
+            .op=fatalias_live.mode==1 ? FAT_TX_LOOKUP : FAT_TX_NEXT,
+            .directory=fatalias_live.directory,.name="LONGNA~1.TXT",.directory_cursor=&cursor,.entry=&ent});
+        vfs_unlock(&space);
+    }
+    CHECK(!e && ent.first==fatalias_live.first);
+    CHECK(!strcmp(ent.name,after ? fatalias_live_new : fatalias_live_old));
+    fatalias_live.listings++;
+}
+static void *fatalias_live_reader(void *arg) {
+    (void)arg;
+    for (unsigned i=0;i<4;i++) fatalias_live_listing(false);
+    pthread_mutex_lock(&fatalias_live.lock);
+    fatalias_live.ready=true; pthread_cond_broadcast(&fatalias_live.changed);
+    while (!fatalias_live.paused) pthread_cond_wait(&fatalias_live.changed,&fatalias_live.lock);
+    fatalias_live.attempted=true; pthread_cond_broadcast(&fatalias_live.changed);
+    pthread_mutex_unlock(&fatalias_live.lock);
+    for (unsigned i=0;i<16;i++) fatalias_live_listing(true);
+    pthread_mutex_lock(&fatalias_live.lock);
+    fatalias_live.completed=true; pthread_cond_broadcast(&fatalias_live.changed);
+    pthread_mutex_unlock(&fatalias_live.lock);
+    return 0;
+}
+static void fatalias_live_sector(uint64_t lba) {
+    if (lba!=fatalias_live.first_sector && lba!=fatalias_live.first_sector+1) return;
+    /* Slot reservations clear newly exposed slots before publishing their
+     * owners. Gate only on retirement of old LFN slot 15. */
+    pthread_mutex_lock(&disk_lock);
+    bool retired=disk[fatalias_live.first_sector*512+15*32]==0xe5;
+    pthread_mutex_unlock(&disk_lock);
+    if (!retired) return;
+    fatalias_live.sectors|=lba==fatalias_live.first_sector ? 1u : 2u;
+    if (lba!=fatalias_live.first_sector || fatalias_live.paused) return;
+    pthread_mutex_lock(&fatalias_live.lock);
+    fatalias_live.paused=true; pthread_cond_broadcast(&fatalias_live.changed);
+    while (!fatalias_live.attempted) pthread_cond_wait(&fatalias_live.changed,&fatalias_live.lock);
+    pthread_mutex_unlock(&fatalias_live.lock);
+    struct timespec begin,now,delay={0,100000}; CHECK(!clock_gettime(CLOCK_MONOTONIC,&begin));
+    for (;;) {
+        /* Device windows retain the turn but release namespace/volume
+         * admission. Waiting readers must release their tickets too, so
+         * the writer can resume without a FIFO/turn deadlock. */
+        vfs_lock(&space,0);
+        bool queued=space.turn_waiters[2]!=0;
+        CHECK(space.turn_depth[2] && space.turn_owner[2]==fs_task_token());
+        vfs_unlock(&space);
+        if (queued) { fatalias_live.waited=true; break; }
+        pthread_mutex_lock(&fatalias_live.lock); bool completed=fatalias_live.completed; pthread_mutex_unlock(&fatalias_live.lock);
+        CHECK(!completed); CHECK(!clock_gettime(CLOCK_MONOTONIC,&now)); CHECK(now.tv_sec-begin.tv_sec<10);
+        nanosleep(&delay,0);
+    }
+}
+static void fatalias_live_tests(void) {
+    CHECK(device.logical);
+    for (unsigned lfn=0;lfn<2;lfn++) for (unsigned strict=0;strict<2;strict++) for (unsigned mode=0;mode<3;mode++) {
+        device.write_cache_state=strict ? BLKDEV_CACHE_ENABLED : BLKDEV_CACHE_DISABLED;
+        setup(); volume.strict_names=strict;
+        struct dos_unified u; struct dfv2_ifs ifs; struct dfv2_backend back;
+        if (lfn) fatalias_ifs_bind(&u,&ifs,&back);
+        OK(vfs_mkdir(&native_table,"C:/LIVE",0));
+        for (unsigned i=0;i<13;i++) { char p[40]; snprintf(p,sizeof(p),"C:/LIVE/PAD%u",i); lfn_native_file(p,""); }
+        char from[100],to[100]; snprintf(from,sizeof(from),"C:/LIVE/%s",fatalias_live_old); snprintf(to,sizeof(to),"C:/LIVE/%s",fatalias_live_new);
+        lfn_native_file(from,"payload");
+        struct fat_entry dir,source; OK(vfs_stat(&native_table,"C:/LIVE",&dir)); OK(vfs_stat(&native_table,from,&source));
+        CHECK(source.lfn_index==15 && source.index==18 && !strcmp(source.alias,"LONGNA~1.TXT"));
+        OK(vfs_flush_drive(&native_table,2));
+        OK(vfs_table_init(&space,&fatalias_live.reader,2));
+        OK(vfs_find_first(&fatalias_live.reader,"C:/LIVE/Longname*",0,&fatalias_live.pattern,&source));
+        fatalias_live.mode=mode; fatalias_live.directory=dir.first; fatalias_live.first=source.first;
+        fatalias_live.first_sector=volume.data_sector+(dir.first-2)*volume.spc;
+        fatalias_live.ready=fatalias_live.paused=fatalias_live.attempted=fatalias_live.completed=fatalias_live.waited=false;
+        fatalias_live.sectors=fatalias_live.listings=0;
+        pthread_t reader; OK(pthread_create(&reader,0,fatalias_live_reader,0));
+        pthread_mutex_lock(&fatalias_live.lock);
+        while (!fatalias_live.ready) pthread_cond_wait(&fatalias_live.changed,&fatalias_live.lock);
+        pthread_mutex_unlock(&fatalias_live.lock);
+        rename_live_write=fatalias_live_sector;
+        CHECK(fatalias_dos_rename(lfn ? &back : 0,from,to));
+        rename_live_write=0; CHECK(fatalias_live.paused); OK(pthread_join(reader,0));
+        CHECK(fatalias_live.waited && fatalias_live.sectors==3 && fatalias_live.listings==20);
+        fatalias_namespace(&volume,dir.first,source.first,fatalias_live_old,fatalias_live_new);
+        vfs_table_destroy(&fatalias_live.reader);
+        if (lfn) back.destroy(back.arg);
+        teardown();
+        printf("PASS fatalias live %s logical two-sector %s strict=%u cache=%s: reader queued after first sector, 20 exact endpoint scans, unique owner and intact payload\n",
+               lfn ? "AX=7156h" : "AH=56h",mode==0 ? "listing" : mode==1 ? "TX_LOOKUP" : "TX_NEXT",strict,strict ? "enabled" : "disabled");
+    }
+    device.write_cache_state=BLKDEV_CACHE_DISABLED;
+}

@@ -100,6 +100,19 @@ cold read-only overlay and writable recovery. The FAT specification's LFN
 ordinal/checksum association cannot detect a same-alias hybrid; this is a
 CiukiOS publication guarantee under the existing whole-sector write model,
 not an atomic-rename guarantee attributed to Linux or Windows.
+Round 5: logical LOOKUP/NEXT transactions, directory scans (including DOS
+find) and chain walks acquire the existing volume writer turn before
+reading. Waiting drops their volume reservation; nesting under the writer
+does not reacquire the turn. Provider calls still release the VFS guard,
+but the turn covers the complete scan or planned sector publication. A
+reader starting after the first sector's sequence announcement therefore
+waits for the whole rename, rather than accepting an intermediate name.
+Physical readers retain their existing guarded cache publication. This
+serializes each logical scan with mutations; separate find-first/find-next
+calls remain a live enumeration, without a new snapshot/iterator ABI.
+Linux's [directory locking rules](https://docs.kernel.org/filesystems/directory-locking.html)
+likewise exclude directory reads from rename updates with directory locks;
+this comparison supports mutual exclusion, not a Linux crash guarantee.
 VFS may reuse the parent from a case-insensitive path-cache hit, but takes
 the final component's spelling from the current request. Reusing the cached
 leaf would silently turn a case-only DOS rename into an unchanged spelling.

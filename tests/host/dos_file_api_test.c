@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <inttypes.h>
 #include <stdarg.h>
+#include <time.h>
 static char ifs_failure_log[256];
 static unsigned ifs_failure_logs;
 void klog(const char *fmt,...) {
@@ -24,12 +25,12 @@ void *__real_malloc(size_t);
 void *__real_calloc(size_t,size_t);
 void *__real_aligned_alloc(size_t,size_t);
 void __real_free(void *);
-static bool allocation_fault(void) { return ++allocation_calls==allocation_fail; }
-void *__wrap_malloc(size_t n) { if (allocation_fault()) return 0; void *p=__real_malloc(n); if (p) allocations_live++; return p; }
-void *__wrap_calloc(size_t n,size_t m) { if (allocation_fault()) return 0; void *p=__real_calloc(n,m); if (p) allocations_live++; return p; }
-void *__wrap_aligned_alloc(size_t align,size_t n) { if (allocation_fault()) return 0; void *p=__real_aligned_alloc(align,n); if (p) allocations_live++; return p; }
-void __wrap_free(void *p) { if (p) { assert(allocations_live); allocations_live--; } __real_free(p); }
-#define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
+static bool allocation_fault(void) { return __atomic_add_fetch(&allocation_calls,1,__ATOMIC_RELAXED)==allocation_fail; }
+void *__wrap_malloc(size_t n) { if (allocation_fault()) return 0; void *p=__real_malloc(n); if (p) __atomic_add_fetch(&allocations_live,1,__ATOMIC_RELAXED); return p; }
+void *__wrap_calloc(size_t n,size_t m) { if (allocation_fault()) return 0; void *p=__real_calloc(n,m); if (p) __atomic_add_fetch(&allocations_live,1,__ATOMIC_RELAXED); return p; }
+void *__wrap_aligned_alloc(size_t align,size_t n) { if (allocation_fault()) return 0; void *p=__real_aligned_alloc(align,n); if (p) __atomic_add_fetch(&allocations_live,1,__ATOMIC_RELAXED); return p; }
+void __wrap_free(void *p) { if (p) { unsigned live=__atomic_fetch_sub(&allocations_live,1,__ATOMIC_RELAXED); assert(live); } __real_free(p); }
+#define CHECK(x) do { __atomic_add_fetch(&checks,1,__ATOMIC_RELAXED); if (!(x)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 #define OK(x) CHECK((x)==0)
 static struct dos_file bridge;
 static struct vfs space;
@@ -53,6 +54,8 @@ static bool io_tracking,transport_hold,legacy_volume_claim;
  * offline through DOS error handling. Reads resume only for cold recovery. */
 static unsigned rename_events,rename_cut_at;
 static bool rename_tracking,rename_power_lost;
+static void (*rename_live_write)(uint64_t);
+static pthread_mutex_t disk_lock=PTHREAD_MUTEX_INITIALIZER;
 static int rename_event(void) {
     if (rename_tracking && ++rename_events==rename_cut_at) { rename_power_lost=true; return -FS_EIO; }
     return 0;
@@ -66,7 +69,8 @@ static int fault_io(void) {
 }
 static int block_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buf) {
     if (rename_power_lost) return -FS_EIO;
-    CHECK(!blkdev_range(dev,lba,count)); reads++; wall_time+=3; monitor_time++;
+    CHECK(!blkdev_range(dev,lba,count)); __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&wall_time,3,__ATOMIC_RELAXED); __atomic_add_fetch(&monitor_time,1,__ATOMIC_RELAXED);
     if (fail_lba && lba<=fail_lba && count>fail_lba-lba) { fail_lba=0; return -FS_EIO; }
     if (transport_hold) {
         const struct vfs_request *r=fs_request_current(); CHECK(r);
@@ -75,19 +79,21 @@ static int block_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buf) 
     }
     int fault=fault_io(); if (fault) return fault;
     if (fail_read && !--fail_read) return -FS_EIO;
-    memcpy(buf,disk+lba*512,(size_t)count*512);
+    pthread_mutex_lock(&disk_lock); memcpy(buf,disk+lba*512,(size_t)count*512); pthread_mutex_unlock(&disk_lock);
     if (stop_on_read) { stop_on_read=false; cancel_request=true; }
     return 0;
 }
 static int block_write(struct blkdev *dev,uint64_t lba,uint32_t count,const void *buf) {
     if (rename_power_lost) return -FS_EIO;
     if (provider_revoked) { writes++; return -FS_EACCES; }
-    CHECK(!blkdev_range(dev,lba,count)); writes++; wall_time+=3; monitor_time++;
+    CHECK(!blkdev_range(dev,lba,count)); __atomic_add_fetch(&writes,1,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&wall_time,3,__ATOMIC_RELAXED); __atomic_add_fetch(&monitor_time,1,__ATOMIC_RELAXED);
     int fault=fault_io(); if (fault) return fault;
     if (fail_write && !--fail_write) return -FS_EIO;
     if (lba<=fail_write_lba && count>fail_write_lba-lba) return -FS_EIO;
     for (unsigned i=0;i<count;i++) {
-        memcpy(disk+(lba+i)*512,(const uint8_t *)buf+i*512,512);
+        pthread_mutex_lock(&disk_lock); memcpy(disk+(lba+i)*512,(const uint8_t *)buf+i*512,512); pthread_mutex_unlock(&disk_lock);
+        if (rename_live_write) rename_live_write(lba+i);
         int e=rename_event(); if (e) return e;
     }
     return 0;
@@ -107,9 +113,9 @@ static bool memory_check(void *arg,uint32_t linear,size_t n,bool write) {
 static void memory_read(void *arg,uint32_t linear,void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); for (size_t i=0;i<n;i++) ((uint8_t *)buf)[i]=guest[bridge.a20 ? linear+i : (linear+i)&0xfffff]; }
 static void memory_write(void *arg,uint32_t linear,const void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); for (size_t i=0;i<n;i++) guest[bridge.a20 ? linear+i : (linear+i)&0xfffff]=((const uint8_t *)buf)[i]; }
 static void memory_release(void *arg) { (void)arg; pins=0; }
-static uint64_t wall(void *arg) { (void)arg; return wall_time; }
-static uint64_t monitor(void *arg) { (void)arg; return monitor_time; }
-static void pause_time(void *arg) { (void)arg; wall_time+=1000; }
+static uint64_t wall(void *arg) { (void)arg; return __atomic_load_n(&wall_time,__ATOMIC_RELAXED); }
+static uint64_t monitor(void *arg) { (void)arg; return __atomic_load_n(&monitor_time,__ATOMIC_RELAXED); }
+static void pause_time(void *arg) { (void)arg; __atomic_add_fetch(&wall_time,1000,__ATOMIC_RELAXED); }
 static uint8_t critical_flags_seen,critical_cause_seen;
 static bool critical_close_expected; /* fx-dosclose cases: Retry may be absent */
 static bool critical(void *arg,uint64_t token,const struct dos_file_frame *f,uint8_t flags,uint8_t cause) {
@@ -1246,7 +1252,10 @@ static void vcache_close_tests(void) {
 #include "dos/fatalias_test.inc"
 int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--fatalias")) {
-        fatalias_dos_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+        fatalias_dos_tests(); fatalias_live_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"--fatalias-live")) {
+        fatalias_live_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
     }
     if (argc==2 && !strcmp(argv[1],"--vcache")) {
         vcache_close_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
@@ -1283,7 +1292,7 @@ int main(int argc,char **argv) {
         /* LFN hints and replacement metadata must also cross physical FAT
          * transaction publication, beyond the private logical provider. */
         device.logical=false; unified_drive_tests(false); device.logical=true;
-        fatalias_dos_tests();
+        fatalias_dos_tests(); fatalias_live_tests();
     }
     assert(!blk_request_pool_host_cleanup()); assert(!allocations_live);
     puts("PASS dos_file_api final cleanup: zero live allocations and transport requests");
