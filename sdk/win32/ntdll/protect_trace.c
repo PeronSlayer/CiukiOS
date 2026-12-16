@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "protect_trace.h"
 #include "trace_gates.h"
+#include "../services/observation.h"
 #include <w32/shims.h>
 
 #define TRACE_IMPORTS 4096u
@@ -237,6 +238,12 @@ void w32_trace_bound(struct w32_loader *l,struct w32_module *m){
      * results retain their real addresses, including prologue inspection. */
     for(unsigned n=0;n<g->count;n++){
         struct trace_import *d=&g->imports[n];
+        /* The resident heap observer checks its scope under the loader
+         * lock. Tracing that private check would itself allocate shadow
+         * storage and issue an ordinary diagnostic. Keep the bound call. */
+        if(m->builtin && !w32_stricmp(m->name,"kernel32.dll") &&
+           !w32_strcmp(d->module,"ntdll.dll") && !w32_strcmp(d->symbol,"w32_shim_current"))
+            continue;
         int executable=0;
         uintptr_t pc=(uintptr_t)d->target;
         for(struct w32_module *dep=l->modules;dep;dep=dep->next){
@@ -367,6 +374,26 @@ void w32_trace_enter_c(struct trace_regs *r){
     }
     a.value[5]=(ULONG)r->cx;a.value[6]=(ULONG)r->dx;
     a.value[9]=saved;a.value[10]=(ULONG)r->ret;a.value[11]=(ULONG)r->target;a.value[12]=d->known;
+    /* A Win32 block address cannot be below LOW. Send possible size/address
+     * collisions before reserving a continuation or allocating shadow calls.
+     * Kernel32 already reports the real completion. Only the kernel has the
+     * same-heap history and can decide whether to retain extended context.
+     * pushal saved SP after the descriptor and flags pushes; the original
+     * return slot, not that intermediate SP, is ESP at the API boundary. */
+    if(a.value[2]>=CIUKI_W32_LOW && a.value[4]==7 && d->known &&
+       !w32_strcmp(d->module,"kernel32.dll") && !w32_strcmp(d->symbol,"HeapAlloc")){
+        a.value[13]=1;
+        a.value[14]=(ULONG)r->ax;a.value[15]=(ULONG)r->bx;
+        a.value[16]=(ULONG)r->si;a.value[17]=(ULONG)r->di;
+        a.value[18]=(ULONG)r->bp;a.value[19]=(ULONG)slot;
+        a.value[20]=(ULONG)r->flags;a.value[21]=1;
+        struct ciuki_w32_diagnostic record={.header={1,sizeof(record),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+        w32_copy(record.payload,&a,sizeof(a));
+        w32_observe_resident(&record,sizeof(record),record.kind);
+        if(t)t->guard=0;
+        teb->LastErrorValue=saved;
+        return;
+    }
     if(t&&t->calls){
         /* Prune abandoned returns on this stack, retaining tail-forwarded
          * frames that still own the same return slot. */

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
 #include "trace_checkpoint.h"
+#include "heap_trace.h"
 #include <w32/shims.h>
 DWORD W32API GetLastError(void) { return NtCurrentTeb()->LastErrorValue; }
 void W32API SetLastError(DWORD n) { NtCurrentTeb()->LastErrorValue = n; }
@@ -159,18 +160,34 @@ BOOL W32API HeapDestroy(HANDLE h) {
   return 1;
 }
 void *W32API HeapAlloc(HANDLE h, DWORD f, DWORD n) {
-  void *p=RtlAllocateHeap(h, f, n);
-  k32_trace_heap_result(h,f,n,p);
+  void *p = RtlAllocateHeap(h, f, n);
+  if (k32_heap_traced())
+    k32_heap_trace("HeapAlloc", 0, h, f, n, 0, K32_PTR(p), __builtin_return_address(0));
   return p;
 }
 void *W32API HeapReAlloc(HANDLE h, DWORD f, void *p, DWORD n) {
-  return RtlReAllocateHeap(h, f, p, n);
+  if (!k32_heap_traced()) return RtlReAllocateHeap(h, f, p, n);
+  void *caller = __builtin_return_address(0);
+  DWORD ptr = K32_PTR(p);
+  k32_heap_trace("HeapReAlloc", 1, h, f, ptr, n, 0, caller);
+  void *result = RtlReAllocateHeap(h, f, p, n);
+  k32_heap_trace("HeapReAlloc", 0, h, f, ptr, n, K32_PTR(result), caller);
+  return result;
 }
 BOOL W32API HeapFree(HANDLE h, DWORD f, void *p) {
-  return RtlFreeHeap(h, f, p);
+  if (!k32_heap_traced()) return RtlFreeHeap(h, f, p);
+  void *caller = __builtin_return_address(0);
+  DWORD ptr = K32_PTR(p);
+  k32_heap_trace("HeapFree", 1, h, f, ptr, 0, 0, caller);
+  BOOL result = RtlFreeHeap(h, f, p);
+  k32_heap_trace("HeapFree", 0, h, f, ptr, 0, result, caller);
+  return result;
 }
 DWORD W32API HeapSize(HANDLE h, DWORD f, const void *p) {
-  return RtlSizeHeap(h, f, p);
+  DWORD result = RtlSizeHeap(h, f, p);
+  if (k32_heap_traced())
+    k32_heap_trace("HeapSize", 0, h, f, K32_PTR(p), 0, result, __builtin_return_address(0));
+  return result;
 }
 BOOL W32API HeapValidate(HANDLE h, DWORD f, const void *p) {
   return RtlValidateHeap(h, f, p);

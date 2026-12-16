@@ -1695,6 +1695,9 @@ python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel_loade
 
 # f5-06 kernel32 production VFS endpoints and direct-file INI parity.
 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel32.py
+# fx-gtaheap: resident heap observations and the exact IA-32 layout replay.
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_heap_observation.py
+nice -n 19 "$root/build/host/win32/heap-wine/observation-layout32"
 python3 -B "$root/tests/host/win32/test_winsock.py"
 python3 -B "$root/tests/host/test_winsock_probe.py"
 # f3-63: the classic-kernel H50 CPU boot is retired. Native DOS file API

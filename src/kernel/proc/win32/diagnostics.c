@@ -24,11 +24,17 @@ struct w32_stub_record {struct w32_stub_record *next;char name[212];};
 #define TRACE_CHUNKS ((CIUKI_W32_TRACE_LIMIT+TRACE_CHUNK-1)/TRACE_CHUNK)
 #define TRACE_HOT 64u
 #define TRACE_LOOKUPS 16u
-#define TRACE_HEAP_RESULTS 16u
+#include "heap_observation.h"
+#define TRACE_HEAP_RESULTS 64u
 struct trace_snapshot {
     struct ciuki_w32_trace r;
     uint32_t tid, seq, tick, tick_delta, published, clock, valid, prior, module_base;
-    uint64_t ms, delta, value, elapsed;
+    uint64_t ms;
+    union {
+        struct {uint64_t delta, value, elapsed;};
+        struct heap_match match;
+        const struct heap_site *site;
+    };
     uint32_t module_lookup; /* private text producer, not a public trace event */
 };
 struct trace_hot { char module[48], symbol[64]; uint64_t calls; };
@@ -54,7 +60,9 @@ struct trace_ring {
     struct trace_snapshot lookups[TRACE_LOOKUPS];
     uint32_t lookup_count, lookup_next;
     uint64_t lookup_dropped;
+    struct heap_history history;
     struct trace_snapshot heaps[TRACE_HEAP_RESULTS];
+    struct heap_site sites[TRACE_HEAP_RESULTS];
     uint32_t heap_count, heap_next;
     uint64_t heap_dropped;
     struct trace_hot hot[TRACE_HOT];
@@ -277,6 +285,25 @@ static void trace_emit(struct process *p,const struct trace_snapshot *e){
     struct ciuki_w32_trace r=e->r;const uint32_t *v=r.value;
     uint32_t seq=e->seq,tick=e->tick,tick_delta=e->tick_delta,published=e->published,
         clock=e->clock,valid=e->valid,prior=e->prior;
+    if(!e->module_lookup && heap_boundary(&r)){
+        if(r.id){
+            const struct heap_site *site=e->site;
+            const uint32_t *c=site->code;
+            w32_log("[win32] trace pid=%u tid=%u seq=%u event=enter id=%u module=kernel32.dll function=HeapAlloc args=7:%08x:%08x:%08x:00000000 error=%u caller=%08x target=%08x known=1 entry_only=1 tick_ms=%llu regs=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x live_seq=%u depth=%u returns=%08x:%08x:%08x:%08x code_start=%08x code_bytes=%u code_hex=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x",
+                p->pid,e->tid,seq,r.id,v[0],v[1],v[2],v[9],v[10],v[11],(unsigned long long)e->ms,
+                v[14],v[15],v[5],v[6],v[16],v[17],v[18],v[19],v[20],site->live_seq,site->depth,
+                site->returns[0],site->returns[1],site->returns[2],site->returns[3],
+                site->bytes?v[10]-site->bytes:0,site->bytes,
+                c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],c[8],c[9],c[10],c[11],c[12],c[13],c[14],c[15]);
+            return;
+        }
+        const struct heap_match *m=&e->match;
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s id=0 module=kernel32.dll function=%s args=%x:%08x:%08x:%08x:%08x result=00000000:%08x error=%u caller=%08x known=1 entry_only=%u tick_ms=%llu peb=%08x history_wrapped=%u alloc_seq=%u alloc_ptr=%08x alloc_bytes=%08x released_seq=%u",
+            p->pid,e->tid,seq,trace_events[r.event],r.symbol,v[4],v[0],v[1],v[2],v[3],v[7],v[9],v[10],v[13],
+            (unsigned long long)e->ms,v[11],!!(v[5]&HEAP_HISTORY_WRAPPED),
+            m->seq,m->ptr,m->bytes,m->released);
+        return;
+    }
     uint64_t ms=e->ms,delta=e->delta,value=e->value,elapsed=e->elapsed;
     if(e->module_lookup){
         w32_log("[win32] trace pid=%u tid=%u seq=%u event=module-handle api=%s module=%s name_ptr=%08x handle=%08x status=%08x error=%u name_flags=%u header_state=%u lfanew=%08x image_base=%08x image_size=%08x headers=%08x sections=%u export_rva=%08x export_size=%08x section_align=%08x entry_rva=%08x directories=%u tick_ms=%llu",
@@ -433,6 +460,7 @@ static void trace_checkpoint(struct process *p,struct w32_diagnostic_state *s,co
         irq_restore(flags);trace_ring_free(fresh);return;
     }
     struct trace_ring *frozen=s->trace_ring;
+    fresh->history=frozen->history;
     s->trace_ring=fresh;s->trace_flushing=true;
     if(decision)s->exit_checkpointed=true;
     uint32_t lines=ceiling-s->trace_logged;
@@ -457,6 +485,7 @@ static void lookup_header(struct process *p,uint32_t v[22]){
     memcpy(&signature,nt,4);memcpy(&machine,nt+4,2);memcpy(&sections,nt+6,2);
     memcpy(&olen,nt+20,2);memcpy(&magic,nt+24,2);
     if(off<64||signature!=0x4550||machine!=0x14c||magic!=0x10b||olen<96)return;
+    v[4]=olen; /* length to the section table after the optional header */
     memcpy(&v[15],nt+52,4);memcpy(&v[16],nt+80,4);memcpy(&v[17],nt+84,4);v[18]=sections;
     memcpy(&v[21],nt+56,4);memcpy(&v[10],nt+40,4);memcpy(&v[11],nt+116,4);
     if(v[11]){
@@ -466,24 +495,13 @@ static void lookup_header(struct process *p,uint32_t v[22]){
     }
     v[3]=5;
 }
-/* Exact scalar-only completion admitted by the resident transport. Never
- * admit arbitrary TRACE events here: BEGIN/END and checkpoints can allocate
- * or log, and counter events may read application memory. */
-bool w32_heap_observation(const struct ciuki_w32_diagnostic *a){
-    if(a->kind!=CIUKI_W32_DIAG_TRACE)return false;
-    struct ciuki_w32_trace r;memcpy(&r,a->payload,sizeof(r));
-    return r.event==CIUKI_W32_TRACE_LEAVE && !r.id &&
-        !memcmp(r.module,"kernel32.dll",sizeof("kernel32.dll")) &&
-        !memcmp(r.symbol,"HeapAlloc",sizeof("HeapAlloc")) &&
-        r.value[4]==7 && r.value[12]==1 && !r.value[13];
-}
 static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic *a,unsigned lookup){
     struct process *p=t->process;
     struct w32_diagnostic_state *s=p->w32?p->w32->diagnostics:0;
     a->status=CIUKI_W32_TRACE_OFF;
     if(!s||!p->w32->secdrv)return;
     struct ciuki_w32_trace r;memcpy(&r,a->payload,sizeof(r));
-    bool heap=w32_heap_observation(a);
+    bool heap=!lookup && heap_boundary(&r);
     if(r.event<CIUKI_W32_TRACE_BEGIN||r.event>CIUKI_W32_TRACE_CONTEXT)return;
     if(r.event==CIUKI_W32_TRACE_BEGIN){
         if(s->trace_state)return;
@@ -512,6 +530,22 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
     }
     struct trace_snapshot e={.r=r,.tid=t->tid,.clock=3,.module_lookup=lookup};
     uint32_t *v=e.r.value;
+    struct heap_match match={0};
+    struct heap_site site={0};
+    bool origin=false;
+    if(heap && r.id){
+        origin=heap_origin(t,&ring->history,v,&site);
+        /* Medium-sized nonmatches keep the ordinary numeric ENTER only. */
+        if(!origin)memset(v+14,0,8*sizeof(*v));
+    }else if(heap){
+        /* After an oversized failure keep the associated teardown even
+         * when unrelated heaps generate many frees in the exit window. */
+        if(r.symbol[4]=='F' && ring->history.focus && v[0]!=ring->history.focus){
+            ring->heap_dropped++;
+            return;
+        }
+        match=heap_observe(&ring->history,&e.r,s->trace_count+1);
+    }
     if(lookup)lookup_header(p,v);
     if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"GetTickCount")){e.clock=0;e.value=v[7];e.valid=1;}
     else if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"winmm.dll")&&!diag_cmp(r.symbol,"timeGetTime")){e.clock=1;e.value=v[7];e.valid=1;}
@@ -563,6 +597,10 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
         ring->lookup_next=(ring->lookup_next+1)%TRACE_LOOKUPS;
         if(ring->lookup_count<TRACE_LOOKUPS)ring->lookup_count++;else ring->lookup_dropped++;
     }else if(heap){
+        if(origin){
+            ring->sites[ring->heap_next]=site;
+            e.site=&ring->sites[ring->heap_next];
+        }else if(!r.id)e.match=match;
         ring->heaps[ring->heap_next]=e;
         ring->heap_next=(ring->heap_next+1)%TRACE_HEAP_RESULTS;
         if(ring->heap_count<TRACE_HEAP_RESULTS)ring->heap_count++;else ring->heap_dropped++;
