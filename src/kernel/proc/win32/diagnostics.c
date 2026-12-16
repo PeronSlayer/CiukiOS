@@ -322,7 +322,10 @@ static void trace_emit(struct process *p,const struct trace_snapshot *e){
         return;
     }
     uint64_t ms=e->ms,delta=e->delta,value=e->value,elapsed=e->elapsed;
-    if(e->module_lookup){
+    if(e->module_lookup==3){
+        w32_log("[win32] trace pid=%u tid=%u seq=%u event=proc-address api=LdrGetProcedureAddress module=%s function=%s handle=%08x address=%08x status=%08x error=%u ordinal=%u name_flags=%u caller=%08x tick_ms=%llu",
+            p->pid,e->tid,seq,r.module,r.symbol,v[0],v[1],v[2],v[3],v[4],v[5],v[6],(unsigned long long)e->ms);
+    }else if(e->module_lookup){
         w32_log("[win32] trace pid=%u tid=%u seq=%u event=module-handle api=%s module=%s name_ptr=%08x handle=%08x status=%08x error=%u name_flags=%u header_state=%u lfanew=%08x image_base=%08x image_size=%08x headers=%08x sections=%u export_rva=%08x export_size=%08x section_align=%08x entry_rva=%08x directories=%u tick_ms=%llu",
             p->pid,e->tid,seq,e->module_lookup==1?"GetModuleHandleA":"LdrGetDllHandle",r.symbol,
             v[0],v[7],v[1],v[9],v[2],v[3],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],v[10],v[11],
@@ -563,8 +566,9 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
         }
         match=heap_observe(&ring->history,&e.r,s->trace_count+1);
     }
-    if(lookup)lookup_header(p,v);
-    if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"GetTickCount")){e.clock=0;e.value=v[7];e.valid=1;}
+    if(lookup && lookup<=2)lookup_header(p,v);
+    if(lookup){ /* private scalar completions never enter clock/user reads */ }
+    else if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"GetTickCount")){e.clock=0;e.value=v[7];e.valid=1;}
     else if(r.event==CIUKI_W32_TRACE_LEAVE&&!diag_cmp(r.module,"winmm.dll")&&!diag_cmp(r.symbol,"timeGetTime")){e.clock=1;e.value=v[7];e.valid=1;}
     else if(r.event==CIUKI_W32_TRACE_LEAVE&&((!diag_cmp(r.module,"kernel32.dll")&&!diag_cmp(r.symbol,"QueryPerformanceCounter")&&v[7])||
             (!diag_cmp(r.module,"ntdll.dll")&&!diag_cmp(r.symbol,"NtQueryPerformanceCounter")&&!v[7]))){
@@ -701,6 +705,24 @@ static void module_lookup_record(struct proc_thread *t,const char *reason,const 
     r.value[0]=v[0];r.value[7]=v[1];r.value[1]=v[2];r.value[9]=v[3];r.value[2]=v[4];
     struct ciuki_w32_diagnostic a={.kind=CIUKI_W32_DIAG_TRACE};memcpy(a.payload,&r,sizeof(r));
     trace_record_impl(t,&a,api);
+}
+/* Private scalar grammar, shared preallocated lookup tail and loss counter.
+ * No user-memory access, state allocation, pinning, logging or flush here. */
+static void proc_lookup_record(struct proc_thread *t,const char *reason,const char *token){
+    if(!t->process->w32->secdrv)return;
+    unsigned length=0;
+    while(length<48 && token[length] && token[length]!='!')length++;
+    if(!length || length==48 || token[length]!='!')return;
+    const char *bang=token+length;
+    if(!diag_token(bang+1) || strlen(bang+1)>=64)return;
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_LEAVE};
+    memcpy(r.module,token,(unsigned)(bang-token));
+    if(!diag_token(r.module))return;
+    memcpy(r.symbol,bang+1,strlen(bang+1)+1);
+    static const char *const fields[]={"","","","","","",""};
+    if(!device_values(reason,fields,7,r.value) || r.value[5]>15)return;
+    struct ciuki_w32_diagnostic a={.kind=CIUKI_W32_DIAG_TRACE};memcpy(a.payload,&r,sizeof(r));
+    trace_record_impl(t,&a,3);
 }
 static void device_remember(struct w32_diagnostic_state *s,const struct device_operation *op){
     unsigned k=op->kind-1;
@@ -1065,6 +1087,14 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
         reason[n]=0;
         if(!strncmp(text+n," module=",8)&&t->process->w32)
             module_lookup_record(t,reason,text+n+8);
+        return;
+    }
+    if(a->kind==1&&!strncmp((const char *)a->payload,"proc-address check=",19)){
+        const char *text=(const char *)a->payload+19;char reason[64];unsigned n=0;
+        while(n+1<sizeof(reason)&&text[n]&&text[n]!=' '){reason[n]=text[n];n++;}
+        reason[n]=0;
+        if(!strncmp(text+n," module=",8)&&t->process->w32)
+            proc_lookup_record(t,reason,text+n+8);
         return;
     }
     if(a->kind==CIUKI_W32_DIAG_PAINT){

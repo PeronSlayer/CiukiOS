@@ -351,6 +351,8 @@ class TesterLogs(unittest.TestCase):
 
     def test_safedisc_round27_history_survives_the_filter(self):
         lines=[
+            '[win32] trace pid=28 tid=70 seq=36656 event=proc-address api=LdrGetProcedureAddress module=ntdll.dll function=NtQueryInformationProcess handle=70000000 address=70010000 status=00000000 error=123 ordinal=0 name_flags=0 caller=10010000 tick_ms=133333',
+            '[win32] trace pid=28 tid=70 seq=36657 event=proc-address api=LdrGetProcedureAddress module=ntdll.dll function=#4096 handle=70000000 address=00000000 status=c0000139 error=123 ordinal=4096 name_flags=1 caller=10010000 tick_ms=133333',
             '[win32] nt-cdrom-ioctl pid=28 code=00024000 in=0 out=804 result=0 tick_ms=133329 raw_tick=133350',
             '[win32] trace pid=28 event=operation device=secdrv code=ef002407 command=00000043 in=1300 out=3096 result=0 tick_ms=133329 tid=70 handle=00000000 bytes=0 ms=0 written=1 driver_value=00000000 raw_tick=133350',
             '[win32] trace pid=28 event=optical-file tid=73 api=ReadFile handle=00000120 drive=3 file_id=77 offset=0 requested=65536 bytes=65536 result=0 ms=2787 tick_ms=133329 raw_tick=133350',

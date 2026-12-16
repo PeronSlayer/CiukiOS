@@ -152,6 +152,8 @@ NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordi
         return locked;
     struct w32_module *m = handle(base);
     if (!m || !address) {
+        w32_proc_trace(m ? m->name : 0, 0, ordinal, base, 0, STATUS_INVALID_PARAMETER,
+                       (ULONG)(uintptr_t)__builtin_return_address(0), 2);
         RtlLeaveCriticalSection(&loader->lock);
         return STATUS_INVALID_PARAMETER;
     }
@@ -159,6 +161,8 @@ NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordi
     const char *symbol = 0;
     if (name) {
         if (name->Length >= sizeof(text) || (!name->Buffer && name->Length)) {
+            w32_proc_trace(m->name, 0, ordinal, base, 0, STATUS_INVALID_PARAMETER,
+                           (ULONG)(uintptr_t)__builtin_return_address(0), 2);
             RtlLeaveCriticalSection(&loader->lock);
             return STATUS_INVALID_PARAMETER;
         }
@@ -168,6 +172,8 @@ NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordi
     }
     *address = w32_ldr_proc(loader, m, symbol, ordinal, 0xffffffffu);
     NTSTATUS status = *address ? 0 : result();
+    w32_proc_trace(m->name, symbol, ordinal, base, *address, status,
+                   (ULONG)(uintptr_t)__builtin_return_address(0), 0);
     char number[12];
     if (!symbol) {
         unsigned at = 0, value = ordinal;

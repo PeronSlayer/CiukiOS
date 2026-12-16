@@ -7,15 +7,44 @@
 #include <stdlib.h>
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"module lookup line %u\n",__LINE__); exit(1); } } while (0)
 static unsigned notes;
-static char last_name[64],last_detail[80];
+static char last_name[112],last_detail[80],last_event[24];
 static void observe(void *ctx,const char *event,const char *name,const char *detail){
-    (void)ctx;if(strcmp(event,"module-handle"))return;
+    (void)ctx;if(strcmp(event,"module-handle")&&strcmp(event,"proc-address"))return;
     /* Observation remains inside the lock to pin the image; its kernel
      * transport, scalar tail and reads must therefore never wait. */
     if(!strstr(detail,":c000000d:"))CHECK(NtCurrentTeb()->ProcessEnvironmentBlock->FastPebLock->RecursionCount>0);
     CHECK(strlen(name)<sizeof(last_name)&&strlen(detail)<sizeof(last_detail));
-    strcpy(last_name,name);strcpy(last_detail,detail);notes++;
+    strcpy(last_name,name);strcpy(last_detail,detail);strcpy(last_event,event);notes++;
     NtCurrentTeb()->LastErrorValue=999; /* observing must not alter last error */
+}
+static void exports(struct w32_pe *pe){
+    struct w32_loader l;w32_ldr_init(&l,&host.services,&host.peb);w32_ldr_bind(&l);
+    struct w32_module m={.pe=*pe,.builtin=1};strcpy(m.name,"ntdll.dll");l.modules=&m;
+    struct w32_directory d=pe->dirs[0];CHECK(d.size>=40);
+    const uint8_t *head=w32_pe_span(pe,d.rva,40);CHECK(head);
+    ULONG base=w32_u32(head+16),nf=w32_u32(head+20),nn=w32_u32(head+24);
+    const uint8_t *functions=w32_pe_span(pe,w32_u32(head+28),nf*4);
+    const uint8_t *names=w32_pe_span(pe,w32_u32(head+32),nn*4);
+    const uint8_t *ordinals=w32_pe_span(pe,w32_u32(head+36),nn*2);
+    CHECK(nf&&nf<=65536&&nn<=nf&&functions&&names&&ordinals);
+    const char *prior=0;
+    for(ULONG i=0;i<nn;i++){
+        const char *name=w32_pe_string(pe,w32_u32(names+i*4));CHECK(name);
+        CHECK(!prior||strcmp(prior,name)<0);prior=name;
+        ULONG index=w32_u16(ordinals+i*2);CHECK(index<nf);
+        ULONG rva=w32_u32(functions+index*4);CHECK(rva&&w32_pe_span(pe,rva,1));
+        /* ntdll exports are direct; a future forwarder needs an explicit
+         * target fixture, never compare a forwarder string with a function. */
+        CHECK(rva<d.rva||rva-d.rva>=d.size);
+        ANSI_STRING s={(uint16_t)strlen(name),(uint16_t)(strlen(name)+1),(char *)name};
+        void *named=0,*numbered=0;host.teb.LastErrorValue=123;
+        CHECK(!LdrGetProcedureAddress(pe->image,&s,0,&named));
+        CHECK(!LdrGetProcedureAddress(pe->image,0,base+index,&numbered));
+        CHECK(named==pe->image+rva&&numbered==named&&host.teb.LastErrorValue==123);
+    }
+    printf("EXPORT ntdll base=%08x directory=%08x bytes=%08x ordinal_base=%u functions=%u names=%u eat=%08x names_rva=%08x ordinals_rva=%08x sorted=1 direct_lookup_agrees=1\n",
+        (ULONG)(uintptr_t)pe->image,d.rva,d.size,base,nf,nn,w32_u32(head+28),w32_u32(head+32),w32_u32(head+36));
+    l.modules=0;w32_ldr_shutdown(&l);
 }
 static void headers(const char *name,struct w32_pe *pe,const uint8_t *source){
     const uint8_t *mapped=pe->image;
@@ -73,6 +102,35 @@ int host_main(int argc,char **argv){
         /* NULL retrieves the main executable's base without a refcount change. */
         l.main=m;CHECK(!LdrGetDllHandle(0,0,0,&handle)&&handle==m->pe.image);
         CHECK(m->references==references&&notes==5*enabled&&host.teb.LastErrorValue==123);l.main=0;
+        /* Scalar completion from the production loader, including a counted
+         * non-NUL name and failed lookup. The private copy is never rescanned
+         * through the caller's buffer by the observation. */
+        char symbol[]="FixtureValueX";ANSI_STRING s={12,12,symbol};void *proc=0;
+        CHECK(!LdrGetProcedureAddress(m->pe.image,&s,0,&proc)&&proc==m->pe.image+0x1000);
+        CHECK(notes==6*enabled&&host.teb.LastErrorValue==123&&m->references==references);
+        if(enabled){
+            char want[80];snprintf(want,sizeof(want),"%08x:%08x:00000000:0000007b:00000000:00000000:",
+                (ULONG)(uintptr_t)m->pe.image,(ULONG)(uintptr_t)proc);
+            CHECK(!strcmp(last_event,"proc-address")&&!strcmp(last_name,"provider.dll!FixtureValue"));
+            CHECK(!strncmp(last_detail,want,strlen(want)));
+        }
+        CHECK(!LdrGetProcedureAddress(m->pe.image,0,7,&proc)&&proc==m->pe.image+0x1000);
+        if(enabled)CHECK(!strcmp(last_name,"provider.dll!#7")&&strstr(last_detail,":00000007:00000001:"));
+        symbol[0]='f';CHECK(LdrGetProcedureAddress(m->pe.image,&s,0,&proc)==STATUS_ENTRYPOINT_NOT_FOUND&&!proc);
+        if(enabled)CHECK(strstr(last_detail,":c0000139:0000007b:"));
+        s.Length=256;CHECK(LdrGetProcedureAddress(m->pe.image,&s,0,&proc)==STATUS_INVALID_PARAMETER&&!proc);
+        CHECK(notes==9*enabled&&host.teb.LastErrorValue==123&&m->references==references);
+        char long_symbol[256];memset(long_symbol,'a',255);long_symbol[255]=0;
+        s=(ANSI_STRING){255,256,long_symbol};
+        CHECK(LdrGetProcedureAddress(m->pe.image,&s,0,&proc)==STATUS_ENTRYPOINT_NOT_FOUND&&!proc);
+        if(enabled)CHECK(strlen(last_name)==strlen("provider.dll!")+63&&strstr(last_detail,":00000000:00000004:"));
+        s=(ANSI_STRING){3,4,"A B"};
+        CHECK(LdrGetProcedureAddress(m->pe.image,&s,0,&proc)==STATUS_ENTRYPOINT_NOT_FOUND&&!proc);
+        if(enabled)CHECK(!strcmp(last_name,"provider.dll!A_B")&&strstr(last_detail,":00000000:00000008:"));
+        CHECK(notes==11*enabled&&host.teb.LastErrorValue==123&&m->references==references);
+        CHECK(LdrGetProcedureAddress(m->pe.image,0,0xffffffffu,&proc)==STATUS_ENTRYPOINT_NOT_FOUND&&!proc);
+        if(enabled)CHECK(!strcmp(last_name,"provider.dll!#4294967295")&&strstr(last_detail,":ffffffff:00000001:"));
+        CHECK(notes==12*enabled&&host.teb.LastErrorValue==123&&m->references==references);
         w32_ldr_shutdown(&l);host.services.close(&host,&file);
         if(collision)host.services.unmap(&host,collision,0x4000);
         CHECK(!host.allocations&&!host.mappings);
@@ -86,6 +144,7 @@ int host_main(int argc,char **argv){
         void *image=host.services.map(&host,pe.preferred,pe.size,1);CHECK(image);
         CHECK(w32_pe_copy_image(&pe,image)&&w32_pe_relocate(&pe,pe.preferred)&&w32_pe_protect(&pe,&host.services));
         headers(argv[i],&pe,file.bytes);
+        if(i==2)exports(&pe); /* first production-built DLL is ntdll */
         host.services.unmap(&host,image,pe.size);host.services.close(&host,&file);
     }
     CHECK(!host.allocations&&!host.mappings);

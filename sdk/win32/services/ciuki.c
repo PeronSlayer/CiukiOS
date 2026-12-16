@@ -205,7 +205,8 @@ static void diagnostic(void *o, const char *event, const char *module, const cha
                 break;
             a.payload[at++] = *p >= 32 && *p <= 126 ? *p : '?';
         }
-    if (!w32_strcmp(event,"module-handle")) w32_observe_resident(&a, sizeof(a), 0);
+    if (!w32_strcmp(event,"module-handle") || !w32_strcmp(event,"proc-address"))
+        w32_observe_resident(&a, sizeof(a), 0);
     else w32_ciuki_call(&a, sizeof(a));
 }
 static int fingerprint(void *o,struct w32_shim_identity *id){

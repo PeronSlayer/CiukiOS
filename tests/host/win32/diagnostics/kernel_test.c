@@ -953,6 +953,56 @@ static void heap_origin_test(void){
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS resident HeapAlloc origin, scoped registers, bounded stack, executable PE bytes and losses");
 }
+static void gtantdll_proc_lookup(void){
+    uint64_t before=g_ticks;struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
+    const char *text="proc-address check=00600000:70010000:00000000:0000007b:00000001:00000000:10010000 module=ntdll.dll!NtQueryPerformanceCounter";
+    strcpy((char *)a.payload,text);
+    struct ciuki_w32_diagnostic trace={.header={1,sizeof(trace),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&trace,&r);
+    struct w32_diagnostic_state *s=p->w32->diagnostics;
+    /* A clock-export name must not send this scalar completion through the
+     * ordinary performance-counter buffer reader. The base is cold. */
+    struct ciuki_w32_vm q=request(0x600000,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(p->memory,&q));
+    CHECK(!ua_write(p->memory,0x400000,&a,sizeof(a)));
+    q=request(0x400000,4096,0,W32_PAGE_READONLY);CHECK(!w32_vm_protect(p->memory,&q));
+    unsigned backing=p->memory->backing,blocks=heap_blocks;
+    t->task->w32_slow_window=1;t->task->w32_slow_suppressed=7;t->task->w32_slow_max=456;
+    g_ticks=10000;diagnostic_log[0]=0;
+    struct trap_frame tf={.ebx=0x400000,.ecx=sizeof(a),.edx=W32_DIAGNOSTIC};
+    for(unsigned i=0;i<TRACE_LOOKUPS+3;i++){
+        alloc_fail=1;CHECK(!w32_syscall(&tf));CHECK(alloc_fail==1);alloc_fail=-1;
+        CHECK(!diagnostic_log[0]&&p->memory->backing==backing&&!p->memory->pins&&heap_blocks==blocks);
+        CHECK(t->task->w32_slow_window==1&&t->task->w32_slow_suppressed==7&&t->task->w32_slow_max==456);
+    }
+    CHECK(s->trace_count==TRACE_LOOKUPS+4&&s->trace_ring->lookup_count==TRACE_LOOKUPS);
+    CHECK(s->trace_ring->lookup_dropped==3);
+    struct trace_snapshot *e=&s->trace_ring->lookups[(s->trace_ring->lookup_next+TRACE_LOOKUPS-1)%TRACE_LOOKUPS];
+    CHECK(e->module_lookup==3&&e->r.value[0]==0x600000&&e->r.value[1]==0x70010000&&e->r.value[3]==123);
+    CHECK(e->r.value[4]==1&&e->r.value[6]==0x10010000&&!strcmp(e->r.symbol,"NtQueryPerformanceCounter"));
+    /* Captured names and scalars survive producer mutation. */
+    memset(a.payload,0,sizeof(a.payload));
+    trace_emit(p,e);
+    CHECK(strstr(diagnostic_log,"event=proc-address api=LdrGetProcedureAddress module=ntdll.dll function=NtQueryPerformanceCounter handle=00600000 address=70010000 status=00000000 error=123 ordinal=1 name_flags=0 caller=10010000"));
+    diagnostic_log[0]=0;tf.ebx=0x600000;CHECK(w32_syscall(&tf)==-EFAULT);
+    CHECK(!diagnostic_log[0]&&p->memory->backing==backing&&s->trace_ring->lookup_dropped==4);
+    const char *bad[]={
+        "proc-address check=0:0:0:0:0:10:0 module=ntdll.dll!Foo", /* invalid flags */
+        "proc-address check=0:0:0:0:0:0 module=ntdll.dll!Foo", /* missing field */
+        "proc-address check=0:0:0:0:0:0:0 module=ntdll.dll", /* no symbol */
+        "proc-address check=0:0:0:0:0:0:0 module=ntdll.dll!private text"
+    };
+    unsigned count=s->trace_count;
+    for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++){
+        strcpy((char *)a.payload,bad[i]);w32_diagnostic_record(t,&a);CHECK(s->trace_count==count);
+    }
+    trace_checkpoint(p,s,"test-procs");
+    CHECK(strstr(diagnostic_log,"module_records=16 module_dropped=4"));
+    destroy_win32(p);diagnostic_log[0]=0;g_ticks=before;
+    puts("PASS gtantdll procedure completions: scalar-only resident transport, no allocation/pins/page-in/latency output, bounded exact losses");
+}
 static void gtasd_module_lookup(void){
     struct process *p;struct proc_thread *t=new_win32(&p);CHECK(!w32_process_init(p));
     struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
@@ -1069,6 +1119,7 @@ int main(int argc,char **argv){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
     if(argc==2&&!strcmp(argv[1],"gtasd")){gtasd_clock();return 0;}
     if(argc==2&&!strcmp(argv[1],"gtasd-modules")){gtasd_module_lookup();return 0;}
+    if(argc==2&&!strcmp(argv[1],"gtantdll-procs")){gtantdll_proc_lookup();return 0;}
     if(argc==2&&!strcmp(argv[1],"resident-latency")){resident_latency();return 0;}
     if(argc==2&&!strcmp(argv[1],"heap-metadata")){heap_scalar_history();return 0;}
     if(argc==2&&!strcmp(argv[1],"heap-origin")){heap_origin_test();return 0;}
@@ -1084,7 +1135,7 @@ int main(int argc,char **argv){
         if(!strcmp(argv[1],"cd-records"))cd_ioctl_numeric_records();
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
-        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

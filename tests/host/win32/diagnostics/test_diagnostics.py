@@ -67,6 +67,10 @@ class DiagnosticTests(unittest.TestCase):
         r=subprocess.run([self.kernel_program(),'resident-latency'],capture_output=True,text=True,env=os.environ)
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 
+    def test_procedure_lookup_resident_scalars(self):
+        r=subprocess.run([self.kernel_program(),'gtantdll-procs'],capture_output=True,text=True,env=os.environ)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
     def test_heap_completion_nonblocking(self):
         r=subprocess.run([self.kernel_program(),'resident-heap'],capture_output=True,text=True,env=os.environ)
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
