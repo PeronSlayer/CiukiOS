@@ -1899,11 +1899,12 @@ static UINT min_maximize(HWND h, int cmd, RECT *rect) {
 }
 /* CreateWindowEx here shows a WS_VISIBLE top-level window without the
  * ShowWindow(SW_SHOW) that activates it on Windows, so an activating
- * command that changes nothing still activates such a window when it is
- * not active. */
+ * command can still activate it here. SW_SHOWNORMAL on a normal visible
+ * window is already complete (Wine 10.0 show_window). Even an activation
+ * callback could synchronously change the update region or placement. */
 static BOOL unchanged(struct u32_window *w, int cmd, BOOL old) {
   struct u32_thread *t = u32_thread();
-  if (old && !w->parent && (cmd == 1 || cmd == 3 || cmd == 5 || cmd == 9 || cmd == 10) && t &&
+  if (old && !w->parent && (cmd == 3 || cmd == 5 || cmd == 9 || cmd == 10) && t &&
       t->input->active != w->handle)
     u32_set_active(w->handle, 1); /* fx-xprocwin round 4: ShowWindow's activation flashes when refused */
   return old;

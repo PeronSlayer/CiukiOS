@@ -205,6 +205,7 @@ class Hlmenu6Tests(unittest.TestCase):
         # Preserve its body and legacy reporting for the current callers.
         resident=old[ROOT/'sdk/win32/gdi32/resident.c']
         with resident.open('a') as source:
+            source.write('\n#include "'+str(ROOT/'sdk/win32/gdi32/paint.h')+'"\n')
             source.write('''
 int gdi_resident_copy_written(struct w32_dib *d, const RECT *r,
     const struct w32_dib *s, POINT p, int *stored) {
@@ -221,6 +222,7 @@ int gdi_resident_overwrite(const struct w32_dib *s) {
  * predates the optional GDI paint observer and emits no markers. */
 #include <ciuki/abi.h>
 struct ciuki_w32_paint_call gdi_paint;
+struct gdi_paint_interval gdi_interval;
 void gdi_paint_begin(unsigned k) { (void)k; }
 void gdi_paint_source(struct dc *d) { (void)d; }
 void gdi_paint_bitmap(const struct bitmap *b,const struct w32_dib *s,int get) {

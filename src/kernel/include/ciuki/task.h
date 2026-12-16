@@ -30,6 +30,7 @@ enum task_prio { P_DEVICE, P_INTERACTIVE, P_NORMAL, P_IDLE, P_HIGH, P_COUNT };
 #define KSTACK_CANARY   0xC1A0CA7Au /* lowest word of every kernel stack */
 #define KSTACK_FILL     0xA5u
 struct task;
+void w32_paint_clock_tick(struct task *) __attribute__((weak));
 struct kwait;
 struct process;
 struct sched_stats {
@@ -175,6 +176,7 @@ struct task {
     uint32_t w32_wait_kind;
     bool w32_deliberate_wait; /* private latency policy, not a wire record */
     uint32_t w32_wait_timeout; /* W32_INFINITE or requested milliseconds */
+    uint32_t w32_paint_mask; /* active local paint clocks, never a user pointer */
     uint32_t w32_activity_pid, w32_activity_tid; /* private diagnostic identity */
     uint64_t w32_activity_start, w32_activity_user, w32_activity_kernel, w32_activity_blocked;
     uint64_t w32_activity_deliberate;  /* fx-acc10: deliberate_blocked_ticks at the window start */

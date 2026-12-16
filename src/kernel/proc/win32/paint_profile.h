@@ -3,7 +3,7 @@
 #ifndef CIUKI_PAINT_PROFILE_H
 #define CIUKI_PAINT_PROFILE_H
 #include <ciuki/task.h>
-#define W32_PAINT_SLOTS 16u
+#define W32_PAINT_SLOTS CIUKI_W32_PAINT_SLOTS
 #define W32_PAINT_WAITS 8u
 /* Private observation batch: one wake endpoint for all dependencies. */
 struct w32_wait_observation {
@@ -16,8 +16,8 @@ struct w32_paint_wait_detail {
     uint32_t op,object,type,owner,value,count;
     uint64_t blocked,wall,max_wall;
 };
-#define W32_PAINT_SLOW_MS 50u
-#define W32_PAINT_TOP 8u
+#define W32_PAINT_SLOW_MS CIUKI_W32_PAINT_SLOW_MS
+#define W32_PAINT_TOP CIUKI_W32_PAINT_TOP
 struct w32_paint_sample {
     struct ciuki_w32_paint_call call;
     uint32_t wall_us,user_us,faults;

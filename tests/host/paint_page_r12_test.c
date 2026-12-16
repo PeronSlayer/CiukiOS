@@ -72,11 +72,22 @@ void w32_log(const char *format,...) {
 static void __attribute__((unused)) module_lookup_record(struct proc_thread *t,const char *reason,const char *name) {
     (void)t;(void)reason;(void)name;assert(!"unexpected module lookup");
 }
+static void __attribute__((unused)) proc_lookup_record(struct proc_thread *t,const char *reason,const char *name) {
+    (void)t;(void)reason;(void)name;assert(!"unexpected procedure lookup");
+}
 static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {(void)t;(void)a;}
 static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,struct ciuki_w32_diagnostic *a) {
     (void)t;(void)s;(void)a;
 }
 static int (*play_runtime_diagnostic)(struct process *,const char *,uint32_t *);
+#endif
+/* Queue clocks live in a process-private page, separate from the record transport. */
+static struct ciuki_w32_paint_clock clocks[CIUKI_W32_PAINT_SLOTS] __attribute__((unused));
+#define P2V(frame) ((void *)((uintptr_t)clocks-CIUKI_W32_PAINT_CLOCKS))
+#ifndef HLPAINT_TEST
+int ua_user_read_resident(const struct uaddr *u,void *dst,uint32_t at,uint32_t bytes) {
+    (void)u;(void)dst;(void)at;(void)bytes;abort();
+}
 #endif
 #include "paint_page_production.inc"
 #ifdef HLPAINT_TEST
@@ -84,7 +95,11 @@ static int (*play_runtime_diagnostic)(struct process *,const char *,uint32_t *);
 #include "paint_trap_production.inc"
 int ua_user_read_resident(const struct uaddr *u,void *dst,uint32_t at,uint32_t bytes) {
     (void)u;
-    assert(!irq_off && bytes==sizeof(struct ciuki_w32_paint_call));
+    if (at>=6144 && at<=sizeof(memory)-256 && bytes<=256) {
+        memcpy(dst,memory+at,bytes);return 0;
+    }
+    if (irq_off) return -EFAULT;
+    assert(bytes==sizeof(struct ciuki_w32_paint_call));
     if (at!=4096) return -EFAULT;
     memcpy(dst,memory+at,bytes);
     return 0;
@@ -336,6 +351,45 @@ int main(int argc,char **argv) {
     q.action=CIUKI_W32_PAINT_PUBLISH;q.wall_ms=49;memcpy(a.payload,&q,sizeof(q));paint_turn(&thread,&a);
     assert(summaries==1 && samples==8 && records==2 && allocations==before);
     assert(!state.profile_modules && reads==old_reads);
+    /* One slow PUBLISH, including a different thread's counters. */
+    wp.status_frame=1;task.proc_thread=&thread;g_ticks+=1000;
+    struct ciuki_w32_paint_batch batch={.count=1,.dropped=37};
+    batch.totals[4]=(struct ciuki_w32_paint_total){38,2,9000000,0};
+    batch.top[0]=(struct ciuki_w32_paint_sample){.call={.sequence=23,.kind=4,.end=1},
+        .cycles_lo=8000000,.user_ticks=3,.faults=2,.read=64,.written=96};
+    for (unsigned round=0;round<5;round++) {
+        if (round==4) {
+            g_ticks+=1000;
+            g_tsc_per_ms=0;
+            batch.totals[4].cycles_lo=9;
+            batch.top[0].cycles_lo=8;
+        }
+        q.action=CIUKI_W32_PAINT_BEGIN;a.status=0;memset(a.payload,0,sizeof(a.payload));
+        memcpy(a.payload,&q,sizeof(q));paint_record(&foreign,&a);
+        assert(a.status==1 && task.w32_paint_mask==1 && clocks[0].use_cycles==(round!=4));
+        task.user_ticks+=3;task.page_fault_count+=2;w32_paint_clock_tick(&task);
+        w32_paint_vram(&thread,64);w32_paint_store(&thread,96,true);
+        assert(clocks[0].user_ticks==task.user_ticks && clocks[0].faults==task.page_fault_count);
+        assert(clocks[0].read==64 && clocks[0].written==96);
+        uint32_t address=round==3 ? 1024 : 6144;
+        batch.count=round==1 ? 9 : 1;
+        batch.top[0].call.kind=round==2 ? 99 : 4;
+        memcpy(memory+6144,&batch,sizeof(batch));
+        q.action=CIUKI_W32_PAINT_PUBLISH;q.wall_ms=49;a.status=0;
+        memcpy(a.payload,&q,sizeof(q));memcpy(a.payload+sizeof(q),&address,4);
+        assert(w32_record_validate(&a,sizeof(a),true));
+        q.wall_ms=50;memcpy(a.payload,&q,sizeof(q));assert(!w32_record_validate(&a,sizeof(a),true));
+        paint_record(&foreign,&a);
+        assert(a.status && !task.w32_paint_mask && !clocks[0].use_cycles);
+        struct w32_paint_calls *c=&state.paint_reports[0].slot.calls;
+        if (!round || round==4) {
+            assert(c->count==1 && c->dropped==37 && c->totals[4].count==38 && c->totals[4].us==9000);
+            assert(c->top[0].wall_us==8000 && c->top[0].user_us==3000 && c->top[0].written==96);
+        } else assert(!c->count && c->dropped==1);
+        struct ciuki_w32_diagnostic discard={.payload={CIUKI_W32_PAINT_DISCARD}};
+        paint_record(&foreign,&discard);
+    }
+    assert(allocations==before);
     puts("PASS hlpaint bounded owner endpoints, non-owner drain, no allocation, threshold and drops");
     return 0;
 #endif

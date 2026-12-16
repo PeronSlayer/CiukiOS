@@ -1017,6 +1017,28 @@ void __attribute__((weak)) w32_paint_blocked(struct proc_thread *t,uint32_t op,u
     if (!s || !ms || !t->task) return;
     uint32_t f=irq_save();w32_paint_charge(s->paints,t->tid,op,action,ms,t->task->blocked_ticks);irq_restore(f);
 }
+/* The queue page is already mapped read-only by this process. Resolve
+ * its frame with interrupts off on every update, never retain a pointer
+ * across an unmap. Each owner normally has just one open page. */
+static volatile struct ciuki_w32_paint_clock *paint_clocks(struct proc_thread *t) {
+    uint32_t frame=t && t->process->w32 ? t->process->w32->status_frame : 0;
+    return frame ? (void *)((uintptr_t)P2V(frame)+CIUKI_W32_PAINT_CLOCKS) : NULL;
+}
+void w32_paint_clock_tick(struct task *task) {
+    volatile struct ciuki_w32_paint_clock *clocks=paint_clocks(task->proc_thread);
+    if (!clocks) return;
+    for (uint32_t mask=task->w32_paint_mask;mask;mask&=mask-1) {
+        unsigned i=__builtin_ctz(mask);
+        clocks[i].user_ticks=(uint32_t)task->user_ticks;
+        clocks[i].faults=task->page_fault_count;
+    }
+}
+static void paint_clock_end(struct proc_thread *t,struct w32_paint_slot *p,unsigned i) {
+    struct proc_thread *owner=proc_thread_find(t->process,p->tid);
+    if (owner && owner->task) owner->task->w32_paint_mask&=~(1u<<i);
+    volatile struct ciuki_w32_paint_clock *clocks=paint_clocks(t);
+    if (clocks) clocks[i]=(struct ciuki_w32_paint_clock){0};
+}
 void __attribute__((weak)) w32_paint_vram(struct proc_thread *t,uint64_t bytes) {
     struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
     if (!s) return;
@@ -1024,7 +1046,11 @@ void __attribute__((weak)) w32_paint_vram(struct proc_thread *t,uint64_t bytes) 
     for (unsigned i=0;i<W32_PAINT_SLOTS;i++) {
         struct w32_paint_slot *p=&s->paints[i];
         if (!p->hwnd) continue;
-        if (p->tid==t->tid) p->vram_read+=bytes;
+        if (p->tid==t->tid) {
+            p->vram_read+=bytes;
+            volatile struct ciuki_w32_paint_clock *clocks=paint_clocks(t);
+            if (clocks) clocks[i].read=(uint32_t)p->vram_read;
+        }
         else p->peer_read+=bytes;
     }
     irq_restore(f);
@@ -1038,6 +1064,8 @@ void __attribute__((weak)) w32_paint_store(struct proc_thread *t,uint64_t bytes,
         if (!p->hwnd) continue;
         if (p->tid!=t->tid) {p->peer_written+=bytes;continue;}
         p->vram_written+=bytes;
+        volatile struct ciuki_w32_paint_clock *clocks=paint_clocks(t);
+        if (clocks) clocks[i].written=(uint32_t)p->vram_written;
         if (copy) p->device_copy+=bytes;
     }
     irq_restore(f);
@@ -1087,6 +1115,47 @@ void w32_paint_observe(struct proc_thread *t,const struct ciuki_w32_paint_call *
     }
     irq_restore(f);
 }
+/* The old endpoint trap remains readable for older DLLs. Current USER
+ * submits one immutable batch with PUBLISH. Keep the resident helper's
+ * 256-byte bound and validate the private copy before using any counts. */
+static uint64_t paint_batch_us(uint32_t hi,uint32_t lo,uint64_t rate) {
+    uint64_t cycles=((uint64_t)hi<<32)|lo;
+    return cycles<=UINT64_MAX/1000 ? cycles*1000/(rate ? rate : 1) : 0;
+}
+static __attribute__((noinline)) bool paint_import(struct proc_thread *t,uint32_t address,
+                                                   struct w32_paint_calls *out) {
+    struct ciuki_w32_paint_batch b;
+    if (address>UINT32_MAX-sizeof(b)) return false;
+    for (unsigned off=0;off<sizeof(b);off+=256) {
+        unsigned n=sizeof(b)-off;
+        if (ua_user_read_resident(t->process->memory,(uint8_t *)&b+off,address+off,n<256?n:256))
+            return false;
+    }
+    if (b.count>W32_PAINT_TOP) return false;
+    for (unsigned i=0;i<b.count;i++) {
+        const struct ciuki_w32_paint_call *q=&b.top[i].call;
+        if (!q->sequence || q->end!=1 || q->kind>CIUKI_W32_GDI_SURFACE ||
+            q->source>CIUKI_W32_SURF_DISPLAY || q->target>CIUKI_W32_SURF_DISPLAY ||
+            q->source_format>CIUKI_W32_FMT_BITFIELDS || q->target_format>CIUKI_W32_FMT_BITFIELDS ||
+            q->source_bpp>32 || q->target_bpp>32 || q->brush>16 || q->stretch>4) return false;
+    }
+    uint64_t rate=&g_tsc_per_ms ? g_tsc_per_ms : 0;
+    out->count=b.count;out->dropped=b.dropped;
+    for (unsigned i=0;i<=CIUKI_W32_GDI_SURFACE;i++) {
+        const struct ciuki_w32_paint_total *v=&b.totals[i];
+        out->totals[i].count=v->count;
+        out->totals[i].faults=v->faults;
+        out->totals[i].us=paint_batch_us(v->cycles_hi,v->cycles_lo,rate);
+    }
+    for (unsigned i=0;i<b.count;i++) {
+        const struct ciuki_w32_paint_sample *v=&b.top[i];
+        out->top[i]=(struct w32_paint_sample){.call=v->call,
+            .wall_us=paint_us(paint_batch_us(v->cycles_hi,v->cycles_lo,rate)),
+            .user_us=paint_us((uint64_t)v->user_ticks*1000),.faults=v->faults,
+            .read=v->read,.written=v->written};
+    }
+    return true;
+}
 static uint64_t paint_fault_wall(const struct task *t,uint64_t now) {
     return t->page_fault_ticks+(t->page_fault_depth ? now-t->page_fault_since : 0);
 }
@@ -1113,7 +1182,8 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     if (q.action==CIUKI_W32_PAINT_BEGIN) {
         struct proc_thread *owner=proc_thread_find(t->process,q.owner_tid);
         if (!owner || !owner->task) {irq_restore(f);return;}
-        if (!p) p=w32_paint_find(s->paints,0);
+        if (p) paint_clock_end(t,p,p-s->paints);
+        else p=w32_paint_find(s->paints,0);
         if (p) *p=(struct w32_paint_slot){.hwnd=q.hwnd,.tid=owner->tid,.start=g_ticks,
             .blocked_start=owner->task->blocked_ticks+
                 (owner->task->blocked_open ? g_ticks-owner->task->blocked_since : 0),
@@ -1123,9 +1193,19 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
             .fault_blocked_start=paint_fault_blocked(owner->task,owner->task->blocked_ticks+
                 (owner->task->blocked_open ? g_ticks-owner->task->blocked_since : 0))};
         else s->paint_dropped++;
+        volatile struct ciuki_w32_paint_clock *clocks=paint_clocks(t);
+        if (p && clocks) {
+            unsigned i=p-s->paints;
+            clocks[i]=(struct ciuki_w32_paint_clock){.use_cycles=&g_tsc_per_ms && g_tsc_per_ms,
+                .user_ticks=(uint32_t)p->user_start,.faults=p->faults_start};
+            owner->task->w32_paint_mask|=1u<<i;
+            a->status=i+1;
+        }
         irq_restore(f);return;
     }
     if (!p) {irq_restore(f);return;}
+    if (q.action==CIUKI_W32_PAINT_CANCEL || q.action==CIUKI_W32_PAINT_PUBLISH)
+        paint_clock_end(t,p,p-s->paints);
     if (q.action==CIUKI_W32_PAINT_CANCEL) {*p=(struct w32_paint_slot){0};irq_restore(f);return;}
     if (q.action!=CIUKI_W32_PAINT_PUBLISH) {irq_restore(f);return;}
     struct w32_paint_slot v=*p;
@@ -1171,6 +1251,11 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
         }
         s->paint_dropped++;
         if (i==W32_PAINT_REPORTS) {irq_restore(f);return;}
+    }
+    if (q.wall_ms>=W32_PAINT_SLOW_MS) {
+        uint32_t address;
+        memcpy(&address,a->payload+sizeof(q),sizeof(address));
+        if (address && !paint_import(t,address,&v.calls)) v.calls.dropped++;
     }
     s->paint_reports[i]=(struct w32_paint_report){.publisher=t->tid,.slot=v,.page=q,
         .end=end,.user=user,.kernel=kernel,.blocked=blocked,.fault=fault,.fault_blocked=fault_blocked,

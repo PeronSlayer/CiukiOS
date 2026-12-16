@@ -2154,6 +2154,54 @@ static void placement_check(void) {
     placed[i].shown = shown[i];
   }
 }
+/* A resident primary may be the scanout itself. Even when the final
+ * picture is correct, copying an obscured owner's background first
+ * erases the visible popup until the next transfer. Wine 10.0 server/
+ * window.c get_visible_region leaves top-level sibling clipping to the
+ * native window system. Here the lease presenter owns that clipping.
+ * Only subtract pixels the later transfer will actually supply. */
+struct primary_clip {
+  struct u32_region visible;
+  RECT pending[32]; /* depth-first bisection, lease dimensions <= 2048 */
+  UINT count;
+};
+static BOOL primary_next(struct primary_clip *clip,struct u32_window **order,UINT first,UINT n,RECT *out) {
+  while (!clip->visible.n) {
+    if (!clip->count) return 0;
+    RECT area=clip->pending[--clip->count];
+    clip->visible.n=1;
+    clip->visible.r[0]=area;
+    BOOL exact=1;
+    for (UINT j=first;j<n && exact && clip->visible.n;j++) {
+      struct u32_window *w=order[j];
+      RECT box,hit;
+      if (w->pixel_format || !drawn_rect(w,&box) || !IntersectRect(&hit,&area,&box)) continue;
+      const struct drawn_part *part=drawn_part_of(w);
+      if (!part) exact=u32_region_sub_exact(&clip->visible,box);
+      else {
+        POINT o=u32_surface_origin(w);
+        for (UINT i=0;i<part->region.n && exact && clip->visible.n;i++) {
+          RECT piece=part->region.r[i];
+          OffsetRect(&piece,o.x,o.y);
+          exact=u32_region_sub_exact(&clip->visible,piece);
+        }
+      }
+    }
+    if (!exact) {
+      /* A bounding box would put hidden pixels back into the upload.
+       * Retry smaller tiles. A single pixel always fits. */
+      RECT half=area;
+      if (area.right-area.left >= area.bottom-area.top)
+        half.right=area.left=(area.left+area.right)/2;
+      else half.bottom=area.top=(area.top+area.bottom)/2;
+      clip->pending[clip->count++]=area;
+      clip->pending[clip->count++]=half;
+      clip->visible.n=0;
+    }
+  }
+  *out=clip->visible.r[--clip->visible.n];
+  return 1;
+}
 /* Compose AREA (screen pixels inside the lease) from this process's visible
  * top-level windows, bottom to top; with BLACK, uncovered pixels are black.
  * fx-hlfix: whole-word loads/stores and inline RGB565 packing; the former
@@ -2182,40 +2230,12 @@ static void gdi_compose_pixels(RECT area, BOOL black, const struct u32_window *o
     order[at] = w;
   }
   UINT bytes = gdi.bpp / 8;
+  struct primary_clip clip;
   if (black && primary) {
-    /* fx-hlquit: black only where no window's pixels follow. The resident
-     * primary can be the page on the screen (a primary on the visible rows,
-     * or the flipped page it shows), and the whole AREA filled black before
-     * the windows were copied over it was seen: the launcher menu blanked
-     * and redrew itself in steps (trial upd13m, boot 137, Half-Life's
-     * launcher after the game, "present2d method=visible ... row=0", every
-     * window composed by WRITE because the engine had no offscreen rows
-     * yet). Windows 98 GDI draws each window straight over the old pixels
-     * and paints the background only where no window is. What a GDI window
-     * has drawn (drawn_rect and its pieces, exactly what the loop below
-     * writes) is taken out; an OpenGL window keeps the black neutral
-     * picture (its ICD owns the pixels). u32_region_sub may merge pieces
-     * into their bounding box: the fill is then larger, never smaller. */
-    static struct u32_region fill;
-    fill.n = 1; fill.r[0] = area;
-    for (UINT k = 0; k < n && fill.n; k++) {
-      struct u32_window *w = order[k];
-      RECT box;
-      if (w->pixel_format || !drawn_rect(w, &box))
-        continue;
-      const struct drawn_part *part = drawn_part_of(w);
-      if (!part) { u32_region_sub(&fill, box); continue; }
-      POINT o = u32_surface_origin(w);
-      for (UINT j = 0; j < part->region.n && fill.n; j++) {
-        RECT piece = part->region.r[j];
-        OffsetRect(&piece, o.x, o.y);
-        u32_region_sub(&fill, piece);
-      }
-    }
-    for (UINT j = 0; j < fill.n; j++) {
-      RECT r = fill.r[j];
-      if (!IntersectRect(&r, &r, &area))
-        continue;
+    /* The same rule applies to the uncovered background. */
+    clip.pending[0]=area;clip.count=1;clip.visible.n=0;
+    RECT r;
+    while (primary_next(&clip,order,0,n,&r)) {
       struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=primary,.primary=primary,
           .x=r.left,.y=r.top,.width=(DWORD)(r.right-r.left),.height=(DWORD)(r.bottom-r.top)};
       if ((gdi.compose_error=resident_primary_submit(&q))) return;
@@ -2241,6 +2261,9 @@ static void gdi_compose_pixels(RECT area, BOOL black, const struct u32_window *o
       if (!IntersectRect(&cut, &on_screen, &area))
         continue;
     }
+    clip.pending[0]=cut;clip.count=1;clip.visible.n=0;
+    /* A RAM FRAME becomes visible only after composition. */
+    while (primary_next(&clip,order,primary ? k+1 : n,n,&cut)) {
     struct resident_window *resident_window=resident_window_find(w->handle);
     if (primary && resident_window) {
       const struct u32_surface *image=&resident_window->native;
@@ -2330,6 +2353,7 @@ static void gdi_compose_pixels(RECT area, BOOL black, const struct u32_window *o
       if ((gdi.compose_error=resident_primary_submit(&q))) return;
     }
     if (w->paint_measuring) w->paint_stage_epoch=w->paint_metric_epoch;
+    } /* visible rectangle */
     } /* piece */
   }
 }

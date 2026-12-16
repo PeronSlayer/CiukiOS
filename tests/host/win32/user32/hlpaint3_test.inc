@@ -1,0 +1,105 @@
+/* Boot 181. Observe scanout at each device transfer, including transfers
+ * while the main thread is in a synchronous application callback. */
+extern void hlpaint3_replay(DWORD dc);
+uint64_t g_tsc_per_ms;
+static BOOL hp_work;
+static unsigned hp_seen,hp_observed;
+static RECT hp_erase;
+static void hp_observe(void) {
+  hp_observed++;
+  for (unsigned i=0;i<9;i++) {
+    DWORD pixel=hm6_pixel(55,185+32*i);
+    if (pixel==hl_pack(16,0x00ff00)) hp_seen|=1u<<i;
+    else CHECK(!(hp_seen&(1u<<i)));
+  }
+}
+static LRESULT W32API hp_proc(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if (m!=WM_ERASEBKGND) return hm9_proc(h,m,wp,lp);
+  PAINTSTRUCT ps;
+  HDC dc=BeginPaint(h,&ps);
+  CHECK(dc);
+  hp_erase=ps.rcPaint;
+  hm9_erases++;
+  RECT all;
+  CHECK(GetClientRect(h,&all));
+  if (hp_work) {
+    hp_work=0;
+    hlpaint3_replay(U32_PTR(dc));
+    hm9_clock+=840;
+  }
+  gm_fill(dc,all,hm9_colour);
+  CHECK(EndPaint(h,&ps));
+  u32_flush_now();
+  return 1;
+}
+static void test_hlpaint3(void) {
+  /* H0 runs the real resident reader but has no boot calibration. Give
+   * the host TSC the units used by the production kernel. */
+  DWORD start=hm9_r4_ticks();
+  uint64_t cycles=__builtin_ia32_rdtsc();
+  hm9_r5_sleep(20);
+  g_tsc_per_ms=(__builtin_ia32_rdtsc()-cycles)/(hm9_r4_ticks()-start);
+  hm9_r5_main_native=hm9_r4_tid();
+  host_gdi_thread_id=hm9_r5_tid;
+  host_modules=real_gdi=1;u32_gdi=0;u32_gdi_ensure();
+  gm_brush=host_gdi_proc("CreateSolidBrush");gm_delete=host_gdi_proc("DeleteObject");
+  DWORD (*ticks)(void)=u32_backend.ticks;
+  hm9_clock=u32_ticks()+1;u32_backend.ticks=hm9_ticks;
+  resident_model_enabled=1;resident_model_reset();resident_model_bpp=16;
+  resident_model_refuse_offscreen=!getenv("CIUKI_PAINT_NATIVE");
+  WNDCLASSA wc={.lpfnWndProc=hp_proc,.lpszClassName="boot 181 replay"};
+  CHECK(RegisterClassA(&wc));
+  HWND owner=CreateWindowExA(0,wc.lpszClassName,"",WS_POPUP,0,0,640,480,0,0,0,0);
+  CHECK(owner);ShowWindow(owner,5);gm_settle();
+  struct dd_lease l;
+  CHECK(!w32_user_display_lease(U32_PTR(owner),640,480,16,&l));
+  gm_scanout_pitch=l.pitch;gm_scanout_bpp=16;gm_scanout_w=640;gm_scanout_h=480;
+  gm_settle();
+  HWND root=CreateWindowExA(0,wc.lpszClassName,"",WS_POPUP,0,0,640,480,owner,0,0,0);
+  CHECK(root);
+  HWND spare=CreateWindowExA(0,"STATIC","",WS_CHILD|WS_VISIBLE|SS_BLACKRECT,6,41,162,26,root,0,0,0);
+  CHECK(spare);
+  HWND buttons[9];
+  for (unsigned i=0;i<9;i++) {
+    buttons[i]=CreateWindowExA(0,"BUTTON","",WS_CHILD|BS_OWNERDRAW|(i<3?WS_VISIBLE:0),
+        50,180+i*32,196,26,root,(HMENU)(uintptr_t)(105+i),0,0);
+    CHECK(buttons[i]);
+  }
+  resident_model_observe=hp_observe;gm_frame_hook=hp_observe;
+  ShowWindow(root,5);
+  CHECK(u32_window(root)->paint_hold_at);
+  CHECK(ShowWindow(root,5)); /* line 1813, already visible */
+  UpdateWindow(buttons[0]);
+  hm9_clock+=2201;u32_flush_now();
+  hp_observe();
+  CHECK(hp_seen==1); /* preserve the completed row while the others are queued */
+  gm_settle();
+  CHECK((hp_seen&7)==7);
+  unsigned erases=hm9_erases,draws=hm9_draws;
+  DWORD hold=u32_window(root)->paint_hold_at;
+  CHECK(ShowWindow(root,1));
+  CHECK(!GetUpdateRect(root,0,0) && u32_window(root)->paint_hold_at==hold);
+  gm_settle();
+  CHECK(hm9_erases==erases && hm9_draws==draws);
+  /* The caller at RVA 685db exposes a hidden child's old bounds. */
+  CHECK(ShowWindow(spare,0));gm_settle();
+  CHECK(hm9_erases>erases && hp_erase.left==6 && hp_erase.top==41 &&
+        hp_erase.right==168 && hp_erase.bottom==67);
+  for (unsigned i=3;i<9;i++) ShowWindow(buttons[i],5);
+  hp_work=1;
+  CHECK(InvalidateRect(root,0,1));
+  CHECK(RedrawWindow(root,0,0,0x100|0x80));
+  gm_settle();hp_observe();
+  CHECK(!hp_work && hp_seen==511 && hp_observed>2);
+  resident_model_observe=0;gm_frame_hook=0;
+  /* Distinguish the old redundant activation path, too. */
+  ShowWindow(owner,5);
+  CHECK(GetActiveWindow()!=root);
+  HWND active=GetActiveWindow();
+  CHECK(ShowWindow(root,1) && GetActiveWindow()==active);
+  CHECK(DestroyWindow(root));
+  w32_user_display_release(U32_PTR(owner));CHECK(DestroyWindow(owner));
+  u32_backend.ticks=ticks;host_gdi_thread_id=0;
+  resident_model_enabled=0;resident_model_reset();
+  printf("PASS boot 181 idle=2201 repeated normal show, local exposure, scanout checks=%u rows=9\n",hp_observed);
+}

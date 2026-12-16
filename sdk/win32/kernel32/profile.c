@@ -83,7 +83,11 @@ static int windows_win_ini(const char *path) {
   }
   return !path[i];
 }
-static char *read_ini(const char *file, DWORD *size) {
+/* Short queries can read directly into caller storage. Reopen even on a
+ * cache hit in the filesystem, since a DOS timestamp cannot distinguish
+ * two edits of equal length in the same two seconds. */
+#define INI_SMALL 1024
+static char *read_ini(const char *file, DWORD *size, char *small) {
   char path[260];
   if (!file)
     file = "WIN.INI";
@@ -104,7 +108,7 @@ static char *read_ini(const char *file, DWORD *size) {
     w32_copy_string(path, sizeof(path), "C:\\WINDOWS\\");
     w32_copy_string(path + 11, sizeof(path) - 11, file);
   }
-  char *text = k32_alloc(INI_MAX + 1);
+  char *text = small ? small : k32_alloc(INI_MAX + 1);
   if (!text) {
     SetLastError(8);
     return 0;
@@ -119,22 +123,30 @@ static char *read_ini(const char *file, DWORD *size) {
   if (h == K32_INVALID) {
     if (GetLastError() == 2 || GetLastError() == 3)
       return text;
-    k32_free(text, INI_MAX + 1);
+    if (text != small) k32_free(text, INI_MAX + 1);
     return 0;
   }
   DWORD high = 0, n = GetFileSize(h, &high);
   if (high || n > INI_MAX) {
     CloseHandle(h);
-    k32_free(text, INI_MAX + 1);
+    if (text != small) k32_free(text, INI_MAX + 1);
     SetLastError(111);
     return 0;
+  }
+  if (small && n >= INI_SMALL) {
+    text = k32_alloc(INI_MAX + 1);
+    if (!text) {
+      CloseHandle(h);
+      SetLastError(8);
+      return 0;
+    }
   }
   DWORD got = 0;
   BOOL ok = ReadFile(h, text, n, &got, 0);
   DWORD e = GetLastError();
   CloseHandle(h);
   if (!ok || got != n) {
-    k32_free(text, INI_MAX + 1);
+    if (text != small) k32_free(text, INI_MAX + 1);
     SetLastError(ok ? 1117 : e);
     return 0;
   }
@@ -200,7 +212,8 @@ static DWORD read_entry(const char *section, const char *key, const char *def, c
   if (!cap || !out)
     return 0;
   DWORD size = 0;
-  char *s = read_ini(file, &size);
+  char small[INI_SMALL];
+  char *s = read_ini(file, &size, small);
   DWORD at = 0, total = 0;
   int active = 0, seen = 0, found = 0;
   struct span value = {0};
@@ -262,7 +275,7 @@ static DWORD read_entry(const char *section, const char *key, const char *def, c
       out[total] = 0;
     if (!total && cap > 1)
       out[1] = 0;
-    k32_free(s, INI_MAX + 1);
+    if (s != small) k32_free(s, INI_MAX + 1);
     return total;
   }
   if (found) {
@@ -283,7 +296,7 @@ static DWORD read_entry(const char *section, const char *key, const char *def, c
     total = copy_value(def, value, out, cap);
   }
   (void)seen;
-  k32_free(s, INI_MAX + 1);
+  if (s != small) k32_free(s, INI_MAX + 1);
   return total;
 truncated:
   /* Copy the prefix that fits, even when a single entry exceeds capacity. */
@@ -292,7 +305,7 @@ truncated:
     out[cap - 1] = 0;
   } else
     out[0] = 0;
-  k32_free(s, INI_MAX + 1);
+  if (s != small) k32_free(s, INI_MAX + 1);
   return total;
 }
 DWORD W32API GetPrivateProfileStringA(const char *s, const char *k,
@@ -398,7 +411,7 @@ BOOL W32API WritePrivateProfileStringA(const char *section, const char *key,
   RtlEnterCriticalSection(lock);
   if (!k32_profile_begin()) { RtlLeaveCriticalSection(lock); return 0; }
   DWORD size;
-  char *s = read_ini(file, &size), *out = k32_alloc(INI_MAX + 1);
+  char *s = read_ini(file, &size, 0), *out = k32_alloc(INI_MAX + 1);
   BOOL ok = s && out;
   DWORD n = 0, at = 0, ins = 0, ien = 0, fen = 2;
   char fe[2] = {'\r', '\n'}, ie[2] = {0, 0}, le[2];
@@ -637,7 +650,7 @@ BOOL W32API WritePrivateProfileSectionA(const char *section, const char *values,
   RtlEnterCriticalSection(lock);
   if (!k32_profile_begin()) { RtlLeaveCriticalSection(lock); return 0; }
   DWORD size = 0, n = 0;
-  char *s = read_ini(file, &size), *out = k32_alloc(INI_MAX + 1);
+  char *s = read_ini(file, &size, 0), *out = k32_alloc(INI_MAX + 1);
   BOOL ok = s && out;
   int active = 0, matched = 0;
   for (DWORD at = 0; ok && at < size;) {

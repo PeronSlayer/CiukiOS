@@ -111,6 +111,11 @@ class Hlmenu6Round13Tests(unittest.TestCase):
         images = ROOT / 'build/host/win32/hlmenu6-r13-images'
         fixtures.build(images)
         old = old_sources(('sdk/win32/ldr/loader.c',), BASE)
+        # The image service gained a relocation output after this baseline.
+        # Supply storage for it without changing historical loader policy.
+        loader = old[ROOT/'sdk/win32/ldr/loader.c']
+        loader.write_text(loader.read_text().replace('&status)\n                : l->services->map',
+                                                     '&status, &(int){0})\n                : l->services->map'))
         for label in ('base', 'fixed'):
             binary = build.build_model(OUT / ('loader-' + label),
                                        ROOT / 'tests/host/win32/adapter/runtime_tests.c',

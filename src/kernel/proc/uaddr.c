@@ -1433,6 +1433,7 @@ static struct task *fault_profile_begin(void)
     if (!t) return 0;
     uint32_t flags=irq_save();
     t->page_fault_count++;
+    if (t->w32_paint_mask && w32_paint_clock_tick) w32_paint_clock_tick(t);
     if (!t->page_fault_depth++) {
         t->page_fault_since=g_ticks;
         t->page_fault_blocked_start=t->blocked_ticks;

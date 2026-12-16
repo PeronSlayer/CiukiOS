@@ -6,19 +6,32 @@
 extern uint64_t u32_display_read_bytes(void) __attribute__((weak));
 extern BOOL u32_display_desktop_composing(void) __attribute__((weak));
 static uint64_t read_bytes(void) {return u32_display_read_bytes ? u32_display_read_bytes() : 0;}
-/* Read under GDI's lock without entering USER. The kernel selects
- * matching owner threads from the overlapping page transactions. */
-volatile DWORD u32_paint_active;
+/* Historical host comparisons can substitute an older GDI adapter. */
+#ifdef W32_HOST_MODEL
+#pragma weak u32_gdi_paint_page
+#endif
+extern const struct ciuki_w32_paint_batch *(W32API *u32_gdi_paint_page)(const struct ciuki_w32_paint *,DWORD);
 static void record(struct u32_window *w, DWORD action) {
   struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
   w->paint_metrics.action=action;
   w32_copy(a.payload,&w->paint_metrics,sizeof(w->paint_metrics));
   DWORD saved=GetLastError();
+#ifdef W32_HOST_MODEL
+  BOOL bound=&u32_gdi_paint_page && u32_gdi_paint_page;
+#else
+  BOOL bound=u32_gdi_paint_page!=0;
+#endif
+  if (bound && action!=CIUKI_W32_PAINT_BEGIN) {
+    DWORD ptr=U32_PTR(u32_gdi_paint_page(&w->paint_metrics,0));
+    if (ptr) w32_copy(a.payload+sizeof(w->paint_metrics),&ptr,sizeof(ptr));
+  }
   /* BEGIN, CANCEL and PUBLISH only change attribution state. PUBLISH
    * freezes the owner's counters here even when a peer is presenting.
    * Only DRAIN may write to the serial queue. */
-  if (!u32_backend.call(&a,sizeof(a)) && action==CIUKI_W32_PAINT_PUBLISH && a.status)
-    u32_paint_report_pending();
+  if (!u32_backend.call(&a,sizeof(a)) && a.status) {
+    if (action==CIUKI_W32_PAINT_PUBLISH) u32_paint_report_pending();
+    else if (bound && action==CIUKI_W32_PAINT_BEGIN) u32_gdi_paint_page(&w->paint_metrics,a.status);
+  }
   SetLastError(saved);
 }
 void u32_paint_page_begin(struct u32_window *w) {
@@ -29,7 +42,6 @@ void u32_paint_page_begin(struct u32_window *w) {
     w->paint_exposed_at=u32_ticks();
     w->paint_read_start=read_bytes();
     w->paint_measuring=1;
-    __atomic_add_fetch(&u32_paint_active,1,__ATOMIC_RELEASE);
     if (!++w->paint_metric_epoch) w->paint_metric_epoch=1;
     record(w,CIUKI_W32_PAINT_BEGIN);
   }
@@ -56,7 +68,6 @@ void u32_paint_page_end(struct u32_window *w, BOOL published) {
   if (!w || !w->paint_measuring) return;
   if (!published) {
     record(w,CIUKI_W32_PAINT_CANCEL);
-    __atomic_sub_fetch(&u32_paint_active,1,__ATOMIC_RELEASE);
     w->paint_measuring=0;w->paint_metric_depth=0;return;
   }
   if (!w->paint_published_at) w->paint_published_at=u32_ticks() ? u32_ticks() : 1;
@@ -71,7 +82,6 @@ void u32_paint_page_end(struct u32_window *w, BOOL published) {
     if ((int32_t)held>0) w->paint_metrics.hold_ms+=held;
   }
   record(w,CIUKI_W32_PAINT_PUBLISH);
-  __atomic_sub_fetch(&u32_paint_active,1,__ATOMIC_RELEASE);
   w->paint_measuring=0;
 }
 DWORD u32_paint_page_message(HWND h, UINT m, DWORD ms, BOOL enter, DWORD epoch) {

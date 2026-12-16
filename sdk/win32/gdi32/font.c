@@ -164,6 +164,7 @@ static struct {
       install_win32[PATH_MAX_W32], install_native[PATH_MAX_W32];
   const struct w32_gdi_face_backend *backend;
   struct gentry *cache;
+  unsigned last_pin;
   int heads[256];
   struct realized *live;
   struct w32_gdi_font_stats stats;
@@ -1674,23 +1675,22 @@ static int p_raster(void *o, unsigned em, DWORD cp, int index,
   if (!e)
     return 0;
   e->pins++;
+  S.last_pin=(unsigned)(e-S.cache);
   *g = e->g;
   return 1;
 }
 static void p_free(void *o, struct w32_gdi_glyph *g) {
   (void)o;
-  if (g->coverage && S.cache)
-    for (unsigned i = 0; i < GLYPH_SLOTS; i++)
-      if (S.cache[i].used && S.cache[i].pins &&
-          S.cache[i].g.coverage == g->coverage) {
-        S.cache[i].pins--;
-        break;
-      }
-  for (unsigned i = 0; S.cache && !g->coverage && i < GLYPH_SLOTS; i++)
-    if (S.cache[i].used && S.cache[i].pins && !S.cache[i].g.coverage) {
-      S.cache[i].pins--;
-      break;
+  /* text.c usually releases the glyph it just fetched. The cache is
+   * protected by the GDI lock. Recheck the slot for nested providers. */
+  if (S.cache) {
+    struct gentry *e=&S.cache[S.last_pin];
+    if (e->used && e->pins && e->g.coverage==g->coverage) e->pins--;
+    else for (unsigned i=0;i<GLYPH_SLOTS;i++) {
+      e=&S.cache[i];
+      if (e->used && e->pins && e->g.coverage==g->coverage) {e->pins--;break;}
     }
+  }
   g->coverage = 0;
 }
 static void p_retain(void *o) {
