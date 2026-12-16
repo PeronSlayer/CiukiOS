@@ -102,3 +102,41 @@ listener skips), all four hardware-report tests, 11,015 localized strings
 and schema freshness. ASan/UBSan remained enabled; LeakSanitizer and H1
 execution remain with the lead under the explicit sandbox exception.
 No ABI or public SDK header changed, and no new code was vendored.
+
+## Round 3
+
+Round 2's caller-side check still preceded `fat_destination()`, including
+its `/dev/media` open, `MEDIA_GET_FILESYSTEM` query and close. Pass the
+progress/cancellation contract into `publish()` and check it after that
+helper returns, then immediately before FAT replacement. In the non-FAT
+branch, also check after unsuccessful exclusive opens (before retrying)
+and after closing a successful empty reservation (before renaming).
+Cancellation removes only that owned empty reservation and the temporary;
+existing complete archives retain their names and bytes.
+
+The POSIX specifications for
+[rename](https://man7.org/linux/man-pages/man3/rename.3p.html) and
+[open](https://man7.org/linux/man-pages/man3/open.3p.html) specify atomic
+replacement and exclusive creation, respectively. The
+[close specification](https://man7.org/linux/man-pages/man3/close.3p.html)
+does not provide an atomic close-and-rename operation. Repository inspection
+confirms FAT replacement remains one `FAT_TX_RENAME_REPLACE` transaction in
+`src/kernel/proc/posixpath.c:rename_commit()`. Keep the existing commit
+boundary at the call to rename: check Cancel after all preparatory blocking
+operations, and report the rename's actual result once it starts.
+
+Desktop and Safe mode share this publisher. Rescue's separate publisher
+already joins sync/close and media work and drains input before dispatching
+its rename; it performs no filesystem query or exclusive claim between
+that last check and rename. No Rescue implementation change is required.
+PKWARE finalisation and Resource Kit local-report fallback cited above
+remain unchanged. Regression evidence and lead rerun commands belong in
+the Round 3 section of `build/codex/isocollect-report.md`.
+
+Round 3 host verification passed: the 24-case production cancellation
+matrix, the complete 115-test ISO/privacy/upload/TLS gate (two sandbox
+listener skips), full Setup including 69 frame goldens and blocked
+sync/media/rename cancellation, all four hwreport tests, 11,015 localized
+strings and schema freshness. ASan/UBSan remained enabled under the explicit
+LeakSanitizer sandbox exception; H1 and guest qualification remain with
+the lead. No ABI or public SDK header changed and no code was vendored.

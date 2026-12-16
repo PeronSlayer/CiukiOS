@@ -434,20 +434,36 @@ static int fat_destination(const struct hr_dest *d)
     int fat=!ciuki_devctl(fd,MEDIA_GET_FILESYSTEM,&f,sizeof(f)) && !strncmp(f.name,"FAT",3);
     close(fd); return fat;
 }
-static int publish(const struct hr_dest *d,const char *temporary,char *final,size_t cap)
+static int publish(const struct hr_dest *d,const char *temporary,char *final,size_t cap,
+                   const struct hr_bundle_progress *progress)
 {
-    if (fat_destination(d)) {
+    int fat=fat_destination(d);
+    /* The media open/query/close may all wait. Cancel must still prevent
+     * publication after they return, including an unknown filesystem. */
+    if (progress && progress->cancel && *progress->cancel) return -ECANCELED;
+    if (fat) {
         if (snprintf(final,cap,"%s/" HR_BUNDLE_FILE,d->root)>=(int)cap) return -ENAMETOOLONG;
+        if (progress && progress->cancel && *progress->cancel) return -ECANCELED;
         return rename(temporary,final) ? -errno : 0;
     }
     for (unsigned k=0;k<100;k++) {
         int n=k ? snprintf(final,cap,"%s/CIUKIL%02u.ZIP",d->root,k) : snprintf(final,cap,"%s/" HR_BUNDLE_FILE,d->root);
         if (n<0 || n>=(int)cap) return -ENAMETOOLONG;
         int fd=open(final,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
-        if (fd<0) { if (errno==EEXIST) continue; return -errno; }   /* taken: the next number */
+        if (fd<0) {
+            int e=-errno;
+            if (progress && progress->cancel && *progress->cancel) return -ECANCELED;
+            if (e==-EEXIST) continue;   /* taken: the next number */
+            return e;
+        }
         close(fd);
-        if (!rename(temporary,final)) return 0;
-        int e=-errno; struct stat st;
+        /* Claim creation and close can also block. A cancellation here
+         * releases only our empty claim, using the failed-rename cleanup. */
+        int e;
+        if (progress && progress->cancel && *progress->cancel) e=-ECANCELED;
+        else if (!rename(temporary,final)) return 0;
+        else e=-errno;
+        struct stat st;
         if (!stat(final,&st) && S_ISREG(st.st_mode) && !st.st_size) (void)unlink(final);   /* still the empty claim */
         return e;
     }
@@ -505,7 +521,7 @@ int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *progre
     if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
     if (!e) e=same_medium(d);
     if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
-    if (!e) e=publish(d,temporary,final,sizeof(final));
+    if (!e) e=publish(d,temporary,final,sizeof(final),progress);
     if (e) (void)unlink(temporary);
     else snprintf(c->saved_path,sizeof(c->saved_path),"%s",final);
     return c->saved=e;

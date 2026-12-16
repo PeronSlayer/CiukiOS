@@ -603,13 +603,15 @@ class TesterLogs(unittest.TestCase):
                   str(ROOT / "apps/hwreport/report.c")))
             root = Path(temp) / "root"
             root.mkdir()
+            # Includes 24 publication-cancellation cases over the real builder.
             result = subprocess.run([str(binary), str(root)], capture_output=True, text=True,
-                                    env={**os.environ, "TMPDIR": temp}, timeout=30)
+                                    env={**os.environ, "TMPDIR": temp}, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS collect adapter", result.stdout)
             self.assertIn("PASS collect adapter round 2", result.stdout)
             self.assertIn("PASS collect adapter round 3", result.stdout)
             self.assertIn("PASS collect adapter round 4", result.stdout)
+            self.assertIn("PASS isocollect round 3", result.stdout)
             archive = root / "mnt/f/CIUKILOG.ZIP"
             with zipfile.ZipFile(archive) as z:
                 self.assertIsNone(z.testzip())
