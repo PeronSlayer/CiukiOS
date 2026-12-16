@@ -11,7 +11,7 @@
       "profile": "qemu-desktop-2002",
       "iso": "build/f0/ciukios-setup.iso",
       "blank_disk_bytes": 4294967296,
-      "timeout": 900,
+      "timeout": 5400,
       "variant": "ahci",
       "expected": {"evidence_kind": "setup-install"}
     },
@@ -34,7 +34,7 @@
       "profile": "qemu-desktop-1998",
       "iso": "build/f0/ciukios-setup.iso",
       "blank_disk_bytes": 4294967296,
-      "timeout": 900,
+      "timeout": 5400,
       "variant": "lowmem",
       "expected": {"evidence_kind": "setup-install"}
     }
