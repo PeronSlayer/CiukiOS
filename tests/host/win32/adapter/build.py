@@ -26,7 +26,8 @@ def build(out, main=None, windows=True, extra_sources=(), extra_flags=()):
     for target in targets:
         directory=out/target;directory.mkdir(exist_ok=True)
         objects=[]
-        for source in sources:
+        prefix=[] if target.endswith('linux-gnu') else [CORE/'ntdll/xp_calls.S']
+        for source in prefix+sources:
             obj=directory/(source.stem+'.o')
             # fx-q3cpu: Wine 10.0 heap.c through its glue (scripts/win32/builtins.py).
             heap=['-I'+str(CORE/'ntdll/wine_heap'),'-I'+str(CORE/'ntdll/wine_heap/pe'),
@@ -41,7 +42,7 @@ def build(out, main=None, windows=True, extra_sources=(), extra_flags=()):
         else:
             exports=CORE/'ntdll/ntdll.def'
             run(['llvm-rc','/fo',directory/'version.res',CORE/'ntdll/version.rc'])
-            run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no','/base:0x70000000',
+            run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no','/base:0x70000000','/merge:.rdata=.text',
                  '/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',
                  '/def:'+str(exports),
                  # fx-q3cpu: test-only, the stub transport's live heap regions (adapter main.c).

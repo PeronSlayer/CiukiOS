@@ -401,3 +401,147 @@ ULONG W32API RtlComputeCrc32(ULONG initial, const uint8_t *data, int length) {
     }
     return ~crc;
 }
+
+/* XP data exports. English/Western CP1252 and the OEM single-byte page. */
+ULONG NlsAnsiCodePage = 1252;
+uint8_t NlsMbCodePageTag, NlsMbOemCodePageTag;
+#ifdef _WIN32
+int _fltused = 0x9875;
+#endif
+
+void W32API RtlCopyString(ANSI_STRING *dst, const ANSI_STRING *src) {
+    ULONG n = src ? src->Length : 0;
+    if (n > dst->MaximumLength) n = dst->MaximumLength;
+    if (n) w32_copy(dst->Buffer, src->Buffer, n);
+    dst->Length = n;
+}
+void W32API RtlCopyUnicodeString(UNICODE_STRING *dst, const UNICODE_STRING *src) {
+    ULONG n = src ? src->Length : 0;
+    if (n > dst->MaximumLength) n = dst->MaximumLength;
+    if (n) w32_copy(dst->Buffer, src->Buffer, n);
+    dst->Length = n;
+    if (src && n + sizeof(WCHAR) <= dst->MaximumLength)
+        dst->Buffer[n / sizeof(WCHAR)] = 0;
+}
+ULONG W32API RtlCompareMemory(const uint8_t *a, const uint8_t *b, ULONG n) {
+    ULONG i = 0;
+    while (i < n && a[i] == b[i]) i++;
+    return i;
+}
+ULONG W32API RtlCompareMemoryUlong(const ULONG *words, ULONG bytes, ULONG value) {
+    ULONG i = 0;
+    while (i < bytes / 4 && words[i] == value) i++;
+    return i * 4;
+}
+void W32API RtlFillMemoryUlong(ULONG *words, ULONG bytes, ULONG value) {
+    for (ULONG i = 0; i < bytes / 4; i++) words[i] = value;
+}
+
+struct w32_peb *W32API RtlGetCurrentPeb(void) { return NtCurrentTeb()->ProcessEnvironmentBlock; }
+ULONG W32API RtlGetNtGlobalFlags(void) { return RtlGetCurrentPeb()->NtGlobalFlag; }
+ULONG W32API RtlGetLastWin32Error(void) { return NtCurrentTeb()->LastErrorValue; }
+void W32API RtlSetLastWin32Error(ULONG error) { NtCurrentTeb()->LastErrorValue = error; }
+
+NTSTATUS W32API RtlInitUnicodeStringEx(UNICODE_STRING *dst, const WCHAR *text) {
+    if (wlen(text) > 32766) return (NTSTATUS)0xc0000106; /* STATUS_NAME_TOO_LONG */
+    RtlInitUnicodeString(dst, text);
+    return 0;
+}
+BOOLEAN W32API RtlCreateUnicodeString(UNICODE_STRING *dst, const WCHAR *text) {
+    UNICODE_STRING view;
+    if (!text || RtlInitUnicodeStringEx(&view, text)) return 0;
+    WCHAR *buffer = allocate(view.MaximumLength);
+    if (!buffer) return 0;
+    w32_copy(buffer, text, view.MaximumLength);
+    *dst = (UNICODE_STRING){view.Length, view.MaximumLength, buffer};
+    return 1;
+}
+void W32API RtlEraseUnicodeString(UNICODE_STRING *dst) {
+    if (dst->Buffer) {
+        w32_fill(dst->Buffer, 0, dst->MaximumLength);
+        dst->Length = 0;
+    }
+}
+NTSTATUS W32API RtlAppendUnicodeToString(UNICODE_STRING *dst, const WCHAR *text) {
+    UNICODE_STRING view;
+    if (!text) return 0;
+    if (RtlInitUnicodeStringEx(&view, text)) return STATUS_BUFFER_TOO_SMALL;
+    return RtlAppendUnicodeStringToString(dst, &view);
+}
+NTSTATUS W32API RtlAppendStringToString(ANSI_STRING *dst, const ANSI_STRING *src) {
+    ULONG len = (ULONG)dst->Length + src->Length;
+    if (len > dst->MaximumLength) return STATUS_BUFFER_TOO_SMALL;
+    if (src->Length) w32_copy(dst->Buffer + dst->Length, src->Buffer, src->Length);
+    dst->Length = len;
+    return 0;
+}
+NTSTATUS W32API RtlAppendAsciizToString(ANSI_STRING *dst, const char *text) {
+    ULONG len = w32_strlen(text);
+    if (len > 65535) return STATUS_BUFFER_TOO_SMALL;
+    ANSI_STRING view = {len, len, (char *)text};
+    return RtlAppendStringToString(dst, &view);
+}
+char W32API RtlUpperChar(char c) {
+    return c >= 'a' && c <= 'z' ? c - 32 : c;
+}
+void W32API RtlUpperString(ANSI_STRING *dst, const ANSI_STRING *src) {
+    ULONG n = src->Length < dst->MaximumLength ? src->Length : dst->MaximumLength;
+    for (ULONG i = 0; i < n; i++) dst->Buffer[i] = RtlUpperChar(src->Buffer[i]);
+    dst->Length = n;
+}
+LONG W32API RtlCompareString(const ANSI_STRING *a, const ANSI_STRING *b, BOOLEAN ignore) {
+    ULONG n = a->Length < b->Length ? a->Length : b->Length;
+    for (ULONG i = 0; i < n; i++) {
+        char x = a->Buffer[i], y = b->Buffer[i];
+        if (ignore) { x = RtlUpperChar(x); y = RtlUpperChar(y); }
+        if (x != y) return (LONG)x - y;
+    }
+    return (LONG)a->Length - b->Length;
+}
+BOOLEAN W32API RtlEqualString(const ANSI_STRING *a, const ANSI_STRING *b, BOOLEAN ignore) {
+    return a->Length == b->Length && !RtlCompareString(a, b, ignore);
+}
+BOOLEAN W32API RtlPrefixString(const ANSI_STRING *a, const ANSI_STRING *b, BOOLEAN ignore) {
+    if (a->Length > b->Length) return 0;
+    ANSI_STRING part = {a->Length, a->Length, b->Buffer};
+    return !RtlCompareString(a, &part, ignore);
+}
+BOOLEAN W32API RtlPrefixUnicodeString(const UNICODE_STRING *a, const UNICODE_STRING *b, BOOLEAN ignore) {
+    if (a->Length > b->Length) return 0;
+    UNICODE_STRING part = {a->Length, a->Length, b->Buffer};
+    return !RtlCompareUnicodeString(a, &part, ignore);
+}
+NTSTATUS W32API RtlHashUnicodeString(const UNICODE_STRING *s, BOOLEAN ignore, ULONG algorithm, ULONG *out) {
+    if (!s || !out || algorithm > 1) return STATUS_INVALID_PARAMETER;
+    ULONG hash = 0;
+    for (ULONG i = 0; i < s->Length / 2; i++) {
+        WCHAR c = s->Buffer[i];
+        hash = hash * 65599u + (ignore ? RtlUpcaseUnicodeChar(c) : c);
+    }
+    *out = hash;
+    return 0;
+}
+/* The current single-byte ACP uses exactly one UTF-16 unit per input byte. */
+ULONG W32API RtlAnsiStringToUnicodeSize(const ANSI_STRING *s) { return (s->Length + 1u) * 2; }
+ULONG W32API RtlUnicodeStringToAnsiSize(const UNICODE_STRING *s) { return s->Length / 2 + 1; }
+WCHAR W32API RtlAnsiCharToUnicodeChar(const char **cursor) {
+    return decode((uint8_t)*(*cursor)++);
+}
+NTSTATUS W32API RtlMultiByteToUnicodeN(WCHAR *dst, ULONG bytes, ULONG *written, const char *src, ULONG n) {
+    if (n > bytes / 2) n = bytes / 2;
+    for (ULONG i = 0; i < n; i++) dst[i] = decode((uint8_t)src[i]);
+    if (written) *written = n * 2;
+    return 0;
+}
+NTSTATUS W32API RtlMultiByteToUnicodeSize(ULONG *bytes, const char *src, ULONG n) {
+    (void)src;
+    *bytes = n * 2;
+    return 0;
+}
+NTSTATUS W32API RtlUpcaseUnicodeToMultiByteN(char *dst, ULONG cap, ULONG *written,
+                                             const WCHAR *src, ULONG bytes) {
+    ULONG n = bytes / 2 < cap ? bytes / 2 : cap;
+    for (ULONG i = 0; i < n; i++) dst[i] = encode(RtlUpcaseUnicodeChar(src[i]));
+    if (written) *written = n;
+    return 0;
+}

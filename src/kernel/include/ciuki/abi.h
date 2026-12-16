@@ -6836,6 +6836,9 @@ _Static_assert(__builtin_offsetof(struct ciuki_devices_info, build_number) == 38
 #define CIUKI_W32_BUILTIN_LIMIT 0x7FFE0000u
 #define CIUKI_W32_SHARED 0x7FFE0000u
 #define CIUKI_W32_GATE 0x7FFE0100u
+/* Fixed ntdll entry points published at KUSER offsets 0x300 and 0x304. */
+#define CIUKI_W32_NT_GATE 0x70001000u
+#define CIUKI_W32_NT_RETURN 0x70001010u
 #define CIUKI_W32_LIMIT 0x80000000u
 #define CIUKI_W32_GRANULARITY 0x10000u
 #define W32_IDENTITY 0x1u
@@ -7913,7 +7916,8 @@ _Static_assert(sizeof(struct ciuki_w32_ksystem_time) == 12, "ciuki_w32_ksystem_t
  *   NumberOfPhysicalPages; and the highest user address (Reserved1,
  *   0x7FFEFFFF) and the system range start (Reserved3, 0x80000000), as
  *   Chappell describes them.
- * Every other field is 0, KdDebuggerEnabled included (no kernel debugger). The system
+ * SystemCall and SystemCallReturn point into the fixed ntdll builtin.
+ * Remaining fields are zero, including KdDebuggerEnabled. The private
  * call gate CIUKI_W32_GATE (0x7FFE0100) occupies three bytes in the unused
  * tail of NtSystemRoot, which XP leaves zero. */
 #define CIUKI_W32_KUSER_TICK_MULTIPLIER 0x01000000u
@@ -7979,6 +7983,7 @@ _Static_assert(__builtin_offsetof(struct ciuki_w32_kuser, kd_debugger_enabled) =
 _Static_assert(__builtin_offsetof(struct ciuki_w32_kuser, number_of_physical_pages) == 0x2E8, "KUSER NumberOfPhysicalPages");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_kuser, test_ret_instruction_lo) == 0x2F8, "KUSER TestRetInstruction");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_kuser, system_call) == 0x300, "KUSER SystemCall");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_kuser, system_call_return) == 0x304, "KUSER SystemCallReturn");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_kuser, tick_count) == CIUKI_W32_SHARED_TICK_COUNT, "KUSER TickCount");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_kuser, cookie) == 0x330, "KUSER Cookie");
 _Static_assert(CIUKI_W32_SHARED_PRIVATE >= CIUKI_W32_KUSER_SIZE && CIUKI_W32_SHARED_PRIVATE + 24 <= 4096,

@@ -959,15 +959,28 @@ static void gtantdll_loader_reads(void){
     struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
     struct ciuki_w32_trace begin={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&begin);
     struct w32_diagnostic_state *s=p->w32->diagnostics;
-    const uint32_t base=0x10000000,ldr=0x601100,entry=0x602100;
-    make_pe(pe_data,false);put32(pe_data+0x98+28,base);
+    const uint32_t base=0x70000000,ldr=0x601100,entry=0x602100;
+    make_pe(pe_data,true);put32(pe_data+0x98+28,base);
+    /* Two sorted names, with the second at EAT index zero. The first
+     * page of RX contains no instruction in the directory span. */
+    put32(pe_data+0x98+96,0x1000);put32(pe_data+0x98+100,0x100);
+    put32(pe_data+0x98+224+36,0x60000020);
+    uint8_t *ed=pe_data+512;memset(ed,0,512);
+    put32(ed+12,0x1028);put32(ed+16,1);put32(ed+20,2);put32(ed+24,2);
+    put32(ed+28,0x1040);put32(ed+32,0x1048);put32(ed+36,0x1050);
+    memcpy(ed+40,"ntdll.dll",10);
+    put32(ed+64,0x1100);put32(ed+68,0x1110);put32(ed+72,0x105f);put32(ed+76,0x1054);
+    put16(ed+80,1);put16(ed+82,0);memcpy(ed+84,"BetaSecret\0BetaSea",19);
+    const uint8_t steps[]={0xcf,0x9d,0x8a,0x00,0x8a,0x00}; /* iretd, popfd, two mov al,[eax] */
+    memcpy(ed+0x100,steps+2,4); /* IRETD target on the guarded RX page */
     /* The real process_loader and its lock reside in ntdll's writable data. */
     const uint32_t lock=base+0x2100,head=ldr+12;
     uint8_t *data=pe_data+0x98+224+40;
     put16(pe_data+0x86,2);put32(data+8,4096);put32(data+12,0x2000);put32(data+36,0xc0000080);
     struct ciuki_file file={pe_data,sizeof(pe_data),pe_read,0};struct w32_image im;
-    CHECK(!w32_pe_validate(&file,&im)&&!w32_image_map(p,&file,&im,false));
+    CHECK(!w32_pe_validate(&file,&im)&&!w32_image_map(p,&file,&im,true));
     uint8_t byte;CHECK(!ua_read(p->memory,&byte,base,1));
+    CHECK(!ua_read(p->memory,&byte,base+4096,1));
     struct ciuki_w32_vm vm=request(0x600000,4*4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
     CHECK(!w32_vm_alloc(p->memory,&vm));p->w32_peb=vm.address;
     uint32_t fields[9]={ldr+12,ldr+12,0,0,0,0,base,0,im.bytes};
@@ -981,8 +994,16 @@ static void gtantdll_loader_reads(void){
     uint32_t pages[]={p->w32_peb,ldr,entry,base},original[4];
     for(unsigned i=0;i<4;i++)original[i]=*pte(p->memory,pages[i],false);
     struct ciuki_w32_diagnostic note={.header={1,sizeof(note),W32_DIAGNOSTIC,0},.kind=1};
-    strcpy((char *)note.payload,"module-handle check=a:00001234:10000000:00000000:0000007b:00000000 module=Ntdll.dll");
-    struct trap_frame tf={.vector=14,.err=5,.eip=0x400500,.cs=0x1b};
+    strcpy((char *)note.payload,"module-handle check=a:00001234:70000000:00000000:0000007b:00000000 module=Ntdll.dll");
+    struct trap_frame tf={.vector=14,.err=5,.eip=0x400500,.cs=SEL_UCODE,.ds=SEL_UDATA,.es=SEL_UDATA};
+    uint8_t scalar[640]={0};
+    for(unsigned i=0;i<sizeof(scalar);i+=2)scalar[i]=0x8a; /* mov al,[eax] */
+    CHECK(!ua_write(p->memory,tf.eip,scalar,sizeof(scalar)));
+    const uint8_t strings[]={0xa6,0xf3,0xa6,0xf3,0xa7,0x67,0xa6,0x61};
+    CHECK(!ua_write(p->memory,0x400800,strings,sizeof(strings)));
+    CHECK(!ua_write(p->memory,0x400810,steps,sizeof(steps)));
+    const uint32_t stack=p->w32_peb+0x100,frame[]={base+0x1100,SEL_UCODE,0x346};
+    CHECK(!ua_write(p->memory,stack,frame,sizeof(frame)));
     unsigned backing=p->memory->backing,blocks=heap_blocks;
     diagnostic_log[0]=0;alloc_fail=1;
     CHECK(!t->task->w32_loader_reads);
@@ -992,49 +1013,50 @@ static void gtantdll_loader_reads(void){
     struct loader_window *window=&s->trace_ring->reading;
     /* Interrupted list_add after prev->Flink, before head->Blink. Even a
      * forward walk with valid entry backlinks must skip this interval. */
-    w32_loader_read_return(t);
+    w32_loader_read_return(t,&tf);
     CHECK(!window->pages&&!window->ranges&&!window->sample.count&&window->sample.missed==1);
     for(unsigned i=0;i<4;i++)CHECK(*pte(p->memory,pages[i],false)==original[i]);
     CHECK(!w32_loader_read_trap(t,&tf,entry+0x44));
     CHECK(!ua_write(p->memory,head+4,&entry,4));
     owner=t->tid;CHECK(!ua_user_write(p->memory,lock+12,&owner,4));
-    w32_loader_read_return(t);
+    w32_loader_read_return(t,&tf);
     CHECK(w32_loader_read_trap(t,&tf,entry+0x44)&&window->retry&&window->sample.count==1);
     /* Interrupted list_remove after next->Blink, before prev->Flink.
      * A pending retry must not rearm the old page set for a foreign owner. */
     owner=t->tid+1;CHECK(!ua_user_write(p->memory,lock+12,&owner,4));
     CHECK(!ua_write(p->memory,head+4,&head,4));
-    w32_loader_read_return(t);
+    w32_loader_read_return(t,&tf);
     CHECK(!window->retry&&!window->pages&&!window->ranges&&window->sample.missed==2);
     for(unsigned i=0;i<4;i++)CHECK(*pte(p->memory,pages[i],false)==original[i]);
     CHECK(!w32_loader_read_trap(t,&tf,base+60)&&window->sample.count==1);
     CHECK(!ua_write(p->memory,head,&head,4));
     owner=0;CHECK(!ua_user_write(p->memory,lock+12,&owner,4));
-    w32_loader_read_return(t);
+    w32_loader_read_return(t,&tf);
     CHECK(window->ranges==2&&window->pages==2); /* newly empty list */
     tf.vector=32;CHECK(!w32_loader_read_trap(t,&tf,0));tf.vector=14;
     CHECK(!ua_write(p->memory,head,&entry,4)&&!ua_write(p->memory,head+4,&entry,4));
     uint32_t cold=0x603000;
     CHECK(!ua_write(p->memory,p->w32_peb+0xa0,&cold,4));
-    w32_loader_read_return(t);
+    w32_loader_read_return(t,&tf);
     CHECK(!window->pages&&!window->ranges&&window->sample.missed==3);
     CHECK(!ua_write(p->memory,p->w32_peb+0xa0,&lock,4));
     w32_diagnostic_record(t,&note);
     uint32_t offsets[]={12,0x14,0x44,60};
     for(unsigned n=0;n<4;n++){
-        w32_loader_read_return(t);
+        w32_loader_read_return(t,&tf);
         for(unsigned i=0;i<4;i++)
             CHECK(*pte(p->memory,pages[i],false)==(i<n?original[i]:original[i]&~PTE_U));
         CHECK(w32_loader_read_trap(t,&tf,pages[n]+offsets[n]));
         for(unsigned i=0;i<4;i++)CHECK(*pte(p->memory,pages[i],false)==original[i]);
     }
-    tf.vector=32;w32_loader_read_return(t);CHECK(!w32_loader_read_trap(t,&tf,0));
-    tf.vector=128;w32_loader_read_return(t);CHECK(!w32_loader_read_trap(t,&tf,0));
+    tf.vector=32;w32_loader_read_return(t,&tf);CHECK(!w32_loader_read_trap(t,&tf,0));
+    tf.vector=128;w32_loader_read_return(t,&tf);CHECK(!w32_loader_read_trap(t,&tf,0));
     for(unsigned i=0;i<4;i++)CHECK(*pte(p->memory,pages[i],false)==original[i]);
-    tf.vector=14;tf.err=4;w32_loader_read_return(t);
+    tf.vector=14;tf.err=4;w32_loader_read_return(t,&tf);
     CHECK(!w32_loader_read_trap(t,&tf,0x603000)); /* genuine fault */
-    tf.err=7;w32_loader_read_return(t);CHECK(w32_loader_read_trap(t,&tf,ldr+12)); /* write */
-    tf.err=5;w32_loader_read_return(t);CHECK(w32_loader_read_trap(t,&tf,entry+0x80)); /* other object */
+    tf.err=7;w32_loader_read_return(t,&tf);CHECK(w32_loader_read_trap(t,&tf,ldr+12)); /* write */
+    CHECK(window->sample.missed==1); /* write retry leaves the page open */
+    tf.err=5;w32_loader_read_return(t,&tf);CHECK(w32_loader_read_trap(t,&tf,entry+0x80)); /* other object */
     CHECK(!diagnostic_log[0]&&alloc_fail==1&&!p->memory->pins&&backing==p->memory->backing&&blocks==heap_blocks);
     alloc_fail=-1;
     heap_trap(p,"HeapAlloc",0,0x400200,64,0,0x400600,p->w32_peb,0);
@@ -1042,38 +1064,247 @@ static void gtantdll_loader_reads(void){
     heap_trap(p,"HeapAlloc",0,0x400200,0x6f8756d0,0,0,p->w32_peb,0);
     CHECK(!t->task->w32_loader_reads&&!diagnostic_log[0]);
     trace_checkpoint(p,s,"unload");
-    CHECK(strstr(diagnostic_log,"event=loader-window ")&&strstr(diagnostic_log,"samples=4 missed=2 dropped=0"));
+    CHECK(strstr(diagnostic_log,"event=loader-window ")&&strstr(diagnostic_log,"samples=4 missed=1 dropped=0 excluded=2"));
     CHECK(strstr(diagnostic_log,"structure=PEB offset=0000000c\n"));
     CHECK(strstr(diagnostic_log,"structure=PEB_LDR_DATA offset=00000014\n"));
     CHECK(strstr(diagnostic_log,"structure=NTDLL_ENTRY offset=00000044\n"));
-    CHECK(strstr(diagnostic_log,"structure=NTDLL_HEADER offset=0000003c\n"));
+    CHECK(strstr(diagnostic_log,"structure=NTDLL_DOS offset=0000003c\n"));
     CHECK(!strstr(diagnostic_log,"offset=00000080"));
     w32_diagnostic_record(t,&note);
-    for(unsigned interval=0;interval<8;interval++){
-        tf.vector=14;
-        for(unsigned n=0;n<4;n++){
-            w32_loader_read_return(t);
-            CHECK(w32_loader_read_trap(t,&tf,pages[n]+offsets[n]));
-        }
-        w32_loader_read_return(t);
-        tf.vector=32;CHECK(!w32_loader_read_trap(t,&tf,0));
+    window=&s->trace_ring->reading;
+    /* No intervening syscall or timer. Read both pages repeatedly and
+     * distinguish a byte inside a string from the name table itself. */
+    uint32_t walk[]={0,0x3c,0x80,0x98+96,0x98+224+40+36,0x1018,0x104c,0x1054,0x1056,0x1052,0x1040,0x1040};
+    uint32_t rx=*pte(p->memory,base+4096,false);
+    diagnostic_log[0]=0;alloc_fail=1;
+    for(unsigned i=0;i<ARRAY_SIZE(walk);i++){
+        tf.vector=14;tf.err=5;tf.eflags=0x202;
+        w32_loader_read_return(t,&tf);
+        CHECK(*pte(p->memory,base+4096,false)==(rx&~PTE_U));
+        CHECK(w32_loader_read_trap(t,&tf,base+walk[i]));
+        CHECK(*pte(p->memory,base+4096,false)==rx);
+        CHECK(tf.eflags==0x202);
+        w32_loader_read_return(t,&tf);CHECK(tf.eflags==0x302);
+        tf.vector=1;tf.eip+=2;
+        CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+        CHECK(*pte(p->memory,base+4096,false)==rx);
     }
-    CHECK(!t->task->w32_loader_reads&&s->trace_ring->reading.sample.count==32);
+    CHECK(!diagnostic_log[0]&&alloc_fail==1&&!window->sample.missed&&window->sample.count==11);
+    alloc_fail=-1;
+    heap_trap(p,"HeapAlloc",0,0x400200,0x6f8756d0,0,0,p->w32_peb,0);
+    trace_checkpoint(p,s,"unload");
+    CHECK(strstr(diagnostic_log,"samples=11 missed=0 dropped=0 excluded=0"));
+    CHECK(strstr(diagnostic_log,"structure=NTDLL_NT offset=00000078"));
+    CHECK(strstr(diagnostic_log,"structure=NTDLL_SECTION offset=00000024 index=1"));
+    CHECK(strstr(diagnostic_log,"structure=NTDLL_EXPORT offset=00000018"));
+    CHECK(strstr(diagnostic_log,"structure=NTDLL_NAMES offset=00000000 index=1"));
+    CHECK(strstr(diagnostic_log,"structure=NTDLL_NAME offset=00000002 index=1"));
+    CHECK(strstr(diagnostic_log,"structure=NTDLL_ORDINALS offset=00000000 index=1"));
+    CHECK(strstr(diagnostic_log,"structure=NTDLL_EAT offset=00000000 index=0"));
+    CHECK(!strstr(diagnostic_log,"BetaSecret"));
+    /* A scalar read must not leave the loader entry page open for the
+     * following comparison. Segment pushes need only save 16 bits. */
+    w32_diagnostic_record(t,&note);
+    window=&s->trace_ring->reading;
+    tf.vector=14;w32_loader_read_return(t,&tf);
+    CHECK(w32_loader_read_trap(t,&tf,entry+0x18));
+    w32_loader_read_return(t,&tf);tf.vector=1;tf.eip=0x400800;
+    CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+    tf.vector=14;tf.esi=entry+0x20;tf.edi=entry+0x44;
+    tf.ds|=0xabcd0000;tf.es|=0x12340000;
+    w32_loader_read_return(t,&tf);
+    CHECK(w32_loader_read_trap(t,&tf,tf.esi));
+    CHECK(window->sample.count==3&&!window->sample.missed);
+    CHECK(window->sample.hits[1].offset==0x20&&window->sample.hits[2].offset==0x44);
+    w32_loader_read_return(t,&tf);tf.vector=1;tf.eip++;
+    CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+    tf.ds=tf.es=SEL_UDATA;
+    /* Two ordinary modules have no identity in the public record. The
+     * same field offset in both must not look like a complete sample. */
+    loader_range(window,entry+0x80,0x50,READ_ENTRY);
+    loader_range(window,entry+0x100,0x50,READ_ENTRY);
+    tf.vector=14;tf.eip=0x400800;tf.esi=entry+0x98;tf.edi=entry+0x118;
+    w32_loader_read_return(t,&tf);
+    CHECK(w32_loader_read_trap(t,&tf,tf.edi));
+    CHECK(window->sample.count==4&&window->sample.missed==1);
+    w32_loader_read_return(t,&tf);tf.vector=1;tf.eip++;
+    CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+    /* A single #PF must cover both names. Step REP one iteration at a
+     * time, returning to the same PC until count exhaustion or mismatch. */
+    for(unsigned mode=0;mode<3;mode++){
+        diagnostic_log[0]=0;
+        w32_diagnostic_record(t,&note);
+        window=&s->trace_ring->reading;
+        unsigned width=mode==2?4:1, iterations=mode==0?1:mode==1?3:2;
+        tf.eip=0x400800+(mode==0?0:mode==1?1:3);
+        tf.esi=base+0x1054;tf.edi=base+0x105f;
+        tf.ecx=mode==2?5:iterations;
+        blocks=heap_blocks;
+        alloc_fail=1;
+        for(unsigned i=0;i<iterations;i++){
+            tf.vector=14;
+            w32_loader_read_return(t,&tf);
+            CHECK(*pte(p->memory,base+4096,false)==(rx&~PTE_U));
+            CHECK(w32_loader_read_trap(t,&tf,mode==2?tf.edi:tf.esi));
+            CHECK(window->sample.count==2*(i+1));
+            for(unsigned k=0;k<2;k++){
+                struct loader_hit *h=&window->sample.hits[2*i+k];
+                CHECK(h->kind==READ_NAME&&h->index==(mode==2?k:1-k)&&h->offset==i*width);
+            }
+            w32_loader_read_return(t,&tf);CHECK(tf.eflags==0x302);
+            tf.esi+=width;tf.edi+=width;
+            if(mode)tf.ecx--;
+            if(i+1==iterations)tf.eip+=mode?2:1;
+            tf.vector=1;CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+        }
+        CHECK(!window->sample.missed&&!window->sample.excluded&&!diagnostic_log[0]);
+        CHECK(alloc_fail==1&&!p->memory->pins&&backing==p->memory->backing&&blocks==heap_blocks);
+        alloc_fail=-1;
+        heap_trap(p,"HeapAlloc",0,0x400200,0x6f8756d0,0,0,p->w32_peb,0);
+        trace_checkpoint(p,s,"unload");
+        CHECK(strstr(diagnostic_log,"missed=0 dropped=0 excluded=0"));
+        CHECK(strstr(diagnostic_log,"structure=NTDLL_NAME offset=00000000 index=0"));
+        CHECK(strstr(diagnostic_log,"structure=NTDLL_NAME offset=00000000 index=1"));
+        CHECK(!strstr(diagnostic_log,"BetaSe"));
+    }
+    /* A program uses a stack on an observed page to enable TF. POPFD and
+     * IRETD first trap after the following MOV. Model that instruction
+     * and a second user step across another normally guarded page. */
+    for(unsigned i=0;i<2;i++){
+        w32_diagnostic_record(t,&note);
+        window=&s->trace_ring->reading;
+        tf.vector=14;tf.eip=0x400811-i;tf.user_esp=i?stack:stack+8;
+        w32_loader_read_return(t,&tf);
+        CHECK(*pte(p->memory,stack,false)==(original[0]&~PTE_U));
+        CHECK(w32_loader_read_trap(t,&tf,tf.user_esp));
+        CHECK(window->sample.missed==1&&!window->pending);
+        w32_loader_read_return(t,&tf);
+        CHECK(tf.eflags==0x202&&!window->stepping&&*pte(p->memory,stack,false)==original[0]);
+        CHECK(!ua_user_read_resident(p->memory,&tf.eflags,stack+8,4));
+        tf.user_esp=stack+12;tf.eip=i?frame[0]:tf.eip+1;
+        if(i){
+            /* IRETD lands on the export page. Its fetch faults before
+             * the first user step. Retrying it must preserve user TF. */
+            CHECK(*pte(p->memory,tf.eip,false)==(rx&~PTE_U));
+            CHECK(w32_loader_read_trap(t,&tf,tf.eip)&&tf.eflags==frame[2]);
+            w32_loader_read_return(t,&tf);
+            CHECK(tf.eflags==frame[2]&&!window->stepping&&!window->pages);
+        }
+        for(unsigned j=0;j<2;j++){
+            CHECK(!ua_user_read_resident(p->memory,&byte,tf.eip,1)&&byte==0x8a);
+            tf.eax=j?base+60:stack;
+            CHECK(!ua_user_read_resident(p->memory,&byte,tf.eax,1));
+            tf.eip+=2;tf.vector=1;
+            CHECK(!w32_loader_read_trap(t,&tf,0)&&tf.eflags==frame[2]);
+            if(!j)w32_loader_read_return(t,&tf);
+        }
+        CHECK(window->sample.missed==(i?4u:2u)&&window->faults==1+i&&!window->pages);
+        tf.eflags=0x202;tf.eip=0x400500;tf.eax=stack;
+        w32_loader_read_return(t,&tf);
+        CHECK(*pte(p->memory,stack,false)==(original[0]&~PTE_U));
+        tf.vector=14;CHECK(w32_loader_read_trap(t,&tf,stack));
+        w32_loader_read_return(t,&tf);CHECK(tf.eflags==0x302);
+        tf.vector=1;tf.eip+=2;
+        CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+    }
+    /* A suspension can leave the retry PC unchanged but replace MOV
+     * with POPFD before the final return. Do not borrow TF then either. */
+    w32_diagnostic_record(t,&note);
+    tf.vector=14;tf.user_esp=stack+8;tf.eax=tf.user_esp;
+    w32_loader_read_return(t,&tf);
+    CHECK(w32_loader_read_trap(t,&tf,tf.user_esp)&&window->pending);
+    CHECK(!ua_write(p->memory,tf.eip,steps+1,1));
+    w32_loader_read_return(t,&tf);
+    CHECK(tf.eflags==0x202&&!window->stepping&&window->sample.missed==1);
+    CHECK(*pte(p->memory,stack,false)==original[0]);
+    tf.vector=32;CHECK(!w32_loader_read_trap(t,&tf,0));
+    CHECK(!ua_write(p->memory,tf.eip,scalar,1));
+    /* Grouped REP, unsupported address override, POPAD (multiple stack
+     * reads), and unavailable instruction bytes cannot claim completeness. */
+    diagnostic_log[0]=0;
+    w32_diagnostic_record(t,&note);
+    window=&s->trace_ring->reading;
+    uint32_t pcs[]={0x400801,0x400805,0x400807,0x603000};
+    for(unsigned i=0;i<ARRAY_SIZE(pcs);i++){
+        tf.vector=14;tf.eip=pcs[i];tf.ecx=3;tf.user_esp=tf.esi=base+0x1054;tf.edi=base+0x105f;
+        w32_loader_read_return(t,&tf);
+        CHECK(*pte(p->memory,base+4096,false)==(rx&~PTE_U));
+        CHECK(w32_loader_read_trap(t,&tf,tf.esi));
+        w32_loader_read_return(t,&tf);
+        CHECK(*pte(p->memory,base+4096,false)==rx);
+        if(!i){ /* only the known REP comparison borrows a step */
+            CHECK(tf.eflags==0x302);
+            tf.vector=1;tf.ecx=0;
+            CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+        }else{
+            CHECK(tf.eflags==0x202&&!window->stepping);
+            tf.vector=32;CHECK(!w32_loader_read_trap(t,&tf,0));
+        }
+        CHECK(window->sample.missed==i+1);
+    }
+    CHECK(!ua_sample_page(p->memory,0x603000,0));
+    heap_trap(p,"HeapAlloc",0,0x400200,0x6f8756d0,0,0,p->w32_peb,0);
+    trace_checkpoint(p,s,"unload");
+    CHECK(strstr(diagnostic_log,"samples=2 missed=4 dropped=0 excluded=0"));
+    tf.eip=0x400500;
+    /* Exercise the retry path past the interval budget, including an
+     * incomplete final batch. All 301 addresses are on the same page. */
+    diagnostic_log[0]=0;
+    w32_diagnostic_record(t,&note);
+    window=&s->trace_ring->reading;
+    for(unsigned i=0;i<301;i++){
+        tf.vector=14;
+        w32_loader_read_return(t,&tf);
+        CHECK(w32_loader_read_trap(t,&tf,base+i));
+        w32_loader_read_return(t,&tf);
+        CHECK(tf.eflags==0x302);
+        tf.vector=1;tf.eip+=2;
+        CHECK(w32_loader_read_trap(t,&tf,0) && tf.eflags==0x202);
+    }
+    CHECK(window->intervals==1 && window->faults==301 && window->sample.count==301);
+    heap_trap(p,"HeapAlloc",0,0x400200,0x6f8756d0,0,0,p->w32_peb,0);
+    trace_checkpoint(p,s,"unload");
+    CHECK(strstr(diagnostic_log,"samples=301 missed=0 dropped=0"));
+    CHECK(strstr(diagnostic_log," count=5 reads=00070000:000000a8:"));
+    /* A full window still fits one normal checkpoint. Enforce the
+     * process-wide budget too, including a partial final group. */
+    struct loader_result *full=&s->trace_ring->reads;
+    full->start=123;full->failure=124;full->count=READ_HITS;
+    for(unsigned i=0;i<READ_HITS;i++)full->hits[i]=(struct loader_hit){READ_NAME,i,2};
+    diagnostic_log[0]=0;
+    trace_dump(p,s,s->trace_ring,"unload",512);
+    CHECK(strstr(diagnostic_log,"samples=2048 missed=0 dropped=0"));
+    CHECK(strstr(diagnostic_log,"event=loader-batch lookup_seq=123 count=8 reads=000d0000:00000002:"));
+    CHECK(strstr(diagnostic_log,"000d07ff:00000002\n"));
+    diagnostic_log[0]=0;
+    trace_dump(p,s,s->trace_ring,"unload",3);
+    CHECK(strstr(diagnostic_log,"samples=8 missed=0 dropped=2040"));
+    full->failure=0;
+    w32_diagnostic_record(t,&note);window=&s->trace_ring->reading;
+    tf.eflags=0x302;tf.vector=1;w32_loader_read_return(t,&tf);
+    CHECK(!w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x302&&window->sample.missed==1);
+    tf.eflags=0x202;tf.vector=14;w32_loader_read_return(t,&tf);
+    CHECK(w32_loader_read_trap(t,&tf,base+60));w32_loader_read_return(t,&tf);
+    tf.vector=32;CHECK(!w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+    CHECK(*pte(p->memory,base+4096,false)==rx);
+    window->faults=READ_FAULTS;
+    w32_loader_read_return(t,&tf);
+    CHECK(!t->task->w32_loader_reads&&window->sample.missed==2);
     struct ciuki_w32_vm guard=request(0x602000,4096,0,W32_PAGE_GUARD|W32_PAGE_READWRITE);
     CHECK(!w32_vm_protect(p->memory,&guard));
     uint32_t guarded=*pte(p->memory,entry,false);
-    w32_diagnostic_record(t,&note);w32_loader_read_return(t);
+    w32_diagnostic_record(t,&note);w32_loader_read_return(t,&tf);
     CHECK(!ua_sample_page(p->memory,0x602000,0));
     tf.vector=14;tf.err=4;CHECK(!w32_loader_read_trap(t,&tf,entry));
     CHECK(*pte(p->memory,entry,false)==guarded);
     guard=request(0x602000,4096,0,W32_PAGE_READWRITE);CHECK(!w32_vm_protect(p->memory,&guard));
     original[2]=*pte(p->memory,entry,false);
     uint64_t before=g_ticks;
-    w32_diagnostic_record(t,&note);g_ticks+=32;w32_loader_read_return(t);
+    w32_diagnostic_record(t,&note);g_ticks+=READ_TICKS;w32_loader_read_return(t,&tf);
     CHECK(!t->task->w32_loader_reads);g_ticks=before;
     w32_diagnostic_record(t,&note);w32_observation_lost(t,true);
     CHECK(!t->task->w32_loader_reads);
-    w32_diagnostic_record(t,&note);trace_checkpoint(p,s,"child");w32_loader_read_return(t);
+    w32_diagnostic_record(t,&note);trace_checkpoint(p,s,"child");w32_loader_read_return(t,&tf);
     CHECK(!t->task->w32_loader_reads);
     for(unsigned i=0;i<4;i++)CHECK(*pte(p->memory,pages[i],false)==original[i]);
     destroy_win32(p);diagnostic_log[0]=0;

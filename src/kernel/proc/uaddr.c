@@ -1950,7 +1950,7 @@ int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t byte
 int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
 { return transfer(u,src,dst,bytes,false,false); }
 
-uint32_t ua_sample_page(struct uaddr *u, uint32_t va, uint32_t restore)
+static uint32_t sample_page(struct uaddr *u, uint32_t va, uint32_t restore, bool exports)
 {
     if (!u || va >= CIUKI_MAIN_STACK_LIMIT || (va & (PAGE_SIZE - 1))) return 0;
     uint32_t *p = pte(u, va, false);
@@ -1963,7 +1963,9 @@ uint32_t ua_sample_page(struct uaddr *u, uint32_t va, uint32_t restore)
     } else {
         const struct ua_extent *e = ua_find(u, va);
         if (!e || u->closing || e->kind != UA_W32 || !(e->prot & PROT_READ) ||
-            (e->prot & PROT_EXEC) || e->w32_state != W32_MEM_COMMIT ||
+            (exports ? (e->w32_type != W32_MEM_IMAGE || e->w32_allocation != CIUKI_W32_NT_GATE - PAGE_SIZE ||
+                        (e->prot & PROT_WRITE)) : (e->prot & PROT_EXEC)) ||
+            e->w32_state != W32_MEM_COMMIT ||
             (e->w32_protect & W32_PAGE_GUARD) ||
             (*p & (PTE_P | PTE_U | PTE_OWN)) != (PTE_P | PTE_U | PTE_OWN))
             return 0;
@@ -1972,6 +1974,14 @@ uint32_t ua_sample_page(struct uaddr *u, uint32_t va, uint32_t restore)
     }
     flush(u, va);
     return restore;
+}
+uint32_t ua_sample_page(struct uaddr *u, uint32_t va, uint32_t restore)
+{
+    return sample_page(u, va, restore, false);
+}
+uint32_t ua_sample_export_page(struct uaddr *u, uint32_t va)
+{
+    return sample_page(u, va, 0, true);
 }
 
 int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)

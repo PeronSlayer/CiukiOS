@@ -8,6 +8,8 @@
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"module lookup line %u\n",__LINE__); exit(1); } } while (0)
 static unsigned notes;
 static char last_name[112],last_detail[80],last_event[24];
+NTSTATUS W32API LdrFindEntryForAddress(const void *,struct w32_ldr_entry **);
+void *W32API RtlPcToFileHeader(void *,void **);
 static void observe(void *ctx,const char *event,const char *name,const char *detail){
     (void)ctx;if(strcmp(event,"module-handle")&&strcmp(event,"proc-address"))return;
     /* Observation remains inside the lock to pin the image; its kernel
@@ -18,6 +20,24 @@ static void observe(void *ctx,const char *event,const char *name,const char *det
     NtCurrentTeb()->LastErrorValue=999; /* observing must not alter last error */
 }
 static void exports(struct w32_pe *pe){
+    /* Walk from MZ using only the mapped bytes, independent of the loader's
+     * cached directory, then check both native spellings against the EAT. */
+    const uint8_t *image=pe->image;
+    CHECK(w32_u16(image)==0x5a4d);
+    const uint8_t *nt=image+w32_u32(image+60);
+    CHECK(w32_u32(nt)==0x4550&&w32_u16(nt+24)==0x10b);
+    const uint8_t *ed=image+w32_u32(nt+120);
+    const uint8_t *eat=image+w32_u32(ed+28),*pointer=image+w32_u32(ed+32),*ord=image+w32_u32(ed+36);
+    const uint8_t close_bytes[]={0xb8,25,0,0,0,0xba,0,3,0xfe,0x7f,0xff,0x12,0xc2,4,0};
+    unsigned matched=0;
+    for (unsigned i=0;i<w32_u32(ed+24);i++) {
+        const char *name=(const char *)image+w32_u32(pointer+4*i);
+        if (strcmp(name,"NtClose") && strcmp(name,"ZwClose")) continue;
+        const uint8_t *entry=image+w32_u32(eat+4*w32_u16(ord+2*i));
+        CHECK(!memcmp(entry,close_bytes,sizeof(close_bytes)));
+        matched++;
+    }
+    CHECK(matched==2);
     struct w32_loader l;w32_ldr_init(&l,&host.services,&host.peb);w32_ldr_bind(&l);
     struct w32_module m={.pe=*pe,.builtin=1};strcpy(m.name,"ntdll.dll");l.modules=&m;
     struct w32_directory d=pe->dirs[0];CHECK(d.size>=40);
@@ -27,6 +47,9 @@ static void exports(struct w32_pe *pe){
     const uint8_t *names=w32_pe_span(pe,w32_u32(head+32),nn*4);
     const uint8_t *ordinals=w32_pe_span(pe,w32_u32(head+36),nn*2);
     CHECK(nf&&nf<=65536&&nn<=nf&&functions&&names&&ordinals);
+    CHECK(base==1 && !w32_u32(functions));
+    void *hole=0;
+    CHECK(LdrGetProcedureAddress(pe->image,0,1,&hole)!=0 && !hole);
     const char *prior=0;
     for(ULONG i=0;i<nn;i++){
         const char *name=w32_pe_string(pe,w32_u32(names+i*4));CHECK(name);
@@ -83,6 +106,11 @@ int host_main(int argc,char **argv){
         CHECK(!relocated||collision);
         struct w32_module *m;CHECK(w32_ldr_load(&l,"provider.dll",0,&m));
         CHECK((m->pe.image!=(void *)(uintptr_t)0x70000000)==relocated);
+        struct w32_ldr_entry *entry=0;
+        void *base=0;
+        CHECK(!LdrFindEntryForAddress(m->pe.image+m->pe.size-1,&entry)&&entry==&m->entry);
+        CHECK(RtlPcToFileHeader(m->pe.image+1,&base)==m->pe.image&&base==m->pe.image);
+        CHECK(!RtlPcToFileHeader(m->pe.image+m->pe.size,&base)&&!base);
         CHECK(m->builtin==!relocated);
         headers(relocated?"relocated-provider":"builtin-provider",&m->pe,file.bytes);
         ULONG references=m->references;WCHAR wide[]={'P','R','O','V','I','D','E','R','.','D','L','L','X'};

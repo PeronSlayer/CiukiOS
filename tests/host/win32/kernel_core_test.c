@@ -3454,6 +3454,8 @@ static void test_shared_tick(void)
     struct ciuki_w32_kuser ka,kb;
     CHECK(!ua_read(a->memory,&ka,CIUKI_W32_SHARED,sizeof(ka)));
     CHECK(!ua_read(b->memory,&kb,CIUKI_W32_SHARED,sizeof(kb)));
+    CHECK(ka.system_call==0x70001000 && ka.system_call_return==0x70001010);
+    CHECK(kb.system_call==ka.system_call && kb.system_call_return==ka.system_call_return);
     CHECK(!memcmp(&ka,&kb,sizeof(ka)));
     ms=w32_shared_ms(g_ticks);
     CHECK(ka.tick_count_low==(uint32_t)ms && ka.tick_count_multiplier==0x01000000u);

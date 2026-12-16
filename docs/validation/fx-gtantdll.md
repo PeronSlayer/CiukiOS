@@ -328,3 +328,384 @@ After the fixes the following checks pass on the native host.
 These are host results. The local Round 3 report lists the exact commands
 and deferred i386 and leak checks. No hardware launch or cause of the
 oversized allocation has been established.
+
+## Round 4 — Direct PE reads and the XP x86 native interface
+
+The boot 181 observation at image offset zero establishes one access.
+The Round 3 sampler unmasked a touched page for the rest of the interval.
+Its single recorded miss says nothing about the number of further reads
+of the same page. A failed image lookup remains a hypothesis.
+
+### Sources and decision before implementation
+
+* [NirSoft's 5.1.2600.5512 inventory](https://xpdll.nirsoft.net/ntdll_dll.html)
+  supplies the 1,315 named exports and four section descriptions.
+  [Chappell's XP history](https://www.geoffchappell.com/studies/windows/win32/ntdll/history/names51.htm)
+  dates the three Ki system call exports to SP2.
+  [The data export history](https://www.geoffchappell.com/studies/windows/win32/ntdll/history/names350.htm)
+  and [Wine locale globals](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/locale.c)
+  distinguish the floating-point marker and the three NLS globals.
+  Use the SP3 names as the audit baseline. The list alone does not give
+  SP2 ordinals or a byte-for-byte XP EAT.
+* [J. Jurczyk's x86 service table](https://github.com/j00ru/windows-syscalls/blob/master/x86/json/nt-per-system.json)
+  has identical XP SP2 and SP3 rows for IDs 0 through 283.
+  [ReactOS ntdll.spec](https://raw.githubusercontent.com/reactos/reactos/master/dll/ntdll/def/ntdll.spec)
+  and [Wine's i386 argument sizes](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/ntsyscalls.h)
+  describe stack cleanup. Count an int64 as two words. NtCurrentTeb is
+  a user helper. Each native service has both Nt and Zw spellings.
+* [Wine 10 ntdll.spec](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/ntdll.spec),
+  [signal_i386.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/signal_i386.c)
+  and [asm.h](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/include/wine/asm.h)
+  separate entry veneers from dispatch. The ordinary non-PIC i386 macro
+  calls a helper in EDX and the PE NtQueryInformationProcess wrapper uses
+  FS+c0. Wine's IDs and bytes are unsuitable as an XP oracle. Use the
+  [ReactOS i386 user stub](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/asm/syscalls.inc)
+  and [SP3 shared page](https://www.vergiliusproject.com/kernels/x86/windows-xp/sp3/_KUSER_SHARED_DATA)
+  for XP's indirect call through 7ffe0300. Keep CiukiOS privilege crossings
+  on the existing copied-record transport.
+* [PE/COFF](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#the-edata-section-image-only)
+  defines image-relative tables, sorted names, unbiased EAT indices and
+  forwarder ranges. [Intel SDM volumes 3A and 3B](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+  describe page protection, CR2 and single-step exceptions. Re-arm after
+  the retried load. Preserve the caller's own TF and debug exceptions.
+  Keep metadata access resident-only. Never decode the faulting instruction.
+* [NT memory query](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntqueryvirtualmemory),
+  [Wine memory services](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/unix/virtual.c),
+  [wait and counter services](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/unix/sync.c)
+  and [PE lookups](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/loader.c)
+  inform the additions over existing VM, wait, clock and loader services.
+  The Windows 98 Resource Kit wrkc25_1.htm lines 22–30 describes Win9x
+  heaps and the System VM and supplies no NT service table.
+
+The integration-head host link has 146 exports, including 101 XP names.
+Its 14 native services and three Zw aliases lead straight to C bodies.
+NtClose starts with a frame setup. Both shared call slots are zero.
+Keep extra runtime imports and existing ordinals. Avoid introducing false
+positives for optional APIs by exporting only callable implementations.
+The comparison below tracks missing names separately from kind changes.
+
+The object service already holds the old semaphore count and knows the
+recursion depth and event state. Return the prior value inside that
+same typed operation. Follow ReactOS
+[event](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/ex/event.c),
+[mutant](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/ex/mutant.c)
+and [semaphore](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/ex/sem.c)
+for optional outputs, type checking and signed counts. Keep untyped Win32
+requests unchanged. For standalone RTL exports use the existing
+division, string and bitmap primitives with the x86 ABI in Wine's spec.
+See Wine [strings](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/rtlstr.c),
+[CRT](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/string.c),
+[time](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/time.c),
+[RTL](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/rtl.c)
+and ReactOS [bitmaps](https://raw.githubusercontent.com/reactos/reactos/master/sdk/lib/rtl/bitmap.c)
+and [large integers](https://raw.githubusercontent.com/reactos/reactos/master/sdk/lib/rtl/largeint.c).
+
+### Revision after locating the XP SP2 ordinal table
+
+[WinExports, NT 5.1 x86 column](https://winexports.info/dlls/ntdll_dll/)
+identifies build 5.1.2600.2180. Its 1,315 names match the SP3 inventory
+exactly. All ordinals from 1 through 1,315 occur once. No forwarded export is
+marked. This resolves the earlier SP2 name and ordinal uncertainty. The
+SP3 name list does not independently verify ordinals. Adopt the XP SP2
+ordinals, including NtClose at 111 and ZwClose at 921. This supersedes
+the initial decision to keep the incidental CiukiOS numbering. The old
+four-DLL host core imports ntdll 87 times by name and zero times by
+ordinal. The kernel selects CiukiProcessStart by name. Reserve slots above
+1,315 for non-XP names. Leave gaps empty and check every gap against the
+image so that an absent service cannot resolve to a different routine.
+Old binaries using CiukiOS-specific ordinal imports require revalidation.
+
+With explicit ordinal gaps, lld starts the EAT at the lowest assigned
+slot (41 here). For the XP index convention use the linker's
+[__ImageBase](https://raw.githubusercontent.com/llvm/llvm-project/main/lld/COFF/Driver.cpp)
+at 1 with [NONAME and PRIVATE](https://learn.microsoft.com/en-us/cpp/build/reference/exports).
+Its relative address is zero, the PE encoding of an empty slot. The
+minimal host link yielded base 1, an empty slot at 1 and only the
+assigned test export at 78. Require a zero RVA at 1 and no extra name in
+the production DLL. Remove this reservation when providing XP's real
+PropertyLengthAsVariant.
+
+### Export comparison
+
+The [complete per-name comparison](../../tests/host/win32/xp_ntdll.tsv)
+is part of this table. It contains every XP name, kind, service ID and
+stack byte count where applicable, XP SP2 ordinal and linked CiukiOS
+ordinal. The last column is `-` for **each missing name**. For a plain
+list use `awk '!/^#/ && $6=="-" {print $1}' tests/host/win32/xp_ntdll.tsv`.
+All numbers in this inventory are decimal. The category “Other”
+includes NtCurrentTeb, Ki, CRT, data and miscellaneous exports.
+
+| Family | XP names | Before | Round 4 | Missing |
+| --- | ---: | ---: | ---: | ---: |
+| Nt and Zw service entries | 568 | 17 | 58 | 510 |
+| Rtl | 526 | 62 | 127 | 399 |
+| Ldr | 35 | 11 | 12 | 23 |
+| Csr | 15 | 0 | 0 | 15 |
+| Dbg | 18 | 0 | 0 | 18 |
+| Other | 153 | 11 | 92 | 61 |
+| Total on XP | 1315 | 101 | 289 | 1026 |
+| Additional CiukiOS names | 0 | 45 | 45 | — |
+
+The four XP data exports were absent before. NlsAnsiCodePage (83),
+NlsMbCodePageTag (84), NlsMbOemCodePageTag (85) and _fltused (1202)
+resolve to writable data. The other 285 shared XP names resolve to code.
+There are no forwarders and no identified kind mismatches among shared
+names. The classification comes from the source audit above, not an
+inspection of raw XP bytes. The local PE has 334 names and all 146 old
+names survive. All 146 old ordinal assignments change. The 45 extras
+occupy 1316–1360.
+
+### Entry comparison
+
+Before this change even NtClose started with `55 89 e5` (C frame setup).
+For every supported pair, both names now point to the same entry.
+The linked bytes are `b8 <service:u32> ba 00 03 fe 7f ff 12 c2 <pop:u16>`
+in little endian. For example NtClose is service 25, EAT ordinal 111
+and pops four bytes. Ordinal, zero-based name index and service ID are
+different numbers. The 255 other service pairs have empty slots. There
+are no placeholder exports for them.
+
+| Suffix | Nt ordinal | Zw ordinal | XP service | Pop bytes |
+| --- | ---: | ---: | ---: | ---: |
+| AllocateVirtualMemory | 103 | 913 | 17 | 24 |
+| ClearEvent | 110 | 920 | 24 | 4 |
+| Close | 111 | 921 | 25 | 4 |
+| CreateKey | 127 | 937 | 41 | 28 |
+| DelayExecution | 147 | 956 | 59 | 8 |
+| DeleteKey | 151 | 960 | 63 | 4 |
+| FlushInstructionCache | 166 | 975 | 78 | 12 |
+| FlushWriteBuffer | 169 | 978 | 81 | 0 |
+| FreeVirtualMemory | 171 | 980 | 83 | 16 |
+| OpenKey | 207 | 1016 | 119 | 12 |
+| ProtectVirtualMemory | 226 | 1035 | 137 | 20 |
+| PulseEvent | 227 | 1036 | 138 | 8 |
+| QueryDefaultUILanguage | 233 | 1042 | 144 | 4 |
+| QueryInformationFile | 240 | 1049 | 151 | 20 |
+| QueryInformationProcess | 243 | 1052 | 154 | 20 |
+| QueryInstallUILanguage | 246 | 1055 | 157 | 4 |
+| QueryPerformanceCounter | 254 | 1063 | 165 | 8 |
+| QuerySystemInformation | 263 | 1072 | 173 | 16 |
+| QuerySystemTime | 264 | 1073 | 174 | 4 |
+| QueryVirtualMemory | 268 | 1077 | 178 | 24 |
+| ReleaseMutant | 279 | 1088 | 188 | 8 |
+| ReleaseSemaphore | 280 | 1089 | 189 | 12 |
+| ResetEvent | 293 | 1102 | 202 | 8 |
+| SetEvent | 310 | 1119 | 219 | 8 |
+| SetInformationThread | 320 | 1129 | 229 | 16 |
+| SignalAndWaitForSingleObject | 341 | 1150 | 250 | 16 |
+| WaitForMultipleObjects | 362 | 1171 | 270 | 20 |
+| WaitForSingleObject | 363 | 1172 | 271 | 12 |
+| YieldExecution | 370 | 1179 | 278 | 0 |
+
+KUSER.SystemCall and SystemCallReturn point into the fixed ntdll at
+`70001000` and `70001010`. The user-mode gateway bounds the ID, looks
+up the internal stdcall implementation and copies arguments in reverse
+push order. The implementation pops its copy. The entry pops the original
+arguments. The 284-entry dispatch vector contains zeros for unsupported
+IDs. The existing private CiukiOS gate and kernel transport remain in
+use. This requires a matching kernel, builtin and host adapters. Caching
+an older builtin store or using the new PE with an older kernel is unsafe.
+
+### Mapped PE32 comparison
+
+The two local columns are host links of the production sources. Addresses
+and sizes below are hexadecimal. Boot 181 reported 5063b for the prior
+directory RVA. The independently linked baseline reports 50649. The small
+link difference does not establish a parser failure.
+
+| Property | XP x86 | Integration head | Round 4 |
+| --- | --- | --- | --- |
+| Machine and optional magic | 14c, 10b | 14c, 10b | 14c, 10b |
+| Preferred base | 7c900000 per directive | 70000000 | 70000000, fixed builtin reservation |
+| e_lfanew, SizeOfHeaders | unverified | 78, 400 | 78, 400 |
+| SizeOfImage | unverified | 78000 | 7f000 |
+| Section and file alignment | section RVAs and raw lengths consistent with 1000 and 200 | 1000 and 200 | 1000 and 200 |
+| .text | 1000 RX code | 1000, 60000020 | 1000, 60000020 |
+| .rdata | absent | 39000, 40000040 | merged into .text |
+| .data | 7b000 RW | 52000, c0000040 | 59000, c0000040 |
+| .rsrc | 80000 R | 75000, 40000040 | 7c000, 40000040 |
+| .reloc | ac000 R discardable | 76000, 42000040 | 7d000, 42000040 |
+| Directory RVA and size | raw values unverified | 50649, 108d | 3d000, 3357 |
+| EAT base, slots / names (decimal) | 1, 1315 / 1315 | 1, 146 / 146 | 1, 1360 / 334 |
+| Names | PE lexical order | sorted | sorted, every named and numbered lookup agrees |
+
+The final EAT, pointer table and name ordinals start at RVAs 3d032,
+3e572 and 3eaaa. The linker puts the DLL name ahead of the arrays.
+A page boundary separates the directory from instructions for sampling.
+The table RVAs inside the directory need not themselves be page aligned.
+The build checks table spans and gateway positions. The host PE walk
+starts at MZ, follows e_lfanew, the PE signature and optional header
+directory, finds both Close names and checks their entry bytes. It also
+checks that the first ordinal hole cannot bind.
+
+### Reading the next trace
+
+Match the thread, `lookup_seq` and `failure_seq` in
+`event=loader-window`. Small captures use `event=loader-read` with
+`structure`, byte `offset` in hexadecimal and decimal `index` where
+applicable. For larger captures `event=loader-batch` packs up to eight
+hits per line. Read only the first `count` pairs in the colon-separated
+hexadecimal field `reads`. Word one holds the kind in the top 16 bits
+and the zero-based index in the low 16 bits. Word two is the byte
+offset. Unused pairs are zero. No names, values, instruction bytes or
+user addresses are emitted by these events.
+
+| Kind | Structure | Offset origin or index |
+| ---: | --- | --- |
+| 0–3 | PEB, PEB_LDR_DATA, LDR_ENTRY, NTDLL_ENTRY | structure start |
+| 4–5 | PE_HEADER, NTDLL_HEADER | image start, including unclassified header padding |
+| 6 | NTDLL_DOS | IMAGE_DOS_HEADER |
+| 7 | NTDLL_NT | PE signature, including file and optional headers |
+| 8 | NTDLL_SECTION | section index and byte within the 40-byte record |
+| 9 | NTDLL_EXPORT | export directory start |
+| 10 | NTDLL_EAT | EAT index and byte within the DWORD |
+| 11 | NTDLL_NAMES | name pointer index and byte within the DWORD |
+| 12 | NTDLL_ORDINALS | name pointer index and byte within the WORD |
+| 13 | NTDLL_NAME | name pointer index and byte within its string |
+| 14 | NTDLL_DLL_NAME | byte within the DLL name |
+
+For example `000d0001:00000002` denotes byte two of string index one.
+Resolve indices against the exact built DLL. The name pointer array
+is sorted by spelling. The strings can occur in a different order in
+memory, so the observer compares their resident RVAs without reading
+their contents.
+
+The observer temporarily clears U/S on eligible resident pages. For a
+read of ntdll headers or exports it restores access, uses TF on the
+retried instruction and re-arms after the resulting debug trap. Guest
+single stepping and foreign LoaderLock ownership prevent arming. An IRQ
+or a real fault restores permissions and removes a borrowed TF before
+normal dispatch. Other loader structures retain first-touch sampling.
+The window is limited to 64 modules, 160 pages, 256 ordinary returns,
+8,192 synthetic faults, 256 ticks and 2,048 distinct tuples. The
+directory limit is 64 KiB with at most 2,048 names. All storage belongs
+to the preallocated ring. There is no waiting for a lock, instruction
+decoding, paging in, pinning or logging in the sampling path.
+
+`missed` counts sampling failures, unsafe intervals and exhausted
+limits. `excluded` counts out-of-range touches, writes or possible
+instruction fetches. A lost repeat opportunity also counts as a miss.
+`dropped` reports replacement or truncation at output. A zero count is
+evidence for the modeled accesses only. A page trap gives a faulting
+address, so a second operand on that same page in the same instruction
+can escape observation. No hardware trace proving completeness or a
+causal connection to the oversized allocation is available.
+
+### Round 4 host evidence and open checks
+
+The linked export and ABI suite passed all three tests. The host
+models passed 13 loader tests, 13 kernel loader tests, 15 kernel core
+tests, eight protection checks, seven diagnostics tests, 24 log filter
+tests, three prologue checks, four heap observation checks, two shim
+checks, five NT device checks and 27 optical tests. Both 137-image
+corpus passes, the native heap comparison (120,000 operations) and the
+publication rollback stress passed. The ABI oracle passed 5,692 checks
+using the native fixed-width fallback. API and log schema checks passed.
+
+The diagnostic model recorded 11 distinct tuples for the PE walk,
+301 offsets from the same page in a single ordinary interval and
+zero misses in both cases. The full 2,048-entry sample fit the
+512-line checkpoint. A forced three-line budget emitted eight entries
+and reported the other 2,040 as dropped. The output omitted test name
+strings. The restricted kernel32 selection had 24 passes, 11 deferred
+or split tests and the existing GDI lock fixture compile error assigned
+to fx-hostsweep. LeakSanitizer, i386 executions, qualified upper provider
+checks and the next physical trial remain with the lead. The complete XP
+surface is still outstanding. The worktree report
+`build/codex/gtantdll2-report.md` lists commands, results and reruns.
+
+## Round 5 — same-page reads and native parameter order
+
+The Round 4 retry opens a page until the next trap. CR2 alone identifies
+only one access. [Intel SDM volume 2, CMPS and REP](https://cdrdv2-public.intel.com/782156/325383-sdm-vol-2abcd.pdf#page=306)
+defines two source addresses, DS:ESI and ES:EDI in the flat 32-bit case.
+The indices advance or retreat by the operand width. The repeat count
+decreases per iteration and comparison can stop early. See also
+[Intel SDM volume 3, #PF and #DB](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+Decode only resident instruction prefixes and opcodes during the existing
+window. Count known single reads once, account for both same-page CMPS
+starts and check progress at the borrowed step for repeated comparisons.
+Do not extrapolate a string length from the initial count. Uncertain
+observations increment `missed`. Keep the existing offset-only output.
+
+[ReactOS virtual.c](https://github.com/reactos/reactos/blob/master/ntoskrnl/mm/ARM3/virtual.c#L2906)
+checks base, size and previous protection for writing before changing the
+mapping. Round 4 checked only the third for writing. Apply the same rule
+to allocation and free, including release with a zero size. Use guarded
+copies for the final results because access can change after a probe,
+as described in [Microsoft's historical ProbeForWrite contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-probeforwrite).
+Check all destinations before publishing the first result or issuing a
+mutating request. The related ReactOS paths cover
+[counter and frequency](https://github.com/reactos/reactos/blob/master/ntoskrnl/ex/profile.c#L259),
+[file status and output](https://github.com/reactos/reactos/blob/master/ntoskrnl/io/iomgr/iofunc.c#L2156),
+[key handles and disposition](https://github.com/reactos/reactos/blob/master/ntoskrnl/config/ntapi.c#L255),
+[language IDs](https://github.com/reactos/reactos/blob/master/ntoskrnl/ex/locale.c#L567)
+and [capturing the wait set](https://github.com/reactos/reactos/blob/master/ntoskrnl/ob/obwait.c#L87).
+The shared event, mutant and semaphore helper already probes the optional
+previous value before dispatch.
+
+### Reading a Round 5 trace
+
+The Round 4 kind and index table still applies. After the borrowed step
+all successfully sampled metadata pages are eligible again, including
+the loader entry pages. An unavailable page stays excluded until the
+next ordinary interval. The limits on ticks, intervals, faults, pages
+and distinct tuples are unchanged. Only the instruction opcode and
+prefixes are inspected, at most 15 resident bytes. No instruction,
+register value or name text is added to the output.
+
+For a flat CMPS, use the faulting address and the other index register
+if it points inside the same page. A different guarded page faults
+separately. Check that ECX decreased by one on a repeated step.
+An interrupted or grouped repeat, unsupported operand form, ambiguous
+same-page tuple, unavailable opcode or excluded write/fetch retry
+increments `missed`. This counter flags incomplete observations. It
+does not estimate the number of unreported addresses.
+
+The host trap model recorded two starts for CMPSB, six for three REP
+CMPSB iterations and four for two REPE CMPSD iterations ending before
+count exhaustion. Each run had zero misses and no name text in the
+checkpoint. A grouped repeat, address override, POPAD and a cold code
+page produced four misses. The 301-offset and 2,048-entry checks still
+pass. The native model rejected each read-only VM argument before the
+first request, caught a second-page failure and returned the exception
+when access changed after dispatch. The i386 test with real read-only
+pages linked at O0 and O2. Execution remains a lead gate.
+
+The two host PE links now have SizeOfImage `0x80000` and an export
+directory at RVA `0x3e000`, size `0x3357`. The EAT, pointer table and
+ordinal table begin at `0x3e032`, `0x3f572` and `0x3faaa`. The directory
+moved by one page as the code grew. Both links retain the 334 names,
+XP ordinals for 289 names and the 29 paired services. The remaining
+1,026 XP names in `tests/host/win32/xp_ntdll.tsv` belong to `fx-ntdllxp`.
+
+## Round 6 — ownership of the trap flag
+
+[Intel SDM volume 3B §17.3.1.4](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3b-part-2-manual.pdf#page=121)
+and [§18.3.1.4 in the later edition](https://cdrdv2-public.intel.com/825743/325462-sdm-vol-1-2abcd-3abcd-4.pdf#page=3630)
+describe when single-stepping takes effect. If a program sets TF with
+[POPFD](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf#page=397)
+or [IRETD](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1195),
+the first single-step trap follows the next instruction. The saved
+user flags can therefore contain a TF selected by the program even if
+TF was clear at the original page fault.
+
+Round 5 scheduled a step even after its decoder rejected an instruction.
+Restrict borrowing to the existing scalar and string operations that
+preserve TF. Check again on the final user return because a suspended
+thread can resume at the same address with different code. On an
+unsupported or unreadable instruction, count a miss and leave the
+faulting page accessible until another window event. While the program
+steps itself, leave the pages accessible and pass its debug traps through.
+Once it clears TF, resume sampling within the original window limits.
+
+The host trap model first reproduced the pending step on POPFD against
+the Round 5 code. With the correction, POPFD and IRETD each supplied
+the saved flags for two consecutive program steps. Both debug traps
+passed through with those flags intact, including a guarded instruction
+fetch at the IRETD target. After TF cleared, the next scalar read used
+an observer step again. Replacing a pending MOV with POPFD at the same
+address also left TF clear on retry. The address override, POPAD and
+cold instruction cases each retried without TF, then re-armed on the
+next timer return. The grouped REP and the three unstepped cases still
+reported four misses in total.
