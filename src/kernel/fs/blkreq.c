@@ -70,7 +70,7 @@ int fs_request_check(void) {
     const struct vfs_request *r=fs_request_current();
     if (!r) return 0;
     if (r->cancelled && r->cancelled(r->arg)) return -VFS_ECANCELLED;
-    uint64_t now=r->now(r->arg),end=fs_request_deadline(r);
+    uint64_t now=fs_request_now(r),end=fs_request_deadline(r);
     return now>=end ? -VFS_ETIMEOUT : 0;
 }
 void fs_request_wait(enum vfs_wait_reason reason,uint64_t begin,int error) {
@@ -78,7 +78,7 @@ void fs_request_wait(enum vfs_wait_reason reason,uint64_t begin,int error) {
     if (g_current && g_current->win32) g_current->w32_wait_kind=reason;
 #endif
     const struct vfs_request *r=fs_request_current(); if (!r || !r->wait) return;
-    uint64_t elapsed=r->now(r->arg)-begin;
+    uint64_t elapsed=fs_request_now(r)-begin;
     if ((elapsed || error) && (!r->wait->valid || !r->wait->outcome)) {
         uint32_t drives=r->wait->drives;
         *r->wait=(struct vfs_wait_info){r->owner,elapsed,drives,reason,error,true};
@@ -87,10 +87,10 @@ void fs_request_wait(enum vfs_wait_reason reason,uint64_t begin,int error) {
 bool blk_request_interrupted(void) { return fs_request_check()!=0; }
 uint32_t blk_request_remaining_ms(void) {
     const struct vfs_request *r=fs_request_current(); if (!r) return UINT32_MAX;
-    uint64_t now=r->now(r->arg);
+    uint64_t now=fs_request_now(r);
     uint64_t end=fs_request_deadline(r);
     if (now>=end || (r->cancelled && r->cancelled(r->arg))) return 0;
-    uint64_t left=(end-now+999)/1000;
+    uint64_t left=(end-now)/1000+((end-now)%1000!=0);
     return left>UINT32_MAX ? UINT32_MAX : (uint32_t)left;
 }
 
@@ -615,7 +615,7 @@ int blk_request_wait(struct blk_request *r) {
     }
     struct blk_queue *q=r->queue;
     const struct vfs_request *context=r->context;
-    uint64_t begin=context ? context->now(context->arg) : 0;
+    uint64_t begin=context ? fs_request_now(context) : 0;
     bool lent=false;
     for (;;) {
         int interrupted=fs_request_check();
@@ -634,7 +634,7 @@ int blk_request_wait(struct blk_request *r) {
         if (context) {
             fs_lock_drop(&q->lock);
             if (!q->worker && blk_queue_run_one(q)) continue;
-            context->pause(context->arg); continue;
+            fs_request_pause(context); continue;
         }
         if (q->worker) {
             fs_event_wait(&r->event,&q->lock); fs_lock_drop(&q->lock); continue;
@@ -763,7 +763,7 @@ int blkdev_request_ex(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32
                       void *buf,enum blk_priority priority,uint64_t frontier,unsigned flags,uint32_t *done) {
     if (done) *done=0;
     const struct vfs_request *context=fs_request_current();
-    uint64_t begin=context ? context->now(context->arg) : 0;
+    uint64_t begin=context ? fs_request_now(context) : 0;
     int interrupted=fs_request_check(); if (interrupted) return interrupted;
     if (!d || (unsigned)op>BLK_FLUSH || (unsigned)priority>=BLK_PRIORITIES) return -FS_EINVAL;
     if (d->quarantined) return -FS_EQUARANTINED;

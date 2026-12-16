@@ -2553,6 +2553,9 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
 int cache_error(struct block_cache *c, struct blkdev *d) {
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     if (d && d->quarantined) return -FS_EIO;
+    /* A status query must acquire and release the bookkeeping lock even
+     * when its caller is cancelled. retake guarantees acquisition; it does
+     * not require prior ownership and never releases a caller's lock. */
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE); struct cache_device *s=device(c,d);
     int e=s ? s->error : -FS_ENOSPC; fs_lock_drop(&c->lock); return e;
 }

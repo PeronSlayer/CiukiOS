@@ -334,7 +334,7 @@ static bool read_compatible(const char *op) {
 }
 static void request_wait(const struct vfs_request *r,uint64_t begin,uint32_t mask,enum vfs_wait_reason reason,int outcome) {
     if (!r || !r->wait) return;
-    uint64_t elapsed=r->now(r->arg)-begin;
+    uint64_t elapsed=fs_request_now(r)-begin;
     if ((elapsed || outcome) && (!r->wait->valid || !r->wait->outcome)) *r->wait=(struct vfs_wait_info){r->owner,elapsed,mask,reason,outcome,true};
 }
 /* f1-98 (R2): whom a waiter for drive d depends on: the holder of the
@@ -415,7 +415,7 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
     memcpy(waiter.owner.site,site,sizeof(site));
     struct vfs_hold_info owner=holder>='A' && holder<='Z' ? v->holds[holder-'A'] : (struct vfs_hold_info){0};
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) v->diagnostic_waiters[d]++;
-    uint64_t request_start=request ? request->now(request->arg) : 0;
+    uint64_t request_start=request ? fs_request_now(request) : 0;
     struct vfs_pending_waits pending=waits_detach(v);
     int error=0;
     for (;;) {
@@ -439,7 +439,7 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
         }
         fs_depend(needed,object,FS_DEPEND_DRIVE);
         if (request) {
-            fs_lock_drop(&v->lock); request->pause(request->arg); (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE);
+            fs_lock_drop(&v->lock); fs_request_pause(request); (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE);
         } else fs_event_wait(&v->volume_changed,&v->lock);
     }
     fs_depend(0,0,0);
@@ -516,7 +516,7 @@ static int admit_request(struct vfs *v,uint32_t mask,const struct vfs_request *r
     if (!request) request=fs_request_current();
     if (!request) { vfs_lock(v,mask); return 0; }
     if (request->wait && !request->wait->valid) request->wait->drives=mask;
-    int error; uint32_t start=fs_now_ms(); uint64_t begin=request->now(request->arg);
+    int error; uint32_t start=fs_now_ms(); uint64_t begin=fs_request_now(request);
     struct vfs_hold_info owner=holder_snapshot(&v->namespace_owner);
     struct fs_task_identity task=fs_request_identity(request);
     char holder=__atomic_load_n(&v->holder,__ATOMIC_RELAXED);
@@ -535,7 +535,7 @@ static int admit_request(struct vfs *v,uint32_t mask,const struct vfs_request *r
         }
         /* f1-98: the namespace owner holds the drives being reserved. */
         blocked=true; fs_depend(fs_lock_holder(&v->lock),&v->lock,FS_DEPEND_DRIVE);
-        request->pause(request->arg);
+        fs_request_pause(request);
     }
     if (blocked) fs_depend(0,0,0);
     request_wait(request,begin,mask,VFS_WAIT_NAMESPACE,0);
@@ -3151,7 +3151,7 @@ static int file_wait_locked(struct vfs *v,uint32_t mask,const struct vfs_request
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) v->diagnostic_waiters[d]++;
     struct vfs_pending_waits pending=waits_detach(v);
     if (!request) fs_event_wait(&v->volume_changed,&v->lock);
-    else { fs_lock_drop(&v->lock); request->pause(request->arg); (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE); }
+    else { fs_lock_drop(&v->lock); fs_request_pause(request); (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE); }
     fs_depend(0,0,0);
     v->diagnostic_pending=pending;
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) v->diagnostic_waiters[d]--;
@@ -3174,7 +3174,7 @@ static bool image_guard_owned(struct vfs *v,struct vfs_description *d) {
         io_guard_owned(v,d->node->drive);
 }
 static int handle_lock_mode(struct vfs_table *t,int h,bool wait) {
-    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? t->request->now(t->request->arg) : 0;
+    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? fs_request_now(t->request) : 0;
     for (;;) {
         int error=vfs_admit(t->vfs,0,t->request); if (error) return error;
         struct vfs_description *desc=h>=0 && h<(int)VFS_HANDLES ? t->handles[h] : 0;
@@ -3338,7 +3338,7 @@ int vfs_read_identity_lent_locked(struct vfs *v,struct vfs_file_identity *id,str
     if (!mask || !vfs_identity_live(v,id)) return -FS_EIO;
     uint32_t start=fs_now_ms(); const struct vfs_request *r=fs_request_current();
     struct file_wait_evidence evidence={0};
-    uint64_t begin=r ? r->now(r->arg) : 0;
+    uint64_t begin=r ? fs_request_now(r) : 0;
     /* Existing multi-path kernel consumers may have borrowed other names
      * under their complete reservation set. Preserve that contract. Native
      * read syscalls enter with namespace only and use the per-file phase. */
@@ -3596,7 +3596,7 @@ int vfs_request_check(const struct vfs_request *r) {
     if (!r) r=fs_request_current();
     if (!r) return 0;
     if (r->cancelled && r->cancelled(r->arg)) return -VFS_ECANCELLED;
-    uint64_t now=r->now(r->arg),end=fs_request_deadline(r);
+    uint64_t now=fs_request_now(r),end=fs_request_deadline(r);
     return now>=end ? -VFS_ETIMEOUT : 0;
 }
 static unsigned dos_deny(unsigned mode) {
@@ -3851,7 +3851,7 @@ static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *do
     int handled=0,net=vn_handle(t,h,0,buf,n,done,0,0,&handled); if(handled) return net;
     int live=table_live(t); if (live) return live; /* sec-k03 */
     struct vfs *v=t->vfs;
-    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? t->request->now(t->request->arg) : 0;
+    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? fs_request_now(t->request) : 0;
     struct file_wait_evidence evidence={0};
     /* Open identities pin the chain against namespace removal. A published
      * writer names its node before dropping namespace. Never borrow a mutable
@@ -3971,7 +3971,7 @@ int vfs_write(struct vfs_table *t, int h, const void *buf, size_t n, size_t *don
 }
 int vfs_seek(struct vfs_table *t, int h, int64_t off, enum vfs_whence whence, uint64_t *position) {
     if (!position || whence>VFS_SEEK_END) return -FS_EINVAL;
-    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? t->request->now(t->request->arg) : 0;
+    uint32_t start=fs_now_ms(); uint64_t begin=t->request ? fs_request_now(t->request) : 0;
     for (;;) {
         int error=vfs_admit(t->vfs,0,t->request); if (error) return error;
         struct vfs_description *desc=get(t,h);
