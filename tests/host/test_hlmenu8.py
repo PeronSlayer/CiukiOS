@@ -60,19 +60,28 @@ class Hlmenu8Tests(unittest.TestCase):
 
     def test_diagnostic_dispatch(self):
         OUT.mkdir(parents=True,exist_ok=True)
-        source=(ROOT/'src/kernel/proc/win32/diagnostics.c').read_text()
-        start=source.index('static void gdi_cost_report(')
-        (OUT/'gdi_report_production.inc').write_text(source[start:source.index('static struct ciuki_w32_fault',start)])
-        start=source.index('    if (gdi) {')
-        end=source.index('    if(relocated || startup',start)
-        (OUT/'profile_dispatch_production.inc').write_text(source[start:end])
-        binary=OUT/'diagnostic-dispatch'
-        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
-            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
-            '-I'+str(ROOT/'src/kernel/include'),'-I'+str(OUT),
-            str(ROOT/'tests/host/hlmenu8_diagnostic_test.c'),'-o',str(binary)],check=True)
-        p=subprocess.run([binary],capture_output=True,text=True,check=True)
-        print(p.stdout,flush=True)
+        for revision in ('3504e4497','fixed'):
+            name='src/kernel/proc/win32/diagnostics.c'
+            source=(ROOT/name).read_text() if revision=='fixed' else subprocess.check_output(
+                ['git','show',revision+':'+name],text=True)
+            start=source.index('static void gdi_cost_report(')
+            (OUT/'gdi_report_production.inc').write_text(source[start:source.index('static struct ciuki_w32_fault',start)])
+            start=source.index('    if (gdi) {')
+            end=source.index('    if(relocated || startup',start)
+            (OUT/'profile_dispatch_production.inc').write_text(source[start:end])
+            binary=OUT/('diagnostic-dispatch-'+revision)
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                '-I'+str(ROOT/'src/kernel/include'),'-I'+str(OUT),
+                str(ROOT/'tests/host/hlmenu8_diagnostic_test.c'),'-o',str(binary)],check=True)
+            from tests.host.test_hlmenu5 import no_core
+            p=subprocess.run([binary],capture_output=True,text=True,preexec_fn=no_core,timeout=30)
+            if revision=='fixed': self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+            else:
+                self.assertNotEqual(p.returncode,0,p.stdout+p.stderr)
+                self.assertIn('state.gdi_dropped==1',p.stderr)
+                print('PASS 3504e4497 rejected background conversion report',flush=True)
+            print(p.stdout,flush=True)
 
     def test_animation_mask_cache(self):
         Gdi32Tests=self.gdi()
@@ -179,7 +188,9 @@ class Hlmenu8Tests(unittest.TestCase):
             begin=diagnostic.index('void w32_paint_wait_batch(') if revision=='fixed' else \
                 diagnostic.index('void __attribute__((weak)) w32_paint_wait_detail(')
             end=diagnostic.index('void __attribute__((weak)) w32_paint_blocked(',begin)
-            (OUT/'wait_diagnostic_production.inc').write_text(diagnostic[begin:end])
+            helpers=diagnostic[diagnostic.index('static void wait_report('):
+                               diagnostic.index('static struct ciuki_w32_fault')] if revision=='fixed' else ''
+            (OUT/'wait_diagnostic_production.inc').write_text(helpers+diagnostic[begin:end])
             wait=source('wait');begin=wait.index('        uint64_t wait_start=')
             (OUT/'wait_wake_production.inc').write_text(wait[begin:wait.index('        if (t->process->state',begin)])
             binary=OUT/('wait-endpoint-'+revision)

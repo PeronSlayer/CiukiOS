@@ -89,7 +89,7 @@ static void wait_record(const char *topic,DWORD elapsed,DWORD result)
     extern void u32_host_dde_log(const char *) __attribute__((weak));
     if(u32_host_dde_log)u32_host_dde_log(line);
 #else
-    u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+    u32_debug_line(line);
 #endif
 }
 DWORD u32_progman_rpc(UINT op,DWORD id,const char *path,const char *name,

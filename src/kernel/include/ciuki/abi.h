@@ -7684,13 +7684,19 @@ struct ciuki_w32_trace {
 _Static_assert(sizeof(struct ciuki_w32_trace) == 208, "trace payload size");
 
 /* fx-hlmenu6: lease-only page telemetry, carried by the existing diagnostic
- * call. BEGIN starts one root transaction; PUBLISH reports it once; CANCEL
+ * call. BEGIN starts one root transaction. PUBLISH freezes it once and
+ * returns status 1 if this caller owes a DRAIN after leaving USER. DRAIN
+ * takes only the action and reports this caller's frozen pages. CANCEL
  * discards a hidden/destroyed page. Counts and durations are inclusive per
  * message kind, so nested WM_DRAWITEM time is also inside WM_PAINT time. */
 #define CIUKI_W32_DIAG_PAINT 6u
 #define CIUKI_W32_PAINT_BEGIN 1u
 #define CIUKI_W32_PAINT_PUBLISH 2u
 #define CIUKI_W32_PAINT_CANCEL 3u
+#define CIUKI_W32_PAINT_DRAIN 4u
+/* Non-emitting retirement for a publisher with presentation duties.
+ * Discarded snapshots contribute to the next paint summary's suppression. */
+#define CIUKI_W32_PAINT_DISCARD 5u
 struct ciuki_w32_paint {
     uint32_t action;
     uint32_t hwnd;

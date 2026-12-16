@@ -40,6 +40,7 @@ UINT W32API SendInput(UINT,const void *,int);
 #include <pthread.h>
 #include <sched.h>
 #include <sys/syscall.h>
+#include <linux/futex.h>
 #include <ciuki/present_abi.h>
 #define CHECK(x)                                                               \
   do {                                                                         \
@@ -345,7 +346,10 @@ HANDLE W32API GetModuleHandleA(const char *s) {
                                     : 0;
 }
 #define USER_EXPORT(name) {#name, (void *)name}
+extern BOOL W32API hm9_thread_priority(HANDLE,int) __attribute__((weak));
 void *W32API GetProcAddress(HANDLE h, const char *s) {
+  if(h==HOST_KERNEL && !strcmp(s,"SetThreadPriority"))
+    return hm9_thread_priority ? (void *)hm9_thread_priority : 0;
   if (h==HOST_KERNEL) return !strcmp(s,"GetFullPathNameA") ? (void *)help_fullpath : !strcmp(s,"GetFileAttributesA") ? (void *)help_attributes :
       !strcmp(s,"GetWindowsDirectoryA") ? (void *)help_windows_directory :
       !strcmp(s,"GetModuleFileNameA") ? (void *)help_module_file : 0;
@@ -410,10 +414,30 @@ DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {
 }
 int32_t w32_ciuki_call(void *r, uint32_t n) { return ui_kernel_call(r, n); }
 static unsigned imm_diagnostics;
+#ifdef HLMENU9_REPLAY
+static unsigned hm9_lock_records;
+static char hm9_lock_line[256];
+static unsigned hm9_show_records;
+static char hm9_show_line[256];
+static void (*hm9_show_log_hook)(void);
+static void (*hm9_lock_log_hook)(void);
+static void (*hm9_line_hook)(const char *);
+#endif
 static unsigned hlblack3_show_records; /* fx-hlblack3: "[user32] show" records (hlblack3_test.inc) */
 static unsigned hlmenu3_kept_records, hlmenu3_refused_records, hlmenu3_owned_records; /* fx-hlmenu3 round 2 */
 extern void host_play_input_observe(const char *,const char *,const char *) __attribute__((weak));
 void w32_diag(const char *a, const char *b, const char *c) {
+#ifdef HLMENU9_REPLAY
+  if(hm9_line_hook)hm9_line_hook(c);
+  if (!strncmp(c,"[user32] lock-wait ",18)) {
+    hm9_lock_records++;snprintf(hm9_lock_line,sizeof(hm9_lock_line),"%s",c);
+    if(hm9_lock_log_hook)hm9_lock_log_hook();
+  }
+  if (!strncmp(c,"[user32] first-show ",19)) {
+    hm9_show_records++;snprintf(hm9_show_line,sizeof(hm9_show_line),"%s",c);
+    if(hm9_show_log_hook)hm9_show_log_hook();
+  }
+#endif
   if (host_play_input_observe) host_play_input_observe(a,b,c);
   if (!strcmp(b,"imm32.dll") || !strncmp(c,"Imm",3)) imm_diagnostics++;
   if (!strncmp(c,"[user32] show hwnd=",19)) hlblack3_show_records++;
@@ -749,6 +773,8 @@ static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) 
 static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c);
 /* fx-wormsmouse round 5: desk_stall_op holds what the desktop sends from the request with that opcode on. */
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
+  if(call==CIUKI_SYS_WAKE_WORD)
+    return (DWORD)syscall(SYS_futex,(void *)(uintptr_t)a,FUTEX_WAKE_PRIVATE,b,0,0,0);
   const struct ciuki_message *sent = (const void *)(uintptr_t)b;
   if (call == CIUKI_SYS_CHANNEL_SEND && desk_stall_op && sent->data[0] == DESK_V3_VERSION &&
       sent->data[1] == desk_stall_op) {
@@ -6222,6 +6248,12 @@ static void hl_menu_run(BOOL x555) {
 #include "hlmenu6_bench.inc"
 #include "hlmenu6_test.inc"
 #include "hlmenu7_test.inc"
+#ifdef HLMENU9_REPLAY
+#include "hlmenu9_test.inc"
+#include "hlmenu9_r2_test.inc"
+#include "hlmenu9_r3_test.inc"
+#include "hlmenu9_r4_test.inc"
+#endif
 #include "hlmenu4_test.inc" /* fx-hlmenu4 */
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
@@ -9314,6 +9346,10 @@ static void test_creation_round_trips(void) {
   puts("PASS fx-w32first dialog creation: complete ALLOC records, one directory update per control before WM_INITDIALOG");
 }
 #include "modeseam_test.inc"
+#ifdef HLMENU9_REPLAY
+extern void host_hm9_ddraw_release(void *);
+#include "hlmenu9_r5_test.inc"
+#endif
 static void run(void) {
   win98_text_surface();
   puts("STEP init");
@@ -9341,6 +9377,17 @@ static void run(void) {
     test_hlmenu6(getenv("CIUKI_HLMENU6_ONLY"));
     wr_destroy(&server);ui_kernel_finish();return;
   }
+#ifdef HLMENU9_REPLAY
+  if(getenv("CIUKI_HLMENU9_ONLY")) {
+    const char *which=getenv("CIUKI_HLMENU9_ONLY");
+    if(!strncmp(which,"r5-",3))test_hlmenu9_r5(which);
+    else if(!strncmp(which,"r4-",3))test_hlmenu9_r4(which);
+    else if(!strncmp(which,"r3-",3))test_hlmenu9_r3(which);
+    else if(!strncmp(which,"r2-",3))test_hlmenu9_r2(which);
+    else test_hlmenu9(which);
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+#endif
 #ifdef HLMENU7_WORK
   if(getenv("CIUKI_HLMENU7_ONLY")){
     test_hlmenu7(getenv("CIUKI_HLMENU7_ONLY"));

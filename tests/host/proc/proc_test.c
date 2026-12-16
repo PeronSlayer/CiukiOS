@@ -208,7 +208,10 @@ void proc_test_signal_post(struct process *p, struct proc_thread *t, uint32_t si
 #include "../../../src/kernel/proc/uaddr.c"
 #include "../../../src/kernel/proc/elf.c"
 #include "../../../src/kernel/proc/waitword.c"
-#include "../../../src/kernel/proc/process.c"
+#ifndef PROC_PROCESS_SOURCE
+#define PROC_PROCESS_SOURCE "../../../src/kernel/proc/process.c"
+#endif
+#include PROC_PROCESS_SOURCE
 #include "../../../src/kernel/proc/security.c"
 #include "../../../src/kernel/proc/priority.c"
 #include "../../../src/kernel/proc/thread.c"

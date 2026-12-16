@@ -11,7 +11,11 @@ static void record(struct u32_window *w, DWORD action) {
   w->paint_metrics.action=action;
   w32_copy(a.payload,&w->paint_metrics,sizeof(w->paint_metrics));
   DWORD saved=GetLastError();
-  u32_backend.call(&a,sizeof(a));
+  /* BEGIN, CANCEL and PUBLISH only change attribution state. PUBLISH
+   * freezes the owner's counters here even when a peer is presenting.
+   * Only DRAIN may write to the serial queue. */
+  if (!u32_backend.call(&a,sizeof(a)) && action==CIUKI_W32_PAINT_PUBLISH && a.status)
+    u32_paint_report_pending();
   SetLastError(saved);
 }
 void u32_paint_page_begin(struct u32_window *w) {

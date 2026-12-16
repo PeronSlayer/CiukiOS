@@ -187,6 +187,7 @@ struct deferred {
   HWND hwnd, after;
   int x, y, cx, cy;
   UINT flags;
+  HWND batch_root;
 };
 static struct {
   BOOL used;
@@ -196,7 +197,7 @@ static struct {
 } defers[16];
 static UINT defer_slot(HANDLE h) {
   UINT i = (UINT)((uintptr_t)h - 0x50000001u);
-  return ((uintptr_t)h >> 28) == 5u && i < 16 && defers[i].used ? i : 16;
+  return ((uintptr_t)h >> 28) == 5u && i < 16 && defers[i].used && defers[i].items ? i : 16;
 }
 HANDLE W32API BeginDeferWindowPos(int n) {
   U32_GUARD;
@@ -236,7 +237,7 @@ HANDLE W32API DeferWindowPos(HANDLE info, HWND h, HWND after, int x, int y,
   }
   for (UINT k = 0; k < defers[i].count; k++)
     if (defers[i].items[k].hwnd == h) {
-      defers[i].items[k] = (struct deferred){h, after, x, y, cx, cy, flags};
+      defers[i].items[k] = (struct deferred){h, after, x, y, cx, cy, flags, 0};
       return info;
     }
   if (defers[i].count == defers[i].capacity) {
@@ -252,7 +253,7 @@ HANDLE W32API DeferWindowPos(HANDLE info, HWND h, HWND after, int x, int y,
     defers[i].capacity = cap;
   }
   defers[i].items[defers[i].count++] =
-      (struct deferred){h, after, x, y, cx, cy, flags};
+      (struct deferred){h, after, x, y, cx, cy, flags, 0};
   return info;
 }
 BOOL W32API EndDeferWindowPos(HANDLE info) {
@@ -267,15 +268,19 @@ BOOL W32API EndDeferWindowPos(HANDLE info) {
    * at once, as Wine 10.0 does, but nothing reaches the desktop until the
    * last one is placed, so no frame shows the parent erased under controls
    * not yet moved (a ReBar, list view and status bar laid out in WM_SIZE). */
-  u32_flush_hold++;
-  for (UINT k = 0; k < defers[i].count; k++) {
-    struct deferred d = defers[i].items[k];
+  struct deferred *items=defers[i].items;
+  UINT count=defers[i].count;
+  defers[i].items=0; /* callback reentry cannot resize or free this list */
+  for (UINT k=0;k<count;k++) items[k].batch_root=u32_batch_begin(u32_window(items[k].hwnd));
+  for (UINT k = 0; k < count; k++) {
+    struct deferred d = items[k];
     if (IsWindow(d.hwnd))
       ok &= SetWindowPos(d.hwnd, d.after, d.x, d.y, d.cx, d.cy, d.flags);
   }
-  u32_flush_hold--;
+  for (UINT k=0;k<count;k++) u32_batch_end(items[k].batch_root);
+  defers[i].items=items;
   defer_free(i);
-  u32_flush();
+  u32_flush_now();
   return ok;
 }
 
@@ -407,7 +412,7 @@ BOOL W32API IsProcessDPIAware(void) { return 0; }
 static BOOL dpi_w21(const char *name) {
   static volatile ULONG once;
   if (!__atomic_exchange_n(&once, 1, __ATOMIC_RELAXED))
-    w32_diag("stub", "user32.dll", name);
+    u32_notice("stub",name);
   return u32_fail(120);
 }
 BOOL W32API GetDpiForMonitorInternal(HANDLE m, UINT type, UINT *x, UINT *y) {

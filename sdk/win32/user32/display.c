@@ -16,18 +16,14 @@ static void display_record(const char *phase, HWND hwnd, DWORD width, DWORD heig
   char line[240];
   wsprintfA(line,"[user32] display phase=%s hwnd=%u size=%ux%ux%u result=%d error=%u foreground=%u",
       phase,U32_PTR(hwnd),width,height,bpp,result,error,U32_PTR(GetForegroundWindow()));
-#ifdef W32_HOST_MODEL
-  const struct w32_services *s=w32_get_services ? w32_get_services() : 0;
-  if (s && s->diagnostic) s->diagnostic(s->opaque,"info","user32.dll",line);
-#else
-  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
-#endif
+  u32_debug_line(line);
   SetLastError(saved);
 }
 /* area3d round 2: one diagnostic line of another USER part (owner-drawn
  * controls, erase-time painting), through the same channel as the display
  * records above. */
 void u32_debug_line(const char *line) {
+  if (u32_defer_line(line)) return;
   DWORD saved=GetLastError();
 #ifdef W32_HOST_MODEL
   const struct w32_services *s=w32_get_services ? w32_get_services() : 0;

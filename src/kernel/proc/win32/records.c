@@ -166,6 +166,11 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
         if (a->kind < 1 || a->kind > CIUKI_W32_DIAG_PAINT || a->pid || a->tid) return -EINVAL;
         if (a->kind == CIUKI_W32_DIAG_PAINT) {
             struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
+            if (q.action==CIUKI_W32_PAINT_DRAIN || q.action==CIUKI_W32_PAINT_DISCARD) {
+                if (a->status) return -EINVAL;
+                for (unsigned i=sizeof(q.action);i<sizeof(a->payload);i++) if (a->payload[i]) return -EINVAL;
+                return 0;
+            }
             if (a->status || !q.hwnd || q.action<CIUKI_W32_PAINT_BEGIN || q.action>CIUKI_W32_PAINT_CANCEL) return -EINVAL;
             for (unsigned i=sizeof(q);i<sizeof(a->payload);i++) if (a->payload[i]) return -EINVAL;
             return 0;
@@ -230,6 +235,8 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
             return a->handle||a->low||a->high||a->extra||a->result||a->error||
                 (a->action==W32_S_LAUNCH_IDLE && (!win32 || a->value))?-EINVAL:0;
         if (!win32) return -EPERM;
+        if (a->action==W32_S_THREAD_BACKGROUND)
+            return a->handle||a->value||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_PROCESS_INFO)
             return a->value||!a->low||a->high||a->extra!=sizeof(struct ciuki_w32_process_info)||a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_THREAD_HIDE)

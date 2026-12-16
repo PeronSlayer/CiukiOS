@@ -86,8 +86,8 @@ void u32_set_gdi(const struct u32_gdi *g) {
 /* fx-safedisc round 7: the lock word, the recursion depth and the count of
  * waiters are USER-internal globals, so the header's inline fast path
  * (internal.h u32_enter/u32_leave, the U32_GUARD of every export) reaches
- * them; the bodies below are unchanged and still run every contended or
- * handed-off acquisition. */
+ * them; the bodies below still run every contended or handed-off
+ * acquisition. Release also drains the bounded diagnostic snapshots. */
 volatile DWORD u32_lock_owner;
 UINT u32_lock_depth;
 /* fx-hlblack3: the USER lock is handed to a thread that waits for it.
@@ -127,12 +127,206 @@ UINT u32_lock_depth;
 #define U32_HANDOFF_SPINS 16u
 volatile DWORD u32_lock_waiters;
 static volatile DWORD lock_handoffs;
-void u32_lock_release(void) {
+/* fx-hlmenu9 round 2: serial queue admission may sleep. Capture only values
+ * under USER; detach the entire bounded batch before releasing ownership.
+ * No window pointer survives output or a reentrant diagnostic callback. */
+#define U32_DEFERRED_MAX 4u
+struct deferred_record {
+  BOOL show;
+  DWORD object, tid, owner, start, end, visible, suppressed;
+};
+static struct deferred_record deferred[U32_DEFERRED_MAX];
+UINT u32_deferred_count;
+static void defer_record(struct deferred_record record) {
+  static struct { DWORD second; UINT records, dropped; } budget[2];
+  UINT type=!!record.show;
+  if ((DWORD)(record.end-record.start)<50) return;
+  if ((DWORD)(record.end-budget[type].second)>=1000) {
+    budget[type].second=record.end;
+    budget[type].records=0;
+  }
+  if (budget[type].records>=2 || u32_deferred_count>=U32_DEFERRED_MAX) {
+    budget[type].dropped++;
+    return;
+  }
+  record.suppressed=budget[type].dropped;
+  budget[type].dropped=0;
+  budget[type].records++;
+  deferred[u32_deferred_count++]=record;
+}
+void u32_defer_first_show(HWND h, DWORD tid, DWORD start, DWORD end, BOOL visible) {
+  defer_record((struct deferred_record){.show=1,.object=U32_PTR(h),.tid=tid,
+      .start=start,.end=end,.visible=!!visible});
+}
+/* Keep the lock/first-show rate budgets independent of ordinary output.
+ * The debug gate accepts at most 240 bytes. All payloads here are copies,
+ * including the class, title and dialog text of disappearing windows. */
+#define U32_OUTPUT_MAX 8u
+struct user_output {
+  enum { OUTPUT_LINE, OUTPUT_UI, OUTPUT_STUB, OUTPUT_WARNING, OUTPUT_PAINT, OUTPUT_GDI } type;
+  union { char line[CIUKI_DEBUG_WRITE_MAX+1]; struct ciuki_w32_ui_diagnostic ui; };
+};
+static struct user_output output[U32_OUTPUT_MAX];
+static UINT output_count,output_dropped;
+static volatile DWORD presenter_dropped;
+static BOOL paint_reports,gdi_reports;
+BOOL u32_output_pending;
+static BOOL owns_user(void) {
+  return __atomic_load_n(&u32_lock_owner,__ATOMIC_ACQUIRE)==u32_tid();
+}
+static struct user_output *reserve_output(void) {
+  if (output_count==U32_OUTPUT_MAX) {output_dropped++;return 0;}
+  u32_output_pending=1;
+  return &output[output_count++];
+}
+static void copy_output(struct user_output *r,const char *line) {
+  UINT n=0;
+  while (n+1<sizeof(r->line) && line[n]) {r->line[n]=line[n];n++;}
+  r->line[n]=0;
+}
+static void W32API emit_output(const void *);
+static BOOL defer_output(const struct user_output *record) {
+  /* A warning before acquisition (or output detached by GDI) has no USER
+   * queue protection. The presenter cannot wait for serial admission. */
+  if (u32_is_presenter() && !owns_user()) {
+    __atomic_add_fetch(&presenter_dropped,1,__ATOMIC_RELAXED);
+    return 1;
+  }
+  if (!owns_user()) return u32_gdi_defer_output(emit_output,record,sizeof(*record));
+  struct user_output *r=reserve_output();
+  if (r) *r=*record;
+  return 1;
+}
+BOOL u32_defer_line(const char *line) {
+  struct user_output r={.type=OUTPUT_LINE};
+  copy_output(&r,line);
+  return defer_output(&r);
+}
+void u32_notice(const char *event,const char *detail) {
+  struct user_output r={.type=event[0]=='s' ? OUTPUT_STUB : OUTPUT_WARNING};
+  copy_output(&r,detail);
+  if (!defer_output(&r)) w32_diag(event,"user32.dll",detail);
+}
+static void send_ui(const struct ciuki_w32_ui_diagnostic *ui) {
+  struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_UI};
+  w32_copy(a.payload,ui,sizeof(*ui));
+  u32_backend.call(&a,sizeof(a));
+}
+void u32_ui_record(const struct ciuki_w32_ui_diagnostic *ui) {
+  struct user_output r={.type=OUTPUT_UI,.ui=*ui};
+  if (!defer_output(&r)) send_ui(ui);
+}
+static void drain_paint(void) {
+  struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
+  w32_put32(a.payload,CIUKI_W32_PAINT_DRAIN);
+  u32_backend.call(&a,sizeof(a));
+}
+void u32_paint_report_pending(void) {
+  if (u32_is_presenter()) {
+    /* Kernel snapshots belong to their publishing thread. Retire this
+     * thread's bounded reports without entering the serial sink; the
+     * kernel counts each discard in the next paint summary. */
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
+    w32_put32(a.payload,CIUKI_W32_PAINT_DISCARD);
+    u32_backend.call(&a,sizeof(a));
+    return;
+  }
+  if (owns_user()) u32_output_pending=paint_reports=1;
+  else {
+    const struct user_output r={.type=OUTPUT_PAINT};
+    if (!defer_output(&r)) drain_paint();
+  }
+}
+/* The callback runs on the drawing thread and may hold GDI. Only inspect
+ * ownership. A held end marker still closes the kernel's CPU interval now. */
+static BOOL gdi_marker(const char *phase) {
+  struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
+  extern int wsprintfA(char *,const char *,...);
+  wsprintfA((char *)a.payload,"gdi-cpu check=%s module=gdi32.dll",phase);
+  return !u32_backend.call(&a,sizeof(a)) && a.status;
+}
+BOOL u32_gdi_diagnostic(const char *line,const char *phase) {
+  if (line) return u32_defer_line(line);
+  if (!owns_user()) {
+    if (u32_is_presenter() && !__builtin_strcmp(phase,"flush")) {
+      __atomic_add_fetch(&presenter_dropped,1,__ATOMIC_RELAXED);
+      return 1;
+    }
+    if (__builtin_strncmp(phase,"held:",5)) return 0;
+    DWORD saved=GetLastError();
+    BOOL ready=gdi_marker(phase);
+    SetLastError(saved);
+    return ready ? 2 : 1; /* GDI queues only an actual report, never a blit */
+  }
+  DWORD saved=GetLastError();
+  if (!__builtin_strcmp(phase,"flush") || gdi_marker(phase)) u32_output_pending=gdi_reports=1;
+  SetLastError(saved);
+  return 1;
+}
+static void W32API emit_output(const void *data) {
+  const struct user_output *r=data;
+  if (defer_output(r)) return;
+  if (r->type==OUTPUT_UI) send_ui(&r->ui);
+  else if (r->type==OUTPUT_PAINT) drain_paint();
+  else if (r->type==OUTPUT_GDI) gdi_marker("flush");
+  else if (r->type==OUTPUT_LINE) u32_debug_line(r->line);
+  else w32_diag(r->type==OUTPUT_STUB ? "stub" : "warning","user32.dll",r->line);
+}
+static void release_owner(void) {
+  BOOL present=u32_presentation_pending;
+  if (__atomic_exchange_n(&u32_drawing_pending,0,__ATOMIC_ACQ_REL)) present=1;
+  u32_presentation_pending=0;
   if (__atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE)) {
     __atomic_add_fetch(&lock_handoffs, 1, __ATOMIC_ACQ_REL);
     __atomic_store_n(&u32_lock_owner, U32_HANDOFF, __ATOMIC_RELEASE);
   } else
     __atomic_store_n(&u32_lock_owner, 0, __ATOMIC_RELEASE);
+  if (present) u32_presentation_start();
+}
+static __attribute__((noinline)) void release_with_output(void) {
+  struct deferred_record batch[U32_DEFERRED_MAX];
+  struct user_output lines[U32_OUTPUT_MAX];
+  UINT count=u32_deferred_count,n=output_count,
+      dropped=output_dropped+__atomic_exchange_n(&presenter_dropped,0,__ATOMIC_RELAXED);
+  BOOL drain=paint_reports,gdi=gdi_reports;
+  for (UINT i=0;i<count;i++) batch[i]=deferred[i];
+  for (UINT i=0;i<n;i++) lines[i]=output[i];
+  u32_deferred_count=output_count=output_dropped=0;
+  u32_output_pending=paint_reports=gdi_reports=0;
+  release_owner();
+  /* Ownership is gone on both release paths. A peer can acquire USER
+   * while admission sleeps. Reentry gets its own, independent batch. */
+  extern int wsprintfA(char *,const char *,...);
+  DWORD saved=GetLastError();
+  if (drain) {const struct user_output r={.type=OUTPUT_PAINT};emit_output(&r);}
+  if (gdi) {const struct user_output r={.type=OUTPUT_GDI};emit_output(&r);}
+  for (UINT i=0;i<n;i++) emit_output(&lines[i]);
+  if (dropped) {
+    char line[80];
+    wsprintfA(line,"[user32] diagnostics suppressed=%u",dropped);
+    u32_debug_line(line);
+  }
+  if (count) {
+    for (UINT i=0;i<count;i++) {
+      const struct deferred_record *r=&batch[i];
+      char line[224];
+      if (r->show)
+        wsprintfA(line,"[user32] first-show hwnd=%u tid=%u start_ms=%u end_ms=%u wall_ms=%u visible=%u suppressed=%u",
+            r->object,r->tid,r->start,r->end,r->end-r->start,r->visible,r->suppressed);
+      else
+        wsprintfA(line,"[user32] lock-wait tid=%u object=%08x first_owner=%u start_ms=%u end_ms=%u wall_ms=%u suppressed=%u",
+            r->tid,r->object,r->owner,r->start,r->end,r->end-r->start,r->suppressed);
+      u32_debug_line(line);
+    }
+  }
+  SetLastError(saved);
+}
+void u32_lock_release(void) {
+  /* Keep the queue for a releasing application thread. This covers every
+   * outer release and temporary USER suspension, not just the worker loop. */
+  if (u32_is_presenter()) {release_owner();return;}
+  if (u32_deferred_count || u32_output_pending) release_with_output();
+  else release_owner();
 }
 static void waiter_leave(void) {
   DWORD n = __atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE);
@@ -153,6 +347,7 @@ void u32_lock(void) {
    * fault, never a busy window (a holder releases USER around every wait).
    * Name it once per acquisition instead of spinning silently. */
   unsigned spins = 0, pending = 0;
+  DWORD started=u32_ticks(),first_owner=__atomic_load_n(&u32_lock_owner,__ATOMIC_ACQUIRE);
   /* The handoff this thread found pending when it arrived is not its own. */
   BOOL arrived = __atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE) == U32_HANDOFF;
   DWORD seen = __atomic_load_n(&lock_handoffs, __ATOMIC_ACQUIRE);
@@ -179,11 +374,17 @@ void u32_lock(void) {
       break;
     }
     if (++spins == 1000)
-      w32_diag("warning", "user32.dll", "user-lock-wait");
+      u32_notice("warning", "user-lock-wait");
     u32_backend.pause(1);
   }
   waiter_leave();
   u32_lock_depth = 1;
+  /* USER's polling wait is a Sleep in the kernel trace, not a WORD wait.
+   * Snapshot its identity after acquisition; output waits until release.
+   * FIRST is an observation, not an ownership history. */
+  DWORD ended=u32_ticks();
+  defer_record((struct deferred_record){.object=U32_PTR(&u32_lock_owner),.tid=tid,
+      .owner=first_owner,.start=started,.end=ended});
 }
 void u32_unlock(int *unused) {
   (void)unused;

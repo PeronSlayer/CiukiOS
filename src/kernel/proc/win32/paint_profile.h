@@ -18,10 +18,21 @@ struct w32_paint_wait_detail {
 struct w32_paint_slot {
     uint32_t hwnd,tid;
     uint64_t start,blocked_start,word,ipc,vram_read;
+    uint64_t user_start,kernel_start,fault_start,fault_blocked_start;
+    uint32_t faults_start;
     uint32_t wait_op,wait_action;
     uint64_t wait_ms;
     struct w32_paint_wait_detail waits[W32_PAINT_WAITS];
     uint32_t wait_dropped;
+};
+/* A presenter can finish several roots in one turn. Keep value copies
+ * separate from live HWND slots so re-exposure cannot overwrite them. */
+#define W32_PAINT_REPORTS 4u
+struct w32_paint_report {
+    struct w32_paint_slot slot;
+    struct ciuki_w32_paint page;
+    uint64_t end,user,kernel,blocked,fault,fault_blocked;
+    uint32_t publisher,faults,fault_open,wait,object,peer,dependency,dropped;
 };
 /* WORD's value is an expected word, not necessarily a thread id. Only
  * typed mutex/thread waits supply OWNER. Keep unknown ownership explicit. */

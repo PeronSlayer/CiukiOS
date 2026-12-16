@@ -88,6 +88,7 @@ static inline const char *w32_call_name(uint32_t operation, uint32_t action)
         case CIUKI_SYS_CLOSE: return "NativeClose";
         case CIUKI_SYS_FSYNC: return "NativeSync";
         case CIUKI_SYS_POLL: return "Poll";
+        case CIUKI_SYS_WAIT_WORD: return "WaitOnAddress";
         default: return "Native";
         }
     }

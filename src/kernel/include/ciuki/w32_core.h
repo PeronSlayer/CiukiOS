@@ -205,7 +205,10 @@ enum w32_system_action {
   W32_S_PROCESS_INFO,
   /* NtSetInformationThread(ThreadHideFromDebugger), handle only.
    * Same security domain and THREAD_SET_INFORMATION required. */
-  W32_S_THREAD_HIDE
+  W32_S_THREAD_HIDE,
+  /* Internal USER worker, current thread only. It remains in live_threads
+   * for teardown but cannot keep a process with no application threads alive. */
+  W32_S_THREAD_BACKGROUND
 };
 #define W32_ERROR_MODE_BITS 0x8007u
 #define W32_EXIT_THREADS_MS 250u

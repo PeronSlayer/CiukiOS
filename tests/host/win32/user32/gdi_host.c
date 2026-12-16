@@ -74,7 +74,13 @@ static void diagnostic(void *opaque, const char *level, const char *module, cons
   /* The kernel aggregates these private entry/exit markers. Printing each
    * one here inflates generated scheduling logs; their handlers have the
    * dedicated hlmenu8 diagnostic fixture. Keep ordinary GDI diagnostics. */
-  if (level && !strcmp(level,"gdi-cpu")) return;
+  if (level && !strcmp(level,"gdi-cpu")) {
+#ifdef HLMENU9_REPLAY
+    extern void hm9_gdi_marker(const char *);
+    hm9_gdi_marker(line);
+#endif
+    return;
+  }
   extern void w32_diag(const char *, const char *, const char *);
   w32_diag(level,module,line);
 }
@@ -154,6 +160,8 @@ BOOL W32API RemoveDirectoryA(const char *name) {
   (void)name;
   return 0;
 }
+extern void W32API w32_gdi_diagnostic_hook(BOOL(W32API *)(const char *,const char *)) __attribute__((weak));
+extern BOOL W32API w32_gdi_defer_output(void(W32API *)(const void *),const void *,DWORD) __attribute__((weak));
 #define EXPORT(name) {#name, (void *)name}
 static const struct {
   const char *name;
@@ -188,6 +196,8 @@ static const struct {
                EXPORT(SetMapMode), EXPORT(SetWindowExtEx), EXPORT(SetViewportExtEx), /* fx-deskaccel round 3 */
                EXPORT(w32_gdi_bind_surface) /* fx-wormsauto: held DCs follow a resize */,
                EXPORT(w32_gdi_unlock_hook) /* fx-hlplay: held DCs publish their drawing */,
+               EXPORT(w32_gdi_diagnostic_hook),
+               EXPORT(w32_gdi_defer_output),
                EXPORT(w32_gdi_system_brush) /* fx-syscolor: GetSysColorBrush follows the scheme */,
                EXPORT(w32_gdi_move_surface) /* fx-hlplay round 2: the 16-bit primary surface */,
                EXPORT(w32_gdi_copy_surface) /* fx-hlplay round 3: its back-to-front copy */,

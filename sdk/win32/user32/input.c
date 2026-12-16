@@ -929,13 +929,7 @@ static void foreground_record(HWND h, const char *reason, DWORD detail) {
   char line[160];
   wsprintfA(line, "[user32] foreground refused hwnd=%08x reason=%s detail=%u pid=%u", U32_PTR(h),
             reason, detail, (unsigned)u32_pid());
-#ifdef W32_HOST_MODEL
-  const struct w32_services *s = w32_get_services ? w32_get_services() : 0;
-  if (s && s->diagnostic)
-    s->diagnostic(s->opaque, "info", "user32.dll", line);
-#else
-  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE, U32_PTR(line), w32_strlen(line), 0);
-#endif
+  u32_debug_line(line);
   SetLastError(saved);
 }
 /* fx-xprocwin round 2: the Windows 98 foreground lock lives in the desktop,

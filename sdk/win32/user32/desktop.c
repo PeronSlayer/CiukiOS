@@ -1224,7 +1224,7 @@ static void restore_shell(void) {
   struct ciuki_w32_service_args a={.header=K32_HEADER(W32_SERVICE,a),
       .action=W32_SVC_RECONNECT,.service=W32_SERVICE_DESKTOP};
   if (u32_backend.call(&a,sizeof(a)) || a.error || !a.result) {
-    w32_diag("warning","user32.dll","desktop-reconnect-failed"); recovering=0; return;
+    u32_notice("warning","desktop-reconnect-failed"); recovering=0; return;
   }
   /* Complete old waiters before any new request can reuse their tokens. */
   for (struct request *r=requests;r;r=r->next) { r->done=1; r->error=-EPIPE; }
@@ -1268,7 +1268,7 @@ static void restore_shell(void) {
         if (message) PostMessageA(w->handle,message,0,0);
       }
     }
-  } else w32_diag("warning","user32.dll","desktop-window-restore-failed");
+  } else u32_notice("warning","desktop-window-restore-failed");
   u32_winevent_reconnect();
   recovering=0;
 }
@@ -1458,7 +1458,7 @@ static void pump(BOOL session) {
   static BOOL lost;
   if (u32_desktop.disconnected && !lost) {
     lost = 1;
-    w32_diag("warning", "user32.dll", "desktop-connection-lost");
+    u32_notice("warning","desktop-connection-lost");
   }
   struct ciuki_w32_message_args wake = {.action = W32_MSG_MARK,
                                         .bits =

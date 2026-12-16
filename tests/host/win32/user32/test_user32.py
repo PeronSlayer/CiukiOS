@@ -61,6 +61,8 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
         *[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','progman.c','restart.c','shell_fs.c')]]
     rich_compiled=set()
     sources += list(extra_sources)
+    if '-DHLMENU9_REPLAY' in extra_flags:
+        sources.append(HERE/'hlmenu9_gdi.c')
     if substitute:  # fx-modeseam round 2: an earlier revision of a USER unit (comparison builds)
         sources=[substitute.get(source,source) for source in sources]
     for i,source in enumerate(sources):

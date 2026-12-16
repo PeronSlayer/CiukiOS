@@ -1226,6 +1226,7 @@ _Static_assert(W32_S_EXIT_THREADS == 17 && W32_EXIT_THREADS_MS == 250u, "fx-exit
 /* fx-peimage round 2: SetErrorMode/GetErrorMode, kept by the kernel. */
 _Static_assert(W32_S_ERROR_MODE == 18 && W32_ERROR_MODE_BITS == 0x8007u, "fx-peimage round 2 W32_S_ERROR_MODE");
 _Static_assert(W32_S_PROCESS_INFO == 20 && W32_S_THREAD_HIDE == 21, "XP read-only process info and thread hide actions");
+_Static_assert(W32_S_THREAD_BACKGROUND == 22, "USER background worker registration");
 _Static_assert(W32_S_PROCESS_BASIC == 19, "fx-safedisc round 11 process basic information");
 _Static_assert(W32_S_YIELD == 6 && W32_S_YIELD_PROCESS == 1u, "fx-scperf round 2 PeekMessage yields within its process");
 _Static_assert(sizeof(((struct ciuki_credential *)0)->groups)/sizeof(uint32_t)==8,"security groups extent");
@@ -5071,6 +5072,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_W32_PAINT_BEGIN", CIUKI_W32_PAINT_BEGIN, 1u},
     {"constant.CIUKI_W32_PAINT_PUBLISH", CIUKI_W32_PAINT_PUBLISH, 2u},
     {"constant.CIUKI_W32_PAINT_CANCEL", CIUKI_W32_PAINT_CANCEL, 3u},
+    {"constant.CIUKI_W32_PAINT_DRAIN", CIUKI_W32_PAINT_DRAIN, 4u},
+    {"constant.CIUKI_W32_PAINT_DISCARD", CIUKI_W32_PAINT_DISCARD, 5u},
     {"sizeof.ciuki_w32_paint", sizeof(struct ciuki_w32_paint), 64u},
     {"alignof.ciuki_w32_paint", _Alignof(struct ciuki_w32_paint), 4u},
     {"offsetof.ciuki_w32_paint.action", __builtin_offsetof(struct ciuki_w32_paint, action), 0u},

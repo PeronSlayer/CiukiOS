@@ -157,6 +157,11 @@ struct task {
     /* Completed blocked intervals, independent of sampled CPU time. */
     uint64_t blocked_ticks, blocked_since;
     bool blocked_open;
+    /* User-address fault service, private diagnostic counters. Includes
+     * anonymous/COW faults as well as file page-in; not a disk-I/O count. */
+    uint32_t page_fault_count, page_fault_depth;
+    uint64_t page_fault_ticks, page_fault_blocked;
+    uint64_t page_fault_since, page_fault_blocked_start;
     /* fx-acc10: the part of blocked_ticks spent in a Win32 call that is a
      * declared wait (w32_deliberate_wait at the block: WaitFor*, Sleep, a
      * USER channel receive or poll, a service wait). Diagnostic only. */

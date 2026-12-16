@@ -43,12 +43,63 @@ def old_sources(names, revision=BASE):
         target=OUT/'base'/revision/name
         target.parent.mkdir(parents=True,exist_ok=True)
         content=subprocess.check_output(['git','show',revision+':'+name],cwd=ROOT,text=True)
+        if name=='src/kernel/proc/process.c' and 'void proc_check_last_application_thread(' not in content:
+            content+='\nvoid proc_check_last_application_thread(struct process *p) {(void)p;}\n'
+        if name=='sdk/win32/user32/gdi_bridge.c' and 'void u32_host_bindings_hold(' not in content:
+            content+='\n#ifdef W32_HOST_MODEL\nvoid u32_host_bindings_hold(void (*preempt)(void)) {bindings_enter();preempt();bindings_leave();}\n#endif\n'
+        if name=='sdk/win32/user32/presentation.c' and 'volatile DWORD u32_drawing_pending;' not in content:
+            content+='\nvolatile DWORD u32_drawing_pending;\n'
         # Round 5 split shared-surface publication from native retirement.
         # Historical implementations wrote the shared backing immediately;
         # keep exactly that behavior when linking them with current callers.
         if name=='sdk/win32/user32/display.c' and 'BOOL u32_display_publish(' not in content:
             content+='\nBOOL u32_display_publish(struct u32_window *w) {(void)w;return 1;}\n'
+        # Older paint schedulers observed DCs only at presentation. These
+        # compatibility no-ops let today's call sites link without adding
+        # the new synchronous-callback accounting to an immutable baseline.
+        if name=='sdk/win32/user32/paint.c' and 'void u32_paint_callback(' not in content:
+            content+='\nvoid u32_paint_callback(HWND h,BOOL enter) {(void)h;(void)enter;}\n'
+            content+='''
+void u32_paint_show_done(HWND *h) {
+    struct u32_window *w=*h ? u32_window(*h) : 0;
+    if(w) {w->paint_show_pending=0;w->paint_first_show_at=u32_ticks();
+           if(!w->paint_first_show_at)w->paint_first_show_at=1;}
+}
+'''
         # Preserve relative includes of substituted translation units.
+        if name=='sdk/win32/user32/paint.c' and 'void u32_paint_show_ready(' not in content:
+            content+='\nvoid u32_paint_show_ready(struct u32_window *w) {(void)w;}\n'
+        # A historical painter has no independent deadline scheduler. Keep
+        # it idle rather than backporting the fixed mechanism to a control.
+        if name=='sdk/win32/user32/paint.c' and 'DWORD u32_presentation_due(' not in content:
+            content+='\nDWORD u32_presentation_due(void) {return 0xffffffffu;}\n'
+        if name=='sdk/win32/user32/gdi_bridge.c' and 'BOOL u32_gdi_defer_output(' not in content:
+            content+='''
+BOOL u32_gdi_defer_output(void(W32API *emit)(const void *),const void *data,DWORD size) {
+    (void)emit;(void)data;(void)size;return 0;
+}
+'''
+        if name=='sdk/win32/user32/runtime.c' and 'BOOL u32_output_pending;' not in content:
+            content+='''
+BOOL u32_output_pending;
+BOOL u32_defer_line(const char *line) {(void)line;return 0;}
+BOOL u32_gdi_diagnostic(const char *line,const char *phase) {(void)line;(void)phase;return 0;}
+void u32_notice(const char *event,const char *detail) {w32_diag(event,"user32.dll",detail);}
+void u32_paint_report_pending(void) {}
+void u32_ui_record(const struct ciuki_w32_ui_diagnostic *ui) {
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_UI};
+    w32_copy(a.payload,ui,sizeof(*ui));u32_backend.call(&a,sizeof(a));
+}
+'''
+        # Value-only diagnostics are new private runtime helpers. Historical
+        # runtimes retain their original synchronous output/release behavior.
+        if name=='sdk/win32/user32/runtime.c' and 'UINT u32_deferred_count;' not in content:
+            content+='''
+UINT u32_deferred_count;
+void u32_defer_first_show(HWND h,DWORD tid,DWORD start,DWORD end,BOOL visible) {
+    (void)h;(void)tid;(void)start;(void)end;(void)visible;
+}
+'''
         for line in content.splitlines():
             if line.startswith('#include "'):
                 leaf=line.split('"')[1]

@@ -78,6 +78,7 @@ void *host_ddraw_keep_exclusive(uintptr_t hwnd) {
   CHECK(!COOP(d,hwnd,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
   CHECK(!SETMODE(d,640,480,16));return d;
 }
+void host_hm9_ddraw_release(void *object) {DD *d=object;CHECK(!COOP(d,0,DDSCL_NORMAL));CHECK(!RELEASE(d));}
 void host_ddraw_replace_destroyed(void *old,uintptr_t hwnd) {
   DD *d=host_ddraw_keep_exclusive(hwnd),*previous=old;
   struct dd_device *retired=previous->owner;

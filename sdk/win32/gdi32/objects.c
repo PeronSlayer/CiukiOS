@@ -156,8 +156,10 @@ void gdi_lock(void) {
     if (owner != tid && w32_exit_takeover() &&
         __sync_bool_compare_and_swap(&gdi_lock_owner, owner, tid))
       break;
-    if (s->wait_word)
+    if (s->wait_word) {
+      gdi_defer_diagnostic(0,"wait");
       s->wait_word(s->opaque, &gdi_lock_owner, owner);
+    }
   }
   __atomic_sub_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   gdi_lock_depth = 1;
@@ -189,15 +191,24 @@ BOOL W32API w32_gdi_system_brush(HBRUSH h, COLORREF colour) {
   o->u.brush.log.lbColor = colour & 0xffffffu;
   return 1;
 }
-void gdi_unlock(int *unused) {
-  (void)unused;
-  if (--gdi_lock_depth)
-    return;
-  gdi_resident_end_call();
+static void release_gdi(void) {
   __atomic_exchange_n(&gdi_lock_owner, 0, __ATOMIC_SEQ_CST);
   const struct w32_services *s = w32_get_services();
   if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
     s->wake_word(s->opaque, &gdi_lock_owner);
+}
+static __attribute__((noinline)) void release_gdi_output(void) {
+  struct gdi_output_batch batch;
+  gdi_output_take(&batch);
+  release_gdi();
+  gdi_output_emit(&batch);
+}
+void gdi_unlock(int *unused) {
+  (void)unused;
+  if (--gdi_lock_depth) return;
+  gdi_resident_end_call();
+  if (gdi_output_pending) release_gdi_output();
+  else release_gdi();
   void(W32API *hook)(void) = __atomic_load_n(&unlock_hook, __ATOMIC_SEQ_CST);
   if (hook)
     hook();
@@ -328,6 +339,7 @@ static void slow_report(DWORD now) {
 #undef T
 #undef N
   line[at] = 0;
+  if (gdi_defer_diagnostic(line,0)) return;
 #ifdef W32_HOST_MODEL
   const struct w32_services *s = w32_get_services();
   if (s && s->diagnostic)
@@ -387,10 +399,8 @@ void gdi_outside_lock(void (*lookup)(void)) {
   }
   unsigned depth = gdi_lock_depth;
   gdi_lock_depth = 0;
-  __atomic_exchange_n(&gdi_lock_owner, 0, __ATOMIC_SEQ_CST);
-  const struct w32_services *s = w32_get_services();
-  if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
-    s->wake_word(s->opaque, &gdi_lock_owner);
+  if (gdi_output_pending) release_gdi_output();
+  else release_gdi();
   lookup();
   gdi_lock();
   gdi_lock_depth = depth;

@@ -61,6 +61,12 @@ static struct {
   BOOL(W32API *surface_transaction)(BOOL (*)(void *), void *);
   BOOL(W32API *resident_surface)(const void *, u32_resident_call, void *);
 } g;
+typedef BOOL(W32API *output_sink)(void(W32API *)(const void *),const void *,DWORD);
+static output_sink volatile defer_output;
+BOOL u32_gdi_defer_output(void(W32API *emit)(const void *),const void *data,DWORD size) {
+  output_sink hook=__atomic_load_n(&defer_output,__ATOMIC_ACQUIRE);
+  return hook && hook(emit,data,size);
+}
 /* Only USER-owned, non-dispatching staging actions enter here. Synthetic
  * adapters without a GDI engine serialize their own drawing. The production
  * adapter resolves this seam before it installs any window DC callbacks. */
@@ -106,9 +112,18 @@ static volatile LONG bindings_lock;
 static volatile LONG held_pending;
 static void bindings_enter(void) {
   while (__sync_lock_test_and_set(&bindings_lock, 1))
-    __builtin_ia32_pause();
+    /* The presenter can outrank the GDI writer holding this lock. Sleep
+     * gives that writer CPU time; a high-priority pure spin cannot. */
+    u32_backend.pause(1);
 }
 static void bindings_leave(void) { __sync_lock_release(&bindings_lock); }
+#ifdef W32_HOST_MODEL
+/* Test scheduler: preempt a writer at this real lock, without substituting
+ * either the lock or the presenter's acquisition path. */
+void u32_host_bindings_hold(void (*preempt)(void)) {
+  bindings_enter();preempt();bindings_leave();
+}
+#endif
 static void written(void *opaque, const RECT *r) {
   struct binding *b = opaque;
   (void)r;
@@ -250,6 +265,9 @@ static void W32API drawn(void) {
   __atomic_store_n(&held_pending, 0, __ATOMIC_RELEASE);
   if (!u32_held_drawn())
     __atomic_store_n(&held_pending, 1, __ATOMIC_RELEASE);
+}
+static BOOL W32API diagnostic(const char *line,const char *phase) {
+  return u32_gdi_diagnostic(line,phase);
 }
 static BOOL fill(HDC dc, const RECT *r, HBRUSH brush) {
   DWORD temporary = 0, h = U32_PTR(brush);
@@ -562,6 +580,12 @@ void u32_gdi_ensure(void) {
   *(void **)(&unlock_hook) = GetProcAddress(module, "w32_gdi_unlock_hook");
   if (unlock_hook)
     unlock_hook(drawn);
+  void(W32API *diagnostic_hook)(BOOL(W32API *)(const char *,const char *));
+  output_sink output;
+  *(void **)(&output)=GetProcAddress(module,"w32_gdi_defer_output");
+  __atomic_store_n(&defer_output,output,__ATOMIC_RELEASE);
+  *(void **)(&diagnostic_hook)=GetProcAddress(module,"w32_gdi_diagnostic_hook");
+  if (diagnostic_hook) diagnostic_hook(diagnostic);
   /* fx-hltrain, optional: GDI gets USER's display queries here, once, and
    * never looks them up through the loader inside its own lock. */
   void(W32API * user_display)(BOOL(W32API *)(DWORD *), BOOL(W32API *)(DWORD *));

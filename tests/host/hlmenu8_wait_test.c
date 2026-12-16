@@ -9,10 +9,9 @@
 #include "../../src/kernel/proc/win32/paint_profile.h"
 #include "../../src/kernel/proc/win32/gdi_profile.h"
 volatile uint64_t g_ticks;
-struct w32_wait_trace {uint32_t tid,count,dropped;uint64_t second;};
 struct w32_diagnostic_state {
     struct w32_paint_slot paints[W32_PAINT_SLOTS];
-    struct w32_wait_trace wait_trace[W32_GDI_THREADS];
+    struct w32_wait_budget wait_trace[W32_GDI_THREADS];
     uint32_t wait_trace_dropped;
 };
 static unsigned masked,records,expected;
@@ -34,7 +33,11 @@ void w32_log(const char *format,...) {
     assert(strstr(line,"wall_ms=80 blocked_ms=70"));
     g_ticks+=1500;logging_task->blocked_ticks+=1400;records++;
 }
+/* The historical single-object handler used the former tag for the
+ * same budget prefix. It never observes the pending WORD snapshots. */
+#define w32_wait_trace w32_wait_budget
 #include "wait_diagnostic_production.inc"
+#undef w32_wait_trace
 static bool object_ready(struct w32_object *o,uint32_t tid) {(void)tid;return o->signalled;}
 static struct kwait object_waits;
 static bool wait_ready(void *opaque) {(void)opaque;return true;}
@@ -73,6 +76,10 @@ int main(void) {
     g_ticks=1080;task.blocked_ticks=170;records=0;expected=1;
     w32_paint_wait_detail(&thread,W32_WORD,0x703c1234,0,0,93,1000,100);
     assert(records==1 && !page->waits[0].owner && page->waits[0].value==93);
+    thread.background=true;records=0;
+    memset(&state,0,sizeof(state));*page=(struct w32_paint_slot){.hwnd=74757,.tid=84};
+    w32_paint_wait_detail(&thread,W32_WORD,0x703c1234,0,0,93,1000,100);
+    assert(!records && state.wait_trace_dropped==1 && page->waits[0].count==1);
     puts("PASS Round 2 wait-any/all and WORD: frozen endpoint, all charges precede blocking output, queue/owner/value and suppression preserved");
     return 0;
 }
