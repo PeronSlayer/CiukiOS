@@ -570,8 +570,9 @@ class Kernel32Files(unittest.TestCase):
     def test_f5_20a_ntdll_native_registry_strings(self):
         nt='sdk/win32/ntdll/'
         out=self._host('ntdll-upper',['tests/host/win32/ntdll_upper_test.c',
-            *[nt+n+'.c' for n in ('native','registry','strings','path','divide','seh_try','exception')]],'PASS ntdll upper checks=',extra=('-pthread',))
+            *[nt+n+'.c' for n in ('native','registry','strings','path','divide','seh_try','exception','ldr_exports')]],'PASS ntdll upper checks=',extra=('-pthread',))
         self.assertIn('PASS ntdll upper NT registry paths access rights dispositions close routing',out)
+        self.assertIn('PASS XP native parameter probes before transport',out)
 
     def test_fx_safedisc_r11_process_identity(self):
         k32='sdk/win32/kernel32/'

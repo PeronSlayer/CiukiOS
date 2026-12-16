@@ -54,6 +54,7 @@ WCHAR w32_ansi_decode(uint8_t c){return c;}
 void w32_diag(const char *event,const char *module,const char *text){(void)event;(void)module;(void)text;}
 int32_t w32_ciuki_call(void *record,uint32_t size){
     struct ciuki_w32_system_args *a=record;
+    if(((struct ciuki_w32_header *)record)->operation==W32_VM_PROTECT)abort();
     if(size!=sizeof(*a))return -22;
     if(a->action!=W32_S_PROCESS_BASIC)return -22;
     a->value=54;a->low=53;return 0;
@@ -109,12 +110,14 @@ int w32_ldr_resource_write(uintptr_t p){(void)p;return 0;}
 void w32_report_exception(struct w32_exception *r,struct w32_context *c){(void)r;(void)c;abort();}
 static void *guard_page;
 static unsigned hardware_faults;
+static ULONG page_status=0x80000001;
+extern NTSTATUS W32API NtProtectVirtualMemory(void *,void **,ULONG *,ULONG,ULONG *);
 static void guard_signal(int signal,siginfo_t *info,void *context){
     (void)signal;
     if((uintptr_t)info->si_addr-(uintptr_t)guard_page>=4096||mprotect(guard_page,4096,3))abort();
     hardware_faults++;
     ucontext_t *uc=context;
-    struct w32_exception r={.ExceptionCode=0x80000001,.NumberParameters=2,
+    struct w32_exception r={.ExceptionCode=page_status,.NumberParameters=2,
         .ExceptionAddress=(void *)(uintptr_t)uc->uc_mcontext.gregs[REG_EIP],
         .ExceptionInformation={1,(ULONG)(uintptr_t)info->si_addr}};
     struct w32_context c={.Eip=uc->uc_mcontext.gregs[REG_EIP],.Esp=uc->uc_mcontext.gregs[REG_ESP],
@@ -140,9 +143,25 @@ static void hardware_guards(void){
             NtQueryInformationProcess((void *)(intptr_t)-1,7,buffer,sizeof(out),result);
         if(status)abort();
     }
-    if(hardware_faults!=4||munmap(guard_page,4096))abort();
+    if(hardware_faults!=4)abort();
+    /* A real read succeeds on each of these pages. Only the preflight
+     * store can raise the access violation before the VM request. */
+    page_status=0xc0000005;
+    for(unsigned i=0;i<3;i++){
+        void *base=(void *)0x600123;
+        ULONG bytes=4096,old=0xfeed;
+        void **b=i==0?guard_page:&base;
+        ULONG *n=i==1?guard_page:&bytes,*o=i==2?guard_page:&old;
+        *b=base;*n=bytes;*o=old;
+        if(mprotect(guard_page,4096,1))abort();
+        NTSTATUS status=NtProtectVirtualMemory((void *)-1,b,n,2,o);
+        if(status!=(NTSTATUS)page_status||hardware_faults!=5+i||application_faults||
+           *b!=(void *)0x600123||*n!=4096||*o!=0xfeed||NtCurrentTeb()->Tib.ExceptionList!=&outer)abort();
+    }
+    if(munmap(guard_page,4096))abort();
     NtCurrentTeb()->Tib.ExceptionList=outer.Prev;
     puts("PASS R15 i386 native query guard: actual page faults, production dispatcher/unwind, no application handler, second call succeeds");
+    puts("PASS XP i386 NtProtectVirtualMemory read-only base, size and old before VM call");
 }
 #endif
 int main(void){

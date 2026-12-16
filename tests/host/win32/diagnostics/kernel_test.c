@@ -970,7 +970,7 @@ static void gtantdll_loader_reads(void){
     put32(ed+28,0x1040);put32(ed+32,0x1048);put32(ed+36,0x1050);
     memcpy(ed+40,"ntdll.dll",10);
     put32(ed+64,0x1100);put32(ed+68,0x1110);put32(ed+72,0x105f);put32(ed+76,0x1054);
-    put16(ed+80,1);put16(ed+82,0);memcpy(ed+84,"BetaSecret\0AlphaA",18);
+    put16(ed+80,1);put16(ed+82,0);memcpy(ed+84,"BetaSecret\0BetaSea",19);
     /* The real process_loader and its lock reside in ntdll's writable data. */
     const uint32_t lock=base+0x2100,head=ldr+12;
     uint8_t *data=pe_data+0x98+224+40;
@@ -993,7 +993,12 @@ static void gtantdll_loader_reads(void){
     for(unsigned i=0;i<4;i++)original[i]=*pte(p->memory,pages[i],false);
     struct ciuki_w32_diagnostic note={.header={1,sizeof(note),W32_DIAGNOSTIC,0},.kind=1};
     strcpy((char *)note.payload,"module-handle check=a:00001234:70000000:00000000:0000007b:00000000 module=Ntdll.dll");
-    struct trap_frame tf={.vector=14,.err=5,.eip=0x400500,.cs=0x1b};
+    struct trap_frame tf={.vector=14,.err=5,.eip=0x400500,.cs=SEL_UCODE,.ds=SEL_UDATA,.es=SEL_UDATA};
+    uint8_t scalar[640]={0};
+    for(unsigned i=0;i<sizeof(scalar);i+=2)scalar[i]=0x8a; /* mov al,[eax] */
+    CHECK(!ua_write(p->memory,tf.eip,scalar,sizeof(scalar)));
+    const uint8_t strings[]={0xa6,0xf3,0xa6,0xf3,0xa7,0x67,0xa6,0x61};
+    CHECK(!ua_write(p->memory,0x400800,strings,sizeof(strings)));
     unsigned backing=p->memory->backing,blocks=heap_blocks;
     diagnostic_log[0]=0;alloc_fail=1;
     CHECK(!t->task->w32_loader_reads);
@@ -1045,6 +1050,7 @@ static void gtantdll_loader_reads(void){
     tf.vector=14;tf.err=4;w32_loader_read_return(t,&tf);
     CHECK(!w32_loader_read_trap(t,&tf,0x603000)); /* genuine fault */
     tf.err=7;w32_loader_read_return(t,&tf);CHECK(w32_loader_read_trap(t,&tf,ldr+12)); /* write */
+    CHECK(window->sample.missed==1); /* write retry leaves the page open */
     tf.err=5;w32_loader_read_return(t,&tf);CHECK(w32_loader_read_trap(t,&tf,entry+0x80)); /* other object */
     CHECK(!diagnostic_log[0]&&alloc_fail==1&&!p->memory->pins&&backing==p->memory->backing&&blocks==heap_blocks);
     alloc_fail=-1;
@@ -1053,7 +1059,7 @@ static void gtantdll_loader_reads(void){
     heap_trap(p,"HeapAlloc",0,0x400200,0x6f8756d0,0,0,p->w32_peb,0);
     CHECK(!t->task->w32_loader_reads&&!diagnostic_log[0]);
     trace_checkpoint(p,s,"unload");
-    CHECK(strstr(diagnostic_log,"event=loader-window ")&&strstr(diagnostic_log,"samples=4 missed=0 dropped=0 excluded=2"));
+    CHECK(strstr(diagnostic_log,"event=loader-window ")&&strstr(diagnostic_log,"samples=4 missed=1 dropped=0 excluded=2"));
     CHECK(strstr(diagnostic_log,"structure=PEB offset=0000000c\n"));
     CHECK(strstr(diagnostic_log,"structure=PEB_LDR_DATA offset=00000014\n"));
     CHECK(strstr(diagnostic_log,"structure=NTDLL_ENTRY offset=00000044\n"));
@@ -1074,7 +1080,7 @@ static void gtantdll_loader_reads(void){
         CHECK(*pte(p->memory,base+4096,false)==rx);
         CHECK(tf.eflags==0x202);
         w32_loader_read_return(t,&tf);CHECK(tf.eflags==0x302);
-        tf.vector=1;tf.eip++;
+        tf.vector=1;tf.eip+=2;
         CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
         CHECK(*pte(p->memory,base+4096,false)==rx);
     }
@@ -1091,6 +1097,91 @@ static void gtantdll_loader_reads(void){
     CHECK(strstr(diagnostic_log,"structure=NTDLL_ORDINALS offset=00000000 index=1"));
     CHECK(strstr(diagnostic_log,"structure=NTDLL_EAT offset=00000000 index=0"));
     CHECK(!strstr(diagnostic_log,"BetaSecret"));
+    /* A scalar read must not leave the loader entry page open for the
+     * following comparison. Segment pushes need only save 16 bits. */
+    w32_diagnostic_record(t,&note);
+    window=&s->trace_ring->reading;
+    tf.vector=14;w32_loader_read_return(t,&tf);
+    CHECK(w32_loader_read_trap(t,&tf,entry+0x18));
+    w32_loader_read_return(t,&tf);tf.vector=1;tf.eip=0x400800;
+    CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+    tf.vector=14;tf.esi=entry+0x20;tf.edi=entry+0x44;
+    tf.ds|=0xabcd0000;tf.es|=0x12340000;
+    w32_loader_read_return(t,&tf);
+    CHECK(w32_loader_read_trap(t,&tf,tf.esi));
+    CHECK(window->sample.count==3&&!window->sample.missed);
+    CHECK(window->sample.hits[1].offset==0x20&&window->sample.hits[2].offset==0x44);
+    w32_loader_read_return(t,&tf);tf.vector=1;tf.eip++;
+    CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+    tf.ds=tf.es=SEL_UDATA;
+    /* Two ordinary modules have no identity in the public record. The
+     * same field offset in both must not look like a complete sample. */
+    loader_range(window,entry+0x80,0x50,READ_ENTRY);
+    loader_range(window,entry+0x100,0x50,READ_ENTRY);
+    tf.vector=14;tf.eip=0x400800;tf.esi=entry+0x98;tf.edi=entry+0x118;
+    w32_loader_read_return(t,&tf);
+    CHECK(w32_loader_read_trap(t,&tf,tf.edi));
+    CHECK(window->sample.count==4&&window->sample.missed==1);
+    w32_loader_read_return(t,&tf);tf.vector=1;tf.eip++;
+    CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+    /* A single #PF must cover both names. Step REP one iteration at a
+     * time, returning to the same PC until count exhaustion or mismatch. */
+    for(unsigned mode=0;mode<3;mode++){
+        diagnostic_log[0]=0;
+        w32_diagnostic_record(t,&note);
+        window=&s->trace_ring->reading;
+        unsigned width=mode==2?4:1, iterations=mode==0?1:mode==1?3:2;
+        tf.eip=0x400800+(mode==0?0:mode==1?1:3);
+        tf.esi=base+0x1054;tf.edi=base+0x105f;
+        tf.ecx=mode==2?5:iterations;
+        blocks=heap_blocks;
+        alloc_fail=1;
+        for(unsigned i=0;i<iterations;i++){
+            tf.vector=14;
+            w32_loader_read_return(t,&tf);
+            CHECK(*pte(p->memory,base+4096,false)==(rx&~PTE_U));
+            CHECK(w32_loader_read_trap(t,&tf,mode==2?tf.edi:tf.esi));
+            CHECK(window->sample.count==2*(i+1));
+            for(unsigned k=0;k<2;k++){
+                struct loader_hit *h=&window->sample.hits[2*i+k];
+                CHECK(h->kind==READ_NAME&&h->index==(mode==2?k:1-k)&&h->offset==i*width);
+            }
+            w32_loader_read_return(t,&tf);CHECK(tf.eflags==0x302);
+            tf.esi+=width;tf.edi+=width;
+            if(mode)tf.ecx--;
+            if(i+1==iterations)tf.eip+=mode?2:1;
+            tf.vector=1;CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+        }
+        CHECK(!window->sample.missed&&!window->sample.excluded&&!diagnostic_log[0]);
+        CHECK(alloc_fail==1&&!p->memory->pins&&backing==p->memory->backing&&blocks==heap_blocks);
+        alloc_fail=-1;
+        heap_trap(p,"HeapAlloc",0,0x400200,0x6f8756d0,0,0,p->w32_peb,0);
+        trace_checkpoint(p,s,"unload");
+        CHECK(strstr(diagnostic_log,"missed=0 dropped=0 excluded=0"));
+        CHECK(strstr(diagnostic_log,"structure=NTDLL_NAME offset=00000000 index=0"));
+        CHECK(strstr(diagnostic_log,"structure=NTDLL_NAME offset=00000000 index=1"));
+        CHECK(!strstr(diagnostic_log,"BetaSe"));
+    }
+    /* Grouped REP, unsupported address override, POPAD (multiple stack
+     * reads), and unavailable instruction bytes cannot claim completeness. */
+    diagnostic_log[0]=0;
+    w32_diagnostic_record(t,&note);
+    window=&s->trace_ring->reading;
+    uint32_t pcs[]={0x400801,0x400805,0x400807,0x603000};
+    for(unsigned i=0;i<ARRAY_SIZE(pcs);i++){
+        tf.vector=14;tf.eip=pcs[i];tf.ecx=3;tf.user_esp=tf.esi=base+0x1054;tf.edi=base+0x105f;
+        w32_loader_read_return(t,&tf);
+        CHECK(w32_loader_read_trap(t,&tf,tf.esi));
+        w32_loader_read_return(t,&tf);CHECK(tf.eflags==0x302);
+        tf.vector=1;tf.ecx=0;
+        CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+        CHECK(window->sample.missed==i+1);
+    }
+    CHECK(!ua_sample_page(p->memory,0x603000,0));
+    heap_trap(p,"HeapAlloc",0,0x400200,0x6f8756d0,0,0,p->w32_peb,0);
+    trace_checkpoint(p,s,"unload");
+    CHECK(strstr(diagnostic_log,"samples=2 missed=4 dropped=0 excluded=0"));
+    tf.eip=0x400500;
     /* Exercise the retry path past the interval budget, including an
      * incomplete final batch. All 301 addresses are on the same page. */
     diagnostic_log[0]=0;
@@ -1102,7 +1193,7 @@ static void gtantdll_loader_reads(void){
         CHECK(w32_loader_read_trap(t,&tf,base+i));
         w32_loader_read_return(t,&tf);
         CHECK(tf.eflags==0x302);
-        tf.vector=1;tf.eip++;
+        tf.vector=1;tf.eip+=2;
         CHECK(w32_loader_read_trap(t,&tf,0) && tf.eflags==0x202);
     }
     CHECK(window->intervals==1 && window->faults==301 && window->sample.count==301);

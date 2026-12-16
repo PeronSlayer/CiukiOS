@@ -613,3 +613,68 @@ to fx-hostsweep. LeakSanitizer, i386 executions, qualified upper provider
 checks and the next physical trial remain with the lead. The complete XP
 surface is still outstanding. The worktree report
 `build/codex/gtantdll2-report.md` lists commands, results and reruns.
+
+## Round 5 — same-page reads and native parameter order
+
+The Round 4 retry opens a page until the next trap. CR2 alone identifies
+only one access. [Intel SDM volume 2, CMPS and REP](https://cdrdv2-public.intel.com/782156/325383-sdm-vol-2abcd.pdf#page=306)
+defines two source addresses, DS:ESI and ES:EDI in the flat 32-bit case.
+The indices advance or retreat by the operand width. The repeat count
+decreases per iteration and comparison can stop early. See also
+[Intel SDM volume 3, #PF and #DB](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+Decode only resident instruction prefixes and opcodes during the existing
+window. Count known single reads once, account for both same-page CMPS
+starts and check progress at the borrowed step for repeated comparisons.
+Do not extrapolate a string length from the initial count. Uncertain
+observations increment `missed`. Keep the existing offset-only output.
+
+[ReactOS virtual.c](https://github.com/reactos/reactos/blob/master/ntoskrnl/mm/ARM3/virtual.c#L2906)
+checks base, size and previous protection for writing before changing the
+mapping. Round 4 checked only the third for writing. Apply the same rule
+to allocation and free, including release with a zero size. Use guarded
+copies for the final results because access can change after a probe,
+as described in [Microsoft's historical ProbeForWrite contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-probeforwrite).
+Check all destinations before publishing the first result or issuing a
+mutating request. The related ReactOS paths cover
+[counter and frequency](https://github.com/reactos/reactos/blob/master/ntoskrnl/ex/profile.c#L259),
+[file status and output](https://github.com/reactos/reactos/blob/master/ntoskrnl/io/iomgr/iofunc.c#L2156),
+[key handles and disposition](https://github.com/reactos/reactos/blob/master/ntoskrnl/config/ntapi.c#L255),
+[language IDs](https://github.com/reactos/reactos/blob/master/ntoskrnl/ex/locale.c#L567)
+and [capturing the wait set](https://github.com/reactos/reactos/blob/master/ntoskrnl/ob/obwait.c#L87).
+The shared event, mutant and semaphore helper already probes the optional
+previous value before dispatch.
+
+### Reading a Round 5 trace
+
+The Round 4 kind and index table still applies. After the borrowed step
+all successfully sampled metadata pages are eligible again, including
+the loader entry pages. An unavailable page stays excluded until the
+next ordinary interval. The limits on ticks, intervals, faults, pages
+and distinct tuples are unchanged. Only the instruction opcode and
+prefixes are inspected, at most 15 resident bytes. No instruction,
+register value or name text is added to the output.
+
+For a flat CMPS, use the faulting address and the other index register
+if it points inside the same page. A different guarded page faults
+separately. Check that ECX decreased by one on a repeated step.
+An interrupted or grouped repeat, unsupported operand form, ambiguous
+same-page tuple, unavailable opcode or excluded write/fetch retry
+increments `missed`. This counter flags incomplete observations. It
+does not estimate the number of unreported addresses.
+
+The host trap model recorded two starts for CMPSB, six for three REP
+CMPSB iterations and four for two REPE CMPSD iterations ending before
+count exhaustion. Each run had zero misses and no name text in the
+checkpoint. A grouped repeat, address override, POPAD and a cold code
+page produced four misses. The 301-offset and 2,048-entry checks still
+pass. The native model rejected each read-only VM argument before the
+first request, caught a second-page failure and returned the exception
+when access changed after dispatch. The i386 test with real read-only
+pages linked at O0 and O2. Execution remains a lead gate.
+
+The two host PE links now have SizeOfImage `0x80000` and an export
+directory at RVA `0x3e000`, size `0x3357`. The EAT, pointer table and
+ordinal table begin at `0x3e032`, `0x3f572` and `0x3faaa`. The directory
+moved by one page as the code grew. Both links retain the 334 names,
+XP ordinals for 289 names and the 29 paired services. The remaining
+1,026 XP names in `tests/host/win32/xp_ntdll.tsv` belong to `fx-ntdllxp`.

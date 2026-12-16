@@ -38,8 +38,13 @@ const struct w32_services *w32_get_services(void) { return 0; }
 /* Synthetic host fault delivery through the production SEH guard/unwind. */
 W32_NORETURN void w32_terminate(uint32_t status){(void)status;abort();}
 void W32API RtlRaiseException(struct w32_exception *r){(void)r;abort();}
+/* A readable address can fail only on a store, including a store on the
+ * second page. Count every request, even one that would fail anyway. */
+static void *write_denied, *revoke_on_success;
+static unsigned requests;
 void *w32_copy(void *d,const void *s,uint32_t n){
-    if(d==(void *)0x10000 || s==(void *)0x10000){
+    if(d==(void *)0x10000 || s==(void *)0x10000 ||
+       (write_denied && (uintptr_t)write_denied-(uintptr_t)d<n)){
         struct w32_exception r={.ExceptionCode=0xc0000005};struct w32_context c={0};
         struct w32_seh *frame=NtCurrentTeb()->Tib.ExceptionList,*dispatch=0;
         frame->Handler(&r,frame,&c,&dispatch);abort();
@@ -79,6 +84,7 @@ static int64_t wait_clock = 0x01dc000012345678ll;
 static DWORD apc_registered;
 static DWORD wait_all, signaled;
 int32_t w32_ciuki_call(void *record, uint32_t n) {
+  requests++;
   struct ciuki_w32_header *h = record;
   if (transport_status)
     return transport_status;
@@ -101,7 +107,10 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
     CHECK(n == sizeof(*a));
     if (h->operation == W32_VM_PROTECT) {
       CHECK(a->address == 0x600123 && a->bytes == 4096 && a->protect == 2);
+      write_denied = revoke_on_success;
       a->old_protect = 4;
+    } else if (a->flags == W32_MEM_DECOMMIT) {
+      CHECK(a->address == 0x600123 && a->bytes == 4096);
     } else CHECK(a->flags == W32_MEM_RELEASE && !a->bytes);
     return 0;
   }
@@ -233,6 +242,7 @@ static int known(const char *path) {
   return 0;
 }
 uint32_t w32_server_exchange(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used) {
+  requests++;
   struct w32r_request r;
   memcpy(&r, in, sizeof(r));
   CHECK(n == sizeof(r) + r.path_bytes + r.name_bytes && cap >= sizeof(struct w32r_reply));
@@ -287,6 +297,7 @@ uint32_t w32_server_exchange(const void *in, uint32_t n, void *out, uint32_t cap
         strcpy(keys[i], full);
         key_root[i] = r.key;
         reply.key = i + 1;
+        write_denied = revoke_on_success;
         break;
       }
   }
@@ -394,6 +405,86 @@ static UNICODE_STRING us(const char *s) {
     w[i] = (uint8_t)s[i];
   w[i] = 0;
   return (UNICODE_STRING){(uint16_t)(i * 2), (uint16_t)(i * 2 + 2), w};
+}
+static void parameter_probes(void) {
+  const NTSTATUS av = (NTSTATUS)0xc0000005;
+  unsigned before = requests;
+  struct w32_seh *outer = teb.Tib.ExceptionList;
+  void *self = (void *)(intptr_t)-1, *region = (void *)0x600123;
+  ULONG size = 4096, old = 0xdead, written = 0xfeed;
+  void *destinations[] = {&region, &size, &old};
+  for (unsigned i = 0; i < 3; i++) {
+    write_denied = destinations[i];
+    CHECK(NtProtectVirtualMemory(self,&region,&size,2,&old)==av);
+    if (i < 2) {
+      CHECK(NtAllocateVirtualMemory(self,&region,0,&size,0x1000,4)==av);
+      CHECK(NtFreeVirtualMemory(self,&region,&size,W32_MEM_DECOMMIT)==av);
+      size=0;
+      CHECK(NtFreeVirtualMemory(self,&region,&size,W32_MEM_RELEASE)==av);
+      size=4096;
+    }
+    CHECK(requests==before && region==(void *)0x600123 && size==4096 && old==0xdead);
+  }
+  /* The output spans two pages and only the second rejects writes. */
+  _Alignas(4096) uint8_t pages[8192]={0};
+  write_denied=pages+4096;
+  CHECK(NtProtectVirtualMemory(self,&region,&size,2,(ULONG *)(pages+4094))==av);
+  CHECK(region==(void *)0x600123 && size==4096);
+  struct ciuki_w32_memory_info info={.base=0xabcd};
+  int64_t ticks=41, frequency=42;
+  struct {NTSTATUS status; ULONG bytes;} io={3,4};
+  uint8_t file[40]={5};
+  for (unsigned i=0;i<2;i++) {
+    write_denied=i?(void *)&written:(void *)&info;
+    CHECK(NtQueryVirtualMemory(self,region,0,&info,sizeof(info),&written)==av);
+    CHECK(written==0xfeed && info.base==0xabcd);
+    write_denied=i?&frequency:&ticks;
+    CHECK(NtQueryPerformanceCounter(&ticks,&frequency)==av && ticks==41 && frequency==42);
+    write_denied=i?(void *)&io:(void *)file;
+    CHECK(NtQueryInformationFile((void *)4,&io,file,sizeof(file),4)==av);
+    CHECK(io.status==3 && io.bytes==4 && file[0]==5);
+  }
+  write_denied=&ticks;
+  CHECK(NtQuerySystemTime(&ticks)==av && ticks==41);
+  uint16_t language=7;
+  write_denied=&language;
+  CHECK(NtQueryDefaultUILanguage(&language)==av && NtQueryInstallUILanguage(&language)==av && language==7);
+  LONG previous=42;
+  void *obj=(void *)0x40;
+  write_denied=&previous;
+  CHECK(NtSetEvent(obj,&previous)==av && NtResetEvent(obj,&previous)==av);
+  CHECK(NtPulseEvent(obj,&previous)==av && NtReleaseMutant(obj,&previous)==av);
+  CHECK(NtReleaseSemaphore(obj,1,&previous)==av && previous==42);
+  UNICODE_STRING name=us("\\Registry\\Machine\\Software");
+  struct object_attributes attr={sizeof(attr),0,&name,0,0,0};
+  void *key=(void *)1;
+  ULONG disposition=99;
+  write_denied=&key;
+  CHECK(NtOpenKey(&key,1,&attr)==av);
+  CHECK(NtCreateKey(&key,1,&attr,0,0,0,&disposition)==av);
+  write_denied=&disposition;
+  CHECK(NtCreateKey(&key,1,&attr,0,0,0,&disposition)==av);
+  write_denied=0;
+  name.Buffer=(void *)0x10000;
+  CHECK(NtOpenKey(&key,1,&attr)==av && !heap_blocks);
+  CHECK(key==(void *)1 && disposition==99);
+  CHECK(NtWaitForMultipleObjects(2,(void *)0x10000,0,1,0)==av);
+  CHECK(NtSignalAndWaitForSingleObject((void *)0x80,obj,1,(void *)0x10000)==av);
+  CHECK(NtWaitForSingleObject(obj,1,(void *)0x10000)==av);
+  CHECK(NtDelayExecution(1,(void *)0x10000)==av);
+  CHECK(requests==before && !apc_registered && !signaled && teb.Tib.ExceptionList==outer);
+  /* Probe success cannot guarantee later access. The final store must
+   * still deliver the native status and unwind its own frame. */
+  revoke_on_success=&region;
+  CHECK(NtProtectVirtualMemory(self,&region,&size,2,&old)==av && requests==before+1);
+  CHECK(teb.Tib.ExceptionList==outer && region==(void *)0x600123 && size==4096 && old==0xdead);
+  name=us("\\Registry\\Machine\\Software");
+  write_denied=0;
+  revoke_on_success=&disposition;
+  CHECK(NtCreateKey(&key,1,&attr,0,0,0,&disposition)==av && !key && disposition==99);
+  CHECK(requests==before+3 && closes==1 && !keys[0][0] && !heap_blocks && teb.Tib.ExceptionList==outer);
+  revoke_on_success=write_denied=0;
+  puts("PASS XP native parameter probes before transport, split page and guarded copy-out");
 }
 static void registry(void) {
   UNICODE_STRING classes = us("\\REGISTRY\\Machine\\Software\\Classes");
@@ -564,6 +655,8 @@ static void native(void) {
     CHECK(NtProtectVirtualMemory(self,&region,&len,2,(void *)0x10000)==(NTSTATUS)0xc0000005);
     CHECK(!NtProtectVirtualMemory(self,&region,&len,2,&old) && old==4 && len==8192 && region==(void *)0x600000);
     CHECK(!NtFlushInstructionCache(self,region,len) && !NtFlushWriteBuffer());
+    region=(void *)0x600123;len=4096;
+    CHECK(!NtFreeVirtualMemory(self,&region,&len,W32_MEM_DECOMMIT) && region==(void *)0x600000 && len==8192);
     len=0; CHECK(!NtFreeVirtualMemory(self,&region,&len,W32_MEM_RELEASE));
     int64_t ticks, freq;
     CHECK(!NtQueryPerformanceCounter(&ticks,&freq) && ticks==0x700000003ll && freq==1193182);
@@ -798,6 +891,8 @@ static void *run(void *unused) {
   w32_model_teb = &teb;
   teb.ProcessEnvironmentBlock = &peb;
   peb.ProcessHeap = &peb;
+  teb.Tib.StackBase = (void *)~(uintptr_t)0;
+  parameter_probes();
   registry();
   native();
   strings();

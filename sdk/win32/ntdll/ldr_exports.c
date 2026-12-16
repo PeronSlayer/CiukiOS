@@ -282,17 +282,17 @@ void W32API w32_set_ui_languages(uint16_t user, uint16_t system) {
     ui_user = user ? user : 0x409;
     ui_system = system ? system : 0x409;
 }
-NTSTATUS W32API NT_SERVICE(NtQueryDefaultUILanguage)(uint16_t *lang) {
+static NTSTATUS return_language(uint16_t *lang, uint16_t value) {
     if (!lang)
         return STATUS_INVALID_PARAMETER;
-    *lang = ui_user;
-    return 0;
+    NTSTATUS s = w32_nt_probe_write(lang, sizeof(*lang));
+    return s ? s : w32_nt_copy(lang, &value, sizeof(value));
+}
+NTSTATUS W32API NT_SERVICE(NtQueryDefaultUILanguage)(uint16_t *lang) {
+    return return_language(lang, ui_user);
 }
 NTSTATUS W32API NT_SERVICE(NtQueryInstallUILanguage)(uint16_t *lang) {
-    if (!lang)
-        return STATUS_INVALID_PARAMETER;
-    *lang = ui_system;
-    return 0;
+    return return_language(lang, ui_system);
 }
 /* Language fallback (Wine 10 dlls/ntdll/resource.c find_entry): requested,
  * its primary language (SUBLANG_NEUTRAL), neutral; for a LANG_NEUTRAL

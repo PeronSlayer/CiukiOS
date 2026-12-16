@@ -20,10 +20,10 @@ struct loader_pe {
 struct loader_window {
     struct loader_result sample;
     struct loader_pe pe;
-    uint32_t ntdll, tick, intervals, faults, ranges, pages, retry_pc;
+    uint32_t ntdll, tick, intervals, faults, ranges, pages, retry_pc, rep_count;
     bool retry, pending, stepping;
     struct { uint32_t base, size, kind; } range[3 + 2 * READ_MODULES];
-    struct { uint32_t va, token; bool touched, repeat, exports; } page[READ_PAGES];
+    struct { uint32_t va, token; bool touched, unavailable, exports; } page[READ_PAGES];
 };
 
 static bool loader_ntdll(const char *s) {
@@ -52,8 +52,7 @@ static void loader_range(struct loader_window *w, uint32_t base, uint32_t size, 
         while (j < w->pages && w->page[j].va != va) j++;
         if (j != w->pages) continue;
         w->page[j].va = va;
-        w->page[j].touched = false;
-        w->page[j].repeat = kind == READ_NTDLL_HEADERS || kind == READ_EXPORT;
+        w->page[j].touched = w->page[j].unavailable = false;
         w->page[j].exports = kind == READ_EXPORT;
         w->pages++;
     }
@@ -224,21 +223,71 @@ static bool loader_describe(const struct loader_window *w, struct uaddr *u, stru
     return true;
 }
 
-static void loader_record(struct loader_window *w, struct uaddr *u, uint32_t address) {
+static const struct loader_hit *loader_record(struct loader_window *w, struct uaddr *u, uint32_t address) {
     for (unsigned i = 0; i < w->ranges; i++) {
         uint32_t offset = address - w->range[i].base;
         if (offset >= w->range[i].size) continue;
         struct loader_hit h = {.kind=w->range[i].kind,.offset=offset};
-        if (!loader_describe(w,u,&h)) { w->sample.missed++; return; }
+        if (!loader_describe(w,u,&h)) { w->sample.missed++; return NULL; }
         for (unsigned j = 0; j < w->sample.count; j++) {
             const struct loader_hit *old = &w->sample.hits[j];
-            if (old->kind == h.kind && old->index == h.index && old->offset == h.offset) return;
+            if (old->kind == h.kind && old->index == h.index && old->offset == h.offset) return old;
         }
-        if (w->sample.count == READ_HITS) w->sample.missed++;
-        else w->sample.hits[w->sample.count++] = h;
-        return;
+        if (w->sample.count == READ_HITS) { w->sample.missed++; return NULL; }
+        struct loader_hit *hit = &w->sample.hits[w->sample.count++];
+        *hit = h;
+        return hit;
     }
     w->sample.excluded++;
+    return NULL;
+}
+
+/* CR2 reports one operand. Accept scalar opcodes only when a read fault
+ * identifies their sole memory source. For CMPS a retry can also read a
+ * second address without another fault. Decode only resident opcode bytes,
+ * never the operand contents. Anything ambiguous costs a miss. */
+static bool loader_operands(struct loader_window *w, struct uaddr *u, const struct trap_frame *tf,
+                            uint32_t address) {
+    bool word = false, rep = false;
+    const struct loader_hit *first = loader_record(w,u,address);
+    if (tf->cs != SEL_UCODE) return false;
+    for (unsigned i = 0; i < 15; i++) {
+        uint8_t op;
+        if (ua_user_read_resident(u,&op,tf->eip+i,1)) return false;
+        if (op == 0x66 && !word) { word = true; continue; }
+        if ((op == 0xf2 || op == 0xf3) && !rep) { rep = true; continue; }
+        if (op == 0xa6 || op == 0xa7) { /* CMPSB/W/D, flat DS and ES */
+            unsigned width = op == 0xa6 ? 1 : word ? 2 : 4;
+            /* PUSH of a segment selector can leave the upper half untouched. */
+            if ((uint16_t)tf->ds != SEL_UDATA || (uint16_t)tf->es != SEL_UDATA ||
+                (address != tf->esi && address != tf->edi) ||
+                (tf->esi & (PAGE_SIZE-1)) > PAGE_SIZE-width ||
+                (tf->edi & (PAGE_SIZE-1)) > PAGE_SIZE-width) return false;
+            uint32_t other = address == tf->esi ? tf->edi : tf->esi;
+            if (other != address && PAGE_ALIGN_DOWN(other) == PAGE_ALIGN_DOWN(address)) {
+                const struct loader_hit *second = loader_record(w,u,other);
+                /* The same offset in two ordinary LDR entries can collapse
+                 * to one anonymous tuple. Do not claim both were reported. */
+                if (first && first == second) return false;
+            }
+        } else if (op != 0xa4 && op != 0xa5 && op != 0xac && op != 0xad &&
+                   op != 0xae && op != 0xaf) { /* MOVS, LODS and SCAS also repeat */
+            if (rep) return false;
+            if (op == 0x0f) {
+                if (++i == 15 || ua_user_read_resident(u,&op,tf->eip+i,1)) return false;
+                return op == 0xb6 || op == 0xb7 || op == 0xbe || op == 0xbf; /* MOVZX/SX */
+            }
+            return op == 0x8a || op == 0x8b || op == 0xa0 || op == 0xa1 || /* MOV */
+                   op == 0x84 || op == 0x85 || (op >= 0x80 && op <= 0x83) ||
+                   (op < 0x40 && (op & 7) <= 3); /* TEST and ALU including CMP */
+        }
+        if (rep) {
+            if (!tf->ecx) return false;
+            w->rep_count = tf->ecx;
+        }
+        return true;
+    }
+    return false;
 }
 
 /* U/S is masked only from the last IF-clear return to the next user
@@ -271,12 +320,12 @@ static void loader_arm(struct loader_window *w, struct proc_thread *t, struct tr
         tf->eflags |= READ_TF;
     }
     for (unsigned i = 0; i < w->pages; i++) {
-        if (w->page[i].touched) continue;
+        if (w->page[i].touched || w->page[i].unavailable) continue;
         uint32_t va = w->page[i].va;
         w->page[i].token = w->page[i].exports ? ua_sample_export_page(t->process->memory,va) :
                                                 ua_sample_page(t->process->memory,va,0);
         if (!w->page[i].token) {
-            w->page[i].touched = true;
+            w->page[i].unavailable = true;
             w->sample.missed++;
         }
     }
@@ -284,10 +333,15 @@ static void loader_arm(struct loader_window *w, struct proc_thread *t, struct tr
 
 static bool loader_restore(struct loader_window *w, struct proc_thread *t,
                            struct trap_frame *tf, uint32_t address) {
-    bool stepping = w->stepping, sampled = false, repeat = false;
+    bool stepping = w->stepping, sampled = false;
     if (stepping) {
         w->stepping = false;
         tf->eflags &= ~READ_TF;
+        /* Never infer extra iterations from the original REP count.
+         * A grouped or interrupted step may have hidden other offsets. */
+        if (w->rep_count && (tf->vector != 1 || tf->ecx != w->rep_count - 1))
+            w->sample.missed++;
+        w->rep_count = 0;
     }
     for (unsigned i = 0; i < w->pages; i++) {
         uint32_t va = w->page[i].va, token = w->page[i].token;
@@ -297,14 +351,14 @@ static bool loader_restore(struct loader_window *w, struct proc_thread *t,
         if (tf->vector == 14 && (tf->err & 13) == 5 && PAGE_ALIGN_DOWN(address) == va) {
             w->page[i].touched = true;
             sampled = true;
-            repeat = w->page[i].repeat;
         }
     }
     if (stepping && tf->vector == 1) {
         /* Win32 has no hardware debug register authority (context.c).
-         * A user TF set before the fault prevented the arm above. */
-        for (unsigned i = 0; i < w->pages; i++)
-            if (w->page[i].repeat) w->page[i].touched = false;
+         * A user TF set before the fault prevented the arm above.
+         * Leaving any metadata page open after a scalar load would also
+         * hide a later multi-source instruction on that page. */
+        for (unsigned i = 0; i < w->pages; i++) w->page[i].touched = false;
         w->retry = true;
         return true;
     }
@@ -313,14 +367,15 @@ static bool loader_restore(struct loader_window *w, struct proc_thread *t,
     w->retry = true;
     /* Pre-NX x86 can report an instruction fetch as a read. */
     if (tf->err == 5 && address - tf->eip >= 15) {
-        loader_record(w,t->process->memory,address);
-        if (repeat || stepping) {
-            w->pending = true;
-            w->retry_pc = tf->eip;
-        }
+        w->rep_count = 0;
+        if (!loader_operands(w,t->process->memory,tf,address)) w->sample.missed++;
+        w->pending = true;
+        w->retry_pc = tf->eip;
     } else {
+        /* Excluded writes/fetches retry without TF. We cannot account for
+         * subsequent operands until the next kernel entry. */
         w->sample.excluded++;
-        if (repeat || stepping) w->sample.missed++;
+        w->sample.missed++;
     }
     return true;
 }
