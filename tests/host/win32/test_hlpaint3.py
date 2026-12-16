@@ -11,20 +11,24 @@ OUT = ROOT / 'build/codex/hlpaint3'
 BASE = '64077716f'
 ROUND3 = '774c18bc2'
 ROUND4 = '85e6a2d43'
+ROUND5 = '4f7bccbc4'
 
 
 class Paint3Tests(unittest.TestCase):
     def test_boot181(self):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True, exist_ok=True)
-        for revision in (ROUND4, 'fixed', ROUND3, BASE):
-            old = old_sources(('sdk/win32/user32/display.c',), revision) if revision in (BASE, ROUND4) else {}
+        for revision in (ROUND5, ROUND4, 'fixed', ROUND3, BASE):
+            old = old_sources(('sdk/win32/user32/display.c',), revision) if revision in (BASE, ROUND4, ROUND5) else {}
             if revision == ROUND3:
                 old = old_sources(('sdk/win32/user32/paint.c', 'sdk/win32/user32/windows.c'), ROUND3)
             binary = build_fixture(OUT/revision, extra_sources=[HERE/'animate_bench.c'], substitute=old,
                                    extra_flags=['-DHLMENU9_REPLAY', '-DHLPAINT3_REPLAY', '-DHLPAINT3_USER'])
-            if revision in (ROUND4, 'fixed'):
-                for case in ('trees-ram', 'trees-resident', 'trees-primary', 'trees-app'):
+            for scenario, control in (('trees', ROUND4), ('overflow16', ROUND5), ('overflow32', ROUND5)):
+                if revision not in (control, 'fixed'):
+                    continue
+                for path in ('ram', 'resident', 'primary', 'app'):
+                    case = f'{scenario}-{path}'
                     with self.subTest(revision=revision, case=case):
                         env = dict(user_env(), CIUKI_HLMENU9_ONLY='paint3', CIUKI_PAINT_CASE=case)
                         p = subprocess.run([binary], env=env, capture_output=True, text=True,
@@ -36,7 +40,7 @@ class Paint3Tests(unittest.TestCase):
                         else:
                             self.assertEqual(p.returncode, 0)
                             self.assertIn('scanout=200ms gap preserved', p.stdout)
-            if revision == ROUND4:
+            if revision in (ROUND4, ROUND5):
                 continue
             if revision != BASE:
                 for case in ('lease', 'resident', 'buffered', 'ordinary', 'shows'):

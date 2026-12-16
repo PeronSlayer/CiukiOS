@@ -93,20 +93,31 @@ static void hp_busy(const char *mode) {
 /* Two kernel-model GUI threads. A already has a picture on screen and
  * keeps changing its private backing. B paints two islands over A. */
 static void hp_trees(const char *mode) {
-  BOOL app=!strcmp(mode,"trees-app");
-  BOOL native=!app && strcmp(mode,"trees-ram")!=0;
+  BOOL saturated=!strncmp(mode,"overflow",8);
+  DWORD bpp=!strncmp(mode,"overflow32-",11) ? 32 : 16;
+  const char *path=strchr(mode,'-')+1;
+  BOOL app=!strcmp(path,"app");
+  BOOL native=!app && strcmp(path,"ram")!=0;
   if (native) {
-    resident_model_enabled=1;resident_model_reset();resident_model_bpp=16;
-    resident_model_refuse_offscreen=!strcmp(mode,"trees-primary");
+    resident_model_enabled=1;resident_model_reset();resident_model_bpp=bpp;
+    resident_model_refuse_offscreen=!strcmp(path,"primary");
   }
   WNDCLASSA wc={.lpfnWndProc=gm_proc,.lpszClassName="gamemenus page"};
   CHECK(RegisterClassA(&wc));
   HWND a=gm_window(WS_VISIBLE|WS_POPUP,0,0,640,480,0,0x0000ff);
   struct dd_lease l;
-  CHECK(!w32_user_display_lease(U32_PTR(a),640,480,16,&l));
-  gm_scanout_pitch=l.pitch;gm_scanout_bpp=16;gm_scanout_w=640;gm_scanout_h=480;
+  CHECK(!w32_user_display_lease(U32_PTR(a),640,480,bpp,&l) && l.bpp==bpp);
+  gm_scanout_pitch=l.pitch;gm_scanout_bpp=bpp;gm_scanout_w=640;gm_scanout_h=480;
   gm_settle();
-  DWORD blue=hl_pack(16,0x0000ff),green=hl_pack(16,0x00ff00);
+  /* Allocate these before B so the production window walk queues their
+   * eight disjoint paints first, all in the flush at B's deadline. */
+  HWND row[8];
+  if (saturated) {
+    for (UINT i=0;i<8;i++)
+      row[i]=gm_window(WS_VISIBLE|WS_POPUP,40+64*i,180,16,16,0,0x0000ff);
+    gm_settle();
+  }
+  DWORD blue=hl_pack(bpp,0x0000ff),green=hl_pack(bpp,0x00ff00);
   CHECK(!u32_window(a)->paint_first_show && hm6_pixel(85,45)==blue);
   DWORD front=blue;
   if (app) {
@@ -114,12 +125,15 @@ static void hp_trees(const char *mode) {
      * USER's RAM shadow. A bounding FRAME would overwrite the gap. */
     w32_user_display_presented(l.token,l.generation);
     memset(gm_scanout,0x77,(size_t)l.pitch*480);
-    front=0x7777;
+    front=bpp==16 ? 0x7777 : 0x777777;
   }
   CHECK(InvalidateRect(a,0,0));
   PAINTSTRUCT pa,pb;
   HDC da=BeginPaint(a,&pa);CHECK(da);
-  gm_fill(da,(RECT){0,0,200,120},0xff0000);u32_flush_now();
+  /* At 32 bpp A never touches the gap. Finishing its paint must not
+   * replace the renderer frame there with A's old blue backing. */
+  RECT ink={0,0,bpp==32 ? 64 : 200,120};
+  gm_fill(da,ink,0xff0000);u32_flush_now();
   ui_kernel_switch(1);
   HWND b=gm_window(WS_POPUP,80,40,96,64,0,0);
   CHECK(u32_window(a)->tid!=u32_window(b)->tid);
@@ -132,10 +146,21 @@ static void hp_trees(const char *mode) {
   for (UINT ms=0;ms<=1000;ms+=100) {
     hm9_clock=start+ms;
     ui_kernel_switch(0);
-    if (ms) gm_fill(da,(RECT){0,0,200,120},ms%200 ? 0xff00ff : 0xff0000);
+    if (saturated && ms==200) {
+      u32_flush_hold++;
+      for (UINT i=0;i<8;i++) {
+        HDC dc=GetDC(row[i]);CHECK(dc);
+        gm_fill(dc,(RECT){0,0,16,16},0xffff00);
+        CHECK(ReleaseDC(row[i],dc));
+      }
+      u32_flush_hold--;
+    }
+    if (ms) gm_fill(da,ink,ms%200 ? 0xff00ff : 0xff0000);
     u32_flush_now();
     CHECK(!u32_paint_tree_ready(u32_window(a),hm9_clock));
     CHECK(hm6_pixel(5,5)==front && hm6_pixel(105,45)==front);
+    if (saturated) for (UINT i=0;i<8;i++)
+      CHECK(hm6_pixel(45+64*i,185)==(ms<200 ? front : hl_pack(bpp,0xffff00)));
     if (ms<200) {
       CHECK(u32_paint_hold_due()==200-ms);
       CHECK(hm6_pixel(85,45)==front && hm6_pixel(117,45)==front);
@@ -145,10 +170,13 @@ static void hp_trees(const char *mode) {
     }
   }
   CHECK(EndPaint(a,&pa));u32_flush_now();
-  CHECK(hm6_pixel(105,45)==hl_pack(16,0xff0000) && hm6_pixel(85,45)==green);
+  CHECK(hm6_pixel(5,5)==hl_pack(bpp,0xff0000) && hm6_pixel(85,45)==green);
+  CHECK(hm6_pixel(105,45)==(bpp==32 ? front : hl_pack(bpp,0xff0000)));
+  if (saturated) CHECK(hm6_pixel(85,160)==front);
   ui_kernel_switch(1);
   CHECK(EndPaint(b,&pb) && DestroyWindow(b));
   ui_kernel_switch(0);
+  if (saturated) for (UINT i=0;i<8;i++) CHECK(DestroyWindow(row[i]));
   w32_user_display_release(U32_PTR(a));CHECK(DestroyWindow(a));
   if (native) {resident_model_enabled=0;resident_model_reset();}
   printf("PASS two trees %s interval=100ms scanout=200ms gap preserved\n",mode);
@@ -208,7 +236,8 @@ static void test_hlpaint3(void) {
   const char *scenario=getenv("CIUKI_PAINT_CASE");
   if (scenario) {
     if (!strcmp(scenario,"shows")) hp_shows();
-    else if (!strncmp(scenario,"trees-",6)) hp_trees(scenario);
+    else if (!strncmp(scenario,"trees-",6) || !strncmp(scenario,"overflow16-",11) ||
+             !strncmp(scenario,"overflow32-",11)) hp_trees(scenario);
     else hp_busy(scenario);
     u32_backend.ticks=ticks;host_gdi_thread_id=0;
     return;

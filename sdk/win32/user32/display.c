@@ -826,7 +826,7 @@ static struct {
   DWORD back_bytes;
   BOOL full, busy, damaged, retry, halted, reported;
   UINT n, failures;
-  RECT dirty[GDI_RECTS];
+  RECT dirty[U32_RECTS]; /* fits the selective presenter's pending region */
   DWORD resident_id;
   DWORD resident_serial;
   BOOL resident_refused;
@@ -1772,7 +1772,8 @@ static void primary_update(void) {
     }
   primary_none_memo = primary_generation;
 }
-/* Screen damage R of the lease. Merge only while the union stays inside
+static BOOL app_frames(void);
+/* Screen damage R of the lease. Normally merge only while the union stays inside
  * INSIDE (a union across windows could cover pixels no GDI window owns: the
  * program's own frame) and, fx-hlfix, only while it does not mostly cover
  * pixels nobody drew: an animation in one corner and a button in the other
@@ -1783,7 +1784,7 @@ static void gdi_dirty(RECT r, RECT inside) {
   gdi.damaged = 1;
   UINT best = GDI_RECTS;
   uint64_t growth = 0;
-  for (UINT i = 0; i < gdi.n; i++) {
+  for (UINT i = 0; i < gdi.n && i < GDI_RECTS; i++) {
     RECT both, cut;
     UnionRect(&both, &gdi.dirty[i], &r);
     if (!IntersectRect(&cut, &both, &inside) || !EqualRect(&cut, &both))
@@ -1802,8 +1803,15 @@ static void gdi_dirty(RECT r, RECT inside) {
     gdi.dirty[gdi.n++] = r;
   else if (best < GDI_RECTS)
     UnionRect(&gdi.dirty[best], &gdi.dirty[best], &r);
+  /* FULL would wait for every tree and discard the next overlay on an
+   * application frame. Keep a bound for excess damage like Wine 10.0's
+   * add_bounds_rect. Over a renderer frame keep the pieces separate as
+   * long as the pending region permits: holes belong to the renderer
+   * even when a lower GDI window has an older picture there. */
+  else if (gdi.n < U32_RECTS && (gdi.n == GDI_RECTS || app_frames()))
+    gdi.dirty[gdi.n++] = r;
   else
-    gdi.full = 1; /* too many separate updates: recompose the whole screen */
+    UnionRect(&gdi.dirty[gdi.n-1], &gdi.dirty[gdi.n-1], &r);
 }
 /* fx-hltrain: a top-level window is on the leased screen only where its
  * program has drawn.
@@ -2707,6 +2715,13 @@ void u32_display_gdi_present(void) {
     gdi.n = 1;
   }
   while (gdi.n) {
+    /* A cross-window bound can contain pixels owned by the renderer.
+     * Use clipped transfers even if all trees are ready. A paced submit
+     * below can also let a new batch fill the queue. */
+    if (app && gdi.n > GDI_RECTS) {
+      gdi_present_ready(app);
+      return;
+    }
     /* Taken off the list before the call: another GUI thread of this
      * process may record new damage while USER is suspended. */
     RECT d = gdi.dirty[0], r;
@@ -2732,12 +2747,7 @@ void u32_display_gdi_present(void) {
       break; /* regranted during the call: the new generation starts over */
     if (e) {
       BOOL keep = e != 13 && e != 1 && !(e == 22 && app);
-      if (keep) {
-        if (gdi.n < GDI_RECTS)
-          gdi.dirty[gdi.n++] = d;
-        else
-          UnionRect(&gdi.dirty[0], &gdi.dirty[0], &d);
-      }
+      if (keep) gdi_dirty(d,app ? d : screen);
       gdi_refused(e, 1, app);
       return;
     }

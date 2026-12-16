@@ -130,6 +130,50 @@ Median thread CPU time per batch fell from 568.101 to 547.801 µs with
 the same host scan probe. B's first eligible call at 50 ms was recorded
 once and A retained all 82 of its calls.
 
+## Round 6 review decision
+
+At 4f7bccbc4, a ninth disjoint update sets `gdi.full` without leaving
+any coordinates for `gdi_present_ready`. The first eight rectangles can
+drain while a different tree keeps the full composition waiting.
+Keep a conservative bound for excess damage in the queue the selective
+presenter already consumes. Treat that bound as an area to inspect.
+Only visible, drawn pieces of ready trees may supply pixels, and an
+application frame or incomplete RAM shadow needs exact transfers.
+
+* Wine 10.0 [add_clipped_bounds](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dibdrv/dc.c#L305-L323)
+  accumulates [rectangle bounds](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/ntgdi_private.h#L601-L608)
+  [per surface](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dibdrv/dc.c#L827-L834).
+  [window_surface_flush](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L608-L641)
+  clips to the surface and clears the bounds on successful flush.
+  The [X11 driver](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/winex11.drv/bitblt.c#L1791-L1835)
+  sends the dirty rectangle via shared memory or XPutImage. Wine uses
+  a bound from the start. The eight slots are a CiukiOS optimization.
+* [X11 DAMAGE](https://www.x.org/releases/current/doc/damageproto/damageproto.txt)
+  permits conservative coverage and defines DamageReportBoundingBox.
+  Microsoft describes [coalescing on update storage exhaustion](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api)
+  for modern desktop duplication. Windows 98 Resource Kit chapter 28
+  (`wrkc28_8.htm`, lines 73–85) describes direct DIB engine output.
+  The modern example illustrates the coverage rule only.
+
+Keep the eight-entry merge search. A GDI frame needs one additional
+box for all excess rectangles. A renderer frame may contain pixels
+missing from USER's shadow, so preserve individual overflow rectangles
+up to the existing 64-piece pending-region capacity, then grow the last
+bound. Submit renderer overflow through the clipped path even if the
+other tree finishes before the transfer. Requeue a refused rectangle
+through the same merge rules. This adds 896 bytes of static storage.
+
+The host test batches eight disjoint window paints at the ninth window's
+first-show deadline. The ninth paints two 16×16 patches over a tree on a
+different GUI thread that keeps writing every 100 ms. Check the actual
+screen at 0, 100, 200 and every 100 ms through 1,000 ms on RAM, resident,
+primary-only and application frames at both lease depths. The 16-bpp
+background paints through the gap on completion. The 32-bpp background
+paints elsewhere, so the gap must still show the original frame.
+All eight saturated cases rejected 4f7bccbc4 at the ninth window's
+scanout assertion. With the fix all eight displayed both patches at
+200 ms, preserved the gap and showed the background update on completion.
+
 ## Host evidence
 
 Run `nice -n 19 python3 -B -m unittest -v tests.host.win32.test_hlpaint3`.
