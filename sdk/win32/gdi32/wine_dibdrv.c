@@ -389,7 +389,142 @@ int wine_dib_convert(const struct wine_dib *dst, int dx, int dy,
   if (width <= 0 || height <= 0)
     return 1;
   struct wine_rect r = {dx, dy, dx + width, dy + height};
+  if (wine_dib_copy(dst, &r, dx, dy, width, height, src, src_rect->left, src_rect->top, width, height))
+    return 1;
   return wine_dib_rop(dst, &r, &r, 1, src, src_rect->left, src_rect->top, NULL, 0, 0, 0xcc) == 1;
+}
+
+/* Source reads in convert_to_16/24 are BYTE accesses for indexed and
+ * BGR24 DIBs. A file's 14-byte BITMAPFILEHEADER can leave the first
+ * scanline unaligned even though the pitch is a multiple of four. Keep
+ * the stricter admission rule for all word/dword reads and general ROPs. */
+static BOOL copy_source(const struct wine_dib *w) {
+  if (!w->bits || w->width <= 0 || w->height <= 0 || w->pitch <= 0 ||
+      (w->pitch & 3) || w->height > INT32_MAX / w->pitch)
+    return FALSE;
+  switch (w->bpp) {
+  case 1: case 4: case 8:
+    return w->colors && w->color_count == (1u << w->bpp);
+  case 16:
+    return wine_dib_supported(w) && w->masks[2] == 31 &&
+        ((w->masks[0] == 0xf800 && w->masks[1] == 0x7e0) ||
+         (w->masks[0] == 0x7c00 && w->masks[1] == 0x3e0));
+  case 32:
+    if (!wine_dib_supported(w)) return FALSE;
+    /* fall through */
+  case 24:
+    return w->masks[0] == 0xff0000 && w->masks[1] == 0xff00 && w->masks[2] == 0xff;
+  default:
+    return FALSE;
+  }
+}
+
+/* Wine 10.0 dibdrv/bitblt.c:1261-1290. GDI validated positive extents
+ * and clipped the destination. Keep the existing left-edge sampling:
+ * Wine's stretch_row advances on err > 0, so bias exact ties by one. */
+static void stretch_copy(dib_info *dst, const RECT *r, const dib_info *src, POINT start,
+                         int dx, int dy, int dw, int dh, int sw, int sh) {
+  struct stretch_params params = {
+      .err_start = 2 * (((r->left - dx) * sw) % dw + sw - dw) + 1,
+      .err_add_1 = 2 * (sw - dw), .err_add_2 = 2 * sw,
+      .length = r->right - r->left, .dst_inc = 1, .src_inc = 1};
+  int err = (r->top - dy) * sh % dh;
+  BOOL need_row = TRUE;
+  for (int y = r->top; y < r->bottom; y++) {
+    if (need_row) {
+      POINT dest = {r->left, y};
+      dst->funcs->stretch_row(dst, &dest, src, &start, &params, STRETCH_DELETESCANS, FALSE);
+    } else {
+      RECT row = {r->left, y, r->right, y + 1};
+      POINT last = {r->left, y - 1};
+      dst->funcs->copy_rect(dst, &row, dst, &last, R2_COPYPEN, 0);
+    }
+    err += sh;
+    need_row = err >= dh;
+    if (need_row) {
+      err -= dh;
+      start.y++;
+    }
+  }
+}
+
+/* Give the compiler the constant field positions for the usual device
+ * format. The upstream conversion loop otherwise shifts all three BGR
+ * components by runtime amounts for every pixel, even on a 565 screen. */
+static __attribute__((flatten)) void convert_bgr565(dib_info dst, dib_info src, const RECT *r) {
+  dst.red_shift = 11;
+  dst.green_shift = 5;
+  dst.blue_shift = 0;
+  dst.red_len = dst.blue_len = 5;
+  dst.green_len = 6;
+  src.bit_count = 24;
+  convert_to_16(&dst, &src, r, FALSE);
+}
+
+static void convert_copy(dib_info *dst, const dib_info *src, const RECT *r) {
+  if (dst->bit_count == 16 && dst->red_mask == 0xf800 && src->bit_count == 24)
+    convert_bgr565(*dst, *src, r);
+  else
+    dst->funcs->convert_to(dst, src, r, FALSE);
+}
+
+int wine_dib_copy(const struct wine_dib *dst, const struct wine_rect *clip,
+                  int dx, int dy, int dw, int dh, const struct wine_dib *src,
+                  int sx, int sy, int sw, int sh) {
+  /* No Wine primitive writes just the RGB portion of an XRGB pixel.
+   * Keep the existing masked rows for these and the palette encoder for
+   * unequal tables. Avoid allocating any spare-bit save/restore image. */
+  if (!wine_dib_supported(dst) || dst->bpp < 8 || glue_keep_mask(dst) ||
+      !copy_source(dst) || !copy_source(src) ||
+      sw <= 0 || sh <= 0 || sw > dw || sh > dh || dw > 32767 || dh > 32767 ||
+      sx < 0 || sy < 0 || (int64_t)sx + sw > src->width || (int64_t)sy + sh > src->height ||
+      clip->left < 0 || clip->top < 0 || clip->right > dst->width || clip->bottom > dst->height ||
+      clip->left < dx || clip->top < dy || (int64_t)clip->right > (int64_t)dx + dw ||
+      (int64_t)clip->bottom > (int64_t)dy + dh)
+    return 0;
+  uintptr_t s0 = (uintptr_t)src->bits, d0 = (uintptr_t)dst->bits;
+  if (s0 < d0 ? d0 - s0 < (size_t)src->pitch * src->height
+              : s0 - d0 < (size_t)dst->pitch * dst->height)
+    return 0;
+  RECT r = {clip->left, clip->top, clip->right, clip->bottom};
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return 1;
+  struct glue_dib d, s;
+  glue_init(&d, dst);
+  glue_init(&s, src);
+  BOOL stretch = sw != dw || sh != dh;
+  POINT start = {sx + (r.left - dx) * sw / dw, sy + (r.top - dy) * sh / dh};
+  const dib_info *source = &s.dib;
+  dib_info converted;
+  if (!glue_matching(&d.dib, source)) {
+    if (dst->bpp == 8) return 0;
+    RECT from = {start.x, start.y, sx + (r.right - 1 - dx) * sw / dw + 1,
+                 sy + (r.bottom - 1 - dy) * sh / dh + 1};
+    /* convert_to writes from (0,0) and clears DWORD padding. A packed
+     * view is safe only when no padding can spill into a neighbour. */
+    if (!stretch && get_dib_stride(w, dst->bpp) == w * (dst->bpp / 8)) {
+      dib_info view = d.dib;
+      view.bits.ptr = glue_row(dst, r.top) + (size_t)r.left * (dst->bpp / 8);
+      view.width = w;
+      view.height = h;
+      view.rect = (RECT){0, 0, w, h};
+      convert_copy(&view, source, &from);
+      return 1;
+    }
+    /* Allocate only the sampled source bounds, before the first store.
+     * Allocation failure leaves the clipped scalar fallback untouched. */
+    if (create_tmp_dib(&d.dib, from.right - start.x, from.bottom - start.y, &converted))
+      return 0;
+    convert_copy(&converted, source, &from);
+    source = &converted;
+    start = (POINT){0, 0};
+  }
+  if (stretch)
+    stretch_copy(&d.dib, &r, source, start, dx, dy, dw, dh, sw, sh);
+  else
+    d.dib.funcs->copy_rect(&d.dib, &r, source, &start, R2_COPYPEN, 0);
+  if (source == &converted) free_dib_info(&converted);
+  return 1;
 }
 int wine_dib_mono(const struct wine_dib *dst, const struct wine_dib *src, uint32_t key) {
   /* Wine compares whole source pixels; gdi32 has always ignored the bits a
@@ -446,7 +581,14 @@ int wine_dib_solid(const struct wine_dib *dst, const struct wine_rect *rects, un
     r[i] = (RECT){rects[i].left, rects[i].top, rects[i].right, rects[i].bottom};
   /* D = (D & AND) ^ XOR keeps the unused bits without a copy. */
   DWORD keep = glue_keep_mask(dst);
-  d.dib.funcs->solid_rects(&d.dib, (int)count, r, keep, pixel & ~keep);
+  /* One repeated store for a contiguous span of complete device rows.
+   * A partial row, row padding or a spare bit keeps Wine's row walk. */
+  if (count == 1 && !keep && dst->bpp == 16 && !r[0].left &&
+      r[0].right == dst->width && dst->pitch == dst->width * 2) {
+    WORD *first = (WORD *)glue_row(dst, dst->top_down ? r[0].top : r[0].bottom - 1);
+    memset_16(first, (WORD)pixel, (r[0].bottom - r[0].top) * dst->width);
+  } else
+    d.dib.funcs->solid_rects(&d.dib, (int)count, r, keep, pixel & ~keep);
   return 1;
 }
 int wine_dib_blend_written(const struct wine_dib *dst, const struct wine_rect *dst_rect,

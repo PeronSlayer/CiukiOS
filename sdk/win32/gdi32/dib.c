@@ -605,6 +605,19 @@ void gdi_dib_copy_rect(void *opaque, const RECT *r) {
           (unsigned)(right-left)*bytes);
     return;
   }
+  if (gdi_wine_engine) {
+    struct wine_dib to = wine_of(d), from = wine_of(c->s);
+    struct wine_rect clip = {left, top, right, bottom};
+    /* Some indexed stretches re-encode duplicate palette entries. Only
+     * an identity translation may hand raw indices to stretch_row_8. */
+    unsigned i = 0;
+    if (to.bpp == 8 && from.bpp == 8)
+      while (i < 256 && c->table[i] == i) i++;
+    if ((to.bpp != 8 || i == 256) &&
+        wine_dib_copy(&to, &clip, c->dx, c->dy, c->dw, c->dh,
+                      &from, c->sx, c->sy, c->sw, c->sh))
+      return;
+  }
   unsigned sl = source_layout(c), dl = destination_layout(d);
   switch (sl * 8 + dl) {
     COPY_INDEX_CASE(D_X8888)

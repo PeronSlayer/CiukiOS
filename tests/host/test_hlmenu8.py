@@ -158,11 +158,13 @@ class Hlmenu8Tests(unittest.TestCase):
             production.write_text(fixed)
 
     def test_round2_spare_masks(self):
-        from tests.host.test_hlmenu5 import old_sources, no_core
+        from tests.host.test_hlmenu5 import old_gdi_sources, no_core
         gdi=self.gdi()
         sources=[s for s in gdi.sources if s.name!='engine_test.c']+[
             ROOT/'tests/host/win32/gdi32/monomask_test.c']
-        old=old_sources(('sdk/win32/gdi32/wine_dibdrv.c',),'ff674d6de')
+        # dib.c and the Wine glue share private entry points. Keep the
+        # historical mask implementation with its matching callers.
+        old=old_gdi_sources('ff674d6de')
         for revision in ('ff674d6de','fixed'):
             binary=OUT/('spare-masks-'+revision)
             units=[old.get(s,s) if revision!='fixed' else s for s in sources]

@@ -17,6 +17,7 @@ DWORD W32API GetLastError(void){return last_error;}
 void W32API SetLastError(DWORD e){last_error=e;}
 void u32_lock(void){locked++;}
 void u32_unlock(int *unused){(void)unused;assert(locked);locked--;}
+void u32_debug_line(const char *line){assert(line);}
 NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *p){assert(p);return 0;}
 NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *p){assert(p);return 0;}
 uint16_t W32API GetUserDefaultUILanguage(void){return language;}
@@ -35,7 +36,8 @@ void *w32_delay_import(struct w32_loader *l,const char *module,const char *symbo
 {(void)l;(void)module;(void)symbol;assert(0);return 0;}
 DWORD W32API GetCurrentThreadId(void){return 1;}
 DWORD W32API GetCurrentProcessId(void){return 1;}
-DWORD W32API GetTickCount(void){assert(0);return 0;}
+/* u32_resource times each PE resource lookup for its diagnostic. */
+DWORD W32API GetTickCount(void){static DWORD tick;return ++tick;}
 DWORD w32r_gate(DWORD op,DWORD a,DWORD b,DWORD c)
 {(void)op;(void)a;(void)b;(void)c;assert(0);return 0;}
 int32_t w32_ciuki_call(void *a,uint32_t n){(void)a;(void)n;assert(0);return 0;}

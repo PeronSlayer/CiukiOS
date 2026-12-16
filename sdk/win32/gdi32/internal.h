@@ -4,6 +4,7 @@
 #include <w32/gdi32.h>
 #include <w32/services.h>
 #include <w32/teb_thread.h>
+#include "wine_dib.h"
 #define GDI_LIMIT 32767
 #define GDI_MAX_RECTS 32768u
 enum {
@@ -185,6 +186,7 @@ void gdi_output_emit(const struct gdi_output_batch *);
  * calls; the production host tests opt in with W32_LOCK_INLINE. */
 extern volatile DWORD gdi_lock_owner;
 extern unsigned gdi_lock_depth;
+void gdi_paint_begin(unsigned);
 #if !defined(W32_HOST_MODEL) || defined(W32_LOCK_INLINE)
 static inline __attribute__((always_inline)) DWORD gdi_self(void) {
 #ifdef W32_HOST_MODEL
@@ -214,12 +216,13 @@ static inline __attribute__((always_inline)) void gdi_leave(int *unused) {
   }
   gdi_unlock(unused);
 }
-#define GDI_GUARD                                                              \
-  int gdi_guard __attribute__((cleanup(gdi_leave))) = (gdi_enter(), 0)
+#define GDI_GUARD_OP(kind)                                                     \
+  int gdi_guard __attribute__((cleanup(gdi_leave))) = (gdi_enter(), gdi_lock_depth==1 ? gdi_paint_begin(kind) : (void)0, 0)
 #else
-#define GDI_GUARD                                                              \
+#define GDI_GUARD_OP(kind)                                                     \
   int gdi_guard __attribute__((cleanup(gdi_unlock))) = (gdi_lock(), 0)
 #endif
+#define GDI_GUARD GDI_GUARD_OP(0)
 int gdi_lock_held(void); /* fx-hltrain */
 void gdi_outside_lock(void (*lookup)(void)); /* fx-hltrain round 2: loader lookups never under GDI's lock */
 struct object *gdi_object(HGDIOBJ, unsigned);
@@ -339,6 +342,11 @@ void gdi_dib_copy_rect(void *, const RECT *);
  * fills and DIB transfers to the Wine 10.0 DIB engine (wine_dibdrv.c);
  * host tests clear it to compare with the per-pixel engine. */
 extern int gdi_wine_engine;
+static inline struct wine_dib wine_of(const struct w32_dib *d) {
+  return (struct wine_dib){d->bits, (int)d->width, (int)d->height, (int)d->pitch,
+                           (int)d->top_down, (int)d->bpp, {d->masks[0], d->masks[1], d->masks[2]},
+                           d->colors, d->color_count};
+}
 int gdi_wine_alpha(struct dc *, RECT, const struct w32_dib *, int, int, DWORD);
 /* Private source coverage: set bits mark pixels written by RLE runs. */
 BOOL gdi_dib_blt_covered(struct w32_dib *, int, int, int, int,

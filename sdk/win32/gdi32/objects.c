@@ -1,6 +1,7 @@
 /* Generational process-local objects, recursive serialization and DC state.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "paint.h"
 #include "../../../apps/desktop/appearance.h"
 #if defined(_WIN32) && !defined(W32_HOST_MODEL)
 #define G23_IMPORT __declspec(dllimport)
@@ -398,12 +399,15 @@ void gdi_outside_lock(void (*lookup)(void)) {
     return;
   }
   unsigned depth = gdi_lock_depth;
+  struct ciuki_w32_paint_call interrupted=gdi_paint;
+  gdi_paint.sequence=0;
   gdi_lock_depth = 0;
   if (gdi_output_pending) release_gdi_output();
   else release_gdi();
   lookup();
   gdi_lock();
   gdi_lock_depth = depth;
+  gdi_paint=interrupted;
 }
 static HGDIOBJ stock_handle(unsigned i) { return (1u << 12) | (i + 1); }
 /* fx-uiperf: the DC_BRUSH stock handle without GetStockObject's lock and
@@ -613,13 +617,14 @@ BOOL W32API w32_gdi_bind_surface(HDC h, const struct w32_dib *s) {
  * Both happen under the GDI lock, so a drawing thread's blit lands wholly
  * before the move (and is converted) or wholly after it (on TO). */
 BOOL W32API w32_gdi_move_surface(const struct w32_dib *from, const struct w32_dib *to) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_SURFACE);
   init();
   struct w32_dib a, b;
   if (!surface_layout(&a, from) || !surface_layout(&b, to) || a.width != b.width ||
       a.height != b.height || a.bits == b.bits)
     return 0;
   struct gdi_dib_copy copy;
+  gdi_paint_surface(&a,&b,(RECT){0,0,(LONG)b.width,(LONG)b.height});
   if (!gdi_resident_read(&a)) return 0;
   if (!gdi_dib_copy_prepare(&copy, &b, 0, 0, (int)b.width, (int)b.height, &a, 0, 0,
                             (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
@@ -645,7 +650,7 @@ BOOL W32API w32_gdi_surface_transaction(BOOL (*action)(void *), void *opaque) {
  * dibdrv primitives.c copy_rect_16/copy_rect_32: memmove per row). */
 BOOL W32API w32_gdi_copy_surface(const struct w32_dib *from, const struct w32_dib *to,
                                  const RECT *area) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_SURFACE);
   init();
   struct w32_dib a, b;
   if (!area || !surface_layout(&a, from) || !surface_layout(&b, to) || a.width != b.width ||
@@ -657,10 +662,17 @@ BOOL W32API w32_gdi_copy_surface(const struct w32_dib *from, const struct w32_di
   if (r.left >= r.right || r.top >= r.bottom)
     return 1;
   struct gdi_dib_copy copy;
-  if (!gdi_resident_read(&a) || !gdi_resident_read(&b)) return 0;
+  gdi_paint_surface(&a,&b,r);
+  if (!gdi_resident_read(&a)) return 0;
   if (!gdi_dib_copy_prepare(&copy, &b, 0, 0, (int)b.width, (int)b.height, &a, 0, 0,
                             (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
     return 0;
+  /* A complete opaque copy supersedes stale RAM. Only discard it
+   * after the converter accepted the layout and the source is current. */
+  DWORD mask=b.masks[0]|b.masks[1]|b.masks[2];
+  BOOL full=!r.left && !r.top && (DWORD)r.right==b.width && (DWORD)r.bottom==b.height &&
+      (b.bpp==8 || (b.bpp==16 && mask==0xffff) || (b.bpp==24 && mask==0xffffff));
+  if (!(full ? gdi_resident_overwrite(&b) : gdi_resident_read(&b))) return 0;
   gdi_dib_copy_rect(&copy, &r);
   return gdi_resident_written(&b,&r);
 }
@@ -865,13 +877,14 @@ __declspec(dllimport) BOOL W32API UnmapViewOfFile(const void *);
 extern BOOL W32API UnmapViewOfFile(const void *);
 #endif
 BOOL W32API DeleteObject(HGDIOBJ h) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_DELETE);
   struct object *o = gdi_object(h, 0);
   if (!o || o->refs || o->type == GDI_DC || o->type == GDI_MEMDC)
     return 0;
   if (o->stock)
     return 1;
   if (o->type == GDI_BITMAP) {
+    gdi_paint_bitmap(&o->u.bitmap,0,1);
     if (o->u.bitmap.section)
       UnmapViewOfFile(o->u.bitmap.allocation);
     else if (o->u.bitmap.dib_section)
@@ -915,7 +928,7 @@ void gdi_palette_targets(void) {
     if (!o || (o->type != GDI_DC && o->type != GDI_MEMDC))
       continue;
     struct dc *d = &o->u.dc;
-    struct w32_dib *s = gdi_target(d);
+    struct w32_dib *s = gdi_target_raw(d);
     if (!s || s->bpp != 8)
       continue;
     struct object *bitmap = d->memory ? gdi_object(d->s.bitmap, GDI_BITMAP) : 0;
@@ -1205,13 +1218,13 @@ RECT gdi_dc_bounds(struct dc *d) {
     (void)display_format(shown, 0);
     return (RECT){0, 0, (LONG)shown[0], (LONG)shown[1]};
   }
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   return s ? (RECT){0, 0, (LONG)s->width, (LONG)s->height} : (RECT){0};
 }
 int W32API GetDeviceCaps(HDC h, int cap) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s)
     return 0;
   if (d->printer)
@@ -1339,7 +1352,7 @@ DWORD W32API SetBoundsRect(HDC h, const RECT *r, DWORD flags) {
 DWORD W32API GetBoundsRect(HDC h, RECT *r, DWORD flags) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!d)
     return 0;
   DWORD result = 0;
@@ -1404,7 +1417,7 @@ void gdi_damage(struct dc *d, RECT r) {
     gdi_clip_rects(d, r, d->damage, d->opaque);
 }
 void gdi_repaint(struct dc *d, RECT r) {
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s || !d->damage)
     return;
   if (r.left < 0)

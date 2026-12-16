@@ -1,5 +1,6 @@
 /* Sierra-era public GDI helpers. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "paint.h"
 #include "../../../apps/libdeskui/dibparse.h"
 #include <w32/printing.h>
 #include <ciuki/abi.h>
@@ -58,6 +59,11 @@ void gdi_output_emit(const struct gdi_output_batch *batch) {
 }
 void W32API w32_gdi_diagnostic_hook(diagnostic_sink hook) {
   __atomic_store_n(&sink,hook,__ATOMIC_RELEASE);
+}
+/* A value-only query. No loader, USER lock, wait or logging here. */
+BOOL gdi_paint_enabled(void) {
+  diagnostic_sink hook=__atomic_load_n(&sink,__ATOMIC_ACQUIRE);
+  return hook && hook(0,"paint-active");
 }
 BOOL gdi_defer_diagnostic(const char *line,const char *phase) {
   if (gdi_lock_held()) {
@@ -166,7 +172,7 @@ BOOL W32API SetTextJustification(HDC h,int extra,int breaks) {
 }
 BOOL W32API UpdateColors(HDC h) {
   GDI_GUARD;struct dc *d=gdi_dc(h);if(!d) return 0;
-  RealizePalette(h);struct w32_dib *s=gdi_target(d);
+  RealizePalette(h);struct w32_dib *s=gdi_target_raw(d);
   if(s) gdi_repaint(d,(RECT){0,0,(LONG)s->width,(LONG)s->height});return 1;
 }
 static uint32_t float_integer(int64_t n) {
@@ -237,7 +243,7 @@ int W32API SetAbortProc(HDC h,int(W32API *proc)(HDC,int)) {
   d->abort_proc=proc;return 1;
 }
 BOOL W32API PlgBlt(HDC h,const POINT *p,HDC source,int sx,int sy,int w,int height,HBITMAP mask,int mx,int my) {
-  GDI_GUARD;struct dc *d=gdi_dc(h),*s=gdi_dc(source);
+  GDI_GUARD_OP(CIUKI_W32_GDI_MASK);struct dc *d=gdi_dc(h),*s=gdi_dc(source);
   GDI_WRITE(d);
   struct object *m=mask ? gdi_object(mask,GDI_BITMAP) : 0;
   if(!d || !s || !p || w<=0 || height<=0 || w>8192 || height>8192 ||
@@ -253,6 +259,7 @@ BOOL W32API PlgBlt(HDC h,const POINT *p,HDC source,int sx,int sy,int w,int heigh
     if(a.x<r.left) r.left=a.x;if(a.x>r.right) r.right=a.x;
     if(a.y<r.top) r.top=a.y;if(a.y>r.bottom) r.bottom=a.y;
   }
+  if (gdi_paint.sequence) gdi_paint_raster(d,r,s,0,w,height,SRCCOPY,0);
   struct w32_dib *dst=gdi_target(d),*src=gdi_target(s);
   if(!dst || !src) return 0;
   if(r.left<0) r.left=0;if(r.top<0) r.top=0;

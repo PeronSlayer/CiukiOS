@@ -4320,6 +4320,7 @@ static void vram_read_row(uint8_t *to, const volatile uint8_t *from, size_t byte
     from=(const volatile uint8_t *)(const void *)words;
     while (bytes--) *to++=*from++;
 }
+extern void w32_paint_transfer(uint64_t,bool,bool) __attribute__((weak));
 int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operation,
                            const struct fb_rect *r, int32_t x, int32_t y,
                            uint32_t colour, void *rows, uint32_t pitch)
@@ -4383,6 +4384,16 @@ int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operati
                         src+(size_t)row*device.pitch+(size_t)r->x*bytes,(size_t)r->width*bytes);
                 if (windowed && src) vmm_revoke_mmio(capture_window,capture_capacity);
             } else e=-EINVAL;
+        }
+        /* Account completed transfers before the trailing sync or user
+         * copy can fail. A SHOW flip moves no bytes. A blit-only SHOW
+         * copies offscreen rows to row zero without a CPU readback. */
+        if (!e && w32_paint_transfer) {
+            bool copy=operation==CIUKI_PRESENT2D_COPY ||
+                (operation==CIUKI_PRESENT2D_SHOW && !a->flip && r->y);
+            bool read=operation==CIUKI_PRESENT2D_READ;
+            if (copy || read || operation==CIUKI_PRESENT2D_FILL || operation==CIUKI_PRESENT2D_WRITE)
+                w32_paint_transfer((uint64_t)r->width*r->height*bytes,read,copy);
         }
         /* No replay after a possibly partial engine operation. */
         if (!e && !nonblocking) e=a->sync(a->ctx);

@@ -1,6 +1,7 @@
 /* DIB/DDB object and transfer facades. SPDX-License-Identifier:
  * LGPL-2.1-or-later */
 #include "internal.h"
+#include "paint.h"
 #include "wine_dib.h"
 #include "../../../apps/libdeskui/dibparse.h"
 /* D3DKMT's DC-from-memory operation has a useful Windows 98 equivalent:
@@ -142,7 +143,7 @@ extern void *W32API MapViewOfFile(void *, DWORD, DWORD, DWORD, DWORD);
 #endif
 HBITMAP W32API CreateDIBSection(HDC h, const BITMAPINFO *info, unsigned usage,
                                 void **out, void *section, DWORD offset) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_CREATE);
   /* ppvBits may be NULL: Windows (including Win98/ME for a 40-byte header)
    * and Wine 10.0 win32u/dib.c NtGdiCreateDIBSection ("if (bits) *bits")
    * create the section anyway; Wine COMCTL32 ImageList_CreateImage relies
@@ -181,13 +182,14 @@ HBITMAP W32API CreateDIBSection(HDC h, const BITMAPINFO *info, unsigned usage,
     DeleteObject(handle);
     return 0;
   }
+  gdi_paint_bitmap(b,0,0);
   if (out)
     *out = b->dib.bits;
   return handle;
 }
 HBITMAP W32API CreateBitmap(int width, int height, unsigned planes,
                             unsigned bpp, const void *bits) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_CREATE);
   if (width < 0 || height < 0 || width > 8192 || height > 8192 || planes != 1)
     return 0;
   if (!width || !height)
@@ -215,6 +217,14 @@ HBITMAP W32API CreateBitmap(int width, int height, unsigned planes,
   }
   if (bits)
     w32_copy(b->allocation, bits, b->alloc_size);
+  else {
+    /* Wine heap_allocate_large commits zero-backed VM without a memset.
+     * Materialize the private DDB before its first draw. Cover an unaligned
+     * heap block's final page too. Never touch a caller's section here. */
+    volatile uint8_t *storage=b->allocation;
+    for (DWORD i=0;i<b->alloc_size;i+=4096) storage[i]=0;
+    storage[b->alloc_size-1]=0;
+  }
   if (bpp <= 8) {
     DWORD system[256];
     gdi_system_palette(system);
@@ -226,6 +236,7 @@ HBITMAP W32API CreateBitmap(int width, int height, unsigned planes,
     b->dib.masks[1] = bpp == 16 ? 0x3e0 : 0xff00;
     b->dib.masks[2] = bpp == 16 ? 0x1f : 0xff;
   }
+  gdi_paint_bitmap(b,0,0);
   return h;
 }
 HBITMAP W32API CreateBitmapIndirect(const BITMAP *b) {
@@ -234,9 +245,11 @@ HBITMAP W32API CreateBitmapIndirect(const BITMAP *b) {
            : 0;
 }
 HBITMAP W32API CreateCompatibleBitmap(HDC h, int w, int height) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_CREATE);
   struct dc *d = gdi_dc(h);
-  struct w32_dib *s = gdi_target(d);
+  /* Only the format is inherited. A button-sized DDB must never pull
+   * the window's stale resident pixels into the CPU staging image. */
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s)
     return 0;
   struct w32_dib display;
@@ -251,13 +264,14 @@ HBITMAP W32API CreateCompatibleBitmap(HDC h, int w, int height) {
       b->u.bitmap.dib.masks[i] = s->masks[i];
     b->u.bitmap.dib.color_count = s->color_count;
     w32_copy(b->u.bitmap.dib.colors, s->colors, sizeof(s->colors));
+    gdi_paint_bitmap(&b->u.bitmap,0,0);
   }
   return bitmap;
 }
 HBITMAP W32API CreateDIBitmap(HDC h, const BITMAPINFOHEADER *header, DWORD init,
                               const void *bits, const BITMAPINFO *info,
                               unsigned usage) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_CREATE);
   if (!header) return 0;
   const uint8_t *raw=(const uint8_t *)header;
   DWORD size=dib_u32(raw);
@@ -283,18 +297,11 @@ BOOL W32API GdiFlush(void) { return 1; }
  * (wine_dibdrv.c); the per-pixel engine below stays for what it does not
  * take (see wine_blt). */
 int gdi_wine_engine = 1;
-static struct wine_dib wine_of(const struct w32_dib *d) {
-  return (struct wine_dib){d->bits, (int)d->width, (int)d->height, (int)d->pitch,
-                           (int)d->top_down, (int)d->bpp, {d->masks[0], d->masks[1], d->masks[2]},
-                           d->colors, d->color_count};
-}
 static int wine_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
                          const struct w32_dib *src, int get) {
   if (!gdi_wine_engine || !w32_dib_validate(dst) || !w32_dib_validate(src))
     return 0;
   struct wine_dib to = wine_of(dst), from = wine_of(src);
-  if (!wine_dib_supported(&to) || !wine_dib_supported(&from))
-    return 0;
   /* The rows scan_transfer maps one by one form one rectangle: the caller's
    * DIB numbers its scan lines from its own first row in memory. */
   int width = (int)(dst->width < src->width ? dst->width : src->width);
@@ -377,11 +384,12 @@ static int scan_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
  * its owner-drawn buttons by reading back the bitmap of its memory DC. */
 int W32API SetDIBits(HDC h, HBITMAP bitmap, unsigned start, unsigned lines,
                      const void *bits, const BITMAPINFO *info, unsigned usage) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_SET);
   struct object *o = gdi_object(bitmap, GDI_BITMAP);
   struct dib_input input;
   if (!o || !lines || !input_read(h,info,usage,bits,&input,1)) return 0;
   struct w32_dib *dst=&o->u.bitmap.dib, *src=&input.dib;
+  gdi_paint_bitmap(&o->u.bitmap,src,0);
   int result;
   if (input.allocation) {
     /* RLE is a whole-image transfer: start/nonzero lines are ignored. */
@@ -405,11 +413,12 @@ int W32API SetDIBits(HDC h, HBITMAP bitmap, unsigned start, unsigned lines,
 }
 int W32API GetDIBits(HDC h, HBITMAP bitmap, unsigned start, unsigned lines,
                      void *bits, BITMAPINFO *info, unsigned usage) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_GET);
   struct object *o = gdi_object(bitmap, GDI_BITMAP);
   if (!o || !info || usage > 1 || info->bmiHeader.biSize < 40)
     return 0;
   struct w32_dib *src = &o->u.bitmap.dib;
+  gdi_paint_bitmap(&o->u.bitmap,0,1);
   if (!info->bmiHeader.biBitCount) {
     info->bmiHeader = (BITMAPINFOHEADER){40,
                                          (LONG)src->width,
@@ -465,6 +474,7 @@ int W32API GetDIBits(HDC h, HBITMAP bitmap, unsigned start, unsigned lines,
   struct w32_dib dst;
   if (!gdi_info(h, info, usage, bits, &dst))
     return 0;
+  gdi_paint_bitmap(&o->u.bitmap,&dst,1);
   info->bmiHeader.biSizeImage = dst.size;
   if (!bits)
     return (int)src->height;
@@ -730,6 +740,9 @@ static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
     if (p[1].y < p[0].y) { LONG t = p[0].y; p[0].y = p[1].y; p[1].y = t; }
   }
   int dw = p[1].x - p[0].x, dh = p[1].y - p[0].y;
+  if (gdi_paint.sequence)
+    gdi_paint_raster(d,(RECT){p[0].x,p[0].y,p[1].x,p[1].y},0,src,sw,sh,rop,
+                     ((r^(r>>4))&15) ? d->s.brush : 0);
   /* USER's background erases use solid PATCOPY via PatBlt. Share the
    * clipped fill path, retaining the generic engine's extent validation,
    * formats, reflected transfers and all other raster operations. */
@@ -803,7 +816,7 @@ BOOL gdi_blt(struct dc *d, int x, int y, int w, int height,
 int W32API StretchDIBits(HDC h, int x, int y, int w, int height, int sx, int sy,
                          int sw, int sh, const void *bits,
                          const BITMAPINFO *info, unsigned usage, DWORD rop) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_DIB);
   struct dc *d = gdi_dc(h);
   struct dib_input input;
   if (!d || sy < -GDI_LIMIT || sy > GDI_LIMIT || sh < -GDI_LIMIT || sh > GDI_LIMIT ||
@@ -821,7 +834,7 @@ int W32API SetDIBitsToDevice(HDC h, int x, int y, DWORD w, DWORD height, int sx,
                              int sy, unsigned start, unsigned lines,
                              const void *bits, const BITMAPINFO *info,
                              unsigned usage) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_DIB);
   struct dc *d = gdi_dc(h);
   struct dib_input input;
   if (!d || !lines || w > GDI_LIMIT || height > GDI_LIMIT || !bits || x < -GDI_LIMIT ||
@@ -847,7 +860,7 @@ int W32API SetDIBitsToDevice(HDC h, int x, int y, DWORD w, DWORD height, int sx,
 }
 BOOL W32API StretchBlt(HDC dst, int x, int y, int w, int height, HDC source,
                        int sx, int sy, int sw, int sh, DWORD rop) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_STRETCH);
   struct dc *d = gdi_dc(dst), *s = gdi_dc(source);
   unsigned r = (rop >> 16) & 255;
   if (!d)
@@ -875,6 +888,7 @@ BOOL W32API StretchBlt(HDC dst, int x, int y, int w, int height, HDC source,
     p[0].x++; p[1].x++;
     if (s->s.layout & 8) { LONG temp=p[0].x; p[0].x=p[1].x; p[1].x=temp; }
   }
+  gdi_paint_source(s);
   struct w32_dib src = *gdi_target_raw(s);
   struct object *b = gdi_object(s->s.bitmap, GDI_BITMAP);
   if (s->memory && b && b->u.bitmap.mono) {
@@ -885,6 +899,9 @@ BOOL W32API StretchBlt(HDC dst, int x, int y, int w, int height, HDC source,
       d->memory ? gdi_object(d->s.bitmap, GDI_BITMAP) : 0;
   void *mono_bits = 0;
   if (destination && destination->u.bitmap.mono && src.bpp > 1) {
+    /* Conversion reads the original surface before blt_covered can
+     * synchronize it. A stale primary must never become an old mask. */
+    if (!gdi_resident_read(&src)) return 0;
     struct w32_dib mono = {.width = src.width,
                            .height = src.height,
                            .bpp = 1,
@@ -934,10 +951,11 @@ BOOL W32API StretchBlt(HDC dst, int x, int y, int w, int height, HDC source,
 }
 BOOL W32API BitBlt(HDC d, int x, int y, int w, int height, HDC s, int sx,
                    int sy, DWORD rop) {
+  GDI_GUARD_OP(CIUKI_W32_GDI_BLT);
   return StretchBlt(d, x, y, w, height, s, sx, sy, w, height, rop);
 }
 BOOL W32API PatBlt(HDC h, int x, int y, int w, int height, DWORD rop) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_FILL);
   struct dc *d = gdi_dc(h);
   unsigned r = (rop >> 16) & 255;
   if (!d || ((r ^ (r >> 2)) & 0x33))
@@ -952,7 +970,7 @@ BOOL W32API PatBlt(HDC h, int x, int y, int w, int height, DWORD rop) {
 }
 BOOL W32API TransparentBlt(HDC h, int x, int y, int w, int height, HDC source,
                            int sx, int sy, int sw, int sh, COLORREF color) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_KEY);
   struct dc *d = gdi_dc(h), *s = gdi_dc(source);
   if (!d || !s || w < 0 || height < 0 || sw < 0 || sh < 0 ||
       (int64_t)sx + sw < -GDI_LIMIT || (int64_t)sx + sw > GDI_LIMIT ||
@@ -961,6 +979,7 @@ BOOL W32API TransparentBlt(HDC h, int x, int y, int w, int height, HDC source,
   POINT p[2] = {{sx, sy}, {sx + sw, sy + sh}};
   if (!gdi_transform(s, p, 2, 0))
     return 0;
+  gdi_paint_source(s);
   return gdi_blt(d, x, y, w, height, gdi_target(s), p[0].x, p[0].y,
                  p[1].x - p[0].x, p[1].y - p[0].y, SRCCOPY,
                  gdi_color(GetNearestColor(source, color)));
@@ -979,7 +998,7 @@ static int mask_visible(void *opaque, int x, int y) {
 }
 BOOL W32API MaskBlt(HDC dst, int x, int y, int w, int height, HDC source,
                     int sx, int sy, HBITMAP mask, int mx, int my, DWORD rop) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_MASK);
   struct dc *d = gdi_dc(dst), *s = gdi_dc(source);
   struct object *m = gdi_object(mask, GDI_BITMAP);
   if (!d || !s || !m || m->u.bitmap.dib.bpp != 1 || w < 0 || height < 0 ||
@@ -989,6 +1008,8 @@ BOOL W32API MaskBlt(HDC dst, int x, int y, int w, int height, HDC source,
       my < -GDI_LIMIT || my > GDI_LIMIT || d->s.map != MM_TEXT ||
       s->s.map != MM_TEXT)
     return 0;
+  if (gdi_paint.sequence)
+    gdi_paint_raster(d,gdi_rect(d,(RECT){x,y,x+w,y+height}),s,0,w,height,rop,d->s.brush);
   struct w32_dib *source_dib=gdi_target(s);
   if (!source_dib) return 0;
   struct w32_dib src = *source_dib;

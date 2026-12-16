@@ -1,4 +1,4 @@
-/* Lease-scoped page summaries. No first-N cutoff, no per-primitive IPC.
+/* Lease-scoped page summaries. USER only sends page boundaries.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include <w32/controls.h>
@@ -6,6 +6,9 @@
 extern uint64_t u32_display_read_bytes(void) __attribute__((weak));
 extern BOOL u32_display_desktop_composing(void) __attribute__((weak));
 static uint64_t read_bytes(void) {return u32_display_read_bytes ? u32_display_read_bytes() : 0;}
+/* Read under GDI's lock without entering USER. The kernel selects
+ * matching owner threads from the overlapping page transactions. */
+volatile DWORD u32_paint_active;
 static void record(struct u32_window *w, DWORD action) {
   struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
   w->paint_metrics.action=action;
@@ -26,6 +29,7 @@ void u32_paint_page_begin(struct u32_window *w) {
     w->paint_exposed_at=u32_ticks();
     w->paint_read_start=read_bytes();
     w->paint_measuring=1;
+    __atomic_add_fetch(&u32_paint_active,1,__ATOMIC_RELEASE);
     if (!++w->paint_metric_epoch) w->paint_metric_epoch=1;
     record(w,CIUKI_W32_PAINT_BEGIN);
   }
@@ -52,6 +56,7 @@ void u32_paint_page_end(struct u32_window *w, BOOL published) {
   if (!w || !w->paint_measuring) return;
   if (!published) {
     record(w,CIUKI_W32_PAINT_CANCEL);
+    __atomic_sub_fetch(&u32_paint_active,1,__ATOMIC_RELEASE);
     w->paint_measuring=0;w->paint_metric_depth=0;return;
   }
   if (!w->paint_published_at) w->paint_published_at=u32_ticks() ? u32_ticks() : 1;
@@ -66,6 +71,7 @@ void u32_paint_page_end(struct u32_window *w, BOOL published) {
     if ((int32_t)held>0) w->paint_metrics.hold_ms+=held;
   }
   record(w,CIUKI_W32_PAINT_PUBLISH);
+  __atomic_sub_fetch(&u32_paint_active,1,__ATOMIC_RELEASE);
   w->paint_measuring=0;
 }
 DWORD u32_paint_page_message(HWND h, UINT m, DWORD ms, BOOL enter, DWORD epoch) {

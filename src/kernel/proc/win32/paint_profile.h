@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_PAINT_PROFILE_H
 #define CIUKI_PAINT_PROFILE_H
+#include <ciuki/task.h>
 #define W32_PAINT_SLOTS 16u
 #define W32_PAINT_WAITS 8u
 /* Private observation batch: one wake endpoint for all dependencies. */
@@ -15,6 +16,19 @@ struct w32_paint_wait_detail {
     uint32_t op,object,type,owner,value,count;
     uint64_t blocked,wall,max_wall;
 };
+#define W32_PAINT_SLOW_MS 50u
+#define W32_PAINT_TOP 8u
+struct w32_paint_sample {
+    struct ciuki_w32_paint_call call;
+    uint32_t wall_us,user_us,faults;
+    uint64_t read,written;
+};
+struct w32_paint_calls {
+    struct w32_paint_sample top[W32_PAINT_TOP];
+    struct {uint32_t count,faults;uint64_t us;} totals[CIUKI_W32_GDI_SURFACE+1];
+    uint32_t count,dropped,sequence,faults_start;
+    uint64_t start,ticks_start,user_start,read_start,written_start;
+};
 struct w32_paint_slot {
     uint32_t hwnd,tid;
     uint64_t start,blocked_start,word,ipc,vram_read;
@@ -24,6 +38,9 @@ struct w32_paint_slot {
     uint64_t wait_ms;
     struct w32_paint_wait_detail waits[W32_PAINT_WAITS];
     uint32_t wait_dropped;
+    uint64_t vram_written,device_copy,peer_read,peer_written;
+    struct task_fault_classes classes;
+    struct w32_paint_calls calls;
 };
 /* A presenter can finish several roots in one turn. Keep value copies
  * separate from live HWND slots so re-exposure cannot overwrite them. */

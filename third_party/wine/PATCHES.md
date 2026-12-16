@@ -592,6 +592,9 @@ Patch 0001, every change:
 
 - each file includes `dibdrv_ciukios.h` instead of `<assert.h>`,
   `"ntgdi_private.h"`, `"dibdrv.h"` and `"wine/*.h"`;
+- `primitives.c` enables the existing x86 `memset_16` and `memset_32`
+  assembly with Clang, whose Windows MSVC target omits `__GNUC__`.
+  Both inline assembly blocks declare their memory writes.
 - `primitives.c`: the eight `halftone_*` functions and their helpers (float
   bilinear filtering) are `#if 0`, their table entries point at
   `halftone_null`: gdi32 is built without the FPU (`-mno-80387`), and HALFTONE

@@ -162,6 +162,14 @@ class Hlmenu9Tests(unittest.TestCase):
                 kernel='src/kernel/proc/win32/diagnostics.c'
                 old=old_sources((kernel,)+tuple('sdk/win32/user32/'+s+'.c' for s in
                     ('paint','windows','unicode','runtime','display','paint_metrics','upper')),revision)
+                # Today's syscall dispatcher also knows the newer one-way
+                # marker. This historical producer must never invoke it.
+                with old[ROOT/kernel].open('a') as f:
+                    f.write("""
+void w32_paint_observe(struct proc_thread *t,const struct ciuki_w32_paint_call *q) {
+    (void)t;(void)q;abort();
+}
+""")
                 flags.append('-DW32_DIAGNOSTICS_SOURCE="'+str(old[ROOT/kernel])+'"')
             binary=build_fixture(OUT/revision,substitute=old,extra_flags=flags)
             for case,assertion in expected.items():

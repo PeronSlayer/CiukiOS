@@ -27,7 +27,7 @@ static const struct {
 /* Read-only qualification, current extent and generation. No context or GPU
  * allocation, and no dependency on loading opengl32 before a game enumerates. */
 static unsigned accelerated_formats(HDC h,struct dc *d) {
-  struct w32_dib *b=d ? gdi_target(d) : 0;
+  struct w32_dib *b=d ? gdi_target_raw(d) : 0;
   const struct gl_hw_driver *driver=w32_gdi_render3d(GL_HW_VERSION);
   if (!b || !driver || driver->version!=GL_HW_VERSION || driver->bytes!=sizeof(*driver) || !driver->query) return 0;
   unsigned mask=0;
@@ -222,7 +222,7 @@ BOOL W32API w32_gdi_gl_window_format(HDC h, int *slot) {
 BOOL W32API w32_gdi_gl_size(HDC h, DWORD *w, DWORD *height) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib *b = d ? gdi_target(d) : 0;
+  struct w32_dib *b = d ? gdi_target_raw(d) : 0;
   if (!b || !w || !height)
     return 0;
   *w = b->width;

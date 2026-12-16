@@ -18,7 +18,7 @@
 #include <ciuki/display_driver.h>
 #include <ciuki/dos_video_modes.h>
 #include <ciuki/pointer_track.h>   /* fx-hlcursor: the tracker's counters in the lease record */
-extern void w32_paint_vram(struct proc_thread *,uint64_t) __attribute__((weak));
+extern void w32_paint_store(struct proc_thread *,uint64_t,bool) __attribute__((weak));
 extern bool w32_service_desktop_client(struct process *, uint32_t);
 extern bool channel_connected(const struct process *, const struct process *);
 /* f7-14: a Win32 client holds a desktop service link; a native client holds
@@ -1383,9 +1383,10 @@ static bool resident_gamma_identity(const struct ciuki_present_gamma *g)
 }
 /* Preserve software gamma when the mode has no programmable gamma ramp.
  * Ordinary resident frames never take this read/convert/write path. */
-static int resident_gamma_show(struct process *p, const struct ciuki_w32_display_args *a,
+static int resident_gamma_show(struct proc_thread *t, const struct ciuki_w32_display_args *a,
                                const struct fb_device *f, const struct resident_surface *s, uint32_t epoch, uint32_t flags)
 {
+    struct process *p=t->process;
     int e=display_bands_reserve();
     cvp_format fmt=band_format(f);
     if (!e && cvp_surface_lut_init(&band_lut,&layout,palette,&gamma,&fmt)) e=-EINVAL;
@@ -1411,6 +1412,7 @@ static int resident_gamma_show(struct process *p, const struct ciuki_w32_display
         for (uint32_t i=0;!e && i<rows;i++)
             if (cvp_surface_convert(&band_lut,band_source+i*stride,1,0,f->width,band_native+i*stride,stride)) e=-EINVAL;
         if (!e) e=fbdev_present_native_rows(f->generation,0,y,f->width,rows,band_native,stride);
+        if (!e && w32_paint_store) w32_paint_store(t,(uint64_t)rows*stride,false);
         kmutex_unlock(&lease_lock);
     }
     return e;
@@ -1599,7 +1601,7 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
         else { e=ua_pin(op.memory,&op.pin,q.address,(uint32_t)bytes,q.operation==CIUKI_PRESENT2D_READ); op.pinned=!e; }
         if (!e) e=display_bands_reserve();
     }
-    if (!e && software_gamma) e=resident_gamma_show(t->process,a,&f,&dst,epoch,q.flags);
+    if (!e && software_gamma) e=resident_gamma_show(t,a,&f,&dst,epoch,q.flags);
     if (!e && q.operation>CIUKI_PRESENT2D_DESTROY && !software_gamma) {
         uint32_t step=io ? FBDEV_NATIVE_BAND_BYTES/row_bytes : q.height;
         if (!step) e=-EINVAL;
@@ -1616,10 +1618,6 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
                 (int32_t)(dst.row+(uint32_t)q.y),q.operation==CIUKI_PRESENT2D_SHOW ?
                     q.flags|(!dac.wait ? CIUKI_PRESENT2D_NOVSYNC:0) : q.colour,band_native,row_bytes) : -EOPNOTSUPP;
             kmutex_unlock(&lease_lock);
-            /* Charge successful VRAM reads before a possibly failing user
-             * copy. Partial multi-band requests still report bytes read. */
-            if (!e && q.operation==CIUKI_PRESENT2D_READ && w32_paint_vram)
-                w32_paint_vram(t,(uint64_t)rows*row_bytes);
             if (!e && q.operation==CIUKI_PRESENT2D_READ)
                 for (uint32_t i=0;!e && i<rows;i++) e=ua_write(op.memory,q.address+(y+i)*q.pitch,band_native+i*row_bytes,row_bytes);
         }
@@ -1938,7 +1936,11 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
             e=fbdev_present_native_spans(a->generation,plan.x0,y,plan.x1-plan.x0,rows,direct_span,&rows_at);
         } else if (!e) e=fbdev_present_native_rows(a->generation,plan.x0,y,plan.x1-plan.x0,rows,band_native,plan.stride);
         kmutex_unlock(&lease_lock);
-        if (!e) { plan.bands++; plan.bytes+=rows*(plan.x1-plan.x0)*plan.fmt.bytes; }
+        if (!e) {
+            uint32_t bytes=rows*(plan.x1-plan.x0)*plan.fmt.bytes;
+            if (w32_paint_store) w32_paint_store(t,bytes,false);
+            plan.bands++; plan.bytes+=bytes;
+        }
         y+=rows;
         kpreempt_point();
     }

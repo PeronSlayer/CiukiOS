@@ -1,6 +1,7 @@
 /* Coverage composition and Western Win32 text geometry. Font policy is f5-10C.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "paint.h"
 static const uint16_t cp1252[32] = {
     0x20ac, 0x81,   0x201a, 0x192,  0x201e, 0x2026, 0x2020, 0x2021,
     0x2c6,  0x2030, 0x160,  0x2039, 0x152,  0x8d,   0x17d,  0x8f,
@@ -352,6 +353,7 @@ int gdi_text(HDC h, int x, int y, unsigned flags, const RECT *rect,
   if (flags & ETO_CLIPPED)
     clip = &area;
   if (!count) {
+    if (gdi_paint.sequence) gdi_paint_raster(d,area,0,0,0,0,0,0);
     if (flags & ETO_OPAQUE)
       text_fill(d, area, d->s.bk, clip);
     return 1;
@@ -380,6 +382,9 @@ int gdi_text(HDC h, int x, int y, unsigned flags, const RECT *rect,
   if ((int64_t)x + width < -GDI_LIMIT || (int64_t)x + width > GDI_LIMIT ||
       baseline < -GDI_LIMIT || baseline > GDI_LIMIT)
     return 0;
+  if (gdi_paint.sequence)
+    gdi_paint_raster(d,gdi_rect(d,(RECT){x,baseline-ceil26(m.ascent),x+width,baseline+ceil26(m.descent)}),
+                     0,0,0,0,0,0);
   if (flags & ETO_OPAQUE)
     text_fill(d, area, d->s.bk, clip);
   if (d->s.bk_mode == OPAQUE && !(flags & ETO_OPAQUE))
@@ -422,12 +427,12 @@ int gdi_text(HDC h, int x, int y, unsigned flags, const RECT *rect,
 }
 BOOL W32API ExtTextOutA(HDC h, int x, int y, unsigned flags, const RECT *r,
                         const char *text, unsigned n, const int *dx) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_TEXT);
   return gdi_text(h, x, y, flags, r, text, n, dx, 0);
 }
 BOOL W32API ExtTextOutW(HDC h, int x, int y, unsigned flags, const RECT *r,
                         const WCHAR *text, unsigned n, const int *dx) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_TEXT);
   return gdi_text(h, x, y, flags, r, text, n, dx, 1);
 }
 BOOL W32API TextOutA(HDC h, int x, int y, const char *text, int n) {
@@ -614,7 +619,7 @@ static unsigned ellipsis(struct layout_char *c, unsigned first, unsigned end,
 }
 int W32API w32_gdi_draw_text(HDC h, const void *text, int length, RECT *rect,
                              unsigned flags, int wide, DRAWTEXTPARAMS *params) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_TEXT);
   struct dc *d = gdi_dc(h);
   struct font *f = font_of(d);
   struct w32_gdi_font_metrics m;

@@ -1021,8 +1021,70 @@ void __attribute__((weak)) w32_paint_vram(struct proc_thread *t,uint64_t bytes) 
     struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
     if (!s) return;
     uint32_t f=irq_save();
-    for (unsigned i=0;i<W32_PAINT_SLOTS;i++)
-        if (s->paints[i].hwnd && s->paints[i].tid==t->tid) s->paints[i].vram_read+=bytes;
+    for (unsigned i=0;i<W32_PAINT_SLOTS;i++) {
+        struct w32_paint_slot *p=&s->paints[i];
+        if (!p->hwnd) continue;
+        if (p->tid==t->tid) p->vram_read+=bytes;
+        else p->peer_read+=bytes;
+    }
+    irq_restore(f);
+}
+void __attribute__((weak)) w32_paint_store(struct proc_thread *t,uint64_t bytes,bool copy) {
+    struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
+    if (!s) return;
+    uint32_t f=irq_save();
+    for (unsigned i=0;i<W32_PAINT_SLOTS;i++) {
+        struct w32_paint_slot *p=&s->paints[i];
+        if (!p->hwnd) continue;
+        if (p->tid!=t->tid) {p->peer_written+=bytes;continue;}
+        p->vram_written+=bytes;
+        if (copy) p->device_copy+=bytes;
+    }
+    irq_restore(f);
+}
+/* Non-faulting endpoints only. No diag_state(), module lookup, output,
+ * user pointers or dynamic storage under the caller's GDI lock. */
+extern uint64_t g_tsc_per_ms __attribute__((weak));
+extern uint64_t ktime_cycles(void) __attribute__((weak));
+static uint32_t paint_us(uint64_t us) {return us>UINT32_MAX ? UINT32_MAX : (uint32_t)us;}
+void w32_paint_observe(struct proc_thread *t,const struct ciuki_w32_paint_call *q) {
+    struct w32_diagnostic_state *s=t->process->w32?t->process->w32->diagnostics:0;
+    if (!s || !t->task) return;
+    uint32_t f=irq_save();
+    uint64_t rate=&g_tsc_per_ms && ktime_cycles ? g_tsc_per_ms : 0;
+    uint64_t now=rate ? ktime_cycles() : 0;
+    for (unsigned i=0;i<W32_PAINT_SLOTS;i++) {
+        struct w32_paint_slot *p=&s->paints[i];
+        if (!p->hwnd || p->tid!=t->tid) continue;
+        struct w32_paint_calls *c=&p->calls;
+        if (!q) {c->sequence=0;c->dropped++;continue;}
+        if (!q->end) {
+            if (c->sequence) c->dropped++;
+            c->sequence=q->sequence;c->start=now;c->ticks_start=g_ticks;
+            c->user_start=t->task->user_ticks;c->faults_start=t->task->page_fault_count;
+            c->read_start=p->vram_read;c->written_start=p->vram_written;
+            continue;
+        }
+        if (!c->sequence || c->sequence!=q->sequence || q->kind>CIUKI_W32_GDI_SURFACE) {
+            c->dropped++;continue;
+        }
+        c->sequence=0;
+        uint64_t cycles=now-c->start;
+        uint64_t us=rate && cycles<=UINT64_MAX/1000 ? cycles*1000/rate : (g_ticks-c->ticks_start)*1000;
+        c->totals[q->kind].count++;c->totals[q->kind].us+=us;
+        c->totals[q->kind].faults+=t->task->page_fault_count-c->faults_start;
+        unsigned n=c->count;
+        if (n==W32_PAINT_TOP) {
+            c->dropped++; /* charge the evicted record too */
+            if (us<=c->top[n-1].wall_us) continue;
+            n--;
+        } else c->count++;
+        while (n && us>c->top[n-1].wall_us) {c->top[n]=c->top[n-1];n--;}
+        c->top[n]=(struct w32_paint_sample){.call=*q,.wall_us=paint_us(us),
+            .user_us=paint_us((t->task->user_ticks-c->user_start)*1000),
+            .faults=t->task->page_fault_count-c->faults_start,
+            .read=p->vram_read-c->read_start,.written=p->vram_written-c->written_start};
+    }
     irq_restore(f);
 }
 static uint64_t paint_fault_wall(const struct task *t,uint64_t now) {
@@ -1033,7 +1095,7 @@ static uint64_t paint_fault_blocked(const struct task *t,uint64_t blocked) {
 }
 static void paint_drain(struct proc_thread *,struct w32_diagnostic_state *);
 static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
-    struct w32_diagnostic_state *s=diag_state(t->process);
+    struct w32_diagnostic_state *s=t->process->w32 ? t->process->w32->diagnostics : 0;
     if (!s) return;
     struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
     if (q.action==CIUKI_W32_PAINT_DRAIN) {paint_drain(t,s);return;}
@@ -1056,7 +1118,7 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
             .blocked_start=owner->task->blocked_ticks+
                 (owner->task->blocked_open ? g_ticks-owner->task->blocked_since : 0),
             .user_start=owner->task->user_ticks,.kernel_start=owner->task->kernel_ticks,
-            .faults_start=owner->task->page_fault_count,
+            .faults_start=owner->task->page_fault_count,.classes=owner->task->page_fault_classes,
             .fault_start=paint_fault_wall(owner->task,g_ticks),
             .fault_blocked_start=paint_fault_blocked(owner->task,owner->task->blocked_ticks+
                 (owner->task->blocked_open ? g_ticks-owner->task->blocked_since : 0))};
@@ -1066,7 +1128,8 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     if (!p) {irq_restore(f);return;}
     if (q.action==CIUKI_W32_PAINT_CANCEL) {*p=(struct w32_paint_slot){0};irq_restore(f);return;}
     if (q.action!=CIUKI_W32_PAINT_PUBLISH) {irq_restore(f);return;}
-    struct w32_paint_slot v=*p;*p=(struct w32_paint_slot){0};
+    struct w32_paint_slot v=*p;
+    p->hwnd=0; /* next BEGIN resets the whole slot */
     struct proc_thread *owner=proc_thread_find(t->process,v.tid);
     /* A presenter can finish another GUI thread's page while that owner
      * still sleeps. The scheduler commits the open interval only on wake. */
@@ -1079,6 +1142,13 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     uint64_t fault_blocked=task ? paint_fault_blocked(task,blocked+v.blocked_start)-v.fault_blocked_start : 0;
     uint32_t faults=task ? task->page_fault_count-v.faults_start : 0;
     uint32_t fault_open=task ? task->page_fault_depth : 0;
+    if (v.calls.sequence) v.calls.dropped++;
+    if (task) {
+#define FAULT_DELTA(field) v.classes.field=task->page_fault_classes.field-v.classes.field
+        FAULT_DELTA(image);FAULT_DELTA(mapped);FAULT_DELTA(shared);
+        FAULT_DELTA(private_vm);FAULT_DELTA(stack);FAULT_DELTA(cow);
+#undef FAULT_DELTA
+    } else v.classes=(struct task_fault_classes){0};
     uint32_t wait=task && task->blocked_open ? task->wait_kind : 0;
     uint32_t object=wait ? (uint32_t)(uintptr_t)task->wait_object : 0;
     uint32_t peer=wait ? task->wait_peer : 0;
@@ -1110,24 +1180,48 @@ static void paint_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
     a->status=1;
     irq_restore(f);
 }
+/* The disk collector receives every admitted line. On serial, use only
+ * spare capacity. Hosted diagnostic fixtures supply a single test sink. */
+extern void w32_log_nowait(const char *,...) __attribute__((weak));
+static void paint_samples(uint32_t pid,const struct w32_paint_slot *v) {
+    void (*emit)(const char *,...)=w32_log_nowait ? w32_log_nowait : w32_log;
+    const struct w32_paint_calls *c=&v->calls;
+    const struct task_fault_classes *f=&v->classes;
+#define COST(k) c->totals[CIUKI_W32_GDI_##k].count,c->totals[CIUKI_W32_GDI_##k].us,c->totals[CIUKI_W32_GDI_##k].faults
+    emit("[user32] paint-gdi pid=%u tid=%u hwnd=%u start_ms=%llu kept=%u dropped=%u vram_read=%llu vram_write=%llu device_copy=%llu peer_read=%llu peer_write=%llu pf_image=%u pf_map=%u pf_shared=%u pf_private=%u pf_stack=%u pf_cow=%u other=%u:%llu:%u create=%u:%llu:%u delete=%u:%llu:%u fill=%u:%llu:%u blt=%u:%llu:%u stretch=%u:%llu:%u dib=%u:%llu:%u set=%u:%llu:%u get=%u:%llu:%u mask=%u:%llu:%u key=%u:%llu:%u alpha=%u:%llu:%u glyph=%u:%llu:%u pixel=%u:%llu:%u surface=%u:%llu:%u",
+        pid,v->tid,v->hwnd,v->start,c->count,c->dropped,v->vram_read,v->vram_written,v->device_copy,v->peer_read,v->peer_written,
+        f->image,f->mapped,f->shared,f->private_vm,f->stack,f->cow,
+        COST(OTHER),COST(CREATE),COST(DELETE),COST(FILL),COST(BLT),COST(STRETCH),COST(DIB),
+        COST(SET),COST(GET),COST(MASK),COST(KEY),COST(ALPHA),COST(TEXT),COST(PIXEL),COST(SURFACE));
+#undef COST
+    for (unsigned i=0;i<c->count;i++) {
+        const struct w32_paint_sample *a=&c->top[i];
+        const struct ciuki_w32_paint_call *q=&a->call;
+        emit("[user32] paint-call pid=%u tid=%u hwnd=%u start_ms=%llu rank=%u seq=%u kind=%u src_kind=%u dst_kind=%u src_bpp=%u dst_bpp=%u src_fmt=%u dst_fmt=%u src_w=%d src_h=%d dst_w=%d dst_h=%d stretch_mode=%u rop=%08x brush=%u clips=%u wall_us=%u user_us=%u vram_read=%llu vram_write=%llu faults=%u",
+            pid,v->tid,v->hwnd,v->start,i+1,q->sequence,q->kind,q->source,q->target,q->source_bpp,
+            q->target_bpp,(unsigned)q->source_format,(unsigned)q->target_format,q->source_width,q->source_height,q->width,q->height,q->stretch,q->rop,
+            q->brush,q->clips,a->wall_us,a->user_us,a->read,a->written,a->faults);
+    }
+}
 static void paint_emit(uint32_t pid,const struct w32_paint_report *r) {
-    const struct w32_paint_slot v=r->slot;
+    const struct w32_paint_slot *v=&r->slot;
     const struct ciuki_w32_paint q=r->page;
     uint64_t user=r->user,kernel=r->kernel,blocked=r->blocked,end=r->end;
-    uint64_t accounted=user+kernel+blocked,elapsed=end-v.start;
+    uint64_t accounted=user+kernel+blocked,elapsed=end-v->start;
     w32_log("[user32] paint-time pid=%u tid=%u hwnd=%u start_ms=%llu end_ms=%llu user_ms=%llu kernel_ms=%llu unaccounted_ms=%llu faults=%u fault_ms=%llu fault_blocked_ms=%llu fault_open=%u wait_kind=%u object=%08x peer=%u dependency_task=%u",
-        pid,v.tid,q.hwnd,v.start,end,user,kernel,elapsed>accounted?elapsed-accounted:0,
+        pid,v->tid,q.hwnd,v->start,end,user,kernel,elapsed>accounted?elapsed-accounted:0,
         r->faults,r->fault,r->fault_blocked,r->fault_open,r->wait,r->object,r->peer,r->dependency);
     for (unsigned i=0;i<W32_PAINT_WAITS;i++) {
-        const struct w32_paint_wait_detail *w=&v.waits[i];
+        const struct w32_paint_wait_detail *w=&v->waits[i];
         if (!w->count) continue;
         w32_log("[user32] paint-wait pid=%u tid=%u hwnd=%u op=%u object=%08x type=%u owner_tid=%u expected=%08x count=%u blocked_ms=%llu wall_ms=%llu max_ms=%llu dropped=%u",
-            pid,v.tid,q.hwnd,w->op,w->object,w->type,w->owner,w->value,w->count,w->blocked,w->wall,w->max_wall,v.wait_dropped);
+            pid,v->tid,q.hwnd,w->op,w->object,w->type,w->owner,w->value,w->count,w->blocked,w->wall,w->max_wall,v->wait_dropped);
     }
-    uint64_t known=v.word+v.ipc,other=blocked>known?blocked-known:0;
+    uint64_t known=v->word+v->ipc,other=blocked>known?blocked-known:0;
+    if (q.wall_ms>=W32_PAINT_SLOW_MS) paint_samples(pid,v);
     w32_log("[user32] paint-page pid=%u tid=%u hwnd=%u wall_ms=%u erase=%u:%u paint=%u:%u draw=%u:%u blocked_ms=%llu word_ms=%llu ipc_ms=%llu other_ms=%llu longest_wait=%u:%u:%llu vram_read=%llu hold_ms=%u invalidations=%u first_caller=%08x last_caller=%08x suppressed=%u",
-        pid,v.tid,q.hwnd,q.wall_ms,q.erase_count,q.erase_ms,q.paint_count,q.paint_ms,q.draw_count,q.draw_ms,
-        blocked,v.word,v.ipc,other,v.wait_op,v.wait_action,v.wait_ms,v.vram_read,q.hold_ms,q.invalidations,q.first_caller,q.last_caller,r->dropped);
+        pid,v->tid,q.hwnd,q.wall_ms,q.erase_count,q.erase_ms,q.paint_count,q.paint_ms,q.draw_count,q.draw_ms,
+        blocked,v->word,v->ipc,other,v->wait_op,v->wait_action,v->wait_ms,v->vram_read,q.hold_ms,q.invalidations,q.first_caller,q.last_caller,r->dropped);
 }
 static void paint_drain(struct proc_thread *t,struct w32_diagnostic_state *s) {
     /* Match the publishing thread, not the owner whose CPU was measured.
@@ -1162,14 +1256,10 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
             proc_lookup_record(t,reason,text+n+8);
         return;
     }
-    if(a->kind==CIUKI_W32_DIAG_PAINT){
-        struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
-        struct w32_diagnostic_state *s=diag_state(t->process);
-        paint_record(t,a); /* begin attribution before an owner-thread module-map page-in */
-        if(q.action==CIUKI_W32_PAINT_BEGIN && s &&
-            (!s->profile_modules || !s->profile_modules->count))profile_refresh(t->process);
-        return;
-    }
+    /* The image loader reserved the fixed diagnostic state. Leave
+     * module-map refreshes to startup and module notifications. Even a
+     * cold BEGIN must not walk or page in the loader list under USER. */
+    if(a->kind==CIUKI_W32_DIAG_PAINT){paint_record(t,a);return;}
     if(a->kind==CIUKI_W32_DIAG_TRACE){trace_record(t,a);return;}
     /* The resident observer bridge precedes diagnostic allocation/logging. */
     uint32_t enabled=0;
@@ -1649,6 +1739,15 @@ uint32_t w32_report_call(struct proc_thread *t,struct ciuki_w32_report_args *a){
 }
 uint32_t w32_initial_cw(struct process *p){
     return p&&p->w32&&p->w32->diagnostics&&(p->w32->diagnostics->mask&W32_SHIM_BIT(W32_SH_FPU_CW))?p->w32->diagnostics->cw:0x027f;
+}
+/* fbdev calls this after actual resident transfers, including gamma
+ * readbacks. Keep other threads' overlapping traffic separate from the
+ * page owner's GDI endpoints. No process search, allocation or I/O. */
+void w32_paint_transfer(uint64_t bytes,bool read,bool copy) {
+    struct proc_thread *t=g_current ? proc_thread_for(g_current) : 0;
+    if (!t || !t->process) return;
+    if (read) w32_paint_vram(t,bytes);
+    else w32_paint_store(t,bytes,copy);
 }
 uint32_t w32_task_cw(const struct task *task){struct proc_thread *t=proc_thread_for(task);return w32_initial_cw(t?t->process:0);}
 /* fx-cxfpu: a selected caller image had a zero FCW. Its state was applied,
