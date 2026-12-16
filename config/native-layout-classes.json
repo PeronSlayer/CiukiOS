@@ -27727,6 +27727,12 @@
          ["f64588285e534a87c20bcaf241f83c41113b496e45da90d1efbbf29d274ca3d4", [59]]
        ]}
     ],
+    "sdk/win32/ntdll/heap.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental diagnostic string, API/state term or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["5c19f0bc1035a5a0c40ef837947740497e54a87263c761103ee063a7a0bf2beb", [133]]
+       ]}
+    ],
     "sdk/win32/ntdll/ldr_exports.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -28542,7 +28548,6 @@
          ["671d1c00a6d274c40ca544d80fd4573e96cfe78e55364a062616fa2a7c82abf4", [1372]],
          ["6fe532d995e15f63bc147b8592745e8b86b201078447739d6826a29e78ed0bb7", [341]],
          ["706efb8042ca725f103804704f635b3936b3d1d901ec7dc3f24f4fa3fefd38f4", [717]],
-         ["7187b017b20ee4222617682310559d6f98f765d4408999424e255510a6b5b3bd", [1387]],
          ["77b0a1a3f16f93d9c9326b74c3462c83f390b1650507f9e73713029ca0c72284", [589]],
          ["7cf72f70d883f87051c2cbefb9b46135841e8c89e5b95d3949818ec5a3ca0b08", [80]],
          ["a6b8b1553464a89828311f57a13ccff1a9f26bb85ffc92c88f7131f4a6f7afc2", [133]],
@@ -28569,10 +28574,8 @@
          ["05149a15d563412e0ba45e8a240637201bcc538eab1148695540736f162a0ac2", [1208]],
          ["0addb7ce415c12f4c74f0b8cecfa1b7b761c435a3bee7eb2640f9e59feee162f", [1213]],
          ["6a56e2bdafabd287d1c2ed04d7c349697f8e54d3a23164655a3e243b751689f8", [1217]],
-         ["80d7c63c05587fc7ac786828dfc556037fb3d1679a8b9e03a612d41e58e5fa42", [1155]],
          ["89570268afcad4602afd4099b097386e2e4005e585d37812179e374fa56bbaa2", [1222]],
          ["97d945b94e60e296ca0c905d4501a715086b88df75a1a56db31646d89381f7e6", [1207]],
-         ["b612dda96d0e6b22ca634f716c3a3d9686e048b0c331235730088067aab4039e", [1199]],
          ["d0cc84803111b334dac2ab6a708eab42e73c1acb67e23ea79d895e7e86dd8ff4", [1040]],
          ["75d9f07b8d14adfc8490b7638eb77c9aa2cd978ec90f5206c2a7c9bd73ef3455", [1058]],
          ["f8c12b764c5e14ab0515c1a2531f3fe49804a0eda3812cfcb009c26c90f6e479", [1063]],
@@ -28590,6 +28593,12 @@
          ["10b34457189cc837f7c76dcbd74157acec653a85a3c2c855634dece9b1ec59e6", [554]],
          ["7bcef5593c748f74bca8265a4c9a169a4bf9d4db1361c359a50947d46ff13252", [555]],
          ["996e9c785990c27ac9c61a648768c5bc93316bcd9038ba001fb06863b7cb814c", [559]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental diagnostic string, API/state term or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["2fbef312d53d6ea183798e529ccaf36f75432563a2527fadd41c082bfd831df5", [1227]],
+         ["e1fe20c32b8919adce67ceb35c9bdd2525efa03be08e8857ed4ba819aca0f170", [1271]],
+         ["39b7dae50e5472888a8c9bb321f1a9edd7f10c20a214b95d441d8a87ed4289e2", [1461]]
        ]}
     ],
     "sdk/win32/user32/dialog.c": [
@@ -28989,6 +28998,11 @@
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["8be57ae43f29692799fbbe4fb277b6ffee375e7d8ac5beb63bc2aa98e85688cd", [1060]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental diagnostic string, API/state term or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["d98bfb37dd2381bc8df09c1b2d230ce6d594f89e13e03d6893c974eb17e203ac", [1439]],
+         ["7d35da6217bde83fcb98af4a74096e847e378a5b373f9eff426162d8bd0d38cc", [1444]]
        ]}
     ],
     "sdk/win32/user32/progman.c": [
@@ -29310,6 +29324,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-upd13d Round 3: reviewed exact line; desktop/PCI command/startup API, UI copy, diagnostic text or explanatory settings comment; no installed-path operation.", "hits": [
          ["d14bf86138bbe33d1f99c965be042b738a4a60c5b6d2ef5846b4bb05362089ea", [1822]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental diagnostic string, API/state term or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["46c59cfec00a5308bc90bba07e5988bde832d897265aebc9b7d85d114a4a4d81", [1703]]
        ]}
     ],
     "sdk/win32/user32/winevent.c": [
@@ -31570,7 +31588,6 @@
          ["1707d5822fce99fe80b0bff79e95af31c0c02fa2de4ca8731ff4fc1301aa5706", [676]],
          ["a8572e0fd78cb5d768142e36c85878b47e7ee3c44c105a05a1ded7d52d2bec79", [667]],
          ["cefb886c11b08738fb6bbe35c5d1efc9828001fe622297075b67e32177ec34a7", [644]],
-         ["d7afb31f881056653c89d2ccb51c9be24991471bb720736c381c6e0b62c4bba2", [433]],
          ["d3c11f8d14cf3ef743213efcabeac547cdaccd6036cd2f96e29ea525eddde2b6", [112]],
          ["d6b62c04bcc85590bd068add620618c2add2c6775374acaf2abae27f58ec2cbc", [692]],
          ["bdc35bd0a3a6e1a62041d5e55c722d5115e3078f2bdc82f042f6f7fdbc0945d7", [697]],
@@ -31580,6 +31597,10 @@
          ["4f22a6feef7006295bd1d5656b0a78b9d9c34caa83b4d12df69b7cdba420bf56", [843]],
          ["581da36307c22ed9d8c6a43fb12e4fe9b5eb6e7503a54e01961cf82fabda8040", [848]],
          ["5a5e66d938dd944b16ff59e8a78dede5a3d5fbdcb5f15227fbf225acfc18bb50", [1017]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental diagnostic string, API/state term or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["dbf4a3ba3acde6bbad0969e98e649123caf945d95ab747a30c6355e59cd046c3", [993]]
        ]}
     ],
     "src/kernel/drivers/sata_controller.h": [
@@ -37327,6 +37348,10 @@
          ["bf48f38ac7958fd879bd623c5bac8540f9fc287ae13f356b16d689c3c97acf05", [179]],
          ["d81ec5e2a70714de156c2bc0c600bd006358c972bea363bbd9b64d5f1c021991", [345]],
          ["f72f165a3469fc9c60e622d8acb3d13db135c77442f4888089151f562230180e", [475]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental diagnostic string, API/state term or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["0510ab6ca08ef628821973a1ec2738755016263542932ba3361cb3ca573ef625", [1260]]
        ]}
     ],
     "src/kernel/proc/win32/dosagent.h": [
