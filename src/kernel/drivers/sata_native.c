@@ -30,7 +30,7 @@ struct sata_native_host {
     int claims[11];
     gen_t generations[11];
     const char *owner;
-    unsigned claim_count, irq;
+    unsigned claim_count, irq, first_channel;
     uint32_t irq_lines,legacy_lines,attached_lines;
     bool failed, fenced, owned, channel_map_ready;
 };
@@ -107,7 +107,18 @@ static int native_delay(void *ctx,unsigned us)
 }
 static uint32_t native_guard(void *ctx) {(void)ctx;return irq_save();}
 static void native_unguard(void *ctx,uint32_t flags) {(void)ctx;irq_restore(flags);}
-static const struct sata_io native_io={native_read,native_write,native_now,native_delay,native_guard,native_unguard};
+static void native_start_failed(void *ctx,unsigned port,const char *step,int error,uint64_t waited)
+{
+    struct sata_native_host *n=ctx;unsigned b=0x100+0x80*port;
+    const unsigned offsets[]={4,0,0x0c,b+0x18,b+0x20,b+0x28,b+0x30,b+0x10,b+0x24,b+0x38};
+    uint32_t v[ARRAY_SIZE(offsets)];
+    for(unsigned i=0;i<ARRAY_SIZE(v);i++)v[i]=n->owned && n->mapped[5] ? native_read(n,5,offsets[i],4) : UINT32_MAX;
+    const struct ata_channel *c=n->ports[port].channel;
+    klog("[ata%u] transport=ahci pci=%04x:%04x port=%u start_step=%s error=%d waited_ms=%llu ghc=%08x cap=%08x pi=%08x cmd=%08x tfd=%08x ssts=%08x serr=%08x is=%08x sig=%08x ci=%08x",
+        c ? c->index : n->first_channel,n->host.pci->vendor,n->host.pci->device,port,step,error,
+        (unsigned long long)waited,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9]);
+}
+static const struct sata_io native_io={native_read,native_write,native_now,native_delay,native_guard,native_unguard,native_start_failed};
 
 static bool sata_interrupt(unsigned irq,const char *owner)
 {
@@ -173,7 +184,7 @@ static struct sata_native_host *host_get(unsigned first,const struct pci_func *p
 {
     for(struct sata_native_host *n=sata_hosts;n;n=n->next)if(n->host.pci==pci)return n;
     struct sata_native_host *n=kpages_alloc(sizeof(*n));if(!n)return NULL;
-    memset(n,0,sizeof(*n));n->owner=ata_channel_owner(first);n->irq=pci->irq_line;
+    memset(n,0,sizeof(*n));n->owner=ata_channel_owner(first);n->irq=pci->irq_line;n->first_channel=first;
     uint32_t sizes[6];for(unsigned b=0;b<6;b++)sizes[b]=pci_bar_bytes(pci,b);
     int e=sata_host_plan(&n->host,pci,sizes,&native_io,n);
     n->next=sata_hosts;sata_hosts=n;kmutex_init(&n->mutex);
@@ -270,6 +281,13 @@ static int buffers(struct sata_native_port *p,gen_t generation)
     mm_claim(table,1,MM_DMA);mm_claim(data,ATA_DMA_BYTES/PAGE_SIZE,MM_DMA);
     /* Attach pins live until a proven controller teardown/reboot, including
      * a refusal to stop. No uncertain device can DMA into recycled RAM. */
+    /* Linux v6.12 ahci.c ahci_init_one sets PCI master before port start.
+     * host_get already stopped every inherited engine, and both buffers
+     * are now pinned; FIS reception must be able to DMA when FRE is set. */
+    if(p->owner->host.id->kind==SATA_AHCI && !command_bits(p->owner,4,0x400)) {
+        sata_start_failed(&p->owner->host,p->port.number,"pci-bus-master",-FS_EIO,native_now(p->owner));
+        return -FS_EIO;
+    }
     return sata_port_start(&p->port,P2V(table),table,P2V(data),data);
 }
 /* fx-ataerr: libata EH on the native one-slot port (ata_eh.h; donors in
@@ -685,7 +703,10 @@ static int optical_handoff(struct sata_native_port *p)
 int sata_native_bind(struct ata_channel *c,const struct pci_func *pci,unsigned number)
 {
     struct sata_native_host *n=host_get(c->index,pci);
-    if(!n || n->failed)return -FS_EIO;
+    if(!n || n->failed) {
+        if(n)sata_start_failed(&n->host,number,"host-ownership",-FS_EIO,native_now(n));
+        return -FS_EIO;
+    }
     if(n->host.id->kind==SATA_AHCI) {
         if(!n->channel_map_ready || number>=n->channel_count)return -FS_EINVAL;
         number=n->channel_ports[number];
@@ -699,27 +720,34 @@ int sata_native_bind(struct ata_channel *c,const struct pci_func *pci,unsigned n
     if(e==-FS_EOPNOTSUPP) {c->discovered=true;return 0;}
     if(e)return e;
     if(!(n->host.implemented&(1u<<number))) {c->discovered=true;return 0;}
+    uint64_t started=native_now(n);
     e=buffers(p,n->generations[0]);
-    if(e || !command_bits(n,4,0x400)) {c->stopped=true;return e ? e : -FS_EIO;}
+    if(e || !command_bits(n,4,0x400)) {
+        sata_start_failed(&n->host,number,e ? "dma-buffers" : "pci-bus-master",e ? e : -FS_EIO,started);
+        c->stopped=true;return e ? e : -FS_EIO;
+    }
     c->chipset.reason=n->host.id->name;
     int found=0;
     /* IDENTIFY all shared units before SET FEATURES, because SRST covers
      * the entire channel. Nothing is mounted or offered to Setup yet. */
     for(unsigned unit=0;unit<2;unit++)if(p->port.units&(1u<<unit)) {
-        e=sata_probe(&p->port,unit,p->identify[unit]);
+        started=native_now(n);e=sata_probe(&p->port,unit,p->identify[unit]);
         if(e==SATA_PACKET && p->port.pata && (n->host.id->kind==SATA_ICH || n->host.id->kind==SATA_SIS))
             return optical_handoff(p);
         if(e==SATA_PACKET)continue; /* SATA ATAPI is not enabled by this fixed-disk lane. */
         if(!e)e=publish_identify(p,unit);
         if(!e)found++;
-        else if(e!=SATA_NO_DEVICE && e!=-FS_EOPNOTSUPP) {c->stopped=true;break;}
+        else if(e!=SATA_NO_DEVICE && e!=-FS_EOPNOTSUPP) {
+            sata_start_failed(&n->host,number,"probe-publish",e,started);c->stopped=true;break;
+        }
     }
     for(unsigned unit=0;!c->stopped && unit<2;unit++) {
         struct ata_device *d=&c->devices[unit];if(!d->identified)continue;
-        if(screen_raid(p,d)) {c->stopped=true;break;}
+        started=native_now(n);
+        if(screen_raid(p,d)) {sata_start_failed(&n->host,number,"raid-screen",-FS_EIO,started);c->stopped=true;break;}
         if(d->raid_member)continue;
-        int mode=sata_set_mode(&p->port,unit,p->identify[unit]);
-        if(mode<0 && mode!=-FS_EOPNOTSUPP) {c->stopped=true;break;}
+        started=native_now(n);int mode=sata_set_mode(&p->port,unit,p->identify[unit]);
+        if(mode<0 && mode!=-FS_EOPNOTSUPP) {sata_start_failed(&n->host,number,"set-mode",mode,started);c->stopped=true;break;}
         d->dma_enabled=mode>=0;d->udma_mode=mode>=0 ? (uint8_t)mode : 0;
         native_eh_init(d,p);
         klog("[ata%u] transport=%s pci=%04x:%04x port=%u unit=%u capacity=%llu dma=%u raid=plain",

@@ -29,6 +29,8 @@ struct sata_io {
     int (*delay)(void *, unsigned microseconds);
     uint32_t (*guard)(void *);
     void (*unguard)(void *, uint32_t);
+    /* Optional owner logger; called before cleanup, once per physical port. */
+    void (*start_failed)(void *, unsigned port, const char *step, int error, uint64_t waited_ms);
 };
 struct sata_host {
     const struct pci_func *pci;
@@ -39,6 +41,7 @@ struct sata_host {
     uint32_t implemented;
     unsigned ports; /* AHCI max(CAP.NP+1, highest PI bit+1), otherwise table count */
     uint32_t irq_pending, hotplug_pending;
+    uint32_t start_reported;
     bool configured, failed;
 };
 struct sata_port {
@@ -53,7 +56,7 @@ struct sata_port {
     uint64_t commands;
     volatile uint32_t irq_status, errors;
     volatile bool gone;
-    bool active, dma, frozen, stopped, reset_done, pata;
+    bool active, dma, frozen, stopped, reset_done, pata, starting;
     /* fx-ataerr (ata_eh.h): the last failed command's libata class as the
      * donor interrupt handlers record it (err_mask AC_ERR_*), whether the
      * donor freezes the port or asks a reset for it (eh_reset); the SATA
@@ -79,6 +82,7 @@ const struct sata_id *sata_id_at(unsigned);
 int sata_host_plan(struct sata_host *, const struct pci_func *, const uint32_t sizes[6],
                    const struct sata_io *, void *);
 int sata_host_configure(struct sata_host *);
+void sata_start_failed(struct sata_host *, unsigned port, const char *step, int error, uint64_t started_ms);
 int sata_port_layout(struct sata_port *, struct sata_host *, unsigned);
 int sata_port_start(struct sata_port *, void *table, uint32_t table_phys,
                      void *bounce, uint32_t bounce_phys);

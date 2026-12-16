@@ -12,6 +12,7 @@
 #define PAGE_SIZE 4096u
 static unsigned failures,claims_count,activations,pins_count,stops,commands,reads,writes,flushes,recoveries,unmaps;
 static bool route=true,stop_ok=true,read_fail,write_fail,flush_fail,raid_member,revoke_fail,pin_fail,compat_test,packet_test;
+static bool master_fail;
 /* fx-ataerr: the class a failing command reports (as execute() classifies
  * it), how many commands fail (UINT32_MAX: all), and the EH seams. */
 enum {FAIL_HSM,FAIL_MEDIA,FAIL_TIMEOUT,FAIL_ABRT,FAIL_ATA_BUS};
@@ -19,6 +20,8 @@ static unsigned fail_kind,fail_times=UINT32_MAX,thaws,spd_downs,recover_fail,ide
 static bool spd_ok,generic_test;
 static unsigned generic_ports=6,capacity_logs;
 static uint32_t generic_pi=63,capacity_ports,capacity_present;
+static unsigned startup_logs;
+static char startup_line[256];
 /* fx-ataerr round 2: a bad sector (only commands that contain it fail; a
  * media error names it in the result taskfile), and the blk layer's
  * partial-completion and read-ahead seams as the request engine provides them. */
@@ -51,7 +54,7 @@ static void *host_p2v(uint32_t phys)
 static void outl(uint16_t p,uint32_t v) {CHECK(p==0xcf8);cfgaddr=v;}
 static uint32_t inl(uint16_t p) {CHECK(p==0xcfc);return fs_rd32(config+(cfgaddr&252));}
 static uint16_t cpu_inw(uint16_t p) {CHECK(p>=0xcfc && p<=0xcfe);return fs_rd16(config+(cfgaddr&252)+(p-0xcfc));}
-static void cpu_outw(uint16_t p,uint16_t v) {CHECK(p==0xcfc);if(!revoke_fail || (v&4))fs_wr16(config+(cfgaddr&252),v);}
+static void cpu_outw(uint16_t p,uint16_t v) {CHECK(p==0xcfc);if((!revoke_fail || (v&4)) && (!master_fail || !(v&4)))fs_wr16(config+(cfgaddr&252),v);}
 static uint8_t inb(uint16_t p) {if(p>=0xc000 && p<0xc010)return (p&7)==2 ? 4 : 0;CHECK(p>=0xcfc && p<=0xcff);return config[(cfgaddr&252)+(p-0xcfc)];}
 static void outb(uint16_t p,uint8_t v) {if(p>=0xc000 && p<0xc010)return;CHECK(p>=0xcfc && p<=0xcff);config[(cfgaddr&252)+(p-0xcfc)]=v;}
 uint32_t pmm_alloc_contig(uint32_t pages)
@@ -87,6 +90,7 @@ int udelay(uint32_t us) {(void)us;return 0;}
 void klog(const char *fmt,...)
 {
     char line[256];va_list ap;va_start(ap,fmt);vsnprintf(line,sizeof(line),fmt,ap);va_end(ap);
+    if(strstr(line,"start_step=")) {startup_logs++;strcpy(startup_line,line);return;}
     if(!strstr(line,"reason=channel_capacity"))return;
     unsigned port=32,present=2;const char *field=strstr(line," port=");
     CHECK(field && sscanf(field," port=%u present=%u",&port,&present)==2 && port<32 && present<=1);
@@ -142,6 +146,14 @@ const struct sata_id *sata_match(const struct pci_func *p)
 int sata_host_plan(struct sata_host *h,const struct pci_func *p,const uint32_t sizes[6],const struct sata_io *io,void *ctx)
 {*h=(struct sata_host){.pci=p,.id=generic_test ? &generic : compat_test ? &ich : &chip,.io=io,.ctx=ctx,.implemented=generic_test ? generic_pi : 3u,.ports=generic_test ? 32u : 2u};memcpy(h->bar_bytes,sizes,sizeof(h->bar_bytes));h->required[compat_test ? 4 : 5]=compat_test ? 16 : 4096;return 0;}
 int sata_host_configure(struct sata_host *h) {CHECK(claims_count==(compat_test ? 7u : 2u) && !commands);if(generic_test)h->ports=generic_ports;h->configured=true;return 0;}
+/* Command-boundary stub; real first-failure gating is exercised by the
+ * controller model, while this fixture checks the production logger. */
+void sata_start_failed(struct sata_host *h,unsigned port,const char *step,int error,uint64_t started)
+{
+    if(!h || !h->id || h->id->kind!=SATA_AHCI || port>=32 || (h->start_reported&(1u<<port)))return;
+    h->start_reported|=1u<<port;
+    h->io->start_failed(h->ctx,port,step,error,h->io->now(h->ctx)-started);
+}
 int sata_port_layout(struct sata_port *p,struct sata_host *h,unsigned n) {
     *p=(struct sata_port){.host=h,.number=n,.units=1,.max_sectors=15,.pata=packet_test};
     if(compat_test) {p->tf[0]=(struct sata_reg){SATA_LEGACY,n ? 0x170 : 0x1f0};p->control=(struct sata_reg){SATA_LEGACY,n ? 0x376 : 0x3f6};}
@@ -150,7 +162,8 @@ int sata_port_layout(struct sata_port *p,struct sata_host *h,unsigned n) {
 bool sata_port_stop(struct sata_port *p) {(void)p;stops++;return stop_ok;}
 void sata_port_interrupts(struct sata_port *p,bool enabled) {(void)p;(void)enabled;}
 int sata_port_start(struct sata_port *p,void *table,uint32_t tp,void *bounce,uint32_t bp)
-{CHECK(pins_count>=2 && stops>=2);p->table=table;p->table_phys=tp;p->bounce=bounce;p->bounce_phys=bp;return 0;}
+{CHECK(pins_count>=2 && stops>=2);if(p->host->id->kind==SATA_AHCI)CHECK(fs_rd16(config+4)&4);
+ p->table=table;p->table_phys=tp;p->bounce=bounce;p->bounce_phys=bp;return 0;}
 int sata_probe(struct sata_port *p,unsigned unit,uint8_t id[512])
 {
     CHECK(p->table && pins_count>=2 && unit==0);memset(id,0,512);
@@ -261,6 +274,8 @@ static void clear_test(void)
     for(unsigned i=0;i<runs_count;i++)free(runs[i].ptr);
     runs_count=claims_count=activations=pins_count=stops=commands=reads=writes=flushes=recoveries=unmaps=0;
     generic_ports=6;generic_pi=63;capacity_logs=0;capacity_ports=capacity_present=0;
+    startup_logs=0;startup_line[0]=0;
+    master_fail=false;
     memset(mapped,0,sizeof(mapped));
     route=stop_ok=true;read_fail=write_fail=flush_fail=raid_member=revoke_fail=pin_fail=compat_test=packet_test=generic_test=false;fs_wr16(config+4,7);handoffs=pata_irqs=0;
     fail_kind=FAIL_HSM;fail_times=UINT32_MAX;thaws=spd_downs=recover_fail=identify_changed=set_modes=0;spd_ok=false;
@@ -502,13 +517,43 @@ static void ahci_inventory_cases(void)
     printf("%s AHCI inventory: VMware 30 ports, one/six/seven disks, stable present-first mapping, every omitted port logged, sparse PI\n",
         failures==before ? "PASS" : "FAIL");
 }
+static void ahci_startup_log_case(void)
+{
+    clear_test();generic_test=true;
+    struct pci_func pci={.vendor=0x8086,.device=0x2922,.class_code=1,.subclass=6,.prog_if=1,
+        .command=7,.irq_pin=1,.irq_line=11,.bar={0,0,0,0,0,0xf0000000}};
+    sata_native_prepare(&pci,2);
+    struct sata_native_host *n=sata_hosts;CHECK(n && !n->failed);if(!n)return;
+    /* Physical port 5 has an assigned channel index distinct from its
+     * controller owner. Every logged field is a distinct register value. */
+    struct ata_channel c={.index=4};n->ports[5].channel=&c;
+    const unsigned offsets[]={4,0,0x0c,0x398,0x3a0,0x3a8,0x3b0,0x390,0x3a4,0x3b8};
+    for(unsigned i=0;i<ARRAY_SIZE(offsets);i++)fs_wr32(mapped+offsets[i],0xa0000000+i);
+    ticks=2000;native_io.start_failed(n,5,"identify",-FS_EIO,37);
+    const char expected[]="[ata4] transport=ahci pci=8086:2922 port=5 start_step=identify error=-5 waited_ms=37 ghc=a0000000 cap=a0000001 pi=a0000002 cmd=a0000003 tfd=a0000004 ssts=a0000005 serr=a0000006 is=a0000007 sig=a0000008 ci=a0000009";
+    CHECK(startup_logs==1 && !strcmp(startup_line,expected));
+    n->ports[5].channel=NULL;
+    /* Failure before MMIO ownership is labelled, without unclaimed reads. */
+    n->owned=false;native_io.start_failed(n,0,"host-ownership",-FS_EIO,0);
+    CHECK(startup_logs==2 && strstr(startup_line,"[ata2]") && strstr(startup_line,"ghc=ffffffff") && strstr(startup_line,"ci=ffffffff"));
+    native_io.start_failed(n,31,"enable-ae-after-reset",SATA_CHANGED,UINT64_MAX);
+    CHECK(startup_logs==3 && strlen(startup_line)<254 && strstr(startup_line,"waited_ms=18446744073709551615") && strstr(startup_line,"ci=ffffffff"));
+    clear_test();generic_test=true;master_fail=true;fs_wr16(config+4,3);
+    sata_native_prepare(&pci,2);
+    memset(&c,0,sizeof(c));c.index=2;
+    CHECK(sata_native_bind(&c,&pci,0)==-FS_EIO && c.stopped && !commands && pins_count==2);
+    CHECK(c.sata && !c.sata->port.table && startup_logs==1 && strstr(startup_line,"start_step=pci-bus-master"));
+    clear_test();puts("PASS AHCI startup logger: channel/port, wait, all registers, bounded record, no unowned MMIO; refused PCI master retains pins and never starts DMA");
+}
 int main(void)
 {
+    ahci_startup_log_case();
     struct ata_channel c;struct pci_func pci;uint8_t data[32*512];
     clear_test();generic_test=true;
     pci=(struct pci_func){.vendor=0x8086,.device=0x2922,.class_code=1,.subclass=6,.prog_if=1,
         .command=7,.irq_pin=1,.irq_line=11,.bar={0,0,0,0,0,0xf0000000}};
     fs_wr32(mapped+0x128+0x80*5,3);
+    fs_wr16(config+4,3); /* Firmware left PCI bus mastering disabled. */
     CHECK(sata_native_channels(&pci)==32);sata_native_prepare(&pci,2);
     CHECK(sata_native_channels(&pci)==6 && stops==6 && !commands && !pins_count);
     CHECK(!capacity_logs);

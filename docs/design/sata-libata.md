@@ -134,6 +134,13 @@ pending IRQ retirement and deferred AHCI speed programming. Caller budgets
 end at command boundaries, as on PATA; issued native SATA I/O and EH keep
 their device deadlines. Full CR/FR stop proof remains the teardown boundary.
 
+The [fx-ahciqemu startup audit](../validation/fx-ahciqemu.md) adds the
+QEMU 11.1.4 reset/IDENTIFY register model and records the Linux v6.12
+completion rule: PxCI and error interrupts decide success; the saved PIO
+E_Status is a result, including a possible DRQ bit. It also documents AE
+verification, power/FIS sequencing, PCI mastering before receive DMA and
+the bounded per-port startup failure record.
+
 ## Integration and qualification boundary
 
 Discovery fills ordinary `ata_device`/`blkdev` records. Storage mounting,
