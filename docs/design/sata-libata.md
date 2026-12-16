@@ -127,6 +127,13 @@ FLUSH only, which follows `ata_eh_maybe_retry_flush`); speed-down lowers the
 SATA link speed (SControl SPD), then the UDMA mode. A lost device and a
 master that cannot be stopped keep the containment above.
 
+**Correction fx-ahcieh (2026-12-16).** The
+[completion and engine audit](../validation/fx-ahcieh.md) records the Linux
+v6.12 sequences used for received taskfiles, ST-only recovery, reset readiness,
+pending IRQ retirement and deferred AHCI speed programming. Caller budgets
+end at command boundaries, as on PATA; issued native SATA I/O and EH keep
+their device deadlines. Full CR/FR stop proof remains the teardown boundary.
+
 ## Integration and qualification boundary
 
 Discovery fills ordinary `ata_device`/`blkdev` records. Storage mounting,

@@ -49,6 +49,7 @@ struct sata_port {
     uint32_t table_phys, bounce_phys;
     uint8_t status, error;
     uint8_t command;
+    bool issued; /* current command crossed the hardware issue boundary */
     uint64_t commands;
     volatile uint32_t irq_status, errors;
     volatile bool gone;
