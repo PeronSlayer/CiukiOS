@@ -6,6 +6,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/task.h>
 #include <ciuki/ata.h>
+#include <ciuki/hardware_check.h>
 #include "../../src/kernel/drivers/sata_controller.h"
 #define CIUKI_CPU_H
 #define PAGE_SIZE 4096u
@@ -22,6 +23,13 @@ static uint32_t generic_pi=63,capacity_ports,capacity_present;
  * media error names it in the result taskfile), and the blk layer's
  * partial-completion and read-ahead seams as the request engine provides them. */
 static bool bad_set,failfast_now,partial_called;static uint64_t bad_lba;static uint32_t partial_reported;
+static bool request_cancelled,cancel_on_sleep,wait_cancel,eh_cancel,check_cutoff;
+static unsigned identifies,mutex_waits,reset_attempt;
+static bool recover_wait_deadline;
+static uint64_t mutex_cancel_at,mutex_release_at;
+bool blk_request_interrupted(void) {return request_cancelled;}
+bool hardware_check_io_cancelled(void) {return check_cutoff;}
+uint64_t hardware_check_io_deadline(void) {return 0;}
 void blk_request_partial(uint32_t sectors) {partial_called=true;partial_reported=sectors;}
 bool blk_request_failfast(void) {return failfast_now;}
 static uint32_t cfgaddr,flags=0x200,generation_counter;static uint64_t ticks;
@@ -30,6 +38,7 @@ static struct resource resources[64];
 static struct {void *ptr;uint32_t phys,pages;} runs[32];
 static unsigned runs_count;
 static struct task actor={.id=1};struct task *g_current=&actor;
+static struct task other_actor={.id=2};
 #define CHECK(c) do {if(!(c)){fprintf(stderr,"FAIL %u %s\n",__LINE__,#c);failures++;}}while(0)
 static uint32_t irq_save(void) {uint32_t f=flags;flags=0;return f;}
 static void irq_restore(uint32_t f) {flags=f;}
@@ -56,11 +65,24 @@ int mm_pin(struct mm_pin *p) {if(pin_fail)return -FS_ENOMEM;p->ticket=++pins_cou
 int mm_unpin(struct mm_pin *p,uint32_t generation) {CHECK(p->generation==generation);p->ticket=0;return 0;}
 gen_t gen_alloc(void) {return ++generation_counter;}
 void kmutex_init(struct kmutex *m) {memset(m,0,sizeof(*m));}
-void kmutex_lock(struct kmutex *m) {CHECK(!m->owner && flags==0x200);m->owner=g_current;}
+bool kmutex_lock_until(struct kmutex *m,uint64_t deadline)
+{
+    CHECK(flags==0x200 && m->owner!=g_current);
+    if(m->owner) {
+        CHECK(m->owner==&other_actor && deadline>ticks);mutex_waits++;
+        bool released=mutex_release_at && mutex_release_at<=deadline;
+        ticks=released ? mutex_release_at : deadline;
+        if(mutex_cancel_at && ticks>=mutex_cancel_at)request_cancelled=true;
+        if(!released)return false;
+        m->owner=NULL;mutex_release_at=0;
+    }
+    m->owner=g_current;return true;
+}
+void kmutex_lock(struct kmutex *m) {while(!kmutex_lock_until(m,deadline_after_ms(10))) {}}
 void kmutex_unlock(struct kmutex *m) {CHECK(m->owner==g_current);m->owner=NULL;}
 void kwait_wake_all(struct kwait *w) {(void)w;}
 uint64_t deadline_after_ms(uint32_t ms) {return ticks+ms;}
-void task_sleep_ms(uint32_t ms) {CHECK(flags==0x200);ticks+=ms;}
+void task_sleep_ms(uint32_t ms) {CHECK(flags==0x200);ticks+=ms;if(cancel_on_sleep)request_cancelled=true;}
 int udelay(uint32_t us) {(void)us;return 0;}
 void klog(const char *fmt,...)
 {
@@ -149,7 +171,7 @@ int sata_set_mode(struct sata_port *p,unsigned unit,const uint8_t id[512])
 }
 int sata_identify(struct sata_port *p,unsigned unit,uint8_t id[512])
 {
-    CHECK(!p->frozen);
+    CHECK(!p->frozen);identifies++;
     int e=sata_probe(p,unit,id);
     if(!e && identify_changed)id[20]='X';
     return e;
@@ -172,6 +194,9 @@ int sata_rw(struct sata_port *p,unsigned unit,bool ext,uint64_t lba,uint32_t n,v
 {
     CHECK(p->table && pins_count>=2 && unit==0 && ext && n<=15 && lba<4096 && !p->frozen);
     CHECK((fs_rd16(config+4)&4)!=0);commands++;p->commands++;
+    if(wait_cancel) {
+        cancel_on_sleep=true;CHECK(!native_delay(p->host->ctx,1000));cancel_on_sleep=false;
+    }
 #ifndef SATA_ROUND1_SOURCES
     p->lba_valid=false;p->lba=0;p->moved=0;
 #endif
@@ -182,17 +207,32 @@ int sata_rw(struct sata_port *p,unsigned unit,bool ext,uint64_t lba,uint32_t n,v
         reads++;if(dma)CHECK(p->host->ctx && ((struct sata_native_host *)p->host->ctx)->mutex.owner==g_current);
         memset(buf,0x5a,n*512);e=fail_now(p,read_fail && hit);
     }
+    if(e && eh_cancel)request_cancelled=true;
     /* As execute(): ERR/DF names the first bad sector; a DMA command moved all. */
 #ifndef SATA_ROUND1_SOURCES
     if(e==-FS_EIO && (p->status&0x21)) {p->lba_valid=true;p->lba=bad_set ? bad_lba : lba;p->moved=n;}
 #endif
     return e;
 }
-int sata_flush(struct sata_port *p,unsigned unit,bool ext) {CHECK(unit==0 && ext && !p->frozen);commands++;flushes++;return fail_now(p,flush_fail);}
-int sata_recover(struct sata_port *p,unsigned unit,const uint8_t id[512])
+int sata_flush(struct sata_port *p,unsigned unit,bool ext)
+{
+    CHECK(unit==0 && ext && !p->frozen);commands++;flushes++;
+    if(wait_cancel) {
+        cancel_on_sleep=true;CHECK(!native_delay(p->host->ctx,1000));cancel_on_sleep=false;
+    }
+    return fail_now(p,flush_fail);
+}
+int sata_recover(struct sata_port *p,unsigned unit,const uint8_t id[512],uint64_t deadline)
 {
     (void)unit;(void)id;recoveries++;
-    if(recover_fail) {if(recover_fail!=UINT32_MAX)recover_fail--;p->frozen=true;return SATA_RESET_FAILED;}
+    CHECK(deadline==ticks+ata_eh_reset_timeout(reset_attempt));
+    if(recover_wait_deadline)ticks=deadline;
+    if(eh_cancel)CHECK(!native_delay(p->host->ctx,1000));
+    if(recover_fail) {
+        reset_attempt=(reset_attempt+1)%ATA_EH_RESET_TRIES;
+        if(recover_fail!=UINT32_MAX)recover_fail--;p->frozen=true;return SATA_RESET_FAILED;
+    }
+    reset_attempt=0;
     p->frozen=false;
     /* As the real sata_recover: the reset unit must answer as the same disk
      * (fx-ataerr round 2: another disk is SATA_CHANGED, a failed IDENTIFY -FS_EIO). */
@@ -225,6 +265,8 @@ static void clear_test(void)
     route=stop_ok=true;read_fail=write_fail=flush_fail=raid_member=revoke_fail=pin_fail=compat_test=packet_test=generic_test=false;fs_wr16(config+4,7);handoffs=pata_irqs=0;
     fail_kind=FAIL_HSM;fail_times=UINT32_MAX;thaws=spd_downs=recover_fail=identify_changed=set_modes=0;spd_ok=false;
     bad_set=failfast_now=partial_called=false;bad_lba=0;partial_reported=0;
+    request_cancelled=cancel_on_sleep=wait_cancel=eh_cancel=check_cutoff=false;
+    identifies=mutex_waits=reset_attempt=0;mutex_cancel_at=mutex_release_at=0;recover_wait_deadline=false;
 }
 static int bind_test(struct ata_channel *c,struct pci_func *pci)
 {
@@ -337,10 +379,69 @@ static void sata_eh_round2(void)
     /* Four failed resets: "reset failed, giving up", every device of the
      * port disabled at once (no ATA_EH_DEV_TRIES rounds), port contained. */
     clear_test();CHECK(bind_test(&c,&pci)==1);d=&c.devices[0];
-    fail_kind=FAIL_TIMEOUT;fail_times=1;read_fail=true;recover_fail=UINT32_MAX;
+    fail_kind=FAIL_TIMEOUT;fail_times=1;read_fail=true;recover_fail=UINT32_MAX;recover_wait_deadline=true;
+    start=ticks;
     CHECK(d->block.read(&d->block,0,1,data)==-FS_EIO && recoveries==4 && c.stopped && d->block.quarantined);
+    CHECK(ticks==start+60000); /* 10/10/35/5, no fresh controller wait */
     issued=commands;CHECK(d->block.read(&d->block,0,1,data)==-FS_EQUARANTINED && commands==issued);
     printf("%s fx-ataerr round 2 native SATA: result-taskfile LBA in the sense, partial completion across commands, read-ahead not retried, failed reset (4 tries, link speed down, give up) told from a swapped drive (ENODEV, one more chance)\n",
+           failures==before ? "PASS" : "FAIL");
+}
+static void ahci_caller_budget_cases(void)
+{
+    unsigned before=failures;
+    struct ata_channel c;struct pci_func pci;uint8_t data[512];
+    /* Production native_delay, not the controller stub: an expired caller
+     * must neither manufacture HSM on clean status nor abort COMRESET. */
+    clear_test();CHECK(bind_test(&c,&pci)==1);struct ata_device *d=&c.devices[0];
+    wait_cancel=true;
+    CHECK(!d->block.read(&d->block,0,1,data) && request_cancelled);
+    CHECK(!recoveries && !d->eh.failures && !d->block.quarantined);
+    request_cancelled=false;
+    CHECK(!d->block.flush(&d->block) && request_cancelled && flushes==1 && !recoveries);
+    unsigned issued=commands;wait_cancel=false;
+    d->block.identity_guard=true;
+    CHECK(d->block.read(&d->block,0,1,data)==-FS_EAGAIN);
+    CHECK(d->block.write(&d->block,0,1,data)==-FS_EAGAIN);
+    CHECK(d->block.flush(&d->block)==-FS_EAGAIN && commands==issued && !recoveries && !thaws);
+    request_cancelled=false;
+    CHECK(!d->block.read(&d->block,0,1,data));
+    /* A real timeout still requires EH even when the caller has expired.
+     * Stop/reset/IDENTIFY/setmode complete, then the cancelled read stops
+     * before retrying. It never quarantines a healthy controller. */
+    clear_test();CHECK(bind_test(&c,&pci)==1);d=&c.devices[0];
+    read_fail=true;fail_kind=FAIL_TIMEOUT;fail_times=1;eh_cancel=true;issued=reads;
+    CHECK(d->block.read(&d->block,0,1,data)==-FS_EAGAIN && recoveries==1 && reads==issued+1);
+    CHECK(!d->block.quarantined && !c.stopped);
+    request_cancelled=false;eh_cancel=false;
+    CHECK(!d->block.read(&d->block,0,1,data));
+    check_cutoff=true;CHECK(native_delay(c.sata->owner,1000)==-FS_EIO);
+    check_cutoff=false;
+    /* A real owner holds the host mutex. Cancellation must return while
+     * that owner still holds it, or immediately after ownership is granted,
+     * without issuing a guarded IDENTIFY, data command or FLUSH. Also prove
+     * ordinary contention without cancellation eventually makes progress. */
+    for(unsigned op=0;op<3;op++)for(unsigned scenario=0;scenario<3;scenario++) {
+        clear_test();CHECK(bind_test(&c,&pci)==1);d=&c.devices[0];
+        d->block.identity_guard=true;struct kmutex *m=&c.sata->owner->mutex;
+        m->owner=&other_actor;
+        uint64_t start=ticks;mutex_release_at=start+(scenario==0 ? 1000 : 15);
+        if(scenario<2)mutex_cancel_at=start+15;
+        unsigned ids=identifies;issued=commands;
+        int e=op==0 ? d->block.read(&d->block,0,1,data) :
+            op==1 ? d->block.write(&d->block,0,1,data) : d->block.flush(&d->block);
+        CHECK(mutex_waits==2 && !c.active && !d->block.quarantined && !c.stopped);
+        if(scenario<2) {
+            CHECK(e==-FS_EAGAIN && commands==issued && identifies==ids && !recoveries && !thaws);
+            if(scenario==0)CHECK(m->owner==&other_actor && ticks==start+20 && ticks<mutex_release_at);
+            else CHECK(!m->owner && ticks==start+15);
+        } else {
+            CHECK(!e && !m->owner && commands==issued+1 && !request_cancelled);
+            CHECK(identifies==ids+(op!=0));
+        }
+        m->owner=NULL;
+    }
+    printf("%s fx-ahcieh native caller budgets: issued read/FLUSH completes, cancelled boundaries issue nothing, EH survives expired caller, hardware-check cutoff retained\n",
            failures==before ? "PASS" : "FAIL");
 }
 static void ahci_inventory_cases(void)
@@ -455,6 +556,7 @@ int main(void)
     puts("PASS fx-isosata native SATA: replacement between write and flush receives no FLUSH");
     sata_eh_cases();
     sata_eh_round2();
+    ahci_caller_budget_cases();
     clear_test();CHECK(bind_test(&c,&pci)==1);struct sata_native_host *h=sata_hosts;
     CHECK(sata_native_registry_idle(h->claims[0],h->generations[0])==1 && unmaps==1);
     CHECK(sata_native_registry_idle(h->claims[1],h->generations[1])==1 && unmaps==1);

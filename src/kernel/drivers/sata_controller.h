@@ -49,6 +49,7 @@ struct sata_port {
     uint32_t table_phys, bounce_phys;
     uint8_t status, error;
     uint8_t command;
+    bool issued; /* current command crossed the hardware issue boundary */
     uint64_t commands;
     volatile uint32_t irq_status, errors;
     volatile bool gone;
@@ -88,7 +89,8 @@ int sata_set_mode(struct sata_port *, unsigned unit, const uint8_t id[512]);
 int sata_rw(struct sata_port *, unsigned unit, bool lba48, uint64_t lba,
              uint32_t sectors, void *, bool write, bool dma);
 int sata_flush(struct sata_port *, unsigned unit, bool extended);
-int sata_recover(struct sata_port *, unsigned unit, const uint8_t expected[512]);
+/* Absolute reset-attempt deadline in io->now() milliseconds (not caller expiry). */
+int sata_recover(struct sata_port *, unsigned unit, const uint8_t expected[512], uint64_t deadline);
 int sata_thaw(struct sata_port *);                       /* fx-ataerr: after an unfrozen device error */
 int sata_down_spd_limit(struct sata_port *, unsigned unit); /* fx-ataerr: libata-sata.c, 0 when lowered */
 bool sata_port_irq(struct sata_port *);

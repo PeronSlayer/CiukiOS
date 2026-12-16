@@ -20,7 +20,7 @@ import ast, collections, subprocess
 from pathlib import Path
 # Compile with the canonical flags without invoking the image builder.
 tree = ast.parse(Path('scripts/build_kernel.py').read_text())
-scope = {}
+scope = {'ROOT': Path.cwd()}
 for node in tree.body:
     if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ('KERNEL_FRAME_LIMIT', 'CFLAGS') for t in node.targets):
         exec(compile(ast.Module(body=[node], type_ignores=[]), '<canonical-flags>', 'exec'), scope)
