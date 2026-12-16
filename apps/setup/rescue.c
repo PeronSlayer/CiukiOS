@@ -500,10 +500,11 @@ uint64_t st_rescue_estimate(const struct st_rescue_job *j, uint64_t *upper)
 }
 char st_rescue_drive(const struct st_rescue_job *j) { return j ? j->usb : 0; }
 struct write_ctx { const struct hr_bundle_progress *progress; unsigned items; };
-static void write_step(void *ctx, uint64_t done, uint64_t total)
+static void write_step(void *ctx, enum st_write_stage stage, uint64_t done, uint64_t total)
 {
     const struct write_ctx *w=ctx;
-    if (w->progress && w->progress->step) w->progress->step(w->progress->ctx,w->items,w->items,done,total);
+    unsigned item=stage==ST_WRITE_SYNCING ? HR_PROGRESS_SYNCING : stage==ST_WRITE_PUBLISHING ? HR_PROGRESS_PUBLISHING : w->items;
+    if (w->progress && w->progress->step) w->progress->step(w->progress->ctx,item,w->items,done,total);
 }
 /* Step 2: writes the archive (progress and Cancel through `progress`, which
  * may be NULL) and publishes it on the USB volume only when complete. */

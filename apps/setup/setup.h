@@ -71,8 +71,15 @@ struct st_volume { char letter; uint8_t usb, writable; char label[33], fs[8]; };
 struct st_cd { uint8_t present, ready, slot, unit; char model[41]; uint32_t generation; };
 struct st_size { uint64_t bytes, alloc_bytes; uint32_t files; uint8_t known; };
 
-/* fx-testerlogs round 4: progress and Cancel of a publication (publish_file). */
-struct st_write_progress { void *ctx; void (*step)(void *, uint64_t done, uint64_t total); volatile int *cancel; };
+/* Publication progress runs on the calling/input thread, including repeated
+ * steps during final I/O waits. Cancel before the rename keeps the old ZIP;
+ * a rename already started returns its actual commit result. */
+enum st_write_stage { ST_WRITE_SAVING, ST_WRITE_SYNCING, ST_WRITE_PUBLISHING };
+struct st_write_progress {
+    void *ctx;
+    void (*step)(void *, enum st_write_stage, uint64_t done, uint64_t total);
+    volatile int *cancel;
+};
 struct st_host {
     void *ctx;
     uint64_t (*monotonic)(void *);                                        /* ns */

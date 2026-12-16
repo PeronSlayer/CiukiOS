@@ -63,3 +63,42 @@ strings. ASan/UBSan stayed enabled; LeakSanitizer was disabled by the explicit
 sandbox exception. H1 and QEMU were not run. In the isolated production-builder
 comparison, the original matcher exceeded five seconds after `input=100`;
 the fixed builder completed in 0.012 seconds. Scratch artifacts were removed.
+
+## Round 2
+
+The review found another pre-matcher scan: `wide_extent()` retried the same
+space run from each byte when prose followed it. Advance past each whole run,
+preserving the boundary at its first space when the next token is a key.
+Exercise a generated hardware entry through `hr_bundle_write()`, after the
+last source reaches 100%, with a long space run followed by ordinary prose.
+
+The [fsync specification](https://man7.org/linux/man-pages/man2/fsync.2.html)
+states that the call blocks until the device reports completion. Rescue must
+therefore keep its input thread separate from sync and media/publication I/O.
+Use the existing owned `du_job` primitive for those operations, report syncing
+and publishing on the input thread, and pump Cancel between and during them.
+Final-stage callbacks drain input even inside the usual 50 ms repaint
+interval; unchanged status text does not invalidate the UI again.
+Wait for each job before closing or reclaiming its arguments, consistent with
+[pthread_join](https://man7.org/linux/man-pages/man3/pthread_join.3.html).
+Cancellation before the atomic rename preserves the previous complete ZIP;
+once that commit begins it must finish, and a successful commit is reported
+as saved. The existing FAT replacement transaction remains unchanged
+(`posixpath.c`/`fat_rename_replace()`).
+
+Desktop and Safe mode also need a cancellation check after their final
+`same_medium()` query, before calling the publisher. A cancellation delivered
+while that query waits must remove only the collection's temporary.
+
+The PKWARE finalisation requirements and the Resource Kit's local-report
+fallback cited above still apply; Round 2 changes neither archive format nor
+upload policy. Host evidence and the exact unsandboxed lead commands are in
+the Round 2 section of `build/codex/isocollect-report.md`.
+
+Round 2 host verification passed on the final source: the full Setup gate
+(69 frame goldens, frozen-clock Esc during blocked sync/media/rename and
+symbol uniqueness), the 115-test ISO/privacy/upload/TLS gate (two sandbox
+listener skips), all four hardware-report tests, 11,015 localized strings
+and schema freshness. ASan/UBSan remained enabled; LeakSanitizer and H1
+execution remain with the lead under the explicit sandbox exception.
+No ABI or public SDK header changed, and no new code was vendored.

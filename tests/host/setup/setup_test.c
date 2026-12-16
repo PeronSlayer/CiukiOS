@@ -20,6 +20,7 @@
 #include <string.h>
 void native_tests(const uint32_t *portrait);
 void link_tests(void);
+int setup_publication_input(struct ciuki_input_event *);
 void *__real_malloc(size_t);
 void *__real_calloc(size_t,size_t);
 static unsigned fail_allocation, allocation;
@@ -75,6 +76,7 @@ struct fixture {
     /* Round 4: the USB writing's progress steps and a Cancel during it; a
      * native LOGS folder whose listing fails while its files are readable. */
     unsigned write_steps, cancel_on_write, saving_seen; int native_logs_error;
+    unsigned native_publication, syncing_seen, publishing_seen;
     unsigned uploads;
 } f;
 static void tap(unsigned code){st_key(&a,code,1);st_key(&a,code,0);}
@@ -166,9 +168,15 @@ static int publish_file(void *c,const char *path,const char *text,size_t length,
      * in chunks and stops at Cancel with nothing published. */
     for(size_t at=0;progress&&at<length;){
         size_t take=length-at<65536?length-at:65536;at+=take;f.write_steps++;
-        if(progress->step)progress->step(progress->ctx,at,length);
+        if(progress->step)progress->step(progress->ctx,ST_WRITE_SAVING,at,length);
         if(strstr(a.status_line,"Saving CIUKILOG.ZIP"))f.saving_seen++;
         if(f.cancel_on_write&&f.write_steps>=f.cancel_on_write&&progress->cancel)*progress->cancel=1;
+        if(progress->cancel&&*progress->cancel)return -ECANCELED;
+    }
+    if(progress&&progress->step){
+        progress->step(progress->ctx,ST_WRITE_SYNCING,length,length);
+        if(progress->cancel&&*progress->cancel)return -ECANCELED;
+        progress->step(progress->ctx,ST_WRITE_PUBLISHING,length,length);
         if(progress->cancel&&*progress->cancel)return -ECANCELED;
     }
     if(strstr(path,"CIUKILOG.ZIP")){free(f.zip);f.zip=malloc(length);assert(f.zip);memcpy(f.zip,text,length);f.zip_length=length;}
@@ -278,7 +286,19 @@ static int input(void *c,struct ciuki_input_event *out,unsigned cap){
 #ifdef CIUKI_ISO_SETUP
     if(iso_setup_live)return iso_native.input(NULL,out,cap);
 #endif
-    (void)c;assert(cap>=1);f.now+=60000000;
+    (void)c;assert(cap>=1);
+    /* Finalisation must drain input even inside one 50 ms repaint interval. */
+    if(!f.native_publication)f.now+=60000000;
+    if(f.native_publication&&a.collecting&&!ui.dialog.kind){
+        if(strstr(a.status_line,"Syncing the ZIP"))f.syncing_seen++;
+        if(strstr(a.status_line,"Publishing CIUKILOG.ZIP"))f.publishing_seen++;
+        int stage=setup_publication_input(out);
+        if(stage){
+            assert((stage==1&&strstr(a.status_line,"Syncing the ZIP")) ||
+                   (stage>1&&strstr(a.status_line,"Publishing CIUKILOG.ZIP")));
+            return 1;
+        }
+    }
     /* fx-testerlogs round 3 (P2-12): the collection's progress, Cancel by Esc. */
     if(!ui.dialog.kind && strstr(a.status_line,"Collecting logs:")){
         f.progress_seen++;
@@ -998,6 +1018,18 @@ static void rescue_collect_round4(void){
     assert(strstr(f.records,"action=hardware_export result=ok files=2 filtered=1"));
     st_free(&a);
     puts("PASS fx-testerlogs rescue round 4: a native LOGS folder that cannot be listed stays native (files read by name, error named), USB writing with progress and Cancel (nothing published), Save report to USB filtered");
+}
+void rescue_native_publication(const struct st_host *native,unsigned pause)
+{
+    fixture();f.installed=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);
+    a.h.publish_file=native->publish_file;a.upload_disabled=1;f.native_publication=1;
+    st_action(&a,ST_ID_COPY_LOGS);
+    assert(a.collect_cancel&&!a.collecting&&!f.writes&&!f.uploads&&f.syncing_seen);
+    if(pause<3){
+        assert(strstr(a.status_line,"nothing was saved")&&strstr(f.records,"action=collect_logs result=cancelled"));
+        assert((pause==1)||f.publishing_seen);
+    }else assert(f.publishing_seen&&strstr(a.status_line,"Logs collected in F:")&&strstr(f.records,"action=collect_logs result=ok"));
+    no_writes();st_free(&a);
 }
 static void memory_failures(void){
     for(unsigned failure=1;failure<=4;failure++) {

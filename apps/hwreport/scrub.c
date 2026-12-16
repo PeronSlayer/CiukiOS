@@ -1066,6 +1066,9 @@ static size_t wide_extent(const char *v,size_t n)
         if (v[i]!=' ') continue;
         size_t j=i; while (j<n && v[j]==' ') j++;
         if (j==n || key_len(v+j,n-j)) return i;
+        /* Ordinary prose follows: this entire run has been examined. The
+         * next iteration starts at its following non-space byte. */
+        i=j-1;
     }
     return n;
 }

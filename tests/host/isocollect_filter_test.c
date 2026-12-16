@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
- * Exercise the production matcher's numeric work budget, independently of
- * pattern numbering in the generated schema. No alternate matcher. */
+ * Exercise the production matcher's numeric work budget and linear space
+ * scans through the real builder. No alternate matcher or builder. */
 #include "../../apps/hwreport/scrub.c"
 #include <assert.h>
 #include <stdlib.h>
@@ -51,7 +51,29 @@ int main(void)
     struct hr_bundle_progress p={NULL,progress,NULL};
     assert(!hr_bundle_write(plan,&io,NULL,&extra,1,&sink,0,&p,&result));
     assert(complete_input && finalising && bytes==result.bytes && bytes>22);
+    free(text);
+    /* fx-isocollect R2 P1: a generated line is not split into bounded input
+     * chunks. A wide key value followed by spaces and prose used to rescan
+     * that same space run from every position, before LS_STEPS applied. */
+    static const char prefix[]="[win32] exe=hl.exe";
+    static const char suffix[]="ordinary diagnostic prose";
+    size_t length=sizeof(prefix)-1+n+sizeof(suffix)-1;
+    text=malloc(length);assert(text);
+    memcpy(text,prefix,sizeof(prefix)-1);memset(text+sizeof(prefix)-1,' ',n);
+    memcpy(text+sizeof(prefix)-1+n,suffix,sizeof(suffix)-1);
+    extra=(struct hr_bundle_extra){"HARDWARE/CIUKIREP.TXT",text,length,0};
+    complete_input=finalising=0;bytes=0;
+    assert(!hr_bundle_write(plan,&io,NULL,&extra,1,&sink,0,&p,&result));
+    assert(complete_input && finalising && bytes==result.bytes && bytes>22);
+    /* Keep the first space as the boundary, including quoted values,
+     * consecutive keys and trailing spaces. */
+    assert(wide_extent("x   prose   key=1",17)==9);
+    assert(wide_extent("'x y'   key=1",13)==5);
+    assert(wide_extent("x   key=1",9)==1);
+    assert(wide_extent("x   ",4)==1);
+    assert(wide_extent("x   prose",9)==9);
     free(plan);free(text);
     puts("PASS collector numeric finalisation: malformed numeric prefixes cannot outlive the matcher work budget");
+    puts("PASS collector space finalisation: generated entries scan each space run once before ordinary prose");
     return 0;
 }

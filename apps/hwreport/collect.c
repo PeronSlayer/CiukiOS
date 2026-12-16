@@ -504,6 +504,7 @@ int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *progre
     if (!e && progress && progress->step) progress->step(progress->ctx,HR_PROGRESS_PUBLISHING,c->plan.count,0,0);
     if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
     if (!e) e=same_medium(d);
+    if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
     if (!e) e=publish(d,temporary,final,sizeof(final));
     if (e) (void)unlink(temporary);
     else snprintf(c->saved_path,sizeof(c->saved_path),"%s",final);

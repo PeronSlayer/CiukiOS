@@ -968,14 +968,23 @@ static void collect_step(void *ctx, unsigned item, unsigned items, uint64_t done
     struct st_app *a = ctx;
     unsigned percent = total ? (unsigned)(done * 100u / total) : 0;
     if (percent > 100) percent = 100;
+    char text[sizeof(a->status_line)];
     /* fx-testerlogs round 4 (review 3 finding 11): item == items is the
      * writing of the complete archive to the USB drive, also cancellable. */
-    if (item == HR_PROGRESS_FINALISING) snprintf(a->status_line, sizeof(a->status_line), "%s", _("Finalising the ZIP. Esc cancels."));
-    else if (item >= items) snprintf(a->status_line, sizeof(a->status_line), _("Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."), percent);
-    else snprintf(a->status_line, sizeof(a->status_line), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), percent, item + 1, items);
-    a->ui->dirty = 1;
+    if (item == HR_PROGRESS_FINALISING) snprintf(text, sizeof(text), "%s", _("Finalising the ZIP. Esc cancels."));
+    else if (item == HR_PROGRESS_SYNCING) snprintf(text, sizeof(text), "%s", _("Syncing the ZIP. Keep the medium connected. Cancel stops saving."));
+    else if (item == HR_PROGRESS_PUBLISHING) snprintf(text, sizeof(text), "%s", _("Publishing CIUKILOG.ZIP. Keep the medium connected."));
+    else if (item >= items) snprintf(text, sizeof(text), _("Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."), percent);
+    else snprintf(text, sizeof(text), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), percent, item + 1, items);
+    int changed=strcmp(a->status_line,text)!=0;
+    if (changed) { snprintf(a->status_line,sizeof(a->status_line),"%s",text);a->ui->dirty=1; }
     uint64_t now = now_ns(a);
-    if (now - a->last_frame >= 50000000u) { a->last_frame = now; pump(a, 0); }
+    /* Publication callbacks also run immediately after blocking I/O. Drain
+     * queued Esc even if it completed inside the normal repaint interval. */
+    if (changed || item==HR_PROGRESS_SYNCING || item==HR_PROGRESS_PUBLISHING || now - a->last_frame >= 50000000u) {
+        a->last_frame = now;
+        if (pump(a, 0)<0 || a->quit) a->collect_cancel=1;
+    }
 }
 /* Present collection results independently of the disk worker, including
  * a partial collection's warning and the manual upload instructions. */

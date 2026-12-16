@@ -28,12 +28,14 @@ static DIR *t_opendir(const char *p) { char m[4096]; return opendir(map(p,m)); }
  * MS-DOS rename does, and then fails the retry (EIO), so a writer that
  * deletes the old archive before its rename loses it. */
 static int rename_mode;
+static unsigned rename_calls;
 /* Round 3 (review-testerlogs-2 P2-7): an archive name that is visible and
  * empty when the completed temporary is renamed over it (a reservation a
  * terminated collector would leave behind as an invalid CIUKILOG.ZIP). */
 static unsigned visible_empty;
 static int t_rename(const char *a,const char *b)
 {
+    rename_calls++;
     char x[4096],y[4096]; struct stat st;
     if (rename_mode==1) {
         if (!stat(map(b,y),&st)) { errno=EEXIST; return -1; }
@@ -47,6 +49,7 @@ static int t_unlink(const char *a) { char x[4096]; return unlink(map(a,x)); }
 static size_t write_budget=(size_t)-1;
 static int fail_central;
 static void (*during_sync)(void);
+static void (*during_media)(void);
 static int t_fsync(int fd)
 {
     void (*hook)(void)=during_sync;during_sync=NULL;if(hook)hook();
@@ -116,6 +119,7 @@ int ciuki_devctl(int fd,uint32_t op,void *out,uint32_t size)
 {
     (void)fd;
     if (op==MEDIA_GET_STATE) { assert(size==sizeof(struct ciuki_media_state)); struct ciuki_media_state *s=out;
+        void (*hook)(void)=during_media;during_media=NULL;if(hook)hook();
         s->removable_mask=1u<<5; s->type[5]=CIUKI_MEDIA_USB; s->generation[5]=generation; return 0; }
     if (op==MEDIA_GET_SPACE) { struct ciuki_media_space *s=out; s->cluster_bytes=4096; s->total_clusters=1000; s->free_clusters=s->drive==5 ? 900 : 10; return 0; }
     if (op==MEDIA_GET_FILESYSTEM) {
@@ -180,6 +184,13 @@ static void other_collector(const char *path)
     fputs("another collector's archive",f); fclose(f);
 }
 static unsigned cancel_phase;
+static volatile int *media_cancel;
+static void cancel_in_media(void) { assert(!*media_cancel);*media_cancel=1; }
+static void media_step(void *ctx,unsigned item,unsigned items,uint64_t done,uint64_t total)
+{
+    (void)items;(void)done;(void)total;
+    if (item==HR_PROGRESS_PUBLISHING) { media_cancel=ctx;during_media=cancel_in_media; }
+}
 static void final_step(void *ctx,unsigned item,unsigned items,uint64_t done,uint64_t total)
 {
     (void)items;(void)done;(void)total;
@@ -411,6 +422,14 @@ int main(int argc,char **argv)
         struct hr_bundle_progress final_progress={(void *)&cancel,final_step,&cancel};
         assert(hr_collect_save(c,&final_progress)==-ECANCELED);
         assert(!temporaries("/mnt/f") && archive_crc(c->saved_path)==previous);
+    }
+    /* fx-isocollect R2 P2: Esc arrives while the final MEDIA_GET_STATE is
+     * waiting. Both desktop and Safe mode must stop before any rename. */
+    for (unsigned mode=HR_MODE_DESKTOP;mode<=HR_MODE_SAFE;mode++) {
+        c->mode=mode;cancel=0;unsigned before=rename_calls;
+        struct hr_bundle_progress media_progress={(void *)&cancel,media_step,&cancel};
+        assert(hr_collect_save(c,&media_progress)==-ECANCELED && cancel && !during_media);
+        assert(rename_calls==before && !temporaries("/mnt/f") && archive_crc(c->saved_path)==previous);
     }
     cancel=0;assert(!hr_collect_save(c,NULL));
     hr_collect_free(c); free(c); free(n);
