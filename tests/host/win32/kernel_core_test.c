@@ -2102,6 +2102,8 @@ static void test_spawn_exceptions(void)
     struct proc_thread *t=0;for(unsigned i=0;i<CIUKI_THREAD_MAX;i++)if(proc_thread_slot(i)&&proc_thread_slot(i)->process==p){t=proc_thread_slot(i);break;}
     CHECK(t&&p->personality==PROC_WIN32&&t->teb&&t->emergency&&t->stack_base+t->stack_bytes<p->w32_image);
     uint32_t prefix[14];CHECK(!ua_read(p->memory,prefix,t->teb,sizeof(prefix))&&prefix[0]==UINT32_MAX&&prefix[6]==t->teb&&prefix[8]==p->pid&&prefix[9]==t->tid&&prefix[12]==p->w32_peb);
+    uint32_t heaps[3];CHECK(!ua_read(p->memory,heaps,p->w32_peb+0x88,sizeof(heaps)));
+    CHECK(!heaps[0]&&heaps[1]==892&&heaps[2]==p->w32_peb+0x210);
     uint32_t params;CHECK(!ua_read(p->memory,&params,p->w32_peb+16,4));struct ciuki_w32_parameters par;CHECK(!ua_read(p->memory,&par,params,sizeof(par)));char command[24];CHECK(!ua_read(p->memory,command,par.command_line,19)&&!strcmp(command,"\"quoted  argument\""));
     uint8_t gate[3];CHECK(!ua_read(p->memory,gate,CIUKI_W32_GATE,3)&&gate[0]==0xcd&&gate[1]==0x80&&gate[2]==0xc3);
     p->w32_dispatcher=0x70011000;t->task->win32=true;

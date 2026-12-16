@@ -254,6 +254,10 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
     if (!err) err = ua_write(p->memory, parameters, &extended, sizeof(extended));
     if (!err) err = ua_write(p->memory, p->w32_peb + 8, &p->w32_image, 4);
     if (!err) err = ua_write(p->memory, p->w32_peb + 0x10, &parameters, 4);
+    /* XP x86 uses the remainder of the PEB page for the initial vector.
+     * The RTL publishes the count once the first heap exists. */
+    uint32_t heaps[2] = {(PAGE_SIZE - 0x210) / 4, p->w32_peb + 0x210};
+    if (!err) err = ua_write(p->memory, p->w32_peb + 0x8c, heaps, sizeof(heaps));
     uint32_t version[4] = {4, 10, 2222, 1};
     if (!err) err = ua_write(p->memory, p->w32_peb + 0xa4, version, sizeof(version));
     if(!err)err=w32_shared_map(p);

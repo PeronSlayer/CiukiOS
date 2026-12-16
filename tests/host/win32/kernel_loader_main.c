@@ -565,10 +565,10 @@ static int module_headers(const char *path){
         CHECK((m->pe.base!=preferred)==relocated);
         for(ULONG i=0;i<m->pe.headers;i++)
             if(i<nt+52||i>=nt+56)CHECK(image[i]==source.bytes[i]);
-        /* Cached images are relocated by the kernel (Wine's mapping-side
-         * convention); the uncached path leaves the preferred header base
-         * and the SDK applies the delta. Both must relocate exactly once. */
-        CHECK(w32_u32(image+nt+52)==(getenv("W32_MODEL_IMAGE_CACHE")?m->pe.base:preferred));
+        /* Cache and SDK apply exactly one delta and publish the live base. */
+        CHECK(w32_u32(image+nt+52)==m->pe.base && m->pe.preferred==preferred);
+        CHECK(m->entry.DllBase==image && m->entry.SizeOfImage==m->pe.size);
+        CHECK(m->entry.TimeDateStamp==w32_u32(image+nt+8));
         CHECK(w32_u32(image+0x1001)==w32_u32(source.bytes+0x201)+m->pe.base-preferred);
         CHECK(w32_u32(image+nt+80)==m->pe.size&&w32_u32(image+nt+84)==m->pe.headers);
         printf("KERNEL_HEADER relocated=%u base=%08x lfanew=%08x image_base=%08x image_size=%08x headers=%08x sections=%u\n",

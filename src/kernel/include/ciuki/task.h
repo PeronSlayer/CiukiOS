@@ -97,6 +97,7 @@ struct task {
     void *fpu_alloc;
     bool fpu_valid;
     bool win32;
+    bool w32_loader_reads; /* bounded user-return observation pending */
     /* fx-hlnew (trial upd12o, c000008f in hl.exe and opengl32.dll): the first
      * lazy-FPU save that found an unmasked x87 or SSE exception in this Win32
      * thread's state (g_ticks | 1; 0 = never) and that state (FCW in the low

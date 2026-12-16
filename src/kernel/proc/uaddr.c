@@ -1939,6 +1939,30 @@ int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t byte
 int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
 { return transfer(u,src,dst,bytes,false,false); }
 
+uint32_t ua_sample_page(struct uaddr *u, uint32_t va, uint32_t restore)
+{
+    if (!u || va >= CIUKI_MAIN_STACK_LIMIT || (va & (PAGE_SIZE - 1))) return 0;
+    uint32_t *p = pte(u, va, false);
+    if (!p) return 0;
+    if (restore) {
+        /* No remap or context switch can intervene. Only restore the same
+         * present RAM mapping. Preserve hardware-updated A/D bits. */
+        if (((*p ^ restore) & ~(PTE_A | PTE_D)) != PTE_U) return 0;
+        *p |= PTE_U;
+    } else {
+        const struct ua_extent *e = ua_find(u, va);
+        if (!e || u->closing || e->kind != UA_W32 || !(e->prot & PROT_READ) ||
+            (e->prot & PROT_EXEC) || e->w32_state != W32_MEM_COMMIT ||
+            (e->w32_protect & W32_PAGE_GUARD) ||
+            (*p & (PTE_P | PTE_U | PTE_OWN)) != (PTE_P | PTE_U | PTE_OWN))
+            return 0;
+        restore = *p;
+        *p &= ~PTE_U;
+    }
+    flush(u, va);
+    return restore;
+}
+
 int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
 {
     if (!u || bytes > 256) return -EFAULT;

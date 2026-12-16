@@ -23,6 +23,8 @@
 #include "heap_host_core.h"
 #include <pthread.h>
 NTSTATUS W32API wine_RtlQueryHeapInformation(void *, int, void *, uintptr_t, uintptr_t *);
+/* Same initial PEB/vector adjacency as the kernel, with native pointers. */
+static struct { struct w32_peb peb; void *slots[892]; } page;
 #define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 static unsigned lcg(uint64_t *s) {
     *s = *s * 6364136223846793005ull + 1442695040888963407ull;
@@ -91,6 +93,7 @@ static int size_ok(void *heap, void *p, uint32_t size, int shrunk) {
 static void *stress(void *arg) {
     struct worker *w = arg;
     host_thread_begin();
+    w32_model_teb->ProcessEnvironmentBlock = &page.peb;
     enum { SLOTS = 256 };
     uint8_t *slot[SLOTS] = {0};
     uint32_t size[SLOTS] = {0};
@@ -131,10 +134,14 @@ static void *stress(void *arg) {
 }
 int main(void) {
     host_thread_begin();
+    w32_model_teb->ProcessEnvironmentBlock = &page.peb;
+    page.peb.MaximumNumberOfHeaps = 892;
+    page.peb.ProcessHeaps = page.slots;
     /* The loader's process heap (w32_ldr_start_process) comes first. */
     void *process = RtlCreateHeap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0);
     CHECK(process && !((uintptr_t)process & 0xffff));
-    host_peb.ProcessHeap = process;
+    CHECK(page.peb.ProcessHeap == process && page.peb.NumberOfHeaps == 1);
+    CHECK(page.peb.MaximumNumberOfHeaps == 892 && page.peb.ProcessHeaps == page.slots && page.slots[0] == process);
     /* The wrapper preserves XP's legacy debugger-check offsets alongside
      * Wine's active modern fields; no-debugger process heap is growable. */
     unsigned legacy_flags=sizeof(void *)==4?0x0c:0x14,legacy_force=sizeof(void *)==4?0x10:0x18;
@@ -240,6 +247,7 @@ int main(void) {
         void *list[16] = {0};
         ULONG total = RtlGetProcessHeaps(0, 0);
         CHECK(total >= 3 && total <= 16 && RtlGetProcessHeaps(16, list) == total && list[0] == process);
+        CHECK(page.peb.NumberOfHeaps == total && !memcmp(page.peb.ProcessHeaps,list,total * sizeof(*list)));
         unsigned seen = 0;
         for (ULONG i = 0; i < total; i++) seen += list[i] == crt || list[i] == extra;
         CHECK(seen == 2);
@@ -264,6 +272,8 @@ int main(void) {
         CHECK(largest >= 1000);
         CHECK(RtlFreeHeap(extra, 0, small) && !RtlDestroyHeap(extra));
         CHECK(RtlGetProcessHeaps(16, list) == total - 1);
+        CHECK(page.peb.NumberOfHeaps == total - 1 && !page.peb.ProcessHeaps[total - 1]);
+        CHECK(!memcmp(page.peb.ProcessHeaps,list,(total - 1) * sizeof(*list)));
         static uint32_t not_a_heap[64];
         NtCurrentTeb()->LastErrorValue = 0;
         CHECK(!RtlCompactHeap(not_a_heap, 0) && NtCurrentTeb()->LastErrorValue == 6);
@@ -338,5 +348,18 @@ int main(void) {
            "shims, exceptions (reserves=%u commits=%u decommits=%u releases=%u; 64-bit host LFH shrink "
            "deviations=%u)\n",
            vm_ops.reserves, vm_ops.commits, vm_ops.decommits, vm_ops.releases, host64_lfh_deviations);
+    /* A fixed 64 KiB reservation per heap keeps this below 56 MiB of VA. */
+    void *extra[892], *all[893];
+    for (unsigned i = 0; i < 892; i++) {
+        extra[i] = RtlCreateHeap(0, 0, 65536, 4096, 0, 0);
+        CHECK(extra[i] && page.peb.NumberOfHeaps == i + 2);
+        if (i < 891) CHECK(page.peb.ProcessHeaps == page.slots);
+    }
+    CHECK(page.peb.MaximumNumberOfHeaps >= 893 && page.peb.ProcessHeaps != page.slots);
+    CHECK(RtlGetProcessHeaps(893,all) == 893 && !memcmp(all,page.peb.ProcessHeaps,sizeof(all)));
+    for (unsigned i = 0; i < 892; i++)
+        CHECK(!RtlDestroyHeap(extra[i]) && !page.peb.ProcessHeaps[892-i]);
+    CHECK(page.peb.NumberOfHeaps == 1 && page.peb.ProcessHeaps[0] == process);
+    puts("PASS XP heap vector adjacency, growth at 893 heaps, enumeration and removal");
     return 0;
 }

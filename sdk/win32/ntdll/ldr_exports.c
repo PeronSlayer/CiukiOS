@@ -196,6 +196,7 @@ NTSTATUS W32API LdrDisableThreadCalloutsForDll(void *base) {
     if (m->tls_index != 0xffffffffu)
         return STATUS_INVALID_PARAMETER;
     m->disable_threads = 1;
+    m->entry.Flags |= 0x40000; /* LDRP_DONT_CALL_FOR_THREADS */
     return 0;
 }
 /* LDR_ADDREF_DLL_PIN (1) keeps the module loaded for the life of the process
@@ -210,7 +211,8 @@ NTSTATUS W32API LdrAddRefDll(ULONG flags, void *base) {
             m->references = 0x7fffffffu;
         else if (m->references < 0x7fffffffu)
             m->references++;
-        m->entry.LoadCount = (flags & 1) || m->references > 65535 ? 65535 : m->references;
+        if (m->entry.LoadCount != 0xffff)
+            m->entry.LoadCount = (flags & 1) || m->references > 65535 ? 65535 : m->references;
     }
     RtlLeaveCriticalSection(&loader->lock);
     return m ? 0 : STATUS_DLL_NOT_FOUND;

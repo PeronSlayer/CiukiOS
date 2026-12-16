@@ -191,6 +191,9 @@ int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
  * with user read permissions. No faults, pins, allocations or scheduling.
  * Failure leaves DST untouched; guard and accessed/dirty state are unchanged. */
 int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
+/* UP only, interrupts off. Mask user access for one user interval. Restore
+ * the returned nonzero token at the next trap, before ordinary kernel work. */
+uint32_t ua_sample_page(struct uaddr *u, uint32_t va, uint32_t restore);
 int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes);
 int copy_from_user(void *dst, uint32_t src, uint32_t bytes);
 int copy_to_user(uint32_t dst, const void *src, uint32_t bytes);

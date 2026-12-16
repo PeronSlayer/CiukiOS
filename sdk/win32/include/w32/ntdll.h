@@ -71,7 +71,11 @@ struct w32_peb_ldr {
     uint8_t padding[3];
     void *SsHandle;
     LIST_ENTRY InLoadOrderModuleList, InMemoryOrderModuleList, InInitializationOrderModuleList;
+    void *EntryInProgress;
 };
+/* NT 5.1 SP2/SP3 x86. The kernel supplies a page, with the initial heap
+ * vector immediately after this record. Keep the final padding explicit
+ * for ELF i386, whose default alignment for 64-bit integers is four. */
 struct w32_peb {
     BOOLEAN InheritedAddressSpace, ReadImageFileExecOptions, BeingDebugged, padding;
     void *Mutant, *ImageBaseAddress;
@@ -79,6 +83,39 @@ struct w32_peb {
     struct w32_process_parameters *ProcessParameters;
     void *SubSystemData, *ProcessHeap;
     RTL_CRITICAL_SECTION *FastPebLock;
+    NTSTATUS (W32API *FastPebLockRoutine)(RTL_CRITICAL_SECTION *);
+    NTSTATUS (W32API *FastPebUnlockRoutine)(RTL_CRITICAL_SECTION *);
+    ULONG EnvironmentUpdateCount;
+    void *KernelCallbackTable;
+    ULONG SystemReserved, AtlThunkSListPtr32;
+    void *FreeList;
+    ULONG TlsExpansionCounter;
+    void *TlsBitmap;
+    ULONG TlsBitmapBits[2];
+    void *ReadOnlySharedMemoryBase, *ReadOnlySharedMemoryHeap, **ReadOnlyStaticServerData;
+    void *AnsiCodePageData, *OemCodePageData, *UnicodeCaseTableData;
+    ULONG NumberOfProcessors, NtGlobalFlag, padding6c;
+    int64_t CriticalSectionTimeout;
+    ULONG HeapSegmentReserve, HeapSegmentCommit;
+    ULONG HeapDeCommitTotalFreeThreshold, HeapDeCommitFreeBlockThreshold;
+    ULONG NumberOfHeaps, MaximumNumberOfHeaps;
+    void **ProcessHeaps;
+    void *GdiSharedHandleTable, *ProcessStarterHelper;
+    ULONG GdiDCAttributeList;
+    RTL_CRITICAL_SECTION *LoaderLock;
+    ULONG OSMajorVersion, OSMinorVersion;
+    uint16_t OSBuildNumber, OSCSDVersion;
+    ULONG OSPlatformId, ImageSubsystem, ImageSubsystemMajorVersion, ImageSubsystemMinorVersion;
+    ULONG ImageProcessAffinityMask, GdiHandleBuffer[34];
+    void (W32API *PostProcessInitRoutine)(void);
+    void *TlsExpansionBitmap;
+    ULONG TlsExpansionBitmapBits[32], SessionId;
+    uint64_t AppCompatFlags, AppCompatFlagsUser;
+    void *pShimData, *AppCompatInfo;
+    UNICODE_STRING CSDVersion;
+    void *ActivationContextData, *ProcessAssemblyStorageMap;
+    void *SystemDefaultActivationContextData, *SystemAssemblyMap;
+    ULONG MinimumStackCommit, padding20c;
 };
 struct w32_teb {
     struct w32_tib Tib;
@@ -147,6 +184,17 @@ _Static_assert(offsetof(struct w32_peb, BeingDebugged) == 2, "PEB.BeingDebugged"
 _Static_assert(offsetof(struct w32_peb, ImageBaseAddress) == 8, "PEB.ImageBaseAddress");
 _Static_assert(offsetof(struct w32_peb, Ldr) == 0x0c, "PEB.Ldr");
 _Static_assert(offsetof(struct w32_peb, FastPebLock) == 0x1c, "PEB.FastPebLock");
+_Static_assert(sizeof(struct w32_peb) == 0x210, "XP PEB");
+_Static_assert(offsetof(struct w32_peb, NtGlobalFlag) == 0x68, "PEB.NtGlobalFlag");
+_Static_assert(offsetof(struct w32_peb, NumberOfHeaps) == 0x88, "PEB.NumberOfHeaps");
+_Static_assert(offsetof(struct w32_peb, MaximumNumberOfHeaps) == 0x8c, "PEB.MaximumNumberOfHeaps");
+_Static_assert(offsetof(struct w32_peb, ProcessHeaps) == 0x90, "PEB.ProcessHeaps");
+_Static_assert(offsetof(struct w32_peb, LoaderLock) == 0xa0, "PEB.LoaderLock");
+_Static_assert(offsetof(struct w32_peb, OSMajorVersion) == 0xa4, "PEB.OSMajorVersion");
+_Static_assert(offsetof(struct w32_peb, ImageSubsystem) == 0xb4, "PEB.ImageSubsystem");
+_Static_assert(sizeof(struct w32_peb_ldr) == 0x28, "XP PEB_LDR_DATA");
+_Static_assert(offsetof(struct w32_peb_ldr, EntryInProgress) == 0x24, "Ldr.EntryInProgress");
+_Static_assert(offsetof(struct w32_peb_ldr, InMemoryOrderModuleList) == 0x14, "Ldr memory order");
 _Static_assert(offsetof(struct w32_peb_ldr, InLoadOrderModuleList) == 0x0c, "PEB_LDR_DATA");
 _Static_assert(offsetof(struct w32_peb_ldr, InInitializationOrderModuleList) == 0x1c,
                "PEB_LDR_DATA init order");

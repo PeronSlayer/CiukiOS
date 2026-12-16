@@ -96,3 +96,183 @@ Direct image reads remain invisible to these API completions. A further
 lead-directed observation of read addresses, or an XP comparison trace of
 the same requests, may still be necessary. Do not infer a root cause from
 an absence of procedure-lookup records when drops are nonzero.
+
+## Round 2 — XP x86 loader audit
+
+Research checked on 2026-12-16 before implementation. This comparison targets
+the 32-bit NT 5.1 SP2/SP3 layouts visible through FS. The sources are
+[Chappell on the PEB](https://www.geoffchappell.com/studies/windows/km/ntoskrnl/inc/api/pebteb/peb/index.htm),
+[PEB_LDR_DATA](https://www.geoffchappell.com/studies/windows/km/ntoskrnl/inc/api/ntpsapi_x/peb_ldr_data.htm)
+and [LDR_DATA_TABLE_ENTRY](https://www.geoffchappell.com/studies/windows/km/ntoskrnl/inc/api/ntldr/ldr_data_table_entry.htm),
+the [SP2 type listing](https://msdn.mirt.net/winxpsp2_x86.html) and SP3 symbol
+layouts for the [PEB](https://www.vergiliusproject.com/kernels/x86/windows-xp/sp3/_PEB)
+and [TEB](https://www.vergiliusproject.com/kernels/x86/windows-xp/sp3/_TEB).
+[Microsoft's public loader definition](https://learn.microsoft.com/en-us/windows/win32/api/winternl/ns-winternl-peb_ldr_data)
+exposes only selected fields. The following tables use hex byte offsets and
+hex widths, grouped by consecutive fields. All unmarked scalar widths are 4.
+A list node has Flink at +0 and Blink at +4. Each counted Unicode string has
+Length at +0 (2), MaximumLength at +2 (2) and Buffer at +4 (4).
+
+| PEB_LDR_DATA, 28 bytes | SP2/SP3 field and width | Earlier CiukiOS |
+|---|---|---|
+| 00, 04, 05, 08 | Length, Initialized (1), padding (3), SsHandle | Length 24, otherwise aligned |
+| 0c, 14, 1c | InLoadOrderModuleList, InMemoryOrderModuleList, InInitializationOrderModuleList (8 each) | Offsets match, embedded in static loader |
+| 24 | EntryInProgress | Missing. NULL outside a manifest probe |
+
+| LDR_DATA_TABLE_ENTRY, 50 bytes | SP2/SP3 field and width | Earlier CiukiOS |
+|---|---|---|
+| 00, 08, 10 | InLoadOrderLinks, InMemoryOrderLinks, InInitializationOrderLinks (8 each) | Correct offsets, different membership |
+| 18, 1c, 20 | DllBase, EntryPoint, SizeOfImage | Zero entry RVA incorrectly gave base |
+| 24, 2c | FullDllName, BaseDllName (8 each) | Both present |
+| 34, 38, 3a | Flags, LoadCount (2), TlsIndex (2) | Flags zero, external count only, internal TLS slot exposed |
+| 3c, 40 | HashLinks (8), aliases SectionPointer and CheckSum | Path storage |
+| 44 | TimeDateStamp, alias LoadedImports | Path storage |
+| 48, 4c | EntryPointActivationContext, PatchInformation | Path storage. NULL when unused |
+
+| PEB, 210 bytes | Fields in order |
+|---|---|
+| 00–03 | InheritedAddressSpace, ReadImageFileExecOptions, BeingDebugged, SpareBool (1 each) |
+| 04, 08, 0c, 10, 14, 18, 1c | Mutant, ImageBaseAddress, Ldr, ProcessParameters, SubSystemData, ProcessHeap, FastPebLock |
+| 20, 24, 28, 2c, 30, 34, 38 | FastPebLockRoutine, FastPebUnlockRoutine, EnvironmentUpdateCount, KernelCallbackTable, SystemReserved, AtlThunkSListPtr32, FreeList |
+| 3c, 40, 44 | TlsExpansionCounter, TlsBitmap, TlsBitmapBits (8) |
+| 4c, 50, 54, 58, 5c, 60 | ReadOnlySharedMemoryBase, ReadOnlySharedMemoryHeap, ReadOnlyStaticServerData, AnsiCodePageData, OemCodePageData, UnicodeCaseTableData |
+| 64, 68, 6c, 70 | NumberOfProcessors, NtGlobalFlag, padding, CriticalSectionTimeout (8) |
+| 78, 7c, 80, 84 | HeapSegmentReserve, HeapSegmentCommit, HeapDeCommitTotalFreeThreshold, HeapDeCommitFreeBlockThreshold |
+| 88, 8c, 90 | NumberOfHeaps, MaximumNumberOfHeaps, ProcessHeaps |
+| 94, 98, 9c, a0 | GdiSharedHandleTable, ProcessStarterHelper, GdiDCAttributeList, LoaderLock |
+| a4, a8, ac, ae, b0 | OSMajorVersion, OSMinorVersion, OSBuildNumber (2), OSCSDVersion (2), OSPlatformId |
+| b4, b8, bc, c0, c4 | ImageSubsystem, ImageSubsystemMajorVersion, ImageSubsystemMinorVersion, ImageProcessAffinityMask, GdiHandleBuffer (88) |
+| 14c, 150, 154, 1d4 | PostProcessInitRoutine, TlsExpansionBitmap, TlsExpansionBitmapBits (80), SessionId |
+| 1d8, 1e0, 1e8, 1ec, 1f0 | AppCompatFlags (8), AppCompatFlagsUser (8), pShimData, AppCompatInfo, CSDVersion (8) |
+| 1f8, 1fc, 200, 204, 208, 20c | ActivationContextData, ProcessAssemblyStorageMap, SystemDefaultActivationContextData, SystemAssemblyMap, MinimumStackCommit, end padding |
+
+The old SDK stopped at 20. The kernel already allocates a zeroed page,
+sets +08 and +10 and selects +a4..b3 by personality. Keep these version
+choices. Unimplemented subsystems retain reserved zero storage. CiukiOS uses
+SubSystemData for its bootstrap endpoints and a recursive lock for both
+loader and PEB users. Publish the loader lock and actual subsystem fields.
+
+| TEB, fb8 bytes | Fields in order |
+|---|---|
+| 00, 04, 08, 0c, 10, 14, 18 | NT_TIB ExceptionList, StackBase, StackLimit, SubSystemTib, FiberData/Version, ArbitraryUserPointer, Self |
+| 1c, 20, 24, 28, 2c, 30, 34, 38 | EnvironmentPointer, ClientId process and thread, ActiveRpcHandle, ThreadLocalStoragePointer, ProcessEnvironmentBlock, LastErrorValue, CountOfOwnedCriticalSections |
+| 3c, 40, 44, ac, c0, c4, c8, cc | CsrClientThread, Win32ThreadInfo, User32Reserved (68), UserReserved (14), WOW32Reserved, CurrentLocale, FpSoftwareStatusRegister, SystemReserved1 (d8) |
+| 1a4, 1a8, 1bc, 1d4 | ExceptionCode, ActivationContextStack (14), SpareBytes1 (18), GdiTebBatch (4e0) |
+| 6b4, 6bc, 6c0, 6c4, 6c8, 6cc | RealClientId (8), GdiCachedProcessHandle, GdiClientPID, GdiClientTID, GdiThreadLocalInfo, Win32ClientInfo (f8) |
+| 7c4, b68, bdc, be0, be4, be8, bec, bf0 | glDispatchTable (3a4), glReserved1 (74), glReserved2, glSectionInfo, glSection, glTable, glCurrentRC, glContext |
+| bf4, bf8, c00, e0a, e0c, e10 | LastStatusValue, StaticUnicodeString (8), StaticUnicodeBuffer (20a), padding (2), DeallocationStack, TlsSlots (100) |
+| f10, f18, f1c, f20, f28, f2c | TlsLinks (8), Vdm, ReservedForNtRpc, DbgSsReserved (8), HardErrorsAreDisabled, Instrumentation (40) |
+| f6c, f70, f74–f77 | WinSockData, GdiBatchCount, InDbgPrint, FreeStackOnTermination, HasFiberData, IdealProcessor (last four 1 each) |
+| f78, f7c, f80, f84, f88, f94 | Spare3, ReservedForPerf, ReservedForOle, WaitingOnLoaderLock, Wx86Thread (c), TlsExpansionSlots |
+| f98, f9c, fa0, fa4, fa8, fac, fb0, fb4, fb5 | ImpersonationLocale, IsImpersonating, NlsCache, pShimData, HeapVirtualAffinity, CurrentTransactionHandle, ActiveFrame, SafeThunkCall (1), BooleanSpare (3) |
+
+The TEB links already agree. The kernel writes the first 38 bytes at thread
+creation, the loader installs the TLS vector at 2c. Other NT fields have
+their own storage or reserved ranges. Keep the private extension at 1000
+within the 2000-byte allocation and the existing FS selector.
+
+### Ownership, order and mapping decision
+
+[Windows Internals, fourth edition, ch. 6, Process Internals](https://flylib.com/books/en/4.491.1.51/3/)
+describes the user PEB and the heap vector immediately following it.
+The [debugger example](https://flylib.com/books/en/4.491.1.51/1/) shows the
+image, ntdll, kernel32 sequence. [ReactOS process setup](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/mm/ARM3/procsup.c)
+derives capacity from page remainder. Use (1000 − 210) / 4 = 892 decimal
+initial slots in a target process. Update the vector from the actual
+[Wine 10 heap enumeration](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/heap.c)
+at RTL create/destroy, including direct callers. Keep the existing allocator
+and [heap API](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-getprocessheaps).
+
+[ReactOS initialization](https://raw.githubusercontent.com/reactos/reactos/master/dll/ntdll/ldr/ldrinit.c),
+[loader insertion](https://raw.githubusercontent.com/reactos/reactos/master/dll/ntdll/ldr/ldrutils.c),
+[hash definition](https://raw.githubusercontent.com/reactos/reactos/master/dll/ntdll/include/ntdllp.h),
+[flag masks](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/ndk/ldrtypes.h)
+and the [Wine 10 loader](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ntdll/loader.c)
+support the following model. Chappell dates static PebLdr to 5.2. Use
+process-heap storage for 5.1 list heads and records, independent of fixed
+addresses. Keep internal TLS slots private and mark static TLS in the entry.
+
+| List | Before | XP model |
+|---|---|---|
+| Load | ntdll, EXE, imports, kernel32 when demanded | EXE, ntdll, kernel32, remaining mappings in discovery order |
+| Memory | Same sequence as load | Same as load, independent of ascending base |
+| Initialization | Completed callbacks including EXE | ntdll first, then DLLs in dependency order, no EXE |
+| Hash | None | 32 circular buckets by folded first character |
+| Datafile | Omitted | Omitted from all four |
+
+[Microsoft PE/COFF](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
+defines ImageBase as preferred. For the directive's mapped-base agreement,
+retain the file preference in pe.preferred and normalize the live header
+after applying the delta once, matching the existing cache convention. This
+is a CiukiOS mapping decision. No XP binary identity is inferred. Compare
+the other mapped header bytes with the input in the host model. Use the
+COFF timestamp, mapped base, image size and nullable entry RVA for the
+loader entry. Preserve directory order and the actual build's exports.
+
+| Structure and relative offsets | PE32 fields in order |
+|---|---|
+| DOS 00–1a (2 each) | e_magic, e_cblp, e_cp, e_crlc, e_cparhdr, e_minalloc, e_maxalloc, e_ss, e_sp, e_csum, e_ip, e_cs, e_lfarlc, e_ovno |
+| DOS 1c, 24, 26, 28, 3c | e_res (8), e_oemid (2), e_oeminfo (2), e_res2 (14), e_lfanew |
+| NT 00, 04, 06, 08 | Signature, Machine (2), NumberOfSections (2), TimeDateStamp |
+| NT 0c, 10, 14, 16 | PointerToSymbolTable, NumberOfSymbols, SizeOfOptionalHeader (2), Characteristics (2) |
+| NT 18, 1a, 1b, 1c, 20, 24 | Magic (2), MajorLinkerVersion (1), MinorLinkerVersion (1), SizeOfCode, SizeOfInitializedData, SizeOfUninitializedData |
+| NT 28, 2c, 30, 34, 38, 3c | AddressOfEntryPoint, BaseOfCode, BaseOfData, ImageBase, SectionAlignment, FileAlignment |
+| NT 40–4a (2 each) | MajorOperatingSystemVersion, MinorOperatingSystemVersion, MajorImageVersion, MinorImageVersion, MajorSubsystemVersion, MinorSubsystemVersion |
+| NT 4c, 50, 54, 58, 5c, 5e | Win32VersionValue, SizeOfImage, SizeOfHeaders, CheckSum, Subsystem (2), DllCharacteristics (2) |
+| NT 60, 64, 68, 6c, 70, 74 | SizeOfStackReserve, SizeOfStackCommit, SizeOfHeapReserve, SizeOfHeapCommit, LoaderFlags, NumberOfRvaAndSizes |
+| NT 78 + 8 × index | VirtualAddress (file offset for certificates), Size at +4. Export, import, resource, exception, certificate, relocation, debug, architecture, global pointer, TLS, load configuration, bound import, IAT, delay import, CLR, reserved |
+| Section 00, 08, 0c, 10, 14 | Name (8), VirtualSize, VirtualAddress, SizeOfRawData, PointerToRawData |
+| Section 18, 1c, 20, 22, 24 | PointerToRelocations, PointerToLinenumbers, NumberOfRelocations (2), NumberOfLinenumbers (2), Characteristics |
+
+DOS occupies 40 bytes. NT starts at image + e_lfanew, after the variable
+stub. Signature and COFF together occupy 18 bytes. The PE32 optional header
+is e0 bytes with all 10 hex directories. The section table starts at
+NT + 18 + SizeOfOptionalHeader, with 28 bytes per section. The diagnostic
+reports header offsets from the **image base**, including for NT fields.
+
+[Platform paging and invalidation, Intel SDM vol. 3A, ch. 4 and #PF](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+provide a way to sample first accesses from CR2 without reading an instruction
+or exposing a hardware debug register. Restrict temporary U/S changes to
+resident RAM for the returning thread, restore before ordinary kernel work
+on this UP kernel and exclude writes, execution and nonmatching offsets.
+Use a bounded sample with deferred output. A hit identifies an access.
+Absence cannot establish that the caller did no further reads on that page.
+The read-only Windows 98 Resource Kit, wrkc25_1.htm lines 22–30, discusses
+32-bit heaps and the System VM. Its architecture chapters contain no XP
+PEB/TEB layout and supply no NT offsets.
+
+### Round 2 observation and evidence
+
+Only a protected trace with a successful ntdll handle completion opens a
+window. The last matching completion selects the thread. At its final
+user return, read resident metadata and temporarily clear U/S in eligible
+data PTEs. Restore the original permissions at the next user trap before
+dispatch or scheduling, preserving hardware A/D updates. The watchdog NMI
+has a separate return path. A synthetic protection fault retries with the
+touched page accessible. A genuine fault still goes to its regular handler.
+Cold, executable and guarded pages are excluded. No single stepping, code
+inspection, user debug registers, page-in, pins, allocation or log I/O are
+needed for sampling.
+
+The limits per window are 64 modules, 144 pages, eight user execution
+intervals, 32 synthetic faults and 32 ticks. One page can yield only its
+first access in an interval. An unrelated access, a write or an instruction
+fetch can consume it. A hit can also come from the runtime itself. A miss
+cannot exclude a direct read. After a failed HeapAlloc on the same thread
+the latest completed sample is frozen for the normal checkpoint or exit
+budget. Match `event=loader-window` by `lookup_seq` and `failure_seq`.
+Each `event=loader-read` records `structure` and hexadecimal byte `offset`
+with thread and lookup correlation. For example, `NTDLL_ENTRY` at
+`00000044` denotes the timestamp slot. No loaded value or instruction is
+reported. The window counter `missed` covers observed exclusions and
+limits, and cannot count further accesses to an already touched page.
+
+The host walk checks both initial registration paths, forward and reverse
+links, heap ownership, header agreement, TLS, hash collisions, failed
+attach, datafile omission and unload. Heap tests compare the PEB vector
+with RTL through growth at 893 heaps and back to one. The kernel fixture
+checks resident-only capture, retry, unrelated traps, guard preservation,
+budget exhaustion, cancellation and deferred output. Collection preserves
+the records with the generated schema. These are host observations. No
+original-disc result or causal explanation of the allocation follows yet.
+The local Round 2 report lists exact commands and unexecuted gates.
