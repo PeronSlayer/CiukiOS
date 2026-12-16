@@ -38,7 +38,9 @@ CANARIES = (install.USER, *install.PASSWORDS.values(), 'ISO-PC', 'IsoPrivateKey7
             '10.0.2.15', '10.0.2.2', '10.0.2.3', '10.0.2.100', '52:54:00:12:34:56')
 COLLECT = r'^\[console\] \[collector\] '
 RESCUE = r'^\[console\] \[rescue\] '
-USB = r'^\[usb-storage\] volume drive=(?P<usb>[A-Z]) part=\d+ fs=FAT(?:12|16|32)? fat=\d+ mode=rw '
+# The boot-time mount (fs/mount.c) names the file system; the hot-plug mount
+# (usb/usb_storage.c) logs the FAT type only. Both publish the same volume.
+USB = r'^\[usb-storage\] volume drive=(?P<usb>[A-Z]) part=\d+ (?:fs=FAT(?:12|16|32)? )?fat=\d+ mode=rw '
 
 
 def validate_case(case):
