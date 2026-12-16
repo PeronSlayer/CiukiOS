@@ -63,6 +63,15 @@ if [[ ${1:-} == --isoalias ]]; then
     host_summary filesystem-isoalias
     exit
 fi
+group_fatalias() {
+    python3 -B tests/host/fs/fatalias.py
+}
+if [[ ${1:-} == --fatalias ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group fatalias group_fatalias
+    host_summary filesystem-fatalias
+    exit
+fi
 group_storage() {
 clang -DFS_HOST -DIS5HL_MEDIA_TEST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -676,6 +685,7 @@ rm build/host/fs/test_fat_lfn_states build/host/fs/test_fat_dirrace
 
 }
 host_run_group fat-dirrace group_fat_dirrace
+host_run_group fatalias group_fatalias
 group_blkreq_timer() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \

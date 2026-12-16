@@ -1755,12 +1755,14 @@ static void alias_mark(struct fat_volume *v, struct alias_search *s, const char 
         if (window) v->alias_tails[(tail-s->low)/8]|=(uint8_t)(1u<<((tail-s->low)%8));
     }
 }
-static __attribute__((noinline)) int alias_pass(struct fat_volume *v, uint32_t dir, const struct fat_entry *ignore, struct alias_search *s) {
+static __attribute__((noinline)) int alias_pass(struct fat_volume *v, uint32_t dir, const struct fat_entry *ignore,
+                                               const struct fat_entry *replacement, struct alias_search *s) {
     struct fat_entry *entry=&v->alias_scratch; uint32_t i=0, settled; int e;
     struct dir_walk w; walk_begin(&w,v,dir,0); w.strict=s->strict;
     memset(v->alias_tails,0,sizeof(v->alias_tails));
     while (!(e=next_entry(v,dir,&i,entry,false,&w,&settled))) {
         if (ignore && entry->index==ignore->index && dir==ignore->parent) continue;
+        if (replacement && entry->index==replacement->index && dir==replacement->parent) continue;
         if (s->plain && (path_equal(s->plain,entry->alias) || path_equal(s->plain,entry->name))) s->plain_used=true;
         alias_mark(v,s,entry->alias);
         if (strncmp(entry->name,entry->alias,sizeof(entry->alias))) alias_mark(v,s,entry->name);
@@ -1834,13 +1836,13 @@ int fat_verify_alias(struct fat_volume *v,const struct fat_entry *entry) {
     return e!=-FS_ENOENT ? e : found ? 0 : -FS_EIO;
 }
 static int make_alias_policy(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11],
-                             const struct fat_entry *ignore, unsigned hint, bool strict) {
+                             const struct fat_entry *ignore, const struct fat_entry *replacement, unsigned hint, bool strict) {
     uint8_t basis[11]; int lossy=fat_alias_basis(u,n,basis); if (lossy<0) return lossy;
     unsigned b=8; while (b && basis[b-1]==' ') b--;
     char plain[40]; int e=alias_text(basis,plain); if (e) return e;
     struct alias_search s={.basis=basis,.b=b,.plain=plain,.hint=hint<=999999 ? hint : 0,.low=1,.strict=strict};
     for (;s.low<=999999;s.low+=FAT_ALIAS_WINDOW) {
-        if ((e=alias_pass(v,dir,ignore,&s))) return e;
+        if ((e=alias_pass(v,dir,ignore,replacement,&s))) return e;
         if (s.plain) {
             /* The first pass also settles the basis itself and the preferred tail. */
             if (!lossy && !s.plain_used) { memcpy(alias,basis,11); return 0; }
@@ -1852,8 +1854,21 @@ static int make_alias_policy(struct fat_volume *v, uint32_t dir, const uint16_t 
     }
     return -FS_ENOSPC;
 }
-static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11], const struct fat_entry *ignore, unsigned hint) {
-    return make_alias_policy(v,dir,u,n,alias,ignore,hint,v->strict_names);
+static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11],
+                      const struct fat_entry *ignore, const struct fat_entry *replacement, unsigned hint) {
+    return make_alias_policy(v,dir,u,n,alias,ignore,replacement,hint,v->strict_names);
+}
+/* Win98/Win95 creation (Linux vfat shortname=mixed): only an exact short
+ * spelling omits the LFN. Preserve every other spelling without NT case bits.
+ * Count before slot reservation so the transaction journals the same layout. */
+static uint8_t name_lfn_count(const char *name, const uint16_t *u, unsigned n, const uint8_t alias[11]) {
+    /* A representable lowercase glyph can survive in the alias when its
+     * uppercase counterpart is absent from CP437 (for example a-grave).
+     * It still needs an LFN under the Win98 case-preservation rule. */
+    for (unsigned i=0;i<n;i++) if (path_upper(u[i])!=u[i]) return (uint8_t)((n+12)/13);
+    char short_name[40];
+    if (!alias_text(alias,short_name) && !strncmp(short_name,name,sizeof(short_name))) return 0;
+    return (uint8_t)((n+12)/13);
 }
 /* in_place (fx-fatrace): a same-folder rename rewrites the long-name slots
  * in front of the short entry it keeps; every slot of the change goes out in
@@ -1916,10 +1931,9 @@ int fat_create_hint(struct fat_volume *v, uint32_t dir, const char *name, uint8_
     if (attr&~0x37u) return -FS_EINVAL;
     if ((e=path_validate_name(name,u,&n))) return e;
     e=fat_lookup(v,dir,name,out); if (!e) return -FS_EEXIST; if (e!=-FS_ENOENT) return e;
-    uint8_t alias[11]; if ((e=make_alias(v,dir,u,n,alias,0,hint))) return e;
+    uint8_t alias[11]; if ((e=make_alias(v,dir,u,n,alias,0,0,hint))) return e;
     memset(out,0,sizeof(*out)); out->parent=dir; out->attr=attr; out->chain_generation=chain_stamp(v);
-    /* Always preserve exact case in LFN; even a short spelling may mix case. */
-    out->lfn_count=(uint8_t)((n+12)/13);
+    out->lfn_count=name_lfn_count(name,u,n,alias);
     if ((e=slots(v,dir,out->lfn_count+1,&out->lfn_index))) return e;
     out->index=out->lfn_index+out->lfn_count;
     fs_timestamp(&out->times.create_date,&out->times.create_time,&out->times.create_tenths);
@@ -2629,13 +2643,8 @@ int fat_rename(struct fat_volume *v, struct fat_entry *file, uint32_t parent, co
     struct fat_entry dest; e=fat_lookup(v,parent,name,&dest);
     if (!e && !(parent==file->parent && dest.index==file->index)) return -FS_EEXIST;
     if (e && e!=-FS_ENOENT) return e;
-    uint8_t alias[11]; if ((e=make_alias(v,parent,u,n,alias,file,0))) return e;
-    dest=*file; dest.parent=parent; dest.lfn_count=(uint8_t)((n+12)/13);
-    /* An exact short spelling needs no new LFN slot. Imported BOOT.LOG
-     * commonly follows '..' with no deleted slot before its owner. */
-    uint8_t short_entry[32]={0}; char short_name[40];
-    memcpy(short_entry,alias,11);
-    if (!alias_decode(short_entry,short_name) && !strncmp(short_name,name,sizeof(short_name))) dest.lfn_count=0;
+    uint8_t alias[11]; if ((e=make_alias(v,parent,u,n,alias,file,0,0))) return e;
+    dest=*file; dest.parent=parent; dest.lfn_count=name_lfn_count(name,u,n,alias);
     bool in_place=parent==file->parent;
     if (in_place) {
         if ((e=publication_stage(v,FAT_P_RENAME))) return e;
@@ -2696,8 +2705,10 @@ int fat_rename_replace(struct fat_volume *v, struct fat_entry *file,
             if (e!=-FS_ENOENT) return e;
         }
     }
-    uint8_t alias[11]; if ((e=make_alias(v,parent,u,n,alias,file,0))) return e;
-    struct fat_entry dest=*file; dest.parent=parent; dest.lfn_count=(uint8_t)((n+12)/13);
+    /* Both entries disappear in this transaction; neither owns a final-name
+     * collision. Reserve new slots before publishing either tombstone. */
+    uint8_t alias[11]; if ((e=make_alias(v,parent,u,n,alias,file,replacement,0))) return e;
+    struct fat_entry dest=*file; dest.parent=parent; dest.lfn_count=name_lfn_count(name,u,n,alias);
     if ((e=slots(v,parent,dest.lfn_count+1,&dest.lfn_index))) return e;
     dest.index=dest.lfn_index+dest.lfn_count;
     if (replacement) {

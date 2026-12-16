@@ -58,6 +58,47 @@ the same VFS through the bridge defined in `dos-dpmi-contract.md`.
   issues INT 13h directly (`src/boot/floppy_stage1.asm`); LFN logic lives in
   `src/lfn/lfn.c`; FAT32 layout and image rules are in `boot-memory.md`.
 
+## fx-fatalias: create and replacing rename
+
+New entries use no LFN slots when their requested spelling has no lowercase
+characters and equals the decoded short alias exactly. Every other spelling
+retains its Unicode LFN, including lowercase or mixed-case 8.3 names;
+NT case bits remain unused.
+A lowercase OEM glyph whose uppercase is absent from CP437 also retains
+an LFN, even when the existing alias converter preserves that glyph.
+This applies to files and directories, ordinary/cross-folder rename and
+rename-replace. The latter excludes both source and replacement identities
+(parent plus short-entry index) from alias collisions before reserving the
+actual destination slot count. All other entries still participate. Slot
+reservation, tombstones and publication retain the existing transaction order;
+existing disk names and aliases are never normalized on read.
+The journaled layout relocation planner follows the same slot rule and
+clears imported NT case bits in the new owner. Its validator accepts both
+unchanged case bits in older records and zero in newly planned records;
+all other owner metadata retains the existing equality checks.
+
+Sources checked before implementation:
+
+- [Microsoft FAT 1.03, pp. 25–31](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=25):
+  LFN layout and the loss/length/collision conditions for numeric tails.
+- Windows 98 Resource Kit chapter 10, `wrkc10_7.htm`, “Long File Name
+  Support in Windows 98” (read-only research copy): lowercase requires an
+  LFN, while a fitting lowercase name has the uppercase, untailored alias.
+- [Linux v6.12 `vfat_create_shortname` and `vfat_build_slots`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L421)
+  distinguish Win95 creation from NT case-bit encoding;
+  [VFAT documentation](https://www.kernel.org/doc/html/latest/filesystems/vfat.html)
+  defines `shortname=mixed` as Win95 creation with NT display rules.
+- [Microsoft MoveFileExA](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexa)
+  documents replacing file contents, but does not specify short-alias
+  allocation. The directive's absent-target alias rule is the required
+  CiukiOS policy, not a measured Windows result. Linux replacing rename
+  reuses the destination dirent rather than recalculating it, so it is not
+  evidence for that stronger claim. A native Windows FAT comparison remains
+  lead validation; it does not block this directed correction.
+  The [archived Microsoft SDK reference](https://techshelps.github.io/MSDN/WINBASE/devdoc/live/pdwbase/filesio_9oe0.htm)
+  explicitly lists MoveFileEx as unsupported on Windows 95/98, so that API
+  cannot itself establish the Windows 98 comparison.
+
 ## fx-isoalias: Windows 98 short-name generation
 
 Research before the FAT write-path change:

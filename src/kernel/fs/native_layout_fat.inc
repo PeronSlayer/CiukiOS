@@ -259,9 +259,9 @@ int fat_layout_relocation(struct fat_volume *v,const struct fat_entry *file,
             if (!valid(v,ancestor)) return -FS_EUCLEAN;
         }
     }
-    uint8_t alias[11];e=make_alias_policy(v,parent,u,n,alias,0,0,true);
+    uint8_t alias[11];e=make_alias_policy(v,parent,u,n,alias,0,0,0,true);
     if (e) return e;
-    struct fat_entry dest=now;dest.parent=parent;dest.lfn_count=(uint8_t)((n+12)/13);
+    struct fat_entry dest=now;dest.parent=parent;dest.lfn_count=name_lfn_count(name,u,n,alias);
     if ((e=layout_free_slots(v,parent,dest.lfn_count+1,&dest.lfn_index))) return e;
     dest.index=dest.lfn_index+dest.lfn_count;
     for (unsigned j=0;j<=now.lfn_count;j++) {
@@ -277,6 +277,7 @@ int fat_layout_relocation(struct fat_volume *v,const struct fat_entry *file,
     }
     uint8_t b[32];if ((e=dir_read(v,now.parent,now.index,b))) return e;
     memcpy(b,alias,11); /* Preserve current timestamps, attributes and size. */
+    b[12]=0; /* The new spelling uses Win98 LFNs, never imported NT case bits. */
     if ((e=layout_slot(v,out,parent,dest.index,b,1))) return e;
     if (file->attr&FAT_ATTR_DIR) {
         if ((e=dir_read(v,file->first,1,b))) return e;
@@ -496,7 +497,8 @@ int fat_layout_validate(struct fat_volume *v,const uint8_t *p) {
             }
         }
     }
-    if (!old || !new || (!first && ((old[11]&16) || fs_rd32(old+28))) || old[0]=='.' || new[0]=='.' || memcmp(old+11,new+11,21) ||
+    if (!old || !new || (!first && ((old[11]&16) || fs_rd32(old+28))) || old[0]=='.' || new[0]=='.' ||
+        old[11]!=new[11] || (old[12]!=new[12] && new[12]!=0) || memcmp(old+13,new+13,19) ||
         (fs_rd16(old+26)|(uint32_t)fs_rd16(old+20)<<16)!=first || fs_rd32(old+28)!=fs_rd32(p+100) ||
         parents!=((old[11]&16) ? 1u : 0u)) return -FS_EUCLEAN;
     unsigned old_lfns,new_lfns;int e=layout_lfns(v,p,source,old_index,old,false,&old_lfns);if (e) return e;
