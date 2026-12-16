@@ -242,52 +242,60 @@ static const struct loader_hit *loader_record(struct loader_window *w, struct ua
     return NULL;
 }
 
-/* CR2 reports one operand. Accept scalar opcodes only when a read fault
- * identifies their sole memory source. For CMPS a retry can also read a
- * second address without another fault. Decode only resident opcode bytes,
- * never the operand contents. Anything ambiguous costs a miss. */
-static bool loader_operands(struct loader_window *w, struct uaddr *u, const struct trap_frame *tf,
-                            uint32_t address) {
-    bool word = false, rep = false;
-    const struct loader_hit *first = loader_record(w,u,address);
+/* Only admit operations that preserve TF and allow a step after the
+ * instruction. POPFD/IRETD can supply their own TF even when it was clear
+ * at the fault (Intel SDM vol. 3B, Single-Step Exception Condition).
+ * Decode resident prefixes and opcodes only, never operand contents. */
+struct loader_op { unsigned cmps_width; bool rep; };
+static bool loader_step_safe(const struct uaddr *u, const struct trap_frame *tf,
+                             struct loader_op *decoded) {
+    bool word = false;
+    *decoded = (struct loader_op){0};
     if (tf->cs != SEL_UCODE) return false;
     for (unsigned i = 0; i < 15; i++) {
         uint8_t op;
         if (ua_user_read_resident(u,&op,tf->eip+i,1)) return false;
         if (op == 0x66 && !word) { word = true; continue; }
-        if ((op == 0xf2 || op == 0xf3) && !rep) { rep = true; continue; }
-        if (op == 0xa6 || op == 0xa7) { /* CMPSB/W/D, flat DS and ES */
-            unsigned width = op == 0xa6 ? 1 : word ? 2 : 4;
-            /* PUSH of a segment selector can leave the upper half untouched. */
-            if ((uint16_t)tf->ds != SEL_UDATA || (uint16_t)tf->es != SEL_UDATA ||
-                (address != tf->esi && address != tf->edi) ||
-                (tf->esi & (PAGE_SIZE-1)) > PAGE_SIZE-width ||
-                (tf->edi & (PAGE_SIZE-1)) > PAGE_SIZE-width) return false;
-            uint32_t other = address == tf->esi ? tf->edi : tf->esi;
-            if (other != address && PAGE_ALIGN_DOWN(other) == PAGE_ALIGN_DOWN(address)) {
-                const struct loader_hit *second = loader_record(w,u,other);
-                /* The same offset in two ordinary LDR entries can collapse
-                 * to one anonymous tuple. Do not claim both were reported. */
-                if (first && first == second) return false;
-            }
-        } else if (op != 0xa4 && op != 0xa5 && op != 0xac && op != 0xad &&
-                   op != 0xae && op != 0xaf) { /* MOVS, LODS and SCAS also repeat */
-            if (rep) return false;
-            if (op == 0x0f) {
-                if (++i == 15 || ua_user_read_resident(u,&op,tf->eip+i,1)) return false;
-                return op == 0xb6 || op == 0xb7 || op == 0xbe || op == 0xbf; /* MOVZX/SX */
-            }
-            return op == 0x8a || op == 0x8b || op == 0xa0 || op == 0xa1 || /* MOV */
-                   op == 0x84 || op == 0x85 || (op >= 0x80 && op <= 0x83) ||
-                   (op < 0x40 && (op & 7) <= 3); /* TEST and ALU including CMP */
+        if ((op == 0xf2 || op == 0xf3) && !decoded->rep) { decoded->rep = true; continue; }
+        if (op == 0xa6 || op == 0xa7) decoded->cmps_width = op == 0xa6 ? 1 : word ? 2 : 4;
+        if (decoded->cmps_width || op == 0xa4 || op == 0xa5 || op == 0xac || op == 0xad ||
+            op == 0xae || op == 0xaf) /* CMPS, MOVS, LODS and SCAS */
+            return !decoded->rep || tf->ecx;
+        if (decoded->rep) return false;
+        if (op == 0x0f) {
+            if (++i == 15 || ua_user_read_resident(u,&op,tf->eip+i,1)) return false;
+            return op == 0xb6 || op == 0xb7 || op == 0xbe || op == 0xbf; /* MOVZX/SX */
         }
-        if (rep) {
-            if (!tf->ecx) return false;
-            w->rep_count = tf->ecx;
-        }
-        return true;
+        return op == 0x8a || op == 0x8b || op == 0xa0 || op == 0xa1 || /* MOV */
+               op == 0x84 || op == 0x85 || (op >= 0x80 && op <= 0x83) ||
+               (op < 0x40 && (op & 7) <= 3); /* TEST and ALU including CMP */
     }
     return false;
+}
+
+/* CR2 identifies the sole source of a scalar read. CMPS can also read
+ * another address on the same page without a second fault. */
+static bool loader_operands(struct loader_window *w, struct uaddr *u, const struct trap_frame *tf,
+                            uint32_t address) {
+    const struct loader_hit *first = loader_record(w,u,address);
+    struct loader_op op;
+    if (!loader_step_safe(u,tf,&op)) return false;
+    if (op.cmps_width) {
+        /* PUSH of a segment selector can leave the upper half untouched. */
+        if ((uint16_t)tf->ds != SEL_UDATA || (uint16_t)tf->es != SEL_UDATA ||
+            (address != tf->esi && address != tf->edi) ||
+            (tf->esi & (PAGE_SIZE-1)) > PAGE_SIZE-op.cmps_width ||
+            (tf->edi & (PAGE_SIZE-1)) > PAGE_SIZE-op.cmps_width) return false;
+        uint32_t other = address == tf->esi ? tf->edi : tf->esi;
+        if (other != address && PAGE_ALIGN_DOWN(other) == PAGE_ALIGN_DOWN(address)) {
+            const struct loader_hit *second = loader_record(w,u,other);
+            /* The same offset in two ordinary LDR entries can collapse
+             * to one anonymous tuple. The CMPS itself is safe to step. */
+            if (first && first == second) w->sample.missed++;
+        }
+    }
+    w->rep_count = op.rep ? tf->ecx : 0;
+    return true;
 }
 
 /* U/S is masked only from the last IF-clear return to the next user
@@ -315,7 +323,13 @@ static void loader_arm(struct loader_window *w, struct proc_thread *t, struct tr
     w->retry = false;
     if (w->pending) {
         w->pending = false;
-        if (tf->eip != w->retry_pc) { w->sample.missed++; return; }
+        /* Suspension before this final return can change code at the same PC. */
+        struct loader_op op;
+        if (tf->eip != w->retry_pc || !loader_step_safe(t->process->memory,tf,&op) ||
+            (op.rep ? tf->ecx : 0) != w->rep_count) {
+            w->sample.missed++;
+            return;
+        }
         w->stepping = true;
         tf->eflags |= READ_TF;
     }
@@ -367,10 +381,9 @@ static bool loader_restore(struct loader_window *w, struct proc_thread *t,
     w->retry = true;
     /* Pre-NX x86 can report an instruction fetch as a read. */
     if (tf->err == 5 && address - tf->eip >= 15) {
-        w->rep_count = 0;
-        if (!loader_operands(w,t->process->memory,tf,address)) w->sample.missed++;
-        w->pending = true;
-        w->retry_pc = tf->eip;
+        w->pending = loader_operands(w,t->process->memory,tf,address);
+        if (w->pending) w->retry_pc = tf->eip;
+        else w->sample.missed++; /* Leave the touched page open until the next event. */
     } else {
         /* Excluded writes/fetches retry without TF. We cannot account for
          * subsequent operands until the next kernel entry. */

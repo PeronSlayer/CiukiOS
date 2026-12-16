@@ -678,3 +678,34 @@ ordinal table begin at `0x3e032`, `0x3f572` and `0x3faaa`. The directory
 moved by one page as the code grew. Both links retain the 334 names,
 XP ordinals for 289 names and the 29 paired services. The remaining
 1,026 XP names in `tests/host/win32/xp_ntdll.tsv` belong to `fx-ntdllxp`.
+
+## Round 6 — ownership of the trap flag
+
+[Intel SDM volume 3B §17.3.1.4](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3b-part-2-manual.pdf#page=121)
+and [§18.3.1.4 in the later edition](https://cdrdv2-public.intel.com/825743/325462-sdm-vol-1-2abcd-3abcd-4.pdf#page=3630)
+describe when single-stepping takes effect. If a program sets TF with
+[POPFD](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf#page=397)
+or [IRETD](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1195),
+the first single-step trap follows the next instruction. The saved
+user flags can therefore contain a TF selected by the program even if
+TF was clear at the original page fault.
+
+Round 5 scheduled a step even after its decoder rejected an instruction.
+Restrict borrowing to the existing scalar and string operations that
+preserve TF. Check again on the final user return because a suspended
+thread can resume at the same address with different code. On an
+unsupported or unreadable instruction, count a miss and leave the
+faulting page accessible until another window event. While the program
+steps itself, leave the pages accessible and pass its debug traps through.
+Once it clears TF, resume sampling within the original window limits.
+
+The host trap model first reproduced the pending step on POPFD against
+the Round 5 code. With the correction, POPFD and IRETD each supplied
+the saved flags for two consecutive program steps. Both debug traps
+passed through with those flags intact, including a guarded instruction
+fetch at the IRETD target. After TF cleared, the next scalar read used
+an observer step again. Replacing a pending MOV with POPFD at the same
+address also left TF clear on retry. The address override, POPAD and
+cold instruction cases each retried without TF, then re-armed on the
+next timer return. The grouped REP and the three unstepped cases still
+reported four misses in total.

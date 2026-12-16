@@ -971,6 +971,8 @@ static void gtantdll_loader_reads(void){
     memcpy(ed+40,"ntdll.dll",10);
     put32(ed+64,0x1100);put32(ed+68,0x1110);put32(ed+72,0x105f);put32(ed+76,0x1054);
     put16(ed+80,1);put16(ed+82,0);memcpy(ed+84,"BetaSecret\0BetaSea",19);
+    const uint8_t steps[]={0xcf,0x9d,0x8a,0x00,0x8a,0x00}; /* iretd, popfd, two mov al,[eax] */
+    memcpy(ed+0x100,steps+2,4); /* IRETD target on the guarded RX page */
     /* The real process_loader and its lock reside in ntdll's writable data. */
     const uint32_t lock=base+0x2100,head=ldr+12;
     uint8_t *data=pe_data+0x98+224+40;
@@ -999,6 +1001,9 @@ static void gtantdll_loader_reads(void){
     CHECK(!ua_write(p->memory,tf.eip,scalar,sizeof(scalar)));
     const uint8_t strings[]={0xa6,0xf3,0xa6,0xf3,0xa7,0x67,0xa6,0x61};
     CHECK(!ua_write(p->memory,0x400800,strings,sizeof(strings)));
+    CHECK(!ua_write(p->memory,0x400810,steps,sizeof(steps)));
+    const uint32_t stack=p->w32_peb+0x100,frame[]={base+0x1100,SEL_UCODE,0x346};
+    CHECK(!ua_write(p->memory,stack,frame,sizeof(frame)));
     unsigned backing=p->memory->backing,blocks=heap_blocks;
     diagnostic_log[0]=0;alloc_fail=1;
     CHECK(!t->task->w32_loader_reads);
@@ -1162,6 +1167,58 @@ static void gtantdll_loader_reads(void){
         CHECK(strstr(diagnostic_log,"structure=NTDLL_NAME offset=00000000 index=1"));
         CHECK(!strstr(diagnostic_log,"BetaSe"));
     }
+    /* A program uses a stack on an observed page to enable TF. POPFD and
+     * IRETD first trap after the following MOV. Model that instruction
+     * and a second user step across another normally guarded page. */
+    for(unsigned i=0;i<2;i++){
+        w32_diagnostic_record(t,&note);
+        window=&s->trace_ring->reading;
+        tf.vector=14;tf.eip=0x400811-i;tf.user_esp=i?stack:stack+8;
+        w32_loader_read_return(t,&tf);
+        CHECK(*pte(p->memory,stack,false)==(original[0]&~PTE_U));
+        CHECK(w32_loader_read_trap(t,&tf,tf.user_esp));
+        CHECK(window->sample.missed==1&&!window->pending);
+        w32_loader_read_return(t,&tf);
+        CHECK(tf.eflags==0x202&&!window->stepping&&*pte(p->memory,stack,false)==original[0]);
+        CHECK(!ua_user_read_resident(p->memory,&tf.eflags,stack+8,4));
+        tf.user_esp=stack+12;tf.eip=i?frame[0]:tf.eip+1;
+        if(i){
+            /* IRETD lands on the export page. Its fetch faults before
+             * the first user step. Retrying it must preserve user TF. */
+            CHECK(*pte(p->memory,tf.eip,false)==(rx&~PTE_U));
+            CHECK(w32_loader_read_trap(t,&tf,tf.eip)&&tf.eflags==frame[2]);
+            w32_loader_read_return(t,&tf);
+            CHECK(tf.eflags==frame[2]&&!window->stepping&&!window->pages);
+        }
+        for(unsigned j=0;j<2;j++){
+            CHECK(!ua_user_read_resident(p->memory,&byte,tf.eip,1)&&byte==0x8a);
+            tf.eax=j?base+60:stack;
+            CHECK(!ua_user_read_resident(p->memory,&byte,tf.eax,1));
+            tf.eip+=2;tf.vector=1;
+            CHECK(!w32_loader_read_trap(t,&tf,0)&&tf.eflags==frame[2]);
+            if(!j)w32_loader_read_return(t,&tf);
+        }
+        CHECK(window->sample.missed==(i?4u:2u)&&window->faults==1+i&&!window->pages);
+        tf.eflags=0x202;tf.eip=0x400500;tf.eax=stack;
+        w32_loader_read_return(t,&tf);
+        CHECK(*pte(p->memory,stack,false)==(original[0]&~PTE_U));
+        tf.vector=14;CHECK(w32_loader_read_trap(t,&tf,stack));
+        w32_loader_read_return(t,&tf);CHECK(tf.eflags==0x302);
+        tf.vector=1;tf.eip+=2;
+        CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+    }
+    /* A suspension can leave the retry PC unchanged but replace MOV
+     * with POPFD before the final return. Do not borrow TF then either. */
+    w32_diagnostic_record(t,&note);
+    tf.vector=14;tf.user_esp=stack+8;tf.eax=tf.user_esp;
+    w32_loader_read_return(t,&tf);
+    CHECK(w32_loader_read_trap(t,&tf,tf.user_esp)&&window->pending);
+    CHECK(!ua_write(p->memory,tf.eip,steps+1,1));
+    w32_loader_read_return(t,&tf);
+    CHECK(tf.eflags==0x202&&!window->stepping&&window->sample.missed==1);
+    CHECK(*pte(p->memory,stack,false)==original[0]);
+    tf.vector=32;CHECK(!w32_loader_read_trap(t,&tf,0));
+    CHECK(!ua_write(p->memory,tf.eip,scalar,1));
     /* Grouped REP, unsupported address override, POPAD (multiple stack
      * reads), and unavailable instruction bytes cannot claim completeness. */
     diagnostic_log[0]=0;
@@ -1171,10 +1228,18 @@ static void gtantdll_loader_reads(void){
     for(unsigned i=0;i<ARRAY_SIZE(pcs);i++){
         tf.vector=14;tf.eip=pcs[i];tf.ecx=3;tf.user_esp=tf.esi=base+0x1054;tf.edi=base+0x105f;
         w32_loader_read_return(t,&tf);
+        CHECK(*pte(p->memory,base+4096,false)==(rx&~PTE_U));
         CHECK(w32_loader_read_trap(t,&tf,tf.esi));
-        w32_loader_read_return(t,&tf);CHECK(tf.eflags==0x302);
-        tf.vector=1;tf.ecx=0;
-        CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+        w32_loader_read_return(t,&tf);
+        CHECK(*pte(p->memory,base+4096,false)==rx);
+        if(!i){ /* only the known REP comparison borrows a step */
+            CHECK(tf.eflags==0x302);
+            tf.vector=1;tf.ecx=0;
+            CHECK(w32_loader_read_trap(t,&tf,0)&&tf.eflags==0x202);
+        }else{
+            CHECK(tf.eflags==0x202&&!window->stepping);
+            tf.vector=32;CHECK(!w32_loader_read_trap(t,&tf,0));
+        }
         CHECK(window->sample.missed==i+1);
     }
     CHECK(!ua_sample_page(p->memory,0x603000,0));
