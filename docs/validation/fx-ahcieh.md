@@ -1,8 +1,8 @@
 # AHCI completion and recovery audit (fx-ahcieh)
 
 Research and implementation date: 2026-12-16. The directive supplied in this
-worktree is `docs/directives/fx-ahcieh.md` (56 lines, including its evidence and
-lead instructions). Guest acceptance remains the lead's responsibility.
+worktree is `docs/directives/fx-ahcieh.md`, including the Round 2 amendments
+and the lead's review. Guest acceptance remains the lead's responsibility.
 
 ## Sources and decisions
 
@@ -91,3 +91,29 @@ The `ata_eh` autopsy, retry budgets, device identity checks and native
 containment remain the policy boundary. No ABI/SDK or filesystem policy change
 is needed. Host verification and guest rerun commands are recorded in
 `build/codex/ahcieh-report.md`.
+
+## Round 2 decisions
+
+- Carry `native_reset`'s absolute attempt deadline through the private
+  `sata_recover` interface to AHCI hardreset, PHY debounce and device
+  readiness. Probe supplies its own 30-second deadline. Keep the existing
+  EH attempt count, cooldown and non-AHCI mechanics. Donors: Linux v6.12
+  [libata-eh.c `ata_eh_reset`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-eh.c),
+  [libahci.c `ahci_do_hardreset`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libahci.c)
+  and [libata-sata.c `sata_link_hardreset`, `sata_link_resume`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-sata.c).
+  Engine stop retains its independent hardware stop bound; a failed stop
+  still prevents restart.
+- Classify an ATA signature by LBA mid/high being zero, ignoring the low
+  signature bytes, as Linux v6.12
+  [libata-core.c `ata_dev_classify`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-core.c)
+  does. Other device classes remain unsupported; IDENTIFY serial, model and
+  capacity comparisons remain the identity check after reset.
+- Acquire host ownership with the existing bounded `kmutex_lock_until`
+  primitive in short waits, checking caller cancellation between waits and
+  after acquisition, before any guarded IDENTIFY or FLUSH. Issued commands
+  and EH continue under device deadlines as in Round 1.
+- The register fixture follows QEMU v9.2.0
+  [hw/ide/ahci.c `ahci_clear_cmd_issue`, `ahci_port_write`](https://github.com/qemu/qemu/blob/v9.2.0/hw/ide/ahci.c):
+  ERR, BSY or DRQ retains PxCI; ST falling retires CI/SACT. Device-error
+  regressions must observe the retained slot at engine stop and prove it
+  was retired there, rather than at command completion.

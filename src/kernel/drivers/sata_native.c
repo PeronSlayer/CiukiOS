@@ -359,7 +359,7 @@ static int native_reset(struct ata_device *d,struct sata_native_port *p)
     for(unsigned attempt=0;attempt<ATA_EH_RESET_TRIES;attempt++) {
         uint64_t deadline=native_now(n)+ata_eh_reset_timeout(attempt);
         if(d->eh.resets!=UINT32_MAX)d->eh.resets++;
-        e=sata_recover(&p->port,d->unit,p->identify[d->unit]);
+        e=sata_recover(&p->port,d->unit,p->identify[d->unit],deadline);
         if(e || record_due(d->eh.resets))klog("[ata%u] eh reset=port unit=%u attempt=%u result=%d count=%u",c->index,d->unit,attempt+1,e,d->eh.resets);
         if(e!=SATA_RESET_FAILED || p->port.gone || p->port.stopped || n->failed || n->fenced || c->quiescing)break;
         if(attempt+1==ATA_EH_RESET_TRIES)break;
@@ -529,13 +529,27 @@ static int native_command(struct ata_device *d,struct sata_native_port *p,uint64
         if(record_due(d->eh.retries))klog("[ata%u] eh unit=%u retry=%u command=%02x count=%u",c->index,d->unit,retries,command,d->eh.retries);
     }
 }
+/* Cancellation belongs before ownership/command issue, never in the wait
+ * callback for issued I/O or EH. Bounded mutex waits let an expired caller
+ * leave while another request still owns the controller. */
+static bool native_request_lock(struct sata_native_host *n)
+{
+    for(;;) {
+        if(blk_request_interrupted && blk_request_interrupted())return false;
+        if(!kmutex_lock_until(&n->mutex,deadline_after_ms(10)))continue;
+        if(blk_request_interrupted && blk_request_interrupted()) {
+            kmutex_unlock(&n->mutex);return false;
+        }
+        return true;
+    }
+}
 static int native_transfer(struct blkdev *b,uint64_t lba,uint32_t count,void *buffer,bool write)
 {
     int e=blkdev_range(b,lba,count);if(e)return e;
     struct ata_device *d=b->ctx;struct ata_channel *c=d->channel;
     if(blk_request_interrupted && blk_request_interrupted())return -FS_EAGAIN;
     struct sata_native_port *p=c->sata;struct sata_native_host *n=p->owner;
-    kmutex_lock(&n->mutex);
+    if(!native_request_lock(n))return -FS_EAGAIN;
     if(n->failed || n->fenced || c->stopped || c->quiescing || b->quarantined || p->port.gone) {kmutex_unlock(&n->mutex);return -FS_EQUARANTINED;}
     c->active=d;uint64_t start=native_now(n);
     if(write && b->identity_guard) {
@@ -569,7 +583,7 @@ int sata_native_flush(struct ata_device *d)
     if(!d || !d->channel || !d->channel->sata)return -FS_EINVAL;
     if(blk_request_interrupted && blk_request_interrupted())return -FS_EAGAIN;
     struct ata_channel *c=d->channel;struct sata_native_port *p=c->sata;struct sata_native_host *n=p->owner;
-    kmutex_lock(&n->mutex);
+    if(!native_request_lock(n))return -FS_EAGAIN;
     if(n->failed || n->fenced || c->stopped || c->quiescing || d->block.quarantined) {kmutex_unlock(&n->mutex);return -FS_EQUARANTINED;}
     c->active=d;
     int e=0;

@@ -39,6 +39,8 @@ struct model {
     uint32_t inject_irq;
     unsigned completion_us,ready_us,stop_cr_us,stop_fr_us,fre_stops,resets;
     unsigned serr_ack,port_ack,host_ack,ack_order;
+    unsigned retained_slots,retired_slots;
+    uint32_t signature;
     uint64_t complete_at,cr_until,fr_until;
     enum fault fault;
 };
@@ -131,7 +133,11 @@ static void complete(struct model *m,bool hba)
             memset(fis,0,20);fis[0]=pio_in && m->fault!=DEVICE_ERROR ? 0x5f : 0x34;
             fis[2]=m->status;fis[3]=m->fault==DEVICE_ERROR ? 4 : 0;fis[15]=m->status;
         }
-        store(m,5,b+0x38,4,0);
+        /* QEMU v9.2.0 ahci_clear_cmd_issue: failed/busy/data-requesting
+         * commands keep their slot until the command engine is stopped.
+         * Use device status, not the deliberately stale PxTFD below. */
+        if(!(m->status&0x89))store(m,5,b+0x38,4,0);
+        else {CHECK(raw(m,5,b+0x38,4)&1);m->retained_slots++;}
         store(m,5,b+0x20,4,m->status|(m->fault==DEVICE_ERROR ? 0x400 : bad ? 0x4000 :
               pio_in && m->pio_tfd_drq ? 8 : 0));
         if(m->stale_tfd)store(m,5,b+0x20,4,0x50);
@@ -178,7 +184,7 @@ static uint32_t model_read(void *ctx,unsigned b,unsigned r,unsigned w)
         if(m->ready_at && !m->ready_stuck && m->us>=m->ready_at && (raw(m,5,port+0x18,4)&0x4000)) {
             uint8_t *fis=m->table+1024+0x40;
             memset(fis,0,20);fis[0]=0x34;fis[2]=0x50;fis[3]=1;
-            store(m,5,port+0x20,4,0x150);store(m,5,port+0x24,4,0x101);m->ready_at=0;
+            store(m,5,port+0x20,4,0x150);store(m,5,port+0x24,4,m->signature);m->ready_at=0;
             store(m,5,port+0x10,4,raw(m,5,port+0x10,4)|1|(1u<<22));
             store(m,5,port+0x30,4,1u<<16);store(m,5,8,4,1u<<m->number);
         }
@@ -234,7 +240,9 @@ static void model_write(void *ctx,unsigned b,unsigned r,unsigned w,uint32_t v)
             unsigned old=raw(m,b,r,w);
             if((old&1) && !(v&1)) {
                 /* QEMU 9.2 ahci_port_write: ST falling retires CI/SACT. */
+                if(raw(m,5,p+0x38,4)&1)m->retired_slots++;
                 store(m,5,p+0x38,4,0);store(m,5,p+0x34,4,0);m->pending=false;
+                CHECK(!raw(m,5,p+0x38,4) && !raw(m,5,p+0x34,4));
                 m->cr_until=m->stop_cr_us ? m->us+m->stop_cr_us : 0;
             }
             if((old&0x10) && !(v&0x10)) {
@@ -370,7 +378,7 @@ static void fixture(struct model *m,unsigned vendor,unsigned device,bool ahci)
     if(ahci && (device==0x2922 || vendor==0x15ad)) {
         store(m,5,0,4,5);store(m,5,0x0c,4,63); /* q35/VMware: six ports */
     }
-    m->status=0x50;
+    m->status=0x50;m->signature=0x101;
     if(vendor!=0x1095)store(m,m->scrbar,m->scr,4,3);
     if(ahci)store(m,5,0x120,4,0x50);
     for(unsigned i=0;i<sizeof(m->media);i++)m->media[i]=(uint8_t)(i*13+i/512);
@@ -461,14 +469,14 @@ static void exercise(unsigned vendor,unsigned device,bool ahci,unsigned number,u
     CHECK(sata_rw(&m->port,0,true,1,1,data,false,true)==SATA_TIMEOUT);
     CHECK(m->port.frozen && !m->port.active && !m->port.stopped);
     m->fault=GOOD;m->status=0x50;
-    CHECK(!sata_recover(&m->port,0,id));CHECK(!m->port.frozen);
+    CHECK(!sata_recover(&m->port,0,id,model_now(m)+30000));CHECK(!m->port.frozen);
     CHECK(!sata_rw(&m->port,0,true,1,1,data,false,true));
     m->fault=DMA_ERROR;
     CHECK(sata_rw(&m->port,0,true,1,1,data,false,true)==-FS_EIO);
-    m->fault=GOOD;m->status=0x50;CHECK(!sata_recover(&m->port,0,id));
+    m->fault=GOOD;m->status=0x50;CHECK(!sata_recover(&m->port,0,id,model_now(m)+30000));
     m->fault=DEVICE_ERROR;
     CHECK(sata_rw(&m->port,0,true,1,1,data,false,true)==-FS_EIO);
-    m->fault=GOOD;m->status=0x50;CHECK(!sata_recover(&m->port,0,id));
+    m->fault=GOOD;m->status=0x50;CHECK(!sata_recover(&m->port,0,id,model_now(m)+30000));
     /* fx-ataerr round 2: a bad sector inside a READ/WRITE (PIO and DMA,
      * LBA28 and LBA48): the result taskfile's LBA is reported, the sectors
      * before it crossed the link (a failed DMA read's are copied out of the
@@ -489,7 +497,7 @@ static void exercise(unsigned vendor,unsigned device,bool ahci,unsigned number,u
 #endif
         if(write)CHECK(!memcmp(m->media+(lba*512)%65536,data,5*512) && !memcmp(m->media+((lba+5)*512)%65536,before_bad,512));
         else CHECK(!memcmp(data,expected,5*512));
-        m->fault=GOOD;m->status=0x50;CHECK(!sata_recover(&m->port,0,id));
+        m->fault=GOOD;m->status=0x50;CHECK(!sata_recover(&m->port,0,id,model_now(m)+30000));
         CHECK(!sata_rw(&m->port,0,ext,lba,8,data,false,dma));
 #ifndef SATA_ROUND1_SOURCES
         CHECK(!m->port.lba_valid);
@@ -498,14 +506,14 @@ static void exercise(unsigned vendor,unsigned device,bool ahci,unsigned number,u
     /* A good reset that finds another disk is SATA_CHANGED (-ENODEV); a
      * reset that fails is SATA_RESET_FAILED ("reset failed, giving up"). */
     m->id[20]^=1;m->port.frozen=true;
-    CHECK(sata_recover(&m->port,0,id)==SATA_CHANGED && m->port.frozen);
+    CHECK(sata_recover(&m->port,0,id,model_now(m)+30000)==SATA_CHANGED && m->port.frozen);
     m->id[20]^=1;
     if(!ahci && !m->port.pata) {
         m->absent[0]=true;
-        CHECK(sata_recover(&m->port,0,id)==SATA_RESET_FAILED && m->port.frozen);
+        CHECK(sata_recover(&m->port,0,id,model_now(m)+30000)==SATA_RESET_FAILED && m->port.frozen);
         m->absent[0]=false;m->status=0x50;
     }
-    CHECK(!sata_recover(&m->port,0,id) && !m->port.frozen);
+    CHECK(!sata_recover(&m->port,0,id,model_now(m)+30000) && !m->port.frozen);
     hotplug(m);
     fprintf(stderr,"%s %04x:%04x port %u: identify, PIO/DMA LBA28/48 R/W/flush, range, recovery, identity/hotplug\n",
         m->host.id->name,vendor,device,number);
@@ -621,8 +629,10 @@ static void ahci_eh_regressions(void)
         }
         /* Device error: receive taskfile, SError acknowledgement, ST-only
          * restart (no COMRESET or FRE interruption), then ordinary I/O. */
+        unsigned retained=m->retained_slots,retired=m->retired_slots;
         m->fault=BAD_SECTOR;m->bad=7;store(m,5,b+0x30,4,1u<<8);
         CHECK(sata_rw(&m->port,0,true,7,1,data,false,true)==-FS_EIO);
+        CHECK(m->retained_slots==retained+1 && m->retired_slots==retired+1 && !raw(m,5,b+0x38,4));
         CHECK(m->port.command==0x25 && m->port.issued && m->port.error==0x40 && !raw(m,5,b+0x30,4));
         CHECK(m->port.err_mask==ATA_AC_DEV && !m->port.eh_reset);
         CHECK(m->port.irq_status&(1u<<30));
@@ -634,7 +644,9 @@ static void ahci_eh_regressions(void)
         /* An error IRQ may already have been consumed by the IRQ handler.
          * D2H (not a stale clean PxTFD) supplies FLUSH's actual error. */
         m->fault=DEVICE_ERROR;m->irq_dispatch=m->stale_tfd=true;
+        retained=m->retained_slots;retired=m->retired_slots;
         CHECK(sata_flush(&m->port,0,true)==-FS_EIO && m->port.command==0xea && m->port.issued);
+        CHECK(m->retained_slots==retained+1 && m->retired_slots==retired+1 && !raw(m,5,b+0x38,4));
         CHECK(m->port.status==0x51 && m->port.error==4 && m->port.err_mask==ATA_AC_DEV);
         m->fault=GOOD;m->stale_tfd=false;CHECK(!sata_thaw(&m->port));
         const uint32_t irqs[]={1u<<4,1u<<29,1u<<28,1u<<27};
@@ -644,15 +656,16 @@ static void ahci_eh_regressions(void)
             CHECK(sata_flush(&m->port,0,false)==-FS_EIO && m->port.command==0xe7);
             CHECK(m->port.err_mask==masks[i] && !raw(m,5,b+0x30,4));
             CHECK(m->port.eh_reset); /* HBUS_DATA also requests EH_RESET */
-            m->inject_irq=0;CHECK(!sata_recover(&m->port,0,id));
+            m->inject_irq=0;CHECK(!sata_recover(&m->port,0,id,model_now(m)+30000));
         }
         m->irq_dispatch=false;resets=m->resets;
         /* A frozen software request with the engine still running and CI
          * outstanding. CR takes time to clear. DET=3 precedes the D2H by
          * 1.2 s, and the previous command's taskfile must not count as ready. */
         m->port.frozen=true;store(m,5,b+0x38,4,1);store(m,5,b+0x34,4,1);
-        m->ready_us=1200000;
-        CHECK(!sata_recover(&m->port,0,id));
+        m->ready_us=1200000;retired=m->retired_slots;
+        CHECK(!sata_recover(&m->port,0,id,model_now(m)+30000));
+        CHECK(m->retired_slots==retired+1);
         CHECK(!m->port.frozen && !m->port.stopped && !m->ready_at);
         CHECK(m->resets==resets+1 && m->fre_stops==fre && !raw(m,5,b+0x34,4));
         CHECK((raw(m,5,b+0x18,4)&0xc011)==0xc011 && raw(m,5,b+0x14,4));
@@ -660,20 +673,58 @@ static void ahci_eh_regressions(void)
         /* A PHY that never sends its D2H must fail reset without issuing
          * IDENTIFY; a subsequent reset can recover the same port. */
         m->ready_stuck=true;m->port.frozen=true;unsigned commands=m->commands;
-        CHECK(sata_recover(&m->port,0,id)==SATA_RESET_FAILED);
-        CHECK(m->commands==commands && m->port.frozen && !m->port.stopped);
-        m->ready_stuck=false;CHECK(!sata_recover(&m->port,0,id));
+        const unsigned budgets[]={10000,10000,35000,5000};
+        for(unsigned attempt=0;attempt<ARRAY_SIZE(budgets);attempt++) {
+            uint64_t deadline=model_now(m)+budgets[attempt];
+            CHECK(sata_recover(&m->port,0,id,deadline)==SATA_RESET_FAILED);
+            CHECK(model_now(m)==deadline); /* no fresh 30 s after debounce */
+            CHECK(m->commands==commands && m->port.frozen && !m->port.stopped);
+        }
+        m->ready_stuck=false;CHECK(!sata_recover(&m->port,0,id,model_now(m)+30000));
+        /* Time spent stopping CR and debouncing consumes the same budget,
+         * including when the PHY itself never becomes ready. */
+        store(m,5,b+0x28,4,1);m->port.frozen=true;
+        uint64_t deadline=model_now(m)+1000;commands=m->commands;
+        CHECK(sata_recover(&m->port,0,id,deadline)==SATA_RESET_FAILED);
+        CHECK(model_now(m)==deadline && m->commands==commands);
+        store(m,5,b+0x28,4,3);
+        /* The 35 s attempt must also allow readiness later than 30 s. */
+        m->ready_us=32000000;m->port.frozen=true;uint64_t begin=model_now(m);
+        CHECK(!sata_recover(&m->port,0,id,begin+35000));
+        CHECK(model_now(m)>=begin+32000 && model_now(m)<begin+35000);
+        m->ready_us=1200000;
+        /* Nonstandard count/LBA-low bytes still describe the same ATA disk.
+         * IDENTIFY, rather than the reset signature, guards identity. */
+        const uint32_t ata_signatures[]={0,0x1234,0xffff};
+        for(unsigned i=0;i<ARRAY_SIZE(ata_signatures);i++) {
+            m->signature=ata_signatures[i];m->port.frozen=true;commands=m->commands;
+            CHECK(!sata_recover(&m->port,0,id,model_now(m)+10000));
+            CHECK(m->commands>commands && !m->port.frozen);
+        }
+        m->id[20]^=1;m->port.frozen=true;commands=m->commands;
+        CHECK(sata_recover(&m->port,0,id,model_now(m)+10000)==SATA_CHANGED);
+        CHECK(m->commands==commands+1 && m->port.frozen);m->id[20]^=1;
+        const uint32_t other_signatures[]={0xeb141234,0x96690101,0xc33c0000,0xabcdffff,0x12340101,UINT32_MAX};
+        for(unsigned i=0;i<ARRAY_SIZE(other_signatures);i++) {
+            m->signature=other_signatures[i];commands=m->commands;
+            CHECK(sata_recover(&m->port,0,id,model_now(m)+10000)==SATA_CHANGED);
+            CHECK(m->commands==commands && m->port.frozen);
+            CHECK(sata_probe(&m->port,0,data)==-FS_EOPNOTSUPP && m->commands==commands);
+        }
+        m->signature=0x1234;
+        CHECK(!sata_probe(&m->port,0,id));
+        m->signature=0x101;
         /* Speed down records policy now, applies SPD only with DET=4 at
          * the next reset, and retains the limit on following resets. */
         store(m,5,b+0x28,4,0x23);
         uint32_t sctl=raw(m,5,b+0x2c,4);
         CHECK(!sata_down_spd_limit(&m->port,0) && raw(m,5,b+0x2c,4)==sctl);
-        m->port.frozen=true;CHECK(!sata_recover(&m->port,0,id));
+        m->port.frozen=true;CHECK(!sata_recover(&m->port,0,id,model_now(m)+30000));
         CHECK((raw(m,5,b+0x2c,4)&0xff)==0x10);
-        m->port.frozen=true;CHECK(!sata_recover(&m->port,0,id));
+        m->port.frozen=true;CHECK(!sata_recover(&m->port,0,id,model_now(m)+30000));
         CHECK((raw(m,5,b+0x2c,4)&0xff)==0x10);
         /* Full power/shutdown stop waits for CR before FRE, then FR. */
-        m->stop_fr_us=4000;uint64_t begin=m->us;
+        m->stop_fr_us=4000;begin=m->us;
         CHECK(sata_port_stop(&m->port) && m->us>=begin+7000);
         CHECK(!(raw(m,5,b+0x18,4)&0xc011) && m->fre_stops==fre+1);
     }
@@ -681,7 +732,7 @@ static void ahci_eh_regressions(void)
      * replaced DMA buffers. FR failure blocks a full stop as well. */
     fixture(m,0x8086,0x2922,true);m->stuck=true;m->port.frozen=true;
     uint8_t id[512];memcpy(id,m->id,512);unsigned commands=m->commands;
-    CHECK(sata_recover(&m->port,0,id)==-FS_EIO && m->port.stopped);
+    CHECK(sata_recover(&m->port,0,id,model_now(m)+30000)==-FS_EIO && m->port.stopped);
     CHECK(!m->resets && m->commands==commands && !(raw(m,5,0x118,4)&1) && !m->fre_stops);
     fixture(m,0x8086,0x2922,true);m->stuck=true;
     CHECK(sata_probe(&m->port,0,id)==-FS_EIO && m->port.stopped && !m->resets);
@@ -697,7 +748,7 @@ static void ahci_eh_regressions(void)
     CHECK(sata_flush(&m->port,0,true)==-FS_EIO && m->commands==commands);
     CHECK(m->port.command==0xea && !m->port.issued && m->port.status==0x80);
     free(m);
-    printf("%s fx-ahcieh: asynchronous data/FLUSH, PIO E_Status, device-error thaw, running-engine hardreset, delayed/missing D2H, SPD and CR/FR fences\n",
+    printf("%s fx-ahcieh: asynchronous data/FLUSH, PIO E_Status, retained error slots, running-engine hardreset, absolute EH deadlines, LBA-mid/high classification, SPD and CR/FR fences\n",
            failures==before ? "PASS" : "FAIL");
 }
 int main(int argc,char **argv)

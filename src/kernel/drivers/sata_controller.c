@@ -195,18 +195,20 @@ int sata_port_layout(struct sata_port *p, struct sata_host *h, unsigned n)
     return 0;
 }
 
-static int wait_reg(struct sata_host *h, struct sata_reg r, unsigned w,
-                     uint32_t mask, uint32_t value, unsigned ms)
+static int wait_reg_until(struct sata_host *h, struct sata_reg r, unsigned w,
+                         uint32_t mask, uint32_t value, uint64_t end)
 {
-    uint64_t end=h->io->now(h->ctx)+ms;
-    do {
+    while(h->io->now(h->ctx)<end) {
         uint32_t v=rd(h,r.bar,r.offset,w);
         if(v==UINT32_MAX) return -FS_EIO;
         if((v&mask)==value) return 0;
         if(delay(h,1000))return -FS_EIO;
-    } while(h->io->now(h->ctx)<end);
+    }
     return SATA_TIMEOUT;
 }
+static int wait_reg(struct sata_host *h, struct sata_reg r, unsigned w,
+                    uint32_t mask, uint32_t value, unsigned ms)
+{return wait_reg_until(h,r,w,mask,value,h->io->now(h->ctx)+ms);}
 static bool pdc_gen2(struct sata_host *h) { return (h->pci->device&0xf000)!=0x3000 || (h->pci->device&0x0f00)!=0x0300; }
 int sata_host_configure(struct sata_host *h)
 {
@@ -336,7 +338,7 @@ static int wait_status(struct sata_port *p,unsigned set,unsigned clear,uint64_t 
     return SATA_TIMEOUT;
 }
 static unsigned fls32(uint32_t v) {unsigned n=0;while(v) {n++;v>>=1;}return n;}
-static int link_resume(struct sata_port *p,unsigned unit,bool hard)
+static int link_resume(struct sata_port *p,unsigned unit,bool hard,uint64_t deadline)
 {
     if(!has_scr(p))return 0;
     struct sata_host *h=p->host;
@@ -373,9 +375,14 @@ static int link_resume(struct sata_port *p,unsigned unit,bool hard)
     pw(p,ctl,4,v);(void)pr(p,ctl,4);
     if(kind(p)==SATA_AHCI && delay(h,200000))return -FS_EIO;
     uint64_t end=h->io->now(h->ctx)+5000;uint32_t last=UINT32_MAX;
+    if(kind(p)==SATA_AHCI && deadline<end)end=deadline;
     unsigned stable=0;
-    do {
-        if(delay(h,vt6420 ? 200000 : 5000))return -FS_EIO;
+    for(;;) {
+        uint64_t now=h->io->now(h->ctx);
+        if(now>=end)break;
+        unsigned us=vt6420 ? 200000 : 5000;
+        if(kind(p)==SATA_AHCI && end-now<5)us=(unsigned)(end-now)*1000;
+        if(delay(h,us))return -FS_EIO;
         uint32_t s=pr(p,sts,4)&15;
         if(vt6420) {if(s!=1)return s==3 ? 0 : SATA_NO_DEVICE;}
         else {
@@ -389,7 +396,7 @@ static int link_resume(struct sata_port *p,unsigned unit,bool hard)
                 return s==3 ? 0 : SATA_NO_DEVICE;
             }
         }
-    } while(h->io->now(h->ctx)<end);
+    }
     return SATA_TIMEOUT;
 }
 
@@ -432,7 +439,7 @@ static void ahci_clear_pending(struct sata_port *p)
 /* Linux v6.12 ahci_do_hardreset + sata_link_hardreset/ata_wait_ready.
  * Direct ATA link only: no PMP's follow-up SRST. Keep FRE throughout; DET=3
  * precedes the initial D2H FIS and does not by itself permit IDENTIFY. */
-static int ahci_hardreset(struct sata_port *p,unsigned unit)
+static int ahci_hardreset(struct sata_port *p,unsigned unit,uint64_t deadline)
 {
     struct sata_host *h=p->host;unsigned b=0x100+0x80*p->number;
     if(ahci_command_stop(p)) {p->stopped=true;return -FS_EIO;}
@@ -441,10 +448,14 @@ static int ahci_hardreset(struct sata_port *p,unsigned unit)
     memset(fis,0,20);fis[0]=0x27;fis[2]=0x80;
     __atomic_thread_fence(__ATOMIC_RELEASE);
     ahci_clear_pending(p);
-    int e=link_resume(p,unit,true);
-    if(!e)e=wait_reg(h,(struct sata_reg){5,b+0x20},4,0x88,0,30000);
+    /* libata-eh's absolute attempt budget includes the PHY wait; never
+     * start a fresh readiness timeout after COMRESET/debounce. */
+    int e=link_resume(p,unit,true,deadline);
+    if(!e)e=wait_reg_until(h,(struct sata_reg){5,b+0x20},4,0x88,0,deadline);
     ahci_start_engine(p);
-    if(!e && rd(h,5,b+0x24,4)!=0x101)e=SATA_CHANGED;
+    /* libata-core.c ata_dev_classify: only LBA mid/high identify the class.
+     * Low signature bytes are unreliable; IDENTIFY validates the disk. */
+    if(!e && (rd(h,5,b+0x24,4)&0xffff0000u))e=SATA_CHANGED;
     return e;
 }
 
@@ -967,7 +978,7 @@ int sata_probe(struct sata_port *p,unsigned unit,uint8_t id[512])
     if(!p || unit>1 || !(p->units&(1u<<unit)))return SATA_NO_DEVICE;
     if(!p->host || !p->table || !id)return -FS_EINVAL;
     if(!(p->host->implemented&(1u<<p->number)))return SATA_NO_DEVICE;
-    int e=kind(p)==SATA_AHCI ? ahci_hardreset(p,unit) : link_resume(p,unit,false);
+    int e=kind(p)==SATA_AHCI ? ahci_hardreset(p,unit,p->host->io->now(p->host->ctx)+30000) : link_resume(p,unit,false,0);
     if(e==SATA_CHANGED)return -FS_EOPNOTSUPP;
     if(e)return e;
     if(!p->reset_done) {
@@ -1049,7 +1060,7 @@ int sata_flush(struct sata_port *p,unsigned unit,bool extended)
     struct sata_taskfile tf={.command=extended ? 0xea : 0xe7};
     return execute(p,unit,&tf,NULL,0,60000);
 }
-int sata_recover(struct sata_port *p,unsigned unit,const uint8_t expected[512])
+int sata_recover(struct sata_port *p,unsigned unit,const uint8_t expected[512],uint64_t deadline)
 {
     if(!p || !p->host || !p->table || !expected || unit>1 || !(p->units&(1u<<unit)))return -FS_EINVAL;
     if(p->active || p->stopped)return -FS_EBUSY;
@@ -1066,7 +1077,7 @@ int sata_recover(struct sata_port *p,unsigned unit,const uint8_t expected[512])
     if(kind(p)!=SATA_AHCI && !sata_port_stop(p)) {p->stopped=true;return -FS_EIO;}
     /* Never touch VT6420 SCR after its controlled boot sequence. */
     bool vt6420=kind(p)==SATA_VIA && p->host->pci->device==0x3149;
-    int e=kind(p)==SATA_AHCI ? ahci_hardreset(p,unit) : vt6420 ? 0 : link_resume(p,unit,true);
+    int e=kind(p)==SATA_AHCI ? ahci_hardreset(p,unit,deadline) : vt6420 ? 0 : link_resume(p,unit,true,0);
     if(e && p->stopped)return -FS_EIO;
     if(e==SATA_CHANGED)return e;
     if(!e)e=softreset(p,unit);
