@@ -21,6 +21,8 @@ static struct { BITMAPINFOHEADER h; RGBQUAD colors[256]; } palette;
 static _Alignas(4) uint8_t background[W*H*3], button[BW*BH*3], banner[W*100];
 static _Alignas(4) uint8_t file_bg[BMP_OFFSET+sizeof(background)], file_row[BMP_OFFSET+sizeof(button)];
 static _Alignas(4) uint8_t pixels[W*H*4], before[sizeof(pixels)];
+static _Alignas(4) uint8_t video[sizeof(pixels)];
+static unsigned read_bytes,uploaded;
 static struct w32_dib surface;
 static HDC window, memory, screen;
 static HBITMAP image, row_image;
@@ -176,15 +178,48 @@ static void check_owner(void) {
     if (x<50 || x>=50+BW || y<180 || y>=180+BH)
       assert(!memcmp(pixels+(y*W+x)*stride,before+(y*W+x)*stride,stride));
 }
-/* As in hlmenu6 r12, a stale buffered primary declines hardware fills.
- * Format queries and a complete RGB565 overwrite need no readback. */
+/* USER's buffered primary (3) and shadowed resident window (4). A read
+ * really fetches the requested region from independent front storage.
+ * WRITE acknowledges staging. USER publishes the union after painting. */
 static int W32API resident(void *ctx,unsigned op,const RECT *r,const void *src,const POINT *p,DWORD v) {
-  (void)ctx; (void)r; (void)src; (void)p; (void)v;
-  if (!op) return 3;
-  if (op==6) reads++;
-  return op==6 || op==5;
+  (void)p; (void)v;
+  if (!op) return ctx ? 4 : 3;
+  if (op!=5 && op!=6) return 0;
+  assert(((const struct w32_dib *)src)->bits==pixels);
+  if (op==5) return 1;
+  assert(!ctx && r->left>=0 && r->right<=W && r->top>=0 && r->bottom<=H);
+  reads++;
+  unsigned bytes=surface.bpp/8, row_bytes=(r->right-r->left)*bytes;
+  for (int y=r->top;y<r->bottom;y++) {
+    unsigned offset=y*surface.pitch+r->left*bytes;
+    memcpy(pixels+offset,video+offset,row_bytes);
+    read_bytes+=row_bytes;
+  }
+  return 1;
+}
+/* The trial counts three erases and fourteen owner draws. The identities
+ * of the two repeats and the contents of the other WM_PAINTs are unknown. */
+static void trial_page(void) {
+  erase(); erase(); resource_paint(); owner(); owner();
+  memcpy(video,pixels,surface.size);
+  uploaded+=surface.size;
+}
+static void trial(int shadow,int timing) {
+  memset(video,0x53,sizeof(video));
+  memset(pixels,shadow ? 0x53 : 0xa5,sizeof(pixels));
+  assert(w32_gdi_resident_surface(&surface,resident,shadow ? video : NULL));
+  reads=read_bytes=uploaded=0;
+  trial_page();
+  assert(uploaded==surface.size && (!shadow || !read_bytes));
+  if (timing) {
+    const char *name=shadow ? "resident-window" : "resident-primary";
+    printf("TRANSFER %s reads=%u read_bytes=%u uploaded=%u\n",name,reads,read_bytes,uploaded);
+    measure(name,trial_page,8);
+  } else assert(fwrite(video,1,sizeof(video),stdout)==sizeof(video));
+  assert(w32_gdi_resident_surface(&surface,NULL,NULL));
 }
 static void check_resident(void) {
+  reads=read_bytes=0;
   assert(w32_gdi_resident_surface(&surface,resident,NULL));
   compatible_row();
   assert(!reads);
@@ -192,6 +227,7 @@ static void check_resident(void) {
   assert(!reads);
   assert(w32_gdi_resident_surface(&surface,resident,NULL));
   assert(FillRect(window,controls,brush) && reads==1);
+  assert(read_bytes==surface.size);
   assert(w32_gdi_resident_surface(&surface,NULL,NULL));
 }
 /* The two islands in hm7_dib cover 104 pixels of a full-size request.
@@ -267,6 +303,9 @@ int main(int argc, char **argv) {
     const unsigned depths[]={8,16,24,32};
     for (unsigned i=0;i<4;i++) {
       init(depths[i]);
+      if (!strcmp(argv[1],"trial")) {
+        trial(0,0); trial(1,0); finish(); continue;
+      }
       check_owner(); output();
       solid(); output();
       resource_paint(); output();
@@ -309,6 +348,7 @@ int main(int argc, char **argv) {
   measure("owner",owner,64);
   measure("resource-paint",resource_paint,16);
   measure("file-paint",file_paint,6);
+  trial(0,1); trial(1,1);
   check_owner();
   finish();
   puts("PASS hlpaint bounded button and replay");

@@ -35,9 +35,17 @@ int main(void)
     CHECK(ua_revoke_shared(&u,(uint32_t)base,PAGE_SIZE,&u)>=0);
     demand_error=-EIO;CHECK(ua_fault(&u,(uint32_t)base,4)==-EIO);
     CHECK(controller.page_fault_count==4 && !controller.page_fault_depth);
+    CHECK(controller.page_fault_classes.shared==2 && !controller.page_fault_classes.cow);
     CHECK(controller.page_fault_ticks==34 && controller.page_fault_blocked==22);
     CHECK(ua_fault(NULL,0,4)==-EFAULT && controller.page_fault_count==5);
     CHECK(!controller.page_fault_depth && controller.page_fault_ticks==34);
+    CHECK(!ua_map_at(&u,CIUKI_MAIN_STACK_BASE,CIUKI_THREAD_STACK_DEFAULT,
+                     PROT_READ|PROT_WRITE,PROT_READ|PROT_WRITE,UA_STACK,1));
+    CHECK(!ua_fault(&u,CIUKI_MAIN_STACK_BASE,6));
+    CHECK(!ua_map_at(&u,CIUKI_MMAP_BASE+32*PAGE_SIZE,PAGE_SIZE,
+                     PROT_READ|PROT_WRITE,PROT_READ|PROT_WRITE,UA_ANON,0));
+    CHECK(!ua_fault(&u,CIUKI_MMAP_BASE+32*PAGE_SIZE,6));
+    CHECK(controller.page_fault_classes.stack==1 && controller.page_fault_classes.private_vm==1);
     g_current=NULL;CHECK(ua_fault(NULL,0,4)==-EFAULT);
     ua_destroy(&u);pmm_free(demand_frame);
     CHECK(!pages_used && !heap_blocks && !demand_refs);free(ram);

@@ -17,7 +17,8 @@ int ua_read(const struct uaddr *u,void *dst,uint32_t at,uint32_t bytes) {
     (void)u;assert(!irq_off && at<=sizeof(memory) && bytes<=sizeof(memory)-at);
     reads++;memcpy(dst,memory+at,bytes);return 0;
 }
-void *w32_alloc(uint32_t bytes) {assert(!irq_off);return calloc(1,bytes);}
+static unsigned allocations;
+void *w32_alloc(uint32_t bytes) {assert(!irq_off);allocations++;return calloc(1,bytes);}
 void w32_free(void *p,uint32_t bytes) {(void)bytes;free(p);}
 static struct w32_diagnostic_state {
     struct w32_profile_modules *profile_modules;
@@ -35,12 +36,26 @@ struct proc_thread *proc_thread_find(struct process *p,uint32_t tid) {
     return owner && owner->process==p && owner->tid==tid ? owner : 0;
 }
 static char last[512],timing[512];static unsigned records;
+static unsigned summaries,samples;
+static char summary[768],sample[512];
 #ifdef HLMENU9_TEST
 static unsigned timing_records;
 #endif
 void w32_log(const char *format,...) {
     assert(!irq_off);
     bool time=!strncmp(format,"[user32] paint-time ",20);
+    bool aggregate=strstr(format,"[user32] paint-gdi ")!=NULL;
+    if (aggregate || strstr(format,"[user32] paint-call ")) {
+        char *line=aggregate ? summary : sample;
+        unsigned capacity=aggregate ? sizeof(summary) : sizeof(sample);
+        va_list args;va_start(args,format);int size=vsnprintf(line,capacity,format,args);va_end(args);
+        assert(size>0 && (unsigned)size<capacity);
+        if (aggregate) summaries++;else samples++;
+#ifdef HLPAINT_TEST
+        puts(line);
+#endif
+        return;
+    }
     va_list ap;va_start(ap,format);int n=vsnprintf(time ? timing : last,sizeof(last),format,ap);va_end(ap);
     assert(n>0 && (unsigned)n<sizeof(last));
     if(!time)records++;
@@ -64,6 +79,29 @@ static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,struc
 static int (*play_runtime_diagnostic)(struct process *,const char *,uint32_t *);
 #endif
 #include "paint_page_production.inc"
+#ifdef HLPAINT_TEST
+#include <ciuki/arch.h>
+#include "paint_trap_production.inc"
+int ua_user_read_resident(const struct uaddr *u,void *dst,uint32_t at,uint32_t bytes) {
+    (void)u;
+    assert(!irq_off && bytes==sizeof(struct ciuki_w32_paint_call));
+    if (at!=4096) return -EFAULT;
+    memcpy(dst,memory+at,bytes);
+    return 0;
+}
+static int marker(struct proc_thread *t,const struct ciuki_w32_paint_call *q) {
+    struct trap_frame tf={.edx=W32_DIAGNOSTIC,.esi=CIUKI_W32_DIAG_PAINT,
+        .ecx=sizeof(*q),.ebx=q ? 4096 : 0};
+    if (q) memcpy(memory+4096,q,sizeof(*q));
+    uint32_t op=0,action=0;
+    int err=w32_dispatch_record(&tf,t,&op,&action);
+    assert(tf.eax==(uint32_t)err && !op && !action);
+    return err;
+}
+uint64_t g_tsc_per_ms=1000000;
+static uint64_t cycles;
+uint64_t ktime_cycles(void) {return cycles;}
+#endif
 /* Simulate the publisher's outer USER release for the historical page
  * tests. Older revisions emit immediately and never request a drain. */
 static void paint_turn(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {
@@ -138,7 +176,7 @@ int main(int argc,char **argv) {
     memcpy(memory+node,row,sizeof(row));
     const char *dll="user32.dll";
     for (unsigned i=0;i<10;i++) {uint16_t ch=(uint8_t)dll[i];memcpy(memory+0x1300+2*i,&ch,2);}
-    profile_refresh(&process);assert(reads==4);
+    profile_refresh(&process);assert(reads==4 && allocations && !summaries && !samples);
     char module[64]="unmapped";uint32_t base=0;
     assert(w32_profile_resolve(31,0x76012044,module,&base));
     assert(!strcmp(module,"user32.dll") && base==0x76000000 && reads==4 && !irq_off);
@@ -249,6 +287,58 @@ int main(int argc,char **argv) {
     assert(w32_record_validate(&a,sizeof(a),true));memcpy(a.payload,&q,sizeof(q));
     struct task worker_task={.blocked_ticks=900};
     struct proc_thread foreign=thread;foreign.tid=94;foreign.task=&worker_task;
+#ifdef HLPAINT_TEST
+    unsigned before=allocations,old_reads=reads;
+    process.personality=PROC_WIN32;
+    w32_free(state.profile_modules,sizeof(*state.profile_modules));
+    state.profile_modules=NULL;
+    g_ticks=1000;
+    w32_diagnostic_record(&foreign,&a);
+    assert(!state.profile_modules && allocations==before && reads==old_reads);
+    struct ciuki_w32_paint_call bad={.sequence=1,.kind=CIUKI_W32_GDI_SURFACE+1};
+    assert(marker(&thread,&bad)==-EINVAL);
+    for (unsigned i=1;i<=21;i++) {
+        struct ciuki_w32_paint_call call={.sequence=i,.kind=CIUKI_W32_GDI_BLT,
+            .source=CIUKI_W32_SURF_DDB,.target=CIUKI_W32_SURF_PRIMARY,.source_bpp=16,.target_bpp=16,
+            .source_format=CIUKI_W32_FMT_RGB565,.target_format=CIUKI_W32_FMT_RGB565,
+            .source_width=196,.source_height=26,.width=196,.height=26,.rop=0xcc0020,.stretch=3,.clips=2};
+        assert(!marker(&foreign,&call));
+        assert(!marker(&thread,&call));
+        cycles+=i*1000000+23000;g_ticks+=i;task.user_ticks+=i;
+        task.page_fault_count+=2;task.page_fault_classes.private_vm+=2;
+        w32_paint_vram(&thread,64);w32_paint_vram(&foreign,999);
+        w32_paint_store(&thread,96,i==2);w32_paint_store(&foreign,999,false);
+        call.end=1;
+        assert(!marker(&thread,&call));
+    }
+    assert(marker(&thread,NULL)==-EFAULT);
+    struct w32_paint_slot *slot=w32_paint_find(state.paints,q.hwnd);
+    assert(slot && slot->calls.count==8 && slot->calls.dropped==14);
+    for (unsigned i=0;i<8;i++) {
+        struct w32_paint_sample *v=&slot->calls.top[i];
+        assert(v->call.sequence==21-i && v->wall_us==(21-i)*1000+23);
+        assert(v->user_us==(21-i)*1000 && v->faults==2 && v->read==64 && v->written==96);
+    }
+    assert(slot->calls.totals[CIUKI_W32_GDI_BLT].count==21 && !samples && !summaries && !records);
+    q.action=CIUKI_W32_PAINT_PUBLISH;q.wall_ms=231;memcpy(a.payload,&q,sizeof(q));
+    paint_record(&foreign,&a);assert(a.status && !samples && !summaries);
+    task.page_fault_count+=999;cycles+=999999;
+    struct ciuki_w32_diagnostic drain={.payload={CIUKI_W32_PAINT_DRAIN}};
+    paint_record(&thread,&drain);assert(!samples && !summaries);
+    paint_record(&foreign,&drain);paint_record(&foreign,&drain);
+    assert(summaries==1 && samples==8 && records==1 && allocations==before);
+    assert(strstr(summary,"kept=8 dropped=14 vram_read=1344 vram_write=2016 device_copy=96"));
+    assert(strstr(summary,"peer_read=20979 peer_write=20979 "));
+    assert(strstr(summary,"blt=21:231483:42 ") && strstr(summary,"pf_private=42 "));
+    assert(strstr(sample,"rank=8 seq=14 ") && strstr(sample,"wall_us=14023 user_us=14000"));
+    assert(strstr(last,"vram_read=1344 "));
+    q.action=CIUKI_W32_PAINT_BEGIN;memcpy(a.payload,&q,sizeof(q));paint_record(&thread,&a);
+    q.action=CIUKI_W32_PAINT_PUBLISH;q.wall_ms=49;memcpy(a.payload,&q,sizeof(q));paint_turn(&thread,&a);
+    assert(summaries==1 && samples==8 && records==2 && allocations==before);
+    assert(!state.profile_modules && reads==old_reads);
+    puts("PASS hlpaint bounded owner endpoints, non-owner drain, no allocation, threshold and drops");
+    return 0;
+#endif
 #ifdef ROUND13_TEST
     paint_record(&foreign,&a); /* worker invalidates; thread 93 paints */
 #else

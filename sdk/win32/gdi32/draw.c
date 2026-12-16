@@ -1,6 +1,7 @@
 /* Scalar primitives, cosmetic strokes and 8x8 brushes.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "paint.h"
 #include "wine_dib.h"
 HPEN W32API CreatePen(int style, int width, COLORREF color) {
   GDI_GUARD;
@@ -129,7 +130,7 @@ int gdi_brush_pixel(struct dc *d, HBRUSH handle, int x, int y, DWORD *color) {
   return 1;
 }
 void gdi_brush_pattern(struct dc *d, struct w32_dib *pattern, void *storage) {
-  struct w32_dib *target=gdi_target(d);
+  struct w32_dib *target=gdi_target_raw(d);
   if (!target) { *pattern=(struct w32_dib){0}; return; }
   *pattern = *target;
   pattern->bits = storage;
@@ -231,6 +232,7 @@ int gdi_fill_value(struct dc *d, RECT r, DWORD value) {
 int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
   struct w32_dib *s = gdi_target_raw(d);
   struct object *brush = invert ? 0 : gdi_object(b, GDI_BRUSH);
+  if (gdi_paint.sequence) gdi_paint_raster(d,r,0,0,0,0,invert ? DSTINVERT : PATCOPY,b);
   if (!s || (!invert && !brush))
     return 0;
   if (r.left < 0)
@@ -262,12 +264,12 @@ int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
   return 1;
 }
 int W32API FillRect(HDC h, const RECT *r, HBRUSH b) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_FILL);
   struct dc *d = gdi_dc(h);
   return d && r && gdi_fill(d, gdi_rect(d, *r), b, 0);
 }
 int W32API FrameRect(HDC h, const RECT *r, HBRUSH b) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_FILL);
   struct dc *d = gdi_dc(h);
   if (!d || !r)
     return 0;
@@ -284,21 +286,22 @@ int W32API FrameRect(HDC h, const RECT *r, HBRUSH b) {
                    0));
 }
 BOOL W32API InvertRect(HDC h, const RECT *r) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_FILL);
   struct dc *d = gdi_dc(h);
   return d && r && gdi_fill(d, gdi_rect(d, *r), 0, 1);
 }
 COLORREF W32API GetPixel(HDC h, int x, int y) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_PIXEL);
   struct dc *d = gdi_dc(h);
   POINT p = {x, y};
   if (!d || !gdi_transform(d, &p, 1, 0) || !gdi_visible(d, p.x, p.y))
     return CLR_INVALID;
+  if (gdi_paint.sequence) gdi_paint_raster(d,(RECT){p.x,p.y,p.x+1,p.y+1},0,0,0,0,0,0);
   struct w32_dib *s=gdi_target(d);
   return s ? gdi_colorref(w32_dib_rgb(s,p.x,p.y)) : CLR_INVALID;
 }
 COLORREF W32API SetPixel(HDC h, int x, int y, COLORREF c) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_PIXEL);
   struct dc *d = gdi_dc(h);
   GDI_WRITE(d);
   if (d && d->record) { /* f5-20B metafile DC */
@@ -313,6 +316,7 @@ COLORREF W32API SetPixel(HDC h, int x, int y, COLORREF c) {
   paint(d, &written, p.x, p.y, c, 0, 0);
   gdi_damage(d, (RECT){p.x, p.y, p.x + 1, p.y + 1});
   if (!gdi_resident_flush(gdi_target_raw(d))) return CLR_INVALID;
+  if (gdi_paint.sequence) gdi_paint_raster(d,(RECT){p.x,p.y,p.x+1,p.y+1},0,0,0,0,0,0);
   struct w32_dib *s=gdi_target(d);
   return s ? gdi_colorref(w32_dib_rgb(s,p.x,p.y)) : CLR_INVALID;
 }
@@ -561,7 +565,7 @@ BOOL W32API Polygon(HDC h, const POINT *p, int count) {
   return PolyPolygon(h, p, &count, 1);
 }
 BOOL W32API Rectangle(HDC h, int l, int t, int r, int b) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_FILL);
   struct dc *d = gdi_dc(h);
   if (!d)
     return 0;

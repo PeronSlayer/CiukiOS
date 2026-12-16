@@ -12,9 +12,54 @@ BASE = 'a63f8c7f2'
 
 
 class HlpaintTests(unittest.TestCase):
-    def test_replay(self):
+    def test_page_records(self):
+        from tests.host.test_hlmenu6_r13 import page_source
+        from tests.host.test_testerlogs import build
+        out = ROOT/'build/codex/hlpaint2/page'
+        out.mkdir(parents=True, exist_ok=True)
+        src = (ROOT/'src/kernel/proc/win32/diagnostics.c').read_text()
+        (out/'paint_page_production.inc').write_text(page_source(src))
+        dispatch = (ROOT/'src/kernel/proc/win32/syscall.c').read_text()
+        start = dispatch.index('static int32_t w32_dispatch_record(')
+        end = dispatch.index('    if ((tf->edx', start)
+        (out/'paint_trap_production.inc').write_text(dispatch[start:end] +
+            '    (void)operation; (void)action; abort();\n}\n')
+        binary = out/'page'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-DROUND13_TEST', '-DHLPAINT_TEST', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-I'+str(out), '-I'+str(ROOT/'src/kernel/include'),
+                        str(ROOT/'tests/host/paint_page_r12_test.c'),
+                        str(ROOT/'src/kernel/proc/win32/records.c'), str(ROOT/'src/kernel/proc/win32/memory.c'),
+                        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-o', str(binary)], check=True)
+        output = subprocess.check_output([binary], text=True)
+        self.assertIn('PASS hlpaint bounded', output)
+        lines = [line for line in output.splitlines() if line.startswith('[user32]')]
+        self.assertEqual(len(lines), 9)
+        # Run the emitted records through the tester's actual privacy allow-list.
+        build(str(out), ROOT/'tests/host/testerlogs_review4_test.c', out/'filter')
+        filtered = subprocess.check_output([out/'filter', '--filter'], text=True, input='\n'.join(lines)+'\n')
+        self.assertEqual(filtered.splitlines()[:len(lines)], lines)
+        print(output, end='')
+
+    @staticmethod
+    def gdi():
         from tests.host.win32.test_gdi32 import Gdi32Tests
-        Gdi32Tests.setUpClass()
+        if not hasattr(Gdi32Tests, 'sources'):
+            Gdi32Tests.setUpClass()
+        return Gdi32Tests
+
+    def test_resident_probe(self):
+        gdi = self.gdi()
+        out = ROOT/'build/codex/hlpaint2'
+        out.mkdir(parents=True, exist_ok=True)
+        sources = [s for s in gdi.sources if s.name != 'engine_test.c']
+        subprocess.run(['clang', *gdi.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        *map(str, sources), str(HERE/'hlpaint_probe.c'), str(gdi.fontlib), '-pthread',
+                        '-o', str(out/'probe')], check=True, env=dict(os.environ, TMPDIR=str(out)))
+        subprocess.run([out/'probe'], check=True, timeout=30)
+
+    def test_replay(self):
+        Gdi32Tests = self.gdi()
         out = ROOT/'build/codex/hlpaint'
         out.mkdir(parents=True, exist_ok=True)
         old = old_gdi_sources(BASE)
@@ -44,22 +89,33 @@ class HlpaintTests(unittest.TestCase):
                 costs[label] = {n: int(t) for n, t in re.findall(r'COST (\S+) ns=(\d+)', p.stdout)}
             pixels = subprocess.check_output([binary, 'pixels'], env=env, timeout=120)
             self.assertEqual(len(pixels), 4*7*640*480*4)
+            trial = subprocess.check_output([binary, 'trial'], env=env, timeout=120)
+            self.assertEqual(len(trial), 4*2*640*480*4)
             if label == 'old':
+                expected_trial = trial
                 expected = pixels
             else:
+                self.assertTrue(trial == expected_trial, label+' resident replay differs from '+BASE)
                 self.assertTrue(pixels == expected, label+' replay backing differs from '+BASE)
                 subprocess.run([binary, 'resident'], check=True, env=env, timeout=30)
         print('PASS 8/16/24/32 bpp complete backings, SHA-256 '+hashlib.sha256(expected).hexdigest(),
+              flush=True)
+        print('PASS primary and shadowed window SHA-256 '+hashlib.sha256(expected_trial).hexdigest(),
               flush=True)
         erase = costs['new']['solid-erase']
         plain = costs['new']['memset']
         print(f'ACCEPT erase/memset={erase/plain:.3f} maximum=3', flush=True)
         self.assertLessEqual(erase, plain*3, 'solid erase exceeds 3x memset')
-        for paint in ('file-paint', 'resource-paint'):
-            with self.subTest(path=paint):
-                old_ns, new_ns = costs['old'][paint], costs['new'][paint]
-                print(f'ACCEPT {paint} speedup={old_ns/new_ns:.3f} required=8', flush=True)
-                self.assertLessEqual(new_ns*8, old_ns, paint+' does not meet 8x acceptance')
+        old_ns, new_ns = costs['old']['file-paint'], costs['new']['file-paint']
+        print(f'ACCEPT file-paint speedup={old_ns/new_ns:.3f} required=8', flush=True)
+        self.assertLessEqual(new_ns*8, old_ns, 'file-paint does not meet 8x acceptance')
+        # Lead amendment 2026-12-16 13:36 (fx-hlpaint.md): this replay page is
+        # not the T23 workload (0.6 ms on the host against 605 ms on the T23),
+        # so its 8x criterion is withdrawn. Report the ratio; the menu's speed
+        # acceptance uses the paint-call records of the next trial.
+        old_ns, new_ns = costs['old']['resource-paint'], costs['new']['resource-paint']
+        print(f'MEASURE resource-paint speedup={old_ns/new_ns:.3f} (no host threshold)', flush=True)
+        self.assertLessEqual(new_ns, old_ns, 'resource-paint is slower than before')
 
 
 if __name__ == '__main__':

@@ -217,6 +217,22 @@ int gdi_resident_copy_written(struct w32_dib *d, const RECT *r,
 int gdi_resident_overwrite(const struct w32_dib *s) {
   return gdi_resident_read(s);
 }
+/* This comparison replaces only resident.c. Its historical engine
+ * predates the optional GDI paint observer and emits no markers. */
+#include <ciuki/abi.h>
+struct ciuki_w32_paint_call gdi_paint;
+void gdi_paint_begin(unsigned k) { (void)k; }
+void gdi_paint_source(struct dc *d) { (void)d; }
+void gdi_paint_bitmap(const struct bitmap *b,const struct w32_dib *s,int get) {
+  (void)b;(void)s;(void)get;
+}
+void gdi_paint_surface(const struct w32_dib *a,const struct w32_dib *b,RECT r) {
+  (void)a;(void)b;(void)r;
+}
+void gdi_paint_raster(struct dc *d,RECT r,struct dc *s,const struct w32_dib *b,
+                      int w,int h,DWORD rop,HBRUSH brush) {
+  (void)d;(void)r;(void)s;(void)b;(void)w;(void)h;(void)rop;(void)brush;
+}
 ''')
         base=build_fixture(OUT/'round5-user-base',substitute=old)
         for case in ('desktop-primary','desktop-native','desktop-ram','desktop-primary-stopped',

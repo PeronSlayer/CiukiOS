@@ -12865,6 +12865,64 @@ BEGIN: GUI owner, independent of the invalidating caller
 
 ```c
 };
+```
+
+One-way, resident-only W32_DIAGNOSTIC observation (ESI=DIAG_PAINT).
+Private GDI endpoints are paired by thread and nonzero sequence.
+Brush is LOGBRUSH style + 1, zero for none. Signed device extents
+retain mirroring. No handles, addresses, text or pixel values.
+
+```c
+#define CIUKI_W32_GDI_OTHER 0u
+#define CIUKI_W32_GDI_CREATE 1u
+#define CIUKI_W32_GDI_DELETE 2u
+#define CIUKI_W32_GDI_FILL 3u
+#define CIUKI_W32_GDI_BLT 4u
+#define CIUKI_W32_GDI_STRETCH 5u
+#define CIUKI_W32_GDI_DIB 6u
+#define CIUKI_W32_GDI_SET 7u
+#define CIUKI_W32_GDI_GET 8u
+#define CIUKI_W32_GDI_MASK 9u
+#define CIUKI_W32_GDI_KEY 10u
+#define CIUKI_W32_GDI_ALPHA 11u
+#define CIUKI_W32_GDI_TEXT 12u
+#define CIUKI_W32_GDI_PIXEL 13u
+#define CIUKI_W32_GDI_SURFACE 14u
+#define CIUKI_W32_SURF_NONE 0u
+#define CIUKI_W32_SURF_DIB 1u
+#define CIUKI_W32_SURF_SECTION 2u
+#define CIUKI_W32_SURF_DDB 3u
+#define CIUKI_W32_SURF_MEMORY 4u
+#define CIUKI_W32_SURF_WINDOW 5u
+#define CIUKI_W32_SURF_PRIMARY 6u
+#define CIUKI_W32_SURF_OFFSCREEN 7u
+#define CIUKI_W32_SURF_DISPLAY 8u
+#define CIUKI_W32_FMT_NONE 0u
+#define CIUKI_W32_FMT_INDEXED 1u
+#define CIUKI_W32_FMT_RGB555 2u
+#define CIUKI_W32_FMT_RGB565 3u
+#define CIUKI_W32_FMT_BGR24 4u
+#define CIUKI_W32_FMT_BGRX32 5u
+#define CIUKI_W32_FMT_BITFIELDS 6u
+struct ciuki_w32_paint_call {
+    uint32_t sequence;
+    uint32_t end;
+    uint32_t kind;
+    uint32_t source;
+    uint32_t target;
+    uint32_t source_bpp;
+    uint32_t target_bpp;
+    int32_t source_width;
+    int32_t source_height;
+    int32_t width;
+    int32_t height;
+    uint32_t stretch;
+    uint32_t rop;
+    uint32_t brush;
+    uint32_t clips;
+    uint16_t source_format;
+    uint16_t target_format;
+};
 
 
 struct ciuki_w32_diagnostic {

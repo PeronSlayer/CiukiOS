@@ -160,6 +160,10 @@ struct task {
     /* User-address fault service, private diagnostic counters. Includes
      * anonymous/COW faults as well as file page-in; not a disk-I/O count. */
     uint32_t page_fault_count, page_fault_depth;
+    /* Disjoint resolved mapping classes. COW is a subset of those faults. */
+    struct task_fault_classes {
+        uint32_t image, mapped, shared, private_vm, stack, cow;
+    } page_fault_classes;
     uint64_t page_fault_ticks, page_fault_blocked;
     uint64_t page_fault_since, page_fault_blocked_start;
     /* fx-acc10: the part of blocked_ticks spent in a Win32 call that is a

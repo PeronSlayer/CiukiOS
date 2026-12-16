@@ -20,6 +20,7 @@ extern uint32_t w32_system_call(struct proc_thread *,struct ciuki_w32_system_arg
 extern uint32_t w32_render3d_call(struct proc_thread *,struct ciuki_w32_render3d_args *);
 extern void w32_observation_lost(struct proc_thread *,bool);
 extern bool w32_heap_observation(const struct ciuki_w32_diagnostic *);
+extern void w32_paint_observe(struct proc_thread *,const struct ciuki_w32_paint_call *);
 static uint32_t create_thread(struct proc_thread *self, struct ciuki_w32_thread *a)
 {
     struct process *p = self->process;
@@ -45,6 +46,20 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
 {
     if (!self || self->process->state != PROC_LIVE) {
         tf->eax = (uint32_t)-EPERM; return -EPERM;
+    }
+    /* Paint endpoints may arrive with GDI locked. Like the heap observer
+     * they can only read resident bytes and never pin or copy back. */
+    if (tf->edx==W32_DIAGNOSTIC && tf->esi==CIUKI_W32_DIAG_PAINT) {
+        struct ciuki_w32_paint_call q;
+        int err=tf->edi || tf->ebp || tf->ecx!=sizeof(q) || self->process->personality!=PROC_WIN32
+            ? -EINVAL : ua_user_read_resident(self->process->memory,&q,tf->ebx,sizeof(q));
+        if (!err && (!q.sequence || q.end>1 || q.kind>CIUKI_W32_GDI_SURFACE ||
+            q.source>CIUKI_W32_SURF_DISPLAY || q.target>CIUKI_W32_SURF_DISPLAY ||
+            q.source_format>CIUKI_W32_FMT_BITFIELDS || q.target_format>CIUKI_W32_FMT_BITFIELDS ||
+            q.source_bpp>32 || q.target_bpp>32 || q.brush>16 || q.stretch>4)) err=-EINVAL;
+        if (!err || err==-EFAULT) w32_paint_observe(self,err ? NULL : &q);
+        tf->eax=(uint32_t)err;
+        return err;
     }
     if ((tf->edx && tf->edx!=W32_DIAGNOSTIC) ||
         (tf->esi && (tf->edx!=W32_DIAGNOSTIC || tf->esi!=CIUKI_W32_DIAG_TRACE)) ||

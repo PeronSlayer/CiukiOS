@@ -267,6 +267,16 @@ static void W32API drawn(void) {
     __atomic_store_n(&held_pending, 1, __ATOMIC_RELEASE);
 }
 static BOOL W32API diagnostic(const char *line,const char *phase) {
+  if (!line && phase && !__builtin_strcmp(phase,"paint-active")) {
+#ifdef W32_HOST_MODEL
+    /* Historical comparison fixtures can omit the metrics unit. */
+    extern volatile DWORD u32_paint_active __attribute__((weak));
+    if (!&u32_paint_active) return 0;
+#else
+    extern volatile DWORD u32_paint_active;
+#endif
+    return __atomic_load_n(&u32_paint_active,__ATOMIC_ACQUIRE)!=0;
+  }
   return u32_gdi_diagnostic(line,phase);
 }
 static BOOL fill(HDC dc, const RECT *r, HBRUSH brush) {

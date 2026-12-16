@@ -847,6 +847,10 @@ static DWORD resident_submit(struct ciuki_present2d *q) {
       .token=gdi.token,.generation=gdi.generation,.address=U32_PTR(q),.count=sizeof(*q)};
   int32_t r=(int32_t)u32_backend.gate(CIUKI_SYS_W32,U32_PTR(&a),sizeof(a),0);
   DWORD e=r<0 ? (DWORD)-r : a.error ? a.error : a.result ? 0u : 5u;
+  /* Count successful READs at the common gate, including handle probes.
+   * The kernel separately counts completed hardware bands before copyout. */
+  if (!e && q->operation==CIUKI_PRESENT2D_READ)
+    vram_read_bytes+=(uint64_t)q->width*q->height*(gdi.bpp/8);
   if (e==11) gdi.again=1; /* fx-hlblack2: perhaps the desktop composes (desktop_composes) */
   return e;
 }
@@ -1045,8 +1049,6 @@ static int W32API resident_gdi_call(void *opaque, unsigned operation, const RECT
   }
   if (!gdi.resident_id) return -1;
   DWORD e=q.primary ? resident_primary_submit(&q) : resident_submit(&q);
-  if (!e && operation==CIUKI_PRESENT2D_READ)
-    vram_read_bytes+=(uint64_t)q.width*q.height*(gdi.bpp/8);
   gdi.resident_error=e;
   /* fx-hlblack2: 2 tells GDI that VRAM now is a copy of the staging image
    * (gdi32 resident.c: nothing to read back before the first CPU draw). */

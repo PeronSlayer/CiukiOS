@@ -186,6 +186,7 @@ void gdi_output_emit(const struct gdi_output_batch *);
  * calls; the production host tests opt in with W32_LOCK_INLINE. */
 extern volatile DWORD gdi_lock_owner;
 extern unsigned gdi_lock_depth;
+void gdi_paint_begin(unsigned);
 #if !defined(W32_HOST_MODEL) || defined(W32_LOCK_INLINE)
 static inline __attribute__((always_inline)) DWORD gdi_self(void) {
 #ifdef W32_HOST_MODEL
@@ -215,12 +216,13 @@ static inline __attribute__((always_inline)) void gdi_leave(int *unused) {
   }
   gdi_unlock(unused);
 }
-#define GDI_GUARD                                                              \
-  int gdi_guard __attribute__((cleanup(gdi_leave))) = (gdi_enter(), 0)
+#define GDI_GUARD_OP(kind)                                                     \
+  int gdi_guard __attribute__((cleanup(gdi_leave))) = (gdi_enter(), gdi_lock_depth==1 ? gdi_paint_begin(kind) : (void)0, 0)
 #else
-#define GDI_GUARD                                                              \
+#define GDI_GUARD_OP(kind)                                                     \
   int gdi_guard __attribute__((cleanup(gdi_unlock))) = (gdi_lock(), 0)
 #endif
+#define GDI_GUARD GDI_GUARD_OP(0)
 int gdi_lock_held(void); /* fx-hltrain */
 void gdi_outside_lock(void (*lookup)(void)); /* fx-hltrain round 2: loader lookups never under GDI's lock */
 struct object *gdi_object(HGDIOBJ, unsigned);

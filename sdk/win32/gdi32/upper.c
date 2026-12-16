@@ -8,6 +8,7 @@
  * (the GDI builtin is built without the FPU).
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "paint.h"
 #if defined(_WIN32) && !defined(W32_HOST_MODEL)
 __declspec(dllimport) void *W32API LoadLibraryA(const char *);
 __declspec(dllimport) void *W32API GetProcAddress(void *, const char *);
@@ -142,7 +143,7 @@ BOOL W32API PolyPolyline(HDC h, const POINT *p, const DWORD *counts,
  * samples the nearest source pixel. */
 BOOL W32API GdiAlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx,
                           int sy, int sw, int sh, DWORD blend) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_ALPHA);
   struct dc *d = gdi_dc(dst), *s = gdi_dc(src);
   GDI_WRITE(d);
   unsigned op = blend & 0xff, flags = (blend >> 8) & 0xff,
@@ -174,6 +175,7 @@ BOOL W32API GdiAlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx,
     return 0;
   }
   RECT touched = {dp[0].x, dp[0].y, dp[1].x, dp[1].y};
+  if (gdi_paint.sequence) gdi_paint_raster(d,touched,s,0,swd,shd,0,0);
   /* area3d round 2: unstretched requests through Wine 10.0 blend_rects
    * (dibdrv_AlphaBlend: Windows' rounding, (s*a + d*(255-a) + 127) / 255). */
   if (dw == swd && dh == shd && gdi_wine_alpha(d, touched, source, sp[0].x, sp[0].y, blend)) {

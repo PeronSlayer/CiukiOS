@@ -1478,6 +1478,17 @@ int ua_fault(struct uaddr *u,uint32_t address,uint32_t error)
         struct ua_frame *f=area_slot(e,address)->frame;
         uint32_t *p=pte(u,address,false);
         if (!f || !p || (*p&PTE_W) || (*p&(PTE_SHARED|PTE_NEW))!=(PTE_SHARED|PTE_NEW)) goto done;
+        if (probe) probe->page_fault_classes.cow++;
+    }
+    /* The existing range check and pin keep the extent stable. Record
+     * only its class, never the address, offset, owner or file name. */
+    if (probe && e) {
+        struct task_fault_classes *c=&probe->page_fault_classes;
+        if (e->kind==UA_IMAGE || e->w32_type==W32_MEM_IMAGE) c->image++;
+        else if (e->w32_type==W32_MEM_MAPPED) c->mapped++;
+        else if (e->kind==UA_SHARED) c->shared++;
+        else if (e->kind==UA_STACK) c->stack++;
+        else if (e->kind==UA_W32 || e->kind==UA_HEAP || e->kind==UA_ANON) c->private_vm++;
     }
     err=resolve_page(u,address,!!(error&2),false);
 done:

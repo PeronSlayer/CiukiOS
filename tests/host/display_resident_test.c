@@ -2,6 +2,12 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_FRAMES_MAIN existing_frames_main
 #include "display_present_frames_test.c"
+static uint64_t paint_reads,paint_writes,paint_copies;
+void w32_paint_transfer(uint64_t bytes,bool read,bool copy) {
+    if (read) paint_reads+=bytes;
+    else paint_writes+=bytes;
+    if (copy) paint_copies+=bytes;
+}
 static unsigned r_fills,r_copies,r_writes,r_flips;
 static int r_error,r_upload_error;
 static unsigned r_flip_after_error;
@@ -496,9 +502,13 @@ static void run_resident(unsigned depth,bool flips)
     struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=back,.width=640,.height=480,.colour=0x5a39};
     unsigned reads_before=read_bytes;
     unsigned copies=r_copies;
+    paint_reads=paint_writes=paint_copies=0;
+    uint64_t full_bytes=640u*480u*(depth/8),rect_bytes=7u*3u*(depth/8);
     assert(!r_call(&q) && read_bytes==reads_before && r_copies==copies);
+    assert(!paint_reads && !paint_copies && paint_writes==full_bytes);
     q.operation=CIUKI_PRESENT2D_COPY; q.id=primary_id; q.source=back;
     assert(!r_call(&q) && read_bytes==reads_before && r_copies==copies+1);
+    assert(!paint_reads && paint_copies==full_bytes && paint_writes==2*full_bytes);
     q.operation=CIUKI_PRESENT2D_SHOW;
     unsigned flips_before=r_flips;
     assert(!r_call(&q) && !awaiting_first_frame && read_bytes==reads_before);
@@ -510,6 +520,7 @@ static void run_resident(unsigned depth,bool flips)
     capture_user=calloc(1,4096); capture_user_bytes=4096;
     q.operation=CIUKI_PRESENT2D_READ; q.width=7; q.height=3; q.x=3; q.y=5; q.address=CAPTURE_USER; q.pitch=32;
     assert(!r_call(&q));
+    assert(paint_reads==rect_bytes);
     for (unsigned y=0;y<3;y++) for (unsigned x=0;x<7;x++) assert(capture_user[y*32+x*(depth/8)]==0x39);
     /* Fresh GGTT backing can extend beyond the boot VBE byte count. The
      * live driver's claimed resident band, plus compatible page attributes,
@@ -528,6 +539,7 @@ static void run_resident(unsigned depth,bool flips)
         memset(capture_user,0,4096);
         int read_error=r_call(&q);
         assert(read_error==(alias==2 ? EIO : 0));
+        assert(paint_reads==rect_bytes*(alias==0 ? 2 : 3));
         assert(r_wc_proofs==1 && r_uc_proofs==(alias==0 ? 0u : 1u));
         assert(r_wc_maps==(alias==0 ? 1u : 0u) && capture_maps==mapped+(alias==1 ? 1u : 0u));
         assert(r_fills==fills_before && r_copies==copies_before && r_writes==writes_before && r_flips==flips_now);
@@ -538,7 +550,9 @@ static void run_resident(unsigned depth,bool flips)
     free(capture_user); capture_user=0; capture_user_bytes=0;
     memset(user_frame,0x71,4096);
     q.operation=CIUKI_PRESENT2D_WRITE; q.address=USER_BASE;
+    uint64_t charged=paint_writes;
     assert(!r_call(&q) && read_bytes-reads_before==7u*3u*(depth/8));
+    assert(paint_reads==3*rect_bytes && paint_writes==charged+rect_bytes);
     struct resident_surface *s=resident_find(primary_id); assert(s);
     assert(r_at(3,s->row+5)[0]==0x71 && r_at(2,s->row+5)[0]==0x39);
     if (depth!=8) {
@@ -549,8 +563,10 @@ static void run_resident(unsigned depth,bool flips)
         reference(NULL);
         struct ciuki_present2d show={.size=sizeof(show),.operation=CIUKI_PRESENT2D_SHOW,.id=primary_id,.width=640,.height=480};
         assert(!r_call(&show)); same("resident software gamma");
+        assert(paint_reads==3*rect_bytes+full_bytes);
         for (unsigned i=0;i<256;i++) gamma.red[i]=(uint16_t)(i*257);
         assert(!r_call(&show) && !strcmp(record.path,"resident") && !record.bytes);
+        assert(paint_reads==3*rect_bytes+full_bytes);
     }
     uint32_t cursor[4]={0xffffffff,0xff123456,0xff654321,0xff000000};
     assert(!fbdev_cursor_argb(device.generation,12,10,2,2,true,cursor));
