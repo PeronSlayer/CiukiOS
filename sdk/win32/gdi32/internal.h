@@ -4,6 +4,7 @@
 #include <w32/gdi32.h>
 #include <w32/services.h>
 #include <w32/teb_thread.h>
+#include "wine_dib.h"
 #define GDI_LIMIT 32767
 #define GDI_MAX_RECTS 32768u
 enum {
@@ -339,6 +340,11 @@ void gdi_dib_copy_rect(void *, const RECT *);
  * fills and DIB transfers to the Wine 10.0 DIB engine (wine_dibdrv.c);
  * host tests clear it to compare with the per-pixel engine. */
 extern int gdi_wine_engine;
+static inline struct wine_dib wine_of(const struct w32_dib *d) {
+  return (struct wine_dib){d->bits, (int)d->width, (int)d->height, (int)d->pitch,
+                           (int)d->top_down, (int)d->bpp, {d->masks[0], d->masks[1], d->masks[2]},
+                           d->colors, d->color_count};
+}
 int gdi_wine_alpha(struct dc *, RECT, const struct w32_dib *, int, int, DWORD);
 /* Private source coverage: set bits mark pixels written by RLE runs. */
 BOOL gdi_dib_blt_covered(struct w32_dib *, int, int, int, int,

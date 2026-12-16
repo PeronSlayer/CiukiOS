@@ -52,6 +52,11 @@ void w32_log(const char *format,...) {
 #endif
 }
 #ifdef ROUND13_TEST
+/* The current dispatch prelude also handles individual module-handle
+ * lookups. The paint fixture only sends module-map changes and paint. */
+static void __attribute__((unused)) module_lookup_record(struct proc_thread *t,const char *reason,const char *name) {
+    (void)t;(void)reason;(void)name;assert(!"unexpected module lookup");
+}
 static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a) {(void)t;(void)a;}
 static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,struct ciuki_w32_diagnostic *a) {
     (void)t;(void)s;(void)a;

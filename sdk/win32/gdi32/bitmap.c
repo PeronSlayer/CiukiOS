@@ -236,7 +236,9 @@ HBITMAP W32API CreateBitmapIndirect(const BITMAP *b) {
 HBITMAP W32API CreateCompatibleBitmap(HDC h, int w, int height) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib *s = gdi_target(d);
+  /* Only the format is inherited. A button-sized DDB must never pull
+   * the window's stale resident pixels into the CPU staging image. */
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s)
     return 0;
   struct w32_dib display;
@@ -283,18 +285,11 @@ BOOL W32API GdiFlush(void) { return 1; }
  * (wine_dibdrv.c); the per-pixel engine below stays for what it does not
  * take (see wine_blt). */
 int gdi_wine_engine = 1;
-static struct wine_dib wine_of(const struct w32_dib *d) {
-  return (struct wine_dib){d->bits, (int)d->width, (int)d->height, (int)d->pitch,
-                           (int)d->top_down, (int)d->bpp, {d->masks[0], d->masks[1], d->masks[2]},
-                           d->colors, d->color_count};
-}
 static int wine_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
                          const struct w32_dib *src, int get) {
   if (!gdi_wine_engine || !w32_dib_validate(dst) || !w32_dib_validate(src))
     return 0;
   struct wine_dib to = wine_of(dst), from = wine_of(src);
-  if (!wine_dib_supported(&to) || !wine_dib_supported(&from))
-    return 0;
   /* The rows scan_transfer maps one by one form one rectangle: the caller's
    * DIB numbers its scan lines from its own first row in memory. */
   int width = (int)(dst->width < src->width ? dst->width : src->width);

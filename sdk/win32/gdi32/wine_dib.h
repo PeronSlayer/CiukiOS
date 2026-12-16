@@ -47,6 +47,11 @@ int wine_dib_rop(const struct wine_dib *dst, const struct wine_rect *dst_rect,
 /* SRC_RECT of SRC converted into DST at (DX, DY) (SetDIBits, GetDIBits). */
 int wine_dib_convert(const struct wine_dib *dst, int dx, int dy,
                      const struct wine_dib *src, const struct wine_rect *src_rect);
+/* Nonoverlapping nearest SRCCOPY, restricted to CLIP. Zero leaves the
+ * operation untouched for the scalar fallback (including allocation failure). */
+int wine_dib_copy(const struct wine_dib *dst, const struct wine_rect *clip,
+                  int dx, int dy, int dw, int dh, const struct wine_dib *src,
+                  int sx, int sy, int sw, int sh);
 /* A colour source to a monochrome mask (BitBlt into a 1-bit bitmap): bits
  * of DST (1 bit, at least SRC's size, pitch a multiple of 4) are 1 where a
  * SRC pixel equals the background colour KEY (0x00RRGGBB) encoded in SRC's

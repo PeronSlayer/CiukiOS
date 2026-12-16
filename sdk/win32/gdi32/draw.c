@@ -176,7 +176,18 @@ static void solid_rect(void *opaque, const RECT *r) {
     else gdi_native_written(fill->dc,*r);
     return;
   }
-  if (!gdi_resident_read(s)) { fill->failed=1; return; }
+  /* A failed native fill can fall back to a complete opaque CPU store.
+   * Only a single full clip may discard stale pixels. X bits still need
+   * the previous destination, even when the colour covers the surface. */
+  DWORD mask = s->masks[0] | s->masks[1] | s->masks[2];
+  int full = !r->left && !r->top && (DWORD)r->right == s->width &&
+             (DWORD)r->bottom == s->height &&
+             (s->bpp == 8 || (s->bpp == 16 && mask == 0xffff) ||
+              (s->bpp == 24 && mask == 0xffffff));
+  if (!(full ? gdi_resident_overwrite(s) : gdi_resident_read(s))) {
+    fill->failed = 1;
+    return;
+  }
   /* USER surfaces are BGRX. Keep the unused byte exactly as w32_dib_put
    * does, and use byte stores for unaligned rows and odd pitches. Other
    * formats retain the pitch/mask-aware writer with one color conversion
@@ -194,9 +205,7 @@ static void solid_rect(void *opaque, const RECT *r) {
     }
   } else {
     /* area3d round 2: Wine 10.0 dibdrv solid_rects (wine_dibdrv.c). */
-    struct wine_dib target = {s->bits, (int)s->width, (int)s->height, (int)s->pitch, (int)s->top_down,
-                              (int)s->bpp, {s->masks[0], s->masks[1], s->masks[2]}, s->colors,
-                              s->color_count};
+    struct wine_dib target = wine_of(s);
     if (gdi_wine_engine && wine_dib_solid(&target, &(struct wine_rect){r->left, r->top, r->right, r->bottom}, 1,
                        fill->value)) {
       gdi_written(fill->dc,*r);

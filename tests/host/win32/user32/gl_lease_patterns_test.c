@@ -53,6 +53,14 @@ static HWND holder; /* the desktop's v3_lease_window */
 void u32_lock(void) { assert(!pthread_mutex_lock(&user_lock)); locks++; }
 void u32_unlock(int *p) { (void)p; assert(locks); locks--; assert(!pthread_mutex_unlock(&user_lock)); }
 DWORD u32_tid(void) { return thread_id; }
+/* No queued diagnostics, native paint buffers or page accounting in this
+ * lease-only fixture. A buffer handoff would violate that setup. */
+BOOL u32_defer_line(const char *line) { (void)line; return 0; }
+void u32_paint_page_begin(struct u32_window *w) { assert(w); }
+BOOL u32_paint_tree_ready(struct u32_window *w, DWORD now) {
+    (void)w; (void)now; assert(!"no paint buffer here"); return 0;
+}
+BOOL u32_paintable(struct u32_window *w) { (void)w; assert(!"no paint buffer here"); return 0; }
 struct u32_window *u32_window(HWND h) {
     for (unsigned i = 0; h && i < SLOTS; i++)
         if (h == u32_windows[i].handle) return &u32_windows[i];
@@ -163,7 +171,9 @@ static DWORD gate(DWORD call, DWORD op, DWORD address, DWORD unused) {
     d->modes[2] = (struct ciuki_display_mode){.width = 1024, .height = 768, .bpp = 32};
     return 0;
 }
-struct u32_backend u32_backend = {.gate = gate};
+/* Destruction drops the private paint surface even for a GL-only window. */
+static void drop_surface(struct u32_surface *s) { assert(!s->pixels); }
+struct u32_backend u32_backend = {.gate = gate, .drop_surface = drop_surface};
 /* The desktop: one lease at a time, granted to the focused application
  * (apps/desktop/client.c lease_request), released by a zero request. */
 BOOL u32_wire(struct u32_window *w, UINT operation, const void *payload, UINT bytes, int reply) {
@@ -177,7 +187,7 @@ BOOL u32_wire(struct u32_window *w, UINT operation, const void *payload, UINT by
         assert(held_token && w->handle!=holder);
         return 1;
     }
-    if (!acquire) {
+    if (!acquire || acquire == DESK_V3_LEASE_RESTORE) {
         releases++;
         if (hold_release) {
             hold_release=0;
@@ -190,11 +200,19 @@ BOOL u32_wire(struct u32_window *w, UINT operation, const void *payload, UINT by
             for (unsigned n=0;n<depth;n++) u32_lock();
         }
         /* USER clears its tuple before it sends the release. */
-        if (holder == w->handle) { held_token = 0; holder = 0; }
+        if (holder == w->handle || acquire == DESK_V3_LEASE_RESTORE) { held_token = 0; holder = 0; }
         w32_fill(&w->lease, 0, sizeof(w->lease));
         return 1;
     }
-    if (held_token || !foreground) { SetLastError(170); return 0; }
+    if (!foreground) { SetLastError(170); return 0; }
+    /* lease_request replaces the focused process's own CDS grant in
+     * place. A second mode must invalidate the old carrier and aliases. */
+    if (held_token) {
+        assert(cds_mode.active && u32_window(holder));
+        for (unsigned i = 0; i < SLOTS; i++)
+            if (u32_windows[i].lease.token == held_token)
+                w32_fill(&u32_windows[i].lease, 0, sizeof(u32_windows[i].lease));
+    }
     unsigned width = desk_get32(p + 4), height = desk_get32(p + 8), bpp = desk_get32(p + 12);
     held_token = ++generation;
     holder = w->handle;
