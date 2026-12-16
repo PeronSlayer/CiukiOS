@@ -26,6 +26,48 @@
 #endif
 #include <unistd.h>
 #include <time.h>
+#include <pthread.h>
+/* fx-isocollect R2: block the real native syscall boundary until the UI
+ * delivers Esc. A deadline turns a blocked input thread into a test failure. */
+static pthread_mutex_t publication_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t publication_changed=PTHREAD_COND_INITIALIZER;
+static pthread_t publication_ui;
+static unsigned publication_pause, publication_waiting, publication_released, publication_synced, publication_renames;
+static void publication_wait(unsigned op)
+{
+    if(publication_pause!=op)return;
+    assert(!pthread_equal(pthread_self(),publication_ui));
+    assert(!pthread_mutex_lock(&publication_lock));
+    publication_waiting=op;
+    struct timespec deadline;assert(!clock_gettime(CLOCK_REALTIME,&deadline));deadline.tv_sec+=3;
+    while(!publication_released)assert(!pthread_cond_timedwait(&publication_changed,&publication_lock,&deadline));
+    publication_waiting=0;
+    assert(!pthread_mutex_unlock(&publication_lock));
+}
+int setup_publication_input(struct ciuki_input_event *out)
+{
+    assert(pthread_equal(pthread_self(),publication_ui));
+    assert(!pthread_mutex_lock(&publication_lock));
+    int waiting=publication_waiting;
+    if(waiting){
+        *out=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=DU_KEY_ESC,.value=1};
+        publication_released=1;assert(!pthread_cond_signal(&publication_changed));
+    }
+    assert(!pthread_mutex_unlock(&publication_lock));
+    return waiting;
+}
+int __real_fsync(int);
+int __wrap_fsync(int fd)
+{
+    publication_wait(1);
+    int r=__real_fsync(fd);publication_synced=1;return r;
+}
+int __real_rename(const char *,const char *);
+int __wrap_rename(const char *from,const char *to)
+{
+    publication_renames++;publication_wait(3);return __real_rename(from,to);
+}
+void rescue_native_publication(const struct st_host *,unsigned);
 void setup_native_host_begin(void);
 /* No real network in the disk/input adapter fixture. The uploader has its
  * own authenticated transport and endpoint tests (test_logupload.py). */
@@ -110,7 +152,7 @@ int ciuki_power_status(struct ciuki_power_status *s){s->version=CIUKI_POWER_VERS
 int ciuki_proc_list(void *b,uint32_t cap){assert(cap==sizeof(struct ciuki_proc_system));((struct ciuki_proc_system *)b)->usable_pages=32768;return 0;}
 int ciuki_devctl(int fd,uint32_t op,void *b,uint32_t cap){
     (void)fd;(void)cap;
-    if(op==MEDIA_GET_STATE){struct ciuki_media_state *s=b;s->removable_mask=removable;s->type['F'-'A']=CIUKI_MEDIA_USB;s->type['D'-'A']=CIUKI_MEDIA_OPTICAL;return 0;}
+    if(op==MEDIA_GET_STATE){if(publication_synced)publication_wait(2);struct ciuki_media_state *s=b;s->removable_mask=removable;s->type['F'-'A']=CIUKI_MEDIA_USB;s->type['D'-'A']=CIUKI_MEDIA_OPTICAL;return 0;}
     if(op==MEDIA_GET_VOLUME){struct ciuki_media_volume *v=b;if(v->drive==5)strcpy(v->label,"Rescue USB");return 0;}
     if(op==MEDIA_CD_STATE){struct ciuki_media_cd_state *s=b;if(s->slot!=2){errno=ENODEV;return -1;}s->present=1;s->mounted=1;s->drive=3;s->generation=7;s->state=CIUKI_CD_READY;return 0;}
     if(op==MEDIA_CD_INFO){struct ciuki_media_cd_info *s=b;assert(s->slot==2&&s->generation==7);strcpy(s->model,"Generic ATAPI");return 0;}
@@ -260,6 +302,26 @@ void native_tests(const uint32_t *portrait)
         uint8_t sector[1024];assert(!h.read_sectors(NULL,0,2048+9,2,sector)&&raw_calls==1&&!strcmp((char *)sector,"disk0 lba2057")&&!strcmp((char *)sector+512,"disk0 lba2058"));
         raw_fail=1;assert(h.read_sectors(NULL,0,2048,1,sector)==-EIO);raw_fail=0;
     }
+    /* Production page action -> Rescue builder -> native publisher, real
+     * host files. Esc while sync/media is held must leave the previous ZIP
+     * byte-for-byte unchanged and remove all owned temporaries. Esc after
+     * the atomic rename starts must report the committed archive as saved. */
+    for(unsigned pause=1;pause<=3;pause++){
+        put("mnt/f/CIUKILOG.ZIP","earlier",7);
+        publication_ui=pthread_self();publication_pause=pause;
+        publication_waiting=publication_released=publication_synced=publication_renames=0;
+        rescue_native_publication(&h,pause);
+        publication_pause=0;
+        assert(publication_released && publication_renames==(pause==3));
+        char name[1024],bytes[8];snprintf(name,sizeof(name),ST_NATIVE_ROOT "/mnt/f/CIUKILOG.ZIP");
+        FILE *archive=fopen(name,"rb");assert(archive);size_t got=fread(bytes,1,sizeof(bytes),archive);assert(!fclose(archive));
+        if(pause<3)assert(got==7&&!memcmp(bytes,"earlier",7));
+        else assert(got==8&&!memcmp(bytes,"PK\3\4",4));
+        DIR *dir=opendir(ST_NATIVE_ROOT "/mnt/f");assert(dir);struct dirent *entry;
+        while((entry=readdir(dir)))assert(strncmp(entry->d_name,"CIUK",4)||!strcmp(entry->d_name,"CIUKILOG.TMP")||!strcmp(entry->d_name,"CIUKILOG.ZIP"));
+        assert(!closedir(dir));
+    }
+    puts("PASS fx-isocollect R2: Rescue Esc during blocked fsync and media query, syncing/publishing stages, previous ZIP retained, temporary removed, commit result preserved");
     char large[70000];memset(large,'q',sizeof(large));put("mnt/e/SYSTEM/BOOT.LOG",large,sizeof(large));
     /* fx-testerlogs round 3: the raw copy (copy_file) is retired; a file larger than the caller's buffer is -EFBIG. */
     assert(h.read_file(NULL,"E:\\SYSTEM\\BOOT.LOG",data,sizeof(data),&n)==-EFBIG);

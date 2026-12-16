@@ -90,6 +90,8 @@ def qemu_args(case, root, overlay):
     args = install.qemu_args(translated, root, overlay)
     # No Internet path, even if guest HOSTS configuration fails. DHCP is the
     # only slirp service used; the single explicit forwarding is loopback TLS.
+    # Restricted slirp deliberately advertises neither router nor DNS. The
+    # HOSTS mapping reaches guestfwd on the directly connected /24 instead.
     # Rescue's offline export is deliberate: the CD session has no personal
     # trust store. The normal installed session owns the online TLS round trip.
     if p != 'offline' and not p.startswith('rescue'):
@@ -464,8 +466,9 @@ def inspect(host, overlay, usb, directory, p, requests, baseline=None, destinati
         return {'previous_bundle': 'unchanged', 'uploads': 0, 'destination': destination,
                 'persisted_selftest_sha256': hashlib.sha256(persisted).hexdigest()}
     if p in ('normal', 'unchecked') and not re.search(
-            rb'^\[net\] dhcp state=bound iface=en\d+ ip=10\.0\.2\.\d+ gw=10\.0\.2\.2 ', serial, re.M):
-        raise EvidenceError('online collector has no independently observed DHCP/default route')
+            rb'^\[net\] dhcp state=bound iface=en\d+ ip=10\.0\.2\.15 gw=0\.0\.0\.0 '
+            rb'dns=0\.0\.0\.0,0\.0\.0\.0 mask=255\.255\.255\.0 ', serial, re.M):
+        raise EvidenceError('local collector has no independently observed isolated DHCP/subnet route')
     kernel = re.search(rb'^Ciuki VMM F0 build (\S+) - CiukiOS\r?$', serial, re.M)
     if not kernel:
         raise EvidenceError('serial kernel build identity absent')

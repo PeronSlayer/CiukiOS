@@ -36,14 +36,18 @@ struct collect_app {
     int prepared, saving, finished;
     volatile int cancel;
     unsigned progress_item, progress_percent; /* 32-bit: atomic on i686 */
-    unsigned uploading;
+    unsigned uploading, phase;
     unsigned progress_reported;
     int send_checked;
     char description[DU_TEXT_MAX];
     struct hr_upload_result upload;
 };
 static void status(struct collect_app *a,const char *text)
-{ du_set_text(du_get(&a->ui,C_STATUS),text); du_invalidate_widget(&a->ui,C_STATUS); }
+{
+    struct du_widget *w=du_get(&a->ui,C_STATUS);
+    if (!strcmp(w->text,text)) return;
+    du_set_text(w,text); du_invalidate_widget(&a->ui,C_STATUS);
+}
 static void dest_names(struct collect_app *a)
 {
     for (unsigned i=0;i<a->c.dest_count;i++) {
@@ -126,6 +130,15 @@ static void prepare(void *ctx) { struct collect_app *a=ctx; hr_collect_prepare(&
 static void step(void *ctx,unsigned item,unsigned items,uint64_t done,uint64_t total)
 {
     struct collect_app *a=ctx;
+    if (item==HR_PROGRESS_FINALISING || item==HR_PROGRESS_SYNCING || item==HR_PROGRESS_PUBLISHING) {
+        unsigned previous=__atomic_exchange_n(&a->phase,item,__ATOMIC_RELAXED);
+        if (previous!=item) {
+            fprintf(stderr,"[collector] event=stage phase=%s\n", /* l10n-ignore: bounded diagnostic record */
+                    item==HR_PROGRESS_FINALISING ? "finalising" : item==HR_PROGRESS_SYNCING ? "syncing" : "publishing");
+            du_wake(&a->ui);
+        }
+        return;
+    }
     if (!a->progress_reported) {
         a->progress_reported=1;
         fprintf(stderr,"[collector] event=progress item=%u\n",item); /* l10n-ignore: bounded diagnostic record */
@@ -140,7 +153,10 @@ static void save(void *ctx)
     struct collect_app *a=ctx;
     struct hr_bundle_progress p={a,step,&a->cancel};
     if (!hr_collect_save(&a->c,&p)) {
-        __atomic_store_n(&a->uploading,1,__ATOMIC_RELAXED); du_wake(&a->ui);
+        if (a->send_checked) {
+            __atomic_store_n(&a->uploading,1,__ATOMIC_RELAXED); du_wake(&a->ui);
+            fprintf(stderr,"[collector] event=stage phase=uploading\n"); /* l10n-ignore: bounded diagnostic record */
+        }
         hr_upload_file(a->c.saved_path,a->send_checked,a->description,&a->cancel,&a->upload);
     }
 }
@@ -178,8 +194,13 @@ static void idle(void *ctx)
     struct collect_app *a=ctx;
     if (a->saving && !du_job_ready(&a->job)) {
         unsigned percent=__atomic_load_n(&a->progress_percent,__ATOMIC_RELAXED), item=__atomic_load_n(&a->progress_item,__ATOMIC_RELAXED);
+        unsigned phase=__atomic_load_n(&a->phase,__ATOMIC_RELAXED);
         char text[160];
-        if (__atomic_load_n(&a->uploading,__ATOMIC_RELAXED)) snprintf(text,sizeof(text),"%s",_("Sending the saved ZIP to ciukios.com... Cancel stops the upload."));
+        if (a->cancel) snprintf(text,sizeof(text),"%s",_("Canceling..."));
+        else if (__atomic_load_n(&a->uploading,__ATOMIC_RELAXED)) snprintf(text,sizeof(text),"%s",_("Sending the saved ZIP to ciukios.com... Cancel stops the upload."));
+        else if (phase==HR_PROGRESS_SYNCING) snprintf(text,sizeof(text),"%s",_("Syncing the ZIP. Keep the medium connected. Cancel stops saving."));
+        else if (phase==HR_PROGRESS_PUBLISHING) snprintf(text,sizeof(text),"%s",_("Publishing CIUKILOG.ZIP. Keep the medium connected."));
+        else if (phase==HR_PROGRESS_FINALISING || percent==100) snprintf(text,sizeof(text),"%s",_("Finalising the ZIP. Keep the medium connected. Cancel stops saving."));
         else snprintf(text,sizeof(text),_("Collecting and saving: %u%% (%s). Keep the medium connected."),percent,
                       item<a->c.plan.count ? a->c.plan.items[item].zip_name : "");
         status(a,text);
@@ -241,7 +262,7 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
         du_message(ui,C_CONFIRM,_("Collect logs for CiukiOS"),text,DU_DLG_ICON_QUESTION,choices,2,0,1);
     }
     if (e->type==DU_EV_DIALOG && e->id==C_CONFIRM && e->index==0) {
-        a->cancel=0; a->saving=1; a->progress_percent=0; a->progress_item=0; a->uploading=0; a->progress_reported=0;
+        a->cancel=0; a->saving=1; a->progress_percent=0; a->progress_item=0; a->uploading=0; a->phase=0; a->progress_reported=0;
         a->upload=(struct hr_upload_result){.status=HR_UPLOAD_SKIPPED};
         a->send_checked=du_get(ui,C_SEND)->value;
         snprintf(a->description,sizeof(a->description),"%s",du_get(ui,C_DESCRIPTION)->text);

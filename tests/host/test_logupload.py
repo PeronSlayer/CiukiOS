@@ -33,6 +33,7 @@ class LogUploadTarget(unittest.TestCase):
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="logupload-target-", dir=parent) as tmp:
             for source in ("apps/hwreport/upload.c", "apps/hwreport/upload_native.c", "apps/hwreport/collect_ui.c",
+                           "apps/hwreport/collect.c", "apps/hwreport/bundle.c", "apps/hwreport/archive.c",
                            "apps/setup/app.c", "apps/setup/pages.c", "apps/setup/rescue.c", "apps/setup/native.c"):
                 with self.subTest(source=source):
                     result = subprocess.run([
@@ -71,7 +72,7 @@ class LogUpload(unittest.TestCase):
                         "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                         "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                         str(ROOT / "tests/host/logupload_native_test.c"), str(ROOT / "apps/hwreport/upload_native.c"), *core,
-                        "-Wl,--wrap=socket,--wrap=connect,--wrap=fcntl,--wrap=close,--wrap=uname",
+                        "-Wl,--wrap=socket,--wrap=connect,--wrap=fcntl,--wrap=close,--wrap=uname,--wrap=poll,--wrap=getsockopt,--wrap=clock_gettime,--wrap=nanosleep",
                         "-lz", "-o", str(cls.native)], check=True)
 
     def test_authenticated_transport_cases(self):
@@ -89,8 +90,9 @@ class LogUpload(unittest.TestCase):
                         "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                         str(ROOT / "tests/host/logupload_ui_test.c"), str(ROOT / "apps/hwreport/upload.c"),
                         *(str(ROOT / s) for s in base.TOOLKIT), "-pthread", "-o", str(binary)], check=True)
-        result = subprocess.run([binary], check=True, timeout=30, capture_output=True, text=True,
+        result = subprocess.run([binary], timeout=30, capture_output=True, text=True,
                                 env={**os.environ,"LC_ALL":"C"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("event=finished error=-19 upload=1 code=-", result.stderr)
         self.assertIn("event=progress item=0", result.stderr)
         self.assertNotIn("A collector problem", result.stderr)

@@ -4,6 +4,7 @@
  * mutation stays exclusively inside the real setup_txn_execute backend. */
 #include "native.h"
 #include "setup_info.h"
+#include "../libdeskui/job.h"
 #include "../accounts/production.h"   /* sec-user-02: acct_io_posix for the account repair */
 #include "../../sdk/libdisk/include/libdisk.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/devices.h"
@@ -144,6 +145,51 @@ static void remove_stale(const char *folder)
     closedir(d);
 }
 #define PUBLISH_CHUNK (64u*1024u)
+/* Blocking finalisation owns no UI state. Each operation is joined before
+ * its arguments or descriptor can be reclaimed. Only the calling/input
+ * thread invokes progress, so Esc remains readable even inside fsync or a
+ * media query. The rename is the atomic commit point: once started, report
+ * its result rather than claiming that a successful publication canceled. */
+enum publish_op { PUBLISH_SYNC, PUBLISH_MEDIA, PUBLISH_RENAME };
+struct publish_io {
+    enum publish_op op;
+    int fd, error;
+    const char *dos, *temporary, *name;
+};
+static void publish_work(void *ctx)
+{
+    struct publish_io *w=ctx;
+    if(w->op==PUBLISH_SYNC){
+        if(!w->error&&fsync(w->fd))w->error=-errno;
+        if(close(w->fd)&&!w->error)w->error=-errno;
+    }else if(w->op==PUBLISH_MEDIA){
+        if(!usb(w->dos))w->error=-ENXIO;
+    }else if(rename(w->temporary,w->name))w->error=-errno;
+}
+static int publish_cancelled(const struct st_write_progress *p)
+{ return p&&p->cancel&&*p->cancel; }
+static int publish_io(struct publish_io *w,const struct st_write_progress *p,enum st_write_stage stage,size_t n)
+{
+    if(p&&p->step)p->step(p->ctx,stage,n,n);
+    if(publish_cancelled(p)){
+        if(w->op!=PUBLISH_SYNC)return -ECANCELED;
+        if(!w->error)w->error=-ECANCELED; /* still close this descriptor */
+    }
+    if(p&&p->step){
+        struct du_job job={0};
+        int e=du_job_start(&job,publish_work,w);
+        if(e){if(w->op==PUBLISH_SYNC)(void)close(w->fd);return e;}
+        while(!du_job_ready(&job)){
+            p->step(p->ctx,stage,n,n);
+            struct timespec delay={.tv_nsec=10000000};
+            nanosleep(&delay,NULL);
+        }
+        du_job_finish(&job);
+        p->step(p->ctx,stage,n,n); /* also consume input queued just as I/O completed */
+    }else publish_work(w);
+    if(!w->error&&w->op!=PUBLISH_RENAME&&publish_cancelled(p))return -ECANCELED;
+    return w->error;
+}
 static int publish_file(void *ctx,const char *dos,const char *buf,size_t n,const struct st_write_progress *progress)
 {
     (void)ctx;if(!usb(dos))return -EROFS;
@@ -163,13 +209,13 @@ static int publish_file(void *ctx,const char *dos,const char *buf,size_t n,const
         size_t take=n-at<PUBLISH_CHUNK?n-at:PUBLISH_CHUNK;
         r=write_all(fd,buf+at,take);at+=take;
         if(!r&&!usb(dos))r=-ENXIO;
-        if(!r&&progress&&progress->step)progress->step(progress->ctx,at,n);
+        if(!r&&progress&&progress->step)progress->step(progress->ctx,ST_WRITE_SAVING,at,n);
         if(!r&&progress&&progress->cancel&&*progress->cancel)r=-ECANCELED;
     }
-    if(!r&&fsync(fd))r=-errno;if(close(fd)&&!r)r=-errno;
-    if(!r&&!usb(dos))r=-ENXIO;
-    if(!r&&progress&&progress->cancel&&*progress->cancel)r=-ECANCELED;
-    if(!r&&rename(temporary,name))r=-errno;
+    struct publish_io io={.op=PUBLISH_SYNC,.fd=fd,.error=r,.dos=dos,.temporary=temporary,.name=name};
+    r=publish_io(&io,progress,ST_WRITE_SYNCING,n);
+    if(!r){io.op=PUBLISH_MEDIA;io.error=0;r=publish_io(&io,progress,ST_WRITE_PUBLISHING,n);}
+    if(!r){io.op=PUBLISH_RENAME;io.error=0;r=publish_io(&io,progress,ST_WRITE_PUBLISHING,n);}
     if(r)(void)unlink(temporary);
     return r;
 }

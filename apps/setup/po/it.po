@@ -1905,3 +1905,12 @@ msgstr "I registri sono troppo grandi per la console di ripristino (errore %d)."
 #, c-format
 msgid "Collecting the logs failed (error %d)."
 msgstr "Raccolta dei registri non riuscita (errore %d)."
+
+msgid "Finalising the ZIP. Esc cancels."
+msgstr "Completamento dello ZIP. Esc annulla."
+
+msgid "Syncing the ZIP. Keep the medium connected. Cancel stops saving."
+msgstr "Sincronizzazione dello ZIP. Lascia collegato il supporto. Annulla interrompe il salvataggio."
+
+msgid "Publishing CIUKILOG.ZIP. Keep the medium connected."
+msgstr "Pubblicazione di CIUKILOG.ZIP. Lascia collegato il supporto."
