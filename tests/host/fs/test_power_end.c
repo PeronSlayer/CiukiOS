@@ -81,7 +81,8 @@ int update_verify_signature(const uint8_t *m, size_t n, const uint8_t *sig, size
  * MODEL_HUNG installed a handler and never exits; MODEL_SHELL (the desktop)
  * exits some polls after SIGTERM, leaving its session's programs to the
  * kernel's second wave. */
-static uint64_t fake_ms;
+/* Share the simulated millisecond clock with production session timestamps. */
+volatile uint64_t g_ticks;
 static unsigned stops, collect_polls;
 static struct process *procs[10];
 static unsigned nprocs;
@@ -92,7 +93,7 @@ static char signal_log[2048];
 /* The fake clock, or (the deadline test) the same monotonic clock as the
  * storage stack's waits (fs_now_ms), so one deadline is measured whole. */
 static bool real_clock;
-static uint64_t now_ms(void) { return real_clock ? fs_now_ms() : fake_ms; }
+static uint64_t now_ms(void) { return real_clock ? fs_now_ms() : g_ticks; }
 uint64_t deadline_after_ms(uint32_t ms) { return now_ms() + ms; }
 bool deadline_passed(uint64_t deadline) { return now_ms() >= deadline; }
 static struct model *model_of(const struct process *p)
@@ -149,7 +150,7 @@ struct process *proc_find(uint32_t pid)   /* security.c session teardown */
 void task_sleep_ms(uint32_t ms)   /* asynchronous: PID 1 collects every third poll */
 {
     if (real_clock) { struct timespec t = { 0, (long)ms * 1000000L }; nanosleep(&t, 0); }
-    else fake_ms += ms;
+    else g_ticks += ms;
     models_run(); if (++collect_polls % 3 == 0) collect();
 }
 /* PID 1's drain of an ended session's DOS VMs (proc/secure_console.c). */
@@ -311,7 +312,7 @@ static void remote_reboot(void)
     printf("record: %s\n", busy_record);
     struct vfs_holder h; CHECK(storage_last_holder(&h) && h.pid && h.drive == 2);
     /* The reboot's end stage, requested by the remote shell. */
-    fake_ms = 0; stops = 0; power_log[0] = 0;
+    g_ticks = 0; stops = 0; power_log[0] = 0;
     CHECK(power_end_applications(&shell, 1) == 0 && power_spawn_refused());
     printf("%s", power_log); printf("signals: %s\n", signal_log);
     CHECK(updater.state == PROC_ZOMBIE && desk.state == PROC_ZOMBIE && notepad.state == PROC_ZOMBIE &&
@@ -325,7 +326,7 @@ static void remote_reboot(void)
     CHECK(strstr(signal_log, "desktop:TERM") < strstr(signal_log, "ciuknote:TERM"));
     CHECK(!strstr(signal_log, "registry:KILL") && !strstr(signal_log, "desktop:KILL") && !strstr(signal_log, "ciuknote:KILL"));
     CHECK(strstr(power_log, "end stage=programs pid=41 process=desktop signal=TERM") < strstr(power_log, "end stage=services pid=5 process=registry signal=TERM"));
-    CHECK(fake_ms > 0 && fake_ms < test_limits.budget_ms && stops >= 5 && strstr(power_log, "end session=1 "));
+    CHECK(g_ticks > 0 && g_ticks < test_limits.budget_ms && stops >= 5 && strstr(power_log, "end session=1 "));
     CHECK(shell.state == PROC_LIVE && conn.state == PROC_LIVE && sshd.state == PROC_LIVE && logonui.state == PROC_LIVE);
     CHECK(shell.cwd);                         /* the requester's cwd never blocks */
     OK(storage_sync());
@@ -360,7 +361,7 @@ static void lineage_holders(void)
     make(&conn, 38, 11, "sshd", CIUKI_UID_SYSTEM, 0, CIUKI_SECURITY_ROLE_SSHD, space);
     make(&shell, 39, 38, "ciuki-shell", 1000, 0, 0, space);
     (void)holder_open(&sshd, "/SHORT.BIN", O_RDONLY);
-    fake_ms = 0; power_log[0] = 0; CHECK(power_end_applications(&shell, 1) == 0);
+    g_ticks = 0; power_log[0] = 0; CHECK(power_end_applications(&shell, 1) == 0);
     CHECK(sshd.state == PROC_LIVE && conn.state == PROC_LIVE);      /* first pass: the chain is kept */
     CHECK(storage_sync() == -FS_EBUSY && strstr(busy_record, "holder=identity pid=11 process=sshd"));
     CHECK(power_end_applications(&shell, 2) == 0);
@@ -408,19 +409,19 @@ static void dos_drain(void)
     struct px_namespace *space; struct storage *s = begin(&space);
     make(&shell, 39, 1, "ciuki-shell", 1000, 0, 0, space);
     make(&desk, 41, 1, "desktop", 1000, 7, CIUKI_SECURITY_ROLE_DESKTOP, space);
-    drain_session = 7; drain_until = 600; fake_ms = 0; power_log[0] = 0;
+    drain_session = 7; drain_until = 600; g_ticks = 0; power_log[0] = 0;
     CHECK(power_end_applications(&shell, 1) == 0 && desk.state == PROC_ZOMBIE);
-    CHECK(fake_ms >= 600 && fake_ms < 600 + 50 && strstr(power_log, "end session=7") && strstr(power_log, "retained=0"));
+    CHECK(g_ticks >= 600 && g_ticks < 600 + 50 && strstr(power_log, "end session=7") && strstr(power_log, "retained=0"));
     /* Never drained: bounded by drain_ms, reported. */
     __atomic_store_n(&gate, false, __ATOMIC_RELEASE); unmake();
     make(&shell, 39, 1, "ciuki-shell", 1000, 0, 0, space);
     make(&desk, 41, 1, "desktop", 1000, 7, CIUKI_SECURITY_ROLE_DESKTOP, space);
-    drain_until = UINT64_MAX; fake_ms = 0; power_log[0] = 0;
+    drain_until = UINT64_MAX; g_ticks = 0; power_log[0] = 0;
     CHECK(power_end_applications(&shell, 1) == 1);
-    CHECK(fake_ms >= test_limits.drain_ms && fake_ms < test_limits.drain_ms + 200 && strstr(power_log, "end session=7 not drained"));
+    CHECK(g_ticks >= test_limits.drain_ms && g_ticks < test_limits.drain_ms + 200 && strstr(power_log, "end session=7 not drained"));
     /* Later attempts wait on the same sessions within the stage budget. */
-    uint64_t before = fake_ms;
-    CHECK(power_end_applications(&shell, 2) == 1 && fake_ms > before && fake_ms <= test_limits.budget_ms);
+    uint64_t before = g_ticks;
+    CHECK(power_end_applications(&shell, 2) == 1 && g_ticks > before && g_ticks <= test_limits.budget_ms);
     __atomic_store_n(&gate, false, __ATOMIC_RELEASE); drain_session = 0;
     unmake(); end(s); reset();
     puts("PASS fx-reboot-busy DOS drain: the stage waits for PID 1 to drain an ended session's DOS VMs (bounded, reported, every attempt within the budget)");
@@ -499,7 +500,7 @@ static void console_restart_race(void)
 {
     struct px_namespace *space; struct storage *s = begin(&space);
     make(&shell, 39, 1, "ciuki-shell", 1000, 0, 0, space);
-    fake_ms = 1000000; power_end_limits_override = &test_limits;   /* earlier refusals' windows have closed */
+    g_ticks = 1000000; power_end_limits_override = &test_limits;   /* earlier refusals' windows have closed */
     CHECK(!power_console_desktop_gone(41));                            /* no power sequence: PID 1's own rule */
     power_end_begin(&shell);                                           /* ending: a death belongs to it */
     CHECK(power_console_desktop_gone(41) && !power_console_restart_due(false));
@@ -512,7 +513,7 @@ static void console_restart_race(void)
     CHECK(power_console_restart_due(false));
     /* The window: a death long after the refusal is PID 1's ordinary case. */
     power_end_begin(&shell); power_end_release(-16, "storage");
-    fake_ms += 31000;
+    g_ticks += 31000;
     CHECK(!power_console_desktop_gone(41) && !power_console_restart_due(false));
     unmake(); end(s); reset();
     puts("PASS fx-reboot-busy console restart: a desktop still exiting at the refusal is restarted once gone, deaths outside the sequence keep PID 1's rule, the window closes after 30 s");

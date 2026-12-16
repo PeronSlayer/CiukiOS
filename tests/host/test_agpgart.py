@@ -23,7 +23,7 @@ MODIFIED = {'drivers/char/agp/nvidia-agp.c', 'drivers/char/agp/intel-gtt.c'}   #
 
 def kernel_cflags():
     tree = ast.parse((ROOT / 'scripts' / ('build_' + 'kernel.py')).read_text())
-    env = {}
+    env = {'ROOT': ROOT}
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ('KERNEL_FRAME_LIMIT', 'CFLAGS') for t in node.targets):
             exec(compile(ast.Module(body=[node], type_ignores=[]), '<flags>', 'exec'), env)

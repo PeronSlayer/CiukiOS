@@ -75,7 +75,7 @@ class Tdfx3dTests(unittest.TestCase):
 
     def test_target_object(self):
         # Extract the flags without running the build script.
-        flags = {}
+        flags = {'ROOT': ROOT}
         for node in ast.parse((ROOT / 'scripts/build_kernel.py').read_text()).body:
             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and
                     t.id in ('KERNEL_FRAME_LIMIT', 'CFLAGS') for t in node.targets):

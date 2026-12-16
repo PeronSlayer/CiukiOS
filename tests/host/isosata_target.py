@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-scope = {}
+scope = {'ROOT': ROOT}
 for node in ast.parse((ROOT / 'scripts/build_kernel.py').read_text()).body:
     if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in
             ('KERNEL_FRAME_LIMIT', 'CFLAGS') for t in node.targets):

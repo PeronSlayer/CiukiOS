@@ -277,7 +277,8 @@ int vfs_flush_drive(struct vfs_table *t,unsigned drive)
 static int report_fixture_spawn(const char *path, const char *const argv[], const char *cwd,
                                 bool desktop, struct process **out)
 {
-    CHECK(libc_gate_calls == 1 && !libc_gate_error && !strcmp(path, "/Programs/libc_smoke"));
+    /* fx-isoclean places the controller payload with the other hidden tests. */
+    CHECK(libc_gate_calls == 1 && !libc_gate_error && !strcmp(path, "/System/tests/libc_smoke"));
     CHECK(argv && !strcmp(argv[0], "libc_smoke") && !argv[1] && !cwd && !desktop && out);
     libc_spawn_calls++; return -ENOENT;
 }
@@ -2176,7 +2177,7 @@ static struct test_object spawn_host_stdio[3];
 static int spawn_host_open(void *cwd, const char *path, struct ciuki_file *file)
 {
     (void)cwd;
-    CHECK(!strcmp(path,"/Programs/desktop") || !strcmp(path,"/Programs/demo"));
+    CHECK(!strcmp(path,"/Programs/desktop") || !strcmp(path,"/System/tests/demo"));
     *file=fixture_file(); return 0;
 }
 static int spawn_host_install_stdio(struct process *p)

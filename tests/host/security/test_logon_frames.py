@@ -1,5 +1,6 @@
 """fx-logoncursor: system scenes use the production desktop renderer."""
 import os
+import json
 import runpy
 from pathlib import Path
 import subprocess
@@ -73,8 +74,18 @@ class LogonFrameTests(unittest.TestCase):
         sources = ['apps/logon/ui_main.c', 'apps/logon/client_ciuki.c',
                    *(s for s in SOURCES if not s.startswith('tests/') and s != 'apps/desktop/firstboot.c')]
         # fx-acctpics: the shipped LOGON_UI links libdeskui.a (build_logon.py) for the account pictures.
-        libdeskui = ROOT / 'build/apps/desktop/libdeskui.a'
-        self.assertTrue(libdeskui.is_file(), 'build the desktop first (make desktop)')
+        # Build this test's archive from the same units as build_desktop.py,
+        # rather than depending on a desktop built from another source state.
+        objects = []
+        for source in (*sorted((ROOT / 'apps/libdeskui').glob('*.c')),
+                       *(ROOT / 'apps/desktop' / name for name in ('protocol.c', 'compositor.c', 'theme.c'))):
+            obj = out / ('deskui_' + source.stem + '.o')
+            subprocess.run([str(cc), *flags, '-c', str(source), '-o', str(obj)], check=True)
+            objects.append(obj)
+        libdeskui = out / 'libdeskui.a'
+        libdeskui.unlink(missing_ok=True)
+        ar = json.loads((sdk / 'manifest.json').read_text())['tools']['llvm-ar']['path']
+        subprocess.run([ar, 'rcsD', str(libdeskui), *map(str, objects)], check=True)
         subprocess.run([str(cc), *flags, *(str(ROOT / s) for s in sources), str(libdeskui), '-Wl,--gc-sections',
                         '-o', str(out / 'logon-ui')], check=True)
         # A static link can succeed with unresolved weak shell hooks. Shipped

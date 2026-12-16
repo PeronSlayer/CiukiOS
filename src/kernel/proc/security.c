@@ -10,7 +10,6 @@
 #include <ciuki/setup_mode.h>
 #include <ciuki/print_consent.h>   /* fx-pointprint continuation 17 */
 #include "../fs/native_layout_names.h"
-#include "../fs/resize_program.h"
 #include "../../shared/profile_legacy.h"
 #pragma weak desktop_close
 #include <ciuki/desktop.h>

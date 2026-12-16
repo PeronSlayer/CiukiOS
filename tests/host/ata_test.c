@@ -264,6 +264,7 @@ bool pci_irq_routed(const struct pci_func *p) { (void)p; return ata_test_route; 
 static unsigned ata_stamp_reads;
 static uint64_t ata_command_clock(void) { return (uint64_t)++ata_stamp_reads*1000; }
 #define ktime_cycles ata_command_clock
+#define READ_TRACE_HOST_DRAIN
 #include "../../src/kernel/drivers/ata.c"
 #undef ktime_cycles
 #include "../../src/kernel/drivers/blkpart.c"

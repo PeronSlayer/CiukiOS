@@ -28,6 +28,8 @@ class Rage3DTests(unittest.TestCase):
     def test_ring(self):
         self.run_fixture('ring', ('rage128/rage3d.c', 'tests/host/rage3d_ring.c', 'render3d.c', 'render3d_scalar.c'))
 
+    @unittest.skipIf(os.environ.get('CIUKI_SKIP_H1') == '1' or os.environ.get('CIUKI_SKIP_I386') == '1',
+                     'H1: lead reruns outside the sandbox')
     def test_h1_fallback(self):
         import sys
         if str(ROOT) not in sys.path:
@@ -46,7 +48,7 @@ class Rage3DTests(unittest.TestCase):
         tree = ast.parse((ROOT / 'scripts/build_kernel.py').read_text())
         # D-F4 forbids the earlier DMA research helper in the production image.
         self.assertNotIn('rage128/rage3d_ring.c', (ROOT / 'scripts/build_kernel.py').read_text())
-        env = {}
+        env = {'ROOT': ROOT}
         for node in tree.body:
             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ('KERNEL_FRAME_LIMIT', 'CFLAGS') for t in node.targets):
                 exec(compile(ast.Module(body=[node], type_ignores=[]), '<flags>', 'exec'), env)

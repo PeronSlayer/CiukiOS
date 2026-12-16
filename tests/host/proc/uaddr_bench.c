@@ -37,7 +37,8 @@ static void replay(unsigned count)
     u.win32 = true;
     struct process p = { .memory = &u, .state = PROC_LIVE };
     struct proc_thread thread = { .process = &p, .task = &controller };
-    threads[0] = &thread; g_current = &controller;
+    threads[0] = &thread; controller.proc_thread = &thread; g_current = &controller;
+    CHECK(proc_thread_for(g_current) == &thread && proc_current() == &p);
     shared_frame = pmm_alloc(); CHECK(shared_frame && !shared_refs);
     struct ua_shared shared = { .object = &shared_frame, .retain = shared_retain,
                                 .release = shared_release, .page = shared_page };
@@ -108,7 +109,8 @@ static void replay(unsigned count)
         snprintf(label, sizeof(label), "copy_from_user-48MiB-%u", chunk);
         result(count, label, ARCHIVE_BYTES / chunk, start);
     }
-    ua_destroy(&u); threads[0] = 0;
+    ua_destroy(&u); threads[0] = 0; controller.proc_thread = 0;
+    CHECK(!proc_current());
     CHECK(!shared_refs); pmm_free(shared_frame); shared_frame = 0;
     CHECK(!pages_used && !heap_blocks && !u.head && !u.pins);
 }

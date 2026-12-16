@@ -545,7 +545,7 @@ class RenderTests(unittest.TestCase):
         # Compile changed translation units with the real i686 kernel flags,
         # including the stack-frame limit; no linking/build/image invocation.
         tree=ast.parse((ROOT/'scripts/build_kernel.py').read_text())
-        env={}
+        env={'ROOT':ROOT}
         for node in tree.body:
             if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ('KERNEL_FRAME_LIMIT','CFLAGS') for t in node.targets):
                 exec(compile(ast.Module(body=[node],type_ignores=[]),'<flags>','exec'),env)

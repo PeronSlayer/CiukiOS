@@ -83,6 +83,15 @@ int main(void)
         space->drm->parent != space->dri || space->dri->kind != PX_DEV ||
         space->drm->kind != PX_DRM || strcmp(space->dri->entry.name,"dri") ||
         strcmp(space->drm->entry.name,"card0")) abort();
+    /* fx-isosata reserves all sixteen raw-disk identities, including absent
+     * devices. Verify their identity and count before testing teardown. */
+    for (unsigned i=0; i<CIUKI_DISK_SLOTS; i++) {
+        char name[16]; snprintf(name,sizeof(name),"ata%u",i);
+        struct px_node *disk=space->disks[i];
+        if (!disk || disk->parent!=space->dev || disk->kind!=PX_DISK ||
+            disk->drive!=i || strcmp(disk->entry.name,name)) abort();
+    }
+    if (before.nodes!=12+CIUKI_DISK_SLOTS) abort();
     /* Same node creation/reuse used by a file lookup in the gate; no open
      * references survive. Repeated lookups must reuse the named identity. */
     struct fat_entry entry = {.parent=2,.index=7};

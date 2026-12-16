@@ -74,7 +74,7 @@ class AccelLostTests(unittest.TestCase):
                 '-Wno-unused-function', '-Wno-unused-variable', '-ffunction-sections',
                 '-fdata-sections', '-Wl,--gc-sections',
                 '-fsanitize=' + ('address,undefined' if os.getenv('CIUKI_DISPLAY_ASAN') else 'undefined'),
-                '-fno-sanitize-recover=all', '-I', tmp, '-I', str(ROOT/'src/kernel/include'),
+                '-fno-sanitize-recover=all', '-DDISPLAY_ATTEMPT_HOST', '-I', tmp, '-I', str(ROOT/'src/kernel/include'),
                 str(ROOT/'tests/host/accellost_worker_test.c'),
                 str(ROOT/'src/kernel/drivers/video/attempt.c'), str(ROOT/'src/kernel/lib/fmt.c'),
                 *extra, '-lm', '-o', str(binary)], check=True)

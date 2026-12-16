@@ -167,6 +167,15 @@ static void worker_run(void)
     assert(!accel_queued && !locks);
 }
 static void worker_observe(void) { assert(!locks); }
+void display_attempt_host_boot(void);
+static void worker_cold_boot(void)
+{
+    reset();
+    display_attempt_host_boot();
+    /* Each scenario discards its media and emulates a new kernel's BSS. */
+    memset(&runtime_marker,0,sizeof(runtime_marker));
+    runtime_restart=false;
+}
 static const struct {
     const char *id,*three;
     uint16_t vendor,device;
@@ -194,7 +203,7 @@ static int healthy_worker_main(void)
      * with its own marker retirement (3dfx, SiS 315/330) additionally
      * injects each of the five durable CLEAR failure points. */
     for (unsigned scenario=0;scenario<(families[f].retires ? 7u : 2u);scenario++) {
-        reset(); storage_observer=worker_observe;
+        worker_cold_boot(); storage_observer=worker_observe;
         memset(&g_boot,0,sizeof(g_boot)); nres=0; memset(&counters,0,sizeof(counters));
         device=(struct fb_device){.phys=0xe0000000,.width=640,.height=480,.pitch=2560,.size=640*480*4,
             .mapped=worker_pixels,.bpp=32,.red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,.present=true};
@@ -259,6 +268,9 @@ static int healthy_worker_main(void)
         assert(worker_begins==1 && worker_starts==1 && worker_clears==1 &&
             acceleration==&worker_ops && worker_caps(0)==worker_native_caps && !accel_blocked && !size_of(key) && (retire_diagnostic ? size_of(three)==0 || size_of(three)==held : !size_of(three)));
         assert(!worker_recoveries && !accel_recovered_2d);
+        char runtime[80];
+        snprintf(runtime,sizeof(runtime),"C:/system/settings/accel-%s-%04x-%04x-runtime.cfg",families[f].id,worker_gpu.vendor,worker_gpu.device);
+        assert(runtime_marker.owned && !runtime_marker.failed && !runtime_marker.stopped && size_of(runtime)==14);
         struct ciuki_accel_request fill={.size=sizeof(fill),.generation=device.generation,
             .operation=CIUKI_ACCEL_FILL,.rect={.dst_x=2,.dst_y=3,.width=2,.height=2},.colour=0x123456};
         assert(!fbdev_accel_request(&fill) && worker_fills==1);
@@ -303,7 +315,7 @@ int main(void)
     scanout_test.size=UINT32_MAX;
     assert(render3d_scanout_bytes(&scanout_test)==UINT32_MAX);
     for (unsigned f=0;f<ARRAY_SIZE(families);f++) for (unsigned scenario=0;scenario<7;scenario++) {
-        reset(); storage_observer=worker_observe;
+        worker_cold_boot(); storage_observer=worker_observe;
         memset(&g_boot,0,sizeof(g_boot)); nres=0; memset(&counters,0,sizeof(counters));
         device=(struct fb_device){.phys=0xe0000000,.width=640,.height=480,.pitch=2560,.size=640*480*4,
             .mapped=worker_pixels,.bpp=32,.red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,.present=true};

@@ -10,6 +10,7 @@
 static void sink(const char *,...);
 #define READ_TRACE_LOG sink
 #define READ_TRACE_SUMMARY(...) sink("[optical] trace-summary family=fixture dropped=%u total_dropped=%u window_tick=%u",__VA_ARGS__)
+#define READ_TRACE_HOST_DRAIN
 #include "../../src/kernel/core/optical_read_trace.h"
 static unsigned records,summaries;static bool sink_busy;
 static void sink(const char *fmt,...) {
