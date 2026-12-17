@@ -75,6 +75,16 @@ static inline uint64_t paint_stamp(void) {
 /* The start stamps are private to the GDI lock. A lookup outside that
  * lock can interrupt an API, so never pair unequal sequence numbers. */
 void gdi_paint_begin(unsigned kind) {
+  /* Standalone GDI users need no shared clock until USER opens a page.
+   * This is only an idle check. Reload the published slots after taking
+   * the tick so a concurrent BEGIN cannot leave a stale delay hint. */
+#ifdef W32_HOST_MODEL
+  const BOOL probe=gdi_paint_model!=0; /* independent raster probe */
+#else
+  const BOOL probe=0;
+#endif
+  if (!probe && !__atomic_load_n(&active,__ATOMIC_RELAXED)) return;
+
   /* The lock already identifies this caller. Keep the next possible
    * scan local to that owner, including when another owner is recording.
    * Probe past live hints on a TID collision. Eviction can only cause
@@ -84,10 +94,7 @@ void gdi_paint_begin(unsigned kind) {
   static DWORD sequence;
   DWORD tid=gdi_lock_owner,now=paint_tick();
   unsigned at=tid%CIUKI_PROCESS_THREAD_MAX;
-#ifdef W32_HOST_MODEL
-  if (!gdi_paint_model) /* independent raster probe without a USER page */
-#endif
-  for (unsigned n=0;n<CIUKI_PROCESS_THREAD_MAX;n++) {
+  for (unsigned n=0;!probe && n<CIUKI_PROCESS_THREAD_MAX;n++) {
     const struct paint_gate *gate=&gates[at];
     if (now-gate->scanned>=gate->delay) break;
     if (gate->tid==tid) return;
@@ -110,11 +117,7 @@ void gdi_paint_begin(unsigned kind) {
     gdi_interval.mask|=1u<<i;
   }
   if (!gdi_interval.mask) gates[at]=(struct paint_gate){tid,now,delay};
-#ifdef W32_HOST_MODEL
-  if (!gdi_interval.mask && !gdi_paint_model) return;
-#else
-  if (!gdi_interval.mask) return;
-#endif
+  if (!gdi_interval.mask && !probe) return;
   if (!++sequence) sequence=1;
   gdi_paint=(struct ciuki_w32_paint_call){.sequence=sequence,.kind=kind};
   gdi_interval.start=paint_stamp();

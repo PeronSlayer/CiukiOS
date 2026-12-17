@@ -17,6 +17,18 @@ ROUND7 = 'f1e36c00d'
 
 
 class Paint3Tests(unittest.TestCase):
+    def test_gdi_without_user_paint_clocks(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'paint-no-user'
+        subprocess.run(['clang', '-std=c17', '-D_GNU_SOURCE', '-DW32_HOST_MODEL', '-O2', '-g',
+                        '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
+                        '-Wl,--gc-sections', '-I'+str(ROOT/'sdk/win32/include'),
+                        '-I'+str(ROOT/'sdk/win32/gdi32'), '-I'+str(ROOT/'src/kernel/include'),
+                        HERE/'paint_no_user.c', ROOT/'sdk/win32/services/bytes.c', '-o', binary],
+                       check=True)
+        subprocess.run([binary], check=True, timeout=10, preexec_fn=no_core)
+
     def test_boot181(self):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True, exist_ok=True)
