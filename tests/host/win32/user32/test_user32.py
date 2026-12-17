@@ -24,6 +24,21 @@ def bitmap_header(out):
         for i,(_,data,w,h,pixels) in enumerate(bitmaps()))+'};')
     (out/'stwin32-bitmaps.h').write_text('\n'.join(samples)+'\n')
 
+# fx-hlreturn: entry points an earlier revision of a substituted unit does not
+# have. A comparison build keeps that revision's behaviour: nothing happens.
+LATER_ENTRIES=(
+    ('sdk/win32/user32/input.c','void W32API w32_user_display_activate_app(uintptr_t h) {','(void)h;}'),
+)
+
+def later_entries(out, substitute):
+    missing=[head+body for unit,head,body in LATER_ENTRIES if ROOT/unit in substitute
+             and head.split('(')[0].split()[-1]+'(' not in Path(substitute[ROOT/unit]).read_text()]
+    if not missing:
+        return []
+    target=out/'later-entries.c'
+    target.write_text('#include "%s"\n' % (ROOT/'sdk/win32/user32/internal.h')+'\n'.join(missing)+'\n')
+    return [target]
+
 def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libraries=(), extra_flags=(), substitute=None):
     """Production USER, gdi32 and DirectDraw (native adapter included) with the
     fixture transports. Returns the ASan/UBSan binary."""
@@ -64,7 +79,7 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
     if '-DHLMENU9_REPLAY' in extra_flags:
         sources.append(HERE/'hlmenu9_gdi.c')
     if substitute:  # fx-modeseam round 2: an earlier revision of a USER unit (comparison builds)
-        sources=[substitute.get(source,source) for source in sources]
+        sources=[substitute.get(source,source) for source in sources]+later_entries(out,substitute)
     for i,source in enumerate(sources):
         obj=out/f'{i}.o';objects.append(obj)
         extra=['-DCIUKI_USER_RICH'] if source in user32.RICH_SOURCES and source not in rich_compiled else []

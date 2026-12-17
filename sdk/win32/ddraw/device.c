@@ -541,7 +541,13 @@ static DDRESULT API set_mode(DD *c, DWORD w, DWORD h, DWORD bpp, DWORD refresh,
   if (flags || (refresh && refresh != 60) || !mode_supported(d, w, h, bpp))
     return DDERR_INVALIDMODE;
   struct dd_lease lease = {0};
-  DDRESULT result =
+  /* fx-hlreturn: a window the exclusive level left hidden takes the screen
+   * with this mode (native.c dd_native_exclusive_show). */
+  DDRESULT result = dd_backend == &dd_native_backend
+                        ? dd_native_exclusive_show(d->hwnd, !d->windowed_shim) : 0;
+  if (result)
+    return result;
+  result =
       d->windowed_shim    ? (dd_backend == &dd_native_backend
                                  ? dd_native_window_mode(d->hwnd, w, h)
                                  : 0)

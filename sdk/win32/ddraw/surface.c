@@ -252,7 +252,7 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
      * wined3d_device_reset -> wined3d_swapchain_state_setup_fullscreen),
      * which gives the window HWND_TOPMOST again and re-arms the 1.5 s
      * timer unless the band was left alone at SetCooperativeLevel. */
-    if ((d->coop & DDSCL_EXCLUSIVE) && !d->windowed_shim && dd_backend == &dd_native_backend)
+    if ((d->coop & DDSCL_EXCLUSIVE) && dd_backend == &dd_native_backend)
       dd_native_exclusive_primary(d->hwnd);
   }
   *out = &s->base.interfaces[c->generation == 7   ? 4

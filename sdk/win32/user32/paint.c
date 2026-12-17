@@ -1242,6 +1242,51 @@ static void paint_wait_clear(struct u32_window *root) {
     struct u32_window *w=&u32_windows[i];
     if (u32_root(w)==root) w->paint_wait_at=w->paint_wait_progress_at=w->paint_wait_paused_at=0;
   }
+  root->paint_build_since=0;
+}
+/* fx-hlreturn: a page under construction. A program can build a page inside
+ * one handler: it erases the background again (RedrawWindow with
+ * RDW_ERASENOW, outside WM_PAINT) for each control it shows and draws, and
+ * returns to its message loop only at the end. A control whose WM_PAINT is
+ * still queued then is not a stopped paint: its thread has not asked for a
+ * message yet, and what is on the surface under it was just replaced. Its
+ * 200 ms bound released that page in pieces for the 1.3 s the program still
+ * needed (trial hl184.log 1586-1812: paint-stall hwnd=77844 at hold 583 ms,
+ * complete at 1913 ms; background with empty bands, then row after row).
+ * The GDI primary of Windows 98 shows the same order of drawing, in a
+ * fraction of that time; the previous picture stays here, as it does for a
+ * page painted from the message loop.
+ * Only a window erased again while its tree still waits is being built: one
+ * erase (a show, an invalidation) leaves the 200 ms bound as it is. Each
+ * further erase keeps its queued descendants waiting PAINT_BUILD_MS, never
+ * longer than PAINT_BUILD_MAX_MS after the first one since the tree
+ * was complete (a control that is never painted under an animated
+ * background), and never an open BeginPaint, a window's own drawing or the
+ * absolute first-show bound (paint_hold). */
+#define PAINT_BUILD_MS 500u
+#define PAINT_BUILD_MAX_MS 3000u
+static void paint_build_mark(struct u32_window *w) {
+  struct u32_window *root=u32_root(w);
+  DWORD now=u32_ticks();
+  if (!root) return;
+  BOOL held=0;
+  for (UINT i=0;i<u32_window_end && !held;i++)
+    held=u32_windows[i].handle && u32_windows[i].paint_wait_at && u32_root(&u32_windows[i])==root;
+  if (!held || !root->paint_build_since) root->paint_build_since=now ? now : 1u;
+  w->paint_build_at=w->paint_build_seen==root->paint_build_since ? (now ? now : 1u) : 0;
+  w->paint_build_seen=root->paint_build_since;
+}
+/* Milliseconds the queued window W may still wait for its page, or 0. */
+static DWORD paint_build_left(const struct u32_window *w, DWORD now) {
+  const struct u32_window *root=u32_root((struct u32_window *)w);
+  if (!root || !root->paint_build_since) return 0;
+  DWORD total=paint_hold_elapsed(now,root->paint_build_since),left=0;
+  if (total>=PAINT_BUILD_MAX_MS) return 0;
+  for (const struct u32_window *p=u32_window(w->parent);p;p=u32_window(p->parent)) {
+    DWORD quiet=p->paint_build_at ? paint_hold_elapsed(now,p->paint_build_at) : PAINT_BUILD_MS;
+    if (quiet<PAINT_BUILD_MS && PAINT_BUILD_MS-quiet>left) left=PAINT_BUILD_MS-quiet;
+  }
+  return left<PAINT_BUILD_MAX_MS-total ? left : PAINT_BUILD_MAX_MS-total;
 }
 /* A GUI thread paints its page serially. Time spent queued behind its
  * current paint is not a stalled control. Track every open paint and the
@@ -1341,7 +1386,9 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
       if (!waiting[j] || blocker->tid!=w->tid) continue;
       DWORD idle=paint_hold_elapsed(now,blocker->paint_wait_progress_at ?
           blocker->paint_wait_progress_at : blocker->paint_wait_at);
-      if (idle>=PAINT_HOLD_MS) {
+      if (idle>=PAINT_HOLD_MS && !open[j] && paint_build_left(blocker,now)) {
+        *holding=1;
+      } else if (idle>=PAINT_HOLD_MS) {
         if (!*expired && !root->paint_hold_timed_out && paint_stall_records<16) {
           extern int wsprintfA(char *,const char *,...);
           char line[160];paint_stall_records++;
@@ -1557,10 +1604,9 @@ DWORD u32_paint_hold_due(void) {
     const struct u32_window *root=u32_root((struct u32_window *)w);
     if (!root || !IsWindowVisible(w->handle) || IsIconic(root->handle)) continue;
     DWORD held = paint_hold_elapsed(now,w->paint_wait_progress_at ? w->paint_wait_progress_at : w->paint_wait_at);
-    if (held >= PAINT_HOLD_MS)
-      continue;
-    if (PAINT_HOLD_MS - held < due)
-      due = PAINT_HOLD_MS - held;
+    DWORD left = held >= PAINT_HOLD_MS ? paint_build_left(w,now) : PAINT_HOLD_MS - held;
+    if (left && left < due)
+      due = left;
   }
   return due;
 }
@@ -1750,6 +1796,8 @@ void u32_erase_window(HWND h) {
     return;
   }
   BOOL handled = SendMessageA(h, WM_ERASEBKGND, (WPARAM)dc, 0) != 0;
+  if ((w = u32_window(h)))
+    paint_build_mark(w); /* fx-hlreturn: before the DC's release can publish */
   ReleaseDC(h, dc);
   /* area3d round 2: a WM_ERASEBKGND handler that called BeginPaint itself
    * (MFC programs) painted and validated the window here: it gets no

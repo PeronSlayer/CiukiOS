@@ -24,6 +24,9 @@ int gl_mesa_lease(struct gl_context *,struct ciuki_w32_render3d_args *);
 int gl_mesa_window_present(struct gl_context *);
 /* fx-glwindow (present.c): the first windowed Mesa swap reached the GPU region. */
 void gl_mesa_window_swapping(struct gl_context *);
+/* fx-hlreturn (present.c): a Mesa frame is on the leased screen; USER learns
+ * that the renderer, not GDI, owns that screen (w32_user_display_presented). */
+void gl_lease_presented(DWORD token, DWORD generation);
 /* fx-d3dsav round 5 (present.c): the window drawable's DRM_OPEN was refused
  * (ERROR, negative errno): the region goes back, the refusal is the reason. */
 void gl_mesa_window_refused(struct gl_context *, int error);

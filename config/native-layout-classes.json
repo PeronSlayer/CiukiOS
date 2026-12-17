@@ -27046,7 +27046,10 @@
     "sdk/win32/ddraw/native.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["d5bc5574c9b79f773a9464546ba414753e2304b544a9b6c4608a11c80f5865b7", [407]],
+         ["ca774572bc2cb2f0e81919275ddd4cb3801173fe5bbfdb4817603174a41596b0", [572]],
+         ["fcbf36ab95e651de7e1c08ffb757304a8bd0cfc321eade15cccc35f567f80ae2", [569]],
+         ["ec4c28b6600bac023c54c0d7173d02c211749b2d4b9f7a5c2a14307df2729232", [565]],
+         ["24d800f28af0ca70cd373190a49eb7a8a63101ba85b34c7968ebd93829cccb79", [521]],
          ["2f7c0353fb486342aff47464e5a500ee95b24bbcafdde1a49771d9c9994ac833", [421]],
          ["2c0be00ccdc89a8791f9183887c85c2e9d83d7b110b718bb0f542827d5606c1b", [439]],
          ["6b3ab446e2430f1c03d0d0d4f8a8b09d287de4eba69fa6995a61b6e8e61efd89", [445]],
@@ -27973,6 +27976,7 @@
     "sdk/win32/opengl32/mesa.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["83367b2dfaab739a4e8c98fb2d944223b00ba97d24ceea09c69283608e5bae97", [892]],
          ["3dffc41d88b5f7519508290ce6e8b67a1a08598ffaac4e2d8f3f3bc7d85b4155", [348]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -28724,6 +28728,7 @@
     "sdk/win32/user32/display.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["5570940f23d2efca9ac62fbd3efd23796ba61fd01856aa6e79a096a0115ca664", [783]],
          ["4a65ee21e2ff55e25ef00d4726ddd09aebc7f37155b685a7cb15a3aaba4151af", [955]],
          ["21e1035eb4416903eb2e31425816e702bbcced2b595fdd9f6961de1530f16820", [1542]],
          ["c99ab17039292a2fdc80c74c2d5812e0079d9f2ffb4b53fc69453694d7ca55c7", [1576]],
@@ -28882,6 +28887,7 @@
     "sdk/win32/user32/input.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4559b5f06a3abab797d017cfff91b9fdc90f6aa61bdc6c4fef20e4d0266f2501", [1150]],
          ["4eef0271398339b5c6885f4d20fc218d7f81f36f6d6cb0107b23aa6886e6f53b", [1222]],
          ["4ffbbf340446e41f03aefa37fda51990d9d29ba6d4ae06ae2994511acc218091", [1463]],
          ["9bab71f1beb21b49ff2bdb6cc765720b05a35ea6fa41421c097b98fc74a15401", [1456]],

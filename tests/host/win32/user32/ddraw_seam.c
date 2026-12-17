@@ -117,15 +117,19 @@ void host_ddraw_seam(uintptr_t hwnd, const struct seam_hooks *h) {
   DWORD token = 0, generation = 0, refused = 0;
   DD *d = 0;
   CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
-  /* Half-Life's hidden launcher: default exclusive mode shows/activates
-   * it, whereas NOWINDOWCHANGES leaves the caller responsible for that. */
+  /* Half-Life's hidden launcher: default exclusive mode shows/activates it
+   * with the display mode, not at the exclusive level (fx-hlreturn: Wine
+   * 10.0 ddraw7.c test_window_style, Windows' results; it was shown by
+   * SetCooperativeLevel, three seconds before its mode), whereas
+   * NOWINDOWCHANGES leaves the caller responsible for that. */
   CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN | DDSCL_NOWINDOWCHANGES) == 0);
   CHECK(!IsWindowVisible(hwnd));
   CHECK(COOP(d, hwnd, DDSCL_NORMAL) == 0);
   CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
-  CHECK(IsWindowVisible(hwnd));
+  CHECK(!IsWindowVisible(hwnd));
   h->mode_prepare();
   CHECK(SETMODE(d, 640, 480, 16) == 0);
+  CHECK(IsWindowVisible(hwnd));
   puts("PASS fx-hlmode DirectDraw SetDisplayMode: delayed prepare and answered timeout retries through production USER");
   CHECK(h->lease_token());
   CHECK(METHOD(d,19,DDRESULT (*)(DD *))(d)==0); /* RestoreDisplayMode */
@@ -345,8 +349,9 @@ void host_ddraw_alttab(uintptr_t hwnd, const struct seam_hooks *h, int keep) {
   DD *d = 0;
   CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
   CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN | (keep ? DDSCL_NOWINDOWCHANGES : 0)) == 0);
-  CHECK(IsWindowVisible(hwnd));
+  CHECK(IsWindowVisible(hwnd) == !!keep); /* a hidden window appears with its mode (fx-hlreturn) */
   CHECK(SETMODE(d, 320, 200, 8) == 0);
+  CHECK(IsWindowVisible(hwnd));
   DD *p = primary(d, 1), *back = 0;
   DWORD caps = DDSCAPS_BACKBUFFER;
   CHECK(ATTACHED(p, &caps, &back) == 0);

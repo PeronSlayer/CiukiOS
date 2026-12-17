@@ -1142,6 +1142,25 @@ void u32_app_inactive(HWND h) {
   if (t)
     t->app_active = 0;
 }
+/* fx-hlreturn: DirectDraw set the exclusive level on a hidden window while
+ * another application is active. Windows leaves that window hidden and the
+ * application receives WM_ACTIVATEAPP from the same SetCooperativeLevel call
+ * (Wine 10.0 dlls/ddraw/tests/ddraw7.c test_window_style and
+ * test_coop_level_activateapp, both with a hidden window; ddraw native.c
+ * dd_native_exclusive_window). The desktop activates no hidden window, so
+ * the message is sent here and the foreground follows when the window is
+ * shown with its display mode; that activation does not send it again. */
+void W32API w32_user_display_activate_app(uintptr_t hwnd) {
+  U32_GUARD;
+  struct u32_window *w = u32_window((HWND)hwnd);
+  struct u32_thread *t = u32_thread();
+  if (!w || w->parent || !t || w->tid != t->id || t->app_active)
+    return;
+  t->app_active = 1;
+  for (UINT i = 0; i < U32_WINDOWS; i++)
+    if (u32_windows[i].handle && !u32_windows[i].parent && u32_windows[i].tid == t->id)
+      SendNotifyMessageA(u32_windows[i].handle, WM_ACTIVATEAPP, 1, 0);
+}
 void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid) {
   /* A deferred activation can outlive a hide; it cannot show or focus it. */
   if (focused && (!IsWindowVisible(w->handle) || w->parent)) return;

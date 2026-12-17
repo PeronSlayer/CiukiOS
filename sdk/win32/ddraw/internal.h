@@ -299,6 +299,7 @@ DDRESULT dd_native_exclusive_window(uintptr_t, BOOL, BOOL); /* window, changes, 
 DDRESULT dd_native_fullscreen_window(uintptr_t, DWORD, DWORD); /* fx-wormsplay */
 void dd_native_exclusive_end(uintptr_t, uintptr_t, BOOL); /* fx-ddrawtop */
 void dd_native_exclusive_primary(uintptr_t); /* fx-ddrawtop round 4 */
+DDRESULT dd_native_exclusive_show(uintptr_t, BOOL); /* fx-hlreturn: the deferred show; before a mode request */
 BOOL dd_native_window_live(uintptr_t);
 void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
 /* fx-wormsmatch (surface.c): the window of D's lease-frames counters opens

@@ -38,6 +38,7 @@
 #include <string.h>
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
+#include "mesa_presented.h" /* fx-hlreturn: every swap is checked */
 #define WINDOW_MODEL_TOKEN 21u
 static struct {
     int on;

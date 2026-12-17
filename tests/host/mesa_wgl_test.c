@@ -16,6 +16,7 @@
 #include <time.h>
 #include <math.h>
 #include "mesa_open_sequence.h" /* fx-i740 round 6 */
+#include "mesa_presented.h" /* fx-hlreturn */
 static uint64_t control_cpu_ns;
 static uint64_t mesa_clock_ms;
 static unsigned mesa_second_records;

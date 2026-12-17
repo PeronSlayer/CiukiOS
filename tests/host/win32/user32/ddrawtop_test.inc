@@ -212,8 +212,10 @@ static void test_ddrawtop(const struct seam_hooks *hooks) {
   CHECK(DestroyWindow(game) && DestroyWindow(other));
   discard();
   /* 12. Half-Life's shape: the exclusive level first on the hidden
-   * launcher while the engine window is the foreground one (shown, left in
-   * its band), then on the engine window (topmost); the launcher's timer
+   * launcher while the engine window is the foreground one (left hidden, as
+   * the first SetCooperativeLevel of Wine 10.0 ddraw7.c test_window_style
+   * finds on Windows with window2 in the foreground; fx-hlreturn, it was
+   * shown before), then on the engine window (topmost); the launcher's timer
    * ends, its band stays. */
   HWND engine = CreateWindowExA(0, "USER fixture", "Half-Life", WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, 0, 0, 0, 0);
   HWND launcher = CreateWindowExA(0, "USER fixture", "HalfLifeLauncher", WS_POPUP, 0, 0, 640, 480, 0, 0, 0, 0);
@@ -222,7 +224,7 @@ static void test_ddrawtop(const struct seam_hooks *hooks) {
   alttab_active(engine);
   dd = host_ddraw_object();
   CHECK(!host_ddraw_coop(dd, (uintptr_t)launcher, DDT_FULL));
-  CHECK(IsWindowVisible(launcher) && !ddt_topmost(launcher) && GetForegroundWindow() == engine);
+  CHECK(!IsWindowVisible(launcher) && !ddt_topmost(launcher) && GetForegroundWindow() == engine);
   CHECK(!host_ddraw_coop(dd, (uintptr_t)engine, DDT_FULL));
   CHECK(ddt_topmost(engine) && !ddt_topmost(launcher) && ddt_above(engine, launcher));
   CHECK(!host_ddraw_coop(dd, (uintptr_t)engine, DDT_NORMAL));
