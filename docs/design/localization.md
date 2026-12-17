@@ -825,7 +825,7 @@ and 01net (<https://www.01net.it/sincronizzare-il-notebook-con-il-desktop/>: Fil
 | English (CiukiOS) | Audit's proposal | Windows 98 SE Italian (source) | Result |
 | --- | --- | --- | --- |
 | Resource Meter | Indicatore risorse | **Misuratore risorse**: `appletpp.inf` `SysMeter_Desc`, `SYSMETEROpt_DESC` "Misuratore risorse di sistema"; `rsrcmtr.exe` window title and text. "Indicatore risorse" occurs nowhere. | kept |
-| Quick View | Visualizzazione rapida | **Anteprima**: `appletpp.inf` `FV_DESC`, `QVplus_DESC`; `windows.chm` "in anteprima". "Visualizzazione rapida" occurs nowhere; it is only a search keyword in CiukiOS. | kept (the catalogues already read Anteprima everywhere) |
+| Quick View | Visualizzazione rapida | **Anteprima**: `appletpp.inf` `FV_DESC`, `QVplus_DESC`; `windows.chm` "in anteprima". "Visualizzazione rapida" occurs nowhere; it is only a search keyword in CiukiOS. | kept (round 2: the Quick View help text still named the command "Visualizzazione rapida"; fixed, see below) |
 | Briefcase | Valigetta | **Sincronia file**: `net.inf` `Briefcase_Desc`, `FS_Desc`, `CreateBrief_Desc` "Crea Sincronia file"; `windows.chm` (8 topics). "Valigetta" occurs nowhere in the media. | kept |
 | Phone Dialer | Composizione numeri | **Connessione telefonica**: `appletpp.inf` `DIALER_DESC`, `DialerOpt_DESC`; `dialer.chm`. "Composizione numeri" occurs nowhere. | kept |
 | Dial-Up Networking | Accesso remoto | **Accesso remoto**: `rna.inf` `Remote_Desc`, `PUI_DESC_RNA`. | kept (already used everywhere) |
@@ -857,3 +857,24 @@ share "%s are supported." with the list joined by commas and a translatable last
 agrees ("supportati") whichever categories passed: display and input are the only feminine candidates and
 "periferiche di input" would make a list of only those two ungrammatical. Frames: `it-hardware-refusal-1..4`
 (`tests/host/setup/goldens.json`); text rows: `setupui_test.h`.
+
+**Round 2 (2026-12-17, review r1 follow-ups).**
+
+- *Quick View help.* The Anteprima help topic (`apps/accessories/po/it.po`) told the user to choose "Visualizzazione
+  rapida" from the context menu; the command is "Anteprima" (as the Windows 98 SE media show), so the claim above that
+  the catalogues read Anteprima everywhere was wrong for that sentence. Fixed. "Visualizzazione rapida" now remains only
+  as a search keyword of the topic.
+- *Automatic Skip Driver.* One Italian name everywhere: **Agente di esclusione automatica**, the Windows 98 SE value of
+  `ASD_NAME` in `msinfo.inf` (`win98/PRECOPY2.CAB`, line `ASD_NAME = "Agente di esclusione automatica"`, re-read from the
+  media in round 2). Replaces "Salto automatico driver" (System Configuration tab, help, About) and "Esclusione automatica
+  driver" (notices of the desktop). The accessories texts that said "l'agente Salto automatico driver" now read "l'Agente
+  di esclusione automatica" because the name already contains the noun.
+- *Games edition shortcuts.* `scripts/build_games_edition.py` writes the English byte string "<title> (Games edition)"
+  into each installed shortcut, which cannot depend on the user's language. The desktop now translates that exact trailing
+  suffix when it draws the Start menu (`shortcut_menu_label` in `apps/desktop/shell_g18.h`, also used by the Programs list
+  window): msgid "(Games edition)" in the desktop domain, Italian "(edizione Giochi)". The title is untouched; English
+  output is the stored label byte for byte; the on-disk shortcut and its removal token do not change.
+- *Smaller fixes.* "CiukiOS Update: aggiornamento annullato" (rolled-back balloon title, 39 bytes of a 64-byte title);
+  the System Configuration About text reads "Utilità di configurazione di sistema di CiukiOS - ..." like the other About
+  texts; the Setup hardware row "Display" reads **Scheda video** (the Windows 98 Device Manager term), matching the stop
+  page; the Briefcase help names its commands "Nuova Sincronia file" and "Apri Sincronia file" as the menus do.

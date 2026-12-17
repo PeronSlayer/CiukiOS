@@ -247,6 +247,36 @@ static void owned_shortcuts(const char *seed)
     free(d.v3_links); d.v3_links=links; d.v3_link_count=link_count; d.program_count--;
     puts("PASS fx-areafix2 a program's own shortcut is its only Start menu entry");
 }
+/* fx-itnames r2: the Games edition build stores "<title> (Games edition)" in each shortcut; the Start menu
+ * draws the suffix in the user's language ("(edizione Giochi)" in Italian) and leaves the title and the
+ * English label byte for byte as stored. A label that merely contains the words is not rewritten. */
+static void games_edition_labels(void)
+{
+    struct desk_link_entry *links=d.v3_links; unsigned link_count=d.v3_link_count;
+    d.v3_links=calloc(DESK_LINKS,sizeof(*d.v3_links)); assert(d.v3_links);
+    const char *const stored[]={"Rise of the Triad (Games edition)","Games edition notes","Doom"};
+    const char *const english[]={"Rise of the Triad (Games edition)","Games edition notes","Doom"};
+    const char *const italian[]={"Rise of the Triad (edizione Giochi)","Games edition notes","Doom"};
+    for (unsigned k=0;k<3;k++) {
+        strcpy(d.v3_links[k].launch.target,"/Programs/dosbox");
+        snprintf(d.v3_links[k].launch.label,sizeof(d.v3_links[k].launch.label),"%s",stored[k]);
+        snprintf(d.v3_links[k].launch.arguments,sizeof(d.v3_links[k].launch.arguments),"--name=%u",k);
+        snprintf(d.v3_links[k].source,sizeof(d.v3_links[k].source),"%s/Games/%s.lnk",profile_common_folder(36),stored[k]);
+    }
+    d.v3_link_count=3;
+    const char *const *want=!strcmp(language,"it") ? italian : english;
+    char row[DESK_AT_PAYLOAD_MAX+1]; int found[3]={0,0,0};
+    int count=desk_shell_areatest_menu(&d,SH_MENU_GAMES,0,row,sizeof(row)); assert(count>0);
+    for (int i=0;i<count;i++) {
+        assert(desk_shell_areatest_menu(&d,SH_MENU_GAMES,(unsigned)i,row,sizeof(row))==count);
+        char *tab=strchr(row,'\t'); assert(tab); *tab=0;
+        for (unsigned k=0;k<3;k++) if (!strcmp(row,want[k])) found[k]=1;
+        assert(strcmp(row,"Rise of the Triad (Games edition)") || !strcmp(language,"en"));   /* Italian never shows the English suffix */
+    }
+    assert(found[0] && found[1] && found[2]);
+    free(d.v3_links); d.v3_links=links; d.v3_link_count=link_count;
+    puts("PASS fx-itnames r2 the Games edition shortcut suffix follows the language");
+}
 /* shell.menu as the trial self-test runs it: Start, then every SUBMENU a row names. */
 static void census(void)
 {
@@ -492,6 +522,7 @@ int main(int argc, char **argv)
     migrate_names(argv[3]);
     deep_folders(argv[3]);
     owned_shortcuts(argv[3]);
+    games_edition_labels();
     seed_records(argv[3]);
     free(d.sh.custom); d.sh.custom=NULL; free(d.pixels);
     puts("PASS fx-iconaudit menus");

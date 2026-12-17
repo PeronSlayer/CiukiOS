@@ -466,6 +466,17 @@ static int shortcut_builtin_item(const struct desktop *d,const struct sh_menu *m
     }
     return 0;
 }
+/* fx-itnames r2: the Games edition build writes "<title> (Games edition)" into each shortcut label (a fixed,
+ * English byte string in the shortcut file). The title stays as written; the suffix is translated when the menu is built
+ * ("(edizione Giochi)"). English output is the stored label, byte for byte. */
+static const char *shortcut_menu_label(const char *label,char *buf,size_t size)
+{
+    static const char suffix[]=" (Games edition)";
+    size_t n=label ? strlen(label) : 0, s=sizeof(suffix)-1;
+    if (n<=s || strcmp(label+n-s,suffix)) return label;
+    snprintf(buf,size,"%.*s %s",(int)(n-s),label,DESK_TR(N_("(Games edition)")));
+    return buf;
+}
 static void shortcut_programs_menu(struct desktop *d,struct sh_menu *m,int kind)
 {
     const char *parent=NULL; unsigned depth=0, prefix=0;
@@ -489,17 +500,19 @@ static void shortcut_programs_menu(struct desktop *d,struct sh_menu *m,int kind)
     for (unsigned k=0;k<d->v3_link_count;k++) {
         const struct desk_link_entry *e=&d->v3_links[k];
         if (e->desktop) continue;
+        char shown[96];
+        const char *link_label=shortcut_menu_label(e->launch.label,shown,sizeof(shown));
         const char *path=shortcut_programs_path(d,e), *child=path;
         if (parent) { if (!path || strncmp(path,parent,prefix)) continue; child=path+prefix; }
         if (!child) {
-            if (!parent && !shortcut_builtin_item(d,m,first,&e->launch,e->launch.label,0))
-                item(m,e->launch.label,"application-x-executable",SH_ACT_WIN32_LINK,(int)k,0);
+            if (!parent && !shortcut_builtin_item(d,m,first,&e->launch,link_label,0))
+                item(m,link_label,"application-x-executable",SH_ACT_WIN32_LINK,(int)k,0);
             continue;
         }
         const char *slash=strchr(child,'/');
         if (!slash) {
-            if (!shortcut_builtin_item(d,m,first,&e->launch,e->launch.label,0))
-                item(m,e->launch.label,"application-x-executable",SH_ACT_WIN32_LINK,(int)k,0);
+            if (!shortcut_builtin_item(d,m,first,&e->launch,link_label,0))
+                item(m,link_label,"application-x-executable",SH_ACT_WIN32_LINK,(int)k,0);
             continue;
         }
         size_t length=(size_t)(slash-child); if (!length || depth+1>=SH_LINK_MENU_DEPTH) continue;

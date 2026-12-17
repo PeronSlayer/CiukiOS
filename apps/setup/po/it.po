@@ -774,7 +774,7 @@ msgstr "Nessuna unità ATAPI con il CD di installazione di CiukiOS trovata."
 
 #: apps/setup/hw.c
 msgid "Display"
-msgstr "Schermo"
+msgstr "Scheda video"
 
 #: apps/setup/hw.c
 #, c-format

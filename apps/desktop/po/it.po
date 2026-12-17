@@ -2388,16 +2388,16 @@ msgstr "Avvio precedente: %s. I dettagli sono nel registro di avvio."
 #: apps/desktop/recovery.c
 #, c-format
 msgid "Automatic Skip Driver: %s stopped CiukiOS from starting twice and were skipped. Use System Configuration to enable it again."
-msgstr "Esclusione automatica driver: %s hanno impedito due volte l'avvio di CiukiOS e sono stati esclusi. Usare Utilità di configurazione di sistema per riattivarli."
+msgstr "Agente di esclusione automatica: %s hanno impedito due volte l'avvio di CiukiOS e sono stati esclusi. Usare Utilità di configurazione di sistema per riattivarli."
 
 #: apps/desktop/recovery.c
 #, c-format
 msgid "Automatic Skip Driver: %s stopped CiukiOS from starting twice and was skipped. Use System Configuration to enable it again."
-msgstr "Esclusione automatica driver: %s ha impedito due volte l'avvio di CiukiOS ed è stato escluso. Usare Utilità di configurazione di sistema per riattivarlo."
+msgstr "Agente di esclusione automatica: %s ha impedito due volte l'avvio di CiukiOS ed è stato escluso. Usare Utilità di configurazione di sistema per riattivarlo."
 
 #: apps/desktop/recovery.c
 msgid "Automatic Skip Driver"
-msgstr "Esclusione automatica driver"
+msgstr "Agente di esclusione automatica"
 
 #: apps/desktop/recovery.c
 #, c-format
@@ -2860,6 +2860,10 @@ msgstr "&Contatti..."
 #: apps/desktop/shell.c
 msgid "(Empty)"
 msgstr "(Vuoto)"
+
+#: apps/desktop/shell_g18.h
+msgid "(Games edition)"
+msgstr "(edizione Giochi)"
 
 #: apps/desktop/shell.c
 msgid "(No programs)"
@@ -4101,7 +4105,7 @@ msgstr "CiukiOS è stato aggiornato"
 
 #: apps/desktop/shell_notify.h apps/desktop/update_notice.h
 msgid "CiukiOS Update rolled back"
-msgstr "CiukiOS Update annullato"
+msgstr "CiukiOS Update: aggiornamento annullato"
 
 #: apps/desktop/shell_notify.h
 msgid "Network cable unplugged"

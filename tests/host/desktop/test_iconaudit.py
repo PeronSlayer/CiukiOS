@@ -109,6 +109,11 @@ class IconAuditMenuTests(unittest.TestCase):
         for language in ("en", "it"):
             self.assertIn("PASS fx-gta3 fresh Start menu:", self.census[language][0])
 
+    def test_fx_itnames_games_edition_suffix_follows_the_language(self):
+        # Round 2: "<title> (Games edition)" is stored in English in the shortcut; the Start menu translates the suffix.
+        for language in ("en", "it"):
+            self.assertIn("PASS fx-itnames r2 the Games edition shortcut suffix follows the language", self.census[language][0])
+
     def test_fx_gta3_seed_records_of_an_updated_machine(self):
         # Round 2 (F2, F3): an earlier release's four All Users dot files and a user's .fx-bc-disk-tools
         # through the production seeding (start_layout.h sh_seed_start_menus): a Standard session first
