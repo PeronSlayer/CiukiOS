@@ -2,6 +2,13 @@
   "schema": 1,
   "basis": "L0 implementer classification against approved D1-D4 and native-layout-contract; exact-line assessment for lead review, not permission to move files. Fingerprints bind text and tags; line numbers are advisory. Multi-target hits require caller review and planner ownership evidence.",
   "files": {
+    "config/release-public-test-keys.json": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-rcpkg: release-audit allowlist row naming a build-declared image fixture path as audit evidence; not an installed namespace operation.", "hits": [
+         ["bde1087709e4dfb74e69adf81249d4d11788237d7a4a512fb807fcbc57e5a3e1", [35]],
+         ["3f78e6945a48f91e8e70a970f0605a50982b85f9132b4a6efd3cd50a4eb26ed5", [38]]
+       ]}
+    ],
     "sdk/private/setup_copy.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-setupui Round 2: private progress metadata or catalog source reference; no installed pathname is opened.", "hits": [
@@ -22457,7 +22464,11 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Release-audit text (fx-relbeta): names installed paths, notices or third_party imports as audit evidence and source descriptions; not an installed namespace operation.", "hits": [
          ["5d78e109f149ba3b2c0dbdc950ad03b9c735de410c193d6802fd1da77c38a7f4", [650]],
-         ["14f04efcbd112553ddbd3c423d2628817f1ef60a8ea73d2278b9f4764373e573", [550]]
+         ["14f04efcbd112553ddbd3c423d2628817f1ef60a8ea73d2278b9f4764373e573", [550]],
+         ["05d91b1b1fb74b0bd4fe3932768048fb026b7bedeab2e7d3e2f37a2749c5f6d0", [1380]],
+         ["1ed61e56814fd3ae996a331ae4b94c12701f11e3c6d5586812779fee8df04985", [1384]],
+         ["ca2e6bf0076c309daf4cad3166f0c8f44d59fc0e41aaa2d8fb58189a536e22e1", [1389]],
+         ["6ff6b4d41987056fbaa70fb93d480e8d330ffeab9e3de47db87390b43b8a9351", [943]]
        ]},
       {
         "action": "reference",

@@ -122,7 +122,8 @@ class Round14Fixtures(unittest.TestCase):
     def test_real_utah_members_have_exact_upstream_pins(self):
         rows = [r for r in self.config['compressed_fixtures'] if r.get('member', '').startswith('utah-glx-')]
         self.assertEqual(len(rows), 13)
-        self.assertEqual(len(self.config['compressed_fixtures']), 32)
+        # fx-rcpkg adds one generated-image row to the 32 earlier fixtures.
+        self.assertEqual(len(self.config['compressed_fixtures']), 33)
         pin = json.loads((ROOT / 'third_party/utah-glx-historical/UPSTREAM.json').read_text())['archives'][0]['sha256']
         self.assertEqual({r['archive_sha256'] for r in rows}, {pin})
         path = ROOT / UTAH
