@@ -30,12 +30,14 @@ PIN = "PIN-FROM-FIRST-RUN"
 # new review. wp-font-dialog was re-pinned after G16b added the Font Script combo (reviewed as a screenshot 2026-10-24).
 # fx-deskdebt re-pinned every frame but preview-1 after fx-icons (4358d62b5) mapped program:clock, the Date/Time toolbar
 # button, to the Haiku clock (reviewed as a zoomed old/new comparison 2026-10-27; no other pixel changed).
+# fx-triui: links and object-link follow 6a8a098d0: the EMF SYSTEM_FONT is bold.
+# Reviewed old/new captures; only the embedded A at (25,102)..(32,112) changes.
 # A change here is a visible change of WordPad or libdeskui; none of these is guest evidence.
 # fx-w98audit: the replace bar reads "Re&place with:" (unique access key P), reviewed.
 # fx-w98audit round 2: Match case and Match whole word ("Whole w&ord") are real check boxes on the find bar; wp-find and wp-replace-bar re-pinned after review.
 APP_SCREENS = {
     'wp-media-object.xrgb': '5d35dc63da3c5480a01e662b90716c5e6f88f35428114e30dacf680925c968ba',
-    'wp-links.xrgb': 'd9ebf66f0c4be8d566d79dca1e16cae5a7db5d485a245c0fcfa93e19f70234e8',  # fx-bc-ax8 Edit > Links, reviewed as a screenshot 2026-11-11
+    'wp-links.xrgb': 'f0c1c0f2183d986efcd2b0ccf54579504fad224914acda5c419b420299ef3994',  # fx-bc-ax8 Edit > Links, reviewed as a screenshot 2026-11-11
     'wp-context.xrgb': '580b907ea02be36ac5e8de0dfefe11a815a812a2f966d6c1f458770972f45465',
     'wp-empty.xrgb': 'fdce3bee93d4f53fbab66c84826e5b97a8ae2a7b3af5cc6e7acdd9ef90daf486',
     'wp-find.xrgb': '139434c31bbebaa07dcbefe5a094a8d062b5a4c47665d84009714bbd7d9fd3b1',
@@ -60,7 +62,7 @@ APP_SCREENS = {
     'wp-object-properties.xrgb': 'a4cb46c10f2643745e84ce2357e30dd4a4cc00f142e890d0d3911036677e2c78',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
     'wp-object-view.xrgb': 'c283085eeb190b218fe310fa57783d769428dd3876c1fe3c834c75e041cf6e2d',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
     'wp-paste-link.xrgb': 'e790fe48d275e1d7c3d8d4c4b1fc3cbc1f31f911bed7973a56707cb204f6e4e2',  # fx-gap61 axr3, reviewed as a screenshot 2026-11-19
-    'wp-object-link.xrgb': 'd5d3563460263d1d7572fee81ac501a08f542517232c6584a86bd154e4958c59',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-object-link.xrgb': '7a33a0a9cbc35e1344a270ea1b648bbcd066206d282a0144c78a992519d66fef',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
     'wp-replace-bar.xrgb': 'd8021899eaa2413129f59f131827bf324a5fd0cc3c249e4c331b264ca8e02109',
     'wp-ruler-bullet.xrgb': '179484ec54f9fae48c9417b93360c9c2badbc1a91d114227cfec2b773e9a1cb8',
     'wp-ruler-drag.xrgb': 'c37b34c1e74d99b140587ed299e9a5a6068f9a989eb197be7aede9a2cf33f554',

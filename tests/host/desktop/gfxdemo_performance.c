@@ -29,6 +29,22 @@ static void legacy_scale(uint32_t *dst,unsigned stride,const uint32_t *src,unsig
 {
     for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) dst[(size_t)y*stride+x]=src[(y*GFX_H/h)*GFX_W+x*GFX_W/w];
 }
+/* Creation and the initial screen repair may span several refreshes. Finish
+ * that setup through the production frame protocol before timing a steady
+ * Graphics Demo scene (not its opening animation or the discarded windows). */
+static void demo_settle(struct desktop *d)
+{
+    for (unsigned frames=0;;frames++) {
+        assert(frames<600);
+        d->now_ns+=DESK_FRAME_NS;
+        desk_animation_tick(d);
+        if (desk_frame_due(d,d->now_ns)) assert(!desk_redraw(d));
+        else if (!desk_frame_due(d,UINT64_MAX) && !d->animation.active && !d->animation.hold.active) break;
+    }
+#if !defined(GFX_REFERENCE) && !defined(GFX_PIPELINE_REFERENCE)
+    assert(!d->completion_owed.count && !d->completion_repair);
+#endif
+}
 static void run_demo(const char *portrait,const char *store,const char *theme,unsigned ratio,unsigned page)
 {
     /* 3x source/destination spans are measured on a larger host output. The
@@ -54,6 +70,7 @@ static void run_demo(const char *portrait,const char *store,const char *theme,un
 #endif
     demo_desktop=d;demo_scanout=calloc(W*H,4);assert(demo_scanout);d->ops.present=demo_upload;
     d->time_ns=ns;d->now_ns=ns();assert(!desk_redraw(d));
+    demo_settle(d);
     uint64_t measurements[6][SAMPLES];
     uint64_t uploaded[SAMPLES];
     for (unsigned sample=0;sample<SAMPLES;sample++) {
@@ -116,7 +133,8 @@ static void run_demo(const char *portrait,const char *store,const char *theme,un
             if (!frame && !sample) {
                 uint32_t *output=d->pixels,*expected=calloc(W*H,4);assert(expected);
                 d->pixels=expected;desk_composite(d,screen);d->pixels=output;
-                assert(!memcmp(output,expected,W*H*4));free(expected);
+                assert(!memcmp(output,expected,W*H*4));
+                assert(!memcmp(demo_scanout,expected,W*H*4));free(expected);
             }
         }
         for (unsigned stage=0;stage<6;stage++) measurements[stage][sample]=sum[stage]/24;

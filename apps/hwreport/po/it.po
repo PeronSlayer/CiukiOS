@@ -790,8 +790,8 @@ msgid "The saved ZIP could not be read for upload."
 msgstr "Impossibile leggere lo ZIP salvato per l’invio."
 
 #: apps/hwreport/upload.c
-msgid "The upload exceeds the 32 MiB limit. The ZIP is saved."
-msgstr "L’invio supera il limite di 32 MiB. Lo ZIP è salvato."
+msgid "The upload exceeds the 32 MB limit. The ZIP is saved."
+msgstr "L’invio supera il limite di 32 MB. Lo ZIP è salvato."
 
 #: apps/hwreport/upload.c
 msgid "The server received no file. The ZIP is saved."
