@@ -76,6 +76,10 @@ static const struct fixture_process fixture_processes[] = {
 };
 static const uint32_t fixture_threads[][2] = {{1, 1}, {20, 12}, {28 * 4, 28}, {21, 12}, {41, 28}, {42, 28}};
 static unsigned gate_calls, snapshots_open, memory_calls;
+/* The process classes take their scratch pages from NtAllocateVirtualMemory
+ * per call and release them on every path (no shared state, no lock). */
+static unsigned vm_allocs, vm_frees, vm_live;
+static struct { uint32_t address, bytes; } vm_held[8];
 int32_t w32_nt_host_gate(uint32_t op, uintptr_t buffer, uintptr_t bytes, uintptr_t flags) {
     if (op != CIUKI_SYS_PROC_LIST || flags || bytes < CIUKI_PROC_LIST_MIN || bytes > CIUKI_PROC_LIST_MAX) return -22;
     gate_calls++;
@@ -123,6 +127,30 @@ int32_t w32_ciuki_call(void *record, uint32_t size) {
         } else { e.id = fixture_threads[i][0]; e.owner = fixture_threads[i][1]; e.priority = 8; }
         memcpy((void *)(uintptr_t)a->buffer, &e, sizeof(e));
         a->result = 1;
+        return 0;
+    }
+    if (h->operation == W32_VM_ALLOC) {
+        struct ciuki_w32_vm *a = record;
+        CHECK(size == sizeof(*a) && !a->address && a->bytes &&
+              a->flags == (W32_MEM_COMMIT | W32_MEM_RESERVE) && a->protect == W32_PAGE_READWRITE);
+        CHECK(vm_live < sizeof(vm_held) / sizeof(vm_held[0]));
+        void *at = mmap(0, a->bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+        CHECK(at != MAP_FAILED);
+        a->address = (uint32_t)(uintptr_t)at;
+        vm_held[vm_live].address = a->address;
+        vm_held[vm_live++].bytes = a->bytes;
+        vm_allocs++;
+        return 0;
+    }
+    if (h->operation == W32_VM_FREE) {
+        struct ciuki_w32_vm *a = record;
+        CHECK(size == sizeof(*a) && a->flags == W32_MEM_RELEASE && !a->bytes);
+        unsigned i = 0;
+        while (i < vm_live && vm_held[i].address != a->address) i++;
+        CHECK(i < vm_live);
+        CHECK(!munmap((void *)(uintptr_t)vm_held[i].address, vm_held[i].bytes));
+        vm_held[i] = vm_held[--vm_live];
+        vm_frees++;
         return 0;
     }
     if (h->operation == W32_OBJECT) {
@@ -376,7 +404,7 @@ static void processes(ULONG kind) {
         CHECK(u32(p, 0x3c) == (uint32_t)(uintptr_t)name);
         for (unsigned c = 0; c <= strlen(f->name); c++) CHECK(u16(name, 2 * c) == (uint8_t)f->name[c]);
     }
-    CHECK(!snapshots_open);
+    CHECK(!snapshots_open && !vm_live);
     printf("PASS fx-gtasysinfo class %u %s: XP records, idle process, threads, names, times; ReturnLength 0 when short (XP)\n",
            (unsigned)kind, kind == 57 ? "SYSTEM_EXTENDED_PROCESS_INFORMATION" : "SYSTEM_PROCESS_INFORMATION");
 }
@@ -446,6 +474,8 @@ static void *run(void *arg) {
     records();
     CHECK(!probe_then_allocate());
     CHECK(memory_calls && gate_calls && !snapshots_open);
+    CHECK(vm_allocs && vm_allocs == vm_frees && !vm_live);
+    printf("PASS fx-gtasysinfo scratch pages: %u per-call allocations, all released\n", vm_allocs);
     puts("PASS fx-gtasysinfo NtQuerySystemInformation");
     return 0;
 }

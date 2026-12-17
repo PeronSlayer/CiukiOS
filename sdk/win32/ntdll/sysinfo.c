@@ -25,7 +25,9 @@
 #define STATUS_DATATYPE_MISALIGNMENT ((NTSTATUS)0x80000002)
 #define W32_PTR(p) ((ULONG)(uintptr_t)(p))
 NTSTATUS w32_status_from_error(ULONG);
-NTSTATUS W32API NT_SERVICE(NtYieldExecution)(void);
+NTSTATUS W32API NT_SERVICE(NtAllocateVirtualMemory)(void *process, void **base, ULONG zero_bits,
+                                                    ULONG *size, ULONG type, ULONG protect);
+NTSTATUS W32API NT_SERVICE(NtFreeVirtualMemory)(void *process, void **base, ULONG *size, ULONG type);
 NTSTATUS W32API NT_SERVICE(NtQuerySystemTime)(int64_t *);
 
 /* The XP x86 layouts. Pointer members are 32-bit fields, so the host models
@@ -395,23 +397,34 @@ static NTSTATUS module_info(uint8_t *out, ULONG bytes, ULONG *length) {
 }
 
 /* ---- SystemProcessInformation / SystemExtendedProcessInformation ---- */
-/* The scratch state of one query (no process heap use, as a native service
- * never allocates in the caller's heap). */
+/* The scratch state of one query lives in pages of its own, allocated and
+ * released by the call (no process heap use, as a native service never
+ * allocates in the caller's heap, and no shared state: a thread suspended
+ * or terminated inside the query holds nothing another query needs). */
 #define SYS_PROCESSES CIUKI_PROCESS_MAX
 #define SYS_THREADS CIUKI_THREAD_MAX
 struct sys_process { uint32_t pid, parent, threads; char name[32]; };
-static struct {
-    struct ciuki_proc_system system;
-    struct ciuki_proc_record records[CIUKI_PROCESS_MAX];
-} sys_list;
-static struct sys_process sys_processes[SYS_PROCESSES];
-static struct { uint32_t tid, owner; } sys_threads[SYS_THREADS];
-static volatile uint32_t sys_busy;
-static void sys_lock(void) {
-    while (__atomic_exchange_n(&sys_busy, 1, __ATOMIC_ACQUIRE))
-        NT_SERVICE(NtYieldExecution)();
+struct sys_scratch {
+    struct {
+        struct ciuki_proc_system system;
+        struct ciuki_proc_record records[CIUKI_PROCESS_MAX];
+    } list;
+    struct sys_process processes[SYS_PROCESSES];
+    struct { uint32_t tid, owner; } threads[SYS_THREADS];
+};
+static NTSTATUS scratch_alloc(struct sys_scratch **out) {
+    void *base = 0;
+    ULONG size = sizeof(struct sys_scratch);
+    NTSTATUS s = NT_SERVICE(NtAllocateVirtualMemory)((void *)(intptr_t)-1, &base, 0, &size,
+                                                     W32_MEM_COMMIT | W32_MEM_RESERVE, W32_PAGE_READWRITE);
+    *out = s ? 0 : base;
+    return s;
 }
-static void sys_unlock(void) { __atomic_store_n(&sys_busy, 0, __ATOMIC_RELEASE); }
+static void scratch_free(struct sys_scratch *s) {
+    void *base = s;
+    ULONG size = 0;
+    (void)NT_SERVICE(NtFreeVirtualMemory)((void *)(intptr_t)-1, &base, &size, W32_MEM_RELEASE);
+}
 static NTSTATUS snapshot_call(struct ciuki_w32_snapshot_args *a) {
     a->header = (struct ciuki_w32_header){1, sizeof(*a), W32_SNAPSHOT, 0};
     NTSTATUS s = transport(w32_ciuki_call(a, sizeof(*a)));
@@ -419,7 +432,7 @@ static NTSTATUS snapshot_call(struct ciuki_w32_snapshot_args *a) {
 }
 /* The processes and threads of the Toolhelp snapshot (kernel snapshot.c),
  * so the list agrees with CreateToolhelp32Snapshot. */
-static NTSTATUS collect(unsigned *processes, unsigned *threads) {
+static NTSTATUS collect(struct sys_scratch *x, unsigned *processes, unsigned *threads) {
     struct ciuki_w32_snapshot_args a = {.action = 1, .flags = 2 | 4};
     NTSTATUS status = snapshot_call(&a);
     if (status) return status;
@@ -432,15 +445,15 @@ static NTSTATUS collect(unsigned *processes, unsigned *threads) {
                 .buffer = W32_PTR(&e), .bytes = sizeof(e)};
             if (snapshot_call(&a) || a.result != 1) break;
             if (kind == 0 && *processes < SYS_PROCESSES) {
-                struct sys_process *p = &sys_processes[(*processes)++];
+                struct sys_process *p = &x->processes[(*processes)++];
                 p->pid = e.id;
                 p->parent = e.parent;
                 p->threads = 0;
                 for (unsigned i = 0; i < sizeof(p->name); i++)
                     p->name[i] = i + 1 < sizeof(p->name) ? e.name[i] : 0;
             } else if (kind == 1 && *threads < SYS_THREADS) {
-                sys_threads[*threads].tid = e.id;
-                sys_threads[(*threads)++].owner = e.owner;
+                x->threads[*threads].tid = e.id;
+                x->threads[(*threads)++].owner = e.owner;
             }
         }
     }
@@ -450,17 +463,17 @@ static NTSTATUS collect(unsigned *processes, unsigned *threads) {
     (void)w32_ciuki_call(&close, sizeof(close));
     for (unsigned t = 0; t < *threads; t++)
         for (unsigned p = 0; p < *processes; p++)
-            if (sys_processes[p].pid == sys_threads[t].owner) { sys_processes[p].threads++; break; }
+            if (x->processes[p].pid == x->threads[t].owner) { x->processes[p].threads++; break; }
     /* Times and working sets from call 70, matched by PID. */
-    w32_fill(&sys_list, 0, sizeof(sys_list));
-    if (native_call(CIUKI_SYS_PROC_LIST, (uintptr_t)&sys_list, sizeof(sys_list), 0) < 0 ||
-        sys_list.system.version != CIUKI_PROC_VERSION)
-        w32_fill(&sys_list, 0, sizeof(sys_list));
+    w32_fill(&x->list, 0, sizeof(x->list));
+    if (native_call(CIUKI_SYS_PROC_LIST, (uintptr_t)&x->list, sizeof(x->list), 0) < 0 ||
+        x->list.system.version != CIUKI_PROC_VERSION)
+        w32_fill(&x->list, 0, sizeof(x->list));
     return 0;
 }
-static const struct ciuki_proc_record *times_of(uint32_t pid) {
-    for (uint32_t i = 0; i < sys_list.system.records && i < CIUKI_PROCESS_MAX; i++)
-        if (sys_list.records[i].pid == pid) return &sys_list.records[i];
+static const struct ciuki_proc_record *times_of(const struct sys_scratch *x, uint32_t pid) {
+    for (uint32_t i = 0; i < x->list.system.records && i < CIUKI_PROCESS_MAX; i++)
+        if (x->list.records[i].pid == pid) return &x->list.records[i];
     return 0;
 }
 static unsigned name_chars(const char *name) {
@@ -472,17 +485,19 @@ static unsigned name_chars(const char *name) {
  * written while they fit; the idle process (PID 0) comes first, as on XP. */
 static NTSTATUS process_info(ULONG kind, uint8_t *out, ULONG bytes, ULONG *length) {
     unsigned processes, threads;
-    sys_lock();
-    NTSTATUS status = collect(&processes, &threads);
-    if (status) { sys_unlock(); return status; }
+    struct sys_scratch *x;
+    NTSTATUS status = scratch_alloc(&x);
+    if (status) return status;
+    status = collect(x, &processes, &threads);
+    if (status) { scratch_free(x); return status; }
     struct clock c;
     clock_read(&c);
-    uint32_t hz = sys_list.system.tick_hz ? sys_list.system.tick_hz : 1000;
+    uint32_t hz = x->list.system.tick_hz ? x->list.system.tick_hz : 1000;
     int64_t unit = 10000000 / hz;
     ULONG thread_size = kind == 57 ? sizeof(struct xp_extended_thread) : sizeof(struct xp_thread);
     ULONG total = 0;
     for (unsigned i = 0; i <= processes; i++) {
-        const struct sys_process *p = i ? &sys_processes[i - 1] : 0;
+        const struct sys_process *p = i ? &x->processes[i - 1] : 0;
         unsigned count = p ? p->threads : 1, chars = p ? name_chars(p->name) : 0;
         ULONG name_bytes = p ? ((2 * (chars + 1) + 7) & ~7u) : 0;
         ULONG record = sizeof(struct xp_process) + count * thread_size + name_bytes;
@@ -494,7 +509,7 @@ static NTSTATUS process_info(ULONG kind, uint8_t *out, ULONG bytes, ULONG *lengt
         r.next = i < processes ? record : 0;
         r.threads = count;
         if (p) {
-            const struct ciuki_proc_record *t = times_of(p->pid);
+            const struct ciuki_proc_record *t = times_of(x, p->pid);
             r.base_priority = 8;
             r.pid = p->pid;
             r.parent = p->parent;
@@ -509,24 +524,24 @@ static NTSTATUS process_info(ULONG kind, uint8_t *out, ULONG bytes, ULONG *lengt
             r.name_maximum = (uint16_t)name_bytes;
             r.name_buffer = W32_PTR(out + at + sizeof(r) + count * thread_size);
         } else
-            r.kernel_time = (int64_t)sys_list.system.idle_ticks * unit;
+            r.kernel_time = (int64_t)x->list.system.idle_ticks * unit;
         status = w32_nt_copy(out + at, &r, sizeof(r));
         /* Thread records: Wine fills the client ID and priorities; times,
          * state and wait reason stay zero. The idle thread is {0, 0}. */
-        struct xp_extended_thread x;
+        struct xp_extended_thread th;
         uint8_t *slot = out + at + sizeof(r);
         if (!status && !p) {
-            w32_fill(&x, 0, sizeof(x));
-            x.thread.kernel_time = r.kernel_time;
-            status = w32_nt_copy(slot, &x, thread_size);
+            w32_fill(&th, 0, sizeof(th));
+            th.thread.kernel_time = r.kernel_time;
+            status = w32_nt_copy(slot, &th, thread_size);
         }
         for (unsigned t = 0, written = 0; !status && p && t < threads && written < count; t++) {
-            if (sys_threads[t].owner != p->pid) continue;
-            w32_fill(&x, 0, sizeof(x));
-            x.thread.client_process = p->pid;
-            x.thread.client_thread = sys_threads[t].tid;
-            x.thread.priority = x.thread.base_priority = 8;
-            status = w32_nt_copy(slot + written++ * thread_size, &x, thread_size);
+            if (x->threads[t].owner != p->pid) continue;
+            w32_fill(&th, 0, sizeof(th));
+            th.thread.client_process = p->pid;
+            th.thread.client_thread = x->threads[t].tid;
+            th.thread.priority = th.thread.base_priority = 8;
+            status = w32_nt_copy(slot + written++ * thread_size, &th, thread_size);
         }
         if (!status && p) {
             WCHAR name[32];
@@ -540,7 +555,7 @@ static NTSTATUS process_info(ULONG kind, uint8_t *out, ULONG bytes, ULONG *lengt
             }
         }
     }
-    sys_unlock();
+    scratch_free(x);
     if (status) return status;
     /* XP returns no length when the list does not fit: Wine's conformance
      * test (info.c test_query_process) records that only Windows Server 2003
