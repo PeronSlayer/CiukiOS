@@ -119,3 +119,48 @@ was removed. No address, geometry, VRAM or mask-overlap check was relaxed.
 Current headroom is 551 bytes for the beta title and 519 for the longest
 tested release title; the original size, capability/trailer and budget
 assertions pass unchanged.
+
+## Round 2 recovery corrections
+
+The review of `0a82ed859` identified three kernel recovery defects. The
+loader changes above remain intact. Rechecked the pinned Oracle set/current
+mode implementations, generated mode fields and VRAM adjustment, Linux v6.12
+boot/vesafb/sysfb consumers, SeaBIOS rel-1.16.3 VBE/Bochs paths, VMDisp9x and
+the Resource Kit passages cited above.
+
+[VBE Core 3.0, function 01h](https://pdos.csail.mit.edu/6.828/2018/readings/hardware/vbe3.pdf)
+defines pitch independently of visible width; the mapping must cover pitch
+times height and the physical base offset. Linux's
+[sysfb consumer](https://github.com/torvalds/linux/blob/v6.12/drivers/firmware/sysfb_simplefb.c)
+checks that extent against reported VRAM. A full VRAM mapping is unnecessary.
+Ciuki now shares the existing mode-change capacity calculation with late
+recovery: the largest retained validated mode (plus any eligible cached native
+capacity), rounded with an extra page for a nonaligned physical base. This
+reserves virtual address space; commit still claims and maps only the live
+validated frame. A recovery into 1024x768 therefore leaves room for a later
+1600x1200 firmware mode without requiring native-driver growth.
+
+Reserve that capacity before the first firmware mode-set attempt. Later
+candidates, including smaller visible modes with larger padded pitches, do
+not allocate a replacement window. Track actual set attempts separately from
+broker preparation. All unsuccessful exits after an attempted set reach the
+existing `biosvm_video_text` restoration transaction; allocation/preparation
+failures before any attempt leave text untouched. Failed mapping/activation
+claims retain Round 1's quarantine policy. The Resource Kit's VGA recovery
+guidance supports retaining this fallback, rather than publishing an
+unmapped graphical mode.
+
+Retry the retained named mode before the default ranking. Parse the same
+bounded `mode=0xHHHH` tokens as `ciukldr/menu.inc` (four case-insensitive hex
+digits, value at most 3FFFh, space/CR/LF boundaries, last valid value wins).
+The preferred mode must still be a supported linear format; 15 bpp remains
+DOS-only. A failed named mode is tried once, followed by the unchanged
+default ranking. Named resolutions outside the defaults are eligible. The
+existing `fbdev_windowed_start` Safe Mode guard suppresses all late graphical
+recovery, including named modes.
+
+Host regressions exercise the later large-mode transaction on a firmware-only
+adapter, padded-pitch retries with an allocator that rejects calls after a
+set, all-candidate failure with text restoration, initial allocation failure,
+named/default ordering, exact option boundaries and Safe Mode. Commands and
+results are appended in the report's Round 2 section.
