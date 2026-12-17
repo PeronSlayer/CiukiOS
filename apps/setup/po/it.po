@@ -1924,3 +1924,26 @@ msgstr "Indirizzo"
 #: apps/setup/pages.c
 msgid "Finished"
 msgstr "Completata"
+
+#: apps/setup/pages.c
+msgid "Verifying copied files"
+msgstr "Verifica dei file copiati"
+
+#: apps/setup/pages.c
+msgid "Verification progress"
+msgstr "Avanzamento della verifica"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "%s of %s files · %s of %s"
+msgstr "%s di %s file · %s di %s"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "%s of %s files verified"
+msgstr "%s di %s file verificati"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Elapsed %u:%02u"
+msgstr "Trascorso %u:%02u"

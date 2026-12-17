@@ -53,4 +53,5 @@ void iso_topology_key(bool,bool);
 void iso_topology_mouse(bool);
 void iso_topology_pointer(bool,int,int,bool);
 void iso_detect_snapshot(struct ciuki_devices_info *);
+void iso_detect_virtualbox_snapshot(struct ciuki_devices_info *, unsigned);
 #endif

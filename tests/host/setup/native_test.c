@@ -147,12 +147,23 @@ int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap)
     int n=setup_native_host_input(e,cap); /* production grant, no queued event */
     assert(n==-EAGAIN);errno=-n;return -1; /* SDK syscall errno convention */
 }
+/* Count actual database opens, including cached lookup failures. */
+static unsigned pci_database_opens;
+FILE *__real_fopen(const char *,const char *);
+FILE *__wrap_fopen(const char *path,const char *mode)
+{
+    if(strstr(path,"/System/hwids/pci-ids.json"))pci_database_opens++;
+    return __real_fopen(path,mode);
+}
 int ciuki_devices(struct ciuki_devices_info *d){
+    if(d->version!=CIUKI_DEVICES_VERSION || d->size!=sizeof(*d)){errno=EINVAL;return -1;}
     d->count=native_nic?1:0;
     if(native_nic){
         d->devices[0]=(struct ciuki_device_record){.class_id=CIUKI_DEVICE_NETWORK,.bus_type=CIUKI_BUS_PCI,
             .state=CIUKI_DEVICE_READY,.vendor=0x8086,.device=0x100e,.sub_vendor=0x1028,.sub_device=1};
         strcpy(d->devices[0].name,"PCI function");strcpy(d->devices[0].driver,"e1000");
+        if(native_nic==3)d->devices[0].sub_device=3;
+        if(native_nic==4)d->devices[0].device=0x100f;
         if(native_nic==2){d->devices[0].bus_type=CIUKI_BUS_PCMCIA;strcpy(d->devices[0].name,"PC Card Ethernet");strcpy(d->devices[0].driver,"ne2000");}
     }
     return 0;
@@ -215,14 +226,25 @@ void native_tests(const uint32_t *portrait)
     struct st_host h;assert(!st_native_open(&h,61,62));removable=1u<<5;
     {
         native_nic=1;struct ciuki_devices_info *info=calloc(1,sizeof(*info));assert(info);
-        assert(!h.devices(NULL,info)&&!strcmp(info->devices[0].name,"e1000"));
+        info->version=CIUKI_DEVICES_VERSION;info->size=sizeof(*info);
         directory("System");directory("System/hwids");
         const char *ids="{\n\"8086:100e\": \"Intel PRO/1000 MT Desktop Adapter\",\n\"8086:100e:1028:0001\": \"Dell Ethernet Adapter\"\n}\n";
         put("System/hwids/pci-ids.json",ids,strlen(ids));
-        assert(!h.devices(NULL,info)&&!strcmp(info->devices[0].name,"Dell Ethernet Adapter"));
+        pci_database_opens=0;
+        for(unsigned i=0;i<32;i++)assert(!h.devices(NULL,info)&&!strcmp(info->devices[0].name,"Dell Ethernet Adapter"));
+        assert(pci_database_opens==1);
+        native_nic=3;
+        for(unsigned i=0;i<32;i++)assert(!h.devices(NULL,info)&&!strcmp(info->devices[0].name,"Intel PRO/1000 MT Desktop Adapter"));
+        assert(pci_database_opens==2); /* a different subsystem is a new key */
+        assert(!unlink(ST_NATIVE_ROOT "/System/hwids/pci-ids.json"));
+        native_nic=4;
+        for(unsigned i=0;i<32;i++)assert(!h.devices(NULL,info)&&!strcmp(info->devices[0].name,"e1000"));
+        assert(pci_database_opens==3); /* cache a missing database too */
+        native_nic=1;assert(!h.devices(NULL,info)&&!strcmp(info->devices[0].name,"Dell Ethernet Adapter"));
         native_nic=2;assert(!h.devices(NULL,info)&&!strcmp(info->devices[0].name,"PC Card Ethernet"));
+        assert(pci_database_opens==3);
         native_nic=0;free(info);
-        puts("PASS fx-setupui native NIC name: subsystem database match, bound-driver fallback, non-PCI name preserved");
+        puts("PASS fx-setupnet cached native NIC names (3 opens for 3 identities, repeated refresh and failure): subsystem database match, bound-driver fallback, non-PCI name preserved");
     }
     {
         const char *sample="; Setup answer file sample\n",*licence="source licence\n";

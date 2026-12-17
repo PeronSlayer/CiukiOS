@@ -89,7 +89,11 @@ static int desktop(const struct cp_configuration_store *s,const struct setup_ans
 static int network(const struct cp_configuration_store *s,const struct setup_answers *a)
 {
     struct ciuki_net_config c[2]; struct net_config_identity ids[2]={0};
-    int e=s->network(s->ctx,ids); if (e) return e;
+    bool usable=false;
+    int e=s->network(s->ctx,ids,&usable); if (e) return e;
+    /* No usable adapter: preserve missing-file DHCP for later hardware.
+     * An explicit Network=none remains a persistent disable choice. */
+    if (!usable && a->network!=SETUP_NET_NONE) return 0;
     for (unsigned i=0;i<2;i++) {
         net_config_default(&c[i]); snprintf(c[i].hostname,sizeof(c[i].hostname),"%s",a->computer_name);
         c[i].enabled=a->network!=SETUP_NET_NONE;

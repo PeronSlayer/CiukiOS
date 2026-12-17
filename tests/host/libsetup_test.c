@@ -30,6 +30,19 @@ int st_error_capture_end(char *,unsigned);
 static size_t heap_live,heap_peak;
 static bool native_fixture;
 static bool security_fixture;
+static FILE *copy_snapshots;
+static unsigned snapshot_files;
+static bool snapshot_verifying;
+static void capture_copy_begin(void)
+{
+    const char *path=getenv("CIUKI_SETUP_COPY_SNAPSHOTS");
+    if(path) { copy_snapshots=fopen(path,"a");CHECK(copy_snapshots); }
+    snapshot_files=0;snapshot_verifying=false;
+}
+static void capture_copy_end(void)
+{
+    if(copy_snapshots) { CHECK(!fclose(copy_snapshots));copy_snapshots=NULL; }
+}
 /* Optional read-only source mounted directly from the lead's real ISO. */
 static struct vfs_table *real_source;
 void *st_test_malloc(size_t n) {
@@ -53,6 +66,10 @@ static struct {
     uint64_t completed_bytes;
     uint32_t completed_files;
     unsigned copy_order;
+    unsigned first_group;
+    unsigned nic_state;
+    uint64_t verified_bytes;
+    uint32_t verified_files;
     unsigned tray_opens,restarts,configure_calls;
     int restart_busy,power_progress,power_queries;
     bool removed,remove_in_copy,cancel_error;
@@ -287,7 +304,16 @@ int st_native_mkstemp(char *name)
 }
 int st_native_fcntl(int fd,int command,...) { (void)fd;(void)command;return 0; }
 long st_native_time(long *out) { if(out)*out=1792700000;return 1792700000; }
-int ciuki_devices(struct ciuki_devices_info *d) { d->count=0;return 0; }
+int ciuki_devices(struct ciuki_devices_info *d)
+{
+    CHECK(d->version==CIUKI_DEVICES_VERSION && d->size==sizeof(*d));
+    d->count=S.nics ? 2 : 0;
+    for(unsigned i=0;i<d->count;i++) {
+        d->devices[i]=(struct ciuki_device_record){.class_id=CIUKI_DEVICE_NETWORK,.state=S.nic_state};
+        snprintf(d->devices[i].reason,sizeof(d->devices[i].reason),"%s",S.nic_state==CIUKI_DEVICE_ABSENT ? "failed" : "admission");
+    }
+    return 0;
+}
 int st_test_devctl(int h,uint32_t op,void *data,uint32_t bytes)
 {
     if(op==CIUKI_SETUP_FAT_CREATE && S.taken_hint &&
@@ -316,7 +342,7 @@ int st_test_devctl(int h,uint32_t op,void *data,uint32_t bytes)
     }
     if(h==2000 && op==CIUKI_SETUP_NET_QUERY) {
         struct ciuki_setup_net *q=data;q->count=S.nics ? 2 : 0;
-        for(unsigned i=0;i<q->count;i++) { q->identity[i].vendor=0x8086;q->identity[i].device=0x1229;q->identity[i].mac[0]=2;q->identity[i].mac[5]=(uint8_t)(i+1); }
+        for(unsigned i=0;i<q->count;i++) { q->identity[i].vendor=0x8086;q->identity[i].device=i ? 0x1229 : 0x100e;q->identity[i].mac[0]=2;q->identity[i].mac[5]=(uint8_t)(i+1); }
         return 0;
     }
     if(h==2000 && op==NET_GET_STATE) { CHECK(bytes==sizeof(struct ciuki_net_state));struct ciuki_net_state *n=data;n->present=0;return 0; }
@@ -406,20 +432,42 @@ static void on_progress(void *ctx,const struct setup_progress *p)
     if(p->phase==SETUP_PHASE_COPY) {
         S.completed_bytes=p->bytes_done; S.completed_files=p->files_done;
         struct st_copy_status copy; st_copy_snapshot(&copy);
+        if(copy_snapshots && (p->files_done>snapshot_files || (copy.verifying && !snapshot_verifying))) {
+            CHECK(fprintf(copy_snapshots,"%u %u %u %llu %llu %u %u %u %u %u %u\n",
+                native_fixture,p->files_done,p->files_total,(unsigned long long)p->bytes_done,(unsigned long long)p->bytes_total,
+                copy.total[0],copy.total[1],copy.done[0],copy.done[1],copy.active,copy.verifying)>0);
+            snapshot_files=p->files_done;snapshot_verifying=copy.verifying;
+        }
+        if(copy.verifying) {
+            CHECK(!copy.active && p->files_done==p->files_total && p->bytes_done==p->bytes_total);
+            CHECK(copy.verified_files>=S.verified_files && copy.verified_files<=p->files_total);
+            CHECK(copy.verified_bytes>=S.verified_bytes && copy.verified_bytes<=p->bytes_total);
+            S.verified_files=copy.verified_files;S.verified_bytes=copy.verified_bytes;
+        } else { CHECK(!copy.verified_files && !copy.verified_bytes);S.verified_files=0;S.verified_bytes=0; }
         CHECK(copy.done[0]<=copy.total[0] && copy.done[1]<=copy.total[1]);
         CHECK(copy.done[0]+copy.done[1]==p->files_done);
         if(p->files_total)CHECK(copy.total[0]+copy.total[1]==p->files_total);
+        /* From the first callback on, exactly one group (or verification)
+         * is active, and the first one is the first file's: no row lights
+         * up before its turn and then returns to pending. */
+        CHECK(copy.verifying ? !copy.active : copy.active==1 || copy.active==2);
+        if(p->step && !strcmp(p->step,"begin"))S.first_group=copy.active;
+        else if(!p->files_done && !copy.verifying)CHECK(copy.active==S.first_group);
+        if(native_fixture)CHECK(S.first_group==2);
         if(native_fixture && p->step && p->files_done < p->files_total) {
             if(strstr(p->step,"/Shared/Pictures/")) {
-                CHECK(copy.done[0]==0); CHECK(copy.active==0 || copy.active==2); S.copy_order|=1;
+                CHECK(copy.done[0]==0); CHECK(copy.active==2); S.copy_order|=1;
             }
             if(strstr(p->step,"/Applications/")) {
-                CHECK(S.copy_order&1); CHECK(copy.active==0 || copy.active==2); S.copy_order|=2;
+                CHECK(S.copy_order&1); CHECK(copy.active==2); S.copy_order|=2;
             }
             if(strstr(p->step,"/System/VMM.ELF")) {
-                CHECK((S.copy_order&3)==3); CHECK(copy.active==0 || copy.active==1); S.copy_order|=4;
+                CHECK((S.copy_order&3)==3); CHECK(copy.active==1); S.copy_order|=4;
             }
         }
+    }
+    if(p->phase==SETUP_PHASE_CONFIGURE) {
+        CHECK(S.verified_files==S.completed_files && S.verified_bytes==S.completed_bytes);
     }
     /* The real-media run checks cumulative I/O counts, not the fake disk's
      * bounded diagnostic trace. Reuse that trace between progress points. */
@@ -782,6 +830,30 @@ static void test_alias_copy(void)
     }
     puts("PASS Setup alias copy: source ~20/~22 gap preserved, taken ~22 hint falls back to ~21 and verifies");
 }
+static void test_unavailable_network(void)
+{
+    /* Failed/quarantined interfaces retain identities in NET_QUERY. The
+     * absent case returns none. None of these should become a disable choice. */
+    const unsigned unavailable[]={CIUKI_DEVICE_ABSENT,CIUKI_DEVICE_QUARANTINED,CIUKI_DEVICE_ABSENT};
+    for(unsigned k=0;k<3;k++)for(unsigned disable=0;disable<2;disable++) {
+        begin(2097152);
+        struct setup_answers a=answers();struct setup_plan p;
+        a.network=disable ? SETUP_NET_NONE : SETUP_NET_DHCP;
+        S.nics=k!=2;S.nic_state=unavailable[k];st_set_platform(NULL);
+        OK(setup_txn_prepare(&a,&p));OK(setup_txn_execute(&p,&callbacks,NULL));
+        char text[1024];
+        int n=b_read_file(NULL,'E',native_fixture ? "CiukiOS/System/NETWORK.INI" : "SYSTEM/NETWORK.INI",text,sizeof(text));
+        if(disable) {
+            struct ciuki_net_config config[2];struct net_config_identity ids[2];
+            CHECK(n>0);OK(net_config_parse(text,(unsigned)n,config,ids));
+            CHECK(!config[0].enabled && !config[1].enabled);
+            CHECK(ids[0].vendor==(S.nics ? 0x8086 : 0));
+        } else CHECK(n==-ENOENT);
+        struct ciuki_net_config config;net_config_default(&config);CHECK(config.enabled && config.dhcp);
+        end();
+    }
+    puts("PASS fx-setupnet installed network: failed/quarantined/absent preserve missing-file DHCP; explicit disable persists in every state");
+}
 static void test_native_configuration(void)
 {
     for(unsigned mode=SETUP_NET_DHCP;mode<=SETUP_NET_NONE;mode++) {
@@ -795,11 +867,13 @@ static void test_native_configuration(void)
         st_set_platform(NULL);unsigned rtc_before=rtc_writes;
         OK(setup_txn_prepare(&a,&p));CHECK(!S.m.head.writes && !S.m.vol.writes && rtc_writes==rtc_before);
         CHECK(p.version==SETUP_TXN_VERSION && p.payload_bytes+p.overhead_bytes+p.reserve_bytes==p.required_bytes);
+        if(mode==SETUP_NET_DHCP)capture_copy_begin();
         OK(setup_txn_execute(&p,&callbacks,NULL));
+        if(mode==SETUP_NET_DHCP)capture_copy_end();
         CHECK(rtc_writes==rtc_before+1 && last_clock.seconds==1792703600 && last_clock.offset_minutes==120 && last_clock.rtc_local==(a.clock==SETUP_CLOCK_LOCAL));
         char text[4096]={0};int n=b_read_file(NULL,'E',"SYSTEM/NETWORK.INI",text,sizeof(text));CHECK(n>0);
         struct ciuki_net_config config[2];struct net_config_identity ids[2];
-        OK(net_config_parse(text,(unsigned)n,config,ids));CHECK(ids[0].vendor==0x8086 && ids[1].mac[5]==2);
+        OK(net_config_parse(text,(unsigned)n,config,ids));CHECK(ids[0].vendor==0x8086 && ids[0].device==0x100e && ids[1].mac[5]==2);
         CHECK(config[0].enabled==(mode!=SETUP_NET_NONE) && config[0].dhcp==(mode!=SETUP_NET_STATIC));
         CHECK(config[1].dhcp && !strcmp(config[0].hostname,"CIUKI-PC"));
         if(mode==SETUP_NET_STATIC)CHECK(!memcmp(&config[0].address,a.ip,4) && !memcmp(&config[0].gateway,a.gateway,4) && !memcmp(&config[0].dns[0],a.dns,4));
@@ -822,6 +896,7 @@ static void test_native_configuration(void)
         CHECK(clock.rtc_local==(a.clock==SETUP_CLOCK_LOCAL) && clock.rtc_bias_minutes==(clock.rtc_local ? 120 : 0));
         end();
     }
+    test_unavailable_network();
     /* G1: Europe/Rome. The confirmed time 1792703600 (22 October 2026) is
      * CEST: the RTC gets UTC+2 and clock.cfg records that bias; the
      * registry names the zone and its rule. */
@@ -979,6 +1054,7 @@ int main(int argc,char **argv)
     test_component_metadata();
     if(argc==3) {
         native_fixture=true;
+        test_unavailable_network();
         test_verify_error_record();
         struct setup_answers a=answers(); struct setup_plan p;
         a.components=SETUP_COMP_SYSTEM|SETUP_COMP_SOURCES;
@@ -1003,7 +1079,9 @@ int main(int argc,char **argv)
         begin(2097152); S.projected_anchor=true; enable_security(); st_set_platform(NULL);
         OK(setup_txn_prepare(&a,&p)); CHECK(p.partition_start==2048);
         CHECK(!S.m.head.writes && !S.m.vol.writes);
+        capture_copy_begin();
         OK(setup_txn_execute(&p,&callbacks,NULL));
+        capture_copy_end();
         CHECK(S.native_cluster_queries && S.native_cluster_eofs);
         char data[4096]={0};
         CHECK(b_read_file(NULL,'E',"CiukiOS/System/SETUP.STATE",data,sizeof(data)-1)>0 && strstr(data,"phase=installed"));

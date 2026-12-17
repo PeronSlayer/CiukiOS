@@ -16017,7 +16017,7 @@
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Setup reads the PCI identity database under the system hardware-ID folder, like the neighbouring system database readers.", "hits": [
-         ["b83678ba932957bb044c30e050d4d9110778c6b370a8e732af798280821f9295", [363]]
+         ["ed5e7288162fa29cb0b90a82b02b4d9b1bb7fd3e769c230e17111aa51e453eba", [377]]
        ]}
     ],
     "apps/setup/pages.c": [

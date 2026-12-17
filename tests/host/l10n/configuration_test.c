@@ -36,7 +36,7 @@ static int wr(void *ctx, const char *path, const void *data, unsigned n)
     return 0;
 }
 static int mk(void *ctx, const char *path) { (void)ctx; (void)path; return 0; }
-static int net(void *ctx, struct net_config_identity ids[2]) { (void)ctx; memset(ids, 0, 2 * sizeof(*ids)); return 0; }
+static int net(void *ctx, struct net_config_identity ids[2], bool *usable) { (void)ctx; memset(ids, 0, 2 * sizeof(*ids)); *usable=false; return 0; }
 static int clk(void *ctx, int64_t s, int16_t o, bool l) { (void)ctx; (void)s; (void)o; (void)l; return 0; }
 static int64_t now(void *ctx) { (void)ctx; return 1700000000; }
 static const char *desktop_cfg(void) { int i = find("system/settings/desktop.cfg"); assert(i >= 0); return files[i].data; }

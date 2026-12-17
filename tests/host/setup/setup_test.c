@@ -85,6 +85,7 @@ static int64_t rtc(void *c){(void)c;return 1792713600;}
 static int mem(void *c,uint64_t *k){(void)c;*k=128*1024;return 0;}
 static int fb(void *c,unsigned *w,unsigned *h,unsigned *b){(void)c;*w=640;*h=480;*b=32;return f.refusal==ST_STOP_VIDEO ? -1:0;}
 static int dev(void *c,struct ciuki_devices_info *d){(void)c;
+if(d->version!=CIUKI_DEVICES_VERSION || d->size!=sizeof(*d))return -EINVAL;
 #ifdef CIUKI_ISO_SETUP
 if(iso_setup_live){iso_detect_snapshot(d);return 0;}
 #endif
@@ -598,7 +599,7 @@ static void renders_italian(void){
     char name[64];
     for(int p=0;p<ST_PAGES;p++){
         if(p==ST_PAGE_SUMMARY){a.plan=setup_fake.plan;a.plan.answers=a.answers;a.plan.components=a.answers.components;}
-        if(p==ST_PAGE_COPY){a.progress=(struct setup_progress){.phase=SETUP_PHASE_COPY,.bytes_done=4*1024*1024,.bytes_total=8*1024*1024,.files_done=64,.files_total=128,.elapsed_ms=2000,.eta_ms=2000,.throughput_kbps=2048};strcpy(a.step,"SYSTEM/test");}
+        if(p==ST_PAGE_COPY){a.progress=(struct setup_progress){.phase=SETUP_PHASE_COPY,.bytes_done=4*1024*1024,.bytes_total=8*1024*1024,.files_done=64,.files_total=128,.elapsed_ms=2000,.eta_ms=2000,.throughput_kbps=2048};a.copy=(struct st_copy_status){.total={48,80},.done={0,64},.active=2};strcpy(a.step,"SYSTEM/test");}
         if(p==ST_PAGE_RESTART){a.dest_letter='E';a.verified_files=128;}
         if(p==ST_PAGE_STATUS){strcpy(a.answers.source,"F:\\SETUP.INF");strcpy(a.status.reason,SETUP_ST_MISSING);strcpy(a.status.key,"UserName");}
         if(p==ST_PAGE_FAILED){a.failed_class=SETUP_ERR_DEST_FLUSH;a.error=(struct setup_error){.cls=SETUP_ERR_DEST_FLUSH,.phase=SETUP_PHASE_COPY,.attempt=1};a.error_valid=1;}
@@ -614,7 +615,7 @@ static void renders(void){
     fixture();init();strcpy(a.answers.user_name,"Ciuki");strcpy(a.answers.computer_name,"CIUKI-PC");
     for(int p=0;p<ST_PAGES;p++){
         if(p==ST_PAGE_SUMMARY){a.plan=setup_fake.plan;a.plan.answers=a.answers;a.plan.components=a.answers.components;}
-        if(p==ST_PAGE_COPY){a.progress=(struct setup_progress){.phase=SETUP_PHASE_COPY,.bytes_done=4*1024*1024,.bytes_total=8*1024*1024,.files_done=64,.files_total=128,.elapsed_ms=2000,.eta_ms=2000,.throughput_kbps=2048};strcpy(a.step,"SYSTEM/test");}
+        if(p==ST_PAGE_COPY){a.progress=(struct setup_progress){.phase=SETUP_PHASE_COPY,.bytes_done=4*1024*1024,.bytes_total=8*1024*1024,.files_done=64,.files_total=128,.elapsed_ms=2000,.eta_ms=2000,.throughput_kbps=2048};a.copy=(struct st_copy_status){.total={48,80},.done={0,64},.active=2};strcpy(a.step,"SYSTEM/test");}
         if(p==ST_PAGE_RESTART){a.dest_letter='E';a.verified_files=128;}
         if(p==ST_PAGE_STATUS){strcpy(a.answers.source,"F:\\SETUP.INF");strcpy(a.status.reason,SETUP_ST_MISSING);strcpy(a.status.key,"UserName");}
         if(p==ST_PAGE_FAILED){a.failed_class=SETUP_ERR_DEST_FLUSH;a.error=(struct setup_error){.cls=SETUP_ERR_DEST_FLUSH,.phase=SETUP_PHASE_COPY,.attempt=1};a.error_valid=1;}
@@ -1584,4 +1585,4 @@ static void disk_selection(void)
     puts("PASS fx-isosata Setup selection: two disks, slot 15 selected, SATA-only hardware accepted");
 }
 #include "setupui_test.h"
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);component_availability();if(argc==4 && !strcmp(argv[3],"--setupui")){setupui_frames();native_tests(portrait);return 0;}if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}isodevices_hardware();parser();disk_selection();timezone_defaults();caretblink_case();renders();renders_italian();setupui_frames();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_upload();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3||argc==4);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);component_availability();setupnet_cases();if(argc==4 && !strcmp(argv[3],"--setupui")){setupui_frames();native_tests(portrait);return 0;}if(argc==4 && !strcmp(argv[3],"--isoinstall")){interactive();return 0;}if(argc==4 && !strcmp(argv[3],"--source-lookup")){answer_lookup_errors();licence_inventory();fixture();init();frame("source-welcome");st_free(&a);native_tests(portrait);return 0;}if(argc==4){assert(!strcmp(argv[3],"--reportdest"));reportdest_frames();return 0;}isodevices_hardware();parser();disk_selection();timezone_defaults();caretblink_case();renders();renders_italian();setupui_frames();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_upload();rescue_collect_round3();rescue_collect_round4();memory_failures();licence_inventory();answer_lookup_errors();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

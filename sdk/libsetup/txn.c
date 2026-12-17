@@ -296,7 +296,8 @@ static bool generated(const char *path)
 {
     const char *p=relative(path);
     return !strcasecmp(p,"SYSTEM/BOOT.CFG") || !strcasecmp(p,"SYSTEM/SETUP.STATE") ||
-        !strcasecmp(p,"SYSTEM/SETUP.LOG") || !strcasecmp(p,"SYSTEM/HARDWARE.TXT") || !strcasecmp(p,"SYSTEM/PAGEFILE.SWP");
+        !strcasecmp(p,"SYSTEM/SETUP.LOG") || !strcasecmp(p,"SYSTEM/HARDWARE.TXT") || !strcasecmp(p,"SYSTEM/PAGEFILE.SWP") ||
+        !strcasecmp(p,"SYSTEM/NETWORK.INI");
 }
 /* sec-user-02: SYSTEM-only account/owner state is never copied from the
  * source medium. The ready image's seed and bootstrap.state are excluded from
@@ -348,7 +349,13 @@ static int prepare_record(void *ctx,const struct st_record *f)
     if(f->size>UINT32_MAX || payload->bytes>UINT64_MAX-f->size || payload->files==UINT32_MAX)
         return fail(SETUP_ERR_DEST_FULL,EOVERFLOW,path,0,0,0);
     disk_payload_add_file(payload,f->size);
-    if(!layout_marker(f)) { T.files++; T.copy.total[copy_group(f)]++; }
+    if(!layout_marker(f)) {
+        unsigned group=copy_group(f);
+        /* The copy walks the manifest in this same order: the first file's
+         * group is the one the first COPY callback shows as active. */
+        if(!T.files)T.copy.active=group+1;
+        T.files++; T.copy.total[group]++;
+    }
     /* Older f9-01 manifests omit the directory inventory. Reserve every
      * ancestor conservatively; mkdir is idempotent during execution. */
     for(const char *p=path; *p;p++)if(*p=='/')disk_payload_add_directory(payload);
@@ -598,7 +605,9 @@ static int copy_record(void *ctx,const struct st_record *f)
         if(r)e=r;
         else e=destination(T.io->attrib(T.io->ctx,T.dest,to,f->has_attr ? f->attr : info.attr),to,false);
     }
-    if(!e) { T.copy.done[group]++; T.copy.active=0; T.progress.files_done++; char count[64]; snprintf(count,sizeof(count),"file done=%u",T.progress.files_done); event(count,p); progress(p); }
+    /* A completed-file callback can paint the UI. Retain its group until
+     * the next file or verification takes over. */
+    if(!e) { T.copy.done[group]++; T.progress.files_done++; char count[64]; snprintf(count,sizeof(count),"file done=%u",T.progress.files_done); event(count,p); progress(p); }
     return e;
 }
 static int finish_directory(void *ctx,const struct st_record *f)
@@ -638,13 +647,15 @@ static int verify_record(void *ctx,const struct st_record *f)
         if(lba<first || lba>end-DISK_SPC || (lba-first)%DISK_SPC)return fail(SETUP_ERR_CONSISTENCY,EINVAL,p,lba,8,0);
         r=disk_read_raw(T.disk.disk,lba,DISK_SPC,buffer); if(r)return disk_result(r,p);
         unsigned n=left<4096 ? (unsigned)left : 4096;
-        disk_sha256_update(&s,buffer,n); left-=n; progress(p);
+        disk_sha256_update(&s,buffer,n); left-=n; T.copy.verified_bytes+=n; progress(p);
     }
     uint64_t extra=0;
     r=T.io->cluster(T.io->ctx,T.dest,p,index,&extra);
     if(r!=-ENOENT)return fail(SETUP_ERR_CONSISTENCY,r,p,extra,8,0);
     uint8_t hash[32]; disk_sha256_final(&s,hash);
-    return memcmp(hash,f->sha,32) ? fail(SETUP_ERR_SOURCE_MISMATCH,0,p,0,0,0) : 0;
+    if(memcmp(hash,f->sha,32))return fail(SETUP_ERR_SOURCE_MISMATCH,0,p,0,0,0);
+    T.copy.verified_files++; progress(p);
+    return 0;
 }
 static int manifest_retry(void *ctx,int err,const char *path,unsigned *attempt)
 { (void)ctx; return source_failure(err,path,attempt); }
@@ -754,7 +765,7 @@ int setup_txn_execute(const struct setup_plan *plan,const struct setup_callbacks
         e=walk(copy_record);
         if(!e)e=walk(finish_directory);
         if(!e)e=disk_result(disk_flush(T.disk.disk),NULL);
-        if(!e)e=walk(verify_record);
+        if(!e) { T.copy.verifying=1; T.copy.active=0; progress("verify"); e=walk(verify_record); }
         if(!e)e=marker("copy");
     }
     if(!e) {

@@ -10,7 +10,7 @@ struct cp_configuration_store {
     int (*read)(void *,const char *,void *,unsigned,unsigned *);
     int (*write)(void *,const char *,const void *,unsigned);
     int (*mkdir)(void *,const char *);
-    int (*network)(void *,struct net_config_identity [2]);
+    int (*network)(void *,struct net_config_identity [2],bool *usable);
     int (*clock)(void *,int64_t,int16_t,bool);
     int64_t (*now)(void *);
 };

@@ -21,7 +21,7 @@ if '--native' in sys.argv:
     spec = importlib.util.spec_from_file_location('setup_image', root/'scripts/native_layout_image.py')
     image = importlib.util.module_from_spec(spec); spec.loader.exec_module(image)
     paths = ['/Documents/Pictures/Wallpapers/ciuki.bmp', '/Documents/Developer/API/ciuki-abi.h.txt',
-             '/system/VMM.ELF', '/System/HWPROF.CFG', '/System/DOSBOOT.CFG', '/System/DOS/KERNEL.SYS',
+             '/system/VMM.ELF', '/System/NETWORK.INI', '/System/HWPROF.CFG', '/System/DOSBOOT.CFG', '/System/DOS/KERNEL.SYS',
              '/System/DOS/COMMAND.COM', '/system/SFC.LST', '/system/SETUP.LST', '/System/BUILD.TXT',
              '/System/Win32/kernel32.dll', '/System/Win16/KRNL386.EXE', '/System/Services/accounts',
              '/system/licenses/GPL-2.0.txt', '/system/fonts/ui.ttf', '/system/icons/computer.png',
@@ -72,7 +72,8 @@ if '--native' in sys.argv:
                       path='SOURCES/CIUKIOS.ZIP',physical_path='/CiukiOS/System/Sources/CIUKIOS.ZIP',
                       size=len(archive),sha256=hashlib.sha256(archive).hexdigest(),attributes=32)])
     (out/'D/CDMANIFE.JSN').write_text(json.dumps(manifest,sort_keys=True))
-    (out/'logical.txt').write_text(''.join(p+'\n' for p in paths))
+    # Generated network settings intentionally differ from their source payload.
+    (out/'logical.txt').write_text(''.join(p+'\n' for p in paths if p.lower()!='/system/network.ini'))
     print('PASS native Setup fixture: image planner, pinned anchors, native command and bundled entry views')
     sys.exit(0)
 (out / 'C/system').mkdir(parents=True, exist_ok=True)
@@ -93,6 +94,7 @@ records[0]['component'] = 'lwip'
 records[1]['component'] = 'jitterentropy'
 records[2]['component'] = 'radeon-firmware'
 annotate(records)
+put('system/NETWORK.INI', b'enabled=0\n')
 put('system/RELEASE.JSON', b'{"disk_image_sha256":"' + b'1' * 64 + b'"}\n')
 put('system/BOOT.CFG', b'version=1 serial=1 setup=1\n')
 # These must never be copied, even if a future manifest includes them.
