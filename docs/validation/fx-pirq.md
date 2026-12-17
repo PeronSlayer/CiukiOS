@@ -324,8 +324,13 @@ Not ported from Linux (round 2, F9), and why it is acceptable:
 Not steered: functions that appear after boot (a CardBus card takes its bridge's line, which is
 right; a hot-docked bridge's devices keep the firmware's lines).
 
-Not changed: `drivers/audio_pci.c` and `drivers/ac97.c` keep their own read-only route proofs
-(fx-audioroute); they read the router live, so they see a link this boot programmed.
+`drivers/audio_pci.c` and `drivers/ac97.c` kept their own read-only route proofs (fx-audioroute).
+Since fx-vmpolish (2026-12-17) `audio_pci_routed` first asks this layer, through
+`pci_irq_confirmed()`: true only when the function is routed, the table has an entry for it (after
+the bridge swizzle) and the router in use, read live, gives the function's own line for that link
+(or the link is hard-wired, F0h-FFh, to that line). A guess, a line only the firmware names and a
+conflict are never confirmed. The older identity proofs remain for what this layer does not know;
+see `docs/design/fx-audioroute.md`, "Shared rule".
 
 ## Records
 

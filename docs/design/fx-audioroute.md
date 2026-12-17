@@ -206,3 +206,52 @@ IRQ membership is installed after controller preparation and before the first
 silent-DMA START, because upstream START enables completion interrupts. The
 handler accepts its own source while `proving` and through bounded shutdown;
 there is no interval with an enabled DMA source but no native participant.
+
+## Shared rule: the interrupt routing layer's confirmation (fx-vmpolish, 2026-12-17)
+
+Defect: on VMware Workstation the ES1371 was refused with `routing_unqualified`
+although the boot record said `[pirq] fn=00:11.0 ... link=62 firmware_line=10
+readback=10 route=kept irq=10 reason=ok claim=held`. `audio_pci_routed` looked
+for a function whose identity equals the `$PIR` table's "compatible router".
+VMware's table names 8086:122e (PIIX); the router at 00:07.0 is 8086:7110
+(PIIX4). The PCI IRQ layer had already accepted that machine, so the two
+proofs disagreed.
+
+Sources:
+
+- Linux v6.12 [`arch/x86/pci/irq.c`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/pci/irq.c),
+  `pirq_try_router` / `pirq_find_router`: the router is the device at the
+  table's router address. The table's compatible identity is tried first, then
+  the device's own identity. The compatible identity is thus a hint on how
+  to program the router, not the identity of a chip that must be present.
+  `pcibios_lookup_irq` then reads the link back with the router's `get`.
+- Linux v6.12 [`sound/pci/ens1370.c`](https://github.com/torvalds/linux/blob/v6.12/sound/pci/ens1370.c),
+  `snd_ensoniq_create`: the driver enables the PCI device and calls
+  `devm_request_irq(&pci->dev, pci->irq, ..., IRQF_SHARED, ...)`. It has no
+  router check of its own; the line is the PCI layer's answer.
+
+Decision: `audio_pci_routed` keeps its own conditions (a valid pin, a usable
+line, an ELCR that reads back as level for that line) and then accepts the line
+when `pci_irq_confirmed()` does (`docs/validation/fx-pirq.md`). Every backend
+using the common check has the same rule: ES137x and the other transports of
+`audio/backend.c`, YMF7xx, Crystal, the ESS/Solo-1 family (`audiomore`) and
+AC'97 (`ac97.c` and `audioroute`).
+`ac97.c` keeps Intel's fixed chipset routes first, and now also asks the
+common check when they do not apply: VirtualBox puts an 82801AA (8086:2415) at
+00:05.0 behind a PIIX3 (8086:7000), where no ICH LPC bridge exists and the
+audioroute probe failed.
+
+Not relaxed: the exact-identity fallback in `audio_pir_route`. It serves a QEMU
+machine without a table and south bridges outside Linux's router list, where
+nothing else confirms the line. Relaxing it there would accept an unknown
+router. Still refused: a router that reads another line or an unrouted link, a
+function without a table entry, a line held only by a guess or by the firmware,
+a conflict, an edge-triggered or floating ELCR. A device that does not answer
+fails later in the backend's own bounded codec/DMA proof, unchanged. No check
+shows that a device really raises its shared line before the stream
+starts; the DMA proof and the polling service cover a silent line, unchanged.
+
+Host tests: `tests/host/pci_irq_test.c` `test_audio_route` (the VMware and
+VirtualBox records on the production routing layer and production
+`audio_pci.c`, plus the other router models) and
+`tests/host/audio/second_set_test.inc`.

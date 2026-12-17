@@ -1193,3 +1193,19 @@ bool pci_irq_routed(const struct pci_func *p)
     if (bridge) return bridge != p && bridge->irq_line == p->irq_line && pci_irq_routed(bridge);
     return true;
 }
+/* fx-vmpolish: the router itself confirms the function's line. The same
+ * table entry, bridge swizzle and router handler as pirq_lookup, read live,
+ * so a route the firmware or steering changed afterwards is not confirmed.
+ * True for what the boot record calls route=kept, programmed or hardcoded
+ * with irq == the function's line; never for a guess, for a line only the
+ * firmware names (no table, no entry, no known router) or for a conflict. */
+bool pci_irq_confirmed(const struct pci_func *p)
+{
+    if (!pirq_table || !pci_irq_routed(p)) return false;
+    unsigned pin = p->irq_pin;
+    const uint8_t *info = pirq_get_info(p, &pin);
+    unsigned link = info ? info[2 + (pin - 1) * 3] : 0;
+    if (!link) return false;
+    if ((link & 0xf0) == 0xf0) return (link & 0xf) == p->irq_line;
+    return pirq_router.get && (unsigned)pirq_router.get(link) == p->irq_line;
+}

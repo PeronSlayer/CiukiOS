@@ -590,6 +590,13 @@ static void strip_mnemonic(const char *s, char *plain, size_t size, int *mark)
 int du_label_width(const char *s)
 { char plain[256]; int mark; strip_mnemonic(s, plain, sizeof(plain), &mark); return du_text_width(plain); }
 
+void du_button_text_at(struct du_rect b, const char *text, int icon, int *x, int *y)
+{
+    int iw = icon ? icon + 4 : 0;
+    *x = b.x + (b.w - du_label_width(text) - iw) / 2 + iw;
+    *y = b.y + (b.h - DU_GLYPH_H) / 2;
+}
+
 void du_label(struct du_canvas *c, int x, int y, const char *s, uint32_t colour, int underline)
 {
     char plain[256]; int mark;

@@ -258,6 +258,7 @@ static void route_identity(uint8_t *table, unsigned size)
     table[14]=second_pci[0].device; table[15]=second_pci[0].device>>8;
     table[31]=0; unsigned sum=0; for(unsigned i=0;i<size;i++)sum+=table[i]; table[31]=(uint8_t)-sum;
 }
+static uint32_t route_elcr_read(void *cookie,uint16_t port,unsigned width); /* audioroute_test.inc */
 static void test_audio_routes(void)
 {
     second_setup(AUDIO_ES1370,0);
@@ -286,8 +287,26 @@ static void test_audio_routes(void)
     second.cfg[0x60/4]=11; uint32_t boot_flags=g_boot.flags; g_boot.flags|=CBI_F_SMBIOS_QEMU;
     CHECK(audio_pci_routed(&audio_dma.io,&card)); second.cfg[0x60/4]=0x8b;
     CHECK(!audio_pci_routed(&audio_dma.io,&card));
-    g_boot.flags=boot_flags; second_pci_count=0; dma_selected=false;
-    puts("audio firmware routes: bounded PIR size/checksum, VIA nibble, SiS disable bit, nForce pin bitmap, PIIX swizzle/disabled route PASS");
+    g_boot.flags=boot_flags;
+    /* fx-vmpolish: the routing layer's proof is enough, with no $PIR entry
+     * this file can decode; the pin, line and ELCR limits still come first.
+     * The machines themselves (VMware, VirtualBox) are in pci_irq_test.c. */
+    struct ac97_io elcr_io=audio_dma.io; elcr_io.read=route_elcr_read;
+    struct pci_func es1371={.vendor=0x1274,.device=0x1371,.dev=0x11,.class_code=4,.subclass=1,.irq_pin=1,.irq_line=10};
+    qualification_elcr[1]=0x0e; CHECK(!audio_pci_routed(&elcr_io,&es1371));
+    routing_confirms=true; CHECK(audio_pci_routed(&elcr_io,&es1371));
+    /* An 82801AA as a slot device behind a PIIX3: no fixed chipset route. */
+    struct pci_func slot_ich={.vendor=0x8086,.device=0x2415,.dev=5,.class_code=4,.subclass=1,.irq_pin=1,.irq_line=11,
+        .command=5,.bar={0x1001,0x1101}};
+    second_pci_count=1; second_pci[0]=(struct pci_func){.vendor=0x8086,.device=0x7000,.dev=1,.class_code=6,.subclass=1};
+    CHECK(!routed_io(&elcr_io,&slot_ich,false) && audio_pci_routed(&elcr_io,&slot_ich));
+    qualification_elcr[1]=0x0a; CHECK(!audio_pci_routed(&elcr_io,&es1371));
+    qualification_elcr[1]=0xff; CHECK(!audio_pci_routed(&elcr_io,&es1371));
+    qualification_elcr[1]=0x0e; es1371.irq_pin=0; CHECK(!audio_pci_routed(&elcr_io,&es1371));
+    es1371.irq_pin=1; es1371.irq_line=8; CHECK(!audio_pci_routed(&elcr_io,&es1371));
+    routing_confirms=false; qualification_elcr[1]=0;
+    second_pci_count=0; dma_selected=false;
+    puts("audio firmware routes: routing-layer proof with ELCR/pin/line limits, bounded PIR size/checksum, VIA nibble, SiS disable bit, nForce pin bitmap, PIIX swizzle/disabled route PASS");
 }
 static void test_ich_variants(void)
 {

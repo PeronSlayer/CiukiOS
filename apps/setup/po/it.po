@@ -1618,7 +1618,7 @@ msgstr "Avanzamento complessivo"
 #: apps/setup/pages.c
 #, c-format
 msgid "CD %u.%u MB/s · elapsed %u:%02u"
-msgstr "CD %u.%u MB/s · trascorso %u:%02u"
+msgstr "CD %u,%u MB/s · trascorso %u:%02u"
 
 #: apps/setup/pages.c
 msgid "Did you know?"

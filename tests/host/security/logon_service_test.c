@@ -861,6 +861,10 @@ static void scenario_ready(void)
     CHECK(p.disposition == LGN_AUTHENTICATED && !p.status);
     active();
     CHECK(logon.session.id == session + 1 && logon.session.blank && desktop_credential()->uid == 1000);
+    /* fx-vmpolish: the name typed as "ciukiuser" finds the account; the session,
+     * the Start menu's notice and the lock screen carry the stored spelling. */
+    CHECK(!strcmp(logon.session.name, "CiukiUser") && !strcmp(state().owner_name, "CiukiUser"));
+    CHECK(!strcmp(desk_event(LGN_NOTICE_QUERY).name, "CiukiUser"));
     /* The desktop crashes: trusted gate, session collected, notice. */
     desktop_exit();
     /* fx-logon-latency: LOGON_UI asks right after the kernel concealed the
@@ -873,7 +877,7 @@ static void scenario_ready(void)
     welcome();
     st = state(); CHECK(st.message == LGN_MSG_SESSION_ENDED);
     st = ui_state(LGN_CMD_ACKNOWLEDGE, 0, 0, NULL); CHECK(st.message == LGN_MSG_NONE);
-    puts("H10 Welcome: list hides disabled Guest/500, typed Guest/500/unknown names and uid 501 refused, wrong password bounded retry, typed name case-insensitive logon, desktop crash ends the session with a notice PASS");
+    puts("H10 Welcome: list hides disabled Guest/500, typed Guest/500/unknown names and uid 501 refused, wrong password bounded retry, typed name case-insensitive logon with the stored spelling shown, desktop crash ends the session with a notice PASS");
 
     /* Logon-screen power: fixed request, orderly path. A refusal returns to
      * Welcome with a notice; EBUSY (a storage flush in progress, nothing

@@ -3,6 +3,9 @@
  * the companion target compilation and native fixtures. */
 #include "../../../apps/desktop/firstboot.h"
 #include "../../../apps/desktop/catalog.h"
+#include "../../../apps/desktop/theme.h"
+#include "../../../apps/desktop/l10n.h"
+#include "../../../apps/logon/look.h"
 #include "../../../sdk/sysroot-overlay/include/ciuki/devices.h"
 #include "../../../sdk/sysroot-overlay/include/ciuki/registry.h"
 #include "../../../sdk/sysroot-overlay/include/ciuki/intl.h"
@@ -174,6 +177,38 @@ static void frames(const char *directory,const uint32_t *portrait)
     }
     free(pixels);
 }
+/* The glyphs are antialiased: ink is a pixel clearly darker than the button's
+ * own face in the same row. */
+static int ink(uint32_t p,uint32_t face)
+{ return (int)(face>>8&255)-(int)(p>>8&255)>40; }
+/* fx-vmpolish: each button's label is centred in its box (both languages, the
+ * capitals vertically), and the sidebar holds the approved portrait: the
+ * session screens' conversion of the asset, pixel for pixel. */
+static void polish_frame(const uint32_t *pixels,int w,int h,const uint32_t *portrait)
+{
+    static const struct { int x,w; const char *label; } buttons[3]={{184,148,N_("Display settings")},{344,134,N_("Change clock")},{492,116,N_("Finish")}};
+    int ox=(w-640)/2,oy=(h-480)/2;
+    for(unsigned b=0;b<3;b++){
+        const char *label=_(buttons[b].label);
+        int left=buttons[b].w,right=-1,top=30,bottom=-1;
+        for(int y=6;y<24;y++)for(int x=6;x<buttons[b].w-6;x++)
+            if(ink(pixels[(oy+396+y)*w+ox+buttons[b].x+x],pixels[(oy+396+y)*w+ox+buttons[b].x+6])){
+                if(x<left)left=x;
+                if(x>right)right=x;
+                if(y<top)top=y;
+                if(y>bottom)bottom=y;
+            }
+        assert(right>left&&right-left<=du_label_width(label));
+        int side=left-(buttons[b].w-1-right),cap=(30-DU_GLYPH_H)/2;
+        if(abs(side)>3||top<cap-1||top>cap+1)fprintf(stderr,"button '%s': left=%d right=%d top=%d, capitals expected at %d\n",label,left,buttons[b].w-1-right,top,cap);
+        assert(abs(side)<=3&&top>=cap-1&&top<=cap+1);
+        if(b==2)assert(abs(top-(29-bottom))<=1); /* no descender in Finish and Fine */
+    }
+    static uint32_t scaled[132*132];
+    look_scale_portrait(portrait,scaled,132);
+    for(int y=0;y<132;y++)assert(!memcmp(pixels+(size_t)(oy+32+y)*w+ox+16,scaled+y*132,132*4));
+    assert(scaled[0]==0x375564&&scaled[66*132+66]!=scaled[0]);
+}
 static void setupui_frames(const char *directory,const uint32_t *portrait)
 {
     static const unsigned modes[][2]={{640,480},{800,600},{1024,768}};
@@ -201,6 +236,7 @@ static void setupui_frames(const char *directory,const uint32_t *portrait)
                 assert(changed && strstr(fat.durable,"step=summary result=ok")&&!strstr(fat.durable,"firstboot=done"));
                 fb_tick(&f,120);assert(!f.done);fb_finish(&f);fb_tick(&f,140);assert(f.done);
             }else fb_draw(&f,&c,portrait);
+            polish_frame(pixels,(int)w,(int)h,portrait);
             for(unsigned s=0;s<FB_STEPS;s++){
                 char text[192];fb_row_text(&f,s,text,sizeof(text));
                 assert(strstr(text,labels[it][s])&&!strstr(text,"skipped")&&!strstr(text,"checking..."));
@@ -215,7 +251,7 @@ static void setupui_frames(const char *directory,const uint32_t *portrait)
         free(pixels);
     }
     assert(ciuki_intl_set_language("en")>=0);
-    puts("PASS fx-setupui firstboot: 42 English/Italian mode/step fixtures, localized labels/results fit, summary completion repaints before Finish");
+    puts("PASS fx-setupui firstboot: 42 English/Italian mode/step fixtures, localized labels/results fit, summary completion repaints before Finish; fx-vmpolish: centred button labels and the approved portrait in each");
 }
 int main(int argc,char **argv)
 {

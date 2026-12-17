@@ -93,6 +93,7 @@ static const char D_H[] = N_("Where do you want to install CiukiOS?");
 static const char D_WHOLE[] = N_("\001" "Use the entire disk" "\001" " (recommended): MBR, one FAT32 system volume");
 static const char D_FREE[] = N_("\001" "Use the free space" "\001" " after the existing partitions (needs 2 GB free) " "\xe2\x80\x94" " Not available in this Beta");
 static const char D_ADV[] = N_("\001" "Advanced" "\001" ": choose or create a partition, keep NTFS read-only volumes " "\xe2\x80\x94" " Not available in this Beta");
+static const char D_ERASE[] = N_("Everything on this disk will be erased, including every partition and volume listed below.");
 static const char D_INCOMPLETE[] = N_("A previous installation did not complete.");
 static const char C_H[] = N_("Choose the components");
 static const char C_P[] = N_("The system itself is always installed. Everything here can be added or removed later from Control Panel \xe2\x80\xba Programs.");
@@ -311,20 +312,29 @@ static void build_hardware(struct st_app *a)
     du_focus(a->ui, ST_ID_VIEW);
 }
 
+/* The red paragraph above the list: what Next does to the selected disk, or
+ * why Setup refuses it (then nothing is erased and Next is disabled). */
+static const char *disk_notice(const struct st_disk *d)
+{ return !d ? "" : d->installable || !d->refusal[0] ? _(D_ERASE) : d->refusal; }
 static void build_disk(struct st_app *a)
 {
     const struct st_disk *d=st_selected_disk(a);
     int y=CY;
-    a->r[0]=(struct du_rect){CX,y,CW,H1};y+=H1+10;
+    a->r[0]=(struct du_rect){CX,y,CW,H1};y+=H1+6;
     add(a,DU_BUTTON,ST_ID_DISK_PREV,(struct du_rect){CX,y,110,24},_("< Previous disk"));
-    add(a,DU_BUTTON,ST_ID_DISK_NEXT,(struct du_rect){CX+116,y,110,24},_("Next disk >")); y+=30;
+    add(a,DU_BUTTON,ST_ID_DISK_NEXT,(struct du_rect){CX+116,y,110,24},_("Next disk >")); y+=28;
+    /* fx-vmpolish: the notice is its own wrapped paragraph, above the
+     * list it speaks of. Inside the scrolling view a disk name of two lines
+     * pushed it half out of sight (rc17-vbox/s05.png). */
+    a->r[8]=(struct du_rect){CX,y,CW,d?para(F_BOLD,CW,LS,disk_notice(d)):0};
+    if(d)y+=a->r[8].h+4;
     const char *labels[3]={_(D_WHOLE),_(D_FREE),_(D_ADV)};
     int heights[3],group=20;
-    for(int i=0;i<3;i++){heights[i]=para(F_UI,CW-40,LS,labels[i]);group+=heights[i]+4;}
-    int group_y=BTN_Y-10-group;
+    for(int i=0;i<3;i++){heights[i]=para(F_UI,CW-40,COMP_LINE,labels[i]);group+=heights[i]+3;}
+    int group_y=BTN_Y-6-group;
     a->r[2]=(struct du_rect){CX,group_y,CW,group};
-    a->r[3]=(struct du_rect){CX,group_y-48,CW,40};
-    a->r[1]=(struct du_rect){CX,y,CW,a->r[3].y-8-y};
+    a->r[3]=(struct du_rect){CX,group_y-46,CW,40};
+    a->r[1]=(struct du_rect){CX,y,CW,a->r[3].y-6-y};
     st_view_reset(&a->view,ST_ID_VIEW,a->r[1]);
     if(d){
         char size[24];st_disk_size(size,sizeof(size),d->sectors*512);
@@ -337,9 +347,7 @@ static void build_disk(struct st_app *a)
             st_view_add(&a->view,st_pool(a,_("PCI %02X:%02X.%u (%04X:%04X), port %u, device %u"),
                 bdf>>8,(bdf>>3)&31,bdf&7,d->hardware&65535,d->hardware>>16,d->channel,d->unit),0,F_UI,DU_INK,0);
         } else st_view_add(&a->view,st_pool(a,_("Legacy IDE channel %u, device %u"),d->channel,d->unit),0,F_UI,DU_INK,0);
-        if(!d->installable)st_view_add(&a->view,d->refusal,0,F_BOLD,WARN_RED,0);
         if(d->install==ST_INSTALL_INCOMPLETE)st_view_add(&a->view,_(D_INCOMPLETE),0,F_BOLD,WARN_RED,0);
-        st_view_add(&a->view,_("Everything on this disk will be erased, including every partition and volume listed below."),0,F_BOLD,WARN_RED,0);
         if(!d->part_count)st_view_add(&a->view,_("The disk holds no partitions."),0,F_UI,DU_INK,0);
         for(unsigned i=0;i<d->part_count&&i<ST_PARTS;i++){
             const struct st_part *p=&d->parts[i];st_disk_size(size,sizeof(size),p->count*512);
@@ -362,7 +370,7 @@ static void build_disk(struct st_app *a)
     for(int i=0;i<3;i++){
         a->r[5+i]=(struct du_rect){CX+28,fy,CW-40,heights[i]};
         struct du_widget *w=add(a,DU_RADIO,ST_ID_WHOLE+i,(struct du_rect){CX+10,fy,16,LS},NULL);
-        if(w){w->total=1;w->value=i==0;w->disabled=i!=0;}fy+=heights[i]+4;
+        if(w){w->total=1;w->value=i==0;w->disabled=i!=0;}fy+=heights[i]+3;
     }
     a->r[4]=(struct du_rect){CX,group_y+group,0,0};
     wizard_buttons(a,_("Next >"),0,a->stop!=ST_STOP_NONE || !d || !d->installable);du_focus(a->ui,ST_ID_VIEW);
@@ -1045,7 +1053,8 @@ static void paint_disk(struct st_app *a, struct du_canvas *c)
     text_at(c,F_UI,x+7,y,14,bar,WHITE);c->clip=old;
     legend(c,a->r[2],_("Installation type"));
     const char *labels[3]={_(D_WHOLE),_(D_FREE),_(D_ADV)};
-    for(int i=0;i<3;i++)wrap(c,F_UI,a->r[5+i],LS,labels[i],i?GREY:DU_INK);
+    for(int i=0;i<3;i++)wrap(c,F_UI,a->r[5+i],COMP_LINE,labels[i],i?GREY:DU_INK);
+    if(a->r[8].h)wrap(c,F_BOLD,a->r[8],LS,disk_notice(st_selected_disk(a)),WARN_RED);
 }
 
 static void component_size(char *out, size_t cap, uint64_t bytes)

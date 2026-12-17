@@ -348,7 +348,7 @@ class SettingsTests(unittest.TestCase):
                             "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "sdk/libsetup/include"),
                             "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                             *(str(ROOT / u) for u in units), "-o", str(binary)], check=True, env=env)
-            result = subprocess.run([str(binary)], capture_output=True, text=True, env=env)
+            result = subprocess.run([str(binary), str(ROOT / "config/desktop-defaults.cfg")], capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS fx-l10n Setup configuration", result.stdout)
 

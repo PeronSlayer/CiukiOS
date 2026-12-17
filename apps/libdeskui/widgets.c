@@ -1462,7 +1462,9 @@ void du_draw_button(struct du_canvas *c, const struct du_widget *w, int focused)
     } else du_raised(c, face, down, w->hot && !w->disabled);
     int tw = du_label_width(w->text);
     int iw = w->icon ? w->icon_size + 4 : 0;
-    int x = b.x + (b.w - tw - iw) / 2 + down, y = b.y + (b.h - DU_GLYPH_H) / 2 + down;
+    int x, y;
+    du_button_text_at(b, w->text, w->icon ? w->icon_size : 0, &x, &y);
+    x += down - iw; y += down;
     if (tw + iw + 8 > b.w) DESK_TEXT_AUDIT("box:button", w->text, (size_t)-1, x, y, tw + iw + 8, b.h, b.x, b.y, b.w, b.h);
     /* f2-64: the ring goes under the label, so a focused default button
      * (inset by its default ring) keeps its mnemonic underline visible. */

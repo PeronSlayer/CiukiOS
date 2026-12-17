@@ -271,6 +271,11 @@ uint32_t pmm_alloc_dma_run(uint32_t pages,uint32_t alignment)
 }
 #include "../../../src/kernel/audio/stream.c"
 #include "../../../src/kernel/audio/mixer.c"
+/* The routing layer has its own machine models (tests/host/pci_irq_test.c,
+ * which also runs audio_pci.c on them). Here it knows no router, so the
+ * $PIR decoders of audio_pci.c are what is tested, unless a test sets it. */
+static bool routing_confirms;
+bool pci_irq_confirmed(const struct pci_func *p) { CHECK(p); return routing_confirms; }
 #include "../../../src/kernel/drivers/audio_pci.c"
 #include "../../../src/kernel/drivers/ac97_codec.c"
 #include "../../../src/kernel/drivers/ac97.c"
