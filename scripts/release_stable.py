@@ -935,7 +935,15 @@ class PayloadAudit:
                         and type(row.get("size")) is int and row["size"] > 0
                         and isinstance(row.get("provenance"), str) and bool(row["provenance"].strip()),
                         "invalid compressed-fixture allowlist row")
-                if "repository_path" in row:
+                if "image_path" in row:
+                    require(not any(k in row for k in ("repository_path", "archive_sha256", "member"))
+                            and isinstance(row["image_path"], str)
+                            and row["image_path"].startswith("/")
+                            and safe_name(row["image_path"][1:]) == row["image_path"][1:]
+                            and PurePosixPath(row["image_path"]).parent == PurePosixPath("/CiukiOS/System/Win32/Fixtures")
+                            and PurePosixPath(row["image_path"]).name != "fixtures.json",
+                            "invalid image compressed-fixture allowlist row")
+                elif "repository_path" in row:
                     require("archive_sha256" not in row and "member" not in row
                             and isinstance(row["repository_path"], str)
                             and safe_name(row["repository_path"], source_member=True) == row["repository_path"]
@@ -974,7 +982,7 @@ class PayloadAudit:
     def file(self, path: Path, name: str, scratch: Path, depth: int = 0,
              scan: bool = True, where: str = "", container_sha: str | None = None, *,
              repository_path: str | None = None, repository_tree: bool = False,
-             archive_sha: str | None = None) -> None:
+             archive_sha: str | None = None, image_fixture_sha: str | None = None) -> None:
         require(depth <= MAX_AUDIT_DEPTH, "payload nesting limit exceeded")
         name = safe_name(name, source_member=not scan and depth > 0)
         self.key_path(name)
@@ -1094,6 +1102,13 @@ class PayloadAudit:
                                         and r["member_sha256"] == sha and r["size"] == size
                                         for r in self.compressed_fixtures)
                                 and self.tracked_fixture(repository_path))
+            # Only fat() supplies a declaration from this same volume. Never
+            # pass this identity to archive, decoded or metadata children.
+            image_row = next((r for r in self.compressed_fixtures
+                              if scan and alone and not signed_container
+                              and r.get("image_path") == "/" + name
+                              and r["member_sha256"] == sha == image_fixture_sha
+                              and r["size"] == size), None)
             handled = False
             if compression or alone:
                 _, opener, suffix = compression if compression else (b"", None, ".lzma")
@@ -1122,6 +1137,10 @@ class PayloadAudit:
                                      or ("repository_path" in r and r["repository_path"] == repository_path
                                          and alone and isinstance(error, UnrecognizedLzmaError)
                                          and repository_probe))), None)
+                    # Generated PE fixtures can emit incidental bytes before
+                    # failing. Their separate image+manifest pin does not relax
+                    # Round 16's zero-output rule for repository exceptions.
+                    row = row or image_row
                     if row is None:
                         raise Refusal(f"unreadable compressed archive: {inner[:-1]}") from error
                     self.allowlist_hits.append(dict(row, path=where + name))
@@ -1348,19 +1367,40 @@ class PayloadAudit:
         volume = fat_volume(image)
         require(volume is not None, "payload is not a FAT image")
         listing = command("mdir", "-b", "-s", "-i", volume, "::/", root=self.root)
-        found = {}
+        entries = {}
         for line in listing.splitlines():
             require(line.startswith("::/"), "unrecognised mtools listing")
             name = safe_name(line[3:])
             if line.endswith("/"):
                 continue
             key = name.casefold()
-            require(key not in found, "duplicate FAT file")
+            require(key not in entries, "duplicate FAT file")
+            entries[key] = name
+        # Read declarations before auditing members, independent of directory
+        # order. Keep them local to this volume, including nested FAT volumes.
+        image_fixtures = {}
+        manifest = "CiukiOS/System/Win32/Fixtures/fixtures.json"
+        if (scan and manifest in entries.values()
+                and any("image_path" in r for r in self.compressed_fixtures)):
+            with tempfile.TemporaryDirectory(dir=scratch, prefix="fixtures-") as temporary:
+                path = Path(temporary) / "fixtures.json"
+                command("mcopy", "-i", volume, "::/" + manifest, str(path), root=self.root)
+                require(path.stat().st_size <= 1024 * 1024, "image fixture manifest size limit exceeded")
+                try:
+                    declarations = json.loads(path.read_bytes())
+                except (ValueError, UnicodeError) as error:
+                    raise Refusal("invalid image fixture manifest") from error
+                require(isinstance(declarations, dict) and declarations.get("schema") == 1
+                        and isinstance(declarations.get("files"), dict), "invalid image fixture manifest")
+                image_fixtures = declarations["files"]
+        found = {}
+        for key, name in entries.items():
             with tempfile.TemporaryDirectory(dir=scratch, prefix="fat-") as temporary:
                 path = Path(temporary) / "payload"
                 command("mcopy", "-i", volume, "::/" + name, str(path), root=self.root)
                 found[key] = {"path": "/" + name, "size": path.stat().st_size, "sha256": digest(path)}
-                self.file(path, name, scratch, depth, scan, where)
+                self.file(path, name, scratch, depth, scan, where,
+                          image_fixture_sha=image_fixtures.get(PurePosixPath(name).name))
         if expected is not None:
             wanted = records(expected)
             require(found.keys() == wanted.keys(), "FAT files differ from manifest (missing/unlisted files)")
@@ -1661,7 +1701,9 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     for row in disk["payloads"]:
         if row["path"].casefold().startswith("/system/licenses/"):
             require(row["sha256"] in notice_hashes, f"missing installed notice: {row['path']}")
-    games_notices = audit_games(info, scratch, free, notice_hashes) if "games" in edition_artifacts(info) else []
+    games_notices = (audit_games(info, scratch, free, notice_hashes,
+                                image_fixtures=[r for r in audit.compressed_fixtures if "image_path" in r])
+                     if "games" in edition_artifacts(info) else [])
     info["games_notices"] = games_notices
     # fx-relbeta: findings are collected, not raised one by one, so a single
     # dry run lists every private-data, source, notice and README problem.
@@ -1678,11 +1720,12 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
                 + (check_tester_readme(readme.decode("utf-8", "replace"), info) if readme is not None
                    else [f"missing tester README {TESTER_README} at the source commit"]))
     info["findings"] = list(dict.fromkeys(findings))   # one line per distinct finding
-    info["public_test_key_hits"] = audit.allowlist_hits
+    info["public_test_key_hits"] = audit.allowlist_hits + (games_audit.allowlist_hits if games_audit is not None else [])
     return tree, sources, notices
 
 
-def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str]) -> list[Path]:
+def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str], *,
+                image_fixtures: list[dict] | None = None) -> list[Path]:
     """Audit variant bytes against the catalogue at the approved source commit."""
     root, commit = info["root"], info["commit"]
     catalogue = git_json(root, commit, build_games_edition.CATALOG)
@@ -1700,7 +1743,8 @@ def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str
     free |= {r["sha256"] for rows in title_notices.values() for r in rows}
     audit = PayloadAudit(root, info.get("private_roots", info["policy"].get("private_roots", [])), free,
                          info.get("allowed_text", frozenset()),
-                         public_test_keys={"schema_version": 1, "keys": []})
+                         public_test_keys={"schema_version": 1, "keys": [],
+                                           "compressed_fixtures": image_fixtures or []})
     info["games_audit"] = audit
     audit.fat(info["games_image"], scratch, disk["payloads"])
     metadata = disk.get("games_edition", {})
