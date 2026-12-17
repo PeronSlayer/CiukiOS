@@ -1,0 +1,552 @@
+/* fx-hlreturn: the display state changes of an accelerated program, on the
+ * production USER, GDI and DirectDraw: one case per observation of the T23
+ * trial hl184.log (docs/directives/fx-hlreturn.md), no program name in any
+ * rule. The screen model is one picture for the whole session, as the
+ * kernel keeps it: a FRAME or a resident SHOW writes it, a renderer frame
+ * writes it, a new grant clears it to black.
+ *
+ * What a display family changes for USER is what it offers the presenter
+ * (src/kernel/core/display_present.c resident_call -> fbdev_resident_info),
+ * so each case runs on every offer:
+ *   heap     resident primary and offscreen rows (Savage, Radeon, Rage 128,
+ *            Matrox, Intel UMA, nouveau/nv2d, Voodoo 3)
+ *   primary  resident primary, no offscreen rows left (Savage 1024x768x16)
+ *   late     EOPNOTSUPP, then EBUSY, then the heap: the accelerator is still
+ *            being initialised after the mode change (Savage, hl184.log
+ *            3208/3659/3691)
+ *   ram      no resident storage: composed FRAMEs (SiS, Voodoo 1/2 beside a
+ *            VESA card, the plain frame buffer)
+ * at 16 bpp and, where the case is not about the depth, at 32 bpp.
+ * SPDX-License-Identifier: LGPL-2.1-or-later */
+static const char *hr_offer;
+static DWORD hr_bpp;
+static DWORD hr_screen[1024*768];
+static DWORD hr_w,hr_h;
+static unsigned hr_grants,hr_renderer_frames,hr_stale;
+static void (*hr_observe)(void);
+static DWORD hr_resident_seen;
+/* The resident model keeps its own storage: take what it shows. */
+static void hr_take(void) {
+  if (resident_model_enabled && resident_model_shown) {
+    for (DWORD y=0;y<hr_h;y++) for (DWORD x=0;x<hr_w;x++) hr_screen[y*hr_w+x]=resident_model_pixel(x,y);
+    hr_resident_seen=1;
+  }
+  if (hr_observe) hr_observe();
+}
+static void hr_frame(void) {
+  for (DWORD y=0;y<hr_h;y++) for (DWORD x=0;x<hr_w;x++) hr_screen[y*hr_w+x]=gm_scan((LONG)x,(LONG)y);
+  if (hr_observe) hr_observe();
+}
+/* A FRAME of the fixture writes gm_scanout: keep it the screen's copy. */
+static void hr_sync_scanout(void) {
+  for (DWORD y=0;y<hr_h;y++) for (DWORD x=0;x<hr_w;x++) {
+    uint8_t *p=gm_scanout+y*gm_scanout_pitch+x*(gm_scanout_bpp/8);
+    if (gm_scanout_bpp==16) w32_put16(p,(uint16_t)hr_screen[y*hr_w+x]);
+    else w32_put32(p,hr_screen[y*hr_w+x]);
+  }
+}
+static void hr_offer_reset(void) {
+  resident_model_forget();
+  resident_model_refuse_offscreen=!strcmp(hr_offer,"primary");
+  resident_model_refuse_primary=0;
+  resident_model_gpu=!strcmp(hr_offer,"ram") || !strcmp(hr_offer,"late");
+}
+/* Every answered grant is a mode: the kernel clears the screen, retires the
+ * resident handles and the renderer's takeover with the old tuple. */
+static void hr_lease_reply(const struct ciuki_message *m,BOOL after) {
+  if (after || m->data[1]!=DESK_V3_LEASE) return;
+  DWORD flags=desk_get32(m->data+16)&DESK_V3_LEASE_ACTION;
+  if (!flags || flags==DESK_V3_LEASE_BORROW || flags==DESK_V3_LEASE_RESTORE) return;
+  hr_w=desk_get32(m->data+20);hr_h=desk_get32(m->data+24);hr_bpp=desk_get32(m->data+28);
+  CHECK(hr_w<=1024 && hr_h<=768 && (hr_bpp==16 || hr_bpp==32));
+  hr_grants++;
+  gm_scanout_w=hr_w;gm_scanout_h=hr_h;gm_scanout_bpp=hr_bpp;gm_scanout_pitch=hr_w*(hr_bpp/8);
+  memset(hr_screen,0,sizeof(hr_screen));
+  hr_sync_scanout();
+  resident_model_bpp=hr_bpp;
+  hr_offer_reset();
+}
+static DWORD hr_at(LONG x,LONG y) { return hr_screen[(DWORD)y*hr_w+(DWORD)x]; }
+static BOOL hr_is(RECT r,DWORD rgb) {
+  DWORD want=hl_pack(hr_bpp,rgb);
+  for (LONG y=r.top;y<r.bottom;y+=3) for (LONG x=r.left;x<r.right;x+=3) if (hr_at(x,y)!=want) {
+    printf("hlreturn: screen %ux%ux%u %d,%d is %08x, want %08x\n",(unsigned)hr_w,(unsigned)hr_h,
+        (unsigned)hr_bpp,(int)x,(int)y,(unsigned)hr_at(x,y),(unsigned)want);
+    return 0;
+  }
+  return 1;
+}
+/* opengl32 asks USER for its target before every bind and swap (context.c
+ * gl_target, present.c gl_mesa_lease): USER hands the card over there. */
+static void hr_target(HWND h) {
+  DWORD values[4];
+  HDC dc=GetDC(h);
+  CHECK(dc && w32_user_gl_target(U32_PTR(dc),values)==1 && values[2]==U32_PTR(h) && values[3]);
+  CHECK(ReleaseDC(h,dc));
+}
+/* A renderer's swap: the card shows its frame, then USER is told (opengl32
+ * present.c, ddraw native.c); a 3D client retires the resident storage.
+ * CIUKI_HLRETURN_UNREPORTED models an ICD that does not tell USER, as
+ * opengl32's Mesa path did: USER then believes that its own picture is still
+ * on the screen and repairs it over the game (trial hl184.log 4656, 9336).
+ * tests/host/mesa_presented.h proves the report for every Mesa family. */
+static void hr_renderer(HWND h,DWORD rgb) {
+  struct dd_lease l;
+  hr_target(h);
+  w32_user_display_poll(U32_PTR(h),&l);
+  CHECK(l.active && l.token==lease_token && l.generation==lease_generation);
+  resident_model_forget();resident_model_gpu=1;
+  for (DWORD i=0;i<hr_w*hr_h;i++) hr_screen[i]=hl_pack(hr_bpp,rgb);
+  hr_sync_scanout();
+  if (!getenv("CIUKI_HLRETURN_UNREPORTED")) w32_user_display_presented(l.token,l.generation);
+  hr_renderer_frames++;
+  if (hr_observe) hr_observe();
+}
+static void hr_pump(unsigned turns) {
+  for (unsigned i=0;i<turns;i++) {
+    discard();u32_flush_now();ui_kernel_pause(20);
+    if (!strcmp(hr_offer,"late") && resident_model_gpu && i==2) {resident_model_gpu=0;resident_model_refuse_primary=1;}
+    else if (!strcmp(hr_offer,"late") && resident_model_refuse_primary && i==4) resident_model_refuse_primary=0;
+  }
+}
+static void hr_work(DWORD ms) { /* the thread works; the presenter keeps its own turns */
+  for (DWORD t=0;t<ms;t+=20) {ui_kernel_pause(20);u32_flush_now();}
+}
+static void hr_mode(DWORD w,DWORD h) {
+  uint8_t dm[156];
+  q3_devmode(dm,148,0x40000|0x80000|0x100000,w,h,hr_bpp);
+  CHECK(!ChangeDisplaySettingsA(dm,4));
+  CHECK(hr_w==w && hr_h==h);
+}
+/* The program's windows: MENU (640x480) owns the engine window GAME, which
+ * is created before any ChangeDisplaySettings carrier exists, so its slot
+ * comes first (hl184.log 1815: created hidden in the menu). */
+static HWND hr_menu,hr_game;
+#define HR_MENU_OLD 0x203040u
+#define HR_MENU_NEW 0x506070u
+#define HR_PICTURE  0x804020u
+#define HR_SCENE    0x10a030u
+static void hr_start(const char *offer,DWORD bpp) {
+  extern int modeseam_inventory;
+  modeseam_inventory=1;
+  hr_offer=offer;hr_bpp=bpp;hr_w=640;hr_h=480;
+  hr_grants=hr_renderer_frames=hr_stale=0;hr_observe=0;hr_resident_seen=0;
+  resident_model_enabled=1;resident_model_reset();resident_model_bpp=bpp;
+  resident_model_observe=hr_take;gm_frame_hook=hr_frame;desk_reply_hook=hr_lease_reply;
+  hr_menu=gm_window(WS_VISIBLE|WS_POPUP,0,0,640,480,0,HR_MENU_OLD);
+  hr_game=gm_window(WS_POPUP,0,0,1024,768,hr_menu,HR_PICTURE);
+  u32_window(hr_game)->redraw=1;
+  struct dd_lease l;
+  CHECK(!w32_user_display_lease(U32_PTR(hr_menu),640,480,bpp,&l) && l.active);
+  hr_pump(12);
+  CHECK(hr_is((RECT){0,0,640,480},HR_MENU_OLD));
+  w32_user_display_release(U32_PTR(hr_menu));
+}
+static void hr_stop(void) {
+  desk_reply_hook=0;resident_model_observe=0;gm_frame_hook=0;hr_observe=0;
+  CHECK(!ChangeDisplaySettingsA(0,0));
+  CHECK(DestroyWindow(hr_game) && DestroyWindow(hr_menu));
+  discard();resident_model_reset();resident_model_enabled=0;
+}
+/* Load: the engine window covers the new mode, its picture is drawn with
+ * GDI, then the window becomes an OpenGL target. Windows 98: the screen is
+ * one surface; SetPixelFormat and wglMakeCurrent draw nothing, so the
+ * picture stays until the first SwapBuffers, and the window covers the
+ * smaller menu under it (Wine 10.0 server/window.c get_visible_region). */
+static void hr_load_observe(void) {
+  if (hr_at(5,5)==hl_pack(hr_bpp,HR_MENU_OLD) || hr_at(500,300)==hl_pack(hr_bpp,HR_MENU_OLD)) hr_stale++;
+  if (hr_at(5,5)!=hl_pack(hr_bpp,HR_PICTURE) || hr_at(900,700)!=hl_pack(hr_bpp,HR_PICTURE)) hr_stale++;
+}
+/* SetPixelFormat reaches USER at the next GetDC (paint.c, gdi32's
+ * w32_gdi_gl_window_format). */
+static void hr_pixel_format(void) {
+  u32_window(hr_game)->pixel_format=1;u32_display_cache();
+}
+static void hr_borrow(void) {
+  struct dd_lease l;
+  hr_pixel_format();
+  hr_target(hr_game);
+  CHECK(!w32_user_display_lease(U32_PTR(hr_game),1024,768,hr_bpp,&l) && l.active &&
+        l.token==lease_token && l.width==1024 && l.height==768);
+}
+static void hr_loading(void) {
+  hr_mode(1024,768);
+  ShowWindow(hr_game,5);
+  hr_pump(3); /* the late offer is still refused: the picture is a RAM FRAME */
+  CHECK(hr_is((RECT){0,0,1024,768},HR_PICTURE));
+}
+static void hr_case_load(void) {
+  hr_loading();
+  hr_observe=hr_load_observe;
+  hr_pixel_format();
+  for (unsigned i=0;i<6;i++) {
+    /* The menu's animation thread keeps drawing into its own window. */
+    HDC dc=GetDC(hr_menu);CHECK(dc);gm_fill(dc,(RECT){40,40,200,90},0x700000u+i);CHECK(ReleaseDC(hr_menu,dc));
+    hr_pump(8);
+    /* Hidden and shown again under the engine window: nothing to repair. */
+    if (i==3 || i==4) {ShowWindow(hr_menu,i==3 ? 0 : 5);hr_pump(8);}
+  }
+  hr_borrow();
+  hr_pump(8);
+  hr_observe=0;
+  printf("TRACE fx-hlreturn load offer=%s bpp=%u wrong_pictures=%u\n",hr_offer,(unsigned)hr_bpp,hr_stale);
+  CHECK(!hr_stale && hr_is((RECT){0,0,1024,768},HR_PICTURE));
+  hr_renderer(hr_game,HR_SCENE);
+  hr_pump(4);
+  CHECK(hr_is((RECT){0,0,1024,768},HR_SCENE));
+}
+/* A GDI window of the program over the OpenGL window before its first frame
+ * (an error box, a console): composed over the engine window's area, never
+ * with the menu under that window. */
+static void hr_case_box(void) {
+  hr_loading();
+  hr_pixel_format();
+  HWND box=gm_window(WS_VISIBLE|WS_POPUP,300,200,200,120,hr_game,0x00aa00);
+  hr_pump(12);
+  CHECK(hr_is((RECT){300,200,500,320},0x00aa00));
+  /* Another one is dismissed: the engine window's neutral picture there. */
+  HWND second=gm_window(WS_VISIBLE|WS_POPUP,700,500,120,80,hr_game,0xaa0000);
+  hr_pump(12);
+  CHECK(hr_is((RECT){700,500,820,580},0xaa0000));
+  CHECK(DestroyWindow(second));hr_pump(8);
+  CHECK(hr_is((RECT){700,500,820,580},0));
+  for (LONG y=0;y<480;y+=7) for (LONG x=0;x<640;x+=7) CHECK(hr_at(x,y)!=hl_pack(hr_bpp,HR_MENU_OLD));
+  hr_borrow();
+  hr_renderer(hr_game,HR_SCENE);
+  CHECK(DestroyWindow(box));hr_pump(4);
+}
+/* The first frames of the game: the program hides its menu under the engine
+ * window (hl184.log 4647-4656). The menu was covered: nothing on the screen
+ * changes. */
+static void hr_play(void) {
+  hr_loading();hr_borrow();
+  for (unsigned i=0;i<3;i++) hr_renderer(hr_game,HR_SCENE);
+  ShowWindow(hr_game,5);
+  ShowWindow(hr_menu,0);
+  hr_pump(4);
+  CHECK(hr_is((RECT){0,0,1024,768},HR_SCENE));
+}
+/* Escape, first half (hl184.log 9303-9375): the menu is shown while the
+ * engine window it owns still covers the screen, then that window is hidden.
+ * Owned windows stay above their owner (Microsoft, "Owned Windows"), so the
+ * show changes no pixel; the hide uncovers the menu, which is on the screen
+ * with what its handlers drew, never black and never its picture from
+ * before the game. Outside the menu the last picture stays (the lease shows
+ * no desktop) until the next mode. */
+static BOOL hr_game_hidden;
+static void hr_back_observe(void) {
+  DWORD scene=hl_pack(hr_bpp,HR_SCENE),fresh=hl_pack(hr_bpp,HR_MENU_NEW);
+  for (LONG y=4;y<768;y+=76) for (LONG x=4;x<1024;x+=102) {
+    DWORD p=hr_at(x,y);
+    if (p!=scene && !(hr_game_hidden && p==fresh && x<640 && y<480)) hr_stale++;
+  }
+}
+static void hr_case_back(void) {
+  hr_play();
+  SetWindowLongA(hr_menu,GWL_USERDATA,(LONG)HR_MENU_NEW);
+  hr_game_hidden=0;hr_observe=hr_back_observe;
+  ShowWindow(hr_menu,5);
+  u32_flush_now();
+  hr_back_observe();
+  hr_pump(2);
+  CHECK(!hr_stale && hr_is((RECT){0,0,1024,768},HR_SCENE));
+  hr_game_hidden=1;
+  ShowWindow(hr_game,0);
+  hr_pump(6);
+  hr_observe=0;
+  printf("TRACE fx-hlreturn back offer=%s bpp=%u wrong_pixels=%u\n",hr_offer,(unsigned)hr_bpp,hr_stale);
+  CHECK(!hr_stale && hr_is((RECT){0,0,640,480},HR_MENU_NEW));
+  CHECK(hr_is((RECT){640,0,1024,768},HR_SCENE) && hr_is((RECT){0,480,1024,768},HR_SCENE));
+}
+/* A window above the game that was shown, hidden and is shown again with new
+ * contents: on the screen while the game holds the card, and shown again it
+ * goes from the game's frame to its new picture. (Handlers slower than the
+ * 200 ms paint hold show its retained picture first, fx-hltrain.) */
+static void hr_show_observe(void) {
+  DWORD scene=hl_pack(hr_bpp,HR_SCENE),fresh=hl_pack(hr_bpp,HR_MENU_NEW);
+  for (LONG y=4;y<768;y+=76) for (LONG x=4;x<1024;x+=102) {
+    DWORD p=hr_at(x,y);
+    if (p!=scene && !(p==fresh && x>=100 && x<500 && y>=80 && y<380)) hr_stale++;
+  }
+}
+static void hr_case_show(void) {
+  hr_loading();hr_borrow();
+  hr_renderer(hr_game,HR_SCENE);
+  HWND page=gm_window(WS_VISIBLE|WS_POPUP,100,80,400,300,hr_game,HR_MENU_OLD);
+  hr_pump(4);
+  CHECK(hr_is((RECT){100,80,500,380},HR_MENU_OLD));
+  ShowWindow(page,0);
+  hr_renderer(hr_game,HR_SCENE);
+  SetWindowLongA(page,GWL_USERDATA,(LONG)HR_MENU_NEW);
+  hr_observe=hr_show_observe;
+  ShowWindow(page,5);
+  u32_flush_now(); /* the presenter's turn before the handlers have run */
+  hr_show_observe();
+  hr_pump(6);
+  hr_observe=0;
+  printf("TRACE fx-hlreturn show offer=%s bpp=%u wrong_pixels=%u\n",hr_offer,(unsigned)hr_bpp,hr_stale);
+  CHECK(!hr_stale && hr_is((RECT){100,80,500,380},HR_MENU_NEW));
+  CHECK(DestroyWindow(page));hr_pump(2);
+}
+/* Back to the menu: the engine window is hidden and two modes are set while
+ * its drawable still names the first one (hl184.log 9375-9553). The menu is
+ * on the screen of the second mode, through that mode's own tuple. */
+static void hr_case_return(void) {
+  hr_play();
+  SetWindowLongA(hr_menu,GWL_USERDATA,(LONG)HR_MENU_NEW);
+  ShowWindow(hr_menu,5);hr_pump(4);
+  ShowWindow(hr_game,0);
+  hr_mode(800,600);
+  UINT refused=frames_refused,seen=frames_seen;
+  DWORD first=lease_token;
+  hr_pump(2);
+  CHECK(hr_is((RECT){0,0,640,480},HR_MENU_NEW) && hr_is((RECT){640,0,800,600},0));
+  hr_mode(640,480);
+  CHECK(lease_token!=first);
+  ShowWindow(hr_menu,5);
+  InvalidateRect(hr_menu,0,1);
+  hr_pump(12);
+  struct dd_lease engine;
+  w32_user_display_poll(U32_PTR(hr_game),&engine);
+  printf("TRACE fx-hlreturn return offer=%s bpp=%u frames=%u refused=%u engine_tuple=%u live=%u resident=%u\n",hr_offer,
+      (unsigned)hr_bpp,frames_seen-seen,frames_refused-refused,(unsigned)engine.token,(unsigned)lease_token,
+      (unsigned)hr_resident_seen);
+  CHECK(hr_is((RECT){0,0,640,480},HR_MENU_NEW));
+  CHECK(frames_refused==refused); /* nothing was sent through a retired tuple */
+  CHECK(!engine.active && !u32_window(hr_game)->lease_carrier);
+  /* The engine window is hidden, not destroyed: a later use asks again. */
+}
+/* Launch: a program creates its full-screen window hidden, gives it to
+ * DirectDraw, works for seconds (a second SetCooperativeLevel, its intro's
+ * files) and only then sets the display mode (hl184.log 979, 1021, 1057; the
+ * mode at 878.3 s). Windows: the exclusive level shows no hidden window and
+ * the program receives WM_ACTIVATEAPP at once (Wine 10.0 ddraw7.c
+ * test_window_style, test_coop_level_activateapp); the window appears with
+ * the mode. Nothing of it may reach the desktop before. */
+static HWND hr_launcher;
+static unsigned hr_app_messages,hr_desktop_shows,hr_desktop_paints,hr_activations;
+static BOOL hr_launch_mode;
+static LRESULT W32API hr_launch_proc(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if (m==WM_ACTIVATEAPP && wp) hr_app_messages++;
+  return gm_proc(h,m,wp,lp);
+}
+static void hr_launch_reply(const struct ciuki_message *m,BOOL after) {
+  struct u32_window *w=u32_window(hr_launcher);
+  if (!after && m->data[1]==DESK_V3_LEASE && (desk_get32(m->data+16)&DESK_V3_LEASE_ACTION)) hr_launch_mode=1;
+  hr_lease_reply(m,after);
+  if (after || hr_launch_mode || !w || desk_get32(m->data+8)!=w->wire) return;
+  /* The desktop activates no hidden window (client.c). */
+  if (m->data[1]==DESK_V3_ACTIVATE && desk_get32(m->data+16)) {CHECK(IsWindowVisible(hr_launcher));hr_activations++;}
+  if (m->data[1]==DESK_DAMAGE || m->data[1]==DESK_V3_PRESENT) hr_desktop_paints++;
+}
+static void hr_launch_turns(unsigned turns) {
+  for (unsigned i=0;i<turns;i++) {
+    MSG m;
+    while (PeekMessageA(&m,0,0,0,1)) DispatchMessageA(&m);
+    if (!hr_launch_mode && IsWindowVisible(hr_launcher)) hr_desktop_shows++;
+    hr_pump(1);
+  }
+}
+static void hr_case_launch(void) {
+  CHECK(host_ddraw_object && host_ddraw_coop && host_ddraw_mode && host_ddraw_free);
+  WNDCLASSA wc={.lpfnWndProc=hr_launch_proc,.lpszClassName="hlreturn launcher"};
+  CHECK(RegisterClassA(&wc));
+  /* Another application is the active one. */
+  u32_activate(u32_window(hr_menu),0,0);
+  ShowWindow(hr_menu,0);discard();
+  hr_launcher=CreateWindowExA(0,"hlreturn launcher","",WS_POPUP,0,0,640,480,0,0,0,0);
+  CHECK(hr_launcher);
+  SetWindowLongA(hr_launcher,GWL_USERDATA,(LONG)HR_MENU_NEW);
+  hr_app_messages=hr_desktop_shows=hr_desktop_paints=hr_activations=0;hr_launch_mode=0;
+  desk_reply_hook=hr_launch_reply;
+  void *dd=host_ddraw_object();
+  CHECK(!host_ddraw_coop(dd,U32_PTR(hr_launcher),DDT_FULL));
+  unsigned active=hr_app_messages;
+  hr_launch_turns(6);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(hr_launcher),DDT_FULL));
+  hr_launch_turns(6);
+  CHECK(!host_ddraw_mode(dd,640,480,hr_bpp));
+  CHECK(hr_launch_mode && hr_w==640 && hr_h==480);
+  BOOL shown=IsWindowVisible(hr_launcher),top=ddt_topmost(hr_launcher);
+  if (hr_activations) alttab_active(hr_launcher); /* the desktop's answer to the activation */
+  hr_launch_turns(14);
+  printf("TRACE fx-hlreturn launch offer=%s bpp=%u desktop_shows=%u desktop_paints=%u activateapp=%u/%u activations=%u shown=%d topmost=%d\n",
+      hr_offer,(unsigned)hr_bpp,hr_desktop_shows,hr_desktop_paints,active,hr_app_messages,hr_activations,shown,top);
+  CHECK(!hr_desktop_shows && !hr_desktop_paints);
+  CHECK(active==1 && hr_app_messages==1); /* at the exclusive level, once */
+  CHECK(shown && top && GetForegroundWindow()==hr_launcher);
+  CHECK(hr_is((RECT){0,0,640,480},HR_MENU_NEW));
+  host_ddraw_free(dd);
+  CHECK(DestroyWindow(hr_launcher));hr_launcher=0;
+  desk_reply_hook=hr_lease_reply;
+  ShowWindow(hr_menu,5);hr_pump(1);
+}
+/* The same exclusive level without a display mode: the window never appears
+ * when the program goes back to DDSCL_NORMAL. NOWINDOWCHANGES, an active
+ * application and the ddraw-windowed shim (whose window appears with its
+ * primary surface or its window mode) keep their rules. */
+static void hr_case_hidden(void) {
+  CHECK(host_ddraw_object && host_ddraw_primary && host_ddraw_surface_free && host_ddraw_windowed_shim);
+  HWND other=gm_window(WS_VISIBLE|WS_POPUP,0,0,100,100,0,HR_MENU_OLD),w=gm_window(WS_POPUP,0,0,640,480,0,HR_MENU_NEW);
+  u32_activate(u32_window(hr_menu),0,0);
+  void *dd=host_ddraw_object();
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL) && !IsWindowVisible(w) && !ddt_topmost(w));
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_NORMAL) && !IsWindowVisible(w));
+  /* Another window of the program is the active one: hidden until the mode,
+   * then shown in it without moving the activation or its band. */
+  alttab_active(other);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL) && !IsWindowVisible(w));
+  hr_observe=0;
+  CHECK(!host_ddraw_mode(dd,640,480,hr_bpp));
+  CHECK(IsWindowVisible(w) && !ddt_topmost(w) && GetForegroundWindow()==other);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_NORMAL));
+  ShowWindow(w,0);
+  /* NOWINDOWCHANGES: the window is the program's business. */
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL|DDT_NOWC) && !IsWindowVisible(w));
+  CHECK(!host_ddraw_mode(dd,640,480,hr_bpp) && !IsWindowVisible(w));
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_NORMAL));
+  /* The ddraw-windowed shim shows it with its window mode. */
+  host_ddraw_windowed_shim(dd,1);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL) && !IsWindowVisible(w));
+  CHECK(!host_ddraw_mode(dd,640,480,hr_bpp) && IsWindowVisible(w) && !ddt_topmost(w));
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_NORMAL));
+  ShowWindow(w,0);
+  alttab_active(other);ShowWindow(other,0);u32_activate(u32_window(hr_menu),0,0);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL) && !IsWindowVisible(w));
+  void *s=host_ddraw_primary(dd);
+  CHECK(s && IsWindowVisible(w) && !ddt_topmost(w));
+  host_ddraw_surface_free(s);
+  host_ddraw_free(dd);
+  CHECK(DestroyWindow(w) && DestroyWindow(other));discard();
+}
+/* First menu: the program builds its page inside one handler. For each
+ * control it shows, it erases the page's background again outside WM_PAINT
+ * (RDW_ERASENOW; its handler paints through BeginPaint, as MFC programs do)
+ * and draws that control at once; the texts wait for the message loop, which
+ * runs only at the end (hl184.log 1586-1812: 1.9 s). The screen shows the
+ * previous picture or the complete page, never the background with holes. */
+#define HR_BUTTONS 9
+#define HR_TEXTS 3
+static HWND hr_page_root,hr_page_button[HR_BUTTONS],hr_page_text[HR_TEXTS];
+static DWORD hr_page_rgb;
+static unsigned hr_page_pieces,hr_page_shown;
+static LRESULT W32API hr_page_proc(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if (m!=WM_ERASEBKGND && m!=WM_PAINT) return DefWindowProcA(h,m,wp,lp);
+  PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT c;
+  GetClientRect(h,&c);gm_fill(dc,c,hr_page_rgb);EndPaint(h,&ps);
+  return m==WM_ERASEBKGND;
+}
+static BOOL hr_page_is(DWORD ground,BOOL controls) {
+  if (hr_at(5,5)!=hl_pack(hr_bpp,ground) || hr_at(600,460)!=hl_pack(hr_bpp,ground)) return 0;
+  for (unsigned i=0;i<HR_BUTTONS;i++)
+    if (hr_at(60,(LONG)(25+i*40))!=hl_pack(hr_bpp,controls ? HR_SCENE : ground)) return 0;
+  for (unsigned i=0;i<HR_TEXTS;i++)
+    if (hr_at(400,(LONG)(25+i*40))!=hl_pack(hr_bpp,controls ? HR_PICTURE : ground)) return 0;
+  return 1;
+}
+static void hr_page_observe(void) {
+  if (hr_page_is(HR_MENU_OLD,0)) return;
+  hr_page_shown=1;
+  if (!hr_page_is(HR_MENU_NEW,1)) hr_page_pieces++;
+}
+static void hr_page_start(void) {
+  WNDCLASSA wc={.lpfnWndProc=hr_page_proc,.lpszClassName="hlreturn page"};
+  RegisterClassA(&wc);
+  hr_page_rgb=HR_MENU_OLD;
+  hr_page_root=CreateWindowExA(0,"hlreturn page","",WS_POPUP|WS_VISIBLE|WS_CLIPCHILDREN,0,0,640,480,0,0,0,0);
+  CHECK(hr_page_root);
+  for (unsigned i=0;i<HR_BUTTONS;i++) hr_page_button[i]=gm_window(WS_CHILD,50,(int)(10+i*40),196,26,hr_page_root,HR_SCENE);
+  for (unsigned i=0;i<HR_TEXTS;i++) hr_page_text[i]=gm_window(WS_CHILD,300,(int)(10+i*40),300,26,hr_page_root,HR_PICTURE);
+  struct dd_lease l;
+  CHECK(!w32_user_display_lease(U32_PTR(hr_page_root),640,480,hr_bpp,&l) && l.active);
+  hr_pump(12);
+  CHECK(hr_page_is(HR_MENU_OLD,0));
+}
+static void hr_page_stop(void) {
+  hr_observe=0;
+  w32_user_display_release(U32_PTR(hr_page_root));
+  CHECK(DestroyWindow(hr_page_root));discard();
+}
+static void hr_case_pieces(void) {
+  hr_page_start();
+  hr_page_pieces=hr_page_shown=0;hr_observe=hr_page_observe;
+  DWORD start=ui_kernel_ticks();
+  hr_page_rgb=HR_MENU_NEW;
+  for (unsigned i=0;i<HR_TEXTS;i++) ShowWindow(hr_page_text[i],5);
+  for (unsigned i=0;i<HR_BUTTONS;i++) {
+    ShowWindow(hr_page_button[i],5);
+    for (unsigned k=0;k<2;k++) {
+      CHECK(RedrawWindow(hr_page_root,0,0,0x1|0x4|0x200)); /* INVALIDATE, ERASE, ERASENOW */
+      hr_work(60);
+    }
+    CHECK(RedrawWindow(hr_page_button[i],0,0,0x1|0x100)); /* INVALIDATE, UPDATENOW */
+  }
+  hr_work(400); /* the animation's file, no drawing (888.0-888.39 s) */
+  DWORD built=ui_kernel_ticks()-start;
+  hr_pump(6); /* the message loop: the queued texts */
+  printf("TRACE fx-hlreturn pieces offer=%s bpp=%u build_ms=%u partial_pictures=%u shown=%u\n",hr_offer,(unsigned)hr_bpp,
+      (unsigned)built,hr_page_pieces,hr_page_shown);
+  CHECK(!hr_page_pieces && hr_page_is(HR_MENU_NEW,1));
+  hr_page_stop();
+}
+/* The same rule never keeps a page for good: a control that is never painted
+ * under an animated background releases it after three seconds and for all
+ * later frames. */
+static void hr_case_bounded(void) {
+  hr_page_start();
+  ShowWindow(hr_page_text[0],5);
+  DWORD start=ui_kernel_ticks(),first=0,late=0;
+  for (unsigned i=0;i<120;i++) {
+    hr_page_rgb=(i&1) ? HR_MENU_NEW : 0x706050u;
+    CHECK(RedrawWindow(hr_page_root,0,0,0x1|0x4|0x200));
+    hr_work(40);
+    BOOL live=hr_at(5,5)==hl_pack(hr_bpp,hr_page_rgb);
+    if (live && !first) first=ui_kernel_ticks()-start;
+    if (first && !live) late++;
+  }
+  printf("TRACE fx-hlreturn bounded offer=%s bpp=%u first_ms=%u late_frames=%u\n",hr_offer,(unsigned)hr_bpp,(unsigned)first,
+      (unsigned)late);
+  CHECK(first && first<=3060 && !late);
+  hr_pump(6);
+  CHECK(hr_at(400,25)==hl_pack(hr_bpp,HR_PICTURE));
+  hr_page_stop();
+}
+/* ERASES background erases in a row, then no drawing: one (a show, an
+ * invalidation) releases the page after 200 ms as before (fx-hlmenu6 round
+ * 3), a build that stops half a second after its last erase. */
+static void hr_stopped(unsigned erases) {
+  hr_page_start();
+  ShowWindow(hr_page_text[1],5);
+  hr_page_rgb=HR_MENU_NEW;
+  for (unsigned i=0;i<erases;i++) {CHECK(RedrawWindow(hr_page_root,0,0,0x1|0x4|0x200));hr_work(60);}
+  hr_work(80);
+  CHECK(hr_at(5,5)==hl_pack(hr_bpp,HR_MENU_OLD));
+  hr_work(120); /* 260 ms after the last erase */
+  CHECK(hr_at(5,5)==hl_pack(hr_bpp,erases==1 ? HR_MENU_NEW : HR_MENU_OLD));
+  hr_work(320);
+  CHECK(hr_at(5,5)==hl_pack(hr_bpp,HR_MENU_NEW));
+  hr_page_stop();
+}
+static void hr_case_erase(void) { hr_stopped(1); }
+static void hr_case_stopped(void) { hr_stopped(3); }
+static void test_hlreturn(const char *only) {
+  host_modules=real_gdi=1;u32_gdi=0;u32_gdi_ensure();
+  gm_brush=host_gdi_proc("CreateSolidBrush");gm_delete=host_gdi_proc("DeleteObject");
+  WNDCLASSA wc={.lpfnWndProc=gm_proc,.lpszClassName="gamemenus page"};
+  CHECK(RegisterClassA(&wc));
+  static const struct { const char *name; void (*run)(void); } cases[]={
+    {"load",hr_case_load},{"box",hr_case_box},{"play",hr_play},{"back",hr_case_back},{"show",hr_case_show},
+    {"return",hr_case_return},{"launch",hr_case_launch},{"hidden",hr_case_hidden},
+    {"pieces",hr_case_pieces},{"bounded",hr_case_bounded},
+    {"erase",hr_case_erase},{"stopped",hr_case_stopped}};
+  const char *offer=getenv("CIUKI_HLRETURN_OFFER"),*depth=getenv("CIUKI_HLRETURN_BPP");
+  CHECK(offer && depth);
+  for (unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++) if (!strcmp(only,cases[i].name)) {
+    hr_start(offer,(DWORD)atoi(depth));
+    cases[i].run();
+    hr_stop();
+    printf("PASS fx-hlreturn %s offer=%s bpp=%s grants=%u renderer_frames=%u\n",only,offer,depth,hr_grants,hr_renderer_frames);
+    return;
+  }
+  CHECK(!"unknown fx-hlreturn case");
+}

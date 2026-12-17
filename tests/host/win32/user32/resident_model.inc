@@ -6,6 +6,9 @@ static uint64_t resident_model_read_bytes;
 static BOOL resident_model_raster,resident_model_raster_audit;
 static unsigned resident_model_raster_ops;
 static BOOL resident_model_enabled,resident_model_refuse_offscreen,resident_model_refuse_primary;
+/* fx-hlreturn: a 3D client owns the card (display_present.c resident_gpu_opens,
+ * or a family without resident storage): every request is EOPNOTSUPP. */
+static BOOL resident_model_gpu;
 static DWORD resident_model_bpp, resident_model_shown, resident_model_serial;
 static unsigned resident_model_reads, resident_model_writes, resident_model_copies, resident_model_fills;
 static uint64_t resident_model_fill_px; /* fx-hlquit: pixels filled */
@@ -32,7 +35,7 @@ static void resident_model_reset(void) {
   for (unsigned i=0;i<32;i++) free(resident_model_surfaces[i].pixels);
   memset(resident_model_surfaces,0,sizeof(resident_model_surfaces));
   resident_model_shown=resident_model_reads=resident_model_writes=resident_model_copies=resident_model_fills=resident_model_probes=0;resident_model_fill_px=0;
-  resident_model_refuse_offscreen=resident_model_refuse_primary=0;resident_model_composing=0;resident_model_refused=0;resident_model_race_target=resident_model_race_source=0;resident_model_stale_proofs=resident_model_stale_shows=0;
+  resident_model_refuse_offscreen=resident_model_refuse_primary=0;resident_model_composing=0;resident_model_refused=0;resident_model_race_target=resident_model_race_source=0;resident_model_stale_proofs=resident_model_stale_shows=0;resident_model_gpu=0;
   resident_model_fail_operation=resident_model_fail_nth=0;
 }
 /* display_present.c resident_forget (composition by the desktop, a cache
@@ -65,6 +68,7 @@ static DWORD resident_model_call(struct ciuki_present2d *q) {
   }
   if (resident_model_fail_nth && q->operation==resident_model_fail_operation &&
       !--resident_model_fail_nth) return 11;
+  if (resident_model_gpu) return 95;
   if (resident_model_composing) { resident_model_refused++;return 11; }
   if (q->primary && q->primary!=resident_model_surfaces[0].id) {
     resident_model_stale_proofs++;resident_model_stale_shows+=q->operation==CIUKI_PRESENT2D_SHOW;return 11;

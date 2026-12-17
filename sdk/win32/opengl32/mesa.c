@@ -887,6 +887,10 @@ int gl_mesa_present(struct gl_context *c,int front) {
         source==GL_FRONT?CIUKI_DRM_FRONT:CIUKI_DRM_BACK) : cm_device_present(m->shared->device);
     struct cm_cost now; cm_get_cost(m->context,&now);
     if(e || now.error) return 0;
+    /* fx-hlreturn: the leased screen shows this frame (a flip, a swap or a
+     * selected plane, front-buffer drawing included). A window's swap is the
+     * desktop's matter (gl_mesa_window_swapping). */
+    if(!c->mesa_window) gl_lease_presented(lease.token,lease.generation);
     c->hardware_draws+=now.draws-m->previous.draws;
     c->software_draws+=now.software_spans-m->previous.software_spans;
     m->frames++;

@@ -116,8 +116,32 @@ static void modeseam_h2_resume(void)
     printf("PASS fx-modeseam desktop H2: refused replacement (result %d) resumes the kept mode and tuple\n",refused);
     desk_drop_client(&d,root);flush();cleanup();
 }
+/* fx-hlreturn: DirectDraw shows a hidden window with its mode (ddraw
+ * native.c dd_native_exclusive_show): placed visible, activated and given
+ * the mode before its first frame. The desktop grants it: nothing of the
+ * window has been on the desktop, and no mode hold or revoke follows. */
+static void hlreturn_launch(void)
+{
+    setup();d.time_ns=NULL;d.now_ns=1000000000ull;
+    int root=peer(10,42),game=create_state(root,20,1,1,DESK_V3_POPUP,0,2);
+    df_tid(root,game,101,101);
+    d.v3_lease=seam_lease;d.v3_present_pause=seam_pause;
+    seam_sets=seam_restores=seam_composes=seam_blacks=seam_resumes=0;seam_refuse=0;
+    assert(d.clients[game].minimized==2 && d.focus!=game);
+    place_state(root,game,0);flush();
+    struct ciuki_message m;msg(&m,DESK_V3_ACTIVATE,8,1,1);m.sender_pid=42;
+    desk_put32(m.data+16,1);desk_put32(m.data+20,1);
+    assert(!desk_v3_receive(&d,root,&m));flush();
+    assert(d.focus==game && !d.clients[game].animated);
+    seam_request_flags(root,1,640,480,1u);
+    assert(d.v3_lease_state==1 && seam_sets==1 && d.v3_lease_window==d.clients[game].window_id);
+    assert(!seam_restores && !seam_blacks && !d.v3_mode_hold_until && d.focus==game);
+    assert(!d.clients[game].animated); /* no opening zoom of it was shown */
+    d.clients[game].v3_lease_wanted=0;desk_v3_revoke(&d);cleanup();
+    puts("PASS fx-hlreturn desktop: a window shown, activated and given its display mode before its first frame");
+}
 static void modeseam_round2(void)
-{ modeseam_m1_console();modeseam_m1_dialog();modeseam_h2_resume(); }
+{ hlreturn_launch();modeseam_m1_console();modeseam_m1_dialog();modeseam_h2_resume(); }
 static void modeseam_sequences(void)
 {
     setup();d.time_ns=NULL;d.now_ns=1000000000ull;

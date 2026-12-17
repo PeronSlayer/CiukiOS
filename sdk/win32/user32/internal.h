@@ -164,6 +164,9 @@ struct u32_window {
   DWORD paint_wait_progress_at; /* new pixels from this window alone renew its bound */
   DWORD paint_write_at; /* atomic GDI producer tick; consumed under USER, never at DC release */
   DWORD paint_wait_paused_at; /* queued behind an open paint on this GUI thread */
+  DWORD paint_build_since; /* fx-hlreturn, on the root: the first erase outside WM_PAINT since its tree was complete */
+  DWORD paint_build_seen; /* the paint_build_since this window was last erased under */
+  DWORD paint_build_at; /* when it was last erased again under the same one, or 0 */
   UINT paint_callback_depth; /* synchronous PAINT/ERASE/DRAWITEM, including after EndPaint */
   BOOL paint_show_pending; /* outer placement owns only the diagnostic scope */
   BOOL paint_show_ready; /* initial regions installed or a real paint has started */

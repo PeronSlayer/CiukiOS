@@ -311,6 +311,18 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
       .width=lease.width,.height=lease.height,.format=c->sw.rgb565?16:32,.levels=c->depth_bits};
   return 1;
 }
+/* fx-hlreturn: a Mesa frame is on the leased screen. USER decides from this
+ * whether the screen is the program's renderer's or still GDI's (display.c
+ * app_frames), and gl_present reported only the frames it presented itself:
+ * a Mesa context's swap returned before that, for every family. GDI then
+ * went on composing the whole lease: hiding the menu under the game wrote
+ * the menu's 640x480 rectangle black over the first frame (trial hl184.log
+ * 4645-4660, path=direct-damage bytes=614400), and showing it again wrote
+ * it once more (9335). */
+void gl_lease_presented(DWORD token, DWORD generation) {
+  bind_user();
+  if (user.presented) user.presented(token, generation);
+}
 void gl_mesa_window_swapping(struct gl_context *c) {
   bind_user();
   if (user.gl_window) (void)user.gl_window(c->dc, 2, 0);

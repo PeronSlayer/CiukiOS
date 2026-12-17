@@ -361,6 +361,7 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(w32_user_display_poll),
               USER_EXPORT(w32_user_display_clip),
               USER_EXPORT(w32_user_display_window_changes), /* fx-alttab */
+              USER_EXPORT(w32_user_display_activate_app), /* fx-hlreturn */
               USER_EXPORT(w32_user_thread_cleanup),
               USER_EXPORT(GetDC),
               USER_EXPORT(ReleaseDC),
@@ -9346,6 +9347,7 @@ static void test_creation_round_trips(void) {
   puts("PASS fx-w32first dialog creation: complete ALLOC records, one directory update per control before WM_INITDIALOG");
 }
 #include "modeseam_test.inc"
+#include "hlreturn_test.inc"
 #ifdef HLMENU9_REPLAY
 extern void host_hm9_ddraw_release(void *);
 #include "hlmenu9_r5_test.inc"
@@ -9401,6 +9403,10 @@ static void run(void) {
     wr_destroy(&server);ui_kernel_finish();return;
   }
 #endif
+  if(getenv("CIUKI_HLRETURN_ONLY")){
+    test_hlreturn(getenv("CIUKI_HLRETURN_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
   if(getenv("CIUKI_HLMENU5_ONLY")){
     test_hlmenu5(getenv("CIUKI_HLMENU5_ONLY"));
     wr_destroy(&server);ui_kernel_finish();return;

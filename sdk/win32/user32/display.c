@@ -777,12 +777,25 @@ void u32_display_event(struct u32_window *w, const struct desk_packet *p) {
           p->width, p->height, p->bpp, p->lease.surface.pitch, p->lease.surface.format};
   }
   /* A CDS carrier's aliases have no independent grant. Clear them before a
-   * deactivation callback or a pacing worker can reuse a revoked token. */
-  if (w->handle == cds_mode.carrier && before.active && !w->lease.active)
+   * deactivation callback or a pacing worker can reuse a revoked token.
+   * fx-hlreturn: a tuple replaced by the next ChangeDisplaySettings is as
+   * dead as a revoked one. The kernel retires it with the mode and the
+   * desktop forgets every borrower at that grant (client.c lease_request:
+   * "Borrowing names a drawable of this tuple, not of a later mode"), but no
+   * event names the aliases. One left behind kept the old token and size in
+   * a hidden engine window, gdi_lease took it for the current lease, and
+   * every GDI frame of the new mode was refused with EACCES until the
+   * presenter halted and the kernel's first-frame watchdog ended the lease
+   * (trial hl184.log 9468, 9827, 10319: 12 s of empty screen). The drawable
+   * borrows again when it is used again (display_lease). */
+  if (w->handle == cds_mode.carrier && before.active &&
+      (!w->lease.active || w->lease.token != before.token || w->lease.generation != before.generation))
     for (UINT i = 0; i < U32_WINDOWS; i++)
-      if (u32_windows[i].lease.token == before.token &&
-          u32_windows[i].lease.generation == before.generation)
+      if (&u32_windows[i] != w && u32_windows[i].lease.token == before.token &&
+          u32_windows[i].lease.generation == before.generation) {
         w32_fill(&u32_windows[i].lease, 0, sizeof(w->lease));
+        if (w->lease.active) u32_windows[i].lease_carrier = 0;
+      }
   u32_display_cache();
 }
 
@@ -2224,6 +2237,25 @@ static struct {
   BOOL shown;
 } placed[U32_WINDOWS];
 static BOOL placed_valid;
+/* fx-hlreturn: what changes under an OpenGL window exposes nothing: the
+ * window hides it before its renderer's first frame as well as after it.
+ * OLD: in the last look (placed[]), else in this one. */
+static BOOL under_gl(const RECT *rect, const uint64_t *key, const BOOL *shown, UINT i, BOOL old) {
+  const RECT *r = old ? &placed[i].rect : &rect[i];
+  for (UINT j = 0; j < u32_window_end; j++) {
+    const struct u32_window *w = &u32_windows[j];
+    RECT all;
+    if (j == i || !w->handle || !w->pixel_format ||
+        !(old ? placed[j].shown && placed[j].handle == w->handle && placed[j].key > placed[i].key
+              : shown[j] && key[j] > key[i]))
+      continue;
+    const RECT *q = old ? &placed[j].rect : &rect[j];
+    UnionRect(&all, q, r);
+    if (EqualRect(&all, q))
+      return 1;
+  }
+  return 0;
+}
 static void placement_drawn(struct u32_window *root) {
   UINT i = (UINT)(root - u32_windows);
   if (!placed_valid || i >= U32_WINDOWS || placed[i].handle != root->handle || !placed[i].shown)
@@ -2245,6 +2277,8 @@ static void placement_check(void) {
   static BOOL shown[U32_WINDOWS], kept[U32_WINDOWS], restacked[U32_WINDOWS];
   static RECT rect[U32_WINDOWS];
   static uint64_t key[U32_WINDOWS];
+  static BOOL under_old[U32_WINDOWS], under_new[U32_WINDOWS];
+  BOOL gl = 0;
   /* fx-ddrawtop round 2: the composition order (compose_key), so that the
    * peer's activation, which moves it above the game on the screen without
    * a restack, exposes what it changed. */
@@ -2262,6 +2296,7 @@ static void placement_check(void) {
       (void)drawn_rect(w, &rect[i]);
     key[i] = shown[i] ? compose_key(w, peer, above) : 0;
     kept[i] = shown[i] && placed[i].shown && placed[i].handle == handle;
+    gl |= handle && w->pixel_format;
     restacked[i] = 0;
   }
   /* fx-ddrawtop round 4 (review F2): what a change of order shows anew.
@@ -2285,6 +2320,11 @@ static void placement_check(void) {
         gdi_expose(both);
     }
   }
+  /* An OpenGL window shown draws nothing itself before its first frame. */
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    under_old[i] = gl && placed[i].shown && under_gl(rect, key, shown, i, 1);
+    under_new[i] = gl && shown[i] && (u32_windows[i].pixel_format || under_gl(rect, key, shown, i, 0));
+  }
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     HWND handle = w->handle && !w->parent ? w->handle : 0;
@@ -2295,9 +2335,9 @@ static void placement_check(void) {
       continue;
     gdi.layout++;
     /* A window shown, hidden, moved or resized: its old and new places. */
-    if (moved && expose && placed[i].shown)
+    if (moved && expose && placed[i].shown && !under_old[i])
       gdi_expose(placed[i].rect);
-    if (moved && expose && shown[i])
+    if (moved && expose && shown[i] && !under_new[i])
       gdi_expose(rect[i]);
     /* T23 evidence, at most 48 per process: which window changed and how
      * (0 hidden or destroyed, 1 shown, 2 moved or resized, 3 restacked). */
@@ -2332,7 +2372,7 @@ struct primary_clip {
   RECT pending[32]; /* depth-first bisection, lease dimensions <= 2048 */
   UINT count;
 };
-static BOOL primary_next(struct primary_clip *clip,struct u32_window **order,UINT first,UINT n,BOOL selective,RECT *out) {
+static BOOL primary_next(struct primary_clip *clip,struct u32_window **order,UINT first,UINT n,RECT *out) {
   while (!clip->visible.n) {
     if (!clip->count) return 0;
     RECT area=clip->pending[--clip->count];
@@ -2342,7 +2382,13 @@ static BOOL primary_next(struct primary_clip *clip,struct u32_window **order,UIN
     for (UINT j=first;j<n && exact && clip->visible.n;j++) {
       struct u32_window *w=order[j];
       RECT box,hit;
-      if ((!selective && w->pixel_format) || !drawn_rect(w,&box) || !IntersectRect(&hit,&area,&box)) continue;
+      /* fx-hlreturn: an OpenGL window hides what is under it here too, as
+       * it does in the RAM composition, where its neutral picture is drawn
+       * over the lower windows. It was left out of a complete composition
+       * on a resident primary: the 640x480 menu under a 1024x768 engine
+       * window showed at the top left until the first SwapBuffers (trial
+       * hl184.log 3690-4645, 8 s). */
+      if (!drawn_rect(w,&box) || !IntersectRect(&hit,&area,&box)) continue;
       const struct drawn_part *part=w->pixel_format ? 0 : drawn_part_of(w);
       if (!part) exact=u32_region_sub_exact(&clip->visible,box);
       else {
@@ -2410,7 +2456,7 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
     /* The same rule applies to the uncovered background. */
     clip->pending[0]=area;clip->count=1;clip->visible.n=0;
     RECT r;
-    while (primary_next(clip,order,0,n,0,&r)) {
+    while (primary_next(clip,order,0,n,&r)) {
       struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=primary,.primary=primary,
           .x=r.left,.y=r.top,.width=(DWORD)(r.right-r.left),.height=(DWORD)(r.bottom-r.top)};
       if ((gdi.compose_error=resident_primary_submit(&q))) return;
@@ -2442,7 +2488,7 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
     }
     /* A held surface and the renderer clip the owner even when neither
      * has an update. Once a piece is exhausted, advance to the next. */
-    while (primary_next(clip,order,primary || partial ? k+1 : n,n,!!partial,&cut)) {
+    while (primary_next(clip,order,primary || partial ? k+1 : n,n,&cut)) {
     if (partial) {
       partial->update=cut;
       partial->piece=piece+(!clip->count && !clip->visible.n);
@@ -2483,7 +2529,11 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
       /* Its ICD owns the pixels, not the GDI allocation. Before the first
        * renderer frame it occludes lower windows with the neutral picture;
        * higher GDI dialogs still paint normally. Never copy its backing. */
-      if (black)
+      if (black && primary) {
+        struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=primary,.primary=primary,
+            .x=cut.left,.y=cut.top,.width=(DWORD)count,.height=(DWORD)(cut.bottom-cut.top)};
+        if ((gdi.compose_error=resident_primary_submit(&q))) return;
+      } else if (black)
         for (LONG y=cut.top;y<cut.bottom;y++)
           __builtin_memset(gdi.pixels+y*gdi.pitch+cut.left*bytes,0,(size_t)count*bytes);
       continue;
@@ -2773,6 +2823,44 @@ static BOOL gdi_gl_front(void) {
   }
   return 0;
 }
+/* fx-hlreturn: an uncovered OpenGL window before its renderer's first
+ * frame. GDI has no pixel of it to show: not for a complete composition, not
+ * for a resident primary that arrives late (the accelerator is still being
+ * initialised after the mode change), not for what changes under it. What is
+ * on the screen stays, as SetPixelFormat and wglMakeCurrent draw nothing on
+ * Windows. Only what a window above it uncovered is its neutral picture
+ * again (fx-fslife), in place, through the RAM composition: the card and
+ * its rows are about to be the renderer's, or already are. */
+static BOOL gl_front_waits(void) { return gdi.full || IsRectEmpty(&gdi.exposed); }
+static void gl_front_present(void) {
+  if (!primary_leave() || gl_front_waits() || desktop_composes() ||
+      (gdi.retry && (int32_t)(u32_ticks() - gdi.retry_at) < 0) ||
+      (gdi.resident_id && !u32_display_gpu_handoff()))
+    return;
+  RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height}, area;
+  DWORD token = gdi.token, generation = gdi.generation;
+  UINT changes = gdi.changes;
+  if (IntersectRect(&area, &gdi.exposed, &screen)) {
+    gdi.compose_error = 0;
+    gdi.compose_primary = 0;
+    gdi_stage_reset();
+    if (gdi_compose(area, 1, 0) <= 0)
+      return;
+    DWORD e = gdi_submit(&area);
+    if (gdi.token != token || gdi.generation != generation)
+      return;
+    if (e) {
+      gdi_refused(e, 1, 0);
+      return;
+    }
+    gdi_accepted();
+    if (gdi.changes != changes)
+      return; /* the submit released USER and more was exposed: the next pass */
+  }
+  gdi.exposed = (RECT){0};
+  if (!gdi.n)
+    gdi.damaged = 0;
+}
 void u32_display_gdi_present(void) {
   /* The synchronous hardware transaction releases USER while it waits.
    * Its old tuple can already be retired before the reply arrives. Keep
@@ -2833,7 +2921,7 @@ void u32_display_gdi_present(void) {
   }
   BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == l.token &&
              __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == l.generation;
-  if (gdi.full && !app && gdi_gl_front()) { primary_leave(); return; }
+  if (!app && gdi_gl_front()) { gl_front_present(); return; }
   BOOL ready=u32_paint_ready();
   if (desktop_composes()) {
     /* The damage flush may have preceded the composition probe. Complete
@@ -2849,7 +2937,15 @@ void u32_display_gdi_present(void) {
   /* Revalidate an existing front after a flip even on a selective pass.
    * Never replace a visible RAM frame with a blank new allocation while
    * only some of the windows can supply their pixels. */
-  if ((ready || gdi.resident_id) && !resident_begin() && gdi.resident_id) return;
+  if ((ready || gdi.resident_id) && !resident_begin() && gdi.resident_id) {
+    /* fx-hlreturn: EOPNOTSUPP for a primary this presenter holds: a 3D
+     * client opened the card (display_present.c resident_gpu_opens) after
+     * the last hand-off, so its rows are the renderer's. Every window image
+     * is in RAM: hand over now, or nothing GDI draws above the renderer's
+     * window is shown before its next SwapBuffers. */
+    if (gdi.resident_error!=95 || !u32_display_gpu_handoff()) return;
+    if (!app) { gdi_clear_damage();gdi.full=1;gdi.damaged=1; }
+  }
   if (gdi.resident_lost && !resident_recover()) return;
   /* The application may have won the race to the first frame. Damage
    * collected before USER attached belongs to the superseded image. */
@@ -2915,8 +3011,14 @@ DWORD u32_display_gdi_due(void) {
     return 0xffffffffu;
   BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == gdi.token &&
              __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == gdi.generation;
-  if (gdi.full && !app && gdi_gl_front())
-    return 0xffffffffu; /* includes a GDI retry owed before GL selected its format */
+  if (!app && gdi_gl_front()) {
+    if (gl_front_waits())
+      return 0xffffffffu; /* includes a GDI retry owed before GL selected its format */
+    if (!gdi.composed && !gdi.retry)
+      return u32_paint_ready() ? GDI_RETRY_MS : u32_paint_hold_due(); /* exposed during the last submit */
+    int32_t wait = (int32_t)((gdi.composed ? gdi.probe_at + COMPOSE_POLL_MS : gdi.retry_at) - u32_ticks());
+    return wait > 0 ? (DWORD)wait : 0;
+  }
   if (!u32_paint_ready()) {
     /* fx-hlmenu5 round 2 review M1: a refused independent update (the
      * gdi_present_ready path) retries at its own deadline, not at an
