@@ -148,10 +148,10 @@ static int config_network(void *ctx,struct net_config_identity ids[2],bool *usab
     struct ciuki_devices_info *devices=calloc(1,sizeof(*devices));
     if(!devices)return -ENOMEM;
     devices->version=CIUKI_DEVICES_VERSION;devices->size=sizeof(*devices);
-    int query=ciuki_devices(devices)<0 ? -errno : 0;
-    if(!query)*usable=st_network_adapter(devices)!=NULL;
+    /* An unreadable inventory means no adapter Setup can name: keep the
+     * missing-file DHCP fallback instead of refusing the installation. */
+    if(ciuki_devices(devices)>=0)*usable=st_network_adapter(devices)!=NULL;
     free(devices);
-    if(query)return query;
     int h=open("/dev/net",O_RDONLY|O_CLOEXEC); if(h<0)return -errno;
     struct ciuki_setup_net q={.version=CIUKI_SETUP_FAT_VERSION,.size=sizeof(q)};
     int e=ciuki_devctl(h,CIUKI_SETUP_NET_QUERY,&q,sizeof(q))<0 ? -errno : 0;
