@@ -30975,6 +30975,13 @@
          ["96560fe4196ca20583324280fe2e2066033a7f9c61d24993a186295a029ce5d4", [1309]],
          ["a4b23f85a4691a83f1b518ca68f2aa63403f000797ba4f5b338e204713f67fe2", [1259]],
          ["e5f47c11b5139d9070b9f5be3dd41fad22607909067d325a594fc27b4f7f81bd", [737]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "ATA command-register observations and PIIX4 recovery diagnostics; no filesystem location or shell command path.", "hits": [
+         ["847d9bc7d523d7dafde27eaff3b5d91de5c2d25c5ba2abe2f5952faaacb4c5da", [1725]],
+         ["ca2eabc10409cce73ab8f5797c76d4c204758ccad1fac47ae4423e9a5c546ef8", [1739]],
+         ["63fa72394b92153fc60bf232a139823e52737ce246bc04f7960930e054a2995f", [1742]],
+         ["b1b9072b3a09dd3be85e28ee062c27fd4cc5db2cf59bef7cb4dbee2c7117e303", [1746]]
        ]}
     ],
     "src/kernel/drivers/ata_addin.c": [
@@ -31003,6 +31010,13 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["555edd2115d570432d2e8641bd7b10459cc9f125b35cfa47ff5c0c38ad741306", [31]],
          ["9306891491dd8188055d64966909f21b82e49c469316257d47c87499aba6a918", [38]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "ATA command-register idle checks, rollback commentary and refusal diagnostics; no filesystem location or shell command path.", "hits": [
+         ["b3d0cb04065960c6ad2e4330b00c380970ea4de9a367243e01ff4b36bb0093a0", [192]],
+         ["e4b1ed16e5ff4687eefa7c2259cf88b5a9083f275140c12c8ac8e76486605e0f", [255]],
+         ["f32c37223c7f48874eb76cb151ed8a630e15c3e0d2242a3fdc4dcc00516bff51", [257]],
+         ["0d590d86f48c80090739d51f8e74516d9e55acec41746f1e6b0dee3656c1acf8", [258]]
        ]}
     ],
     "src/kernel/drivers/ata_dma.c": [

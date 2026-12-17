@@ -426,7 +426,7 @@ static int failure(struct ata_device *d, uint64_t start, uint8_t status)
 /* The channel containment: what libata's EH gives up on (a reset that never
  * succeeds, ata_eh_recover "reset failed, giving up"), a bus master that
  * cannot be proven stopped, and every failure outside EH (discovery, power
- * and controller programming), as before fx-ataerr. */
+ * and unsafe controller programming), as before fx-ataerr. */
 static int contain(struct ata_device *d, uint64_t start, uint8_t status, const char *cause)
 {
     struct ata_channel *c = d->channel;
@@ -1719,6 +1719,33 @@ static unsigned identify_major(const uint8_t data[512])
     for (unsigned i = 1; i < 15; i++) if (w & (1u << i)) v = i;
     return v;
 }
+/* A PIIX4 host timing refusal precedes SET FEATURES. Keep the proven PIO path
+ * only after checked rollback or a peer-busy classification. An unsafe first
+ * observation must retain containment even if the device later looks idle.
+ * No reset or mode-setting command is needed to continue using PIO. */
+static bool chipset_pio_fallback(struct ata_device *d, int error)
+{
+    struct ata_channel *c = d->channel;
+    const struct ata_chipset *s = &c->chipset;
+    if (!s->pci || s->family != ATA_CHIP_PIIX ||
+        s->pci->vendor != 0x8086 || s->pci->device != 0x7111 || !s->reason ||
+        !((error == -FS_EIO && !strncmp(s->reason, "chipset_readback", sizeof("chipset_readback"))) ||
+          (error == -FS_EBUSY && !strncmp(s->reason, "chipset_peer_busy", sizeof("chipset_peer_busy"))))) return false;
+    if (c->mutex.owner != g_current || !g_current ||
+        c->active || c->dma.armed || c->dma.started || c->stopped || c->quiescing ||
+        c->sleeping || c->modes_published || !c->dma.ops || !c->dma.ops->in8 ||
+        (ata_addin_match(c->pci) && !ata_addin_idle(c))) return false;
+    uint8_t status = alternate(c);
+    uint8_t command = c->dma.ops->in8(c->dma.ctx, c->dma.base);
+    uint8_t bm = c->dma.ops->in8(c->dma.ctx, (uint16_t)(c->dma.base + 2));
+    if (status == 0xff || (!status && !d->atapi) || (status & (ATA_BSY | ATA_DRQ | ATA_ERR | ATA_DF)) ||
+        (command & 1) || (bm & ATA_BM_ACTIVE)) return false;
+    d->dma_enabled = false;
+    d->power_timing_valid = false;
+    klog("[ata%u] unit=%u kind=%s mode=pio reason=%s error=%d status=%02x bm_command=%02x bm_status=%02x",
+         c->index, d->unit, d->atapi ? "atapi" : "ata", c->chipset.reason, error, status, command, bm);
+    return true;
+}
 /* fx-dosvideo: UDMA for a packet unit, negotiated like an ATA disk on the
  * same controller (ata_chipset_plan_packet: PIIX/ICH only), then SET
  * FEATURES 03h (mandatory for PACKET devices, ATA-6 8.46) and a second
@@ -1734,7 +1761,10 @@ __attribute__((noinline)) static int packet_dma_enable(struct ata_device *d, con
     struct ata_timing_plan plan;
     int mode = ata_chipset_plan_packet(&c->chipset, d->unit, data, &plan);
     if (mode < 0) { d->packet_dma_reason = c->chipset.reason; return 0; }
-    if (ata_chipset_program(c, &plan)) {
+    int program_error = ata_chipset_program(c, &plan);
+    if (program_error) {
+        d->packet_dma_reason = c->chipset.reason;
+        if (chipset_pio_fallback(d, program_error)) return 0;
         c->fault_cause = "chipset_program";
         return failure(d, now(c), alternate(c));
     }
@@ -1952,10 +1982,14 @@ static int identify(struct ata_device *d)
     if (mode >= 0 && negotiated) {
         e = ata_chipset_program(c, &plan);
         if (e) {
-            c->fault_cause = "chipset_program";
-            return failure(d, now(c), alternate(c));
+            if (!chipset_pio_fallback(d, e)) {
+                c->fault_cause = "chipset_program";
+                return failure(d, now(c), alternate(c));
+            }
+            mode = -1;
+        } else {
+            d->power_timing=plan;d->power_timing_valid=true;
         }
-        d->power_timing=plan;d->power_timing_valid=true;
     }
     if (mode >= 0) {
         d->udma_mode = (uint8_t)mode;
