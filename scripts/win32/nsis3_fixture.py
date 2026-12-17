@@ -25,6 +25,13 @@ SOURCE = ROOT / 'tests/win32/fixtures/nsis3'
 NAME = 'ciuki-nsis3-fixture.exe'
 
 
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
+
+
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -46,7 +53,7 @@ def build(out, compiler=None):
     env = dict(os.environ, NSISDIR=record['data'], LC_ALL='C', TZ='UTC', SOURCE_DATE_EPOCH='946684800')
     hashes = []
     for _ in range(2):
-        compiled = subprocess.run([compiler, '-NOCONFIG', '-V2', out / 'fixture.nsi'], env=env,
+        compiled = owned_run([compiler, '-NOCONFIG', '-V2', out / 'fixture.nsi'], env=env,
                                   check=True, capture_output=True, text=True)
         if re.search(r'\bwarning\b', compiled.stdout + compiled.stderr, re.I):
             raise ValueError('NSIS 3 fixture compiler warning: ' + compiled.stdout + compiled.stderr)

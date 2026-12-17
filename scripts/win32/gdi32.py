@@ -24,6 +24,13 @@ FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2',
          '-fno-builtin', '-fno-stack-protector', '-fno-vectorize', '-fno-slp-vectorize',
          '-Wall', '-Wextra', '-Werror']
 
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
+
+
 def build(out, base=0x72000000, flags=None):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -33,10 +40,10 @@ def build(out, base=0x72000000, flags=None):
     sources += [core/'kernel32/compiler.c', core/'kernel32/compiler.S', core/'services/bytes.c', core/'services/stack.S', core/'advapi32/gate.S']
     for i, source in enumerate(sources):
         obj = out/f'gdi32-{i}.obj'
-        subprocess.run(['clang', *FLAGS, '-Wno-unused-command-line-argument',
+        owned_run(['clang', *FLAGS, '-Wno-unused-command-line-argument',
                         '-I'+str(core/'include'), '-I'+str(ROOT/'src/kernel/include'), '-c', str(source), '-o', str(obj)], check=True)
         objects.append(str(obj))
-        nm = subprocess.run(['llvm-nm', '--defined-only', str(obj)], check=True, capture_output=True, text=True).stdout
+        nm = owned_run(['llvm-nm', '--defined-only', str(obj)], check=True, capture_output=True, text=True).stdout
         if source.parent.name == 'gdi32' and source.name not in ('compiler.c', 'compiler.S'):
             for name, arity in re.findall(r'\bT _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$', nm, re.M):
                 if name != 'GdiDllMain':
@@ -74,7 +81,7 @@ def build(out, base=0x72000000, flags=None):
         f'static volatile unsigned once{i}; void missing{i}(void) {{ w32_stub_hit(&once{i},"gdi32.dll","{name}"); __builtin_trap(); }}\n'
         for i, name in enumerate(missing)))
     obj = out/'gdi32-remainder.obj'
-    subprocess.run(['clang', *FLAGS, '-c', str(source), '-o', str(obj)], check=True)
+    owned_run(['clang', *FLAGS, '-c', str(source), '-o', str(obj)], check=True)
     objects.append(str(obj))
     for dll, declarations in [('ntdll', ' w32_stub_hit\n w32_get_services\n w32_stricmp\n memcpy\n memset\n'
                                         ' w32_shim_stub\n w32_shim_w_stub\n w32_server_exchange\n w32_server_exchange_modal\n'),
@@ -87,7 +94,7 @@ def build(out, base=0x72000000, flags=None):
                                            ' GlobalLock@4\n GlobalUnlock@4\n')]:  # fx-hlplay round 2: gdi_alloc's private heap; fx-l10n: printer properties (w32/ui_language.h)   # G31's file/path imports, G23's GetTickCount, sec-user-05's USERPROFILE queue
         definition = out/f'gdi32-{dll}.def'
         definition.write_text(f'LIBRARY {dll}.dll\nEXPORTS\n'+declarations)
-        subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(out/f'gdi32-{dll}.lib')], check=True)
+        owned_run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(out/f'gdi32-{dll}.lib')], check=True)
     definition = out/'gdi32.def'
     pin = lambda n: win98_exports.pin_suffix('gdi32.dll', n)  # Windows 98 SE ordinals (ordinal imports bind by number)
     definition.write_text('LIBRARY gdi32.dll\nEXPORTS\n'+''.join(f' {n}={target}{pin(n)}'+(' DATA' if n in DATA_EXPORTS else '')+'\n' for n,target in sorted(exports.items()))+
@@ -101,13 +108,13 @@ def build(out, base=0x72000000, flags=None):
         'BLOCK "040904E4"\nBEGIN\nVALUE "FileDescription", "CiukiOS scalar GDI engine\\0"\nEND\nEND\n'
         'BLOCK "VarFileInfo"\nBEGIN\nVALUE "Translation", 0x409,1252\nEND\nEND\n'))
     resource = out/'gdi32-version.res'
-    subprocess.run(['llvm-rc', '/fo', str(resource), str(resource_source)], check=True)
+    owned_run(['llvm-rc', '/fo', str(resource), str(resource_source)], check=True)
     image = out/'gdi32.dll'
-    subprocess.run(['lld-link', '/machine:x86', '/dll', '/entry:GdiDllMain@12', '/nodefaultlib', '/safeseh:no',
+    owned_run(['lld-link', '/machine:x86', '/dll', '/entry:GdiDllMain@12', '/nodefaultlib', '/safeseh:no',
                     '/timestamp:0', '/incremental:no', '/base:'+hex(base), '/subsystem:windows,4.0', '/osversion:4.0',
                     '/def:'+str(definition), '/out:'+str(image), *objects, str(resource),
                     str(out/'gdi32-ntdll.lib'), str(out/'gdi32-kernel32.lib')], check=True)
-    dis = subprocess.run(['llvm-objdump', '-d', '--no-show-raw-insn', str(image)], check=True, capture_output=True, text=True).stdout
+    dis = owned_run(['llvm-objdump', '-d', '--no-show-raw-insn', str(image)], check=True, capture_output=True, text=True).stdout
     bad = build_kernel.audit_disassembly(dis, {})
     if bad:
         raise ValueError('GDI i686 FPU/SIMD audit failed: '+str(bad[:20]))

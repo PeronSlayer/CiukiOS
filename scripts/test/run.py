@@ -25,6 +25,7 @@ from evidence import Parser as RecordParser
 from loader_model import selector as base_selector, F1_PROBES
 from qmp import QMP, writes
 import resources as res
+import runner_lifetime as lifetime
 import fat_fixtures
 import iso_fixtures
 import ntfs_fixtures
@@ -466,8 +467,8 @@ def sha(path):
 
 def git_identity(root):
     try:
-        revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
-        dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=root))
+        revision=lifetime.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+        dirty=bool(lifetime.check_output(['git','status','--porcelain'],cwd=root))
         return {'revision':revision,'dirty':dirty}
     except subprocess.CalledProcessError:
         return {'revision':'unknown','dirty':'unknown'}
@@ -1517,13 +1518,13 @@ class Host:
     """Production boundary; host tests substitute only this boundary."""
     def preflight(self,root): return res.preflight(root)
     def launch(self,args,cwd):
-        return subprocess.Popen(args,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+        return lifetime.spawn(args,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     def verify(self,unit): return res.verify_scope(unit)
     def connect_qmp(self,path,log): return QMP(path,log)
     def unowned_qemu_count(self): return res.qemu_count()
     def own_qemu_count(self,unit): return res.qemu_count(unit)
     def kill_scope(self,unit,sig):
-        subprocess.run(['systemctl','--user','kill','--kill-whom=all','--signal='+sig,unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
+        lifetime.run(['systemctl','--user','kill','--kill-whom=all','--signal='+sig,unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3,_cleanup=True)
     def scope_pids(self,path):
         if path is None or not path.exists(): return []
         result=[]
@@ -1590,13 +1591,13 @@ class Host:
         # qemu-img dd opens its input read-only; export only the measured sectors.
         if type(lba) is not int or type(count) is not int or lba<0 or not 1<=count<=128:
             raise res.Refusal('invalid digest sector range')
-        info=json.loads(subprocess.check_output(['qemu-img','info','-f',fmt,'--output=json',str(image)],timeout=10))
+        info=json.loads(lifetime.check_output(['qemu-img','info','-f',fmt,'--output=json',str(image)],timeout=10))
         if (lba+count)*512>info['virtual-size']:raise res.Refusal('digest sector range outside image')
         target=directory/'digest-sectors.raw'
         try:
             view={'driver':'raw','offset':lba*512,'size':count*512,
                   'file':{'driver':fmt,'file':{'driver':'file','filename':str(image)}}}
-            subprocess.run(['qemu-img','dd','bs=512',f'count={count}',
+            lifetime.run(['qemu-img','dd','bs=512',f'count={count}',
                             'if=json:'+json.dumps(view,separators=(',',':')),'of='+str(target)],
                            check=True,capture_output=True,timeout=10)
             if target.stat().st_size!=count*512:raise res.Refusal('short digest sector export')
@@ -1608,8 +1609,7 @@ class Host:
         # a 32 MiB file, which the former 16 MiB RLIMIT_FSIZE copy reported as missing.
         import hashlib
         cap=256*1024**2; digest=hashlib.sha256(); size=0
-        proc=subprocess.Popen(['mtype','-i',str(volume),'::'+path],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
-        try:
+        with lifetime.managed_process(['mtype','-i',str(volume),'::'+path],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
             while True:
                 chunk=proc.stdout.read(1<<20)
                 if not chunk:break
@@ -1617,11 +1617,9 @@ class Host:
                 if size>cap:raise res.Refusal('digest file exceeds 256 MiB')
                 digest.update(chunk)
             if proc.wait(timeout=30)!=0:raise subprocess.CalledProcessError(proc.returncode,'mtype')
-        finally:
-            if proc.poll() is None:proc.kill();proc.wait()
         return {'size':size,'sha256':digest.hexdigest()}
     def overlay_read(self,overlay,offset,length):
-        output=subprocess.check_output(['qemu-io','-r','-f','qcow2','-c',f'read -v {offset} {length}',str(overlay)],text=True,timeout=10)
+        output=lifetime.check_output(['qemu-io','-r','-f','qcow2','-c',f'read -v {offset} {length}',str(overlay)],text=True,timeout=10)
         data=bytearray()
         for line in output.splitlines():
             if re.match(r'^[0-9a-fA-F]+:',line):
@@ -1630,7 +1628,7 @@ class Host:
         return bytes(data)
     def overlay_write(self,overlay,offset,payload,length):
         # qemu-io parses its -c string itself; use relative generated payload names.
-        subprocess.run(['qemu-io','-f','qcow2','-c',f'write -s {payload.name} {offset} {length}','-c','flush',str(overlay)],
+        lifetime.run(['qemu-io','-f','qcow2','-c',f'write -s {payload.name} {offset} {length}','-c','flush',str(overlay)],
                        cwd=payload.parent,check=True,stdout=subprocess.DEVNULL,timeout=10)
     @contextmanager
     def export_readonly(self,overlay,directory,offset,size):
@@ -1656,7 +1654,7 @@ class Host:
               'file':'overlay','offset':offset,'size':size,'read-only':not writable}),
               '--export',f'type=fuse,id=checker,node-name=volume,mountpoint={target},writable={"on,writethrough=on" if writable else "off"},allow-other=off']
         with (directory/'export.log').open('wb') as log:
-            process=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            process=lifetime.spawn(args,stdout=log,stderr=subprocess.STDOUT)
             try:
                 deadline=time.monotonic()+5
                 while target.stat().st_size!=size:
@@ -1671,7 +1669,7 @@ class Host:
         import resource
         def limits():resource.setrlimit(resource.RLIMIT_FSIZE,(res.LOG_CAP,res.LOG_CAP))
         with (directory/'checker.log').open('wb') as log:
-            checked=subprocess.run(args,stdout=log,stderr=subprocess.STDOUT,timeout=timeout,preexec_fn=limits)
+            checked=lifetime.run(args,stdout=log,stderr=subprocess.STDOUT,timeout=timeout,preexec_fn=limits)
         output=(directory/'checker.log').read_text(errors='replace')
         return {'arguments':args,'returncode':checked.returncode,'output':output,'output_sha256':sha(directory/'checker.log')}
 
@@ -1846,7 +1844,7 @@ def input_devices(profile,case):
 def require_i8042_off(executable,machine):
     """Probe the installed executable's properties, without starting a VM."""
     try:
-        help_result=subprocess.run([executable,'-machine',machine+',help'],
+        help_result=lifetime.run([executable,'-machine',machine+',help'],
                                    capture_output=True,text=True,timeout=5,check=False)
     except (OSError,subprocess.SubprocessError) as error:
         raise res.Refusal('cannot check QEMU i8042=off support: '+str(error)) from error
@@ -2129,6 +2127,7 @@ def manifest_identity(image):
     return {'path':'unknown','sha256':'unknown','revision':'unknown','dirty':'unknown'}
 
 
+@lifetime.protected_boot
 def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=False,qemu_img='qemu-img',shared_overlay=None,retain_overlay=False,cancel_event=None,lan_sync=None,lan_index=0):
     """Caller holds the common lock. Every failure after creation has result.json."""
     if 'lan_fixture' in case and lan_sync is None:
@@ -2159,6 +2158,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             except https_fixture.SitesAbsent as e:sites_absent=str(e)
         fixture_server=https_fixture.FixtureServer(ROOT/'tests/suites/fixtures/f6-browser',sites=sites,
                                                  certificate=case.get('browser_certificate','trusted')).start()
+        lifetime.current_boot().close.append(fixture_server.stop)
         case={**case,'_browser_ports':(fixture_server.http_port,fixture_server.https_port)}
     try:
         args,request=qemu_args(executable,profile,case,run_id,overlay,firmware,root=root)
@@ -2220,6 +2220,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         # The case timeout runs from the loader's source selection.
         result['timeout'].update(basis='loader_source',loader_seconds=NORMAL_BOOT_LOADER_SECONDS,phase='loader')
     directory.mkdir(parents=True,exist_ok=False)
+    owner=lifetime.current_boot();owner.result=result;owner.directory=directory
     launched=None
     dos_capture=None
     process=qmp=cgroup=None;parser=(SweepParser if case.get('sweep') else NormalBootParser if normal else Parser)(run_id,case['probe']);fd=None;dirfd=None;logs=[]
@@ -2265,6 +2266,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     # Disk verdicts require writeback drain, or the explicitly declared media
     # refusal's absence of destination publication (scripts/test/quiesce.py).
     drain=quiesce.Drain(case)
+    unexpected=False
     try:
         # f5-17B: pins still pending or an unregistered probe end the case as
         # not_run before an overlay or a fixture image is created.
@@ -2289,11 +2291,11 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 if case.get('variant')=='second-disk':setup_install.create_disk(qemu_img,directory/'untouched.qcow2')
         elif setup:
             if shared_overlay is not None:raise res.Refusal('Setup cannot share an overlay')
-            subprocess.run([qemu_img,'create','-f','qcow2',str(overlay),str(case['blank_disk_bytes'])],
+            lifetime.run([qemu_img,'create','-f','qcow2',str(overlay),str(case['blank_disk_bytes'])],
                            check=True,stdout=subprocess.DEVNULL,timeout=10)
             result['blank_disk']={'index':0,'virtual_size':case['blank_disk_bytes'],'sha256_before':setup_cd.zero_sha(case['blank_disk_bytes'])}
         elif shared_overlay is None:
-            subprocess.run([qemu_img,'create','-f','qcow2','-b',str(image),'-F','raw',str(overlay)],check=True,stdout=subprocess.DEVNULL,timeout=10)
+            lifetime.run([qemu_img,'create','-f','qcow2','-b',str(image),'-F','raw',str(overlay)],check=True,stdout=subprocess.DEVNULL,timeout=10)
         blkdebug_config(case,overlay.parent)
         if case.get('patches'):
             result['patch_manifest']=patch_overlay(host,image,overlay,directory,case['patches'])
@@ -2348,9 +2350,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if case.get('dos_game'):
             import dos_output
             dos_capture = dos_output.Capture(directory/'audio.fifo')
+            owner.close.append(dos_capture.close)
             accept_session.audio_capture = dos_capture
         os.mkfifo(fifo,0o600);fd=os.open(fifo,os.O_RDWR|os.O_NONBLOCK)
+        owner.close.append(lambda:os.close(fd) if fd is not None else None)
         serial=(directory/'serial.log').open('wb');stderr=(directory/'stderr.log').open('wb');qlog=(directory/'qmp.log').open('wb');logs=[serial,stderr,qlog]
+        owner.close.extend(log.close for log in logs)
         if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed before launch')
         launched=time.monotonic()
         deadline=launched+(NORMAL_BOOT_LOADER_SECONDS if normal else case['timeout'])
@@ -2365,7 +2370,11 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if win32:
             parser.guest_time.host_origin=launched
         drain.guest_time.host_origin=launched
-        process=host.launch(scoped,directory)
+        scope=[host,unit,None]
+        with lifetime.ownership():
+            owner.scopes.append(scope)
+            process=host.launch(scoped,directory)
+            if process not in owner.processes:owner.processes.append(process)
         os.set_blocking(process.stdout.fileno(),False)
         # The wrapper cannot exec QEMU until both systemd properties and kernel
         # cgroup files are verified. No unrestricted fallback is possible.
@@ -2374,7 +2383,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed during scope startup')
             if process.poll() is not None:break
             try:
-                properties,cgroup=host.verify(unit);result['host']['effective_limits']=properties;break
+                properties,cgroup=host.verify(unit);scope[2]=cgroup;result['host']['effective_limits']=properties;break
             except res.Refusal as e:last_error=e;time.sleep(.05)
         else:raise res.Refusal('scope verification deadline: '+str(last_error))
         if cgroup is None:raise res.Refusal('scope failed before limit verification')
@@ -2383,6 +2392,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         (directory/'file-limit').write_text(str(remaining))
         gate.write_text('verified')
         dirfd=os.open(directory,os.O_RDONLY)
+        owner.close.append(lambda:os.close(dirfd) if dirfd is not None else None)
         def collect(source, observe_qmp=True):
             nonlocal pending, armed_stats
             chunk=os.read(source,65536)
@@ -2444,6 +2454,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
 
         guest_budget = accept or win32 and session.tier == 'titles'
         while True:
+            lifetime.checkpoint()
             now=time.monotonic()
             if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed; stopping guest')
             if download_budget:
@@ -2464,6 +2475,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 result['normal_boot']['loader_source_after_seconds']=loader_after
             if qmp is None and (directory/'q').exists():
                 qmp=host.connect_qmp(Path('/proc/self/fd')/str(dirfd)/'q',qlog)
+                owner.close.append(qmp.close)
                 version=qmp.greeting['QMP']['version']
                 result['qemu']['version']=version
                 pinned=json.loads((ROOT/'config/toolchain.json').read_text())['qemu_major']
@@ -2710,7 +2722,13 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             result['reason']='fixtures_absent';result['fixtures_absent']=str(e)
         elif isinstance(e,win32_runner.Blocked):
             result['reason']=e.kind;result['win32']['blockers']=e.blockers
+    except BaseException:
+        unexpected=True
+        raise
     finally:
+        lifetime.checkpoint()
+        if unexpected:
+            raise  # The outer guard stops owned processes before writing evidence.
         # query-blockstats without query-nodes reports backend counters keyed
         # by device (the NTFS -drive id is ciuki-ntfs). Collect before quit even
         # when parser.check rejects END FAIL; fixture checks need both samples.
@@ -2767,8 +2785,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             result['cleanup']['clean']=False
         if qmp:qmp.close()
         if process and process.stdout:process.stdout.close()
-        if fd is not None:os.close(fd)
-        if dirfd is not None:os.close(dirfd)
+        if fd is not None:os.close(fd);fd=None
+        if dirfd is not None:os.close(dirfd);dirfd=None
         for log in logs:log.close()
         if not (directory/'serial.log').exists():(directory/'serial.log').touch()
         if not result['cleanup']['clean']:
@@ -2997,18 +3015,20 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             passing+=[p.name for p in directory.iterdir() if p.name.startswith(('ui-','screen-')) or p.name=='calibration.json']
         if any(f.get('generator')=='dos-title' and f.get('calibrate') for f in case.get('fixtures',[])):
             passing.append('title-captures')
-        if result['outcome']=='pass':
-            for p in directory.iterdir():
-                if p.name not in passing and not (retain_overlay and (p==overlay or install and p.name=='untouched.qcow2')):
-                    if p.is_dir():shutil.rmtree(p)
-                    else:p.unlink()
-            result['artifacts']={k:v for k,v in result['artifacts'].items() if k in passing or (retain_overlay and k=='run.qcow2')}
-        else:
-            for name in ('q','serial.fifo','gate','file-limit'):
-                (directory/name).unlink(missing_ok=True)
-        result['artifacts']={k:v for k,v in result['artifacts'].items() if (directory/k).is_file()}
-        result['retention']={'keep_requested':keep,'passing_files':['result.json',*passing]}
-        (directory/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+        with lifetime.ownership():
+            if result['outcome']=='pass':
+                for p in directory.iterdir():
+                    if p.name not in passing and not (retain_overlay and (p==overlay or install and p.name=='untouched.qcow2')):
+                        if p.is_dir():shutil.rmtree(p)
+                        else:p.unlink()
+                result['artifacts']={k:v for k,v in result['artifacts'].items() if k in passing or (retain_overlay and k=='run.qcow2')}
+            else:
+                for name in ('q','serial.fifo','gate','file-limit'):
+                    (directory/name).unlink(missing_ok=True)
+            result['artifacts']={k:v for k,v in result['artifacts'].items() if (directory/k).is_file()}
+            result['retention']={'keep_requested':keep,'passing_files':['result.json',*passing]}
+            (directory/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+            lifetime.complete_boot()
         res.prune(directory.parent.parent if case.get('sweep') or install else directory.parent,max(5,case.get('_prune_keep',5)))
     return result,directory
 
@@ -3226,7 +3246,7 @@ def run_sweep(root, suite, case, profile, image, executable, firmware, host=None
     sequence = []; ended = False; number = 1; result = None
     directory = parent / 'boot-1'
     try:
-        subprocess.run([qemu_img,'create','-f','qcow2','-b',str(image),'-F','raw',str(shared)],
+        lifetime.run([qemu_img,'create','-f','qcow2','-b',str(image),'-F','raw',str(shared)],
                        check=True,stdout=subprocess.DEVNULL,timeout=10)
         for number in range(1, maximum + 1):
             selected = {**case, '_run_id':run_id, '_sweep_boot':number}
@@ -3280,6 +3300,7 @@ def select_cases(suite, identities):
     return {**suite, 'cases': [c for c in suite['cases'] if c.get('_smoke') or c.get('id') in identities]}
 
 
+@lifetime.protected_main
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--physical-capture',type=Path,action='append',default=[])
@@ -3294,6 +3315,7 @@ def main(argv=None):
         if options.image_sha256 and (not options.physical_capture or not re.fullmatch('[0-9a-f]{64}',options.image_sha256)):
             raise res.Refusal('--image-sha256 requires physical capture and 64 lowercase hex digits')
         if not all(c.isalnum() or c in '-_' for c in options.suite):raise res.Refusal('invalid suite name')
+        lifetime.set_summary(ROOT/'build/test-runs'/options.suite/'summary.json',options.suite)
         suite=select_cases(load_suite(options.suite), options.case)
         if options.win32_play_reference:
             selected = [c for c in suite['cases'] if not c.get('_smoke')]
@@ -3335,7 +3357,7 @@ def main(argv=None):
             host_evidence=None
             if suite.get('host_tests') or options.suite in ('all','f2-all') or options.suite.startswith(('f1-','f2-','f3-','f4-','f5-','f6-')):
                 started=time.monotonic()
-                checked=subprocess.run([sys.executable,'-m','unittest','discover','-s','tests/host','-v'],cwd=ROOT,capture_output=True,timeout=2400,  # host discovery: 530 tests take about 15 min alone (2026-10-14), more under load
+                checked=lifetime.run([sys.executable,'-m','unittest','discover','-s','tests/host','-v'],cwd=ROOT,capture_output=True,timeout=2400,  # host discovery: 530 tests take about 15 min alone (2026-10-14), more under load
                                        env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
                 output=checked.stdout+checked.stderr
                 if len(output)>res.LOG_CAP:raise res.Refusal('host fixture evidence exceeds log cap')

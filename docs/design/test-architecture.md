@@ -65,6 +65,43 @@ used copy-on-write. Earlier, `/tmp` (a 7.4 GiB tmpfs, that is RAM) filled with
    `systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=0`; free
    memory checked first; no `pmemsave` or RAM dumps unless a diagnosis needs
    them; no orphan `qemu-system` processes left behind.
+   SIGTERM, SIGINT and SIGHUP stop the current case's owned process groups
+   and systemd scope (TERM, a 2 s grace, then KILL and a bounded reap), including
+   helper sessions. The runner exits with `128 + signal`, writes `interrupted`
+   to `result.json` and the suite summary, and retains the overlay and logs.
+   Unexpected exceptions use the same fallback cleanup and write a failed
+   result even if ordinary case finalization itself failed. `cleanup.log`
+   records each PID signalled. Repeated termination signals cannot interrupt
+   this cleanup; child creation defers unwinding until ownership is registered.
+   Ordinary per-case teardown, deadlines, passing retention and locking remain
+   unchanged. Host coverage: `tests/host/test_runner_interrupt.py`.
+
+   Active LAN boots are registered centrally: a guard inside each executor
+   stops their groups before executor shutdown joins workers, releasing helper
+   pipe reads. Signal handlers only set state and raise; cleanup takes locks
+   in ordinary control flow. Fixture tools use the same owned sessions,
+   including streamed NTFS and DOS hashes. Completion, passing-artifact deletion and the result write
+   form one cancellation boundary: a signal before it retains the overlay;
+   a signal during or after it preserves the completed case verdict in an
+   interrupted suite. A first signal during exception cleanup determines the
+   exit status as well. LAN future collectors let termination exceptions
+   escape to the worker guard. Further signals retry unwinding outside deferred
+   cleanup, even if an earlier interruption was caught. In-process fixture
+   builders (including FAT resizer compilers/linkers, DOS tools and the MBR
+   assembler) use the same owned spawn boundary. NTFS library discovery runs
+   in an owned interpreter because [ctypes.util](https://github.com/python/cpython/blob/3.14/Lib/ctypes/util.py)
+   may start ldconfig, compilers and binutils internally. After cleanup evidence is
+   written, deferred signals refresh failed-case outcomes and interruption
+   metadata before the suite summary is published.
+
+   This follows [Python's signal delivery rules](https://docs.python.org/3/library/signal.html),
+   [session creation with Popen](https://docs.python.org/3/library/subprocess.html#subprocess.Popen)
+   and [Linux process-group signal semantics](https://man7.org/linux/man-pages/man2/kill.2.html).
+   The optional [PR_SET_PDEATHSIG](https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html)
+   is omitted: it is cleared on fork and covers the parent thread rather than
+   an entire systemd scope, and adding a Python `preexec_fn` is unsafe with
+   the runner's LAN threads. Existing scope lifetime limits remain a fallback
+   for uncatchable parent death; SIGKILL and host failure cannot run handlers.
 6. **Retention.** Passing runs keep only `result.json` and the serial log;
    the overlay and screenshots are deleted. Failing runs keep their artifacts.
    Only the last 5 runs per suite are kept, and the runner refuses to start

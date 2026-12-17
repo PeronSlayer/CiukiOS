@@ -1325,7 +1325,7 @@ const char *records(void) { return evidence; }
             return {'schema_version':1,'image':'full','cases':[case]} if path.name=='f1-input.json' else profile
         with patch.object(runner,'ROOT',self.root),patch.object(runner,'load',side_effect=load), \
              patch.object(res,'common_lock',return_value=lock),patch.object(runner.Host,'preflight',return_value=3*res.GIB), \
-             patch.object(runner.subprocess,'run',side_effect=checked),patch.object(runner,'run_case',side_effect=boot), \
+             patch.object(runner.lifetime,'run',side_effect=checked),patch.object(runner,'run_case',side_effect=boot), \
              patch.object(runner.shutil,'which',return_value='fake'),patch.object(runner,'find_firmware',return_value=self.firmware), \
              patch('sys.stdout',new_callable=io.StringIO):
             code=runner.main(['f1-input','--image',str(self.image)])

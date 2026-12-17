@@ -26,6 +26,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import runner_lifetime as lifetime
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -248,7 +249,7 @@ def detect(volume, strict=True):
     kernel's probe does (native_activation.c native_layout_probe). A
     reader whose next mtools step reports the same failure itself passes
     strict=False."""
-    p = subprocess.run(['mtype', '-i', str(volume), '::' + MARKER], capture_output=True, timeout=120,
+    p = lifetime.run(['mtype', '-i', str(volume), '::' + MARKER], capture_output=True, timeout=120,
                        env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1'))
     if p.returncode:
         if b'not found' in p.stderr or not strict:
@@ -257,7 +258,7 @@ def detect(volume, strict=True):
     extra = parse_marker(p.stdout)
     candidates = []
     for suffix in ('', '.new', '.bak'):
-        r = subprocess.run(['mtype', '-i', str(volume), '::/CiukiOS/System/Security/allocations' + suffix],
+        r = lifetime.run(['mtype', '-i', str(volume), '::/CiukiOS/System/Security/allocations' + suffix],
                            capture_output=True, timeout=120,
                            env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1'))
         if not r.returncode:

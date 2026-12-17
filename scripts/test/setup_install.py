@@ -12,6 +12,7 @@ import re
 import secrets
 import struct
 import subprocess
+import runner_lifetime as lifetime
 import sys
 import time
 
@@ -311,7 +312,7 @@ class Session(acc.Session):
 
 
 def create_disk(qemu_img, path):
-    subprocess.run([qemu_img, 'create', '-f', 'qcow2', str(path), str(setup_cd.SIZE)],
+    lifetime.run([qemu_img, 'create', '-f', 'qcow2', str(path), str(setup_cd.SIZE)],
                    check=True, stdout=subprocess.DEVNULL, timeout=10)
 
 

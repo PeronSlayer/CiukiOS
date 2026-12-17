@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import subprocess
+import runner_lifetime as lifetime
 import argparse
 import re
 import struct
@@ -301,7 +302,7 @@ def win16_files():
 
 
 def command(args):
-    p = subprocess.run(args, capture_output=True, text=True, env=dict(os.environ, LC_ALL='C.UTF-8', TZ='UTC'))
+    p = lifetime.run(args, capture_output=True, text=True, env=dict(os.environ, LC_ALL='C.UTF-8', TZ='UTC'))
     if p.returncode:
         raise ValueError('ISO fixture command failed: ' + ' '.join(map(str, args)) + '\n' + p.stderr[-3000:])
     return p

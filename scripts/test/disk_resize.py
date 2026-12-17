@@ -32,6 +32,7 @@ import re
 import shutil
 import struct
 import subprocess
+import runner_lifetime as lifetime
 import sys
 import time
 from pathlib import Path
@@ -335,7 +336,7 @@ def stage(host, case, image, overlay, directory, root, cancel_event=None):
     start, size = dos_games.partition(image)
     if (start // SECTOR, size // SECTOR) != (C_START, C_SECTORS):
         raise res.Refusal('canonical C: geometry changed: %d+%d' % (start // SECTOR, size // SECTOR))
-    subprocess.run(['qemu-img', 'resize', '-f', 'qcow2', str(overlay), str(DISK_SECTORS * SECTOR)],
+    lifetime.run(['qemu-img', 'resize', '-f', 'qcow2', str(overlay), str(DISK_SECTORS * SECTOR)],
                    check=True, stdout=subprocess.DEVNULL, timeout=60)
     # C: files (layout-aware paths, every byte read back by copy_files).
     c_sources = {C_DIR + '/' + name: content(seed, size_) for name, size_, seed in C_FILES}
@@ -578,7 +579,7 @@ def write_extend_sources(directory, plan):
 
 
 def _mtools(args, timeout=3600):
-    p = subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout,
+    p = lifetime.run([str(a) for a in args], capture_output=True, timeout=timeout,
                        env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1'))
     if p.returncode:
         raise ValueError('fixture command failed: ' + ' '.join(map(str, args))[:300] + '\n' +
@@ -791,7 +792,7 @@ def build_resizer(directory, sanitize=False):
     runpy.run_path(str(ROOT / 'apps/fatresz/build.py'))['build'](out / 'fatresz', 'clang', True)
     env = dict(os.environ, TMPDIR=str(out))
     tool = out / 'fatresize_tool'
-    subprocess.run(['clang', '-std=c17', *opt, '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined', *san, '-DFS_HOST',
+    lifetime.run(['clang', '-std=c17', *opt, '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined', *san, '-DFS_HOST',
                     '-D_POSIX_C_SOURCE=200809L', '-pthread', '-I', str(ROOT / 'src/kernel/include'),
                     '-I', str(ROOT / 'src/kernel/fs'), str(ROOT / 'tests/host/fs/fatresize_tool.c'),
                     str(ROOT / 'src/kernel/fs/fatresize.c'), str(ROOT / 'src/kernel/fs/scandisk.c'),
@@ -804,7 +805,7 @@ def build_resizer(directory, sanitize=False):
 
 def run_resizer(tool, disk, old_start, old_count, new_start, new_count, extra=(), timeout=7200):
     """fatresize_tool DISK run 0 0 OLD NEW; returns its key=value lines as a dict."""
-    p = subprocess.run([str(tool), str(disk), 'run', '0', '0', str(old_start), str(old_count), str(new_start),
+    p = lifetime.run([str(tool), str(disk), 'run', '0', '0', str(old_start), str(old_count), str(new_start),
                         str(new_count), *extra], capture_output=True, text=True, timeout=timeout)
     out = {'_text': p.stdout, '_stderr': p.stderr[-1500:], 'returncode': p.returncode}
     for line in p.stdout.splitlines():
@@ -955,7 +956,7 @@ def stage_extend(host, case, image, overlay, directory, root, cancel_event=None)
     if (start // SECTOR, size // SECTOR) != (C_START, C_SECTORS):
         raise res.Refusal('canonical C: geometry changed: %d+%d' % (start // SECTOR, size // SECTOR))
     began = time.monotonic()
-    subprocess.run(['qemu-img', 'resize', '-f', 'qcow2', str(overlay), str(EXT_DISK_SECTORS * SECTOR)],
+    lifetime.run(['qemu-img', 'resize', '-f', 'qcow2', str(overlay), str(EXT_DISK_SECTORS * SECTOR)],
                    check=True, stdout=subprocess.DEVNULL, timeout=60)
     tool = build_resizer(directory / 'resizer')
     with host.export_writable(overlay, directory, 0, EXT_DISK_SECTORS * SECTOR) as disk:
@@ -1000,7 +1001,7 @@ def stage_extend(host, case, image, overlay, directory, root, cancel_event=None)
 
 
 def _run_long(args, timeout=1800):
-    p = subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout)
+    p = lifetime.run([str(a) for a in args], capture_output=True, timeout=timeout)
     if p.returncode:
         raise ValueError('fixture command failed: ' + ' '.join(map(str, args)) + '\n' +
                          (p.stdout + p.stderr).decode(errors='replace')[-1500:])

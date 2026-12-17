@@ -20713,7 +20713,7 @@
          ["16c9274683a2a19e6d0c6d2d8ae1d8d0793da6fa4c769c1d9d858371d392c00c", [50]],
          ["8424676036540b7972f88acbe1cf764302218e0c3eb76a034c4431998301beb8", [43]],
          ["9857b4e31278f7e942536014a7c444ec8a6bb47df8afcba2bff170eb8806a4a3", [42]],
-         ["e7f2f7ded9a24f93a55c5d2fd15f36afdf9f3ef581f375448b5cdde734a477e7", [44]]
+         ["a7c8a0a6887d6570b99e7a07a221f601d983632fd94aef7d30fe554fdfe39190", [52]]
        ]}
     ],
     "scripts/build_emoji.py": [
@@ -21573,7 +21573,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["56e9a666a6e3e412c6a931f5f6a31237c64c4cc074fc2b92ad90f252cfd10473", [175]],
-         ["7376264d9c80dbefcac541460e0d8943c8ce3d5b368195aa53747dc8efabfe1f", [176]],
+         ["3ccf9d7e0c0049dcfc7476ce4aea72504a7ece98c91d611d56f1055a83359d90", [183]],
          ["a3549260632d10f418c1d166128021009fab968ec92898e735e7429cc2f549c2", [128]],
          ["a3b6eeafdfe59d8236b85aeec7c0298f71f3a327471e6dc9042290dcd65218d6", [173]]
        ]}
@@ -21582,7 +21582,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["23fd1ea84b846496779071f1940b82971842c37d01eb39374f8086f8f5003ce1", [119]],
-         ["a9eec6ab560fa62a0a49df7b445105ef94f2630075eec16ee8952c715474a8c0", [105]],
+         ["562c5343305e69a4f901e47c8bf370fdebe33ebcdf69fea121be14a050e3567e", [112]],
          ["d2c4c7baad488a8aee29ccae3a50ea29f32bcd0008c132c751e44305c224e215", [102]]
        ]}
     ],
@@ -23434,7 +23434,7 @@
          ["0649dab7c2335ac17a4833781d2adfae06be799e27ce610d74193686d5601db7", [240]],
          ["18fb64d44aa54c22f59d2abd6408999cf3c511f06acb5d6f0df637ea3d2af29f", [92]],
          ["71dc60ed9b7750b945f1747c8dc65ee0d25d474267de6f7b61367976627833d4", [90]],
-         ["769d1aa4d75cf66e89f71ab48afa2a0ec81cf11c32ae828ed40508a6ede7cf2e", [260]],
+         ["5ed308f2dc9db03fbf449d28c800394bf33505d4da5405762ef6921cffc6114c", [261]],
          ["7cf4b8eda0dd9576136a1cf343a469f0b29eb30fd1fa2fb71496bb7a8f013307", [284]],
          ["845969a879e23dac06a500b449fbd1e3887e50e736202058aa43681848910b4d", [224]],
          ["95c2266d624d6a7dc5bdf2bec293dd564322bcabfb8c46b102ab6448d60b1e4c", [171]],
@@ -23898,7 +23898,7 @@
     "scripts/win32/gdi32.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["6153b9dc403a7fc3b464d2625835db5a10e1b525a7ab1631cfff572c5efb5d9f", [36]]
+         ["9a3cd996b3a58087fa16e05f2f6c5ab43b89e08ed9d3d1e3ab15f051c7d25e00", [43]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [

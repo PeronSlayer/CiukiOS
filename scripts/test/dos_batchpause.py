@@ -1,6 +1,7 @@
 """fx-batchpause: isolated acceptance fixture, never part of acc-t23 yet."""
 from pathlib import Path
 import subprocess
+import runner_lifetime as lifetime
 
 
 def stage(host, image, overlay, directory, root):
@@ -8,7 +9,7 @@ def stage(host, image, overlay, directory, root):
     folder = Path(directory) / 'batchpause'
     folder.mkdir(parents=True, exist_ok=True)
     program = folder / 'BPSTEP.COM'
-    subprocess.run(['nasm', '-f', 'bin', str(Path(root) / 'tests/suites/fixtures/batchpause/bpstep.asm'),
+    lifetime.run(['nasm', '-f', 'bin', str(Path(root) / 'tests/suites/fixtures/batchpause/bpstep.asm'),
                     '-o', str(program)], check=True)
     # The launcher executes this batch in the session shell. No COMMAND /C.
     batch = (b'@ECHO OFF\r\nD:\r\nCD \\SYSTEM\\MEDIA\\BPAUSE\r\n'

@@ -31,6 +31,13 @@ PERSONALITY = {"CIUKIDOS_EXTERNAL_XMS": 1, "STAGE1_SELFTEST_AUTORUN": 0,
                "CIUKIDOS_FIRMWARE_MOUSE": 1, "WOLF_RUNTIME_DIAG": 0}
 
 
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
+
+
 def digest(path):
     h = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -42,7 +49,7 @@ def digest(path):
 def assemble(source, output, definitions=None):
     command = ["nasm", "-f", "bin", str(ROOT / source), "-o", str(output)]
     command += [f"-D{name}={value}" for name, value in (definitions or {}).items()]
-    subprocess.run(command, cwd=ROOT, check=True)
+    owned_run(command, cwd=ROOT, check=True)
     return output.read_bytes()
 
 
@@ -114,7 +121,7 @@ def watcom_build(source, name, work):
     env = {"WATCOM": str(WATCOM), "INCLUDE": str(WATCOM / "h"),
            "PATH": f"{WATCOM / 'binl64'}:{WATCOM / 'binl'}:/usr/bin:/bin"}
     stem = name.split(".")[0]
-    subprocess.run([str(wcl), "-zq", "-bt=dos", "-l=dos4g", f"-fm={stem}.map", f"-fo={stem}.o", f"-fe={name}", str(ROOT / source)],
+    owned_run([str(wcl), "-zq", "-bt=dos", "-l=dos4g", f"-fm={stem}.map", f"-fo={stem}.o", f"-fe={name}", str(ROOT / source)],
                    cwd=folder, env=env, check=True, stdout=subprocess.DEVNULL)
     runtime_sources.audit_link_map((folder / (stem + ".map")).read_text(encoding="latin-1"),
                                    "2.0", WATCOM, root=ROOT)
@@ -272,9 +279,9 @@ def resize_fat16(image, sectors):
     volume = str(image) + (f"@@{start * 512}" if start else "")
     with tempfile.TemporaryDirectory(dir=image.parent, prefix="dos-resize-") as temporary:
         folder = Path(temporary); tree = folder / "tree"; tree.mkdir()
-        listing = subprocess.run(["mdir", "-b", "-i", volume, "::/"], check=True, capture_output=True)
+        listing = owned_run(["mdir", "-b", "-i", volume, "::/"], check=True, capture_output=True)
         if listing.stdout.strip():
-            subprocess.run(["mcopy", "-s", "-m", "-i", volume, "::/*", str(tree)], check=True, capture_output=True)
+            owned_run(["mcopy", "-s", "-m", "-i", volume, "::/*", str(tree)], check=True, capture_output=True)
         files, directories = {}, []
         for path in sorted(tree.rglob("*")):
             name = path.relative_to(tree).as_posix().upper()
@@ -305,7 +312,7 @@ def resize_fat16(image, sectors):
         with image.open("rb") as source, rebuilt.open("r+b") as dest:
             source.seek((start + 1) * 512); dest.seek(512)
             dest.write(source.read((reserved - 1) * 512))
-        subprocess.run(["fsck.fat", "-n", str(rebuilt)], check=True, capture_output=True)
+        owned_run(["fsck.fat", "-n", str(rebuilt)], check=True, capture_output=True)
         reader = script_module("dos_conformance")
         for name, sha in before.items():
             if hashlib.sha256(reader.read_file(rebuilt, name)).hexdigest() != sha:
