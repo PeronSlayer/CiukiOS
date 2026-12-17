@@ -1,6 +1,13 @@
 {
   "schema_version": 1,
-  "description": "Offline recipient rebuild imports: pinned compiler prerequisites and original public shareware/demo archives. Runtime sources, game package records, our scripts and redistribution texts stay on the CD.",
+  "description": "Offline recipient rebuild imports: pinned compiler prerequisites and original public shareware/demo archives. Runtime sources, game package records, our scripts and redistribution texts stay on the CD. host_tests lists separate audit-only downloads, not required recipient rebuild imports.",
+  "host_tests": [
+    {
+      "title": "FontTools 4.68.0 pure-Python wheel (MIT), symbol-source audit and offline font recipes",
+      "pin": "assets/fonts/fallback/UPSTREAM.json",
+      "key": "fonttools"
+    }
+  ],
   "prerequisites": [
     {
       "title": "Open Watcom 1.9 Linux C/C++ installer",

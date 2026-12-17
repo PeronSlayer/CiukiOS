@@ -55,7 +55,21 @@ advances are capped at that maximum. Noto outlines are uniformly
 scaled/translated into each cell and the old ascent/descent. This is a
 semantic replacement, with different outlines, not proprietary pixel parity.
 
-Rebuild offline with Python and **FontTools 4.68.0** installed:
+Rebuild offline with Python and **FontTools 4.68.0**. Its universal wheel is
+pinned (size, SHA-256, MIT licence and upstream hash reference) in
+`UPSTREAM.json`, listed in the `host_tests` group of
+`config/toolchain-prerequisites.json`. Download once:
+
+```sh
+curl --fail --location --output build/downloads/fonttools-4.68.0-py3-none-any.whl https://files.pythonhosted.org/packages/35/74/4ea331ecc65ba05a58b1e4e8ccd604c8a15565f876dfbf93fc2a2ea2e22b/fonttools-4.68.0-py3-none-any.whl
+```
+
+The audit verifies the wheel before importing it and supplies that same wheel
+to the builder subprocesses; it needs no system Python package installation.
+`CIUKI_FONTTOOLS_WHEEL` can select an on-disk cache with identical pinned bytes.
+A missing or mismatched wheel fails with its path and the `curl` invocation that provides it.
+For standalone asset maintenance, install that verified wheel or set
+`PYTHONPATH=build/downloads/fonttools-4.68.0-py3-none-any.whl`:
 
 ```sh
 python3 assets/fonts/fallback/build_wingdings.py --output /tmp/wingding-rebuilt.ttf

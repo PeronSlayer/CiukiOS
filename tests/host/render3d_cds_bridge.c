@@ -22,6 +22,8 @@ static unsigned locks;
 HWND u32_foreground;
 #define foreground u32_foreground
 static DWORD last_error=31;
+/* No deferred-output queue in this synchronous fixture; use display.c's sink. */
+BOOL u32_defer_line(const char *line) { (void)line; return 0; }
 void u32_lock(void) { locks++; }
 void u32_unlock(int *p) { (void)p; assert(locks); locks--; }
 DWORD u32_tid(void) { return 1; }

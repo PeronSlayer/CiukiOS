@@ -55,7 +55,7 @@ class Family:
         subprocess.run(['nice', '-n', '19', *command, *cls.extra, str(ROOT / 'tests/host' / cls.test),
                         *[str(VIDEO / u) for u in cls.units], '-o', str(cls.binary)], check=True)
 
-    def test_scenarios(self):
+    def run_scenarios(self):
         for scenario in self.scenarios:
             with self.subTest(scenario=scenario):
                 done = subprocess.run([str(self.binary), scenario], capture_output=True, text=True, timeout=300,
@@ -65,6 +65,9 @@ class Family:
 
 
 class Rage128(Family, unittest.TestCase):
+    def test_scenarios(self):
+        self.run_scenarios()
+
     name = 'r128'
     test = 'r128_mesa_lock_test.c'
     units = ('rage128/mesa_drm.c', 'rage128/mesa_owner.c', 'drm/drm.c', 'rage128/mesa_cce.c', 'drm/dri1_irq.c')
@@ -78,6 +81,9 @@ class Rage128(Family, unittest.TestCase):
 
 
 class Radeon(Family, unittest.TestCase):
+    def test_scenarios(self):
+        self.run_scenarios()
+
     name = 'radeon'
     test = 'radeon_mesa_lock_test.c'
     units = ('radeon2d/mesa_owner.c', 'drm/drm.c')
@@ -86,6 +92,9 @@ class Radeon(Family, unittest.TestCase):
 
 
 class Mach64(Family, unittest.TestCase):
+    def test_scenarios(self):
+        self.run_scenarios()
+
     name = 'mach64'
     test = 'mach64_mesa_lock_test.c'
     units = ('mach64/mesa_owner.c', 'drm/drm.c')
@@ -93,6 +102,9 @@ class Mach64(Family, unittest.TestCase):
 
 
 class Nouveau(Family, unittest.TestCase):
+    def test_scenarios(self):
+        self.run_scenarios()
+
     name = 'nv2d'
     test = 'nv2d_mesa_lock_test.c'
     # fx-nv30 round 6: the real render3d.c serves the owner stop's service close

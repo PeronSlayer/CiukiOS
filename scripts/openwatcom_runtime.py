@@ -7,8 +7,13 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tarfile
 
+# Also support spec_from_file_location(), whose caller need not add scripts/.
+SCRIPTS = str(Path(__file__).resolve().parent)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
 import source_archive
 import toolchain_prerequisites as prerequisites
 
