@@ -210,6 +210,24 @@ int32_t ui_kernel_call(void *record, uint32_t bytes) {
     return (int32_t)w32_system_call(thread, record);
   }
   if (header->operation == W32_DIAGNOSTIC) {
+#ifdef HLPAINT3_USER
+    /* Translate the host address into model RAM just like W32_MESSAGE.
+     * The kernel must do its own bounded resident reads and validation. */
+    struct ciuki_w32_diagnostic *a=record;
+    if (a->kind==CIUKI_W32_DIAG_PAINT) {
+      uint32_t address;
+      uint8_t *arg=a->payload+sizeof(struct ciuki_w32_paint);
+      memcpy(&address,arg,sizeof(address));
+      if (address) {
+        CHECK(!ua_write(thread->process->memory,buffers[current_thread],(void *)(uintptr_t)address,
+                        sizeof(struct ciuki_w32_paint_batch)));
+        memcpy(arg,&buffers[current_thread],sizeof(address));
+        w32_diagnostic_record(thread,record);
+        memcpy(arg,&address,sizeof(address));
+        return 0;
+      }
+    }
+#endif
     w32_diagnostic_record(thread, record);
     return 0;
   }

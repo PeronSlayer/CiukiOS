@@ -501,7 +501,7 @@ static void validated(HWND h) {
   struct u32_window *w=u32_window(h),*root=u32_root(w);
   if (root && paint_finished(w) &&
       (root->paint_hold_at || root->paint_first_show || root->paint_buffered || u32_display_leased()) &&
-      (root->damage.n || root->scroll_pending || root->dcs || root->paint_hold_at))
+      (root->damage.n || root->scroll_pending || root->dcs || root->paint_hold_at || root->paint_first_busy))
     u32_flush_now();
 }
 BOOL W32API ValidateRect(HWND h, const RECT *rect) {
@@ -1395,7 +1395,7 @@ void u32_paint_callback(HWND h, BOOL enter) {
     }
   }
   if (!enter && (!w || !open[w-u32_windows]) &&
-      (!root || root->damage.n || root->scroll_pending || root->paint_hold_at || root->dcs)) {
+      (!root || root->damage.n || root->scroll_pending || root->paint_hold_at || root->dcs || root->paint_first_busy)) {
     DWORD saved=GetLastError();
     u32_flush_now();
     SetLastError(saved);
@@ -1424,7 +1424,10 @@ void u32_paint_show_done(HWND *h) {
   u32_defer_first_show(w->handle,w->tid,start,now,!!(w->style&WS_VISIBLE));
 }
 static BOOL paint_hold(struct u32_window *root, DWORD now) {
-  if (root->paint_batch_depth && paint_hold_elapsed(now,root->paint_batch_at)<PAINT_HOLD_MS) {
+  BOOL first_due=root->paint_first_show && root->paint_first_show_at &&
+      paint_hold_elapsed(now,root->paint_first_show_at)>=PAINT_HOLD_MS;
+  if (!first_due && !root->paint_first_busy && root->paint_batch_depth &&
+      paint_hold_elapsed(now,root->paint_batch_at)<PAINT_HOLD_MS) {
     u32_presentation_arm(PAINT_HOLD_MS-paint_hold_elapsed(now,root->paint_batch_at));
     return 1;
   }
@@ -1444,16 +1447,18 @@ static BOOL paint_hold(struct u32_window *root, DWORD now) {
    * Do not charge a slow desktop RPC against the following first paint. */
   if (setup) return 1;
   BOOL pending=tree_paint_pending(root,now,&holding,&expired);
-  /* Ordinary first show must also publish an application which never goes
-   * idle (Wine 10.0 dce.c flush_window_surfaces). This is an absolute bound
-   * from show, independent of each paint's renewable progress deadline. */
-  if (root->paint_first_show && !root->paint_buffered && !u32_display_leased() && root->paint_first_show_at &&
-      paint_hold_elapsed(now,root->paint_first_show_at)>=PAINT_HOLD_MS) {
-    root->paint_hold_timed_out=1;
-    pending=0;
-  }
-  if (!leased || !pending) {
-    paint_wait_clear(root);
+  /* Wine 10.0 dce.c:748-764 also flushes a busy client. The desktop copy
+   * retires paint_first_show before the lease presenter checks readiness
+   * again. Let that same busy paint through until its tree drains, even
+   * if it writes again between the copy and the screen transfer. */
+  root->paint_first_busy=pending && (first_due || root->paint_first_busy) &&
+      (root->paint_buffered || u32_display_leased());
+  if (!pending || first_due || root->paint_first_busy) {
+    /* Publication does not validate the window. A sibling tree on this
+     * thread still waits behind the selected painter, including across
+     * lease release. Retire its queue position only when it drains. */
+    if (pending) root->paint_hold_timed_out=1;
+    else paint_wait_clear(root);
     DWORD held = root->paint_hold_at ? paint_hold_elapsed(now,root->paint_hold_at) : 0;
     BOOL expired = root->paint_hold_timed_out;
     if (held >= 17) {
@@ -1502,6 +1507,7 @@ BOOL u32_paint_tree_ready(struct u32_window *w, DWORD now) {
     w->paint_hold_at=0;
     w->paint_progress_at=0;
     w->paint_hold_timed_out=0;
+    w->paint_first_busy=0;
     return 1;
   }
   /* A GDI thread can finish drawing while another thread owns USER, so its
@@ -1530,14 +1536,14 @@ DWORD u32_paint_hold_due(void) {
   DWORD now = u32_ticks(), due = 0xffffffffu;
   for (UINT i=0;i<u32_window_end;i++) {
     const struct u32_window *w=&u32_windows[i];
-    if (w->handle && w->paint_batch_depth && !w->destroying && (w->damage.n || w->scroll_pending || w->dcs) &&
-        IsWindowVisible(w->handle) && !IsIconic(w->handle)) {
+    BOOL batch=w->paint_batch_depth && (w->damage.n || w->scroll_pending || w->dcs);
+    if (w->handle && batch && !w->destroying && IsWindowVisible(w->handle) && !IsIconic(w->handle)) {
       DWORD elapsed=paint_hold_elapsed(now,w->paint_batch_at);
       if (elapsed<PAINT_HOLD_MS && PAINT_HOLD_MS-elapsed<due) due=PAINT_HOLD_MS-elapsed;
     }
     if (!w->handle || w->parent || w->destroying || !w->paint_first_show ||
-        ((w->paint_buffered || u32_display_leased()) && (!w->paint_show_pending || w->paint_show_ready)) ||
-        !w->paint_hold_at || !w->paint_first_show_at || !IsWindowVisible(w->handle) || IsIconic(w->handle)) continue;
+        (!w->paint_hold_at && !batch) || !w->paint_first_show_at ||
+        !IsWindowVisible(w->handle) || IsIconic(w->handle)) continue;
     DWORD elapsed=paint_hold_elapsed(now,w->paint_first_show_at);
     DWORD remaining=elapsed>=PAINT_HOLD_MS ? 0 : PAINT_HOLD_MS-elapsed;
     if (remaining<due) due=remaining;

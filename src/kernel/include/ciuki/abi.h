@@ -7777,6 +7777,46 @@ struct ciuki_w32_paint_call {
 };
 _Static_assert(sizeof(struct ciuki_w32_paint_call) == 64, "resident paint marker");
 
+/* Process-local page samples. A slow PUBLISH may append the 32-bit
+ * address of one resident batch after ciuki_w32_paint in its payload.
+ * BEGIN returns a one-based clock slot in status, zero if unavailable.
+ * Convert cycles once at publication using the kernel calibration. When
+ * use_cycles is zero the cycle fields carry millisecond deltas instead.
+ * The queue page tail contains only this process's active owner counters. */
+#define CIUKI_W32_PAINT_SLOW_MS 50u
+#define CIUKI_W32_PAINT_TOP 8u
+#define CIUKI_W32_PAINT_SLOTS 16u
+#define CIUKI_W32_PAINT_CLOCKS 0x900u
+struct ciuki_w32_paint_clock {
+    uint32_t use_cycles;
+    uint32_t user_ticks;
+    uint32_t faults;
+    uint32_t read;
+    uint32_t written;
+};
+struct ciuki_w32_paint_sample {
+    struct ciuki_w32_paint_call call;
+    uint32_t cycles_lo;
+    uint32_t cycles_hi;
+    uint32_t user_ticks;
+    uint32_t faults;
+    uint32_t read;
+    uint32_t written;
+};
+struct ciuki_w32_paint_total {
+    uint32_t count;
+    uint32_t faults;
+    uint32_t cycles_lo;
+    uint32_t cycles_hi;
+};
+struct ciuki_w32_paint_batch {
+    uint32_t count;
+    uint32_t dropped;
+    struct ciuki_w32_paint_total totals[15];
+    struct ciuki_w32_paint_sample top[CIUKI_W32_PAINT_TOP];
+};
+_Static_assert(sizeof(struct ciuki_w32_paint_batch) == 952, "bounded paint batch");
+
 struct ciuki_w32_diagnostic {
     struct ciuki_w32_header header;
     uint32_t kind;
@@ -8028,6 +8068,9 @@ struct ciuki_w32_queue_status {
     struct ciuki_w32_queue_thread threads[CIUKI_W32_QUEUE_THREADS];
 };
 _Static_assert(sizeof(struct ciuki_w32_queue_status) == 2080, "ciuki_w32_queue_status frozen size");
+_Static_assert(sizeof(struct ciuki_w32_queue_status) <= CIUKI_W32_PAINT_CLOCKS &&
+               CIUKI_W32_PAINT_CLOCKS + CIUKI_W32_PAINT_SLOTS * sizeof(struct ciuki_w32_paint_clock) <= 4096,
+               "paint counters fit in the process queue page");
 
 
 /* F6 approved extension, 2026-10-20; public integers are SDK-owned. */

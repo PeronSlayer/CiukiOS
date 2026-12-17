@@ -172,7 +172,10 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
                 return 0;
             }
             if (a->status || !q.hwnd || q.action<CIUKI_W32_PAINT_BEGIN || q.action>CIUKI_W32_PAINT_CANCEL) return -EINVAL;
-            for (unsigned i=sizeof(q);i<sizeof(a->payload);i++) if (a->payload[i]) return -EINVAL;
+            unsigned used=sizeof(q);
+            if (q.action==CIUKI_W32_PAINT_PUBLISH && q.wall_ms>=CIUKI_W32_PAINT_SLOW_MS)
+                used+=sizeof(uint32_t); /* optional resident batch address */
+            for (unsigned i=used;i<sizeof(a->payload);i++) if (a->payload[i]) return -EINVAL;
             return 0;
         }
         if (a->kind == CIUKI_W32_DIAG_TRACE) {

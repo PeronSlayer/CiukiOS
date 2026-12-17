@@ -266,17 +266,8 @@ static void W32API drawn(void) {
   if (!u32_held_drawn())
     __atomic_store_n(&held_pending, 1, __ATOMIC_RELEASE);
 }
+const struct ciuki_w32_paint_batch *(W32API *u32_gdi_paint_page)(const struct ciuki_w32_paint *,DWORD);
 static BOOL W32API diagnostic(const char *line,const char *phase) {
-  if (!line && phase && !__builtin_strcmp(phase,"paint-active")) {
-#ifdef W32_HOST_MODEL
-    /* Historical comparison fixtures can omit the metrics unit. */
-    extern volatile DWORD u32_paint_active __attribute__((weak));
-    if (!&u32_paint_active) return 0;
-#else
-    extern volatile DWORD u32_paint_active;
-#endif
-    return __atomic_load_n(&u32_paint_active,__ATOMIC_ACQUIRE)!=0;
-  }
   return u32_gdi_diagnostic(line,phase);
 }
 static BOOL fill(HDC dc, const RECT *r, HBRUSH brush) {
@@ -582,6 +573,7 @@ void u32_gdi_ensure(void) {
   *(void **)(&g.move_surface) = GetProcAddress(module, "w32_gdi_move_surface");
   *(void **)(&g.copy_surface) = GetProcAddress(module, "w32_gdi_copy_surface");
   *(void **)(&g.resident_surface) = GetProcAddress(module, "w32_gdi_resident_surface");
+  *(void **)(&u32_gdi_paint_page)=GetProcAddress(module,"w32_gdi_paint_page");
   u32_set_gdi(&adapter);
   g.palette_hook(palette_notify, 0);
   /* fx-hlplay, optional: without it a held DC's drawing is published at the

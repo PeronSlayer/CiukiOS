@@ -193,6 +193,44 @@ static BOOL convert_mono_16(dib_info *dst, const dib_info *src, const RECT *r) {
   }
   return TRUE;
 }
+/* Wine convert_to_16 (1-bit source) followed by R2_MASKPEN. With
+ * complete mask bytes and no spare bits the two operations can share a
+ * row. No temporary DIB, second walk or read outside a clip. */
+static BOOL mono_and_565(const dib_info *dst,const RECT *target,const dib_info *src,const RECT *sr,
+                         const struct clipped_rects *clips,
+                         void (*notify)(void *,const struct wine_rect *),void *opaque) {
+  if (dst->bit_count!=16 || dst->red_mask!=0xf800 || dst->green_mask!=0x7e0 || dst->blue_mask!=31 ||
+      src->bit_count!=1 || src->color_table_size!=2) return FALSE;
+  for (int i=0;i<clips->count;i++) {
+    const RECT *r=&clips->rects[i];
+    if ((sr->left+r->left-target->left)&7 || (r->right-r->left)&7) return FALSE;
+  }
+  int conversion __attribute__((cleanup(gdi_conversion_end))) =
+      (uint64_t)(target->right-target->left)*(target->bottom-target->top)>=4096 ? gdi_conversion_begin(2) : -1;
+  WORD c[2]={rgbquad_to_pixel_masks(dst,src->color_table[0]),rgbquad_to_pixel_masks(dst,src->color_table[1])};
+  DWORD groups[16][2];
+  for (unsigned n=0;n<16;n++) {
+    groups[n][0]=c[n>>3]|((DWORD)c[(n>>2)&1]<<16);
+    groups[n][1]=c[(n>>1)&1]|((DWORD)c[n&1]<<16);
+  }
+  for (int i=0;i<clips->count;i++) {
+    const RECT *r=&clips->rects[i];
+    for (int y=r->top;y<r->bottom;y++) {
+      const BYTE *in=get_pixel_ptr_1(src,sr->left+r->left-target->left,sr->top+y-target->top);
+      BYTE *out=(BYTE *)get_pixel_ptr_16(dst,r->left,y);
+      for (int x=r->left;x<r->right;x+=8,out+=16) {
+        BYTE v=*in++;
+        DWORD pixels[4];
+        __builtin_memcpy(pixels,out,16);
+        pixels[0]&=groups[v>>4][0];pixels[1]&=groups[v>>4][1];
+        pixels[2]&=groups[v&15][0];pixels[3]&=groups[v&15][1];
+        __builtin_memcpy(out,pixels,16);
+      }
+    }
+    if (notify) {struct wine_rect rect={r->left,r->top,r->right,r->bottom};notify(opaque,&rect);}
+  }
+  return TRUE;
+}
 /* Common two-input 565 ROPs operate on two pixels at a time. Avoid the
  * generic ROP-code interpreter's masks/shifts for every WORD. Overlap and
  * spare-bit layouts keep the upstream path. */
@@ -217,15 +255,15 @@ static BOOL rop_565(const dib_info *dst,const RECT *target,const dib_info *src,c
       const BYTE *in=(const BYTE *)get_pixel_ptr_16(src,sr->left+r->left-target->left,sr->top+y-target->top);
       int x=r->left;
       for (;x+2<=r->right;x+=2,in+=4,out+=4) {
-        DWORD a,b;memcpy(&a,out,4);memcpy(&b,in,4);
-        a=rop==0x88 ? a&b : rop==0xee ? a|b : a^b;memcpy(out,&a,4);
+        DWORD a,b;__builtin_memcpy(&a,out,4);__builtin_memcpy(&b,in,4);
+        a=rop==0x88 ? a&b : rop==0xee ? a|b : a^b;__builtin_memcpy(out,&a,4);
       }
       if (x<r->right) {
-        WORD a,b;memcpy(&a,out,2);memcpy(&b,in,2);
-        a=rop==0x88 ? a&b : rop==0xee ? a|b : a^b;memcpy(out,&a,2);
+        WORD a,b;__builtin_memcpy(&a,out,2);__builtin_memcpy(&b,in,2);
+        a=rop==0x88 ? a&b : rop==0xee ? a|b : a^b;__builtin_memcpy(out,&a,2);
       }
-      if (notify) {struct wine_rect row={r->left,y,r->right,y+1};notify(opaque,&row);}
     }
+    if (notify) {struct wine_rect rect={r->left,r->top,r->right,r->bottom};notify(opaque,&rect);}
   }
   return TRUE;
 }
@@ -322,6 +360,10 @@ int wine_dib_rop_written(const struct wine_dib *dst, const struct wine_rect *dst
   if (src) {
     glue_init(&s, src);
     source = &s.dib;
+    if (rop3==0x88 && mono_and_565(&pdev.dib,&target,source,&src_rect,&clipped,notify,opaque)) {
+      free_clipped_rects(&clipped);
+      return 1;
+    }
     if (!glue_matching(&pdev.dib, &s.dib)) {
       /* dibdrv_PutImage: the source in the destination's format first. */
       if (create_tmp_dib(&pdev.dib, width, height, &converted)) {
@@ -544,16 +586,32 @@ int wine_dib_mono(const struct wine_dib *dst, const struct wine_dib *src, uint32
     int conversion __attribute__((cleanup(gdi_conversion_end))) =
         (uint64_t)src->width*src->height>=4096 ? gdi_conversion_begin(1) : -1;
     WORD value=rgbquad_to_pixel_masks(&s.dib,background);
-    WORD mask=src->masks[0]|src->masks[1]|src->masks[2];
+    /* convert_to_1 compares encoded pixels. The admission above
+     * guarantees all 16 bits participate. Pack MSB first, with a cheap
+     * test for a byte of background, common on transparent frames. */
+    DWORD pair=value|((DWORD)value<<16);
     for (int y=0;y<src->height;y++) {
       const BYTE *in=glue_row(src,y);BYTE *out=glue_row(dst,y);
       int x=0;
-      for (;x<src->width;x+=8) {
+      for (;x+8<=src->width;x+=8) {
+        DWORD words[4];
+        __builtin_memcpy(words,in+2*x,16);
+        if (words[0]==pair && words[1]==pair && words[2]==pair && words[3]==pair)
+          out[x/8]=0xff;
+        else {
+          BYTE bits=0;
+          for (int k=0;k<4;k++) {
+            DWORD v=words[k]^pair;
+            bits=(bits<<2)|((!(v&0xffff))<<1)|(!(v>>16));
+          }
+          out[x/8]=bits;
+        }
+      }
+      if (x<src->width) {
         BYTE bits=0;
-        int n=src->width-x<8 ? src->width-x : 8;
-        for (int k=0;k<n;k++) {
-          WORD pixel;memcpy(&pixel,in+2*(x+k),2);
-          bits|=((pixel&mask)==value)<<(7-k);
+        for (int k=0;x+k<src->width;k++) {
+          WORD pixel;__builtin_memcpy(&pixel,in+2*(x+k),2);
+          bits|=(pixel==value)<<(7-k);
         }
         out[x/8]=bits;
       }

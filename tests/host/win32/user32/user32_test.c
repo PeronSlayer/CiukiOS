@@ -9349,6 +9349,9 @@ static void test_creation_round_trips(void) {
 #ifdef HLMENU9_REPLAY
 extern void host_hm9_ddraw_release(void *);
 #include "hlmenu9_r5_test.inc"
+#ifdef HLPAINT3_USER
+#include "hlpaint3_test.inc"
+#endif
 #endif
 static void run(void) {
   win98_text_surface();
@@ -9380,6 +9383,10 @@ static void run(void) {
 #ifdef HLMENU9_REPLAY
   if(getenv("CIUKI_HLMENU9_ONLY")) {
     const char *which=getenv("CIUKI_HLMENU9_ONLY");
+#ifdef HLPAINT3_USER
+    if(!strcmp(which,"paint3"))test_hlpaint3();
+    else
+#endif
     if(!strncmp(which,"r5-",3))test_hlmenu9_r5(which);
     else if(!strncmp(which,"r4-",3))test_hlmenu9_r4(which);
     else if(!strncmp(which,"r3-",3))test_hlmenu9_r3(which);

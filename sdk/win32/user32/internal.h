@@ -137,6 +137,7 @@ struct u32_window {
   BOOL paint_buffered; /* keep the publication rule across lease release and later show */
   BOOL paint_first_show; /* one initial desktop frame, then ordinary windowed publication */
   DWORD paint_first_show_at; /* absolute first-show bound; drawing never renews it */
+  BOOL paint_first_busy; /* the first paint crossed its bound and has not drained yet */
   struct u32_region update, damage;
   /* fx-hltrain: the bounding box (surface coordinates) of everything drawn
    * on this root's surface since the surface was made; empty: nothing yet

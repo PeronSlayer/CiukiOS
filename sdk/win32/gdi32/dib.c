@@ -605,6 +605,23 @@ void gdi_dib_copy_rect(void *opaque, const RECT *r) {
           (unsigned)(right-left)*bytes);
     return;
   }
+  /* Wine 10 dibdrv convert_to_16, indexed input. Each high/low nibble
+   * pair selects two translated pixels. No masked bits or partial pairs. */
+  if (gdi_wine_engine && c->kind == 1 && c->s->bpp == 4 &&
+      d->bpp == 16 && c->mask == 0xffff && c->dw == c->sw && c->dh == c->sh &&
+      !((c->sx + left - c->dx) & 1) && !((right - left) & 1) &&
+      (uint64_t)(right - left) * (bottom - top) >= 4096) {
+    DWORD pairs[256];
+    for (unsigned i = 0; i < 256; i++)
+      pairs[i] = c->table[i >> 4] | (c->table[i & 15] << 16);
+    for (int y = top; y < bottom; y++) {
+      const uint8_t *in = row(c->s, c->sy + y - c->dy) + (c->sx + left - c->dx) / 2;
+      uint8_t *out = row(d, y) + left * 2;
+      for (int x = 0; x < (right - left) / 2; x++)
+        __builtin_memcpy(out + 4 * x, &pairs[in[x]], 4);
+    }
+    return;
+  }
   if (gdi_wine_engine) {
     struct wine_dib to = wine_of(d), from = wine_of(c->s);
     struct wine_rect clip = {left, top, right, bottom};

@@ -160,6 +160,9 @@ BOOL W32API RemoveDirectoryA(const char *name) {
   (void)name;
   return 0;
 }
+struct ciuki_w32_paint;
+extern const struct ciuki_w32_paint_batch *W32API w32_gdi_paint_page(
+    const struct ciuki_w32_paint *,DWORD) __attribute__((weak));
 extern void W32API w32_gdi_diagnostic_hook(BOOL(W32API *)(const char *,const char *)) __attribute__((weak));
 extern BOOL W32API w32_gdi_defer_output(void(W32API *)(const void *),const void *,DWORD) __attribute__((weak));
 #define EXPORT(name) {#name, (void *)name}
@@ -196,7 +199,7 @@ static const struct {
                EXPORT(SetMapMode), EXPORT(SetWindowExtEx), EXPORT(SetViewportExtEx), /* fx-deskaccel round 3 */
                EXPORT(w32_gdi_bind_surface) /* fx-wormsauto: held DCs follow a resize */,
                EXPORT(w32_gdi_unlock_hook) /* fx-hlplay: held DCs publish their drawing */,
-               EXPORT(w32_gdi_diagnostic_hook),
+               EXPORT(w32_gdi_diagnostic_hook), EXPORT(w32_gdi_paint_page),
                EXPORT(w32_gdi_defer_output),
                EXPORT(w32_gdi_system_brush) /* fx-syscolor: GetSysColorBrush follows the scheme */,
                EXPORT(w32_gdi_move_surface) /* fx-hlplay round 2: the 16-bit primary surface */,

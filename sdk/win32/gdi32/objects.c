@@ -400,6 +400,7 @@ void gdi_outside_lock(void (*lookup)(void)) {
   }
   unsigned depth = gdi_lock_depth;
   struct ciuki_w32_paint_call interrupted=gdi_paint;
+  struct gdi_paint_interval saved_interval=gdi_interval;
   gdi_paint.sequence=0;
   gdi_lock_depth = 0;
   if (gdi_output_pending) release_gdi_output();
@@ -408,6 +409,7 @@ void gdi_outside_lock(void (*lookup)(void)) {
   gdi_lock();
   gdi_lock_depth = depth;
   gdi_paint=interrupted;
+  gdi_interval=saved_interval;
 }
 static HGDIOBJ stock_handle(unsigned i) { return (1u << 12) | (i + 1); }
 /* fx-uiperf: the DC_BRUSH stock handle without GetStockObject's lock and
