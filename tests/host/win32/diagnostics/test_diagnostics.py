@@ -63,6 +63,13 @@ class DiagnosticTests(unittest.TestCase):
         cls._kernel_program=program
         return program
 
+    def test_gtasysinfo_per_class_protect_records(self):
+        """fx-gtasysinfo: information-class records survive a spent API budget."""
+        r=subprocess.run([self.kernel_program(),'gtasysinfo'],capture_output=True,text=True,timeout=300,
+                         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+        self.assertEqual(r.returncode,0,r.stdout[-4000:]+r.stderr[-4000:])
+        self.assertIn('PASS fx-gtasysinfo per-class protect records',r.stdout)
+
     def test_resident_observation_defers_latency(self):
         r=subprocess.run([self.kernel_program(),'resident-latency'],capture_output=True,text=True,env=os.environ)
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)

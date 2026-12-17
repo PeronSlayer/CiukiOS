@@ -1,5 +1,6 @@
 """XP x86 export inventory and entry ABI, checked on the production PE."""
 # SPDX-License-Identifier: LGPL-2.1-or-later
+import re
 import struct
 import subprocess
 import unittest
@@ -13,8 +14,15 @@ class XpNtdll(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         out = Path(__file__).resolve().parents[3] / 'build/host/win32/xp-ntdll'
-        build_ntdll(out)
+        build_ntdll(out, map_file=out / 'ntdll.map')
         cls.out = out
+        # fx-gtasysinfo: lld-link's map names the body each service slot holds.
+        cls.symbols = {}
+        for line in (out / 'ntdll.map').read_text().splitlines():
+            parts = line.split()
+            if (len(parts) >= 4 and re.fullmatch(r'[0-9a-f]{4}:[0-9a-f]{8}', parts[0])
+                    and re.fullmatch(r'[0-9a-f]{8,16}', parts[2])):
+                cls.symbols.setdefault(parts[1], (int(parts[2], 16), parts[-1]))
         cls.pe = pe = PE((out / 'ntdll.dll').read_bytes())
         cls.expected = {}
         for row in Path(__file__).with_name('xp_ntdll.tsv').read_text().splitlines():
@@ -98,3 +106,39 @@ class XpNtdll(unittest.TestCase):
         self.assertEqual({name for name in self.exports if name.startswith(('Nt','Zw'))}
                          - self.expected.keys(), set())
         self.assertEqual(self.expected['NtCurrentTeb'][1], '-')
+
+    def test_export_stub_and_direct_call_reach_one_body(self):
+        """fx-gtasysinfo item 5: GTA III takes ZwQuerySystemInformation from
+        the export table (EAT[1071], ordinal 1072) and calls that address.
+        The export is the XP stub (mov eax,173; mov edx,KUSER.SystemCall;
+        call [edx]; ret 16); KiFastSystemCall enters KiIntSystemCall, whose
+        slot 173 must be the C body that the host models call directly
+        (NT_SERVICE(NtQuerySystemInformation) in sysinfo.c). Every other
+        service slot must equally hold its own xp_Nt body."""
+        pe = self.pe
+        gate = pe.read(self.exports['KiIntSystemCall'][1], 64)
+        vector = struct.unpack_from('<I', gate, gate.index(b'\x8b\x0c\xc5') + 3)[0] - pe.base
+        self.assertEqual(pe.read(self.exports['KiFastSystemCall'][1], 2)[0], 0xeb)  # jmp KiIntSystemCall
+        jump = pe.read(self.exports['KiFastSystemCall'][1], 2)
+        self.assertEqual(self.exports['KiFastSystemCall'][1] + 2 + struct.unpack('<b', jump[1:])[0],
+                         self.exports['KiIntSystemCall'][1])
+        base, count, _, eat = pe.words(pe.dirs[0][0], 10)[4:8]
+        table = pe.words(eat, count)
+        zw, nt = self.exports['ZwQuerySystemInformation'], self.exports['NtQuerySystemInformation']
+        self.assertEqual((zw[0], nt[0]), (1072, 263))
+        self.assertEqual(table[1072 - base], zw[1])
+        self.assertEqual(table[1071], zw[1])                 # the EAT slot the trial read
+        self.assertEqual(zw[1], nt[1])
+        stub = struct.pack('<BIBI3BH', 0xb8, 173, 0xba, 0x7ffe0300, 0xff, 0x12, 0xc2, 16)
+        self.assertEqual(pe.read(zw[1], len(stub)), stub)
+        body, source = self.symbols['_xp_NtQuerySystemInformation@16']
+        self.assertEqual(source, 'ntdll-sysinfo.obj')
+        target, pop = pe.words(vector + 8 * 173, 2)
+        self.assertEqual((target, pop), (body, 16))
+        for name, (kind, number, size, _, _) in self.expected.items():
+            if not name.startswith('Nt') or number == '-' or name not in self.exports:
+                continue
+            with self.subTest(service=name):
+                target, pop = pe.words(vector + 8 * int(number), 2)
+                self.assertEqual(target, self.symbols['_xp_%s@%s' % (name, size)][0])
+                self.assertEqual(pop, int(size))

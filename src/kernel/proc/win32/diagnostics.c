@@ -78,6 +78,16 @@ struct w32_profile_modules {
     unsigned count;
     struct {uint32_t base,bytes;char name[64];} entries[128];
 };
+/* fx-gtasysinfo: NTDLL's information-class records ("<service>:class-X:
+ * status-Y") are kept once per distinct service, class and status, with a
+ * count, outside the API record budget: the first one is logged at once,
+ * repeats only count, and the process exit prints one summary per entry.
+ * Kernel-internal state, not ABI. */
+#define W32_PROTECT_CLASSES 48u
+struct w32_protect_class {
+    uint32_t site,kind,status,count;
+    uint64_t first_ms,last_ms;
+};
 struct w32_diagnostic_state {
     struct w32_stub_record *stubs;
     struct w32_stub_record *demands;
@@ -93,6 +103,8 @@ struct w32_diagnostic_state {
     uint32_t wine;     /* fx-oopcom: [win32] wine records (Wine ERR/FIXME sites) */
     uint32_t protect,protect_faults; /* fx-safedisc round 6: [win32] protect records */
     uint32_t protect_access;         /* fx-safedisc round 10: delivered page faults */
+    struct w32_protect_class protect_classes[W32_PROTECT_CLASSES]; /* fx-gtasysinfo */
+    uint32_t protect_class_count,protect_class_dropped;
     uint32_t cd_codes[CD_CODE_LIMIT],cd_code_count;
     bool cd_suppressed;
     struct device_operation device_tail[DEVICE_KINDS][DEVICE_TAIL];
@@ -839,6 +851,54 @@ void w32_protect_file(struct proc_thread *t,uint32_t handle,uint32_t action,uint
         .in=requested,.bytes=bytes,.result=error,.duration=duration,.ms=w32_now(),.tid=t->tid};
     device_remember(s,&op);
 }
+/* fx-gtasysinfo: the NTDLL services whose numeric records carry an
+ * information class (native.c, sysinfo.c w32_nt_note). */
+static const char *const protect_class_sites[]={
+    "NtQuerySystemInformation","NtQueryInformationProcess","NtSetInformationThread",
+    "NtQueryInformationThread","NtQueryObject"};
+#define PROTECT_CLASS_SITES (sizeof(protect_class_sites)/sizeof(protect_class_sites[0]))
+/* True when the record was taken by the per-class table: logged once when
+ * new, counted when repeated. A full table leaves new keys to the ordinary
+ * budget and says so once. */
+static bool protect_class_note(struct proc_thread *t,struct w32_diagnostic_state *s,const char *site,const char *detail){
+    unsigned k=0;
+    while(k<PROTECT_CLASS_SITES&&diag_cmp(site,protect_class_sites[k]))k++;
+    static const char *const names[]={"class-","status-"};
+    uint32_t v[2];
+    if(k==PROTECT_CLASS_SITES||!device_values(detail,names,2,v))return false;
+    uint64_t cycles=read_tsc_unserialized(),ms=w32_now();
+    uint32_t flags=irq_save();
+    unsigned i=0;
+    while(i<s->protect_class_count&&(s->protect_classes[i].site!=k||s->protect_classes[i].kind!=v[0]||
+          s->protect_classes[i].status!=v[1]))i++;
+    bool fresh=false,full=false;
+    if(i<s->protect_class_count){
+        struct w32_protect_class *c=&s->protect_classes[i];
+        if(c->count<UINT32_MAX)c->count++;
+        c->last_ms=ms;
+    }else if(i<W32_PROTECT_CLASSES){
+        s->protect_classes[i]=(struct w32_protect_class){.site=k,.kind=v[0],.status=v[1],.count=1,.first_ms=ms,.last_ms=ms};
+        s->protect_class_count++;fresh=true;
+    }else{
+        full=!s->protect_class_dropped;
+        if(s->protect_class_dropped<UINT32_MAX)s->protect_class_dropped++;
+    }
+    irq_restore(flags);
+    if(full)klog("[win32] protect-class pid=%u table=%u full",t->process->pid,W32_PROTECT_CLASSES);
+    if(!fresh)return i<W32_PROTECT_CLASSES;
+    klog("[win32] protect pid=%u tid=%u site=%s detail=%s tick_ms=%llu shared_ms=%u tsc=%llu",t->process->pid,t->tid,
+         protect_class_sites[k],detail,(unsigned long long)ms,(uint32_t)w32_shared_ms(ms),(unsigned long long)cycles);
+    return true;
+}
+static void protect_class_summary(const struct process *p,const struct w32_diagnostic_state *s){
+    for(unsigned i=0;i<s->protect_class_count&&i<W32_PROTECT_CLASSES;i++){
+        const struct w32_protect_class *c=&s->protect_classes[i];
+        klog("[win32] protect-class pid=%u site=%s class=%08x status=%08x count=%u first_ms=%llu last_ms=%llu",
+             p->pid,protect_class_sites[c->site<PROTECT_CLASS_SITES?c->site:0],c->kind,c->status,c->count,
+             (unsigned long long)c->first_ms,(unsigned long long)c->last_ms);
+    }
+    if(s->protect_class_dropped)klog("[win32] protect-class pid=%u overflow=%u",p->pid,s->protect_class_dropped);
+}
 static void protect_note(struct proc_thread *t,unsigned category,const char *site,const char *detail){
     struct process *p=t->process;
     struct w32_diagnostic_state *s=p->w32?p->w32->diagnostics:0;
@@ -889,6 +949,7 @@ static void protect_note(struct proc_thread *t,unsigned category,const char *sit
             .tid=t->tid,.written=v[5],.answer=v[6]};
         device_remember(s,&op);
     }
+    if(category==PROTECT_API&&protect_class_note(t,s,site,detail))return;
     uint32_t *count=category==PROTECT_FAULT?&s->protect_faults:category==PROTECT_ACCESS?&s->protect_access:&s->protect;
     uint32_t limit=category==PROTECT_FAULT?W32_PROTECT_FAULTS:category==PROTECT_ACCESS?W32_PROTECT_ACCESS:W32_PROTECT_RECORDS;
     if(*count>=limit){
@@ -2035,6 +2096,7 @@ void w32_diagnostic_exit(struct process *p){
     }
     if(s->suppressed)klog("[win32] warning pid=%u suppressed=%u",p->pid,s->suppressed);
     if(s->demand_started)klog("[win32] demand pid=%u op=end count=%u dropped=%u",p->pid,s->demand_count,s->demand_overflow?1u:0u);
+    if(s->protect_class_count||s->protect_class_dropped)protect_class_summary(p,s);
     const char *reasons[]={"normal","crash","killed","restart"};unsigned reason=p->w32->exit_reason;if(reason>3)reason=2;
     klog("[win32] exit pid=%u code=%08x reason=%s peak_commit=%u peak_handles=%u threads=%u",p->pid,(uint32_t)p->raw_exit,reasons[reason],p->memory->peak_backing*PAGE_SIZE,p->w32->peak_handles,p->w32->peak_threads);
 }

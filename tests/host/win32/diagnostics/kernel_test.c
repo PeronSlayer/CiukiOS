@@ -555,6 +555,64 @@ static void r22_diagnostics(int budget){
     w32_diagnostic_record(t,&cd_note);CHECK(strstr(diagnostic_log,"nt-cdrom-ioctl pid="));
     destroy_win32(p);puts("PASS R22 independent CD budget, exact dedup, coded unsupported record, last device operations and reserved exit decision");
 }
+/* fx-gtasysinfo: boot 184 spent the 256-record API budget on CreateFile
+ * and secdrv records, so the later information-class records were lost.
+ * They now take one record per distinct service, class and status, outside
+ * that budget, with a count in the exit summary. */
+static unsigned log_count(const char *needle){
+    unsigned n=0;for(const char *c=diagnostic_log;(c=strstr(c,needle));c++)n++;return n;
+}
+static void ntdll_protect(struct proc_thread *t,const char *reason){
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
+    snprintf((char *)a.payload,sizeof(a.payload),"protect check=%s module=ntdll.dll",reason);
+    w32_diagnostic_record(t,&a);
+}
+static void gtasysinfo_class_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    diagnostic_log[0]=0;
+    for(unsigned n=0;n<300;n++)ntdll_protect(t,"CreateFile:error-0");
+    CHECK(log_count("site=CreateFile ")==256&&log_count("category=api suppressed")==1);
+    for(unsigned n=0;n<5;n++)ntdll_protect(t,"NtQuerySystemInformation:class-00000023:status-00000000");
+    for(unsigned n=0;n<3;n++)ntdll_protect(t,"NtQuerySystemInformation:class-0000000b:status-c0000004");
+    ntdll_protect(t,"NtQuerySystemInformation:class-0000000b:status-00000000");
+    for(unsigned n=0;n<7;n++)ntdll_protect(t,"NtQueryInformationProcess:class-00000007:status-00000000");
+    ntdll_protect(t,"NtSetInformationThread:class-00000011:status-00000000");
+    CHECK(log_count("site=NtQuerySystemInformation detail=class-00000023:status-00000000 ")==1);
+    CHECK(log_count("site=NtQuerySystemInformation detail=class-0000000b:status-c0000004 ")==1);
+    CHECK(log_count("site=NtQuerySystemInformation detail=class-0000000b:status-00000000 ")==1);
+    CHECK(log_count("site=NtQueryInformationProcess detail=class-00000007:status-00000000 ")==1);
+    CHECK(log_count("site=NtSetInformationThread detail=class-00000011:status-00000000 ")==1);
+    CHECK(log_count("site=CreateFile ")==256&&log_count("category=api suppressed")==1);
+    /* Malformed or unknown sites stay ordinary (budgeted) records. */
+    ntdll_protect(t,"NtQuerySystemInformation:class-1:status-zz");
+    ntdll_protect(t,"NtQueryKey:class-00000000:status-00000000");
+    CHECK(!strstr(diagnostic_log,"status-zz")&&!strstr(diagnostic_log,"site=NtQueryKey"));
+    /* Bounded: 48 distinct entries, then new keys fall back to the budget
+     * and the table says so once. */
+    for(unsigned n=0;n<60;n++){
+        char reason[96];snprintf(reason,sizeof(reason),"NtQuerySystemInformation:class-%08x:status-c0000003",0x100+n);
+        ntdll_protect(t,reason);
+    }
+    CHECK(log_count("site=NtQuerySystemInformation detail=class-00000")==3+(48-5));
+    CHECK(log_count("protect-class pid=")==1&&strstr(diagnostic_log,"table=48 full"));
+    diagnostic_log[0]=0;w32_diagnostic_exit(p);
+    CHECK(log_count("[win32] protect-class pid=")==48+1);
+    CHECK(strstr(diagnostic_log,"site=NtQuerySystemInformation class=00000023 status=00000000 count=5 "));
+    CHECK(strstr(diagnostic_log,"site=NtQuerySystemInformation class=0000000b status=c0000004 count=3 "));
+    CHECK(strstr(diagnostic_log,"site=NtQuerySystemInformation class=0000000b status=00000000 count=1 "));
+    CHECK(strstr(diagnostic_log,"site=NtQueryInformationProcess class=00000007 status=00000000 count=7 "));
+    CHECK(strstr(diagnostic_log,"site=NtSetInformationThread class=00000011 status=00000000 count=1 "));
+    CHECK(strstr(diagnostic_log,"overflow=17")&&strstr(diagnostic_log,"[win32] exit pid="));
+    CHECK(strstr(diagnostic_log,"protect-class pid=")<strstr(diagnostic_log,"[win32] exit pid="));
+    destroy_win32(p);
+    /* An untraced process keeps no protect records at all. */
+    t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));diagnostic_log[0]=0;
+    ntdll_protect(t,"NtQuerySystemInformation:class-0000000b:status-c0000004");
+    w32_diagnostic_exit(p);CHECK(!strstr(diagnostic_log,"protect"));
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS fx-gtasysinfo per-class protect records: once per service/class/status outside the API budget, counts at exit, bounded");
+}
 static void r22_dump_budget(void){
     struct process *p;struct proc_thread *t=new_win32(&p);
     CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
@@ -1489,12 +1547,13 @@ int main(int argc,char **argv){
     if(argc==2&&!strcmp(argv[1],"r22-budget")){r22_dump_budget();return 0;}
     if(argc==2&&!strcmp(argv[1],"r22-exit")){r22_diagnostics(0);return 0;}
     if(argc==2&&!strcmp(argv[1],"r22")){r22_diagnostics(1);return 0;}
+    if(argc==2&&!strcmp(argv[1],"gtasysinfo")){gtasysinfo_class_records();return 0;}
     if(argc==2){
         if(!strcmp(argv[1],"cd-records"))cd_ioctl_numeric_records();
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
         gtantdll_loader_reads();
-        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);gtasysinfo_class_records();cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

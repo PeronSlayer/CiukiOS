@@ -37,8 +37,11 @@ struct process_basic_information {
 };
 _Static_assert(sizeof(struct process_basic_information) == (sizeof(void *) == 4 ? 24 : 48),
                "NT process basic information layout");
-/* Numeric-only compatibility record; native calls never set Win32 last error. */
-static NTSTATUS information_note(const char *api, ULONG kind, NTSTATUS status) {
+/* Numeric-only compatibility record; native calls never set Win32 last error.
+ * Shared with sysinfo.c (fx-gtasysinfo); the kernel keeps one record per
+ * distinct site, class and status (diagnostics.c protect_note). */
+#define information_note w32_nt_note
+NTSTATUS w32_nt_note(const char *api, ULONG kind, NTSTATUS status) {
     char text[96]; unsigned n=0;
     while (api[n] && n<60) { text[n]=api[n]; n++; }
     const char tail[] = ":class-00000000:status-00000000";
@@ -175,17 +178,7 @@ NTSTATUS W32API NT_SERVICE(NtSetInformationThread)(void *thread, ULONG kind, con
     }
     return information_note("NtSetInformationThread",kind,status);
 }
-NTSTATUS W32API NT_SERVICE(NtQuerySystemInformation)(ULONG kind, void *out, ULONG bytes, ULONG *returned) {
-    NTSTATUS status;
-    if (kind!=35) status=STATUS_INVALID_INFO_CLASS;
-    else {
-        if (bytes<2) status=STATUS_INFO_LENGTH_MISMATCH;
-        else if (!out) status=STATUS_ACCESS_VIOLATION;
-        else { const uint8_t value[2]={0,1};status=w32_nt_copy(out,value,2); }
-        if (returned) { ULONG length=2;NTSTATUS fault=w32_nt_copy(returned,&length,4);if(fault)status=fault; }
-    }
-    return information_note("NtQuerySystemInformation",kind,status);
-}
+/* NtQuerySystemInformation: sysinfo.c (fx-gtasysinfo). */
 NTSTATUS w32_status_from_error(ULONG e) {
     switch (e) {
     case 0: return 0;

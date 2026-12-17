@@ -18,8 +18,9 @@ def compile_flags():
             '-fno-stack-protector','-fno-omit-frame-pointer','-mno-sse','-mno-sse2','-mno-mmx',
             '-O1','-Wall','-Wextra','-Werror','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include')]
 
-def build_ntdll(out):
-    """The first object defines the two fixed entry points of the XP shared page."""
+def build_ntdll(out,map_file=None):
+    """The first object defines the two fixed entry points of the XP shared page.
+    map_file (tests only, fx-gtasysinfo): also write lld-link's symbol map."""
     out=Path(out)
     out.mkdir(parents=True,exist_ok=True)
     core=ROOT/'sdk/win32'
@@ -47,7 +48,8 @@ def build_ntdll(out):
     subprocess.run(['lld-link','/machine:x86','/dll','/entry:CiukiDllMain@12','/nodefaultlib','/safeseh:no',
         '/base:0x70000000','/merge:.rdata=.text','/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',
         '/def:'+str(core/'ntdll/ntdll.def'),'/export:CiukiProcessStart=_CiukiProcessStart@4,@1318',
-        '/out:'+str(out/'ntdll.dll'),*objects,str(out/'version.res')],check=True)
+        '/out:'+str(out/'ntdll.dll'),*objects,str(out/'version.res'),
+        *(['/map:'+str(map_file)] if map_file else [])],check=True)
     raw=(out/'ntdll.dll').read_bytes()
     from scripts.win32.census import PE
     image=PE(raw)
