@@ -30975,7 +30975,9 @@
          ["963aaa60604ce60793b691a185cf58fd6468cbf31c87e5bea05239b62a0b0c98", [1221]],
          ["96560fe4196ca20583324280fe2e2066033a7f9c61d24993a186295a029ce5d4", [1309]],
          ["a4b23f85a4691a83f1b518ca68f2aa63403f000797ba4f5b338e204713f67fe2", [1259]],
-         ["e5f47c11b5139d9070b9f5be3dd41fad22607909067d325a594fc27b4f7f81bd", [737]]
+         ["e5f47c11b5139d9070b9f5be3dd41fad22607909067d325a594fc27b4f7f81bd", [737]],
+         ["6b6a631d36c3d32192ed600d1b8be979cf2bdaf867170e17ddbefcbce34326de", [2781]],
+         ["496ac2efd293ee7194d2d6fd7d5fa129b8e60febf12501028d0a81b9b5774b15", [2791]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "ATA command-register observations and PIIX4 recovery diagnostics; no filesystem location or shell command path.", "hits": [
@@ -41331,7 +41333,8 @@
          ["c45b77fb98e40bd4547ae8b0cb08ebac5facdf8aa4baee9242015a4335064aae", [482]],
          ["2320f999978b64c27bf3e9414c9644af0f1225be2b4a606c7f9c04909b1ac888", [483]],
          ["f6aa09182d5c485b46b55d6348235d4ddf4e395948fca4ef66243bb5abbc9387", [504]],
-         ["0f2de98834594a8ef615437225e4280c15bf0da84343310b10e1f2ff55bc4212", [508]]
+         ["0f2de98834594a8ef615437225e4280c15bf0da84343310b10e1f2ff55bc4212", [508]],
+         ["5fc009be87bbe70205edfae94b5027d1185a9f2ed8eb0e27daf47a8539c0d826", [80]]
        ]}
     ],
     "src/kernel/drivers/video/nv2d/mesa/pci.c": [
