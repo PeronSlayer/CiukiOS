@@ -86,6 +86,9 @@ struct ata_device {
     bool raid_checked, raid_member;
     const char *raid_reason;
     uint8_t udma_mode;
+    uint8_t pio_mode;
+    bool pio_iordy;
+    struct ata_timing_plan pio_timing; /* Prepared independently of UDMA. */
     struct ata_timing_plan power_timing;
     bool power_timing_valid;
     int8_t firmware_udma;            /* measured before the discovery SRST */

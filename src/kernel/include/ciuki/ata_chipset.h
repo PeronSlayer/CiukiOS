@@ -31,6 +31,7 @@ struct ata_chipset {
     unsigned clock_mhz;
     unsigned pci_mhz;
     bool prepared;
+    bool timing_unlatched; /* PIIX/ICH: diagnostic once; functional DMA decides. */
 };
 struct ata_timing_write { uint8_t reg, mask, value; };
 struct ata_timing_plan { struct ata_timing_write writes[ATA_TIMING_WRITES]; unsigned count; };
@@ -49,6 +50,10 @@ int ata_chipset_plan(struct ata_chipset *, unsigned, const uint8_t[512], struct 
  * qualified for ATAPI DMA, every other family returns -1 with a reason. */
 int ata_chipset_plan_packet(struct ata_chipset *, unsigned, const uint8_t[512], struct ata_timing_plan *);
 int ata_chipset_program(struct ata_channel *, const struct ata_timing_plan *);
+/* PIIX PIO-only setup can inspect BM ports without allocating DMA buffers. */
+int ata_chipset_program_pio(struct ata_channel *, const struct ata_timing_plan *);
+/* EH only: stopped engine, reset-safe PIIX PIO0 before reset/revalidation. */
+int ata_chipset_reset_pio(struct ata_device *);
 /* Replay only a saved device plan, under the owner's suspended-channel fence. */
 int ata_chipset_restore(struct ata_device *);
 extern const struct ata_config_ops ata_native_config;
@@ -89,6 +94,7 @@ void ata_ali_detect(struct ata_chipset *);
 void ata_nv_detect(struct ata_chipset *);
 void ata_amd_detect(struct ata_chipset *);
 bool ata_piix_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
+int ata_piix_pio_plan(struct ata_chipset *, unsigned, const uint8_t[512], struct ata_timing_plan *);
 bool ata_via_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 bool ata_sis_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 bool ata_ali_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);

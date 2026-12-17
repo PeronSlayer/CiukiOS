@@ -377,7 +377,7 @@ static int dma_failure(struct ata_device *d, uint64_t start, uint8_t status)
     if (!idle) ata_dma_revoke(c);
     c->dma.armed = false;
     uint32_t mask;
-    if (idle && !d->dma_configuring && eh_owns(c, cause, &mask)) {
+    if (idle && !d->dma_configuring && !c->chipset.timing_unlatched && eh_owns(c, cause, &mask)) {
         /* libata-sff.c ata_bmdma_error_handler: the engine is stopped first;
          * "BMDMA controllers indicate host bus error by setting DMA_ERR bit
          * and timing out": such a timeout is a host bus error, not frozen. */
@@ -402,6 +402,17 @@ static int dma_failure(struct ata_device *d, uint64_t start, uint8_t status)
          status, d->error, d->elapsed_ms, fallback ? "pio" : "blocked", cause);
     if (fallback) klog("[ata%u] dma fallback unit=%u generation=%u command=%02x bm=%02x status=%02x mode=pio",
          c->index, d->unit, d->generation, d->command, bm, ending);
+    if (fallback && c->chipset.timing_unlatched) {
+        /* Host PIO timing was prepared before UDMA, as in ata_do_set_mode.
+         * Keep that plan for resume; never replay the failed DMA enable. */
+        c->dma.started = false; /* ata_dma_stop above proved the engine idle. */
+        d->power_timing = d->pio_timing;
+        d->power_timing_valid = d->pio_timing.count != 0;
+        d->eh.xfer.dma = false; d->eh.xfer.udma_mask = 0;
+        d->packet_dma_reason = "dma_failed_after_unlatched_timing";
+        klog("[ata%u] dma fallback unit=%u mode=pio%u reason=dma_failed_after_unlatched_timing cause=%s",
+             c->index, d->unit, d->pio_mode, cause);
+    }
     /* The failed DMA command itself is never resumed. With both engines
      * proven idle, ata_transfer repeats the same request once through PIO
      * (f1-92) before any error reaches the volume. Busy/DRQ/DF or missing
@@ -1733,11 +1744,14 @@ static bool chipset_pio_fallback(struct ata_device *d, int error)
           (error == -FS_EBUSY && !strncmp(s->reason, "chipset_peer_busy", sizeof("chipset_peer_busy"))))) return false;
     if (c->mutex.owner != g_current || !g_current ||
         c->active || c->dma.armed || c->dma.started || c->stopped || c->quiescing ||
-        c->sleeping || c->modes_published || !c->dma.ops || !c->dma.ops->in8 ||
+        c->sleeping || c->modes_published || (c->dma.ops && !c->dma.ops->in8) ||
         (ata_addin_match(c->pci) && !ata_addin_idle(c))) return false;
+    uint16_t base = c->dma.ops ? c->dma.base : ata_dma_pci_base(s->pci, s->channel);
+    if (!base) return false;
     uint8_t status = alternate(c);
-    uint8_t command = c->dma.ops->in8(c->dma.ctx, c->dma.base);
-    uint8_t bm = c->dma.ops->in8(c->dma.ctx, (uint16_t)(c->dma.base + 2));
+    uint8_t command = c->dma.ops ? c->dma.ops->in8(c->dma.ctx, base) : c->ops->in8(c->port_ctx, base);
+    uint8_t bm = c->dma.ops ? c->dma.ops->in8(c->dma.ctx, (uint16_t)(base + 2)) :
+                             c->ops->in8(c->port_ctx, (uint16_t)(base + 2));
     if (status == 0xff || (!status && !d->atapi) || (status & (ATA_BSY | ATA_DRQ | ATA_ERR | ATA_DF)) ||
         (command & 1) || (bm & ATA_BM_ACTIVE)) return false;
     d->dma_enabled = false;
@@ -1745,6 +1759,54 @@ static bool chipset_pio_fallback(struct ata_device *d, int error)
     klog("[ata%u] unit=%u kind=%s mode=pio reason=%s error=%d status=%02x bm_command=%02x bm_status=%02x",
          c->index, d->unit, d->atapi ? "atapi" : "ata", c->chipset.reason, error, status, command, bm);
     return true;
+}
+static void piix_record_pio(struct ata_device *d, const uint8_t id[512])
+{
+    struct ata_timing_plan p = {0};
+    int mode = ata_piix_pio_plan(&d->channel->chipset, d->unit, id, &p);
+    if (mode < 0) return;
+    d->pio_mode = (uint8_t)mode;
+    d->pio_iordy = mode > 2 || (fs_rd16(id + 98) & 0x800);
+    d->pio_timing = p;
+}
+/* No DMA mode was accepted. Program the same host PIO timing used in the
+ * UDMA plan, then SET FEATURES PIO when IORDY is needed (Linux v6.12
+ * libata-core.c ata_dev_set_xfermode). Firmware PIO is retained when the
+ * existing peer-busy recovery or missing bus-master access forbids writes. */
+static int piix_pio_enable(struct ata_device *d, const uint8_t id[512])
+{
+    struct ata_channel *c = d->channel;
+    struct ata_timing_plan p = {0};
+    int mode = ata_piix_pio_plan(&c->chipset, d->unit, id, &p);
+    if (mode < 0 || (!c->dma.ops && !ata_dma_pci_base(c->chipset.pci, c->chipset.channel))) return 0;
+    int e = d->pio_timing.count ? 0 : ata_chipset_program_pio(c, &p);
+    if (e) {
+        if (chipset_pio_fallback(d, e)) return 0;
+        c->fault_cause = "chipset_pio_program";
+        return failure(d, now(c), alternate(c));
+    }
+    /* PIO <= 2 on a device without IORDY needs no SET FEATURES. */
+    if (mode > 2 || (fs_rd16(id + 98) & 0x800)) {
+        uint64_t start = now(c), end = start + (d->atapi ? ATAPI_COMMAND_MS : ATA_COMMAND_MS);
+        uint32_t sequence;
+        e = d->atapi ? packet_select(d, start, end) : select_device(d, start, end, 0);
+        if (!e) {
+            /* Linux v6.12 libata-core.c ata_dev_set_xfermode polls:
+             * some controllers and ATAPI devices omit this interrupt. */
+            device_control(c, c->control_shadow | ATA_NIEN);
+            reg_write(c, 1, 3); reg_write(c, 2, (uint8_t)(0x08 | mode));
+            e = issue(d, 0xef, start, &sequence);
+        }
+        if (!e) e = poll_status(d, start, end, 0, ATA_DRQ);
+        disarm(c);
+        if (e) return e;
+    }
+    piix_record_pio(d, id);
+    d->power_timing = p; d->power_timing_valid = true;
+    klog("[ata%u] unit=%u kind=%s mode=pio%u reason=%s", c->index, d->unit,
+         d->atapi ? "atapi" : "ata", d->pio_mode,
+         d->atapi && d->packet_dma_reason ? d->packet_dma_reason : c->chipset.reason);
+    return 0;
 }
 /* fx-dosvideo: UDMA for a packet unit, negotiated like an ATA disk on the
  * same controller (ata_chipset_plan_packet: PIIX/ICH only), then SET
@@ -1768,6 +1830,7 @@ __attribute__((noinline)) static int packet_dma_enable(struct ata_device *d, con
         c->fault_cause = "chipset_program";
         return failure(d, now(c), alternate(c));
     }
+    piix_record_pio(d, data);
     d->udma_mode = (uint8_t)mode;
     uint64_t start = now(c), deadline = start + ATAPI_COMMAND_MS;
     uint32_t sequence;
@@ -1775,11 +1838,10 @@ __attribute__((noinline)) static int packet_dma_enable(struct ata_device *d, con
     int e = packet_select(d, start, deadline);
     if (!e) {
         d->dma_configuring = true;
-        device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+        device_control(c, c->control_shadow | ATA_NIEN);
         reg_write(c, 1, 3); reg_write(c, 2, (uint8_t)(0x40 | mode));
         e = issue(d, 0xef, start, &sequence);
     }
-    if (!e) e = wait_irq_result(d, &sequence, start, deadline, ATA_CLASSIFY_ABORT);
     for (unsigned samples = 0; !e; samples++) {
         uint8_t st = alternate(c);
         d->status = st;
@@ -1826,13 +1888,15 @@ static int identify_packet(struct ata_device *d)
     d->identified = true; d->block.request_read = atapi_read; d->block.read = blkdev_read; d->block.write = 0; d->block.flush = 0;
     d->block.sector_size = 2048; d->block.media_generation = 1; d->block.media_check = atapi_check_block;
     e = packet_dma_enable(d, data);
+    if (!e && !d->dma_enabled) e = piix_pio_enable(d, data);
     if (d->dma_enabled)
         klog("[ata%u] unit=%u kind=atapi type=%u packet_bytes=%u mode=udma%u bm=%04x dmadir=%u reason=%s",
              c->index, d->unit, d->packet_type, d->packet_bytes, d->udma_mode, c->dma.base, d->packet_dmadir,
              d->packet_dma_reason);
     else
-        klog("[ata%u] unit=%u kind=atapi type=%u packet_bytes=%u mode=pio reason=%s",
+        klog("[ata%u] unit=%u kind=atapi type=%u packet_bytes=%u mode=pio%u reason=%s",
              c->index, d->unit, d->packet_type, d->packet_bytes,
+             d->pio_mode,
              d->packet_dma_reason ? d->packet_dma_reason : "atapi_pio");
     eh_init_device(d, data);
     return e;
@@ -1989,6 +2053,7 @@ static int identify(struct ata_device *d)
             mode = -1;
         } else {
             d->power_timing=plan;d->power_timing_valid=true;
+            piix_record_pio(d, data);
         }
     }
     if (mode >= 0) {
@@ -1998,15 +2063,16 @@ static int identify(struct ata_device *d)
         if (!e) {
             d->dma_configuring = !negotiated;
             d->issued = false;
-            device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+            device_control(c, c->control_shadow | ATA_NIEN);
             reg_write(c, 1, 3); reg_write(c, 2, (uint8_t)(0x40 | mode));
             e = issue(d, 0xef, start, &sequence);
         }
-        if (!e) e = wait_irq(d, &sequence, start, deadline);
-        if (!e) e = poll_status(d, start, deadline, 0, ATA_DRQ);
+        int classify = negotiated && c->chipset.family == ATA_CHIP_PIIX ? ATA_CLASSIFY_ABORT : 0;
+        if (!e) e = poll_status_result(d, start, deadline, 0, ATA_DRQ, classify);
         d->dma_configuring = false;
         disarm(c);
         if (c->stopped) return e;
+        if (e == 1) c->chipset.reason = "set_features_refused";
         if(!e && negotiated && ata_addin_post_mode(d)) {
             c->fault_cause="promise_autotiming_readback";
             return failure(d,now(c),alternate(c));
@@ -2017,6 +2083,10 @@ static int identify(struct ata_device *d)
         if (!e) klog("[ata%u] dma mode=udma%u unit=%u bm=%04x cable80=%u buffer_bytes=%u",
                       c->index, d->udma_mode, d->unit, c->dma.base,
                       (!negotiated || c->chipset.cable80) && (fs_rd16(data + 93 * 2) & 0xe000) == 0x6000, ATA_DMA_BYTES);
+    }
+    if (!d->dma_enabled) {
+        e = piix_pio_enable(d, data);
+        if (e) return e;
     }
     klog("[ata%u] chipset family=%u pci=%04x:%04x revision=%02x native=%u unit=%u mode=%s reason=%s clock_mhz=%u cable80=%u",
          c->index, c->chipset.family, c->pci ? c->pci->vendor : 0, c->pci ? c->pci->device : 0,
@@ -2529,8 +2599,8 @@ static int ata_transfer(struct blkdev *b, uint64_t lba, uint32_t n, void *buf, b
         /* fx-ataerr: a failed command goes through libata's EH (autopsy,
          * reset/revalidation, speed-down) and is retried as the SCSI
          * midlayer retries a failed sd command; a media error fails this
-         * request only. This replaces f1-92's one-shot PIO repeat: the
-         * transfer mode now changes by libata's speed-down rules. */
+         * request only. Transfer mode changes by libata's speed-down rules,
+         * except the f1-92 PIO repeat after unlatched timing (fx-vmdma). */
         uint32_t good = 0;
         e = eh_command(d, lba, chunk, p, write, &good);
         if (d->issued && request_interrupted()) {
@@ -2708,13 +2778,17 @@ static int ata_power_command(struct ata_device *d, uint8_t command)
      * too; its selection never waits for DRDY (packet_select). */
     int e = d->atapi ? packet_select(d, start, end) : select_device(d, start, end, 0);
     if (!e) {
-        device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
-        if(command==0xef){reg_write(c,1,3);reg_write(c,2,(uint8_t)(0x40|d->udma_mode));}
+        device_control(c, command == 0xef ? c->control_shadow | ATA_NIEN : (uint8_t)(c->control_shadow & ~ATA_NIEN));
+        if (command == 0xef) {
+            reg_write(c, 1, 3);
+            reg_write(c, 2, (uint8_t)(!d->dma_enabled && d->pio_timing.count ?
+                                     0x08 | d->pio_mode : 0x40 | d->udma_mode));
+        }
         if(command==0xc6)reg_write(c,2,d->multiple_sectors);
         if(command==0xe3)reg_write(c,2,d->standby_count);
         e = issue(d, command, start, &sequence);
     }
-    if (!e) e = wait_irq_result(d, &sequence, start, end, ATA_CLASSIFY_ABORT);
+    if (!e && command != 0xef) e = wait_irq_result(d, &sequence, start, end, ATA_CLASSIFY_ABORT);
     if (!e) e = poll_status_result(d, start, end, 0, ATA_DRQ, ATA_CLASSIFY_ABORT);
     disarm(c);
     if (e==1) {d->power_sleep_refused=true;e=-FS_EOPNOTSUPP;}
@@ -2726,7 +2800,8 @@ static int ata_power_restore_device(struct ata_device *d, bool asleep)
     if (c->stopped || c->quiescing) return -FS_EQUARANTINED;
     int e = asleep ? ata_power_command(d, 0xe1) : 0;
     if (!e && power_context_lost && d->power_timing_valid) e = ata_chipset_restore(d);
-    if (!e && power_context_lost && d->dma_enabled) e = ata_power_command(d, 0xef);
+    if (!e && power_context_lost && (d->dma_enabled || (d->pio_timing.count && d->pio_iordy)))
+        e = ata_power_command(d, 0xef);
     if (!e && power_context_lost && !d->atapi && d->multiple_sectors) e = ata_power_command(d, 0xc6);
     if (!e && power_context_lost && !d->atapi) e = ata_power_command(d, 0xe3);
     if (e && power_context_lost) {
