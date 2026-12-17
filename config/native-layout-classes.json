@@ -30943,7 +30943,7 @@
          ["e4aaafbb47afa63f607831f0070654980b582381463594635e37a72b3e28676d", [852]],
          ["e89c9e4baf410e2f2becb1924bc77fa079249e88c75e4f2f32136dbe7b5b19cb", [2354]],
          ["ed94a2d0e9a70aad29765cbd558665107a6dfa52237e65c14b8fc22d20edd7a1", [904]],
-         ["ef06fb0f1b70ba9a0685b2606b82315139624dca28237ce9031dc0662ff668b4", [2278]],
+         ["f1f7f6a7a34e0b59be730a2b623a67f67172c83ea748cfe87344e91a58519e25", [2783]],
          ["f2e67d36c11835bd0f9b89202db3d9d3a55a5280fcc7ee50ed56d1635927406a", [2190]],
          ["f431bc9d56f3bc0e7fc41f0418b6f918b22a55ee1290a0c89a11c673894bc1a6", [2280]],
          ["f46eb34f68125665454f7c59b1e1d31db54327169d108014cd61504d73afcca5", [611]],
@@ -30980,7 +30980,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "ATA command-register observations and PIIX4 recovery diagnostics; no filesystem location or shell command path.", "hits": [
          ["847d9bc7d523d7dafde27eaff3b5d91de5c2d25c5ba2abe2f5952faaacb4c5da", [1725]],
-         ["ca2eabc10409cce73ab8f5797c76d4c204758ccad1fac47ae4423e9a5c546ef8", [1739]],
+         ["6b634c2d1e97e41ddcd8b08fbb55822c5983f42b0236ac5a4a35eb978c23e43e", [1752]],
          ["63fa72394b92153fc60bf232a139823e52737ce246bc04f7960930e054a2995f", [1742]],
          ["b1b9072b3a09dd3be85e28ee062c27fd4cc5db2cf59bef7cb4dbee2c7117e303", [1746]]
        ]}
@@ -31015,7 +31015,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "ATA command-register idle checks, rollback commentary and refusal diagnostics; no filesystem location or shell command path.", "hits": [
          ["b3d0cb04065960c6ad2e4330b00c380970ea4de9a367243e01ff4b36bb0093a0", [192]],
-         ["e4b1ed16e5ff4687eefa7c2259cf88b5a9083f275140c12c8ac8e76486605e0f", [255]],
+         ["09c6fc7dc5cf8091ca1073921bb42267e01d1f0b25ac3f3ca7c3bc51a59c8078", [263]],
          ["f32c37223c7f48874eb76cb151ed8a630e15c3e0d2242a3fdc4dcc00516bff51", [257]],
          ["0d590d86f48c80090739d51f8e74516d9e55acec41746f1e6b0dee3656c1acf8", [258]]
        ]}
@@ -41308,6 +41308,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["54f3a1ee42c7249f2078b9fc20173b81c407be0a2f7c597432a531b97997afbb", [35]],
+         ["8001c117cab634f6674e405c471e773709ad82d83fe25db7a0ee33220a8e2f31", [512]],
          ["22a5f1fc646880d2179bfe7aa054ed5c40aefe8e729eaf58e3086126577edf31", [57]],
          ["a2499c03cfe48fd987fb69e963c96b13dc48cb026fd65112e70cbafeb21c1800", [65]],
          ["f58cb182cddc27612066f25f0d9dae88d40f4c86a3a3a01e7043b949dde8d6a4", [69]],
