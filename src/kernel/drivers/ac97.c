@@ -802,6 +802,11 @@ static bool routed_io(const struct ac97_io *io,const struct pci_func *p,bool cpu
 }
 static bool routed(const struct pci_func *p)
 { return routed_io(&ac97.io,p,true); }
+/* Intel's integrated controllers have fixed chipset routes; any other
+ * placement (VirtualBox puts an 82801AA at 00:05.0 behind a PIIX3) has the
+ * shared rule of every PCI audio function, audio_pci_routed. */
+static bool chipset_routes(const struct pci_func *p)
+{ return p->vendor == 0x8086 && p->device != 0x7195; }
 static bool modem_idle(struct ac97_device *d, const struct pci_func *peer)
 {
     /* A PCI modem function is not proof of an active AC-link client. The
@@ -886,7 +891,7 @@ int ac97_platform_admit(struct audio_dma_device *native)
     if(!supported(p) || !controller_layout(&d,g_boot.flags))return -ENODEV;
     if(native->base!=d.nabm || native->bytes!=d.nabm_bytes)return -EINVAL;
     if(!(p->command&1) && (p->command&4))return -EBUSY;
-    if(!(p->vendor==0x8086 && p->device!=0x7195 ? routed_io(&d.io,p,false) : audio_pci_routed(&d.io,p)))return -ENODEV;
+    if(!(chipset_routes(p) && routed_io(&d.io,p,false)) && !audio_pci_routed(&d.io,p))return -ENODEV;
     for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *peer=pci_get(i);
         if(peer->vendor==p->vendor && peer->class_code==7 && peer->subclass==3 &&
@@ -1027,7 +1032,7 @@ int ac97_init(void)
         audio.reason = "invalid_bars"; return -ENODEV;
     }
     if (!(p->command&1) && (p->command&4)) { audio.reason="firmware_state_unreadable"; return -ENODEV; }
-    if (!(p->vendor == 0x8086 && p->device != 0x7195 ? routed(p) : audio_pci_routed(&d->io,p))) { audio.reason = "routing_unqualified"; return -ENODEV; }
+    if (!(chipset_routes(p) && routed(p)) && !audio_pci_routed(&d->io,p)) { audio.reason = "routing_unqualified"; return -ENODEV; }
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *peer = pci_get(i);
         if (peer->vendor==p->vendor && peer->class_code==7 && peer->subclass==3 &&

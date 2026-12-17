@@ -162,8 +162,15 @@ Pure model functions (`sdk/libciuki/intl_model.h`, no I/O): `cim_language`,
   `<profile>/Settings/desktop.cfg` holds the user's choice (Control Panel).
   An absent line means "no choice": the next level applies.
 - Setup (`apps/setup/app.c` `st_language_choose`, `apps/control/configuration.c`):
-  Italian also writes `regional_locale=it_IT` defaults and preselects the
-  Italian 142 keyboard and Europe/Rome while the user has not chosen them.
+  the chosen language also selects the formats, as Windows' Regional Settings
+  do: Italian writes the `it_IT` defaults, English the `en_US` ones, replacing
+  the image's own default (`config/desktop-defaults.cfg` has an English UI with
+  `it_IT` formats; until fx-vmpolish an English installation kept that region
+  and showed `3,60 GB`). Italian also preselects the Italian 142 keyboard and
+  Europe/Rome while the user has not chosen them. Setup's own pages use the
+  chosen language's decimal separator; HARDWARE.TXT stays English. After the
+  installation every size follows Regional Settings (`ciuki/sizefmt.h`), not the
+  interface language.
 
 ## 5. Plumbing
 

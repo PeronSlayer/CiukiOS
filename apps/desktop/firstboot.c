@@ -3,6 +3,8 @@
  * starts with LF so a crash cannot turn two records into one valid result. */
 #include "firstboot.h"
 #include "l10n.h"
+#include "../libdeskui/internal.h"     /* du_button_text_at */
+#include "../logon/look.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -116,8 +118,27 @@ void fb_action(struct firstboot *f,unsigned action)
 {if(f->active && action<=FB_CHANGE_CLOCK && f->host.action)f->host.action(f->host.ctx,action);}
 static void button(struct du_canvas *c,int x,int y,int w,const char *label,int focus)
 {
-    struct du_rect b={x,y,w,30};du_raised(c,b,0,0);du_text(c,x+8,y+7,label,0x182638);
+    struct du_rect b={x,y,w,30};int tx,ty;
+    du_raised(c,b,0,0);
     if(focus)du_focus_ring(c,(struct du_rect){x+3,y+3,w-6,24});
+    /* fx-vmpolish: centred by the toolkit's push button rule, whatever the
+     * font and the language; before, 7 pixels from the top was the capitals'
+     * top of another font size. */
+    du_button_text_at(b,label,0,&tx,&ty);du_label(c,tx,ty,label,0x182638,0);
+}
+enum { FB_PORTRAIT=132 };
+/* The approved portrait as the session screens show it (logon/look.h: mean
+ * of the covered pixels, the asset itself unchanged), in Setup's frame. The
+ * asset is XRGB with a zero high byte: it carries no transparency. */
+static void sidebar_portrait(struct du_canvas *c,int x,int y,const uint32_t *portrait)
+{
+    static uint32_t scaled[FB_PORTRAIT*FB_PORTRAIT];
+    static const uint32_t *source;
+    if(!portrait)return;
+    if(source!=portrait){look_scale_portrait(portrait,scaled,FB_PORTRAIT);source=portrait;}
+    du_fill(c,(struct du_rect){x-2,y-2,FB_PORTRAIT+4,FB_PORTRAIT+4},0xc0c0c0);
+    for(int row=0;row<FB_PORTRAIT;row++)for(int col=0;col<FB_PORTRAIT;col++)
+        du_fill(c,(struct du_rect){x+col,y+row,1,1},scaled[row*FB_PORTRAIT+col]);
 }
 void fb_row_text(const struct firstboot *f,unsigned s,char *out,size_t cap)
 {
@@ -145,10 +166,7 @@ void fb_draw(const struct firstboot *f,struct du_canvas *c,const uint32_t *portr
     du_fill(c,(struct du_rect){0,0,c->width,c->height},0x0a3d62);
     du_fill(c,(struct du_rect){ox,oy,640,480},0xf5f7fa);
     du_fill(c,(struct du_rect){ox,oy,164,480},0x1b2a5a);
-    if(portrait)for(int y=0;y<132;y++)for(int x=0;x<132;x++){
-        uint32_t p=portrait[(y*256/132)*256+x*256/132];
-        if(p>>24)du_fill(c,(struct du_rect){ox+16+x,oy+32+y,1,1},p&0xffffff);
-    }
+    sidebar_portrait(c,ox+16,oy+32,portrait);
     du_text(c,ox+20,oy+185,"CiukiOS",0xffffff);
     du_text_wrap(c,(struct du_rect){ox+16,oy+216,132,90},"Classic computing, one woof at a time.",0xffffff); /* l10n-ignore */
     du_text_font(c,DESK_FONT_BOLD,ox+184,oy+26,_("Finishing your installation"),0x182638);

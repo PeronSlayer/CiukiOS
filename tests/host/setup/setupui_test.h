@@ -206,9 +206,13 @@ static void setupui_frames(void)
         a.plan=setup_fake.plan;memcpy(a.plan.disk.model,disk_raw,40);
         st_goto(&a,identity_pages[p]);setupui_render();
         char expected[256];
+        /* fx-vmpolish: sizes on screen follow the chosen language; the
+         * HARDWARE.TXT report stays English. */
+        const char *gb=it?"8,0 GB":"8.0 GB";
+        assert(strstr(a.report,"8.0 GB")&&!strstr(a.report,"8,0 GB")&&!strstr(setupui_text,it?"8.0 GB":"8,0 GB"));
         if(a.page==ST_PAGE_HARDWARE){
             snprintf(expected,sizeof(expected),ciuki_dgettext("setup","Selected disk %s, %s%s%s"),
-                     "  D_K=C??\"\\","8.0 GB","","");
+                     "  D_K=C??\"\\",gb,"","");
             char labelled[320];
             snprintf(labelled,sizeof(labelled),"\001%s:\001 %s",ciuki_dgettext("setup","Hard disk"),expected);
             setupui_expect_row(labelled);
@@ -218,14 +222,15 @@ static void setupui_frames(void)
             setupui_expect_row(labelled);
         }else if(a.page==ST_PAGE_SUMMARY){
             snprintf(expected,sizeof(expected),ciuki_dgettext("setup","\001Disk:\001 ATA %u %s, serial %.20s, %s (%llu sectors)"),
-                     0u,"  D_K=C??\"\\","DISK-0001","8.0 GB",16777216ull);
+                     0u,"  D_K=C??\"\\","DISK-0001",gb,16777216ull);
             setupui_expect_row(expected);
         }else if(a.page==ST_PAGE_DISK){
             snprintf(expected,sizeof(expected),ciuki_dgettext("setup","\001ATA %u:%u %s\001, serial %s, %s"),
-                     0u,0u,"  D_K=C??\"\\","DISK-0001","8.0 GB");
+                     0u,0u,"  D_K=C??\"\\","DISK-0001",gb);
             setupui_expect_row(expected);
         }else{
-            setupui_expect_row("\001ATA 0:0\001   D_K=C??\"\\, 8.0 GB");
+            snprintf(expected,sizeof(expected),"\001ATA 0:0\001   D_K=C??\"\\, %s",gb);
+            setupui_expect_row(expected);
         }
         assert(!strstr(setupui_text,disk_raw)&&!strstr(setupui_text,cd_raw));
         assert(!strstr(setupui_text,"HIDDEN_")&&!strstr(setupui_text,"D K=C")&&!strstr(setupui_text,"C D=R"));
@@ -377,4 +382,99 @@ static void setupnet_cases(void)
     }
     st_free(&a);
     puts("PASS fx-setupnet: versioned VirtualBox refresh with link up/down, DHCP/no-NIC choices, exclusive copy/verification rows, verified counters, password edit pixels and scrolled caret");
+}
+/* fx-vmpolish: the destination page. The whole erase warning (a
+ * refused disk: the reason instead) is on screen in both languages whatever the disk's name and state, every block has its own
+ * rectangle, and the list below still scrolls to its last row. */
+static int next_disabled(void){struct du_widget *w=du_get(&ui,ST_ID_NEXT);assert(w);return w->disabled;}
+static void destination_page(void)
+{
+    static const struct { const char *name,*model,*serial; int parts,incomplete,refused,disks; } cases[]={
+        {"vbox","VBOX HARDDISK","VB1f2e3d4c-5b6a7988",2,0,0,1},
+        {"vmware","VMware Virtual IDE Hard Drive","00000000000000000001",0,0,0,1},
+        {"widest","WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW","WWWWWWWWWWWWWWWWWWWW",2,1,0,2},
+        {"refused","VMware Virtual IDE Hard Drive","00000000000000000001",2,0,1,2},
+        {"refused-empty","VMware Virtual IDE Hard Drive","00000000000000000001",2,0,2,2},
+    };
+    for(unsigned it=0;it<2;it++)for(unsigned n=0;n<sizeof(cases)/sizeof(cases[0]);n++){
+        fixture();f.disks_n=cases[n].disks;
+        struct st_disk *d=&f.disks[0];
+        d->sectors=8ull*1024*1024;d->part_count=(unsigned)cases[n].parts;
+        snprintf(d->model,sizeof(d->model),"%.40s",cases[n].model);snprintf(d->serial,sizeof(d->serial),"%.20s",cases[n].serial);
+        if(cases[n].incomplete)d->install=ST_INSTALL_INCOMPLETE;
+        /* refused 1: libdisk's own text (disk_refusal_text); 2: no reason at all */
+        if(cases[n].refused){d->installable=0;snprintf(d->refusal,sizeof(d->refusal),"%s",cases[n].refused==1?"smaller than 1 GB":"");}
+        f.disks[1]=f.disks[0];f.disks[1].unit=1;f.disks[1].installable=0;
+        init();assert(!st_language_choose(&a,it?"it":"en"));st_goto(&a,ST_PAGE_DISK);
+        const struct st_disk *shown=st_selected_disk(&a);assert(shown);
+        setupui_render();
+        const char *warning=ciuki_dgettext("setup","Everything on this disk will be erased, including every partition and volume listed below.");
+        assert(it==(strncmp(warning,"Everything",10)!=0));
+        if(cases[n].refused){
+            /* nothing is erased and Next is disabled: the reason, in the chosen
+             * language, replaces the erase warning (never English in Italian) */
+            const char *english=cases[n].refused==1?"smaller than 1 GB":"Setup cannot install on this disk.";
+            assert(!strstr(setupui_text,warning)&&next_disabled());
+            const char *reason=ciuki_dgettext("setup",english);
+            assert(it==(strcmp(reason,english)!=0)&&!strcmp(reason,st_refusal_text(shown)));
+            static char sentence[192];
+            if(cases[n].refused==1){snprintf(sentence,sizeof(sentence),ciuki_dgettext("setup","Setup cannot install on this disk: %s."),reason);warning=sentence;}
+            else warning=reason;
+            if(it)assert(!strstr(setupui_text,english));
+        }
+        setupui_expect_row(warning);
+        struct du_rect box=a.r[8];
+        assert(box.h&&st_text_wrap(NULL,DESK_FONT_BOLD,(struct du_rect){0,0,box.w,0},15,warning,0)<=box.h);
+        /* the same paragraph on an unclipped canvas, pixel for pixel */
+        static uint32_t alone[ST_W*ST_H];struct du_canvas canvas={alone,ST_W,ST_H,{0,0,ST_W,ST_H}};
+        for(unsigned i=0;i<ST_W*ST_H;i++)alone[i]=pixels[(box.y+box.h-1)*ST_W+box.x+box.w-1];
+        st_text_wrap(&canvas,DESK_FONT_BOLD,box,15,warning,0x800000);
+        unsigned red=0;
+        for(int y=box.y;y<box.y+box.h;y++){
+            assert(!memcmp(pixels+y*ST_W+box.x,alone+y*ST_W+box.x,(size_t)box.w*4));
+            for(int x=box.x;x<box.x+box.w;x++)red+=alone[y*ST_W+x]==0x800000;
+        }
+        assert(red>100);
+        struct du_widget *prev=du_get(&ui,ST_ID_DISK_PREV),*next=du_get(&ui,ST_ID_NEXT);assert(prev&&next);
+        assert(prev->box.y+prev->box.h<=box.y&&box.y+box.h<=a.r[1].y&&a.r[1].h>=3*15);
+        assert(a.r[1].y+a.r[1].h<=a.r[3].y&&a.r[3].y+a.r[3].h<=a.r[2].y&&a.r[2].y+a.r[2].h<=next->box.y);
+        for(int i=0;i<3;i++){
+            assert(a.r[5+i].y>=a.r[2].y&&a.r[5+i].y+a.r[5+i].h<=(i<2?a.r[6+i].y:a.r[2].y+a.r[2].h));
+        }
+        /* a real disk's name is whole without scrolling; 40 W's take four lines */
+        assert(!a.view.scroll&&a.view.count&&(n==2||a.view.lines[0].y+a.view.lines[0].h<=a.r[1].h-4));
+        assert(strstr(setupui_text,it?"4,0 GB":"4.0 GB")&&!strstr(setupui_text,it?"4.0 GB":"4,0 GB"));
+        assert(strstr(a.report,"4.0 GB")&&!strstr(a.report,"4,0 GB"));
+        char name[64];snprintf(name,sizeof(name),"destination-%s-%s",it?"it":"en",cases[n].name);frame(name);
+        for(unsigned i=0;i<40;i++)st_view_wheel(&a.view,-1);
+        const struct st_line *last=&a.view.lines[a.view.count-1];
+        assert(last->y+last->h-a.view.scroll<=a.r[1].h);
+        if(cases[n].refused){
+            /* the hardware page names the same reason in the chosen language;
+             * HARDWARE.TXT keeps libdisk's English */
+            st_goto(&a,ST_PAGE_HARDWARE);
+            unsigned found=0;for(unsigned r=0;r<a.row_count;r++)found+=strstr(a.rows[r].shown,st_refusal_text(shown))!=NULL;
+            assert(found==1);
+            if(cases[n].refused==1)assert(strstr(a.report,"not installable: smaller than 1 GB"));
+            assert(!strstr(a.report,"più"));
+        }
+        no_writes();assert(!st_language_choose(&a,"en"));st_free(&a);
+    }
+    puts("PASS fx-vmpolish destination page: 10 English/Italian disk cases, whole erase warning, refusal reasons translated, empty reason generic, separate blocks, list scrolls, sizes in the chosen language, English report");
+}
+/* fx-vmpolish: the name is stored and shown exactly as typed with Shift. */
+static void typed_name(void)
+{
+    fixture();init();st_goto(&a,ST_PAGE_USER);focus(ST_ID_USER);
+    st_key(&a,0x2a,1);type("t");st_key(&a,0x2a,0);type("ester");
+    assert(!strcmp(du_get(&ui,ST_ID_USER)->text,"Tester"));
+    tap(DU_KEY_TAB);type("testpc");tap(DU_KEY_F10);assert(a.page==ST_PAGE_ACCOUNT);
+    assert(!strcmp(a.answers.user_name,"Tester")&&!strcmp(a.answers.computer_name,"TESTPC"));
+    passwords("ciukiciuki","rescuedog");assert(a.page==ST_PAGE_NETWORK);
+    assert(!strcmp((const char *)a.answers.user_name,"Tester"));
+    tap(DU_KEY_F10);assert(a.page==ST_PAGE_SUMMARY&&a.plan_ok&&!strcmp(a.plan.answers.user_name,"Tester"));
+    for(unsigned i=0;i<a.view.count&&!strstr(a.view.lines[i].text,"User:");i++)a.view.scroll=a.view.lines[i].y+a.view.lines[i].h;
+    setupui_render();assert(strstr(setupui_text,"\001User:\001 Tester ")&&!strstr(setupui_text,"tester")&&!strstr(setupui_text,"TESTER"));
+    no_writes();st_free(&a);
+    puts("PASS fx-vmpolish typed user name: Shift kept in the field, the answers, the plan and the Summary");
 }

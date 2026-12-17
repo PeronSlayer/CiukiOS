@@ -36,7 +36,9 @@ Primary sources and resulting decisions:
   `pirq_amd756_get`, and AMD's [AMD-8111 data sheet 24674, rev 3.00](https://device.report/m/5c7bf0071e5006ed966ce31d67c8da28f49d5182258f7f28458e6edd72393bfa.pdf),
   section 3.4.2.1: AMD routes are four nibbles at 56h/57h. Accept the
   740b/7413/7443 router IDs from Linux plus the documented 746b AMD-8111
-  function. Validate the BIOS $PIR router identity, pin bitmap and ELCR.
+  function. Validate the BIOS $PIR router identity, pin bitmap and ELCR
+  (since fx-vmpolish the pin-bitmap and link-range limits give way to the
+  interrupt routing layer's confirmation: see "Shared rule" below).
   The router readback is shared by every audio transport; no steering writes.
   440MX uses the same firmware $PIR proof with Intel's config-byte router.
 
@@ -206,3 +208,82 @@ IRQ membership is installed after controller preparation and before the first
 silent-DMA START, because upstream START enables completion interrupts. The
 handler accepts its own source while `proving` and through bounded shutdown;
 there is no interval with an enabled DMA source but no native participant.
+
+## Shared rule: the interrupt routing layer's confirmation (fx-vmpolish, 2026-12-17)
+
+Defect: on VMware Workstation the ES1371 was refused with `routing_unqualified`
+although the boot record said `[pirq] fn=00:11.0 ... link=62 firmware_line=10
+readback=10 route=kept irq=10 reason=ok claim=held`. `audio_pci_routed` looked
+for a function whose identity equals the `$PIR` table's "compatible router".
+VMware's table names 8086:122e (PIIX); the router at 00:07.0 is 8086:7110
+(PIIX4). The PCI IRQ layer had already accepted that machine, so the two
+proofs disagreed.
+
+Sources:
+
+- Linux v6.12 [`arch/x86/pci/irq.c`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/pci/irq.c),
+  `pirq_try_router` / `pirq_find_router`: the router is the device at the
+  table's router address. The table's compatible identity is tried first, then
+  the device's own identity. The compatible identity is thus a hint on how
+  to program the router, not the identity of a chip that must be present.
+  `pcibios_lookup_irq` then reads the link back with the router's `get`.
+- Linux v6.12 [`sound/pci/ens1370.c`](https://github.com/torvalds/linux/blob/v6.12/sound/pci/ens1370.c),
+  `snd_ensoniq_create`: the driver enables the PCI device and calls
+  `devm_request_irq(&pci->dev, pci->irq, ..., IRQF_SHARED, ...)`. It has no
+  router check of its own; the line is the PCI layer's answer.
+
+Decision: `audio_pci_routed` keeps its own conditions (a valid pin, a usable
+line, an ELCR that reads back as level for that line) and then accepts the line
+when `pci_irq_confirmed()` does (`docs/validation/fx-pirq.md`). Every backend
+using the common check has the same rule: ES137x and the other transports of
+`audio/backend.c`, YMF7xx, Crystal, the ESS/Solo-1 family (`audiomore`) and
+AC'97 (`ac97.c` and `audioroute`).
+`ac97.c` keeps Intel's fixed chipset routes first, and now also asks the
+common check when they do not apply: VirtualBox puts an 82801AA (8086:2415) at
+00:05.0 behind a PIIX3 (8086:7000), where no ICH LPC bridge exists and the
+audioroute probe failed.
+
+Not relaxed: the exact-identity fallback in `audio_pir_route`. It serves a QEMU
+machine without a table and south bridges outside Linux's router list, where
+nothing else confirms the line. Relaxing it there would accept an unknown
+router. Still refused: a router that reads another line or an unrouted link, a
+function without a table entry, a line held only by a guess or by the firmware,
+a conflict, an edge-triggered or floating ELCR. A device that does not answer
+fails later in the backend's own bounded codec/DMA proof, unchanged. No check
+shows that a device really raises its shared line before the stream
+starts; the DMA proof and the polling service cover a silent line, unchanged.
+
+Limits that give way (fx-vmpolish round 2). A line the routing layer
+confirms is accepted without three conditions the audio decoders applied before
+(`audio_pir_route`, `audio_pci.c`):
+
+- the line being a member of the link's bitmap in the `$PIR` entry (the
+  generic `audio_le16(table + at + 1)` test, old `audio_pci.c` line 44);
+- SiS 85C503 links limited to the INTA-D registers 41h-44h (on-chip links were
+  refused as having revision-specific layouts);
+- VIA links limited to 1-4 (so PIRQ E and above, and on-chip links, were refused).
+
+These are Linux v6.12 behaviour, so the audio drivers no longer demand more of
+a route than the PCI layer that gives them their interrupt:
+`pcibios_lookup_irq` in [`arch/x86/pci/irq.c`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/pci/irq.c)
+masks the bitmap with `pcibios_irq_mask` and, when the device's line is not in
+it, only warns ("IRQ %d doesn't match PIRQ mask %#x; try pci=usepirqmask") unless
+`pci=usepirqmask` (`PCI_USE_PIRQ_MASK`) was given; `pirq_sis503_get` reads the
+register the link number names (a link of 1-4 maps to 41h-44h, any other value
+is the register itself) and returns zero only if the disable bit is set;
+`pirq_via_get` / `pirq_via586_get` read the nibble of register 55h for the
+link, with no range check of their own. The kernel's router layer
+(`core/pci_irq.c`, a port of those functions) is the one place that decodes
+links now; its read-back must equal the function's line
+(`pci_irq_confirmed`), which is the stricter of the two tests where it matters:
+a link read as disabled or as another IRQ is refused, while a bitmap that omits
+the line, which Linux ignores, no longer refuses. The dropped conditions still
+apply to the exact-identity fallback in `audio_pir_route`, which runs only when
+the routing layer does not confirm (no table, an unknown router).
+
+Host tests: `tests/host/pci_irq_test.c` `test_audio_route` (the VMware and
+VirtualBox records on the production routing layer and production
+`audio_pci.c`, plus the other router models) and
+`tests/host/audio/second_set_test.inc` (`test_audio_routes`, and
+`test_ac97_slot_route` for the VirtualBox AC'97 through `ac97_platform_admit` and
+`ac97_init`, with the routing layer's read-back confirming and disagreeing).

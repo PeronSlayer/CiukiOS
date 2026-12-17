@@ -49,6 +49,9 @@ void du_draw_edit(struct du_canvas *, struct du_widget *, int focused);
 struct du_rect du_edit_caret(struct du_widget *);
 void du_text_font_n(struct du_canvas *, int font, int x, int y, const char *, size_t cells, uint32_t);   /* fx-renameedit: a label editor's font */
 void du_draw_button(struct du_canvas *, const struct du_widget *, int focused);
+/* fx-vmpolish: where a push button's label starts: centred in the box with an
+ * icon of `icon` pixels before it (0: none), the capitals centred in height. */
+void du_button_text_at(struct du_rect box, const char *text, int icon, int *x, int *y);
 
 /* list.c */
 size_t du_label_wrap_line(int font, const char *s, int room);   /* fx-renameedit: the icon label's line break */

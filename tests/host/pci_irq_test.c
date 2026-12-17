@@ -1700,8 +1700,159 @@ static void test_vga_guess_before_card(void)
     assert(record("[pirq] router=none") && fn_has(0, 8, 0, "route=guessed irq=5") && line(0, 8, 0) == 5 && !elcr_writes);
 }
 
+
+/* ---- fx-vmpolish: the route proof of the PCI audio backends
+ * (drivers/audio_pci.c) over the machine models above. Both read the same
+ * modelled registers. */
+#include "../../src/kernel/drivers/audio_pci.c"
+static uint32_t audio_io_read(void *cookie, uint16_t port, unsigned width)
+{
+    (void)cookie;
+    if (width == 4) return inl(port);
+    assert(width == 1);
+    return inb(port);
+}
+static void audio_io_write(void *cookie, uint16_t port, uint32_t value, unsigned width)
+{ (void)cookie; assert(port == 0xcf8 && width == 4); outl(port, value); }
+static const struct ac97_io audio_io = { .read = audio_io_read, .write = audio_io_write };
+static struct pci_func *inventory_at(unsigned bus, unsigned dev, unsigned fn)
+{
+    for (unsigned i = 0; i < functions; i++)
+        if (inventory[i].bus == bus && inventory[i].dev == dev && inventory[i].fn == fn) return &inventory[i];
+    assert(!"function not in the model");
+    return NULL;
+}
+/* A backend works on a copy of the inventory record. Reads only. */
+static bool audio_route(unsigned bus, unsigned dev, unsigned fn)
+{
+    struct pci_func copy = *inventory_at(bus, dev, fn);
+    unsigned before = cfg_writes + elcr_writes + port_writes;
+    bool ok = audio_pci_routed(&audio_io, &copy);
+    assert(cfg_writes + elcr_writes + port_writes == before && flags == 0x200);
+    return ok;
+}
+/* The records of evidence rc17-vmw/serial.log, lines 30-55: VMware
+ * Workstation, 440BX, the PIIX4 ISA bridge at 00:07.0, a $PIR table of 20
+ * entries whose compatible router is 8086:122e, BIOS lines 9, 11, 10. */
+static void vmware(void)
+{
+    machine();
+    add(0, 0, 0, 0x8086, 0x7190, 6, 0, 0, 0);
+    add(0, 1, 0, 0x8086, 0x7191, 6, 4, 0, 0);
+    add(0, 7, 0, 0x8086, 0x7110, 6, 1, 0, 0);
+    add(0, 7, 1, 0x8086, 0x7111, 1, 1, 0, 0)->prog_if = 0x8a;
+    add(0, 0x0f, 0, 0x15ad, 0x0405, 3, 0, 1, 9);
+    add(0, 0x10, 0, 0x8086, 0x100f, 2, 0, 1, 11);
+    add(0, 0x11, 0, 0x1274, 0x1371, 4, 1, 1, 10);
+    memcpy(cfg[0][7 << 3] + 0x60, LINKS(9, 11, 10, 0x80), 4);
+    elcr[1] = 0x0e;
+    pir(0, 7 << 3, 0, 0x8086, 0x122e);
+    for (unsigned i = 0; i < 20; i++) {
+        unsigned dev = i < 17 ? 15 + i : i == 17 ? 0 : i == 18 ? 7 : 1;
+        slot(0, dev << 3, LINKS((uint8_t)(0x60 + (i & 3)), (uint8_t)(0x60 + ((i + 1) & 3)), (uint8_t)(0x60 + ((i + 2) & 3)),
+                                (uint8_t)(0x60 + ((i + 3) & 3))), 0xdef8, i < 17 ? i + 1 : 0);
+    }
+    pir_install(0xde80);
+}
+/* rc17-vbox/serial.log, lines 34-71: VirtualBox 7, PIIX3 at 00:01.0, the
+ * 82801AA AC'97 as an ordinary slot device at 00:05.0 on link 60h, IRQ 11. */
+static void virtualbox(void)
+{
+    machine();
+    add(0, 0, 0, 0x8086, 0x1237, 6, 0, 0, 0);
+    add(0, 1, 0, 0x8086, 0x7000, 6, 1, 0, 0);
+    add(0, 2, 0, 0x15ad, 0x0405, 3, 0, 1, 10);
+    add(0, 3, 0, 0x8086, 0x100e, 2, 0, 1, 9);
+    add(0, 4, 0, 0x80ee, 0xcafe, 8, 0x80, 1, 11);
+    add(0, 5, 0, 0x8086, 0x2415, 4, 1, 1, 11);
+    add(0, 7, 0, 0x8086, 0x7113, 6, 0x80, 1, 9);
+    memcpy(cfg[0][1 << 3] + 0x60, LINKS(11, 10, 9, 11), 4);
+    elcr[1] = 0x0e;
+    pir(0, 1 << 3, 0, 0x8086, 0x7000);
+    for (unsigned dev = 1; dev <= 30; dev++)
+        slot(0, dev << 3, LINKS((uint8_t)(0x60 + ((dev - 1) & 3)), (uint8_t)(0x60 + (dev & 3)), (uint8_t)(0x60 + ((dev + 1) & 3)),
+                                (uint8_t)(0x60 + ((dev + 2) & 3))), 0xdef8, dev);
+    pir_install(0xf160);
+}
+static void test_audio_route(void)
+{
+    vmware(); run();
+    assert(fn_has(0, 0x11, 0, "pin=A entry=00:11/A link=62 mask=def8 firmware_line=10 readback=10 route=kept irq=10 "
+                              "wanted=0 reason=ok mask_mismatch=0 claim=held"));
+    assert(record("[pirq] done kept=3 programmed=0 other=0 unrouted=0 writes=0 held=0e00 elcr=0e00->0e00"));
+    assert(audio_route(0, 0x11, 0) && pci_irq_confirmed(inventory_at(0, 0x11, 0)));
+    /* Faults: the router gives another IRQ, reads disabled or floats; the
+     * line is edge; the ELCR floats; INTx is off; no pin; the line moved. */
+    uint8_t *link = &cfg[0][7 << 3][0x62];
+    static const uint8_t wrong[] = { 11, 0x80, 0x8a, 0, 0xff };
+    for (unsigned i = 0; i < ARRAY_SIZE(wrong); i++) { *link = wrong[i]; assert(!audio_route(0, 0x11, 0)); }
+    *link = 10;
+    elcr[1] = 0x0a; assert(!audio_route(0, 0x11, 0));
+    elcr[1] = 0xff; assert(!audio_route(0, 0x11, 0));
+    elcr[1] = 0x0e;
+    struct pci_func *card = inventory_at(0, 0x11, 0);
+    card->command = 0x400; assert(!pci_irq_confirmed(card)); card->command = 0;
+    card->irq_pin = 0; assert(!audio_route(0, 0x11, 0)); card->irq_pin = 1;
+    card->irq_line = 11; assert(!audio_route(0, 0x11, 0)); card->irq_line = 10;
+    assert(audio_route(0, 0x11, 0));
+    /* Safe mode steers nothing; the firmware's route is still proved. */
+    vmware(); g_boot.flags = CBI_F_SAFE_MODE; run(); assert(audio_route(0, 0x11, 0) && !cfg_writes && !elcr_writes);
+    /* Only the firmware's word for the line: no table, or no known router. */
+    vmware(); memset(bios, 0, sizeof(bios)); run(); assert(pci_irq_routed(inventory_at(0, 0x11, 0)) && !audio_route(0, 0x11, 0));
+    vmware(); inventory_at(0, 7, 0)->device = 0x4321; table[12] = table[13] = table[14] = table[15] = 0; pir_install(0xde80); run();
+    assert(!audio_route(0, 0x11, 0));
+    /* A route steering programmed is proved like the firmware's. */
+    vmware(); inventory_at(0, 0x11, 0)->irq_line = 0; cfg[0][0x11 << 3][0x3c] = 0; cfg[0][7 << 3][0x62] = 0x80; elcr[1] = 0x0a; run();
+    assert(fn_has(0, 0x11, 0, "route=programmed") && audio_route(0, 0x11, 0));
+
+    virtualbox(); run();
+    assert(fn_has(0, 5, 0, "link=60 mask=def8 firmware_line=11 readback=11 route=kept irq=11") && audio_route(0, 5, 0));
+    cfg[0][1 << 3][0x60] = 10; assert(!audio_route(0, 5, 0));
+
+    /* QEMU, with and without the SMBIOS flag; a slot the table omits. */
+    for (unsigned piix4 = 0; piix4 < 2; piix4++) {
+        qemu(piix4 ? 0x7110 : 0x7000); run(); assert(audio_route(0, 4, 0));
+        g_boot.flags = 0; assert(audio_route(0, 4, 0) && !audio_route(0, 8, 0));
+    }
+    /* The other routers of the table, one link each: a routed line is
+     * proved, a changed readback is not. */
+    static const struct { uint16_t vendor, device; uint8_t link, reg, good, bad; } routers[] = {
+        { 0x8086, 0x7000, 0x61, 0x61, 11, 10 },     /* PIIX3 */
+        { 0x8086, 0x7110, 0x63, 0x63, 11, 0x80 },   /* PIIX4 */
+        { 0x8086, 0x248c, 0x68, 0x68, 11, 0x80 },   /* ICH3-M PIRQE, above the old 60h-63h limit */
+        { 0x1106, 0x0596, 2, 0x56, 0x0b, 0x0a },    /* VIA 82C596: nibbles at 55h */
+        { 0x1106, 0x0586, 2, 0x56, 0x0b, 0x0a },    /* VIA 82C586: link 2 is nibble 2 */
+        { 0x1039, 0x0008, 0x41, 0x41, 11, 0x8b },   /* SiS 85C503 */
+        { 0x10b9, 0x1533, 1, 0x48, 9, 1 },          /* ALi M1533: 9 means IRQ 11 */
+        { 0x1022, 0x7443, 1, 0x56, 0x0b, 0x0a },    /* AMD-768 */
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(routers); i++) {
+        machine();
+        add(0, 7, 0, routers[i].vendor, routers[i].device, 6, 1, 0, 0);
+        add(0, 9, 0, 0x1274, 0x1371, 4, 1, 1, 11);
+        cfg[0][7 << 3][routers[i].reg] = routers[i].good; elcr[1] = 0x08;
+        pir(0, 7 << 3, 0, routers[i].vendor, routers[i].device);
+        slot(0, 9 << 3, LINKS(routers[i].link, 0, 0, 0), 0xdef8, 1); pir_install(0x1000); run();
+        assert(fn_has(0, 9, 0, "route=kept irq=11") && audio_route(0, 9, 0));
+        cfg[0][7 << 3][routers[i].reg] = routers[i].bad; assert(!audio_route(0, 9, 0));
+    }
+    /* Behind a PCI-PCI bridge the pin is swizzled to the bridge's entry. */
+    machine();
+    add(0, 7, 0, 0x8086, 0x7110, 6, 1, 0, 0); bridge(0, 9, 1, 1, 0, 0); add(1, 5, 0, 0x1274, 0x1371, 4, 1, 1, 11);
+    cfg[0][7 << 3][0x61] = 11; elcr[1] = 0x08; pir(0, 7 << 3, 0, 0x8086, 0x122e);
+    slot(0, 9 << 3, LINKS(0x60, 0x61, 0x62, 0x63), 0xdef8, 1); pir_install(0x1000); run();
+    assert(audio_route(1, 5, 0)); cfg[0][7 << 3][0x61] = 0x80; assert(!audio_route(1, 5, 0));
+    /* Two functions on one unrouted link with different lines: the link's
+     * IRQ is proved for one only. */
+    vmware(); inventory_at(0, 0x10, 0)->irq_line = 9; cfg[0][0x10 << 3][0x3c] = 9; run();
+    assert(fn_has(0, 0x10, 0, "route=conflict") && !audio_route(0, 0x10, 0) && audio_route(0, 0x11, 0));
+    puts("fx-vmpolish audio route proof: VMware and VirtualBox records, QEMU PIIX3/PIIX4, eight routers, bridge swizzle, "
+         "programmed route; wrong/disabled/floating link, edge or floating ELCR, conflict, no table, no router refused PASS");
+}
+
 int main(void)
 {
+    test_audio_route();
     test_e500();
     test_ich();
     test_via();

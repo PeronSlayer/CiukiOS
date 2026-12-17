@@ -215,6 +215,18 @@ msgid "CiukiOS is not installed. Nothing has been written to the disk.\n\nExit S
 msgstr "CiukiOS non è installato. Sul disco non è stato scritto nulla.\n\nUscire dall'installazione e riavviare il computer?"
 
 #: apps/setup/app.c
+msgid "Finalising the ZIP. Esc cancels."
+msgstr "Completamento dello ZIP. Esc annulla."
+
+#: apps/setup/app.c
+msgid "Syncing the ZIP. Keep the medium connected. Cancel stops saving."
+msgstr "Sincronizzazione dello ZIP. Lascia collegato il supporto. Annulla interrompe il salvataggio."
+
+#: apps/setup/app.c
+msgid "Publishing CIUKILOG.ZIP. Keep the medium connected."
+msgstr "Pubblicazione di CIUKILOG.ZIP. Lascia collegato il supporto."
+
+#: apps/setup/app.c
 #, c-format
 msgid "Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."
 msgstr "Salvataggio di CIUKILOG.ZIP sull'unità USB: %u%%. Esc annulla."
@@ -655,6 +667,46 @@ msgid "(GMT+14:00) Kiritimati Island"
 msgstr "(GMT+14:00) Isola Kiritimati"
 
 #: apps/setup/hw.c
+msgid "no ATA disk in this slot"
+msgstr "nessun disco ATA in questa posizione"
+
+#: apps/setup/hw.c
+msgid "reserved refusal"
+msgstr "rifiuto riservato"
+
+#: apps/setup/hw.c
+msgid "unsafe controller or RAID member"
+msgstr "controller non sicuro o membro di un RAID"
+
+#: apps/setup/hw.c
+msgid "sectors are not 512 bytes"
+msgstr "i settori non sono di 512 byte"
+
+#: apps/setup/hw.c
+msgid "smaller than 1 GB"
+msgstr "più piccolo di 1 GB"
+
+#: apps/setup/hw.c
+msgid "GPT (non-MBR) partition scheme"
+msgstr "schema di partizioni GPT (non MBR)"
+
+#: apps/setup/hw.c
+msgid "disk overlay software installed"
+msgstr "software di overlay del disco installato"
+
+#: apps/setup/hw.c
+msgid "sector 0 cannot be read"
+msgstr "impossibile leggere il settore 0"
+
+#: apps/setup/hw.c
+msgid "the disk cannot confirm writes"
+msgstr "il disco non conferma le scritture"
+
+#: apps/setup/hw.c
+msgid "Setup cannot install on this disk."
+msgstr "Impossibile installare CiukiOS su questo disco."
+
+#: apps/setup/hw.c
 msgid "Processor"
 msgstr "Processore"
 
@@ -947,6 +999,10 @@ msgid "Advanced: choose or create a partition, keep NTFS read-only volumes —
 msgstr "Avanzate: scegliere o creare una partizione, mantenere i volumi NTFS in sola lettura — Non disponibile in questa Beta"
 
 #: apps/setup/pages.c
+msgid "Everything on this disk will be erased, including every partition and volume listed below."
+msgstr "Tutto il contenuto del disco verrà cancellato, comprese tutte le partizioni e i volumi elencati di seguito."
+
+#: apps/setup/pages.c
 msgid "A previous installation did not complete."
 msgstr "Un'installazione precedente non è stata completata."
 
@@ -1224,6 +1280,11 @@ msgid "Rescue"
 msgstr "Ripristino"
 
 #: apps/setup/pages.c
+#, c-format
+msgid "Setup cannot install on this disk: %s."
+msgstr "Impossibile installare CiukiOS su questo disco: %s."
+
+#: apps/setup/pages.c
 msgid "< Previous disk"
 msgstr "< Disco prec."
 
@@ -1245,10 +1306,6 @@ msgstr "PCI %02X:%02X.%u (%04X:%04X), porta %u, dispositivo %u"
 #, c-format
 msgid "Legacy IDE channel %u, device %u"
 msgstr "Canale IDE legacy %u, dispositivo %u"
-
-#: apps/setup/pages.c
-msgid "Everything on this disk will be erased, including every partition and volume listed below."
-msgstr "Tutto il contenuto del disco verrà cancellato, comprese tutte le partizioni e i volumi elencati di seguito."
 
 #: apps/setup/pages.c
 msgid "The disk holds no partitions."
@@ -1489,6 +1546,10 @@ msgid "Step %d of 8"
 msgstr "Passaggio %d di 8"
 
 #: apps/setup/pages.c
+msgid "Finished"
+msgstr "Completata"
+
+#: apps/setup/pages.c
 msgid "Setup cannot continue"
 msgstr "Impossibile proseguire l'installazione"
 
@@ -1574,6 +1635,10 @@ msgid "DNS server"
 msgstr "Server DNS"
 
 #: apps/setup/pages.c
+msgid "Address"
+msgstr "Indirizzo"
+
+#: apps/setup/pages.c
 msgid "Games on the LAN"
 msgstr "Giochi in LAN"
 
@@ -1588,6 +1653,10 @@ msgstr "Copia dei file di sistema"
 #: apps/setup/pages.c
 msgid "Copying programs and games"
 msgstr "Copia di programmi e giochi"
+
+#: apps/setup/pages.c
+msgid "Verifying copied files"
+msgstr "Verifica dei file copiati"
 
 #: apps/setup/pages.c
 msgid "Writing registry, user and network settings"
@@ -1612,13 +1681,32 @@ msgid "%u %% · about %u minutes left"
 msgstr "%u %% · circa %u minuti rimanenti"
 
 #: apps/setup/pages.c
+msgid "Verification progress"
+msgstr "Avanzamento della verifica"
+
+#: apps/setup/pages.c
 msgid "Overall progress"
 msgstr "Avanzamento complessivo"
 
 #: apps/setup/pages.c
 #, c-format
+msgid "%s of %s files verified"
+msgstr "%s di %s file verificati"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "%s of %s files · %s of %s"
+msgstr "%s di %s file · %s di %s"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Elapsed %u:%02u"
+msgstr "Trascorso %u:%02u"
+
+#: apps/setup/pages.c
+#, c-format
 msgid "CD %u.%u MB/s · elapsed %u:%02u"
-msgstr "CD %u.%u MB/s · trascorso %u:%02u"
+msgstr "CD %u,%u MB/s · trascorso %u:%02u"
 
 #: apps/setup/pages.c
 msgid "Did you know?"
@@ -1907,43 +1995,3 @@ msgstr "I registri sono troppo grandi per la console di ripristino (errore %d)."
 #, c-format
 msgid "Collecting the logs failed (error %d)."
 msgstr "Raccolta dei registri non riuscita (errore %d)."
-
-msgid "Finalising the ZIP. Esc cancels."
-msgstr "Completamento dello ZIP. Esc annulla."
-
-msgid "Syncing the ZIP. Keep the medium connected. Cancel stops saving."
-msgstr "Sincronizzazione dello ZIP. Lascia collegato il supporto. Annulla interrompe il salvataggio."
-
-msgid "Publishing CIUKILOG.ZIP. Keep the medium connected."
-msgstr "Pubblicazione di CIUKILOG.ZIP. Lascia collegato il supporto."
-
-#: apps/setup/pages.c
-msgid "Address"
-msgstr "Indirizzo"
-
-#: apps/setup/pages.c
-msgid "Finished"
-msgstr "Completata"
-
-#: apps/setup/pages.c
-msgid "Verifying copied files"
-msgstr "Verifica dei file copiati"
-
-#: apps/setup/pages.c
-msgid "Verification progress"
-msgstr "Avanzamento della verifica"
-
-#: apps/setup/pages.c
-#, c-format
-msgid "%s of %s files · %s of %s"
-msgstr "%s di %s file · %s di %s"
-
-#: apps/setup/pages.c
-#, c-format
-msgid "%s of %s files verified"
-msgstr "%s di %s file verificati"
-
-#: apps/setup/pages.c
-#, c-format
-msgid "Elapsed %u:%02u"
-msgstr "Trascorso %u:%02u"

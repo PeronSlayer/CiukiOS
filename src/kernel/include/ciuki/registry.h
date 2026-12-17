@@ -125,6 +125,10 @@ int registry_pci_set_irq_line(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t line
  * function: its bridge's line). No route oracle: a driver whose functional
  * test sees no interrupt falls back. */
 bool pci_irq_routed(const struct pci_func *function);
+/* pci_irq_routed, and the PIRQ router reads back the function's line for its
+ * link now (or the table hard-wires the link to it). Reads only. For a
+ * driver that starts DMA only on a proved route (audio_pci_routed). */
+bool pci_irq_confirmed(const struct pci_func *function);
 
 /* ICH3-M only, read-only H-page inspection. PCI address selection writes
  * CF8 but never changes PCI configuration or acknowledges W1C status. */
