@@ -41,7 +41,9 @@ int k32_profile_begin(void) { CHECK(!lease);lease=1;return 1; }
 void k32_profile_end(void) { CHECK(lease);lease=0; }
 DWORD W32API GetLastError(void) { return error; }
 void W32API SetLastError(DWORD n) { error = n; }
+static unsigned allocated;
 void *k32_alloc(DWORD n) {
+  allocated++;
   void *p = malloc(n);
   if (p)
     allocations++;
@@ -313,6 +315,19 @@ int main(void) {
   traced = 1;
   CHECK(GetPrivateProfileStringA("s", "k", "", ini, sizeof(ini), expected_path) == 1 && !protect_log[0]);
   expected_path="C:\\WINDOWS\\WIN.INI";
+  /* Boot 181: twelve small reads. An equal-length immediate edit must
+   * remain visible without allocating a full profile per query. */
+  traced = 0;
+  char short_ini[912] = "[s]\r\nk=1\r\n;";
+  memset(short_ini + 11, 'x', 900);
+  seed(short_ini);
+  unsigned small_before = allocated;
+  for (int i = 0; i < 12; i++) {
+    disk[7] = '0' + i % 10;
+    CHECK(GetProfileStringA("s", "k", "", ini, sizeof(ini)) == 1 && ini[0] == disk[7]);
+  }
+  CHECK(allocated == small_before && disk_size == 911);
+  traced = 1;
   seed("[windows]\r\ndevice=Printer,WINSPOOL,LPT1:\r\n[mci extensions]\r\nwav=waveaudio\r\n");
   SetLastError(0x77);
   CHECK(GetProfileStringA("windows", "device", "", ini, sizeof(ini)) == 22 && GetLastError() == 0x77);

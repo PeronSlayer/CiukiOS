@@ -60,11 +60,6 @@ void gdi_output_emit(const struct gdi_output_batch *batch) {
 void W32API w32_gdi_diagnostic_hook(diagnostic_sink hook) {
   __atomic_store_n(&sink,hook,__ATOMIC_RELEASE);
 }
-/* A value-only query. No loader, USER lock, wait or logging here. */
-BOOL gdi_paint_enabled(void) {
-  diagnostic_sink hook=__atomic_load_n(&sink,__ATOMIC_ACQUIRE);
-  return hook && hook(0,"paint-active");
-}
 BOOL gdi_defer_diagnostic(const char *line,const char *phase) {
   if (gdi_lock_held()) {
     struct diagnostic_output r={.phase=!line};

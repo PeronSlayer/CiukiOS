@@ -90,6 +90,8 @@ static struct packet_fake *packet_running;
 static uint8_t packet_in8(void *ctx, uint16_t port)
 {
     struct packet_fake *f=ctx;
+    if (f->disk.channel.dma.base && port==f->disk.channel.dma.base) return f->bm_command;
+    if (f->disk.channel.dma.base && port==f->disk.channel.dma.base+2) return f->bm_status;
     if (!f->packet_selected) return fake_in8(&f->disk,port);
     unsigned r=port-f->disk.channel.base;
     if (port==f->disk.channel.control || r==7) {
@@ -123,16 +125,19 @@ static void packet_out8(void *ctx, uint16_t port, uint8_t value)
     if (r==7 && value==0xef) {
         /* SET FEATURES 03h: transfer mode in Sector Count (ATA-6 8.46). */
         f->command=value; f->set_features++; f->reason=3;
-        if (f->set_features_abort) f->status=0x41;
+        if (f->set_features_abort && (f->sector_count&0xf8)==0x40) f->status=0x41;
         else {
-            CHECK(f->features==3 && (f->sector_count&0xf8)==0x40);
+            bool pio=(f->sector_count&0xf8)==0x08;
+            CHECK(f->features==3 && ((f->sector_count&0xf8)==0x40 || (pio && (f->sector_count&7)<=4)));
             f->set_mode=f->sector_count&7; f->status=0x40;
             if (!f->set_features_keep_mode) {
-                f->packet_id[88]=(uint16_t)((f->packet_id[88]&0xff)|(1u<<(8+f->set_mode)));
+                f->packet_id[88]=(uint16_t)((f->packet_id[88]&0xff)|(pio ? 0 : 1u<<(8+f->set_mode)));
                 f->packet_id[63]&=0xf8ff;
             }
         }
-        interrupt(&f->disk); return;
+        f->busy_until = g_ticks + f->disk.set_features_delay_ms;
+        if (!f->disk.set_features_no_irq) interrupt(&f->disk);
+        return;
     }
     if (r==7) {
         f->command=value; f->pos=0; f->packet_words=0; f->out_command=false;

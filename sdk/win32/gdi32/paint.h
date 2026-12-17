@@ -4,7 +4,16 @@
 #define GDI_PAINT_H
 #include <ciuki/abi.h>
 extern struct ciuki_w32_paint_call gdi_paint;
-BOOL gdi_paint_enabled(void);
+struct gdi_paint_interval {
+  uint64_t start;
+  DWORD mask;
+  struct {
+    DWORD generation;
+    struct ciuki_w32_paint_clock clock;
+  } slots[CIUKI_W32_PAINT_SLOTS];
+};
+extern struct gdi_paint_interval gdi_interval;
+
 void gdi_paint_source(struct dc *);
 void gdi_paint_raster(struct dc *, RECT, struct dc *, const struct w32_dib *,
                       int, int, DWORD, HBRUSH);

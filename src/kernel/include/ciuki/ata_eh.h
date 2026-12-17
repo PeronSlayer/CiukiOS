@@ -77,7 +77,7 @@ struct ata_ering_entry { uint64_t timestamp_ms; uint32_t eflags, err_mask; };
 struct ata_ering { unsigned cursor; struct ata_ering_entry ring[ATA_ERING_SIZE]; };
 /* The transfer masks libata keeps per device (pio/mwdma/udma) reduced to
  * what the CiukiOS transports negotiate: UDMA modes and PIO. PIO timing
- * stays firmware programmed, so pio_mask only records libata's limit. */
+ * stays at its boot setting, so pio_mask only records libata's limit. */
 struct ata_eh_xfer {
     uint8_t pio_mask, udma_mask;   /* modes still allowed (bit n = mode n) */
     bool dma;                      /* current mode is UDMA (dev->xfer_shift != ATA_SHIFT_PIO) */

@@ -12931,6 +12931,48 @@ struct ciuki_w32_paint_call {
     uint16_t source_format;
     uint16_t target_format;
 };
+```
+
+Process-local page samples. A slow PUBLISH may append the 32-bit
+address of one resident batch after ciuki_w32_paint in its payload.
+BEGIN returns a one-based clock slot in status, zero if unavailable.
+Convert cycles once at publication using the kernel calibration. When
+use_cycles is zero the cycle fields carry millisecond deltas instead.
+The queue page tail contains only this process's active owner counters.
+
+```c
+#define CIUKI_W32_PAINT_SLOW_MS 50u
+#define CIUKI_W32_PAINT_TOP 8u
+#define CIUKI_W32_PAINT_SLOTS 16u
+#define CIUKI_W32_PAINT_CLOCKS 0x900u
+struct ciuki_w32_paint_clock {
+    uint32_t use_cycles;
+    uint32_t user_ticks;
+    uint32_t faults;
+    uint32_t read;
+    uint32_t written;
+};
+struct ciuki_w32_paint_sample {
+    struct ciuki_w32_paint_call call;
+    uint32_t cycles_lo;
+    uint32_t cycles_hi;
+    uint32_t user_ticks;
+    uint32_t faults;
+    uint32_t read;
+    uint32_t written;
+};
+struct ciuki_w32_paint_total {
+    uint32_t count;
+    uint32_t faults;
+    uint32_t cycles_lo;
+    uint32_t cycles_hi;
+};
+struct ciuki_w32_paint_batch {
+    uint32_t count;
+    uint32_t dropped;
+    struct ciuki_w32_paint_total totals[15];
+    struct ciuki_w32_paint_sample top[CIUKI_W32_PAINT_TOP];
+};
 
 
 struct ciuki_w32_diagnostic {

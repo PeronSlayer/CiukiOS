@@ -20833,8 +20833,8 @@
        ]},
       {"action": "move", "folders": ["DOS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["6c7a07b313850182bfed0991909f869f08871c097ef1766d6187617dec693957", [369]],
-         ["a519d0b7cc2bd5787076c1d63b7cd8e1377b6b6739ab61b8320d8282fb88c1f5", [294]],
+         ["f01d418a246df164b053eae602abd6266a5f619eb277958855287fba63ec8c62", [346]],
+         ["5a62e557ef1707e2c8e71f7947852b1ef6b932d5bb892e217fe465838c2d9b7f", [430]],
          ["db6eed254e269d6b4073490cdc699709e23cbcf97b2f630bb55cc17d9a7ceada", [373]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
@@ -28977,7 +28977,8 @@
          ["c2628e452c9e00096ce2c6e951881a5963664455c78165373c2fbd04f14f348e", [1057]],
          ["ed0fa837a3488b713dc09cb8de79466a9db4898076d6a9faa5e1f6f3cd194884", [1720]],
          ["f37a54c25a433cd08972a69df8faf6c10b867f57013727f84e6b7fdc578cdb0a", [737]],
-         ["815551da9c1da0188540a63b05cc9701ef80e21aa73afd5afaae6a8e5779be94", [609]]
+         ["815551da9c1da0188540a63b05cc9701ef80e21aa73afd5afaae6a8e5779be94", [609]],
+         ["028f4a9d22d6065540687fca2f98f31badcc5157331f5ab4b99e8000ecb69cac", [1450]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -29263,12 +29264,11 @@
          ["4b42cee4db554de01d933be06c611309d7785fedc5b65c786c54db9ddf146a7e", [1954]],
          ["652c2b69c66a83b66e8270117f30f9952fc87d4a4c5bc8abd03aea4ba73ba0f8", [245]],
          ["657551c58cde1ba1080d56a2fddc788223fcafd3f45b55086fd189f44632e951", [1896]],
-         ["68ebf922027cba9fe72054ab56ebbe7d422f37bbe016a1f8d6fe8adb8e2287a5", [1758]],
+         ["71dea729351c5e7b21f3cb5bec1779f76a40e3963a3cbe25cc29da5845ddb64b", [1901]],
          ["6a16e6698199cdeb30d520efbb501a5cdff928351766aa77c1b444f60a6d6bfd", [1127]],
          ["74fba88747385dd601e1bbeb3e5d9e701038320606c675a113032964da6ed618", [1692]],
          ["79d17883c5e1d85394130d6e4da78155f262a59ca001d296957351214202f554", [807]],
          ["7da727a0a63f53c7f6ac183466f69da019d4f805dd9352f9c586b7f9c8be44c2", [3109]],
-         ["8339d61a6b7d3f119424958d59c84f3bad72ce4def79911fedce87e75425e8c1", [1768]],
          ["8421b728ac637cb09528e9116cab3b4af77f836dab0ff7f87a0e31b950638dca", [595]],
          ["8fc29b9089f8c162cc368ea7341cc4ee8e6a75ce40ab41434e8b11d7270e0a99", [1936]],
          ["95d02d1b72987d2fe90d1eb30be792791d5b493357cf2fc17c02217df6696b95", [2554]],
@@ -30938,7 +30938,7 @@
          ["e4aaafbb47afa63f607831f0070654980b582381463594635e37a72b3e28676d", [852]],
          ["e89c9e4baf410e2f2becb1924bc77fa079249e88c75e4f2f32136dbe7b5b19cb", [2354]],
          ["ed94a2d0e9a70aad29765cbd558665107a6dfa52237e65c14b8fc22d20edd7a1", [904]],
-         ["ef06fb0f1b70ba9a0685b2606b82315139624dca28237ce9031dc0662ff668b4", [2278]],
+         ["f1f7f6a7a34e0b59be730a2b623a67f67172c83ea748cfe87344e91a58519e25", [2783]],
          ["f2e67d36c11835bd0f9b89202db3d9d3a55a5280fcc7ee50ed56d1635927406a", [2190]],
          ["f431bc9d56f3bc0e7fc41f0418b6f918b22a55ee1290a0c89a11c673894bc1a6", [2280]],
          ["f46eb34f68125665454f7c59b1e1d31db54327169d108014cd61504d73afcca5", [611]],
@@ -30970,12 +30970,14 @@
          ["963aaa60604ce60793b691a185cf58fd6468cbf31c87e5bea05239b62a0b0c98", [1221]],
          ["96560fe4196ca20583324280fe2e2066033a7f9c61d24993a186295a029ce5d4", [1309]],
          ["a4b23f85a4691a83f1b518ca68f2aa63403f000797ba4f5b338e204713f67fe2", [1259]],
-         ["e5f47c11b5139d9070b9f5be3dd41fad22607909067d325a594fc27b4f7f81bd", [737]]
+         ["e5f47c11b5139d9070b9f5be3dd41fad22607909067d325a594fc27b4f7f81bd", [737]],
+         ["6b6a631d36c3d32192ed600d1b8be979cf2bdaf867170e17ddbefcbce34326de", [2781]],
+         ["496ac2efd293ee7194d2d6fd7d5fa129b8e60febf12501028d0a81b9b5774b15", [2791]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "ATA command-register observations and PIIX4 recovery diagnostics; no filesystem location or shell command path.", "hits": [
          ["847d9bc7d523d7dafde27eaff3b5d91de5c2d25c5ba2abe2f5952faaacb4c5da", [1725]],
-         ["ca2eabc10409cce73ab8f5797c76d4c204758ccad1fac47ae4423e9a5c546ef8", [1739]],
+         ["6b634c2d1e97e41ddcd8b08fbb55822c5983f42b0236ac5a4a35eb978c23e43e", [1752]],
          ["63fa72394b92153fc60bf232a139823e52737ce246bc04f7960930e054a2995f", [1742]],
          ["b1b9072b3a09dd3be85e28ee062c27fd4cc5db2cf59bef7cb4dbee2c7117e303", [1746]]
        ]}
@@ -31010,7 +31012,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "ATA command-register idle checks, rollback commentary and refusal diagnostics; no filesystem location or shell command path.", "hits": [
          ["b3d0cb04065960c6ad2e4330b00c380970ea4de9a367243e01ff4b36bb0093a0", [192]],
-         ["e4b1ed16e5ff4687eefa7c2259cf88b5a9083f275140c12c8ac8e76486605e0f", [255]],
+         ["09c6fc7dc5cf8091ca1073921bb42267e01d1f0b25ac3f3ca7c3bc51a59c8078", [263]],
          ["f32c37223c7f48874eb76cb151ed8a630e15c3e0d2242a3fdc4dcc00516bff51", [257]],
          ["0d590d86f48c80090739d51f8e74516d9e55acec41746f1e6b0dee3656c1acf8", [258]]
        ]}
@@ -41303,6 +41305,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["54f3a1ee42c7249f2078b9fc20173b81c407be0a2f7c597432a531b97997afbb", [35]],
+         ["8001c117cab634f6674e405c471e773709ad82d83fe25db7a0ee33220a8e2f31", [512]],
          ["22a5f1fc646880d2179bfe7aa054ed5c40aefe8e729eaf58e3086126577edf31", [57]],
          ["a2499c03cfe48fd987fb69e963c96b13dc48cb026fd65112e70cbafeb21c1800", [65]],
          ["f58cb182cddc27612066f25f0d9dae88d40f4c86a3a3a01e7043b949dde8d6a4", [69]],
@@ -41325,7 +41328,8 @@
          ["c45b77fb98e40bd4547ae8b0cb08ebac5facdf8aa4baee9242015a4335064aae", [482]],
          ["2320f999978b64c27bf3e9414c9644af0f1225be2b4a606c7f9c04909b1ac888", [483]],
          ["f6aa09182d5c485b46b55d6348235d4ddf4e395948fca4ef66243bb5abbc9387", [504]],
-         ["0f2de98834594a8ef615437225e4280c15bf0da84343310b10e1f2ff55bc4212", [508]]
+         ["0f2de98834594a8ef615437225e4280c15bf0da84343310b10e1f2ff55bc4212", [508]],
+         ["5fc009be87bbe70205edfae94b5027d1185a9f2ed8eb0e27daf47a8539c0d826", [80]]
        ]}
     ],
     "src/kernel/drivers/video/nv2d/mesa/pci.c": [

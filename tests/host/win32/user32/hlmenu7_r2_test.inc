@@ -74,21 +74,24 @@ static void hm7_round2(const char *which) {
     for(UINT i=0;i<sizeof(elapsed)/sizeof(*elapsed);i++) {
       hm7_budget_ns=(uint64_t)elapsed[i]*1000000u;
       PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);CHECK(dc);
-      gm_fill(dc,(RECT){0,0,16,16},0xff0000+i);
+      gm_fill(dc,(RECT){0,0,16,16},i%2 ? 0x00ff00 : 0xff0000);
       /* Fresh progress and more queued work at every iteration. */
       CHECK(InvalidateRect(h,0,0));CHECK(EndPaint(h,&ps));u32_flush_now();
       printf("TRACE fx-hlmenu7 r2 first elapsed=%u damage=%u due=%u pending=%u\n",
           elapsed[i],sent_count(DESK_DAMAGE)-before,u32_paint_hold_due(),u32_needs_paint(u32_window(h)));fflush(stdout);
-      if(retained) {
+      if(retained && elapsed[i]<200) {
         CHECK(u32_window(h)->paint_first_show && u32_window(h)->paint_hold_at);
         CHECK(!u32_paint_tree_ready(u32_window(h),u32_ticks()));
-        if(elapsed[i]==199) CHECK(u32_paint_hold_due()>1);
+        if(elapsed[i]==199) CHECK(u32_paint_hold_due()==1);
       } else if(elapsed[i]<200) {
         CHECK(sent_count(DESK_DAMAGE)==before);
       }
     }
     if(retained) {
-      CHECK(ValidateRect(h,0));u32_flush_now();
+      CHECK(!u32_window(h)->paint_first_show && u32_needs_paint(u32_window(h)));
+      CHECK(hm7_r2_shared(h,5,5)==0x00ff00);
+      CHECK(ValidateRect(h,0));
+      CHECK(!u32_window(h)->paint_first_busy);
       CHECK(u32_paint_tree_ready(u32_window(h),u32_ticks()));
       w32_user_display_release(U32_PTR(h));
     } else {

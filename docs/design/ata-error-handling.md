@@ -77,13 +77,20 @@ stops between attempts with `-FS_EAGAIN` and no port access (f1-92 rule).
    for BSY to clear; PATA has no hardreset to force), SRST (20 µs, 20 µs),
    150 ms, master and slave ready within the try's deadline (10, 10, 35, 5 s);
    a failed try waits out its deadline. The reset signatures are logged.
+   For negotiated PIIX/ICH PIO, install reset-safe host PIO0 before the
+   drain/reset (and before revalidation without reset); preserve the saved
+   negotiated plans. See the fx-vmdma Round 2 source references in
+   [peripheral-driver-coverage.md](peripheral-driver-coverage.md#piixich-emulation-timing-readback-fx-vmdma).
 4. **Revalidation**: after a reset every enabled unit, slave first, otherwise the
    failed unit: IDENTIFY (PACKET) with libata's EH timeouts (5/10/30 s,
    growing after each timeout of the class) and the same class, model,
    serial and capacity (`ata_dev_same_device`, `ata_dev_revalidate`).
-5. **Transfer modes** for every enabled unit (`ata_do_set_mode`): the chipset
-   timing only when the mode was lowered, SET FEATURES XFER with the allowed
-   UDMA mode and the post-SETMODE IDENTIFY that must report it; after a reset
+5. **Transfer modes** for every enabled unit (`ata_do_set_mode`): restore
+   negotiated PIIX/ICH host PIO and host DMA even when unchanged after the
+   temporary PIO0 setting; other chipsets reprogram lowered DMA modes.
+   SET FEATURES XFER polls with nIEN set, using the allowed UDMA mode
+   (with post-SETMODE IDENTIFY) or the negotiated PIO mode when IORDY is
+   needed. After a reset
    also SET MULTIPLE (CiukiOS establishes the block size itself, as the power
    resume path does).
 6. **Packet units after a reset**: `atapi_eh_clear_ua` (TEST UNIT READY, sense
@@ -124,7 +131,8 @@ SPEED_DOWN lowers, in order: the SATA link speed (SControl SPD, applied by the
 next hardreset), then one UDMA mode (`ATA_DNXFER_DMA`), then UDMA2
 (`ATA_DNXFER_40C`); FALLBACK_TO_PIO (after two steps) switches DMA off, except
 on a SATA disk. Each step costs a reset and the new mode's programming.
-CiukiOS limits: PIO timing stays firmware programmed (no PIO step), and a
+CiukiOS limits: the PIO speed-down mask remains fixed (PIIX/ICH restores its
+negotiated PIO mode; other families retain firmware PIO), and a
 firmware-kept UDMA mode or an add-in controller's clock-dependent timing cannot
 be lowered (only switched off). A PATA chipset reprogram after publication is
 allowed to EH alone (channel mutex, own engine stopped, each shared PCI field
@@ -170,7 +178,9 @@ sectors before it and fails the rest, as sd/sr report it (below).
    (`ata_dev_select` waits only for BSY/DRQ).
 4. The reset's unit mask is what discovery found (`ata_devchk` is for ports
    never probed); signatures are logged, the revalidation decides.
-5. No PIO SET FEATURES (firmware PIO timing); SET MULTIPLE after a reset.
+5. Firmware-only PIO skips SET FEATURES; negotiated PIIX/ICH PIO with IORDY
+   restores it by bounded polling (fx-vmdma Round 2). SET MULTIPLE follows
+   a reset.
 6. A changed device (ENODEV) is not re-probed (no hot attach in CiukiOS): it
    is disabled after its tries.
 7. A UNIT ATTENTION 06/28 consumed by `atapi_eh_clear_ua` is passed to the

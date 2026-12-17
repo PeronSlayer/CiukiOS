@@ -369,6 +369,10 @@ struct fake {
     uint32_t media_sectors;
     unsigned dma_starts, dma_stops, dma_completions;
     bool dma_command, noncontiguous, early_dma_irq, early_dma_ready, reset_loses_udma, absent_ff;
+    /* fx-vmdma round 2: SET FEATURES completes after BSY without INTRQ. */
+    bool set_features_no_irq;
+    unsigned set_features_delay_ms;
+    uint64_t set_features_until;
     /* Discovery model: per-unit reset publication and task files, with host
      * task-file writes broadcast to both units as in QEMU ide/core.c. */
     bool discovery_model, reset_started, hide_packet[2], signature_seen[2], signature_published[2];
@@ -489,8 +493,8 @@ static void fake_media_error(struct fake *f)
 static uint8_t fake_in8(void *ctx, uint16_t port)
 {
     struct fake *f = ctx;
-    if (f->channel.dma.ops && port == f->channel.dma.base) return f->bm_command;
-    if (f->channel.dma.ops && port == f->channel.dma.base + 2) return f->bm_status;
+    if (f->channel.dma.base && port == f->channel.dma.base) return f->bm_command;
+    if (f->channel.dma.base && port == f->channel.dma.base + 2) return f->bm_status;
     unsigned r = port - f->channel.base;
     if (f->discovery_model && f->reset_started && !f->unit_command[f->selected]) {
         unsigned u = f->selected;
@@ -520,6 +524,7 @@ static uint8_t fake_in8(void *ctx, uint16_t port)
     }
     if (port == f->channel.control || r == 7) {
         if (r == 7 && f->pending) { f->pending = false; f->irq_acks++; }
+        if (f->command == 0xef && g_ticks < f->set_features_until) return ATA_BSY;
         if (f->busy_reads) {
             /* The early edge's PIO command becomes ready after N reads. */
             if (!--f->busy_reads) { f->status = 0x48; interrupt(f); }
@@ -676,11 +681,15 @@ static void fake_out8(void *ctx, uint16_t port, uint8_t value)
         if (f->idle_abort) f->status = 0x41;
     }
     if (value == 0xef) {
-        CHECK(f->registers[1][0] == 3 && f->registers[2][0] == (0x40 | f->channel.devices[f->selected].udma_mode));
-        if (f->fault == DMA_MODE_ERROR) f->status = 0x41;
+        f->set_features_until = g_ticks + f->set_features_delay_ms;
+        unsigned mode=f->registers[2][0];
+        bool pio=(mode&0xf8)==0x08;
+        CHECK(f->registers[1][0] == 3 && (pio ? (mode&7)<=4 :
+              mode == (0x40 | f->channel.devices[f->selected].udma_mode)));
+        if (f->fault == DMA_MODE_ERROR && !pio) f->status = 0x41;
         else if (f->channel.chipset.pci) {
             f->identify[f->selected][88] = (uint16_t)((f->identify[f->selected][88] & 255) |
-                1u << (8 + f->channel.devices[f->selected].udma_mode));
+                (pio ? 0 : 1u << (8 + f->channel.devices[f->selected].udma_mode)));
             f->identify[f->selected][63] &= 255;
         }
     }
@@ -733,6 +742,7 @@ static void fake_out8(void *ctx, uint16_t port, uint8_t value)
         f->pending = true; deliver(f);
         return;
     }
+    if (value == 0xef && f->set_features_no_irq) return;
     if (f->fault != NO_IRQ && (!f->writing || f->fault == ERR || f->fault == DF))
         interrupt(f);
 }
@@ -1656,6 +1666,7 @@ static void test_emergency_recorder(void)
 #include "ata_addin_test.inc"
 #include "atapi_dma_test.inc"
 #include "ata_vmata_test.inc"
+#include "ata_vmdma_test.inc"
 static void test_profile_optical_binding(void)
 {
     bool old_initialized=initialized, old_quiescing=channels[0].quiescing; initialized=true;
@@ -1832,6 +1843,7 @@ int main(int argc, char **argv)
             return failures ? 1 : 0;
         }
         if(!strcmp(argv[1],"vmata"))test_vmata();
+        else if(!strcmp(argv[1],"vmdma"))test_vmdma();
         else if(!strcmp(argv[1],"power-device"))test_standby_timer();
         else if(!strcmp(argv[1],"ataerr"))test_ataerr();
         else if(!strcmp(argv[1],"pccard"))test_pccard_hotplug();   /* fx-cardbus round 2 */

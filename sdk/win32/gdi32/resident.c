@@ -3,31 +3,170 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include "paint.h"
-#ifndef W32_HOST_MODEL
-#include "../services/observation.h"
-#else
-extern void gdi_paint_model(const struct ciuki_w32_paint_call *) __attribute__((weak));
-#endif
-/* GDI serializes the marker just like the resident damage batch. Only
- * the outer API owns it. A temporary unlock saves it with the lock depth. */
+/* USER serializes page boundaries, GDI serializes raster operations.
+ * Neither lock can be taken from the other side for telemetry. The
+ * generation protects a call crossing cancel/reuse. A publisher racing
+ * the short commit drops the batch instead of waiting for the writer. */
 struct ciuki_w32_paint_call gdi_paint;
-static void paint_marker(void) {
+struct gdi_paint_interval gdi_interval;
+struct paint_slot {
+  DWORD hwnd,tid,generation,busy,started;
+  struct ciuki_w32_paint_batch batch;
+};
+static struct paint_slot pages[CIUKI_W32_PAINT_SLOTS];
+static DWORD active;
 #ifdef W32_HOST_MODEL
-  if (gdi_paint_model) gdi_paint_model(&gdi_paint);
+extern void gdi_paint_model(const struct ciuki_w32_paint_call *) __attribute__((weak));
+static volatile struct ciuki_w32_paint_clock clocks[CIUKI_W32_PAINT_SLOTS];
+volatile DWORD gdi_paint_model_tick;
+static inline DWORD paint_tick(void) { return gdi_paint_model_tick; }
 #else
-  w32_observe_resident(&gdi_paint,sizeof(gdi_paint),CIUKI_W32_DIAG_PAINT);
-#endif
+/* The kernel calibrates the TSC once at boot. Machines without a
+ * calibrated counter use the existing read-only millisecond clock. */
+static DWORD use_cycles;
+#define clocks ((const volatile struct ciuki_w32_paint_clock *)(CIUKI_W32_QUEUE_STATUS+CIUKI_W32_PAINT_CLOCKS))
+static inline DWORD paint_tick(void) {
+  /* The same PIT-to-ms conversion as USER's GetTickCount. Only the low
+   * word is needed for an unsigned interval across the 32-bit wrap. */
+  const volatile struct ciuki_w32_kuser *shared=(const void *)CIUKI_W32_SHARED;
+  return shared->tick_count.low;
 }
-void gdi_paint_begin(unsigned kind) {
-  static DWORD sequence;
-#ifdef W32_HOST_MODEL
-  if (!gdi_paint_model) return;
-#else
-  if (!gdi_paint_enabled()) return;
 #endif
+
+/* Private USER binding. INDEX is the one-based clock slot returned at
+ * BEGIN. The returned bytes stay frozen until USER starts another page. */
+const struct ciuki_w32_paint_batch *W32API w32_gdi_paint_page(const struct ciuki_w32_paint *q,DWORD index) {
+  static DWORD serial;
+  static const struct ciuki_w32_paint_batch lost={.dropped=1};
+  if (q->action==CIUKI_W32_PAINT_BEGIN) {
+    if (!index || index>CIUKI_W32_PAINT_SLOTS) return 0;
+    struct paint_slot *p=&pages[index-1];
+    if (__atomic_load_n(&p->busy,__ATOMIC_ACQUIRE)) return 0;
+    __atomic_store_n(&p->started,paint_tick(),__ATOMIC_RELAXED);
+    __atomic_store_n(&p->tid,q->owner_tid,__ATOMIC_RELAXED);
+#ifndef W32_HOST_MODEL
+    __atomic_store_n(&use_cycles,clocks[index-1].use_cycles,__ATOMIC_RELAXED);
+#endif
+    p->hwnd=q->hwnd;
+    p->batch=(struct ciuki_w32_paint_batch){0};
+    if (!++serial) serial=1;
+    __atomic_store_n(&p->generation,serial,__ATOMIC_RELEASE);
+    __atomic_fetch_or(&active,1u<<(index-1),__ATOMIC_RELEASE);
+    return 0;
+  }
+  for (DWORD m=__atomic_load_n(&active,__ATOMIC_ACQUIRE);m;m&=m-1) {
+    unsigned i=__builtin_ctz(m);
+    struct paint_slot *p=&pages[i];
+    if (p->hwnd!=q->hwnd) continue;
+    __atomic_fetch_and(&active,~(1u<<i),__ATOMIC_RELEASE);
+    __atomic_exchange_n(&p->generation,0,__ATOMIC_SEQ_CST);
+    if (q->action!=CIUKI_W32_PAINT_PUBLISH || q->wall_ms<CIUKI_W32_PAINT_SLOW_MS) return 0;
+    return __atomic_load_n(&p->busy,__ATOMIC_SEQ_CST) ? &lost : &p->batch;
+  }
+  return 0;
+}
+
+static inline uint64_t paint_stamp(void) {
+#ifndef W32_HOST_MODEL
+  if (!__atomic_load_n(&use_cycles,__ATOMIC_RELAXED)) return paint_tick();
+#endif
+  return __builtin_ia32_rdtsc();
+}
+/* The start stamps are private to the GDI lock. A lookup outside that
+ * lock can interrupt an API, so never pair unequal sequence numbers. */
+void gdi_paint_begin(unsigned kind) {
+  /* Standalone GDI users need no shared clock until USER opens a page.
+   * This is only an idle check. Reload the published slots after taking
+   * the tick so a concurrent BEGIN cannot leave a stale delay hint. */
+#ifdef W32_HOST_MODEL
+  const BOOL probe=gdi_paint_model!=0; /* independent raster probe */
+#else
+  const BOOL probe=0;
+#endif
+  if (!probe && !__atomic_load_n(&active,__ATOMIC_RELAXED)) return;
+
+  /* The lock already identifies this caller. Keep the next possible
+   * scan local to that owner, including when another owner is recording.
+   * Probe past live hints on a TID collision. Eviction can only cause
+   * an early scan. USER never touches this table, and a concurrent BEGIN
+   * cannot qualify until a full threshold after the current tick. */
+  static struct paint_gate { DWORD tid,scanned,delay; } gates[CIUKI_PROCESS_THREAD_MAX];
+  static DWORD sequence;
+  DWORD tid=gdi_lock_owner,now=paint_tick();
+  unsigned at=tid%CIUKI_PROCESS_THREAD_MAX;
+  for (unsigned n=0;!probe && n<CIUKI_PROCESS_THREAD_MAX;n++) {
+    const struct paint_gate *gate=&gates[at];
+    if (now-gate->scanned>=gate->delay) break;
+    if (gate->tid==tid) return;
+    at=(at+1)%CIUKI_PROCESS_THREAD_MAX;
+  }
+  DWORD delay=CIUKI_W32_PAINT_SLOW_MS;
+  gdi_interval.mask=0;
+  for (DWORD mask=__atomic_load_n(&active,__ATOMIC_ACQUIRE);mask;mask&=mask-1) {
+    unsigned i=__builtin_ctz(mask);
+    DWORD generation=__atomic_load_n(&pages[i].generation,__ATOMIC_ACQUIRE);
+    if (!generation || __atomic_load_n(&pages[i].tid,__ATOMIC_RELAXED)!=tid) continue;
+    DWORD age=now-__atomic_load_n(&pages[i].started,__ATOMIC_RELAXED);
+    if ((int32_t)age<0) continue; /* BEGIN raced the tick read */
+    if (age<CIUKI_W32_PAINT_SLOW_MS) {
+      if (CIUKI_W32_PAINT_SLOW_MS-age<delay) delay=CIUKI_W32_PAINT_SLOW_MS-age;
+      continue;
+    }
+    gdi_interval.slots[i].generation=generation;
+    gdi_interval.slots[i].clock=clocks[i];
+    gdi_interval.mask|=1u<<i;
+  }
+  if (!gdi_interval.mask) gates[at]=(struct paint_gate){tid,now,delay};
+  if (!gdi_interval.mask && !probe) return;
   if (!++sequence) sequence=1;
   gdi_paint=(struct ciuki_w32_paint_call){.sequence=sequence,.kind=kind};
-  paint_marker();
+  gdi_interval.start=paint_stamp();
+#ifdef W32_HOST_MODEL
+  if (gdi_paint_model) gdi_paint_model(&gdi_paint);
+#endif
+}
+static uint64_t duration(const struct ciuki_w32_paint_sample *v) {
+  return ((uint64_t)v->cycles_hi<<32)|v->cycles_lo;
+}
+static void paint_end(void) {
+  uint64_t elapsed=paint_stamp()-gdi_interval.start;
+#ifndef W32_HOST_MODEL
+  if (!__atomic_load_n(&use_cycles,__ATOMIC_RELAXED)) elapsed=(DWORD)elapsed;
+#endif
+  gdi_paint.end=1;
+#ifdef W32_HOST_MODEL
+  if (gdi_paint_model) gdi_paint_model(&gdi_paint);
+#endif
+  for (DWORD m=gdi_interval.mask;m;m&=m-1) {
+    unsigned i=__builtin_ctz(m);
+    struct paint_slot *p=&pages[i];
+    __atomic_exchange_n(&p->busy,1,__ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&p->generation,__ATOMIC_SEQ_CST)==gdi_interval.slots[i].generation) {
+      struct ciuki_w32_paint_clock *start=&gdi_interval.slots[i].clock;
+      struct ciuki_w32_paint_batch *b=&p->batch;
+      struct ciuki_w32_paint_total *t=&b->totals[gdi_paint.kind];
+      uint64_t sum=(((uint64_t)t->cycles_hi<<32)|t->cycles_lo)+elapsed;
+      DWORD faults=clocks[i].faults-start->faults;
+      t->cycles_lo=(DWORD)sum;t->cycles_hi=sum>>32;t->count++;t->faults+=faults;
+      unsigned n=b->count;
+      if (n==CIUKI_W32_PAINT_TOP) b->dropped++;
+      if (n<CIUKI_W32_PAINT_TOP || elapsed>duration(&b->top[n-1])) {
+        if (n==CIUKI_W32_PAINT_TOP) n--;
+        else b->count++;
+        while (n && elapsed>duration(&b->top[n-1])) {b->top[n]=b->top[n-1];n--;}
+        struct ciuki_w32_paint_sample *v=&b->top[n];
+        w32_copy(&v->call,&gdi_paint,sizeof(gdi_paint));
+        v->cycles_lo=(DWORD)elapsed;
+        v->cycles_hi=elapsed>>32;
+        v->faults=faults;
+        v->user_ticks=clocks[i].user_ticks-start->user_ticks;
+        v->read=clocks[i].read-start->read;
+        v->written=clocks[i].written-start->written;
+      }
+    }
+    __atomic_store_n(&p->busy,0,__ATOMIC_RELEASE);
+  }
+  gdi_paint.sequence=0;
 }
 /* fx-hlblack2: STALE is the part of the staging image that VRAM changed
  * and RAM did not follow (empty: the image is current). An engine fill or
@@ -50,6 +189,7 @@ static struct resident_binding {
   int cpu, fault, buffered;
   int stamp;
 } resident_bindings[64];
+static unsigned binding_limit;
 static int stale_any(const struct resident_binding *b) {
   return b->stale.left<b->stale.right && b->stale.top<b->stale.bottom;
 }
@@ -111,24 +251,21 @@ static void mirror_copy(const struct w32_dib *d, const RECT *r, const struct w32
   }
 }
 void gdi_resident_reset(void) {
+  binding_limit=0;
   w32_fill(resident_bindings,0,sizeof(resident_bindings));
 }
 static int upload_pending(struct resident_binding *b);
 void gdi_resident_end_call(void) {
   /* Nested raster helpers share one CPU snapshot until the outer GDI call
    * submits its damage. The next API call must check shared-primary state. */
-  for (unsigned i=0;i<64;i++) {
+  for (unsigned i=0;i<binding_limit;i++) {
     upload_pending(&resident_bindings[i]);
     resident_bindings[i].cpu=0;
   }
-  if (gdi_paint.sequence) {
-    gdi_paint.end=1;
-    paint_marker();
-    gdi_paint.sequence=0;
-  }
+  if (gdi_paint.sequence) paint_end();
 }
 static struct resident_binding *binding(const struct w32_dib *s) {
-  if (s) for (unsigned i=0;i<64;i++)
+  if (s) for (unsigned i=0;i<binding_limit;i++)
     if (resident_bindings[i].bits==s->bits && resident_bindings[i].call) return &resident_bindings[i];
   return 0;
 }
@@ -248,7 +385,11 @@ BOOL W32API w32_gdi_resident_surface(const void *surface, gdi_resident_call call
   if (!s || !w32_dib_validate(s)) return 0;
   struct resident_binding *b=binding(s);
   if (b) (void)upload_pending(b);
-  if (!call) { if (b) *b=(struct resident_binding){0}; return 1; }
+  if (!call) {
+    if (b) *b=(struct resident_binding){0};
+    while (binding_limit && !resident_bindings[binding_limit-1].call) binding_limit--;
+    return 1;
+  }
   if (!b) for (unsigned i=0;i<64;i++) if (!resident_bindings[i].call) { b=&resident_bindings[i]; break; }
   if (!b) return 0;
   /* Private attach notification, under GDI's lock. USER seeds a newly
@@ -263,6 +404,8 @@ BOOL W32API w32_gdi_resident_surface(const void *surface, gdi_resident_call call
    * the DIB snapshot path before any clipped piece can be changed. */
   *b=(struct resident_binding){.bits=s->bits,.call=call,.opaque=opaque,.stamp=call(opaque,~0u,0,s,0,0),
       .buffered=attached==3 || attached==4};
+  unsigned limit=(unsigned)(b-resident_bindings)+1;
+  if (binding_limit<limit) binding_limit=limit;
   if (attached!=2 && attached!=4) stale_all(b,s);
   return 1;
 }
