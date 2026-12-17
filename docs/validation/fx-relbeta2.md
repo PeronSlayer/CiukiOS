@@ -55,6 +55,23 @@ the host round trip are restored from the approved Base payload records.
 The builder checks remaining outer free space as well
 as the DOS save-space reserve after seeding.
 
+For native-layout Games variants, the Base manifest's placement covers only
+Base payloads. New Games shortcuts and notices use
+`scripts/native_layout_image.py:place`, the same placer called by the canonical
+builder's `plan`, with `build_image.is_native_elf` for native executable
+classification. Recorded Base placements remain authoritative for replacements.
+The Games manifest extends `native_layout.placement` while keeping payload paths
+logical; final payload readback uses the complete physical map. The original
+`NATIVE.LAY` remains valid because Games shortcuts and notices resolve through
+its existing machine views (`native_layout_views.marker_views` / `resolve`).
+Missing physical parents are created in ancestor order after checking each
+with `mdir`: the [upstream GNU mtools `mmd` manual](https://www.gnu.org/software/mtools/manual/html_node/mmd.html)
+specifies an error for an already existing directory. Host evidence includes a
+native Base with neither Games file nor its immediate parent directories.
+`tests/host/fs/games_native_test.c` probes the unchanged Base marker with the
+production code and verifies that logical and physical opens reach the same
+FAT entries and that logical reads match the original shortcut/notice inputs.
+
 Publication prepares Base, Games and VM together, then publishes three tags
 for one SemVer identity. Every release has its own checksums, notices and the
 shared corresponding sources. Offline dry runs retain all existing audits.
