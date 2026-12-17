@@ -163,7 +163,8 @@ class KernelLatencyTests(unittest.TestCase):
             ('drivers/sata_native.c', 'native_fence'): ['pic_mask(irq)'],
             ('drivers/sata_native.c', 'sata_native_registry_idle'): ['pic_mask(irq)'],
             ('drivers/i8042.c', 'quarantine'): ['pic_mask(1)', 'pic_mask(12)'],
-            ('drivers/i8042.c', 'i8042_init'): ['pic_unmask(1)', 'pic_unmask(12)'],
+            # fx-vmps2: a failed/missing AUX device leaves IRQ12 masked at activation.
+            ('drivers/i8042.c', 'i8042_init'): ['pic_unmask(1)', 'pic_unmask(12)', 'pic_mask(12)'],
             # fx-e500in combined round (IN-1): the native-first activation's
             # D2h/D3h loopback opens IRQ1/IRQ12 under temporary handlers and
             # masks them again before the regular path attaches; boot only.
