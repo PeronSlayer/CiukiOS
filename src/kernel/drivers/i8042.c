@@ -2158,23 +2158,31 @@ int i8042_init(void)
         }
     }
     if (!err) {
+        /* Keyboard activation must not spend the preceding CTR/IRQ budget. */
+        end = physical_now(0) + I8042_SETUP_MS;
         init_begin(native_storage, I8042_INIT_RESET_KBD, 0xF4);
         err = init_device(native_storage, false, 0xF4, end, 0);
         if (!err) kbd_off = false;
         init_finish(native_storage, err);
     }
     if (!err && !native_storage->aux_disabled) {
+        /* Linux v6.12 libps2: two attempts on RESEND, each with its own
+         * 200 ms ACK wait. Allow each routing phase its short bound too. */
+        end = physical_now(0) + I8042_REPLY_MS * 4u;
         init_begin(native_storage, I8042_INIT_RESET_AUX, 0xF4);
         int aux_err = init_device(native_storage, true, 0xF4, end, 0);
         init_finish(native_storage, aux_err);
         if (aux_err) {
             mouse_failed(native_storage, aux_err);
-            /* Do not read CTR now: keyboard scanning is live. */
+            /* Containment has its own budget even after mouse timeout or
+             * RESEND exhaustion. Do not read CTR: scanning is live. */
+            end = physical_now(0) + I8042_SETUP_MS;
             err = controller_write(native_storage, 0xA7, end);
             if (!err) err = config_write(native_storage, (cfg | 0x21) & ~2u, end);
         }
     }
     if (!err) {
+        end = physical_now(0) + I8042_SETUP_MS;
         init_begin(native_storage, I8042_INIT_FLUSH, 0x00); /* status/data only */
         err = init_idle(native_storage, end);
         init_finish(native_storage, err);

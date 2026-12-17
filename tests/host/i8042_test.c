@@ -67,6 +67,13 @@ struct fake_bus {
     bool absent;                         /* fx-e500in: floating bus, every read FF */
     bool poll_missing_once, bat_missing, bat_id_missing;
     uint32_t bat_delay, reset_ack_delay, poll_delay;
+    bool enable_timing;
+    uint32_t kbd_enable_delay, aux_enable_delay;
+    uint8_t aux_enable_reply;
+    unsigned aux_enables;
+    bool enable_reply_pending;
+    uint64_t enable_reply_at;
+    uint32_t enable_route_delay, containment_delay;
 };
 static struct fake_bus hw;
 static void fake_reply_burst(struct fake_bus *b);
@@ -127,6 +134,12 @@ static uint8_t fake_read(void *arg, uint16_t port)
 {
     struct fake_bus *b = arg;
     b->reads++;
+    /* A delayed AUX reply must not block earlier keyboard input in the
+     * fake FIFO. Publish it only when it actually reaches the controller. */
+    if (b->enable_reply_pending && b->now >= b->enable_reply_at) {
+        b->enable_reply_pending = false;
+        fake_push(b, true, b->aux_enable_reply, 0);
+    }
     if (!(host_flags & 0x200) && !host_in_irq) irqoff_port_accesses++;
     if (b->absent) return 0xFF;
     if (port == 0x64) {
@@ -162,7 +175,10 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
             if (b->t23 && b->selftests) b->status_base = 0x1C;
             if (b->stop_stuck) b->stuck_ibf = true;
             break;
-        case 0xA7: b->config |= 0x20; break;
+        case 0xA7:
+            b->config |= 0x20;
+            if (b->enable_timing && b->aux_enables) b->ibf_until = b->now + b->containment_delay;
+            break;
         case 0xAE: if (!b->ignore_enable_commands) b->config &= ~0x10; break;
         case 0xA8: if (!b->ignore_enable_commands) b->config &= ~0x20; break;
         case 0x20:
@@ -185,7 +201,12 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
             break;
         case 0xD3: b->loop_next = true; break;
         case 0xD2: b->loop_kbd_next = true; break;
-        case 0xD4: b->aux = true; break;
+        case 0xD4:
+            b->aux = true;
+            if (b->enable_timing && b->keyboard_sends &&
+                b->keyboard_trace[b->keyboard_sends - 1] == 0xF4)
+                b->ibf_until = b->now + b->enable_route_delay;
+            break;
         default: CHECK(false); break;
         }
         return;
@@ -227,6 +248,16 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
             b->aux = false;
             return;
         }
+    }
+    if (b->enable_timing && data == 0xF4) {
+        if (b->aux) {
+            b->aux_enables++;
+            CHECK(!b->enable_reply_pending);
+            b->enable_reply_pending = b->aux_enable_reply != 0;
+            b->enable_reply_at = b->now + b->aux_enable_delay;
+        } else fake_push(b, false, 0xFA, b->kbd_enable_delay);
+        b->aux = false;
+        return;
     }
     if (!b->missing && !(b->missing_aux && b->aux) && data != b->missing_command) {
         if (b->mixed) {
@@ -983,6 +1014,112 @@ static struct i8042_init_record aux_failure(enum i8042_init_step step, int resul
     unsigned writes = hw.writes, reads = hw.reads;
     CHECK(!i8042_init() && writes == hw.writes && reads == hw.reads);
     return found;
+}
+static void test_mouse_enable_isolation(void)
+{
+    /* Review's exact failure: 190 ms keyboard F4 ACK, two mouse F4
+     * RESENDs at 190 ms each. Both native and native-first must survive. */
+    for (unsigned policy = 0; policy < 2; policy++) {
+        reset_native();
+        native_first_policy = policy; hw.irq_lines = policy; hw.t23 = !policy;
+        hw.enable_timing = true;
+        hw.kbd_enable_delay = hw.aux_enable_delay = 190;
+        hw.aux_enable_reply = 0xFE;
+        int err = i8042_init();
+        CHECK(!err);
+        if (err) continue;
+        struct i8042_init_record r = aux_failure(I8042_INIT_RESET_AUX, -I8042_EPROTO);
+        CHECK(r.command == 0xF4 && r.elapsed_ms >= 380 && r.elapsed_ms < 390);
+        CHECK(hw.aux_enables == 2 && native_storage->stats.resends == 1);
+        CHECK(!hw.resets);
+    }
+    /* Nearly spend the mouse's entire routing+ACK budget. Containment
+     * itself takes 199 ms and must still get its own controller budget. */
+    for (unsigned policy = 0; policy < 2; policy++) {
+        reset_native();
+        native_first_policy = policy; hw.irq_lines = policy; hw.t23 = !policy;
+        hw.enable_timing = true;
+        hw.kbd_enable_delay = 199;
+        hw.enable_route_delay = hw.containment_delay = 198;
+        hw.aux_enable_delay = 199; hw.aux_enable_reply = 0xFE;
+        int err = i8042_init();
+        CHECK(!err);
+        if (err) continue;
+        struct i8042_init_record r = aux_failure(I8042_INIT_RESET_AUX, -I8042_EPROTO);
+        CHECK(r.command == 0xF4 && r.elapsed_ms == 796);
+        CHECK(hw.aux_enables == 2 && native_storage->stats.resends == 1 && !hw.resets);
+    }
+    /* Every mouse response delay from 0 through 1000 ms, including late
+     * ACK/RESEND and silence, crossed with timely keyboard ACK boundaries. */
+    const unsigned keyboard_delays[] = { 0, 1, 100, 190, 199 };
+    const uint8_t mouse_replies[] = { 0xFA, 0xFE, 0 };
+    unsigned scenarios = 0;
+    for (unsigned policy = 0; policy < 2; policy++)
+        for (unsigned k = 0; k < ARRAY_SIZE(keyboard_delays); k++)
+            for (unsigned delay = 0; delay <= 1000; delay++)
+                for (unsigned m = 0; m < ARRAY_SIZE(mouse_replies); m++) {
+                    reset_native();
+                    native_first_policy = policy; hw.irq_lines = policy; hw.t23 = !policy;
+                    hw.enable_timing = true;
+                    hw.kbd_enable_delay = keyboard_delays[k];
+                    hw.aux_enable_delay = delay;
+                    hw.aux_enable_reply = mouse_replies[m];
+                    int err = i8042_init();
+                    CHECK(!err);
+                    if (err) continue;
+                    bool enabled = mouse_replies[m] == 0xFA && delay < I8042_REPLY_MS;
+                    if (enabled) {
+                        CHECK(!native_storage->aux_disabled && !host_masked[12]);
+                        keyboard_works();
+                    } else {
+                        int expected = mouse_replies[m] == 0xFE && delay < I8042_REPLY_MS ?
+                                       -I8042_EPROTO : -I8042_ETIMEDOUT;
+                        struct i8042_init_record r = aux_failure(I8042_INIT_RESET_AUX, expected);
+                        CHECK(r.command == 0xF4);
+                    }
+                    CHECK(hw.aux_enables == (mouse_replies[m] == 0xFE && delay < I8042_REPLY_MS ? 2u : 1u));
+                    CHECK(!hw.resets);
+                    if (hw.enable_reply_pending) {
+                        /* Keyboard worked before the late byte, and works
+                         * after it too; a rejected AUX reply emits no input. */
+                        hw.now = hw.enable_reply_at; g_ticks = hw.now;
+                        uint32_t f = irq_save();
+                        struct trap_frame tf = { .vector = 0x2C };
+                        host_handlers[12](&tf);
+                        irq_restore(f);
+                        struct input_event event;
+                        CHECK(!hw.enable_reply_pending && !input_read(&event));
+                        keyboard_works();
+                    }
+                    scenarios++;
+                }
+    /* Sweep keyboard ACK delay independently over 0..1000 ms too. Linux's
+     * ordinary ACK bound is 200 ms: late keyboard ACK is a keyboard fault,
+     * not a mouse-containment failure and not permission to extend it. */
+    for (unsigned policy = 0; policy < 2; policy++)
+        for (unsigned delay = 0; delay <= 1000; delay++) {
+            reset_native();
+            native_first_policy = policy; hw.irq_lines = policy; hw.t23 = !policy;
+            hw.enable_timing = true;
+            hw.kbd_enable_delay = delay;
+            hw.aux_enable_delay = 190; hw.aux_enable_reply = 0xFE;
+            int err = i8042_init();
+            if (delay < I8042_REPLY_MS) {
+                CHECK(!err);
+                if (!err) aux_failure(I8042_INIT_RESET_AUX, -I8042_EPROTO);
+            } else {
+                CHECK(err == -I8042_ETIMEDOUT && !hw.aux_enables);
+                bool found = false;
+                for (unsigned i = 0; i < native_storage->init_count; i++) {
+                    const struct i8042_init_record *r = &native_storage->init_records[i];
+                    if (r->step == I8042_INIT_RESET_KBD && r->command == 0xF4 &&
+                        r->result == -I8042_ETIMEDOUT && r->elapsed_ms == I8042_REPLY_MS)
+                        found = true;
+                }
+                CHECK(found);
+            }
+        }
+    printf("i8042 vmps2 round 2: 190 ms keyboard ACK + two 190 ms mouse RESENDs, %u mouse-delay cases 0..1000 ms, keyboard-delay sweep 0..1000 ms (200 ms own ACK bound), T23/native-first PASS\n", scenarios);
 }
 static void test_mouse_bat_and_isolation(void)
 {
@@ -2530,7 +2667,7 @@ int main(int argc, char **argv)
 {
     if (i8042_buffers_reserve()) return 1;
     if(argc==2 && !strcmp(argv[1],"power-resume")){test_power_resume();return failures ? 1 : 0;}
-    if(argc==2 && !strcmp(argv[1],"vmps2")){test_mouse_bat_and_isolation();return failures ? 1 : 0;}
+    if(argc==2 && !strcmp(argv[1],"vmps2")){test_mouse_bat_and_isolation();test_mouse_enable_isolation();return failures ? 1 : 0;}
     setvbuf(stdout,NULL,_IONBF,0);
     if(argc==2 && !strcmp(argv[1],"dukekeys")){test_dukekeys_physical();return failures ? 1 : 0;}
     if(argc==2 && !strcmp(argv[1],"gamekeys")){test_gamekeys_queue();test_gamekeys_overrun();test_wormscrash_capacity();test_wormscrash_wire();return failures ? 1 : 0;}
@@ -2554,6 +2691,7 @@ int main(int argc, char **argv)
     test_native_failures();
     test_native_first();
     test_mouse_bat_and_isolation();
+    test_mouse_enable_isolation();
     test_init_diagnostics();
     test_mouse_negotiation();
     test_extended_mouse_packets();

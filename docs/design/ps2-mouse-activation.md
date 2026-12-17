@@ -45,3 +45,19 @@ errors retain their existing quarantine/handback rules. Give mouse probing
 its own budget, then a fresh bounded controller/keyboard completion budget;
 neither successful devices nor absent mice unconditionally wait four seconds.
 Keep the original failed-stage evidence and record recovery independently.
+
+Round 2: Linux v6.12 `__ps2_command` gives each ordinary command its own
+200 ms ACK wait, with two send attempts on RESEND. `psmouse_activate` issues
+F4 as an independent command; it does not share the keyboard's activation
+deadline. Comparing these sources above with the final Ciuki activation
+revealed that keyboard F4, mouse F4 and AUX containment still shared the
+post-probe 500 ms deadline. A 190 ms keyboard ACK followed by two 190 ms
+mouse RESENDs exhausted it and incorrectly quarantined a working keyboard.
+Give keyboard activation a fresh 500 ms budget, mouse enable 800 ms for two
+controller-routing/ACK phases, containment a fresh 500 ms controller-write
+budget, and the final idle drain another fresh 500 ms budget. These outer
+bounds are Ciuki safety budgets, not additional waits. Keep the per-phase
+200 ms bounds, and preserve controller-fault quarantine for actual failed
+controller access rather than an expired mouse deadline. Ordinary keyboard
+ACKs at or beyond 200 ms remain keyboard faults under the Linux timing
+contract; do not extend their ACK bound to one second for a delay sweep.
