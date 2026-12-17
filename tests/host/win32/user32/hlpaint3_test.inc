@@ -238,6 +238,8 @@ static void test_hlpaint3(void) {
   if (scenario) {
     if (!strcmp(scenario,"split64")) hp_saturated(1);
     else if (!strcmp(scenario,"gap65")) hp_saturated(0);
+    else if (!strncmp(scenario,"paced-",6) || !strncmp(scenario,"renderer-",9))
+      hp_retirement(scenario[0]=='p',strstr(scenario,"-mask")!=0);
     else if (!strncmp(scenario,"property-",9)) {
       DWORD depth=atoi(scenario+9);
       hp_property(depth,0x71c40000u+depth);

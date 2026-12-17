@@ -209,6 +209,37 @@ overwrote a renderer-owned gap or a newer paint. USER leases use RGB565
 and XRGB8888. The 8- and 24-bit tests replay the admitted 32-bit
 transfers into RGB332 and BGR24 scanout models.
 
+## Round 8 review decision
+
+At f1e36c00d, a successful FRAME can leave its whole input rectangle
+pending if a write, a clipping change or a renderer frame arrives while
+USER is unlocked. The next flush can replay a prefix indefinitely or
+overwrite a newer renderer frame with already accepted GDI pixels.
+
+Wine 10.0 [ties dibdrv bounds to the surface](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dibdrv/dc.c#L827-L834)
+and [holds its lock through the driver's reply](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L608-L641).
+It resets the bounds on success and [visits surfaces even for a busy client](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L748-L764).
+The Windows 98 Resource Kit, chapter 28, Graphics Subsystem
+(`wrkc28_8.htm` lines 73–85) describes direct DIB engine output.
+On the shared CiukiOS front, each clipped transfer has its own reply.
+Retire its exact coverage on success, using the region difference
+defined by [CombineRgn with RGN_DIFF](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-combinergn).
+Keep writes made during the wait separate from the batch being drained.
+Recheck visibility and front identity before using any saved clip.
+The wait still releases USER and a refusal leaves its pixels owed.
+
+The Round 7 control fails the complete visible strip check while the
+client writes every 100 ms. It also loses a renderer pixel placed in
+the first accepted clip. Both failures occur with the rectangle list
+and with the overflow mask. The fixed-seed generator retains the four
+Round 7 seeds and schedules, including the 100 ms patch. In each
+configuration the first accepted FRAME also acquires USER and repaints
+one of its pixels before returning. The first grid comparison permits
+only that new pixel to wait for the following flush. Every transfer
+and the entire grid after each flush are checked. Across 4,096 cases,
+the changed presenter passed 4,096 in-FRAME writes, 24,576 flushes
+and 69,575 transfers. The native and simulated depth split is unchanged.
+
 ## Host evidence
 
 Run `nice -n 19 python3 -B -m unittest -v tests.host.win32.test_hlpaint3`.
