@@ -459,6 +459,7 @@ python3 -B "$root/tests/host/test_display_fallback.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
 python3 -B "$root/tests/host/test_edid.py"
 python3 -B "$root/tests/host/test_edid.py" --loader
+python3 -B "$root/tests/host/test_edid.py" --boot-fallback
 python3 -B "$root/tests/host/test_edid.py" --indexed
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_checkpoint_queue
 # fx-trust-hw: DOS full-screen VGA readback is diagnostics; a floating bus refuses.

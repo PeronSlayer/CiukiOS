@@ -30590,6 +30590,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["05a402ad86b89de3cbf46a0d70d14a48024b6fff39b46b14863a72f3b1bc0f07", [406]],
+         ["38f77db1a4da166f173a29a4e86014043fc41b566f6a27a37c043f79137c99e7", [295]],
          ["151b2999f2ab0de06c775c96640b13cd46bf5d8153ad2944a2263bf7918dea58", [268]],
          ["77396920373a94517c267f1e0c2697849280d654da7bc20cd5f649732ef180bf", [68]],
          ["d7e44cd7774e05bf50598e5cf9f3875b553979e8b7265a002948729de0855d3b", [166]],
@@ -31242,7 +31243,6 @@
          ["84a45bf754bc3dc7a13cc3591cbd59d37897ceeae29cf1c3374db5aa2289081d", [1642]],
          ["87b4b2706ea40ac3bc8ea6a892bcf9db8ed155002e23c0075e78f083a9a43fe7", [5204]],
          ["9eafb0d9fe45a6a28e685ae0a5606400dd858937f07eb2daea4599175532db52", [2619]],
-         ["ac86a48263f38b193e163f31da95fa1ee88594c593a256ac15e1dfeade008f34", [2568]],
          ["b286c4179c9851d8bc4398292507c8cdb1fe76b2678607caf539dcb16518d882", [5041]],
          ["cf6fb9e0e9993f04a34fa1109bc243f96a17603f4571d7bde6f6818fffdd882a", [4975]],
          ["fa8c518e0ede2413731abea97cd9c49080efd4f88a5730000b89aba14e1298a1", [4977]]

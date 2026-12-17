@@ -9,6 +9,7 @@
 #include <x86emu.h>
 #include <ciuki/boot_info.h>
 #include <ciuki/indexed_palette.h>
+#include "vmvbe_fixture.h"
 #include "../../src/kernel/core/vbe_firmware.c" /* fx-vbefull: the kernel's reader of the loader's capture */
 /* fx-vbefull: the loader's VBE capture lies at 3E000h..4603Fh. */
 static unsigned char memory[0x50000];
@@ -18,12 +19,20 @@ static const char revision_text[]="Rev\x07 2.1";
 static unsigned attempts[4][4],caps[4],selected,scenario;
 static unsigned returned_cf;
 static unsigned mode_queries[256],text_sets,linear_sets;
+static unsigned active_mode;
+static char serial_text[16385];
+static unsigned serial_bytes;
 static uint8_t base_edid[128],extension[128];
 static unsigned memio(x86emu_t *e,u32 address,u32 *value,unsigned type)
 {
     (void)e;
     unsigned bytes=(type&255)==X86EMU_MEMIO_32 ? 4 : (type&255)==X86EMU_MEMIO_16 ? 2 : 1;
     unsigned kind=type&~255u;
+    if (kind==X86EMU_MEMIO_I) { assert(address==0x3fd); *value=0x20; return 0; }
+    if (kind==X86EMU_MEMIO_O) {
+        assert(address==0x3f8 && bytes==1 && serial_bytes<sizeof(serial_text)-1);
+        serial_text[serial_bytes++]=(char)*value; serial_text[serial_bytes]=0; return 0;
+    }
     assert(kind==X86EMU_MEMIO_R || kind==X86EMU_MEMIO_W || kind==X86EMU_MEMIO_X);
     assert(address<=sizeof(memory)-bytes);
     if (kind==X86EMU_MEMIO_W) memcpy(memory+address,value,bytes);
@@ -38,6 +47,45 @@ static int intr(x86emu_t *e,u8 number,unsigned type)
     unsigned ax=e->x86.R_AX,bx=e->x86.R_BX,port=e->x86.R_CX,block=e->x86.R_DX;
     unsigned address=e->x86.R_ES_BASE+e->x86.R_DI;
     assert(address<sizeof(memory)-128);
+    if (scenario>=22) {
+        e->x86.R_AX=0x004f;
+        if (ax==0x4f00) {
+            uint8_t *p=memory+address;
+            memset(p,0,512);memcpy(p,"VESA",4);
+            p[5]=(scenario==23 || scenario==27) ? 3 : 2;
+            p[16]=0;p[17]=0x30;p[18]=0;p[19]=2; /* 32 MiB */
+            p[20]=scenario==26 ? 4 : 3;
+            p[6]=0;p[7]=8;p[8]=0;p[9]=0x30;
+            strcpy((char *)memory+0x30800,scenario==24 ? "Other VESA BIOS" :
+                   scenario==25 ? "VirtualBox VESA BIOS!" : "VirtualBox VESA BIOS");
+        } else if (ax==0x4f01) {
+            assert(port>=0x100 && port<0x200);
+            unsigned q=++mode_queries[port-0x100];
+            vbox_mode_info(port,memory+address);
+            if (scenario==30) e->x86.R_AX=0x014f;
+            if (port==0x144 && scenario==32) memory[address+24]=0;
+            if (port==0x144 && q>=3 && scenario==33) memory[address+18]^=1;
+            if (port==0x144 && q>=3 && scenario==34) memory[address+32]=8; /* overlapping masks */
+            memcpy(returned[port-0x100],memory+address,256);
+        } else if (ax==0x4f02) {
+            assert(bx&0x4000);linear_sets++;active_mode=bx&0x3fff;
+            if (scenario==29 && active_mode==0x144) e->x86.R_AX=0x014f;
+            const uint8_t *m=returned[active_mode-0x100];
+            if ((scenario==36 && m[25]>16) || (scenario==37 && m[25]>8) ||
+                (scenario==38 && (m[18]|(unsigned)m[19]<<8)==1024) ||
+                (scenario==39 && (m[18]|(unsigned)m[19]<<8)>=800)) e->x86.R_AX=0x014f;
+        } else if (ax==0x4f03) {
+            e->x86.R_BX=active_mode | (scenario==23 ? 0x4000 : 0);
+            if (scenario==28) e->x86.R_BX=0x4145;
+            if (scenario==31) e->x86.R_AX=0x014f;
+        } else if (ax==0x4f09) {
+            assert(!bx && port==256 && !block);
+            if (scenario==35) e->x86.R_AX=0x014f;
+        } else if (ax==3) text_sets++;
+        else if (ax==0x4f15 || ax==0x4f11) e->x86.R_AX=0x014f;
+        else assert((ax&0xff00)==0x0e00);
+        return 1;
+    }
     if (scenario>=16) {
         e->x86.R_AX=0x004f;
         if (ax==0x4f00) {
@@ -141,12 +189,14 @@ int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);assert(argc==2);
     FILE *f=fopen(argv[1],"rb");assert(f);
-    uint8_t loader[24596];assert(fread(loader,1,sizeof(loader),f)==sizeof(loader));fclose(f);
+    uint8_t loader[24640];size_t loader_bytes=fread(loader,1,sizeof(loader),f);
+    assert(loader_bytes>=24602 && loader_bytes<sizeof(loader));fclose(f);
     unsigned read=word(loader+24576),panel=word(loader+24578),info=word(loader+24580);
     unsigned palette=word(loader+24582);
     unsigned validate=word(loader+24584),copy=word(loader+24586),buffer=word(loader+24588);
     unsigned windowed=word(loader+24590),candidate=word(loader+24592);
     unsigned select=word(loader+24594);
+    unsigned preferred=word(loader+24596),crc=word(loader+24598),scratch=word(loader+24600);
     /* The DOS inventory accepts a banked tuple even when it cannot serve
      * the desktop. Exercise it independently of mode_validate. */
     memset(memory,0,sizeof(memory));memcpy(memory+0x20000,loader,24576);
@@ -322,5 +372,53 @@ int main(int argc,char **argv)
     }
     puts("PASS fx-vbefull assembled loader: the firmware's complete ModeInfoBlock of every display-table entry (128 at capacity) and the product revision string captured; the kernel reader accepts them and refuses a foreign block (geometry, pitch, linear flag, green mask), a short extent and unwritten scratch");
     puts("PASS assembled loader: DDC/panel/palette, windowed validation/export; complete video_select linear/second-pass loops, duplicates, rejected/failed queries, table capacity, text return and VBE 1.2 refusal");
+    assert(sizeof(vbox_modes)/sizeof(vbox_modes[0])==36);
+    for (scenario=22;scenario<=39;scenario++) for (unsigned policy=0;policy<3;policy++) {
+        memset(memory,0,sizeof(memory));memcpy(memory+0x20000,loader,24576);
+        /* Profile parsing left arbitrary scratch; video must initialize it. */
+        memset(memory+0x20000+scratch,0xa5,160);
+        memset(mode_queries,0,sizeof(mode_queries));text_sets=linear_sets=serial_bytes=0;serial_text[0]=0;
+        struct ciuki_boot_info *b=(void *)(memory+0x20000+info);
+        b->uart_base=0x3f8;
+        if (policy==1) vbox_put16(memory+0x20000+preferred,0x143);
+        if (policy==2) b->flags|=CBI_F_SAFE_MODE;
+        unsigned count=0;
+        for (unsigned i=0;i<36;i++) {
+            if (scenario==35 && vbox_modes[i].bpp!=8) continue;
+            vbox_put16(memory+0x30000+2*count++,vbox_modes[i].id);
+        }
+        vbox_put16(memory+0x30000+2*count,0xffff);
+        run(select);
+        bool text=(scenario>=24 && scenario<=28) || scenario==30 || scenario==31 || scenario==35;
+        assert(!!(b->flags&CBI_F_TEXT_MODE)==text && text_sets==(unsigned)text);
+        if (!text) {
+            unsigned expected=policy==1 ? 0x143 : policy==2 ? 0x142 :
+                scenario==29 || scenario==32 || scenario==33 || scenario==34 ? 0x118 : 0x144;
+            if (scenario==36) expected=policy==2 ? 0x111 : 0x117;
+            if (scenario==37) expected=policy==2 ? 0x101 : 0x105;
+            if (scenario==38) expected=policy==2 ? 0x142 : 0x143;
+            if (scenario==39) expected=0x142;
+            uint8_t expected_info[256];vbox_mode_info(expected,expected_info);
+            assert(b->vbe_mode==expected && b->fb_phys==0xe0000000u && b->fb_bpp==expected_info[25]);
+            assert(b->fb_width==word(expected_info+18) && b->fb_height==word(expected_info+20));
+            assert(b->fb_pitch==word(expected_info+16));
+            unsigned captured=vbe_firmware_capture(b,memory+CAPTURE,VBE_CAPTURE_BYTES);
+            unsigned expected_count=scenario==32 ? 32 : 33;
+            if (b->display.mode_count!=expected_count || captured!=expected_count)
+                printf("VBox scenario=%u policy=%u modes=%u captured=%u\n",scenario,policy,b->display.mode_count,captured);
+            assert(b->display.mode_count==expected_count && captured==expected_count);
+        } else assert(!b->fb_phys && !b->fb_width);
+        assert(strstr(serial_text,scenario==30 ? "field=00004f01 value=0000014f" :
+                      scenario==35 ? "field=00004f09 value=0000014f" : "L:VBE_SKIP field="));
+        if (scenario==24 && !policy) assert(strstr(serial_text,"field=00004f03 value=00000144"));
+        if (scenario==32 && !policy) assert(strstr(serial_text,"field=00000018 value=00000000"));
+        if (scenario==29 && !policy) assert(strstr(serial_text,"field=00004f02 value=0000014f"));
+    }
+    puts("PASS fx-vmvbe assembled loader: 36 source-derived VirtualBox BIOS modes / 33 packed inventory modes, 32 MiB VRAM, VBE 2/3, D14 exception bounded by OEM/version/revision, named/default/safe ranking, query/set/readback/palette failures, changed geometry/masks and actual serial field/value diagnostics");
+    /* The space-saving CRC wrapper runs the production IEEE update. */
+    scenario=0;memset(memory,0,sizeof(memory));memcpy(memory+0x20000,loader,loader_bytes);
+    memcpy(memory+0x26400,"123456789",9);run(crc);
+    uint32_t sum;memcpy(&sum,memory+0x26409,4);assert(sum==0xcbf43926u);
+    puts("PASS loader shared CRC-32: 123456789 -> CBF43926");
     return 0;
 }

@@ -142,26 +142,13 @@ cv_init:
 
 ; CRC32/IEEE, DS:SI and CX bytes; preserve the outer record index.
 cv_crc:
-    push edx
     push si
     push cx
     mov eax, -1
-.byte:
-    xor al, [si]
-    inc si
-    mov dl, 8
-.bit:
-    shr eax, 1
-    jnc .plain
-    xor eax, 0xedb88320
-.plain:
-    dec dl
-    jnz .bit
-    loop .byte
+    call rz_crc_step ; the same CRC-32/IEEE update, preserving EDX
     not eax
     pop cx
     pop si
-    pop edx
     ret
 
 cv_active db 0

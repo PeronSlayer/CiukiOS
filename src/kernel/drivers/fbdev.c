@@ -2281,6 +2281,8 @@ int fbdev_selftest(struct fbdev_selftest *out, bool read_cursor)
  * from the host fixtures that never reach a windowed adapter. */
 extern int biosvm_video_prepare(void) __attribute__((weak));
 extern int biosvm_video_switch(uint16_t mode, uint8_t info[256]) __attribute__((weak));
+#pragma weak biosvm_video_text
+extern int biosvm_video_text(void);
 extern int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *written) __attribute__((weak));
 /* drivers/fbdev_window.c: zeroed kernel RAM for the shadow, with its physical address. */
 extern uint8_t *fbdev_window_alloc(uint32_t bytes, uint32_t *phys, uint32_t *capacity) __attribute__((weak));
@@ -2545,6 +2547,19 @@ static int change_begin(bool recovery, bool reset)
     if (drained) __atomic_store_n(&render3d_draining,false,__ATOMIC_SEQ_CST);
     return e;
 }
+/* Boot recovery and later changes must cover the same retained inventory,
+ * including padded scanlines and physical bases with a page offset. */
+static uint32_t change_inventory_capacity(uint32_t capacity)
+{
+    for (unsigned i=0; i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX; i++) {
+        uint32_t size=(uint32_t)g_boot.display.modes[i].pitch*g_boot.display.modes[i].height;
+        if (size>capacity) capacity=size;
+    }
+    /* The driver's cached modes require no provider call under the presenter. */
+    uint32_t native=display_native_capacity ? display_native_capacity() : 0;
+    if (native>capacity && native<=g_boot.display.vram_bytes) capacity=native;
+    return PAGE_ALIGN_UP(capacity+PAGE_SIZE);
+}
 static int change_admit(bool recovery, bool reset)
 {
     bool retired=recovery && change_retired();
@@ -2655,16 +2670,7 @@ static int change_admit(bool recovery, bool reset)
     acceleration=0; /* successful stop may have revoked register mappings */
     batch_cursor_shape=false;
     if (!change_window && !device.windowed) { /* a windowed frame needs no device window */
-        uint32_t capacity = device.size;
-        for (unsigned i = 0; i < g_boot.display.mode_count; i++) {
-            uint32_t size = (uint32_t)g_boot.display.modes[i].pitch * g_boot.display.modes[i].height;
-            if (size > capacity) capacity = size;
-        }
-        /* fx-m64true: the driver's own desktop modes (display.c's cached
-         * inventory; no call into a provider under the presenter). */
-        uint32_t native = display_native_capacity ? display_native_capacity() : 0;
-        if (native > capacity && native <= g_boot.display.vram_bytes) capacity = native;
-        change_capacity = PAGE_ALIGN_UP(capacity + PAGE_SIZE); /* nonaligned physical base */
+        change_capacity = change_inventory_capacity(device.size);
         change_window = vmm_reserve_mmio(change_capacity);
         if (!change_window) { changing = false; presenter_unlock(); return -ENOMEM; }
     }
@@ -3436,9 +3442,113 @@ static void window_main(void *arg)
         (void)window_round();
     }
 }
+/* A text handoff can retain usable LFBs (for example a transient loader
+ * mode-set failure). Retry through the normal serialized firmware driver
+ * before Setup opens the display. Inventory is only a candidate list:
+ * decode the live BIOS answer and claim/map it before publishing pixels. */
+/* Match the loader's exact mode=0xHHHH tokens, space/CR/LF boundaries and
+ * last-value rule. The retained buffer is bounded even without a terminator. */
+static uint16_t linear_boot_preferred(void)
+{
+    uint16_t preferred=0xffff;
+    for (size_t i=0; i<sizeof(g_boot.options) && g_boot.options[i];) {
+        if (g_boot.options[i]==' ' || g_boot.options[i]=='\r' || g_boot.options[i]=='\n') { i++; continue; }
+        size_t start=i;
+        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
+               g_boot.options[i]!='\r' && g_boot.options[i]!='\n') i++;
+        if (i-start!=11 || memcmp(g_boot.options+start,"mode=0x",7)) continue;
+        unsigned value=0;
+        for (size_t n=start+7; n<i; n++) {
+            unsigned char c=(unsigned char)g_boot.options[n];
+            unsigned digit=c>='0' && c<='9' ? c-'0' : c>='a' && c<='f' ? c-'a'+10 :
+                           c>='A' && c<='F' ? c-'A'+10 : 16;
+            if (digit==16) { value=0xffff; break; }
+            value=value*16+digit;
+        }
+        if (value<=0x3fff) preferred=(uint16_t)value;
+    }
+    return preferred;
+}
+static int linear_boot_start(void)
+{
+    static const struct { uint16_t width,height; uint8_t bpp; } preference[] = {
+        {1024,768,32},{1024,768,24},{800,600,32},{800,600,24},{640,480,32},{640,480,24},
+        {1024,768,16},{800,600,16},{640,480,16},{1024,768,8},{800,600,8},{640,480,8}
+    };
+    int last = 0;
+    bool prepared = false, attempted = false;
+    uint16_t preferred=linear_boot_preferred();
+    for (unsigned p=0; p<=ARRAY_SIZE(preference); p++)
+        for (unsigned i=0; i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX; i++) {
+            const struct ciuki_boot_display_mode *m=&g_boot.display.modes[i];
+            if (!m->linear || (m->bpp!=8 && m->bpp!=16 && m->bpp!=24 && m->bpp!=32)) continue;
+            if (!p ? m->id!=preferred : m->id==preferred || m->width!=preference[p-1].width ||
+                m->height!=preference[p-1].height || m->bpp!=preference[p-1].bpp) continue;
+            uint32_t size=(uint32_t)m->pitch*m->height;
+            if (m->pitch < (uint32_t)m->width*(m->bpp/8) || size>g_boot.display.vram_bytes) continue;
+            if (!biosvm_video_prepare || !biosvm_video_switch || !console_framebuffer_changed) {
+                last=-ENODEV; goto restore_text;
+            }
+            if (!prepared) {
+                /* Reserve once, before any mode set. A later padded candidate
+                 * cannot introduce an allocation failure after hardware changed. */
+                uint32_t capacity=change_inventory_capacity(0);
+                if (!change_window || capacity>change_capacity) {
+                    void *window=vmm_reserve_mmio(capacity);
+                    if (!window) { last=-ENOMEM; goto restore_text; }
+                    if (change_window && vmm_release_mmio) vmm_release_mmio(change_window,change_capacity);
+                    change_window=window; change_capacity=capacity;
+                }
+                last=biosvm_video_prepare();
+                if (last) goto restore_text;
+                prepared=true;
+            }
+            kmutex_lock(&presenter);
+            changing=true;
+            presenter_unlock();
+            uint8_t info[256];
+            struct fb_device next;
+            attempted=true;
+            last=biosvm_video_switch(m->id,info);
+            if (!last) last=fbdev_mode_decode(m->id,info,&next);
+            if (!last && (next.windowed || next.width!=m->width || next.height!=m->height ||
+                next.pitch!=m->pitch || next.bpp!=m->bpp)) last=-EINVAL;
+            bool commit=!last;
+            if (commit) last=fbdev_change_commit(&next);
+            klog("[display] linear_boot_start mode=%u %ux%ux%u pitch=%u result=%d",
+                m->id,m->width,m->height,m->bpp,m->pitch,last);
+            if (!last) {
+                g_boot.vbe_mode=m->id; g_boot.fb_phys=next.phys;
+                g_boot.fb_width=next.width; g_boot.fb_height=next.height;
+                g_boot.fb_pitch=next.pitch; g_boot.fb_bpp=next.bpp;
+                g_boot.fb_red_size=next.red_size; g_boot.fb_red_pos=next.red_pos;
+                g_boot.fb_green_size=next.green_size; g_boot.fb_green_pos=next.green_pos;
+                g_boot.fb_blue_size=next.blue_size; g_boot.fb_blue_pos=next.blue_pos;
+                g_boot.fb_rsvd_size=next.rsvd_size;
+                memcpy(g_boot.vbe_mode_info,info,sizeof(info));
+                g_boot.flags &= ~CBI_F_TEXT_MODE;
+            }
+            kmutex_lock(&presenter);
+            changing=false;
+            presenter_unlock();
+            if (!last) return 0;
+            /* A quarantined mapping cannot be reclaimed by another try. */
+            if (commit) goto restore_text;
+        }
+restore_text:
+    if (attempted && &biosvm_video_text) {
+        kmutex_lock(&presenter); changing=true; presenter_unlock();
+        int text=biosvm_video_text();
+        kmutex_lock(&presenter); changing=false; presenter_unlock();
+        if (text) klog("[display] linear_boot_text result=%d",text);
+    }
+    return last;
+}
 int fbdev_windowed_start(void)
 {
     if (!initialized || device.present || changing || (g_boot.flags & CBI_F_SAFE_MODE)) return 0;
+    int linear=linear_boot_start();
+    if (device.present) return 0;
     /* Largest frame up to 800x600; 16 bits before 8, then deeper ones. */
     static const uint8_t depth[] = {16, 8, 32, 24};
     const struct ciuki_boot_display_mode *best = 0;
@@ -3458,7 +3568,7 @@ int fbdev_windowed_start(void)
                                                              : 0x20000000u - area * 8u + preference;
         if (rank > best_rank) { best_rank = rank; best = m; }
     }
-    if (!best) return 0;
+    if (!best) return linear;
     if (!biosvm_video_prepare || !biosvm_video_switch || !fbdev_window_alloc) return -ENODEV;
     if (!window_base) {
         window_base = fbdev_window_alloc(largest, &window_phys, &window_bytes);
