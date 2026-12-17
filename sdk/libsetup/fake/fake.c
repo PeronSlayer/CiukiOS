@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <string.h>
 struct setup_fake setup_fake;
+void st_copy_snapshot(struct st_copy_status *out) { *out=setup_fake.copy; }
 void setup_fake_reset(void) { memset(&setup_fake, 0, sizeof(setup_fake)); }
 void setup_fake_progress(enum setup_phase p, const char *s, uint64_t done, uint64_t total, uint32_t ms)
 {
@@ -44,6 +45,7 @@ int setup_txn_execute(const struct setup_plan *p, const struct setup_callbacks *
             setup_fake.retries++;
         } else {
             setup_fake.phase=v->progress.phase;
+            setup_fake.copy=v->copy;
             if (setup_fake.phase>SETUP_PHASE_PLAN && setup_fake.phase<SETUP_PHASE_COMPLETE) setup_fake.mutations++;
             if (cb->log) cb->log(ctx,"fake: verified sector run");
             if (cb->progress) cb->progress(ctx,&v->progress);

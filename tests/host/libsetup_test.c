@@ -2,6 +2,7 @@
  * libdisk, with a synthetic CD source of >200 files. No QEMU or image build.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../sdk/libsetup/internal.h"
+#include "../../sdk/private/setup_copy.h"
 #include "native_namespace.h"
 #include "libsetup_model.inc"
 #include "libsetup_security.h"
@@ -51,6 +52,7 @@ static struct {
     uint64_t time_ms,removed_at;
     uint64_t completed_bytes;
     uint32_t completed_files;
+    unsigned copy_order;
     unsigned tray_opens,restarts,configure_calls;
     int restart_busy,power_progress,power_queries;
     bool removed,remove_in_copy,cancel_error;
@@ -401,7 +403,24 @@ static struct disk_backend diskio;
 static void on_progress(void *ctx,const struct setup_progress *p)
 {
     (void)ctx; S.phase=p->phase;
-    if(p->phase==SETUP_PHASE_COPY) { S.completed_bytes=p->bytes_done; S.completed_files=p->files_done; }
+    if(p->phase==SETUP_PHASE_COPY) {
+        S.completed_bytes=p->bytes_done; S.completed_files=p->files_done;
+        struct st_copy_status copy; st_copy_snapshot(&copy);
+        CHECK(copy.done[0]<=copy.total[0] && copy.done[1]<=copy.total[1]);
+        CHECK(copy.done[0]+copy.done[1]==p->files_done);
+        if(p->files_total)CHECK(copy.total[0]+copy.total[1]==p->files_total);
+        if(native_fixture && p->step && p->files_done < p->files_total) {
+            if(strstr(p->step,"/Shared/Pictures/")) {
+                CHECK(copy.done[0]==0); CHECK(copy.active==0 || copy.active==2); S.copy_order|=1;
+            }
+            if(strstr(p->step,"/Applications/")) {
+                CHECK(S.copy_order&1); CHECK(copy.active==0 || copy.active==2); S.copy_order|=2;
+            }
+            if(strstr(p->step,"/System/VMM.ELF")) {
+                CHECK((S.copy_order&3)==3); CHECK(copy.active==0 || copy.active==1); S.copy_order|=4;
+            }
+        }
+    }
     /* The real-media run checks cumulative I/O counts, not the fake disk's
      * bounded diagnostic trace. Reuse that trace between progress points. */
     if(real_source && security_fixture) { S.m.head.events=0; S.m.vol.events=0; }
@@ -892,6 +911,23 @@ static void test_verify_error_record(void)
     puts("PASS Setup raw verification EIO: serial and last-error API name System/VMM.ELF with the same sector range; publication blocked");
 }
 #include "libsetup_real_media.inc"
+static void test_setupui_identity(void)
+{
+    begin(2097152); struct setup_answers a=answers(); struct setup_plan p;
+    strcpy(H.s->raw[0].model,"  A_B=C  D");strcpy(H.s->raw[0].serial,"  SERIAL");
+    const char *text="[Setup]\nVersion=2\nDisk=model=\"  A_B=C  D  \" serial=\"  SERIAL  \"\n";
+    struct setup_answers pick; struct setup_inf_status status;
+    CHECK(!setup_inf_parse(text,strlen(text),&pick,&status));
+    a.disk=pick.disk;strcpy(a.disk_model,pick.disk_model);strcpy(a.disk_serial,pick.disk_serial);
+    struct setup_inf_disk disks[16]={{.present=1}};
+    strcpy(disks[0].model,H.s->raw[0].model);strcpy(disks[0].serial,H.s->raw[0].serial);
+    CHECK(!setup_inf_disk_rules(&a,disks,NULL,&status));
+    OK(setup_txn_prepare(&a,&p));CHECK(!strcmp(p.disk.model,"  A_B=C  D"));
+    memmove(a.disk_model,a.disk_model+2,strlen(a.disk_model+2)+1);
+    CHECK(setup_inf_disk_rules(&a,disks,NULL,&status));
+    CHECK(setup_txn_prepare(&a,&p));end();
+    puts("PASS fx-setupui leading-space IDENTIFY selector: parser, validation and real transaction agree");
+}
 static void test_target_n(void)
 {
     begin(2097152);struct setup_answers a=answers();struct setup_plan p;
@@ -986,7 +1022,7 @@ int main(int argc,char **argv)
         puts("PASS native Setup: real transaction, configuration, origin-2 seed, native profile container and marker");
         return 0;
     }
-    test_prepare(); test_complete(); test_errors(); test_cancel_and_cuts(); test_final_mbr_cuts(); test_native_configuration(); test_large_preview(); test_alias_copy(); test_restart(); test_error_records(); test_target_n();
+    test_setupui_identity(); test_prepare(); test_complete(); test_errors(); test_cancel_and_cuts(); test_final_mbr_cuts(); test_native_configuration(); test_large_preview(); test_alias_copy(); test_restart(); test_error_records(); test_target_n();
     free(H.log_data);
     printf("PASS libsetup: %u checks; transaction heap peak=%zu bytes; fixed transfer buffers=196608 bytes (libdisk included)\n",checks,heap_peak);
     return 0;

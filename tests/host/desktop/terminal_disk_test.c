@@ -28,7 +28,7 @@ static void region(struct dm_snapshot *s, struct dm_region r) { s->region[s->cou
 static int collect(struct dm_snapshot *s)
 {
     collects++; memset(s, 0, sizeof(*s));
-    s->disk[0].present = true; s->disk[0].id.sectors = 8388608u; strcpy(s->disk[0].id.model, "CIUKI TEST DISK");
+    s->disk[0].present = true; s->disk[0].id.sectors = 8388608u; strcpy(s->disk[0].id.model, "CIUKI_TEST=DISK\001\n");
     strcpy(s->disk[0].id.serial, "SN1"); strcpy(s->disk[0].id.firmware, "1.0");
     struct dm_region used[3]; unsigned n = 0;
     used[n++] = (struct dm_region){.disk = 0, .number = 1, .filesystem = 32, .start = disk.c_start, .sectors = disk.c_sectors, .mounted = 1, .system = 1, .active = 1, .letter = 'C', .label = "CIUKIOS", .available = 500u << 20, .space_known = 1};
@@ -191,8 +191,8 @@ static void diskpart(void)
 {
     reset_disk();
     /* Script file: the trial machine's end-to-end request (move D:'s start right, extend C:). */
-    file("/Documents/grow.txt", "rem grow C: into the space freed before D:\r\nlist disk\nselect volume d\nresize before=512\nselect volume C\nextend size=512\ndetail volume\nexit\n");
-    HAS("DISKPART /S grow.txt", 0, "Disk 0", "CIUKI TEST DISK", "4096 MB", "Volume 1 is the selected volume.",
+    file("/Documents/grow.txt", "rem grow C: into the space freed before D:\r\nlist disk\nselect disk 0\ndetail disk\nselect volume d\nresize before=512\nselect volume C\nextend size=512\ndetail volume\nexit\n");
+    HAS("DISKPART /S grow.txt", 0, "Disk 0", "CIUKI_TEST=DISK??", "4096 MB", "Volume 1 is the selected volume.",
         "DiskPart successfully resized the volume.", "Volume 0 is the selected volume.", "C: is the system volume: the change is scheduled.",
         "Type REBOOT", "Resize request : scheduled at the next start", "System  : Yes");
     assert(disk.d_start == 2048 + 2560 * MB && disk.d_sectors == 1024 * MB);        /* D: moved 512 MB right, same size */
@@ -291,9 +291,9 @@ static void defrag_and_space(void)
     HAS("FSUTIL FSINFO DRIVES", -EINVAL, "Invalid parameter - FSINFO");
     /* fx-sshchk item 7: cmd's header (label, serial), size column with separators, summary */
     HAS("DIR /Documents", 0, " Volume in drive C is CIUKIOS\n Volume Serial Number is 1234-ABCD\n\n Directory of C:\\Documents\n\n",
-        "                 6 one.txt\n", "  14 File(s)            671 bytes", "   0 Dir(s)       1,234,567 bytes free");
+        "                 6 one.txt\n", "  14 File(s)            697 bytes", "   0 Dir(s)       1,234,567 bytes free");
     HAS("DIR /Documents/one.txt", 0, "   1 File(s)              6 bytes");
-    HAS("DIR /-C /Documents", 0, "   0 Dir(s)         1234567 bytes free", "  14 File(s)            671 bytes");
+    HAS("DIR /-C /Documents", 0, "   0 Dir(s)         1234567 bytes free", "  14 File(s)            697 bytes");
     HAS("VOL", 0, " Volume in drive C is CIUKIOS", " Volume Serial Number is 1234-ABCD");
     lacks("VOL D:", 0, "Serial Number");
     puts("terminal-disk DEFRAG/FSUTIL/DIR/VOL: PASS analyze/run/progress/ALL, diskfree exact and counting, DIR footer, VOL serial");

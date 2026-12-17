@@ -237,7 +237,7 @@ msgstr "È stato inserito un disco o un'unità."
 
 #: apps/desktop/access_desktop.c apps/desktop/l10n_shared.inc
 msgid "Sound"
-msgstr "Suono"
+msgstr "Audio"
 
 #: apps/desktop/access_desktop.c
 #, c-format
@@ -4552,8 +4552,8 @@ msgid "Waiting"
 msgstr "In attesa"
 
 #: apps/desktop/firstboot.c
-msgid "Ready"
-msgstr "Pronto"
+msgid "Check complete"
+msgstr "Controllo completato"
 
 #: apps/desktop/firstboot.c
 msgid "Not available"
@@ -4578,3 +4578,31 @@ msgstr "Rendering software in uso"
 #: apps/desktop/firstboot.c
 msgid "%s: %s"
 msgstr "%s: %s"
+
+#: apps/desktop/firstboot.c
+msgid "Hardware acceleration enabled"
+msgstr "Accelerazione hardware attivata"
+
+#: apps/desktop/firstboot.c
+msgid "Sound check complete"
+msgstr "Controllo audio completato"
+
+#: apps/desktop/firstboot.c
+msgid "Connected"
+msgstr "Connessione stabilita"
+
+#: apps/desktop/firstboot.c
+msgid "Registration complete"
+msgstr "Registrazione completata"
+
+#: apps/desktop/firstboot.c
+msgid "Available"
+msgstr "Disponibile"
+
+#: apps/desktop/firstboot.c
+msgid "Clock check complete"
+msgstr "Controllo dell’orologio completato"
+
+#: apps/desktop/firstboot.c
+msgid "Installation complete"
+msgstr "Installazione completata"

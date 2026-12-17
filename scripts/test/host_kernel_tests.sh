@@ -152,6 +152,39 @@ if [[ ${1:-} == --native-layout ]]; then
     host_summary native-layout
     exit 0
 fi
+# Focused ATA gate; --ata must not fall through to the complete kernel suite.
+host_ata_build() {
+python3 "$root/scripts/test/iso_fixtures.py" --out "$out/optical" --joliet > "$out/optical-manifest.json"
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/include" -I "$root/tests/host/ata_amd_linux" \
+    "$root/tests/host/ata_test.c" "$root/tests/host/ata_amd_oracle.c" "$root/src/kernel/fs/partition.c" \
+    "$root/src/kernel/fs/fs_port.c" "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" \
+    "$root/src/kernel/fs/fat.c" "$root/src/kernel/fs/path.c" \
+    "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" "$root/src/kernel/fs/ntfs_fs.c" "$root/src/kernel/fs/ntfs_ro.c" "$root/src/kernel/fs/mount.c" "$root/src/kernel/fs/pagefile.c" \
+    "$root/src/kernel/core/bootlog.c" "$root/src/kernel/probes/fat_probes.c" \
+    "$root/src/kernel/lib/sha256.c" "$root/src/kernel/lib/fmt.c" \
+    "$root/tests/host/entropy/unavailable_stub.c" -o "$out/ata_test"
+
+}
+host_ata_run() {
+"$out/ata_test"
+for family in piix vmata via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions ataerr pccard; do
+    "$out/ata_test" "$family"
+done
+# fx-ataerr: the libata EH policy units and the Linux v6.12 donor oracle.
+python3 -B "$root/tests/host/ata_eh_sources_test.py"
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFS_HOST \
+    -I "$root/src/kernel/include" "$root/tests/host/ata_eh_unit_test.c" "$root/src/kernel/drivers/ata_eh.c" \
+    -o "$out/ata_eh_unit_test"
+"$out/ata_eh_unit_test"
+
+}
+if [[ ${1:-} == --ata ]]; then
+    python3 -B "$root/scripts/native_layout_inventory.py" --check-classes --summary
+    host_ata_build
+    host_ata_run
+    exit 0
+fi
 dosvm_exceptions=0  # --dosvm-exceptions: shared fixtures, focused exception checks only
 dosvm_doswinlag=0
 if [[ ${1:-} == --dosvm-doswinlag ]]; then
@@ -636,16 +669,7 @@ python3 -B "$root/tests/host/pci_irq_sources_test.py"
 
 host_i8042
 
-python3 "$root/scripts/test/iso_fixtures.py" --out "$out/optical" --joliet > "$out/optical-manifest.json"
-clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/include" -I "$root/tests/host/ata_amd_linux" \
-    "$root/tests/host/ata_test.c" "$root/tests/host/ata_amd_oracle.c" "$root/src/kernel/fs/partition.c" \
-    "$root/src/kernel/fs/fs_port.c" "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" \
-    "$root/src/kernel/fs/fat.c" "$root/src/kernel/fs/path.c" \
-    "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" "$root/src/kernel/fs/ntfs_fs.c" "$root/src/kernel/fs/ntfs_ro.c" "$root/src/kernel/fs/mount.c" "$root/src/kernel/fs/pagefile.c" \
-    "$root/src/kernel/core/bootlog.c" "$root/src/kernel/probes/fat_probes.c" \
-    "$root/src/kernel/lib/sha256.c" "$root/src/kernel/lib/fmt.c" \
-    "$root/tests/host/entropy/unavailable_stub.c" -o "$out/ata_test"
+host_ata_build
 
 # M1: production PMM/VMM/user mappings, ledger and generation-safe pins.
 # Context violations are diagnostic in production; strictness is opt-in here.
@@ -683,16 +707,7 @@ python3 -B "$root/tests/host/test_klog_formats.py"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pmm_contig_test.c" -o "$out/pmm_contig_test"
 "$out/pmm_contig_test"
-"$out/ata_test"
-for family in piix vmata via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions ataerr pccard; do
-    "$out/ata_test" "$family"
-done
-# fx-ataerr: the libata EH policy units and the Linux v6.12 donor oracle.
-python3 -B "$root/tests/host/ata_eh_sources_test.py"
-clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFS_HOST \
-    -I "$root/src/kernel/include" "$root/tests/host/ata_eh_unit_test.c" "$root/src/kernel/drivers/ata_eh.c" \
-    -o "$out/ata_eh_unit_test"
-"$out/ata_eh_unit_test"
+host_ata_run
 
 # fx-sata: real register/packet engines, native ownership and pinned donor tables.
 bash "$root/tests/host/sata_run.sh"

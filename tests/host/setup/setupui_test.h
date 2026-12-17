@@ -43,6 +43,13 @@ static void setupui_render(void)
 static int setupui_link=CIUKI_NET_LINK_DOWN;
 static int setupui_network(void *ctx,struct ciuki_net_state *out)
 {(void)ctx;memset(out,0,sizeof(*out));out->present=1;out->link=setupui_link;return 0;}
+static int setupui_rebound;
+static int setupui_devices(void *ctx,struct ciuki_devices_info *out)
+{
+    int r=dev(ctx,out);
+    strcpy(out->devices[0].name,setupui_rebound?"Rebound adapter C":setupui_link==CIUKI_NET_LINK_UP?"Bound adapter B":"Intel PRO/1000 MT Desktop Adapter");
+    return r;
+}
 static unsigned setupui_seen;
 static void setupui_progress_present(void *ctx,const uint32_t *p,int w,int h)
 {
@@ -51,10 +58,12 @@ static void setupui_progress_present(void *ctx,const uint32_t *p,int w,int h)
     setupui_render();
     if(!strcmp(a.step,"begin")){
         assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_PENDING);setupui_seen|=1;
+    }else if(!strcmp(a.step,"/CiukiOS/Shared/Pictures/Wallpapers/ciuki.bmp")){
+        assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_ACTIVE);setupui_seen|=2;
+    }else if(!strcmp(a.step,"/CiukiOS/System/Applications/terminal/terminal")){
+        assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_OK);setupui_seen|=4;
     }else if(!strcmp(a.step,"/CiukiOS/System/VMM.ELF")){
-        assert(setupui_marks[1]==ST_MARK_ACTIVE&&setupui_marks[2]==ST_MARK_PENDING);setupui_seen|=2;
-    }else if(!strcmp(a.step,"/Programs/test")){
-        assert(setupui_marks[1]==ST_MARK_OK&&setupui_marks[2]==ST_MARK_ACTIVE);setupui_seen|=4;
+        assert(setupui_marks[1]==ST_MARK_OK&&setupui_marks[2]==ST_MARK_OK);setupui_seen|=8;
     }
 }
 static void setupui_frames(void)
@@ -66,7 +75,7 @@ static void setupui_frames(void)
         strcpy(a.disks[0].model,"VMware Virtual IDE CDROM Drive");
         strcpy(a.cd.model,"VBOX CD-ROM");
         strcpy(a.devices.devices[0].name,"Intel PRO/1000 MT Desktop Adapter");
-        a.h.network=setupui_network;setupui_link=CIUKI_NET_LINK_DOWN;
+        a.h.network=setupui_network;a.h.devices=setupui_devices;setupui_rebound=0;setupui_link=CIUKI_NET_LINK_DOWN;
         st_hw_evaluate(&a);
         FILE *manifest=tmpfile();assert(manifest);
         fputs("{\"files\":[{\"path\":\"/system/kernel\",\"component\":\"system\",\"size\":1},"
@@ -80,7 +89,7 @@ static void setupui_frames(void)
         a.plan.answers=a.answers;a.plan.components=a.answers.components;
         for(unsigned p=0;p<sizeof(pages)/sizeof(pages[0]);p++){
             a.progress=(struct setup_progress){.phase=SETUP_PHASE_COPY,.files_total=900,.files_done=24,.bytes_total=4096,.bytes_done=2048};
-            a.copy_row_system=0;a.copy_row_programs=1;
+            a.copy=(struct st_copy_status){.total={1,2},.done={1,0},.active=2};
             a.dest_letter='E';a.verified_files=1234;
             st_goto(&a,pages[p]);setupui_render();
             if(pages[p]==ST_PAGE_HARDWARE){
@@ -105,6 +114,16 @@ static void setupui_frames(void)
                 assert(strstr(setupui_text,it?"cavo collegato":"cable connected"));
                 assert(!strstr(setupui_text,it?"cavo non collegato":"cable not connected"));
                 assert(du_get(&ui,ST_ID_IP)==ip&&!strcmp(ip->text,"10.2.3.4")&&ui.focus==focus);
+                assert(strstr(setupui_text,"Bound adapter B"));
+                setupui_rebound=1;f.now+=1000000000ull;st_turn(&a);setupui_render();
+                assert(strstr(setupui_text,"Rebound adapter C")&&!strstr(setupui_text,"Bound adapter B"));
+                setupui_rebound=0;
+                f.no_nic=1;f.now+=1000000000ull;st_turn(&a);setupui_render();
+                assert(a.adapter_none&&du_get(&ui,ST_ID_DHCP)->disabled&&ip->disabled);
+                assert(strstr(setupui_text,it?"Nessuna scheda":"No network adapter"));
+                f.no_nic=0;f.now+=1000000000ull;st_turn(&a);setupui_render();
+                assert(!a.adapter_none&&!du_get(&ui,ST_ID_DHCP)->disabled&&!ip->disabled);
+                assert(du_get(&ui,ST_ID_IP)==ip&&!strcmp(ip->text,"10.2.3.4")&&ui.focus==focus);
                 size_t used=a.pool_used;
                 for(unsigned n=0;n<100;n++){setupui_link=n&1?CIUKI_NET_LINK_UP:CIUKI_NET_LINK_DOWN;f.now+=300000000ull;st_turn(&a);}
                 assert(a.pool_used==used);
@@ -114,6 +133,13 @@ static void setupui_frames(void)
                 assert(strstr(setupui_text,"\001C:\001")&&strstr(setupui_text,"C:\\SYSTEM\\SETUP.LOG"));
                 assert(strstr(setupui_text,"C:\\SYSTEM\\HARDWARE.TXT")&&strstr(setupui_text,"1 234"));
                 assert(!strstr(setupui_text,"E:")&&!strstr(setupui_text,"900"));
+                assert(strstr(setupui_text,it?"Completata":"Finished"));
+                assert(!strstr(setupui_text,it?"memoria fino":"memory until"));
+                a.countdown_deadline=a.now+1000000000ull;setupui_render();
+                assert(strstr(setupui_text,it?"1\001 secondo":"1\001 second"));
+                assert(!strstr(setupui_text,it?"1\001 secondi":"1\001 seconds"));
+                a.countdown_deadline=a.now+2000000000ull;setupui_render();
+                assert(strstr(setupui_text,it?"2\001 secondi":"2\001 seconds"));
             }
             /* Setup uses a centred 640x480 design canvas at every mode. */
             unsigned w=modes[mode][0],h=modes[mode][1];uint32_t *screen=malloc((size_t)w*h*4);assert(screen);
@@ -127,14 +153,37 @@ static void setupui_frames(void)
     /* A real callback sequence resets public progress in later phases. */
     fixture();init();summary();
     a.h.present=setupui_progress_present;setupui_seen=0;
-    setup_fake_progress(SETUP_PHASE_COPY,"begin",0,8192,900);
-    setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/System/VMM.ELF",4096,8192,1000);
-    setup_fake_progress(SETUP_PHASE_COPY,"/Programs/test",8192,8192,1100);
+    setup_fake.copy=(struct st_copy_status){.total={1,2}};
+    setup_fake_progress(SETUP_PHASE_COPY,"begin",0,12288,900);
+    setup_fake.events[0].copy=setup_fake.copy;
+    setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/Shared/Pictures/Wallpapers/ciuki.bmp",4096,12288,1000);
+    setup_fake.events[1].copy=(struct st_copy_status){.total={1,2},.done={0,1}};
+    setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/System/Applications/terminal/terminal",8192,12288,1100);
+    setup_fake.events[2].copy=(struct st_copy_status){.total={1,2},.done={0,2},.active=2};
+    setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/System/VMM.ELF",12288,12288,1200);
+    setup_fake.events[3].copy=(struct st_copy_status){.total={1,2},.done={1,2}};
     setup_fake_progress(SETUP_PHASE_CONFIGURE,"begin",0,0,1200);
     setup_fake_progress(SETUP_PHASE_PUBLISH,"begin",0,0,1300);
     setup_fake_progress(SETUP_PHASE_COMPLETE,"begin",0,0,1400);
-    tap(DU_KEY_F10);assert(a.page==ST_PAGE_RESTART&&a.verified_files==2&&!a.progress.files_total&&setupui_seen==7);
-    setupui_render();assert(strstr(setupui_text,"verified: 2 files read back"));st_free(&a);
+    tap(DU_KEY_F10);assert(a.page==ST_PAGE_RESTART&&a.verified_files==3&&!a.progress.files_total&&setupui_seen==15);
+    setupui_render();assert(strstr(setupui_text,"verified: 3 files read back"));st_free(&a);
+    fixture();init();
+    const char *raw="  A_B=C\001\n\"\\";
+    strcpy(a.disks[0].model,raw);strcpy(a.cd.model,raw);st_hw_evaluate(&a);
+    assert(strstr(a.report,"  A_B=C????")&&!strstr(a.report,raw));
+    st_goto(&a,ST_PAGE_HARDWARE);setupui_render();assert(strstr(setupui_text,"  A_B=C??"));
+    a.plan=setup_fake.plan;strcpy(a.plan.disk.model,raw);
+    st_goto(&a,ST_PAGE_SUMMARY);setupui_render();assert(strstr(setupui_text,"  A_B=C??"));
+    assert(!strcmp(a.disks[0].model,raw));st_free(&a);
+    struct setup_answers pick;struct setup_inf_status status;
+    const char *selector="[Setup]\nVersion=2\nDisk=model=\"  A_B=C  D  \" serial=\"  SERIAL  \"\n";
+    assert(!setup_inf_parse(selector,strlen(selector),&pick,&status));
+    assert(!strcmp(pick.disk_model,"  A_B=C  D")&&!strcmp(pick.disk_serial,"  SERIAL"));
+    struct setup_inf_disk identities[16]={{.present=1}};
+    strcpy(identities[0].model,"  A_B=C  D");strcpy(identities[0].serial,"  SERIAL");
+    assert(!setup_inf_disk_rules(&pick,identities,NULL,&status));
+    memmove(pick.disk_model,pick.disk_model+2,strlen(pick.disk_model+2)+1);
+    assert(setup_inf_disk_rules(&pick,identities,NULL,&status));
     FILE *db=tmpfile();assert(db);
     fputs("{\n\"8086:100e\": \"Intel PRO/1000 MT Desktop Adapter\",\n\"8086:100e:1028:0001\": \"Dell Ethernet Adapter\"\n}\n",db);
     struct ciuki_device_record nic={.vendor=0x8086,.device=0x100e,.sub_vendor=0x1028,.sub_device=1};char name[96];

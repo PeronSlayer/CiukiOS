@@ -1,3 +1,4 @@
+#include "../../shared/ata_identity.h"
 #include <ciuki/system_settings.h>
 #include <ciuki/setup_mode.h>
 #pragma weak setup_mode
@@ -1700,14 +1701,8 @@ static int packet_identify_data(struct ata_device *d, uint8_t data[512])
  * Shared with the EH revalidation (ata_dev_same_device). */
 static void model_text(char out[41], const uint8_t data[512], bool unknown_if_empty)
 {
-    for (unsigned i = 0; i < 40; i++) {
-        out[i] = (char)data[54 + (i ^ 1u)];
-    }
-    out[40] = 0;
-    unsigned len = (unsigned)strlen(out);
-    while (len && out[len - 1] == ' ') len--;
-    out[len] = 0;
-    if (unknown_if_empty && !len) memcpy(out, "unknown", 8);
+    ata_identity_decode(out, data, 27, 40);
+    if (unknown_if_empty && !out[0]) memcpy(out, "unknown", 8);
 }
 /* IDENTIFY (PACKET) DEVICE word 80, major version number: the highest
  * supported ATA/ATAPI version bit (libata ata_id_major_version). */

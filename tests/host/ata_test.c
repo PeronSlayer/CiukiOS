@@ -1800,6 +1800,21 @@ int main(int argc, char **argv)
         ata_probe_model_token(token,"Ciuki \001\n");CHECK(!strcmp(token,"Ciuki___"));
         ata_probe_model_token(token,"");CHECK(!strcmp(token,"-"));
     }
+    {
+        char display[41], report[41], token[41];
+        const char raw[]="  A_B=C\001\n\"\\  ";
+        device_text_display(display,sizeof(display),raw,40);
+        device_text_report(report,sizeof(report),raw,40);
+        device_text_token(token,sizeof(token),raw,40);
+        CHECK(!strcmp(display,"  A_B=C??\"\\"));
+        CHECK(!strcmp(report,"  A_B=C????"));
+        CHECK(!strcmp(token,"__A_B_C___\\__"));
+        char field[17];device_text_field(field,16,"A_B=C\001\n\0ignored",15);
+        CHECK(!strcmp(field,"A_B=C           "));
+        char full[40];memset(full,'Z',sizeof(full));
+        device_text_display(display,sizeof(display),full,sizeof(full));CHECK(strlen(display)==40);
+        char tiny[1]={'X'};device_text_token(tiny,sizeof(tiny),raw,40);CHECK(!tiny[0]);
+    }
     if(argc==2&&!strcmp(argv[1],"setupui")){puts("PASS fx-setupui ATA/ATAPI model conversion");return failures?1:0;}
     struct ata_buffers *bootmap_backing=ata_storage;
     ata_storage=NULL;

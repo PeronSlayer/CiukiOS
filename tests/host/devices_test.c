@@ -596,7 +596,7 @@ int main(void)
     g_ticks = 123456; g_boot.flags = CBI_F_SERIAL_LOG; g_boot.input_policy = CBI_INPUT_FIRMWARE;
     strcpy(g_boot.options, "safe=0 serial=1 input=firmware");
     driver_state.initialized = true; driver_state.firmware = true; framebuffer.present = true;
-    disk.identified = true; disk.block.quarantined = true; disk.channel = &channel; disk.generation = 27; strcpy(disk.model, "Retained_disk");
+    disk.identified = true; disk.block.quarantined = true; disk.channel = &channel; disk.generation = 27; strcpy(disk.model, "  A_B=C\001\n  ");
     nres = 4; npci = 2; inventory_generation = 5;
     res[0] = (struct resource){RES_PORT, 0x60, 0x61, "firmware-input", 11, RS_ACTIVE, false};
     res[1] = (struct resource){RES_PORT, 0x64, 0x65, "firmware-input", 12, RS_ACTIVE, false};
@@ -632,7 +632,8 @@ int main(void)
     assert(device(0x10020)->resources[0].start == 0x112345000ull);
     assert(device(0x30002)->state == CIUKI_DEVICE_FIRMWARE_FIRST && device(0x30002)->activation_seq == 3);
     assert(device(0x30002)->generation == 12 && device(0x30002)->resource_count == 2);
-    assert(device(0x40100)->state == CIUKI_DEVICE_QUARANTINED && !strcmp(device(0x40100)->name, "Retained_disk"));
+    assert(!strcmp(disk.model,"  A_B=C\001\n  "));
+    assert(device(0x40100)->state == CIUKI_DEVICE_QUARANTINED && !strcmp(device(0x40100)->name, "  A_B=C??"));
     assert(snapshot.drivers[9].bound_devices == 3 && snapshot.drivers[10].state == CIUKI_DEVICE_QUARANTINED);
     assert(!writes && flags == 0x200);
     /* f1-108 uses the existing v1 reason field; inventory cannot program

@@ -179,7 +179,7 @@ static void setupui_frames(const char *directory,const uint32_t *portrait)
     static const unsigned modes[][2]={{640,480},{800,600},{1024,768}};
     static const char *const labels[2][FB_STEPS]={
         {"3D acceleration","Sound","Network","Bundled games","Secure random numbers","Clock","Installation summary"},
-        {"Accelerazione 3D","Suono","Rete","Giochi inclusi","Numeri casuali sicuri","Orologio","Riepilogo dell'installazione"}
+        {"Accelerazione 3D","Audio","Rete","Giochi inclusi","Numeri casuali sicuri","Orologio","Riepilogo dell'installazione"}
     };
     for(unsigned it=0;it<2;it++)for(unsigned mode=0;mode<3;mode++){
         assert(ciuki_intl_set_language(it?"it":"en")>=0);
@@ -205,8 +205,9 @@ static void setupui_frames(const char *directory,const uint32_t *portrait)
                 char text[192];fb_row_text(&f,s,text,sizeof(text));
                 assert(strstr(text,labels[it][s])&&!strstr(text,"skipped")&&!strstr(text,"checking..."));
                 assert(du_text_width(text)<=432);
+                assert(!strstr(text,"Pronto")&&!strstr(text,"Ready"));
                 if(s==FB_ACCEL && active)assert(strstr(text,it?"Rendering software in uso":"Software rendering in use"));
-                if(s==FB_SUMMARY && active==FB_SUMMARY)assert(strstr(text,it?"Pronto":"Ready"));
+                if(s==FB_SUMMARY && active==FB_SUMMARY)assert(strstr(text,it?"Installazione completata":"Installation complete"));
             }
             char path[1024];snprintf(path,sizeof(path),"%s/setupui-%s-%s-%ux%u.xrgb",directory,it?"it":"en",fb_names[active],w,h);
             FILE *out=fopen(path,"wb");assert(out);assert(fwrite(pixels,4,(size_t)w*h,out)==(size_t)w*h);assert(!fclose(out));

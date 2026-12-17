@@ -7,6 +7,7 @@
  * unsupported disk. CPU (CMOV) and memory refusals happen before Setup
  * starts, in the loader and the kernel console. The report text is what
  * libsetup writes to \SYSTEM\HARDWARE.TXT. */
+#include "../../src/shared/device_text.h"
 #include "setup.h"
 #include "l10n.h"
 #include <inttypes.h>
@@ -172,7 +173,7 @@ static const char *state_name(unsigned s)
 
 void st_hw_evaluate(struct st_app *a)
 {
-    char text[200], size[24], model[48];
+    char text[200], size[24], model[48], serial[21];
     a->row_count = 0; a->stop = ST_STOP_NONE; a->report_length = 0;
     /* Processor: the loader refuses CPUs without CMOV, so Setup runs on one that has it. */
     if (a->devices_ok && a->devices.cpu_brand[0]) trimmed(text, sizeof(text), a->devices.cpu_brand);
@@ -189,7 +190,7 @@ void st_hw_evaluate(struct st_app *a)
         row(a, ST_MARK_STOP, N_("Hard disk"), N_("No supported installation hard disk was found."));
         if (!a->stop) a->stop = ST_STOP_NO_DISK;
     } else {
-        trimmed(model, sizeof(model), d->model);
+        device_text_display(model,sizeof(model),d->model,40);
         st_disk_size(size, sizeof(size), d->sectors * (d->sector_size ? d->sector_size : 512));
         if (!d->installable) {
             row(a, ST_MARK_STOP, N_("Hard disk"), N_("Selected disk %s, %s: %s"), model, size, d->refusal[0] ? d->refusal : "not supported"); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
@@ -198,7 +199,7 @@ void st_hw_evaluate(struct st_app *a)
         } else row(a, ST_MARK_OK, N_("Hard disk"), N_("Selected disk %s, %s%s%s"), model, size, d->mode[0] ? ", " : "", d->mode);
     }
     if (a->cd_ok && a->cd.present && a->cd.ready) {
-        trimmed(model, sizeof(model), a->cd.model);
+        device_text_display(model,sizeof(model),a->cd.model,40);
         row(a, ST_MARK_OK, N_("CD-ROM"), N_("ATAPI %u:%u %s, Setup CD in the drive"), a->cd.slot, a->cd.unit, model);
     } else row(a, ST_MARK_STOP, N_("CD-ROM"), N_("No ATAPI drive with the CiukiOS Setup CD was found."));
     const char *name = !a->display_ok ? "VBE framebuffer" : a->display.product[0] ? a->display.product : /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
@@ -264,8 +265,9 @@ void st_hw_evaluate(struct st_app *a)
     report(a, "\r\nDisks:\r\n");
     for (int i = 0; i < a->disk_count; i++) {
         const struct st_disk *k = &a->disks[i];
-        trimmed(model, sizeof(model), k->model);
-        report(a, "  ATA %u:%u \"%s\" serial \"%.20s\" %" PRIu64 " sectors of %u bytes, %s%s%s\r\n", k->slot, k->unit, model, k->serial, /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
+        device_text_report(model,sizeof(model),k->model,40);
+        device_text_report(serial,sizeof(serial),k->serial,20);
+        report(a, "  ATA %u:%u \"%s\" serial \"%.20s\" %" PRIu64 " sectors of %u bytes, %s%s%s\r\n", k->slot, k->unit, model, serial, /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
                k->sectors, k->sector_size, k->installable ? "installable" : "not installable: ", k->installable ? "" : k->refusal, /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
                k->install == ST_INSTALL_DONE ? ", CiukiOS installed" : k->install == ST_INSTALL_INCOMPLETE ? ", incomplete installation" : ""); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
         for (unsigned p = 0; p < k->part_count && p < ST_PARTS; p++) {
@@ -275,7 +277,8 @@ void st_hw_evaluate(struct st_app *a)
                    q->start, q->count, size, q->letter ? " " : "", q->letter ? q->letter : ' ', q->letter ? ":" : "", q->label);
         }
     }
-    if (a->cd_ok) report(a, "  ATAPI %u:%u \"%.40s\" %s\r\n", a->cd.slot, a->cd.unit, a->cd.model, a->cd.ready ? "media ready" : "no medium"); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
+    device_text_report(model,sizeof(model),a->cd.model,40);
+    if (a->cd_ok) report(a, "  ATAPI %u:%u \"%.40s\" %s\r\n", a->cd.slot, a->cd.unit, model, a->cd.ready ? "media ready" : "no medium"); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
     if (a->devices_ok) {
         report(a, "\r\nDevices (kernel inventory, generation %u%s):\r\n", a->devices.generation, /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
                a->devices.flags & CIUKI_DEVICES_TRUNCATED ? ", truncated" : ""); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */

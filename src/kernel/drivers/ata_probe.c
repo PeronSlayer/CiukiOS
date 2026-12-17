@@ -1,6 +1,7 @@
 /* F1 disk evidence. Synthetic fault channels never replace a real channel
  * or acquire real ports/IRQs; rearming models separate fake-device boots.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include "../../shared/device_text.h"
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
@@ -103,15 +104,7 @@ static bool read_fault(struct ata_device *d, uint8_t data[512])
  * Keep the published IDENTIFY model intact; sanitize this record only. */
 static void ata_probe_model_token(char out[41], const char *model)
 {
-    unsigned n=0;
-    for(;n<40 && model[n];n++){
-        unsigned char c=(unsigned char)model[n];
-        bool allowed=(c>='a'&&c<='z') || (c>='A'&&c<='Z') || (c>='0'&&c<='9') ||
-                     c=='_' || c==':' || c=='.' || c==',' || c=='/' || c=='+' || c=='\\' || c=='-';
-        out[n]=allowed?(char)c:'_';
-    }
-    if(!n)out[n++]='-';
-    out[n]=0;
+    device_text_token(out, 41, model, 40);
 }
 int probe_ata(void)
 {

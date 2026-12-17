@@ -126,11 +126,16 @@ void fb_row_text(const struct firstboot *f,unsigned s,char *out,size_t cap)
         N_("Secure random numbers"), N_("Clock"), N_("Installation summary")
     };
     static const char *const results[5]={
-        N_("Waiting"), N_("Ready"), N_("Not available"), N_("Needs attention"), N_("Deferred")
+        N_("Waiting"), N_("Check complete"), N_("Not available"), N_("Needs attention"), N_("Deferred")
     };
     if(s>=FB_STEPS){if(cap)out[0]=0;return;}
     const char *result=(unsigned)f->result[s]<=FB_DEFERRED?_(results[f->result[s]]):_("Needs attention");
     if(!f->result[s] && s==f->step)result=_("Checking...");
+    static const char *const success[FB_STEPS]={
+        N_("Hardware acceleration enabled"), N_("Sound check complete"), N_("Connected"),
+        N_("Registration complete"), N_("Available"), N_("Clock check complete"), N_("Installation complete")
+    };
+    if(f->result[s]==FB_OK)result=_(success[s]);
     if(s==FB_ACCEL && f->result[s]==FB_SKIPPED)result=_("Software rendering in use");
     snprintf(out,cap,_("%s: %s"),_(labels[s]),result);
 }

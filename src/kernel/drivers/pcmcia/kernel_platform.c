@@ -20,6 +20,7 @@
  *                  inventoried function's BARs and ROM except those the port
  *                  owns, and the registry's claims; the port's own ranges
  *                  become registry claims. */
+#include "../../../shared/device_text.h"
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/arch.h>
@@ -591,7 +592,8 @@ int pcp_ata_start(void *channel, const bool keep[2])
         if (d->atapi) { klog("[pccard] ata%u unit=%u packet device not published", a->c->index, u); continue; }
         int r = s ? storage_add_removable(s, &d->block) : -ENODEV;
         if (!r) { (void)storage_activate_removable(s, &d->block); a->published[u] = true; }
-        klog("[pccard] ata%u unit=%u model=%s removable drive=%d", a->c->index, u, d->model, r);
+        char model[41]; device_text_token(model, sizeof(model), d->model, 40);
+        klog("[pccard] ata%u unit=%u model=%s removable drive=%d", a->c->index, u, model, r);
     }
     return 0;
 }

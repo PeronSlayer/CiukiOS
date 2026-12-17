@@ -10,6 +10,7 @@
  * the Install action of the "Ready to install" page (st_install). */
 #ifndef CIUKI_SETUP_APP_H
 #define CIUKI_SETUP_APP_H
+#include "../../sdk/private/setup_copy.h"
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/textarea.h"
 #include "setup_txn.h"
@@ -236,7 +237,8 @@ struct st_app {
     /* copy */
     struct setup_progress progress; char step[260];
     uint32_t verified_files;
-    unsigned execute_calls; int executing, cancel, cancel_asked, copy_row_system, copy_row_programs;
+    struct st_copy_status copy;
+    unsigned execute_calls; int executing, cancel, cancel_asked;
     struct setup_error error; int error_valid; int failed_class;
     unsigned tip; uint64_t tip_deadline, last_frame;
     /* modal callbacks during execute */

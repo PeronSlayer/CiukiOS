@@ -18,3 +18,15 @@ The audit also checked error-handler revalidation, SATA's model decoding and the
 The host ATA/ATAPI defaults now supply printable, space-padded model words. Previously the disk default included control bytes and the packet default supplied no model at all, relying on the old underscore substitution. Explicit decoder tests retain the control-byte, embedded-NUL, empty, full-width and literal-underscore cases; the media-info test still requires a genuine nonempty model to propagate.
 
 Host evidence, exact commands, sandbox exclusions and lead reruns are recorded in `build/codex/setupui-report.md`. Guest installation validation belongs to the lead.
+
+## Round 2 boundary and progress decisions
+
+Rechecked the Linux and Microsoft sources above before implementation. Linux preserves leading spaces and literal underscores in IDENTIFY identity; therefore quoted unattended selectors preserve leading spaces too, trim only ATA padding at the right, and use the same bounded identity comparison in validation and preparation. Display conversion never feeds identity matching.
+
+Use shared private output helpers: printable ASCII for rich/plain display (controls and non-ASCII become `?`), quoted report fields additionally neutralize quotes and backslashes, and log tokens use the existing evidence grammar. Device inventory names are a display boundary; raw disk/media identity records remain untouched. The Win32 fallback uses the same blank-padded printable format as INQUIRY fields, stops at the model terminator and preserves underscores.
+
+NDIS media indication/query documents describe changing link state; the local Windows 98 Resource Kit `wrkc14_3.htm` network-adapter table also distinguishes detected hardware and its installed driver. Refresh both the device snapshot and media snapshot on the existing page timer; update controls in place so pending IP edits and keyboard focus survive adapter arrival, removal and binding changes.
+
+Each manifest record's component and installed placement identify system versus programs/games: optional components, bundled Applications and Shared assets belong to programs/games even when mandatory. Manifest order never establishes completion. Keep planned/completed counts and current file class behind a private libsetup snapshot, leaving the frozen public transaction ABI unchanged. Completion increments only after file sync/metadata success; verification is still completed before CONFIGURE. Fixtures must cover shared pictures preceding system files and native applications inside the System tree.
+
+The native SATA publisher still used the older underscore substitution for its model despite the legacy ATA correction. Both now share a private IDENTIFY decoder; SATA serial/firmware handling is unchanged. This keeps leading spaces, underscores and equality bytes in the model identity across both transports.

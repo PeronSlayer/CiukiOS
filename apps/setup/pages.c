@@ -5,6 +5,7 @@
  * copy is listed in build/codex/f9-03-report.md for the lead. Layout follows
  * the artboards: 28 px wallpaper margin, the wizard frame with its title
  * bar, the 164 px Ciuki sidebar and a 376 px content column. */
+#include "../../src/shared/device_text.h"
 #include "setup.h"
 #include "../accounts/account_rules.h"
 #include "../libdeskui/internal.h"
@@ -327,7 +328,10 @@ static void build_disk(struct st_app *a)
     st_view_reset(&a->view,ST_ID_VIEW,a->r[1]);
     if(d){
         char size[24];st_disk_size(size,sizeof(size),d->sectors*512);
-        st_view_add(&a->view,st_pool(a,_("\001ATA %u:%u %s\001, serial %s, %s"),d->slot,d->unit,d->model,d->serial,size),0,F_UI,DU_INK,0);
+        char model[41], serial[21];
+        device_text_display(model,sizeof(model),d->model,40);
+        device_text_display(serial,sizeof(serial),d->serial,20);
+        st_view_add(&a->view,st_pool(a,_("\001ATA %u:%u %s\001, serial %s, %s"),d->slot,d->unit,model,serial,size),0,F_UI,DU_INK,0);
         if(d->controller) {
             uint32_t bdf=d->controller-1;
             st_view_add(&a->view,st_pool(a,_("PCI %02X:%02X.%u (%04X:%04X), port %u, device %u"),
@@ -348,7 +352,8 @@ static void build_disk(struct st_app *a)
     }
     for(int i=0;i<a->disk_count;i++)if(&a->disks[i]!=d){
         char size[24];st_disk_size(size,sizeof(size),a->disks[i].sectors*512);
-        st_view_add(&a->view,st_pool(a,_("ATA %u:%u %s, %s (not selected)"),a->disks[i].slot,a->disks[i].unit,a->disks[i].model,size),0,F_UI,GREY,0);
+        char model[41]; device_text_display(model,sizeof(model),a->disks[i].model,40);
+        st_view_add(&a->view,st_pool(a,_("ATA %u:%u %s, %s (not selected)"),a->disks[i].slot,a->disks[i].unit,model,size),0,F_UI,GREY,0);
     }
     for(int i=0;i<a->volume_count;i++)if(a->volumes[i].usb)
         st_view_add(&a->view,st_pool(a,_("USB %c: %s, %s (not selected)"),a->volumes[i].letter,a->volumes[i].label,a->volumes[i].fs),0,F_UI,GREY,0);
@@ -456,12 +461,22 @@ static const char *adapter_sentence(struct st_app *a)
 
 void st_network_refresh(struct st_app *a)
 {
-    struct ciuki_net_state state = {0};
-    int ok = a->h.network && !a->h.network(a->h.ctx, &state);
-    if (ok == a->net_ok && (!ok || state.link == a->net.link)) return;
-    a->net = state; a->net_ok = ok;
+    memset(&a->net, 0, sizeof(a->net));
+    a->net_ok = a->h.network && !a->h.network(a->h.ctx, &a->net);
+    memset(&a->devices, 0, sizeof(a->devices));
+    a->devices_ok = a->h.devices && !a->h.devices(a->h.ctx, &a->devices);
     a->adapter = adapter_sentence(a);
+    a->adapter_none = !a->adapter;
     if (!a->adapter) a->adapter = _(N_NONE);
+    /* Keep widgets, edits and focus; only their availability changes. */
+    for (int id = ST_ID_DHCP; id <= ST_ID_MANUAL; id++) {
+        struct du_widget *w = du_get(a->ui, id);
+        if (w) w->disabled = (uint8_t)a->adapter_none;
+    }
+    for (int i = 0; i < 4; i++) {
+        struct du_widget *w = du_get(a->ui, ST_ID_IP + i);
+        if (w) w->disabled = (uint8_t)(a->adapter_none || !a->net_manual);
+    }
     a->ui->dirty = 1;
 }
 
@@ -531,12 +546,12 @@ static void build_summary(struct st_app *a)
     a->r[2] = (struct du_rect){CX, y, CW, BTN_Y - 10 - y};
     st_view_reset(&a->view, ST_ID_VIEW, a->r[2]);
     const struct setup_plan *p = &a->plan;
-    char size[24], size2[24], size3[24], size4[24], size5[24], fp[65], model[48];
-    snprintf(model, sizeof(model), "%s", p->disk.model);
-    for (size_t n = strlen(model); n && model[n - 1] == ' '; n--) model[n - 1] = 0;
+    char size[24], size2[24], size3[24], size4[24], size5[24], fp[65], model[48], serial[21];
+    device_text_display(model,sizeof(model),p->disk.model,40);
+    device_text_display(serial,sizeof(serial),p->disk.serial,20);
     st_disk_size(size, sizeof(size), p->disk.sectors * 512);
     st_view_add(&a->view, st_pool(a, _("\001Disk:\001 ATA %u %s, serial %.20s, %s (%llu sectors)"), p->destination_disk, model,
-                p->disk.serial[0] ? p->disk.serial : _("none"), size, (unsigned long long)p->disk.sectors), 0, F_UI, DU_INK, 0);
+                serial[0] ? serial : _("none"), size, (unsigned long long)p->disk.sectors), 0, F_UI, DU_INK, 0);
     hex16(fp, p->disk.table_fingerprint);
     st_view_add(&a->view, st_pool(a, _("\001Partition table fingerprint:\001 %s (SHA-256)"), fp), 0, F_UI, DU_INK, 0);
     if (!p->erased_partitions) st_view_add(&a->view, st_pool(a, "%s", _("\001Erased:\001 nothing; the disk holds no partition")), 0, F_UI, DU_INK, 0);
@@ -714,8 +729,7 @@ static void build_rescue(struct st_app *a)
     char size[24], model[48];
     for (int i = 0; i < a->disk_count; i++) {
         const struct st_disk *d = &a->disks[i];
-        snprintf(model, sizeof(model), "%s", d->model);
-        for (size_t n = strlen(model); n && model[n - 1] == ' '; n--) model[n - 1] = 0;
+        device_text_display(model,sizeof(model),d->model,40);
         st_disk_size(size, sizeof(size), d->sectors * (d->sector_size ? d->sector_size : 512));
         st_view_add(&a->view, st_pool(a, ST_B "ATA %u:%u" ST_B " %s, %s%s", d->slot, d->unit, model, size, /* l10n-ignore */
                     d->install == ST_INSTALL_DONE ? _(", CiukiOS installed") : d->install == ST_INSTALL_INCOMPLETE ? _(", installation incomplete") : ""), 0, F_UI, DU_INK, 0);
@@ -891,7 +905,7 @@ static void frame(struct st_app *a, struct du_canvas *c)
     const char *right = NULL; char step[24];
     int s = step_of(a);
     if (s >= 0) { snprintf(step, sizeof(step), _("Step %d of 8"), s + 1); right = step; }
-    else if (a->page == ST_PAGE_RESTART) right = "Finished";
+    else if (a->page == ST_PAGE_RESTART) right = _("Finished");
     else if (a->page == ST_PAGE_STOP) right = _("Setup cannot continue");
     else if (a->page == ST_PAGE_FAILED) right = _("Setup did not complete");
     else if (a->page == ST_PAGE_STATUS) right = _("Setup stopped");
@@ -932,11 +946,11 @@ static void frame(struct st_app *a, struct du_canvas *c)
     /* Footer on the wallpaper. */
     const char *left = _(F_KEYS), *log = _(F_LOG);
     if (a->page == ST_PAGE_COPY) left = _(F_COPY);
-    else if (a->page == ST_PAGE_RESTART) left = _(F_DONE);
+    else if (a->page == ST_PAGE_RESTART) { left = _(F_DONE); log = NULL; }
     else if (a->page == ST_PAGE_STOP || a->page == ST_PAGE_FAILED || a->page == ST_PAGE_STATUS) { left = _(F_STOP); log = _(F_MEMORY); }
     else if (a->page == ST_PAGE_RESCUE || a->page == ST_PAGE_REPAIR || a->page == ST_PAGE_RECOVERY || (a->page == ST_PAGE_TEXT && s < 0)) { left = _(F_RESCUE); log = _(F_MEMORY); }
     text_at(c, F_UI, FX, FOOT_Y, LS, left, SILVER);
-    right_text(c, F_UI, FX + FW, FOOT_Y + LS, LS, log, SILVER);
+    if (log) right_text(c, F_UI, FX + FW, FOOT_Y + LS, LS, log, SILVER);
 }
 
 static void heading(struct du_canvas *c, struct du_rect r, const char *s) { text_at(c, F_H1, r.x, r.y, r.h, s, DU_INK); }
@@ -1182,8 +1196,11 @@ static enum st_mark copy_mark(const struct st_app *a, int row)
     enum setup_phase p = a->progress.phase;
     switch (row) {
     case 0: return p > SETUP_PHASE_FORMAT ? ST_MARK_OK : p >= SETUP_PHASE_PARTITION ? ST_MARK_ACTIVE : ST_MARK_PENDING;
-    case 1: return p > SETUP_PHASE_COPY || (p == SETUP_PHASE_COPY && a->copy_row_programs) ? ST_MARK_OK : p == SETUP_PHASE_COPY && a->copy_row_system ? ST_MARK_ACTIVE : ST_MARK_PENDING;
-    case 2: return p > SETUP_PHASE_COPY ? ST_MARK_OK : p == SETUP_PHASE_COPY && a->copy_row_programs ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+    case 1: case 2: {
+        unsigned group = (unsigned)row - 1;
+        if (p > SETUP_PHASE_COPY || (p == SETUP_PHASE_COPY && a->copy.done[group] == a->copy.total[group])) return ST_MARK_OK;
+        return p == SETUP_PHASE_COPY && (a->copy.active == group + 1 || a->copy.done[group]) ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+    }
     case 3: return p > SETUP_PHASE_CONFIGURE ? ST_MARK_OK : p == SETUP_PHASE_CONFIGURE ? ST_MARK_ACTIVE : ST_MARK_PENDING;
     case 4: return p > SETUP_PHASE_PUBLISH ? ST_MARK_OK : p == SETUP_PHASE_PUBLISH ? ST_MARK_ACTIVE : ST_MARK_PENDING;
     default: return p == SETUP_PHASE_COMPLETE ? ST_MARK_OK : ST_MARK_PENDING;
@@ -1199,7 +1216,7 @@ static void paint_copy(struct st_app *a, struct du_canvas *c)
         enum st_mark m = copy_mark(a, i);
         const char *text = _(copy_rows[i]);
         char line[400];
-        if (m == ST_MARK_ACTIVE && (i == 1 || i == 2) && a->step[0]) {
+        if (m == ST_MARK_ACTIVE && (i == 1 || i == 2) && a->copy.active == (unsigned)i && a->step[0]) {
             snprintf(line, sizeof(line), ST_B "%s" ST_B " " EM " %s", _(copy_rows[i]), a->step);
             text = line;
         } else if (m == ST_MARK_ACTIVE) { snprintf(line, sizeof(line), ST_B "%s" ST_B, _(copy_rows[i])); text = line; }
@@ -1266,7 +1283,7 @@ static void paint_restart(struct st_app *a, struct du_canvas *c)
     wrap(c, F_UI, (struct du_rect){CX, y, CW, 0x7fff}, LS, logs, SECONDARY);
     char left[96];
     uint64_t now = a->now, left_s = a->countdown_deadline > now ? (a->countdown_deadline - now + 999999999ull) / 1000000000ull : 0;
-    if (a->restart_state == 0) snprintf(left, sizeof(left), _("Restarting automatically in \001%llu\001 seconds"), (unsigned long long)left_s);
+    if (a->restart_state == 0) snprintf(left, sizeof(left), P_("Restarting automatically in \001%llu\001 second", "Restarting automatically in \001%llu\001 seconds", left_s), (unsigned long long)left_s);
     else if (a->restart_state == 1) snprintf(left, sizeof(left), "%s", _("Remove the Setup CD from the drive."));
     else snprintf(left, sizeof(left), "%s", _("Restarting\xe2\x80\xa6"));
     text_at(c, F_UI, CX, BTN_Y, BTN_H, left, DU_INK);
