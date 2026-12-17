@@ -2,10 +2,12 @@
 #ifndef SETUP_FAKE_H
 #define SETUP_FAKE_H
 #include "setup_txn.h"
+#include "../../private/setup_copy.h"
 #define SETUP_FAKE_EVENTS 32
-struct setup_fake_event { struct setup_progress progress; struct setup_error error; };
+struct setup_fake_event { struct setup_progress progress; struct setup_error error; struct st_copy_status copy; };
 struct setup_fake {
     struct setup_plan plan;
+    struct st_copy_status copy;
     struct setup_fake_event events[SETUP_FAKE_EVENTS];
     unsigned count, prepare_calls, execute_calls, errors, retries, cancels, mutations;
     int prepare_result;

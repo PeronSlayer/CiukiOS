@@ -22,6 +22,7 @@ FIXTURE = r'''
 #include <ciuki/ata.h>
 #include <ciuki/storage.h>
 #include "src/kernel/drivers/pcmcia/platform.h"
+#include "src/shared/device_text.h"
 
 static struct ata_channel channel;
 static unsigned allocated, freed, reserved, detached, removed;
@@ -33,7 +34,20 @@ static void *test_alloc(size_t bytes)
 static void test_free(void *p, size_t bytes) { assert(p && bytes); freed++; free(p); }
 #define kpages_alloc test_alloc
 #define kpages_free test_free
-void klog(const char *fmt, ...) { assert(fmt); }
+static const char model_raw[40]="  A_B=C\001\n  \0HIDDEN_\002       ";
+static void observe_token(char *out,size_t cap,const char *in,size_t bound)
+{ assert(bound==40 && !memcmp(in,model_raw,40));device_text_token(out,cap,in,bound); }
+#define device_text_token observe_token
+static char log_line[256];
+void klog(const char *fmt, ...)
+{ va_list ap;va_start(ap,fmt);vsnprintf(log_line,sizeof(log_line),fmt,ap);va_end(ap); }
+int ata_hotplug_start(struct ata_channel *c,const bool keep[2])
+{ assert(c==&channel && keep[0] && !keep[1]);return 0; }
+int storage_add_removable(struct storage *s,struct blkdev *b)
+{ (void)s;(void)b;abort(); }
+int storage_activate_removable(struct storage *s,struct blkdev *b)
+{ (void)s;(void)b;abort(); }
+
 int ksnprintf(char *p, size_t n, const char *fmt, ...)
 { va_list ap; va_start(ap, fmt); int r = vsnprintf(p, n, fmt, ap); va_end(ap); return r; }
 int ata_hotplug_slot(void) { reserved++; return no_slot ? -FS_EBUSY : 2; }
@@ -72,6 +86,10 @@ int main(void)
     no_slot = false;
     void *ctx = pcp_ata_add(0x300, 0x30e, 5, true, units, &error);
     assert(ctx && !error && allocated == 2 && channel.port_ctx == ctx && units[0].present);
+    memcpy(channel.devices[0].model,model_raw,40);
+    const bool keep[2]={true,false};assert(!pcp_ata_start(ctx,keep));
+    char expected[256];snprintf(expected,sizeof(expected),"[pccard] ata2 unit=0 model=__A_B_C____ removable drive=%d",-ENODEV);
+    assert(!strcmp(log_line,expected)&&!memcmp(channel.devices[0].model,model_raw,40));
     busy = true;
     pcp_ata_remove(ctx, true);
     assert(removed == 1 && detached == 1 && freed == 1 && !channel.hotplug_free);
@@ -154,7 +172,7 @@ class KernelAtaTests(unittest.TestCase):
             return source[at:source.index('\n', end) + 1]
         record = next(line for line in source.splitlines() if line.startswith('struct pck_ata {'))
         (OUT / 'kernel_ata.inc').write_text(record + '\n' + '\n'.join(definition(s) for s in (
-            'static void ata_string(', 'void *pcp_ata_add(', 'void pcp_ata_remove(')))
+            'static void ata_string(', 'void *pcp_ata_add(', 'int pcp_ata_start(', 'void pcp_ata_remove(')))
         fixture = OUT / 'kernel_ata_test.c'
         fixture.write_text(FIXTURE)
         binary = OUT / 'kernel_ata_test'

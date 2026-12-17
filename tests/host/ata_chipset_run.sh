@@ -23,3 +23,6 @@ for family in piix vmata vmdma via sis ali nv amd amd-timing amd-power resources
 done
 nice -n 19 python3 scripts/test/iso_fixtures.py --out build/host/optical --joliet > build/host/optical-manifest.json
 nice -n 19 build/host/ata_test
+# fx-setupui Round 3: execute output callers, including the native Win32 fallback.
+nice -n 19 python3 -B tests/host/test_setupui_boundaries.py
+nice -n 19 python3 -B tests/host/pcmcia/test_kernel_ata.py KernelAtaTests.test_platform_lifetime

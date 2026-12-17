@@ -880,7 +880,7 @@ static void fresh(struct fake *f, bool ext)
         id[101] = 0x5678;
         id[102] = 0x123;
         for (unsigned i = 27; i < 47; i++) id[i] = 0x2020;
-        id[27] = 0x4369; id[28] = 0x756b; id[29] = 0x6920; id[30] = 0x010a;
+        id[27] = 0x4369; id[28] = 0x756b; id[29] = 0x6920;
     }
     CHECK(ata_channel_setup(&f->channel, 0, &fake_ops, f) == 0);
     running = f;
@@ -1788,6 +1788,45 @@ static void test_setup_identity_guard(void)
 
 int main(int argc, char **argv)
 {
+    /* Production ATA and ATAPI decoder: byte order, only trailing spaces,
+     * embedded NUL, full-width and literal underscores/equals preserved. */
+    const char *models[]={"VMware Virtual IDE CDROM Drive", "VBOX CD-ROM", "  A_B=C  D", "MODEL_", "Ciuki \001\n", ""};
+    for(unsigned m=0;m<sizeof(models)/sizeof(models[0]);m++) {
+        uint8_t id[512]={0};char decoded[41];
+        for(unsigned i=0;i<40;i++)id[54+(i^1u)]=i<strlen(models[m])?(uint8_t)models[m][i]:' ';
+        model_text(decoded,id,false);CHECK(!strcmp(decoded,models[m]));
+        model_text(decoded,id,true);CHECK(!strcmp(decoded,models[m][0]?models[m]:"unknown"));
+    }
+    {
+        uint8_t id[512]={0};char decoded[41];
+        for(unsigned i=0;i<40;i++)id[54+(i^1u)]='A';
+        model_text(decoded,id,false);CHECK(strlen(decoded)==40);
+        id[54+(5^1u)]=0;model_text(decoded,id,false);CHECK(!strcmp(decoded,"AAAAA"));
+    }
+    {
+        char token[41];const char *display="VMware Virtual IDE CDROM Drive";
+        ata_probe_model_token(token,display);CHECK(!strcmp(token,"VMware_Virtual_IDE_CDROM_Drive"));
+        CHECK(!strcmp(display,"VMware Virtual IDE CDROM Drive"));
+        ata_probe_model_token(token,"A=B C(1)");CHECK(!strcmp(token,"A_B_C_1_"));
+        ata_probe_model_token(token,"Ciuki \001\n");CHECK(!strcmp(token,"Ciuki___"));
+        ata_probe_model_token(token,"");CHECK(!strcmp(token,"-"));
+    }
+    {
+        char display[41], report[41], token[41];
+        const char raw[]="  A_B=C\001\n\"\\  ";
+        device_text_display(display,sizeof(display),raw,40);
+        device_text_report(report,sizeof(report),raw,40);
+        device_text_token(token,sizeof(token),raw,40);
+        CHECK(!strcmp(display,"  A_B=C??\"\\"));
+        CHECK(!strcmp(report,"  A_B=C????"));
+        CHECK(!strcmp(token,"__A_B_C___\\__"));
+        char field[17];device_text_field(field,16,"A_B=C\001\n\0ignored",15);
+        CHECK(!strcmp(field,"A_B=C           "));
+        char full[40];memset(full,'Z',sizeof(full));
+        device_text_display(display,sizeof(display),full,sizeof(full));CHECK(strlen(display)==40);
+        char tiny[1]={'X'};device_text_token(tiny,sizeof(tiny),raw,40);CHECK(!tiny[0]);
+    }
+    if(argc==2&&!strcmp(argv[1],"setupui")){puts("PASS fx-setupui ATA/ATAPI model conversion");return failures?1:0;}
     struct ata_buffers *bootmap_backing=ata_storage;
     ata_storage=NULL;
     CHECK(ata_init()==-ENOMEM && !ata_device_get(0,0) && !ata_command_count());

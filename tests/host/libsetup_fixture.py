@@ -20,7 +20,7 @@ if '--native' in sys.argv:
     root = Path(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location('setup_image', root/'scripts/native_layout_image.py')
     image = importlib.util.module_from_spec(spec); spec.loader.exec_module(image)
-    paths = ['/Documents/Developer/API/ciuki-abi.h.txt',
+    paths = ['/Documents/Pictures/Wallpapers/ciuki.bmp', '/Documents/Developer/API/ciuki-abi.h.txt',
              '/system/VMM.ELF', '/System/HWPROF.CFG', '/System/DOSBOOT.CFG', '/System/DOS/KERNEL.SYS',
              '/System/DOS/COMMAND.COM', '/system/SFC.LST', '/system/SETUP.LST', '/System/BUILD.TXT',
              '/System/Win32/kernel32.dll', '/System/Win16/KRNL386.EXE', '/System/Services/accounts',
@@ -53,6 +53,7 @@ if '--native' in sys.argv:
         target=out/'C'/host; target.parent.mkdir(parents=True,exist_ok=True); target.write_bytes(source.read_bytes())
         records.append(dict(path=logical,physical_path=physical,size=source.stat().st_size,
                             sha256=hashlib.sha256(source.read_bytes()).hexdigest(),component=required_paths.get(logical,'system'),attributes=32))
+    records.sort(key=lambda f:f["physical_path"])
     annotate(records)
     for directory in dirs:
         host='system'+directory[7:] if directory.startswith('/System/') else 'system' if directory=='/System' else directory[1:]

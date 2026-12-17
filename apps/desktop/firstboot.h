@@ -53,6 +53,7 @@ void fb_tick(struct firstboot *, uint64_t ms);
 void fb_finish(struct firstboot *);
 void fb_action(struct firstboot *, unsigned);
 void fb_draw(const struct firstboot *, struct du_canvas *, const uint32_t *portrait);
+void fb_row_text(const struct firstboot *, unsigned, char *, size_t);
 struct desktop;
 int desk_firstboot(struct desktop *); /* normal boot only; returns deferred page bits */
 #endif

@@ -81,6 +81,7 @@ void fb_tick(struct firstboot *f,uint64_t ms)
     if(!f->active || f->done || f->error)return;
     while(f->step<FB_STEPS && f->result[f->step])f->step++;
     if(f->step==FB_STEPS){
+        if(!f->finish)return;
         const char line[]="\nfirstboot=done\n";
         int r=f->host.append(f->host.ctx,line,sizeof(line)-1);
         if(r)f->error=r;else {f->done=1;f->active=0;}
@@ -89,9 +90,8 @@ void fb_tick(struct firstboot *f,uint64_t ms)
     unsigned s=f->step;
     int start=!f->started;
     if(start){f->began=ms;f->polls=0;f->started=1;}
-    if(s==FB_SUMMARY && !f->finish){
+    if(s==FB_SUMMARY){
         snprintf(f->detail[s],sizeof(f->detail[s]),_("Installation complete. Records: SETUP.LOG and HARDWARE.TXT in the system folder. Choose Finish to start the desktop."));
-        return;
     }
     uint64_t elapsed=ms>=f->began?ms-f->began:0;
     unsigned bound=fb_step_limit_ms(s);
@@ -111,13 +111,33 @@ void fb_tick(struct firstboot *f,uint64_t ms)
     enum fb_result result=s==FB_GAMES && expired?FB_DEFERRED:r==0?FB_OK:r==1 || (s==FB_NETWORK && expired)?FB_SKIPPED:FB_FAILED;
     if(!commit(f,s,result,elapsed)){f->step++;f->started=0;}
 }
-void fb_finish(struct firstboot *f){if(f->step==FB_SUMMARY)f->finish=1;}
+void fb_finish(struct firstboot *f){if(f->step>=FB_SUMMARY)f->finish=1;}
 void fb_action(struct firstboot *f,unsigned action)
 {if(f->active && action<=FB_CHANGE_CLOCK && f->host.action)f->host.action(f->host.ctx,action);}
 static void button(struct du_canvas *c,int x,int y,int w,const char *label,int focus)
 {
     struct du_rect b={x,y,w,30};du_raised(c,b,0,0);du_text(c,x+8,y+7,label,0x182638);
     if(focus)du_focus_ring(c,(struct du_rect){x+3,y+3,w-6,24});
+}
+void fb_row_text(const struct firstboot *f,unsigned s,char *out,size_t cap)
+{
+    static const char *const labels[FB_STEPS]={
+        N_("3D acceleration"), N_("Sound"), N_("Network"), N_("Bundled games"),
+        N_("Secure random numbers"), N_("Clock"), N_("Installation summary")
+    };
+    static const char *const results[5]={
+        N_("Waiting"), N_("Check complete"), N_("Not available"), N_("Needs attention"), N_("Deferred")
+    };
+    if(s>=FB_STEPS){if(cap)out[0]=0;return;}
+    const char *result=(unsigned)f->result[s]<=FB_DEFERRED?_(results[f->result[s]]):_("Needs attention");
+    if(!f->result[s] && s==f->step)result=_("Checking...");
+    static const char *const success[FB_STEPS]={
+        N_("Hardware acceleration enabled"), N_("Sound check complete"), N_("Connected"),
+        N_("Registration complete"), N_("Available"), N_("Clock check complete"), N_("Installation complete")
+    };
+    if(f->result[s]==FB_OK)result=_(success[s]);
+    if(s==FB_ACCEL && f->result[s]==FB_SKIPPED)result=_("Software rendering in use");
+    snprintf(out,cap,_("%s: %s"),_(labels[s]),result);
 }
 void fb_draw(const struct firstboot *f,struct du_canvas *c,const uint32_t *portrait)
 {
@@ -133,7 +153,7 @@ void fb_draw(const struct firstboot *f,struct du_canvas *c,const uint32_t *portr
     du_text_wrap(c,(struct du_rect){ox+16,oy+216,132,90},"Classic computing, one woof at a time.",0xffffff); /* l10n-ignore */
     du_text_font(c,DESK_FONT_BOLD,ox+184,oy+26,_("Finishing your installation"),0x182638);
     for(unsigned s=0;s<FB_STEPS;s++){
-        char line[96];snprintf(line,sizeof(line),"%s   %s",fb_names[s],f->result[s]?fb_results[f->result[s]]:s==f->step?"checking...":"waiting");
+        char line[192];fb_row_text(f,s,line,sizeof(line));
         du_text(c,ox+188,oy+68+(int)s*28,line,f->result[s]==FB_FAILED?0x9c271d:0x182638);
     }
     unsigned show=f->step<FB_STEPS?f->step:FB_SUMMARY;

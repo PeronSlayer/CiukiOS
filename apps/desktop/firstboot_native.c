@@ -243,7 +243,7 @@ int desk_firstboot(struct desktop *d)
         int draw=desk_redraw(d);
         presented=draw>=0 && d->frame_valid && d->scanout_valid && !d->damage.count &&
             !d->present_damage.count && !d->cursor_dirty && !d->recovering_fence;
-        if (presented && f.step == FB_SUMMARY && !summary_recorded) {
+        if (presented && f.result[FB_SUMMARY] == FB_OK && !summary_recorded) {
             record(NULL,"[firstboot] summary=ready");
             summary_recorded=1;
         }

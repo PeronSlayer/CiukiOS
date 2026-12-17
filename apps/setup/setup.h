@@ -10,6 +10,7 @@
  * the Install action of the "Ready to install" page (st_install). */
 #ifndef CIUKI_SETUP_APP_H
 #define CIUKI_SETUP_APP_H
+#include "../../sdk/private/setup_copy.h"
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/textarea.h"
 #include "setup_txn.h"
@@ -211,6 +212,7 @@ struct st_app {
     struct ciuki_display_info display; int display_ok;
     unsigned fb_w, fb_h, fb_bpp; int fb_ok;
     struct ciuki_net_state net; int net_ok;
+    uint64_t net_refresh_at;
     uint64_t mem_kib; int mem_ok;
     struct st_disk disks[16]; int disk_count;
     unsigned selected_disk;
@@ -234,7 +236,9 @@ struct st_app {
     char *file;                             /* ST_FILE_BYTES, allocated once */
     /* copy */
     struct setup_progress progress; char step[260];
-    unsigned execute_calls; int executing, cancel, cancel_asked, copy_row_system, copy_row_programs;
+    uint32_t verified_files;
+    struct st_copy_status copy;
+    unsigned execute_calls; int executing, cancel, cancel_asked;
     struct setup_error error; int error_valid; int failed_class;
     unsigned tip; uint64_t tip_deadline, last_frame;
     /* modal callbacks during execute */
@@ -242,6 +246,7 @@ struct st_app {
     /* layout of the current page (pages.c) and the open drop-down list */
     struct du_rect r[24];
     const char *warning, *adapter; int adapter_none;
+    char adapter_text[320];
     int popup, popup_sel, popup_top;
     /* restart */
     uint64_t countdown_deadline, eject_deadline; int restart_state;
@@ -316,6 +321,7 @@ const struct st_disk *st_selected_disk(const struct st_app *);
 void st_disk_size(char *out, size_t cap, uint64_t bytes);
 const char *st_part_name(uint8_t type);
 void st_disk_contents(const struct st_disk *, char *out, size_t cap);
+void st_network_refresh(struct st_app *);
 /* catalog.c */
 struct st_component { uint32_t bit; const char *id, *label; uint32_t requires; };
 extern const struct st_component st_components[SETUP_COMP_COUNT];

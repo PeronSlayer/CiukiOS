@@ -5,6 +5,8 @@
 #include <ciuki/tzdata.h>
 #include <ciuki/abi.h>
 #include "internal.h"
+#include "../private/setup_identity.h"
+#include "../private/setup_copy.h"
 #include "../libdisk/internal.h"
 #include "../private/provision.h"
 #include <errno.h>
@@ -35,6 +37,7 @@ static struct {
     uint32_t generation;
     char release_hash[65], manifest_hash[65], dest;
     unsigned files;
+    struct st_copy_status copy;
     bool prepared, executing;
     struct st_record native_marker;
     unsigned native_markers;
@@ -43,6 +46,7 @@ static struct {
 /* Transfer storage is allocated once. libdisk has two 64 KiB static buffers;
  * these + ring + streaming reader remain <256 KiB. Native publication also
  * retains at most 64 KiB of validated marker bytes until P5 finishes. */
+void st_copy_snapshot(struct st_copy_status *out) { *out = T.copy; }
 static uint8_t buffer[ST_BUFFER_BYTES];
 void st_set_platform(const struct st_platform *p) { if (!T.executing) { installed=p; T.prepared=false; } }
 static uint64_t now(void) { return T.io->milliseconds(T.io->ctx); }
@@ -274,6 +278,18 @@ static bool layout_marker(const struct st_record *f)
 { return !strcasecmp(relative(f->path),"System/Update/NATIVE.LAY"); }
 static const char *record_path(const struct st_record *f)
 { return relative(f->physical_path[0] ? f->physical_path : f->path); }
+static unsigned copy_group(const struct st_record *f)
+{
+    const char *p = record_path(f);
+    /* Bundled native apps are mandatory system-component payloads, but
+     * belong to the programs row even below CiukiOS/System. Shared assets
+     * likewise follow their own placement, independently of manifest order. */
+    if (f->component != SETUP_COMP_SYSTEM ||
+        !strncasecmp(p,"CiukiOS/System/Applications/",28) ||
+        !strncasecmp(p,"CiukiOS/Shared/",15) ||
+        !strncasecmp(p,"Programs/",9) || !strncasecmp(p,"Games/",6)) return 1;
+    return 0;
+}
 static const char *source_path(const struct st_record *f)
 { return f->drive=='C' ? record_path(f) : relative(f->path); }
 static bool generated(const char *path)
@@ -331,7 +347,8 @@ static int prepare_record(void *ctx,const struct st_record *f)
     if(generated(f->path))return 0;
     if(f->size>UINT32_MAX || payload->bytes>UINT64_MAX-f->size || payload->files==UINT32_MAX)
         return fail(SETUP_ERR_DEST_FULL,EOVERFLOW,path,0,0,0);
-    disk_payload_add_file(payload,f->size); if(!layout_marker(f))T.files++;
+    disk_payload_add_file(payload,f->size);
+    if(!layout_marker(f)) { T.files++; T.copy.total[copy_group(f)]++; }
     /* Older f9-01 manifests omit the directory inventory. Reserve every
      * ancestor conservatively; mkdir is idempotent during execution. */
     for(const char *p=path; *p;p++)if(*p=='/')disk_payload_add_directory(payload);
@@ -381,8 +398,8 @@ int setup_txn_prepare(const struct setup_answers *a,struct setup_plan *out)
         bool match=a->disk==SETUP_DISK_AUTO || (a->disk==SETUP_DISK_ATA0 && i==0) ||
             (a->disk>=SETUP_DISK_SLOT_BASE && a->disk<SETUP_DISK_SLOT_BASE+DISK_SLOTS &&
              i==(unsigned)a->disk-SETUP_DISK_SLOT_BASE) ||
-            (a->disk==SETUP_DISK_MATCH && (!a->disk_model[0] || !strcmp(candidate->id.model,a->disk_model)) &&
-             (!a->disk_serial[0] || !strcmp(candidate->id.serial,a->disk_serial)));
+            (a->disk==SETUP_DISK_MATCH && (!a->disk_model[0] || st_identity_equal(candidate->id.model,a->disk_model,40)) &&
+             (!a->disk_serial[0] || st_identity_equal(candidate->id.serial,a->disk_serial,20)));
         if(match) { selected=i; matches++; }
     }
     if(matches!=1)return fail(SETUP_ERR_DEST_CHANGED,matches ? EBUSY : ENODEV,"destination disk",0,0,0);
@@ -556,6 +573,8 @@ static int copy_record(void *ctx,const struct st_record *f)
     e=T.io->create(T.io->ctx,T.dest,to,f->directory,source_metadata.alias);
     if(e && e!=-EEXIST)return destination(e,to,false);
     if(f->directory)return 0;
+    unsigned group = copy_group(f);
+    T.copy.active = group + 1;
     int source=-1; e=source_open(f->drive,p,0,&source); if(e)return e;
     int dest=T.io->open(T.io->ctx,T.dest,to,true);
     if(dest<0) { T.io->close(T.io->ctx,source); return destination(dest,to,false); }
@@ -579,7 +598,7 @@ static int copy_record(void *ctx,const struct st_record *f)
         if(r)e=r;
         else e=destination(T.io->attrib(T.io->ctx,T.dest,to,f->has_attr ? f->attr : info.attr),to,false);
     }
-    if(!e) { T.progress.files_done++; char count[64]; snprintf(count,sizeof(count),"file done=%u",T.progress.files_done); event(count,p); progress(p); }
+    if(!e) { T.copy.done[group]++; T.copy.active=0; T.progress.files_done++; char count[64]; snprintf(count,sizeof(count),"file done=%u",T.progress.files_done); event(count,p); progress(p); }
     return e;
 }
 static int finish_directory(void *ctx,const struct st_record *f)

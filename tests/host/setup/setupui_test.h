@@ -1,0 +1,246 @@
+/* SPDX-License-Identifier: MIT -- fx-setupui, production renderer observations. */
+#include "../../../apps/desktop/theme.h"
+static int setupui_trace;
+static char setupui_text[65536];
+static enum st_mark setupui_marks[12];
+static unsigned setupui_mark_count;
+int __real_st_text_line(struct du_canvas *,int,int,int,int,const char *,uint32_t);
+int __real_st_text_wrap(struct du_canvas *,int,struct du_rect,int,const char *,uint32_t);
+void __real_st_mark_paint(struct du_canvas *,int,int,int,enum st_mark);
+static void setupui_record(const char *s)
+{
+    size_t n=strlen(setupui_text),k=strlen(s);
+    assert(n+k+2<sizeof(setupui_text));memcpy(setupui_text+n,s,k);setupui_text[n+k]='\n';setupui_text[n+k+1]=0;
+}
+int __wrap_st_text_line(struct du_canvas *c,int font,int x,int y,int h,const char *s,uint32_t ink)
+{
+    if(c&&setupui_trace)setupui_record(s);
+    return __real_st_text_line(c,font,x,y,h,s,ink);
+}
+int __wrap_st_text_wrap(struct du_canvas *c,int font,struct du_rect r,int h,const char *s,uint32_t ink)
+{
+    int height=__real_st_text_wrap(c,font,r,h,s,ink);
+    if(c&&setupui_trace){
+        setupui_record(s);
+        if(a.page==ST_PAGE_COMPONENTS && r.x==a.r[3].x && r.y==a.r[3].y){
+            struct du_widget *link=du_get(&ui,ST_ID_DEFAULTS);assert(link);
+            assert(height<=r.h && r.y>link->box.y+link->box.h);
+            if(a.r[2].y+a.r[2].h>r.y)fprintf(stderr,"components list bottom=%d estimate y=%d language=%s\n",a.r[2].y+a.r[2].h,r.y,ciuki_intl_language_code());
+            assert(a.r[2].y+a.r[2].h<=r.y);
+        }
+    }
+    return height;
+}
+void __wrap_st_mark_paint(struct du_canvas *c,int x,int y,int size,enum st_mark m)
+{
+    if(setupui_trace && a.page==ST_PAGE_COPY){assert(setupui_mark_count<12);setupui_marks[setupui_mark_count++]=m;}
+    __real_st_mark_paint(c,x,y,size,m);
+}
+static void setupui_render(void)
+{
+    setupui_text[0]=0;setupui_mark_count=0;setupui_trace=1;st_render(&a);setupui_trace=0;
+}
+/* Match a complete observed renderer row, not a shared model substring. */
+static void setupui_expect_row(const char *row)
+{
+    size_t n=strlen(row);
+    unsigned found=0;
+    for(const char *p=setupui_text;*p;){
+        const char *end=strchr(p,'\n');assert(end);
+        if((size_t)(end-p)==n&&!memcmp(p,row,n))found++;
+        p=end+1;
+    }
+    if(found!=1)fprintf(stderr,"expected one row (%u found), page=%s language=%s: %s\nobserved:\n%s",
+                       found,st_page_name(a.page),ciuki_intl_language_code(),row,setupui_text);
+    assert(found==1);
+}
+static int setupui_link=CIUKI_NET_LINK_DOWN;
+static int setupui_network(void *ctx,struct ciuki_net_state *out)
+{(void)ctx;memset(out,0,sizeof(*out));out->present=1;out->link=setupui_link;return 0;}
+static int setupui_rebound;
+static int setupui_devices(void *ctx,struct ciuki_devices_info *out)
+{
+    int r=dev(ctx,out);
+    strcpy(out->devices[0].name,setupui_rebound?"Rebound adapter C":setupui_link==CIUKI_NET_LINK_UP?"Bound adapter B":"Intel PRO/1000 MT Desktop Adapter");
+    return r;
+}
+static unsigned setupui_seen;
+static void setupui_progress_present(void *ctx,const uint32_t *p,int w,int h)
+{
+    present(ctx,p,w,h);
+    if(a.progress.phase!=SETUP_PHASE_COPY)return;
+    setupui_render();
+    if(!strcmp(a.step,"begin")){
+        assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_PENDING);setupui_seen|=1;
+    }else if(!strcmp(a.step,"/CiukiOS/Shared/Pictures/Wallpapers/ciuki.bmp")){
+        assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_ACTIVE);setupui_seen|=2;
+    }else if(!strcmp(a.step,"/CiukiOS/System/Applications/terminal/terminal")){
+        assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_OK);setupui_seen|=4;
+    }else if(!strcmp(a.step,"/CiukiOS/System/VMM.ELF")){
+        assert(setupui_marks[1]==ST_MARK_OK&&setupui_marks[2]==ST_MARK_OK);setupui_seen|=8;
+    }
+}
+static void setupui_frames(void)
+{
+    static const unsigned modes[][2]={{640,480},{800,600},{1024,768}};
+    static const enum st_page pages[]={ST_PAGE_HARDWARE,ST_PAGE_COMPONENTS,ST_PAGE_NETWORK,ST_PAGE_SUMMARY,ST_PAGE_COPY,ST_PAGE_RESTART};
+    for(unsigned it=0;it<2;it++)for(unsigned mode=0;mode<3;mode++){
+        fixture();init();assert(!st_language_choose(&a,it?"it":"en"));
+        strcpy(a.disks[0].model,"VMware Virtual IDE CDROM Drive");
+        strcpy(a.cd.model,"VBOX CD-ROM");
+        strcpy(a.devices.devices[0].name,"Intel PRO/1000 MT Desktop Adapter");
+        a.h.network=setupui_network;a.h.devices=setupui_devices;setupui_rebound=0;setupui_link=CIUKI_NET_LINK_DOWN;
+        st_hw_evaluate(&a);
+        FILE *manifest=tmpfile();assert(manifest);
+        fputs("{\"files\":[{\"path\":\"/system/kernel\",\"component\":\"system\",\"size\":1},"
+              "{\"path\":\"/Games/one\",\"component\":\"games\",\"size\":4096},"
+              "{\"path\":\"/Games/two\",\"component\":\"doom\",\"size\":4097},"
+              "{\"path\":\"COMPONEN/F0000001.BIN\",\"component\":\"doom\",\"size\":4097}]}",manifest);
+        rewind(manifest);struct st_size counted[SETUP_COMP_COUNT];assert(!st_manifest_sizes(manifest,counted));fclose(manifest);
+        assert(counted[4].bytes==8193&&counted[4].alloc_bytes==12288&&counted[4].files==2);
+        a.sizes[4]=counted[4];
+        a.plan=setup_fake.plan;strcpy(a.plan.disk.model,"VMware Virtual IDE CDROM Drive");
+        a.plan.answers=a.answers;a.plan.components=a.answers.components;
+        for(unsigned p=0;p<sizeof(pages)/sizeof(pages[0]);p++){
+            a.progress=(struct setup_progress){.phase=SETUP_PHASE_COPY,.files_total=900,.files_done=24,.bytes_total=4096,.bytes_done=2048};
+            a.copy=(struct st_copy_status){.total={1,2},.done={1,0},.active=2};
+            a.dest_letter='E';a.verified_files=1234;
+            st_goto(&a,pages[p]);setupui_render();
+            if(pages[p]==ST_PAGE_HARDWARE){
+                assert(strstr(setupui_text,"VMware Virtual IDE CDROM Drive")&&strstr(setupui_text,"VBOX CD-ROM"));
+                assert(!strstr(setupui_text,"VMware_Virtual")&&!strstr(setupui_text,"VBOX_CD"));
+            }
+            if(pages[p]==ST_PAGE_SUMMARY)assert(strstr(setupui_text,"VMware Virtual IDE CDROM Drive"));
+            if(pages[p]==ST_PAGE_COMPONENTS){
+                assert(strstr(setupui_text,"12 KB")&&!strstr(setupui_text,"0 MB"));
+                assert(strstr(setupui_text,it?"Richiesti:":"Space required"));
+                struct du_widget *defaults=du_get(&ui,ST_ID_DEFAULTS);assert(defaults);
+                const char *title=ciuki_dgettext("setup","Choose the components");
+                assert(a.r[0].x+st_text_width(DESK_FONT_TITLE,title)+8<=defaults->box.x);
+            }
+            if(pages[p]==ST_PAGE_NETWORK){
+                assert(strstr(setupui_text,"Intel PRO/1000 MT Desktop Adapter"));
+                assert(strstr(setupui_text,it?"cavo non collegato":"cable not connected"));
+                a.net_manual=1;st_page_build(&a);
+                struct du_widget *ip=du_get(&ui,ST_ID_IP);assert(ip);du_set_text(ip,"10.2.3.4");
+                du_focus(&ui,ST_ID_IP);int focus=ui.focus;
+                setupui_link=CIUKI_NET_LINK_UP;f.now+=1000000000ull;st_turn(&a);setupui_render();
+                assert(strstr(setupui_text,it?"cavo collegato":"cable connected"));
+                assert(!strstr(setupui_text,it?"cavo non collegato":"cable not connected"));
+                assert(du_get(&ui,ST_ID_IP)==ip&&!strcmp(ip->text,"10.2.3.4")&&ui.focus==focus);
+                assert(strstr(setupui_text,"Bound adapter B"));
+                setupui_rebound=1;f.now+=1000000000ull;st_turn(&a);setupui_render();
+                assert(strstr(setupui_text,"Rebound adapter C")&&!strstr(setupui_text,"Bound adapter B"));
+                setupui_rebound=0;
+                f.no_nic=1;f.now+=1000000000ull;st_turn(&a);setupui_render();
+                assert(a.adapter_none&&du_get(&ui,ST_ID_DHCP)->disabled&&ip->disabled);
+                assert(strstr(setupui_text,it?"Nessuna scheda":"No network adapter"));
+                f.no_nic=0;f.now+=1000000000ull;st_turn(&a);setupui_render();
+                assert(!a.adapter_none&&!du_get(&ui,ST_ID_DHCP)->disabled&&!ip->disabled);
+                assert(du_get(&ui,ST_ID_IP)==ip&&!strcmp(ip->text,"10.2.3.4")&&ui.focus==focus);
+                size_t used=a.pool_used;
+                for(unsigned n=0;n<100;n++){setupui_link=n&1?CIUKI_NET_LINK_UP:CIUKI_NET_LINK_DOWN;f.now+=300000000ull;st_turn(&a);}
+                assert(a.pool_used==used);
+            }
+            if(pages[p]==ST_PAGE_COPY)assert(setupui_mark_count==6&&setupui_marks[1]==ST_MARK_OK&&setupui_marks[2]==ST_MARK_ACTIVE);
+            if(pages[p]==ST_PAGE_RESTART){
+                assert(strstr(setupui_text,"\001C:\001")&&strstr(setupui_text,"C:\\SYSTEM\\SETUP.LOG"));
+                assert(strstr(setupui_text,"C:\\SYSTEM\\HARDWARE.TXT")&&strstr(setupui_text,"1 234"));
+                assert(!strstr(setupui_text,"E:")&&!strstr(setupui_text,"900"));
+                assert(strstr(setupui_text,it?"Completata":"Finished"));
+                assert(!strstr(setupui_text,it?"memoria fino":"memory until"));
+                a.countdown_deadline=a.now+1000000000ull;setupui_render();
+                assert(strstr(setupui_text,it?"1\001 secondo":"1\001 second"));
+                assert(!strstr(setupui_text,it?"1\001 secondi":"1\001 seconds"));
+                a.countdown_deadline=a.now+2000000000ull;setupui_render();
+                assert(strstr(setupui_text,it?"2\001 secondi":"2\001 seconds"));
+            }
+            /* Setup uses a centred 640x480 design canvas at every mode. */
+            unsigned w=modes[mode][0],h=modes[mode][1];uint32_t *screen=malloc((size_t)w*h*4);assert(screen);
+            for(unsigned n=0;n<w*h;n++)screen[n]=ST_BACKGROUND;
+            for(unsigned y=0;y<ST_H;y++)memcpy(screen+(size_t)(y+(h-ST_H)/2)*w+(w-ST_W)/2,pixels+y*ST_W,ST_W*4);
+            char path[1024];snprintf(path,sizeof(path),"%s/setupui-%s-%s-%ux%u.xrgb",folder,it?"it":"en",st_page_name(a.page),w,h);
+            FILE *out=fopen(path,"wb");assert(out);assert(fwrite(screen,4,(size_t)w*h,out)==(size_t)w*h);assert(!fclose(out));free(screen);
+        }
+        assert(!st_language_choose(&a,"en"));st_free(&a);
+    }
+    /* A real callback sequence resets public progress in later phases. */
+    fixture();init();summary();
+    a.h.present=setupui_progress_present;setupui_seen=0;
+    setup_fake.copy=(struct st_copy_status){.total={1,2}};
+    setup_fake_progress(SETUP_PHASE_COPY,"begin",0,12288,900);
+    setup_fake.events[0].copy=setup_fake.copy;
+    setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/Shared/Pictures/Wallpapers/ciuki.bmp",4096,12288,1000);
+    setup_fake.events[1].copy=(struct st_copy_status){.total={1,2},.done={0,1}};
+    setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/System/Applications/terminal/terminal",8192,12288,1100);
+    setup_fake.events[2].copy=(struct st_copy_status){.total={1,2},.done={0,2},.active=2};
+    setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/System/VMM.ELF",12288,12288,1200);
+    setup_fake.events[3].copy=(struct st_copy_status){.total={1,2},.done={1,2}};
+    setup_fake_progress(SETUP_PHASE_CONFIGURE,"begin",0,0,1200);
+    setup_fake_progress(SETUP_PHASE_PUBLISH,"begin",0,0,1300);
+    setup_fake_progress(SETUP_PHASE_COMPLETE,"begin",0,0,1400);
+    tap(DU_KEY_F10);assert(a.page==ST_PAGE_RESTART&&a.verified_files==3&&!a.progress.files_total&&setupui_seen==15);
+    setupui_render();assert(strstr(setupui_text,"verified: 3 files read back"));st_free(&a);
+    /* Output callers must stop at the embedded NUL, preserve underscores and
+     * leading spaces, trim padding and escape controls for their own format. */
+    const char disk_raw[40]="  D_K=C\001\n\"\\  \0DISK_HIDDEN_\002       ";
+    const char cd_raw[40]="  C_D=R\002\r\"\\   \0CD_HIDDEN_\001       ";
+    static const enum st_page identity_pages[]={
+        ST_PAGE_HARDWARE,ST_PAGE_SUMMARY,ST_PAGE_DISK,ST_PAGE_RESCUE
+    };
+    for(unsigned it=0;it<2;it++)for(unsigned p=0;p<sizeof(identity_pages)/sizeof(identity_pages[0]);p++){
+        /* Fresh state and trace per caller: another page/row cannot satisfy it. */
+        fixture();init();assert(!st_language_choose(&a,it?"it":"en"));
+        memcpy(a.disks[0].model,disk_raw,40);memcpy(a.cd.model,cd_raw,40);
+        st_hw_evaluate(&a);
+        assert(strstr(a.report,"  ATA 0:0 \"  D_K=C????\" serial"));
+        assert(strstr(a.report,"  ATAPI 0:0 \"  C_D=R????\" media ready\r\n"));
+        assert(!strstr(a.report,disk_raw)&&!strstr(a.report,cd_raw));
+        assert(!strstr(a.report,"HIDDEN_")&&!strstr(a.report,"D K=C")&&!strstr(a.report,"C D=R"));
+        a.plan=setup_fake.plan;memcpy(a.plan.disk.model,disk_raw,40);
+        st_goto(&a,identity_pages[p]);setupui_render();
+        char expected[256];
+        if(a.page==ST_PAGE_HARDWARE){
+            snprintf(expected,sizeof(expected),ciuki_dgettext("setup","Selected disk %s, %s%s%s"),
+                     "  D_K=C??\"\\","8.0 GB","","");
+            char labelled[320];
+            snprintf(labelled,sizeof(labelled),"\001%s:\001 %s",ciuki_dgettext("setup","Hard disk"),expected);
+            setupui_expect_row(labelled);
+            snprintf(expected,sizeof(expected),ciuki_dgettext("setup","ATAPI %u:%u %s, Setup CD in the drive"),
+                     0u,0u,"  C_D=R??\"\\");
+            snprintf(labelled,sizeof(labelled),"\001%s:\001 %s",ciuki_dgettext("setup","CD-ROM"),expected);
+            setupui_expect_row(labelled);
+        }else if(a.page==ST_PAGE_SUMMARY){
+            snprintf(expected,sizeof(expected),ciuki_dgettext("setup","\001Disk:\001 ATA %u %s, serial %.20s, %s (%llu sectors)"),
+                     0u,"  D_K=C??\"\\","DISK-0001","8.0 GB",16777216ull);
+            setupui_expect_row(expected);
+        }else if(a.page==ST_PAGE_DISK){
+            snprintf(expected,sizeof(expected),ciuki_dgettext("setup","\001ATA %u:%u %s\001, serial %s, %s"),
+                     0u,0u,"  D_K=C??\"\\","DISK-0001","8.0 GB");
+            setupui_expect_row(expected);
+        }else{
+            setupui_expect_row("\001ATA 0:0\001   D_K=C??\"\\, 8.0 GB");
+        }
+        assert(!strstr(setupui_text,disk_raw)&&!strstr(setupui_text,cd_raw));
+        assert(!strstr(setupui_text,"HIDDEN_")&&!strstr(setupui_text,"D K=C")&&!strstr(setupui_text,"C D=R"));
+        assert(!memcmp(a.disks[0].model,disk_raw,40)&&!memcmp(a.cd.model,cd_raw,40));
+        assert(!memcmp(a.plan.disk.model,disk_raw,40));st_free(&a);
+    }
+    puts("PASS fx-setupui Round 4: 8 independent English/Italian Hardware, Summary, disk selection and Rescue callers; distinct disk/CD identities and exact rows");
+    struct setup_answers pick;struct setup_inf_status status;
+    const char *selector="[Setup]\nVersion=2\nDisk=model=\"  A_B=C  D  \" serial=\"  SERIAL  \"\n";
+    assert(!setup_inf_parse(selector,strlen(selector),&pick,&status));
+    assert(!strcmp(pick.disk_model,"  A_B=C  D")&&!strcmp(pick.disk_serial,"  SERIAL"));
+    struct setup_inf_disk identities[16]={{.present=1}};
+    strcpy(identities[0].model,"  A_B=C  D");strcpy(identities[0].serial,"  SERIAL");
+    assert(!setup_inf_disk_rules(&pick,identities,NULL,&status));
+    memmove(pick.disk_model,pick.disk_model+2,strlen(pick.disk_model+2)+1);
+    assert(setup_inf_disk_rules(&pick,identities,NULL,&status));
+    FILE *db=tmpfile();assert(db);
+    fputs("{\n\"8086:100e\": \"Intel PRO/1000 MT Desktop Adapter\",\n\"8086:100e:1028:0001\": \"Dell Ethernet Adapter\"\n}\n",db);
+    struct ciuki_device_record nic={.vendor=0x8086,.device=0x100e,.sub_vendor=0x1028,.sub_device=1};char name[96];
+    rewind(db);assert(!st_pci_adapter_name(db,&nic,name,sizeof(name))&&!strcmp(name,"Dell Ethernet Adapter"));
+    nic.sub_device=2;rewind(db);assert(!st_pci_adapter_name(db,&nic,name,sizeof(name))&&!strcmp(name,"Intel PRO/1000 MT Desktop Adapter"));
+    nic.device=0xffff;rewind(db);assert(st_pci_adapter_name(db,&nic,name,sizeof(name))==-ENOENT);fclose(db);
+    puts("PASS fx-setupui: 36 Setup fixtures, English/Italian, 640x480/800x600/1024x768, text, component non-overlap, live cable/focus, copy ticks, verified count, installed C:, PCI adapter names");
+}

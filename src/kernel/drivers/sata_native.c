@@ -1,6 +1,7 @@
 /* Native owner/blkdev glue for Linux v6.12 SATA controller adaptations.
  * All disk services above this boundary are the existing F1/f0-42 services.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include "../../shared/ata_identity.h"
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/arch.h>
@@ -638,7 +639,7 @@ static int publish_identify(struct sata_native_port *p,unsigned unit)
     d->block.read=blkdev_read;d->block.request_read=native_read_blocks;
     d->block.write=blkdev_write;d->block.request_write=native_write_blocks;
     if(valid && ((w83&0x1000) || d->flush_ext)) {d->block.flush=blkdev_flush;d->block.request_flush=native_flush_blocks;}
-    id_text(d->model,id,27,40);id_text(d->serial,id,10,20);id_text(d->firmware,id,23,8);
+    ata_identity_decode(d->model,id,27,40);id_text(d->serial,id,10,20);id_text(d->firmware,id,23,8);
     d->generation=gen_alloc();if(!d->generation)return -FS_EIO;
     d->identified=d->present=true;
     return 0;

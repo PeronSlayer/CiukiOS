@@ -5,6 +5,7 @@
  * copy is listed in build/codex/f9-03-report.md for the lead. Layout follows
  * the artboards: 28 px wallpaper margin, the wizard frame with its title
  * bar, the 164 px Ciuki sidebar and a 376 px content column. */
+#include "../../src/shared/device_text.h"
 #include "setup.h"
 #include "../accounts/account_rules.h"
 #include "../libdeskui/internal.h"
@@ -36,6 +37,7 @@
 #define H1 22
 #define LP 16
 #define LS 15
+#define COMP_LINE 13
 #define F_UI DESK_FONT_UI
 #define F_BOLD DESK_FONT_BOLD
 #define F_H1 DESK_FONT_TITLE
@@ -326,7 +328,10 @@ static void build_disk(struct st_app *a)
     st_view_reset(&a->view,ST_ID_VIEW,a->r[1]);
     if(d){
         char size[24];st_disk_size(size,sizeof(size),d->sectors*512);
-        st_view_add(&a->view,st_pool(a,_("\001ATA %u:%u %s\001, serial %s, %s"),d->slot,d->unit,d->model,d->serial,size),0,F_UI,DU_INK,0);
+        char model[41], serial[21];
+        device_text_display(model,sizeof(model),d->model,40);
+        device_text_display(serial,sizeof(serial),d->serial,20);
+        st_view_add(&a->view,st_pool(a,_("\001ATA %u:%u %s\001, serial %s, %s"),d->slot,d->unit,model,serial,size),0,F_UI,DU_INK,0);
         if(d->controller) {
             uint32_t bdf=d->controller-1;
             st_view_add(&a->view,st_pool(a,_("PCI %02X:%02X.%u (%04X:%04X), port %u, device %u"),
@@ -347,7 +352,8 @@ static void build_disk(struct st_app *a)
     }
     for(int i=0;i<a->disk_count;i++)if(&a->disks[i]!=d){
         char size[24];st_disk_size(size,sizeof(size),a->disks[i].sectors*512);
-        st_view_add(&a->view,st_pool(a,_("ATA %u:%u %s, %s (not selected)"),a->disks[i].slot,a->disks[i].unit,a->disks[i].model,size),0,F_UI,GREY,0);
+        char model[41]; device_text_display(model,sizeof(model),a->disks[i].model,40);
+        st_view_add(&a->view,st_pool(a,_("ATA %u:%u %s, %s (not selected)"),a->disks[i].slot,a->disks[i].unit,model,size),0,F_UI,GREY,0);
     }
     for(int i=0;i<a->volume_count;i++)if(a->volumes[i].usb)
         st_view_add(&a->view,st_pool(a,_("USB %c: %s, %s (not selected)"),a->volumes[i].letter,a->volumes[i].label,a->volumes[i].fs),0,F_UI,GREY,0);
@@ -368,10 +374,10 @@ static void build_components(struct st_app *a)
     int y = CY;
     a->r[0] = (struct du_rect){CX, y, CW, H1}; y += H1 + 10;
     int h = para(F_UI, CW, LP, _(C_P)); a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 10;
-    int line = BTN_Y - 10 - LS, ry = y + 4;
+    int line = BTN_Y - 8 - 2 * LS, ry = y + 4;
     for (unsigned i = 0; i < SETUP_COMP_COUNT; i++) {
         if(!(st_components_available(a)&st_components[i].bit))continue;
-        int rh = para(F_UI, comp_label_width(), LS, _(st_components[i].label));
+        int rh = para(F_UI, comp_label_width(), COMP_LINE, _(st_components[i].label));
         if (rh < 19) rh = 19;
         struct du_widget *w = add(a, DU_CHECKBOX, ST_ID_COMP + (int)i, (struct du_rect){CX + 8, ry, 16, 17}, NULL);
         if (w) {
@@ -382,9 +388,11 @@ static void build_components(struct st_app *a)
         ry += rh;
     }
     a->r[2] = (struct du_rect){CX, y, CW, ry - y + 4};
-    a->r[3] = (struct du_rect){CX, line, CW, LS};
+    a->r[3] = (struct du_rect){CX, line, CW, 2 * LS};
     int lw = st_text_width(F_UI, _(C_DEFAULTS)) + 4;
-    add(a, DU_CANVAS, ST_ID_DEFAULTS, (struct du_rect){CX + CW - lw, line - 1, lw, LS + 2}, NULL);
+    /* Restore defaults shares the heading row, leaving the full footer
+     * width for the localized two-line space estimate. */
+    add(a, DU_CANVAS, ST_ID_DEFAULTS, (struct du_rect){CX + CW - lw, CY + 2, lw, LS + 2}, NULL);
     a->r[4] = (struct du_rect){CX, ry + 4, 0, 0};
     wizard_buttons(a, _("Next >"), 0, 0);
     du_focus(a->ui, ST_ID_COMP + 1);
@@ -447,18 +455,44 @@ static const char *adapter_sentence(struct st_app *a)
     if (!nic) return NULL;
     const char *cable = a->net_ok && a->net.link == CIUKI_NET_LINK_DOWN ? _(", cable not connected") :
                         a->net_ok && a->net.link == CIUKI_NET_LINK_UP ? _(", cable connected") : "";
-    return st_pool(a, _("Adapter found: \001%.60s\001%s. Choose how this computer gets its address."), nic->name, cable);
+    snprintf(a->adapter_text, sizeof(a->adapter_text), _("Adapter found: \001%.60s\001%s. Choose how this computer gets its address."), nic->name, cable);
+    return a->adapter_text;
+}
+
+void st_network_refresh(struct st_app *a)
+{
+    memset(&a->net, 0, sizeof(a->net));
+    a->net_ok = a->h.network && !a->h.network(a->h.ctx, &a->net);
+    memset(&a->devices, 0, sizeof(a->devices));
+    a->devices_ok = a->h.devices && !a->h.devices(a->h.ctx, &a->devices);
+    a->adapter = adapter_sentence(a);
+    a->adapter_none = !a->adapter;
+    if (!a->adapter) a->adapter = _(N_NONE);
+    /* Keep widgets, edits and focus; only their availability changes. */
+    for (int id = ST_ID_DHCP; id <= ST_ID_MANUAL; id++) {
+        struct du_widget *w = du_get(a->ui, id);
+        if (w) w->disabled = (uint8_t)a->adapter_none;
+    }
+    for (int i = 0; i < 4; i++) {
+        struct du_widget *w = du_get(a->ui, ST_ID_IP + i);
+        if (w) w->disabled = (uint8_t)(a->adapter_none || !a->net_manual);
+    }
+    a->ui->dirty = 1;
 }
 
 static void build_network(struct st_app *a)
 {
+    a->net_ok = a->h.network && !a->h.network(a->h.ctx, &a->net);
     const char *sentence = adapter_sentence(a);
     int none = !sentence;
     if (none) sentence = _(N_NONE);
     a->adapter = sentence; a->adapter_none = none;
     int y = CY;
     a->r[0] = (struct du_rect){CX, y, CW, H1}; y += H1 + 8;
-    int h = para(F_UI, CW, LP, sentence); a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 8;
+    /* Reserve the maximum sentence height for cable connect/disconnect. */
+    int h = para(F_UI, CW, LP, sentence);
+    if (h < 3 * LP) h = 3 * LP;
+    a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 8;
     int lw = CW - 22 - 18, fy = y + 16;
     const char *labels[2] = {_(N_DHCP), _(N_MANUAL)};
     for (int i = 0; i < 2; i++) {
@@ -512,12 +546,12 @@ static void build_summary(struct st_app *a)
     a->r[2] = (struct du_rect){CX, y, CW, BTN_Y - 10 - y};
     st_view_reset(&a->view, ST_ID_VIEW, a->r[2]);
     const struct setup_plan *p = &a->plan;
-    char size[24], size2[24], size3[24], size4[24], size5[24], fp[65], model[48];
-    snprintf(model, sizeof(model), "%s", p->disk.model);
-    for (size_t n = strlen(model); n && model[n - 1] == ' '; n--) model[n - 1] = 0;
+    char size[24], size2[24], size3[24], size4[24], size5[24], fp[65], model[48], serial[21];
+    device_text_display(model,sizeof(model),p->disk.model,40);
+    device_text_display(serial,sizeof(serial),p->disk.serial,20);
     st_disk_size(size, sizeof(size), p->disk.sectors * 512);
     st_view_add(&a->view, st_pool(a, _("\001Disk:\001 ATA %u %s, serial %.20s, %s (%llu sectors)"), p->destination_disk, model,
-                p->disk.serial[0] ? p->disk.serial : _("none"), size, (unsigned long long)p->disk.sectors), 0, F_UI, DU_INK, 0);
+                serial[0] ? serial : _("none"), size, (unsigned long long)p->disk.sectors), 0, F_UI, DU_INK, 0);
     hex16(fp, p->disk.table_fingerprint);
     st_view_add(&a->view, st_pool(a, _("\001Partition table fingerprint:\001 %s (SHA-256)"), fp), 0, F_UI, DU_INK, 0);
     if (!p->erased_partitions) st_view_add(&a->view, st_pool(a, "%s", _("\001Erased:\001 nothing; the disk holds no partition")), 0, F_UI, DU_INK, 0);
@@ -695,8 +729,7 @@ static void build_rescue(struct st_app *a)
     char size[24], model[48];
     for (int i = 0; i < a->disk_count; i++) {
         const struct st_disk *d = &a->disks[i];
-        snprintf(model, sizeof(model), "%s", d->model);
-        for (size_t n = strlen(model); n && model[n - 1] == ' '; n--) model[n - 1] = 0;
+        device_text_display(model,sizeof(model),d->model,40);
         st_disk_size(size, sizeof(size), d->sectors * (d->sector_size ? d->sector_size : 512));
         st_view_add(&a->view, st_pool(a, ST_B "ATA %u:%u" ST_B " %s, %s%s", d->slot, d->unit, model, size, /* l10n-ignore */
                     d->install == ST_INSTALL_DONE ? _(", CiukiOS installed") : d->install == ST_INSTALL_INCOMPLETE ? _(", installation incomplete") : ""), 0, F_UI, DU_INK, 0);
@@ -872,7 +905,7 @@ static void frame(struct st_app *a, struct du_canvas *c)
     const char *right = NULL; char step[24];
     int s = step_of(a);
     if (s >= 0) { snprintf(step, sizeof(step), _("Step %d of 8"), s + 1); right = step; }
-    else if (a->page == ST_PAGE_RESTART) right = "Finished";
+    else if (a->page == ST_PAGE_RESTART) right = _("Finished");
     else if (a->page == ST_PAGE_STOP) right = _("Setup cannot continue");
     else if (a->page == ST_PAGE_FAILED) right = _("Setup did not complete");
     else if (a->page == ST_PAGE_STATUS) right = _("Setup stopped");
@@ -913,11 +946,11 @@ static void frame(struct st_app *a, struct du_canvas *c)
     /* Footer on the wallpaper. */
     const char *left = _(F_KEYS), *log = _(F_LOG);
     if (a->page == ST_PAGE_COPY) left = _(F_COPY);
-    else if (a->page == ST_PAGE_RESTART) left = _(F_DONE);
+    else if (a->page == ST_PAGE_RESTART) { left = _(F_DONE); log = NULL; }
     else if (a->page == ST_PAGE_STOP || a->page == ST_PAGE_FAILED || a->page == ST_PAGE_STATUS) { left = _(F_STOP); log = _(F_MEMORY); }
     else if (a->page == ST_PAGE_RESCUE || a->page == ST_PAGE_REPAIR || a->page == ST_PAGE_RECOVERY || (a->page == ST_PAGE_TEXT && s < 0)) { left = _(F_RESCUE); log = _(F_MEMORY); }
     text_at(c, F_UI, FX, FOOT_Y, LS, left, SILVER);
-    right_text(c, F_UI, FX + FW, FOOT_Y + LS, LS, log, SILVER);
+    if (log) right_text(c, F_UI, FX + FW, FOOT_Y + LS, LS, log, SILVER);
 }
 
 static void heading(struct du_canvas *c, struct du_rect r, const char *s) { text_at(c, F_H1, r.x, r.y, r.h, s, DU_INK); }
@@ -1015,6 +1048,16 @@ static void paint_disk(struct st_app *a, struct du_canvas *c)
     for(int i=0;i<3;i++)wrap(c,F_UI,a->r[5+i],LS,labels[i],i?GREY:DU_INK);
 }
 
+static void component_size(char *out, size_t cap, uint64_t bytes)
+{
+    /* A real component can consist of small files (the shared DOS image
+     * belongs to DOS). Do not truncate a nonzero installed size to 0 MB. */
+    if (bytes && bytes < (1u << 20)) {
+        if (bytes < 1024) snprintf(out, cap, "%" PRIu64 " B", bytes);
+        else snprintf(out, cap, "%" PRIu64 " KB", (bytes + 1023) / 1024);
+    } else st_disk_size(out, cap, bytes);
+}
+
 static void paint_components(struct st_app *a, struct du_canvas *c)
 {
     heading(c, a->r[0], _(C_H));
@@ -1027,10 +1070,10 @@ static void paint_components(struct st_app *a, struct du_canvas *c)
         if (w && w->value) chosen |= st_components[i].bit;
         uint32_t ink = w && w->disabled ? GREY : DU_INK;
         struct du_rect r = a->r[8 + i];
-        wrap(c, F_UI, (struct du_rect){r.x, r.y + 1, r.w, r.h}, LS, _(st_components[i].label), ink);
+        wrap(c, F_UI, (struct du_rect){r.x, r.y + 1, r.w, r.h}, COMP_LINE, _(st_components[i].label), ink);
         if (a->sizes_ok && a->sizes[i].known) {
             char size[24];
-            st_disk_size(size, sizeof(size), a->sizes[i].alloc_bytes ? a->sizes[i].alloc_bytes : a->sizes[i].bytes);
+            component_size(size, sizeof(size), a->sizes[i].alloc_bytes ? a->sizes[i].alloc_bytes : a->sizes[i].bytes);
             right_text(c, F_UI, a->r[2].x + a->r[2].w - 8, r.y + 1, LS, size, ink);
         }
     }
@@ -1040,7 +1083,7 @@ static void paint_components(struct st_app *a, struct du_canvas *c)
         st_disk_size(need, sizeof(need), st_required_estimate(a, chosen | SETUP_COMP_SYSTEM));
         snprintf(line, sizeof(line), _("Space required: \001%s\001 \xc2\xb7 available on the selected disk: %s"), need, avail);
     } else snprintf(line, sizeof(line), _("Space required: \001\xe2\x80\x94\001 \xc2\xb7 available on the selected disk: %s"), avail);
-    text_at(c, F_UI, a->r[3].x, a->r[3].y, LS, line, DU_INK);
+    wrap(c, F_UI, a->r[3], LS, line, DU_INK);
 }
 
 static void paint_user(struct st_app *a, struct du_canvas *c)
@@ -1123,7 +1166,7 @@ static void paint_network(struct st_app *a, struct du_canvas *c)
     heading(c, a->r[0], _(N_H));
     wrap(c, F_UI, a->r[1], LP, a->adapter ? a->adapter : "", DU_INK);
     int none = a->adapter_none;
-    legend(c, a->r[2], "Address");
+    legend(c, a->r[2], _("Address"));
     wrap(c, F_UI, a->r[5], LS, _(N_DHCP), none ? GREY : DU_INK);
     wrap(c, F_UI, a->r[6], LS, _(N_MANUAL), none ? GREY : DU_INK);
     for (int i = 0; i < 4; i++) text_at(c, F_UI, a->r[10 + i].x, a->r[10 + i].y, 19, _(names[i]), a->net_manual && !none ? DU_INK : GREY);
@@ -1153,8 +1196,11 @@ static enum st_mark copy_mark(const struct st_app *a, int row)
     enum setup_phase p = a->progress.phase;
     switch (row) {
     case 0: return p > SETUP_PHASE_FORMAT ? ST_MARK_OK : p >= SETUP_PHASE_PARTITION ? ST_MARK_ACTIVE : ST_MARK_PENDING;
-    case 1: return p > SETUP_PHASE_COPY ? ST_MARK_OK : p == SETUP_PHASE_COPY && a->copy_row_system ? ST_MARK_ACTIVE : ST_MARK_PENDING;
-    case 2: return p > SETUP_PHASE_COPY ? ST_MARK_OK : p == SETUP_PHASE_COPY && a->copy_row_programs ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+    case 1: case 2: {
+        unsigned group = (unsigned)row - 1;
+        if (p > SETUP_PHASE_COPY || (p == SETUP_PHASE_COPY && a->copy.done[group] == a->copy.total[group])) return ST_MARK_OK;
+        return p == SETUP_PHASE_COPY && (a->copy.active == group + 1 || a->copy.done[group]) ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+    }
     case 3: return p > SETUP_PHASE_CONFIGURE ? ST_MARK_OK : p == SETUP_PHASE_CONFIGURE ? ST_MARK_ACTIVE : ST_MARK_PENDING;
     case 4: return p > SETUP_PHASE_PUBLISH ? ST_MARK_OK : p == SETUP_PHASE_PUBLISH ? ST_MARK_ACTIVE : ST_MARK_PENDING;
     default: return p == SETUP_PHASE_COMPLETE ? ST_MARK_OK : ST_MARK_PENDING;
@@ -1170,7 +1216,7 @@ static void paint_copy(struct st_app *a, struct du_canvas *c)
         enum st_mark m = copy_mark(a, i);
         const char *text = _(copy_rows[i]);
         char line[400];
-        if (m == ST_MARK_ACTIVE && (i == 1 || i == 2) && a->step[0]) {
+        if (m == ST_MARK_ACTIVE && (i == 1 || i == 2) && a->copy.active == (unsigned)i && a->step[0]) {
             snprintf(line, sizeof(line), ST_B "%s" ST_B " " EM " %s", _(copy_rows[i]), a->step);
             text = line;
         } else if (m == ST_MARK_ACTIVE) { snprintf(line, sizeof(line), ST_B "%s" ST_B, _(copy_rows[i])); text = line; }
@@ -1218,8 +1264,8 @@ static void paint_restart(struct st_app *a, struct du_canvas *c)
     int y = CY;
     heading(c, (struct du_rect){CX, y, CW, H1}, _(R_H)); y += H1 + 12;
     char files[24], p[300];
-    comma(files, sizeof(files), a->progress.files_total);
-    snprintf(p, sizeof(p), _("CiukiOS 1.0 Beta has been installed on \001%c:\001 and the disk is bootable. The installation was verified: %s files read back with matching sizes and checksums."), a->dest_letter ? a->dest_letter : '?', files);
+    comma(files, sizeof(files), a->verified_files);
+    snprintf(p, sizeof(p), _("CiukiOS 1.0 Beta has been installed on \001%c:\001 and the disk is bootable. The installation was verified: %s files read back with matching sizes and checksums."), 'C', files);
     y += wrap(c, F_UI, (struct du_rect){CX, y, CW, 0x7fff}, LP, p, DU_INK) + 12;
     int h = 10;
     for (int i = 0; i < 3; i++) h += para(F_UI, CW - 24 - 28, 18, _(R_STEPS[i])) + 6;
@@ -1233,11 +1279,11 @@ static void paint_restart(struct st_app *a, struct du_canvas *c)
     }
     y += box.h + 12;
     char logs[240];
-    snprintf(logs, sizeof(logs), _("Setup log saved to %c:\\SYSTEM\\SETUP.LOG. A copy of the hardware report is in %c:\\SYSTEM\\HARDWARE.TXT."), a->dest_letter ? a->dest_letter : '?', a->dest_letter ? a->dest_letter : '?');
+    snprintf(logs, sizeof(logs), _("Setup log saved to %c:\\SYSTEM\\SETUP.LOG. A copy of the hardware report is in %c:\\SYSTEM\\HARDWARE.TXT."), 'C', 'C');
     wrap(c, F_UI, (struct du_rect){CX, y, CW, 0x7fff}, LS, logs, SECONDARY);
     char left[96];
     uint64_t now = a->now, left_s = a->countdown_deadline > now ? (a->countdown_deadline - now + 999999999ull) / 1000000000ull : 0;
-    if (a->restart_state == 0) snprintf(left, sizeof(left), _("Restarting automatically in \001%llu\001 seconds"), (unsigned long long)left_s);
+    if (a->restart_state == 0) snprintf(left, sizeof(left), P_("Restarting automatically in \001%llu\001 second", "Restarting automatically in \001%llu\001 seconds", left_s), (unsigned long long)left_s);
     else if (a->restart_state == 1) snprintf(left, sizeof(left), "%s", _("Remove the Setup CD from the drive."));
     else snprintf(left, sizeof(left), "%s", _("Restarting\xe2\x80\xa6"));
     text_at(c, F_UI, CX, BTN_Y, BTN_H, left, DU_INK);

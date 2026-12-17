@@ -1,5 +1,6 @@
 /* Disk Management on the shared toolkit. All disk I/O is worker-owned.
  * SPDX-License-Identifier: MIT */
+#include "../../src/shared/device_text.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "diskmgmt.h"
 #include "sysui.h"
@@ -155,7 +156,8 @@ static void paint(struct du_ui *u,void *ctx)
         if (two) {
             du_text_fit(c,box.x+6,box.y+3,box.w-10,title,DU_INK);
             du_text_fit(c,box.x+6,box.y+3+line,box.w-10,cap,DU_INK);
-            if (row>=3*line+6) du_text_fit(c,box.x+6,box.y+3+2*line,box.w-10,disk->id.model,DU_GRAY);
+            char model[41]; device_text_display(model,sizeof(model),disk->id.model,40);
+            if (row>=3*line+6) du_text_fit(c,box.x+6,box.y+3+2*line,box.w-10,model,DU_GRAY);
         } else { char one[72]; snprintf(one,sizeof(one),"%s  %s",title,cap); du_text_fit(c,box.x+6,box.y+(row-line)/2,box.w-10,one,DU_INK); }
         struct du_rect bar={box.x+box.w+4,y,724-box.w-4,row}; du_fill(c,bar,DU_WINDOW); du_outline(c,bar,DU_SHADOW);
         uint64_t capacity=disk->id.sectors;

@@ -7,6 +7,7 @@
  * status id; nothing is guessed. */
 #include <ciuki/tzdata.h>
 #include "setup.h"
+#include "../../sdk/private/setup_identity.h"
 #include "../accounts/account_rules.h"
 #include <errno.h>
 #include <stdarg.h>
@@ -159,8 +160,7 @@ static int disk_selector(struct setup_answers *a, const char *v, size_t n)
         size_t text_length = (size_t)(p - text);
         p++;
         if (p < end && *p != ' ') return -1;
-        while (text_length && text[text_length - 1] == ' ') text_length--;
-        while (text_length && *text == ' ') { text++; text_length--; }
+        text_length = st_identity_length(text, text_length);
         if (!text_length) return -1;
         if (same(name, name_length, "model") && !model) {
             if (copy_value(a->disk_model, sizeof(a->disk_model), text, text_length)) return -1;
@@ -401,13 +401,6 @@ int setup_inf_complete(const struct setup_answers *a, struct setup_inf_status *s
     return 0;
 }
 
-static int identity_equal(const char *want, const char *have)
-{
-    while (*have == ' ') have++;
-    size_t n = strlen(have);
-    while (n && have[n - 1] == ' ') n--;
-    return strlen(want) == n && !memcmp(want, have, n);
-}
 
 int setup_inf_disk_rules(const struct setup_answers *a, const struct setup_inf_disk d[16],
                          const char *release, struct setup_inf_status *st)
@@ -417,8 +410,8 @@ int setup_inf_disk_rules(const struct setup_answers *a, const struct setup_inf_d
     for(unsigned i=0;i<16;i++)if(d[i].present) {
         bool match=a->disk==SETUP_DISK_AUTO || (a->disk==SETUP_DISK_ATA0 && i==0) ||
             (a->disk>=SETUP_DISK_SLOT_BASE && a->disk<SETUP_DISK_SLOT_BASE+16 && i==(unsigned)a->disk-SETUP_DISK_SLOT_BASE) ||
-            (a->disk==SETUP_DISK_MATCH && (!a->disk_model[0] || identity_equal(a->disk_model,d[i].model)) &&
-             (!a->disk_serial[0] || identity_equal(a->disk_serial,d[i].serial)));
+            (a->disk==SETUP_DISK_MATCH && (!a->disk_model[0] || st_identity_equal(a->disk_model,d[i].model,40)) &&
+             (!a->disk_serial[0] || st_identity_equal(a->disk_serial,d[i].serial,20)));
         if(match) {selected=i;matches++;}
     }
     if(matches>1)return stop(st,SETUP_ST_AMBIGUOUS,"Disk",0);

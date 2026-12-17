@@ -496,17 +496,7 @@ static void prepare(struct st_app *a)
 }
 
 /* ---- the transaction ---- */
-static int is_system_path(const char *p)
-{
-    while (*p == '\\' || *p == '/') p++;
-    static const char *const roots[] = {"system", "windows", "programs"};
-    for (unsigned i = 0; i < 3; i++) {
-        size_t n = strlen(roots[i]), k = 0;
-        while (k < n && p[k] && (p[k] | 0x20) == roots[i][k]) k++;
-        if (k == n && (p[n] == '\\' || p[n] == '/' || !p[n])) return i < 2;
-    }
-    return 0;
-}
+
 
 /* ---- ACPI power button (lead decision 2026-10-23) ----
  * In Setup mode no desktop observes the kernel's coalesced shutdown request,
@@ -625,12 +615,12 @@ static void cb_progress(void *ctx, const struct setup_progress *p)
          (p->bytes_done >> 20) != (a->progress.bytes_done >> 20)))
         st_record(a, "[setup] progress phase=%u bytes=%" PRIu64 " total=%" PRIu64,
                   (unsigned)p->phase, p->bytes_done, p->bytes_total);
+    /* CONFIGURE is entered only after COPY's read-back verification walk. */
+    if (p->phase == SETUP_PHASE_CONFIGURE && a->progress.phase == SETUP_PHASE_COPY)
+        a->verified_files = a->progress.files_done;
     a->progress = *p; a->progress.step = NULL;
     snprintf(a->step, sizeof(a->step), "%s", p->step ? p->step : "");
-    if (p->phase == SETUP_PHASE_COPY && a->step[0]) {
-        int system = is_system_path(a->step);
-        a->copy_row_system = system; a->copy_row_programs = !system;
-    }
+    if (p->phase == SETUP_PHASE_COPY) st_copy_snapshot(&a->copy);
     a->ui->dirty = 1;
     uint64_t now = now_ns(a);
     if (now - a->last_frame >= 50000000u || p->phase == SETUP_PHASE_COMPLETE) { a->last_frame = now; pump(a, 0); }
@@ -697,6 +687,7 @@ static void install_run(struct st_app *a)
     a->execute_calls++;
     a->executing = 1; a->cancel = 0; a->error_valid = 0;
     memset(&a->progress, 0, sizeof(a->progress)); a->step[0] = 0;
+    a->verified_files = 0; st_copy_snapshot(&a->copy);
     a->tip = 0; a->tip_deadline = now_ns(a) + (uint64_t)ST_TIP_S * 1000000000ull;
     st_record(a, "[setup] install disk=%u components=0x%02x unattended=%d", a->plan.destination_disk, a->plan.components, a->unattended);
     st_goto(a, ST_PAGE_COPY);
@@ -1282,6 +1273,10 @@ static void tick(struct st_app *a)
     power_tick(a);
     if (a->power_action || a->power_terminal || a->quit) return;
     power_poll(a);
+    if (a->page == ST_PAGE_NETWORK && a->now >= a->net_refresh_at) {
+        a->net_refresh_at = a->now + 250000000ull;
+        st_network_refresh(a);
+    }
     /* The restart countdown waits while the power dialog asks. */
     if (a->page == ST_PAGE_RESTART && !(a->ui->dialog.kind && a->ui->dialog.id == ST_DLG_POWER)) restart_tick(a);
     if (a->page == ST_PAGE_COPY && a->now >= a->tip_deadline) {

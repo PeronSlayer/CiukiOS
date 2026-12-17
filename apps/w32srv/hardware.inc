@@ -48,6 +48,7 @@
  *    CONFIGMG's memory on Windows 98; here a fixed address per channel and
  *    per optical slot. Status 0000600Ah: DN_DRIVER_LOADED | DN_STARTED |
  *    DN_DISABLEABLE | DN_REMOVABLE (cfgmgr32.h); Problem 0. */
+#include "../../src/shared/device_text.h"
 #if defined(__CIUKIOS__) && !defined(__linux__)
 #include <ciuki/abi.h>
 #include <fcntl.h>
@@ -98,7 +99,7 @@ unsigned wr_cd_probe(struct wr_cd_drive *out, unsigned max)
             memcpy(d->vendor, "ATAPI   ", 9); memcpy(d->revision, "    ", 5);
             memset(d->product, ' ', 16); d->product[16] = 0;
             if (!ciuki_devctl(fd, MEDIA_CD_INFO, &info, sizeof(info)))
-                for (unsigned i = 0; i < 16 && info.model[i]; i++) d->product[i] = info.model[i] == '_' ? ' ' : info.model[i];
+                device_text_field(d->product, 16, info.model, 40);
         }
     }
     close(fd);

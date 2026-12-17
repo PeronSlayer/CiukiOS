@@ -67,7 +67,9 @@ class FirstbootTests(unittest.TestCase):
                             '-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-include',str(ROOT/'tests/host/desktop/replay_base.h'),
                             '-I'+str(d/'include'),'-I'+str(ROOT/'src/kernel/include'),
                             *map(lambda s:str(ROOT/s),sources),'-o',str(binary)],check=True)
-            checked=subprocess.run([binary,d/'registry',portrait],check=True,text=True,capture_output=True)
+            subprocess.run([sys.executable,'-B',str(ROOT/'scripts/l10n.py'),'compile','--out',str(d/'locale')],check=True,stdout=subprocess.DEVNULL)
+            checked=subprocess.run([binary,d/'registry',portrait],text=True,capture_output=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(d/'locale')))
+            self.assertEqual(checked.returncode,0,checked.stdout+checked.stderr)
             print(checked.stdout,end='')
             # Compare the production C lookup and actual generated runner
             # steps, so changing either side independently fails the oracle.
@@ -97,5 +99,13 @@ class FirstbootTests(unittest.TestCase):
             spec=importlib.util.spec_from_file_location('fb_review',ROOT/'tests/host/desktop/frame_review.py')
             review=importlib.util.module_from_spec(spec);spec.loader.exec_module(review)
             for p in (d/'registry').glob('*.frame'):review.capture('firstboot-'+p.stem,p.read_bytes(),640,480)
+            fixtures={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((d/'registry').glob('setupui-*.xrgb'))}
+            self.assertEqual(len(fixtures),42)
+            pins=ROOT/'tests/host/desktop/firstboot-setupui-goldens.json'
+            if os.environ.get('CIUKI_RECORD_FIRSTBOOT'):pins.write_text(json.dumps(fixtures,indent=2,sort_keys=True)+'\n')
+            self.assertEqual(fixtures,json.loads(pins.read_text()))
+            for p in (d/'registry').glob('setupui-*.xrgb'):
+                width,height=map(int,p.stem.rsplit('-',1)[1].split('x'))
+                review.capture('firstboot-'+p.stem,p.read_bytes(),width,height)
 
 if __name__=='__main__':unittest.main()

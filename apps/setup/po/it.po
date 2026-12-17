@@ -960,7 +960,7 @@ msgstr "Il sistema viene sempre installato. Tutto il resto può essere aggiunto 
 
 #: apps/setup/pages.c
 msgid "Restore defaults"
-msgstr "Ripristina predefiniti"
+msgstr "Ripristina impostazioni predefinite"
 
 #: apps/setup/pages.c
 msgid "The computer name identifies this PC to the other players on the LAN. The keyboard layout and clock apply to the whole system."
@@ -1636,8 +1636,10 @@ msgstr "Registro dell'installazione salvato in %c:\\SYSTEM\\SETUP.LOG. Una copia
 
 #: apps/setup/pages.c
 #, c-format
-msgid "Restarting automatically in %llu seconds"
-msgstr "Riavvio automatico tra %llu secondi"
+msgid "Restarting automatically in %llu second"
+msgid_plural "Restarting automatically in %llu seconds"
+msgstr[0] "Riavvio automatico tra %llu secondo"
+msgstr[1] "Riavvio automatico tra %llu secondi"
 
 #: apps/setup/pages.c
 msgid "Restarting…"
@@ -1914,3 +1916,11 @@ msgstr "Sincronizzazione dello ZIP. Lascia collegato il supporto. Annulla interr
 
 msgid "Publishing CIUKILOG.ZIP. Keep the medium connected."
 msgstr "Pubblicazione di CIUKILOG.ZIP. Lascia collegato il supporto."
+
+#: apps/setup/pages.c
+msgid "Address"
+msgstr "Indirizzo"
+
+#: apps/setup/pages.c
+msgid "Finished"
+msgstr "Completata"

@@ -168,6 +168,8 @@ int sata_probe(struct sata_port *p,unsigned unit,uint8_t id[512])
 {
     CHECK(p->table && pins_count>=2 && unit==0);memset(id,0,512);
     if(packet_test)return SATA_PACKET;
+    const char *model="  A_B=C  D";
+    for(unsigned i=0;i<40;i++)id[54+(i^1u)]=i<strlen(model)?(uint8_t)model[i]:' ';
     fs_wr16(id+98,0x300);fs_wr16(id+166,0x7400);fs_wr16(id+174,0x4000);fs_wr32(id+200,4096);fs_wr32(id+120,4096);
     return 0;
 }
@@ -564,6 +566,7 @@ int main(void)
     puts("PASS q35 AHCI native owner: PI discovery before channel assignment, all six ports stopped, physical port 5 read/write/flush");
     ahci_inventory_cases();
     clear_test();CHECK(bind_test(&c,&pci)==1);struct ata_device *d=&c.devices[0];
+    CHECK(!strcmp(d->model,"  A_B=C  D"));
     CHECK(d->identified && d->raid_checked && !d->raid_member && !d->write_commands && !writes && !flushes);
     CHECK(d->block.queue==&c.requests && d->dma_enabled && d->block.capacity==4096 && blkdev_durable(&d->block));
     CHECK(!d->block.read(&d->block,0,32,data) && reads==4); /* one metadata read plus 15+15+2 */

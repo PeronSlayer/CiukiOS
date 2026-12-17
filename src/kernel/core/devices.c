@@ -1,3 +1,4 @@
+#include "../../shared/device_text.h"
 #include <ciuki/boot_buffers.h>
 #include <ciuki/system_settings.h>
 /* Read-only inventory. Sources and invariants: docs/design/device-manager.md.
@@ -865,11 +866,12 @@ void devices_snapshot(struct ciuki_devices_info *out)
         for (unsigned unit = 0; unit < ATA_DEVICES; unit++) {
             const struct ata_device *disk = ata_inventory_get(c, unit);
             if (!disk) continue;
-            char writes[48];
+            char writes[48], model[41];
+            device_text_display(model, sizeof(model), disk->model, 40);
             bool setup = !disk->atapi && setup_mode && setup_mode();
             if (setup) klog("[setup] writes disk=%u count=%llu", c * 2 + unit, (unsigned long long)disk->write_commands);
             d = append(out, 0x40100 + c * 2 + unit, disk->atapi ? CIUKI_DEVICE_CDROM : CIUKI_DEVICE_DISK,
-                sata ? CIUKI_BUS_PCI : CIUKI_BUS_LEGACY, disk->model, sata && !disk->channel->sata_sff ? "sata-libata" : "ata-pio", disk->block.quarantined || disk->channel->quiescing ?
+                sata ? CIUKI_BUS_PCI : CIUKI_BUS_LEGACY, model, sata && !disk->channel->sata_sff ? "sata-libata" : "ata-pio", disk->block.quarantined || disk->channel->quiescing ?
                 CIUKI_DEVICE_QUARANTINED : CIUKI_DEVICE_READY, disk->atapi ?
                 disk->media==ATAPI_NO_MEDIUM ? "no_medium_or_ejected" : disk->media==ATAPI_READY ? "media_ready" : "media_unavailable" :
                 disk->raid_reason ? disk->raid_reason : setup ? setup_writes(writes, disk->write_commands) :

@@ -237,7 +237,7 @@ msgstr "È stato inserito un disco o un'unità."
 
 #: apps/desktop/access_desktop.c apps/desktop/l10n_shared.inc
 msgid "Sound"
-msgstr "Suono"
+msgstr "Audio"
 
 #: apps/desktop/access_desktop.c
 #, c-format
@@ -4530,3 +4530,79 @@ msgstr "Impossibile avviare il programma con gli argomenti o la cartella di lavo
 #: apps/desktop/win32_storage.inc
 msgid "CiukiOS could not complete the request for the Windows programs. Try again."
 msgstr "CiukiOS non ha potuto completare la richiesta per i programmi Windows. Riprovare."
+
+#: apps/desktop/firstboot.c
+msgid "3D acceleration"
+msgstr "Accelerazione 3D"
+
+#: apps/desktop/firstboot.c
+msgid "Bundled games"
+msgstr "Giochi inclusi"
+
+#: apps/desktop/firstboot.c
+msgid "Secure random numbers"
+msgstr "Numeri casuali sicuri"
+
+#: apps/desktop/firstboot.c
+msgid "Installation summary"
+msgstr "Riepilogo dell'installazione"
+
+#: apps/desktop/firstboot.c
+msgid "Waiting"
+msgstr "In attesa"
+
+#: apps/desktop/firstboot.c
+msgid "Check complete"
+msgstr "Controllo completato"
+
+#: apps/desktop/firstboot.c
+msgid "Not available"
+msgstr "Non disponibile"
+
+#: apps/desktop/firstboot.c
+msgid "Needs attention"
+msgstr "Da controllare"
+
+#: apps/desktop/firstboot.c
+msgid "Deferred"
+msgstr "Rimandato"
+
+#: apps/desktop/firstboot.c
+msgid "Checking..."
+msgstr "Controllo in corso..."
+
+#: apps/desktop/firstboot.c
+msgid "Software rendering in use"
+msgstr "Rendering software in uso"
+
+#: apps/desktop/firstboot.c
+msgid "%s: %s"
+msgstr "%s: %s"
+
+#: apps/desktop/firstboot.c
+msgid "Hardware acceleration enabled"
+msgstr "Accelerazione hardware attivata"
+
+#: apps/desktop/firstboot.c
+msgid "Sound check complete"
+msgstr "Controllo audio completato"
+
+#: apps/desktop/firstboot.c
+msgid "Connected"
+msgstr "Connessione stabilita"
+
+#: apps/desktop/firstboot.c
+msgid "Registration complete"
+msgstr "Registrazione completata"
+
+#: apps/desktop/firstboot.c
+msgid "Available"
+msgstr "Disponibile"
+
+#: apps/desktop/firstboot.c
+msgid "Clock check complete"
+msgstr "Controllo dell’orologio completato"
+
+#: apps/desktop/firstboot.c
+msgid "Installation complete"
+msgstr "Installazione completata"
