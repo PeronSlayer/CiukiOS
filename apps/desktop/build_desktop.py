@@ -405,6 +405,11 @@ def build():
     for name, files in ACCESSORIES.items():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]
     sources["control"] += ["../control/printing.c"]
+    # fx-updatedist: CiukiOS Update's online client (apps/update/ota.h) over the browser's verified TLS and HTTP framing,
+    # as the Hardware Report's upload; the window also hosts the Automatic Updates agent (--agent, agent.c).
+    ota = ["../update/ota.c", "../update/ota_native.c", "../../sdk/netsurf/port/tls.c", "../../sdk/netsurf/port/http.c"]
+    sources["update"] += [*ota, "../update/agent.c"]
+    sources["ciuki-update"] += ota
     # fx-mail round 4 (D13): Mail prints plain-text messages through libprint, as CiukNote.
     for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial", "mail", "areatest"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
@@ -429,12 +434,12 @@ def build():
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name in ("printers", "printspool") else []),   # fx-pointprint c25: NDS arithmetic
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="netshare" else []),
                           *(mail_flags if name == "mail" else []),
-                          *([*upload_flags, "-I", str(ROOT / "sdk/libzip")] if name == "hwreport" else []),
+                          *([*upload_flags, "-I", str(ROOT / "sdk/libzip")] if name in ("hwreport", "update", "ciuki-update") else []),
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
-                          *(upload_libs if name == "hwreport" else []),
+                          *(upload_libs if name in ("hwreport", "update", "ciuki-update") else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name in ("terminal", "cmd") else []),
-                          *(["-lzip"] if name in ("files", "printers", "hwreport") else []),
+                          *(["-lzip"] if name in ("files", "printers", "hwreport", "update", "ciuki-update") else []),
                           *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []),
                           # fx-picfreeze round 2: fd_guard.c protects the desktop's display, input and output descriptors.
                           *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers", "printspool", "hwreport") else []), "-o", str(OUT / name)]

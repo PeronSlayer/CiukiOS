@@ -343,7 +343,7 @@ int main(int argc, char **argv)
         .summary="Printing failed",.body="\"Report.txt\" could not be printed on Office Laser. Open the printer to retry or cancel it.",
         .action_count=1,.action_key={"queue:2"},.action_label={"Open Printer"}};
     struct ciuki_message pm[DESK_NOTIFY_MESSAGES]; int pn=desk_notify_messages(&pr,pm); assert(pn>0);
-    for (int k=0;k<pn;k++) { struct desk_packet p; assert(desk_parse(&pm[k],1,NULL,&p)); desk_shell_notify_service(&d,&p); }
+    for (int k=0;k<pn;k++) { struct desk_packet p; assert(desk_parse(&pm[k],1,NULL,&p)); desk_shell_notify_service(&d,SH_NOTIFY_PRINT,&p); }
     settle(); assert(panels(b)==1 && !strcmp(d.sh.notification.title,"Printing failed"));
     composite(); frame("notify-print");
     { int bx=b[0].x+b[0].w-20, byy=b[0].y+b[0].h-16; pointer(bx,byy); press(1); press(0); }
@@ -351,8 +351,46 @@ int main(int argc, char **argv)
     settle();
     /* A service key that is not a queue is refused (the action stays the shell's own). */
     pr.serial=2; pr.action_key[0]="rm -rf"; pn=desk_notify_messages(&pr,pm);
-    for (int k=0;k<pn;k++) { struct desk_packet p; assert(desk_parse(&pm[k],1,NULL,&p)); desk_shell_notify_service(&d,&p); }
+    for (int k=0;k<pn;k++) { struct desk_packet p; assert(desk_parse(&pm[k],1,NULL,&p)); desk_shell_notify_service(&d,SH_NOTIFY_PRINT,&p); }
     settle(); assert(!panels(b));
+    /* fx-updatedist: the Automatic Updates agent's channel: its notice opens CiukiOS Update on the update found, shows
+     * the tray icon (its tooltip and click do the same), replaces the previous update notice, and only update: keys pass. */
+    snprintf(d.programs[2].name,sizeof(d.programs[2].name),"update"); d.program_count=3;
+    struct desk_notify_request ur={.serial=1,.urgency=1,.timeout_ms=-1,.app="CiukiOS Update",.icon="software-update-available",.category="system.update",
+        .summary="Updates are available",.body="CiukiOS 1.0 Beta 2 is available. Click Download to download it.",
+        .action_count=1,.action_key={"update:download"},.action_label={"Download"}};
+    struct desk_box tray_before=desk_shell_tray_box(&d);
+    assert(!d.sh.update_tray && !desk_shell_tray_icon_box(&d,SH_TRAY_UPDATE).w);
+    pn=desk_notify_messages(&ur,pm);
+    for (int k=0;k<pn;k++) { struct desk_packet p; assert(desk_parse(&pm[k],1,NULL,&p)); desk_shell_notify_service(&d,SH_NOTIFY_UPDATE,&p); }
+    settle(); assert(panels(b)==1 && !strcmp(d.sh.notification.title,"Updates are available") && d.sh.update_tray==1);
+    struct desk_box update_icon=desk_shell_tray_icon_box(&d,SH_TRAY_UPDATE);
+    assert(update_icon.w==SH_TRAY_ICON_SIZE && desk_shell_tray_box(&d).w==tray_before.w+SH_TRAY_ICON_SIZE+SH_TRAY_GAP);
+    assert(update_icon.x<desk_shell_tray_icon_box(&d,SH_TRAY_NETWORK).x && update_icon.x<desk_shell_tray_icon_box(&d,SH_TRAY_VOLUME).x);
+    launched[0]=0; { int bx=b[0].x+b[0].w-20, byy=b[0].y+b[0].h-16; pointer(bx,byy); press(1); press(0); }
+    assert(!strcmp(launched,"update") && !strcmp(launched_arg,"--page=install") && !d.sh.update_tray && desk_shell_tray_box(&d).w==tray_before.w);
+    settle();
+    /* Ready to install: replaces the available notice; the icon's tooltip says so and its click opens CiukiOS Update. */
+    ur.serial=2; ur.summary="Updates are ready to install"; ur.body="CiukiOS 1.0 Beta 2 has been downloaded and checked. Click Install to install it.";
+    ur.action_key[0]="update:install"; ur.action_label[0]="Install"; pn=desk_notify_messages(&ur,pm);
+    for (int k=0;k<pn;k++) { struct desk_packet p; assert(desk_parse(&pm[k],1,NULL,&p)); desk_shell_notify_service(&d,SH_NOTIFY_UPDATE,&p); }
+    settle(); assert(panels(b)==1 && d.sh.update_tray==2);
+    unsigned live=0; for (unsigned k=0;k<d.sh.notify.history_count;k++) if (d.sh.notify.history[k].live && d.sh.notify.history[k].note.s.kind==SH_NOTIFY_UPDATE) live++;
+    assert(live==1);
+    composite(); frame("notify-update");
+    update_icon=desk_shell_tray_icon_box(&d,SH_TRAY_UPDATE); pointer(update_icon.x+8,update_icon.y+8); tick(700*MS);
+    { char tip[128]; assert(d.sh.tooltip==12); desk_shell_tooltip_text(&d,tip,sizeof(tip)); assert(!strcmp(tip,"Updates are ready to install")); }
+    launched[0]=0; press(1); (void)desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
+    assert(!strcmp(launched,"update") && !strcmp(launched_arg,"--page=install") && !d.sh.update_tray);
+    clear_all(); settle();
+    /* A key of another service is refused on the update channel, and an update key on the spooler's. */
+    ur.serial=3; ur.action_key[0]="queue:1"; pn=desk_notify_messages(&ur,pm);
+    for (int k=0;k<pn;k++) { struct desk_packet p; assert(desk_parse(&pm[k],1,NULL,&p)); desk_shell_notify_service(&d,SH_NOTIFY_UPDATE,&p); }
+    ur.serial=4; ur.action_key[0]="update:install"; pn=desk_notify_messages(&ur,pm);
+    for (int k=0;k<pn;k++) { struct desk_packet p; assert(desk_parse(&pm[k],1,NULL,&p)); desk_shell_notify_service(&d,SH_NOTIFY_PRINT,&p); }
+    settle(); assert(!panels(b) && !d.sh.update_tray);
+    puts("PASS fx-updatedist: the Automatic Updates agent's notices open CiukiOS Update on its install page, show the tray icon "
+         "with its tooltip and click, replace each other; another service's keys refused on each channel");
     static struct ciuki_device_record devices[3];
     devices[0]=(struct ciuki_device_record){.class_id=CIUKI_DEVICE_SOUND,.bus_type=CIUKI_BUS_PCI,.state=CIUKI_DEVICE_READY};
     snprintf(devices[0].name,sizeof(devices[0].name),"Ensoniq AudioPCI");

@@ -3,7 +3,12 @@
  * update packages found in the update folders, on removable disks or chosen
  * with Browse, Install (live when safe, otherwise restart consent), Confirm, Cancel and Restore
  * previous version, as Windows 98's Windows Update product list and Restore
- * page (Resource Kit wrkc27_2.htm). */
+ * page (Resource Kit wrkc27_2.htm).
+ * fx-updatedist: Check Now, Download and Install from ciukios.com (the check
+ * and the download run on the window's worker thread), the release notes
+ * link, Install from File (the Browse flow), Update History and Automatic
+ * Updates with Windows Me's three settings (KB 268331; administrators only,
+ * as Windows XP, KB 306525). */
 #include "update_centre.h"
 #include "l10n.h"
 #include <errno.h>
@@ -12,6 +17,27 @@
 #include <stdlib.h>
 #include <pthread.h>
 
+/* The window's one worker thread: a staging (install, retry), a check or a download. */
+enum { UPD_WORK_STAGE, UPD_WORK_CHECK, UPD_WORK_DOWNLOAD };
+#define UPD_ONLINE_BOTTOM 122   /* the online text and its link end above the separator at y 124 */
+
+struct upd_worker {
+    pthread_t thread;
+    const struct upd_host *host;
+    int kind;
+    struct ciuki_update_job job;
+    int done,error;
+    volatile int cancel;
+    uint32_t held,total;
+    enum ota_status status;
+    int ready;
+    struct update_config config;
+    struct ota_local local;
+    struct ota_check check;
+    struct ciuki_update_cache cache;
+    char reason[96];
+};
+static int staging(const struct upd_app *a) { return a->worker && a->worker->kind==UPD_WORK_STAGE; }
 static void set_text(struct upd_app *a, int id, const char *text)
 {
     struct du_widget *w = du_get(a->ui, id);
@@ -69,6 +95,47 @@ static void component_text(const char *source,char out[256])
         source+=n;
     }
 }
+/* fx-updatedist: the online part's text, the release notes link and the download's progress. */
+static void online_text(struct upd_app *a)
+{
+    char *out=a->online_text; size_t cap=sizeof(a->online_text);
+    switch(a->online) {
+    case UPD_ONLINE_CHECKING: snprintf(out,cap,"%s",_("Looking for updates on ciukios.com...")); break;
+    case UPD_ONLINE_DOWNLOADING: {
+        char version[48],held[32],total[32]; size_t n=0;
+        for(;a->check.record.version[n] && a->check.record.version[n]!='+' && n+1<sizeof(version);n++)version[n]=a->check.record.version[n];
+        version[n]=0;
+        upd_size_text(a->held,held,sizeof(held)); upd_size_text(a->total ? a->total : a->check.record.size,total,sizeof(total));
+        snprintf(out,cap,_("Downloading CiukiOS %s: %s of %s."),version,held,total);
+        break;
+    }
+    case UPD_ONLINE_RESULT: {
+        int failed=a->download!=OTA_OK && a->check.status==OTA_FOUND && !a->ready;
+        upd_check_text(&a->check,&a->local,failed ? UPD_FOUND_BRIEF : a->ready,out,cap);
+        size_t at=strlen(out);
+        if(failed && at<cap) snprintf(out+at,cap-at," %s",upd_ota_text(a->download));
+        break;
+    }
+    default:
+        snprintf(out,cap,"%s",!a->host || !a->host->check ? _("Updates from ciukios.com are not available in this session.") :
+                 a->config.automatic==UPDATE_AUTO_OFF ? _("Automatic updating is turned off. Click Check Now to look for updates on ciukios.com.") :
+                 _("Click Check Now to look for updates on ciukios.com."));
+        break;
+    }
+    set_text(a,UPD_ONLINE,out);
+    struct du_widget *notes=du_get(a->ui,UPD_NOTES),*text=du_get(a->ui,UPD_ONLINE);
+    int shown=(a->online==UPD_ONLINE_RESULT || a->online==UPD_ONLINE_DOWNLOADING) && a->check.status==OTA_FOUND && a->notes_url[0];
+    if(!notes || !text) return;
+    /* The link follows the text's last line; the text takes the whole area above the separator without it. */
+    int pitch=desk_font_line(desk_theme->font_ui)+1,lines=du_text_wrap(NULL,text->box,out,0);
+    int link_y=text->box.y+lines*pitch+2; if(link_y>UPD_ONLINE_BOTTOM-20) link_y=UPD_ONLINE_BOTTOM-20;
+    int height=shown ? link_y-text->box.y : UPD_ONLINE_BOTTOM-text->box.y;
+    if(text->box.h!=height || notes->box.y!=link_y || notes->hidden!=!shown) {
+        du_invalidate(a->ui,(struct du_rect){text->box.x-4,text->box.y,text->box.w+8,UPD_ONLINE_BOTTOM-text->box.y});
+        text->box.h=height; notes->box.y=link_y; notes->hidden=(uint8_t)!shown;
+        if(!shown && du_focused(a->ui)==UPD_NOTES) du_focus(a->ui,UPD_CHECK);
+    }
+}
 static void show(struct upd_app *a)
 {
     char activity[768],components[256];
@@ -89,6 +156,11 @@ static void show(struct upd_app *a)
     uint32_t ph=a->status.phase;
     int running=ph==CIUKI_UPDATE_PHASE_VERIFY || ph==CIUKI_UPDATE_PHASE_COPY || ph==CIUKI_UPDATE_PHASE_FINALIZE;
     int level=running ? (int)a->status.progress : ph==CIUKI_UPDATE_PHASE_DONE && a->installed_here ? 100 : 0;
+    /* fx-updatedist: the bar shows the download while it runs. */
+    if(a->online==UPD_ONLINE_DOWNLOADING) {
+        uint32_t total=a->total ? a->total : a->check.record.size;
+        level=total ? (int)((uint64_t)a->held*100u/total) : 0;
+    }
     if(level<0)level=0; if(level>100)level=100;
     if(progress && progress->value!=level) { progress->value=level; du_invalidate_widget(a->ui,UPD_PROGRESS); }
     upd_status_text(&a->status, a->status_text, sizeof(a->status_text));
@@ -112,7 +184,7 @@ static void show(struct upd_app *a)
     const struct upd_package *p = a->selected >= 0 && (unsigned)a->selected < a->count ? &a->packages[a->selected] : NULL;
     if (!p) snprintf(a->details, sizeof(a->details), "%s", rows ? _("Select an update to see its details.") :
                      _("No updates are available to install. Copy a CiukiOS update package (.cup) to the Updates folder of Documents, "
-                       "insert the disk that holds it and click Check Removable Disks, or click Browse."));
+                       "insert the disk that holds it and click Check Removable Disks, or click Install from File."));
     else if (!upd_listed(p->state)) upd_unlisted_text(p->state, p->path, a->details, sizeof(a->details));
     else snprintf(a->details, sizeof(a->details),
                   _("Version %s, built %s: %u files (%u from patches, %u removed), %llu KB to copy. Source: %.160s. "
@@ -122,9 +194,15 @@ static void show(struct upd_app *a)
     set_text(a, UPD_DETAILS, a->details);
     int pending = (a->status.flags & CIUKI_UPDATE_FLAG_PENDING) != 0;
     int busy=a->worker || (a->status.flags & CIUKI_UPDATE_FLAG_BUSY);
+    online_text(a);
     set_disabled(a, UPD_INSTALL, !p || p->state != UPD_READY || pending || busy);
     set_disabled(a, UPD_RETRY, !pending || !a->status.in_use[0] || busy);
-    set_disabled(a, UPD_CLOSE, busy);
+    /* fx-updatedist: a check or a download is cancelled by Close; a staging is not interrupted. */
+    set_disabled(a, UPD_CLOSE, staging(a) || (a->status.flags & CIUKI_UPDATE_FLAG_BUSY));
+    set_disabled(a, UPD_CHECK, !a->host || !a->host->check || busy);
+    set_disabled(a, UPD_DOWNLOAD, !a->host || !a->host->download || a->online!=UPD_ONLINE_RESULT || a->check.status!=OTA_FOUND || pending || busy);
+    set_disabled(a, UPD_AUTO, !a->host || !a->host->config);
+    set_disabled(a, UPD_HISTORY, !a->host || !a->host->history);
     set_disabled(a, UPD_RESTART, !pending || busy);
     set_disabled(a, UPD_CANCEL_STAGED, !pending || busy);
     set_disabled(a, UPD_CONFIRM, !(a->status.state == CIUKI_UPDATE_STATE_ARMED && (a->status.flags & CIUKI_UPDATE_FLAG_HELD)) || busy);
@@ -206,12 +284,6 @@ int upd_install(struct upd_app *a)
     int r=call(a,CIUKI_UPDATE_STAGE,a->packages[a->selected].path);
     installed(a,r); return r;
 }
-struct upd_worker {
-    pthread_t thread;
-    const struct upd_host *host;
-    struct ciuki_update_job job;
-    int done,error;
-};
 static void *install_worker(void *arg)
 {
     struct upd_worker *w=arg;
@@ -219,23 +291,109 @@ static void *install_worker(void *arg)
     __atomic_store_n(&w->done,1,__ATOMIC_RELEASE);
     return NULL;
 }
+/* fx-updatedist: the check and the download, on the worker thread. */
+static void download_progress(void *ctx,uint32_t held,uint32_t total)
+{
+    struct upd_worker *w=ctx;
+    __atomic_store_n(&w->total,total,__ATOMIC_RELEASE); __atomic_store_n(&w->held,held,__ATOMIC_RELEASE);
+}
+static void *online_worker(void *arg)
+{
+    struct upd_worker *w=arg; const struct upd_host *h=w->host;
+    if(w->kind==UPD_WORK_CHECK) {
+        int e=h->local ? h->local(h->ctx,&w->local) : -ENOSYS;
+        w->status=e ? OTA_SYSTEM : h->check(h->ctx,&w->cancel,&w->config,&w->local,&w->check);
+        w->check.status=w->status;
+        if(w->status==OTA_FOUND && h->cached) w->ready=h->cached(h->ctx,&w->config,&w->check.record,&w->cache)==1;
+    } else {
+        w->status=h->download(h->ctx,&w->cancel,download_progress,w,&w->config,&w->check.record,&w->cache,w->reason);
+        w->ready=w->status==OTA_OK;
+    }
+    __atomic_store_n(&w->done,1,__ATOMIC_RELEASE);
+    return NULL;
+}
+static int start_online(struct upd_app *a,int kind)
+{
+    if(a->worker) return -EBUSY;
+    if(!a->host || (kind==UPD_WORK_CHECK ? !a->host->check : !a->host->download)) return -ENOSYS;
+    struct upd_worker *w=calloc(1,sizeof(*w));
+    if(!w) { info(a,UPD_D_INFO,upd_error_text(-ENOMEM),DU_DLG_ICON_ERROR); return -ENOMEM; }
+    w->host=a->host; w->kind=kind; w->config=a->config;
+    if(kind==UPD_WORK_DOWNLOAD) { w->check=a->check; w->local=a->local; }
+    int e=pthread_create(&w->thread,NULL,online_worker,w);
+    if(e) { free(w); info(a,UPD_D_INFO,upd_error_text(-e),DU_DLG_ICON_ERROR); return -e; }
+    a->worker=w;
+    if(kind==UPD_WORK_CHECK) { a->online=UPD_ONLINE_CHECKING; a->ready=0; a->download=OTA_OK; a->notes_url[0]=0; }
+    else { a->online=UPD_ONLINE_DOWNLOADING; a->held=0; a->total=a->check.record.size; a->download=OTA_OK; }
+    show(a);
+    return 0;
+}
+int upd_check_now(struct upd_app *a)
+{
+    if(a->host && a->host->config) a->host->config(a->host->ctx,&a->config);
+    return start_online(a,UPD_WORK_CHECK);
+}
 static void start_install(struct upd_app *a,uint32_t action)
 {
     if(a->worker)return;
     struct upd_worker *w=calloc(1,sizeof(*w));
     if(!w) { info(a,UPD_D_INFO,upd_error_text(-ENOMEM),DU_DLG_ICON_ERROR); return; }
-    w->host=a->host; w->job.version=CIUKI_UPDATE_VERSION; w->job.size=sizeof(w->job); w->job.action=action;
-    if(action==CIUKI_UPDATE_STAGE && a->selected>=0)
+    w->host=a->host; w->kind=UPD_WORK_STAGE; w->job.version=CIUKI_UPDATE_VERSION; w->job.size=sizeof(w->job); w->job.action=action;
+    /* fx-updatedist: the download is staged from the sealed cache, as any package (the kernel checks it again). */
+    if(action==CIUKI_UPDATE_STAGE && a->install_cached)
+        snprintf(w->job.path,sizeof(w->job.path),"%s",UPDATE_CACHE_PACKAGE);
+    else if(action==CIUKI_UPDATE_STAGE && a->selected>=0)
         snprintf(w->job.path,sizeof(w->job.path),"%s",a->packages[a->selected].path);
     int e=pthread_create(&w->thread,NULL,install_worker,w);
-    if(e) { free(w); info(a,UPD_D_INFO,upd_error_text(-e),DU_DLG_ICON_ERROR); return; }
+    if(e) { free(w); a->install_cached=0; info(a,UPD_D_INFO,upd_error_text(-e),DU_DLG_ICON_ERROR); return; }
     a->worker=w; a->installed_here=1; a->status.phase=CIUKI_UPDATE_PHASE_VERIFY; a->status.progress=0; show(a);
+}
+/* fx-updatedist: install the downloaded package. Only an administrator installs (Windows XP: "Only administrators
+ * can add or remove programs, including updates"); CiukiOS has no Run as elevation yet
+ * (docs/design/user-security-contract.md), so a standard user is told to log on as one. The restart that may
+ * follow is asked as for any package (restart_prompt): never without consent. */
+static void install_downloaded(struct upd_app *a)
+{
+    if(!a->ready || a->worker) return;
+    if(!a->host || !a->host->admin || !a->host->admin(a->host->ctx)) {
+        info(a,UPD_D_INFO,_("Installing updates requires an administrator. Log on as an administrator to install this update."),DU_DLG_ICON_WARNING);
+        return;
+    }
+    a->install_cached=1; start_install(a,CIUKI_UPDATE_STAGE);
+}
+static void notes_url(struct upd_app *a)
+{
+    a->notes_url[0]=0;
+    if(a->check.status!=OTA_FOUND || !a->host || !a->host->url_text) return;
+    const char *relative=!strcmp(ciuki_intl_language_code(),"it") ? a->check.record.notes_it : a->check.record.notes_en;
+    if(!relative[0]) relative=a->check.record.notes_en;
+    if(relative[0] && a->host->url_text(a->host->ctx,&a->config,relative,a->notes_url,sizeof(a->notes_url))) a->notes_url[0]=0;
+}
+static void online_done(struct upd_app *a,struct upd_worker *w)
+{
+    int cancelled=w->status==OTA_CANCELLED || w->cancel;
+    if(w->kind==UPD_WORK_CHECK) {
+        if(cancelled) { a->online=UPD_ONLINE_IDLE; show(a); return; }
+        a->check=w->check; a->local=w->local; a->ready=w->ready; a->online=UPD_ONLINE_RESULT;
+        notes_url(a); show(a);
+        if(a->check.status==OTA_FOUND && !du_get(a->ui,UPD_DOWNLOAD)->disabled) du_focus(a->ui,UPD_DOWNLOAD);
+        return;
+    }
+    a->online=UPD_ONLINE_RESULT; a->held=w->held; a->total=w->total;
+    if(w->status==OTA_OK) { a->ready=1; a->download=OTA_OK; show(a); install_downloaded(a); return; }
+    a->ready=0; a->download=cancelled ? OTA_CANCELLED : w->status; show(a);
+    if(!cancelled) info(a,UPD_D_INFO,upd_ota_text(w->status),w->status==OTA_DAMAGED || w->status==OTA_NO_SPACE ? DU_DLG_ICON_ERROR : DU_DLG_ICON_WARNING);
 }
 void upd_poll(struct upd_app *a)
 {
     if(a->worker && __atomic_load_n(&a->worker->done,__ATOMIC_ACQUIRE)) {
         struct upd_worker *w=a->worker; pthread_join(w->thread,NULL); a->worker=NULL;
-        int e=w->error; if(!e)a->status=w->job; free(w); installed(a,e); return;
+        if(w->kind!=UPD_WORK_STAGE) { online_done(a,w); free(w); return; }
+        int e=w->error; if(!e)a->status=w->job; free(w); a->install_cached=0; installed(a,e); return;
+    }
+    if(a->worker && a->worker->kind==UPD_WORK_DOWNLOAD) {
+        uint32_t held=__atomic_load_n(&a->worker->held,__ATOMIC_ACQUIRE),total=__atomic_load_n(&a->worker->total,__ATOMIC_ACQUIRE);
+        if(held!=a->held || (total && total!=a->total)) { a->held=held; if(total)a->total=total; show(a); }
     }
     struct ciuki_update_job previous=a->status;
     int e=call(a,CIUKI_UPDATE_STATUS,NULL);
@@ -248,7 +406,7 @@ static void update_service(struct du_ui *u,void *ctx)
 { (void)u; struct upd_app *a=ctx; if(a->worker && __atomic_load_n(&a->worker->done,__ATOMIC_ACQUIRE))upd_poll(a); }
 void upd_destroy(struct upd_app *a)
 {
-    if(a->worker) { pthread_join(a->worker->thread,NULL); free(a->worker); a->worker=NULL; }
+    if(a->worker) { __atomic_store_n(&a->worker->cancel,1,__ATOMIC_RELEASE); pthread_join(a->worker->thread,NULL); free(a->worker); a->worker=NULL; }
 }
 /* fx-areafix-life2: a close request during an install, retry or restore
  * step used to be refused without a word. The step is a kernel update
@@ -260,6 +418,8 @@ void upd_destroy(struct upd_app *a)
 int upd_close_request(struct upd_app *a)
 {
     if(!a->worker) return 1;
+    /* fx-updatedist: a check or a download stops at once (the download resumes next time) and the window closes then. */
+    if(!staging(a)) { __atomic_store_n(&a->worker->cancel,1,__ATOMIC_RELEASE); a->close_after=1; return 0; }
     if(!a->close_after && !a->ui->dialog.kind)
         info(a,UPD_D_INFO,_("CiukiOS Update is installing. It will close when the current step has finished."),DU_DLG_ICON_INFO);
     a->close_after=1;
@@ -293,16 +453,93 @@ static void browse(struct upd_app *a)
     static struct du_file_filter filter[2];
     filter[0] = (struct du_file_filter){ _("CiukiOS update packages (*.cup)"), "*.cup" };
     filter[1] = (struct du_file_filter){ _("All files (*.*)"), "*.*" };
-    struct du_file_options o = { .flags = DU_FILE_FILE_MUST_EXIST | DU_FILE_NO_NEW_FOLDER, .title = _("Browse"),
+    struct du_file_options o = { .flags = DU_FILE_FILE_MUST_EXIST | DU_FILE_NO_NEW_FOLDER, .title = _("Install from File"),
                                  .folder = UPD_FOLDER, .filters = filter, .filter_count = 2,
                                  .lister = a->host ? a->host->lister : NULL, .lister_ctx = a->host ? a->host->ctx : NULL,
                                  .list_each = a->host ? a->host->list_each : NULL };
     if (du_file_open(a->ui, UPD_D_BROWSE, &o)) { o.folder = "/"; (void)du_file_open(a->ui, UPD_D_BROWSE, &o); }
 }
+/* fx-updatedist: the release notes page in the browser (the desktop starts NetSurf with the URL). */
+static void open_notes(struct upd_app *a)
+{
+    if (!a->notes_url[0]) return;
+    int r = a->host && a->host->open_url ? a->host->open_url(a->host->ctx, a->notes_url) : -ENOSYS;
+    if (r) upd_notes_refused(a, r);
+}
+void upd_notes_refused(struct upd_app *a, int result)
+{
+    (void)result;
+    info(a, UPD_D_INFO, _("CiukiOS could not open the release notes. Open ciukios.com in the web browser to read them."), DU_DLG_ICON_WARNING);
+}
+/* fx-updatedist: Update History: the last applied update (APPLIED.TXT) and Restore Previous Version, as the
+ * Restore page of Windows 98's Windows Update (Resource Kit wrkc27_2.htm). */
+static void history_open(struct upd_app *a)
+{
+    char text[1024] = "", body[512]; struct upd_history h;
+    int n = a->host && a->host->history ? a->host->history(a->host->ctx, text, sizeof(text) - 1) : -ENOSYS;
+    if (n < 0 || (size_t)n >= sizeof(text)) n = 0;
+    text[n] = 0;
+    (void)upd_history_parse(text, (size_t)n, &h);
+    int restore = (a->status.flags & CIUKI_UPDATE_FLAG_ROLLBACK_SET) && !(a->status.flags & CIUKI_UPDATE_FLAG_PENDING) && !a->worker &&
+                  !(a->status.flags & CIUKI_UPDATE_FLAG_BUSY);
+    upd_history_text(&h, a->status.generation, restore, body, sizeof(body));
+    static const char *buttons[2];
+    buttons[0] = restore ? _("&Restore Previous Version") : "OK"; buttons[1] = _("Close");
+    du_message(a->ui, UPD_D_HISTORY, _("Update History"), body, DU_DLG_ICON_INFO, buttons, restore ? 2 : 1, 0, restore ? 1 : 0);
+}
+/* fx-updatedist: Automatic Updates, Windows Me's three settings (KB 268331, the default the first). Only an
+ * administrator changes them (the setting is per machine, call 99 SETTING UPDATES); for others they are shown
+ * disabled. The feed address and channel are kept as stored. */
+static int auto_accept(struct du_ui *u, int button, void *ctx)
+{
+    struct upd_app *a = ctx;
+    if (button != 0 || !a->host || !a->host->admin || !a->host->admin(a->host->ctx)) return 0;
+    unsigned choice = UPDATE_AUTO_DOWNLOAD;
+    for (unsigned k = 0; k < 3; k++) if (u->dialog.items[4 + k].value) choice = k;
+    if (choice == a->config.automatic) return 0;
+    struct update_config next = a->config; next.automatic = choice;
+    int r = a->host->save_config ? a->host->save_config(a->host->ctx, &next) : -ENOSYS;
+    if (r) return du_dialog_problem(u, DU_DLG_ICON_ERROR, "%s", r == -EPERM ? _("Only administrators can change Automatic Updates settings.") :
+                                    _("The Automatic Updates settings could not be saved."));
+    a->config = next; show(a);
+    return 0;
+}
+static void auto_open(struct upd_app *a)
+{
+    if (!a->host || !a->host->config) return;
+    a->host->config(a->host->ctx, &a->config);
+    int admin = a->host->admin && a->host->admin(a->host->ctx);
+    static const char *buttons[2]; buttons[0] = "OK"; buttons[1] = _("Cancel");
+    if (du_form_dialog(a->ui, UPD_D_AUTO, _("Automatic Updates"),
+                       _("CiukiOS can look for updates on ciukios.com while this computer is connected to the Internet."),
+                       560, 290, buttons, 2, 1)) return;
+    a->ui->dialog.accept = auto_accept; a->ui->dialog.accept_ctx = a;
+    du_property_control(a->ui, 7, DU_LABEL, 0, (struct du_rect){ 16, 40, 528, 18 }, _("How do you want to be notified about updates?"));
+    for (unsigned k = 0; k < 3; k++) {
+        struct du_widget *w = du_property_control(a->ui, 4 + k, DU_RADIO, UPD_AUTO_DOWNLOAD + (int)k,
+                                                  (struct du_rect){ 24, 64 + (int)k * 40, 520, 36 }, upd_auto_text(k));
+        w->total = 1; w->value = a->config.automatic == k; w->disabled = (uint8_t)!admin;
+    }
+    du_property_control(a->ui, 8, DU_LABEL, 0, (struct du_rect){ 16, 188, 528, 18 },
+                        admin ? "" : _("Only administrators can change Automatic Updates settings."));
+    a->ui->dialog.focus = admin ? 4 + (int)(a->config.automatic < 3 ? a->config.automatic : 0) : 0;
+}
+static void download_now(struct upd_app *a)
+{
+    if (a->ready) { install_downloaded(a); return; }
+    (void)start_online(a, UPD_WORK_DOWNLOAD);
+}
 void upd_event(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct upd_app *a = user; (void)u;
     if(e->type==DU_EV_TICK) { upd_poll(a); return; }
+    if (e->id == UPD_NOTES && ((e->type == DU_EV_POINTER && e->index == DU_POINTER_UP && e->key == 1) ||
+                               (e->type == DU_EV_KEY && (e->key == DU_KEY_ENTER || e->key == DU_KEY_SPACE)))) {
+        struct du_widget *w = du_get(u, UPD_NOTES);
+        if (w && !w->hidden && (e->type == DU_EV_KEY || (e->x >= w->box.x && e->x < w->box.x + w->box.w && e->y >= w->box.y && e->y < w->box.y + w->box.h)))
+            open_notes(a);
+        return;
+    }
     if ((e->type == DU_EV_SELECT || e->type == DU_EV_OPEN) && e->id == UPD_LIST) {
         a->selected = e->index >= 0 && (unsigned)e->index < a->visible_count ? a->visible[e->index] : -1; show(a);
         if (e->type == DU_EV_OPEN && a->selected >= 0 && a->packages[a->selected].state == UPD_READY && !du_get(u, UPD_INSTALL)->disabled)
@@ -315,6 +552,8 @@ void upd_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == UPD_D_RESTORE && !e->index)
             simple(a, CIUKI_UPDATE_ROLLBACK, _("The previous version of CiukiOS is restored while restarting. Restart now?"));
         else if (e->id == UPD_D_RESTART && !e->index) restart(a);
+        else if (e->id == UPD_D_HISTORY && !e->index && (a->status.flags & CIUKI_UPDATE_FLAG_ROLLBACK_SET) && !du_get(u, UPD_RESTORE)->disabled)
+            ask(a, UPD_D_RESTORE, _("Restore the previous version of CiukiOS? The files of the last update are replaced by the saved ones."));
         return;
     }
     if (e->type != DU_EV_ACTIVATE) return;
@@ -333,18 +572,34 @@ void upd_event(struct du_ui *u, const struct du_event *e, void *user)
     case UPD_CANCEL_STAGED: simple(a, CIUKI_UPDATE_CANCEL, _("The update was canceled. Nothing changes at the next restart.")); break;
     case UPD_RESTORE: ask(a, UPD_D_RESTORE, _("Restore the previous version of CiukiOS? The files of the last update are replaced by the saved ones.")); break;
     case UPD_RETRY: start_install(a,CIUKI_UPDATE_RETRY); break;
-    case UPD_CLOSE: if(!a->worker)a->closing = 1; break;
+    case UPD_CHECK: (void)upd_check_now(a); break;
+    case UPD_DOWNLOAD: download_now(a); break;
+    case UPD_AUTO: auto_open(a); break;
+    case UPD_HISTORY: history_open(a); break;
+    case UPD_CLOSE:
+        if (!a->worker) a->closing = 1;
+        else if (!staging(a)) { __atomic_store_n(&a->worker->cancel, 1, __ATOMIC_RELEASE); a->closing = 1; }   /* fx-updatedist */
+        break;
     default: break;
     }
 }
 void upd_paint(struct du_ui *u, void *user)
 {
     (void)user;
-    static const int ids[3] = { UPD_STATUS, UPD_DETAILS, UPD_ACTIVITY };
-    for (unsigned i = 0; i < 3; i++) {
+    static const int ids[4] = { UPD_STATUS, UPD_DETAILS, UPD_ACTIVITY, UPD_ONLINE };
+    for (unsigned i = 0; i < 4; i++) {
         struct du_widget *w = du_get(u, ids[i]);
         if (!w || w->hidden) continue;
         du_fill(&u->canvas, w->box, DU_FACE); du_text_wrap(&u->canvas, w->box, w->text, DU_INK);
+    }
+    /* fx-updatedist: the release notes link, underlined in the theme's accent, with the focus cue when focused. */
+    struct du_widget *w = du_get(u, UPD_NOTES);
+    if (w && !w->hidden) {
+        du_fill(&u->canvas, w->box, DU_FACE);
+        int width = du_text_width(w->text), y = w->box.y + 2;
+        du_text(&u->canvas, w->box.x + 2, y, w->text, DU_ACCENT);
+        du_hline(&u->canvas, w->box.x + 2, w->box.y + w->box.h - 3, width, DU_ACCENT);
+        if (du_focused(u) == UPD_NOTES && u->focused_window) du_focus_ring(&u->canvas, w->box);
     }
 }
 /* Buttons in a row, widened to their translated labels. */
@@ -354,32 +609,66 @@ static int button(struct du_ui *u, int id, int x, int y, int w, const char *text
     du_add(u, DU_BUTTON, id, (struct du_rect){ x, y, w, 26 }, text);
     return x + w + 8;
 }
+static int widest(const char *const *labels, unsigned count, int least)
+{
+    for (unsigned k = 0; k < count; k++) { int need = du_label_width(labels[k]) + 16; if (need > least) least = need; }
+    return least;
+}
 void upd_attach(struct upd_app *a, struct du_ui *u, const struct upd_host *host)
 {
     memset(a, 0, sizeof(*a)); a->ui = u; a->host = host; a->selected = -1;
-    du_add(u, DU_LABEL, UPD_HEADING, (struct du_rect){ 16, 10, 588, 20 }, _("CiukiOS Update keeps this computer up to date with signed CiukiOS packages."));
-    du_add(u, DU_CANVAS, UPD_STATUS, (struct du_rect){ 16, 34, 588, 54 }, "")->no_tabstop=1;
-    du_add(u, DU_LABEL, UPD_LIST_LABEL, (struct du_rect){ 16, 216, 588, 18 }, _("&Available updates:"));
-    struct du_widget *list = du_add(u, DU_LISTVIEW, UPD_LIST, (struct du_rect){ 16, 238, 588, 110 }, "");
+    update_config_defaults(&a->config);
+    if (host && host->config) host->config(host->ctx, &a->config);
+    du_add(u, DU_LABEL, UPD_HEADING, (struct du_rect){ 16, 8, 588, 20 }, _("CiukiOS Update keeps this computer up to date with signed CiukiOS packages."));
+    /* fx-updatedist: the online part, Windows Update's place: the result and the release notes link on the left,
+     * Check Now, Download and Install and Automatic Updates in a column on the right. */
+    const char *online[3] = { _("Chec&k Now"), _("Do&wnload and Install"), _("A&utomatic Updates...") };
+    int column = widest(online, 3, 150), cx = 604 - column;
+    du_add(u, DU_CANVAS, UPD_ONLINE, (struct du_rect){ 16, 32, cx - 24, UPD_ONLINE_BOTTOM - 32 }, "")->no_tabstop = 1;
+    const char *notes = _("Release notes");
+    struct du_widget *link = du_add(u, DU_CANVAS, UPD_NOTES, (struct du_rect){ 14, UPD_ONLINE_BOTTOM - 20, du_text_width(notes) + 6, 20 }, notes);
+    link->hidden = 1;
+    du_add(u, DU_BUTTON, UPD_CHECK, (struct du_rect){ cx, 32, column, 26 }, online[0]);
+    du_add(u, DU_BUTTON, UPD_DOWNLOAD, (struct du_rect){ cx, 62, column, 26 }, online[1]);
+    du_add(u, DU_BUTTON, UPD_AUTO, (struct du_rect){ cx, 92, column, 26 }, online[2]);
+    du_add(u, DU_SEPARATOR, 0, (struct du_rect){ 16, 124, 588, 2 }, "");
+    du_add(u, DU_CANVAS, UPD_STATUS, (struct du_rect){ 16, 130, 588, 36 }, "")->no_tabstop=1;
+    du_add(u, DU_LABEL, UPD_LIST_LABEL, (struct du_rect){ 16, 258, 588, 18 }, _("&Available updates:"));
+    struct du_widget *list = du_add(u, DU_LISTVIEW, UPD_LIST, (struct du_rect){ 16, 278, 588, 84 }, "");
     list->view = DU_DETAILS; list->inactive_selection = 1; list->column_count = 3;
     list->columns[0] = (struct du_column){ _("Version"), 170, 0 };
     list->columns[1] = (struct du_column){ _("Status"), 190, 0 };
     list->columns[2] = (struct du_column){ _("Package"), 140, 0 };
-    du_add(u, DU_CANVAS, UPD_DETAILS, (struct du_rect){ 16, 354, 588, 64 }, "")->no_tabstop=1;
-    du_add(u,DU_CANVAS,UPD_ACTIVITY,(struct du_rect){16,98,588,90},"")->no_tabstop=1;
-    struct du_widget *progress=du_add(u,DU_PROGRESS,UPD_PROGRESS,(struct du_rect){16,192,588,16},"");
+    du_add(u, DU_CANVAS, UPD_DETAILS, (struct du_rect){ 16, 366, 588, 56 }, "")->no_tabstop=1;
+    du_add(u,DU_CANVAS,UPD_ACTIVITY,(struct du_rect){16,168,588,64},"")->no_tabstop=1;
+    struct du_widget *progress=du_add(u,DU_PROGRESS,UPD_PROGRESS,(struct du_rect){16,236,588,16},"");
     progress->total=100;
-    int x = button(u, UPD_INSTALL, 16, 426, 100, _("&Install..."));
-    x = button(u, UPD_BROWSE, x, 426, 100, _("&Browse..."));
-    (void)button(u, UPD_SCAN, x, 426, 170, _("Check Removable &Disks"));
-    x = button(u, UPD_RESTART, 16, 462, 100, _("Restart &Now"));
-    x = button(u, UPD_CONFIRM, x, 462, 100, _("Con&firm"));
-    x = button(u, UPD_CANCEL_STAGED, x, 462, 110, _("&Cancel Update"));
-    (void)button(u, UPD_RESTORE, 16, 498, 150, _("&Restore Previous Version"));
-    (void)button(u,UPD_RETRY,300,498,140,_("&Retry after closing"));
-    du_add(u, DU_BUTTON, UPD_CLOSE, (struct du_rect){ 524, 498, 80, 26 }, _("Close"));
+    int x = button(u, UPD_INSTALL, 16, 428, 100, _("&Install..."));
+    x = button(u, UPD_BROWSE, x, 428, 100, _("Install from Fi&le..."));
+    (void)button(u, UPD_SCAN, x, 428, 170, _("Check Removable &Disks"));
+    x = button(u, UPD_RESTART, 16, 464, 100, _("Restart &Now"));
+    x = button(u, UPD_CONFIRM, x, 464, 100, _("Con&firm"));
+    x = button(u, UPD_CANCEL_STAGED, x, 464, 110, _("&Cancel Update"));
+    (void)button(u, UPD_HISTORY, x, 464, 120, _("Update &History..."));
+    (void)button(u, UPD_RESTORE, 16, 500, 150, _("&Restore Previous Version"));
+    (void)button(u,UPD_RETRY,300,500,140,_("&Retry after closing"));
+    du_add(u, DU_BUTTON, UPD_CLOSE, (struct du_rect){ 524, 500, 80, 26 }, _("Close"));
     u->event = upd_event; u->user = a; u->paint = upd_paint; u->service=update_service;
     upd_refresh(a, 0);
     du_focus(u, UPD_LIST);
     du_timer_start(u,1,250000000ull,1);
+}
+/* fx-updatedist: /Programs/update --page=install (the agent's notification, Start > Programs > ... with the page)
+ * checks at once and lands on the update found or ready to install. */
+void upd_open_install(struct upd_app *a)
+{
+    a->page_install = 1;
+    (void)upd_check_now(a);   /* online_done focuses Download and Install when an update is found */
+}
+/* fx-updatedist: /Programs/update <file.cup> (the .cup file association): the file selected, ready to install;
+ * one that cannot be installed here says why (add_path). */
+void upd_open_file(struct upd_app *a, const char *path)
+{
+    add_path(a, path);
+    if (a->selected >= 0 && !du_get(a->ui, UPD_INSTALL)->disabled) du_focus(a->ui, UPD_INSTALL);
 }

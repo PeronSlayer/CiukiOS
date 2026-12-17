@@ -48,3 +48,23 @@ int bootstat_update_arm(uint8_t limit,bool rollback_set,bool complete)
 { (void)limit; (void)rollback_set;
   if(!host_update_available)return -ENOSYS;
   host_bootstat.update_state=BOOTSTAT_UPDATE_ARMED;if(complete)host_bootstat.update_generation++;return 0; }
+
+/* fx-updatedist: the download cache (fs/update_cache.c, tested over FAT in
+ * tests/host/fs/test_update_cache.c). Here only the adapter's admission is
+ * under test: each entry point counts its calls and answers "not available". */
+unsigned host_update_cache_calls;
+int update_cache_info(struct vfs_table *t, unsigned drive, const char *channel, struct update_cache_state *s)
+{ (void)t; (void)drive; (void)channel; memset(s,0,sizeof(*s)); host_update_cache_calls++; return -ENOSYS; }
+int update_cache_feed(struct vfs_table *t, unsigned drive, const uint8_t *message, size_t bytes,
+                      const uint8_t *sig, size_t sig_len, const char *channel, uint32_t *sequence, char reason[96])
+{ (void)t; (void)drive; (void)message; (void)bytes; (void)sig; (void)sig_len; (void)channel; if (sequence) *sequence=0;
+  if (reason) reason[0]=0; host_update_cache_calls++; return -ENOSYS; }
+int update_cache_begin(struct vfs_table *t, unsigned drive, const char *sha256, uint32_t total, const char *name,
+                       struct update_cache_state *s, char reason[96])
+{ (void)t; (void)drive; (void)sha256; (void)total; (void)name; memset(s,0,sizeof(*s)); if (reason) reason[0]=0;
+  host_update_cache_calls++; return -ENOSYS; }
+int update_cache_write(struct vfs_table *t, unsigned drive, uint32_t offset, const void *data, uint32_t n,
+                       struct update_cache_state *s, char reason[96])
+{ (void)t; (void)drive; (void)offset; (void)data; (void)n; memset(s,0,sizeof(*s)); if (reason) reason[0]=0;
+  host_update_cache_calls++; return -ENOSYS; }
+int update_cache_clear(struct vfs_table *t, unsigned drive) { (void)t; (void)drive; host_update_cache_calls++; return -ENOSYS; }

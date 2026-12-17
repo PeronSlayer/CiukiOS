@@ -100,6 +100,7 @@ int main(int argc, char **argv)
         {CP_MODEMS, "control-modems"}, {CP_TELEPHONY, "control-telephony"}, {CP_NOTIFICATIONS, "control-notifications"},
         {CP_DESKTOP_THEMES, "control-themes"}, {CP_VISUAL_EFFECTS, "control-effects"}, {CP_DESKTOP_WEB, "control-desktop-web"},
         {CP_PRINTERS_PAGE, "control-printers"}, {CP_DEFAULT_PROGRAMS, "control-default-programs"}, {CP_PCCARD, "control-pccard"},
+        {CP_UPDATE, "control-update"},   /* fx-updatedist */
     };
     const char *only = getenv("RESIZE_CONTROL_PAGE");
     for (unsigned k = 0; k < sizeof(pages) / sizeof(pages[0]); k++) {

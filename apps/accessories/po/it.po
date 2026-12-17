@@ -76,7 +76,7 @@ msgctxt "dialog:briefcase-conflict"
 msgid "Use &Copy"
 msgstr "Usa &copia"
 
-#: apps/accessories/briefcase_view.c apps/accessories/dcc_view.c apps/accessories/dialer.c apps/accessories/dunsrv_view.c apps/accessories/help_view.c apps/accessories/msconfig_view.c apps/accessories/recorder.c apps/accessories/viewer_view.c
+#: apps/accessories/briefcase_view.c apps/accessories/dcc_view.c apps/accessories/dialer.c apps/accessories/dunsrv_view.c apps/accessories/help_view.c apps/accessories/msconfig_view.c apps/accessories/recorder.c apps/accessories/update_view.c apps/accessories/viewer_view.c
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -2878,7 +2878,7 @@ msgstr "Impossibile leggere %s: %s"
 msgid "%s (not available)"
 msgstr "%s (non disponibile)"
 
-#: apps/accessories/logview_view.c apps/accessories/quickview_view.c
+#: apps/accessories/logview_view.c apps/accessories/quickview_view.c apps/accessories/update_centre.c
 #, c-format
 msgid "%llu bytes"
 msgstr "%llu byte"
@@ -4749,6 +4749,175 @@ msgstr "CiukiOS Update non è disponibile in questa sessione."
 msgid "The update could not be installed."
 msgstr "Impossibile installare l'aggiornamento."
 
+#: apps/accessories/update_centre.c
+msgid "The update was downloaded and checked."
+msgstr "L'aggiornamento è stato scaricato e verificato."
+
+#: apps/accessories/update_centre.c
+msgid "CiukiOS is up to date."
+msgstr "CiukiOS è aggiornato."
+
+#: apps/accessories/update_centre.c
+msgid "An update is available for this computer."
+msgstr "È disponibile un aggiornamento per questo computer."
+
+#: apps/accessories/update_centre.c
+msgid "The updates on ciukios.com are for other versions of CiukiOS."
+msgstr "Gli aggiornamenti su ciukios.com sono per altre versioni di CiukiOS."
+
+#: apps/accessories/update_centre.c
+msgid "No network connection. Connect this computer to the Internet, then click Check Now again."
+msgstr "Nessuna connessione di rete. Connettere il computer a Internet, quindi fare di nuovo clic su Verifica ora."
+
+#: apps/accessories/update_centre.c
+msgid "CiukiOS could not connect to ciukios.com. Check the network connection and try again later."
+msgstr "Impossibile connettersi a ciukios.com. Controllare la connessione di rete e riprovare più tardi."
+
+#: apps/accessories/update_centre.c
+msgid "The secure connection to ciukios.com could not be verified. Check the date and time of this computer, then try again."
+msgstr "Impossibile verificare la connessione protetta a ciukios.com. Controllare la data e l'ora del computer, quindi riprovare."
+
+#: apps/accessories/update_centre.c
+msgid "ciukios.com did not answer in time. Try again later."
+msgstr "ciukios.com non ha risposto in tempo. Riprovare più tardi."
+
+#: apps/accessories/update_centre.c
+msgid "The update server reported an error. Try again later."
+msgstr "Il server degli aggiornamenti ha segnalato un errore. Riprovare più tardi."
+
+#: apps/accessories/update_centre.c
+msgid "The update server sent an answer that CiukiOS could not read. Try again later."
+msgstr "Il server degli aggiornamenti ha inviato una risposta che CiukiOS non riesce a leggere. Riprovare più tardi."
+
+#: apps/accessories/update_centre.c
+msgid "The list of updates on ciukios.com could not be read. Try again later."
+msgstr "Impossibile leggere l'elenco degli aggiornamenti su ciukios.com. Riprovare più tardi."
+
+#: apps/accessories/update_centre.c
+msgid "The list of updates is not signed by CiukiOS. It was ignored."
+msgstr "L'elenco degli aggiornamenti non è firmato da CiukiOS ed è stato ignorato."
+
+#: apps/accessories/update_centre.c
+msgid "The update server sent an older list of updates than the one this computer already has. It was ignored."
+msgstr "Il server degli aggiornamenti ha inviato un elenco meno recente di quello già presente in questo computer. L'elenco è stato ignorato."
+
+#: apps/accessories/update_centre.c
+msgid "The list of updates on the server has expired. Check the date and time of this computer, or try again later."
+msgstr "L'elenco degli aggiornamenti sul server è scaduto. Controllare la data e l'ora del computer oppure riprovare più tardi."
+
+#: apps/accessories/update_centre.c
+msgid "The download was interrupted. Click Download and Install to resume it."
+msgstr "Il download è stato interrotto. Fare clic su Scarica e installa per riprenderlo."
+
+#: apps/accessories/update_centre.c
+msgid "The downloaded update was damaged or not signed by CiukiOS, and it was deleted. Click Download and Install to download it again."
+msgstr "L'aggiornamento scaricato era danneggiato o non firmato da CiukiOS ed è stato eliminato. Fare clic su Scarica e installa per scaricarlo di nuovo."
+
+#: apps/accessories/update_centre.c
+msgid "There is not enough free space on drive C: to download the update."
+msgstr "Spazio libero insufficiente nell'unità C: per scaricare l'aggiornamento."
+
+#: apps/accessories/update_centre.c
+msgid "An update is being installed. Try again when it has finished."
+msgstr "È in corso l'installazione di un aggiornamento. Riprovare al termine."
+
+#: apps/accessories/update_centre.c
+msgid "This account cannot download updates. Log on with your own user account."
+msgstr "Questo account non può scaricare aggiornamenti. Accedere con il proprio account utente."
+
+#: apps/accessories/update_centre.c
+msgid "The operation was canceled."
+msgstr "L'operazione è stata annullata."
+
+#: apps/accessories/update_centre.c
+msgid "CiukiOS Update could not complete the operation."
+msgstr "CiukiOS Update non è riuscito a completare l'operazione."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "CiukiOS is up to date. This computer has CiukiOS %s, the latest version for it."
+msgstr "CiukiOS è aggiornato. In questo computer è installato CiukiOS %s, la versione più recente disponibile."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "CiukiOS %s has been downloaded and is ready to install (%s). Click Download and Install to install it."
+msgstr "CiukiOS %s è stato scaricato ed è pronto per l'installazione (%s). Fare clic su Scarica e installa per installarlo."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "CiukiOS %s is available for this computer (%s to download)."
+msgstr "CiukiOS %s è disponibile per questo computer (%s da scaricare)."
+
+#: apps/accessories/update_centre.c
+msgid "Installing it needs a restart."
+msgstr "L'installazione richiede il riavvio."
+
+#: apps/accessories/update_centre.c
+msgid "It installs without a restart."
+msgstr "L'installazione non richiede il riavvio."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "The updates on ciukios.com are for CiukiOS %.160s."
+msgstr "Gli aggiornamenti su ciukios.com sono per CiukiOS %.160s."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "This computer has CiukiOS %s."
+msgstr "In questo computer è installato CiukiOS %s."
+
+#: apps/accessories/update_centre.c
+msgid "This computer has an unrecognised version of CiukiOS."
+msgstr "In questo computer è installata una versione di CiukiOS non riconosciuta."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "ciukios.com has the complete installation of CiukiOS %s."
+msgstr "Su ciukios.com è disponibile l'installazione completa di CiukiOS %s."
+
+#: apps/accessories/update_centre.c
+msgid "ciukios.com has the complete installation of the latest version."
+msgstr "Su ciukios.com è disponibile l'installazione completa della versione più recente."
+
+#: apps/accessories/update_centre.c
+msgid "The last update was removed and the previous version of CiukiOS was restored."
+msgstr "L'ultimo aggiornamento è stato rimosso ed è stata ripristinata la versione precedente di CiukiOS."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "Last update installed: CiukiOS %s (identity %.16s)."
+msgstr "Ultimo aggiornamento installato: CiukiOS %s (identità %.16s)."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "Last update installed: identity %.16s."
+msgstr "Ultimo aggiornamento installato: identità %.16s."
+
+#: apps/accessories/update_centre.c
+msgid "No update has been installed on this computer yet."
+msgstr "In questo computer non è ancora stato installato alcun aggiornamento."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "Updates installed on this computer: %u."
+msgstr "Aggiornamenti installati in questo computer: %u."
+
+#: apps/accessories/update_centre.c
+msgid "The version that was installed before the last update can be restored."
+msgstr "È possibile ripristinare la versione installata prima dell'ultimo aggiornamento."
+
+#: apps/accessories/update_centre.c
+msgid "Notify me before downloading any updates and notify me again when they are ready to be installed."
+msgstr "Avvisa prima di scaricare gli aggiornamenti e avvisa di nuovo quando sono pronti per essere installati."
+
+#: apps/accessories/update_centre.c
+msgid "Turn off Automatic updating. I will update my computer manually."
+msgstr "Disattiva l'aggiornamento automatico. Aggiornerò il computer manualmente."
+
+#: apps/accessories/update_centre.c
+msgid "Automatically download updates and notify me when they are ready to be installed."
+msgstr "Scarica automaticamente gli aggiornamenti e avvisa quando sono pronti per essere installati."
+
 #: apps/accessories/update_view.c
 msgid "Verifying package"
 msgstr "Verifica del pacchetto"
@@ -4810,6 +4979,27 @@ msgid "DOS programs"
 msgstr "Programmi DOS"
 
 #: apps/accessories/update_view.c
+msgid "Looking for updates on ciukios.com..."
+msgstr "Ricerca di aggiornamenti su ciukios.com in corso..."
+
+#: apps/accessories/update_view.c
+#, c-format
+msgid "Downloading CiukiOS %s: %s of %s."
+msgstr "Download di CiukiOS %s: %s di %s."
+
+#: apps/accessories/update_view.c
+msgid "Updates from ciukios.com are not available in this session."
+msgstr "Gli aggiornamenti da ciukios.com non sono disponibili in questa sessione."
+
+#: apps/accessories/update_view.c
+msgid "Automatic updating is turned off. Click Check Now to look for updates on ciukios.com."
+msgstr "L'aggiornamento automatico è disattivato. Fare clic su Verifica ora per cercare aggiornamenti su ciukios.com."
+
+#: apps/accessories/update_view.c
+msgid "Click Check Now to look for updates on ciukios.com."
+msgstr "Fare clic su Verifica ora per cercare aggiornamenti su ciukios.com."
+
+#: apps/accessories/update_view.c
 msgid "\nSave your work and close: "
 msgstr "\nSalvare il lavoro e chiudere: "
 
@@ -4818,8 +5008,8 @@ msgid "Select an update to see its details."
 msgstr "Selezionare un aggiornamento per visualizzarne i dettagli."
 
 #: apps/accessories/update_view.c
-msgid "No updates are available to install. Copy a CiukiOS update package (.cup) to the Updates folder of Documents, insert the disk that holds it and click Check Removable Disks, or click Browse."
-msgstr "Nessun aggiornamento disponibile da installare. Copiare un pacchetto di aggiornamento di CiukiOS (.cup) nella cartella Updates di Documenti, inserire il disco che lo contiene e fare clic su Controlla dischi rimovibili, oppure fare clic su Sfoglia."
+msgid "No updates are available to install. Copy a CiukiOS update package (.cup) to the Updates folder of Documents, insert the disk that holds it and click Check Removable Disks, or click Install from File."
+msgstr "Nessun aggiornamento disponibile da installare. Copiare un pacchetto di aggiornamento di CiukiOS (.cup) nella cartella Updates di Documenti, inserire il disco che lo contiene e fare clic su Controlla dischi rimovibili, oppure fare clic su Installa da file."
 
 #: apps/accessories/update_view.c
 #, c-format
@@ -4847,6 +5037,10 @@ msgid "The update was installed. No restart is needed."
 msgstr "L'aggiornamento è stato installato. Non è necessario riavviare."
 
 #: apps/accessories/update_view.c
+msgid "Installing updates requires an administrator. Log on as an administrator to install this update."
+msgstr "L'installazione degli aggiornamenti richiede un amministratore. Accedere come amministratore per installare questo aggiornamento."
+
+#: apps/accessories/update_view.c
 msgid "CiukiOS Update is installing. It will close when the current step has finished."
 msgstr "CiukiOS Update sta installando. Verrà chiuso al termine del passaggio in corso."
 
@@ -4867,12 +5061,48 @@ msgid "All files (*.*)"
 msgstr "Tutti i file (*.*)"
 
 #: apps/accessories/update_view.c
-msgid "Browse"
-msgstr "Sfoglia"
+msgid "Install from File"
+msgstr "Installa da file"
+
+#: apps/accessories/update_view.c
+msgid "CiukiOS could not open the release notes. Open ciukios.com in the web browser to read them."
+msgstr "Impossibile aprire le note sulla versione. Aprire ciukios.com nel browser Web per leggerle."
+
+#: apps/accessories/update_view.c
+msgid "&Restore Previous Version"
+msgstr "&Ripristina versione precedente"
+
+#: apps/accessories/update_view.c
+msgid "Update History"
+msgstr "Cronologia aggiornamenti"
+
+#: apps/accessories/update_view.c
+msgid "Only administrators can change Automatic Updates settings."
+msgstr "Solo gli amministratori possono modificare le impostazioni di Aggiornamenti automatici."
+
+#: apps/accessories/update_view.c
+msgid "The Automatic Updates settings could not be saved."
+msgstr "Impossibile salvare le impostazioni di Aggiornamenti automatici."
+
+#: apps/accessories/update_view.c
+msgid "Automatic Updates"
+msgstr "Aggiornamenti automatici"
+
+#: apps/accessories/update_view.c
+msgid "CiukiOS can look for updates on ciukios.com while this computer is connected to the Internet."
+msgstr "CiukiOS può cercare aggiornamenti su ciukios.com mentre il computer è connesso a Internet."
+
+#: apps/accessories/update_view.c
+msgid "How do you want to be notified about updates?"
+msgstr "Come si desidera ricevere la notifica degli aggiornamenti?"
 
 #: apps/accessories/update_view.c
 msgid "The previous version of CiukiOS is restored while restarting. Restart now?"
 msgstr "La versione precedente di CiukiOS viene ripristinata durante il riavvio. Riavviare ora?"
+
+#: apps/accessories/update_view.c
+msgid "Restore the previous version of CiukiOS? The files of the last update are replaced by the saved ones."
+msgstr "Ripristinare la versione precedente di CiukiOS? I file dell'ultimo aggiornamento vengono sostituiti da quelli salvati."
 
 #: apps/accessories/update_view.c
 #, c-format
@@ -4888,12 +5118,24 @@ msgid "The update was canceled. Nothing changes at the next restart."
 msgstr "L'aggiornamento è stato annullato. Al prossimo riavvio non cambia nulla."
 
 #: apps/accessories/update_view.c
-msgid "Restore the previous version of CiukiOS? The files of the last update are replaced by the saved ones."
-msgstr "Ripristinare la versione precedente di CiukiOS? I file dell'ultimo aggiornamento vengono sostituiti da quelli salvati."
-
-#: apps/accessories/update_view.c
 msgid "CiukiOS Update keeps this computer up to date with signed CiukiOS packages."
 msgstr "CiukiOS Update mantiene aggiornato il computer con i pacchetti firmati di CiukiOS."
+
+#: apps/accessories/update_view.c
+msgid "Chec&k Now"
+msgstr "&Verifica ora"
+
+#: apps/accessories/update_view.c
+msgid "Do&wnload and Install"
+msgstr "&Scarica e installa"
+
+#: apps/accessories/update_view.c
+msgid "A&utomatic Updates..."
+msgstr "Aggiornamenti a&utomatici..."
+
+#: apps/accessories/update_view.c
+msgid "Release notes"
+msgstr "Note sulla versione"
 
 #: apps/accessories/update_view.c
 msgid "&Available updates:"
@@ -4912,8 +5154,8 @@ msgid "&Install..."
 msgstr "&Installa..."
 
 #: apps/accessories/update_view.c
-msgid "&Browse..."
-msgstr "&Sfoglia..."
+msgid "Install from Fi&le..."
+msgstr "Installa da fil&e..."
 
 #: apps/accessories/update_view.c
 msgid "Check Removable &Disks"
@@ -4932,8 +5174,8 @@ msgid "&Cancel Update"
 msgstr "&Annulla aggiornamento"
 
 #: apps/accessories/update_view.c
-msgid "&Restore Previous Version"
-msgstr "&Ripristina versione precedente"
+msgid "Update &History..."
+msgstr "&Cronologia aggiornamenti..."
 
 #: apps/accessories/update_view.c
 msgid "&Retry after closing"

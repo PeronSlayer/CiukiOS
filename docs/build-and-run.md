@@ -516,6 +516,16 @@ python3 scripts/make_update.py build --base legacy/local/deploy/installed-manife
 python3 scripts/make_update.py inspect <file>.cup --base-image <installed ciukios.img>   # checks every patch
 ```
 
+Release tooling (fx-updatedist, `docs/design/ciukios-update.md` 14.2/14.3). Both
+commands only write the local `--out` directory; nothing is uploaded:
+
+```sh
+python3 scripts/make_update.py release --release <release.json> --notes <notes.txt> --out <dir> \
+    --sequence N [--valid-days 90] [--previous-feed <feed.txt>]   # one package per earlier release and edition,
+    # plus <dir>/updates/<channel>/{feed.txt,feed.sig,site.json,notes/}; refuses to overwrite a feed without --force
+python3 scripts/make_update.py feed-resign --feed <dir>/updates/<channel>/feed.txt --sequence N   # renew validity, re-sign
+```
+
 On CiukiOS (administrators): `ciuki-update stage <package.cup>` verifies the
 signature and every file hash and arms the apply for the next start;
 `ciuki-update status`, `confirm`, `cancel`, `rollback`, `trial on|off`. The

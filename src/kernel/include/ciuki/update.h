@@ -208,6 +208,35 @@ struct update_trial {
 bool update_trial_parse(const char *text, size_t n, struct update_trial *out);
 void update_trial_defaults(struct update_trial *out);
 
+/* ---- fx-updatedist: the download cache and the accepted feeds (fs/update_cache.c,
+ * docs/design/ciukios-update.md 14.5). Everything lives in the sealed
+ * C:\SYSTEM\UPDATE; the feed format is ciuki/update_feed.h. ---- */
+/* The cache paths (UPDATE_CACHE_*, UPDATE_FEED_TEXT...) are in ciuki/update_feed.h. */
+#define UPDATE_CACHE_WRITE_MAX 32768u                            /* bytes per write call */
+#define UPDATE_CACHE_RESERVE (16u << 20)                          /* free space left after a download */
+struct update_cache_state {
+    bool selected, complete;      /* a download is recorded; it is whole and verified */
+    uint32_t total, held;         /* declared size; bytes in PACKAGE.CUP */
+    uint32_t sequence;            /* the channel's highest accepted feed sequence (0: none) */
+    char sha256[UPDATE_HEX];
+    char name[64];                /* the package's file name from the feed */
+    char channel[32];
+};
+int update_cache_info(struct vfs_table *, unsigned drive, const char *channel, struct update_cache_state *);
+/* message = the 22-byte domain prefix and the feed text; sig = feed.sig (DER).
+ * -EILSEQ bad signature; -ESTALE (116) older sequence, or the same sequence
+ * with other bytes; -EINVAL malformed, another channel. */
+int update_cache_feed(struct vfs_table *, unsigned drive, const uint8_t *message, size_t bytes,
+                      const uint8_t *sig, size_t sig_len, const char *channel, uint32_t *sequence, char reason[96]);
+/* Select a download (the same sha256, size and name resume it). -ENOSPC. */
+int update_cache_begin(struct vfs_table *, unsigned drive, const char *sha256, uint32_t total, const char *name,
+                       struct update_cache_state *, char reason[96]);
+/* Append n bytes at offset (must equal held: -ERANGE (34) otherwise). The
+ * last write verifies the SHA-256 and the signature; -EILSEQ removes it. */
+int update_cache_write(struct vfs_table *, unsigned drive, uint32_t offset, const void *data, uint32_t n,
+                       struct update_cache_state *, char reason[96]);
+int update_cache_clear(struct vfs_table *, unsigned drive);
+
 /* ---- kernel glue (fs/update_boot.c; every symbol weak for host harnesses) ---- */
 /* core/init.c, right after storage_init: trial settings, rollback or apply
  * (reload a changed kernel), the "[update] identity=..." record. */

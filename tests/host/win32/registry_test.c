@@ -609,6 +609,24 @@ static void regfile_component(void)
     hkcr_value(&s,".reg","myreg");CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile"));
     wr_destroy(&s);clear(&d);puts("PASS fx-rtfm round 4 RegFile component: .reg = regfile, open Mer&ge runs REGEDIT, edit Notepad, existing hive upgraded once, the user's association kept");
 }
+/* fx-updatedist: .cup opens CiukiOS Update with the package; an existing hive gains it once; the user's own kept. */
+static void update_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    hkcr_value(&s,".cup","CiukiOS.Update");hkcr_value(&s,"CiukiOS.Update","CiukiOS Update Package");
+    hkcr_value(&s,"CiukiOS.Update\\shell\\open\\command","\"/Programs/update\" \"%1\"");
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\UpdatePackage");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *ext=wr_walk(&s,0,"Software\\Classes\\.cup"),*command=wr_walk(&s,0,"Software\\Classes\\CiukiOS.Update\\shell\\open\\command");
+    CHECK(ext&&command&&!wr_remove_value(&s,ext,"")&&!wr_remove_value(&s,command,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,".cup","CiukiOS.Update");hkcr_value(&s,"CiukiOS.Update\\shell\\open\\command","\"/Programs/update\" \"%1\"");
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\UpdatePackage");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    ext=wr_walk(&s,0,"Software\\Classes\\.cup");CHECK(ext);
+    static const uint8_t own[]={'m',0,'y',0,'c',0,'u',0,'p',0,0,0};CHECK(!wr_put(&s,ext,"",1,own,sizeof(own)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,".cup","mycup");CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\UpdatePackage"));
+    wr_destroy(&s);clear(&d);puts("PASS fx-updatedist UpdatePackage component: .cup = CiukiOS.Update, open runs CiukiOS Update with the package, existing hive upgraded once, the user's association kept");
+}
 static int dx_string_is(struct wr_server *s,uint32_t key,const char *name,const char *text)
 {
     if(get(s,key,name)||r.type!=1||r.data_bytes!=2*(strlen(text)+1))return 0;
@@ -2589,7 +2607,7 @@ int main(int argc,char **argv)
     if(!strcmp(argv[1],"desktop-icons")) { desktop_icons_case(); return 0; }
     if(!strcmp(argv[1],"iso")) { iso_component(); return 0; }
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();directx_component();crypto_component();dx81_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();update_component();facts_component();directx_component();crypto_component();dx81_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"subkey-delete"))subkey_delete_target_access();else if(!strcmp(argv[1],"separator-delete"))separator_only_delete();else if(!strcmp(argv[1],"cd-enum"))cd_enum();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

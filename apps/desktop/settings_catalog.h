@@ -13,7 +13,7 @@ enum { CP_HOME = -1, CP_DISPLAY, CP_MOUSE, CP_KEYBOARD, CP_SOUNDS, CP_DATETIME, 
        CP_DEVICES, CP_DRIVERS, CP_NETWORK, CP_POWER, CP_ADAPTER, CP_FONTS, CP_AUTOPLAY, CP_UNINSTALL,
        CP_JOYSTICK, CP_MULTIMEDIA, CP_USERS, CP_PASSWORDS, CP_REGIONAL, CP_INTERNET, CP_ADDHW, CP_ACCESS, CP_TASKBAR,
        CP_MODEMS, CP_TELEPHONY, CP_NOTIFICATIONS /* fx-notify */, CP_DESKTOP_THEMES, CP_VISUAL_EFFECTS, CP_DESKTOP_WEB, CP_PRINTERS_PAGE,
-       CP_PERFORMANCE, CP_DEFAULT_PROGRAMS, CP_ACCESS_WIZARD, CP_PCCARD /* fx-cardbus */, CP_PAGES };   /* appended navigation routes to existing pages */
+       CP_PERFORMANCE, CP_DEFAULT_PROGRAMS, CP_ACCESS_WIZARD, CP_PCCARD /* fx-cardbus */, CP_UPDATE /* fx-updatedist */, CP_PAGES };   /* appended navigation routes to existing pages */
 enum { CP_CAT_APPEARANCE, CP_CAT_HARDWARE, CP_CAT_CONNECTIONS, CP_CAT_ACCOUNTS,
        CP_CAT_TIME, CP_CAT_ACCESS, CP_CAT_PROGRAMS, CP_CAT_SYSTEM, CP_CATEGORIES };
 /* Private source aliases; category selection is never persisted. */
@@ -80,7 +80,9 @@ static const struct cp_applet cp_applets[] = {
     {CP_SYSTEM, CP_CAT_SYSTEM, "system", "System", "ciuki"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_DEVICES, CP_CAT_SYSTEM, "devices", "Device Manager", "applications-system"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_DRIVERS, CP_CAT_SYSTEM, "drivers", "Drivers", "package-x-generic"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
-    {CP_PERFORMANCE, CP_CAT_SYSTEM, "performance", "Performance", "utilities-system-monitor"} /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_PERFORMANCE, CP_CAT_SYSTEM, "performance", "Performance", "utilities-system-monitor"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    /* fx-updatedist: CiukiOS Update, where Windows Me's Control Panel has Automatic Updates (wuaucpl.cpl). */
+    {CP_UPDATE, CP_CAT_SYSTEM, "update", "CiukiOS Update", "system-software-update"} /* l10n-ignore: shared data; translated through l10n_shared.inc */
 };
 #define CP_APPLETS (sizeof(cp_applets) / sizeof(cp_applets[0]))
 #endif

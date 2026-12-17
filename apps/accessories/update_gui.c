@@ -2,10 +2,14 @@
  * /Programs/update: CiukiOS Update, the update centre (fx-bc-ux1, SY-14).
  * Start > CiukiOS Update and Start > Settings > CiukiOS Update open it, as
  * Windows 98's Windows Update shortcuts. Usage: update [--channel-fd=N] [--test=update]
+ * [--page=install] [<package.cup>]; update --agent runs the session's Automatic
+ * Updates agent (fx-updatedist, apps/update/agent.c) without a window.
  * The console command /WINDOWS/COMMAND/ciuki-update stays for scripts and SSH. */
 #include "update_centre.h"
 #include "l10n.h"
 #include "../desktop/protocol.h"
+#include "../mail/attachment_open.h"   /* mail_link_chunks: a release notes URL longer than a launch argument */
+#include "../update/ota_native.h"
 #include <ciuki/recovery.h>
 #include <dirent.h>
 #include <errno.h>
@@ -14,7 +18,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-struct upd_main { struct du_window window; struct du_ui ui; struct upd_app app; uint32_t serial, pending; };
+struct upd_main { struct du_window window; struct du_ui ui; struct upd_app app; uint32_t serial, pending, notes; };
 static int update_call(void *ctx, struct ciuki_update_job *j)
 {
     (void)ctx;
@@ -41,9 +45,83 @@ static int update_restart(void *ctx)
 static void update_message(struct du_window *window, const struct desk_packet *p, void *user)
 {
     (void)window; struct upd_main *m = user;
-    if (p->opcode != DESK_TASK_RESULT || p->request != DESK_LAUNCH || !m->pending || p->serial != m->pending) return;
+    if (p->opcode != DESK_TASK_RESULT || p->request != DESK_LAUNCH) return;
+    if (m->notes && p->serial == m->notes) {   /* fx-updatedist: the release notes */
+        m->notes = 0;
+        if (p->result < 0) upd_notes_refused(&m->app, p->result);
+        return;
+    }
+    if (!m->pending || p->serial != m->pending) return;
     m->pending = 0;
     if (p->result) upd_restart_refused(&m->app, p->result);
+}
+/* ---- fx-updatedist: the online client (apps/update/ota.h, ota_native.h) ---- */
+static void online_config(void *ctx, struct update_config *c) { (void)ctx; ota_native_config(c); }
+static int online_save(void *ctx, const struct update_config *c) { (void)ctx; return ota_native_save_config(c); }
+static int online_admin(void *ctx) { (void)ctx; return ota_native_admin(); }
+static int online_local(void *ctx, struct ota_local *l) { (void)ctx; return ota_native_local(l); }
+static enum ota_status online_check(void *ctx, volatile int *cancel, const struct update_config *c, const struct ota_local *l,
+                                    struct ota_check *out)
+{
+    (void)ctx;
+    struct ota_native *n = ota_native_open(cancel, NULL, NULL);
+    if (!n) { memset(out, 0, sizeof(*out)); out->status = OTA_SYSTEM; return OTA_SYSTEM; }
+    enum ota_status s = ota_check(ota_native_io(n), c, l, out);
+    ota_native_close(n);
+    return s;
+}
+static enum ota_status online_download(void *ctx, volatile int *cancel, void (*progress)(void *, uint32_t, uint32_t), void *progress_ctx,
+                                       const struct update_config *c, const struct update_feed_record *r,
+                                       struct ciuki_update_cache *state, char reason[96])
+{
+    (void)ctx;
+    struct ota_native *n = ota_native_open(cancel, progress, progress_ctx);
+    if (!n) { snprintf(reason, 96, "out of memory"); return OTA_SYSTEM; }   /* l10n-ignore: log words */
+    enum ota_status s = ota_download(ota_native_io(n), c, r, state, reason);
+    ota_native_close(n);
+    return s;
+}
+static int online_cached(void *ctx, const struct update_config *c, const struct update_feed_record *r, struct ciuki_update_cache *state)
+{
+    (void)ctx;
+    struct ota_native *n = ota_native_open(NULL, NULL, NULL);
+    if (!n) return -ENOMEM;
+    int complete = ota_cached(ota_native_io(n), c, r, state);
+    ota_native_close(n);
+    return complete;
+}
+static int online_url(void *ctx, const struct update_config *c, const char *relative, char *out, size_t cap)
+{ (void)ctx; return ota_url_text(c, relative, out, cap) ? 0 : -ENAMETOOLONG; }
+/* The release notes in the browser: a DESK_LAUNCH of NetSurf with the URL (the desktop admits CiukiOS Update's
+ * http/https link, client.c), as Mail's links; a longer one travels as DESK_URL_OPEN chunks. */
+static int online_open(void *ctx, const char *url)
+{
+    struct upd_main *m = ctx;
+    if (!mail_link_argument(url)) return -EINVAL;
+    if (!++m->serial) ++m->serial;
+    if (strlen(url) <= DESK_ARG_MAX) {
+        struct ciuki_message msg;
+        int r = desk_launch_message(&msg, m->serial, "netsurf", url);
+        if (r) return r;
+        if (du_window_queue(&m->window, &msg)) return -errno;
+    } else {
+        static struct ciuki_message chunks[MAIL_LINK_CHUNKS];
+        unsigned n = mail_link_chunks(url, m->serial, chunks, MAIL_LINK_CHUNKS);
+        if (!n) return -E2BIG;
+        for (unsigned k = 0; k < n; k++) if (du_window_queue(&m->window, &chunks[k])) return -errno;
+    }
+    m->notes = m->serial;
+    return 0;
+}
+static int online_history(void *ctx, char *text, size_t cap)
+{
+    (void)ctx;
+    FILE *f = fopen(UPD_APPLIED, "rb");
+    if (!f) return -errno;
+    size_t n = fread(text, 1, cap, f);
+    int e = ferror(f) ? -EIO : 0;
+    fclose(f);
+    return e ? e : (int)n;
 }
 /* Mounted drives other than C: (/mnt/<letter>), scanned on request only:
  * a floppy or CD spins up when it is read. */
@@ -74,8 +152,18 @@ static void idle(void *user)
 }
 int main(int argc, char **argv)
 {
+    /* fx-updatedist: --agent (the desktop starts it after the print spooler) runs the Automatic Updates agent
+     * without a window; --page=install opens on the update found or ready to install; a path is a .cup file
+     * opened from Files (the CiukiOS.Update association). */
+    int install_page = 0, kept = 1;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--agent")) return argc == 2 ? ota_agent_main() : 2;
+        if (!strcmp(argv[i], "--page=install")) install_page = 1;
+        else argv[kept++] = argv[i];
+    }
+    argc = kept; argv[argc] = NULL;
     int channel, test; const char *path;
-    if (acc_args(argc, argv, "update", &channel, &test, &path) || path) return 2;
+    if (acc_args(argc, argv, "update", &channel, &test, &path) || (path && install_page)) return 2;
     struct upd_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     if (du_window_open(&m->window, &m->ui, channel, UPD_W, UPD_H, _("CiukiOS Update"))) {
@@ -86,9 +174,14 @@ int main(int argc, char **argv)
     host = (struct upd_host){ .ctx = m, .call = update_call, .restart = update_restart, .removable = update_removable,
                               /* fx-bigfolders round 2: the toolkit's own stream of a folder (any size, read
                                * progressively by the dialog) replaces a fixed-array lister of this program */
-                              .list_each = du_posix_list_each };
+                              .list_each = du_posix_list_each,
+                              .config = online_config, .save_config = online_save, .admin = online_admin, .local = online_local,
+                              .check = online_check, .download = online_download, .cached = online_cached,
+                              .url_text = online_url, .open_url = online_open, .history = online_history };
     du_help_topic(&m->ui, "update");
     upd_attach(&m->app, &m->ui, &host);
+    if (install_page) upd_open_install(&m->app);
+    else if (path) upd_open_file(&m->app, path);
     if (test) du_window_move(&m->window, 24, 40);
     int r = du_run(&m->window, idle, m);
     upd_destroy(&m->app); du_window_destroy(&m->window); free(m);

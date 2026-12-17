@@ -110,6 +110,10 @@ bool update_path_allowed(const char *path)
 static int header_line(struct update_header *h, const char *s, size_t n)
 {
     const char *eq = 0;
+    /* fx-updatedist (ciukios-update.md 14.3): no control byte in a header
+     * line, so no signed manifest can begin with the NUL-terminated feed
+     * signature domain and no feed can be read as a manifest. */
+    for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] < 0x20u || (unsigned char)s[i] == 0x7fu) return -FS_EINVAL;
     for (size_t i = 0; i < n; i++) if (s[i] == '=') { eq = s + i; break; }
     if (!eq) return -FS_EINVAL;
     size_t k = (size_t)(eq - s), v = n - k - 1;

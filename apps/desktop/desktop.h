@@ -902,6 +902,8 @@ struct desktop {
     /* fx-notify: the background print spooler's notification channel
      * (desktop end; spool_channel_open says it is valid). */
     int spool_channel, spool_channel_open;
+    /* fx-updatedist: the Automatic Updates agent's (/Programs/update --agent) notification channel, the same way. */
+    int update_channel, update_channel_open;
     struct desk_startup_gate startup;
     struct desk_clipboard *clipboard;
     void (*wake)(void *);

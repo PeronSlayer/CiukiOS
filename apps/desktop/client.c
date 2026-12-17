@@ -3776,8 +3776,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
     case DESK_ACCEPT_FILES:
         c->accept_files=(int)p.flags; break;
     case DESK_URL_OPEN: {
-        /* fx-mail round 3: a clicked link longer than a LAUNCH argument (protocol.h), Mail only. */
-        if (strcmp(c->application,"mail") || c->taskman || !c->window) break;
+        /* fx-mail round 3: a clicked link longer than a LAUNCH argument (protocol.h), Mail only;
+         * fx-updatedist: and CiukiOS Update's release notes link. */
+        if ((strcmp(c->application,"mail") && strcmp(c->application,"update")) || c->taskman || !c->window) break;
         unsigned bytes=(unsigned)strlen(p.argument);
         if (!p.index) { d->url_bytes=0; d->url_total=p.count; d->url_serial=p.flags; d->url_client=i; d->url_pid=c->pid; }
         if (d->url_client!=i || d->url_pid!=c->pid || p.index!=d->url_bytes || p.count!=d->url_total || p.flags!=d->url_serial ||
@@ -3994,7 +3995,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             !strcmp(p.title,"shell-open") && mail_attachment_open_path(profile_temp(),p.argument)) shell_open=1;
         /* fx-mail round 2: a link the user clicked in an HTML message opens in the browser (Outlook Express
          * hands it to the default browser): Mail may start NetSurf with one http or https URL, nothing else. */
-        int mail_link = p.opcode==DESK_LAUNCH && !strcmp(c->application,"mail") && !c->taskman &&
+        /* fx-updatedist: CiukiOS Update's Release notes link opens the notes page in the browser the same way. */
+        int mail_link = p.opcode==DESK_LAUNCH && (!strcmp(c->application,"mail") || !strcmp(c->application,"update")) && !c->taskman &&
                         !strcmp(p.title,"netsurf") && mail_link_argument(p.argument);
         /* fx-pif: Files' Properties of an MS-DOS program opens its PIF pages
          * (the DOS Box sheet alone, "--settings=<absolute path>"). */

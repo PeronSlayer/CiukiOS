@@ -60,7 +60,8 @@ struct sh_resources { int visible; unsigned system, user, gdi, level; };
 #define SH_PCCARD_PERIOD_NS 1000000000ull
 struct sh_pccard_socket { uint32_t number, surprises; uint8_t card, configured; char product[64]; };
 struct sh_pccard { uint32_t valid, generation, count; struct sh_pccard_socket socket[CIUKI_PCCARD_SOCKETS]; };
-enum sh_tray_icon { SH_TRAY_VOLUME, SH_TRAY_NETWORK, SH_TRAY_NOTIFICATION, SH_TRAY_MEDIA, SH_TRAY_POWER, SH_TRAY_LANGUAGE, SH_TRAY_RESOURCES, SH_TRAY_ACCESS /* G25 */, SH_TRAY_PCCARD /* fx-cardbus */ };
+enum sh_tray_icon { SH_TRAY_VOLUME, SH_TRAY_NETWORK, SH_TRAY_NOTIFICATION, SH_TRAY_MEDIA, SH_TRAY_POWER, SH_TRAY_LANGUAGE, SH_TRAY_RESOURCES, SH_TRAY_ACCESS /* G25 */, SH_TRAY_PCCARD /* fx-cardbus */,
+                   SH_TRAY_UPDATE /* fx-updatedist: Automatic Updates */ };
 enum sh_notify_action { SH_NOTIFY_DETAILS, SH_NOTIFY_MEDIA, SH_NOTIFY_NETWORK, SH_NOTIFY_VOLUME, SH_NOTIFY_LOWRES,
                        /* fx-notify system sources with their own actions */
                        SH_NOTIFY_UPDATE, SH_NOTIFY_DEVICE, SH_NOTIFY_POWER, SH_NOTIFY_PRINT, SH_NOTIFY_SCANDISK };
@@ -350,6 +351,10 @@ struct desk_shell {
     int pccard_hidden, pccard_quiet, pccard_no_warning;
     int want_pccard_stop;
     uint64_t pccard_click_ns;
+    /* fx-updatedist: the Automatic Updates icon (Windows Me's tray globe):
+     * 0 hidden, 1 updates are available, 2 updates are ready to install;
+     * the agent's notification shows it, a click opens CiukiOS Update. */
+    int update_tray;
     unsigned media_scroll;
     uint32_t remove_generation;
     uint64_t network_poll_ns;
@@ -683,7 +688,7 @@ void desk_shell_notify_system(struct desktop *, int kind, int urgency, const cha
                               const char *action_key, const char *action_label);
 int desk_shell_notify_native(struct desktop *, int client, const struct desk_packet *);
 /* fx-notify: DESK_NOTIFY from the desktop-started print spooler's channel. */
-void desk_shell_notify_service(struct desktop *, const struct desk_packet *);
+void desk_shell_notify_service(struct desktop *, int kind, const struct desk_packet *);   /* SH_NOTIFY_PRINT or SH_NOTIFY_UPDATE */
 /* fx-notify: devices at the session start (driver missing, Device Manager). */
 void desk_shell_notify_devices(struct desktop *, const struct ciuki_device_record *, unsigned count);
 void desk_shell_notify_settings(struct desktop *);

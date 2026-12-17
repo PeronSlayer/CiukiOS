@@ -8442,6 +8442,146 @@ int32_t error;
 
 ```c
 };
+```
+
+fx-updatedist: CiukiOS Update's download cache and accepted feeds on call 99
+op UPDATE_CACHE (docs/design/ciukios-update.md 14.5, fs/update_cache.c).
+The sealed C:\SYSTEM\UPDATE holds one package download and the last feed
+per channel; only the kernel writes there. INFO (every session) reports the
+selected download and the channel's highest accepted feed sequence. FEED,
+BEGIN, WRITE and CLEAR need a live administrator, SYSTEM or standard user
+(Users group) subject; Guests are refused (EPERM). They never install
+anything: staging (op UPDATE) stays administrator-only and checks the
+package again. FEED takes `length` bytes of feed text at `data` and its
+DER signature; the kernel verifies the signature over the 22-byte domain
+"CiukiOS-update-feed-1" NUL and the text, refuses a sequence lower than
+the channel's accepted one, or an equal one with other bytes (ESTALE), and
+stores the feed. BEGIN selects the package `sha256`/`total`/`name` (the
+same three resume the partial download; ENOSPC without room for it and
+16 MiB). WRITE appends `length` bytes from `data` at `offset`, which must
+be the held count (ERANGE otherwise); the last write checks the SHA-256 and
+the package signature (EILSEQ removes the download). EBUSY while an update
+operation runs. `reason` says the outcome in words. The download is
+/System/Update/Cache/PACKAGE.CUP (ciuki/update_feed.h), readable by every
+session and staged from there by op UPDATE.
+
+```c
+#define CIUKI_RECOVERY_UPDATE_CACHE 18u
+#define CIUKI_UPDATE_CACHE_VERSION 1u
+#define CIUKI_UPDATE_CACHE_INFO 0u
+#define CIUKI_UPDATE_CACHE_FEED 1u
+#define CIUKI_UPDATE_CACHE_BEGIN 2u
+#define CIUKI_UPDATE_CACHE_WRITE 3u
+#define CIUKI_UPDATE_CACHE_CLEAR 4u
+#define CIUKI_UPDATE_CACHE_SELECTED 1u
+#define CIUKI_UPDATE_CACHE_COMPLETE 2u
+#define CIUKI_UPDATE_CACHE_DATA_MAX 32768u
+#define CIUKI_UPDATE_CACHE_FEED_MAX 65536u
+#define CIUKI_UPDATE_CACHE_SIGNATURE_MAX 80u
+struct ciuki_update_cache {
+    uint32_t version;
+```
+
+0
+
+```c
+uint32_t size;
+```
+
+4
+
+```c
+uint32_t action;
+```
+
+8: CIUKI_UPDATE_CACHE_*
+
+```c
+uint32_t flags;
+```
+
+12: out: CIUKI_UPDATE_CACHE_SELECTED, COMPLETE
+
+```c
+uint32_t data;
+```
+
+16: FEED: the feed text; WRITE: the bytes
+
+```c
+uint32_t length;
+```
+
+20: bytes at data
+
+```c
+uint32_t offset;
+```
+
+24: WRITE: where the bytes go
+
+```c
+uint32_t total;
+```
+
+28: BEGIN: package bytes; out: the selected package's
+
+```c
+uint32_t held;
+```
+
+32: out: bytes downloaded
+
+```c
+uint32_t sequence;
+```
+
+36: out: the channel's highest accepted feed sequence
+
+```c
+uint32_t signature_bytes;
+```
+
+40: FEED
+
+```c
+int32_t error;
+```
+
+44: out
+
+```c
+uint8_t signature[80];
+```
+
+48: FEED: feed.sig, DER
+
+```c
+char sha256[68];
+```
+
+128: BEGIN: 64 lowercase hex digits; out
+
+```c
+char name[64];
+```
+
+196: BEGIN: the package file name; out
+
+```c
+char channel[32];
+```
+
+260: INFO, FEED
+
+```c
+char reason[96];
+```
+
+292: out
+
+```c
+};
 
 #define CIUKI_COMPONENT_VERSION 1u
 #define CIUKI_COMPONENT_REMOVE 0u
@@ -8620,6 +8760,12 @@ fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1
 ```
 
 fx-cardbus round 2: C:\SYSTEM\SETTINGS\pccard.cfg, memory=auto|0xSTART-0xEND (Global Settings)
+
+```c
+#define CIUKI_SYSTEM_SETTING_UPDATES 14u
+```
+
+fx-updatedist: C:\SYSTEM\SETTINGS\update.cfg, automatic=download|notify|off, feed=<http(s) URL>, channel=<name> (Automatic Updates)
 
 ```c
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
@@ -17223,6 +17369,19 @@ and the status fields are filled on every return.
 
 ```c
 int ciuki_update(struct ciuki_update_job *job);
+```
+
+fx-updatedist: CiukiOS Update's download cache in the sealed
+C:\SYSTEM\UPDATE (abi.h CIUKI_RECOVERY_UPDATE_CACHE). The caller fills
+action and its inputs; version/size are set here. INFO for every session;
+FEED, BEGIN, WRITE, CLEAR for administrators and standard users (EPERM for
+Guests). Returns 0, or -1 with errno (EILSEQ: bad feed signature or a bad
+download, which is removed; ESTALE: an older feed; ERANGE: WRITE at
+another offset than job->held; ENOSPC; EBUSY: an update operation runs).
+flags/total/held/sequence/sha256/name/reason are filled on every return.
+
+```c
+int ciuki_update_cache(struct ciuki_update_cache *job);
 ```
 
 DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts

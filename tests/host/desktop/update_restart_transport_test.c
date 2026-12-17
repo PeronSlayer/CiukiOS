@@ -18,6 +18,8 @@ int du_window_queue(struct du_window *w, struct ciuki_message *message)
     captured = *message; queued++; return 0;
 }
 void upd_restart_refused(struct upd_app *a, int result) { (void)a; refused = result; }
+static int notes_refused;
+void upd_notes_refused(struct upd_app *a, int result) { (void)a; notes_refused = result; }
 int main(void)
 {
     struct upd_main *m = calloc(1, sizeof(*m)); assert(m);
@@ -30,5 +32,8 @@ int main(void)
     struct desk_packet r = { .opcode = DESK_TASK_RESULT, .request = DESK_LAUNCH, .serial = m->serial + 1, .result = -EBUSY };
     update_message(&m->window, &r, m); assert(!refused);
     r.serial = m->serial; update_message(&m->window, &r, m); assert(refused == -EBUSY);
-    free(m); puts("PASS CiukiOS Update restart transport: parsed, admitted, refusal reported"); return 0;
+    /* fx-updatedist: a refusal of the release-notes request (its own serial) is reported as such, never as the restart's. */
+    refused = 0; m->notes = m->serial + 7; r.serial = m->notes; r.result = -EACCES;
+    update_message(&m->window, &r, m); assert(notes_refused == -EACCES && !refused && !m->notes);
+    free(m); puts("PASS CiukiOS Update restart transport: parsed, admitted, refusal reported; release-notes refusal kept apart"); return 0;
 }

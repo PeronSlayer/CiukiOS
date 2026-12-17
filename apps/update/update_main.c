@@ -8,6 +8,11 @@
  *   ciuki-update stage <package.cup>                (also: ciuki-update <package.cup>)
  *   ciuki-update confirm | cancel | rollback | retry
  *   ciuki-update trial on [key=value ...] | trial off
+ *   ciuki-update check | download | install          (fx-updatedist: the feed, 14.6)
+ *   ciuki-update config [automatic=download|notify|off] [feed=<url>] [channel=<name>]   (14.7)
+ * check/download print key=value records (result=up-to-date|found|other-version
+ * or the failure word of ota_status_word); install stages the downloaded
+ * package (administrators) and reports the disposition as stage does.
  * The restart that applies a staged package is the caller's: the desktop's
  * Restart, or the SSH session's reboot command (call 73 is the desktop's
  * alone, ciuki/power.h). SPDX-License-Identifier: MIT */
@@ -26,6 +31,7 @@
 #include "../desktop/animation_trace.h"
 #include "../logon/logon_proto.h"
 #include "../logon/sys_ciuki.h"
+#include "ota_native.h"
 
 static int desktop_trace(int argc, char **argv)
 {
@@ -241,8 +247,92 @@ static int display3d(int argc, char **argv)
     printf("capture=%u\n",capture); /* l10n-ignore: machine-readable CLI record */
     return 0;
 }
+/* ---- fx-updatedist: the feed from the command line (SSH, scripts) ---- */
+static void record(const struct ota_check *c)
+{
+    const struct update_feed_record *r = &c->record;
+    printf("version=%s\nsize=%u\nsha256=%s\nrestart=%s\npackage=%s\n", r->version, r->size, r->sha256, /* l10n-ignore: machine-readable CLI record */
+           r->restart ? "restart" : "live", ota_package_name(r));
+}
+static int feed_command(const char *what)
+{
+    struct update_config cfg; ota_native_config(&cfg);
+    if (!strcmp(what, "install")) {
+        /* A complete download installs without the network (an SSH session
+         * has none, 13.2b); the kernel checks the package and its base again. */
+        struct ciuki_update_cache cache; memset(&cache, 0, sizeof(cache));
+        cache.action = CIUKI_UPDATE_CACHE_INFO; snprintf(cache.channel, sizeof(cache.channel), "%s", cfg.channel);
+        if (!ciuki_update_cache(&cache) && (cache.flags & CIUKI_UPDATE_CACHE_COMPLETE)) {
+            printf("package=%s\nsha256=%s\nsize=%u\n", cache.name, cache.sha256, cache.total); /* l10n-ignore: machine-readable CLI record */
+            return run(CIUKI_UPDATE_STAGE, UPDATE_CACHE_PACKAGE);
+        }
+    }
+    struct ota_local local;
+    int e = ota_native_local(&local);
+    if (e) { printf("result=system error=%d\n", e); return 1; } /* l10n-ignore: machine-readable CLI record */
+    struct ota_native *native = ota_native_open(NULL, NULL, NULL);
+    struct ota_check *check = calloc(1, sizeof(*check));
+    if (!native || !check) { ota_native_close(native); free(check); return 1; }
+    const struct ota_io *io = ota_native_io(native);
+    enum ota_status s = ota_check(io, &cfg, &local, check);
+    printf("channel=%s\nidentity=%s\nsequence=%u\nexpires=%s\n", cfg.channel, local.identity, check->header.sequence, /* l10n-ignore: machine-readable CLI record */
+           check->header.expires[0] ? check->header.expires : "-");
+    int status = 0;
+    if (s == OTA_FOUND) {
+        record(check);
+        struct ciuki_update_cache cache;
+        bool ready = ota_cached(io, &cfg, &check->record, &cache);
+        printf("downloaded=%u held=%u\n", ready ? 1u : 0u, cache.held); /* l10n-ignore: machine-readable CLI record */
+        if (strcmp(what, "check")) {
+            char reason[96] = "";
+            enum ota_status d = ready ? OTA_OK : ota_download(io, &cfg, &check->record, &cache, reason);
+            printf("download=%s held=%u\n", ota_status_word(d), cache.held); /* l10n-ignore: machine-readable CLI record */
+            if (reason[0]) printf("reason=%s\n", reason); /* l10n-ignore: machine-readable CLI record */
+            if (d) status = 1;
+            else if (!strcmp(what, "install")) {
+                ota_native_close(native); free(check);
+                return run(CIUKI_UPDATE_STAGE, UPDATE_CACHE_PACKAGE);
+            }
+        }
+    } else if (s == OTA_OTHER_VERSION) {
+        printf("installed_version=%s\nlatest=%s\nneeds=%s\n", local.version[0] ? local.version : "-", check->latest, check->needs); /* l10n-ignore: machine-readable CLI record */
+        status = 1;
+    } else if (s != OTA_UP_TO_DATE) status = 1;
+    if (check->reason[0]) printf("reason=%s\n", check->reason); /* l10n-ignore: machine-readable CLI record */
+    printf("result=%s\n", ota_status_word(s)); /* l10n-ignore: machine-readable CLI record */
+    ota_native_close(native); free(check);
+    return status;
+}
+/* ciuki-update config [automatic=download|notify|off] [feed=<url>] [channel=<name>]:
+ * the Automatic Updates settings (14.7); with arguments an administrator
+ * changes them (system setting 14), each value checked as the agent reads it. */
+static int config_command(int argc, char **argv)
+{
+    struct update_config c; ota_native_config(&c);
+    static const char *const modes[] = {"download", "notify", "off"};
+    for (int i = 0; i < argc; i++) {
+        char line[UPDATE_CONFIG_MAX + 2]; struct update_config one;
+        int n = snprintf(line, sizeof(line), "%s\n", argv[i]);
+        if (n < 0 || (size_t)n >= sizeof(line) || !update_config_parse(line, (size_t)n, &one)) {
+            printf("result=invalid argument=%d\n", i + 1); /* l10n-ignore: machine-readable CLI record */
+            return 2;
+        }
+        if (!strncmp(argv[i], "automatic=", 10)) c.automatic = one.automatic;
+        else if (!strncmp(argv[i], "feed=", 5)) memcpy(c.feed, one.feed, sizeof(c.feed));
+        else if (!strncmp(argv[i], "channel=", 8)) memcpy(c.channel, one.channel, sizeof(c.channel));
+    }
+    if (argc) {
+        int e = ota_native_save_config(&c);
+        if (e) { printf("result=refused error=%d\n", -e); return 1; } /* l10n-ignore: machine-readable CLI record */
+    }
+    printf("automatic=%s\nfeed=%s\nchannel=%s\nresult=ok\n", modes[c.automatic <= UPDATE_AUTO_OFF ? c.automatic : 0], /* l10n-ignore: machine-readable CLI record */
+           c.feed, c.channel);
+    return 0;
+}
 int main(int argc, char **argv)
 {
+    if (argc == 2 && (!strcmp(argv[1], "check") || !strcmp(argv[1], "download") || !strcmp(argv[1], "install"))) return feed_command(argv[1]);
+    if (argc >= 2 && !strcmp(argv[1], "config")) return config_command(argc - 2, argv + 2);
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) return run(CIUKI_UPDATE_STATUS, 0);
     if (argc == 2 && !strcmp(argv[1], "retry")) return run(CIUKI_UPDATE_RETRY,0);
     if (argc == 2 && !strcmp(argv[1], "confirm")) return run(CIUKI_UPDATE_CONFIRM, 0);
@@ -254,6 +344,7 @@ int main(int argc, char **argv)
     const char *package = argc == 3 && !strcmp(argv[1], "stage") ? argv[2] : argc == 2 && argv[1][0] == '/' ? argv[1] : 0;
     if (package) return run(CIUKI_UPDATE_STAGE, package);
     fprintf(stderr, _("usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"));
+    fprintf(stderr, _("       ciuki-update check | download | install | config [automatic=download|notify|off] [feed=<url>] [channel=<name>]\n"));
     fprintf(stderr,"       ciuki-update desktop trace=0..256\n"); /* l10n-ignore: diagnostic command syntax */
     return 2;
 }
