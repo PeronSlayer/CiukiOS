@@ -1923,12 +1923,12 @@ static const char *const radio_mask[12] = {
     "#oooooooooo#", "#oooooooooo#", ".#oooooooo#.", ".#oooooooo#.", "..##oooo##..", "....####...."};
 
 /* A check box or option button wraps its label inside its box (Windows' BS_MULTILINE) when the box holds
- * two lines or more, one line is not enough and the label has no mnemonic (du_text_wrap draws plain text). */
+ * two lines or more and one line is not enough; a mnemonic stays underlined (du_label_wrap). */
 static int du_check_wraps(const struct du_widget *w)
 {
     int size = desk_theme->control_style == DESK_CONTROLS_PLATINUM ? 12 : 13;
     return (w->kind == DU_CHECKBOX || w->kind == DU_RADIO) && w->box.h >= 2 * (desk_font_line(desk_theme->font_ui) + 1) &&
-           !strchr(w->text, '&') && !strchr(w->text, '\n') && size + 6 + du_text_width(w->text) > w->box.w;
+           !strchr(w->text, '\n') && size + 6 + du_label_width(w->text) > w->box.w;
 }
 static void draw_check(struct du_canvas *c, struct du_widget *w, int focused)
 {
@@ -1973,12 +1973,12 @@ static void draw_check(struct du_canvas *c, struct du_widget *w, int focused)
         /* BS_MULTILINE: the label wraps inside the box, centred vertically like the button glyph. */
         int pitch = desk_font_line(desk_theme->font_ui) + 1;
         struct du_rect t = {tx, b.y, b.x + b.w - tx, b.h};
-        int lines = du_text_wrap(NULL, t, w->text, 0);
+        int lines = du_label_wrap(NULL, t, w->text, 0, 0);
         if (lines * pitch < b.h) { t.y = b.y + (b.h - lines * pitch) / 2; t.h = lines * pitch; }
         if (w->disabled) {
-            if (du_emboss()) du_text_wrap(c, (struct du_rect){t.x + 1, t.y + 1, t.w, t.h}, w->text, DU_HILITE);
-            du_text_wrap(c, t, w->text, DU_GRAY);
-        } else du_text_wrap(c, t, w->text, DU_INK);
+            if (du_emboss()) du_label_wrap(c, (struct du_rect){t.x + 1, t.y + 1, t.w, t.h}, w->text, DU_HILITE, 1);
+            du_label_wrap(c, t, w->text, DU_GRAY, 1);
+        } else du_label_wrap(c, t, w->text, DU_INK, 1);
         if (focused && desk_theme->focus_style == DESK_FOCUS_DOTTED) du_dotted(c, (struct du_rect){t.x - 2, t.y - 2, t.w + 2, t.h + 4});
         return;
     }

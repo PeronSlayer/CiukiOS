@@ -41,6 +41,20 @@
   make_update.py serve [--dir build/f0/update] [--bind 0.0.0.0] [--port 8080]
       Plain HTTP on the LAN (http.server) for a CiukiOS that fetches by URL;
       the trial cycle (scripts/ciuki_deploy.py) copies packages over scp.
+  make_update.py feed-init --channel beta --out <dir> --sequence N [--previous-feed F] [--key ...]
+      The first, header-only signed feed of a channel with no earlier release
+      (computers installed from its ISO read "up to date").
+  make_update.py release --release release.json --notes notes.txt --out <dir> --sequence N
+                         [--previous-feed <published feed.txt>] [--force] [--key ...]
+      Per-release packages, the signed feed, notes and site.json under
+      <dir>/updates/<channel>/ (only that tree is uploaded; <dir>/states/
+      stays local). The sequence must exceed every earlier feed (the
+      --previous-feed and a feed.txt in --out; --force does not bypass it),
+      and every to_identity of the previous feed must have a package (or be
+      the new release's own target).
+  make_update.py feed-resign --feed <feed.txt> --sequence N [--valid-days 90]
+      Renew a feed's sequence and expiry and sign it again.
+  Every signing command checks first that the --key file exists.
 
 Package layout (docs/design/ciukios-update.md 3.1; src/kernel/include/ciuki/update.h):
   "CUP1" | u32 manifest bytes | u32 signature bytes | u32 payload bytes |
@@ -788,7 +802,16 @@ def check_path(path: str):
         raise SystemExit(f"make_update: path refused: {path}")
 
 
+def require_key(key: Path):
+    """The private key is a file given by path (never copied, never printed): refuse plainly before any work when it
+    is missing, instead of an openssl error after the packages were built."""
+    if not Path(key).is_file():
+        raise SystemExit(f"make_update: the signing key {key} does not exist or is not a file; pass --key with the "
+                         "path of the private key")
+
+
 def sign(manifest: bytes, key: Path) -> bytes:
+    require_key(key)
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as temp:
         m = Path(temp) / "manifest.txt"
         m.write_bytes(manifest)
@@ -1500,8 +1523,53 @@ def free_space_bound(package_bytes: int, payload_bytes: int, manifest: str, old_
     return package_bytes + payload_bytes + rollback + largest + FEED_STAGE_MARGIN
 
 
+def earlier_feeds(out: Path, channel: str, previous: str | None) -> list[tuple[Path, dict, list]]:
+    """The feeds a new feed of this channel follows: --previous-feed (the published feed.txt) and a feed.txt already in
+    --out. Each must parse and name the same channel."""
+    paths = []
+    if previous:
+        if not Path(previous).is_file():
+            raise SystemExit(f"make_update: the previous feed {previous} does not exist")
+        paths.append(Path(previous))
+    if (Path(out) / "updates" / channel / "feed.txt").is_file():
+        paths.append(Path(out) / "updates" / channel / "feed.txt")
+    feeds = []
+    for path in paths:
+        try:
+            header, records = parse_feed(path.read_bytes())
+        except ValueError as error:
+            raise SystemExit(f"make_update: {path} is not a valid feed: {error}") from None
+        if header["channel"] != channel:
+            raise SystemExit(f"make_update: {path} is the feed of channel {header['channel']}, not {channel}")
+        feeds.append((path, header, records))
+    return feeds
+
+
+def sequence_guard(sequence: int, feeds) -> None:
+    """Always on (round 2): a client refuses a feed whose sequence does not exceed the one it accepted, so a new feed
+    must exceed every earlier one; --force replaces a file in --out but never lowers this bar."""
+    for path, header, _ in feeds:
+        if sequence <= int(header["sequence"]):
+            raise SystemExit(f"make_update: --sequence must exceed {header['sequence']}, the sequence of {path} "
+                             "(--force does not change this)")
+
+
+def uncovered(feeds, records) -> list[str]:
+    """The computers an earlier feed updated (its to_identity values) that the new release neither updates (no
+    record starts from that identity) nor already counts as current (a record ends at it, as in a re-release of
+    the same build): they would read 'another version' and stay behind."""
+    known = {r["from_identity"] for r in records} | {r["to_identity"] for r in records}
+    missing = {}
+    for _, _, old in feeds:
+        for r in old:
+            if r["to_identity"] not in known:
+                missing.setdefault(r["to_identity"], f"{r['version']} {r['edition']} ({r['to_identity'][:12]})")
+    return sorted(missing.values())
+
+
 def release(args) -> int:
     key, pub = Path(args.key), Path(args.pub)
+    require_key(key)
     spec_path = Path(args.release).resolve()
     spec = json.loads(spec_path.read_text())
     base_dir = spec_path.parent
@@ -1514,12 +1582,11 @@ def release(args) -> int:
         raise SystemExit("make_update: --sequence out of range")
     if args.valid_days < 1:
         raise SystemExit("make_update: --valid-days must be positive")
-    if args.previous_feed:
-        old_header, _ = parse_feed(Path(args.previous_feed).read_bytes())
-        if old_header["channel"] != channel:
-            raise SystemExit("make_update: the previous feed is for another channel")
-        if args.sequence <= int(old_header["sequence"]):
-            raise SystemExit(f"make_update: --sequence must exceed the previous feed's ({old_header['sequence']})")
+    feeds = earlier_feeds(Path(args.out), channel, args.previous_feed)
+    if not feeds:
+        raise SystemExit(f"make_update: no earlier feed of channel {channel}: pass --previous-feed with the published "
+                         "feed.txt (a channel's first feed is made by feed-init)")
+    sequence_guard(args.sequence, feeds)
     notes = read_notes(Path(args.notes))
     site = Path(args.out) / "updates" / channel
     if (site / "feed.txt").exists() and not args.force:
@@ -1532,7 +1599,7 @@ def release(args) -> int:
     # The installed file set after each package (the next release's "state" for machines that took this
     # package): outside the published updates/ tree.
     states_dir = Path(args.out) / "states"
-    records, entries = [], []
+    records, entries, created = [], [], []
     # A release can be installed in several ways (fresh from its ISO, or reached by an update that also retained
     # an older DOS base), each with its own identity: list each as another "earlier" entry with the same version.
     # Their package names then carry the installed identity's first 8 hex digits.
@@ -1555,6 +1622,7 @@ def release(args) -> int:
         states_dir.mkdir(parents=True, exist_ok=True)
         built = build_packages(new_images[ed], state, out, key, None, pub, base_image_file=installed, delta=args.delta,
                                headers=headers, state_out=states_dir / (name[:-4] + ".state.json"))
+        created.extend(built)
         if len(built) != 1:
             for package, state_file in built:
                 package.unlink(missing_ok=True)
@@ -1585,6 +1653,14 @@ def release(args) -> int:
                         "sha256": record["sha256"], "restart": record["restart"]})
     if not records:
         raise SystemExit("make_update: no earlier release shares an edition with the new one")
+    stranded = uncovered(feeds, records)
+    if stranded:
+        for package, state_file in created:      # nothing of a refused release stays in --out
+            package.unlink(missing_ok=True)
+            if state_file:
+                state_file.unlink(missing_ok=True)
+        raise SystemExit("make_update: the new release has no package for computers updated by the previous feed: "
+                         + ", ".join(stranded) + "; add their installed states to \"earlier\"")
     issued = _utc_now()
     header = {"format": "1", "channel": channel, "sequence": str(args.sequence), "issued": _stamp(issued),
               "expires": _stamp(issued + dt.timedelta(days=args.valid_days))}
@@ -1609,7 +1685,47 @@ def release(args) -> int:
     return 0
 
 
+def feed_init(args) -> int:
+    """The first feed of a channel with no earlier release (round 2): header only, signed, so computers installed
+    from that release's ISO read 'up to date' instead of a missing feed. A later `release` names it as
+    --previous-feed and exceeds its sequence."""
+    key, pub, channel = Path(args.key), Path(args.pub), args.channel
+    require_key(key)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", channel):
+        raise SystemExit("make_update: bad channel")
+    if not 1 <= args.sequence <= FEED_U32:
+        raise SystemExit("make_update: --sequence out of range")
+    if args.valid_days < 1:
+        raise SystemExit("make_update: --valid-days must be positive")
+    feeds = earlier_feeds(Path(args.out), channel, args.previous_feed)
+    sequence_guard(args.sequence, feeds)
+    for path, _, records in feeds:
+        if records:
+            raise SystemExit(f"make_update: {path} already offers {len(records)} packages; feed-init is only for a "
+                             "channel with no earlier release (use release or feed-resign)")
+    site = Path(args.out) / "updates" / channel
+    if (site / "feed.txt").exists() and not args.force:
+        raise SystemExit(f"make_update: {site / 'feed.txt'} exists; pass --force to replace it")
+    issued = _utc_now()
+    header = {"format": "1", "channel": channel, "sequence": str(args.sequence), "issued": _stamp(issued),
+              "expires": _stamp(issued + dt.timedelta(days=args.valid_days))}
+    feed = feed_text(header, [])
+    parse_feed(feed)
+    signature = sign_feed(feed, key)
+    if not verify_feed(feed, signature, pub):
+        raise SystemExit("make_update: the feed signature does not verify with the public key")
+    site.mkdir(parents=True, exist_ok=True)
+    (site / "feed.txt").write_bytes(feed)
+    (site / "feed.sig").write_bytes(signature)
+    (site / "site.json").write_text(json.dumps({
+        "schema_version": 1, "channel": channel, "sequence": args.sequence, "issued": header["issued"],
+        "expires": header["expires"], "latest": None, "packages": []}, indent=2, sort_keys=True) + "\n")
+    print(f"{site}: header-only feed sequence {args.sequence}, expires {header['expires']}")
+    return 0
+
+
 def feed_resign(args) -> int:
+    require_key(Path(args.key))
     feed_path = Path(args.feed)
     header, records = parse_feed(feed_path.read_bytes())
     if not 1 <= args.sequence <= FEED_U32 or args.sequence <= int(header["sequence"]):
@@ -1736,11 +1852,21 @@ def main(argv=None):
     r.add_argument("--out", required=True)
     r.add_argument("--sequence", type=int, required=True)
     r.add_argument("--valid-days", type=int, default=90)
-    r.add_argument("--previous-feed", help="the published feed.txt: the sequence must exceed it")
+    r.add_argument("--previous-feed", help="the published feed.txt (required unless --out holds one): the sequence must "
+                   "exceed it and every computer it updated must find a package")
     r.add_argument("--key", default=str(DEFAULT_KEY))
     r.add_argument("--pub", default=str(PUBLIC_PEM))
     r.add_argument("--delta", default="auto", choices=("auto", "always", "never"))
-    r.add_argument("--force", action="store_true", help="replace an existing feed in --out")
+    r.add_argument("--force", action="store_true", help="replace an existing feed in --out (the sequence must still exceed it)")
+    fi = sub.add_parser("feed-init", help="sign a header-only feed for a channel with no earlier release")
+    fi.add_argument("--channel", required=True)
+    fi.add_argument("--out", required=True)
+    fi.add_argument("--sequence", type=int, required=True)
+    fi.add_argument("--valid-days", type=int, default=90)
+    fi.add_argument("--previous-feed", help="an earlier header-only feed of the channel: the sequence must exceed it")
+    fi.add_argument("--key", default=str(DEFAULT_KEY))
+    fi.add_argument("--pub", default=str(PUBLIC_PEM))
+    fi.add_argument("--force", action="store_true", help="replace an existing feed in --out (the sequence must still exceed it)")
     fr = sub.add_parser("feed-resign", help="renew a feed's sequence and validity and sign it again")
     fr.add_argument("--feed", required=True)
     fr.add_argument("--sequence", type=int, required=True)
@@ -1748,6 +1874,8 @@ def main(argv=None):
     fr.add_argument("--key", default=str(DEFAULT_KEY))
     fr.add_argument("--pub", default=str(PUBLIC_PEM))
     args = parser.parse_args(argv)
+    if args.command in ("build", "soundfont"):
+        require_key(Path(args.key))           # before reading images (sign() checks again for library callers)
     if args.command == "keygen":
         keygen(args)
     elif args.command == "build":
@@ -1769,6 +1897,8 @@ def main(argv=None):
         return inspect(args)
     elif args.command == "release":
         return release(args)
+    elif args.command == "feed-init":
+        return feed_init(args)
     elif args.command == "feed-resign":
         return feed_resign(args)
     elif args.command == "serve":

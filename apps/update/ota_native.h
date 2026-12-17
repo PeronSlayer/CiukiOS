@@ -26,8 +26,8 @@ int ota_native_local(struct ota_local *out);
 int ota_native_last_feed(char *text, size_t cap, size_t *bytes, int64_t *checked_utc);
 /* The caller is an administrator (or SYSTEM): installation is offered. */
 bool ota_native_admin(void);
-/* Stage the cached package (op UPDATE STAGE of /System/Update/Cache/PACKAGE.CUP). 0 or -errno; job filled. */
-int ota_native_stage_cached(struct ciuki_update_job *job);
+/* op UPDATE STATUS (after ota_install staged the download). 0 or -errno; job filled. */
+int ota_native_status(struct ciuki_update_job *job);
 /* One "[update] ..." record in the session's log stream (stderr, collected
  * by the boot log and the network log); never URLs or user file names. */
 void ota_native_log(const char *line);

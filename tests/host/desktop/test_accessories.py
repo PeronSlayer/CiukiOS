@@ -306,10 +306,10 @@ RENDERS = {
     "update-it-platinum-pending.xrgb": "e5ab662c530aa35ed35fc5b6cb9b3a235fa7ac7af636d46dffbe1e08ed6213bf",
     "update-it-platinum-verify.xrgb": "648c714e7fd1a13d95cfbe0b578683157bce73d6283eae50f035632d15b1ed67",
     # fx-updatedist: reviewed online states, Automatic Updates (administrator, standard user, Italian), Update History.
-    "update-auto-admin.xrgb": "421d0ef52754a8ac34bcb1c79018fbb7b18c9272ca31a8f73d0127a7cb36a2b2",
-    "update-auto-standard.xrgb": "e088bb1ec31cdb95c10580f25dd39d5cbdf076682361608e2c1e66c2f0fdbde5",
+    "update-auto-admin.xrgb": "57fbf84ef79af1d50633a94500e7026c0a5e78bdd47dac7022ca9b3b035617d8",
+    "update-auto-standard.xrgb": "6de3f709686245f89015f22bd09210e6cdc2418f24b57e00ea356cd506ddc104",
     "update-history.xrgb": "efb211c447ccb85ce23cd7433d596268f1e8ac0bf279208125da8780b552727c",
-    "update-it-auto-admin.xrgb": "3929aa709e69e78ebb40cde3f49e574e42a7c7fd78ac17e3a7f57e4272902b2b",
+    "update-it-auto-admin.xrgb": "66ecf11a1e291bd5c82eabe203b66920b8f051bcaaf7553b87dc688226b077d9",
     "update-it-online-failed.xrgb": "d0939f7e5738b818a1f66bb87ef982b7a649b14bf735758d80635db6f9fa6c4e",
     "update-it-online-ready.xrgb": "38cc009ed193c3eaf97f5187bd7eab797b7684937f44c3f4a6b3f47bc7e97696",
     "update-online-downloading.xrgb": "7da351fa094df2fa4705417965b2f13a99e93402b1d0a2bd27a028917747983f",
@@ -318,6 +318,9 @@ RENDERS = {
     "update-online-other.xrgb": "a9ab65fe82471b2a5663d07b936d6b2f7186e7e912d3d565a5ab69b45cabdbfc",
     "update-online-ready.xrgb": "d12383988f4488fe826071260f5b5e1f693cf77de7f332250a986d6089d60f72",
     "update-online-standard.xrgb": "774bcdaf6ea5001fc9c2df5e93e896e6e9475dd73a81ca50e598646dd487f87e",
+    # fx-updatedist round 2: the clock and free-space refusals (reviewed frames), mnemonic option buttons above.
+    "update-online-clock.xrgb": "78fcee9cd0ae00ffb91a782de42fad9c6455745dd73fcb507ad76ae3c68bd050",
+    "update-online-space.xrgb": "6f86cd22c036fef9c5b7efa54fb335aa78dbb5c3e24354e7b40ab1e9ae78752a",
     "update-online-uptodate.xrgb": "8d8f2f7155930d503117c3ba647c194bdabd20d13345809c6531112eb83823f7",
     "welcome-home.xrgb": "PIN-FROM-FIRST-RUN",
     "welcome-register.xrgb": "PIN-FROM-FIRST-RUN",

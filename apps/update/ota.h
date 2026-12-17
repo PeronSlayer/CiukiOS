@@ -15,8 +15,15 @@
  * 14.2: a server may ignore it, 200 then skips the held prefix; 206 must
  * start at the held offset, 14.4; 416 starts over) and are appended through
  * the kernel, which verifies the SHA-256 and the package signature when the
- * last byte arrives. Nothing here installs: staging stays op UPDATE STAGE of
- * the cached file, administrators only. */
+ * last byte arrives. The kernel admits only the package the channel's
+ * accepted feed offers to this computer (round 2).
+ * Install (round 2): op UPDATE_CACHE STAGE with the SHA-256 of the record the
+ * caller shows; the kernel stages the complete download only if it is that
+ * package and the accepted feed still offers it (administrators only).
+ * The feed's free_space is compared with drive C:'s free space before a
+ * download and before an installation. A clock that cannot be read, or that
+ * is outside the server certificate's validity, is OTA_CLOCK: never a silent
+ * skip of the feed's expiry check. */
 #ifndef CIUKI_UPDATE_OTA_H
 #define CIUKI_UPDATE_OTA_H
 #include <ciuki/abi.h>
@@ -47,6 +54,8 @@ enum ota_status {
     OTA_DENIED,            /* the kernel refused this account (Guest) */
     OTA_CANCELLED,
     OTA_SYSTEM,            /* any other local failure */
+    OTA_CLOCK,             /* round 2: the clock is not set, or outside the server certificate's validity */
+    OTA_NOT_OFFERED,       /* round 2: the accepted feed does not (or no longer) offer this package to this computer */
     OTA_STATUS_COUNT
 };
 /* A stable word for logs and the console (key=value output). */
@@ -86,6 +95,7 @@ struct ota_io {
     bool (*cancelled)(void *);                                     /* optional */
     void (*progress)(void *, uint32_t held, uint32_t total);       /* optional */
     void (*log)(void *, const char *line);                         /* optional: one "[update] ..." record */
+    int (*disk_free)(void *, uint64_t *bytes);                     /* optional: drive C:'s free bytes; 0 or -errno */
 };
 #define OTA_TIMEOUT_MS 60000u          /* a connection idle this long fails */
 #define OTA_REDIRECTS 3u
@@ -106,13 +116,36 @@ enum ota_status ota_check(const struct ota_io *, const struct update_config *, c
 /* Match an accepted feed against this computer (no I/O; ota_check calls it). */
 enum ota_status ota_match(const char *feed, size_t bytes, const struct ota_local *, struct ota_check *out);
 /* Download the record's package into the kernel cache (resuming what is
- * there). OTA_OK when the cache holds it complete and verified. */
+ * there). OTA_OK when the cache holds it complete and verified (a complete
+ * download answers OTA_OK without the network). OTA_NO_SPACE before any
+ * byte when drive C: has less than ota_space_needed(record, held) free;
+ * OTA_NOT_OFFERED when the kernel's accepted feed does not offer it. */
 enum ota_status ota_download(const struct ota_io *, const struct update_config *, const struct update_feed_record *,
                              struct ciuki_update_cache *state, char reason[96]);
 /* The cache state for the channel (op INFO); true when the cache holds the
  * record's package complete. */
 bool ota_cached(const struct ota_io *, const struct update_config *, const struct update_feed_record *,
                 struct ciuki_update_cache *state);
+/* The free space the update still needs on drive C:: the feed's free_space
+ * (the package, the files it adds or replaces, their rollback copies and a
+ * margin; scripts/make_update.py free_space_bound) less the bytes of it the
+ * cache already holds, which are on the disk. */
+static inline uint64_t ota_space_needed(const struct update_feed_record *r, uint32_t held)
+{ return r->free_space > held ? r->free_space - held : 0; }
+/* OTA_OK when drive C: has ota_space_needed(record, held) free, or when its
+ * free space cannot be read (the kernel refuses with ENOSPC itself);
+ * OTA_NO_SPACE otherwise, *needed (optional) the bytes needed in all. */
+enum ota_status ota_space(const struct ota_io *, const struct update_feed_record *, uint32_t held, uint64_t *needed);
+/* Install the downloaded package of the record the caller shows (op
+ * UPDATE_CACHE STAGE with its SHA-256 and the channel), after the free-space
+ * check. OTA_OK: staged; the caller reads op UPDATE STATUS for the result.
+ * Otherwise state->error is the -errno (0 for a refusal before the kernel)
+ * and state->reason the kernel's words: OTA_NO_SPACE (*needed),
+ * OTA_INTERRUPTED (the download is not complete), OTA_NOT_OFFERED (another
+ * package, or the feed no longer offers it), OTA_DENIED (not an
+ * administrator), OTA_DAMAGED (signature or hash), OTA_BUSY, OTA_SYSTEM. */
+enum ota_status ota_install(const struct ota_io *, const struct update_config *, const struct update_feed_record *,
+                            struct ciuki_update_cache *state, uint64_t *needed);
 
 /* ---- the background agent's schedule (Windows Me Automatic Updates and
  * the Critical Update Notification tool, KB 224420 / KB 268331) ---- */
@@ -124,9 +157,14 @@ struct ota_schedule {
     uint64_t logon_ms;        /* now_ms when the agent started */
     uint64_t failed_ms;       /* now_ms of the last failed attempt, 0 none */
     int64_t last_check_utc;   /* the last accepted feed (FEED.TXT time), < 0 never */
+    uint64_t retry_ms;        /* the wait after failed_ms (0: OTA_RETRY_MS) */
 };
 /* true when a check is due now. automatic is UPDATE_AUTO_*: off never checks. */
 bool ota_due(const struct ota_schedule *, unsigned automatic, bool online, uint64_t now_ms, int64_t now_utc);
+/* A failed attempt at now_ms: the next one an hour later, or after the
+ * normal 24 hours when the clock is wrong (OTA_CLOCK: retrying sooner cannot
+ * succeed until someone sets the date and time). */
+void ota_schedule_failed(struct ota_schedule *, enum ota_status, uint64_t now_ms);
 /* What the agent does after a check (pure): */
 enum ota_agent_step { OTA_STEP_NOTHING, OTA_STEP_DOWNLOAD, OTA_STEP_NOTIFY_AVAILABLE, OTA_STEP_NOTIFY_READY };
 enum ota_agent_step ota_agent_step(unsigned automatic, enum ota_status checked, bool cached_complete, bool pending);

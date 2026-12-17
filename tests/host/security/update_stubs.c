@@ -4,6 +4,7 @@
  * tests/host/bootstat_test.c cover it), so the update entry points answer
  * "not available" here. SPDX-License-Identifier: GPL-2.0-only */
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <ciuki/bootstat.h>
 #include <ciuki/update.h>
@@ -59,12 +60,28 @@ int update_cache_feed(struct vfs_table *t, unsigned drive, const uint8_t *messag
                       const uint8_t *sig, size_t sig_len, const char *channel, uint32_t *sequence, char reason[96])
 { (void)t; (void)drive; (void)message; (void)bytes; (void)sig; (void)sig_len; (void)channel; if (sequence) *sequence=0;
   if (reason) reason[0]=0; host_update_cache_calls++; return -ENOSYS; }
-int update_cache_begin(struct vfs_table *t, unsigned drive, const char *sha256, uint32_t total, const char *name,
-                       struct update_cache_state *s, char reason[96])
-{ (void)t; (void)drive; (void)sha256; (void)total; (void)name; memset(s,0,sizeof(*s)); if (reason) reason[0]=0;
+int update_cache_begin(struct vfs_table *t, unsigned drive, const char *channel, const char *sha256, uint32_t total,
+                       const char *name, struct update_cache_state *s, char reason[96])
+{ (void)t; (void)drive; (void)channel; (void)sha256; (void)total; (void)name; memset(s,0,sizeof(*s)); if (reason) reason[0]=0;
   host_update_cache_calls++; return -ENOSYS; }
 int update_cache_write(struct vfs_table *t, unsigned drive, uint32_t offset, const void *data, uint32_t n,
                        struct update_cache_state *s, char reason[96])
 { (void)t; (void)drive; (void)offset; (void)data; (void)n; memset(s,0,sizeof(*s)); if (reason) reason[0]=0;
   host_update_cache_calls++; return -ENOSYS; }
-int update_cache_clear(struct vfs_table *t, unsigned drive) { (void)t; (void)drive; host_update_cache_calls++; return -ENOSYS; }
+/* Round 2: CLEAR passes the caller's administrator authority; STAGE's
+ * admission (update_cache_admit) runs only for administrators, under the
+ * update flag, before the staging (update_stage above answers ENOSYS). The
+ * stub answers host_update_admit (default: not available) and records the
+ * expected package and channel it was asked about. */
+unsigned host_update_clears_admin, host_update_admits;
+int host_update_admit = -ENOSYS;
+char host_update_admit_sha[68], host_update_admit_channel[32];
+int update_cache_clear(struct vfs_table *t, unsigned drive, bool administrator, char reason[96])
+{ (void)t; (void)drive; if (reason) reason[0]=0; host_update_cache_calls++; host_update_clears_admin+=administrator; return -ENOSYS; }
+int update_cache_admit(struct vfs_table *t, unsigned drive, const char *channel, const char *expected,
+                       struct update_cache_state *s, char reason[96])
+{ (void)t; (void)drive; memset(s,0,sizeof(*s)); host_update_cache_calls++; host_update_admits++;
+  snprintf(host_update_admit_sha,sizeof(host_update_admit_sha),"%s",expected ? expected : "");
+  snprintf(host_update_admit_channel,sizeof(host_update_admit_channel),"%s",channel ? channel : "");
+  if (reason) snprintf(reason,96,"%s",host_update_admit ? "the update feed no longer offers the downloaded package to this computer" : "admitted");
+  return host_update_admit; }

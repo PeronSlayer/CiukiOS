@@ -327,7 +327,9 @@ MAP = {
         'CIUKI_RECOVERY_UPDATE': (ADMIN + '; every action, STATUS included; package read as the caller (fx-ota)', SVC + '::test_census_refusals'),
         # fx-updatedist: the Automatic Updates download cache and accepted feeds in the sealed /System/Update.
         'CIUKI_RECOVERY_UPDATE_CACHE': ('INFO: ' + ANY + '; FEED/BEGIN/WRITE/CLEAR: ' + ADMIN + ', or a live session member of Users who is not a Guest; '
-                                        'only update-key-signed feeds (no lower sequence) and the feed-named package, verified when complete (fx-updatedist)',
+                                        'STAGE: ' + ADMIN + '; only the configured channel, update-key-signed feeds (no lower sequence), at BEGIN only '
+                                        'the package the accepted feed offers to this computer, verified when complete; STAGE only the expected package '
+                                        'the feed still offers, under the update flag; CLEAR of a complete offered download: ' + ADMIN + ' (fx-updatedist)',
                                         SVC + '::test_update_cache_admission'),
     },
     'call99-action': {

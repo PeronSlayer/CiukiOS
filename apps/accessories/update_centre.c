@@ -209,8 +209,16 @@ const char *upd_ota_text(enum ota_status s)
     case OTA_BUSY: return _("An update is being installed. Try again when it has finished.");
     case OTA_DENIED: return _("This account cannot download updates. Log on with your own user account.");
     case OTA_CANCELLED: return _("The operation was canceled.");
+    case OTA_CLOCK: return _("The date and time of this computer are not correct, so CiukiOS cannot check the updates on ciukios.com. Set them in Control Panel > Date and Time, then click Check Now again.");
+    case OTA_NOT_OFFERED: return _("The update is no longer offered for this computer. Click Check Now to look for updates again.");
     default: return _("CiukiOS Update could not complete the operation.");
     }
+}
+void upd_space_text(uint64_t needed, int install, char *out, size_t cap)
+{
+    unsigned long long mb = (unsigned long long)((needed + 1048575u) / 1048576u);
+    if (install) snprintf(out, cap, _("CiukiOS needs %llu MB of free space on drive C: to install this update. Delete files you no longer need, then try again."), mb);
+    else snprintf(out, cap, _("CiukiOS needs %llu MB of free space on drive C: to download and install this update. Delete files you no longer need, then try again."), mb);
 }
 void upd_size_text(uint64_t bytes, char *out, size_t cap) { ciuki_format_size_as(out, cap, bytes, _("%llu bytes")); }
 /* A release label without its build metadata (everything from '+'). */
@@ -289,12 +297,13 @@ void upd_history_text(const struct upd_history *h, unsigned generation, int rest
     }
     if (restore) snprintf(out + n, cap - (size_t)n, "\n%s", _("The version that was installed before the last update can be restored."));
 }
-/* Windows Me Automatic Updates (KB 268331): its three settings, its words. */
+/* Windows Me Automatic Updates (KB 268331): its three settings, its words; each option button has its
+ * mnemonic (Alt+A, Alt+N, Alt+T; libdeskui wraps a mnemonic label with its letter underlined). */
 const char *upd_auto_text(unsigned automatic)
 {
     switch (automatic) {
-    case UPDATE_AUTO_NOTIFY: return _("Notify me before downloading any updates and notify me again when they are ready to be installed.");
-    case UPDATE_AUTO_OFF: return _("Turn off Automatic updating. I will update my computer manually.");
-    default: return _("Automatically download updates and notify me when they are ready to be installed.");
+    case UPDATE_AUTO_NOTIFY: return _("&Notify me before downloading any updates and notify me again when they are ready to be installed.");
+    case UPDATE_AUTO_OFF: return _("&Turn off Automatic updating. I will update my computer manually.");
+    default: return _("&Automatically download updates and notify me when they are ready to be installed.");
     }
 }

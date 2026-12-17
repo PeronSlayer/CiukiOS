@@ -4,9 +4,18 @@
  * resolver, a nonblocking TCP socket and, for https, the browser's TLS port
  * with its pinned anchors and server verification; plain http only when the
  * administrator configured an http:// feed (a LAN mirror: the feed signature
- * and the package signature carry the trust, not the channel). */
+ * and the package signature carry the trust, not the channel).
+ * Round 2: the clock is the TLS layer's (ciuki_tls_clock: a qualified RTC
+ * time after 2026-01-01), so the feed's expiry and the certificates are
+ * checked against the same date; a clock refusal (CIUKI_TLS_CLOCK) or a
+ * certificate outside its validity at that date (BR_ERR_X509_EXPIRED,
+ * CIUKI_TLS_DATE; ota_tls.h) is OTA_CLOCK, which CiukiOS Update words as "check the
+ * date and time". Drive C:'s free space is /dev/media MEDIA_GET_SPACE of
+ * drive 2 (as Files and the log collector read it); a count still running
+ * in the background is not trusted (the kernel's ENOSPC decides). */
 #include "ota_native.h"
-#include "../../sdk/netsurf/port/tls.h"
+#include "ota_tls.h"
+#include <ciuki/media.h>
 #include <ciuki/net.h>
 #include <ciuki/recovery.h>
 #include <ciuki/security.h>
@@ -41,8 +50,21 @@ static uint64_t now_ms(void *ctx)
 }
 static int64_t utc(void *ctx)
 {
-    (void)ctx; struct timespec t = {0};
+    (void)ctx; struct timespec t = {0}; uint32_t days = 0, seconds = 0;
+    if (!ciuki_tls_clock(&days, &seconds)) return -1;     /* not a qualified real-time clock */
     return clock_gettime(CLOCK_REALTIME, &t) ? -1 : (int64_t)t.tv_sec;
+}
+static int disk_free(void *ctx, uint64_t *bytes)
+{
+    (void)ctx;
+    struct ciuki_media_space sp = {.version = CIUKI_MEDIA_VERSION, .size = sizeof(sp), .drive = 2};
+    int fd = open("/dev/media", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    int e = ciuki_devctl(fd, MEDIA_GET_SPACE, &sp, sizeof(sp)) ? -errno : 0;
+    close(fd);
+    if (!e && (!sp.cluster_bytes || (sp.flags & CIUKI_MEDIA_SPACE_COUNTING))) e = -EAGAIN;
+    if (!e) *bytes = (uint64_t)(sp.free_clusters > sp.total_clusters ? sp.total_clusters : sp.free_clusters) * sp.cluster_bytes;
+    return e;
 }
 static int route_to(uint32_t address, int resolved)
 {
@@ -90,9 +112,12 @@ static int tls_turn(struct ota_native *n, uint64_t end)
     int e = wait_check(n, end); if (e) return e;
     size_t budget = 16384;
     enum ciuki_tls_error err = ciuki_tls_pump(n->tls, n->fd, &budget, NULL);
-    if (err) return err == CIUKI_TLS_IO || err == CIUKI_TLS_EOF ? -OTA_CONNECTION : -OTA_TLS;
+    if (err) return err == CIUKI_TLS_IO || err == CIUKI_TLS_EOF ? -OTA_CONNECTION : ota_tls_failure(err, ciuki_tls_engine_error(n->tls));
     unsigned state = ciuki_tls_state(n->tls);
-    if (state & BR_SSL_CLOSED) return ciuki_tls_engine_error(n->tls) ? -OTA_TLS : -OTA_CONNECTION;
+    if (state & BR_SSL_CLOSED) {
+        int engine = ciuki_tls_engine_error(n->tls);
+        return engine ? ota_tls_failure(CIUKI_TLS_PROTOCOL, engine) : -OTA_CONNECTION;
+    }
     if (budget == 16384) {
         e = wait_socket(n, (short)((state & BR_SSL_SENDREC) ? POLLOUT : POLLIN), end);
         return e < 0 ? e : 0;
@@ -133,7 +158,7 @@ static int open_url(void *ctx, const struct update_url *u, uint64_t end)
     if (!e && u->https) {
         enum ciuki_tls_error error = CIUKI_TLS_OK;
         n->tls = ciuki_tls_create_anonymous(u->host, NULL, 0, &error);
-        if (!n->tls) e = -OTA_TLS;
+        if (!n->tls) e = ota_tls_failure(error, 0);
         while (!e && !(ciuki_tls_state(n->tls) & BR_SSL_SENDAPP)) e = tls_turn(n, end);
     }
     if (e) disconnect(n);
@@ -178,7 +203,10 @@ static long recv_bytes(void *ctx, void *buf, size_t cap, uint64_t end)
         int e = wait_check(n, end); if (e) return e;
         size_t k = 0; const unsigned char *p = ciuki_tls_read(n->tls, &k);
         if (p && k) { if (k > cap) k = cap; memcpy(buf, p, k); ciuki_tls_read_ack(n->tls, k); return (long)k; }
-        if (ciuki_tls_state(n->tls) & BR_SSL_CLOSED) return ciuki_tls_engine_error(n->tls) ? -OTA_TLS : 0;
+        if (ciuki_tls_state(n->tls) & BR_SSL_CLOSED) {
+            int engine = ciuki_tls_engine_error(n->tls);
+            return engine ? ota_tls_failure(CIUKI_TLS_PROTOCOL, engine) : 0;
+        }
         e = tls_turn(n, end);
         if (e == -OTA_CONNECTION && (ciuki_tls_state(n->tls) & BR_SSL_CLOSED) && !ciuki_tls_engine_error(n->tls)) return 0;
         if (e) return e;
@@ -201,7 +229,7 @@ struct ota_native *ota_native_open(volatile int *cancel, void (*cb)(void *, uint
     n->fd = -1; n->cancel = cancel; n->progress = cb; n->progress_ctx = cb_ctx;
     n->io = (struct ota_io){ .ctx = n, .now_ms = now_ms, .utc = utc, .online = online, .open = open_url, .send = send_bytes,
                              .recv = recv_bytes, .close = disconnect, .cache = cache, .cancelled = cancelled,
-                             .progress = progress, .log = log_line };
+                             .progress = progress, .log = log_line, .disk_free = disk_free };
     return n;
 }
 const struct ota_io *ota_native_io(struct ota_native *n) { return &n->io; }
@@ -290,11 +318,10 @@ bool ota_native_admin(void)
     for (unsigned i = 0; i < c.group_count && i < 8; i++) if (c.groups[i] == CIUKI_GID_ADMINISTRATORS) return true;
     return c.uid == CIUKI_UID_SYSTEM && !c.session_id;
 }
-int ota_native_stage_cached(struct ciuki_update_job *job)
+int ota_native_status(struct ciuki_update_job *job)
 {
     memset(job, 0, sizeof(*job));
-    job->action = CIUKI_UPDATE_STAGE;
-    snprintf(job->path, sizeof(job->path), "%s", UPDATE_CACHE_PACKAGE);
+    job->action = CIUKI_UPDATE_STATUS;
     return ciuki_update(job) ? -errno : 0;
 }
 /* A client record: standard error (inherited from the desktop or the SSH

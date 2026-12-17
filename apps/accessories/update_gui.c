@@ -90,6 +90,18 @@ static int online_cached(void *ctx, const struct update_config *c, const struct 
     ota_native_close(n);
     return complete;
 }
+/* Round 2: the downloaded package of the record the window shows (its SHA-256 goes to the kernel, which stages
+ * it only if the accepted feed still offers it), after the free-space check. */
+static enum ota_status online_install(void *ctx, const struct update_config *c, const struct update_feed_record *r,
+                                      struct ciuki_update_cache *state, uint64_t *needed)
+{
+    (void)ctx;
+    struct ota_native *n = ota_native_open(NULL, NULL, NULL);
+    if (!n) { memset(state, 0, sizeof(*state)); state->error = -ENOMEM; return OTA_SYSTEM; }
+    enum ota_status s = ota_install(ota_native_io(n), c, r, state, needed);
+    ota_native_close(n);
+    return s;
+}
 static int online_url(void *ctx, const struct update_config *c, const char *relative, char *out, size_t cap)
 { (void)ctx; return ota_url_text(c, relative, out, cap) ? 0 : -ENAMETOOLONG; }
 /* The release notes in the browser: a DESK_LAUNCH of NetSurf with the URL (the desktop admits CiukiOS Update's
@@ -177,6 +189,7 @@ int main(int argc, char **argv)
                               .list_each = du_posix_list_each,
                               .config = online_config, .save_config = online_save, .admin = online_admin, .local = online_local,
                               .check = online_check, .download = online_download, .cached = online_cached,
+                              .install = online_install,
                               .url_text = online_url, .open_url = online_open, .history = online_history };
     du_help_topic(&m->ui, "update");
     upd_attach(&m->app, &m->ui, &host);

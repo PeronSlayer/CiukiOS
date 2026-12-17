@@ -9,7 +9,8 @@
  * every 5 minutes and keeps the time of the last check across restarts
  * (KB 224420). Here: the first check 5 minutes after logon when a route
  * exists, then every 24 hours from the last accepted feed (the FEED.TXT time
- * in C:\SYSTEM\UPDATE survives restarts), an hour after a failed attempt;
+ * in C:\SYSTEM\UPDATE survives restarts), an hour after a failed attempt
+ * (24 hours when the clock is wrong: OTA_CLOCK cannot succeed sooner);
  * lowest priority (nice 19); the three settings of update.cfg. Installing
  * is never done here: the notification opens CiukiOS Update. */
 #include "ota_native.h"
@@ -88,19 +89,20 @@ static bool agent_turn(struct ota_schedule *s, const struct ota_io *io)
     int64_t clock = io->utc(io->ctx);
     if (!ota_due(s, cfg.automatic, io->online(io->ctx), now, clock)) return true;
     struct ota_local local;
-    if (ota_native_local(&local)) { s->failed_ms = now; return true; }
+    if (ota_native_local(&local)) { ota_schedule_failed(s, OTA_SYSTEM, now); return true; }
     bool pending = pending_package();
     struct ota_check *check = calloc(1, sizeof(*check));
-    if (!check) { s->failed_ms = now; return true; }
+    if (!check) { ota_schedule_failed(s, OTA_SYSTEM, now); return true; }
     enum ota_status st = ota_check(io, &cfg, &local, check);
     if (st == OTA_DENIED) { free(check); return false; }
-    if (st == OTA_FOUND || st == OTA_UP_TO_DATE || st == OTA_OTHER_VERSION) { s->last_check_utc = clock; s->failed_ms = 0; }
-    else s->failed_ms = now ? now : 1;
+    if (st == OTA_FOUND || st == OTA_UP_TO_DATE || st == OTA_OTHER_VERSION) { s->last_check_utc = clock; s->failed_ms = 0; s->retry_ms = 0; }
+    else ota_schedule_failed(s, st, now);
     struct ciuki_update_cache cache;
     bool cached = st == OTA_FOUND && ota_cached(io, &cfg, &check->record, &cache);
     if (st == OTA_UP_TO_DATE) {   /* an installed package's download is no longer needed */
         memset(&cache, 0, sizeof(cache)); cache.action = CIUKI_UPDATE_CACHE_INFO;
         if (!io->cache(io->ctx, &cache, 0) && (cache.flags & CIUKI_UPDATE_CACHE_SELECTED)) {
+            /* a standard user's CLEAR is refused while the feed still offers a complete download (round 2) */
             memset(&cache, 0, sizeof(cache)); cache.action = CIUKI_UPDATE_CACHE_CLEAR; (void)io->cache(io->ctx, &cache, 0);
         }
     }
@@ -110,7 +112,7 @@ static bool agent_turn(struct ota_schedule *s, const struct ota_io *io)
         char reason[96];
         enum ota_status d = ota_download(io, &cfg, &check->record, &cache, reason);
         if (d == OTA_OK) tell(2, check->record.version, admin);
-        else s->failed_ms = io->now_ms(io->ctx) ? io->now_ms(io->ctx) : 1;   /* resumes at the next attempt */
+        else ota_schedule_failed(s, d, io->now_ms(io->ctx));   /* resumes at the next attempt */
         break;
     }
     case OTA_STEP_NOTIFY_AVAILABLE: tell(1, check->record.version, admin); break;

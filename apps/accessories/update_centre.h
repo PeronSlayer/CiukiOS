@@ -72,6 +72,9 @@ const char *upd_error_text(int error);
 #define UPD_APPLIED "/System/Update/APPLIED.TXT"   /* ciuki/update.h UPDATE_APPLIED: the last applied update */
 /* The sentence for a check, download or setting result (every enum ota_status). */
 const char *upd_ota_text(enum ota_status);
+/* Round 2: the refusal of a download (install 0) or an installation (install 1) for lack of space on drive C:,
+ * naming the space needed in MB as Windows counts it (1 MB = 1,048,576 bytes), rounded up. */
+void upd_space_text(uint64_t needed, int install, char *out, size_t cap);
 /* A size as Windows prints it ("850 KB", "12.3 MB"; ciuki/sizefmt.h, the shared StrFormatByteSize). */
 void upd_size_text(uint64_t bytes, char *out, size_t cap);
 /* The online result: up to date, the update found (version, size, restart),
@@ -109,6 +112,10 @@ struct upd_host {
                                 const struct update_config *, const struct update_feed_record *, struct ciuki_update_cache *,
                                 char reason[96]);
     int (*cached)(void *, const struct update_config *, const struct update_feed_record *, struct ciuki_update_cache *);   /* 1: complete */
+    /* Round 2: install the download of the record shown (ota_install: free space, then op UPDATE_CACHE STAGE with
+     * the record's SHA-256); on the worker thread. OTA_OK, or the refusal with state->error and *needed. */
+    enum ota_status (*install)(void *, const struct update_config *, const struct update_feed_record *,
+                               struct ciuki_update_cache *, uint64_t *needed);
     int (*url_text)(void *, const struct update_config *, const char *relative, char *out, size_t cap);   /* 0 or -errno */
     int (*open_url)(void *, const char *url);                               /* the browser, through the desktop */
     int (*history)(void *, char *text, size_t cap);                          /* APPLIED.TXT: bytes or -errno */
@@ -149,7 +156,7 @@ struct upd_app {
     struct ota_check check;          /* the last check (online == UPD_ONLINE_RESULT) */
     int ready;                       /* the cache holds the found package complete and verified */
     int page_install;                /* --page=install: check at once, install from the cache */
-    int install_cached;              /* the staging running is the cached download */
+    int install_cached;              /* the staging running is the cached download of check.record */
     enum ota_status download;        /* the last download's result (OTA_OK: none failed) */
     uint32_t held, total;            /* the download's progress */
     char online_text[480], notes_url[UPD_FEED_NOTES_MAX];

@@ -8451,19 +8451,31 @@ per channel; only the kernel writes there. INFO (every session) reports the
 selected download and the channel's highest accepted feed sequence. FEED,
 BEGIN, WRITE and CLEAR need a live administrator, SYSTEM or standard user
 (Users group) subject; Guests are refused (EPERM). They never install
-anything: staging (op UPDATE) stays administrator-only and checks the
-package again. FEED takes `length` bytes of feed text at `data` and its
-DER signature; the kernel verifies the signature over the 22-byte domain
-"CiukiOS-update-feed-1" NUL and the text, refuses a sequence lower than
-the channel's accepted one, or an equal one with other bytes (ESTALE), and
-stores the feed. BEGIN selects the package `sha256`/`total`/`name` (the
-same three resume the partial download; ENOSPC without room for it and
-16 MiB). WRITE appends `length` bytes from `data` at `offset`, which must
-be the held count (ERANGE otherwise); the last write checks the SHA-256 and
-the package signature (EILSEQ removes the download). EBUSY while an update
-operation runs. `reason` says the outcome in words. The download is
-/System/Update/Cache/PACKAGE.CUP (ciuki/update_feed.h), readable by every
-session and staged from there by op UPDATE.
+anything. `channel` must be the channel update.cfg configures ("beta" by
+default; EINVAL otherwise). FEED takes `length` bytes of feed text at
+`data` and its DER signature; the kernel verifies the signature over the
+22-byte domain "CiukiOS-update-feed-1" NUL and the text, refuses a
+sequence lower than the channel's accepted one, or an equal one with other
+bytes (ESTALE), and stores the feed. BEGIN selects the package
+`sha256`/`total`/`name` (the same three resume the partial download;
+ENOSPC without room for it and 16 MiB) only when the channel's accepted
+feed offers exactly that package to this computer (its installed identity
+and DOS image): ESTALE otherwise, ENOENT without an accepted feed; a
+refused BEGIN leaves the cache as it was. WRITE appends `length` bytes
+from `data` at `offset`, which must be the held count (ERANGE otherwise);
+the last write checks the SHA-256 and the package signature (EILSEQ
+removes the download). CLEAR removes the download; only an administrator
+removes a complete one the feed still offers (EACCES). STAGE (round 2,
+administrators and SYSTEM only, EPERM otherwise) installs the download:
+`sha256` is the package the caller shows (the feed record it read), and the
+kernel stages it only when the download is complete and is that package
+and the channel's accepted feed still offers it to this computer (ENOENT
+not downloaded, ESTALE another or a withdrawn package); it then runs as op
+UPDATE STAGE of the cached file (signature, hashes, base identity, live or
+restart), whose progress and result op UPDATE STATUS reports. EBUSY while
+an update operation runs. `reason` says the outcome in words. The download
+is /System/Update/Cache/PACKAGE.CUP (ciuki/update_feed.h), readable by every
+session.
 
 ```c
 #define CIUKI_RECOVERY_UPDATE_CACHE 18u
@@ -8473,6 +8485,7 @@ session and staged from there by op UPDATE.
 #define CIUKI_UPDATE_CACHE_BEGIN 2u
 #define CIUKI_UPDATE_CACHE_WRITE 3u
 #define CIUKI_UPDATE_CACHE_CLEAR 4u
+#define CIUKI_UPDATE_CACHE_STAGE 5u
 #define CIUKI_UPDATE_CACHE_SELECTED 1u
 #define CIUKI_UPDATE_CACHE_COMPLETE 2u
 #define CIUKI_UPDATE_CACHE_DATA_MAX 32768u
@@ -8560,7 +8573,7 @@ uint8_t signature[80];
 char sha256[68];
 ```
 
-128: BEGIN: 64 lowercase hex digits; out
+128: BEGIN, STAGE: 64 lowercase hex digits; out
 
 ```c
 char name[64];
@@ -8572,7 +8585,7 @@ char name[64];
 char channel[32];
 ```
 
-260: INFO, FEED
+260: INFO, FEED, BEGIN, STAGE
 
 ```c
 char reason[96];
@@ -17375,9 +17388,17 @@ fx-updatedist: CiukiOS Update's download cache in the sealed
 C:\SYSTEM\UPDATE (abi.h CIUKI_RECOVERY_UPDATE_CACHE). The caller fills
 action and its inputs; version/size are set here. INFO for every session;
 FEED, BEGIN, WRITE, CLEAR for administrators and standard users (EPERM for
-Guests). Returns 0, or -1 with errno (EILSEQ: bad feed signature or a bad
-download, which is removed; ESTALE: an older feed; ERANGE: WRITE at
-another offset than job->held; ENOSPC; EBUSY: an update operation runs).
+Guests); STAGE for administrators. FEED, BEGIN and STAGE accept only the
+channel configured in update.cfg (EINVAL otherwise). BEGIN accepts only a
+package (sha256, total, name) that the channel's accepted feed offers to
+this computer; STAGE installs the complete download, as ciuki_update STAGE,
+only if it is the package job->sha256 names and the feed still offers it.
+CLEAR of a complete offered download needs an administrator (EACCES).
+Returns 0, or -1 with errno (EILSEQ: bad feed signature or a bad
+download, which is removed; ESTALE: an older feed, a package the feed does
+not offer, or a download that is not the expected one; ENOENT: no accepted
+feed or no complete download; ERANGE: WRITE at another offset than
+job->held; ENOSPC; EBUSY: an update operation runs).
 flags/total/held/sequence/sha256/name/reason are filled on every return.
 
 ```c
@@ -18808,6 +18829,13 @@ int du_label_width(const char *mnemonic);
 ```
 
 '&' not counted
+
+fx-updatedist round 2: a mnemonic label wrapped as du_text_wrap wraps plain text ('&' hidden, its letter
+underlined when underline is set, on whichever line it falls). Returns the lines; c NULL only counts them.
+
+```c
+int du_label_wrap(struct du_canvas *, struct du_rect, const char *mnemonic, uint32_t, int underline);
+```
 
 fx-l10nfit: grows push buttons, check boxes and radio buttons whose label is wider than
 their box into the free room beside them (du_render calls it); returns 1 when a box changed.

@@ -45,7 +45,8 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, report)
             self.assertIn("ota_test:", result.stdout)
             self.assertIn(" 0 failures", result.stdout)
-            for line in ("PASS ota check", "PASS ota download", "PASS ota agent"):
+            print(result.stdout[-1500:])
+            for line in ("PASS ota check", "PASS ota download", "PASS ota agent", "PASS ota round 2"):
                 self.assertIn(line, result.stdout)
         finally:
             shutil.rmtree(directory, ignore_errors=True)

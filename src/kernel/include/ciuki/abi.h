@@ -4995,19 +4995,31 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
  * selected download and the channel's highest accepted feed sequence. FEED,
  * BEGIN, WRITE and CLEAR need a live administrator, SYSTEM or standard user
  * (Users group) subject; Guests are refused (EPERM). They never install
- * anything: staging (op UPDATE) stays administrator-only and checks the
- * package again. FEED takes `length` bytes of feed text at `data` and its
- * DER signature; the kernel verifies the signature over the 22-byte domain
- * "CiukiOS-update-feed-1" NUL and the text, refuses a sequence lower than
- * the channel's accepted one, or an equal one with other bytes (ESTALE), and
- * stores the feed. BEGIN selects the package `sha256`/`total`/`name` (the
- * same three resume the partial download; ENOSPC without room for it and
- * 16 MiB). WRITE appends `length` bytes from `data` at `offset`, which must
- * be the held count (ERANGE otherwise); the last write checks the SHA-256 and
- * the package signature (EILSEQ removes the download). EBUSY while an update
- * operation runs. `reason` says the outcome in words. The download is
- * /System/Update/Cache/PACKAGE.CUP (ciuki/update_feed.h), readable by every
- * session and staged from there by op UPDATE. */
+ * anything. `channel` must be the channel update.cfg configures ("beta" by
+ * default; EINVAL otherwise). FEED takes `length` bytes of feed text at
+ * `data` and its DER signature; the kernel verifies the signature over the
+ * 22-byte domain "CiukiOS-update-feed-1" NUL and the text, refuses a
+ * sequence lower than the channel's accepted one, or an equal one with other
+ * bytes (ESTALE), and stores the feed. BEGIN selects the package
+ * `sha256`/`total`/`name` (the same three resume the partial download;
+ * ENOSPC without room for it and 16 MiB) only when the channel's accepted
+ * feed offers exactly that package to this computer (its installed identity
+ * and DOS image): ESTALE otherwise, ENOENT without an accepted feed; a
+ * refused BEGIN leaves the cache as it was. WRITE appends `length` bytes
+ * from `data` at `offset`, which must be the held count (ERANGE otherwise);
+ * the last write checks the SHA-256 and the package signature (EILSEQ
+ * removes the download). CLEAR removes the download; only an administrator
+ * removes a complete one the feed still offers (EACCES). STAGE (round 2,
+ * administrators and SYSTEM only, EPERM otherwise) installs the download:
+ * `sha256` is the package the caller shows (the feed record it read), and the
+ * kernel stages it only when the download is complete and is that package
+ * and the channel's accepted feed still offers it to this computer (ENOENT
+ * not downloaded, ESTALE another or a withdrawn package); it then runs as op
+ * UPDATE STAGE of the cached file (signature, hashes, base identity, live or
+ * restart), whose progress and result op UPDATE STATUS reports. EBUSY while
+ * an update operation runs. `reason` says the outcome in words. The download
+ * is /System/Update/Cache/PACKAGE.CUP (ciuki/update_feed.h), readable by every
+ * session. */
 #define CIUKI_RECOVERY_UPDATE_CACHE 18u
 #define CIUKI_UPDATE_CACHE_VERSION 1u
 #define CIUKI_UPDATE_CACHE_INFO 0u
@@ -5015,6 +5027,7 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
 #define CIUKI_UPDATE_CACHE_BEGIN 2u
 #define CIUKI_UPDATE_CACHE_WRITE 3u
 #define CIUKI_UPDATE_CACHE_CLEAR 4u
+#define CIUKI_UPDATE_CACHE_STAGE 5u
 #define CIUKI_UPDATE_CACHE_SELECTED 1u
 #define CIUKI_UPDATE_CACHE_COMPLETE 2u
 #define CIUKI_UPDATE_CACHE_DATA_MAX 32768u
@@ -5034,9 +5047,9 @@ struct ciuki_update_cache {
     uint32_t signature_bytes; /* 40: FEED */
     int32_t error; /* 44: out */
     uint8_t signature[80]; /* 48: FEED: feed.sig, DER */
-    char sha256[68]; /* 128: BEGIN: 64 lowercase hex digits; out */
+    char sha256[68]; /* 128: BEGIN, STAGE: 64 lowercase hex digits; out */
     char name[64]; /* 196: BEGIN: the package file name; out */
-    char channel[32]; /* 260: INFO, FEED */
+    char channel[32]; /* 260: INFO, FEED, BEGIN, STAGE */
     char reason[96]; /* 292: out */
 };
 _Static_assert(sizeof(struct ciuki_update_cache) == 388, "update cache ABI");

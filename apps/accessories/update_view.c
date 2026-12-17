@@ -8,7 +8,12 @@
  * and the download run on the window's worker thread), the release notes
  * link, Install from File (the Browse flow), Update History and Automatic
  * Updates with Windows Me's three settings (KB 268331; administrators only,
- * as Windows XP, KB 306525). */
+ * as Windows XP, KB 306525).
+ * Round 2: Download and Install always goes through the worker: the download
+ * (OTA_OK at once when the cache holds the shown record's package complete),
+ * then the installation of that record (host->install: drive C:'s free space,
+ * then the kernel stages the download only if it is the record's package and
+ * the accepted feed still offers it). No flag set at check time decides it. */
 #include "update_centre.h"
 #include "l10n.h"
 #include <errno.h>
@@ -36,6 +41,8 @@ struct upd_worker {
     struct ota_check check;
     struct ciuki_update_cache cache;
     char reason[96];
+    int cached;               /* round 2: a staging of the download of check.record (host->install) */
+    uint64_t needed;          /* OTA_NO_SPACE: the free space needed on drive C: */
 };
 static int staging(const struct upd_app *a) { return a->worker && a->worker->kind==UPD_WORK_STAGE; }
 static void set_text(struct upd_app *a, int id, const char *text)
@@ -287,7 +294,15 @@ int upd_install(struct upd_app *a)
 static void *install_worker(void *arg)
 {
     struct upd_worker *w=arg;
-    w->error=w->host && w->host->call ? w->host->call(w->host->ctx,&w->job) : -ENOSYS;
+    if(w->cached) {
+        /* Round 2: the download of the record shown; the staging's result is read back as STATUS. */
+        w->status=w->host->install(w->host->ctx,&w->config,&w->check.record,&w->cache,&w->needed);
+        w->error=w->status==OTA_OK ? 0 : w->cache.error ? w->cache.error : -EIO;
+        if(!w->error) {
+            memset(&w->job,0,sizeof(w->job)); w->job.version=CIUKI_UPDATE_VERSION; w->job.size=sizeof(w->job); w->job.action=CIUKI_UPDATE_STATUS;
+            w->error=w->host->call ? w->host->call(w->host->ctx,&w->job) : -ENOSYS;
+        }
+    } else w->error=w->host && w->host->call ? w->host->call(w->host->ctx,&w->job) : -ENOSYS;
     __atomic_store_n(&w->done,1,__ATOMIC_RELEASE);
     return NULL;
 }
@@ -339,9 +354,9 @@ static void start_install(struct upd_app *a,uint32_t action)
     struct upd_worker *w=calloc(1,sizeof(*w));
     if(!w) { info(a,UPD_D_INFO,upd_error_text(-ENOMEM),DU_DLG_ICON_ERROR); return; }
     w->host=a->host; w->kind=UPD_WORK_STAGE; w->job.version=CIUKI_UPDATE_VERSION; w->job.size=sizeof(w->job); w->job.action=action;
-    /* fx-updatedist: the download is staged from the sealed cache, as any package (the kernel checks it again). */
-    if(action==CIUKI_UPDATE_STAGE && a->install_cached)
-        snprintf(w->job.path,sizeof(w->job.path),"%s",UPDATE_CACHE_PACKAGE);
+    /* fx-updatedist round 2: the download is staged by the record shown (its SHA-256 and channel; the kernel admits it
+     * only if the accepted feed still offers it, then checks the package as any other). */
+    if(action==CIUKI_UPDATE_STAGE && a->install_cached) { w->cached=1; w->config=a->config; w->check=a->check; }
     else if(action==CIUKI_UPDATE_STAGE && a->selected>=0)
         snprintf(w->job.path,sizeof(w->job.path),"%s",a->packages[a->selected].path);
     int e=pthread_create(&w->thread,NULL,install_worker,w);
@@ -354,8 +369,9 @@ static void start_install(struct upd_app *a,uint32_t action)
  * follow is asked as for any package (restart_prompt): never without consent. */
 static void install_downloaded(struct upd_app *a)
 {
-    if(!a->ready || a->worker) return;
-    if(!a->host || !a->host->admin || !a->host->admin(a->host->ctx)) {
+    if(a->worker || a->check.status!=OTA_FOUND) return;
+    if(!a->host || !a->host->install) { info(a,UPD_D_INFO,upd_error_text(-ENOSYS),DU_DLG_ICON_ERROR); return; }
+    if(!a->host->admin || !a->host->admin(a->host->ctx)) {
         info(a,UPD_D_INFO,_("Installing updates requires an administrator. Log on as an administrator to install this update."),DU_DLG_ICON_WARNING);
         return;
     }
@@ -382,14 +398,35 @@ static void online_done(struct upd_app *a,struct upd_worker *w)
     a->online=UPD_ONLINE_RESULT; a->held=w->held; a->total=w->total;
     if(w->status==OTA_OK) { a->ready=1; a->download=OTA_OK; show(a); install_downloaded(a); return; }
     a->ready=0; a->download=cancelled ? OTA_CANCELLED : w->status; show(a);
-    if(!cancelled) info(a,UPD_D_INFO,upd_ota_text(w->status),w->status==OTA_DAMAGED || w->status==OTA_NO_SPACE ? DU_DLG_ICON_ERROR : DU_DLG_ICON_WARNING);
+    if(cancelled) return;
+    if(w->status==OTA_NO_SPACE) {
+        char text[200]; upd_space_text(ota_space_needed(&w->check.record,w->cache.held),0,text,sizeof(text));
+        info(a,UPD_D_INFO,text,DU_DLG_ICON_ERROR);
+    } else info(a,UPD_D_INFO,upd_ota_text(w->status),w->status==OTA_DAMAGED ? DU_DLG_ICON_ERROR : DU_DLG_ICON_WARNING);
+}
+/* Round 2: the refused installation of the download. */
+static void cached_refused(struct upd_app *a,const struct upd_worker *w)
+{
+    char text[200];
+    /* Nothing was installed: the kernel's view keeps the last installation (the admission runs before it). */
+    struct ciuki_update_job previous=a->status;
+    if(call(a,CIUKI_UPDATE_STATUS,NULL)) a->status=previous;
+    if(a->status.phase==CIUKI_UPDATE_PHASE_VERIFY && !(a->status.flags & CIUKI_UPDATE_FLAG_BUSY)) a->status.phase=CIUKI_UPDATE_PHASE_IDLE;
+    show(a);
+    if(w->status==OTA_NO_SPACE) { upd_space_text(w->needed,1,text,sizeof(text)); info(a,UPD_D_INFO,text,DU_DLG_ICON_ERROR); }
+    else if(w->status==OTA_NOT_OFFERED || w->status==OTA_INTERRUPTED) {
+        a->ready=0; if(w->status==OTA_INTERRUPTED) a->download=OTA_INTERRUPTED;
+        show(a); info(a,UPD_D_INFO,upd_ota_text(w->status),DU_DLG_ICON_WARNING);
+    } else info(a,UPD_D_INFO,upd_error_text(w->error),DU_DLG_ICON_ERROR);
 }
 void upd_poll(struct upd_app *a)
 {
     if(a->worker && __atomic_load_n(&a->worker->done,__ATOMIC_ACQUIRE)) {
         struct upd_worker *w=a->worker; pthread_join(w->thread,NULL); a->worker=NULL;
         if(w->kind!=UPD_WORK_STAGE) { online_done(a,w); free(w); return; }
-        int e=w->error; if(!e)a->status=w->job; free(w); a->install_cached=0; installed(a,e); return;
+        int e=w->error; if(!e)a->status=w->job;
+        if(e && w->cached && w->status!=OTA_OK) { a->install_cached=0; classify_all(a); show(a); cached_refused(a,w); free(w); return; }
+        free(w); a->install_cached=0; installed(a,e); return;
     }
     if(a->worker && a->worker->kind==UPD_WORK_DOWNLOAD) {
         uint32_t held=__atomic_load_n(&a->worker->held,__ATOMIC_ACQUIRE),total=__atomic_load_n(&a->worker->total,__ATOMIC_ACQUIRE);
@@ -524,9 +561,10 @@ static void auto_open(struct upd_app *a)
                         admin ? "" : _("Only administrators can change Automatic Updates settings."));
     a->ui->dialog.focus = admin ? 4 + (int)(a->config.automatic < 3 ? a->config.automatic : 0) : 0;
 }
+/* Round 2: always the worker: a complete download of the record shown answers OTA_OK without the network and goes
+ * on to its installation, which the kernel admits or refuses at that moment. */
 static void download_now(struct upd_app *a)
 {
-    if (a->ready) { install_downloaded(a); return; }
     (void)start_online(a, UPD_WORK_DOWNLOAD);
 }
 void upd_event(struct du_ui *u, const struct du_event *e, void *user)

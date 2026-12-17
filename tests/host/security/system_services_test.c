@@ -1516,7 +1516,9 @@ static void test_census_refusals(void)
  * not a Guest (a standard user's agent downloads, as in Windows Me); a Guest
  * and a subject without a session are refused before the cache is touched.
  * Malformed records are refused before any work. */
-extern unsigned host_update_cache_calls;
+extern unsigned host_update_cache_calls,host_update_clears_admin,host_update_admits,host_update_reads;
+extern int host_update_admit;
+extern char host_update_admit_sha[68],host_update_admit_channel[32];
 static int32_t cache_as(struct actor *a,uint32_t action,uint32_t size)
 {
     struct ciuki_update_cache r={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(r),.action=action,.total=4096};
@@ -1544,14 +1546,52 @@ static void test_update_cache_admission(void)
     CHECK(e!=-EPERM && host_update_cache_calls>calls);
     calls=host_update_cache_calls;
     CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_INFO,sizeof(struct ciuki_update_cache)-4)==-EINVAL);
-    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_CLEAR+1,sizeof(struct ciuki_update_cache))==-EINVAL);
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_STAGE+1,sizeof(struct ciuki_update_cache))==-EINVAL);
     CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_FEED,sizeof(struct ciuki_update_cache))==-EINVAL);    /* no feed bytes */
     struct ciuki_update_cache w={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(w),.action=CIUKI_UPDATE_CACHE_WRITE,
                                  .data=REC,.length=CIUKI_UPDATE_CACHE_DATA_MAX+1};
     CHECK(service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&w,sizeof(w))==-EINVAL);
     CHECK(host_update_cache_calls==calls);
+    /* Round 2: CLEAR carries the caller's authority (the cache keeps a complete
+     * offered download from standard users); STAGE of the cached download is
+     * administrator-only, refused before the cache for every other subject,
+     * and runs the admission (expected package, channel) before any staging. */
+    unsigned admin_clears=host_update_clears_admin;
+    (void)cache_as(&alice,CIUKI_UPDATE_CACHE_CLEAR,sizeof(struct ciuki_update_cache));
+    CHECK(host_update_clears_admin==admin_clears);
+    (void)cache_as(&admin,CIUKI_UPDATE_CACHE_CLEAR,sizeof(struct ciuki_update_cache));
+    CHECK(host_update_clears_admin==admin_clears+1);
+    struct actor *not_admin[]={&guest,&service_subject,&alice,&bob};
+    for(unsigned i=0;i<4;i++) {
+        unsigned before=host_update_cache_calls,admits=host_update_admits,reads=host_update_reads;
+        CHECK(cache_as(not_admin[i],CIUKI_UPDATE_CACHE_STAGE,sizeof(struct ciuki_update_cache))==-EPERM);
+        CHECK(host_update_cache_calls==before && host_update_admits==admits && host_update_reads==reads);
+    }
+    struct ciuki_update_cache st={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(st),.action=CIUKI_UPDATE_CACHE_STAGE};
+    memcpy(st.sha256,"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",64); memcpy(st.channel,"beta",5);
+    unsigned admits=host_update_admits,reads=host_update_reads;
+    memset(&update_view,0,sizeof(update_view)); update_view.phase=CIUKI_UPDATE_PHASE_DONE; update_view.sequence=41; update_cached=true;
+    host_update_admit=-ESTALE;                                        /* ESTALE: the feed no longer offers it */
+    CHECK(service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&st,sizeof(st))==-ESTALE);
+    CHECK(host_update_admits==admits+1 && host_update_reads==reads);  /* refused before the staging job */
+    CHECK(!strcmp(host_update_admit_sha,"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"));
+    CHECK(!strcmp(host_update_admit_channel,"beta") && strstr(st.reason,"no longer offers") && st.error==-ESTALE);
+    /* a refused admission installs nothing: the view keeps the last installation */
+    CHECK(update_cached && !update_busy && update_view.phase==CIUKI_UPDATE_PHASE_DONE && update_view.sequence==41);
+    update_cached=false;
+    host_update_admit=0;                                              /* admitted: the staging job runs */
+    memcpy(st.reason,"x",2);
+    (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&st,sizeof(st));
+    CHECK(host_update_admits==admits+2 && host_update_reads>reads && !update_busy);
+    update_busy=true;admits=host_update_admits;                       /* another update operation holds the flag */
+    CHECK(service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&st,sizeof(st))==-EBUSY && host_update_admits==admits);
+    update_busy=false;host_update_admit=-ENOSYS;update_cached=false;memset(&update_view,0,sizeof(update_view));
+    calls=host_update_cache_calls;
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_STAGE+1,sizeof(struct ciuki_update_cache))==-EINVAL);
+    CHECK(host_update_cache_calls==calls);
     puts("fx-updatedist UPDATE_CACHE: Guest and no-session subjects refused before the cache; standard users, administrators "
-         "and SYSTEM reach it; INFO open; malformed records refused PASS");
+         "and SYSTEM reach it; INFO open; malformed records refused; CLEAR carries the caller's authority; STAGE of the "
+         "download administrator-only, admitted (expected package, channel) under the update flag before staging PASS");
 }
 /* fx-updateux: production syscall adapter, mock transaction boundary (the
  * real FAT transaction and cuts are covered by test_update_apply.c). */

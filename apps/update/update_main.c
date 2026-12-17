@@ -13,6 +13,12 @@
  * check/download print key=value records (result=up-to-date|found|other-version
  * or the failure word of ota_status_word); install stages the downloaded
  * package (administrators) and reports the disposition as stage does.
+ * Round 2: install names the package it installs: the record the accepted
+ * feed (C:\SYSTEM\UPDATE\FEED.TXT) offers to this computer, read now, or the
+ * one a new check finds; the kernel stages the download only if it is that
+ * package and the feed still offers it (op UPDATE_CACHE STAGE). Before a
+ * download and before installing, drive C: must have the feed's free_space
+ * (result=no-space needed_mb=<MB, Windows units>).
  * The restart that applies a staged package is the caller's: the desktop's
  * Restart, or the SSH session's reboot command (call 73 is the desktop's
  * alone, ciuki/power.h). SPDX-License-Identifier: MIT */
@@ -254,19 +260,43 @@ static void record(const struct ota_check *c)
     printf("version=%s\nsize=%u\nsha256=%s\nrestart=%s\npackage=%s\n", r->version, r->size, r->sha256, /* l10n-ignore: machine-readable CLI record */
            r->restart ? "restart" : "live", ota_package_name(r));
 }
+/* Bytes as whole MB (1 MB = 1,048,576 bytes, as Windows counts), rounded up. */
+static unsigned long long megabytes(uint64_t bytes) { return (unsigned long long)((bytes + 1048575u) / 1048576u); }
+/* Round 2: install the downloaded package of this record (ota_install). */
+static int install_record(const struct ota_io *io, const struct update_config *cfg, const struct update_feed_record *r)
+{
+    struct ciuki_update_cache cache; uint64_t needed = 0;
+    enum ota_status s = ota_install(io, cfg, r, &cache, &needed);
+    if (s) {
+        if (s == OTA_NO_SPACE) printf("needed_mb=%llu\n", megabytes(needed)); /* l10n-ignore: machine-readable CLI record */
+        if (cache.reason[0]) printf("reason=%s\n", cache.reason); /* l10n-ignore: machine-readable CLI record */
+        printf("disposition=refused\nresult=%s error=%d\n", ota_status_word(s), cache.error); /* l10n-ignore: machine-readable CLI record */
+        return 1;
+    }
+    struct ciuki_update_job j;
+    if (ota_native_status(&j)) { printf("result=system error=%d\n", -errno); return 1; } /* l10n-ignore: machine-readable CLI record */
+    show(&j);
+    printf("disposition=%s\nresult=0\n", j.flags & CIUKI_UPDATE_FLAG_LIVE ? "applied-live" : /* l10n-ignore: machine-readable CLI record */
+           j.flags & CIUKI_UPDATE_FLAG_PENDING ? "waiting-user" : "refused");
+    return 0;
+}
+/* The record of the accepted feed for this computer, when its package is
+ * downloaded completely: installed without the network (an SSH session has
+ * none, 13.2b). */
+static bool offered_download(const struct ota_io *io, const struct update_config *cfg, const struct ota_local *local, struct ota_check *out)
+{
+    char *text = malloc(UPDATE_FEED_MAX + 1); size_t n = 0; bool ok = false;
+    if (text && !ota_native_last_feed(text, UPDATE_FEED_MAX + 1, &n, NULL) && n <= UPDATE_FEED_MAX &&
+        ota_match(text, n, local, out) == OTA_FOUND && !strcmp(out->header.channel, cfg->channel)) {
+        struct ciuki_update_cache cache;
+        ok = ota_cached(io, cfg, &out->record, &cache);
+    }
+    free(text);
+    return ok;
+}
 static int feed_command(const char *what)
 {
     struct update_config cfg; ota_native_config(&cfg);
-    if (!strcmp(what, "install")) {
-        /* A complete download installs without the network (an SSH session
-         * has none, 13.2b); the kernel checks the package and its base again. */
-        struct ciuki_update_cache cache; memset(&cache, 0, sizeof(cache));
-        cache.action = CIUKI_UPDATE_CACHE_INFO; snprintf(cache.channel, sizeof(cache.channel), "%s", cfg.channel);
-        if (!ciuki_update_cache(&cache) && (cache.flags & CIUKI_UPDATE_CACHE_COMPLETE)) {
-            printf("package=%s\nsha256=%s\nsize=%u\n", cache.name, cache.sha256, cache.total); /* l10n-ignore: machine-readable CLI record */
-            return run(CIUKI_UPDATE_STAGE, UPDATE_CACHE_PACKAGE);
-        }
-    }
     struct ota_local local;
     int e = ota_native_local(&local);
     if (e) { printf("result=system error=%d\n", e); return 1; } /* l10n-ignore: machine-readable CLI record */
@@ -274,6 +304,13 @@ static int feed_command(const char *what)
     struct ota_check *check = calloc(1, sizeof(*check));
     if (!native || !check) { ota_native_close(native); free(check); return 1; }
     const struct ota_io *io = ota_native_io(native);
+    if (!strcmp(what, "install") && offered_download(io, &cfg, &local, check)) {
+        record(check);
+        int status = install_record(io, &cfg, &check->record);
+        ota_native_close(native); free(check);
+        return status;
+    }
+    memset(check, 0, sizeof(*check));
     enum ota_status s = ota_check(io, &cfg, &local, check);
     printf("channel=%s\nidentity=%s\nsequence=%u\nexpires=%s\n", cfg.channel, local.identity, check->header.sequence, /* l10n-ignore: machine-readable CLI record */
            check->header.expires[0] ? check->header.expires : "-");
@@ -287,11 +324,13 @@ static int feed_command(const char *what)
             char reason[96] = "";
             enum ota_status d = ready ? OTA_OK : ota_download(io, &cfg, &check->record, &cache, reason);
             printf("download=%s held=%u\n", ota_status_word(d), cache.held); /* l10n-ignore: machine-readable CLI record */
+            if (d == OTA_NO_SPACE) printf("needed_mb=%llu\n", megabytes(ota_space_needed(&check->record, cache.held))); /* l10n-ignore: machine-readable CLI record */
             if (reason[0]) printf("reason=%s\n", reason); /* l10n-ignore: machine-readable CLI record */
             if (d) status = 1;
             else if (!strcmp(what, "install")) {
+                status = install_record(io, &cfg, &check->record);
                 ota_native_close(native); free(check);
-                return run(CIUKI_UPDATE_STAGE, UPDATE_CACHE_PACKAGE);
+                return status;
             }
         }
     } else if (s == OTA_OTHER_VERSION) {

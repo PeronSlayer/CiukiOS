@@ -156,6 +156,9 @@ int du_text_face(struct du_canvas *, struct ciuki_font_face *, unsigned em_size,
 int du_text_ttf(struct du_canvas *, const char *font_path, unsigned em_size,
                 int x, int y, const char *, uint32_t);
 int du_label_width(const char *mnemonic);                                               /* '&' not counted */
+/* fx-updatedist round 2: a mnemonic label wrapped as du_text_wrap wraps plain text ('&' hidden, its letter
+ * underlined when underline is set, on whichever line it falls). Returns the lines; c NULL only counts them. */
+int du_label_wrap(struct du_canvas *, struct du_rect, const char *mnemonic, uint32_t, int underline);
 /* fx-l10nfit: grows push buttons, check boxes and radio buttons whose label is wider than
  * their box into the free room beside them (du_render calls it); returns 1 when a box changed. */
 int du_fit_labels(struct du_ui *u);

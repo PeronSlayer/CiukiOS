@@ -292,6 +292,47 @@ static inline bool update_feed_parse(const char *text, size_t n, struct update_f
     return true;
 }
 
+/* ---- the package a feed offers to this computer (round 2, 14.5.1) ---- */
+static inline bool update_feed_same(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+/* The package file name of a record: the last segment of its url. */
+static inline const char *update_feed_leaf(const char *url)
+{
+    const char *leaf = url;
+    for (const char *p = url; *p; p++) if (*p == '/') leaf = p + 1;
+    return leaf;
+}
+/* A record applies to this computer when its from_identity is the installed
+ * identity and, when it names one, its dos_sha256 is the DOS image's hash
+ * (dos "" when the computer has none: such a record does not apply). The
+ * client's choice (apps/update/ota.c ota_match) and the kernel's admission
+ * (fs/update_cache.c) both use this rule. */
+static inline bool update_feed_applies(const struct update_feed_record *r, const char *identity, const char *dos)
+{
+    return update_feed_same(r->from_identity, identity) && (!r->has_dos || (dos[0] && update_feed_same(r->dos_sha256, dos)));
+}
+/* The index (1..) of a record of the feed that offers the package with this
+ * SHA-256, size and file name to this computer, or 0 (none, or a malformed
+ * feed). h and rec are the caller's scratch (rec is about 900 bytes, too large
+ * for a kernel frame of its own). Each record is found by a parse from the
+ * start: at most 64 records of a feed of at most 64 KB. */
+static inline uint32_t update_feed_offer(const char *text, size_t n, const char *identity, const char *dos,
+                                         const char *sha256, uint32_t size, const char *name,
+                                         struct update_feed_header *h, struct update_feed_record *rec)
+{
+    if (!update_feed_parse(text, n, h, 0, 0, 0)) return 0;
+    uint32_t records = h->records;
+    for (uint32_t i = 1; i <= records; i++) {
+        if (!update_feed_parse(text, n, h, i, rec, 0)) return 0;
+        if (update_feed_applies(rec, identity, dos) && rec->size == size && update_feed_same(rec->sha256, sha256) &&
+            update_feed_same(update_feed_leaf(rec->url), name)) return i;
+    }
+    return 0;
+}
+
 /* ---- C:\SYSTEM\SETTINGS\update.cfg (14.7): per machine, administrators ----
  * One key=value per line (LF or CRLF, '#'/';' comments, blank lines); only
  * these keys, each at most once: automatic=download|notify|off (Windows Me's

@@ -4830,8 +4830,26 @@ msgid "The operation was canceled."
 msgstr "L'operazione è stata annullata."
 
 #: apps/accessories/update_centre.c
+msgid "The date and time of this computer are not correct, so CiukiOS cannot check the updates on ciukios.com. Set them in Control Panel > Date and Time, then click Check Now again."
+msgstr "La data e l'ora di questo computer non sono corrette, quindi CiukiOS non può controllare gli aggiornamenti su ciukios.com. Impostarle in Pannello di controllo > Data e ora, quindi fare di nuovo clic su Verifica ora."
+
+#: apps/accessories/update_centre.c
+msgid "The update is no longer offered for this computer. Click Check Now to look for updates again."
+msgstr "L'aggiornamento non è più disponibile per questo computer. Fare clic su Verifica ora per cercare di nuovo gli aggiornamenti."
+
+#: apps/accessories/update_centre.c
 msgid "CiukiOS Update could not complete the operation."
 msgstr "CiukiOS Update non è riuscito a completare l'operazione."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "CiukiOS needs %llu MB of free space on drive C: to install this update. Delete files you no longer need, then try again."
+msgstr "Per installare questo aggiornamento CiukiOS ha bisogno di %llu MB di spazio libero nell'unità C:. Eliminare i file non più necessari, quindi riprovare."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "CiukiOS needs %llu MB of free space on drive C: to download and install this update. Delete files you no longer need, then try again."
+msgstr "Per scaricare e installare questo aggiornamento CiukiOS ha bisogno di %llu MB di spazio libero nell'unità C:. Eliminare i file non più necessari, quindi riprovare."
 
 #: apps/accessories/update_centre.c
 #, c-format
@@ -4907,16 +4925,16 @@ msgid "The version that was installed before the last update can be restored."
 msgstr "È possibile ripristinare la versione installata prima dell'ultimo aggiornamento."
 
 #: apps/accessories/update_centre.c
-msgid "Notify me before downloading any updates and notify me again when they are ready to be installed."
-msgstr "Avvisa prima di scaricare gli aggiornamenti e avvisa di nuovo quando sono pronti per essere installati."
+msgid "&Notify me before downloading any updates and notify me again when they are ready to be installed."
+msgstr "&Avvisa prima di scaricare gli aggiornamenti e avvisa di nuovo quando sono pronti per essere installati."
 
 #: apps/accessories/update_centre.c
-msgid "Turn off Automatic updating. I will update my computer manually."
-msgstr "Disattiva l'aggiornamento automatico. Aggiornerò il computer manualmente."
+msgid "&Turn off Automatic updating. I will update my computer manually."
+msgstr "&Disattiva l'aggiornamento automatico. Aggiornerò il computer manualmente."
 
 #: apps/accessories/update_centre.c
-msgid "Automatically download updates and notify me when they are ready to be installed."
-msgstr "Scarica automaticamente gli aggiornamenti e avvisa quando sono pronti per essere installati."
+msgid "&Automatically download updates and notify me when they are ready to be installed."
+msgstr "&Scarica automaticamente gli aggiornamenti e avvisa quando sono pronti per essere installati."
 
 #: apps/accessories/update_view.c
 msgid "Verifying package"

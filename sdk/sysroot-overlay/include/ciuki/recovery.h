@@ -90,9 +90,17 @@ int ciuki_update(struct ciuki_update_job *job);
  * C:\SYSTEM\UPDATE (abi.h CIUKI_RECOVERY_UPDATE_CACHE). The caller fills
  * action and its inputs; version/size are set here. INFO for every session;
  * FEED, BEGIN, WRITE, CLEAR for administrators and standard users (EPERM for
- * Guests). Returns 0, or -1 with errno (EILSEQ: bad feed signature or a bad
- * download, which is removed; ESTALE: an older feed; ERANGE: WRITE at
- * another offset than job->held; ENOSPC; EBUSY: an update operation runs).
+ * Guests); STAGE for administrators. FEED, BEGIN and STAGE accept only the
+ * channel configured in update.cfg (EINVAL otherwise). BEGIN accepts only a
+ * package (sha256, total, name) that the channel's accepted feed offers to
+ * this computer; STAGE installs the complete download, as ciuki_update STAGE,
+ * only if it is the package job->sha256 names and the feed still offers it.
+ * CLEAR of a complete offered download needs an administrator (EACCES).
+ * Returns 0, or -1 with errno (EILSEQ: bad feed signature or a bad
+ * download, which is removed; ESTALE: an older feed, a package the feed does
+ * not offer, or a download that is not the expected one; ENOENT: no accepted
+ * feed or no complete download; ERANGE: WRITE at another offset than
+ * job->held; ENOSPC; EBUSY: an update operation runs).
  * flags/total/held/sequence/sha256/name/reason are filled on every return. */
 int ciuki_update_cache(struct ciuki_update_cache *job);
 /* DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts

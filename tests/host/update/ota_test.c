@@ -11,9 +11,17 @@
  * the three Automatic Updates settings with an administrator and a standard
  * user. The feed signature here is a stub (the first four bytes of the
  * message's SHA-256).
+ * Round 2: the model admits, as the kernel does, only the configured channel,
+ * at BEGIN only the package the accepted feed offers to this computer, and
+ * stages (STAGE, administrators) only the expected complete download the
+ * feed still offers; the client's clock refusal (OTA_CLOCK, the agent's
+ * 24-hour retry), the free-space checks before a download and before an
+ * installation, installation by the record shown, and redirects to an
+ * absolute path (never https to http).
  * Release mode (`ota_test --release <site> <public point hex>`, driven by
  * tests/host/test_update_release.py): the real output of make_update.py
- * release with a real ECDSA P-256 key, checked with BearSSL (fs/update_sign.c)
+ * release (or feed-init: a header-only feed reads "up to date")
+ * with a real ECDSA P-256 key, checked with BearSSL (fs/update_sign.c)
  * over the domain prefix: every record's computer finds its package,
  * downloads it and the package signature verifies; a computer at a target
  * identity is up to date; another one gets the wrong-version answer; the
@@ -29,6 +37,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../../../apps/update/agent.c"
+#include "../../../apps/update/ota_tls.h"
 #include <ciuki/update.h>
 #include <ciuki/sha256.h>
 #include <assert.h>
@@ -42,12 +51,23 @@ static void hexof(const void *d, size_t n, char out[65]) { uint8_t h[32]; sha256
 /* ---- the kernel cache model (call 99 UPDATE_CACHE) ---- */
 static struct {
     bool release; uint8_t point[65];
-    bool guest, busy;
+    bool guest, busy, standard;          /* standard: not an administrator (STAGE refused) */
     uint64_t free_bytes;
     uint32_t sequence; char feed_sha[65];
     bool selected, complete; char sha[65], name[64]; uint32_t total, held; uint8_t *data;
-    unsigned feeds, writes, clears;
+    unsigned feeds, writes, clears, stages;
+    char channel[32];                    /* update.cfg's channel */
+    char feed[8192]; size_t feed_n;      /* the accepted feed */
+    char staged_sha[65];
 } K;
+/* This computer as the kernel reads it (SFC.LST identity, UNIFIED.SHA): the last computer() made. */
+static char M_identity[65], M_dos[65];
+static int offered(const char *sha, uint32_t size, const char *name)
+{
+    struct update_feed_header h; struct update_feed_record r;
+    if (!K.feed_n) return -ENOENT;
+    return update_feed_offer(K.feed, K.feed_n, M_identity, M_dos, sha, size, name, &h, &r) ? 0 : -ESTALE;
+}
 static int verify(const uint8_t *m, size_t n, const uint8_t *sig, size_t sl)
 {
     if (K.release) return update_verify_signature_key(m, n, sig, sl, K.point, 65);
@@ -81,6 +101,7 @@ static int kernel(void *ctx, struct ciuki_update_cache *j, const void *data)
     case CIUKI_UPDATE_CACHE_INFO: fill(j); return 0;
     case CIUKI_UPDATE_CACHE_FEED: {
         K.feeds++;
+        if (strcmp(j->channel, K.channel)) { snprintf(j->reason, 96, "this computer is not set to receive updates from that channel"); return -EINVAL; }
         size_t n = UPDATE_FEED_DOMAIN_BYTES + j->length;
         uint8_t *m = malloc(n); assert(m);
         memcpy(m, UPDATE_FEED_DOMAIN, UPDATE_FEED_DOMAIN_BYTES); memcpy(m + UPDATE_FEED_DOMAIN_BYTES, data, j->length);
@@ -90,19 +111,23 @@ static int kernel(void *ctx, struct ciuki_update_cache *j, const void *data)
         else {
             hexof(m + UPDATE_FEED_DOMAIN_BYTES, j->length, hex);
             if (h.sequence < K.sequence || (h.sequence == K.sequence && strcmp(hex, K.feed_sha))) e = -ESTALE;
-            else { K.sequence = h.sequence; memcpy(K.feed_sha, hex, 65); }
+            else { K.sequence = h.sequence; memcpy(K.feed_sha, hex, 65); memcpy(K.feed, data, j->length); K.feed_n = j->length; }
         }
         free(m); fill(j);
         snprintf(j->reason, 96, "%s", e == -EILSEQ ? "the feed signature is not valid" : e == -ESTALE ? "the feed is older than one already accepted" : e ? "bad feed" : "feed accepted");
         return e;
     }
-    case CIUKI_UPDATE_CACHE_BEGIN:
+    case CIUKI_UPDATE_CACHE_BEGIN: {
+        if (strcmp(j->channel, K.channel)) { fill(j); return -EINVAL; }
+        int e = offered(j->sha256, j->total, j->name);
+        if (e) { fill(j); snprintf(j->reason, 96, "the update feed does not offer this package to this computer"); return e; }
         if (K.selected && !strcmp(K.sha, j->sha256) && K.total == j->total && !strcmp(K.name, j->name)) { fill(j); return 0; }
         clear();
         if ((uint64_t)j->total + (16u << 20) > K.free_bytes) { snprintf(j->reason, 96, "not enough free space"); return -ENOSPC; }
         K.selected = true; K.total = j->total; snprintf(K.sha, 65, "%s", j->sha256); snprintf(K.name, 64, "%s", j->name);
         K.data = malloc(K.total ? K.total : 1); assert(K.data);
         fill(j); return 0;
+    }
     case CIUKI_UPDATE_CACHE_WRITE: {
         K.writes++;
         if (!K.selected) return -ENOENT;
@@ -118,13 +143,24 @@ static int kernel(void *ctx, struct ciuki_update_cache *j, const void *data)
         }
         fill(j); return 0;
     }
-    case CIUKI_UPDATE_CACHE_CLEAR: K.clears++; clear(); fill(j); return 0;
+    case CIUKI_UPDATE_CACHE_CLEAR:
+        if (K.standard && K.complete && !offered(K.sha, K.total, K.name)) { fill(j); return -EACCES; }
+        K.clears++; clear(); fill(j); return 0;
+    case CIUKI_UPDATE_CACHE_STAGE: {
+        if (K.standard || K.guest) { snprintf(j->reason, 96, "administrator authority required"); return -EPERM; }
+        if (strcmp(j->channel, K.channel)) return -EINVAL;
+        if (!K.selected || !K.complete) { snprintf(j->reason, 96, "the update has not been downloaded completely"); return -ENOENT; }
+        if (strcmp(K.sha, j->sha256)) { snprintf(j->reason, 96, "the downloaded package is not the update shown"); return -ESTALE; }
+        if (offered(K.sha, K.total, K.name)) { snprintf(j->reason, 96, "the update feed no longer offers the downloaded package to this computer"); return -ESTALE; }
+        K.stages++; snprintf(K.staged_sha, 65, "%s", K.sha); snprintf(j->reason, 96, "installed");
+        return 0;
+    }
     default: return -EINVAL;
     }
 }
 
 /* ---- the HTTP double ---- */
-enum range_mode { RANGE_HONOR, RANGE_IGNORE, RANGE_WRONG };
+enum range_mode { RANGE_HONOR, RANGE_IGNORE, RANGE_WRONG, RANGE_CUSTOM };
 struct route { char path[200]; const uint8_t *data; size_t size; unsigned status; char location[160]; };
 static struct {
     struct route routes[160]; unsigned nroutes;
@@ -134,6 +170,8 @@ static struct {
     long range_from; char host[80]; char path[200];
     bool open; char req[4096]; size_t req_len; uint8_t *resp; size_t resp_len, resp_at;
     uint64_t now; int64_t utc;
+    bool disk_known; uint64_t disk_free;     /* drive C:'s free space as the client reads it */
+    char range_head[200];                    /* RANGE_CUSTOM: the 206 reply's header lines after the status line */
 } S;
 static struct route *route(const char *path)
 {
@@ -176,8 +214,11 @@ static void build_response(void)
     if (S.range_from >= 0 && S.range != RANGE_IGNORE) {
         if ((size_t)S.range_from >= r->size) { respond("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */%zu\r\nContent-Length: 0\r\n\r\n", r->size); return; }
         from = S.range == RANGE_WRONG ? 0 : (size_t)S.range_from;
-        respond("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes %zu-%zu/%zu\r\nContent-Length: %zu\r\nContent-Type: application/octet-stream\r\n\r\n",
-                from, r->size - 1, r->size, r->size - from);
+        if (S.range == RANGE_CUSTOM)
+            respond("HTTP/1.1 206 Partial Content\r\n%sContent-Length: %zu\r\n\r\n", S.range_head, r->size - from);
+        else
+            respond("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes %zu-%zu/%zu\r\nContent-Length: %zu\r\nContent-Type: application/octet-stream\r\n\r\n",
+                    from, r->size - 1, r->size, r->size - from);
     } else if (S.chunked && !package) {
         respond("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n");
         for (size_t at = 0; at < r->size; at += 100) {
@@ -222,6 +263,7 @@ static long t_recv(void *c, void *d, size_t cap, uint64_t end)
     return (long)k;
 }
 static void t_close(void *c) { (void)c; S.open = false; }
+static int t_disk_free(void *c, uint64_t *bytes) { (void)c; if (!S.disk_known) return -ENOSYS; *bytes = S.disk_free; return 0; }
 static char log_text[8192];
 static void t_log(void *c, const char *line)
 {
@@ -231,7 +273,7 @@ static void t_log(void *c, const char *line)
     snprintf(log_text + n, sizeof(log_text) - n, "%s\n", line);
 }
 static const struct ota_io IO = { .ctx = 0, .now_ms = t_now, .utc = t_utc, .online = t_online, .open = t_open, .send = t_send,
-                                  .recv = t_recv, .close = t_close, .cache = kernel, .log = t_log };
+                                  .recv = t_recv, .close = t_close, .cache = kernel, .log = t_log, .disk_free = t_disk_free };
 
 /* ---- the agent's platform (ota_native.h) for agent.c ---- */
 static struct update_config A_cfg; static struct ota_local A_local; static bool A_admin, A_pending;
@@ -293,7 +335,7 @@ static void sign_feed(const char *f, size_t n, uint8_t out[4])
 static struct update_config cfg;
 static void reset_world(void)
 {
-    clear(); memset(&K, 0, sizeof(K)); K.free_bytes = 1ull << 32;
+    clear(); memset(&K, 0, sizeof(K)); K.free_bytes = 1ull << 32; snprintf(K.channel, sizeof(K.channel), "beta");
     free(S.resp); memset(&S, 0, sizeof(S));
     S.online = true; S.now = 1000; S.utc = 1799000000;   /* 2027-01-03 */
     serve("/updates/beta/feed.txt", feed, feed_n); serve("/updates/beta/feed.sig", sig, 4);
@@ -308,6 +350,7 @@ static struct ota_local computer(const char *identity, const char *dos)
 {
     struct ota_local l; memset(&l, 0, sizeof(l));
     snprintf(l.identity, 65, "%s", identity); snprintf(l.dos_sha256, 65, "%s", dos ? dos : ""); snprintf(l.version, 48, "1.0 Beta 0");
+    memcpy(M_identity, l.identity, 65); memcpy(M_dos, l.dos_sha256, 65);
     return l;
 }
 
@@ -433,6 +476,7 @@ static void test_download(void)
     CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND);
     struct ciuki_update_cache job; memset(&job, 0, sizeof(job)); job.action = CIUKI_UPDATE_CACHE_BEGIN; job.total = c->record.size;
     snprintf(job.sha256, 65, "%s", c->record.sha256); snprintf(job.name, 64, "%s", ota_package_name(&c->record));
+    snprintf(job.channel, sizeof(job.channel), "beta");
     CHECK(!kernel(0, &job, 0));
     K.held = PKG_BYTES - 1; memcpy(K.data, pkg_base, K.held);
     serve("/updates/beta/packages/ciukios-1.0-beta-3-from-1.0-beta-1-base.cup", pkg_base, 1000);   /* now short: 416 */
@@ -527,8 +571,8 @@ static void test_agent(void)
     CHECK(!K.selected && N.count == 0);
     /* up to date with an old download left: removed */
     reset_world(); A_pending = false; A_local = computer(ID_T, DOS_BASE);
-    struct ciuki_update_cache job; memset(&job, 0, sizeof(job)); job.action = CIUKI_UPDATE_CACHE_BEGIN; job.total = 10;
-    snprintf(job.sha256, 65, "%s", ID_A); snprintf(job.name, 64, "old.cup"); CHECK(!kernel(0, &job, 0));
+    /* (an earlier version's download: the model selects it directly, as the feed no longer offers it) */
+    K.selected = true; K.total = 10; K.data = malloc(10); snprintf(K.sha, 65, "%s", ID_A); snprintf(K.name, 64, "old.cup");
     t = (struct ota_schedule){.logon_ms = 0, .failed_ms = 0, .last_check_utc = -1}; S.now = OTA_FIRST_CHECK_MS;
     agent_turn(&t, &IO);
     CHECK(!K.selected && K.clears == 1);
@@ -547,6 +591,152 @@ static void test_agent(void)
     t = (struct ota_schedule){.logon_ms = 0, .failed_ms = 0, .last_check_utc = -1}; S.now = OTA_FIRST_CHECK_MS;
     CHECK(!agent_turn(&t, &IO) && N.count == 0 && !K.selected);
     printf("PASS ota agent: schedule, steps, three settings x administrator/standard user, pending, stale cache, offline and retry, Guest\n");
+}
+
+/* ---- round 2 ---- */
+static void test_round2(void)
+{
+    struct ota_check *c = calloc(1, sizeof(*c)), *newer = calloc(1, sizeof(*newer));
+    struct ciuki_update_cache st; char reason[96]; uint64_t needed = 0;
+    struct ota_local base = computer(ID_A, DOS_BASE);
+    CHECK(!strcmp(ota_status_word(OTA_CLOCK), "clock") && !strcmp(ota_status_word(OTA_NOT_OFFERED), "not-offered"));
+    /* the clock cannot be read: reported, nothing fetched, no feed recorded (no silent skip of the expiry) */
+    reset_world(); S.utc = -1;
+    CHECK(ota_check(&IO, &cfg, &base, c) == OTA_CLOCK && S.requests == 0 && K.feeds == 0 && strstr(c->reason, "date and time"));
+    CHECK(strstr(log_text, "[update] check channel=beta result=clock") != NULL);
+    /* a TLS refusal for the date travels as OTA_CLOCK from the transport (ota_native.c tls_failure) */
+    /* redirects: an absolute path on the same host; a scheme-relative or relative reference and https to http are not followed */
+    reset_world(); route("/updates/beta/feed.txt")->status = 301;
+    snprintf(route("/updates/beta/feed.txt")->location, 160, "/mirror/beta/feed.txt");
+    serve("/mirror/beta/feed.txt", feed, feed_n);
+    CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND && !strcmp(S.host, "ciukios.com"));
+    const char *refused[] = { "//evil.example/updates/beta/feed.txt", "feed2.txt", "http://ciukios.com/updates/beta/feed2.txt",
+                              "/updates/beta/feed2.txt?x=1", "ftp://ciukios.com/feed.txt" };
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(*refused); i++) {
+        reset_world(); route("/updates/beta/feed.txt")->status = 301;
+        snprintf(route("/updates/beta/feed.txt")->location, 160, "%s", refused[i]);
+        serve("/updates/beta/feed2.txt", feed, feed_n);
+        CHECK(ota_check(&IO, &cfg, &base, c) == OTA_HTTP && c->http == 301 && S.requests == 1);
+    }
+    /* a plain http mirror may redirect to an absolute path with its port */
+    reset_world(); snprintf(cfg.feed, sizeof(cfg.feed), "http://10.0.2.2:8080/updates");
+    route("/updates/beta/feed.txt")->status = 301; snprintf(route("/updates/beta/feed.txt")->location, 160, "/m/feed.txt");
+    serve("/m/feed.txt", feed, feed_n);
+    CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND && !strcmp(S.host, "10.0.2.2:8080"));
+    /* a test channel only when this computer is set to it: the kernel refuses its feed otherwise */
+    reset_world(); snprintf(cfg.channel, sizeof(cfg.channel), "qemu");
+    static char qemu_feed[8192]; static uint8_t qemu_sig[4];
+    size_t qn = make_feed(qemu_feed, sizeof(qemu_feed), 900, "qemu", "2027-03-25T10:00:00Z"); sign_feed(qemu_feed, qn, qemu_sig);
+    serve("/updates/qemu/feed.txt", qemu_feed, qn); serve("/updates/qemu/feed.sig", qemu_sig, 4);
+    CHECK(ota_check(&IO, &cfg, &base, c) == OTA_BAD_FEED && K.sequence == 0 && strstr(c->reason, "not set to receive"));
+    snprintf(K.channel, sizeof(K.channel), "qemu");
+    CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND && K.sequence == 900);
+    /* the download of a record the accepted feed no longer offers: refused by the kernel, nothing selected */
+    reset_world();
+    CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND);
+    static char moved[8192]; static uint8_t moved_sig[4]; static uint8_t pkg_next[PKG_BYTES];
+    for (unsigned i = 0; i < PKG_BYTES; i++) pkg_next[i] = (uint8_t)(i * 3 + 2);
+    size_t mn = make_feed(moved, sizeof(moved), 6, "beta", "2027-03-25T10:00:00Z");
+    char old_hex[65], next_hex[65]; hexof(pkg_base, PKG_BYTES, old_hex); hexof(pkg_next, PKG_BYTES, next_hex);
+    char *at = strstr(moved, old_hex); CHECK(at != NULL); if (at) memcpy(at, next_hex, 64);
+    sign_feed(moved, mn, moved_sig);
+    serve("/updates/beta/feed.txt", moved, mn); serve("/updates/beta/feed.sig", moved_sig, 4);
+    CHECK(ota_check(&IO, &cfg, &base, newer) == OTA_FOUND && K.sequence == 6 && !strcmp(newer->record.sha256, next_hex));
+    unsigned requests = S.requests;
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_NOT_OFFERED && !K.selected && S.requests == requests);
+    CHECK(strstr(reason, "does not offer") != NULL);
+    /* free space before a download: the feed's free_space less what is held; nothing is fetched without it */
+    reset_world(); CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND);
+    S.disk_known = true; S.disk_free = c->record.free_space - 1; requests = S.requests;
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_NO_SPACE && S.requests == requests && !K.selected);
+    CHECK(ota_space_needed(&c->record, st.held) == c->record.free_space && strstr(log_text, "result=no-space"));
+    CHECK(ota_space(&IO, &c->record, 0, &needed) == OTA_NO_SPACE && needed == 9000000u);
+    S.cut_after = 40000; S.cuts_left = 1; S.open_budget = S.requests + 1; S.disk_free = c->record.free_space;
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_CONNECTION && K.held == 40000);
+    S.open_budget = 0; S.disk_free = c->record.free_space - 40000;     /* the held bytes are already on drive C: */
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_OK && K.complete);
+    S.disk_known = false;                                             /* unknown free space: the kernel decides */
+    CHECK(ota_space(&IO, &c->record, 0, &needed) == OTA_OK);
+    /* 206 Content-Range (RFC 9110 14.4): one range from the held offset to the last byte of the feed's size;
+     * anything else is refused and the held prefix kept */
+    reset_world(); S.cut_after = 20000; S.cuts_left = 1; CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND);
+    S.open_budget = S.requests + 1;
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_CONNECTION && K.held == 20000);
+    S.open_budget = 0; S.range = RANGE_CUSTOM;
+    const char *ranges[] = { "",                                                       /* no Content-Range */
+                             "Content-Range: bytes 20000-99999/100001\r\n",           /* another complete length */
+                             "Content-Range: bytes 20000-99998/100000\r\n",           /* not to the end */
+                             "Content-Range: bytes 20001-99999/100000\r\n",           /* not from the held offset */
+                             "Content-Range: bytes */100000\r\n",                     /* unsatisfied form */
+                             "Content-Range: items 20000-99999/100000\r\n",           /* another unit */
+                             "Content-Range: bytes 20000-99999/*\r\n",                /* unknown length */
+                             "Content-Range: bytes 20000-99999/100000\r\nContent-Type: multipart/byteranges; boundary=x\r\n" };
+    for (unsigned i = 0; i < sizeof(ranges) / sizeof(*ranges); i++) {
+        snprintf(S.range_head, sizeof(S.range_head), "%s", ranges[i]);
+        CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_PROTOCOL && K.held == 20000 && !K.complete);
+    }
+    snprintf(S.range_head, sizeof(S.range_head), "content-range:   bytes 20000-99999/100000\r\n");   /* field names are case-insensitive */
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_OK && K.complete && S.range_from == 20000);
+    CHECK(!memcmp(K.data, pkg_base, PKG_BYTES));
+    /* installation by the record shown */
+    reset_world(); CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND);
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_INTERRUPTED && st.error == -ENOENT && K.stages == 0);
+    S.cut_after = 30000; S.cuts_left = 1; S.open_budget = S.requests + 1;
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_CONNECTION);
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_INTERRUPTED && K.stages == 0);
+    S.open_budget = 0;
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_OK);
+    S.disk_known = true; S.disk_free = c->record.free_space - c->record.size - 1;
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_NO_SPACE && needed == c->record.free_space - c->record.size && K.stages == 0);
+    CHECK(st.error == -ENOSPC);
+    S.disk_free = c->record.free_space - c->record.size;
+    K.standard = true;
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_DENIED && st.error == -EPERM && K.stages == 0);
+    K.standard = false;
+    struct ota_local games = computer(ID_A, DOS_GAMES); struct ota_check *g = calloc(1, sizeof(*g));
+    CHECK(ota_match(feed, feed_n, &games, g) == OTA_FOUND && g->record.index == 2);
+    base = computer(ID_A, DOS_BASE);
+    CHECK(ota_install(&IO, &cfg, &g->record, &st, &needed) == OTA_NOT_OFFERED && st.error == -ESTALE && K.stages == 0);
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_OK && K.stages == 1 && !strcmp(K.staged_sha, c->record.sha256));
+    CHECK(strstr(log_text, "[update] install package=ciukios-1.0-beta-3-from-1.0-beta-1-base.cup result=ok") != NULL);
+    /* a stale download: the newer feed offers another package; the complete one is not staged */
+    serve("/updates/beta/feed.txt", moved, mn); serve("/updates/beta/feed.sig", moved_sig, 4);
+    CHECK(ota_check(&IO, &cfg, &base, newer) == OTA_FOUND);
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_NOT_OFFERED && st.error == -ESTALE && K.stages == 1);
+    CHECK(strstr(st.reason, "no longer offers") != NULL);
+    /* and a standard user may now clear it; an offered complete one stays */
+    K.standard = true;
+    struct ciuki_update_cache clr; memset(&clr, 0, sizeof(clr)); clr.action = CIUKI_UPDATE_CACHE_CLEAR;
+    CHECK(!kernel(0, &clr, 0) && !K.selected);
+    free(g);
+    /* the agent: a wrong clock waits the normal 24 hours, not the hourly retry */
+    struct ota_schedule t = {.logon_ms = 0, .failed_ms = 0, .last_check_utc = -1};
+    ota_schedule_failed(&t, OTA_HTTP, 5000); CHECK(t.failed_ms == 5000 && t.retry_ms == OTA_RETRY_MS);
+    ota_schedule_failed(&t, OTA_CLOCK, 0); CHECK(t.failed_ms == 1 && t.retry_ms == (uint64_t)OTA_INTERVAL_S * 1000u);
+    notify_fd = 9;
+    reset_world(); A_cfg = cfg; A_local = computer(ID_A, DOS_BASE); A_admin = true; A_pending = false;
+    memset(&N, 0, sizeof(N)); told_kind = 0; told_version[0] = 0;
+    t = (struct ota_schedule){.logon_ms = 0, .failed_ms = 0, .last_check_utc = -1};
+    S.utc = -1; S.now = OTA_FIRST_CHECK_MS;
+    agent_turn(&t, &IO);
+    CHECK(S.requests == 0 && t.failed_ms == OTA_FIRST_CHECK_MS && t.retry_ms == (uint64_t)OTA_INTERVAL_S * 1000u);
+    S.now += OTA_RETRY_MS; agent_turn(&t, &IO); CHECK(strstr(log_text, "result=clock") && K.feeds == 0);
+    unsigned clocks = 0; for (const char *p = log_text; (p = strstr(p, "result=clock")); p++) clocks++;
+    CHECK(clocks == 1);                                                 /* not retried after an hour */
+    S.utc = 1799000000; S.now = OTA_FIRST_CHECK_MS + (uint64_t)OTA_INTERVAL_S * 1000u;
+    agent_turn(&t, &IO); CHECK(K.complete && t.retry_ms == 0 && N.count == 1);
+    /* ota_native.c's reading of a TLS failure (ota_tls.h): the clock's are OTA_CLOCK, never skipped */
+    CHECK(ota_tls_failure(CIUKI_TLS_CLOCK, 0) == -OTA_CLOCK && ota_tls_failure(CIUKI_TLS_DATE, 0) == -OTA_CLOCK);
+    CHECK(ota_tls_failure(CIUKI_TLS_PROTOCOL, BR_ERR_X509_EXPIRED) == -OTA_CLOCK);
+    CHECK(ota_tls_failure(CIUKI_TLS_PROTOCOL, BR_ERR_X509_TIME_UNKNOWN) == -OTA_CLOCK);
+    CHECK(ota_tls_failure(CIUKI_TLS_CERT, BR_ERR_X509_NOT_TRUSTED) == -OTA_TLS);
+    CHECK(ota_tls_failure(CIUKI_TLS_HOST, BR_ERR_X509_BAD_SERVER_NAME) == -OTA_TLS);
+    CHECK(ota_tls_failure(CIUKI_TLS_PROTOCOL, BR_ERR_BAD_VERSION) == -OTA_TLS);
+    CHECK(ota_tls_failure(CIUKI_TLS_ENTROPY, 0) == -OTA_TLS && ota_tls_failure(CIUKI_TLS_NOT_READY, 0) == -OTA_TLS);
+    free(c); free(newer);
+    printf("PASS ota round 2: clock reported (check, agent 24 h, TLS clock and certificate dates), redirects (absolute path, no downgrade), configured test channel, "
+           "not-offered download, free space before download and install, 206 Content-Range forms, install by the record shown (incomplete, space, "
+           "standard user, other record, stale), standard user's clear of a stale download\n");
 }
 
 /* ---- release mode ---- */
@@ -591,7 +781,8 @@ static int release_mode(const char *site, const char *point)
         CHECK(ota_check(&IO, &cfg, &done, c) == OTA_UP_TO_DATE);
     }
     struct ota_local other = computer("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "");
-    CHECK(ota_check(&IO, &cfg, &other, c) == OTA_OTHER_VERSION && c->needs[0]);
+    if (h.records) CHECK(ota_check(&IO, &cfg, &other, c) == OTA_OTHER_VERSION && c->needs[0]);
+    else CHECK(ota_check(&IO, &cfg, &other, c) == OTA_UP_TO_DATE);   /* feed-init: header only, "up to date" */
     /* a package's manifest signature presented as the feed signature */
     if (h.records && files[0]) {
         const uint8_t *p = files[0];
@@ -622,7 +813,7 @@ int main(int argc, char **argv)
         printf("ota_test: %u checks, %u failures\n", checks, failures);
         return r || failures;
     }
-    test_urls(); test_check(); test_download(); test_agent();
+    test_urls(); test_check(); test_download(); test_agent(); test_round2();
     clear(); free(S.resp);
     printf("ota_test: %u checks, %u failures\n", checks, failures);
     return failures != 0;

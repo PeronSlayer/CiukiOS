@@ -50,9 +50,11 @@ static int restart(void *ctx) { (void)ctx; restarts++; return 0; }
 static const struct upd_host host = { .call = call, .restart = restart };
 /* fx-updatedist: the online client (apps/update/ota.h) as a model: the check's answer, the cache, the account. */
 #define PACKAGE_BYTES 16252928u   /* 15.5 MB */
-static enum ota_status check_answer = OTA_UP_TO_DATE, download_answer = OTA_OK;
+static enum ota_status check_answer = OTA_UP_TO_DATE, download_answer = OTA_OK, install_answer = OTA_OK;
 static int complete, administrator = 1, save_error, hold_download;
-static unsigned checks, downloads, saves, opened_urls;
+static unsigned checks, downloads, download_calls, saves, opened_urls, installs;
+static uint64_t install_needed;
+static char installed_sha[65], installed_channel[32];
 static char opened[UPD_FEED_NOTES_MAX], history_file[256], local_version[48] = "1.0 Beta 1";
 static struct update_config stored;
 static void o_config(void *ctx, struct update_config *c) { (void)ctx; *c = stored; }
@@ -75,6 +77,7 @@ static enum ota_status o_check(void *ctx, volatile int *cancel, const struct upd
     snprintf(r->version, sizeof(r->version), "1.0 Beta 2"); snprintf(r->from_version, sizeof(r->from_version), "1.0 Beta 1");
     snprintf(r->edition, sizeof(r->edition), "standard"); snprintf(r->url, sizeof(r->url), "packages/ciukios-1.0-beta-2.cup");
     snprintf(r->notes_en, sizeof(r->notes_en), "notes/1.0-beta-2-en.html"); snprintf(r->notes_it, sizeof(r->notes_it), "notes/1.0-beta-2-it.html");
+    r->free_space = 52428800u + PACKAGE_BYTES;   /* 50 MB besides the package */
     snprintf(out->latest, sizeof(out->latest), check_answer == OTA_OTHER_VERSION ? "1.0 Beta 3" : "1.0 Beta 2");
     if (check_answer == OTA_OTHER_VERSION) snprintf(out->needs, sizeof(out->needs), "1.0 Beta 1, 1.0 Beta 2");
     return check_answer;
@@ -82,8 +85,11 @@ static enum ota_status o_check(void *ctx, volatile int *cancel, const struct upd
 static enum ota_status o_download(void *ctx, volatile int *cancel, void (*progress)(void *, uint32_t, uint32_t), void *progress_ctx,
                                   const struct update_config *c, const struct update_feed_record *r, struct ciuki_update_cache *state, char reason[96])
 {
-    (void)ctx; (void)c; (void)state; assert(r->size == PACKAGE_BYTES && !strcmp(r->version, "1.0 Beta 2"));
-    __atomic_add_fetch(&downloads, 1, __ATOMIC_ACQ_REL); reason[0] = 0;
+    (void)ctx; (void)c; assert(r->size == PACKAGE_BYTES && !strcmp(r->version, "1.0 Beta 2"));
+    __atomic_add_fetch(&download_calls, 1, __ATOMIC_ACQ_REL); reason[0] = 0; memset(state, 0, sizeof(*state));
+    /* round 2: a complete download answers at once (ota_download's INFO), with no transfer */
+    if (__atomic_load_n(&complete, __ATOMIC_ACQUIRE) && download_answer == OTA_OK) return OTA_OK;
+    __atomic_add_fetch(&downloads, 1, __ATOMIC_ACQ_REL);
     progress(progress_ctx, PACKAGE_BYTES / 2, PACKAGE_BYTES);
     while (__atomic_load_n(&hold_download, __ATOMIC_ACQUIRE)) {
         if (*cancel) return OTA_CANCELLED;
@@ -96,6 +102,23 @@ static enum ota_status o_download(void *ctx, volatile int *cancel, void (*progre
 }
 static int o_cached(void *ctx, const struct update_config *c, const struct update_feed_record *r, struct ciuki_update_cache *state)
 { (void)ctx; (void)c; (void)r; (void)state; return __atomic_load_n(&complete, __ATOMIC_ACQUIRE); }
+/* Round 2: the installation of the download of the record shown (ota_install's contract). */
+static enum ota_status o_install(void *ctx, const struct update_config *c, const struct update_feed_record *r,
+                                 struct ciuki_update_cache *state, uint64_t *needed)
+{
+    memset(state, 0, sizeof(*state)); *needed = 0;
+    __atomic_add_fetch(&installs, 1, __ATOMIC_ACQ_REL);
+    snprintf(installed_sha, sizeof(installed_sha), "%s", r->sha256); snprintf(installed_channel, sizeof(installed_channel), "%s", c->channel);
+    if (!__atomic_load_n(&complete, __ATOMIC_ACQUIRE)) { state->error = -ENOENT; return OTA_INTERRUPTED; }
+    if (install_answer == OTA_NO_SPACE) { *needed = install_needed; state->error = -ENOSPC; return OTA_NO_SPACE; }
+    if (install_answer == OTA_NOT_OFFERED) { state->error = -ESTALE; return OTA_NOT_OFFERED; }
+    if (install_answer != OTA_OK) { state->error = -EBUSY; return install_answer; }
+    struct ciuki_update_job j; memset(&j, 0, sizeof(j)); j.version = CIUKI_UPDATE_VERSION; j.size = sizeof(j); j.action = CIUKI_UPDATE_STAGE;
+    snprintf(j.path, sizeof(j.path), "cache:%.64s", r->sha256);
+    int e = call(ctx, &j);
+    state->error = e;
+    return e ? OTA_SYSTEM : OTA_OK;
+}
 static int o_url(void *ctx, const struct update_config *c, const char *relative, char *out, size_t cap)
 { (void)ctx; snprintf(out, cap, "%s/%s/%s", c->feed, c->channel, relative); return 0; }
 static int o_open(void *ctx, const char *url) { (void)ctx; opened_urls++; snprintf(opened, sizeof(opened), "%s", url); return 0; }
@@ -103,7 +126,7 @@ static int o_history(void *ctx, char *text, size_t cap)
 { (void)ctx; size_t n = strlen(history_file); if (!n) return -ENOENT; if (n > cap) n = cap; memcpy(text, history_file, n); return (int)n; }
 static const struct upd_host online = { .call = call, .restart = restart, .config = o_config, .save_config = o_save, .admin = o_admin,
                                         .local = o_local, .check = o_check, .download = o_download, .cached = o_cached,
-                                        .url_text = o_url, .open_url = o_open, .history = o_history };
+                                        .install = o_install, .url_text = o_url, .open_url = o_open, .history = o_history };
 #define DROP 5000u
 static unsigned drop_calls;
 static int drop_each(void *ctx, const char *path, du_file_emit emit, void *sink)
@@ -367,7 +390,9 @@ int main(int argc, char **argv)
         __atomic_store_n(&hold_download, 0, __ATOMIC_RELEASE);
         wait_install(&app);   /* the download ends, the staging of the cache starts */
         wait_install(&app);
-        assert(downloads == 1 && stages == 1 && !strcmp(staged, UPDATE_CACHE_PACKAGE) && ui.dialog.id == UPD_D_RESTART && restarts == restarts_before);
+        assert(downloads == 1 && stages == 1 && ui.dialog.id == UPD_D_RESTART && restarts == restarts_before);
+        /* round 2: the record shown names the package: its SHA-256 and the channel go to the kernel */
+        assert(installs == 1 && !strncmp(staged, "cache:aaaa", 10) && strspn(installed_sha, "a") == 64 && !strcmp(installed_channel, "beta"));
         at_tap(&ui, DU_KEY_ESC); assert(restarts == restarts_before && !ui.dialog.kind);
         /* Ready to install: the agent downloaded it; Download and Install stages it without downloading again. */
         memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2; kernel.flags = CIUKI_UPDATE_FLAG_ROLLBACK_SET;
@@ -376,7 +401,25 @@ int main(int argc, char **argv)
         assert(app.ready && strstr(du_get(&ui, UPD_ONLINE)->text, "has been downloaded and is ready to install"));
         du_invalidate(&ui, (struct du_rect){0, 0, UPD_W, UPD_H}); du_render(&ui); at_save(folder, "update-online-ready", &ui);
         at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
-        assert(downloads == 1 && stages == 2 && ui.dialog.id == UPD_D_RESTART); at_tap(&ui, DU_KEY_ESC);
+        assert(downloads == 1 && download_calls == 2 && stages == 2 && installs == 2 && ui.dialog.id == UPD_D_RESTART); at_tap(&ui, DU_KEY_ESC);
+        /* round 2: the kernel's answer at install time decides, not the check's "ready": a download the feed no
+         * longer offers, too little space on drive C: (in MB, Windows units), the download gone */
+        memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2; upd_refresh(&app, 0);
+        install_answer = OTA_NOT_OFFERED;
+        at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
+        assert(stages == 2 && installs == 3 && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "no longer offered") && !app.ready);
+        at_tap(&ui, DU_KEY_ENTER);
+        install_answer = OTA_NO_SPACE; install_needed = 209715200u + 1;   /* 200 MB and a byte: 201 MB */
+        at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
+        assert(stages == 2 && ui.dialog.id == UPD_D_INFO &&
+               strstr(ui.dialog.text, "CiukiOS needs 201 MB of free space on drive C: to install this update."));
+        du_render(&ui); at_save(folder, "update-online-space", &ui); at_tap(&ui, DU_KEY_ENTER);
+        install_answer = OTA_OK; __atomic_store_n(&complete, 0, __ATOMIC_RELEASE);
+        download_answer = OTA_NO_SPACE;
+        at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
+        assert(stages == 2 && ui.dialog.id == UPD_D_INFO &&
+               strstr(ui.dialog.text, "CiukiOS needs 66 MB of free space on drive C: to download and install this update."));
+        at_tap(&ui, DU_KEY_ENTER); download_answer = OTA_OK; __atomic_store_n(&complete, 1, __ATOMIC_RELEASE);
         upd_destroy(&app);
         /* A standard user downloads but never stages: the notice says an administrator installs it. */
         memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2;
@@ -384,18 +427,19 @@ int main(int argc, char **argv)
         du_init(&ui, pixels, UPD_W, UPD_H); upd_attach(&app, &ui, &online); ui.focused_window = 1;
         at_click_widget(&ui, UPD_CHECK); wait_install(&app);
         at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
-        assert(downloads == 2 && stages == 2 && ui.dialog.id == UPD_D_INFO &&
+        assert(downloads == 3 && stages == 2 && ui.dialog.id == UPD_D_INFO &&
                strstr(ui.dialog.text, "Installing updates requires an administrator. Log on as an administrator to install this update."));
         du_render(&ui); at_save(folder, "update-online-standard", &ui); at_tap(&ui, DU_KEY_ENTER);
         assert(app.ready && strstr(du_get(&ui, UPD_ONLINE)->text, "ready to install"));
-        at_click_widget(&ui, UPD_DOWNLOAD); assert(stages == 2 && downloads == 2 && ui.dialog.id == UPD_D_INFO); at_tap(&ui, DU_KEY_ENTER);
+        at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
+        assert(stages == 2 && downloads == 3 && ui.dialog.id == UPD_D_INFO); at_tap(&ui, DU_KEY_ENTER);
         /* Automatic Updates, standard user: the three choices shown, disabled, with the reason; OK saves nothing. */
         stored.automatic = UPDATE_AUTO_DOWNLOAD;
         at_click_widget(&ui, UPD_AUTO);
         assert(ui.dialog.id == UPD_D_AUTO && ui.dialog.items[4].disabled && ui.dialog.items[5].disabled && ui.dialog.items[6].disabled && ui.dialog.items[4].value);
-        assert(!strcmp(ui.dialog.items[4].text, "Automatically download updates and notify me when they are ready to be installed."));
-        assert(!strcmp(ui.dialog.items[5].text, "Notify me before downloading any updates and notify me again when they are ready to be installed."));
-        assert(!strcmp(ui.dialog.items[6].text, "Turn off Automatic updating. I will update my computer manually."));
+        assert(!strcmp(ui.dialog.items[4].text, "&Automatically download updates and notify me when they are ready to be installed."));
+        assert(!strcmp(ui.dialog.items[5].text, "&Notify me before downloading any updates and notify me again when they are ready to be installed."));
+        assert(!strcmp(ui.dialog.items[6].text, "&Turn off Automatic updating. I will update my computer manually."));
         assert(!strcmp(ui.dialog.items[8].text, "Only administrators can change Automatic Updates settings."));
         du_render(&ui); at_save(folder, "update-auto-standard", &ui);
         at_click(&ui, du_dialog_button(&ui, 0).x + 4, du_dialog_button(&ui, 0).y + 4);
@@ -436,6 +480,11 @@ int main(int argc, char **argv)
             assert(strstr(line, "an unrecognised version") && strstr(line, "the latest version"));
         }
         local_version[0] = 0; snprintf(local_version, sizeof(local_version), "1.0 Beta 1");
+        /* round 2: a wrong clock: check the date and time */
+        check_answer = OTA_CLOCK;
+        at_click_widget(&ui, UPD_CHECK); wait_install(&app);
+        assert(strstr(du_get(&ui, UPD_ONLINE)->text, "date and time of this computer are not correct") && du_get(&ui, UPD_DOWNLOAD)->disabled);
+        du_invalidate(&ui, (struct du_rect){0, 0, UPD_W, UPD_H}); du_render(&ui); at_save(folder, "update-online-clock", &ui);
         /* No network: one sentence, nothing to download. */
         check_answer = OTA_OFFLINE;
         at_click_widget(&ui, UPD_CHECK); wait_install(&app);
@@ -485,7 +534,7 @@ int main(int argc, char **argv)
         assert(strstr(du_get(&ui, UPD_ONLINE)->text, "pronto per l'installazione"));
         du_invalidate(&ui, (struct du_rect){0, 0, UPD_W, UPD_H}); du_render(&ui); at_save(folder, "update-it-online-ready", &ui);
         at_click_widget(&ui, UPD_AUTO);
-        assert(ui.dialog.id == UPD_D_AUTO && !strcmp(ui.dialog.items[4].text, "Scarica automaticamente gli aggiornamenti e avvisa quando sono pronti per essere installati."));
+        assert(ui.dialog.id == UPD_D_AUTO && !strcmp(ui.dialog.items[4].text, "&Scarica automaticamente gli aggiornamenti e avvisa quando sono pronti per essere installati."));
         du_render(&ui); at_save(folder, "update-it-auto-admin", &ui); at_tap(&ui, DU_KEY_ESC); assert(!ui.dialog.kind);
         /* The longest result, an update found after a failed download: the link stays below the text, above the separator. */
         __atomic_store_n(&complete, 0, __ATOMIC_RELEASE); download_answer = OTA_DAMAGED;

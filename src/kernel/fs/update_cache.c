@@ -4,21 +4,30 @@
  * session's Automatic Updates agent (Windows XP's BITS downloads as the
  * system for every user) asks the kernel through call 99 op UPDATE_CACHE.
  * The kernel admits only:
+ *  - the update channel this computer is configured for (update.cfg,
+ *    administrators only; "beta" by default), so a test or leaked feed of
+ *    another channel never reaches the cache (round 2, 14.5.1);
  *  - a feed signed with the update key over the 22-byte domain prefix and
  *    the feed text, whose sequence is not lower than the channel's highest
  *    accepted one (TUF 1.0.37 section 5.4: never replace trusted metadata
  *    with a lower version; an equal one must be the same bytes);
- *  - one package download at a time, appended in order (HTTP Range resume,
- *    RFC 9110 section 14), within the free space, and marked complete only
- *    when its SHA-256 is the declared one and its manifest signature
- *    verifies. A bad download is removed. The cache never decides what is
- *    installed: staging (update_stage) checks the package again, and its
- *    base identity, as for any other .cup file.
+ *  - one package download at a time, and only the package (SHA-256, size,
+ *    file name) that the channel's accepted feed offers to this computer
+ *    (its installed identity and DOS image), appended in order (HTTP Range
+ *    resume, RFC 9110 section 14), within the free space, and marked
+ *    complete only when its SHA-256 is the declared one and its manifest
+ *    signature verifies. A bad download is removed;
+ *  - staging of the download (op UPDATE_CACHE STAGE, administrators) only
+ *    when it is complete, is the package the caller showed (expected
+ *    SHA-256) and the accepted feed still offers it to this computer.
+ * Staging (update_stage) then checks the package again, and its base
+ * identity, as for any other .cup file.
  * Host-tested over the production FAT/VFS (tests/host/fs/test_update_cache.c).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/update.h>
 #include <ciuki/update_feed.h>
 #include <ciuki/sha256.h>
+#include <ciuki/system_settings.h>   /* the SETTINGS and DOS folders by folder ID */
 #include "vfs.h"
 #include "path.h"
 
@@ -30,9 +39,13 @@ extern void klog(const char *, ...) __attribute__((weak));
 
 struct cache_work {
     struct vfs_table *t; unsigned drive;
-    char a[FS_PATH_BYTES], b[FS_PATH_BYTES];
+    char a[FS_PATH_BYTES], b[FS_PATH_BYTES], c[FS_PATH_BYTES];
     uint8_t buffer[CACHE_CHUNK];
     char text[1024];               /* FEEDSEQ.TXT: 8 rows of at most 108 bytes and a comment */
+    /* round 2: the offer check (the identities, a feed record and its header) */
+    char identity[UPDATE_HEX], dos[UPDATE_HEX], channel[UPDATE_FEED_CHANNEL_MAX + 1];
+    struct update_feed_header header;
+    struct update_feed_record record;
 };
 static int cerr(int e) { return e >= 0 ? e : e < -FS_EUCLEAN ? -FS_EIO : e; }
 static int cjoin(char out[FS_PATH_BYTES], unsigned drive, const char *path)
@@ -136,12 +149,19 @@ static bool name_ok(const char *s, size_t n)
 
 /* ---- the accepted feeds: FEEDSEQ.TXT, one "channel sequence sha256" row each ---- */
 struct sequence_row { char channel[UPDATE_FEED_CHANNEL_MAX + 1]; uint32_t sequence; char sha256[UPDATE_HEX]; };
-static unsigned read_sequences(struct cache_work *w, struct sequence_row rows[SEQUENCE_ROWS])
+/* The rows into rows[], their number into *count. Only a list that does not
+ * exist is empty: any other read error is returned (round 2: an I/O error
+ * must never lower the sequence floor), and the caller refuses the feed. */
+static int read_sequences(struct cache_work *w, struct sequence_row rows[SEQUENCE_ROWS], unsigned *count_out)
 {
     size_t n = 0;
+    *count_out = 0;
     /* A cut between the delete of the old list and the rename of the new one
      * leaves only FEEDSEQ.NEW, complete (written and committed first). */
-    if (cread(w, UPDATE_FEED_SEQUENCES, &n) && cread(w, UPDATE_FEED_SEQUENCES_NEW, &n)) return 0;
+    int e = cread(w, UPDATE_FEED_SEQUENCES, &n);
+    if (e == -FS_ENOENT) e = cread(w, UPDATE_FEED_SEQUENCES_NEW, &n);
+    if (e == -FS_ENOENT) return 0;
+    if (e) return e;
     unsigned count = 0;
     for (const char *p = w->text; *p && count < SEQUENCE_ROWS;) {
         const char *end = p; while (*end && *end != '\n') end++;
@@ -157,7 +177,8 @@ static unsigned read_sequences(struct cache_work *w, struct sequence_row rows[SE
         }
         p = *end ? end + 1 : end;
     }
-    return count;
+    *count_out = count;
+    return 0;
 }
 static int write_sequences(struct cache_work *w, const struct sequence_row *rows, unsigned count)
 {
@@ -224,13 +245,106 @@ static int remove_package(struct cache_work *w)
 static void channel_sequence(struct cache_work *w, const char *channel, struct update_cache_state *s)
 {
     struct sequence_row rows[SEQUENCE_ROWS];
-    unsigned count = read_sequences(w, rows);
+    unsigned count = 0;
     s->sequence = 0; s->channel[0] = 0;
+    if (read_sequences(w, rows, &count)) return;   /* INFO reports no sequence; FEED refuses */
     for (unsigned i = 0; i < count; i++)
         if (channel && channel[0] ? update_same(rows[i].channel, channel) : i == 0) {
             s->sequence = rows[i].sequence;
             update_feed_copy(s->channel, sizeof(s->channel), rows[i].channel, update_slen(rows[i].channel));
         }
+}
+
+/* ---- round 2 (14.5.1): the configured channel and the package the feed offers ---- */
+/* update.cfg's channel (C:\SYSTEM\SETTINGS, written only through system
+ * setting UPDATES by an administrator), as the client reads it: the
+ * defaults when the file is absent or not valid. Another read error is
+ * returned: the caller refuses rather than guess. */
+static int configured_channel(struct cache_work *w)
+{
+    struct update_config config;
+    update_config_defaults(&config);
+    size_t n = 0; int e = 0;
+    if (!system_settings_path(w->c, sizeof(w->c), "", UPDATE_CONFIG_LEAF)) e = -FS_ENAMETOOLONG;
+    if (!e) e = cread(w, w->c, &n);
+    if (!e && (n > UPDATE_CONFIG_MAX || !update_config_parse(w->text, n, &config))) update_config_defaults(&config);
+    if (e == -FS_ENOENT) e = 0;
+    update_feed_copy(w->channel, sizeof(w->channel), config.channel, update_slen(config.channel));
+    return e;
+}
+static int channel_admitted(struct cache_work *w, const char *channel, char reason[96])
+{
+    int e = configured_channel(w);
+    if (e) { csay(reason, "the update settings could not be read"); return e; }
+    if (!channel || !channel[0] || !update_same(channel, w->channel)) {
+        csay(reason, "this computer is not set to receive updates from that channel"); return -FS_EINVAL;
+    }
+    return 0;
+}
+/* This computer: the installed identity (SFC.LST) and the DOS image's hash
+ * (UNIFIED.SHA in the DOS folder, its first 64 hex digits folded to lower
+ * case; "" when absent or malformed),
+ * read as apps/update/ota_native.c reads them. */
+static int local_identity(struct cache_work *w)
+{
+    int e = update_identity(w->t, w->drive, w->identity);
+    if (e) return e;
+    w->dos[0] = 0;
+    size_t n = 0;
+    if (!folder_path(w->c, sizeof(w->c), "", FOLDER_ID_DOS, "UNIFIED.SHA")) return -FS_ENAMETOOLONG;
+    e = cread(w, w->c, &n);
+    if (e == -FS_ENOENT) return 0;
+    if (e) return e;
+    if (n < 64) return 0;
+    for (unsigned i = 0; i < 64; i++) {                        /* the client folds A-F the same way */
+        char c = w->text[i];
+        w->text[i] = c >= 'A' && c <= 'F' ? (char)(c + 32) : c;
+    }
+    if (update_feed_hex64(w->text, 64)) update_feed_copy(w->dos, sizeof(w->dos), w->text, 64);
+    return 0;
+}
+/* 0 when the channel's accepted feed (FEED.TXT, bound to its FEEDSEQ.TXT
+ * row by SHA-256) offers the package sha/size/name to this computer;
+ * -ENOENT without an accepted feed for the channel; -ESTALE (116) when it
+ * does not offer it. */
+static int offered(struct cache_work *w, const char *channel, const char *sha, uint32_t size, const char *name, char reason[96])
+{
+    struct sequence_row rows[SEQUENCE_ROWS];
+    unsigned count = 0, at = SEQUENCE_ROWS;
+    int e = read_sequences(w, rows, &count);
+    if (e) { csay(reason, "the record of accepted feeds could not be read"); return e; }
+    for (unsigned i = 0; i < count; i++) if (update_same(rows[i].channel, channel)) at = i;
+    if (at == SEQUENCE_ROWS) { csay(reason, "no update feed has been accepted for this channel"); return -FS_ENOENT; }
+    char *feed = fs_contig_alloc(UPDATE_FEED_MAX + 1);
+    if (!feed) return -FS_ENOMEM;
+    size_t n = 0;
+    e = cjoin(w->a, w->drive, UPDATE_FEED_TEXT);
+    int fd = e ? e : vfs_open(w->t, w->a, VFS_READ, VFS_DENY_WRITE, 0);
+    if (fd < 0) e = cerr(fd);
+    else {
+        e = cerr(vfs_read(w->t, fd, feed, UPDATE_FEED_MAX + 1, &n));
+        int c = cerr(vfs_close(w->t, fd));
+        if (!e) e = c;
+    }
+    if (e == -FS_ENOENT) { csay(reason, "no update feed has been accepted for this channel"); }
+    else if (e) csay(reason, "the accepted feed could not be read");
+    else {
+        uint8_t digest[32]; char hex[UPDATE_HEX];
+        sha256(feed, n, digest); (void)update_hex(digest, 32, hex, sizeof(hex));
+        /* FEED.TXT is the last feed of any channel; only the one this
+         * channel's row names is its accepted feed (a cut between the two
+         * writes leaves a newer FEED.TXT: the next check repairs it). */
+        if (n > UPDATE_FEED_MAX || !update_same(hex, rows[at].sha256) ||
+            !update_feed_parse(feed, n, &w->header, 0, 0, 0) || !update_same(w->header.channel, channel)) {
+            csay(reason, "no update feed has been accepted for this channel"); e = -FS_ENOENT;
+        }
+    }
+    if (!e) e = local_identity(w);
+    if (!e && !update_feed_offer(feed, n, w->identity, w->dos, sha, size, name, &w->header, &w->record)) {
+        csay(reason, "the update feed does not offer this package to this computer"); e = -FS_ESTALE_LOCAL;
+    }
+    fs_contig_free(feed, UPDATE_FEED_MAX + 1);
+    return e;
 }
 
 int update_cache_info(struct vfs_table *t, unsigned drive, const char *channel, struct update_cache_state *s)
@@ -256,14 +370,23 @@ int update_cache_feed(struct vfs_table *t, unsigned drive, const uint8_t *messag
     struct update_feed_header h; const char *why = 0;
     if (!update_feed_parse(feed, n, &h, 0, 0, &why)) { csay(reason, why); return -FS_EINVAL; }
     if (!channel || !channel[0] || !update_same(channel, h.channel)) { csay(reason, "the feed is for another channel"); return -FS_EINVAL; }
-    int e = update_verify_signature(message, bytes, sig, sig_len);
-    if (e) { csay(reason, e == -FS_EILSEQ ? "the feed signature is not valid" : "the feed signature is malformed"); return e == -FS_EILSEQ ? e : -FS_EINVAL; }
-    uint8_t digest[32]; char hex[UPDATE_HEX];
-    sha256(feed, n, digest); (void)update_hex(digest, 32, hex, sizeof(hex));
     struct cache_work *w = cwork(t, drive);
     if (!w) return -FS_ENOMEM;
+    /* The configured channel before the signature: a feed of another channel
+     * (a test feed included) is refused without an ECDSA verification. */
+    int e = channel_admitted(w, h.channel, reason);
+    if (!e) {
+        e = update_verify_signature(message, bytes, sig, sig_len);
+        if (e) { csay(reason, e == -FS_EILSEQ ? "the feed signature is not valid" : "the feed signature is malformed"); if (e != -FS_EILSEQ) e = -FS_EINVAL; }
+    }
+    if (e) { cfree(w); return e; }
+    uint8_t digest[32]; char hex[UPDATE_HEX];
+    sha256(feed, n, digest); (void)update_hex(digest, 32, hex, sizeof(hex));
     struct sequence_row rows[SEQUENCE_ROWS];
-    unsigned count = read_sequences(w, rows), at = count;
+    unsigned count = 0, at = 0;
+    e = read_sequences(w, rows, &count);
+    if (e) { csay(reason, "the record of accepted feeds could not be read"); cfree(w); return e; }
+    at = count;
     for (unsigned i = 0; i < count; i++) if (update_same(rows[i].channel, h.channel)) at = i;
     if (at < count && h.sequence < rows[at].sequence) { csay(reason, "the feed is older than one already accepted"); e = -FS_ESTALE_LOCAL; }
     else if (at < count && h.sequence == rows[at].sequence && !update_same(rows[at].sha256, hex)) {
@@ -289,7 +412,7 @@ int update_cache_feed(struct vfs_table *t, unsigned drive, const uint8_t *messag
     return e;
 }
 
-int update_cache_begin(struct vfs_table *t, unsigned drive, const char *sha, uint32_t total, const char *name,
+int update_cache_begin(struct vfs_table *t, unsigned drive, const char *channel, const char *sha, uint32_t total, const char *name,
                        struct update_cache_state *s, char reason[96])
 {
     __builtin_memset(s, 0, sizeof(*s));
@@ -298,8 +421,17 @@ int update_cache_begin(struct vfs_table *t, unsigned drive, const char *sha, uin
     }
     struct cache_work *w = cwork(t, drive);
     if (!w) return -FS_ENOMEM;
+    /* Round 2: only the package the channel's accepted feed offers to this
+     * computer is downloaded; anything else leaves the cache as it is (a
+     * standard user can neither replace an administrator's download with
+     * another package nor start one the feed does not name). */
+    int e = channel_admitted(w, channel, reason);
+    if (!e) e = offered(w, channel, sha, total, name, reason);
+    if (e) {
+        if (klog) klog("[update] cache begin bytes=%u result=%d", total, e);
+        read_record(w, s); cfree(w); return e;
+    }
     read_record(w, s);
-    int e = 0;
     if (s->selected && update_same(s->sha256, sha) && s->total == total && update_same(s->name, name)) {
         csay(reason, s->complete ? "the package is already downloaded" : "the download continues");
         cfree(w); return 0;                                     /* resume */
@@ -319,6 +451,32 @@ int update_cache_begin(struct vfs_table *t, unsigned drive, const char *sha, uin
     if (!e) { s->selected = true; csay(reason, "the download starts"); }
     else { (void)remove_package(w); s->selected = false; if (reason && !reason[0]) csay(reason, "the download could not start"); }
     if (klog) klog("[update] cache begin bytes=%u result=%d", total, e);
+    cfree(w);
+    return e;
+}
+
+/* Round 2: the download may be staged when it is complete, it is the package
+ * the caller showed (expected) and the channel's accepted feed still offers it
+ * to this computer. Nothing is changed here. */
+int update_cache_admit(struct vfs_table *t, unsigned drive, const char *channel, const char *expected,
+                       struct update_cache_state *s, char reason[96])
+{
+    __builtin_memset(s, 0, sizeof(*s));
+    if (!expected || !update_feed_hex64(expected, update_slen(expected))) { csay(reason, "bad package description"); return -FS_EINVAL; }
+    struct cache_work *w = cwork(t, drive);
+    if (!w) return -FS_ENOMEM;
+    int e = channel_admitted(w, channel, reason);
+    if (!e) {
+        read_record(w, s);
+        if (!s->selected || !s->complete) { csay(reason, "the update has not been downloaded completely"); e = -FS_ENOENT; }
+        else if (!update_same(s->sha256, expected)) { csay(reason, "the downloaded package is not the update shown"); e = -FS_ESTALE_LOCAL; }
+    }
+    if (!e) {
+        e = offered(w, channel, s->sha256, s->total, s->name, reason);
+        if (e == -FS_ESTALE_LOCAL) csay(reason, "the update feed no longer offers the downloaded package to this computer");
+    }
+    if (!e) csay(reason, "the downloaded package can be installed");
+    if (klog) klog("[update] cache admit bytes=%u result=%d", s->total, e);
     cfree(w);
     return e;
 }
@@ -417,11 +575,32 @@ int update_cache_write(struct vfs_table *t, unsigned drive, uint32_t offset, con
     return e;
 }
 
-int update_cache_clear(struct vfs_table *t, unsigned drive)
+/* Round 2: a complete download the configured channel's feed still offers
+ * to this computer is removed only by an administrator (any session may
+ * remove a partial one, which anyone may resume, or one no longer offered). */
+int update_cache_clear(struct vfs_table *t, unsigned drive, bool administrator, char reason[96])
 {
+    if (reason) reason[0] = 0;
     struct cache_work *w = cwork(t, drive);
     if (!w) return -FS_ENOMEM;
-    int e = remove_package(w);
+    int e = 0;
+    if (!administrator) {
+        struct update_cache_state s;
+        read_record(w, &s);
+        if (s.selected && s.complete) {
+            e = configured_channel(w);
+            if (!e) {
+                char channel[UPDATE_FEED_CHANNEL_MAX + 1];
+                update_feed_copy(channel, sizeof(channel), w->channel, update_slen(w->channel));
+                int offer = offered(w, channel, s.sha256, s.total, s.name, 0);
+                if (!offer) { csay(reason, "only an administrator can remove a downloaded update"); e = -FS_EACCES; }
+                else if (offer != -FS_ESTALE_LOCAL && offer != -FS_ENOENT) e = offer;
+            }
+        }
+    }
+    if (!e) e = remove_package(w);
+    if (!e) csay(reason, "the download was removed");
+    else if (reason && !reason[0]) csay(reason, "the download could not be removed");
     cfree(w);
     return e;
 }

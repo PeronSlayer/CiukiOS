@@ -18179,6 +18179,10 @@
        ]}
     ],
     "apps/update/update_main.c": [
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["5101ff60549320480b80201ae631aeb02f3de0313713874b6cae0c3dfe2c1eee", [17]]
+       ]},
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["3268cc72c3e598a5fb4bb91637a8270e268a899afd638ef734f9192a8fce4abc", [129]]
@@ -21998,6 +22002,9 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["810a4ef1d790fb50777f17936c1c5d23ec37cdb8acf2507859d757610bd09544", [1892]],
+         ["1f6a50353f9c873f47b9e73b2d9597d162808969cc17f6bd6cf7ec53d28f5099", [1869]],
+         ["26460daca645725f23f9933e50a25cf7bebfcba50b101cd44701551a73fe30df", [56]],
          ["9a70d721c3ee7ae365a830bc063300b8562f94e39e83bcbceed66e9c89b77d34", [271]],
          ["4eaf9b42524e69731d28a3a0c9940c3f8b06895ba381f8dacac6552ff60352d1", [268]],
          ["1953916d59c885ce5dcfea3912eb8e51baecc285e6cd45484e9f35bc75c6e8be", [52]],
@@ -23268,9 +23275,13 @@
     "scripts/test/https_fixture.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["5ba62b58cbfa144654e12a19711c79744490d7a4da7edceb62114d05655c579e", [364]],
+         ["41438e7bc7cd5dd93e1de2fa4fafd33e32600b1e538b93f0c8ea6bdd133a2b82", [352]],
+         ["381b8b8d1c4120695a30090dc162bcc59e96eeb771ba029c1d06704a61175478", [337]],
+         ["a4388ec96182b5f94ba669acdbbe53f15af7c5da603679e9b895b7e242190bc4", [41]],
          ["1edfabcd17140c13595277e2b6badf0e44d0c1ac2980efabeb10bcd76058476b", [264]],
          ["21e65bc1fd72c4fa7e44bd028b4c68c28c29b64d1eb9e784639e43c8dedd83a4", [277]],
-         ["246ce8722d725aa1ea4b61fe08a5cbd396199931237c309c3d9c64c0ccdc0967", [220]],
+         ["246ce8722d725aa1ea4b61fe08a5cbd396199931237c309c3d9c64c0ccdc0967", [220, 366]],
          ["2dadcca7d611ef2feb7bd4d288cf41071940739ced0152450426620238b9c2e3", [7]],
          ["38efe1ed54ed83d88d9e5eaab11430194018f2616999adacaa7239e0f889e7e5", [293]],
          ["42f701ed3c7b2814f7ad641df4610fe132a08deb01d07d53395507b274c5ff16", [298]],
@@ -35382,7 +35393,7 @@
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["0bd2104f81e3a1f05924bc354d72aa07ae0142ac64824484f95ed2b78bd7a6d8", [4993]],
-         ["f2d43e53a0e2ec874206dd5027a2b94be03ab57b89a2813a67d01740e7012570", [5009]]
+         ["679fe1468b6a316113f98236ddcb80844dea419bc2f1fae310e9451b5ccc30f3", [5021]]
        ]},
       {"action": "reference", "folders": ["SETTINGS"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
@@ -37377,6 +37388,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["8977b76feac14adf443b8a3de68b378271cba00d7651ead4479a5738d4451eb5", [550]],
          ["6a71c65a7ca4dda7001b77ee9efa300391ba304ad440771e4ad6c88ac8b3856e", [406]]
        ]}
     ],
@@ -43586,7 +43598,7 @@
        ]},
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
-         ["23a8f7a77e36e0772838d70e1f0d18671e69d6d6f2d0134817e79f1eef40d8da", [12]]
+         ["0283dcdc709faa78534933df31739a2cd114531b3588e33b93d2389e13a04dd1", [12]]
        ]}
     ],
     "apps/update/ota.h": [
@@ -43637,8 +43649,7 @@
        ]},
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
-         ["19fca0e954b0ef69b752882086943fc27e2213c3df523efe459f947bef84c028", [25]],
-         ["7a7f0051ba6284eb71410a67c78ba9fa3c1eae4faef76beb4d9ca8ec1345818f", [29]]
+         ["19fca0e954b0ef69b752882086943fc27e2213c3df523efe459f947bef84c028", [25]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
@@ -43646,6 +43657,10 @@
        ]}
     ],
     "src/kernel/fs/update_cache.c": [
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["cd53d540389019e268dfa2c5a38c78b41639101b05f54fcf3b4d5773d6ce0009", [259]]
+       ]},
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["c3468cd4f6127d9c6fd2675ab25ad4a12064c3dc1598fa4ca1d07891921b204f", [3]]

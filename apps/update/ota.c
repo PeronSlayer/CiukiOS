@@ -23,7 +23,7 @@ const char *ota_status_word(enum ota_status s)
     static const char *const words[OTA_STATUS_COUNT] = {
         "ok", "up-to-date", "found", "other-version", "offline", "connection", "tls", "timeout", "http",
         "protocol", "bad-feed", "bad-signature", "old-feed", "expired", "interrupted", "damaged", "no-space",
-        "busy", "denied", "cancelled", "system"
+        "busy", "denied", "cancelled", "system", "clock", "not-offered"
     };
     return (unsigned)s < OTA_STATUS_COUNT ? words[s] : "system";
 }
@@ -129,8 +129,12 @@ static bool http_event(void *ctx, enum ciuki_http_event e, const void *data, siz
         } else if (header_is(line, n, "Content-Type", &v)) {
             if (!strncasecmp(v, "multipart/", 10)) g->multipart = true;
         } else if (header_is(line, n, "Location", &v)) {
+            /* RFC 9110 10.2.2: a URI reference, resolved against the request's
+             * URI. Here an absolute http(s) URI or an absolute path ("/x/y",
+             * not "//host"); anything else is not followed. */
             size_t vn = strlen(v); struct update_url u;
-            g->location_ok = vn < sizeof(g->location) && update_url_parse(v, vn, &u);
+            g->location_ok = vn < sizeof(g->location) &&
+                ((vn > 1 && v[0] == '/' && v[1] != '/') || (vn == 1 && v[0] == '/') || update_url_parse(v, vn, &u));
             if (g->location_ok) memcpy(g->location, v, vn + 1);
         }
         return true;
@@ -186,7 +190,24 @@ static enum ota_status get_once(struct get *g, const struct update_url *u, struc
     io->close(io->ctx);
     return (enum ota_status)-e;
 }
-/* GET with redirects (an absolute http(s) Location, at most OTA_REDIRECTS). */
+/* The redirect target: an absolute URI, or an absolute path on the same
+ * scheme, host and port as the request (RFC 3986 5.2.2). An https request is
+ * never redirected to plain http. */
+static bool redirect(const char *location, struct update_url *u)
+{
+    char text[UPDATE_FEED_URL_MAX + 1]; struct update_url next;
+    if (location[0] == '/') {
+        char port[8] = "";
+        if (u->port != (u->https ? 443 : 80)) snprintf(port, sizeof(port), ":%u", (unsigned)u->port);
+        int n = snprintf(text, sizeof(text), "%s://%s%s%s", u->https ? "https" : "http", u->host, port, location);
+        if (n <= 0 || (size_t)n >= sizeof(text)) return false;
+        location = text;
+    }
+    if (!update_url_parse(location, strlen(location), &next) || (u->https && !next.https)) return false;
+    *u = next;
+    return true;
+}
+/* GET with redirects (301/302/303/307/308, at most OTA_REDIRECTS). */
 static enum ota_status get(struct get *g, struct update_url u)
 {
     struct ciuki_http *http = calloc(1, sizeof(*http));
@@ -197,7 +218,7 @@ static enum ota_status get(struct get *g, struct update_url u)
         s = get_once(g, &u, http, buf);
         if (s != OTA_HTTP || !g->location_ok || (g->status != 301 && g->status != 302 && g->status != 303 &&
                                                 g->status != 307 && g->status != 308)) break;
-        if (!update_url_parse(g->location, strlen(g->location), &u)) break;
+        if (!redirect(g->location, &u)) break;
     }
     free(http); free(buf);
     return s;
@@ -264,6 +285,16 @@ static enum ota_status kernel_status(int e)
     default: return OTA_SYSTEM;
     }
 }
+/* BEGIN and STAGE: the kernel's admission of the package (round 2). */
+static enum ota_status package_status(int e)
+{
+    switch (-e) {
+    case ESTALE: return OTA_NOT_OFFERED;
+    case ENOENT: return OTA_NOT_OFFERED;     /* BEGIN: no accepted feed for the channel */
+    case EILSEQ: return OTA_DAMAGED;
+    default: return kernel_status(e);
+    }
+}
 
 enum ota_status ota_check(const struct ota_io *io, const struct update_config *c, const struct ota_local *local, struct ota_check *out)
 {
@@ -271,6 +302,15 @@ enum ota_status ota_check(const struct ota_io *io, const struct update_config *c
     if (!io->online(io->ctx)) {
         say(io, "[update] check channel=%s result=offline", c->channel);
         return out->status = OTA_OFFLINE;
+    }
+    /* Round 2: the feed's expiry (TUF 5.4) needs the date. A clock that
+     * cannot be read is reported, never a silent skip of the check; the TLS
+     * layer refuses the same clocks (sdk/netsurf/port/tls.c ciuki_tls_clock). */
+    int64_t now = io->utc ? io->utc(io->ctx) : -1;
+    if (now < 0) {
+        reason_copy(out->reason, "the date and time of this computer are not set"); /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
+        say(io, "[update] check channel=%s result=clock", c->channel);
+        return out->status = OTA_CLOCK;
     }
     struct memory feed = { malloc(UPDATE_FEED_MAX), 0, UPDATE_FEED_MAX }, sig = { malloc(CIUKI_UPDATE_CACHE_SIGNATURE_MAX), 0, CIUKI_UPDATE_CACHE_SIGNATURE_MAX };
     enum ota_status s = feed.data && sig.data ? OTA_OK : OTA_SYSTEM;
@@ -282,9 +322,9 @@ enum ota_status ota_check(const struct ota_io *io, const struct update_config *c
     if (!s && ota_match((const char *)feed.data, feed.used, local, out) == OTA_BAD_FEED) s = OTA_BAD_FEED;
     if (!s && !update_feed_is(out->header.channel, strlen(out->header.channel), c->channel)) { s = OTA_BAD_FEED; reason_copy(out->reason, "the feed is for another channel"); } /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
     if (!s) {
-        int64_t now = io->utc ? io->utc(io->ctx) : -1;
         char text[21];
-        if (now >= 0) { ota_utc_text(now, text); if (update_feed_time_cmp(text, out->header.expires) >= 0) { s = OTA_EXPIRED; reason_copy(out->reason, "the feed has expired"); } } /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
+        ota_utc_text(now, text);
+        if (update_feed_time_cmp(text, out->header.expires) >= 0) { s = OTA_EXPIRED; reason_copy(out->reason, "the feed has expired"); } /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
     }
     if (!s) {
         struct ciuki_update_cache job; memset(&job, 0, sizeof(job));
@@ -362,18 +402,58 @@ static int cache_call(const struct ota_io *io, struct ciuki_update_cache *job, u
     if (channel) snprintf(job->channel, sizeof(job->channel), "%s", channel);
     return io->cache(io->ctx, job, 0);
 }
-static int begin(const struct ota_io *io, const struct update_feed_record *r, struct ciuki_update_cache *job)
+static int begin(const struct ota_io *io, const struct update_config *c, const struct update_feed_record *r, struct ciuki_update_cache *job)
 {
     memset(job, 0, sizeof(*job));
     job->action = CIUKI_UPDATE_CACHE_BEGIN; job->total = r->size;
+    snprintf(job->channel, sizeof(job->channel), "%s", c->channel);
     snprintf(job->sha256, sizeof(job->sha256), "%s", r->sha256);
     snprintf(job->name, sizeof(job->name), "%s", ota_package_name(r));
     return io->cache(io->ctx, job, 0);
 }
+static bool holds(const struct ciuki_update_cache *job, const struct update_feed_record *r)
+{
+    return (job->flags & CIUKI_UPDATE_CACHE_SELECTED) && job->total == r->size && same(job->sha256, r->sha256) &&
+           same(job->name, ota_package_name(r));
+}
 bool ota_cached(const struct ota_io *io, const struct update_config *c, const struct update_feed_record *r, struct ciuki_update_cache *job)
 {
     if (cache_call(io, job, CIUKI_UPDATE_CACHE_INFO, c->channel)) return false;
-    return (job->flags & CIUKI_UPDATE_CACHE_COMPLETE) && job->total == r->size && same(job->sha256, r->sha256);
+    return (job->flags & CIUKI_UPDATE_CACHE_COMPLETE) && holds(job, r);
+}
+enum ota_status ota_space(const struct ota_io *io, const struct update_feed_record *r, uint32_t held, uint64_t *needed)
+{
+    uint64_t need = ota_space_needed(r, held), free_bytes = 0;
+    if (needed) *needed = need;
+    if (!io->disk_free || io->disk_free(io->ctx, &free_bytes)) return OTA_OK;   /* unknown: the kernel's ENOSPC decides */
+    return free_bytes < need ? OTA_NO_SPACE : OTA_OK;
+}
+enum ota_status ota_install(const struct ota_io *io, const struct update_config *c, const struct update_feed_record *r,
+                            struct ciuki_update_cache *state, uint64_t *needed)
+{
+    const char *name = ota_package_name(r);
+    if (needed) *needed = 0;
+    enum ota_status s = OTA_OK;
+    /* The download must be complete before the space check means anything:
+     * the bytes of the package are already on drive C:. */
+    if (!ota_cached(io, c, r, state)) {
+        s = (state->flags & CIUKI_UPDATE_CACHE_COMPLETE) ? OTA_NOT_OFFERED : OTA_INTERRUPTED;
+        state->error = s == OTA_NOT_OFFERED ? -ESTALE : -ENOENT;
+    } else if ((s = ota_space(io, r, r->size, needed)) != OTA_OK) {
+        state->error = -ENOSPC;
+        reason_copy(state->reason, "not enough free space on drive C: to install the update"); /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
+    } else {
+        memset(state, 0, sizeof(*state));
+        state->action = CIUKI_UPDATE_CACHE_STAGE;
+        snprintf(state->channel, sizeof(state->channel), "%s", c->channel);
+        snprintf(state->sha256, sizeof(state->sha256), "%s", r->sha256);
+        int e = io->cache(io->ctx, state, 0);
+        state->error = e;
+        s = e ? package_status(e) : OTA_OK;
+        if (e == -ENOENT) s = OTA_INTERRUPTED;               /* STAGE: no complete download */
+    }
+    say(io, "[update] install package=%s result=%s", name, ota_status_word(s));
+    return s;
 }
 enum ota_status ota_download(const struct ota_io *io, const struct update_config *c, const struct update_feed_record *r,
                              struct ciuki_update_cache *state, char reason[96])
@@ -382,6 +462,16 @@ enum ota_status ota_download(const struct ota_io *io, const struct update_config
     const char *name = ota_package_name(r);
     struct update_url u;
     if (!ota_url(c, r->url, &u)) { reason_copy(reason, "the package address is not valid"); return OTA_SYSTEM; } /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
+    /* A complete download is OTA_OK without the network; otherwise the free
+     * space it still needs is checked before any byte is fetched. */
+    if (ota_cached(io, c, r, state)) { say(io, "[update] download package=%s held=%u size=%u result=ok", name, state->held, r->size); return OTA_OK; }
+    uint32_t held = holds(state, r) ? state->held : 0;
+    if (ota_space(io, r, held, 0) != OTA_OK) {
+        reason_copy(reason, "not enough free space on drive C: for the update"); /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
+        state->held = held;
+        say(io, "[update] download package=%s held=%u size=%u result=no-space", name, held, r->size);
+        return OTA_NO_SPACE;
+    }
     if (!io->online(io->ctx)) { say(io, "[update] download package=%s result=offline", name); return OTA_OFFLINE; }
     struct download d = { .io = io, .r = r, .state = state, .batch = malloc(BATCH_BYTES) };
     if (!d.batch) return OTA_SYSTEM;
@@ -389,8 +479,8 @@ enum ota_status ota_download(const struct ota_io *io, const struct update_config
     bool restarted = false;
     unsigned attempts = 0;
     for (;;) {
-        int e = begin(io, r, state);
-        if (e) { s = kernel_status(e); reason_copy(reason, state->reason); break; }
+        int e = begin(io, c, r, state);
+        if (e) { s = package_status(e); reason_copy(reason, state->reason); break; }
         if (state->flags & CIUKI_UPDATE_CACHE_COMPLETE) { s = OTA_OK; break; }
         d.held = state->held; d.batched = 0; d.restart = false; d.kernel = 0;
         if (d.held == r->size) {                     /* whole but unchecked (a cut during the check) */
@@ -436,11 +526,16 @@ bool ota_due(const struct ota_schedule *s, unsigned automatic, bool online, uint
 {
     if (automatic == UPDATE_AUTO_OFF || !online) return false;
     if (now_ms - s->logon_ms < OTA_FIRST_CHECK_MS) return false;
-    if (s->failed_ms && now_ms - s->failed_ms < OTA_RETRY_MS) return false;
+    if (s->failed_ms && now_ms - s->failed_ms < (s->retry_ms ? s->retry_ms : OTA_RETRY_MS)) return false;
     if (s->last_check_utc < 0 || now_utc < 0) return true;
     /* A clock set back by more than a day counts as due (CUN keeps a time
      * record and checks again once 24 hours have passed). */
     return now_utc - s->last_check_utc >= (int64_t)OTA_INTERVAL_S || now_utc + (int64_t)OTA_INTERVAL_S < s->last_check_utc;
+}
+void ota_schedule_failed(struct ota_schedule *s, enum ota_status status, uint64_t now_ms)
+{
+    s->failed_ms = now_ms ? now_ms : 1;
+    s->retry_ms = status == OTA_CLOCK ? (uint64_t)OTA_INTERVAL_S * 1000u : OTA_RETRY_MS;
 }
 enum ota_agent_step ota_agent_step(unsigned automatic, enum ota_status checked, bool cached_complete, bool pending)
 {
