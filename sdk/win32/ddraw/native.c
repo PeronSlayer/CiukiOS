@@ -26,6 +26,7 @@ static struct {
   void(API *presented)(DWORD, DWORD);
   void(API *window_changes)(uintptr_t, BOOL); /* fx-alttab */
   void(API *activate_app)(uintptr_t); /* fx-hlreturn */
+  void(API *activate_end)(uintptr_t);
   BOOL(API *window_rect)(uintptr_t, RECT *);
   BOOL(API *visible)(uintptr_t);
   uintptr_t(API *set_timer)(uintptr_t, uintptr_t, uint32_t,
@@ -57,6 +58,7 @@ static BOOL bind_user(void) {
   user.presented = GetProcAddress(module, "w32_user_display_presented");
   user.window_changes = GetProcAddress(module, "w32_user_display_window_changes");
   user.activate_app = GetProcAddress(module, "w32_user_display_activate_app");
+  user.activate_end = GetProcAddress(module, "w32_user_display_activate_end");
   user.window_rect = GetProcAddress(module, "GetWindowRect");
   user.visible = GetProcAddress(module, "IsWindowVisible");
   user.set_timer = GetProcAddress(module, "SetTimer");
@@ -478,6 +480,7 @@ static void exclusive_topmost(uintptr_t hwnd, DWORD change) {
   if (!was)
     band_record(hwnd, change, (DWORD)user.get_window_long(hwnd, -20));
 }
+static DDRESULT unshown_show(uintptr_t hwnd, BOOL required);
 /* fx-ddrawtop round 4 (review F6): the exclusive primary surface was
  * created. Wine 10.0 resets the device there (dlls/ddraw/surface.c
  * ddraw_surface_create, DDSCAPS_PRIMARYSURFACE at DDSCL_EXCLUSIVE ->
@@ -487,7 +490,10 @@ static void exclusive_topmost(uintptr_t hwnd, DWORD change) {
  * the path of wined3d's Deus Ex comment (the bit removed after a
  * resolution change). Change 5 in the record: the bit was missing. */
 void dd_native_exclusive_primary(uintptr_t hwnd) {
-  (void)dd_native_exclusive_show(hwnd, 0); /* fx-hlreturn: the ddraw-windowed shim */
+  /* fx-hlreturn: the ddraw-windowed shim. Its primary exists, so its desktop
+   * window stays shown also when the desktop refuses to activate it. */
+  if (hwnd && hwnd == unshown.hwnd && bind_user())
+    (void)unshown_show(hwnd, 0);
   if (hwnd && hwnd == band_window && bind_user())
     exclusive_topmost(hwnd, 5);
 }
@@ -510,6 +516,8 @@ void dd_native_exclusive_end(uintptr_t old, uintptr_t hwnd, BOOL changes) {
     unshown.hwnd = 0; /* fx-hlreturn: never shown by DirectDraw */
   if (!bind_user())
     return;
+  if (old && user.activate_end)
+    user.activate_end(old); /* fx-hlreturn round 2: a level without a mode */
   if (old && user.kill_timer)
     user.kill_timer(old, DD_TOPMOST_TIMER);
   if (!changes || !hwnd || !user.place || !topmost(hwnd))
@@ -573,15 +581,33 @@ static DDRESULT exclusive_show(uintptr_t hwnd, BOOL band) {
  * window of the program active the window stays hidden until the mode is set
  * (dd_native_fullscreen_window). Otherwise (the ddraw-windowed shim: its
  * window mode, or its primary surface; every other exclusive primary needs
- * a mode, surface.c) it is shown now. */
+ * a mode, surface.c) it is shown now.
+ * Round 2 (review finding 5): the desktop may refuse the activation (the
+ * foreground lock, while the user works in another application). The call
+ * fails and the window waits again as before it, hidden: left on the desktop
+ * it would be the black window of item 1, and no longer marked as waiting the
+ * next SetDisplayMode asked for a mode the desktop grants only to the active
+ * application. UNSHOWN stays set until the activation is granted; a message
+ * of the show that ends the level clears it (dd_native_exclusive_end). */
 DDRESULT dd_native_exclusive_show(uintptr_t hwnd, BOOL mode) {
   uintptr_t active;
   if (!hwnd || hwnd != unshown.hwnd || !bind_user())
     return 0;
   if (mode && !user.visible(hwnd) && application_active(hwnd, &active))
     return 0;
-  unshown.hwnd = 0;
-  return exclusive_show(hwnd, unshown.band);
+  return unshown_show(hwnd, 1);
+}
+/* REQUIRED: the call fails without the activation. */
+static DDRESULT unshown_show(uintptr_t hwnd, BOOL required) {
+  BOOL hidden = !user.visible(hwnd);
+  DDRESULT result = exclusive_show(hwnd, unshown.band);
+  if (hwnd != unshown.hwnd)
+    return result;
+  if (!result || !required)
+    unshown.hwnd = 0;
+  else if (hidden)
+    user.show(hwnd, 0 /* SW_HIDE */);
+  return result;
 }
 DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes, BOOL band) {
   extern DWORD API GetCurrentThreadId(void);

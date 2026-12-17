@@ -215,6 +215,50 @@ static void hr_case_box(void) {
   hr_renderer(hr_game,HR_SCENE);
   CHECK(DestroyWindow(box));hr_pump(4);
 }
+/* Round 2 (review finding 1): the loading picture is GDI's and complete, no
+ * renderer frame yet, and two windows fully under the engine window change
+ * their stacking order. What they share is hidden by that window before and
+ * after: nothing is repaired and the picture stays. A window above the
+ * engine window that takes part in a change still repairs what it shows. */
+static void hr_case_restack(void) {
+  const UINT flags=SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE;
+  HWND page=gm_window(WS_VISIBLE|WS_POPUP,60,40,320,240,0,0x00aa00);
+  hr_pump(2);
+  CHECK(!IsRectEmpty(&u32_window(page)->drawn)); /* it has been on the screen */
+  CHECK(SetWindowPos(page,HWND_BOTTOM,0,0,0,0,flags));
+  hr_loading();
+  hr_pixel_format();
+  hr_pump(8);
+  CHECK(hr_is((RECT){0,0,1024,768},HR_PICTURE));
+  hr_observe=hr_load_observe;
+  for (unsigned i=0;i<4;i++) {
+    BOOL above=u32_window(page)->z>u32_window(hr_menu)->z;
+    CHECK(SetWindowPos(above ? page : hr_menu,HWND_BOTTOM,0,0,0,0,flags));
+    CHECK((u32_window(page)->z>u32_window(hr_menu)->z)==!above);
+    CHECK(u32_window(hr_game)->z>u32_window(page)->z && u32_window(hr_game)->z>u32_window(hr_menu)->z);
+    u32_display_cache();
+    hr_pump(6);
+    for (LONG y=40;y<280;y+=8) for (LONG x=60;x<380;x+=8) if (hr_at(x,y)!=hl_pack(hr_bpp,HR_PICTURE)) hr_stale++;
+  }
+  hr_observe=0;
+  printf("TRACE fx-hlreturn restack offer=%s bpp=%u wrong_pixels=%u\n",hr_offer,(unsigned)hr_bpp,hr_stale);
+  CHECK(!hr_stale && hr_is((RECT){0,0,1024,768},HR_PICTURE));
+  /* Two boxes over the engine window change their order: that is shown. */
+  HWND low=gm_window(WS_VISIBLE|WS_POPUP,700,500,120,80,hr_game,0xaa0000);
+  hr_pump(8); /* drawn whole before the other one covers a part of it */
+  HWND high=gm_window(WS_VISIBLE|WS_POPUP,740,520,120,80,hr_game,0x0000aa);
+  hr_pump(12);
+  CHECK(hr_is((RECT){740,520,820,580},0x0000aa));
+  CHECK(SetWindowPos(low,HWND_TOP,0,0,0,0,flags));
+  u32_display_cache();hr_pump(12);
+  CHECK(hr_is((RECT){700,500,820,580},0xaa0000) && hr_is((RECT){820,520,860,600},0x0000aa));
+  CHECK(DestroyWindow(high) && DestroyWindow(low));
+  hr_borrow();
+  hr_renderer(hr_game,HR_SCENE);hr_pump(4);
+  CHECK(hr_is((RECT){0,0,1024,768},HR_SCENE));
+  CHECK(DestroyWindow(page));hr_pump(2);
+  CHECK(hr_is((RECT){0,0,1024,768},HR_SCENE));
+}
 /* The first frames of the game: the program hides its menu under the engine
  * window (hl184.log 4647-4656). The menu was covered: nothing on the screen
  * changes. */
@@ -256,6 +300,61 @@ static void hr_case_back(void) {
   hr_observe=0;
   printf("TRACE fx-hlreturn back offer=%s bpp=%u wrong_pixels=%u\n",hr_offer,(unsigned)hr_bpp,hr_stale);
   CHECK(!hr_stale && hr_is((RECT){0,0,640,480},HR_MENU_NEW));
+  CHECK(hr_is((RECT){640,0,1024,768},HR_SCENE) && hr_is((RECT){0,480,1024,768},HR_SCENE));
+}
+/* Round 2 (review finding 2): the order of the trial (hl184.log 9303, 9335,
+ * 9339-9341, 9375). ShowWindow(menu) activates it: the desktop moves the
+ * focus from the engine window to the menu inside the call, the launcher
+ * paints its whole page (paint-page wall_ms=441, finished 934.703 s) and only
+ * then hides the engine window. The menu owns that window, and an owned
+ * window is always above its owner, also while the owner is the foreground
+ * window ("Owned Windows"; the desktop sorts owner before owned in every
+ * band, client.c desk_v3_restack): the game's last frame stays on the whole
+ * screen until the hide, which shows the finished page at once. */
+static HWND hr_focus;
+static unsigned hr_activated;
+static void hr_focus_reply(const struct ciuki_message *m,BOOL after) {
+  hr_lease_reply(m,after);
+  if (after || m->data[1]!=DESK_V3_ACTIVATE || !desk_get32(m->data+16)) return;
+  for (UINT i=0;i<U32_WINDOWS;i++) if (u32_windows[i].handle && u32_windows[i].wire==desk_get32(m->data+8)) {
+    HWND next=u32_windows[i].handle;
+    if (next==hr_focus) return;
+    UINT off[2]={0,1},on[2]={1,1}; /* both in one program (apps/desktop/input.c desk_focus) */
+    if (hr_focus) event(u32_window(hr_focus),DESK_V3_ACTIVATE,off,2);
+    event(&u32_windows[i],DESK_V3_ACTIVATE,on,2);
+    hr_focus=next;hr_activated++;
+    return;
+  }
+}
+static void hr_case_escape(void) {
+  hr_play();
+  alttab_active(hr_game);hr_focus=hr_game;hr_activated=0;
+  hr_renderer(hr_game,HR_SCENE);hr_pump(2);
+  SetWindowLongA(hr_menu,GWL_USERDATA,(LONG)HR_MENU_NEW);
+  hr_game_hidden=0;hr_observe=hr_back_observe;
+  desk_reply_hook=hr_focus_reply;
+  ShowWindow(hr_menu,5);
+  CHECK(hr_activated==1 && GetForegroundWindow()==hr_menu && GetActiveWindow()==hr_menu);
+  u32_flush_now();
+  hr_back_observe();
+  /* The launcher's handler: the page, a part of it outside WM_PAINT, and
+   * the 0.4 s it took, with the presenter's own turns. */
+  InvalidateRect(hr_menu,0,1);UpdateWindow(hr_menu);
+  HDC dc=GetDC(hr_menu);CHECK(dc);gm_fill(dc,(RECT){0,0,640,480},HR_MENU_NEW);CHECK(ReleaseDC(hr_menu,dc));
+  hr_work(440);
+  hr_back_observe();
+  unsigned covered=hr_stale;
+  hr_game_hidden=1;
+  ShowWindow(hr_game,0);
+  u32_flush_now();
+  BOOL at_once=hr_at(5,5)==hl_pack(hr_bpp,HR_MENU_NEW) && hr_at(600,460)==hl_pack(hr_bpp,HR_MENU_NEW);
+  hr_pump(6);
+  hr_observe=0;
+  desk_reply_hook=hr_lease_reply;
+  printf("TRACE fx-hlreturn escape offer=%s bpp=%u before_hide=%u wrong_pixels=%u at_once=%d\n",hr_offer,(unsigned)hr_bpp,covered,
+      hr_stale,at_once);
+  CHECK(!covered && !hr_stale && at_once);
+  CHECK(hr_is((RECT){0,0,640,480},HR_MENU_NEW));
   CHECK(hr_is((RECT){640,0,1024,768},HR_SCENE) && hr_is((RECT){0,480,1024,768},HR_SCENE));
 }
 /* A window above the game that was shown, hidden and is shown again with new
@@ -419,6 +518,205 @@ static void hr_case_hidden(void) {
   host_ddraw_free(dd);
   CHECK(DestroyWindow(w) && DestroyWindow(other));discard();
 }
+/* Round 2 (review finding 4): the exclusive level activates the hidden
+ * window. Wine 10.0 ddraw.c ddraw_set_cooperative_level ->
+ * wined3d_device_acquire_focus_window: SetWindowPos(window, 0, 0, 0, 0, 0,
+ * SWP_NOSIZE | SWP_NOMOVE), an activation, also of a hidden window; its test
+ * ddraw7.c test_coop_level_activateapp (run on Windows) finds WM_ACTIVATEAPP
+ * of it. The order is win32u/input.c set_active_window's. */
+static struct { HWND h; UINT m; WPARAM wp; } hr_seen[64];
+static unsigned hr_seen_n;
+static LRESULT W32API hr_active_proc(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if (m==WM_ACTIVATEAPP || m==WM_ACTIVATE || m==WM_NCACTIVATE || m==WM_SETFOCUS || m==WM_KILLFOCUS) {
+    CHECK(hr_seen_n<64);
+    hr_seen[hr_seen_n].h=h;hr_seen[hr_seen_n].m=m;
+    hr_seen[hr_seen_n++].wp=m==WM_SETFOCUS || m==WM_KILLFOCUS ? 0 : wp&0xffff;
+  }
+  return gm_proc(h,m,wp,lp);
+}
+static unsigned hr_count(HWND h,UINT m,WPARAM wp,unsigned *at) {
+  unsigned n=0;
+  for (unsigned i=0;i<hr_seen_n;i++) if (hr_seen[i].h==h && hr_seen[i].m==m && hr_seen[i].wp==wp) {if (at) *at=i; n++;}
+  return n;
+}
+static HWND hr_active_window(int x) {
+  WNDCLASSA wc={.lpfnWndProc=hr_active_proc,.lpszClassName="hlreturn active"};
+  RegisterClassA(&wc);
+  HWND w=CreateWindowExA(0,"hlreturn active","",WS_POPUP,x,0,640,480,0,0,0,0);
+  CHECK(w);
+  SetWindowLongA(w,GWL_USERDATA,(LONG)HR_MENU_NEW);
+  return w;
+}
+static void hr_background(void) { /* another application is the active one */
+  UINT off[2]={0,0};
+  HWND f=GetForegroundWindow();
+  if (f) event(u32_window(f),DESK_V3_ACTIVATE,off,2);
+  u32_pump();discard();
+  u32_activate(u32_window(hr_menu),0,0);
+  ShowWindow(hr_menu,0);discard();
+  CHECK(!GetForegroundWindow());
+  hr_seen_n=0;
+}
+/* The complete activation of hidden H, once, in Windows' order. */
+static void hr_whole_activation(HWND h,const char *what) {
+  unsigned app=99,nc=99,active=99,focus=99;
+  unsigned n[4]={hr_count(h,WM_ACTIVATEAPP,1,&app),hr_count(h,WM_NCACTIVATE,1,&nc),hr_count(h,WM_ACTIVATE,1,&active),
+      hr_count(h,WM_SETFOCUS,0,&focus)};
+  printf("TRACE fx-hlreturn %s activateapp=%u ncactivate=%u activate=%u setfocus=%u order=%u<%u<%u<%u visible=%d\n",what,n[0],
+      n[1],n[2],n[3],app,nc,active,focus,IsWindowVisible(h));
+  CHECK(n[0]==1 && n[1]==1 && n[2]==1 && n[3]==1);
+  CHECK(app<nc && nc<active && active<focus);
+  CHECK(GetActiveWindow()==h && GetFocus()==h);
+}
+static void hr_case_activate(void) {
+  hr_background();
+  HWND w=hr_active_window(0);
+  hr_launcher=w;hr_launch_mode=0;hr_activations=0;
+  desk_reply_hook=hr_launch_reply;
+  void *dd=host_ddraw_object();
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  hr_whole_activation(w,"activate level");
+  CHECK(!IsWindowVisible(w) && !hr_activations && !hr_launch_mode);
+  CHECK(!GetForegroundWindow()); /* the desktop's foreground is still the other application's */
+  /* A second call on the active window says nothing new (Windows: "window
+   * already active"), and the window stays hidden. */
+  hr_seen_n=0;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  hr_launch_turns(3);
+  CHECK(!hr_seen_n && !IsWindowVisible(w));
+  /* The program was told: it sets its mode. The desktop's activation of the
+   * shown window repeats none of these messages. */
+  CHECK(!host_ddraw_mode(dd,640,480,hr_bpp));
+  CHECK(IsWindowVisible(w) && hr_activations && hr_launch_mode);
+  alttab_active(w);
+  CHECK(!hr_count(w,WM_ACTIVATEAPP,1,0) && !hr_count(w,WM_ACTIVATE,1,0) && !hr_count(w,WM_SETFOCUS,0,0));
+  hr_launch_turns(10);
+  CHECK(hr_is((RECT){0,0,640,480},HR_MENU_NEW));
+  /* It leaves and comes back as any active program. */
+  hr_seen_n=0;
+  UINT off[2]={0,0};
+  event(u32_window(w),DESK_V3_ACTIVATE,off,2);u32_pump();discard();
+  CHECK(hr_count(w,WM_ACTIVATE,0,0)==1 && hr_count(w,WM_ACTIVATEAPP,0,0)==1);
+  hr_seen_n=0;
+  alttab_active(w);
+  hr_whole_activation(w,"activate return");
+  host_ddraw_free(dd);
+  desk_reply_hook=hr_lease_reply;
+  CHECK(DestroyWindow(w));hr_launcher=0;
+  /* The level moves to a second hidden window: the active window changes,
+   * the application does not. */
+  hr_background();
+  HWND a=hr_active_window(0),b=hr_active_window(10);
+  dd=host_ddraw_object();
+  CHECK(!host_ddraw_coop(dd,U32_PTR(a),DDT_FULL) && GetActiveWindow()==a);
+  hr_seen_n=0;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(b),DDT_FULL));
+  CHECK(GetActiveWindow()==b && GetFocus()==b && !IsWindowVisible(a) && !IsWindowVisible(b));
+  CHECK(hr_count(a,WM_ACTIVATE,0,0)==1 && hr_count(b,WM_ACTIVATE,1,0)==1);
+  CHECK(!hr_count(a,WM_ACTIVATEAPP,1,0) && !hr_count(b,WM_ACTIVATEAPP,1,0) && !hr_count(b,WM_ACTIVATEAPP,0,0));
+  host_ddraw_free(dd);
+  CHECK(DestroyWindow(a) && DestroyWindow(b));discard();
+  ShowWindow(hr_menu,5);hr_pump(1);
+}
+/* Round 2 (finding 4): the level ends without a mode, in each way it can.
+ * DDSCL_NORMAL sends no message (Wine's ddraw_set_cooperative_level places
+ * the window with SWP_NOACTIVATE); the desktop never knew of the activation,
+ * so its next real one has to tell the program. */
+static void hr_case_normal(void) {
+  for (unsigned way=0;way<5;way++) {
+    hr_background();
+    HWND w=hr_active_window(0),other=hr_active_window(20),shown=w;
+    void *dd=host_ddraw_object();
+    CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+    hr_whole_activation(w,"normal level");
+    hr_seen_n=0;
+    if (way==0) CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_NORMAL));
+    else if (way==1) CHECK(!host_ddraw_coop(dd,0,DDT_NORMAL));
+    else if (way==2) {host_ddraw_free(dd);dd=0;}
+    else if (way==3) CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL|DDT_NOWC) && !host_ddraw_coop(dd,U32_PTR(w),DDT_NORMAL));
+    else {CHECK(DestroyWindow(w));w=0;shown=other;}
+    if (w) CHECK(!hr_seen_n && !IsWindowVisible(w));
+    hr_seen_n=0;
+    ShowWindow(shown,5);
+    alttab_active(shown);
+    printf("TRACE fx-hlreturn normal way=%u activateapp=%u\n",way,hr_count(shown,WM_ACTIVATEAPP,1,0));
+    CHECK(hr_count(shown,WM_ACTIVATEAPP,1,0)==1);
+    if (dd) host_ddraw_free(dd);
+    if (w) CHECK(DestroyWindow(w));
+    CHECK(DestroyWindow(other));discard();
+  }
+  /* A real activation in between is the desktop's: the end of the level
+   * takes nothing back, and the next window is not told twice. */
+  hr_background();
+  HWND w=hr_active_window(0),box=hr_active_window(20);
+  void *dd=host_ddraw_object();
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  ShowWindow(box,5);alttab_active(box);
+  hr_seen_n=0;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_NORMAL) && !hr_seen_n);
+  ShowWindow(w,5);alttab_active(w);
+  CHECK(!hr_count(w,WM_ACTIVATEAPP,1,0) && hr_count(w,WM_ACTIVATE,1,0)==1);
+  host_ddraw_free(dd);
+  CHECK(DestroyWindow(w) && DestroyWindow(box));discard();
+  ShowWindow(hr_menu,5);hr_pump(1);
+}
+/* Round 2 (finding 5): the desktop refuses the activation (the foreground
+ * lock) SetDisplayMode needs. The call fails, no mode is asked for, and the
+ * window waits as before it: hidden, and activated by the next attempt. */
+static void hr_case_refused(void) {
+  hr_background();
+  HWND w=hr_active_window(0);
+  hr_launcher=w;hr_launch_mode=0;hr_activations=0;
+  desk_reply_hook=hr_launch_reply;
+  void *dd=host_ddraw_object();
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  unsigned grants=hr_grants;
+  for (unsigned i=0;i<2;i++) {
+    unsigned asked=hr_activations;
+    activate_fixture_error=-13;
+    DWORD r=host_ddraw_mode(dd,640,480,hr_bpp);
+    activate_fixture_error=0;
+    printf("TRACE fx-hlreturn refused attempt=%u result=%08x asked=%u visible=%d mode=%d\n",i,(unsigned)r,hr_activations-asked,
+        IsWindowVisible(w),hr_launch_mode);
+    CHECK(r==0x887600e1u /* DDERR_NOEXCLUSIVEMODE */ && hr_activations>asked);
+    CHECK(!IsWindowVisible(w) && !ddt_topmost(w) && !hr_launch_mode && hr_grants==grants);
+    CHECK(GetActiveWindow()==w && !hr_count(w,WM_ACTIVATE,0,0));
+    hr_desktop_shows=0;hr_launch_turns(3);
+    CHECK(!hr_desktop_shows);
+  }
+  unsigned asked=hr_activations;
+  CHECK(!host_ddraw_mode(dd,640,480,hr_bpp));
+  CHECK(hr_activations>asked && hr_launch_mode && IsWindowVisible(w) && ddt_topmost(w));
+  alttab_active(w);
+  hr_launch_turns(12);
+  CHECK(GetForegroundWindow()==w && hr_is((RECT){0,0,640,480},HR_MENU_NEW));
+  CHECK(hr_count(w,WM_ACTIVATEAPP,1,0)==1 && hr_count(w,WM_ACTIVATE,1,0)==1);
+  host_ddraw_free(dd);
+  desk_reply_hook=hr_lease_reply;
+  CHECK(DestroyWindow(w));hr_launcher=0;
+  /* Refused and given up: the next real activation tells the program. */
+  hr_background();
+  w=hr_active_window(0);dd=host_ddraw_object();
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  activate_fixture_error=-13;CHECK(host_ddraw_mode(dd,640,480,hr_bpp));activate_fixture_error=0;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_NORMAL) && !IsWindowVisible(w));
+  hr_seen_n=0;ShowWindow(w,5);alttab_active(w);
+  CHECK(hr_count(w,WM_ACTIVATEAPP,1,0)==1);
+  host_ddraw_free(dd);CHECK(DestroyWindow(w));
+  /* The ddraw-windowed shim's primary surface exists whatever the desktop
+   * answers: its desktop window is shown. */
+  hr_background();
+  w=hr_active_window(0);dd=host_ddraw_object();
+  host_ddraw_windowed_shim(dd,1);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL) && !IsWindowVisible(w));
+  activate_fixture_error=-13;
+  void *s=host_ddraw_primary(dd);
+  activate_fixture_error=0;
+  CHECK(s && IsWindowVisible(w));
+  host_ddraw_surface_free(s);host_ddraw_free(dd);
+  CHECK(DestroyWindow(w));discard();
+  ShowWindow(hr_menu,5);hr_pump(1);
+}
 /* First menu: the program builds its page inside one handler. For each
  * control it shows, it erases the page's background again outside WM_PAINT
  * (RDW_ERASENOW; its handler paints through BeginPaint, as MFC programs do)
@@ -536,6 +834,8 @@ static void test_hlreturn(const char *only) {
   CHECK(RegisterClassA(&wc));
   static const struct { const char *name; void (*run)(void); } cases[]={
     {"load",hr_case_load},{"box",hr_case_box},{"play",hr_play},{"back",hr_case_back},{"show",hr_case_show},
+    {"restack",hr_case_restack},{"escape",hr_case_escape},{"activate",hr_case_activate},{"normal",hr_case_normal},
+    {"refused",hr_case_refused},
     {"return",hr_case_return},{"launch",hr_case_launch},{"hidden",hr_case_hidden},
     {"pieces",hr_case_pieces},{"bounded",hr_case_bounded},
     {"erase",hr_case_erase},{"stopped",hr_case_stopped}};

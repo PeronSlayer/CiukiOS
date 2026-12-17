@@ -269,9 +269,21 @@ static struct u32_window *compose_peer(UINT *above) {
 const struct u32_window *u32_display_peer(UINT *above) { return compose_peer(above); }
 /* Composition order (bottom first): the stacking serial, with the peer moved
  * just above the highest window of its band (compose_peer). A total order:
- * serials are unique. */
+ * serials are unique (and never 0 or 1: they start mid-range).
+ * fx-hlreturn round 2: what the peer owns rises with it and stays above it,
+ * in its own order ("An owned window is always above its owner in the
+ * z-order"; the desktop raises an owned window above its owner after it has
+ * sorted the bands, client.c desk_v3_restack). The peer alone was moved:
+ * the Half-Life menu, activated while the engine window it owns still
+ * covered the screen, was composed above that window, and its page was drawn
+ * over the game's last frame for the 0.4 s until the engine window was
+ * hidden (trial hl184.log 9339-9375). */
 static uint64_t compose_key(const struct u32_window *w, const struct u32_window *peer, UINT above) {
-  return w == peer ? ((uint64_t)above << 1) | 1u : (uint64_t)w->z << 1;
+  if (w == peer)
+    return (uint64_t)above << 32 | 1u;
+  if (peer && w->z <= above && w->owner && owned_by_tree(w, peer))
+    return (uint64_t)above << 32 | w->z;
+  return (uint64_t)w->z << 32;
 }
 static BOOL root_obscured(struct u32_window *root) {
   RECT r = root->rect, screen;
@@ -282,12 +294,15 @@ static BOOL root_obscured(struct u32_window *root) {
   struct u32_region left = {.r = {r}, .n = 1};
   /* fx-ddrawtop round 4 (review F1): for the lease peer the desktop shows
    * above part of the program's windows, covered is decided by the
-   * composition order (compose_key), as gdi_compose draws it. */
+   * windows above its place in the composition order (compose_key).
+   * fx-hlreturn round 2: not by those it owns and that rose with it, as in
+   * paint.c's DC clipping. The peer keeps painting under them, unseen: its
+   * page is whole when they go, and a paint refused here would be missing
+   * then (uncovering a window invalidates nothing). */
   UINT above;
   const struct u32_window *peer = compose_peer(&above);
   if (peer != root)
     peer = 0;
-  uint64_t key = peer ? compose_key(root, peer, above) : 0;
   for (UINT j = 0; j < u32_window_end; j++) {
     struct u32_window *q = &u32_windows[j];
     /* Top-level windows: visible and minimized are their own style bits. */
@@ -303,7 +318,7 @@ static BOOL root_obscured(struct u32_window *root) {
     /* DESKTOP raises the foreground GDI peer into the retained drawable's
      * effective band. Keep screen/other-window clipping, but do not let the
      * local requested TOPMOST bit suppress all of this peer's WM_PAINT. */
-    if (peer ? compose_key(q, peer, above) < key
+    if (peer ? q->z <= above
              : !stacked_above(q, root)) /* fx-hlmenu3: the one stacking rule */
       continue;
     if (!subtract(&left, q->rect))
@@ -2239,18 +2254,18 @@ static struct {
 static BOOL placed_valid;
 /* fx-hlreturn: what changes under an OpenGL window exposes nothing: the
  * window hides it before its renderer's first frame as well as after it.
+ * R, of a window (or of the windows) whose composition key is at most BELOW.
  * OLD: in the last look (placed[]), else in this one. */
-static BOOL under_gl(const RECT *rect, const uint64_t *key, const BOOL *shown, UINT i, BOOL old) {
-  const RECT *r = old ? &placed[i].rect : &rect[i];
+static BOOL under_gl(const RECT *rect, const uint64_t *key, const BOOL *shown, RECT r, uint64_t below, BOOL old) {
   for (UINT j = 0; j < u32_window_end; j++) {
     const struct u32_window *w = &u32_windows[j];
     RECT all;
-    if (j == i || !w->handle || !w->pixel_format ||
-        !(old ? placed[j].shown && placed[j].handle == w->handle && placed[j].key > placed[i].key
-              : shown[j] && key[j] > key[i]))
+    if (!w->handle || !w->pixel_format ||
+        !(old ? placed[j].shown && placed[j].handle == w->handle && placed[j].key > below
+              : shown[j] && key[j] > below))
       continue;
     const RECT *q = old ? &placed[j].rect : &rect[j];
-    UnionRect(&all, q, r);
+    UnionRect(&all, q, &r);
     if (EqualRect(&all, q))
       return 1;
   }
@@ -2316,14 +2331,19 @@ static void placement_check(void) {
         continue;
       restacked[i] = restacked[j] = 1;
       RECT both;
-      if (expose && IntersectRect(&both, &rect[i], &rect[j]))
+      /* fx-hlreturn round 2 (review finding 1): nor does what two windows
+       * share under an OpenGL window, when their order changes there. An
+       * OpenGL window that came above or below one of them is a pair of its
+       * own. */
+      if (expose && IntersectRect(&both, &rect[i], &rect[j]) &&
+          !(gl && under_gl(rect, key, shown, both, key[i] > key[j] ? key[i] : key[j], 0)))
         gdi_expose(both);
     }
   }
   /* An OpenGL window shown draws nothing itself before its first frame. */
   for (UINT i = 0; i < U32_WINDOWS; i++) {
-    under_old[i] = gl && placed[i].shown && under_gl(rect, key, shown, i, 1);
-    under_new[i] = gl && shown[i] && (u32_windows[i].pixel_format || under_gl(rect, key, shown, i, 0));
+    under_old[i] = gl && placed[i].shown && under_gl(rect, key, shown, placed[i].rect, placed[i].key, 1);
+    under_new[i] = gl && shown[i] && (u32_windows[i].pixel_format || under_gl(rect, key, shown, rect[i], key[i], 0));
   }
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];

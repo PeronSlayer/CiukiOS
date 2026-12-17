@@ -28,6 +28,7 @@ def bitmap_header(out):
 # have. A comparison build keeps that revision's behaviour: nothing happens.
 LATER_ENTRIES=(
     ('sdk/win32/user32/input.c','void W32API w32_user_display_activate_app(uintptr_t h) {','(void)h;}'),
+    ('sdk/win32/user32/input.c','void W32API w32_user_display_activate_end(uintptr_t h) {','(void)h;}'),
 )
 
 def later_entries(out, substitute):

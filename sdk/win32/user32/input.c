@@ -1140,30 +1140,49 @@ void u32_app_inactive(HWND h) {
   struct u32_window *w = u32_window(h);
   struct u32_thread *t = w ? u32_existing_thread(w->tid) : u32_thread();
   if (t)
-    t->app_active = 0;
+    t->app_active = 0, t->app_unshown = 0;
+}
+/* UNSHOWN: the thread's activation of a hidden window, without the desktop
+ * (w32_user_display_activate_app). */
+static void activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid, BOOL unshown);
+void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid) {
+  activate_thread(w, focused, active, other_tid, 0);
 }
 /* fx-hlreturn: DirectDraw set the exclusive level on a hidden window while
- * another application is active. Windows leaves that window hidden and the
- * application receives WM_ACTIVATEAPP from the same SetCooperativeLevel call
- * (Wine 10.0 dlls/ddraw/tests/ddraw7.c test_window_style and
- * test_coop_level_activateapp, both with a hidden window; ddraw native.c
- * dd_native_exclusive_window). The desktop activates no hidden window, so
- * the message is sent here and the foreground follows when the window is
- * shown with its display mode; that activation does not send it again. */
+ * another application is active. Windows leaves that window hidden (Wine
+ * 10.0 dlls/ddraw/tests/ddraw7.c test_window_style, run on Windows) and
+ * activates it: Wine's ddraw.c ddraw_set_cooperative_level ->
+ * wined3d_device_acquire_focus_window places it with SetWindowPos without
+ * SWP_NOACTIVATE, and test_coop_level_activateapp finds the WM_ACTIVATEAPP
+ * of it on Windows. Round 2 (review finding 4): the whole activation, in the
+ * order of any other one: WM_ACTIVATEAPP, WM_NCACTIVATE, WM_ACTIVATE and the
+ * focus. WM_ACTIVATEAPP alone left a program that waits for WM_ACTIVATE
+ * before it sets its mode waiting for good.
+ * The desktop activates no hidden window, so GetForegroundWindow keeps its
+ * answer: the foreground follows when the window is shown with its display
+ * mode, and that activation repeats none of these messages. */
 void W32API w32_user_display_activate_app(uintptr_t hwnd) {
   U32_GUARD;
   struct u32_window *w = u32_window((HWND)hwnd);
   struct u32_thread *t = u32_thread();
-  if (!w || w->parent || !t || w->tid != t->id || t->app_active)
+  if (!w || w->parent || !t || w->tid != t->id || (t->app_active && t->input->active == w->handle))
     return;
-  t->app_active = 1;
-  for (UINT i = 0; i < U32_WINDOWS; i++)
-    if (u32_windows[i].handle && !u32_windows[i].parent && u32_windows[i].tid == t->id)
-      SendNotifyMessageA(u32_windows[i].handle, WM_ACTIVATEAPP, 1, 0);
+  activate_thread(w, 1, 1, 0, 1);
 }
-void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid) {
+/* Round 2: the exclusive level of HWND ended. When the desktop never came to
+ * activate a window of its thread the application is not the active one, and
+ * its next activation sends WM_ACTIVATEAPP(TRUE). Nothing is sent now:
+ * DDSCL_NORMAL places the window with SWP_NOACTIVATE. */
+void W32API w32_user_display_activate_end(uintptr_t hwnd) {
+  U32_GUARD;
+  struct u32_window *w = u32_window((HWND)hwnd);
+  struct u32_thread *t = w ? u32_existing_thread(w->tid) : 0;
+  if (t && t->app_unshown == w->handle)
+    u32_app_inactive(w->handle);
+}
+static void activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid, BOOL unshown) {
   /* A deferred activation can outlive a hide; it cannot show or focus it. */
-  if (focused && (!IsWindowVisible(w->handle) || w->parent)) return;
+  if (focused && !unshown && (!IsWindowVisible(w->handle) || w->parent)) return;
   HWND h = w->handle;
   struct u32_thread *t = u32_thread();
   if (!t)
@@ -1174,7 +1193,7 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
    * WM_INITDIALOG creates another top-level window (OleInitialize) and
    * the desktop events dispatched meanwhile must not run the dialog's
    * focus code before its WM_INITDIALOG has stored its state. */
-  if (focused && !(w->style & WS_VISIBLE) && !w->focus_requested) {
+  if (focused && !unshown && !(w->style & WS_VISIBLE) && !w->focus_requested) {
     w->focus_other_tid = other_tid;
     w->focus_pending = active ? 2 : 1;
     return;
@@ -1201,12 +1220,13 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
       if (o->owner == o->handle)
         break;
     }
-    if (u32_foreground != h) {
+    if (!unshown && u32_foreground != h) {
       u32_foreground = h;
       u32_display_foreground(); /* fx-ddrawtop round 2 */
       u32_winevent(3 /* EVENT_SYSTEM_FOREGROUND */, h, 0);
     }
-    capture_wake(t);
+    if (!unshown)
+      capture_wake(t);
   } else {
     if (t->input->active == h)
       t->input->active = 0;
@@ -1237,6 +1257,10 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
    * and may realise its logical palette in the foreground. */
   if (focused && old != h && u32_window(h))
     SendMessageA(h, WM_QUERYNEWPALETTE, 0, 0);
+  if (!unshown)
+    t->app_unshown = 0; /* the desktop's own word */
+  else if (!was_app || t->app_unshown)
+    t->app_unshown = h;
   if (was_app != active) {
     t->app_active = active;
     for (UINT i = 0; i < U32_WINDOWS; i++)
@@ -1535,6 +1559,8 @@ void u32_input_window_destroyed(HWND h) {
     struct u32_thread *o = u32_thread_slot(i);
     if (o && o->dormant_capture == h)
       o->dormant_capture = 0;   /* fx-deskfocus round 3 */
+    if (o && h && o->app_unshown == h)
+      o->app_active = 0, o->app_unshown = 0;   /* fx-hlreturn round 2 */
   }
   /* The desktop retires the authoritative pointer at CLOSED. Retire USER's
    * aliases too, so a later window cannot reissue a dead HWND's capture. */

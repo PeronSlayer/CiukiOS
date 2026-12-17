@@ -299,3 +299,19 @@ Lead decisions on the round-2 report:
    `MessageBox(NULL)` is the foreground window), and a topmost popup owned by the peer is composed below a game
    window restacked above it later. The desktop orders band 3 by activation and restack order; matching it needs
    USER to follow that order. Left to the F7 directive.
+
+### fx-hlreturn round 2 (2026-12-17): the peer's owned windows rise with it
+
+1. **What the lifted peer owns stays above it.** `compose_peer` moves the foreground GDI window above the band of
+   the lease holders. It moved that window alone, so an owner that came to the foreground was composed above the
+   windows it owns. Half-Life's launcher page owns the engine window: on Escape the desktop gives the page the focus
+   while the engine window still covers the screen, and the page was drawn over the game's last frame until the
+   engine window was hidden (trial hl184.log, records 9339 to 9375, about 0.4 s). `compose_key` now moves the windows
+   the peer owns with it, above it and in their own order: "An owned window is always above its owner in the z-order"
+   (Microsoft Learn, Window Features, Owned Windows). The desktop orders them the same way (`client.c`
+   `desk_v3_restack`: after it has sorted the bands it raises an owned window above its owner).
+2. **The covered peer keeps painting.** `root_obscured` ignores the windows that rose with the peer, as `paint.c`'s DC
+   clipping does. Its page is then complete when they are hidden; nothing would invalidate it at that moment.
+3. **A new order under an OpenGL window exposes nothing.** The part two windows share is not exposed when an OpenGL
+   window above both covers it. Show, hide, move and resize already asked `under_gl`; the swapped pair now asks it
+   too.

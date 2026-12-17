@@ -362,6 +362,7 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(w32_user_display_clip),
               USER_EXPORT(w32_user_display_window_changes), /* fx-alttab */
               USER_EXPORT(w32_user_display_activate_app), /* fx-hlreturn */
+              USER_EXPORT(w32_user_display_activate_end),
               USER_EXPORT(w32_user_thread_cleanup),
               USER_EXPORT(GetDC),
               USER_EXPORT(ReleaseDC),

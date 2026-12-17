@@ -337,6 +337,7 @@ struct u32_thread {
    * capture a background thread input asked for waits in its thread
    * (input.c u32_capture_of). */
   BOOL app_active;
+  HWND app_unshown; /* fx-hlreturn round 2: the hidden window that made it active, which the desktop does not know */
   HWND dormant_capture;
   BOOL session_deferred;
   DWORD id;
