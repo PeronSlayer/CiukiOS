@@ -429,8 +429,8 @@ static void gl_refused_check(void) {
 }
 /* fx-d3dsav round 14 (scene.c, D3D7): a DirectDraw-first program's caps. */
 extern void ddraw_first(void);
-extern void provider_resources(void), public_bridge(void), public_presentation(void);
-static int d3d_public_bridge, d3d_public_present;
+extern void provider_resources(void), public_bridge(void), public_presentation(void), public_no_hal(void);
+static int d3d_public_bridge, d3d_public_present, d3d_public_no_hal;
 int d3d_provider_resources;
 int d3d_ddraw_first;
 /* fx-d3dsav round 14: the upstream backport regressions (backport.c). */
@@ -476,6 +476,7 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--no-window-present"))d3d_no_window_present=1;
         else if(!strcmp(argv[i],"--ddraw-first"))d3d_ddraw_first=1; /* fx-d3dsav round 14 */
         else if(!strcmp(argv[i],"--public-bridge"))d3d_public_bridge=1;
+        else if(!strcmp(argv[i],"--public-no-hal"))d3d_public_no_hal=gl_refused=1;
         else if(!strcmp(argv[i],"--public-present"))d3d_public_present=1;
         else if(!strcmp(argv[i],"--provider-resources"))d3d_provider_resources=1;
         else if(!strcmp(argv[i],"--backport"))d3d_backport_mode=1; /* fx-d3dsav round 14 */
@@ -499,7 +500,8 @@ int main(int argc,char **argv) {
     d3d_native_surface_open(1);
     /* Only the Savage boundary models other modes (its kernel layout rule). */
     assert((d3d_mode_w==320 && d3d_mode_h==240) || d3d_native_driver()==1);
-    if(d3d_public_present)public_presentation();
+    if(d3d_public_no_hal)public_no_hal();
+    else if(d3d_public_present)public_presentation();
     else if(d3d_public_bridge)public_bridge();
     else if(d3d_provider_resources)provider_resources();
     else if(gl_refused)gl_refused_check();

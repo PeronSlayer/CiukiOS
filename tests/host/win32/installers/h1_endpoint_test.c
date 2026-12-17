@@ -63,6 +63,20 @@ static void *exercise(void *fd){
     host.services.alloc=alloc;host.services.free=unmap;host.services.map=map;host.services.unmap=unmap;
     host.services.protect=protect;host.services.open=open_unused;host.services.close=close_unused;
     assert(h1_installer_init(fd));
+    {
+        struct ciuki_w32_diagnostic a={.kind=1};
+        a.header=HEADER(W32_DIAGNOSTIC,a);
+        memcpy(a.payload,"heap-release",sizeof("heap-release"));
+        call(&a,sizeof(a));
+        int32_t status;
+        a.pid=1;assert(h1_installer_kernel(&a,sizeof(a),&status) && status==-22);a.pid=0;
+        a.payload[0]=1;assert(h1_installer_kernel(&a,sizeof(a),&status) && status==-22);
+        memset(a.payload,'x',sizeof(a.payload));
+        assert(h1_installer_kernel(&a,sizeof(a),&status) && status==-22);
+        a.header.size--;
+        assert(h1_installer_kernel(&a,sizeof(a)-1,&status) && status==-22);
+        puts("PASS H1 current NTDLL diagnostic record and malformed-record rejection");
+    }
     const struct w32_builtin allowed[]={ {.path="/trusted/provider.dll"} };
     h1_installer_providers(allowed,1);
     struct w32_file snapshot;

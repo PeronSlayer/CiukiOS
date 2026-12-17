@@ -1,0 +1,19 @@
+CiukiOS Help: keep the tab identifiers of a help window that is already open.
+LGPL-2.1-or-later. Authored CiukiOS change; no additional upstream code.
+Wine 10.0 CreateHelpViewer gives every tab the invalid identifier -1, also
+when the command reuses an open window whose tabs exist. HH_DISPLAY_SEARCH,
+HH_DISPLAY_INDEX and HH_DISPLAY_TOC then selected tab -1, OnTabChange took it
+for Contents, and a later click on a tab matched no identifier and left the
+navigation pane empty. The defaults now belong to a window not yet created.
+
+--- a/dlls/hhctrl.ocx/help.c
++++ b/dlls/hhctrl.ocx/help.c
+@@ -1835,7 +1835,7 @@
+     /* Set the invalid tab ID (-1) as the default value for all
+      * of the tabs, this matches a failed TCM_INSERTITEM call.
+      */
+-    for (i = 0; i < ARRAY_SIZE(info->tabs); i++)
++    for (i = 0; !info->viewer_initialized && i < ARRAY_SIZE(info->tabs); i++)
+         info->tabs[i].id = -1;
+ 
+     OleInitialize(NULL);

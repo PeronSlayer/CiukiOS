@@ -113,6 +113,32 @@ static void concurrent_allocation(void) {
   assert(!pthread_create(&thread,0,concurrent_work,0));
   assert(!pthread_join(thread,0));
 }
+static DDRESULT no_hal_enum(void *description, void *name, void *caps, void *context) {
+  (void)description;(void)name;(void)caps;
+  (*(unsigned *)context)++;
+  return 1;
+}
+void public_no_hal(void) {
+  void *(*saved)(const char *)=dd_wine_proc;
+  long allocations=test_allocations,bytes=test_bytes;
+  w32_ddraw_set_backend(&backend);dd_wine_proc=bridge_proc;
+  DD *root=0,*d3d=0;
+  OK(DirectDrawCreateEx(0,(void **)&root,&dd_iids[3],0));
+  OK(Q(root,&dd_direct3d_iids[3],&d3d));
+  unsigned enumerated=0;
+  DDRESULT result=M(d3d,3,DDRESULT (*)(DD *,void *,void *))(d3d,no_hal_enum,&enumerated);
+  fprintf(stderr,"TRACE public no HAL: EnumDevices hr=%08x callbacks=%u\n",(unsigned)result,enumerated);
+  OK(result);assert(!enumerated);
+  OK(M(root,20,DDRESULT (*)(DD *,uintptr_t,DWORD))(root,7,DDSCL_NORMAL));
+  DD *target=bridge_surface(root,DDSCAPS_3DDEVICE|DDSCAPS_SYSTEMMEMORY,64,64);
+  static const DDGUID hal={0x84e63de0,0x46aa,0x11cf,{0x81,0x6f,0,0,0xc0,0x20,0x15,0x6e}};
+  void *device=(void *)1;
+  result=M(d3d,4,DDRESULT (*)(DD *,const DDGUID *,DD *,void **))(d3d,&hal,target,&device);
+  assert(result==DDERR_OUTOFMEMORY && !device);
+  R(target);R(d3d);R(root);dd_wine_proc=saved;
+  assert(!dd_private_bytes && test_allocations==allocations && test_bytes==bytes);
+  puts("PASS public no-HAL Wine provider: no enumerated devices, CreateDevice OUTOFMEMORY, clean teardown");
+}
 void public_bridge(void) {
   void *(*saved)(const char *)=dd_wine_proc;
   w32_ddraw_set_backend(&backend); dd_wine_proc=bridge_proc;

@@ -46,6 +46,7 @@ static uint8_t pixels[64 * 64 * 4];
 
 /* ---- kernel32 ---- */
 void API Sleep(DWORD ms) { usleep(ms * 1000u); }
+DWORD API GetLastError(void) { return 0; }
 DWORD API GetTickCount(void) {
   struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
   return (DWORD)(t.tv_sec * 1000u + t.tv_nsec / 1000000u);

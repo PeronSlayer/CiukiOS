@@ -61,6 +61,7 @@ HWND WINAPI GetDlgItem(HWND, int);
 INT_PTR WINAPI DialogBoxIndirectParamA(HANDLE, const void *, HWND, DLGPROC, LPARAM);
 BOOL WINAPI EndDialog(HWND, INT_PTR);
 DWORD WINAPI GetSysColor(int);
+DWORD WINAPI GetLastError(void);
 /* COMCTL32, COMDLG32 */
 void WINAPI InitCommonControls(void);
 BOOL WINAPI GetOpenFileNameA(OPENFILENAMEA *);
@@ -180,6 +181,10 @@ void WINAPI entry(void) {
     item(0x10000u, 204, 146, 50, 14, 2, "Button", "Cancel");
     item(0x3u | 0x10000u, 6, 124, 120, 10, 105, "Button", "Show hidden files");   /* BS_AUTOCHECKBOX */
     INT_PTR controls = DialogBoxIndirectParamA(GetModuleHandleA(0), templ, 0, controls_proc, 0);
+    DWORD dialog_error = GetLastError();
+    if (controls == -1) {
+        put("SCHEMES failure api=DialogBoxIndirectParamA last_error=");put_x(dialog_error);flush();
+    }
     put("SCHEMES open="); put_n(opened); put(" controls="); put_n((int)controls); put(" colours=");
     for (int i = 0; i < 29; i++) { put_x(GetSysColor(i)); put(i < 28 ? "," : ""); }
     flush();

@@ -508,10 +508,29 @@ int h1_installer_kernel(void *r,uint32_t size,int32_t *status){
     case W32_VM_QUERY:expected=sizeof(struct ciuki_w32_query);break;
     case W32_VM_ALLOC:case W32_VM_FREE:case W32_VM_PROTECT:expected=sizeof(struct ciuki_w32_vm);break;
     case W32_COUNTER:expected=sizeof(struct ciuki_w32_counter);break;
+    case W32_DIAGNOSTIC:expected=sizeof(struct ciuki_w32_diagnostic);break;
     default:break;
     }
     if(expected && size!=expected){*status=-22;return 1;}
     switch(h->operation){
+    case W32_DIAGNOSTIC:{
+        /* Current PE NTDLL sends its ordinary loader/heap diagnostics
+         * through the frozen 240-byte record. This local observation has
+         * no RPC pointers or reply payload, and must not become ENOSYS. */
+        const struct ciuki_w32_diagnostic *a=r;
+        if(a->kind<1 || a->kind>3)return 0; /* binary observers stay unsupported */
+        *status=-22;
+        if(a->pid || a->tid)return 1;
+        int terminated=0;
+        for(unsigned i=0;i<sizeof(a->payload);i++){
+            unsigned c=a->payload[i];
+            if(!c)terminated=1;
+            else if(terminated || c<32 || c>126)return 1;
+        }
+        if(!terminated)return 1;
+        if(host.services.diagnostic)
+            host.services.diagnostic(&host,"diagnostic","ntdll.dll",(const char *)a->payload);
+        *status=0;return 1;}
     case W32_OBJECT:{
         struct ciuki_w32_object_args *a=r;
         for(unsigned i=0;i<128;i++)if(sections[i].data && sections[i].handle && sections[i].handle==a->handle){

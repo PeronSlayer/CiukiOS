@@ -27,6 +27,8 @@ Local algorithm changes:
   values before conversion to unsigned. Stop accumulating a polygon after
   allocation failure, so a later cache retry cannot overwrite its mesh.
   Unwind partial sweep structures and mesh on nonlocal allocation failure.
+  Local allocation failures in EndPolygon use the same cleanup label without
+  jumping into the function's own compiler jump buffer (which is unsupported).
 - `sweep.c`: use a correctly typed dictionary comparator adapter; free partial
   sentinel/region allocations; clear completed sweep pointers and provide an
   abort cleanup for the dictionary, regions and priority queue.
@@ -37,9 +39,10 @@ Local algorithm changes:
 Private compatibility headers replace Wine platform headers with the existing
 CiukiOS Win32 and GL APIs. Heap requests larger than 64 MiB fail normally.
 The release build omits upstream internal invariant assertions; host builds
-keep them and use ASan/UBSan. Nonlocal allocation failure uses Clang's private
-five-pointer builtin jump buffer in both host and target builds. It never
-crosses a public ABI. The small target CRT uses scalar x87 trigonometry and
+keep them and use ASan/UBSan with the host CRT's sanitizer-aware jump buffer.
+A separate unsanitized oracle exercises the target's private five-pointer
+compiler jump buffer. Neither buffer crosses a public ABI.
+The small target CRT uses scalar x87 trigonometry and
 square root and byte copy/fill.
 
 `util.c` supplies authored error/version/extension strings. No NURBS stubs,

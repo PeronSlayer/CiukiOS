@@ -119,6 +119,7 @@ IMPORT int API PeekMessageA(struct message *,uintptr_t,DWORD,DWORD,DWORD);
 IMPORT intptr_t API DispatchMessageA(const struct message *);
 IMPORT void API Sleep(DWORD);
 IMPORT DWORD API GetTickCount(void);
+IMPORT DWORD API GetLastError(void);
 IMPORT const char *API GetCommandLineA(void);
 IMPORT void API ExitProcess(DWORD);
 IMPORT void *API CreateThread(void *,DWORD,DWORD (API *)(void *),void *,DWORD,DWORD *);
@@ -189,7 +190,9 @@ static void finish(DWORD code) {
   ExitProcess(code);
 }
 static void fail(const char *stage, HRESULT hr) {
-  begin(); put("RESULT fail stage="); put(stage); put(" hr="); hex((DWORD)hr); end();
+  DWORD error = GetLastError();
+  begin(); put("RESULT fail stage="); put(stage); put(" hr="); hex((DWORD)hr);
+  put(" last_error="); hex(error); end();
   ExitProcess(1);
 }
 #define CHECK(stage, expr) do { STAGE(stage); HRESULT check_hr = (expr); if (check_hr < 0) fail(stage, check_hr); } while (0)

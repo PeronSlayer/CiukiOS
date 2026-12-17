@@ -124,7 +124,11 @@ class CoreTests(unittest.TestCase):
         # RtlComputeCrc32 alone: the unit is a pure function of strings.c.
         crc = OUT / 'crc32-host.c'
         text = (ROOT / 'sdk/win32/ntdll/strings.c').read_text()
-        body = text[text.index('ULONG W32API RtlComputeCrc32'):]
+        start = text.index('ULONG W32API RtlComputeCrc32')
+        # Bound the standalone function; later NTDLL exports need NT types
+        # and services that are intentionally outside this CRC oracle.
+        end = text.index('\n}', start) + len('\n}')
+        body = text[start:end]
         crc.write_text('#include <stdint.h>\ntypedef uint32_t ULONG;\n#define W32API\n' + body)
         objects.append(str(crc))
         program = OUT / 'advapi-msi'

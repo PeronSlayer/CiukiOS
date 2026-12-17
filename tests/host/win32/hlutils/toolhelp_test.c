@@ -55,9 +55,27 @@ static struct w32_services services;
 const struct w32_services *w32_get_services(void) { return &services; }
 _Thread_local struct w32_teb *w32_model_teb;
 NTSTATUS W32API RtlInitializeCriticalSectionAndSpinCount(RTL_CRITICAL_SECTION *c, ULONG s) {
-  memset(c, 0, sizeof(*c)); c->LockCount = -1; c->SpinCount = s; return 0;
+  return RtlInitializeCriticalSectionEx(c, s, 0x10000000u);
 }
-NTSTATUS W32API RtlDeleteCriticalSection(RTL_CRITICAL_SECTION *c) { (void)c; return 0; }
+NTSTATUS W32API RtlInitializeCriticalSectionEx(RTL_CRITICAL_SECTION *c, ULONG s, ULONG flags) {
+  /* The real heap names a forced debug block through Spare[0]. Allocate
+   * it outside the NT heap being enumerated, preserving its busy counts.
+   * This fixture has one executing thread and never contends. */
+  memset(c, 0, sizeof(*c)); c->LockCount = -1; c->SpinCount = s;
+  if (flags & 0x10000000u) {
+    RTL_CRITICAL_SECTION_DEBUG *d = calloc(1, sizeof(*d));
+    if (!d) return STATUS_NO_MEMORY;
+    d->CriticalSection = c;
+    d->ProcessLocksList.Flink = d->ProcessLocksList.Blink = &d->ProcessLocksList;
+    c->DebugInfo = d;
+  } else c->DebugInfo = (void *)(intptr_t)-1;
+  return 0;
+}
+NTSTATUS W32API RtlDeleteCriticalSection(RTL_CRITICAL_SECTION *c) {
+  if (c->DebugInfo != (void *)(intptr_t)-1) free(c->DebugInfo);
+  c->DebugInfo = 0;
+  return 0;
+}
 NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *c) { (void)c; return 0; }
 NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *c) { (void)c; return 0; }
 void W32API RtlRaiseStatus(NTSTATUS s) { printf("FAIL raise %lx\n", (unsigned long)s); exit(1); }

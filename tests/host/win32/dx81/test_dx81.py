@@ -51,7 +51,10 @@ class RecordTests(unittest.TestCase):
         self.assertEqual((data['wine_commit'], data['archive_sha256']), (pin['commit'], pin['archive_sha256']))
         self.assertEqual(data['recipe_sha256'], wd.recipe_key())
         self.assertEqual(data['patches'], {n: wu.sha(ROOT / 'third_party/wine/patches' / n) for n in wd.PATCHES})
-        self.assertEqual(list(data['patches'])[-2:], ['0055-directx81-msvcrt.patch', '0056-directx81-win98-kernel32.patch'])
+        patches = list(wd.PATCHES)  # application order, not sorted JSON object keys
+        required = ['0055-directx81-msvcrt.patch', '0056-directx81-win98-kernel32.patch']
+        self.assertTrue(all(name in patches for name in required))
+        self.assertLess(patches.index(required[0]), patches.index(required[1]))
         self.assertEqual(sorted(data['dlls']), sorted(NAMES))
         self.assertGreaterEqual(data['identical_runs'], 2)
         self.assertFalse(data['runtime_qualified'])
@@ -155,14 +158,29 @@ def providers_present():
 
 def staged_copy(directory):
     """The staged store of the image's earlier stages, as a private folder:
-    manifests copied, PEs linked (the stage writes only its own files)."""
+    PEs linked (the stage writes only its own files). A completed image's
+    store also contains this lane; reconstruct its input by excluding only
+    explicitly DX81-owned entries, never a genuine same-named builtin."""
     directory = Path(directory)
+    store = json.loads((STAGED / 'builtin-store.json').read_text())
+    deployed = {d['path'] for d in store['dlls'] if d.get('wine_dx81')}
+    deployed |= {Path(name).stem + '.map' for name in deployed}
+    store = {k: v for k, v in store.items() if k != 'wine_dx81'}
+    store['dlls'] = [d for d in store['dlls'] if not d.get('wine_dx81')]
     for path in STAGED.iterdir():
+        if path.name in deployed or path.name in ('builtin-store.json', 'BUILTIN.BIN'):
+            continue
         if path.suffix.lower() in ('.json', '.bin'):
             shutil.copyfile(path, directory / path.name)
         elif path.is_file():
             (directory / path.name).symlink_to(path)
-    return json.loads((directory / 'builtin-store.json').read_text())
+    wu.dump(directory / 'builtin-store.json', store)
+    raw = struct.pack('<II', 1, len(store['dlls']))
+    for d in store['dlls']:
+        raw += struct.pack('<64s65s3xII4H', d['name'].encode(), d['sha256'].encode(),
+                           d['base'], d['size'], *d['version'])
+    (directory / 'BUILTIN.BIN').write_bytes(raw)
+    return store
 
 
 def store_rows(directory, store, ntdll=None):

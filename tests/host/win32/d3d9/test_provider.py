@@ -9,6 +9,10 @@ from tests.host.win32.d3d9 import build
 
 
 class ProviderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build.ensure_source()
+
     def test_authored_and_wine_use_the_identical_private_protocol(self):
         root = Path(__file__).resolve().parents[4]
         expected = (root / 'sdk/win32/ddraw/provider.h').read_text().replace(
@@ -45,6 +49,15 @@ class ProviderTests(unittest.TestCase):
 
     def test_actual_wine_public_identities_and_stateblocks(self):
         self.run_public('undefined')
+
+    def test_public_no_hal_provider_falls_back_without_enumerating_devices(self):
+        for sanitizer in ('undefined', True):
+            with self.subTest(sanitizer=sanitizer):
+                binary = build.build_runner(sanitize=sanitizer, driver='savage')
+                run = subprocess.run([str(binary), '7', '--public-no-hal'], env=dict(os.environ),
+                                     text=True, capture_output=True, timeout=120)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn('PASS public no-HAL Wine provider:', run.stdout)
 
     def test_actual_wine_public_bridge_under_address_sanitizer(self):
         self.run_public(True)

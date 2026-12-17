@@ -24,6 +24,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
 static void *query_pointer;
@@ -56,6 +57,11 @@ DWORD u32_tid(void) { return thread_id; }
 /* No queued diagnostics, native paint buffers or page accounting in this
  * lease-only fixture. A buffer handoff would violate that setup. */
 BOOL u32_defer_line(const char *line) { (void)line; return 0; }
+void *u32_alloc(DWORD bytes) { return calloc(1, bytes); }
+BOOL W32API InvalidateRect(HWND h, const RECT *rect, BOOL erase) {
+    (void)h; (void)rect; (void)erase;
+    assert(!"lease-only fixture must not request GDI repaint"); return 0;
+}
 void u32_paint_page_begin(struct u32_window *w) { assert(w); }
 BOOL u32_paint_tree_ready(struct u32_window *w, DWORD now) {
     (void)w; (void)now; assert(!"no paint buffer here"); return 0;
