@@ -37,8 +37,8 @@ enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_REGISTERED=6290 };   /* fx-bc-ux1: three labels */
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
-static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers", "performance", "default-programs", "accwiz", "pccard"};
-static const char *const page_labels[CP_PAGES] = {N_("Display"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("Device Manager"), N_("Drivers"), N_("Network"), N_("Power Management"), N_("Display"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("Passwords") /* fx-areafix-life2: Control Panel > Passwords */, N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers"), N_("Performance"), N_("Default Programs"), N_("Accessibility Wizard"), N_("PC Card (PCMCIA)")};
+static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers", "performance", "default-programs", "accwiz", "pccard", "update"};
+static const char *const page_labels[CP_PAGES] = {N_("Display"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("Device Manager"), N_("Drivers"), N_("Network"), N_("Power Management"), N_("Display"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("Passwords") /* fx-areafix-life2: Control Panel > Passwords */, N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers"), N_("Performance"), N_("Default Programs"), N_("Accessibility Wizard"), N_("PC Card (PCMCIA)"), N_("CiukiOS Update")};
 static int wallpaper_path(const char *path)
 {
     if (!path || path[0]!='/' || strstr(path,"/../") || strstr(path,"/./")) return 0;
@@ -1914,6 +1914,10 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         if(e->type==DU_EV_ACTIVATE && a->host.open_applet && a->host.open_applet(a->host.ctx,CP_PRINTERS_PAGE))
             text(a,C_STATUS,_("Printers could not be opened."));
         break;
+    case CP_UPDATE_OPEN:   /* fx-updatedist */
+        if(e->type==DU_EV_ACTIVATE && a->host.open_applet && a->host.open_applet(a->host.ctx,CP_UPDATE))
+            text(a,C_STATUS,_("CiukiOS Update could not be opened."));
+        break;
     case CP_INTERNET_PARENT:
         if(e->type==DU_EV_ACTIVATE) cp_open(a,CP_INTERNET);
         break;
@@ -1946,6 +1950,9 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
             int page=a->applet_pages[e->index];
             if (page==CP_DISPLAY && a->host.open_applet) {
                 if (a->host.open_applet(a->host.ctx,page)) text(a,C_STATUS,_("Display Properties could not be opened."));
+            } else if (page==CP_UPDATE && a->host.open_applet) {
+                /* fx-updatedist: the applet is the CiukiOS Update window, as Windows Me's Automatic Updates applet is its own dialog */
+                if (a->host.open_applet(a->host.ctx,page)) text(a,C_STATUS,_("CiukiOS Update could not be opened."));
             } else if ((page==CP_MODEMS || page==CP_TELEPHONY) && a->host.open_telephony) {
                 /* fx-tapi: as in Windows 98 the applet is its own property sheet */
                 text(a,C_STATUS,a->host.open_telephony(a->host.ctx,page==CP_MODEMS) ? (page==CP_MODEMS ? _("Modems Properties could not be opened.") : _("Dialing Properties could not be opened.")) :
@@ -3233,6 +3240,9 @@ static void build(struct cp_app *a)
     } else if (a->page == CP_PRINTERS_PAGE) {
         add(a,DU_LABEL,CP_HOME_DESCRIPTION,24,64,508,36,_("Manage printers, print jobs and the default printer."));
         add(a,DU_BUTTON,CP_PRINTERS_OPEN,24,116,240,24,_("Open Printers"))->disabled=!a->host.open_applet;
+    } else if (a->page == CP_UPDATE) {   /* fx-updatedist: Control Panel > CiukiOS Update (--panel=update, a search result) */
+        add(a,DU_LABEL,CP_HOME_DESCRIPTION,24,64,508,36,_("Look for CiukiOS updates on ciukios.com, install update packages and choose how Automatic Updates works."));
+        add(a,DU_BUTTON,CP_UPDATE_OPEN,24,116,240,24,_("Open CiukiOS Update"))->disabled=!a->host.open_applet;
     } else if (a->page == CP_DEFAULT_PROGRAMS) {
         dp_build(a);
     } else if (a->page == CP_INTERNET) {

@@ -1552,11 +1552,23 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["2e18c8bdbe38f137c043adde3ce596548a8024017797d80f0732a733acd5ee80", [97]],
-         ["641c5fc4203d49f9c7f2bd8769f9117d6da7165e98fd32b9a9c4b751bb41ab6e", [66]]
+         ["641c5fc4203d49f9c7f2bd8769f9117d6da7165e98fd32b9a9c4b751bb41ab6e", [66]],
+         ["424d6aa2fad6b385815d3d8471d2b7cdc6371eade1a3706930c429f26dd1fa4c", [113]],
+         ["83af789e67fa53ba0780427f10f5f92a5de05c418296076e5240b14baf3a0c72", [181]]
        ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["41349822c8098095b2d9fa129a99e715dd0131deeca9a716e0c1f4049a10c3ee", [26]]
+       ]},
+      {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
+       "reason": "fx-updatedist: comments naming the /Programs/update command lines (--page=install, a .cup path); Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["c71641c89b4215fb979fb39e182a96947cc3b2e8f4205b7174c9d62bfd36c8d0", [177]],
+         ["f877e183c48fa0725257ef47171f4e043f1a1b893e1397d7c7cb8548ecb90530", [179]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM", "UPDATE"],
+       "reason": "fx-updatedist: Update history reads the applied-update record (ciuki/update.h UPDATE_APPLIED); Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["1a25aa862c9e65d58cb6c57f86be983e958fa830615e2e6f54c8be34a0218f6f", [72]],
+         ["dc60cea81d9269c79c0609511c26e59aeebfb936a1c4af489fa458ec72fd3fc6", [83]]
        ]}
     ],
     "apps/accessories/update_gui.c": [
@@ -1571,7 +1583,9 @@
          ["6bf30d77b5428abe374a5ccfa0830e3f18cbfa819a9dd0dabf57a13e991c0646", [39]],
          ["936569384c93fba80ddca45bde50b821f518f11e6d07201705b9f05bfc2a68aa", [24]],
          ["b1094b9c825df1a9d7696fcc1672fdd2492266aac7b8a42a1295c2d8456bb308", [82]],
-         ["f76413cfc0e44232fa35f0b2a55328ce2da70a215d9cc236d02d5280e9ba4928", [8]]
+         ["f76413cfc0e44232fa35f0b2a55328ce2da70a215d9cc236d02d5280e9ba4928", [8]],
+         ["839b30bbe360382f8c1a3dd98bdcfae80395c0c5340833b54ef16ffa81c093f0", [95]],
+         ["598df255179976ad902bf5651f24f0682527fd47dbb3d893328150ec0a60e7de", [155]]
        ]},
       {"action": "view", "folders": ["COMMANDS", "COMPAT_COMMAND"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -1586,7 +1600,13 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["85c23f042f7485798054164f85f68fce179806a0e33a002cf771a6365415117a", [332]],
-         ["a9f8eec5e62fc0fdd246d85600d847f725aa34f76475d3c0743cc00b93790ab1", [288]]
+         ["a9f8eec5e62fc0fdd246d85600d847f725aa34f76475d3c0743cc00b93790ab1", [288]],
+         ["049569907d3c1cab2e6b2c0d94dd42cad99caf4428898e9160b5c82688034b38", [462]]
+       ]},
+      {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
+       "reason": "fx-updatedist: comments naming the /Programs/update command lines (--page=install, a .cup path); Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["b6ced97ecca9f19bff0697f11533742ef265060e01b9d578d89a3fa5ad594fed", [661]],
+         ["e25b3dde96f858bedaa9b192750fc91869adc02c86c0a742dceca93ccc3e4f4f", [668]]
        ]}
     ],
     "apps/accessories/viewer.h": [
@@ -2766,8 +2786,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-upd13d Round 3: reviewed exact line; desktop/PCI command/startup API, UI copy, diagnostic text or explanatory settings comment; no installed-path operation.", "hits": [
-         ["1d4af296e80bdc367e0f0546b7e175f310a391f5a2158e203891b291089422fc", [40]],
-         ["9bfeb96f3e0a437edc3579e77ca1a37f69c7b9fe5a7dbb9e01209e76f7d1269c", [41]]
+         ["cb6d53f294a4dea43fc5f94e8783a6a915660e5cfa031ed8693facfe6b104703", [40]],
+         ["27197fd2b16a1ce6d36fd259d6dde061ab3bf13c91aa979ac60240f28e076784", [41]]
        ]}
     ],
     "apps/control/certificates.inc": [
@@ -6366,7 +6386,8 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["1f0a8cb2ec4e8973b6c6395841b9d7abe509f308e8afa05043354ba43aecdc41", [5992]],
          ["42d94116a5f227b5baba6672c1829634dc495bf1e4e3688be57469a66c371ad7", [902]],
-         ["65b7dffe362e359b1fb309811acf97a42bbd95359c5a95252222a69a5c12f2e0", [1404]]
+         ["65b7dffe362e359b1fb309811acf97a42bbd95359c5a95252222a69a5c12f2e0", [1404]],
+         ["97bcb1e67247313c8e2887533674f199db7153a41520056f020814b1f6acce8f", [6449]]
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -6377,7 +6398,8 @@
          ["c2a2b97b3e5ff84c2ab40d513ca489d0365b22af68e550857c48ca693de55f09", [582]],
          ["c7eebc6f908b94c8aaaadbc33a0c5423d91dfe1e18f9060d82ead779651c76fd", [6009]],
          ["cdadee9bd33044b8db0525de63b5597d59ec2a761c69a064c5aebeb928846394", [4835]],
-         ["dc18d65244cc88f2b5256625f2cb0b559475c0d19d9e93797ce95fafc0c915d4", [4445]]
+         ["dc18d65244cc88f2b5256625f2cb0b559475c0d19d9e93797ce95fafc0c915d4", [4445]],
+         ["cff6c6bf74a0fb48c67a0a1ac44ced150682ac8834f48d7fbad733d8bf61e01c", [6448]]
        ]},
       {"action": "move", "folders": ["COMMON_DESKTOP", "COMMON_DOCUMENTS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -7021,7 +7043,10 @@
        "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
          ["0cad85972e4d1399b322a4988e96b0e4c24a515d01039d921c23eec634ea15e6", [3570]],
          ["83a9c5ade975a53de316d16f250925e2db068df210c62247cca2bcc8df6ed427", [3571]],
-         ["b9902e3ffce0edceb3f0b4d62e6e5f532797f0f2841042dab1d3a78ed1a6b100", [3572]]
+         ["b9902e3ffce0edceb3f0b4d62e6e5f532797f0f2841042dab1d3a78ed1a6b100", [3572]],
+         ["7e83cf4d6c29ae8edfa31626e4e6fe29bbf41f7b2b01156ef071b670c03dd91c", [5658]],
+         ["896ef45b71303f9fbaf77c798035c7809fd717c9b96c98aed65ba48fb7b10061", [5660]],
+         ["e4d54725d309208d5e72be4172368291565b2fcf04a02c4b66426ab58a17ac01", [6455]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-upd13d Round 3: reviewed exact line; desktop/PCI command/startup API, UI copy, diagnostic text or explanatory settings comment; no installed-path operation.", "hits": [
@@ -7070,7 +7095,8 @@
          ["7683a94ac390f1f624ec30ae9cb62853cdacb5ac176f485fe69c2f5080d69d36", [1926]],
          ["833dd665e4232efce41ef60b577db5e14ba6bfa0f9a6050603b063e2e44286c9", [1843]],
          ["cbcbc9b604d9f40c68ca09ae10d3d9ac5a5f81b37a8401a08f2fb9e8a576592f", [355]],
-         ["e7e7ea21f395c50b1ec83c0e669243d7f8e9999bc50c1c296cf828651c7cd019", [353]]
+         ["e7e7ea21f395c50b1ec83c0e669243d7f8e9999bc50c1c296cf828651c7cd019", [353]],
+         ["880dc1fc31441ea5c50db794ab47da51859f6ce7b09f1878f0d4293751f7c101", [905]]
        ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -8996,7 +9022,7 @@
          ["e556011e79c927c41bd4be6b73b6c4f4d9d61eb636d0f18e57640466494e647e", [846]],
          ["e809df30b76e2f1584d9f3cddc6417d3cd53a3d0c0c3cb3e0a262276b21fabc0", [991]],
          ["e8d04a5cf70d4fbc164a3c2b9e78de7ecdb937992df94d11a600dc632cab5bba", [836]],
-         ["e956a3ea67b3d2beae4bbdcaba50fa9449d5067f07ed6d1fd4c0391aea59f71c", [2652, 2656, 2660, 2664, 2668, 2672, 2676, 2680, 2684, 2688, 2692, 2696, 2700, 2704, 2708, 2712, 2720, 2724, 2729, 2734, 2739, 2744, 2749, 2754, 2759, 2764, 2769, 2774, 2779, 2785, 2790, 2795, 2800, 2805, 2810, 2815, 2820, 2824, 2828, 2832, 2836, 2840, 2844, 2848, 2853, 2858, 2863, 2868, 2873, 2878, 2883, 2888, 2893, 2898, 2903, 2908, 2913, 2918, 2922, 2927, 2932, 2937, 2942, 2946, 2950, 2954, 2959, 2964, 2969, 2974, 2979, 2984, 2989, 2994, 2999, 3004, 3009, 3014, 3019, 3023, 3027, 3031, 3035, 3039, 3043, 3048, 3053, 3058, 3062, 3066, 3074, 3079, 3084, 3088, 3093, 3098, 3103, 3108, 3113, 3118, 3123, 3128, 3137, 3141, 3145, 3150, 3155, 3160, 3165, 3170, 3175, 3180, 3185, 3190, 3195, 3200, 3205, 3210, 3214, 3218, 3222, 3226, 3230, 3234, 3238, 3242, 3246, 3250, 3254, 3258, 3263, 3267, 3272, 3276, 3280, 3285, 3290, 3295, 3300, 3305, 3309, 3313, 3317, 3321, 3325, 3330, 3334, 3338, 3342, 3347, 3351, 3355, 3359, 3363, 3367, 3374, 3378, 3382, 3386, 3390, 3394, 3398, 3402, 3406, 3410, 3414, 3418, 3423, 3428, 3432, 3436, 3440, 3444, 3448, 3452, 3456, 3460, 3464, 3468, 3472, 3476, 3483, 3488, 3492, 3496, 3500, 3505, 3510, 3514, 3518, 3526, 3534, 3538, 3543, 3548, 3552, 3556, 3560, 3572, 3577, 3593, 3597, 3601, 3605, 3609, 3613, 3618, 3622, 3626, 3630, 3634, 3638, 3642, 3647, 3651, 3655, 3659, 3663, 3667, 3671, 3675, 3679, 3683, 3687, 3691, 3695, 3699, 3703, 3707, 3711, 3715, 3719, 3723, 3728, 3733, 3738, 3743, 3748, 3753, 3758, 3762, 3766, 3770, 3774, 3778, 3782, 3787, 3791, 3795, 3800, 3805, 3809, 3814, 3819, 3823, 3827, 3831, 3835, 3839, 3843, 3847, 3851, 3855, 3859, 3863, 3867, 3871, 3876, 3880, 3885, 3893, 3897, 3901, 3905, 3909, 3913, 3917]],
+         ["e956a3ea67b3d2beae4bbdcaba50fa9449d5067f07ed6d1fd4c0391aea59f71c", [2652, 2656, 2660, 2664, 2668, 2672, 2676, 2680, 2684, 2688, 2692, 2696, 2700, 2704, 2708, 2712, 2720, 2724, 2729, 2734, 2739, 2744, 2749, 2754, 2759, 2764, 2769, 2774, 2779, 2785, 2790, 2795, 2800, 2805, 2810, 2815, 2820, 2824, 2828, 2832, 2836, 2840, 2844, 2848, 2853, 2858, 2863, 2868, 2873, 2878, 2883, 2888, 2893, 2898, 2903, 2908, 2913, 2918, 2922, 2927, 2932, 2937, 2942, 2946, 2950, 2954, 2959, 2964, 2969, 2974, 2979, 2984, 2989, 2994, 2999, 3004, 3009, 3014, 3019, 3023, 3027, 3031, 3035, 3039, 3043, 3048, 3053, 3058, 3062, 3066, 3074, 3079, 3084, 3088, 3093, 3098, 3103, 3108, 3113, 3118, 3123, 3128, 3137, 3141, 3145, 3150, 3155, 3160, 3165, 3170, 3175, 3180, 3185, 3190, 3195, 3200, 3205, 3210, 3214, 3218, 3222, 3226, 3230, 3234, 3238, 3242, 3246, 3250, 3254, 3258, 3263, 3267, 3272, 3276, 3280, 3285, 3290, 3295, 3300, 3305, 3309, 3313, 3317, 3321, 3325, 3330, 3334, 3338, 3342, 3347, 3351, 3355, 3359, 3363, 3367, 3374, 3378, 3382, 3386, 3390, 3394, 3398, 3402, 3406, 3410, 3414, 3418, 3423, 3428, 3432, 3436, 3440, 3444, 3448, 3452, 3456, 3460, 3464, 3468, 3472, 3476, 3483, 3488, 3492, 3496, 3500, 3505, 3510, 3514, 3518, 3526, 3534, 3538, 3543, 3548, 3552, 3556, 3560, 3572, 3577, 3593, 3597, 3601, 3605, 3609, 3613, 3618, 3622, 3626, 3630, 3634, 3638, 3642, 3647, 3651, 3655, 3659, 3663, 3667, 3671, 3675, 3679, 3683, 3687, 3691, 3695, 3699, 3703, 3707, 3711, 3715, 3719, 3723, 3728, 3733, 3738, 3743, 3748, 3753, 3758, 3762, 3766, 3770, 3774, 3778, 3782, 3787, 3791, 3795, 3800, 3805, 3809, 3814, 3819, 3823, 3827, 3831, 3835, 3839, 3843, 3847, 3851, 3855, 3859, 3863, 3867, 3871, 3876, 3880, 3885, 3893, 3897, 3901, 3905, 3909, 3913, 3917, 3961, 3965]],
          ["eeb669aeb5cc73b6d0dd5560e2b795a1e838ea05c81666f29dc791a0375592a7", [1079, 1083, 1087, 1091, 1095, 1100, 1104, 1108, 1112, 1117, 1121, 1125, 1129, 1137, 4534, 4538, 4542, 4546, 4550, 4554, 4558, 4562, 4566, 4570, 4574, 4578, 4582, 4586, 4590, 4594, 4598, 4602, 4606]],
          ["efd7591571590eb8ac7f95906cd3e1ce3c4f047152eeeed7a8e90d1631edd916", [343]],
          ["f0782a1ae88fce9ccda6b1b61fb776f8617a5b8e3c0b7f1566a954636ac54e58", [878]],
@@ -10715,7 +10741,8 @@
          ["cde5a2a0d9a36b730b0d54d8c3a7d0b8fedb4322396f430f2126ac976608a91b", [5124]],
          ["f978f60bfa7a20c4c8ed4ce666324d20feb238a5ac920cbd1866bc4eacb9e32c", [5377]],
          ["fd099a15894cad9196c15ad104fbf507fe6d0b449bf478ec6916f7d27cb51129", [5219]],
-         ["c1bd8c33193653b2912f34c501bb15c698cd54670b2f883e7c8dc83dce1efed7", [818]]
+         ["c1bd8c33193653b2912f34c501bb15c698cd54670b2f883e7c8dc83dce1efed7", [818]],
+         ["883b9e2e8e99d700ee67185bb8914e8d87f759200c6d10039863adba1e8219ed", [489]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -10862,7 +10889,7 @@
          ["51e873930c24d1613c00c375f8cfc8c5c51b346cb8c61132ca28bc82cda223c7", [517]],
          ["55343e0b5952fa0b3bd2fa1a127b5279bf465c70b59515fd5a5b84cb6af4c355", [529]],
          ["565289a8bf2fe4d1c878d4e90aefa05c52f14ffdcbd4a0d3fe959d978f2151bd", [675]],
-         ["587906030585f365c22989a2d59a02d53ec78f84a877682ac6c7429b24bdb4a2", [680]],
+         ["966925bce6728b635c64536f9fc2a83a9ac1cafdcce79651f5b64923bbde4cfc", [691]],
          ["594e8745a37e7bcb82f582a68753332258592e723d5bdb95970bff582d2d36fa", [593]],
          ["59f61e19903d49686737738f6ccf767011f55aceedbb0294ed00ac57614c1d61", [410]],
          ["5a088451bb094756b7b552c323cc8b2b49c12f2c45907a6d694d9635135db151", [513]],
@@ -11090,7 +11117,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["02a144478bae81bcc256e8ad79ef729bc92278f97f6c5212ca301c10a1493602", [1221]],
+         ["e575372426bfd3ebb272c085f530a559a12e8fdfbb5ec5a8ef3db1ac6ce85298", [1244]],
          ["0350c347e0b88e3b651ace20339138c612de1b04895ebbb2a0d45d4a5d599390", [265]],
          ["072f7255a2ceb926bcff9e00b6fee7fd8de1e90a25236455a0f11da1f1b4099c", [1059]],
          ["09fe56068b0d9ac4589d49eca84b9aa48339507c5bc7d2ca7cc13ec99a7413d9", [266]],
@@ -11120,7 +11147,7 @@
          ["54940ee371bf6b6370b3ad9bb970aa85f01406c7c269d02620ccf92924758dfb", [562]],
          ["5cc0a9d20d651883d376df982e1a2f04e7f1e60bc09adb4755c0d901c62947ab", [831]],
          ["620053a783f9989f5370627185201033db7dced4a95e84ad41c2216ce1318f0c", [672]],
-         ["6570b9319a72399dc4960742a4758b6e17297c2c17959efbfdc6066867511834", [1218]],
+         ["ac2f314aff24f2d9ec65099f50888a2643a1793196b4d1e78a00365afbb9461c", [1252]],
          ["671195f1e56dfc9e77f648d4b9404c3f57f5991226fde502da6032bb3457a5ec", [565]],
          ["68d95aee87fd7c2eaacd9f60ea9784be5aab14410cee55e4ed9db18fdd65ab20", [818]],
          ["6a6e260a892accb20971ac747f2d312aef426b2d25ac4e59d4f30728cfe15a09", [9]],
@@ -11157,7 +11184,9 @@
          ["e745b9af7e1cd0e9a64bb5434a9c9be09c513b6e030e22100d1986228f6d34ab", [152]],
          ["ea9ec14989f0e63085ab7ba27ff3d57646d93a5d8adc9de233c2d5b046c58092", [1092]],
          ["efef6b61dfec6b5c8128669c666c440addb5125bf27302d5732d9f34b7718a7c", [982]],
-         ["f874d702490225ecbbbd0c298170661c17fa67704236395dda7b2043e55be89f", [151]]
+         ["f874d702490225ecbbbd0c298170661c17fa67704236395dda7b2043e55be89f", [151]],
+         ["cd07a06e100827566e1afcdfc911ba3d4d945447ae55d9899a8e7fccb9e023d2", [618]],
+         ["3b8d49338b0c138c1a0d84de680fa482cd5451817f95e69c126edebfa8f9111e", [628]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
@@ -18150,6 +18179,10 @@
        ]}
     ],
     "apps/update/update_main.c": [
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["5101ff60549320480b80201ae631aeb02f3de0313713874b6cae0c3dfe2c1eee", [17]]
+       ]},
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["3268cc72c3e598a5fb4bb91637a8270e268a899afd638ef734f9192a8fce4abc", [129]]
@@ -18176,6 +18209,10 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["1f9cd60abb735f5289a71edaea206e2627662f3862699008ed31fe3963ff6992", [25]],
          ["333ab4153e3b797ecc82e64bac441816e931dece80bdb665bf90db43fbf9d9e5", [26]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
+         ["ab46bbde62e2bcf5f9f89e6275c279e7d2efb56db964539e8d6411f2ac72d8fa", [250]]
        ]}
     ],
     "apps/w32srv/build_w32srv.py": [
@@ -18258,7 +18295,8 @@
          ["af49a56091b6b76ca5d3914ee25d3ad0db174067b38feca188cf3bea5c271749", [331]],
          ["d892b98d9f6797913374cb6cb5949ca5bd48c4b78a4ebabe27c042b51823a0e8", [325]],
          ["cc0d0aadaca6923c01554fc194b4688b24db76740383c0dae60fecd5335c0b96", [168]],
-         ["d77f5ff91028d97201b35be13f63822a99d6546f2935901035e97e6c67c90908", [169]]
+         ["d77f5ff91028d97201b35be13f63822a99d6546f2935901035e97e6c67c90908", [169]],
+         ["876aeea848ca4b2f941971a5046fa79ec6a4e6ce56f1fdb4b2c0bfc9b46c815d", [181]]
        ]},
       {"action": "move", "folders": ["COMMON_START_MENU", "COMPAT_WINDOWS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -18294,7 +18332,8 @@
          ["633f0608070ad7f43f10320370d71aeb58630e3f4c41a2898825601d7f73921e", [170]],
          ["62b14eee2846c3f5268fe9ec39e4db6ec7d9e3a197f907b1402025281be6afc9", [188]],
          ["71a66224ed5ee42b8c24500c5631e24201e0cd11f3fa0fe80aa013c37391cb73", [309]],
-         ["dffc0bd8663e1231f5f30628fbc2c520e48fa2c348362005a9834f3e5ef8c9ff", [196]]
+         ["dffc0bd8663e1231f5f30628fbc2c520e48fa2c348362005a9834f3e5ef8c9ff", [196]],
+         ["e0f1594bc30a7f538ea1f721b68f68702eba0b9f1536e638698fed41e8a65ba0", [182]]
        ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS", "COMMON_START_MENU", "PROFILE"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -19577,7 +19616,7 @@
          ["5eb327c4f69327b3508f3a4a45b2aa1be1c0a1a9f24139b5314d6ace52036c3f", [1423]],
          ["5f64cef39263c93e4fa36a97fdc94b621f1cccd4c46eff60145b820df5e46c3b", [1040]],
          ["6084b0003aae4325dd8501b17c96ea0f746978177978b21063a8f343ef9e5500", [2490]],
-         ["60b2fbccc26a561b29fd052cd90078971b122910ffff0b3da81f059861dd4607", [713, 725, 737, 749, 761, 773, 785, 797, 809, 821, 833, 845, 857, 869, 881, 893, 905, 917, 929, 941, 953, 965, 977, 989, 1001, 1013, 1025, 1035, 1047, 1059, 1071, 1083, 1687, 1698, 1709, 1718, 1729, 1740, 1751, 1762, 1773, 1784, 1795, 1806, 1817, 1828, 1839, 1850, 1861, 1872, 1883, 1894, 1905, 1916, 1927, 1938, 1949, 1958, 1967, 1976, 1985, 1996, 2007, 2018]],
+         ["60b2fbccc26a561b29fd052cd90078971b122910ffff0b3da81f059861dd4607", [713, 725, 737, 749, 761, 773, 785, 797, 809, 821, 833, 845, 857, 869, 881, 893, 905, 917, 929, 941, 953, 965, 977, 989, 1001, 1013, 1025, 1035, 1047, 1059, 1071, 1083, 1687, 1698, 1709, 1718, 1729, 1740, 1751, 1762, 1773, 1784, 1795, 1806, 1817, 1828, 1839, 1850, 1861, 1872, 1883, 1894, 1905, 1916, 1927, 1938, 1949, 1958, 1967, 1976, 1985, 1996, 2007, 2018, 2030, 2041]],
          ["6134385d54b5d3cc3326ffcf2b4c0725f886e1b0527b515bf765cc15c0769926", [2272]],
          ["61f8176b46be137edbce604726e5e18b2829124b85db58f5f262e50522355207", [708, 1823, 5497]],
          ["62733f25befe9378172d849791c0f13db995bbe76c2b93608c5f74f835ca7c73", [2393]],
@@ -19588,7 +19627,7 @@
          ["654d15e86f8544b327f4b15615ffa56023b911912625d1841e7bd5dd76ff5ae2", [1328]],
          ["69d3396f294ba01b6a8283dbf3195af684c5683ba110f68432310a83c41b597f", [3265]],
          ["6b3c44166ef17588b810ac5380c2204f2ee769b6167f11400291f8083e142f72", [5640]],
-         ["6c8aff950ede676dd95cb0f5c5e67973ceab8261f93f3c5f139f80f1a99ff7cf", [2029, 2040, 2051, 2062, 2073, 2084, 2095, 2106, 2117, 2128, 2139, 2150, 2161, 2172, 2183, 2194, 2205, 2214, 2223, 2234, 2245, 2256, 2267, 2278, 2289, 2300, 2311, 2322, 2333, 2344, 2355, 2366, 2377, 2388, 2399, 2410, 2421, 2432, 2443, 2454, 2465, 2476, 2485, 2494, 2505, 2516, 2527, 2538, 2549, 2560, 2571, 2582, 2593, 2604, 2615, 2626, 2637, 2648, 2659, 2670, 2681, 2692, 2703, 2714, 2725, 2736, 2747, 2758, 2769, 2780, 2791, 2802, 2813, 2824, 2835, 2844, 2853, 2862, 2871, 2880, 2889, 2898, 2907, 2916, 2925, 2934, 2943, 2952, 2961, 2970, 2979, 2988, 2997, 3006, 3015, 3024, 3033, 3042, 3051, 3060, 3069, 3078, 3087, 3096, 3105, 3114, 3123, 3132, 3141, 3150, 3161, 3172, 3183, 3194, 3205, 3216, 3227, 3238, 3249, 3260, 3271, 3282]],
+         ["6c8aff950ede676dd95cb0f5c5e67973ceab8261f93f3c5f139f80f1a99ff7cf", [2029, 2040, 2051, 2062, 2073, 2084, 2095, 2106, 2117, 2128, 2139, 2150, 2161, 2172, 2183, 2194, 2205, 2214, 2223, 2234, 2245, 2256, 2267, 2278, 2289, 2300, 2311, 2322, 2333, 2344, 2355, 2366, 2377, 2388, 2399, 2410, 2421, 2432, 2443, 2454, 2465, 2476, 2485, 2494, 2505, 2516, 2527, 2538, 2549, 2560, 2571, 2582, 2593, 2604, 2615, 2626, 2637, 2648, 2659, 2670, 2681, 2692, 2703, 2714, 2725, 2736, 2747, 2758, 2769, 2780, 2791, 2802, 2813, 2824, 2835, 2844, 2853, 2862, 2871, 2880, 2889, 2898, 2907, 2916, 2925, 2934, 2943, 2952, 2961, 2970, 2979, 2988, 2997, 3006, 3015, 3024, 3033, 3042, 3051, 3060, 3069, 3078, 3087, 3096, 3105, 3114, 3123, 3132, 3141, 3150, 3161, 3172, 3183, 3194, 3205, 3216, 3227, 3238, 3249, 3260, 3271, 3282, 3316]],
          ["6cc79283d0b94f2404015ef2eeaa7b7355e30f6bbac9760aab20557ad0740c84", [2448]],
          ["6d56dffed0f35c9d2cf8e5418745219d04eb166cb9e4bd09a6d4bf3640c8c085", [3074]],
          ["6e0d4e9f6c80809f0b14f61dd051c7c1c595ed8076615cbd4c2a85397b5edba1", [3029]],
@@ -19731,7 +19770,9 @@
          ["beddb712f56eb0015ad124542882f7ce09e3950624686f263a0066450b790f89", [2177]],
          ["0194361d34a87802f9105827b65f7b005089f9c17f772971f3b1865ce7933dd0", [3243]],
          ["c5a7d3fc2dfbc75e1cbe0da657c0487dbd3afd917bbdc37a2982767933d8e2f5", [3287]],
-         ["ebc04e298fc8eced676490643a934d9160f598db3db8ae87ce044e32951192dd", [2653]]
+         ["ebc04e298fc8eced676490643a934d9160f598db3db8ae87ce044e32951192dd", [2653]],
+         ["658506d0982fa971595dc72ef433ea24597d1c0b01110cedca24c4bb7ff7febd", [1955]],
+         ["89107051929b3f3d7d459b4d876ffa8d0119748b8ad8a3e01e7aac1c3848a296", [2764]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
@@ -21961,6 +22002,9 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["810a4ef1d790fb50777f17936c1c5d23ec37cdb8acf2507859d757610bd09544", [1892]],
+         ["1f6a50353f9c873f47b9e73b2d9597d162808969cc17f6bd6cf7ec53d28f5099", [1869]],
+         ["26460daca645725f23f9933e50a25cf7bebfcba50b101cd44701551a73fe30df", [56]],
          ["9a70d721c3ee7ae365a830bc063300b8562f94e39e83bcbceed66e9c89b77d34", [271]],
          ["4eaf9b42524e69731d28a3a0c9940c3f8b06895ba381f8dacac6552ff60352d1", [268]],
          ["1953916d59c885ce5dcfea3912eb8e51baecc285e6cd45484e9f35bc75c6e8be", [52]],
@@ -22069,7 +22113,17 @@
             ]
           ]
         ]
-      }
+      },
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
+         ["3dc7b5dd38f6c963ea0b64cb00917b769f5d40ea81e036f2f93b12271221769a", [1293]],
+         ["6aa947aa67f9f7ec040a6a692eed0048d14a99d1e50e63a0213967951fe05626", [1770]],
+         ["a3b4ed6bd3767c2a3006652438315d5a77aa0e12ff2ac2a87e7d036d508068a2", [1772]]
+       ]},
+      {"action": "view", "folders": ["DOS"],
+       "reason": "Update package entry paths keep the layout-0 logical spelling (restart/live classes mirrored by the kernel's update_restart_path); on a native layout they resolve through the committed view table.", "hits": [
+         ["b6acc96920cdd1d272a8429ee065d40ccd530b5c34f5d2471d0e35cf99cd48df", [1571]]
+       ]}
     ],
     "scripts/native_layout_image.py": [
       {"action": "retain", "folders": ["APPLICATIONS"],
@@ -23221,9 +23275,13 @@
     "scripts/test/https_fixture.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["5ba62b58cbfa144654e12a19711c79744490d7a4da7edceb62114d05655c579e", [364]],
+         ["41438e7bc7cd5dd93e1de2fa4fafd33e32600b1e538b93f0c8ea6bdd133a2b82", [352]],
+         ["381b8b8d1c4120695a30090dc162bcc59e96eeb771ba029c1d06704a61175478", [337]],
+         ["a4388ec96182b5f94ba669acdbbe53f15af7c5da603679e9b895b7e242190bc4", [41]],
          ["1edfabcd17140c13595277e2b6badf0e44d0c1ac2980efabeb10bcd76058476b", [264]],
          ["21e65bc1fd72c4fa7e44bd028b4c68c28c29b64d1eb9e784639e43c8dedd83a4", [277]],
-         ["246ce8722d725aa1ea4b61fe08a5cbd396199931237c309c3d9c64c0ccdc0967", [220]],
+         ["246ce8722d725aa1ea4b61fe08a5cbd396199931237c309c3d9c64c0ccdc0967", [220, 366]],
          ["2dadcca7d611ef2feb7bd4d288cf41071940739ced0152450426620238b9c2e3", [7]],
          ["38efe1ed54ed83d88d9e5eaab11430194018f2616999adacaa7239e0f889e7e5", [293]],
          ["42f701ed3c7b2814f7ad641df4610fe132a08deb01d07d53395507b274c5ff16", [298]],
@@ -26425,6 +26483,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Recovery API documentation describes startup integrity checking, not a Startup folder path.", "hits": [
          ["2ca6bcae6357b043de4e82fb2549b23529ac864fff0e23e2cdab0d0cc73011b9", [42]]
+       ]},
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["085ea4d509c6616e3ec74312cfec7f365ccd68905bc0e4fc7e0991e55234c927", [90]]
        ]}
     ],
     "sdk/sysroot-overlay/include/ciuki/registry.h": [
@@ -35366,6 +35428,15 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["2f962b48767c5630da8b13132211b839d7d56b7e68f10eb649e5272492ee2d4c", [7657]]
+       ]},
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["0bd2104f81e3a1f05924bc354d72aa07ae0142ac64824484f95ed2b78bd7a6d8", [4993]],
+         ["679fe1468b6a316113f98236ddcb80844dea419bc2f1fae310e9451b5ccc30f3", [5021]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["f2e5887111d454e47185e7fef8a132892cca338e51480d37a31aabe875a53862", [5124]]
        ]}
     ],
     "src/kernel/include/ciuki/ac97.h": [
@@ -36041,6 +36112,10 @@
       {"action": "reference", "folders": ["SETTINGS"],
        "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["0271b54c9a5b2cc39c6f044978e61741e64bfeb9b5fd75a9d90e472761578348", [195]]
+       ]},
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["89572dda879712b5604ebc4c244bbd82588d3abcb89d803b86c507c28e949ba9", [213]]
        ]}
     ],
     "src/kernel/include/ciuki/usb.h": [
@@ -37352,6 +37427,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["8977b76feac14adf443b8a3de68b378271cba00d7651ead4479a5738d4451eb5", [550]],
          ["6a71c65a7ca4dda7001b77ee9efa300391ba304ad440771e4ad6c88ac8b3856e", [406]]
        ]}
     ],
@@ -43545,6 +43621,116 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Host build/release tooling, pinned source prerequisites, and CD names describe build inputs, artifacts, or installed media paths; they do not resolve user data or claim migration ownership.", "hits": [
          ["f5dedac7d2b5623223d36a721be37b00f859219432310c12bcbbf15dcfd80da1", [46]]
+       ]}
+    ],
+    "apps/update/agent.c": [
+      {"action": "reference", "folders": ["APPLICATIONS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["2d08d9f08bdf1f2eb71ff75a2da8659a20fcfd1655be41d9b9979c70c63ff47b", [2]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
+         ["cf048cd5de5529fcec15ba30cd55b9fc78ca591e267b59a0f8dbb8bf7b116d3e", [3]],
+         ["f76413cfc0e44232fa35f0b2a55328ce2da70a215d9cc236d02d5280e9ba4928", [17]],
+         ["7f5a43f314254159a41b8155a646f1f78c04cf06de8a23f4fbbab3f427b06546", [74]],
+         ["39112191152aeb5b34a9b0af074a161a2ad72dfe24d01cc6a0064b4ee8de9e8a", [127]]
+       ]},
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["0283dcdc709faa78534933df31739a2cd114531b3588e33b93d2389e13a04dd1", [12]]
+       ]}
+    ],
+    "apps/update/ota.h": [
+      {"action": "reference", "folders": ["APPLICATIONS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["8b194e52bb311413ebddb0f319463940a1f968065ca1a7978e4a53e8bbde82ea", [4]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
+         ["df22f077c8b96ab55448385f26ab518ef31f2a283d2a7ea297537a8d201b32fa", [5]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["97f726d8228bdeb30fb64e386c07657bed6e3fc044923b4d095aaceaa60b7aac", [57]]
+       ]},
+      {"action": "reference", "folders": ["DOS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["7e54de88f1db39c45912803648ce01a7767a0000b0ba8227b3ca616d23cf20c6", [58]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: a web address (the update feed on ciukios.com), not a filesystem path.", "hits": [
+         ["ec70b0dd8cb6718116107857222e409f43a6a953fad82812800f5d212a4ca521", [99]]
+       ]}
+    ],
+    "apps/update/ota_native.c": [
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: folder-ID helper (sdk/private/machine_folders.h ciuki_settings_path) spells update.cfg in the committed layout's SETTINGS folder; the literal is the helper's layout-0 input.", "hits": [
+         ["968787508ead013db26383f539edee422ab82089957ee62c4aea7f0dca71ce84", [230]]
+       ]},
+      {"action": "move", "folders": ["DOS"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["c3bd269db70e9aa30048961b5ac3242e81c7a993a2d2645b173b5949d2c32b48", [271]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
+         ["26efa53173fd3673340f3c37b6a45fe2b477b478c214cf3621d0d741b8dd4f38", [300]]
+       ]}
+    ],
+    "apps/update/ota_native.h": [
+      {"action": "reference", "folders": ["APPLICATIONS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["96e8c89ee358f8b401c22461a993cf293622d1a1dfd8adc221dc16129f974bab", [5]],
+         ["4bd88e8418261f28066eac4f005c9f4a7bb90c75142f0dbbc49001d033b6d605", [35]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["b963a286c64663ffa9efc3f03335138bcc3bb5ee253ce4b19d89f282e51ecb12", [17]]
+       ]},
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["19fca0e954b0ef69b752882086943fc27e2213c3df523efe459f947bef84c028", [25]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
+         ["3bf3348ac6add3dbd9e3aa2b6ac11541dff9608de588f21f4a709088b484b2e1", [36]]
+       ]}
+    ],
+    "src/kernel/fs/update_cache.c": [
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["cd53d540389019e268dfa2c5a38c78b41639101b05f54fcf3b4d5773d6ce0009", [259]]
+       ]},
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["c3468cd4f6127d9c6fd2675ab25ad4a12064c3dc1598fa4ca1d07891921b204f", [3]]
+       ]},
+      {"action": "move", "folders": ["UPDATE"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["8d1ad3298fc8c6161eb0e66d9a98565efc9a9a381b0c1ac41a93b5edc64a3309", [276, 311]]
+       ]}
+    ],
+    "src/kernel/include/ciuki/update_feed.h": [
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["2f765e9a3860533e980e6e1bdcd0d6d42b681e88536b4a9ef03d589e11c668d4", [30]]
+       ]},
+      {"action": "move", "folders": ["UPDATE"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["0d8dae1b6dc8fc42f2b77f8eb5fe0144915cf44eb7e5c1a72b3dad4d5248aae3", [32]],
+         ["e3e87a3829b12baed5cab8eb819622d912ef0d3c396ae341d32cf7d078c46a70", [33]],
+         ["cd5d704da5c9a835eacf39f0f9ae3a863a709014162c83b82cddb630ff315e9e", [34]],
+         ["7d90f180059c61370da7033fa4cdfda13ff46056109eb3e3c07f3597bf795019", [35]],
+         ["50efa3737cd876255c6135009874be712c2e3f3c84bae2c28b461c8a9779a83c", [36]],
+         ["4d8afe668bcac2284e5eb53bbbde11bb16c20f42e0f8aee339d73a99381bf4de", [37]],
+         ["9404c1a3c1e459cbefa7f6d1ba05b953d36826e14237c7116a555224114e139f", [38]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["eaf9ca948200a30352615056ff8f2f48939c22ab5d7fb356858cc923340bde52", [295]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: a web address (the update feed on ciukios.com), not a filesystem path.", "hits": [
+         ["9844167bf14dd3ef557a44f492911b6eeeea18390c8a14062880f9fac31cc2d4", [303]]
        ]}
     ]
   }

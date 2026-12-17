@@ -3210,6 +3210,26 @@ msgid "Open Printers"
 msgstr "Apri Stampanti"
 
 #: apps/control/app.c
+msgid "CiukiOS Update"
+msgstr "CiukiOS Update"
+
+#: apps/control/app.c
+msgid "CiukiOS Update could not be opened."
+msgstr "Impossibile aprire CiukiOS Update."
+
+#: apps/control/app.c
+msgid "Look for CiukiOS updates on ciukios.com, install update packages and choose how Automatic Updates works."
+msgstr "Cerca gli aggiornamenti di CiukiOS su ciukios.com, installa i pacchetti di aggiornamento e scegli come funziona Aggiornamenti automatici."
+
+#: apps/control/app.c
+msgid "Open CiukiOS Update"
+msgstr "Apri CiukiOS Update"
+
+#: apps/control/taxonomy.inc
+msgid "Updates, update packages and history."
+msgstr "Aggiornamenti, pacchetti e cronologia."
+
+#: apps/control/app.c
 msgid "Installed fonts and preview"
 msgstr "Tipi di carattere installati e anteprima"
 

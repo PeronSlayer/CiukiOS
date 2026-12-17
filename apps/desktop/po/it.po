@@ -1712,7 +1712,7 @@ msgstr "Benvenuti in CiukiOS"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/shell_notify.h apps/desktop/update_notice.h
 msgid "CiukiOS Update"
-msgstr "Aggiornamento di CiukiOS"
+msgstr "CiukiOS Update"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Mail and News"
@@ -3528,6 +3528,14 @@ msgstr "Risorse di sistema: %u%%\nRisorse utente: %u%%\nRisorse GDI: %u%%"
 #: apps/desktop/shell.c
 msgid "Click here to begin."
 msgstr "Fare clic per iniziare."
+
+#: apps/desktop/shell.c
+msgid "Updates are ready to install"
+msgstr "Aggiornamenti pronti per l'installazione"
+
+#: apps/desktop/shell.c
+msgid "Updates are available"
+msgstr "Aggiornamenti disponibili"
 
 #: apps/desktop/shell.c
 msgid "No network adapter"

@@ -32,6 +32,9 @@ int main(int argc, char **argv)
     assert(!desk_welcome_launch("files", "control", "--panel=internet") && !desk_welcome_launch(NULL, "control", "--panel=internet"));
     assert(desk_update_restart("update", "restart", "") && !desk_update_restart("welcome", "restart", "") && !desk_update_restart("update", "restart", "x"));
     assert(desk_welcome_argument("schedtask", "--maintenance") && !desk_welcome_argument("schedtask", "--run") && !desk_welcome_argument("files", "--maintenance"));
+    /* fx-updatedist: the Automatic Updates notification opens CiukiOS Update on its install page, nothing else. */
+    assert(desk_welcome_argument("update", "--page=install") && !desk_welcome_argument("update", "--agent") &&
+           !desk_welcome_argument("update", "--page=other") && !desk_welcome_argument("files", "--page=install"));
 
     static uint32_t pixels[WELCOME_W * WELCOME_H]; static struct du_ui ui; static struct welcome_app app;
     du_init(&ui, pixels, WELCOME_W, WELCOME_H); welcome_attach(&app, &ui, &host);

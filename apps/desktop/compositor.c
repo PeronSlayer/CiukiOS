@@ -481,7 +481,7 @@ static int tray_width_at(const struct desktop *d, uint64_t second)
         (desk_media_tray_mask(&d->sh.media) != 0) +
         (desk_shell_pccard_shown(d) != 0) +
         (desk_shell_power_shown(d) != 0) +
-        (d->sh.resources.visible != 0) + d->acc.shown_visible;
+        (d->sh.resources.visible != 0) + d->acc.shown_visible + (d->sh.update_tray != 0);
     for (unsigned i=0;i<SH_PROGRAM_TRAY;i++) icons+=!!d->sh.program_tray[i].window;
     return 2 * SH_TRAY_MARGIN + (d->sh.cfg.taskbar_clock ? desk_shell_clock_width_at(d, second) : 0) +
            (int)icons * (SH_TRAY_ICON_SIZE + SH_TRAY_GAP) + (language_shown(d) ? SH_LANG_W - SH_TRAY_ICON_SIZE : 0);
@@ -512,7 +512,8 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
     int has_pccard = desk_shell_pccard_shown(d) != 0;
     if (icon == SH_TRAY_PCCARD && !has_pccard) return (struct desk_box){0, 0, 0, 0};
     has_media += has_pccard;   /* every later slot moves one place */
-    if (icon < SH_TRAY_VOLUME || icon > SH_TRAY_PCCARD ||
+    if (icon < SH_TRAY_VOLUME || icon > SH_TRAY_UPDATE ||
+        (icon == SH_TRAY_UPDATE && !d->sh.update_tray) ||
         (icon == SH_TRAY_LANGUAGE && !(d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1)))) ||
         (icon == SH_TRAY_POWER && !has_power) ||
         (icon == SH_TRAY_RESOURCES && !has_resources) ||
@@ -524,6 +525,8 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
         icon == SH_TRAY_RESOURCES ? 3 + has_media + has_power :
         icon == SH_TRAY_LANGUAGE ? 3 + has_media + has_power + has_resources :
         icon == SH_TRAY_ACCESS ? 3 + has_media + has_power + has_resources + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) :
+        /* fx-updatedist: the Automatic Updates icon, left of every other system icon (none of theirs moves) */
+        icon == SH_TRAY_UPDATE ? 3 + has_media + has_power + has_resources + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) + d->acc.shown_visible :
         (int)icon + 1;
     int language_slot = 3 + has_media + has_power + has_resources, extra = SH_LANG_W - SH_TRAY_ICON_SIZE;
     int x = c.x - (slot + 1) * (SH_TRAY_ICON_SIZE + SH_TRAY_GAP) - (language_shown(d) && slot >= language_slot ? extra : 0);

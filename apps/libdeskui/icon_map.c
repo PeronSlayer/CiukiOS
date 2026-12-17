@@ -257,6 +257,7 @@ const struct du_icon_map du_icon_map[] = {
     {"type:.chr", "font-x-generic"},
     {"type:.img", "media-floppy"}, {"type:.ima", "media-floppy"}, {"type:.vfd", "media-floppy"},
     {"type:.dsk", "media-floppy"}, {"type:.iso", "media-optical"}, {"type:.cue", "media-optical"},
+    {"type:.cup", "system-software-update"},   /* fx-updatedist: a CiukiOS update package, CiukiOS Update's own picture */
     {"type:.vhd", "drive-harddisk"}, {"type:.qcow2", "drive-harddisk"},
     {"type:.doc", "x-office-document"}, {"type:.rtf", "x-office-document"}, {"type:.wri", "x-office-document"},
     {"type:.odt", "x-office-document"}, {"type:.pdf", "x-office-document"}, {"type:.ps", "x-office-document"},

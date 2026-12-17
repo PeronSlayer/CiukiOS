@@ -29,7 +29,8 @@ CLASS_ICONS = {"tango-dos-game"}
 # approved portrait): About CiukiOS and the System applet (System Properties) both show it.
 IDENTITY = {"ciuki"}
 # One subject reached two ways: the Printers folder from Settings and as its Control Panel applet.
-SAME_SUBJECT = {"applet:printers": "program:printers"}
+SAME_SUBJECT = {"applet:printers": "program:printers",
+                "applet:update": "program:update"}   # fx-updatedist: the applet opens CiukiOS Update itself
 # Control Panel applets whose icon equals a program's or a Start menu command's. fx-areafix1 gave
 # Accessibility Wizard, Internet Options, Visual Effects and Power Management their own icons (the
 # trial census of shell.menu found them); a pair added here must name the lane that owns it.
@@ -160,7 +161,7 @@ class IconAuditMenuTests(unittest.TestCase):
                                                  "CiukNote", "CiukPaint", "Clock", "Image Viewer", "WordPad"])
         self.assertEqual(labels("communications"), ["Direct Cable Connection", "Phone Dialer", "Serial Terminal", "Telnet"])
         self.assertEqual(labels("entertainment"), ["CD Player", "Media Player", "Music Player", "Sound Recorder", "Volume Control"])
-        self.assertEqual(labels("system-tools"), ["Backup", "Character Map", "Clipboard Viewer", "Disk Cleanup", "Disk Defragmenter",
+        self.assertEqual(labels("system-tools"), ["Backup", "Character Map", "CiukiOS Update", "Clipboard Viewer", "Disk Cleanup", "Disk Defragmenter",
                                                   "Disk Management", "Drive Converter (FAT32)", "Hardware Report", "Log Viewer",
                                                   "Registry Editor", "Resource Meter", "ScanDisk", "Scheduled Tasks",
                                                   "System Configuration", "System Information", "System Monitor", "Welcome to CiukiOS"])
@@ -170,7 +171,7 @@ class IconAuditMenuTests(unittest.TestCase):
         for name in ("Lua", "CiukIDE", "Tiny C Compiler"):
             self.assertIn(name, developer)
         everything = {label for menu, label, _, _ in self.rows["en"] if menu not in ("start", "settings") and not menu.startswith("control-panel")}
-        for gone in ("More... Open Folder", "Control Panel", "Printers", "Task Manager", "CiukiOS Help", "CiukiOS Update",
+        for gone in ("More... Open Folder", "Control Panel", "Printers", "Task Manager", "CiukiOS Help",
                      "Network Neighborhood and Sharing", "Security Test", "Disk Maintenance", "Quick View",
                      "Ciuki Demo", "Graphics Demo", "Hello", "libc smoke test"):
             self.assertNotIn(gone, everything)
@@ -187,7 +188,7 @@ class IconAuditMenuTests(unittest.TestCase):
         it = {name: [label for label, _, _ in self.menu("it", name)] for name in ("programs", "accessories", "system-tools", "entertainment")}
         # Groups, then shortcuts, by the shown name (shell.c custom_folder_items without a .order).
         self.assertEqual(it["programs"][:4], ["Accessori", "Esecuzione automatica", "Giochi", "Sviluppo"])
-        self.assertEqual(it["system-tools"][:3], ["Backup", "Benvenuti in CiukiOS", "Configurazione di sistema"])
+        self.assertEqual(it["system-tools"][:3], ["Backup", "Benvenuti in CiukiOS", "CiukiOS Update"])   # fx-updatedist: the product name, as Start
         self.assertEqual(it["accessories"][:3], ["Comunicazioni", "Svago", "Utilità di sistema"])
         for name in ("Calcolatrice", "Mappa caratteri", "Pulitura disco", "Registratore di suoni", "Lettore CD"):
             self.assertTrue(any(name in labels for labels in it.values()), name)

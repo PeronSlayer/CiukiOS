@@ -169,6 +169,17 @@ static const struct { const char *key, *name, *value; } regfile_defaults[] = {
     {"regfile\\shell\\open\\command", "", "\"/Programs/regedit\" \"%1\""},
     {"regfile\\shell\\edit\\command", "", "\"/Programs/ciuknote\" \"%1\""}};
 COMPONENT_INSTALL(regfile_install,"Software\\CiukiOS\\Components\\RegFile",regfile_defaults,1)
+/* fx-updatedist: a CiukiOS update package (.cup) opens in CiukiOS Update with
+ * the package selected, as a Windows Installer package opens in its installer
+ * (HKCR\.msi = Msi.Package, open = msiexec /i "%1"). Once on fresh and
+ * existing hives: a computer updated from ciukios.com keeps its hive. No
+ * DefaultIcon (CiukiOS Update has no icon file); Files draws "type:.cup"
+ * (libdeskui icon_map.c). A user's own association is kept. */
+static const struct { const char *key, *name, *value; } update_defaults[] = {
+    {".cup", "", "CiukiOS.Update"},
+    {"CiukiOS.Update", "", "CiukiOS Update Package"},
+    {"CiukiOS.Update\\shell\\open\\command", "", "\"/Programs/update\" \"%1\""}};
+COMPONENT_INSTALL(update_install,"Software\\CiukiOS\\Components\\UpdatePackage",update_defaults,1)
 /* fx-winhelp: install the original ITSS/HHCTRL COM classes and file verbs
  * once on fresh and existing hives; never overwrite a user's association. */
 COMPONENT_INSTALL(help_install,"Software\\CiukiOS\\Components\\Help",help_defaults,1)
@@ -401,7 +412,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!iso_install(s)||!zip_install(s)||!zip_shellnew_install(s)||!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!stockapps_install(s)||!msi_install(s)||!crypto_install(s)||!dx81_install(s)||!dmusic_gm_install(s))return 0;
+    if(!iso_install(s)||!zip_install(s)||!zip_shellnew_install(s)||!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!update_install(s)||!ie_install(s)||!facts_install(s)||!stockapps_install(s)||!msi_install(s)||!crypto_install(s)||!dx81_install(s)||!dmusic_gm_install(s))return 0;
     static const char *const both_classes[]={
         "Software\\Classes\\CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}\\InprocServer32",
         "Software\\Classes\\CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}\\InprocServer32",

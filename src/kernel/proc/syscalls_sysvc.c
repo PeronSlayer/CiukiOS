@@ -348,6 +348,7 @@ static int sfc_call(struct process *p, struct security_subject *s, struct trap_f
 
 /* ---- fx-ota: CiukiOS update packages (fs/update.c, fs/update_boot.c) ---- */
 #include <ciuki/update.h>
+#include <ciuki/update_feed.h>
 #include <ciuki/bootstat.h>
 #include "../fs/native_executor.h"
 #pragma weak nl_exec_trial
@@ -527,22 +528,41 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
     klog("[sysvc] update action=%u uid=%u result=%d %s", r->action, c ? c->uid : 0, e, r->reason);
     return e;
 }
-static int update_call(struct process *p, struct security_subject *s, struct trap_frame *tf)
+/* fx-updatedist round 2: the cached download's admission (fs/update_cache.c
+ * update_cache_admit), checked while the update flag is held so no cache call
+ * can change the download between the check and the staging. */
+struct cached_admission { const char *channel, *expected; };
+static int cached_admit(const struct cached_admission *a, struct ciuki_update_job *r)
 {
-    struct ciuki_update_job *r = kzalloc(sizeof(*r));
-    if (!r) return -ENOMEM;
-    uint32_t bytes=tf->edx;
-    int e = bytes!=sizeof(*r) && bytes!=640 ? -EINVAL : copy_from_user(r,tf->ecx,bytes);
-    if(!e && !((r->version==CIUKI_UPDATE_VERSION && r->size==sizeof(*r) && bytes==sizeof(*r)) ||
-               (r->version==1 && r->size==640 && bytes==640))) e=-EINVAL;
-    bool decoded=!e;
-    if(decoded) { r->flags=0; memset(r->identity,0,sizeof(*r)-__builtin_offsetof(struct ciuki_update_job,identity)); }
-    bool mutating=!e && r->action!=CIUKI_UPDATE_STATUS;
+    struct vfs_table *t = fs_contig_alloc(sizeof(*t));
+    if (!t) return -ENOMEM;
+    unsigned drive = 2;
+    int e = sysvc_table(t, 0, &drive);
+    bool table = !e;
+    struct update_cache_state st; char reason[96]; reason[0] = 0;
+    if (!e) e = sysvc_error(update_cache_admit(t, drive, a->channel, a->expected, &st, reason));
+    if (e) update_say(r, reason[0] ? reason : "the downloaded update cannot be installed");
+    if (table) vfs_table_destroy(t);
+    fs_contig_free(t, sizeof(*t));
+    return e;
+}
+/* One decoded op UPDATE job: administrator check, the update flag, the view
+ * the desktop polls, the job and its result. admit (STAGE of the cached
+ * download through op UPDATE_CACHE STAGE) runs first, under the flag and
+ * before the view is reset: a refusal leaves the view as it was. */
+static int update_locked(struct process *p, struct security_subject *s, struct ciuki_update_job *r,
+                         const struct cached_admission *admit)
+{
+    int e = 0;
+    bool mutating=r->action!=CIUKI_UPDATE_STATUS;
     if(mutating && !sysvc_admin(s)) { e=-EPERM; update_say(r,"administrator authority required"); }
-    bool acquired=false;
+    bool acquired=false, refused=false;
     if(mutating && !e) {
         acquired=!__atomic_exchange_n(&update_busy,true,__ATOMIC_ACQ_REL);
         if(!acquired) { e=-EBUSY; update_say(r,"another update operation is in progress"); }
+        /* A refused admission installs nothing: the view keeps the last
+         * installation (the window and STATUS still show it). */
+        else if(admit && (e=cached_admit(admit,r))) refused=true;
         else {
             if(r->action==CIUKI_UPDATE_STAGE || r->action==CIUKI_UPDATE_RETRY) {
                 uint32_t sequence=update_view.sequence+1;
@@ -554,7 +574,8 @@ static int update_call(struct process *p, struct security_subject *s, struct tra
         }
     }
     if(!e)e=update_job(p,s,r);
-    if(acquired) {
+    if(refused) __atomic_store_n(&update_busy,false,__ATOMIC_RELEASE);
+    else if(acquired) {
         if(e && !(r->flags & CIUKI_UPDATE_FLAG_PENDING) && update_view.pending_version[0]) {
             memcpy(r->title,update_view.title,sizeof(r->title));memcpy(r->components,update_view.components,sizeof(r->components));
             memcpy(r->pending_version,update_view.pending_version,sizeof(r->pending_version));memcpy(r->target,update_view.target,sizeof(r->target));
@@ -565,15 +586,167 @@ static int update_call(struct process *p, struct security_subject *s, struct tra
         if(!r->pending_version[0])memcpy(r->pending_version,update_view.pending_version,sizeof(r->pending_version));
         if(e && !r->reason[0])update_say(r,e==-EPERM ? "administrator authority required" : "update refused");
         if(e) { r->phase=CIUKI_UPDATE_PHASE_FAILED; r->error=e; }
-        update_view=*r; update_cached=r->identity[0]!=0;
+        update_view=*r; update_cached=r->identity[0]!=0;   /* a refused admission: STATUS reads the disk */
         update_progress_observer=0; update_metadata_observer=0;
         __atomic_store_n(&update_busy,false,__ATOMIC_RELEASE);
     }
     if(!mutating && !e && !__atomic_load_n(&update_busy,__ATOMIC_ACQUIRE)) { update_view=*r; update_cached=true; }
+    return e;
+}
+static int update_call(struct process *p, struct security_subject *s, struct trap_frame *tf)
+{
+    struct ciuki_update_job *r = kzalloc(sizeof(*r));
+    if (!r) return -ENOMEM;
+    uint32_t bytes=tf->edx;
+    int e = bytes!=sizeof(*r) && bytes!=640 ? -EINVAL : copy_from_user(r,tf->ecx,bytes);
+    if(!e && !((r->version==CIUKI_UPDATE_VERSION && r->size==sizeof(*r) && bytes==sizeof(*r)) ||
+               (r->version==1 && r->size==640 && bytes==640))) e=-EINVAL;
+    bool decoded=!e;
+    if(decoded) { r->flags=0; memset(r->identity,0,sizeof(*r)-__builtin_offsetof(struct ciuki_update_job,identity)); }
+    if(!e)e=update_locked(p,s,r,0);
     if(decoded) {
         if(r->action==CIUKI_UPDATE_STATUS)memset(r->path,0,sizeof(r->path));
         r->version=bytes==640 ? 1u : CIUKI_UPDATE_VERSION; r->size=bytes;
         int back=copy_to_user(tf->ecx,r,bytes); if(!e)e=back;
+    }
+    kfree(r);
+    return e;
+}
+
+/* fx-updatedist: the download cache (fs/update_cache.c; abi.h UPDATE_CACHE).
+ * Downloads run for every logged-on administrator or standard user (Windows
+ * XP's Automatic Updates downloads as the system for every user). The cache
+ * functions admit only the configured channel, feeds signed with the update
+ * key (no lower sequence), and at BEGIN only the package (SHA-256, size,
+ * name) that the channel's accepted feed offers to this computer, verified
+ * when it is complete. Installing stays administrator-only: STAGE checks the
+ * subject here and, under the update flag, that the complete download is the
+ * expected package the accepted feed still offers (update_cache_admit), then
+ * stages it as op UPDATE STAGE. */
+static bool cache_subject(const struct security_subject *s)
+{
+    if (sysvc_admin(s)) return true;
+    const struct ciuki_credential *c = s ? security_subject_credential(s) : 0;
+    /* A logged-on session's agent (sysvc_job_run's rule): a service subject
+     * without a session has no Automatic Updates of its own. */
+    if (!c || !security_subject_live(s) || !c->session_id || c->group_count > CIUKI_SECURITY_GROUP_MAX) return false;
+    bool user = false;
+    for (unsigned i = 0; i < c->group_count; i++) {
+        if (c->groups[i] == CIUKI_GID_GUESTS) return false;
+        if (c->groups[i] == CIUKI_GID_USERS) user = true;
+    }
+    return user;
+}
+static void cache_say(struct ciuki_update_cache *r, const char *text)
+{
+    size_t n = strlen(text); if (n >= sizeof(r->reason)) n = sizeof(r->reason) - 1;
+    memcpy(r->reason, text, n); r->reason[n] = 0;
+}
+static int update_cache_stage(struct process *p, struct security_subject *s, struct ciuki_update_cache *r)
+{
+    if (!sysvc_admin(s)) { cache_say(r, "administrator authority required"); return -EPERM; }
+    struct ciuki_update_job *job = kzalloc(sizeof(*job));
+    if (!job) return -ENOMEM;
+    job->version = CIUKI_UPDATE_VERSION; job->size = sizeof(*job); job->action = CIUKI_UPDATE_STAGE;
+    memcpy(job->path, UPDATE_CACHE_PACKAGE, sizeof(UPDATE_CACHE_PACKAGE));
+    const struct cached_admission admit = { .channel = r->channel, .expected = r->sha256 };
+    int e = update_locked(p, s, job, &admit);
+    cache_say(r, job->reason[0] ? job->reason : e ? "the downloaded update cannot be installed" : "installed");
+    kfree(job);
+    return e;
+}
+static int update_cache_call(struct process *p, struct security_subject *s, struct trap_frame *tf)
+{
+    struct ciuki_update_cache *r = kzalloc(sizeof(*r));
+    if (!r) return -ENOMEM;
+    int e = tf->edx != sizeof(*r) ? -EINVAL : copy_from_user(r, tf->ecx, sizeof(*r));
+    bool decoded = !e;
+    if (!e && (r->version != CIUKI_UPDATE_CACHE_VERSION || r->size != sizeof(*r) || r->action > CIUKI_UPDATE_CACHE_STAGE)) e = -EINVAL;
+    if (decoded) {
+        r->sha256[sizeof(r->sha256) - 1] = 0; r->name[sizeof(r->name) - 1] = 0; r->channel[sizeof(r->channel) - 1] = 0;
+        r->flags = 0; r->held = 0; r->sequence = 0; r->error = 0; memset(r->reason, 0, sizeof(r->reason));
+    }
+    bool mutating = !e && r->action != CIUKI_UPDATE_CACHE_INFO;
+    if (mutating && !cache_subject(s)) { e = -EPERM; cache_say(r, "a logged-on administrator or standard user is required"); }
+    if (!e && r->action == CIUKI_UPDATE_CACHE_STAGE) {
+        /* Round 2: staging takes the update flag itself (update_locked). */
+        e = update_cache_stage(p, s, r);
+        r->flags = 0; r->total = 0; r->data = 0; r->length = 0; r->error = e;
+        const struct ciuki_credential *c = security_subject_credential(s);
+        klog("[update] cache action=%u uid=%u result=%d %s", r->action, c ? c->uid : 0, e, r->reason);
+        int back = copy_to_user(tf->ecx, r, sizeof(*r));
+        kfree(r);
+        return e ? e : back;
+    }
+    if (!e && r->action == CIUKI_UPDATE_CACHE_FEED &&
+        (!r->length || r->length > CIUKI_UPDATE_CACHE_FEED_MAX || !r->data || !r->signature_bytes ||
+         r->signature_bytes > CIUKI_UPDATE_CACHE_SIGNATURE_MAX)) e = -EINVAL;
+    if (!e && r->action == CIUKI_UPDATE_CACHE_WRITE && (r->length > CIUKI_UPDATE_CACHE_DATA_MAX || (r->length && !r->data))) e = -EINVAL;
+    bool acquired = false;
+    if (mutating && !e) {
+        acquired = !__atomic_exchange_n(&update_busy, true, __ATOMIC_ACQ_REL);
+        if (!acquired) { e = -EBUSY; cache_say(r, "an update operation is in progress; try again later"); }
+    }
+    uint8_t *data = 0; size_t data_bytes = 0;
+    if (!e && r->action == CIUKI_UPDATE_CACHE_FEED) {
+        /* The signed message: the domain prefix, then the caller's feed text. */
+        data_bytes = UPDATE_FEED_DOMAIN_BYTES + r->length;
+        data = buffer_alloc(data_bytes);
+        if (!data) e = -ENOMEM;
+        else { memcpy(data, UPDATE_FEED_DOMAIN, UPDATE_FEED_DOMAIN_BYTES); e = copy_from_user(data + UPDATE_FEED_DOMAIN_BYTES, r->data, r->length); }
+    } else if (!e && r->action == CIUKI_UPDATE_CACHE_WRITE && r->length) {
+        data_bytes = r->length;
+        data = buffer_alloc(data_bytes);
+        e = data ? copy_from_user(data, r->data, r->length) : -ENOMEM;
+    }
+    struct vfs_table *t = e ? 0 : fs_contig_alloc(sizeof(*t));
+    if (!e && !t) e = -ENOMEM;
+    unsigned drive = 2;
+    bool table = false;
+    if (!e) { e = sysvc_table(t, 0, &drive); table = !e; }
+    struct update_cache_state st; memset(&st, 0, sizeof(st));
+    char reason[96]; reason[0] = 0;
+    if (!e) {
+        uint32_t sequence = 0;
+        switch (r->action) {
+        case CIUKI_UPDATE_CACHE_INFO: e = update_cache_info(t, drive, r->channel, &st); break;
+        case CIUKI_UPDATE_CACHE_FEED:
+            e = update_cache_feed(t, drive, data, data_bytes, r->signature, r->signature_bytes, r->channel, &sequence, reason);
+            (void)update_cache_info(t, drive, r->channel, &st);
+            break;
+        case CIUKI_UPDATE_CACHE_BEGIN: e = update_cache_begin(t, drive, r->channel, r->sha256, r->total, r->name, &st, reason); break;
+        case CIUKI_UPDATE_CACHE_WRITE: e = update_cache_write(t, drive, r->offset, data, r->length, &st, reason); break;
+        default:
+            e = update_cache_clear(t, drive, sysvc_admin(s), reason);
+            (void)update_cache_info(t, drive, r->channel, &st);
+            break;
+        }
+        e = sysvc_error(e);
+    }
+    if (table) vfs_table_destroy(t);
+    if (t) fs_contig_free(t, sizeof(*t));
+    buffer_free(data, data_bytes);
+    if (acquired) __atomic_store_n(&update_busy, false, __ATOMIC_RELEASE);
+    if (decoded) {
+        if (reason[0]) cache_say(r, reason);
+        r->flags = (st.selected ? CIUKI_UPDATE_CACHE_SELECTED : 0u) | (st.complete ? CIUKI_UPDATE_CACHE_COMPLETE : 0u);
+        r->held = st.held; r->sequence = st.sequence;
+        if (st.selected || r->action != CIUKI_UPDATE_CACHE_BEGIN) {
+            r->total = st.total;
+            memset(r->sha256, 0, sizeof(r->sha256)); memcpy(r->sha256, st.sha256, sizeof(st.sha256));
+            memset(r->name, 0, sizeof(r->name)); memcpy(r->name, st.name, sizeof(st.name));
+        }
+        if (r->action == CIUKI_UPDATE_CACHE_INFO && !r->channel[0]) memcpy(r->channel, st.channel, sizeof(r->channel));
+        r->error = e;
+        r->data = 0; r->length = 0;
+        /* One record per feed, selection, clear, refusal and finished
+         * download; not one per appended block. */
+        if (mutating && (r->action != CIUKI_UPDATE_CACHE_WRITE || e || (r->flags & CIUKI_UPDATE_CACHE_COMPLETE))) {
+            const struct ciuki_credential *c = security_subject_credential(s);
+            klog("[update] cache action=%u uid=%u result=%d %s", r->action, c ? c->uid : 0, e, r->reason);
+        }
+        int back = copy_to_user(tf->ecx, r, sizeof(*r));
+        if (!e) e = back;
     }
     kfree(r);
     return e;
@@ -715,6 +888,7 @@ int sysvc_syscall(struct process *p, struct security_subject *s, struct trap_fra
     case CIUKI_RECOVERY_COMPONENT: *out = component_call(p, s, tf); return 1;
     case CIUKI_RECOVERY_SFC_RESTORE: *out = sfc_call(p, s, tf); return 1;
     case CIUKI_RECOVERY_UPDATE: *out = update_call(p, s, tf); return 1;   /* fx-ota */
+    case CIUKI_RECOVERY_UPDATE_CACHE: *out = update_cache_call(p, s, tf); return 1;   /* fx-updatedist */
     default: return 0;
     }
 }

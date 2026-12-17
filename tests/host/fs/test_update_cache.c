@@ -1,0 +1,457 @@
+/* fx-updatedist: the download cache and the accepted-feed record
+ * (fs/update_cache.c, docs/design/ciukios-update.md 14.5) over the production
+ * FAT/VFS on the fake media: feed acceptance (signature over the domain
+ * prefix, channel, sequence monotonic per channel, equal sequence with other
+ * bytes, too many channels, a cut between the delete and the rename of the
+ * sequence list), the package download (selection, ordered appends, resume,
+ * the free-space check, the final SHA-256 and signature check, removal of a
+ * bad download, clear), and a power cut at every device event of a write
+ * and of the completing write: after each cut the cache reports a consistent
+ * prefix, the download resumes to the same verified file and both FAT copies
+ * scan clean. The signature is a stub here (the first four bytes of the
+ * message's SHA-256); tests/host/update/feed_test.c checks BearSSL with real
+ * keys. Round 2: only the channel update.cfg configures is accepted; BEGIN
+ * admits only the package (SHA-256, size, name) the channel's accepted feed
+ * offers to this computer (SFC.LST identity, DOS image hash), so a standard
+ * user can neither replace a download nor start one the feed does not name;
+ * the admission before STAGE refuses an incomplete, unexpected or stale
+ * download; CLEAR of a complete offered download needs an administrator; a
+ * FEEDSEQ.TXT that cannot be read (other than absent) refuses the feed.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#define main storage_fixture_main
+#include "test_storage.c"
+#undef main
+#include <ciuki/update.h>
+#include <ciuki/update_feed.h>
+#include <ciuki/sha256.h>
+
+int update_verify_signature(const uint8_t *m, size_t n, const uint8_t *sig, size_t sl)
+{
+    uint8_t h[32]; sha256(m, n, h);
+    return sl == 4 && !memcmp(sig, h, 4) ? 0 : -FS_EILSEQ;
+}
+static void sign(const void *m, size_t n, uint8_t sig[4]) { uint8_t h[32]; sha256(m, n, h); memcpy(sig, h, 4); }
+static void hexof(const void *d, size_t n, char out[65]) { uint8_t h[32]; sha256(d, n, h); update_hex(h, 32, out, 65); }
+static bool present(const char *path) { struct fat_entry e; return vfs_stat(&table, path, &e) == 0; }
+static bool file_is(const char *path, const void *data, size_t n)
+{
+    struct fat_entry e; if (vfs_stat(&table, path, &e) || e.size != n) return false;
+    static uint8_t buf[1u << 17]; int h = vfs_open(&table, path, VFS_READ, VFS_DENY_WRITE, 0); if (h < 0) return false;
+    size_t got = 0; int r = vfs_read(&table, h, buf, sizeof(buf), &got); (void)vfs_close(&table, h);
+    return !r && got == n && !memcmp(buf, data, n);
+}
+static void write_file(const char *path, const void *data, size_t n)
+{
+    int h = vfs_open(&table, path, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_ALL, 0); CHECK(h >= 0);
+    size_t done; OK(vfs_write(&table, h, data, n, &done)); CHECK(done == n); OK(vfs_commit(&table, h)); OK(vfs_close(&table, h));
+}
+
+/* ---- this computer and its settings ---- */
+static char identity[65];               /* SHA-256 of SFC.LST, the feed's from_identity */
+static void remove_if(const char *path) { int e = vfs_delete(&table, path); CHECK(!e || e == -FS_ENOENT); }
+static void set_identity(void)
+{
+    static const char list[] = "/Programs/desktop 9000 0000000000000000000000000000000000000000000000000000000000000000\n";
+    write_file("C:/System/SFC.LST", list, sizeof(list) - 1);
+    hexof(list, sizeof(list) - 1, identity);
+}
+static void configure(const char *channel)
+{
+    int e = vfs_mkdir(&table, "C:/System/Settings", 0); CHECK(!e || e == -FS_EEXIST);
+    if (!channel) { remove_if("C:/System/Settings/update.cfg"); return; }
+    char text[64]; int n = snprintf(text, sizeof(text), "automatic=download\nchannel=%s\n", channel);
+    write_file("C:/System/Settings/update.cfg", text, (size_t)n);
+}
+
+/* ---- the feed ---- */
+static uint8_t message[UPDATE_FEED_DOMAIN_BYTES + 4096]; static size_t message_bytes; static uint8_t feed_sig[4];
+static char offer_sha[65]; static uint32_t offer_size = 4096; static const char *offer_dos = "";
+static void make_feed(const char *channel, unsigned sequence, const char *extra)
+{
+    char *t = (char *)message + UPDATE_FEED_DOMAIN_BYTES;
+    char from[65], dos[80] = "";
+    if (identity[0]) snprintf(from, sizeof(from), "%s", identity); else snprintf(from, sizeof(from), "%064x", 1u);
+    if (offer_dos[0]) snprintf(dos, sizeof(dos), "dos_sha256=%s\n", offer_dos);
+    char sha[65]; if (offer_sha[0]) snprintf(sha, sizeof(sha), "%s", offer_sha); else snprintf(sha, sizeof(sha), "%064x", 3u);
+    int n = snprintf(t, sizeof(message) - UPDATE_FEED_DOMAIN_BYTES,
+        "format=1\nchannel=%s\nsequence=%u\nissued=2026-12-25T10:00:00Z\nexpires=2027-03-25T10:00:00Z\n"
+        "package=1\nfrom_identity=%s\nedition=base\n%sto_identity=%064x\nversion=1.0 Beta 2%s\n"
+        "url=packages/ciukios-1.0-beta-2-from-1.0-beta-1-base.cup\nsize=%u\nsha256=%s\nrestart=restart\n"
+        "notes_it=notes/1.0-beta-2-it.html\nnotes_en=notes/1.0-beta-2-en.html\nfree_space=9000000\n",
+        channel, sequence, from, dos, 2u, extra, offer_size, sha);
+    CHECK(n > 0 && (size_t)n < sizeof(message) - UPDATE_FEED_DOMAIN_BYTES);
+    memcpy(message, UPDATE_FEED_DOMAIN, UPDATE_FEED_DOMAIN_BYTES);
+    message_bytes = UPDATE_FEED_DOMAIN_BYTES + (size_t)n;
+    sign(message, message_bytes, feed_sig);
+}
+static int feed(const char *channel, uint32_t *sequence, char reason[96])
+{
+    return update_cache_feed(&table, 2, message, message_bytes, feed_sig, 4, channel, sequence, reason);
+}
+static unsigned sequence_of(const char *channel)
+{
+    struct update_cache_state s; OK(update_cache_info(&table, 2, channel, &s)); return s.sequence;
+}
+
+static void feeds(void)
+{
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    char reason[96]; uint32_t seq = 99;
+    struct update_cache_state st; OK(update_cache_info(&table, 2, "beta", &st));
+    CHECK(!st.selected && !st.complete && !st.sequence && !st.held);
+    make_feed("beta", 3, "");
+    OK(feed("beta", &seq, reason)); CHECK(seq == 3 && strstr(reason, "accepted"));
+    CHECK(file_is("C:/System/Update/FEED.TXT", message + UPDATE_FEED_DOMAIN_BYTES, message_bytes - UPDATE_FEED_DOMAIN_BYTES));
+    CHECK(file_is("C:/System/Update/FEED.SIG", feed_sig, 4));
+    CHECK(sequence_of("beta") == 3 && sequence_of("") == 3 && sequence_of("stable") == 0);
+    /* the same feed again: accepted (the check time moves); no new sequence row */
+    OK(feed("beta", &seq, reason)); CHECK(seq == 3);
+    /* signature: tampered text, a signature over the bare feed (no domain), no domain at all */
+    message[message_bytes - 3] ^= 1;
+    CHECK(feed("beta", &seq, reason) == -FS_EILSEQ && strstr(reason, "signature") && seq == 0);
+    message[message_bytes - 3] ^= 1;
+    uint8_t bare[4]; sign(message + UPDATE_FEED_DOMAIN_BYTES, message_bytes - UPDATE_FEED_DOMAIN_BYTES, bare);
+    CHECK(update_cache_feed(&table, 2, message, message_bytes, bare, 4, "beta", &seq, reason) == -FS_EILSEQ);
+    CHECK(update_cache_feed(&table, 2, message + UPDATE_FEED_DOMAIN_BYTES, message_bytes - UPDATE_FEED_DOMAIN_BYTES, bare, 4,
+                            "beta", &seq, reason) == -FS_EINVAL);
+    /* a feed for another channel than the caller names; malformed text */
+    CHECK(feed("stable", &seq, reason) == -FS_EINVAL && strstr(reason, "channel"));
+    /* Round 2: a channel this computer is not configured for (update.cfg,
+     * default beta) is refused before its signature, FEED.TXT untouched: a
+     * test channel only on a computer set to it explicitly. */
+    make_feed("qemu", 50, "");
+    CHECK(feed("qemu", &seq, reason) == -FS_EINVAL && strstr(reason, "not set to receive") && sequence_of("qemu") == 0);
+    configure("beta");
+    CHECK(feed("qemu", &seq, reason) == -FS_EINVAL && sequence_of("qemu") == 0);
+    configure("qemu");
+    OK(feed("qemu", &seq, reason)); CHECK(seq == 50 && sequence_of("qemu") == 50);
+    make_feed("beta", 3, "");
+    CHECK(feed("beta", &seq, reason) == -FS_EINVAL && strstr(reason, "not set to receive"));
+    configure(NULL);                                      /* no settings file: the default channel */
+    make_feed("beta", 3, ""); OK(feed("beta", &seq, reason)); CHECK(seq == 3);
+    write_file("C:/System/Settings/update.cfg", "channel=\x01\n", 10);    /* unreadable settings: the default */
+    OK(feed("beta", &seq, reason));
+    configure("beta");
+    make_feed("beta", 7, "\nmystery");
+    CHECK(feed("beta", &seq, reason) == -FS_EINVAL);
+    /* the same sequence with other bytes; an older sequence */
+    make_feed("beta", 3, " bis");
+    CHECK(feed("beta", &seq, reason) == -116 && strstr(reason, "same sequence"));
+    make_feed("beta", 2, "");
+    CHECK(feed("beta", &seq, reason) == -116 && strstr(reason, "older"));
+    CHECK(sequence_of("beta") == 3);
+    /* newer: accepted */
+    make_feed("beta", 4, "");
+    OK(feed("beta", &seq, reason)); CHECK(seq == 4 && sequence_of("beta") == 4);
+    /* other channels (each configured in turn): each its own sequence; the ninth is refused */
+    const char *channels[] = { "c1", "c2", "c3", "c4", "c5", "c6" };
+    for (unsigned i = 0; i < 6; i++) { configure(channels[i]); make_feed(channels[i], 10 + i, ""); OK(feed(channels[i], &seq, reason)); }
+    for (unsigned i = 0; i < 6; i++) CHECK(sequence_of(channels[i]) == 10 + i);
+    CHECK(sequence_of("beta") == 4 && sequence_of("qemu") == 50);
+    configure("c8"); make_feed("c8", 1, "");
+    CHECK(feed("c8", &seq, reason) == -FS_EINVAL && strstr(reason, "channels"));
+    configure("beta");
+    /* a cut between the delete of FEEDSEQ.TXT and the rename of FEEDSEQ.NEW:
+     * the complete new list is read */
+    make_feed("beta", 5, ""); OK(feed("beta", &seq, reason));
+    static char list[512]; struct fat_entry e; OK(vfs_stat(&table, "C:/System/Update/FEEDSEQ.TXT", &e));
+    int h = vfs_open(&table, "C:/System/Update/FEEDSEQ.TXT", VFS_READ, VFS_DENY_WRITE, 0); CHECK(h >= 0);
+    size_t got = 0; OK(vfs_read(&table, h, list, sizeof(list), &got)); OK(vfs_close(&table, h));
+    write_file("C:/System/Update/FEEDSEQ.NEW", list, got);
+    OK(vfs_delete(&table, "C:/System/Update/FEEDSEQ.TXT"));
+    CHECK(sequence_of("beta") == 5);
+    make_feed("beta", 4, ""); CHECK(feed("beta", &seq, reason) == -116);
+    make_feed("beta", 6, ""); OK(feed("beta", &seq, reason));
+    CHECK(present("C:/System/Update/FEEDSEQ.TXT") && !present("C:/System/Update/FEEDSEQ.NEW") && sequence_of("beta") == 6);
+    /* Round 2: a sequence list that exists but cannot be read is not "no
+     * feed yet": the feed is refused and nothing is written */
+    h = vfs_open(&table, "C:/System/Update/FEEDSEQ.TXT", VFS_READ, VFS_DENY_WRITE, 0); CHECK(h >= 0);
+    got = 0; OK(vfs_read(&table, h, list, sizeof(list), &got)); OK(vfs_close(&table, h));
+    static char feed_text[4096]; size_t feed_bytes = 0;
+    h = vfs_open(&table, "C:/System/Update/FEED.TXT", VFS_READ, VFS_DENY_WRITE, 0); CHECK(h >= 0);
+    OK(vfs_read(&table, h, feed_text, sizeof(feed_text), &feed_bytes)); OK(vfs_close(&table, h));
+    OK(vfs_delete(&table, "C:/System/Update/FEEDSEQ.TXT")); OK(vfs_mkdir(&table, "C:/System/Update/FEEDSEQ.TXT", 0));
+    make_feed("beta", 7, "");
+    CHECK(feed("beta", &seq, reason) < 0 && strstr(reason, "could not be read") && seq == 0);
+    CHECK(file_is("C:/System/Update/FEED.TXT", feed_text, feed_bytes));
+    OK(vfs_rmdir(&table, "C:/System/Update/FEEDSEQ.TXT")); write_file("C:/System/Update/FEEDSEQ.TXT", list, got);
+    CHECK(sequence_of("beta") == 6);
+    stop(s, true); bootlog_reset();
+    printf("PASS fx-updatedist feeds: domain-prefixed signature, configured channel (qemu only when set), monotonic sequence, "
+           "equal-sequence bytes, 8 channels, NEW fallback, unreadable list refuses\n");
+}
+
+/* ---- the package ---- */
+#define PAYLOAD 9000u
+static uint8_t package[20000]; static uint32_t package_bytes; static char package_hex[65];
+static void build_package(bool good_signature)
+{
+    static uint8_t payload[PAYLOAD];
+    for (unsigned i = 0; i < PAYLOAD; i++) payload[i] = (uint8_t)(i * 13 + 5);
+    char ph[65]; hexof(payload, PAYLOAD, ph);
+    char manifest[1024];
+    int n = snprintf(manifest, sizeof(manifest),
+        "cup=1\nversion=1.0 Beta 2\ncreated=2026-12-25T00:00:00Z\nbase_image_sha256=unknown\nbase_identity=%064x\ntarget_identity=%064x\n"
+        "file replace %u %s /Programs/desktop\n", 1u, 2u, PAYLOAD, ph);
+    CHECK(n > 0 && (size_t)n < sizeof(manifest));
+    uint8_t sig[4]; sign(manifest, (size_t)n, sig);
+    if (!good_signature) sig[0] ^= 0xff;
+    uint32_t at = 0;
+    memcpy(package, "CUP1", 4); fs_wr32(package + 4, (uint32_t)n); fs_wr32(package + 8, 4); fs_wr32(package + 12, PAYLOAD); at = 16;
+    memcpy(package + at, manifest, (size_t)n); at += (uint32_t)n;
+    memcpy(package + at, sig, 4); at += 4;
+    memcpy(package + at, payload, PAYLOAD); at += PAYLOAD;
+    package_bytes = at; hexof(package, package_bytes, package_hex);
+}
+static const char NAME[] = "ciukios-1.0-beta-2-from-1.0-beta-1-base.cup";
+static int put(uint32_t from, uint32_t to, struct update_cache_state *st, char reason[96])
+{
+    /* An empty write at the end checks a whole download a cut left unverified. */
+    if (from == to) return update_cache_write(&table, 2, from, 0, 0, st, reason);
+    int e = 0;
+    for (uint32_t at = from; at < to && !e;) {
+        uint32_t n = to - at > 3000u ? 3000u : to - at;
+        e = update_cache_write(&table, 2, at, package + at, n, st, reason);
+        at += n;
+    }
+    return e;
+}
+/* The channel's next feed offers the package sha/size to this computer. */
+static void offer(const char *sha, uint32_t size)
+{
+    snprintf(offer_sha, sizeof(offer_sha), "%s", sha); offer_size = size;
+    char reason[96]; uint32_t seq;
+    make_feed("beta", sequence_of("beta") + 1, ""); OK(feed("beta", &seq, reason));
+}
+static int admit(const char *expected, char reason[96])
+{
+    struct update_cache_state st; return update_cache_admit(&table, 2, "beta", expected, &st, reason);
+}
+static void downloads(void)
+{
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    char reason[96]; struct update_cache_state st;
+    set_identity();
+    build_package(true);
+    /* Round 2: the accepted feed (beta 6) offers its package to another
+     * computer: nothing is selected, nothing is written */
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason) == -116 && strstr(reason, "does not offer"));
+    CHECK(!st.selected && !present("C:/System/Update/Cache/PACKAGE.INF"));
+    CHECK(update_cache_begin(&table, 2, "stable", package_hex, package_bytes, NAME, &st, reason) == -FS_EINVAL);
+    /* bad descriptions */
+    CHECK(update_cache_begin(&table, 2, "beta", "xyz", package_bytes, NAME, &st, reason) == -FS_EINVAL);
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, 4, NAME, &st, reason) == -FS_EINVAL);
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, "../x.cup", &st, reason) == -FS_EINVAL);
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, "package.exe", &st, reason) == -FS_EINVAL);
+    /* nothing selected */
+    CHECK(update_cache_write(&table, 2, 0, package, 10, &st, reason) == -FS_ENOENT);
+    /* no room: the package and 16 MiB must fit */
+    uint64_t free_bytes = 0; uint32_t cluster = 0; OK(vfs_free_space(&table, 2, &free_bytes, &cluster));
+    uint32_t too_big = free_bytes > 0xffffffffull - UPDATE_CACHE_RESERVE ? 0xffffffffu : (uint32_t)(free_bytes - UPDATE_CACHE_RESERVE + 1);
+    offer(package_hex, too_big);
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, too_big, NAME, &st, reason) == -FS_ENOSPC && strstr(reason, "free space"));
+    CHECK(!present("C:/System/Update/Cache/PACKAGE.INF"));
+    /* the feed names this package with another size or name: not offered */
+    offer(package_hex, package_bytes);
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes + 1, NAME, &st, reason) == -116);
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, "other.cup", &st, reason) == -116);
+    CHECK(admit(package_hex, reason) == -FS_ENOENT && strstr(reason, "completely"));
+    /* select, append in order */
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason));
+    CHECK(st.selected && !st.complete && st.total == package_bytes && !strcmp(st.name, NAME) && !strcmp(st.sha256, package_hex));
+    OK(update_cache_info(&table, 2, "beta", &st)); CHECK(st.selected && st.held == 0);
+    CHECK(update_cache_write(&table, 2, 5, package + 5, 10, &st, reason) == -34);
+    OK(put(0, 6000, &st, reason)); CHECK(st.held == 6000 && !st.complete);
+    CHECK(update_cache_write(&table, 2, 5000, package + 5000, 10, &st, reason) == -34);   /* not a rewrite */
+    CHECK(update_cache_write(&table, 2, 6000, package, UPDATE_CACHE_WRITE_MAX + 1u, &st, reason) == -FS_EINVAL);
+    /* resume: the same description keeps the bytes */
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason));
+    CHECK(st.selected && st.held == 6000 && strstr(reason, "continues"));
+    /* more than the package has */
+    CHECK(update_cache_write(&table, 2, 6000, package + 6000, package_bytes - 6000 + 1, &st, reason) == -FS_EINVAL);
+    OK(put(6000, package_bytes, &st, reason));
+    CHECK(st.complete && st.held == package_bytes && strstr(reason, "verified"));
+    CHECK(file_is("C:/System/Update/Cache/PACKAGE.CUP", package, package_bytes));
+    OK(update_cache_info(&table, 2, "beta", &st)); CHECK(st.selected && st.complete && st.held == package_bytes);
+    OK(update_cache_write(&table, 2, 0, package, 10, &st, reason)); CHECK(st.complete && strstr(reason, "already"));
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason)); CHECK(st.complete && strstr(reason, "already"));
+    /* Round 2: the admission before STAGE (update_cache_admit) */
+    OK(admit(package_hex, reason)); CHECK(strstr(reason, "can be installed"));
+    char other[65]; snprintf(other, sizeof(other), "%064x", 0xabcu);
+    CHECK(admit(other, reason) == -116 && strstr(reason, "not the update shown"));
+    CHECK(admit("xyz", reason) == -FS_EINVAL);
+    CHECK(update_cache_admit(&table, 2, "stable", package_hex, &st, reason) == -FS_EINVAL);
+    /* a standard user can neither replace the complete download with a
+     * package the feed does not name nor clear it while it is offered */
+    CHECK(update_cache_begin(&table, 2, "beta", other, package_bytes, NAME, &st, reason) == -116);
+    CHECK(st.selected && st.complete && !strcmp(st.sha256, package_hex));
+    CHECK(update_cache_clear(&table, 2, false, reason) == -FS_EACCES && strstr(reason, "administrator"));
+    CHECK(file_is("C:/System/Update/Cache/PACKAGE.CUP", package, package_bytes));
+    /* the DOS image: a record naming one this computer does not have */
+    offer_dos = other; offer(package_hex, package_bytes);
+    CHECK(admit(package_hex, reason) == -116 && strstr(reason, "no longer offers"));
+    int e = vfs_mkdir(&table, "C:/System/DOS", 0); CHECK(!e || e == -FS_EEXIST);
+    write_file("C:/System/DOS/UNIFIED.SHA", other, 64);
+    OK(admit(package_hex, reason));
+    char upper[65];                     /* uppercase hex: folded as the client folds it */
+    for (int i = 0; i < 65; i++) upper[i] = other[i] >= 'a' && other[i] <= 'f' ? (char)(other[i] - 32) : other[i];
+    write_file("C:/System/DOS/UNIFIED.SHA", upper, 64);
+    OK(admit(package_hex, reason));
+    upper[3] = 'G'; write_file("C:/System/DOS/UNIFIED.SHA", upper, 64);   /* not hex: no DOS image known */
+    CHECK(admit(package_hex, reason) == -116);
+    write_file("C:/System/DOS/UNIFIED.SHA", other, 64);
+    offer_dos = "";
+    /* stale: the newer feed offers another package; the cached one is not
+     * staged, and a standard user may now remove it */
+    offer(other, package_bytes);
+    CHECK(admit(package_hex, reason) == -116 && strstr(reason, "no longer offers"));
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason) == -116);
+    OK(update_cache_info(&table, 2, "beta", &st)); CHECK(st.selected && st.complete);
+    OK(update_cache_clear(&table, 2, false, reason));
+    OK(update_cache_info(&table, 2, "beta", &st)); CHECK(!st.selected && !present("C:/System/Update/Cache/PACKAGE.CUP"));
+    /* an administrator clears an offered complete download */
+    offer(package_hex, package_bytes);
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason)); OK(put(0, package_bytes, &st, reason));
+    CHECK(update_cache_clear(&table, 2, false, reason) == -FS_EACCES);
+    OK(update_cache_clear(&table, 2, true, reason)); CHECK(strstr(reason, "removed"));
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason)); OK(put(0, package_bytes, &st, reason));
+    /* a package that grew past its record is not this download */
+    write_file("C:/System/Update/Cache/PACKAGE.CUP", package, package_bytes);
+    int h = vfs_open(&table, "C:/System/Update/Cache/PACKAGE.CUP", VFS_WRITE, VFS_DENY_ALL, 0); CHECK(h >= 0);
+    uint64_t pos = 0; size_t done = 0; OK(vfs_seek(&table, h, package_bytes, VFS_SEEK_SET, &pos)); OK(vfs_write(&table, h, "x", 1, &done));
+    OK(vfs_commit(&table, h)); OK(vfs_close(&table, h));
+    OK(update_cache_info(&table, 2, "beta", &st)); CHECK(!st.selected && !st.complete);
+    /* another package replaces the selection */
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason)); CHECK(st.held == 0 && strstr(reason, "starts"));
+    /* a download whose bytes are not the declared hash: removed */
+    OK(put(0, package_bytes - 1, &st, reason));
+    package[package_bytes - 1] ^= 0x55;
+    CHECK(update_cache_write(&table, 2, package_bytes - 1, package + package_bytes - 1, 1, &st, reason) == -FS_EILSEQ);
+    CHECK(strstr(reason, "removed") && !st.selected);
+    package[package_bytes - 1] ^= 0x55;
+    CHECK(!present("C:/System/Update/Cache/PACKAGE.CUP") && !present("C:/System/Update/Cache/PACKAGE.INF"));
+    /* the right hash but no valid package signature: removed too */
+    build_package(false); offer(package_hex, package_bytes);
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason));
+    CHECK(put(0, package_bytes, &st, reason) == -FS_EILSEQ && !st.selected);
+    CHECK(!present("C:/System/Update/Cache/PACKAGE.CUP"));
+    /* a declared size other than the container's: refused at the end */
+    build_package(true);
+    package[12] ^= 1;   /* payload_total in the header: the container no longer adds up */
+    hexof(package, package_bytes, package_hex); offer(package_hex, package_bytes);
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason));
+    CHECK(put(0, package_bytes, &st, reason) == -FS_EILSEQ);
+    build_package(true); offer(package_hex, package_bytes);
+    /* clear: a partial download, by anyone */
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason)); OK(put(0, 100, &st, reason));
+    OK(update_cache_clear(&table, 2, false, reason));
+    OK(update_cache_info(&table, 2, "beta", &st)); CHECK(!st.selected && !present("C:/System/Update/Cache/PACKAGE.CUP"));
+    stop(s, true); bootlog_reset();
+    printf("PASS fx-updatedist downloads: only the offered package (identity, DOS image, size, name, channel), descriptions, "
+           "free space, ordered appends, resume, admission (incomplete, unexpected, stale), hash/signature/container checks "
+           "remove, clear authority\n");
+}
+
+/* ---- power cuts ---- */
+static void scans_clean(void)
+{
+    for (unsigned copy = 0; copy < 2; copy++) {
+        struct scan_result scan = independent_scan(media[0].fd, copy);
+        CHECK(!scan.lost && !scan.crosslinks && !scan.corrupt && !scan.divergent && !scan.dirty);
+    }
+}
+static uint32_t cut_from;
+static int write_work(void)
+{
+    char reason[96]; struct update_cache_state st;
+    return update_cache_write(&table, 2, cut_from, package + cut_from, package_bytes - cut_from, &st, reason);
+}
+static int feed_work(void) { char reason[96]; uint32_t seq; return feed("beta", &seq, reason); }
+static unsigned count_events(int (*work)(void))
+{
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    unsigned base = media[0].events; OK(work()); unsigned events = media[0].events - base;
+    stop(s, false); fake_reset(&media[0]); bootlog_reset();
+    return events;
+}
+static void cut_every_event(const char *what, int (*work)(void), void (*after)(void))
+{
+    unsigned events = count_events(work);
+    CHECK(events > 0);
+    for (unsigned cut = 1; cut <= events; cut++) {
+        struct storage *s = start(); OK(storage_enable_write(s, 2));
+        media[0].cut_at = media[0].events + cut;
+        int e = work();
+        CHECK(media[0].cut && (e < 0 || cut == events));
+        media[0].cut = true; stop(s, false); fake_power_loss(&media[0]); bootlog_reset();
+        s = start(); OK(storage_enable_write(s, 2));
+        after();
+        stop(s, true); bootlog_reset();
+        scans_clean();
+        fake_reset(&media[0]);
+    }
+    printf("PASS fx-updatedist %s cuts: %u device events, consistent and resumed after each, two clean FAT scans\n", what, events);
+    fflush(stdout);
+}
+static void after_write_cut(void)
+{
+    char reason[96]; struct update_cache_state st;
+    OK(update_cache_info(&table, 2, "beta", &st));
+    CHECK(st.selected && st.held >= cut_from && st.held <= package_bytes);
+    if (st.complete) CHECK(file_is("C:/System/Update/Cache/PACKAGE.CUP", package, package_bytes));
+    /* the resumed client: BEGIN with the same description, then from held on */
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason));
+    CHECK(st.selected && st.held >= cut_from);
+    if (!st.complete) OK(put(st.held, package_bytes, &st, reason));
+    CHECK(st.complete && file_is("C:/System/Update/Cache/PACKAGE.CUP", package, package_bytes));
+}
+static unsigned cut_base;
+static void after_feed_cut(void)
+{
+    /* the previous sequence or the new one, never lower, never lost */
+    unsigned seq = sequence_of("beta");
+    CHECK(seq == cut_base || seq == cut_base + 2);
+    char reason[96]; uint32_t got;
+    OK(feed("beta", &got, reason)); CHECK(got == cut_base + 2 && sequence_of("beta") == cut_base + 2);
+    make_feed("beta", cut_base, ""); CHECK(feed("beta", &got, reason) == -116);
+    make_feed("beta", cut_base + 2, "");
+}
+static void cuts(void)
+{
+    build_package(true);
+    /* baseline: half the package held (a whole chunk written, the rest to come) */
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    char reason[96]; struct update_cache_state st;
+    OK(update_cache_clear(&table, 2, true, reason));
+    offer(package_hex, package_bytes); cut_base = sequence_of("beta");
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason));
+    cut_from = package_bytes / 2; OK(put(0, cut_from, &st, reason));
+    stop(s, true); media[0].undo_count = 0; fake_power_loss(&media[0]); bootlog_reset();
+    cut_every_event("completing write", write_work, after_write_cut);
+    /* the feed record: the accepted sequence, then a feed two above it */
+    make_feed("beta", cut_base + 2, "");
+    cut_every_event("feed", feed_work, after_feed_cut);
+    /* leave the volume as the harness baseline expects */
+    s = start(); OK(storage_enable_write(s, 2));
+    OK(update_cache_clear(&table, 2, true, reason));
+    const char *paths[] = { "C:/System/Update/FEED.TXT", "C:/System/Update/FEED.SIG", "C:/System/Update/FEEDSEQ.TXT", "C:/System/Update/FEEDSEQ.NEW",
+                            "C:/System/Settings/update.cfg", "C:/System/SFC.LST", "C:/System/DOS/UNIFIED.SHA" };
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(*paths); i++) remove_if(paths[i]);
+    (void)vfs_rmdir(&table, "C:/System/Update/Cache"); (void)vfs_rmdir(&table, "C:/System/Update");
+    (void)vfs_rmdir(&table, "C:/System/Settings"); (void)vfs_rmdir(&table, "C:/System/DOS");
+    stop(s, true); bootlog_reset(); media[0].undo_count = 0;
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 4);
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    for (unsigned i = 0; i < 3; i++) OK(fake_open(&media[i], argv[i + 1]));
+    baseline();
+    feeds();
+    downloads();
+    cuts();
+    for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
+    printf("fx-updatedist update cache: %u checks\n", checks);
+    return 0;
+}

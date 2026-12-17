@@ -127,7 +127,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Show status indicator on screen | Mostra l'indicatore di stato sullo schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "ShowSounds | Mostra suoni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Small | Piccolo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Sound | Suono"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Sound | Audio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "SoundSentry | Segnali visivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "StickyKeys | Tasti permanenti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Support SerialKey devices | Supporta Periferica alternativa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1065,7 +1065,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Colors... | Colori..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Connect | Connetti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Connected through the VPN | Connesso tramite VPN"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Connected | Connesso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Connected | Connessione stabilita"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Connecting to the VPN server | Connessione al server VPN"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Connection failed | Connessione non riuscita"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Connections | Connessioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2277,6 +2277,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_UNINSTALL, "You must be an administrator to change this setting. | Per modificare questa impostazione è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "You must be an administrator to create a startup disk. | Per creare un disco di ripristino è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "the installed system cannot start. | quando il sistema installato non si avvia."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_UPDATE, "CiukiOS Update | CiukiOS Update"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_UPDATE, "Look for CiukiOS updates on ciukios.com, install update packages and choose how Automatic Updates works. | Cerca gli aggiornamenti di CiukiOS su ciukios.com, installa i pacchetti di aggiornamento e scegli come funziona Aggiornamenti automatici."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_UPDATE, "Open CiukiOS Update | Apri CiukiOS Update"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "A name cannot contain \" / \\ [ ] : ; | = , + * ? < >, cannot start or end with a space and cannot end with a period. | Un nome non può contenere \" / \\ [ ] : ; | = , + * ? < >, non può iniziare o finire con uno spazio e non può finire con un punto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Account Status | Stato account"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Active | Attivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */

@@ -887,8 +887,10 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     /* fx-pif: the DOS Box takes its single argument too: the command a DOS
      * program's launch types (desk_w32_dos_command), so the program's own
      * profile and PIF apply, or Files' "--settings=<path>". */
+    /* fx-updatedist: a document a system program opens (catalog.h desk_document_types: CiukiOS Update's .cup). */
     if (graphical && (kind || takes_file || !strcmp(program->name,"dosbox") || !strcmp(program->name,"netshare") ||
-                      desk_welcome_argument(program->name,d->launch_arg)) && d->launch_arg) argv[at++]=d->launch_arg;   /* fx-bc-ux1 */
+                      desk_welcome_argument(program->name,d->launch_arg) ||
+                      (d->launch_arg && desk_document_takes_file(program->name,d->launch_arg))) && d->launch_arg) argv[at++]=d->launch_arg;   /* fx-bc-ux1 */
     /* fx-filesresident: the resident Files' inherited connection and spare window channels */
     static char host_fds[48];
     if (d->launch_files_host && graphical && kind==DESK_APP_FILES) {
@@ -5653,6 +5655,19 @@ static unsigned links_watch_poll_set(const struct desktop *d, struct pollfd *out
     for (unsigned k=0;k<links_watch.count && n<cap;k++) out[n++]=(struct pollfd){links_watch.fd[k],POLLIN,0};
     return n;
 }
+/* fx-notify, fx-updatedist: a desktop-started service's notification channel (the print spooler, the Automatic
+ * Updates agent): its DESK_NOTIFY messages become the shell's notifications of that kind; a closed channel is dropped. */
+static void service_channel(struct desktop *d, int *channel, int *open, int kind)
+{
+    struct ciuki_message m;
+    for (unsigned k=0;k<16;k++) {
+        int r=ciuki_channel_recv(*channel,&m,DONTWAIT);
+        if (r<=0) { if (!r || (errno!=EAGAIN && errno!=EINTR)) { close(*channel); *open=0; } break; }
+        for (unsigned f=0;f<m.fd_count && f<4;f++) close(m.fds[f]);
+        struct desk_packet p;
+        if (!m.fd_count && desk_parse(&m,1,NULL,&p) && p.opcode==DESK_NOTIFY) desk_shell_notify_service(d,kind,&p);
+    }
+}
 static void links_watch_result(struct desktop *d, const struct pollfd *p, unsigned n)
 {
     for (unsigned k=0;k<n && k<links_watch.count;k++) {
@@ -6425,6 +6440,24 @@ int main(int argc, char **argv)
             if (spool_mapped) { close(spool_pair[0]); spool_mapped=0; }
         }
         if (spool_mapped) { close(spool_pair[1]); d->spool_channel=spool_pair[0]; d->spool_channel_open=1; }
+        /* fx-updatedist: the session's Automatic Updates agent (apps/update/agent.c) with its own notification
+         * channel, as the spooler: "Updates are ready to install" and "Updates are available" become the shell's
+         * notifications (desk_shell_notify_service). Without a channel it has nobody to tell and is not started;
+         * not in Safe Mode, where Windows starts no background services. */
+        if (!safe_mode) {
+            char *update_argv[]={"/Programs/update","--agent",NULL};
+            struct profile_env update_profile; char *update_env[8]={"PATH=/Programs","CIUKI_NOTIFY_FD=3"};
+            update_env[profile_env_add(&update_profile,update_env,2)]=NULL;
+            int update_pair[2];
+            if (!ciuki_channel_pair(update_pair)) {
+                struct ciuki_spawn_fd update_map={update_pair[1],3};
+                if (fcntl(update_pair[1],F_SETFD,0) || ciuki_spawn(update_argv[0],update_argv,update_env,&update_map,1,0)<0) {
+                    fprintf(stderr,"desktop: automatic updates agent unavailable (errno=%d)\n",errno);
+                    close(update_pair[0]);
+                } else { d->update_channel=update_pair[0]; d->update_channel_open=1; }
+                close(update_pair[1]);
+            }
+        }
         if (!safe_mode) {
             char *share_argv[]={"/Programs/netshare","--serve",NULL};
             if (ciuki_spawn(share_argv[0],share_argv,spool_env,NULL,0,0)<0)
@@ -6921,8 +6954,9 @@ int main(int argc, char **argv)
             if ((d->v3_lease_state==1 && !d->v3_lease_composed) && edge<DESK_LEASE_TURN_NS) edge=DESK_LEASE_TURN_NS;
             if (edge<wait) wait=edge;
         }
-        /* +1: the SerialKeys port (fx-bc-acc1); fx-idlework2: +2 /dev/session and /dev/net, +LINKS_WATCH_MAX folder watches */
-        static struct pollfd fds[DESK_CLIENTS+10+LINKS_WATCH_MAX]; static int fd_slot[DESK_CLIENTS+10+LINKS_WATCH_MAX]; unsigned nfds=0;
+        /* +1: the SerialKeys port (fx-bc-acc1); fx-idlework2: +2 /dev/session and /dev/net, +LINKS_WATCH_MAX folder watches;
+         * fx-updatedist: +1 the Automatic Updates agent's channel */
+        static struct pollfd fds[DESK_CLIENTS+11+LINKS_WATCH_MAX]; static int fd_slot[DESK_CLIENTS+11+LINKS_WATCH_MAX]; unsigned nfds=0;
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){desktop_completion.fd[0],POLLIN,0};
         desk_clip_tick(d);
@@ -6949,6 +6983,8 @@ int main(int argc, char **argv)
         if (watch>=0) { listen_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
         int spool_at=-1;   /* fx-notify: the print spooler's notifications */
         if (d->spool_channel_open) { spool_at=(int)nfds; fds[nfds++]=(struct pollfd){d->spool_channel,POLLIN,0}; }
+        int update_at=-1;   /* fx-updatedist: the Automatic Updates agent's notifications */
+        if (d->update_channel_open) { update_at=(int)nfds; fds[nfds++]=(struct pollfd){d->update_channel,POLLIN,0}; }
         watch=gate || !desk_serialkeys_fd ? -1 : desk_serialkeys_fd(d);   /* fx-bc-acc1 SerialKeys */
         if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
         /* fx-idlework2: session state, network state and shortcut folders. */
@@ -7009,7 +7045,7 @@ int main(int argc, char **argv)
                         mixer_at>=0 && fds[mixer_at].revents ? DESK_LEASE_WAKE_MIXER :
                         media_at>=0 && fds[media_at].revents ? DESK_LEASE_WAKE_MEDIA :
                         listen_at>=0 && fds[listen_at].revents ? DESK_LEASE_WAKE_LISTEN :
-                        spool_at>=0 && fds[spool_at].revents ? DESK_LEASE_WAKE_SPOOL :
+                        (spool_at>=0 && fds[spool_at].revents) || (update_at>=0 && fds[update_at].revents) ? DESK_LEASE_WAKE_SPOOL :
                         session_at>=0 && fds[session_at].revents ? DESK_LEASE_WAKE_SESSION :
                         net_at>=0 && fds[net_at].revents ? DESK_LEASE_WAKE_NET :
                         links ? DESK_LEASE_WAKE_LINKS : DESK_LEASE_WAKE_MISC;
@@ -7021,16 +7057,8 @@ int main(int argc, char **argv)
         if (ready>=0) readiness_result(d,session_at>=0 ? fds[session_at].revents : -1,net_at>=0 ? fds[net_at].revents : -1);
         if (ready>0 && links_at>=0) links_watch_result(d,fds+links_at,links_n);
         if (ready>0 && listen_at>=0 && fds[listen_at].revents) desk_w32_listen_ready();
-        if (ready>0 && spool_at>=0 && fds[spool_at].revents) {
-            struct ciuki_message m;
-            for (unsigned k=0;k<16;k++) {
-                int r=ciuki_channel_recv(d->spool_channel,&m,DONTWAIT);
-                if (r<=0) { if (!r || (errno!=EAGAIN && errno!=EINTR)) { close(d->spool_channel); d->spool_channel_open=0; } break; }
-                for (unsigned f=0;f<m.fd_count && f<4;f++) close(m.fds[f]);
-                struct desk_packet p;
-                if (!m.fd_count && desk_parse(&m,1,NULL,&p) && p.opcode==DESK_NOTIFY) desk_shell_notify_service(d,&p);
-            }
-        }
+        if (ready>0 && spool_at>=0 && fds[spool_at].revents) service_channel(d,&d->spool_channel,&d->spool_channel_open,SH_NOTIFY_PRINT);
+        if (ready>0 && update_at>=0 && fds[update_at].revents) service_channel(d,&d->update_channel,&d->update_channel_open,SH_NOTIFY_UPDATE);
         if (!gate && desk_serialkeys_service) desk_serialkeys_service(d);   /* fx-bc-acc1: received GIDEI bytes */
         /* A client whose channel is no longer open is dropped (q3crash
          * 2026-10-25: the kernel closed the desktop's end when the Win32

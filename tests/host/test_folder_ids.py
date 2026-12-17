@@ -52,6 +52,8 @@ RETAINED = {
                                                   'the Control Panel\'s layout-0 literals; it spells the latter '
                                                   'with sdk/private/machine_folders.h at its I/O sites (round 2)',
     'src/kernel/include/ciuki/update.h': 'update package and pinned-anchor spellings (see fs/update)',
+    'src/kernel/include/ciuki/update_feed.h': 'fx-updatedist: the download cache and the accepted feeds live in the '
+                                              'Update folder, a pinned bootstrap anchor (see fs/update)',
     'src/kernel/include/ciuki/win32.h': 'the guest-visible dosagent image path (a Win32 command line)',
     'src/kernel/ndis/package.h': 'the input-path grammar of a driver image handed to the NDIS loader',
     'src/kernel/proc/security.c': 'role images are compared with the spawn path as given',
@@ -154,6 +156,8 @@ USER = {
     # fx-uismall: DISPLAY3D/WATCHDOG usage text shows the settings file through ciuki_machine_folder.
     'apps/terminal/admin.c': ('helper', ['apps/terminal/admin.c']),
     'apps/terminal/admin_system_native.c': ('helper', ['apps/terminal/admin_system_native.c']),
+    # fx-updatedist: update.cfg through ciuki_settings_path at its read site.
+    'apps/update/ota_native.c': ('helper', ['apps/update/ota_native.c']),
     'apps/update/update_main.c': ('helper', ['apps/update/update_main.c']),
     'apps/wordpad/app.h': PROFILE_LESS,
     'sdk/libciuki/names.c': ('helper', ['sdk/libciuki/names.c']),

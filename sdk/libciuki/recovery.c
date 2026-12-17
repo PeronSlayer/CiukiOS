@@ -145,6 +145,13 @@ int ciuki_update(struct ciuki_update_job *job)
     job->version = CIUKI_UPDATE_VERSION; job->size = sizeof(*job);
     return call(CIUKI_RECOVERY_UPDATE, job, sizeof(*job));
 }
+/* fx-updatedist: the download cache (abi.h CIUKI_RECOVERY_UPDATE_CACHE). */
+int ciuki_update_cache(struct ciuki_update_cache *job)
+{
+    if (!job) { errno = EINVAL; return -1; }
+    job->version = CIUKI_UPDATE_CACHE_VERSION; job->size = sizeof(*job);
+    return call(CIUKI_RECOVERY_UPDATE_CACHE, job, sizeof(*job));
+}
 int ciuki_sfc_restore(const char *path, const char *source)
 {
     struct ciuki_sfc_restore r;

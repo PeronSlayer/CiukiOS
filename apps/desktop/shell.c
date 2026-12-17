@@ -483,9 +483,10 @@ static const struct program_info programs[] = {
     {"sysinfo", N_("System Information"), "tango-system-information", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     {"sysmon", N_("System Monitor"), "tango-system-monitor", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     /* fx-bc-ux1: Welcome (BT-14, System Tools as Windows 98's "Welcome To
-     * Windows") and the update centre (SY-14, Start and Settings only). */
+     * Windows") and the update centre (SY-14, Start and Settings; fx-updatedist:
+     * also System Tools, where Windows Me lists Windows Update). */
     {"welcome", N_("Welcome to CiukiOS"), "start-here", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
-    {"update", N_("CiukiOS Update"), "system-software-update", "hidden", NULL, NULL},
+    {"update", N_("CiukiOS Update"), "system-software-update", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     {"regedit", N_("Registry Editor"), "tango-registry-editor", "accessories", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     {"viewer", N_("Image Viewer"), "tango-image-viewer", "accessories", NULL, "Accessories"},
     {"ciukide", "CiukIDE", "applications-development", "developer", NULL, "Developer"},
@@ -2060,6 +2061,7 @@ static void act(struct desktop *d, const struct sh_item *it)
         break;
     case SH_ACT_CONTROL:
         if (it->arg <= 0) launch_named(d, "control", NULL);
+        else if (it->arg-1==CP_UPDATE && program_index(d,"update")>=0) launch_named(d,"update",NULL);   /* fx-updatedist: its own window */
         else for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].page==it->arg-1) {
             snprintf(argument,sizeof(argument),"--panel=%s",cp_applets[k].name); launch_named(d,"control",argument); break;
         }
@@ -2662,6 +2664,9 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
     }
     if (d->sh.tooltip==8) { snprintf(text,size,"%s",_("Click here to begin.")); return; }
     if (d->sh.tooltip==11) { pccard_tooltip(d,text,size); return; }   /* fx-cardbus */
+    if (d->sh.tooltip==12) {   /* fx-updatedist: the Automatic Updates icon */
+        snprintf(text,size,"%s",d->sh.update_tray==2 ? _("Updates are ready to install") : _("Updates are available")); return;
+    }
     if (d->sh.tooltip==9) {   /* fx-w98audit: the language indicator names the input language (Windows 98 internat) */
         snprintf(text,size,"%s",_(ciuki_keymap_info((unsigned)d->sh.cfg.keyboard)->name)); return;
     }
@@ -2724,7 +2729,8 @@ static struct desk_box tooltip_box(const struct desktop *d)
         d->sh.tooltip==7 ? desk_shell_tray_icon_box(d, SH_TRAY_RESOURCES) :
         d->sh.tooltip==9 ? desk_shell_tray_icon_box(d, SH_TRAY_LANGUAGE) :
         d->sh.tooltip==10 ? desk_shell_tray_icon_box(d, SH_TRAY_ACCESS) :
-        d->sh.tooltip==11 ? desk_shell_tray_icon_box(d, SH_TRAY_PCCARD) : clock_box(d);
+        d->sh.tooltip==11 ? desk_shell_tray_icon_box(d, SH_TRAY_PCCARD) :
+        d->sh.tooltip==12 ? desk_shell_tray_icon_box(d, SH_TRAY_UPDATE) : clock_box(d);
     struct desk_box result=tray_popup(d,anchor,w,h);
     if (d->sh.tooltip==8) {
         /* fx-startbar: "Click here to begin." hangs under the Start tab, left
@@ -3423,6 +3429,10 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
         du_icon_blit(&c,pi.x,pi.y,desk_shell_icon("media-flash",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,DU_ICON_NORMAL);
     }
     if (desk_access_indicator_draw && desk_shell_tray_icon_box(d, SH_TRAY_ACCESS).w) desk_access_indicator_draw(d, &c, desk_shell_tray_icon_box(d, SH_TRAY_ACCESS));
+    if (d->sh.update_tray) {   /* fx-updatedist: Tango software-update-available (icon_map.c status:update-available) */
+        struct desk_box ui=desk_shell_tray_icon_box(d, SH_TRAY_UPDATE);
+        du_icon_blit(&c,ui.x,ui.y,desk_shell_icon("software-update-available",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,DU_ICON_NORMAL);
+    }
     struct desk_box notification = notification_icon_box(d);
     du_icon_blit(&c,notification.x,notification.y,desk_shell_icon("dialog-information",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,
                  d->sh.notify.visible_count || d->sh.notify.unread || d->sh.notify_history_open ? DU_ICON_NORMAL : DU_ICON_GHOST);
@@ -7417,6 +7427,9 @@ int desk_shell_button(struct desktop *d, int button, int down)
             return 1;
         }
         if (pccard_press(d,x,y,button)) return 1;   /* fx-cardbus: Stop menu, properties menu, double click */
+        if (button==CIUKI_BUTTON_LEFT && d->sh.update_tray && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_UPDATE),x,y)) {
+            shell_update_open(d); return 1;   /* fx-updatedist: as the notification's Install or Download */
+        }
         if (button==CIUKI_BUTTON_RIGHT && desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_POWER),x,y)) {
             /* G11: right click on the power meter (Windows 98: the battery status
              * and the properties). */
@@ -7663,6 +7676,7 @@ static int hover_target(const struct desktop *d)
     if (desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE),x,y)) return 9;   /* fx-w98audit */
     if (desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_ACCESS),x,y)) return 10;
     if (desk_shell_pccard_shown(d) && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_PCCARD),x,y)) return 11;   /* fx-cardbus */
+    if (d->sh.update_tray && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_UPDATE),x,y)) return 12;   /* fx-updatedist */
     for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && desk_contains(desk_task_button(d,i),x,y)) return 16+i;
     if(desk_hit(d,x,y)<0 && !d->sh.levels && !d->sh.band && !d->sh.dnd.active &&
         (!d->sh.folder || !d->sh.folder->hide_infotips))

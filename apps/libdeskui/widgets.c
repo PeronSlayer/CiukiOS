@@ -1930,6 +1930,14 @@ static const char *const radio_mask[12] = {
     "....####....", "..##oooo##..", ".#oooooooo#.", ".#oooooooo#.", "#oooooooooo#", "#oooooooooo#",
     "#oooooooooo#", "#oooooooooo#", ".#oooooooo#.", ".#oooooooo#.", "..##oooo##..", "....####...."};
 
+/* A check box or option button wraps its label inside its box (Windows' BS_MULTILINE) when the box holds
+ * two lines or more and one line is not enough; a mnemonic stays underlined (du_label_wrap). */
+static int du_check_wraps(const struct du_widget *w)
+{
+    int size = desk_theme->control_style == DESK_CONTROLS_PLATINUM ? 12 : 13;
+    return (w->kind == DU_CHECKBOX || w->kind == DU_RADIO) && w->box.h >= 2 * (desk_font_line(desk_theme->font_ui) + 1) &&
+           !strchr(w->text, '\n') && size + 6 + du_label_width(w->text) > w->box.w;
+}
 static void draw_check(struct du_canvas *c, struct du_widget *w, int focused)
 {
     struct du_rect b = w->box;
@@ -1969,6 +1977,19 @@ static void draw_check(struct du_canvas *c, struct du_widget *w, int focused)
         if (focused && desk_theme->focus_style == DESK_FOCUS_RING) du_focus_ring(c, (struct du_rect){bx - 2, by - 2, 16, 16});
     }
     int tx = bx + size + 6, ty = b.y + (b.h - DU_GLYPH_H) / 2;
+    if (du_check_wraps(w)) {
+        /* BS_MULTILINE: the label wraps inside the box, centred vertically like the button glyph. */
+        int pitch = desk_font_line(desk_theme->font_ui) + 1;
+        struct du_rect t = {tx, b.y, b.x + b.w - tx, b.h};
+        int lines = du_label_wrap(NULL, t, w->text, 0, 0);
+        if (lines * pitch < b.h) { t.y = b.y + (b.h - lines * pitch) / 2; t.h = lines * pitch; }
+        if (w->disabled) {
+            if (du_emboss()) du_label_wrap(c, (struct du_rect){t.x + 1, t.y + 1, t.w, t.h}, w->text, DU_HILITE, 1);
+            du_label_wrap(c, t, w->text, DU_GRAY, 1);
+        } else du_label_wrap(c, t, w->text, DU_INK, 1);
+        if (focused && desk_theme->focus_style == DESK_FOCUS_DOTTED) du_dotted(c, (struct du_rect){t.x - 2, t.y - 2, t.w + 2, t.h + 4});
+        return;
+    }
     if (size + 6 + du_label_width(w->text) > b.w) DESK_TEXT_AUDIT("box:check", w->text, (size_t)-1, tx, ty, size + 6 + du_label_width(w->text), b.h, b.x, b.y, b.w, b.h);
     /* A disabled label keeps its mnemonic semantics: embossed, ampersand hidden, underline drawn. */
     if (w->disabled) { if (du_emboss()) du_label(c, tx + 1, ty + 1, w->text, DU_HILITE, 1); du_label(c, tx, ty, w->text, DU_GRAY, 1); }
@@ -2174,7 +2195,7 @@ static int fit_container(enum du_kind k)
 static int fit_field(enum du_kind k) { return k == DU_EDIT || k == DU_COMBO || k == DU_TRACKBAR || k == DU_PROGRESS; }
 static int fit_need(const struct du_widget *w)
 {
-    if (w->hidden || !w->text[0] || w->box.w <= 0 || strchr(w->text, '\n') || du_label_wraps(w)) return 0;
+    if (w->hidden || !w->text[0] || w->box.w <= 0 || strchr(w->text, '\n') || du_label_wraps(w) || du_check_wraps(w)) return 0;
     int tw = du_label_width(w->text);
     /* A push button keeps at least 4 px each side of its label; one that has less takes 7. */
     if (w->kind == DU_BUTTON) { int iw = w->icon ? w->icon_size + 4 : 0; return tw + iw + 8 > w->box.w ? tw + iw + 14 : 0; }
@@ -2185,7 +2206,7 @@ static int fit_need(const struct du_widget *w)
 static struct du_rect fit_extent(const struct du_widget *w)
 {
     struct du_rect r = w->box;
-    if ((w->kind == DU_LABEL || w->kind == DU_CHECKBOX || w->kind == DU_RADIO) && !strchr(w->text, '\n')) {
+    if ((w->kind == DU_LABEL || w->kind == DU_CHECKBOX || w->kind == DU_RADIO) && !strchr(w->text, '\n') && !du_check_wraps(w)) {
         int tw = du_label_width(w->text) + (w->kind == DU_LABEL ? 0 : 19);
         if (tw > r.w) r.w = tw;
     }

@@ -516,6 +516,35 @@ python3 scripts/make_update.py build --base legacy/local/deploy/installed-manife
 python3 scripts/make_update.py inspect <file>.cup --base-image <installed ciukios.img>   # checks every patch
 ```
 
+Release tooling (fx-updatedist, `docs/design/ciukios-update.md` 14.2-14.4). The
+commands only write the local `--out` directory; nothing is uploaded. Each
+signing command first checks that the `--key` file exists.
+
+```sh
+# 1. A channel's first public ISO: a header-only signed feed, so its computers read "up to date".
+python3 scripts/make_update.py feed-init --channel beta --out <dir> --sequence N
+# 2. Every later release: --previous-feed is the published feed.txt (or the feed-init one).
+python3 scripts/make_update.py release --release <release.json> --notes <notes.txt> --out <dir> \
+    --sequence N [--valid-days 90] --previous-feed <published feed.txt>   # one package per earlier release and edition,
+    # plus <dir>/updates/<channel>/{feed.txt,feed.sig,site.json,notes/} and <dir>/states/ (kept locally)
+# 3. Before a feed expires: renew validity and sequence, sign again.
+python3 scripts/make_update.py feed-resign --feed <dir>/updates/<channel>/feed.txt --sequence N
+```
+
+- The sequence must exceed every earlier feed of the channel (the
+  `--previous-feed` and a `feed.txt` already in `--out`); `--force` replaces a
+  feed in `--out` but never bypasses the sequence check.
+- `release` refuses, naming them, when a version the previous feed updated
+  computers to (`to_identity`) has no package in the new release (and is not
+  the new release's own target): add its installed state to `earlier[]`. A
+  refused release leaves nothing in `--out`.
+- Upload only `<dir>/updates/` to the site (`/updates/<channel>/...`).
+  `<dir>/states/` is the next release's input and is never published.
+- Test feeds use a non-public channel (`qemu`), set explicitly on the test
+  computer (`ciuki-update config channel=qemu`); the public channel's
+  sequences start above any test sequence, and test feeds and packages are
+  deleted after the test.
+
 On CiukiOS (administrators): `ciuki-update stage <package.cup>` verifies the
 signature and every file hash and arms the apply for the next start;
 `ciuki-update status`, `confirm`, `cancel`, `rollback`, `trial on|off`. The

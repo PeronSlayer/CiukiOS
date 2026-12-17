@@ -466,6 +466,7 @@ static const struct { const char *ext, *type; enum fm_kind kind; } types[] = {
     {"elf", N_("ELF Program"), FM_KIND_FILE}, {"img", N_("Disk Image"), FM_KIND_FILE},
     {"lnk", N_("Shortcut"), FM_KIND_FILE}, {"pif", N_("MS-DOS Shortcut"), FM_KIND_APP},
     {"iso", N_("CD-ROM Image"), FM_KIND_FILE}, {"zip", N_("ZIP Archive"), FM_KIND_FILE},
+    {"cup", N_("CiukiOS Update Package"), FM_KIND_FILE},   /* fx-updatedist: opens in CiukiOS Update (HKCR\.cup) */
 };
 
 /* filesperf: index of the registered type of an extension, or -1. Every table

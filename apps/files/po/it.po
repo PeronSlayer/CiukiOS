@@ -3305,6 +3305,10 @@ msgid "ZIP Archive"
 msgstr "Archivio ZIP"
 
 #: apps/files/model.c
+msgid "CiukiOS Update Package"
+msgstr "Pacchetto di aggiornamento di CiukiOS"
+
+#: apps/files/model.c
 msgid "Device"
 msgstr "Periferica"
 

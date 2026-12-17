@@ -128,6 +128,7 @@ check cp.printers kind=program area=2 bound=20000 program=control arg=--panel=pr
 check cp.performance kind=program area=2 bound=20000 program=control arg=--panel=performance rows=ST-15
 check cp.default-programs kind=program area=2 bound=20000 program=control arg=--panel=default-programs rows=FM-25,FM-26
 check cp.accwiz kind=program area=2 bound=20000 program=control arg=--panel=accwiz rows=AC-7
+check cp.update kind=program area=2 bound=20000 program=control arg=--panel=update
 check cp.printers_folder kind=program area=2 bound=15000 program=printers rows=PR-1,PR-3
 check acc.ciuknote kind=program area=3 bound=20000 program=ciuknote rows=AX-1,CD-2,CD-6
 check acc.wordpad kind=program area=3 bound=20000 program=wordpad rows=AX-2,CD-4

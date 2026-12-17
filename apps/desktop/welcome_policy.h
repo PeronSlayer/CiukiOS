@@ -35,6 +35,8 @@ static inline int desk_update_restart(const char *application, const char *title
  * otherwise give one: only these fixed options. */
 static inline int desk_welcome_argument(const char *program, const char *argument)
 {
-    return program && argument && !strcmp(program, "schedtask") && !strcmp(argument, "--maintenance");
+    return program && argument && ((!strcmp(program, "schedtask") && !strcmp(argument, "--maintenance")) ||
+                                   /* fx-updatedist: the Automatic Updates notification's Install and Download */
+                                   (!strcmp(program, "update") && !strcmp(argument, "--page=install")));
 }
 #endif

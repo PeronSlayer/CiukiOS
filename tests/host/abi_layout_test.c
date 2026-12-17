@@ -2167,7 +2167,7 @@ _Static_assert(CP_DESKTOP_WEB==28,"fx-cpia Desktop Web page");
 _Static_assert(CP_PRINTERS_PAGE==29,"fx-cpia Printers launch page");
 _Static_assert(CP_PERFORMANCE==30 && CP_DEFAULT_PROGRAMS==31 && CP_ACCESS_WIZARD==32,
                "settings navigation routes appended after Printers");
-_Static_assert(CP_PAGES==34,"settings page count, existing IDs unchanged");
+_Static_assert(CP_PAGES==35,"settings page count, existing IDs unchanged");
 _Static_assert(CP_CAT_APPEARANCE==0 && CP_CAT_HARDWARE==1 && CP_CAT_CONNECTIONS==2 && CP_CAT_ACCOUNTS==3,"fx-cpia category order");
 _Static_assert(CP_CAT_TIME==4 && CP_CAT_ACCESS==5 && CP_CAT_PROGRAMS==6 && CP_CAT_SYSTEM==7 && CP_CATEGORIES==8,"fx-cpia category count");
 
@@ -3332,6 +3332,40 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SYSTEM_SETTING_DISPLAY3D", CIUKI_SYSTEM_SETTING_DISPLAY3D, 11u},
     {"constant.CIUKI_SYSTEM_SETTING_WATCHDOG", CIUKI_SYSTEM_SETTING_WATCHDOG, 12u},
     {"constant.CIUKI_SYSTEM_SETTING_PCCARD", CIUKI_SYSTEM_SETTING_PCCARD, 13u},
+    {"constant.CIUKI_SYSTEM_SETTING_UPDATES", CIUKI_SYSTEM_SETTING_UPDATES, 14u},
+    /* fx-updatedist: the download cache. */
+    {"constant.CIUKI_RECOVERY_UPDATE_CACHE", CIUKI_RECOVERY_UPDATE_CACHE, 18u},
+    {"constant.CIUKI_UPDATE_CACHE_VERSION", CIUKI_UPDATE_CACHE_VERSION, 1u},
+    {"constant.CIUKI_UPDATE_CACHE_INFO", CIUKI_UPDATE_CACHE_INFO, 0u},
+    {"constant.CIUKI_UPDATE_CACHE_FEED", CIUKI_UPDATE_CACHE_FEED, 1u},
+    {"constant.CIUKI_UPDATE_CACHE_BEGIN", CIUKI_UPDATE_CACHE_BEGIN, 2u},
+    {"constant.CIUKI_UPDATE_CACHE_WRITE", CIUKI_UPDATE_CACHE_WRITE, 3u},
+    {"constant.CIUKI_UPDATE_CACHE_CLEAR", CIUKI_UPDATE_CACHE_CLEAR, 4u},
+    {"constant.CIUKI_UPDATE_CACHE_STAGE", CIUKI_UPDATE_CACHE_STAGE, 5u},
+    {"constant.CIUKI_UPDATE_CACHE_SELECTED", CIUKI_UPDATE_CACHE_SELECTED, 1u},
+    {"constant.CIUKI_UPDATE_CACHE_COMPLETE", CIUKI_UPDATE_CACHE_COMPLETE, 2u},
+    {"constant.CIUKI_UPDATE_CACHE_DATA_MAX", CIUKI_UPDATE_CACHE_DATA_MAX, 32768u},
+    {"constant.CIUKI_UPDATE_CACHE_FEED_MAX", CIUKI_UPDATE_CACHE_FEED_MAX, 65536u},
+    {"constant.CIUKI_UPDATE_CACHE_SIGNATURE_MAX", CIUKI_UPDATE_CACHE_SIGNATURE_MAX, 80u},
+    {"sizeof.ciuki_update_cache", sizeof(struct ciuki_update_cache), 388u},
+    {"alignof.ciuki_update_cache", _Alignof(struct ciuki_update_cache), 4u},
+    {"offsetof.ciuki_update_cache.version", __builtin_offsetof(struct ciuki_update_cache, version), 0u},
+    {"offsetof.ciuki_update_cache.size", __builtin_offsetof(struct ciuki_update_cache, size), 4u},
+    {"offsetof.ciuki_update_cache.action", __builtin_offsetof(struct ciuki_update_cache, action), 8u},
+    {"offsetof.ciuki_update_cache.flags", __builtin_offsetof(struct ciuki_update_cache, flags), 12u},
+    {"offsetof.ciuki_update_cache.data", __builtin_offsetof(struct ciuki_update_cache, data), 16u},
+    {"offsetof.ciuki_update_cache.length", __builtin_offsetof(struct ciuki_update_cache, length), 20u},
+    {"offsetof.ciuki_update_cache.offset", __builtin_offsetof(struct ciuki_update_cache, offset), 24u},
+    {"offsetof.ciuki_update_cache.total", __builtin_offsetof(struct ciuki_update_cache, total), 28u},
+    {"offsetof.ciuki_update_cache.held", __builtin_offsetof(struct ciuki_update_cache, held), 32u},
+    {"offsetof.ciuki_update_cache.sequence", __builtin_offsetof(struct ciuki_update_cache, sequence), 36u},
+    {"offsetof.ciuki_update_cache.signature_bytes", __builtin_offsetof(struct ciuki_update_cache, signature_bytes), 40u},
+    {"offsetof.ciuki_update_cache.error", __builtin_offsetof(struct ciuki_update_cache, error), 44u},
+    {"offsetof.ciuki_update_cache.signature", __builtin_offsetof(struct ciuki_update_cache, signature), 48u},
+    {"offsetof.ciuki_update_cache.sha256", __builtin_offsetof(struct ciuki_update_cache, sha256), 128u},
+    {"offsetof.ciuki_update_cache.name", __builtin_offsetof(struct ciuki_update_cache, name), 196u},
+    {"offsetof.ciuki_update_cache.channel", __builtin_offsetof(struct ciuki_update_cache, channel), 260u},
+    {"offsetof.ciuki_update_cache.reason", __builtin_offsetof(struct ciuki_update_cache, reason), 292u},
     {"constant.CIUKI_COMPONENT_VERSION", CIUKI_COMPONENT_VERSION, 1u},
     {"constant.CIUKI_COMPONENT_REMOVE", CIUKI_COMPONENT_REMOVE, 0u},
     {"constant.CIUKI_COMPONENT_ADD", CIUKI_COMPONENT_ADD, 1u},

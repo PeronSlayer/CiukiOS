@@ -841,6 +841,7 @@ static void test_settings(void)
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\n",6)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\n",6)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_PCCARD,"memory=auto\n",12)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_UPDATES,"automatic=off\n",14)==-EPERM);
     }
     /* fx-agpport: the 3D hardware-path switches, administrators only,
      * validated as the boot reader parses them. */
@@ -885,6 +886,21 @@ static void test_settings(void)
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=0xd0000-0xd3fff\n",23));
     CHECK(!kernel_read("C:/System/Settings/pccard.cfg",text,sizeof(text),&n) && n==23 && !memcmp(text,"memory=0xd0000-0xd3fff\n",23));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=auto\n",12));
+    /* fx-updatedist: the Automatic Updates settings (Windows Me's three
+     * choices, the feed base and the channel), per machine, administrators
+     * only, validated as the agent parses them (update_config_parse). */
+    CHECK(!kernel_exists("C:/System/Settings/update.cfg"));
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_UPDATES,"automatic=sometimes\n",20)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_UPDATES,"automatic=off\nautomatic=off\n",28)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_UPDATES,"feed=ftp://ciukios.com/updates\n",31)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_UPDATES,"channel=Beta\n",13)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_UPDATES,"proxy=1\n",8)==-EINVAL);
+    CHECK(!kernel_exists("C:/System/Settings/update.cfg"));
+    {
+        static const char updates[]="automatic=notify\nfeed=https://ciukios.com/updates\nchannel=beta\n";
+        CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_UPDATES,updates,sizeof(updates)-1));
+        CHECK(!kernel_read("C:/System/Settings/update.cfg",text,sizeof(text),&n) && n==sizeof(updates)-1 && !memcmp(text,updates,n));
+    }
     test_system_edit();
     CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
     CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:/System/Settings/" UPDATE_TRIAL_LEAF));
@@ -1249,8 +1265,8 @@ static void h13_native(void)
     H13_REFUSED(&admin, "remote session create", h13_security(&admin, CIUKI_SECURITY_REMOTE_SESSION_CREATE, 0, 0), -EPERM, -EPERM);
     H13_REFUSED(&alice, "remote session end", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_END, 0, 0), -EINVAL, -EINVAL);
     H13_REFUSED(&alice, "remote session query", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_QUERY, 0, 0), -EINVAL, -EINVAL);
-    /* fx-hungdump: 17 (TASK_DUMP) is served now; the first unassigned operation is 18. */
-    static const uint32_t unknown_99[] = {18, 64, 0x7fffffffu, 0xffffffffu};
+    /* fx-hungdump: 17 (TASK_DUMP); fx-updatedist: 18 (UPDATE_CACHE). The first unassigned operation is 19. */
+    static const uint32_t unknown_99[] = {19, 64, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_99) / sizeof(*unknown_99); i++)
         H13_REFUSED(&admin, "unknown call-99 service", h13_recovery(&admin, unknown_99[i], 32), -ENOSYS, -ENOSYS);
     H13_REFUSED(&admin, "unknown SETTING", setting(&admin, 99, "x\n", 2), -EINVAL, -EINVAL);
@@ -1494,6 +1510,89 @@ static void test_census_refusals(void)
     puts("fx-census H16 UPDATE: mutations refused to Standard users, Guest and a no-session subject; read-only STATUS allowed; "
          "DISPLAY_GET_CAPTURE refused outside the SSH service lineage, administrators and plain SYSTEM included PASS");
 }
+/* fx-updatedist: call 99 UPDATE_CACHE (the Automatic Updates download cache in
+ * the sealed C:\SYSTEM\UPDATE). INFO answers every caller; FEED, BEGIN, WRITE
+ * and CLEAR need an administrator, SYSTEM or a logged-on member of Users who is
+ * not a Guest (a standard user's agent downloads, as in Windows Me); a Guest
+ * and a subject without a session are refused before the cache is touched.
+ * Malformed records are refused before any work. */
+extern unsigned host_update_cache_calls,host_update_clears_admin,host_update_admits,host_update_reads;
+extern int host_update_admit;
+extern char host_update_admit_sha[68],host_update_admit_channel[32];
+static int32_t cache_as(struct actor *a,uint32_t action,uint32_t size)
+{
+    struct ciuki_update_cache r={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(r),.action=action,.total=4096};
+    memcpy(r.sha256,"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",64);
+    memcpy(r.name,"next.cup",9); memcpy(r.channel,"beta",5);
+    return service(a,CIUKI_RECOVERY_UPDATE_CACHE,&r,size);
+}
+static void test_update_cache_admission(void)
+{
+    static const uint32_t mutating[]={CIUKI_UPDATE_CACHE_BEGIN,CIUKI_UPDATE_CACHE_CLEAR};
+    struct actor *refused[]={&guest,&service_subject};
+    for(unsigned i=0;i<2;i++) for(unsigned k=0;k<2;k++) {
+        unsigned calls=host_update_cache_calls;
+        CHECK(cache_as(refused[i],mutating[k],sizeof(struct ciuki_update_cache))==-EPERM);
+        CHECK(host_update_cache_calls==calls);
+    }
+    struct actor *allowed[]={&alice,&bob,&admin,&systemp};
+    for(unsigned i=0;i<4;i++) for(unsigned k=0;k<2;k++) {
+        unsigned calls=host_update_cache_calls;
+        int32_t e=cache_as(allowed[i],mutating[k],sizeof(struct ciuki_update_cache));
+        CHECK(e!=-EPERM && e!=-EACCES && host_update_cache_calls>calls);
+    }
+    unsigned calls=host_update_cache_calls;
+    int32_t e=cache_as(&guest,CIUKI_UPDATE_CACHE_INFO,sizeof(struct ciuki_update_cache));
+    CHECK(e!=-EPERM && host_update_cache_calls>calls);
+    calls=host_update_cache_calls;
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_INFO,sizeof(struct ciuki_update_cache)-4)==-EINVAL);
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_STAGE+1,sizeof(struct ciuki_update_cache))==-EINVAL);
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_FEED,sizeof(struct ciuki_update_cache))==-EINVAL);    /* no feed bytes */
+    struct ciuki_update_cache w={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(w),.action=CIUKI_UPDATE_CACHE_WRITE,
+                                 .data=REC,.length=CIUKI_UPDATE_CACHE_DATA_MAX+1};
+    CHECK(service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&w,sizeof(w))==-EINVAL);
+    CHECK(host_update_cache_calls==calls);
+    /* Round 2: CLEAR carries the caller's authority (the cache keeps a complete
+     * offered download from standard users); STAGE of the cached download is
+     * administrator-only, refused before the cache for every other subject,
+     * and runs the admission (expected package, channel) before any staging. */
+    unsigned admin_clears=host_update_clears_admin;
+    (void)cache_as(&alice,CIUKI_UPDATE_CACHE_CLEAR,sizeof(struct ciuki_update_cache));
+    CHECK(host_update_clears_admin==admin_clears);
+    (void)cache_as(&admin,CIUKI_UPDATE_CACHE_CLEAR,sizeof(struct ciuki_update_cache));
+    CHECK(host_update_clears_admin==admin_clears+1);
+    struct actor *not_admin[]={&guest,&service_subject,&alice,&bob};
+    for(unsigned i=0;i<4;i++) {
+        unsigned before=host_update_cache_calls,admits=host_update_admits,reads=host_update_reads;
+        CHECK(cache_as(not_admin[i],CIUKI_UPDATE_CACHE_STAGE,sizeof(struct ciuki_update_cache))==-EPERM);
+        CHECK(host_update_cache_calls==before && host_update_admits==admits && host_update_reads==reads);
+    }
+    struct ciuki_update_cache st={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(st),.action=CIUKI_UPDATE_CACHE_STAGE};
+    memcpy(st.sha256,"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",64); memcpy(st.channel,"beta",5);
+    unsigned admits=host_update_admits,reads=host_update_reads;
+    memset(&update_view,0,sizeof(update_view)); update_view.phase=CIUKI_UPDATE_PHASE_DONE; update_view.sequence=41; update_cached=true;
+    host_update_admit=-ESTALE;                                        /* ESTALE: the feed no longer offers it */
+    CHECK(service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&st,sizeof(st))==-ESTALE);
+    CHECK(host_update_admits==admits+1 && host_update_reads==reads);  /* refused before the staging job */
+    CHECK(!strcmp(host_update_admit_sha,"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"));
+    CHECK(!strcmp(host_update_admit_channel,"beta") && strstr(st.reason,"no longer offers") && st.error==-ESTALE);
+    /* a refused admission installs nothing: the view keeps the last installation */
+    CHECK(update_cached && !update_busy && update_view.phase==CIUKI_UPDATE_PHASE_DONE && update_view.sequence==41);
+    update_cached=false;
+    host_update_admit=0;                                              /* admitted: the staging job runs */
+    memcpy(st.reason,"x",2);
+    (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&st,sizeof(st));
+    CHECK(host_update_admits==admits+2 && host_update_reads>reads && !update_busy);
+    update_busy=true;admits=host_update_admits;                       /* another update operation holds the flag */
+    CHECK(service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&st,sizeof(st))==-EBUSY && host_update_admits==admits);
+    update_busy=false;host_update_admit=-ENOSYS;update_cached=false;memset(&update_view,0,sizeof(update_view));
+    calls=host_update_cache_calls;
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_STAGE+1,sizeof(struct ciuki_update_cache))==-EINVAL);
+    CHECK(host_update_cache_calls==calls);
+    puts("fx-updatedist UPDATE_CACHE: Guest and no-session subjects refused before the cache; standard users, administrators "
+         "and SYSTEM reach it; INFO open; malformed records refused; CLEAR carries the caller's authority; STAGE of the "
+         "download administrator-only, admitted (expected package, channel) under the update flag before staging PASS");
+}
 /* fx-updateux: production syscall adapter, mock transaction boundary (the
  * real FAT transaction and cuts are covered by test_update_apply.c). */
 extern bool host_update_available;
@@ -1598,6 +1697,7 @@ int main(int argc,char **argv)
     test_fonts();
     test_k08_settings(); /* sec-k08 */
     test_census_refusals(); /* fx-census */
+    test_update_cache_admission(); /* fx-updatedist */
     test_updateux_adapter();
 #ifdef CIUKI_POLICY_COVERAGE
     h13_native(); h13_cost(); /* sec-k08: H13 native frontend and bounded cost */

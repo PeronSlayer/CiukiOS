@@ -37,6 +37,7 @@ int cp_applet_message(struct ciuki_message *m,uint32_t serial,int page)
 {
     const char *target="control",*arg=NULL;
     if(page==CP_PRINTERS_PAGE) { target="printers";arg=""; }
+    else if(page==CP_UPDATE) { target="update";arg=""; }   /* fx-updatedist */
     else if(page==CP_DISPLAY) arg="--panel=display";
     else if(page==CP_POWER) arg="--panel=power";
     else if(page==CP_DESKTOP_THEMES) arg="--panel=themes";

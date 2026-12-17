@@ -41,6 +41,20 @@
   make_update.py serve [--dir build/f0/update] [--bind 0.0.0.0] [--port 8080]
       Plain HTTP on the LAN (http.server) for a CiukiOS that fetches by URL;
       the trial cycle (scripts/ciuki_deploy.py) copies packages over scp.
+  make_update.py feed-init --channel beta --out <dir> --sequence N [--previous-feed F] [--key ...]
+      The first, header-only signed feed of a channel with no earlier release
+      (computers installed from its ISO read "up to date").
+  make_update.py release --release release.json --notes notes.txt --out <dir> --sequence N
+                         [--previous-feed <published feed.txt>] [--force] [--key ...]
+      Per-release packages, the signed feed, notes and site.json under
+      <dir>/updates/<channel>/ (only that tree is uploaded; <dir>/states/
+      stays local). The sequence must exceed every earlier feed (the
+      --previous-feed and a feed.txt in --out; --force does not bypass it),
+      and every to_identity of the previous feed must have a package (or be
+      the new release's own target).
+  make_update.py feed-resign --feed <feed.txt> --sequence N [--valid-days 90]
+      Renew a feed's sequence and expiry and sign it again.
+  Every signing command checks first that the --key file exists.
 
 Package layout (docs/design/ciukios-update.md 3.1; src/kernel/include/ciuki/update.h):
   "CUP1" | u32 manifest bytes | u32 signature bytes | u32 payload bytes |
@@ -57,6 +71,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import html
 import http.server
 import importlib.util
 import json
@@ -735,7 +750,20 @@ def component_names(entries) -> str:
     return "; ".join(sorted(groups))
 
 
-def manifest_text(version: str, base_image: str, base_identity: str, target_identity: str, entries) -> str:
+def check_headers(headers) -> dict:
+    """fx-updatedist: extra manifest header lines of release mode (title replaces the default one)."""
+    headers = dict(headers or {})
+    for key, value in headers.items():
+        if not re.fullmatch(r"[a-z_]+", key) or not isinstance(value, str) or not value or "\n" in value \
+                or any(ord(c) < 32 or ord(c) > 126 for c in value):
+            raise SystemExit(f"make_update: manifest header refused: {key}={value!r}")
+    if len(headers.get("title", "")) > 63:
+        raise SystemExit("make_update: manifest title longer than 63 bytes")
+    return headers
+
+
+def manifest_text(version: str, base_image: str, base_identity: str, target_identity: str, entries, headers=None) -> str:
+    headers = check_headers(headers)
     created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     patches = any(e[0] == "patch" for e in entries)
     # The device agent stores the version in char[48] (include/ciuki/update.h) and refuses a longer
@@ -745,13 +773,14 @@ def manifest_text(version: str, base_image: str, base_identity: str, target_iden
     lines = [f"cup={2 if patches else 1}", f"version={version}", f"created={created}", f"base_image_sha256={base_image}",
              f"base_identity={base_identity}", f"target_identity={target_identity}"]
     restart_files = sum(restart_path(e[3]) for e in entries)
-    lines += ["title=CiukiOS Update", f"apply={'restart' if restart_files or LAYOUT_MIGRATION else 'live'}",
+    lines += [f"title={headers.pop('title', 'CiukiOS Update')}", f"apply={'restart' if restart_files or LAYOUT_MIGRATION else 'live'}",
               f"restart_files={restart_files}", f"components={component_names(entries)}"]
     # fx-layout-exec: the one package that installs the bridge also asks for the native layout. The agent
     # seals the request when this version is confirmed and the executor runs at the next start. Agents
     # without the executor ignore the key (unknown header keys are signed but not interpreted).
     if LAYOUT_MIGRATION:
         lines.append("capability=layout-migration=nlm1")
+    lines += [f"{k}={v}" for k, v in headers.items()]
     for e in entries:
         action, size, digest, path = e[:4]
         if not 0 <= size <= PACKAGE_MAX:
@@ -773,7 +802,16 @@ def check_path(path: str):
         raise SystemExit(f"make_update: path refused: {path}")
 
 
+def require_key(key: Path):
+    """The private key is a file given by path (never copied, never printed): refuse plainly before any work when it
+    is missing, instead of an openssl error after the packages were built."""
+    if not Path(key).is_file():
+        raise SystemExit(f"make_update: the signing key {key} does not exist or is not a file; pass --key with the "
+                         "path of the private key")
+
+
 def sign(manifest: bytes, key: Path) -> bytes:
+    require_key(key)
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as temp:
         m = Path(temp) / "manifest.txt"
         m.write_bytes(manifest)
@@ -923,8 +961,8 @@ def check_staging_space(parts, builder: Builder, old_files, free_bytes: int | No
 
 
 def write_package(builder: Builder, entries, out: Path, key: Path, pub: Path, version: str, base_image: str,
-                  base_identity: str, target_identity: str, max_part_bytes: int = PACKAGE_MAX) -> Path:
-    text = manifest_text(version, base_image, base_identity, target_identity, entries).encode("ascii")
+                  base_identity: str, target_identity: str, max_part_bytes: int = PACKAGE_MAX, headers=None) -> Path:
+    text = manifest_text(version, base_image, base_identity, target_identity, entries, headers).encode("ascii")
     if len(text) > MANIFEST_MAX or len(entries) > FILES_MAX:
         raise SystemExit("make_update: the manifest exceeds the kernel's limits (256 KiB, 4096 files); use --budget or --defer")
     signature = sign(text, key)
@@ -963,7 +1001,8 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
                    delta: str = "auto", delta_threshold: float = DELTA_THRESHOLD, budget: int | None = None,
                    rollback_bytes: int = 0, cluster: int = 4096,
                    with_private_payloads: bool = False, max_part_bytes: int | None = None,
-                   retain_dos_base: tuple[Path, ...] = (), free_bytes: int | None = None) -> list[tuple[Path, Path | None]]:
+                   retain_dos_base: tuple[Path, ...] = (), free_bytes: int | None = None,
+                   headers: dict | None = None) -> list[tuple[Path, Path | None]]:
     if free_bytes is not None and free_bytes < 0:
         raise SystemExit("make_update: --free-bytes must be nonnegative")
     manifest_path = image.parent / "build-manifest.json"
@@ -1024,6 +1063,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         elif not reads:
             print("make_update: the installed kernel predates `file patch` (no patch=cdl1 marker): whole files only", file=sys.stderr)
     builder = Builder(image, sources, use_deltas, delta_threshold, overrides)
+    extra = {"headers": headers} if headers else {}    # release mode only
     kmod_scratch = image.parent / ".kmod-closure"
     marker = "-private" if private or (with_private_payloads and prior_private) else ""      # a package with private payloads says so in its name
     stem = out or image.parent / "update" / f"{version.replace(' ', '_')}-{target_identity[:8]}{marker}.cup"
@@ -1032,7 +1072,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         check_module_closure([new_files], sources, kmod_scratch)
         check_staging_space([(new_files, entries)], builder, old_files, free_bytes, rollback_bytes, cluster)
         package = write_package(builder, entries, stem, key, pub, package_version(version), base_image, base_identity, target_identity,
-                                part_limit)
+                                part_limit, **extra)
         if retained and state_out is None:
             # This installed identity includes historical bases absent from
             # the pristine canonical image. Preserve the next update's base.
@@ -1053,7 +1093,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         name = stem if len(parts) == 1 else stem.with_name(f"{stem.stem}-{k}of{len(parts)}.cup")
         target = identity_of(files)
         label = labels[k - 1]
-        package = write_package(builder, entries, name, key, pub, label, base_image, identity, target, part_limit)
+        package = write_package(builder, entries, name, key, pub, label, base_image, identity, target, part_limit, **extra)
         state_path = state_out if (k == len(parts) and state_out) else name.with_suffix(".state.json")
         save_state(state_path, base_image, files)
         results.append((package, state_path))
@@ -1272,6 +1312,443 @@ def inspect(args):
     return 0 if ok else 1
 
 
+# ---------------------------------------------------------------------------------------------
+# fx-updatedist: the signed update feed and the release command (docs/design/ciukios-update.md 14.2, 14.3)
+
+FEED_DOMAIN = b"CiukiOS-update-feed-1\x00"      # 22 bytes, keeps a feed signature apart from a package signature
+FEED_MAX = 65536
+FEED_RECORDS_MAX = 64
+FEED_U32 = (1 << 32) - 1
+FEED_KEY = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+FEED_DATE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+FEED_URL = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+FEED_HEADER_KEYS = ("format", "channel", "sequence", "issued", "expires")
+FEED_RECORD_KEYS = ("from_identity", "edition", "to_identity", "version", "url", "size", "sha256", "restart",
+                    "notes_it", "notes_en", "free_space")
+FEED_STAGE_MARGIN = 4 << 20
+
+
+def sign_feed(feed: bytes, key: Path) -> bytes:
+    return sign(FEED_DOMAIN + feed, key)
+
+
+def verify_feed(feed: bytes, signature: bytes, pub: Path) -> bool:
+    return verify(FEED_DOMAIN + feed, signature, pub)
+
+
+def _feed_date(value: str, what: str) -> dt.datetime:
+    if not FEED_DATE.match(value):
+        raise ValueError(f"{what} is not YYYY-MM-DDTHH:MM:SSZ: {value!r}")
+    try:
+        return dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise ValueError(f"{what} is not a valid date: {value!r}") from None
+
+
+def _feed_number(value: str, what: str, low: int, high: int, leading_zero: bool = False):
+    if not re.fullmatch(r"[0-9]+", value) or (not leading_zero and len(value) > 1 and value[0] == "0"):
+        raise ValueError(f"{what} is not a plain decimal: {value!r}")
+    if not low <= int(value) <= high:
+        raise ValueError(f"{what} outside {low}..{high}: {value}")
+    return int(value)
+
+
+def _feed_url(value: str, what: str):
+    if len(value.encode()) > 160 or not FEED_URL.match(value) or any(p in (".", "..") for p in value.split("/")):
+        raise ValueError(f"{what} is not a relative path: {value!r}")
+
+
+def parse_feed(text: bytes):
+    """Strict reader of feed.txt (14.2): (header, records) or ValueError with the reason."""
+    if len(text) > FEED_MAX:
+        raise ValueError("feed larger than 65536 bytes")
+    if any(b < 32 and b != 10 or b == 127 for b in text):
+        raise ValueError("control byte (CR, NUL or other) in the feed")
+    try:
+        body = text.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("feed is not UTF-8") from None
+    if not body.endswith("\n"):
+        raise ValueError("feed does not end with a line feed")
+    header: dict[str, str] = {}
+    records: list[dict[str, str]] = []
+    current = header
+    for number, line in enumerate(body[:-1].split("\n"), 1):
+        key, eq, value = line.partition("=")
+        if not eq or not FEED_KEY.match(key):
+            raise ValueError(f"line {number} is not key=value with a valid key")
+        if len(value.encode()) > 255:
+            raise ValueError(f"line {number}: value longer than 255 bytes")
+        if key == "package":
+            if value != str(len(records) + 1):
+                raise ValueError(f"line {number}: package number {value!r} out of order (expected {len(records) + 1})")
+            if len(records) >= FEED_RECORDS_MAX:
+                raise ValueError("more than 64 records")
+            current = {}
+            records.append(current)
+            continue
+        if records and key in FEED_HEADER_KEYS:
+            raise ValueError(f"line {number}: header key {key} after package=")
+        if key in current:
+            raise ValueError(f"line {number}: duplicate key {key}")
+        current[key] = value
+    for key in FEED_HEADER_KEYS:
+        if key not in header:
+            raise ValueError(f"missing header key {key}")
+    if header["format"] != "1":
+        raise ValueError("unsupported feed format")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", header["channel"]):
+        raise ValueError("bad channel")
+    _feed_number(header["sequence"], "sequence", 1, FEED_U32)
+    issued, expires = _feed_date(header["issued"], "issued"), _feed_date(header["expires"], "expires")
+    if expires <= issued:
+        raise ValueError("expires is not later than issued")
+    for n, record in enumerate(records, 1):
+        for key in FEED_RECORD_KEYS:
+            if key not in record:
+                raise ValueError(f"record {n}: missing key {key}")
+        for key in ("from_identity", "to_identity", "sha256", "dos_sha256"):
+            if key in record and not HEX.match(record[key]):
+                raise ValueError(f"record {n}: {key} is not 64 lowercase hex digits")
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", record["edition"]):
+            raise ValueError(f"record {n}: bad edition")
+        for key in ("version", "from_version"):
+            if key in record:
+                raw = record[key].encode()
+                if not 1 <= len(raw) <= 47 or any(ord(c) < 32 or ord(c) == 127 for c in record[key]):
+                    raise ValueError(f"record {n}: bad {key}")
+        for key in ("url", "notes_it", "notes_en"):
+            _feed_url(record[key], f"record {n}: {key}")
+        _feed_number(record["size"], f"record {n}: size", 1, FEED_U32)
+        if record["restart"] not in ("live", "restart"):
+            raise ValueError(f"record {n}: restart is live or restart")
+        _feed_number(record["free_space"], f"record {n}: free_space", 0, (1 << 63) - 1)
+    return header, records
+
+
+def feed_text(header: dict, records: list[dict]) -> bytes:
+    lines = [f"{k}={header[k]}" for k in FEED_HEADER_KEYS]
+    for n, record in enumerate(records, 1):
+        lines.append(f"package={n}")
+        order = ["from_identity", "from_version", "edition", "dos_sha256", "to_identity", "version", "url", "size", "sha256",
+                 "restart", "notes_it", "notes_en", "free_space"]
+        lines += [f"{k}={record[k]}" for k in order if k in record]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def slug(label: str) -> str:
+    return re.sub(r"[^a-z0-9.-]", "", label.lower().replace(" ", "-"))
+
+
+def size_text(n: int) -> str:
+    """Windows units (1024-based): 850 KB, 12.3 MB, 1.2 GB."""
+    if n < 1024:
+        return f"{n} bytes"
+    if n < 1 << 20:
+        return f"{max(1, round(n / 1024))} KB"
+    if n < 1 << 30:
+        return f"{n / (1 << 20):.1f} MB"
+    return f"{n / (1 << 30):.1f} GB"
+
+
+def _utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0, tzinfo=None)
+
+
+def _stamp(when: dt.datetime) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def read_notes(path: Path) -> dict[str, list[str]]:
+    sections: dict[str, list[str]] = {}
+    current = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        m = re.fullmatch(r"\[(en|it)\]\s*", line)
+        if m:
+            current = m.group(1)
+            if current in sections:
+                raise SystemExit(f"make_update: notes section [{current}] repeated")
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+        elif line.strip():
+            raise SystemExit("make_update: notes text before the first [en]/[it] section")
+    out = {}
+    for lang in ("en", "it"):
+        if lang not in sections:
+            raise SystemExit(f"make_update: notes section [{lang}] is required")
+        paragraphs = [" ".join(x.strip() for x in block.splitlines()) for block in "\n".join(sections[lang]).split("\n\n")]
+        paragraphs = [p for p in paragraphs if p.strip()]
+        if not paragraphs:
+            raise SystemExit(f"make_update: notes section [{lang}] is empty")
+        out[lang] = paragraphs
+    return out
+
+
+def notes_page(lang: str, label: str, paragraphs: list[str]) -> str:
+    esc = html.escape
+    body = "\n".join(f"<p>{esc(p)}</p>" for p in paragraphs)
+    return (f'<!DOCTYPE html>\n<html lang="{lang}">\n<head>\n<meta charset="utf-8">\n'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            f'<title>CiukiOS {esc(label)}</title>\n</head>\n<body>\n<h1>CiukiOS {esc(label)}</h1>\n{body}\n</body>\n</html>\n')
+
+
+def _resolve(base: Path, value: str | None) -> Path | None:
+    if not value:
+        return None
+    p = Path(value)
+    return p if p.is_absolute() else (base / p).resolve()
+
+
+def free_space_bound(package_bytes: int, payload_bytes: int, manifest: str, old_files) -> int:
+    """Conservative upper bound of the free bytes C: needs: the downloaded package, the staged payload (a second copy of
+    the data), the base sizes of every replaced, patched or removed path (the rollback set), the largest new file (the
+    biggest temporary during its apply) and a 4 MiB margin."""
+    folded = {p.casefold(): r for p, r in old_files.items()}
+    rollback, largest = 0, 0
+    for line in manifest.splitlines():
+        if not line.startswith("file "):
+            continue
+        parts = line.split(" ")
+        action = parts[1]
+        if action == "patch":
+            rollback += int(parts[4])
+            largest = max(largest, int(parts[2]))
+            continue
+        path = line.split(" ", 4)[4]
+        if action in ("replace", "remove"):
+            rollback += folded.get(path.casefold(), ("", 0))[1]
+        if action != "remove":
+            largest = max(largest, int(parts[2]))
+    return package_bytes + payload_bytes + rollback + largest + FEED_STAGE_MARGIN
+
+
+def earlier_feeds(out: Path, channel: str, previous: str | None) -> list[tuple[Path, dict, list]]:
+    """The feeds a new feed of this channel follows: --previous-feed (the published feed.txt) and a feed.txt already in
+    --out. Each must parse and name the same channel."""
+    paths = []
+    if previous:
+        if not Path(previous).is_file():
+            raise SystemExit(f"make_update: the previous feed {previous} does not exist")
+        paths.append(Path(previous))
+    if (Path(out) / "updates" / channel / "feed.txt").is_file():
+        paths.append(Path(out) / "updates" / channel / "feed.txt")
+    feeds = []
+    for path in paths:
+        try:
+            header, records = parse_feed(path.read_bytes())
+        except ValueError as error:
+            raise SystemExit(f"make_update: {path} is not a valid feed: {error}") from None
+        if header["channel"] != channel:
+            raise SystemExit(f"make_update: {path} is the feed of channel {header['channel']}, not {channel}")
+        feeds.append((path, header, records))
+    return feeds
+
+
+def sequence_guard(sequence: int, feeds) -> None:
+    """Always on (round 2): a client refuses a feed whose sequence does not exceed the one it accepted, so a new feed
+    must exceed every earlier one; --force replaces a file in --out but never lowers this bar."""
+    for path, header, _ in feeds:
+        if sequence <= int(header["sequence"]):
+            raise SystemExit(f"make_update: --sequence must exceed {header['sequence']}, the sequence of {path} "
+                             "(--force does not change this)")
+
+
+def uncovered(feeds, records) -> list[str]:
+    """The computers an earlier feed updated (its to_identity values) that the new release neither updates (no
+    record starts from that identity) nor already counts as current (a record ends at it, as in a re-release of
+    the same build): they would read 'another version' and stay behind."""
+    known = {r["from_identity"] for r in records} | {r["to_identity"] for r in records}
+    missing = {}
+    for _, _, old in feeds:
+        for r in old:
+            if r["to_identity"] not in known:
+                missing.setdefault(r["to_identity"], f"{r['version']} {r['edition']} ({r['to_identity'][:12]})")
+    return sorted(missing.values())
+
+
+def release(args) -> int:
+    key, pub = Path(args.key), Path(args.pub)
+    require_key(key)
+    spec_path = Path(args.release).resolve()
+    spec = json.loads(spec_path.read_text())
+    base_dir = spec_path.parent
+    channel, label, date = spec["channel"], spec["version"], spec["date"]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", channel):
+        raise SystemExit("make_update: bad channel")
+    if not 1 <= len(label.encode()) <= 47 or any(ord(c) < 32 or ord(c) > 126 for c in label) or not slug(label):
+        raise SystemExit("make_update: the release label must be 1-47 printable ASCII bytes")
+    if not 1 <= args.sequence <= FEED_U32:
+        raise SystemExit("make_update: --sequence out of range")
+    if args.valid_days < 1:
+        raise SystemExit("make_update: --valid-days must be positive")
+    feeds = earlier_feeds(Path(args.out), channel, args.previous_feed)
+    if not feeds:
+        raise SystemExit(f"make_update: no earlier feed of channel {channel}: pass --previous-feed with the published "
+                         "feed.txt (a channel's first feed is made by feed-init)")
+    sequence_guard(args.sequence, feeds)
+    notes = read_notes(Path(args.notes))
+    site = Path(args.out) / "updates" / channel
+    if (site / "feed.txt").exists() and not args.force:
+        raise SystemExit(f"make_update: {site / 'feed.txt'} exists; pass --force to replace a published release")
+    new_images = {ed: _resolve(base_dir, v["image"]) for ed, v in spec["new"].items()}
+    for ed, image in new_images.items():
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", ed) or not (image.parent / "build-manifest.json").exists():
+            raise SystemExit(f"make_update: edition {ed!r}: image or its build-manifest.json is missing")
+    packages_dir = site / "packages"
+    # The installed file set after each package (the next release's "state" for machines that took this
+    # package): outside the published updates/ tree.
+    states_dir = Path(args.out) / "states"
+    records, entries, created = [], [], []
+    # A release can be installed in several ways (fresh from its ISO, or reached by an update that also retained
+    # an older DOS base), each with its own identity: list each as another "earlier" entry with the same version.
+    # Their package names then carry the installed identity's first 8 hex digits.
+    plan = []
+    for earlier in spec["earlier"]:
+        for ed in sorted(set(spec["new"]) & {k for k in earlier if k not in ("version", "date")}):
+            state = _resolve(base_dir, earlier[ed]["state"])
+            plan.append((earlier["version"], ed, state, _resolve(base_dir, earlier[ed].get("image")),
+                         identity_of(base_files(state)[0])))
+    seen = {}
+    for e_label, ed, _, _, identity in plan:
+        seen[(slug(e_label), ed)] = seen.get((slug(e_label), ed), 0) + 1
+    if len({p[4] + p[1] for p in plan}) != len(plan):
+        raise SystemExit("make_update: two earlier entries describe the same installed identity and edition")
+    for e_label, ed, state, installed, identity in plan:
+        suffix = f"-{identity[:8]}" if seen[(slug(e_label), ed)] > 1 else ""
+        name = f"ciukios-{slug(label)}-from-{slug(e_label)}-{ed}{suffix}.cup"
+        out = packages_dir / name
+        headers = {"title": f"CiukiOS {label}", "release": label, "base_version": e_label, "edition": ed}
+        states_dir.mkdir(parents=True, exist_ok=True)
+        built = build_packages(new_images[ed], state, out, key, None, pub, base_image_file=installed, delta=args.delta,
+                               headers=headers, state_out=states_dir / (name[:-4] + ".state.json"))
+        created.extend(built)
+        if len(built) != 1:
+            for package, state_file in built:
+                package.unlink(missing_ok=True)
+                if state_file:
+                    state_file.unlink(missing_ok=True)
+            raise SystemExit(f"make_update: {name} does not fit one package (it would split); not a feed-able release")
+        data = out.read_bytes()
+        manifest, signature, payload = parse_package(data)
+        if not verify(manifest, signature, pub):
+            raise SystemExit(f"make_update: {name}: package signature does not verify")
+        text = manifest.decode("ascii")
+        fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("file "))
+        old_files, _ = base_files(state)
+        dos = next((r[0] for p, r in old_files.items() if p.casefold() == "/system/dos/unified.img"), None)
+        record = {"from_identity": fields["base_identity"], "from_version": e_label, "edition": ed,
+                  "to_identity": fields["target_identity"], "version": label, "url": f"packages/{name}",
+                  "size": str(len(data)), "sha256": sha256_bytes(data), "restart": fields["apply"],
+                  "notes_it": f"notes/{slug(label)}-it.html", "notes_en": f"notes/{slug(label)}-en.html",
+                  "free_space": str(free_space_bound(len(data), len(payload), text, old_files))}
+        if dos:
+            record["dos_sha256"] = dos
+        records.append(record)
+        entries.append({"version": label, "date": date, "edition": ed, "from_version": e_label,
+                        "from_identity": record["from_identity"], "to_identity": record["to_identity"],
+                        "for_en": f"For computers with CiukiOS {e_label}" + (" (Games edition)" if ed == "games" else ""),
+                        "for_it": f"Per i computer con CiukiOS {e_label}" + (" (edizione Games)" if ed == "games" else ""),
+                        "file": name, "url": record["url"], "size": len(data), "size_text": size_text(len(data)),
+                        "sha256": record["sha256"], "restart": record["restart"]})
+    if not records:
+        raise SystemExit("make_update: no earlier release shares an edition with the new one")
+    stranded = uncovered(feeds, records)
+    if stranded:
+        for package, state_file in created:      # nothing of a refused release stays in --out
+            package.unlink(missing_ok=True)
+            if state_file:
+                state_file.unlink(missing_ok=True)
+        raise SystemExit("make_update: the new release has no package for computers updated by the previous feed: "
+                         + ", ".join(stranded) + "; add their installed states to \"earlier\"")
+    issued = _utc_now()
+    header = {"format": "1", "channel": channel, "sequence": str(args.sequence), "issued": _stamp(issued),
+              "expires": _stamp(issued + dt.timedelta(days=args.valid_days))}
+    feed = feed_text(header, records)
+    parse_feed(feed)
+    signature = sign_feed(feed, key)
+    if not verify_feed(feed, signature, pub):
+        raise SystemExit("make_update: the feed signature does not verify with the public key")
+    if verify(feed, signature, pub):
+        raise SystemExit("make_update: the feed signature verifies without the domain prefix (cross-protocol risk)")
+    (site / "notes").mkdir(parents=True, exist_ok=True)
+    for lang in ("en", "it"):
+        (site / "notes" / f"{slug(label)}-{lang}.html").write_text(notes_page(lang, label, notes[lang]), encoding="utf-8")
+    (site / "feed.txt").write_bytes(feed)
+    (site / "feed.sig").write_bytes(signature)
+    (site / "site.json").write_text(json.dumps({
+        "schema_version": 1, "channel": channel, "sequence": args.sequence, "issued": header["issued"],
+        "expires": header["expires"],
+        "latest": {"version": label, "date": date, "notes_it": f"notes/{slug(label)}-it.html",
+                   "notes_en": f"notes/{slug(label)}-en.html"}, "packages": entries}, indent=2, sort_keys=True) + "\n")
+    print(f"{site}: feed sequence {args.sequence}, {len(records)} packages, expires {header['expires']}")
+    return 0
+
+
+def feed_init(args) -> int:
+    """The first feed of a channel with no earlier release (round 2): header only, signed, so computers installed
+    from that release's ISO read 'up to date' instead of a missing feed. A later `release` names it as
+    --previous-feed and exceeds its sequence."""
+    key, pub, channel = Path(args.key), Path(args.pub), args.channel
+    require_key(key)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", channel):
+        raise SystemExit("make_update: bad channel")
+    if not 1 <= args.sequence <= FEED_U32:
+        raise SystemExit("make_update: --sequence out of range")
+    if args.valid_days < 1:
+        raise SystemExit("make_update: --valid-days must be positive")
+    feeds = earlier_feeds(Path(args.out), channel, args.previous_feed)
+    sequence_guard(args.sequence, feeds)
+    for path, _, records in feeds:
+        if records:
+            raise SystemExit(f"make_update: {path} already offers {len(records)} packages; feed-init is only for a "
+                             "channel with no earlier release (use release or feed-resign)")
+    site = Path(args.out) / "updates" / channel
+    if (site / "feed.txt").exists() and not args.force:
+        raise SystemExit(f"make_update: {site / 'feed.txt'} exists; pass --force to replace it")
+    issued = _utc_now()
+    header = {"format": "1", "channel": channel, "sequence": str(args.sequence), "issued": _stamp(issued),
+              "expires": _stamp(issued + dt.timedelta(days=args.valid_days))}
+    feed = feed_text(header, [])
+    parse_feed(feed)
+    signature = sign_feed(feed, key)
+    if not verify_feed(feed, signature, pub):
+        raise SystemExit("make_update: the feed signature does not verify with the public key")
+    site.mkdir(parents=True, exist_ok=True)
+    (site / "feed.txt").write_bytes(feed)
+    (site / "feed.sig").write_bytes(signature)
+    (site / "site.json").write_text(json.dumps({
+        "schema_version": 1, "channel": channel, "sequence": args.sequence, "issued": header["issued"],
+        "expires": header["expires"], "latest": None, "packages": []}, indent=2, sort_keys=True) + "\n")
+    print(f"{site}: header-only feed sequence {args.sequence}, expires {header['expires']}")
+    return 0
+
+
+def feed_resign(args) -> int:
+    require_key(Path(args.key))
+    feed_path = Path(args.feed)
+    header, records = parse_feed(feed_path.read_bytes())
+    if not 1 <= args.sequence <= FEED_U32 or args.sequence <= int(header["sequence"]):
+        raise SystemExit(f"make_update: --sequence must exceed the current {header['sequence']}")
+    issued = _utc_now()
+    header.update(sequence=str(args.sequence), issued=_stamp(issued),
+                  expires=_stamp(issued + dt.timedelta(days=args.valid_days)))
+    feed = feed_text(header, records)
+    parse_feed(feed)
+    signature = sign_feed(feed, Path(args.key))
+    if not verify_feed(feed, signature, Path(args.pub)):
+        raise SystemExit("make_update: the feed signature does not verify with the public key")
+    feed_path.write_bytes(feed)
+    feed_path.with_name("feed.sig").write_bytes(signature)
+    site = feed_path.with_name("site.json")
+    if site.exists():
+        data = json.loads(site.read_text())
+        data.update(sequence=args.sequence, issued=header["issued"], expires=header["expires"])
+        site.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    print(f"{feed_path}: sequence {args.sequence}, expires {header['expires']}")
+    return 0
+
+
 def lan_address() -> str:
     """The address of the interface that reaches the LAN (a UDP socket's own
     address toward a private destination; nothing is sent)."""
@@ -1369,7 +1846,36 @@ def main(argv=None):
     s.add_argument("--dir", default=str(ROOT / "build/f0/update"))
     s.add_argument("--bind", help="LAN address to listen on (default: the interface toward the LAN)")
     s.add_argument("--port", type=int, default=8080)
+    r = sub.add_parser("release", help="build the per-release packages, the signed feed, notes and site.json into --out")
+    r.add_argument("--release", required=True, help="release.json: channel, version, date, new images, earlier releases")
+    r.add_argument("--notes", required=True, help="text file with [en] and [it] sections")
+    r.add_argument("--out", required=True)
+    r.add_argument("--sequence", type=int, required=True)
+    r.add_argument("--valid-days", type=int, default=90)
+    r.add_argument("--previous-feed", help="the published feed.txt (required unless --out holds one): the sequence must "
+                   "exceed it and every computer it updated must find a package")
+    r.add_argument("--key", default=str(DEFAULT_KEY))
+    r.add_argument("--pub", default=str(PUBLIC_PEM))
+    r.add_argument("--delta", default="auto", choices=("auto", "always", "never"))
+    r.add_argument("--force", action="store_true", help="replace an existing feed in --out (the sequence must still exceed it)")
+    fi = sub.add_parser("feed-init", help="sign a header-only feed for a channel with no earlier release")
+    fi.add_argument("--channel", required=True)
+    fi.add_argument("--out", required=True)
+    fi.add_argument("--sequence", type=int, required=True)
+    fi.add_argument("--valid-days", type=int, default=90)
+    fi.add_argument("--previous-feed", help="an earlier header-only feed of the channel: the sequence must exceed it")
+    fi.add_argument("--key", default=str(DEFAULT_KEY))
+    fi.add_argument("--pub", default=str(PUBLIC_PEM))
+    fi.add_argument("--force", action="store_true", help="replace an existing feed in --out (the sequence must still exceed it)")
+    fr = sub.add_parser("feed-resign", help="renew a feed's sequence and validity and sign it again")
+    fr.add_argument("--feed", required=True)
+    fr.add_argument("--sequence", type=int, required=True)
+    fr.add_argument("--valid-days", type=int, default=90)
+    fr.add_argument("--key", default=str(DEFAULT_KEY))
+    fr.add_argument("--pub", default=str(PUBLIC_PEM))
     args = parser.parse_args(argv)
+    if args.command in ("build", "soundfont"):
+        require_key(Path(args.key))           # before reading images (sign() checks again for library callers)
     if args.command == "keygen":
         keygen(args)
     elif args.command == "build":
@@ -1389,6 +1895,12 @@ def main(argv=None):
                         Path(args.base_image) if args.base_image else None)
     elif args.command == "inspect":
         return inspect(args)
+    elif args.command == "release":
+        return release(args)
+    elif args.command == "feed-init":
+        return feed_init(args)
+    elif args.command == "feed-resign":
+        return feed_resign(args)
     elif args.command == "serve":
         serve(args)
     return 0

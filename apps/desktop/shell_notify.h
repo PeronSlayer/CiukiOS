@@ -612,6 +612,29 @@ static void nv_sender_label(const struct nc_note *n, char *out, size_t size)
     else snprintf(out,size,"%s",label);
 }
 /* ---- the shell's own actions ---- */
+/* fx-updatedist: the Automatic Updates agent's two actions (apps/update/agent.c). */
+static int shell_update_key(const char *key) { return !strcmp(key,"update:install") || !strcmp(key,"update:download"); }
+/* Its notification shows the tray icon: Install (ready) or Download (available). */
+static void shell_update_tray(struct desktop *d, const char *key)
+{
+    int state=!strcmp(key,"update:install") ? 2 : !strcmp(key,"update:download") ? 1 : 0;
+    if (!state || state==d->sh.update_tray) return;
+    int width=desk_shell_tray_box(d).w;
+    if (d->sh.tooltip==12) tooltip_hide(d);
+    d->sh.update_tray=state;
+    desk_shell_tray_damage(d,width);
+}
+/* The notification's action, a click on it or on the icon: CiukiOS Update on the update found; the icon goes. */
+static void shell_update_open(struct desktop *d)
+{
+    if (d->sh.update_tray) {
+        int width=desk_shell_tray_box(d).w;
+        if (d->sh.tooltip==12) tooltip_hide(d);
+        d->sh.update_tray=0;
+        desk_shell_tray_damage(d,width);
+    }
+    if (program_index(d,"update")>=0) launch_named(d,"update","--page=install");
+}
 static void shell_notify_perform(struct desktop *d, const struct nc_note *n, unsigned action)
 {
     int kind=n->s.kind;
@@ -644,6 +667,9 @@ static void shell_notify_perform(struct desktop *d, const struct nc_note *n, uns
         snprintf(d->sh.notification.text,sizeof(d->sh.notification.text),"%s",n->s.body);
         lowres_notice(d);
     } else if (kind==SH_NOTIFY_UPDATE && !strcmp(key,"restart")) d->sh.want_power=1;   /* orderly restart, programs may veto */
+    /* fx-updatedist: the Automatic Updates agent's Install and Download open CiukiOS Update on the update found. */
+    else if (kind==SH_NOTIFY_UPDATE && (shell_update_key(key) || (!strcmp(key,"default") && n->s.action_count && shell_update_key(n->s.actions[0].key))))
+        shell_update_open(d);
     else if (kind==SH_NOTIFY_DEVICE && program_index(d,"control")>=0) launch_named(d,"control","--panel=devices");
     else if (kind==SH_NOTIFY_POWER && program_index(d,"control")>=0) launch_named(d,"control","--panel=power");
     else if (kind==SH_NOTIFY_PRINT && !strncmp(key,"queue:",6) && program_index(d,"printers")>=0) {
@@ -1215,38 +1241,49 @@ int desk_shell_notify_wrap(const struct desktop *d, const char *body, unsigned s
     if (width) *width=NV_TEXT_W(w);
     return L.lines;
 }
-/* The desktop-started print spooler's channel (desktop.c): its DESK_NOTIFY
- * messages become shell notifications, so their action is the shell's own
- * ("queue:N" opens that printer's queue) and no client slot is spent. */
-void desk_shell_notify_service(struct desktop *d, const struct desk_packet *p)
+/* The desktop-started services' channels (desktop.c service_channel): the
+ * print spooler's (SH_NOTIFY_PRINT) and the Automatic Updates agent's
+ * (SH_NOTIFY_UPDATE, apps/update/agent.c) DESK_NOTIFY messages become shell
+ * notifications, so their actions are the shell's own ("queue:N" opens that
+ * printer's queue, "update:install" and "update:download" open CiukiOS
+ * Update) and no client slot is spent. Each service has its own draft; an
+ * action key of another service is refused. The update notice replaces the
+ * previous one (NC_TAG_UPDATE, as recovery.c's notices). */
+void desk_shell_notify_service(struct desktop *d, int kind, const struct desk_packet *p)
 {
-    static struct nc_spec draft;
-    static uint32_t serial, body;
-    if (!d->shell) return;
+    static struct nc_spec drafts[2];
+    static uint32_t serials[2], bodies[2];
+    if (!d->shell || (kind!=SH_NOTIFY_PRINT && kind!=SH_NOTIFY_UPDATE)) return;
+    unsigned at=kind==SH_NOTIFY_UPDATE;
+    struct nc_spec *draft=&drafts[at];
+    uint32_t *serial=&serials[at], *body=&bodies[at];
+    const char *prefix=at ? "update:" : "queue:";
     if (p->flags==DESK_NOTIFY_HEAD) {
-        memset(&draft,0,sizeof(draft)); serial=p->serial; body=0;
-        draft.source=NC_SRC_SHELL; draft.kind=SH_NOTIFY_PRINT; draft.urgency=(uint8_t)p->values[0]; draft.timeout_ms=p->x;
-        draft.dlg_icon=DU_DLG_ICON_INFO;
-        nc_copy(draft.app,sizeof(draft.app),"Printers");   /* l10n-ignore: identity, shown translated */
-        nc_copy(draft.icon,sizeof(draft.icon),p->argument);
-        nc_copy(draft.category,sizeof(draft.category),p->tooltip);
-        if (!strcmp(draft.category,"transfer.error")) draft.dlg_icon=DU_DLG_ICON_WARNING;
+        memset(draft,0,sizeof(*draft)); *serial=p->serial; *body=0;
+        draft->source=NC_SRC_SHELL; draft->kind=kind; draft->urgency=(uint8_t)p->values[0]; draft->timeout_ms=p->x;
+        draft->dlg_icon=DU_DLG_ICON_INFO;
+        nc_copy(draft->app,sizeof(draft->app),nv_kind_app(kind));   /* identity, shown translated */
+        nc_copy(draft->icon,sizeof(draft->icon),p->argument[0] ? p->argument : nv_kind_icon(kind));
+        nc_copy(draft->category,sizeof(draft->category),p->tooltip);
+        if (!strcmp(draft->category,"transfer.error")) draft->dlg_icon=DU_DLG_ICON_WARNING;
+        if (at) { draft->token=draft->replaces=NC_TAG_UPDATE; draft->dlg_icon=DU_DLG_ICON_NONE; }
         return;
     }
-    if (!serial || p->serial!=serial) return;
+    if (!*serial || p->serial!=*serial) return;
     switch (p->flags) {
-    case DESK_NOTIFY_SUMMARY: nc_copy(draft.summary,sizeof(draft.summary),p->title); break;
+    case DESK_NOTIFY_SUMMARY: nc_copy(draft->summary,sizeof(draft->summary),p->title); break;
     case DESK_NOTIFY_BODY:
-        if (p->index!=body || p->index+p->width>=sizeof(draft.body)) { serial=0; break; }
-        memcpy(draft.body+body,p->argument,p->width); body+=p->width; draft.body[body]=0; break;
+        if (p->index!=*body || p->index+p->width>=sizeof(draft->body)) { *serial=0; break; }
+        memcpy(draft->body+*body,p->argument,p->width); *body+=p->width; draft->body[*body]=0; break;
     case DESK_NOTIFY_ACTION:
-        if (p->index!=draft.action_count || strncmp(p->title,"queue:",6)) { serial=0; break; }
-        nc_copy(draft.actions[p->index].key,NC_KEY_MAX,p->title);
-        nc_copy(draft.actions[p->index].label,NC_LABEL_MAX,p->tooltip);
-        draft.action_count++; break;
+        if (p->index!=draft->action_count || strncmp(p->title,prefix,strlen(prefix))) { *serial=0; break; }
+        nc_copy(draft->actions[p->index].key,NC_KEY_MAX,p->title);
+        nc_copy(draft->actions[p->index].label,NC_LABEL_MAX,p->tooltip);
+        draft->action_count++; break;
     case DESK_NOTIFY_SHOW:
-        serial=0;
-        if (draft.summary[0]) desk_shell_notify_post(d,&draft);
+        *serial=0;
+        if (draft->summary[0]) desk_shell_notify_post(d,draft);
+        if (at && draft->summary[0] && draft->action_count) shell_update_tray(d,draft->actions[0].key);
         break;
     default: break;
     }

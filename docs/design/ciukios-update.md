@@ -1422,3 +1422,439 @@ hunks in `svr-main.c`, `common-session.c`, `svr-chansession.c`, `dbutil.c`,
   cable, a NIC without a driver) cannot be reached; the SSH service never
   changes the network configuration. Everything else of the trial cycle (stage,
   reboot, confirm, rollback, logs, screenshots) runs from the development PC.
+
+## 14. Update distribution: feed, download cache and Automatic Updates (fx-updatedist)
+
+Directive: `docs/directives/fx-updatedist.md` (2026-12-17). Before this
+section, a machine installed from the ISO could take an update only from a
+console (`ciuki-update stage <file>`) or from the update centre's Browse.
+This section adds a signed update feed on the site, a per-machine download
+cache in the sealed `C:\SYSTEM\UPDATE`, the Windows Me/XP Automatic Updates
+model (agent, three settings, tray notice, administrator installation), the
+release tooling and the console commands. The `.cup` package, its signature
+and its base checks (sections 3-6) stay the final authority: the feed only
+tells a machine which package to fetch.
+
+### 14.1 Research: how Windows 98, Me and XP distributed updates
+
+Sources read for this section (2026-12-17):
+
+- *Microsoft Windows 98 Resource Kit*, chapter 27, "Windows Update"
+  (`wrkc27_2.htm` in the owner's Resource Kit copy): Windows Update "scans your
+  system, generates a list of items that can be updated, and then installs the
+  files for the items you choose to update"; "Device drivers, system patches,
+  or hot fixes can be uninstalled using the Restore page from the Web site. If
+  you are unable to connect to the Windows Update Web site, you can uninstall
+  the latest updates by using Update Wizard Uninstall (Upwizun.exe) [...]
+  Existing files and drivers are automatically backed up before the new ones
+  are installed."
+- Critical Update Notification for Windows 98, KB 224420
+  (<https://mskb.pkisolutions.com/kb/224420>, archived copy
+  <https://www.infania.net/misc/kbarchive/kb/224/Q224420/index.html>): a
+  background tool that checks the Windows Update site on a schedule when the
+  computer is connected and tells the user that critical updates are
+  available; installation remains a visit to Windows Update.
+- Windows Me Automatic Updates, KB 268331
+  (<https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/268/331.HTM>)
+  and KB 294871
+  (<https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/294/871.HTM>):
+  three settings, "Automatically download the updates, and notify me when they
+  are ready to be installed" (the default), "Notify me before downloading any
+  updates and notify me again before installing them on my computer" and "Turn
+  off automatic updating. I want to update my computer manually"; the
+  computer is checked about once every 24 hours while it is connected; the
+  download runs in the background using idle network bandwidth and resumes
+  where it stopped after a disconnection; a globe icon in the notification
+  area and a balloon announce updates that are ready; a declined update can
+  be restored to the list later.
+- Windows XP Automatic Updates: KB 306525
+  (<https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/306/525.HTM>),
+  KB 328010
+  (<https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/328/010.HTM>),
+  KB 327838 and the Windows Server Update Services client settings: the
+  detection frequency, by default 22 hours minus a random offset
+  (<https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2008-R2-and-2008/dd939923(v=ws.10)>),
+  and `ElevateNonAdmins`, which decides whether non-administrators may
+  approve installations
+  (<https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2008-R2-and-2008/dd939844(v=ws.10)>);
+  the Windows Server 2003 help on Add or Remove Programs: "Only
+  administrators can add or remove programs, including updates."
+  (<https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2003/cc780490(v=ws.10)>).
+  Automatic Updates runs as a service per machine; non-administrators are not
+  offered the installation by default; a restart is announced and, after an
+  installation, postponed by the logged-on user (the Microsoft Update team's
+  note on restarts:
+  <https://learn.microsoft.com/en-us/archive/blogs/mu/windows-update-and-automatic-reboots>);
+  downloads go through BITS, which transfers in the background with idle
+  network bandwidth (<https://learn.microsoft.com/en-us/windows/win32/bits/about-bits>).
+- The Update Framework specification 1.0.37
+  (<https://theupdateframework.github.io/specification/latest/>): sections
+  1.5.2 (rollback and freeze attacks), 4.3 (metadata versions and expiry) and
+  5.4 (a client never replaces trusted metadata with a lower version, and
+  rejects expired metadata).
+- RFC 9110 (<https://www.rfc-editor.org/rfc/rfc9110>): sections 14.2 (Range),
+  14.4 (Content-Range), 15.3.7 (206 Partial Content), 15.5.17 (416 Range Not
+  Satisfiable) and 13.1.5 (If-Range).
+
+What CiukiOS takes from them (decisions of this section):
+
+1. The model is Windows Me's, with Windows XP's administrator rule: an agent
+   per logged-on session checks the feed about every 24 hours when a network
+   route exists, downloads in the background at the lowest priority with
+   Range resume (Me, BITS), and announces a ready update with a tray icon and
+   a balloon; only an administrator installs (XP, Add or Remove Programs help above). The three
+   Automatic Updates settings are Me's, default "download and notify",
+   per machine, changed by administrators only (XP's per-machine policy).
+2. The feed is the CUN/Windows Update catalogue reduced to what CiukiOS
+   needs: one signed text file per channel lists, per installed identity and
+   edition, the package that brings it to the current release.
+3. A feed carries a sequence number and an expiry (TUF 5.4): a client never
+   goes back to a lower sequence, accepts the same sequence only with the same
+   bytes, and refuses an expired feed, so a mirror or a network attacker can
+   neither replay an old feed nor freeze a machine on one indefinitely.
+4. The package signature and the base-identity checks of sections 3-6 remain
+   the final authority (TUF's targets role is the `.cup` signature itself);
+   the feed signature only protects the choice of package.
+5. Update history and Restore are the existing history and rollback of
+   sections 5-6 (Windows 98's Restore page and Update Wizard Uninstall).
+6. No restart without consent: the existing live-or-restart consent of
+   fx-updateux applies unchanged (XP's postponable restart prompt).
+
+### 14.2 The feed (`feed.txt`)
+
+Location `<feed base>/<channel>/feed.txt` with the detached signature
+`<feed base>/<channel>/feed.sig`; the default feed base is
+`https://ciukios.com/updates` and the default channel `beta`
+(`C:\SYSTEM\SETTINGS\update.cfg`, 14.7). Text, UTF-8, LF line ends, at most
+65,536 bytes; no CR, NUL or other control byte; every line is `key=value`
+with a key of `[a-z][a-z0-9_]*` (at most 32 bytes) and a value of at most 255
+bytes. Header lines come first:
+
+| Key | Value |
+| --- | --- |
+| `format` | `1` (a client refuses any other format) |
+| `channel` | `[a-z0-9][a-z0-9-]{0,30}`, must equal the configured channel |
+| `sequence` | decimal 1-4294967295, no leading zero; grows with every signed feed |
+| `issued`, `expires` | UTC `YYYY-MM-DDTHH:MM:SSZ`, `expires` later than `issued` |
+
+then one record per package, each started by `package=<n>` (n = 1, 2, 3 ...
+in order, at most 64 records):
+
+| Key | Value |
+| --- | --- |
+| `from_identity` | the installed identity the package applies to (SHA-256 of `SFC.LST`, 64 lowercase hex) |
+| `from_version` | optional: the public label of that release, for messages |
+| `edition` | `[a-z][a-z0-9-]{0,15}`: `base` or `games` (the VM images are `base`) |
+| `dos_sha256` | optional: SHA-256 of the from-release's `/System/DOS/UNIFIED.IMG` (the content of its `UNIFIED.SHA`); a client whose `UNIFIED.SHA` differs skips the record. The Games edition keeps the base edition's `SFC.LST`, so this is what tells the two editions apart |
+| `to_identity` | the identity after the package |
+| `version` | the public label, for example `1.0 Beta 2` (UTF-8, 1-47 bytes, no control byte) |
+| `url` | the package, relative to the feed: `[A-Za-z0-9._-]` segments separated by `/`, no leading `/`, no `.`/`..` segment, at most 160 bytes |
+| `size`, `sha256` | the package's bytes (1-4294967295) and SHA-256 |
+| `restart` | `live` or `restart` (the package's signed `apply=` classification) |
+| `notes_it`, `notes_en` | the short release notes pages, relative URLs as `url` |
+| `free_space` | bytes the machine needs free on C: for the download, the staging and the apply (decimal) |
+
+A key repeated in the header or in one record, a header key after the first
+`package=`, a missing required key, a record number out of order, a value
+outside its grammar or a line that is not `key=value` makes the whole feed
+malformed. Unknown keys are tolerated (a newer tool's fields; the signature
+covers them). A client takes, for its installed identity, the record whose
+`from_identity` matches and whose `dos_sha256` (when present) matches its own
+`UNIFIED.SHA`; a machine whose identity is some record's `to_identity` is up to
+date.
+
+### 14.3 The feed signature (`feed.sig`)
+
+DER ECDSA P-256 over SHA-256 of `"CiukiOS-update-feed-1"` followed by one
+NUL byte (the 22-byte domain prefix) and then the exact bytes of `feed.txt`,
+with the same update key as the packages (`config/update-public-key.pem`,
+`ciuki/update_key.h`). A package signature covers SHA-256 of the manifest
+text alone, and a manifest is ASCII without NUL, so it never starts with the
+domain prefix: a package signature never verifies as a feed signature and a
+feed signature never verifies as a package signature. Since this section the
+kernel's manifest parser also refuses a header line with a control byte.
+
+### 14.4 Release tooling (`make_update.py feed-init`, `release`, `feed-resign`)
+
+`python3 scripts/make_update.py release --release <release.json> --notes
+<notes.txt> --out <dir> --sequence <n> [--previous-feed <published feed.txt>]
+[--valid-days 90] [--key <private PEM>] [--pub <public PEM>] [--delta
+auto|always|never] [--force]` builds, from one description file, everything a
+release publishes. `release.json` names the channel, the public label
+(`version`, 1-47 printable ASCII bytes), the date, the new build per edition
+(`new.base.image`, `new.games.image`, each beside its `build-manifest.json`)
+and the earlier public releases (`earlier[]`, each with a label and, per
+edition, the installed-state file the earlier release's tooling wrote and its
+image). For every earlier release and edition it builds one package (the
+existing `build` path: full files or CDL1 deltas, signed), then writes:
+
+| Output | Content |
+| --- | --- |
+| `<out>/updates/<channel>/packages/*.cup` | `ciukios-<to>-from-<from>-<edition>.cup`; when one label and edition appear twice (a release installed two ways) the name gains `-<first 8 hex of the from identity>`; the same identity and edition twice is refused |
+| `<out>/updates/<channel>/feed.txt`, `feed.sig` | the feed (14.2) and its signature (14.3), sequence `--sequence`, `issued` now, `expires` after `--valid-days` |
+| `<out>/updates/<channel>/notes/<to>-it.html`, `-en.html` | short release notes pages from the `[it]`/`[en]` sections of `--notes`, escaped, no script |
+| `<out>/updates/<channel>/site.json` | for ciukios.com: channel, sequence, issued/expires, latest version and notes, one row per package (file, url, size and its text, sha256, identities, restart, Italian and English "For computers with ..." labels) |
+| `<out>/states/*.state.json` | the installed state each package produces, the next release's `earlier[]` input; never under `updates/` |
+
+The key is read from the path given (`--key`; the default is the owner's
+`legacy/local/update-key/update-private.pem`, read in place and never
+copied); every signing command (`build`, `soundfont`, `feed-init`, `release`,
+`feed-resign`) first checks that the file exists and refuses plainly
+otherwise, before any image is read; `--pub` is checked against it.
+
+Round 2 guards (always on):
+
+- **Sequence.** A new feed's `--sequence` must exceed the sequence of every
+  earlier feed of the channel: the `--previous-feed` (the published
+  `feed.txt`) and a `feed.txt` already in `--out`. `--force` only allows
+  replacing the files in `--out`; it never lowers this bar. `release` refuses
+  to run without an earlier feed (pass `--previous-feed`, or `--out` holding
+  one): the first feed of a channel is made by `feed-init`.
+- **Coverage.** Every `to_identity` of the previous feed (a computer that
+  installed one of its packages) must be the `from_identity` of a package in
+  the new release, or one of its targets (a re-release of the same build:
+  those computers are current); otherwise `release` removes what it built,
+  writes no feed and names the missing ones (`<version> <edition> (<first 12
+  hex>)`), so no earlier public release is stranded.
+
+`feed-init --channel <c> --out <dir> --sequence <n> [--previous-feed <f>]
+[--valid-days 90] [--force]` signs a header-only feed (no package records)
+for a channel with no earlier release and writes `feed.txt`, `feed.sig` and a
+`site.json` with `latest: null` and no packages. Computers installed from that
+release's ISO then read "up to date" instead of a missing feed (404). It
+refuses a previous feed that already offers packages (a header-only feed
+would hide them). The first `release` of the channel names it as
+`--previous-feed` and exceeds its sequence.
+
+`feed-resign --feed <feed.txt> --sequence <n> [--valid-days]`
+renews `issued`, `expires` and the sequence of a published feed without
+touching its records and signs it again (the feed must be re-signed before it
+expires, or clients report "expired" and do nothing; 14.10). Nothing is
+uploaded by the tools: publishing is the owner's copy of `<out>/updates/` to
+the site. `<out>/states/` is never uploaded: it is the input of the next
+release and stays with the release records.
+
+### 14.5 Kernel: the download cache and the accepted-feed record
+
+`C:\SYSTEM\UPDATE` is sealed (only SYSTEM writes there,
+`fs/security_policy.c`), while the agent runs in a user's session. Windows XP
+solves the same problem with a system service (Automatic Updates, BITS); here
+the kernel does the few writes itself through one new operation of call 99,
+`CIUKI_RECOVERY_UPDATE_CACHE` (op 18; record `struct ciuki_update_cache`, 388
+bytes, rows in `tests/host/abi_layout_test.c`), implemented in
+`fs/update_cache.c` and admitted in `proc/syscalls_sysvc.c`:
+
+| Action | Effect |
+| --- | --- |
+| `INFO` | the cache state (selected, complete, total, held, name, SHA-256) and the channel's accepted sequence |
+| `FEED` | only for the channel of `update.cfg` (`EINVAL` otherwise, before the signature); verifies `feed.sig` over the domain prefix and the feed with the update key, parses the feed, refuses a sequence lower than the channel's accepted one or the same sequence with other bytes (`ESTALE`), then stores `FEED.TXT`, `FEED.SIG` and the row `channel sequence sha256` in `FEEDSEQ.TXT` (at most 8 channels; written as `FEEDSEQ.NEW`, then renamed). An unreadable `FEEDSEQ.TXT` (any error but "absent") refuses the feed |
+| `BEGIN` | selects one package (name, size, SHA-256) only when the channel's accepted feed offers it to this computer (round 2: a record with that SHA-256, size and file name whose `from_identity` is the running identity and whose `dos_sha256`, when present, is the DOS image's; `ESTALE` otherwise, `ENOENT` without an accepted feed, the cache untouched); the same description resumes, another one replaces the old download; refuses when drive C: lacks its size plus 16 MB (`ENOSPC`) |
+| `WRITE` | appends at most 32 KB at exactly the held offset (`ERANGE` otherwise); at the declared size the kernel checks the SHA-256, the container and the manifest signature, and marks the download complete or removes it (`EILSEQ`) |
+| `CLEAR` | removes the download; a standard user cannot remove a complete download that the accepted feed still offers (`EACCES`), only an incomplete or stale one |
+| `STAGE` (round 2) | administrators only (`EPERM`): installs the complete download only when its SHA-256 equals the caller's expected one (`sha256`, the record the caller shows, read at install time) and the channel's accepted feed still offers it to this computer (`ESTALE` otherwise, `ENOENT` when incomplete); then the op 13 stage path with every check of sections 3-6. The admission runs under the update lock before the status view is reset, so a refusal leaves the last status as it was |
+
+Files: `Cache\PACKAGE.CUP` (the bytes), `Cache\PACKAGE.INF` (the
+description, written before the first byte), `FEED.TXT`, `FEED.SIG`,
+`FEEDSEQ.TXT`. A power cut at any device event leaves either the previous
+state or a resumable prefix (`tests/host/fs/test_update_cache.c` cuts every
+event of the completing write and of the feed record). Callers: `INFO`
+answers anyone; `FEED`, `BEGIN`, `WRITE` and `CLEAR` need an administrator or
+SYSTEM, or a live member of Users with a logon session who is not in Guests
+(the agent of a standard user downloads, as Windows Me's does); a Guest and a
+service subject without a session get `EPERM` before the cache is touched
+(`tests/host/security/system_services_test.c`, `test_update_cache_admission`;
+policy census row in `tests/host/security/policy_census.py`). Mutating actions
+are serialised with the update lock (`EBUSY`).
+Installation from the cache is `STAGE` (above); `ciuki-update install` and
+the window's Install pass the SHA-256 of the feed record they show. The
+older path, `CIUKI_UPDATE_STAGE` (op 13) of any `.cup` file by an
+administrator (Install from File..., `ciuki-update stage`), keeps every check
+of sections 3-6 and does not consult the feed.
+
+The Automatic Updates settings are system setting 14
+(`CIUKI_SYSTEM_SETTING_UPDATES`, `C:\SYSTEM\SETTINGS\update.cfg`), written
+through the existing administrator-only `ciuki_system_setting_set` after the
+kernel parses it (`update_config_parse`, `ciuki/update_feed.h`). Why a kernel
+change at all: without it the sealed directory leaves either a world-writable
+cache (any program could plant a package or a feed record) or downloads only
+while an administrator is logged on; both contradict the directive. Next free
+numbers after this lane: call 99 op 19, system setting 15.
+
+### 14.6 The client: CiukiOS Update, the agent and `ciuki-update`
+
+The engine is `apps/update/ota.c` (no platform calls; host-tested with an
+HTTP double, `tests/host/update/ota_test.c`) over a small I/O table that
+`apps/update/ota_native.c` fills with the resolver, TCP, the browser's TLS
+(`sdk/netsurf/port/tls.c`, pinned anchors, server name checked) and call 99.
+HTTP/1.1 framing is the browser's parser (`sdk/netsurf/port/http.c`), every
+body bounded (feed 64 KB, signature 80 bytes, package its feed size).
+
+- **The window** (`/Programs/update`, `apps/accessories/update_*.c`;
+  Start > Programs > Accessories > System Tools > CiukiOS Update and the
+  Control Panel applet CiukiOS Update under System and Maintenance): Check
+  Now and Download and Install (on a worker thread, one sentence per result,
+  the release notes link opens the browser), Install from File..., Update
+  History with Restore (sections 5-6), and the Automatic Updates dialog
+  (Windows Me's three choices; administrators change it, others read it). A
+  standard user sees the administrator notice. Command lines:
+  `--page=install`, a `.cup` path, `--agent`. The `.cup` type opens it
+  (`HKCR\.cup` = `CiukiOS.Update`, open = `"/Programs/update" "%1"`,
+  installed once on new and existing hives without overwriting a user's
+  association; Files type and the `type:.cup` icon). The program keeps its
+  English name in Italian too, as Windows Update does.
+- **Check** (`ota_check`): no network route, no request; no qualified
+  clock (round 2, `ciuki_tls_clock`: an RTC reading after 2026-01-01), no
+  request either: result `clock`, "check the date and time"; fetch `feed.txt`
+  and `feed.sig` (at most 3 redirects to an absolute URI or an absolute path
+  on the same host, never from https to http; 60 s idle timeout), parse,
+  match (14.2), refuse another channel or an expired feed (UTC clock), then
+  hand the feed to the kernel (`FEED`), which has the last word on the
+  signature and the sequence. Results: up to date, found, other version
+  (the installed version is not one the feed serves: the message names the
+  versions it serves, this computer's version, and points to the complete
+  installation of the latest release on ciukios.com), offline, connection, TLS, timeout, HTTP, protocol, bad feed, bad
+  signature, old feed, expired, busy, denied, clock (the date is not set, or
+  the server's certificate is not valid at it: "The date and time of this
+  computer are not correct ... Set them in Control Panel > Date and Time",
+  Italian "La data e l'ora di questo computer non sono corrette ..."), not
+  offered.
+- **Download** (`ota_download`): a complete download of the same record
+  needs no network; otherwise the record's `free_space` minus the bytes
+  already held is compared with drive C:'s free space (`/dev/media`
+  `MEDIA_GET_SPACE`; a count still running is not trusted and the kernel's
+  `ENOSPC` decides), and a shortfall is refused before any request, naming
+  the space in MB ("CiukiOS needs N MB of free space on drive C: to download
+  and install this update.", Italian "Per scaricare e installare ... N MB");
+  `BEGIN`, then `GET` with `Range: bytes=<held>-`
+  (RFC 9110 14.2); a `206` must start at the held offset and describe the
+  feed's size, a `200` (a server without ranges) has its held prefix skipped,
+  a `416` restarts once from zero; bytes go to the kernel in 32 KB `WRITE`s;
+  up to 3 reconnections while bytes keep arriving. A hash or signature
+  mismatch removes the download (damaged).
+- **Agent** (`apps/update/agent.c`, `update --agent`): started by the desktop
+  in every session (not in Safe Mode) with a notification channel
+  (`CIUKI_NOTIFY_FD=3`, shared with the print spooler's notices; the
+  `update:install`/`update:download` actions and the tray icon
+  `SH_TRAY_UPDATE` open `update --page=install`); lowest priority
+  (`nice(19)`); first check 5 minutes after logon, then every 24 hours (a
+  clock set back by a day counts as due), one hour after a failure (24 hours
+  when the failure is the clock's: no hourly retries while the date is
+  wrong), nothing
+  without a route; with the setting "download" it downloads and announces
+  "Updates are ready to install" ("Aggiornamenti pronti per l'installazione")
+  with an Install action; with "notify" it announces "Updates are available"
+  with a Download action; with "off" it does nothing. One notice per version.
+  A staged package waiting for its restart stops it; a download left from an
+  installed version is removed. A standard user's notice says that an
+  administrator must install it. In a Guest session the kernel refuses the
+  feed and the agent ends.
+- **`ciuki-update check | download | install`**: key=value records
+  (`channel`, `identity`, `sequence`, `expires`, the record's fields,
+  `downloaded`, `held`, `download`, `installed_version`, `latest`, `needs`,
+  `reason`, `result=<word>`). `install` stages a complete download without
+  touching the network (an SSH session has no network, 13.2b) when the stored
+  accepted feed still offers it, passing that record's SHA-256 (round 2);
+  otherwise it checks, downloads and stages. Before staging it compares the
+  record's `free_space` with drive C: (`needed_mb=`, `result=no-space`). Staging keeps the live-or-restart consent of
+  fx-updateux. `ciuki-update config [automatic=...] [feed=...] [channel=...]`
+  prints the Automatic Updates settings and, with arguments, changes them
+  (administrators; 14.7), so the whole cycle runs from an SSH session.
+
+### 14.7 Automatic Updates settings (`update.cfg`)
+
+`automatic=download|notify|off` (Windows Me's three choices; default
+`download`), `feed=<http:// or https:// base>` (default
+`https://ciukios.com/updates`), `channel=<name>` (default `beta`). One file per
+machine; only administrators change it (the update centre's Automatic Updates
+dialog is read-only for other users). A missing or unreadable file means the
+defaults.
+
+### 14.8 Log records
+
+Kernel records (boot log and netlog): `[update] feed channel=<c>
+sequence=<n> result=<errno>`, `[update] cache begin bytes=<n> result=<e>`,
+`[update] cache verify bytes=<n> result=<e>`, `[update] cache action=<a>
+uid=<u> result=<e> <reason>` (a plain successful `WRITE` is not logged).
+Client records (standard error of the agent and of `ciuki-update`, and the
+session's own log `UPDATE.LOG`, appended through call 99 LOG with a UTC time
+stamp, which Collect logs gathers as `ulog:UPDATE.LOG`): `[update] check
+channel=<c> sequence=<n> http=<status> result=<word>`, `[update] download
+package=<file name> held=<n> size=<n> result=<word>`, `[update] agent
+start|stop|notify=ready|available`. Per-user logs are never streamed to
+netlog (fx-ota), so the netlog sees the kernel records only. No record
+carries a URL, a host name, credentials or a user's file name; the package
+name is the feed's file name.
+
+### 14.9 Tests
+
+| Test | What |
+| --- | --- |
+| `tests/host/test_update_release.py` | feed grammar (accepted and refused texts), `release` with 2 earlier releases x 2 editions = 4 packages, feed, signature, notes, `site.json`, states, `feed-resign`, duplicate releases; the client (`ota_test --release`) reads the real output with a real key; round 2: `feed-init` (header-only, read "up to date" by the client), the sequence guard with and without `--force`, the coverage guard (refused naming the stranded versions, accepted when covered), a missing or directory signing key for every signing command |
+| `tests/host/test_update_fixture.py` | round 2: the update host of `scripts/test/https_fixture.py` (per-run CA, `ciukios.com` leaf for that SNI only, single byte ranges, 416, ignored multi-ranges, refused paths, an interrupted package resumed with 206) |
+| `tests/host/test_update_client.py` | `ota_test`: up to date; found per identity and DOS image; other version; chunked; offline; expired; bad, bare and replayed signatures; malformed; other channel; HTTP error; redirect; Guest; download complete, resumed with 206, from a server ignoring Range, wrong 206, 416, unverified whole, hash mismatch, no space, busy, 404; the agent's schedule and the three settings with an administrator and a standard user; round 2: the clock (no request, agent retry after 24 hours, the TLS clock and certificate-date failures of `ota_tls.h`), redirects to an absolute path and never to http, a configured test channel, a download the feed does not offer, free space before download and install, `Content-Range` forms of a 206, install by the record shown (incomplete, no space, standard user, another record, stale) |
+| `tests/host/fs/test_update_cache.c` (`scripts/test/host_kernel_tests.sh`) | the kernel cache over the production FAT/VFS, including power cuts at every device event; round 2: configured channel only (`qemu` only when set), unreadable `FEEDSEQ.TXT`, BEGIN of an offered package only (identity, size, name, DOS image in either hex case), STAGE admission (incomplete, other SHA, stale feed), a standard user's CLEAR |
+| `tests/host/security/test_system_services.py`, `test_policy_coverage.py` | call 99 op 18's admission (Guest and session-less subjects refused, INFO open, malformed records) and setting 14 (administrators only, parsed as the agent parses it); the policy census rows |
+| `scripts/test/host_abi_tests.sh` | `struct ciuki_update_cache` and the new constants |
+
+### 14.10 Open decisions (fx-updatedist)
+
+- **Standard users.** CiukiOS has no "run as administrator" elevation path
+  (`docs/design/user-security-contract.md`); the notice therefore follows
+  Windows XP without `ElevateNonAdmins`: it tells a standard user that an
+  administrator must log on and install. A credential prompt would need a
+  separate contract.
+- **Feed lifetime.** A feed is valid 90 days by default; the owner must run
+  `feed-resign` (new sequence) before it expires, or machines report
+  "expired" and download nothing.
+- **Shared toolkit change.** Check boxes and option buttons whose box holds
+  two lines or more and whose label does not fit now wrap the label
+  (Windows' `BS_MULTILINE`, `apps/libdeskui/widgets.c`), for the long
+  Automatic Updates choices; the toolkit, small-screen and keyboard
+  navigation pins still pass. Round 2: the wrapped label keeps its mnemonic
+  (`du_label_wrap`, the `&` letter underlined on whichever line it falls),
+  so the three Automatic Updates choices have access keys (`&Automatically`,
+  `&Notify`, `&Turn off`; Italian `&Scarica`, `&Avvisa`, `&Disattiva`).
+- **Plain HTTP mirrors.** `feed=` accepts `http://` bases (the lead's QEMU
+  scenario serves one from the host); signatures make that safe for
+  integrity, not for privacy. Restricting it to `https://` is a one-line
+  change in `update_config_parse`. A redirect never leads from `https://` to
+  `http://` (round 2).
+
+### 14.11 Round 2: channels, clock and free space (fx-updatedist)
+
+- **Channels.** The kernel accepts a feed, a download and a staging only for
+  the channel of `update.cfg` (default `beta`): a test channel such as `qemu`
+  works only on a computer whose administrator set `channel=qemu`
+  (`ciuki-update config channel=qemu`). Each channel has its own sequence row,
+  but test feeds never use the public channel; public sequences start above
+  any sequence a test ever used, and test packages and feeds are deleted after
+  the test (`build/codex/updatedist-qemu.md`).
+- **Clock.** The client reads UTC only from a qualified real-time clock
+  (`ciuki_tls_clock`, the same date the TLS verifier uses). Without one it
+  does not fetch, and the feed's `expires` is never skipped silently: the
+  result is `clock` and the message asks to set the date and time. A TLS
+  failure because the certificate is expired or not yet valid at the
+  computer's date (RFC 5280 4.1.2.5; BearSSL `BR_ERR_X509_EXPIRED`, or
+  `BR_ERR_X509_TIME_UNKNOWN` with no time) is the same `clock` result
+  (`apps/update/ota_tls.h`). The agent then waits for its next daily check
+  instead of retrying every hour.
+- **Free space.** The feed's `free_space` (the conservative staging bound of
+  `make_update.py`, package included) is compared with drive C:'s free space
+  before downloading (less the bytes already held) and before installing;
+  the refusal names the space in MB (1 MB = 1,048,576 bytes, rounded up).
+- **HTTPS by host name (QEMU design).** The guest keeps the production feed
+  URL; its HOSTS file maps `ciukios.com` to the QEMU guestfwd address and the
+  user's Trusted Roots hold a per-run synthetic CA, for which
+  `scripts/test/https_fixture.py` presents a `ciukios.com` leaf and serves
+  the release tree with byte ranges (`tests/host/test_update_fixture.py`).
+  The case and its expected records are in `build/codex/updatedist-qemu.md`.
+
+Sources: RFC 9110 (HTTP Semantics), <https://www.rfc-editor.org/rfc/rfc9110>:
+10.2.2 (Location, a URI reference resolved against the request target), 14.1.2
+(byte range forms), 14.2 (a server may ignore Range), 14.4 (Content-Range),
+15.3.7 (206), 15.5.17 (416 with `bytes */length`); RFC 5280, 4.1.2.5
+(certificate validity), <https://www.rfc-editor.org/rfc/rfc5280>; The Update
+Framework specification 1.0.37, 5.4 (rollback: a version never lower than the
+trusted one), <https://theupdateframework.github.io/specification/latest/>;
+BearSSL `inc/bearssl_x509.h` (X.509 status codes 53 and 54,
+`third_party/bearssl`).

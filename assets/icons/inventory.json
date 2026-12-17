@@ -1072,6 +1072,18 @@
     "status": "retained"
   },
   {
+    "icon": "system-software-update",
+    "label": "CiukiOS Update",
+    "object": "applet:update",
+    "previous": "system-software-update",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "system-users",
     "label": "User Accounts",
     "object": "applet:users",
@@ -1939,6 +1951,17 @@
     "status": "retained"
   },
   {
+    "icon": "system-software-update",
+    "object": "apps/desktop/settings_catalog.h:system-software-update",
+    "previous": "system-software-update",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "system-users",
     "object": "apps/desktop/settings_catalog.h:system-users",
     "previous": "system-users",
@@ -2729,6 +2752,17 @@
     "icon": "process-stop",
     "object": "apps/desktop/shell.c:process-stop",
     "previous": "process-stop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "software-update-available",
+    "object": "apps/desktop/shell.c:software-update-available",
+    "previous": "software-update-available",
     "previous_derived_sizes": [
       48
     ],
@@ -6364,6 +6398,17 @@
     "icon": "media-optical",
     "object": "type:.cue",
     "previous": "media-optical",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "system-software-update",
+    "object": "type:.cup",
+    "previous": "system-software-update",
     "previous_derived_sizes": [
       48
     ],

@@ -56,6 +56,7 @@ static const struct cp_topic cp_topics[] = {
     {CP_DEVICES,N_("Device status, resources and drivers.")},
     {CP_DRIVERS,N_("Installed drivers and resource use.")},
     {CP_PERFORMANCE,N_("Memory, file system and graphics.")},
+    {CP_UPDATE,N_("Updates, update packages and history.")},
     {CP_DEFAULT_PROGRAMS,N_("Web, e-mail and music programs.")},
     {CP_ACCESS_WIZARD,N_("Guided accessibility setup.")}
 };

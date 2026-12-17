@@ -109,7 +109,9 @@ class RegistryTests(unittest.TestCase):
         self.assertRegex(out,r'fault fixture hive bytes=\d+ cuts=\d+ \(every byte\) seconds=')
         self.assertIn('PASS registry torn hive writes',out)
     def test_restart_timer_writer_exit_and_identity_lifetime(self):
-        self.assertIn('PASS fx-rtfm round 4 RegFile component',self.execute('lifecycle'))
+        out=self.execute('lifecycle')
+        self.assertIn('PASS fx-rtfm round 4 RegFile component',out)
+        self.assertIn('PASS fx-updatedist UpdatePackage component',out)
     def test_ole_registration_table_matches_the_pinned_dlls(self):
         # fx-bc-w32q round 3: apps/w32srv/ole_defaults.inc is the OLE32,
         # OLEAUT32 and RICHED20 WINE_REGISTRY resources, regenerated exactly.
