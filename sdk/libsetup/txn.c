@@ -349,7 +349,13 @@ static int prepare_record(void *ctx,const struct st_record *f)
     if(f->size>UINT32_MAX || payload->bytes>UINT64_MAX-f->size || payload->files==UINT32_MAX)
         return fail(SETUP_ERR_DEST_FULL,EOVERFLOW,path,0,0,0);
     disk_payload_add_file(payload,f->size);
-    if(!layout_marker(f)) { T.files++; T.copy.total[copy_group(f)]++; }
+    if(!layout_marker(f)) {
+        unsigned group=copy_group(f);
+        /* The copy walks the manifest in this same order: the first file's
+         * group is the one the first COPY callback shows as active. */
+        if(!T.files)T.copy.active=group+1;
+        T.files++; T.copy.total[group]++;
+    }
     /* Older f9-01 manifests omit the directory inventory. Reserve every
      * ancestor conservatively; mkdir is idempotent during execution. */
     for(const char *p=path; *p;p++)if(*p=='/')disk_payload_add_directory(payload);
@@ -599,7 +605,9 @@ static int copy_record(void *ctx,const struct st_record *f)
         if(r)e=r;
         else e=destination(T.io->attrib(T.io->ctx,T.dest,to,f->has_attr ? f->attr : info.attr),to,false);
     }
-    if(!e) { T.copy.done[group]++; T.copy.active=0; T.progress.files_done++; char count[64]; snprintf(count,sizeof(count),"file done=%u",T.progress.files_done); event(count,p); progress(p); }
+    /* A completed-file callback can paint the UI. Retain its group until
+     * the next file or verification takes over. */
+    if(!e) { T.copy.done[group]++; T.progress.files_done++; char count[64]; snprintf(count,sizeof(count),"file done=%u",T.progress.files_done); event(count,p); progress(p); }
     return e;
 }
 static int finish_directory(void *ctx,const struct st_record *f)

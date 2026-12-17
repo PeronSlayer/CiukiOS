@@ -67,3 +67,51 @@ settings loader, nine unchanged toolkit frames and the Setup localization
 check (461 marked strings) pass. ASan/UBSan ran with the caller's instructed
 ASAN_OPTIONS=detect_leaks=0 sandbox setting. LeakSanitizer, H1 and image/guest
 qualification remain with the lead; no hardware evidence is claimed here.
+
+## Round 2 policy and completion callbacks
+
+Rechecked Resource Kit chapter 2 (`wrkc02_1.htm`, enumeration and device
+verification) and chapter 15 (`wrkc15_3.htm`, automatic DHCP), and the Microsoft
+and Intel primary sources linked above. Retaining a failed device's identity
+does not make it configurable. Setup and the offline writer now use the same
+private READY-network-record predicate, independent of cable state. An
+interactive page with no usable adapter keeps the automatic DHCP choice; the
+writer leaves NETWORK.INI absent for automatic/manual choices without usable
+hardware. An explicit `Network=none` is distinct and always writes disabled
+settings, including for failed, quarantined or absent devices. No public
+records, kernel states, or installed payload/disk-layout rules change.
+
+A file-completion callback is a paintable snapshot. Keep its active group
+until the next file or verification takes over, and render that group active
+even if its final file just completed. This also covers the interval after the
+last copied file while directory metadata and disk flush finish. Verification
+then clears the copy group and activates its own row. Host coverage captures
+real transaction completion snapshots in both layouts and feeds them through
+the production Setup renderer in English and Italian; no active field is
+filled in by that replay.
+
+The first COPY callback shows the group of the first file the copy will write.
+The transaction records it while it prepares the manifest, because the copy
+walks the same records in the same order. The installed native layout copies
+shared assets and programs before the system files; showing the system row
+first would light it, return it to pending and light it again later.
+
+The progress line of the Installing page ("64 of 128 files, 4 MB of 8 MB") was
+not marked for translation and stayed English in Italian. It is now in the
+catalog, and the replay checks it in both languages. The pinned copy frames
+now use a partially copied state with one active step; their previous fixture
+left both group counters at zero.
+
+With no usable adapter the summary page reads "Network: automatic (DHCP)":
+this is the setting the installed system applies to an adapter found later.
+
+Known limit, unchanged by this work: a manual address is stored for the first
+network interface of the kernel's list. On a computer with two adapters whose
+first one failed, Setup names the second (the usable one) and the manual
+address is saved for the first; the usable adapter then starts with DHCP.
+
+The full Setup, libsetup, report-destination, device inventory, network
+settings and localization suites pass with LeakSanitizer enabled. Eight
+negative checks (one defect put back in each) all fail in the expected
+assertion. These are host results; the installed first boot still needs the
+guest evidence listed in build/codex/setupnet-report.md.

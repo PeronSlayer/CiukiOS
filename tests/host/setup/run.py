@@ -40,6 +40,12 @@ def main():
     device_objects.append(modules.module('detect',['tests/host/isodevices/detection.c','src/kernel/drivers/ac97_codec.c']))
     with tempfile.TemporaryDirectory(prefix="ciuki-setup-") as temp:
         folder=Path(temp)
+        # Round 2: collect actual completed-file callbacks in both layouts,
+        # then exercise their state through the production renderer. The
+        # transaction suite finishes before any Setup fixture is run.
+        snapshots=folder/"copy-snapshots.txt"
+        subprocess.run(["bash",str(ROOT/"scripts/test/host_libsetup_tests.sh")],check=True,cwd=ROOT,
+                       env=dict(os.environ,CIUKI_SETUP_COPY_SNAPSHOTS=str(snapshots)))
         spec=importlib.util.spec_from_file_location("portrait",ROOT/"apps/desktop/convert_portrait.py")
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         portrait=folder/"portrait.xrgb";portrait.write_bytes(module.convert(ROOT/"assets/brand/ciuki-logo.png"))
@@ -77,7 +83,7 @@ def main():
         assert len(names)==len(set(names)), "duplicate exported symbol"
         # fx-l10n: the Italian frames read the compiled catalogs.
         subprocess.run(["python3","-B",str(ROOT/"scripts/l10n.py"),"compile","--out",str(folder/"locale")],check=True,stdout=subprocess.DEVNULL)
-        subprocess.run([str(binary),str(portrait),str(folder), *([flag for flag in ("--reportdest", "--source-lookup", "--isoinstall", "--setupui") if flag in sys.argv])],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale"),CIUKI_TEST_CD_COMPONENTS=",".join(cd_component_ids())))
+        subprocess.run([str(binary),str(portrait),str(folder), *([flag for flag in ("--reportdest", "--source-lookup", "--isoinstall", "--setupui") if flag in sys.argv])],check=True,env=dict(os.environ,CIUKI_SETUP_COPY_SNAPSHOTS=str(snapshots),CIUKI_LOCALE_DIR=str(folder/"locale"),CIUKI_TEST_CD_COMPONENTS=",".join(cd_component_ids())))
         if "--isoinstall" in sys.argv:
             print("PASS Setup installation input and bounded page/progress records (ASan/UBSan)")
             return

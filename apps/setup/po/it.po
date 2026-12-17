@@ -1935,6 +1935,11 @@ msgstr "Avanzamento della verifica"
 
 #: apps/setup/pages.c
 #, c-format
+msgid "%s of %s files · %s of %s"
+msgstr "%s di %s file · %s di %s"
+
+#: apps/setup/pages.c
+#, c-format
 msgid "%s of %s files verified"
 msgstr "%s di %s file verificati"
 

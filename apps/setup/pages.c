@@ -7,6 +7,7 @@
  * bar, the 164 px Ciuki sidebar and a 376 px content column. */
 #include "../../src/shared/device_text.h"
 #include "setup.h"
+#include "../../sdk/private/setup_network.h"
 #include "../accounts/account_rules.h"
 #include "../libdeskui/internal.h"
 #include "../desktop/theme.h"
@@ -449,9 +450,7 @@ static void build_user(struct st_app *a)
 
 static const char *adapter_sentence(struct st_app *a)
 {
-    const struct ciuki_device_record *nic = NULL;
-    for (unsigned i = 0; a->devices_ok && i < a->devices.count && i < CIUKI_DEVICES_MAX; i++)
-        if (a->devices.devices[i].class_id == CIUKI_DEVICE_NETWORK && a->devices.devices[i].state == CIUKI_DEVICE_READY) { nic = &a->devices.devices[i]; break; }
+    const struct ciuki_device_record *nic = a->devices_ok ? st_network_adapter(&a->devices) : NULL;
     if (!nic) return NULL;
     const char *cable = a->net_ok && a->net.link == CIUKI_NET_LINK_DOWN ? _(", cable not connected") :
                         a->net_ok && a->net.link == CIUKI_NET_LINK_UP ? _(", cable connected") : "";
@@ -1201,8 +1200,9 @@ static enum st_mark copy_mark(const struct st_app *a, int row)
     case 0: return p > SETUP_PHASE_FORMAT ? ST_MARK_OK : p >= SETUP_PHASE_PARTITION ? ST_MARK_ACTIVE : ST_MARK_PENDING;
     case 1: case 2: {
         unsigned group = (unsigned)row - 1;
+        if (p == SETUP_PHASE_COPY && !a->copy.verifying && a->copy.active == group + 1) return ST_MARK_ACTIVE;
         if (p > SETUP_PHASE_COPY || (p == SETUP_PHASE_COPY && a->copy.done[group] == a->copy.total[group])) return ST_MARK_OK;
-        return p == SETUP_PHASE_COPY && !a->copy.verifying && a->copy.active == group + 1 ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+        return ST_MARK_PENDING;
     }
     case 3: return p > SETUP_PHASE_COPY ? ST_MARK_OK : p == SETUP_PHASE_COPY && a->copy.verifying ? ST_MARK_ACTIVE : ST_MARK_PENDING;
     case 4: return p > SETUP_PHASE_CONFIGURE ? ST_MARK_OK : p == SETUP_PHASE_CONFIGURE ? ST_MARK_ACTIVE : ST_MARK_PENDING;
@@ -1253,7 +1253,7 @@ static void paint_copy(struct st_app *a, struct du_canvas *c)
     comma(files_done, sizeof(files_done), p->files_done); comma(files_total, sizeof(files_total), p->files_total);
     st_disk_size(done, sizeof(done), p->bytes_done); st_disk_size(total, sizeof(total), p->bytes_total);
     if (verifying) snprintf(line, sizeof(line), _("%s of %s files verified"), files_done, files_total);
-    else snprintf(line, sizeof(line), "%s of %s files " MID " %s of %s", files_done, files_total, done, total);
+    else snprintf(line, sizeof(line), _("%s of %s files \xc2\xb7 %s of %s"), files_done, files_total, done, total);
     text_at(c, F_UI, CX, y, LS, line, SECONDARY);
     unsigned s = p->elapsed_ms / 1000u;
     if (verifying) snprintf(right, sizeof(right), _("Elapsed %u:%02u"), s / 60u, s % 60u);

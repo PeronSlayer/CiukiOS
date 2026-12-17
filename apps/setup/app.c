@@ -428,7 +428,9 @@ static int validate(struct st_app *a)
         s->account_seed = a->acct.seed; s->account_seed_length = sizeof(a->acct.seed);
     }
     if (a->page == ST_PAGE_NETWORK) {
-        if (a->adapter_none) s->network = SETUP_NET_NONE;
+        /* Missing hardware is not a request to disable a recovering/new NIC.
+         * The writer leaves automatic configuration absent until one is usable. */
+        if (a->adapter_none) s->network = SETUP_NET_DHCP;
         else if (!a->net_manual) s->network = SETUP_NET_DHCP;
         else {
             uint8_t ip[4], mask[4], gw[4] = {0}, dns[4] = {0};

@@ -72,13 +72,15 @@ static void setupui_progress_present(void *ctx,const uint32_t *p,int w,int h)
     if(a.progress.phase!=SETUP_PHASE_COPY)return;
     setupui_render();
     if(!strcmp(a.step,"begin")){
-        assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_PENDING);setupui_seen|=1;
+        assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_ACTIVE);setupui_seen|=1;
     }else if(!strcmp(a.step,"/CiukiOS/Shared/Pictures/Wallpapers/ciuki.bmp")){
         assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_ACTIVE);setupui_seen|=2;
     }else if(!strcmp(a.step,"/CiukiOS/System/Applications/terminal/terminal")){
-        assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_OK);setupui_seen|=4;
+        assert(setupui_marks[1]==ST_MARK_PENDING&&setupui_marks[2]==ST_MARK_ACTIVE);setupui_seen|=4;
     }else if(!strcmp(a.step,"/CiukiOS/System/VMM.ELF")){
-        assert(setupui_marks[1]==ST_MARK_OK&&setupui_marks[2]==ST_MARK_OK);setupui_seen|=8;
+        assert(setupui_marks[1]==ST_MARK_ACTIVE&&setupui_marks[2]==ST_MARK_OK);setupui_seen|=8;
+    }else if(!strcmp(a.step,"verify")){
+        assert(setupui_marks[1]==ST_MARK_OK&&setupui_marks[2]==ST_MARK_OK&&setupui_marks[3]==ST_MARK_ACTIVE);setupui_seen|=16;
     }
 }
 static void setupui_frames(void)
@@ -165,10 +167,11 @@ static void setupui_frames(void)
         }
         assert(!st_language_choose(&a,"en"));st_free(&a);
     }
-    /* A real callback sequence resets public progress in later phases. */
+    /* The event-loop fixture resets public progress in later phases. Real
+     * transaction snapshots are replayed separately below. */
     fixture();init();summary();
     a.h.present=setupui_progress_present;setupui_seen=0;
-    setup_fake.copy=(struct st_copy_status){.total={1,2}};
+    setup_fake.copy=(struct st_copy_status){.total={1,2},.active=2};
     setup_fake_progress(SETUP_PHASE_COPY,"begin",0,12288,900);
     setup_fake.events[0].copy=setup_fake.copy;
     setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/Shared/Pictures/Wallpapers/ciuki.bmp",4096,12288,1000);
@@ -176,11 +179,13 @@ static void setupui_frames(void)
     setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/System/Applications/terminal/terminal",8192,12288,1100);
     setup_fake.events[2].copy=(struct st_copy_status){.total={1,2},.done={0,2},.active=2};
     setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/System/VMM.ELF",12288,12288,1200);
-    setup_fake.events[3].copy=(struct st_copy_status){.total={1,2},.done={1,2}};
+    setup_fake.events[3].copy=(struct st_copy_status){.total={1,2},.done={1,2},.active=1};
+    setup_fake_progress(SETUP_PHASE_COPY,"verify",12288,12288,1200);
+    setup_fake.events[4].copy=(struct st_copy_status){.total={1,2},.done={1,2},.verifying=1};
     setup_fake_progress(SETUP_PHASE_CONFIGURE,"begin",0,0,1200);
     setup_fake_progress(SETUP_PHASE_PUBLISH,"begin",0,0,1300);
     setup_fake_progress(SETUP_PHASE_COMPLETE,"begin",0,0,1400);
-    tap(DU_KEY_F10);assert(a.page==ST_PAGE_RESTART&&a.verified_files==3&&!a.progress.files_total&&setupui_seen==15);
+    tap(DU_KEY_F10);assert(a.page==ST_PAGE_RESTART&&a.verified_files==3&&!a.progress.files_total&&setupui_seen==31);
     setupui_render();assert(strstr(setupui_text,"verified: 3 files read back"));st_free(&a);
     /* Output callers must stop at the embedded NUL, preserve underscores and
      * leading spaces, trim padding and escape controls for their own format. */
@@ -255,6 +260,52 @@ static int setupnet_devices(void *ctx,struct ciuki_devices_info *out)
     return 0;
 }
 #endif
+static unsigned setupnet_unusable_state;
+static int setupnet_unusable_devices(void *ctx,struct ciuki_devices_info *out)
+{
+    int e=dev(ctx,out);
+    if(setupnet_unusable_state==UINT32_MAX)out->count=0;
+    else out->devices[0].state=setupnet_unusable_state;
+    return e;
+}
+static void setupnet_transaction_snapshots(void)
+{
+    const char *path=getenv("CIUKI_SETUP_COPY_SNAPSHOTS");
+    if(!path)return;
+    FILE *fp=fopen(path,"r");assert(fp);
+    fixture();init();st_goto(&a,ST_PAGE_COPY);
+    unsigned layout,files,total,system,programs,done_system,done_programs,active,verifying;
+    unsigned layouts=0,partial=0,completed_group=0,verification=0,records=0;
+    unsigned long long bytes,bytes_total;
+    int n;
+    while((n=fscanf(fp,"%u %u %u %llu %llu %u %u %u %u %u %u",
+        &layout,&files,&total,&bytes,&bytes_total,&system,&programs,&done_system,&done_programs,&active,&verifying))!=EOF) {
+        assert(n==11 && layout<2 && files==done_system+done_programs && total==system+programs);
+        layouts|=1u<<layout;records++;
+        a.progress=(struct setup_progress){.phase=SETUP_PHASE_COPY,.files_done=files,.files_total=total,.bytes_done=bytes,.bytes_total=bytes_total};
+        a.copy=(struct st_copy_status){.total={system,programs},.done={done_system,done_programs},.active=active,.verifying=verifying};
+        /* These active/done fields come verbatim from st_copy_snapshot()
+         * inside the real transaction's progress callback, not a UI fixture. */
+        for(unsigned it=0;it<2;it++) {
+            assert(!st_language_choose(&a,it?"it":"en"));setupui_render();
+            unsigned count=0;for(unsigned i=0;i<setupui_mark_count;i++)count+=setupui_marks[i]==ST_MARK_ACTIVE;
+            assert(setupui_mark_count==7 && count==1);
+            if(verifying)assert(!active && setupui_marks[3]==ST_MARK_ACTIVE);
+            else {
+                assert(active>=1 && active<=2 && setupui_marks[active]==ST_MARK_ACTIVE);
+                assert(strstr(setupui_text,it?" file \xc2\xb7 ":" files \xc2\xb7 ") && !!strstr(setupui_text," files ")==!it);
+            }
+        }
+        if(verifying)verification|=1u<<layout;
+        else {
+            if(done_system<system && done_programs<programs)partial|=1u<<layout;
+            if(a.copy.done[active-1]==a.copy.total[active-1])completed_group|=1u<<layout;
+        }
+    }
+    assert(!ferror(fp) && !fclose(fp));st_free(&a);
+    assert(records && layouts==3 && partial==3 && completed_group==3 && verification==3);
+    printf("PASS fx-setupnet real transaction replay: %u file-completion/verification snapshots, both layouts, one active rendered step in English/Italian\n",records);
+}
 static void setupnet_cases(void)
 {
 #ifdef CIUKI_ISO_SETUP
@@ -275,9 +326,14 @@ static void setupnet_cases(void)
     tap(DU_KEY_F10);assert(a.page==ST_PAGE_SUMMARY && a.answers.network==SETUP_NET_DHCP);
     st_free(&a);
 #endif
-    fixture();f.no_nic=1;init();st_goto(&a,ST_PAGE_NETWORK);st_network_refresh(&a);
-    assert(a.adapter_none && du_get(&ui,ST_ID_DHCP)->disabled);
-    tap(DU_KEY_F10);assert(a.page==ST_PAGE_SUMMARY && a.answers.network==SETUP_NET_NONE);st_free(&a);
+    const unsigned unavailable[]={CIUKI_DEVICE_ABSENT,CIUKI_DEVICE_QUARANTINED,UINT32_MAX};
+    for(unsigned i=0;i<3;i++) {
+        fixture();init();setupnet_unusable_state=unavailable[i];a.h.devices=setupnet_unusable_devices;
+        st_inventory(&a);st_goto(&a,ST_PAGE_NETWORK);st_network_refresh(&a);
+        assert(a.adapter_none && du_get(&ui,ST_ID_DHCP)->disabled);
+        tap(DU_KEY_F10);assert(a.page==ST_PAGE_SUMMARY && a.answers.network==SETUP_NET_DHCP);st_free(&a);
+    }
+    setupnet_transaction_snapshots();
     fixture();init();st_goto(&a,ST_PAGE_COPY);a.progress.phase=SETUP_PHASE_COPY;
     a.progress.bytes_total=a.progress.bytes_done=32768;a.progress.files_total=8;a.progress.files_done=8;
     for(unsigned it=0;it<2;it++) {
