@@ -276,9 +276,12 @@ static enum ota_status kernel_status(int e)
     default: return OTA_SYSTEM;
     }
 }
-/* FEED (round 3): EIO is the record of accepted feeds, damaged or unreadable
- * (fs/update_cache.c: the channel keeps a floor until a newer signed feed or
- * an administrator's repair rewrites it). */
+/* FEED (round 3): EIO is the record of accepted feeds, damaged or unreadable.
+ * Round 4 (fs/update_cache.c): only when the channel's last sequence cannot
+ * be read from it (an administrator's ciuki-update repair gives it back) or
+ * the disk failed; a damaged row whose sequence is readable keeps that floor:
+ * an older feed is ESTALE (OTA_OLD_FEED), the same or a newer one restores
+ * the record. */
 static enum ota_status feed_status(int e)
 { return e == -EIO ? OTA_RECORD : kernel_status(e); }
 /* BEGIN and STAGE: the kernel's admission of the package (round 2). */
@@ -288,7 +291,7 @@ static enum ota_status package_status(int e)
     case ESTALE: return OTA_NOT_OFFERED;
     case ENOENT: return OTA_NOT_OFFERED;     /* BEGIN: no accepted feed for the channel */
     case EILSEQ: return OTA_DAMAGED;
-    case EIO: return OTA_RECORD;             /* round 3: the admission could not read the record of accepted feeds */
+    case EIO: return OTA_RECORD;             /* round 3: the record of accepted feeds; round 4: the channel's sequence unknown, or the disk */
     default: return kernel_status(e);
     }
 }

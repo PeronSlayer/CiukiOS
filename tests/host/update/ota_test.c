@@ -60,6 +60,7 @@ static struct {
     char feed[8192]; size_t feed_n;      /* the accepted feed */
     char staged_sha[65];
     bool damaged;                        /* round 3: FEEDSEQ.TXT damaged: FEED, BEGIN and STAGE answer EIO */
+    const char *stage_stale;             /* round 4: STAGE's admission answers ESTALE with these words */
 } K;
 /* This computer as the kernel reads it (SFC.LST identity, UNIFIED.SHA): the last computer() made. */
 static char M_identity[65], M_dos[65];
@@ -157,6 +158,7 @@ static int kernel(void *ctx, struct ciuki_update_cache *j, const void *data)
         if (!K.selected || !K.complete) { snprintf(j->reason, 96, "the update has not been downloaded completely"); return -ENOENT; }
         if (strcmp(K.sha, j->sha256)) { snprintf(j->reason, 96, "the downloaded package is not the update shown"); return -ESTALE; }
         if (offered(K.sha, K.total, K.name)) { snprintf(j->reason, 96, "the update feed no longer offers the downloaded package to this computer"); return -ESTALE; }
+        if (K.stage_stale) { snprintf(j->reason, 96, "%s", K.stage_stale); return -ESTALE; }
         K.stages++; snprintf(K.staged_sha, 65, "%s", K.sha); snprintf(j->reason, 96, "installed");
         return 0;
     }
@@ -817,6 +819,19 @@ static void test_round3(void)
     K.damaged = true;
     CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_RECORD && st.error == -EIO && K.stages == 0);
     K.damaged = false;
+    /* Round 4: STAGE refuses a download whose accepted feed has expired by the
+     * kernel's clock, or when no accepted feed offers it now (a damaged record
+     * whose sequence is readable, until the next check): ESTALE, "check again"
+     * (OTA_NOT_OFFERED), never "the download was interrupted" */
+    static const char *const stale[] = { "the accepted update feed has expired; check for updates again",
+                                         "no accepted update feed offers the download now; check for updates again" };
+    for (unsigned i = 0; i < 2; i++) {
+        K.stage_stale = stale[i];
+        CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_NOT_OFFERED && st.error == -ESTALE && K.stages == 0 &&
+              strstr(st.reason, "check for updates again"));
+    }
+    K.stage_stale = 0;
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_OK && K.stages == 1);
 
     /* finding 5: a certificate date failure is the clock only when the client's own date check says so */
     int64_t nb = update_feed_time_seconds("2027-01-01T00:00:00Z"), na = update_feed_time_seconds("2027-01-08T00:00:00Z");
@@ -881,6 +896,7 @@ static void test_round3(void)
     CHECK(ota_stored_feed(NULL, 0, "beta", 1799000000, NULL, NULL) == OTA_BAD_FEED);
     free(c);
     printf("PASS ota round 3: UNIFIED.SHA folded then checked (client = kernel), record EIO (check, download, install), "
+           "round 4: STAGE ESTALE for an expired or absent accepted feed is not-offered, "
            "certificate date check (validity DER walk, UTCTime/GeneralizedTime, truncations; clock vs certificate; hourly retry; "
            "no balloon), stored feed channel/expiry/clock\n");
 }

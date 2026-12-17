@@ -214,7 +214,9 @@ const char *upd_ota_text(enum ota_status s)
     /* fx-updatedist round 3: the server's certificate outside its validity while this computer's date is plausible
      * (ota_tls.h ota_tls_date; retried at the normal interval), and the damaged record of accepted feeds. */
     case OTA_CERTIFICATE: return _("The security certificate of the update server has expired or is not valid yet, so CiukiOS did not connect. CiukiOS will try again later. If the date and time of this computer are wrong, correct them in Control Panel > Date and Time.");
-    case OTA_RECORD: return _("The record of the updates this computer has accepted is damaged. CiukiOS accepts the next list of updates from the server; an administrator can also repair the record with the command ciuki-update repair. If this message appears again, check drive C: with ScanDisk.");
+    /* Round 4: EIO only (fs/update_cache.c): the channel's record cannot give its last sequence (REPAIR needed), or the
+     * disk failed; a damaged record whose sequence is still readable is OTA_OLD_FEED or OTA_NOT_OFFERED instead. */
+    case OTA_RECORD: return _("CiukiOS Update could not use the record of the updates this computer has accepted: the record is damaged, or drive C: could not read or write it. Check drive C: with ScanDisk, then click Check Now again. If this message appears again, an administrator can repair the record with the command ciuki-update repair.");
     default: return _("CiukiOS Update could not complete the operation.");
     }
 }

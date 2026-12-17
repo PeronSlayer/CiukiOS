@@ -564,8 +564,13 @@ scripts/test/acceptance.sh --suite f9-update --case update-check     # also upda
 On a CiukiOS machine an administrator installs a root for CiukiOS Update in
 the machine trust store with `ciuki-update trust add <root.cer>` (`trust
 list`, `trust remove <sha256>`); CiukiOS Update never reads a user's personal
-Trusted Roots. `ciuki-update repair` rewrites a damaged record of accepted
-feeds.
+Trusted Roots. `ciuki-update repair [channel=<name>] [sequence=<n>]`
+repairs a damaged record of accepted feeds for one channel (default: the
+configured one): it keeps the channel's last known feed sequence as a
+floor, from the record itself, from what the kernel saw since the last
+start, or from `sequence=` (the `sequence` line of the last feed published
+for the channel), which it needs when the record's own sequence is
+unreadable (`repair=refused`).
 
 On CiukiOS (administrators): `ciuki-update stage <package.cup>` verifies the
 signature and every file hash and arms the apply for the next start;

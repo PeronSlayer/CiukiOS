@@ -5022,11 +5022,17 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
  * session; op UPDATE STAGE (13) refuses any path inside that folder (round 3:
  * it is staged only through this STAGE). Round 3: FEED also refuses a feed
  * whose `expires` has passed by the kernel's clock when that clock is valid
- * (EINVAL); a damaged row of the record of accepted feeds leaves its channel
- * (every channel when the row's channel cannot be read) a floor, the highest
- * sequence of every readable row: FEED at or below it, BEGIN and STAGE are
- * refused (EIO) until a feed above it is accepted or REPAIR (administrators
- * and SYSTEM, EPERM otherwise) rewrites the record with its readable rows. */
+ * (EINVAL). Round 4: a damaged line of the record of accepted feeds counts
+ * only for its own channel: its readable sequence is that channel's floor
+ * (FEED below it ESTALE, the same sequence accepted; BEGIN ENOENT and STAGE
+ * ESTALE until a feed is accepted again); when the channel's floor cannot be
+ * known (its sequence field damaged, or a line naming no channel while the
+ * channel has no row) FEED, BEGIN and STAGE are refused (EIO) until REPAIR
+ * (administrators and SYSTEM, EPERM otherwise) for `channel` ("" the
+ * configured one) writes a floor-only row at the highest of its readable
+ * sequences, the sequence the kernel saw for it in this boot and the input
+ * `sequence` (0: none); EINVAL when none is known. STAGE also refuses
+ * (ESTALE) when the accepted feed has expired by the kernel's valid clock. */
 #define CIUKI_RECOVERY_UPDATE_CACHE 18u
 #define CIUKI_UPDATE_CACHE_VERSION 1u
 #define CIUKI_UPDATE_CACHE_INFO 0u
@@ -5051,7 +5057,7 @@ struct ciuki_update_cache {
     uint32_t offset; /* 24: WRITE: where the bytes go */
     uint32_t total; /* 28: BEGIN: package bytes; out: the selected package's */
     uint32_t held; /* 32: out: bytes downloaded */
-    uint32_t sequence; /* 36: out: the channel's highest accepted feed sequence */
+    uint32_t sequence; /* 36: out: the channel's accepted feed sequence (its floor); REPAIR in: the administrator's (0: none) */
     uint32_t signature_bytes; /* 40: FEED */
     int32_t error; /* 44: out */
     uint8_t signature[80]; /* 48: FEED: feed.sig, DER */

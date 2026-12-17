@@ -555,6 +555,7 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
  * update_cache_admit), checked while the update flag is held so no cache call
  * can change the download between the check and the staging. */
 struct cached_admission { const char *channel, *expected; };
+static int64_t update_feed_clock(void);
 static int cached_admit(const struct cached_admission *a, struct ciuki_update_job *r)
 {
     struct vfs_table *t = fs_contig_alloc(sizeof(*t));
@@ -563,7 +564,8 @@ static int cached_admit(const struct cached_admission *a, struct ciuki_update_jo
     int e = sysvc_table(t, 0, &drive);
     bool table = !e;
     struct update_cache_state st; char reason[96]; reason[0] = 0;
-    if (!e) e = sysvc_error(update_cache_admit(t, drive, a->channel, a->expected, &st, reason));
+    /* Round 4: the accepted feed's expiry by the kernel's clock, as FEED. */
+    if (!e) e = sysvc_error(update_cache_admit(t, drive, a->channel, a->expected, update_feed_clock(), &st, reason));
     if (e) update_say(r, reason[0] ? reason : "the downloaded update cannot be installed");
     if (table) vfs_table_destroy(t);
     fs_contig_free(t, sizeof(*t));
@@ -698,13 +700,15 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
     int e = tf->edx != sizeof(*r) ? -EINVAL : copy_from_user(r, tf->ecx, sizeof(*r));
     bool decoded = !e;
     if (!e && (r->version != CIUKI_UPDATE_CACHE_VERSION || r->size != sizeof(*r) || r->action > CIUKI_UPDATE_CACHE_REPAIR)) e = -EINVAL;
+    uint32_t given = decoded ? r->sequence : 0;      /* round 4: REPAIR's input, the administrator's sequence */
     if (decoded) {
         r->sha256[sizeof(r->sha256) - 1] = 0; r->name[sizeof(r->name) - 1] = 0; r->channel[sizeof(r->channel) - 1] = 0;
         r->flags = 0; r->held = 0; r->sequence = 0; r->error = 0; memset(r->reason, 0, sizeof(r->reason));
     }
     bool mutating = !e && r->action != CIUKI_UPDATE_CACHE_INFO;
     if (mutating && !cache_subject(s)) { e = -EPERM; cache_say(r, "a logged-on administrator or standard user is required"); }
-    /* Round 3: REPAIR replaces the floor a damaged record keeps: administrators and SYSTEM only. */
+    /* Round 3: REPAIR gives a damaged record's channel its floor (round 4:
+     * recovered, or the administrator's sequence): administrators and SYSTEM only. */
     if (!e && r->action == CIUKI_UPDATE_CACHE_REPAIR && !sysvc_admin(s)) { e = -EPERM; cache_say(r, "administrator authority required"); }
     if (!e && r->action == CIUKI_UPDATE_CACHE_STAGE) {
         /* Round 2: staging takes the update flag itself (update_locked). */
@@ -756,7 +760,7 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
         case CIUKI_UPDATE_CACHE_BEGIN: e = update_cache_begin(t, drive, r->channel, r->sha256, r->total, r->name, &st, reason); break;
         case CIUKI_UPDATE_CACHE_WRITE: e = update_cache_write(t, drive, r->offset, data, r->length, &st, reason); break;
         case CIUKI_UPDATE_CACHE_REPAIR:
-            e = update_cache_repair(t, drive, reason);
+            e = update_cache_repair(t, drive, r->channel, given, reason);
             (void)update_cache_info(t, drive, r->channel, &st);
             break;
         default:

@@ -4842,8 +4842,8 @@ msgid "The security certificate of the update server has expired or is not valid
 msgstr "Il certificato di sicurezza del server degli aggiornamenti è scaduto o non è ancora valido, quindi CiukiOS non si è connesso. CiukiOS riproverà più tardi. Se la data e l'ora di questo computer sono errate, correggerle in Pannello di controllo > Data e ora."
 
 #: apps/accessories/update_centre.c
-msgid "The record of the updates this computer has accepted is damaged. CiukiOS accepts the next list of updates from the server; an administrator can also repair the record with the command ciuki-update repair. If this message appears again, check drive C: with ScanDisk."
-msgstr "Il registro degli aggiornamenti accettati da questo computer è danneggiato. CiukiOS accetterà il prossimo elenco di aggiornamenti dal server; un amministratore può anche ripararlo con il comando ciuki-update repair. Se il messaggio compare di nuovo, controllare l'unità C: con ScanDisk."
+msgid "CiukiOS Update could not use the record of the updates this computer has accepted: the record is damaged, or drive C: could not read or write it. Check drive C: with ScanDisk, then click Check Now again. If this message appears again, an administrator can repair the record with the command ciuki-update repair."
+msgstr "CiukiOS Update non è riuscito a usare il registro degli aggiornamenti accettati da questo computer: il registro è danneggiato, oppure l'unità C: non è riuscita a leggerlo o a scriverlo. Controllare l'unità C: con ScanDisk, quindi fare di nuovo clic su Verifica ora. Se il messaggio compare di nuovo, un amministratore può riparare il registro con il comando ciuki-update repair."
 
 #: apps/accessories/update_centre.c
 msgid "CiukiOS Update could not complete the operation."

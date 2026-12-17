@@ -17,9 +17,12 @@
  * the admission before STAGE refuses an incomplete, unexpected or stale
  * download; CLEAR of a complete offered download needs an administrator; a
  * FEEDSEQ.TXT that cannot be read (other than absent) refuses the feed.
- * Round 3: a FEEDSEQ.TXT row that cannot be parsed keeps a floor for its
- * channel (every channel when its channel cannot be read); REPAIR; FEED
- * refuses an expired feed by a valid kernel clock.
+ * Round 3: a FEEDSEQ.TXT row that cannot be parsed is damage, never skipped;
+ * REPAIR; FEED refuses an expired feed by a valid kernel clock. Round 4: a
+ * damaged line counts only for its own channel (its readable sequence is the
+ * floor; an unreadable one refuses the channel until REPAIR, which takes the
+ * boot memory or an administrator's sequence); other channels' damaged lines
+ * are kept as they are; STAGE's admission checks the feed's expiry.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define main storage_fixture_main
 #include "test_storage.c"
@@ -227,9 +230,10 @@ static void offer(const char *sha, uint32_t size)
     char reason[96]; uint32_t seq;
     make_feed("beta", sequence_of("beta") + 1, ""); OK(feed("beta", &seq, reason));
 }
+static int64_t admit_now = -1;          /* round 4: the kernel clock passed to STAGE's admission (-1: not valid) */
 static int admit(const char *expected, char reason[96])
 {
-    struct update_cache_state st; return update_cache_admit(&table, 2, "beta", expected, &st, reason);
+    struct update_cache_state st; return update_cache_admit(&table, 2, "beta", expected, admit_now, &st, reason);
 }
 static void downloads(void)
 {
@@ -284,7 +288,7 @@ static void downloads(void)
     char other[65]; snprintf(other, sizeof(other), "%064x", 0xabcu);
     CHECK(admit(other, reason) == -116 && strstr(reason, "not the update shown"));
     CHECK(admit("xyz", reason) == -FS_EINVAL);
-    CHECK(update_cache_admit(&table, 2, "stable", package_hex, &st, reason) == -FS_EINVAL);
+    CHECK(update_cache_admit(&table, 2, "stable", package_hex, -1, &st, reason) == -FS_EINVAL);
     /* a standard user can neither replace the complete download with a
      * package the feed does not name nor clear it while it is offered */
     CHECK(update_cache_begin(&table, 2, "beta", other, package_bytes, NAME, &st, reason) == -116);
@@ -356,8 +360,9 @@ static void downloads(void)
            "remove, clear authority\n");
 }
 
-/* ---- round 3: a damaged record of accepted feeds, REPAIR, the feed's expiry ---- */
+/* ---- rounds 3 and 4: a damaged record of accepted feeds, REPAIR, the feed's expiry ---- */
 #define SEQ_PATH "C:/System/Update/FEEDSEQ.TXT"
+#define SEQ_HEADER "# CiukiOS Update accepted feeds: channel sequence sha256\n"
 static size_t read_text(const char *path, char *buf, size_t cap)
 {
     size_t got = 0; int h = vfs_open(&table, path, VFS_READ, VFS_DENY_WRITE, 0); CHECK(h >= 0);
@@ -378,15 +383,24 @@ static void damage(const char *good, const char *channel, const char *row, size_
     if (tn) { memcpy(out + at, tail, tn); at += tn; }
     write_file(SEQ_PATH, out, at);
 }
-static unsigned list_floor(const char *list)
+static void set_list(const char *text) { write_file(SEQ_PATH, text, strlen(text)); }
+static bool list_is(const char *text) { return file_is(SEQ_PATH, text, strlen(text)); }
+static int repair(const char *channel, uint32_t given, char reason[96]) { return update_cache_repair(&table, 2, channel, given, reason); }
+/* The SHA-256 of the feed text make_feed last built (a row's third field). */
+static void feed_hex(char out[65]) { hexof(message + UPDATE_FEED_DOMAIN_BYTES, message_bytes - UPDATE_FEED_DOMAIN_BYTES, out); }
+/* FEED of channel at sequence seq (built now); configure(back) after. */
+static int feed_as(const char *channel, unsigned seq, const char *back, char reason[96])
 {
-    unsigned floor = 0;
-    for (const char *p = list; *p;) {
-        char channel[40]; unsigned v = 0;
-        if (*p != '#' && sscanf(p, "%39s %u", channel, &v) == 2 && v > floor) floor = v;
-        const char *end = strchr(p, '\n'); p = end ? end + 1 : p + strlen(p);
-    }
-    return floor;
+    uint32_t got = 0; configure(channel); make_feed(channel, seq, "");
+    int e = feed(channel, &got, reason);
+    if (back) configure(back);
+    return e;
+}
+/* A channel whose floor is unknown: FEED refused until REPAIR. */
+static bool unknown(const char *channel)
+{
+    char reason[96]; int e = feed_as(channel, 1, "beta", reason);
+    return e == -FS_EIO && strstr(reason, "administrator must repair");
 }
 static void round3(void)
 {
@@ -397,134 +411,302 @@ static void round3(void)
     offer(package_hex, package_bytes);                 /* beta's accepted feed offers the package to this computer */
     read_text(SEQ_PATH, saved, sizeof(saved));
     size_t saved_feed_n = read_text("C:/System/Update/FEED.TXT", saved_feed, sizeof(saved_feed));
-    unsigned beta = sequence_of("beta"), floor = list_floor(saved);
-    CHECK(floor > beta + 1);                           /* qemu 50 is above beta */
-    OK(update_cache_repair(&table, 2, reason)); CHECK(strstr(reason, "not damaged"));
+    unsigned beta = sequence_of("beta");
+    CHECK(sequence_of("qemu") == 50 && beta < 50);
+    OK(repair("beta", 0, reason)); CHECK(strstr(reason, "not damaged"));
     CHECK(file_is(SEQ_PATH, saved, strlen(saved)));     /* an undamaged list is left as it is */
 
-    /* 1. beta's own row damaged: its floor is the highest readable row. A
-     * complete download of the offered package is there: neither BEGIN nor
-     * the STAGE admission passes, and a standard user cannot remove it. */
+    /* 1. beta's own row with a sequence field that cannot be read: its
+     * floor is unknown, never the higher qemu row's (round 4, finding 1).
+     * FEED (any sequence), BEGIN, STAGE and a standard user's CLEAR are
+     * refused until an administrator repairs; nothing is written. */
     OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason)); OK(put(0, package_bytes, &st, reason));
     CHECK(st.complete); OK(admit(package_hex, reason));
     static const char bad_beta[] = "beta 1x2 zz\n";
     damage(saved, "beta", bad_beta, sizeof(bad_beta) - 1, 0, 0);
     size_t damaged_n = read_text(SEQ_PATH, list, sizeof(list));
-    CHECK(sequence_of("beta") == floor);
-    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason) == -FS_EIO && strstr(reason, "damaged"));
+    CHECK(sequence_of("beta") == 0 && sequence_of("qemu") == 50 && unknown("beta") && !unknown("qemu"));
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason) == -FS_EIO && strstr(reason, "repair"));
     CHECK(st.selected && st.complete);                 /* a refused BEGIN leaves the cache as it was */
-    CHECK(admit(package_hex, reason) == -FS_EIO && strstr(reason, "damaged"));
+    CHECK(admit(package_hex, reason) == -FS_EIO && strstr(reason, "repair"));
     CHECK(update_cache_clear(&table, 2, false, reason) == -FS_EIO);
     OK(update_cache_clear(&table, 2, true, reason));
-    make_feed("beta", beta + 1, "");
-    CHECK(feed("beta", &seq, reason) == -FS_EIO && strstr(reason, "damaged") && seq == 0);
-    make_feed("beta", floor, "");
-    CHECK(feed("beta", &seq, reason) == -FS_EIO);
+    make_feed("beta", 51, "");                         /* above every row: still refused */
+    CHECK(feed("beta", &seq, reason) == -FS_EIO && strstr(reason, "repair") && seq == 0);
     CHECK(file_is(SEQ_PATH, list, damaged_n) && file_is("C:/System/Update/FEED.TXT", saved_feed, saved_feed_n));
-    make_feed("beta", floor + 1, "");                  /* above every readable row: accepted, the list rewritten */
-    OK(feed("beta", &seq, reason)); CHECK(seq == floor + 1 && sequence_of("beta") == floor + 1);
-    read_text(SEQ_PATH, list, sizeof(list)); CHECK(!strstr(list, "1x2"));
-    OK(update_cache_repair(&table, 2, reason)); CHECK(strstr(reason, "not damaged"));
+    /* REPAIR: the sequence the kernel saw for beta in this boot (its last accepted feed) */
+    OK(repair("beta", 0, reason)); CHECK(strstr(reason, "repaired"));
+    read_text(SEQ_PATH, now_list, sizeof(now_list));
+    char floor_row[100]; snprintf(floor_row, sizeof(floor_row), "beta %u %064u\n", beta, 0u);
+    CHECK(strstr(now_list, floor_row) && strstr(now_list, "qemu 50 ") && !strstr(now_list, "1x2") && sequence_of("beta") == beta);
+    OK(repair("beta", 0, reason)); CHECK(strstr(reason, "not damaged"));            /* a floor-only row is readable */
+    make_feed("beta", beta - 1, ""); CHECK(feed("beta", &seq, reason) == -116 && strstr(reason, "older"));
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason) == -FS_ENOENT);  /* no accepted feed yet */
+    snprintf(offer_sha, sizeof(offer_sha), "%s", package_hex); offer_size = package_bytes;
+    make_feed("beta", beta, ""); OK(feed("beta", &seq, reason)); CHECK(seq == beta);   /* the floor's sequence: its bytes were unknown */
     OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason)); CHECK(st.selected);
     OK(update_cache_clear(&table, 2, true, reason));
 
-    /* 2. another channel's damaged row keeps its floor through beta's rewrite */
-    unsigned top = floor + 1;
+    /* 2. another channel's damaged row is kept as it is through beta's
+     * rewrite and keeps its own floor (round 4, finding 3) */
     read_text(SEQ_PATH, list, sizeof(list));
     static const char bad_c3[] = "c3 7 nothex\n";
     damage(list, "c3", bad_c3, sizeof(bad_c3) - 1, 0, 0);
-    CHECK(sequence_of("c3") == top && sequence_of("beta") == top);
-    make_feed("beta", top + 1, ""); OK(feed("beta", &seq, reason));   /* beta itself is not damaged */
+    CHECK(sequence_of("c3") == 7 && sequence_of("beta") == beta && !unknown("c3"));
+    make_feed("beta", beta + 1, ""); OK(feed("beta", &seq, reason));   /* beta itself is not damaged */
     read_text(SEQ_PATH, list, sizeof(list));
-    char floor_row[100]; snprintf(floor_row, sizeof(floor_row), "c3 %u %064u\n", top, 0u);
-    CHECK(strstr(list, floor_row) != NULL && sequence_of("c3") == top);
-    OK(update_cache_repair(&table, 2, reason)); CHECK(strstr(reason, "not damaged"));   /* a floor-only row is readable */
+    CHECK(strstr(list, "\nc3 7 nothex\n") && sequence_of("c3") == 7);
+    OK(repair("beta", 0, reason)); CHECK(strstr(reason, "not damaged for this channel"));
+    CHECK(file_is(SEQ_PATH, list, strlen(list)));
+    CHECK(feed_as("c3", 6, "beta", reason) == -116 && strstr(reason, "older"));
     configure("c3");
-    make_feed("c3", top, ""); CHECK(feed("c3", &seq, reason) == -116 && strstr(reason, "same sequence"));
-    make_feed("c3", 12, ""); CHECK(feed("c3", &seq, reason) == -116 && strstr(reason, "older"));
     CHECK(update_cache_begin(&table, 2, "c3", package_hex, package_bytes, NAME, &st, reason) == -FS_ENOENT);
-    make_feed("c3", top + 1, ""); OK(feed("c3", &seq, reason)); CHECK(sequence_of("c3") == top + 1);
     configure("beta");
+    OK(feed_as("c3", 12, "beta", reason)); CHECK(sequence_of("c3") == 12);   /* a genuine newer c3 feed is accepted */
+    read_text(SEQ_PATH, list, sizeof(list)); CHECK(!strstr(list, "nothex"));
     offer(package_hex, package_bytes);                 /* beta's feed again (FEED.TXT was c3's) */
 
-    /* 3. rows that cannot be parsed: no silent skip */
+    /* 3. lines that cannot be parsed: no silent skip. A line naming no
+     * channel leaves only the channels without a row of their own unknown
+     * (c9); a list longer than the kernel writes leaves every channel
+     * unknown; a channel's own damaged line counts for it alone. */
     read_text(SEQ_PATH, list, sizeof(list));
-    unsigned cur = sequence_of("beta"); CHECK(list_floor(list) == cur);
+    unsigned cur = sequence_of("beta");
     char ninth[100]; snprintf(ninth, sizeof(ninth), "c9 5 %064u\n", 0u);
     char unterminated[100]; snprintf(unterminated, sizeof(unterminated), "c9 5 %064u", 0u);
     char dup[100]; snprintf(dup, sizeof(dup), "beta 3 %064u\n", 0u);
     static char longrow[1100]; memset(longrow, 'a', sizeof(longrow) - 1); longrow[sizeof(longrow) - 2] = '\n';
-    char header[] = "# CiukiOS Update accepted feeds: channel sequence sha25X\n";
-    struct { const char *row; size_t rn; const char *tail; size_t tn; bool all; const char *what; } bad[] = {
-        { 0, 0, "\n", 1, true, "empty line" },
-        { 0, 0, "%%% 5 abc\n", 10, true, "unreadable channel" },
-        { 0, 0, "# another comment\n", 18, true, "second comment" },
-        { 0, 0, "be\0ta 5 0\n", 10, true, "NUL byte" },
-        { 0, 0, longrow, sizeof(longrow) - 1, true, "too long" },
-        { 0, 0, dup, strlen(dup), false, "duplicate beta row" },
-        { 0, 0, ninth, strlen(ninth), false, "ninth row" },
-        { 0, 0, unterminated, strlen(unterminated), false, "unterminated row" },
+    enum { C9_UNKNOWN, C9_FLOOR5, C9_NONE };
+    struct { const char *tail; size_t tn; bool beta_unknown; int c9; const char *what; } bad[] = {
+        { "\n", 1, false, C9_UNKNOWN, "empty line" },
+        { "%%% 5 abc\n", 10, false, C9_UNKNOWN, "unreadable channel" },
+        { "# another comment\n", 18, false, C9_UNKNOWN, "second comment" },
+        { "be\0ta 5 0\n", 10, false, C9_UNKNOWN, "NUL byte" },
+        { "c9 5 1 2\n", 9, false, C9_UNKNOWN, "three spaces" },
+        { longrow, sizeof(longrow) - 1, true, C9_UNKNOWN, "too long" },
+        { dup, strlen(dup), false, C9_NONE, "duplicate beta row" },
+        { ninth, strlen(ninth), false, C9_FLOOR5, "ninth row" },
+        { unterminated, strlen(unterminated), false, C9_FLOOR5, "unterminated row" },
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
         damage(list, 0, 0, 0, bad[i].tail, bad[i].tn);
-        bool beta_damaged = bad[i].all || !strncmp(bad[i].tail, "beta ", 5);
+        int b = update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason);
+        if (b != (bad[i].beta_unknown ? -FS_EIO : 0)) printf("case %s: begin %d %s\n", bad[i].what, b, reason);
+        CHECK(b == (bad[i].beta_unknown ? -FS_EIO : 0));
+        OK(update_cache_clear(&table, 2, true, reason));
         make_feed("beta", cur, "");                    /* the accepted feed again, same bytes */
         int e = feed("beta", &seq, reason);
-        if (beta_damaged) { CHECK(e == -FS_EIO && strstr(reason, "damaged")); if (e != -FS_EIO) printf("case %s\n", bad[i].what); }
+        if (bad[i].beta_unknown) CHECK(e == -FS_EIO && strstr(reason, "repair"));
         else OK(e);
-        int b = update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason);
-        CHECK(beta_damaged ? b == -FS_EIO : b == 0);
-        unsigned c9 = sequence_of("c9"), want = bad[i].all || !strncmp(bad[i].tail, "c9 ", 3) ? cur : 0;
-        if (c9 != want) printf("case %s: c9=%u want %u\n", bad[i].what, c9, want);
-        CHECK(c9 == want);
-        OK(update_cache_clear(&table, 2, true, reason));
+        if (e != (bad[i].beta_unknown ? -FS_EIO : 0)) printf("case %s: feed %d %s\n", bad[i].what, e, reason);
+        configure("c9"); make_feed("c9", 1, ""); int c = feed("c9", &seq, reason); configure("beta");
+        int want = bad[i].c9 == C9_UNKNOWN ? -FS_EIO : bad[i].c9 == C9_FLOOR5 ? -116 : -FS_EINVAL;   /* EINVAL: a ninth channel */
+        if (c != want) printf("case %s: c9 %d want %d (%s)\n", bad[i].what, c, want, reason);
+        CHECK(c == want);
+        if (bad[i].c9 == C9_FLOOR5) CHECK(sequence_of("c9") == 5);
         write_file(SEQ_PATH, list, strlen(list));
     }
-    /* a damaged header line counts too */
+    /* a damaged header line names no channel: beta (its own row) goes on and
+     * keeps the line through its rewrite; REPAIR removes it */
     { char *nl = strchr(list, '\n'); CHECK(nl != NULL);
-      static char head_damaged[1100]; size_t hn = strlen(header);
+      static char head_damaged[1100]; static const char header[] = "# CiukiOS Update accepted feeds: channel sequence sha25X\n";
+      size_t hn = strlen(header);
       memcpy(head_damaged, header, hn); strcpy(head_damaged + hn, nl + 1);
       write_file(SEQ_PATH, head_damaged, strlen(head_damaged));
-      make_feed("beta", cur, ""); CHECK(feed("beta", &seq, reason) == -FS_EIO);
-      make_feed("beta", cur + 1, ""); OK(feed("beta", &seq, reason));             /* above the floor: rewritten */
-      read_text(SEQ_PATH, now_list, sizeof(now_list)); CHECK(!strncmp(now_list, "# CiukiOS Update accepted feeds: channel sequence sha256\n", 57));
-      OK(update_cache_repair(&table, 2, reason)); CHECK(strstr(reason, "not damaged")); }
+      make_feed("beta", cur, ""); OK(feed("beta", &seq, reason));
+      CHECK(unknown("c9"));
+      make_feed("beta", cur + 1, ""); OK(feed("beta", &seq, reason));
+      read_text(SEQ_PATH, now_list, sizeof(now_list));
+      CHECK(!strncmp(now_list, SEQ_HEADER, strlen(SEQ_HEADER)) && strstr(now_list, "sha25X\n"));
+      OK(repair("beta", 0, reason)); CHECK(strstr(reason, "repaired"));
+      read_text(SEQ_PATH, now_list, sizeof(now_list)); CHECK(!strstr(now_list, "sha25X"));
+      OK(repair("beta", 0, reason)); CHECK(strstr(reason, "not damaged"));
+      CHECK(!unknown("c9")); }
 
-    /* 4. REPAIR: an administrator rewrites the list with its readable rows */
-    read_text(SEQ_PATH, list, sizeof(list));
-    damage(list, "beta", bad_beta, sizeof(bad_beta) - 1, 0, 0);
-    OK(update_cache_repair(&table, 2, reason)); CHECK(strstr(reason, "repaired"));
-    read_text(SEQ_PATH, now_list, sizeof(now_list));
-    CHECK(!strstr(now_list, "beta ") && strstr(now_list, "qemu 50 ") && sequence_of("beta") == 0);
-    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason) == -FS_ENOENT);
-    make_feed("beta", 2, ""); OK(feed("beta", &seq, reason)); CHECK(sequence_of("beta") == 2);   /* the floor was the administrator's */
-    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason));
-    OK(update_cache_clear(&table, 2, true, reason));
-
-    /* 5. the feed's expiry by the kernel clock (valid clock only) */
+    /* 4. the feed's expiry by the kernel clock (valid clock only) */
     size_t feed_n = read_text("C:/System/Update/FEED.TXT", saved_feed + 2048, 2048);
+    unsigned top = sequence_of("beta");
     feed_now = 1805968800;                             /* 2027-03-25T10:00:00Z, the feed's expires */
-    make_feed("beta", 3, "");
-    CHECK(feed("beta", &seq, reason) == -FS_EINVAL && strstr(reason, "expired") && sequence_of("beta") == 2);
+    make_feed("beta", top + 1, "");
+    CHECK(feed("beta", &seq, reason) == -FS_EINVAL && strstr(reason, "expired") && sequence_of("beta") == top);
     CHECK(file_is("C:/System/Update/FEED.TXT", saved_feed + 2048, feed_n));
     feed_now = 1893456000;                             /* 2030 */
     CHECK(feed("beta", &seq, reason) == -FS_EINVAL);
     feed_now = 1805968799;                             /* one second before: valid */
-    OK(feed("beta", &seq, reason)); CHECK(seq == 3);
+    OK(feed("beta", &seq, reason)); CHECK(seq == top + 1);
     feed_now = -1;                                     /* no valid kernel clock: the client reports it, the kernel cannot */
-    make_feed("beta", 4, ""); OK(feed("beta", &seq, reason)); CHECK(seq == 4);
+    make_feed("beta", top + 2, ""); OK(feed("beta", &seq, reason)); CHECK(seq == top + 2);
     char text[21]; update_feed_utc_text(1805968800, text); CHECK(!strcmp(text, "2027-03-25T10:00:00Z"));
     update_feed_utc_text(0, text); CHECK(!strcmp(text, "1970-01-01T00:00:00Z"));
     update_feed_utc_text(951782400, text); CHECK(!strcmp(text, "2000-02-29T00:00:00Z"));
+    /* Round 4 (finding 4): STAGE's admission checks the accepted feed's
+     * expiry by the kernel's valid clock, as FEED does */
+    offer(package_hex, package_bytes);
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason)); OK(put(0, package_bytes, &st, reason));
+    admit_now = 1805968799; OK(admit(package_hex, reason));
+    admit_now = 1805968800; CHECK(admit(package_hex, reason) == -116 && strstr(reason, "expired"));
+    admit_now = 1893456000; CHECK(admit(package_hex, reason) == -116 && strstr(reason, "expired"));
+    admit_now = -1; OK(admit(package_hex, reason));     /* no valid clock: the client checks it */
+    OK(update_cache_clear(&table, 2, true, reason));
 
     /* back to the list downloads() left */
     write_file(SEQ_PATH, saved, strlen(saved));
     write_file("C:/System/Update/FEED.TXT", saved_feed, saved_feed_n);
     CHECK(sequence_of("beta") == beta);
+    update_cache_forget();
     stop(s, true); bootlog_reset();
-    printf("PASS fx-updatedist round 3: a damaged FEEDSEQ.TXT row keeps a floor (FEED at or below refused, BEGIN and STAGE refused, "
-           "a feed above it rewrites; another channel's floor kept as a floor-only row; empty, unreadable, comment, NUL, long, "
-           "duplicate, ninth, unterminated rows and a damaged header), administrator REPAIR, expired feed by a valid kernel clock\n");
+    printf("PASS fx-updatedist rounds 3-4: damaged FEEDSEQ.TXT lines (a damaged sequence field leaves its channel unknown "
+           "until REPAIR, never another channel's floor; another channel's damaged row kept as it is with its own floor; "
+           "empty, unreadable, comment, NUL, spaced, long, duplicate, ninth, unterminated lines and a damaged header), "
+           "REPAIR from the boot memory, expired feed by a valid kernel clock for FEED and STAGE\n");
+}
+
+/* Round 4: the review's cases on a single-channel record. */
+static void round4(void)
+{
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    char reason[96]; uint32_t seq = 0; struct update_cache_state st;
+    static char saved[1024], saved_feed[4096], list[1024];
+    configure("beta"); set_identity(); build_package(true);
+    read_text(SEQ_PATH, saved, sizeof(saved));
+    size_t saved_feed_n = read_text("C:/System/Update/FEED.TXT", saved_feed, sizeof(saved_feed));
+    snprintf(offer_sha, sizeof(offer_sha), "%s", package_hex); offer_size = package_bytes;
+    char hex[65], row[400];
+
+    /* 1. finding 1: only "beta 57 <hash>", one bad character in the hash.
+     * Its own sequence is the floor: an older signed feed 3 is refused, 58
+     * is accepted; INFO reports 57. */
+    update_cache_forget();
+    make_feed("beta", 57, ""); feed_hex(hex); hex[10] = 'x';
+    snprintf(row, sizeof(row), SEQ_HEADER "beta 57 %s\n", hex); set_list(row);
+    CHECK(sequence_of("beta") == 57);
+    make_feed("beta", 3, ""); CHECK(feed("beta", &seq, reason) == -116 && strstr(reason, "older") && list_is(row));
+    make_feed("beta", 56, ""); CHECK(feed("beta", &seq, reason) == -116 && list_is(row));
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason) == -FS_ENOENT);   /* no accepted feed */
+    make_feed("beta", 58, ""); OK(feed("beta", &seq, reason)); CHECK(seq == 58 && sequence_of("beta") == 58);
+    feed_hex(hex); snprintf(row, sizeof(row), SEQ_HEADER "beta 58 %s\n", hex); CHECK(list_is(row));
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason));
+    OK(put(0, package_bytes, &st, reason)); OK(admit(package_hex, reason));
+    /* the same with the floor's own sequence: its bytes are unknown, so the
+     * published feed 57 itself restores the record (TUF 5.4.3.1) */
+    make_feed("beta", 57, ""); feed_hex(hex); hex[63] = 'Z';
+    snprintf(row, sizeof(row), SEQ_HEADER "beta 57 %s\n", hex); set_list(row);
+    CHECK(admit(package_hex, reason) == -116 && strstr(reason, "check for updates"));          /* no accepted feed: not "incomplete" */
+    make_feed("beta", 57, ""); OK(feed("beta", &seq, reason)); CHECK(seq == 57);
+    make_feed("beta", 57, " bis"); CHECK(feed("beta", &seq, reason) == -116 && strstr(reason, "same sequence"));   /* now its bytes are known */
+    OK(admit(package_hex, reason));
+    OK(update_cache_clear(&table, 2, true, reason));
+    /* REPAIR of a damaged hash keeps the row's own sequence (no boot memory needed) */
+    update_cache_forget();
+    make_feed("beta", 57, ""); feed_hex(hex); hex[0] = '#';
+    snprintf(row, sizeof(row), SEQ_HEADER "beta 57 %s\n", hex); set_list(row);
+    OK(repair("beta", 0, reason)); CHECK(strstr(reason, "repaired"));
+    snprintf(row, sizeof(row), SEQ_HEADER "beta 57 %064u\n", 0u); CHECK(list_is(row));
+    make_feed("beta", 3, ""); CHECK(feed("beta", &seq, reason) == -116);
+    make_feed("beta", 57, ""); OK(feed("beta", &seq, reason));
+
+    /* 2. the sequence field damaged ("beta 5x <hash>") on a new boot: the
+     * floor is unknown, FEED (older or newer) and BEGIN are refused until an
+     * administrator repairs; REPAIR without a sequence is refused (nothing
+     * seen in this boot), with one it writes a floor-only row (finding 2) */
+    update_cache_forget();
+    make_feed("beta", 57, ""); feed_hex(hex);
+    static const char *const damaged_seq[] = { "beta 5x %s\n", "beta %s\n", "beta 57\n", "beta 5%s\n", "beta  %s\n" };
+    for (unsigned i = 0; i < sizeof(damaged_seq) / sizeof(*damaged_seq); i++) {
+        char one[160]; snprintf(one, sizeof(one), damaged_seq[i], hex);
+        snprintf(row, sizeof(row), SEQ_HEADER "%s", one); set_list(row);
+        if (!unknown("beta")) printf("damaged sequence case %u: %s", i, one);
+        CHECK(unknown("beta") && sequence_of("beta") == 0);
+        make_feed("beta", 3, ""); CHECK(feed("beta", &seq, reason) == -FS_EIO);
+        make_feed("beta", 900, ""); CHECK(feed("beta", &seq, reason) == -FS_EIO && list_is(row));
+        CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason) == -FS_EIO);
+        CHECK(repair("beta", 0, reason) == -FS_EINVAL && strstr(reason, "administrator must give") && list_is(row));
+        CHECK(repair("", 0, reason) == -FS_EINVAL);   /* "" is the configured channel */
+    }
+    CHECK(repair("Beta!", 57, reason) == -FS_EINVAL && strstr(reason, "channel name") && list_is(row));
+    OK(repair("beta", 57, reason)); CHECK(strstr(reason, "repaired"));
+    snprintf(row, sizeof(row), SEQ_HEADER "beta 57 %064u\n", 0u); CHECK(list_is(row) && sequence_of("beta") == 57);
+    make_feed("beta", 3, ""); CHECK(feed("beta", &seq, reason) == -116 && strstr(reason, "older"));    /* after repair an older feed stays refused */
+    make_feed("beta", 56, ""); CHECK(feed("beta", &seq, reason) == -116);
+    make_feed("beta", 57, ""); OK(feed("beta", &seq, reason)); CHECK(seq == 57);
+    feed_hex(hex); snprintf(row, sizeof(row), SEQ_HEADER "beta 57 %s\n", hex); CHECK(list_is(row));
+    OK(repair("beta", 3, reason)); CHECK(strstr(reason, "not damaged") && list_is(row));   /* a sound record is never lowered */
+
+    /* 3. the boot memory: a sequence the kernel saw for beta in this boot
+     * (a clean row, an accepted feed) recovers a damaged sequence field; an
+     * administrator's lower sequence never lowers it */
+    make_feed("beta", 60, ""); OK(feed("beta", &seq, reason));
+    feed_hex(hex); snprintf(row, sizeof(row), SEQ_HEADER "beta 6x %s\n", hex); set_list(row);
+    CHECK(unknown("beta"));
+    OK(repair("beta", 10, reason));
+    snprintf(row, sizeof(row), SEQ_HEADER "beta 60 %064u\n", 0u); CHECK(list_is(row));
+    make_feed("beta", 59, ""); CHECK(feed("beta", &seq, reason) == -116);
+    make_feed("beta", 60, ""); OK(feed("beta", &seq, reason));
+    /* a higher administrator sequence raises it */
+    set_list(SEQ_HEADER "beta 6x 0\n"); OK(repair("beta", 70, reason));
+    snprintf(row, sizeof(row), SEQ_HEADER "beta 70 %064u\n", 0u); CHECK(list_is(row));
+    make_feed("beta", 69, ""); CHECK(feed("beta", &seq, reason) == -116);
+    make_feed("beta", 70, ""); OK(feed("beta", &seq, reason));
+
+    /* 4. finding 3: another channel's damaged rows are kept as they are and
+     * never borrow the active channel's sequence; a higher leftover row of
+     * another channel never refuses the active one */
+    update_cache_forget();
+    make_feed("beta", 7, ""); feed_hex(hex);
+    char three[400];
+    snprintf(three, sizeof(three), SEQ_HEADER "beta 7 %s\nqemu 1x %064u\nc3 900 nothex\n", hex, 5u);
+    set_list(three);
+    CHECK(sequence_of("c3") == 900 && sequence_of("beta") == 7 && unknown("qemu") && !unknown("beta"));
+    make_feed("beta", 8, ""); OK(feed("beta", &seq, reason)); CHECK(seq == 8);
+    feed_hex(hex); snprintf(three, sizeof(three), SEQ_HEADER "beta 8 %s\nqemu 1x %064u\nc3 900 nothex\n", hex, 5u);
+    CHECK(list_is(three));                             /* the other lines byte for byte */
+    OK(repair("beta", 0, reason)); CHECK(strstr(reason, "not damaged for this channel") && list_is(three));
+    CHECK(feed_as("c3", 899, "beta", reason) == -116 && list_is(three));
+    OK(feed_as("c3", 901, "beta", reason));
+    read_text(SEQ_PATH, list, sizeof(list)); CHECK(!strstr(list, "nothex") && strstr(list, "qemu 1x ") && strstr(list, "c3 901 "));
+    configure("qemu");
+    CHECK(repair("", 0, reason) == -FS_EINVAL);        /* qemu's sequence was never seen in this boot */
+    OK(repair("", 40, reason));
+    CHECK(feed_as("qemu", 39, "qemu", reason) == -116);
+    OK(feed_as("qemu", 40, "beta", reason));
+    read_text(SEQ_PATH, list, sizeof(list)); CHECK(!strstr(list, "1x") && strstr(list, "beta 8 ") && strstr(list, "c3 901 "));
+
+    /* 5. a line that may hold other rows (an LF lost between two rows) names
+     * no channel: beta, whose row it held, is unknown; REPAIR removes it and
+     * gives the channels seen in this boot their floor back */
+    update_cache_forget(); set_list(SEQ_HEADER);
+    OK(feed_as("qemu", 50, "beta", reason)); feed_hex(hex);
+    char qemu_hex[65]; memcpy(qemu_hex, hex, sizeof(qemu_hex));
+    make_feed("beta", 57, ""); OK(feed("beta", &seq, reason)); feed_hex(hex);     /* seen: qemu 50, beta 57 */
+    snprintf(row, sizeof(row), SEQ_HEADER "beta 57 %sqemu 50 %s\n", hex, qemu_hex); set_list(row);
+    CHECK(unknown("beta") && unknown("qemu") && sequence_of("beta") == 0);
+    OK(repair("beta", 0, reason)); CHECK(strstr(reason, "repaired; other channels may have lost their record"));
+    snprintf(row, sizeof(row), SEQ_HEADER "beta 57 %064u\nqemu 50 %064u\n", 0u, 0u); CHECK(list_is(row) && !unknown("qemu"));
+    CHECK(feed_as("qemu", 49, "beta", reason) == -116);
+
+    /* 6. a list longer than the kernel writes: every channel unknown, even
+     * one with a clean row; REPAIR keeps the clean rows, gives the other
+     * damaged channels their known floor, drops the rest and says so */
+    { static char longlist[1400]; update_cache_forget(); make_feed("beta", 57, ""); feed_hex(hex);
+      int n = snprintf(longlist, sizeof(longlist), SEQ_HEADER "beta 57 %s\nc3 9 nothex\nc4 4x\n", hex);
+      while (n < 1300) longlist[n++] = 'z';
+      longlist[n++] = '\n'; longlist[n] = 0;
+      set_list(longlist);
+      CHECK(unknown("beta") && unknown("c3"));
+      CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason) == -FS_EIO);
+      OK(repair("beta", 0, reason)); CHECK(strstr(reason, "lost their record"));
+      snprintf(row, sizeof(row), SEQ_HEADER "beta 57 %s\nc3 9 %064u\n", hex, 0u); CHECK(list_is(row));
+      CHECK(!unknown("beta") && sequence_of("c3") == 9); }
+
+    /* back to the list rounds 1-3 left */
+    write_file(SEQ_PATH, saved, strlen(saved));
+    write_file("C:/System/Update/FEED.TXT", saved_feed, saved_feed_n);
+    update_cache_forget();
+    stop(s, true); bootlog_reset();
+    printf("PASS fx-updatedist round 4: a channel's floor is its own (single channel, one bad hash character: feed 3 refused, "
+           "58 and the floor's own 57 accepted); a damaged sequence field refuses FEED and BEGIN until REPAIR, which needs "
+           "the boot memory or the administrator's sequence and writes a floor-only row (older feeds refused after it); "
+           "other channels' damaged rows kept byte for byte; merged and over-long lists; STAGE checks expiry\n");
 }
 
 /* ---- power cuts ---- */
@@ -626,6 +808,7 @@ int main(int argc, char **argv)
     feeds();
     downloads();
     round3();
+    round4();
     cuts();
     for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
     printf("fx-updatedist update cache: %u checks\n", checks);

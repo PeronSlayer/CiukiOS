@@ -27,7 +27,8 @@
  * Round 3: a certificate date failure is OTA_CLOCK only when the client's own
  * check of the date finds the clock wrong (ota_tls.h ota_tls_date), otherwise
  * OTA_CERTIFICATE; an EIO from FEED, BEGIN or STAGE (the record of accepted
- * feeds is damaged, or the disk failed) is OTA_RECORD; the offline install
+ * feeds is damaged, or the disk failed; round 4: only when the channel's last
+ * sequence cannot be read from it) is OTA_RECORD; the offline install
  * path checks the stored feed's channel and expiry (ota_stored_feed) as the
  * online path checks a fetched one. */
 #ifndef CIUKI_UPDATE_OTA_H
@@ -63,7 +64,7 @@ enum ota_status {
     OTA_CLOCK,             /* round 2: the clock is not set, or outside the server certificate's validity */
     OTA_NOT_OFFERED,       /* round 2: the accepted feed does not (or no longer) offer this package to this computer */
     OTA_CERTIFICATE,       /* round 3: the server's certificate is outside its validity while this computer's date is plausible */
-    OTA_RECORD,            /* round 3: the record of accepted feeds (FEEDSEQ.TXT) is damaged or could not be read (EIO) */
+    OTA_RECORD,            /* round 3: the record of accepted feeds (FEEDSEQ.TXT) is damaged or could not be read (EIO); round 4: the channel's sequence is unknown until ciuki-update repair, or the disk failed */
     OTA_STATUS_COUNT
 };
 /* A stable word for logs and the console (key=value output). */

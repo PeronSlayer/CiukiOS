@@ -228,21 +228,32 @@ int update_cache_info(struct vfs_table *, unsigned drive, const char *channel, s
  * with other bytes; -EINVAL malformed, another channel, or a channel other
  * than the configured one (update.cfg, round 2). Round 3: -EINVAL also for
  * a feed whose expires is not after now_utc (UTC seconds; < 0 when the
- * kernel's clock is not valid: no expiry check here, the client reports it);
- * -EIO when a damaged row of FEEDSEQ.TXT leaves this channel a floor (the
- * highest sequence of every readable row) the feed does not pass. */
+ * kernel's clock is not valid: no expiry check here, the client reports it).
+ * Round 4: a damaged line of FEEDSEQ.TXT counts only for its own channel:
+ * its readable sequence is that channel's floor (-ESTALE below it; the same
+ * sequence is accepted, its bytes being unknown); -EIO while the channel's
+ * floor is unknown (its sequence field damaged, or a line naming no channel
+ * and no row of its own) until update_cache_repair. */
 int update_cache_feed(struct vfs_table *, unsigned drive, const uint8_t *message, size_t bytes,
                       const uint8_t *sig, size_t sig_len, const char *channel, int64_t now_utc, uint32_t *sequence,
                       char reason[96]);
-/* Round 3: an administrator's repair of a damaged FEEDSEQ.TXT: rewritten
- * with its readable rows only (0, also when nothing was damaged). */
-int update_cache_repair(struct vfs_table *, unsigned drive, char reason[96]);
+/* Round 4: an administrator's repair of a damaged FEEDSEQ.TXT for channel
+ * ("" or NULL: the configured one): a floor-only row at the highest of its
+ * own readable sequences, the sequence the kernel saw for it in this boot
+ * and given (0: none); -EINVAL when none is known (the administrator must
+ * give it) or the name is not a channel. Lines naming no channel are
+ * removed; other channels' damaged lines are kept. 0 also when the
+ * channel's record is not damaged (nothing written). */
+int update_cache_repair(struct vfs_table *, unsigned drive, const char *channel, uint32_t given, char reason[96]);
+/* Host tests: forget what this boot has seen (a new boot). */
+void update_cache_forget(void);
 /* Select a download (the same sha256, size and name resume it). Round 2:
  * only the package the configured channel's accepted feed offers to this
  * computer (identity and DOS image): -ESTALE (116) otherwise, -ENOENT
  * without an accepted feed, -EINVAL another channel; the cache is left as
- * it was. -ENOSPC. Round 3: -EIO while a damaged row of FEEDSEQ.TXT names
- * the channel (or cannot be read); update_cache_admit refuses the same. */
+ * it was. -ENOSPC. Round 4: -EIO while the channel's floor is unknown
+ * (update_cache_feed); -ENOENT while its row does not hold its floor with a
+ * feed's SHA-256 (until the next accepted feed). */
 int update_cache_begin(struct vfs_table *, unsigned drive, const char *channel, const char *sha256, uint32_t total,
                        const char *name, struct update_cache_state *, char reason[96]);
 /* Append n bytes at offset (must equal held: -ERANGE (34) otherwise). The
@@ -251,10 +262,13 @@ int update_cache_write(struct vfs_table *, unsigned drive, uint32_t offset, cons
                        struct update_cache_state *, char reason[96]);
 /* Round 2: a complete, verified download that is the expected package and
  * that the configured channel's accepted feed still offers to this
- * computer: 0. -ENOENT no complete download (or no accepted feed); -ESTALE
- * (116) another package, or one the feed no longer offers; -EINVAL another
- * channel. Read-only; op UPDATE_CACHE STAGE runs it before staging. */
-int update_cache_admit(struct vfs_table *, unsigned drive, const char *channel, const char *expected_sha256,
+ * computer: 0. -ENOENT no complete download; -ESTALE (116) another package,
+ * one the feed no longer offers, no accepted feed (round 4), or (round 4)
+ * an accepted feed whose expires is not after now_utc (< 0: the kernel's
+ * clock is not valid, not checked); -EINVAL another channel; -EIO the
+ * channel's floor is unknown. Read-only; op UPDATE_CACHE STAGE runs it
+ * before staging. */
+int update_cache_admit(struct vfs_table *, unsigned drive, const char *channel, const char *expected_sha256, int64_t now_utc,
                        struct update_cache_state *, char reason[96]);
 /* Remove the download. A non-administrator may remove a partial download or
  * one the feed no longer offers, not a complete offered one (-EACCES). */

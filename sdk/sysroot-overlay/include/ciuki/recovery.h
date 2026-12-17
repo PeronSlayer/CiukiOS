@@ -97,10 +97,12 @@ int ciuki_update(struct ciuki_update_job *job);
  * only if it is the package job->sha256 names and the feed still offers it.
  * CLEAR of a complete offered download needs an administrator (EACCES).
  * Round 3: FEED refuses an expired feed when the kernel's clock is valid
- * (EINVAL); a damaged row of the record of accepted feeds (FEEDSEQ.TXT)
- * leaves its channel a floor: FEED at or below it, BEGIN and STAGE are
- * refused (EIO) until a newer feed or REPAIR (administrators) rewrites the
- * record.
+ * (EINVAL). Round 4: a damaged line of the record of accepted feeds
+ * (FEEDSEQ.TXT) counts only for its own channel; when that channel's last
+ * sequence cannot be read, FEED, BEGIN and STAGE are refused (EIO) until
+ * REPAIR (administrators; job->channel, job->sequence the administrator's
+ * sequence or 0) gives it a floor (EINVAL when no sequence is known). STAGE
+ * refuses an accepted feed that has expired (ESTALE).
  * Returns 0, or -1 with errno (EILSEQ: bad feed signature or a bad
  * download, which is removed; ESTALE: an older feed, a package the feed does
  * not offer, or a download that is not the expected one; ENOENT: no accepted

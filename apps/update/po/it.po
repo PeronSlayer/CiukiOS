@@ -69,5 +69,5 @@ msgid "       ciuki-update check | download | install | config [automatic=downlo
 msgstr "     ciuki-update check | download | install | config [automatic=download|notify|off] [feed=<url>] [channel=<nome>]\n"
 
 #: apps/update/update_main.c
-msgid "       ciuki-update repair | trust list | trust add <root.cer> | trust remove <sha256>\n"
-msgstr "     ciuki-update repair | trust list | trust add <radice.cer> | trust remove <sha256>\n"
+msgid "       ciuki-update repair [channel=<name>] [sequence=<n>] | trust list | trust add <root.cer> | trust remove <sha256>\n"
+msgstr "     ciuki-update repair [channel=<nome>] [sequence=<n>] | trust list | trust add <radice.cer> | trust remove <sha256>\n"
