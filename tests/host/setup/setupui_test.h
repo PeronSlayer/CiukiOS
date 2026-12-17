@@ -40,6 +40,20 @@ static void setupui_render(void)
 {
     setupui_text[0]=0;setupui_mark_count=0;setupui_trace=1;st_render(&a);setupui_trace=0;
 }
+/* Match a complete observed renderer row, not a shared model substring. */
+static void setupui_expect_row(const char *row)
+{
+    size_t n=strlen(row);
+    unsigned found=0;
+    for(const char *p=setupui_text;*p;){
+        const char *end=strchr(p,'\n');assert(end);
+        if((size_t)(end-p)==n&&!memcmp(p,row,n))found++;
+        p=end+1;
+    }
+    if(found!=1)fprintf(stderr,"expected one row (%u found), page=%s language=%s: %s\nobserved:\n%s",
+                       found,st_page_name(a.page),ciuki_intl_language_code(),row,setupui_text);
+    assert(found==1);
+}
 static int setupui_link=CIUKI_NET_LINK_DOWN;
 static int setupui_network(void *ctx,struct ciuki_net_state *out)
 {(void)ctx;memset(out,0,sizeof(*out));out->present=1;out->link=setupui_link;return 0;}
@@ -169,19 +183,50 @@ static void setupui_frames(void)
     setupui_render();assert(strstr(setupui_text,"verified: 3 files read back"));st_free(&a);
     /* Output callers must stop at the embedded NUL, preserve underscores and
      * leading spaces, trim padding and escape controls for their own format. */
-    const char raw[40]="  A_B=C\001\n\"\\  \0HIDDEN_\002       ";
-    for(unsigned it=0;it<2;it++){
+    const char disk_raw[40]="  D_K=C\001\n\"\\  \0DISK_HIDDEN_\002       ";
+    const char cd_raw[40]="  C_D=R\002\r\"\\   \0CD_HIDDEN_\001       ";
+    static const enum st_page identity_pages[]={
+        ST_PAGE_HARDWARE,ST_PAGE_SUMMARY,ST_PAGE_DISK,ST_PAGE_RESCUE
+    };
+    for(unsigned it=0;it<2;it++)for(unsigned p=0;p<sizeof(identity_pages)/sizeof(identity_pages[0]);p++){
+        /* Fresh state and trace per caller: another page/row cannot satisfy it. */
         fixture();init();assert(!st_language_choose(&a,it?"it":"en"));
-        memcpy(a.disks[0].model,raw,40);memcpy(a.cd.model,raw,40);st_hw_evaluate(&a);
-        assert(strstr(a.report,"\"  A_B=C????\" serial") && strstr(a.report,"\"  A_B=C????\" media"));
-        assert(!strstr(a.report,raw)&&!strstr(a.report,"HIDDEN_")&&!strstr(a.report,"A B=C"));
-        st_goto(&a,ST_PAGE_HARDWARE);setupui_render();
-        assert(strstr(setupui_text,"  A_B=C??\"\\")&&!strstr(setupui_text,raw)&&!strstr(setupui_text,"HIDDEN_"));
-        a.plan=setup_fake.plan;memcpy(a.plan.disk.model,raw,40);
-        st_goto(&a,ST_PAGE_SUMMARY);setupui_render();
-        assert(strstr(setupui_text,"  A_B=C??\"\\")&&!strstr(setupui_text,raw)&&!strstr(setupui_text,"HIDDEN_"));
-        assert(!memcmp(a.disks[0].model,raw,40)&&!memcmp(a.cd.model,raw,40));st_free(&a);
+        memcpy(a.disks[0].model,disk_raw,40);memcpy(a.cd.model,cd_raw,40);
+        st_hw_evaluate(&a);
+        assert(strstr(a.report,"  ATA 0:0 \"  D_K=C????\" serial"));
+        assert(strstr(a.report,"  ATAPI 0:0 \"  C_D=R????\" media ready\r\n"));
+        assert(!strstr(a.report,disk_raw)&&!strstr(a.report,cd_raw));
+        assert(!strstr(a.report,"HIDDEN_")&&!strstr(a.report,"D K=C")&&!strstr(a.report,"C D=R"));
+        a.plan=setup_fake.plan;memcpy(a.plan.disk.model,disk_raw,40);
+        st_goto(&a,identity_pages[p]);setupui_render();
+        char expected[256];
+        if(a.page==ST_PAGE_HARDWARE){
+            snprintf(expected,sizeof(expected),ciuki_dgettext("setup","Selected disk %s, %s%s%s"),
+                     "  D_K=C??\"\\","8.0 GB","","");
+            char labelled[320];
+            snprintf(labelled,sizeof(labelled),"\001%s:\001 %s",ciuki_dgettext("setup","Hard disk"),expected);
+            setupui_expect_row(labelled);
+            snprintf(expected,sizeof(expected),ciuki_dgettext("setup","ATAPI %u:%u %s, Setup CD in the drive"),
+                     0u,0u,"  C_D=R??\"\\");
+            snprintf(labelled,sizeof(labelled),"\001%s:\001 %s",ciuki_dgettext("setup","CD-ROM"),expected);
+            setupui_expect_row(labelled);
+        }else if(a.page==ST_PAGE_SUMMARY){
+            snprintf(expected,sizeof(expected),ciuki_dgettext("setup","\001Disk:\001 ATA %u %s, serial %.20s, %s (%llu sectors)"),
+                     0u,"  D_K=C??\"\\","DISK-0001","8.0 GB",16777216ull);
+            setupui_expect_row(expected);
+        }else if(a.page==ST_PAGE_DISK){
+            snprintf(expected,sizeof(expected),ciuki_dgettext("setup","\001ATA %u:%u %s\001, serial %s, %s"),
+                     0u,0u,"  D_K=C??\"\\","DISK-0001","8.0 GB");
+            setupui_expect_row(expected);
+        }else{
+            setupui_expect_row("\001ATA 0:0\001   D_K=C??\"\\, 8.0 GB");
+        }
+        assert(!strstr(setupui_text,disk_raw)&&!strstr(setupui_text,cd_raw));
+        assert(!strstr(setupui_text,"HIDDEN_")&&!strstr(setupui_text,"D K=C")&&!strstr(setupui_text,"C D=R"));
+        assert(!memcmp(a.disks[0].model,disk_raw,40)&&!memcmp(a.cd.model,cd_raw,40));
+        assert(!memcmp(a.plan.disk.model,disk_raw,40));st_free(&a);
     }
+    puts("PASS fx-setupui Round 4: 8 independent English/Italian Hardware, Summary, disk selection and Rescue callers; distinct disk/CD identities and exact rows");
     struct setup_answers pick;struct setup_inf_status status;
     const char *selector="[Setup]\nVersion=2\nDisk=model=\"  A_B=C  D  \" serial=\"  SERIAL  \"\n";
     assert(!setup_inf_parse(selector,strlen(selector),&pick,&status));
