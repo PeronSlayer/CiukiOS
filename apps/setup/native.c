@@ -50,6 +50,11 @@ static struct {
     uint64_t opened_ns;
     int first_frame;
     uint32_t export_generation[26], export_pinned;
+    struct {
+        uint32_t vendor, device, sub_vendor, sub_device;
+        char name[96];
+    } adapter_names[CIUKI_DEVICES_MAX];
+    unsigned adapter_names_count, adapter_names_next;
 } N;
 static int path(char *out,size_t cap,const char *dos)
 {
@@ -359,10 +364,20 @@ static int devices(void *c,struct ciuki_devices_info *v)
     for(unsigned i=0;i<v->count && i<CIUKI_DEVICES_MAX;i++){
         struct ciuki_device_record *d=&v->devices[i];
         if(d->class_id!=CIUKI_DEVICE_NETWORK || d->state!=CIUKI_DEVICE_READY || d->bus_type!=CIUKI_BUS_PCI)continue;
-        char name[sizeof(d->name)]="";
-        FILE *f=fopen(ST_NATIVE_ROOT "/System/hwids/pci-ids.json","rb");
-        if(f){(void)st_pci_adapter_name(f,d,name,sizeof(name));fclose(f);}
-        if(name[0])snprintf(d->name,sizeof(d->name),"%s",name);
+        unsigned slot=0;
+        for(;slot<N.adapter_names_count;slot++)
+            if(N.adapter_names[slot].vendor==d->vendor && N.adapter_names[slot].device==d->device &&
+               N.adapter_names[slot].sub_vendor==d->sub_vendor && N.adapter_names[slot].sub_device==d->sub_device)break;
+        if(slot==N.adapter_names_count){
+            if(slot<CIUKI_DEVICES_MAX)N.adapter_names_count++;
+            else {slot=N.adapter_names_next;N.adapter_names_next=(slot+1)%CIUKI_DEVICES_MAX;}
+            N.adapter_names[slot].vendor=d->vendor;N.adapter_names[slot].device=d->device;
+            N.adapter_names[slot].sub_vendor=d->sub_vendor;N.adapter_names[slot].sub_device=d->sub_device;
+            N.adapter_names[slot].name[0]=0;
+            FILE *f=fopen(ST_NATIVE_ROOT "/System/hwids/pci-ids.json","rb");
+            if(f){(void)st_pci_adapter_name(f,d,N.adapter_names[slot].name,sizeof(N.adapter_names[slot].name));fclose(f);}
+        }
+        if(N.adapter_names[slot].name[0])snprintf(d->name,sizeof(d->name),"%s",N.adapter_names[slot].name);
         else if(d->driver[0])snprintf(d->name,sizeof(d->name),"%s",d->driver);
     }
     return 0;

@@ -18,3 +18,8 @@ void iso_detect_snapshot(struct ciuki_devices_info *out)
     for(unsigned i=0;i<3;i++)if(rows[i])assert(registry_pci_add(rows[i],sizes,barflags)>=0);
     devices_snapshot(out);
 }
+
+void iso_detect_virtualbox_snapshot(struct ciuki_devices_info *out, unsigned link)
+{
+    virtualbox_inventory(out, link);
+}

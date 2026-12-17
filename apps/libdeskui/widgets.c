@@ -1389,6 +1389,21 @@ void du_draw_edit(struct du_canvas *c, struct du_widget *w, int focused)
 }
 
 /* ---- buttons, status, progress, scrollbars ---- */
+/* Shared by native edits and application-owned masked edit canvases. */
+struct du_rect du_edit_caret(struct du_widget *w)
+{
+    if ((w->kind!=DU_EDIT && !(w->kind==DU_COMBO && w->editable)) || w->cursor!=w->anchor) return (struct du_rect){0};
+    if (w->kind==DU_EDIT && w->wrap==DU_EDIT_LABEL_WRAP) return le_caret(w);
+    size_t chars=0,start=char_at(w->text,w->offset);
+    for (size_t p=start;p<w->cursor && w->text[p];p=du_utf8_next(w->text,p)) chars++;
+    char stars[DU_TEXT_MAX];const char *shown=w->text+start;
+    if(w->secret) {memset(stars,'*',chars);stars[chars]=0;shown=stars;}
+    int x=text_x(w)+desk_text_measure_n(edit_font(w),shown,chars)-1, cap=edit_cap(w);
+    int y=w->box.y+(w->box.h-cap)/2-3;
+    return du_intersection((struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4-(w->kind==DU_COMBO ? 17 : 0),w->box.h-4},
+        (struct du_rect){x,y,1,cap+6});
+}
+
 /* Logical active caret, independent of blink and paint suppression. */
 static struct du_rect caret_rect(struct du_ui *u,int owned)
 {
@@ -1414,16 +1429,7 @@ static struct du_rect caret_rect(struct du_ui *u,int owned)
         if (du_ta_has_selection(ta)) return hidden;
         du_ta_fit(ta,w->box); return du_ta_caret(ta,w->box);
     }
-    if ((w->kind!=DU_EDIT && !(w->kind==DU_COMBO && w->editable)) || w->cursor!=w->anchor) return hidden;
-    if (w->kind==DU_EDIT && w->wrap==DU_EDIT_LABEL_WRAP) return le_caret(w);
-    size_t chars=0,start=char_at(w->text,w->offset);
-    for (size_t p=start;p<w->cursor && w->text[p];p=du_utf8_next(w->text,p)) chars++;
-    char stars[DU_TEXT_MAX];const char *shown=w->text+start;
-    if(w->secret) {memset(stars,'*',chars);stars[chars]=0;shown=stars;}
-    int x=text_x(w)+desk_text_measure_n(edit_font(w),shown,chars)-1, cap=edit_cap(w);
-    int y=w->box.y+(w->box.h-cap)/2-3;
-    return du_intersection((struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4-(w->kind==DU_COMBO ? 17 : 0),w->box.h-4},
-        (struct du_rect){x,y,1,cap+6});
+    return du_edit_caret(w);
 }
 
 struct du_rect du_active_text_caret(struct du_ui *u)

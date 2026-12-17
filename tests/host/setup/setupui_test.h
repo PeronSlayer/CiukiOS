@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT -- fx-setupui, production renderer observations. */
 #include "../../../apps/desktop/theme.h"
+#include "../../../apps/libdeskui/internal.h"
 static int setupui_trace;
 static char setupui_text[65536];
 static enum st_mark setupui_marks[12];
@@ -56,7 +57,7 @@ static void setupui_expect_row(const char *row)
 }
 static int setupui_link=CIUKI_NET_LINK_DOWN;
 static int setupui_network(void *ctx,struct ciuki_net_state *out)
-{(void)ctx;memset(out,0,sizeof(*out));out->present=1;out->link=setupui_link;return 0;}
+{(void)ctx;if(out->version!=CIUKI_NET_VERSION || out->size!=sizeof(*out))return -EINVAL;memset(out,0,sizeof(*out));out->version=CIUKI_NET_VERSION;out->size=sizeof(*out);out->present=1;out->link=setupui_link;return 0;}
 static int setupui_rebound;
 static int setupui_devices(void *ctx,struct ciuki_devices_info *out)
 {
@@ -142,7 +143,7 @@ static void setupui_frames(void)
                 for(unsigned n=0;n<100;n++){setupui_link=n&1?CIUKI_NET_LINK_UP:CIUKI_NET_LINK_DOWN;f.now+=300000000ull;st_turn(&a);}
                 assert(a.pool_used==used);
             }
-            if(pages[p]==ST_PAGE_COPY)assert(setupui_mark_count==6&&setupui_marks[1]==ST_MARK_OK&&setupui_marks[2]==ST_MARK_ACTIVE);
+            if(pages[p]==ST_PAGE_COPY)assert(setupui_mark_count==7&&setupui_marks[1]==ST_MARK_OK&&setupui_marks[2]==ST_MARK_ACTIVE);
             if(pages[p]==ST_PAGE_RESTART){
                 assert(strstr(setupui_text,"\001C:\001")&&strstr(setupui_text,"C:\\SYSTEM\\SETUP.LOG"));
                 assert(strstr(setupui_text,"C:\\SYSTEM\\HARDWARE.TXT")&&strstr(setupui_text,"1 234"));
@@ -171,7 +172,7 @@ static void setupui_frames(void)
     setup_fake_progress(SETUP_PHASE_COPY,"begin",0,12288,900);
     setup_fake.events[0].copy=setup_fake.copy;
     setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/Shared/Pictures/Wallpapers/ciuki.bmp",4096,12288,1000);
-    setup_fake.events[1].copy=(struct st_copy_status){.total={1,2},.done={0,1}};
+    setup_fake.events[1].copy=(struct st_copy_status){.total={1,2},.done={0,1},.active=2};
     setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/System/Applications/terminal/terminal",8192,12288,1100);
     setup_fake.events[2].copy=(struct st_copy_status){.total={1,2},.done={0,2},.active=2};
     setup_fake_progress(SETUP_PHASE_COPY,"/CiukiOS/System/VMM.ELF",12288,12288,1200);
@@ -243,4 +244,81 @@ static void setupui_frames(void)
     nic.sub_device=2;rewind(db);assert(!st_pci_adapter_name(db,&nic,name,sizeof(name))&&!strcmp(name,"Intel PRO/1000 MT Desktop Adapter"));
     nic.device=0xffff;rewind(db);assert(st_pci_adapter_name(db,&nic,name,sizeof(name))==-ENOENT);fclose(db);
     puts("PASS fx-setupui: 36 Setup fixtures, English/Italian, 640x480/800x600/1024x768, text, component non-overlap, live cable/focus, copy ticks, verified count, installed C:, PCI adapter names");
+}
+
+#ifdef CIUKI_ISO_SETUP
+static int setupnet_devices(void *ctx,struct ciuki_devices_info *out)
+{
+    (void)ctx;
+    if(out->version!=CIUKI_DEVICES_VERSION || out->size!=sizeof(*out))return -EINVAL;
+    iso_detect_virtualbox_snapshot(out,setupui_link==CIUKI_NET_LINK_UP?NET_LINK_UP:NET_LINK_DOWN);
+    return 0;
+}
+#endif
+static void setupnet_cases(void)
+{
+#ifdef CIUKI_ISO_SETUP
+    fixture();init();a.h.devices=setupnet_devices;a.h.network=setupui_network;
+    st_goto(&a,ST_PAGE_NETWORK);
+    for(unsigned i=0;i<24;i++) {
+        setupui_link=i&1?CIUKI_NET_LINK_DOWN:CIUKI_NET_LINK_UP;
+        f.now+=250000001ull;st_turn(&a);
+        assert(a.devices_ok && a.net_ok && !a.adapter_none);
+        unsigned named=0;
+        for(unsigned j=0;j<a.devices.count;j++)if(a.devices.devices[j].vendor==0x8086 && a.devices.devices[j].device==0x100e)
+            named=strstr(a.adapter,a.devices.devices[j].name)!=NULL;
+        assert(named && strstr(a.adapter,"Adapter found:"));
+        assert(strstr(a.adapter,setupui_link==CIUKI_NET_LINK_UP?"cable connected":"cable not connected"));
+        assert(!du_get(&ui,ST_ID_DHCP)->disabled && du_get(&ui,ST_ID_DHCP)->value);
+    }
+    printf("PASS fx-setupnet VirtualBox Setup inventory: %u/%u records\n",a.devices.count,CIUKI_DEVICES_MAX);
+    tap(DU_KEY_F10);assert(a.page==ST_PAGE_SUMMARY && a.answers.network==SETUP_NET_DHCP);
+    st_free(&a);
+#endif
+    fixture();f.no_nic=1;init();st_goto(&a,ST_PAGE_NETWORK);st_network_refresh(&a);
+    assert(a.adapter_none && du_get(&ui,ST_ID_DHCP)->disabled);
+    tap(DU_KEY_F10);assert(a.page==ST_PAGE_SUMMARY && a.answers.network==SETUP_NET_NONE);st_free(&a);
+    fixture();init();st_goto(&a,ST_PAGE_COPY);a.progress.phase=SETUP_PHASE_COPY;
+    a.progress.bytes_total=a.progress.bytes_done=32768;a.progress.files_total=8;a.progress.files_done=8;
+    for(unsigned it=0;it<2;it++) {
+        assert(!st_language_choose(&a,it?"it":"en"));
+        for(unsigned active=1;active<=2;active++) {
+            a.progress.files_done=3;a.progress.bytes_done=12288;
+            a.copy=(struct st_copy_status){.total={4,4},.done={1,2},.active=active};setupui_render();
+            unsigned count=0;for(unsigned i=0;i<setupui_mark_count;i++)count+=setupui_marks[i]==ST_MARK_ACTIVE;
+            assert(count==1 && setupui_marks[active]==ST_MARK_ACTIVE);
+            if(!it && active==2)frame("setupnet-copy-partial");
+        }
+        a.progress.files_done=8;a.progress.bytes_done=32768;
+        for(unsigned n=0;n<=8;n++) {
+            a.copy=(struct st_copy_status){.total={4,4},.done={4,4},.verifying=1,.verified_files=n,.verified_bytes=n*4096};
+            setupui_render();assert(setupui_mark_count==7 && setupui_marks[3]==ST_MARK_ACTIVE);
+            unsigned count=0;for(unsigned i=0;i<setupui_mark_count;i++)count+=setupui_marks[i]==ST_MARK_ACTIVE;assert(count==1);
+            assert(strstr(setupui_text,it?"Avanzamento della verifica":"Verification progress"));
+            char expected[80];snprintf(expected,sizeof(expected),it?"%u di 8 file verificati":"%u of 8 files verified",n);
+            assert(strstr(setupui_text,expected) && !strstr(setupui_text,it?"meno di un minuto":"less than a minute"));
+            char percent[16];snprintf(percent,sizeof(percent),"%u %%",n*100/8);assert(strstr(setupui_text,percent));
+            if(n==3)frame(it?"setupnet-verifying-it":"setupnet-verifying-en");
+        }
+        a.progress.phase=SETUP_PHASE_CONFIGURE;setupui_render();assert(setupui_marks[3]==ST_MARK_OK && setupui_marks[4]==ST_MARK_ACTIVE);
+        a.progress.phase=SETUP_PHASE_COPY;
+    }
+    assert(!st_language_choose(&a,"en"));st_free(&a);
+    fixture();init();st_goto(&a,ST_PAGE_ACCOUNT);
+    for(unsigned field=0;field<ST_SECRET_FIELDS;field++)for(unsigned chars=0;chars<=127;chars+=127) {
+        memset(a.acct.secret[field],'x',chars);a.acct.secret[field][chars]=0;
+        focus(ST_ID_SECRET+(int)field);ui.input_caret_on=1;st_render(&a);
+        struct du_widget *w=du_get(&ui,ST_ID_SECRET+(int)field);
+        assert(!w->text[0]); /* plaintext is never placed in a UI widget */
+        struct du_rect r=du_active_text_caret(&ui);assert(r.w==1 && r.h>0 && r.x<w->box.x+w->box.w);
+        assert(pixels[r.y*ST_W+r.x]==DU_INK);
+        uint32_t expected[ST_W*21];assert(w->box.h==21);
+        for(int y=0;y<21;y++)memcpy(expected+y*ST_W,pixels+(w->box.y+y)*ST_W,ST_W*4);
+        struct du_widget edit=*w;edit.kind=DU_EDIT;memset(edit.text,'*',chars);edit.text[chars]=0;edit.cursor=edit.anchor=chars;
+        du_draw_widget(&ui,&edit,1);
+        for(int y=0;y<21;y++)assert(!memcmp(expected+y*ST_W+w->box.x,pixels+(w->box.y+y)*ST_W+w->box.x,(size_t)w->box.w*4));
+        ui.input_caret_on=0;st_render(&a);assert(pixels[r.y*ST_W+r.x]!=DU_INK);
+    }
+    st_free(&a);
+    puts("PASS fx-setupnet: versioned VirtualBox refresh with link up/down, DHCP/no-NIC choices, exclusive copy/verification rows, verified counters, password edit pixels and scrolled caret");
 }

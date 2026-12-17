@@ -557,6 +557,48 @@ static void control_target_cases(void)
     devices_storage = keep;
     printf("PASS devices control target: %u records on every bus, boot-critical devices included, unknown ids -ENODEV\n", governed);
 }
+/* VirtualBox-shaped PIIX3/PIIX4 inventory, including kernel legacy rows.
+ * Hardware snapshots, not hand-authored ciuki_device_records. */
+static void virtualbox_inventory(struct ciuki_devices_info *out, unsigned link)
+{
+    static const struct pci_func rows[] = {
+        {.dev=0,.vendor=0x8086,.device=0x1237,.class_code=6},
+        {.dev=1,.vendor=0x8086,.device=0x7000,.class_code=6,.subclass=1},
+        {.dev=1,.fn=1,.vendor=0x8086,.device=0x7111,.class_code=1,.subclass=1},
+        {.dev=2,.vendor=0x15ad,.device=0x0405,.class_code=3},
+        {.dev=3,.vendor=0x8086,.device=0x100e,.class_code=2,.irq_line=9,.irq_pin=1},
+        {.dev=4,.vendor=0x80ee,.device=0xcafe,.class_code=8},
+        {.dev=6,.vendor=0x106b,.device=0x003f,.class_code=0x0c,.subclass=3,.prog_if=0x10},
+        {.dev=7,.vendor=0x8086,.device=0x7113,.class_code=6,.subclass=0x80}
+    };
+    static const struct netif_driver e1000 = {.name="e1000"};
+    nres=npci=0;inventory_truncated=false;fake_loader=false;
+    pccard_oom_visible=com_visible=lpt_visible=gameport_visible=floppy_visible=false;usb_hosts=0;
+    g_boot.flags=0;g_boot.options[0]=0;
+    disk=(struct ata_device){.identified=true,.channel=&channel};
+    framebuffer=(struct fb_device){.present=true,.width=640,.height=480,.bpp=32};
+    memset(&audio,0,sizeof(audio));memset(&ac97,0,sizeof(ac97));
+    uint32_t sizes[PCI_BAR_SLOTS]={0},barflags[PCI_BAR_SLOTS]={0};
+    for (unsigned i=0;i<ARRAY_SIZE(rows);i++) assert(registry_pci_add(&rows[i],sizes,barflags)>=0);
+    res[nres++] = (struct resource){RES_IRQ,0,1,"timer",1,RS_ACTIVE,false};
+    res[nres++] = (struct resource){RES_IRQ,8,9,"rtc",1,RS_ACTIVE,false};
+    res[nres++] = (struct resource){RES_PORT,0x20,0x22,"pic",1,RS_ACTIVE,false};
+    res[nres++] = (struct resource){RES_PORT,0x60,0x61,"firmware-input",1,RS_ACTIVE,false};
+    input_state=(struct i8042_stats){.active=true};
+    driver_state=(struct drivers_state){.initialized=true,.firmware=true};
+    nic_count=1;nic_context=(struct netif){.pci=rows[4],.driver=&e1000,
+        .ready=true,.running=true,.link=link,.reason="admission"};
+    devices_snapshot(out);
+    assert(!(out->flags&CIUKI_DEVICES_TRUNCATED) && out->count>ARRAY_SIZE(rows) && out->count<CIUKI_DEVICES_MAX);
+    unsigned found=0;
+    for(unsigned i=0;i<out->count;i++) {
+        const struct ciuki_device_record *d=&out->devices[i];
+        if(d->vendor!=0x8086 || d->device!=0x100e)continue;
+        assert(d->class_id==CIUKI_DEVICE_NETWORK && d->state==CIUKI_DEVICE_READY);
+        assert(!strcmp(d->driver,"e1000") && !strcmp(d->reason,"admission"));found++;
+    }
+    assert(found==1);
+}
 int main(void)
 {
     pccard_oom_visible = true;
@@ -873,6 +915,9 @@ int main(void)
     puts("PASS devices LPT: separate extents, DMA, raw VM owner/generation, driver catalogue and quarantine");
     catalogue_cases();
     control_target_cases();
+    virtualbox_inventory(&snapshot,NET_LINK_UP);
+    printf("PASS VirtualBox-shaped inventory: %u/%u records, bound e1000 READY\n",snapshot.count,CIUKI_DEVICES_MAX);
+    virtualbox_inventory(&snapshot,NET_LINK_DOWN);
     assert(!writes);
     puts("PASS devices: retained registry, PCI/64-bit BARs, NIC binding/readiness/quarantine/failure, quarantine, firmware leases, CPUID, zeroed marshalling and bounds");
     fflush(stdout);

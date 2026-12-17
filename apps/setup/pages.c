@@ -462,8 +462,10 @@ static const char *adapter_sentence(struct st_app *a)
 void st_network_refresh(struct st_app *a)
 {
     memset(&a->net, 0, sizeof(a->net));
+    a->net.version = CIUKI_NET_VERSION; a->net.size = sizeof(a->net);
     a->net_ok = a->h.network && !a->h.network(a->h.ctx, &a->net);
     memset(&a->devices, 0, sizeof(a->devices));
+    a->devices.version = CIUKI_DEVICES_VERSION; a->devices.size = sizeof(a->devices);
     a->devices_ok = a->h.devices && !a->h.devices(a->h.ctx, &a->devices);
     a->adapter = adapter_sentence(a);
     a->adapter_none = !a->adapter;
@@ -1182,10 +1184,11 @@ static void paint_summary(struct st_app *a, struct du_canvas *c)
     wrap(c, F_UI, a->r[1], LP, _(S_P), DU_INK);
 }
 
-static const char *const copy_rows[6] = {
+static const char *const copy_rows[7] = {
     N_("Partition table written, system volume formatted FAT32 (8 sectors per cluster)"),
     N_("Copying system files"),
     N_("Copying programs and games"),
+    N_("Verifying copied files"),
     N_("Writing registry, user and network settings"),
     N_("Creating the pagefile and verifying the installation"),
     N_("Boot sector and Ciuki loader installed (LBA 1\xe2\x80\x93" "1023), verified by read-back"),
@@ -1199,10 +1202,11 @@ static enum st_mark copy_mark(const struct st_app *a, int row)
     case 1: case 2: {
         unsigned group = (unsigned)row - 1;
         if (p > SETUP_PHASE_COPY || (p == SETUP_PHASE_COPY && a->copy.done[group] == a->copy.total[group])) return ST_MARK_OK;
-        return p == SETUP_PHASE_COPY && (a->copy.active == group + 1 || a->copy.done[group]) ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+        return p == SETUP_PHASE_COPY && !a->copy.verifying && a->copy.active == group + 1 ? ST_MARK_ACTIVE : ST_MARK_PENDING;
     }
-    case 3: return p > SETUP_PHASE_CONFIGURE ? ST_MARK_OK : p == SETUP_PHASE_CONFIGURE ? ST_MARK_ACTIVE : ST_MARK_PENDING;
-    case 4: return p > SETUP_PHASE_PUBLISH ? ST_MARK_OK : p == SETUP_PHASE_PUBLISH ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+    case 3: return p > SETUP_PHASE_COPY ? ST_MARK_OK : p == SETUP_PHASE_COPY && a->copy.verifying ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+    case 4: return p > SETUP_PHASE_CONFIGURE ? ST_MARK_OK : p == SETUP_PHASE_CONFIGURE ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+    case 5: return p > SETUP_PHASE_PUBLISH ? ST_MARK_OK : p == SETUP_PHASE_PUBLISH ? ST_MARK_ACTIVE : ST_MARK_PENDING;
     default: return p == SETUP_PHASE_COMPLETE ? ST_MARK_OK : ST_MARK_PENDING;
     }
 }
@@ -1212,7 +1216,7 @@ static void paint_copy(struct st_app *a, struct du_canvas *c)
     int y = CY;
     heading(c, (struct du_rect){CX, y, CW, H1}, _(K_H)); y += H1 + 8;
     int tw = CW - 24;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         enum st_mark m = copy_mark(a, i);
         const char *text = _(copy_rows[i]);
         char line[400];
@@ -1224,14 +1228,21 @@ static void paint_copy(struct st_app *a, struct du_canvas *c)
         y += wrap(c, F_UI, (struct du_rect){CX + 24, y, tw, 0x7fff}, 13, text, m == ST_MARK_PENDING ? SECONDARY : DU_INK) + 1;
     }
     y += 6;
-    const struct setup_progress *p = &a->progress;
+    struct setup_progress shown = a->progress;
+    int verifying = shown.phase == SETUP_PHASE_COPY && a->copy.verifying;
+    if (verifying) {
+        shown.bytes_done = a->copy.verified_bytes; shown.bytes_total = a->progress.bytes_total;
+        shown.files_done = a->copy.verified_files; shown.files_total = a->progress.files_total;
+        shown.eta_ms = 0;
+    }
+    const struct setup_progress *p = &shown;
     unsigned percent = p->bytes_total ? (unsigned)(p->bytes_done * 100 / p->bytes_total) : 0;
     char right[96], files_done[24], files_total[24], line[160], done[24], total[24];
     unsigned minutes = (p->eta_ms + 59999u) / 60000u;
-    if (!p->bytes_total || (!p->eta_ms && percent < 100)) snprintf(right, sizeof(right), "%u %%", percent);
+    if (verifying || !p->bytes_total || (!p->eta_ms && percent < 100)) snprintf(right, sizeof(right), "%u %%", percent);
     else if (minutes <= 1) snprintf(right, sizeof(right), _("%u %% \xc2\xb7 less than a minute left"), percent);
     else snprintf(right, sizeof(right), _("%u %% \xc2\xb7 about %u minutes left"), percent, minutes);
-    text_at(c, F_UI, CX, y, LS, _("Overall progress"), DU_INK);
+    text_at(c, F_UI, CX, y, LS, verifying ? _("Verification progress") : _("Overall progress"), DU_INK);
     right_text(c, F_UI, CX + CW, y, LS, right, DU_INK);
     y += LS + 3;
     struct du_rect bar = {CX, y, CW, 16};
@@ -1241,10 +1252,12 @@ static void paint_copy(struct st_app *a, struct du_canvas *c)
     y += 16 + 3;
     comma(files_done, sizeof(files_done), p->files_done); comma(files_total, sizeof(files_total), p->files_total);
     st_disk_size(done, sizeof(done), p->bytes_done); st_disk_size(total, sizeof(total), p->bytes_total);
-    snprintf(line, sizeof(line), "%s of %s files " MID " %s of %s", files_done, files_total, done, total);
+    if (verifying) snprintf(line, sizeof(line), _("%s of %s files verified"), files_done, files_total);
+    else snprintf(line, sizeof(line), "%s of %s files " MID " %s of %s", files_done, files_total, done, total);
     text_at(c, F_UI, CX, y, LS, line, SECONDARY);
     unsigned s = p->elapsed_ms / 1000u;
-    snprintf(right, sizeof(right), _("CD %u.%u MB/s \xc2\xb7 elapsed %u:%02u"), p->throughput_kbps / 1000u, (p->throughput_kbps % 1000u) / 100u, s / 60u, s % 60u);
+    if (verifying) snprintf(right, sizeof(right), _("Elapsed %u:%02u"), s / 60u, s % 60u);
+    else snprintf(right, sizeof(right), _("CD %u.%u MB/s \xc2\xb7 elapsed %u:%02u"), p->throughput_kbps / 1000u, (p->throughput_kbps % 1000u) / 100u, s / 60u, s % 60u);
     right_text(c, F_UI, CX + CW, y, LS, right, SECONDARY);
     y += LS + 8;
     struct du_rect tip = {CX, y, CW, BTN_Y - 8 - y};
@@ -1393,32 +1406,29 @@ static void paint_stop(struct st_app *a, struct du_canvas *c)
     wrap(c, F_UI, (struct du_rect){CX, y, CW, 0x7fff}, LS, a->status_line, SECONDARY);
 }
 
-/* A masked field: one '*' per typed character, never the text itself. */
-struct du_rect st_text_caret(struct du_ui *u,const struct du_widget *w,void *ctx)
+/* Plaintext stays in the wiped account store; libdeskui sees only stars. */
+static void masked_edit(struct st_app *a, const struct du_widget *w, struct du_widget *edit)
 {
-    (void)u;struct st_app *a=ctx;
-    unsigned field=(unsigned)(w->id-ST_ID_SECRET);
-    if(field>=ST_SECRET_FIELDS)return (struct du_rect){0};
-    size_t chars=0,n=secret_len(a->acct.secret[field]);
-    for(size_t i=0;i<n;i++)chars+=((unsigned char)a->acct.secret[field][i]&0xc0)!=0x80;
-    char stars[ST_SECRET_BYTES];memset(stars,'*',chars);stars[chars]=0;
-    return du_intersection((struct du_rect){w->box.x+3,w->box.y+3,w->box.w-6,w->box.h-6},
-        (struct du_rect){w->box.x+4+st_text_width(F_UI,stars),w->box.y+4,1,w->box.h-8});
-}
-static void paint_secret(struct st_app *a, struct du_canvas *c, const struct du_widget *w, int focused)
-{
+    *edit = *w; edit->kind = DU_EDIT;
     unsigned field = (unsigned)(w->id - ST_ID_SECRET);
-    size_t n = field < ST_SECRET_FIELDS ? secret_len(a->acct.secret[field]) : 0;
-    du_well(c, w->box, w->disabled ? DU_FACE : DU_WINDOW);
-    size_t chars = 0;
-    for (size_t i = 0; field < ST_SECRET_FIELDS && i < n; i++) chars += ((unsigned char)a->acct.secret[field][i] & 0xc0) != 0x80;
-    char stars[ST_SECRET_BYTES]; memset(stars, '*', chars); stars[chars] = 0;
-    struct du_rect text = {w->box.x + 3, w->box.y + 3, w->box.w - 6, w->box.h - 6};
-    struct du_rect old = c->clip;
-    c->clip = du_intersection(old, text);
-    int width = st_text_line(c, F_UI, text.x + 1, text.y, text.h, stars, DU_INK);
-    if (focused && a->ui->input_caret_on) du_vline(c, text.x + 1 + width, text.y + 1, text.h - 2, DU_INK);
-    c->clip = old;
+    size_t chars = 0, n = field < ST_SECRET_FIELDS ? secret_len(a->acct.secret[field]) : 0;
+    for (size_t i = 0; i < n; i++) chars += ((unsigned char)a->acct.secret[field][i] & 0xc0) != 0x80;
+    memset(edit->text, '*', chars); edit->text[chars] = 0;
+    edit->cursor = edit->anchor = (unsigned)chars;
+}
+struct du_rect st_text_caret(struct du_ui *u, const struct du_widget *w, void *ctx)
+{
+    (void)u;
+    if ((unsigned)(w->id - ST_ID_SECRET) >= ST_SECRET_FIELDS) return (struct du_rect){0};
+    struct du_widget edit; masked_edit(ctx, w, &edit);
+    return du_edit_caret(&edit);
+}
+static void paint_secret(struct st_app *a, struct du_canvas *c, struct du_widget *w, int focused)
+{
+    (void)c;
+    struct du_widget edit; masked_edit(a, w, &edit);
+    du_draw_widget(a->ui, &edit, focused);
+    w->offset = edit.offset;
 }
 
 static void paint_rescue(struct st_app *a, struct du_canvas *c)

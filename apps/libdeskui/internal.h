@@ -46,6 +46,7 @@ int du_edit_key(struct du_ui *, struct du_widget *, unsigned code);
 void du_edit_press(struct du_widget *, int x, int extend);
 void du_edit_press_at(struct du_widget *, int x, int y, int extend);   /* fx-renameedit: a wrapped label editor's line */
 void du_draw_edit(struct du_canvas *, struct du_widget *, int focused);
+struct du_rect du_edit_caret(struct du_widget *);
 void du_text_font_n(struct du_canvas *, int font, int x, int y, const char *, size_t cells, uint32_t);   /* fx-renameedit: a label editor's font */
 void du_draw_button(struct du_canvas *, const struct du_widget *, int focused);
 

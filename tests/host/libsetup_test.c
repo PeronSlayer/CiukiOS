@@ -53,6 +53,8 @@ static struct {
     uint64_t completed_bytes;
     uint32_t completed_files;
     unsigned copy_order;
+    uint64_t verified_bytes;
+    uint32_t verified_files;
     unsigned tray_opens,restarts,configure_calls;
     int restart_busy,power_progress,power_queries;
     bool removed,remove_in_copy,cancel_error;
@@ -316,7 +318,7 @@ int st_test_devctl(int h,uint32_t op,void *data,uint32_t bytes)
     }
     if(h==2000 && op==CIUKI_SETUP_NET_QUERY) {
         struct ciuki_setup_net *q=data;q->count=S.nics ? 2 : 0;
-        for(unsigned i=0;i<q->count;i++) { q->identity[i].vendor=0x8086;q->identity[i].device=0x1229;q->identity[i].mac[0]=2;q->identity[i].mac[5]=(uint8_t)(i+1); }
+        for(unsigned i=0;i<q->count;i++) { q->identity[i].vendor=0x8086;q->identity[i].device=i ? 0x1229 : 0x100e;q->identity[i].mac[0]=2;q->identity[i].mac[5]=(uint8_t)(i+1); }
         return 0;
     }
     if(h==2000 && op==NET_GET_STATE) { CHECK(bytes==sizeof(struct ciuki_net_state));struct ciuki_net_state *n=data;n->present=0;return 0; }
@@ -406,6 +408,12 @@ static void on_progress(void *ctx,const struct setup_progress *p)
     if(p->phase==SETUP_PHASE_COPY) {
         S.completed_bytes=p->bytes_done; S.completed_files=p->files_done;
         struct st_copy_status copy; st_copy_snapshot(&copy);
+        if(copy.verifying) {
+            CHECK(!copy.active && p->files_done==p->files_total && p->bytes_done==p->bytes_total);
+            CHECK(copy.verified_files>=S.verified_files && copy.verified_files<=p->files_total);
+            CHECK(copy.verified_bytes>=S.verified_bytes && copy.verified_bytes<=p->bytes_total);
+            S.verified_files=copy.verified_files;S.verified_bytes=copy.verified_bytes;
+        } else { CHECK(!copy.verified_files && !copy.verified_bytes);S.verified_files=0;S.verified_bytes=0; }
         CHECK(copy.done[0]<=copy.total[0] && copy.done[1]<=copy.total[1]);
         CHECK(copy.done[0]+copy.done[1]==p->files_done);
         if(p->files_total)CHECK(copy.total[0]+copy.total[1]==p->files_total);
@@ -420,6 +428,9 @@ static void on_progress(void *ctx,const struct setup_progress *p)
                 CHECK((S.copy_order&3)==3); CHECK(copy.active==0 || copy.active==1); S.copy_order|=4;
             }
         }
+    }
+    if(p->phase==SETUP_PHASE_CONFIGURE) {
+        CHECK(S.verified_files==S.completed_files && S.verified_bytes==S.completed_bytes);
     }
     /* The real-media run checks cumulative I/O counts, not the fake disk's
      * bounded diagnostic trace. Reuse that trace between progress points. */
@@ -799,7 +810,7 @@ static void test_native_configuration(void)
         CHECK(rtc_writes==rtc_before+1 && last_clock.seconds==1792703600 && last_clock.offset_minutes==120 && last_clock.rtc_local==(a.clock==SETUP_CLOCK_LOCAL));
         char text[4096]={0};int n=b_read_file(NULL,'E',"SYSTEM/NETWORK.INI",text,sizeof(text));CHECK(n>0);
         struct ciuki_net_config config[2];struct net_config_identity ids[2];
-        OK(net_config_parse(text,(unsigned)n,config,ids));CHECK(ids[0].vendor==0x8086 && ids[1].mac[5]==2);
+        OK(net_config_parse(text,(unsigned)n,config,ids));CHECK(ids[0].vendor==0x8086 && ids[0].device==0x100e && ids[1].mac[5]==2);
         CHECK(config[0].enabled==(mode!=SETUP_NET_NONE) && config[0].dhcp==(mode!=SETUP_NET_STATIC));
         CHECK(config[1].dhcp && !strcmp(config[0].hostname,"CIUKI-PC"));
         if(mode==SETUP_NET_STATIC)CHECK(!memcmp(&config[0].address,a.ip,4) && !memcmp(&config[0].gateway,a.gateway,4) && !memcmp(&config[0].dns[0],a.dns,4));
@@ -822,6 +833,16 @@ static void test_native_configuration(void)
         CHECK(clock.rtc_local==(a.clock==SETUP_CLOCK_LOCAL) && clock.rtc_bias_minutes==(clock.rtc_local ? 120 : 0));
         end();
     }
+    /* No adapter must leave the fresh-image missing-file DHCP state, even
+     * when the source medium contains an old NETWORK.INI. */
+    begin(2097152);{
+        struct setup_answers a=answers();struct setup_plan p;
+        a.network=SETUP_NET_NONE;S.nics=false;st_set_platform(NULL);
+        OK(setup_txn_prepare(&a,&p));OK(setup_txn_execute(&p,&callbacks,NULL));
+        char text[1024];CHECK(b_read_file(NULL,'E',"SYSTEM/NETWORK.INI",text,sizeof(text))==-ENOENT);
+        struct ciuki_net_config config;net_config_default(&config);CHECK(config.enabled && config.dhcp);
+    }end();
+    puts("PASS fx-setupnet installed network: DHCP/static/disabled bound NICs, no NIC leaves NETWORK.INI missing for later DHCP");
     /* G1: Europe/Rome. The confirmed time 1792703600 (22 October 2026) is
      * CEST: the RTC gets UTC+2 and clock.cfg records that bias; the
      * registry names the zone and its rule. */
