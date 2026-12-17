@@ -28,11 +28,11 @@ import os
 import re
 import struct
 import subprocess
-import runner_lifetime as lifetime
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runner_lifetime as lifetime  # noqa: E402
 from evidence import EvidenceNotRun  # noqa: E402
 import fat_fixtures  # noqa: E402
 

@@ -178,7 +178,7 @@ def run_pair(root, suite, case, profile, image, executable, firmware, host, keep
                             children.append({'role': role_of(guest), 'case': guest['id'], 'directory': str(path), 'evidence': evidence})
                             if not completed(evidence):
                                 cancelled.set()
-                        except BaseException as error:
+                        except Exception as error:
                             cancelled.set(); errors.append(guest['id'] + ': ' + str(error))
                 except BaseException:
                     cancelled.set(); raise
@@ -195,10 +195,11 @@ def run_pair(root, suite, case, profile, image, executable, firmware, host, keep
                 result['reason'] = '; '.join(errors) or 'LAN guest failed or did not run; both guests stopped'
     except EvidenceNotRun as error:
         result.update(outcome='not_run', reason=str(error))
-    except (Exception, KeyboardInterrupt) as error:
+    except Exception as error:
         cancelled.set(); result['reason'] = str(error) or type(error).__name__
     finally:
         result['utc_end'] = utc()
+        lifetime.refresh_interruption(result)
         result['cleanup'] = {'clean': not children and result['outcome'] == 'not_run' or
                              len(children) == 2 and all(c['evidence'].get('cleanup', {}).get('clean') for c in children)}
         status = 'pass' if result['outcome'] == 'pass' else 'not_run' if result['outcome'] == 'not_run' else 'fail'

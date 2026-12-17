@@ -332,7 +332,7 @@ def run_group(root, suite, case, profile, image, executable, firmware, host, kee
                                              'slot': slots[index], 'directory': str(path), 'evidence': evidence})
                             if evidence['outcome'] != 'pass' or not evidence.get('cleanup', {}).get('clean'):
                                 cancelled.set()
-                        except BaseException as error:
+                        except Exception as error:
                             cancelled.set(); errors.append(guest['id'] + ': ' + (str(error) or type(error).__name__))
                 except BaseException:
                     cancelled.set()
@@ -352,10 +352,11 @@ def run_group(root, suite, case, profile, image, executable, firmware, host, kee
                 result['reason'] = '; '.join(errors) or 'LAN guest did not complete'
     except EvidenceNotRun as error:
         result.update(outcome='not_run', reason=str(error))
-    except (Exception, KeyboardInterrupt) as error:
+    except Exception as error:
         cancelled.set(); result['reason'] = str(error) or type(error).__name__
     finally:
         result['utc_end'] = utc()
+        lifetime.refresh_interruption(result)
         result['cleanup'] = {'clean': len(children) == len(attempted) and
                              all(c['evidence'].get('cleanup', {}).get('clean') for c in children)}
         result['acceptance'] = {'item': case['item'], 'title': case['title'], 'blocking': case.get('blocking', True),

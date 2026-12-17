@@ -143,6 +143,17 @@ def check_output(args, **kwargs):
     return run(args, stdout=subprocess.PIPE, check=True, **kwargs).stdout
 
 
+def find_library(name):
+    """Keep ctypes' implicit ldconfig/compiler/binutils children in one group."""
+    if _controller is None and _boot.get() is None:
+        import ctypes.util
+        return ctypes.util.find_library(name)
+    return json.loads(check_output([
+        sys.executable, '-c',
+        'import ctypes.util, json, sys; print(json.dumps(ctypes.util.find_library(sys.argv[1])))',
+        name], text=True))
+
+
 def group_pids(pgid):
     """Include descendants after their session leader exits; zombies cannot run."""
     found = []
@@ -248,18 +259,24 @@ class Boot:
                       runner_exception={'type': type(error).__name__, 'text': str(error)},
                       cleanup=cleanup, operator_confirmation=False,
                       utc_end=datetime.now(timezone.utc).isoformat())
-        if interrupted():
-            result['interruption'] = {'signal': _controller.signum,
-                                      'name': signal.Signals(_controller.signum).name}
         with (self.directory / 'cleanup.log').open('a') as log:
             for event in events:
                 log.write('[runner] pid=%d signal=%s\n' % (event['pid'], event['signal']))
             for message in cleanup['kill_errors']:
                 log.write('[runner] cleanup error: ' + message + '\n')
         path = self.directory / 'result.json'
-        path.write_text(json.dumps(result, indent=2) + '\n')
         if _controller is not None:
             _controller.results.append((result, path))
+            _controller.failed_results.append((result, path))
+        refresh_interruption(result)
+        path.write_text(json.dumps(result, indent=2) + '\n')
+
+
+def refresh_interruption(result):
+    if interrupted():
+        result.update(outcome='interrupted',
+                      interruption={'signal': _controller.signum,
+                                    'name': signal.Signals(_controller.signum).name})
 
 
 def stop_active(controller):
@@ -374,18 +391,22 @@ def protected_main(function):
         controller.unwinding = False
         controller.aborting = False
         controller.results = []
+        controller.failed_results = []
         controller.summary = None
         controller.boots = []
         controller.registry_lock = threading.RLock()
         controller.cleanup_lock = threading.RLock()
         controller.started_ns = time.time_ns()
+        controller.finalizing = False
         previous = _controller
         _controller = controller
         handlers = {sig: signal.getsignal(sig) for sig in SIGNALS}
         def handle(signum, frame):
             if controller.signum is None:
                 controller.signum = signum
-            if not controller.deferred and not controller.unwinding:
+            # A collector may have caught an earlier Interrupted. A new signal
+            # must still escape it; only active cleanup defers further raises.
+            if not controller.deferred and not controller.finalizing:
                 interrupt_now(controller)
         try:
             caught = None
@@ -397,9 +418,22 @@ def protected_main(function):
             except BaseException as error:
                 caught = error
             finally:
-                controller.unwinding = True
-                stop_active(controller)
-                write_interrupted_summary(controller)
+                controller.finalizing = True
+                with defer_interrupt():
+                    controller.unwinding = True
+                    stop_active(controller)
+                    # A first signal can arrive during evidence I/O itself.
+                    # Replay publication if that changed the interruption state;
+                    # completed cases retain their verdict/artifact boundary.
+                    while True:
+                        signum = controller.signum
+                        if signum:
+                            for result, path in controller.failed_results:
+                                refresh_interruption(result)
+                                path.write_text(json.dumps(result, indent=2) + '\n')
+                        write_interrupted_summary(controller)
+                        if controller.signum == signum:
+                            break
             if controller.signum:
                 return 128 + controller.signum
             if caught is not None:

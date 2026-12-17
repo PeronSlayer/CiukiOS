@@ -7,7 +7,6 @@ No mounts, privileges or commercial data. Temporary files stay in build/.
 from __future__ import annotations
 import argparse
 import ctypes as C
-import ctypes.util
 import hashlib
 import importlib.util
 import json
@@ -236,7 +235,7 @@ class HostNtfs:
     signatures and ownership (delete/alias close both inodes) are respected.
     """
     def __init__(self, image):
-        self.lib = C.CDLL(ctypes.util.find_library("ntfs-3g"), use_errno=True)
+        self.lib = C.CDLL(lifetime.find_library("ntfs-3g"), use_errno=True)
         signatures = {
             "ntfs_mount": ([C.c_char_p,C.c_ulong],C.c_void_p),
             "ntfs_umount": ([C.c_void_p,C.c_int],C.c_int),

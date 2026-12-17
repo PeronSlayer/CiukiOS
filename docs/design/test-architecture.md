@@ -84,7 +84,15 @@ used copy-on-write. Earlier, `/tmp` (a 7.4 GiB tmpfs, that is RAM) filled with
    form one cancellation boundary: a signal before it retains the overlay;
    a signal during or after it preserves the completed case verdict in an
    interrupted suite. A first signal during exception cleanup determines the
-   exit status as well.
+   exit status as well. LAN future collectors let termination exceptions
+   escape to the worker guard. Further signals retry unwinding outside deferred
+   cleanup, even if an earlier interruption was caught. In-process fixture
+   builders (including FAT resizer compilers/linkers, DOS tools and the MBR
+   assembler) use the same owned spawn boundary. NTFS library discovery runs
+   in an owned interpreter because [ctypes.util](https://github.com/python/cpython/blob/3.14/Lib/ctypes/util.py)
+   may start ldconfig, compilers and binutils internally. After cleanup evidence is
+   written, deferred signals refresh failed-case outcomes and interruption
+   metadata before the suite summary is published.
 
    This follows [Python's signal delivery rules](https://docs.python.org/3/library/signal.html),
    [session creation with Popen](https://docs.python.org/3/library/subprocess.html#subprocess.Popen)
