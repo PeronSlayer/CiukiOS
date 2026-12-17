@@ -41,17 +41,21 @@
   make_update.py serve [--dir build/f0/update] [--bind 0.0.0.0] [--port 8080]
       Plain HTTP on the LAN (http.server) for a CiukiOS that fetches by URL;
       the trial cycle (scripts/ciuki_deploy.py) copies packages over scp.
-  make_update.py feed-init --channel beta --out <dir> --sequence N [--previous-feed F] [--key ...]
+  make_update.py feed-init --channel beta --out <dir> --sequence N (--previous-feed F | --first-release) [--key ...]
       The first, header-only signed feed of a channel with no earlier release
-      (computers installed from its ISO read "up to date").
+      (computers installed from its ISO read "up to date"). Without an
+      earlier feed --first-release is required, and refused when
+      <dir>/states/releases.json (the release record) lists a release of
+      the channel.
   make_update.py release --release release.json --notes notes.txt --out <dir> --sequence N
                          [--previous-feed <published feed.txt>] [--force] [--key ...]
       Per-release packages, the signed feed, notes and site.json under
       <dir>/updates/<channel>/ (only that tree is uploaded; <dir>/states/
       stays local). The sequence must exceed every earlier feed (the
       --previous-feed and a feed.txt in --out; --force does not bypass it),
-      and every to_identity of the previous feed must have a package (or be
-      the new release's own target).
+      and every from_identity and to_identity of the previous feed must have
+      a package (or be the new release's own target). Each signed feed adds a
+      row to <dir>/states/releases.json.
   make_update.py feed-resign --feed <feed.txt> --sequence N [--valid-days 90]
       Renew a feed's sequence and expiry and sign it again.
   Every signing command checks first that the --key file exists.
@@ -1555,16 +1559,51 @@ def sequence_guard(sequence: int, feeds) -> None:
 
 
 def uncovered(feeds, records) -> list[str]:
-    """The computers an earlier feed updated (its to_identity values) that the new release neither updates (no
-    record starts from that identity) nor already counts as current (a record ends at it, as in a re-release of
-    the same build): they would read 'another version' and stay behind."""
+    """The computers an earlier feed served that the new release neither updates (no record starts from that
+    identity) nor already counts as current (a record ends at it, as in a re-release of the same build): they
+    would read 'another version' and stay behind. Round 3 (review finding 4): both ends of every earlier record
+    count, the computers it updated (to_identity) and the computers it still offered a package to and that may
+    not have installed it yet (from_identity)."""
     known = {r["from_identity"] for r in records} | {r["to_identity"] for r in records}
     missing = {}
     for _, _, old in feeds:
         for r in old:
-            if r["to_identity"] not in known:
-                missing.setdefault(r["to_identity"], f"{r['version']} {r['edition']} ({r['to_identity'][:12]})")
+            for identity, label in ((r["to_identity"], r["version"]),
+                                    (r["from_identity"], r.get("from_version") or "the version before " + r["version"])):
+                if identity not in known:
+                    missing.setdefault(identity, f"{label} {r['edition']} ({identity[:12]})")
     return sorted(missing.values())
+
+
+RELEASE_RECORD = Path("states") / "releases.json"
+
+
+def release_record(out: Path) -> list[dict]:
+    """The release record of --out (round 3): one row per feed `release` signed there, {channel, version,
+    sequence, issued}; [] when there is none. It stays local with states/ and is never uploaded."""
+    path = Path(out) / RELEASE_RECORD
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text())
+        rows = data["releases"]
+        if data.get("schema_version") != 1 or not isinstance(rows, list) or not all(
+                isinstance(r, dict) and isinstance(r.get("channel"), str) for r in rows):
+            raise ValueError("schema")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"make_update: {path} is not a valid release record ({error}): it lists the releases made "
+                         "from this --out; repair it before signing a feed") from None
+    return rows
+
+
+def record_release(out: Path, channel: str, version: str, sequence: int, issued: str) -> None:
+    rows = release_record(out)
+    rows.append({"channel": channel, "version": version, "sequence": sequence, "issued": issued})
+    path = Path(out) / RELEASE_RECORD
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".new")
+    temporary.write_text(json.dumps({"schema_version": 1, "releases": rows}, indent=1) + "\n")
+    temporary.replace(path)
 
 
 def release(args) -> int:
@@ -1659,7 +1698,7 @@ def release(args) -> int:
             package.unlink(missing_ok=True)
             if state_file:
                 state_file.unlink(missing_ok=True)
-        raise SystemExit("make_update: the new release has no package for computers updated by the previous feed: "
+        raise SystemExit("make_update: the new release has no package for computers the previous feed served: "
                          + ", ".join(stranded) + "; add their installed states to \"earlier\"")
     issued = _utc_now()
     header = {"format": "1", "channel": channel, "sequence": str(args.sequence), "issued": _stamp(issued),
@@ -1681,6 +1720,7 @@ def release(args) -> int:
         "expires": header["expires"],
         "latest": {"version": label, "date": date, "notes_it": f"notes/{slug(label)}-it.html",
                    "notes_en": f"notes/{slug(label)}-en.html"}, "packages": entries}, indent=2, sort_keys=True) + "\n")
+    record_release(Path(args.out), channel, label, args.sequence, header["issued"])
     print(f"{site}: feed sequence {args.sequence}, {len(records)} packages, expires {header['expires']}")
     return 0
 
@@ -1698,6 +1738,23 @@ def feed_init(args) -> int:
     if args.valid_days < 1:
         raise SystemExit("make_update: --valid-days must be positive")
     feeds = earlier_feeds(Path(args.out), channel, args.previous_feed)
+    # Round 3 (review finding 4): a channel's first feed is said, not assumed. Without an earlier feed (the
+    # --previous-feed or one in --out) the operator states --first-release, and the release record of --out must
+    # not list a release of the channel: a header-only feed signed there would tell every computer that took
+    # one of those packages "up to date" and hide the packages from the rest.
+    listed = [r for r in release_record(Path(args.out)) if r["channel"] == channel]
+    if not feeds:
+        if listed:
+            last = listed[-1]
+            raise SystemExit(f"make_update: {Path(args.out) / RELEASE_RECORD} lists {len(listed)} earlier release(s) of "
+                             f"channel {channel} (the last {last.get('version')}, sequence {last.get('sequence')}) "
+                             "but no earlier feed is given: pass --previous-feed with the published feed.txt")
+        if not args.first_release:
+            raise SystemExit(f"make_update: no earlier feed of channel {channel}: pass --previous-feed with the published "
+                             "feed.txt, or --first-release when the channel has never had a release")
+    elif args.first_release:
+        raise SystemExit(f"make_update: --first-release, but channel {channel} already has a feed "
+                         f"({feeds[0][0]}): leave --first-release out")
     sequence_guard(args.sequence, feeds)
     for path, _, records in feeds:
         if records:
@@ -1864,6 +1921,9 @@ def main(argv=None):
     fi.add_argument("--sequence", type=int, required=True)
     fi.add_argument("--valid-days", type=int, default=90)
     fi.add_argument("--previous-feed", help="an earlier header-only feed of the channel: the sequence must exceed it")
+    fi.add_argument("--first-release", action="store_true",
+                    help="the channel has never had a release (required without --previous-feed or a feed in --out; "
+                         "refused when the release record of --out lists one)")
     fi.add_argument("--key", default=str(DEFAULT_KEY))
     fi.add_argument("--pub", default=str(PUBLIC_PEM))
     fi.add_argument("--force", action="store_true", help="replace an existing feed in --out (the sequence must still exceed it)")

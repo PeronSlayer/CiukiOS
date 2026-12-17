@@ -5019,7 +5019,14 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
  * restart), whose progress and result op UPDATE STATUS reports. EBUSY while
  * an update operation runs. `reason` says the outcome in words. The download
  * is /System/Update/Cache/PACKAGE.CUP (ciuki/update_feed.h), readable by every
- * session. */
+ * session; op UPDATE STAGE (13) refuses any path inside that folder (round 3:
+ * it is staged only through this STAGE). Round 3: FEED also refuses a feed
+ * whose `expires` has passed by the kernel's clock when that clock is valid
+ * (EINVAL); a damaged row of the record of accepted feeds leaves its channel
+ * (every channel when the row's channel cannot be read) a floor, the highest
+ * sequence of every readable row: FEED at or below it, BEGIN and STAGE are
+ * refused (EIO) until a feed above it is accepted or REPAIR (administrators
+ * and SYSTEM, EPERM otherwise) rewrites the record with its readable rows. */
 #define CIUKI_RECOVERY_UPDATE_CACHE 18u
 #define CIUKI_UPDATE_CACHE_VERSION 1u
 #define CIUKI_UPDATE_CACHE_INFO 0u
@@ -5028,6 +5035,7 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
 #define CIUKI_UPDATE_CACHE_WRITE 3u
 #define CIUKI_UPDATE_CACHE_CLEAR 4u
 #define CIUKI_UPDATE_CACHE_STAGE 5u
+#define CIUKI_UPDATE_CACHE_REPAIR 6u
 #define CIUKI_UPDATE_CACHE_SELECTED 1u
 #define CIUKI_UPDATE_CACHE_COMPLETE 2u
 #define CIUKI_UPDATE_CACHE_DATA_MAX 32768u

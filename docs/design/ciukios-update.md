@@ -1595,6 +1595,7 @@ existing `build` path: full files or CDL1 deltas, signed), then writes:
 | `<out>/updates/<channel>/notes/<to>-it.html`, `-en.html` | short release notes pages from the `[it]`/`[en]` sections of `--notes`, escaped, no script |
 | `<out>/updates/<channel>/site.json` | for ciukios.com: channel, sequence, issued/expires, latest version and notes, one row per package (file, url, size and its text, sha256, identities, restart, Italian and English "For computers with ..." labels) |
 | `<out>/states/*.state.json` | the installed state each package produces, the next release's `earlier[]` input; never under `updates/` |
+| `<out>/states/releases.json` | round 3: the release record, one row per feed `release` signed in this `--out` (`channel`, `version`, `sequence`, `issued`; schema 1, written atomically); local with `states/`, never uploaded |
 
 The key is read from the path given (`--key`; the default is the owner's
 `legacy/local/update-key/update-private.pem`, read in place and never
@@ -1615,16 +1616,25 @@ Round 2 guards (always on):
   the new release, or one of its targets (a re-release of the same build:
   those computers are current); otherwise `release` removes what it built,
   writes no feed and names the missing ones (`<version> <edition> (<first 12
-  hex>)`), so no earlier public release is stranded.
+  hex>)`), so no earlier public release is stranded. Round 3: the
+  `from_identity` of every previous record counts as well (a computer the
+  previous feed still offered a package to may not have installed it), named
+  by its `from_version` or "the version before <version>".
 
-`feed-init --channel <c> --out <dir> --sequence <n> [--previous-feed <f>]
-[--valid-days 90] [--force]` signs a header-only feed (no package records)
-for a channel with no earlier release and writes `feed.txt`, `feed.sig` and a
-`site.json` with `latest: null` and no packages. Computers installed from that
-release's ISO then read "up to date" instead of a missing feed (404). It
-refuses a previous feed that already offers packages (a header-only feed
-would hide them). The first `release` of the channel names it as
-`--previous-feed` and exceeds its sequence.
+`feed-init --channel <c> --out <dir> --sequence <n> (--previous-feed <f> |
+--first-release) [--valid-days 90] [--force]` signs a header-only feed (no
+package records) for a channel with no earlier release and writes `feed.txt`,
+`feed.sig` and a `site.json` with `latest: null` and no packages. Computers
+installed from that release's ISO then read "up to date" instead of a missing
+feed (404). It refuses a previous feed that already offers packages (a
+header-only feed would hide them). The first `release` of the channel names it
+as `--previous-feed` and exceeds its sequence. Round 3: a channel's first feed
+is stated, not assumed. Without an earlier feed (`--previous-feed` or a
+`feed.txt` in `--out`) `feed-init` needs `--first-release`, and it refuses
+when the release record of `--out` lists a release of that channel (it names
+the last one and asks for `--previous-feed`). `--first-release` is refused
+when the channel already has a feed. A damaged release record refuses every
+signing command that reads it.
 
 `feed-resign --feed <feed.txt> --sequence <n> [--valid-days]`
 renews `issued`, `expires` and the sequence of a published feed without
@@ -1647,15 +1657,29 @@ bytes, rows in `tests/host/abi_layout_test.c`), implemented in
 | Action | Effect |
 | --- | --- |
 | `INFO` | the cache state (selected, complete, total, held, name, SHA-256) and the channel's accepted sequence |
-| `FEED` | only for the channel of `update.cfg` (`EINVAL` otherwise, before the signature); verifies `feed.sig` over the domain prefix and the feed with the update key, parses the feed, refuses a sequence lower than the channel's accepted one or the same sequence with other bytes (`ESTALE`), then stores `FEED.TXT`, `FEED.SIG` and the row `channel sequence sha256` in `FEEDSEQ.TXT` (at most 8 channels; written as `FEEDSEQ.NEW`, then renamed). An unreadable `FEEDSEQ.TXT` (any error but "absent") refuses the feed |
+| `FEED` | only for the channel of `update.cfg` (`EINVAL` otherwise, before the signature); verifies `feed.sig` over the domain prefix and the feed with the update key, parses the feed, refuses a sequence lower than the channel's accepted one or the same sequence with other bytes (`ESTALE`), then stores `FEED.TXT`, `FEED.SIG` and the row `channel sequence sha256` in `FEEDSEQ.TXT` (at most 8 channels; written as `FEEDSEQ.NEW`, then renamed). An unreadable `FEEDSEQ.TXT` (any error but "absent") refuses the feed. Round 3: a feed whose `expires` is before the kernel's time is refused (`EINVAL`, "the feed has expired") when that time is valid (a qualified RTC reading from 2026-01-01); a row of `FEEDSEQ.TXT` that cannot be parsed is damage, not an absent row (`EIO`, below) |
 | `BEGIN` | selects one package (name, size, SHA-256) only when the channel's accepted feed offers it to this computer (round 2: a record with that SHA-256, size and file name whose `from_identity` is the running identity and whose `dos_sha256`, when present, is the DOS image's; `ESTALE` otherwise, `ENOENT` without an accepted feed, the cache untouched); the same description resumes, another one replaces the old download; refuses when drive C: lacks its size plus 16 MB (`ENOSPC`) |
 | `WRITE` | appends at most 32 KB at exactly the held offset (`ERANGE` otherwise); at the declared size the kernel checks the SHA-256, the container and the manifest signature, and marks the download complete or removes it (`EILSEQ`) |
 | `CLEAR` | removes the download; a standard user cannot remove a complete download that the accepted feed still offers (`EACCES`), only an incomplete or stale one |
+| `REPAIR` (round 3, action 6) | administrators and SYSTEM only (`EPERM`): rewrites a damaged `FEEDSEQ.TXT` with its readable rows (`[update] cache repair rows=<n> dropped=<n> result=<e>`); an undamaged record is left as it is. `ciuki-update repair` calls it |
 | `STAGE` (round 2) | administrators only (`EPERM`): installs the complete download only when its SHA-256 equals the caller's expected one (`sha256`, the record the caller shows, read at install time) and the channel's accepted feed still offers it to this computer (`ESTALE` otherwise, `ENOENT` when incomplete); then the op 13 stage path with every check of sections 3-6. The admission runs under the update lock before the status view is reset, so a refusal leaves the last status as it was |
 
 Files: `Cache\PACKAGE.CUP` (the bytes), `Cache\PACKAGE.INF` (the
 description, written before the first byte), `FEED.TXT`, `FEED.SIG`,
-`FEEDSEQ.TXT`. A power cut at any device event leaves either the previous
+`FEEDSEQ.TXT`.
+
+Round 3, damaged record. Every row must be `channel sequence sha256` with a
+valid channel, a decimal sequence and 64 hex digits, at most 8 distinct
+channels, under the header line; an empty, unterminated, over-long,
+duplicate or NUL-bearing row, a ninth channel or a damaged header is damage.
+The channel of a damaged row (every channel when the row's channel cannot be
+read) keeps a floor, the highest sequence of every readable row: `FEED` at or
+below it, `BEGIN` and `STAGE` for that channel are refused with `EIO` ("the
+record of accepted feeds is damaged"; the user errno set has no `EUCLEAN`)
+and the feed record says `record=damaged`. A signed feed above the floor
+rewrites the record; the other damaged channels keep their floor as a
+floor-only row (sequence, 64 zeros). An administrator's `REPAIR` replaces the
+floor with the readable rows. A power cut at any device event leaves either the previous
 state or a resumable prefix (`tests/host/fs/test_update_cache.c` cuts every
 event of the completing write and of the feed record). Callers: `INFO`
 answers anyone; `FEED`, `BEGIN`, `WRITE` and `CLEAR` need an administrator or
@@ -1669,7 +1693,12 @@ Installation from the cache is `STAGE` (above); `ciuki-update install` and
 the window's Install pass the SHA-256 of the feed record they show. The
 older path, `CIUKI_UPDATE_STAGE` (op 13) of any `.cup` file by an
 administrator (Install from File..., `ciuki-update stage`), keeps every check
-of sections 3-6 and does not consult the feed.
+of sections 3-6 and does not consult the feed. Round 3: op 13 refuses any
+path inside `C:\SYSTEM\UPDATE\CACHE` (`EACCES`, "the downloaded update is
+installed from CiukiOS Update, not from its cache folder"), whatever its case
+or spelling (sub-folders, `.` and `..`, the layout-1 spelling), judged on the
+resolved node (`px_update_cache_member`, `proc/posixpath.c`); the download is
+staged only through op 18 `STAGE`, with its feed admission.
 
 The Automatic Updates settings are system setting 14
 (`CIUKI_SYSTEM_SETTING_UPDATES`, `C:\SYSTEM\SETTINGS\update.cfg`), written
@@ -1678,7 +1707,8 @@ kernel parses it (`update_config_parse`, `ciuki/update_feed.h`). Why a kernel
 change at all: without it the sealed directory leaves either a world-writable
 cache (any program could plant a package or a feed record) or downloads only
 while an administrator is logged on; both contradict the directive. Next free
-numbers after this lane: call 99 op 19, system setting 15.
+numbers after this lane: call 99 op 19, system setting 15 (round 3 uses op
+18 action 6, `CIUKI_UPDATE_CACHE_REPAIR`; no new op or setting).
 
 ### 14.6 The client: CiukiOS Update, the agent and `ciuki-update`
 
@@ -1686,6 +1716,8 @@ The engine is `apps/update/ota.c` (no platform calls; host-tested with an
 HTTP double, `tests/host/update/ota_test.c`) over a small I/O table that
 `apps/update/ota_native.c` fills with the resolver, TCP, the browser's TLS
 (`sdk/netsurf/port/tls.c`, pinned anchors, server name checked) and call 99.
+Round 3: the TLS session is `ciuki_tls_create_system`, the machine trust
+store only (14.12), never the user's personal roots.
 HTTP/1.1 framing is the browser's parser (`sdk/netsurf/port/http.c`), every
 body bounded (feed 64 KB, signature 80 bytes, package its feed size).
 
@@ -1717,7 +1749,9 @@ body bounded (feed 64 KB, signature 80 bytes, package its feed size).
   the server's certificate is not valid at it: "The date and time of this
   computer are not correct ... Set them in Control Panel > Date and Time",
   Italian "La data e l'ora di questo computer non sono corrette ..."), not
-  offered.
+  offered; round 3: certificate (the server's certificate is outside its
+  validity while this computer's date is plausible, 14.12) and record (the
+  kernel's record of accepted feeds is damaged, `EIO`).
 - **Download** (`ota_download`): a complete download of the same record
   needs no network; otherwise the record's `free_space` minus the bytes
   already held is compared with drive C:'s free space (`/dev/media`
@@ -1739,7 +1773,8 @@ body bounded (feed 64 KB, signature 80 bytes, package its feed size).
   (`nice(19)`); first check 5 minutes after logon, then every 24 hours (a
   clock set back by a day counts as due), one hour after a failure (24 hours
   when the failure is the clock's: no hourly retries while the date is
-  wrong), nothing
+  wrong; a server certificate failure, round 3, takes the hourly retry),
+  nothing
   without a route; with the setting "download" it downloads and announces
   "Updates are ready to install" ("Aggiornamenti pronti per l'installazione")
   with an Install action; with "notify" it announces "Updates are available"
@@ -1754,11 +1789,19 @@ body bounded (feed 64 KB, signature 80 bytes, package its feed size).
   `reason`, `result=<word>`). `install` stages a complete download without
   touching the network (an SSH session has no network, 13.2b) when the stored
   accepted feed still offers it, passing that record's SHA-256 (round 2);
-  otherwise it checks, downloads and stages. Before staging it compares the
+  otherwise it checks, downloads and stages. Round 3: the stored feed passes
+  the checks a fetched one does (its channel, and its `expires` against the
+  UTC clock, `ota_stored_feed`); otherwise `stored_feed=<word>` and
+  `stored_reason=` are printed and the online path runs, whose kernel `FEED`
+  refuses an expired feed as well. Before staging it compares the
   record's `free_space` with drive C: (`needed_mb=`, `result=no-space`). Staging keeps the live-or-restart consent of
   fx-updateux. `ciuki-update config [automatic=...] [feed=...] [channel=...]`
   prints the Automatic Updates settings and, with arguments, changes them
   (administrators; 14.7), so the whole cycle runs from an SSH session.
+  Round 3: `ciuki-update repair` (op 18 `REPAIR` for the configured channel;
+  `repair=done|refused`) and `ciuki-update trust list | add <root.cer> |
+  remove <sha256>` (the machine trust store, 14.12; `result=ok|exists|
+  refused|invalid|absent`).
 
 ### 14.7 Automatic Updates settings (`update.cfg`)
 
@@ -1774,13 +1817,17 @@ defaults.
 Kernel records (boot log and netlog): `[update] feed channel=<c>
 sequence=<n> result=<errno>`, `[update] cache begin bytes=<n> result=<e>`,
 `[update] cache verify bytes=<n> result=<e>`, `[update] cache action=<a>
-uid=<u> result=<e> <reason>` (a plain successful `WRITE` is not logged).
+uid=<u> result=<e> <reason>` (a plain successful `WRITE` is not logged);
+round 3: the feed record gains ` record=damaged` while a damaged row keeps a
+floor, and `[update] cache repair rows=<n> dropped=<n> result=<e>`.
 Client records (standard error of the agent and of `ciuki-update`, and the
 session's own log `UPDATE.LOG`, appended through call 99 LOG with a UTC time
 stamp, which Collect logs gathers as `ulog:UPDATE.LOG`): `[update] check
 channel=<c> sequence=<n> http=<status> result=<word>`, `[update] download
 package=<file name> held=<n> size=<n> result=<word>`, `[update] agent
-start|stop|notify=ready|available`. Per-user logs are never streamed to
+start|stop|notify=ready|available`; round 3: `[update] tls certificate-date
+verdict=clock|certificate` (the client's own date check of a refused server
+certificate, 14.12). Per-user logs are never streamed to
 netlog (fx-ota), so the netlog sees the kernel records only. No record
 carries a URL, a host name, credentials or a user's file name; the package
 name is the feed's file name.
@@ -1795,6 +1842,7 @@ name is the feed's file name.
 | `tests/host/fs/test_update_cache.c` (`scripts/test/host_kernel_tests.sh`) | the kernel cache over the production FAT/VFS, including power cuts at every device event; round 2: configured channel only (`qemu` only when set), unreadable `FEEDSEQ.TXT`, BEGIN of an offered package only (identity, size, name, DOS image in either hex case), STAGE admission (incomplete, other SHA, stale feed), a standard user's CLEAR |
 | `tests/host/security/test_system_services.py`, `test_policy_coverage.py` | call 99 op 18's admission (Guest and session-less subjects refused, INFO open, malformed records) and setting 14 (administrators only, parsed as the agent parses it); the policy census rows |
 | `scripts/test/host_abi_tests.sh` | `struct ciuki_update_cache` and the new constants |
+| round 3 rows | `test_update_release.py`: coverage by a previous record's `from_identity`, `feed-init` with `--first-release`, refused without it, refused when the release record lists the channel, and the record `release` writes; `test_update_client.py` (`ota_test` round 3): `UNIFIED.SHA` folded before validation as the kernel does, `EIO` from FEED/BEGIN/STAGE as `record`, the DER validity walk (UTCTime and GeneralizedTime, compared with OpenSSL certificates), the certificate-date verdicts, the hourly retry of `certificate`, no balloon for clock or certificate failures, the stored feed's channel and expiry; `fs/test_update_cache.c` round 3: damaged rows of every kind, the floor, a feed above it, another channel's floor row, `REPAIR`, an expired feed by a valid kernel clock; `security/system_services_test.c`: `REPAIR` admission, FEED's clock only when valid, op 13 refusing the cache folder in every spelling while op 18 `STAGE` still stages; `logupload_tls_test.c`: the machine store ignores personal roots and honours a machine root; `test_update_scenario.py`: the QEMU update scenarios of 14.12 (selection, inputs by name, refusals, the stick, the fixture, QEMU arguments, the verdict) |
 
 ### 14.10 Open decisions (fx-updatedist)
 
@@ -1837,14 +1885,18 @@ name is the feed's file name.
   computer's date (RFC 5280 4.1.2.5; BearSSL `BR_ERR_X509_EXPIRED`, or
   `BR_ERR_X509_TIME_UNKNOWN` with no time) is the same `clock` result
   (`apps/update/ota_tls.h`). The agent then waits for its next daily check
-  instead of retrying every hour.
+  instead of retrying every hour. (Superseded in round 3, 14.12: a
+  certificate date failure is `clock` only when the client's own date check
+  puts this computer's clock before the certificate's validity; otherwise it
+  is `certificate`, retried hourly.)
 - **Free space.** The feed's `free_space` (the conservative staging bound of
   `make_update.py`, package included) is compared with drive C:'s free space
   before downloading (less the bytes already held) and before installing;
   the refusal names the space in MB (1 MB = 1,048,576 bytes, rounded up).
 - **HTTPS by host name (QEMU design).** The guest keeps the production feed
   URL; its HOSTS file maps `ciukios.com` to the QEMU guestfwd address and the
-  user's Trusted Roots hold a per-run synthetic CA, for which
+  user's Trusted Roots (round 3: the machine trust store, 14.12) hold a
+  per-run synthetic CA, for which
   `scripts/test/https_fixture.py` presents a `ciukios.com` leaf and serves
   the release tree with byte ranges (`tests/host/test_update_fixture.py`).
   The case and its expected records are in `build/codex/updatedist-qemu.md`.
@@ -1858,3 +1910,91 @@ Framework specification 1.0.37, 5.4 (rollback: a version never lower than the
 trusted one), <https://theupdateframework.github.io/specification/latest/>;
 BearSSL `inc/bearssl_x509.h` (X.509 status codes 53 and 54,
 `third_party/bearssl`).
+
+### 14.12 Round 3: review findings, machine trust store, QEMU scenarios (fx-updatedist)
+
+- **One hash fold (finding 1).** The client and the kernel read the DOS
+  image's `UNIFIED.SHA` with the same function, `update_feed_dos_sha`
+  (`ciuki/update_feed.h`): the first 64 bytes are folded to lower case and
+  then validated, so an upper-case file names the same image on both sides.
+- **Damaged record (finding 2), op 13 and the cache (finding 3), feed expiry
+  in the kernel (finding 7):** 14.5. `ciuki-update install` checks a stored
+  feed's channel and expiry before it uses it offline (14.6).
+- **Coverage and the first feed (finding 4):** 14.4.
+- **Server certificate dates (finding 5).** BearSSL reports a certificate
+  outside its validity as `BR_ERR_X509_EXPIRED` (54) for both ends of the
+  interval, and `BR_ERR_X509_TIME_UNKNOWN` (53) without a time
+  (`third_party/bearssl/inc/bearssl_x509.h`). The client then decides by its
+  own check of the date (`ota_tls_date`, `apps/update/ota_tls.h`): it reads
+  the leaf's validity from the DER the server presented (a bounded walk of
+  `TBSCertificate`, UTCTime years 50-99 as 19xx and GeneralizedTime from 2050,
+  RFC 5280 4.1.2.5) and answers `clock` only when this computer's UTC time is
+  before 2026-01-01, before the `issued` time of the last feed it accepted,
+  or before the leaf's `notBefore`; otherwise `certificate`: "The security
+  certificate of the update server has expired or is not valid yet, so
+  CiukiOS did not connect. CiukiOS will try again later. If the date and time
+  of this computer are wrong, correct them in Control Panel > Date and Time."
+  (Italian in `apps/accessories/po/it.po`), retried at the normal one-hour
+  interval. A clock running ahead beyond `notAfter` cannot be told apart from
+  an expired certificate without a trusted time source, which is why the
+  message also names the date.
+- **Machine trust store (lead decision, Windows XP model).** CiukiOS Update
+  and Automatic Updates open TLS with `ciuki_tls_create_system`: the pinned
+  anchors plus the roots and intermediates an administrator installed for the
+  whole computer in `C:\SYSTEM\SETTINGS\Trusted Roots` (`Intermediate`
+  below it), spelled through the folder-ID helper (`ciuki_settings_path`,
+  folder 50) and written only by administrators (the SETTINGS policy); a
+  user's personal Trusted Roots, intermediates and client identity are never
+  read. In Windows the local machine store is "local to the computer and
+  global to all users on the computer", and the current user stores other
+  than Personal inherit it; CiukiOS keeps the two stores apart for this
+  client so a user cannot add a root that the system's updater trusts.
+  `ciuki-update trust list | add | remove` manages the machine store from a
+  terminal or an SSH session. The agent shows no balloon for a clock or
+  certificate failure (none for any failure); the window and `UPDATE.LOG`
+  keep the message.
+- **QEMU scenarios.** `tests/suites/f9-update.json` holds four acceptance
+  cases on the `qemu-t23` profile: `update-check` (the feed reads "up to
+  date"), `update-resume` (the fixture cuts the first package GET at 40 % and
+  the client resumes with `Range`, 206), `update-install` (download, install,
+  restart, the identity is the record's `to_identity`, the updated computer
+  reads "up to date"; a package that changes `VMM.ELF` adds the kernel's own
+  restart) and `update-rollback` (an older signed feed served after a newer
+  one is refused as `old-feed`, TUF 1.0.37 5.4.3). Each case names its
+  inputs, `build/test-runs/update-inputs/<scenario>/updates/qemu/` (and
+  `updates/replay/qemu/` for the older feed), which the lead signs at run time
+  with `make_update.py`. `scripts/test/update_scenario.py` opens only the
+  files that layout names, refuses any other name unopened (a key never
+  travels with the inputs and is never read), checks the feed with
+  `config/update-public-key.pem`, and generates the steps: the ready image's
+  automatic logon, a FAT USB stick written for the run (`PREP.BAT`: HOSTS maps
+  `ciukios.com` to the fixture, `ciuki-update trust add` installs the run's
+  synthetic CA in the machine store, `ciuki-update config automatic=off
+  feed=https://ciukios.com/updates channel=qemu`; `RUN.BAT`, `AFTER.BAT`), the
+  Terminal, and the kernel records to wait for. The fixture
+  (`scripts/test/https_fixture.py`) serves the inputs over HTTPS by host name
+  on a restricted user network; the verdict combines its request records with
+  the result files the guest wrote to the stick. The selection is the suite
+  case at run time; like every acceptance case the boot carries no fw_cfg
+  request, so the production update path runs without a test hook. The
+  overlay, the per-run certificates and the stick live under
+  `build/test-runs/f9-update/` and are deleted with the inputs when the run
+  passes. Commands: `docs/build-and-run.md` (QEMU update scenarios).
+
+Sources: BearSSL `inc/bearssl_x509.h` (`BR_ERR_X509_TIME_UNKNOWN` 53,
+`BR_ERR_X509_EXPIRED` 54; `third_party/bearssl`); RFC 5280, 4.1.2.5 (validity:
+UTCTime and GeneralizedTime), <https://www.rfc-editor.org/rfc/rfc5280>; The
+Update Framework specification 1.0.37, 5.4.3 and 5.5.5 (rollback: a version
+never lower than the trusted one) and 5.4.4 and 5.5.6 (freeze: metadata whose
+expiry is not after the update start time is refused),
+<https://theupdateframework.github.io/specification/latest/>; Microsoft,
+"Local Machine and Current User Certificate Stores",
+<https://learn.microsoft.com/en-us/windows-hardware/drivers/install/local-machine-and-current-user-certificate-stores>,
+and "System Store Locations" (`CERT_SYSTEM_STORE_LOCAL_MACHINE`,
+`CERT_SYSTEM_STORE_CURRENT_USER`),
+<https://learn.microsoft.com/en-us/windows/win32/seccrypto/system-store-locations>;
+RFC 9110, 14.2 (Range), 15.3.7 (206), <https://www.rfc-editor.org/rfc/rfc9110>.
+That the Windows XP Automatic Updates service runs as LocalSystem and so
+uses the local machine store is the lead's decision record for this round;
+the Microsoft pages read here define the stores but do not name the
+service's account.

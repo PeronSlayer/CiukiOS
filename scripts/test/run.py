@@ -1264,6 +1264,10 @@ def case_kind(case):
     if kind == iso_selftest.KIND:return iso_selftest.validate_case(case)
     if kind == acceptance.KIND:
         # fx-accept: a normal boot driven like a user, judged on serial lines.
+        if 'update' in case:
+            # fx-updatedist round 3: the CiukiOS Update scenarios (steps generated from the signed inputs).
+            import update_scenario
+            return update_scenario.validate_case(case,ROOT)
         if '_dos_gameplay' in case:
             import dos_gameplay
             return dos_gameplay.validate_case(case,ROOT)
@@ -2229,6 +2233,10 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if install:
             accept_session=(iso_selftest if case_kind(case)==iso_selftest.KIND else setup_install).Session(case,run_id,directory,root,read_ppm=read_ppm,
                                                  observe_screen=observe_normal_boot_screen)
+        elif '_update' in case:
+            import update_scenario
+            accept_session=update_scenario.Session(case,run_id,directory,root,read_ppm=read_ppm,
+                                                   observe_screen=observe_normal_boot_screen)
         elif '_dos_gameplay' in case:
             import dos_gameplay
             accept_session=dos_gameplay.Session(case,run_id,directory,root,read_ppm=read_ppm,
@@ -3163,6 +3171,10 @@ def run_case(root,suite,case,profile,image,executable,firmware,host=None,keep=Fa
     if case_kind(case)==setup_install.KIND:
         return setup_install.run_case(root,suite,case,profile,image,executable,firmware,
                                       host or Host(),keep,qemu_img,_run_boot,sha)
+    if case_kind(case)==acceptance.KIND and 'update' in case and '_update' not in case:
+        import update_scenario
+        return update_scenario.run_case(root,suite,case,profile,image,executable,firmware,
+                                        host or Host(),keep,qemu_img,_run_boot,sha)
     if 'guests' in case:
         if 'lan_live' in case:
             import lan_live

@@ -522,7 +522,9 @@ signing command first checks that the `--key` file exists.
 
 ```sh
 # 1. A channel's first public ISO: a header-only signed feed, so its computers read "up to date".
-python3 scripts/make_update.py feed-init --channel beta --out <dir> --sequence N
+#    --first-release states that the channel never had a release (refused when <dir>/states/releases.json
+#    lists one, or when the channel already has a feed: then pass --previous-feed <published feed.txt>).
+python3 scripts/make_update.py feed-init --channel beta --out <dir> --sequence N --first-release
 # 2. Every later release: --previous-feed is the published feed.txt (or the feed-init one).
 python3 scripts/make_update.py release --release <release.json> --notes <notes.txt> --out <dir> \
     --sequence N [--valid-days 90] --previous-feed <published feed.txt>   # one package per earlier release and edition,
@@ -535,15 +537,35 @@ python3 scripts/make_update.py feed-resign --feed <dir>/updates/<channel>/feed.t
   `--previous-feed` and a `feed.txt` already in `--out`); `--force` replaces a
   feed in `--out` but never bypasses the sequence check.
 - `release` refuses, naming them, when a version the previous feed updated
-  computers to (`to_identity`) has no package in the new release (and is not
-  the new release's own target): add its installed state to `earlier[]`. A
-  refused release leaves nothing in `--out`.
+  computers to (`to_identity`), or offered a package from (`from_identity`,
+  round 3), has no package in the new release (and is not the new release's
+  own target): add its installed state to `earlier[]`. A refused release
+  leaves nothing in `--out`. Each release adds a row to
+  `<dir>/states/releases.json`, which `feed-init` reads.
 - Upload only `<dir>/updates/` to the site (`/updates/<channel>/...`).
   `<dir>/states/` is the next release's input and is never published.
 - Test feeds use a non-public channel (`qemu`), set explicitly on the test
   computer (`ciuki-update config channel=qemu`); the public channel's
   sequences start above any test sequence, and test feeds and packages are
   deleted after the test.
+
+QEMU update scenarios (fx-updatedist round 3, `docs/design/ciukios-update.md`
+14.12): the lead signs the inputs at run time into
+`build/test-runs/update-inputs/<scenario>/` (the runner reads only the signed
+files, never a key, and deletes them when the run passes), then runs one case
+at a time:
+
+```sh
+K=legacy/local/update-key/update-private.pem; I=build/test-runs/update-inputs
+python3 scripts/make_update.py feed-init --channel qemu --out $I/check --sequence 1 --first-release --key $K
+scripts/test/acceptance.sh --suite f9-update --case update-check     # also update-resume, update-install, update-rollback
+```
+
+On a CiukiOS machine an administrator installs a root for CiukiOS Update in
+the machine trust store with `ciuki-update trust add <root.cer>` (`trust
+list`, `trust remove <sha256>`); CiukiOS Update never reads a user's personal
+Trusted Roots. `ciuki-update repair` rewrites a damaged record of accepted
+feeds.
 
 On CiukiOS (administrators): `ciuki-update stage <package.cup>` verifies the
 signature and every file hash and arms the apply for the next start;

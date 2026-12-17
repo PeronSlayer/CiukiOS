@@ -211,6 +211,10 @@ const char *upd_ota_text(enum ota_status s)
     case OTA_CANCELLED: return _("The operation was canceled.");
     case OTA_CLOCK: return _("The date and time of this computer are not correct, so CiukiOS cannot check the updates on ciukios.com. Set them in Control Panel > Date and Time, then click Check Now again.");
     case OTA_NOT_OFFERED: return _("The update is no longer offered for this computer. Click Check Now to look for updates again.");
+    /* fx-updatedist round 3: the server's certificate outside its validity while this computer's date is plausible
+     * (ota_tls.h ota_tls_date; retried at the normal interval), and the damaged record of accepted feeds. */
+    case OTA_CERTIFICATE: return _("The security certificate of the update server has expired or is not valid yet, so CiukiOS did not connect. CiukiOS will try again later. If the date and time of this computer are wrong, correct them in Control Panel > Date and Time.");
+    case OTA_RECORD: return _("The record of the updates this computer has accepted is damaged. CiukiOS accepts the next list of updates from the server; an administrator can also repair the record with the command ciuki-update repair. If this message appears again, check drive C: with ScanDisk.");
     default: return _("CiukiOS Update could not complete the operation.");
     }
 }

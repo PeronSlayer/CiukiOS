@@ -1463,7 +1463,11 @@
             ]
           ]
         ]
-      }
+      },
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist round 3: user-visible message naming the ciuki-update command and drive C:; translation text, no installed-path operation.", "hits": [
+         ["73068c0e94856626dbe0a50cab77c468339b65cba9892c91b6c87ccd46571658", [4845]]
+       ]}
     ],
     "apps/accessories/quickview.h": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -18213,6 +18217,15 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
          ["ab46bbde62e2bcf5f9f89e6275c279e7d2efb56db964539e8d6411f2ac72d8fa", [250]]
+       ]},
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["0412a94c9863232f23d3b1a571fffed6d0e1e05c70b3934aa5a81bde236772e9", [27]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["5c738bbd5d3a60ab0ddff68d38322c338b06b20cf15c866feb12dbc80477eeed", [30]],
+         ["0e93d3f642a3786ac69d92b341c0ca5254f33ba139222bf757f7eac231160a21", [385]]
        ]}
     ],
     "apps/w32srv/build_w32srv.py": [
@@ -26299,6 +26312,14 @@
       {"action": "move", "folders": ["USER_SETTINGS", "PROFILE"],
        "reason": "Trust-store path validation admits the committed root of either layout before accessing personal Settings/Security.", "hits": [
          ["54ea18a01b0e6bddcc28cc9665dde5142f9a184c4060d7a3c0147188d7ceffb5", [42]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["f2914e085a113f0e35d983a6b40906f826ba5d6de5651be6f9f9fae48d2fcbd3", [58]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist round 3: folder-ID helper (sdk/private/machine_folders.h ciuki_settings_path) spells the machine trust store in the committed layout's SETTINGS folder; the literal is the helper's layout-0 input.", "hits": [
+         ["e7b4a7613395b05ae9b08ce52db92eb72658b6c575715fa80c61839ba10d407b", [65]]
        ]}
     ],
     "sdk/netsurf/port/window_names.c": [
@@ -35689,6 +35710,10 @@
       {"action": "view", "folders": ["SYSTEM"],
        "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
          ["ed473ab8d3db2833991a28c2e6760dbbf5087b1905776dd91f4785dce489bfb3", [295]]
+       ]},
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["fca552f110119a09e1c93371310f9c667e9f233ab884dea0b5ea51f674b9d66b", [305]]
        ]}
     ],
     "src/kernel/include/ciuki/firmware_abi.h": [
@@ -37040,6 +37065,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-inuse: comment naming the SYSTEM account (administrator/SYSTEM may see a holder's pid and program), not a filesystem location.", "hits": [
          ["667dd895aeae252fc700d592c1a20e0ec603000959f6b1aefd1f21b38d5ef33c", [3552]]
+       ]},
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["6adadc0e1a9b25f9882551cc0e7918a7a7b77c12e7abca33c083ed9925fed60a", [956]]
        ]}
     ],
     "src/kernel/proc/power_end.c": [
@@ -43628,13 +43657,17 @@
        "reason": "fx-updatedist: folder-ID helper (sdk/private/machine_folders.h ciuki_settings_path) spells update.cfg in the committed layout's SETTINGS folder; the literal is the helper's layout-0 input.", "hits": [
          ["968787508ead013db26383f539edee422ab82089957ee62c4aea7f0dca71ce84", [230]]
        ]},
-      {"action": "move", "folders": ["DOS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["c3bd269db70e9aa30048961b5ac3242e81c7a993a2d2645b173b5949d2c32b48", [271]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
          ["26efa53173fd3673340f3c37b6a45fe2b477b478c214cf3621d0d741b8dd4f38", [300]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["49be311a8bb380f4dd95d83204f427c00c34c83e6e098a30e9f46b671fb9f723", [8]]
+       ]},
+      {"action": "move", "folders": ["DOS"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["663961a962e423f2cd9c161aa07ba861edf1612d36de89c9357a8be1a924b444", [328]]
        ]}
     ],
     "apps/update/ota_native.h": [
@@ -43668,6 +43701,10 @@
       {"action": "move", "folders": ["UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["8d1ad3298fc8c6161eb0e66d9a98565efc9a9a381b0c1ac41a93b5edc64a3309", [276, 311]]
+       ]},
+      {"action": "move", "folders": ["UPDATE"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["02401e39c27fb2e4393263d92af3df421abd030a29fe5862e138f06da1f5a63b", [522]]
        ]}
     ],
     "src/kernel/include/ciuki/update_feed.h": [
@@ -43692,6 +43729,60 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-updatedist: a web address (the update feed on ciukios.com), not a filesystem path.", "hits": [
          ["9844167bf14dd3ef557a44f492911b6eeeea18390c8a14062880f9fac31cc2d4", [303]]
+       ]},
+      {"action": "reference", "folders": ["DOS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["5965ffb1b386d6de13f994a38f302419be5b401083818d77bea65fb9874611df", [76]]
+       ]}
+    ],
+    "apps/accessories/update_centre.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist round 3: user-visible message naming the ciuki-update command and drive C:; translation text, no installed-path operation.", "hits": [
+         ["9b5b2dd2a154ef4772fae46eb03d7e6c2a945be5310d56c4a5f99bdfd87c6826", [217]]
+       ]}
+    ],
+    "sdk/netsurf/port/tls.h": [
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["d2b4972d92c689d01d0a3d76e71daa7dd512e46476438a30144937335181619a", [20]]
+       ]}
+    ],
+    "scripts/test/update_scenario.py": [
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["6eba73ddabc6f89a303e7e2b9cf41c51cb44fe7f9a055a59ed0e102a7404c629", [24]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: a web address (the update feed on ciukios.com), not a filesystem path.", "hits": [
+         ["7997f5c05ae5df85919380d457f92a7599a138c490c649edd03840e75a020dc0", [25]],
+         ["6aaf5756b51db7e24527e6336a9da2f7f85e8bbaa43dced7753ae86c808a94cd", [47]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
+         ["5eca4455ded16cd2b692717138cc96ac22f4e078bc4c9e19856f5748c2efd367", [26]],
+         ["62082a5eb58649b0569387a479a74890446e146d9d36983f2dbad4dc592f96c6", [226]],
+         ["a192f87d7040359073789ee7b050374948c7155077cba8c6004030fad51b307f", [252]],
+         ["d3ee6b2be0d51cd6df47dffcc2ce091c9523f01c42d66b4131415a23ddeb1d9e", [255]],
+         ["8bab27f291088802acc1d6714e102b296db7521caa3621140c85d862f145202f", [274]],
+         ["bf8802b78abbb3c2fd70a5ae014ff37f6bffcfa8a08fd1cca10d0b45ce689aba", [276]],
+         ["fa48d83cb3e0e9d54f7c264e764b10c44a885c7751c5e94de2baec69cdf54358", [283]],
+         ["2dbfd4ccb2533a19f20ed5507c968ae963176470006aa1f138f5c792471e7a03", [311]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["ec2a0815bcb269e4b228120d56d4e336f6288d307955f6dd8ab428873a4a7e9f", [158]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-updatedist round 3: host runner matching the signed package manifest's file paths (either layout) to expect the kernel restart; no guest path operation.", "hits": [
+         ["a5a63ff4d9458305d697362e12ab2280f640aa41c772cef6fa60c6029c950599", [160]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "fx-updatedist round 3: QEMU test protocol data (the guest setup batch on the test stick) in the layout-0 spelling the kernel's layout view resolves on either layout; not an installed program path.", "hits": [
+         ["0cc8cc8c10fa66cce4ff25c7f2de7d2f7d135dc0d3c8d177489e629c57b0679a", [187]]
+       ]},
+      {"action": "reference", "folders": ["APPLICATIONS"],
+       "reason": "fx-updatedist round 3: QEMU test protocol data (the Run dialog text that opens the terminal through the compatibility /Programs spelling); not an installed path operation.", "hits": [
+         ["4d4d2e3a30e04b2152e4878c03168ea7cbc9e24c995e7fd2ed4017af398ac8ec", [249]]
        ]}
     ]
   }

@@ -8475,7 +8475,14 @@ UPDATE STAGE of the cached file (signature, hashes, base identity, live or
 restart), whose progress and result op UPDATE STATUS reports. EBUSY while
 an update operation runs. `reason` says the outcome in words. The download
 is /System/Update/Cache/PACKAGE.CUP (ciuki/update_feed.h), readable by every
-session.
+session; op UPDATE STAGE (13) refuses any path inside that folder (round 3:
+it is staged only through this STAGE). Round 3: FEED also refuses a feed
+whose `expires` has passed by the kernel's clock when that clock is valid
+(EINVAL); a damaged row of the record of accepted feeds leaves its channel
+(every channel when the row's channel cannot be read) a floor, the highest
+sequence of every readable row: FEED at or below it, BEGIN and STAGE are
+refused (EIO) until a feed above it is accepted or REPAIR (administrators
+and SYSTEM, EPERM otherwise) rewrites the record with its readable rows.
 
 ```c
 #define CIUKI_RECOVERY_UPDATE_CACHE 18u
@@ -8486,6 +8493,7 @@ session.
 #define CIUKI_UPDATE_CACHE_WRITE 3u
 #define CIUKI_UPDATE_CACHE_CLEAR 4u
 #define CIUKI_UPDATE_CACHE_STAGE 5u
+#define CIUKI_UPDATE_CACHE_REPAIR 6u
 #define CIUKI_UPDATE_CACHE_SELECTED 1u
 #define CIUKI_UPDATE_CACHE_COMPLETE 2u
 #define CIUKI_UPDATE_CACHE_DATA_MAX 32768u
@@ -17394,11 +17402,17 @@ package (sha256, total, name) that the channel's accepted feed offers to
 this computer; STAGE installs the complete download, as ciuki_update STAGE,
 only if it is the package job->sha256 names and the feed still offers it.
 CLEAR of a complete offered download needs an administrator (EACCES).
+Round 3: FEED refuses an expired feed when the kernel's clock is valid
+(EINVAL); a damaged row of the record of accepted feeds (FEEDSEQ.TXT)
+leaves its channel a floor: FEED at or below it, BEGIN and STAGE are
+refused (EIO) until a newer feed or REPAIR (administrators) rewrites the
+record.
 Returns 0, or -1 with errno (EILSEQ: bad feed signature or a bad
 download, which is removed; ESTALE: an older feed, a package the feed does
 not offer, or a download that is not the expected one; ENOENT: no accepted
 feed or no complete download; ERANGE: WRITE at another offset than
-job->held; ENOSPC; EBUSY: an update operation runs).
+job->held; ENOSPC; EBUSY: an update operation runs; EIO: the record of
+accepted feeds is damaged or cannot be read).
 flags/total/held/sequence/sha256/name/reason are filled on every return.
 
 ```c

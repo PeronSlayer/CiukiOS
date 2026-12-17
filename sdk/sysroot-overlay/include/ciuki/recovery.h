@@ -96,11 +96,17 @@ int ciuki_update(struct ciuki_update_job *job);
  * this computer; STAGE installs the complete download, as ciuki_update STAGE,
  * only if it is the package job->sha256 names and the feed still offers it.
  * CLEAR of a complete offered download needs an administrator (EACCES).
+ * Round 3: FEED refuses an expired feed when the kernel's clock is valid
+ * (EINVAL); a damaged row of the record of accepted feeds (FEEDSEQ.TXT)
+ * leaves its channel a floor: FEED at or below it, BEGIN and STAGE are
+ * refused (EIO) until a newer feed or REPAIR (administrators) rewrites the
+ * record.
  * Returns 0, or -1 with errno (EILSEQ: bad feed signature or a bad
  * download, which is removed; ESTALE: an older feed, a package the feed does
  * not offer, or a download that is not the expected one; ENOENT: no accepted
  * feed or no complete download; ERANGE: WRITE at another offset than
- * job->held; ENOSPC; EBUSY: an update operation runs).
+ * job->held; ENOSPC; EBUSY: an update operation runs; EIO: the record of
+ * accepted feeds is damaged or cannot be read).
  * flags/total/held/sequence/sha256/name/reason are filled on every return. */
 int ciuki_update_cache(struct ciuki_update_cache *job);
 /* DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts

@@ -2,7 +2,11 @@
  * fx-updatedist: the CiukiOS side of the update client (ota_native.h). The
  * transport is the log uploader's (apps/hwreport/upload_native.c): the
  * resolver, a nonblocking TCP socket and, for https, the browser's TLS port
- * with its pinned anchors and server verification; plain http only when the
+ * with server verification against the machine trust store (round 3, the
+ * Windows XP model: Automatic Updates runs as LocalSystem and trusts the Local
+ * Computer store, never a user's personal roots: the pinned anchors plus the
+ * roots an administrator installed in /System/Settings/Trusted Roots,
+ * ciuki_tls_create_system); plain http only when the
  * administrator configured an http:// feed (a LAN mirror: the feed signature
  * and the package signature carry the trust, not the channel).
  * Round 2: the clock is the TLS layer's (ciuki_tls_clock: a qualified RTC
@@ -10,7 +14,11 @@
  * checked against the same date; a clock refusal (CIUKI_TLS_CLOCK) or a
  * certificate outside its validity at that date (BR_ERR_X509_EXPIRED,
  * CIUKI_TLS_DATE; ota_tls.h) is OTA_CLOCK, which CiukiOS Update words as "check the
- * date and time". Drive C:'s free space is /dev/media MEDIA_GET_SPACE of
+ * date and time". Round 3 (finding 5): a certificate outside its validity is
+ * OTA_CLOCK only when this client's own check finds the date wrong (before
+ * 2026-01-01, before the last accepted feed's issue time, or before the
+ * server certificate's notBefore; ota_tls_date), otherwise OTA_CERTIFICATE,
+ * a server fault retried at the normal interval. Drive C:'s free space is /dev/media MEDIA_GET_SPACE of
  * drive 2 (as Files and the log collector read it); a count still running
  * in the background is not trusted (the kernel's ENOSPC decides). */
 #include "ota_native.h"
@@ -107,16 +115,37 @@ static int wait_socket(struct ota_native *n, short events, uint64_t end)
     e = wait_check(n, end);
     return e ? e : k > 0 && (p.revents & events) ? 1 : 0;
 }
+/* The issue time of the last feed the kernel accepted (FEED.TXT): a moment
+ * this computer's clock is known to have passed; -1 when there is none. */
+static int64_t known_moment(void)
+{
+    char *text = malloc(UPDATE_FEED_MAX + 1); size_t bytes = 0; int64_t t = -1;
+    if (text && !ota_native_last_feed(text, UPDATE_FEED_MAX + 1, &bytes, NULL)) t = ota_feed_issued(text, bytes);
+    free(text);
+    return t;
+}
+/* A TLS failure as an OTA status; a certificate date failure goes through
+ * the client's own check of the date (round 3, ota_tls.h ota_tls_date). */
+static int tls_fail(struct ota_native *n, enum ciuki_tls_error err, int engine)
+{
+    int s = ota_tls_failure(err, engine);
+    if (s != -OTA_CERTIFICATE || !ota_tls_date_failure(err, engine)) return s;
+    const unsigned char *der = NULL; const struct ciuki_tls_cert *certs = NULL;
+    unsigned count = n->tls ? ciuki_tls_certificates(n->tls, &der, &certs) : 0;
+    s = ota_tls_date(utc(n), known_moment(), count ? der + certs[0].offset : NULL, count ? certs[0].bytes : 0);
+    ota_native_log(s == -OTA_CLOCK ? "[update] tls certificate-date verdict=clock" : "[update] tls certificate-date verdict=certificate");
+    return s;
+}
 static int tls_turn(struct ota_native *n, uint64_t end)
 {
     int e = wait_check(n, end); if (e) return e;
     size_t budget = 16384;
     enum ciuki_tls_error err = ciuki_tls_pump(n->tls, n->fd, &budget, NULL);
-    if (err) return err == CIUKI_TLS_IO || err == CIUKI_TLS_EOF ? -OTA_CONNECTION : ota_tls_failure(err, ciuki_tls_engine_error(n->tls));
+    if (err) return err == CIUKI_TLS_IO || err == CIUKI_TLS_EOF ? -OTA_CONNECTION : tls_fail(n, err, ciuki_tls_engine_error(n->tls));
     unsigned state = ciuki_tls_state(n->tls);
     if (state & BR_SSL_CLOSED) {
         int engine = ciuki_tls_engine_error(n->tls);
-        return engine ? ota_tls_failure(CIUKI_TLS_PROTOCOL, engine) : -OTA_CONNECTION;
+        return engine ? tls_fail(n, CIUKI_TLS_PROTOCOL, engine) : -OTA_CONNECTION;
     }
     if (budget == 16384) {
         e = wait_socket(n, (short)((state & BR_SSL_SENDREC) ? POLLOUT : POLLIN), end);
@@ -157,8 +186,8 @@ static int open_url(void *ctx, const struct update_url *u, uint64_t end)
     }
     if (!e && u->https) {
         enum ciuki_tls_error error = CIUKI_TLS_OK;
-        n->tls = ciuki_tls_create_anonymous(u->host, NULL, 0, &error);
-        if (!n->tls) e = ota_tls_failure(error, 0);
+        n->tls = ciuki_tls_create_system(u->host, &error);   /* round 3: the machine trust store only */
+        if (!n->tls) e = tls_fail(n, error, 0);
         while (!e && !(ciuki_tls_state(n->tls) & BR_SSL_SENDAPP)) e = tls_turn(n, end);
     }
     if (e) disconnect(n);
@@ -205,7 +234,7 @@ static long recv_bytes(void *ctx, void *buf, size_t cap, uint64_t end)
         if (p && k) { if (k > cap) k = cap; memcpy(buf, p, k); ciuki_tls_read_ack(n->tls, k); return (long)k; }
         if (ciuki_tls_state(n->tls) & BR_SSL_CLOSED) {
             int engine = ciuki_tls_engine_error(n->tls);
-            return engine ? ota_tls_failure(CIUKI_TLS_PROTOCOL, engine) : 0;
+            return engine ? tls_fail(n, CIUKI_TLS_PROTOCOL, engine) : 0;
         }
         e = tls_turn(n, end);
         if (e == -OTA_CONNECTION && (ciuki_tls_state(n->tls) & BR_SSL_CLOSED) && !ciuki_tls_engine_error(n->tls)) return 0;
@@ -296,10 +325,8 @@ int ota_native_local(struct ota_local *out)
     if (!update_feed_hex64(job.identity, strlen(job.identity))) return -ENOENT;   /* "none": no SFC.LST */
     snprintf(out->identity, sizeof(out->identity), "%s", job.identity);
     char sha[80]; size_t n = 0;
-    if (!read_small("/System/DOS/UNIFIED.SHA", sha, sizeof(sha), &n) && n >= 64 && update_feed_hex64(sha, 64)) {
-        memcpy(out->dos_sha256, sha, 64); out->dos_sha256[64] = 0;
-        for (unsigned i = 0; i < 64; i++) if (out->dos_sha256[i] >= 'A' && out->dos_sha256[i] <= 'F') out->dos_sha256[i] += 32;
-    }
+    if (!read_small("/System/DOS/UNIFIED.SHA", sha, sizeof(sha), &n))
+        (void)update_feed_dos_sha(sha, n, out->dos_sha256);   /* folded, then checked: the kernel's own reading (round 3) */
     struct utsname u;
     if (!uname(&u)) display_version(u.version, out->version, sizeof(out->version));
     return 0;

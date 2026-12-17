@@ -226,14 +226,23 @@ int update_cache_info(struct vfs_table *, unsigned drive, const char *channel, s
 /* message = the 22-byte domain prefix and the feed text; sig = feed.sig (DER).
  * -EILSEQ bad signature; -ESTALE (116) older sequence, or the same sequence
  * with other bytes; -EINVAL malformed, another channel, or a channel other
- * than the configured one (update.cfg, round 2). */
+ * than the configured one (update.cfg, round 2). Round 3: -EINVAL also for
+ * a feed whose expires is not after now_utc (UTC seconds; < 0 when the
+ * kernel's clock is not valid: no expiry check here, the client reports it);
+ * -EIO when a damaged row of FEEDSEQ.TXT leaves this channel a floor (the
+ * highest sequence of every readable row) the feed does not pass. */
 int update_cache_feed(struct vfs_table *, unsigned drive, const uint8_t *message, size_t bytes,
-                      const uint8_t *sig, size_t sig_len, const char *channel, uint32_t *sequence, char reason[96]);
+                      const uint8_t *sig, size_t sig_len, const char *channel, int64_t now_utc, uint32_t *sequence,
+                      char reason[96]);
+/* Round 3: an administrator's repair of a damaged FEEDSEQ.TXT: rewritten
+ * with its readable rows only (0, also when nothing was damaged). */
+int update_cache_repair(struct vfs_table *, unsigned drive, char reason[96]);
 /* Select a download (the same sha256, size and name resume it). Round 2:
  * only the package the configured channel's accepted feed offers to this
  * computer (identity and DOS image): -ESTALE (116) otherwise, -ENOENT
  * without an accepted feed, -EINVAL another channel; the cache is left as
- * it was. -ENOSPC. */
+ * it was. -ENOSPC. Round 3: -EIO while a damaged row of FEEDSEQ.TXT names
+ * the channel (or cannot be read); update_cache_admit refuses the same. */
 int update_cache_begin(struct vfs_table *, unsigned drive, const char *channel, const char *sha256, uint32_t total,
                        const char *name, struct update_cache_state *, char reason[96]);
 /* Append n bytes at offset (must equal held: -ERANGE (34) otherwise). The

@@ -4,6 +4,7 @@ kernel download cache (tests/host/update/ota_test.c). The release-mode run
 against make_update.py output with a real key is in test_update_release.py.
 No QEMU, no image build. SPDX-License-Identifier: GPL-2.0-only"""
 from pathlib import Path
+import datetime as dt
 import os
 import runpy
 import shutil
@@ -46,10 +47,28 @@ class ClientTests(unittest.TestCase):
             self.assertIn("ota_test:", result.stdout)
             self.assertIn(" 0 failures", result.stdout)
             print(result.stdout[-1500:])
-            for line in ("PASS ota check", "PASS ota download", "PASS ota agent", "PASS ota round 2"):
+            for line in ("PASS ota check", "PASS ota download", "PASS ota agent", "PASS ota round 2", "PASS ota round 3"):
                 self.assertIn(line, result.stdout)
+            if shutil.which("openssl"):
+                self.x509_dates(binary, directory)
         finally:
             shutil.rmtree(directory, ignore_errors=True)
+
+    def x509_dates(self, binary, directory):
+        """Round 3 (finding 5): the client's validity walk (ota_tls.h ota_x509_validity) reads what OpenSSL wrote,
+        UTCTime before 2050 and GeneralizedTime from 2050 (RFC 5280 4.1.2.5)."""
+        for name, start, end in (("utc", "20270101000000Z", "20270108123456Z"), ("gen", "20491231000000Z", "20500102030405Z")):
+            key, der = directory / f"{name}.key", directory / f"{name}.der"
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key], check=True,
+                           capture_output=True, timeout=60)
+            made = subprocess.run(["openssl", "req", "-x509", "-key", key, "-subj", "/CN=ciukios.com", "-outform", "DER",
+                                   "-out", der, "-not_before", start, "-not_after", end], capture_output=True, timeout=60)
+            if made.returncode:
+                self.skipTest("openssl req has no -not_before/-not_after (OpenSSL 3.4 or later)")
+            got = subprocess.run([binary, "--x509", der], capture_output=True, text=True, timeout=60)
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+            stamp = lambda t: int(dt.datetime.strptime(t, "%Y%m%d%H%M%SZ").replace(tzinfo=dt.timezone.utc).timestamp())
+            self.assertEqual(got.stdout.split(), ["validity", str(stamp(start)), str(stamp(end))])
 
 
 if __name__ == "__main__":

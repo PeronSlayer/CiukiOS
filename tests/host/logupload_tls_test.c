@@ -83,6 +83,36 @@ int main(int argc,char **argv)
     assert(!ciuki_tls_create("ciukios.com",NULL,0,&error) && error==CIUKI_TLS_CERT);
     t=ciuki_tls_create_anonymous("ciukios.com",NULL,0,&error);assert(t && !error);
     assert(t->root_count==1 && !t->identity && !t->client.client_auth_vtable);ciuki_tls_free(t);
+    /* fx-updatedist round 3: CiukiOS Update and Automatic Updates trust the machine store only (the Windows XP
+     * Local Computer store): the personal root installed above is never consulted, nor a personal identity. */
+    char machine[256];assert(snprintf(machine,sizeof(machine),"%s/machine",argv[1])<(int)sizeof(machine));
+    assert(!mkdir(machine,0700));assert(!setenv("CIUKI_HOST_MACHINE_TRUST_DIR",machine,1));
+    for(int installed=0;installed<2;installed++) {
+        if(installed)assert(!ciuki_trust_install(machine,ca));
+        for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+            snprintf(path,sizeof(path),"%s/%s.der",argv[1],cases[i].leaf);
+            unsigned char der[16384];FILE *g=fopen(path,"rb");assert(g);
+            size_t n=fread(der,1,sizeof(der),g);assert(n && n<sizeof(der) && !ferror(g));fclose(g);
+            t=ciuki_tls_create_system("fixture.example",&error);assert(t && !error);
+            assert(t->root_count==(unsigned)installed && !t->identity && !t->client.client_auth_vtable);
+            chain_start(&t->proxy.vtable,"fixture.example");cert_start(&t->proxy.vtable,(uint32_t)n);
+            cert_append(&t->proxy.vtable,der,n);cert_end(&t->proxy.vtable);
+            unsigned e=chain_end(&t->proxy.vtable);
+            /* without the machine root every chain is untrusted (the personal root does not count); a name or
+             * date failure still comes first from the minimal verifier when the chain is otherwise trusted */
+            assert(installed ? e==cases[i].expected : (e==BR_ERR_X509_NOT_TRUSTED || e==BR_ERR_X509_BAD_SERVER_NAME ||
+                                                       e==BR_ERR_X509_EXPIRED));
+            /* the server's certificates stay readable after a failure: the update client's own date check */
+            const unsigned char *seen;const struct ciuki_tls_cert *certs;
+            assert(ciuki_tls_certificates(t,&seen,&certs)==1 && certs[0].bytes==n && !memcmp(seen+certs[0].offset,der,n));
+            ciuki_tls_free(t);
+        }
+    }
+    t=ciuki_tls_create_system("ciukios.com",&error);   /* the damaged personal binding above is not read */
+    assert(t && !error && t->root_count==1 && !t->identity && !t->client.client_auth_vtable);ciuki_tls_free(t);
+    assert(!unsetenv("CIUKI_HOST_TRUST_DIR"));      /* no personal store at all: the machine store still answers */
+    t=ciuki_tls_create_system("fixture.example",&error);assert(t && !error && t->root_count==1);ciuki_tls_free(t);
     ciuki_identity_free(id);free(ca);
-    puts("PASS logupload real TLS: system trust, valid chain, wrong hostname, expired/future/untrusted, bound browser identity retained, CertificateRequest gets no client certificate, damaged personal binding ignored");return 0;
+    puts("PASS logupload real TLS: system trust, valid chain, wrong hostname, expired/future/untrusted, bound browser identity retained, CertificateRequest gets no client certificate, damaged personal binding ignored; "
+         "update machine store: personal roots ignored, machine root trusted, certificates kept after a failure");return 0;
 }

@@ -122,7 +122,7 @@ class ReleaseTests(unittest.TestCase):
     def init_feed(self, name, sequence=1, channel="beta") -> Path:
         """The channel's first feed (feed-init), the --previous-feed of its first release."""
         self.assertEqual(cli("feed-init", "--channel", channel, "--out", self.dir / name, "--sequence", sequence,
-                             "--key", self.key, "--pub", self.pub), 0)
+                             "--first-release", "--key", self.key, "--pub", self.pub), 0)
         return self.dir / name / "updates" / channel / "feed.txt"
 
     def publish(self, name="out", *extra, sequence=5):
@@ -165,7 +165,11 @@ class ReleaseTests(unittest.TestCase):
         # only packages are published; the installed states (the next release's inputs) stay outside updates/
         self.assertEqual(sorted(f.suffix for f in (site / "packages").iterdir()), [".cup"] * 4)
         states = sorted((site.parents[1] / "states").iterdir())
-        self.assertEqual([f.name for f in states], sorted(Path(r["url"]).stem + ".state.json" for r in records))
+        self.assertEqual([f.name for f in states],
+                         sorted(Path(r["url"]).stem + ".state.json" for r in records) + ["releases.json"])
+        record = json.loads((site.parents[1] / "states/releases.json").read_text())   # round 3: the release record
+        self.assertEqual(record, {"schema_version": 1, "releases": [{"channel": "beta", "version": "1.0 Beta 3",
+                                                                     "sequence": 5, "issued": header["issued"]}]})
         self.assertFalse(list(site.rglob("*.state.json")))
         # both editions of one release share the identity; the DOS hash tells them apart
         self.assertTrue(all(len(v) == 1 for v in ids.values()))
@@ -226,8 +230,9 @@ class ReleaseTests(unittest.TestCase):
         stranded.write_bytes(feed_with({"sequence": "6"}, [{"to_identity": "d" * 64, "version": "1.0 Beta 2.5"},
                                                            {"to_identity": "e" * 64, "version": "1.0 Beta 2.5",
                                                             "edition": "games"}]))
-        with self.assertRaisesRegex(SystemExit, r"no package for computers updated by the previous feed: "
-                                                r"1\.0 Beta 2\.5 base \(d{12}\), 1\.0 Beta 2\.5 games \(e{12}\); "
+        with self.assertRaisesRegex(SystemExit, r"no package for computers the previous feed served: "
+                                                r"1\.0 Beta 2\.5 base \(d{12}\), 1\.0 Beta 2\.5 games \(e{12}\), "
+                                                r"the version before 1\.0 Beta 2\.5 base \(a{12}\); "
                                                 r"add their installed states"):
             cli("release", "--release", self.release / "release.json", "--notes", self.release / "notes.txt",
                 "--out", self.dir / "out3", "--sequence", 9, "--previous-feed", stranded, "--key", self.key,
@@ -274,15 +279,70 @@ class ReleaseTests(unittest.TestCase):
         """A previous feed whose packages brought computers to the 1.0 Beta 2 states: the new release starts from
         them, so every computer it updated finds a package."""
         identities = [make.identity_of(make.base_files(self.release / f"e2-{ed}.json")[0]) for ed in ("base", "games")]
+        firsts = [make.identity_of(make.base_files(self.release / f"e1-{ed}.json")[0]) for ed in ("base", "games")]
         previous = self.dir / "covered-feed.txt"
-        previous.write_bytes(feed_with({"sequence": "3"}, [{"to_identity": identities[0]},
-                                                           {"to_identity": identities[1], "edition": "games"}]))
+        previous.write_bytes(feed_with({"sequence": "3"}, [{"to_identity": identities[0], "from_identity": firsts[0]},
+                                                           {"to_identity": identities[1], "from_identity": firsts[1],
+                                                            "edition": "games"}]))
         out = self.dir / "out7"
         self.assertEqual(cli("release", "--release", self.release / "release.json", "--notes", self.release / "notes.txt",
                              "--out", out, "--sequence", 4, "--previous-feed", previous, "--key", self.key,
                              "--pub", self.pub, "--delta", "never"), 0)
         records = make.parse_feed((out / "updates/beta/feed.txt").read_bytes())[1]
         self.assertTrue(set(identities) <= {r["from_identity"] for r in records})
+
+    def test_previous_feed_from_identity_covered(self):
+        """Round 3 (finding 4): a computer the previous feed still offered a package to (its from_identity) and
+        that did not install it must find a package in the new release too."""
+        identities = [make.identity_of(make.base_files(self.release / f"e2-{ed}.json")[0]) for ed in ("base", "games")]
+        previous = self.dir / "from-feed.txt"
+        previous.write_bytes(feed_with({"sequence": "3"}, [{"to_identity": identities[0], "from_identity": "f" * 64,
+                                                            "from_version": "1.0 Alpha 9"}]))
+        with self.assertRaisesRegex(SystemExit, r"no package for computers the previous feed served: "
+                                                r"1\.0 Alpha 9 base \(f{12}\); add their installed states"):
+            cli("release", "--release", self.release / "release.json", "--notes", self.release / "notes.txt",
+                "--out", self.dir / "out8", "--sequence", 4, "--previous-feed", previous, "--key", self.key,
+                "--pub", self.pub, "--delta", "never")
+        self.assertEqual([p for p in (self.dir / "out8").rglob("*") if p.is_file()], [])
+        # the same identity as a to_identity of the previous feed is covered when the release starts from it
+        self.assertEqual(make.uncovered([(previous, {}, [{"from_identity": identities[1], "to_identity": identities[0],
+                                                          "version": "x", "edition": "base"}])],
+                                        [{"from_identity": identities[0], "to_identity": "9" * 64},
+                                         {"from_identity": identities[1], "to_identity": "9" * 64}]), [])
+
+    def test_feed_init_first_release_and_record(self):
+        """Round 3 (finding 4): without an earlier feed feed-init needs --first-release, and refuses when the release
+        record of --out lists a release of the channel."""
+        out = self.dir / "init-rec"
+        def init(*extra):
+            return cli("feed-init", "--channel", "beta", "--out", out, "--sequence", 1, "--key", self.key,
+                       "--pub", self.pub, *extra)
+        with self.assertRaisesRegex(SystemExit, "no earlier feed of channel beta: pass --previous-feed .*--first-release"):
+            init()
+        self.assertFalse(out.exists())
+        # a release made from this --out, whose updates/ tree was then removed (published and cleaned up)
+        site = self.publish("rec-out")
+        record = json.loads((self.dir / "rec-out/states/releases.json").read_text())
+        self.assertEqual([(r["channel"], r["version"], r["sequence"]) for r in record["releases"]], [("beta", "1.0 Beta 3", 5)])
+        shutil.rmtree(site)
+        for extra in ((), ("--first-release",)):
+            with self.assertRaisesRegex(SystemExit, r"releases\.json lists 1 earlier release\(s\) of channel beta "
+                                                    r"\(the last 1\.0 Beta 3, sequence 5\) but no earlier feed"):
+                cli("feed-init", "--channel", "beta", "--out", self.dir / "rec-out", "--sequence", 6, "--key", self.key,
+                    "--pub", self.pub, *extra)
+        self.assertFalse((self.dir / "rec-out/updates/beta").exists())
+        # another channel of the same --out has no release: --first-release signs it
+        self.assertEqual(cli("feed-init", "--channel", "qemu", "--out", self.dir / "rec-out", "--sequence", 1,
+                             "--first-release", "--key", self.key, "--pub", self.pub), 0)
+        # with an earlier feed --first-release is a contradiction
+        with self.assertRaisesRegex(SystemExit, "--first-release, but channel qemu already has a feed"):
+            cli("feed-init", "--channel", "qemu", "--out", self.dir / "rec-out", "--sequence", 2, "--force",
+                "--first-release", "--key", self.key, "--pub", self.pub)
+        # a damaged record is not read as "no release"
+        (self.dir / "rec-out/states/releases.json").write_text("{")
+        with self.assertRaisesRegex(SystemExit, "not a valid release record"):
+            cli("feed-init", "--channel", "stable", "--out", self.dir / "rec-out", "--sequence", 1, "--first-release",
+                "--key", self.key, "--pub", self.pub)
 
     def test_feed_init(self):
         feed = self.init_feed("init1", sequence=2)
@@ -314,7 +374,7 @@ class ReleaseTests(unittest.TestCase):
                 "--key", self.key, "--pub", self.pub)
         self.assertFalse((self.dir / "init2").exists())
         self.assertEqual(cli("feed-init", "--channel", "qemu", "--out", self.dir / "init2", "--sequence", 1,
-                             "--key", self.key, "--pub", self.pub), 0)
+                             "--first-release", "--key", self.key, "--pub", self.pub), 0)
         self.assertEqual(make.parse_feed((self.dir / "init2/updates/qemu/feed.txt").read_bytes())[0]["channel"], "qemu")
 
     @unittest.skipUnless(shutil.which("clang"), "needs clang")

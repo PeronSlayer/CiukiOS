@@ -1,0 +1,72 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "acceptance": true,
+ "directive": "fx-updatedist round 3 (item 8): the CiukiOS Update scenarios of build/codex/updatedist-qemu.md, run by scripts/test/update_scenario.py from the signed inputs the lead puts in build/test-runs/update-inputs/<scenario>/ (production key, never read by the runner); one case at a time with scripts/test/acceptance.sh --suite f9-update --case <id>.",
+ "cases": [
+  {
+   "id": "update-check",
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "item": 1,
+   "timeout": 2400,
+   "title": "CiukiOS Update by host name over HTTPS: the qemu channel's signed feed reads \"up to date\" (machine trust store, HOSTS, update.cfg on the qemu channel)",
+   "update": {
+    "scenario": "check",
+    "inputs": "build/test-runs/update-inputs/check"
+   }
+  },
+  {
+   "id": "update-resume",
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "item": 1,
+   "timeout": 3600,
+   "title": "CiukiOS Update download cut at 40 % and resumed with Range (206) in the same download; the kernel verifies the package",
+   "update": {
+    "scenario": "resume",
+    "inputs": "build/test-runs/update-inputs/resume"
+   }
+  },
+  {
+   "id": "update-install",
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "item": 1,
+   "timeout": 7200,
+   "title": "CiukiOS Update installs the package the feed offers, the computer restarts and reports the record's target identity, then reads \"up to date\"",
+   "update": {
+    "scenario": "install",
+    "inputs": "build/test-runs/update-inputs/install"
+   }
+  },
+  {
+   "id": "update-rollback",
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "item": 1,
+   "timeout": 2400,
+   "title": "CiukiOS Update refuses a feed older than the one it accepted (TUF 5.4 rollback: result=old-feed, the kernel keeps the sequence)",
+   "update": {
+    "scenario": "rollback",
+    "inputs": "build/test-runs/update-inputs/rollback"
+   }
+  }
+ ]
+}

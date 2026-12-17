@@ -23,7 +23,7 @@ const char *ota_status_word(enum ota_status s)
     static const char *const words[OTA_STATUS_COUNT] = {
         "ok", "up-to-date", "found", "other-version", "offline", "connection", "tls", "timeout", "http",
         "protocol", "bad-feed", "bad-signature", "old-feed", "expired", "interrupted", "damaged", "no-space",
-        "busy", "denied", "cancelled", "system", "clock", "not-offered"
+        "busy", "denied", "cancelled", "system", "clock", "not-offered", "certificate", "record"
     };
     return (unsigned)s < OTA_STATUS_COUNT ? words[s] : "system";
 }
@@ -53,16 +53,7 @@ const char *ota_package_name(const struct update_feed_record *r)
 /* ---- time ---- */
 void ota_utc_text(int64_t seconds, char out[21])
 {
-    if (seconds < 0) seconds = 0;
-    int64_t days = seconds / 86400, rest = seconds % 86400;
-    /* Howard Hinnant's civil_from_days. */
-    int64_t z = days + 719468, era = z / 146097;
-    int64_t doe = z - era * 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    int64_t y = yoe + era * 400, doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
-    int64_t d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
-    if (m <= 2) y++;
-    snprintf(out, 21, "%04d-%02d-%02dT%02d:%02d:%02dZ", (int)(y % 10000), (int)m, (int)d,
-             (int)(rest / 3600), (int)(rest / 60 % 60), (int)(rest % 60));
+    update_feed_utc_text(seconds, out);   /* round 3: the kernel's own formatter (ciuki/update_feed.h) */
 }
 
 /* ---- logging ---- */
@@ -285,6 +276,11 @@ static enum ota_status kernel_status(int e)
     default: return OTA_SYSTEM;
     }
 }
+/* FEED (round 3): EIO is the record of accepted feeds, damaged or unreadable
+ * (fs/update_cache.c: the channel keeps a floor until a newer signed feed or
+ * an administrator's repair rewrites it). */
+static enum ota_status feed_status(int e)
+{ return e == -EIO ? OTA_RECORD : kernel_status(e); }
 /* BEGIN and STAGE: the kernel's admission of the package (round 2). */
 static enum ota_status package_status(int e)
 {
@@ -292,6 +288,7 @@ static enum ota_status package_status(int e)
     case ESTALE: return OTA_NOT_OFFERED;
     case ENOENT: return OTA_NOT_OFFERED;     /* BEGIN: no accepted feed for the channel */
     case EILSEQ: return OTA_DAMAGED;
+    case EIO: return OTA_RECORD;             /* round 3: the admission could not read the record of accepted feeds */
     default: return kernel_status(e);
     }
 }
@@ -332,7 +329,7 @@ enum ota_status ota_check(const struct ota_io *io, const struct update_config *c
         job.signature_bytes = (uint32_t)sig.used; memcpy(job.signature, sig.data, sig.used);
         snprintf(job.channel, sizeof(job.channel), "%s", c->channel);
         int e = io->cache(io->ctx, &job, feed.data);
-        if (e) { s = kernel_status(e); reason_copy(out->reason, job.reason); }
+        if (e) { s = feed_status(e); reason_copy(out->reason, job.reason); }
     }
     enum ota_status verdict = s ? s : out->status;
     if (s) out->status = s;
@@ -532,6 +529,27 @@ bool ota_due(const struct ota_schedule *s, unsigned automatic, bool online, uint
      * record and checks again once 24 hours have passed). */
     return now_utc - s->last_check_utc >= (int64_t)OTA_INTERVAL_S || now_utc + (int64_t)OTA_INTERVAL_S < s->last_check_utc;
 }
+/* ---- the stored feed (round 3) ---- */
+int64_t ota_feed_issued(const char *text, size_t bytes)
+{
+    struct update_feed_header h;
+    if (!text || !update_feed_parse(text, bytes, &h, 0, NULL, NULL)) return -1;
+    return update_feed_time_seconds(h.issued);
+}
+enum ota_status ota_stored_feed(const char *text, size_t bytes, const char *channel, int64_t now_utc,
+                                struct update_feed_header *header, char reason[96])
+{
+    struct update_feed_header scratch, *h = header ? header : &scratch;
+    const char *why = NULL; char unused[96], *r = reason ? reason : unused, when[21];
+    r[0] = 0;
+    if (!text || !update_feed_parse(text, bytes, h, 0, NULL, &why)) { reason_copy(r, why ? why : "malformed feed"); return OTA_BAD_FEED; } /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
+    if (!channel || !update_feed_is(h->channel, strlen(h->channel), channel)) { reason_copy(r, "the feed is for another channel"); return OTA_BAD_FEED; } /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
+    if (now_utc < 0) { reason_copy(r, "the date and time of this computer are not set"); return OTA_CLOCK; } /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
+    ota_utc_text(now_utc, when);
+    if (update_feed_time_cmp(when, h->expires) >= 0) { reason_copy(r, "the feed has expired"); return OTA_EXPIRED; } /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
+    return OTA_OK;
+}
+
 void ota_schedule_failed(struct ota_schedule *s, enum ota_status status, uint64_t now_ms)
 {
     s->failed_ms = now_ms ? now_ms : 1;

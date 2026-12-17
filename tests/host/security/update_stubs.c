@@ -4,6 +4,7 @@
  * tests/host/bootstat_test.c cover it), so the update entry points answer
  * "not available" here. SPDX-License-Identifier: GPL-2.0-only */
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <ciuki/bootstat.h>
@@ -20,9 +21,10 @@ int bootstat_update_request_fallback(void) { return -ENOSYS; }
 void bootstat_hold_completion(bool hold) { (void)hold; }
 int update_status(struct vfs_table *t, unsigned drive, struct update_status *out)
 { (void)t; (void)drive; host_update_reads++; if (out) *out=host_update_status; return host_update_available ? 0 : -ENOSYS; }
+unsigned host_update_stages;   /* fx-updatedist round 3: op UPDATE STAGE reached the staging */
 int update_stage(struct vfs_table *t, unsigned drive, const struct update_source *pkg,
                  const char *current_identity, bool armed, char reason[96])
-{ (void)t; (void)drive; (void)pkg; (void)current_identity; (void)armed; if (reason) reason[0] = 0; return -ENOSYS; }
+{ (void)t; (void)drive; (void)pkg; (void)current_identity; (void)armed; if (reason) reason[0] = 0; host_update_stages++; return -ENOSYS; }
 int update_cancel(struct vfs_table *t, unsigned drive) { (void)t; (void)drive; return -ENOSYS; }
 bool update_trial_parse(const char *text, size_t n, struct update_trial *out)
 {   /* fx-folderids: accepts exactly one record, so the SETTING TRIAL path (the file's folder) can be exercised. */
@@ -56,10 +58,16 @@ int bootstat_update_arm(uint8_t limit,bool rollback_set,bool complete)
 unsigned host_update_cache_calls;
 int update_cache_info(struct vfs_table *t, unsigned drive, const char *channel, struct update_cache_state *s)
 { (void)t; (void)drive; (void)channel; memset(s,0,sizeof(*s)); host_update_cache_calls++; return -ENOSYS; }
+/* Round 3: FEED receives the kernel clock (host_update_feed_now: the last
+ * value, -1 when the clock is not valid); REPAIR counts its calls. */
+int64_t host_update_feed_now = -2;
+unsigned host_update_repairs;
 int update_cache_feed(struct vfs_table *t, unsigned drive, const uint8_t *message, size_t bytes,
-                      const uint8_t *sig, size_t sig_len, const char *channel, uint32_t *sequence, char reason[96])
+                      const uint8_t *sig, size_t sig_len, const char *channel, int64_t now_utc, uint32_t *sequence, char reason[96])
 { (void)t; (void)drive; (void)message; (void)bytes; (void)sig; (void)sig_len; (void)channel; if (sequence) *sequence=0;
-  if (reason) reason[0]=0; host_update_cache_calls++; return -ENOSYS; }
+  host_update_feed_now=now_utc; if (reason) reason[0]=0; host_update_cache_calls++; return -ENOSYS; }
+int update_cache_repair(struct vfs_table *t, unsigned drive, char reason[96])
+{ (void)t; (void)drive; if (reason) reason[0]=0; host_update_cache_calls++; host_update_repairs++; return -ENOSYS; }
 int update_cache_begin(struct vfs_table *t, unsigned drive, const char *channel, const char *sha256, uint32_t total,
                        const char *name, struct update_cache_state *s, char reason[96])
 { (void)t; (void)drive; (void)channel; (void)sha256; (void)total; (void)name; memset(s,0,sizeof(*s)); if (reason) reason[0]=0;

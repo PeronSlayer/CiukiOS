@@ -302,6 +302,9 @@ int px_policy_check_locked(struct px_node *, const struct security_subject *, un
  * on layout 1 C:\CiukiOS\System\Compat\Windows), by resolved object. */
 bool px_system_directory(const struct px_node *);
 bool px_windows_directory(const struct px_node *);
+/* fx-updatedist round 3: inside C:\System\Update\Cache (the update download
+ * cache), by resolved objects; under the namespace lock. */
+bool px_update_cache_member(const struct px_node *);
 /* Description rights for the CALLING process (or SYSTEM kernel context):
  * frozen rights at open, live subject, then the current label. */
 int file_description_authorize_locked(struct file_description *, unsigned access);

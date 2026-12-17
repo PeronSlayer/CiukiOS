@@ -350,6 +350,7 @@ static int sfc_call(struct process *p, struct security_subject *s, struct trap_f
 #include <ciuki/update.h>
 #include <ciuki/update_feed.h>
 #include <ciuki/bootstat.h>
+#include <ciuki/clock.h>   /* fx-updatedist round 3: the feed's expiry against the kernel clock */
 #include "../fs/native_executor.h"
 #pragma weak nl_exec_trial
 #pragma weak nl_exec_request_write
@@ -407,7 +408,22 @@ static int update_try_live(struct vfs_table *t,unsigned drive,struct ciuki_updat
                          "installation failed; startup recovery may be needed");
     return sysvc_error(e);
 }
-static int update_job(struct process *p, struct security_subject *s, struct ciuki_update_job *r)
+/* fx-updatedist round 3: the opened package lies inside the update download
+ * cache (px_update_cache_member, by resolved object). */
+static bool update_cache_file(struct process *p, const struct ciuki_file *f)
+{
+    const struct file_description *d = f ? f->cookie : 0;
+    const struct px_node *cwd = p ? p->cwd : 0;
+    if (!d || !d->node || !cwd || !cwd->space) return false;
+    struct vfs *v = cwd->space->vfs;
+    vfs_lock(v, 0);
+    bool inside = px_update_cache_member(d->node);
+    vfs_unlock(v);
+    return inside;
+}
+/* cached: op UPDATE_CACHE STAGE of the download (update_cache_stage), after
+ * its admission; op UPDATE STAGE (13) refuses any package inside the cache. */
+static int update_job(struct process *p, struct security_subject *s, struct ciuki_update_job *r, bool cached)
 {
     const struct ciuki_credential *c = security_subject_credential(s);
     if (r->action!=CIUKI_UPDATE_STATUS && !sysvc_admin(s)) return -EPERM;
@@ -450,6 +466,13 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
         struct ciuki_file f = { 0 };
         e = file_stream_open_as(p->cwd, s, r->path, &f);
         if (e) { update_say(r, "cannot read the package file as the caller"); break; }
+        /* Round 3: the download is staged only through op UPDATE_CACHE STAGE,
+         * which first checks that the accepted feed offers it. */
+        if (!cached && update_cache_file(p, &f)) {
+            if (f.close) f.close(f.cookie);
+            e = -EACCES; update_say(r, "the downloaded update is installed from CiukiOS Update, not from its cache folder");
+            break;
+        }
         struct update_source src = { .ctx = &f, .bytes = f.bytes, .read = package_read };
         char reason[96];
         e = update_stage(t, drive, &src, st.identity, b.update_state == BOOTSTAT_UPDATE_ARMED, reason);
@@ -573,7 +596,7 @@ static int update_locked(struct process *p, struct security_subject *s, struct c
             update_metadata_observer=update_view_metadata;
         }
     }
-    if(!e)e=update_job(p,s,r);
+    if(!e)e=update_job(p,s,r,admit!=0);
     if(refused) __atomic_store_n(&update_busy,false,__ATOMIC_RELEASE);
     else if(acquired) {
         if(e && !(r->flags & CIUKI_UPDATE_FLAG_PENDING) && update_view.pending_version[0]) {
@@ -637,6 +660,19 @@ static bool cache_subject(const struct security_subject *s)
     }
     return user;
 }
+/* Round 3: the kernel's UTC seconds for a feed's expiry, or -1 when its
+ * clock is not valid: the TLS layer's rule (sdk/netsurf/port/tls.c
+ * ciuki_tls_clock), a qualified real-time source (proc/clock.c source 1:
+ * the RTC sample or a time set by an administrator) reading after
+ * 2026-01-01. */
+static int64_t update_feed_clock(void)
+{
+    struct clock_seed seed; file_clock_snapshot(&seed);
+    struct ciuki_timespec now;
+    if (seed.source != 1 || file_clock_now(CLOCK_REALTIME, 0, &now) || now.tv_sec < 1767225600LL || now.tv_sec > 253402300799LL)
+        return -1;
+    return now.tv_sec;
+}
 static void cache_say(struct ciuki_update_cache *r, const char *text)
 {
     size_t n = strlen(text); if (n >= sizeof(r->reason)) n = sizeof(r->reason) - 1;
@@ -661,13 +697,15 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
     if (!r) return -ENOMEM;
     int e = tf->edx != sizeof(*r) ? -EINVAL : copy_from_user(r, tf->ecx, sizeof(*r));
     bool decoded = !e;
-    if (!e && (r->version != CIUKI_UPDATE_CACHE_VERSION || r->size != sizeof(*r) || r->action > CIUKI_UPDATE_CACHE_STAGE)) e = -EINVAL;
+    if (!e && (r->version != CIUKI_UPDATE_CACHE_VERSION || r->size != sizeof(*r) || r->action > CIUKI_UPDATE_CACHE_REPAIR)) e = -EINVAL;
     if (decoded) {
         r->sha256[sizeof(r->sha256) - 1] = 0; r->name[sizeof(r->name) - 1] = 0; r->channel[sizeof(r->channel) - 1] = 0;
         r->flags = 0; r->held = 0; r->sequence = 0; r->error = 0; memset(r->reason, 0, sizeof(r->reason));
     }
     bool mutating = !e && r->action != CIUKI_UPDATE_CACHE_INFO;
     if (mutating && !cache_subject(s)) { e = -EPERM; cache_say(r, "a logged-on administrator or standard user is required"); }
+    /* Round 3: REPAIR replaces the floor a damaged record keeps: administrators and SYSTEM only. */
+    if (!e && r->action == CIUKI_UPDATE_CACHE_REPAIR && !sysvc_admin(s)) { e = -EPERM; cache_say(r, "administrator authority required"); }
     if (!e && r->action == CIUKI_UPDATE_CACHE_STAGE) {
         /* Round 2: staging takes the update flag itself (update_locked). */
         e = update_cache_stage(p, s, r);
@@ -711,11 +749,16 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
         switch (r->action) {
         case CIUKI_UPDATE_CACHE_INFO: e = update_cache_info(t, drive, r->channel, &st); break;
         case CIUKI_UPDATE_CACHE_FEED:
-            e = update_cache_feed(t, drive, data, data_bytes, r->signature, r->signature_bytes, r->channel, &sequence, reason);
+            e = update_cache_feed(t, drive, data, data_bytes, r->signature, r->signature_bytes, r->channel, update_feed_clock(),
+                                  &sequence, reason);
             (void)update_cache_info(t, drive, r->channel, &st);
             break;
         case CIUKI_UPDATE_CACHE_BEGIN: e = update_cache_begin(t, drive, r->channel, r->sha256, r->total, r->name, &st, reason); break;
         case CIUKI_UPDATE_CACHE_WRITE: e = update_cache_write(t, drive, r->offset, data, r->length, &st, reason); break;
+        case CIUKI_UPDATE_CACHE_REPAIR:
+            e = update_cache_repair(t, drive, reason);
+            (void)update_cache_info(t, drive, r->channel, &st);
+            break;
         default:
             e = update_cache_clear(t, drive, sysvc_admin(s), reason);
             (void)update_cache_info(t, drive, r->channel, &st);
