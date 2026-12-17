@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import runner_lifetime as lifetime
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = 'tests/dos-titles/extenders.json'
@@ -59,7 +60,7 @@ def build(work, root=ROOT):
         if system=='pmodew': (folder/'pmodew.exe').write_bytes(runtime)
         env={**os.environ,'WATCOM':'/opt/watcom','INCLUDE':'/opt/watcom/h',
              'PATH':'/opt/watcom/binl64:/opt/watcom/binl:/usr/bin:/bin'}
-        subprocess.run(['/opt/watcom/binl64/wcl386','-zq','-bt=dos','-l='+system,
+        lifetime.run(['/opt/watcom/binl64/wcl386','-zq','-bt=dos','-l='+system,
                         '-dPROOF_NAME="'+name.split('.')[0]+'"','-fo=probe.o','-fe='+name,
                         str(Path(root)/'src/probes/vm/dpmi_dosproof.c')],cwd=folder,env=env,check=True)
         files[name]=(folder/name).read_bytes()

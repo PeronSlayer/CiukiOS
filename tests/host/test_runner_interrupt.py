@@ -48,6 +48,9 @@ class Host(runner.Host):
         if mode == 'exception': raise TypeError('injected collector exception')
         if mode == 'helper-run':
             life.run([sys.executable, str(root/'sleeper'), 'blocking'], cwd=path.resolve().parent)
+        if mode in ('parallel-digest', 'parallel-exception'):
+            # The fake mtype uses its volume argument for per-worker readiness.
+            self.file_digest(path.resolve().parent, path.resolve().parent, '/payload')
         raise OSError('fixture has no QMP')
 runner.ROOT = root
 runner.Host = Host
@@ -61,18 +64,74 @@ runner.load = lambda path: profile
 runner.shutil.which = lambda name: str(root/'fake-img') if name == 'qemu-img' else str(root/'sleeper')
 runner.find_firmware = lambda executable: root/'bios.bin'
 runner.git_identity = lambda root: {'revision':'fixture','dirty':False}
+if mode.startswith('fixture-'):
+    import ntfs_fixtures, dos_fixtures, iso_fixtures, win32_fixtures
+    case['fixtures'] = [{'generator':'mkntfs', 'kind':'basic'}]
+    def fixture(spec, directory, index):
+        os.chdir(directory)
+        args = [sys.executable, str(root/'sleeper'), 'blocking']
+        if mode == 'fixture-ntfs-cat': return ntfs_fixtures.cat_hash(root/'image.raw', '/payload')
+        if mode == 'fixture-ntfs-run': return ntfs_fixtures.run(args)
+        if mode == 'fixture-dos-stream': return dos_fixtures.stream_sha(args)
+        if mode == 'fixture-dos-run': return dos_fixtures.run(args)
+        if mode == 'fixture-iso': return iso_fixtures.command(args)
+        if mode == 'fixture-win32': return win32_fixtures.tool(args)
+        if mode == 'fixture-builder':
+            sys.path.insert(0, sys.argv[1])
+            from scripts.win32 import installer_fixture
+            return installer_fixture.owned_run(args)
+    ntfs_fixtures.qemu_fixture = fixture
+if mode == 'top-exception':
+    def fail(*args, **kwargs):
+        life.spawn([sys.executable, str(root/'sleeper'), 'top'], cwd=root)
+        while not (root/'top.pid').exists(): time.sleep(.01)
+        raise TypeError('injected top-level exception')
+    runner.run_case = fail
+if mode in ('completion', 'before-completion', 'during-completion'):
+    original_teardown = runner.teardown
+    def passing_teardown(*args):
+        cleanup = original_teardown(*args)
+        life.current_boot().result.update(outcome='pass', reason='injected passing observation')
+        cleanup['wrapper_returncode'] = 0
+        return cleanup
+    runner.teardown = passing_teardown
+    def pause():
+        (root/'completion-ready').touch()
+        while not (root/'completion-release').exists(): time.sleep(.01)
+    if mode == 'completion':
+        # This is after passing artifact deletion and result publication.
+        res.prune = lambda *args: pause()
+    elif mode == 'before-completion':
+        original_complete = life.ownership
+        from contextlib import contextmanager
+        @contextmanager
+        def boundary(**kwargs):
+            owner = life.current_boot()
+            if owner and owner.result and owner.result.get('utc_end') and not kwargs.get('cleanup'):
+                pause()
+            with original_complete(**kwargs): yield
+        life.ownership = boundary
+    else:
+        original_unlink = Path.unlink
+        def unlink(path, *args, **kwargs):
+            original_unlink(path, *args, **kwargs)
+            if path.name == 'run.qcow2': pause()
+        Path.unlink = unlink
 if mode == 'finalization':
     def broken_teardown(*args): raise TypeError('injected finalization exception')
     runner.teardown = broken_teardown
-if mode == 'parallel':
+if mode in ('parallel', 'parallel-digest', 'parallel-exception'):
     from concurrent.futures import ThreadPoolExecutor
     import threading
     def pair(root, suite, case, profile, image, executable, firmware, **kwargs):
         cancelled = threading.Event()
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool, life.worker_guard():
             futures = [pool.submit(runner._run_boot, root, suite+'/guest-'+str(i), case,
                                    profile, image, executable, firmware, host=Host(),
                                    cancel_event=cancelled) for i in range(2)]
+            if mode == 'parallel-exception':
+                while len(list(root.rglob('blocking.pid'))) < 2: time.sleep(.01)
+                raise TypeError('injected exception before executor join')
             try: return futures[0].result()
             finally: cancelled.set()
     runner.run_case = pair
@@ -87,6 +146,8 @@ kind = sys.argv[1]
 mode = os.environ.get('CIUKI_SLEEP_MODE')
 if mode != 'cooperative' and not (mode == 'leader-exit' and kind == 'qemu'):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if kind == 'top':
+    signal.signal(signal.SIGTERM, lambda *args: Path('cleanup-started').touch())
 child = None
 if kind == 'qemu':
     child = subprocess.Popen([sys.executable, __file__, 'child'])
@@ -122,6 +183,13 @@ class InterruptTests(unittest.TestCase):
         img.write_text('#!' + sys.executable + '\nimport pathlib,sys\n'
                        'pathlib.Path(sys.argv[-1]).write_bytes(b"fixture overlay")\n')
         img.chmod(0o755)
+        for name, body in {
+            'ntfscat': 'import runpy,sys\nsys.argv=[%r,"blocking"]\nrunpy.run_path(sys.argv[0],run_name="__main__")\n' % str(self.root/'sleeper'),
+            'mtype': 'import os,runpy,sys\nos.chdir(sys.argv[2])\nsys.argv=[%r,"blocking"]\nrunpy.run_path(sys.argv[0],run_name="__main__")\n' % str(self.root/'sleeper'),
+        }.items():
+            tool = self.root/name
+            tool.write_text('#!' + sys.executable + '\n' + body)
+            tool.chmod(0o755)
 
     def tearDown(self):
         # Cleanup even on a failed assertion; never leave stand-ins behind.
@@ -159,6 +227,10 @@ class InterruptTests(unittest.TestCase):
         directory = paths[0].parent
         self.wait_for(lambda: (directory/'helper.pid').exists() and (directory/'qemu.pid').exists())
         return directory
+
+    def start(self, mode):
+        self.process = subprocess.Popen([sys.executable, '-B', '-c', HARNESS, str(ROOT), str(self.root), mode],
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def assert_stopped(self, directory):
         pids = [int((directory/(name+'.pid')).read_text()) for name in ('qemu', 'helper', 'child')]
@@ -303,6 +375,100 @@ class InterruptTests(unittest.TestCase):
         summary = json.loads((self.root/'build/test-runs/f0-fixture/summary.json').read_text())
         self.assertEqual(summary['outcome'], 'interrupted')
         self.assertEqual(len(summary['cases']), 2)
+
+    def test_fixture_helpers_are_owned_before_qemu_starts(self):
+        for kind in ('ntfs-cat', 'ntfs-run', 'dos-stream', 'dos-run', 'iso', 'win32', 'builder'):
+            with self.subTest(helper=kind):
+                self.start('fixture-' + kind)
+                path = self.wait_for(lambda: next(self.root.rglob('blocking.pid'), None))
+                pid = int(path.read_text())
+                self.process.send_signal(signal.SIGTERM)
+                output, _ = self.process.communicate(timeout=10)
+                self.assertEqual(self.process.returncode, 143, output.decode())
+                with self.assertRaises(ProcessLookupError): os.killpg(pid, 0)
+                result = json.loads((path.parent/'result.json').read_text())
+                self.assertEqual(result['outcome'], 'interrupted')
+                self.assertTrue(result['cleanup']['clean'], result['cleanup'])
+                self.assertTrue((path.parent/'run.qcow2').exists())
+                self.assertIn('pid=%d signal=SIGKILL' % pid, (path.parent/'cleanup.log').read_text())
+                # Each invocation uses a fresh case directory.
+                path.unlink()
+                self.process.stdout.close()
+                self.process = None
+
+    def test_main_thread_kills_helpers_before_joining_blocked_digest_workers(self):
+        self.launch('parallel-digest')
+        paths = self.wait_for(lambda: (p if len(p := list(self.root.rglob('blocking.pid'))) == 2 else None))
+        self.process.send_signal(signal.SIGHUP)
+        output, _ = self.process.communicate(timeout=10)
+        self.assertEqual(self.process.returncode, 129, output.decode())
+        for path in paths:
+            self.assert_stopped(path.parent)
+            result = json.loads((path.parent/'result.json').read_text())
+            self.assertEqual(result['outcome'], 'interrupted')
+            self.assertTrue(result['cleanup']['clean'], result['cleanup'])
+            self.assertTrue((path.parent/'run.qcow2').exists())
+
+    def test_exception_kills_helpers_before_joining_blocked_digest_workers(self):
+        self.launch('parallel-exception')
+        output, _ = self.process.communicate(timeout=10)
+        self.assertEqual(self.process.returncode, 1, output.decode())
+        paths = list(self.root.rglob('blocking.pid'))
+        self.assertEqual(len(paths), 2)
+        for path in paths:
+            self.assert_stopped(path.parent)
+            result = json.loads((path.parent/'result.json').read_text())
+            self.assertEqual(result['outcome'], 'fail')
+            self.assertTrue(result['cleanup']['clean'], result['cleanup'])
+            self.assertTrue((path.parent/'run.qcow2').exists())
+
+    def test_signal_after_passing_deletion_preserves_completed_case(self):
+        self.launch('completion')
+        self.wait_for(lambda: (self.root/'completion-ready').exists())
+        path = next(self.root.rglob('result.json'))
+        self.assertFalse((path.parent/'run.qcow2').exists())
+        self.process.send_signal(signal.SIGINT)
+        output, _ = self.process.communicate(timeout=10)
+        self.assertEqual(self.process.returncode, 130, output.decode())
+        self.assertEqual(json.loads(path.read_text())['outcome'], 'pass')
+        summary = json.loads((path.parent.parent/'summary.json').read_text())
+        self.assertEqual(summary['outcome'], 'interrupted')
+        self.assertEqual([row['outcome'] for row in summary['cases']], ['pass'])
+
+    def test_signal_before_passing_deletion_retains_overlay(self):
+        directory = self.launch('before-completion')
+        self.wait_for(lambda: (self.root/'completion-ready').exists())
+        self.process.send_signal(signal.SIGTERM)
+        output, _ = self.process.communicate(timeout=10)
+        self.assertEqual(self.process.returncode, 143, output.decode())
+        self.assertTrue((directory/'run.qcow2').exists())
+        self.assertEqual(json.loads((directory/'result.json').read_text())['outcome'], 'interrupted')
+
+    def test_signal_during_passing_deletion_commits_completed_case(self):
+        directory = self.launch('during-completion')
+        self.wait_for(lambda: (self.root/'completion-ready').exists())
+        self.assertFalse((directory/'run.qcow2').exists())
+        self.process.send_signal(signal.SIGHUP)
+        (self.root/'completion-release').touch()
+        output, _ = self.process.communicate(timeout=10)
+        self.assertEqual(self.process.returncode, 129, output.decode())
+        self.assertEqual(json.loads((directory/'result.json').read_text())['outcome'], 'pass')
+        summary = json.loads((directory.parent/'summary.json').read_text())
+        self.assertEqual(summary['outcome'], 'interrupted')
+        self.assertEqual([row['outcome'] for row in summary['cases']], ['pass'])
+
+    def test_first_signal_during_top_level_exception_cleanup_wins(self):
+        self.start('top-exception')
+        self.wait_for(lambda: (self.root/'cleanup-started').exists())
+        pid = int((self.root/'top.pid').read_text())
+        self.process.send_signal(signal.SIGINT)
+        output, _ = self.process.communicate(timeout=10)
+        self.assertEqual(self.process.returncode, 130, output.decode())
+        with self.assertRaises(ProcessLookupError): os.killpg(pid, 0)
+        summary = json.loads((self.root/'build/test-runs/f0-fixture/summary.json').read_text())
+        self.assertEqual(summary['outcome'], 'interrupted')
+        self.assertIn('pid=%d signal=SIGKILL' % pid,
+                      (self.root/'build/test-runs/f0-fixture/cleanup.log').read_text())
 
 
 if __name__ == '__main__':

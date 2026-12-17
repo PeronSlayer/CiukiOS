@@ -29,6 +29,13 @@ SCONS_RUN = ('import sys; sys.path.insert(0, sys.argv[1]); sys.argv = ["scons"] 
 VERSION = 'v3.11'
 
 
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
+
+
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -82,7 +89,7 @@ def build(out=OUT):
     pin, files = archives()
     key = {k: pin[k]['sha256'] for k in files}
     key['recipe'] = sha(__file__)
-    key['compiler'] = subprocess.run(['g++', '--version'], check=True, capture_output=True, text=True).stdout.splitlines()[0]
+    key['compiler'] = owned_run(['g++', '--version'], check=True, capture_output=True, text=True).stdout.splitlines()[0]
     record, program, data = out / 'build.json', out / 'makensis', out / 'data/nsis-3.11'
     if record.is_file() and program.is_file():
         old = json.loads(record.read_text())
@@ -102,7 +109,7 @@ def build(out=OUT):
     command = [sys.executable, '-I', '-c', SCONS_RUN, str(scons), '-j2', 'SKIPSTUBS=all', 'SKIPPLUGINS=all',
                'SKIPUTILS=all', 'SKIPMISC=all', 'SKIPDOC=all', 'NSIS_CONFIG_CONST_DATA_PATH=no', 'VERSION=3.11',
                f'PREFIX={out / "prefix"}', 'makensis']
-    log = subprocess.run(command, cwd=source, check=True, capture_output=True, text=True,
+    log = owned_run(command, cwd=source, check=True, capture_output=True, text=True,
                          env=dict(os.environ, LC_ALL='C', TZ='UTC', PYTHONDONTWRITEBYTECODE='1'))
     built = source / 'build/urelease/makensis/makensis'
     if not built.is_file():
@@ -110,7 +117,7 @@ def build(out=OUT):
     shutil.copyfile(built, program)
     program.chmod(0o755)
     data = extract_data(files['binary'], out / 'data')
-    version = subprocess.run([program, '-VERSION'], env=dict(os.environ, NSISDIR=str(data)), check=True,
+    version = owned_run([program, '-VERSION'], env=dict(os.environ, NSISDIR=str(data)), check=True,
                              capture_output=True, text=True).stdout.strip()
     if version != VERSION:
         raise ValueError(f'wrong compiler version: {version}')

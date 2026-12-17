@@ -15,6 +15,7 @@ import secrets
 import shutil
 import struct
 import subprocess
+import runner_lifetime as lifetime
 import zipfile
 import zlib
 
@@ -288,12 +289,12 @@ def filtered_selftest(root, directory, data):
     """Apply only the documented production privacy transform to a baseline."""
     binary = directory / 'selftest-scrub'
     try:
-        subprocess.run(['nice', '-n', '19', 'clang', '-std=c17', '-O1', '-Wall', '-Wextra', '-Werror',
+        lifetime.run(['nice', '-n', '19', 'clang', '-std=c17', '-O1', '-Wall', '-Wextra', '-Werror',
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                         '-I', str(root / 'src/kernel/include'), '-I', str(root / 'apps/hwreport'),
                         str(root / 'scripts/test/iso_selftest_scrub.c'), str(root / 'apps/hwreport/scrub.c'),
                         '-o', str(binary)], check=True, timeout=120)
-        return subprocess.run([str(binary), install.USER, 'ISO-PC'], input=data, capture_output=True,
+        return lifetime.run([str(binary), install.USER, 'ISO-PC'], input=data, capture_output=True,
                               check=True, timeout=30).stdout
     finally:
         binary.unlink(missing_ok=True)
@@ -391,12 +392,12 @@ def make_usb(directory, certs, ca_id):
     path = directory / 'usb.img'
     with path.open('xb') as stream:
         stream.truncate(USB_SIZE)
-    subprocess.run(['mkfs.fat', '-F', '16', '-n', 'ISOLOGS', str(path)], check=True,
+    lifetime.run(['mkfs.fat', '-F', '16', '-n', 'ISOLOGS', str(path)], check=True,
                    stdout=subprocess.DEVNULL, timeout=30)
     (directory / 'PREP.BAT').write_bytes(prep_script(ca_id))
     (directory / 'CIUKILOG.ZIP').write_bytes(seed_bundle())
     for source in (Path(certs) / 'FIXTURE.CER', directory / 'PREP.BAT', directory / 'CIUKILOG.ZIP'):
-        subprocess.run(['mcopy', '-i', str(path), str(source), '::/' + source.name], check=True, timeout=30)
+        lifetime.run(['mcopy', '-i', str(path), str(source), '::/' + source.name], check=True, timeout=30)
     return path
 
 

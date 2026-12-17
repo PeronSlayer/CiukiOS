@@ -1,6 +1,7 @@
 """Authored Win32 LAN acceptance; runtime overlay fixtures and 2--3 guests."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
+import runner_lifetime as lifetime
 import copy
 import hashlib
 import json
@@ -320,7 +321,7 @@ def run_group(root, suite, case, profile, image, executable, firmware, host, kee
                 finally:
                     # A leaving guest's "lan-hold" ends when every other run has.
                     sync.finished[index].set()
-            with ThreadPoolExecutor(max_workers=count, thread_name_prefix='ciuki-lan') as pool:
+            with ThreadPoolExecutor(max_workers=count, thread_name_prefix='ciuki-lan') as pool, lifetime.worker_guard():
                 futures = {pool.submit(boot, i, g): (i, g) for i, g in enumerate(case['guests'])}
                 try:
                     for future in as_completed(futures):

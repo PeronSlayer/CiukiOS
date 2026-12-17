@@ -23,6 +23,13 @@ CHAIN = ROOT / 'tests/win32/fixtures/installers'
 NAME = 'ciuki-installer-fixture.exe'
 
 
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
+
+
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -76,9 +83,9 @@ def authored_pe(out, name, source, dlls):
     import re
     out.mkdir(parents=True, exist_ok=True)  # fx-redsw32: a clean tree has no probe/ folder yet
     obj = out / (name + '.obj')
-    subprocess.run(['clang', *gdi32.FLAGS, '-I' + str(ROOT / 'sdk/win32/include'),
+    owned_run(['clang', *gdi32.FLAGS, '-I' + str(ROOT / 'sdk/win32/include'),
                     '-I' + str(ROOT / 'src/kernel/include'), '-c', str(source), '-o', str(obj)], check=True)
-    symbols = subprocess.run(['llvm-nm', '-u', obj], check=True, capture_output=True, text=True).stdout
+    symbols = owned_run(['llvm-nm', '-u', obj], check=True, capture_output=True, text=True).stdout
     libraries = []
     by_dll = {}
     for symbol in re.findall(r'\bU (\S+)', symbols):
@@ -91,10 +98,10 @@ def authored_pe(out, name, source, dlls):
         definition = out / (name + '-' + dll + '.def')
         definition.write_text(f'LIBRARY {dll}.dll\nEXPORTS\n' + ''.join(' ' + n + '\n' for n in sorted(names)))
         library = definition.with_suffix('.lib')
-        subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', library], check=True)
+        owned_run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', library], check=True)
         libraries.append(library)
     image = out / name
-    subprocess.run(['lld-link', '/machine:x86', '/entry:entry@0', '/nodefaultlib', '/safeseh:no',
+    owned_run(['lld-link', '/machine:x86', '/entry:entry@0', '/nodefaultlib', '/safeseh:no',
                     '/timestamp:0', '/incremental:no', '/base:0x00400000', '/subsystem:windows,4.0',
                     '/osversion:4.0', '/out:' + str(image), obj, *libraries], check=True)
     return image
@@ -120,7 +127,7 @@ def build(out, compiler=None):
     # Twice in the same canonical output directory: no copied installer/image.
     hashes = []
     for _ in range(2):
-        compiled = subprocess.run([compiler, '-NOCONFIG', '-V2', out / 'fixture.nsi'], env=env,
+        compiled = owned_run([compiler, '-NOCONFIG', '-V2', out / 'fixture.nsi'], env=env,
                                   check=True, capture_output=True, text=True)
         if re.search(r'\bwarning\b', compiled.stdout + compiled.stderr, re.I):
             raise ValueError('NSIS fixture compiler warning: ' + compiled.stdout + compiled.stderr)

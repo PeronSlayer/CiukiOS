@@ -5,6 +5,7 @@ boot runner and teardown. Only the explicitly declared pair runs concurrently.
 """
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
+import runner_lifetime as lifetime
 import copy
 import json
 from pathlib import Path
@@ -162,7 +163,7 @@ def run_pair(root, suite, case, profile, image, executable, firmware, host, keep
             available = host.preflight(root / 'build/test-runs')
             if available < 4 * res.GIB:
                 raise res.Refusal('LAN pair needs MemAvailable >= 4 GiB (two 1500M scopes)')
-            with ThreadPoolExecutor(max_workers=2, thread_name_prefix='ciuki-ipx') as pool:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix='ciuki-ipx') as pool, lifetime.worker_guard():
                 futures = {}
                 try:
                     for guest, network in zip(case['guests'], networks):

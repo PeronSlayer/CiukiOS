@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import subprocess
+import runner_lifetime as lifetime
 import sys
 from pathlib import Path
 
@@ -194,7 +195,7 @@ def identity_text(workload, media, identity):
 
 
 def tool(args, limit=65536):
-    result = subprocess.run([str(a) for a in args], capture_output=True, timeout=600,
+    result = lifetime.run([str(a) for a in args], capture_output=True, timeout=600,
                             env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1'))
     output = (result.stdout + result.stderr).decode(errors='replace')
     if result.returncode:

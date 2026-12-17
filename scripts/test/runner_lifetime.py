@@ -8,8 +8,14 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import threading
 import time
+
+# Fixture builders are also imported as packages by standalone host tools.
+# Both import spellings must share the runner's ownership controller.
+sys.modules.setdefault('runner_lifetime', sys.modules[__name__])
+sys.modules.setdefault('scripts.test.runner_lifetime', sys.modules[__name__])
 
 
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
@@ -24,6 +30,10 @@ class Interrupted(BaseException):
         super().__init__('runner interrupted by ' + signal.Signals(signum).name)
 
 
+class Aborted(BaseException):
+    """A main-thread exception is shutting down the worker pool."""
+
+
 def interrupted():
     return _controller is not None and _controller.signum is not None
 
@@ -31,6 +41,13 @@ def interrupted():
 def checkpoint():
     if interrupted():
         raise Interrupted(_controller.signum)
+    if _controller is not None and _controller.aborting:
+        raise Aborted('runner worker pool aborted')
+
+
+def interrupt_now(controller):
+    controller.unwinding = True
+    raise Interrupted(controller.signum)
 
 
 @contextmanager
@@ -50,14 +67,25 @@ def defer_interrupt():
         if main:
             controller.deferred -= 1
             if not controller.deferred and controller.signum and not controller.unwinding:
-                controller.unwinding = True
-                raise Interrupted(controller.signum)
+                interrupt_now(controller)
 
 
-def spawn(args, **kwargs):
-    """All long-lived helpers have their own session, just like QEMU."""
+@contextmanager
+def ownership(*, cleanup=False):
+    """Publish children/boots atomically against main-thread cancellation."""
     with defer_interrupt():
-        checkpoint()
+        if _controller is None:
+            yield
+        else:
+            with _controller.registry_lock:
+                if not cleanup:
+                    checkpoint()
+                yield
+
+
+def spawn(args, *, _cleanup=False, **kwargs):
+    """All long-lived helpers have their own session, just like QEMU."""
+    with ownership(cleanup=_cleanup):
         process = subprocess.Popen(args, start_new_session=True, **kwargs)
         owner = _boot.get() or _controller
         if owner is not None:
@@ -65,30 +93,53 @@ def spawn(args, **kwargs):
     return process
 
 
-def run(args, *, input=None, capture_output=False, timeout=None, check=False, **kwargs):
+def run(args, *, input=None, capture_output=False, timeout=None, check=False, _cleanup=False, **kwargs):
     """subprocess.run semantics with ownership surviving an asynchronous exception."""
+    if _controller is None and _boot.get() is None:
+        if input is not None:
+            kwargs['input'] = input
+        if capture_output:
+            kwargs['capture_output'] = True
+        if timeout is not None:
+            kwargs['timeout'] = timeout
+        if check:
+            kwargs['check'] = True
+        return subprocess.run(args, **kwargs)
     if input is not None:
         kwargs['stdin'] = subprocess.PIPE
     if capture_output:
         kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    with spawn(args, **kwargs) as process:
-        try:
-            stdout, stderr = process.communicate(input, timeout=timeout)
-        except BaseException:
-            owner = _boot.get() or _controller
-            with defer_interrupt():
-                stop([process], [], owner.events if owner is not None else [])
-            raise
+    with managed_process(args, _cleanup=_cleanup, **kwargs) as process:
+        stdout, stderr = process.communicate(input, timeout=timeout)
         result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
         if check:
             result.check_returncode()
-        owner = _boot.get() or _controller
-        if owner is not None and not group_pids(process.pid):
-            owner.processes.remove(process)
         return result
 
 
+@contextmanager
+def managed_process(args, **kwargs):
+    """Unlike Popen.__exit__, stop the group before waiting on an exception."""
+    process = spawn(args, **kwargs)
+    try:
+        yield process
+    except BaseException:
+        owner = _boot.get() or _controller
+        with defer_interrupt():
+            stop([process], [], owner.events if owner is not None else [])
+        raise
+    finally:
+        # On cancellation the writer and its descendants have already stopped.
+        process.__exit__(None, None, None)
+        owner = _boot.get() or _controller
+        with ownership(cleanup=True):
+            if owner is not None and process in owner.processes and not group_pids(process.pid):
+                owner.processes.remove(process)
+
+
 def check_output(args, **kwargs):
+    if _controller is None and _boot.get() is None:
+        return subprocess.check_output(args, **kwargs)
     return run(args, stdout=subprocess.PIPE, check=True, **kwargs).stdout
 
 
@@ -111,6 +162,7 @@ def stop(processes, scopes, events):
     Scope kills are required too: systemd may start QEMU outside its wrapper's
     process group. Never infer scope death from the wrapper's return code.
     """
+    processes, scopes = list(processes), list(scopes)
     errors = []
     def members():
         pids = {pid for process in processes for pid in group_pids(process.pid)}
@@ -173,8 +225,11 @@ class Boot:
         self.result = self.directory = None
         self.close = []
         self.events = []
+        self.completed = False
 
     def finish(self, error):
+        if self.completed:
+            return
         events = self.events
         cleanup = stop(self.processes, self.scopes, events)
         for close in self.close:
@@ -207,20 +262,66 @@ class Boot:
             _controller.results.append((result, path))
 
 
+def stop_active(controller):
+    # Never hold registry_lock while waiting for children or running control
+    # helpers. Workers may need it to finish their own bounded teardown.
+    with controller.cleanup_lock:
+        with controller.registry_lock:
+            owners = [controller, *controller.boots]
+        for owner in owners:
+            stop(owner.processes, owner.scopes, owner.events)
+
+
+@contextmanager
+def worker_guard():
+    """Exit this guard BEFORE Executor.__exit__ joins blocked workers.
+
+    Signal handlers only set state and raise; Python forbids taking thread
+    locks in them. Group cleanup runs here in ordinary main-thread control
+    flow, releasing even worker pipe reads before executor shutdown waits.
+    """
+    try:
+        yield
+    except BaseException:
+        if _controller is not None:
+            with defer_interrupt():
+                _controller.aborting = True
+                stop_active(_controller)
+        raise
+
+
+def complete_boot():
+    """Commit completion with artifact deletion; caller holds ownership()."""
+    owner = current_boot()
+    owner.completed = True
+    if _controller is not None:
+        _controller.results.append((owner.result, owner.directory / 'result.json'))
+
+
 def protected_boot(function):
     @wraps(function)
     def guarded(*args, **kwargs):
         owner = Boot()
         token = _boot.set(owner)
         try:
+            with ownership():
+                if _controller is not None:
+                    _controller.boots.append(owner)
             return function(*args, **kwargs)
         except BaseException as error:
             # A first termination arriving during exception cleanup must not
             # cut that cleanup short either.
             with defer_interrupt():
-                owner.finish(error)
+                if _controller is None:
+                    owner.finish(error)
+                else:
+                    with _controller.cleanup_lock:
+                        owner.finish(error)
             raise
         finally:
+            with ownership(cleanup=True):
+                if _controller is not None and owner in _controller.boots:
+                    _controller.boots.remove(owner)
             _boot.reset(token)
     return guarded
 
@@ -246,9 +347,11 @@ def write_interrupted_summary(controller):
     if path.exists() and path.stat().st_mtime_ns >= controller.started_ns:
         summary['cases'] = json.loads(path.read_text()).get('cases', [])
     for result, result_path in controller.results:
-        summary['cases'].append({'case': result['case'], 'run_id': result['run_id'],
-                                 'outcome': result['outcome'], 'result': str(result_path),
-                                 'evidence': result})
+        row = next((row for row in summary['cases'] if row.get('result') == str(result_path)), None)
+        if row is None:
+            row = {'case': result['case'], 'run_id': result['run_id'], 'result': str(result_path)}
+            summary['cases'].append(row)
+        row.update(outcome=result['outcome'], evidence=result)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name('.summary.%d.tmp' % os.getpid())
     temporary.write_text(json.dumps(summary, indent=2) + '\n')
@@ -269,8 +372,12 @@ def protected_main(function):
         controller.signum = None
         controller.deferred = 0
         controller.unwinding = False
+        controller.aborting = False
         controller.results = []
         controller.summary = None
+        controller.boots = []
+        controller.registry_lock = threading.RLock()
+        controller.cleanup_lock = threading.RLock()
         controller.started_ns = time.time_ns()
         previous = _controller
         _controller = controller
@@ -279,20 +386,25 @@ def protected_main(function):
             if controller.signum is None:
                 controller.signum = signum
             if not controller.deferred and not controller.unwinding:
-                controller.unwinding = True
-                raise Interrupted(controller.signum)
+                interrupt_now(controller)
         try:
+            caught = None
+            status = None
             try:
                 for sig in SIGNALS:
                     signal.signal(sig, handle)
                 status = function(*args, **kwargs)
-            except Interrupted:
-                status = None
+            except BaseException as error:
+                caught = error
             finally:
                 controller.unwinding = True
-                stop(controller.processes, [], controller.events)
+                stop_active(controller)
                 write_interrupted_summary(controller)
-            return 128 + controller.signum if controller.signum else status
+            if controller.signum:
+                return 128 + controller.signum
+            if caught is not None:
+                raise caught
+            return status
         finally:
             for sig, handler in handlers.items():
                 signal.signal(sig, handler)

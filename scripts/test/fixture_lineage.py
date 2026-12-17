@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import runner_lifetime as lifetime
 import sys
 
 
@@ -60,7 +61,7 @@ def record(result_path, fixture, base_image, qemu_img='qemu-img'):
     overlay = result_path.parent / 'run.qcow2'
     overlay_hash = sha(overlay)
     require(result['artifacts']['run.qcow2']['sha256'] == overlay_hash, 'source overlay changed since run')
-    info = json.loads(subprocess.check_output(
+    info = json.loads(lifetime.check_output(
         [qemu_img, 'info', '-f', 'qcow2', '--output=json', str(overlay)], text=True, timeout=60))
     require(info.get('format') == 'qcow2' and info.get('backing-filename-format') == 'raw' and
             Path(info.get('full-backing-filename', '')).resolve() == base_image,
@@ -69,7 +70,7 @@ def record(result_path, fixture, base_image, qemu_img='qemu-img'):
     fixture_hash = sha(fixture)
     # No -s: allocation legitimately differs between qcow2 and raw. Check size
     # above, then compare every guest-visible byte, using ordinary read locks.
-    subprocess.run([qemu_img, 'compare', '-q', '-f', 'qcow2', '-F', 'raw', str(overlay), str(fixture)],
+    lifetime.run([qemu_img, 'compare', '-q', '-f', 'qcow2', '-F', 'raw', str(overlay), str(fixture)],
                    check=True, timeout=3600)
     require((sha(result_path), sha(base_image), sha(overlay), sha(fixture)) ==
             (result_hash, base_hash, overlay_hash, fixture_hash), 'lineage input changed during comparison')

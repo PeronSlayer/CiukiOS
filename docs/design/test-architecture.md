@@ -76,6 +76,16 @@ used copy-on-write. Earlier, `/tmp` (a 7.4 GiB tmpfs, that is RAM) filled with
    Ordinary per-case teardown, deadlines, passing retention and locking remain
    unchanged. Host coverage: `tests/host/test_runner_interrupt.py`.
 
+   Active LAN boots are registered centrally: a guard inside each executor
+   stops their groups before executor shutdown joins workers, releasing helper
+   pipe reads. Signal handlers only set state and raise; cleanup takes locks
+   in ordinary control flow. Fixture tools use the same owned sessions,
+   including streamed NTFS and DOS hashes. Completion, passing-artifact deletion and the result write
+   form one cancellation boundary: a signal before it retains the overlay;
+   a signal during or after it preserves the completed case verdict in an
+   interrupted suite. A first signal during exception cleanup determines the
+   exit status as well.
+
    This follows [Python's signal delivery rules](https://docs.python.org/3/library/signal.html),
    [session creation with Popen](https://docs.python.org/3/library/subprocess.html#subprocess.Popen)
    and [Linux process-group signal semantics](https://man7.org/linux/man-pages/man2/kill.2.html).

@@ -1524,7 +1524,7 @@ class Host:
     def unowned_qemu_count(self): return res.qemu_count()
     def own_qemu_count(self,unit): return res.qemu_count(unit)
     def kill_scope(self,unit,sig):
-        subprocess.run(['systemctl','--user','kill','--kill-whom=all','--signal='+sig,unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
+        lifetime.run(['systemctl','--user','kill','--kill-whom=all','--signal='+sig,unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3,_cleanup=True)
     def scope_pids(self,path):
         if path is None or not path.exists(): return []
         result=[]
@@ -1609,8 +1609,7 @@ class Host:
         # a 32 MiB file, which the former 16 MiB RLIMIT_FSIZE copy reported as missing.
         import hashlib
         cap=256*1024**2; digest=hashlib.sha256(); size=0
-        proc=lifetime.spawn(['mtype','-i',str(volume),'::'+path],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
-        try:
+        with lifetime.managed_process(['mtype','-i',str(volume),'::'+path],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
             while True:
                 chunk=proc.stdout.read(1<<20)
                 if not chunk:break
@@ -1618,8 +1617,6 @@ class Host:
                 if size>cap:raise res.Refusal('digest file exceeds 256 MiB')
                 digest.update(chunk)
             if proc.wait(timeout=30)!=0:raise subprocess.CalledProcessError(proc.returncode,'mtype')
-        finally:
-            if proc.poll() is None:proc.kill();proc.wait()
         return {'size':size,'sha256':digest.hexdigest()}
     def overlay_read(self,overlay,offset,length):
         output=lifetime.check_output(['qemu-io','-r','-f','qcow2','-c',f'read -v {offset} {length}',str(overlay)],text=True,timeout=10)
@@ -2373,8 +2370,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if win32:
             parser.guest_time.host_origin=launched
         drain.guest_time.host_origin=launched
-        scope=[host,unit,None];owner.scopes.append(scope)
-        with lifetime.defer_interrupt():
+        scope=[host,unit,None]
+        with lifetime.ownership():
+            owner.scopes.append(scope)
             process=host.launch(scoped,directory)
             if process not in owner.processes:owner.processes.append(process)
         os.set_blocking(process.stdout.fileno(),False)
@@ -3017,19 +3015,20 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             passing+=[p.name for p in directory.iterdir() if p.name.startswith(('ui-','screen-')) or p.name=='calibration.json']
         if any(f.get('generator')=='dos-title' and f.get('calibrate') for f in case.get('fixtures',[])):
             passing.append('title-captures')
-        lifetime.checkpoint()
-        if result['outcome']=='pass':
-            for p in directory.iterdir():
-                if p.name not in passing and not (retain_overlay and (p==overlay or install and p.name=='untouched.qcow2')):
-                    if p.is_dir():shutil.rmtree(p)
-                    else:p.unlink()
-            result['artifacts']={k:v for k,v in result['artifacts'].items() if k in passing or (retain_overlay and k=='run.qcow2')}
-        else:
-            for name in ('q','serial.fifo','gate','file-limit'):
-                (directory/name).unlink(missing_ok=True)
-        result['artifacts']={k:v for k,v in result['artifacts'].items() if (directory/k).is_file()}
-        result['retention']={'keep_requested':keep,'passing_files':['result.json',*passing]}
-        (directory/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+        with lifetime.ownership():
+            if result['outcome']=='pass':
+                for p in directory.iterdir():
+                    if p.name not in passing and not (retain_overlay and (p==overlay or install and p.name=='untouched.qcow2')):
+                        if p.is_dir():shutil.rmtree(p)
+                        else:p.unlink()
+                result['artifacts']={k:v for k,v in result['artifacts'].items() if k in passing or (retain_overlay and k=='run.qcow2')}
+            else:
+                for name in ('q','serial.fifo','gate','file-limit'):
+                    (directory/name).unlink(missing_ok=True)
+            result['artifacts']={k:v for k,v in result['artifacts'].items() if (directory/k).is_file()}
+            result['retention']={'keep_requested':keep,'passing_files':['result.json',*passing]}
+            (directory/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+            lifetime.complete_boot()
         res.prune(directory.parent.parent if case.get('sweep') or install else directory.parent,max(5,case.get('_prune_keep',5)))
     return result,directory
 

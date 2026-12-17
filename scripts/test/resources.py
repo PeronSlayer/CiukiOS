@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import runner_lifetime as lifetime
 import time
 
 GIB = 1024**3
@@ -18,7 +19,7 @@ class Refusal(RuntimeError):
 
 
 def common_lock(root):
-    common = Path(subprocess.check_output(['git','rev-parse','--path-format=absolute','--git-common-dir'],cwd=root,text=True).strip()).resolve()
+    common = Path(lifetime.check_output(['git','rev-parse','--path-format=absolute','--git-common-dir'],cwd=root,text=True).strip()).resolve()
     # Ordinary main checkout .git (also works from linked worktrees).
     if common.name != '.git':
         raise Refusal('cannot determine main checkout from git common directory')
@@ -152,7 +153,7 @@ def fuse_detach(target):
     """Lazily detach a FUSE mountpoint this user owns; True when it is gone."""
     for tool in ('fusermount3','fusermount'):
         if not shutil.which(tool):continue
-        try:subprocess.run([tool,'-u','-z','--',str(target)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+        try:lifetime.run([tool,'-u','-z','--',str(target)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10,_cleanup=True)
         except (OSError,subprocess.SubprocessError):continue
         if not fuse_mounted(target):return True
     return not fuse_mounted(target)
@@ -249,7 +250,7 @@ def prune(suite_root, keep=5, active_seconds=1800):
 
 def scope_properties(unit):
     cmd=['systemctl','--user','show',unit,'--property=MemoryMax,MemorySwapMax,ControlGroup,Result']
-    result=subprocess.run(cmd,capture_output=True,text=True,timeout=3)
+    result=lifetime.run(cmd,capture_output=True,text=True,timeout=3,_cleanup=True)
     if result.returncode: raise Refusal('cannot inspect systemd user scope')
     return dict(l.split('=',1) for l in result.stdout.splitlines() if '=' in l)
 

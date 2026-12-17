@@ -28,6 +28,7 @@ import os
 import re
 import struct
 import subprocess
+import runner_lifetime as lifetime
 import sys
 from pathlib import Path
 
@@ -90,7 +91,7 @@ def sha(path):
 
 
 def run(args, **kw):
-    p = subprocess.run([str(a) for a in args], capture_output=True, timeout=120,
+    p = lifetime.run([str(a) for a in args], capture_output=True, timeout=120,
                        env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1'), **kw)
     if p.returncode:
         raise ValueError('DOS fixture command failed: ' + ' '.join(map(str, args)) + '\n' +
@@ -101,7 +102,7 @@ def run(args, **kw):
 def stream_sha(args):
     """SHA-256 of a command's stdout, read in blocks (the base image is 128 MiB)."""
     h = hashlib.sha256()
-    with subprocess.Popen([str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    with lifetime.managed_process([str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1')) as process:
         for block in iter(lambda: process.stdout.read(1024 * 1024), b''):
             h.update(block)

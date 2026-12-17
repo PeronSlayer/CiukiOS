@@ -16,6 +16,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import runner_lifetime as lifetime
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,7 +26,7 @@ SERIAL = 0x4349554B494E5446
 MASK = (1 << 48) - 1
 
 def run(args):
-    return subprocess.run(list(map(str, args)), check=True, capture_output=True,
+    return lifetime.run(list(map(str, args)), check=True, capture_output=True,
                           env={**os.environ, "LC_ALL": "C.UTF-8", "TZ": "UTC"}).stdout
 
 def sha(path):
@@ -37,7 +38,7 @@ def sha(path):
 
 def cat_hash(image, name):
     h = hashlib.sha256(); size = 0
-    with subprocess.Popen(["ntfscat", str(image), name], stdout=subprocess.PIPE,
+    with lifetime.managed_process(["ntfscat", str(image), name], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as p:
         for chunk in iter(lambda: p.stdout.read(1024 * 1024), b""):
             h.update(chunk); size += len(chunk)
@@ -388,7 +389,7 @@ def build(out, entries=2048, only=None):
     tools={}
     for name in TOOLS:
         # ntfsls and some older ntfsprogs exit 1 even for --version.
-        version=subprocess.run([name,"-V"],capture_output=True)
+        version=lifetime.run([name,"-V"],capture_output=True)
         text=(version.stdout+version.stderr).decode(errors="replace").strip()
         if name not in text: raise RuntimeError(f"cannot identify {name}")
         tools[name]={"version":text,"executable_sha256":sha(shutil.which(name))}

@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import ssl
 import subprocess
+import runner_lifetime as lifetime
 import threading
 import zipfile
 import zlib
@@ -85,7 +86,7 @@ def certificates(directory):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     def run(*args):
-        subprocess.run(['openssl', *map(str, args)], check=True, stdout=subprocess.DEVNULL,
+        lifetime.run(['openssl', *map(str, args)], check=True, stdout=subprocess.DEVNULL,
                        stderr=subprocess.PIPE, timeout=30)
     run('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
         '-sha256', '-days', '7', '-subj', '/CN=Ciuki ISO local fixture CA',

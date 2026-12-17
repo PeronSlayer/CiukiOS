@@ -39,6 +39,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import runner_lifetime as lifetime
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -156,7 +157,7 @@ def write_json(path, value):
 
 def utc_now():
     # Owner rule: the date comes from the system clock, never from memory.
-    return subprocess.check_output(['date', '-u', '+%Y-%m-%dT%H:%M:%SZ'], text=True).strip()
+    return lifetime.check_output(['date', '-u', '+%Y-%m-%dT%H:%M:%SZ'], text=True).strip()
 
 
 # ---- step files ------------------------------------------------------------------
