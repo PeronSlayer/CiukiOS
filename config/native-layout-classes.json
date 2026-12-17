@@ -27739,6 +27739,45 @@
          ["5c19f0bc1035a5a0c40ef837947740497e54a87263c761103ee063a7a0bf2beb", [133]]
        ]}
     ],
+    "sdk/win32/ntdll/sysinfo.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["9cc01986cb74356d6a9e094d6bbd78af4d6e38c3cfe6eef2e6b0fc0d7d8688f0", [9]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID. fx-gtasysinfo: Windows XP SP2 kernel module names reported by SystemModuleInformation; no file is opened.", "hits": [
+         ["18cf2fd89f4da7f185f8d26a0ed9ffa416569b7c10d2a28874fb4c2f0a0152b1", [317]],
+         ["bbc9bacdfa9581f25fb29eb171737a9414eb3ff62c4eacd1d763e6d6ee7dcd0a", [318]],
+         ["40b1d0f7b069b78985267123359d3130f3580ff19d69fe11df30140729634216", [319]],
+         ["b84ba2d14e3188dcd7d3d3eabf2f0c0676045673f68e9aa32ab77107dcaae0fe", [320]],
+         ["b06862f816ac1e12fd67bc216e157810a1c5ebd6a1432498cf17fcc11f9fde14", [322]],
+         ["e10b3b3731a4604df986f6093edf99b8a26194322e9da856982029bdfa765189", [326]],
+         ["d668d876c786656646568b8a65a3b8bcba50f581cb445f72c3cb17bbfa6767ea", [335]],
+         ["c333e9d90a12bb44224cb40d5810380b771e7ebd6f2c37ec6de17d44264911b2", [342]],
+         ["15191ca9b086a87fc58dcc8f20793eb29f65105b490fdaf1fe8fc1620ae8b6c0", [343]],
+         ["aec72063e4cbc814da30d5bc919b7344e59b4475522efa8e1c05c231742202f6", [344]],
+         ["25259c7013a804a309af7d6a73bd81c564dca40aecdee667b7b58e3a96af6403", [345]],
+         ["4cc185f8a0fcf0f9bbb76df748b1da63584a7b6db4f241aed73a85e61f7bdbf2", [346]],
+         ["763328d6b0b37b4a7cc3eec0642748b8b64eb1a2762f3e175dcc3f07297a1ed7", [347]],
+         ["a034cd9c95e37dc6ec726946c074ac60b04fad29239f60739f4a13604a89ac92", [348]],
+         ["5a4dbbdb974373e444ad9258203a90c17059d7e64f57cfa03128616b0968960b", [349]],
+         ["8f6a16b2017605dc3a63ee2b3b98317f32eed06a133c6cee2023570ab6f78c39", [350]],
+         ["888648fb404bb9dc4211906c16720d3ce09119a00ab02f87688b8528edfead55", [351]],
+         ["5e873e94274fe3d294f90065cbf73e87e03ff2f50bb5ef1d09553ffe9778b4f4", [352]],
+         ["0eddecf45a2e11a322bdfb87cc74aae7b139af062b8dd478ccce8b91ea1abfbc", [353]],
+         ["39eec0f7fb42fefd3c5109a9e9a5771789ee5d079e7975d4d18c795b1308624e", [354]],
+         ["eecfdef3c4e6f07f357258ee8f0c012103f1d80564ff3dba8d4d486dbe0e88d1", [355]],
+         ["363d38e365f960f91b5d877f49ddbd5e78a08640862fa58579db33e6deae19ac", [356]],
+         ["c537bd78ed894832126993bda34f13f29cef70c6783483d947c1f33c7e92f5c8", [357]],
+         ["a134be5331b402efed5b6142b94fc9bfa605849f039f4bf3290aa7627e68e2c3", [358]],
+         ["f2f6541d6b33a3494317ca67ac7dd30552e28757f2f3749f287cd939c925540b", [359]],
+         ["492e119fc94dfdcf16f72c58ed47d28be0e447edbfb0cad87fc8ccf76ba028f0", [360]],
+         ["f98e4a088fac20e5314c56217cab39166023c13e4c01598160c5dba973ed658b", [361]],
+         ["f20a4e9672fc9b3f4a3c9c3791c6baf2d54ada793cd150b53adc385f373fbc09", [362]],
+         ["13bb3fb149759fc78f43478f67784b51bb6ac3f91184da8481d54f2c20b57cb6", [363]],
+         ["48acd56193e45b049c2ba60da9ca4e9211d3192aca2b89f8b2128e106e2e5d4d", [366]]
+       ]}
+    ],
     "sdk/win32/ntdll/ldr_exports.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [

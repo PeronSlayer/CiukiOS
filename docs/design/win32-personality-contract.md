@@ -5292,3 +5292,159 @@ fx-irqchain.
 ### Host evidence
 
 `docs/validation/fx-pollherd.md`, "Round 2".
+
+## Amendment fx-gtasysinfo (2026-12-17): NtQuerySystemInformation answers as Windows XP SP2
+
+### Trial evidence (upd14f, boot 184)
+
+GTA III walks NTDLL's export name table to name index 204,
+`ZwQuerySystemInformation` (EAT[1071], ordinal 1072), and calls that address.
+It then asks `HeapAlloc` for a block whose size is a stale heap address and
+exits with 0xFEEDFACE. Before this amendment `NtQuerySystemInformation`
+answered only class 35; every other class returned STATUS_INVALID_INFO_CLASS
+and left ReturnLength unwritten, so a caller's probe-then-allocate sequence
+allocated whatever its variable held. The `[win32] protect` records did not
+stop at five per site: the per-process budget of 256 API records
+(`W32_PROTECT_RECORDS`) was spent on repeated `CreateFile` (111),
+`secdrv-ioctl` (53) and `secdrv-input` (53) records, and everything after it
+was suppressed, including the class of the failing call.
+
+### Sources
+
+- Microsoft Learn, `NtQuerySystemInformation`, `NtQueryInformationProcess`,
+  `NtQueryInformationThread` (winternl.h) and `NtQueryObject` (ntifs.h):
+  ReturnLength receives the required size when the buffer is too small.
+  <https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation>,
+  <https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationprocess>,
+  <https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationthread>,
+  <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntqueryobject>.
+- Geoff Chappell, "NtQuerySystemInformation"
+  (<https://www.geoffchappell.com/studies/windows/km/ntoskrnl/api/ex/sysinfo/query.htm>):
+  the classes valid in version 5.1, which need an exact buffer (0, 7, 9,
+  0x18, 0x1C, 0x3B, 0x3E) or at least a record (1, 0x13, 0x21, 0x23, 0x24,
+  0x25, 0x2C, 0x3A, 0x3F, 0x41), the trivial answers (4, 0xA, 0x19, 0x1D:
+  STATUS_NOT_IMPLEMENTED; 6: STATUS_NOT_SUPPORTED; 0xE, 0xF: ReturnLength 0
+  and STATUS_NOT_IMPLEMENTED), and the x86 layouts on the structure pages it
+  links (`api/ex/sysinfo/`: processor_performance, filecache, interrupt,
+  query_time_adjust, registry_quota, process, extended_thread, handle,
+  handle_table_entry; `api/ex/systime/rtl_time_zone_information.htm`).
+- Wine 10.0 `dlls/ntdll/unix/system.c` (NtQuerySystemInformation,
+  get_system_process_info, get_performance_info, get_cpuinfo),
+  `dlls/ntdll/unix/process.c` (NtQueryInformationProcess),
+  `dlls/ntdll/unix/virtual.c` (get_basic_memory_info), and the conformance
+  tests run on real Windows, `dlls/ntdll/tests/info.c` and
+  `dlls/kernel32/tests/environ.c`
+  (<https://gitlab.winehq.org/wine/wine/-/tree/wine-10.0/dlls/ntdll>).
+- ReactOS `ntoskrnl/ex/sysinfo.c` (NtQuerySystemInformation's probe order,
+  ExpQueryModuleInformation)
+  (<https://github.com/reactos/reactos/blob/master/ntoskrnl/ex/sysinfo.c>).
+
+### Decisions
+
+1. **Where.** `sdk/win32/ntdll/sysinfo.c` holds the service; native.c keeps
+   the other native queries. The numeric protect record helper is shared as
+   `w32_nt_note` (`xp_calls.h`). The XP x86 records are declared with 32-bit
+   pointer fields and `_Static_assert`ed sizes and offsets, so the 64-bit host
+   models check the i386 layouts.
+2. **Probe order (ReactOS, NT).** A non-empty buffer must be ULONG aligned
+   (BOOLEAN for class 35), else STATUS_DATATYPE_MISALIGNMENT; then every page
+   is probed (STATUS_ACCESS_VIOLATION, or the guard/in-page status); then
+   ReturnLength is probed (ULONG alignment) and zeroed. The class then answers
+   and ReturnLength receives the length it produced, on every path, as Wine's
+   `*ret_size = len` does. A fault while writing the answer returns the fault
+   status and leaves ReturnLength 0.
+3. **Classes answered** (the classes Wine 10.0 implements that XP 5.1 SP2
+   has, from data the kernel already provides):
+
+   | Class | Record (x86) | Buffer | ReturnLength on success / on mismatch | Data |
+   | --- | --- | --- | --- | --- |
+   | 0, 62 Basic | 0x2C | exact | 0x2C / 0x2C | page 4096, granularity 64 KB, user range 0x10000–0x7FFEFFFF, 1 processor, mask 1, TimerResolution 100000 (GetSystemTimeAdjustment); physical pages from W32_S_MEMORY with the MEMSTATUS shim cap, lowest page 1 |
+   | 1, 63 Processor | 0x0C | at least | 0x0C / 0x0C | architecture 0, level and revision as GetSystemInfo, feature bits mapped from CPUID as Wine's i386 get_cpuinfo (VME, X86, PGE base; PSE, TSC, PAE, CX8, SEP, MTRR, CMOV, PAT, MMX, FXSR, SSE, SSE2, SSE3, 3DNow!, NX) |
+   | 2 Performance | 0x138 | at least | 0x138 / 0x138 | idle time from call 70, disk read/write bytes, available/committed pages and commit limit as GlobalMemoryStatusEx (no paging file) |
+   | 3 TimeOfDay | 0x30 | up to 0x30 | the bytes filled / 0 (XP; Vista gives 0x30) | KUSER_SHARED_DATA SystemTime, BootTime = SystemTime − InterruptTime, TimeZoneBias, TimeZoneId |
+   | 5, 57 Process, ExtendedProcess | 0xB8 + threads (0x40 / 0x60) + name | variable | total / **0** (XP: Wine's test records that only Server 2003 and later return the size) | the Toolhelp snapshot's processes and threads (so the list agrees with CreateToolhelp32Snapshot), times and working set from call 70; the idle process (PID 0, one thread {0,0}, KernelTime = idle time) first, as XP lists it; whole records written while they fit, names 8-byte aligned |
+   | 8 ProcessorPerformance | 0x30 per CPU | at least one | 0x30 / 0 (Wine) | idle and kernel (including idle) time, interrupt count from call 70 |
+   | 11 Module | 4 + 0x11C per module | variable | needed / **needed** | a fixed Windows XP SP2 uniprocessor ACPI list (ntoskrnl.exe, hal.dll, KDCOM.DLL, BOOTVID.dll, the boot and system drivers, win32k.sys); `\SystemRoot\system32\DRIVERS\secdrv.sys` last when the process's Secdrv shim makes the SCM answer it as a running kernel driver; the count once 4 bytes fit and each whole entry that fits (ReactOS ExpQueryModuleInformation); MappedBase/Section/Flags 0, LoadCount 1, LoadOrderIndex sequential, InitOrderIndex 0, OffsetToFileName after the last backslash; bases and sizes are representative |
+   | 21 FileCache | 0x24 (0x0C original) | at least 0x0C | 0x0C or 0x24 / 0x0C | zero counters, as Wine |
+   | 23 Interrupt | 0x18 per CPU | at least | **0** (XP and 2003, Wine's test) / 0x18 | TimeIncrement 100000 |
+   | 28 TimeAdjustment | 0x0C | exact | **0** / **0** (XP, Wine's test) | 100000, 100000, adjustment disabled (as GetSystemTimeAdjustment) |
+   | 35 KernelDebugger | 2 | at least | 2 / 2 | not enabled, not present (unchanged) |
+   | 37 RegistryQuota | 0x0C | at least | 0x0C / 0x0C | Wine's 32 MB answer |
+   | 58 RecommendedSharedDataAlignment | 4 | at least | 4 / 4 | 64, as Wine |
+
+4. **XP's own answers.** 4, 10, 14, 15, 25, 29: STATUS_NOT_IMPLEMENTED; 6:
+   STATUS_NOT_SUPPORTED; ReturnLength 0.
+5. **Unknown classes** keep STATUS_INVALID_INFO_CLASS and now write
+   ReturnLength 0 (Wine; ReactOS zeroes it before dispatch). That includes
+   the classes Wine answers only for Vista and later (73, 76, 77, 83, 88,
+   102, 103, 105, 114, 149, 154, 175, 1000), which XP SP2 does not have.
+6. **No process-heap use.** The process list uses a static scratch area
+   (call 70's records, 64 processes, 256 threads) under a spin lock that
+   yields; a native service never allocates in the caller's heap.
+7. **NtQueryInformationProcess** is unchanged after the audit. Its fixed
+   classes leave ReturnLength untouched on a wrong length, a bad handle or
+   a null output (fx-safedisc round 14). Wine's conformance tests cannot
+   tell "untouched" from "the size" for classes 0, 4 and 20, because each
+   mismatch check follows a successful call that already stored the size;
+   for ProcessWow64Information (26) on real Windows they show it untouched
+   (0xdeadbeef), and for ProcessDebugPort and ProcessDebugObjectHandle Wine
+   itself returns before storing it. ProcessImageFileName (27) stores the
+   needed size on a mismatch, as it did. Unknown classes return
+   STATUS_INVALID_INFO_CLASS without a ReturnLength store.
+8. **Audit of the other length outputs.** NTDLL's remaining query services
+   (NtQueryVirtualMemory, NtQueryInformationFile, NtQuerySystemTime,
+   NtQueryPerformanceCounter, NtQueryDefault/InstallUILanguage) and KERNEL32's
+   length outputs (GetComputerNameA/W, GetComputerNameExA, GetCommConfig,
+   GetDefaultCommConfigA/W, DeviceIoControl including the Secdrv and CD-ROM
+   paths) store their length on every path the Windows evidence covers:
+   NtQueryVirtualMemory returns STATUS_INFO_LENGTH_MISMATCH before storing
+   it (as Wine's get_basic_memory_info); NtQueryInformationFile updates the
+   IO_STATUS_BLOCK only after parameter validation; DeviceIoControl stores 0
+   first and the device layer's `finish_status` the result. CiukiOS's NTDLL
+   exports neither NtQueryInformationThread nor NtQueryObject (XP ordinals
+   244/1053 and 252/1061), so there is no path of theirs to correct.
+9. **Protect records.** The kernel keeps NTDLL's information-class records
+   (`<service>:class-X:status-Y` from NtQuerySystemInformation,
+   NtQueryInformationProcess, NtSetInformationThread, and the future
+   NtQueryInformationThread/NtQueryObject) once per distinct service, class
+   and status in a 48-entry per-process table, outside the 256-record API
+   budget. The first occurrence is logged in the usual `[win32] protect`
+   format; repeats only count; the process exit prints one
+   `[win32] protect-class pid= site= class= status= count= first_ms= last_ms=`
+   line per entry before the exit line. A full table logs one `table=48 full`
+   line, sends new keys to the ordinary budget, and the exit summary gives
+   their number (`overflow=`). The table is kernel-internal (no ABI); the
+   per-process diagnostic state grows from 53,672 to 55,216 bytes on i686
+   (still 14 pages).
+10. **The export, the stub and the C body.** `test_xp_ntdll.py` checks on the
+    production PE that EAT[1071] (ordinal 1072, ZwQuerySystemInformation)
+    and NtQuerySystemInformation share the XP stub `mov eax,173;
+    mov edx,0x7FFE0300; call [edx]; ret 16`, that KiFastSystemCall jumps to
+    KiIntSystemCall, and that service slot 173 holds
+    `_xp_NtQuerySystemInformation@16` from `ntdll-sysinfo.obj` (lld-link's map),
+    the body the host models call directly; every other service slot is
+    checked against its own `_xp_Nt…` body the same way.
+
+### Not answered yet
+
+- Classes 16 and 64 (handle tables): the kernel has no handle enumeration for
+  another process; they stay STATUS_INVALID_INFO_CLASS until a W32 action
+  provides one.
+- Class 44 (RTL_TIME_ZONE_INFORMATION): the rule parser and the zone table
+  live in KERNEL32 (`time.c` includes `tzrule.c` and `tzdata.h`); NTDLL
+  does not carry them.
+- The other classes XP 5.1 SP2 has and Wine does not implement either
+  (Chappell's numbering: 7, 9, 0xC, 0xD, 0x11, 0x12, 0x13, 0x16, 0x18, 0x21,
+  0x24, 0x2A, 0x2B, 0x2D, 0x32, 0x33, 0x35, 0x38, 0x3B–0x3D, 0x40–0x42,
+  0x46, 0x47) stay STATUS_INVALID_INFO_CLASS with ReturnLength 0.
+
+### Host evidence
+
+`tests/host/win32/test_sysinfo.py` (per-class layouts, sizes, probes,
+statuses, records and the probe-then-allocate model, which fails for 15
+classes on the base tree), `tests/host/win32/test_xp_ntdll.py`
+(`test_export_stub_and_direct_call_reach_one_body`),
+`tests/host/win32/diagnostics/test_diagnostics.py`
+(`test_gtasysinfo_per_class_protect_records`), and the existing
+`test_debug_queries.py` and `test_kernel32.py` ntdll-upper checks, which now
+link `sysinfo.c`.

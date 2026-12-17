@@ -13,7 +13,7 @@ class DebugQueriesTests(unittest.TestCase):
             '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
             '-fsanitize=address,undefined','-fno-sanitize-recover=all',
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
-            str(ROOT/'tests/host/win32/debug_port_test.c'),str(ROOT/'sdk/win32/ntdll/native.c'),str(ROOT/'sdk/win32/ntdll/seh_try.c'),str(ROOT/'sdk/win32/ntdll/exception.c'),
+            str(ROOT/'tests/host/win32/debug_port_test.c'),str(ROOT/'sdk/win32/ntdll/native.c'),str(ROOT/'sdk/win32/ntdll/sysinfo.c'),str(ROOT/'sdk/win32/ntdll/seh_try.c'),str(ROOT/'sdk/win32/ntdll/exception.c'),
             '-o',str(binary)],check=True)
         r=subprocess.run([binary],capture_output=True,text=True,env=os.environ,timeout=60)
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
@@ -31,7 +31,7 @@ class DebugQueriesTests(unittest.TestCase):
                 '-fsanitize=undefined','-fno-sanitize-recover=all',
                 '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
                 str(ROOT/'tests/host/win32/debug_port_test.c'),str(ROOT/'sdk/win32/ntdll/native.c'),
-                str(ROOT/'sdk/win32/ntdll/exception.c'),'-o',str(out/('guard-i386-'+opt))],check=True)
+                str(ROOT/'sdk/win32/ntdll/sysinfo.c'),str(ROOT/'sdk/win32/ntdll/exception.c'),'-o',str(out/('guard-i386-'+opt))],check=True)
     def test_native_heap_prefix(self):
         # The full existing heap test also executes i386. Keep this native
         # half independently runnable in seccomp sandboxes.
