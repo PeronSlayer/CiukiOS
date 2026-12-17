@@ -564,7 +564,7 @@ class LoaderModelTests(unittest.TestCase):
             bad=copy.deepcopy(banked);bad['window'][key]=value;self.assertEqual(model.windowed_eligibility(c,bad),'window')
         small=copy.deepcopy(c);small['total_memory_64k']=4;self.assertEqual(model.windowed_eligibility(small,banked),'capacity')
         source=(ROOT/'src/boot/ciukldr/video.inc').read_text()
-        for text in ('.windowed:','mov byte [validate_windowed], 1','and ax, 0x51','cmp word [mode_buffer+8], 0xa000',
+        for text in ('.windowed:','mov byte [validate_windowed], 1','and al, 0x51','cmp word [mode_buffer+8], 0xa000',
                      'cmp byte [desktop_linear], 0', 'mov byte [desktop_linear], 1'):
             self.assertIn(text,source)
 

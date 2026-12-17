@@ -2995,6 +2995,26 @@ static void test_fullscreen_t23_timing(void)
     panel_model=false; g_boot.panel_source=0; t23_timing=panel_bios_darkens=false;
     puts("PASS fx-duke3dperf round 2 real BIOS VM on the T23 firmware model: a DOS full screen leaves the VESA screen without its LeaveVT restore (no 4F04h DL=02h, no second 4F02h of the desktop mode; the first entry of a boot still takes the ScreenInit snapshot), the panel route is probed once per boot and resume (004Fh with SR31 dark: register at once), entry/return summary records");
 }
+static void test_video_vmvbe(void)
+{
+    for (unsigned failure=0;failure<7;failure++) {
+        video_fixture();video_vbe_version=0x200;g_boot.display.vbe_version=0x200;
+        g_boot.vbe_ctrl[20]=3;
+        strcpy(g_boot.display.oem,"VirtualBox VESA BIOS");
+        video_readback=0x118; /* VBox 7.2's exact 4F03h omission */
+        if (failure==1) strcpy(g_boot.display.oem,"Other VESA BIOS");
+        if (failure==2) strcat(g_boot.display.oem,"!");
+        if (failure==3) g_boot.vbe_ctrl[20]=4;
+        if (failure==4) g_boot.display.vbe_version=0x300;
+        if (failure==5) video_readback=0x111;
+        if (failure==6) video_readback=0x4118; /* conforming echo also works */
+        uint8_t info[256];int e=biosvm_video_switch(0x118,info);
+        CHECK((e==0)==(failure==0 || failure==6));
+        if (!e) CHECK((info[0]&0x91)==0x91 && info[25]==32);
+        CHECK(!video_active && !video_claimed);
+    }
+    puts("PASS fx-vmvbe kernel VESA readback: exact VirtualBox VBE 2/revision-3 OEM exception; other OEM, suffix, revision, version and mode mismatch refused, conforming D14 accepted");
+}
 static void test_video_indexed(void)
 {
     for (unsigned dac8=0;dac8<2;dac8++) for (unsigned failure=0;failure<2;failure++) {
@@ -3964,7 +3984,7 @@ int main(int argc,char **argv)
     test_dpms();
     test_display_start();
     test_video_calls();
-    test_video_timing_limits();test_video_panel();test_video_panel_round2();test_fullscreen_t23_timing();test_video_indexed();test_video_lease_palette();test_dos_banked_granularity();
+    test_video_timing_limits();test_video_panel();test_video_panel_round2();test_fullscreen_t23_timing();test_video_vmvbe();test_video_indexed();test_video_lease_palette();test_dos_banked_granularity();
     test_video_power_transactions();
     test_fullscreen_calls();
     test_fullscreen_mode_chain();

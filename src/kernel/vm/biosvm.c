@@ -2633,8 +2633,19 @@ static int ddx_park_window(void)
 static int ddx_desktop(uint16_t mode, const uint8_t *crtc, unsigned mask, struct vesa_ddx_result *result)
 {
     int e=ddx_mode(mode,crtc,result);
-    /* A windowed mode is set and read back without D14. */
-    if (!e && (result->current&mask)!=(mode|(result->linear ? 0x4000u : 0u))) e=-V86_EIO;
+    /* fx-vmvbe: VBox's BIOS stores BX & 01FFh and 4F03h returns that
+     * BDA word without D14. Keep the flag check for every other BIOS and
+     * every other readback mismatch. 4F02h and the mode decoder still
+     * have to succeed, with a linear ModeInfoBlock. */
+    bool vbox = g_boot.display.vbe_version == 0x200 &&
+        (g_boot.vbe_ctrl[20] | (unsigned)g_boot.vbe_ctrl[21] << 8) == 3 &&
+        !memcmp(g_boot.display.oem,"VirtualBox VESA BIOS",sizeof("VirtualBox VESA BIOS"));
+    if (!e) {
+        /* A windowed mode is set and read back without D14. */
+        unsigned expected=mode|(result->linear ? 0x4000u : 0u);
+        if (vbox && result->linear && result->current == mode) expected=mode;
+        if ((result->current&mask)!=expected) e=-V86_EIO;
+    }
     if (!e && !result->linear) ddx_window_stale=true; /* the adapter's memory no longer matches the shadow */
     if (!e && result->info[25]==8) {
         ciuki_indexed_palette(ddx_palette);

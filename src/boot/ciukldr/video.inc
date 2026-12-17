@@ -60,8 +60,7 @@ video_select:
     mov [ds:mode_scores+bp], ax
     jmp .next
 .reject:
-    mov si, video_reject
-    call print
+    call video_reject
 .skip:
     pop bp
 .next:
@@ -85,11 +84,14 @@ video_select:
     mov [candidate_mode], cx
     push bp
     call mode_query
-    jc .wskip
+    jc .wreject
     call mode_validate
-    jc .wskip
+    jc .wreject
     xor dx, dx
     call display_mode_copy
+    jmp .wskip
+.wreject:
+    call video_reject
 .wskip:
     pop bp
     add bp, 2
@@ -129,16 +131,34 @@ video_select:
     rep movsb
     mov bx, [candidate_mode]
     or bx, 0x4000
+    mov word [reject_field], 0x4f02
     mov ax, 0x4f02
     int 0x10
+    mov [reject_value], ax
     cmp ax, 0x004f
     jne .set_reject
     mov ax, 0x4f03
     int 0x10
+    mov [reject_value], ax
+    mov word [reject_field], 0x4f03
     cmp ax, 0x004f
     jne .set_reject
+    movzx eax, bx
+    mov [reject_value], ax
     test bx, 0x4000
-    jz .set_reject
+    jnz .readback
+    ; VirtualBox VBE 2.0 stores BX & 01FFh and returns it without D14.
+    ; Restrict this firmware deviation to its exact copied OEM signature.
+    cmp word [B(vbe_ctrl)+4], 0x0200
+    jne .set_reject
+    cmp word [B(vbe_ctrl)+20], 3
+    jne .set_reject
+    mov si, vbox_oem
+    mov di, B(display)+ciuki_boot_display.oem
+    mov cx, vbox_strings_end-vbox_oem
+    repe cmpsb
+    jne .set_reject
+.readback:
     and bx, 0x3fff
     cmp bx, [candidate_mode]
     jne .set_reject
@@ -151,7 +171,12 @@ video_select:
     mov di, B(vbe_mode_info)+16
     mov cx, 49
     repe cmpsb
-    jne .set_reject
+    je .unchanged
+    sub si, mode_buffer+1
+    mov [reject_field], si
+    or word [reject_field], 0x0100
+    jmp .set_reject
+.unchanged:
     mov eax, [mode_buffer+40]
     mov [B(fb_phys)], eax
     mov eax, [valid_pitch]
@@ -172,7 +197,9 @@ video_select:
     xor al, al
     rep stosb
     call display_palette_set
-    jc .set_reject
+    jnc .active
+    mov word [reject_field], 0x4f09
+    jmp .set_reject
 .active:
     mov dx, 1 ; keep the boot mode even if the table was full
     call display_mode_copy
@@ -180,8 +207,7 @@ video_select:
     mov [B(vbe_mode)], ax
     jmp .edid
 .set_reject:
-    mov si, video_reject
-    call print
+    call video_reject
     jmp .pick
 .text:
     mov ax, 3
@@ -329,10 +355,12 @@ display_ddc_read:
 .valid:
     clc
     ret
-ddc_port dw 0
-ddc_block dw 0
-ddc_target dw 0
-ddc_attempts dw 0
+; Hardware-profile parsing has finished before video_select. Reuse its
+; line scratch; each variable is written before it is read, also on reentry.
+ddc_port equ hw_line
+ddc_block equ hw_line+2
+ddc_target equ hw_line+4
+ddc_attempts equ hw_line+6
 
 ; X.Org VBEReadPanelID: optional VBE/FP 4F11/01, first two words are
 ; panel dimensions. The kernel determines active routing from chip state.
@@ -379,6 +407,7 @@ display_panel_read:
     ret
 
 mode_query:
+    mov word [reject_field], 0x4f01
     mov di, mode_buffer
     mov cx, 256
     xor ax, ax
@@ -387,6 +416,7 @@ mode_query:
     mov di, mode_buffer
     mov ax, 0x4f01
     int 0x10
+    mov [reject_value], ax
     cmp ax, 0x004f
     jne .bad
     clc
@@ -395,36 +425,47 @@ mode_query:
     stc
     ret
 
+mode_validate_window_bad:
+    mov [reject_field], bp
+    stc
+    ret
 mode_validate:
+    mov bp, 0x0118
     cmp byte [mode_buffer+24], 1
-    jne .bad
+    jne mode_validate_window_bad
     mov ax, [mode_buffer]
+    mov bp, 0x0200
     cmp byte [validate_windowed], 0
     jne .window
-    and ax, 0x91
-    cmp ax, 0x91
-    jne .bad
+    and al, 0x91
+    cmp al, 0x91
+    jne mode_validate_window_bad
     jmp .attributes_ok
 .window:
     ; Supported, graphics, VGA-compatible window (D6 clear); window A
     ; relocatable, readable and writable at A000h (VBE 3.0, function 01h).
-    and ax, 0x51
-    cmp ax, 0x11
-    jne .bad
+    and al, 0x51
+    cmp al, 0x11
+    jne mode_validate_window_bad
     mov al, [mode_buffer+2]
+    mov bp, 0x0102
     and al, 7
     cmp al, 7
-    jne .bad
+    jne mode_validate_window_bad
+    mov bp, 0x0208
     cmp word [mode_buffer+8], 0xa000
-    jne .bad
+    jne mode_validate_window_bad
     mov ax, [mode_buffer+4]
+    mov bp, 0x0204
     test ax, ax
-    jz .bad
+    jz mode_validate_window_bad
+    mov bp, 0x0206
     cmp [mode_buffer+6], ax
-    jb .bad
+    jb mode_validate_window_bad
     cmp word [mode_buffer+6], 64
-    ja .bad
+    ja mode_validate_window_bad
 .attributes_ok:
+    mov bp, 0x0119
     mov al, [mode_buffer+25]
     cmp al, 32
     je .direct
@@ -436,26 +477,31 @@ mode_validate:
     je .direct
     cmp al, 8
     jne .bad
+    mov bp, 0x011b
     cmp byte [mode_buffer+27], 4
     jne .bad
     jmp .pitch
 .direct:
+    mov bp, 0x011b
     cmp byte [mode_buffer+27], 6
     jne .bad
 .pitch:
     mov bx, 16
+    mov bp, 0x0210
     mov word [mask_offset], 31
     cmp byte [validate_windowed], 0
     jne .vbe2 ; the windowed pitch and masks, also on VBE 3.0
     cmp word [B(vbe_ctrl)+4], 0x0300
     jb .vbe2
     mov bx, 50
+    mov bp, 0x0232
     mov word [mask_offset], 54
 .vbe2:
     movzx eax, word [mode_buffer+bx]
     test eax, eax
     jz .bad
     mov [valid_pitch], eax
+    mov bp, 0x0212
     movzx ecx, word [mode_buffer+18]
     test ecx, ecx
     jz .bad
@@ -463,20 +509,23 @@ mode_validate:
     add edx, 7
     shr edx, 3
     imul ecx, edx
+    mov bp, bx
+    or bp, 0x0200
     cmp eax, ecx
     jb .bad
+    mov bp, 0x0214
     movzx ecx, word [mode_buffer+20]
     test ecx, ecx
     jz .bad
-    mul ecx
-    test edx, edx
-    jnz .bad
+    mul ecx ; pitch and height are both words: product fits in 32 bits
+    mov bp, 0x1012 ; controller TotalMemory, word
     movzx ecx, word [B(vbe_ctrl)+18]
     shl ecx, 16
     cmp eax, ecx
     ja .bad
     cmp byte [validate_windowed], 0
     jne .no_base
+    mov bp, 0x0428
     mov edx, [mode_buffer+40]
     test edx, edx
     jz .bad
@@ -488,13 +537,15 @@ mode_validate:
     mov si, [mask_offset]
     add si, mode_buffer
     xor ebx, ebx ; Accumulated masks.
-    mov bp, 4
+    mov byte [mask_left], 4
 .mask:
+    mov bp, si
+    sub bp, mode_buffer-0x0200
     movzx eax, byte [si]
     mov cl, [si+1]
     test eax, eax
     jnz .nonzero
-    cmp bp, 1 ; Reserved component may have zero width.
+    cmp byte [mask_left], 1 ; Reserved component may have zero width.
     jne .bad
     jmp .mask_next
 .nonzero:
@@ -511,13 +562,9 @@ mode_validate:
     ja .bad
     push cx
     mov cl, al
-    mov eax, -1
-    cmp cl, 32
-    je .full
     mov eax, 1
     shl eax, cl
     dec eax
-.full:
     pop cx
     shl eax, cl
     test ebx, eax
@@ -525,14 +572,13 @@ mode_validate:
     or ebx, eax
 .mask_next:
     add si, 2
-    dec bp
+    dec byte [mask_left]
     jnz .mask
-    clc
-    ret
 .palette:
     clc
     ret
 .bad:
+    mov [reject_field], bp
     stc
     ret
 
@@ -547,32 +593,24 @@ mode_rank:
 .resolution:
     mov ax, [mode_buffer+18]
     mov dx, [mode_buffer+20]
-    xor bx, bx
-    cmp ax, 1024
-    jne .r800
-    cmp dx, 768
-    jne .none
+    mov si, rank_geometry
     mov bx, 1
+.geometry:
+    cmp ax, [si]
+    jne .next_geometry
+    cmp dx, [si+2]
+    je .geometry_found
+.next_geometry:
+    add si, 4
+    add bx, 2
+    cmp bx, 7
+    jb .geometry
+    jmp .none
+.geometry_found:
     test dword [B(flags)], CBI_F_SAFE_MODE
     jz .bpp
-    mov bx, 5
-    jmp .bpp
-.r800:
-    cmp ax, 800
-    jne .r640
-    cmp dx, 600
-    jne .none
-    mov bx, 3
-    jmp .bpp
-.r640:
-    cmp ax, 640
-    jne .none
-    cmp dx, 480
-    jne .none
-    mov bx, 5
-    test dword [B(flags)], CBI_F_SAFE_MODE
-    jz .bpp
-    mov bx, 1
+    neg bx
+    add bx, 6 ; safe mode exchanges the 1024 and 640 scores, keeps 800
 .bpp:
     mov al, [mode_buffer+25]
     cmp al, 32
@@ -595,13 +633,57 @@ mode_rank:
 .preferred:
     xor ax, ax
     ret
-video_reject db 'L:VBE_SKIP',13,10,0
-candidate_mode dw 0
-mode_bytes dw 0
-valid_pitch dd 0
-mask_offset dw 0
-validate_windowed db 0
-desktop_linear db 0
+rank_geometry dw 1024,768,800,600,640,480
+; field < 100h: ModeInfoBlock byte offset; 1012h: controller TotalMemory;
+; 4Fxxh: BIOS function (AX status, or BX on successful 4F03h).
+video_reject:
+    pushad
+    movzx eax, word [reject_field]
+    cmp ax, 0x1000
+    jae .field
+    movzx eax, al
+.field:
+    mov di, reject_field_text
+    call cpu_hex
+    mov bx, [reject_field]
+    movzx eax, word [reject_value]
+    cmp bx, 0x1012
+    jne .mode
+    movzx eax, word [B(vbe_ctrl)+18]
+    jmp .value
+.mode:
+    cmp bx, 0x1000
+    jae .value
+    mov cl, bh
+    xor bh, bh
+    mov eax, [mode_buffer+bx]
+    cmp cl, 4
+    je .value
+    movzx eax, ax
+    cmp cl, 2
+    je .value
+    movzx eax, al
+.value:
+    mov di, reject_value_text
+    call cpu_hex
+    mov si, reject_text
+    call print
+    popad
+    ret
+reject_text db 'L:VBE_SKIP field='
+reject_field_text db '00000000 value='
+reject_value_text db '00000000',13,10,0
+reject_field equ hw_line+8
+mask_left equ hw_line+10
+reject_value equ hw_line+11
+vbox_oem db 'VirtualBox VESA BIOS',0
+vbox_strings_end:
+candidate_mode equ hw_line+15
+mode_bytes equ hw_line+17
+valid_pitch equ hw_line+19
+mask_offset equ hw_line+23
+validate_windowed equ hw_line+25
+desktop_linear equ hw_line+26
 
 ; RGB332, matching ciuki/indexed_palette.h. Six-bit DAC B/G/R/unused.
 display_palette_set:
@@ -650,6 +732,7 @@ display_palette_set:
     clc
     ret
 .bad:
+    mov [reject_value], ax ; preserve the failing BIOS status across POPA
     popa
     stc
     ret
@@ -705,8 +788,7 @@ display_mode_copy:
     jb .done
     movzx ecx, word [mode_buffer+20]
     mul ecx
-    test edx, edx
-    jnz .done
+    ; Both factors are unsigned words, so this product cannot overflow.
     movzx ecx, word [B(vbe_ctrl)+18]
     shl ecx, 16
     cmp eax, ecx
@@ -796,8 +878,8 @@ display_mode_copy:
 .done:
     popa
     ret
-dos_inventory_pitch dw 0
-dos_inventory_keep dw 0
+dos_inventory_pitch equ hw_line+27
+dos_inventory_keep equ hw_line+29
 
 display_controller_copy:
     movzx eax, word [B(vbe_ctrl)+4]

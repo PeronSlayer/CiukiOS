@@ -290,12 +290,12 @@ void drivers_init(void)
         .result = state.input_error ? "failed" : "ready", .reason = input_reason,
         .error = state.input_error, .tick = tick, .safe_flag_before = safe_flag_before, .required = true });
     splash_report(SPLASH_PHASE_INPUT);
-    /* fx-vesaddx: an adapter without a linear frame buffer boots on the
-     * text console; with the firmware service available the VESA driver
-     * sets a windowed mode now. Nothing happens on a linear frame buffer. */
+    /* A text handoff can retain usable linear or banked modes. With the
+     * firmware service available the VESA driver tries them here, before
+     * Setup/desktop start. An active boot framebuffer needs no retry. */
     if (state.fb_called && !state.fb_error && fbdev_windowed_start) {
-        int windowed = fbdev_windowed_start();
-        if (windowed) klog("[init] windowed_framebuffer error=%d console=text", windowed);
+        int late = fbdev_windowed_start();
+        if (late) klog("[init] late_framebuffer error=%d console=text", late);
     }
 
     state.ata_sequence = 4;
