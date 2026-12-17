@@ -99,14 +99,29 @@ static bool read_fault(struct ata_device *d, uint8_t data[512])
            elapsed <= deadline && ticks >= 100 && progress && alive;
 }
 
+/* CIUKI_TEST is whitespace-separated key=value data, not display text.
+ * Keep the published IDENTIFY model intact; sanitize this record only. */
+static void ata_probe_model_token(char out[41], const char *model)
+{
+    unsigned n=0;
+    for(;n<40 && model[n];n++){
+        unsigned char c=(unsigned char)model[n];
+        bool allowed=(c>='a'&&c<='z') || (c>='A'&&c<='Z') || (c>='0'&&c<='9') ||
+                     c=='_' || c==':' || c=='.' || c==',' || c=='/' || c=='+' || c=='\\' || c=='-';
+        out[n]=allowed?(char)c:'_';
+    }
+    if(!n)out[n++]='-';
+    out[n]=0;
+}
 int probe_ata(void)
 {
     rec_emit("ata", "BEGIN", 0);
     struct ata_device *d = disk();
     if (!d)
         return verdict("ata", false, "no_identified_disk");
+    char model[41];ata_probe_model_token(model,d->model);
     rec_emit("ata", "DATA", "owner=ata%u generation=%u unit=%u model=%s identified=%u",
-             d->channel->index, d->channel->generations[2], d->unit, d->model, d->identified);
+             d->channel->index, d->channel->generations[2], d->unit, model, d->identified);
     rec_emit("ata", "DATA", "capacity=%llu sector_size=%u lba48=%u cache_state=%u flush=%u bios_calls=0 clock=pit",
              d->block.capacity, d->block.sector_size, d->lba48, d->block.write_cache_state, !!d->block.flush);
     static const uint64_t lbas[] = { 0, 2048 };

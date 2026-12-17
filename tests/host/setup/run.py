@@ -66,7 +66,7 @@ def main():
                             "-I",str(ROOT/"src/kernel/include"),"-c",str(ROOT/source),"-o",str(obj)],check=True)
         # Keep the historical visual fixture identity independent of production config.
         subprocess.run(["clang",'-DCIUKI_HUMAN_NAME="CiukiOS 1.0 Beta"',"-std=c17","-O1","-g","-Wall","-Wextra","-Werror","-D_POSIX_C_SOURCE=200809L",
-                        ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),"-fno-sanitize-recover=undefined","-ffunction-sections","-fdata-sections","-Wl,--gc-sections", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=waitpid,--wrap=nanosleep,--wrap=fsync,--wrap=rename","-DUSE_FILE32API",
+                        ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),"-fno-sanitize-recover=undefined","-ffunction-sections","-fdata-sections","-Wl,--gc-sections", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=waitpid,--wrap=nanosleep,--wrap=fsync,--wrap=rename,--wrap=st_text_line,--wrap=st_text_wrap,--wrap=st_mark_paint","-DUSE_FILE32API",
                         '-DCIUKI_ISO_SETUP', f'-DST_NATIVE_ROOT="{temp}"', "-idirafter",str(ROOT/"sdk/sysroot-overlay/include"),
                         "-I",str(ROOT/"src/kernel/include"),"-I",str(ROOT/"sdk/libsetup/include"),
                         "-I",str(ROOT/"sdk/libzip"),
@@ -77,7 +77,7 @@ def main():
         assert len(names)==len(set(names)), "duplicate exported symbol"
         # fx-l10n: the Italian frames read the compiled catalogs.
         subprocess.run(["python3","-B",str(ROOT/"scripts/l10n.py"),"compile","--out",str(folder/"locale")],check=True,stdout=subprocess.DEVNULL)
-        subprocess.run([str(binary),str(portrait),str(folder), *([flag for flag in ("--reportdest", "--source-lookup", "--isoinstall") if flag in sys.argv])],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale"),CIUKI_TEST_CD_COMPONENTS=",".join(cd_component_ids())))
+        subprocess.run([str(binary),str(portrait),str(folder), *([flag for flag in ("--reportdest", "--source-lookup", "--isoinstall", "--setupui") if flag in sys.argv])],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale"),CIUKI_TEST_CD_COMPONENTS=",".join(cd_component_ids())))
         if "--isoinstall" in sys.argv:
             print("PASS Setup installation input and bounded page/progress records (ASan/UBSan)")
             return
@@ -101,6 +101,19 @@ def main():
         review_spec=importlib.util.spec_from_file_location("setup_frame_review",ROOT/"tests/host/desktop/frame_review.py")
         review=importlib.util.module_from_spec(review_spec);review_spec.loader.exec_module(review)
         for frame in folder.glob("*.frame"): review.capture("setup-"+frame.stem,frame.read_bytes(),640,480)
+        setupui={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.glob("setupui-*.xrgb"))}
+        if setupui:
+            assert len(setupui)==36
+            pins=ROOT/"tests/host/setup/setupui-goldens.json"
+            if "--record" in sys.argv: pins.write_text(json.dumps(setupui,indent=2,sort_keys=True)+"\n")
+            else: assert setupui==json.loads(pins.read_text()), "fx-setupui frame mismatch"
+            for p in folder.glob("setupui-*.xrgb"):
+                width,height=map(int,p.stem.rsplit("-",1)[1].split("x"))
+                review.capture(p.stem,p.read_bytes(),width,height)
+        if "--setupui" in sys.argv:
+            assert len(setupui)==36
+            print("PASS fx-setupui: 36 localized mode/page fixtures, production native adapter, ASan/UBSan")
+            return
         actual={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.glob("*.frame"))}
         gold=ROOT/"tests/host/setup/goldens.json"
         if "--reportdest" in sys.argv: gold=ROOT/"tests/host/setup/reportdest-goldens.json"

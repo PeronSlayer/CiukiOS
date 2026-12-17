@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT */
 #include "welcome.h"
 #include "acc_test.h"
+#include "../../../sdk/sysroot-overlay/include/ciuki/intl.h"
 #include <errno.h>
 
 static int stored_show = 1, saves; static struct welcome_registration stored;
@@ -67,6 +68,33 @@ int main(int argc, char **argv)
     du_init(&ui2, pixels2, WELCOME_W, WELCOME_H); welcome_attach(&second, &ui2, &host);
     assert(!du_get(&ui2, WELCOME_SHOW)->value && !strcmp(second.registration.owner, "Alberto"));
     at_click_widget(&ui, WELCOME_CLOSE); assert(app.closing);
+    /* Escape follows Close from home, registration and tour. A modal
+     * message consumes Escape itself and leaves Welcome open. */
+    for (unsigned page=0;page<3;page++) {
+        second.closing=0;
+        if(page==1)at_click_widget(&ui2,WELCOME_ITEM_BASE+WELCOME_ITEM_REGISTER);
+        if(page==2)at_click_widget(&ui2,WELCOME_CONTENTS);
+        if(page==2)at_click_widget(&ui2,WELCOME_ITEM_BASE+WELCOME_ITEM_TOUR);
+        du_message(&ui2,WELCOME_D_INFO,"Info","Nested message",DU_DLG_ICON_INFO,NULL,0,0,0);
+        at_tap(&ui2,DU_KEY_ESC);assert(!ui2.dialog.kind&&!second.closing);
+        at_tap(&ui2,DU_KEY_ESC);assert(second.closing);
+    }
+    const unsigned modes[][2]={{640,480},{800,600},{1024,768}};
+    for(unsigned it=0;it<2;it++)for(unsigned mode=0;mode<3;mode++){
+        assert(ciuki_intl_set_language(it?"it":"en")>=0);
+        du_init(&ui2,pixels2,WELCOME_W,WELCOME_H);welcome_attach(&second,&ui2,&host);du_render(&ui2);
+        assert(!strcmp(du_get(&ui2,WELCOME_CLOSE)->text,it?"Chiudi":"Close"));
+        unsigned w=modes[mode][0],h=modes[mode][1];uint32_t *screen=calloc((size_t)w*h,4);assert(screen);
+        for(unsigned y=0;y<WELCOME_H;y++)memcpy(screen+(size_t)(y+(h-WELCOME_H)/2)*w+(w-WELCOME_W)/2,pixels2+y*WELCOME_W,WELCOME_W*4);
+        if(folder){
+            char path[1024];snprintf(path,sizeof(path),"%s/setupui-welcome-%s-%ux%u.xrgb",folder,it?"it":"en",w,h);
+            FILE *out=fopen(path,"wb");assert(out);assert(fwrite(screen,4,(size_t)w*h,out)==(size_t)w*h);fclose(out);
+            snprintf(path,sizeof(path),"%s/setupui-welcome-%s-%ux%u.size",folder,it?"it":"en",w,h);
+            out=fopen(path,"w");assert(out);fprintf(out,"%u %u\n",w,h);fclose(out);
+        }
+        free(screen);at_tap(&ui2,DU_KEY_ESC);assert(second.closing);
+    }
+    assert(ciuki_intl_set_language("en")>=0);
     puts("PASS welcome: four items, focus descriptions, Internet and Maintenance launches admitted by the desktop policy, registration, six-page tour, Show at startup");
     return 0;
 }

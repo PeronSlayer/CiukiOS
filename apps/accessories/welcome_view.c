@@ -127,6 +127,10 @@ static void save_registration(struct welcome_app *a)
 void welcome_event(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct welcome_app *a = user;
+    if ((e->type == DU_EV_KEY && e->key == DU_KEY_ESC) || e->type == DU_EV_CANCEL) {
+        a->closing = 1;
+        return;
+    }
     if (e->type == DU_EV_TICK) {
         /* Windows 98 describes the item under the pointer; the keyboard
          * focus does the same here. Checked four times a second. */

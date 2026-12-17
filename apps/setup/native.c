@@ -327,7 +327,46 @@ static void present(void *c,const uint32_t *pixels,int width,int height)
     }
     if(result)record(NULL,"[setup] display present failed");
 }
-static int devices(void *c,struct ciuki_devices_info *v){(void)c;return ciuki_devices(v);}
+/* Same flat PCI database and subsystem-first ordering as Device Manager.
+ * Stream it: Setup need not retain the complete database in memory. */
+int st_pci_adapter_name(FILE *f,const struct ciuki_device_record *d,char *out,size_t cap)
+{
+    char key[32],sub[40],line[512],fallback[96]="";
+    snprintf(key,sizeof(key),"\"%04x:%04x\"",d->vendor,d->device);
+    snprintf(sub,sizeof(sub),"\"%04x:%04x:%04x:%04x\"",d->vendor,d->device,d->sub_vendor,d->sub_device);
+    while(fgets(line,sizeof(line),f)){
+        char *entry=strstr(line,sub);int specific=entry!=NULL;
+        if(!entry)entry=strstr(line,key);
+        if(!entry)continue;
+        entry=strchr(entry+(specific?strlen(sub):strlen(key)),':');
+        if(!entry)continue;
+        do {entry++;} while(*entry==' '||*entry=='\t');
+        if(*entry++!='"')continue;
+        char *end=strchr(entry,'"');
+        if(!end||end==entry||memchr(entry,'\\',(size_t)(end-entry)))continue;
+        *end=0;
+        if(specific && (d->sub_vendor||d->sub_device)){
+            snprintf(out,cap,"%s",entry);return 0;
+        }
+        if(!specific)snprintf(fallback,sizeof(fallback),"%s",entry);
+    }
+    if(ferror(f)||!fallback[0])return -ENOENT;
+    snprintf(out,cap,"%s",fallback);return 0;
+}
+static int devices(void *c,struct ciuki_devices_info *v)
+{
+    (void)c;int r=ciuki_devices(v);if(r)return r;
+    for(unsigned i=0;i<v->count && i<CIUKI_DEVICES_MAX;i++){
+        struct ciuki_device_record *d=&v->devices[i];
+        if(d->class_id!=CIUKI_DEVICE_NETWORK || d->state!=CIUKI_DEVICE_READY || d->bus_type!=CIUKI_BUS_PCI)continue;
+        char name[sizeof(d->name)]="";
+        FILE *f=fopen(ST_NATIVE_ROOT "/System/hwids/pci-ids.json","rb");
+        if(f){(void)st_pci_adapter_name(f,d,name,sizeof(name));fclose(f);}
+        if(name[0])snprintf(d->name,sizeof(d->name),"%s",name);
+        else if(d->driver[0])snprintf(d->name,sizeof(d->name),"%s",d->driver);
+    }
+    return 0;
+}
 static int memory(void *c,uint64_t *k){(void)c;struct ciuki_proc_system s={0};int r=ciuki_proc_list(&s,sizeof(s));if(r<0)return -1;*k=(uint64_t)s.usable_pages*4;return 0;}
 static int display(void *c,struct ciuki_display_info *v){(void)c;return ciuki_display_query(v);}
 static int framebuffer(void *c,unsigned *w,unsigned *h,unsigned *b){(void)c;*w=N.width;*h=N.height;*b=N.bpp;return 0;}

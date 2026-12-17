@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -373,8 +374,11 @@ class AccessoriesTests(unittest.TestCase):
             folder = Path(temp)
             scratch = folder / "scratch"; scratch.mkdir()
             renders = folder / "renders"; renders.mkdir()
-            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=1", HOME=str(scratch))
+            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"), HOME=str(scratch))
             binary = folder / name
+            if name == "welcome":
+                subprocess.run([sys.executable,"-B",str(ROOT/"scripts/l10n.py"),"compile","--out",str(folder/"locale")],check=True,stdout=subprocess.DEVNULL)
+                env["CIUKI_LOCALE_DIR"]=str(folder/"locale")
             fixture = folder / "export-input.bmp"
             if name == "viewer":
                 original = viewer_fixture(fixture)
@@ -563,7 +567,7 @@ class AccessoriesTests(unittest.TestCase):
             sources = ["apps/accessories/viewer_model.c", "apps/accessories/viewer_stb.c", "apps/accessories/acc.c",
                        "src/kernel/fs/fs_port.c", "src/kernel/fs/blkreq.c", "src/kernel/fs/cache.c",
                        "src/kernel/fs/path.c", "src/kernel/fs/fat.c", "tests/host/desktop/viewer_fat_test.c"]
-            env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1")
+            env = dict(os.environ, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"))
             subprocess.run([*FLAGS, *INCLUDES, "-DFS_HOST", "-pthread", "-I", str(ROOT / "src/kernel/fs"),
                             *(str(ROOT / s) for s in sources), "-Wl,--wrap=rename", "-Wl,--wrap=remove",
                             "-Wl,--wrap=mkstemp", "-lm", "-o", str(binary)],
@@ -589,7 +593,14 @@ class AccessoriesTests(unittest.TestCase):
     def test_dunsrv(self): self.check_renders(self.run_native("dunsrv"))   # fx-bc-nw5: Dial-Up Server
     def test_msconfig(self): self.check_renders(self.run_native("msconfig"))   # fx-bc-acc1: Signature Verification, VCM
     def test_update(self): self.check_renders(self.run_native("update"))     # fx-bc-ux1: CiukiOS Update
-    def test_welcome(self): self.check_renders(self.run_native("welcome"))   # fx-bc-ux1: Welcome to CiukiOS
+    def test_welcome(self):
+        actual=self.run_native("welcome")
+        fixtures={key:value for key,value in actual.items() if key.startswith("setupui-")}
+        self.assertEqual(len(fixtures),6)
+        pins=ROOT/"tests/host/desktop/welcome-setupui-goldens.json"
+        if os.environ.get("CIUKI_RECORD_SETUPUI"):pins.write_text(json.dumps(fixtures,indent=2,sort_keys=True)+"\n")
+        self.assertEqual(fixtures,json.loads(pins.read_text()))
+        self.check_renders({key:value for key,value in actual.items() if key not in fixtures})
 
     def test_renders_are_deterministic(self):
         self.assertEqual(self.run_native("calc"), self.run_native("calc"))

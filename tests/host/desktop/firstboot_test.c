@@ -5,6 +5,7 @@
 #include "../../../apps/desktop/catalog.h"
 #include "../../../sdk/sysroot-overlay/include/ciuki/devices.h"
 #include "../../../sdk/sysroot-overlay/include/ciuki/registry.h"
+#include "../../../sdk/sysroot-overlay/include/ciuki/intl.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -39,6 +40,7 @@ static int step(void *ctx,unsigned s,int start,char *text,size_t cap)
         snprintf(text,cap,"Waiting for service; HTTPS needs ready entropy and a valid clock.");return s==FB_GAMES?FB_GAMES_BUSY:-EAGAIN;
     }
     if(s==FB_GAMES)fat.games|=7;
+    if(s==FB_SUMMARY)return 0; /* native service retains the engine's summary */
     snprintf(text,cap,"%s complete",fb_names[s]);return 0;
 }
 static void record(void *ctx,const char *line)
@@ -52,7 +54,7 @@ static void run(struct firstboot *f)
     for(uint64_t ms=0;ms<40000&&!f->done&&!f->error;ms+=20){
         unsigned s=f->step;
         if(s<FB_STEPS&&!fat.started[s])fat.started[s]=ms+1;
-        if(s==FB_SUMMARY)fb_finish(f);
+        if(s>=FB_SUMMARY)fb_finish(f);
         fb_tick(f,ms);
         if(s<FB_STEPS&&f->result[s]&&!fat.ended[s])fat.ended[s]=ms+1;
     }
@@ -93,7 +95,7 @@ static void engine_tests(void)
     reset(pending);fat.hang_games=1;assert(fb_begin(&f,&host)==1);
     for(unsigned i=0;i<FB_GAMES_WAIT_MS/20+10;i++)fb_tick(&f,0);
     assert(f.result[FB_GAMES]==FB_DEFERRED&&!strstr(fat.bytes,"result=failed"));
-    assert(fb_begin(&f,&host)==1&&f.step==FB_SUMMARY);run(&f);
+    assert(fb_begin(&f,&host)==1&&f.step>=FB_SUMMARY);run(&f);
     assert(f.result[FB_GAMES]==FB_DEFERRED&&!fb_begin(&f,&host));
     /* A service's error must retain its explanation and normal failure
      * marker, even when its errno is also used for the wizard deadline. */
@@ -113,7 +115,8 @@ static void engine_tests(void)
     assert(fat.actions[0]==1&&fat.actions[1]==1);
     /* Already completed summary, interrupted before done: only final commit. */
     for(unsigned i=0;i<FB_STEPS;i++)f.result[i]=FB_OK;
-    fb_tick(&f,0);assert(f.done&&fat.commits==1);
+    fb_tick(&f,0);assert(!f.done&&!fat.commits);
+    fb_finish(&f);fb_tick(&f,20);assert(f.done&&fat.commits==1);
     puts("PASS firstboot triggers, crash/resume, durability, idempotence, time bounds, actions");
 }
 static unsigned present=31,queries;
@@ -171,6 +174,48 @@ static void frames(const char *directory,const uint32_t *portrait)
     }
     free(pixels);
 }
+static void setupui_frames(const char *directory,const uint32_t *portrait)
+{
+    static const unsigned modes[][2]={{640,480},{800,600},{1024,768}};
+    static const char *const labels[2][FB_STEPS]={
+        {"3D acceleration","Sound","Network","Bundled games","Secure random numbers","Clock","Installation summary"},
+        {"Accelerazione 3D","Suono","Rete","Giochi inclusi","Numeri casuali sicuri","Orologio","Riepilogo dell'installazione"}
+    };
+    for(unsigned it=0;it<2;it++)for(unsigned mode=0;mode<3;mode++){
+        assert(ciuki_intl_set_language(it?"it":"en")>=0);
+        unsigned w=modes[mode][0],h=modes[mode][1];
+        uint32_t *pixels=malloc((size_t)w*h*4);assert(pixels);
+        struct du_canvas c={pixels,(int)w,(int)h,{0,0,(int)w,(int)h}};
+        for(unsigned active=0;active<FB_STEPS;active++){
+            struct firstboot f;reset(pending);assert(fb_begin(&f,&host)==1);
+            for(unsigned s=0;s<active;s++)f.result[s]=s==FB_ACCEL?FB_SKIPPED:FB_OK;
+            f.step=active;
+            if(active==FB_SUMMARY){
+                fb_draw(&f,&c,portrait);
+                unsigned x=(w-640)/2+188,y=(h-480)/2+68+FB_SUMMARY*28;
+                uint32_t before[432*28];
+                for(unsigned r=0;r<28;r++)memcpy(before+r*432,pixels+(size_t)(y+r)*w+x,432*4);
+                fb_tick(&f,100);assert(f.result[FB_SUMMARY]==FB_OK&&!f.done&&!f.finish);
+                fb_draw(&f,&c,portrait);
+                int changed=0;for(unsigned r=0;r<28;r++)changed|=memcmp(before+r*432,pixels+(size_t)(y+r)*w+x,432*4)!=0;
+                assert(changed && strstr(fat.durable,"step=summary result=ok")&&!strstr(fat.durable,"firstboot=done"));
+                fb_tick(&f,120);assert(!f.done);fb_finish(&f);fb_tick(&f,140);assert(f.done);
+            }else fb_draw(&f,&c,portrait);
+            for(unsigned s=0;s<FB_STEPS;s++){
+                char text[192];fb_row_text(&f,s,text,sizeof(text));
+                assert(strstr(text,labels[it][s])&&!strstr(text,"skipped")&&!strstr(text,"checking..."));
+                assert(du_text_width(text)<=432);
+                if(s==FB_ACCEL && active)assert(strstr(text,it?"Rendering software in uso":"Software rendering in use"));
+                if(s==FB_SUMMARY && active==FB_SUMMARY)assert(strstr(text,it?"Pronto":"Ready"));
+            }
+            char path[1024];snprintf(path,sizeof(path),"%s/setupui-%s-%s-%ux%u.xrgb",directory,it?"it":"en",fb_names[active],w,h);
+            FILE *out=fopen(path,"wb");assert(out);assert(fwrite(pixels,4,(size_t)w*h,out)==(size_t)w*h);assert(!fclose(out));
+        }
+        free(pixels);
+    }
+    assert(ciuki_intl_set_language("en")>=0);
+    puts("PASS fx-setupui firstboot: 42 English/Italian mode/step fixtures, localized labels/results fit, summary completion repaints before Finish");
+}
 int main(int argc,char **argv)
 {
     for(unsigned s=0;s<FB_STEPS;s++)printf("FIRSTBOOT_LIMIT %s %u\n",fb_names[s],fb_step_limit_ms(s));
@@ -178,5 +223,5 @@ int main(int argc,char **argv)
     printf("FIRSTBOOT_TIMING runner_margin_ms %u\n",FB_RUNNER_MARGIN_MS);
     assert(argc==3);engine_tests();games_test(argv[1]);
     uint32_t *portrait=malloc(256*256*4);assert(portrait);FILE *p=fopen(argv[2],"rb");assert(p);assert(fread(portrait,4,256*256,p)==256*256);fclose(p);
-    frames(argv[1],portrait);free(portrait);return 0;
+    frames(argv[1],portrait);setupui_frames(argv[1],portrait);free(portrait);return 0;
 }

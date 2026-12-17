@@ -117,6 +117,9 @@ int __real_waitpid(pid_t,int *,int);
 int __wrap_waitpid(pid_t pid,int *status,int options){assert(pid==77&&options==WNOHANG);*status=0;return pid;}
 static uint32_t removable;
 static unsigned power_calls, presents;
+static unsigned native_width=800,native_height=600;
+static uint32_t *native_surface;
+static int native_nic;
 static int present_errno;
 static int power_errno, power_query_result;
 static uint32_t source_time_flags=CIUKI_TIME_RTC_LOCAL;
@@ -126,10 +129,10 @@ int ciuki_time_zone(struct ciuki_time_zone *q,uint32_t operation)
     assert(operation==CIUKI_TIME_GET);
     *q=(struct ciuki_time_zone){.flags=source_time_flags,.local_seconds=1792710000+source_time_offset,.utc_seconds=1792710000}; return 0;
 }
-int ciuki_display_info(int fd,struct ciuki_framebuffer_info *v){assert(fd==61);v->width=800;v->height=600;v->bpp=32;return 0;}
-int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t fmt){assert(w==800&&h==600&&fmt==CIUKI_SURFACE_XRGB8888);return open("/dev/null",O_RDWR);}
-void *ciuki_surface_map(int fd,int prot){(void)fd;int zero=open("/dev/zero",O_RDWR);assert(zero>=0);void *p=mmap(NULL,800*600*4,prot,MAP_PRIVATE,zero,0);close(zero);return p;}
-int ciuki_present(int d,int s,const struct ciuki_rect *r){(void)s;assert(d==61&&r->width==800&&r->height==600);presents++;if(present_errno){errno=present_errno;return -1;}return 0;}
+int ciuki_display_info(int fd,struct ciuki_framebuffer_info *v){assert(fd==61);v->width=native_width;v->height=native_height;v->bpp=32;return 0;}
+int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t fmt){assert(w==native_width&&h==native_height&&fmt==CIUKI_SURFACE_XRGB8888);return open("/dev/null",O_RDWR);}
+void *ciuki_surface_map(int fd,int prot){(void)fd;int zero=open("/dev/zero",O_RDWR);assert(zero>=0);native_surface=mmap(NULL,(size_t)native_width*native_height*4,prot,MAP_PRIVATE,zero,0);close(zero);return native_surface;}
+int ciuki_present(int d,int s,const struct ciuki_rect *r){(void)s;assert(d==61&&r->width==native_width&&r->height==native_height);presents++;if(present_errno){errno=present_errno;return -1;}return 0;}
 int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap)
 {
     assert(fd==62&&cap);
@@ -144,7 +147,16 @@ int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap)
     int n=setup_native_host_input(e,cap); /* production grant, no queued event */
     assert(n==-EAGAIN);errno=-n;return -1; /* SDK syscall errno convention */
 }
-int ciuki_devices(struct ciuki_devices_info *d){d->count=0;return 0;}
+int ciuki_devices(struct ciuki_devices_info *d){
+    d->count=native_nic?1:0;
+    if(native_nic){
+        d->devices[0]=(struct ciuki_device_record){.class_id=CIUKI_DEVICE_NETWORK,.bus_type=CIUKI_BUS_PCI,
+            .state=CIUKI_DEVICE_READY,.vendor=0x8086,.device=0x100e,.sub_vendor=0x1028,.sub_device=1};
+        strcpy(d->devices[0].name,"PCI function");strcpy(d->devices[0].driver,"e1000");
+        if(native_nic==2){d->devices[0].bus_type=CIUKI_BUS_PCMCIA;strcpy(d->devices[0].name,"PC Card Ethernet");strcpy(d->devices[0].driver,"ne2000");}
+    }
+    return 0;
+}
 int ciuki_display_query(struct ciuki_display_info *d){d->vbe_version=0x200;return 0;}
 int ciuki_net_status(struct ciuki_net_state *s){s->present=0;return 0;}
 int ciuki_power(uint32_t action){if(action==CIUKI_POWER_QUERY)return power_query_result;assert(action==CIUKI_POWER_REBOOT||action==CIUKI_POWER_OFF);power_calls++;if(power_errno){errno=power_errno;return -1;}return 0;}
@@ -201,6 +213,17 @@ void native_tests(const uint32_t *portrait)
     const char *manifest="{\"boot_image\":{\"files\":[{\"component\":\"system\",\"path\":\"/System/VMM.ELF\",\"size\":4097},{\"component\":\"dos-unified\",\"path\":\"/DOS.IMG\",\"size\":1024}]},\"iso_tree\":[{\"path\":\"SOURCES/CIUKIOS.ZIP\",\"size\":8180}]}";
     put("mnt/d/CDMANIFE.JSN",manifest,strlen(manifest));
     struct st_host h;assert(!st_native_open(&h,61,62));removable=1u<<5;
+    {
+        native_nic=1;struct ciuki_devices_info *info=calloc(1,sizeof(*info));assert(info);
+        assert(!h.devices(NULL,info)&&!strcmp(info->devices[0].name,"e1000"));
+        directory("System");directory("System/hwids");
+        const char *ids="{\n\"8086:100e\": \"Intel PRO/1000 MT Desktop Adapter\",\n\"8086:100e:1028:0001\": \"Dell Ethernet Adapter\"\n}\n";
+        put("System/hwids/pci-ids.json",ids,strlen(ids));
+        assert(!h.devices(NULL,info)&&!strcmp(info->devices[0].name,"Dell Ethernet Adapter"));
+        native_nic=2;assert(!h.devices(NULL,info)&&!strcmp(info->devices[0].name,"PC Card Ethernet"));
+        native_nic=0;free(info);
+        puts("PASS fx-setupui native NIC name: subsystem database match, bound-driver fallback, non-PCI name preserved");
+    }
     {
         const char *sample="; Setup answer file sample\n",*licence="source licence\n";
         char bytes[128];size_t length=99;
@@ -362,6 +385,26 @@ void native_tests(const uint32_t *portrait)
     }
     free(pixels);assert(presents==4);
     puts("PASS fx-setupshow native: exactly one first-frame elapsed/result record per open, success and failed first present");
+    {
+        /* Verify the real adapter's centring and wallpaper at every mode,
+         * using a unique pixel pattern (away from its pointer overlay). */
+        const unsigned modes[][2]={{640,480},{800,600},{1024,768}};
+        pixels=malloc(ST_W*ST_H*4);assert(pixels);
+        for(unsigned n=0;n<ST_W*ST_H;n++)pixels[n]=n;
+        for(unsigned m=0;m<3;m++){
+            st_native_close();native_width=modes[m][0];native_height=modes[m][1];
+            assert(!st_native_open(&h,61,62));h.present(NULL,pixels,ST_W,ST_H);
+            unsigned ox=(native_width-ST_W)/2,oy=(native_height-ST_H)/2;
+            for(unsigned y=0;y<ST_H;y++)for(unsigned x=0;x<ST_W;x++) {
+                if(x>=ST_W/2&&x<ST_W/2+7&&y>=ST_H/2&&y<ST_H/2+12)continue;
+                assert(native_surface[(size_t)(oy+y)*native_width+ox+x]==pixels[y*ST_W+x]);
+            }
+            if(ox&&oy)assert(native_surface[0]==ST_BACKGROUND);
+        }
+        free(pixels);st_native_close();native_width=800;native_height=600;
+        assert(!st_native_open(&h,61,62));
+        puts("PASS fx-setupui native centring: 640x480, 800x600, 1024x768, exact renderer pixels and wallpaper");
+    }
     {
         /* Execute app.c's actual first UI turn, including the production
          * native EAGAIN adapter, framebuffer copy and nanosleep idle. */

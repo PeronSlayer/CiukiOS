@@ -499,6 +499,11 @@ static void prepare(struct st_app *a)
 static int is_system_path(const char *p)
 {
     while (*p == '\\' || *p == '/') p++;
+    /* The native layout roots system files below /CiukiOS. */
+    const char *prefix = "ciukios";
+    unsigned matched = 0;
+    while (prefix[matched] && p[matched] && (p[matched] | 0x20) == prefix[matched]) matched++;
+    if (!prefix[matched] && (p[matched] == '/' || p[matched] == '\\')) p += matched + 1;
     static const char *const roots[] = {"system", "windows", "programs"};
     for (unsigned i = 0; i < 3; i++) {
         size_t n = strlen(roots[i]), k = 0;
@@ -625,11 +630,15 @@ static void cb_progress(void *ctx, const struct setup_progress *p)
          (p->bytes_done >> 20) != (a->progress.bytes_done >> 20)))
         st_record(a, "[setup] progress phase=%u bytes=%" PRIu64 " total=%" PRIu64,
                   (unsigned)p->phase, p->bytes_done, p->bytes_total);
+    /* CONFIGURE is entered only after COPY's read-back verification walk. */
+    if (p->phase == SETUP_PHASE_CONFIGURE && a->progress.phase == SETUP_PHASE_COPY)
+        a->verified_files = a->progress.files_done;
     a->progress = *p; a->progress.step = NULL;
     snprintf(a->step, sizeof(a->step), "%s", p->step ? p->step : "");
-    if (p->phase == SETUP_PHASE_COPY && a->step[0]) {
+    if (p->phase == SETUP_PHASE_COPY && a->step[0] && strcmp(a->step, "begin")) {
         int system = is_system_path(a->step);
-        a->copy_row_system = system; a->copy_row_programs = !system;
+        a->copy_row_system = system;
+        if (!system) a->copy_row_programs = 1;
     }
     a->ui->dirty = 1;
     uint64_t now = now_ns(a);
@@ -697,6 +706,7 @@ static void install_run(struct st_app *a)
     a->execute_calls++;
     a->executing = 1; a->cancel = 0; a->error_valid = 0;
     memset(&a->progress, 0, sizeof(a->progress)); a->step[0] = 0;
+    a->verified_files = 0; a->copy_row_system = a->copy_row_programs = 0;
     a->tip = 0; a->tip_deadline = now_ns(a) + (uint64_t)ST_TIP_S * 1000000000ull;
     st_record(a, "[setup] install disk=%u components=0x%02x unattended=%d", a->plan.destination_disk, a->plan.components, a->unattended);
     st_goto(a, ST_PAGE_COPY);
@@ -1282,6 +1292,10 @@ static void tick(struct st_app *a)
     power_tick(a);
     if (a->power_action || a->power_terminal || a->quit) return;
     power_poll(a);
+    if (a->page == ST_PAGE_NETWORK && a->now >= a->net_refresh_at) {
+        a->net_refresh_at = a->now + 250000000ull;
+        st_network_refresh(a);
+    }
     /* The restart countdown waits while the power dialog asks. */
     if (a->page == ST_PAGE_RESTART && !(a->ui->dialog.kind && a->ui->dialog.id == ST_DLG_POWER)) restart_tick(a);
     if (a->page == ST_PAGE_COPY && a->now >= a->tip_deadline) {

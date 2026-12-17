@@ -166,6 +166,9 @@ static uint16_t packet_in16(void *ctx, uint16_t port)
     CHECK(flags&0x200);
     if (f->command==0xa1) {
         uint16_t v=f->use_packet_id ? f->packet_id[f->pos] : f->pos==0 ? (uint16_t)(0x8500|(f->packet_length==16)) : 0;
+        /* A named packet device, as the ATA fixture's valid model words.
+         * Blank/malformed model decoding is exercised separately. */
+        if(!f->use_packet_id && f->pos>=27 && f->pos<47)v=f->disk.identify[f->packet_unit][f->pos];
         if (++f->pos==256) { f->status=0x40; f->reason=3; }
         return v;
     }

@@ -1695,19 +1695,19 @@ static int packet_identify_until(struct ata_device *d, uint8_t data[512], uint32
 }
 static int packet_identify_data(struct ata_device *d, uint8_t data[512])
 { return packet_identify_until(d, data, ATAPI_COMMAND_MS); }
-/* IDENTIFY (PACKET) DEVICE words 27-46, as published in d->model: a disk's
- * model is trimmed ("unknown" when empty), a packet unit's keeps 40 chars.
+/* IDENTIFY (PACKET) DEVICE words 27-46, as Linux ata_id_c_string():
+ * byte-swapped words, trailing spaces removed, inner spaces preserved.
  * Shared with the EH revalidation (ata_dev_same_device). */
-static void model_text(char out[41], const uint8_t data[512], bool trim)
+static void model_text(char out[41], const uint8_t data[512], bool unknown_if_empty)
 {
     for (unsigned i = 0; i < 40; i++) {
-        uint8_t ch = data[54 + (i ^ 1u)];
-        out[i] = ch >= 33 && ch <= 126 && ch != '=' ? (char)ch : '_';
+        out[i] = (char)data[54 + (i ^ 1u)];
     }
-    unsigned len = 40;
-    while (trim && len && out[len - 1] == '_') len--;
+    out[40] = 0;
+    unsigned len = (unsigned)strlen(out);
+    while (len && out[len - 1] == ' ') len--;
     out[len] = 0;
-    if (trim && !len) memcpy(out, "unknown", 8);
+    if (unknown_if_empty && !len) memcpy(out, "unknown", 8);
 }
 /* IDENTIFY (PACKET) DEVICE word 80, major version number: the highest
  * supported ATA/ATAPI version bit (libata ata_id_major_version). */

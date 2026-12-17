@@ -1914,3 +1914,7 @@ msgstr "Sincronizzazione dello ZIP. Lascia collegato il supporto. Annulla interr
 
 msgid "Publishing CIUKILOG.ZIP. Keep the medium connected."
 msgstr "Pubblicazione di CIUKILOG.ZIP. Lascia collegato il supporto."
+
+#: apps/setup/pages.c
+msgid "Address"
+msgstr "Indirizzo"

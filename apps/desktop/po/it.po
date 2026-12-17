@@ -4530,3 +4530,51 @@ msgstr "Impossibile avviare il programma con gli argomenti o la cartella di lavo
 #: apps/desktop/win32_storage.inc
 msgid "CiukiOS could not complete the request for the Windows programs. Try again."
 msgstr "CiukiOS non ha potuto completare la richiesta per i programmi Windows. Riprovare."
+
+#: apps/desktop/firstboot.c
+msgid "3D acceleration"
+msgstr "Accelerazione 3D"
+
+#: apps/desktop/firstboot.c
+msgid "Bundled games"
+msgstr "Giochi inclusi"
+
+#: apps/desktop/firstboot.c
+msgid "Secure random numbers"
+msgstr "Numeri casuali sicuri"
+
+#: apps/desktop/firstboot.c
+msgid "Installation summary"
+msgstr "Riepilogo dell'installazione"
+
+#: apps/desktop/firstboot.c
+msgid "Waiting"
+msgstr "In attesa"
+
+#: apps/desktop/firstboot.c
+msgid "Ready"
+msgstr "Pronto"
+
+#: apps/desktop/firstboot.c
+msgid "Not available"
+msgstr "Non disponibile"
+
+#: apps/desktop/firstboot.c
+msgid "Needs attention"
+msgstr "Da controllare"
+
+#: apps/desktop/firstboot.c
+msgid "Deferred"
+msgstr "Rimandato"
+
+#: apps/desktop/firstboot.c
+msgid "Checking..."
+msgstr "Controllo in corso..."
+
+#: apps/desktop/firstboot.c
+msgid "Software rendering in use"
+msgstr "Rendering software in uso"
+
+#: apps/desktop/firstboot.c
+msgid "%s: %s"
+msgstr "%s: %s"
