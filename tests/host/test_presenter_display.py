@@ -4,6 +4,21 @@ import os
 import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
+# fx-testfix: the 22 families of test_fullscreen_lifecycle_families take about
+# 55 s each, more than the 15-minute bound of one host command. A group of
+# tests/host/suite_groups.json selects a subset with this variable (comma
+# separated family names); unset, the test covers every family as before.
+FSLIFE_FAMILIES_ENV='CIUKI_FSLIFE_FAMILIES'
+
+
+def fslife_families():
+    """Every family of the kernel's video registry plus the VESA fallback, in registry order."""
+    import re
+    source=(ROOT/'src/kernel/drivers/video/registry.c').read_text()
+    order=source.split('static const struct',1)[1].split('};',1)[0]
+    return re.findall(r'\{"([a-z0-9]+)"\}',order)+['vesa']
+
+
 class PresenterTests(unittest.TestCase):
     def test_hiqv_firmware_primary(self):
         # Isolate the family fixture's kernel stand-ins, retaining two
@@ -298,15 +313,17 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout,end='')
     def test_fullscreen_lifecycle_families(self):
-        import re
         import resource
         from tests.host.fullscreen_models import MODELS,build_model
         from tests.host.win32.user32.test_user32 import build_fixture as build_user
         from tests.host.desktop.test_v3 import build_fixture as build_desktop
-        source=(ROOT/'src/kernel/drivers/video/registry.c').read_text()
-        order=source.split('static const struct',1)[1].split('};',1)[0]
-        families=re.findall(r'\{"([a-z0-9]+)"\}',order)+['vesa']
+        families=fslife_families()
         self.assertEqual(set(families),set(MODELS))
+        selected=os.environ.get(FSLIFE_FAMILIES_ENV)
+        if selected:
+            wanted=[name for name in selected.split(',') if name]
+            self.assertEqual(sorted(set(wanted)-set(families)),[],'unknown family in '+FSLIFE_FAMILIES_ENV)
+            families=[name for name in families if name in wanted]
         # Each library contains the normal family's actual model and driver
         # objects, with only its privileged transport supplied by the fixture.
         program,env=self.build('tests/host/fullscreen_lifecycle_test.c',[

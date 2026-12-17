@@ -1,0 +1,147 @@
+{
+ "suites": {
+  "tests.host.win32.gl.test_gl": {
+   "groups": {
+    "gl-core": [
+     "GLTests.test_census",
+     "GLTests.test_census_exit_after_abandoned_lock_release",
+     "GLTests.test_export_surface_and_probe_registration",
+     "GLTests.test_guest_content_and_completion_predicates",
+     "GLTests.test_hardware_adapter",
+     "GLTests.test_i686_hot_math_has_no_wide_division",
+     "GLTests.test_kernel_transport",
+     "GLTests.test_optional_gamma_seam",
+     "GLTests.test_perfgl_present",
+     "GLTests.test_present_completion",
+     "GLTests.test_production_compositor_completion",
+     "GLTests.test_q3_savage_refused_states",
+     "GLTests.test_quake3_default_format_replay",
+     "GLTests.test_quake3_replay",
+     "GLTests.test_render3d_minimum",
+     "GLTests.test_scenes",
+     "GLTests.test_swgl_dispatch_replay",
+     "GLTests.test_wgl_swap_control"
+    ],
+    "gl-hardware-replays": [
+     "GLTests.test_hardware_quake3_replay",
+     "GLTests.test_hardware_quake3_default_format_replay",
+     "GLTests.test_hardware_mixed_fallback"
+    ],
+    "gl-families": [
+     "TdfxGLTests",
+     "Sis300GLTests",
+     "UnichromeGLTests",
+     "I810GLTests",
+     "Rage128GLTests"
+    ]
+   },
+   "measured_seconds": {
+    "gl-core": 200,
+    "gl-hardware-replays": 406,
+    "gl-families": 301
+   }
+  },
+  "tests.host.test_presenter_display": {
+   "partitions": {
+    "PresenterTests.test_fullscreen_lifecycle_families": {
+     "env": "CIUKI_FSLIFE_FAMILIES",
+     "universe": "tests.host.test_presenter_display:fslife_families"
+    }
+   },
+   "groups": {
+    "presenter-core": [
+     "PresenterTests.test_conversion",
+     "PresenterTests.test_copy_frame_cost",
+     "PresenterTests.test_copy_frames",
+     "PresenterTests.test_cost",
+     "PresenterTests.test_flip_vbe",
+     "PresenterTests.test_fullscreen_console_startup",
+     "PresenterTests.test_gpu_window_drawables",
+     "PresenterTests.test_grant_handoff",
+     "PresenterTests.test_hiqv_firmware_primary",
+     "PresenterTests.test_lease_cursor_admission",
+     "PresenterTests.test_lease_cursor_core",
+     "PresenterTests.test_lease_pointer_route",
+     "PresenterTests.test_mode_transactions",
+     "PresenterTests.test_panic_scanout_order",
+     "PresenterTests.test_resident_primary",
+     "PresenterTests.test_resident_primary_families",
+     "PresenterTests.test_revocation",
+     "PresenterTests.test_shared_header",
+     "PresenterTests.test_ssh_capture_bands",
+     "PresenterTests.test_window_present_families"
+    ],
+    "presenter-fslife-1": [
+     {
+      "test": "PresenterTests.test_fullscreen_lifecycle_families",
+      "env": {
+       "CIUKI_FSLIFE_FAMILIES": "mach64,rage128,radeon2d,cirrus,trident,matrox"
+      }
+     }
+    ],
+    "presenter-fslife-2": [
+     {
+      "test": "PresenterTests.test_fullscreen_lifecycle_families",
+      "env": {
+       "CIUKI_FSLIFE_FAMILIES": "chipshiqv,sis300,sis315,neomagic,nv2d,unichrome"
+      }
+     }
+    ],
+    "presenter-fslife-3": [
+     {
+      "test": "PresenterTests.test_fullscreen_lifecycle_families",
+      "env": {
+       "CIUKI_FSLIFE_FAMILIES": "tdfx,riva128,vmwaresvga,s3savage,s3trio64"
+      }
+     }
+    ],
+    "presenter-fslife-4": [
+     {
+      "test": "PresenterTests.test_fullscreen_lifecycle_families",
+      "env": {
+       "CIUKI_FSLIFE_FAMILIES": "s3virge,i740,i810,intel2d,vesa"
+      }
+     }
+    ]
+   },
+   "measured_seconds": {
+    "presenter-core": 367,
+    "presenter-fslife-1": 355,
+    "presenter-fslife-2": 392,
+    "presenter-fslife-3": 316,
+    "presenter-fslife-4": 317
+   }
+  },
+  "tests.host.test_hlmenu6": {
+   "groups": {
+    "hlmenu6-desktop": [
+     "Hlmenu6Tests.test_desktop",
+     "Hlmenu6Tests.test_round2_desktop",
+     "Hlmenu6Tests.test_round3_desktop"
+    ],
+    "hlmenu6-user-a": [
+     "Hlmenu6Tests.test_user",
+     "Hlmenu6Tests.test_round2_user",
+     "Hlmenu6Tests.test_round3_user",
+     "Hlmenu6Tests.test_round4_user"
+    ],
+    "hlmenu6-user-b": [
+     "Hlmenu6Tests.test_round5_user"
+    ],
+    "hlmenu6-user-c": [
+     "Hlmenu6Tests.test_round6_user",
+     "Hlmenu6Tests.test_round7_user",
+     "Hlmenu6Tests.test_round8_user",
+     "Hlmenu6Tests.test_round9_user",
+     "Hlmenu6Tests.test_round11_user"
+    ]
+   },
+   "measured_seconds": {
+    "hlmenu6-desktop": 443,
+    "hlmenu6-user-a": 546,
+    "hlmenu6-user-b": 521,
+    "hlmenu6-user-c": 569
+   }
+  }
+ }
+}

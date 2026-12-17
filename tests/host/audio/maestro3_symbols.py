@@ -7,7 +7,8 @@ import re
 import runpy
 import subprocess
 import sys
-from symbol_namespace import defined_symbols
+from symbol_namespace import (defined_symbols, foreign_hits, foreign_objects, foreign_roots,
+                              own_object_filter)
 out = Path(sys.argv[1])
 
 
@@ -25,11 +26,11 @@ assert included == {upstream}, included
 own, _ = defined_symbols(objects)
 assert not {k: v for k, v in own.items() if len(v) > 1}
 assert all(name.startswith('maestro3') for name in own), sorted(own)
-linked = [p for base in (out, out.parent / 'f0/obj') for pattern in ('*.o', '*.a')
-          for p in base.rglob(pattern)]
-linked = [p for p in linked if not p.name.startswith('maestro3_')]
-others, skipped = defined_symbols(linked, foreign=True)
-assert not (own.keys() & others.keys()), sorted(own.keys() & others.keys())
+linked = foreign_objects(foreign_roots(root, out),
+                         is_own=own_object_filter('maestro3', [p.stem for p in sources],
+                                                  extra_names=('maestro3_test.o',)))
+others, skipped = foreign_hits(linked, own.keys())
+assert not others, {name: paths[:3] for name, paths in sorted(others.items())}
 undefined = set()
 for path in objects:
     for line in subprocess.check_output(['nm', '-u', str(path)], text=True).splitlines():

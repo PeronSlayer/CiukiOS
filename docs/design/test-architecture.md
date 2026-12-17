@@ -620,3 +620,67 @@ F1-28 implementer validation (host evidence only):
   This is loader-only evidence, not a full image/geometry/fsck T1 result.
 - No QEMU or physical sweep validation was run by the implementer. The lead
   still owes f0-smoke, f1-safe, sweep-smoke and the T23 sweep/import evidence.
+
+## Host suite groups (fx-testfix, 2026-12-17)
+
+Owner directive 2026-12-03: a host suite finishes in about 15 minutes and a test
+that hangs is a finding. Three unittest modules had outgrown one command on this
+workstation (16 cores, `nice -n 19`, one process at a time, in the `wt/testfix` lane
+worktree, 2026-12-17). Measured before the split:
+
+| Module | One command | Cause |
+| --- | --- | --- |
+| `tests.host.win32.gl.test_gl` | about 932 s (`GLTests` 618 s plus the five family classes 314 s), above 900 | the three hardware Quake III replays take 47 + 152 + 152 s, the family classes 31 to 118 s each |
+| `tests.host.test_presenter_display` | killed at 900 s with 12 of 22 families done | `test_fullscreen_lifecycle_families` is one test that builds and runs 22 families at about 55 s each, 20 minutes alone |
+| `tests.host.test_hlmenu6` | killed at 900 s after 6 of 13 tests; 2,104 s in groups | 13 tests of 111 to 519 s (`test_round5_user` alone takes 519 s) |
+
+Nothing was removed from any module. `tests/host/suite_groups.json` assigns every
+test of the three modules to exactly one group; `tests/host/suite_groups.py`
+lists, checks and runs the groups:
+
+```bash
+python3 -B tests/host/suite_groups.py list                 # "<module> <group>" lines
+python3 -B tests/host/suite_groups.py check                # coverage: every test in exactly one group
+nice -n 19 python3 -B tests/host/suite_groups.py run <module> <group>
+```
+
+`tests/host/test_suite_groups.py` (a normal host test) fails when a test of those
+modules is in no group, in two groups, or a group's recorded time reaches 900 s,
+so a new test cannot silently fall outside the sweep. Each group prints the wall
+time of every test (`TIME` lines). `test_fullscreen_lifecycle_families` is a
+*partition*: it reads the variable `CIUKI_FSLIFE_FAMILIES` (comma separated
+family names; unset means all 22, as before), the manifest lists the four
+subsets and `check` requires them to be disjoint and to equal
+`test_presenter_display.fslife_families()`, the registry's families plus VESA.
+
+| Group | Contents | Measured (s) |
+| --- | --- | --- |
+| `gl-core` | the 18 software, ABI, census and transport tests of `GLTests` | 200 |
+| `gl-hardware-replays` | `GLTests`: hardware Quake III replay, default-format replay, mixed fallback | 406 |
+| `gl-families` | `TdfxGLTests`, `Sis300GLTests`, `UnichromeGLTests`, `I810GLTests`, `Rage128GLTests` | 301 |
+| `presenter-core` | the 20 other `PresenterTests` (including console startup, 177 s, and `test_resident_primary_families`, 155 s) | 367 |
+| `presenter-fslife-1` | lifecycle: mach64, rage128, radeon2d, cirrus, trident, matrox | 355 |
+| `presenter-fslife-2` | lifecycle: chipshiqv, sis300, sis315, neomagic, nv2d, unichrome | 392 |
+| `presenter-fslife-3` | lifecycle: tdfx, riva128, vmwaresvga, s3savage, s3trio64 | 316 |
+| `presenter-fslife-4` | lifecycle: s3virge, i740, i810, intel2d, vesa | 317 |
+| `hlmenu6-desktop` | `test_desktop`, `test_round2_desktop`, `test_round3_desktop` | 443 |
+| `hlmenu6-user-a` | `test_user`, `test_round2_user`, `test_round3_user`, `test_round4_user` | 546 |
+| `hlmenu6-user-b` | `test_round5_user` | 521 |
+| `hlmenu6-user-c` | `test_round6_user`, `test_round7_user`, `test_round8_user`, `test_round9_user`, `test_round11_user` | 569 |
+
+The longest group is 569 s, about 37 % below the bound, which leaves room for a
+loaded host; group times are recorded in `measured_seconds` of the manifest and
+should be re-measured when a group nears 750 s. Running a whole module in one
+command (`python3 -B -m unittest tests.host.test_hlmenu6`) still works and is
+what a slow-host sweep must not do.
+
+Running groups side by side. A group is an independent `unittest` process, but
+the groups of one module build into the same directory (`build/host/win32/gl`,
+`build/host/presenter` and its `fslife` subtree, `build/host/hlmenu6`), so
+**groups of one module run one after another**. Groups of different modules use
+different directories; one pair (`hlmenu6-user-b` with `presenter-fslife-4`)
+was run side by side with both passing, which is the only parallel evidence.
+Under that pair `test_round5_user` took 521 s and the lifecycle group 317 s,
+the same as run alone. Keep the lane limits: at most two runner processes at once, each under the
+memory cap of the workstation scope, `nice -n 19`, 15 minutes per command (kill
+a stuck group and report it as a finding, do not retry it silently).

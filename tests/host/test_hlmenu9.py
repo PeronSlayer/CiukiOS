@@ -9,9 +9,48 @@ from tests.host.win32.user32.test_user32 import build_fixture
 ROOT=Path(__file__).resolve().parents[2]
 OUT=ROOT/'build/codex/hlmenu9'
 BASE='4e11aaef3'
+HEAP_ARITY={'RtlAllocateHeap':12,'RtlFreeHeap':12}
+
+
+def decorate_heap_exports(definition):
+    """Give the heap exports their stdcall arity in a dlltool .def text.
+
+    The real NTDLL link infers the decoration from its objects, but dlltool's
+    definition-only adapter needs it spelled out. ntdll.def lists both
+    ``name`` and ``name @ordinal`` lines (a1d309735), so the decoration is
+    inserted right after the name, before any ordinal or attribute. A line
+    already decorated, or a missing one, is an error: every export must be found exactly once.
+    """
+    for name,arity in HEAP_ARITY.items():
+        definition,count=re.subn(r'(?m)^([ \t]*'+name+r')(?![@\w])',
+                                 r'\g<1>@'+str(arity),definition)
+        if count!=1:
+            raise AssertionError('%s: expected one undecorated export line, found %d'%(name,count))
+    return definition
 
 
 class Hlmenu9Tests(unittest.TestCase):
+    def test_heap_export_decoration_forms(self):
+        for line,want in (('    RtlAllocateHeap\n','    RtlAllocateHeap@12\n'),
+                          ('    RtlAllocateHeap @405\n','    RtlAllocateHeap@12 @405\n'),
+                          ('    RtlAllocateHeap @405 PRIVATE\n','    RtlAllocateHeap@12 @405 PRIVATE\n'),
+                          ('    RtlAllocateHeap\t@405\r\n','    RtlAllocateHeap@12\t@405\r\n')):
+            with self.subTest(line=line):
+                text='EXPORTS\n'+line+'    RtlFreeHeap @581\n    RtlFreeHeapExtra @582\n'
+                got=decorate_heap_exports(text)
+                self.assertIn(want,got)
+                self.assertIn('    RtlFreeHeap@12 @581\n',got)
+                self.assertIn('    RtlFreeHeapExtra @582\n',got)  # a longer name is not rewritten
+        with self.assertRaises(AssertionError):
+            decorate_heap_exports('EXPORTS\n    RtlAllocateHeap @405\n')
+        with self.assertRaises(AssertionError):  # already decorated: no second '@12'
+            decorate_heap_exports('EXPORTS\n    RtlAllocateHeap@12 @405\n    RtlFreeHeap @581\n')
+
+    def test_current_ntdll_def_decorates_both_heap_exports(self):
+        text=decorate_heap_exports((ROOT/'sdk/win32/ntdll/ntdll.def').read_text())
+        self.assertRegex(text,r'(?m)^\s*RtlAllocateHeap@12 @405\b')
+        self.assertRegex(text,r'(?m)^\s*RtlFreeHeap@12 @581\b')
+
     def test_round6_native_accounting(self):
         # Replay the presenter's native trap through the production accounting,
         # proc_syscall and word queue. There is no host futex wait in this test.
@@ -128,9 +167,7 @@ class Hlmenu9Tests(unittest.TestCase):
         stubs.generate([ROOT/'docs/design/research/win32-layer-2026-10-14.md'],out/'generated')
         # The real NTDLL link infers stdcall decoration from its objects.
         # dlltool's definition-only adapter needs those two heap arities.
-        definition=(ROOT/'sdk/win32/ntdll/ntdll.def').read_text()
-        for name in ('RtlAllocateHeap','RtlFreeHeap'):
-            definition=re.sub(r'(?m)^(\s*'+name+r')(?=\s|$)',r'\g<1>@12',definition)
+        definition=decorate_heap_exports((ROOT/'sdk/win32/ntdll/ntdll.def').read_text())
         exports=out/'ntdll-exports.def';exports.write_text(definition)
         subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(exports),
                         '-l',str(out/'ntdll.lib')],check=True)
