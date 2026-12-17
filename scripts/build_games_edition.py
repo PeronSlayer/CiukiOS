@@ -22,6 +22,7 @@ import shutil
 import build_image
 import build_games_disk
 import build_dos_image
+import native_layout_image
 import private_payloads
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -402,9 +403,13 @@ def build(root=ROOT):
     root = Path(root).resolve()
     base = root / "build/f0/ciukios.img"
     manifest = json.loads((base.parent / "build-manifest.json").read_text())
-    # Reuse the canonical image's recorded placement, as build_cd does. Paths
-    # omitted from the map (including pinned loader/DOS inputs) stay in place.
-    placed = manifest.get("native_layout", {}).get("placement", {})
+    # Base placements own existing files, including pinned loader/DOS inputs.
+    # Keep a complete map so final readback cannot fall back to logical paths
+    # for files the Games edition adds.
+    layout = manifest.get("native_layout", {})
+    base_placement = layout.get("placement", {})
+    placed = {p["path"]: base_placement.get(p["path"], p["path"])
+              for p in manifest["payloads"]}
     # fx-privpayload: a release variant never inherits private payloads.
     private_payloads.refuse(manifest, "the canonical base image")
     revision, dirty = build_image.git_identity()
@@ -423,16 +428,23 @@ def build(root=ROOT):
         sources = {n: p for n, p in sources.items() if not n.startswith("/GAME/")}
         nested = stage / "UNIFIED.IMG"
         nested_path = "/system/dos/UNIFIED.IMG"
-        run("mcopy", "-i", volume_name(base), "::" + placed.get(nested_path, nested_path), nested)
+        run("mcopy", "-i", volume_name(base), "::" + placed[nested_path], nested)
         metadata["geometry"] = build_dos_image.resize_fat16(nested, GAMES_DOS_SECTORS)
         metadata["capacity"] = seed_dos(nested, installed, SAVE_HEADROOM)
         sidecar = stage / "UNIFIED.SHA"; sidecar.write_text(digest(nested) + "\n")
         sources.update({"/system/dos/UNIFIED.IMG": nested, "/system/dos/UNIFIED.SHA": sidecar})
+        # Games-only paths have no Base placement. Apply the canonical image
+        # placer, rather than treating absence as an identity mapping. These
+        # shortcuts/notices need no bundled-program or new marker views.
+        for name, source in sources.items():
+            if name not in placed:
+                placed[name] = (native_layout_image.place(name, native=build_image.is_native_elf(source))
+                                if layout.get("active_layout") == 1 else name)
         metadata["installed"] = [{"path": n, "sha256": digest(p), "size": p.stat().st_size} for n, p in installed.items()]
         image = stage / "ciukios.img"
         metadata["outer_capacity"] = copy_base_disk(base, image, sources, stage, manifest["payloads"], placed)
         volume = volume_name(image)
-        disk_sources = {placed.get(name, name): source for name, source in sources.items()}
+        disk_sources = {placed[name]: source for name, source in sources.items()}
         for name in disk_sources:
             parent_path = Path(name).parent
             dirs = []
@@ -455,14 +467,19 @@ def build(root=ROOT):
         result = deepcopy(manifest)
         replaced = {n.casefold() for n in disk_sources}
         result["payloads"] = [r for r in manifest["payloads"]
-                              if placed.get(r["path"], r["path"]).casefold() not in replaced]
+                              if placed[r["path"]].casefold() not in replaced]
         result["payloads"] += build_image.payload_records(sources)
+        if layout.get("active_layout") == 1:
+            placement = {p["path"]: placed[p["path"]] for p in result["payloads"]
+                         if p["path"].casefold() != placed[p["path"]].casefold()}
+            result["native_layout"].update(placement=dict(sorted(placement.items())),
+                                           files=len(result["payloads"]), moved=len(placement))
         if "dos" in result:
             result["dos"].update(image_sha256=digest(nested), size=nested.stat().st_size)
             result["dos"]["payloads"] = result["dos"].get("payloads", []) + metadata["installed"]
         result.update(edition="games", base_image_sha256=manifest["image_sha256"],
                       image_sha256=digest(image), games_edition=metadata)
-        disk_payloads = [dict(p, path=placed.get(p["path"], p["path"])) for p in result["payloads"]]
+        disk_payloads = [dict(p, path=placed[p["path"]]) for p in result["payloads"]]
         build_image.check_payloads(image, disk_payloads, set())
         require(digest(base) == manifest["image_sha256"], "canonical base changed during variant build")
         revision_after, dirty_after = build_image.git_identity()

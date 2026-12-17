@@ -15,6 +15,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_games_edition as edition
+import native_layout_views
 from games_edition_fixture import installed_fixture, native_base_fixture
 
 
@@ -331,8 +332,11 @@ class GamesEditionTests(unittest.TestCase):
     def test_native_variant_uses_recorded_dos_image_and_sidecar_placement(self):
         self.check_variant_fixture(native=True, moved_dos=True)
 
-    def check_variant_fixture(self, *, native=False, moved_dos=False):
-        # The real builder, with only the clean-Git oracle and expected title count replaced.
+    def test_native_variant_places_games_absent_from_base(self):
+        self.check_variant_fixture(native=True, base_games=False)
+
+    def check_variant_fixture(self, *, native=False, moved_dos=False, base_games=True):
+        # Real builder with synthetic Base size, clean-Git oracle and title count.
         nested = self.root / "dos.img"
         with nested.open("wb") as stream: stream.truncate(16 * 1024**2)
         run("mkfs.fat", "--invariant", "-F", "16", "-g", "16/63", "-h", "63", nested)
@@ -354,7 +358,8 @@ class GamesEditionTests(unittest.TestCase):
         layout = {}
         directories = {"/system", "/system/dos"}
         if native:
-            directories, layout_marker, layout = native_base_fixture(self.root, base_sources, moved_dos=moved_dos)
+            directories, layout_marker, layout = native_base_fixture(
+                self.root, base_sources, moved_dos=moved_dos, games=base_games)
         placed = layout.get("placement", {})
         for name in sorted(directories, key=lambda n: (n.count("/"), n)):
             run("mmd", "-i", volume, "::" + name)
@@ -381,6 +386,19 @@ class GamesEditionTests(unittest.TestCase):
             base_manifest["native_layout"] = layout
         manifest.write_text(json.dumps(base_manifest))
         before = {p: edition.digest(p) for p in (base, manifest)}
+        games_placement = {
+            "/Windows/Start Menu/Programs/Games/FIX0.lnk": "/CiukiOS/Shared/Start Menu/Programs/Games/FIX0.lnk",
+            "/system/licenses/games/fixture0/LICENSE.TXT": "/CiukiOS/System/Licenses/games/fixture0/LICENSE.TXT",
+        }
+        if native and not base_games:
+            for logical, physical in games_placement.items():
+                self.assertNotIn(logical, base_sources)
+                self.assertNotIn(logical, placed)
+                for name in (logical, physical, str(Path(physical).parent)):
+                    with self.subTest(absent_in_base=name):
+                        self.assertNotEqual(subprocess.run(
+                            ["mdir", "-i", edition.volume_name(base), "::" + name],
+                            capture_output=True).returncode, 0)
         real_payloads = edition.payloads
         with patch.object(edition.build_image, "git_identity", return_value=("a" * 40, False)), \
              patch.object(edition.build_image, "IMAGE_BYTES", base.stat().st_size), \
@@ -388,6 +406,9 @@ class GamesEditionTests(unittest.TestCase):
             output = edition.build(self.root)
         self.assertEqual({p: edition.digest(p) for p in before}, before)
         record = json.loads((output / "build-manifest.json").read_text())
+        if native:
+            placed = dict(placed, **games_placement)
+            self.assertEqual(record["native_layout"]["placement"], placed)
         self.assertEqual(record["base_image_sha256"], before[base])
         self.assertNotEqual(record["image_sha256"], before[base])
         self.assertEqual(record["image_sha256"], edition.digest(output / "ciukios.img"))
@@ -417,7 +438,11 @@ class GamesEditionTests(unittest.TestCase):
             stream.seek(offset + 512); fsinfo = stream.read(512)
             stream.seek(offset + 7 * 512); self.assertEqual(stream.read(512), fsinfo)
         if native:
-            self.assertEqual(record["native_layout"], layout)
+            for key, value in layout.items():
+                if key not in ("placement", "files", "moved"):
+                    self.assertEqual(record["native_layout"][key], value)
+            self.assertEqual(record["native_layout"]["files"], len(record["payloads"]))
+            self.assertEqual(record["native_layout"]["moved"], len(placed))
             self.assertFalse(any(p.startswith("/CiukiOS/") for p in paths))
             font = "/WINDOWS/FONTS/DejaVuSans.ttf"
             attributes = run("mattrib", "-i", volume_name, "::" + placed[font]).stdout.decode()
@@ -429,8 +454,40 @@ class GamesEditionTests(unittest.TestCase):
                                                       capture_output=True).returncode, 0)
             self.assertEqual(run("mcopy", "-i", volume_name, "::/System/Update/NATIVE.LAY", "-").stdout,
                              layout_marker)
+            rows = native_layout_views.marker_views(layout_marker)
+            for logical, physical in games_placement.items():
+                self.assertIn(logical, paths)
+                self.assertEqual(native_layout_views.resolve(rows, logical).casefold(), physical.casefold())
+                data = run("mcopy", "-i", volume_name, "::" + physical, "-").stdout
+                expected = next(p for p in record["payloads"] if p["path"] == logical)
+                self.assertEqual(len(data), expected["size"])
+                self.assertEqual(hashlib.sha256(data).hexdigest(), expected["sha256"])
+            if not base_games:
+                self.check_native_runtime(output / "ciukios.img", games_placement)
         self.assertGreaterEqual(record["games_edition"]["capacity"]["available_bytes_after"], edition.SAVE_HEADROOM)
         self.assertEqual(record["games_edition"]["outer_capacity"]["disk_bytes"], (output / "ciukios.img").stat().st_size)
+
+    def check_native_runtime(self, image, placement):
+        # Probe the unchanged Base marker and open the new files through the
+        # production namespace/FAT/VFS, comparing with independent inputs.
+        program = self.root / "games-native-test"
+        kernel = [ROOT / "src/kernel/fs" / name for name in (
+            "fs_port.c", "blkreq.c", "cache.c", "path.c", "fat.c", "vfs.c", "fs_ro.c", "iso9660.c",
+            "native_namespace.c", "native_activation.c")]
+        run("clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+            "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-pthread",
+            "-I", ROOT / "src/kernel/include", "-I", ROOT / "src/kernel/fs", "-I", ROOT / "tests/host/fs",
+            ROOT / "tests/host/fs/games_native_test.c", ROOT / "tests/host/fs/fake.c",
+            ROOT / "src/kernel/lib/sha256.c", *kernel, "-o", program)
+        shortcut = self.root / "expected.lnk"
+        shortcut.write_bytes(edition.shortcut(self.titles[0]))
+        notice = self.root / self.titles[0]["installed"]["directory"] / "LICENSE.TXT"
+        args = []
+        for logical, physical in placement.items():
+            args += [logical, physical, shortcut if logical.endswith(".lnk") else notice]
+        self.assertIn(b"PASS", run(program, image, *args).stdout)
 
 
 if __name__ == "__main__":

@@ -27,16 +27,18 @@ def installed_fixture(root, count=1):
     return titles, pins
 
 
-def native_base_fixture(root, sources, *, moved_dos=False):
-    """Use the canonical planner for a small native Base, with moved replacements."""
+def native_base_fixture(root, sources, *, moved_dos=False, games=True):
+    """Canonical native Base, optionally pre-seeding moved Games replacements."""
     import native_layout_image
 
     # Distinct old bytes and read-only flags prove the Games files are replaced
     # at their physical destinations rather than installed beside stale copies.
-    for logical, name, data in (
-            ("/WINDOWS/FONTS/DejaVuSans.ttf", "font.ttf", b"Synthetic read-only font\n"),
+    rows = [("/WINDOWS/FONTS/DejaVuSans.ttf", "font.ttf", b"Synthetic read-only font\n")]
+    if games:
+        rows += [
             ("/Windows/Start Menu/Programs/Games/FIX0.lnk", "old.lnk", b"Old shortcut\n"),
-            ("/system/licenses/games/fixture0/LICENSE.TXT", "old-license.txt", b"Old notice\n")):
+            ("/system/licenses/games/fixture0/LICENSE.TXT", "old-license.txt", b"Old notice\n")]
+    for logical, name, data in rows:
         source = root / name
         source.write_bytes(data)
         sources[logical] = source
