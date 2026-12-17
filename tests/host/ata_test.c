@@ -1655,6 +1655,7 @@ static void test_emergency_recorder(void)
 #include "ata_eh_test.inc"
 #include "ata_addin_test.inc"
 #include "atapi_dma_test.inc"
+#include "ata_vmata_test.inc"
 static void test_profile_optical_binding(void)
 {
     bool old_initialized=initialized, old_quiescing=channels[0].quiescing; initialized=true;
@@ -1791,7 +1792,8 @@ int main(int argc, char **argv)
             test_media_cd_r19(argv[1]+4);
             return failures ? 1 : 0;
         }
-        if(!strcmp(argv[1],"power-device"))test_standby_timer();
+        if(!strcmp(argv[1],"vmata"))test_vmata();
+        else if(!strcmp(argv[1],"power-device"))test_standby_timer();
         else if(!strcmp(argv[1],"ataerr"))test_ataerr();
         else if(!strcmp(argv[1],"pccard"))test_pccard_hotplug();   /* fx-cardbus round 2 */
         else if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);

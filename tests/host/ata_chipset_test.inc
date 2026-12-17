@@ -4,7 +4,8 @@ _Static_assert(ATA_CHIPSET_ABI == 1u && ATA_TIMING_WRITES == 12u, "ATA boot cont
 _Static_assert(sizeof(struct ata_timing_write) == 3u, "bounded byte-register plan entry");
 static struct {
     uint8_t regs[4][256];
-    unsigned reads, writes, drop_write;
+    uint8_t readonly[256];
+    unsigned reads, writes, drop_write, drop_from;
     uint8_t peer_status, peer_command;
     bool pll_model, pll_fail;
 } chip_model;
@@ -23,7 +24,10 @@ static uint8_t chip_read(void *ctx, const struct pci_func *p, unsigned reg)
 static void chip_write(void *ctx, const struct pci_func *p, unsigned reg, uint8_t v)
 {
     (void)ctx; CHECK(reg < 256); chip_model.writes++;
-    if (chip_model.writes != chip_model.drop_write) chip_model.regs[chip_slot(p)][reg] = v;
+    if (chip_model.writes == chip_model.drop_write ||
+        (chip_model.drop_from && chip_model.writes >= chip_model.drop_from)) return;
+    uint8_t *r = &chip_model.regs[chip_slot(p)][reg];
+    *r = (uint8_t)((*r & chip_model.readonly[reg]) | (v & ~chip_model.readonly[reg]));
 }
 static const struct ata_config_ops chip_ops = {chip_read,chip_write};
 static uint8_t chip_bm_read(void *ctx, uint16_t port)
@@ -276,6 +280,38 @@ static void chip_command_fault(struct fake *f,uint8_t command)
     }
 }
 static bool chip_peer_irq(unsigned irq,const char *owner) { (void)irq;(void)owner;return false; }
+static void test_chip_rollback(void)
+{
+    unsigned cases=0;
+    for(unsigned family=ATA_CHIP_PIIX;family<=ATA_CHIP_AMD;family++)
+    for(unsigned ch=0;ch<2;ch++)for(unsigned unit=0;unit<2;unit++)
+    for(unsigned step=0;step<ATA_TIMING_WRITES;step++) {
+        struct fake f;chip_fixture(&f,(enum ata_family)family,ch);
+        uint8_t id[512]={0};fs_wr16(id+98,0x100);fs_wr16(id+106,4);
+        fs_wr16(id+176,0x7f);fs_wr16(id+186,0x6000);
+        struct ata_timing_plan p;
+        CHECK(ata_chipset_plan(&f.channel.chipset,unit,id,&p)>=0);
+        if(step>=p.count)break;
+        uint8_t before[256],predicted[256];
+        memcpy(before,chip_model.regs[0],sizeof(before));memcpy(predicted,before,sizeof(predicted));
+        bool changes=false;
+        for(unsigned i=0;i<=step;i++) {
+            const struct ata_timing_write *w=&p.writes[i];
+            uint8_t value=(uint8_t)((predicted[w->reg]&~w->mask)|w->value);
+            if(i==step)changes=value!=predicted[w->reg];
+            predicted[w->reg]=value;
+        }
+        if(!changes)continue; /* Dropping a no-op cannot produce a refusal. */
+        chip_model.drop_write=step+1;
+        kmutex_lock(&f.channel.mutex);
+        CHECK(ata_chipset_program(&f.channel,&p)==-FS_EIO);
+        kmutex_unlock(&f.channel.mutex);
+        CHECK(!memcmp(before,chip_model.regs[0],sizeof(before)));
+        CHECK(!f.commands&&!f.channel.stopped&&!f.channel.dma.armed);
+        cases++;
+    }
+    printf("ATA chipset partial-write rollback: %u failed steps restore all original config bytes across six families: PASS\n",cases);
+}
 static void test_chip_native_irq(void)
 {
     struct fake f;chip_fixture(&f,ATA_CHIP_PIIX,0);
@@ -343,6 +379,9 @@ static void test_chip_transactions(void)
         if(!failure) {
             CHECK(result==1&&f.channel.devices[0].dma_enabled&&f.channel.devices[0].udma_mode==5);
             CHECK(f.commands==4&&!f.dma_starts);
+        } else if (failure==1) {
+            CHECK(result==1&&!f.channel.stopped&&!f.channel.devices[0].dma_enabled);
+            CHECK(!strcmp(f.channel.chipset.reason,"chipset_readback"));
         } else CHECK(result<0&&f.channel.stopped&&!f.channel.devices[0].dma_enabled);
     }
     for(unsigned fallback=0;fallback<3;fallback++) {
@@ -364,6 +403,7 @@ static void test_chip_transactions(void)
      * uncertain live command. The modeled IEN loss remains uncorrected. */
     f.channel.stopped=true;device_control(&f.channel,ATA_NIEN);CHECK(f.selected==0&&f.head==0xa0);
     registry_init();
+    test_chip_rollback();
     test_chip_native_irq();
     puts("ATA boot transaction: live-I/O refusal, PCI readback, SET FEATURES/IDENTIFY identity, VIA selection: PASS");
 }

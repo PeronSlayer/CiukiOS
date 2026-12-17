@@ -181,6 +181,39 @@ int ata_chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[512]
 { return chipset_plan(s, unit, id, p, false); }
 int ata_chipset_plan_packet(struct ata_chipset *s, unsigned unit, const uint8_t id[512], struct ata_timing_plan *p)
 { return chipset_plan(s, unit, id, p, true); }
+static int chipset_refused(struct ata_channel *c, const char *reason, int error)
+{
+    if (c) {
+        c->chipset.reason = reason;
+        klog("[ata%u] chipset program refused reason=%s error=%d", c->index, reason, error);
+    }
+    return error;
+}
+/* No device command has been issued. Restore only our bits, in reverse
+ * order (PIIX's UDMA enable occurs twice), before admitting firmware PIO.
+ * This also protects PIO fields in AMD/NVIDIA plans after a partial write. */
+static bool chipset_rollback(struct ata_channel *c, const struct ata_timing_plan *p,
+                             const uint8_t before[ATA_TIMING_WRITES], unsigned count, bool eh)
+{
+    const struct ata_chipset *s = &c->chipset;
+    bool restored = true;
+    while (count) {
+        unsigned i = --count;
+        const struct ata_timing_write *w = &p->writes[i];
+        uint32_t f = eh ? irq_save() : 0;
+        uint8_t current = s->ops->read(s->ctx, s->pci, w->reg);
+        uint8_t v = (uint8_t)((current & ~w->mask) | (before[i] & w->mask));
+        if (v != current) s->ops->write(s->ctx, s->pci, w->reg, v);
+        uint8_t observed = s->ops->read(s->ctx, s->pci, w->reg);
+        if (eh) irq_restore(f);
+        if ((observed ^ v) & w->mask) {
+            restored = false;
+            klog("[ata%u] chipset rollback reg=%02x mask=%02x expected=%02x observed=%02x",
+                 c->index, w->reg, w->mask, v, observed);
+        }
+    }
+    return restored;
+}
 static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *p, bool restore)
 {
     if (!c || !p || p->count > ATA_TIMING_WRITES || !c->chipset.pci ||
@@ -189,7 +222,7 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
         c->mutex.owner != g_current || !g_current ||
         c->active || c->dma.armed || c->dma.started || c->stopped || c->quiescing ||
         (restore ? !c->sleeping || c->sleep_owner != g_current : c->modes_published && !c->eh_mode))
-        return -FS_EBUSY;
+        return chipset_refused(c, "chipset_fence", -FS_EBUSY);
     /* fx-ataerr: after publication only libata's EH (c->eh_mode, channel
      * mutex held, its own engine stopped) reprograms a unit, for a speed-down
      * (libata-core.c ata_do_set_mode -> ->set_dmamode). Linux serializes the
@@ -199,37 +232,51 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
     /* Promise MMIO timing is repaired after hardware SET FEATURES autotiming.
      * Even an empty plan must respect the same sleep/owner/publication fence. */
     if (c->chipset.family == ATA_CHIP_PDC_NEW && !p->count)
-        return ata_addin_idle(c) ? 0 : -FS_EBUSY;
-    if (!p->count) return -FS_EBUSY;
+        return ata_addin_idle(c) ? 0 : chipset_refused(c, "chipset_master_busy", -FS_EBUSY);
+    if (!p->count) return chipset_refused(c, "chipset_empty_plan", -FS_EBUSY);
     const struct ata_chipset *s = &c->chipset;
     if (s->family == ATA_CHIP_AMD || s->family == ATA_CHIP_NV) {
         struct ata_chipset checked;
         ata_chipset_init(&checked, s->pci, s->channel, s->ops, s->ctx);
         if (checked.maximum < 0 || checked.family != s->family || checked.layout != s->layout)
-            return -FS_EOPNOTSUPP;
+            return chipset_refused(c, "chipset_recheck", -FS_EOPNOTSUPP);
     }
     uint8_t drive_status = c->ops->in8(c->port_ctx, c->control);
-    if (!drive_status || drive_status == 0xff || (drive_status & 0x88)) return -FS_EBUSY;
+    if (!drive_status || drive_status == 0xff || (drive_status & 0x88)) {
+        klog("[ata%u] chipset device status=%02x", c->index, drive_status);
+        return chipset_refused(c, "chipset_device_busy", -FS_EBUSY);
+    }
     /* Both engines must be idle before touching shared PCI timing fields. */
     uint16_t base = (uint16_t)(c->dma.base - s->channel * 8);
     unsigned engines=ata_addin_match(s->pci) ? ata_addin_channels(s->pci) : 2;
     for (unsigned i = 0; i < engines; i++) {
         if (eh && i != s->channel) continue;
         unsigned port = base + i * 8;
-        if ((c->dma.ops->in8(c->dma.ctx, (uint16_t)port) & 1) ||
-            (c->dma.ops->in8(c->dma.ctx, (uint16_t)(port + 2)) & ATA_BM_ACTIVE)) return -FS_EBUSY;
+        uint8_t command = c->dma.ops->in8(c->dma.ctx, (uint16_t)port);
+        uint8_t status = c->dma.ops->in8(c->dma.ctx, (uint16_t)(port + 2));
+        if ((command & 1) || (status & ATA_BM_ACTIVE)) {
+            klog("[ata%u] chipset master channel=%u command=%02x status=%02x", c->index, i, command, status);
+            return chipset_refused(c, "chipset_master_busy", -FS_EBUSY);
+        }
     }
     /* An EH reprogram may meet the other channel's EH on a shared field:
      * each read-modify-write is atomic on this uniprocessor kernel. */
+    uint8_t before[ATA_TIMING_WRITES];
     for (unsigned i = 0; i < p->count; i++) {
         const struct ata_timing_write *w = &p->writes[i];
         uint32_t f = eh ? irq_save() : 0;
-        uint8_t before = s->ops->read(s->ctx, s->pci, w->reg);
-        uint8_t v = (uint8_t)((before & ~w->mask) | w->value);
+        before[i] = s->ops->read(s->ctx, s->pci, w->reg);
+        uint8_t v = (uint8_t)((before[i] & ~w->mask) | w->value);
         s->ops->write(s->ctx, s->pci, w->reg, v);
-        bool ok = s->ops->read(s->ctx, s->pci, w->reg) == v;
+        uint8_t observed = s->ops->read(s->ctx, s->pci, w->reg);
         if (eh) irq_restore(f);
-        if (!ok) return -FS_EIO;
+        if ((observed ^ v) & w->mask) {
+            klog("[ata%u] chipset readback pci=%04x:%04x step=%u reg=%02x mask=%02x before=%02x expected=%02x observed=%02x",
+                 c->index, s->pci->vendor, s->pci->device, i, w->reg, w->mask, before[i], v, observed);
+            bool restored = chipset_rollback(c, p, before, i + 1, eh);
+            return chipset_refused(c, restored ? "chipset_readback" : "chipset_rollback",
+                                   restored ? -FS_EIO : -FS_EQUARANTINED);
+        }
     }
     return 0;
 }
