@@ -206,6 +206,10 @@ static void wise_pattern(uint32_t user) {
         CHECK(!w32((struct ciuki_w32_file_args){.action=W32_F_ATTR,.path=USER,.flags=0x20}).error);
         close_handle(a.result);
         struct model *m = model_add(name, 0);
+        struct fat_entry journal;
+        int journal_status=fat_lookup(&volumes[0],volumes[0].root,"CIUKIDF.LOG",&journal);
+        CHECK(!journal_status || journal_status==-FS_ENOENT);
+        bool journal_missing=journal_status==-FS_ENOENT;
         uint64_t sectors = directory_sectors(dir), before = dir_reads, barriers = foreground_barriers; double t = now_ms();
         CHECK(!move_request(from, to));
         uint64_t fences=foreground_barriers-barriers; rename_barriers+=fences;
@@ -215,10 +219,17 @@ static void wise_pattern(uint32_t user) {
              * multi-sector ownership move. Bound that work, including the
              * first fixed-size log allocation, without permitting ordinary
              * create/write/close to become synchronous. */
-            if (!baseline) CHECK(fences<=(fenced_moves==1 ? 128u : 32u));
+            /* In write-through mode even in-place moves have a fence, so
+             * the first fenced move need not allocate the redo log. */
+            if (!baseline) CHECK(fences<=(journal_missing ? 128u : 32u));
         }
         move_ms += now_ms() - t;
         uint64_t cost = dir_reads - before;
+        if (!baseline && fences>32u) {
+            CHECK(journal_missing);
+            CHECK(!fat_lookup(&volumes[0],volumes[0].root,"CIUKIDF.LOG",&journal));
+            CHECK(journal.size==11u*512u);
+        }
         total += cost; pass_total += sectors;
         /* worst in directory passes, not in absolute reads */
         if (cost * worst_sectors >= worst * sectors) { worst = cost; worst_sectors = sectors; worst_at = i; }

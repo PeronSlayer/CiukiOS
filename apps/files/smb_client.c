@@ -246,7 +246,9 @@ static int norm_path(struct smb_client *c,const char *in,char out[SMB_PATH])
     if(!c->dfs) { memcpy(out,tmp,strlen(tmp)+1);return 0; }
     size_t prefix=strlen(c->dfs_prefix),rest=strcmp(tmp,"\\")?strlen(tmp):0;
     if(prefix+rest>=SMB_PATH)return -ENAMETOOLONG;
-    memcpy(out,c->dfs_prefix,prefix);memcpy(out+prefix,tmp,rest+1);return 0;
+    /* The share root is the prefix alone ("\\server\\share", no trailing separator): tmp is then "\\", so its
+     * terminator is not at tmp[rest] and the name must be closed here. */
+    memcpy(out,c->dfs_prefix,prefix);memcpy(out+prefix,tmp,rest);out[prefix+rest]=0;return 0;
 }
 static int words(struct smb_client *c,unsigned n) { return c->wire[32]>=n?0:poison(c,-EPROTO); }
 static int64_t unix_time(uint64_t t) { return t>=116444736000000000ull?(int64_t)((t-116444736000000000ull)/10000000):0; }

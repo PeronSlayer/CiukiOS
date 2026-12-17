@@ -152,9 +152,11 @@ static void byte_boundary(struct fake *f, bool direct, bool online)
     if (online) puts("PASS IS5 online checkpoint: 1 MiB accepted with zero caller flushes; worker allocation/link checkpoints and explicit completion preserve exact bytes");
 }
 
-static void timer_boundary(struct fake *f, bool online)
+static void timer_boundary(struct fake *f, bool online, bool long_names)
 {
-    mounted(f,true); int a=create("C:/FIRST.BIN"),b=create("C:/SECOND.BIN");
+    mounted(f,true);
+    int a=create(long_names ? "C:/First.bin" : "C:/FIRST.BIN");
+    int b=create(long_names ? "C:/Second.bin" : "C:/SECOND.BIN");
     cache.writer_online=online;
     unsigned before=f->flush_calls; size_t done;
     OK(vfs_write(&table,a,"first",5,&done)); OK(vfs_write(&table,b,"second",6,&done));
@@ -165,10 +167,14 @@ static void timer_boundary(struct fake *f, bool online)
         OK(vfs_write(&table,a,"third",5,&done));
         CHECK(done==5 && f->flush_calls==before && cache_writeback_due(&cache,clock_ms));
     }
-    /* DATA, detached allocation, LFNs, and owning directory/final hints. */
-    OK(cache_writeback_tick(&cache,clock_ms)); CHECK(f->flush_calls==before+4);
+    /* DATA -> detached allocation -> owning directory/final hints. Only
+     * mixed-case names add an intervening NAMES phase; empty phases never
+     * flush. Neither fresh empty file has a live tail to link. */
+    unsigned checkpoints=long_names ? 4u : 3u;
+    OK(cache_writeback_tick(&cache,clock_ms));
+    CHECK(f->flush_calls==before+checkpoints);
     struct cache_completion state; OK(cache_completion(&cache,&f->dev,&state)); CHECK(!state.incomplete);
-    clock_ms+=1000; OK(cache_writeback_tick(&cache,clock_ms)); CHECK(f->flush_calls==before+4);
+    clock_ms+=1000; OK(cache_writeback_tick(&cache,clock_ms)); CHECK(f->flush_calls==before+checkpoints);
     OK(cache_completion(&cache,&f->dev,&state)); CHECK(!state.incomplete);
     cache.writer_online=false;
     OK(vfs_close(&table,a)); OK(vfs_close(&table,b)); unmounted(); fake_reset(f);
@@ -259,7 +265,8 @@ int main(int argc,char **argv)
         pressure_boundary(&f,false); pressure_boundary(&f,true);
         byte_boundary(&f,false,false); byte_boundary(&f,true,false);
         byte_boundary(&f,false,true); byte_boundary(&f,true,true);
-        timer_boundary(&f,false); timer_boundary(&f,true); cuts(&f,false);
+        timer_boundary(&f,false,false); timer_boundary(&f,true,false);
+        timer_boundary(&f,false,true); timer_boundary(&f,true,true); cuts(&f,false);
         fake_close(&f);
     }
     CHECK(!fs_host_contig_live);

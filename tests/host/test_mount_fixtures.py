@@ -118,6 +118,7 @@ void task_start(struct task *t) { (void)t; CHECK(false); }
 /* init.c's boot-log checkpoint polls in 1 ms sleeps (as runtime_init_test.c). */
 void task_sleep_ms(uint32_t ms) { CHECK(ms == 1); g_ticks += ms; }
 int ata_init(void) { ata_calls++; return 0; }
+bool ata_setup_install_allowed(const struct ata_device *d) { (void)d; CHECK(false); return false; }
 struct ata_device *ata_device_get(unsigned c, unsigned u)
 { CHECK(c < ATA_CHANNELS && u < 2); ata_lookups++; CHECK(!ata_calls); return 0; }
 int atapi_ready(struct ata_device *device) { (void)device; CHECK(false); return -FS_EIO; }

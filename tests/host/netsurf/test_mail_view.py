@@ -74,7 +74,15 @@ class MailViewTests(unittest.TestCase):
         parent = ROOT / "build/host"; parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="mail-view-", dir=parent) as directory:
             out = Path(directory)
+            # NetSurf opens its own default.css by realpath, and the mail view
+            # reads only below the resource root it was given. CiukiOS has no
+            # symbolic links, so both spell one path there; a build tree
+            # reached through a link must be spelled the same way here, or the
+            # base stylesheet is refused and no page ever completes.
+            resource_root = (BROWSER / "stage/system/netsurf").resolve(strict=True)
             server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            self.addCleanup(server.close)
+            self.addCleanup(client.close)
             server.settimeout(0.2)
             stop = threading.Event(); errors = []; requested = []; notices = []
             def message(op, token, text):
@@ -133,9 +141,16 @@ class MailViewTests(unittest.TestCase):
             capture = out / "page.xrgb"
             try:
                 completed = subprocess.run(["nice", "-n", "19", binary, "-w", "320", "-h", "200", "-f", "ram",
-                    "--ciuki-resources=" + str(BROWSER / "stage/system/netsurf"), "--ciuki-capture=" + str(capture),
+                    "--ciuki-resources=" + str(resource_root), "--ciuki-capture=" + str(capture),
                     "--mail-view", "--help-store-fd=" + str(client.fileno()), *extra, start],
                     pass_fds=(client.fileno(),), capture_output=True, text=True, timeout=60)
+            except subprocess.TimeoutExpired as error:
+                # Keep the deadline, but expose FETCH/BODY progress and the
+                # child's diagnostics (their last 4 KB) instead of an opaque
+                # subprocess timeout.
+                self.fail(f"mail view exceeded 60 seconds; requested={requested!r} "
+                          f"notices={notices!r} server_errors={errors!r}; "
+                          f"stdout={(error.stdout or '')[-4096:]!r}; stderr={(error.stderr or '')[-4096:]!r}")
             finally:
                 client.close(); stop.set(); thread.join(timeout=3); server.close()
             self.assertFalse(thread.is_alive())

@@ -165,8 +165,16 @@ int main(void)
     struct np_router *r=v->network;struct np_identity who={1000,7};
     struct np_mapping map={.letter='Z',.target="\\\\Fs1\\Root",.user="User",.domain="Domain"};
     int mapped=np_map(r,who,&map,"Password");
-    assert(!mapped && opened==1 && server.tree_connects==1);
+    fprintf(stderr,"DFS map: mapped=%d opened=%u tree_connects=%u\n",mapped,opened,server.tree_connects);
+    assert(!mapped);
+    assert(opened==1);
+    assert(server.tree_connects==1);
+    /* The check of the mapped root names it exactly, with nothing after the share: an unterminated name followed
+     * by stack bytes maps or fails by chance. */
+    assert(!strcmp(server.last_path,"\\Fs1\\Root"));
     struct np_info info;
+    listed=0;assert(!np_list(r,who,"Z:\\",found,&listed) && listed==1 && !strcmp(listed_name,"roots") && !strcmp(server.last_path,"\\Fs1\\Root\\*"));
+    assert(!np_stat(r,who,"Z:\\",&info) && (info.attributes&16) && !strcmp(server.last_path,"\\Fs1\\Root"));
 
     /* A plain name in the DFS root: full \server\share\path form, no referral. */
     assert(!np_stat(r,who,"Z:\\plain",&info) && info.size==3 && !strcmp(server.last_path,"\\Fs1\\Root\\plain") && !server.referrals);

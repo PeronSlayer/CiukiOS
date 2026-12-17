@@ -23,6 +23,7 @@ void test_ata_detach_replaced(void *channel);
 static unsigned holder_ready;
 static bool mutation_only;
 static unsigned stop_flushing;
+static unsigned stop_writes, stop_flushes;
 static struct blkdev *racing_device;
 static void wait_for(unsigned *flag)
 {
@@ -34,6 +35,11 @@ static void wait_for(unsigned *flag)
 static int lost_during_flush(struct blkdev *dev)
 {
     CHECK(dev == racing_device);
+    CHECK(!stop_flushing); /* a second transport flush after loss is forbidden */
+    /* Stop may replay recovery metadata before this flush announces loss.
+     * From this boundary onward neither Stop nor detach may issue I/O. */
+    stop_writes = media[1].writes + media[2].writes;
+    stop_flushes = media[1].flush_calls + media[2].flush_calls;
     __atomic_store_n(&stop_flushing, 1, __ATOMIC_RELEASE);
     wait_for(&recovery_lost);
     /* Removal has announced loss, but must wait for Stop's reservation.
@@ -104,6 +110,15 @@ int main(int argc, char **argv)
             pthread_t remover; OK(pthread_create(&remover, 0, remove_during_stop, s));
             CHECK(pcp_ata_prepare_stop(channels, 1) == -FS_EIO);
             OK(pthread_join(remover, 0));
+            CHECK(media[1].writes + media[2].writes == stop_writes);
+            CHECK(media[1].flush_calls + media[2].flush_calls == stop_flushes);
+            /* The armed overlay has exactly one sector. Its replay writes
+             * that sector before the first flush; no other preparation I/O
+             * is needed here (this session's FAT flags are already dirty). */
+            CHECK(stop_writes==writes+1 && stop_flushes==flushes);
+            printf("Stop preparation writes=%u flushes=%u; post-loss writes=0 flushes=0\n",
+                   stop_writes-writes,stop_flushes-flushes);
+            writes=stop_writes; flushes=stop_flushes;
             CHECK(!s->vfs.volumes[4] && s->vfs.volumes[5]);
             removal_recovery_check();
         }
