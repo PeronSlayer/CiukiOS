@@ -1466,7 +1466,7 @@
       },
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-updatedist round 3: user-visible message naming the ciuki-update command and drive C:; translation text, no installed-path operation.", "hits": [
-         ["73068c0e94856626dbe0a50cab77c468339b65cba9892c91b6c87ccd46571658", [4845]]
+         ["a7479fc7a247517fdf0e66bf4da2298fef19edfa941e496c119c5758df24060b", [4845]]
        ]}
     ],
     "apps/accessories/quickview.h": [
@@ -18216,11 +18216,12 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
-         ["ab46bbde62e2bcf5f9f89e6275c279e7d2efb56db964539e8d6411f2ac72d8fa", [250]]
+         ["ab46bbde62e2bcf5f9f89e6275c279e7d2efb56db964539e8d6411f2ac72d8fa", [250]],
+         ["8d8202a62b4d33c868c85d720a25c4af31ebaf46337cc7943c622c66c4917325", [375]]
        ]},
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
-         ["0412a94c9863232f23d3b1a571fffed6d0e1e05c70b3934aa5a81bde236772e9", [27]]
+         ["1a71fa3b00cda8e438ca64eaac99749593b611cfdccec74ec1c0ecfa11891472", [27]]
        ]},
       {"action": "reference", "folders": ["SETTINGS"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
@@ -35414,7 +35415,8 @@
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["0bd2104f81e3a1f05924bc354d72aa07ae0142ac64824484f95ed2b78bd7a6d8", [4993]],
-         ["679fe1468b6a316113f98236ddcb80844dea419bc2f1fae310e9451b5ccc30f3", [5021]]
+         ["679fe1468b6a316113f98236ddcb80844dea419bc2f1fae310e9451b5ccc30f3", [5021]],
+         ["6c1faeb3b47b07dac6e9446b1719b355989464c8f3369a5e1bf32c54a5f38e71", [5037]]
        ]},
       {"action": "reference", "folders": ["SETTINGS"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
@@ -43704,7 +43706,7 @@
        ]},
       {"action": "move", "folders": ["UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["02401e39c27fb2e4393263d92af3df421abd030a29fe5862e138f06da1f5a63b", [522]]
+         ["5008a4767bfdbec019da1e143b183c8b533f5a7ca5539725aefaa2c587b108da", [894]]
        ]}
     ],
     "src/kernel/include/ciuki/update_feed.h": [
@@ -43738,7 +43740,7 @@
     "apps/accessories/update_centre.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-updatedist round 3: user-visible message naming the ciuki-update command and drive C:; translation text, no installed-path operation.", "hits": [
-         ["9b5b2dd2a154ef4772fae46eb03d7e6c2a945be5310d56c4a5f99bdfd87c6826", [217]]
+         ["79e44cf5be1246bc3250f2163f54bd7818180fae0d1691da0224fbd8fe5a0472", [221]]
        ]}
     ],
     "sdk/netsurf/port/tls.h": [

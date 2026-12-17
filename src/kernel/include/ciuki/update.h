@@ -217,11 +217,16 @@ void update_trial_defaults(struct update_trial *out);
 struct update_cache_state {
     bool selected, complete;      /* a download is recorded; it is whole and verified */
     uint32_t total, held;         /* declared size; bytes in PACKAGE.CUP */
-    uint32_t sequence;            /* the channel's highest accepted feed sequence (0: none) */
+    uint32_t sequence;            /* the channel's highest accepted feed sequence (0: none); round 5: its floor */
     char sha256[UPDATE_HEX];
     char name[64];                /* the package's file name from the feed */
     char channel[32];
+    bool damaged;                 /* round 5 (INFO): the channel's record needs REPAIR */
+    bool floor_unknown;           /* round 5 (INFO): its floor cannot be known; REPAIR needs the administrator's sequence */
 };
+/* Round 5: sequence is the channel's floor, the highest of its record, the
+ * boot memory and an authentic FEED.TXT of the channel ("" the first row's
+ * channel); damaged/floor_unknown as REPAIR would find them. */
 int update_cache_info(struct vfs_table *, unsigned drive, const char *channel, struct update_cache_state *);
 /* message = the 22-byte domain prefix and the feed text; sig = feed.sig (DER).
  * -EILSEQ bad signature; -ESTALE (116) older sequence, or the same sequence
@@ -233,17 +238,27 @@ int update_cache_info(struct vfs_table *, unsigned drive, const char *channel, s
  * its readable sequence is that channel's floor (-ESTALE below it; the same
  * sequence is accepted, its bytes being unknown); -EIO while the channel's
  * floor is unknown (its sequence field damaged, or a line naming no channel
- * and no row of its own) until update_cache_repair. */
+ * and no row of its own) until update_cache_repair. Round 5: the floor is
+ * the highest of the channel's record, the boot memory and FEED.TXT when
+ * that is the channel's authentic feed (a readable row holds its SHA-256 or
+ * FEED.SIG verifies); a damaged line names a channel only with exactly two
+ * spaces; a list with no line but its header, or a missing list next to
+ * FEED.TXT, has lost its rows. The list is written before FEED.TXT. */
 int update_cache_feed(struct vfs_table *, unsigned drive, const uint8_t *message, size_t bytes,
                       const uint8_t *sig, size_t sig_len, const char *channel, int64_t now_utc, uint32_t *sequence,
                       char reason[96]);
 /* Round 4: an administrator's repair of a damaged FEEDSEQ.TXT for channel
- * ("" or NULL: the configured one): a floor-only row at the highest of its
- * own readable sequences, the sequence the kernel saw for it in this boot
- * and given (0: none); -EINVAL when none is known (the administrator must
- * give it) or the name is not a channel. Lines naming no channel are
- * removed; other channels' damaged lines are kept. 0 also when the
- * channel's record is not damaged (nothing written). */
+ * ("" or NULL: the configured one): a row at the highest of its own
+ * readable sequences, the sequence the kernel saw for it in this boot and
+ * (round 5) its authentic FEED.TXT, with FEED.TXT's SHA-256 when that is the
+ * feed at the floor, else floor-only. Round 5: given (0: none) only when
+ * none of these is known, never above a known floor; -EINVAL when none is
+ * known and none given (the administrator must give it) or the name is not
+ * a channel. Lines naming no channel are removed only when repairing the
+ * configured channel or when its floor is known without them (-EINVAL
+ * otherwise: repair the configured channel first); other channels' damaged
+ * lines are kept. 0 also when the channel's record is not damaged (nothing
+ * written). */
 int update_cache_repair(struct vfs_table *, unsigned drive, const char *channel, uint32_t given, char reason[96]);
 /* Host tests: forget what this boot has seen (a new boot). */
 void update_cache_forget(void);

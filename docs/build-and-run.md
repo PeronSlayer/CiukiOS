@@ -567,10 +567,15 @@ list`, `trust remove <sha256>`); CiukiOS Update never reads a user's personal
 Trusted Roots. `ciuki-update repair [channel=<name>] [sequence=<n>]`
 repairs a damaged record of accepted feeds for one channel (default: the
 configured one): it keeps the channel's last known feed sequence as a
-floor, from the record itself, from what the kernel saw since the last
-start, or from `sequence=` (the `sequence` line of the last feed published
-for the channel), which it needs when the record's own sequence is
-unreadable (`repair=refused`).
+floor, the highest of the record itself, what the kernel saw since the last
+start and the stored last feed (`C:\SYSTEM\UPDATE\FEED.TXT`) when that is
+the channel's signed feed. It first prints what it recovers (`floor=<n>` or
+`floor=unknown`, `record=damaged|sound`). `sequence=` (the `sequence` line
+of the last feed published for the channel) is used only when the floor is
+unknown (`repair=refused` without it); it never raises a known floor
+(`given=<n> used=no`). A record line that names no channel is removed only
+by a repair of the configured channel, or while that channel's floor is
+known; otherwise the repair asks to repair the configured channel first.
 
 On CiukiOS (administrators): `ciuki-update stage <package.cup>` verifies the
 signature and every file hash and arms the apply for the next start;

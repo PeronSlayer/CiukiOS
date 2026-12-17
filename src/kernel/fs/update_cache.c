@@ -25,6 +25,11 @@
  * identity, as for any other .cup file. Round 4 (14.13): a damaged line of
  * the record of accepted feeds affects only its own channel's floor; a
  * channel whose floor cannot be known waits for an administrator's REPAIR.
+ * Round 5 (14.14): a channel's floor is the highest of its own record, the
+ * boot memory and the stored FEED.TXT when that is the channel's authentic
+ * feed (TUF keeps the trusted version in the persisted signed metadata), so
+ * one damaged byte of the record, a truncated record or a lost one never
+ * lowers it; the record is written before FEED.TXT.
  * Host-tested over the production FAT/VFS (tests/host/fs/test_update_cache.c).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/update.h>
@@ -45,26 +50,45 @@ extern void klog(const char *, ...) __attribute__((weak));
 /* Round 4 (14.13): what the damaged lines of FEEDSEQ.TXT leave, channel by
  * channel; a channel's floor never comes from another channel's row. A
  * damaged line whose first field is a channel name (no longer than a row,
- * at most two spaces) belongs to that channel: when its sequence field reads
+ * exactly two spaces, round 5) belongs to that channel: when its sequence field reads
  * as a number followed by a space, that number is the channel's floor (a
  * damaged SHA-256 alone keeps it); otherwise the channel's floor is unknown.
  * A damaged line that names no channel, or a list longer than any the
  * kernel writes, leaves every channel without a row of its own an unknown
- * floor. FEED, BEGIN and STAGE refuse a channel whose floor is unknown
- * (EIO) until an administrator's REPAIR gives it one. */
+ * floor. Round 5: a damaged line names a channel only when it has exactly
+ * two spaces, as a row has; a list with no line but its header (the kernel
+ * never writes one), or a missing list next to an existing FEED.TXT, has
+ * lost its rows and names no channel either. Such a channel's floor is
+ * still known when the boot memory or an authentic FEED.TXT of the channel
+ * gives it.
+ * FEED, BEGIN and STAGE refuse a channel whose floor is unknown (EIO) until
+ * an administrator's REPAIR gives it one. */
 struct damaged_channel {
     char channel[UPDATE_FEED_CHANNEL_MAX + 1];
     uint32_t floor;                /* the highest sequence its damaged lines show */
     bool unknown;                  /* one of its damaged lines has no readable sequence */
 };
 struct sequence_damage {
-    bool all;                      /* a damaged line that names no channel */
+    bool all;                      /* a damaged line that names no channel, or lost rows */
     bool lossy;                    /* longer than any list the kernel writes, or a ninth damaged channel */
+    bool lost;                     /* round 5: the list lost its rows (none readable, or missing next to FEED.TXT) */
     unsigned count;                /* channels with damaged lines */
     struct damaged_channel ch[SEQUENCE_ROWS];
     unsigned lines;                /* damaged lines */
     unsigned unnamed;              /* damaged lines naming no channel */
 };
+/* Round 5: FEED.TXT, the last feed the kernel accepted (of any channel). */
+struct stored_feed {
+    bool present;                  /* it exists, or could not be opened for another reason than its absence */
+    int error;                     /* a read error other than its absence (0: none) */
+    bool trusted;                  /* it parses as a feed and its bytes are authentic: a readable row of the
+                                    * list holds its SHA-256, or FEED.SIG verifies with the built-in key */
+    char channel[UPDATE_FEED_CHANNEL_MAX + 1];
+    uint32_t sequence;
+    char sha256[UPDATE_HEX];
+    const char *text; size_t n;    /* its bytes, in feed_buf after the domain prefix (trusted only) */
+};
+enum list_source { LIST_NONE, LIST_TXT, LIST_NEW };
 struct cache_work {
     struct vfs_table *t; unsigned drive;
     char a[FS_PATH_BYTES], b[FS_PATH_BYTES], c[FS_PATH_BYTES];
@@ -72,7 +96,10 @@ struct cache_work {
     char text[SEQUENCE_TEXT];      /* small files; FEEDSEQ.TXT as written */
     char raw[SEQUENCE_TEXT];       /* round 4: FEEDSEQ.TXT as read (damaged lines are kept from it) */
     size_t raw_n;
+    enum list_source list;         /* round 5: which file read_sequences read */
     struct sequence_damage damage; /* round 3: set by read_sequences */
+    struct stored_feed feed;       /* round 5: set by read_stored_feed */
+    uint8_t *feed_buf;             /* the domain prefix and FEED.TXT (FEED_BUF bytes), allocated on demand */
     /* round 2: the offer check (the identities, a feed record and its header) */
     char identity[UPDATE_HEX], dos[UPDATE_HEX], channel[UPDATE_FEED_CHANNEL_MAX + 1];
     struct update_feed_header header;
@@ -101,7 +128,12 @@ static struct cache_work *cwork(struct vfs_table *t, unsigned drive)
     w->t = t; w->drive = drive;
     return w;
 }
-static void cfree(struct cache_work *w) { fs_contig_free(w, sizeof(*w)); }
+#define FEED_BUF (UPDATE_FEED_DOMAIN_BYTES + UPDATE_FEED_MAX + 1u)
+static void cfree(struct cache_work *w)
+{
+    if (w->feed_buf) fs_contig_free(w->feed_buf, FEED_BUF);
+    fs_contig_free(w, sizeof(*w));
+}
 static int cmkdir(struct cache_work *w, const char *path)
 {
     int e = cjoin(w->b, w->drive, path);
@@ -122,17 +154,22 @@ static int cwrite(struct cache_work *w, const char *path, const void *data, size
     int c = cerr(vfs_close(w->t, fd));
     return e ? e : c;
 }
-/* A small text file into w->text (NUL-terminated); -ENOENT when absent. */
-static int cread(struct cache_work *w, const char *path, size_t *n)
+/* Up to cap bytes of a file into buf; -ENOENT when absent. */
+static int cload(struct cache_work *w, const char *path, void *buf, size_t cap, size_t *n)
 {
+    *n = 0;
     int e = cjoin(w->a, w->drive, path);
     if (e) return e;
     int fd = vfs_open(w->t, w->a, VFS_READ, VFS_DENY_WRITE, 0);
     if (fd < 0) return cerr(fd);
-    *n = 0;
-    e = cerr(vfs_read(w->t, fd, w->text, sizeof(w->text) - 1, n));
+    e = cerr(vfs_read(w->t, fd, buf, cap, n));
     int c = cerr(vfs_close(w->t, fd));
-    if (!e) e = c;
+    return e ? e : c;
+}
+/* A small text file into w->text (NUL-terminated); -ENOENT when absent. */
+static int cread(struct cache_work *w, const char *path, size_t *n)
+{
+    int e = cload(w, path, w->text, sizeof(w->text) - 1, n);
     w->text[e ? 0 : *n] = 0;
     return e;
 }
@@ -187,28 +224,41 @@ struct sequence_row { char channel[UPDATE_FEED_CHANNEL_MAX + 1]; uint32_t sequen
  * its bytes are not known; TUF 1.0.37 5.4.3.1 treats an equal version as
  * the trusted one, never as a rollback). */
 #define SEQUENCE_FLOOR_ONLY "0000000000000000000000000000000000000000000000000000000000000000"
+/* Round 5: the line a rewrite keeps after a list lost its rows (it names no
+ * channel, so every channel without a row stays unknown until REPAIR). */
+#define SEQUENCE_LOST "# rows lost: a channel without a row needs ciuki-update repair"
 
 /* Round 4: the highest sequence the kernel has seen for each channel in this
- * boot (clean readable rows, accepted feeds, repairs), which REPAIR recovers
- * for a channel whose own sequence field is damaged. Written and read only under the update flag (every mutating
- * UPDATE_CACHE action and STAGE's admission hold it; INFO never touches it). */
+ * boot (clean readable rows, accepted feeds, repairs; round 5: authentic
+ * FEED.TXT), which is part of a channel's floor (round 5) and which REPAIR
+ * recovers. Written only under the update flag (every mutating UPDATE_CACHE
+ * action and STAGE's admission hold it); round 5: INFO reads it without the
+ * flag, so an entry is complete before the count that publishes it
+ * (release/acquire) and a sequence is one aligned 32-bit word. */
 static struct { char channel[UPDATE_FEED_CHANNEL_MAX + 1]; uint32_t sequence; } seen[SEQUENCE_ROWS];
 static unsigned seen_count;
 static void remember(const char *channel, size_t n, uint32_t sequence)
 {
     if (!update_feed_channel_ok(channel, n)) return;
-    for (unsigned i = 0; i < seen_count; i++)
-        if (update_feed_is(channel, n, seen[i].channel)) { if (sequence > seen[i].sequence) seen[i].sequence = sequence; return; }
-    if (seen_count == SEQUENCE_ROWS) return;          /* the kernel admits at most eight channels */
-    update_feed_copy(seen[seen_count].channel, sizeof(seen[seen_count].channel), channel, n);
-    seen[seen_count++].sequence = sequence;
+    unsigned count = __atomic_load_n(&seen_count, __ATOMIC_RELAXED);
+    for (unsigned i = 0; i < count; i++)
+        if (update_feed_is(channel, n, seen[i].channel)) {
+            if (sequence > __atomic_load_n(&seen[i].sequence, __ATOMIC_RELAXED)) __atomic_store_n(&seen[i].sequence, sequence, __ATOMIC_RELAXED);
+            return;
+        }
+    if (count == SEQUENCE_ROWS) return;               /* the kernel admits at most eight channels */
+    update_feed_copy(seen[count].channel, sizeof(seen[count].channel), channel, n);
+    __atomic_store_n(&seen[count].sequence, sequence, __ATOMIC_RELAXED);
+    __atomic_store_n(&seen_count, count + 1u, __ATOMIC_RELEASE);
 }
 static bool recall(const char *channel, uint32_t *sequence)
 {
-    for (unsigned i = 0; i < seen_count; i++) if (update_same(seen[i].channel, channel)) { *sequence = seen[i].sequence; return true; }
+    unsigned count = __atomic_load_n(&seen_count, __ATOMIC_ACQUIRE);
+    for (unsigned i = 0; i < count; i++)
+        if (update_same(seen[i].channel, channel)) { *sequence = __atomic_load_n(&seen[i].sequence, __ATOMIC_RELAXED); return true; }
     return false;
 }
-void update_cache_forget(void) { __builtin_memset(seen, 0, sizeof(seen)); seen_count = 0; }
+void update_cache_forget(void) { __atomic_store_n(&seen_count, 0u, __ATOMIC_RELEASE); __builtin_memset(seen, 0, sizeof(seen)); }
 
 /* One line of FEEDSEQ.TXT (p, len without its LF). */
 enum line_kind { LINE_HEADER, LINE_ROW, LINE_CHANNEL, LINE_NONE };
@@ -220,7 +270,10 @@ struct sequence_line {
 /* LINE_ROW: a well-formed row (still damage when it repeats a channel or is
  * a ninth); LINE_CHANNEL: a damaged line of the channel in its first field;
  * LINE_NONE: a damaged line naming no channel, including one longer than a
- * row or with more than two spaces (it may hold other channels' rows). */
+ * row (it may hold other channels' rows). Round 5: a damaged line names its
+ * channel only with exactly the two spaces of a row; with fewer or more its
+ * first field may be a channel name damaged into another one, or a row cut
+ * or merged ("bet", "betax57 <hash>"), so it names none. */
 static enum line_kind classify(const char *p, size_t len, bool terminated, bool first, struct sequence_line *l)
 {
     l->p = p; l->len = len; l->terminated = terminated; l->known = false; l->sequence = 0;
@@ -230,7 +283,7 @@ static enum line_kind classify(const char *p, size_t len, bool terminated, bool 
     if (!update_feed_channel_ok(p, s1)) return LINE_NONE;
     unsigned spaces = 0;
     for (size_t i = 0; i < len; i++) spaces += p[i] == ' ';
-    if (len > SEQUENCE_ROW_MAX || spaces > 2) return LINE_NONE;
+    if (len > SEQUENCE_ROW_MAX || spaces != 2) return LINE_NONE;
     size_t s2 = s1 < len ? s1 + 1 : len; while (s2 < len && p[s2] != ' ') s2++;
     uint64_t seq = 0;
     if (s2 < len && update_feed_decimal(p + s1 + 1, s2 - s1 - 1, UINT32_MAX, &seq)) { l->known = true; l->sequence = (uint32_t)seq; }
@@ -281,13 +334,14 @@ static void damage_channel(struct sequence_damage *d, const struct sequence_line
 static int read_sequences(struct cache_work *w, struct sequence_row rows[SEQUENCE_ROWS], unsigned *count_out, bool remember_rows)
 {
     size_t n = 0;
-    *count_out = 0; w->raw_n = 0;
+    *count_out = 0; w->raw_n = 0; w->list = LIST_NONE;
     __builtin_memset(&w->damage, 0, sizeof(w->damage));
     /* A cut between the delete of the old list and the rename of the new one
      * leaves only FEEDSEQ.NEW, complete (written and committed first). */
     int e = cread(w, UPDATE_FEED_SEQUENCES, &n);
-    if (e == -FS_ENOENT) e = cread(w, UPDATE_FEED_SEQUENCES_NEW, &n);
-    if (e == -FS_ENOENT) return 0;
+    if (!e) w->list = LIST_TXT;
+    if (e == -FS_ENOENT) { e = cread(w, UPDATE_FEED_SEQUENCES_NEW, &n); if (!e) w->list = LIST_NEW; }
+    if (e == -FS_ENOENT) return 0;                     /* round 5: read_state decides whether that is damage */
     if (e) return e;
     __builtin_memcpy(w->raw, w->text, n); w->raw_n = n;
     struct sequence_damage *d = &w->damage;
@@ -322,36 +376,117 @@ static int read_sequences(struct cache_work *w, struct sequence_row rows[SEQUENC
         }
     return 0;
 }
-/* What the list says about one channel. */
+/* Round 5 (14.14): FEED.TXT into w->feed. It counts for a channel's floor
+ * only when it parses as a feed and its bytes are authentic: a readable row
+ * of the list holds its SHA-256 (the kernel wrote that row after verifying
+ * the feed), or FEED.SIG verifies over the domain prefix and the text with
+ * the built-in update key. TUF 1.0.37 keeps the trusted version in the
+ * persisted signed metadata itself (5.4.5 persists timestamp.json; 5.4.3.1
+ * compares with "the trusted timestamp metadata file"), so the stored feed
+ * is a floor the list cannot lower. Only an allocation failure is returned;
+ * a read error leaves it present and not trusted (feed.error). */
+static int read_stored_feed(struct cache_work *w, const struct sequence_row *rows, unsigned count)
+{
+    struct stored_feed *f = &w->feed;
+    __builtin_memset(f, 0, sizeof(*f));
+    if (!w->feed_buf && !(w->feed_buf = fs_contig_alloc(FEED_BUF))) return -FS_ENOMEM;
+    char *text = (char *)w->feed_buf + UPDATE_FEED_DOMAIN_BYTES;
+    size_t n = 0;
+    int e = cload(w, UPDATE_FEED_TEXT, text, UPDATE_FEED_MAX + 1u, &n);
+    if (e == -FS_ENOENT) return 0;
+    f->present = true;
+    if (e) { f->error = e; return 0; }
+    struct update_feed_header h;
+    if (!n || n > UPDATE_FEED_MAX || !update_feed_parse(text, n, &h, 0, 0, 0)) return 0;
+    uint8_t digest[32]; char hex[UPDATE_HEX];
+    sha256(text, n, digest); (void)update_hex(digest, 32, hex, sizeof(hex));
+    bool authentic = false;
+    for (unsigned i = 0; i < count && !authentic; i++) authentic = update_same(rows[i].sha256, hex);
+    if (!authentic) {
+        uint8_t sig[UPDATE_SIGNATURE_MAX]; size_t sl = 0;
+        if (!cload(w, UPDATE_FEED_SIGNATURE, sig, sizeof(sig), &sl) && sl) {
+            __builtin_memcpy(w->feed_buf, UPDATE_FEED_DOMAIN, UPDATE_FEED_DOMAIN_BYTES);
+            authentic = !update_verify_signature(w->feed_buf, UPDATE_FEED_DOMAIN_BYTES + n, sig, sl);
+        }
+    }
+    if (!authentic) return 0;
+    f->trusted = true;
+    update_feed_copy(f->channel, sizeof(f->channel), h.channel, update_slen(h.channel));
+    f->sequence = h.sequence;
+    update_feed_copy(f->sha256, sizeof(f->sha256), hex, 64);
+    f->text = text; f->n = n;
+    return 0;
+}
+/* Round 5: the list (read_sequences), then FEED.TXT. The kernel writes the
+ * list before FEED.TXT, and every list it writes has a row; so a list with
+ * no line but its header (FEEDSEQ.TXT empty or truncated to the header, or
+ * such a FEEDSEQ.NEW next to a FEED.TXT: a first list cut short leaves an
+ * empty FEEDSEQ.NEW and no FEED.TXT), or a missing list next to a FEED.TXT,
+ * has lost its rows: no channel's floor is known from it (a damaged line
+ * of its own, or one naming no channel, already says what it can).
+ * remember_rows: the mutating callers also put an authentic FEED.TXT into
+ * the boot memory. */
+static int read_state(struct cache_work *w, struct sequence_row rows[SEQUENCE_ROWS], unsigned *count, bool remember_rows)
+{
+    int e = read_sequences(w, rows, count, remember_rows);
+    if (!e) e = read_stored_feed(w, rows, *count);
+    if (e) return e;
+    if (!*count && !w->damage.lines && (w->list == LIST_TXT || w->feed.present)) {
+        w->damage.lost = w->damage.all = true; w->damage.lines++;
+    }
+    if (remember_rows && w->feed.trusted) remember(w->feed.channel, update_slen(w->feed.channel), w->feed.sequence);
+    return 0;
+}
+/* What the list, the boot memory and FEED.TXT say about one channel. */
 struct channel_view {
     int row;                       /* its readable row in rows[], -1 none */
     int damaged;                   /* its entry in w->damage.ch[], -1 none */
+    bool record_unknown;           /* the list alone cannot give its floor */
+    bool other;                    /* round 5: the boot memory or an authentic FEED.TXT of the channel gives a floor */
     bool unknown;                  /* its floor cannot be known: refused until REPAIR */
-    bool hashless;                 /* no readable row holds the floor with its feed's SHA-256 */
+    bool row_at_floor;             /* its readable row holds the floor with a feed's SHA-256 */
+    bool feed_at_floor;            /* round 5: FEED.TXT is its authentic feed at the floor */
+    bool repair;                   /* round 5: the list needs REPAIR for it (damaged or lost lines, a row behind the floor) */
+    uint32_t record_floor;         /* what its own lines show */
     uint32_t floor;                /* the lowest sequence FEED accepts */
+    const char *source;            /* where the floor comes from: record, boot or feed */
 };
 static void channel_view(const struct cache_work *w, const struct sequence_row *rows, unsigned count, const char *channel,
                          struct channel_view *v)
 {
     const struct sequence_damage *d = &w->damage;
-    v->row = v->damaged = -1; v->unknown = false; v->floor = 0;
+    __builtin_memset(v, 0, sizeof(*v));
+    v->row = v->damaged = -1; v->source = "record";
     for (unsigned i = 0; i < count; i++) if (update_same(rows[i].channel, channel)) v->row = (int)i;
     for (unsigned k = 0; k < d->count; k++) if (update_same(d->ch[k].channel, channel)) v->damaged = (int)k;
-    if (v->row >= 0) v->floor = rows[v->row].sequence;
+    if (v->row >= 0) v->record_floor = rows[v->row].sequence;
     if (v->damaged >= 0) {
-        if (d->ch[v->damaged].floor > v->floor) v->floor = d->ch[v->damaged].floor;
-        if (d->ch[v->damaged].unknown) v->unknown = true;
+        if (d->ch[v->damaged].floor > v->record_floor) v->record_floor = d->ch[v->damaged].floor;
+        if (d->ch[v->damaged].unknown) v->record_unknown = true;
     }
-    /* A line naming no channel may have been this channel's only row. */
-    if (d->lossy || (d->all && v->row < 0 && v->damaged < 0)) v->unknown = true;
-    v->hashless = v->row < 0 || rows[v->row].sequence < v->floor || update_same(rows[v->row].sha256, SEQUENCE_FLOOR_ONLY);
+    /* A line naming no channel (or lost rows) may have been this channel's only row. */
+    if (d->lossy || (d->all && v->row < 0 && v->damaged < 0)) v->record_unknown = true;
+    /* Round 5 (finding 1a): the highest of the record, the boot memory and
+     * an authentic FEED.TXT of this channel. */
+    v->floor = v->record_floor;
+    uint32_t boot = 0;
+    if (recall(channel, &boot)) { v->other = true; if (boot > v->floor) { v->floor = boot; v->source = "boot"; } }
+    const struct stored_feed *f = &w->feed;
+    bool mine = f->trusted && update_same(f->channel, channel);
+    if (mine) { v->other = true; if (f->sequence > v->floor) { v->floor = f->sequence; v->source = "feed"; } }
+    v->unknown = v->record_unknown && !v->other;
+    v->row_at_floor = v->row >= 0 && rows[v->row].sequence == v->floor && !update_same(rows[v->row].sha256, SEQUENCE_FLOOR_ONLY);
+    v->feed_at_floor = mine && f->sequence == v->floor;
+    v->repair = v->damaged >= 0 || v->record_unknown || d->all || d->lossy || v->floor > v->record_floor;
 }
 /* The list to write into w->text: the header, rows[] (the caller's final
  * rows), then the damaged lines of w->raw kept as they are (round 4:
  * another channel's damage is never rewritten with a borrowed sequence),
  * except the lines of channel drop, lines naming no channel when drop_none,
- * and every damaged line when compact. -FS_EIO when the result would be
- * longer than a list the kernel reads back whole. */
+ * and every damaged line when compact. Round 5: a list that lost its rows
+ * keeps saying so (SEQUENCE_LOST, a line naming no channel, right after the
+ * rows) until a REPAIR removes lines naming no channel. -FS_EIO when the
+ * result would be longer than a list the kernel reads back whole. */
 static int compose_sequences(struct cache_work *w, const struct sequence_row *rows, unsigned count, const char *drop,
                              bool drop_none, bool compact, size_t *out)
 {
@@ -364,6 +499,7 @@ static int compose_sequences(struct cache_work *w, const struct sequence_row *ro
         at = cput(w->text, at, sizeof(w->text), rows[i].sha256);
         at = cput(w->text, at, sizeof(w->text), "\n");
     }
+    if (w->damage.lost && !drop_none) at = cput(w->text, at, sizeof(w->text), SEQUENCE_LOST "\n");
     char names[SEQUENCE_ROWS][UPDATE_FEED_CHANNEL_MAX + 1];
     unsigned named = 0, line = 0; size_t from = 0;
     struct sequence_line l; enum line_kind kind; bool readable;
@@ -438,15 +574,17 @@ static void channel_sequence(struct cache_work *w, const char *channel, struct u
 {
     struct sequence_row rows[SEQUENCE_ROWS];
     unsigned count = 0;
-    s->sequence = 0; s->channel[0] = 0;
-    if (read_sequences(w, rows, &count, false)) return;   /* INFO reports no sequence; FEED refuses */
-    for (unsigned i = 0; i < count; i++)
-        if (channel && channel[0] ? update_same(rows[i].channel, channel) : i == 0) {
-            s->sequence = rows[i].sequence;
-            update_feed_copy(s->channel, sizeof(s->channel), rows[i].channel, update_slen(rows[i].channel));
-        }
-    /* A damaged channel reports its own floor (round 4: never another channel's). */
-    if (channel && channel[0]) { struct channel_view v; channel_view(w, rows, count, channel, &v); s->sequence = v.floor; }
+    s->sequence = 0; s->channel[0] = 0; s->damaged = s->floor_unknown = false;
+    /* INFO reports no sequence; FEED refuses. Round 5: and says the floor is unknown. */
+    if (read_state(w, rows, &count, false)) { s->floor_unknown = true; return; }
+    /* "": the first row's channel (round 5: else the authentic FEED.TXT's) */
+    const char *c = channel && channel[0] ? channel : count ? rows[0].channel : w->feed.trusted ? w->feed.channel : 0;
+    if (!c) return;
+    /* Round 4: a damaged channel reports its own floor, never another channel's; round 5: the highest of its record,
+     * the boot memory and its authentic FEED.TXT, and whether REPAIR has work (damaged) or needs a sequence (unknown). */
+    struct channel_view v; channel_view(w, rows, count, c, &v);
+    s->sequence = v.floor; s->damaged = v.repair; s->floor_unknown = v.unknown;
+    if (v.row >= 0 || !(channel && channel[0])) update_feed_copy(s->channel, sizeof(s->channel), c, update_slen(c));
 }
 
 /* ---- round 2 (14.5.1): the configured channel and the package the feed offers ---- */
@@ -498,46 +636,30 @@ static int local_identity(struct cache_work *w)
  * does not offer it. Round 4: -EIO only while the channel's floor is
  * unknown (REPAIR); a channel whose floor is known but whose row does not
  * hold it with a SHA-256 (a damaged hash, a higher damaged line, a
- * floor-only row) has no accepted feed until the next one (-ENOENT). */
+ * floor-only row; round 5: a row behind the boot memory or FEED.TXT, or no
+ * row) has no accepted feed until the next one (-ENOENT). */
 static int offered(struct cache_work *w, const char *channel, const char *sha, uint32_t size, const char *name, char reason[96])
 {
     struct sequence_row rows[SEQUENCE_ROWS];
     unsigned count = 0;
-    int e = read_sequences(w, rows, &count, true);
+    int e = read_state(w, rows, &count, true);
     if (e) { csay(reason, "the record of accepted feeds could not be read"); return e; }
     struct channel_view v; channel_view(w, rows, count, channel, &v);
     if (v.unknown) { csay(reason, "the record of accepted feeds is damaged; an administrator must repair it"); return -FS_EIO; }
-    if (v.hashless) { csay(reason, "no update feed has been accepted for this channel"); return -FS_ENOENT; }
-    unsigned at = (unsigned)v.row;
-    char *feed = fs_contig_alloc(UPDATE_FEED_MAX + 1);
-    if (!feed) return -FS_ENOMEM;
-    size_t n = 0;
-    e = cjoin(w->a, w->drive, UPDATE_FEED_TEXT);
-    int fd = e ? e : vfs_open(w->t, w->a, VFS_READ, VFS_DENY_WRITE, 0);
-    if (fd < 0) e = cerr(fd);
-    else {
-        e = cerr(vfs_read(w->t, fd, feed, UPDATE_FEED_MAX + 1, &n));
-        int c = cerr(vfs_close(w->t, fd));
-        if (!e) e = c;
+    if (!v.row_at_floor) { csay(reason, "no update feed has been accepted for this channel"); return -FS_ENOENT; }
+    if (w->feed.error) { csay(reason, "the accepted feed could not be read"); return w->feed.error; }
+    /* FEED.TXT is the last feed of any channel; only the one this channel's
+     * row names is its accepted feed (round 5: the row is written first, so
+     * a cut between the two writes leaves an older FEED.TXT until the next
+     * check). */
+    const struct stored_feed *f = &w->feed;
+    if (!f->trusted || !update_same(f->sha256, rows[v.row].sha256) || !update_same(f->channel, channel)) {
+        csay(reason, "no update feed has been accepted for this channel"); return -FS_ENOENT;
     }
-    if (e == -FS_ENOENT) { csay(reason, "no update feed has been accepted for this channel"); }
-    else if (e) csay(reason, "the accepted feed could not be read");
-    else {
-        uint8_t digest[32]; char hex[UPDATE_HEX];
-        sha256(feed, n, digest); (void)update_hex(digest, 32, hex, sizeof(hex));
-        /* FEED.TXT is the last feed of any channel; only the one this
-         * channel's row names is its accepted feed (a cut between the two
-         * writes leaves a newer FEED.TXT: the next check repairs it). */
-        if (n > UPDATE_FEED_MAX || !update_same(hex, rows[at].sha256) ||
-            !update_feed_parse(feed, n, &w->header, 0, 0, 0) || !update_same(w->header.channel, channel)) {
-            csay(reason, "no update feed has been accepted for this channel"); e = -FS_ENOENT;
-        }
-    }
-    if (!e) e = local_identity(w);
-    if (!e && !update_feed_offer(feed, n, w->identity, w->dos, sha, size, name, &w->header, &w->record)) {
+    e = local_identity(w);
+    if (!e && !update_feed_offer(f->text, f->n, w->identity, w->dos, sha, size, name, &w->header, &w->record)) {
         csay(reason, "the update feed does not offer this package to this computer"); e = -FS_ESTALE_LOCAL;
     }
-    fs_contig_free(feed, UPDATE_FEED_MAX + 1);
     return e;
 }
 
@@ -606,34 +728,42 @@ int update_cache_feed(struct vfs_table *t, unsigned drive, const uint8_t *messag
     sha256(feed, n, digest); (void)update_hex(digest, 32, hex, sizeof(hex));
     struct sequence_row rows[SEQUENCE_ROWS];
     unsigned count = 0;
-    e = read_sequences(w, rows, &count, true);
+    e = read_state(w, rows, &count, true);
     if (e) { csay(reason, "the record of accepted feeds could not be read"); cfree(w); return e; }
     /* Round 4: the channel's own floor (TUF 1.0.37 5.4.3.1: never lower than
-     * the trusted version). An unknown floor waits for REPAIR; a floor whose
-     * feed bytes are not recorded (a damaged hash, a floor-only row) accepts
-     * that sequence again, the only feed the publisher signs with it. */
+     * the trusted version); round 5: the highest of its record, the boot
+     * memory and its authentic FEED.TXT. An unknown floor waits for REPAIR;
+     * a floor whose feed bytes are known (its row's SHA-256, or FEED.TXT at
+     * the floor) refuses other bytes at that sequence; one whose bytes are
+     * not known (a damaged hash, a floor-only row) accepts that sequence
+     * again, the only feed the publisher signs with it. */
     struct channel_view v; channel_view(w, rows, count, h.channel, &v);
-    bool damaged = v.damaged >= 0 || v.unknown;
+    bool damaged = v.repair;
+    bool same_bytes = (v.row_at_floor && update_same(rows[v.row].sha256, hex)) || (v.feed_at_floor && update_same(w->feed.sha256, hex));
     if (v.unknown) { csay(reason, "the record of accepted feeds is damaged; an administrator must repair it"); e = -FS_EIO; }
     else if (h.sequence < v.floor) { csay(reason, "the feed is older than one already accepted"); e = -FS_ESTALE_LOCAL; }
-    else if (h.sequence == v.floor && !v.hashless && !update_same(rows[v.row].sha256, hex)) {
+    else if (h.sequence == v.floor && (v.row_at_floor || v.feed_at_floor) && !same_bytes) {
         csay(reason, "a different feed has the same sequence"); e = -FS_ESTALE_LOCAL;
     }
     bool rewrite = !e && (v.damaged >= 0 || v.row < 0 || rows[v.row].sequence != h.sequence || !update_same(rows[v.row].sha256, hex));
     size_t list = 0;
     if (rewrite && !set_row(rows, &count, h.channel, h.sequence, hex)) { csay(reason, "too many update channels"); e = -FS_EINVAL; }
-    /* The channel's own damaged lines go; every other damaged line stays as it is. */
+    /* The channel's own damaged lines go; every other damaged line stays as
+     * it is (round 5: and lost rows leave SEQUENCE_LOST). */
     else if (rewrite && compose_sequences(w, rows, count, h.channel, false, false, &list)) {
         csay(reason, "the record of accepted feeds is damaged; an administrator must repair it"); e = -FS_EIO;
     }
-    /* The accepted feed (its time stamp is the last successful check, as the
-     * Critical Update Notification tool's registry time record), then the
-     * sequence record, published by rename. */
+    /* Round 5: the sequence record first, published by rename, then the
+     * accepted feed (its time stamp is the last successful check, as the
+     * Critical Update Notification tool's registry time record) and its
+     * signature: a cut leaves the new floor with the older FEED.TXT (no
+     * accepted feed until the next check), never a FEED.TXT without a list
+     * (TUF 1.0.37 5.4.5: the new metadata is persisted after its checks). */
     if (!e) e = cmkdir(w, UPDATE_DIR);
+    if (!e && rewrite) e = write_sequences(w, list);
     if (!e) e = cwrite(w, UPDATE_FEED_TEXT, feed, n);
     if (!e) e = cwrite(w, UPDATE_FEED_SIGNATURE, sig, sig_len);
-    if (!e && rewrite) e = write_sequences(w, list);
-    else if (!e) e = cerr(vfs_flush_drive(w->t, w->drive));
+    if (!e) e = cerr(vfs_flush_drive(w->t, w->drive));
     if (!e) { csay(reason, "feed accepted"); if (sequence) *sequence = h.sequence; remember(h.channel, update_slen(h.channel), h.sequence); }
     else if (reason && !reason[0]) csay(reason, "the feed could not be recorded");
     if (klog) klog("[update] feed channel=%s sequence=%u result=%d%s", h.channel, h.sequence, e,
@@ -642,31 +772,57 @@ int update_cache_feed(struct vfs_table *t, unsigned drive, const uint8_t *messag
     return e;
 }
 
-/* Round 4 (findings 1-3): an administrator's repair of a damaged
+/* Round 5: a row for a channel the boot memory or an authentic FEED.TXT
+ * knows and the list has no line of: at the highest of the two, with
+ * FEED.TXT's SHA-256 when FEED.TXT is that channel's feed at that floor (the
+ * row the accepted feed wrote), else floor-only. false: no room. */
+static bool restore_row(const struct cache_work *w, struct sequence_row rows[SEQUENCE_ROWS], unsigned *count, const char *c)
+{
+    for (unsigned r = 0; r < *count; r++) if (update_same(rows[r].channel, c)) return true;
+    for (unsigned k = 0; k < w->damage.count; k++) if (update_same(w->damage.ch[k].channel, c)) return true;
+    uint32_t floor = 0, boot = 0;
+    bool known = recall(c, &boot);
+    if (known) floor = boot;
+    const struct stored_feed *f = &w->feed;
+    bool mine = f->trusted && update_same(f->channel, c);
+    if (mine && f->sequence > floor) floor = f->sequence;
+    if (!known && !mine) return true;
+    return set_row(rows, count, c, floor, mine && f->sequence == floor ? f->sha256 : SEQUENCE_FLOOR_ONLY);
+}
+/* Rounds 4-5 (14.13, 14.14): an administrator's repair of a damaged
  * FEEDSEQ.TXT for one channel (op UPDATE_CACHE REPAIR; "" is the configured
- * channel). The channel's row becomes a floor-only row at its recovered
- * sequence, the highest of: its own readable row and damaged lines, the
- * boot memory (the highest sequence the kernel saw for it in this boot) and
- * the administrator's given sequence (0: none). When its own sequence field
- * is damaged and neither of the others is known, the repair is refused
- * (EINVAL): the administrator must give it. A readable row that already
- * holds that sequence with its SHA-256 is kept. Lines that name no channel
- * are removed (no channel the kernel can name owns them; the channels the
- * boot memory knows keep their floor as floor-only rows, and the reason says
- * that other channels may have lost their record); other channels'
- * damaged lines stay as they are, or, when the list cannot hold them (one
- * longer than the kernel writes, more than eight damaged channels), become
- * floor-only rows at their known floors, the others counted as lost. A
- * channel whose record is not damaged is left as it is. */
+ * channel). The channel's row is written at its recovered floor: the
+ * highest of its own readable row and damaged lines, the boot memory (the
+ * highest sequence the kernel saw for it in this boot) and an authentic
+ * FEED.TXT of the channel (round 5), so a repair after a restart needs no
+ * sequence whenever FEED.TXT is the channel's. The row holds FEED.TXT's
+ * SHA-256 when FEED.TXT is the channel's feed at that floor (the row its
+ * acceptance wrote), else 64 zeros (floor-only). Round 5: the
+ * administrator's sequence (given, 0: none) is used only when none of these
+ * is known, and never raises a known floor; with none known and none given
+ * the repair is refused (EINVAL) and the administrator must give it. A
+ * readable row that already holds the floor with its SHA-256 is kept. Lines
+ * that name no channel (and lost rows) are removed only when the repair is
+ * for the configured channel or the configured channel's floor is known
+ * without them (its own lines, the boot memory or FEED.TXT; round 5):
+ * otherwise EINVAL, "repair the configured channel first". The channels the
+ * boot memory or FEED.TXT knows that then have no line get a row back, and
+ * the reason says that other channels may have lost their record; other
+ * channels' damaged lines stay as they are, or, when the list cannot hold
+ * them (one longer than the kernel writes, more than eight damaged
+ * channels), become floor-only rows at their known floors, the others
+ * counted as lost. A channel whose record is not damaged is left as it is. */
 int update_cache_repair(struct vfs_table *t, unsigned drive, const char *channel, uint32_t given, char reason[96])
 {
     if (reason) reason[0] = 0;
     struct cache_work *w = cwork(t, drive);
     if (!w) return -FS_ENOMEM;
     char c[UPDATE_FEED_CHANNEL_MAX + 1]; c[0] = 0;
-    int e = 0;
+    /* The configured channel (w->channel): the default target, and round 5's
+     * condition for removing lines that name no channel. */
+    int ce = configured_channel(w), e = 0;
     if (channel && channel[0]) update_feed_copy(c, sizeof(c), channel, update_slen(channel));
-    else if ((e = configured_channel(w))) csay(reason, "the update settings could not be read");
+    else if ((e = ce)) csay(reason, "the update settings could not be read");
     else update_feed_copy(c, sizeof(c), w->channel, update_slen(w->channel));
     if (!e && (!update_feed_channel_ok(c, update_slen(c)) || (channel && update_slen(channel) > UPDATE_FEED_CHANNEL_MAX))) {
         csay(reason, "not an update channel name"); e = -FS_EINVAL;
@@ -676,42 +832,50 @@ int update_cache_repair(struct vfs_table *t, unsigned drive, const char *channel
     const char *source = "-";
     uint32_t floor = 0;
     bool work = false;
-    if (!e && (e = read_sequences(w, rows, &count, true))) csay(reason, "the record of accepted feeds could not be read");
+    if (!e && (e = read_state(w, rows, &count, true))) csay(reason, "the record of accepted feeds could not be read");
     const struct sequence_damage *d = &w->damage;
     struct channel_view v; __builtin_memset(&v, 0, sizeof(v));
     if (!e) {
         lines = d->lines;
         channel_view(w, rows, count, c, &v);
-        work = v.damaged >= 0 || v.unknown || d->all || d->lossy;
+        work = v.repair;
         if (!work) csay(reason, "the record of accepted feeds is not damaged for this channel");
     }
     if (!e && work) {
+        floor = v.floor; source = v.source;
         /* A clean readable row of its own is known even in a list too long to keep. */
         bool known = !v.unknown || (v.row >= 0 && v.damaged < 0);
-        uint32_t boot = 0;
-        floor = v.floor; source = "record";
-        if (recall(c, &boot)) { if (!known || boot > floor) source = "boot"; if (boot > floor) floor = boot; known = true; }
-        if (given) { if (!known || given > floor) source = "given"; if (given > floor) floor = given; known = true; }
+        if (!known && given) { if (given > floor) floor = given; source = "given"; known = true; }
         if (!known) { csay(reason, "the last feed sequence of this channel is unknown; an administrator must give it"); e = -FS_EINVAL; }
+    }
+    /* Round 5 (finding 2): lines naming no channel may hold the configured
+     * channel's row; they go only when that channel keeps a known floor. */
+    bool drops = d->all || d->lossy;
+    if (!e && work && drops && (ce || !update_same(c, w->channel))) {
+        struct channel_view cv; channel_view(w, rows, count, w->channel, &cv);
+        bool own = (cv.row >= 0 && cv.damaged < 0) || (cv.damaged >= 0 && !d->ch[cv.damaged].unknown);
+        if (ce || !(own || cv.other)) {
+            csay(reason, "repair the record for the configured update channel first"); e = -FS_EINVAL;
+        }
     }
     if (!e && work) {
         bool keep = v.row >= 0 && rows[v.row].sequence == floor && !update_same(rows[v.row].sha256, SEQUENCE_FLOOR_ONLY);
-        if (!keep && !set_row(rows, &count, c, floor, SEQUENCE_FLOOR_ONLY)) { csay(reason, "too many update channels"); e = -FS_EINVAL; }
+        const struct stored_feed *f = &w->feed;
+        const char *sha = f->trusted && update_same(f->channel, c) && f->sequence == floor ? f->sha256 : SEQUENCE_FLOOR_ONLY;
+        if (!keep && !set_row(rows, &count, c, floor, sha)) { csay(reason, "too many update channels"); e = -FS_EINVAL; }
     }
     /* What the removed lines naming no channel may have held: the channels
-     * the kernel saw in this boot keep that floor. */
-    if (!e && work && (d->all || d->lossy))
-        for (unsigned i = 0; i < seen_count; i++) {
-            bool present = false;
-            for (unsigned r = 0; r < count; r++) if (update_same(rows[r].channel, seen[i].channel)) present = true;
-            for (unsigned k = 0; k < d->count; k++) if (update_same(d->ch[k].channel, seen[i].channel)) present = true;
-            if (!present && !set_row(rows, &count, seen[i].channel, seen[i].sequence, SEQUENCE_FLOOR_ONLY)) lost++;
-        }
+     * the boot memory or FEED.TXT knows keep that floor. */
+    if (!e && work && drops) {
+        unsigned known = __atomic_load_n(&seen_count, __ATOMIC_ACQUIRE);
+        for (unsigned i = 0; i < known; i++) if (!restore_row(w, rows, &count, seen[i].channel)) lost++;
+        if (w->feed.trusted && !restore_row(w, rows, &count, w->feed.channel)) lost++;
+    }
     size_t list = 0;
     if (!e && work && (d->lossy || compose_sequences(w, rows, count, c, true, false, &list))) {
         /* The other channels' damaged lines cannot be kept: each becomes a
-         * floor-only row at its known floor (its readable sequence, or the
-         * boot memory); a channel with neither, or without room, is lost. */
+         * floor-only row at its known floor (its readable sequence, the boot
+         * memory or FEED.TXT); a channel with none, or without room, is lost. */
         for (unsigned k = 0; k < d->count; k++) {
             const struct damaged_channel *ch = &d->ch[k];
             if (update_same(ch->channel, c)) continue;
@@ -719,6 +883,7 @@ int update_cache_repair(struct vfs_table *t, unsigned drive, const char *channel
             uint32_t at = ch->floor, boot = 0;
             bool ok = !ch->unknown;
             if (recall(ch->channel, &boot)) { if (boot > at) at = boot; ok = true; }
+            if (w->feed.trusted && update_same(w->feed.channel, ch->channel)) { if (w->feed.sequence > at) at = w->feed.sequence; ok = true; }
             if (o.row >= 0 && rows[o.row].sequence >= at && ok) continue;    /* its readable row holds it */
             if (!ok || !set_row(rows, &count, ch->channel, at, SEQUENCE_FLOOR_ONLY)) lost++;
         }
@@ -730,10 +895,10 @@ int update_cache_repair(struct vfs_table *t, unsigned drive, const char *channel
     if (!e && work) e = write_sequences(w, list);
     if (!e && work) {
         remember(c, update_slen(c), floor);
-        /* A removed line naming no channel may have held the row of a
-         * channel this boot never saw: say so, it cannot be known. */
+        /* A removed line naming no channel (or lost rows) may have held the
+         * row of a channel this boot never saw: say so, it cannot be known. */
         csay(reason, lost ? "the record of accepted feeds was repaired; other channels lost their record"
-                     : d->unnamed ? "the record of accepted feeds was repaired; other channels may have lost their record"
+                     : d->unnamed || d->lost ? "the record of accepted feeds was repaired; other channels may have lost their record"
                      : "the record of accepted feeds was repaired");
     } else if (e && reason && !reason[0]) csay(reason, "the record of accepted feeds could not be rewritten");
     if (klog) klog("[update] cache repair channel=%s sequence=%u source=%s rows=%u dropped=%u lost=%u result=%d",

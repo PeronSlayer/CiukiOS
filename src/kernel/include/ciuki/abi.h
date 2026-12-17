@@ -5032,7 +5032,29 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
  * configured one) writes a floor-only row at the highest of its readable
  * sequences, the sequence the kernel saw for it in this boot and the input
  * `sequence` (0: none); EINVAL when none is known. STAGE also refuses
- * (ESTALE) when the accepted feed has expired by the kernel's valid clock. */
+ * (ESTALE) when the accepted feed has expired by the kernel's valid clock.
+ * Round 5: a channel's floor is the highest of its record, the sequence
+ * the kernel saw for it in this boot and C:\SYSTEM\UPDATE\FEED.TXT when
+ * that is the channel's authentic feed (FEED.SIG verifies, or a row holds
+ * its SHA-256); a damaged line names a channel only with the two spaces of
+ * a row; a record with no line but its header, or a missing record next to
+ * FEED.TXT, has lost its rows (every channel without another floor is
+ * unknown). REPAIR uses `sequence` only when the floor is unknown (never
+ * above a known floor), writes FEED.TXT's SHA-256 when FEED.TXT is the
+ * feed at the floor, and removes lines naming no channel only for the
+ * configured channel or while that channel's floor is known without them
+ * (EINVAL otherwise). INFO sets CIUKI_UPDATE_CACHE_DAMAGED when the
+ * channel's record needs REPAIR and CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN when
+ * its floor cannot be known (REPAIR then needs `sequence`). Errors: FEED
+ * ESTALE older (or the same sequence with other bytes), EINVAL malformed,
+ * expired or another channel, EILSEQ bad signature, EIO floor unknown or a
+ * drive C: error; BEGIN ENOENT no accepted feed (the channel's row does not
+ * hold its floor with the SHA-256 of FEED.TXT), ESTALE not offered, EIO
+ * floor unknown or a drive C: error; STAGE ENOENT no complete download,
+ * ESTALE another package, one no longer offered, no accepted feed or an
+ * expired one, EIO floor unknown or a drive C: error; REPAIR EINVAL unknown
+ * without `sequence`, not a channel name, or lines naming no channel while
+ * the configured channel's floor is unknown. */
 #define CIUKI_RECOVERY_UPDATE_CACHE 18u
 #define CIUKI_UPDATE_CACHE_VERSION 1u
 #define CIUKI_UPDATE_CACHE_INFO 0u
@@ -5044,6 +5066,8 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
 #define CIUKI_UPDATE_CACHE_REPAIR 6u
 #define CIUKI_UPDATE_CACHE_SELECTED 1u
 #define CIUKI_UPDATE_CACHE_COMPLETE 2u
+#define CIUKI_UPDATE_CACHE_DAMAGED 4u
+#define CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN 8u
 #define CIUKI_UPDATE_CACHE_DATA_MAX 32768u
 #define CIUKI_UPDATE_CACHE_FEED_MAX 65536u
 #define CIUKI_UPDATE_CACHE_SIGNATURE_MAX 80u
@@ -5051,7 +5075,7 @@ struct ciuki_update_cache {
     uint32_t version; /* 0 */
     uint32_t size; /* 4 */
     uint32_t action; /* 8: CIUKI_UPDATE_CACHE_* */
-    uint32_t flags; /* 12: out: CIUKI_UPDATE_CACHE_SELECTED, COMPLETE */
+    uint32_t flags; /* 12: out: CIUKI_UPDATE_CACHE_SELECTED, COMPLETE; round 5: DAMAGED, FLOOR_UNKNOWN */
     uint32_t data; /* 16: FEED: the feed text; WRITE: the bytes */
     uint32_t length; /* 20: bytes at data */
     uint32_t offset; /* 24: WRITE: where the bytes go */

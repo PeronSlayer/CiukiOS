@@ -776,7 +776,8 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
     if (acquired) __atomic_store_n(&update_busy, false, __ATOMIC_RELEASE);
     if (decoded) {
         if (reason[0]) cache_say(r, reason);
-        r->flags = (st.selected ? CIUKI_UPDATE_CACHE_SELECTED : 0u) | (st.complete ? CIUKI_UPDATE_CACHE_COMPLETE : 0u);
+        r->flags = (st.selected ? CIUKI_UPDATE_CACHE_SELECTED : 0u) | (st.complete ? CIUKI_UPDATE_CACHE_COMPLETE : 0u) |
+                   (st.damaged ? CIUKI_UPDATE_CACHE_DAMAGED : 0u) | (st.floor_unknown ? CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN : 0u);
         r->held = st.held; r->sequence = st.sequence;
         if (st.selected || r->action != CIUKI_UPDATE_CACHE_BEGIN) {
             r->total = st.total;

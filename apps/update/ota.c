@@ -416,6 +416,18 @@ static bool holds(const struct ciuki_update_cache *job, const struct update_feed
     return (job->flags & CIUKI_UPDATE_CACHE_SELECTED) && job->total == r->size && same(job->sha256, r->sha256) &&
            same(job->name, ota_package_name(r));
 }
+bool ota_repair_preview(const struct ota_io *io, const char *channel, uint32_t given, char *out, size_t cap)
+{
+    struct ciuki_update_cache job;
+    if (!out || !cap || cache_call(io, &job, CIUKI_UPDATE_CACHE_INFO, channel)) return false;
+    bool unknown = (job.flags & CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN) != 0, damaged = (job.flags & CIUKI_UPDATE_CACHE_DAMAGED) != 0;
+    char floor[16];
+    if (unknown) snprintf(floor, sizeof(floor), "unknown"); else snprintf(floor, sizeof(floor), "%u", (unsigned)job.sequence);
+    int n = snprintf(out, cap, "floor=%s\nrecord=%s\n", floor, damaged ? "damaged" : "sound");
+    if (n > 0 && (size_t)n < cap && given && damaged && !unknown) n += snprintf(out + n, cap - (size_t)n, "given=%u used=no\n", (unsigned)given);
+    if (n < 0 || (size_t)n >= cap) { out[0] = 0; return false; }
+    return true;
+}
 bool ota_cached(const struct ota_io *io, const struct update_config *c, const struct update_feed_record *r, struct ciuki_update_cache *job)
 {
     if (cache_call(io, job, CIUKI_UPDATE_CACHE_INFO, c->channel)) return false;

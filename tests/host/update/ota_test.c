@@ -61,6 +61,7 @@ static struct {
     char staged_sha[65];
     bool damaged;                        /* round 3: FEEDSEQ.TXT damaged: FEED, BEGIN and STAGE answer EIO */
     const char *stage_stale;             /* round 4: STAGE's admission answers ESTALE with these words */
+    bool record_damaged, floor_unknown;  /* round 5: INFO's DAMAGED and FLOOR_UNKNOWN flags */
 } K;
 /* This computer as the kernel reads it (SFC.LST identity, UNIFIED.SHA): the last computer() made. */
 static char M_identity[65], M_dos[65];
@@ -89,7 +90,8 @@ static int package_check(void)
 }
 static void fill(struct ciuki_update_cache *j)
 {
-    j->flags = (K.selected ? CIUKI_UPDATE_CACHE_SELECTED : 0u) | (K.complete ? CIUKI_UPDATE_CACHE_COMPLETE : 0u);
+    j->flags = (K.selected ? CIUKI_UPDATE_CACHE_SELECTED : 0u) | (K.complete ? CIUKI_UPDATE_CACHE_COMPLETE : 0u) |
+               (K.record_damaged ? CIUKI_UPDATE_CACHE_DAMAGED : 0u) | (K.floor_unknown ? CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN : 0u);
     j->total = K.total; j->held = K.held; j->sequence = K.sequence;
     snprintf(j->sha256, sizeof(j->sha256), "%s", K.sha); snprintf(j->name, sizeof(j->name), "%s", K.name);
 }
@@ -901,6 +903,32 @@ static void test_round3(void)
            "no balloon), stored feed channel/expiry/clock\n");
 }
 
+/* ---- round 5: what ciuki-update repair prints before it writes ---- */
+static void test_round5(void)
+{
+    char out[96];
+    unsigned saved_sequence = K.sequence;
+    /* a sound record: its floor, nothing to repair, a given sequence not mentioned */
+    K.sequence = 57; K.record_damaged = K.floor_unknown = false;
+    CHECK(ota_repair_preview(&IO, "beta", 570000, out, sizeof(out)) && !strcmp(out, "floor=57\nrecord=sound\n"));
+    /* damaged with a known floor (the boot memory or FEED.TXT): the given sequence is not used */
+    K.record_damaged = true;
+    CHECK(ota_repair_preview(&IO, "beta", 570000, out, sizeof(out)) && !strcmp(out, "floor=57\nrecord=damaged\ngiven=570000 used=no\n"));
+    CHECK(ota_repair_preview(&IO, "beta", 0, out, sizeof(out)) && !strcmp(out, "floor=57\nrecord=damaged\n"));
+    /* damaged and unknown: the given sequence will be used, so nothing is said against it */
+    K.floor_unknown = true; K.sequence = 0;
+    CHECK(ota_repair_preview(&IO, "beta", 57, out, sizeof(out)) && !strcmp(out, "floor=unknown\nrecord=damaged\n"));
+    /* INFO for every session, Guests included; a buffer too small is refused, never cut */
+    K.guest = true;
+    CHECK(ota_repair_preview(&IO, "beta", 57, out, sizeof(out)));
+    K.guest = false;
+    CHECK(!ota_repair_preview(&IO, "beta", 57, out, 10) && !out[0]);
+    CHECK(!ota_repair_preview(&IO, "beta", 57, NULL, 0));
+    K.sequence = saved_sequence; K.record_damaged = K.floor_unknown = false;
+    printf("PASS ota round 5: repair preview (floor known or unknown, record damaged or sound, an administrator's sequence "
+           "not used above a known floor)\n");
+}
+
 /* ---- release mode ---- */
 static uint8_t *slurp(const char *path, size_t *n)
 {
@@ -982,7 +1010,7 @@ int main(int argc, char **argv)
         printf("ota_test: %u checks, %u failures\n", checks, failures);
         return r || failures;
     }
-    test_urls(); test_check(); test_download(); test_agent(); test_round2(); test_round3();
+    test_urls(); test_check(); test_download(); test_agent(); test_round2(); test_round3(); test_round5();
     clear(); free(S.resp);
     printf("ota_test: %u checks, %u failures\n", checks, failures);
     return failures != 0;

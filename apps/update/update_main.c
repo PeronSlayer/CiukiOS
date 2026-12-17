@@ -10,7 +10,7 @@
  *   ciuki-update trial on [key=value ...] | trial off
  *   ciuki-update check | download | install          (fx-updatedist: the feed, 14.6)
  *   ciuki-update config [automatic=download|notify|off] [feed=<url>] [channel=<name>]   (14.7)
- *   ciuki-update repair [channel=<name>] [sequence=<n>]   (rounds 3-4: the record of accepted feeds, administrators)
+ *   ciuki-update repair [channel=<name>] [sequence=<n>]   (rounds 3-5: the record of accepted feeds, administrators)
  *   ciuki-update trust list | add <root.cer> | remove <sha256>   (round 3: the machine trust store)
  * check/download print key=value records (result=up-to-date|found|other-version
  * or the failure word of ota_status_word); install stages the downloaded
@@ -362,14 +362,19 @@ static int feed_command(const char *what)
     ota_native_close(native); free(check);
     return status;
 }
-/* Rounds 3-4: ciuki-update repair [channel=<name>] [sequence=<n>]
+/* Rounds 3-5: ciuki-update repair [channel=<name>] [sequence=<n>]
  * (administrators). The kernel gives the channel (default: the configured
- * one) whose row of the record of accepted feeds is damaged a floor-only
- * row (op UPDATE_CACHE REPAIR) at the highest of its readable sequence, the
- * one it saw in this boot and sequence=; when it knows none it refuses and
- * the administrator gives sequence= (the sequence= line ciuki-update check
- * prints for the published feed: the same sequence is accepted again, an
- * older one stays refused). A channel whose record is not damaged is left
+ * one) whose row of the record of accepted feeds is damaged a row (op
+ * UPDATE_CACHE REPAIR) at the highest of its readable sequence, the one it
+ * saw in this boot and (round 5) the stored FEED.TXT when that is the
+ * channel's authentic feed. Round 5: sequence= is used only when none of
+ * these is known (the kernel never raises a known floor with it); with none
+ * known and none given it refuses and the administrator gives sequence=
+ * (the sequence= line ciuki-update check prints for the published feed: the
+ * same sequence is accepted again, an older one stays refused). Before
+ * anything is written the command prints what the kernel recovers (INFO):
+ * floor=<n>|unknown, record=damaged|sound, and given=<n> used=no when a
+ * sequence= will not be used. A channel whose record is not damaged is left
  * as it is (repair=done with that reason). */
 static bool repair_number(const char *s, uint32_t *out)
 {
@@ -378,6 +383,11 @@ static bool repair_number(const char *s, uint32_t *out)
     for (; *s; s++) { if (*s < '0' || *s > '9') return false; v = v * 10u + (unsigned)(*s - '0'); }
     if (!v || v > UINT32_MAX) return false;
     *out = (uint32_t)v; return true;
+}
+static int repair_cache(void *ctx, struct ciuki_update_cache *job, const void *data)
+{
+    (void)ctx; (void)data;
+    return ciuki_update_cache(job) ? -errno : 0;
 }
 static int repair_command(int argc, char **argv)
 {
@@ -392,6 +402,10 @@ static int repair_command(int argc, char **argv)
         else { printf("result=invalid argument=%d\n", i + 1); return 2; } /* l10n-ignore: machine-readable CLI record */
     }
     char channel[sizeof(job.channel)]; memcpy(channel, job.channel, sizeof(channel));
+    /* Round 5: the recovered floor, before the repair writes anything (ota_repair_preview). */
+    const struct ota_io io = { .cache = repair_cache };
+    char preview[96];
+    if (ota_repair_preview(&io, job.channel, job.sequence, preview, sizeof(preview))) fputs(preview, stdout);
     int r = ciuki_update_cache(&job), saved = errno;
     if (job.reason[0]) printf("reason=%s\n", job.reason); /* l10n-ignore: machine-readable CLI record */
     if (r) {

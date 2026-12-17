@@ -133,6 +133,14 @@ enum ota_status ota_download(const struct ota_io *, const struct update_config *
                              struct ciuki_update_cache *state, char reason[96]);
 /* The cache state for the channel (op INFO); true when the cache holds the
  * record's package complete. */
+/* Round 5: what `ciuki-update repair` prints before REPAIR writes anything,
+ * from op INFO for channel: "floor=<n>" or "floor=unknown" (the highest of
+ * the channel's record, the boot memory and its authentic FEED.TXT; unknown
+ * when none gives it), "record=damaged" or "record=sound" (whether REPAIR
+ * has work), and "given=<n> used=no" when the administrator's sequence
+ * given (0: none) will not be used because the floor is known. One LF after
+ * each line; false when INFO fails or out is too small. */
+bool ota_repair_preview(const struct ota_io *, const char *channel, uint32_t given, char *out, size_t cap);
 bool ota_cached(const struct ota_io *, const struct update_config *, const struct update_feed_record *,
                 struct ciuki_update_cache *state);
 /* The free space the update still needs on drive C:: the feed's free_space
