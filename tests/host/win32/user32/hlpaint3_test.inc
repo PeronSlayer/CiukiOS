@@ -220,6 +220,7 @@ static void hp_shows(void) {
   CHECK(DestroyWindow(h) && DestroyWindow(other));
   puts("PASS redundant shows and real show/restore activation");
 }
+#include "hlpaint3_damage.inc"
 static void test_hlpaint3(void) {
   /* H0 runs the real resident reader but has no boot calibration. Give
    * the host TSC the units used by the production kernel. */
@@ -235,7 +236,13 @@ static void test_hlpaint3(void) {
   hm9_clock=u32_ticks()+1;u32_backend.ticks=hm9_ticks;
   const char *scenario=getenv("CIUKI_PAINT_CASE");
   if (scenario) {
-    if (!strcmp(scenario,"shows")) hp_shows();
+    if (!strcmp(scenario,"split64")) hp_saturated(1);
+    else if (!strcmp(scenario,"gap65")) hp_saturated(0);
+    else if (!strncmp(scenario,"property-",9)) {
+      DWORD depth=atoi(scenario+9);
+      hp_property(depth,0x71c40000u+depth);
+    }
+    else if (!strcmp(scenario,"shows")) hp_shows();
     else if (!strncmp(scenario,"trees-",6) || !strncmp(scenario,"overflow16-",11) ||
              !strncmp(scenario,"overflow32-",11)) hp_trees(scenario);
     else hp_busy(scenario);

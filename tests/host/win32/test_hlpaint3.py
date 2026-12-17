@@ -12,18 +12,38 @@ BASE = '64077716f'
 ROUND3 = '774c18bc2'
 ROUND4 = '85e6a2d43'
 ROUND5 = '4f7bccbc4'
+ROUND6 = 'c465b2594'
 
 
 class Paint3Tests(unittest.TestCase):
     def test_boot181(self):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True, exist_ok=True)
-        for revision in (ROUND5, ROUND4, 'fixed', ROUND3, BASE):
-            old = old_sources(('sdk/win32/user32/display.c',), revision) if revision in (BASE, ROUND4, ROUND5) else {}
+        for revision in (ROUND6, 'fixed', ROUND5, ROUND4, ROUND3, BASE):
+            old = old_sources(('sdk/win32/user32/display.c',), revision) if revision in (BASE, ROUND4, ROUND5, ROUND6) else {}
             if revision == ROUND3:
                 old = old_sources(('sdk/win32/user32/paint.c', 'sdk/win32/user32/windows.c'), ROUND3)
             binary = build_fixture(OUT/revision, extra_sources=[HERE/'animate_bench.c'], substitute=old,
                                    extra_flags=['-DHLMENU9_REPLAY', '-DHLPAINT3_REPLAY', '-DHLPAINT3_USER'])
+            if revision in (ROUND6, 'fixed'):
+                cases = {'split64': 'gm_scan(516,180)==0x00ff00', 'gap65': 'gm_scan(532,180)==0x777777'}
+                if not old:
+                    cases.update({f'property-{depth}': f'depth={depth} seed={0x71c40000+depth:08x} configurations=1024'
+                                  for depth in (8, 16, 24, 32)})
+                for case, marker in cases.items():
+                    with self.subTest(revision=revision, case=case):
+                        env = dict(user_env(), CIUKI_HLMENU9_ONLY='paint3', CIUKI_PAINT_CASE=case)
+                        p = subprocess.run([binary], env=env, capture_output=True, text=True,
+                                           timeout=90, preexec_fn=no_core)
+                        print(revision, case, p.stdout+p.stderr, flush=True)
+                        if old:
+                            self.assertNotEqual(p.returncode, 0)
+                            self.assertIn(marker, p.stderr)
+                        else:
+                            self.assertEqual(p.returncode, 0)
+                            self.assertIn(marker if case.startswith('property-') else 'PASS damage saturation', p.stdout)
+                if old:
+                    continue
             for scenario, control in (('trees', ROUND4), ('overflow16', ROUND5), ('overflow32', ROUND5)):
                 if revision not in (control, 'fixed'):
                     continue

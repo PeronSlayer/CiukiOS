@@ -809,6 +809,21 @@ void u32_display_event(struct u32_window *w, const struct desk_packet *p) {
  * palette). The trial log showed 10 s of an uncomposed 640x480 mode until
  * the kernel's first-frame watchdog revoked the launcher's lease. */
 #define GDI_RECTS 8
+/* A lease shares one front among many surfaces. Keep Wine 10.0's
+ * surface->bounds (dibdrv/dc.c, dce.c) with the surface that owns it.
+ * A renderer can also own holes *inside* the bound. Only on overflow
+ * over such a front, retain an exact one-bit clip for those pixels. */
+struct gdi_damage {
+  HWND hwnd;
+  const void *pixels;
+  DWORD version;
+  BOOL overlay;
+  RECT bounds, rect[GDI_RECTS], extent;
+  UINT n;
+  uint8_t *mask;
+};
+static struct gdi_damage dirty[U32_WINDOWS];
+static void gdi_clear_damage(void);
 /* fx-hlfix: a refused GDI frame is retried after one frame interval, never
  * on the next flush (a PeekMessage loop flushes hundreds of times a second),
  * and a generation whose frames keep failing stops composing until the next
@@ -826,7 +841,8 @@ static struct {
   DWORD back_bytes;
   BOOL full, busy, damaged, retry, halted, reported;
   UINT n, failures;
-  RECT dirty[U32_RECTS]; /* fits the selective presenter's pending region */
+  RECT exposed; /* uncovered background on a GDI-only front */
+  UINT changes, layout; /* a paced FRAME may admit new damage or change clipping */
   DWORD resident_id;
   DWORD resident_serial;
   BOOL resident_refused;
@@ -1187,9 +1203,6 @@ static BOOL gdi_lease(struct dd_lease *out) {
   }
   return 0;
 }
-static uint64_t gdi_area(const RECT *r) {
-  return (uint64_t)(r->right - r->left) * (uint64_t)(r->bottom - r->top);
-}
 /* fx-hlplay round 2-3: the primary surface of a 16- or 32-bit lease.
  *
  * On a Windows 98 16-bit full-screen mode GDI draws window DCs into the
@@ -1462,7 +1475,7 @@ static BOOL resident_recover(void) {
   gdi.resident_lost=0;
   gdi.resident_recoveries++;
   /* A back-buffered primary keeps its whole image in RAM: upload it all. */
-  gdi.full=1;gdi.damaged=1;gdi.n=0;
+  gdi_clear_damage();gdi.full=1;gdi.damaged=1;
   gdi.retry=0;
   display_record("gdi-resident-lost",0,gdi.width,gdi.height,gdi.bpp,1,0);
   return 1;
@@ -1520,7 +1533,7 @@ static BOOL desktop_composes(void) {
     /* The kernel forgot the resident storage when the composition began. */
     gdi.resident_serial=__atomic_load_n(&app_serial,__ATOMIC_SEQ_CST)-1u;
     gdi.resident_refused=0;
-    gdi.full=1;gdi.damaged=1;gdi.n=0;gdi.retry=0;
+    gdi_clear_damage();gdi.full=1;gdi.damaged=1;gdi.retry=0;
     display_record("gdi-desktop-composes",0,gdi.width,gdi.height,gdi.bpp,0,0);
   }
   return gdi.composed;
@@ -1773,45 +1786,116 @@ static void primary_update(void) {
   primary_none_memo = primary_generation;
 }
 static BOOL app_frames(void);
-/* Screen damage R of the lease. Normally merge only while the union stays inside
- * INSIDE (a union across windows could cover pixels no GDI window owns: the
- * program's own frame) and, fx-hlfix, only while it does not mostly cover
- * pixels nobody drew: an animation in one corner and a button in the other
- * stay two small rectangles instead of one full-screen frame per paint. */
-static void gdi_dirty(RECT r, RECT inside) {
-  if (IsRectEmpty(&r))
-    return;
-  gdi.damaged = 1;
-  UINT best = GDI_RECTS;
-  uint64_t growth = 0;
-  for (UINT i = 0; i < gdi.n && i < GDI_RECTS; i++) {
-    RECT both, cut;
-    UnionRect(&both, &gdi.dirty[i], &r);
-    if (!IntersectRect(&cut, &both, &inside) || !EqualRect(&cut, &both))
-      continue;
-    uint64_t parts = gdi_area(&gdi.dirty[i]) + gdi_area(&r), whole = gdi_area(&both);
-    if (whole <= 2 * parts) {
-      gdi.dirty[i] = both;
-      return;
-    }
-    if (best == GDI_RECTS || whole - parts < growth) {
-      best = i;
-      growth = whole - parts;
+static void gdi_retire(struct gdi_damage *d) {
+  if (!d->hwnd) return;
+  if (d->mask) u32_free(d->mask);
+  d->mask=0;
+  d->hwnd=0;
+  gdi.n--;
+}
+static void gdi_clear_damage(void) {
+  for (UINT i=0;gdi.n && i<U32_WINDOWS;i++) gdi_retire(&dirty[i]);
+  gdi.exposed=(RECT){0};
+}
+/* Only the intersection of this surface and the lease needs storage.
+ * Coordinates in the queue and the clip cursor stay screen-relative. */
+static void gdi_mask_rect(const struct gdi_damage *d, RECT r, BOOL set) {
+  UINT pitch=(d->extent.right-d->extent.left+7)/8;
+  OffsetRect(&r,-d->extent.left,-d->extent.top);
+  for (LONG y=r.top;y<r.bottom;y++) {
+    uint8_t *row=d->mask+y*pitch;
+    for (LONG x=r.left;x<r.right;) {
+      LONG end=(x|7)+1;
+      if (end>r.right) end=r.right;
+      unsigned bits=((1u<<(end-x))-1u)<<(x&7);
+      if (set) row[x/8]|=bits;
+      else row[x/8]&=~bits;
+      x=end;
     }
   }
-  if (gdi.n < GDI_RECTS)
-    gdi.dirty[gdi.n++] = r;
-  else if (best < GDI_RECTS)
-    UnionRect(&gdi.dirty[best], &gdi.dirty[best], &r);
-  /* FULL would wait for every tree and discard the next overlay on an
-   * application frame. Keep a bound for excess damage like Wine 10.0's
-   * add_bounds_rect. Over a renderer frame keep the pieces separate as
-   * long as the pending region permits: holes belong to the renderer
-   * even when a lower GDI window has an older picture there. */
-  else if (gdi.n < U32_RECTS && (gdi.n == GDI_RECTS || app_frames()))
-    gdi.dirty[gdi.n++] = r;
-  else
-    UnionRect(&gdi.dirty[gdi.n-1], &gdi.dirty[gdi.n-1], &r);
+}
+/* Find a horizontal run and extend it through the rows below. Cleared
+ * rows never need to be scanned again in this batch. */
+static BOOL gdi_mask_next(const struct gdi_damage *d, LONG *cursor, RECT *r) {
+  UINT pitch=(d->extent.right-d->extent.left+7)/8;
+  LONG limit=d->bounds.right-d->extent.left;
+  for (;*cursor<d->bounds.bottom;(*cursor)++) {
+    const uint8_t *row=d->mask+(*cursor-d->extent.top)*pitch;
+    LONG x=d->bounds.left-d->extent.left;
+    while (x<limit && !(row[x/8]&(1u<<(x&7)))) x++;
+    if (x==limit) continue;
+    LONG left=x;
+    while (x<limit && (row[x/8]&(1u<<(x&7)))) x++;
+    *r=(RECT){left+d->extent.left,*cursor,x+d->extent.left,*cursor+1};
+    for (;r->bottom<d->bounds.bottom;r->bottom++) {
+      row+=pitch;
+      for (LONG bit=left;bit<x;bit++)
+        if (!(row[bit/8]&(1u<<(bit&7)))) return 1;
+    }
+    return 1;
+  }
+  return 0;
+}
+static void gdi_dirty(struct u32_window *w, RECT r) {
+  struct gdi_damage *d=&dirty[w-u32_windows];
+  BOOL app=app_frames();
+  POINT o=u32_surface_origin(w);
+  RECT extent={o.x,o.y,o.x+(LONG)w->surface.width,o.y+(LONG)w->surface.height};
+  if (app) {
+    RECT screen={0,0,(LONG)gdi.width,(LONG)gdi.height};
+    if (!IntersectRect(&extent,&extent,&screen)) return;
+  }
+  if (!IntersectRect(&r,&r,&extent)) return;
+  if (d->hwnd!=w->handle || d->pixels!=w->surface.pixels || d->overlay!=app ||
+      !EqualRect(&d->extent,&extent)) {
+    gdi_retire(d);
+    d->hwnd=w->handle;
+    d->pixels=w->surface.pixels;
+    d->overlay=app;
+    d->extent=extent;
+    d->n=0;
+    d->bounds=r;
+    gdi.n++;
+  }
+  gdi.damaged=1;
+  d->version=++gdi.changes;
+  UnionRect(&d->bounds,&d->bounds,&r);
+  if (d->mask) {
+    gdi_mask_rect(d,r,1);
+    return;
+  }
+  for (UINT i=0;i<d->n;i++) {
+    RECT *a=&d->rect[i],both;
+    UnionRect(&both,a,&r);
+    /* Only rectangular unions preserve all renderer-owned holes. */
+    if (EqualRect(&both,a) || EqualRect(&both,&r) ||
+        (a->left==r.left && a->right==r.right && a->bottom>=r.top && r.bottom>=a->top) ||
+        (a->top==r.top && a->bottom==r.bottom && a->right>=r.left && r.right>=a->left)) {
+      *a=both;
+      return;
+    }
+  }
+  if (d->n<GDI_RECTS) {
+    d->rect[d->n++]=r;
+    return;
+  }
+  if (app) {
+    DWORD bytes=((extent.right-extent.left+7)/8)*(extent.bottom-extent.top);
+    d->mask=u32_alloc(bytes);
+    if (!d->mask) {
+      /* Ask for a repaint of the missing area. The current paint walk
+       * is consuming w->damage, so appending to it here would lose it. */
+      POINT client=u32_origin(w);
+      OffsetRect(&r,-client.x,-client.y);
+      InvalidateRect(w->handle,&r,0);
+      return;
+    }
+    /* u32_alloc supplies zeroed storage. */
+    for (UINT i=0;i<d->n;i++) gdi_mask_rect(d,d->rect[i],1);
+    gdi_mask_rect(d,r,1);
+  }
+  d->n=1;
+  d->rect[0]=d->bounds;
 }
 /* fx-hltrain: a top-level window is on the leased screen only where its
  * program has drawn.
@@ -1918,6 +2002,7 @@ void u32_display_drawn(struct u32_window *root, RECT r) {
   if (!IntersectRect(&r, &r, &whole))
     return;
   RECT before = root->drawn;
+  if (gdi_leased && (!EqualRect(&before,&whole) || drawn_part_of(root))) gdi.layout++;
   drawn_part_add(root, r, whole, IsRectEmpty(&before));
   if (IsRectEmpty(&root->drawn))
     root->drawn = r;
@@ -2001,10 +2086,9 @@ void u32_display_gdi_damage(struct u32_window *root, RECT r) {
     return;
   POINT o = u32_surface_origin(root);
   OffsetRect(&r, o.x, o.y);
-  RECT inside = {o.x, o.y, o.x + (LONG)root->surface.width, o.y + (LONG)root->surface.height};
   const struct u32_region *shown = uncovered(root, r); /* fx-hltrain round 2 */
   for (UINT i = 0; i < shown->n; i++) {
-    gdi_dirty(shown->r[i], inside);
+    gdi_dirty(root,shown->r[i]);
     if (root->paint_measuring) u32_region_add(&root->paint_present_pending,shown->r[i]);
   }
   /* A reentrant flush during a paced submit queued a newer version. That
@@ -2036,8 +2120,9 @@ static void gdi_expose(RECT r) {
   if (!gdi_leased || !gdi.width || !gdi.height || !IntersectRect(&r, &r, &screen))
     return;
   if (!app_frames()) {
-    gdi_dirty(r, screen);
-    return;
+    UnionRect(&gdi.exposed,&gdi.exposed,&r);
+    gdi.damaged=1;
+    gdi.changes++;
   }
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
@@ -2052,7 +2137,7 @@ static void gdi_expose(RECT r) {
      * OpenGL window). */
     const struct u32_region *shown = w->pixel_format ? 0 : uncovered(w, cut);
     for (UINT k = 0; shown && k < shown->n; k++)
-      gdi_dirty(shown->r[k], inside);
+      gdi_dirty(w,shown->r[k]);
   }
 }
 /* Where each top-level window was on the screen the last time USER looked:
@@ -2135,6 +2220,7 @@ static void placement_check(void) {
     placed[i].key = key[i];
     if (!moved && !restacked[i])
       continue;
+    gdi.layout++;
     /* A window shown, hidden, moved or resized: its old and new places. */
     if (moved && expose && placed[i].shown)
       gdi_expose(placed[i].rect);
@@ -2210,13 +2296,13 @@ static BOOL primary_next(struct primary_clip *clip,struct u32_window **order,UIN
   *out=clip->visible.r[--clip->visible.n];
   return 1;
 }
-/* With a busy peer, the front supplies the pixels we cannot redraw yet.
- * Keep those pieces queued. A renderer-owned or uninitialized RAM shadow
- * cannot supply gaps between pieces, so submit exact rectangles there. */
+/* Resume the visible-rectangle walk after each paced FRAME. No output
+ * rectangle is ever subtracted from a list of unrelated damage. */
 struct gdi_partial {
-  struct u32_region pending;
+  struct u32_window *owner;
+  struct primary_clip clip;
+  UINT piece;
   RECT update;
-  BOOL exact, overflow;
 };
 /* Compose AREA (screen pixels inside the lease) from this process's visible
  * top-level windows, bottom to top; with BLACK, uncovered pixels are black.
@@ -2245,12 +2331,13 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
     order[at] = w;
   }
   UINT bytes = gdi.bpp / 8;
-  struct primary_clip clip;
+  struct primary_clip local_clip;
+  struct primary_clip *clip=partial ? &partial->clip : &local_clip;
   if (black && primary) {
     /* The same rule applies to the uncovered background. */
-    clip.pending[0]=area;clip.count=1;clip.visible.n=0;
+    clip->pending[0]=area;clip->count=1;clip->visible.n=0;
     RECT r;
-    while (primary_next(&clip,order,0,n,0,&r)) {
+    while (primary_next(clip,order,0,n,0,&r)) {
       struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=primary,.primary=primary,
           .x=r.left,.y=r.top,.width=(DWORD)(r.right-r.left),.height=(DWORD)(r.bottom-r.top)};
       if ((gdi.compose_error=resident_primary_submit(&q))) return;
@@ -2261,17 +2348,15 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
                        (area.right - area.left) * bytes);
   for (UINT k = 0; k < n; k++) {
     struct u32_window *w = order[k];
+    if (partial && w!=partial->owner) continue;
     POINT o = u32_surface_origin(w);
     RECT r, whole_cut;
     if (!drawn_rect(w, &r) || !IntersectRect(&whole_cut, &r, &area)) /* fx-hltrain: only what the program drew */
       continue;
-    /* A held tree still clips lower windows with its published pieces.
-     * Never sample its live backing, even underneath a ready popup. */
-    if (partial && (!w->redraw || w->pixel_format || !u32_paint_tree_ready(w,u32_ticks()))) continue;
     /* Round 2: the pieces drawn so far while the surface is partly drawn. */
     const struct drawn_part *part = w->pixel_format ? 0 : drawn_part_of(w);
     UINT pieces = part ? part->region.n : 1;
-    for (UINT piece = 0; piece < pieces; piece++) {
+    for (UINT piece = partial ? partial->piece : 0; piece < pieces; piece++) {
     RECT cut = whole_cut;
     if (part) {
       RECT on_screen = part->region.r[piece];
@@ -2279,14 +2364,15 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
       if (!IntersectRect(&cut, &on_screen, &area))
         continue;
     }
-    clip.pending[0]=cut;clip.count=1;clip.visible.n=0;
-    /* A complete RAM composition can overdraw. A selective one must
-     * preserve higher windows even when they are still painting. */
-    while (primary_next(&clip,order,primary || partial ? k+1 : n,n,!!partial,&cut)) {
+    if (!partial || (!clip->count && !clip->visible.n)) {
+      clip->pending[0]=cut;clip->count=1;clip->visible.n=0;
+    }
+    /* A held surface and the renderer clip the owner even when neither
+     * has an update. Once a piece is exhausted, advance to the next. */
+    while (primary_next(clip,order,primary || partial ? k+1 : n,n,!!partial,&cut)) {
     if (partial) {
-      if (partial->exact && !IsRectEmpty(&partial->update)) return;
-      UnionRect(&partial->update,&partial->update,&cut);
-      if (!u32_region_sub_exact(&partial->pending,cut)) partial->overflow=1;
+      partial->update=cut;
+      partial->piece=piece+(!clip->count && !clip->visible.n);
     }
     struct resident_window *resident_window=resident_window_find(w->handle);
     if (primary && resident_window) {
@@ -2316,6 +2402,7 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
         return;
       }
       if (w->paint_measuring) w->paint_stage_epoch=w->paint_metric_epoch;
+      if (partial) return;
       continue;
     }
     LONG count = cut.right - cut.left;
@@ -2377,6 +2464,7 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
       if ((gdi.compose_error=resident_primary_submit(&q))) return;
     }
     if (w->paint_measuring) w->paint_stage_epoch=w->paint_metric_epoch;
+    if (partial) return;
     } /* visible rectangle */
     } /* piece */
   }
@@ -2388,7 +2476,9 @@ struct gdi_composition {
 };
 static BOOL gdi_stage(void *opaque) {
   const struct gdi_composition *c=opaque;
-  if (!c->partial && !u32_paint_ready()) return 0;
+  if (c->partial) {
+    if (!u32_paint_tree_ready(c->partial->owner,u32_ticks())) return 0;
+  } else if (!u32_paint_ready()) return 0;
   gdi_compose_pixels(c->area,c->black,c->partial);
   return 1;
 }
@@ -2430,7 +2520,7 @@ static DWORD gdi_submit(const RECT *area) {
   return a.error ? a.error : a.result ? 0 : 5 /* EIO */;
 }
 static void gdi_drop(void) {
-  gdi.n = 0;
+  gdi_clear_damage();
   gdi.damaged = 0;
   gdi.full = 0;
   gdi.retry = 0;
@@ -2473,7 +2563,7 @@ static void gdi_refused(DWORD error, BOOL partial, BOOL app) {
     }
     gdi.full = 1;
     gdi.damaged = 1;
-    gdi.n = 0;
+    gdi_clear_damage();
   }
   gdi.retry = 1;
   gdi.retry_at = u32_ticks() + GDI_RETRY_MS;
@@ -2481,76 +2571,84 @@ static void gdi_refused(DWORD error, BOOL partial, BOOL app) {
 static void gdi_stage_reset(void) {
   for (UINT i=0;i<u32_window_end;i++) u32_windows[i].paint_stage_epoch=0;
 }
-static void gdi_presented(RECT area) {
-  for (UINT i=0;i<u32_window_end;i++) {
-    struct u32_window *w=&u32_windows[i];
-    if (!w->handle || w->parent || !w->paint_measuring ||
-        w->paint_stage_epoch!=w->paint_metric_epoch) continue;
-    /* A successful FRAME/SHOW acknowledges only this snapshot's copied
-     * roots and rectangles. Other queued rectangles, including a failed
-     * next submit, continue to own their page's publication time. */
-    RECT visible,screen={0,0,(LONG)gdi.width,(LONG)gdi.height};
-    if (!drawn_rect(w,&visible) || !IntersectRect(&visible,&visible,&screen)) continue;
-    UINT kept=0;
-    for (UINT j=0;j<w->paint_present_pending.n;j++) {
-      RECT r;
-      if (IntersectRect(&r,&w->paint_present_pending.r[j],&visible)) w->paint_present_pending.r[kept++]=r;
-    }
-    w->paint_present_pending.n=kept; /* offscreen/old placement pixels cannot be published here */
-    (void)u32_region_sub_exact(&w->paint_present_pending,area);
-    /* Readiness can harvest writes made after staging. Those pixels still
-     * need publication before this page's measurement is complete. */
-    if (!w->paint_present_pending.n && u32_paintable(w) &&
-        u32_paint_tree_ready(w,u32_ticks()) && !w->damage.n) u32_paint_page_end(w,1);
-  }
-  gdi.resident_recoveries = 0;
-  gdi.failures = 0;
-  gdi.retry = 0;
+static void gdi_accepted(void) {
+  gdi.resident_recoveries=0;
+  gdi.failures=0;
+  gdi.retry=0;
 }
-/* Use the normal compositor and FRAME/SHOW for ready trees even when a
- * different GUI thread never goes idle. A full rebuild or migration to a
- * fresh primary can wait for the other trees. Their holds must not block
- * damage that is already safe on the current front. */
+/* The owner walk has accepted every visible piece of this batch. The
+ * diagnostic no longer needs to reconstruct that fact by subtracting
+ * screen rectangles from a second finite region. A reentrant paint
+ * resets paint_stage_epoch, so it remains pending for the next batch. */
+static void gdi_presented(struct u32_window *w) {
+  if (!w->handle || w->parent || !w->paint_measuring ||
+      w->paint_stage_epoch!=w->paint_metric_epoch) return;
+  w->paint_present_pending.n=0;
+  /* Readiness can harvest writes made after staging. */
+  if (u32_paintable(w) && u32_paint_tree_ready(w,u32_ticks()) && !w->damage.n)
+    u32_paint_page_end(w,1);
+}
+/* One pass over surface slots, including when a peer is continuously
+ * painting. Each iteration consumes a dirty rectangle, a run of mask
+ * bits or a visible clip. The only waits are the normal FRAME/SHOWs. */
 static void gdi_present_ready(BOOL app) {
   if (!gdi.n || (gdi.retry && (int32_t)(u32_ticks()-gdi.retry_at)<0)) return;
   DWORD token=gdi.token,generation=gdi.generation;
   RECT screen={0,0,(LONG)gdi.width,(LONG)gdi.height};
-  struct gdi_partial part={.exact=!gdi.resident_id && (app || gdi.full)};
-  part.pending.n=gdi.n;
-  w32_copy(part.pending.r,gdi.dirty,gdi.n*sizeof(*gdi.dirty));
-  /* A paced FRAME drops USER. New damage belongs to the next pass. */
-  gdi.n=0;
-  DWORD error=0;
-  for (UINT pass=0;part.pending.n && pass<U32_RECTS;pass++) {
-    struct u32_region before=part.pending;
-    part.update=(RECT){0};
-    gdi_stage_reset();
-    for (UINT i=0;i<before.n;i++) {
+  for (UINT i=0;gdi.n && i<U32_WINDOWS;i++) {
+    struct gdi_damage *d=&dirty[i];
+    if (!d->hwnd) continue;
+    struct u32_window *w=&u32_windows[i];
+    if (w->handle!=d->hwnd || w->surface.pixels!=d->pixels || w->destroying ||
+        w->parent || w->pixel_format || !IsWindowVisible(w->handle) || IsIconic(w->handle) ||
+        (app && !d->overlay)) {
+      gdi_retire(d);
+      continue;
+    }
+    if (!w->redraw) continue;
+    /* An overlay refused because of a flip is still owed on the new
+     * front. Its exact coverage remains valid, its old front id does not. */
+    DWORD serial=__atomic_load_n(&app_serial,__ATOMIC_SEQ_CST);
+    w->paint_stage_epoch=0;
+    DWORD version=d->version;
+    LONG cursor=d->bounds.top;
+    while (d->n) {
       RECT r;
-      if (!IntersectRect(&r,&before.r[i],&screen)) continue;
-      if (!gdi_compose(r,0,&part)) break;
-      if ((error=gdi.compose_error) || (part.exact && !IsRectEmpty(&part.update))) break;
+      if (d->mask) {
+        if (!gdi_mask_next(d,&cursor,&r)) break;
+      } else if (!IntersectRect(&r,&d->rect[d->n-1],&screen)) {
+        d->n--;
+        continue;
+      }
+      struct gdi_partial part={.owner=w};
+      UINT layout=gdi.layout;
+      for (;;) {
+        part.update=(RECT){0};
+        if (!gdi_compose(r,0,&part)) goto next_surface; /* held */
+        DWORD error=gdi.compose_error;
+        if (!error && IsRectEmpty(&part.update)) break;
+        if (!error) error=gdi_submit(&part.update);
+        if (gdi.token!=token || gdi.generation!=generation) return;
+        if (error) {
+          if (error==22 && app && d->version==version) gdi_retire(d);
+          gdi_refused(error,1,app);
+          return;
+        }
+        gdi_accepted();
+        /* USER was unlocked. Never consume a replacement surface, a
+         * reentrant write or an older batch on a new renderer frame. */
+        if (!d->hwnd || d->version!=version || gdi.layout!=layout || w->handle!=d->hwnd ||
+            w->surface.pixels!=d->pixels || w->destroying ||
+            serial!=__atomic_load_n(&app_serial,__ATOMIC_SEQ_CST)) goto next_surface;
+      }
+      if (d->mask) gdi_mask_rect(d,r,0);
+      else d->n--;
     }
-    if (!error && IsRectEmpty(&part.update)) break;
-    if (!error) error=gdi_submit(&part.update);
-    if (gdi.token!=token || gdi.generation!=generation) return;
-    if (error) {
-      if (error!=22 || !app) part.pending=before;
-      break;
-    }
-    gdi_presented(part.update);
-    /* A failed exact subtraction kept the old area. Do not send the
-     * same fragment again in this pass. */
-    if (!part.exact || part.overflow || app_frames()!=app) break;
+    gdi_retire(d);
+    gdi_presented(w);
+next_surface:;
   }
-  if (!gdi.n && part.pending.n<=GDI_RECTS) {
-    gdi.n=part.pending.n;
-    w32_copy(gdi.dirty,part.pending.r,gdi.n*sizeof(*gdi.dirty));
-  } else {
-    for (UINT i=0;i<part.pending.n;i++)
-      gdi_dirty(part.pending.r[i],app ? part.pending.r[i] : screen);
-  }
-  if (error) gdi_refused(error,1,app);
+  if (!gdi.n && !gdi.full && IsRectEmpty(&gdi.exposed)) gdi.damaged=0;
 }
 /* A selected GL pixel format is already a rendering target before its ICD
  * has produced a frame. Do not substitute the unrendered GDI backing store
@@ -2662,6 +2760,9 @@ void u32_display_gdi_present(void) {
    * only some of the windows can supply their pixels. */
   if ((ready || gdi.resident_id) && !resident_begin() && gdi.resident_id) return;
   if (gdi.resident_lost && !resident_recover()) return;
+  /* The application may have won the race to the first frame. Damage
+   * collected before USER attached belongs to the superseded image. */
+  if (app && gdi.full) gdi_drop();
   if (!ready) {
     gdi_present_ready(app);
     return;
@@ -2669,7 +2770,7 @@ void u32_display_gdi_present(void) {
   if (gdi.resident_fresh) {
     gdi.resident_fresh=0;
     /* With program frames the front is the program's: only new GDI paints. */
-    if (!app) { gdi.full=1;gdi.damaged=1;gdi.n=0; }
+    if (!app) { gdi_clear_damage();gdi.full=1;gdi.damaged=1; }
   }
   if (!primary_root) resident_windows_update();
   primary_update();
@@ -2677,84 +2778,38 @@ void u32_display_gdi_present(void) {
   if (gdi.retry && (int32_t)(u32_ticks() - gdi.retry_at) < 0)
     return; /* nothing is composed before the retry is due */
   RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height};
-  if (gdi.full && !app) {
-    /* A completed GDI update is already the program's picture. */
-    if (!gdi.damaged)
-      return;
-    gdi_stage_reset();
-    if (primary_root) {
-      int staged=primary_swap(&screen);
-      if (staged<0 || (!staged && !primary_leave())) return;
-    }
-    if (!primary_root && !gdi_compose(screen, 1, 0)) {
-      gdi_present_ready(app); /* a peer started painting before the GDI lock */
-      return;
-    }
-    DWORD e = gdi_submit(0);
-    if (e) {
-      gdi_refused(e, 0, 0);
-      return;
-    }
-    gdi_presented(screen);
-    gdi.full = 0;
-    gdi.n = 0;
-    gdi.damaged = 0;
-    display_record("gdi-frame", 0, gdi.width, gdi.height, gdi.bpp, 1, 0);
+  if (app) {
+    gdi.exposed=(RECT){0};
+    gdi_present_ready(1);
     return;
   }
-  if (gdi.full) { /* the program presents its own frames: from now on only new GDI paints */
-    gdi_drop();
+  /* Every surface is ready and the entire image belongs to GDI. One
+   * paced transfer is safe here. Keep the individual damage intact
+   * until staging has rechecked readiness and the device accepts it. */
+  if (!gdi.damaged) return;
+  BOOL full=gdi.full;
+  RECT area=full ? screen : gdi.exposed;
+  if (!full) {
+    for (UINT i=0;i<U32_WINDOWS;i++)
+      if (dirty[i].hwnd) UnionRect(&area,&area,&dirty[i].bounds);
+    if (!IntersectRect(&area,&area,&screen)) {gdi_drop();return;}
+  }
+  UINT changes=gdi.changes;
+  gdi_stage_reset();
+  int staged=primary_root ? primary_swap(&area) : gdi_compose(area,1,0);
+  if (!staged && primary_root && primary_leave()) staged=gdi_compose(area,1,0);
+  if (staged<=0) {
+    if (!primary_root) gdi_present_ready(0);
     return;
   }
-  /* Each FRAME waits for its presenter slot. Without program frames every
-   * pixel of the screen is GDI's, so the pending rectangles go as one
-   * bounding frame instead of one paced frame each. */
-  if (!app && gdi.n > 1) {
-    for (UINT i = 1; i < gdi.n; i++)
-      UnionRect(&gdi.dirty[0], &gdi.dirty[0], &gdi.dirty[i]);
-    gdi.n = 1;
-  }
-  while (gdi.n) {
-    /* A cross-window bound can contain pixels owned by the renderer.
-     * Use clipped transfers even if all trees are ready. A paced submit
-     * below can also let a new batch fill the queue. */
-    if (app && gdi.n > GDI_RECTS) {
-      gdi_present_ready(app);
-      return;
-    }
-    /* Taken off the list before the call: another GUI thread of this
-     * process may record new damage while USER is suspended. */
-    RECT d = gdi.dirty[0], r;
-    gdi.dirty[0] = gdi.dirty[--gdi.n];
-    if (!IntersectRect(&r, &d, &screen))
-      continue;
-    /* fx-gamemenus: without program frames every pixel of the screen is
-     * GDI's, and one no window covers is black, as in the complete
-     * composition (an exposed area nothing covers any more). */
-    gdi.compose_primary=0;
-    gdi_stage_reset();
-    int staged=primary_root ? primary_swap(&r) : gdi_compose(r,!app,0);
-    if (!staged && primary_root && primary_leave()) staged=gdi_compose(r,!app,0);
-    if (staged<=0) {
-      /* Fresh progress can invalidate the earlier global readiness. Keep
-       * this damage queued; neither a retry nor a fallback may expose it. */
-      gdi.dirty[gdi.n++]=d;
-      if (!primary_root) gdi_present_ready(app);
-      return;
-    }
-    DWORD e = gdi_submit(&r);
-    if (gdi.token != l.token || gdi.generation != l.generation)
-      break; /* regranted during the call: the new generation starts over */
-    if (e) {
-      BOOL keep = e != 13 && e != 1 && !(e == 22 && app);
-      if (keep) gdi_dirty(d,app ? d : screen);
-      gdi_refused(e, 1, app);
-      return;
-    }
-    gdi_presented(r);
-  }
-  if (!gdi.n)
-    gdi.damaged = 0;
+  DWORD e=gdi_submit(full ? 0 : &area);
+  if (gdi.token!=l.token || gdi.generation!=l.generation) return;
+  if (e) {gdi_refused(e,!full,0);return;}
+  gdi_accepted();
+  for (UINT i=0;i<u32_window_end;i++) gdi_presented(&u32_windows[i]);
+  gdi.full=0;
+  if (gdi.changes==changes) gdi_drop();
+  if (full) display_record("gdi-frame",0,gdi.width,gdi.height,gdi.bpp,1,0);
 }
 /* fx-hlfix: milliseconds until the presenter has work that is due (the
  * grace period's complete composition, a refused frame's retry), or

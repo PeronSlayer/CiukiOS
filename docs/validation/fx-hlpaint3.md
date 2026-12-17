@@ -174,6 +174,41 @@ All eight saturated cases rejected 4f7bccbc4 at the ninth window's
 scanout assertion. With the fix all eight displayed both patches at
 200 ms, preserved the gap and showed the background update on completion.
 
+## Round 7 review decision
+
+At c465b2594, subtracting a visible piece from 64 pending rectangles
+can leave the list unchanged. A retry then starts with the same piece.
+The 65th entry can also widen another window's damage across a renderer
+frame. USER's retained image in that gap can predate the frame.
+
+Use the Wine 10.0 [surface binding](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dibdrv/dc.c#L827-L834)
+and [clipped drawing extents](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dibdrv/dc.c#L305-L323).
+Accumulate [bounds](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/ntgdi_private.h#L601-L608)
+per root surface, [visit every surface](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L748-L764)
+and [retire damage after successful output](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L608-L641).
+Walk each visible clip to exhaustion, including the existing exact
+bisection on clip overflow. A held surface remains an occluder. Its
+readiness controls only its own output. A complete GDI image still
+permits one paced transfer. An application frame needs exact coverage
+even inside a single surface's overflow bound. Microsoft's
+[desktop duplication example](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api#updating-the-desktop-image-data)
+explains why coalescing across holes relies on a complete current image.
+The Windows 98 Resource Kit, chapter 28, Graphics Subsystem
+(`wrkc28_8.htm` lines 73–85) describes direct DIB output. The shared
+lease and its clipping rules are specific to CiukiOS.
+
+The round 7 host replay rejects c465b2594 at (516, 180) for the
+64-window split and at (532, 180) for the 65-window gap. Both cases
+pass on the first flush and three repeats with the fix. Each xorshift32
+seed (0x71c40008, 0x71c40010, 0x71c40018, 0x71c40020 in increasing
+depth order) generates 1,024 six-window configurations with a second
+paint at 100 ms. The tests checked 59,641 FRAME transfers and the
+entire 64×48 area after each of 20,480 flushes. Every visible ready
+update arrived by its first eligible flush. No transfer or final pixel
+overwrote a renderer-owned gap or a newer paint. USER leases use RGB565
+and XRGB8888. The 8- and 24-bit tests replay the admitted 32-bit
+transfers into RGB332 and BGR24 scanout models.
+
 ## Host evidence
 
 Run `nice -n 19 python3 -B -m unittest -v tests.host.win32.test_hlpaint3`.
