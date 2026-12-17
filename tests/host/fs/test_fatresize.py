@@ -796,8 +796,8 @@ class FatResizeTests(unittest.TestCase):
         self.check_volume(disk, 2097152, sectors - 2097152, d)
         self.assertEqual(disk.bpb(2048)['reserved'], 160)
         for name in ('STACK.BIN', 'AFTER.BIN'):
-            self.assertIn(name, ' '.join(disk.listing(2048)))
-        self.assertIn('AFTER.BIN', ' '.join(disk.listing(2097152)))
+            self.assertEqual(run('mdir', '-b', '-i', disk.mt(2048), '::/' + name).returncode, 0, name)
+        self.assertEqual(run('mdir', '-b', '-i', disk.mt(2097152), '::/AFTER.BIN').returncode, 0)
         binary.unlink()
         disk.unlink()
 

@@ -44,10 +44,30 @@ static void setup(struct fake *f) {
     }
     OK(cache_write(&cache,vol.dev,sector,raw)); OK(cache_barrier(&cache,vol.dev));
 }
+static void rename_fenced(const char *from,const char *to) {
+    struct fat_entry log;
+    int status=fat_lookup(&vol,vol.root,"CIUKIDF.LOG",&log);
+    CHECK(!status || status==-FS_ENOENT);
+    unsigned before=foreground;
+    OK(vfs_rename(&table,from,to));
+    /* Distinct directory sectors need redo durability even with lazy
+     * writes: log payload -> commit header -> namespace -> cleared header.
+     * Allocation of the fixed-size log can add bounded preparation work. */
+    CHECK(foreground>before && foreground-before<=(status==-FS_ENOENT ? 128u : 32u));
+}
 static void mutate(void) {
-    unsigned before=foreground; size_t n;
-    OK(vfs_rename(&table,"C:/VCOLD/old.bin","C:/VCNEW/moved long file.bin"));
-    OK(vfs_rename(&table,"C:/VCNEW/moved long file.bin","C:/VCOLD/returned.bin"));
+    size_t n;
+    rename_fenced("C:/VCOLD/old.bin","C:/VCNEW/moved long file.bin");
+    rename_fenced("C:/VCNEW/moved long file.bin","C:/VCOLD/returned.bin");
+    unsigned before=foreground;
+    OK(vfs_mkdir(&table,"C:/VCNEW/NEST",0));
+    int child=make_file("C:/VCNEW/NEST/child.bin");
+    OK(vfs_write(&table,child,"child",5,&n)); CHECK(n==5); OK(vfs_close(&table,child));
+    CHECK(foreground==before);
+    rename_fenced("C:/VCNEW/NEST","C:/VCOLD/MOVEDDIR");
+    /* Keep ordinary mutations after the final rename checkpoint: deletion
+     * retirement still holds its freed chain until the lazy writer runs. */
+    before=foreground;
     struct fat_entry old; OK(vfs_stat(&table,"C:/VCOLD/drop.bin",&old));
     OK(vfs_delete(&table,"C:/VCOLD/drop.bin"));
     vol.next_free=old.first; /* force the allocator to encounter the held free */
@@ -66,10 +86,6 @@ static void mutate(void) {
     OK(vfs_close(&table,h));
     /* Directory-only changes, same sectors, retired owner/slot reuse and
      * chain allocation/free in the same FAT sectors are all buffered. */
-    OK(vfs_mkdir(&table,"C:/VCNEW/NEST",0));
-    int child=make_file("C:/VCNEW/NEST/child.bin");
-    OK(vfs_write(&table,child,"child",5,&n)); CHECK(n==5); OK(vfs_close(&table,child));
-    OK(vfs_rename(&table,"C:/VCNEW/NEST","C:/VCOLD/MOVEDDIR"));
     OK(vfs_mkdir(&table,"C:/VCNEW/EMPTY",0)); OK(vfs_rmdir(&table,"C:/VCNEW/EMPTY"));
     CHECK(foreground==before && cache.phase_bytes && cache.dirty_bytes);
     CHECK(cache.phase_bytes+cache.dirty_bytes<=2*cache.dirty_budget);

@@ -15,8 +15,13 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
-import runner_lifetime as lifetime
+import sys
 import tempfile
+
+# The host tests load this file by path (importlib), without scripts/test on
+# sys.path; dos_fixtures.py takes its sibling helper the same way.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runner_lifetime as lifetime  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ("mkntfs", "ntfscp", "ntfsls", "ntfscat", "ntfstruncate", "ntfsinfo")

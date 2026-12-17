@@ -1,14 +1,16 @@
 """Compile the affected target objects and prove the GPL-3 engine stays out.
 No image build, target execution, QEMU or H1 adapter is involved.
 """
-import ast
 import os
 from pathlib import Path
 import re
 import subprocess
 import unittest
+import sys
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
+from tests.host.kernel_flags import kernel_flags
 OUT = ROOT / 'build/host/isoresize-objects'
 
 
@@ -57,23 +59,7 @@ class SeparationTests(unittest.TestCase):
                 self.assertIn('fx-isoresize Round 2: administrator replacement refused;', result.stdout)
 
     def test_kernel_objects_and_source_inputs(self):
-        tree = ast.parse((ROOT / 'scripts/build_kernel.py').read_text())
-        constants = {}
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                try:
-                    constants[node.targets[0].id] = ast.literal_eval(node.value)
-                except (ValueError, TypeError):
-                    pass
-        values = next(n.value for n in tree.body if isinstance(n, ast.Assign) and
-                      any(isinstance(t, ast.Name) and t.id == 'CFLAGS' for t in n.targets))
-        flags = []
-        for n in values.elts:
-            if isinstance(n, ast.JoinedStr):
-                flags.append(''.join(v.value if isinstance(v, ast.Constant) else str(constants[v.value.id])
-                                     for v in n.values))
-            else:
-                flags.append(ast.literal_eval(n))
+        flags = kernel_flags(ROOT)
         OUT.mkdir(parents=True, exist_ok=True)
         objects = []
         for name in ('fs/fatresize.c', 'fs/storage_resize.c', 'fs/mount.c', 'proc/resize_program.c',

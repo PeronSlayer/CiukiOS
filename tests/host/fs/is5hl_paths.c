@@ -92,7 +92,10 @@ static void copy_loop(uint32_t user,char drive) {
     uint8_t data[4096]; memset(data,drive,sizeof(data));
     CHECK(!ua_write(client->memory,user,data,sizeof(data)));
     for (unsigned file=0;file<8;file++) {
-        char name[128]; snprintf(name,sizeof(name),"%c:\\Giochi lunghi\\Half-Life\\FILE%u.DAT",drive,file);
+        /* File 1 retains a real LFN for the raw LFN/SFN invalidation below;
+         * exact uppercase 8.3 names intentionally have none on Windows 98. */
+        char name[128]; snprintf(name,sizeof(name),file==1 ? "%c:\\Giochi lunghi\\Half-Life\\file%u.dat" :
+                                "%c:\\Giochi lunghi\\Half-Life\\FILE%u.DAT",drive,file);
         struct ciuki_w32_file_args a=open_request(name,0xc0000000u,3,1); CHECK(!a.error);
         uint32_t h=a.result;
         transactions=lookups=barriers=0;
@@ -555,7 +558,7 @@ int main(int argc,char **argv) {
     memcpy(short_entry,"FILEX   DAT",11);
     uint8_t checksum=0;
     for (unsigned i=0;i<11;i++) checksum=(uint8_t)(((checksum&1u)<<7)+(checksum>>1)+short_entry[i]);
-    fs_wr16(long_entry+9,'X'); long_entry[13]=checksum;
+    fs_wr16(long_entry+9,'x'); long_entry[13]=checksum;
     CHECK(!cache_write(&cache,blkpart_device(&partitions[0]),sector,edited));
     struct ciuki_w32_file_args renamed=request("C:\\Giochi lunghi\\Half-Life\\FILEX.DAT",
         (struct ciuki_w32_file_args){.action=W32_F_STAT,.buffer=USER2,.bytes=sizeof(struct ciuki_w32_file_info)});
