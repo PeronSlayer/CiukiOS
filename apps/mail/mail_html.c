@@ -315,14 +315,15 @@ unsigned mail_html_pump(struct mail_html *h, uint64_t now)
         int fd = m.fd_count == 1 ? m.fds[0] : -1;
         if (ciuki_help_valid(&m)) { close_fds(h, &m); continue; }   /* LOCATION: the view has no address bar */
         if (fd >= 0 && h->ops->surface_info(fd, &geometry)) { close_fds(h, &m); continue; }
-        if (!desk_parse(&m, 1, fd >= 0 ? &geometry : NULL, &p)) { close_fds(h, &m); continue; }
+        /* DAMAGE and SCROLL bring no surface: they name pixels of the one shown. */
+        if (!desk_parse(&m, 1, fd >= 0 ? &geometry : h->pixels ? &h->geometry : NULL, &p)) { close_fds(h, &m); continue; }
         if (p.opcode == DESK_CREATE_WINDOW || p.opcode == DESK_V3_RESIZE) {
             void *map = desk_surface_valid(&geometry) ? h->ops->surface_map(fd, 1) : NULL;
             if (map && map != (void *)-1) {
                 drop_surface(h); h->pixels = map; h->geometry = geometry; h->surface = fd; h->ready = 1; fd = -1;
                 m.fd_count = 0; result(h, &p, 0); events |= MAIL_HTML_DAMAGED;
             } else result(h, &p, -ENOMEM);
-        } else if (p.opcode == DESK_DAMAGE || p.opcode == DESK_V3_PRESENT) {
+        } else if (p.opcode == DESK_DAMAGE || p.opcode == DESK_V3_PRESENT || p.opcode == DESK_SCROLL) {
             events |= MAIL_HTML_DAMAGED; if (p.request) result(h, &p, 0);
         } else if (p.opcode == DESK_SET_CURSOR) {
             h->cursor = p.flags; if (p.request) result(h, &p, 0);

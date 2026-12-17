@@ -865,7 +865,7 @@
      }
 
      if (!(ddraw->wined3d_output = wined3d_adapter_get_output(ddraw->wined3d_adapter, 0)))
-@@ -5136,3 +5478,394 @@
+@@ -5136,3 +5478,401 @@
 
      return DD_OK;
  }
@@ -888,6 +888,15 @@
 +        free(ddraw);
 +        return hr;
 +    }
++    /* Private roots must not escape through public surface/DC enumeration. */
++    list_init(&ddraw->ddraw_list_entry);
++    /* A private NO3D root must not enumerate Wine's synthetic HAL devices.
++     * Let the authored public Direct3D object take its no-HAL fallback. */
++    if (ddraw->flags & DDRAW_NO3D)
++    {
++        IDirectDraw7_Release(&ddraw->IDirectDraw7_iface);
++        return DDERR_UNSUPPORTED;
++    }
 +    wined3d_mutex_lock();
 +    if (!wined3d_device_ciuki_accounting(ddraw->wined3d_device, budget->account, budget->context))
 +    {
@@ -895,8 +904,6 @@
 +        wined3d_mutex_unlock();
 +        return E_FAIL;
 +    }
-+    /* Private roots must not escape through public surface/DC enumeration. */
-+    list_init(&ddraw->ddraw_list_entry);
 +    wined3d_mutex_unlock();
 +    *out = &ddraw->IDirectDraw7_iface;
 +    return S_OK;
@@ -2960,7 +2967,7 @@
 
      /* Dynamically load all GL core functions */
      {
-@@ -5340,6 +5551,16 @@
+@@ -5340,6 +5551,15 @@
          return FALSE;
      }
 
@@ -2970,14 +2977,13 @@
 +    if (!version || !strstr(version, "Mesa"))
 +    {
 +        wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
-+        wined3d_adapter_cleanup(&adapter_gl->a);
 +        return FALSE;
 +    }
 +
      gl_info->filling_convention_offset = wined3d_adapter_find_fill_offset(&caps_gl_ctx);
 
      wined3d_adapter_gl_init_d3d_info(adapter_gl, wined3d_creation_flags);
-@@ -5352,6 +5573,32 @@
+@@ -5352,6 +5572,32 @@
          gl_info->supported[ARB_TEXTURE_STORAGE] = FALSE;
      }
 
@@ -3010,7 +3016,7 @@
      if (!wined3d_driver_info_init(driver_info, caps_gl_ctx.gpu_description, adapter_gl->a.d3d_info.feature_level,
              caps_gl_ctx.vram_bytes, 0))
      {
-@@ -5384,6 +5631,28 @@
+@@ -5384,6 +5630,28 @@
          return FALSE;
      }
 
@@ -3039,6 +3045,17 @@
      wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
 
      wined3d_adapter_init_ffp_attrib_ops(adapter_gl);
+@@ -5400,6 +5668,10 @@
+
+     if (!wined3d_adapter_gl_init(adapter, ordinal, wined3d_creation_flags))
+     {
++        /* CiukiOS fx-triwin32: upstream leaked the output and mode lists of
++         * every adapter refused after wined3d_adapter_init, on each root
++         * created without a GL provider. */
++        wined3d_adapter_cleanup(&adapter->a);
+         heap_free(adapter);
+         return NULL;
+     }
 --- a/dlls/wined3d/arb_program_shader.c
 +++ b/dlls/wined3d/arb_program_shader.c
 @@ -4902,6 +4902,7 @@
@@ -4252,16 +4269,19 @@
      /* Make the primary output first */
      if (primary_idx)
      {
-@@ -3465,8 +3514,6 @@
+@@ -3465,8 +3514,9 @@
          for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
              wined3d_output_cleanup(&adapter->outputs[output_idx]);
          heap_free(adapter->outputs);
 -        close_adapter_desc.hAdapter = adapter->kmt_adapter;
 -        D3DKMTCloseAdapter(&close_adapter_desc);
++        /* CiukiOS fx-triwin32: the creator cleans a refused adapter up. */
++        adapter->outputs = NULL;
++        adapter->output_count = 0;
      }
      return ret;
  }
-@@ -3489,8 +3536,36 @@
+@@ -3489,8 +3539,36 @@
      wined3d_null_wined3d_object_destroyed,
  };
 
@@ -4298,7 +4318,7 @@
      wined3d->ref = 1;
      wined3d->flags = flags;
 
-@@ -3498,10 +3573,39 @@
+@@ -3498,10 +3576,39 @@
 
      if (!(wined3d->adapters[0] = wined3d_adapter_create(0, flags)))
      {

@@ -4,8 +4,10 @@ This does not execute PE32 or qualify its calling convention. The Windows
 boundary is the fixture; Wine COM and WineD3D implementation code are retained.
 """
 # SPDX-License-Identifier: MIT
+import json
 import re
 import subprocess
+import unittest
 from pathlib import Path
 from scripts.win32 import wine9_d3d as wine_d3d
 from tests.host.win32.d3d9 import module_family
@@ -16,7 +18,27 @@ OUT = ROOT / 'build/host/win32/d3d9/native'
 SOURCE = wine_d3d.OUTPUT / 'source'
 
 
+def ensure_source():
+    """Use the production recipe when its disposable source/objects were
+    pruned by cached_build. Native conformance needs its generated headers
+    and shader parsers as well as the four graphics source directories."""
+    required = [SOURCE / 'dlls' / module / 'Makefile.in' for module in wine_d3d.MODULES]
+    required += [wine_d3d.OUTPUT / 'objects/include/config.h',
+                 wine_d3d.OUTPUT / 'objects/libs/vkd3d/libs/vkd3d-shader/hlsl.tab.c']
+    if all(path.is_file() for path in required):
+        return
+    if not wine_d3d.ARCHIVE.is_file():
+        raise unittest.SkipTest('missing pinned Wine 9 archive: ' + str(wine_d3d.ARCHIVE) +
+                                '; produce native inputs with python3 scripts/win32/wine9_d3d.py --keep')
+    wine_d3d.build()
+    # build() also dropped the cache record: output of the recorded recipe is current again.
+    # A recipe under change has no record to compare with yet.
+    if json.loads(wine_d3d.RECORD.read_text())['recipe_sha256'] == wine_d3d.recipe_key():
+        wine_d3d.cached_build(keep=True)
+
+
 def build_wine(sanitize=False):
+    ensure_source()
     out = OUT.with_name('native-ubsan' if sanitize=='undefined' else 'native-sanitized') if sanitize else OUT
     out.mkdir(parents=True, exist_ok=True)
     flags = ['-std=c17', '-D_GNU_SOURCE', '-DWINE_NO_TRACE_MSGS', '-D__WINESRC__', '-D_WIN64', '-DWINE_UNIX_LIB',

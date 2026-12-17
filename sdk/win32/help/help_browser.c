@@ -292,7 +292,8 @@ static void pump(struct help_browser *b)
         }
         if(m.fd_count==1)fd=m.fds[0];
         if(fd>=0)native_call(CIUKI_SYS_SURFACE_INFO,fd,PTR(&geometry),0);
-        if(!desk_parse(&m,1,fd>=0?&geometry:NULL,&p)) { for(unsigned i=0;i<m.fd_count && i<4;i++)close_fd(m.fds[i]);continue; }
+        /* DAMAGE and SCROLL bring no surface: they name pixels of the one shown. */
+        if(!desk_parse(&m,1,fd>=0?&geometry:b->pixels?&b->geometry:NULL,&p)) { for(unsigned i=0;i<m.fd_count && i<4;i++)close_fd(m.fds[i]);continue; }
         if(p.opcode==DESK_V3_CLIPBOARD) {
             clipboard_request(b,&p,fd,&geometry);
         } else if(p.opcode==DESK_CREATE_WINDOW || p.opcode==DESK_V3_RESIZE) {
@@ -301,7 +302,7 @@ static void pump(struct help_browser *b)
                 drop_surface(b);b->pixels=(void *)(uintptr_t)address;b->geometry=geometry;
                 result(b,&p,0);InvalidateRect(b->window,NULL,FALSE);
             } else result(b,&p,-12);
-        } else if(p.opcode==DESK_DAMAGE || p.opcode==DESK_V3_PRESENT) {
+        } else if(p.opcode==DESK_DAMAGE || p.opcode==DESK_V3_PRESENT || p.opcode==DESK_SCROLL) {
             InvalidateRect(b->window,NULL,FALSE);
             if(p.request)result(b,&p,0);
         } else if(p.opcode==DESK_SET_CURSOR) {

@@ -1,4 +1,5 @@
 """Boot 176 order replay against the immutable directive base and fixed USER."""
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -129,7 +130,7 @@ class Hlmenu9Tests(unittest.TestCase):
         # dlltool's definition-only adapter needs those two heap arities.
         definition=(ROOT/'sdk/win32/ntdll/ntdll.def').read_text()
         for name in ('RtlAllocateHeap','RtlFreeHeap'):
-            definition=definition.replace('    '+name+'\n','    '+name+'@12\n')
+            definition=re.sub(r'(?m)^(\s*'+name+r')(?=\s|$)',r'\g<1>@12',definition)
         exports=out/'ntdll-exports.def';exports.write_text(definition)
         subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(exports),
                         '-l',str(out/'ntdll.lib')],check=True)

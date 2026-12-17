@@ -15,7 +15,7 @@ recorded in `docs/validation/fx-dlgdir.md` and the implementer's report.
 ## fx-winhelp viewer port
 
 `scripts/win32/wine_help.py` applies the existing upper patches and patches
-0026–0038 and 0048 to the pinned Wine 10.0 archive. It compiles every upstream
+0026–0038, 0048, 0058 and 0059 to the pinned Wine 10.0 archive. It compiles every upstream
 implementation unit in WINHLP32, HHCTRL, ITSS, HH, URLMON, PROPSYS and WININET;
 no substitute HLP/CHM parser replaces them. All seven PEs use
 the system MSVCRT. WININET retains patch 0016's explicit TLS failure.
@@ -58,6 +58,15 @@ the system MSVCRT. WININET retains patch 0016's explicit TLS failure.
   for NULL, and freed the NULL kwdata instead). LeakSanitizer on the complete
   Wine reader (tests/host/win32/wine/test_wine_help.py) exposed the leak.
   Number 0047 is fx-sshchk's shell32/comdlg32 Folder Options patch.
+- 0058 (fx-triwin32) calls the procedure HHCTRL saved from the Search edit
+  through CallWindowProcW. GetWindowLongPtr's documentation allows a handle
+  there; CiukiOS USER returns one for an ANSI control asked by a Unicode
+  caller, and the direct call (Wine 10.0 dlls/hhctrl.ocx/help.c
+  EditChild_WndProc) ended every CHM window with a Search tab in an access
+  violation.
+- 0059 (fx-triwin32) keeps the tab identifiers when a command reuses an open
+  help window (help.c CreateHelpViewer reset them to -1), so the Contents,
+  Index and Search commands and later clicks on the tabs select a tab.
 
 Canonical private glue under `sdk/win32/help/` is copied into the isolated
 Wine source extraction; every copied input and patch is hashed. The small

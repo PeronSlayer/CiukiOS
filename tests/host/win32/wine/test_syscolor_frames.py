@@ -42,6 +42,7 @@ REVIEW = ROOT / 'build/codex/fx-syscolor-frames'
 IMPORTS = {name: 'user32' for name in ('SendMessageA', 'GetDlgItem', 'DialogBoxIndirectParamA', 'EndDialog',
                                        'GetSysColor')}
 IMPORTS.update({'InitCommonControls': 'comctl32', 'GetOpenFileNameA': 'comdlg32'})
+IMPORTS['GetLastError'] = 'kernel32'
 SCHEMES = ('ciuki-blue', 'platinum', 'hc-black', 'hc-white')
 LINE = re.compile(r'^SCHEMES open=(-?\d+) controls=(-?\d+) colours=([0-9a-f,]+)\r?$', re.M)
 

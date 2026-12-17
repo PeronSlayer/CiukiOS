@@ -27,7 +27,11 @@ PATCHES = (*wu.PATCHES, '0026-help-msvcrt.patch', '0027-help-commands.patch',
            '0036-help-storage-factory.patch', '0037-help-topic-sync.patch',
            '0038-help-wininet-thread-name.patch',
            # fx-redswin32: WINHLP32's keyword index copies are freed with the help file.
-           '0048-help-keyword-buffers.patch')
+           '0048-help-keyword-buffers.patch',
+           # fx-triwin32: the Search edit's saved procedure goes through CallWindowProcW.
+           '0058-help-edit-subclass.patch',
+           # fx-triwin32: an open help window that is shown again keeps its tabs' identifiers.
+           '0059-help-reused-window-tabs.patch')
 OVERLAYS = {'programs/winhlp32/' + name: ROOT / 'sdk/win32/help' / name
             for name in ('winhelp_remote.c', 'winhelp_wire.h')}
 OVERLAYS.update({'dlls/hhctrl.ocx/' + name: ROOT / 'sdk/win32/help' / name

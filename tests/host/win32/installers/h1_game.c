@@ -1043,6 +1043,12 @@ int h1_game_syscall(uint32_t call, uint32_t a, uint32_t b, uint32_t c, uint32_t 
     if (h1_audio_syscall(call, a, b, c, d, out))
         return 1;
 #endif
+#ifdef H1_NATIVE
+    /* fx-triwin32: a native child process with its channels and surfaces (tests/host/win32/wine/h1_native.c) */
+    extern int h1_native_syscall(uint32_t, uint32_t, uint32_t, uint32_t, int32_t *);
+    if (enabled && h1_native_syscall(call, a, b, c, out))
+        return 1;
+#endif
     (void)d;
     /* fx-inst-ikernel: kernel32's named pipes (npipe.c, int 0x80 call 102)
      * and the close/dup/fcntl of their descriptors. */
@@ -1280,6 +1286,11 @@ static void default_key(void) {
 static struct ciuki_message *event(unsigned op, unsigned payload, uint32_t token, uint32_t id, uint32_t generation) {
     if (in_tail - in_head >= INBOX)
         return 0;
+    if (payload > sizeof(inbox[0].data) - DESK_V3_HEADER) {
+        /* Never a truncated or overlong packet: USER would end the connection without naming the cause. */
+        host_print("GAME desktop event too large op="); host_number(op); host_print("\n");
+        return 0;
+    }
     struct ciuki_message *m = &inbox[in_tail++ % INBOX];
     w32_fill(m, 0, sizeof(*m));
     m->length = DESK_V3_HEADER + payload;
@@ -1456,6 +1467,29 @@ static void clip_tick(void) {
         clip_waiting = 0;
         w32_copy(clip_request_bytes, clip_pending_bytes, clip_pending_length);
         (void)clip_exchange(clip_pending_length);
+    }
+}
+/* One DESK_INPUT_STATE packet of the answer to the DESK_INPUT_SETTINGS query Q: VALUES settings, the changed
+ * key and flags, and with a SERIAL one part of the appearance record (apps/desktop/client.c input_state). */
+static void input_snapshot(const struct ciuki_message *q, unsigned values, uint32_t token, uint32_t id,
+                           uint32_t generation, uint32_t serial, unsigned part) {
+    static const uint32_t input[DESK_INPUT_VALUES] = {0, 1, 31, 530, 0, 0, 3, 0, 10, 500, 1};
+    _Static_assert(DESK_V3_HEADER + DESK_INPUT_VALUES * 4 + 8 <= sizeof(q->data), "plain settings snapshot");
+    _Static_assert(DESK_V3_HEADER + DESK_INPUT_V2_VALUES * 4 + 16 + DESK_APPEARANCE_PART_BYTES <= sizeof(q->data),
+                   "settings snapshot with an appearance part");
+    struct ciuki_message *s = event(DESK_INPUT_STATE, values * 4 + 8 + (serial ? 8 + DESK_APPEARANCE_PART_BYTES : 0),
+                                    token, id, generation);
+    if (!s)
+        return;
+    uint8_t *at = s->data + DESK_V3_HEADER;
+    for (unsigned k = 0; k < values; k++)
+        put32(at + k * 4, input[k]);
+    at += values * 4;
+    put32(at, get32(q->data + 16));
+    put32(at + 4, get32(q->data + 24) | (serial && scheme_caption ? DESK_INPUT_SKIN_CAPTION : 0));
+    if (serial) {
+        put32(at + 8, serial); put32(at + 12, part);
+        w32_copy(at + 16, scheme_record + part * DESK_APPEARANCE_PART_BYTES, DESK_APPEARANCE_PART_BYTES);
     }
 }
 static int32_t desktop_send(const struct ciuki_message *m) {
@@ -1665,23 +1699,23 @@ static int32_t desktop_send(const struct ciuki_message *m) {
         }
     }
     if (op == DESK_INPUT_SETTINGS) {
-        /* fx-syscolor round 2: with "appearance=", the record in four parts (client.c input_state). */
-        unsigned parts = scheme_set && (get32(m->data + 24) & DESK_INPUT_APPEARANCE) ? DESK_APPEARANCE_PARTS : 0;
-        static uint32_t scheme_serial;
-        if (parts && !++scheme_serial) ++scheme_serial;
-        for (unsigned part = 0; part < (parts ? parts : 1); part++) {
-            struct ciuki_message *s = event(DESK_INPUT_STATE, DESK_INPUT_VALUES * 4 + 8 + (parts ? 8 + DESK_APPEARANCE_PART_BYTES : 0),
-                                            token, id, generation);
-            static const uint32_t input[DESK_INPUT_VALUES] = {0, 1, 31, 530, 0, 0, 3, 0, 10, 500, 1};
-            for (unsigned k = 0; s && k < DESK_INPUT_VALUES; k++)
-                put32(s->data + 16 + k * 4, input[k]);
-            if (s) { put32(s->data + 16 + DESK_INPUT_VALUES * 4, get32(m->data + 16));
-                     put32(s->data + 20 + DESK_INPUT_VALUES * 4, get32(m->data + 24) | (parts && scheme_caption ? DESK_INPUT_SKIN_CAPTION : 0)); }
-            if (s && parts) {
-                uint8_t *at = s->data + 24 + DESK_INPUT_VALUES * 4;
-                put32(at, scheme_serial); put32(at + 4, part);
-                w32_copy(at + 8, scheme_record + part * DESK_APPEARANCE_PART_BYTES, DESK_APPEARANCE_PART_BYTES);
-            }
+        /* fx-syscolor round 2: with "appearance=", the record in four parts (client.c input_state).
+         * fx-triwin32: the extents are client.c's too. The query's opt-ins choose 21, 34 or 37 values
+         * (fx-mouseaccel), and 37 values plus a part exceed the 256-byte channel: the complete plain
+         * snapshot goes first, then the parts carry 34 values. One oversized packet instead ended
+         * USER's connection, and every later top-level window failed to be created. */
+        uint32_t wanted = get32(m->data + 24);
+        unsigned values = wanted & DESK_INPUT_MOUSE ? DESK_INPUT_VALUES :
+                          wanted & DESK_INPUT_ACCESS ? DESK_INPUT_V2_VALUES : DESK_INPUT_LEGACY_VALUES;
+        unsigned parts = scheme_set && (wanted & DESK_INPUT_APPEARANCE) ? DESK_APPEARANCE_PARTS : 0;
+        if (!parts || values == DESK_INPUT_VALUES)
+            input_snapshot(m, values, token, id, generation, 0, 0);
+        if (parts) {
+            static uint32_t scheme_serial;
+            if (!++scheme_serial) ++scheme_serial;
+            if (values == DESK_INPUT_VALUES) values = DESK_INPUT_V2_VALUES;
+            for (unsigned part = 0; part < parts; part++)
+                input_snapshot(m, values, token, id, generation, scheme_serial, part);
         }
     }
     /* fx-oopcom: a thread's input state (focus, active window, capture, keys) lives in the desktop's attachment
@@ -2851,6 +2885,10 @@ int h1_game_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c, int32_t *out
     }
 }
 void h1_game_report(void) {
+#ifdef H1_NATIVE
+    extern void h1_native_report(void);
+    h1_native_report();
+#endif
     if (!enabled)
         return;
     /* fx-hlrun: with "gdiframes=1", the final pixels of every open window

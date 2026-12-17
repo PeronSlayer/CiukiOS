@@ -315,15 +315,11 @@ class H1Tests(unittest.TestCase):
                     self.assertIn(f'[d3dsav] start api={api} frames=2 windowed={1 if window else 0}', output)
                     self.assertIn('[d3dsav] watchdog ms=121000', output)
                     self.assertNotIn('RESULT fail', output)
-                    # fx-wormsdd: no load-time classification; the authored DirectDraw decides at
-                    # QueryInterface(IID_IDirect3D7) and hands the object to Wine's DirectDraw, which
-                    # (no GL provider on the host) hands the call back: the Direct3D without a HAL.
+                    # Public QI retains authored identity. Its operations lazily try the private
+                    # Wine provider, then use the authored no-HAL methods when GL is refused.
                     self.assertNotIn('direct3d-process', output)
                     self.assertNotIn('direct3d-client', output)
                     if api == 7:
-                        self.assertIn('direct3d:requested', output)
-                        self.assertIn('direct3d:authored-fallback-gl-refused', output)
-                        self.assertIn('direct3d:no-hal', output)
                         self.assertIn('[d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
                                       output)
                     else:
@@ -351,10 +347,8 @@ class H1Tests(unittest.TestCase):
                 self.assertEqual(code, 0, output)
                 self.assertIn('[d3dsav] start api=7 frames=2 windowed=0', output)
                 self.assertIn('[d3dsav] normal2d requested api=7', output)
-                # Round 13: the acc-d3dsav-d3d7-2d request step (fx-wormsdd's record, no classification).
-                self.assertIn('direct3d:requested', output)
+                # The public root remains authored, without process classification.
                 self.assertNotIn('direct3d-process', output)
-                self.assertIn('direct3d:authored-fallback-gl-refused', output)
                 self.assertRegex(output, r'\[d3dsav\] normal2d path=fallback ddcaps2=[0-9a-f]{8} judged=1')
                 self.assertRegex(output, r'\[d3dsav\] normal2d offscreen bits=(16|32) masks=\S+ lock=0 blt=0 '
                                          r'stretch_fill=0')
@@ -380,10 +374,8 @@ class H1Tests(unittest.TestCase):
                 self.assertEqual(code, 0, output)
                 self.assertIn('[d3dsav] start api=7 frames=2 windowed=0', output)
                 self.assertIn('[d3dsav] retarget7 requested api=7', output)
-                # Round 13: the acc-d3dsav-d3d7-retarget request step.
-                self.assertIn('direct3d:requested', output)
+                # Retargeting must use the same per-root no-HAL fallback.
                 self.assertNotIn('direct3d-process', output)
-                self.assertIn('direct3d:authored-fallback-gl-refused', output)
                 self.assertIn('[d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e', output)
                 self.assertNotIn('retarget7 primary', output)
                 self.assertIn('[d3dsav] RESULT pass path=fallback api=7', output)

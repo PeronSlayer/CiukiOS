@@ -1179,6 +1179,9 @@ class Session:
             return self.service.registry.npipe(self.pid, raw, cap)
         if kind == 7:  # fx-winerecord: a send to a thread of another adapter process (h1_game.c relay)
             return self.service.relay.call(self.pid, raw, cap)
+        if kind == 9:  # fx-triwin32: a native child process (tests/host/win32/wine/h1_native.c), when the test has one
+            native = getattr(self.service, 'native', None)
+            return native.call(self.pid, raw, cap) if native else (-errno.ENOSYS, b'')
         if kind == 3:  # startup cwd, copied before any PE executes
             return 0, self.cwd.encode() + b'\0'
         if kind == 4:

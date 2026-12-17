@@ -17,6 +17,16 @@ does not authorize release or qualify a system image.
 
 `ciuki-platform.patch` is the complete change list, applied with zero fuzz:
 
+- DirectDraw `ddraw.c`, `ciuki_provider_open`: reject a private root whose
+  adapter has no 3D support. Wine's NO3D root still enumerates synthetic HAL
+  identities; the authored public bridge instead retains its empty device
+  enumeration and OUTOFMEMORY device-creation fallback. Explicit Wine roots
+  keep their existing NO3D behavior. Initialize the private list before any
+  post-initialization failure releases the root, including the accounting
+  failure path.
+- WineD3D `adapter_gl.c`, `directx.c`: release the output and mode lists of an
+  adapter refused after `wined3d_adapter_init`. Upstream leaked them, here once
+  for every root created without a GL provider.
 - WineD3D `directx.c`, `utils.c`: use USER display enumeration and its stable
   single-display ID instead of WDDM adapter/ownership handles. DXGI exclusive
   ownership reports unsupported; D3D7/8/9 use the existing USER mode lease.
@@ -1572,3 +1582,59 @@ uses `-Wl,-timestamp:0`, and the record covers only the PEs. `--record` then
 wrote `config/wine9-d3d.json`: patch `ed159c32…`, recipe `7e478793…`,
 `wined3d.dll` `ccb1d90b…`, `ddraw.dll` `9bf64c9b…`; `d3d8.dll` and
 `d3d9.dll` are unchanged. `runtime_qualified` stays false.
+
+## fx-triwin32 changes (2026-12-17): the private root without 3D, refused adapters released
+
+- `dlls/ddraw/ddraw.c` `ciuki_provider_open`: a private root whose adapter
+  has no 3D support (`DDRAW_NO3D`) is released and refused with
+  DDERR_UNSUPPORTED. Wine's `d3d7_EnumDevices` still listed three devices on
+  it, so the authored bridge never took its no-HAL path.
+- `dlls/wined3d/adapter_gl.c` `wined3d_adapter_gl_create`, `directx.c`
+  `wined3d_adapter_init`: an adapter refused after `wined3d_adapter_init`
+  releases its output and mode lists. Upstream freed only the adapter. A
+  failed `wined3d_adapter_init` clears the lists it has already released.
+
+Regression: `tests/host/win32/d3d9/test_provider.py`
+`test_public_no_hal_provider_falls_back_without_enumerating_devices`, under
+the undefined-behaviour and the address and leak sanitizers.
+
+The two wined3d sections were regenerated with
+`diff -U3 --suppress-blank-empty` against the pristine files and apply with
+zero fuzz. Patch
+`ed159c327317604f10cf799905ebd4087a62a17a996cc813b2a3284eb7ad3823` ->
+`a2a7bd764d930b7988a91de3d9c4733de4facfecadb08c2d3c413ec4d6e5b604`. Two fresh
+builds gave identical PEs; `config/wine9-d3d.json` records `wined3d.dll`
+`6651d1fe…` and `ddraw.dll` `fb3fee2f…`. `d3d8.dll` and `d3d9.dll` are
+unchanged. `runtime_qualified` stays false.
+
+### fx-triwin32 round 2: the refusal is remembered; 2D residency after it
+
+The patch above is unchanged; the authored side (`sdk/win32/ddraw`) changed.
+
+- `provider.c` `dd_provider_open`: a refusal (`ciuki_provider_open` returning
+  DDERR_UNSUPPORTED, or no valid provider table) is stored on the `dd_device`
+  with the display snapshot (window, cooperative flags, mode, mode-set
+  generation, lease generation, token and state) and the driver GUID it was
+  made for. Until one of them changes, every later Direct3D call (EnumDevices,
+  FindDevice, CreateDevice, EnumZBufferFormats, a surface's device QI, ...)
+  returns DDERR_UNSUPPORTED to its authored no-HAL fallback before the
+  resident readback, without a new GL adapter attempt (capability context,
+  hidden window), no-3D wined3d, `ddraw_init` and device. A mode set,
+  cooperative-level change or `Initialize` with another driver asks again.
+  Only the refusal is remembered; a busy, lost or out-of-memory open is
+  retried. Before round 1 the no-3D root was opened once and kept.
+- 2D residency stays available after a refused root. The refusal leaves
+  `provider_ops` unset, and `resident.c` `dd_resident_ensure` gives lease
+  storage only while `provider_ops` is NULL. Before round 1 the first
+  Direct3D call on a display without 3D opened the no-3D root, which turned
+  resident 2D storage off for the rest of the process; now the resident
+  surfaces handed over at the refusal can become resident again at their next
+  2D operation. The handoff itself (`dd_resident_read`, then
+  `dd_resident_forget`) runs once per refused snapshot.
+
+Regression: `test_public_no_hal_provider_falls_back_without_enumerating_devices`
+counts provider OPENs and resident READs through EnumDevices, CreateDevice,
+EnumZBufferFormats and EnumDevices on one snapshot (one open, one readback,
+the surface re-marked resident in between stays resident), then a
+cooperative-level change (a second open and readback, then none). With the
+stored refusal disabled the same sequence made four opens and two readbacks.

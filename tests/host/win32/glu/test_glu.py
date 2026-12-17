@@ -24,6 +24,21 @@ class GLUTests(unittest.TestCase):
         subprocess.run(['clang', *flags, str(HERE/'oracle.c'), str(HERE/'heap.c'),
                         *map(str, objects), '-lm', '-o', str(cls.oracle)], check=True)
 
+    def test_freestanding_jump_allocation_failure_cleanup(self):
+        # Compare the production compiler jump buffer without ASan's host
+        # stack instrumentation; the same oracle counts every live block.
+        flags = ['-std=c17', '-D_GNU_SOURCE', '-DW32_HOST_MODEL', '-DCIUKI_GLU_BUILTIN_SETJMP',
+                 '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                 '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(ROOT/'src/kernel/include')]
+        objects = glu32.host_objects(self.out/'freestanding-jump', flags)
+        oracle = self.out/'oracle-freestanding-jump'
+        subprocess.run(['clang', *flags, str(HERE/'oracle.c'), str(HERE/'heap.c'),
+                        *map(str, objects), '-lm', '-o', str(oracle)], check=True)
+        result = subprocess.run([str(oracle)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        self.assertIn('PASS tessellation holes', result.stdout)
+        print(result.stdout, end='')
+
     def test_numerics_pixels_callbacks_and_malformed_inputs(self):
         result = subprocess.run([str(self.oracle)], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)

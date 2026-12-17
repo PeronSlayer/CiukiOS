@@ -1,6 +1,7 @@
 /* Authored public objects calling the actual Wine provider, native host.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "../../../../sdk/win32/ddraw/internal.h"
+#include <ciuki/present_abi.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -112,6 +113,94 @@ static void concurrent_allocation(void) {
   pthread_t thread;
   assert(!pthread_create(&thread,0,concurrent_work,0));
   assert(!pthread_join(thread,0));
+}
+static DDRESULT no_hal_enum(void *description, void *name, void *caps, void *context) {
+  (void)description;(void)name;(void)caps;
+  (*(unsigned *)context)++;
+  return 1;
+}
+static DDRESULT no_hal_zbuffer(void *format, void *context) {
+  (void)format;
+  (*(unsigned *)context)++;
+  return 1;
+}
+/* fx-triwin32 round 2: count provider OPENs and the resident handoff reads.
+ * The resident boundary is this harness's (resident.c's weak
+ * dd_native_surface); only public_no_hal marks a surface resident. */
+static unsigned no_hal_opens, no_hal_reads, no_hal_destroys;
+static const struct dd_provider_ops *no_hal_real;
+static struct dd_provider_ops no_hal_ops;
+static int32_t DD_PROVIDER_API no_hal_open(uintptr_t driver, uint32_t modern,
+    const struct dd_provider_budget *budget, void **root) {
+  no_hal_opens++;
+  return no_hal_real->open(driver,modern,budget,root);
+}
+static const struct dd_provider_ops *DD_PROVIDER_API no_hal_provider(uint32_t version, uint32_t size) {
+  dd_provider_get_ops get=(dd_provider_get_ops)bridge_proc("ciuki_ddraw_provider");
+  if (!(no_hal_real=get(version,size))) return 0;
+  no_hal_ops=*no_hal_real; no_hal_ops.open=no_hal_open;
+  return &no_hal_ops;
+}
+static void *no_hal_proc(const char *name) {
+  assert(!strcmp(name,"ciuki_ddraw_provider")); return (void *)no_hal_provider;
+}
+DDRESULT dd_native_surface(const struct dd_lease *lease, struct ciuki_present2d *q) {
+  (void)lease;
+  if (q->operation==CIUKI_PRESENT2D_READ) no_hal_reads++;
+  else if (q->operation==CIUKI_PRESENT2D_DESTROY) no_hal_destroys++;
+  return 0;
+}
+/* A refused root is remembered for its display snapshot and driver: several
+ * Direct3D calls open the provider once and hand resident surfaces over once.
+ * The refusal leaves provider_ops unset, so 2D residency stays available
+ * (resident.c dd_resident_ensure); the harness re-marks the surface resident
+ * as the next 2D operation would. A cooperative-level change retries once. */
+void public_no_hal(void) {
+  void *(*saved)(const char *)=dd_wine_proc;
+  long allocations=test_allocations,bytes=test_bytes;
+  w32_ddraw_set_backend(&backend);dd_wine_proc=no_hal_proc;
+  no_hal_opens=no_hal_reads=no_hal_destroys=0;
+  DD *root=0,*d3d=0;
+  OK(DirectDrawCreateEx(0,(void **)&root,&dd_iids[3],0));
+  OK(M(root,20,DDRESULT (*)(DD *,uintptr_t,DWORD))(root,7,DDSCL_NORMAL));
+  OK(Q(root,&dd_direct3d_iids[3],&d3d));
+  DD *target=bridge_surface(root,DDSCAPS_3DDEVICE|DDSCAPS_SYSTEMMEMORY,64,64);
+  DD *image=bridge_surface(root,DDSCAPS_OFFSCREENPLAIN,16,16);
+  struct dd_surface *resident=(void *)image->owner;
+  struct dd_device *device=root->owner;
+  resident->resident_id=1; resident->resident_stale=1;
+  unsigned enumerated=0;
+  DDRESULT result=M(d3d,3,DDRESULT (*)(DD *,void *,void *))(d3d,no_hal_enum,&enumerated);
+  fprintf(stderr,"TRACE public no HAL: EnumDevices hr=%08x callbacks=%u opens=%u reads=%u\n",
+      (unsigned)result,enumerated,no_hal_opens,no_hal_reads);
+  OK(result);assert(!enumerated);
+  assert(no_hal_opens==1 && no_hal_reads==1 && no_hal_destroys==1 && !resident->resident_id);
+  assert(!device->provider_root && !device->provider_ops && device->provider_refused);
+  resident->resident_id=2; resident->resident_stale=1;
+  static const DDGUID hal={0x84e63de0,0x46aa,0x11cf,{0x81,0x6f,0,0,0xc0,0x20,0x15,0x6e}};
+  void *created=(void *)1;
+  result=M(d3d,4,DDRESULT (*)(DD *,const DDGUID *,DD *,void **))(d3d,&hal,target,&created);
+  assert(result==DDERR_OUTOFMEMORY && !created);
+  unsigned formats=0;
+  OK(M(d3d,6,DDRESULT (*)(DD *,const DDGUID *,void *,void *))(d3d,&hal,no_hal_zbuffer,&formats));
+  assert(!formats);
+  enumerated=0;
+  OK(M(d3d,3,DDRESULT (*)(DD *,void *,void *))(d3d,no_hal_enum,&enumerated));
+  assert(!enumerated);
+  fprintf(stderr,"TRACE public no HAL: after CreateDevice/EnumZBufferFormats/EnumDevices opens=%u reads=%u\n",
+      no_hal_opens,no_hal_reads);
+  assert(no_hal_opens==1 && no_hal_reads==1 && resident->resident_id==2);
+  /* A new display snapshot (cooperative flags) is a new question. */
+  OK(M(root,20,DDRESULT (*)(DD *,uintptr_t,DWORD))(root,7,DDSCL_NORMAL|DDSCL_FPUSETUP));
+  enumerated=0;
+  OK(M(d3d,3,DDRESULT (*)(DD *,void *,void *))(d3d,no_hal_enum,&enumerated));
+  OK(M(d3d,3,DDRESULT (*)(DD *,void *,void *))(d3d,no_hal_enum,&enumerated));
+  assert(!enumerated && no_hal_opens==2 && no_hal_reads==2 && !resident->resident_id);
+  R(image);R(target);R(d3d);R(root);dd_wine_proc=saved;
+  assert(!dd_private_bytes && test_allocations==allocations && test_bytes==bytes);
+  printf("PASS public no-HAL Wine provider: no enumerated devices, CreateDevice OUTOFMEMORY, "
+      "%u provider opens and %u resident readbacks over 6 Direct3D calls and one cooperative change, clean teardown\n",
+      no_hal_opens,no_hal_reads);
 }
 void public_bridge(void) {
   void *(*saved)(const char *)=dd_wine_proc;

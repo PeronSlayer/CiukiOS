@@ -708,6 +708,7 @@ void WINAPI gluTessEndPolygon( GLUtesselator *tess )
   GLUmesh *mesh;
 
   if (setjmp(tess->env) != 0) {
+out_of_memory:
      /* come back here if out of memory */
      __gl_sweepAbort(tess);
      MakeDormant(tess);
@@ -737,7 +738,9 @@ void WINAPI gluTessEndPolygon( GLUtesselator *tess )
 	return;
       }
     }
-    if ( !EmptyCache( tess ) ) longjmp(tess->env,1); /* could've used a label*/
+    /* A compiler longjmp may only return from a called function, never
+     * from the function containing its matching setjmp. */
+    if ( !EmptyCache( tess ) ) goto out_of_memory;
   }
 
   /* Determine the polygon normal and project vertices onto the plane
@@ -752,7 +755,7 @@ void WINAPI gluTessEndPolygon( GLUtesselator *tess )
    * Each interior region is guaranteed be monotone.
    */
   if ( !__gl_computeInterior( tess ) ) {
-     longjmp(tess->env,1);	/* could've used a label */
+     goto out_of_memory;
   }
 
   mesh = tess->mesh;
@@ -768,7 +771,7 @@ void WINAPI gluTessEndPolygon( GLUtesselator *tess )
     } else {
       rc = __gl_meshTessellateInterior( mesh );
     }
-    if (rc == 0) longjmp(tess->env,1);	/* could've used a label */
+    if (rc == 0) goto out_of_memory;
 
     __gl_meshCheckMesh( mesh );
 

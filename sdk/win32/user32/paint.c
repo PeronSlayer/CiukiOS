@@ -1255,8 +1255,10 @@ static void paint_wait_clear(struct u32_window *root) {
  * that already-complete client image unfinished. */
 static const struct u32_window *gl_completed_frame;
 static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding, BOOL *expired) {
-  BOOL open[U32_WINDOWS]={0}, pending_window[U32_WINDOWS]={0};
-  BOOL waiting[U32_WINDOWS]={0}, paused[U32_WINDOWS]={0};
+  /* These flags only hold 0/1. Keep scratch private to this invocation
+   * (including reentrant publication) without four DWORDs per window. */
+  uint8_t open[U32_WINDOWS]={0}, pending_window[U32_WINDOWS]={0};
+  uint8_t waiting[U32_WINDOWS]={0}, paused[U32_WINDOWS]={0};
   struct { DWORD tid; UINT next; } threads[U32_THREADS];
   UINT count=0;
   /* A synchronous erase often calls BeginPaint/EndPaint itself. Its

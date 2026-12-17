@@ -140,6 +140,7 @@ static char child_html[1024]; static unsigned child_motions, child_buttons, chil
 /* fx-mail round 3: the part URIs Mail listed (CIUKI_HELP_PARTS, "|" after each), the last ACTION, a copy
  * requested (the child then sends libdeskui's clipboard sequence) and the clipboard replies with result 0. */
 static char child_parts[512]; static int child_last_action = -1, child_copy, child_clip_ok;
+static int child_repaints;   /* fx-triwin32: RESULT 0 for a DAMAGE and a SCROLL, which carry no surface */
 static void child_text(int fd, unsigned op, uint32_t token, const char *text)
 {
     struct ciuki_message m; size_t n = strlen(text) + 1; assert(n <= 236);
@@ -186,7 +187,15 @@ static void *child_main(void *arg)
                 if (ciuki_wh_u32(m.data + 20) == CIUKI_HELP_ACTION_COPY) child_copy = 1;
             } else if (desk_parse(&m, 0, NULL, &p)) {
                 if (p.opcode == DESK_V3_CLIPBOARD_EVENT && p.clip.kind == DESK_CLIP_REPLY && !p.clip.result) __atomic_add_fetch(&child_clip_ok, 1, __ATOMIC_SEQ_CST);
-                if (p.opcode == DESK_V3_RESULT && p.request == 7) result = 1;
+                if (p.opcode == DESK_V3_RESULT && p.request == 7) {
+                    result = 1; uint8_t r[DESK_SCROLL_BYTES] = {0};
+                    desk_put32(r + 8, w); desk_put32(r + 12, 24); desk_v3_message(&m, DESK_DAMAGE, 16, 8, 1, 1);
+                    memcpy(m.data + 16, r, 16); assert(!fake_send(child_channel, &m, 0));
+                    desk_put32(r + 20, (uint32_t)-8); desk_v3_message(&m, DESK_SCROLL, sizeof(r), 9, 1, 1);
+                    memcpy(m.data + 16, r, sizeof(r)); assert(!fake_send(child_channel, &m, 0));
+                    m.fd_count = 0;
+                } else if (p.opcode == DESK_V3_RESULT && (p.request == 8 || p.request == 9) && !p.result)
+                    __atomic_add_fetch(&child_repaints, 1, __ATOMIC_SEQ_CST);
                 if (p.opcode == DESK_MOTION) child_motions++;
                 if (p.opcode == DESK_BUTTON) child_buttons++;
                 if (p.opcode == DESK_CONFIGURE) child_configures++;
@@ -502,6 +511,7 @@ int main(int argc, char **argv)
       ev(DU_EV_ACTIVATE, MV_HTML_BAR, 0); WAIT_FOR(child_state >= 5); assert(!app.html_bar && du_get(&ui, MV_HTML_BAR)->hidden);
       for (int i = 0; i < 20; i++) { struct timespec d = {0, 5000000}; nanosleep(&d, NULL); mail_tick(&app); }
       assert(!opened_url[0] && app.mode == MAIL_BROWSE);               /* a link nobody clicked is never opened */
+      WAIT_FOR(__atomic_load_n(&child_repaints, __ATOMIC_SEQ_CST) == 2);   /* what the browser repaints is shown */
       struct du_rect box = du_get(&ui, MV_HTML)->box;
       mail_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = MV_HTML, .index = DU_POINTER_DOWN, .key = 1, .x = box.x + 30, .y = box.y + 40}, &app);
       mail_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = MV_HTML, .index = DU_POINTER_UP, .key = 1, .x = box.x + 30, .y = box.y + 40}, &app);
