@@ -167,14 +167,21 @@ static void setupui_frames(void)
     setup_fake_progress(SETUP_PHASE_COMPLETE,"begin",0,0,1400);
     tap(DU_KEY_F10);assert(a.page==ST_PAGE_RESTART&&a.verified_files==3&&!a.progress.files_total&&setupui_seen==15);
     setupui_render();assert(strstr(setupui_text,"verified: 3 files read back"));st_free(&a);
-    fixture();init();
-    const char *raw="  A_B=C\001\n\"\\";
-    strcpy(a.disks[0].model,raw);strcpy(a.cd.model,raw);st_hw_evaluate(&a);
-    assert(strstr(a.report,"  A_B=C????")&&!strstr(a.report,raw));
-    st_goto(&a,ST_PAGE_HARDWARE);setupui_render();assert(strstr(setupui_text,"  A_B=C??"));
-    a.plan=setup_fake.plan;strcpy(a.plan.disk.model,raw);
-    st_goto(&a,ST_PAGE_SUMMARY);setupui_render();assert(strstr(setupui_text,"  A_B=C??"));
-    assert(!strcmp(a.disks[0].model,raw));st_free(&a);
+    /* Output callers must stop at the embedded NUL, preserve underscores and
+     * leading spaces, trim padding and escape controls for their own format. */
+    const char raw[40]="  A_B=C\001\n\"\\  \0HIDDEN_\002       ";
+    for(unsigned it=0;it<2;it++){
+        fixture();init();assert(!st_language_choose(&a,it?"it":"en"));
+        memcpy(a.disks[0].model,raw,40);memcpy(a.cd.model,raw,40);st_hw_evaluate(&a);
+        assert(strstr(a.report,"\"  A_B=C????\" serial") && strstr(a.report,"\"  A_B=C????\" media"));
+        assert(!strstr(a.report,raw)&&!strstr(a.report,"HIDDEN_")&&!strstr(a.report,"A B=C"));
+        st_goto(&a,ST_PAGE_HARDWARE);setupui_render();
+        assert(strstr(setupui_text,"  A_B=C??\"\\")&&!strstr(setupui_text,raw)&&!strstr(setupui_text,"HIDDEN_"));
+        a.plan=setup_fake.plan;memcpy(a.plan.disk.model,raw,40);
+        st_goto(&a,ST_PAGE_SUMMARY);setupui_render();
+        assert(strstr(setupui_text,"  A_B=C??\"\\")&&!strstr(setupui_text,raw)&&!strstr(setupui_text,"HIDDEN_"));
+        assert(!memcmp(a.disks[0].model,raw,40)&&!memcmp(a.cd.model,raw,40));st_free(&a);
+    }
     struct setup_answers pick;struct setup_inf_status status;
     const char *selector="[Setup]\nVersion=2\nDisk=model=\"  A_B=C  D  \" serial=\"  SERIAL  \"\n";
     assert(!setup_inf_parse(selector,strlen(selector),&pick,&status));

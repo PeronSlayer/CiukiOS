@@ -2,7 +2,17 @@
  * SPDX-License-Identifier: MIT */
 #include "../../../apps/systools/diskmgmt.h"
 #include "acc_test.h"
+#include "../../../apps/desktop/theme.h"
 #include <errno.h>
+static int model_seen;
+void __real_du_text_fit(struct du_canvas *,int,int,int,const char *,uint32_t);
+void __wrap_du_text_fit(struct du_canvas *c,int x,int y,int w,const char *s,uint32_t color)
+{
+    if(strstr(s,"A_B")||strstr(s,"A B")||strstr(s,"HIDDEN_")){
+        assert(!strcmp(s,"  A_B=C??"));model_seen++;
+    }
+    __real_du_text_fit(c,x,y,w,s,color);
+}
 static struct dm_request request;
 static struct dm_snapshot snapshot;
 static int pending,release_job,error,restart,calls;
@@ -89,6 +99,15 @@ int main(int argc,char **argv)
     dmv_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=DMV_DELETE},a);assert(calls==before);
     a->host.administrator=0; /* Guest follows the same refused mutation route. */
     dmv_event(u,&(struct du_event){.type=DU_EV_DIALOG,.id=DMV_CONFIRM,.index=0},a);assert(calls==before);
+    /* The model's third line is visible with compact fonts. Use the real
+     * supported font zoom to reach that painter branch, after frame pins. */
+    const struct desk_theme *saved_theme=desk_theme;
+    struct desk_theme compact=*desk_theme;desk_text_zoom_set(50);
+    compact.font_ui=desk_font_zoomed(DESK_FONT_UI);desk_theme=&compact;
+    memcpy(snapshot.disk[0].id.model,"  A_B=C\001\n  \0HIDDEN_\002                    ",40);
+    at_click_widget(u,DMV_REFRESH);settle(a);u->dirty=1;du_render(u);
+    assert(model_seen && !memcmp(a->snapshot.disk[0].id.model,snapshot.disk[0].id.model,40));
+    desk_theme=saved_theme;desk_text_zoom_set(100);
     du_release(u);free(pixels);free(u);free(a);
     puts("PASS diskmgmt UI: create primary/logical, size validation, format quick/full/label, destructive cancel/confirm, immediate letter/error, refresh, Resize/Move limits/move/schedule/failed notice, Standard/Guest refusal");return 0;
 }
