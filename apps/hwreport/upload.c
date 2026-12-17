@@ -193,7 +193,7 @@ const char *hr_upload_message(enum hr_upload_status s)
     case HR_UPLOAD_CONNECTION: return _("Connection failed. The ZIP is saved.");
     case HR_UPLOAD_CANCELED: return _("Upload canceled. The ZIP is saved.");
     case HR_UPLOAD_FILE: return _("The saved ZIP could not be read for upload.");
-    case HR_UPLOAD_TOO_BIG: return _("The upload exceeds the 32 MiB limit. The ZIP is saved.");
+    case HR_UPLOAD_TOO_BIG: return _("The upload exceeds the 32 MB limit. The ZIP is saved.");
     case HR_UPLOAD_NO_FILE: return _("The server received no file. The ZIP is saved.");
     case HR_UPLOAD_NOT_ZIP: return _("The server refused the ZIP format. The ZIP is saved.");
     case HR_UPLOAD_NOT_CIUKILOG: return _("The server could not find MANIFEST.TXT. The ZIP is saved.");

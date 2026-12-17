@@ -81,6 +81,12 @@ static void test_deskstall2(const char *which)
     memset(&desktop_watchdog,0,sizeof(desktop_watchdog)); desktop_watchdog.desktop=&d;
     stall2_now=d.now_ns=1000000000ull;
     desktop_turn_begin(stall2_now); assert(!desk_redraw(&d));
+    /* A fresh display is repaired in bounded row slices. Start these
+     * new-work watchdog scenarios only after that setup debt is paid. */
+    for (unsigned frames=0;desk_frame_due(&d,UINT64_MAX);frames++) {
+        assert(frames<600);
+        assert(!desk_redraw(&d));
+    }
     desktop_watchdog_frame(&d,0,0); stall2_present_count=0;
     unsigned records=0,frames=0;
     if (!strcmp(which,"completion")) {
@@ -171,10 +177,10 @@ static void test_deskstall2(const char *which)
         assert(busy>=230 && busy<=290 && w32>=190 && w32<=230);   /* the sleep is not busy time */
         /* fx-animfluid: the sample's render work follows the marks. */
         struct desk_frame_stats sample={.frames=49,.scene_px=1960000,.lfb_bytes=7840000,
-            .composite_ns=167000000ull,.present_ns=231000000ull,.frame_max_ns=44000000ull};
+            .composite_ns=167000000ull,.present_ns=231000000ull,.frame_max_ns=44000000ull,.painter_slots=17};
         int full=desk_turn_cost_render(line,sizeof(line),n,&sample);
         printf("TURN %s",line);
-        assert(full>n && line[full-1]=='\n' && strstr(line," frames=49 scene_px=1960000 lfb_bytes=7840000 composite_ms=167 present_ms=231 frame_max_us=44000\n"));
+        assert(full>n && line[full-1]=='\n' && strstr(line," frames=49 scene_px=1960000 lfb_bytes=7840000 composite_ms=167 present_ms=231 frame_max_us=44000 painter_slots=17\n"));
         assert(strstr(line,"[desktop] turn-cost ")==line && strstr(line," w32-poll="));
         char small[40]; memcpy(small,"[desktop] turn-cost x\n",23);
         assert(desk_turn_cost_render(small,sizeof(small),22,&sample)==22 && !strcmp(small,"[desktop] turn-cost x\n"));

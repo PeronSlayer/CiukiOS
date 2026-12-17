@@ -159,14 +159,31 @@ static void test_wallpaper_boot(const char *directory)
                 assert((d.sh.wall[(size_t)y*1024+x]&0xffffffu)==(wallpaper_request.colour&0xffffffu));
             free(seed);
         }
+        fake_presents=0;
         assert(!desk_redraw(&d)); startup_stage("first_frame_presented");
         if (seeded) {
-            /* Golden first frame: the work area right of the icons shows the seeded photograph, no placeholder. */
+            /* The first bounded repair publishes only some rows. Every
+             * published part right of the icons must already show the
+             * seeded photograph; boot_exact below checks the whole settled
+             * scanout, without allowing a placeholder or stale final row. */
             uint32_t *seed=NULL; int hit=0;
             assert(!desk_wall_prepare(&wallpaper_request,NULL,&seed,&hit,NULL));
             unsigned equal=0,total=0;
-            for (unsigned y=(unsigned)DESK_TOPBAR+8;y<(unsigned)(768-DESK_TASKBAR_H-8);y+=3) for (unsigned x=700;x<1000;x+=3) { total++; equal+=perf_scanout[(size_t)y*1024+x]==seed[(size_t)y*1024+x]; }
-            free(seed); assert(equal*100>=total*95);
+            for (unsigned turn=0;!total;turn++) {
+                assert(turn<60); /* first wallpaper rows within one second */
+                if (turn) { struct timespec pause={0,16000000}; nanosleep(&pause,NULL); boot_turn(&d); }
+                assert(fake_presents && fake_presents<=64);
+                for (unsigned y=(unsigned)DESK_TOPBAR+8;y<(unsigned)(768-DESK_TASKBAR_H-8);y+=3) for (unsigned x=700;x<1000;x+=3) {
+                    int published=0;
+                    for (unsigned k=0;k<fake_presents;k++) {
+                        const struct ciuki_rect *r=&fake_rects[k];
+                        if ((int)x>=r->dst_x && (int)y>=r->dst_y &&
+                            (int64_t)x<(int64_t)r->dst_x+r->width && (int64_t)y<(int64_t)r->dst_y+r->height) published=1;
+                    }
+                    if (published) { total++; equal+=perf_scanout[(size_t)y*1024+x]==seed[(size_t)y*1024+x]; }
+                }
+            }
+            free(seed); assert(total && equal*100>=total*95);
             assert(startup_us[3] && startup_us[7] && startup_us[7]<=startup_us[3]);
         }
         boot_wait(&d,name); assert(startup_us[7]);

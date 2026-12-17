@@ -2881,7 +2881,6 @@ static void lease_route_race_test(void)
  * (capture, relative, clip) renews it without changing its kind, and
  * anything that would make desk_hit find another target (a smaller focused
  * window, a window above, the bar above) ends it with a reason. */
-static int create_at(int root, int fd, unsigned id, unsigned style, int x, int y, unsigned w, unsigned h);
 static void lease_flags(int root, unsigned id, unsigned flags);
 static void scperf_cover_route_test(void)
 {

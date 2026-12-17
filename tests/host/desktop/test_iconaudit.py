@@ -167,11 +167,12 @@ class IconAuditMenuTests(unittest.TestCase):
         self.assertEqual(labels("classic-games"), ["FreeCell", "Hearts", "Minesweeper", "Solitaire"])
         self.assertEqual(labels("games")[0], "Classic Games")
         developer = labels("developer")
-        for name in ("Ciuki Demo", "Graphics Demo", "Lua", "CiukIDE", "Hello"):
+        for name in ("Lua", "CiukIDE", "Tiny C Compiler"):
             self.assertIn(name, developer)
         everything = {label for menu, label, _, _ in self.rows["en"] if menu not in ("start", "settings") and not menu.startswith("control-panel")}
         for gone in ("More... Open Folder", "Control Panel", "Printers", "Task Manager", "CiukiOS Help", "CiukiOS Update",
-                     "Network Neighborhood and Sharing", "Security Test", "Disk Maintenance", "Quick View"):
+                     "Network Neighborhood and Sharing", "Security Test", "Disk Maintenance", "Quick View",
+                     "Ciuki Demo", "Graphics Demo", "Hello", "libc smoke test"):
             self.assertNotIn(gone, everything)
         # Every program of the menus is one the image installs or a bundled Windows program.
         for name in ("programs", "accessories", "system-tools", "developer"):

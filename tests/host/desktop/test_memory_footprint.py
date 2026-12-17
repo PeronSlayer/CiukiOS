@@ -48,7 +48,7 @@ def build_footprint(folder, env, overrides=None, extra_flags=()):
     sources += [ROOT / "apps/desktop/users.c", ROOT / "apps/desktop/users_io.c", ROOT / "src/kernel/lib/sha256.c"]
     sources += SHELL_SOURCES + [ROOT / "apps/desktop" / n for n in ("image.c", "wallpaper_io.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c")]
     sources += [ROOT / name for name in icon_assets.SOURCES]
-    sources += [ROOT / "sdk/libreg" / name for name in ("registry.c", "storage.c", "hardware.c", "transport.c")]
+    # SHELL_SOURCES already owns the registry implementation and transport.
     host = ROOT / "tests/host/desktop"
     sources += [host / n for n in ("fake.c", "shell_launch_test.c", "footprint_alloc.c")]
     objects = []

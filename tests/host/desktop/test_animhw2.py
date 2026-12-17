@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import struct
 import tarfile
@@ -16,6 +15,9 @@ from . import test_deskaccel as accel
 
 ROOT = accel.ROOT
 PARENT = 'db7d46ed6d27067fbf672f89d145668001114108'
+# First bounded-completion regression: these fixtures deliberately support
+# the frozen production parent. Later fixtures reference newer desktop state.
+PARENT_FIXTURES = '6aa15cb6c7a7a0687b0ec3e695c4490108dd80d6'
 
 
 def frozen_parent(folder):
@@ -36,7 +38,9 @@ def frozen_parent(folder):
     tests = root / 'tests/host/desktop'
     tests.mkdir(parents=True)
     for name in ('deskaccel_test.c', 'deskopen_test.c', 'fake.c', 'fake.h'):
-        shutil.copyfile(ROOT / 'tests/host/desktop' / name, tests / name)
+        fixture = subprocess.run(['git', 'show', f'{PARENT_FIXTURES}:tests/host/desktop/{name}'],
+                                 cwd=ROOT, capture_output=True, check=True).stdout
+        (tests / name).write_bytes(fixture)
     return root
 
 
