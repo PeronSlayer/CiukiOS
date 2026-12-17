@@ -4834,8 +4834,16 @@ msgid "The date and time of this computer are not correct, so CiukiOS cannot che
 msgstr "La data e l'ora di questo computer non sono corrette, quindi CiukiOS non può controllare gli aggiornamenti su ciukios.com. Impostarle in Pannello di controllo > Data e ora, quindi fare di nuovo clic su Verifica ora."
 
 #: apps/accessories/update_centre.c
-msgid "The update is no longer offered for this computer. Click Check Now to look for updates again."
-msgstr "L'aggiornamento non è più disponibile per questo computer. Fare clic su Verifica ora per cercare di nuovo gli aggiornamenti."
+msgid "CiukiOS Update must check for updates again before it can install this update. Click Check Now."
+msgstr "Prima di installare questo aggiornamento, CiukiOS Update deve verificare di nuovo la disponibilità di aggiornamenti. Fare clic su Verifica ora."
+
+#: apps/accessories/update_centre.c
+msgid "The security certificate of the update server has expired or is not valid yet, so CiukiOS did not connect. CiukiOS will try again later. If the date and time of this computer are wrong, correct them in Control Panel > Date and Time."
+msgstr "Il certificato di sicurezza del server degli aggiornamenti è scaduto o non è ancora valido, quindi CiukiOS non si è connesso. CiukiOS riproverà più tardi. Se la data e l'ora di questo computer sono errate, correggerle in Pannello di controllo > Data e ora."
+
+#: apps/accessories/update_centre.c
+msgid "CiukiOS Update could not use the record of the updates this computer has accepted: the record is damaged, or drive C: could not read or write it. Check drive C: with ScanDisk, then click Check Now again. If this message appears again, an administrator can repair the record with the command ciuki-update repair."
+msgstr "CiukiOS Update non è riuscito a usare l'elenco degli aggiornamenti accettati da questo computer: l'elenco è danneggiato, oppure l'unità C: non è riuscita a leggerlo o a scriverlo. Controllare l'unità C: con ScanDisk, quindi fare di nuovo clic su Verifica ora. Se il messaggio compare di nuovo, un amministratore può riparare l'elenco con il comando ciuki-update repair."
 
 #: apps/accessories/update_centre.c
 msgid "CiukiOS Update could not complete the operation."

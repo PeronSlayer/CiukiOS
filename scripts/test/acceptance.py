@@ -162,7 +162,8 @@ KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
              'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
-             'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause', 'fixtures', 'fault'}
+             'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause', 'fixtures', 'fault',
+             'update', '_update', '_update_ports', '_update_usb'}   # fx-updatedist round 3 (update_scenario.py)
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard', 'dismiss_low_resources', 'when', 'close_programs'}
@@ -1078,6 +1079,10 @@ def qemu_args(case):
             network = case['_lan']
             netdev = lan_runner.netdev(network)
             mac = network['mac']
+        elif '_update' in case:
+            # fx-updatedist round 3: the same restricted network with the update fixture's two relays.
+            import update_scenario
+            netdev, mac = update_scenario.netdev(case), '52:54:00:12:34:56'
         else:
             netdev, mac = 'user,id=ciuknet0,restrict=on', '52:54:00:12:34:56'
         args += ['-netdev', netdev, '-device', devices['network'] + ',netdev=ciuknet0,mac=' + mac + ',romfile=']
@@ -1095,6 +1100,9 @@ def qemu_args(case):
         import dos_games
         args += ['-drive', 'file=' + dos_games.INSTALL_MEDIA_ISO + ',format=raw,if=none,readonly=on,id=ciuki-optical',
                  '-device', 'ide-cd,drive=ciuki-optical,bus=ide.1,unit=0']
+    if '_update' in case:
+        import update_scenario
+        args += update_scenario.qemu_args(case)
     return args
 
 

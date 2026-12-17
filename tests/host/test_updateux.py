@@ -50,8 +50,11 @@ def qualify(args):
             run(['clang',*target,'-I','src/kernel/include',*extra,'-c','src/kernel/'+name,
                  '-o',out/(name.replace('/','_')+'.o')])
         for source in ('apps/update/update_main.c','apps/accessories/update_gui.c','apps/desktop/recovery.c'):
+            # ciuki-update includes the machine trust store (trust_store.h, BearSSL), as its
+            # build does through build_desktop.py's upload flags (fx-updatedist round 3).
+            bearssl=['-I','third_party/bearssl/inc'] if source=='apps/update/update_main.c' else []
             run(['clang','-std=c17','-D_POSIX_C_SOURCE=200809L','-Wall','-Wextra','-Werror','-Wno-macro-redefined',
-                 '-I','src/kernel/include','-I','apps/libdeskui','-I','apps/desktop','-I','apps/accessories',
+                 '-I','src/kernel/include','-I','apps/libdeskui','-I','apps/desktop','-I','apps/accessories',*bearssl,
                  '-idirafter','sdk/sysroot-overlay/include','-include','unistd.h','-fsyntax-only',source])
         print('PASS target: 9 production objects with canonical i686 flags/frame limits; 3 app entry points checked')
     elif args.group=='splash':

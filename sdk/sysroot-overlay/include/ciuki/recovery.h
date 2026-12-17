@@ -96,11 +96,29 @@ int ciuki_update(struct ciuki_update_job *job);
  * this computer; STAGE installs the complete download, as ciuki_update STAGE,
  * only if it is the package job->sha256 names and the feed still offers it.
  * CLEAR of a complete offered download needs an administrator (EACCES).
+ * Round 3: FEED refuses an expired feed when the kernel's clock is valid
+ * (EINVAL). Round 4: a damaged line of the record of accepted feeds
+ * (FEEDSEQ.TXT) counts only for its own channel; when that channel's last
+ * sequence cannot be read, FEED, BEGIN and STAGE are refused (EIO) until
+ * REPAIR (administrators; job->channel, job->sequence the administrator's
+ * sequence or 0) gives it a floor (EINVAL when no sequence is known). STAGE
+ * refuses an accepted feed that has expired (ESTALE).
+ * Round 5: the channel's floor is the highest of its record, what the
+ * kernel saw in this boot and the stored FEED.TXT when that is the channel's
+ * authentic feed; REPAIR uses job->sequence only when the floor is unknown
+ * (never above a known one) and removes lines naming no channel only for
+ * the configured channel or while its floor is known (EINVAL otherwise).
+ * INFO sets CIUKI_UPDATE_CACHE_DAMAGED (REPAIR has work) and
+ * CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN (REPAIR needs job->sequence) in flags.
  * Returns 0, or -1 with errno (EILSEQ: bad feed signature or a bad
  * download, which is removed; ESTALE: an older feed, a package the feed does
- * not offer, or a download that is not the expected one; ENOENT: no accepted
- * feed or no complete download; ERANGE: WRITE at another offset than
- * job->held; ENOSPC; EBUSY: an update operation runs).
+ * not offer, a download that is not the expected one, or at STAGE no
+ * accepted feed or an expired one; ENOENT: BEGIN without an accepted feed,
+ * STAGE without a complete download; ERANGE: WRITE at another offset than
+ * job->held; ENOSPC; EBUSY: an update operation runs; EIO: the channel's
+ * floor is unknown until REPAIR, or drive C: could not read or write the
+ * record; EINVAL: also REPAIR without job->sequence for an unknown floor, or
+ * while the configured channel's floor is unknown).
  * flags/total/held/sequence/sha256/name/reason are filled on every return. */
 int ciuki_update_cache(struct ciuki_update_cache *job);
 /* DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts

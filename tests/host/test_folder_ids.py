@@ -163,6 +163,8 @@ USER = {
     'sdk/libciuki/names.c': ('helper', ['sdk/libciuki/names.c']),
     'sdk/libciuki/netdb.c': ('helper', ['sdk/libciuki/netdb.c']),
     'sdk/libciuki/regional_model.h': ('helper', ['sdk/libciuki/regional_file.h']),
+    # fx-updatedist round 3: the machine trust store through ciuki_settings_path (ciuki_trust_machine_path).
+    'sdk/netsurf/port/trust_store.h': ('helper', ['sdk/netsurf/port/trust_store.h']),
     'sdk/netsurf/port/chrome.c': ('retain', 'an older kernel\'s fallback of a profile-less browser; the user log goes '
                                             'through call 99 or the profile'),
     'sdk/sysroot-overlay/include/ciuki/intl.h': ('helper', ['sdk/libciuki/intl_runtime.h']),

@@ -210,7 +210,15 @@ const char *upd_ota_text(enum ota_status s)
     case OTA_DENIED: return _("This account cannot download updates. Log on with your own user account.");
     case OTA_CANCELLED: return _("The operation was canceled.");
     case OTA_CLOCK: return _("The date and time of this computer are not correct, so CiukiOS cannot check the updates on ciukios.com. Set them in Control Panel > Date and Time, then click Check Now again.");
-    case OTA_NOT_OFFERED: return _("The update is no longer offered for this computer. Click Check Now to look for updates again.");
+    /* Round 5: one text true for every state that maps here (BEGIN or STAGE ESTALE/ENOENT: the accepted feed no longer offers
+     * the package, has expired, or no feed is accepted after a damaged or repaired record): the next check decides. */
+    case OTA_NOT_OFFERED: return _("CiukiOS Update must check for updates again before it can install this update. Click Check Now.");
+    /* fx-updatedist round 3: the server's certificate outside its validity while this computer's date is plausible
+     * (ota_tls.h ota_tls_date; retried at the normal interval), and the damaged record of accepted feeds. */
+    case OTA_CERTIFICATE: return _("The security certificate of the update server has expired or is not valid yet, so CiukiOS did not connect. CiukiOS will try again later. If the date and time of this computer are wrong, correct them in Control Panel > Date and Time.");
+    /* Round 4: EIO only (fs/update_cache.c): the channel's record cannot give its last sequence (REPAIR needed), or the
+     * disk failed; a damaged record whose sequence is still readable is OTA_OLD_FEED or OTA_NOT_OFFERED instead. */
+    case OTA_RECORD: return _("CiukiOS Update could not use the record of the updates this computer has accepted: the record is damaged, or drive C: could not read or write it. Check drive C: with ScanDisk, then click Check Now again. If this message appears again, an administrator can repair the record with the command ciuki-update repair.");
     default: return _("CiukiOS Update could not complete the operation.");
     }
 }

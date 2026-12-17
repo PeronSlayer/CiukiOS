@@ -324,12 +324,16 @@ MAP = {
         'CIUKI_RECOVERY_SETTING': (ADMIN, SVC),
         'CIUKI_RECOVERY_FONT': (ADMIN + '; frozen caller source, fixed install store, protected system fonts', SVC + '::test_fonts'),
         # fx-census: fx-ota update packages; every action (STATUS too) checked by sysvc_admin before the agent runs.
-        'CIUKI_RECOVERY_UPDATE': (ADMIN + '; every action, STATUS included; package read as the caller (fx-ota)', SVC + '::test_census_refusals'),
+        'CIUKI_RECOVERY_UPDATE': (ADMIN + '; every action, STATUS included; package read as the caller (fx-ota); STAGE refuses any '
+                                  'path inside /System/Update/Cache (fx-updatedist round 3: the download is staged only by op 18 STAGE)',
+                                  SVC + '::test_census_refusals'),
         # fx-updatedist: the Automatic Updates download cache and accepted feeds in the sealed /System/Update.
         'CIUKI_RECOVERY_UPDATE_CACHE': ('INFO: ' + ANY + '; FEED/BEGIN/WRITE/CLEAR: ' + ADMIN + ', or a live session member of Users who is not a Guest; '
                                         'STAGE: ' + ADMIN + '; only the configured channel, update-key-signed feeds (no lower sequence), at BEGIN only '
                                         'the package the accepted feed offers to this computer, verified when complete; STAGE only the expected package '
-                                        'the feed still offers, under the update flag; CLEAR of a complete offered download: ' + ADMIN + ' (fx-updatedist)',
+                                        'the feed still offers, under the update flag; CLEAR of a complete offered download: ' + ADMIN + '; '
+                                        'REPAIR of a damaged record of accepted feeds: ' + ADMIN + '; FEED refuses an expired feed by the valid kernel '
+                                        'clock; a damaged record keeps a sequence floor (fx-updatedist)',
                                         SVC + '::test_update_cache_admission'),
     },
     'call99-action': {

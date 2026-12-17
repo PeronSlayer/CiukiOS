@@ -403,11 +403,12 @@ int main(int argc, char **argv)
         at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
         assert(downloads == 1 && download_calls == 2 && stages == 2 && installs == 2 && ui.dialog.id == UPD_D_RESTART); at_tap(&ui, DU_KEY_ESC);
         /* round 2: the kernel's answer at install time decides, not the check's "ready": a download the feed no
-         * longer offers, too little space on drive C: (in MB, Windows units), the download gone */
+         * longer offers, too little space on drive C: (in MB, Windows units), the download gone. Round 5: the
+         * not-offered message is neutral (check again, Check Now), since the reason may be an expired feed */
         memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2; upd_refresh(&app, 0);
         install_answer = OTA_NOT_OFFERED;
         at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
-        assert(stages == 2 && installs == 3 && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "no longer offered") && !app.ready);
+        assert(stages == 2 && installs == 3 && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "must check for updates again") && strstr(ui.dialog.text, "Click Check Now.") && !app.ready);
         at_tap(&ui, DU_KEY_ENTER);
         install_answer = OTA_NO_SPACE; install_needed = 209715200u + 1;   /* 200 MB and a byte: 201 MB */
         at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);

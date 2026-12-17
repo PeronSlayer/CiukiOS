@@ -113,7 +113,11 @@ def inputs(host=False):
             "help_bridge": {name:digest(ROOT / "sdk/win32/help" / name) for name in ("help_bridge.h","winhelp_wire.h")},
             "metafile_font": digest(ROOT / "apps/paint/default_font.h"),
             "stb_image": digest(ROOT / "third_party/stb/stb_image.h"),
-            "caret_clock": digest(ROOT / "src/shared/caret_clock.h"), "port": hashes(HERE), "sdk": digest(SDK / "manifest.json"), "epoch": EPOCH, "host": host,
+            "caret_clock": digest(ROOT / "src/shared/caret_clock.h"),
+            # fx-updatedist round 3: port/trust_store.h names the machine store by folder ID.
+            "machine_folders": {name:digest(ROOT / name) for name in ("sdk/private/machine_folders.h", "src/shared/native_locations.h",
+                                                                      "src/shared/native_machine_locations.inc")},
+            "port": hashes(HERE), "sdk": digest(SDK / "manifest.json"), "epoch": EPOCH, "host": host,
             "tools": {name: tool(name) for name in ("clang", "llvm-ar", "llvm-ranlib", "make", "perl", "pkg-config", "patch", "gawk", "flex", "bison")},
             "desktop": {str(p.relative_to(ROOT)): digest(p) for folder in ("apps/libdeskui", "apps/libprint", "apps/desktop")
                         for p in sorted((ROOT / folder).glob("*.[ch]"))},

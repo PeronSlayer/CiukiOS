@@ -952,6 +952,18 @@ bool px_system_directory(const struct px_node *n)
     if(!px_native_volume(n)) return px_child_of_root(n,"System");
     return n->drive==2 && n->parent && path_equal(n->entry.name,"System") && px_child_of_root(n->parent,"CiukiOS");
 }
+/* fx-updatedist round 3: n lies inside the update download cache
+ * (C:\System\Update\Cache, on layout 1 C:\CiukiOS\System\Update\Cache), by
+ * resolved objects: any spelling, case, "." or ".." of the path resolves to
+ * the same nodes. Op UPDATE STAGE refuses such a package; only op
+ * UPDATE_CACHE STAGE stages the download, after its feed admission. */
+bool px_update_cache_member(const struct px_node *n)
+{
+    for(const struct px_node *a=n ? n->parent : 0;a && a->parent && a->parent!=a;a=a->parent)
+        if(a->drive==2 && path_equal(a->entry.name,"Cache") && path_equal(a->parent->entry.name,"Update") &&
+           px_system_directory(a->parent->parent)) return true;
+    return false;
+}
 bool px_windows_directory(const struct px_node *n)
 {
     if(!px_native_volume(n)) return px_child_of_root(n,"WINDOWS");

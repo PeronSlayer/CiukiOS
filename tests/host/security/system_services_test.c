@@ -1516,7 +1516,10 @@ static void test_census_refusals(void)
  * not a Guest (a standard user's agent downloads, as in Windows Me); a Guest
  * and a subject without a session are refused before the cache is touched.
  * Malformed records are refused before any work. */
-extern unsigned host_update_cache_calls,host_update_clears_admin,host_update_admits,host_update_reads;
+extern unsigned host_update_cache_calls,host_update_clears_admin,host_update_admits,host_update_reads,host_update_repairs;
+extern int64_t host_update_feed_now,host_update_admit_now;
+extern uint32_t host_update_repair_given;
+extern char host_update_repair_channel[32];
 extern int host_update_admit;
 extern char host_update_admit_sha[68],host_update_admit_channel[32];
 static int32_t cache_as(struct actor *a,uint32_t action,uint32_t size)
@@ -1546,7 +1549,7 @@ static void test_update_cache_admission(void)
     CHECK(e!=-EPERM && host_update_cache_calls>calls);
     calls=host_update_cache_calls;
     CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_INFO,sizeof(struct ciuki_update_cache)-4)==-EINVAL);
-    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_STAGE+1,sizeof(struct ciuki_update_cache))==-EINVAL);
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_REPAIR+1,sizeof(struct ciuki_update_cache))==-EINVAL);
     CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_FEED,sizeof(struct ciuki_update_cache))==-EINVAL);    /* no feed bytes */
     struct ciuki_update_cache w={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(w),.action=CIUKI_UPDATE_CACHE_WRITE,
                                  .data=REC,.length=CIUKI_UPDATE_CACHE_DATA_MAX+1};
@@ -1586,12 +1589,168 @@ static void test_update_cache_admission(void)
     update_busy=true;admits=host_update_admits;                       /* another update operation holds the flag */
     CHECK(service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&st,sizeof(st))==-EBUSY && host_update_admits==admits);
     update_busy=false;host_update_admit=-ENOSYS;update_cached=false;memset(&update_view,0,sizeof(update_view));
+    /* Round 3: REPAIR (a damaged record of accepted feeds) is administrator-
+     * and SYSTEM-only, refused before the cache for every other subject. */
+    struct actor *no_repair[]={&guest,&service_subject,&alice,&bob};
+    for(unsigned i=0;i<4;i++) {
+        unsigned before=host_update_cache_calls,repairs=host_update_repairs;
+        CHECK(cache_as(no_repair[i],CIUKI_UPDATE_CACHE_REPAIR,sizeof(struct ciuki_update_cache))==-EPERM);
+        CHECK(host_update_cache_calls==before && host_update_repairs==repairs);
+    }
+    struct actor *repairers[]={&admin,&systemp};
+    for(unsigned i=0;i<2;i++) {
+        unsigned repairs=host_update_repairs;
+        int32_t r3=cache_as(repairers[i],CIUKI_UPDATE_CACHE_REPAIR,sizeof(struct ciuki_update_cache));
+        CHECK(r3!=-EPERM && host_update_repairs==repairs+1);
+    }
     calls=host_update_cache_calls;
-    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_STAGE+1,sizeof(struct ciuki_update_cache))==-EINVAL);
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_REPAIR+1,sizeof(struct ciuki_update_cache))==-EINVAL);
     CHECK(host_update_cache_calls==calls);
+    /* Round 4: REPAIR's inputs reach the cache: the channel and the
+     * administrator's sequence (job.sequence is an input for REPAIR only;
+     * the decode clears it for every other action). */
+    { struct ciuki_update_cache rp={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(rp),.action=CIUKI_UPDATE_CACHE_REPAIR,.sequence=57};
+      memcpy(rp.channel,"beta",5); unsigned repairs=host_update_repairs;
+      (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&rp,sizeof(rp));
+      CHECK(host_update_repairs==repairs+1 && host_update_repair_given==57 && !strcmp(host_update_repair_channel,"beta"));
+      rp=(struct ciuki_update_cache){.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(rp),.action=CIUKI_UPDATE_CACHE_REPAIR};
+      (void)service(&systemp,CIUKI_RECOVERY_UPDATE_CACHE,&rp,sizeof(rp));
+      CHECK(host_update_repairs==repairs+2 && host_update_repair_given==0 && !host_update_repair_channel[0]);
+      rp=(struct ciuki_update_cache){.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(rp),.action=CIUKI_UPDATE_CACHE_REPAIR,.sequence=9};
+      CHECK(service(&alice,CIUKI_RECOVERY_UPDATE_CACHE,&rp,sizeof(rp))==-EPERM && host_update_repairs==repairs+2); }
+    /* Round 3: FEED gets the kernel clock for the feed's expiry only when the
+     * clock is valid (qualified source, after 2026-01-01); -1 otherwise. */
+    struct clock_seed saved_clock; file_clock_snapshot(&saved_clock);
+    static const char feed_bytes[16]="format=1\nx=y\nz\n";
+    as(&admin); CHECK(!ua_write(admin.p->memory,USER2,feed_bytes,sizeof(feed_bytes)));
+    struct ciuki_update_cache f={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(f),.action=CIUKI_UPDATE_CACHE_FEED,
+                                 .data=USER2,.length=sizeof(feed_bytes),.signature_bytes=8};
+    memcpy(f.channel,"beta",5);
+    file_clock_set_utc(1805968000);
+    struct ciuki_update_cache f1=f; (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&f1,sizeof(f1));
+    CHECK(host_update_feed_now>=1805968000 && host_update_feed_now<=1805968002);
+    file_clock_set_utc(946684800);                                    /* before 2026: not a valid clock */
+    f1=f; (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&f1,sizeof(f1)); CHECK(host_update_feed_now==-1);
+    file_clock_init(1805968000,false,false,0,0,0,0);                  /* the build epoch, no qualified source */
+    f1=f; (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&f1,sizeof(f1)); CHECK(host_update_feed_now==-1);
+    /* Round 4 (finding 4): STAGE's admission gets the same clock for the
+     * accepted feed's expiry: -1 without a valid clock, the time with one. */
+    { struct ciuki_update_cache sg={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(sg),.action=CIUKI_UPDATE_CACHE_STAGE};
+      memcpy(sg.sha256,"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",64); memcpy(sg.channel,"beta",5);
+      unsigned admits=host_update_admits;
+      (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&sg,sizeof(sg));
+      CHECK(host_update_admits==admits+1 && host_update_admit_now==-1);
+      file_clock_set_utc(1805968000);
+      sg.action=CIUKI_UPDATE_CACHE_STAGE; (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&sg,sizeof(sg));
+      CHECK(host_update_admits==admits+2 && host_update_admit_now>=1805968000 && host_update_admit_now<=1805968002);
+      update_cached=false; memset(&update_view,0,sizeof(update_view)); }
+    if(saved_clock.source) file_clock_set_utc(saved_clock.utc);
+    else file_clock_init(saved_clock.utc,saved_clock.qualified,false,0,0,0,saved_clock.tick);
     puts("fx-updatedist UPDATE_CACHE: Guest and no-session subjects refused before the cache; standard users, administrators "
          "and SYSTEM reach it; INFO open; malformed records refused; CLEAR carries the caller's authority; STAGE of the "
-         "download administrator-only, admitted (expected package, channel) under the update flag before staging PASS");
+         "download administrator-only, admitted (expected package, channel) under the update flag before staging; "
+         "round 3: REPAIR administrator/SYSTEM-only, FEED gets the kernel clock only when it is valid; "
+         "round 4: REPAIR passes the channel and the administrator's sequence, STAGE's admission gets the kernel clock PASS");
+}
+/* fx-updatedist round 3: op UPDATE STAGE (13) refuses any package inside the
+ * download cache (C:\System\Update\Cache), whatever the spelling: the
+ * download is staged only by op UPDATE_CACHE STAGE, after its feed admission.
+ * A package elsewhere and op 18's own staging still reach update_stage. */
+extern unsigned host_update_stages;
+extern bool host_update_available;
+extern struct update_status host_update_status;
+static int32_t stage_path(const char *path,struct ciuki_update_job *r)
+{
+    *r=(struct ciuki_update_job){.version=CIUKI_UPDATE_VERSION,.size=sizeof(*r),.action=CIUKI_UPDATE_STAGE};
+    snprintf(r->path,sizeof(r->path),"%s",path);
+    return service(&admin,CIUKI_RECOVERY_UPDATE,r,sizeof(*r));
+}
+static void test_update_stage_cache_path(void)
+{
+    host_update_available=true; memset(&host_update_status,0,sizeof(host_update_status));
+    memset(host_update_status.identity,'a',64);
+    { struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+      int e=vfs_mkdir(&t,"C:/System/Update",0); CHECK(!e || e==-EEXIST);
+      e=vfs_mkdir(&t,"C:/System/Update/Cache",0); CHECK(!e || e==-EEXIST);
+      e=vfs_mkdir(&t,"C:/System/Update/Cache/Sub",0); CHECK(!e || e==-EEXIST);
+      vfs_table_destroy(&t); }
+    kernel_file("C:/System/Update/Cache/PACKAGE.CUP","CUP1 test",9);
+    kernel_file("C:/System/Update/Cache/Sub/OTHER.CUP","CUP1 test",9);
+    kernel_file("C:/System/Update/OUTSIDE.CUP","CUP1 test",9);
+    static const char *const inside[]={"/System/Update/Cache/PACKAGE.CUP","/system/update/cache/package.cup",
+        "/SYSTEM/UPDATE/CACHE/PACKAGE.CUP","/System/Update/Cache/Sub/OTHER.CUP","/System/Update/Cache/Sub/../PACKAGE.CUP",
+        "/System/Update/./Cache/PACKAGE.CUP"};
+    struct ciuki_update_job r;
+    for(unsigned i=0;i<sizeof(inside)/sizeof(*inside);i++) {
+        unsigned stages=host_update_stages;
+        int32_t e=stage_path(inside[i],&r);
+        if(e!=-EACCES) printf("op 13 inside the cache: %s -> %d %s\n",inside[i],e,r.reason);
+        CHECK(e==-EACCES && host_update_stages==stages && strstr(r.reason,"cache folder"));
+    }
+    unsigned stages=host_update_stages;
+    CHECK(stage_path("/System/Update/OUTSIDE.CUP",&r)==-ENOSYS && host_update_stages==stages+1);   /* reaches the staging */
+    /* op 18 STAGE of the download: admitted (stub), then staged from the cache */
+    struct ciuki_update_cache st={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(st),.action=CIUKI_UPDATE_CACHE_STAGE};
+    memcpy(st.sha256,"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",64); memcpy(st.channel,"beta",5);
+    host_update_admit=0; stages=host_update_stages;
+    (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&st,sizeof(st));
+    CHECK(host_update_stages==stages+1 && !strstr(st.reason,"cache folder"));
+    host_update_admit=-ENOSYS; host_update_available=false; update_cached=false; memset(&update_view,0,sizeof(update_view));
+    { struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+      (void)vfs_delete(&t,"C:/System/Update/Cache/PACKAGE.CUP"); (void)vfs_delete(&t,"C:/System/Update/Cache/Sub/OTHER.CUP");
+      (void)vfs_delete(&t,"C:/System/Update/OUTSIDE.CUP"); (void)vfs_rmdir(&t,"C:/System/Update/Cache/Sub");
+      (void)vfs_rmdir(&t,"C:/System/Update/Cache");
+      vfs_table_destroy(&t); }
+    puts("PASS fx-updatedist round 3 op UPDATE STAGE: packages inside the download cache refused (case, sub-folder, dot and "
+         "dot-dot spellings); a package elsewhere and op UPDATE_CACHE STAGE reach the staging");
+}
+/* fx-updatedist round 4 (review finding 6): op UPDATE STAGE and the layout-1
+ * spelling of the cache, C:\CiukiOS\System\Update\Cache. On a native-layout
+ * volume op 13 refuses a package inside it whatever the case or the "." and
+ * ".." spelling; on a layout-0 volume the same folder is an ordinary one and
+ * its package reaches the staging. This harness has no layout-1 view table:
+ * native_layout_views answers a table only while stage_native is set, which
+ * is all px_native_volume reads (proc/posixpath.c). Without the namespace
+ * functions (weak, absent here) no view maps a path, so the physical
+ * spelling resolves as written; the view spelling (/System on layout 1) is
+ * the namespace's and is not exercised here. Runs before the policy is bound
+ * (its OWNER store knows no /CiukiOS root), as test_settings_native. */
+static bool stage_native;
+const struct nl_namespace *native_layout_views(const struct vfs *v,unsigned drive)
+{ (void)v; return stage_native && drive==2 ? (const struct nl_namespace *)(const void *)&stage_native : 0; }
+static void test_update_stage_cache_native(void)
+{
+    host_update_available=true; memset(&host_update_status,0,sizeof(host_update_status));
+    memset(host_update_status.identity,'a',64);
+    static const char *const dirs[]={"C:/CiukiOS","C:/CiukiOS/System","C:/CiukiOS/System/Update","C:/CiukiOS/System/Update/Cache"};
+    bool made[4]={false,false,false,false};
+    { struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+      for(unsigned i=0;i<4;i++) { int e=vfs_mkdir(&t,dirs[i],0); CHECK(!e || e==-EEXIST); made[i]=!e; }
+      vfs_table_destroy(&t); }
+    kernel_file("C:/CiukiOS/System/Update/Cache/PACKAGE.CUP","CUP1 test",9);
+    static const char *const inside[]={"/CiukiOS/System/Update/Cache/PACKAGE.CUP","/ciukios/system/update/cache/package.cup",
+        "/CIUKIOS/SYSTEM/UPDATE/CACHE/PACKAGE.CUP","/CiukiOS/System/Update/./Cache/PACKAGE.CUP",
+        "/CiukiOS/System/Update/Cache/../Cache/PACKAGE.CUP","/CiukiOS/./System/Update/Cache/PACKAGE.CUP"};
+    struct ciuki_update_job r;
+    stage_native=true;
+    for(unsigned i=0;i<sizeof(inside)/sizeof(*inside);i++) {
+        unsigned stages=host_update_stages;
+        int32_t e=stage_path(inside[i],&r);
+        if(e!=-EACCES) printf("op 13 inside the layout-1 cache: %s -> %d %s\n",inside[i],e,r.reason);
+        CHECK(e==-EACCES && host_update_stages==stages && strstr(r.reason,"cache folder"));
+    }
+    stage_native=false;
+    unsigned stages=host_update_stages;                                 /* layout 0: an ordinary folder */
+    int32_t e=stage_path("/CiukiOS/System/Update/Cache/PACKAGE.CUP",&r);
+    if(e!=-ENOSYS) printf("op 13 layout-0 /CiukiOS folder: %d %s\n",e,r.reason);
+    CHECK(e==-ENOSYS && host_update_stages==stages+1);
+    host_update_available=false; update_cached=false; memset(&update_view,0,sizeof(update_view));
+    { struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+      CHECK(!vfs_delete(&t,"C:/CiukiOS/System/Update/Cache/PACKAGE.CUP"));
+      for(unsigned i=4;i-->0;) if(made[i]) CHECK(!vfs_rmdir(&t,dirs[i]));
+      vfs_table_destroy(&t); }
+    puts("PASS fx-updatedist round 4 op UPDATE STAGE: on a layout-1 volume packages inside C:\\CiukiOS\\System\\Update\\Cache "
+         "refused (case, dot and dot-dot spellings); on layout 0 the same folder reaches the staging");
 }
 /* fx-updateux: production syscall adapter, mock transaction boundary (the
  * real FAT transaction and cuts are covered by test_update_apply.c). */
@@ -1691,6 +1850,7 @@ int main(int argc,char **argv)
     /* fx-folderids: before the legacy policy table is installed (its OWNER store knows no /CiukiOS root);
      * the settings service writes as SYSTEM either way, only the spelling of the folder is under test. */
     test_settings_native();
+    test_update_stage_cache_native(); /* fx-updatedist round 4 */
     bind_policy();
     test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore(); test_components();
     test_jobs(); test_settings(); /* sec-sysvc2 */
@@ -1698,6 +1858,7 @@ int main(int argc,char **argv)
     test_k08_settings(); /* sec-k08 */
     test_census_refusals(); /* fx-census */
     test_update_cache_admission(); /* fx-updatedist */
+    test_update_stage_cache_path(); /* fx-updatedist round 3 */
     test_updateux_adapter();
 #ifdef CIUKI_POLICY_COVERAGE
     h13_native(); h13_cost(); /* sec-k08: H13 native frontend and bounded cost */

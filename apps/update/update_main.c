@@ -10,6 +10,8 @@
  *   ciuki-update trial on [key=value ...] | trial off
  *   ciuki-update check | download | install          (fx-updatedist: the feed, 14.6)
  *   ciuki-update config [automatic=download|notify|off] [feed=<url>] [channel=<name>]   (14.7)
+ *   ciuki-update repair [channel=<name>] [sequence=<n>]   (rounds 3-5: the record of accepted feeds, administrators)
+ *   ciuki-update trust list | add <root.cer> | remove <sha256>   (round 3: the machine trust store)
  * check/download print key=value records (result=up-to-date|found|other-version
  * or the failure word of ota_status_word); install stages the downloaded
  * package (administrators) and reports the disposition as stage does.
@@ -19,6 +21,16 @@
  * package and the feed still offers it (op UPDATE_CACHE STAGE). Before a
  * download and before installing, drive C: must have the feed's free_space
  * (result=no-space needed_mb=<MB, Windows units>).
+ * Round 3: install without the network reads the stored feed as the online
+ * path reads a fetched one (channel, expiry against the clock: stored_feed=
+ * expired|clock|bad-feed, then the online path); `repair` gives a channel
+ * of C:\SYSTEM\UPDATE\FEEDSEQ.TXT whose row is damaged its floor again
+ * (op UPDATE_CACHE REPAIR; result=record from check/download/install says
+ * when; round 4: sequence= when the kernel cannot recover it, the
+ * sequence= line of ciuki-update check); `trust` manages the machine trust store that CiukiOS Update and
+ * Automatic Updates use (C:\SYSTEM\SETTINGS\Trusted Roots, the Windows XP
+ * Local Computer store: administrators write it, every session reads it;
+ * never a user's personal roots).
  * The restart that applies a staged package is the caller's: the desktop's
  * Restart, or the SSH session's reboot command (call 73 is the desktop's
  * alone, ciuki/power.h). SPDX-License-Identifier: MIT */
@@ -38,6 +50,7 @@
 #include "../logon/logon_proto.h"
 #include "../logon/sys_ciuki.h"
 #include "ota_native.h"
+#include "../../sdk/netsurf/port/trust_store.h"   /* round 3: the machine trust store */
 
 static int desktop_trace(int argc, char **argv)
 {
@@ -282,14 +295,21 @@ static int install_record(const struct ota_io *io, const struct update_config *c
 }
 /* The record of the accepted feed for this computer, when its package is
  * downloaded completely: installed without the network (an SSH session has
- * none, 13.2b). */
+ * none, 13.2b). Round 3 (finding 7): the stored feed is the configured
+ * channel's and has not expired at this computer's date, as the online path
+ * requires of a fetched feed; otherwise stored_feed=<status> and the online
+ * path decides. */
 static bool offered_download(const struct ota_io *io, const struct update_config *cfg, const struct ota_local *local, struct ota_check *out)
 {
     char *text = malloc(UPDATE_FEED_MAX + 1); size_t n = 0; bool ok = false;
-    if (text && !ota_native_last_feed(text, UPDATE_FEED_MAX + 1, &n, NULL) && n <= UPDATE_FEED_MAX &&
-        ota_match(text, n, local, out) == OTA_FOUND && !strcmp(out->header.channel, cfg->channel)) {
-        struct ciuki_update_cache cache;
-        ok = ota_cached(io, cfg, &out->record, &cache);
+    if (text && !ota_native_last_feed(text, UPDATE_FEED_MAX + 1, &n, NULL) && n <= UPDATE_FEED_MAX) {
+        char reason[96];
+        enum ota_status s = ota_stored_feed(text, n, cfg->channel, io->utc ? io->utc(io->ctx) : -1, NULL, reason);
+        if (s) printf("stored_feed=%s\nstored_reason=%s\n", ota_status_word(s), reason); /* l10n-ignore: machine-readable CLI record */
+        else if (ota_match(text, n, local, out) == OTA_FOUND) {
+            struct ciuki_update_cache cache;
+            ok = ota_cached(io, cfg, &out->record, &cache);
+        }
     }
     free(text);
     return ok;
@@ -342,6 +362,95 @@ static int feed_command(const char *what)
     ota_native_close(native); free(check);
     return status;
 }
+/* Rounds 3-5: ciuki-update repair [channel=<name>] [sequence=<n>]
+ * (administrators). The kernel gives the channel (default: the configured
+ * one) whose row of the record of accepted feeds is damaged a row (op
+ * UPDATE_CACHE REPAIR) at the highest of its readable sequence, the one it
+ * saw in this boot and (round 5) the stored FEED.TXT when that is the
+ * channel's authentic feed. Round 5: sequence= is used only when none of
+ * these is known (the kernel never raises a known floor with it); with none
+ * known and none given it refuses and the administrator gives sequence=
+ * (the sequence= line ciuki-update check prints for the published feed: the
+ * same sequence is accepted again, an older one stays refused). Before
+ * anything is written the command prints what the kernel recovers (INFO):
+ * floor=<n>|unknown, record=damaged|sound, and given=<n> used=no when a
+ * sequence= will not be used. A channel whose record is not damaged is left
+ * as it is (repair=done with that reason). */
+static bool repair_number(const char *s, uint32_t *out)
+{
+    uint64_t v = 0;
+    if (!*s || (s[0] == '0' && s[1]) || strlen(s) > 10) return false;
+    for (; *s; s++) { if (*s < '0' || *s > '9') return false; v = v * 10u + (unsigned)(*s - '0'); }
+    if (!v || v > UINT32_MAX) return false;
+    *out = (uint32_t)v; return true;
+}
+static int repair_cache(void *ctx, struct ciuki_update_cache *job, const void *data)
+{
+    (void)ctx; (void)data;
+    return ciuki_update_cache(job) ? -errno : 0;
+}
+static int repair_command(int argc, char **argv)
+{
+    struct update_config cfg; ota_native_config(&cfg);
+    struct ciuki_update_cache job; memset(&job, 0, sizeof(job));
+    job.action = CIUKI_UPDATE_CACHE_REPAIR;
+    snprintf(job.channel, sizeof(job.channel), "%s", cfg.channel);
+    for (int i = 0; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strncmp(a, "channel=", 8) && a[8] && strlen(a + 8) < sizeof(job.channel)) snprintf(job.channel, sizeof(job.channel), "%s", a + 8);
+        else if (!strncmp(a, "sequence=", 9) && repair_number(a + 9, &job.sequence)) {}
+        else { printf("result=invalid argument=%d\n", i + 1); return 2; } /* l10n-ignore: machine-readable CLI record */
+    }
+    char channel[sizeof(job.channel)]; memcpy(channel, job.channel, sizeof(channel));
+    /* Round 5: the recovered floor, before the repair writes anything (ota_repair_preview). */
+    const struct ota_io io = { .cache = repair_cache };
+    char preview[96];
+    if (ota_repair_preview(&io, job.channel, job.sequence, preview, sizeof(preview))) fputs(preview, stdout);
+    int r = ciuki_update_cache(&job), saved = errno;
+    if (job.reason[0]) printf("reason=%s\n", job.reason); /* l10n-ignore: machine-readable CLI record */
+    if (r) {
+        printf("repair=refused\nchannel=%s\nresult=%d error=%s\n", channel, -saved, /* l10n-ignore: machine-readable CLI record */
+               saved == EPERM ? _("EPERM (administrators only)") : strerror(saved));
+        return 1;
+    }
+    printf("repair=done\nchannel=%s\nsequence=%u\nresult=0\n", channel, job.sequence); /* l10n-ignore: machine-readable CLI record */
+    return 0;
+}
+/* Round 3: ciuki-update trust list | add <root.cer> | remove <sha256>: the
+ * machine trust store (trust_store.h ciuki_trust_machine_path; CA
+ * certificates only, DER or PEM, named by their SHA-256 as in the personal
+ * store). The kernel's /System/Settings policy refuses a standard user's
+ * write (result=refused error=13). */
+static int trust_command(int argc, char **argv)
+{
+    char root[256]; int e = ciuki_trust_machine_path(root);
+    if (e) { printf("result=system error=%d\n", -e); return 1; } /* l10n-ignore: machine-readable CLI record */
+    if (argc == 1 && !strcmp(argv[0], "list")) {
+        struct ciuki_trust_cert *certs[CIUKI_TRUST_MAX]; unsigned count = 0;
+        e = ciuki_trust_load(root, certs, &count);
+        if (e) { printf("result=system error=%d\n", -e); return 1; } /* l10n-ignore: machine-readable CLI record */
+        for (unsigned i = 0; i < count; i++) { printf("root=%s\n", certs[i]->id); free(certs[i]); } /* l10n-ignore: machine-readable CLI record */
+        printf("count=%u\nresult=ok\n", count); /* l10n-ignore: machine-readable CLI record */
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[0], "add")) {
+        struct ciuki_trust_cert *c = malloc(sizeof(*c));
+        if (!c) { printf("result=system error=%d\n", ENOMEM); return 1; } /* l10n-ignore: machine-readable CLI record */
+        e = ciuki_trust_read(argv[1], c);
+        if (!e && mkdir(root, 0755) && errno != EEXIST) e = -errno;
+        if (!e) e = ciuki_trust_install(root, c);
+        printf("root=%s\nresult=%s error=%d\n", e && e != -EEXIST ? "-" : c->id, /* l10n-ignore: machine-readable CLI record */
+               !e ? "ok" : e == -EEXIST ? "exists" : e == -EACCES || e == -EPERM ? "refused" : "invalid", -e);
+        free(c);
+        return e && e != -EEXIST ? 1 : 0;
+    }
+    if (argc == 2 && !strcmp(argv[0], "remove")) {
+        e = ciuki_trust_remove(root, argv[1]);
+        printf("result=%s error=%d\n", !e ? "ok" : e == -ENOENT ? "absent" : e == -EACCES || e == -EPERM ? "refused" : "invalid", -e); /* l10n-ignore: machine-readable CLI record */
+        return e ? 1 : 0;
+    }
+    return 2;
+}
 /* ciuki-update config [automatic=download|notify|off] [feed=<url>] [channel=<name>]:
  * the Automatic Updates settings (14.7); with arguments an administrator
  * changes them (system setting 14), each value checked as the agent reads it. */
@@ -372,6 +481,8 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && (!strcmp(argv[1], "check") || !strcmp(argv[1], "download") || !strcmp(argv[1], "install"))) return feed_command(argv[1]);
     if (argc >= 2 && !strcmp(argv[1], "config")) return config_command(argc - 2, argv + 2);
+    if (argc >= 2 && !strcmp(argv[1], "repair")) return repair_command(argc - 2, argv + 2);
+    if (argc >= 3 && !strcmp(argv[1], "trust")) { int r = trust_command(argc - 2, argv + 2); if (r != 2) return r; }
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) return run(CIUKI_UPDATE_STATUS, 0);
     if (argc == 2 && !strcmp(argv[1], "retry")) return run(CIUKI_UPDATE_RETRY,0);
     if (argc == 2 && !strcmp(argv[1], "confirm")) return run(CIUKI_UPDATE_CONFIRM, 0);
@@ -384,6 +495,7 @@ int main(int argc, char **argv)
     if (package) return run(CIUKI_UPDATE_STAGE, package);
     fprintf(stderr, _("usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"));
     fprintf(stderr, _("       ciuki-update check | download | install | config [automatic=download|notify|off] [feed=<url>] [channel=<name>]\n"));
+    fprintf(stderr, _("       ciuki-update repair [channel=<name>] [sequence=<n>] | trust list | trust add <root.cer> | trust remove <sha256>\n"));
     fprintf(stderr,"       ciuki-update desktop trace=0..256\n"); /* l10n-ignore: diagnostic command syntax */
     return 2;
 }

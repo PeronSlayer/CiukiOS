@@ -73,6 +73,27 @@ static inline bool update_feed_hex64(const char *s, size_t n)
         if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'))) return false;
     return true;
 }
+/* The DOS image's hash from the text of UNIFIED.SHA (C:\SYSTEM\DOS, the
+ * sidecar written by scripts/build_image.py, "<hex>\n"): the first 64 bytes,
+ * A-F folded to a-f first, then checked as 64 lower-case hex digits. out
+ * receives them, or "" when the text is shorter or not hex. The kernel
+ * (fs/update_cache.c, admission) and the client (apps/update/ota_native.c,
+ * the record it chooses) both read the file through this one function
+ * (round 3), so they never disagree about an upper-case sidecar. */
+static inline bool update_feed_dos_sha(const char *text, size_t n, char out[65])
+{
+    out[0] = 0;
+    if (!text || n < 64) return false;
+    char folded[65];
+    for (size_t i = 0; i < 64; i++) {
+        char c = text[i];
+        folded[i] = c >= 'A' && c <= 'F' ? (char)(c + 32) : c;
+    }
+    folded[64] = 0;
+    if (!update_feed_hex64(folded, 64)) return false;
+    for (size_t i = 0; i <= 64; i++) out[i] = folded[i];
+    return true;
+}
 /* Decimal without sign or leading zero, at most max. */
 static inline bool update_feed_decimal(const char *s, size_t n, uint64_t max, uint64_t *out)
 {
@@ -125,6 +146,51 @@ static inline int update_feed_time_cmp(const char *a, const char *b)
     for (size_t i = 0; i < UPDATE_FEED_TIME_BYTES; i++)
         if (a[i] != b[i]) return (unsigned char)a[i] < (unsigned char)b[i] ? -1 : 1;
     return 0;
+}
+/* Round 3: UTC seconds since 1970 as YYYY-MM-DDTHH:MM:SSZ (Howard Hinnant's
+ * civil_from_days), so the kernel compares a feed's expires with its own
+ * clock exactly as the client does (apps/update/ota.c ota_utc_text).
+ * seconds below 0 count as 0; years above 9999 as 9999-12-31T23:59:59Z. */
+static inline void update_feed_utc_text(int64_t seconds, char out[UPDATE_FEED_TIME_BYTES + 1])
+{
+    if (seconds < 0) seconds = 0;
+    if (seconds > 253402300799LL) seconds = 253402300799LL;
+    int64_t days = seconds / 86400, rest = seconds % 86400;
+    int64_t z = days + 719468, era = z / 146097;
+    int64_t doe = z - era * 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = yoe + era * 400, doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    int64_t d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) y++;
+    unsigned v[6] = { (unsigned)y, (unsigned)m, (unsigned)d, (unsigned)(rest / 3600), (unsigned)(rest / 60 % 60), (unsigned)(rest % 60) };
+    static const char shape[] = "dddd-dd-ddTdd:dd:ddZ";
+    int field = 5; unsigned value = v[5];
+    for (int i = UPDATE_FEED_TIME_BYTES - 1; i >= 0; i--) {
+        if (shape[i] == 'd') { out[i] = (char)('0' + value % 10u); value /= 10u; }
+        else { out[i] = shape[i]; if (shape[i] != 'Z') value = v[--field]; }
+    }
+    out[UPDATE_FEED_TIME_BYTES] = 0;
+}
+/* Round 3: days since 1970-01-01 of a civil date (Howard Hinnant's
+ * days_from_civil), and a checked YYYY-MM-DDTHH:MM:SSZ as UTC seconds (-1
+ * when it is not one). */
+static inline int64_t update_feed_days(int64_t y, unsigned m, unsigned d)
+{
+    y -= m <= 2;
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    int64_t yoe = y - era * 400;
+    int64_t doy = (153 * (int64_t)(m > 2 ? m - 3 : m + 9) + 2) / 5 + (int64_t)d - 1;
+    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+static inline int64_t update_feed_time_seconds(const char *s)
+{
+    if (!s || !update_feed_time_ok(s, UPDATE_FEED_TIME_BYTES)) return -1;
+#define UFD(i) ((int64_t)(s[i] - '0'))
+    int64_t y = UFD(0) * 1000 + UFD(1) * 100 + UFD(2) * 10 + UFD(3);
+    unsigned m = (unsigned)(UFD(5) * 10 + UFD(6)), d = (unsigned)(UFD(8) * 10 + UFD(9));
+    int64_t t = update_feed_days(y, m, d) * 86400 + (UFD(11) * 10 + UFD(12)) * 3600 + (UFD(14) * 10 + UFD(15)) * 60 + UFD(17) * 10 + UFD(18);
+#undef UFD
+    return t;
 }
 /* A relative location below the feed: [A-Za-z0-9._-] segments joined by
  * '/', no leading '/', no "." or ".." segment, no empty segment. */

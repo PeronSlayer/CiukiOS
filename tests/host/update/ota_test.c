@@ -59,6 +59,9 @@ static struct {
     char channel[32];                    /* update.cfg's channel */
     char feed[8192]; size_t feed_n;      /* the accepted feed */
     char staged_sha[65];
+    bool damaged;                        /* round 3: FEEDSEQ.TXT damaged: FEED, BEGIN and STAGE answer EIO */
+    const char *stage_stale;             /* round 4: STAGE's admission answers ESTALE with these words */
+    bool record_damaged, floor_unknown;  /* round 5: INFO's DAMAGED and FLOOR_UNKNOWN flags */
 } K;
 /* This computer as the kernel reads it (SFC.LST identity, UNIFIED.SHA): the last computer() made. */
 static char M_identity[65], M_dos[65];
@@ -87,7 +90,8 @@ static int package_check(void)
 }
 static void fill(struct ciuki_update_cache *j)
 {
-    j->flags = (K.selected ? CIUKI_UPDATE_CACHE_SELECTED : 0u) | (K.complete ? CIUKI_UPDATE_CACHE_COMPLETE : 0u);
+    j->flags = (K.selected ? CIUKI_UPDATE_CACHE_SELECTED : 0u) | (K.complete ? CIUKI_UPDATE_CACHE_COMPLETE : 0u) |
+               (K.record_damaged ? CIUKI_UPDATE_CACHE_DAMAGED : 0u) | (K.floor_unknown ? CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN : 0u);
     j->total = K.total; j->held = K.held; j->sequence = K.sequence;
     snprintf(j->sha256, sizeof(j->sha256), "%s", K.sha); snprintf(j->name, sizeof(j->name), "%s", K.name);
 }
@@ -97,6 +101,10 @@ static int kernel(void *ctx, struct ciuki_update_cache *j, const void *data)
     (void)ctx;
     if (j->action != CIUKI_UPDATE_CACHE_INFO && K.guest) { snprintf(j->reason, 96, "Guest"); return -EPERM; }
     if (j->action != CIUKI_UPDATE_CACHE_INFO && K.busy) return -EBUSY;
+    if (K.damaged && (j->action == CIUKI_UPDATE_CACHE_FEED || j->action == CIUKI_UPDATE_CACHE_BEGIN || j->action == CIUKI_UPDATE_CACHE_STAGE)) {
+        if (j->action == CIUKI_UPDATE_CACHE_FEED) K.feeds++;
+        fill(j); snprintf(j->reason, 96, "the record of accepted feeds is damaged"); return -EIO;
+    }
     switch (j->action) {
     case CIUKI_UPDATE_CACHE_INFO: fill(j); return 0;
     case CIUKI_UPDATE_CACHE_FEED: {
@@ -152,6 +160,7 @@ static int kernel(void *ctx, struct ciuki_update_cache *j, const void *data)
         if (!K.selected || !K.complete) { snprintf(j->reason, 96, "the update has not been downloaded completely"); return -ENOENT; }
         if (strcmp(K.sha, j->sha256)) { snprintf(j->reason, 96, "the downloaded package is not the update shown"); return -ESTALE; }
         if (offered(K.sha, K.total, K.name)) { snprintf(j->reason, 96, "the update feed no longer offers the downloaded package to this computer"); return -ESTALE; }
+        if (K.stage_stale) { snprintf(j->reason, 96, "%s", K.stage_stale); return -ESTALE; }
         K.stages++; snprintf(K.staged_sha, 65, "%s", K.sha); snprintf(j->reason, 96, "installed");
         return 0;
     }
@@ -167,6 +176,7 @@ static struct {
     bool online; enum range_mode range; bool chunked;
     size_t cut_after; unsigned cuts_left;       /* package bodies cut after this many bytes */
     unsigned requests, open_budget;              /* open_budget: connections after this count fail */
+    int open_status;                             /* round 3: a transport failure (-OTA_*) for every connection */
     long range_from; char host[80]; char path[200];
     bool open; char req[4096]; size_t req_len; uint8_t *resp; size_t resp_len, resp_at;
     uint64_t now; int64_t utc;
@@ -240,6 +250,7 @@ static int t_open(void *c, const struct update_url *u, uint64_t end)
     (void)c; (void)end;
     if (!S.online) return -OTA_OFFLINE;
     if (S.open_budget && S.requests >= S.open_budget) return -OTA_CONNECTION;
+    if (S.open_status) return S.open_status;
     S.requests++; S.open = true; S.req_len = 0; S.resp_len = S.resp_at = 0;
     CHECK(u->host[0] != 0);
     return 0;
@@ -725,9 +736,10 @@ static void test_round2(void)
     CHECK(clocks == 1);                                                 /* not retried after an hour */
     S.utc = 1799000000; S.now = OTA_FIRST_CHECK_MS + (uint64_t)OTA_INTERVAL_S * 1000u;
     agent_turn(&t, &IO); CHECK(K.complete && t.retry_ms == 0 && N.count == 1);
-    /* ota_native.c's reading of a TLS failure (ota_tls.h): the clock's are OTA_CLOCK, never skipped */
-    CHECK(ota_tls_failure(CIUKI_TLS_CLOCK, 0) == -OTA_CLOCK && ota_tls_failure(CIUKI_TLS_DATE, 0) == -OTA_CLOCK);
-    CHECK(ota_tls_failure(CIUKI_TLS_PROTOCOL, BR_ERR_X509_EXPIRED) == -OTA_CLOCK);
+    /* ota_native.c's reading of a TLS failure (ota_tls.h): the clock's are OTA_CLOCK, never skipped; a
+     * certificate outside its validity is the server's until the date check (round 3, test_round3) says otherwise */
+    CHECK(ota_tls_failure(CIUKI_TLS_CLOCK, 0) == -OTA_CLOCK && ota_tls_failure(CIUKI_TLS_DATE, 0) == -OTA_CERTIFICATE);
+    CHECK(ota_tls_failure(CIUKI_TLS_PROTOCOL, BR_ERR_X509_EXPIRED) == -OTA_CERTIFICATE);
     CHECK(ota_tls_failure(CIUKI_TLS_PROTOCOL, BR_ERR_X509_TIME_UNKNOWN) == -OTA_CLOCK);
     CHECK(ota_tls_failure(CIUKI_TLS_CERT, BR_ERR_X509_NOT_TRUSTED) == -OTA_TLS);
     CHECK(ota_tls_failure(CIUKI_TLS_HOST, BR_ERR_X509_BAD_SERVER_NAME) == -OTA_TLS);
@@ -737,6 +749,184 @@ static void test_round2(void)
     printf("PASS ota round 2: clock reported (check, agent 24 h, TLS clock and certificate dates), redirects (absolute path, no downgrade), configured test channel, "
            "not-offered download, free space before download and install, 206 Content-Range forms, install by the record shown (incomplete, space, "
            "standard user, other record, stale), standard user's clear of a stale download\n");
+}
+
+/* ---- round 3 ---- */
+/* A DER certificate shell with the given validity (RFC 5280 4.1: only the walk to Validity matters to the
+ * client's date check; nothing is signed). tag 0x17 UTCTime, 0x18 GeneralizedTime. pad stretches the
+ * issuer so that the lengths take the long form. */
+static size_t der_put(uint8_t *out, unsigned tag, const uint8_t *v, size_t n)
+{
+    size_t at = 0; out[at++] = (uint8_t)tag;
+    if (n < 128) out[at++] = (uint8_t)n;
+    else if (n < 256) { out[at++] = 0x81; out[at++] = (uint8_t)n; }
+    else { out[at++] = 0x82; out[at++] = (uint8_t)(n >> 8); out[at++] = (uint8_t)n; }
+    memmove(out + at, v, n);
+    return at + n;
+}
+static size_t der_cert(uint8_t *out, unsigned t0, const char *nb, unsigned t1, const char *na, size_t pad)
+{
+    static uint8_t tbs[2048], body[2048], part[1024]; size_t tn = 0, n;
+    static const uint8_t version[] = {0x02, 0x01, 0x02}, alg[] = {0x06, 0x03, 0x2a, 0x03, 0x04};
+    tn += der_put(tbs + tn, 0xa0, version, sizeof(version));
+    tn += der_put(tbs + tn, 0x02, (const uint8_t *)"\x01\x23", 2);
+    tn += der_put(tbs + tn, 0x30, alg, sizeof(alg));
+    memset(part, 'x', pad); n = der_put(body, 0x0c, part, pad);
+    tn += der_put(tbs + tn, 0x30, body, n);                                   /* issuer */
+    n = der_put(part, t0, (const uint8_t *)nb, strlen(nb)); n += der_put(part + n, t1, (const uint8_t *)na, strlen(na));
+    tn += der_put(tbs + tn, 0x30, part, n);                                   /* validity */
+    tn += der_put(tbs + tn, 0x30, alg, sizeof(alg));                          /* subject (shape only) */
+    n = der_put(body, 0x30, tbs, tn);
+    n += der_put(body + n, 0x30, alg, sizeof(alg));
+    n += der_put(body + n, 0x03, (const uint8_t *)"\x00\x01", 2);
+    return der_put(out, 0x30, body, n);
+}
+static void test_round3(void)
+{
+    struct ota_check *c = calloc(1, sizeof(*c)); struct ciuki_update_cache st; char reason[96], out[65]; uint64_t needed = 0;
+    /* finding 1: UNIFIED.SHA folded first, then checked, the kernel's reading (update_feed_dos_sha) */
+    static const char lower[] = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef560fa9";
+    char upper[80], mixed[80];
+    for (unsigned i = 0; i < 64; i++) { upper[i] = (char)(lower[i] >= 'a' ? lower[i] - 32 : lower[i]); mixed[i] = (char)(i & 1 ? upper[i] : lower[i]); }
+    memcpy(upper + 64, "\r\n", 3); mixed[64] = '\n'; mixed[65] = 0;
+    CHECK(update_feed_dos_sha(upper, 66, out) && !strcmp(out, lower));
+    CHECK(update_feed_dos_sha(mixed, 65, out) && !strcmp(out, lower));
+    CHECK(update_feed_dos_sha(lower, 64, out) && !strcmp(out, lower));
+    CHECK(!update_feed_dos_sha(upper, 63, out) && !out[0]);                      /* short */
+    char bad[65]; memcpy(bad, upper, 64); bad[64] = 0; bad[10] = 'G';
+    CHECK(!update_feed_dos_sha(bad, 64, out) && !out[0]);                         /* not hex, any case */
+    bad[10] = ' '; CHECK(!update_feed_dos_sha(bad, 64, out) && !out[0]);
+    /* an uppercase sidecar matches a record whose dos_sha256 has letters, in the client and the kernel model */
+    static char lettered[8192]; static uint8_t lettered_sig[4]; size_t ln = feed_n; memcpy(lettered, feed, feed_n);
+    for (char *p = lettered; (p = strstr(p, DOS_BASE)); p += 64) memcpy(p, lower, 64);
+    sign_feed(lettered, ln, lettered_sig);
+    reset_world(); serve("/updates/beta/feed.txt", lettered, ln); serve("/updates/beta/feed.sig", lettered_sig, 4);
+    struct ota_local folded = computer(ID_A, ""); CHECK(update_feed_dos_sha(upper, 66, folded.dos_sha256));
+    memcpy(M_dos, folded.dos_sha256, 65);                                         /* the kernel reads the same file */
+    CHECK(ota_check(&IO, &cfg, &folded, c) == OTA_FOUND && c->record.index == 1 && !strcmp(c->record.dos_sha256, lower));
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_OK && K.complete);
+    struct ota_local unfolded = computer(ID_A, ""); memcpy(unfolded.dos_sha256, upper, 64); unfolded.dos_sha256[64] = 0;
+    CHECK(ota_match(lettered, ln, &unfolded, c) != OTA_FOUND);                    /* round 2's reading: no match */
+
+    /* finding 2, client side: EIO from FEED, BEGIN or STAGE is the record of accepted feeds (OTA_RECORD) */
+    CHECK(!strcmp(ota_status_word(OTA_RECORD), "record") && !strcmp(ota_status_word(OTA_CERTIFICATE), "certificate"));
+    reset_world(); struct ota_local base = computer(ID_A, DOS_BASE);
+    CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND);
+    K.damaged = true;
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_RECORD && !K.selected && strstr(reason, "damaged"));
+    CHECK(ota_check(&IO, &cfg, &base, c) == OTA_RECORD && strstr(c->reason, "damaged"));
+    CHECK(strstr(log_text, "result=record") != NULL);
+    K.damaged = false; CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND);
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_OK);
+    K.damaged = true;
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_RECORD && st.error == -EIO && K.stages == 0);
+    K.damaged = false;
+    /* Round 4: STAGE refuses a download whose accepted feed has expired by the
+     * kernel's clock, or when no accepted feed offers it now (a damaged record
+     * whose sequence is readable, until the next check): ESTALE, "check again"
+     * (OTA_NOT_OFFERED), never "the download was interrupted" */
+    static const char *const stale[] = { "the accepted update feed has expired; check for updates again",
+                                         "no accepted update feed offers the download now; check for updates again" };
+    for (unsigned i = 0; i < 2; i++) {
+        K.stage_stale = stale[i];
+        CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_NOT_OFFERED && st.error == -ESTALE && K.stages == 0 &&
+              strstr(st.reason, "check for updates again"));
+    }
+    K.stage_stale = 0;
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_OK && K.stages == 1);
+
+    /* finding 5: a certificate date failure is the clock only when the client's own date check says so */
+    int64_t nb = update_feed_time_seconds("2027-01-01T00:00:00Z"), na = update_feed_time_seconds("2027-01-08T00:00:00Z");
+    CHECK(nb == 1798761600 && na == nb + 7 * 86400 && update_feed_time_seconds("2027-13-01T00:00:00Z") == -1);
+    static uint8_t der[4096]; int64_t a = 0, b = 0;
+    size_t dn = der_cert(der, 0x17, "270101000000Z", 0x17, "270108000000Z", 4);
+    CHECK(ota_x509_validity(der, dn, &a, &b) && a == nb && b == na);
+    dn = der_cert(der, 0x17, "270101000000Z", 0x18, "20270108000000Z", 300);   /* long-form lengths, GeneralizedTime */
+    CHECK(ota_x509_validity(der, dn, &a, &b) && a == nb && b == na);
+    size_t gn = der_cert(der, 0x17, "491231235959Z", 0x17, "500101000000Z", 4);   /* RFC 5280: 49 is 2049, 50 is 1950 */
+    CHECK(ota_x509_validity(der, gn, &a, &b) && a == update_feed_time_seconds("2049-12-31T23:59:59Z") && b == -631152000);
+    gn = der_cert(der, 0x18, "20500101000000Z", 0x18, "20500102000000Z", 4);
+    CHECK(ota_x509_validity(der, gn, &a, &b) && a == update_feed_time_seconds("2050-01-01T00:00:00Z"));
+    const char *malformed[][2] = { {"2701010000Z", "270108000000Z"}, {"270101000000", "270108000000Z"}, {"271301000000Z", "270108000000Z"},
+                                   {"270101250000Z", "270108000000Z"}, {"27010100000AZ", "270108000000Z"} };
+    for (unsigned i = 0; i < sizeof(malformed) / sizeof(*malformed); i++) {
+        size_t m = der_cert(der, 0x17, malformed[i][0], 0x17, malformed[i][1], 4);
+        CHECK(!ota_x509_validity(der, m, &a, &b));
+    }
+    dn = der_cert(der, 0x17, "270101000000Z", 0x17, "270108000000Z", 300);
+    for (size_t cut = 0; cut < dn; cut += 7) CHECK(!ota_x509_validity(der, cut, &a, &b));   /* every truncation refused */
+    der[1] = 0x85; CHECK(!ota_x509_validity(der, dn, &a, &b));                                /* length of 5 bytes */
+    CHECK(!ota_x509_validity(NULL, 0, &a, &b));
+    dn = der_cert(der, 0x17, "270101000000Z", 0x17, "270108000000Z", 4);
+    int64_t known = update_feed_time_seconds("2026-12-25T10:00:00Z");
+    CHECK(ota_tls_date(1000, 0, der, dn) == -OTA_CLOCK);                                     /* before 2026 */
+    CHECK(ota_tls_date(OTA_TLS_EARLIEST - 1, 0, NULL, 0) == -OTA_CLOCK);
+    CHECK(ota_tls_date(known - 1, known, der, dn) == -OTA_CLOCK);                            /* before the last accepted feed */
+    CHECK(ota_tls_date(nb - 1, known, der, dn) == -OTA_CLOCK);                               /* before the certificate was issued */
+    CHECK(ota_tls_date(na + 1, known, der, dn) == -OTA_CERTIFICATE);                         /* the certificate expired */
+    CHECK(ota_tls_date(nb + 3600, known, der, dn) == -OTA_CERTIFICATE);                      /* valid leaf: another certificate of the chain */
+    CHECK(ota_tls_date(nb - 1, known, NULL, 0) == -OTA_CERTIFICATE);                         /* no certificate to judge by */
+    CHECK(ota_tls_date(nb - 1, known, der, 9) == -OTA_CERTIFICATE);                          /* unreadable: the server's */
+    CHECK(ota_tls_date_failure(CIUKI_TLS_DATE, 0) && ota_tls_date_failure(CIUKI_TLS_PROTOCOL, BR_ERR_X509_EXPIRED) &&
+          !ota_tls_date_failure(CIUKI_TLS_CLOCK, 0) && !ota_tls_date_failure(CIUKI_TLS_CERT, BR_ERR_X509_NOT_TRUSTED));
+    /* the schedule: a server certificate fault takes the normal hourly retry, a wrong clock 24 hours */
+    struct ota_schedule t = {.logon_ms = 0, .failed_ms = 0, .last_check_utc = -1};
+    ota_schedule_failed(&t, OTA_CERTIFICATE, 7000); CHECK(t.failed_ms == 7000 && t.retry_ms == OTA_RETRY_MS);
+    ota_schedule_failed(&t, OTA_RECORD, 7000); CHECK(t.retry_ms == OTA_RETRY_MS);
+    /* the agent: no balloon for a clock or certificate failure (Windows XP Automatic Updates), the log keeps it */
+    notify_fd = 9;
+    reset_world(); A_cfg = cfg; A_local = computer(ID_A, DOS_BASE); A_admin = true; A_pending = false;
+    memset(&N, 0, sizeof(N)); told_kind = 0; told_version[0] = 0;
+    t = (struct ota_schedule){.logon_ms = 0, .failed_ms = 0, .last_check_utc = -1};
+    S.open_status = -OTA_CERTIFICATE; S.now = OTA_FIRST_CHECK_MS;
+    agent_turn(&t, &IO);
+    CHECK(N.count == 0 && t.retry_ms == OTA_RETRY_MS && strstr(log_text, "result=certificate") && K.feeds == 0);
+    S.open_status = -OTA_CLOCK; S.now += OTA_RETRY_MS; agent_turn(&t, &IO);
+    CHECK(N.count == 0 && t.retry_ms == (uint64_t)OTA_INTERVAL_S * 1000u && strstr(log_text, "result=clock"));
+    S.open_status = 0;
+
+    /* finding 7, client side: the stored feed of the offline install path is read like a fetched one */
+    struct update_feed_header h;
+    int64_t expires = update_feed_time_seconds("2027-03-25T10:00:00Z");
+    CHECK(ota_feed_issued(feed, feed_n) == known && ota_feed_issued(feed, feed_n - 1) == -1 && ota_feed_issued(NULL, 0) == -1);
+    CHECK(ota_stored_feed(feed, feed_n, "beta", 1799000000, &h, reason) == OTA_OK && h.sequence == 5 && !reason[0]);
+    CHECK(ota_stored_feed(feed, feed_n, "beta", expires - 1, &h, reason) == OTA_OK);
+    CHECK(ota_stored_feed(feed, feed_n, "beta", expires, &h, reason) == OTA_EXPIRED && strstr(reason, "expired"));
+    CHECK(ota_stored_feed(feed, feed_n, "beta", -1, &h, reason) == OTA_CLOCK && strstr(reason, "date and time"));
+    CHECK(ota_stored_feed(feed, feed_n, "qemu", 1799000000, &h, reason) == OTA_BAD_FEED && strstr(reason, "another channel"));
+    CHECK(ota_stored_feed(feed, feed_n - 1, "beta", 1799000000, NULL, reason) == OTA_BAD_FEED);
+    CHECK(ota_stored_feed(NULL, 0, "beta", 1799000000, NULL, NULL) == OTA_BAD_FEED);
+    free(c);
+    printf("PASS ota round 3: UNIFIED.SHA folded then checked (client = kernel), record EIO (check, download, install), "
+           "round 4: STAGE ESTALE for an expired or absent accepted feed is not-offered, "
+           "certificate date check (validity DER walk, UTCTime/GeneralizedTime, truncations; clock vs certificate; hourly retry; "
+           "no balloon), stored feed channel/expiry/clock\n");
+}
+
+/* ---- round 5: what ciuki-update repair prints before it writes ---- */
+static void test_round5(void)
+{
+    char out[96];
+    unsigned saved_sequence = K.sequence;
+    /* a sound record: its floor, nothing to repair, a given sequence not mentioned */
+    K.sequence = 57; K.record_damaged = K.floor_unknown = false;
+    CHECK(ota_repair_preview(&IO, "beta", 570000, out, sizeof(out)) && !strcmp(out, "floor=57\nrecord=sound\n"));
+    /* damaged with a known floor (the boot memory or FEED.TXT): the given sequence is not used */
+    K.record_damaged = true;
+    CHECK(ota_repair_preview(&IO, "beta", 570000, out, sizeof(out)) && !strcmp(out, "floor=57\nrecord=damaged\ngiven=570000 used=no\n"));
+    CHECK(ota_repair_preview(&IO, "beta", 0, out, sizeof(out)) && !strcmp(out, "floor=57\nrecord=damaged\n"));
+    /* damaged and unknown: the given sequence will be used, so nothing is said against it */
+    K.floor_unknown = true; K.sequence = 0;
+    CHECK(ota_repair_preview(&IO, "beta", 57, out, sizeof(out)) && !strcmp(out, "floor=unknown\nrecord=damaged\n"));
+    /* INFO for every session, Guests included; a buffer too small is refused, never cut */
+    K.guest = true;
+    CHECK(ota_repair_preview(&IO, "beta", 57, out, sizeof(out)));
+    K.guest = false;
+    CHECK(!ota_repair_preview(&IO, "beta", 57, out, 10) && !out[0]);
+    CHECK(!ota_repair_preview(&IO, "beta", 57, NULL, 0));
+    K.sequence = saved_sequence; K.record_damaged = K.floor_unknown = false;
+    printf("PASS ota round 5: repair preview (floor known or unknown, record damaged or sound, an administrator's sequence "
+           "not used above a known floor)\n");
 }
 
 /* ---- release mode ---- */
@@ -808,12 +998,19 @@ int main(int argc, char **argv)
     feed_n = make_feed(feed, sizeof(feed), 5, "beta", "2027-03-25T10:00:00Z"); sign_feed(feed, feed_n, sig);
     feed_old_n = make_feed(feed_old, sizeof(feed_old), 4, "beta", "2027-03-25T10:00:00Z"); sign_feed(feed_old, feed_old_n, sig_old);
     memcpy(sig_bad, sig, 4); sig_bad[0] ^= 1;
+    if (argc == 3 && !strcmp(argv[1], "--x509")) {         /* round 3: a certificate's validity as the client reads it */
+        size_t n = 0; uint8_t *d = slurp(argv[2], &n); int64_t a = 0, b = 0;
+        bool ok = d && ota_x509_validity(d, n, &a, &b);
+        free(d);
+        if (ok) printf("validity %lld %lld\n", (long long)a, (long long)b);
+        return ok ? 0 : 1;
+    }
     if (argc == 4 && !strcmp(argv[1], "--release")) {
         int r = release_mode(argv[2], argv[3]);
         printf("ota_test: %u checks, %u failures\n", checks, failures);
         return r || failures;
     }
-    test_urls(); test_check(); test_download(); test_agent(); test_round2();
+    test_urls(); test_check(); test_download(); test_agent(); test_round2(); test_round3(); test_round5();
     clear(); free(S.resp);
     printf("ota_test: %u checks, %u failures\n", checks, failures);
     return failures != 0;

@@ -23,7 +23,14 @@
  * The feed's free_space is compared with drive C:'s free space before a
  * download and before an installation. A clock that cannot be read, or that
  * is outside the server certificate's validity, is OTA_CLOCK: never a silent
- * skip of the feed's expiry check. */
+ * skip of the feed's expiry check.
+ * Round 3: a certificate date failure is OTA_CLOCK only when the client's own
+ * check of the date finds the clock wrong (ota_tls.h ota_tls_date), otherwise
+ * OTA_CERTIFICATE; an EIO from FEED, BEGIN or STAGE (the record of accepted
+ * feeds is damaged, or the disk failed; round 4: only when the channel's last
+ * sequence cannot be read from it) is OTA_RECORD; the offline install
+ * path checks the stored feed's channel and expiry (ota_stored_feed) as the
+ * online path checks a fetched one. */
 #ifndef CIUKI_UPDATE_OTA_H
 #define CIUKI_UPDATE_OTA_H
 #include <ciuki/abi.h>
@@ -56,6 +63,8 @@ enum ota_status {
     OTA_SYSTEM,            /* any other local failure */
     OTA_CLOCK,             /* round 2: the clock is not set, or outside the server certificate's validity */
     OTA_NOT_OFFERED,       /* round 2: the accepted feed does not (or no longer) offer this package to this computer */
+    OTA_CERTIFICATE,       /* round 3: the server's certificate is outside its validity while this computer's date is plausible */
+    OTA_RECORD,            /* round 3: the record of accepted feeds (FEEDSEQ.TXT) is damaged or could not be read (EIO); round 4: the channel's sequence is unknown until ciuki-update repair, or the disk failed */
     OTA_STATUS_COUNT
 };
 /* A stable word for logs and the console (key=value output). */
@@ -124,6 +133,14 @@ enum ota_status ota_download(const struct ota_io *, const struct update_config *
                              struct ciuki_update_cache *state, char reason[96]);
 /* The cache state for the channel (op INFO); true when the cache holds the
  * record's package complete. */
+/* Round 5: what `ciuki-update repair` prints before REPAIR writes anything,
+ * from op INFO for channel: "floor=<n>" or "floor=unknown" (the highest of
+ * the channel's record, the boot memory and its authentic FEED.TXT; unknown
+ * when none gives it), "record=damaged" or "record=sound" (whether REPAIR
+ * has work), and "given=<n> used=no" when the administrator's sequence
+ * given (0: none) will not be used because the floor is known. One LF after
+ * each line; false when INFO fails or out is too small. */
+bool ota_repair_preview(const struct ota_io *, const char *channel, uint32_t given, char *out, size_t cap);
 bool ota_cached(const struct ota_io *, const struct update_config *, const struct update_feed_record *,
                 struct ciuki_update_cache *state);
 /* The free space the update still needs on drive C:: the feed's free_space
@@ -163,11 +180,24 @@ struct ota_schedule {
 bool ota_due(const struct ota_schedule *, unsigned automatic, bool online, uint64_t now_ms, int64_t now_utc);
 /* A failed attempt at now_ms: the next one an hour later, or after the
  * normal 24 hours when the clock is wrong (OTA_CLOCK: retrying sooner cannot
- * succeed until someone sets the date and time). */
+ * succeed until someone sets the date and time). OTA_CERTIFICATE (round 3)
+ * is a server fault: the ordinary hourly retry. */
 void ota_schedule_failed(struct ota_schedule *, enum ota_status, uint64_t now_ms);
 /* What the agent does after a check (pure): */
 enum ota_agent_step { OTA_STEP_NOTHING, OTA_STEP_DOWNLOAD, OTA_STEP_NOTIFY_AVAILABLE, OTA_STEP_NOTIFY_READY };
 enum ota_agent_step ota_agent_step(unsigned automatic, enum ota_status checked, bool cached_complete, bool pending);
+
+/* Round 3 (finding 7): the stored feed (FEED.TXT, the kernel's last accepted
+ * feed) read for the offline install path as the online path reads a fetched
+ * one: OTA_OK with *header filled when it parses, is the configured channel's
+ * and has not expired at now_utc; OTA_CLOCK when now_utc < 0 (the expiry
+ * cannot be checked: never skipped), OTA_BAD_FEED (malformed or another
+ * channel), OTA_EXPIRED. reason (optional) gets the words. */
+enum ota_status ota_stored_feed(const char *text, size_t bytes, const char *channel, int64_t now_utc,
+                                struct update_feed_header *header, char reason[96]);
+/* The issue time of an accepted feed as UTC seconds (-1 when it does not
+ * parse): a moment this computer's clock is known to have passed (ota_tls.h). */
+int64_t ota_feed_issued(const char *text, size_t bytes);
 
 /* Format UTC seconds as YYYY-MM-DDTHH:MM:SSZ (the feed's time format). */
 void ota_utc_text(int64_t seconds, char out[21]);
