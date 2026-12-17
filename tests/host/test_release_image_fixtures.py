@@ -23,6 +23,7 @@ from scripts import native_layout_image
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE_PATH = "/CiukiOS/System/Win32/Fixtures/bad-dos-magic.exe"
 MANIFEST = "/CiukiOS/System/Win32/Fixtures/fixtures.json"
+FAT_TOOLS = all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy", "mdir"))
 
 
 class ReleaseImageFixtureTests(unittest.TestCase):
@@ -45,7 +46,8 @@ class ReleaseImageFixtureTests(unittest.TestCase):
         return release.PayloadAudit(self.root, private_roots or [], set(), public_test_keys={
             "schema_version": 1, "keys": [], "compressed_fixtures": [self.row if row is None else row]})
 
-    def audit(self, payloads=None, row=None, scan=True, auditor=None):
+    def audit(self, payloads=None, row=None, scan=True, auditor=None, *,
+              allow_image_fixtures=True, depth=0):
         payloads = self.payloads() if payloads is None else payloads
         audit = self.auditor(row) if auditor is None else auditor
 
@@ -60,7 +62,8 @@ class ReleaseImageFixtureTests(unittest.TestCase):
         image = self.root / "image"
         with patch.object(release, "fat_volume", side_effect=lambda p: "fixture.fat" if p == image else None), \
                 patch.object(release, "command", side_effect=command):
-            audit.fat(self.root / "image", self.root, scan=scan, where="candidate.img:")
+            audit.fat(self.root / "image", self.root, scan=scan, where="candidate.img:",
+                      allow_image_fixtures=allow_image_fixtures, depth=depth)
         return audit
 
     def test_exact_generated_bytes_path_and_manifest_are_accepted(self):
@@ -120,6 +123,15 @@ class ReleaseImageFixtureTests(unittest.TestCase):
         audit = self.audit()
         with self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
             self.audit({IMAGE_PATH: self.data}, auditor=audit)
+
+    def test_explicit_eligibility_does_not_apply_at_nested_depth(self):
+        with self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
+            self.audit(allow_image_fixtures=True, depth=1)
+
+    def test_eligibility_does_not_leak_between_calls(self):
+        audit = self.audit()
+        with self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
+            self.audit(auditor=audit, allow_image_fixtures=False)
 
     def test_source_and_standalone_files_have_no_image_identity(self):
         with self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
@@ -196,39 +208,100 @@ class ReleaseImageFixtureTests(unittest.TestCase):
                 "disk": {"payloads": [payload]}, "games_disk": {"payloads": [payload]}}
         with patch.object(release, "git_json", return_value={}), \
                 patch.object(release.build_games_edition, "validate_catalogue", return_value=[]), \
-                patch.object(release.PayloadAudit, "fat", side_effect=release.Refusal("FAT boundary")):
+                patch.object(release.PayloadAudit, "fat", side_effect=release.Refusal("FAT boundary")) as fat:
             with self.assertRaisesRegex(release.Refusal, "FAT boundary"):
                 release.audit_games(info, self.root, set(), set(), image_fixtures=[self.row])
+        fat.assert_called_once_with(info["games_image"], self.root, info["games_disk"]["payloads"],
+                                    allow_image_fixtures=True)
         audit = info["games_audit"]
         self.assertEqual(audit.compressed_fixtures, [self.row])
         self.assertEqual(audit.public_test_keys, [])
         self.assertEqual(self.audit(auditor=audit).allowlist_hits,
                          [dict(self.row, path="candidate.img:" + IMAGE_PATH[1:])])
 
-    @unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy", "mdir")),
-                         "mtools and mkfs.fat required")
-    def test_real_fat_accepts_fixture_and_refuses_a_second_copy(self):
-        image = self.root / "fixture.fat"
+    def test_base_auditor_explicitly_grants_top_level_eligibility(self):
+        info = {"root": self.root, "commit": "a" * 40, "policy": {}, "cd": {},
+                "config": {"source_tree": {"include": []}},
+                "image": self.root / "base.img", "disk": {"payloads": []}}
+        config = {"schema_version": 1, "keys": [], "compressed_fixtures": [self.row]}
+        with patch.object(release, "shareware_hashes", return_value=set()), \
+                patch.object(release, "load_inventory", return_value={}), \
+                patch.object(release, "source_files", return_value={"ciukios/" + release.PUBLIC_TEST_KEYS: ()}), \
+                patch.object(release, "git_json", return_value=config), \
+                patch.object(release.PayloadAudit, "fat", side_effect=release.Refusal("FAT boundary")) as fat:
+            with self.assertRaisesRegex(release.Refusal, "FAT boundary"):
+                release.audit_inputs(info, self.root)
+        fat.assert_called_once_with(info["image"], self.root, info["disk"]["payloads"],
+                                    allow_image_fixtures=True)
+
+    def make_fat(self, name, payloads, size_mb=8):
+        image = self.root / name
         with image.open("wb") as stream:
-            stream.truncate(8 * 1024 * 1024)
-
-        def run(*args):
-            subprocess.run([str(a) for a in args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
-        run("mkfs.fat", "--invariant", "-F", "16", "-s", "1", image)
-        for name in ("/CiukiOS", "/CiukiOS/System", "/CiukiOS/System/Win32", "/CiukiOS/System/Win32/Fixtures"):
-            run("mmd", "-i", image, "::" + name)
+            stream.truncate(size_mb * 1024 * 1024)
+        self.run_tool("mkfs.fat", "--invariant", "-F", "16", "-s", "1", image)
+        directories = {parent.as_posix() for name in payloads for parent in Path(name).parents
+                       if parent.as_posix() != "/"}
+        for directory in sorted(directories, key=lambda p: (len(Path(p).parts), p)):
+            self.run_tool("mmd", "-i", image, "::" + directory)
         source = self.root / "payload"
-        for name, data in self.payloads().items():
+        for name, data in payloads.items():
             source.write_bytes(data)
-            run("mcopy", "-i", image, source, "::" + name)
-        audit = self.auditor()
-        audit.fat(image, self.root)
-        self.assertEqual(len(audit.allowlist_hits), 1)
-        source.write_bytes(self.data)
-        run("mcopy", "-i", image, source, "::/copy.exe")
+            self.run_tool("mcopy", "-i", image, source, "::" + name)
+        return image
+
+    def run_tool(self, *args):
+        subprocess.run([str(a) for a in args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    @unittest.skipUnless(FAT_TOOLS, "mtools and mkfs.fat required")
+    def test_real_fat_accepts_fixture_and_refuses_a_second_copy(self):
+        image = self.make_fat("fixture.fat", self.payloads())
+        # An ordinary FAT audit gets no exception, even at depth zero with
+        # an exact fixture and declaration. Only a trusted caller opts in.
         with self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
             self.auditor().fat(image, self.root)
+        audit = self.auditor()
+        audit.fat(image, self.root, allow_image_fixtures=True)
+        self.assertEqual(len(audit.allowlist_hits), 1)
+        source = self.root / "payload"
+        source.write_bytes(self.data)
+        self.run_tool("mcopy", "-i", image, source, "::/copy.exe")
+        with self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
+            self.auditor().fat(image, self.root, allow_image_fixtures=True)
+
+    def check_nested_fat_refused(self, *, own_manifest, wrapped=False):
+        payloads = self.payloads()
+        if not own_manifest:
+            del payloads[MANIFEST]
+        nested = self.make_fat("nested.fat", payloads)
+        nested_data = nested.read_bytes()
+        name = "/nested.fat"
+        if wrapped:
+            archive_data = io.BytesIO()
+            with zipfile.ZipFile(archive_data, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("nested.fat", nested_data)
+            nested_data = archive_data.getvalue()
+            name = "/nested.zip"
+        outer_payloads = self.payloads()
+        outer_payloads[name] = nested_data
+        outer = self.make_fat("outer.fat", outer_payloads, size_mb=24)
+        audit = self.auditor()
+        with self.assertRaisesRegex(release.Refusal, "unreadable compressed archive: .*nested.*bad-dos-magic.exe"):
+            audit.fat(outer, self.root, allow_image_fixtures=True)
+        # mtools may list the nested volume before the top-level fixture.
+        # Any hit before refusal must belong to the top-level fixture only.
+        self.assertIn(audit.allowlist_hits, ([], [dict(self.row, path=IMAGE_PATH[1:])]))
+
+    @unittest.skipUnless(FAT_TOOLS, "mtools and mkfs.fat required")
+    def test_embedded_fat_cannot_borrow_outer_declaration(self):
+        self.check_nested_fat_refused(own_manifest=False)
+
+    @unittest.skipUnless(FAT_TOOLS, "mtools and mkfs.fat required")
+    def test_embedded_fat_cannot_grant_eligibility_with_its_own_manifest(self):
+        self.check_nested_fat_refused(own_manifest=True)
+
+    @unittest.skipUnless(FAT_TOOLS, "mtools and mkfs.fat required")
+    def test_archive_wrapped_fat_cannot_grant_eligibility_with_its_own_manifest(self):
+        self.check_nested_fat_refused(own_manifest=True, wrapped=True)
 
 
 if __name__ == "__main__":

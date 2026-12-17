@@ -661,13 +661,19 @@ digest in `fixtures.json`; `scripts/build_image.py` verifies it when staging.
 folder to `/CiukiOS/System/Win32/Fixtures/` in the candidate. The allowlist
 pins this physical path only; the logical spelling grants no exception.
 
-The scanner grants this exception only to a direct installed FAT member at
-the exact case-sensitive image path, whose digest also appears under its
-basename in that same FAT volume's `/CiukiOS/System/Win32/Fixtures/fixtures.json`
+The scanner grants this exception only when the trusted Base or Games image
+audit explicitly enables `allow_image_fixtures` for its top-level FAT volume
+(`depth == 0`). The flag defaults to false and is never passed by recursive
+container scans, the CD boot-volume audit or separately extracted DOS-volume
+audits. An embedded FAT volume cannot enable the exception through its own
+manifest, including when wrapped in an archive. Only a direct installed member
+of the eligible top-level volume can match at the exact case-sensitive image
+path, whose digest also appears under its basename in that same FAT volume's
+`/CiukiOS/System/Win32/Fixtures/fixtures.json`
 (`schema: 1`, `files` mapping). A copied file elsewhere, a nested archive
-member with that name, a source file, missing declaration or changed digest
-does not qualify. Image rows are restricted to this fixture directory and
-cannot also specify repository or upstream identities. All existing raw
+member with that name, a nested volume member, a source file, missing declaration
+or changed digest does not qualify. Image rows are restricted to this fixture
+directory and cannot also specify repository or upstream identities. All existing raw
 content, key, path and private-payload checks still run, and resource limits
 still refuse unconditionally. The manifest itself receives the ordinary
 installed-byte audit. Hits retain the row and full nested path in
@@ -686,7 +692,12 @@ remain unchanged. [CPython's decoder](https://raw.githubusercontent.com/python/c
 can discard a call's output on error; the repository eligibility probe still
 uses single-byte requests to enforce its stricter rule. Fixed-signature
 archives never qualify for the generated-image exception, and successful
-decodes still undergo the recursive audit.
+decodes still undergo the recursive audit. Round 2 keeps eligibility as a caller
+decision rather than deriving trust from a contained manifest. Python's
+[ZIP member API](https://docs.python.org/3/library/zipfile.html#zipfile.ZipFile.open)
+exposes member bytes as streams; recursively recognizing a FAT image in those
+bytes does not grant top-level image identity. The real FAT and ZIP-wrapped FAT
+regression tests exercise that boundary with copies carrying their own manifests.
 
 [Python's LZMA documentation](https://docs.python.org/3/library/lzma.html)
 describes concatenated-stream handling; these exact data exceptions do not

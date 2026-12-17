@@ -1102,8 +1102,8 @@ class PayloadAudit:
                                         and r["member_sha256"] == sha and r["size"] == size
                                         for r in self.compressed_fixtures)
                                 and self.tracked_fixture(repository_path))
-            # Only fat() supplies a declaration from this same volume. Never
-            # pass this identity to archive, decoded or metadata children.
+            # Only an explicitly eligible top-level fat() scan supplies this
+            # declaration. Never pass it to recursive container children.
             image_row = next((r for r in self.compressed_fixtures
                               if scan and alone and not signed_container
                               and r.get("image_path") == "/" + name
@@ -1362,7 +1362,8 @@ class PayloadAudit:
                       repository_path=repository_path, repository_tree=repository_tree, archive_sha=archive_sha)
 
     def fat(self, image: Path, scratch: Path, expected: list[dict] | None = None,
-            depth: int = 0, scan: bool = True, where: str = "") -> dict[str, dict]:
+            depth: int = 0, scan: bool = True, where: str = "", *,
+            allow_image_fixtures: bool = False) -> dict[str, dict]:
         require(depth <= MAX_AUDIT_DEPTH, "FAT nesting limit exceeded")
         volume = fat_volume(image)
         require(volume is not None, "payload is not a FAT image")
@@ -1376,11 +1377,12 @@ class PayloadAudit:
             key = name.casefold()
             require(key not in entries, "duplicate FAT file")
             entries[key] = name
-        # Read declarations before auditing members, independent of directory
-        # order. Keep them local to this volume, including nested FAT volumes.
+        # Only the trusted Base/Games image callers grant eligibility. A nested
+        # volume's own manifest must never re-grant the image exception.
+        # Read eligible declarations before members, independent of listing order.
         image_fixtures = {}
         manifest = "CiukiOS/System/Win32/Fixtures/fixtures.json"
-        if (scan and manifest in entries.values()
+        if (allow_image_fixtures and depth == 0 and scan and manifest in entries.values()
                 and any("image_path" in r for r in self.compressed_fixtures)):
             with tempfile.TemporaryDirectory(dir=scratch, prefix="fixtures-") as temporary:
                 path = Path(temporary) / "fixtures.json"
@@ -1639,7 +1641,7 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     audit = PayloadAudit(root, info["private_roots"], free, info["allowed_text"],
                          public_test_keys=public_test_keys,
                          repository_sources={n.removeprefix("ciukios/") for n in selected})
-    audit.fat(info["image"], scratch, disk["payloads"])
+    audit.fat(info["image"], scratch, disk["payloads"], allow_image_fixtures=True)
     tree = scratch / "iso"
     command("xorriso", "-osirrox", "on", "-indev", str(info["iso"]), "-extract", "/", str(tree), root=root)
     expected = records(cd["iso_tree"])
@@ -1746,7 +1748,7 @@ def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str
                          public_test_keys={"schema_version": 1, "keys": [],
                                            "compressed_fixtures": image_fixtures or []})
     info["games_audit"] = audit
-    audit.fat(info["games_image"], scratch, disk["payloads"])
+    audit.fat(info["games_image"], scratch, disk["payloads"], allow_image_fixtures=True)
     metadata = disk.get("games_edition", {})
     require(metadata.get("catalogue_sha256") == hashlib.sha256(git_bytes(root, commit, build_games_edition.CATALOG)).hexdigest(),
             "games catalogue differs from source commit")
