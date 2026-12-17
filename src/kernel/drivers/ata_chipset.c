@@ -167,7 +167,9 @@ static int chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[5
     switch (s->family) {
     case ATA_CHIP_PDC_OLD: case ATA_CHIP_PDC_NEW: case ATA_CHIP_HPT36:
     case ATA_CHIP_HPT37: case ATA_CHIP_HPTN: ok = ata_addin_plan(s, unit, (unsigned)mode, p); break;
-    case ATA_CHIP_PIIX: ok = ata_piix_plan(s, unit, (unsigned)mode, p); break;
+    case ATA_CHIP_PIIX:
+        ok = ata_piix_pio_plan(s, unit, id, p) >= 0 && ata_piix_plan(s, unit, (unsigned)mode, p);
+        break;
     case ATA_CHIP_VIA: ok = ata_via_plan(s, unit, (unsigned)mode, p); break;
     case ATA_CHIP_SIS: ok = ata_sis_plan(s, unit, (unsigned)mode, p); break;
     case ATA_CHIP_ALI: ok = ata_ali_plan(s, unit, (unsigned)mode, p); break;
@@ -214,11 +216,12 @@ static bool chipset_rollback(struct ata_channel *c, const struct ata_timing_plan
     }
     return restored;
 }
-static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *p, bool restore)
+static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *p, bool restore, bool pio)
 {
     if (!c || !p || p->count > ATA_TIMING_WRITES || !c->chipset.pci ||
         !c->chipset.ops || !c->chipset.ops->read || !c->chipset.ops->write ||
-        !c->ops || !c->ops->in8 || !c->dma.ops || !c->dma.ops->in8 ||
+        !c->ops || !c->ops->in8 ||
+        (c->dma.ops ? !c->dma.ops->in8 : !pio || c->chipset.family != ATA_CHIP_PIIX) ||
         c->mutex.owner != g_current || !g_current ||
         c->active || c->dma.armed || c->dma.started || c->stopped || c->quiescing ||
         (restore ? !c->sleeping || c->sleep_owner != g_current : c->modes_published && !c->eh_mode))
@@ -235,6 +238,11 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
         return ata_addin_idle(c) ? 0 : chipset_refused(c, "chipset_master_busy", -FS_EBUSY);
     if (!p->count) return chipset_refused(c, "chipset_empty_plan", -FS_EBUSY);
     const struct ata_chipset *s = &c->chipset;
+    /* A buffer/PRD allocation failure does not hide the PCI BM status ports.
+     * PIO-only setup may read those validated I/O ports through the task-file
+     * port adapter. It never arms or starts DMA or changes its ownership. */
+    uint16_t bm_base = c->dma.ops ? c->dma.base : ata_dma_pci_base(s->pci, s->channel);
+    if (!bm_base) return chipset_refused(c, "chipset_master_unavailable", -FS_EBUSY);
     if (s->family == ATA_CHIP_AMD || s->family == ATA_CHIP_NV) {
         struct ata_chipset checked;
         ata_chipset_init(&checked, s->pci, s->channel, s->ops, s->ctx);
@@ -242,18 +250,20 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
             return chipset_refused(c, "chipset_recheck", -FS_EOPNOTSUPP);
     }
     uint8_t drive_status = c->ops->in8(c->port_ctx, c->control);
-    if (!drive_status || drive_status == 0xff || (drive_status & 0x88)) {
+    if (!drive_status || drive_status == 0xff || (drive_status & 0xa9)) {
         klog("[ata%u] chipset device status=%02x", c->index, drive_status);
         return chipset_refused(c, "chipset_device_busy", -FS_EBUSY);
     }
     /* Both engines must be idle before touching shared PCI timing fields. */
-    uint16_t base = (uint16_t)(c->dma.base - s->channel * 8);
+    uint16_t base = (uint16_t)(bm_base - s->channel * 8);
     unsigned engines=ata_addin_match(s->pci) ? ata_addin_channels(s->pci) : 2;
     for (unsigned i = 0; i < engines; i++) {
         if (eh && i != s->channel) continue;
         unsigned port = base + i * 8;
-        uint8_t command = c->dma.ops->in8(c->dma.ctx, (uint16_t)port);
-        uint8_t status = c->dma.ops->in8(c->dma.ctx, (uint16_t)(port + 2));
+        uint8_t command = c->dma.ops ? c->dma.ops->in8(c->dma.ctx, (uint16_t)port) :
+                                     c->ops->in8(c->port_ctx, (uint16_t)port);
+        uint8_t status = c->dma.ops ? c->dma.ops->in8(c->dma.ctx, (uint16_t)(port + 2)) :
+                                    c->ops->in8(c->port_ctx, (uint16_t)(port + 2));
         if ((command & 1) || (status & ATA_BM_ACTIVE)) {
             klog("[ata%u] chipset master channel=%u command=%02x status=%02x", c->index, i, command, status);
             return chipset_refused(c, i == s->channel ? "chipset_master_busy" : "chipset_peer_busy", -FS_EBUSY);
@@ -271,6 +281,17 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
         uint8_t observed = s->ops->read(s->ctx, s->pci, w->reg);
         if (eh) irq_restore(f);
         if ((observed ^ v) & w->mask) {
+            /* Linux v6.12 drivers/ata/ata_piix.c piix_set_timings and
+             * do_pata_set_dmamode do not gate their writes on readback.
+             * VMware may not latch UDMATIM/UDMACTL. Keep the whole sequence;
+             * SET FEATURES/IDENTIFY and functional I/O decide the mode. */
+            if (s->family == ATA_CHIP_PIIX && s->pci->vendor == 0x8086) {
+                if (!c->chipset.timing_unlatched)
+                    klog("[ata%u] chipset readback pci=%04x:%04x step=%u reg=%02x mask=%02x before=%02x expected=%02x observed=%02x policy=continue",
+                         c->index, s->pci->vendor, s->pci->device, i, w->reg, w->mask, before[i], v, observed);
+                c->chipset.timing_unlatched = true;
+                continue;
+            }
             klog("[ata%u] chipset readback pci=%04x:%04x step=%u reg=%02x mask=%02x before=%02x expected=%02x observed=%02x",
                  c->index, s->pci->vendor, s->pci->device, i, w->reg, w->mask, before[i], v, observed);
             bool restored = chipset_rollback(c, p, before, i + 1, eh);
@@ -281,11 +302,13 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
     return 0;
 }
 int ata_chipset_program(struct ata_channel *c, const struct ata_timing_plan *p)
-{ return chipset_program(c, p, false); }
+{ return chipset_program(c, p, false, false); }
+int ata_chipset_program_pio(struct ata_channel *c, const struct ata_timing_plan *p)
+{ return chipset_program(c, p, false, true); }
 int ata_chipset_restore(struct ata_device *d)
 {
     if (!d || !d->channel || d->unit >= ATA_DEVICES ||
         &d->channel->devices[d->unit] != d || !d->present || !d->identified ||
         !d->power_timing_valid) return -FS_EINVAL;
-    return chipset_program(d->channel, &d->power_timing, true);
+    return chipset_program(d->channel, &d->power_timing, true, !d->dma_enabled && d->pio_timing.count);
 }

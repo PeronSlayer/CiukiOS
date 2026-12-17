@@ -670,7 +670,8 @@ PIO for LBA48 disks (this transport always uses EXT commands for them);
 C5+ supports LBA48 DMA. ALi cable detection must
 already be enabled. No short-cable/DMI override raises a cable limit.
 
-Every plan is checked by masked PCI readback before SET FEATURES 03h/40h+n.
+Every plan is checked by masked PCI readback before SET FEATURES 03h/40h+n
+(the PIIX/ICH exception below supersedes refusal on a mismatch).
 Then IDENTIFY must confirm exactly the selected mode, support/cable and disk
 identity before DMA is enabled. A programming/readback mismatch or uncertain
 issued command quarantines the channel. Cleanly unsupported negotiation
@@ -678,6 +679,61 @@ records `mode=pio reason=...`; it leaves the safe firmware PIO timing intact.
 Existing stop/revoke/pin/quarantine rules remain binding; no BIOS retry and
 no new panic path. Record family, PCI revision, resource mode, cable/mode
 and fallback reason through existing DISK diagnostics.
+
+### PIIX/ICH emulation timing readback (fx-vmdma)
+
+Linux **v6.12** [ata_piix.c](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/ata_piix.c)
+`piix_set_timings`, `piix_set_piomode` and `do_pata_set_dmamode` use masked
+read-modify-write of IDETIM (40h/42h), SIDETIM (44h), UDMACTL (48h),
+UDMATIM (4Ah/4Bh), and ICH IDE_CONFIG (54h), without readback refusal.
+[libata-core.c](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-core.c)
+`ata_do_set_mode` always prepares host PIO timing before host DMA timing,
+then sets the device's final mode. Follow that sequence for supported
+PIIX/ICH devices. Preserve peer/reserved bits, enable SITRE, and enable
+prefetch/posting only for ATA disks. Select up to PIO4 from valid IDENTIFY
+word 64 (word 51 for older devices); words 67/68 conservatively limit the
+cycle time when valid. PIO3/4 require IORDY.
+
+A PIIX/ICH timing readback mismatch records the existing diagnostic with
+`policy=continue` once per channel and finishes the plan without rollback.
+SET FEATURES and IDENTIFY verification still decide whether DMA is enabled.
+On a functional DMA failure after such a mismatch use the existing f1-92
+stop-and-PIO containment, including its busy/missing-device fences, rather
+than libata's ordinary host-bus-error DMA retry. Retain the prepared best
+PIO timing for fallback and power replay, with an explicit reason.
+[libata-eh.c](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-eh.c)
+remains the donor for ordinary per-request recovery and speed-down; this
+first functional test of unlatched timing is a CiukiOS emulation policy.
+An idle-proven failed disk chunk repeats once by PIO within the existing
+request budget, before returning an error to the volume; cancellation and
+read-ahead failfast still prevent that repeat. Packet reads retain their
+existing f1-92 PIO repeat.
+The exact VMware 8086:7111/15ad:1976 DMA_ERR mask is unchanged.
+
+The existing peer-busy PIIX4 recovery retains firmware PIO without changing
+shared registers while a peer engine is live. A DMA buffer/PRD allocation
+failure still permits best PIO: the PIO-only entry reads the validated PCI
+BM I/O ports through the port adapter, without allocating or starting DMA.
+Without validated status ports, firmware PIO is retained: best-mode
+programming requires the existing idle proof. Busy, absent, ERR/DF and
+stuck-DRQ observations never become timing-readback exceptions. A clean
+UDMA SET FEATURES ABRT can fall back to PIO; PIO SET FEATURES failures and
+other device errors retain containment.
+
+PIO mode and its independent saved host plan also feed optical diagnostics
+and context-loss resume. An idle-proven unlatched-timing DMA demotion clears
+the stale software `started` flag and the EH DMA mask; resume replays only
+PIO timing and, when IORDY is needed, SET FEATURES PIO.
+
+The other existing family donors were checked: v6.12
+[`pata_via.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/pata_via.c),
+[`pata_sis.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/pata_sis.c),
+[`pata_ali.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/pata_ali.c),
+[`pata_amd.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/pata_amd.c)
+(also NVIDIA). Their timing setters also write without a readback gate;
+their existing CiukiOS rollback policy is retained for this PIIX/ICH fix.
+Windows 98 Resource Kit chapter 10, local `wrkc10_6.htm`, describes IDE DMA
+qualification through drive ID data; it does not specify these PCI timings.
 
 Sources checked against the existing firmware-only `ata_dma.c` / `identify`
 path: Linux **v6.12**

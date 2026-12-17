@@ -283,7 +283,7 @@ static bool chip_peer_irq(unsigned irq,const char *owner) { (void)irq;(void)owne
 static void test_chip_rollback(void)
 {
     unsigned cases=0;
-    for(unsigned family=ATA_CHIP_PIIX;family<=ATA_CHIP_AMD;family++)
+    for(unsigned family=ATA_CHIP_VIA;family<=ATA_CHIP_AMD;family++)
     for(unsigned ch=0;ch<2;ch++)for(unsigned unit=0;unit<2;unit++)
     for(unsigned step=0;step<ATA_TIMING_WRITES;step++) {
         struct fake f;chip_fixture(&f,(enum ata_family)family,ch);
@@ -310,7 +310,7 @@ static void test_chip_rollback(void)
         CHECK(!f.commands&&!f.channel.stopped&&!f.channel.dma.armed);
         cases++;
     }
-    printf("ATA chipset partial-write rollback: %u failed steps restore all original config bytes across six families: PASS\n",cases);
+    printf("ATA chipset partial-write rollback: %u failed steps restore all original config bytes across five non-Intel families: PASS\n",cases);
 }
 static void test_chip_native_irq(void)
 {
@@ -379,7 +379,10 @@ static void test_chip_transactions(void)
         if(!failure) {
             CHECK(result==1&&f.channel.devices[0].dma_enabled&&f.channel.devices[0].udma_mode==5);
             CHECK(f.commands==4&&!f.dma_starts);
-        } else CHECK(result<0&&f.channel.stopped&&!f.channel.devices[0].dma_enabled);
+        } else if(failure==1) CHECK(result==1&&!f.channel.stopped&&f.channel.devices[0].dma_enabled&&f.channel.chipset.timing_unlatched);
+        else if(failure==2) CHECK(result==1&&!f.channel.stopped&&!f.channel.devices[0].dma_enabled&&
+                                 !strcmp(f.channel.chipset.reason,"set_features_refused"));
+        else CHECK(result<0&&f.channel.stopped&&!f.channel.devices[0].dma_enabled);
     }
     for(unsigned fallback=0;fallback<3;fallback++) {
         struct fake f;chip_fixture(&f,ATA_CHIP_PIIX,0);
@@ -391,7 +394,7 @@ static void test_chip_transactions(void)
         }
         CHECK(ata_channel_discover(&f.channel)==1&&!f.channel.stopped);
         CHECK(f.channel.devices[0].dma_enabled==(fallback==2));
-        CHECK(fallback==2 ? f.channel.devices[0].udma_mode==2 : !chip_model.writes&&f.commands==2);
+        CHECK(fallback==2 ? f.channel.devices[0].udma_mode==2 : chip_model.writes&&f.commands==2);
     }
     /* Real channel control path restores VIA Device/Head after IEN writes. */
     struct fake f;chip_fixture(&f,ATA_CHIP_VIA,0);reg_write(&f.channel,6,0xb0);

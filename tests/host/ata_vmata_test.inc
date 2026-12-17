@@ -1,4 +1,4 @@
-/* fx-vmata: rejected PCI timing writes before SET FEATURES must preserve
+/* fx-vmata + fx-vmdma: unlatched PIIX timing continues DMA; peer-busy must preserve
  * working ATA and ATAPI PIO. The old VMware logs do not contain register
  * echoes: read-only UDMA registers and a busy peer are explicit hypotheses,
  * not claimed measurements of VMware's configuration space. */
@@ -11,11 +11,11 @@ static bool vmata_observe(struct ata_channel *c, uint16_t port, uint8_t *value)
 {
     if (!vmata_observation.kind || vmata_observation.injected ||
         !c->devices[vmata_observation.unit].identified) return false;
-    static const uint8_t device_status[]={0xff,0,ATA_BSY,ATA_DRQ};
+    static const uint8_t device_status[]={0xff,0,ATA_BSY,ATA_DRQ,ATA_ERR,ATA_DF};
     unsigned kind=vmata_observation.kind;
-    if (kind<=4 && port==c->control) *value=device_status[kind-1];
-    else if (kind==5 && port==c->dma.base) *value=1;
-    else if (kind==6 && port==c->dma.base+2) *value=ATA_BM_ACTIVE;
+    if (kind<=6 && port==c->control) *value=device_status[kind-1];
+    else if (kind==7 && port==c->dma.base) *value=1;
+    else if (kind==8 && port==c->dma.base+2) *value=ATA_BM_ACTIVE;
     else return false;
     vmata_observation.injected++;
     return true;
@@ -48,13 +48,13 @@ static void vmata_config(struct ata_channel *c, unsigned ch, bool subsystem)
 }
 static void vmata_refuse(unsigned variant, unsigned ch, unsigned unit)
 {
-    if (variant == 1) { /* UDMATIM stays zero: UDMA2 cannot be verified. */
+    if (variant == 1) { /* UDMATIM stays zero: functional DMA decides. */
         chip_model.readonly[0x4a + ch] = 0xff;
     } else if (variant == 2) { /* Timing works, UDMA enable does not stick. */
         chip_model.readonly[0x48] = 0xff;
     } else if (variant == 3) { /* Refusal before any PCI write. */
         chip_model.peer_status = ATA_BM_ACTIVE;
-    } else if (variant == 4) { /* A partial plan whose rollback also fails. */
+    } else if (variant == 4) { /* Drop every write after the first: still try functional DMA. */
         chip_model.regs[0][0x48] = (uint8_t)(1u << (2 * ch + unit));
         chip_model.drop_from = 2;
     }
@@ -93,7 +93,7 @@ static void vmata_check_contained(struct ata_channel *c)
     CHECK(status && status!=0xff && !(status & (ATA_BSY|ATA_DRQ|ATA_ERR|ATA_DF)));
     CHECK(!(c->dma.ops->in8(c->dma.ctx,c->dma.base) & 1));
     CHECK(!(c->dma.ops->in8(c->dma.ctx,c->dma.base+2) & ATA_BM_ACTIVE));
-    CHECK(!strcmp(c->chipset.reason,vmata_observation.kind<=4 ? "chipset_device_busy" : "chipset_master_busy"));
+    CHECK(!strcmp(c->chipset.reason,vmata_observation.kind<=6 ? "chipset_device_busy" : "chipset_master_busy"));
     CHECK(!strstr(captured_logs,"kind=ata mode=pio reason=chipset_") &&
           !strstr(captured_logs,"kind=atapi mode=pio reason=chipset_"));
 }
@@ -101,7 +101,7 @@ static void test_vmata_first_refusal(void)
 {
     unsigned cases=0;
     for (unsigned ch=0;ch<2;ch++) for (unsigned unit=0;unit<2;unit++)
-    for (unsigned kind=1;kind<=6;kind++) {
+    for (unsigned kind=1;kind<=8;kind++) {
         struct fake f; chip_fixture(&f,ATA_CHIP_PIIX,ch);
         vmata_config(&f.channel,ch,true);
         f.channel.ops=&vmata_disk_ops; f.channel.dma.ops=&vmata_disk_bm_ops;
@@ -132,7 +132,7 @@ static void test_vmata_first_refusal(void)
         cases++;
     }
     memset(&vmata_observation,0,sizeof(vmata_observation));
-    printf("PASS fx-vmata first refusal: %u disk/packet cases, FF/zero/BSY/DRQ/local Start/Active stay contained despite idle second samples\n",cases);
+    printf("PASS fx-vmata first refusal: %u disk/packet cases, FF/zero/BSY/DRQ/ERR/DF/local Start/Active stay contained despite idle second samples\n",cases);
 }
 static void test_vmata_scope(void)
 {
@@ -149,6 +149,11 @@ static void test_vmata_scope(void)
         else if (refusal==1) chip_model.peer_status=ATA_BM_ACTIVE;
         else memset(chip_model.readonly,0xff,sizeof(chip_model.readonly));
         uint8_t before[256]; memcpy(before,chip_model.regs[0],sizeof(before));
+        if (family==ATA_CHIP_PIIX && refusal==2) {
+            CHECK(ata_channel_discover(&f.channel)==1 && !f.channel.stopped &&
+                  f.channel.devices[unit].dma_enabled && f.channel.chipset.timing_unlatched);
+            continue;
+        }
         CHECK(ata_channel_discover(&f.channel)<0 && f.channel.stopped);
         CHECK(f.channel.devices[0].block.quarantined && f.channel.devices[1].block.quarantined);
         CHECK(!f.channel.devices[unit].dma_enabled && !f.channel.devices[unit].power_timing_valid);
@@ -161,15 +166,15 @@ static void test_vmata_scope(void)
     pci[0].vendor=0x1234; chip_model.readonly[0x4a]=0xff;
     CHECK(ata_channel_discover(&f.channel)<0 && f.channel.stopped);
     struct packet_fake p; pdma_fresh(&p,false); pdma_identity(&p,7,0);
-    /* ICH2-M shares ATA_CHIP_PIIX, but its packet refusal still contains. */
+    /* ICH2-M follows the same Linux timing-write policy. */
     struct ata_channel *c=&p.disk.channel;
     vmata_config(c,0,true); pci[0].device=0x244a;
     ata_chipset_init(&c->chipset,&pci[0],0,&chip_ops,0);
     chip_model.readonly[0x4a]=0xff;
     struct ata_device *d=&c->devices[1]; d->identified=d->dma_enabled=false;
     kmutex_lock(&c->mutex); int e=identify_packet(d); kmutex_unlock(&c->mutex);
-    CHECK(e<0 && c->stopped && !p.set_features);
-    printf("PASS fx-vmata scope: %u ICH/VIA/SiS/ALi/NVIDIA/AMD disk refusals, vendor mismatch and ICH packet refusal retain containment\n",cases);
+    CHECK(!e && !c->stopped && d->dma_enabled && c->chipset.timing_unlatched && p.set_features==1);
+    printf("PASS fx-vmata scope: %u VIA/SiS/ALi/NVIDIA/AMD readback and all busy refusals retain containment; ICH disk/packet readback continues; vendor mismatch contains\n",cases);
 }
 static void test_vmata_bmdma_status(void)
 {
@@ -228,26 +233,22 @@ static void test_vmata(void)
         int e=ata_channel_discover(&f.channel);
         capture_logs=false;
         struct ata_device *d=&f.channel.devices[unit];
-        if (variant==4) {
-            CHECK(e<0 && f.channel.stopped && d->block.quarantined && !d->dma_enabled);
-            CHECK(strstr(captured_logs, "reason=chipset_rollback"));
-            continue;
-        }
         CHECK(e==1 && d->identified && !f.channel.stopped && !d->block.quarantined);
         CHECK(d->multiple_sectors==16 && f.multiple[unit]==16);
-        CHECK(d->dma_enabled==(variant==0) && d->power_timing_valid==(variant==0));
-        if (!variant) {
-            CHECK(d->udma_mode==2 && (chip_model.regs[0][0x48] & (1u<<(2*ch+unit))));
+        CHECK(d->dma_enabled==(variant!=3) && d->power_timing_valid==(variant!=3));
+        if (variant!=3) {
+            CHECK(d->udma_mode==2);
+            CHECK(variant==2 || variant==4 || (chip_model.regs[0][0x48] & (1u<<(2*ch+unit))));
+            CHECK(f.channel.chipset.timing_unlatched==(variant!=0));
+            if (variant) CHECK(strstr(captured_logs,"policy=continue") && !strstr(captured_logs,"chipset rollback"));
         } else {
             CHECK(!memcmp(before, chip_model.regs[0], sizeof(before)));
-            CHECK(strstr(captured_logs, variant==3 ? "reason=chipset_peer_busy" : "reason=chipset_readback"));
+            CHECK(strstr(captured_logs, "reason=chipset_peer_busy"));
             CHECK(!strstr(captured_logs, "fault unit="));
-            if (variant==1) CHECK(strstr(captured_logs, "expected=02 observed=00") ||
-                                  strstr(captured_logs, "expected=20 observed=00"));
         }
         CHECK(!command_data(d, 7, 2, data, false));
         for (unsigned i=0; i<512; i++) CHECK(fs_rd16(data+2*i)==sector_word(7+i/256,i%256));
-        CHECK(f.dma_starts==(variant==0 ? 1u : 0u));
+        CHECK(f.dma_starts==(variant!=3 ? 1u : 0u));
         disks++;
     }
     for (unsigned ch=0; ch<2; ch++) for (unsigned unit=0; unit<2; unit++)
@@ -264,28 +265,23 @@ static void test_vmata(void)
         capture_logs=true; captured_logs[0]=0;
         kmutex_lock(&c->mutex); int e=identify_packet(d); kmutex_unlock(&c->mutex);
         capture_logs=false;
-        if (variant==4) {
-            CHECK(e<0 && c->stopped && d->block.quarantined && !d->dma_enabled && !f.set_features);
-            CHECK(strstr(captured_logs, "reason=chipset_rollback"));
-            continue;
-        }
         CHECK(!e && d->identified && !c->stopped && !d->block.quarantined);
-        CHECK(d->dma_enabled==(variant==0) && d->power_timing_valid==(variant==0));
-        CHECK(f.set_features==(variant==0 ? 1u : 0u));
-        if (variant) {
+        CHECK(d->dma_enabled==(variant!=3) && d->power_timing_valid==(variant!=3));
+        CHECK(f.set_features==(variant!=3 ? 1u : 0u));
+        if (variant==3) {
             CHECK(!memcmp(before, chip_model.regs[0], sizeof(before)));
-            CHECK(!strcmp(d->packet_dma_reason, variant==3 ? "chipset_peer_busy" : "chipset_readback"));
-            CHECK(strstr(captured_logs, variant==3 ? "mode=pio reason=chipset_peer_busy" : "mode=pio reason=chipset_readback"));
+            CHECK(!strcmp(d->packet_dma_reason, "chipset_peer_busy"));
+            CHECK(strstr(captured_logs, "mode=pio reason=chipset_peer_busy"));
             CHECK(!strstr(captured_logs, "fault unit="));
         } else CHECK(d->udma_mode==2 && !strcmp(d->packet_dma_reason, "negotiated"));
         uint8_t p[12]={0x28,0,0,0,0,7,0,0,2}; uint32_t done=0;
         CHECK(!atapi_packet(d,p,sizeof(p),data,sizeof(data),&done) && done==sizeof(data));
-        CHECK(f.dma_starts==(variant==0 ? 1u : 0u));
-        CHECK(f.data_words==(variant==0 ? 0u : 2048u));
+        CHECK(f.dma_starts==(variant!=3 ? 1u : 0u));
+        CHECK(f.data_words==(variant!=3 ? 0u : 2048u));
         packets++;
     }
     registry_init();
-    printf("PASS fx-vmata PIIX4: %u disk and %u packet cases, UDMA2 or readable PIO, C6/A1 success, rollback containment\n", disks, packets);
+    printf("PASS fx-vmata PIIX4: %u disk and %u packet cases, UDMA2 despite unlatched timing or readable peer-busy PIO, C6/A1 success\n", disks, packets);
     test_vmata_first_refusal();
     test_vmata_scope();
     test_vmata_bmdma_status();

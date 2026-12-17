@@ -34,7 +34,8 @@ static void eh_sleep(struct ata_channel *c, uint32_t ms) { eh_sleep_until(c, now
 
 /* Before the first data command and after each mode change the transfer
  * is not verified (libata ata_set_mode sets ATA_DFLAG_DUBIOUS_XFER). PIO
- * timing stays firmware programmed (pio_fixed); a firmware-kept UDMA mode
+ * timing stays at its boot setting (PIIX/ICH prepares it, other families
+ * keep firmware PIO), so it is pio_fixed; a firmware-kept UDMA mode
  * and the add-in controllers' clock-dependent timing cannot be lowered
  * either (udma_fixed), only switched off. ata_id_is_sata stands for
  * ATA_CBL_SATA on a SATA disk behind an SFF interface. */
@@ -44,6 +45,7 @@ static void eh_init_device(struct ata_device *d, const uint8_t data[512])
     uint16_t w53 = fs_rd16(data + 53 * 2), w64 = fs_rd16(data + 64 * 2);
     memset(&d->eh, 0, sizeof(d->eh));
     d->eh.xfer.pio_mask = (uint8_t)(0x07u | ((w53 & 2) ? (unsigned)(w64 & 3) << 3 : 0));
+    if (d->pio_timing.count) d->eh.xfer.pio_mask = (uint8_t)((2u << d->pio_mode) - 1u);
     d->eh.xfer.udma_mask = d->dma_enabled ? (uint8_t)((2u << d->udma_mode) - 1u) : 0;
     d->eh.xfer.dma = d->dma_enabled;
     d->eh.xfer.atapi = d->atapi;
@@ -179,8 +181,8 @@ static int eh_program_mode(struct ata_device *x, int target, const uint8_t *id)
  * mode allowed by the (possibly lowered) mask, host timing only when it
  * changes (SRST leaves the PCI timing registers as they were), SET
  * FEATURES XFER and the post-SETMODE revalidation. A unit left with no UDMA
- * mode goes PIO (ATA_DNXFER_FORCE_PIO); PIO timing is firmware programmed,
- * so no PIO SET FEATURES is sent. After a reset a disk also gets its
+ * mode goes PIO (ATA_DNXFER_FORCE_PIO); the boot PIO timing remains in
+ * place, so no PIO SET FEATURES is sent. After a reset a disk also gets its
  * READ/WRITE MULTIPLE block size back (identify() establishes it, as the
  * power resume path does). */
 static int eh_set_mode(struct ata_device *x, bool did_reset, const uint8_t *id)
@@ -499,6 +501,20 @@ static int eh_command(struct ata_device *d, uint64_t lba, uint32_t n, uint8_t *p
             if (d->eh.dubious_xfer) ata_eh_verify_xfer(&d->eh, dma);
             *good = n;
             return 0;
+        }
+        /* fx-vmdma: a functional failure after an unlatched PIIX plan
+         * already stopped DMA and proved the f1-92 PIO fallback safe.
+         * Repeat this chunk once in PIO before exposing an error to the
+         * volume. Preserve cancellation/failfast and the retry budget. */
+        if (e == -FS_EIO && dma && c->chipset.timing_unlatched && d->dma_quarantined &&
+            !d->dma_enabled && !c->stopped && !c->quiescing && !d->block.quarantined) {
+            c->eh_mode = false;
+            e = eh_retry_budget(d, &retries, true, d->command, 1);
+            if (e) return e;
+            if (d->dma_retries != UINT32_MAX) d->dma_retries++;
+            klog("[ata%u] dma retry unit=%u mode=pio%u reason=dma_failed_after_unlatched_timing count=%u",
+                 c->index, d->unit, d->pio_mode, d->dma_retries);
+            continue;
         }
         if (!c->eh_failed || c->stopped) { c->eh_mode = false; return e; }
         uint8_t command = d->command;
