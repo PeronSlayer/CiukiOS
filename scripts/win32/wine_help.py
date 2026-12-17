@@ -28,7 +28,7 @@ PATCHES = (*wu.PATCHES, '0026-help-msvcrt.patch', '0027-help-commands.patch',
            '0038-help-wininet-thread-name.patch',
            # fx-redswin32: WINHLP32's keyword index copies are freed with the help file.
            '0048-help-keyword-buffers.patch',
-           # fx-triwin32: the Index and Search edits' saved procedure goes through CallWindowProcW.
+           # fx-triwin32: the Search edit's saved procedure goes through CallWindowProcW.
            '0058-help-edit-subclass.patch',
            # fx-triwin32: an open help window that is shown again keeps its tabs' identifiers.
            '0059-help-reused-window-tabs.patch')

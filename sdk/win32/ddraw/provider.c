@@ -72,6 +72,12 @@ DDRESULT dd_provider_open(struct dd_device *d) {
   const BOOL existing = d->provider_root != 0;
   if (existing && same_display(snapshot, d->provider_display))
     return 0;
+  /* A refusal is final for the display and driver it was made for: the
+   * capability context, the no-3D wined3d and the resident handoff below are
+   * not repeated on every EnumDevices/FindDevice/CreateDevice. */
+  if (!existing && d->provider_refused && d->provider_refused_driver == d->driver &&
+      same_display(snapshot, d->provider_refused_display))
+    return DDERR_UNSUPPORTED;
   /* The provider's context may reuse the 2D heap as soon as OPEN runs.
    * Import current resident contents before that handoff, under DD's lock. */
   for (struct dd_surface *s=d->surfaces;s;s=s->next) if (s->resident_id) {
@@ -85,11 +91,13 @@ DDRESULT dd_provider_open(struct dd_device *d) {
   const struct dd_provider_ops *ops = d->provider_ops;
   DWORD depth = begin(d, 0);
   DDRESULT r = 0;
+  BOOL refused = 0;
   if (!existing) {
     dd_provider_get_ops get = dd_wine_proc("ciuki_ddraw_provider");
     ops = get ? get(DD_PROVIDER_VERSION, sizeof(*ops)) : 0;
     const struct dd_provider_budget budget = {d, account};
     r = valid(ops) ? ops->open(driver, modern, &budget, &root) : DDERR_UNSUPPORTED;
+    refused = r == DDERR_UNSUPPORTED;
   }
   if (r >= 0 && !root)
     r = DDERR_OUTOFMEMORY;
@@ -110,6 +118,13 @@ DDRESULT dd_provider_open(struct dd_device *d) {
     d->provider_ops = ops;
     d->provider_root = root;
     d->provider_display = snapshot;
+    d->provider_refused = 0;
+  } else if (refused) {
+    /* Only the provider's refusal (or no provider at all) is remembered;
+     * a busy, lost or out-of-memory open is retried by the next call. */
+    d->provider_refused = 1;
+    d->provider_refused_driver = driver;
+    d->provider_refused_display = snapshot;
   }
   /* end expects the lock to still be suspended. */
   dd_suspend();

@@ -58,6 +58,8 @@ class ProviderTests(unittest.TestCase):
                                      text=True, capture_output=True, timeout=120)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 self.assertIn('PASS public no-HAL Wine provider:', run.stdout)
+                # fx-triwin32 round 2: the refusal is remembered per display snapshot.
+                self.assertIn('2 provider opens and 2 resident readbacks over 6 Direct3D calls', run.stdout)
 
     def test_actual_wine_public_bridge_under_address_sanitizer(self):
         self.run_public(True)

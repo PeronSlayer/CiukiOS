@@ -10,7 +10,7 @@
 - [Wine 10.0 ddraw.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ddraw/ddraw.c) and the [active Wine 9.0 ddraw.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/ddraw.c), `d3d7_EnumDevices`: Wine enumerates its synthetic device list even on a NO3D adapter. The current CiukiOS public roots retain authored identity and lazily open the private Wine provider; they no longer take the old factory handover. The native regression reproduced `EnumDevices hr=00000000 callbacks=3` after GL refusal. Reject NO3D only in `ciuki_provider_open`, release that root, and return DDERR_UNSUPPORTED to the authored operation fallback. Keep explicit Wine factories unchanged. Retain H1's behavioral checks while removing assertions for the retired QI/factory diagnostic messages.
 - [Wine 10.0 synchronization, sync.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/sync.c), `RtlInitializeCriticalSectionEx`: FORCE_DEBUG_INFO requires a real debug block, while the unforced case uses the no-debug sentinel. The single-thread Toolhelp fixture supplies and frees per-section host debug blocks outside the enumerated NT heap so the real heap's busy-block assertions keep their meaning.
 
-The directive's final verification table, sandbox exclusions, exact lead rerun commands and unresolved runtime observations are recorded in `build/codex/triwin32-report.md`.
+The per-row results, the H1 commands and the remaining runtime observations are in "Verification" at the end of this document.
 
 ## Reproduction and generated inputs
 
@@ -102,3 +102,169 @@ The authored CHM fixture had two faults of its own: no LZX reset table
 (ITSS reads no compressed member without one, libmspack only prefers it) and
 no folder entries (ITSS enumerates a storage, which full-text search needs,
 from the folder's own entry).
+
+## Verification
+
+Every owned row was run alone from the worktree root on the final round 1
+source (commit 0b5b82e10) with
+
+    nice -n 19 python3 -B -m unittest -v tests.host.<test id>
+
+and exited 0 with one test run, no skip and no failure.
+
+| Row | Test id (after `tests.host.`) | Kind | H1 | Time |
+|---|---|---|---|---|
+| 3 | `win32.d3d9.test_d3dsav.H1Tests.test_fallback_path_through_the_real_loader` | product (2) | yes | 11 s |
+| 7 | `win32.installers.test_flow_fixtures.FlowFixtureTests.test_reused_fdi_exact_extraction_and_bad_checksum` | fixture | yes | 12 s |
+| 8 | `win32.dx81.test_dx81.RecordTests.test_record_describes_this_recipe` | fixture | no | 0 s |
+| 9 | `win32.dx81.test_dx81.DeploymentTests.test_stage_into_the_staged_store` | fixture | no | 0 s |
+| 10 | `win32.dx81.test_dx81.DeploymentTests.test_stage_refuses_a_shadowed_builtin_and_a_changed_provider` | fixture | no | 0 s |
+| 11 | `win32.dx81.test_dx81.DeploymentTests.test_production_loader_h0_binding` | fixture | no (H0) | 3 s |
+| 12 | `win32.dx81.test_dx81.DeploymentTests.test_h1_dllmain_attach_detach_of_each_lane_dll` | fixture | yes | 5 s |
+| 13 | `win32.dx81.test_dx81.DeploymentTests.test_h1_runtime_probe_loads_registers_and_activates` | fixture | yes | 8 s |
+| 14 | `win32.dx81.test_dx81.DeploymentTests.test_h1_directmusic_plays_midi_with_the_gm_collection` | fixture | yes | 17 s |
+| 15 | `win32.dx81.test_dx81.DeploymentTests.test_h1_dsound_accepts_the_synth_sink_notifications` | fixture | yes | 8 s |
+| 18 | `test_hlmenu9.Hlmenu9Tests.test_native_user_pe_link` | fixture | no (PE link) | 8 s |
+| 22 | `win32.d3d9.test_provider.ProviderTests.test_authored_and_wine_use_the_identical_private_protocol` | fixture | no | 0 s |
+| 23 | `win32.d3d9.test_provider.ProviderTests.test_every_direct3d_slot_has_a_typed_bridge` | fixture | no | 0 s |
+| 24 | `win32.d3d9.test_provider.ProviderTests.test_actual_wine_public_identities_and_stateblocks` | fixture | no | 52 s |
+| 25 | `win32.d3d9.test_provider.ProviderTests.test_actual_wine_public_bridge_under_address_sanitizer` | fixture | no | 75 s |
+| 26 | `win32.d3d9.test_provider.ProviderTests.test_actual_public_presentation_and_costs` | fixture | no | 53 s |
+| 27 | `win32.d3d9.test_provider.ProviderTests.test_actual_public_presentation_under_address_sanitizer` | fixture | no | 80 s |
+| 28 | `win32.d3d9.test_provider.ProviderTests.test_actual_wine_resources_and_borrowed_display` | fixture | no | 27 s |
+| 29 | `win32.d3d9.test_provider.ProviderTests.test_actual_wine_resources_under_address_sanitizer` | fixture | no | 40 s |
+| 30 | `win32.wine.test_help_deployment.HelpDeploymentTests.test_whole_viewers_on_confined_runtime` | product (3) and fixture | yes | 16 s |
+| 34 | `win32.msi.test_msi.CoreTests.test_md5_sid_strings_and_crc32_on_the_host_model` | fixture | no | 1 s |
+| 52 | `win32.test_g61w32r3_kmisc.KernelMisc.test_toolhelp_heap_walk_over_the_ntdll_heap` | fixture | no | 0 s |
+| 57 | `win32.glu.test_glu.GLUTests.test_numerics_pixels_callbacks_and_malformed_inputs` | host boundary and product (jump contract) | no | 2 s |
+| 58 | `win32.test_frame_limit.FrameLimitTests.test_user32_paint_acquire` | product | no | 0 s |
+| 69 | `win32.user32.test_gl_lease_patterns.GlLeasePatternTests.test_three_patterns_and_helper_windows` | fixture | no | 3 s |
+| 71 | `win32.wine.test_syscolor_frames.SchemeFrameTests.test_wine_open_box_and_common_controls_under_four_schemes` | fixture (two frames re-pinned) | yes | 59 s |
+
+Row causes: 3, 30, 57, 58 and 71 are described above. 7: H1 answered
+NTDLL's diagnostic record (operation 0x0b) with ENOSYS; `h1_services.c` now
+accepts it and refuses malformed ones. 8-15: the tests copied a store that
+already held the DirectX 8.1 DLLs; the fixture removes only entries marked
+DX81-owned, and the refusal in `scripts/win32/wine_dx81.py` stays. 18: exports
+now carry ordinals, which the import definition keeps. 22-29: the generated
+Wine 9 sources had been pruned; the tests run the production recipe
+(`tests/host/win32/d3d9/build.py` `ensure_source`) and skip by name only
+without the pinned archive. 34: the CRC unit was copied to the end of the
+file; the copied function is bounded. 52: a new heap dependency; the
+critical-section seam supplies real debug blocks outside the walked heap. 69:
+new link dependencies; a `u32_alloc` seam, and `InvalidateRect` asserts that
+it is never reached.
+
+The whole modules of these rows and their neighbours also passed: among
+them `test_hlmenu9` (10 tests), `test_hlmenu5`, `test_hlmenu6` (in batches
+under the 900 s cap), `test_hlmenu7`, `win32.test_hlpaint`,
+`win32.test_hlpaint3`, `win32.user32.test_user32`, `win32.dialogs.test_dialogs`
+(44 tests), `win32.d3d9.test_d3dsav` (class by class), `win32.d3d9.test_provider`,
+`win32.dx81.test_dx81`, `win32.wine.test_help_deployment`,
+`win32.wine.test_wine_help`, `desktop.test_mail` and `test_native_layout_inventory`.
+
+### H1 commands
+
+H1 executes the i386 PEs on Linux; it runs on the workstation, and is
+killed by the Codex sandbox (SIGSYS). Its inputs are produced by the build:
+
+    python3 -B scripts/win32/builtins.py              # core builtin store, incl. ddraw.dll, user32.dll, glu32.dll
+    python3 -B scripts/win32/wine_help.py cached-build # Help lane (hhctrl.ocx with patches 0058 and 0059)
+    python3 -B scripts/win32/wine9_d3d.py --keep        # Wine 9 graphics PEs (config/wine9-d3d.json)
+    python3 -B sdk/netsurf/build.py --host              # host NetSurf for row 30
+
+Then each H1 row alone (`nice -n 19 python3 -B -m unittest -v` followed by):
+
+    tests.host.win32.d3d9.test_d3dsav.H1Tests.test_fallback_path_through_the_real_loader
+    tests.host.win32.installers.test_flow_fixtures.FlowFixtureTests.test_reused_fdi_exact_extraction_and_bad_checksum
+    tests.host.win32.dx81.test_dx81.DeploymentTests.test_h1_dllmain_attach_detach_of_each_lane_dll
+    tests.host.win32.dx81.test_dx81.DeploymentTests.test_h1_runtime_probe_loads_registers_and_activates
+    tests.host.win32.dx81.test_dx81.DeploymentTests.test_h1_directmusic_plays_midi_with_the_gm_collection
+    tests.host.win32.dx81.test_dx81.DeploymentTests.test_h1_dsound_accepts_the_synth_sink_notifications
+    tests.host.win32.wine.test_help_deployment.HelpDeploymentTests.test_whole_viewers_on_confined_runtime
+    tests.host.win32.wine.test_syscolor_frames.SchemeFrameTests.test_wine_open_box_and_common_controls_under_four_schemes
+
+Row 30 shares descriptors with the confined process through `pidfd_getfd`
+(it ran with ptrace scope 1) and needs the SDK at `build/tools/ciuki-sdk`.
+
+### Not covered on the host
+
+HTML Help (open a CHM, search, reopen) and an HTML message in Mail and News
+have not been seen on a real desktop. Wine's ITSS divides by the LZX reset
+interval, which a damaged CHM can set to 0; read in the code, not run or
+changed.
+
+## Round 2 (2026-12-17): the refused Direct3D root
+
+Round 1's `ciuki_provider_open` refusal was not remembered by the authored
+side: `sdk/win32/ddraw/provider.c` `dd_provider_open` left `provider_root`
+and `provider_ops` unset, so every Direct3D call on a display without 3D
+(EnumDevices, FindDevice, CreateDevice, EnumZBufferFormats, a surface's
+device QI) made a new GL adapter attempt, a no-3D wined3d, `ddraw_init` and
+a device, and before each attempt read back and dropped every resident 2D
+surface. The refusal is now stored on the `dd_device` with the display
+snapshot and the driver GUID it answered, and later calls return
+DDERR_UNSUPPORTED to the authored no-HAL fallback before the resident
+handoff. A mode set, a cooperative-level change or `Initialize` with another
+driver asks the provider again; a busy, lost or out-of-memory open is not
+remembered. `third_party/wine9-d3d/README.md` records it, together with the
+round 1 side effect that 2D residency stays available after a refused root
+(`resident.c` `dd_resident_ensure` gives lease storage only while
+`provider_ops` is NULL, and a refusal leaves it NULL).
+
+`test_public_no_hal_provider_falls_back_without_enumerating_devices` now
+counts provider OPENs and resident READs (the harness's
+`dd_native_surface`): EnumDevices, CreateDevice, EnumZBufferFormats and
+EnumDevices on one snapshot make one open and one readback, and a surface
+made resident again in between stays resident; after a cooperative-level
+change two EnumDevices make one more open and one more readback. With the
+stored refusal disabled the first sequence made four opens and two readbacks,
+and the test failed.
+
+Round 2 verification on this source, each command alone with
+`nice -n 19 python3 -B -m unittest -v`, all exit 0:
+`win32.d3d9.test_provider` (9 tests), `win32.d3d9.test_d3dsav` class by class
+(HeaderTests, ImageTests and H1Tests together, then CooperativeLevelTests,
+CpuPathTests, DirectDrawFirstTests, ParkedTests, RetargetTests, SwitchTests,
+WindowTargetTests, WindowedCapsTests), `win32.wine.test_help_deployment`
+(8 tests, after `python3 -B scripts/win32/wine_help.py cached-build`
+rebuilt the Help candidate for the 0058 header change: all seven Help PEs
+byte-identical), `win32.wine.test_syscolor_frames`, `win32.ddraw.test_ddraw`
+(43 tests), `test_voodoo_d3d`, `win32.d3d9.test_hl_d3d6`,
+`win32.d3d9.test_integration`, `win32.user32.test_user32`,
+`win32.test_frame_limit` and `test_native_layout_inventory`. The H1 tests
+among them ran on the workstation after `python3 -B scripts/win32/builtins.py`
+rebuilt `ddraw.dll`.
+
+### High Contrast Black frames re-pinned in round 1 (row 71)
+
+`build/codex/fx-syscolor-frames/wine-hc-black-open.png` and
+`wine-hc-black-controls.png` (today's records) were viewed beside the
+frames drawn with the records of 2303e5ff7, the commit that pinned the old
+goldens. Both new frames are readable High Contrast Black: black faces,
+white text and 1-pixel white control outlines, the white default-button
+frame on Open and OK, the purple (#800080) progress bar, the tree view's
+dotted lines and the slider; nothing is clipped or overlapping.
+
+- Controls frame (390 x 276, unchanged size): 754 pixels differ, all inside
+  the list view's horizontal scroll bar (x 10-217, y 135-151). The bar is
+  16 px instead of 17, so its arrow buttons are 1 px narrower.
+- Open frame: 423 x 242 instead of 421 x 240. Text and left-aligned
+  controls are pixel-identical; the controls anchored to the right and
+  bottom edges move with the larger client area, and the size grip is drawn
+  at the 16 px scroll-bar size.
+
+Decoding the two High Contrast Black records (`tests/host/desktop/syscolor_dump.c`,
+`cfg_scheme_use(&s,"High Contrast Black")`) shows that only size and font
+fields changed, the ones `apps/desktop/settings.c` `scheme_skin_metrics`
+(fx-arcade, 91111af2f) takes from the skin: scroll bar 17 -> 16 px (item and
+`AP_SCROLL_HEIGHT`), active and inactive border 1 -> 3, active and inactive
+caption fonts 0 and 1 at 8 points -> font 2 at 10 points, small caption and
+palette caption 15 -> 18 px, menu, message, icon and tooltip text 8 -> 9
+points, icon spacing 75 x 75 -> 96 x 94, and the caption-width dimensions
+20/15/18 -> 18/18/18. The record now also carries the skin-caption flag.
+Colours and edges are identical. This matches the fx-arcade scheme change
+(a chosen Windows 98 scheme keeps its colours; its sizes and fonts become the
+skin's), and it is why High Contrast White, which the dump applies as the
+accessibility contrast over Ciuki Blue rather than through `cfg_scheme_use`,
+did not move.

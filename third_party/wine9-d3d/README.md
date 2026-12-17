@@ -1606,3 +1606,35 @@ zero fuzz. Patch
 builds gave identical PEs; `config/wine9-d3d.json` records `wined3d.dll`
 `6651d1fe…` and `ddraw.dll` `fb3fee2f…`. `d3d8.dll` and `d3d9.dll` are
 unchanged. `runtime_qualified` stays false.
+
+### fx-triwin32 round 2: the refusal is remembered; 2D residency after it
+
+The patch above is unchanged; the authored side (`sdk/win32/ddraw`) changed.
+
+- `provider.c` `dd_provider_open`: a refusal (`ciuki_provider_open` returning
+  DDERR_UNSUPPORTED, or no valid provider table) is stored on the `dd_device`
+  with the display snapshot (window, cooperative flags, mode, mode-set
+  generation, lease generation, token and state) and the driver GUID it was
+  made for. Until one of them changes, every later Direct3D call (EnumDevices,
+  FindDevice, CreateDevice, EnumZBufferFormats, a surface's device QI, ...)
+  returns DDERR_UNSUPPORTED to its authored no-HAL fallback before the
+  resident readback, without a new GL adapter attempt (capability context,
+  hidden window), no-3D wined3d, `ddraw_init` and device. A mode set,
+  cooperative-level change or `Initialize` with another driver asks again.
+  Only the refusal is remembered; a busy, lost or out-of-memory open is
+  retried. Before round 1 the no-3D root was opened once and kept.
+- 2D residency stays available after a refused root. The refusal leaves
+  `provider_ops` unset, and `resident.c` `dd_resident_ensure` gives lease
+  storage only while `provider_ops` is NULL. Before round 1 the first
+  Direct3D call on a display without 3D opened the no-3D root, which turned
+  resident 2D storage off for the rest of the process; now the resident
+  surfaces handed over at the refusal can become resident again at their next
+  2D operation. The handoff itself (`dd_resident_read`, then
+  `dd_resident_forget`) runs once per refused snapshot.
+
+Regression: `test_public_no_hal_provider_falls_back_without_enumerating_devices`
+counts provider OPENs and resident READs through EnumDevices, CreateDevice,
+EnumZBufferFormats and EnumDevices on one snapshot (one open, one readback,
+the surface re-marked resident in between stays resident), then a
+cooperative-level change (a second open and readback, then none). With the
+stored refusal disabled the same sequence made four opens and two readbacks.

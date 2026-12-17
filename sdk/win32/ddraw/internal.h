@@ -178,6 +178,13 @@ struct dd_device {
   volatile uint32_t provider_waiters;
   uint64_t provider_serial;
   struct dd_provider_display provider_display;
+  /* fx-triwin32 round 2: the provider refused a root (a display without 3D,
+   * DDRAW_NO3D) for this display snapshot and driver. Later Direct3D calls
+   * return DDERR_UNSUPPORTED without a new GL adapter attempt or a resident
+   * readback; a mode set, cooperative change or driver change retries. */
+  DWORD provider_refused;
+  uintptr_t provider_refused_driver;
+  struct dd_provider_display provider_refused_display;
   struct dd_d3d_child *d3d_children;
   /* fx-d3dsav round 14 (glcaps.c): DDCAPS2_CANRENDERWINDOWED, asked of
    * opengl32 at the first GetCaps for the creation-time display depth. */
