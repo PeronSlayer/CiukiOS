@@ -238,6 +238,23 @@ static void setupui_frames(void)
         assert(!memcmp(a.plan.disk.model,disk_raw,40));st_free(&a);
     }
     puts("PASS fx-setupui Round 4: 8 independent English/Italian Hardware, Summary, disk selection and Rescue callers; distinct disk/CD identities and exact rows");
+    /* fx-itnames: the Stop page's "Everything else" sentence is built from translatable pieces. One passed category
+     * has its own sentence; several are joined by commas and the translated conjunction, and agree in gender and
+     * number in Italian (no English "is"/"are" or lower-case words survive). */
+    static const struct{int refusal;const char *en;const char *it;}stops[]={
+        {ST_STOP_VIDEO,"Firmware, disk, CD-ROM and input are supported.","Firmware, disco rigido, CD-ROM e dispositivi di input sono supportati."},
+        {ST_STOP_NO_DISK,"Firmware, CD-ROM, display and input are supported.","Firmware, CD-ROM, scheda video e dispositivi di input sono supportati."},
+        {ST_STOP_NO_CD,"Firmware, disk, display and input are supported.","Firmware, disco rigido, scheda video e dispositivi di input sono supportati."},
+        {ST_STOP_DISK,"Firmware, CD-ROM, display and input are supported.","Firmware, CD-ROM, scheda video e dispositivi di input sono supportati."},
+    };
+    for(unsigned it=0;it<2;it++)for(unsigned n=0;n<sizeof(stops)/sizeof(stops[0]);n++){
+        fixture();f.refusal=stops[n].refusal;if(f.refusal==ST_STOP_NO_DISK)f.disks_n=0;if(f.refusal==ST_STOP_DISK)f.disks[0].installable=0;
+        init();assert(a.page==ST_PAGE_STOP&&(int)a.stop==stops[n].refusal);
+        assert(!st_language_choose(&a,it?"it":"en"));st_page_build(&a);setupui_render();
+        setupui_expect_row(it?stops[n].it:stops[n].en);
+        assert(!strstr(setupui_text,it?" supported":"sono supportat"));
+        assert(!st_language_choose(&a,"en"));st_free(&a);
+    }
     struct setup_answers pick;struct setup_inf_status status;
     const char *selector="[Setup]\nVersion=2\nDisk=model=\"  A_B=C  D  \" serial=\"  SERIAL  \"\n";
     assert(!setup_inf_parse(selector,strlen(selector),&pick,&status));

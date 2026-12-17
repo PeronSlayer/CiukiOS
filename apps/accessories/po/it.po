@@ -2777,7 +2777,7 @@ msgstr "&Fine"
 
 #: apps/accessories/logview_main.c apps/accessories/logview_view.c
 msgid "Log Viewer"
-msgstr "Visualizzatore log"
+msgstr "Visualizzatore registri"
 
 #: apps/accessories/logview_model.c
 msgid "unknown program"
@@ -2921,7 +2921,7 @@ msgstr "&A capo automatico"
 #: apps/accessories/logview_view.c
 msgctxt "menu:logview-help"
 msgid "&About Log Viewer"
-msgstr "&Informazioni sul Visualizzatore log"
+msgstr "&Informazioni sul Visualizzatore registri"
 
 #: apps/accessories/logview_view.c
 msgctxt "menu:logview-bar"
@@ -2953,11 +2953,11 @@ msgstr "Log di avvio, NetSurf, Setup e arresti, sola lettura.\nCodice: MIT."
 
 #: apps/accessories/logview_view.c
 msgid "About Log Viewer"
-msgstr "Informazioni sul Visualizzatore log"
+msgstr "Informazioni sul Visualizzatore registri"
 
 #: apps/accessories/logview_view.c
 msgid "CiukiOS Log Viewer - Classic computing, one woof at a time.\nBoot, NetSurf, Setup and crash logs, read-only.\nCode: MIT."
-msgstr "Visualizzatore log di CiukiOS - Classic computing, one woof at a time.\nLog di avvio, di NetSurf, di Setup e di arresto anomalo, in sola lettura.\nCodice: MIT."
+msgstr "Visualizzatore registri di CiukiOS - Classic computing, one woof at a time.\nRegistri di avvio, di NetSurf, di Setup e di arresto anomalo, in sola lettura.\nCodice: MIT."
 
 #: apps/accessories/mixer_view.c
 msgid "Master"
@@ -3670,7 +3670,7 @@ msgstr "Impossibile salvare le impostazioni: %s."
 
 #: apps/accessories/msconfig_view.c
 msgid "System Configuration"
-msgstr "Configurazione di sistema"
+msgstr "Utilità di configurazione di sistema"
 
 #: apps/accessories/msconfig_view.c
 msgid "You must restart your computer before the new settings will take effect."
@@ -3742,11 +3742,11 @@ msgstr "Avvio, opzioni BOOT.CFG, Salto automatico driver,\nControllo del Registr
 
 #: apps/accessories/msconfig_view.c
 msgid "About System Configuration"
-msgstr "Informazioni su Configurazione di sistema"
+msgstr "Informazioni su Utilità di configurazione di sistema"
 
 #: apps/accessories/msconfig_view.c
 msgid "CiukiOS System Configuration - Classic computing, one woof at a time.\nStartup selection, BOOT.CFG options, the Automatic Skip Driver agent, Registry Checker and System File Checker.\nCode: MIT."
-msgstr "CiukiOS Configurazione di sistema - Classic computing, one woof at a time.\nSelezione dell'avvio, opzioni di BOOT.CFG, agente Salto automatico driver, Controllo del Registro di configurazione e Controllo file di sistema.\nCodice: MIT."
+msgstr "CiukiOS Utilità di configurazione di sistema - Classic computing, one woof at a time.\nSelezione dell'avvio, opzioni di BOOT.CFG, agente Salto automatico driver, Controllo del Registro di configurazione e Controllo file di sistema.\nCodice: MIT."
 
 #: apps/accessories/msconfig_view.c
 msgid "That file is not the original CiukiOS file."
@@ -4683,7 +4683,7 @@ msgstr "Questo aggiornamento è stato creato per un'altra versione di CiukiOS e 
 
 #: apps/accessories/update_centre.c
 msgid "This update needs a newer CiukiOS Update program than this one."
-msgstr "Questo aggiornamento richiede una versione più recente del programma Aggiornamenti di CiukiOS."
+msgstr "Questo aggiornamento richiede una versione più recente del programma CiukiOS Update."
 
 #: apps/accessories/update_centre.c
 #, c-format

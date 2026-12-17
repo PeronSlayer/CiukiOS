@@ -992,6 +992,30 @@ static void paint_welcome(struct st_app *a, struct du_canvas *c)
     text_at(c, F_UI, a->r[7].x, a->r[7].y, LS, "Italiano", DU_INK);  /* l10n-ignore */
 }
 
+/* fx-itnames: the Stop page's "Everything else" line, as translatable text (index = row order Firmware, Hard disk,
+ * CD-ROM, Display, Input). Italian cannot be built from English "is"/"are" and lower-case words: the nouns have
+ * genders ("la scheda video è supportata", "i dispositivi di input sono supportati"). */
+static const char *stop_category_name(unsigned n)
+{
+    switch (n) {
+    case 0: return C_("hardware categories that passed", "firmware");
+    case 1: return C_("hardware categories that passed", "disk");
+    case 2: return C_("hardware categories that passed", "CD-ROM");
+    case 3: return C_("hardware categories that passed", "display");
+    default: return C_("hardware categories that passed", "input");
+    }
+}
+static const char *stop_category_supported(unsigned n)
+{
+    switch (n) {
+    case 0: return C_("hardware categories that passed", "Firmware is supported.");
+    case 1: return C_("hardware categories that passed", "Disk is supported.");
+    case 2: return C_("hardware categories that passed", "CD-ROM is supported.");
+    case 3: return C_("hardware categories that passed", "Display is supported.");
+    default: return C_("hardware categories that passed", "Input is supported.");
+    }
+}
+
 static void paint_hardware_rows(struct st_app *a, struct du_canvas *c, struct du_rect box, int name_w)
 {
     struct du_rect old = c->clip;
@@ -1006,24 +1030,30 @@ static void paint_hardware_rows(struct st_app *a, struct du_canvas *c, struct du
         y += h < 18 ? 18 : h + 3;
     }
     if (a->page == ST_PAGE_STOP) {
-        /* "Everything else": the categories that passed. */
+        /* "Everything else": the categories that passed. fx-itnames: the whole sentence is translatable. One category gets
+         * its own sentence (gender and number agree in every language); two or more share "%s are supported." with the
+         * list joined by commas and a translatable last conjunction, headed by a capital letter. */
         char list[160] = ""; size_t k = 0;
         static const char *const names[] = {"Firmware", "Hard disk", "CD-ROM", "Display", "Input"};   /* l10n-ignore: row keys (hw.c) */
-        static const char *const lower[] = {"firmware", "disk", "CD-ROM", "display", "input"};
-        unsigned ok = 0, total = 0;
+        unsigned ok = 0, total = 0, only = 0;
         for (unsigned n = 0; n < 5; n++) for (unsigned i = 0; i < a->row_count; i++)
-            if (!strcmp(a->rows[i].name, names[n]) && a->rows[i].mark != ST_MARK_STOP) ok++;
+            if (!strcmp(a->rows[i].name, names[n]) && a->rows[i].mark != ST_MARK_STOP) { ok++; only = n; }
         for (unsigned n = 0; n < 5; n++) for (unsigned i = 0; i < a->row_count; i++) {
             if (strcmp(a->rows[i].name, names[n]) || a->rows[i].mark == ST_MARK_STOP) continue;
             total++;
-            int w = snprintf(list + k, sizeof(list) - k, "%s%s", total == 1 ? "" : total == ok ? " and " : ", ", lower[n]);
+            int w = snprintf(list + k, sizeof(list) - k, "%s%s", total == 1 ? "" : total == ok ? C_("hardware categories that passed", " and ") : ", ",
+                             stop_category_name(n));
             if (w > 0 && (size_t)w < sizeof(list) - k) k += (size_t)w;
         }
         if (k) {
-            list[0] = (char)(list[0] >= 'a' && list[0] <= 'z' ? list[0] - 32 : list[0]);
+            char line[200];
+            if (ok == 1) snprintf(line, sizeof(line), "%s", stop_category_supported(only));
+            else {
+                list[0] = (char)(list[0] >= 'a' && list[0] <= 'z' ? list[0] - 32 : list[0]);
+                snprintf(line, sizeof(line), C_("hardware categories that passed", "%s are supported."), list);
+            }
             st_mark_paint(c, box.x + 6, y + 3, 12, ST_MARK_OK);
             text_at(c, F_BOLD, box.x + 6 + 18 + 6, y, 18, _("Everything else"), DU_INK);
-            char line[200]; snprintf(line, sizeof(line), "%s %s supported.", list, ok == 1 ? "is" : "are");
             wrap(c, F_UI, (struct du_rect){box.x + 6 + 18 + 6 + name_w + 6, y + 1, tw, 0x7fff}, LS, line, DU_INK);
         }
     }

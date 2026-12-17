@@ -1648,7 +1648,7 @@ def release(args) -> int:
         entries.append({"version": label, "date": date, "edition": ed, "from_version": e_label,
                         "from_identity": record["from_identity"], "to_identity": record["to_identity"],
                         "for_en": f"For computers with CiukiOS {e_label}" + (" (Games edition)" if ed == "games" else ""),
-                        "for_it": f"Per i computer con CiukiOS {e_label}" + (" (edizione Games)" if ed == "games" else ""),
+                        "for_it": f"Per i computer con CiukiOS {e_label}" + (" (edizione Giochi)" if ed == "games" else ""),
                         "file": name, "url": record["url"], "size": len(data), "size_text": size_text(len(data)),
                         "sha256": record["sha256"], "restart": record["restart"]})
     if not records:
