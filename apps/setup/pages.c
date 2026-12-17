@@ -314,8 +314,16 @@ static void build_hardware(struct st_app *a)
 
 /* The red paragraph above the list: what Next does to the selected disk, or
  * why Setup refuses it (then nothing is erased and Next is disabled). */
+static const char D_REFUSED[] = N_("Setup cannot install on this disk: %s.");
 static const char *disk_notice(const struct st_disk *d)
-{ return !d ? "" : d->installable || !d->refusal[0] ? _(D_ERASE) : d->refusal; }
+{
+    static char text[192];
+    if (!d) return "";
+    if (d->installable) return _(D_ERASE);
+    if (!d->refusal[0]) return st_refusal_text(d); /* the generic line, whole */
+    snprintf(text, sizeof(text), _(D_REFUSED), st_refusal_text(d));
+    return text;
+}
 static void build_disk(struct st_app *a)
 {
     const struct st_disk *d=st_selected_disk(a);

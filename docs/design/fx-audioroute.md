@@ -36,7 +36,9 @@ Primary sources and resulting decisions:
   `pirq_amd756_get`, and AMD's [AMD-8111 data sheet 24674, rev 3.00](https://device.report/m/5c7bf0071e5006ed966ce31d67c8da28f49d5182258f7f28458e6edd72393bfa.pdf),
   section 3.4.2.1: AMD routes are four nibbles at 56h/57h. Accept the
   740b/7413/7443 router IDs from Linux plus the documented 746b AMD-8111
-  function. Validate the BIOS $PIR router identity, pin bitmap and ELCR.
+  function. Validate the BIOS $PIR router identity, pin bitmap and ELCR
+  (since fx-vmpolish the pin-bitmap and link-range limits give way to the
+  interrupt routing layer's confirmation: see "Shared rule" below).
   The router readback is shared by every audio transport; no steering writes.
   440MX uses the same firmware $PIR proof with Intel's config-byte router.
 
@@ -251,7 +253,37 @@ fails later in the backend's own bounded codec/DMA proof, unchanged. No check
 shows that a device really raises its shared line before the stream
 starts; the DMA proof and the polling service cover a silent line, unchanged.
 
+Limits that give way (fx-vmpolish round 2). A line the routing layer
+confirms is accepted without three conditions the audio decoders applied before
+(`audio_pir_route`, `audio_pci.c`):
+
+- the line being a member of the link's bitmap in the `$PIR` entry (the
+  generic `audio_le16(table + at + 1)` test, old `audio_pci.c` line 44);
+- SiS 85C503 links limited to the INTA-D registers 41h-44h (on-chip links were
+  refused as having revision-specific layouts);
+- VIA links limited to 1-4 (so PIRQ E and above, and on-chip links, were refused).
+
+These are Linux v6.12 behaviour, so the audio drivers no longer demand more of
+a route than the PCI layer that gives them their interrupt:
+`pcibios_lookup_irq` in [`arch/x86/pci/irq.c`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/pci/irq.c)
+masks the bitmap with `pcibios_irq_mask` and, when the device's line is not in
+it, only warns ("IRQ %d doesn't match PIRQ mask %#x; try pci=usepirqmask") unless
+`pci=usepirqmask` (`PCI_USE_PIRQ_MASK`) was given; `pirq_sis503_get` reads the
+register the link number names (a link of 1-4 maps to 41h-44h, any other value
+is the register itself) and returns zero only if the disable bit is set;
+`pirq_via_get` / `pirq_via586_get` read the nibble of register 55h for the
+link, with no range check of their own. The kernel's router layer
+(`core/pci_irq.c`, a port of those functions) is the one place that decodes
+links now; its read-back must equal the function's line
+(`pci_irq_confirmed`), which is the stricter of the two tests where it matters:
+a link read as disabled or as another IRQ is refused, while a bitmap that omits
+the line, which Linux ignores, no longer refuses. The dropped conditions still
+apply to the exact-identity fallback in `audio_pir_route`, which runs only when
+the routing layer does not confirm (no table, an unknown router).
+
 Host tests: `tests/host/pci_irq_test.c` `test_audio_route` (the VMware and
 VirtualBox records on the production routing layer and production
 `audio_pci.c`, plus the other router models) and
-`tests/host/audio/second_set_test.inc`.
+`tests/host/audio/second_set_test.inc` (`test_audio_routes`, and
+`test_ac97_slot_route` for the VirtualBox AC'97 through `ac97_platform_admit` and
+`ac97_init`, with the routing layer's read-back confirming and disagreeing).

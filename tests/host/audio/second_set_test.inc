@@ -308,6 +308,55 @@ static void test_audio_routes(void)
     second_pci_count=0; dma_selected=false;
     puts("audio firmware routes: routing-layer proof with ELCR/pin/line limits, bounded PIR size/checksum, VIA nibble, SiS disable bit, nForce pin bitmap, PIIX swizzle/disabled route PASS");
 }
+/* fx-vmpolish round 2: VirtualBox's 82801AA AC'97 (8086:2415 at 00:05.0,
+ * INTA on IRQ 11) behind a PIIX3 8086:7000 at 00:01.0 (rc17-vbox/serial.log).
+ * Intel's fixed chipset routes (routed_io) do not describe a slot device, so
+ * the combined condition of ac97_platform_admit and ac97_init falls to
+ * audio_pci_routed, which the routing layer's read-back decides (the stub
+ * routing_confirms; the router models themselves are in pci_irq_test.c). On
+ * the round-0 code the first admit returned -ENODEV. */
+static void test_ac97_slot_route(void)
+{
+    second_setup(AUDIO_ES1370,0);
+    struct ac97_io elcr_io=audio_dma.io; elcr_io.read=route_elcr_read;
+    uint32_t boot_flags=g_boot.flags; g_boot.flags&=~CBI_F_SMBIOS_QEMU;
+    second_pci_count=1;
+    second_pci[0]=(struct pci_func){.vendor=0x8086,.device=0x7000,.dev=1,.class_code=6,.subclass=1};
+    struct audio_dma_device native={.io=elcr_io,.base=0x1100,.bytes=64,
+        .pci={.vendor=0x8086,.device=0x2415,.dev=5,.class_code=4,.subclass=1,.irq_pin=1,.irq_line=11,
+              .command=0,.bar={0x1001,0x1101}}};
+    qualification_elcr[1]=0x0e; /* IRQ 9, 10, 11 level */
+    /* The router reads the line back: admitted. */
+    routing_confirms=true;
+    CHECK(!routed_io(&elcr_io,&native.pci,false) && ac97_platform_admit(&native)==0);
+    /* The read-back disagrees (or no router could be read): refused. */
+    routing_confirms=false; CHECK(ac97_platform_admit(&native)==-ENODEV);
+    /* The confirmation never lifts the pin, line and level-ELCR limits. */
+    routing_confirms=true;
+    qualification_elcr[1]=0x06; /* IRQ 11 edge */ CHECK(ac97_platform_admit(&native)==-ENODEV);
+    qualification_elcr[1]=0xff; CHECK(ac97_platform_admit(&native)==-ENODEV);
+    qualification_elcr[1]=0x0e; native.pci.irq_pin=0; CHECK(ac97_platform_admit(&native)==-ENODEV);
+    native.pci.irq_pin=1; native.pci.irq_line=8; CHECK(ac97_platform_admit(&native)==-ENODEV);
+    native.pci.irq_line=11; CHECK(ac97_platform_admit(&native)==0);
+    /* The window the layout proved is still checked first. */
+    native.base=0x1000; CHECK(ac97_platform_admit(&native)==-EINVAL); native.base=0x1100;
+    /* ac97_init applies the same condition; its refusal reason is the one
+     * the boot record shows, reached before any resource is claimed. */
+    routing_confirms=false; second_pci[0]=native.pci; second_pci_count=1;
+    CHECK(ac97_init()==-ENODEV && !strcmp(audio.reason,"routing_unqualified"));
+    memset(&ac97,0,sizeof(ac97));
+    /* Intel's integrated controller on QEMU's PIIX3 keeps its fixed chipset
+     * route and needs no read-back (dev 4, pin A: PIRQD, config byte 63h). */
+    g_boot.flags|=CBI_F_SMBIOS_QEMU; routing_confirms=false;
+    second_pci[0]=(struct pci_func){.vendor=0x8086,.device=0x7000,.dev=1,.class_code=6,.subclass=1}; second_pci_count=1;
+    native.pci.dev=4; native.pci.bar[0]=0x1401; native.pci.bar[1]=0x1801; native.base=0x1800; native.bytes=256;
+    second.cfg[0x60/4]=11u<<24; CHECK(ac97_platform_admit(&native)==0);
+    second.cfg[0x60/4]=10u<<24; CHECK(ac97_platform_admit(&native)==-ENODEV);
+    second.cfg[0x60/4]=0; g_boot.flags=boot_flags;
+    routing_confirms=false; qualification_elcr[1]=0;
+    second_pci_count=0; dma_selected=false;
+    puts("AC'97 slot route: VirtualBox 82801AA behind a PIIX3 admitted only when the router read-back confirms, ELCR/pin/line limits and BAR window kept, ac97_init refusal reason, QEMU chipset route PASS");
+}
 static void test_ich_variants(void)
 {
     static struct ac97_bd bdl[32]; static struct audio_frame buffers[32][256];
@@ -453,7 +502,7 @@ static void second_midi(void)
 }
 static void test_second_set(void)
 {
-    test_physical_rate(); test_audio_routes(); test_ich_variants();
+    test_physical_rate(); test_audio_routes(); test_ac97_slot_route(); test_ich_variants();
     unsigned baseline=pages_used;
     static struct audio_frame marker[256]; for (unsigned i=0;i<256;i++) marker[i]=(struct audio_frame){1234,-2345};
     for (unsigned which=0;which<12;which++) {

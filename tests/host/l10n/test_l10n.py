@@ -396,6 +396,20 @@ class RepositoryTests(unittest.TestCase):
         result = subprocess.run(["python3", str(ROOT / "scripts/l10n.py"), "check"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_setup_translates_every_libdisk_refusal_reason(self):
+        """fx-vmpolish round 2: Setup shows libdisk's refusal reason (English)
+        in the chosen language; the catalog must carry each text that
+        disk_refusal_text can return, and the generic line for no reason."""
+        body = (ROOT / "sdk/libdisk/disk.c").read_text()
+        body = body.split("const char *disk_refusal_text", 1)[1].split("\n}\n", 1)[0]
+        reasons = re.findall(r'case DISK_[A-Z_0-9]+: return "([^"]+)";', body)
+        reasons = [r for r in reasons if r != "installable"]
+        self.assertEqual(len(reasons), 9, reasons)
+        po = {e.msgid: e.strs[0] for e in L10N.parse_po((ROOT / "apps/setup/po/it.po").read_text())}
+        for text in reasons + ["Setup cannot install on this disk.", "Setup cannot install on this disk: %s."]:
+            self.assertTrue(po.get(text), text)
+            self.assertNotEqual(po[text], text)
+
     def test_every_domain_header_matches_config(self):
         cfg = L10N.load_config(ROOT)
         for name, spec in cfg["domains"].items():

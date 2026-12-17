@@ -261,6 +261,7 @@ static void destination_page(void)
         {"vmware","VMware Virtual IDE Hard Drive","00000000000000000001",0,0,0,1},
         {"widest","WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW","WWWWWWWWWWWWWWWWWWWW",2,1,0,2},
         {"refused","VMware Virtual IDE Hard Drive","00000000000000000001",2,0,1,2},
+        {"refused-empty","VMware Virtual IDE Hard Drive","00000000000000000001",2,0,2,2},
     };
     for(unsigned it=0;it<2;it++)for(unsigned n=0;n<sizeof(cases)/sizeof(cases[0]);n++){
         fixture();f.disks_n=cases[n].disks;
@@ -268,14 +269,26 @@ static void destination_page(void)
         d->sectors=8ull*1024*1024;d->part_count=(unsigned)cases[n].parts;
         snprintf(d->model,sizeof(d->model),"%.40s",cases[n].model);snprintf(d->serial,sizeof(d->serial),"%.20s",cases[n].serial);
         if(cases[n].incomplete)d->install=ST_INSTALL_INCOMPLETE;
-        if(cases[n].refused){d->installable=0;snprintf(d->refusal,sizeof(d->refusal),"The disk is smaller than 2 GB");}
+        /* refused 1: libdisk's own text (disk_refusal_text); 2: no reason at all */
+        if(cases[n].refused){d->installable=0;snprintf(d->refusal,sizeof(d->refusal),"%s",cases[n].refused==1?"smaller than 1 GB":"");}
         f.disks[1]=f.disks[0];f.disks[1].unit=1;f.disks[1].installable=0;
         init();assert(!st_language_choose(&a,it?"it":"en"));st_goto(&a,ST_PAGE_DISK);
         const struct st_disk *shown=st_selected_disk(&a);assert(shown);
         setupui_render();
         const char *warning=ciuki_dgettext("setup","Everything on this disk will be erased, including every partition and volume listed below.");
         assert(it==(strncmp(warning,"Everything",10)!=0));
-        if(cases[n].refused){assert(!strstr(setupui_text,warning)&&next_disabled());warning=shown->refusal;}
+        if(cases[n].refused){
+            /* nothing is erased and Next is disabled: the reason, in the chosen
+             * language, replaces the erase warning (never English in Italian) */
+            const char *english=cases[n].refused==1?"smaller than 1 GB":"Setup cannot install on this disk.";
+            assert(!strstr(setupui_text,warning)&&next_disabled());
+            const char *reason=ciuki_dgettext("setup",english);
+            assert(it==(strcmp(reason,english)!=0)&&!strcmp(reason,st_refusal_text(shown)));
+            static char sentence[192];
+            if(cases[n].refused==1){snprintf(sentence,sizeof(sentence),ciuki_dgettext("setup","Setup cannot install on this disk: %s."),reason);warning=sentence;}
+            else warning=reason;
+            if(it)assert(!strstr(setupui_text,english));
+        }
         setupui_expect_row(warning);
         struct du_rect box=a.r[8];
         assert(box.h&&st_text_wrap(NULL,DESK_FONT_BOLD,(struct du_rect){0,0,box.w,0},15,warning,0)<=box.h);
@@ -303,9 +316,18 @@ static void destination_page(void)
         for(unsigned i=0;i<40;i++)st_view_wheel(&a.view,-1);
         const struct st_line *last=&a.view.lines[a.view.count-1];
         assert(last->y+last->h-a.view.scroll<=a.r[1].h);
+        if(cases[n].refused){
+            /* the hardware page names the same reason in the chosen language;
+             * HARDWARE.TXT keeps libdisk's English */
+            st_goto(&a,ST_PAGE_HARDWARE);
+            unsigned found=0;for(unsigned r=0;r<a.row_count;r++)found+=strstr(a.rows[r].shown,st_refusal_text(shown))!=NULL;
+            assert(found==1);
+            if(cases[n].refused==1)assert(strstr(a.report,"not installable: smaller than 1 GB"));
+            assert(!strstr(a.report,"più"));
+        }
         no_writes();assert(!st_language_choose(&a,"en"));st_free(&a);
     }
-    puts("PASS fx-vmpolish destination page: 8 English/Italian disk cases, whole erase warning, separate blocks, list scrolls, sizes in the chosen language, English report");
+    puts("PASS fx-vmpolish destination page: 10 English/Italian disk cases, whole erase warning, refusal reasons translated, empty reason generic, separate blocks, list scrolls, sizes in the chosen language, English report");
 }
 /* fx-vmpolish: the name is stored and shown exactly as typed with Shift. */
 static void typed_name(void)

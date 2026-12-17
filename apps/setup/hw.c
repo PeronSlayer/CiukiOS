@@ -25,6 +25,28 @@ static void disk_size(char *out, size_t cap, uint64_t bytes, char point)
     char *dot = strchr(out, '.');
     if (dot) *dot = point;
 }
+/* fx-vmpolish round 2: libdisk's refusal reasons (sdk/libdisk/disk.c,
+ * disk_refusal_text) are English. They are marked here so that the Setup
+ * catalogs carry them; tests/host/l10n keeps the list equal to libdisk's. */
+static const char R_ABSENT[] = N_("no ATA disk in this slot");
+static const char R_NOT_DISK0[] = N_("reserved refusal");
+static const char R_CONTROLLER[] = N_("unsafe controller or RAID member");
+static const char R_SECTOR[] = N_("sectors are not 512 bytes");
+static const char R_SMALL[] = N_("smaller than 1 GB");
+static const char R_GPT[] = N_("GPT (non-MBR) partition scheme");
+static const char R_OVERLAY[] = N_("disk overlay software installed");
+static const char R_UNREADABLE[] = N_("sector 0 cannot be read");
+static const char R_DURABILITY[] = N_("the disk cannot confirm writes");
+static const char R_GENERIC[] = N_("Setup cannot install on this disk.");
+const char *st_refusal_text(const struct st_disk *d)
+{
+    static const char *const known[] = { R_ABSENT, R_NOT_DISK0, R_CONTROLLER, R_SECTOR, R_SMALL,
+                                         R_GPT, R_OVERLAY, R_UNREADABLE, R_DURABILITY };
+    if (!d || !d->refusal[0]) return _(R_GENERIC);
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+        if (!strcmp(d->refusal, known[i])) return _(known[i]);
+    return d->refusal;  /* a reason this table does not know is shown as given */
+}
 /* fx-vmpolish: no Regional Settings exist before the installation; the
  * separator is the chosen language's, whose formats Setup then installs. */
 void st_disk_size(char *out, size_t cap, uint64_t bytes)
@@ -212,7 +234,7 @@ void st_hw_evaluate(struct st_app *a)
         disk_size(size, sizeof(size), bytes, '.'); st_disk_size(local, sizeof(local), bytes);
         if (!d->installable) {
             row(a, ST_MARK_STOP, N_("Hard disk"), N_("Selected disk %s, %s: %s"), model, size, d->refusal[0] ? d->refusal : "not supported"); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
-            row_shown(a, N_("Selected disk %s, %s: %s"), model, local, d->refusal[0] ? d->refusal : "not supported");
+            row_shown(a, N_("Selected disk %s, %s: %s"), model, local, st_refusal_text(d));
         } else if (d->sectors > ((uint64_t)1 << 28)) {
             row(a, ST_MARK_WARN, N_("Hard disk"), N_("Selected disk %s, %s%s%s; CiukiOS uses the first 128 GB"), model, size, d->mode[0] ? ", " : "", d->mode);
             row_shown(a, N_("Selected disk %s, %s%s%s; CiukiOS uses the first 128 GB"), model, local, d->mode[0] ? ", " : "", d->mode);

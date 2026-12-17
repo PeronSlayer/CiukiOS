@@ -319,6 +319,9 @@ void st_hw_evaluate(struct st_app *);
 const char *st_stop_code(enum st_stop);
 const struct st_disk *st_selected_disk(const struct st_app *);
 void st_disk_size(char *out, size_t cap, uint64_t bytes);
+/* fx-vmpolish round 2: why Setup refuses the disk, in the chosen language
+ * (libdisk's reason is English; HARDWARE.TXT keeps it as is). Never empty. */
+const char *st_refusal_text(const struct st_disk *);
 const char *st_part_name(uint8_t type);
 void st_disk_contents(const struct st_disk *, char *out, size_t cap);
 void st_network_refresh(struct st_app *);
