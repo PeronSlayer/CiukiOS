@@ -26,6 +26,39 @@ host_h1() {
         "$@"
     fi
 }
+host_i8042() {
+# Adapt the legacy firmware adapter fakes in build/host. The production
+# controller and every decoder/lifecycle test run unchanged from this copy.
+python3 - "$root" "$out" <<'PY'
+from pathlib import Path
+import sys
+root, out = map(Path, sys.argv[1:])
+source = (root / "tests/host/i8042_test.c").read_text()
+old = '!strcmp(name, "firmware-queue") && fn && !arg && prio == P_DEVICE'
+assert source.count(old) == 1
+source = source.replace(old, old.replace('P_DEVICE', 'P_INTERACTIVE'))
+source += '''
+bool fwinput_pending(void)
+{
+    return fw_count || fake_fw_state == BIOSVM_DISABLED_BACKEND;
+}
+uint64_t biosvm_input_reflections(void) { return 0; }
+void biosvm_set_input_wait(struct kwait *q) { CHECK(q != 0); }
+void biosvm_input_snapshot(struct biosvm_input_diag *out) { memset(out, 0, sizeof(*out)); }
+'''
+(out / "fwqueue_i8042_test.c").write_text(source)
+PY
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" -I "$root/tests/host" "$out/fwqueue_i8042_test.c" \
+    "$root/tests/host/entropy/unavailable_stub.c" -o "$out/i8042_test"
+"$out/i8042_test"
+"$out/i8042_test" power-resume
+
+}
+if [[ ${1:-} == --i8042 ]]; then
+    host_i8042
+    exit 0
+fi
 if [[ ${1:-} == --isoselftest ]]; then
     nice -n 19 python3 -B "$root/tests/host/test_iso_selftest.py"
     nice -n 19 python3 -B "$root/tests/host/test_setup_install_runner.py"
@@ -600,33 +633,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 # fx-pirq round 3: the resume call sites (ACPI and APM) in source order.
 python3 -B "$root/tests/host/pci_irq_sources_test.py"
 
-# f1-18/f1-19 do not authorize edits to i8042_test.c. Adapt its old adapter-only
-# fakes in build/host, preserving every input/probe count assertion. Its
-# relative production includes resolve identically from this generated file.
-python3 - "$root" "$out" <<'PY'
-from pathlib import Path
-import sys
-root, out = map(Path, sys.argv[1:])
-source = (root / "tests/host/i8042_test.c").read_text()
-old = '!strcmp(name, "firmware-queue") && fn && !arg && prio == P_DEVICE'
-assert source.count(old) == 1
-source = source.replace(old, old.replace('P_DEVICE', 'P_INTERACTIVE'))
-source += '''
-bool fwinput_pending(void)
-{
-    return fw_count || fake_fw_state == BIOSVM_DISABLED_BACKEND;
-}
-uint64_t biosvm_input_reflections(void) { return 0; }
-void biosvm_set_input_wait(struct kwait *q) { CHECK(q != 0); }
-void biosvm_input_snapshot(struct biosvm_input_diag *out) { memset(out, 0, sizeof(*out)); }
-'''
-(out / "fwqueue_i8042_test.c").write_text(source)
-PY
-clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" -I "$root/tests/host" "$out/fwqueue_i8042_test.c" \
-    "$root/tests/host/entropy/unavailable_stub.c" -o "$out/i8042_test"
-"$out/i8042_test"
-"$out/i8042_test" power-resume
+host_i8042
 
 python3 "$root/scripts/test/iso_fixtures.py" --out "$out/optical" --joliet > "$out/optical-manifest.json"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

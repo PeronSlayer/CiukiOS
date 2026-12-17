@@ -65,6 +65,8 @@ struct fake_bus {
     bool resolution_next, rollback_bad, absolute, mode_mismatch, query_missing_once, burst_reply;
     unsigned missing_query_byte;
     bool absent;                         /* fx-e500in: floating bus, every read FF */
+    bool poll_missing_once, bat_missing, bat_id_missing;
+    uint32_t bat_delay, reset_ack_delay, poll_delay;
 };
 static struct fake_bus hw;
 static void fake_reply_burst(struct fake_bus *b);
@@ -236,10 +238,18 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
             fake_push(b, false, 0x1C, 0);
         }
         uint8_t reply = b->sends <= b->resend_count ? 0xFE : 0xFA;
-        fake_push(b, b->aux ^ b->wrong_aux, reply, b->ack_delay);
+        uint32_t ack_delay = b->aux && data == 0xFF ? b->reset_ack_delay : b->ack_delay;
+        fake_push(b, b->aux ^ b->wrong_aux, reply, ack_delay);
         if (b->bad_ack) b->bytes[(b->head + b->count - 1) % ARRAY_SIZE(b->bytes)].status |= 0x80;
         if (b->aux && reply == 0xFA) {
-            if (b->resolution_next) {
+            if (data == 0xFF) {
+                b->resolution_next = b->rate_next = false;
+                b->absolute = false;
+                if (!b->bat_missing) {
+                    fake_push(b, true, 0xAA, ack_delay + b->bat_delay);
+                    if (!b->bat_id_missing) fake_push(b, true, 0, ack_delay + b->bat_delay);
+                }
+            } else if (b->resolution_next) {
                 b->resolution_next = false;
                 b->slice = (uint8_t)((b->slice << 2) | (data & 3));
                 b->slice_count++;
@@ -270,6 +280,11 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
                 b->resolution_next = b->rate_next = false;
                 b->slice_count = b->repeat_count = 0;
             } else if (data == 0xE9 || data == 0xEB) {
+                if (data == 0xEB && b->poll_missing_once) {
+                    b->poll_missing_once = false;
+                    b->aux = false;
+                    return;
+                }
                 uint32_t value = data == 0xEB ? 0x080000 : 100;
                 if (data == 0xEB && b->rollback_bad) value = 0xF80000;
                 if (data == 0xE9 && b->touchpad_kind == 1 && b->slice_count == 4) {
@@ -292,7 +307,8 @@ static void fake_write(void *arg, uint16_t port, uint8_t data)
                 }
                 for (unsigned i = 0; i < 3; i++)
                     if (b->missing_query_byte != i + 1)
-                        fake_push(b, true, (uint8_t)(value >> (16 - i * 8)), b->ack_delay);
+                        fake_push(b, true, (uint8_t)(value >> (16 - i * 8)),
+                                  b->ack_delay + (data == 0xEB ? b->poll_delay : 0));
                 if (b->query_missing_once) b->missing_query_byte = 0;
             }
             else if (data == 0xF2) {
@@ -888,10 +904,10 @@ static void test_native_failures(void)
         if (!strcmp(registry_get(i)->owner, "i8042")) { owners++; CHECK(registry_get(i)->state == RS_QUARANTINED); }
     CHECK(owners == 4 && !hw.resets && host_masked[1] && host_masked[12]);
     reset_native();
-    hw.ack_delay = 60;                   /* cumulative setup must stop at 500, not 9*100 */
-    CHECK(i8042_init() == -I8042_ETIMEDOUT);
+    hw.ack_delay = 60;                   /* AUX replies no longer spend the keyboard budget */
+    CHECK(!i8042_init());
     i8042_snapshot(&s);
-    CHECK(s.last_elapsed_ms == 500 && s.quarantined && !hw.resets);
+    CHECK(s.last_elapsed_ms > I8042_SETUP_MS && s.active && !s.quarantined && !hw.resets);
     reset_native();
     hw.stuck_ibf = true;
     CHECK(i8042_init() == -I8042_ETIMEDOUT && hw.now == I8042_REPLY_MS && !hw.writes);
@@ -903,7 +919,7 @@ static void test_native_failures(void)
     CHECK(i8042_init() == -I8042_EIO && !hw.resets && hw.selftests == 1);
     reset_native();
     hw.mouse_id = 2;                    /* an unknown protocol cannot be decoded */
-    CHECK(i8042_init() == -I8042_EPROTO && !hw.resets);
+    CHECK(!i8042_init() && native_storage->aux_disabled && !hw.resets);
     reset_native();
     CHECK(i8042_init() == 0);
     i8042_snapshot(&s);
@@ -927,6 +943,144 @@ static unsigned i8042_live_claims(void)
     for (unsigned i = 0; i < registry_count(); i++)
         if (!strcmp(registry_get(i)->owner, "i8042") && registry_get(i)->state != RS_RELEASED) live++;
     return live;
+}
+static void keyboard_works(void)
+{
+    CHECK(native_storage->stats.active && !native_storage->stats.quarantined);
+    CHECK(!host_masked[1] && host_handlers[1] == input_irq && (hw.config & 1) && !(hw.config & 0x50));
+    struct input_event e;
+    while (input_read(&e)) {}
+    replay_byte(false, 0x1C);
+    replay_byte(false, 0xF0);
+    replay_byte(false, 0x1C);
+    unsigned down = 0, up = 0, text = 0;
+    while (input_read(&e)) {
+        if (e.type == INPUT_KEY && e.code == INPUT_KEY_A) {
+            if (e.value == 1) down++;
+            if (!e.value) up++;
+        }
+        if (e.type == INPUT_TEXT && e.code == 'a') text++;
+    }
+    CHECK(down == 1 && up == 1 && text == 1);
+}
+static struct i8042_init_record aux_failure(enum i8042_init_step step, int result)
+{
+    struct i8042_init_record found = {0}, r;
+    bool have = false;
+    CHECK(init_log_count == native_storage->init_count);
+    for (unsigned i = 0; i < native_storage->init_count; i++) {
+        CHECK(i8042_init_record(i, &r));
+        char line[I8042_INIT_LINE];
+        i8042_init_format(line, i, &r);
+        CHECK(!strcmp(line, init_logs[i] + strlen("[i8042] ")));
+        if (!have && r.step == step && r.result == result) { found = r; have = true; }
+    }
+    CHECK(have && native_storage->aux_disabled && native_storage->aux_error);
+    CHECK(!native_storage->stats.pending_command && i8042_live_claims() == 4);
+    CHECK(host_masked[12] && (hw.config & 0x22) == 0x20);
+    CHECK(strstr(last_log, "aux disabled error=") != 0);
+    keyboard_works();
+    unsigned writes = hw.writes, reads = hw.reads;
+    CHECK(!i8042_init() && writes == hw.writes && reads == hw.reads);
+    return found;
+}
+static void test_mouse_bat_and_isolation(void)
+{
+    reset_native();
+    CHECK(!i8042_init());
+    CHECK(hw.now < I8042_SETUP_MS && !hw.resets);
+    keyboard_works();
+    /* EB is a packet reply, not BAT: ACK and data get separate deadlines. */
+    struct fake_bus b;
+    begin_fixture(&b);
+    b.ack_delay = 150; b.poll_delay = 350;
+    uint8_t packet[3];
+    CHECK(!device_exchange_data(fixture, true, 0xEB, 1000, packet, 3));
+    CHECK(b.now == 500 && packet[0] == 8 && !packet[1] && !packet[2] && !b.resets);
+    i8042_fault_end();
+
+    /* Deadline boundaries and Linux's two attempts total on RESEND. */
+    for (unsigned mode = 0; mode < 7; mode++) {
+        begin_fixture(&b);
+        b.reset_ack_delay = mode == 0 ? 999 : mode == 1 ? 1000 : 0;
+        b.bat_delay = mode == 2 ? 4000 : 0;
+        if (mode == 3 || mode == 4) {
+            b.fail_aux_send = 1; b.fault_reply = 0xFE;
+            b.persistent_fault = mode == 4;
+        }
+        if (mode == 5) b.missing_command = 0xFF;
+        if (mode == 6) b.wrong_aux = true;
+        init_begin(fixture, I8042_INIT_RESET_AUX, 0xFF);
+        uint8_t bat[2];
+        int err = device_exchange_data(fixture, true, 0xFF, 6000, bat, 2);
+        int expected = mode == 4 ? -I8042_EPROTO :
+                       (mode == 1 || mode == 2 || mode == 5 || mode == 6) ? -I8042_ETIMEDOUT : 0;
+        CHECK(err == expected && !fixture->stats.pending_command);
+        CHECK(b.aux_sends == (mode == 3 || mode == 4 ? 2u : 1u));
+        CHECK(fixture->stats.resends == (mode == 3 || mode == 4 ? 1u : 0u));
+        if (!err) CHECK(bat[0] == 0xAA && !bat[1]);
+        if (mode == 2) CHECK(b.now == 4001);
+        if (mode == 1 || mode == 5 || mode == 6) CHECK(b.now == 1001);
+        init_finish(fixture, err);
+        i8042_fault_end();
+    }
+
+    const unsigned delays[] = { 0, 600, 2000, 3999 };
+    for (unsigned i = 0; i < ARRAY_SIZE(delays); i++) {
+        reset_native();
+        hw.poll_missing_once = true;
+        hw.missing_command = 0xFE;
+        hw.bat_delay = delays[i];
+        hw.reset_ack_delay = 700; /* some Synaptics devices ACK reset late */
+        native_first_policy = true; hw.irq_lines = true;
+        CHECK(!i8042_init() && hw.resets == 1 && !native_storage->aux_disabled);
+        bool poll_failed = false, reset_passed = false;
+        for (unsigned n = 0; n < native_storage->init_count; n++) {
+            const struct i8042_init_record *r = &native_storage->init_records[n];
+            if (r->command == 0xEB) poll_failed = r->result == -I8042_ETIMEDOUT;
+            if (r->command == 0xFF) {
+                reset_passed = !r->result && r->bytes == 3 && r->first == 0xFA && r->reply == 0;
+                CHECK(r->elapsed_ms >= 700 + delays[i] && r->elapsed_ms < 705 + delays[i]);
+            }
+        }
+        CHECK(poll_failed && reset_passed && native_storage->init_count == I8042_INIT_STEPS);
+        printf("vmps2 BAT delay_ms=%u reset_ack_ms=700 boot_ms=%llu\n",
+               delays[i], (unsigned long long)hw.now);
+        CHECK(hw.now < 1400 + delays[i]); /* no unconditional four-second wait */
+        keyboard_works();
+    }
+    reset_native();
+    hw.poll_missing_once = true; hw.missing_command = 0xFE;
+    hw.bat_delay = 600; hw.bat_id_missing = true;
+    CHECK(!i8042_init() && hw.resets == 1 && !native_storage->aux_disabled);
+    CHECK(hw.now >= 1200 && hw.now < 1400); /* 500 packet + 600 BAT + 100 ID */
+    keyboard_works();
+
+    /* An ACK-only reset waits 4 s; a missing device waits only its ACK bound. */
+    reset_native();
+    hw.poll_missing_once = true; hw.missing_command = 0xFE; hw.bat_missing = true;
+    CHECK(!i8042_init() && hw.resets == 1);
+    aux_failure(I8042_INIT_RESET_AUX, -I8042_ETIMEDOUT);
+    CHECK(hw.now >= 4500 && hw.now < 4700);
+    /* Late BAT and packets on the disabled port cannot become input events. */
+    replay_byte(true, 0xAA); replay_byte(true, 0);
+    replay_byte(true, 8); replay_byte(true, 12); replay_byte(true, 0);
+    struct input_event event;
+    CHECK(!input_read(&event));
+    keyboard_works();
+    CHECK(!i8042_stop(native_storage->stats.generation));
+    hw.bat_missing = false;
+    CHECK(!i8042_init() && !native_storage->aux_disabled);
+    keyboard_works();
+
+    for (unsigned policy = 0; policy < 2; policy++) {
+        reset_native(); hw.missing_aux = true;
+        native_first_policy = policy; hw.irq_lines = policy;
+        CHECK(!i8042_init() && !hw.resets);
+        aux_failure(I8042_INIT_RESET_AUX, -I8042_ETIMEDOUT);
+        CHECK(hw.now < I8042_SETUP_MS);
+    }
+    puts("i8042 vmps2: separate EB response, BAT 0/600/2000/3999 ms, ACK/BAT deadline boundaries, reset RESEND, optional ID, missing/ACK-only mouse, keyboard IRQ/events, late-byte isolation and restart PASS");
 }
 static void test_native_first(void)
 {
@@ -970,14 +1124,14 @@ static void test_native_first(void)
           r.command == 0xD2 && r.result == -I8042_ETIMEDOUT);
     CHECK(hw.keyboard_trace[hw.keyboard_sends - 1] == 0xF4); /* scanning re-enabled for the BIOS */
     CHECK(hw.last_config == (s.initial_config & ~0x30u));
-    /* Keyboard interrupt fine, AUX interrupt dead (IRQ12 not routed). */
+    /* Keyboard interrupt fine, AUX interrupt dead: retain native keyboard. */
     reset_native();
     native_first_policy = true;
     hw.irq_lines = true; hw.irq_dead_aux = true;
-    CHECK(i8042_init() == -I8042_ETIMEDOUT);
+    CHECK(!i8042_init());
     i8042_snapshot(&s);
-    CHECK(s.handback && !s.active && i8042_live_claims() == 0);
-    CHECK(i8042_init_record(native_storage->init_count - 1, &r) && r.command == 0xD3 && loop_hits[0] == 0);
+    CHECK(s.active && !s.handback && native_storage->aux_disabled && i8042_live_claims() == 4);
+    keyboard_works();
     /* The controller ignores D2h (no echo at all): refused. */
     reset_native();
     native_first_policy = true;
@@ -985,14 +1139,13 @@ static void test_native_first(void)
     CHECK(i8042_init() == -I8042_ETIMEDOUT);
     i8042_snapshot(&s);
     CHECK(s.handback && !s.active && i8042_live_claims() == 0);
-    /* The AUX echo comes back untagged, so it raises IRQ1, not IRQ12:
-     * the wrong line is refused at once, not trusted. */
+    /* Wrongly tagged AUX loopback disables AUX, preserving IRQ1. */
     reset_native();
     native_first_policy = true;
     hw.irq_lines = true; hw.loop_untagged = true;
-    CHECK(i8042_init() == -I8042_EIO);
-    i8042_snapshot(&s);
-    CHECK(s.handback && !s.active && i8042_live_claims() == 0 && loop_hits[0] == 1 && !loop_hits[1]);
+    CHECK(!i8042_init());
+    CHECK(native_storage->aux_disabled && native_storage->stats.active);
+    keyboard_works();
     /* Without the platform match the stage does not exist (T23 unchanged). */
     reset_native();
     hw.irq_lines = true;
@@ -1029,16 +1182,14 @@ static void test_native_first(void)
     CHECK(s.handback && !s.quarantined && !s.handback_error && i8042_live_claims() == 0);
     CHECK(hw.last_config == (s.initial_config & ~0x30u) && !(hw.config & 0x30));
     CHECK(!hw.resets && hw.keyboard_sends == 1);         /* only the unanswered F5 */
-    /* Keyboard scanning was disabled (F5 acknowledged) before the AUX failed:
-     * the handback re-enables it (F4) after restoring the CTR. */
+    /* Unsupported mouse format does not hand the configured keyboard back. */
     reset_native();
     native_first_policy = true;
+    hw.irq_lines = true;
     hw.mouse_id = 2;
-    CHECK(i8042_init() == -I8042_EPROTO);
-    i8042_snapshot(&s);
-    CHECK(s.handback && !s.quarantined && !s.handback_error && i8042_live_claims() == 0);
-    CHECK(hw.keyboard_sends >= 4 && hw.keyboard_trace[hw.keyboard_sends - 1] == 0xF4);
-    CHECK(hw.last_config == (s.initial_config & ~0x30u));
+    CHECK(!i8042_init());
+    aux_failure(I8042_INIT_RESET_AUX, -I8042_EPROTO);
+    CHECK(!native_storage->stats.handback);
     /* Without the platform match (the T23 path) nothing changes: no presence
      * stage, failure quarantines the claims. */
     reset_native();
@@ -1047,7 +1198,7 @@ static void test_native_first(void)
     i8042_snapshot(&s);
     CHECK(s.quarantined && !s.handback && i8042_live_claims() == 4);
     CHECK(i8042_init_record(0, &r) && r.step == I8042_INIT_FLUSH && r.command == 0xA7 && native_storage->init_count < 16);
-    printf("i8042 native-first: working 8042 native after the IRQ1/IRQ12 loopback proof, silent interrupts (R17), absent/stuck controller and device failures handed back, T23 path unchanged: PASS\n");
+    printf("i8042 native-first: keyboard IRQ proof retained, AUX failures isolated, silent IRQ1 (R17) and absent/stuck controller handed back, successful T23 path unchanged: PASS\n");
 }
 
 static struct i8042_init_record init_failure(enum i8042_init_step step, int result)
@@ -1127,28 +1278,29 @@ static void test_mouse_negotiation(void)
         for (unsigned i = 0; i < ARRAY_SIZE(unknown); i++) {
             reset_native();
             hw.mouse_capability = 4; hw.fail_id_query = query; hw.query_reply = unknown[i];
-            CHECK(i8042_init() == -I8042_EPROTO);
-            struct i8042_init_record r = init_failure(I8042_INIT_RESET_AUX, -I8042_EPROTO);
+            CHECK(!i8042_init());
+            struct i8042_init_record r = aux_failure(I8042_INIT_RESET_AUX, -I8042_EPROTO);
             CHECK(r.command == 0xF2 && r.reply == unknown[i]);
             CHECK(native_storage->stats.aux_id == (query == 3 ? 3 : 0));
-            CHECK(native_storage->stats.quarantined && !native_storage->stats.active && !native_storage->stats.pending_command);
-            CHECK(!hw.resets && host_masked[1] && host_masked[12]);
+            CHECK(native_storage->aux_disabled && !native_storage->stats.pending_command);
+            CHECK(!hw.resets && !host_masked[1] && host_masked[12]);
             unsigned writes = hw.writes, reads = hw.reads;
-            CHECK(i8042_init() == -I8042_EIO && writes == hw.writes && reads == hw.reads);
+            CHECK(!i8042_init() && writes == hw.writes && reads == hw.reads);
             for (unsigned j = 0; j < ARRAY_SIZE(native_storage->handle); j++)
-                CHECK(registry_get(native_storage->handle[j])->state == RS_QUARANTINED);
+                CHECK(registry_get(native_storage->handle[j])->state == RS_ACTIVE);
         }
         for (unsigned mode = 0; mode < 2; mode++) {
             reset_native();
             hw.mouse_capability = 4; hw.fail_id_query = query;
             hw.missing_id = !mode; hw.wrong_id_aux = mode;
-            CHECK(i8042_init() == -I8042_ETIMEDOUT);
-            CHECK(native_storage->stats.quarantined && !native_storage->stats.pending_command && !hw.resets);
-            CHECK(native_storage->stats.last_elapsed_ms <= I8042_SETUP_MS);
+            CHECK(!i8042_init());
+            CHECK(native_storage->aux_disabled && !native_storage->stats.pending_command && hw.resets == 1);
+            keyboard_works();
+            CHECK(native_storage->stats.last_elapsed_ms < MOUSE_SETUP_MS);
         }
     }
-    /* Every rate command, parameter and GETID ACK can fail. Never enable
-     * streaming from an old ID after an uncertain protocol transaction. */
+    /* Every rate command, parameter and GETID ACK can fail. Keep the
+     * keyboard active and never stream an uncertain mouse protocol. */
     const uint8_t replies[] = { 0, 0xFC, 0xFD, 0xFE };
     for (unsigned send = 30; send <= 43; send++) {
         for (unsigned mode = 0; mode < ARRAY_SIZE(replies); mode++) {
@@ -1156,11 +1308,11 @@ static void test_mouse_negotiation(void)
             hw.mouse_capability = 4; hw.fail_aux_send = send;
             hw.fault_reply = replies[mode]; hw.persistent_fault = true;
             int expected = mode ? -I8042_EPROTO : -I8042_ETIMEDOUT;
-            CHECK(i8042_init() == expected);
-            struct i8042_init_record r = init_failure(I8042_INIT_RESET_AUX, expected);
+            CHECK(!i8042_init());
+            struct i8042_init_record r = aux_failure(I8042_INIT_RESET_AUX, expected);
             CHECK(r.command == extended[send - 1]);
-            CHECK(hw.aux_sends == send + (replies[mode] == 0xFE ? I8042_RESENDS : 0));
-            CHECK(native_storage->stats.quarantined && !native_storage->stats.active && !native_storage->stats.pending_command);
+            CHECK(hw.aux_sends == send + (replies[mode] == 0xFE ? 1u : 0));
+            CHECK(native_storage->aux_disabled && !native_storage->stats.pending_command);
             CHECK(native_storage->stats.last_elapsed_ms <= I8042_SETUP_MS && !hw.resets);
         }
         reset_native();
@@ -1172,7 +1324,7 @@ static void test_mouse_negotiation(void)
     hw.mouse_capability = 4; hw.ack_delay = 3; hw.write_delay = 1; hw.mixed = true;
     CHECK(!i8042_init() && native_storage->stats.aux_id == 4 && !native_storage->queue.stats.pending);
     CHECK(!native_storage->queue.extended && !native_storage->queue.mouse_pos && !native_storage->queue.stats.keys_down);
-    puts("i8042 ID 0/3/4: exact rate sequences, proven fallback, unknown/missing/wrong-source IDs, every negotiation ACK refusal/RESEND PASS");
+    puts("i8042 ID 0/3/4: exact rate sequences, unknown/missing/wrong-source IDs and every ACK refusal/RESEND isolated from keyboard PASS");
 }
 
 static void native_packet(const uint8_t *packet, unsigned length)
@@ -1328,18 +1480,18 @@ static void test_init_diagnostics(void)
     CHECK(r.command == 0xA9 && r.first == 0x03 && r.reply == 0x5A && r.bytes == 2);
     reset_native();
     hw.aux_test_reply = 0x03; hw.loop_reply = 0x00;
-    CHECK(i8042_init() == -I8042_EIO);
-    r = init_failure(I8042_INIT_IFACE_AUX, -I8042_EIO);
+    CHECK(!i8042_init());
+    r = aux_failure(I8042_INIT_IFACE_AUX, -I8042_EIO);
     CHECK(r.first == 0x03 && r.reply == 0x00 && r.bytes == 2);
     reset_native();
     hw.aux_test_reply = 0x03; hw.loop_untagged = true;
-    CHECK(i8042_init() == -I8042_ETIMEDOUT);
-    r = init_failure(I8042_INIT_IFACE_AUX, -I8042_ETIMEDOUT);
+    CHECK(!i8042_init());
+    r = aux_failure(I8042_INIT_IFACE_AUX, -I8042_ETIMEDOUT);
     CHECK(r.first == 0x03 && r.reply == 0x5A); /* value alone cannot qualify AUX */
     reset_native();
     hw.aux_test_reply = 0x03; hw.missing_aux = true;
-    CHECK(i8042_init() == -I8042_ETIMEDOUT);
-    r = init_failure(I8042_INIT_RESET_AUX, -I8042_ETIMEDOUT);
+    CHECK(!i8042_init());
+    r = aux_failure(I8042_INIT_RESET_AUX, -I8042_ETIMEDOUT);
     CHECK(r.command == 0xF5 && !r.bytes);
     reset_native();
     hw.missing_command = 0xF0;
@@ -1469,7 +1621,7 @@ static void test_advisory_interfaces_and_controller_acks(void)
     struct i8042_init_record r;
     CHECK(i8042_init_record(5, &r) && !r.result && !r.bytes && r.elapsed_ms == I8042_REPLY_MS);
     CHECK(i8042_init_record(6, &r) && !r.result && r.reply == 0x5A && r.bytes == 1);
-    CHECK(r.elapsed_ms >= I8042_REPLY_MS && hw.sends == 17); /* probe skipped after slow diagnostics */
+    CHECK(r.elapsed_ms >= I8042_REPLY_MS && hw.sends == 43); /* mouse has its own probe budget */
     reset_native();
     hw.silent_kbd_test = hw.silent_aux_test = true;
     hw.missing_command = 0xF5;
@@ -1516,8 +1668,8 @@ static void test_advisory_interfaces_and_controller_acks(void)
     hw.controller_ack_count = 1;
     hw.controller_ack_delay = hw.write_delay = 5;
     hw.missing_aux = true;
-    CHECK(i8042_init() == -I8042_ETIMEDOUT);
-    r = init_failure(I8042_INIT_RESET_AUX, -I8042_ETIMEDOUT);
+    CHECK(!i8042_init());
+    r = aux_failure(I8042_INIT_RESET_AUX, -I8042_ETIMEDOUT);
     CHECK(r.command == 0xF5 && r.stray_ack && r.bytes == 1 && r.reply == 0xFA);
     reset_native();
     hw.controller_ack_command = 0x60;
@@ -1533,6 +1685,7 @@ static void input_record_replay(const char *mode)
     reset_native();
     g_boot.flags = CBI_F_SMBIOS_QEMU;
     int result = 0;
+    bool keyboard_only = false;
     if (!strcmp(mode, "input-translation")) { hw.sticky_translation = true; result = -I8042_EIO; }
     else if (!strcmp(mode, "input-selftest-delayed")) hw.selftest_delay = 199;
     else if (!strcmp(mode, "input-selftest-late")) { hw.selftest_delay = 200; result = -I8042_ETIMEDOUT; }
@@ -1550,9 +1703,9 @@ static void input_record_replay(const char *mode)
         hw.missing_command = 0xF5; result = -I8042_ETIMEDOUT;
     }
     else if (!strcmp(mode, "input-aux-badloop")) {
-        hw.aux_test_reply = 3; hw.loop_reply = 0; result = -I8042_EIO;
+        hw.aux_test_reply = 3; hw.loop_reply = 0; keyboard_only = true;
     } else if (!strcmp(mode, "input-aux-missing")) {
-        hw.aux_test_reply = 3; hw.missing_aux = true; result = -I8042_ETIMEDOUT;
+        hw.aux_test_reply = 3; hw.missing_aux = true; keyboard_only = true;
     } else if (!strcmp(mode, "input-stuck-obf")) { hw.stuck_obf = true; result = -I8042_ETIMEDOUT; }
     else if (!strcmp(mode, "input-final-obf")) { hw.final_obf = true; result = -I8042_ETIMEDOUT; }
     else if (!strcmp(mode, "input-enable-failed")) {
@@ -1563,11 +1716,13 @@ static void input_record_replay(const char *mode)
     if (print_records) printf("[init] input result=%s error=%d\n", result ? "failed" : "ready", result);
     unsigned reads = hw.reads, writes = hw.writes;
     if (result) strcpy(expected_end, "status=FAIL reason=setup");
+    if (keyboard_only) strcpy(expected_end, "status=FAIL reason=stimulus_or_lease");
     replay_input = !result;
     replay_cycles = 0;
-    CHECK(probe_input() == !!result);
+    CHECK(probe_input() == (result != 0 || keyboard_only));
     CHECK(setup_records == native_storage->init_count);
-    if (!result) CHECK(native_storage->stats.active && record_ready && record_pass && !record_fail);
+    if (!result && !keyboard_only) CHECK(native_storage->stats.active && record_ready && record_pass && !record_fail);
+    if (keyboard_only) CHECK(native_storage->stats.active && record_ready && !record_pass && record_fail && native_storage->aux_disabled);
     if (result) CHECK(hw.reads == reads && hw.writes == writes && !record_ready);
     expected_end[0] = 0;
     replay_input = false;
@@ -1582,11 +1737,11 @@ static void test_commands(void)
     CHECK(!b.resets);
     i8042_fault_end();
     begin_fixture(&b);
-    b.resend_count = 2;
-    CHECK(i8042_fault_command(true, 0xF4) == 0 && b.sends == 3);
+    b.resend_count = 1;
+    CHECK(i8042_fault_command(true, 0xF4) == 0 && b.sends == 2);
     struct i8042_stats s;
     i8042_fault_snapshot(&s, 0);
-    CHECK(s.resends == 2 && !s.quarantined && s.last_elapsed_ms <= I8042_REPLY_MS);
+    CHECK(s.resends == 1 && !s.quarantined && s.last_elapsed_ms <= I8042_REPLY_MS);
     i8042_fault_end();
     begin_fixture(&b);
     b.resend_count = 100;
@@ -2375,6 +2530,7 @@ int main(int argc, char **argv)
 {
     if (i8042_buffers_reserve()) return 1;
     if(argc==2 && !strcmp(argv[1],"power-resume")){test_power_resume();return failures ? 1 : 0;}
+    if(argc==2 && !strcmp(argv[1],"vmps2")){test_mouse_bat_and_isolation();return failures ? 1 : 0;}
     setvbuf(stdout,NULL,_IONBF,0);
     if(argc==2 && !strcmp(argv[1],"dukekeys")){test_dukekeys_physical();return failures ? 1 : 0;}
     if(argc==2 && !strcmp(argv[1],"gamekeys")){test_gamekeys_queue();test_gamekeys_overrun();test_wormscrash_capacity();test_wormscrash_wire();return failures ? 1 : 0;}
@@ -2397,6 +2553,7 @@ int main(int argc, char **argv)
     test_policy_and_lifecycle();
     test_native_failures();
     test_native_first();
+    test_mouse_bat_and_isolation();
     test_init_diagnostics();
     test_mouse_negotiation();
     test_extended_mouse_packets();

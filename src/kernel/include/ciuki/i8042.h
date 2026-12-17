@@ -15,8 +15,8 @@
 #define I8042_ENODEV 19             /* fx-e500in: no controller (Linux i8042_flush) */
 /* Bounded, retained native activation evidence. Repeated step names describe
  * separate sequence phases; index is their chronological order. reset_* are
- * device configuration stages, never an unqualified FF/BAT reset. */
-#define I8042_INIT_STEPS 17u   /* fx-e500in combined round: + the native-first irq_proof stage */
+ * device configuration stages; FF/BAT is qualified AUX recovery only. */
+#define I8042_INIT_STEPS 19u   /* native-first stages plus AUX reset/reprobe evidence */
 #define I8042_INIT_LINE 192u
 enum i8042_init_step {
     I8042_INIT_SELF_TEST, I8042_INIT_IFACE_KBD, I8042_INIT_IFACE_AUX,
@@ -53,7 +53,8 @@ struct i8042_stats {
 /* Thread context with IF=1, after registry/scheduler initialization.
  * Firmware-first returns -ENOSYS before claims, PIC changes or port I/O.
  * Native activation transfers only the registry's exact "input" leases.
- * Failure after hardware access retains all claims in quarantine, except on
+ * Mouse failure permits keyboard-only activation with AUX inhibited and
+ * IRQ12 masked. Keyboard/controller failure retains claims in quarantine, except on
  * the native-first path (fx-e500in), where the initial CTR is restored and
  * the claims are released for the firmware input fallback (stats.handback). */
 int i8042_init(void);
