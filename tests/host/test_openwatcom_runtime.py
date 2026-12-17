@@ -33,6 +33,20 @@ def tar_bytes(files):
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_import_from_an_unrelated_directory(self):
+        # Isolated children expose neither the checkout nor scripts/ on
+        # sys.path; cover both direct-file loading and package imports.
+        for package in (False, True):
+            code = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
+                    "from scripts import openwatcom_runtime as runtime" if package else
+                    "import importlib.util; "
+                    f"s=importlib.util.spec_from_file_location('runtime', {str(ROOT / 'scripts/openwatcom_runtime.py')!r}); "
+                    "runtime=importlib.util.module_from_spec(s); s.loader.exec_module(runtime)")
+            with self.subTest(package=package):
+                subprocess.run([sys.executable, '-I', '-B', '-c', code +
+                                '; assert callable(runtime.source_archive.write); '
+                                'assert callable(runtime.prerequisites.pins)'], cwd=self.root, check=True)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

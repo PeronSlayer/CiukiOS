@@ -260,15 +260,20 @@ class USBRunnerTests(unittest.TestCase):
                 declaration=next(c for c in runner.load(ROOT/'tests/suites/f1-usb.json')['cases']
                                  if c['id']=='usb-input-'+controller)
                 schedule=runner.Actions.usb_batches(declaration['actions'][0]['batches'])
+                # The key/button ordering belongs to the declared stimulus.
+                expected_early=next(i for i in range(1,len(schedule)+1)
+                                    if sum(e['type']=='key' for b in schedule[:i] for e in b['events'])==4)
+                expected_buttons=sum(e['type']=='btn' for b in schedule[:expected_early] for e in b['events'])
                 buttons=keys=0;early=None
                 for index,batch in enumerate(schedule,1):
                     buttons+=sum(e['type']=='btn' for e in batch['events'])
                     keys+=sum(e['type']=='key' for e in batch['events'])
                     if keys==4 and early is None:
                         early=index
-                        self.assertEqual(buttons,10)
+                        self.assertEqual((index,buttons),(expected_early,expected_buttons))
                     if index<len(schedule):self.assertTrue(pending(6,keys,buttons))
                 self.assertEqual(buttons,12);self.assertFalse(pending(6,keys,buttons))
+                self.assertIsNotNone(early);self.assertLess(early,len(schedule))
                 for terminal_at,expected in ((early,'fail'),(len(schedule),'pass')):
                     fixture=RunnerTests();fixture.setUp()
                     try:

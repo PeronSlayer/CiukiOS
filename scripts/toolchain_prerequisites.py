@@ -1,4 +1,4 @@
-"""One inventory for recipient compiler/game downloads and CD instructions."""
+"""Pinned recipient compiler/game imports and separate host-audit downloads."""
 # SPDX-License-Identifier: GPL-2.0-only
 import hashlib
 import json
@@ -23,12 +23,13 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def pins(root):
+def pins(root, *, group="prerequisites"):
+    """Resolve one group; only prerequisites participate in recipient rebuilds."""
     config = json.loads((root / CONFIG).read_text())
-    if config["schema_version"] != 1 or not config["prerequisites"]:
+    if config["schema_version"] != 1 or not config.get(group):
         raise ValueError("unsupported or empty toolchain prerequisite inventory")
     rows = {}
-    for spec in config["prerequisites"]:
+    for spec in config[group]:
         pin = json.loads((root / str(safe_path(spec["pin"]))).read_text())
         for key in spec["key"].split("."):
             pin = pin[key]
