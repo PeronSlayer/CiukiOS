@@ -329,8 +329,9 @@ def seed_dos(image, sources, headroom=0):
             "available_bytes_after": remaining, "save_headroom_bytes": headroom}
 
 
-def copy_base_disk(base, image, sources, stage, base_payloads):
+def copy_base_disk(base, image, sources, stage, base_payloads, placed=None):
     """Reformat only a larger release copy; retain Base files and boot areas."""
+    placed = placed or {}
     volume = volume_name(base)
     offset = int(volume.split("@@")[1]) if "@@" in volume else 0
     require(offset == build_image.PART_LBA * 512, "Base partition offset")
@@ -341,7 +342,8 @@ def copy_base_disk(base, image, sources, stage, base_payloads):
         stream.seek(offset); reserved_bytes = stream.read(reserved * 512)
     require(reserved == build_image.FAT_RESERVED and boot[13] == 8 and boot[16] == 2,
             "Base FAT32 recipe mismatch")
-    old_nested = run("mdir", "-b", "-i", volume, "::/system/dos/UNIFIED.IMG")
+    nested_path = "/system/dos/UNIFIED.IMG"
+    old_nested = run("mdir", "-b", "-i", volume, "::" + placed.get(nested_path, nested_path))
     require(old_nested.returncode == 0, "Base DOS payload missing")
     # Use allocated Base content, including directories and FAT metadata;
     # count all replacements again conservatively rather than subtracting them.
@@ -375,9 +377,10 @@ def copy_base_disk(base, image, sources, stage, base_payloads):
         run("mcopy", "-s", "-m", "-p", "-i", new_volume, path, "::/")
     # A DOS -> host -> DOS copy loses DOS-only attributes even with -p.
     # Restore them from the same approved records retained in the manifest.
-    replaced = {name.casefold() for name in sources}
+    replaced = {placed.get(name, name).casefold() for name in sources}
     for row in base_payloads:
-        if row["path"].casefold() in replaced:
+        target = placed.get(row["path"], row["path"])
+        if target.casefold() in replaced:
             continue
         attributes = row.get("attributes", 32)
         require(not attributes & ~0x27, "unsupported Base file attributes")
@@ -385,7 +388,7 @@ def copy_base_disk(base, image, sources, stage, base_payloads):
         if not attributes & 32:
             flags.append("-a")
         if flags:
-            run("mattrib", "-i", new_volume, *flags, "::" + row["path"])
+            run("mattrib", "-i", new_volume, *flags, "::" + target)
     mbr_prefix = bytearray(prefix)
     struct.pack_into("<I", mbr_prefix, 458, (size - offset) // 512)
     with image.open("wb") as dest, new_volume.open("rb") as source:
@@ -399,6 +402,9 @@ def build(root=ROOT):
     root = Path(root).resolve()
     base = root / "build/f0/ciukios.img"
     manifest = json.loads((base.parent / "build-manifest.json").read_text())
+    # Reuse the canonical image's recorded placement, as build_cd does. Paths
+    # omitted from the map (including pinned loader/DOS inputs) stay in place.
+    placed = manifest.get("native_layout", {}).get("placement", {})
     # fx-privpayload: a release variant never inherits private payloads.
     private_payloads.refuse(manifest, "the canonical base image")
     revision, dirty = build_image.git_identity()
@@ -416,16 +422,18 @@ def build(root=ROOT):
         installed = {n: p for n, p in sources.items() if n.startswith("/GAME/")}
         sources = {n: p for n, p in sources.items() if not n.startswith("/GAME/")}
         nested = stage / "UNIFIED.IMG"
-        run("mcopy", "-i", volume_name(base), "::/system/dos/UNIFIED.IMG", nested)
+        nested_path = "/system/dos/UNIFIED.IMG"
+        run("mcopy", "-i", volume_name(base), "::" + placed.get(nested_path, nested_path), nested)
         metadata["geometry"] = build_dos_image.resize_fat16(nested, GAMES_DOS_SECTORS)
         metadata["capacity"] = seed_dos(nested, installed, SAVE_HEADROOM)
         sidecar = stage / "UNIFIED.SHA"; sidecar.write_text(digest(nested) + "\n")
         sources.update({"/system/dos/UNIFIED.IMG": nested, "/system/dos/UNIFIED.SHA": sidecar})
         metadata["installed"] = [{"path": n, "sha256": digest(p), "size": p.stat().st_size} for n, p in installed.items()]
         image = stage / "ciukios.img"
-        metadata["outer_capacity"] = copy_base_disk(base, image, sources, stage, manifest["payloads"])
+        metadata["outer_capacity"] = copy_base_disk(base, image, sources, stage, manifest["payloads"], placed)
         volume = volume_name(image)
-        for name in sources:
+        disk_sources = {placed.get(name, name): source for name, source in sources.items()}
+        for name in disk_sources:
             parent_path = Path(name).parent
             dirs = []
             while str(parent_path) != "/":
@@ -433,7 +441,7 @@ def build(root=ROOT):
             for directory in reversed(dirs):
                 if subprocess.run(["mdir", "-i", volume, "::" + directory], capture_output=True).returncode:
                     run("mmd", "-i", volume, "::" + directory)
-        for name, source in sources.items():
+        for name, source in disk_sources.items():
             run("mcopy", "-o", "-i", volume, source, "::" + name)
         outer_free = free_bytes(volume)
         require(outer_free >= OUTER_HEADROOM, "outer FAT32 reserve exhausted")
@@ -445,15 +453,17 @@ def build(root=ROOT):
             stream.seek(outer_offset + 512); fsinfo = stream.read(512)
             stream.seek(outer_offset + 7 * 512); stream.write(fsinfo)
         result = deepcopy(manifest)
-        replaced = {n.casefold() for n in sources}
-        result["payloads"] = [r for r in manifest["payloads"] if r["path"].casefold() not in replaced]
+        replaced = {n.casefold() for n in disk_sources}
+        result["payloads"] = [r for r in manifest["payloads"]
+                              if placed.get(r["path"], r["path"]).casefold() not in replaced]
         result["payloads"] += build_image.payload_records(sources)
         if "dos" in result:
             result["dos"].update(image_sha256=digest(nested), size=nested.stat().st_size)
             result["dos"]["payloads"] = result["dos"].get("payloads", []) + metadata["installed"]
         result.update(edition="games", base_image_sha256=manifest["image_sha256"],
                       image_sha256=digest(image), games_edition=metadata)
-        build_image.check_payloads(image, result["payloads"], set())
+        disk_payloads = [dict(p, path=placed.get(p["path"], p["path"])) for p in result["payloads"]]
+        build_image.check_payloads(image, disk_payloads, set())
         require(digest(base) == manifest["image_sha256"], "canonical base changed during variant build")
         revision_after, dirty_after = build_image.git_identity()
         require((revision_after, dirty_after) == (revision, False), "source changed during variant build")
