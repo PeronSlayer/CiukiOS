@@ -80,7 +80,14 @@ int ata_dma_setup(struct ata_channel *c, uint16_t base, const struct ata_dma_ops
 static uint8_t bm_read(void *ctx, uint16_t port) {
     struct ata_channel *c=ctx;
     if(c && c->mmio_phys && !c->mmio) return 0xff;
-    return c && c->mmio ? c->mmio[port] : inb(port);
+    uint8_t status = c && c->mmio ? c->mmio[port] : inb(port);
+    /* Linux v6.12 ata_piix.c: piix_vmw_bmdma_status, exact PCI/subsystem
+     * entry in piix_pci_tbl. Only VMware's DMA_ERR indication is spurious. */
+    const struct pci_func *p = c ? c->pci : 0;
+    if (p && p->vendor == 0x8086 && p->device == 0x7111 &&
+        p->sub_vendor == 0x15ad && p->sub_device == 0x1976 &&
+        port == c->dma.base + 2) status &= (uint8_t)~ATA_BM_ERROR;
+    return status;
 }
 static void bm_write(void *ctx, uint16_t port, uint8_t v) {
     struct ata_channel *c=ctx;

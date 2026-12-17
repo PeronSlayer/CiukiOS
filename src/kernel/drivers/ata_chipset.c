@@ -256,7 +256,7 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
         uint8_t status = c->dma.ops->in8(c->dma.ctx, (uint16_t)(port + 2));
         if ((command & 1) || (status & ATA_BM_ACTIVE)) {
             klog("[ata%u] chipset master channel=%u command=%02x status=%02x", c->index, i, command, status);
-            return chipset_refused(c, "chipset_master_busy", -FS_EBUSY);
+            return chipset_refused(c, i == s->channel ? "chipset_master_busy" : "chipset_peer_busy", -FS_EBUSY);
         }
     }
     /* An EH reprogram may meet the other channel's EH on a shared field:

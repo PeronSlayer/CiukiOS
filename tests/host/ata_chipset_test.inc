@@ -379,9 +379,6 @@ static void test_chip_transactions(void)
         if(!failure) {
             CHECK(result==1&&f.channel.devices[0].dma_enabled&&f.channel.devices[0].udma_mode==5);
             CHECK(f.commands==4&&!f.dma_starts);
-        } else if (failure==1) {
-            CHECK(result==1&&!f.channel.stopped&&!f.channel.devices[0].dma_enabled);
-            CHECK(!strcmp(f.channel.chipset.reason,"chipset_readback"));
         } else CHECK(result<0&&f.channel.stopped&&!f.channel.devices[0].dma_enabled);
     }
     for(unsigned fallback=0;fallback<3;fallback++) {

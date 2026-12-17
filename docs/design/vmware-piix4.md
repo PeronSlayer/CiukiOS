@@ -39,9 +39,26 @@ those are hypotheses compatible with the logs, not measured VMware registers.
 Before SET FEATURES is issued, roll back partial config plans in reverse
 order, verifying each owned mask. If the previous configuration is restored
 and the local device and bus master are idle, keep the already identified
-device in PIO and log the refusal reason. Retain containment if rollback or
-local idle proof fails. Apply this to disk and packet discovery. Published
-EH and power-restore callers continue to receive programming errors.
+device in PIO and log the refusal reason. This recovery applies only to the
+82371AB/EB IDE function 8086:7111, for disk and packet discovery. Other
+controllers retain their original containment policy, with the shared checked
+rollback. Published EH and power-restore callers continue to receive errors.
+
+Round 2 (2026-12-17): decide eligibility from the first classified refusal.
+Only a config read-back failure with verified rollback, or a busy peer engine,
+can permit this PIIX4 recovery. Classify the peer separately from the local
+master. A device-status, local-master, transaction-fence or rollback refusal
+remains unsafe even if later samples look idle. Additional idle samples may
+veto recovery; they cannot erase the original refusal.
+
+Linux v6.12 `piix_pci_tbl` lines 150–154 select VMware operations only for
+8086:7111 with subsystem 15ad:1976, before the generic PIIX4 entry.
+`piix_vmw_bmdma_status` (lines 1007–1010), `piix_vmw_ops` and the
+`piix_pata_vmw` port entry mask only DMA_ERR. Apply that exact match at the
+production bus-master status read, preserving every other bit and all command
+reads. Ordinary PIIX4, ICH and other vendors retain DMA_ERR. Intel section
+5.2.2 defines this bit as a real PCI transfer abort on physical PIIX4; the
+subsystem-specific donor quirk is not permission to hide it elsewhere.
 
 This is the existing CiukiOS firmware-PIO policy, with safe recovery of the
 pre-command state; it is not a claim that Linux's unchecked timing callbacks

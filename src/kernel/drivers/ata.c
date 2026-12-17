@@ -1719,13 +1719,19 @@ static unsigned identify_major(const uint8_t data[512])
     for (unsigned i = 1; i < 15; i++) if (w & (1u << i)) v = i;
     return v;
 }
-/* A host timing refusal precedes SET FEATURES. Keep the proven PIO path
- * after a checked rollback, never after a live/ambiguous device command.
+/* A PIIX4 host timing refusal precedes SET FEATURES. Keep the proven PIO path
+ * only after checked rollback or a peer-busy classification. An unsafe first
+ * observation must retain containment even if the device later looks idle.
  * No reset or mode-setting command is needed to continue using PIO. */
 static bool chipset_pio_fallback(struct ata_device *d, int error)
 {
     struct ata_channel *c = d->channel;
-    if (error == -FS_EQUARANTINED || c->mutex.owner != g_current || !g_current ||
+    const struct ata_chipset *s = &c->chipset;
+    if (!s->pci || s->family != ATA_CHIP_PIIX ||
+        s->pci->vendor != 0x8086 || s->pci->device != 0x7111 || !s->reason ||
+        !((error == -FS_EIO && !strncmp(s->reason, "chipset_readback", sizeof("chipset_readback"))) ||
+          (error == -FS_EBUSY && !strncmp(s->reason, "chipset_peer_busy", sizeof("chipset_peer_busy"))))) return false;
+    if (c->mutex.owner != g_current || !g_current ||
         c->active || c->dma.armed || c->dma.started || c->stopped || c->quiescing ||
         c->sleeping || c->modes_published || !c->dma.ops || !c->dma.ops->in8 ||
         (ata_addin_match(c->pci) && !ata_addin_idle(c))) return false;
