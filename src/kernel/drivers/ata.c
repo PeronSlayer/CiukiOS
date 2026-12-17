@@ -1791,11 +1791,12 @@ static int piix_pio_enable(struct ata_device *d, const uint8_t id[512])
         uint32_t sequence;
         e = d->atapi ? packet_select(d, start, end) : select_device(d, start, end, 0);
         if (!e) {
-            device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+            /* Linux v6.12 libata-core.c ata_dev_set_xfermode polls:
+             * some controllers and ATAPI devices omit this interrupt. */
+            device_control(c, c->control_shadow | ATA_NIEN);
             reg_write(c, 1, 3); reg_write(c, 2, (uint8_t)(0x08 | mode));
             e = issue(d, 0xef, start, &sequence);
         }
-        if (!e) e = wait_irq(d, &sequence, start, end);
         if (!e) e = poll_status(d, start, end, 0, ATA_DRQ);
         disarm(c);
         if (e) return e;
@@ -1837,11 +1838,10 @@ __attribute__((noinline)) static int packet_dma_enable(struct ata_device *d, con
     int e = packet_select(d, start, deadline);
     if (!e) {
         d->dma_configuring = true;
-        device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+        device_control(c, c->control_shadow | ATA_NIEN);
         reg_write(c, 1, 3); reg_write(c, 2, (uint8_t)(0x40 | mode));
         e = issue(d, 0xef, start, &sequence);
     }
-    if (!e) e = wait_irq_result(d, &sequence, start, deadline, ATA_CLASSIFY_ABORT);
     for (unsigned samples = 0; !e; samples++) {
         uint8_t st = alternate(c);
         d->status = st;
@@ -2063,12 +2063,11 @@ static int identify(struct ata_device *d)
         if (!e) {
             d->dma_configuring = !negotiated;
             d->issued = false;
-            device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+            device_control(c, c->control_shadow | ATA_NIEN);
             reg_write(c, 1, 3); reg_write(c, 2, (uint8_t)(0x40 | mode));
             e = issue(d, 0xef, start, &sequence);
         }
         int classify = negotiated && c->chipset.family == ATA_CHIP_PIIX ? ATA_CLASSIFY_ABORT : 0;
-        if (!e) e = wait_irq_result(d, &sequence, start, deadline, classify);
         if (!e) e = poll_status_result(d, start, deadline, 0, ATA_DRQ, classify);
         d->dma_configuring = false;
         disarm(c);
@@ -2779,7 +2778,7 @@ static int ata_power_command(struct ata_device *d, uint8_t command)
      * too; its selection never waits for DRDY (packet_select). */
     int e = d->atapi ? packet_select(d, start, end) : select_device(d, start, end, 0);
     if (!e) {
-        device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+        device_control(c, command == 0xef ? c->control_shadow | ATA_NIEN : (uint8_t)(c->control_shadow & ~ATA_NIEN));
         if (command == 0xef) {
             reg_write(c, 1, 3);
             reg_write(c, 2, (uint8_t)(!d->dma_enabled && d->pio_timing.count ?
@@ -2789,7 +2788,7 @@ static int ata_power_command(struct ata_device *d, uint8_t command)
         if(command==0xe3)reg_write(c,2,d->standby_count);
         e = issue(d, command, start, &sequence);
     }
-    if (!e) e = wait_irq_result(d, &sequence, start, end, ATA_CLASSIFY_ABORT);
+    if (!e && command != 0xef) e = wait_irq_result(d, &sequence, start, end, ATA_CLASSIFY_ABORT);
     if (!e) e = poll_status_result(d, start, end, 0, ATA_DRQ, ATA_CLASSIFY_ABORT);
     disarm(c);
     if (e==1) {d->power_sleep_refused=true;e=-FS_EOPNOTSUPP;}

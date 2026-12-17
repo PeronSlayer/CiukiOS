@@ -52,6 +52,8 @@ int ata_chipset_plan_packet(struct ata_chipset *, unsigned, const uint8_t[512], 
 int ata_chipset_program(struct ata_channel *, const struct ata_timing_plan *);
 /* PIIX PIO-only setup can inspect BM ports without allocating DMA buffers. */
 int ata_chipset_program_pio(struct ata_channel *, const struct ata_timing_plan *);
+/* EH only: stopped engine, reset-safe PIIX PIO0 before reset/revalidation. */
+int ata_chipset_reset_pio(struct ata_device *);
 /* Replay only a saved device plan, under the owner's suspended-channel fence. */
 int ata_chipset_restore(struct ata_device *);
 extern const struct ata_config_ops ata_native_config;

@@ -369,6 +369,10 @@ struct fake {
     uint32_t media_sectors;
     unsigned dma_starts, dma_stops, dma_completions;
     bool dma_command, noncontiguous, early_dma_irq, early_dma_ready, reset_loses_udma, absent_ff;
+    /* fx-vmdma round 2: SET FEATURES completes after BSY without INTRQ. */
+    bool set_features_no_irq;
+    unsigned set_features_delay_ms;
+    uint64_t set_features_until;
     /* Discovery model: per-unit reset publication and task files, with host
      * task-file writes broadcast to both units as in QEMU ide/core.c. */
     bool discovery_model, reset_started, hide_packet[2], signature_seen[2], signature_published[2];
@@ -520,6 +524,7 @@ static uint8_t fake_in8(void *ctx, uint16_t port)
     }
     if (port == f->channel.control || r == 7) {
         if (r == 7 && f->pending) { f->pending = false; f->irq_acks++; }
+        if (f->command == 0xef && g_ticks < f->set_features_until) return ATA_BSY;
         if (f->busy_reads) {
             /* The early edge's PIO command becomes ready after N reads. */
             if (!--f->busy_reads) { f->status = 0x48; interrupt(f); }
@@ -676,6 +681,7 @@ static void fake_out8(void *ctx, uint16_t port, uint8_t value)
         if (f->idle_abort) f->status = 0x41;
     }
     if (value == 0xef) {
+        f->set_features_until = g_ticks + f->set_features_delay_ms;
         unsigned mode=f->registers[2][0];
         bool pio=(mode&0xf8)==0x08;
         CHECK(f->registers[1][0] == 3 && (pio ? (mode&7)<=4 :
@@ -736,6 +742,7 @@ static void fake_out8(void *ctx, uint16_t port, uint8_t value)
         f->pending = true; deliver(f);
         return;
     }
+    if (value == 0xef && f->set_features_no_irq) return;
     if (f->fault != NO_IRQ && (!f->writing || f->fault == ERR || f->fault == DF))
         interrupt(f);
 }

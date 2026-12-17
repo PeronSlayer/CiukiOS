@@ -725,6 +725,26 @@ and context-loss resume. An idle-proven unlatched-timing DMA demotion clears
 the stale software `started` flag and the EH DMA mask; resume replays only
 PIO timing and, when IORDY is needed, SET FEATURES PIO.
 
+Round 2 (2026-12-17): Linux v6.12
+[`libata-eh.c`, `ata_eh_reset`, lines 2509–2525](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-eh.c#L2509-L2525)
+sets host PIO0 before reset because the device can lose its negotiated
+timing. For units with a saved PIIX/ICH PIO plan, install PIO0 before EH
+reset or revalidation, then restore host PIO, host DMA when still enabled,
+and the device transfer mode before data I/O. Preserve the negotiated plan
+separately from this temporary timing, including on latching PIIX4. Only
+EH under its channel mutex with a stopped bus master may install this
+reset timing while the device is busy or reports an error; no data command
+is authorized by that write. Missing devices and ownership/engine fences
+still refuse it. Ordinary timing programming retains its idle proof.
+[`libata-core.c`, `ata_dev_set_xfermode`, lines 4146–4171](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-core.c#L4146-L4171)
+uses `ATA_TFLAG_POLLING` for SET FEATURES XFER because controllers and
+ATAPI devices may omit its interrupt. Boot, EH and context replay use the
+existing bounded status polling and error containment with nIEN set for
+this command; other non-data commands retain their interrupt waits.
+Host fixtures check reset-time mode loss, interrupt-free mode setting,
+partial DMA replay payloads (direct and bounced), command LBA order and
+completion accounting across command boundaries.
+
 The other existing family donors were checked: v6.12
 [`pata_via.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/pata_via.c),
 [`pata_sis.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/pata_sis.c),

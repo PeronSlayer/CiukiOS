@@ -216,7 +216,7 @@ static bool chipset_rollback(struct ata_channel *c, const struct ata_timing_plan
     }
     return restored;
 }
-static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *p, bool restore, bool pio)
+static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *p, bool restore, bool pio, bool reset_safe)
 {
     if (!c || !p || p->count > ATA_TIMING_WRITES || !c->chipset.pci ||
         !c->chipset.ops || !c->chipset.ops->read || !c->chipset.ops->write ||
@@ -224,6 +224,7 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
         (c->dma.ops ? !c->dma.ops->in8 : !pio || c->chipset.family != ATA_CHIP_PIIX) ||
         c->mutex.owner != g_current || !g_current ||
         c->active || c->dma.armed || c->dma.started || c->stopped || c->quiescing ||
+        (reset_safe && (!c->eh_mode || c->sleeping)) ||
         (restore ? !c->sleeping || c->sleep_owner != g_current : c->modes_published && !c->eh_mode))
         return chipset_refused(c, "chipset_fence", -FS_EBUSY);
     /* fx-ataerr: after publication only libata's EH (c->eh_mode, channel
@@ -231,7 +232,7 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
      * (libata-core.c ata_do_set_mode -> ->set_dmamode). Linux serializes the
      * shared PIIX fields with a lock (ata_piix.c piix_lock), not by idling
      * the other channel: only the unit's own fields change (masked writes). */
-    bool eh = !restore && c->modes_published;
+    bool eh = !restore && (c->modes_published || reset_safe);
     /* Promise MMIO timing is repaired after hardware SET FEATURES autotiming.
      * Even an empty plan must respect the same sleep/owner/publication fence. */
     if (c->chipset.family == ATA_CHIP_PDC_NEW && !p->count)
@@ -250,7 +251,10 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
             return chipset_refused(c, "chipset_recheck", -FS_EOPNOTSUPP);
     }
     uint8_t drive_status = c->ops->in8(c->port_ctx, c->control);
-    if (!drive_status || drive_status == 0xff || (drive_status & 0xa9)) {
+    /* Linux v6.12 libata-eh.c ata_eh_reset installs PIO0 even on a
+     * failed/busy link. Only the private reset wrapper constructs this
+     * conservative plan; it never authorizes I/O or relaxes engine fences. */
+    if (!drive_status || drive_status == 0xff || (!reset_safe && (drive_status & 0xa9))) {
         klog("[ata%u] chipset device status=%02x", c->index, drive_status);
         return chipset_refused(c, "chipset_device_busy", -FS_EBUSY);
     }
@@ -302,13 +306,27 @@ static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *
     return 0;
 }
 int ata_chipset_program(struct ata_channel *c, const struct ata_timing_plan *p)
-{ return chipset_program(c, p, false, false); }
+{ return chipset_program(c, p, false, false, false); }
 int ata_chipset_program_pio(struct ata_channel *c, const struct ata_timing_plan *p)
-{ return chipset_program(c, p, false, true); }
+{ return chipset_program(c, p, false, true, false); }
+int ata_chipset_reset_pio(struct ata_device *d)
+{
+    if (!d || !d->channel || d->unit >= ATA_DEVICES ||
+        &d->channel->devices[d->unit] != d || !d->present || !d->identified ||
+        !d->pio_timing.count) return -FS_EINVAL;
+    /* Synthetic legacy IDENTIFY selects exactly PIO0 without IORDY.
+     * piix_set_piomode also disables this unit's UDMA bit. Keep d's
+     * negotiated mode and saved plans intact until EH restores them. */
+    uint8_t id[512] = {0};
+    id[1] = d->atapi ? 0x80 : 0;
+    struct ata_timing_plan p = {0};
+    if (ata_piix_pio_plan(&d->channel->chipset, d->unit, id, &p) != 0) return -FS_EINVAL;
+    return chipset_program(d->channel, &p, false, true, true);
+}
 int ata_chipset_restore(struct ata_device *d)
 {
     if (!d || !d->channel || d->unit >= ATA_DEVICES ||
         &d->channel->devices[d->unit] != d || !d->present || !d->identified ||
         !d->power_timing_valid) return -FS_EINVAL;
-    return chipset_program(d->channel, &d->power_timing, true, !d->dma_enabled && d->pio_timing.count);
+    return chipset_program(d->channel, &d->power_timing, true, !d->dma_enabled && d->pio_timing.count, false);
 }

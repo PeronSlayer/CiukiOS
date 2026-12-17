@@ -135,7 +135,9 @@ static void packet_out8(void *ctx, uint16_t port, uint8_t value)
                 f->packet_id[63]&=0xf8ff;
             }
         }
-        interrupt(&f->disk); return;
+        f->busy_until = g_ticks + f->disk.set_features_delay_ms;
+        if (!f->disk.set_features_no_irq) interrupt(&f->disk);
+        return;
     }
     if (r==7) {
         f->command=value; f->pos=0; f->packet_words=0; f->out_command=false;

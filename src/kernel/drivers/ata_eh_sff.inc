@@ -76,17 +76,19 @@ static int eh_nodata(struct ata_device *x, uint8_t command, uint8_t feature, uin
     struct ata_channel *c = x->channel;
     uint64_t start = now(c), end = start + ata_eh_cmd_timeout(&x->eh, command);
     uint32_t sequence;
+    /* Linux v6.12 libata-core.c ata_dev_set_xfermode: ATA_TFLAG_POLLING. */
+    bool polling = command == 0xef && feature == 3;
     eh_internal(c);
     x->issued = false;
     int e = x->atapi ? packet_select(x, start, end) : select_device(x, start, end, 0);
     if (!e) {
-        device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+        device_control(c, polling ? c->control_shadow | ATA_NIEN : (uint8_t)(c->control_shadow & ~ATA_NIEN));
         reg_write(c, 1, feature);
         reg_write(c, 2, count);
         if (command == 0xe7 || command == 0xea) x->write_commands++;
         e = issue(x, command, start, &sequence);
     }
-    if (!e) e = wait_irq(x, &sequence, start, end);
+    if (!e && !polling) e = wait_irq(x, &sequence, start, end);
     if (!e) e = poll_status(x, start, end, 0, ATA_DRQ);
     disarm(c);
     return eh_internal_result(x, command, e);
@@ -177,12 +179,11 @@ static int eh_program_mode(struct ata_device *x, int target, const uint8_t *id)
     x->power_timing = plan; x->power_timing_valid = true;
     return 0;
 }
-/* libata-core.c ata_do_set_mode/ata_dev_set_mode for one unit: the DMA
- * mode allowed by the (possibly lowered) mask, host timing only when it
- * changes (SRST leaves the PCI timing registers as they were), SET
- * FEATURES XFER and the post-SETMODE revalidation. A unit left with no UDMA
- * mode goes PIO (ATA_DNXFER_FORCE_PIO); the boot PIO timing remains in
- * place, so no PIO SET FEATURES is sent. After a reset a disk also gets its
+/* Linux v6.12 libata-core.c ata_do_set_mode/ata_dev_set_mode: restore host
+ * PIO after the reset-safe timing, then host DMA if still enabled, SET
+ * FEATURES XFER and post-SETMODE revalidation. A unit left with no UDMA
+ * goes PIO (ATA_DNXFER_FORCE_PIO), including SET FEATURES when it needs
+ * IORDY. Firmware-only PIO remains unchanged. After a reset a disk gets its
  * READ/WRITE MULTIPLE block size back (identify() establishes it, as the
  * power resume path does). */
 static int eh_set_mode(struct ata_device *x, bool did_reset, const uint8_t *id)
@@ -197,14 +198,21 @@ static int eh_set_mode(struct ata_device *x, bool did_reset, const uint8_t *id)
     if (x->dma_enabled && (target < 0 || !c->dma.ops)) {
         x->dma_enabled = false;
         klog("[ata%u] eh unit=%u mode=pio was=udma%u reason=speed_down", c->index, x->unit, was);
-    } else if (x->dma_enabled) {
-        if (target != x->udma_mode) {
+    }
+    if (x->pio_timing.count) e = ata_chipset_program_pio(c, &x->pio_timing) ? ATA_EH_DEV_EIO : 0;
+    if (!e && x->dma_enabled) {
+        /* PIO setup cleared UDMACTL, even if the selected mode is unchanged. */
+        if (target != x->udma_mode || x->pio_timing.count) {
             e = eh_program_mode(x, target, id);
-            if (!e) klog("[ata%u] eh unit=%u mode=udma%u was=udma%u reason=speed_down", c->index, x->unit, target, was);
+            if (!e && target != was) klog("[ata%u] eh unit=%u mode=udma%u was=udma%u reason=speed_down", c->index, x->unit, target, was);
         }
         /* As identify(): the unit's mode is recorded before SET FEATURES. */
         if (!e) { x->udma_mode = (uint8_t)target; e = eh_nodata(x, 0xef, 3, (uint8_t)(0x40 | target)); }
         if (!e) e = eh_verify_mode(x, target);
+    }
+    if (!e && !x->dma_enabled && x->pio_timing.count) {
+        if (x->pio_iordy) e = eh_nodata(x, 0xef, 3, (uint8_t)(0x08 | x->pio_mode));
+        if (!e) { x->power_timing = x->pio_timing; x->power_timing_valid = true; }
     }
     if (!e && did_reset && !x->atapi && x->multiple_sectors) e = eh_nodata(x, 0xc6, 0, x->multiple_sectors);
     x->eh.xfer.dma = x->dma_enabled;
@@ -376,6 +384,23 @@ static int eh_recover(struct ata_channel *c, struct ata_device *failed, uint32_t
         struct ata_device *bad = 0;
         int kind = 0;
         if (c->stopped || c->quiescing) return -FS_EQUARANTINED;
+        /* libata-eh.c ata_eh_reset (v6.12, lines 2509-2525): a reset
+         * can leave the device at PIO0 while PCI timing remains fast.
+         * Use safe host timing before SRST and IDENTIFY, including a
+         * revalidation without reset; no saved negotiated plan is lost. */
+        bool configure = (action & ATA_EH_ACT_RESET) != 0, timed = false;
+        for (unsigned u = 0; u < ATA_DEVICES; u++) {
+            configure |= revalidate[u];
+            timed |= eh_enabled(&c->devices[u]) && c->devices[u].pio_timing.count;
+        }
+        if (configure && timed) {
+            if (!ata_dma_stop(c)) return -FS_EIO;
+            c->dma.started = false;
+            for (unsigned u = 0; u < ATA_DEVICES; u++) {
+                struct ata_device *x = &c->devices[u];
+                if (eh_enabled(x) && x->pio_timing.count && ata_chipset_reset_pio(x)) return -FS_EIO;
+            }
+        }
         if (action & ATA_EH_ACT_RESET) {
             if (!drained) { eh_drain_fifo(c, data_in); drained = true; }
             int e = eh_reset(c, &did_reset);
