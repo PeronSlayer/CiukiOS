@@ -37,6 +37,8 @@ COMMITWAIT_LINES = (
     'PASS fx-commitwait paged section read: after the wait the page another reader read is used, a removed medium',
     'PASS fx-commitwait paged view fault: the wait holds neither the section lock nor the view',
     'PASS fx-commitwait paged view fault: VirtualProtect and the view\'s unmap run during the wait',
+    # fx-pagergrow round 2 (review r1 finding 6): the retry path refuses as before.
+    'PASS fx-pagergrow: VirtualAlloc refused through the retry path is NO_MEMORY, nothing committed',
 )
 
 

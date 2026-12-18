@@ -125,10 +125,10 @@ static void shape(const char *path)
            clusters, T23_CLUSTERS_FREE, used_clusters, used_files, c);
 }
 
-static void mount(void)
+static void mount(size_t cache_bytes)
 {
     memset(&cache, 0, sizeof(cache)); memset(&vol, 0, sizeof(vol));
-    CHECK(!cache_init(&cache, 2 * MIB));
+    CHECK(!cache_init(&cache, cache_bytes));
     CHECK(!fat_mount(&vol, &cache, &f.dev, 0, f.dev.capacity, true) && !vol.readonly);
     vfs_init(&space); CHECK(!vfs_attach(&space, 2, &vol));
 }
@@ -185,12 +185,81 @@ static void report(const char *name, uint32_t extent, const struct cost *c, cons
            (double)c->cpu_ns / 1e6);
 }
 
+/* fx-pagergrow round 2 (directive item 7, review r1 finding 4): the cost of
+ * a growth's one durability barrier while a writer streams. The barrier
+ * (FAT_TX_COMMIT, cache_barrier_record) drains every dirty block of the
+ * volume's device, then flushes it, with write admission frozen meanwhile
+ * (cache.c barrier_run, s->barrier_active). Here a game file is appended
+ * before each growth (pending write-behind of 0-4 MiB, cache 16 MiB as on
+ * the T23 class of machine) and the growth's device requests are counted.
+ * A writer's own writes wait for the barrier (admission frozen): its
+ * device time below is how long they wait. */
+static void stream_barrier(uint32_t extent)
+{
+    pagefile_close(&pf);
+    unmount();
+    mount(16 * MIB);
+    uint32_t existing = 0;
+    CHECK(!pagefile_init(&pf, &space, 2, "C:/PAGEFILE.SWP", &f.dev));
+    CHECK(!pagefile_backend.open(&pf, &existing) && existing == extent);
+    struct pager_map m;
+    for (uint32_t i = 0; i < existing; i++) CHECK(!pagefile_backend.grow(&pf, i, &m));
+    struct vfs_table game; CHECK(!vfs_table_init(&space, &game, 2));
+    int h = vfs_open(&game, "C:/GAME.SAV", VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0); CHECK(h >= 0);
+    static uint8_t chunk[64u << 10];
+    /* New data (an autosave) and overwrites in place (a file rewritten).
+     * Pending new data stays below 1 MiB: the cache writes initialized data
+     * out at its 1 MiB boundary (fat-metadata-write-behind.md), so a growth
+     * never finds more than that of it, plus the 1 s age of the rest. */
+    static const struct { uint32_t kib; bool overwrite; } load[] = {
+        { 0, false }, { 256, false }, { 512, false }, { 960, false },
+        { 960, true }, { 2048, true }, { 4096, true },
+    };
+    double base_ms = 0, per_mib = 0, worst_ms = 0;
+    uint64_t base_sectors = 0, most_sectors = 0;
+    f.dev.read = meter_read; f.dev.write = meter_write; f.dev.flush = meter_flush;
+    for (unsigned k = 0; k < sizeof(load) / sizeof(load[0]); k++, extent++) {
+        uint64_t position;
+        if (load[k].overwrite) CHECK(!vfs_seek(&game, h, 0, VFS_SEEK_SET, &position) && !position);
+        for (uint32_t done = 0; done < load[k].kib << 10; done += sizeof(chunk)) {
+            memset(chunk, (int)(k * 16 + done / sizeof(chunk)), sizeof(chunk));
+            size_t wrote; CHECK(!vfs_write(&game, h, chunk, sizeof(chunk), &wrote) && wrote == sizeof(chunk));
+        }
+        if (load[k].overwrite) CHECK(!vfs_seek(&game, h, 0, VFS_SEEK_END, &position));
+        struct cache_stats st; cache_stats(&cache, &st);
+        uint32_t dirty = st.dirty_bytes;
+        struct cost c = grow(extent, false, &m);
+        double ms = (double)device_us(&c) / 1000.0;
+        printf("TRACE fx-pagergrow barrier with %u KiB of %s pending (dirty %u KiB): writes=%llu/%llu flushes=%llu "
+               "device_model_ms=%.1f\n", load[k].kib, load[k].overwrite ? "overwrites" : "new game data", dirty >> 10,
+               (unsigned long long)c.writes, (unsigned long long)c.write_sectors, (unsigned long long)c.flushes, ms);
+        CHECK(m.runs == 1 && c.flushes <= 8);
+        /* Every pending sector goes out in the growth's barrier. */
+        CHECK(c.write_sectors >= (uint64_t)dirty / 512);
+        if (!k) { base_ms = ms; base_sectors = c.write_sectors; }
+        else if (c.write_sectors > most_sectors) {
+            /* The slope from the largest pending load. */
+            most_sectors = c.write_sectors;
+            per_mib = (ms - base_ms) * 2048.0 / (double)(c.write_sectors - base_sectors);
+            worst_ms = ms;
+        }
+    }
+    f.dev.read = base_read; f.dev.write = base_write; f.dev.flush = base_flush;
+    printf("TRACE fx-pagergrow T23 barrier model: %.1f ms with nothing pending, +%.1f ms per MiB of pending writes, "
+           "%.1f ms at most here (the cache writes pending data out at 1 MiB; a writer's writes wait as long as the "
+           "barrier: admission is frozen)\n", base_ms, per_mib, worst_ms);
+    /* Deterministic counts: the drain is the pending data, nothing more. */
+    CHECK(per_mib > 50.0 && per_mib < 90.0 && worst_ms < 100.0);
+    CHECK(!vfs_commit(&game, h) && !vfs_close(&game, h));
+    vfs_table_destroy(&game);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
     shape(argv[1]);
     CHECK(!fake_open(&f, argv[1]));
-    mount();
+    mount(2 * MIB);
     uint64_t free0, capacity;
     uint32_t existing = 9;
     CHECK(!pagefile_init(&pf, &space, 2, "C:/PAGEFILE.SWP", &f.dev));
@@ -264,20 +333,30 @@ int main(int argc, char **argv)
      * that a few times, the f0-49 path up to 256 times. */
     printf("TRACE fx-pagergrow T23 with every new-path flush behind 200 ms of game I/O: %.1f ms\n",
            split + new_flushes * (200.0 - T23_FLUSH_US / 1000.0));
+    /* fx-pagergrow round 2 (review r1 finding 6): the assertions are
+     * deterministic counts. The host processor-time ratio (ratio, split,
+     * upper above) depends on host load and the ASan build, so it is only
+     * reported. The counted bound credits the new path with no processor
+     * saving at all: the old path's whole step processor time, plus one
+     * wake-up per new-path flush, plus the new path's device time. */
+    double counted = new_dev + new_flushes * wake + step_cpu;
+    printf("TRACE fx-pagergrow T23 fx-pagergrow, counts only (no processor saving credited): %.1f ms "
+           "(device %.1f + %.0f wake-ups %.1f + processor %.1f)\n", counted, new_dev, new_flushes, new_flushes * wake,
+           step_cpu);
     CHECK(new_flushes <= 8 && old_flushes >= 4 * OLD_STEPS && (double)now.writes / EXTENTS <= 64);
-    CHECK(ratio < 1.0);                         /* the new path's processor time is lower, not only its I/O */
-    CHECK(split < 150.0);                       /* fx-pagergrow target, on the boot-187 split */
-    /* The upper bound moves with the host build (ASan -O1 here; the kernel
-     * is -O2): native -O2 measured 0.59-0.62 for the ratio, 155-162 ms. */
-    CHECK(upper < 0.5 * T23_EXTENT_MS);         /* even on the upper bound, under half the f0-49 extent */
+    CHECK((double)now.write_sectors / EXTENTS <= 128 && now.reads <= old.reads);
+    CHECK(new_dev * 10 < old_dev);              /* device time: a tenth of the f0-49 path or less */
+    CHECK(counted < 150.0);                     /* fx-pagergrow target, on the boot-187 split, from counts */
+    stream_barrier(extent);
     pagefile_close(&pf);
     unmount();
     struct scan_result r = independent_scan(f.fd, 0);
     CHECK(!r.crosslinks && !r.corrupt && !r.lost && !r.divergent);
     fake_close(&f);
     CHECK(!blk_request_pool_host_cleanup());
-    printf("PASS fx-pagergrow T23-shaped growth: %.1f ms per 16 MiB extent on the boot-187 split (upper bound %.1f ms; "
-           "f0-49: %u ms measured), %.1f flushes instead of %.1f, worst device share %.1f ms, checks=%u\n",
-           split, upper, T23_EXTENT_MS, new_flushes, old_flushes, (double)worst_new_us / 1000.0, checks);
+    printf("PASS fx-pagergrow T23-shaped growth: %.1f ms per 16 MiB extent from counts (%.1f ms with the host "
+           "processor ratio, upper bound %.1f ms; f0-49: %u ms measured), %.1f flushes instead of %.1f, worst device "
+           "share %.1f ms, checks=%u\n", counted, split, upper, T23_EXTENT_MS, new_flushes, old_flushes,
+           (double)worst_new_us / 1000.0, checks);
     return 0;
 }

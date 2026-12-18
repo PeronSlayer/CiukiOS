@@ -49,6 +49,10 @@ static struct {
     bool fragment, readonly, busy, detached;
     bool counting; /* fx-commitwait round 2: the volume still counts its free clusters */
     uint32_t grow_ms; /* fx-pagergrow: modelled time of one new extent (manager context) */
+    /* fx-pagergrow round 2: runs inside a growth of a new extent (what other
+     * tasks do while the manager waits for the disk); a refused growth then
+     * also takes grow_ms. */
+    void (*grow_hook)(void);
     void (*during)(struct pager_io *);
     struct pager_io *pending[4];
     bool cancelled[4];
@@ -61,7 +65,8 @@ static int d_open(void *ctx, uint32_t *existing)
 static int d_grow(void *ctx, uint32_t extent, struct pager_map *map)
 {
     (void)ctx;
-    if (disk.grow_error) return disk.grow_error;
+    if (extent >= disk.extents && disk.grow_hook) disk.grow_hook();
+    if (disk.grow_error) { if (extent >= disk.extents) g_ticks += disk.grow_ms; return disk.grow_error; }
     if (extent >= disk.extents) {
         CHECK(extent == disk.extents && disk.free_bytes >= PAGER_EXTENT_BYTES);
         disk.free_bytes -= PAGER_EXTENT_BYTES; disk.extents++;
@@ -1221,9 +1226,12 @@ static void grow_ahead_limits(void)
     printf("PASS fx-pagergrow limits: no growth ahead without room above the disk reserve (manager idle, never blocked), "
            "an admission the disk cannot hold is refused after %u ms\n", refused);
 }
-/* A refused growth ahead of demand blocks growth for GROW_RETRY_MS like a
- * needed one, then is retried while the headroom stays below the mark; the
- * growable space (call 76) comes back with it. */
+/* fx-pagergrow round 2 (review r1 finding 2): a refused growth ahead of
+ * demand backs off only the ahead attempts. It never sets grow_blocked: the
+ * growable space (call 76) stays reported and an admission that needs a
+ * growth during the back-off gets its own attempt at once (round 1 refused
+ * it for GROW_RETRY_MS). Repeated ahead refusals (a volume left read-only)
+ * back off 30 s, 60 s, 120 s ... up to AHEAD_RETRY_MAX_MS. */
 static void grow_ahead_retry(void)
 {
     start(512, 61440, 59187, false);
@@ -1231,21 +1239,267 @@ static void grow_ahead_retry(void)
     uint32_t charged = (uint32_t)(headroom - (int64_t)PAGER_EXTENT_SLOTS - 100);
     CHECK(ledger_commit(MM_USER_SHARED, charged));
     CHECK(ledger_commit_headroom() >= (int64_t)PAGER_EXTENT_SLOTS && ledger_commit_headroom() < low_water());
-    uint32_t extents = pager.extents;
+    uint32_t extents = pager.extents, growable = pager_growable_pages();
     disk.grow_error = -PAGER_EIO;
     g_ticks += 1000; manager();
-    CHECK(pager.extents == extents && pager.grow_blocked && pager.stats.grow_failures == 1 && !pager_growable_pages());
+    CHECK(pager.extents == extents && pager.stats.grow_failures == 1 && !pager.stats.ahead_grows);
+    CHECK(!pager.grow_blocked && pager_growable_pages() == growable && growable);
     disk.grow_error = 0;
-    for (unsigned n = 0; n < 29; n++) { g_ticks += 1000; manager(); }
-    CHECK(pager.extents == extents && pager.grow_blocked && !pager.stats.ahead_grows);
-    for (unsigned n = 0; n < 2; n++) { g_ticks += 1000; manager(); }
-    CHECK(pager.extents > extents && !pager.grow_blocked && pager.stats.ahead_grows && pager_growable_pages());
-    printf("PASS fx-pagergrow ahead retry: a refused growth ahead of demand blocks growth for %u ms, then is retried "
-           "below the mark (extents %u->%u, growable space reported again)\n", GROW_RETRY_MS, extents, pager.extents);
+    for (unsigned n = 0; n < 20; n++) { g_ticks += 1000; manager(); }
+    CHECK(pager.extents == extents && pager.stats.grow_failures == 1 && !pager.stats.ahead_grows); /* backing off */
+    /* A needed admission during the back-off grows on its own, at once. */
+    uint32_t need = (uint32_t)ledger_commit_headroom() + 1;
+    uint64_t t = g_ticks;
+    CHECK(ledger_admit(MM_USER_SHARED, need, true));
+    uint32_t needed_ms = (uint32_t)(g_ticks - t);
+    CHECK(pager.extents == extents + 1 && needed_ms <= 20 && pager.stats.commit_growths >= 1);
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)need);
+    CHECK(ledger_commit_headroom() >= (int64_t)PAGER_EXTENT_SLOTS && ledger_commit_headroom() < low_water());
+    /* Persistent refusal of the ahead attempts: 0, 30, 90, 210 and 450 s in
+     * ten minutes (round 1: one every 30 s, 20 of them). */
+    disk.grow_error = -PAGER_EIO;
+    uint64_t failures = pager.stats.grow_failures;
+    extents = pager.extents;
+    for (unsigned n = 0; n < 600; n++) {
+        g_ticks += 1000; manager();
+        CHECK(!pager.grow_blocked && pager_growable_pages());
+    }
+    unsigned refused = (unsigned)(pager.stats.grow_failures - failures);
+    printf("TRACE fx-pagergrow ahead back-off: %u refused ahead attempts in 600 s, backoff now %u ms\n", refused,
+           pager.ahead_backoff);
+    CHECK(refused == 5 && pager.extents == extents && pager.ahead_backoff == AHEAD_RETRY_MAX_MS);
+    /* A needed admission still makes its own attempt, and its refusal is
+     * the fx-commitwait one (same error, growth then blocked). */
+    t = g_ticks;
+    CHECK(!ledger_admit(MM_USER_SHARED, (uint32_t)ledger_commit_headroom() + 1, true));
+    CHECK(pager.grow_blocked && g_ticks - t <= 20 && pager.stats.grow_failures == failures + refused + 1);
+    disk.grow_error = 0;
+    g_ticks += AHEAD_RETRY_MAX_MS; manager(); /* both blocks over: the next attempt grows and resets them */
+    CHECK(pager.extents == extents + 1 && !pager.grow_blocked && !pager.ahead_blocked && !pager.ahead_backoff);
+    printf("PASS fx-pagergrow ahead retry: a refused growth ahead of demand backs off only the ahead attempts "
+           "(growable space kept, %u refusals in 600 s), a needed admission grows on its own after %u ms\n",
+           refused, needed_ms);
     ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
     CHECK(ledger_reconcile());
 }
 #endif
+/* ---- fx-pagergrow round 2 (review r1 findings 1, 3, 5) ---- */
+/* Finding 1: a commit wait that ends because another thread released
+ * commitment leaves no want behind. Round 1 kept want = extents + 1: the
+ * manager then grew an extent nobody needed (reason=commit) and the store
+ * could not shrink below it. Two cases: the manager runs after the release
+ * and before the waiter (no growth for a covered waiter), and the waiter
+ * leaves first (no growth afterwards, the file stays at its minimum). */
+static uint32_t release_pages;
+static void release_then_manager(void)
+{
+    g_ticks += 10;
+    if (release_pages) { ledger_promise(MM_USER_SHARED, 0, -(int32_t)release_pages); release_pages = 0; }
+    manager(); /* the manager runs before the waiter checks again */
+}
+static void wait_leaves_no_want(void)
+{
+    start(512, 61440, 59187, false);
+    int64_t headroom = ledger_commit_headroom();
+    uint32_t charged = (uint32_t)(headroom - 100);
+    CHECK(ledger_commit(MM_USER_SHARED, charged));
+    uint32_t extents = pager.extents;
+    uint64_t grows = pager.stats.grows;
+    /* Enough comes back for the waiter and above the low-water mark. */
+    release_pages = (uint32_t)low_water() + PAGER_EXTENT_SLOTS; charged -= release_pages;
+    memory_sleep = release_then_manager;
+    CHECK(pager_commit_wait(4000));
+    memory_sleep = drive;
+    printf("TRACE fx-pagergrow covered waiter: extents %u->%u, growths %llu\n", extents, pager.extents,
+           (unsigned long long)(pager.stats.grows - grows));
+    CHECK(pager.extents == extents && pager.stats.grows == grows && !release_pages);
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
+    CHECK(ledger_reconcile());
+    /* The waiter leaves first; then everything is released. */
+    start(512, 61440, 59187, false);
+    headroom = ledger_commit_headroom();
+    charged = (uint32_t)(headroom - 100);
+    CHECK(ledger_commit(MM_USER_SHARED, charged));
+    extents = pager.extents; grows = pager.stats.grows;
+    memory_sleep = give_back_sleep; give_back = 4096; charged -= 4096;
+    CHECK(pager_commit_wait(4000));
+    memory_sleep = drive;
+    CHECK(pager.want == 0);
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
+    for (unsigned n = 0; n < 200; n++) { g_ticks += 1000; manager(); }
+    printf("TRACE fx-pagergrow 200 s after the covered wait and the release: extents=%u want=%u growths=%llu\n",
+           pager.extents, pager.want, (unsigned long long)(pager.stats.grows - grows));
+    CHECK(pager.want == 0 && pager.extents == extents && pager.stats.grows == grows);
+    CHECK(ledger_reconcile());
+    printf("PASS fx-pagergrow covered wait: no growth for a waiter whose pages came back, no want left after it "
+           "(extents stay %u)\n", extents);
+}
+/* Finding 3: a waiter that registers while a growth runs, which then fails,
+ * ends at the refusal (stamped when the growth ended), not at its 10 s
+ * deadline. With a growth ahead of demand that fails, the waiter's own
+ * growth runs next. */
+static struct grow_wait mid_wait;
+static bool mid_listed;
+static void register_mid_growth(void)
+{
+    disk.grow_hook = 0;
+    g_ticks += 30; /* 30 ms into the growth */
+    mid_wait = (struct grow_wait){ .pages = (uint32_t)ledger_commit_headroom() + 100, .want = pager.extents + 1,
+                                   .start = g_ticks };
+    if (mid_listed) { mid_wait.next = pager.waiting; pager.waiting = &mid_wait; waiters_update(); }
+}
+static void wait_during_failed_growth(void)
+{
+    /* A needed growth (headroom below one extent) fails 90 ms after it began. */
+    start(512, 61440, 59187, false);
+    int64_t headroom = ledger_commit_headroom();
+    uint32_t charged = (uint32_t)(headroom - 100);
+    CHECK(ledger_commit(MM_USER_SHARED, charged));
+    uint32_t extents = pager.extents;
+    disk.grow_ms = 60; disk.grow_error = -PAGER_EIO; disk.grow_hook = register_mid_growth; mid_listed = false;
+    g_ticks += 1000; manager();
+    CHECK(pager.grow_blocked && pager.extents == extents && mid_wait.start);
+    uint64_t t = g_ticks;
+    while (!grow_done(&mid_wait) && g_ticks - mid_wait.start < PAGER_COMMIT_WAIT_MS) drive();
+    uint32_t after = (uint32_t)(g_ticks - t);
+    printf("TRACE fx-pagergrow waiter registered 30 ms into a needed growth that failed: ended %u ms after the "
+           "refusal\n", after);
+    CHECK(!after);
+    disk.grow_error = 0; disk.grow_ms = 0;
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
+    CHECK(ledger_reconcile());
+    /* A growth ahead of demand fails while a waiter registers: the waiter's
+     * own growth runs at the next step (finding 2's rule). */
+    start(512, 61440, 59187, false);
+    headroom = ledger_commit_headroom();
+    charged = (uint32_t)(headroom - (int64_t)PAGER_EXTENT_SLOTS - 100);
+    CHECK(ledger_commit(MM_USER_SHARED, charged));
+    extents = pager.extents;
+    disk.grow_ms = 60; disk.grow_error = -PAGER_EIO; disk.grow_hook = register_mid_growth; mid_listed = true;
+    g_ticks += 1000; manager();
+    CHECK(pager.extents == extents && !pager.grow_blocked && pager.ahead_blocked && !grow_done(&mid_wait));
+    disk.grow_error = 0;
+    t = g_ticks;
+    while (!grow_done(&mid_wait) && g_ticks - mid_wait.start < PAGER_COMMIT_WAIT_MS) drive();
+    after = (uint32_t)(g_ticks - t);
+    waiter_leave(&mid_wait);
+    printf("TRACE fx-pagergrow waiter registered 30 ms into a growth ahead of demand that failed: its own growth "
+           "ended the wait %u ms later\n", after);
+    CHECK(pager.extents == extents + 1 && after <= 10 + 60 && !pager.waiting && !pager.want);
+    disk.grow_ms = 0;
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
+    CHECK(ledger_reconcile());
+    printf("PASS fx-pagergrow failed growth: a waiter that registered during it ends at the refusal (needed growth) "
+           "or gets its own growth next (growth ahead of demand)\n");
+}
+/* Finding 5 (round 1 review): shutdown and a growth under way. */
+static int mid_shutdown;
+static void shutdown_mid_growth(void)
+{
+    disk.grow_hook = 0;
+    void (*saved)(void) = memory_sleep;
+    memory_sleep = stalled_manager;
+    mid_shutdown = pager_shutdown();
+    memory_sleep = saved;
+}
+static void quiesce_mid_growth(void) { disk.grow_hook = 0; pager.state = PAGER_QUIESCED; publish(); }
+static void shutdown_during_growth(void)
+{
+    start(512, 61440, 59187, false);
+    int64_t headroom = ledger_commit_headroom();
+    uint32_t charged = (uint32_t)(headroom - 100);
+    CHECK(ledger_commit(MM_USER_SHARED, charged));
+    uint32_t extents = pager.extents;
+    /* The shutdown waits for the growth (bounded by DRAIN_MS: a growth that
+     * never ends refuses the shutdown, as in-flight page I/O does); the file
+     * is not closed under it. */
+    disk.grow_hook = shutdown_mid_growth; mid_shutdown = 1;
+    uint64_t t = g_ticks;
+    g_ticks += 1000; manager();
+    printf("TRACE fx-pagergrow shutdown during a growth: result=%d after %llu ms, detached=%u, extents %u->%u\n",
+           mid_shutdown, (unsigned long long)(g_ticks - t - 1000), disk.detached ? 1u : 0u, extents, pager.extents);
+    CHECK(mid_shutdown == -PAGER_EBUSY && !disk.detached && pager.state == PAGER_ACTIVE);
+    CHECK(pager.extents == extents + 1);
+    /* A store quiesced while it grows publishes nothing; resumed, it maps
+     * the extent the file already holds without a new allocation. */
+    extents = pager.extents;
+    uint32_t disk_extents = disk.extents;
+    charged += (uint32_t)ledger_commit_headroom() - 100;
+    CHECK(ledger_commit(MM_USER_SHARED, (uint32_t)ledger_commit_headroom() - 100));
+    disk.grow_hook = quiesce_mid_growth;
+    g_ticks += 1000; manager();
+    CHECK(pager.extents == extents && disk.extents == disk_extents + 1 && pager.state == PAGER_QUIESCED);
+    CHECK(!pager.grow_blocked && !pager.growing);
+    CHECK(!pager_resume() && pager.state == PAGER_ACTIVE);
+    g_ticks += 1000; manager();
+    CHECK(pager.extents == extents + 1 && disk.extents == disk_extents + 1);
+    CHECK(!pager_shutdown() && disk.detached);
+    CHECK(!pager_resume() && pager.state == PAGER_ACTIVE);
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
+    CHECK(ledger_reconcile());
+    printf("PASS fx-pagergrow shutdown: waits for a growth under way before closing the file; a growth that ends "
+           "after the quiesce publishes nothing and the resumed store maps it without a new allocation\n");
+}
+/* Review r1 finding 6: the redo when another thread changes the range
+ * during the wait. A's VirtualAlloc(MEM_COMMIT) needs a growth; while it
+ * waits (no pin held), thread B commits part of the range (within the
+ * headroom), or releases the whole reservation. */
+static struct uaddr *redo_space;
+static uint32_t redo_base, redo_op;
+static int redo_result;
+static void redo_other(void)
+{
+    if (redo_space) {
+        struct task *saved = g_current;
+        g_current = &task_b;
+        redo_result = redo_op == W32_VM_ALLOC ?
+            ua_w32_change(redo_space, redo_base + PAGE_SIZE, 16 * PAGE_SIZE, W32_VM_ALLOC, W32_PAGE_READWRITE,
+                          PROT_READ | PROT_WRITE, false) :
+            ua_w32_release(redo_space, redo_base, false);
+        g_current = saved;
+        redo_space = 0;
+    }
+    drive();
+}
+static void redo_range_changed(void)
+{
+    for (unsigned k = 0; k < 2; k++) {
+        start(512, 61440, 59187, false);
+        struct uaddr u; CHECK(!ua_init(&u, &u)); u.win32 = true;
+        struct task a = { .id = 97, .name = "hl" };
+        g_current = &a;
+        uint32_t base = 0x30000000u, pages = PAGER_EXTENT_SLOTS;
+        hl_region(&u, base, pages * PAGE_SIZE);
+        int64_t headroom = ledger_commit_headroom();
+        uint32_t charged = (uint32_t)(headroom - 100);
+        CHECK(ledger_commit(MM_USER_SHARED, charged));
+        uint64_t before = snapshot().commit_ram[MM_USER_PRIVATE];
+        redo_space = &u; redo_base = base; redo_op = k ? 0 : W32_VM_ALLOC; redo_result = -1;
+        memory_sleep = redo_other;
+        int err = hl_commit(&u, base, pages);
+        memory_sleep = drive;
+        uint64_t after = snapshot().commit_ram[MM_USER_PRIVATE];
+        printf("TRACE fx-pagergrow redo after %s during the wait: result=%d other=%d private %+lld pages\n",
+               k ? "a release" : "a partial commit", err, redo_result, (long long)(after - before));
+        CHECK(!redo_result && !redo_space);
+        if (!k) {
+            /* Both commits count once: the range is committed as one. */
+            CHECK(!err && after == before + pages);
+            struct ua_extent *e = ua_find(&u, base);
+            CHECK(e && e->w32_state == W32_MEM_COMMIT && e->base == base && e->end == base + pages * PAGE_SIZE);
+        } else {
+            /* The reservation is gone: CONFLICTING_ADDRESSES, nothing charged. */
+            CHECK(err == -EEXIST && after == before && !ua_find(&u, base));
+        }
+        g_current = 0;
+        end_process(&u);
+        ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
+        CHECK(ledger_reconcile());
+    }
+    puts("PASS fx-pagergrow redo: a commit that waited without its pin is repeated on the range as it is now "
+         "(a partial commit by another thread charged once; a released reservation is CONFLICTING_ADDRESSES, "
+         "nothing charged)");
+}
 int main(void)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
@@ -1258,6 +1512,7 @@ int main(void)
 #ifdef PAGER_AHEAD_EXTENTS
     grow_ahead_limits(); grow_ahead_retry();
 #endif
+    wait_leaves_no_want(); wait_during_failed_growth(); shutdown_during_growth(); redo_range_changed();
     CHECK(worst_out_us < 1000 && worst_in_us < 1000 && worst_slice_us < 1000);
     printf("PASS M4 pager checks=%u max_out_step_us=%u max_in_us=%u max_prewrite_slice_us=%u (host ASan CPU, I/O wait excluded)\n",
            checks, worst_out_us, worst_in_us, worst_slice_us);
