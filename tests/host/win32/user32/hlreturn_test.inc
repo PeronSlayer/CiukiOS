@@ -580,7 +580,16 @@ static long hr_di_last;
 static BOOL hr_app_state,hr_di_on_app,hr_app_foreground;
 static unsigned hr_di_app_tries;
 static long hr_di_app_last;
+/* Round 5 (review r4, finding 6): the program leaves the exclusive level in
+ * its WM_ACTIVATE(WA_INACTIVE) handler (SetCooperativeLevel(DDSCL_NORMAL) on
+ * HR_REENTER_DD), once. */
+static void *hr_reenter_dd;
+static BOOL hr_reenter_on;
 static LRESULT W32API hr_active_proc(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if (m==WM_ACTIVATE && !(wp&0xffff) && hr_reenter_on) {
+    hr_reenter_on=0;
+    CHECK(!host_ddraw_coop(hr_reenter_dd,U32_PTR(h),DDT_NORMAL));
+  }
   if (m==WM_ACTIVATE && (wp&0xffff) && hr_di_armed) {
     hr_di_tries++;
     hr_di_last=hr_di_acquire();
@@ -1246,6 +1255,404 @@ static void hr_case_requery(void) {
   CHECK(DestroyWindow(box));
   hr_r4_stop(w,dd);
 }
+/* Round 5 (review r4): the paths round 4 left open. Each case starts as the
+ * round-4 cases do (hr_r4_start: another application is the active one, the
+ * program's window W hidden). */
+extern int hr_di_mouse_open(uintptr_t) __attribute__((weak));
+extern long hr_di_mouse_acquire(void) __attribute__((weak));
+extern long hr_di_mouse_state(void) __attribute__((weak));
+extern void hr_di_mouse_close(void) __attribute__((weak));
+static void hr_r5_stop(HWND w,void *dd) {
+  hr_reenter_on=0;activate_fixture_error=0;
+  if (hr_di_mouse_close) hr_di_mouse_close();
+  hr_r4_stop(w,dd);
+}
+/* The DESK_V3_POINTER requests sent for H since outgoing index FROM: with a
+ * state (RELEASE 0) or releasing it (flags 0). */
+static unsigned hr_pointer_requests(HWND h,UINT from,BOOL release) {
+  struct u32_window *w=u32_window(h);
+  unsigned n=0;
+  for (UINT i=from;w && i<outgoing_count;i++)
+    if (outgoing[i].data[1]==DESK_V3_POINTER && desk_get32(outgoing[i].data+8)==w->wire &&
+        !desk_get32(outgoing[i].data+16)==!!release)
+      n++;
+  return n;
+}
+/* Finding 1: refused at SetCooperativeLevel (the window is activated in the
+ * background: WM_ACTIVATE(WA_ACTIVE) with another application in the
+ * foreground, so a DISCL_FOREGROUND Acquire there fails), then allowed at
+ * SetDisplayMode (the user left the other application meanwhile). The
+ * desktop's activation must reach the program as a complete one, with
+ * WM_ACTIVATE(WA_ACTIVE) at the foreground: the background activation ends
+ * first (one WA_INACTIVE between). The DirectX samples acquire at
+ * WM_ACTIVATE: two tries, the last succeeding. Round 4 sent only
+ * WM_ACTIVATEAPP(TRUE) and WM_NCACTIVATE(TRUE) there: no keyboard in the game. */
+static void hr_case_lateallow(void) {
+  CHECK(hr_di_open && hr_di_acquire && hr_di_state && hr_di_close);
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(hr_di_open(U32_PTR(w)));
+  hr_di_armed=1;hr_di_tries=0;hr_di_last=0;
+  activate_fixture_error=-13;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  activate_fixture_error=0;
+  CHECK(!hr_app_state && GetActiveWindow()==w && hr_di_tries==1 && hr_di_last==DIERR_OTHERAPPHASPRIO_HR);
+  hr_seen_n=0;
+  hr_r4_mode(w,dd);
+  unsigned inactive=hr_count(w,WM_ACTIVATE,0,0),active=hr_count(w,WM_ACTIVATE,1,0),app=hr_count(w,WM_ACTIVATEAPP,1,0),
+      at_inactive=99,at_active=0;
+  hr_count(w,WM_ACTIVATE,0,&at_inactive);hr_count(w,WM_ACTIVATE,1,&at_active);
+  long state=hr_di_state();
+  printf("TRACE fx-hlreturn lateallow offer=%s tries=%u acquire=%08lx state=%08lx inactive=%u active=%u activateapp=%u "
+      "order=%u<%u\n",hr_offer,hr_di_tries,(unsigned long)hr_di_last,(unsigned long)state,inactive,active,app,at_inactive,
+      at_active);
+  CHECK(hr_di_tries==2 && hr_di_last==0 && state==0);
+  CHECK(inactive==1 && active==1 && app==1 && at_inactive<at_active);
+  CHECK(hr_app_state && GetForegroundWindow()==w && GetActiveWindow()==w && GetFocus()==w);
+  hr_r4_stop(w,dd);
+}
+/* Finding 1, the same at a second SetCooperativeLevel: refused at the first,
+ * allowed at the second, which claims the foreground (round 4). The claim of
+ * a window the thread holds in the background was WM_ACTIVATEAPP(TRUE) and
+ * WM_NCACTIVATE(TRUE) only; it is now a complete activation. */
+static void hr_case_relevel(void) {
+  CHECK(hr_di_open && hr_di_acquire && hr_di_state && hr_di_close);
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(hr_di_open(U32_PTR(w)));
+  hr_di_armed=1;hr_di_tries=0;hr_di_last=0;
+  activate_fixture_error=-13;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  activate_fixture_error=0;
+  CHECK(!hr_app_state && hr_di_tries==1 && hr_di_last==DIERR_OTHERAPPHASPRIO_HR);
+  hr_seen_n=0;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  unsigned inactive=hr_count(w,WM_ACTIVATE,0,0),active=hr_count(w,WM_ACTIVATE,1,0),app=hr_count(w,WM_ACTIVATEAPP,1,0);
+  long state=hr_di_state();
+  printf("TRACE fx-hlreturn relevel offer=%s tries=%u acquire=%08lx state=%08lx inactive=%u active=%u activateapp=%u "
+      "foreground=%d\n",hr_offer,hr_di_tries,(unsigned long)hr_di_last,(unsigned long)state,inactive,active,app,
+      GetForegroundWindow()==w);
+  CHECK(hr_di_tries==2 && hr_di_last==0 && state==0);
+  CHECK(inactive==1 && active==1 && app==1 && hr_app_state && GetForegroundWindow()==w && !IsWindowVisible(w));
+  hr_r4_mode(w,dd);
+  CHECK(hr_di_tries==2 && hr_count(w,WM_ACTIVATE,1,0)==1 && hr_di_state()==0 /* nothing more at the mode */);
+  hr_r4_stop(w,dd);
+}
+/* Finding 1 on a renderer thread: refused at SetCooperativeLevel, then
+ * SetDisplayMode on another thread, where the policy allows the activation.
+ * The window's thread is told (U32_FOREGROUND notice 5) and ends its
+ * background activation when it next reads its messages, before the
+ * desktop's activation, which is then a complete one. */
+static void hr_case_latenotice(void) {
+  CHECK(hr_di_open && hr_di_acquire && hr_di_state && hr_di_close);
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(hr_di_open(U32_PTR(w)));
+  hr_di_armed=1;hr_di_tries=0;hr_di_last=0;
+  activate_fixture_error=-13;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  activate_fixture_error=0;
+  CHECK(!hr_app_state && GetActiveWindow()==w && hr_di_tries==1 && hr_di_last==DIERR_OTHERAPPHASPRIO_HR);
+  hr_seen_n=0;
+  unsigned n0=ui_kernel_message_calls(W32_MSG_NOTIFY);
+  ui_kernel_switch(3);
+  BOOL may=w32_user_display_activate_may(U32_PTR(w),U32_DISPLAY_ASK);
+  ui_kernel_switch(0);
+  unsigned notices=ui_kernel_message_calls(W32_MSG_NOTIFY)-n0;
+  MSG m;
+  for (unsigned i=0;i<4;i++) while (PeekMessageA(&m,0,0,0,1)) DispatchMessageA(&m);
+  unsigned early_inactive=hr_count(w,WM_ACTIVATE,0,0);
+  ShowWindow(w,8 /* SW_SHOWNA: the renderer's SetDisplayMode shows it */);
+  alttab_active(w); /* the desktop grants the renderer's foreground request */
+  unsigned active=hr_count(w,WM_ACTIVATE,1,0),app=hr_count(w,WM_ACTIVATEAPP,1,0);
+  long state=hr_di_state();
+  printf("TRACE fx-hlreturn latenotice offer=%s may=%d notices=%u inactive=%u active=%u activateapp=%u tries=%u "
+      "acquire=%08lx state=%08lx\n",hr_offer,may,notices,early_inactive,active,app,hr_di_tries,(unsigned long)hr_di_last,
+      (unsigned long)state);
+  CHECK(may);
+  CHECK(hr_di_tries==2 && hr_di_last==0 && state==0);
+  CHECK(notices==1 && early_inactive==1 && active==1 && app==1 && hr_app_state);
+  hr_r4_stop(w,dd);
+}
+/* Finding 2: SetCooperativeLevel repeated while the policy still refuses.
+ * The window is already the thread's active window (the background form):
+ * nothing is sent again, as on Windows (Wine 10.0 set_active_window:
+ * previous == hwnd) and in round 3. Round 4 ended and restarted the
+ * background activation at each call (WA_INACTIVE, WA_ACTIVE, the focus out
+ * and in, the keyboard state cleared). */
+static void hr_case_repeat(void) {
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  activate_fixture_error=-13;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  CHECK(GetActiveWindow()==w && GetFocus()==w && !hr_app_state && hr_count(w,WM_ACTIVATE,1,0)==1);
+  hr_seen_n=0;
+  unsigned queries=may_fixture_requests;
+  for (unsigned i=0;i<3;i++) CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  activate_fixture_error=0;
+  unsigned repeat=hr_seen_n;
+  printf("TRACE fx-hlreturn repeat offer=%s messages=%u queries=%u active=%d focus=%d\n",hr_offer,repeat,
+      may_fixture_requests-queries,GetActiveWindow()==w,GetFocus()==w);
+  CHECK(!repeat /* nothing sent again */);
+  CHECK(may_fixture_requests-queries==3 && GetActiveWindow()==w && GetFocus()==w && !hr_app_state);
+  /* Allowed at the mode: one complete activation (finding 1). */
+  hr_r4_mode(w,dd);
+  CHECK(hr_count(w,WM_ACTIVATE,0,0)==1 && hr_count(w,WM_ACTIVATE,1,0)==1 && hr_count(w,WM_ACTIVATEAPP,1,0)==1);
+  hr_r4_stop(w,dd);
+}
+/* Finding 3: the program shows its window itself between SetCooperativeLevel
+ * (allowed: the claimed foreground) and SetDisplayMode, while the user works
+ * in another application: ShowWindow's activation is refused (its button
+ * flashes). SetDisplayMode does not ask the policy for a visible window; its
+ * foreground request is refused and flashes once. The claim and the
+ * activation end at that first refused call; retries ask only the policy.
+ * Round 4 kept the claim: the program saw itself in the foreground, with a
+ * DISCL_FOREGROUND device acquired, while another application had the
+ * keyboard. */
+static void hr_case_shownfail(void) {
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  CHECK(hr_app_state && GetForegroundWindow()==w);
+  activate_fixture_error=-13;
+  ShowWindow(w,5 /* SW_SHOW */);
+  unsigned shown_flashes=hr_flashes;
+  CHECK(IsWindowVisible(w));
+  hr_seen_n=0;
+  DWORD r=host_ddraw_mode(dd,640,480,hr_bpp);
+  unsigned app_off=hr_count(w,WM_ACTIVATEAPP,0,0),inactive=hr_count(w,WM_ACTIVATE,0,0),flashes=hr_flashes-shown_flashes;
+  BOOL fg=GetForegroundWindow()==w;
+  printf("TRACE fx-hlreturn shownfail offer=%s result=%08x showwindow_flashes=%u flashes=%u activateapp_off=%u "
+      "inactive=%u foreground=%d\n",hr_offer,(unsigned)r,shown_flashes,flashes,app_off,inactive,fg);
+  CHECK(r==0x887600e1u /* DDERR_NOEXCLUSIVEMODE */);
+  CHECK(app_off==1 && inactive==1 && !fg);
+  CHECK(flashes==1 && !hr_app_state && GetActiveWindow()!=w && GetFocus()!=w && !w32_user_display_foreground());
+  for (unsigned i=0;i<3;i++) CHECK(host_ddraw_mode(dd,640,480,hr_bpp)==0x887600e1u);
+  CHECK(hr_flashes==shown_flashes+1 && hr_count(w,WM_ACTIVATEAPP,0,0)==1 && IsWindowVisible(w));
+  activate_fixture_error=0;
+  hr_seen_n=0;
+  alttab_active(w);
+  hr_whole_activation(w,"shownfail click");
+  unsigned tries=0;
+  CHECK(hr_wait_loop(dd,10,&tries) && tries==1 && hr_launch_mode && GetForegroundWindow()==w);
+  hr_r4_stop(w,dd);
+}
+/* Finding 3, the non-required show: the ddraw-windowed shim's primary
+ * surface shows the window whatever the desktop answers (round 2). Refused,
+ * the claim and the activation end there as well. */
+static void hr_case_primaryfail(void) {
+  CHECK(host_ddraw_primary && host_ddraw_surface_free && host_ddraw_windowed_shim);
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  host_ddraw_windowed_shim(dd,1);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL) && !IsWindowVisible(w));
+  CHECK(hr_app_state && GetForegroundWindow()==w);
+  hr_seen_n=0;
+  activate_fixture_error=-13;
+  void *s=host_ddraw_primary(dd);
+  activate_fixture_error=0;
+  unsigned app_off=hr_count(w,WM_ACTIVATEAPP,0,0),inactive=hr_count(w,WM_ACTIVATE,0,0);
+  BOOL fg=GetForegroundWindow()==w;
+  printf("TRACE fx-hlreturn primaryfail offer=%s surface=%d visible=%d flashes=%u activateapp_off=%u inactive=%u "
+      "foreground=%d\n",hr_offer,!!s,IsWindowVisible(w),hr_flashes,app_off,inactive,fg);
+  CHECK(s && IsWindowVisible(w));
+  CHECK(app_off==1 && inactive==1 && !fg);
+  CHECK(hr_flashes==1 && !hr_app_state && GetActiveWindow()!=w);
+  hr_seen_n=0;
+  alttab_active(w);
+  hr_whole_activation(w,"primaryfail click");
+  host_ddraw_surface_free(s);
+  hr_r4_stop(w,dd);
+}
+/* Finding 4: SetDisplayMode refused on a renderer thread four times while
+ * the window's thread does not read its messages: one notice on its way, not
+ * one per retry (W32_MSG_NOTIFY, the kernel's notify-message call, counted by
+ * the fixture kernel); after the window's thread ended its activation, a
+ * further refusal has nothing to end and sends none. */
+static void hr_case_noticeonce(void) {
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  CHECK(hr_app_state && GetActiveWindow()==w);
+  MSG m;
+  for (unsigned i=0;i<4;i++) while (PeekMessageA(&m,0,0,0,1)) DispatchMessageA(&m);
+  hr_seen_n=0;
+  unsigned n0=ui_kernel_message_calls(W32_MSG_NOTIFY);
+  ui_kernel_switch(3);
+  activate_fixture_error=-13;
+  for (unsigned i=0;i<4;i++) CHECK(!w32_user_display_activate_may(U32_PTR(w),U32_DISPLAY_ASK));
+  activate_fixture_error=0;
+  ui_kernel_switch(0);
+  unsigned n1=ui_kernel_message_calls(W32_MSG_NOTIFY);
+  for (unsigned i=0;i<4;i++) while (PeekMessageA(&m,0,0,0,1)) DispatchMessageA(&m);
+  unsigned app_off=hr_count(w,WM_ACTIVATEAPP,0,0),inactive=hr_count(w,WM_ACTIVATE,0,0);
+  unsigned n2=ui_kernel_message_calls(W32_MSG_NOTIFY);
+  ui_kernel_switch(3);
+  activate_fixture_error=-13;
+  CHECK(!w32_user_display_activate_may(U32_PTR(w),U32_DISPLAY_ASK));
+  activate_fixture_error=0;
+  ui_kernel_switch(0);
+  unsigned n3=ui_kernel_message_calls(W32_MSG_NOTIFY);
+  printf("TRACE fx-hlreturn noticeonce offer=%s notices=%u,%u activateapp_off=%u inactive=%u\n",hr_offer,n1-n0,n3-n2,
+      app_off,inactive);
+  CHECK(n1==n0+1 /* one notice for four refusals */);
+  CHECK(app_off==1 && inactive==1 && GetActiveWindow()!=w);
+  CHECK(n3==n2 /* nothing left to end: no notice */);
+  hr_r4_stop(w,dd);
+}
+/* Finding 5: every end of the claim reaches DirectInput (Wine 10.0
+ * dinput_main.c handle_foreground_lost). SetActiveWindow(0) ends the claim:
+ * a DISCL_FOREGROUND keyboard acquired during it is no longer acquired. */
+static void hr_case_dinoactive(void) {
+  CHECK(hr_di_open && hr_di_acquire && hr_di_state && hr_di_close);
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(hr_di_open(U32_PTR(w)));
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  CHECK(GetForegroundWindow()==w && hr_di_acquire()==0 && hr_di_state()==0);
+  SetActiveWindow(0);
+  long state=hr_di_state();
+  printf("TRACE fx-hlreturn dinoactive offer=%s foreground=%d state=%08lx\n",hr_offer,GetForegroundWindow()==w,
+      (unsigned long)state);
+  CHECK(GetForegroundWindow()!=w);
+  CHECK(state!=0 /* DIERR_INPUTLOST: not the foreground window */);
+  hr_r4_stop(w,dd);
+}
+/* Finding 5: the end of the level (DDSCL_NORMAL without a mode) ends the
+ * claim silently; DirectInput is told: the exclusive mouse acquired during
+ * the claim is no longer acquired, and the pointer state it asked for (kept
+ * dormant by the desktop, client.c DESK_V3_POINTER) is released. */
+static void hr_case_diend(void) {
+  CHECK(hr_di_mouse_open && hr_di_mouse_acquire && hr_di_mouse_state && hr_di_mouse_close);
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(hr_di_mouse_open(U32_PTR(w)));
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  UINT mark=outgoing_count;
+  long acquired=hr_di_mouse_acquire();
+  unsigned held=hr_pointer_requests(w,mark,0);
+  CHECK(acquired==0 && held==1 && hr_di_mouse_state()==0);
+  mark=outgoing_count;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_NORMAL));
+  long mouse_state=hr_di_mouse_state();
+  unsigned released=hr_pointer_requests(w,mark,1);
+  printf("TRACE fx-hlreturn diend offer=%s foreground=%d mouse_state=%08lx held=%u released=%u\n",hr_offer,
+      GetForegroundWindow()==w,(unsigned long)mouse_state,held,released);
+  CHECK(GetForegroundWindow()!=w);
+  CHECK(mouse_state!=0 && released==1);
+  hr_r5_stop(w,dd);
+}
+/* Finding 5: the claim ends by the refusal of SetDisplayMode. DirectInput
+ * already lost the exclusive mouse there (round 4), but USER kept the
+ * desktop's dormant pointer state: the user's click then applied a hidden,
+ * relative, clipped pointer to the window (desk_pointer_wake) although no
+ * device held it. Its release is sent, and the click is a complete
+ * activation. */
+static void hr_case_ptrrelease(void) {
+  CHECK(hr_di_mouse_open && hr_di_mouse_acquire && hr_di_mouse_state && hr_di_mouse_close);
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(hr_di_mouse_open(U32_PTR(w)));
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  UINT mark=outgoing_count;
+  CHECK(hr_di_mouse_acquire()==0 && hr_pointer_requests(w,mark,0)==1);
+  mark=outgoing_count;
+  activate_fixture_error=-13;
+  CHECK(host_ddraw_mode(dd,640,480,hr_bpp)==0x887600e1u);
+  activate_fixture_error=0;
+  long mouse_state=hr_di_mouse_state();
+  unsigned released=hr_pointer_requests(w,mark,1),held=hr_pointer_requests(w,mark,0);
+  printf("TRACE fx-hlreturn ptrrelease offer=%s mouse_state=%08lx released=%u held=%u\n",hr_offer,
+      (unsigned long)mouse_state,released,held);
+  CHECK(mouse_state!=0);
+  CHECK(released==1 && !held);
+  hr_seen_n=0;
+  alttab_active(w);
+  hr_whole_activation(w,"ptrrelease click");
+  hr_r5_stop(w,dd);
+}
+/* Finding 6: refused at SetDisplayMode, the program leaves the exclusive
+ * level in its WM_ACTIVATE(WA_INACTIVE) handler, which runs inside the
+ * policy's answer. DirectDraw then shows and asks nothing for that window.
+ * Round 4 went on: it showed the window and its foreground request flashed. */
+static void hr_case_reenter(void) {
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  CHECK(hr_app_state && GetForegroundWindow()==w);
+  hr_reenter_dd=dd;hr_reenter_on=1;
+  activate_fixture_error=-13;
+  DWORD r=host_ddraw_mode(dd,640,480,hr_bpp);
+  activate_fixture_error=0;
+  BOOL visible=IsWindowVisible(w);
+  unsigned flashes=hr_flashes;
+  printf("TRACE fx-hlreturn reenter offer=%s result=%08x handler=%d visible=%d flashes=%u mode=%d\n",hr_offer,
+      (unsigned)r,!hr_reenter_on,visible,flashes,hr_launch_mode);
+  CHECK(r==0x887600e1u && !hr_reenter_on);
+  CHECK(!visible && !flashes);
+  CHECK(!hr_launch_mode && GetForegroundWindow()!=w);
+  hr_r5_stop(w,dd);
+}
+/* Review r4's missing cases (not round-4 defects). A stale notice: refused
+ * on a renderer thread, then the desktop activates the window (the user
+ * clicked its button) before the window's thread reads the notice, which
+ * then ends nothing. */
+static void hr_case_stale(void) {
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  ShowWindow(w,8 /* SW_SHOWNA: the renderer's SetDisplayMode showed it */);
+  CHECK(IsWindowVisible(w));
+  ui_kernel_switch(3);
+  activate_fixture_error=-13;
+  CHECK(!w32_user_display_activate_may(U32_PTR(w),U32_DISPLAY_REFUSED));
+  activate_fixture_error=0;
+  ui_kernel_switch(0);
+  hr_seen_n=0;
+  UINT on[2]={1,1};
+  event(u32_window(w),DESK_V3_ACTIVATE,on,2);
+  u32_pump();
+  CHECK(GetForegroundWindow()==w);
+  MSG m;
+  for (unsigned i=0;i<4;i++) while (PeekMessageA(&m,0,0,0,1)) DispatchMessageA(&m);
+  printf("TRACE fx-hlreturn stale offer=%s activateapp_off=%u inactive=%u foreground=%d active=%d app=%d\n",hr_offer,
+      hr_count(w,WM_ACTIVATEAPP,0,0),hr_count(w,WM_ACTIVATE,0,0),GetForegroundWindow()==w,GetActiveWindow()==w,
+      hr_app_state);
+  CHECK(!hr_count(w,WM_ACTIVATEAPP,0,0) && !hr_count(w,WM_ACTIVATE,0,0));
+  CHECK(GetForegroundWindow()==w && GetActiveWindow()==w && GetFocus()==w && hr_app_state);
+  hr_r4_stop(w,dd);
+}
+/* A notice to a window destroyed before its thread reads it ends nothing and
+ * leaves nothing behind: the next program's refusal is told as before. */
+static void hr_case_gone(void) {
+  HWND w;void *dd;
+  hr_r4_start(&w,&dd);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  ui_kernel_switch(3);
+  activate_fixture_error=-13;
+  CHECK(!w32_user_display_activate_may(U32_PTR(w),U32_DISPLAY_ASK));
+  activate_fixture_error=0;
+  ui_kernel_switch(0);
+  host_ddraw_free(dd);
+  CHECK(DestroyWindow(w));
+  MSG m;
+  for (unsigned i=0;i<4;i++) while (PeekMessageA(&m,0,0,0,1)) DispatchMessageA(&m);
+  CHECK(!IsWindow(w));
+  hr_r4_stop(0,0);
+  hr_r4_start(&w,&dd);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  hr_seen_n=0;
+  ui_kernel_switch(3);
+  activate_fixture_error=-13;
+  CHECK(!w32_user_display_activate_may(U32_PTR(w),U32_DISPLAY_ASK));
+  activate_fixture_error=0;
+  ui_kernel_switch(0);
+  for (unsigned i=0;i<4;i++) while (PeekMessageA(&m,0,0,0,1)) DispatchMessageA(&m);
+  printf("TRACE fx-hlreturn gone offer=%s activateapp_off=%u inactive=%u\n",hr_offer,hr_count(w,WM_ACTIVATEAPP,0,0),
+      hr_count(w,WM_ACTIVATE,0,0));
+  CHECK(hr_count(w,WM_ACTIVATEAPP,0,0)==1 && hr_count(w,WM_ACTIVATE,0,0)==1 && GetActiveWindow()!=w);
+  hr_r4_stop(w,dd);
+}
 /* First menu: the program builds its page inside one handler. For each
  * control it shows, it erases the page's background again outside WM_PAINT
  * (RDW_ERASENOW; its handler paints through BeginPaint, as MFC programs do)
@@ -1368,6 +1775,11 @@ static void test_hlreturn(const char *only) {
     {"appacquire",hr_case_appacquire},{"initacquire",hr_case_initacquire},{"fgwait",hr_case_fgwait},
     {"once",hr_case_once},{"reachable",hr_case_reachable},{"modefail",hr_case_modefail},
     {"notice",hr_case_notice},{"requery",hr_case_requery},
+    {"lateallow",hr_case_lateallow},{"relevel",hr_case_relevel},{"latenotice",hr_case_latenotice},
+    {"repeat",hr_case_repeat},
+    {"shownfail",hr_case_shownfail},{"primaryfail",hr_case_primaryfail},{"noticeonce",hr_case_noticeonce},
+    {"dinoactive",hr_case_dinoactive},{"diend",hr_case_diend},{"ptrrelease",hr_case_ptrrelease},
+    {"reenter",hr_case_reenter},{"stale",hr_case_stale},{"gone",hr_case_gone},
     {"return",hr_case_return},{"launch",hr_case_launch},{"hidden",hr_case_hidden},
     {"pieces",hr_case_pieces},{"bounded",hr_case_bounded},
     {"erase",hr_case_erase},{"stopped",hr_case_stopped}};

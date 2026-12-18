@@ -894,6 +894,11 @@ HWND u32_set_active(HWND h, BOOL flash) {
     if (u32_claimed == old) { /* fx-hlreturn round 4: as the foreground above */
       u32_claimed = 0;
       t->app_active = 0;
+      /* Round 5 (review r4, finding 5): DirectInput's foreground check
+       * follows every end of the claim (Wine 10.0 dinput_main.c
+       * cbt_hook_proc -> handle_foreground_lost unacquires the
+       * DISCL_FOREGROUND devices of the window that loses the activation). */
+      u32_input_focus();
     }
   }
   if (h && w) {
@@ -1228,6 +1233,12 @@ static BOOL activate_app_wanted(struct u32_window *w, struct u32_thread *t) {
           * fx-hlvideo): a window of this process has the desktop's foreground */
          !(u32_foreground && u32_window(u32_foreground)) && !IsWindowVisible(w->handle);
 }
+/* Round 5 (review r4, finding 1): thread T holds hidden H in the background
+ * form of the exclusive level's activation (refused at SetCooperativeLevel:
+ * u32_activate_background, active without the foreground). */
+static BOOL unshown_background(struct u32_thread *t, HWND h) {
+  return t && h && t->app_unshown == h && t->input->active == h && t->input->active_background == h && !t->app_active;
+}
 void W32API w32_user_display_activate_app(uintptr_t hwnd) {
   U32_GUARD;
   struct u32_window *w = u32_window((HWND)hwnd);
@@ -1239,7 +1250,29 @@ void W32API w32_user_display_activate_app(uintptr_t hwnd) {
   if (u32_window(h) != w || !activate_app_wanted(w, t))
     return;
   if (may) {
+    /* Round 5 (review r4, finding 1): refused at an earlier
+     * SetCooperativeLevel, the window is the thread's active window in the
+     * background; activating the thread's active window again sends no
+     * WM_ACTIVATE (Wine 10.0 win32u/input.c set_active_window: previous ==
+     * hwnd), so the claim gave WM_ACTIVATEAPP(TRUE) and WM_NCACTIVATE(TRUE)
+     * only, and a program that acquires DirectInput at WM_ACTIVATE never saw
+     * WA_ACTIVE at the foreground. As at a refusal (round 4, decision 1), the
+     * background activation ends first; the claim is then a complete one. */
+    if (unshown_background(t, h)) {
+      unshown_inactive(t);
+      if (u32_window(h) != w || !activate_app_wanted(w, t))
+        return;
+    }
     activate_thread(w, 1, 1, 0, 1);
+    return;
+  }
+  /* Round 5 (review r4, finding 2): refused again while the window is
+   * already the thread's active window (the background form of an earlier
+   * call): nothing is sent, as Windows activates the active window without a
+   * message (Wine 10.0 set_active_window: previous == hwnd) and as round 3
+   * did; ending and restarting it cleared the keyboard state on every call. */
+  if (t->input->active == h) {
+    t->app_unshown = h;
     return;
   }
   /* A hidden window's earlier activation made the program active; with the
@@ -1276,32 +1309,74 @@ static void unshown_inactive(struct u32_thread *t) {
  * hidden HWND for its display mode (ddraw native.c unshown_show). TRUE when
  * the desktop's foreground policy allows it now; otherwise the mode fails
  * (DDERR_NOEXCLUSIVEMODE) and the program's own activation of the window ends
- * (unshown_inactive). REFUSED: the activation itself was refused after the
- * policy allowed it (a change in between); only the end. Round 4 (finding 3):
- * DirectDraw then shows the window without activating it and asks for the
- * foreground once, whose refusal flashes its taskbar button.
+ * (unshown_inactive). HOW (w32/user_surface.h): U32_DISPLAY_ASK asks the
+ * policy; U32_DISPLAY_REFUSED: the activation itself was refused after the
+ * policy allowed it (a change in between, or a window DirectDraw did not ask
+ * for: round 5, finding 3); only the end. Round 4 (finding 3): DirectDraw then
+ * shows the window without activating it and asks for the foreground once,
+ * whose refusal flashes its taskbar button.
  * Round 4 (review r3, finding 5): asked on a thread other than the window's
  * (a renderer thread's SetDisplayMode), the claimed foreground ends at once
  * and the window's thread is told (U32_FOREGROUND 4, messages.c), which ends
- * its activation there: the activation messages belong to that thread. */
-BOOL W32API w32_user_display_activate_may(uintptr_t hwnd, BOOL refused) {
+ * its activation there: the activation messages belong to that thread.
+ * Round 5 (review r4, finding 1): allowed, a background activation of the
+ * window (refused at SetCooperativeLevel) ends first, so that the desktop's
+ * activation is a complete one (WM_ACTIVATE(WA_ACTIVE) at the foreground);
+ * on another thread the window's thread is told (U32_FOREGROUND 5).
+ * Finding 4: a notice goes only when there is something to end, and one at a
+ * time: a renderer that retries while the window's thread is blocked does not
+ * fill that thread's queue. The window's thread runs the notice with
+ * U32_DISPLAY_NOTICE_END (4) or U32_DISPLAY_NOTICE_BACKGROUND (5). */
+static HWND notice_sent[2]; /* the window a notice is on its way to: [0] end, [1] background */
+static void foreground_notice(struct u32_window *w, UINT kind) {
+  if (notice_sent[kind] == w->handle)
+    return;
+  DWORD saved = GetLastError();
+  if (SendNotifyMessageA(w->handle, U32_FOREGROUND, kind ? 5 : 4, 0))
+    notice_sent[kind] = w->handle;
+  SetLastError(saved);
+}
+BOOL W32API w32_user_display_activate_may(uintptr_t hwnd, BOOL how) {
   U32_GUARD;
   struct u32_window *w = u32_window((HWND)hwnd);
+  struct u32_thread *t = u32_thread();
+  if (how == U32_DISPLAY_NOTICE_END || how == U32_DISPLAY_NOTICE_BACKGROUND) {
+    /* The window's thread reads a notice (messages.c); a stale one (the
+     * desktop activated the window meanwhile, or it is gone) ends nothing. */
+    UINT kind = how == U32_DISPLAY_NOTICE_BACKGROUND;
+    if (notice_sent[kind] == (HWND)hwnd)
+      notice_sent[kind] = 0;
+    if (!w || w->parent || !t || w->tid != t->id)
+      return 0;
+    if (kind ? unshown_background(t, w->handle) : t->app_unshown == w->handle)
+      unshown_inactive(t);
+    return 0;
+  }
   if (!w || w->parent)
     return 1;
-  if (!refused && foreground_may(w->handle))
+  BOOL own = t && w->tid == t->id;
+  if (how == U32_DISPLAY_ASK && foreground_may(w->handle)) {
+    if (u32_window((HWND)hwnd) != w)
+      return 1;
+    if (own) {
+      if (unshown_background(t, w->handle))
+        unshown_inactive(t);
+    } else if (unshown_background(u32_existing_thread(w->tid), w->handle)) {
+      foreground_notice(w, 1);
+    }
     return 1;
-  struct u32_thread *t = u32_thread();
+  }
   if (u32_window((HWND)hwnd) != w)
     return 0;
-  if (!t || w->tid != t->id) {
+  if (!own) {
+    struct u32_thread *o = u32_existing_thread(w->tid);
+    BOOL pending = u32_claimed == w->handle || (o && o->app_unshown == w->handle);
     if (u32_claimed == w->handle) {
       u32_claimed = 0;
       u32_input_focus();
     }
-    DWORD saved = GetLastError();
-    SendNotifyMessageA(w->handle, U32_FOREGROUND, 4, 0);
-    SetLastError(saved);
+    if (pending)
+      foreground_notice(w, 0);
     return 0;
   }
   if (t->app_unshown == w->handle)
@@ -1312,15 +1387,21 @@ BOOL W32API w32_user_display_activate_may(uintptr_t hwnd, BOOL refused) {
  * activate a window of its thread the application is not the active one, and
  * its next activation sends WM_ACTIVATEAPP(TRUE). Nothing is sent now:
  * DDSCL_NORMAL places the window with SWP_NOACTIVATE. Round 4: the claimed
- * foreground ends with the activation it stood for, as quietly. */
+ * foreground ends with the activation it stood for, as quietly. Round 5
+ * (review r4, finding 5): DirectInput is told (u32_input_focus), as at every
+ * other end of the claim: a DISCL_FOREGROUND device of the window loses its
+ * acquisition, and the pointer state an exclusive mouse asked for meanwhile is
+ * released at the desktop (CiukiUserInputPointer). */
 void W32API w32_user_display_activate_end(uintptr_t hwnd) {
   U32_GUARD;
   struct u32_window *w = u32_window((HWND)hwnd);
   struct u32_thread *t = w ? u32_existing_thread(w->tid) : 0;
   if (t && t->app_unshown == w->handle) {
     t->app_active = 0;
-    if (u32_claimed == w->handle)
+    if (u32_claimed == w->handle) {
       u32_claimed = 0;
+      u32_input_focus();
+    }
   }
 }
 static void activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid, BOOL unshown) {
@@ -1551,14 +1632,32 @@ static BOOL pointer_request(HWND h, BOOL capture) {
   desk_put32(b + 16, use_clip ? bounds.bottom - bounds.top : 0);
   return pointer_wire(w, b);
 }
+/* fx-hlreturn round 5 (review r4, finding 5): the window whose pointer state
+ * this process asked for while the desktop's foreground was not its own (a
+ * DirectInput mouse acquired during a claimed foreground, internal.h
+ * u32_claimed). The desktop keeps such a state dormant in the window's record
+ * and applies it when that input becomes the foreground one
+ * (apps/desktop/client.c DESK_V3_POINTER, input.c desk_pointer_wake). It
+ * releases an active state itself when the foreground leaves
+ * (desk_v3_pointer_release), never a dormant one, so the release is sent here
+ * when the state ends; otherwise the user's click applied a hidden, relative,
+ * clipped pointer that USER no longer knew of. Wine 10.0 dlls/dinput/mouse.c
+ * mouse_unacquire releases the clip of an exclusive mouse (ClipCursor(NULL)). */
+static HWND pointer_dormant;
 BOOL W32API CiukiUserInputPointer(HWND hwnd, UINT flags) {
   U32_GUARD;
   if (flags & ~3u || (flags && !u32_window(hwnd)))
     return 0;
-  HWND old = relative_window, exclusive = u32_input_exclusive;
+  HWND old = relative_window, exclusive = u32_input_exclusive, dormant = pointer_dormant;
   if (!flags && (!u32_foreground || (!old && !exclusive))) {
     relative_window = 0;
     u32_input_exclusive = 0;
+    pointer_dormant = 0;
+    if (dormant && !u32_foreground && u32_window(dormant)) {
+      DWORD saved = GetLastError();
+      (void)pointer_request(dormant, 0);
+      SetLastError(saved);
+    }
     if (exclusive)
       u32_cursor_publish(); /* fx-gamecursor */
     return 1;
@@ -1574,6 +1673,7 @@ BOOL W32API CiukiUserInputPointer(HWND hwnd, UINT flags) {
     u32_input_exclusive = exclusive;
     return 0;
   }
+  pointer_dormant = !u32_foreground && (relative_window || u32_input_exclusive) ? target : 0;
   /* fx-gamecursor: the exclusive window's thread counts one lower (icons.c). */
   if (u32_input_exclusive != exclusive)
     u32_cursor_publish();
@@ -1727,6 +1827,11 @@ void u32_input_window_destroyed(HWND h) {
   }
   if (h && u32_claimed == h)
     u32_claimed = 0;   /* fx-hlreturn round 4: windows.c then tells DirectInput (u32_input_focus) */
+  /* Round 5: the desktop drops the window's record at CLOSED; a notice on its
+   * way to it finds no window (u32_invoke). */
+  if (h && pointer_dormant == h) pointer_dormant = 0;
+  for (UINT k = 0; h && k < 2; k++)
+    if (notice_sent[k] == h) notice_sent[k] = 0;
   /* The desktop retires the authoritative pointer at CLOSED. Retire USER's
    * aliases too, so a later window cannot reissue a dead HWND's capture. */
   if (relative_window == h) relative_window = 0;

@@ -8,10 +8,12 @@ did not report a full-screen frame to USER (CIUKI_HLRETURN_UNREPORTED; the
 report itself is checked in every Mesa family's WGL suite,
 tests/host/mesa_presented.h). The cases of round 2 are compared with the merge
 of round 1, whose runtime reports its frames, and those of round 3 with round
-2 (da57b256a), those of round 4 with round 3 (165398c73). Where a case names a check, the base must fail at that check
+2 (da57b256a), those of round 4 with round 3 (165398c73), those of round 5 with
+round 4 (fa6113412). Where a case names a check, the base must fail at that check
 (review r2, finding 4: a case proves its own item). Every build links the
-production DirectInput engine (round 3, the dinput case), and so does the
-round 3 and round 4 comparison builds.
+production DirectInput engine (round 3, the dinput case), and so do the
+round 3, 4 and 5 comparison builds. Each comparison build is made when a test
+first needs it (round 5), so a run filtered to one round builds one base.
 CIUKI_HLRETURN_SKIP_BASE=1 runs only the fixed tree."""
 import os
 import subprocess
@@ -25,6 +27,7 @@ BASE = 'f9804afd0'
 ROUND2_BASE = 'b294fdf90'  # round 1 merged; its OpenGL runtime reports its frames
 ROUND3_BASE = 'da57b256a'  # round 2
 ROUND4_BASE = '165398c73'  # round 3 merged
+ROUND5_BASE = 'fa6113412'  # round 4
 DINPUT = [ROOT/'sdk/win32/input/directinput.c', ROOT/'sdk/win32/input/formats.c',
           ROOT/'tests/host/play_observer_bridge.c', ROOT/'tests/host/win32/user32/hlreturn_dinput.c']
 UNITS = ('sdk/win32/user32/display.c', 'sdk/win32/user32/paint.c',
@@ -77,6 +80,23 @@ ROUND4 = {
     'notice': (OFFERS, (16,), 'app_off==1'),
     'requery': (OFFERS, (16,), 'GetActiveWindow()==box'),
 }
+# Round 5 (review r4): against round 4. `stale` and `gone` are the review's
+# missing cases, which round 4 already passes.
+ROUND5 = {
+    'lateallow': (OFFERS, (16,), 'hr_di_tries==2'),
+    'relevel': (OFFERS, (16,), 'hr_di_tries==2'),
+    'latenotice': (OFFERS, (16,), 'hr_di_tries==2'),
+    'repeat': (OFFERS, (16,), '!repeat'),
+    'shownfail': (OFFERS, (16,), 'app_off==1 && inactive==1 && !fg'),
+    'primaryfail': (OFFERS, (16,), 'app_off==1 && inactive==1 && !fg'),
+    'noticeonce': (OFFERS, (16,), 'n1==n0+1'),
+    'dinoactive': (OFFERS, (16,), 'state!=0'),
+    'diend': (OFFERS, (16,), 'mouse_state!=0 && released==1'),
+    'ptrrelease': (OFFERS, (16,), 'released==1 && !held'),
+    'reenter': (OFFERS, (16,), '!visible && !flashes'),
+    'stale': ((), (16,)),
+    'gone': ((), (16,)),
+}
 
 
 def round4_sources():
@@ -103,24 +123,37 @@ def run(binary, case, offer, bpp, unreported=False):
     return p.returncode, '\n'.join(lines[-6:])
 
 
+# The comparison builds: output directory, extra sources, substituted units.
+BASES = {
+    'base': lambda: ('base', (), old_sources(UNITS, BASE)),
+    'round2': lambda: ('round2-base', (), old_sources(UNITS, ROUND2_BASE)),
+    'round3': lambda: ('round3-base', DINPUT, old_sources(UNITS, ROUND3_BASE)),
+    'round4': lambda: ('round4-base', DINPUT, round4_sources()),
+    'round5': lambda: ('round5-base', DINPUT, old_sources(UNITS, ROUND5_BASE)),
+}
+
+
 class ReturnTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True, exist_ok=True)
+        cls.build_fixture = staticmethod(build_fixture)
         cls.fixed = build_fixture(OUT/'fixed', extra_sources=DINPUT)
-        cls.base = cls.round2 = cls.round3 = cls.round4 = None
-        if not os.environ.get('CIUKI_HLRETURN_SKIP_BASE'):
-            cls.base = build_fixture(OUT/'base', substitute=old_sources(UNITS, BASE))
-            cls.round2 = build_fixture(OUT/'round2-base', substitute=old_sources(UNITS, ROUND2_BASE))
-            cls.round3 = build_fixture(OUT/'round3-base', extra_sources=DINPUT,
-                                       substitute=old_sources(UNITS, ROUND3_BASE))
-            cls.round4 = build_fixture(OUT/'round4-base', extra_sources=DINPUT, substitute=round4_sources())
+        cls.bases = {}
+
+    def base_fixture(self, name):
+        if os.environ.get('CIUKI_HLRETURN_SKIP_BASE'):
+            return None
+        if name not in self.bases:
+            out, extra, substitute = BASES[name]()
+            self.bases[name] = self.build_fixture(OUT/out, extra_sources=list(extra), substitute=substitute)
+        return self.bases[name]
 
     def matrix(self, case, cases=CASES, base='base', unreported=True):
         red, depths = cases[case][:2]
         where = cases[case][2] if len(cases[case]) > 2 else None
-        base = getattr(self, base)
+        base = self.base_fixture(base)
         for offer in OFFERS:
             for bpp in depths:
                 with self.subTest(case=case, offer=offer, bpp=bpp):
@@ -161,6 +194,9 @@ for _case in ROUND3:
 for _case in ROUND4:
     setattr(ReturnTests, 'test_round4_'+_case,
             lambda self, c=_case: self.matrix(c, ROUND4, 'round4', unreported=False))
+for _case in ROUND5:
+    setattr(ReturnTests, 'test_round5_'+_case,
+            lambda self, c=_case: self.matrix(c, ROUND5, 'round5', unreported=False))
 
 
 if __name__ == '__main__':

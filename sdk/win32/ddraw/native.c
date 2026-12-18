@@ -476,6 +476,10 @@ static struct {
   BOOL band;
   BOOL refused; /* round 4: shown without activation after a refusal; its taskbar button flashed */
 } unshown;
+/* w32_user_display_activate_may's second argument (w32/user_surface.h
+ * U32_DISPLAY_ASK, U32_DISPLAY_REFUSED; USER is bound by name, bind_user). */
+#define DD_USER_ASK 0
+#define DD_USER_REFUSED 1
 static void exclusive_topmost(uintptr_t hwnd, DWORD change) {
   if (!user.place || !user.get_window_long)
     return;
@@ -640,19 +644,41 @@ DDRESULT dd_native_exclusive_show(uintptr_t hwnd, BOOL mode) {
  * WM_ACTIVATEAPP(TRUE) before it retries waited for good. */
 static DDRESULT unshown_show(uintptr_t hwnd, BOOL required) {
   BOOL waiting = (user.visible && !user.visible(hwnd)) || (hwnd == unshown.hwnd && unshown.refused);
-  BOOL may = !required || !waiting || !user.activate_may || user.activate_may(hwnd, 0);
-  if (!may && hwnd == unshown.hwnd && unshown.refused)
+  BOOL may = !required || !waiting || !user.activate_may || user.activate_may(hwnd, DD_USER_ASK);
+  /* Round 5 (review r4, finding 6): the policy's answer can end the
+   * program's activation here, on its thread (WM_ACTIVATE(WA_INACTIVE),
+   * WM_ACTIVATEAPP(FALSE)), and a handler that leaves the exclusive level
+   * (SetCooperativeLevel(DDSCL_NORMAL), Release) ends this wait: nothing is
+   * shown or asked for a window whose program left exclusive mode. */
+  if (hwnd != unshown.hwnd)
+    return DDERR_NOEXCLUSIVEMODE;
+  if (!may && unshown.refused)
     return DDERR_NOEXCLUSIVEMODE;
   DDRESULT result = exclusive_show(hwnd, unshown.band);
   if (hwnd != unshown.hwnd)
     return result;
-  if (!result || !required) {
+  if (!result) {
     unshown.hwnd = 0;
     unshown.refused = 0;
     return result;
   }
-  if (may && waiting && user.activate_may)
-    (void)user.activate_may(hwnd, 1);
+  /* Round 5 (review r4, finding 3): the activation was refused although the
+   * policy was not asked (a window the program showed itself, or the
+   * ddraw-windowed shim's primary surface) or allowed it: the program's own
+   * activation of the window (the claimed foreground, or its background form)
+   * ends at this first refusal, as when the policy refuses, so that no
+   * program keeps seeing itself in the foreground while another application
+   * has the keyboard; the retries then ask only the policy (REFUSED), so the
+   * taskbar button flashes once. */
+  if (may && user.activate_may)
+    (void)user.activate_may(hwnd, DD_USER_REFUSED);
+  if (hwnd != unshown.hwnd)
+    return result;
+  if (!required) {
+    unshown.hwnd = 0;
+    unshown.refused = 0;
+    return result;
+  }
   unshown.refused = 1;
   return result;
 }
