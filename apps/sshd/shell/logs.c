@@ -3,7 +3,8 @@
  * ciuki-status prints key=value lines for scripts/ciuki_deploy.py:
  *   build=<kernel build id> (uname release)
  *   identity=<sha256 of /System/SFC.LST>  (the installed identity, update lane 2)
- *   base=<image sha256|unknown>            (/System/Update/BASE.TXT once an update ran; read by the kernel)
+ *   base=<image sha256|unknown|busy|unreadable> (/System/Update/BASE.TXT once an update ran; read by the
+ *                                          kernel; busy: an update operation is running, try again)
  *   version=... from /System/BUILD.TXT
  *   uptime_ms=, uptime=, network=, ipv4=, account=, admin=
  * ciuki-logs prints BOOT.LOG of the LOGS folder (boot), BOOT1/BOOT2.LOG, SSH.LOG
@@ -81,10 +82,16 @@ int shell_status(struct shell *s)
     char hex[65];
     if (file_sha256("/System/SFC.LST", hex) == 0) shell_printf(s, "identity=%s\n", hex);
     else shell_write(s, "identity=unknown\n");
+    /* fx-updatedist round 8 (review r7 finding 2): the kernel's READ answers EBUSY after waiting two seconds for a
+     * running update operation: base=busy (try again), not base=unknown, which means that no update wrote
+     * BASE.TXT yet (ENOENT); any other error is base=unreadable. */
     char base[80] = "unknown"; size_t base_n = 0;
     if (!ciuki_update_read("BASE.TXT", base, sizeof(base) - 1, &base_n, NULL, NULL)) {
         base[base_n] = 0; base[strcspn(base, "\r\n")] = 0;
-    } else snprintf(base, sizeof(base), "unknown");
+    } else {
+        int e = errno;
+        snprintf(base, sizeof(base), "%s", e == EBUSY ? "busy" : e == ENOENT ? "unknown" : "unreadable");
+    }
     shell_printf(s, "base=%s\n", base[0] ? base : "unknown");
     print_file_lines(s, "/System/BUILD.TXT", "", 8);
     struct ciuki_devices_info *d = calloc(1, sizeof(*d));

@@ -123,6 +123,8 @@ static const char *installed_file(const char *path){
     if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs\\CRASH3.TXT"))
         return "CiukiOS crash sequence=9\nExecutable: diario_privato.exe\nPID: 51 TID: 51\nNative fault\n";
     if(!strcmp(path,f.installed_native ? "E:\\CiukiOS\\System\\BUILD.TXT" : "E:\\SYSTEM\\BUILD.TXT"))return "schema=1\nsource_commit=unknown\n";
+    /* fx-updatedist round 8 (review r7 finding 3): the update folder is the physical \SYSTEM\UPDATE on both layouts */
+    if(!strcmp(path,"E:\\SYSTEM\\UPDATE\\BASE.TXT"))return "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\n";
     return NULL;
 }
 static int read_file(void *c,const char *path,char *out,size_t cap,size_t *length){
@@ -872,7 +874,9 @@ static void rescue_collect(void){
         static const char *const names[]={"BOOT/BOOT.LOG","BOOT/BOOT1.LOG","LOGS/SCANDISK.LOG","SYSTEM/BUILD.TXT","HARDWARE/SETUPHW.TXT","STATE/RESCUE.LOG",
             "STATE/RECORDS.TXT","STATE/DRIVERS.TXT","README.TXT","MANIFEST.TXT",
             /* round 2 (review finding 9): held and profile crash reports, the raw records */
-            "CRASH/u000003e8-WCRASH0.TXT","CRASH/P0-CRASH1.TXT","STATE/RAWRECORDS.TXT",0};
+            "CRASH/u000003e8-WCRASH0.TXT","CRASH/P0-CRASH1.TXT","STATE/RAWRECORDS.TXT",
+            /* round 8 (review r7 finding 3): update:BASE.TXT from \SYSTEM\UPDATE in both layouts */
+            "SYSTEM/BASE.TXT",0};
         for(unsigned i=0;names[i];i++){
             char *text=zip_entry(names[i]);if(!text){fprintf(stderr,"no %s\n",names[i]);assert(!"rescue entry");}
             assert(!strstr(text,"Mario") && !strstr(text,"192.168.1.9") && !strstr(text,"lettera") && !strstr(text,"foto.jpg") &&
@@ -893,6 +897,8 @@ static void rescue_collect(void){
         char *manifest=zip_entry("MANIFEST.TXT");
         assert(strstr(manifest,"mode=rescue") && strstr(manifest,"boot 1 BOOT1.LOG end=failed") && strstr(manifest,"missing  BOOT/BOOT2.LOG"));
         assert(!strstr(manifest,"SSH") && strstr(manifest,"missing  HARDWARE") == NULL && strstr(manifest,"plog:0:CRASH1.TXT") && !strstr(manifest,"NETSURF"));
+        assert(strstr(manifest,"ok       SYSTEM/BASE.TXT") && !strstr(manifest,"missing  SYSTEM/BASE.TXT"));   /* round 8 */
+        { char *base=zip_entry("SYSTEM/BASE.TXT"); assert(base && strstr(base,"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")); free(base); }
         free(manifest);
         char *readme=zip_entry("README.TXT");assert(strstr(readme,"installed system"));free(readme);
         free(f.zip);f.zip=NULL;st_free(&a);

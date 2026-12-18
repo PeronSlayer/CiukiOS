@@ -8529,7 +8529,10 @@ the update flag, then answers EBUSY. CLEAR refuses a standard user
 the complete download. Round 7: every entry of C:\SYSTEM\UPDATE but
 NATIVE.LAY is POLICY_SECRET (no session, administrators included, opens
 it; only the kernel's own table does), so no program can hold an update
-file open against FEED, CLEAR, RESET or an installation. READ (every
+file open against FEED, CLEAR, RESET or an installation. Round 8: this
+holds on both layouts and by every spelling: C:\SYSTEM\UPDATE is the
+physical update folder on layout 0 and on layout 1 (native), where
+/System/Update and /CiukiOS/System/Update are views onto it. READ (every
 session) gives a session the three files it showed: `name` "" or
 "FEED.TXT" (FEEDTXT.NEW when FEED.TXT is absent), "APPLIED.TXT" or
 "BASE.TXT" (any case; EINVAL otherwise): up to `length` bytes (1 to
@@ -17506,7 +17509,9 @@ open, or that INFO waited two seconds for a running update operation: try
 again later. CLEAR refuses a standard user (EACCES) only when the
 channel's verified feed, at its floor, still offers the complete download.
 Round 7: C:\SYSTEM\UPDATE's files (all but NATIVE.LAY) are open to no
-session, administrators included; READ (CIUKI_UPDATE_CACHE_READ, every
+session, administrators included, on both layouts and by every spelling
+(round 8: on layout 1 /System/Update and /CiukiOS/System/Update are views
+onto that physical folder); READ (CIUKI_UPDATE_CACHE_READ, every
 session; job->name "" or FEED.TXT, APPLIED.TXT, BASE.TXT; job->data and
 job->length a buffer of 1 to CIUKI_UPDATE_CACHE_FEED_MAX bytes) copies the
 file and sets job->total (its size), job->held (bytes copied) and

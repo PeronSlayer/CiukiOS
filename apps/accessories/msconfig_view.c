@@ -168,6 +168,9 @@ static void sv_start(struct msconfig_app *a)
     sv_show(a);
     if (e == -EINVAL) snprintf(a->message, sizeof(a->message), _("Type a folder that starts with / to look for other files."));
     else if (e) snprintf(a->message, sizeof(a->message), _("Signature Verification could not complete: %s."), ciuki_strerror(-e));
+    /* fx-updatedist round 8: the catalogue's trust could not be checked now (an update running, a read error) */
+    else if (a->sv.catalog == SV_CATALOG_UNKNOWN)
+        snprintf(a->message, sizeof(a->message), _("%u files scanned. The system catalog could not be checked now: no file is trusted. Try again later."), a->sv.scanned);
     else if (a->sv.catalog < 0) snprintf(a->message, sizeof(a->message), _("%u files scanned. The system catalog does not match the signed update: no file is trusted."), a->sv.scanned);
     else snprintf(a->message, sizeof(a->message), _("%u files scanned: %u signed, %u not signed."), a->sv.scanned, a->sv.signed_files, a->sv.unsigned_files);
     status(a, a->message);

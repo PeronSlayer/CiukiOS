@@ -209,7 +209,9 @@ static void show(struct upd_app *a)
     set_disabled(a, UPD_CHECK, !a->host || !a->host->check || busy);
     set_disabled(a, UPD_DOWNLOAD, !a->host || !a->host->download || a->online!=UPD_ONLINE_RESULT || a->check.status!=OTA_FOUND || pending || busy);
     set_disabled(a, UPD_AUTO, !a->host || !a->host->config);
-    set_disabled(a, UPD_HISTORY, !a->host || !a->host->history);
+    /* round 8: History is disabled while its read runs and while this window installs (the installation holds the
+     * update flag, so the read would only end with "cannot be read now"). */
+    set_disabled(a, UPD_HISTORY, !a->host || !a->host->history || a->history_read || staging(a));
     set_disabled(a, UPD_RESTART, !pending || busy);
     set_disabled(a, UPD_CANCEL_STAGED, !pending || busy);
     set_disabled(a, UPD_CONFIRM, !(a->status.state == CIUKI_UPDATE_STATE_ARMED && (a->status.flags & CIUKI_UPDATE_FLAG_HELD)) || busy);
@@ -417,6 +419,21 @@ static void online_done(struct upd_app *a,struct upd_worker *w)
         info(a,UPD_D_INFO,text,DU_DLG_ICON_ERROR);
     } else info(a,UPD_D_INFO,upd_ota_text(w->status),w->status==OTA_DAMAGED ? DU_DLG_ICON_ERROR : DU_DLG_ICON_WARNING);
 }
+/* Round 8: an Update History read on its own thread (history_open, history_done). */
+struct upd_history_read {
+    pthread_t thread;
+    const struct upd_host *host;
+    int done, result;
+    char text[1024];
+};
+static void history_done(struct upd_app *a);
+/* The read ended and its dialog may open: never over another dialog (a check's result, Automatic Updates), which
+ * it waits for; a closing window takes it at once and shows nothing. */
+static int history_ready(const struct upd_app *a)
+{
+    return a->history_read && __atomic_load_n(&a->history_read->done, __ATOMIC_ACQUIRE) &&
+           (!a->ui->dialog.kind || a->closing || a->close_after);
+}
 /* Round 2: the refused installation of the download. */
 static void cached_refused(struct upd_app *a,const struct upd_worker *w)
 {
@@ -434,6 +451,7 @@ static void cached_refused(struct upd_app *a,const struct upd_worker *w)
 }
 void upd_poll(struct upd_app *a)
 {
+    if(history_ready(a)) history_done(a);   /* round 8 */
     if(a->worker && __atomic_load_n(&a->worker->done,__ATOMIC_ACQUIRE)) {
         struct upd_worker *w=a->worker; pthread_join(w->thread,NULL); a->worker=NULL;
         if(w->kind!=UPD_WORK_STAGE) { online_done(a,w); free(w); return; }
@@ -453,10 +471,15 @@ void upd_poll(struct upd_app *a)
        (a->prompted_sequence!=a->status.sequence || strcmp(a->prompted_target,a->status.target)))restart_prompt(a);
 }
 static void update_service(struct du_ui *u,void *ctx)
-{ (void)u; struct upd_app *a=ctx; if(a->worker && __atomic_load_n(&a->worker->done,__ATOMIC_ACQUIRE))upd_poll(a); }
+{
+    (void)u; struct upd_app *a=ctx;
+    if((a->worker && __atomic_load_n(&a->worker->done,__ATOMIC_ACQUIRE)) || history_ready(a))upd_poll(a);
+}
 void upd_destroy(struct upd_app *a)
 {
     if(a->worker) { __atomic_store_n(&a->worker->cancel,1,__ATOMIC_RELEASE); pthread_join(a->worker->thread,NULL); free(a->worker); a->worker=NULL; }
+    /* round 8: the history read ends by itself (the kernel's wait is at most two seconds) */
+    if(a->history_read) { pthread_join(a->history_read->thread,NULL); free(a->history_read); a->history_read=NULL; }
 }
 /* fx-areafix-life2: a close request during an install, retry or restore
  * step used to be refused without a word. The step is a kernel update
@@ -522,12 +545,38 @@ void upd_notes_refused(struct upd_app *a, int result)
     info(a, UPD_D_INFO, _("CiukiOS could not open the release notes. Open ciukios.com in the web browser to read them."), DU_DLG_ICON_WARNING);
 }
 /* fx-updatedist: Update History: the last applied update (APPLIED.TXT) and Restore Previous Version, as the
- * Restore page of Windows 98's Windows Update (Resource Kit wrkc27_2.htm). */
+ * Restore page of Windows 98's Windows Update (Resource Kit wrkc27_2.htm).
+ * Round 8 (review r7 finding 2): APPLIED.TXT is read through the kernel (op UPDATE_CACHE READ), which waits up to
+ * two seconds while an update operation holds the update flag and then answers EBUSY; the read runs on its own
+ * thread, so the window never stops answering, and the dialog opens when it ends (upd_poll). Only an absent
+ * APPLIED.TXT (ENOENT) means that no update was installed; any other error says that the history cannot be read
+ * now. */
+static void *history_worker(void *arg)
+{
+    struct upd_history_read *r = arg;
+    r->result = r->host->history(r->host->ctx, r->text, sizeof(r->text) - 1);
+    __atomic_store_n(&r->done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
 static void history_open(struct upd_app *a)
 {
-    char text[1024] = "", body[512]; struct upd_history h;
-    int n = a->host && a->host->history ? a->host->history(a->host->ctx, text, sizeof(text) - 1) : -ENOSYS;
-    if (n < 0 || (size_t)n >= sizeof(text)) n = 0;
+    if (a->history_read || !a->host || !a->host->history) return;
+    struct upd_history_read *r = calloc(1, sizeof(*r));
+    if (!r) { info(a, UPD_D_INFO, upd_error_text(-ENOMEM), DU_DLG_ICON_ERROR); return; }
+    r->host = a->host;
+    int e = pthread_create(&r->thread, NULL, history_worker, r);
+    if (e) { free(r); info(a, UPD_D_INFO, upd_error_text(-e), DU_DLG_ICON_ERROR); return; }
+    a->history_read = r; show(a);
+}
+static void history_show(struct upd_app *a, int n, char *text, size_t cap)
+{
+    if (n < 0 && n != -ENOENT) {
+        du_message(a->ui, UPD_D_INFO, _("Update History"), _("The update history cannot be read now. Try again later."),
+                   DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+        return;
+    }
+    char body[512]; struct upd_history h;
+    if (n < 0 || (size_t)n >= cap) n = 0;
     text[n] = 0;
     (void)upd_history_parse(text, (size_t)n, &h);
     int restore = (a->status.flags & CIUKI_UPDATE_FLAG_ROLLBACK_SET) && !(a->status.flags & CIUKI_UPDATE_FLAG_PENDING) && !a->worker &&
@@ -536,6 +585,15 @@ static void history_open(struct upd_app *a)
     static const char *buttons[2];
     buttons[0] = restore ? _("&Restore Previous Version") : "OK"; buttons[1] = _("Close");
     du_message(a->ui, UPD_D_HISTORY, _("Update History"), body, DU_DLG_ICON_INFO, buttons, restore ? 2 : 1, 0, restore ? 1 : 0);
+}
+/* The read ended: the dialog, unless the window is closing (no question is left behind it). */
+static void history_done(struct upd_app *a)
+{
+    struct upd_history_read *r = a->history_read;
+    pthread_join(r->thread, NULL); a->history_read = NULL;
+    show(a);
+    if (!a->closing && !a->close_after) history_show(a, r->result, r->text, sizeof(r->text));
+    free(r);
 }
 /* fx-updatedist: Automatic Updates, Windows Me's three settings (KB 268331, the default the first). Only an
  * administrator changes them (the setting is per machine, call 99 SETTING UPDATES); for others they are shown

@@ -193,7 +193,7 @@ static void bind(void)
     CHECK(!owner_open(owners,&io,sid,31,true));
     owners->profile_count=3; profile_record(0,1000,USERS "/Admin"); profile_record(1,1001,USERS "/Bob");
     profile_record(2,1007,USERS "/Alice"); owners->sequence++;
-    CHECK(!policy_native_prepare(&policy,31,1,owners)); CHECK(policy.count==51 && !policy.ready);
+    CHECK(!policy_native_prepare(&policy,31,1,owners)); CHECK(policy.count==52 && !policy.ready);   /* round 8: /System/Update */
     policy.ready=true;
     vfs_lock(&vfs,0); CHECK(!policy_bind_locked(&vfs,2,&policy)); vfs_unlock(&vfs);
 }
@@ -583,6 +583,101 @@ static void test_policy(void)
     CHECK(sys_rename(&admin,"/Windows","/Windows2")==-EACCES); /* a view's backing anchor is not renamed */
     puts("L3 policy through views: profile owner/administrator/Guest, SECRET, PROGRAM, sealed anchor, SHARED, no bypass by spelling PASS");
 }
+/* fx-updatedist round 8 (review r7 finding 1): on layout 1, the layout of
+ * every canonical image, the update folder is the physical C:\System\Update,
+ * a pinned view onto itself under both /System/Update and
+ * /CiukiOS/System/Update. Its entries are SYSTEM-only (POLICY_SECRET) there
+ * as on layout 0: administrators, standard users and Guest cannot open
+ * FEED.TXT or Cache\PACKAGE.CUP by either spelling (any case, the Win32 and
+ * VFS paths too) or create a file in it; NATIVE.LAY stays readable; SYSTEM
+ * opens everything. Round 7 matched the folder only under /CiukiOS, so every
+ * session could open these files on a layout-1 volume. Also round 8 (the
+ * same class): op UPDATE STAGE's cache check (px_update_cache_member) knows
+ * the physical cache folder of layout 1. */
+static struct ciuki_security_path_check path_as(uint32_t,uint32_t,const char *,uint32_t);
+static void dir_readable(struct actor *,const char *);
+static void test_update_secret_native(void)
+{
+    { struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+      int e=vfs_mkdir(&t,"C:/System/Update/Cache",0); CHECK(!e || e==-FS_EEXIST);
+      vfs_table_destroy(&t); }
+    kernel_file("C:/System/Update/FEED.TXT","format=1\nchannel=beta\n");
+    kernel_file("C:/System/Update/Cache/PACKAGE.CUP","CUP1 download");
+    struct actor *sessions[]={&admin,&bob,&alice,&guest};
+    static const char *const secret[]={"/System/Update/FEED.TXT",SYS "/Update/FEED.TXT","/SYSTEM/UPDATE/feed.txt",
+        "/ciukios/system/update/FEED.TXT","/System/Update/Cache/PACKAGE.CUP",SYS "/Update/Cache/PACKAGE.CUP",
+        "/system/update/cache/package.cup","/System/Update/./Cache/../Cache/PACKAGE.CUP","/System/Update/next.cup"};
+    static const char *const created[]={"/System/Update/EVIL.TXT",SYS "/Update/EVIL.TXT","/System/Update/Cache/EVIL.CUP",
+        SYS "/Update/Cache/EVIL.CUP"};
+    static const char *const w32_secret[]={"C:\\SYSTEM\\UPDATE\\FEED.TXT","C:\\CiukiOS\\System\\Update\\FEED.TXT",
+        "C:\\System\\Update\\Cache\\PACKAGE.CUP"};
+    for(unsigned a=0;a<sizeof(sessions)/sizeof(*sessions);a++) {
+        struct actor *who=sessions[a];
+        for(unsigned i=0;i<sizeof(secret)/sizeof(*secret);i++) {
+            int32_t fd=sys_open(who,secret[i],O_RDONLY);
+            if(fd!=-EACCES) { printf("round 8 layout 1: %s opened %s = %d\n",who->name,secret[i],fd); if(fd>=0) (void)sys_close(who,fd); }
+            CHECK(fd==-EACCES);
+            CHECK(sys_open(who,secret[i],O_WRONLY)==-EACCES);
+        }
+        for(unsigned i=0;i<sizeof(created)/sizeof(*created);i++) {
+            int32_t fd=sys_open(who,created[i],O_WRONLY|O_CREAT);
+            if(fd!=-EACCES) { printf("round 8 layout 1: %s created %s = %d\n",who->name,created[i],fd); if(fd>=0) (void)sys_close(who,fd); }
+            CHECK(fd==-EACCES);
+        }
+        CHECK(sys1(who,CIUKI_SYS_MKDIR,"/System/Update/Sub",0755,0)==-EACCES);
+        CHECK(sys1(who,CIUKI_SYS_UNLINK,"/System/Update/FEED.TXT",0,0)==-EACCES);
+        CHECK(sys_rename(who,"/System/Update/FEED.TXT","/System/Update/OLD.TXT")==-EACCES);
+        for(unsigned i=0;i<sizeof(w32_secret)/sizeof(*w32_secret);i++) {
+            uint32_t h=0,err=w32(who,W32_F_OPEN,w32_secret[i],0x80000000u,3,&h);
+            if(err!=5) { printf("round 8 layout 1 Win32: %s opened %s = %u\n",who->name,w32_secret[i],err); if(!err) w32_close(h); }
+            CHECK(err==5);
+        }
+        /* the legacy VFS table of the session: the same physical files */
+        struct vfs_table t; struct fat_entry e; CHECK(!vfs_table_init_subject(&vfs,&t,2,who->p->subject)); as(who);
+        CHECK(vfs_open(&t,"C:/System/Update/FEED.TXT",VFS_READ,VFS_DENY_ALL,0)==-FS_EACCES);
+        CHECK(vfs_open(&t,"C:/CiukiOS/System/Update/Cache/PACKAGE.CUP",VFS_READ,VFS_DENY_ALL,0)==-FS_EACCES);
+        CHECK(vfs_stat(&t,"C:/System/Update/FEED.TXT",&e)==-FS_EACCES);
+        vfs_table_destroy(&t);
+        /* NATIVE.LAY, the layout marker DOSBox and account creation read as the user, and the folder itself */
+        int32_t fd=sys_open(who,NL_NS_MARKER,O_RDONLY);
+        if(fd<0) printf("round 8 layout 1: %s NATIVE.LAY = %d\n",who->name,fd);
+        CHECK(fd>=0); if(fd>=0) CHECK(!sys_close(who,fd));
+        fd=sys_open(who,SYS "/Update/NATIVE.LAY",O_RDONLY); CHECK(fd>=0); if(fd>=0) CHECK(!sys_close(who,fd));
+        CHECK(sys_open(who,NL_NS_MARKER,O_WRONLY)==-EACCES);
+        dir_readable(who,"/System/Update"); dir_readable(who,SYS "/Update");
+    }
+    /* SYSTEM: every file, by either spelling */
+    expect(&systemp,"/System/Update/FEED.TXT","format=1\nchannel=beta\n");
+    expect(&systemp,SYS "/Update/FEED.TXT","format=1\nchannel=beta\n");
+    expect(&systemp,"/System/Update/Cache/PACKAGE.CUP","CUP1 download");
+    expect(&systemp,SYS "/Update/Cache/PACKAGE.CUP","CUP1 download");
+    create(&systemp,SYS "/Update/Cache/NEXT.CUP","next"); physical("C:/System/Update/Cache/NEXT.CUP","next");
+    CHECK(!sys1(&systemp,CIUKI_SYS_UNLINK,"/System/Update/Cache/NEXT.CUP",0,0) && !kernel_exists("C:/System/Update/Cache/NEXT.CUP"));
+    /* the label the policy computes, through the path check of call 101 (the REGISTRY service asking as an account) */
+    { uint32_t saved=systemp.p->subject->role; systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
+      struct ciuki_security_path_check got=path_as(1000,544,"/System/Update/FEED.TXT",CIUKI_PATH_ACCESS_READ);
+      CHECK(got.result==-EACCES);
+      got=path_as(1000,544,"/System/Update/NATIVE.LAY",CIUKI_PATH_ACCESS_READ); CHECK(!got.result);
+      systemp.p->subject->role=saved; }
+    /* op UPDATE STAGE's cache check (proc/posixpath.c): the physical cache folder of layout 1, by either spelling */
+    static const char *const in_cache[]={"/System/Update/Cache/PACKAGE.CUP",SYS "/Update/Cache/PACKAGE.CUP",
+        "/SYSTEM/UPDATE/CACHE/PACKAGE.CUP","/System/Update/Cache/../Cache/PACKAGE.CUP"};
+    for(unsigned i=0;i<sizeof(in_cache)/sizeof(*in_cache);i++) {
+        struct px_path r; vfs_lock(&vfs,0); int e=px_resolve_locked(space,space->root,in_cache[i],false,&r);
+        bool inside=!e && r.node && px_update_cache_member(r.node); vfs_unlock(&vfs);
+        if(!inside) printf("round 8 layout 1 cache member: %s resolve=%d\n",in_cache[i],e);
+        CHECK(inside);
+    }
+    { struct px_path r; vfs_lock(&vfs,0); CHECK(!px_resolve_locked(space,space->root,"/System/Update/FEED.TXT",false,&r));
+      CHECK(!px_update_cache_member(r.node)); CHECK(!px_resolve_locked(space,space->root,"/Documents/shared.txt",false,&r));
+      CHECK(!px_update_cache_member(r.node)); vfs_unlock(&vfs); }
+    { struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+      CHECK(!vfs_delete(&t,"C:/System/Update/FEED.TXT")); CHECK(!vfs_delete(&t,"C:/System/Update/Cache/PACKAGE.CUP"));
+      CHECK(!vfs_rmdir(&t,"C:/System/Update/Cache")); vfs_table_destroy(&t); }
+    puts("PASS fx-updatedist round 8 layout 1: C:\\System\\Update's files SYSTEM-only by /System/Update and "
+         "/CiukiOS/System/Update (administrator, standard user, Guest: open, create, delete, rename, Win32, VFS refused; "
+         "NATIVE.LAY and the folder readable; SYSTEM allowed); op UPDATE STAGE's cache check finds the layout-1 cache");
+}
 static void test_sessions(void)
 {
     create(&alice,"/Windows/TEMP/a.tmp","alice temp"); physical("C:" USERS "/Alice/AppData/Local/Temp/a.tmp","alice temp");
@@ -848,7 +943,7 @@ int main(int argc,char **argv)
     test_resize_helper();
 #endif
     test_table(); test_native(); test_view_listing(); test_legacy_view_listing(); test_recursive_documents();
-    test_policy(); test_sessions(); test_path_check_views(); test_win32_and_tables(); test_native_dos_stores();
+    test_policy(); test_update_secret_native(); test_sessions(); test_path_check_views(); test_win32_and_tables(); test_native_dos_stores();
     test_logon_paths();
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp};
     for(unsigned i=0;i<5;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }

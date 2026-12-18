@@ -42,6 +42,21 @@ static bool node_named(const struct policy_volume *v,uint16_t trie,const char *c
     if (!v->native_layout) return up==0;
     return up && up<v->count && v->rules[up].parent==0 && path_equal(v->rules[up].component,"CiukiOS");
 }
+/* fx-updatedist round 8 (review r7 finding 1): the update folder by its
+ * physical chain. Labels are computed on the physical chain
+ * (px_policy_label_locked); C:\SYSTEM\UPDATE is the physical folder on both
+ * layouts (layout 1 pins /System/Update and /CiukiOS/System/Update as views
+ * onto it, native_namespace.inc), so an Update node whose parent is the
+ * root-level System matches in both. The layout-1 table's
+ * /CiukiOS/System/Update node (node_named) keeps the same rule for that
+ * physical spelling, which no view reaches by name. */
+static bool update_folder(const struct policy_volume *v,uint16_t trie)
+{
+    if (trie>=v->count || !trie || !path_equal(v->rules[trie].component,"Update")) return false;
+    uint16_t up=v->rules[trie].parent;
+    if (up && up<v->count && v->rules[up].parent==0 && path_equal(v->rules[up].component,"System")) return true;
+    return node_named(v,trie,"Update","System");
+}
 static bool windows_backing(const struct policy_volume *v,uint16_t trie)
 {
     if (!v->native_layout) return node_named(v,trie,"Windows",0);
@@ -254,8 +269,10 @@ int policy_child(const struct policy_volume *v,const struct policy_label *p,
      * no session can hold one open against the kernel's writes; sessions
      * read FEED.TXT, APPLIED.TXT and BASE.TXT through op UPDATE_CACHE READ.
      * NATIVE.LAY, the native-layout marker DOSBox and account creation read
-     * as their user, stays SEALED; so does the folder (traversal to it). */
-    if (node_named(v,p->trie,"Update","System") && !path_equal(name,"NATIVE.LAY")) { l.kind=POLICY_SECRET; l.anchor=1; }
+     * as their user, stays SEALED; so does the folder (traversal to it).
+     * Round 8: the folder is matched by its physical chain (update_folder),
+     * on layout 1 too, where the table has a /System/Update node for it. */
+    if (update_folder(v,p->trie) && !path_equal(name,"NATIVE.LAY")) { l.kind=POLICY_SECRET; l.anchor=1; }
     /* Ownership never overrides a more specific service-only subtree. */
     if (p->kind==POLICY_PROFILE && p->anchor && p->trie!=POLICY_RULES && path_equal(name,"Settings")) { l.trie=POLICY_RULES; l.anchor=1; }
     if (p->trie==POLICY_RULES && (path_equal(name,"Registry") || path_equal(name,"Restart"))) {

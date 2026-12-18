@@ -2390,7 +2390,10 @@ write) stays accepted as in the review.
 - **SYSTEM-only files (finding 3).** Every entry of `C:\SYSTEM\UPDATE`
   (`FEEDSEQ.TXT`, `FEED.TXT`, `FEED.SIG`, `Cache\`, `APPLIED.TXT`,
   `BASE.TXT`, the staged package, `PENDING`, ...) is `POLICY_SECRET`
-  (`fs/security_policy.c`, by name, in both layouts): no session opens
+  (`fs/security_policy.c`, `update_folder`, in both layouts: the physical
+  chain `C:\SYSTEM\UPDATE` and the `/CiukiOS/System/Update` node; round 7
+  matched the folder by name only, which missed layout 1's physical folder,
+  corrected in round 8, 14.17): no session opens
   them, administrators included, so no program can hold one against the
   kernel's writes. The folder itself stays sealed (traversal and listing),
   and `NATIVE.LAY` stays sealed because DOSBox (`apps/dosbox/realmode_views.h`)
@@ -2476,3 +2479,75 @@ appendix B "Setup Files Overview" (`wrkappb_3.htm`) and chapter 10 "Disk
 Management", "Using ScanDisk" (`wrkc10_5.htm`); The Update Framework
 specification 1.0.37, 5.4.3.1 and 5.4.5,
 <https://raw.githubusercontent.com/theupdateframework/specification/master/tuf-spec.md>.
+
+### 14.17 Round 8: the update folder on layout 1, readers that wait, publish's rename (fx-updatedist)
+
+Review r7 (`build/codex/evidence/updatedist-review-r7.md`) found that the
+round 7 SECRET rule did not apply on layout 1, the layout of every canonical
+image (`config/native-layout-image.json`, `"image_layout": 1`): the native
+policy table had no node for the physical folder `C:\System\Update`, so
+`policy_child` matched only the `/CiukiOS/System/Update` node and the files
+stayed SEALED (readable by every session, holdable against the kernel's
+writes). It also found that Update History waited up to 2 seconds on the UI
+thread and showed "No update has been installed" when `READ` answered
+`EBUSY` or `EIO`, that Setup Rescue could not collect `update:BASE.TXT`, that
+`publish` did not clear a read-only bit before its rename, and that a failed
+`vfs_stat` after `EACCES` answered `EBUSY`. Round 8 closes all five.
+
+- **Research.** The Windows 98 Resource Kit names the update history and
+  its undo: "If you are unable to connect to the Windows Update Web site,
+  you can uninstall the latest updates by using Update Wizard Uninstall
+  (Upwizun.exe) found on the Tools menu of Microsoft System Information",
+  and System Information "Lists complete driver history" (chapter 27,
+  `build/rskt/wrkc27_2.htm`). Microsoft's guidance for UI threads: "Write
+  event handlers to return quickly. In cases where a non-trivial amount of
+  work needs to be performed, schedule it on a background thread and
+  return." ("Keep the UI thread responsive"). Win32 file attributes and
+  ScanDisk as in 14.16; python-tuf `_persist_file` as in 14.15 (write the
+  new file, then replace the old one by a rename).
+- **Layout 1 (finding 1).** The native policy table
+  (`config/native-layout-policy.json`, generated `fs/native_policy.inc`)
+  has a `/System/Update` SEALED node (52 native nodes, `POLICY_RULES` 64).
+  `policy_child` labels every child of the update folder but `NATIVE.LAY`
+  SECRET when the folder is found by its physical chain, `Update` under the
+  root-level `System` (layout 0's default rule, layout 1's new node), or is
+  the `/CiukiOS/System/Update` node (`node_named`). Labels are computed on
+  the physical chain (`px_policy_label_locked`), so the logical spellings
+  `/System/Update` and `/CiukiOS/System/Update`, which layout 1 pins as
+  views onto `C:\System\Update`, resolve to the same rule. The same class
+  of defect was in op 13's cache check: `px_update_cache_member` matched
+  `Cache` only under a `System` directory found by its fixed name, not
+  under layout 1's root-level `System`; it now matches both chains.
+- **Update History (finding 2).** The window reads `APPLIED.TXT` on its own
+  thread (one at a time); History is disabled while that read runs and
+  while the window stages an update, so the UI thread never waits for the
+  reader flag. The result never covers another dialog: it opens when that
+  dialog closes, and a closing window drops it. `ENOENT` shows "No update
+  has been installed..."; any other error shows "The update history cannot
+  be read now. Try again later." in an information box (no Restore button).
+  Signature Verification reports an unknown catalogue (`SV_CATALOG_UNKNOWN`)
+  when `APPLIED.TXT` or `SFC.LST` cannot be read (errors other than
+  `ENOENT`; an absent `SFC.LST` after an update stays a mismatch): no file
+  is trusted and the log says "not checked (... try again later)".
+  `ciuki-status` prints `base=busy` on `EBUSY`, `base=unknown` when no
+  update ran (`ENOENT`) and `base=unreadable` on other errors.
+- **Setup Rescue (finding 3).** `rescue_path` maps `update:<name>` to
+  `SYSTEM\UPDATE\<name>` on both layouts (the physical folder); a name
+  that is empty or contains `/`, `\` or `:` is `ENOENT`. Setup reads the
+  installed disk offline, without the kernel's policy.
+- **publish (finding 4).** The rename of the staged `.NEW` file over the
+  final one goes through `cfault` with `mutate=true` (`crename`), as the
+  write and the delete do: a read-only bit on the staged file is cleared
+  and the rename tried once more.
+- **stat after EACCES (finding 5).** When `vfs_stat` fails after an
+  `EACCES`, the action answers that error through `cerr` (`EBUSY` for a
+  sharing conflict, `EIO` for a read error), not `EBUSY`.
+- **ABI.** No new number or record; the `abi.h` and `recovery.h` comments
+  now say the rule holds on both layouts. Next free numbers unchanged:
+  call 99 op 19, system setting 15.
+
+Sources: Microsoft Windows 98 Resource Kit (local, `build/rskt`,
+read-only), chapter 27, "Troubleshooting Tools", `wrkc27_2.htm`; Microsoft
+Learn, "Keep the UI thread responsive",
+<https://learn.microsoft.com/en-us/windows/uwp/debug-test-perf/keep-the-ui-thread-responsive>;
+the sources of 14.15 and 14.16.

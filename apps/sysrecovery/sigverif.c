@@ -79,17 +79,23 @@ static int sv_applied(const char *root, char *text, size_t cap)
     if (sv_full(p, sizeof(p), root, SV_UPDATE_APPLIED)) return -ENAMETOOLONG;
     FILE *f = fopen(p, "r");
     if (!f) return -errno;
-    size_t n = fread(text, 1, cap - 1, f); fclose(f); text[n] = 0;
-    return 0;
+    size_t n = fread(text, 1, cap - 1, f);
+    int e = ferror(f) ? -EIO : 0;          /* round 8: a read error is not an empty APPLIED.TXT */
+    fclose(f); text[e ? 0 : n] = 0;
+    return e;
 }
-/* 1: SFC.LST is the one the last signed update named; 0: no update yet (the image's own baseline); -1: mismatch. */
+/* 1: SFC.LST is the one the last signed update named; 0: no update yet (the image's own baseline); -1: mismatch.
+ * fx-updatedist round 8 (review r7 finding 2): SV_CATALOG_UNKNOWN when APPLIED.TXT or SFC.LST cannot be read now
+ * (EBUSY while an update operation runs, EIO, ENOMEM): the trust is not known, which is not a mismatch. Only an
+ * absent APPLIED.TXT means that no update was installed; an absent SFC.LST after an update stays a mismatch. */
 static int sv_catalog_trust(const char *root)
 {
     char p[512], text[200], hex[65];
     int e = sv_applied(root, text, sizeof(text));
-    if (e) return e == -ENOENT ? 0 : -1;
+    if (e) return e == -ENOENT ? 0 : SV_CATALOG_UNKNOWN;
     const char *id = strstr(text, "identity=");
-    if (!id || sv_full(p, sizeof(p), root, SFC_LIST) || sv_hash(p, hex)) return -1;
+    if (!id || sv_full(p, sizeof(p), root, SFC_LIST)) return -1;
+    if ((e = sv_hash(p, hex))) return e == -ENOENT ? -1 : SV_CATALOG_UNKNOWN;
     return !strncasecmp(id + 9, hex, 64) ? 1 : -1;
 }
 
@@ -192,7 +198,9 @@ int sv_log(const char *root, const char *log, const struct sv_options *o, const 
     fprintf(f, "CiukiOS Signature Verification\r\n\r\nLog file generated on %s\r\n", when);   /* l10n-ignore: log file */
     fprintf(f, "Scan results: Total files: %u, Signed: %u, Unsigned: %u, Not scanned: 0\r\n", r->scanned, r->signed_files, r->unsigned_files);   /* l10n-ignore */
     fprintf(f, "Catalog: %s\r\n", r->catalog > 0 ? "SFC.LST, verified against the signed update package" :   /* l10n-ignore */
-            r->catalog == 0 ? "SFC.LST, the installed image baseline" : "not trusted (SFC.LST does not match the signed update package)");   /* l10n-ignore */
+            r->catalog == 0 ? "SFC.LST, the installed image baseline" :   /* l10n-ignore */
+            r->catalog == SV_CATALOG_UNKNOWN ? "not checked (the update record or SFC.LST could not be read now; try again later)" :   /* l10n-ignore */
+            "not trusted (SFC.LST does not match the signed update package)");   /* l10n-ignore */
     if (o->system) fprintf(f, "Search: system files\r\n\r\n");   /* l10n-ignore */
     else fprintf(f, "Search path: %s%s, pattern: %s\r\n\r\n", o->folder, o->subfolders ? " (with subfolders)" : "", o->pattern);   /* l10n-ignore */
     fprintf(f, "%-60s %-16s %s\r\n", "File", "Modified", "Status");   /* l10n-ignore */

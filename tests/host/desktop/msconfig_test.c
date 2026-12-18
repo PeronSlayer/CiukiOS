@@ -67,6 +67,26 @@ int main(int argc, char **argv)
     struct du_widget *path = du_get(&ui, MC_S_FOLDER); snprintf(path->text, sizeof(path->text), "Documents");
     at_click_widget(&ui, MC_S_START);
     assert(strstr(du_get(&ui, MC_STATUS)->text, "starts with /"));
+    /* fx-updatedist round 8 (review r7 finding 2): the update record cannot be read now (here a folder entry in place
+     * of APPLIED.TXT: a read error, as the kernel's READ answering EBUSY or EIO on CiukiOS). The catalogue's trust
+     * is unknown, not a mismatch: no file is trusted and the status says to try again later. */
+    folder("/System/Update"); folder("/System/Update/APPLIED.TXT");
+    snprintf(path->text, sizeof(path->text), "/");
+    at_click_widget(&ui, MC_S_SYSTEM); at_click_widget(&ui, MC_S_START);
+    assert(app.sv_options.system && app.sv.catalog == SV_CATALOG_UNKNOWN && app.sv.scanned == 3 && !app.sv.signed_files);
+    assert(strstr(du_get(&ui, MC_STATUS)->text,
+                  "3 files scanned. The system catalog could not be checked now: no file is trusted. Try again later."));
+    {
+        char d[700];
+        snprintf(d, sizeof(d), "%s/System/Update/APPLIED.TXT", drive); assert(!rmdir(d));
+        snprintf(d, sizeof(d), "%s/System/Update", drive); assert(!rmdir(d));
+    }
+    /* back to the search above, so the later frames start from the same window */
+    at_click_widget(&ui, MC_S_OTHER); snprintf(path->text, sizeof(path->text), "Documents");
+    at_click_widget(&ui, MC_S_START);
+    assert(!app.sv_options.system && strstr(du_get(&ui, MC_STATUS)->text, "starts with /"));
+    puts("PASS fx-updatedist round 8 System Configuration: an unreadable update record says that the system catalog "
+         "could not be checked now");
     /* Version Conflicts: the kept newer file is listed and restored */
     du_post(&ui, DU_EV_SELECT, MC_TABS, 5);
     struct du_widget *conflicts = du_get(&ui, MC_V_LIST);

@@ -31,6 +31,8 @@
  * prove a lost record, FEED.TXT and FEED.SIG are published through .NEW
  * files, another program's open file is EBUSY, CLEAR, the verified FEED.TXT
  * remembered; rounds 3-5 build their damage as version 1 records.
+ * Round 8 (review r7): publish's rename clears a read-only bit like a write
+ * or a delete; a stat that fails after EACCES answers its own error.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define main storage_fixture_main
 #include "test_storage.c"
@@ -38,7 +40,37 @@
 #include <ciuki/update.h>
 #include <ciuki/update_feed.h>
 #include <ciuki/sha256.h>
+#include <strings.h>
 
+/* Round 8: fault injection at link time (scripts/test/host_kernel_tests.sh links this harness with
+ * -Wl,--wrap=vfs_rename,--wrap=vfs_stat; nothing changes until a test arms them): a read-only bit set on a rename's
+ * source just before the rename, the state publish cannot reach by itself (it rewrites the staged file first), and
+ * the stat of a named file failing with a given error. */
+int __real_vfs_rename(struct vfs_table *t, const char *from, const char *to);
+int __real_vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *out);
+static const char *ro_before_rename;   /* the leaf of the source to mark read-only, once */
+static const char *stat_fails;         /* the leaf whose stats fail with stat_error while set */
+static int stat_error;
+static unsigned stat_failures;
+static int leaf_is(const char *path, const char *leaf)
+{
+    const char *at = path;
+    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') at = p + 1;
+    return !strcasecmp(at, leaf);
+}
+int __wrap_vfs_rename(struct vfs_table *t, const char *from, const char *to)
+{
+    if (ro_before_rename && leaf_is(from, ro_before_rename)) {
+        struct fat_entry fe; ro_before_rename = 0;
+        if (!__real_vfs_stat(t, from, &fe)) (void)vfs_attrib(t, from, (uint8_t)(fe.attr | FAT_ATTR_RO));
+    }
+    return __real_vfs_rename(t, from, to);
+}
+int __wrap_vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *out)
+{
+    if (stat_fails && leaf_is(path, stat_fails)) { stat_failures++; return stat_error; }
+    return __real_vfs_stat(t, path, out);
+}
 static unsigned verifies;              /* round 6 (finding 7): signature checks the kernel asked for */
 int update_verify_signature(const uint8_t *m, size_t n, const uint8_t *sig, size_t sl)
 {
@@ -1545,6 +1577,71 @@ static void round7(void)
            "FEEDTXT.NEW, APPLIED.TXT, BASE.TXT (size, time, EINVAL, EBUSY, EIO)\n");
 }
 
+/* Round 8 (review r7 findings 4 and 5). */
+static void round8(void)
+{
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    char reason[96]; static char saved[2100], saved_feed[4096], saved_sig[16];
+    configure("beta"); set_identity(); build_package(true);
+    read_text(SEQ_PATH, saved, sizeof(saved));
+    size_t saved_feed_n = read_text(FEED_PATH, saved_feed, sizeof(saved_feed));
+    size_t saved_sig_n = present(SIG_PATH) ? read_text(SIG_PATH, saved_sig, sizeof(saved_sig)) : 0;
+
+    /* 1. finding 4: a read-only bit on the staged file when publish renames it (FEEDSEQ.NEW, FEEDTXT.NEW,
+     * FEEDSIG.NEW of FEED; FEEDSEQ.NEW of RESET) is cleared and the rename done, as for a write or a delete;
+     * round 7 passed it to cfault as a read and answered "try again later" */
+    static const char *const staged[] = { "FEEDSEQ.NEW", "FEEDTXT.NEW", "FEEDSIG.NEW" };
+    for (unsigned i = 0; i < 3; i++) {
+        fresh57(); ro_before_rename = staged[i];
+        int e = feed_seq(58, reason);
+        if (e) printf("round 8 read-only %s at the rename: %d %s\n", staged[i], e, reason);
+        CHECK(!ro_before_rename && !e && sequence_of("beta") == 58);
+        CHECK(!read_only(SEQ_PATH) && !read_only(FEED_PATH) && !read_only(SIG_PATH));
+        CHECK(!present(SEQ_NEW_PATH) && !present("C:/System/Update/FEEDTXT.NEW") && !present("C:/System/Update/FEEDSIG.NEW"));
+    }
+    fresh57(); ro_before_rename = "FEEDSEQ.NEW";
+    { int e = reset_to("beta", 60, reason); if (e) printf("round 8 read-only FEEDSEQ.NEW at RESET's rename: %d %s\n", e, reason);
+      CHECK(!ro_before_rename && !e && sequence_of("beta") == 60 && !read_only(SEQ_PATH) && !present(SEQ_NEW_PATH)); }
+    ro_before_rename = 0;
+
+    /* 2. finding 5: EACCES (another holder's deny-all handle) and then a stat of the same file that fails: the
+     * stat's error (EIO here) is the answer, never "try again later" (EBUSY); without the failing stat it is EBUSY */
+    fresh57();
+    { static char buf[64]; uint32_t total = 0; size_t n = 0; uint16_t dd = 0, tt = 0;
+      write_file("C:/System/Update/BASE.TXT", "abc\n", 4);
+      int h = vfs_open(&table, "C:/System/Update/BASE.TXT", VFS_READ, VFS_DENY_ALL, 0); CHECK(h >= 0);
+      CHECK(update_cache_read(&table, 2, "BASE.TXT", buf, sizeof(buf), &total, &n, &dd, &tt) == -FS_EBUSY);
+      stat_fails = "BASE.TXT"; stat_error = -FS_EIO; stat_failures = 0;
+      int e = update_cache_read(&table, 2, "BASE.TXT", buf, sizeof(buf), &total, &n, &dd, &tt);
+      stat_fails = 0;
+      if (e != -FS_EIO) printf("round 8 READ: EACCES then a failed stat = %d\n", e);
+      CHECK(e == -FS_EIO && stat_failures && !n);
+      OK(vfs_close(&table, h)); remove_if("C:/System/Update/BASE.TXT"); }
+    fresh57();
+    { int h = vfs_open(&table, SEQ_PATH, VFS_READ, VFS_DENY_ALL, 0); CHECK(h >= 0);
+      CHECK(feed_seq(58, reason) == -FS_EBUSY && strstr(reason, "try again later"));
+      stat_fails = "FEEDSEQ.TXT"; stat_error = -FS_EIO; stat_failures = 0;
+      int e = feed_seq(58, reason);
+      stat_fails = 0;
+      if (e != -FS_EIO) printf("round 8 FEED: EACCES then a failed stat = %d %s\n", e, reason);
+      CHECK(e == -FS_EIO && stat_failures && !strstr(reason, "try again later"));
+      OK(vfs_close(&table, h));
+      OK(feed_seq(58, reason)); CHECK(sequence_of("beta") == 58); }
+
+    /* back to the list rounds 1-7 left */
+    write_file(SEQ_PATH, saved, strlen(saved)); remove_if(SEQ_NEW_PATH);
+    write_file(FEED_PATH, saved_feed, saved_feed_n);
+    if (saved_sig_n) write_file(SIG_PATH, saved_sig, saved_sig_n); else remove_if(SIG_PATH);
+    remove_if("C:/System/Update/FEEDTXT.NEW"); remove_if("C:/System/Update/FEEDSIG.NEW");
+    (void)update_cache_clear(&table, 2, true, reason);
+    configure("beta");
+    update_cache_forget();
+    stop(s, true); bootlog_reset();
+    printf("PASS fx-updatedist round 8: a read-only bit on FEEDSEQ.NEW, FEEDTXT.NEW or FEEDSIG.NEW at publish's rename "
+           "cleared and the rename done (FEED, RESET); EACCES followed by a failed stat answers the stat's error (EIO), "
+           "not EBUSY (READ, FEED)\n");
+}
+
 /* ---- power cuts ---- */
 static void scans_clean(void)
 {
@@ -1790,6 +1887,7 @@ int main(int argc, char **argv)
     round5();
     round6();
     round7();
+    round8();
     cuts();
     for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
     printf("fx-updatedist update cache: %u checks\n", checks);

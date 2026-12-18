@@ -49,6 +49,7 @@ class AccessToolsTests(unittest.TestCase):
                              "src/kernel/lib/sha256.c", "tests/host/rename_noreplace.c"], ["{drive}"],
                             ["-Wno-macro-redefined", "-Wl,--wrap=rename"])
         self.assertIn("PASS fx-bc-acc1 sigverif and vcm", out)
+        self.assertIn("PASS fx-updatedist round 8 sigverif", out)
 
     def test_net_time(self):
         """NET TIME: the SMB negotiate request and the server clock in its response."""

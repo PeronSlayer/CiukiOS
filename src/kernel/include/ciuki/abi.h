@@ -5073,7 +5073,10 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
  * the complete download. Round 7: every entry of C:\SYSTEM\UPDATE but
  * NATIVE.LAY is POLICY_SECRET (no session, administrators included, opens
  * it; only the kernel's own table does), so no program can hold an update
- * file open against FEED, CLEAR, RESET or an installation. READ (every
+ * file open against FEED, CLEAR, RESET or an installation. Round 8: this
+ * holds on both layouts and by every spelling: C:\SYSTEM\UPDATE is the
+ * physical update folder on layout 0 and on layout 1 (native), where
+ * /System/Update and /CiukiOS/System/Update are views onto it. READ (every
  * session) gives a session the three files it showed: `name` "" or
  * "FEED.TXT" (FEEDTXT.NEW when FEED.TXT is absent), "APPLIED.TXT" or
  * "BASE.TXT" (any case; EINVAL otherwise): up to `length` bytes (1 to

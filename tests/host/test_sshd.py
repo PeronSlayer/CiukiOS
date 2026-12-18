@@ -46,6 +46,27 @@ class PortLayer(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS SSH log UTF-8", result.stdout)
 
+    def test_status_base(self):
+        """fx-updatedist round 8: ciuki-status says base=busy when the kernel's READ answers EBUSY, base=unknown only
+        when BASE.TXT is absent, base=unreadable for other errors."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / "sshd_status_test"
+        include = OUT / "sshd-log-include"
+        (include / "ciuki").mkdir(parents=True, exist_ok=True)
+        for name in ("devices.h", "net.h", "recovery.h"):
+            shutil.copyfile(ROOT / "sdk/sysroot-overlay/include/ciuki" / name, include / "ciuki" / name)
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        "-D_POSIX_C_SOURCE=200809L", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                        "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        "-I", str(include), "-I", str(ROOT / "src/kernel/include"),
+                        "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                        str(ROOT / "tests/host/sshd/status_test.c"), str(ROOT / "apps/sshd/shell/logs.c"),
+                        str(ROOT / "src/kernel/lib/sha256.c"), "-o", str(binary)], check=True, env={**os.environ, "TMPDIR": str(OUT)})
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS fx-updatedist round 8 ciuki-status", result.stdout)
+
     def test_boot_log_segments(self):
         """fx-t23logs D2: ciuki-logs boot reads BOOT.LOG and its segments in order."""
         OUT.mkdir(parents=True, exist_ok=True)

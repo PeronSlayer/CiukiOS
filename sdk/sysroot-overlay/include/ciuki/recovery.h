@@ -128,7 +128,9 @@ int ciuki_update(struct ciuki_update_job *job);
  * again later. CLEAR refuses a standard user (EACCES) only when the
  * channel's verified feed, at its floor, still offers the complete download.
  * Round 7: C:\SYSTEM\UPDATE's files (all but NATIVE.LAY) are open to no
- * session, administrators included; READ (CIUKI_UPDATE_CACHE_READ, every
+ * session, administrators included, on both layouts and by every spelling
+ * (round 8: on layout 1 /System/Update and /CiukiOS/System/Update are views
+ * onto that physical folder); READ (CIUKI_UPDATE_CACHE_READ, every
  * session; job->name "" or FEED.TXT, APPLIED.TXT, BASE.TXT; job->data and
  * job->length a buffer of 1 to CIUKI_UPDATE_CACHE_FEED_MAX bytes) copies the
  * file and sets job->total (its size), job->held (bytes copied) and

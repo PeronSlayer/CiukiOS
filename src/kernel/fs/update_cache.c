@@ -177,7 +177,11 @@ static int cdamaged(struct cache_work *w, const char *path, unsigned kind)
  * the read-only attribute" (DeleteFileA, Remarks). Windows 98 removes it
  * with Attrib.exe and leaves the "directory tree structure" to ScanDisk
  * (Resource Kit, appendix B "Setup Files Overview" and chapter 10 "Using
- * ScanDisk"): the bit is cleared here, a folder entry is left to ScanDisk. */
+ * ScanDisk"): the bit is cleared here, a folder entry is left to ScanDisk.
+ * Round 8 (review r7 finding 5): when the entry cannot be looked at after
+ * the EACCES, the stat's own error is the answer (cerr: EIO stays EIO), not
+ * "try again later". The callers that write, delete or rename pass mutate
+ * (finding 4: publish's rename too). */
 static int cfault(struct cache_work *w, const char *path, int e, bool mutate, bool *retry)
 {
     *retry = false;
@@ -187,7 +191,8 @@ static int cfault(struct cache_work *w, const char *path, int e, bool mutate, bo
     size_t n = 0; while (path[n]) n++;
     if (3 + n > FS_PATH_BYTES) return -FS_EBUSY;
     w->d[0] = (char)('A' + w->drive); w->d[1] = ':'; __builtin_memcpy(w->d + 2, path, n + 1);
-    if (vfs_stat(w->t, w->d, &ent)) return -FS_EBUSY;
+    int se = vfs_stat(w->t, w->d, &ent);
+    if (se) return cerr(se);
     if (ent.attr & FAT_ATTR_DIR) return cdamaged(w, path, DAMAGE_ENTRY);
     if (!mutate || !(ent.attr & FAT_ATTR_RO)) return -FS_EBUSY;
     int a = vfs_attrib(w->t, w->d, (uint8_t)(ent.attr & ~FAT_ATTR_RO));
@@ -305,6 +310,24 @@ static bool cexists(struct cache_work *w, const char *path)
     if (cjoin(w->a, w->drive, path)) return true;
     return vfs_stat(w->t, w->a, &e) != -FS_ENOENT;
 }
+/* Round 8 (review r7 finding 4): staged renamed to final through cfault
+ * as a change (mutate): a read-only bit on staged (fat_rename refuses such a
+ * source with EACCES) is cleared and the rename tried once more, as
+ * cdelete does; a folder entry is EIO with ScanDisk. */
+static int crename(struct cache_work *w, const char *staged, const char *final)
+{
+    int e = cjoin(w->a, w->drive, staged);
+    if (!e) e = cjoin(w->b, w->drive, final);
+    for (unsigned attempt = 0; !e; attempt++) {
+        e = vfs_rename(w->t, w->a, w->b);
+        if (!e) return 0;
+        bool again = false;
+        e = cfault(w, staged, e, true, &again);
+        if (!again) return e;
+        if (attempt) return cdamaged(w, staged, DAMAGE_ATTRIBUTE);
+    }
+    return e;
+}
 /* Round 6 (finding 3b): a whole file published as python-tuf's
  * _persist_file does (a temporary file in the same folder, then
  * os.replace): staged is written and committed, final deleted, staged
@@ -314,9 +337,7 @@ static int publish(struct cache_work *w, const char *staged, const char *final, 
 {
     int e = cwrite(w, staged, data, n);
     if (!e) e = cdelete(w, final);
-    if (!e) e = cjoin(w->a, w->drive, staged);
-    if (!e) e = cjoin(w->b, w->drive, final);
-    if (!e && (e = vfs_rename(w->t, w->a, w->b))) { bool again = false; e = cfault(w, staged, e, false, &again); }
+    if (!e) e = crename(w, staged, final);
     return e;
 }
 static size_t cput(char *out, size_t at, size_t cap, const char *s)

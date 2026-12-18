@@ -16150,6 +16150,11 @@
        "reason": "fx-testerlogs offline Rescue of an installed disk (no layout view): both the layout-0 and the native spelling are tried, as the Setup account repair does (repair_io); read only.", "hits": [
          ["119aa5448733ffd7f96cbf047e787206d77dc57b56e54ddc71e2b7bc40863727", [138]]
        ]},
+      {"action": "reference", "folders": ["SYSTEM", "UPDATE"],
+       "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["8122fa544b2a4151a9762f9ac4898c8159f47692eedaba0d91e5e23063a24426", [141]],
+         ["eb53f0b3b2ce9c74531339d085ac9002afb06685a5fe1f700000cbc9efacbcc6", [142]]
+       ]},
       {"action": "retain", "folders": ["COMMON_DOCUMENTS"],
        "reason": "fx-testerlogs offline Rescue of an installed disk (no layout view): both the layout-0 and the native spelling are tried, as the Setup account repair does (repair_io); read only.", "hits": [
          ["1d649e981596c53d5a3c28cdd631c0878643ab49b0d181cf72bc17c6db943a4c", [139]]
@@ -16604,7 +16609,7 @@
        ]},
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
-         ["eec17602be9f68e8844629692be5a0bbd598836d49205a6b4655112fabcce7ce", [6]],
+         ["b5a17aee367ccd6cd4710721cea6eaafe347bfb18e8111304bf194f46f2cfd53", [6]],
          ["11beee9bd00964d24553f33466303ab3ac666cac7162c2e857afb85b3da17e30", [24]]
        ]}
     ],
@@ -26519,6 +26524,7 @@
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["584a30765572bdfd3ea1aa5bd818dae593bb535d39eb7f77a6ab2bd98e97b9af", [130]],
+         ["d33cbcddccdf929a5f85bb7d48a075ca4429fe1930b303b88db2e9ed37ac4a44", [132]],
          ["085ea4d509c6616e3ec74312cfec7f365ccd68905bc0e4fc7e0991e55234c927", [90]]
        ]}
     ],
@@ -34501,6 +34507,10 @@
        "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
          ["f86e6543199cb57c8ecce62de905bf0166238f86366ba40865348244255a098e", [22]]
        ]},
+      {"action": "retain", "folders": ["SYSTEM", "UPDATE"],
+       "reason": "fx-updatedist round 8: the layout-1 physical update folder C:\\System\\Update (the folder /System/Update and /CiukiOS/System/Update are views onto) is a SEALED node of the generated native policy table so its entries are SYSTEM-only by rule on the canonical layout; it confers no movement authority.", "hits": [
+         ["5663505011b5c590050649ed162d2fc3cb2941eceff88b954676b0858b880096", [50]]
+       ]},
       {"action": "retain", "folders": ["USERS"],
        "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
          ["41d87f27518698bbfab16a1a3aeaf1fa1371b24a2caf6ad4001c4113d2dd8530", [5]]
@@ -34871,11 +34881,16 @@
       },
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
-         ["3fe1f8d76b2f163150ac32bb37b368279efa0c859af36e323682a8b2fb2471dc", [252]]
+         ["3fe1f8d76b2f163150ac32bb37b368279efa0c859af36e323682a8b2fb2471dc", [252]],
+         ["1ad35dc5810b01266aaf1462d97f28049bbc16cd8570b0387be3e517b40538a2", [47]],
+         ["6a02ea0ac457d91155aabef04e0e00a3ad71e13e126f17abcc033047a9e60982", [48]],
+         ["9af6379751c93f2b39ed7793e181831ccefc585d1a9b9dcdebf99587099b9e16", [51]],
+         ["a9e664b2a1761ce457ebef26b7e744991e252d7f655076d546ea3caa1e87e9be", [274]]
        ]},
       {"action": "move", "folders": ["SYSTEM", "UPDATE"],
-       "reason": "fx-updatedist round 7: the update folder's entries are SYSTEM-only by component name (node_named resolves both layouts, as for the /System/Update default rule); migrates with the UPDATE folder ID.", "hits": [
-         ["c8f01ccfd13582ecce7735763e543f98d1f9f157a24dd9aeb52e03b31cacaeba", [258]]
+       "reason": "fx-updatedist rounds 7-8: the update folder's entries are SYSTEM-only; update_folder matches the physical chain C:\\System\\Update (the update folder on both layouts: layout 0's default rule, layout 1's /System/Update table node) and the /CiukiOS/System/Update node by name (node_named); migrates with the UPDATE folder ID.", "hits": [
+         ["6fe0ecb6695cbfc9a42aaa0ec679a3194d5d39e19531055fb4aa443e66d80c8b", [58]],
+         ["3cd844ee81dd2d8985d126b72a6bd812fa3b31725844ee80dab8758ee0f002b6", [275]]
        ]}
     ],
     "src/kernel/fs/security_policy.h": [
@@ -34896,7 +34911,7 @@
         "reason": "Existing sealed resize executable aliases and policy capacity; both legacy and native system spellings remain protected, without granting movement authority.",
         "hits": [
           [
-            "5657b802299890bb5709ee3cabfc45315776b375abf320307b7e8a0b8ad476af",
+            "ae64643239924ece408256f68eaec6d3afaecea09d03194a6acc26ce05adef88",
             [
               13
             ]
@@ -35434,6 +35449,8 @@
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["2871cbb63e29577506ed2656a72afccd4f09e4dfec31477c2ee6f9de7fb69a26", [5074]],
+         ["d36f50f8585b2fd2ba67d07be9901b5824b98bdae364b4dee3088801a7a5762b", [5077]],
+         ["f6d5d7c749e6d3828e215d59ad66eeef388b2037b2e82d38987519b9260a76a0", [5079]],
          ["eed93fcefa5de6f2a2ad96abaa835c50d31f77447396d6f694205ff098368a6b", [5073]],
          ["0bd2104f81e3a1f05924bc354d72aa07ae0142ac64824484f95ed2b78bd7a6d8", [4993]],
          ["4a05f61f2981011e3bbf0abea55d2488f9ef08471c4d24dcc02e71063b47695a", [5021]],
@@ -37091,7 +37108,10 @@
        ]},
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
-         ["6adadc0e1a9b25f9882551cc0e7918a7a7b77c12e7abca33c083ed9925fed60a", [956]]
+         ["6adadc0e1a9b25f9882551cc0e7918a7a7b77c12e7abca33c083ed9925fed60a", [956]],
+         ["bff6b5ad42d74850f65edabf5506f227776c6dac6f0400c33a77c17a72104d2c", [961]],
+         ["ece95cead842038ca20fe6e8eaf953c4bda7603c16946e2b9fc01d4f66cc7b62", [962]],
+         ["ef17ace970d13c317b553eafb0be613ef42c23ed3b95816b4de73abfa23d7d16", [963]]
        ]}
     ],
     "src/kernel/proc/power_end.c": [
@@ -40678,7 +40698,7 @@
          ["fbe4ad158869cfa931b4c92f52a42f8874af2be104593ae7723514a328d0c6c4", [308]]
        ]},
       {"action": "view", "folders": ["SYSTEM", "UPDATE"],
-       "reason": "fx-testerlogs logical source name: the desktop adapter opens the layout-0 spelling through the kernel's layout view; the Setup Rescue adapter maps it to the legacy or native spelling of the installed disk.", "hits": [
+       "reason": "fx-updatedist rounds 7-8 logical source name update:BASE.TXT (a SYSTEM-only file): the desktop adapter reads it through the kernel (call 99 op 18 UPDATE_CACHE READ), never by path; the Setup Rescue adapter maps it to SYSTEM\\UPDATE\\BASE.TXT, the physical update folder on both layouts.", "hits": [
          ["132c39db80ea71d6faca722307d39c9dbb19f6b3cffa2483e6af3cc512f99cce", [309]]
        ]},
       {"action": "reference", "folders": ["DESKTOP"],

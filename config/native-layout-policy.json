@@ -193,6 +193,10 @@
     {
       "path": "/System",
       "kind": "SEALED"
+    },
+    {
+      "path": "/System/Update",
+      "kind": "SEALED"
     }
   ]
 }
