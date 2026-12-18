@@ -119,6 +119,14 @@ int ciuki_update(struct ciuki_update_job *job);
  * floor is unknown until REPAIR, or drive C: could not read or write the
  * record; EINVAL: also REPAIR without job->sequence for an unknown floor, or
  * while the configured channel's floor is unknown).
+ * Round 6: RESET (CIUKI_UPDATE_CACHE_RESET, administrators and SYSTEM;
+ * job->channel, job->sequence the new floor, EINVAL when 0) sets the
+ * channel's floor to exactly job->sequence, lower or higher, and may be run
+ * again; it removes the stored feed when that is the channel's feed above
+ * the new floor. EBUSY also means that another program holds an update file
+ * open, or that INFO waited two seconds for a running update operation: try
+ * again later. CLEAR refuses a standard user (EACCES) only when the
+ * channel's verified feed, at its floor, still offers the complete download.
  * flags/total/held/sequence/sha256/name/reason are filled on every return. */
 int ciuki_update_cache(struct ciuki_update_cache *job);
 /* DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts

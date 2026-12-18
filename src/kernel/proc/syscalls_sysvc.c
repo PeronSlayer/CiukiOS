@@ -680,6 +680,24 @@ static void cache_say(struct ciuki_update_cache *r, const char *text)
     size_t n = strlen(text); if (n >= sizeof(r->reason)) n = sizeof(r->reason) - 1;
     memcpy(r->reason, text, n); r->reason[n] = 0;
 }
+/* Round 6 (finding 4): INFO reads the cache under the update flag as well,
+ * so it never reads a file a cache action is replacing, and may remember a
+ * verified FEED.TXT (finding 7). A cache action holds the flag for one
+ * call (a 32 KB WRITE, a FEED with its ECDSA check), so INFO waits up to
+ * two seconds for it in 10 ms sleeps; an installation holds it longer, and
+ * INFO then answers EBUSY ("try again later"). */
+#define UPDATE_INFO_WAIT_MS 2000u
+#ifndef update_flag_sleep
+#define update_flag_sleep task_sleep_ms     /* the host test counts the sleeps */
+#endif
+static bool update_flag_wait(unsigned ms)
+{
+    for (unsigned waited = 0;; waited += 10u) {
+        if (!__atomic_exchange_n(&update_busy, true, __ATOMIC_ACQ_REL)) return true;
+        if (waited >= ms) return false;
+        update_flag_sleep(10u);
+    }
+}
 static int update_cache_stage(struct process *p, struct security_subject *s, struct ciuki_update_cache *r)
 {
     if (!sysvc_admin(s)) { cache_say(r, "administrator authority required"); return -EPERM; }
@@ -699,8 +717,8 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
     if (!r) return -ENOMEM;
     int e = tf->edx != sizeof(*r) ? -EINVAL : copy_from_user(r, tf->ecx, sizeof(*r));
     bool decoded = !e;
-    if (!e && (r->version != CIUKI_UPDATE_CACHE_VERSION || r->size != sizeof(*r) || r->action > CIUKI_UPDATE_CACHE_REPAIR)) e = -EINVAL;
-    uint32_t given = decoded ? r->sequence : 0;      /* round 4: REPAIR's input, the administrator's sequence */
+    if (!e && (r->version != CIUKI_UPDATE_CACHE_VERSION || r->size != sizeof(*r) || r->action > CIUKI_UPDATE_CACHE_RESET)) e = -EINVAL;
+    uint32_t given = decoded ? r->sequence : 0;      /* round 4: REPAIR's input, the administrator's sequence; round 6: RESET's floor */
     if (decoded) {
         r->sha256[sizeof(r->sha256) - 1] = 0; r->name[sizeof(r->name) - 1] = 0; r->channel[sizeof(r->channel) - 1] = 0;
         r->flags = 0; r->held = 0; r->sequence = 0; r->error = 0; memset(r->reason, 0, sizeof(r->reason));
@@ -708,8 +726,11 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
     bool mutating = !e && r->action != CIUKI_UPDATE_CACHE_INFO;
     if (mutating && !cache_subject(s)) { e = -EPERM; cache_say(r, "a logged-on administrator or standard user is required"); }
     /* Round 3: REPAIR gives a damaged record's channel its floor (round 4:
-     * recovered, or the administrator's sequence): administrators and SYSTEM only. */
-    if (!e && r->action == CIUKI_UPDATE_CACHE_REPAIR && !sysvc_admin(s)) { e = -EPERM; cache_say(r, "administrator authority required"); }
+     * recovered, or the administrator's sequence): administrators and SYSTEM
+     * only; round 6: so does RESET, which sets it exactly. */
+    if (!e && (r->action == CIUKI_UPDATE_CACHE_REPAIR || r->action == CIUKI_UPDATE_CACHE_RESET) && !sysvc_admin(s)) {
+        e = -EPERM; cache_say(r, "administrator authority required");
+    }
     if (!e && r->action == CIUKI_UPDATE_CACHE_STAGE) {
         /* Round 2: staging takes the update flag itself (update_locked). */
         e = update_cache_stage(p, s, r);
@@ -727,6 +748,9 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
     bool acquired = false;
     if (mutating && !e) {
         acquired = !__atomic_exchange_n(&update_busy, true, __ATOMIC_ACQ_REL);
+        if (!acquired) { e = -EBUSY; cache_say(r, "an update operation is in progress; try again later"); }
+    } else if (!e) {
+        acquired = update_flag_wait(UPDATE_INFO_WAIT_MS);     /* round 6: INFO too */
         if (!acquired) { e = -EBUSY; cache_say(r, "an update operation is in progress; try again later"); }
     }
     uint8_t *data = 0; size_t data_bytes = 0;
@@ -761,6 +785,10 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
         case CIUKI_UPDATE_CACHE_WRITE: e = update_cache_write(t, drive, r->offset, data, r->length, &st, reason); break;
         case CIUKI_UPDATE_CACHE_REPAIR:
             e = update_cache_repair(t, drive, r->channel, given, reason);
+            (void)update_cache_info(t, drive, r->channel, &st);
+            break;
+        case CIUKI_UPDATE_CACHE_RESET:                         /* round 6 (finding 2) */
+            e = update_cache_reset(t, drive, r->channel, given, reason);
             (void)update_cache_info(t, drive, r->channel, &st);
             break;
         default:

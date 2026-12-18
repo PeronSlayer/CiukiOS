@@ -17,6 +17,12 @@
  * signature never verifies as a package signature and the reverse (14.3). */
 #define UPDATE_FEED_DOMAIN "CiukiOS-update-feed-1"
 #define UPDATE_FEED_DOMAIN_BYTES 22u
+/* Round 6 (D7): each row of the record of accepted feeds (FEEDSEQ.TXT,
+ * fs/update_cache.c) ends with a check, the first 4 bytes (8 hex digits) of
+ * SHA-256 over this domain prefix (the text and one NUL, 25 bytes) and the
+ * row's "channel sequence sha256". */
+#define UPDATE_FEED_ROW_DOMAIN "CiukiOS-update-feedseq-2"
+#define UPDATE_FEED_ROW_DOMAIN_BYTES 25u
 #define UPDATE_FEED_MAX 65536u
 #define UPDATE_FEED_RECORDS 64u
 #define UPDATE_FEED_KEY_MAX 32u
@@ -34,8 +40,13 @@
 #define UPDATE_CACHE_RECORD "/System/Update/Cache/PACKAGE.INF"   /* sha256, size, name, complete */
 #define UPDATE_FEED_TEXT "/System/Update/FEED.TXT"               /* the last accepted feed (mtime: last check) */
 #define UPDATE_FEED_SIGNATURE "/System/Update/FEED.SIG"
-#define UPDATE_FEED_SEQUENCES "/System/Update/FEEDSEQ.TXT"       /* channel sequence sha256 */
+#define UPDATE_FEED_SEQUENCES "/System/Update/FEEDSEQ.TXT"       /* channel sequence sha256 check (round 6) */
 #define UPDATE_FEED_SEQUENCES_NEW "/System/Update/FEEDSEQ.NEW"
+/* Round 6: FEED.TXT and FEED.SIG are written whole as these, then renamed
+ * (python-tuf _persist_file); a cut between the delete and the rename
+ * leaves only the .NEW file, which the kernel and the client then read. */
+#define UPDATE_FEED_TEXT_NEW "/System/Update/FEEDTXT.NEW"
+#define UPDATE_FEED_SIGNATURE_NEW "/System/Update/FEEDSIG.NEW"
 
 struct update_feed_header {
     uint32_t format, sequence, records;

@@ -206,7 +206,9 @@ const char *upd_ota_text(enum ota_status s)
     case OTA_INTERRUPTED: return _("The download was interrupted. Click Download and Install to resume it.");
     case OTA_DAMAGED: return _("The downloaded update was damaged or not signed by CiukiOS, and it was deleted. Click Download and Install to download it again.");
     case OTA_NO_SPACE: return _("There is not enough free space on drive C: to download the update.");
-    case OTA_BUSY: return _("An update is being installed. Try again when it has finished.");
+    /* Round 6 (finding 4): an installation or download holds the update flag, or another program holds one of the
+     * update files open (a sharing conflict, EBUSY): both pass, so the words say "later", never "this account". */
+    case OTA_BUSY: return _("CiukiOS Update is busy: an update is being installed or downloaded, or another program is using its files. Try again later.");
     case OTA_DENIED: return _("This account cannot download updates. Log on with your own user account.");
     case OTA_CANCELLED: return _("The operation was canceled.");
     case OTA_CLOCK: return _("The date and time of this computer are not correct, so CiukiOS cannot check the updates on ciukios.com. Set them in Control Panel > Date and Time, then click Check Now again.");

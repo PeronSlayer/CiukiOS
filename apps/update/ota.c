@@ -416,22 +416,72 @@ static bool holds(const struct ciuki_update_cache *job, const struct update_feed
     return (job->flags & CIUKI_UPDATE_CACHE_SELECTED) && job->total == r->size && same(job->sha256, r->sha256) &&
            same(job->name, ota_package_name(r));
 }
-bool ota_repair_preview(const struct ota_io *io, const char *channel, uint32_t given, char *out, size_t cap)
+int ota_floor(const struct ota_io *io, const char *channel, struct ota_floor_info *out)
 {
     struct ciuki_update_cache job;
-    if (!out || !cap || cache_call(io, &job, CIUKI_UPDATE_CACHE_INFO, channel)) return false;
-    bool unknown = (job.flags & CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN) != 0, damaged = (job.flags & CIUKI_UPDATE_CACHE_DAMAGED) != 0;
+    memset(out, 0, sizeof(*out));
+    int e = cache_call(io, &job, CIUKI_UPDATE_CACHE_INFO, channel);
+    reason_copy(out->reason, job.reason);
+    if (e) return e;
+    out->unknown = (job.flags & CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN) != 0;
+    out->damaged = (job.flags & CIUKI_UPDATE_CACHE_DAMAGED) != 0;
+    out->floor = out->unknown ? 0 : job.sequence;
+    return 0;
+}
+static int floor_lines(const struct ota_floor_info *f, char *out, size_t cap)
+{
     char floor[16];
-    if (unknown) snprintf(floor, sizeof(floor), "unknown"); else snprintf(floor, sizeof(floor), "%u", (unsigned)job.sequence);
-    int n = snprintf(out, cap, "floor=%s\nrecord=%s\n", floor, damaged ? "damaged" : "sound");
-    if (n > 0 && (size_t)n < cap && given && damaged && !unknown) n += snprintf(out + n, cap - (size_t)n, "given=%u used=no\n", (unsigned)given);
+    if (f->unknown) snprintf(floor, sizeof(floor), "unknown"); else snprintf(floor, sizeof(floor), "%u", (unsigned)f->floor);
+    return snprintf(out, cap, "floor=%s\nrecord=%s\n", floor, f->damaged ? "damaged" : "sound");
+}
+bool ota_repair_preview(const struct ota_io *io, const char *channel, uint32_t given, char *out, size_t cap)
+{
+    struct ota_floor_info f;
+    if (!out || !cap || ota_floor(io, channel, &f)) return false;
+    int n = floor_lines(&f, out, cap);
+    if (n > 0 && (size_t)n < cap && given && f.damaged && !f.unknown) n += snprintf(out + n, cap - (size_t)n, "given=%u used=no\n", (unsigned)given);
     if (n < 0 || (size_t)n >= cap) { out[0] = 0; return false; }
     return true;
 }
+bool ota_reset_preview(const struct ota_io *io, const char *channel, uint32_t to, char *out, size_t cap)
+{
+    struct ota_floor_info f;
+    if (!out || !cap || !to || ota_floor(io, channel, &f)) return false;
+    int n = floor_lines(&f, out, cap);
+    if (n > 0 && (size_t)n < cap)
+        n += snprintf(out + n, cap - (size_t)n, "reset=%u\nchange=%s\n", (unsigned)to,
+                      f.unknown ? "unknown" : to < f.floor ? "lower" : to > f.floor ? "higher" : "same");
+    if (n < 0 || (size_t)n >= cap) { out[0] = 0; return false; }
+    return true;
+}
+bool ota_sequence_text(const char *s, size_t n, uint32_t *out)
+{
+    while (n && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ')) n--;
+    if (!n || n > 10 || (s[0] == '0' && n > 1)) return false;
+    uint64_t v = 0;
+    for (size_t i = 0; i < n; i++) { if (s[i] < '0' || s[i] > '9') return false; v = v * 10u + (unsigned)(s[i] - '0'); }
+    if (!v || v > UINT32_MAX) return false;
+    if (out) *out = (uint32_t)v;
+    return true;
+}
+bool ota_confirm_number(const char *typed, uint32_t n)
+{
+    uint32_t again = 0;
+    return typed && n && ota_sequence_text(typed, strlen(typed), &again) && again == n;
+}
+/* Round 6 (finding 4): INFO's -errno; EBUSY while an update operation runs. */
+static int cached_info(const struct ota_io *io, const struct update_config *c, const struct update_feed_record *r,
+                       struct ciuki_update_cache *job, bool *complete)
+{
+    int e = cache_call(io, job, CIUKI_UPDATE_CACHE_INFO, c->channel);
+    *complete = !e && (job->flags & CIUKI_UPDATE_CACHE_COMPLETE) && holds(job, r);
+    return e;
+}
 bool ota_cached(const struct ota_io *io, const struct update_config *c, const struct update_feed_record *r, struct ciuki_update_cache *job)
 {
-    if (cache_call(io, job, CIUKI_UPDATE_CACHE_INFO, c->channel)) return false;
-    return (job->flags & CIUKI_UPDATE_CACHE_COMPLETE) && holds(job, r);
+    bool complete;
+    (void)cached_info(io, c, r, job, &complete);
+    return complete;
 }
 enum ota_status ota_space(const struct ota_io *io, const struct update_feed_record *r, uint32_t held, uint64_t *needed)
 {
@@ -448,7 +498,12 @@ enum ota_status ota_install(const struct ota_io *io, const struct update_config 
     enum ota_status s = OTA_OK;
     /* The download must be complete before the space check means anything:
      * the bytes of the package are already on drive C:. */
-    if (!ota_cached(io, c, r, state)) {
+    bool complete;
+    int info = cached_info(io, c, r, state, &complete);
+    if (info) {                                       /* round 6: EBUSY is OTA_BUSY, not a missing download */
+        s = info == -EIO ? OTA_SYSTEM : kernel_status(info);
+        state->error = info;
+    } else if (!complete) {
         s = (state->flags & CIUKI_UPDATE_CACHE_COMPLETE) ? OTA_NOT_OFFERED : OTA_INTERRUPTED;
         state->error = s == OTA_NOT_OFFERED ? -ESTALE : -ENOENT;
     } else if ((s = ota_space(io, r, r->size, needed)) != OTA_OK) {
@@ -476,7 +531,14 @@ enum ota_status ota_download(const struct ota_io *io, const struct update_config
     if (!ota_url(c, r->url, &u)) { reason_copy(reason, "the package address is not valid"); return OTA_SYSTEM; } /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */
     /* A complete download is OTA_OK without the network; otherwise the free
      * space it still needs is checked before any byte is fetched. */
-    if (ota_cached(io, c, r, state)) { say(io, "[update] download package=%s held=%u size=%u result=ok", name, state->held, r->size); return OTA_OK; }
+    bool complete;
+    int info = cached_info(io, c, r, state, &complete);
+    if (info == -EBUSY) {                             /* round 6: an update operation or another program holds the files */
+        reason_copy(reason, state->reason);
+        say(io, "[update] download package=%s result=busy", name);
+        return OTA_BUSY;
+    }
+    if (complete) { say(io, "[update] download package=%s held=%u size=%u result=ok", name, state->held, r->size); return OTA_OK; }
     uint32_t held = holds(state, r) ? state->held : 0;
     if (ota_space(io, r, held, 0) != OTA_OK) {
         reason_copy(reason, "not enough free space on drive C: for the update"); /* l10n-ignore: reason= diagnostic of the key=value records and logs; the UI words each status */

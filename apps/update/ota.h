@@ -57,7 +57,7 @@ enum ota_status {
     OTA_INTERRUPTED,       /* download: the connection ended early; the next attempt resumes */
     OTA_DAMAGED,           /* download: the complete file was not the signed package; it was removed */
     OTA_NO_SPACE,
-    OTA_BUSY,              /* an update operation runs (installation): try later */
+    OTA_BUSY,              /* an update operation runs (installation), or (round 6) another program holds the update files: try later */
     OTA_DENIED,            /* the kernel refused this account (Guest) */
     OTA_CANCELLED,
     OTA_SYSTEM,            /* any other local failure */
@@ -131,8 +131,6 @@ enum ota_status ota_match(const char *feed, size_t bytes, const struct ota_local
  * OTA_NOT_OFFERED when the kernel's accepted feed does not offer it. */
 enum ota_status ota_download(const struct ota_io *, const struct update_config *, const struct update_feed_record *,
                              struct ciuki_update_cache *state, char reason[96]);
-/* The cache state for the channel (op INFO); true when the cache holds the
- * record's package complete. */
 /* Round 5: what `ciuki-update repair` prints before REPAIR writes anything,
  * from op INFO for channel: "floor=<n>" or "floor=unknown" (the highest of
  * the channel's record, the boot memory and its authentic FEED.TXT; unknown
@@ -141,6 +139,24 @@ enum ota_status ota_download(const struct ota_io *, const struct update_config *
  * given (0: none) will not be used because the floor is known. One LF after
  * each line; false when INFO fails or out is too small. */
 bool ota_repair_preview(const struct ota_io *, const char *channel, uint32_t given, char *out, size_t cap);
+/* Round 6: the channel's floor as op INFO reports it: 0 or INFO's -errno
+ * (EBUSY: an update operation runs, or another program holds the update
+ * files; reason gets the kernel's words). */
+struct ota_floor_info { uint32_t floor; bool unknown, damaged; char reason[96]; };
+int ota_floor(const struct ota_io *, const char *channel, struct ota_floor_info *out);
+/* Round 6 (finding 2): what `ciuki-update reset` prints before RESET writes
+ * anything: the floor and record lines of ota_repair_preview, then
+ * "reset=<n>" and "change=lower|same|higher" against a known floor
+ * ("change=unknown" when it is not). false when INFO fails, to is 0 or out
+ * is too small. */
+bool ota_reset_preview(const struct ota_io *, const char *channel, uint32_t to, char *out, size_t cap);
+/* A sequence number as the CLI takes it: 1-4294967295 in decimal, no sign or
+ * leading zero; trailing CR, LF and spaces (a typed line) are ignored. */
+bool ota_sequence_text(const char *s, size_t n, uint32_t *out);
+/* true when typed (the number entered the second time) is n. */
+bool ota_confirm_number(const char *typed, uint32_t n);
+/* The cache state for the channel (op INFO); true when the cache holds the
+ * record's package complete (false also when INFO fails). */
 bool ota_cached(const struct ota_io *, const struct update_config *, const struct update_feed_record *,
                 struct ciuki_update_cache *state);
 /* The free space the update still needs on drive C:: the feed's free_space
@@ -160,7 +176,8 @@ enum ota_status ota_space(const struct ota_io *, const struct update_feed_record
  * and state->reason the kernel's words: OTA_NO_SPACE (*needed),
  * OTA_INTERRUPTED (the download is not complete), OTA_NOT_OFFERED (another
  * package, or the feed no longer offers it), OTA_DENIED (not an
- * administrator), OTA_DAMAGED (signature or hash), OTA_BUSY, OTA_SYSTEM. */
+ * administrator), OTA_DAMAGED (signature or hash), OTA_BUSY (round 6: also
+ * when op INFO answers EBUSY), OTA_SYSTEM. */
 enum ota_status ota_install(const struct ota_io *, const struct update_config *, const struct update_feed_record *,
                             struct ciuki_update_cache *state, uint64_t *needed);
 

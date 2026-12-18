@@ -8510,7 +8510,23 @@ floor unknown or a drive C: error; STAGE ENOENT no complete download,
 ESTALE another package, one no longer offered, no accepted feed or an
 expired one, EIO floor unknown or a drive C: error; REPAIR EINVAL unknown
 without `sequence`, not a channel name, or lines naming no channel while
-the configured channel's floor is unknown.
+the configured channel's floor is unknown. Round 6: the record is version
+2: a header with the count of its rows and rows "channel sequence sha256
+check", the check being 8 hex digits of a SHA-256 over a domain prefix and
+the row; any other line names no channel and its numbers are never a
+floor; a version 1 record is read and upgraded on the next write. A row
+holding FEED.TXT's SHA-256 under another channel or sequence is damage of
+FEED.TXT's channel at FEED.TXT's sequence. An existing FEED.SIG or
+download record with no record of accepted feeds means its rows were lost
+(EIO until REPAIR). RESET (administrators and SYSTEM, EPERM otherwise)
+sets the floor of `channel` ("" the configured one) to exactly the input
+`sequence` (EINVAL when 0), lowering or raising it, writes a floor-only
+row and the boot memory, removes FEED.TXT when it is that channel's feed
+above the new floor, and may be run again. A file another program holds
+open answers EBUSY ("try again later"); INFO waits up to two seconds for
+the update flag, then answers EBUSY. CLEAR refuses a standard user
+(EACCES) only when the channel's authentic FEED.TXT, at the floor, offers
+the complete download.
 
 ```c
 #define CIUKI_RECOVERY_UPDATE_CACHE 18u
@@ -8522,6 +8538,7 @@ the configured channel's floor is unknown.
 #define CIUKI_UPDATE_CACHE_CLEAR 4u
 #define CIUKI_UPDATE_CACHE_STAGE 5u
 #define CIUKI_UPDATE_CACHE_REPAIR 6u
+#define CIUKI_UPDATE_CACHE_RESET 7u
 #define CIUKI_UPDATE_CACHE_SELECTED 1u
 #define CIUKI_UPDATE_CACHE_COMPLETE 2u
 #define CIUKI_UPDATE_CACHE_DAMAGED 4u
@@ -8587,7 +8604,7 @@ uint32_t held;
 uint32_t sequence;
 ```
 
-36: out: the channel's accepted feed sequence (its floor); REPAIR in: the administrator's (0: none)
+36: out: the channel's accepted feed sequence (its floor); REPAIR in: the administrator's (0: none); RESET in: the exact floor
 
 ```c
 uint32_t signature_bytes;
@@ -17455,6 +17472,14 @@ job->held; ENOSPC; EBUSY: an update operation runs; EIO: the channel's
 floor is unknown until REPAIR, or drive C: could not read or write the
 record; EINVAL: also REPAIR without job->sequence for an unknown floor, or
 while the configured channel's floor is unknown).
+Round 6: RESET (CIUKI_UPDATE_CACHE_RESET, administrators and SYSTEM;
+job->channel, job->sequence the new floor, EINVAL when 0) sets the
+channel's floor to exactly job->sequence, lower or higher, and may be run
+again; it removes the stored feed when that is the channel's feed above
+the new floor. EBUSY also means that another program holds an update file
+open, or that INFO waited two seconds for a running update operation: try
+again later. CLEAR refuses a standard user (EACCES) only when the
+channel's verified feed, at its floor, still offers the complete download.
 flags/total/held/sequence/sha256/name/reason are filled on every return.
 
 ```c

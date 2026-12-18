@@ -334,9 +334,17 @@ int ota_native_local(struct ota_local *out)
 int ota_native_last_feed(char *text, size_t cap, size_t *bytes, int64_t *checked_utc)
 {
     struct stat st;
-    if (stat(UPDATE_FEED_TEXT, &st)) return -errno;
+    const char *path = UPDATE_FEED_TEXT;
+    /* Round 6 (finding 3b): the kernel writes FEEDTXT.NEW, then replaces
+     * FEED.TXT with it; after a cut between the two it reads FEEDTXT.NEW as
+     * the stored feed, and so does this. */
+    if (stat(path, &st)) {
+        int e = errno;
+        if (e != ENOENT || stat(UPDATE_FEED_TEXT_NEW, &st)) return -e;
+        path = UPDATE_FEED_TEXT_NEW;
+    }
     if (checked_utc) *checked_utc = (int64_t)st.st_mtime;
-    return text ? read_small(UPDATE_FEED_TEXT, text, cap, bytes) : 0;
+    return text ? read_small(path, text, cap, bytes) : 0;
 }
 bool ota_native_admin(void)
 {
