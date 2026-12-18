@@ -108,6 +108,9 @@ BOOL W32API w32_user_display_activate_may(uintptr_t, BOOL);
  * DirectDraw shows for the display mode it asks for next: the desktop keeps
  * it out of the scene until that mode is answered (DESK_V3_PLACE_MODE). */
 BOOL W32API w32_user_display_show_mode(uintptr_t);
+/* fx-hlreturn round 7 (review r6, finding 3): SetDisplayMode returned; what
+ * its request left held of that window (no answer from the desktop) ends. */
+void W32API w32_user_display_show_mode_end(uintptr_t);
 /* fx-hlreturn round 4: the desktop's foreground window, which a claimed
  * foreground (GetForegroundWindow's answer while that hidden window waits for
  * its mode) is not: DirectDraw's activation policy reads this one. */

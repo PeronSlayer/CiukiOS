@@ -125,6 +125,7 @@ DDRESULT dd_native_fullscreen_window(uintptr_t h, DWORD w, DWORD y) { (void)h; (
 void dd_native_exclusive_end(uintptr_t o, uintptr_t h, BOOL c) { (void)o; (void)h; (void)c; }
 void dd_native_exclusive_primary(uintptr_t h) { (void)h; }
 DDRESULT dd_native_exclusive_show(uintptr_t h, BOOL mode) { (void)h; (void)mode; return 0; }
+void dd_native_exclusive_shown(uintptr_t h) { (void)h; } /* fx-hlreturn round 7 */
 void dd_native_record_modes(DWORD g, DWORD f, DWORD w, DWORD h, DWORD b, DWORD n, DWORD s) {
   (void)g; (void)f; (void)w; (void)h; (void)b; (void)n; (void)s;
 }

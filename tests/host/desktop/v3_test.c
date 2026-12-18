@@ -17,8 +17,10 @@
 static struct desktop d;
 void fslife_desktop_frame(void)
 { if(fslife_client_frame && d.pixels)fslife_client_frame(d.pixels,d.width,d.height,d.width*4,32); }
+/* fx-hlreturn round 7: the black holds asked of the kernel (W32_DISPLAY_BLACK). */
+static unsigned present_blacks;
 static int test_present_pause(struct desktop *p, int pause)
-{ assert(p==&d && p->v3_lease_state==1 && pause<=2); return 0; }
+{ assert(p==&d && p->v3_lease_state==1 && pause<=2); if (pause==W32_DISPLAY_BLACK) present_blacks++; return 0; }
 static uint32_t token;
 static uint32_t portrait[256*256];
 static void msg(struct ciuki_message *m, unsigned op, unsigned n, unsigned id, unsigned gen)
@@ -5043,7 +5045,7 @@ static void hlreturn_mode_show(void)
     msg(&m,DESK_V3_PLACE,28,1,1); desk_put32(m.data+24,32); desk_put32(m.data+28,32); desk_put32(m.data+32,1);
     for (unsigned state=0;state<8;state++) {
         desk_put32(m.data+36,state);
-        assert(desk_parse(&m,1,&s,&p)==(state<=3 || state==DESK_V3_PLACE_MODE));
+        assert(desk_parse(&m,1,&s,&p)==(state<=3 || state==DESK_V3_PLACE_MODE || state==(3|DESK_V3_PLACE_MODE)));   /* round 7: state 3 too */
     }
     setup(); d.now_ns=1000000000ull;
     int ra=peer(10,43), a=create(ra,20,1,1,0,0);
@@ -5058,12 +5060,41 @@ static void hlreturn_mode_show(void)
     assert(!desk_scene_visible(&d,&d.clients[b]) && desk_hit(&d,content.x+20,content.y+20)!=b);
     assert(!mode_show_pixel(b));
     assert(!fg_activate(rb,10) && d.focus==b && d.clients[b].mode_show_until && !mode_show_pixel(b));
-    /* DirectDraw's topmost band (a plain PLACE, state 0) keeps the hold. */
-    place_state(rb,b,0); assert(d.clients[b].mode_show_until && !mode_show_pixel(b));
-    d.v3_lease=lease; lease_error=0; unsigned granted=leases;
+    /* DirectDraw's topmost band keeps the hold: round 7, USER sends the bit on
+     * every shown PLACE while the hold lasts. */
+    place_state(rb,b,DESK_V3_PLACE_MODE); assert(d.clients[b].mode_show_until && !mode_show_pixel(b));
+    d.v3_lease=lease; lease_error=0; unsigned granted=leases, blacks=present_blacks;
     request_lease(rb,10); flush();
     assert(d.v3_lease_state==1 && leases==granted+1 && !d.clients[b].mode_show_until);
     assert(desk_scene_visible(&d,&d.clients[b]) && desk_mode_show_deadline(&d)==UINT64_MAX);
+    /* Round 7 (review r6, finding 1): the window entered the scene before the
+     * grant's restack, so the grant is a plain direct lease: no black "hide"
+     * hold (COMPOSE BLACK) and no composition. */
+    printf("TRACE fx-hlreturn round 7 desktop grant hold_until=%llu composed=%d blacks=%u\n",
+        (unsigned long long)d.v3_mode_hold_until,d.v3_lease_composed,present_blacks-blacks);
+    assert(!d.v3_mode_hold_until && !d.v3_lease_composed && present_blacks==blacks);
+    desk_v3_revoke(&d); flush(); assert(!d.v3_lease_state);
+    cleanup();
+    /* The companion variant: a visible window of the same program (its
+     * launcher, a console), the game holding an exclusive pointer. Round 6
+     * composed the lease (the companion seen beside a hidden drawable), which
+     * released the game's pointer at the grant. */
+    setup(); d.now_ns=1000000000ull;
+    ra=peer(10,43); a=create(ra,20,1,1,0,0);
+    rb=peer(11,42); b=create_state(rb,21,10,1,DESK_V3_POPUP,0,2);
+    int companion=create(rb,22,11,1,0,0);
+    desk_focus(&d,a); flush();
+    place_state(rb,b,DESK_V3_PLACE_MODE); flush();
+    assert(!fg_activate(rb,10) && d.focus==b && d.clients[b].mode_show_until);
+    df_pointer(rb,10,DESK_V3_CAPTURE|DESK_V3_RELATIVE);
+    assert(d.v3_pointer_window==b+1 && desk_scene_visible(&d,&d.clients[companion]));
+    d.v3_lease=lease; lease_error=0; blacks=present_blacks;
+    request_lease(rb,10); flush();
+    printf("TRACE fx-hlreturn round 7 desktop companion hold_until=%llu composed=%d pointer=%d blacks=%u\n",
+        (unsigned long long)d.v3_mode_hold_until,d.v3_lease_composed,d.v3_pointer_window,present_blacks-blacks);
+    assert(d.v3_lease_state==1 && !d.clients[b].mode_show_until);
+    assert(!d.v3_mode_hold_until && !d.v3_lease_composed && present_blacks==blacks);
+    assert(d.v3_pointer_window==b+1);
     desk_v3_revoke(&d); flush(); assert(!d.v3_lease_state);
     cleanup();
     /* Refused by the foreground lock: the window waits on the desktop,
@@ -5103,6 +5134,79 @@ static void hlreturn_mode_show(void)
     place_state(rb,b,DESK_V3_PLACE_MODE); assert(!d.clients[b].mode_show_until && mode_show_pixel(b));
     cleanup(); leases=saved_leases; revokes=saved_revokes; revoke_calls=saved_calls;
     puts("PASS fx-hlreturn round 6 desktop: a window shown for its display mode stays off the old desktop until the mode is answered");
+}
+/* fx-hlreturn round 7 (review r6, finding 3): the hold ends with the request.
+ * USER sends the bit on every shown PLACE while it lasts, and a shown PLACE
+ * without it is USER's end (SetDisplayMode returned with no answer, or the
+ * program blocks idle in its message loop); a
+ * maximised window (state 3) is held too; a refusal USER retries (busy) keeps
+ * it for the retry; the CDS mode's BORROW is an answer; the time bound is only
+ * a safety limit, the kernel's lease timeout. */
+_Static_assert(DESK_MODE_SHOW_NS==10000000000ull,"fx-hlreturn round 7: the hold's safety limit is the 10 s lease timeout");
+static void hlreturn_mode_hold(void)
+{
+    unsigned saved_leases=leases, saved_revokes=revokes, saved_calls=revoke_calls;
+    setup(); d.now_ns=1000000000ull;
+    int ra=peer(10,43), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,42), b=create_state(rb,21,10,1,DESK_V3_POPUP,0,2);
+    desk_focus(&d,a); flush();
+    /* USER's end: a shown PLACE without the bit. */
+    place_state(rb,b,DESK_V3_PLACE_MODE); assert(d.clients[b].mode_show_until && !mode_show_pixel(b));
+    assert(!fg_activate(rb,10) && d.focus==b);
+    place_state(rb,b,DESK_V3_PLACE_MODE); assert(d.clients[b].mode_show_until && !mode_show_pixel(b));
+    place_state(rb,b,0);
+    assert(!d.clients[b].mode_show_until && desk_scene_visible(&d,&d.clients[b]) && mode_show_pixel(b));
+    /* Maximised: state 3 with the bit holds, a plain state 3 ends it. */
+    place_state(rb,b,2); assert(d.clients[b].minimized==2);
+    place_state(rb,b,3|DESK_V3_PLACE_MODE);
+    assert(!d.clients[b].minimized && d.clients[b].mode_show_until==d.now_ns+DESK_MODE_SHOW_NS && !mode_show_pixel(b));
+    place_state(rb,b,3); assert(!d.clients[b].mode_show_until && mode_show_pixel(b));
+    /* Busy (the application is not the active one: USER retries only while
+     * it is, or gives up and SetDisplayMode's return ends the hold): kept. */
+    place_state(rb,b,2); desk_focus(&d,a); flush();
+    place_state(rb,b,DESK_V3_PLACE_MODE); assert(d.clients[b].mode_show_until);
+    d.v3_lease=lease; lease_error=0; unsigned granted=leases;
+    {
+        struct ciuki_message r; msg(&r,DESK_V3_LEASE,16,10,1); r.sender_pid=42;
+        desk_put32(r.data+16,1); desk_put32(r.data+20,320); desk_put32(r.data+24,200); desk_put32(r.data+28,8);
+        assert(desk_v3_receive(&d,rb,&r)==-EBUSY);
+    }
+    flush();
+    assert(leases==granted && !d.v3_lease_state && d.clients[b].mode_show_until && !mode_show_pixel(b));
+    /* ... and the retry, once the window is activated, is granted with it in the scene. */
+    assert(!fg_activate(rb,10) && d.focus==b);
+    unsigned blacks=present_blacks;
+    request_lease(rb,10); flush();
+    assert(d.v3_lease_state==1 && leases==granted+1 && !d.clients[b].mode_show_until);
+    assert(!d.v3_mode_hold_until && !d.v3_lease_composed && present_blacks==blacks);
+    desk_v3_revoke(&d); flush(); assert(!d.v3_lease_state);
+    cleanup();
+    /* The CDS mode's BORROW answers the mode of a held window of the same
+     * program (user32 display.c display_lease: the same mode as the
+     * program's ChangeDisplaySettings carrier). */
+    setup(); d.now_ns=1000000000ull;
+    rb=peer(11,42); int g=create(rb,20,9,1,DESK_V3_POPUP,0); b=create_state(rb,21,10,1,DESK_V3_POPUP,0,2);
+    desk_focus(&d,g); flush();
+    d.v3_lease=lease; lease_error=0; request_lease(rb,9); flush();
+    assert(d.v3_lease_state==1);
+    d.v3_lease_cds=1;   /* as a carrier's (DESK_V3_LEASE_CARRIER) grant records it */
+    place_state(rb,b,DESK_V3_PLACE_MODE); assert(d.clients[b].mode_show_until);
+    assert(!fg_activate(rb,10) && d.focus==b && d.v3_lease_state==1);
+    blacks=present_blacks;
+    {
+        struct ciuki_message r; msg(&r,DESK_V3_LEASE,16,10,1); r.sender_pid=42;
+        desk_put32(r.data+16,DESK_V3_LEASE_BORROW); desk_put32(r.data+20,320); desk_put32(r.data+24,200); desk_put32(r.data+28,8);
+        assert(!desk_v3_receive(&d,rb,&r));
+    }
+    flush();
+    printf("TRACE fx-hlreturn round 7 desktop borrow held=%d drawable=%u hold_until=%llu composed=%d blacks=%u\n",
+        d.clients[b].mode_show_until!=0,d.v3_lease_drawable,(unsigned long long)d.v3_mode_hold_until,d.v3_lease_composed,
+        present_blacks-blacks);
+    assert(!d.clients[b].mode_show_until && d.v3_lease_drawable==d.clients[b].window_id);
+    assert(!d.v3_mode_hold_until && present_blacks==blacks);
+    desk_v3_revoke(&d); flush(); assert(!d.v3_lease_state);
+    cleanup(); leases=saved_leases; revokes=saved_revokes; revoke_calls=saved_calls;
+    puts("PASS fx-hlreturn round 7 desktop: a window held for its mode enters the scene before the grant, and the hold ends with the request");
 }
 static void fglock_fullscreen(void)
 {
@@ -6463,7 +6567,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
     if(argc==2 && !strcmp(argv[1],"--hlupd12u-only")){hlupd12u_shell_foreground();return 0;}
-    if(argc==2 && !strcmp(argv[1],"--fglock-only")){xprocwin_foreground_lock();fglock_fullscreen();fglock_flashing();hlreturn_fg_may();hlreturn_reachable();hlreturn_mode_show();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--fglock-only")){xprocwin_foreground_lock();fglock_fullscreen();fglock_flashing();hlreturn_fg_may();hlreturn_reachable();hlreturn_mode_show();hlreturn_mode_hold();return 0;}
     if(argc==2 && !strcmp(argv[1],"--deskfocus-only")){deskfocus_pointer_state();deskfocus_thread_input();deskfocus_round3();return 0;}   /* fx-deskfocus */
 #ifdef DESKTOP_GUEST_FIXTURE
     assert(argc==2);guest_fixture_run(argv[1]);return 0;
@@ -6487,6 +6591,7 @@ int main(int argc,char **argv)
     hlreturn_fg_may();   /* fx-hlreturn round 3 */
     hlreturn_reachable();   /* fx-hlreturn round 4 */
     hlreturn_mode_show();   /* fx-hlreturn round 6 */
+    hlreturn_mode_hold();   /* fx-hlreturn round 7 */
     hlupd12u_shell_foreground();
     xprocwin_round3();
     xprocwin_round4();

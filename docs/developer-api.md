@@ -14036,6 +14036,10 @@ is set), so it is never composed on the old desktop: the desktop keeps it
 out of the scene and of hit testing until a mode request of its
 application is answered, its activation is refused, it is hidden or
 closed, or DESK_MODE_SHOW_NS (desktop.h) passes.
+Round 7: state 3 (maximised) may add it too. USER sends the bit on every
+shown PLACE of the window while the hold lasts; a shown PLACE without it
+ends the hold (SetDisplayMode returned with no answer to a mode request,
+or the program waits idle for input).
 
 ```c
 #define DESK_V3_PLACE_MODE 4u

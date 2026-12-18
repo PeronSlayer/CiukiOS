@@ -366,6 +366,7 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(w32_user_display_activate_may), /* fx-hlreturn round 3 */
               USER_EXPORT(w32_user_display_foreground), /* fx-hlreturn round 4 */
               USER_EXPORT(w32_user_display_show_mode), /* fx-hlreturn round 6 */
+              USER_EXPORT(w32_user_display_show_mode_end), /* fx-hlreturn round 7 */
               USER_EXPORT(w32_user_thread_cleanup),
               USER_EXPORT(GetDC),
               USER_EXPORT(ReleaseDC),
@@ -642,6 +643,9 @@ extern int modeseam_chain_request(unsigned,unsigned,unsigned,unsigned,uint32_t *
 #endif
 static DWORD lease_refuse_w; /* fx-modeseam round 2: the desktop refuses grants of this width (-EIO) */
 static int lease_retry_error;
+/* fx-hlreturn round 7: an EBUSY refusal while the desktop's focus is another
+ * application's (the program only claims the foreground): USER does not retry it. */
+static BOOL lease_busy_other;
 static UINT lease_retry_count,lease_release_retries;
 static DWORD lease_hold_ms,lease_hold_until;
 static DWORD frames_seen, frames_refused, frame_token, frame_generation;
@@ -1069,7 +1073,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         lease_retry_count--;lease_error=lease_retry_error;
         /* A BUSY prepare retry belongs to the current foreground window.
          * Ordinary fixture activations have no compositor focus event. */
-        if(lease_error==-16)for(UINT i=0;i<U32_WINDOWS;i++)
+        if(lease_error==-16 && !lease_busy_other)for(UINT i=0;i<U32_WINDOWS;i++)
           if(u32_windows[i].wire==desk_get32(sent->data+8))u32_foreground=u32_windows[i].handle;
       }
       if(!grant && lease_release_retries) {lease_release_retries--;lease_error=-110;}

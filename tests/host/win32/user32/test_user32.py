@@ -52,6 +52,11 @@ LATER_ENTRIES=(
     # display.c has none; its DirectDraw never asks for it.
     ('sdk/win32/user32/display.c','BOOL W32API w32_user_display_show_mode(uintptr_t h) {',
      'return ShowWindow((HWND)h,8);}'),
+    # fx-hlreturn round 7: the end of that show's hold at SetDisplayMode's
+    # return, and at an idle message wait (messages.c). An earlier display.c
+    # holds nothing past its ShowWindow.
+    ('sdk/win32/user32/display.c','void W32API w32_user_display_show_mode_end(uintptr_t h) {','(void)h;}'),
+    ('sdk/win32/user32/display.c','BOOL u32_display_mode_idle(DWORD mask) {','(void)mask;return 0;}'),
 )
 
 def later_entries(out, substitute):

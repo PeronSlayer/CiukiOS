@@ -620,6 +620,7 @@ BOOL u32_gl_lease_eligible(struct u32_window *w, LONG cw, LONG ch) {
   struct ciuki_display_info d;
   return display_query(&d) && (DWORD)cw == d.width && (DWORD)ch == d.height;
 }
+static void mode_show_answered(void); /* fx-hlreturn round 7 */
 static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
                              DWORD bpp, struct dd_lease *out, BOOL force) {
   U32_GUARD;
@@ -643,6 +644,7 @@ static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
         uint8_t b[16]; desk_put32(b,DESK_V3_LEASE_BORROW);
         desk_put32(b+4,width); desk_put32(b+8,height); desk_put32(b+12,bpp);
         if (!u32_wire(w,DESK_V3_LEASE,b,sizeof(b),-1)) return DD_EXCLUSIVE;
+        mode_show_answered(); /* fx-hlreturn round 7: the desktop's "borrowed" end */
         /* The synchronous wait drops USER. The tuple and both handles must
          * still be the ones whose association the desktop acknowledged. */
         carrier=u32_window(helper);
@@ -698,6 +700,11 @@ static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   lease_waiting=1;
   BOOL granted=u32_wire(w, DESK_V3_LEASE, b, sizeof(b), -1);
   if (u32_window((HWND)hwnd)==w) w->lease_pending=0;
+  /* fx-hlreturn round 7 (review r6, finding 1): granted, the desktop ended
+   * this process's holds before the grant (client.c lease_request); a refusal
+   * keeps USER's, which SetDisplayMode's return ends
+   * (a retried refusal keeps the desktop's too). */
+  if (granted) mode_show_answered();
   /* The wait drops USER. CLOSED or a peer GUI thread can retire/reuse this
    * window slot before the answer; never write the old pointer afterwards. */
   if (u32_window((HWND)hwnd)!=w || w->destroying || w->closing)
@@ -800,24 +807,127 @@ static void release_window(struct u32_window *w) {
  * contents for the old size are never composed (T23 trial boot 187:
  * Half-Life's launcher stood 0.7 s on the 1024x768 desktop, first dark, then
  * drawn, before its 640x480 mode). Only the window's own thread, as
- * SetCooperativeLevel; any other caller gets a plain ShowWindow. */
+ * SetCooperativeLevel; any other caller gets a plain ShowWindow.
+ * Round 7 (review r6, finding 3): the hold lasts until the mode's request is
+ * complete, not one ShowWindow: every shown PLACE carries the bit (DirectDraw's
+ * topmost band after the activation), and USER ends it when the desktop answered
+ * (display_lease), at SetDisplayMode's return without an answer
+ * (w32_user_display_show_mode_end), or when the thread blocks idle in its
+ * message loop (u32_display_mode_idle); a ChangeDisplaySettings return ends
+ * none (change_call). */
+static BOOL mode_holds; /* a clear hint: no window has place_mode */
 BOOL W32API w32_user_display_show_mode(uintptr_t hwnd) {
   HWND h = (HWND)hwnd;
-  BOOL marked = 0;
   {
     U32_GUARD;
     struct u32_window *w = u32_window(h);
-    if (w && !w->parent && w->tid == u32_tid() && !(w->style & WS_VISIBLE))
-      marked = w->place_mode = 1;
+    if (w && !w->parent && w->tid == u32_tid() && !(w->style & WS_VISIBLE)) {
+      w->place_mode = 1;
+      w->place_mode_tick = u32_ticks();
+      mode_holds = 1;
+    }
   }
   BOOL was = ShowWindow(h, 8 /* SW_SHOWNA */);
-  if (marked) {
+  {
     U32_GUARD;
     struct u32_window *w = u32_window(h);
-    if (w)
-      w->place_mode = 0;
+    if (w && w->place_mode && !(w->style & WS_VISIBLE))
+      w->place_mode = 0; /* not shown after all (a handler hid it): nothing is held */
   }
   return was;
+}
+/* fx-hlreturn round 7: the end of window W's hold by USER (internal.h
+ * place_mode): a shown PLACE without DESK_V3_PLACE_MODE, which the desktop
+ * takes as the end (client.c "placed"). One record per hold for the trial
+ * logs. */
+static void mode_show_end(struct u32_window *w, const char *why) {
+  extern int wsprintfA(char *, const char *, ...);
+  if (!w->place_mode)
+    return;
+  w->place_mode = 0;
+  HWND h = w->handle;
+  DWORD held = u32_ticks() - w->place_mode_tick, saved = GetLastError();
+  if (w->wire && !w->closing && (w->style & WS_VISIBLE))
+    (void)u32_place(w);
+  char line[128];
+  wsprintfA(line, "[user32] mode-show-end hwnd=%u why=%s held_ms=%u", (unsigned)U32_PTR(h), why, (unsigned)held);
+  u32_debug_line(line);
+  SetLastError(saved);
+}
+/* The desktop answered a mode request of this process: it ended every hold of
+ * the process itself (client.c mode_show_end_app), nothing is sent. */
+static void mode_show_answered(void) {
+  if (!mode_holds)
+    return;
+  for (UINT i = 0; i < u32_window_end; i++)
+    u32_windows[i].place_mode = 0;
+  mode_holds = 0;
+}
+/* The holds of the calling thread's windows end (WHY for the record); TRUE
+ * when a PLACE was sent. */
+static BOOL mode_show_end_thread(const char *why) {
+  if (!mode_holds)
+    return 0;
+  BOOL sent = 0;
+  DWORD tid = u32_tid();
+  for (UINT i = 0; i < u32_window_end; i++) {
+    struct u32_window *w = &u32_windows[i];
+    if (!w->handle || !w->place_mode || w->tid != tid)
+      continue;
+    mode_show_end(w, why); /* its wait can retire windows; this slot's flag is clear either way */
+    sent = 1;
+    i = (UINT)-1; /* scan again from the start */
+  }
+  BOOL any = 0;
+  for (UINT i = 0; i < u32_window_end && !any; i++)
+    any = u32_windows[i].handle && u32_windows[i].place_mode;
+  mode_holds = any;
+  return sent;
+}
+/* A mode request of this process is at the desktop now: a lease request
+ * waiting for its answer (display_lease), or a ChangeDisplaySettings changing
+ * the mode. Its answer ends every hold of the process (mode_show_answered;
+ * the desktop: client.c lease_request). */
+static BOOL mode_request_pending(void) {
+  if (cds_mode.changing)
+    return 1;
+  for (UINT i = 0; i < u32_window_end; i++)
+    if (u32_windows[i].handle && u32_windows[i].lease_pending)
+      return 1;
+  return 0;
+}
+/* SetDisplayMode returned (ddraw device.c set_mode): a hold its request left
+ * open ends now. The desktop answered no mode request (the same mode's lease
+ * returned from USER's cache, a refusal USER does not retry, a failure before
+ * the request, a refused activation): without this end the window stayed off
+ * the screen until the desktop's time bound (review r6, finding 3). A call
+ * that returned early because a mode request of the process is still at the
+ * desktop (display_lease: lease_pending, cds_mode.changing; a SetDisplayMode
+ * nested in a handler that runs while the first one waits) ends nothing: that
+ * request's answer does, and ending here composed the window on the old
+ * desktop before its mode. */
+void W32API w32_user_display_show_mode_end(uintptr_t hwnd) {
+  U32_GUARD;
+  struct u32_window *w = u32_window((HWND)hwnd);
+  if (w && w->place_mode && !mode_request_pending())
+    mode_show_end(w, "return");
+}
+/* The thread is about to block for input with nothing pending: the
+ * WaitForInputIdle condition (Microsoft Learn, WaitForInputIdle: "waiting for
+ * user input with no input pending"; ReactOS win32ss/user/ntuser/msgqueue.c
+ * IntMsqSetWakeMask signals the process's input-idle event, IdlePing, when a
+ * thread starts its message wait with nothing pending for its wake mask). A
+ * program in a modal loop (a message box in its activation handler) is then
+ * not left invisible behind it. A game still loading polls its queue
+ * (PeekMessage) and never blocks there, so its window stays held until its
+ * mode, as on Windows; ReactOS's co_IntGetPeekMessage also pings at a
+ * PeekMessage without PM_NOYIELD, which this end leaves out for that reason.
+ * While a mode request of the process is at the desktop (mode_request_pending)
+ * its answer ends the holds instead. */
+BOOL u32_display_mode_idle(DWORD mask) {
+  if (!mode_holds || !(mask & (QS_KEY | QS_MOUSEMOVE | QS_MOUSEBUTTON)) || mode_request_pending())
+    return 0;
+  return mode_show_end_thread("idle");
 }
 void W32API w32_user_display_window_changes(uintptr_t hwnd, BOOL allowed) {
   U32_GUARD;
@@ -3467,6 +3577,14 @@ static LONG change_call(const char *api, const uint8_t *dm, const struct devmode
   u32_debug_line(line);
   SetLastError(saved);
   LONG result=change_settings(dm,l,flags);
+  /* fx-hlreturn round 7 (review r6, finding 3): a ChangeDisplaySettings
+   * return ends no hold (internal.h place_mode). Only DirectDraw's
+   * SetDisplayMode opens one, on the window's own thread, and every return of
+   * that call ends it (w32_user_display_show_mode_end); a hold seen here is
+   * that call's, this CDS runs inside it (a handler of the activation), and
+   * its mode request is still to come. Ending it here composed the window on
+   * the old desktop before that mode. A granted CDS ended it already at the
+   * desktop (display_lease, client.c lease_request). */
   saved=GetLastError();
   wsprintfA(line,"[user32] display-call api=%s flags=%u null=%u caller=%u result=%d tick_ms=%u phase=return",
       api,flags,!dm,(DWORD)caller,result,GetTickCount());

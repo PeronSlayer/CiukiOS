@@ -543,16 +543,24 @@ static DDRESULT API set_mode(DD *c, DWORD w, DWORD h, DWORD bpp, DWORD refresh,
   struct dd_lease lease = {0};
   /* fx-hlreturn: a window the exclusive level left hidden takes the screen
    * with this mode (native.c dd_native_exclusive_show). */
+  /* fx-hlreturn round 7 (review r6, finding 3): every return after the show
+   * ends what it holds off the desktop (native.c dd_native_exclusive_shown),
+   * for the window it showed, even when a handler moved the level meanwhile. */
+  uintptr_t shown = d->hwnd;
   DDRESULT result = dd_backend == &dd_native_backend
-                        ? dd_native_exclusive_show(d->hwnd, !d->windowed_shim) : 0;
-  if (result)
+                        ? dd_native_exclusive_show(shown, !d->windowed_shim) : 0;
+  if (result) {
+    dd_native_exclusive_shown(shown);
     return result;
+  }
   result =
       d->windowed_shim    ? (dd_backend == &dd_native_backend
                                  ? dd_native_window_mode(d->hwnd, w, h)
                                  : 0)
       : dd_backend->lease ? dd_backend->lease(d->hwnd, w, h, bpp, &lease)
                           : DDERR_UNSUPPORTED;
+  if (dd_backend == &dd_native_backend)
+    dd_native_exclusive_shown(shown);
   if (result) {
     /* USER may have revoked the previous tuple before a replacement failed.
      * Reconcile it before the caller can lock or present an old primary. */

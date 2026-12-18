@@ -9,10 +9,10 @@ report itself is checked in every Mesa family's WGL suite,
 tests/host/mesa_presented.h). The cases of round 2 are compared with the merge
 of round 1, whose runtime reports its frames, and those of round 3 with round
 2 (da57b256a), those of round 4 with round 3 (165398c73), those of round 5 with
-round 4 (fa6113412), those of round 6 with round 5 (e2bfe2ffd). Where a case names a check, the base must fail at that check
+round 4 (fa6113412), those of round 6 with round 5 (e2bfe2ffd), those of round 7 with round 6 (783da6cc0). Where a case names a check, the base must fail at that check
 (review r2, finding 4: a case proves its own item). Every build links the
 production DirectInput engine (round 3, the dinput case), and so do the
-round 3, 4, 5 and 6 comparison builds. Each comparison build is made when a test
+round 3 to 7 comparison builds. Each comparison build is made when a test
 first needs it (round 5), so a run filtered to one round builds one base.
 CIUKI_HLRETURN_SKIP_BASE=1 runs only the fixed tree."""
 import os
@@ -29,6 +29,7 @@ ROUND3_BASE = 'da57b256a'  # round 2
 ROUND4_BASE = '165398c73'  # round 3 merged
 ROUND5_BASE = 'fa6113412'  # round 4
 ROUND6_BASE = 'e2bfe2ffd'  # round 5
+ROUND7_BASE = '783da6cc0'  # round 6
 DINPUT = [ROOT/'sdk/win32/input/directinput.c', ROOT/'sdk/win32/input/formats.c',
           ROOT/'tests/host/play_observer_bridge.c', ROOT/'tests/host/win32/user32/hlreturn_dinput.c']
 UNITS = ('sdk/win32/user32/display.c', 'sdk/win32/user32/paint.c',
@@ -115,6 +116,36 @@ ROUND6 = {
     # hold (DESK_V3_PLACE_MODE); the desktop side is test_round6_desktop.
     'modeshow': (OFFERS, (16, 32), 'modes==1 && !shows'),
 }
+# Round 7 (review r6): against round 6. USER, DirectDraw and the message wait
+# of round 6 (messages.c and user32 desktop.c too: the idle end and the bit on
+# a maximised window). The hold is modelled as the round-7 desktop keeps it
+# (hlreturn_test.inc hr_r7_reply): a shown PLACE without DESK_V3_PLACE_MODE
+# ends it. Round 6's USER sends DirectDraw's topmost band without the bit, so
+# under that protocol its hold ends before the mode is asked for: the cases of
+# the hold fail on it at 'hr_hold_at_lease' (the window held until its mode was
+# asked for), before their own end rule. Those rules (SetDisplayMode's return,
+# no end while a request is pending, none at a nested ChangeDisplaySettings)
+# are proven against mutants of this tree instead (build/codex/hlreturn7-report.md).
+# The desktop's own half is test_round7_desktop.
+ROUND7 = {
+    # Finding 2: a re-acquire inside the dormant release's wait is kept.
+    'ptrreacquire': (OFFERS, (16,), 'u32_input_exclusive==w'),
+    # Finding 3: the hold lasts until the mode's answer or SetDisplayMode's
+    # return (a cached answer, a busy refusal USER does not retry), or until
+    # the thread waits idle; maximised windows are held too.
+    'holdcached': (OFFERS, (16,), 'hr_hold_at_lease && !hr_hold_open'),
+    'holdbusy': (OFFERS, (16,), 'hr_hold_at_lease && !hr_hold_open'),
+    'holdidle': (OFFERS, (16,), 'idle_end'),
+    'holdmax': (OFFERS, (16,), 'max_modes && max_modes==hr_hold_bits'),
+    # Held until the grant: a nested ChangeDisplaySettings (decision 1), a
+    # loading game's PeekMessage polls, a SetDisplayMode nested while the
+    # first request waits.
+    'holdcds': (OFFERS, (16,), 'hr_hold_at_lease'),
+    'holdpoll': (OFFERS, (16,), 'hr_hold_at_lease'),
+    'holdnested': (OFFERS, (16,), 'hr_hold_at_lease'),
+    # Finding 4: the synthetic pair names the window being activated.
+    'synthlparam': (OFFERS, (16,), 'lp_off==U32_PTR(w) && nc_off==U32_PTR(w)'),
+}
 
 
 def round4_sources():
@@ -145,6 +176,12 @@ def round6_sources():
     return result
 
 
+def round7_sources():
+    """Round 6's USER (display.c, input.c, messages.c, desktop.c) and
+    DirectDraw (native.c, device.c)."""
+    return old_sources(UNITS+('sdk/win32/user32/messages.c', 'sdk/win32/user32/desktop.c'), ROUND7_BASE)
+
+
 def run(binary, case, offer, bpp, unreported=False):
     env = dict(user_env(), CIUKI_HLRETURN_ONLY=case, CIUKI_HLRETURN_OFFER=offer, CIUKI_HLRETURN_BPP=str(bpp))
     if unreported:
@@ -164,6 +201,7 @@ BASES = {
     'round4': lambda: ('round4-base', DINPUT, round4_sources()),
     'round5': lambda: ('round5-base', DINPUT, old_sources(UNITS, ROUND5_BASE)),
     'round6': lambda: ('round6-base', DINPUT, round6_sources()),
+    'round7': lambda: ('round7-base', DINPUT, round7_sources()),
 }
 
 
@@ -235,6 +273,38 @@ class ReturnTests(unittest.TestCase):
         self.assertNotIn('PASS fx-hlreturn round 6 desktop:', rejected.stdout)
         print('base rejected', [l for l in rejected.stderr.splitlines() if 'Assertion' in l][:1], flush=True)
 
+    def test_round7_desktop(self):
+        """Review r6, findings 1 and 3, the desktop's half (desktop/v3_test.c
+        hlreturn_mode_show and hlreturn_mode_hold, production
+        protocol.c/client.c/compositor.c): a held window enters the scene before
+        its grant's restack (no black hold, no composition, the pointer kept,
+        beside a visible window of the program too); a shown PLACE without the
+        bit ends the hold; state 3 holds; a busy refusal keeps it; the CDS
+        BORROW answers it. Round 6's client.c fails at the grant."""
+        from tests.host.desktop.test_v3 import build_fixture
+        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
+        fixed = build_fixture(OUT/'round7-desktop', env)
+        result = subprocess.run([str(fixed), '--fglock-only'], env=env, capture_output=True, text=True,
+                                errors='replace', timeout=120, preexec_fn=no_core)
+        self.assertEqual(result.returncode, 0, (result.stdout+result.stderr)[-3000:])
+        self.assertIn('PASS fx-hlreturn round 6 desktop:', result.stdout)
+        self.assertIn('PASS fx-hlreturn round 7 desktop:', result.stdout)
+        print([l for l in result.stdout.splitlines() if 'round 7 desktop' in l], flush=True)
+        if os.environ.get('CIUKI_HLRETURN_SKIP_BASE'):
+            return
+        old = old_sources(('apps/desktop/client.c',), ROUND7_BASE)
+        base = build_fixture(OUT/'round7-desktop-base', env, substitute=old)
+        rejected = subprocess.run([str(base), '--fglock-only'], env=env, capture_output=True, text=True,
+                                  errors='replace', timeout=120, preexec_fn=no_core)
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout[-2000:])
+        self.assertIn('Assertion', rejected.stderr)
+        self.assertIn('PASS fx-hlreturn round 4 desktop:', rejected.stdout)
+        self.assertNotIn('PASS fx-hlreturn round 6 desktop:', rejected.stdout)
+        assertion = [l for l in rejected.stderr.splitlines() if 'Assertion' in l][:1]
+        self.assertIn('!d.v3_mode_hold_until && !d.v3_lease_composed', assertion[0] if assertion else '')
+        print('base rejected', [l for l in rejected.stdout.splitlines() if 'round 7 desktop grant' in l], assertion,
+              flush=True)
+
     def test_unreported_frame(self):
         """Control: without the renderer's report the fixed USER, too, repairs
         its own picture over the game when the menu comes back."""
@@ -262,6 +332,9 @@ for _case in ROUND5:
 for _case in ROUND6:
     setattr(ReturnTests, 'test_round6_'+_case,
             lambda self, c=_case: self.matrix(c, ROUND6, 'round6', unreported=False))
+for _case in ROUND7:
+    setattr(ReturnTests, 'test_round7_'+_case,
+            lambda self, c=_case: self.matrix(c, ROUND7, 'round7', unreported=False))
 
 
 if __name__ == '__main__':

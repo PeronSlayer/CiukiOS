@@ -29,6 +29,7 @@ static struct {
   void(API *activate_end)(uintptr_t);
   BOOL(API *activate_may)(uintptr_t, BOOL); /* fx-hlreturn round 3 */
   BOOL(API *show_mode)(uintptr_t); /* fx-hlreturn round 6 */
+  void(API *show_mode_end)(uintptr_t); /* fx-hlreturn round 7 */
   BOOL(API *window_rect)(uintptr_t, RECT *);
   BOOL(API *visible)(uintptr_t);
   uintptr_t(API *set_timer)(uintptr_t, uintptr_t, uint32_t,
@@ -68,6 +69,7 @@ static BOOL bind_user(void) {
   user.activate_end = GetProcAddress(module, "w32_user_display_activate_end");
   user.activate_may = GetProcAddress(module, "w32_user_display_activate_may");
   user.show_mode = GetProcAddress(module, "w32_user_display_show_mode");
+  user.show_mode_end = GetProcAddress(module, "w32_user_display_show_mode_end");
   user.window_rect = GetProcAddress(module, "GetWindowRect");
   user.visible = GetProcAddress(module, "IsWindowVisible");
   user.set_timer = GetProcAddress(module, "SetTimer");
@@ -636,6 +638,16 @@ DDRESULT dd_native_exclusive_show(uintptr_t hwnd, BOOL mode) {
   if (mode && !user.visible(hwnd) && application_active(hwnd, &active))
     return 0;
   return unshown_show(hwnd, 1, mode);
+}
+/* fx-hlreturn round 7 (review r6, finding 3): SetDisplayMode returns. What
+ * its mode show (exclusive_show, MODE) still holds off the desktop's scene
+ * ends: the desktop answered no mode request (the same mode's lease came from
+ * USER's cache, a refusal USER does not retry, a failure before the request);
+ * a granted or borrowed mode ended it already. Before the window is fitted to
+ * the mode (dd_native_fullscreen_window). */
+void dd_native_exclusive_shown(uintptr_t hwnd) {
+  if (hwnd && bind_user() && user.show_mode_end)
+    user.show_mode_end(hwnd);
 }
 /* REQUIRED: the call fails without the activation.
  * Round 3 (review r2, finding 2): the desktop's foreground policy is asked

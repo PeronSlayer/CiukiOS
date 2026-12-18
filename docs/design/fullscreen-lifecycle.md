@@ -570,3 +570,96 @@ wParam is WA_INACTIVE, lParam is the handle to the window being activated ... Th
 | `round6_modeshow` | 6 | `modes==1 && !shows` |
 | `round6_desktop` (desktop `hlreturn_mode_show`) | 6 | round 5's `client.c` takes the bit as a state |
 | `round6_claimkeys`, `round6_renderer` | review gaps | pass on both: the keyboard during a claim, `SetDisplayMode` on a renderer thread |
+
+### fx-hlreturn round 7 (2026-12-18): review r6 findings
+
+Sources: Microsoft Learn,
+[WaitForInputIdle](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-waitforinputidle) ("Waits
+until the specified process has finished processing its initial input and is waiting for user input with no input
+pending"; "If the process has multiple threads, the WaitForInputIdle function returns as soon as any thread becomes
+idle") and [WM_ACTIVATE](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate) (for `WA_INACTIVE`,
+lParam "is the handle to the window being activated"); ReactOS `win32ss/user/ntuser/message.c` (`IdlePing` sets the
+process's input-idle event; `co_IntGetPeekMessage` calls it unless `PM_NOYIELD`) and `win32ss/user/ntuser/msgqueue.c`
+(`IntMsqSetWakeMask` calls it when a thread begins its message wait with nothing pending for its wake mask); Wine 10.0
+`server/queue.c` `check_thread_queue_idle` (sets the process's `idle_event` unless the thread's wake mask is
+`QS_SMRESULT`), `dlls/ddraw/ddraw.c`
+`device_parent_mode_changed` (`SetWindowPos(..., SWP_SHOWWINDOW | SWP_NOACTIVATE)` after the mode change) and
+`dlls/win32u/input.c` `set_active_window` (`previous == hwnd`: nothing is sent); this tree's
+`src/kernel/core/display_present.c` (`first_frame_deadline = deadline_after_ms(10000)` at every grant: the lease
+timeout).
+
+1. **The hold ends before the grant is evaluated (finding 1).** `lease_request` ended the hold of the application at
+   its very end, after the grant's `v3_lease_event`, lease restore and `desk_v3_restack`. The restack's
+   `desk_v3_present_update` therefore still saw the drawable out of the scene. It took the grant for a hidden
+   drawable and started the black "hide" hold (`transition=hold cause=hide`). With a visible window of the same
+   program beside it, it instead chose a composed lease, which released the game's pointer at the grant.
+   - The hold now ends first in the success branch, and in `DESK_V3_LEASE_BORROW` and `desk_v3_reactivate`.
+   - The `DESK_V3_PLACE` handler applies the bit before `v3_place`, so its restack sees the scene as it will be.
+2. **The dormant pointer release keeps a re-acquire made during its wait (finding 2).** The release is built from
+   explicit arguments (`pointer_request_state(h, 0, 0, 0)`). It no longer clears `relative_window` and
+   `u32_input_exclusive` around the request and writes them back afterwards. That write-back replaced the state a
+   `WM_ACTIVATE` handler dispatched by the request's wait had just asked for (a DirectInput re-acquire).
+3. **The hold lasts for the mode's request, and every return ends it (finding 3).**
+   - **The bit on every PLACE of the hold.** USER keeps `place_mode` for the whole hold, so every shown PLACE of the
+     window carries `DESK_V3_PLACE_MODE`, including DirectDraw's topmost band after the activation. The state may be
+     0 or 3: a window created maximised is held too.
+   - **USER's own end.** A shown PLACE without the bit ends the hold at the desktop (`end=placed`). A hiding or
+     minimising PLACE ends it too (`end=hidden`).
+   - **The desktop's ends:**
+     - The answer to a mode request of the application: `granted` or `borrowed`, or a refusal (`mode-refused`).
+     - A refusal that USER retries keeps the hold for the retry: `EBUSY` while the program has the desktop's focus,
+       `EAGAIN`, `ETIMEDOUT` and `EINTR` (`user32/desktop.c` `u32_wire`).
+     - A refused activation, as before.
+   - **USER's ends** (`[user32] mode-show-end ... why=`):
+     - The desktop answered (`display_lease`): nothing is sent.
+     - `SetDisplayMode` returns (`ddraw device.c` `set_mode` → `dd_native_exclusive_shown` →
+       `w32_user_display_show_mode_end`, `why=return`). This covers the same mode answered from USER's cached lease,
+       a refusal USER does not retry, a failure before the request and a refused activation. A call that returned
+       early because a mode request of the process is still at the desktop (`lease_pending`, `cds_mode.changing`:
+       a `SetDisplayMode` nested in a handler that runs while the first one waits) ends nothing; that request's
+       answer does.
+     - The thread blocks in its message wait (`MsgWaitForMultipleObjectsEx` with keyboard or mouse input in its wake
+       mask, the wait of `GetMessage` and `WaitMessage`) and no mode request of the process is at the desktop
+       (`why=idle`). This is the WaitForInputIdle condition, as ReactOS signals it at `IntMsqSetWakeMask`. A program
+       in a modal loop inside its activation handler is then not left off the screen.
+   - **No idle end at `PeekMessage`.** ReactOS also pings at a `PeekMessage` without `PM_NOYIELD`. That would end the
+     hold of a game that polls its queue while it still loads, before its mode: the old-desktop composition of trial
+     boot 187 again. Windows needs no such bound, because it shows the window only after the mode change
+     (`device_parent_mode_changed`). The hold is a CiukiOS ordering device, so the narrower condition loses nothing
+     on Windows' side.
+   - **The time bound** (`DESK_MODE_SHOW_NS`) is only a safety limit now: 10 s, the kernel's lease timeout. The 2 s
+     of round 6 could expire between the show and the request on a slower 1998 PC or under paging (the T23 needed
+     1.1 s), putting the window on the old desktop again.
+   - **ChangeDisplaySettings ends no hold** (decision, report 7). Only DirectDraw's `SetDisplayMode` opens a hold, on
+     the window's thread, and each of its returns ends it. A hold seen at a CDS return therefore belongs to that call
+     (the CDS runs in one of its handlers), and its mode request is still to come. A granted CDS ends the
+     application's holds at the desktop and in USER, like any grant.
+4. **The synthetic pair names the window being activated (finding 4).** The `WM_NCACTIVATE(FALSE)` and
+   `WM_ACTIVATE(WA_INACTIVE)` that end the background form, right before the same window's complete activation,
+   carry that window `h` as lParam (`unshown_inactive_for`). This is the documented meaning ("the window being
+   activated") and round 5's behaviour. Round 6 sent 0, which a program reads as another application taking the
+   screen. Wine sends no pair here at all (`previous == hwnd`), so the pair itself remains the recorded deviation of
+   round 5. Real deactivations are unchanged: the new active window, or 0 when the thread loses the activation.
+
+| Case | Finding | Round 6 base (`783da6cc0`) fails at |
+| --- | --- | --- |
+| `round7_desktop` (`v3_test.c` `hlreturn_mode_show`, `hlreturn_mode_hold`) | 1, 3 | `!d.v3_mode_hold_until && !d.v3_lease_composed && present_blacks==blacks` (`hold_until=2500000000 blacks=1`) |
+| `round7_ptrreacquire` | 2 | `u32_input_exclusive==w` |
+| `round7_holdcached`, `round7_holdbusy` | 3 | `hr_hold_at_lease && !hr_hold_open` |
+| `round7_holdidle` | 3 | `idle_end` |
+| `round7_holdmax` | 3 | `max_modes && max_modes==hr_hold_bits` |
+| `round7_holdcds`, `round7_holdpoll`, `round7_holdnested` | 3 | `hr_hold_at_lease` |
+| `round7_synthlparam` | 4 | `lp_off==U32_PTR(w) && nc_off==U32_PTR(w)` |
+
+The USER cases model the hold as the round-7 desktop keeps it (`hlreturn_test.inc` `hr_r7_reply`). Round 6's USER
+sends the topmost band without the bit, so under that protocol its hold already ends before the mode is asked for.
+The hold cases therefore fail on it at "held until the mode was asked for", before their own end rule. Each end
+rule is proven against a mutant of this tree instead (`build/codex/hlreturn7/mutants.py`):
+
+| Mutant | Case | Killed at |
+| --- | --- | --- |
+| no `dd_native_exclusive_shown` at `SetDisplayMode`'s return | `holdcached`, `holdbusy` | `!hr_hold_open` |
+| the return ends the hold while a request is pending | `holdnested` | `!hr_handler_ends ...` |
+| a ChangeDisplaySettings return ends the holds | `holdcds` | `!hr_handler_ends ...` |
+| the idle end also at `PeekMessage` (ReactOS's ping) | `holdpoll` | `!hr_handler_ends ...` |
+| no idle end in the message wait | `holdidle` | `idle_end` |

@@ -1132,6 +1132,13 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
       due = u32_paint_hold_due();
       if (due != 0xffffffffu && (due ? due : 1) < slice)
         slice = due ? due : 1;
+      /* fx-hlreturn round 7 (review r6, finding 3): the thread blocks for
+       * input with nothing pending (the WaitForInputIdle condition): a window
+       * it holds for a display mode no request is waiting for enters the
+       * desktop's scene first (display.c u32_display_mode_idle); its PLACE
+       * pumps, so the wait is prepared again. */
+      if (u32_display_mode_idle(mask))
+        continue;
     }
     struct ciuki_w32_wait_args a = {
         .header = K32_HEADER(W32_WAIT, a),

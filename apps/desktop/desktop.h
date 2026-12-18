@@ -2436,8 +2436,19 @@ void desk_animation_retarget(struct desktop *, struct desk_box to);
  * for the mode right after the show and its activation; on the T23 trial
  * (boot 187, Half-Life on round 3) that interval was 0.9 s with another game
  * running. A program that never asks gets its window composed after this, as
- * without the hold. */
-#define DESK_MODE_SHOW_NS 2000000000ull
+ * without the hold.
+ * Round 7 (review r6, finding 3): only a safety limit. The hold normally ends
+ * with the request: the mode answered (lease_request, the reactivation) or
+ * refused, the activation refused, the window hidden, or USER's end (a shown
+ * PLACE without the bit) when SetDisplayMode returns without an answer or
+ * the program's thread blocks idle in its message loop
+ * (user32 display.c). The 2 s bound could expire on a slower 1998 PC (or under
+ * paging) between the show and the request, and the window then stood at its
+ * old size on the old desktop again; the activation in between runs the
+ * program's own handlers. 10 s is the kernel's lease timeout: a granted mode
+ * whose program presents no first frame within 10 s is revoked
+ * (src/kernel/core/display_present.c first_frame_deadline). */
+#define DESK_MODE_SHOW_NS 10000000000ull
 void desk_move(struct desktop *, int index, int32_t x, int32_t y);
 void desk_resize(struct desktop *, int index, struct desk_box frame);
 /* fx-w32resize: the frame desk_resize would give the window (limits, steps,

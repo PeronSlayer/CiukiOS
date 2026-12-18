@@ -585,7 +585,16 @@ static long hr_di_app_last;
  * HR_REENTER_DD), once. */
 static void *hr_reenter_dd;
 static BOOL hr_reenter_on;
+/* Round 7: what the program does in its next WM_ACTIVATE(WA_ACTIVE) handler,
+ * once (a modal loop, its loading polls, a nested ChangeDisplaySettings, a
+ * DirectInput re-acquire). */
+static void (*hr_on_active)(HWND);
 static LRESULT W32API hr_active_proc(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if (m==WM_ACTIVATE && (wp&0xffff) && hr_on_active) {
+    void (*run)(HWND)=hr_on_active;
+    hr_on_active=0;
+    run(h);
+  }
   if (m==WM_ACTIVATE && !(wp&0xffff) && hr_reenter_on) {
     hr_reenter_on=0;
     CHECK(!host_ddraw_coop(hr_reenter_dd,U32_PTR(h),DDT_NORMAL));
@@ -1898,19 +1907,24 @@ static void hr_case_renderer(void) {
   hr_r4_stop(w,dd);
 }
 /* Item 3 (T23 trial boot 187): DirectDraw's show of the hidden exclusive
- * window right before its mode carries DESK_V3_PLACE_MODE, the only PLACE
- * that does: the desktop keeps the window off the old desktop until the mode
- * is answered (apps/desktop/client.c mode_show_end). Its activation and the
- * mode request follow it in the same call, nothing painted in between. The
- * program's own ShowWindow, the shim's primary surface and a window of an
- * active application shown with its mode carry no such bit. */
+ * window right before its mode carries DESK_V3_PLACE_MODE: the desktop keeps
+ * the window off the old desktop until the mode is answered
+ * (apps/desktop/client.c mode_show_end). Its activation and the mode request
+ * follow it in the same call, nothing painted in between. The program's own
+ * ShowWindow, the shim's primary surface and a window of an active
+ * application shown with its mode carry no such bit. Round 7 (review r6,
+ * finding 3): every PLACE of the window while the hold lasts carries it
+ * (DirectDraw's topmost band after the activation), so hr_place_modes counts
+ * the holds: runs of PLACEs with the bit. */
 static unsigned hr_place_modes(HWND h,UINT from,unsigned *shows,UINT *first) {
   struct u32_window *w=u32_window(h);
   unsigned n=0,s=0;
+  BOOL held=0;
   for (UINT i=from;w && i<outgoing_count;i++)
     if (outgoing[i].data[1]==DESK_V3_PLACE && desk_get32(outgoing[i].data+8)==w->wire) {
       UINT state=desk_get32(outgoing[i].data+36);
-      if (state==DESK_V3_PLACE_MODE && !n++ && first) *first=i;
+      if (state==DESK_V3_PLACE_MODE && !held && !n++ && first) *first=i;
+      held=state==DESK_V3_PLACE_MODE;
       if (!state && !n) s++; /* a plain shown PLACE before the mode's show */
     }
   if (shows) *shows=s;
@@ -1981,6 +1995,309 @@ static void hr_case_modeshow(void) {
   host_ddraw_free(dd);
   CHECK(DestroyWindow(w) && DestroyWindow(other));discard();
   ShowWindow(hr_menu,5);hr_pump(1);
+}
+/* Round 7 (review r6, finding 3): the desktop's hold of a window DirectDraw
+ * shows for its mode, as apps/desktop/client.c keeps it since this round (the
+ * desktop itself: desktop/v3_test.c hlreturn_mode_hold). A shown PLACE with
+ * DESK_V3_PLACE_MODE holds the window; a shown PLACE without the bit
+ * ("placed") or a hiding one ends the hold, and so does the answer to a mode
+ * request of the program: a grant or a borrow, or a refusal of a grant that
+ * USER does not retry (busy, interrupted and timed-out refusals keep it for
+ * USER's retry).
+ *   hr_hold_open      held now
+ *   hr_hold_at_lease  held when the last mode request was sent
+ *   hr_hold_lease     outgoing index of the first mode request (or -1)
+ *   hr_hold_bits      shown PLACEs with the bit; hr_hold_max: of them maximised
+ *   hr_hold_ends      holds ended by a shown PLACE without the bit
+ * Finding 2: hr_reacquire_release, the desktop activates the window while it
+ * answers the window's next pointer release (the user clicked it);
+ * hr_activate_at_lease, the same while it answers the window's next mode
+ * request. */
+static BOOL hr_hold_open,hr_hold_at_lease,hr_reacquire_release,hr_activate_at_lease;
+static int hr_hold_lease;
+static unsigned hr_hold_bits,hr_hold_max,hr_hold_ends;
+static void hr_r7_reply(const struct ciuki_message *m,BOOL after) {
+  hr_launch_reply(m,after);
+  struct u32_window *w=hr_launcher ? u32_window(hr_launcher) : 0;
+  if (!w || desk_get32(m->data+8)!=w->wire) return;
+  if (!after && m->data[1]==DESK_V3_PLACE) {
+    UINT state=desk_get32(m->data+36),base=state&~DESK_V3_PLACE_MODE;
+    if (state&DESK_V3_PLACE_MODE) {hr_hold_open=1;hr_hold_bits++;hr_hold_max+=base==3;}
+    else if (hr_hold_open) {hr_hold_open=0;if (!base || base==3) hr_hold_ends++;}
+  }
+  DWORD action=m->data[1]==DESK_V3_LEASE ? desk_get32(m->data+16)&DESK_V3_LEASE_ACTION : 0;
+  if (!after && action) {
+    hr_hold_at_lease=hr_hold_open;
+    if (hr_hold_lease<0) hr_hold_lease=(int)outgoing_count-1;
+  }
+  if (after && action) {
+    const struct ciuki_message *r=&incoming[(in_tail-1)%256];
+    int error=r->data[1]==DESK_V3_RESULT && desk_get32(r->data+16)==DESK_V3_LEASE ? (int)desk_get32(r->data+20) : 0;
+    if (!error || (action!=DESK_V3_LEASE_BORROW && error!=-16 && error!=-11 && error!=-110 && error!=-4))
+      hr_hold_open=0;
+  }
+  if (!after && action && hr_activate_at_lease) {
+    UINT on[2]={1,1};
+    hr_activate_at_lease=0;
+    event(w,DESK_V3_ACTIVATE,on,2);
+  }
+  if (!after && hr_reacquire_release && m->data[1]==DESK_V3_POINTER && !desk_get32(m->data+16)) {
+    UINT on[2]={1,1};
+    hr_reacquire_release=0;
+    event(w,DESK_V3_ACTIVATE,on,2);
+  }
+}
+static void hr_r7_start(HWND *w,void **dd) {
+  hr_r4_start(w,dd);
+  hr_hold_open=hr_hold_at_lease=hr_reacquire_release=hr_activate_at_lease=0;
+  hr_hold_lease=-1;hr_hold_bits=hr_hold_max=hr_hold_ends=0;
+  desk_reply_hook=hr_r7_reply;
+}
+static void hr_r7_trace(const char *what,DWORD r,HWND w) {
+  printf("TRACE fx-hlreturn %s offer=%s mode=%08x bits=%u max=%u ends=%u open=%d at_lease=%d lease=%d leased=%d "
+      "visible=%d\n",what,hr_offer,(unsigned)r,hr_hold_bits,hr_hold_max,hr_hold_ends,hr_hold_open,hr_hold_at_lease,
+      hr_hold_lease,hr_launch_mode,IsWindowVisible(w));
+}
+/* The review's case: the program hides its exclusive window and keeps its
+ * mode; the user works in another application meanwhile (here the desktop
+ * deactivates the program's other window, its console, and has not revoked
+ * the hidden window's mode yet: its grace after the hide); back, the program
+ * sets the same mode again. DirectDraw shows the window for it (held) and
+ * USER answers the mode from the lease it still has, without a request:
+ * SetDisplayMode's return ends the hold. Round 6 left the window off the
+ * screen until the desktop's 2 s bound. */
+static void hr_case_holdcached(void) {
+  HWND w;void *dd;
+  hr_r7_start(&w,&dd);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  hr_r4_mode(w,dd);
+  CHECK(hr_hold_bits>=1);
+  CHECK(hr_hold_at_lease && !hr_hold_open); /* held until the first mode was asked for, ended by its grant */
+  HWND console=hr_active_window(700);
+  ShowWindow(console,8);discard();
+  alttab_active(console);
+  ShowWindow(w,0);
+  hr_background();
+  CHECK(u32_window(w)->lease.active && u32_window(w)->lease_w==640); /* not revoked yet */
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL) && !IsWindowVisible(w));
+  UINT mark=outgoing_count;
+  unsigned bits=hr_hold_bits;
+  hr_focus_in_call=1;
+  DWORD r=host_ddraw_mode(dd,640,480,hr_bpp);
+  hr_focus_in_call=0;
+  int request=hr_first_after(mark,DESK_V3_LEASE,w);
+  hr_r7_trace("holdcached",r,w);
+  printf("TRACE fx-hlreturn holdcached request=%d bits_before=%u\n",request,bits);
+  CHECK(!r && IsWindowVisible(w) && hr_hold_bits>bits && request<0);
+  CHECK(!hr_hold_open);
+  CHECK(DestroyWindow(console));
+  hr_r4_stop(w,dd);
+}
+/* A busy refusal USER does not retry: the desktop's focus is still another
+ * application's when the mode is asked for (the program claimed the
+ * foreground at SetCooperativeLevel; the desktop's activation has not
+ * arrived). The desktop keeps the hold for a retry; USER gives up, and
+ * SetDisplayMode's return ends it. */
+static void hr_case_holdbusy(void) {
+  HWND w;void *dd;
+  hr_r7_start(&w,&dd);
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  lease_retry_count=1;lease_retry_error=-16;lease_busy_other=1;
+  DWORD r=host_ddraw_mode(dd,640,480,hr_bpp);
+  UINT left=lease_retry_count;
+  lease_retry_count=0;lease_retry_error=0;lease_busy_other=0;
+  hr_r7_trace("holdbusy",r,w);
+  CHECK(r && !left && hr_hold_lease>=0 && IsWindowVisible(w));
+  CHECK(hr_hold_at_lease && !hr_hold_open);
+  hr_r4_stop(w,dd);
+}
+/* The program's WM_ACTIVATE(WA_ACTIVE) handler inside SetDisplayMode, after
+ * the window was shown for the mode (refused at SetCooperativeLevel, allowed
+ * now: the complete activation of round 5). hr_handler_ends: holds ended
+ * while it ran; hr_handler_at: outgoing index at its start. */
+static unsigned hr_handler_ends;
+static UINT hr_handler_at;
+static void hr_modal_loop(HWND h) { /* a modal loop: a message box, a dialog */
+  unsigned ends=hr_hold_ends;
+  hr_handler_at=outgoing_count;
+  CHECK(SetTimer(h,0x77,60,0)==0x77);
+  MSG q;
+  while (GetMessageA(&q,0,0,0)) {
+    if (q.message==WM_TIMER && q.wParam==0x77) break;
+    DispatchMessageA(&q);
+  }
+  CHECK(KillTimer(h,0x77));
+  hr_handler_ends=hr_hold_ends-ends;
+}
+static void hr_loading_polls(HWND h) { /* a game still loading polls its queue between pieces of work */
+  (void)h;
+  unsigned ends=hr_hold_ends;
+  hr_handler_at=outgoing_count;
+  for (unsigned i=0;i<10;i++) {
+    MSG q;
+    while (PeekMessageA(&q,0,0,0,1)) DispatchMessageA(&q);
+    ui_kernel_pause(20);
+  }
+  hr_handler_ends=hr_hold_ends-ends;
+}
+static void hr_nested_cds(HWND h) { /* the desktop's own mode back first, as some programs do before theirs */
+  (void)h;
+  unsigned ends=hr_hold_ends;
+  hr_handler_at=outgoing_count;
+  CHECK(ChangeDisplaySettingsA(0,0)==0);
+  hr_handler_ends=hr_hold_ends-ends;
+}
+static DWORD hr_r7_handled(void (*handler)(HWND),HWND *w,void **dd) {
+  hr_r7_start(w,dd);
+  activate_fixture_error=-13;
+  CHECK(!host_ddraw_coop(*dd,U32_PTR(*w),DDT_FULL));
+  activate_fixture_error=0;
+  hr_handler_ends=99;hr_handler_at=0;
+  hr_on_active=handler;
+  hr_focus_in_call=1;
+  DWORD r=host_ddraw_mode(*dd,640,480,hr_bpp);
+  hr_focus_in_call=0;
+  return r;
+}
+/* The thread waits idle in its message loop with nothing pending (the
+ * WaitForInputIdle condition) while no mode request is at the desktop: the
+ * hold ends there, before the mode is asked for. */
+static void hr_case_holdidle(void) {
+  HWND w;void *dd;
+  DWORD r=hr_r7_handled(hr_modal_loop,&w,&dd);
+  BOOL idle_end=hr_handler_ends==1;
+  hr_r7_trace("holdidle",r,w);
+  printf("TRACE fx-hlreturn holdidle handler_at=%u handler_ends=%u\n",hr_handler_at,hr_handler_ends);
+  CHECK(!r && !hr_on_active && hr_launch_mode && IsWindowVisible(w) && hr_hold_bits>=1);
+  CHECK(hr_hold_lease>(int)hr_handler_at);
+  CHECK(idle_end);
+  CHECK(!hr_hold_at_lease && !hr_hold_open);
+  hr_r4_stop(w,dd);
+}
+/* Controls: a game still loading only polls its queue (PeekMessage), and a
+ * ChangeDisplaySettings nested in the handler returns without a mode request
+ * of its own: the window stays held until its mode is granted. */
+static void hr_handled_held(void (*handler)(HWND),const char *what) {
+  HWND w;void *dd;
+  DWORD r=hr_r7_handled(handler,&w,&dd);
+  hr_r7_trace(what,r,w);
+  printf("TRACE fx-hlreturn %s handler_at=%u handler_ends=%u\n",what,hr_handler_at,hr_handler_ends);
+  CHECK(!r && !hr_on_active && hr_launch_mode && IsWindowVisible(w) && hr_hold_lease>(int)hr_handler_at);
+  CHECK(!hr_handler_ends && hr_hold_at_lease && !hr_hold_open);
+  hr_r4_stop(w,dd);
+}
+static void hr_case_holdpoll(void) { hr_handled_held(hr_loading_polls,"holdpoll"); }
+/* Control: the desktop's activation of the window arrives while its mode
+ * request waits (lease_pending; the desktop answers it busy first, EAGAIN,
+ * and USER retries), and the program's WM_ACTIVATE handler sets the mode
+ * again (some games do at every activation). That inner call fails at once
+ * (display_lease: a request is pending) and its return ends nothing: the
+ * window stays held until the retried request's grant. */
+static void *hr_nested_dd;
+static DWORD hr_nested_r;
+static void hr_nested_mode(HWND h) {
+  (void)h;
+  unsigned ends=hr_hold_ends;
+  hr_handler_at=outgoing_count;
+  hr_nested_r=host_ddraw_mode(hr_nested_dd,640,480,hr_bpp);
+  hr_handler_ends=hr_hold_ends-ends;
+}
+static void hr_case_holdnested(void) {
+  HWND w;void *dd;
+  hr_r7_start(&w,&dd);
+  activate_fixture_error=-13;
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  activate_fixture_error=0;
+  hr_nested_dd=dd;hr_nested_r=0;hr_handler_ends=99;hr_handler_at=0;
+  hr_on_active=hr_nested_mode;hr_activate_at_lease=1;
+  lease_retry_count=1;lease_retry_error=-11;
+  DWORD r=host_ddraw_mode(dd,640,480,hr_bpp);
+  UINT left=lease_retry_count;
+  lease_retry_count=0;lease_retry_error=0;
+  hr_r7_trace("holdnested",r,w);
+  printf("TRACE fx-hlreturn holdnested inner=%08x handler_at=%u handler_ends=%u\n",(unsigned)hr_nested_r,hr_handler_at,
+      hr_handler_ends);
+  CHECK(!r && !left && !hr_on_active && !hr_activate_at_lease && hr_nested_r && hr_hold_lease>=0 &&
+      (int)hr_handler_at>hr_hold_lease);
+  CHECK(!hr_handler_ends && hr_hold_at_lease && !hr_hold_open && IsWindowVisible(w) && hr_launch_mode);
+  hr_r4_stop(w,dd);
+}
+static void hr_case_holdcds(void) { hr_handled_held(hr_nested_cds,"holdcds"); }
+/* A window the program created maximised (and hidden) is held too: every
+ * shown PLACE of the hold (the show, DirectDraw's topmost band) is state 3
+ * with the bit. */
+static void hr_case_holdmax(void) {
+  HWND w;void *dd;
+  hr_r7_start(&w,&dd);
+  SetWindowLongA(w,GWL_STYLE,(LONG)((DWORD)GetWindowLongA(w,GWL_STYLE)|WS_MAXIMIZE));
+  CHECK(IsZoomed(w) && !IsWindowVisible(w));
+  CHECK(!host_ddraw_coop(dd,U32_PTR(w),DDT_FULL));
+  hr_focus_in_call=1;
+  DWORD r=host_ddraw_mode(dd,640,480,hr_bpp);
+  hr_focus_in_call=0;
+  unsigned max_modes=hr_hold_max;
+  hr_r7_trace("holdmax",r,w);
+  CHECK(!r && IsWindowVisible(w) && IsZoomed(w) && hr_launch_mode);
+  CHECK(max_modes && max_modes==hr_hold_bits);
+  CHECK(hr_hold_at_lease && !hr_hold_open);
+  hr_r4_stop(w,dd);
+}
+/* Finding 2: the release of a dormant pointer state waits for the desktop's
+ * answer, pumping (u32_wire). The desktop's activation of the window arrives
+ * there (the user clicked it), and the program's WM_ACTIVATE handler
+ * re-acquires its exclusive mouse (the request DirectInput makes for it:
+ * directinput.c pointer, CiukiUserInputPointer(h, 3)). The new state stays,
+ * in USER and in the desktop's record: round 6 wrote the saved state (none)
+ * back over it after the wait. */
+static long hr_reacquired;
+static void hr_mouse_reacquire(HWND h) { hr_reacquired=CiukiUserInputPointer(h,3) ? 0 : -2; }
+static void hr_case_ptrreacquire(void) {
+  hr_background();
+  HWND w=hr_active_window(0);
+  hr_launcher=w;
+  hr_hold_open=hr_hold_at_lease=0;hr_hold_lease=-1;hr_hold_bits=hr_hold_max=hr_hold_ends=0;
+  desk_reply_hook=hr_r7_reply;
+  ShowWindow(w,8 /* SW_SHOWNA */);discard();
+  CHECK(IsWindowVisible(w) && !u32_foreground && GetActiveWindow()!=w);
+  /* The state a DirectInput mouse acquired during a claimed foreground leaves
+   * (ptrrelease, ptrother): dormant at the desktop. */
+  UINT mark=outgoing_count;
+  CHECK(CiukiUserInputPointer(w,3) && hr_pointer_requests(w,mark,0)==1 && u32_input_exclusive==w);
+  mark=outgoing_count;
+  hr_reacquired=-1;hr_reacquire_release=1;hr_on_active=hr_mouse_reacquire;
+  CHECK(CiukiUserInputPointer(w,0)); /* Unacquire: the dormant state is released */
+  unsigned released=hr_pointer_requests(w,mark,1),held=hr_pointer_requests(w,mark,0);
+  int last=-1;
+  for (UINT i=mark;i<outgoing_count;i++)
+    if (outgoing[i].data[1]==DESK_V3_POINTER && desk_get32(outgoing[i].data+8)==u32_window(w)->wire) last=(int)i;
+  BOOL desktop_held=last>=0 && desk_get32(outgoing[last].data+16)!=0;
+  printf("TRACE fx-hlreturn ptrreacquire offer=%s released=%u held=%u reacquired=%ld exclusive=%d desktop_held=%d "
+      "foreground=%d armed=%d/%d\n",hr_offer,released,held,hr_reacquired,u32_input_exclusive==w,desktop_held,
+      u32_foreground==w,hr_reacquire_release,hr_on_active!=0);
+  CHECK(!hr_reacquire_release && !hr_on_active && released==1 && held==1 && hr_reacquired==0);
+  CHECK(u32_foreground==w && desktop_held);
+  CHECK(u32_input_exclusive==w);
+  CHECK(CiukiUserInputPointer(w,0));
+  desk_reply_hook=hr_lease_reply;
+  CHECK(DestroyWindow(w));hr_launcher=0;discard();
+  ShowWindow(hr_menu,5);hr_pump(1);
+}
+/* Finding 4: the pair that ends the background form names the window being
+ * activated (lParam), as round 5 sent it and as Microsoft's WM_ACTIVATE
+ * documentation describes; round 6 sent 0, "another application". */
+static void hr_case_synthlparam(void) {
+  HWND w;void *dd;
+  hr_r6_refused_level(&w,&dd);
+  hr_r4_mode(w,dd);
+  unsigned at=99;
+  DWORD lp_off=hr_count(w,WM_ACTIVATE,0,&at) ? (DWORD)hr_seen[at].lp : 0xffffffffu;
+  DWORD nc_off=hr_count(w,WM_NCACTIVATE,0,&at) ? (DWORD)hr_seen[at].lp : 0xffffffffu;
+  printf("TRACE fx-hlreturn synthlparam offer=%s w=%u activate=%u ncactivate=%u\n",hr_offer,(unsigned)U32_PTR(w),
+      (unsigned)lp_off,(unsigned)nc_off);
+  CHECK(hr_count(w,WM_ACTIVATE,0,0)==1 && hr_count(w,WM_NCACTIVATE,0,0)==1);
+  CHECK(lp_off==U32_PTR(w) && nc_off==U32_PTR(w));
+  hr_r6_whole(w,"synthlparam");
+  hr_r4_stop(w,dd);
 }
 /* First menu: the program builds its page inside one handler. For each
  * control it shows, it erases the page's background again outside WM_PAINT
@@ -2113,6 +2430,9 @@ static void test_hlreturn(const char *only) {
     {"lateallowreenter",hr_case_lateallowreenter},{"relevelreenter",hr_case_relevelreenter},
     {"lparam",hr_case_lparam},{"ptrother",hr_case_ptrother},{"claimkeys",hr_case_claimkeys},{"renderer",hr_case_renderer},
     {"modeshow",hr_case_modeshow},
+    {"ptrreacquire",hr_case_ptrreacquire},{"holdcached",hr_case_holdcached},{"holdbusy",hr_case_holdbusy},
+    {"holdidle",hr_case_holdidle},{"holdmax",hr_case_holdmax},{"holdcds",hr_case_holdcds},
+    {"synthlparam",hr_case_synthlparam},{"holdpoll",hr_case_holdpoll},{"holdnested",hr_case_holdnested},
     {"return",hr_case_return},{"launch",hr_case_launch},{"hidden",hr_case_hidden},
     {"pieces",hr_case_pieces},{"bounded",hr_case_bounded},
     {"erase",hr_case_erase},{"stopped",hr_case_stopped}};

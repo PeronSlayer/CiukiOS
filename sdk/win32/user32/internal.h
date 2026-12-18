@@ -263,8 +263,14 @@ struct u32_window {
   /* fx-hlreturn round 6: DirectDraw shows this hidden window for the display
    * mode it asks for next (w32_user_display_show_mode); the PLACE that shows
    * it carries DESK_V3_PLACE_MODE, so the desktop composes it only with its
-   * mode. Set for that ShowWindow call only. */
+   * mode. Round 7 (review r6, finding 3): set for the whole hold, so every
+   * shown PLACE carries the bit (states 0 and 3); it ends with the mode's
+   * answer (display.c display_lease), a hiding PLACE (desktop.c u32_place), or
+   * USER's end, a shown PLACE without the bit (display.c mode_show_end:
+   * SetDisplayMode's return, an idle message wait).
+   * place_mode_tick: when it began (u32_ticks), for the end's record. */
   BOOL place_mode;
+  DWORD place_mode_tick;
   BOOL mmi_round;
   MINMAXINFO mmi, mmi_default;
   /* Last WM_GETMINMAXINFO answer/defaults. Move-only placements reuse it
@@ -797,6 +803,12 @@ BOOL u32_gl_lease_eligible(struct u32_window *, LONG client_width, LONG client_h
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */
 void u32_display_gdi_present(void);
 DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0xffffffff */
+/* fx-hlreturn round 7 (review r6, finding 3): the calling thread is about to
+ * block in its message wait (MsgWaitForMultipleObjectsEx with input in its
+ * mask): a window of it held for its display mode (place_mode) and with no
+ * mode request at the desktop now enters the desktop's scene. TRUE when a
+ * PLACE was sent (the wait loop pumps again before it blocks). */
+BOOL u32_display_mode_idle(DWORD mask);
 /* fx-hlplay round 2: the RGB565 primary surface of a 16-bit lease
  * (display.c). target: the surface ROOT's DCs draw on; primary: ROOT draws
  * on the screen copy; release: before writing or replacing ROOT's surface. */
