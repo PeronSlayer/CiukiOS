@@ -98,13 +98,16 @@ void W32API w32_user_display_activate_end(uintptr_t);
  * window for its mode: FALSE when the desktop's foreground policy refuses it
  * (nothing is shown; the thread's own activation of it ends). REFUSED: the
  * activation was refused after all; only the end. Round 5: the second
- * argument says which (U32_DISPLAY_ASK, U32_DISPLAY_REFUSED); the two notice
- * values are USER's own (its message to the window's thread). */
+ * argument says which (U32_DISPLAY_ASK, U32_DISPLAY_REFUSED); the notice value
+ * is USER's own (its message to the window's thread). */
 #define U32_DISPLAY_ASK 0
 #define U32_DISPLAY_REFUSED 1
 #define U32_DISPLAY_NOTICE_END 2
-#define U32_DISPLAY_NOTICE_BACKGROUND 3
 BOOL W32API w32_user_display_activate_may(uintptr_t, BOOL);
+/* fx-hlreturn round 6: ShowWindow(SW_SHOWNA) of a hidden exclusive window
+ * DirectDraw shows for the display mode it asks for next: the desktop keeps
+ * it out of the scene until that mode is answered (DESK_V3_PLACE_MODE). */
+BOOL W32API w32_user_display_show_mode(uintptr_t);
 /* fx-hlreturn round 4: the desktop's foreground window, which a claimed
  * foreground (GetForegroundWindow's answer while that hidden window waits for
  * its mode) is not: DirectDraw's activation policy reads this one. */

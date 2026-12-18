@@ -9,10 +9,10 @@ report itself is checked in every Mesa family's WGL suite,
 tests/host/mesa_presented.h). The cases of round 2 are compared with the merge
 of round 1, whose runtime reports its frames, and those of round 3 with round
 2 (da57b256a), those of round 4 with round 3 (165398c73), those of round 5 with
-round 4 (fa6113412). Where a case names a check, the base must fail at that check
+round 4 (fa6113412), those of round 6 with round 5 (e2bfe2ffd). Where a case names a check, the base must fail at that check
 (review r2, finding 4: a case proves its own item). Every build links the
 production DirectInput engine (round 3, the dinput case), and so do the
-round 3, 4 and 5 comparison builds. Each comparison build is made when a test
+round 3, 4, 5 and 6 comparison builds. Each comparison build is made when a test
 first needs it (round 5), so a run filtered to one round builds one base.
 CIUKI_HLRETURN_SKIP_BASE=1 runs only the fixed tree."""
 import os
@@ -28,6 +28,7 @@ ROUND2_BASE = 'b294fdf90'  # round 1 merged; its OpenGL runtime reports its fram
 ROUND3_BASE = 'da57b256a'  # round 2
 ROUND4_BASE = '165398c73'  # round 3 merged
 ROUND5_BASE = 'fa6113412'  # round 4
+ROUND6_BASE = 'e2bfe2ffd'  # round 5
 DINPUT = [ROOT/'sdk/win32/input/directinput.c', ROOT/'sdk/win32/input/formats.c',
           ROOT/'tests/host/play_observer_bridge.c', ROOT/'tests/host/win32/user32/hlreturn_dinput.c']
 UNITS = ('sdk/win32/user32/display.c', 'sdk/win32/user32/paint.c',
@@ -97,6 +98,23 @@ ROUND5 = {
     'stale': ((), (16,)),
     'gone': ((), (16,)),
 }
+# Round 6 (review r5): against round 5. The base build takes messages.c from
+# round 5 too, so its notice 5 is the round's own (review r5, section 4).
+ROUND6 = {
+    'showlate': (OFFERS, (16,), 'hr_di_tries==2 && hr_di_last==0'),
+    'showclick': (OFFERS, (16,), 'hr_di_tries==2 && hr_di_last==0'),
+    'noticerace': (OFFERS, (16,), 'hr_di_tries==2 && hr_di_last==0'),
+    'lateallowreenter': (OFFERS, (16,), 'visible && active'),
+    'relevelreenter': (OFFERS, (16,), 'IsWindowVisible(w) && w32_user_display_foreground()==U32_PTR(w)'),
+    'lparam': (OFFERS, (16,), 'lp_off==0 && nc_off==0'),
+    'ptrother': (OFFERS, (16,), 'released==1 && !held'),
+    # The review's missing cases.
+    'claimkeys': ((), (16,)),
+    'renderer': ((), (16,)),
+    # Item 3 (T23 trial boot 187): the show for the mode asks the desktop's
+    # hold (DESK_V3_PLACE_MODE); the desktop side is test_round6_desktop.
+    'modeshow': (OFFERS, (16, 32), 'modes==1 && !shows'),
+}
 
 
 def round4_sources():
@@ -109,6 +127,21 @@ def round4_sources():
         head = text.index('\n', text.index('#include "'))+1
         paint.write_text(text[:head]+'const struct u32_window *u32_display_keys_open(UINT *above);\n'
                          'void u32_display_keys_close(void);\n'+text[head:])
+    return result
+
+
+def round6_sources():
+    """Round 5's USER: input.c and messages.c, which sent and read notice 5
+    (U32_DISPLAY_NOTICE_BACKGROUND, removed from user_surface.h in round 6)."""
+    result = old_sources(UNITS+('sdk/win32/user32/messages.c',), ROUND6_BASE)
+    for name in ('sdk/win32/user32/input.c', 'sdk/win32/user32/messages.c'):
+        path = result[ROOT/name]
+        text = path.read_text()
+        if 'U32_DISPLAY_NOTICE_BACKGROUND' in text and '#define U32_DISPLAY_NOTICE_BACKGROUND' not in text:
+            head = text.rindex('\n', 0, text.rindex('#include "'))+1
+            head = text.index('\n', head)+1
+            path.write_text(text[:head]+'#ifndef U32_DISPLAY_NOTICE_BACKGROUND\n#define U32_DISPLAY_NOTICE_BACKGROUND 3\n'
+                            '#endif\n'+text[head:])
     return result
 
 
@@ -130,6 +163,7 @@ BASES = {
     'round3': lambda: ('round3-base', DINPUT, old_sources(UNITS, ROUND3_BASE)),
     'round4': lambda: ('round4-base', DINPUT, round4_sources()),
     'round5': lambda: ('round5-base', DINPUT, old_sources(UNITS, ROUND5_BASE)),
+    'round6': lambda: ('round6-base', DINPUT, round6_sources()),
 }
 
 
@@ -173,6 +207,34 @@ class ReturnTests(unittest.TestCase):
                             self.assertEqual(code, 0, text)
 
 
+    def test_round6_desktop(self):
+        """Item 3 (T23 trial boot 187), the desktop's half: a window shown for
+        its display mode (DESK_V3_PLACE_MODE) stays out of the scene and of hit
+        testing until the mode is answered, its activation is refused, it is
+        hidden, or DESK_MODE_SHOW_NS passes (desktop/v3_test.c
+        hlreturn_mode_show, production protocol.c/client.c/compositor.c). Round
+        5's client.c has no hold: it takes the bit as a window state (4) and
+        its next CONFIGURE is invalid (fake.c's parser stops it)."""
+        from tests.host.desktop.test_v3 import build_fixture
+        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
+        fixed = build_fixture(OUT/'round6-desktop', env)
+        result = subprocess.run([str(fixed), '--fglock-only'], env=env, capture_output=True, text=True,
+                                errors='replace', timeout=120, preexec_fn=no_core)
+        self.assertEqual(result.returncode, 0, (result.stdout+result.stderr)[-3000:])
+        self.assertIn('PASS fx-hlreturn round 6 desktop:', result.stdout)
+        print(result.stdout.splitlines()[-1], flush=True)
+        if os.environ.get('CIUKI_HLRETURN_SKIP_BASE'):
+            return
+        old = old_sources(('apps/desktop/client.c',), ROUND6_BASE)   # with the hold's stub (test_hlmenu5)
+        base = build_fixture(OUT/'round6-desktop-base', env, substitute=old)
+        rejected = subprocess.run([str(base), '--fglock-only'], env=env, capture_output=True, text=True,
+                                  errors='replace', timeout=120, preexec_fn=no_core)
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout[-2000:])
+        self.assertIn('Assertion', rejected.stderr)
+        self.assertIn('PASS fx-hlreturn round 4 desktop:', rejected.stdout)
+        self.assertNotIn('PASS fx-hlreturn round 6 desktop:', rejected.stdout)
+        print('base rejected', [l for l in rejected.stderr.splitlines() if 'Assertion' in l][:1], flush=True)
+
     def test_unreported_frame(self):
         """Control: without the renderer's report the fixed USER, too, repairs
         its own picture over the game when the menu comes back."""
@@ -197,6 +259,9 @@ for _case in ROUND4:
 for _case in ROUND5:
     setattr(ReturnTests, 'test_round5_'+_case,
             lambda self, c=_case: self.matrix(c, ROUND5, 'round5', unreported=False))
+for _case in ROUND6:
+    setattr(ReturnTests, 'test_round6_'+_case,
+            lambda self, c=_case: self.matrix(c, ROUND6, 'round6', unreported=False))
 
 
 if __name__ == '__main__':

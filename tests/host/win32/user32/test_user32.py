@@ -48,6 +48,10 @@ LATER_ENTRIES=(
     # The claimed foreground itself (runtime.c), read by today's input.c and
     # input_bridge.c: an earlier runtime.c has none (never claimed).
     ('sdk/win32/user32/runtime.c','HWND u32_claimed',';'),
+    # fx-hlreturn round 6: DirectDraw's show for a display mode. An earlier
+    # display.c has none; its DirectDraw never asks for it.
+    ('sdk/win32/user32/display.c','BOOL W32API w32_user_display_show_mode(uintptr_t h) {',
+     'return ShowWindow((HWND)h,8);}'),
 )
 
 def later_entries(out, substitute):

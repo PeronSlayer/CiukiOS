@@ -100,6 +100,11 @@ void u32_defer_first_show(HWND h,DWORD tid,DWORD start,DWORD end,BOOL visible) {
     (void)h;(void)tid;(void)start;(void)end;(void)visible;
 }
 '''
+        # fx-hlreturn round 6: today's v3 fixture and desktop loop read the
+        # next end of a DESK_V3_PLACE_MODE hold; a historical client.c holds
+        # no window (UINT64_MAX: none), as before that protocol bit existed.
+        if name=='apps/desktop/client.c' and 'uint64_t desk_mode_show_deadline(' not in content:
+            content+='\nuint64_t desk_mode_show_deadline(const struct desktop *d) {(void)d;return UINT64_MAX;}\n'
         for line in content.splitlines():
             if line.startswith('#include "'):
                 leaf=line.split('"')[1]

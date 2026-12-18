@@ -5019,6 +5019,91 @@ static void hlreturn_reachable(void)
     cleanup();
     puts("PASS fx-hlreturn round 4 desktop: a refused exclusive window is shown with a flashing button; the click activates it");
 }
+/* fx-hlreturn round 6 (T23 trial boot 187): DirectDraw shows a hidden
+ * exclusive window right before it asks for the display mode, because the
+ * desktop grants a mode only to the active application and activates no
+ * hidden window. Windows shows that window only after the mode change (Wine
+ * 10.0 dlls/ddraw/ddraw.c device_parent_mode_changed: SWP_SHOWWINDOW |
+ * SWP_NOACTIVATE once the mode is set); on the T23 the launcher stood 0.7 s
+ * on the old desktop, first dark, then drawn at 640x480. Its PLACE carries
+ * DESK_V3_PLACE_MODE: out of the scene and of hit testing (the old desktop
+ * stays on the screen) until the mode request is answered, the activation
+ * refused, the window hidden, or DESK_MODE_SHOW_NS. */
+static int mode_show_pixel(int i)
+{
+    assert(!desk_redraw(&d));
+    struct desk_box b=desk_content(&d.clients[i]);
+    return d.pixels[(b.y+20)*d.width+b.x+20]==0x7498b0;
+}
+static void hlreturn_mode_show(void)
+{
+    /* The later cases count leases and revocations from here (input_and_lease). */
+    unsigned saved_leases=leases, saved_revokes=revokes, saved_calls=revoke_calls;
+    struct ciuki_message m; struct desk_packet p; struct ciuki_surface_info s={24,32,32,128,1,4096};
+    msg(&m,DESK_V3_PLACE,28,1,1); desk_put32(m.data+24,32); desk_put32(m.data+28,32); desk_put32(m.data+32,1);
+    for (unsigned state=0;state<8;state++) {
+        desk_put32(m.data+36,state);
+        assert(desk_parse(&m,1,&s,&p)==(state<=3 || state==DESK_V3_PLACE_MODE));
+    }
+    setup(); d.now_ns=1000000000ull;
+    int ra=peer(10,43), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,42), b=create_state(rb,21,10,1,DESK_V3_POPUP,0,2);
+    desk_focus(&d,a); flush();
+    assert(!mode_show_pixel(b) && d.clients[b].minimized==2);
+    /* SetDisplayMode: the show for the mode, the activation, the mode. */
+    place_state(rb,b,DESK_V3_PLACE_MODE); flush();
+    struct desk_box content=desk_content(&d.clients[b]);
+    assert(!d.clients[b].minimized && d.clients[b].mode_show_until==d.now_ns+DESK_MODE_SHOW_NS);
+    assert(desk_mode_show_deadline(&d)==d.clients[b].mode_show_until);
+    assert(!desk_scene_visible(&d,&d.clients[b]) && desk_hit(&d,content.x+20,content.y+20)!=b);
+    assert(!mode_show_pixel(b));
+    assert(!fg_activate(rb,10) && d.focus==b && d.clients[b].mode_show_until && !mode_show_pixel(b));
+    /* DirectDraw's topmost band (a plain PLACE, state 0) keeps the hold. */
+    place_state(rb,b,0); assert(d.clients[b].mode_show_until && !mode_show_pixel(b));
+    d.v3_lease=lease; lease_error=0; unsigned granted=leases;
+    request_lease(rb,10); flush();
+    assert(d.v3_lease_state==1 && leases==granted+1 && !d.clients[b].mode_show_until);
+    assert(desk_scene_visible(&d,&d.clients[b]) && desk_mode_show_deadline(&d)==UINT64_MAX);
+    desk_v3_revoke(&d); flush(); assert(!d.v3_lease_state);
+    cleanup();
+    /* Refused by the foreground lock: the window waits on the desktop,
+     * reachable, its button flashing (round 4). */
+    setup(); d.now_ns=1000000000ull;
+    ra=peer(10,43); a=create(ra,20,1,1,0,0);
+    rb=peer(11,42); b=create_state(rb,21,10,1,DESK_V3_POPUP,0,2);
+    desk_focus(&d,a); d.now_ns+=1000000; fg_key(0x1e,1); fg_key(0x1e,0);
+    place_state(rb,b,DESK_V3_PLACE_MODE); flush();
+    assert(d.clients[b].mode_show_until && !mode_show_pixel(b));
+    assert(fg_activate(rb,10)==-EACCES && d.focus==a && d.clients[b].tray_flash);
+    content=desk_content(&d.clients[b]);
+    assert(!d.clients[b].mode_show_until && desk_scene_visible(&d,&d.clients[b]) && mode_show_pixel(b));
+    assert(desk_hit(&d,content.x+20,content.y+20)==b);
+    cleanup();
+    /* The mode refused (here: the activation was granted, then a menu of
+     * the shell is open), the time bound, and the hide. */
+    setup(); d.now_ns=1000000000ull;
+    rb=peer(11,42); b=create_state(rb,21,10,1,DESK_V3_POPUP,0,2);
+    place_state(rb,b,DESK_V3_PLACE_MODE); assert(!fg_activate(rb,10) && d.focus==b);
+    d.v3_lease=lease; lease_error=-EIO; unsigned refused=leases;
+    {
+        struct ciuki_message r; msg(&r,DESK_V3_LEASE,16,10,1); r.sender_pid=42;
+        desk_put32(r.data+16,1); desk_put32(r.data+20,320); desk_put32(r.data+24,200); desk_put32(r.data+28,8);
+        assert(desk_v3_receive(&d,rb,&r)==-EIO);
+    }
+    lease_error=0; flush();
+    assert(leases==refused && !d.v3_lease_state && !d.clients[b].mode_show_until && mode_show_pixel(b));
+    place_state(rb,b,2); place_state(rb,b,DESK_V3_PLACE_MODE);
+    uint64_t until=d.clients[b].mode_show_until; assert(until);
+    d.now_ns=until-1; desk_animation_tick(&d); assert(d.clients[b].mode_show_until==until && !mode_show_pixel(b));
+    d.now_ns=until; desk_animation_tick(&d); assert(!d.clients[b].mode_show_until && mode_show_pixel(b));
+    place_state(rb,b,2); place_state(rb,b,DESK_V3_PLACE_MODE); assert(d.clients[b].mode_show_until);
+    place_state(rb,b,2); assert(!d.clients[b].mode_show_until && d.clients[b].minimized==2);
+    /* A window already on the screen is not taken off it. */
+    place_state(rb,b,0); assert(mode_show_pixel(b));
+    place_state(rb,b,DESK_V3_PLACE_MODE); assert(!d.clients[b].mode_show_until && mode_show_pixel(b));
+    cleanup(); leases=saved_leases; revokes=saved_revokes; revoke_calls=saved_calls;
+    puts("PASS fx-hlreturn round 6 desktop: a window shown for its display mode stays off the old desktop until the mode is answered");
+}
 static void fglock_fullscreen(void)
 {
     unsigned saved_leases=leases, saved_revokes=revokes, saved_calls=revoke_calls;
@@ -6378,7 +6463,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
     if(argc==2 && !strcmp(argv[1],"--hlupd12u-only")){hlupd12u_shell_foreground();return 0;}
-    if(argc==2 && !strcmp(argv[1],"--fglock-only")){xprocwin_foreground_lock();fglock_fullscreen();fglock_flashing();hlreturn_fg_may();hlreturn_reachable();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--fglock-only")){xprocwin_foreground_lock();fglock_fullscreen();fglock_flashing();hlreturn_fg_may();hlreturn_reachable();hlreturn_mode_show();return 0;}
     if(argc==2 && !strcmp(argv[1],"--deskfocus-only")){deskfocus_pointer_state();deskfocus_thread_input();deskfocus_round3();return 0;}   /* fx-deskfocus */
 #ifdef DESKTOP_GUEST_FIXTURE
     assert(argc==2);guest_fixture_run(argv[1]);return 0;
@@ -6401,6 +6486,7 @@ int main(int argc,char **argv)
     fglock_flashing();
     hlreturn_fg_may();   /* fx-hlreturn round 3 */
     hlreturn_reachable();   /* fx-hlreturn round 4 */
+    hlreturn_mode_show();   /* fx-hlreturn round 6 */
     hlupd12u_shell_foreground();
     xprocwin_round3();
     xprocwin_round4();

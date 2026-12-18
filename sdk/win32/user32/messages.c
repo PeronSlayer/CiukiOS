@@ -277,12 +277,10 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   /* fx-hlreturn round 4 (review r3, finding 5): 4, DirectDraw's activation
    * for a mode was refused on another thread; this, the window's thread, ends
    * its own activation of the window (input.c w32_user_display_activate_may).
-   * Round 5 (review r4, finding 1): 5, it was allowed there; this thread ends
-   * the background form of that activation first. */
+   * Round 6 (review r5, finding 1): round 5's notice 5 is gone; the window's
+   * activation itself ends a background form (input.c activate_thread). */
   if (m == U32_FOREGROUND)
-    return wp==4 || wp==5
-               ? (LRESULT)w32_user_display_activate_may((uintptr_t)h, wp==5 ? U32_DISPLAY_NOTICE_BACKGROUND
-                                                                            : U32_DISPLAY_NOTICE_END)
+    return wp==4 ? (LRESULT)w32_user_display_activate_may((uintptr_t)h, U32_DISPLAY_NOTICE_END)
            : wp==3 ? ReleaseCapture() : wp==2 ? (LRESULT)SetActiveWindow(h) : u32_foreground_request(h);
   if (m == U32_REFRAME) /* fx-xprocwin round 4 */
     return u32_reframe(h, wp, lp);

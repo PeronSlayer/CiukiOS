@@ -35,6 +35,24 @@ long hr_di_state(void) {
   return hr_di_keyboard ? (long)hr_di_keyboard->lpVtbl->GetDeviceState(hr_di_keyboard, sizeof(keys), keys)
                         : (long)DIERR_NOTINITIALIZED;
 }
+/* fx-hlreturn round 6 (review r5, the keyboard during a claim): the result of
+ * GetDeviceState and the number of keys it reports down; KEY, when nonzero,
+ * the DIK code whose state is returned in *HELD. */
+long hr_di_keys(unsigned *down, unsigned key, unsigned *held) {
+  unsigned char keys[256];
+  if (!hr_di_keyboard)
+    return (long)DIERR_NOTINITIALIZED;
+  for (unsigned i = 0; i < 256; i++)
+    keys[i] = 0;
+  long r = (long)hr_di_keyboard->lpVtbl->GetDeviceState(hr_di_keyboard, sizeof(keys), keys);
+  unsigned n = 0;
+  for (unsigned i = 0; i < 256; i++)
+    n += (keys[i] & 0x80) != 0;
+  *down = n;
+  if (held)
+    *held = key < 256 && (keys[key] & 0x80) != 0;
+  return r;
+}
 void hr_di_close(void) {
   if (hr_di_keyboard) {
     hr_di_keyboard->lpVtbl->Unacquire(hr_di_keyboard);

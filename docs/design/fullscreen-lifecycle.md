@@ -521,3 +521,52 @@ only the active state).
 | `round5_ptrrelease` | 5 | `released==1 && !held` (the refusal with an exclusive mouse) |
 | `round5_reenter` | 6 | `!visible && !flashes` |
 | `round5_stale`, `round5_gone` | review gaps | pass on both: a stale notice, a notice to a destroyed window |
+
+### fx-hlreturn round 6 (2026-12-18): review r5 findings and the T23 launch
+
+Sources: Wine 10.0 `dlls/win32u/input.c` `set_active_window` (`previous == hwnd`: nothing is sent; the previous
+window's `WM_NCACTIVATE(FALSE)` and `WM_ACTIVATE(WA_INACTIVE)` carry the new active window as lParam, 0 for
+`set_active_window(0)`), `dlls/ddraw/ddraw.c` `device_parent_mode_changed` (the exclusive window is placed at the new
+mode with `SWP_SHOWWINDOW | SWP_NOACTIVATE` after the mode change), `dlls/ddraw/tests/ddraw7.c` `test_window_style`
+(after `SetCooperativeLevel(DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN)` a hidden window stays hidden on Windows); Microsoft
+Learn, [WM_ACTIVATE](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate) ("If the low-order word of
+wParam is WA_INACTIVE, lParam is the handle to the window being activated ... This handle can be NULL") and
+[IDirectDraw7::SetDisplayMode](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setdisplaymode).
+
+1. **Every route to the foreground ends the background form (review r5, finding 1).** Round 5 ended it only at
+   DirectDraw's two entries, so the program's own `ShowWindow`, the user's click after a refused show and a
+   renderer-thread `SetDisplayMode` whose desktop event the window's thread read before notice 5 still gave
+   `WM_ACTIVATEAPP(TRUE)` without `WM_ACTIVATE(WA_ACTIVE)`. The end is now in `activate_thread` itself (`focused &&
+   active && unshown_background`), where every activation converges: one `WA_INACTIVE` first, then the complete
+   activation. The ASK-time end in `w32_user_display_activate_may`, the end in `w32_user_display_activate_app`'s
+   allowed branch and notice 5 (`U32_DISPLAY_NOTICE_BACKGROUND`) are gone.
+2. **No `WA_INACTIVE` inside DirectDraw's policy query (finding 2).** The deviation's message now comes inside the
+   desktop's activation, after the show: a handler that leaves exclusive mode there no longer strands a hidden,
+   inactive window.
+3. **DirectDraw keeps tracking the hidden window after its claim (finding 3).** `dd_native_exclusive_window` restores
+   `unshown` after `activate_app` when the program's handler left the level and `device.c` kept it.
+4. **lParam as Windows (finding 4):** the deactivated window's pair names the window being activated, 0 when the
+   thread loses the activation.
+5. **The dormant pointer is released when the claim ends at another window (finding 5)** of a different root
+   (`pointer_release_dormant`).
+6. **The show for the mode is not composed on the old desktop (T23 trial boot 187, item 3).** The desktop grants a
+   mode only to the active application and activates no hidden window, so DirectDraw shows the waiting exclusive
+   window and asks for its activation before the mode; Windows shows it only after the mode change. On the T23
+   Half-Life's launcher stood about 0.7 s on the 1024x768 desktop (first a dark 640x480 rectangle, then the dialog
+   drawn) before its 640x480 mode. DirectDraw now shows it through `w32_user_display_show_mode`: the PLACE carries
+   `DESK_V3_PLACE_MODE` (state 0 | 4) and the desktop keeps the window out of the scene and of hit testing until a
+   mode request of its application is answered (granted or refused), its activation is refused (it then waits on
+   the desktop, reachable, as in round 4), it is hidden, or `DESK_MODE_SHOW_NS` (2 s) passes. A window already on
+   the screen is never taken off it. The program's own `ShowWindow`, the shim's primary surface and the window of
+   an already active application carry no bit.
+
+| Case | Item | Round 5 base (`e2bfe2ffd`) fails at |
+| --- | --- | --- |
+| `round6_showlate`, `round6_showclick`, `round6_noticerace` | 1 | `hr_di_tries==2 && hr_di_last==0` |
+| `round6_lateallowreenter` | 2 | `visible && active` |
+| `round6_relevelreenter` | 3 | `IsWindowVisible(w) && w32_user_display_foreground()==U32_PTR(w)` |
+| `round6_lparam` | 4 | `lp_off==0 && nc_off==0` |
+| `round6_ptrother` | 5 | `released==1 && !held` |
+| `round6_modeshow` | 6 | `modes==1 && !shows` |
+| `round6_desktop` (desktop `hlreturn_mode_show`) | 6 | round 5's `client.c` takes the bit as a state |
+| `round6_claimkeys`, `round6_renderer` | review gaps | pass on both: the keyboard during a claim, `SetDisplayMode` on a renderer thread |

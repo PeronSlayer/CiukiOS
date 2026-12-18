@@ -788,6 +788,37 @@ static void release_window(struct u32_window *w) {
  * desk_v3_lease_minimize); the window's next lease request carries it. Only
  * the window's own thread, as SetCooperativeLevel ("must be called by the
  * same thread that created the application window"). */
+/* fx-hlreturn round 6: DirectDraw's show of a hidden exclusive window right
+ * before it asks for the display mode (ddraw native.c exclusive_show). The
+ * desktop grants a mode only to the active application and activates no
+ * hidden window, so the window is shown (SW_SHOWNA) and activated first; on
+ * Windows it appears only after the mode change (Wine 10.0 dlls/ddraw/ddraw.c
+ * device_parent_mode_changed: SetWindowPos(SWP_SHOWWINDOW | SWP_NOACTIVATE)
+ * at the new mode). Its PLACE carries DESK_V3_PLACE_MODE: the desktop keeps
+ * it out of the scene until the mode is answered, so the old desktop stays on
+ * the screen until the mode change, as on Windows, and the window's
+ * contents for the old size are never composed (T23 trial boot 187:
+ * Half-Life's launcher stood 0.7 s on the 1024x768 desktop, first dark, then
+ * drawn, before its 640x480 mode). Only the window's own thread, as
+ * SetCooperativeLevel; any other caller gets a plain ShowWindow. */
+BOOL W32API w32_user_display_show_mode(uintptr_t hwnd) {
+  HWND h = (HWND)hwnd;
+  BOOL marked = 0;
+  {
+    U32_GUARD;
+    struct u32_window *w = u32_window(h);
+    if (w && !w->parent && w->tid == u32_tid() && !(w->style & WS_VISIBLE))
+      marked = w->place_mode = 1;
+  }
+  BOOL was = ShowWindow(h, 8 /* SW_SHOWNA */);
+  if (marked) {
+    U32_GUARD;
+    struct u32_window *w = u32_window(h);
+    if (w)
+      w->place_mode = 0;
+  }
+  return was;
+}
 void W32API w32_user_display_window_changes(uintptr_t hwnd, BOOL allowed) {
   U32_GUARD;
   struct u32_window *w = u32_window((HWND)hwnd);

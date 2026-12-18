@@ -260,6 +260,11 @@ struct u32_window {
    * its DESK_V3_LIMITS is answered). A DESK_CONFIGURE taken in that interval is older than what the program has
    * just decided: its state and rectangle are not adopted (u32_configure). */
   UINT place_unsent;
+  /* fx-hlreturn round 6: DirectDraw shows this hidden window for the display
+   * mode it asks for next (w32_user_display_show_mode); the PLACE that shows
+   * it carries DESK_V3_PLACE_MODE, so the desktop composes it only with its
+   * mode. Set for that ShowWindow call only. */
+  BOOL place_mode;
   BOOL mmi_round;
   MINMAXINFO mmi, mmi_default;
   /* Last WM_GETMINMAXINFO answer/defaults. Move-only placements reuse it

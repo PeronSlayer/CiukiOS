@@ -321,6 +321,7 @@ static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pendin
     pause_reason=input_pending ? PAUSE_INPUT : PAUSE_IDLE;
     if (d->v3_mode_hold_until) loop_deadline(now,d->v3_mode_hold_until,&wait);
     if (d->v3_mode_black_pending) loop_deadline(now,now+DESK_FRAME_NS,&wait);
+    loop_deadline(now,desk_mode_show_deadline(d),&wait);   /* fx-hlreturn round 6: a PLACE_MODE hold's bound */
     /* fx-t26 review: a contended mailbox is retried within the frame, not
      * every millisecond. The desktop's threads share one CPU reservation
      * (5 % beside a full-screen VM, kernel task.c); a 1 ms retry loop spent

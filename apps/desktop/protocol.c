@@ -691,7 +691,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->width=desk_get32(b+8); p->height=desk_get32(b+12); p->scale=desk_get32(b+16);
         p->flags=desk_get32(b+20); p->style=desk_get32(b+24);
         if (((p->style&DESK_OWNED_NOACTIVATE) && ((p->style&3)!=DESK_V3_POPUP ||
-                (p->style&(DESK_V3_MODAL|DESK_V3_DESKTOP)))) || p->flags>3 || (p->style&~(DESK_V3_STYLES|DESK_OWNED_NOACTIVATE)) || (p->style&3)>DESK_V3_TOOL ||
+                (p->style&(DESK_V3_MODAL|DESK_V3_DESKTOP)))) ||
+            (p->flags!=DESK_V3_PLACE_MODE && p->flags>3) /* fx-hlreturn round 6: the mode bit only on state 0 */ ||
+            (p->style&~(DESK_V3_STYLES|DESK_OWNED_NOACTIVATE)) || (p->style&3)>DESK_V3_TOOL ||
             ((p->style&DESK_V3_DESKTOP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_TOPMOST|DESK_V3_MODAL)))) ||
             ((p->style&DESK_V3_POPUP_BITS) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_DESKTOP))) ||
             ((p->style&DESK_V3_TIP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_DESKTOP|DESK_V3_MODAL))))) return 0;

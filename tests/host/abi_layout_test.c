@@ -1573,6 +1573,7 @@ _Static_assert(DESK_FG_MAY==9u,"fx-hlreturn round 3 DESK_V3_FOREGROUND may-activ
 _Static_assert(DESK_INPUT_SKIN_CAPTION==32u && !(DESK_INPUT_SKIN_CAPTION&(3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_THREAD_LAYOUT)),
                "fx-xprocwin round 4 DESK_INPUT_STATE skin caption flag");
 _Static_assert(DESK_V3_ACTIVATE_QUIET==2u,"fx-xprocwin round 4 DESK_V3_ACTIVATE quiet bit (SetActiveWindow)");
+_Static_assert(DESK_V3_PLACE_MODE==4u,"fx-hlreturn round 6 DESK_V3_PLACE state 0 shown for its display mode");
 /* fx-xprocwin round 5: a Win32 program's SystemParametersInfo appearance write goes to the desktop
  * (appearance_spi.h): 134 is the next opcode after fx-mail's DESK_URL_OPEN 133; one record field per line. */
 #include "../../apps/desktop/appearance_spi.h"
