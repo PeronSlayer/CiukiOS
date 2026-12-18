@@ -193,6 +193,13 @@ int64_t ledger_commit_headroom(void)
     int64_t headroom=(int64_t)(ram+ledger.value.swap_capacity)-(int64_t)promised;
     irq_restore(f); return headroom;
 }
+int64_t ledger_commit_limit(void)
+{
+    uint32_t f=irq_save();
+    uint64_t ram, promised; commit_capacity(&ram,&promised);
+    int64_t limit=(int64_t)(ram+ledger.value.swap_capacity);
+    irq_restore(f); return limit;
+}
 void ledger_swap(uint32_t capacity, uint32_t used)
 {
     uint32_t f=irq_save();

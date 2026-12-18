@@ -60,6 +60,9 @@ bool ledger_commit(enum mm_owner, uint32_t pages) __attribute__((weak));
 /* Admissible pages before the next refusal; negative when overcommitted
  * (failed capacity). Pager publishes absolute slot capacity/use. */
 int64_t ledger_commit_headroom(void) __attribute__((weak));
+/* fx-pagergrow: the commit limit itself (RAM that can back promises plus
+ * published swap slots), for the pager's grow-ahead low-water mark. */
+int64_t ledger_commit_limit(void) __attribute__((weak));
 void ledger_swap(uint32_t capacity, uint32_t used) __attribute__((weak));
 void ledger_mapping(int32_t mappings, int32_t shared) __attribute__((weak));
 void ledger_snapshot(struct mm_ledger *);

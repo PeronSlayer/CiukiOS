@@ -19,6 +19,9 @@
  *
  * Callers that cannot sleep pass may_wait=false, release their locks, call
  * ledger_admit_wait() and retry (sections.c's paged page-in does this).
+ * fx-pagergrow: so do uaddr.c's VirtualAlloc/VirtualProtect/alias paths,
+ * whose mutation pins every other thread of the process waits out: on the
+ * T23 a growth under that pin stalled all four Half-Life threads.
  *
  * fx-commitwait round 2: ledger_commit refuses only for capacity once the
  * owner and the size are valid, so those are checked here first (an invalid

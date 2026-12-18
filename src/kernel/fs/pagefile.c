@@ -3,7 +3,10 @@
  * manager through the VFS, one bounded volume reservation per step: growth
  * uses the append metadata publication order (detached chain, tail link,
  * length), shrink publishes the shorter length before releasing the tail,
- * and live clusters never move. Page I/O bypasses FAT and the block cache:
+ * and live clusters never move. fx-pagergrow: growth reserves 1 MiB steps
+ * accepted by the cache (FAT write-behind keeps that order) and issues one
+ * durability barrier (FAT_TX_COMMIT) per extent before mapping it; the map
+ * continues from the previous extent's last cluster (vfs_pagefile_reserve). Page I/O bypasses FAT and the block cache:
  * prevalidated slot runs, reserved f1-83 request records, the physical
  * controller queue. No namespace, FAT or cache lock on that path.
  * Swap data is never durable state: no flush, no trust across reboot.
@@ -120,13 +123,27 @@ static int pf_grow(void *ctx, uint32_t extent, struct pager_map *map)
     uint32_t first_byte = extent * PAGER_EXTENT_BYTES;
     if (target <= first_byte) return -FS_ENOSPC;
     int e = file_size(pf, &size);
-    /* Allocate and flush before any slot is published: each step is one
-     * durable publication group under one volume reservation. */
+    /* Allocate and flush before any slot is published. fx-pagergrow: each
+     * step is one cache-accepted reservation (ordered chain, link, length)
+     * under one volume reservation; the extent then becomes durable with a
+     * single barrier, before the pager can write a slot of it with page I/O
+     * that bypasses the cache. Clusters a cached delete released are on the
+     * medium as the pagefile's own before the first swap write reaches them. */
     while (!e && size < target) {
         uint32_t step = target - size > PAGER_GROW_STEP ? size + PAGER_GROW_STEP : target;
-        e = vfs_pagefile_extend(&pf->table, pf->handle, step);
-        if (!e) size = step;
+        e = vfs_pagefile_reserve(&pf->table, pf->handle, step, &pf->cursor);
+        if (!e) { size = step; pf->uncommitted = true; }
         fs_service();
+    }
+    if (pf->uncommitted) {
+        /* Also after a failed step (what the earlier steps accepted is the
+         * file's; a later trim or the next open releases a tail), and again
+         * at the next growth when this barrier failed: an extent is never
+         * mapped before its reservation is durable. */
+        int barrier = vfs_pagefile_commit(&pf->table, pf->handle);
+        pf->commits++;
+        if (!barrier) pf->uncommitted = false;
+        if (!e) e = barrier;
     }
     if (e) return e;
     memset(map, 0, sizeof(*map));

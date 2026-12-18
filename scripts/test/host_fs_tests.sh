@@ -817,7 +817,7 @@ group_pagefile() {
 # shrink, exclusivity, reserved records, I/O failures and power cuts.
 # host_run_group gives this group its own subshell. Release disposable images
 # on failure too (including a sanitizer failure after main returns).
-trap 'rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin build/host/fs/pagefile-oracle.bin' EXIT
+trap 'rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin build/host/fs/pagefile-oracle.bin build/host/fs/pagergrow-t23.img' EXIT
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
@@ -833,6 +833,19 @@ build/host/fs/test_pagefile build/host/fs/pagefile32.img build/host/fs/pagefile-
 fsck.fat -n build/host/fs/pagefile32.img > /dev/null
 MTOOLSRC=build/host/fs/mtoolsrc mcopy -n -i build/host/fs/pagefile32.img ::/SEED.BIN build/host/fs/pagefile-seed.bin
 cmp build/host/fs/seed.bin build/host/fs/pagefile-seed.bin
+# fx-pagergrow: the cost of one 16 MiB growth, f0-49 and fx-pagergrow paths,
+# on a FAT32 volume of the T23's geometry (64 GB sparse, about 120 MB on disk).
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+    -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
+    src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/pagefile.c \
+    tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_pagergrow.c -o build/host/fs/test_pagergrow
+rm -f build/host/fs/pagergrow-t23.img
+truncate -s 64022014976 build/host/fs/pagergrow-t23.img
+mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A050 build/host/fs/pagergrow-t23.img > /dev/null
+build/host/fs/test_pagergrow build/host/fs/pagergrow-t23.img
+fsck.fat -n build/host/fs/pagergrow-t23.img > /dev/null
+rm -f build/host/fs/pagergrow-t23.img
 
 }
 host_run_group pagefile group_pagefile

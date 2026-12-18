@@ -187,6 +187,33 @@ static void cw_sections(void)
     CHECK(!w32_view_call(t, &refused_view) && refused_view.error && commit_total() == committed);
     CHECK(commit_waits >= 2 && !commit_growths);
     puts("PASS fx-commitwait: a pagefile that cannot grow refuses the section and the view, nothing committed");
+    /* fx-pagergrow round 2 (review r1 finding 6): VirtualAlloc refused
+     * through the drop-the-pin-and-retry path (ua_w32_change: the
+     * admission under the pin refuses without waiting, the wait runs with
+     * no pin held and is refused). RESERVE|COMMIT returns NO_MEMORY,
+     * commits nothing and leaves no reservation (the fresh one is
+     * released); COMMIT of an existing reservation leaves it reserved. */
+    const uint32_t at = 0x30000000u, span = 8u * 1024 * 1024;
+    CHECK(!ua_find(p->memory, at));
+    cw_limit(8, 0);
+    committed = commit_total();
+    struct ciuki_w32_vm none = request(at, span, W32_MEM_RESERVE | W32_MEM_COMMIT, W32_PAGE_READWRITE);
+    uint32_t refused_alloc = w32_vm_alloc(p->memory, &none);
+    CHECK(refused_alloc == W32_STATUS_NO_MEMORY && commit_total() == committed);
+    CHECK(commit_waits >= 1 && !commit_growths && !commit_wait_locked && !ua_find(p->memory, at));
+    cw_unlimited();
+    uint32_t reserved_at = cw_reserve(p, at, span);
+    cw_limit(8, 0);
+    committed = commit_total();
+    struct ciuki_w32_vm commit_only = request(reserved_at, span, W32_MEM_COMMIT, W32_PAGE_READWRITE);
+    CHECK(w32_vm_alloc(p->memory, &commit_only) == W32_STATUS_NO_MEMORY && commit_total() == committed);
+    CHECK(commit_waits >= 1 && !commit_growths && !commit_wait_locked);
+    const struct ua_extent *kept = ua_find(p->memory, reserved_at);
+    CHECK(kept && kept->w32_state == W32_MEM_RESERVE && kept->base == reserved_at && kept->end == reserved_at + span);
+    cw_unlimited();
+    CHECK(!w32_vm_free(p->memory, &(struct ciuki_w32_vm){ .address = reserved_at, .flags = W32_MEM_RELEASE }));
+    puts("PASS fx-pagergrow: VirtualAlloc refused through the retry path is NO_MEMORY, nothing committed, the "
+         "fresh reservation released and an existing one left reserved");
     cw_unlimited();
     CHECK(!w32_vm_free(p->memory, &(struct ciuki_w32_vm){ .address = big.address, .flags = W32_MEM_RELEASE }));
     copy.action = W32_VIEW_UNMAP;

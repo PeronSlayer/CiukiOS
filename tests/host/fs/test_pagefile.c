@@ -345,6 +345,41 @@ static void power_cuts(void)
         cut_reopen(1, 1, &lost); fake_reset(&f); trials++; growth_cuts++;
     }
     printf("TRACE M4-FS power_cut growth_step cuts=%u (all events) fsck=0/1 crosslinks=0 corrupt=0 extent0_runs=unchanged partial_tail=released\n", growth_cuts);
+    /* b2) fx-pagergrow: a whole extent through the adapter (sixteen
+     * cache-accepted 1 MiB reservations, one commit, the map), cut at every
+     * event of a device whose volatile cache loses what was not flushed:
+     * all of it, a reversed half or every other write, in turn. */
+    mount(); open_pagefile(&existing);
+    struct pager_map grown, regrown;
+    f.reorder = true; events = f.events;
+    CHECK(!pagefile_backend.grow(&pf, 1, &grown));
+    span = f.events - events; f.reorder = false;
+    unsigned commits = (unsigned)pf.commits;
+    pagefile_close(&pf); unmount(); fake_reset(&f);
+    unsigned extent_cuts = 0;
+    for (unsigned cut = 1; cut <= span; cut++) {
+        mount(); open_pagefile(&existing);
+        f.reorder = true; f.cut_mode = cut % 3; f.cut_at = f.events + cut;
+        CHECK(pagefile_backend.grow(&pf, 1, &regrown) < 0 && f.cut);
+        f.reorder = false; f.cut_mode = 0;
+        abandon();
+        cut_reopen(1, 2, &lost); fake_reset(&f); trials++; extent_cuts++;
+    }
+    /* b3) a growth that returned is durable: power is lost right after it
+     * with whatever the device cache still held; the extent is there, with
+     * the same runs, and nothing is lost or crosslinked. */
+    mount(); open_pagefile(&existing); CHECK(existing == 1);
+    f.reorder = true;
+    CHECK(!pagefile_backend.grow(&pf, 1, &regrown) && !memcmp(&regrown, &grown, sizeof(grown)));
+    abandon(); fake_power_loss(&f); f.reorder = false;
+    struct scan_result after_cut = independent_scan(f.fd, 0);
+    CHECK(!after_cut.lost && !after_cut.crosslinks && !after_cut.corrupt && !after_cut.divergent);
+    mount(); open_pagefile(&existing); CHECK(existing == 2);
+    CHECK(!pagefile_backend.grow(&pf, 1, &regrown) && !memcmp(&regrown, &grown, sizeof(grown)));
+    pagefile_close(&pf); unmount(); fake_reset(&f);
+    printf("TRACE fx-pagergrow power_cut extent cuts=%u (all events, volatile cache dropping all/half/alternate unflushed writes) "
+           "commits=%u fsck=0/1 extent0_runs=unchanged; returned extent survives power loss: same runs, lost=0\n",
+           extent_cuts, commits);
     /* c) trailing shrink of a second extent at every event. */
     f.undo_enabled = false;
     mount(); open_pagefile(&existing);

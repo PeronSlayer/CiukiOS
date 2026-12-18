@@ -709,21 +709,38 @@ static uint32_t uncommitted_pages(struct uaddr *u, uint32_t base, uint32_t end)
     }
     return want;
 }
-static bool commit_admit(uint32_t pages)
+/* Beyond RAM: the pager grows its prevalidated extents (sleepable, no
+ * object/pager level held) and the admission retries after each growth;
+ * a wait that grows nothing ends it. fx-commitwait: the rule is shared by
+ * every commit admission (ciuki/commit.h).
+ * fx-pagergrow: a caller holding a pin other threads wait for (the
+ * whole-space mutation pin of ua_w32_change and ua_mprotect, ua_alias's
+ * source range pin and busy object) passes deficit. Its admission never
+ * sleeps; a refusal reports the pages it needed, and the caller releases
+ * the pin, waits for the swap file with nothing held (ledger_admit_wait)
+ * and starts again. Boot 187: Half-Life's VirtualAlloc slept 0.6-1.5 s per
+ * growth under the whole-space pin, and every VirtualFree, VirtualAlloc
+ * and syscall record pin of its three other threads slept with it
+ * (wait_metadata). NULL keeps the wait in place (map_area's own range). */
+static bool commit_admit(uint32_t pages, uint32_t *deficit)
 {
-    /* Beyond RAM: the pager grows its prevalidated extents (sleepable, no
-     * object/pager level held) and the admission retries after each growth;
-     * a wait that grows nothing ends it. fx-commitwait: the rule is shared
-     * by every commit admission (ciuki/commit.h). */
-    return ledger_admit(MM_USER_PRIVATE,pages,true);
+    if (ledger_admit(MM_USER_PRIVATE,pages,!deficit)) return true;
+    if (deficit) *deficit=pages;
+    return false;
 }
-static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end)
+/* With no pin held: true when the swap file grew (or the headroom came
+ * back) for a refused admission, so the operation may start again. */
+static bool commit_retry(uint32_t deficit, unsigned *round)
+{
+    return deficit && (*round)++<LEDGER_ADMIT_ROUNDS && ledger_admit_wait(deficit);
+}
+static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end, uint32_t *deficit)
 {
     uint32_t granted=uncommitted_pages(u,base,end);
     /* fx-hlplay round 3: spares bring their own charge; a page that cannot
      * take one below falls back to the grant or to one admission. */
     granted-=granted<u->spares ? granted : u->spares;
-    if (granted && !commit_admit(granted)) return -ENOMEM;
+    if (granted && !commit_admit(granted,deficit)) return -ENOMEM;
     for (uint32_t va = base; va < end; va += PAGE_SIZE) {
         struct ua_extent *e=ua_find(u,va);
         if (object_area(e)) {
@@ -731,7 +748,7 @@ static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end)
             if (!(slot->flags&SLOT_COMMIT)) {
                 if (spare_take(u,e,va,slot)) {}
                 else if (granted) granted--;
-                else if (!commit_admit(1)) goto fail;
+                else if (!commit_admit(1,deficit)) goto fail;
                 slot->flags|=SLOT_COMMIT|SLOT_NEW;
             }
             if (!(((va-base)/PAGE_SIZE+1)&15u)) kpreempt_point();
@@ -930,7 +947,7 @@ static bool vacant(const struct uaddr *u, uint32_t base, uint32_t end)
 }
 
 static int map_area(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot,
-              uint32_t maximum, enum ua_kind kind, uint32_t owner, bool pending)
+              uint32_t maximum, enum ua_kind kind, uint32_t owner, bool pending, uint32_t *deficit)
 {
     uint32_t end;
     if (u->closing) return -EFAULT;
@@ -963,7 +980,7 @@ static int map_area(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t pro
         struct memory_object *o=object_new((end-base)/PAGE_SIZE);
         if (o) object_attach(e,o); else err=-ENOMEM;
     }
-    if (!err && prot) err=reserve_pages(u,base,end);
+    if (!err && prot) err=reserve_pages(u,base,end,deficit);
     if (err) {
         /* Other disjoint mappings may have changed the list while yielded. */
         extent_remove(u,e); u->extents--;
@@ -980,7 +997,7 @@ static int map_area(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t pro
 
 int ua_map_at(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot,
               uint32_t maximum, enum ua_kind kind, uint32_t owner)
-{ return map_area(u,base,bytes,prot,maximum,kind,owner,false); }
+{ return map_area(u,base,bytes,prot,maximum,kind,owner,false,0); }
 
 static uint32_t first_fit(const struct uaddr *u, uint32_t bytes)
 {
@@ -1144,7 +1161,7 @@ int ua_munmap(struct uaddr *u, uint32_t base, uint32_t bytes)
     return 0;
 }
 
-int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)
+static int mprotect_once(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot, uint32_t *deficit)
 {
     uint32_t end;
     if (!span(base, bytes, &end) || base < CIUKI_IMAGE_BASE)
@@ -1178,7 +1195,7 @@ int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)
     u->pins = &transaction;
     unsigned debit = (l && arena(first)) + (r && arena(last));
     u->arena_extents += debit;
-    if (prot) err = reserve_pages(u, base, end);
+    if (prot) err = reserve_pages(u, base, end, deficit);
     u->arena_extents -= debit;
     if (err) { ua_unpin(u, &transaction); kfree(l); kfree(r); return err; }
     split(u, base, l);
@@ -1190,6 +1207,15 @@ int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)
     }
     ua_unpin(u, &transaction);
     return 0;
+}
+/* fx-pagergrow: the commit wait runs after the whole-space pin went. */
+int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)
+{
+    for (unsigned round = 0;;) {
+        uint32_t deficit = 0;
+        int err = mprotect_once(u, base, bytes, prot, &deficit);
+        if (err != -ENOMEM || !commit_retry(deficit, &round)) return err;
+    }
 }
 
 bool ua_range(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t prot)
@@ -1509,7 +1535,8 @@ void ua_backing_identity(struct uaddr *u,uint32_t base,uint32_t bytes,
     }
     walk_drop(u,&walk);
 }
-int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t bytes,uint32_t prot,bool private_copy)
+static int32_t alias_once(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t bytes,uint32_t prot,
+                          bool private_copy,uint32_t *deficit)
 {
     uint32_t end;
     if (!span(base,bytes,&end) || end-base!=bytes || dst->win32 || src->win32 || ua_protection(prot)) return -EINVAL;
@@ -1537,10 +1564,10 @@ int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t byte
     }
     if (!err) {
         address=first_fit(dst,bytes);
-        err=address?map_area(dst,address,bytes,prot,source->maximum,UA_ANON,0,true):-ENOMEM;
+        err=address?map_area(dst,address,bytes,prot,source->maximum,UA_ANON,0,true,deficit):-ENOMEM;
     }
     if (!err && !prot) {
-        err=reserve_pages(dst,address,address+bytes);
+        err=reserve_pages(dst,address,address+bytes,deficit);
         if (!err) protect_pages(dst,address,address+bytes,0);
         else remove_range(dst,address,address+bytes);
     }
@@ -1569,6 +1596,15 @@ int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t byte
     }
     old->busy=false; ua_unpin(src,&pin);
     return err?err:(int32_t)address;
+}
+/* fx-pagergrow: no commit wait under the source pin or its busy object. */
+int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t bytes,uint32_t prot,bool private_copy)
+{
+    for (unsigned round=0;;) {
+        uint32_t deficit=0;
+        int32_t r=alias_once(dst,src,base,bytes,prot,private_copy,&deficit);
+        if (r!=-ENOMEM || !commit_retry(deficit,&round)) return r;
+    }
 }
 
 int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, bool write)
@@ -2235,8 +2271,8 @@ static void w32_coalesce(struct uaddr *u, uint32_t base, uint32_t end)
     }
 }
 
-int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
-                  uint32_t operation, uint32_t protect, uint32_t native, bool internal)
+static int w32_change_once(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t operation,
+                           uint32_t protect, uint32_t native, bool internal, uint32_t *deficit)
 {
     uint32_t end;
     if (!u->win32 || !span(base, bytes, &end) || end > CIUKI_W32_QUEUE_STATUS + PAGE_SIZE)
@@ -2261,7 +2297,7 @@ int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
     struct ua_pin transaction = { .base = 0, .end = CIUKI_MAIN_STACK_LIMIT,
         .mutation = true, .next = u->pins };
     u->pins = &transaction;
-    if (operation == W32_VM_ALLOC) err = reserve_pages(u, base, end);
+    if (operation == W32_VM_ALLOC) err = reserve_pages(u, base, end, deficit);
     if (err) { ua_unpin(u, &transaction); kfree(l); kfree(r); return err; }
     split(u, base, l); split(u, end, r);
     for (struct ua_extent *e = ua_lower_bound(u,base); e && e->base<end; e = e->next) {
@@ -2287,6 +2323,19 @@ int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
     w32_coalesce(u,base,end);
     ua_unpin(u, &transaction);
     return 0;
+}
+/* fx-pagergrow: VirtualAlloc(MEM_COMMIT) beyond the commit headroom waits
+ * for the swap file after its whole-space pin went, then starts again; the
+ * other threads' VirtualFree, VirtualAlloc within the headroom and syscall
+ * record pins never wait for a growth they did not need. */
+int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
+                  uint32_t operation, uint32_t protect, uint32_t native, bool internal)
+{
+    for (unsigned round = 0;;) {
+        uint32_t deficit = 0;
+        int err = w32_change_once(u, base, bytes, operation, protect, native, internal, &deficit);
+        if (err != -ENOMEM || !commit_retry(deficit, &round)) return err;
+    }
 }
 
 int ua_w32_release(struct uaddr *u, uint32_t base, bool internal)

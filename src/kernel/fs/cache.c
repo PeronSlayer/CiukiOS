@@ -1773,8 +1773,12 @@ int cache_reserve_ordered(struct block_cache *c, struct blkdev *d,
  * FAT32 high nibble keep their exact ownership. No transport or allocation. */
 bool cache_reclaim_held(struct block_cache *c, struct blkdev *d, uint64_t lba, unsigned bit, unsigned bits) {
     bool held=false; fs_lock_take(&c->lock);
+    /* fx-pagergrow: one lookup per block (a FAT32 entry's 28 bits share
+     * one); the free-cluster search asks this for every candidate. */
+    struct cache_block *b=0; uint64_t looked=UINT64_MAX;
     for (unsigned i=0;i<bits;i++) {
-        unsigned at=bit+i; struct cache_block *b=find(c,d,lba+at/4096);
+        unsigned at=bit+i;
+        if (lba+at/4096!=looked) { looked=lba+at/4096; b=find(c,d,looked); }
         if (b && b->phased && (b->phase_used&(1u<<CACHE_RECLAIM)) &&
             ((phase_data(b,CACHE_DIRECTORY)[(at%4096)/8]>>(at%8))&1)) { held=true; break; }
     }

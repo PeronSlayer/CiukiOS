@@ -204,10 +204,10 @@ contents at boot.
 | --- | --- |
 | File | `C:/SYSTEM/PAGEFILE.SWP`, hidden+system, writable fixed FAT system volume only |
 | Initial size / minimum | 16 MiB (one extent) |
-| Growth / maximum | 16 MiB extents, before admission needs them (headroom < one extent; an admission leaving less wakes the manager at once); 64 extents = 1 GiB metadata bound |
+| Growth / maximum | 16 MiB extents, before admission needs them (headroom < one extent; an admission leaving less wakes the manager at once); ahead of demand while headroom < max(2 extents, commit limit / 10) and the disk sample allows the next extent (fx-pagergrow); 64 extents = 1 GiB metadata bound |
 | Disk-free reserve | growth only while free ≥ max(16 MiB, 5 % of volume) + 16 MiB |
-| Shrink | trailing extents with no live slot, after 30 s without page I/O or growth, never below commitment + one extent of headroom |
-| Bounded storage steps | growth 256 KiB of metadata-only reservation, shrink 1 MiB, map 512 FAT hops per volume reservation |
+| Shrink | trailing extents with no live slot, after 30 s without page I/O or growth, never below commitment + one extent of headroom, and only while the headroom left stays ≥ the grow-ahead mark + one extent |
+| Bounded storage steps | growth: 1 MiB metadata-only reservations accepted by the cache (ordered write-behind), then one durability barrier per extent before the extent is mapped (fx-pagergrow; was 256 KiB durable steps); shrink 1 MiB; map 512 FAT hops per volume reservation, continuing from the previous extent's last cluster |
 | Page-out batch | ≤ 8 contiguous slots per request, 8 pinned bounce pages (one f0-43 token) |
 | Reserved f1-83 records | 4 page-in, 1 page-out; ordinary requests never consume them |
 | Prewrite | no pressure, NORMAL free ≤ 1.5 × high, no dirty cache bytes and empty controller queue, ≥ 100 ms after demand I/O, one slice per 50 ms, ≤ 8 speculative queue entries, > 8 free slots kept for mandatory page-out |
@@ -230,7 +230,11 @@ RAM. A failed or quiesced store publishes only its live slots, so no new
 commitment is admitted against failed capacity. A refused commitment calls
 `pager_commit_wait` (sleepable, no object/pager level held), which asks the
 manager for the deficit and waits ≤ 10 s; a refused growth is retried only
-after 30 s.
+after 30 s. Since fx-pagergrow the wait sleeps on the manager's `grown`
+queue and ends as soon as the headroom covers its own pages (its extents,
+headroom another task released, or an extent grown ahead), and nobody waits
+for it while it sleeps: address-space callers drop their pins first (see
+below).
 
 fx-commitwait (2026-12-09) makes this one rule for every task-context
 admission: `ledger_admit` in `ciuki/commit.h` tries `ledger_commit` and,
@@ -293,6 +297,155 @@ fx-commitwait round 2 (2026-12-09, review in
   SDK loader's `image` service, and the kernel log reads
   `check=commit error=8`.
 
+fx-pagergrow (2026-12-18, report `build/codex/pagergrow-report.md`): on the
+T23 (boot 187) each 16 MiB growth blocked the VirtualAlloc/VirtualFree calls
+of all four Half-Life threads for 0.62–1.51 s (`syscall-slow … wait=thread`).
+Two causes. First, a committing VirtualAlloc slept in the growth wait while
+holding its whole-space mutation pin, which every other thread's pin, range
+check and mapping waits out (`wait_metadata`). Second, one growth took about
+540 ms: 64 durable 256 KiB reservations, each a FAT transaction with its own
+barriers. That is 256 cache flushes and 384 write requests per extent in the
+host model of the T23 volume.
+
+Research (who waits, increment, zeroing, growing ahead):
+- Windows 9x.
+  - The DDK [PageFile_Grow_File](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S34A7.HTM)
+    grows "by the specified number of pages" for the caller that needs them.
+    No growth increment or threshold is published.
+  - [KB Q128327](https://techshelps.github.io/MSDN/KB/Source/zMiscellaneous/Q128327.htm)
+    says the file "remains at a size of 0K until it is needed".
+  - The Resource Kit (ch. 26, "Optimizing the Swap File"; the same chapter
+    states "swap file I/O operations do not go through the cache") and
+    [KB223294](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/223/294.HTM)
+    (asynchronous prewrite while VFAT is idle) describe use, not the growth
+    algorithm.
+- Windows NT.
+  - Microsoft's [Introduction to the page file](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file)
+    grows a system-managed page file when commit reaches 90 percent of the
+    commit limit, that is, ahead of the failing request.
+  - [KB4055223](https://learn.microsoft.com/troubleshoot/windows-client/performance/slow-page-file-growth-memory-allocation-errors)
+    documents allocations failing because growth lags demand.
+  - [Russinovich](https://learn.microsoft.com/en-us/archive/blogs/markrussinovich/pushing-the-limits-of-windows-virtual-memory)
+    describes the commit limit as RAM plus current page files, extended when
+    commit nears the limit.
+  - Extension goes through the paging-file creation path again.
+    [Geoff Chappell](https://www.geoffchappell.com/studies/windows/km/ntoskrnl/api/mm/modwrite/create.htm)
+    notes that it writes one page of zeros as a test, not a zero-fill.
+    [ReactOS](https://doxygen.reactos.org/dd/d06/ntoskrnl_2mm_2pagefile_8c_source.html)
+    sets the end of file without writing data.
+- Linux.
+  - [swapon(8)](https://man7.org/linux/man-pages/man8/swapon.8.html):
+    swap files are fixed and must have no holes.
+  - `__vm_enough_memory` (mm/util.c) refuses with `-ENOMEM` and never waits.
+- No source zeroes swap space on growth. Pages never written are not read
+  back (here: per-boot slot states).
+
+Decisions:
+- **Only the admission that lacks pages waits, and for no one else.**
+  - VirtualFree, MEM_RESERVE and admissions within headroom never wait.
+  - `ua_w32_change`, `ua_mprotect` and `ua_alias` admit with
+    `may_wait=false` under their pins. When refused, they drop every pin,
+    wait (`ledger_admit_wait`) and repeat the whole operation, at most
+    `LEDGER_ADMIT_ROUNDS` times.
+  - `map_area` (mmap, brk, stacks, images) still waits in place. It holds no
+    pin, only its own new range, still marked `preparing`.
+  - The error for an admission that cannot be satisfied is unchanged.
+- **Grow ahead of demand, in the manager's context** (the NT rule with a
+  CiukiOS mark).
+  - The manager grows while headroom is below max(two extents, a tenth of
+    the commit limit).
+  - It does so only while the last disk sample allows another extent above
+    the reserve (`pager_growable_pages`).
+  - A refused growth ahead of demand backs off only the growths ahead of
+    demand (round 2): 30 s after the first refusal, then doubling up to
+    5 min while the refusals repeat; any growth that succeeds resets it. It
+    never sets the needed-growth block, so the growable space stays
+    reported (call 76) and an admission that needs a growth still makes
+    its own attempt. Only that attempt's refusal blocks growth for 30 s.
+  - It shrinks only when the headroom left stays at or above the mark plus
+    one extent, so it never shrinks and then grows again.
+- **A growth is one durability point.**
+  - The pagefile adapter reserves 1 MiB steps with the cache-accepted
+    `FAT_TX_RESERVE` (flag 1). The FAT write-behind keeps its chain → link →
+    directory order (`docs/design/fat-metadata-write-behind.md`).
+  - The adapter then issues one `FAT_TX_COMMIT` before mapping and
+    publishing. A power cut at any point leaves at most a chain without a
+    directory entry (a lost chain) or a chain linked beyond the recorded
+    size (owned excess). Mount repairs both (`fsck.fat` reports status 1
+    before that, which the sweep accepts), and `pf_open` trims the excess
+    back to whole extents (host power-cut sweep in `test_pagefile.c`).
+  - Clusters are allocated, never zeroed.
+  - The map continues from the previous extent's last cluster: an append
+    keeps the chain prefix, so the cursor takes the new chain generation.
+    Before, each extent walked the whole file again.
+  - `cache_reclaim_held` looks up each FAT block once, not once per entry.
+- **Measured on the host model of the T23 volume** (60 GB FAT32, 4 KiB
+  clusters, 14.1 M free, `tests/host/fs/test_pagergrow.c`):
+  - One extent goes from 256 flushes and 384 writes to 3 flushes and 37
+    writes.
+  - Kernel processor time drops to 0.59–0.72 of the old path (native -O2
+    0.59–0.62, ASan 0.68–0.72).
+  - Scaled to the 539 ms per extent of boot 187, the estimate is 55–57 ms
+    (upper bound 155–187 ms if all of the old time were processor time).
+  - The physical figure is the T23's `[pager] grow … ms=` record.
+
+
+fx-pagergrow round 2 (2026-12-18, review r1 findings, report
+`build/codex/pagergrow2-report.md`):
+- **Waiters.** Each commit waiter is on a list while it waits. `want` (the
+  largest extent count one of them asked for) and the largest admission
+  among them are recomputed whenever one leaves, for any reason. A wait
+  that ended because another thread released commitment therefore leaves
+  no `want` behind: no growth nobody needs, and the idle shrink is not held
+  off. The manager grows for waiters only while one of them still lacks its
+  pages (the headroom is below its admission).
+- **Refusals.** A refused growth is stamped when the growth ended, not when
+  the manager's step began, and the waiters are woken. A waiter that started
+  while that growth ran ends at the refusal instead of at its 10 s deadline.
+  A refused growth ahead of demand backs off only the growths ahead of
+  demand (see Decisions above).
+- **Shutdown.** `pager_shutdown` waits for a backend growth or shrink under
+  way (`pager.growing`) before the backing file is closed, bounded by the
+  same 30 s as in-flight page I/O. A growth that returns after the store was
+  quiesced publishes nothing; the file keeps the clusters, and a resumed
+  store maps them as its next extent without a new allocation (`pf_grow`
+  only maps an extent the file already holds). The record reads
+  `[pager] shutdown live= inflight= growing= result=-16` on a refusal.
+- **The growth barrier while a writer streams** (host model of the T23
+  volume, 16 MiB cache, `test_pagergrow.c`): 13.0 ms of device time with
+  nothing pending (3 flushes, 37 write requests); 22.6 ms when a game file's
+  creation is pending (one more flush); +67.6 ms per MiB of pending write
+  behind (14.8 MB/s, boot 187). Pending data stays below about 1 MiB at a
+  growth in this model: the cache writes new data out at its 1 MiB
+  boundary, and 2 or 4 MiB of overwrites were already written out during
+  the writes themselves, so at most 86.3 ms here. While the
+  barrier runs, write admission is frozen (`cache.c` `barrier_active`), so
+  a game's writes wait that long.
+- **Why the barrier still drains the whole device.** The pagefile's chain,
+  link and directory blocks are FAT and directory sectors shared with other
+  files. An ordered stage may make such a sector durable only after the
+  other files' new data in it is durable
+  (`docs/design/fat-metadata-write-behind.md`, ordered classes 2–4).
+  Writing only the pagefile's changes would need per-owner sector images
+  (the bounded phase images), which is a cache interface change. The final
+  device flush is whole-device anyway: ATA FLUSH CACHE (E7h) carries no LBA
+  range, and the drive returns status only after its whole write cache is on
+  the medium ([Hitachi Deskstar 7K320 specification, FLUSH CACHE](https://www.manualowl.com/m/Hitachi/7K320/Manual/334882?page=84);
+  [Fujitsu MPE3xxxAT manual, FLUSH CACHE](https://www.manualsdir.com/manuals/101663/fujitsu-mpe3xxxat.html?page=122)).
+  Dropping the barrier would remove the cost entirely, as the Windows
+  sources describe growth without a flush (the Win95 DDK `PageFile_Grow_File`
+  above; ReactOS sets the end of file without writing data). But the
+  barrier also drains dirty blocks that a failed extension of another file
+  can leave on clusters returned to the free pool without a hold, and the
+  pager writes its slots past the cache. Making it safe needs a check that
+  no dirty or in-flight cache block overlaps the new runs, and a power-cut
+  sweep of the unflushed growth. That is a lead decision, not taken in this
+  round.
+- **Deterministic host assertions.** `test_pagergrow.c` now asserts counts
+  only: flushes, write requests and sectors, reads, the device time, and the
+  boot-187 estimate with no processor saving credited (73.0 ms). The host
+  processor ratio (0.68 under ASan, 54.5 ms) is reported, not asserted.
+
 **Page-out.** The reclaim worker queues cold private pages through the uaddr
 provider (sole owner, not busy, not pinned or VirtualLocked, and either a
 valid copy or a reservable slot). The pager worker takes up to eight entries
@@ -326,7 +479,7 @@ trylock probes create no wait edge):
 
 | Level | Held by | May do | Never |
 | --- | --- | --- | --- |
-| 1 address space | range/mutation pins | wait for 2 (commit growth) | — |
+| 1 address space | range/mutation pins | refuse admission without waiting, release the pins, then wait for 2 (commit growth) and retry the operation | wait for 2 while holding a mutation pin other tasks wait out (`wait_metadata`) |
 | 2 manager | extent growth/shrink/open | VFS namespace → volume → cache → device, allocate | wait for 3–7 |
 | 3 object | fault, page-in, alias transaction | 4, 6, 7 | a second object level |
 | 4 allocation | reclaimable frame allocation | wait for reclaim/page-out | under 5–7 |
@@ -344,7 +497,8 @@ violations, each refused). No new panic path; violations are rate-limited
 **Volume dependency.** The pager holds the file with an exclusive
 (`VFS_DENY_ALL`) handle: readers, delete and detach of the volume are
 refused. `storage_shutdown` first quiesces the store (no page-out, prewrite
-or growth; in-flight I/O drains ≤ 30 s or the shutdown is refused with
+or growth; in-flight I/O and a growth or shrink already under way on the
+manager (fx-pagergrow round 2) drain ≤ 30 s or the shutdown is refused with
 `EBUSY`), then closes the handle; live slots remain readable through their
 runs. A failed shutdown resumes the store after re-mapping the file and
 verifying identical runs. Safe removal of the pagefile volume is refused;
@@ -355,9 +509,25 @@ durable state) and never passes through the block cache.
 
 Records: `[pager] attach/grow/shrink/shutdown/resume/stats` (stats at most
 every 30 s from cpustat), `[storage] pagefile`, `[mem] ledger … swap_*`.
+Since fx-pagergrow, `[pager] grow` carries `ms=` (time of the growth),
+`reason=` (`commit` for a waiting admission, `floor` below one extent,
+`ahead` for the low-water mark, `minimum` at open), `headroom=` and `low=`.
+`[pager] commit-wait task=… pages= ms= extents=a->b want= result=` names each
+wait of at least 20 ms (at most 8 per 2 s). A second statistics line,
+`[pager] stats growth=total/ahead/failed grow_ms=max/last wait_ms=max unneeded=`,
+follows the counters.
 Host evidence: `tests/host/pager_test.c` (kernel suite) and
 `tests/host/fs/test_pagefile.c` (filesystem suite); report
-`build/codex/f0-49-report.md`. No physical qualification is claimed.
+`build/codex/f0-49-report.md`.
+fx-pagergrow adds host tests in three places:
+- `boot187_shape`, `grow_ahead_burst`, `wait_covered`, `grow_ahead_limits`
+  and `grow_ahead_retry` in `pager_test.c`. The first three fail on the base.
+  Round 2 replaces `grow_ahead_retry` and adds `wait_leaves_no_want`,
+  `wait_during_failed_growth`, `shutdown_during_growth` and
+  `redo_range_changed`.
+- `tests/host/fs/test_pagergrow.c` (T23-shaped volume, old and new growth
+  paths, the cursor carried from one extent to the next).
+- The whole-extent power-cut sweep in `test_pagefile.c`. No physical qualification is claimed.
 
 ## Resource ledger (M1, f0-43)
 
