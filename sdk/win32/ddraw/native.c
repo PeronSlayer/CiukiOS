@@ -27,6 +27,7 @@ static struct {
   void(API *window_changes)(uintptr_t, BOOL); /* fx-alttab */
   void(API *activate_app)(uintptr_t); /* fx-hlreturn */
   void(API *activate_end)(uintptr_t);
+  BOOL(API *activate_may)(uintptr_t, BOOL); /* fx-hlreturn round 3 */
   BOOL(API *window_rect)(uintptr_t, RECT *);
   BOOL(API *visible)(uintptr_t);
   uintptr_t(API *set_timer)(uintptr_t, uintptr_t, uint32_t,
@@ -59,6 +60,7 @@ static BOOL bind_user(void) {
   user.window_changes = GetProcAddress(module, "w32_user_display_window_changes");
   user.activate_app = GetProcAddress(module, "w32_user_display_activate_app");
   user.activate_end = GetProcAddress(module, "w32_user_display_activate_end");
+  user.activate_may = GetProcAddress(module, "w32_user_display_activate_may");
   user.window_rect = GetProcAddress(module, "GetWindowRect");
   user.visible = GetProcAddress(module, "IsWindowVisible");
   user.set_timer = GetProcAddress(module, "SetTimer");
@@ -597,16 +599,28 @@ DDRESULT dd_native_exclusive_show(uintptr_t hwnd, BOOL mode) {
     return 0;
   return unshown_show(hwnd, 1);
 }
-/* REQUIRED: the call fails without the activation. */
+/* REQUIRED: the call fails without the activation.
+ * Round 3 (review r2, finding 2): the desktop's foreground policy is asked
+ * before anything is shown (w32_user_display_activate_may). Refused, the
+ * window stays hidden and waiting, the call fails, and the program's own
+ * activation of it (SetCooperativeLevel) ends: no two applications believe
+ * they are active, and a program that retries every frame does not make its
+ * window flash on the desktop (show, refusal, hide at every attempt). A
+ * refusal after that answer (the policy changed in between) ends it too. */
 static DDRESULT unshown_show(uintptr_t hwnd, BOOL required) {
   BOOL hidden = !user.visible(hwnd);
+  if (required && hidden && user.activate_may && !user.activate_may(hwnd, 0))
+    return DDERR_NOEXCLUSIVEMODE;
   DDRESULT result = exclusive_show(hwnd, unshown.band);
   if (hwnd != unshown.hwnd)
     return result;
   if (!result || !required)
     unshown.hwnd = 0;
-  else if (hidden)
+  else if (hidden) {
     user.show(hwnd, 0 /* SW_HIDE */);
+    if (user.activate_may)
+      (void)user.activate_may(hwnd, 1);
+  }
   return result;
 }
 DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes, BOOL band) {

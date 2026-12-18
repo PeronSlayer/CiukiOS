@@ -315,3 +315,59 @@ Lead decisions on the round-2 report:
 3. **A new order under an OpenGL window exposes nothing.** The part two windows share is not exposed when an OpenGL
    window above both covers it. Show, hide, move and resize already asked `under_gl`; the swapped pair now asks it
    too.
+
+### fx-hlreturn round 3 (2026-12-18): the activation of a hidden exclusive window and the foreground
+
+Sources: Wine 10.0 `dlls/wined3d/device.c:1146` (`wined3d_device_acquire_focus_window`, `SetWindowPos` without
+`SWP_NOACTIVATE`), `dlls/win32u/window.c:3831` (`set_window_pos` -> `set_foreground_window`),
+`dlls/win32u/input.c:2113` (`set_foreground_window`) and `:1915` (`set_active_window`),
+`dlls/ddraw/tests/ddraw7.c:5932` (`test_coop_level_activateapp`, run on Windows), `dlls/dinput/device.c:488`
+(Acquire of a `DISCL_FOREGROUND` device against `GetForegroundWindow`: `DIERR_OTHERAPPHASPRIO`); ReactOS
+`win32ss/user/ntuser/focus.c` (`co_IntSetForegroundAndFocusWindow`, a refused foreground activates in the
+background); Microsoft Learn, [IDirectInputDevice8::Acquire](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee417818(v=vs.85))
+(`DIERR_OTHERAPPHASPRIO`), and the DirectX 5 SDK guide,
+[Acquiring Devices](https://techshelps.github.io/MSDN/DXFOUND/devdoc/good/directx/dinput_56t0.htm): "a device may be
+unacquired automatically whenever your application moves to the background", "you may want to reacquire devices
+whenever your application is activated".
+
+1. **The first real activation repeats `WM_NCACTIVATE(TRUE)` and `WM_ACTIVATE(WA_ACTIVE)` (review r2, finding 1).**
+   Round 2 activates the hidden window `SetCooperativeLevel(DDSCL_EXCLUSIVE)` names, as Windows does, but the
+   desktop activates no hidden window, so `GetForegroundWindow` still names the other application's window. A program
+   that acquires a `DISCL_FOREGROUND` DirectInput device at `WM_ACTIVATE` got `DIERR_OTHERAPPHASPRIO` and was not
+   told again when `SetDisplayMode` showed the window and the desktop made it the foreground one. On Windows and in
+   Wine the hidden window is the foreground window at once (`set_window_pos` -> `set_foreground_window`), so that
+   Acquire succeeds. That is the closer option, but here it would make the desktop focus a hidden window: `desk_focus`
+   refuses minimised and hidden slots and `DESK_V3_ACTIVATE` answers `-EINVAL` for them, and keyboard routing, the
+   taskbar, Alt-Tab and the lease grant all assume the focused slot is shown. Changing that is a desktop focus-model
+   change for every program, outside this directive. CiukiOS therefore keeps the foreground where the desktop has it
+   and, at the desktop's first real activation of a window whose activation came while it was hidden (`app_unshown`,
+   kept by `w32_user_display_activate_end` too), `activate_thread` sends `WM_NCACTIVATE(TRUE)` and
+   `WM_ACTIVATE(WA_ACTIVE)` once more (`REPEAT`), now with `GetForegroundWindow` naming the window. A program sees one
+   extra activation pair, which is also what Windows sends after any switch back to it; `WM_ACTIVATEAPP` is not
+   repeated (it was sent at the hidden activation, as on Windows) and the focus does not move. This is a recorded
+   deviation: between `SetCooperativeLevel` and the show, `GetForegroundWindow` and DirectInput's check name the
+   other application's window, where Windows names the hidden one.
+2. **The desktop's policy is asked before a hidden window is activated or shown (finding 2).** `DESK_V3_FOREGROUND`
+   gains action 9, `DESK_FG_MAY` (next after `DESK_FG_MENU`; no new opcode): the answer `DESK_V3_ACTIVATE` would give
+   for the window now, as if it were shown, with none of its effects (no focus change, taskbar flash, background move
+   or foreground record). `w32_user_display_activate_app` asks it first; refused, it activates the window in the
+   background form (`u32_activate_background`: `WM_NCACTIVATE(FALSE)`, `WM_ACTIVATE(WA_ACTIVE)` and the focus, no
+   `WM_ACTIVATEAPP`, as ReactOS does when the foreground is refused), so the first real activation sends
+   `WM_ACTIVATEAPP(TRUE)`. DirectDraw's `unshown_show` asks it through `w32_user_display_activate_may` before it shows
+   and activates the waiting window for `SetDisplayMode`: refused, nothing is shown, the mode fails with
+   `DDERR_NOEXCLUSIVEMODE` and stays retryable (round 2), and a program the hidden activation had told it was active is
+   told it is not, with the messages of a switch to another application (`WM_NCACTIVATE(FALSE)`,
+   `WM_ACTIVATE(WA_INACTIVE)`, `WM_ACTIVATEAPP(FALSE)`, the focus leaves), once. No two applications then believe they
+   are active, and a program that retries every frame shows nothing and makes no taskbar button flash. When the
+   activation is refused after the policy allowed it (the state changed in between), the window is hidden again and
+   the same end applies.
+3. **Windows that rose with the foreground window are compared in composition order (finding 3).** `root_obscured`,
+   `uncovered` and `paint.c`'s DC clipping decided "above" with `stacked_above` (Windows band and owner order) for a
+   window owned by the lifted peer. A non-topmost tool window owned by the foreground window and shown over a topmost
+   lease window is composed above the lease (`compose_key`), but `stacked_above` put it below: its damage was not
+   presented and its DC was clipped by the lease window. All three now compare `compose_key` for such a window
+   (`u32_display_risen`).
+4. **Composition keys once per pass (finding 6).** `root_obscured`, `uncovered`, `primary_qualifies`,
+   `primary_update`, `drawn_over_others`, `gdi_compose_pixels` and `gdi_gl_front` compared `compose_key` pairs inside
+   loops over the window table. A pass (`u32_display_keys_open`/`close`, nested passes share the outermost one)
+   computes every key once into a table and the loops read it.

@@ -14346,6 +14346,14 @@ loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
 it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
 active" covers programs' own menus. MENU alone may carry token zero,
 a one-way notice with no foreground snapshot or RESULT (du3_notify).
+fx-hlreturn round 3: 9 may-activate query, hwnd = a window of the caller:
+the answer DESK_V3_ACTIVATE would give for that window now, as if it were
+shown (a hidden window is never activated, see that opcode), with none of
+its effects (no focus change, taskbar flash, background move or record):
+RESULT 0 or -EACCES. A window the desktop does not know is answered 0 and
+its activation decides. DirectDraw asks it before it shows and activates
+a hidden exclusive window (user32 input.c foreground_may and
+w32_user_display_activate_may).
 RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
 the lock it releases) or -EINVAL (no such process or window: Windows'
 ERROR_INVALID_PARAMETER). Before the
@@ -14402,6 +14410,7 @@ proposal. Only windows that sent DESK_V3_WIN32_HWND get it.
 #define DESK_FG_QUERY 6u
 #define DESK_FG_FOR 7u
 #define DESK_FG_MENU 8u
+#define DESK_FG_MAY 9u
 ```
 
 fx-xprocwin round 2: WindowFromPoint across processes. Only the desktop

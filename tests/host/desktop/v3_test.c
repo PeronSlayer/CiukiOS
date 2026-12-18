@@ -4644,7 +4644,7 @@ static void xprocwin_foreground_lock(void)
     desk_v3_message(&m,DESK_V3_FOREGROUND,16,7,0,0); desk_put32(m.data+16,DESK_FG_LOCK);
     check_packet(&m,1,NULL);
     desk_put32(m.data+16,0); assert(!desk_parse(&m,1,NULL,&p));
-    desk_put32(m.data+16,DESK_FG_MENU+1); assert(!desk_parse(&m,1,NULL,&p));   /* round 3: 8 is the menu notice */
+    desk_put32(m.data+16,DESK_FG_MAY+1); assert(!desk_parse(&m,1,NULL,&p));   /* round 3: 8 is the menu notice; fx-hlreturn round 3: 9 the query */
     desk_put32(m.data+16,DESK_FG_LOCK); desk_put32(m.data+24,1); assert(!desk_parse(&m,1,NULL,&p));   /* flags only for setters */
     desk_put32(m.data+16,DESK_FG_SET_TIMEOUT); assert(desk_parse(&m,1,NULL,&p) && p.flags==1);
     desk_put32(m.data+24,0); desk_put32(m.data+28,5); assert(!desk_parse(&m,1,NULL,&p));       /* hwnd only for FOR */
@@ -4921,6 +4921,52 @@ static void fglock_flashing(void)
     desk_drop_client(&d,b); assert(!d.clients[b].flash_next_ns && d.v3_lease_state==1);
     cleanup(); leases=saved_leases; revokes=saved_revokes; revoke_calls=saved_calls;
     puts("PASS fx-fglock FlashWindowEx: finite count, period/default, caption/tray, TIMER/NOFG, STOP, overflow and legacy cancellation");
+}
+/* fx-hlreturn round 3 (review r2, finding 2): DESK_FG_MAY (protocol.h).
+ * DirectDraw asks it before it shows and activates a hidden exclusive window:
+ * the answer is DESK_V3_ACTIVATE's for that window, and the question changes
+ * nothing (no focus, flash, order, counter or record). */
+static void hlreturn_fg_may(void)
+{
+    struct ciuki_message m; struct desk_packet p;
+    desk_v3_message(&m,DESK_V3_FOREGROUND,16,7,0,0); desk_put32(m.data+16,DESK_FG_MAY); desk_put32(m.data+28,0x500);
+    check_packet(&m,1,NULL); assert(desk_parse(&m,1,NULL,&p) && p.index==DESK_FG_MAY && p.values[1]==0x500);
+    desk_put32(m.data+28,0); assert(!desk_parse(&m,1,NULL,&p));                           /* the window is named */
+    desk_put32(m.data+28,0x500); desk_put32(m.data+20,1); assert(!desk_parse(&m,1,NULL,&p)); /* no value */
+    desk_put32(m.data+20,0); desk_put32(m.data+24,1); assert(!desk_parse(&m,1,NULL,&p));    /* no flags */
+
+    setup(); d.now_ns=1000000000ull;
+    int ra=peer(10,42), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,43), b=create(rb,21,1,1,0,0);
+    int hidden=create_state(rb,22,2,1,0,0,2); d.clients[hidden].v3_win32_hwnd=0x500;
+    desk_focus(&d,a); d.now_ns+=1000000; fg_key(0x1e,1); fg_key(0x1e,0);   /* the user works in A */
+    assert(d.focus==a && d.clients[hidden].minimized==2);
+    unsigned refused=d.fg.refused, admitted=d.fg.admitted;
+    uint64_t order=d.clients[hidden].order, border=d.clients[b].order;
+    /* B may not take the foreground: refused, and nothing happens. */
+    assert(fg_request(rb,DESK_FG_MAY,0,0,0x500)==-EACCES);
+    assert(d.focus==a && d.fg.refused==refused && d.fg.admitted==admitted && d.clients[hidden].order==order &&
+           d.clients[b].order==border && d.clients[hidden].minimized==2 && !d.clients[hidden].tray_flash &&
+           !d.clients[b].tray_flash && !d.clients[hidden].notice_flash_ns && !d.clients[b].notice_flash_ns);
+    /* The activation of B's shown window gives the same answer (with its flash). */
+    assert(fg_activate(rb,1)==-EACCES && d.focus==a && d.clients[b].tray_flash);
+    /* A window the desktop does not know (or of another process): the activation decides. */
+    assert(!fg_request(rb,DESK_FG_MAY,0,0,0x999) && !fg_request(ra,DESK_FG_MAY,0,0,0x500) && d.focus==a);
+    /* The foreground process's own hidden window. */
+    int ah=create_state(ra,23,2,1,0,0,2); d.clients[ah].v3_win32_hwnd=0x600;
+    assert(!fg_request(ra,DESK_FG_MAY,0,0,0x600) && d.focus==a && d.clients[ah].minimized==2);
+    /* The lock time-out expires: B may, and still nothing is shown or focused. */
+    d.now_ns+=200000000000ull;
+    assert(!fg_request(rb,DESK_FG_MAY,0,0,0x500) && d.focus==a && d.clients[hidden].minimized==2);
+    /* LockSetForegroundWindow of the foreground process: refused again. */
+    d.now_ns+=1000; fg_key(0x1e,1); fg_key(0x1e,0);
+    assert(!fg_request(ra,DESK_FG_LOCK,0,0,0) && d.fg.lock_pid==42);
+    d.now_ns+=300000000000ull; assert(fg_request(rb,DESK_FG_MAY,0,0,0x500)==-EACCES);
+    /* An AutoPlay window keeps its own rule, as DESK_V3_ACTIVATE does. */
+    d.clients[hidden].launch_origin=DESK_LAUNCH_AUTOPLAY;
+    assert(!fg_request(rb,DESK_FG_MAY,0,0,0x500) && d.focus==a && d.clients[hidden].minimized==2);
+    cleanup();
+    puts("PASS fx-hlreturn round 3 desktop: DESK_FG_MAY answers as the activation would, without focus, flash, order or record");
 }
 static void fglock_fullscreen(void)
 {
@@ -6281,7 +6327,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
     if(argc==2 && !strcmp(argv[1],"--hlupd12u-only")){hlupd12u_shell_foreground();return 0;}
-    if(argc==2 && !strcmp(argv[1],"--fglock-only")){xprocwin_foreground_lock();fglock_fullscreen();fglock_flashing();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--fglock-only")){xprocwin_foreground_lock();fglock_fullscreen();fglock_flashing();hlreturn_fg_may();return 0;}
     if(argc==2 && !strcmp(argv[1],"--deskfocus-only")){deskfocus_pointer_state();deskfocus_thread_input();deskfocus_round3();return 0;}   /* fx-deskfocus */
 #ifdef DESKTOP_GUEST_FIXTURE
     assert(argc==2);guest_fixture_run(argv[1]);return 0;
@@ -6302,6 +6348,7 @@ int main(int argc,char **argv)
     xprocwin_foreground_lock();
     fglock_fullscreen();
     fglock_flashing();
+    hlreturn_fg_may();   /* fx-hlreturn round 3 */
     hlupd12u_shell_foreground();
     xprocwin_round3();
     xprocwin_round4();

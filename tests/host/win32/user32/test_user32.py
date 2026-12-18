@@ -29,6 +29,17 @@ def bitmap_header(out):
 LATER_ENTRIES=(
     ('sdk/win32/user32/input.c','void W32API w32_user_display_activate_app(uintptr_t h) {','(void)h;}'),
     ('sdk/win32/user32/input.c','void W32API w32_user_display_activate_end(uintptr_t h) {','(void)h;}'),
+    ('sdk/win32/user32/input.c','BOOL W32API w32_user_display_activate_may(uintptr_t h, BOOL refused) {',
+     '(void)h;(void)refused;return 1;}'),
+    # fx-hlreturn round 3: paint.c's DC clipping of the windows that rose with
+    # the foreground window. Without them an earlier display.c clips as it did.
+    ('sdk/win32/user32/display.c',
+     'BOOL u32_display_risen(const struct u32_window *w, const struct u32_window *peer, UINT above) {',
+     '(void)w;(void)peer;(void)above;return 0;}'),
+    ('sdk/win32/user32/display.c','const struct u32_window *u32_display_keys_open(UINT *above) {',
+     '*above=0;return 0;}'),
+    ('sdk/win32/user32/display.c','uint64_t u32_display_key(const struct u32_window *w) {','(void)w;return 0;}'),
+    ('sdk/win32/user32/display.c','void u32_display_keys_close(void) {','}'),
 )
 
 def later_entries(out, substitute):

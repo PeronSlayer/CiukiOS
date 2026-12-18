@@ -1566,6 +1566,7 @@ _Static_assert(DESK_V3_FOREGROUND==131u && DESK_V3_WINDOW_AT==132u,"fx-xprocwin 
 _Static_assert(DESK_FG_LOCK==1u && DESK_FG_UNLOCK==2u && DESK_FG_ALLOW==3u && DESK_FG_SET_TIMEOUT==4u && DESK_FG_SET_FLASH==5u &&
                DESK_FG_QUERY==6u && DESK_FG_FOR==7u,"fx-xprocwin round 2 DESK_V3_FOREGROUND actions (LSFW_LOCK 1, LSFW_UNLOCK 2)");
 _Static_assert(DESK_FG_MENU==8u,"fx-xprocwin round 3 DESK_V3_FOREGROUND menu-mode notice (No menus are active)");
+_Static_assert(DESK_FG_MAY==9u,"fx-hlreturn round 3 DESK_V3_FOREGROUND may-activate query (a hidden window before it is shown)");
 /* fx-xprocwin round 4: USER frames captioned windows as the desktop does (appearance.h ap_caption_frame), so
  * round 3's fixed DESK_V3_WIN32_BORDER/_CAPTION are gone; the INPUT_STATE flag says the record's caption is the
  * skin's band, the ACTIVATE bit makes a SetActiveWindow refusal quiet. */

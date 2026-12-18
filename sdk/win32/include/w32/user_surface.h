@@ -94,6 +94,11 @@ void W32API w32_user_display_window_changes(uintptr_t, BOOL);
  * display mode. Then the end of that level, for one that had no mode. */
 void W32API w32_user_display_activate_app(uintptr_t);
 void W32API w32_user_display_activate_end(uintptr_t);
+/* fx-hlreturn round 3: before DirectDraw shows and activates that hidden
+ * window for its mode: FALSE when the desktop's foreground policy refuses it
+ * (nothing is shown; the thread's own activation of it ends). REFUSED: the
+ * activation was refused after all; only the end. */
+BOOL W32API w32_user_display_activate_may(uintptr_t, BOOL);
 /* fx-hlvideo: a DirectDraw or OpenGL frame reached this lease token and
  * generation; USER's GDI presenter then sends only what GDI draws. */
 void W32API w32_user_display_presented(DWORD, DWORD);
