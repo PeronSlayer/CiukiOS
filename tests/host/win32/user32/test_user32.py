@@ -36,15 +36,26 @@ LATER_ENTRIES=(
     ('sdk/win32/user32/display.c',
      'BOOL u32_display_risen(const struct u32_window *w, const struct u32_window *peer, UINT above) {',
      '(void)w;(void)peer;(void)above;return 0;}'),
-    ('sdk/win32/user32/display.c','const struct u32_window *u32_display_keys_open(UINT *above) {',
-     '*above=0;return 0;}'),
     ('sdk/win32/user32/display.c','uint64_t u32_display_key(const struct u32_window *w) {','(void)w;return 0;}'),
-    ('sdk/win32/user32/display.c','void u32_display_keys_close(void) {','}'),
+    # fx-hlreturn round 4: the scoped key pass (U32_KEY_PASS) and the desktop's
+    # own foreground for DirectDraw. An earlier revision has no pass to open
+    # and no claimed foreground: GetForegroundWindow's answer is the desktop's.
+    ('sdk/win32/user32/display.c','struct u32_key_pass u32_display_keys_begin(BOOL open) {',
+     'struct u32_key_pass p={0,0,0};(void)open;return p;}'),
+    ('sdk/win32/user32/display.c','void u32_display_keys_end(struct u32_key_pass *pass) {','(void)pass;}'),
+    ('sdk/win32/user32/input.c','uintptr_t W32API w32_user_display_foreground(void) {',
+     'return (uintptr_t)u32_foreground;}'),
+    # The claimed foreground itself (runtime.c), read by today's input.c and
+    # input_bridge.c: an earlier runtime.c has none (never claimed).
+    ('sdk/win32/user32/runtime.c','HWND u32_claimed',';'),
 )
 
 def later_entries(out, substitute):
+    # A function is found by its name and parenthesis, a variable (no
+    # parenthesis) by its whole definition.
     missing=[head+body for unit,head,body in LATER_ENTRIES if ROOT/unit in substitute
-             and head.split('(')[0].split()[-1]+'(' not in Path(substitute[ROOT/unit]).read_text()]
+             and (head.split('(')[0].split()[-1]+'(' if '(' in head else head+body)
+             not in Path(substitute[ROOT/unit]).read_text()]
     if not missing:
         return []
     target=out/'later-entries.c'

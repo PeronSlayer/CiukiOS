@@ -745,31 +745,30 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
    * above it in the composition order: a topmost lease holder is below it. */
   BOOL risen = peer && !lease_peer && u32_display_risen(clip_owner, peer, peer_above);
   uint64_t risen_key = 0;
-  if (risen) {
-    (void)u32_display_keys_open(&peer_above);
-    risen_key = u32_display_key(clip_owner);
-  }
-  for (UINT i = 0; i < u32_window_end; i++) {
-    struct u32_window *q = &u32_windows[i];
-    if (!q->handle || !IsWindowVisible(q->handle))
-      continue;
-    if (q->exstyle & 0x20u /* WS_EX_TRANSPARENT */)
-      continue;
-    /* DESKTOP raises the foreground GDI peer above the retained drawable.
-     * Its local TOPMOST bit must not clip all of the console's DC away. */
-    if (lease_peer && !q->parent && q->z <= peer_above) continue;
-    if (risen && !q->parent && u32_display_key(q) < risen_key) continue;
-    if (((flags & 0x8) && q->parent == h) ||
-        (((flags & 0x10) || (parent_clip && (parent_clip->style & WS_CLIPSIBLINGS))) &&
-         q->parent == clip_owner->parent && q->z > clip_owner->z)) {
-      RECT r;
-      GetWindowRect(q->handle, &r);
-      OffsetRect(&r, -ro.x, -ro.y);
-      exclude[n++] = r;
+  {
+    U32_KEY_PASS(keys, risen); /* fx-hlreturn round 4: closed at this block's end */
+    if (risen)
+      risen_key = u32_display_key(clip_owner);
+    for (UINT i = 0; i < u32_window_end; i++) {
+      struct u32_window *q = &u32_windows[i];
+      if (!q->handle || !IsWindowVisible(q->handle))
+        continue;
+      if (q->exstyle & 0x20u /* WS_EX_TRANSPARENT */)
+        continue;
+      /* DESKTOP raises the foreground GDI peer above the retained drawable.
+       * Its local TOPMOST bit must not clip all of the console's DC away. */
+      if (lease_peer && !q->parent && q->z <= peer_above) continue;
+      if (risen && !q->parent && u32_display_key(q) < risen_key) continue;
+      if (((flags & 0x8) && q->parent == h) ||
+          (((flags & 0x10) || (parent_clip && (parent_clip->style & WS_CLIPSIBLINGS))) &&
+           q->parent == clip_owner->parent && q->z > clip_owner->z)) {
+        RECT r;
+        GetWindowRect(q->handle, &r);
+        OffsetRect(&r, -ro.x, -ro.y);
+        exclude[n++] = r;
+      }
     }
   }
-  if (risen)
-    u32_display_keys_close();
   /* fx-hlplay round 2: the leased screen's RGB565 surface while ROOT is
    * the primary window (same size and origin as its own surface). */
   /* A GDI paint on a GL drawable still owns an unfinished paint transaction.

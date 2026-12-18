@@ -4968,6 +4968,57 @@ static void hlreturn_fg_may(void)
     cleanup();
     puts("PASS fx-hlreturn round 3 desktop: DESK_FG_MAY answers as the activation would, without focus, flash, order or record");
 }
+/* fx-hlreturn round 4 (review r3, finding 3): a program refused the
+ * foreground stays reachable. DirectDraw's SetDisplayMode shows its hidden
+ * exclusive window without activating it (SW_SHOWNA, a PLACE without an
+ * activation) and asks for the foreground once (SetForegroundWindow, a
+ * DESK_V3_ACTIVATE): refused, the window keeps a taskbar button that flashes
+ * (Microsoft Learn, SetForegroundWindow: "Windows flashes the taskbar
+ * button of the window to notify the user"; fx-xprocwin round 2),
+ * while its retries only ask DESK_FG_MAY, which changes nothing. The user's
+ * click on the button activates it: the program receives the desktop's
+ * activation (USER: WM_ACTIVATEAPP(TRUE), the retry of the mode) and its
+ * foreground requests are then allowed. */
+static void hlreturn_reachable(void)
+{
+    setup(); d.now_ns=1000000000ull;
+    int ra=peer(10,42), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,43), b=create_state(rb,21,1,1,0,0,2); d.clients[b].v3_win32_hwnd=0x500;
+    desk_focus(&d,a); d.now_ns+=1000000; fg_key(0x1e,1); fg_key(0x1e,0);   /* the user works in A */
+    assert(d.focus==a && d.clients[b].minimized==2 && !desk_task_visible(&d.clients[b]));
+    /* SetCooperativeLevel's query: refused, nothing changes (round 3). */
+    assert(fg_request(rb,DESK_FG_MAY,0,0,0x500)==-EACCES && d.focus==a && !d.clients[b].tray_flash);
+    /* SetDisplayMode: shown without activation, then the foreground request. */
+    place_state(rb,b,0); flush();
+    assert(d.focus==a && !d.clients[b].minimized && desk_task_visible(&d.clients[b]));
+    unsigned refused=d.fg.refused;
+    assert(fg_activate(rb,1)==-EACCES && d.focus==a && d.fg.refused==refused+1);
+    assert(d.clients[b].tray_flash && d.clients[b].notice_flash_ns);
+    /* The program's retries ask the policy only. */
+    uint64_t order=d.clients[b].order;
+    for (unsigned k=0;k<5;k++) assert(fg_request(rb,DESK_FG_MAY,0,0,0x500)==-EACCES);
+    assert(d.focus==a && d.fg.refused==refused+1 && d.clients[b].order==order && d.clients[b].tray_flash);
+    /* The flashes end; the button stays highlighted until the activation. */
+    for (unsigned k=0;k<16;k++) { d.now_ns+=DESK_NOTICE_FLASH_NS; desk_notice_attention_tick(&d,b); }
+    assert(d.clients[b].tray_flash && d.clients[b].notice_flash_ns==UINT64_MAX && d.focus==a);
+    /* The click on its taskbar button. */
+    struct desk_box button=desk_task_button(&d,b); assert(button.w>0 && button.h>0);
+    struct ciuki_input_event move={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,
+                                   .value=button.x+button.w/2-d.mouse_x,.value2=button.y+button.h/2-d.mouse_y};
+    struct ciuki_input_event down={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1}, up=down; up.value=0;
+    flush(); unsigned before=fake_sent;
+    desk_input(&d,&move); desk_input(&d,&down); desk_input(&d,&up); flush();
+    assert(d.focus==b && !d.clients[b].tray_flash && !d.clients[b].notice_flash_ns && !d.clients[b].flash);
+    int told=0;
+    for (unsigned k=before;k<fake_sent;k++)
+        if (fake_destinations[k]==11 && fake_messages[k].data[1]==DESK_V3_ACTIVATE &&
+            desk_get32(fake_messages[k].data+8)==1 && desk_get32(fake_messages[k].data+16)==1) told++;
+    assert(told==1);
+    /* Now the foreground process: the retry is allowed. */
+    assert(!fg_request(rb,DESK_FG_MAY,0,0,0x500) && !fg_activate(rb,1) && d.focus==b);
+    cleanup();
+    puts("PASS fx-hlreturn round 4 desktop: a refused exclusive window is shown with a flashing button; the click activates it");
+}
 static void fglock_fullscreen(void)
 {
     unsigned saved_leases=leases, saved_revokes=revokes, saved_calls=revoke_calls;
@@ -6327,7 +6378,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
     if(argc==2 && !strcmp(argv[1],"--hlupd12u-only")){hlupd12u_shell_foreground();return 0;}
-    if(argc==2 && !strcmp(argv[1],"--fglock-only")){xprocwin_foreground_lock();fglock_fullscreen();fglock_flashing();hlreturn_fg_may();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--fglock-only")){xprocwin_foreground_lock();fglock_fullscreen();fglock_flashing();hlreturn_fg_may();hlreturn_reachable();return 0;}
     if(argc==2 && !strcmp(argv[1],"--deskfocus-only")){deskfocus_pointer_state();deskfocus_thread_input();deskfocus_round3();return 0;}   /* fx-deskfocus */
 #ifdef DESKTOP_GUEST_FIXTURE
     assert(argc==2);guest_fixture_run(argv[1]);return 0;
@@ -6349,6 +6400,7 @@ int main(int argc,char **argv)
     fglock_fullscreen();
     fglock_flashing();
     hlreturn_fg_may();   /* fx-hlreturn round 3 */
+    hlreturn_reachable();   /* fx-hlreturn round 4 */
     hlupd12u_shell_foreground();
     xprocwin_round3();
     xprocwin_round4();

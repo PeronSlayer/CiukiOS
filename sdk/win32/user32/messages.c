@@ -274,8 +274,12 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if(m==WM_COPYDATA && u32_dde_raw_message(h,wp,lp,&dde_result))return dde_result;
   if (m == WM_COPYDATA && u32_winpos_request(h, lp, &dde_result)) /* fx-xprocwin */
     return dde_result;
+  /* fx-hlreturn round 4 (review r3, finding 5): 4, DirectDraw's activation
+   * for a mode was refused on another thread; this, the window's thread, ends
+   * its own activation of the window (input.c w32_user_display_activate_may). */
   if (m == U32_FOREGROUND)
-    return wp==3 ? ReleaseCapture() : wp==2 ? (LRESULT)SetActiveWindow(h) : u32_foreground_request(h);
+    return wp==4 ? (LRESULT)w32_user_display_activate_may((uintptr_t)h, 1)
+           : wp==3 ? ReleaseCapture() : wp==2 ? (LRESULT)SetActiveWindow(h) : u32_foreground_request(h);
   if (m == U32_REFRAME) /* fx-xprocwin round 4 */
     return u32_reframe(h, wp, lp);
   if (U32_FOREIGN_REQUEST(m)) /* fx-xprocwin: another process's ShowWindow, EnableWindow, SetWindowLong */

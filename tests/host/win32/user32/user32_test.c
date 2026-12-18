@@ -364,6 +364,7 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(w32_user_display_activate_app), /* fx-hlreturn */
               USER_EXPORT(w32_user_display_activate_end),
               USER_EXPORT(w32_user_display_activate_may), /* fx-hlreturn round 3 */
+              USER_EXPORT(w32_user_display_foreground), /* fx-hlreturn round 4 */
               USER_EXPORT(w32_user_thread_cleanup),
               USER_EXPORT(GetDC),
               USER_EXPORT(ReleaseDC),

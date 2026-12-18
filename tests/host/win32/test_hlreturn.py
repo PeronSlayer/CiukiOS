@@ -8,10 +8,10 @@ did not report a full-screen frame to USER (CIUKI_HLRETURN_UNREPORTED; the
 report itself is checked in every Mesa family's WGL suite,
 tests/host/mesa_presented.h). The cases of round 2 are compared with the merge
 of round 1, whose runtime reports its frames, and those of round 3 with round
-2 (da57b256a). Where a case names a check, the base must fail at that check
+2 (da57b256a), those of round 4 with round 3 (165398c73). Where a case names a check, the base must fail at that check
 (review r2, finding 4: a case proves its own item). Every build links the
 production DirectInput engine (round 3, the dinput case), and so does the
-round 3 comparison build.
+round 3 and round 4 comparison builds.
 CIUKI_HLRETURN_SKIP_BASE=1 runs only the fixed tree."""
 import os
 import subprocess
@@ -24,6 +24,7 @@ OUT = ROOT / 'build/codex/hlreturn'
 BASE = 'f9804afd0'
 ROUND2_BASE = 'b294fdf90'  # round 1 merged; its OpenGL runtime reports its frames
 ROUND3_BASE = 'da57b256a'  # round 2
+ROUND4_BASE = '165398c73'  # round 3 merged
 DINPUT = [ROOT/'sdk/win32/input/directinput.c', ROOT/'sdk/win32/input/formats.c',
           ROOT/'tests/host/play_observer_bridge.c', ROOT/'tests/host/win32/user32/hlreturn_dinput.c']
 UNITS = ('sdk/win32/user32/display.c', 'sdk/win32/user32/paint.c',
@@ -56,12 +57,39 @@ ROUND2 = {
 }
 # Round 3 (review r2): against round 2.
 ROUND3 = {
-    'dinput': (OFFERS, (16,), 'hr_di_tries==2'),
-    'activate': (OFFERS, (16,), 'hr_count(w,WM_NCACTIVATE,1,0)==1 && hr_count(w,WM_ACTIVATE,1,0)==1'),
+    'dinput': (OFFERS, (16,), 'early_hr==0'),
+    'activate': (OFFERS, (16,), 'GetForegroundWindow()==w'),
     'foreground': (OFFERS, (16,), '!app'),
     'refused': (OFFERS, (16,), 'app_off[0]==1'),
     'risen': (OFFERS, (16, 32), 'first && again'),
+    # Round 4, finding 6: allowed at SetCooperativeLevel, refused at
+    # SetDisplayMode; round 2 left the program active and topmost.
+    'modefail': (OFFERS, (16,), 'app_off==1 && inactive==1'),
 }
+# Round 4 (review r3): against the merge of round 3.
+ROUND4 = {
+    'appacquire': (OFFERS, (16,), 'hr_app_state && hr_app_foreground'),
+    'initacquire': (OFFERS, (16,), 'acquired==0'),
+    'fgwait': (OFFERS, (16,), 'turns==0'),
+    'once': (OFFERS, (16,), 'hr_count(w,WM_ACTIVATE,1,0)==1'),
+    'reachable': (OFFERS, (16,), 'IsWindowVisible(w) && flashes==1'),
+    'modefail': (OFFERS, (16,), 'IsWindowVisible(w) && hr_flashes==1'),
+    'notice': (OFFERS, (16,), 'app_off==1'),
+    'requery': (OFFERS, (16,), 'GetActiveWindow()==box'),
+}
+
+
+def round4_sources():
+    """Round 3's paint.c called the key pass entries round 4 replaced by a
+    scoped pass; today's internal.h no longer declares them."""
+    result = old_sources(UNITS, ROUND4_BASE)
+    paint = result[ROOT/'sdk/win32/user32/paint.c']
+    text = paint.read_text()
+    if 'u32_display_keys_open(' in text:
+        head = text.index('\n', text.index('#include "'))+1
+        paint.write_text(text[:head]+'const struct u32_window *u32_display_keys_open(UINT *above);\n'
+                         'void u32_display_keys_close(void);\n'+text[head:])
+    return result
 
 
 def run(binary, case, offer, bpp, unreported=False):
@@ -81,12 +109,13 @@ class ReturnTests(unittest.TestCase):
         from tests.host.win32.user32.test_user32 import build_fixture
         (ROOT/'build/host/win32/user32').mkdir(parents=True, exist_ok=True)
         cls.fixed = build_fixture(OUT/'fixed', extra_sources=DINPUT)
-        cls.base = cls.round2 = cls.round3 = None
+        cls.base = cls.round2 = cls.round3 = cls.round4 = None
         if not os.environ.get('CIUKI_HLRETURN_SKIP_BASE'):
             cls.base = build_fixture(OUT/'base', substitute=old_sources(UNITS, BASE))
             cls.round2 = build_fixture(OUT/'round2-base', substitute=old_sources(UNITS, ROUND2_BASE))
             cls.round3 = build_fixture(OUT/'round3-base', extra_sources=DINPUT,
                                        substitute=old_sources(UNITS, ROUND3_BASE))
+            cls.round4 = build_fixture(OUT/'round4-base', extra_sources=DINPUT, substitute=round4_sources())
 
     def matrix(self, case, cases=CASES, base='base', unreported=True):
         red, depths = cases[case][:2]
@@ -129,6 +158,9 @@ for _case in ROUND2:
 for _case in ROUND3:
     setattr(ReturnTests, 'test_round3_'+_case,
             lambda self, c=_case: self.matrix(c, ROUND3, 'round3', unreported=False))
+for _case in ROUND4:
+    setattr(ReturnTests, 'test_round4_'+_case,
+            lambda self, c=_case: self.matrix(c, ROUND4, 'round4', unreported=False))
 
 
 if __name__ == '__main__':

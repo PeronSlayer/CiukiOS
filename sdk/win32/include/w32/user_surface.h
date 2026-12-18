@@ -99,6 +99,10 @@ void W32API w32_user_display_activate_end(uintptr_t);
  * (nothing is shown; the thread's own activation of it ends). REFUSED: the
  * activation was refused after all; only the end. */
 BOOL W32API w32_user_display_activate_may(uintptr_t, BOOL);
+/* fx-hlreturn round 4: the desktop's foreground window, which a claimed
+ * foreground (GetForegroundWindow's answer while that hidden window waits for
+ * its mode) is not: DirectDraw's activation policy reads this one. */
+uintptr_t W32API w32_user_display_foreground(void);
 /* fx-hlvideo: a DirectDraw or OpenGL frame reached this lease token and
  * generation; USER's GDI presenter then sends only what GDI draws. */
 void W32API w32_user_display_presented(DWORD, DWORD);
