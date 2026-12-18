@@ -24,6 +24,17 @@
  * 6fa3db2468275286210751e869d36373; tests/host/test_registry_names.py checks
  * that and re-renders the rows below from the expanded table.
  *
+ * Licence and provenance of the mapping data: Windows XP's
+ * RtlUpcaseUnicodeChar table, treated as non-copyrightable fact. It was
+ * obtained by expanding ntfs-3g libntfs-3g/unistr.c ntfs_upcase_table_build
+ * (GPL-2.0-or-later, edge 54f904ce9ac2) and re-encoded independently; no
+ * ntfs-3g code or table layout is copied. The same 636 mappings follow from
+ * UnicodeData-2.1.9.txt (Unicode License): the BMP simple uppercase mappings
+ * whose target lowercases back to the source, minus U+0280 and the 27 Greek
+ * letters with iota subscript (U+1F80-1F87, U+1F90-1F97, U+1FA0-1FA7, U+1FB3,
+ * U+1FC3, U+1FF3), plus U+03C2 -> U+03A3 (checked 2026-12-18, fx-regcase
+ * review r1: identical table, MD5 above). The code below is MIT.
+ *
  * Properties the callers rely on, all checked by that test:
  *  - ASCII maps a-z to A-Z and nothing else;
  *  - no unit at or above U+0080 maps below it, so a non-ASCII character never
