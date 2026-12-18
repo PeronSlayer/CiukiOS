@@ -22,19 +22,10 @@ Research and repository comparison:
   [fsync](https://pubs.opengroup.org/onlinepubs/009695399/functions/fsync.html) and
   [durability rationale](https://pubs.opengroup.org/onlinepubs/9799919799/xrat/V4_xbd_chap01.html)
   distinguish replacement visibility from durability.
-- [Unicode case folding](https://www.unicode.org/reports/tr44/#CaseFolding.txt)
-  supplies locale-independent name comparison. The library pins Unicode 16.0.0
-  full default folding (Python 3's Unicode database); spelling is preserved,
-  normalization is not applied.
-  fx-f9update round 5: a native check that decides from an extension whether
-  a file is a program, script or shortcut (Mail's blocked list, the desktop's
-  launch admission, the shell's and Files' `.lnk`/`.ciuki` tests, Files'
-  type table) compares by this folding through `sdk/libreg/extfold.h`, so it
-  can never disagree with the HKCR lookup of the same name. Against an ASCII
-  extension the folding reduces to ASCII lower case plus the eleven scalars
-  whose full folding is ASCII (U+00DF, U+017F, U+1E9E, U+212A, U+FB00-FB06);
-  `tests/host/test_extension_fold.py` derives them from `casefold.h` and
-  checks the helper against `wr_equal` and `reg_name_equal` for every scalar.
+- Name comparison follows Windows (fx-regcase, contract change approved by the
+  owner on 2026-12-18; see [Registry name comparison](#registry-name-comparison-fx-regcase)).
+  Spelling is preserved, normalization is not applied. It replaced the pinned
+  Unicode 16.0.0 full default folding of the original contract.
 
 Checked code: `apps/desktop/settings_io.c` writes a temporary, flushes, fsyncs,
 then renames, with an unlink fallback. `vfs_rename` in `src/kernel/fs/vfs.c`
@@ -43,6 +34,72 @@ retain a backup and a durable intent record instead of unlinking the old root.
 `ciuki/devices.h` supplies the bounded, retained inventory already used by
 Control Panel; querying Hardware must never probe or configure a device.
 `libdeskui` already implements tree/list views, input and file dialogs.
+
+## Registry name comparison (fx-regcase)
+
+Owner decision 2026-12-18 (contract change): registry key and value names compare as Windows compares them,
+replacing Unicode full case folding. Review r5 of fx-f9update (finding 3) found that full folding made `.j<U+017F>`
+resolve to HKCR\.js and `.ln<U+212A>` to `.lnk`, which Windows never does.
+
+Research (each source read for this change):
+
+- Windows 98 Resource Kit, "Understanding the Registry Structure" (`wrkc31_4.htm`, the owner's media): key names
+  "are case-aware, but are not case-sensitive". Windows 98's registry and shell are ANSI (code page 1252), so the
+  characters at issue (U+017F, U+212A, U+FB00-FB06) cannot be written in a Windows 98 key name at all.
+- Microsoft Learn, [Structure of the Registry](https://learn.microsoft.com/en-us/windows/win32/sysinfo/structure-of-the-registry)
+  (updated 2025-04-15): "Key names are not case sensitive." It does not define the case mapping.
+  [RtlUpcaseUnicodeChar](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlupcaseunicodechar)
+  (updated 2024-02-22) "converts the specified Unicode character to uppercase", one WCHAR to one WCHAR;
+  [RtlCompareUnicodeString](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlcompareunicodestring)
+  with CaseInSensitive TRUE: "case should be ignored when doing the comparison". Neither page lists the table.
+- ReactOS `sdk/lib/cmlib/cmname.c` (master `57f246028d7c`, an NT-compatible configuration manager):
+  `CmpCompareCompressedName` compares a name unit by unit as `RtlUpcaseUnicodeChar(c1) - RtlUpcaseUnicodeChar(c2)`;
+  `CmpFindNameInList` (value names) uses `RtlCompareUnicodeString(Name, &SearchName, TRUE)`.
+- Wine 10.0 (`build/external/wine-10.0`, VERSION "Wine version 10.0"): `dlls/ntdll/locale.c`
+  `RtlUpcaseUnicodeChar` and `RtlCompareUnicodeStrings` (case-insensitive: `casemap(UpperCaseTable, c)` per unit,
+  then the length difference); the registry server's `server/registry.c` `find_subkey` and value lookup use
+  `server/unicode.c` `memicmp_strW`, per unit through the lowercase half of the same `nls/l_intl.nls`.
+  `tools/make_unicode` (`dump_intl_nls`, `remove_linguistic_mappings`) builds that table from UnicodeData simple
+  case mappings, keeping only mappings that round-trip, so U+017F (upper S, lower of S is s) and U+212A (lower k)
+  are dropped: in Wine no non-ASCII unit maps to ASCII.
+- ntfs-3g `libntfs-3g/unistr.c` (`edge` `54f904ce9ac2`), `ntfs_upcase_table_build`: "This is the table as defined
+  by Windows XP" (run, duplicate and single tables), plus the Vista and Windows 7 additions in `newuppercase[]`,
+  with the MD5 of each Windows version's NTFS `$UpCase` file (XP `6fa3db2468275286210751e869d36373`). An NTFS
+  volume's `$UpCase` is the formatting system's uppercase table, so it is the XP `RtlUpcaseUnicodeChar` table.
+
+Decision and implementation: one UTF-16 unit at a time after the Windows XP uppercase table, as
+`RtlCompareUnicodeString(..., TRUE)` does, with no expansion and no normalization. `sdk/libreg/upcase.h` holds the
+table (88 runs, 636 mappings) and `ciuki_reg_name_same`; it is the one implementation of `apps/w32srv` `wr_equal`
+(Win32 registry, its atoms and hive file names), `sdk/libreg` `reg_name_equal` (native libreg, REGEDIT, the
+desktop's private master instance, the kernel's `System\Audio` reader in `src/kernel/audio/registry_master.c`),
+the desktop clipboard's registered format names (atoms, `apps/libdeskui/clipstore.c`), and, read from the same
+header, the identity of the generators that merge component registration rows (`scripts/win32/registry_names.py`:
+`wsh_registration`, `msi`, `wine_dx81`, `wine_help`; their output order stays `str.casefold`). Names are stored as
+UTF-8, so a supplementary character (two surrogate units without a mapping) equals only itself, and ill-formed
+UTF-8 never matches. XP rather than a later table: the XP table is the one the 1998-2004 target generation used;
+the Vista/Windows 7 additions and Wine's Unicode 16 table only add mappings among non-ASCII letters (Wine's table
+contains every XP mapping except U+03C2, final sigma, which XP maps to U+03A3).
+
+Properties, proved by `tests/host/test_registry_names.py`: the C table's 65,536 units have the XP `$UpCase` MD5;
+ASCII maps a-z only; no unit at or above U+0080 maps below it (U+017F, U+0131, U+0130, U+212A, U+00DF, U+1E9E and
+U+FB00-FB06 map to themselves); UTF-8 lengths are kept; surrogates map to themselves. Consequently, against an ASCII
+name the comparison is exactly ASCII case-insensitive: `sdk/libreg/extfold.h` (round 5's helper for the program,
+script and shortcut decisions of Mail, the desktop, Files, Control Panel, Program Manager, the Start menu, link
+repair, areatest and the WSH host) reduces to that, and every remaining ASCII `strcasecmp` of an ASCII extension
+already agrees with HKCR, including shell32 `icons.c` and `apps/desktop/catalog.h`. `x.JS` is still a script;
+`x.j<U+017F>` and `x.ln<U+212A>` are not `.js` or `.lnk`, here as on Windows XP.
+`tests/host/test_extension_fold.py` keeps the round-5 source guard (now also through `property_suffix` and
+`fm_same_path`, and over the C that `scripts/win32/*.py` generates).
+
+Existing hives: `tests/host/test_registry_names.py` builds with the production w32srv code the machine hive with
+every component default, the hardware branch (a secondary-master CD-ROM), the single-user profile hive and a
+secured server's primary and mounted `HKU\<SID>` hives (7,381 keys and 7,997 value names, all ASCII) and the
+image's native roots, and finds the same partition of their names under full folding and under this comparison,
+every name found under its ASCII case variants and no two siblings equal. Built with the code before this change
+and after it, the hive dumps and the written `.CRG` files are byte-identical, also when each reloads the other's
+files (fx-regcase report). No stored order depends on the comparison: the Win32 registry enumerates in insertion
+order, libreg serialises in list order, the CREG writer keeps creation order with its ASCII-only name hash, and
+RunOnceEx sections are ordered by ASCII `strcasecmp`.
 
 ## Single-shot Win32 broker exchange (fx-regrpc)
 
@@ -101,7 +158,7 @@ sequences, surrogates and out-of-range scalars are rejected.
 A root is limited to 256 KiB serialized text, 1024 keys and 4096 values. Strings
 are UTF-8, at most 4096 bytes; binary values at most 4096 bytes. Integers are
 signed int32; booleans are exactly true/false. Limits are checked before any
-persistent mutation. Names use pinned Unicode folding; data does not.
+persistent mutation. Names compare case-insensitively as Windows does (below); data does not.
 
 ## Text storage and SDK
 
@@ -296,7 +353,7 @@ preference without intermediate channel states. Default is 20/20, unmuted;
 missing, malformed or invalid registry data falls back to validated AUDIO.CFG,
 then the default. A pending System root journal also selects AUDIO.CFG for
 that boot; user-space libreg retains its normal recovery protocol. The kernel
-uses the same full parser, case folding and bounds as libreg, never a second
+uses the same full parser, name comparison and bounds as libreg, never a second
 text dialect. The desktop's delegated mixer worker saves the preference for
 Control Panel, tray and Volume Control, and observes EC changes for saving.
 AUDIO.CFG remains the compatibility fallback; other migrations are unchanged.

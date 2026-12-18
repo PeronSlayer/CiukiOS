@@ -53,13 +53,15 @@ int main(void)
     static const char *const other[] = {"", "t", "tx", "txtt", "txtx", "html5", "tiffs", "jsonx", "dll", "vxd", "386", "cpl", "ocx", "a", "zz9",
         "TXT\xc3\xa9", "\xc3\x80", "\xc3\xa0", "t\xc3\x97t", "\xc5\x92", "\xc5\x93", "\xe2\x80\xa6", "x\x80", "average_long_extension_name"};
     for (unsigned i = 0; i < sizeof(other) / sizeof(*other); i++) check_ext(other[i]);
-    /* fx-f9update round 5 (review r4 finding 1): an extension HKCR resolves to a registered type by full case
-     * folding has that type here too (U+017F s, U+212A k, U+FB00 ff, U+00DF/U+1E9E ss do not reach a type). */
+    /* fx-f9update round 5 (review r4 finding 1): an extension has the type HKCR resolves it to. fx-regcase: the
+     * registry compares names as Windows does (sdk/libreg/upcase.h), so a non-ASCII spelling (U+017F, U+212A,
+     * U+FB00, U+00DF, U+1E9E, U+015B) reaches no type, as HKCR\.<that spelling> reaches no class; ASCII case does. */
     static const struct { const char *ext; const char *type; enum fm_kind kind; } folded[] = {
-        {"\305\277h", "sh", FM_KIND_SCRIPT}, {"ln\342\204\252", "lnk", FM_KIND_FILE}, {"ti\357\254\200", "tiff", FM_KIND_IMAGE},
-        {"j\305\277on", "json", FM_KIND_TEXT}, {"i\305\277o", "iso", FM_KIND_FILE}, {"\305\277f2", "sf2", FM_KIND_FILE},
-        {"c\305\277v", "csv", FM_KIND_TEXT}, {"a\305\277m", "asm", FM_KIND_SCRIPT}, {"\303\237h", NULL, FM_KIND_FILE},
-        {"\341\272\236", NULL, FM_KIND_FILE}, {"\305\233h", NULL, FM_KIND_FILE}};
+        {"\305\277h", NULL, FM_KIND_FILE}, {"ln\342\204\252", NULL, FM_KIND_FILE}, {"ti\357\254\200", NULL, FM_KIND_FILE},
+        {"j\305\277on", NULL, FM_KIND_FILE}, {"i\305\277o", NULL, FM_KIND_FILE}, {"\305\277f2", NULL, FM_KIND_FILE},
+        {"c\305\277v", NULL, FM_KIND_FILE}, {"a\305\277m", NULL, FM_KIND_FILE}, {"\303\237h", NULL, FM_KIND_FILE},
+        {"\341\272\236", NULL, FM_KIND_FILE}, {"\305\233h", NULL, FM_KIND_FILE},
+        {"SH", "sh", FM_KIND_SCRIPT}, {"lNk", "lnk", FM_KIND_FILE}, {"TiFf", "tiff", FM_KIND_IMAGE}, {"ISO", "iso", FM_KIND_FILE}};
     for (unsigned i = 0; i < sizeof(folded) / sizeof(*folded); i++) {
         int at = type_index(folded[i].ext);
         check_ext(folded[i].ext);

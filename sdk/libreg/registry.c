@@ -12,7 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #endif
-#include "casefold.h"
+#include "upcase.h"   /* fx-regcase: names compare as Windows (RtlUpcaseUnicodeChar) */
 #include "../../src/shared/native_locations.h"
 
 int reg_fail(int error) { errno = error; return -1; }
@@ -39,26 +39,11 @@ static int utf8(const char *s, unsigned limit, int name)
     }
     return 1;
 }
-struct fold_cursor { const char *text; uint32_t pending[3]; unsigned at; };
-static uint32_t folded(struct fold_cursor *f)
-{
-    if (f->at < 3 && f->pending[f->at]) return f->pending[f->at++];
-    if (!*f->text) return 0;
-    uint32_t c = scalar(&f->text);
-    if (c == UINT32_MAX) { f->text = ""; return c; }
-    size_t lo = 0, hi = sizeof(folds) / sizeof(folds[0]);
-    while (lo < hi) { size_t mid = lo + (hi - lo) / 2; if (folds[mid].from < c) lo = mid + 1; else hi = mid; }
-    memset(f->pending, 0, sizeof(f->pending)); f->at = 1;
-    if (lo < sizeof(folds) / sizeof(folds[0]) && folds[lo].from == c) {
-        memcpy(f->pending, folds[lo].to, sizeof(f->pending)); return f->pending[0];
-    }
-    return c;
-}
+/* fx-regcase: one UTF-16 unit at a time after the Windows XP uppercase table
+ * (upcase.h), as the NT registry compares key and value names. */
 int reg_name_equal(const char *a, const char *b)
 {
-    if (!a || !b) return 0;
-    struct fold_cursor x = {.text = a}, y = {.text = b};
-    for (;;) { uint32_t c = folded(&x), d = folded(&y); if (c != d || c == UINT32_MAX) return 0; if (!c) return 1; }
+    return ciuki_reg_name_same(a, b);
 }
 static int name_valid(const char *s)
 {
@@ -184,7 +169,7 @@ static void literal(struct buffer *b, struct rv *v)
 }
 static int descendant(const char *parent, const char *key)
 {
-    /* Unicode folding can change byte counts, so compare a component-boundary prefix. */
+    /* Names compare by character (upcase.h), so compare whole components at a boundary. */
     if (reg_name_equal(parent, key)) return 1;
     char *prefix = strdup(key); if (!prefix) return -1;
     int found = 0;

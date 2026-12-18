@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts.win32 import census, upper_dlls, wine_upper as wu
+from scripts.win32 import registry_names
 
 # DirectX 8.1 redistributable (Windows 98/Me, DirectX.cab of DX81Redist.exe):
 # dxdllreg.inf [DPLAY_RegisterDll] and [DirectX8_Retail] register these with
@@ -207,13 +208,13 @@ def registration_rows(output=OUTPUT):
         for script in reg.resources(census.PE((Path(output) / 'pe' / dll).read_bytes())):
             for root, key, name, value in reg.parse(script, dll, ('HKCR', 'HKLM')):
                 path = ('Software\\Classes\\' + key) if root == 'HKCR' else key
-                identity = (path.casefold(), name.casefold())
+                identity = (registry_names.name_key(path), registry_names.name_key(name))   # fx-regcase: the registry's rule
                 if identity in rows and value is not None and rows[identity][2] not in (None, value):
                     raise ValueError('conflicting DirectX 8.1 registration: ' + path + ' ' + name)
                 if value is not None or identity not in rows:
                     rows[identity] = (path, name, value)
     for key, name, value in WINE_INF_ROWS:
-        rows[(key.casefold(), name.casefold())] = (key, name, value)
+        rows[(registry_names.name_key(key), registry_names.name_key(name))] = (key, name, value)
     return sorted(rows.values(), key=lambda r: (r[0].casefold(), r[1].casefold()))
 
 

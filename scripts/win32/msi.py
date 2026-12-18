@@ -96,14 +96,14 @@ def build_identity(out, base, flags):
 def rows(pe_dir=PE_DIR):
     """HKLM-path rows (key, value name, value or None): MSI.DLL's COM classes,
     the verbs and the Installer key."""
-    from scripts.win32 import wsh_registration as reg
+    from scripts.win32 import wsh_registration as reg, registry_names
     merged = reg.merged(Path(pe_dir), ('msi.dll',))
     for key, name, value in VERBS:
-        merged[(key.casefold(), name.casefold())] = (key, name, value)
-    result = {('software\\classes\\' + k[0], k[1]): ('Software\\Classes\\' + key, name, value)
+        merged[(registry_names.name_key(key), registry_names.name_key(name))] = (key, name, value)   # fx-regcase
+    result = {(registry_names.name_key('Software\\Classes\\') + k[0], k[1]): ('Software\\Classes\\' + key, name, value)
               for k, (key, name, value) in merged.items()}
     for key, name, value in HKLM:
-        result[(key.casefold(), name.casefold())] = (key, name, value)
+        result[(registry_names.name_key(key), registry_names.name_key(name))] = (key, name, value)
     return sorted(result.values(), key=lambda r: (r[0].casefold(), r[1].casefold()))
 
 

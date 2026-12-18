@@ -104,11 +104,13 @@ IDLE, and the recorded evaluation of upstream mail libraries.
   with a dot is refused (the desktop admits none). Before, such names were
   refused.
   fx-f9update round 5 (review r4 finding 1): the program and script list is
-  compared with the registry's case folding (`sdk/libreg/extfold.h`), because
-  the shell resolves the extension through HKCR, whose key names fold with
-  Unicode 16 full case folding (`registry-contract.md`): `invoice.j<U+017F>`
-  is HKCR\.js (JSFile, WSCRIPT.EXE) and `x.ln<U+212A>` is lnkfile, so both
-  are refused like `.js` and `.lnk`. Finding 3: a name too long for the
+  compared by the registry's name comparison (`sdk/libreg/extfold.h`), because
+  the shell resolves the extension through HKCR. fx-regcase (owner decision
+  2026-12-18): that comparison is now Windows' (`registry-contract.md`), so
+  `x.JS` is refused like `.js`, while `invoice.j<U+017F>` and `x.ln<U+212A>`
+  are not `.js` or `.lnk` (on Windows XP they are not JSFile or lnkfile
+  either) and open as ordinary files; round 5 refused them because the
+  registry then used Unicode full case folding. Finding 3: a name too long for the
   folder (Save, the 700-byte path buffer or the kernel's 259-unit limit) or
   for the temporary path (Open, 150 bytes) loses whole characters at the end
   of its base name, its extension kept, and is retried; an attachment whose

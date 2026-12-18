@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts.win32 import census, upper_dlls, wine_upper as wu
+from scripts.win32 import registry_names
 
 MODULES = ('propsys', 'urlmon', 'wininet', 'itss', 'hhctrl.ocx')
 PROGRAMS = {'winhlp32': '/WINDOWS/WINHLP32.EXE', 'hh': '/WINDOWS/HH.EXE'}
@@ -182,7 +183,7 @@ def registration(output=OUTPUT):
         ('hlpfile\\shell\\open\\command', '"C:\\WINDOWS\\WINHLP32.EXE" "%1"'),
         ('.chm', 'chm.file'), ('chm.file', 'Compiled HTML Help file'),
         ('chm.file\\shell\\open\\command', '"C:\\WINDOWS\\HH.EXE" "%1"')):
-        rows[(key.casefold(), '')] = (key, '', value)
+        rows[(registry_names.name_key(key), '')] = (key, '', value)   # fx-regcase: the registry's rule
     lines = ['/* Generated from Wine 10.0 ITSS/HHCTRL registration and Help file verbs.',
              ' * LGPL-2.1-or-later; scripts.win32.wine_help.registration reproduces it. */',
              'static const struct { const char *key, *name, *value; } help_defaults[] = {']

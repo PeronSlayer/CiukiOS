@@ -5,7 +5,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../sdk/libreg/casefold.h"
+#include "../../sdk/libreg/upcase.h"
 
 static void changed(struct clip_store *s) { if (!++s->sequence) ++s->sequence; s->dirty=1; }
 void clip_init(struct clip_store *s) { memset(s,0,sizeof(*s)); s->locale=0x409; }
@@ -31,31 +31,10 @@ static int valid_format(const struct clip_store *s, unsigned f)
     return (f>=1 && f<=17) || (f>=0x80 && f<=0x83) || f==0x8e ||
            (f>=0x200 && f<=0x2ff) || (f>=0xc000 && f<0xc000+s->names);
 }
-/* Validated UTF-8, Unicode full folding without normalization, matching the
- * registry atom namespace (sdk/libreg/casefold.h). */
-struct name_cursor { const unsigned char *s; uint32_t pending[3]; unsigned at; };
-static uint32_t name_fold(struct name_cursor *p)
-{
-    if (p->at<3 && p->pending[p->at]) return p->pending[p->at++];
-    unsigned c=*p->s++; if (!c) return 0;
-    if (c>=128) {
-        unsigned n=c<0xe0 ? 1 : c<0xf0 ? 2 : 3;
-        c&=(1u<<(6-n))-1;
-        while (n--) c=(c<<6)|(*p->s++&63);
-    }
-    size_t lo=0,hi=sizeof(folds)/sizeof(*folds);
-    while (lo<hi) { size_t m=(lo+hi)/2; if (folds[m].from<c) lo=m+1; else hi=m; }
-    memset(p->pending,0,sizeof(p->pending)); p->at=1;
-    if (lo<sizeof(folds)/sizeof(*folds) && folds[lo].from==c) {
-        memcpy(p->pending,folds[lo].to,sizeof(p->pending)); c=p->pending[0];
-    }
-    return c;
-}
-static int name_equal(const char *a,const char *b)
-{
-    struct name_cursor x={.s=(const unsigned char *)a},y={.s=(const unsigned char *)b};
-    for (;;) { unsigned c=name_fold(&x),d=name_fold(&y); if (c!=d) return 0; if (!c) return 1; }
-}
+/* Registered format names are atoms: they compare as the registry's atom
+ * namespace does (apps/w32srv wr_equal), one UTF-16 unit at a time after the
+ * Windows XP uppercase table (fx-regcase, sdk/libreg/upcase.h). */
+static int name_equal(const char *a,const char *b) { return ciuki_reg_name_same(a,b); }
 #include "cliptext.h"
 static int put(struct clip_store *s, const struct desk_clip_wire *w, const void *data)
 {

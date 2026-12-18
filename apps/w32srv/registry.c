@@ -5,7 +5,7 @@
 #include "../desktop/session_profile.h"
 #include <stdlib.h>
 #include <string.h>
-#include "../../sdk/libreg/casefold.h"
+#include "../../sdk/libreg/upcase.h"   /* fx-regcase: names compare as Windows (RtlUpcaseUnicodeChar) */
 #include "console_impl.h"
 
 static uint32_t scalar(const char **p)
@@ -28,25 +28,11 @@ int wr_name(const char *s)
     while (*s) if (scalar(&s) == UINT32_MAX || ++count > 255) return 0;
     return 1;
 }
-struct cursor { const char *s; uint32_t pending[3]; unsigned at; };
-static uint32_t fold(struct cursor *f)
-{
-    if (f->at < 3 && f->pending[f->at]) return f->pending[f->at++];
-    if (!*f->s) return 0;
-    uint32_t c = scalar(&f->s);
-    if (c == UINT32_MAX) { f->s = ""; return c; }
-    size_t lo = 0, hi = sizeof(folds) / sizeof(*folds);
-    while (lo < hi) { size_t m = (lo + hi) / 2; if (folds[m].from < c) lo = m + 1; else hi = m; }
-    memset(f->pending, 0, sizeof(f->pending)); f->at = 1;
-    if (lo < sizeof(folds) / sizeof(*folds) && folds[lo].from == c) {
-        memcpy(f->pending, folds[lo].to, sizeof(f->pending)); return f->pending[0];
-    }
-    return c;
-}
+/* fx-regcase: one UTF-16 unit at a time after the Windows XP uppercase table
+ * (sdk/libreg/upcase.h), as the NT registry compares key and value names. */
 int wr_equal(const char *a, const char *b)
 {
-    struct cursor x = {.s = a}, y = {.s = b};
-    for (;;) { uint32_t c = fold(&x), d = fold(&y); if (c != d || c == UINT32_MAX) return 0; if (!c) return 1; }
+    return ciuki_reg_name_same(a, b);
 }
 uint32_t wr_crc(const void *v, size_t n)
 {

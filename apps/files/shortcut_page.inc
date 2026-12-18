@@ -16,8 +16,10 @@ static const char *property_console_name(const struct desk_launch_record *r)
 }
 static int property_dos_launcher(const char *path)
 { char native[FM_PATH]; return !fm_posix_path(native,path) && !strcasecmp(native,"/Programs/dosbox"); }
+/* fx-regcase (review r5 finding 1): the shared extension helper (sdk/libreg/extfold.h), as HKCR compares the
+ * name; a bare ".lnk" still matches, as before. */
 static int property_suffix(const char *p,const char *ext)
-{ size_t n=strlen(p),e=strlen(ext); return n>=e && !strcasecmp(p+n-e,ext); }
+{ return ciuki_reg_suffix(p,ext)!=NULL; }
 static void property_add_page(struct files_app *a,const char *text)
 {
     struct du_item *p=&a->property_pages[a->property_page_count++];

@@ -364,8 +364,12 @@ static void test_g5b(void)
 {
     du_clip_bind(transport,&store); client=71;
     int first=du_clip_register("\xc3\x89" "cole \xce\xa3 \xd0\x94 \xf0\x90\x90\x80");
-    assert(first>0 && du_clip_register("\xc3\xa9" "COLE \xcf\x83 \xd0\xb4 \xf0\x90\x90\xa8")==first);
-    assert(du_clip_register("Stra\xc3\x9f" "e")==du_clip_register("STRASSE"));
+    /* fx-regcase: registered names are atoms and compare as the registry's names (Windows XP uppercase, one UTF-16
+     * unit at a time): a supplementary letter (two units) and a ligature-like ß have no case partner. */
+    assert(first>0 && du_clip_register("\xc3\xa9" "COLE \xcf\x83 \xd0\xb4 \xf0\x90\x90\x80")==first);
+    assert(du_clip_register("\xc3\xa9" "COLE \xcf\x83 \xd0\xb4 \xf0\x90\x90\xa8")!=first);
+    assert(du_clip_register("Stra\xc3\x9f" "e")==du_clip_register("STRA\xc3\x9f" "E"));
+    assert(du_clip_register("Stra\xc3\x9f" "e")!=du_clip_register("STRASSE"));
     du_clip_producer_bind(native_producer,&store);
     assert(!du_clip_open() && !du_clip_empty() && !du_clip_delay(7) && !du_clip_delay(16) && !du_clip_close());
     void *data=NULL; uint32_t bytes=0; char *decoded=NULL;

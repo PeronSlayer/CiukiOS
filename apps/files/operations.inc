@@ -1602,8 +1602,8 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
             snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",current); e=1; break;
         }
         const char *ext=suffix(fm_basename(current));
-        /* fx-f9update round 5: the types are compared by the registry's folding (sdk/libreg/extfold.h), so a
-         * name HKCR resolves to lnkfile ("x.ln<U+212A>") is read as the shortcut it is. */
+        /* fx-f9update round 5: the types are compared by the registry's rule (sdk/libreg/extfold.h), so a name is
+         * a shortcut here exactly when HKCR resolves it to lnkfile (fx-regcase: Windows' rule, "x.ln<U+212A>" is not). */
         int shortcut=ext && ciuki_reg_name_is(ext,"lnk");
         if (shortcut || (ext && ciuki_reg_name_is(ext,"pif"))) {
             if (depth==8) { e=-EINVAL; break; }

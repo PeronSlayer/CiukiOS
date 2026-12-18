@@ -489,8 +489,9 @@ static int type_index(const char *ext)
             if (types[i].ext[0] == low[0] && !strcmp(types[i].ext, low)) return (int)i;
         return -1;
     }
-    /* fx-f9update round 5: a non-ASCII suffix matches a type by the registry's folding (sdk/libreg/extfold.h),
-     * the rule HKCR applies to the same name ("x.\u017Fh" is a Shell Script, "x.ln\u212A" a Shortcut). */
+    /* fx-f9update round 5: a non-ASCII suffix is compared by the registry's rule (sdk/libreg/extfold.h), the one HKCR
+     * applies to the same name. fx-regcase: that rule is Windows' (no non-ASCII character equals an ASCII letter),
+     * so "x.\u017Fh" and "x.ln\u212A" reach no type here, as on Windows XP. */
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (ciuki_reg_name_is(ext, types[i].ext)) return (int)i;
     return -1;
 }
