@@ -162,7 +162,7 @@ KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
              'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
-             'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause', 'fixtures', 'fault',
+             'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause', 'cfgloss', 'fixtures', 'fault',
              'update', '_update', '_update_ports', '_update_usb'}   # fx-updatedist round 3 (update_scenario.py)
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
@@ -731,6 +731,10 @@ def validate_case(case, root=ROOT):
     if 'dos_batchpause' in case:
         refuse(case['dos_batchpause'] is True and case.get('profile') == 'qemu-t23',
                'dos_batchpause requires true and qemu-t23')
+    # fx-cfgloss: the Win32 rewrite-and-restart fixture (scripts/test/cfgloss_fixture.py).
+    if 'cfgloss' in case:
+        refuse(case['cfgloss'] is True and case.get('profile') == 'qemu-t23',
+               'cfgloss requires true and qemu-t23')
     if 'dos_extenders' in case:
         refuse({k:v for k,v in case.items() if k not in ('_run_id','_prune_keep')} == dos_extender_matrix.cases()[0],
                'DOS extenders require the complete pinned probe recipe')

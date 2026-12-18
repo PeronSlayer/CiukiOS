@@ -66,6 +66,18 @@ fi
 group_fatalias() {
     python3 -B tests/host/fs/fatalias.py
 }
+group_cfgloss() {
+# fx-cfgloss: Half-Life's config.cfg rewrite across three boots (Win32
+# CREATE_ALWAYS/TRUNCATE_EXISTING, DOS device names such as nul:, the legacy
+# VFS create/truncate), each boot ending with commit and detach.
+python3 -B tests/host/fs/cfgloss.py
+}
+if [[ ${1:-} == --cfgloss ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group cfgloss group_cfgloss
+    host_summary filesystem-cfgloss
+    exit
+fi
 if [[ ${1:-} == --fatalias ]]; then
     ((missing == 0)) || exit 1
     host_run_group fatalias group_fatalias
@@ -869,6 +881,7 @@ group_w32write() {
 python3 -B tests/host/fs/w32write.py
 }
 host_run_group w32write group_w32write
+host_run_group cfgloss group_cfgloss
 group_w32bigfind() {
 # fx-bigfolders: FindFirstFile/FindNextFile/FindClose list a 50,000-entry
 # FAT32 folder completely (long and 8.3-only names, 4 KiB and 512-byte

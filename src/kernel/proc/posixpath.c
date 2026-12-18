@@ -2676,7 +2676,15 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         if ((err=px_range_locked(r.node,0,r.node->entry.size))) return err;
         vfs_tag_locked(s->vfs,"truncate");
         vfs_site_locked(s->vfs,"native");
-        err = px_fat_transaction_locked(r.node,r.node->parent,0,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&r.node->entry});
+        /* fx-cfgloss: an open that truncates an existing file rewrites it
+         * even when it is already empty: a new last-write time and the
+         * archive bit (POSIX open O_TRUNC "shall mark for update the last
+         * data modification and last file status change timestamps";
+         * fastfat FatSupersedeOrOverwriteFile for every overwrite). The
+         * same-size shortcut of fat_truncate stays for ftruncate/SetEndOfFile.
+         * fat_recreate keeps the attributes it is given (FAT_TX_TRUNCATE flag). */
+        err = px_fat_transaction_locked(r.node,r.node->parent,0,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,
+            .entry=&r.node->entry,.flag=1,.attr=(uint8_t)(r.node->entry.attr&0x27u)});
         px_changed_locked(r.node);
         if (err) return px_error(err);
         made = true;

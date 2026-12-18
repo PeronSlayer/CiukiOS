@@ -295,6 +295,8 @@ python3 -B "$root/tests/host/dos/test_cp850.py"
 # fx-batchpause: the CiukiDOS shell fork's pins, patch 0003 and what it announces.
 python3 -B "$root/tests/host/dos/test_unified_shell.py"
 nice -n 19 python3 -B "$root/tests/host/test_batchpause_acceptance.py"
+# fx-cfgloss: the candidate restart suite, its Win32 fixture and its overlay staging.
+nice -n 19 python3 -B "$root/tests/host/test_cfgloss_acceptance.py"
 bash "$root/tests/host/dos/run_persistent_saves.sh"
 python3 "$root/tests/host/entropy/run.py"
 python3 "$root/tests/host/entropy/run.py" --kernel

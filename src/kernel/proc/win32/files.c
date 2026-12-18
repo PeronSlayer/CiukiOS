@@ -180,6 +180,56 @@ static bool secdrv_file(const struct process *p,const char *full){
   return (n==sizeof(drivers)-1&&upper_prefix(full,drivers))||(n==sizeof(system)-1&&upper_prefix(full,system))||
          upper_prefix(full,"C:\\WINDOWS\\TEMP\\");
 }
+/* fx-cfgloss: the DOS device names CreateFile opens in any directory (Wine
+ * ntdll RtlIsDosDeviceName_U; Microsoft "Naming Files, Paths, and
+ * Namespaces": "NUL.txt and NUL.tar.gz are both equivalent to NUL"). The
+ * last component of a drive or relative path, cut at its first '.' or ':'
+ * and without trailing spaces: NUL, AUX (COM1), PRN (LPT1), COM1-COM9 and
+ * LPT1-LPT9. Half-Life's fopen("nul:","w") is CreateFile(CREATE_ALWAYS) of
+ * C:\SIERRA\Half-Life\nul:, the null device on Windows; it was answered 87.
+ * UNC and \\.\ names are classified elsewhere; CON, CONIN$ and CONOUT$
+ * are KERNEL32 console handles and stay unmapped here. */
+static bool w32_dos_device(const char *name, char out[CIUKI_PATH_MAX], char full[FS_PATH_BYTES]) {
+  if ((name[0] == '\\' || name[0] == '/') && (name[1] == '\\' || name[1] == '/'))
+    return false;
+  const char *start = name[0] && name[1] == ':' ? name + 2 : name;
+  for (const char *q = start; *q; q++)
+    if (*q == '\\' || *q == '/')
+      start = q + 1;
+  const char *end = start;
+  while (*end && *end != '.' && *end != ':')
+    end++;
+  while (end > start && end[-1] == ' ')
+    end--;
+  unsigned n = (unsigned)(end - start);
+  if (n != 3 && n != 4)
+    return false;
+  char u[4];
+  for (unsigned i = 0; i < n; i++)
+    u[i] = (char)path_upper((uint8_t)start[i]);
+  bool com;
+  char digit = '1';
+  if (n == 3) {
+    if (!memcmp(u, "NUL", 3)) {
+      memcpy(out, "/dev/null", 10);
+      memcpy(full, "NUL", 4);
+      return true;
+    }
+    if (memcmp(u, "AUX", 3) && memcmp(u, "PRN", 3))
+      return false;
+    com = u[0] == 'A';
+  } else {
+    if ((memcmp(u, "COM", 3) && memcmp(u, "LPT", 3)) || u[3] < '1' || u[3] > '9')
+      return false;
+    com = u[0] == 'C';
+    digit = u[3];
+  }
+  memcpy(out, com ? "/dev/com1" : "/dev/lpt1", 10);
+  out[8] = digit;
+  memcpy(full, com ? "COM1" : "LPT1", 5);
+  full[3] = digit;
+  return true;
+}
 /* Trim each component before lexical normalization, so ".. " is a parent.
  * UNC and device prefixes are classified before slash conversion. */
 uint32_t w32_native_path(struct process *p, const char *name,
@@ -958,7 +1008,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
   uint32_t error = 0;
   if (a->path && !by_handle) {
     int e = copy_path(a->path, input);
-    error = e ? dos_error(e) : w32_native_path(p, input, path, full);
+    error = e ? dos_error(e) :
+        a->action == W32_F_OPEN && w32_dos_device(input, path, full) ? 0 : w32_native_path(p, input, path, full);
   } else
     path[0] = full[0] = 0;
   if (!error && a->path2 && !by_handle) {
@@ -1613,7 +1664,11 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
     w32_release(o);
     goto done;
   }
-  uint32_t drives = full[0] ? vfs_drive_mask((unsigned)(full[0] - 'A')) : 0;
+  /* fx-cfgloss: a DOS device name (full is "NUL", "COMn" or "LPTn", with
+   * no drive and no UNC prefix) resolves under /dev of the system root,
+   * drive C, not under its first letter. */
+  bool device_name = full[0] && full[0] != '\\' && full[1] != ':';
+  uint32_t drives = !full[0] ? 0 : vfs_drive_mask(device_name ? 2u : (unsigned)(full[0] - 'A'));
   if (path2[0])
     drives |= vfs_drive_mask((unsigned)(full2[0] - 'A'));
   vfs_lock(s->vfs, drives);
@@ -1675,6 +1730,14 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       bool print = np_print_request && np_print_request(path, flags);
       bool exists = !print && !px_resolve_as_locked(s, cwd, path, true, px_process_subject(p), &r) && r.node;
       if(exists && r.node->kind==PX_COM && (a->share || a->disposition!=3)) error=87;
+      /* fx-cfgloss: a DOS device name opens the device whatever the
+       * disposition (the null device and a printer port take no create or
+       * truncation); a port this machine lacks is ERROR_FILE_NOT_FOUND,
+       * never a file. */
+      if (device_name && a->action == W32_F_OPEN) {
+        if (!exists) error = 2;
+        else if (r.node->kind == PX_NULL || r.node->kind == PX_LPT) flags &= ~(uint32_t)(O_CREAT | O_EXCL | O_TRUNC);
+      }
       /* fx-gap61 w32r3: FILE_FLAG_OVERLAPPED is accepted on a COM port (Windows modem and
        * terminal programs always open it that way); KERNEL32 remembers the flag and runs
        * WaitCommEvent asynchronously only on such a handle. fx-gap61 w32r4: KERNEL32 runs

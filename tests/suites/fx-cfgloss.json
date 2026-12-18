@@ -1,0 +1,343 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "host_tests": true,
+ "cases": [
+  {
+   "id": "candidate-cfgloss-restart",
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "item": 7,
+   "title": "A Win32 program rewrites config.cfg with CREATE_ALWAYS after opening nul: (Half-Life), and the file keeps its contents across Start > Shut Down > Restart and SHUTDOWN /R",
+   "timeout": 1800,
+   "resets": 2,
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "cfgloss": true,
+   "note": "Candidate only (fx-cfgloss). scripts/test/cfgloss_fixture.py stages C:\\CFGLOSS\\CFGLOSS.EXE and C:\\CFGLOSS\\valve\\config.cfg (1779 bytes), empty.cfg and trunc.cfg into the run overlay. The SSH ciuki-reboot path has no runner driver: docs/validation/fx-cfgloss.md gives its manual QEMU procedure with the same program.",
+   "forbid": [
+    "^\\[win32\\] crash pid=\\d+ "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "w-run-open",
+     "check": "write",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30,
+      "small_px": 16384
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "w-run",
+     "check": "write",
+     "actions": [
+      {
+       "text": "C:\\CFGLOSS\\CFGLOSS.EXE W"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "first boot: config.cfg rewritten after nul: is opened, as hl.exe did in boot 159 on the T23"
+    },
+    {
+     "name": "w-start",
+     "check": "write",
+     "timeout": 120,
+     "wait": "^\\[win32\\] start pid=(?P<w_pid>\\d+) exe=\\S*[Cc][Ff][Gg][Ll][Oo][Ss][Ss]\\.[Ee][Xx][Ee] ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
+      "^\\[user \\d+\\] \\[launch\\] name="
+     ]
+    },
+    {
+     "name": "w-exit",
+     "check": "write",
+     "timeout": 180,
+     "wait": "^\\[win32\\] exit pid=<<w_pid>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<w_pid>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<w_pid>> "
+     ],
+     "note": "exit code 0 is a pass; otherwise (step << 16) | detail (tests/suites/fixtures/cfgloss/cfgloss.c)"
+    },
+    {
+     "name": "r1-restart",
+     "check": "restart-start-menu",
+     "arm": "reset",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "r",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Restart (R) > Enter"
+    },
+    {
+     "name": "r1-power",
+     "check": "restart-start-menu",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] reboot requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=reset fallback=8042-triple-fault$"
+     ],
+     "fail": [
+      "^\\[power\\] native quiesce failed",
+      "^\\[storage\\] shutdown refused "
+     ]
+    },
+    {
+     "name": "r1-reset",
+     "check": "restart-start-menu",
+     "wait_event": "RESET",
+     "timeout": 120
+    },
+    {
+     "template": "boot",
+     "prefix": "b2",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "v-run-open",
+     "check": "read-back-1",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30,
+      "small_px": 16384
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "v-run",
+     "check": "read-back-1",
+     "actions": [
+      {
+       "text": "C:\\CFGLOSS\\CFGLOSS.EXE V"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "after the Start-menu restart: config.cfg holds the 2624 bytes; then rewritten for the second restart"
+    },
+    {
+     "name": "v-start",
+     "check": "read-back-1",
+     "timeout": 120,
+     "wait": "^\\[win32\\] start pid=(?P<v_pid>\\d+) exe=\\S*[Cc][Ff][Gg][Ll][Oo][Ss][Ss]\\.[Ee][Xx][Ee] ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
+      "^\\[user \\d+\\] \\[launch\\] name="
+     ]
+    },
+    {
+     "name": "v-exit",
+     "check": "read-back-1",
+     "timeout": 180,
+     "wait": "^\\[win32\\] exit pid=<<v_pid>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<v_pid>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<v_pid>> "
+     ],
+     "note": "exit code 0 is a pass; otherwise (step << 16) | detail (tests/suites/fixtures/cfgloss/cfgloss.c)"
+    },
+    {
+     "name": "t-run-open",
+     "check": "restart-command",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30,
+      "small_px": 16384
+     }
+    },
+    {
+     "name": "t-type",
+     "check": "restart-command",
+     "actions": [
+      {
+       "text": "terminal"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "t-window",
+     "check": "restart-command",
+     "timeout": 120,
+     "settle": 5,
+     "wait": [
+      "^\\[user \\d+\\] \\[desktop\\] launch name=terminal pid=(?P<t_pid>[1-9]\\d*) error=0 ",
+      "^\\[user \\d+\\] \\[desktop\\] focus pid=<<t_pid>> window=\\d+ titled=\\d internal=0 app=terminal$"
+     ],
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] launch name=terminal pid=0 "
+     ],
+     "note": "Terminal"
+    },
+    {
+     "name": "t-restart",
+     "check": "restart-command",
+     "arm": "reset",
+     "settle": 2,
+     "actions": [
+      {
+       "text": "SHUTDOWN /R /T 0"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "the command-line restart (apps/terminal/admin.c cmd_shutdown, DESK_TERMINAL_POWER)"
+    },
+    {
+     "name": "r2-power",
+     "check": "restart-command",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] reboot requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=reset fallback=8042-triple-fault$"
+     ],
+     "fail": [
+      "^\\[power\\] native quiesce failed",
+      "^\\[storage\\] shutdown refused "
+     ]
+    },
+    {
+     "name": "r2-reset",
+     "check": "restart-command",
+     "wait_event": "RESET",
+     "timeout": 120
+    },
+    {
+     "template": "boot",
+     "prefix": "b3",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "f-run-open",
+     "check": "read-back-2",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30,
+      "small_px": 16384
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "f-run",
+     "check": "read-back-2",
+     "actions": [
+      {
+       "text": "C:\\CFGLOSS\\CFGLOSS.EXE F"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "after the command-line restart: config.cfg holds the second payload"
+    },
+    {
+     "name": "f-start",
+     "check": "read-back-2",
+     "timeout": 120,
+     "wait": "^\\[win32\\] start pid=(?P<f_pid>\\d+) exe=\\S*[Cc][Ff][Gg][Ll][Oo][Ss][Ss]\\.[Ee][Xx][Ee] ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
+      "^\\[user \\d+\\] \\[launch\\] name="
+     ]
+    },
+    {
+     "name": "f-exit",
+     "check": "read-back-2",
+     "timeout": 180,
+     "wait": "^\\[win32\\] exit pid=<<f_pid>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<f_pid>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<f_pid>> "
+     ],
+     "note": "exit code 0 is a pass; otherwise (step << 16) | detail (tests/suites/fixtures/cfgloss/cfgloss.c)"
+    }
+   ],
+   "disk": {
+    "check": "disk",
+    "menu_links": false,
+    "files": [
+     {
+      "path": "C:\\CFGLOSS\\valve\\config.cfg",
+      "size": 1779,
+      "sha256": "e7352f379d563590963f3221089d311da826e7ee88d4d8bba7934f288fba8e72"
+     },
+     {
+      "path": "C:\\CFGLOSS\\valve\\empty.cfg",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+     },
+     {
+      "path": "C:\\CFGLOSS\\valve\\trunc.cfg",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+     }
+    ],
+    "absent": [
+     "^C:\\\\CFGLOSS\\\\(?:[^\\\\]+\\\\)*(?:nul|aux|prn|com[1-9]|lpt[1-9])(?:\\.[^\\\\]*)?$"
+    ]
+   }
+  }
+ ]
+}
