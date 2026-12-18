@@ -144,6 +144,11 @@ bool ota_repair_preview(const struct ota_io *, const char *channel, uint32_t giv
  * files; reason gets the kernel's words). */
 struct ota_floor_info { uint32_t floor; bool unknown, damaged; char reason[96]; };
 int ota_floor(const struct ota_io *, const char *channel, struct ota_floor_info *out);
+/* Round 7 (review r6 finding 9): whether `ciuki-update repair sequence=<n>`
+ * asks for the number twice before REPAIR: when n is given and INFO says
+ * the floor is unknown, and also when INFO fails (EBUSY, EIO...), since the
+ * floor may then be unknown and the kernel would take n as it is. */
+bool ota_repair_confirm_needed(const struct ota_io *, const char *channel, uint32_t given);
 /* Round 6 (finding 2): what `ciuki-update reset` prints before RESET writes
  * anything: the floor and record lines of ota_repair_preview, then
  * "reset=<n>" and "change=lower|same|higher" against a known floor

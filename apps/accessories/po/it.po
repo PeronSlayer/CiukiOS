@@ -3460,6 +3460,11 @@ msgstr "Impossibile completare la verifica della firma: %s."
 
 #: apps/accessories/msconfig_view.c
 #, c-format
+msgid "%u files scanned. The system catalog could not be checked now: no file is trusted. Try again later."
+msgstr "%u file analizzati. Impossibile verificare ora il catalogo di sistema: nessun file è attendibile. Riprovare più tardi."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
 msgid "%u files scanned. The system catalog does not match the signed update: no file is trusted."
 msgstr "%u file analizzati. Il catalogo di sistema non corrisponde all'aggiornamento firmato: nessun file è attendibile."
 
@@ -5095,12 +5100,16 @@ msgid "CiukiOS could not open the release notes. Open ciukios.com in the web bro
 msgstr "Impossibile aprire le note sulla versione. Aprire ciukios.com nel browser Web per leggerle."
 
 #: apps/accessories/update_view.c
-msgid "&Restore Previous Version"
-msgstr "&Ripristina versione precedente"
-
-#: apps/accessories/update_view.c
 msgid "Update History"
 msgstr "Cronologia aggiornamenti"
+
+#: apps/accessories/update_view.c
+msgid "The update history cannot be read now. Try again later."
+msgstr "Impossibile leggere ora la cronologia degli aggiornamenti. Riprovare più tardi."
+
+#: apps/accessories/update_view.c
+msgid "&Restore Previous Version"
+msgstr "&Ripristina versione precedente"
 
 #: apps/accessories/update_view.c
 msgid "Only administrators can change Automatic Updates settings."

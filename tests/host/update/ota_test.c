@@ -1006,6 +1006,25 @@ static void test_round6(void)
            "reset preview (lower/same/higher/unknown), RESET exact floor, the number typed twice\n");
 }
 
+/* Round 7 (review r6 finding 9): `ciuki-update repair sequence=<n>` asks for
+ * the number twice when the floor is unknown and also when INFO fails (round
+ * 6 skipped the question when INFO answered EBUSY or EIO). */
+static void test_round7(void)
+{
+    K.sequence = 57; K.record_damaged = K.floor_unknown = false; K.info_busy = false;
+    CHECK(!ota_repair_confirm_needed(&IO, "beta", 57) && !ota_repair_confirm_needed(&IO, "beta", 0));
+    K.floor_unknown = K.record_damaged = true; K.sequence = 0;
+    CHECK(ota_repair_confirm_needed(&IO, "beta", 57) && !ota_repair_confirm_needed(&IO, "beta", 0));
+    K.info_busy = true;
+    CHECK(ota_repair_confirm_needed(&IO, "beta", 57) && !ota_repair_confirm_needed(&IO, "beta", 0));
+    K.floor_unknown = K.record_damaged = false; K.sequence = 57;
+    CHECK(ota_repair_confirm_needed(&IO, "beta", 57));        /* INFO failed: the floor cannot be known here */
+    K.info_busy = false; K.share_busy = true;
+    CHECK(ota_repair_confirm_needed(&IO, "beta", 57));
+    K.share_busy = false; K.sequence = 0; K.record_damaged = K.floor_unknown = false;
+    printf("PASS ota round 7: repair sequence= typed twice when the floor is unknown or INFO fails (EBUSY)\n");
+}
+
 /* ---- release mode ---- */
 static uint8_t *slurp(const char *path, size_t *n)
 {
@@ -1087,7 +1106,7 @@ int main(int argc, char **argv)
         printf("ota_test: %u checks, %u failures\n", checks, failures);
         return r || failures;
     }
-    test_urls(); test_check(); test_download(); test_agent(); test_round2(); test_round3(); test_round5(); test_round6();
+    test_urls(); test_check(); test_download(); test_agent(); test_round2(); test_round3(); test_round5(); test_round6(); test_round7();
     clear(); free(S.resp);
     printf("ota_test: %u checks, %u failures\n", checks, failures);
     return failures != 0;

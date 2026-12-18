@@ -54,6 +54,7 @@ static enum ota_status check_answer = OTA_UP_TO_DATE, download_answer = OTA_OK, 
 static int complete, administrator = 1, save_error, hold_download;
 static unsigned checks, downloads, download_calls, saves, opened_urls, installs;
 static uint64_t install_needed;
+static uint32_t install_marks_state, install_marks_flags;   /* round 7: STATUS after a refused installation */
 static char installed_sha[65], installed_channel[32];
 static char opened[UPD_FEED_NOTES_MAX], history_file[256], local_version[48] = "1.0 Beta 1";
 static struct update_config stored;
@@ -112,7 +113,10 @@ static enum ota_status o_install(void *ctx, const struct update_config *c, const
     if (!__atomic_load_n(&complete, __ATOMIC_ACQUIRE)) { state->error = -ENOENT; return OTA_INTERRUPTED; }
     if (install_answer == OTA_NO_SPACE) { *needed = install_needed; state->error = -ENOSPC; return OTA_NO_SPACE; }
     if (install_answer == OTA_NOT_OFFERED) { state->error = -ESTALE; return OTA_NOT_OFFERED; }
-    if (install_answer != OTA_OK) { state->error = -EBUSY; return install_answer; }
+    if (install_answer != OTA_OK) {
+        pthread_mutex_lock(&kernel_lock); kernel.state |= install_marks_state; kernel.flags |= install_marks_flags; pthread_mutex_unlock(&kernel_lock);
+        state->error = -EBUSY; return install_answer;
+    }
     struct ciuki_update_job j; memset(&j, 0, sizeof(j)); j.version = CIUKI_UPDATE_VERSION; j.size = sizeof(j); j.action = CIUKI_UPDATE_STAGE;
     snprintf(j.path, sizeof(j.path), "cache:%.64s", r->sha256);
     int e = call(ctx, &j);
@@ -122,8 +126,24 @@ static enum ota_status o_install(void *ctx, const struct update_config *c, const
 static int o_url(void *ctx, const struct update_config *c, const char *relative, char *out, size_t cap)
 { (void)ctx; snprintf(out, cap, "%s/%s/%s", c->feed, c->channel, relative); return 0; }
 static int o_open(void *ctx, const char *url) { (void)ctx; opened_urls++; snprintf(opened, sizeof(opened), "%s", url); return 0; }
+/* round 8 (review r7 finding 2): history_error is the kernel's READ answer (EBUSY after its two-second wait for a
+ * running update operation, EIO); hold_history keeps the read running (bounded: 3 s), history_returned says that
+ * it ended. */
+static int history_error, hold_history, history_returned; static unsigned history_calls;
 static int o_history(void *ctx, char *text, size_t cap)
-{ (void)ctx; size_t n = strlen(history_file); if (!n) return -ENOENT; if (n > cap) n = cap; memcpy(text, history_file, n); return (int)n; }
+{
+    (void)ctx; __atomic_add_fetch(&history_calls, 1, __ATOMIC_ACQ_REL);
+    for (unsigned k = 0; k < 3000 && __atomic_load_n(&hold_history, __ATOMIC_ACQUIRE); k++) { struct timespec pause = {0, 1000000}; nanosleep(&pause, NULL); }
+    __atomic_store_n(&history_returned, 1, __ATOMIC_RELEASE);
+    if (history_error) return history_error;
+    size_t n = strlen(history_file); if (!n) return -ENOENT; if (n > cap) n = cap; memcpy(text, history_file, n); return (int)n;
+}
+/* Round 8: Update History's read ends on its own thread; the dialog opens at the next poll. */
+static void wait_history(struct upd_app *a)
+{
+    for (unsigned i = 0; a->history_read && i < 10000; i++) { struct timespec pause = {0, 1000000}; nanosleep(&pause, NULL); upd_poll(a); }
+    assert(!a->history_read);
+}
 static const struct upd_host online = { .call = call, .restart = restart, .config = o_config, .save_config = o_save, .admin = o_admin,
                                         .local = o_local, .check = o_check, .download = o_download, .cached = o_cached,
                                         .install = o_install, .url_text = o_url, .open_url = o_open, .history = o_history };
@@ -217,6 +237,11 @@ int main(int argc, char **argv)
     fail_next = -EPERM; at_tap(&ui, DU_KEY_ENTER); wait_install(&app);
     assert(!stages && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "administrator"));
     du_render(&ui); at_save(folder, "update-admin", &ui); at_tap(&ui, DU_KEY_ENTER);
+    /* fx-updatedist round 7 (finding 1): EBUSY while STATUS is neither ARMED nor PENDING is another update operation
+     * or a program holding the update files: "busy, try again later", never "waiting for confirmation". */
+    at_click_widget(&ui, UPD_INSTALL); fail_next = -EBUSY; at_tap(&ui, DU_KEY_ENTER); wait_install(&app);
+    assert(!stages && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "CiukiOS Update is busy") && !strstr(ui.dialog.text, "confirmation"));
+    at_tap(&ui, DU_KEY_ENTER);
     /* Install: staged, Restart now asked; the desktop restarts on Yes. */
     at_click_widget(&ui, UPD_INSTALL); at_tap(&ui, DU_KEY_ENTER); wait_install(&app);
     assert(stages == 1 && !strcmp(staged, path) && ui.dialog.id == UPD_D_RESTART);
@@ -415,6 +440,22 @@ int main(int argc, char **argv)
         assert(stages == 2 && ui.dialog.id == UPD_D_INFO &&
                strstr(ui.dialog.text, "CiukiOS needs 201 MB of free space on drive C: to install this update."));
         du_render(&ui); at_save(folder, "update-online-space", &ui); at_tap(&ui, DU_KEY_ENTER);
+        /* round 7 (finding 1): the download's installation refused with EBUSY says "waiting for confirmation" only
+         * when STATUS then says ARMED or PENDING; otherwise "CiukiOS Update is busy ... Try again later." */
+        install_answer = OTA_BUSY;
+        at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
+        assert(stages == 2 && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "CiukiOS Update is busy") && !strstr(ui.dialog.text, "confirmation"));
+        at_tap(&ui, DU_KEY_ENTER);
+        install_marks_state = CIUKI_UPDATE_STATE_ARMED;
+        at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
+        assert(stages == 2 && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "still waiting for confirmation"));
+        at_tap(&ui, DU_KEY_ENTER); install_marks_state = 0;
+        memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2; upd_refresh(&app, 0);
+        install_marks_flags = CIUKI_UPDATE_FLAG_PENDING;
+        at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
+        assert(stages == 2 && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "still waiting for confirmation"));
+        at_tap(&ui, DU_KEY_ENTER); install_marks_flags = 0;
+        memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2; upd_refresh(&app, 0);
         install_answer = OTA_OK; __atomic_store_n(&complete, 0, __ATOMIC_RELEASE);
         download_answer = OTA_NO_SPACE;
         at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
@@ -513,7 +554,7 @@ int main(int argc, char **argv)
         /* Update History: the last applied update and Restore Previous Version. */
         snprintf(history_file, sizeof(history_file), "identity=%s\nversion=1.0 Beta 2\n", I1);
         kernel.flags = CIUKI_UPDATE_FLAG_ROLLBACK_SET; kernel.generation = 3; upd_refresh(&app, 0);
-        at_click_widget(&ui, UPD_HISTORY);
+        at_click_widget(&ui, UPD_HISTORY); wait_history(&app);
         assert(ui.dialog.id == UPD_D_HISTORY && strstr(ui.dialog.text, "Last update installed: CiukiOS 1.0 Beta 2 (identity 2222222222222222).") &&
                strstr(ui.dialog.text, "Updates installed on this computer: 3.") && strstr(ui.dialog.text, "can be restored"));
         du_render(&ui); at_save(folder, "update-history", &ui);
@@ -522,6 +563,70 @@ int main(int argc, char **argv)
         assert(!upd_history_parse("rolled_back=1\n", 14, &h) && h.rolled_back && !h.known);
         assert(upd_history_parse("", 0, &h) == -ENOENT && !h.known);
         char line[400]; upd_history_text(&h, 0, 0, line, sizeof(line)); assert(!strcmp(line, "No update has been installed on this computer yet."));
+        /* Round 8 (review r7 finding 2): the kernel's READ waits up to two seconds while an update operation runs,
+         * then answers EBUSY. History reads on its own thread: the click returns at once, the window keeps
+         * answering, History is disabled until the read ends, and EBUSY or EIO say that the history cannot be read
+         * now (never "no update has been installed", which only an absent APPLIED.TXT means). */
+        {
+            const struct ciuki_update_job saved = kernel;   /* the later renders start from the state above */
+            static const int errors[] = { -EBUSY, -EIO };
+            for (unsigned k = 0; k < 2; k++) {
+                history_error = errors[k]; __atomic_store_n(&hold_history, 1, __ATOMIC_RELEASE);
+                __atomic_store_n(&history_returned, 0, __ATOMIC_RELEASE);        /* cleared before the read starts */
+                unsigned calls = __atomic_load_n(&history_calls, __ATOMIC_ACQUIRE);
+                at_click_widget(&ui, UPD_HISTORY);
+                assert(!__atomic_load_n(&history_returned, __ATOMIC_ACQUIRE));   /* the read still runs: not on the UI thread */
+                assert(app.history_read && du_get(&ui, UPD_HISTORY)->disabled && !ui.dialog.kind);
+                at_click_widget(&ui, UPD_HISTORY); upd_poll(&app);                /* disabled: no second read, no dialog */
+                assert(!ui.dialog.kind && !du_get(&ui, UPD_CHECK)->disabled);     /* the rest of the window answers */
+                if (!k) { du_render(&ui); at_save(folder, "update-history-reading", &ui); }
+                __atomic_store_n(&hold_history, 0, __ATOMIC_RELEASE); wait_history(&app);
+                assert(__atomic_load_n(&history_calls, __ATOMIC_ACQUIRE) == calls + 1 && ui.dialog.id == UPD_D_INFO);
+                assert(!strcmp(ui.dialog.text, "The update history cannot be read now. Try again later.") && !strstr(ui.dialog.text, "No update"));
+                assert(!du_get(&ui, UPD_HISTORY)->disabled);
+                if (!k) { du_render(&ui); at_save(folder, "update-history-busy", &ui); }
+                at_tap(&ui, DU_KEY_ENTER); assert(!ui.dialog.kind);
+            }
+            /* Only an absent APPLIED.TXT is "no update yet". */
+            history_error = -ENOENT; at_click_widget(&ui, UPD_HISTORY); wait_history(&app);
+            assert(ui.dialog.id == UPD_D_HISTORY && strstr(ui.dialog.text, "No update has been installed on this computer yet."));
+            at_tap(&ui, DU_KEY_ESC); history_error = 0;
+            /* A dialog opened while the read runs (here Automatic Updates) is not replaced: the history opens when
+             * it closes. */
+            __atomic_store_n(&hold_history, 1, __ATOMIC_RELEASE); __atomic_store_n(&history_returned, 0, __ATOMIC_RELEASE);
+            at_click_widget(&ui, UPD_HISTORY); assert(app.history_read);
+            at_click_widget(&ui, UPD_AUTO); assert(ui.dialog.id == UPD_D_AUTO);
+            __atomic_store_n(&hold_history, 0, __ATOMIC_RELEASE);
+            for (unsigned k = 0; k < 3000 && !__atomic_load_n(&history_returned, __ATOMIC_ACQUIRE); k++) { struct timespec pause = {0, 1000000}; nanosleep(&pause, NULL); }
+            for (unsigned k = 0; k < 20; k++) { struct timespec pause = {0, 1000000}; nanosleep(&pause, NULL); upd_poll(&app); }
+            assert(app.history_read && ui.dialog.id == UPD_D_AUTO);
+            at_tap(&ui, DU_KEY_ESC); assert(!ui.dialog.kind);
+            wait_history(&app);
+            assert(ui.dialog.id == UPD_D_HISTORY && strstr(ui.dialog.text, "Last update installed: CiukiOS 1.0 Beta 2"));
+            at_tap(&ui, DU_KEY_ESC); assert(!ui.dialog.kind);
+            /* Close while the read runs: the window closes without a dialog left behind it. */
+            __atomic_store_n(&hold_history, 1, __ATOMIC_RELEASE);
+            at_click_widget(&ui, UPD_HISTORY); assert(app.history_read);
+            at_click_widget(&ui, UPD_CLOSE); assert(app.closing);
+            __atomic_store_n(&hold_history, 0, __ATOMIC_RELEASE); wait_history(&app);
+            assert(!ui.dialog.kind);
+            app.closing = 0;
+            /* History is disabled while this window installs (the installation holds the update flag). */
+            memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 3; upd_refresh(&app, 0);
+            __atomic_store_n(&complete, 1, __ATOMIC_RELEASE); check_answer = OTA_FOUND;
+            at_click_widget(&ui, UPD_CHECK); wait_install(&app);
+            assert(!du_get(&ui, UPD_HISTORY)->disabled);
+            __atomic_store_n(&hold, 1, __ATOMIC_RELEASE);
+            at_click_widget(&ui, UPD_DOWNLOAD);
+            for (unsigned k = 0; k < 5000 && !(app.worker && app.install_cached); k++) { struct timespec pause = {0, 1000000}; nanosleep(&pause, NULL); upd_poll(&app); }
+            assert(app.worker && app.install_cached && du_get(&ui, UPD_HISTORY)->disabled);
+            __atomic_store_n(&hold, 0, __ATOMIC_RELEASE); wait_install(&app);
+            assert(ui.dialog.id == UPD_D_RESTART && !du_get(&ui, UPD_HISTORY)->disabled); at_tap(&ui, DU_KEY_ESC);
+            kernel = saved; upd_refresh(&app, 0);
+            puts("PASS fx-updatedist round 8 Update History: read on its own thread (the window answers, History disabled "
+                 "while it reads and while this window installs), EBUSY and EIO \"cannot be read now\", ENOENT \"no update yet\", "
+                 "never over another dialog, no dialog after Close");
+        }
         /* --page=install: the check runs at once and lands on Download and Install. */
         upd_destroy(&app); du_init(&ui, pixels, UPD_W, UPD_H); upd_attach(&app, &ui, &online);
         __atomic_store_n(&complete, 1, __ATOMIC_RELEASE);
@@ -537,6 +642,10 @@ int main(int argc, char **argv)
         at_click_widget(&ui, UPD_AUTO);
         assert(ui.dialog.id == UPD_D_AUTO && !strcmp(ui.dialog.items[4].text, "&Scarica automaticamente gli aggiornamenti e avvisa quando sono pronti per essere installati."));
         du_render(&ui); at_save(folder, "update-it-auto-admin", &ui); at_tap(&ui, DU_KEY_ESC); assert(!ui.dialog.kind);
+        /* round 8: Update History's "cannot be read now" in Italian */
+        history_error = -EBUSY; at_click_widget(&ui, UPD_HISTORY); wait_history(&app);
+        assert(ui.dialog.id == UPD_D_INFO && !strcmp(ui.dialog.text, "Impossibile leggere ora la cronologia degli aggiornamenti. Riprovare più tardi."));
+        du_render(&ui); at_save(folder, "update-it-history-busy", &ui); at_tap(&ui, DU_KEY_ENTER); history_error = 0;
         /* The longest result, an update found after a failed download: the link stays below the text, above the separator. */
         __atomic_store_n(&complete, 0, __ATOMIC_RELEASE); download_answer = OTA_DAMAGED;
         at_click_widget(&ui, UPD_CHECK); wait_install(&app);

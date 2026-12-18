@@ -215,9 +215,12 @@ struct sv_options {
     char folder[160], pattern[32];  /* otherwise: this folder and a pattern such as "*.*" or "*.dll" */
     int subfolders;
 };
+#define SV_CATALOG_UNKNOWN (-2)
 struct sv_result {
     unsigned scanned, signed_files, unsigned_files;
-    int catalog;                    /* 1 catalogue verified against the signed update, 0 image baseline, -1 mismatch */
+    int catalog;                    /* 1 catalogue verified against the signed update, 0 image baseline, -1 mismatch,
+                                     * SV_CATALOG_UNKNOWN not checked now (fx-updatedist round 8: the update record or
+                                     * SFC.LST could not be read, for example while an update runs); below 1 no file is trusted */
     unsigned count; struct sv_file *files;   /* the files that are not signed (unsigned or modified) */
 };
 int sv_scan(const char *root, const struct sv_options *, struct sv_result *out);

@@ -271,6 +271,7 @@ semantics remain those in `security_policy.c:242–278`.
 | `/CIUKILDR` | SEALED |
 | `/BOOT.CFG` | SEALED |
 | `/System` | SEALED |
+| `/System/Update` | SEALED |
 
 The 46 rules require **49 nodes including node zero**. At 48 the production
 policy_rule_add refuses ENOSPC and restores the pre-call count. The minimal
@@ -295,6 +296,12 @@ fx-isoresize Round 2 adds the SEALED `/CiukiOS/System/fatresz` executable:
 **48 rules and 51 nodes**. Capacity and resident/stack sizes stay unchanged.
 The legacy table now uses 42 nodes with OWNER present (including the
 previous Point and Print addition and both pre-mount helper load paths).
+
+fx-updatedist round 8 adds the SEALED `/System/Update` node, layout 1's
+physical update folder (the folder `/System/Update` and
+`/CiukiOS/System/Update` are views onto), so that `policy_child` makes its
+entries but `NATIVE.LAY` SECRET on layout 1 too: **49 rules and 52 nodes**.
+Capacity and resident/stack sizes stay unchanged.
 
 This is not measured free hardware memory or authority to change memory
 limits. The host experiment also records the installed legacy table count.

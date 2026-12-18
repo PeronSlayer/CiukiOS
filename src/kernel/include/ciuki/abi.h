@@ -5018,8 +5018,8 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
  * UPDATE STAGE of the cached file (signature, hashes, base identity, live or
  * restart), whose progress and result op UPDATE STATUS reports. EBUSY while
  * an update operation runs. `reason` says the outcome in words. The download
- * is /System/Update/Cache/PACKAGE.CUP (ciuki/update_feed.h), readable by every
- * session; op UPDATE STAGE (13) refuses any path inside that folder (round 3:
+ * is /System/Update/Cache/PACKAGE.CUP (ciuki/update_feed.h) (round 7: no
+ * session opens it, see below); op UPDATE STAGE (13) refuses any path inside that folder (round 3:
  * it is staged only through this STAGE). Round 3: FEED also refuses a feed
  * whose `expires` has passed by the kernel's clock when that clock is valid
  * (EINVAL). Round 4: a damaged line of the record of accepted feeds counts
@@ -5070,7 +5070,29 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
  * open answers EBUSY ("try again later"); INFO waits up to two seconds for
  * the update flag, then answers EBUSY. CLEAR refuses a standard user
  * (EACCES) only when the channel's authentic FEED.TXT, at the floor, offers
- * the complete download. */
+ * the complete download. Round 7: every entry of C:\SYSTEM\UPDATE but
+ * NATIVE.LAY is POLICY_SECRET (no session, administrators included, opens
+ * it; only the kernel's own table does), so no program can hold an update
+ * file open against FEED, CLEAR, RESET or an installation. Round 8: this
+ * holds on both layouts and by every spelling: C:\SYSTEM\UPDATE is the
+ * physical update folder on layout 0 and on layout 1 (native), where
+ * /System/Update and /CiukiOS/System/Update are views onto it. READ (every
+ * session) gives a session the three files it showed: `name` "" or
+ * "FEED.TXT" (FEEDTXT.NEW when FEED.TXT is absent), "APPLIED.TXT" or
+ * "BASE.TXT" (any case; EINVAL otherwise): up to `length` bytes (1 to
+ * CIUKI_UPDATE_CACHE_FEED_MAX, EINVAL otherwise) are copied to `data`; out
+ * `total` is the file's size, `held` the bytes copied and `offset` its last
+ * write time in UTC seconds (0 unknown); ENOENT absent. INFO and READ take
+ * a reader flag, not the update flag, so op UPDATE STATUS never reports them
+ * as a busy update; an action that writes waits up to two seconds for the
+ * reader. EACCES on an update file whose read-only bit is set is damage: the
+ * kernel clears the bit and tries again, or answers EIO ("an update file is
+ * damaged"); an entry with the directory bit where a file belongs is EIO
+ * and asks for ScanDisk; RESET writes a new record when the old one cannot
+ * be read (any error but EBUSY and ENOMEM) and keeps FEED.SIG. A FEED.SIG
+ * that failed to verify is not verified again in the same boot while
+ * FEED.TXT and FEED.SIG keep their bytes; FEEDSIG.NEW is tried when FEED.SIG
+ * does not verify. */
 #define CIUKI_RECOVERY_UPDATE_CACHE 18u
 #define CIUKI_UPDATE_CACHE_VERSION 1u
 #define CIUKI_UPDATE_CACHE_INFO 0u
@@ -5081,6 +5103,7 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
 #define CIUKI_UPDATE_CACHE_STAGE 5u
 #define CIUKI_UPDATE_CACHE_REPAIR 6u
 #define CIUKI_UPDATE_CACHE_RESET 7u
+#define CIUKI_UPDATE_CACHE_READ 8u     /* round 7: FEED.TXT, APPLIED.TXT or BASE.TXT, read by the kernel */
 #define CIUKI_UPDATE_CACHE_SELECTED 1u
 #define CIUKI_UPDATE_CACHE_COMPLETE 2u
 #define CIUKI_UPDATE_CACHE_DAMAGED 4u
@@ -5093,17 +5116,17 @@ struct ciuki_update_cache {
     uint32_t size; /* 4 */
     uint32_t action; /* 8: CIUKI_UPDATE_CACHE_* */
     uint32_t flags; /* 12: out: CIUKI_UPDATE_CACHE_SELECTED, COMPLETE; round 5: DAMAGED, FLOOR_UNKNOWN */
-    uint32_t data; /* 16: FEED: the feed text; WRITE: the bytes */
+    uint32_t data; /* 16: FEED: the feed text; WRITE: the bytes; READ: the buffer filled */
     uint32_t length; /* 20: bytes at data */
-    uint32_t offset; /* 24: WRITE: where the bytes go */
-    uint32_t total; /* 28: BEGIN: package bytes; out: the selected package's */
-    uint32_t held; /* 32: out: bytes downloaded */
+    uint32_t offset; /* 24: WRITE: where the bytes go; READ out: the file's write time, UTC seconds (0 unknown) */
+    uint32_t total; /* 28: BEGIN: package bytes; out: the selected package's; READ out: the file's bytes */
+    uint32_t held; /* 32: out: bytes downloaded; READ: bytes copied to data */
     uint32_t sequence; /* 36: out: the channel's accepted feed sequence (its floor); REPAIR in: the administrator's (0: none); RESET in: the exact floor */
     uint32_t signature_bytes; /* 40: FEED */
     int32_t error; /* 44: out */
     uint8_t signature[80]; /* 48: FEED: feed.sig, DER */
     char sha256[68]; /* 128: BEGIN, STAGE: 64 lowercase hex digits; out */
-    char name[64]; /* 196: BEGIN: the package file name; out */
+    char name[64]; /* 196: BEGIN: the package file name; out; READ: the file to read (kept) */
     char channel[32]; /* 260: INFO, FEED, BEGIN, STAGE */
     char reason[96]; /* 292: out */
 };

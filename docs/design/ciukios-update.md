@@ -1647,7 +1647,9 @@ release and stays with the release records.
 ### 14.5 Kernel: the download cache and the accepted-feed record
 
 `C:\SYSTEM\UPDATE` is sealed (only SYSTEM writes there,
-`fs/security_policy.c`), while the agent runs in a user's session. Windows XP
+`fs/security_policy.c`), while the agent runs in a user's session. Round 7
+(14.16): its files are SYSTEM-only (`POLICY_SECRET`) except `NATIVE.LAY`,
+and sessions read `FEED.TXT`, `APPLIED.TXT` and `BASE.TXT` through `READ`. Windows XP
 solves the same problem with a system service (Automatic Updates, BITS); here
 the kernel does the few writes itself through one new operation of call 99,
 `CIUKI_RECOVERY_UPDATE_CACHE` (op 18; record `struct ciuki_update_cache`, 388
@@ -1656,7 +1658,8 @@ bytes, rows in `tests/host/abi_layout_test.c`), implemented in
 
 | Action | Effect |
 | --- | --- |
-| `INFO` | the cache state (selected, complete, total, held, name, SHA-256) and the channel's accepted sequence; round 6: takes the update flag (waits up to 2 seconds, then `EBUSY`) |
+| `INFO` | the cache state (selected, complete, total, held, name, SHA-256) and the channel's accepted sequence; round 6: takes the update flag (waits up to 2 seconds, then `EBUSY`); round 7: takes the reader flag instead, which `STATUS` does not report as busy |
+| `READ` (round 7, action 8) | the bytes of `FEED.TXT` (`name` empty or `FEED.TXT`; `FEEDTXT.NEW` when `FEED.TXT` is absent), `APPLIED.TXT` or `BASE.TXT` into the caller's buffer (`data`, `length` 1 to 65536): `held` bytes copied, `total` the file's size, `offset` its write time in UTC seconds (0 unknown); `ENOENT` absent, `EINVAL` another name; any session, under the reader flag (14.16) |
 | `FEED` | only for the channel of `update.cfg` (`EINVAL` otherwise, before the signature); verifies `feed.sig` over the domain prefix and the feed with the update key, parses the feed, refuses a sequence lower than the channel's accepted one or the same sequence with other bytes (`ESTALE`), then stores `FEED.TXT`, `FEED.SIG` and the row `channel sequence sha256` in `FEEDSEQ.TXT` (at most 8 channels; written as `FEEDSEQ.NEW`, then renamed). An unreadable `FEEDSEQ.TXT` (any error but "absent") refuses the feed. Round 3: a feed whose `expires` is before the kernel's time is refused (`EINVAL`, "the feed has expired") when that time is valid (a qualified RTC reading from 2026-01-01); a row of `FEEDSEQ.TXT` that cannot be parsed is damage, not an absent row (below). Round 4 (14.13): the floor is the channel's own, never another channel's; a channel whose floor is unknown is refused (`EIO`) until `REPAIR`; at a floor whose feed bytes are not recorded (a floor-only row, a damaged hash) the signed feed of that same sequence is accepted again. Round 5 (14.14): the floor is the highest of the channel's record, the boot memory and the stored `FEED.TXT` when that is the channel's authentic feed; the record is written before `FEED.TXT`. Round 6 (14.15): the record is version 2 (checked rows, `rows=`), `FEED.TXT` and `FEED.SIG` are written as `FEEDTXT.NEW`/`FEEDSIG.NEW` and renamed, a busy file is `EBUSY` |
 | `BEGIN` | selects one package (name, size, SHA-256) only when the channel's accepted feed offers it to this computer (round 2: a record with that SHA-256, size and file name whose `from_identity` is the running identity and whose `dos_sha256`, when present, is the DOS image's; `ESTALE` otherwise, `ENOENT` without an accepted feed, the cache untouched); the same description resumes, another one replaces the old download; refuses when drive C: lacks its size plus 16 MB (`ENOSPC`) |
 | `WRITE` | appends at most 32 KB at exactly the held offset (`ERANGE` otherwise); at the declared size the kernel checks the SHA-256, the container and the manifest signature, and marks the download complete or removes it (`EILSEQ`) |
@@ -1691,7 +1694,7 @@ administrator's `REPAIR` gives the channel a floor-only row (sequence, 64
 zeros) at its recovered sequence (above). A power cut at any device event leaves either the previous
 state or a resumable prefix (`tests/host/fs/test_update_cache.c` cuts every
 event of the completing write and of the feed record). Callers: `INFO`
-answers anyone; `FEED`, `BEGIN`, `WRITE` and `CLEAR` need an administrator or
+and `READ` (round 7) answer anyone; `FEED`, `BEGIN`, `WRITE` and `CLEAR` need an administrator or
 SYSTEM, or a live member of Users with a logon session who is not in Guests
 (the agent of a standard user downloads, as Windows Me's does); a Guest and a
 service subject without a session get `EPERM` before the cache is touched
@@ -1718,7 +1721,8 @@ cache (any program could plant a package or a feed record) or downloads only
 while an administrator is logged on; both contradict the directive. Next free
 numbers after this lane: call 99 op 19, system setting 15 (round 3 uses op
 18 action 6, `CIUKI_UPDATE_CACHE_REPAIR`, round 6 action 7,
-`CIUKI_UPDATE_CACHE_RESET`; no new op or setting).
+`CIUKI_UPDATE_CACHE_RESET`, round 7 action 8, `CIUKI_UPDATE_CACHE_READ`; no
+new op or setting).
 
 ### 14.6 The client: CiukiOS Update, the agent and `ciuki-update`
 
@@ -1862,6 +1866,7 @@ name is the feed's file name.
 | round 4 rows | `fs/test_update_cache.c` (`round3`, `round4`): a damaged sequence field makes only its channel unknown; `beta 57` with a damaged SHA-256 refuses feed 3 and accepts 57 and 58; five damaged sequence fields refused until `REPAIR` with a given sequence; repair from the boot memory and from the given value, older feeds refused afterwards; three channels, two damaged, kept byte for byte by a feed and a repair of the third; a line naming no channel; a list longer than the kernel writes (`lost`); STAGE refusing an expired accepted feed by a valid clock; `security/system_services_test.c`: the `REPAIR` channel and sequence pass-through, STAGE with and without a valid clock, op 13 refusing `C:\CiukiOS\System\Update\Cache` in six spellings; `update/ota_test.c`: STAGE `ESTALE` (expired or not offered) shown as not offered |
 | round 5 rows | `fs/test_update_cache.c` (`round5`): review r4's probes A-H (a changed channel name, a cut list, a header-only list, a lost list in the same boot and after a restart, a changed digit, a line naming no channel with another channel's `REPAIR` refused on a new boot, the bytes at the floor known from `FEED.TXT`, a mistyped `sequence=` never above a known floor), the two-space rule, the lost-rows line, `INFO` flags; power cuts of a feed with kept damaged lines, of `REPAIR` from `FEED.TXT` and with a given sequence, and of a computer's first feed; `update/ota_test.c` (`test_round5`): the repair preview |
 | round 6 rows | `fs/test_update_cache.c` (`round6`): version 2 rows and the probes N1/N2 (bit flips in each field, other spacing, no check), `rows=` mismatches; N6 and probe A's phantom row in versions 1 and 2; `RESET` (N7, N8, lower, same, higher, again, 0, a bad name, `FEED.TXT` at and above the floor, a version 1 record); N3, N11 and `FEEDSIG.NEW` as proof of lost rows; N4 and the `.NEW` fallbacks; `EBUSY` from held `FEEDSEQ.TXT`, `FEED.TXT`, `PACKAGE.INF` and `PACKAGE.CUP`; the standard user's `CLEAR` rule; the verified-feed memory (signature checks counted); N12 with long version 1 and 2 records; the upgrade keeping floors; power cuts of `RESET` and whole `FEED.TXT`/`FEED.SIG` after every feed cut; `security/system_services_test.c`: `RESET` admission and pass-through, `INFO` waiting for the update flag; `update/ota_test.c` (`test_round6`): `EBUSY` as `OTA_BUSY` in check, download and install, the reset preview, the sequence parser and confirmation |
+| round 7 rows | `fs/test_update_cache.c` (`round7`): a read-only bit on `FEEDSEQ.TXT`, `FEED.TXT`, `FEED.SIG` (FEED, RESET) and `PACKAGE.CUP`/`PACKAGE.INF` (WRITE, CLEAR) cleared and the action done; a folder entry named `FEEDSEQ.TXT` (FEED, REPAIR, RESET: `EIO` with ScanDisk; INFO: floor unknown; RESET's `FEEDSEQ.NEW` read once the entry is gone) or `FEED.SIG`; a failed signature check not repeated for the same bytes, repeated for other signature bytes and after a restart; `FEEDSIG.NEW` verifying `FEED.TXT`; probe U1 (version 1 upgrade keeps `FEED.TXT`'s floor) and U2 (`RESET` keeps `FEED.SIG`, a later lost list is `EIO`); `update_feed_decimal` maxima and `rows=` 10 and 17; `READ` of each name, `FEEDTXT.NEW`, short buffer, `EINVAL`, `EBUSY`, `EIO`, and `FEED` after a read; `security/system_services_test.c` (`test_update_round7`): `C:\SYSTEM\UPDATE` files denied to an administrator, two standard users and Guest (open and create), `NATIVE.LAY` readable, op 18 `READ` (copy, size, UTC time, name kept, short buffer, `ENOENT`, `EINVAL`), `STATUS` not busy during `INFO` or `READ`, a writer waiting for the reader (released, or `EBUSY` after 2 s), a reader waiting for a writer, op 18 `STAGE` reading `PACKAGE.CUP` through the kernel; `desktop/update_test.c`: Install's `EBUSY` with STATUS idle, ARMED and PENDING; `update/ota_test.c` (`test_round7`): `ota_repair_confirm_needed` when `INFO` fails or the floor is unknown; `testerlogs_native_test.c`: the `update:BASE.TXT` source |
 
 ### 14.10 Open decisions (fx-updatedist)
 
@@ -2355,3 +2360,194 @@ Sources: python-tuf `tuf/ngclient/updater.py` (`_persist_file`,
 <https://raw.githubusercontent.com/theupdateframework/python-tuf/develop/tuf/ngclient/updater.py>;
 The Update Framework specification 1.0.37 (2026-10-08), 5.4.3.1 and 5.4.5,
 <https://raw.githubusercontent.com/theupdateframework/specification/master/tuf-spec.md>.
+
+### 14.16 Round 7: SYSTEM-only update files, reads through the kernel, damaged entries (fx-updatedist)
+
+Review r6 (`build/codex/evidence/updatedist-review-r6.md`) found that the
+window's Install showed the confirmation text for any `EBUSY`, that a
+read-only bit or a folder entry on an update file read as "try again later"
+for ever and that `RESET` could not replace an unreadable list, that any
+process could hold an update file open against the kernel's writes, that
+`INFO` made `STATUS` report a busy update and verified a bad signature on
+every call, that only a missing `FEED.SIG` fell back to `FEEDSIG.NEW`, that
+the version 1 upgrade ignored `FEED.TXT`'s floor, that `RESET` deleted
+`FEED.SIG` (the evidence of a lost list), that `update_feed_decimal` let a
+single digit exceed its maximum, and that `repair ... sequence=` skipped the
+second confirmation when `INFO` failed. Round 7 closes findings 1-5 and
+7-10; finding 6 (version 1 lists keep round 5's gaps until their first
+write) stays accepted as in the review.
+
+- **Research.** Win32: "If the file is a read-only file, the function fails
+  with ERROR_ACCESS_DENIED" and "To delete a read-only file, first you must
+  remove the read-only attribute" (`DeleteFileA`, Remarks);
+  `FILE_ATTRIBUTE_READONLY`: "Applications can read the file, but cannot
+  write to it or delete it" (File Attribute Constants). Windows 98 removes
+  attributes with `Attrib.exe` ("Add or remove file attributes", Resource
+  Kit appendix B, `build/rskt/wrkappb_3.htm`) and ScanDisk "checks and fixes
+  problems" in the "Directory tree structure" (Resource Kit chapter 10,
+  "Using ScanDisk", `build/rskt/wrkc10_5.htm`). TUF 1.0.37 5.4.3.1/5.4.5 and
+  python-tuf `_persist_file` (14.15) still govern the feed files.
+- **SYSTEM-only files (finding 3).** Every entry of `C:\SYSTEM\UPDATE`
+  (`FEEDSEQ.TXT`, `FEED.TXT`, `FEED.SIG`, `Cache\`, `APPLIED.TXT`,
+  `BASE.TXT`, the staged package, `PENDING`, ...) is `POLICY_SECRET`
+  (`fs/security_policy.c`, `update_folder`, in both layouts: the physical
+  chain `C:\SYSTEM\UPDATE` and the `/CiukiOS/System/Update` node; round 7
+  matched the folder by name only, which missed layout 1's physical folder,
+  corrected in round 8, 14.17): no session opens
+  them, administrators included, so no program can hold one against the
+  kernel's writes. The folder itself stays sealed (traversal and listing),
+  and `NATIVE.LAY` stays sealed because DOSBox (`apps/dosbox/realmode_views.h`)
+  and account creation (`apps/accounts/owner_kernel.c`) read it as the user.
+  Sessions read `FEED.TXT` (the agent's last check time, the client's
+  known clock moment, `ciuki-update`'s offered download),
+  `APPLIED.TXT` (Update History, System File Checker's catalogue trust) and
+  `BASE.TXT` (the terminal's `status`, the log bundle's
+  `SYSTEM/BASE.TXT`, source `update:BASE.TXT`) through op 18 `READ`
+  (action 8, `CIUKI_UPDATE_CACHE_READ`; libciuki `ciuki_update_read`):
+  name `FEED.TXT` (or empty; `FEEDTXT.NEW` when `FEED.TXT` is absent),
+  `APPLIED.TXT` or `BASE.TXT` (any case; `EINVAL` otherwise), at most
+  `length` bytes (1 to 65536) into `data`; `held` the bytes copied, `total`
+  the size, `offset` the write time in UTC seconds (0 unknown). The kernel
+  opens the file with deny-write for the length of the call. op 18 `STAGE`
+  reads `Cache\PACKAGE.CUP` through the kernel's own table too; op 13
+  (Install from File...) still opens its path as the caller, so the cache
+  folder is refused there by the policy before the round 3 check.
+- **Reader flag (finding 4).** `INFO` and `READ` take a reader flag instead
+  of the update flag; `STATUS` reports `BUSY` only for the update flag. A
+  reader waits up to 2 seconds while a writer holds the update flag; a
+  writer (every other action and an installation) takes the update flag,
+  then waits up to 2 seconds for the reader and gives the flag back with
+  `EBUSY` when the reader does not finish. One reader at a time.
+- **Failed signature check remembered (finding 4).** When `FEED.TXT` is not
+  vouched for by a row or by this boot's verified hash and its signature
+  files do not verify, the kernel remembers the SHA-256 of `FEED.TXT` and a
+  key over `FEED.SIG` and `FEEDSIG.NEW` (both as read, absent ones
+  included) for the boot; the same bytes are not checked again (no ECDSA on
+  every `INFO`), other bytes are.
+- **`FEEDSIG.NEW` (finding 5).** When `FEED.SIG` does not verify, the kernel
+  also tries `FEEDSIG.NEW` (`FEED` renames `FEEDTXT.NEW` before
+  `FEEDSIG.NEW`: a cut or a held `FEED.SIG` between the two renames leaves
+  the new `FEED.TXT` beside the old `FEED.SIG`).
+- **Damaged entries (finding 2).** Only SYSTEM writes the folder, so an
+  `EACCES` on an update file is either another holder's sharing mode
+  (`EBUSY`, as in round 6) or damage. A write, delete or rename refused
+  because the file's read-only bit is set clears the bit (`vfs_attrib`) and
+  tries once more (`[update] cache read-only bit file=<f> cleared=yes|no`);
+  when the bit cannot be cleared the action answers `EIO` "an update file
+  is damaged and could not be repaired; run ScanDisk on drive C:". An entry
+  with the directory bit where a file belongs (`EISDIR`, `ENOTDIR`, or the
+  bit found by `vfs_stat`) is never removed by the kernel: `EIO` "an update
+  file is damaged (a folder entry); an administrator must run ScanDisk on
+  drive C:" (`[update] cache damaged file=<f> kind=entry|attribute`). `INFO`
+  keeps reporting such a list as an unknown floor (round 5).
+- **RESET of an unreadable list (finding 2).** Any error reading the list
+  other than `EBUSY` and `ENOMEM` (a folder entry, a read error) is a lost
+  list for `RESET`, which writes the new version 2 list (`[update] cache
+  reset record=unreadable error=<e>`). With a folder entry in place of
+  `FEEDSEQ.TXT` the new list stays in `FEEDSEQ.NEW` (the delete fails with
+  the ScanDisk words) and the boot memory is not set; once ScanDisk removed
+  the entry, the readers take `FEEDSEQ.NEW` as the list.
+- **Version 1 upgrade (finding 7).** The upgrade asks `channel_view` for
+  each channel's floor (its damaged lines, the boot memory and an authentic
+  `FEED.TXT`): a channel whose floor is known gets a checked floor-only row
+  (with `FEED.TXT`'s SHA-256 when it is the feed at that floor), one whose
+  floor is unknown keeps its lines as before (probe U1).
+- **RESET keeps `FEED.SIG` (finding 8).** `RESET` below `FEED.TXT` deletes
+  `FEED.TXT` and `FEEDTXT.NEW` only; `FEED.SIG` stays as the evidence that a
+  list existed (14.15, finding 3a), so a list lost later is `EIO`, never a
+  first feed (probe U2). Without `FEED.TXT` it gives no floor.
+- **Decimals (finding 9).** `update_feed_decimal` refuses a digit above the
+  maximum (`9` with maximum 8); `rows=` is read up to twice the kernel's
+  row limit (16), so a list with repeated rows is damage of those rows, not
+  a damaged header.
+- **CLI confirmation (finding 10).** `ciuki-update repair ... sequence=<n>`
+  asks for the number twice when `INFO` fails as well as when it reports an
+  unknown floor (`ota_repair_confirm_needed`).
+- **Install's `EBUSY` (finding 1).** The window shows "still waiting for
+  confirmation" only when `STATUS` is ARMED or has `PENDING`; otherwise the
+  `OTA_BUSY` text.
+- **ABI.** `CIUKI_UPDATE_CACHE_READ` (8); `struct ciuki_update_cache` keeps
+  its 388 bytes (`data`, `length`, `name`, `total`, `held`, `offset` reused).
+  Next free numbers unchanged: call 99 op 19, system setting 15.
+
+Sources: Microsoft Learn, `DeleteFileA` (Remarks),
+<https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilea>;
+File Attribute Constants,
+<https://learn.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants>;
+Microsoft Windows 98 Resource Kit (local, `build/rskt`, read-only):
+appendix B "Setup Files Overview" (`wrkappb_3.htm`) and chapter 10 "Disk
+Management", "Using ScanDisk" (`wrkc10_5.htm`); The Update Framework
+specification 1.0.37, 5.4.3.1 and 5.4.5,
+<https://raw.githubusercontent.com/theupdateframework/specification/master/tuf-spec.md>.
+
+### 14.17 Round 8: the update folder on layout 1, readers that wait, publish's rename (fx-updatedist)
+
+Review r7 (`build/codex/evidence/updatedist-review-r7.md`) found that the
+round 7 SECRET rule did not apply on layout 1, the layout of every canonical
+image (`config/native-layout-image.json`, `"image_layout": 1`): the native
+policy table had no node for the physical folder `C:\System\Update`, so
+`policy_child` matched only the `/CiukiOS/System/Update` node and the files
+stayed SEALED (readable by every session, holdable against the kernel's
+writes). It also found that Update History waited up to 2 seconds on the UI
+thread and showed "No update has been installed" when `READ` answered
+`EBUSY` or `EIO`, that Setup Rescue could not collect `update:BASE.TXT`, that
+`publish` did not clear a read-only bit before its rename, and that a failed
+`vfs_stat` after `EACCES` answered `EBUSY`. Round 8 closes all five.
+
+- **Research.** The Windows 98 Resource Kit names the update history and
+  its undo: "If you are unable to connect to the Windows Update Web site,
+  you can uninstall the latest updates by using Update Wizard Uninstall
+  (Upwizun.exe) found on the Tools menu of Microsoft System Information",
+  and System Information "Lists complete driver history" (chapter 27,
+  `build/rskt/wrkc27_2.htm`). Microsoft's guidance for UI threads: "Write
+  event handlers to return quickly. In cases where a non-trivial amount of
+  work needs to be performed, schedule it on a background thread and
+  return." ("Keep the UI thread responsive"). Win32 file attributes and
+  ScanDisk as in 14.16; python-tuf `_persist_file` as in 14.15 (write the
+  new file, then replace the old one by a rename).
+- **Layout 1 (finding 1).** The native policy table
+  (`config/native-layout-policy.json`, generated `fs/native_policy.inc`)
+  has a `/System/Update` SEALED node (52 native nodes, `POLICY_RULES` 64).
+  `policy_child` labels every child of the update folder but `NATIVE.LAY`
+  SECRET when the folder is found by its physical chain, `Update` under the
+  root-level `System` (layout 0's default rule, layout 1's new node), or is
+  the `/CiukiOS/System/Update` node (`node_named`). Labels are computed on
+  the physical chain (`px_policy_label_locked`), so the logical spellings
+  `/System/Update` and `/CiukiOS/System/Update`, which layout 1 pins as
+  views onto `C:\System\Update`, resolve to the same rule. The same class
+  of defect was in op 13's cache check: `px_update_cache_member` matched
+  `Cache` only under a `System` directory found by its fixed name, not
+  under layout 1's root-level `System`; it now matches both chains.
+- **Update History (finding 2).** The window reads `APPLIED.TXT` on its own
+  thread (one at a time); History is disabled while that read runs and
+  while the window stages an update, so the UI thread never waits for the
+  reader flag. The result never covers another dialog: it opens when that
+  dialog closes, and a closing window drops it. `ENOENT` shows "No update
+  has been installed..."; any other error shows "The update history cannot
+  be read now. Try again later." in an information box (no Restore button).
+  Signature Verification reports an unknown catalogue (`SV_CATALOG_UNKNOWN`)
+  when `APPLIED.TXT` or `SFC.LST` cannot be read (errors other than
+  `ENOENT`; an absent `SFC.LST` after an update stays a mismatch): no file
+  is trusted and the log says "not checked (... try again later)".
+  `ciuki-status` prints `base=busy` on `EBUSY`, `base=unknown` when no
+  update ran (`ENOENT`) and `base=unreadable` on other errors.
+- **Setup Rescue (finding 3).** `rescue_path` maps `update:<name>` to
+  `SYSTEM\UPDATE\<name>` on both layouts (the physical folder); a name
+  that is empty or contains `/`, `\` or `:` is `ENOENT`. Setup reads the
+  installed disk offline, without the kernel's policy.
+- **publish (finding 4).** The rename of the staged `.NEW` file over the
+  final one goes through `cfault` with `mutate=true` (`crename`), as the
+  write and the delete do: a read-only bit on the staged file is cleared
+  and the rename tried once more.
+- **stat after EACCES (finding 5).** When `vfs_stat` fails after an
+  `EACCES`, the action answers that error through `cerr` (`EBUSY` for a
+  sharing conflict, `EIO` for a read error), not `EBUSY`.
+- **ABI.** No new number or record; the `abi.h` and `recovery.h` comments
+  now say the rule holds on both layouts. Next free numbers unchanged:
+  call 99 op 19, system setting 15.
+
+Sources: Microsoft Windows 98 Resource Kit (local, `build/rskt`,
+read-only), chapter 27, "Troubleshooting Tools", `wrkc27_2.htm`; Microsoft
+Learn, "Keep the UI thread responsive",
+<https://learn.microsoft.com/en-us/windows/uwp/debug-test-perf/keep-the-ui-thread-responsive>;
+the sources of 14.15 and 14.16.

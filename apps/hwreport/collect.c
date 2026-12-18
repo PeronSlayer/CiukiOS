@@ -46,9 +46,27 @@ static int service(const char *source,unsigned *scope,const char **name)
     if (!strncmp(source,"ulog:",5)) { *scope=CIUKI_SYSTEM_LOG_USER; *name=source+5; return 1; }
     return 0;
 }
+/* fx-updatedist round 7: "update:<name>", a file of C:\SYSTEM\UPDATE (BASE.TXT), which only SYSTEM opens; the
+ * kernel reads it for the session (op UPDATE_CACHE READ, from its start: offset+cap bytes at most 64 KB). */
+static int update_read(const char *name,uint64_t offset,void *buf,size_t cap,size_t *got,uint64_t *total)
+{
+    *got=0; *total=0;
+    if (offset>=CIUKI_UPDATE_CACHE_FEED_MAX && cap) return -EINVAL;
+    size_t want=(size_t)offset+cap; if (want>CIUKI_UPDATE_CACHE_FEED_MAX) want=CIUKI_UPDATE_CACHE_FEED_MAX; if (!want) want=1;
+    char *tmp=malloc(want); if (!tmp) return -ENOMEM;
+    size_t held=0; uint32_t size=0;
+    int e=ciuki_update_read(name,tmp,want,&held,&size,NULL) ? -errno : 0;
+    if (!e) {
+        *total=size;
+        if (cap && offset<held) { size_t n=held-(size_t)offset; if (n>cap) n=cap; memcpy(buf,tmp+offset,n); *got=n; }
+    }
+    free(tmp);
+    return e;
+}
 static int io_size(void *ctx,const char *source,uint64_t *bytes)
 {
     (void)ctx; unsigned scope; const char *name; *bytes=0;
+    if (!strncmp(source,"update:",7)) { size_t got=0; return update_read(source+7,0,NULL,0,&got,bytes); }
     if (service(source,&scope,&name)) {
         size_t got=0; uint32_t total=0; char probe;
         if (!ciuki_system_log_read(scope,name,0,&probe,0,&got,&total)) { *bytes=total; return 0; }
@@ -64,6 +82,7 @@ static int io_read(void *ctx,const char *source,uint64_t offset,void *buf,size_t
 {
     (void)ctx; unsigned scope; const char *name; *got=0;
     if (offset>UINT32_MAX) return -EINVAL;
+    if (!strncmp(source,"update:",7)) { uint64_t total=0; return update_read(source+7,offset,buf,cap,got,&total); }
     if (service(source,&scope,&name)) {
         size_t want=cap>CIUKI_SYSTEM_LOG_DATA_MAX ? CIUKI_SYSTEM_LOG_DATA_MAX : cap; uint32_t total=0;
         if (!ciuki_system_log_read(scope,name,(uint32_t)offset,buf,want,got,&total)) return 0;

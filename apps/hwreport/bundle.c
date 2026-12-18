@@ -306,7 +306,7 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
         {"LOGS/SCANDISK.LOG","log:SCANDISK.LOG"}, {"LOGS/SFC.LOG","log:SFC.LOG"},
         {"LOGS/SETUP.LOG","file:/System/SETUP.LOG"},
         {"SELFTEST/SELFTEST.LOG","log:SELFTEST.LOG"}, {"SELFTEST/AREAREPORT.TXT","file:/Documents/SelfTest/AREAREPORT.TXT"},
-        {"SYSTEM/BUILD.TXT","file:/System/BUILD.TXT"}, {"SYSTEM/BASE.TXT","file:/System/Update/BASE.TXT"},
+        {"SYSTEM/BUILD.TXT","file:/System/BUILD.TXT"}, {"SYSTEM/BASE.TXT","update:BASE.TXT"},   /* fx-updatedist round 7: SYSTEM-only, read by the kernel */
     };
     uint64_t other=level==HR_BUNDLE_COMPACT ? HR_BUNDLE_COMPACT_OTHER : HR_BUNDLE_OTHER_MAX;
     unsigned unplanned=0;

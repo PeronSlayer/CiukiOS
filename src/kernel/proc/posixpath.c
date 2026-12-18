@@ -956,12 +956,17 @@ bool px_system_directory(const struct px_node *n)
  * (C:\System\Update\Cache, on layout 1 C:\CiukiOS\System\Update\Cache), by
  * resolved objects: any spelling, case, "." or ".." of the path resolves to
  * the same nodes. Op UPDATE STAGE refuses such a package; only op
- * UPDATE_CACHE STAGE stages the download, after its feed admission. */
+ * UPDATE_CACHE STAGE stages the download, after its feed admission.
+ * Round 8 (the class of review r7 finding 1): the physical update folder is
+ * C:\System\Update on both layouts (layout 1 pins /System/Update and
+ * /CiukiOS/System/Update onto it), so its cache is matched under the
+ * root-level System in both; C:\CiukiOS\System\Update\Cache stays matched
+ * on layout 1 (px_system_directory). */
 bool px_update_cache_member(const struct px_node *n)
 {
     for(const struct px_node *a=n ? n->parent : 0;a && a->parent && a->parent!=a;a=a->parent)
         if(a->drive==2 && path_equal(a->entry.name,"Cache") && path_equal(a->parent->entry.name,"Update") &&
-           px_system_directory(a->parent->parent)) return true;
+           (px_system_directory(a->parent->parent) || px_child_of_root(a->parent->parent,"System"))) return true;
     return false;
 }
 bool px_windows_directory(const struct px_node *n)

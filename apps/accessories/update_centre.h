@@ -130,6 +130,7 @@ enum { UPD_HEADING = 600, UPD_STATUS, UPD_LIST, UPD_DETAILS, UPD_INSTALL, UPD_BR
        UPD_D_AUTO, UPD_D_HISTORY };
 /* fx-updatedist: what the online part shows. */
 enum upd_online { UPD_ONLINE_IDLE, UPD_ONLINE_CHECKING, UPD_ONLINE_RESULT, UPD_ONLINE_DOWNLOADING };
+struct upd_history_read;
 struct upd_app {
     struct du_ui *ui; const struct upd_host *host;
     struct ciuki_update_job status;
@@ -160,6 +161,9 @@ struct upd_app {
     enum ota_status download;        /* the last download's result (OTA_OK: none failed) */
     uint32_t held, total;            /* the download's progress */
     char online_text[480], notes_url[UPD_FEED_NOTES_MAX];
+    /* fx-updatedist round 8 (review r7 finding 2): Update History's read of APPLIED.TXT runs on its own thread
+     * (the kernel may wait up to two seconds for a running update operation); NULL when none runs. */
+    struct upd_history_read *history_read;
 };
 /* The desktop refused the restart request (result is -errno). */
 void upd_restart_refused(struct upd_app *, int result);

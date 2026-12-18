@@ -137,6 +137,13 @@ static int rescue_path(const struct rescue_io *r, const char *source, char *out,
     if (!strncmp(source,"log:",4)) { rest=source+4; prefix=r->native ? "CiukiOS\\System\\Logs\\" : "SYSTEM\\LOGS\\"; }
     else if (!strncasecmp(source,"file:/System/",13)) { rest=source+13; prefix=r->native ? "CiukiOS\\System\\" : "SYSTEM\\"; }
     else if (!strncasecmp(source,"file:/Documents/",16)) { rest=source+16; prefix=r->native ? "CiukiOS\\Shared\\Documents\\" : "Documents\\"; }
+    /* fx-updatedist round 8 (review r7 finding 3): "update:<name>", a file of the update folder (the running
+     * system reads it through the kernel, op UPDATE_CACHE READ): C:\SYSTEM\UPDATE on both layouts (layout 1 pins
+     * /System/Update and /CiukiOS/System/Update onto that physical folder). A plain name only. */
+    else if (!strncmp(source,"update:",7)) {
+        rest=source+7; prefix="SYSTEM\\UPDATE\\";
+        if (!*rest || strpbrk(rest,"/\\:")) return -ENOENT;
+    }
     else if (!strncmp(source,"plog:",5)) {
         char *end=NULL; unsigned long k=strtoul(source+5,&end,10);
         if (!end || *end!=':' || k>=(unsigned long)r->profile_count) return -ENOENT;

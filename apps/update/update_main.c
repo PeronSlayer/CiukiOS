@@ -435,9 +435,9 @@ static int repair_command(int argc, char **argv)
     const struct ota_io io = { .cache = repair_cache };
     char preview[96];
     if (ota_repair_preview(&io, job.channel, job.sequence, preview, sizeof(preview))) fputs(preview, stdout);
-    /* Round 6: with the floor unknown the kernel takes sequence= as it is: typed twice. */
-    struct ota_floor_info f;
-    if (job.sequence && !ota_floor(&io, job.channel, &f) && f.unknown) {
+    /* Round 6: with the floor unknown the kernel takes sequence= as it is: typed twice; round 7 (finding 9): also
+     * when INFO fails, since the floor may be unknown then (ota_repair_confirm_needed). */
+    if (ota_repair_confirm_needed(&io, job.channel, job.sequence)) {
         int c = confirm_sequence("repair", job.sequence, confirm);
         if (c) return c;
     }

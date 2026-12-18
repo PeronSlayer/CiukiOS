@@ -428,6 +428,12 @@ int ota_floor(const struct ota_io *io, const char *channel, struct ota_floor_inf
     out->floor = out->unknown ? 0 : job.sequence;
     return 0;
 }
+bool ota_repair_confirm_needed(const struct ota_io *io, const char *channel, uint32_t given)
+{
+    if (!given) return false;
+    struct ota_floor_info f;
+    return ota_floor(io, channel, &f) || f.unknown;
+}
 static int floor_lines(const struct ota_floor_info *f, char *out, size_t cap)
 {
     char floor[16];

@@ -63,6 +63,14 @@ static void signatures(void)
     assert(!sv_scan(root, &sys, &r) && r.catalog == 1 && r.signed_files == 2); sv_free(&r);
     put(SV_UPDATE_APPLIED, "identity=0123456789012345678901234567890123456789012345678901234567890123\nversion=x\n");
     assert(!sv_scan(root, &sys, &r) && r.catalog == -1 && !r.signed_files && r.unsigned_files == 4); sv_free(&r);
+    /* fx-updatedist round 8 (review r7 finding 2): an APPLIED.TXT that cannot be read now (on CiukiOS the kernel's
+     * READ answers EBUSY while an update runs; here a folder entry, a read error) is not a mismatch: the trust is
+     * unknown, no file is trusted, and SIGVERIF.TXT says that the catalogue was not checked */
+    { char applied[600]; path_of(applied, SV_UPDATE_APPLIED); assert(!remove(applied) && !mkdir(applied, 0755));
+      assert(!sv_scan(root, &sys, &r) && r.catalog == SV_CATALOG_UNKNOWN && !r.signed_files && r.unsigned_files == 4);
+      assert(!sv_log(root, NULL, &sys, &r, 0, 1762880000)); sv_free(&r);
+      char log[8192]; get(SV_LOG, log, sizeof(log)); assert(strstr(log, "Catalog: not checked") && !strstr(log, "does not match"));
+      assert(!remove(applied)); }   /* POSIX remove(): rmdir() for a directory (<unistd.h> clashes with abi.h's _SC_*) */
     snprintf(text, sizeof(text), "identity=%s\nversion=1.0.0-beta.1\n", hex); put(SV_UPDATE_APPLIED, text);
     /* "Look for other files": folder, pattern, subfolders */
     struct sv_options other = {.system = 0, .folder = "/Documents", .pattern = "*.dll", .subfolders = 0};
@@ -92,6 +100,7 @@ static void signatures(void)
     assert(!sv_scan(root, &sys, &r) && r.catalog == -1 && !r.signed_files); sv_free(&r);
     catalogue();
     puts("PASS sigverif: catalogue trust, signed/modified/unsigned, system and folder searches, SIGVERIF.TXT");
+    puts("PASS fx-updatedist round 8 sigverif: an unreadable update record is an unknown catalogue trust, not a mismatch");
 }
 
 static void conflicts(void)

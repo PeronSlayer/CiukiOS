@@ -39,6 +39,15 @@
  * record had rows; FEED.TXT and FEED.SIG are written as .NEW and renamed;
  * another program's sharing mode or lock is EBUSY ("try again later"); the
  * SHA-256 of a FEED.TXT verified in this boot is remembered.
+ * Round 7 (14.16): a read-only bit on an update file (damage: only SYSTEM
+ * writes the folder, and no unprivileged program can open its files, which
+ * are POLICY_SECRET) is cleared and the write retried, or reported as EIO
+ * "an update file is damaged", never as "try again later"; an entry that
+ * cannot be a file (the directory bit) is EIO with "run ScanDisk"; RESET
+ * takes an unreadable record as a lost one; a failed signature check of
+ * FEED.TXT is remembered for the boot like a verified one, and FEEDSIG.NEW
+ * is tried when FEED.SIG does not verify; READ gives the caller the bytes of
+ * FEED.TXT, APPLIED.TXT or BASE.TXT.
  * Host-tested over the production FAT/VFS (tests/host/fs/test_update_cache.c).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/update.h>
@@ -58,6 +67,9 @@ extern void klog(const char *, ...) __attribute__((weak));
 #define SEQUENCE_ROW_MAX_V1 107u   /* a version 1 row without its LF: channel (31), sequence (10), sha256 (64), two spaces */
 #define SEQUENCE_ROW_MAX 116u      /* round 6: and the check (8), three spaces */
 #define BUSY_TEXT "another program is using the update files; try again later"
+/* Round 7 (finding 2): the words for a damaged update file. */
+#define DAMAGED_TEXT "an update file is damaged and could not be repaired; run ScanDisk on drive C:"
+#define DAMAGED_ENTRY_TEXT "an update file is damaged (a folder entry); an administrator must run ScanDisk on drive C:"
 
 /* Round 4 (14.13): what the damaged lines of FEEDSEQ.TXT leave, channel by
  * channel; a channel's floor never comes from another channel's row. In a
@@ -107,9 +119,12 @@ struct stored_feed {
     const char *text; size_t n;    /* its bytes, in feed_buf after the domain prefix (trusted only) */
 };
 enum list_source { LIST_NONE, LIST_TXT, LIST_NEW };
+enum { DAMAGE_NONE, DAMAGE_ATTRIBUTE, DAMAGE_ENTRY };
 struct cache_work {
     struct vfs_table *t; unsigned drive;
     char a[FS_PATH_BYTES], b[FS_PATH_BYTES], c[FS_PATH_BYTES];
+    char d[FS_PATH_BYTES];         /* round 7: cfault's own path (a, b and c may hold its caller's) */
+    unsigned damaged;              /* round 7: DAMAGE_* seen by this action (EIO with its words) */
     uint8_t buffer[CACHE_CHUNK];
     char text[SEQUENCE_TEXT];      /* small files; FEEDSEQ.TXT as written */
     char raw[SEQUENCE_TEXT];       /* round 4: FEEDSEQ.TXT as read (damaged lines are kept from it) */
@@ -138,6 +153,58 @@ static int cerr(int e)
     if (e >= 0) return e;
     if (e == -FS_EACCES || e == -VFS_ESHARE || e == -VFS_ECRITICAL_SHARE || e == -VFS_ELOCK) return -FS_EBUSY;
     return e < -FS_EUCLEAN ? -FS_EIO : e;
+}
+static void csay(char reason[96], const char *text);
+/* Round 7 (finding 2): damage on drive C: (a bit flip in a directory
+ * entry's attribute byte) is EIO, recorded in w->damaged for the words. */
+static int cdamaged(struct cache_work *w, const char *path, unsigned kind)
+{
+    if (kind > w->damaged) w->damaged = kind;
+    if (klog) klog("[update] cache damaged file=%s kind=%s", path, kind == DAMAGE_ENTRY ? "entry" : "attribute");
+    return -FS_EIO;
+}
+/* Round 7 (finding 2): what refused an open, delete or rename of an update
+ * file (e is the VFS's own error). Only SYSTEM writes C:\SYSTEM\UPDATE and
+ * its files are POLICY_SECRET, so:
+ *  - EISDIR or ENOTDIR: the entry has the directory bit where a file is (or
+ *    the reverse): damage that only ScanDisk mends (EIO, DAMAGE_ENTRY);
+ *  - EACCES on a write, delete or rename of a file whose read-only bit is
+ *    set: damage; the bit is cleared with vfs_attrib and *retry is set (the
+ *    caller tries once more), or EIO when it cannot be cleared;
+ *  - any other EACCES: another holder's sharing mode (EBUSY, cerr).
+ * Win32: "If the file is a read-only file, the function fails with
+ * ERROR_ACCESS_DENIED"; "To delete a read-only file, first you must remove
+ * the read-only attribute" (DeleteFileA, Remarks). Windows 98 removes it
+ * with Attrib.exe and leaves the "directory tree structure" to ScanDisk
+ * (Resource Kit, appendix B "Setup Files Overview" and chapter 10 "Using
+ * ScanDisk"): the bit is cleared here, a folder entry is left to ScanDisk.
+ * Round 8 (review r7 finding 5): when the entry cannot be looked at after
+ * the EACCES, the stat's own error is the answer (cerr: EIO stays EIO), not
+ * "try again later". The callers that write, delete or rename pass mutate
+ * (finding 4: publish's rename too). */
+static int cfault(struct cache_work *w, const char *path, int e, bool mutate, bool *retry)
+{
+    *retry = false;
+    if (e == -FS_EISDIR || e == -FS_ENOTDIR) return cdamaged(w, path, DAMAGE_ENTRY);
+    if (e != -FS_EACCES) return cerr(e);
+    struct fat_entry ent;
+    size_t n = 0; while (path[n]) n++;
+    if (3 + n > FS_PATH_BYTES) return -FS_EBUSY;
+    w->d[0] = (char)('A' + w->drive); w->d[1] = ':'; __builtin_memcpy(w->d + 2, path, n + 1);
+    int se = vfs_stat(w->t, w->d, &ent);
+    if (se) return cerr(se);
+    if (ent.attr & FAT_ATTR_DIR) return cdamaged(w, path, DAMAGE_ENTRY);
+    if (!mutate || !(ent.attr & FAT_ATTR_RO)) return -FS_EBUSY;
+    int a = vfs_attrib(w->t, w->d, (uint8_t)(ent.attr & ~FAT_ATTR_RO));
+    if (klog) klog("[update] cache read-only bit file=%s cleared=%s", path, a ? "no" : "yes");
+    if (a) return cdamaged(w, path, DAMAGE_ATTRIBUTE);
+    *retry = true;
+    return 0;
+}
+/* The reason of a failed action that met damage (round 7). */
+static void csay_damaged(const struct cache_work *w, char reason[96], int e)
+{
+    if (e == -FS_EIO && w->damaged) csay(reason, w->damaged == DAMAGE_ENTRY ? DAMAGED_ENTRY_TEXT : DAMAGED_TEXT);
 }
 static int cjoin(char out[FS_PATH_BYTES], unsigned drive, const char *path)
 {
@@ -175,15 +242,29 @@ static int cmkdir(struct cache_work *w, const char *path)
     if (!e) { e = vfs_mkdir(w->t, w->b, 0); if (e == -FS_EEXIST) e = 0; }
     return cerr(e);
 }
-/* A whole file, committed (the parent folders exist). */
-static int cwrite(struct cache_work *w, const char *path, const void *data, size_t n)
+/* Round 7: an update file opened (w->a: its path), through cfault: a
+ * damaged read-only bit is cleared and the open tried once more. Writers
+ * deny all, readers deny writes. A handle, or -errno. */
+static int copen(struct cache_work *w, const char *path, unsigned flags)
 {
     int e = cjoin(w->a, w->drive, path);
     if (e) return e;
-    int fd = vfs_open(w->t, w->a, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_ALL, 0);
-    if (fd < 0) return cerr(fd);
+    for (unsigned attempt = 0;; attempt++) {
+        int fd = vfs_open(w->t, w->a, flags, (flags & VFS_WRITE) ? VFS_DENY_ALL : VFS_DENY_WRITE, 0);
+        if (fd >= 0) return fd;
+        bool again = false;
+        e = cfault(w, path, fd, (flags & VFS_WRITE) != 0, &again);
+        if (!again) return e;
+        if (attempt) return cdamaged(w, path, DAMAGE_ATTRIBUTE);
+    }
+}
+/* A whole file, committed (the parent folders exist). */
+static int cwrite(struct cache_work *w, const char *path, const void *data, size_t n)
+{
+    int fd = copen(w, path, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE);
+    if (fd < 0) return fd;
     size_t done = 0;
-    e = n ? cerr(vfs_write(w->t, fd, data, n, &done)) : 0;
+    int e = n ? cerr(vfs_write(w->t, fd, data, n, &done)) : 0;
     if (!e && done != n) e = -FS_EIO;
     if (!e) e = cerr(vfs_commit(w->t, fd));
     int c = cerr(vfs_close(w->t, fd));
@@ -193,11 +274,9 @@ static int cwrite(struct cache_work *w, const char *path, const void *data, size
 static int cload(struct cache_work *w, const char *path, void *buf, size_t cap, size_t *n)
 {
     *n = 0;
-    int e = cjoin(w->a, w->drive, path);
-    if (e) return e;
-    int fd = vfs_open(w->t, w->a, VFS_READ, VFS_DENY_WRITE, 0);
-    if (fd < 0) return cerr(fd);
-    e = cerr(vfs_read(w->t, fd, buf, cap, n));
+    int fd = copen(w, path, VFS_READ);
+    if (fd < 0) return fd;
+    int e = cerr(vfs_read(w->t, fd, buf, cap, n));
     int c = cerr(vfs_close(w->t, fd));
     return e ? e : c;
 }
@@ -208,11 +287,21 @@ static int cread(struct cache_work *w, const char *path, size_t *n)
     w->text[e ? 0 : *n] = 0;
     return e;
 }
+/* Round 7: through cfault; a read-only bit is cleared and the delete tried
+ * once more; an entry with the directory bit is never removed here (EIO:
+ * run ScanDisk). */
 static int cdelete(struct cache_work *w, const char *path)
 {
     int e = cjoin(w->a, w->drive, path);
-    if (!e) { e = vfs_delete(w->t, w->a); if (e == -FS_ENOENT) e = 0; }
-    return cerr(e);
+    for (unsigned attempt = 0; !e; attempt++) {
+        e = vfs_delete(w->t, w->a);
+        if (!e || e == -FS_ENOENT) return 0;
+        bool again = false;
+        e = cfault(w, path, e, true, &again);
+        if (!again) return e;
+        if (attempt) return cdamaged(w, path, DAMAGE_ATTRIBUTE);
+    }
+    return e;
 }
 /* Round 6: whether a file exists; any answer but "absent" counts as yes. */
 static bool cexists(struct cache_work *w, const char *path)
@@ -220,6 +309,24 @@ static bool cexists(struct cache_work *w, const char *path)
     struct fat_entry e;
     if (cjoin(w->a, w->drive, path)) return true;
     return vfs_stat(w->t, w->a, &e) != -FS_ENOENT;
+}
+/* Round 8 (review r7 finding 4): staged renamed to final through cfault
+ * as a change (mutate): a read-only bit on staged (fat_rename refuses such a
+ * source with EACCES) is cleared and the rename tried once more, as
+ * cdelete does; a folder entry is EIO with ScanDisk. */
+static int crename(struct cache_work *w, const char *staged, const char *final)
+{
+    int e = cjoin(w->a, w->drive, staged);
+    if (!e) e = cjoin(w->b, w->drive, final);
+    for (unsigned attempt = 0; !e; attempt++) {
+        e = vfs_rename(w->t, w->a, w->b);
+        if (!e) return 0;
+        bool again = false;
+        e = cfault(w, staged, e, true, &again);
+        if (!again) return e;
+        if (attempt) return cdamaged(w, staged, DAMAGE_ATTRIBUTE);
+    }
+    return e;
 }
 /* Round 6 (finding 3b): a whole file published as python-tuf's
  * _persist_file does (a temporary file in the same folder, then
@@ -230,9 +337,7 @@ static int publish(struct cache_work *w, const char *staged, const char *final, 
 {
     int e = cwrite(w, staged, data, n);
     if (!e) e = cdelete(w, final);
-    if (!e) e = cjoin(w->a, w->drive, staged);
-    if (!e) e = cjoin(w->b, w->drive, final);
-    if (!e) e = cerr(vfs_rename(w->t, w->a, w->b));
+    if (!e) e = crename(w, staged, final);
     return e;
 }
 static size_t cput(char *out, size_t at, size_t cap, const char *s)
@@ -301,12 +406,17 @@ static void row_check(const char *row, size_t n, char out[9])
     sha256_final(&h, digest);
     (void)update_hex(digest, 4, out, 9);
 }
-/* Round 6: the rows= of a version 2 header line (p, n without its LF), -1 when it is not one. */
+/* Round 6: the rows= of a version 2 header line (p, n without its LF), -1
+ * when it is not one. Round 7 (review r6 nit 9): up to twice the row limit,
+ * since compose_sequences counts the checked rows it keeps as damage (a
+ * repeated row, a ninth channel, a row unbound from FEED.TXT) beside the
+ * eight rows: eight rows and two kept rows write rows=10. */
+#define SEQUENCE_ROWS_DECLARED (2u * SEQUENCE_ROWS)
 static int header_rows(const char *p, size_t n)
 {
     size_t k = sizeof(SEQUENCE_HEADER) - 1;
     uint64_t rows = 0;
-    if (n <= k || __builtin_memcmp(p, SEQUENCE_HEADER, k) || !update_feed_decimal(p + k, n - k, SEQUENCE_ROWS, &rows)) return -1;
+    if (n <= k || __builtin_memcmp(p, SEQUENCE_HEADER, k) || !update_feed_decimal(p + k, n - k, SEQUENCE_ROWS_DECLARED, &rows)) return -1;
     return (int)rows;
 }
 
@@ -324,6 +434,12 @@ static unsigned seen_count;
  * authentic by its signature (FEED.SIG verified, or FEED accepted the same
  * bytes), so no action verifies the same bytes again; under the update flag. */
 static char verified[UPDATE_HEX];
+/* Round 7 (finding 4): the SHA-256 of a FEED.TXT whose signature files did
+ * not verify in this boot, and the key of those signature files
+ * (signature_key: FEED.SIG and FEEDSIG.NEW as they were), so INFO does not
+ * run ECDSA again for the same bytes; under the update flag (a writer's or
+ * the one reader's). */
+static char rejected[UPDATE_HEX], rejected_key[UPDATE_HEX];
 static void remember_as(const char *channel, size_t n, uint32_t sequence, bool exact)
 {
     if (!update_feed_channel_ok(channel, n)) return;
@@ -349,7 +465,7 @@ static bool recall(const char *channel, uint32_t *sequence)
 void update_cache_forget(void)
 {
     __atomic_store_n(&seen_count, 0u, __ATOMIC_RELEASE); __builtin_memset(seen, 0, sizeof(seen));
-    verified[0] = 0;
+    verified[0] = 0; rejected[0] = rejected_key[0] = 0;
 }
 
 /* One line of FEEDSEQ.TXT (p, len without its LF). */
@@ -493,6 +609,18 @@ static int read_sequences(struct cache_work *w, struct sequence_row rows[SEQUENC
     if (w->version == 2 && n && (w->declared < 0 || (unsigned)w->declared != checked)) { d->lost = d->all = true; d->lines++; }
     return 0;
 }
+/* Round 7 (finding 4): the key of the signature files as read (FEED.SIG and
+ * FEEDSIG.NEW, each its length and bytes; an absent one has length 0):
+ * SHA-256 as 64 hex digits. */
+static void signature_key(const uint8_t *sig, size_t sl, const uint8_t *next, size_t nl, char out[UPDATE_HEX])
+{
+    struct sha256_ctx h; uint8_t digest[32], len[2];
+    sha256_init(&h);
+    len[0] = (uint8_t)sl; len[1] = (uint8_t)(sl >> 8); sha256_update(&h, len, 2); sha256_update(&h, sig, sl);
+    len[0] = (uint8_t)nl; len[1] = (uint8_t)(nl >> 8); sha256_update(&h, len, 2); sha256_update(&h, next, nl);
+    sha256_final(&h, digest);
+    (void)update_hex(digest, 32, out, UPDATE_HEX);
+}
 /* Round 5 (14.14): FEED.TXT into w->feed. It counts for a channel's floor
  * only when it parses as a feed and its bytes are authentic: a readable row
  * of the list holds its SHA-256 (the kernel wrote that row after verifying
@@ -526,14 +654,26 @@ static int read_stored_feed(struct cache_work *w, const struct sequence_row *row
     bool authentic = verified[0] && update_same(verified, hex);
     for (unsigned i = 0; i < count && !authentic; i++) authentic = update_same(rows[i].sha256, hex);
     if (!authentic) {
-        uint8_t sig[UPDATE_SIGNATURE_MAX]; size_t sl = 0;
+        /* Round 7 (finding 5): FEED.SIG, and FEEDSIG.NEW when FEED.SIG does
+         * not verify (FEED renames FEEDTXT.NEW before FEEDSIG.NEW: a cut or a
+         * held FEED.SIG between the two leaves the new FEED.TXT beside the
+         * old FEED.SIG and the new FEEDSIG.NEW). Round 7 (finding 4): a
+         * failed check is remembered for these bytes and signature files. */
+        uint8_t sig[UPDATE_SIGNATURE_MAX], next[UPDATE_SIGNATURE_MAX]; size_t sl = 0, nl = 0;
         e = cload(w, UPDATE_FEED_SIGNATURE, sig, sizeof(sig), &sl);
-        if (e == -FS_ENOENT) e = cload(w, UPDATE_FEED_SIGNATURE_NEW, sig, sizeof(sig), &sl);
-        if (e == -FS_EBUSY) return e;
-        if (!e && sl) {
+        int en = cload(w, UPDATE_FEED_SIGNATURE_NEW, next, sizeof(next), &nl);
+        if (e == -FS_EBUSY || en == -FS_EBUSY) return -FS_EBUSY;
+        if (e) sl = 0;
+        if (en) nl = 0;
+        char key[UPDATE_HEX];
+        signature_key(sig, sl, next, nl, key);
+        bool known_bad = rejected[0] && update_same(rejected, hex) && update_same(rejected_key, key);
+        if ((sl || nl) && !known_bad) {
             __builtin_memcpy(w->feed_buf, UPDATE_FEED_DOMAIN, UPDATE_FEED_DOMAIN_BYTES);
-            authentic = !update_verify_signature(w->feed_buf, UPDATE_FEED_DOMAIN_BYTES + n, sig, sl);
+            if (sl) authentic = !update_verify_signature(w->feed_buf, UPDATE_FEED_DOMAIN_BYTES + n, sig, sl);
+            if (!authentic && nl) authentic = !update_verify_signature(w->feed_buf, UPDATE_FEED_DOMAIN_BYTES + n, next, nl);
             if (authentic) update_feed_copy(verified, sizeof(verified), hex, 64);
+            else { update_feed_copy(rejected, sizeof(rejected), hex, 64); update_feed_copy(rejected_key, sizeof(rejected_key), key, 64); }
         }
     }
     if (!authentic) return 0;
@@ -667,15 +807,21 @@ static bool set_row(struct sequence_row rows[SEQUENCE_ROWS], unsigned *count, co
  * what version 1 says of every channel other than `writing` (the channel
  * the caller writes a row for). In version 2 only checked rows name a
  * channel, so a version 1 damaged line kept as it is would name none: a
- * channel whose damaged lines give a known floor (round 4) gets the row a
- * REPAIR would write instead, at the highest of that floor and its readable
- * row (floor-only, or FEED.TXT's SHA-256 when FEED.TXT is its authentic feed
- * at exactly that sequence), and its lines go; a channel whose floor version
- * 1 cannot give loses its readable row too, which is kept as it is with its
- * lines, so in version 2 it is unknown until REPAIR, as before. Lines naming
- * no channel stay as they are (they name none in either version). When
- * there is no room for a row (eight rows, one kept for `writing`), the
- * channel's lines stay as they are: unknown, never a lower floor. */
+ * channel whose floor is known gets the row a REPAIR would write instead,
+ * at that floor (floor-only, or FEED.TXT's SHA-256 when FEED.TXT is its
+ * authentic feed at exactly that sequence; a readable row at or above it is
+ * kept), and its lines go; a channel whose floor is unknown loses its
+ * readable row too, which is kept as it is with its lines, so in version 2
+ * it is unknown until REPAIR, as before. Round 7 (review r6 finding 7):
+ * "known" and the floor are channel_view's, the highest of the channel's
+ * version 1 lines, the boot memory and an authentic FEED.TXT of the channel
+ * (design 14.15), so a channel whose version 1 line is unknown but whose
+ * FEED.TXT gives the floor keeps it in a checked row (probe U1: beta at 57
+ * through FEED.TXT stays 57 after another channel's feed replaces FEED.TXT
+ * and a restart). Lines naming no channel stay as they are (they name none
+ * in either version). When there is no room for a row (eight rows, one kept
+ * for `writing`), the channel's lines stay as they are: unknown, never a
+ * lower floor. */
 static void upgrade_v1(struct cache_work *w, struct sequence_row rows[SEQUENCE_ROWS], unsigned *count, const char *writing)
 {
     if (w->version != 1) return;
@@ -684,9 +830,9 @@ static void upgrade_v1(struct cache_work *w, struct sequence_row rows[SEQUENCE_R
     for (unsigned k = 0; k < w->damage.count; k++) {
         struct damaged_channel *ch = &w->damage.ch[k];
         if (writing && update_same(ch->channel, writing)) continue;
-        int r = -1;
-        for (unsigned i = 0; i < *count; i++) if (update_same(rows[i].channel, ch->channel)) r = (int)i;
-        if (ch->unknown) {
+        struct channel_view v; channel_view(w, rows, *count, ch->channel, &v);
+        int r = v.row;
+        if (!v.known) {
             if (r >= 0) {
                 for (unsigned i = (unsigned)r; i + 1 < *count; i++) { rows[i] = rows[i + 1]; w->row_line[i] = w->row_line[i + 1]; }
                 --*count;
@@ -694,11 +840,10 @@ static void upgrade_v1(struct cache_work *w, struct sequence_row rows[SEQUENCE_R
             ch->demoted = true;
             continue;
         }
-        if (r >= 0 && rows[r].sequence >= ch->floor) { ch->converted = true; continue; }
-        const struct stored_feed *f = &w->feed;
-        const char *sha = f->trusted && update_same(f->channel, ch->channel) && f->sequence == ch->floor ? f->sha256 : SEQUENCE_FLOOR_ONLY;
+        if (r >= 0 && rows[r].sequence >= v.floor) { ch->converted = true; continue; }
+        const char *sha = v.feed_at_floor ? w->feed.sha256 : SEQUENCE_FLOOR_ONLY;
         if (r < 0 && *count + (writing && !writing_has_row ? 1u : 0u) >= SEQUENCE_ROWS) continue;
-        if (set_row(rows, count, ch->channel, ch->floor, sha)) ch->converted = true;
+        if (set_row(rows, count, ch->channel, v.floor, sha)) ch->converted = true;
     }
 }
 /* The list to write into w->text, always version 2 (round 6: a version 1
@@ -937,6 +1082,48 @@ int update_cache_info(struct vfs_table *t, unsigned drive, const char *channel, 
     return e;
 }
 
+/* Round 7 (review r6 finding 3): C:\SYSTEM\UPDATE's files are
+ * POLICY_SECRET, so a session reads FEED.TXT (or FEEDTXT.NEW alone, the
+ * state a cut leaves), APPLIED.TXT and BASE.TXT here (op UPDATE_CACHE
+ * READ): the only handle is the kernel's, denying writes for the length of
+ * this call under the reader flag, so no unprivileged program can hold one
+ * open and block FEED, CLEAR or an installation. Up to cap bytes into buf
+ * (*got), the file's size (*total) and FAT write date and time (local; 0 0
+ * when unknown). Names are matched without regard to case; any other name
+ * is EINVAL. */
+int update_cache_read(struct vfs_table *t, unsigned drive, const char *name, void *buf, size_t cap,
+                      uint32_t *total, size_t *got, uint16_t *write_date, uint16_t *write_time)
+{
+    *total = 0; *got = 0; *write_date = 0; *write_time = 0;
+    const char *path = 0, *fallback = 0;
+    if (!name[0] || update_same_fold(name, "FEED.TXT")) { path = UPDATE_FEED_TEXT; fallback = UPDATE_FEED_TEXT_NEW; }
+    else if (update_same_fold(name, "APPLIED.TXT")) path = UPDATE_APPLIED;
+    else if (update_same_fold(name, "BASE.TXT")) path = UPDATE_BASE;
+    else return -FS_EINVAL;
+    struct cache_work *w = cwork(t, drive);
+    if (!w) return -FS_ENOMEM;
+    int fd = copen(w, path, VFS_READ);
+    if (fd == -FS_ENOENT && fallback) fd = copen(w, path = fallback, VFS_READ);
+    int e = fd < 0 ? fd : 0;
+    struct fat_entry ent;
+    if (!e) e = cerr(vfs_stat(w->t, w->a, &ent));   /* w->a: the opened file's path (copen) */
+    if (!e && (ent.attr & FAT_ATTR_DIR)) e = cdamaged(w, path, DAMAGE_ENTRY);
+    if (!e) {
+        *total = ent.size; *write_date = ent.times.write_date; *write_time = ent.times.write_time;
+        size_t want = ent.size < cap ? ent.size : cap;
+        while (!e && *got < want) {
+            size_t n = 0;
+            e = cerr(vfs_read(w->t, fd, (uint8_t *)buf + *got, want - *got, &n));
+            if (!e && !n) break;                    /* shorter than its entry said: what was read */
+            *got += n;
+        }
+    }
+    if (fd >= 0) { int c = cerr(vfs_close(w->t, fd)); if (!e) e = c; }
+    if (e) { *got = 0; *total = 0; *write_date = 0; *write_time = 0; }
+    cfree(w);
+    return e;
+}
+
 /* rows[] with channel c's row set to (seq, sha), added when absent; false
  * when it would be a ninth channel. */
 static bool set_row(struct sequence_row rows[SEQUENCE_ROWS], unsigned *count, const char *c, uint32_t seq, const char *sha)
@@ -992,7 +1179,7 @@ int update_cache_feed(struct vfs_table *t, unsigned drive, const uint8_t *messag
     struct sequence_row rows[SEQUENCE_ROWS];
     unsigned count = 0;
     e = read_state(w, rows, &count, true);
-    if (e) { csay_error(reason, e, "the record of accepted feeds could not be read"); cfree(w); return e; }
+    if (e) { csay_error(reason, e, "the record of accepted feeds could not be read"); csay_damaged(w, reason, e); cfree(w); return e; }
     /* Round 4: the channel's own floor (TUF 1.0.37 5.4.3.1: never lower than
      * the trusted version); round 5: the highest of its record, the boot
      * memory and its authentic FEED.TXT. An unknown floor waits for REPAIR;
@@ -1040,6 +1227,7 @@ int update_cache_feed(struct vfs_table *t, unsigned drive, const uint8_t *messag
     }
     else if (e == -FS_EBUSY) csay(reason, BUSY_TEXT);
     else if (reason && !reason[0]) csay(reason, "the feed could not be recorded");
+    csay_damaged(w, reason, e);
     if (klog) klog("[update] feed channel=%s sequence=%u result=%d%s", h.channel, h.sequence, e,
                    !v.known ? " record=unknown" : damaged ? " record=damaged" : "");
     cfree(w);
@@ -1094,7 +1282,12 @@ static bool restore_row(const struct cache_work *w, struct sequence_row rows[SEQ
  * a FEED.TXT of the channel above it deleted after the record is written
  * (a cut before leaves the higher floor: run it again). It can be run again
  * at any time; it is how an administrator undoes a floor that a damaged
- * number or a mistyped sequence raised. */
+ * number or a mistyped sequence raised. Round 7 (review r6 finding 2):
+ * RESET is the last resort, so a record it cannot read (any error but
+ * EBUSY, which passes, and ENOMEM) counts as a lost record and a new one is
+ * written; an entry that cannot be removed (the directory bit) is EIO with
+ * "run ScanDisk". Round 7 (finding 8): RESET keeps FEED.SIG and FEEDSIG.NEW,
+ * which without FEED.TXT give no floor but prove that a record existed. */
 static int repair_or_reset(struct vfs_table *t, unsigned drive, const char *channel, uint32_t given, bool reset, char reason[96])
 {
     if (reason) reason[0] = 0;
@@ -1116,7 +1309,21 @@ static int repair_or_reset(struct vfs_table *t, unsigned drive, const char *chan
     const char *source = "-";
     uint32_t floor = 0, previous = 0;
     bool work = false, previous_known = false;
-    if (!e && (e = read_state(w, rows, &count, true))) csay_error(reason, e, "the record of accepted feeds could not be read");
+    bool unread = false;
+    if (!e && (e = read_state(w, rows, &count, true))) unread = true;
+    if (unread && reset && e != -FS_EBUSY && e != -FS_ENOMEM) {
+        /* Round 7: an unreadable record is a lost one for RESET; FEED.TXT is
+         * read as usual (its channel's row and the stored feed above N). */
+        int unreadable = e;
+        count = 0; w->raw_n = 0; w->version = 2; w->declared = -1; w->phantoms = 0; w->list = LIST_NONE;
+        __builtin_memset(&w->damage, 0, sizeof(w->damage));
+        w->damage.lost = w->damage.all = true; w->damage.lines = 1;
+        w->damaged = DAMAGE_NONE;
+        e = read_stored_feed(w, rows, 0);
+        if (!e && w->feed.trusted) remember(w->feed.channel, update_slen(w->feed.channel), w->feed.sequence);
+        if (klog) klog("[update] cache reset record=unreadable error=%d", unreadable);
+    }
+    if (e && unread) csay_error(reason, e, "the record of accepted feeds could not be read");
     const struct sequence_damage *d = &w->damage;
     struct channel_view v; __builtin_memset(&v, 0, sizeof(v));
     if (!e) {
@@ -1181,12 +1388,12 @@ static int repair_or_reset(struct vfs_table *t, unsigned drive, const char *chan
     if (!e && work) e = cmkdir(w, UPDATE_DIR);
     if (!e && work) e = write_sequences(w, list);
     /* RESET: a stored feed of the channel above the new floor would raise
-     * it again; it goes after the record (with any staged copy). */
+     * it again; it goes after the record (with any staged copy). Round 7
+     * (finding 8): FEED.SIG and FEEDSIG.NEW stay: without FEED.TXT they give
+     * no floor, and they prove that a record existed if it is lost later. */
     if (!e && work && feed_above) {
         e = cdelete(w, UPDATE_FEED_TEXT);
         if (!e) e = cdelete(w, UPDATE_FEED_TEXT_NEW);
-        if (!e) e = cdelete(w, UPDATE_FEED_SIGNATURE);
-        if (!e) e = cdelete(w, UPDATE_FEED_SIGNATURE_NEW);
         if (!e) e = cerr(vfs_flush_drive(w->t, w->drive));
     }
     if (!e && work) {
@@ -1199,6 +1406,7 @@ static int repair_or_reset(struct vfs_table *t, unsigned drive, const char *chan
                      : reset ? "the floor of the update channel was set" : "the record of accepted feeds was repaired");
     } else if (e == -FS_EBUSY) csay(reason, BUSY_TEXT);
     else if (e && reason && !reason[0]) csay(reason, "the record of accepted feeds could not be rewritten");
+    csay_damaged(w, reason, e);
     if (klog) {
         if (reset) klog("[update] cache reset channel=%s sequence=%u previous=%u%s rows=%u dropped=%u lost=%u result=%d",
                         c[0] ? c : "-", floor, previous, previous_known ? "" : "(unknown)", count, work ? lines : 0u, lost, e);
@@ -1234,6 +1442,7 @@ int update_cache_begin(struct vfs_table *t, unsigned drive, const char *channel,
     if (!e) e = offered(w, channel, sha, total, name, reason);
     if (!e && (e = read_record(w, s))) csay(reason, BUSY_TEXT);
     if (e) {
+        csay_damaged(w, reason, e);
         if (klog) klog("[update] cache begin bytes=%u result=%d", total, e);
         (void)read_record(w, s); cfree(w); return e;
     }
@@ -1259,6 +1468,7 @@ int update_cache_begin(struct vfs_table *t, unsigned drive, const char *channel,
         s->selected = false;
         if (e == -FS_EBUSY) csay(reason, BUSY_TEXT);
         else if (reason && !reason[0]) csay(reason, "the download could not start");
+        csay_damaged(w, reason, e);
     }
     if (klog) klog("[update] cache begin bytes=%u result=%d", total, e);
     cfree(w);
@@ -1300,6 +1510,7 @@ int update_cache_admit(struct vfs_table *t, unsigned drive, const char *channel,
         }
     }
     if (!e) csay(reason, "the downloaded package can be installed");
+    csay_damaged(w, reason, e);
     if (klog) klog("[update] cache admit bytes=%u result=%d", s->total, e);
     cfree(w);
     return e;
@@ -1309,10 +1520,9 @@ int update_cache_admit(struct vfs_table *t, unsigned drive, const char *channel,
  * well-formed and its manifest signed with the update key. */
 static int verify_package(struct cache_work *w, const struct update_cache_state *s)
 {
-    int e = cjoin(w->a, w->drive, UPDATE_CACHE_PACKAGE);
-    if (e) return e;
-    int fd = vfs_open(w->t, w->a, VFS_READ, VFS_DENY_WRITE, 0);
-    if (fd < 0) return cerr(fd);
+    int e = 0;
+    int fd = copen(w, UPDATE_CACHE_PACKAGE, VFS_READ);
+    if (fd < 0) return fd;
     struct sha256_ctx h; sha256_init(&h);
     uint8_t head[UPDATE_HEADER_BYTES]; uint32_t at = 0, m = 0, sl = 0, payload = 0;
     char *manifest = 0; size_t manifest_cap = 0; uint8_t sig[UPDATE_SIGNATURE_MAX];
@@ -1367,9 +1577,8 @@ int update_cache_write(struct vfs_table *t, unsigned drive, uint32_t offset, con
     else if (offset != s->held) { csay(reason, "the download is at another offset"); e = -FS_ERANGE_LOCAL; }
     else if (n > s->total - s->held) { csay(reason, "more bytes than the package has"); e = -FS_EINVAL; }
     if (!e && n) {
-        e = cjoin(w->a, w->drive, UPDATE_CACHE_PACKAGE);
-        int fd = e ? e : vfs_open(w->t, w->a, VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0);
-        if (fd < 0) e = cerr(fd);
+        int fd = copen(w, UPDATE_CACHE_PACKAGE, VFS_WRITE | VFS_CREATE);   /* round 7: a read-only bit is repaired */
+        if (fd < 0) e = fd;
         else {
             uint64_t position = 0; size_t done = 0;
             e = cerr(vfs_seek(w->t, fd, offset, VFS_SEEK_SET, &position));
@@ -1395,6 +1604,7 @@ int update_cache_write(struct vfs_table *t, unsigned drive, uint32_t offset, con
         } else csay_error(reason, e, "the downloaded package could not be checked");
         if (klog) klog("[update] cache verify bytes=%u result=%d", s->total, e);
     } else if (!e && n) csay(reason, "written");
+    csay_damaged(w, reason, e);
     cfree(w);
     return e;
 }
@@ -1443,6 +1653,7 @@ int update_cache_clear(struct vfs_table *t, unsigned drive, bool administrator, 
     if (!e) e = remove_package(w);
     if (!e) csay(reason, "the download was removed");
     else if (reason && !reason[0]) csay_error(reason, e, "the download could not be removed");
+    csay_damaged(w, reason, e);
     cfree(w);
     return e;
 }

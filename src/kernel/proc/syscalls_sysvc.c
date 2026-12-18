@@ -373,6 +373,36 @@ static void update_say(struct ciuki_update_job *r, const char *text)
 }
 static struct ciuki_update_job update_view;
 static bool update_busy, update_cached;
+/* fx-updatedist round 7 (review r6 finding 4): op UPDATE_CACHE INFO and
+ * READ only read, so they take this reader flag, which op UPDATE STATUS
+ * never reports as busy; one reader at a time, never beside a writer (an
+ * action holding update_busy waits for the reader, update_readers_gone). */
+static bool update_reading;
+#ifndef update_flag_sleep
+#define update_flag_sleep task_sleep_ms     /* the host test counts the sleeps */
+#endif
+#define UPDATE_INFO_WAIT_MS 2000u
+/* A writer that took update_busy waits up to ms for the reader to finish
+ * (10 ms sleeps): true when no reader holds the files. The reader sets its
+ * flag before it looks at update_busy and the writer the reverse, both
+ * sequentially consistent, so at least one of them sees the other. */
+static bool update_readers_gone(unsigned ms)
+{
+    for (unsigned waited = 0; __atomic_load_n(&update_reading, __ATOMIC_SEQ_CST); waited += 10u) {
+        if (waited >= ms) return false;
+        update_flag_sleep(10u);
+    }
+    return true;
+}
+/* The writer's flag: taken at once or EBUSY (false); then the reader, if
+ * any, finishes first (up to ms), or the flag is given back (false). */
+static bool update_write_take(unsigned ms)
+{
+    if (__atomic_exchange_n(&update_busy, true, __ATOMIC_SEQ_CST)) return false;
+    if (update_readers_gone(ms)) return true;
+    __atomic_store_n(&update_busy, false, __ATOMIC_RELEASE);
+    return false;
+}
 static void update_view_progress(unsigned phase,unsigned done,unsigned total)
 {
     update_view.phase=phase;
@@ -421,6 +451,48 @@ static bool update_cache_file(struct process *p, const struct ciuki_file *f)
     vfs_unlock(v);
     return inside;
 }
+/* fx-updatedist round 7: the admitted download read through the kernel's
+ * own table (t, which outlives the staging), deny-write as the caller's
+ * stream (file_stream_open_as) is: no writer changes it during the checks. */
+struct cached_package { struct vfs_table *t; int fd; uint32_t bytes; };
+static int cached_package_read(void *cookie, uint32_t at, void *buf, uint32_t n)
+{
+    struct cached_package *c = cookie;
+    if (at > c->bytes || n > c->bytes - at) return -EINVAL;
+    uint64_t position = 0; size_t got = 0;
+    int e = vfs_seek(c->t, c->fd, at, VFS_SEEK_SET, &position);
+    if (!e && position != at) e = -EIO;
+    if (!e) e = vfs_read(c->t, c->fd, buf, n, &got);
+    if (!e && got != n) e = -EIO;
+    return sysvc_error(e);
+}
+static void cached_package_close(void *cookie)
+{
+    struct cached_package *c = cookie;
+    (void)vfs_close(c->t, c->fd);
+    kfree(c);
+}
+static int cached_package_open(struct vfs_table *t, unsigned drive, struct ciuki_file *out)
+{
+    *out = (struct ciuki_file){0};
+    char path[FS_PATH_BYTES];
+    size_t n = strlen(UPDATE_CACHE_PACKAGE);
+    if (n + 3 > sizeof(path)) return -ENAMETOOLONG;
+    path[0] = (char)('A' + drive); path[1] = ':'; memcpy(path + 2, UPDATE_CACHE_PACKAGE, n + 1);
+    struct cached_package *c = kzalloc(sizeof(*c));
+    if (!c) return -ENOMEM;
+    c->t = t;
+    /* Opened first (deny-write), then measured: the size is the held file's. */
+    c->fd = vfs_open(t, path, VFS_READ, VFS_DENY_WRITE, 0);
+    int e = c->fd < 0 ? (c->fd == -EISDIR ? -EIO : c->fd) : 0;
+    struct fat_entry ent;
+    if (!e) e = vfs_stat(t, path, &ent);
+    if (!e && (ent.attr & FAT_ATTR_DIR)) e = -EIO;
+    if (e) { if (c->fd >= 0) (void)vfs_close(t, c->fd); kfree(c); return sysvc_error(e); }
+    c->bytes = ent.size;
+    *out = (struct ciuki_file){ c, c->bytes, cached_package_read, cached_package_close };
+    return 0;
+}
 /* cached: op UPDATE_CACHE STAGE of the download (update_cache_stage), after
  * its admission; op UPDATE STAGE (13) refuses any package inside the cache. */
 static int update_job(struct process *p, struct security_subject *s, struct ciuki_update_job *r, bool cached)
@@ -464,8 +536,12 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
         while (n < sizeof(r->path) && r->path[n]) n++;
         if (!n || n == sizeof(r->path) || r->path[0] != '/' || !p || !p->cwd) { e = -EINVAL; update_say(r, "the package path must be a native absolute path"); break; }
         struct ciuki_file f = { 0 };
-        e = file_stream_open_as(p->cwd, s, r->path, &f);
-        if (e) { update_say(r, "cannot read the package file as the caller"); break; }
+        /* fx-updatedist round 7 (review r6 finding 3): the download cache is
+         * POLICY_SECRET (no session opens it), so op UPDATE_CACHE STAGE reads
+         * its admitted download through the kernel's table, as SYSTEM; any
+         * other package is opened as the caller. */
+        e = cached ? cached_package_open(t, drive, &f) : file_stream_open_as(p->cwd, s, r->path, &f);
+        if (e) { update_say(r, cached ? "the downloaded update could not be read" : "cannot read the package file as the caller"); break; }
         /* Round 3: the download is staged only through op UPDATE_CACHE STAGE,
          * which first checks that the accepted feed offers it. */
         if (!cached && update_cache_file(p, &f)) {
@@ -583,7 +659,7 @@ static int update_locked(struct process *p, struct security_subject *s, struct c
     if(mutating && !sysvc_admin(s)) { e=-EPERM; update_say(r,"administrator authority required"); }
     bool acquired=false, refused=false;
     if(mutating && !e) {
-        acquired=!__atomic_exchange_n(&update_busy,true,__ATOMIC_ACQ_REL);
+        acquired=update_write_take(UPDATE_INFO_WAIT_MS);   /* round 7: after the reader, if any */
         if(!acquired) { e=-EBUSY; update_say(r,"another update operation is in progress"); }
         /* A refused admission installs nothing: the view keeps the last
          * installation (the window and STATUS still show it). */
@@ -685,15 +761,17 @@ static void cache_say(struct ciuki_update_cache *r, const char *text)
  * verified FEED.TXT (finding 7). A cache action holds the flag for one
  * call (a 32 KB WRITE, a FEED with its ECDSA check), so INFO waits up to
  * two seconds for it in 10 ms sleeps; an installation holds it longer, and
- * INFO then answers EBUSY ("try again later"). */
-#define UPDATE_INFO_WAIT_MS 2000u
-#ifndef update_flag_sleep
-#define update_flag_sleep task_sleep_ms     /* the host test counts the sleeps */
-#endif
-static bool update_flag_wait(unsigned ms)
+ * INFO then answers EBUSY ("try again later"). Round 7 (finding 4): INFO
+ * and READ take the reader flag (update_reading) instead, so op UPDATE
+ * STATUS does not report a read as a busy update; a reader waits while a
+ * writer holds update_busy, and a writer waits for the reader. */
+static bool update_read_take(unsigned ms)
 {
     for (unsigned waited = 0;; waited += 10u) {
-        if (!__atomic_exchange_n(&update_busy, true, __ATOMIC_ACQ_REL)) return true;
+        if (!__atomic_load_n(&update_busy, __ATOMIC_SEQ_CST) && !__atomic_exchange_n(&update_reading, true, __ATOMIC_SEQ_CST)) {
+            if (!__atomic_load_n(&update_busy, __ATOMIC_SEQ_CST)) return true;
+            __atomic_store_n(&update_reading, false, __ATOMIC_RELEASE);
+        }
         if (waited >= ms) return false;
         update_flag_sleep(10u);
     }
@@ -717,13 +795,17 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
     if (!r) return -ENOMEM;
     int e = tf->edx != sizeof(*r) ? -EINVAL : copy_from_user(r, tf->ecx, sizeof(*r));
     bool decoded = !e;
-    if (!e && (r->version != CIUKI_UPDATE_CACHE_VERSION || r->size != sizeof(*r) || r->action > CIUKI_UPDATE_CACHE_RESET)) e = -EINVAL;
+    if (!e && (r->version != CIUKI_UPDATE_CACHE_VERSION || r->size != sizeof(*r) || r->action > CIUKI_UPDATE_CACHE_READ)) e = -EINVAL;
     uint32_t given = decoded ? r->sequence : 0;      /* round 4: REPAIR's input, the administrator's sequence; round 6: RESET's floor */
     if (decoded) {
         r->sha256[sizeof(r->sha256) - 1] = 0; r->name[sizeof(r->name) - 1] = 0; r->channel[sizeof(r->channel) - 1] = 0;
         r->flags = 0; r->held = 0; r->sequence = 0; r->error = 0; memset(r->reason, 0, sizeof(r->reason));
     }
-    bool mutating = !e && r->action != CIUKI_UPDATE_CACHE_INFO;
+    /* Round 7: READ (FEED.TXT, APPLIED.TXT or BASE.TXT for the session that
+     * can no longer open them) only reads, like INFO. */
+    bool reading = !e && (r->action == CIUKI_UPDATE_CACHE_INFO || r->action == CIUKI_UPDATE_CACHE_READ);
+    bool mutating = !e && !reading;
+    uint32_t user_data = decoded ? r->data : 0;      /* round 7: READ's destination */
     if (mutating && !cache_subject(s)) { e = -EPERM; cache_say(r, "a logged-on administrator or standard user is required"); }
     /* Round 3: REPAIR gives a damaged record's channel its floor (round 4:
      * recovered, or the administrator's sequence): administrators and SYSTEM
@@ -745,12 +827,13 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
         (!r->length || r->length > CIUKI_UPDATE_CACHE_FEED_MAX || !r->data || !r->signature_bytes ||
          r->signature_bytes > CIUKI_UPDATE_CACHE_SIGNATURE_MAX)) e = -EINVAL;
     if (!e && r->action == CIUKI_UPDATE_CACHE_WRITE && (r->length > CIUKI_UPDATE_CACHE_DATA_MAX || (r->length && !r->data))) e = -EINVAL;
+    if (!e && r->action == CIUKI_UPDATE_CACHE_READ && (!r->length || r->length > CIUKI_UPDATE_CACHE_FEED_MAX || !r->data)) e = -EINVAL;
     bool acquired = false;
     if (mutating && !e) {
-        acquired = !__atomic_exchange_n(&update_busy, true, __ATOMIC_ACQ_REL);
+        acquired = update_write_take(UPDATE_INFO_WAIT_MS);    /* round 7: after the reader, if any */
         if (!acquired) { e = -EBUSY; cache_say(r, "an update operation is in progress; try again later"); }
     } else if (!e) {
-        acquired = update_flag_wait(UPDATE_INFO_WAIT_MS);     /* round 6: INFO too */
+        acquired = update_read_take(UPDATE_INFO_WAIT_MS);     /* round 6: INFO too; round 7: the reader flag */
         if (!acquired) { e = -EBUSY; cache_say(r, "an update operation is in progress; try again later"); }
     }
     uint8_t *data = 0; size_t data_bytes = 0;
@@ -764,6 +847,10 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
         data_bytes = r->length;
         data = buffer_alloc(data_bytes);
         e = data ? copy_from_user(data, r->data, r->length) : -ENOMEM;
+    } else if (!e && r->action == CIUKI_UPDATE_CACHE_READ) {
+        data_bytes = r->length;                        /* round 7: the caller's buffer, filled below */
+        data = buffer_alloc(data_bytes);
+        if (!data) e = -ENOMEM;
     }
     struct vfs_table *t = e ? 0 : fs_contig_alloc(sizeof(*t));
     if (!e && !t) e = -ENOMEM;
@@ -772,10 +859,14 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
     if (!e) { e = sysvc_table(t, 0, &drive); table = !e; }
     struct update_cache_state st; memset(&st, 0, sizeof(st));
     char reason[96]; reason[0] = 0;
+    uint32_t read_total = 0; size_t read_got = 0; uint16_t read_date = 0, read_time = 0;
     if (!e) {
         uint32_t sequence = 0;
         switch (r->action) {
         case CIUKI_UPDATE_CACHE_INFO: e = update_cache_info(t, drive, r->channel, &st); break;
+        case CIUKI_UPDATE_CACHE_READ:                          /* round 7 (finding 3) */
+            e = update_cache_read(t, drive, r->name, data, data_bytes, &read_total, &read_got, &read_date, &read_time);
+            break;
         case CIUKI_UPDATE_CACHE_FEED:
             e = update_cache_feed(t, drive, data, data_bytes, r->signature, r->signature_bytes, r->channel, update_feed_clock(),
                                   &sequence, reason);
@@ -800,19 +891,31 @@ static int update_cache_call(struct process *p, struct security_subject *s, stru
     }
     if (table) vfs_table_destroy(t);
     if (t) fs_contig_free(t, sizeof(*t));
+    /* Round 7: READ's bytes go to the caller's buffer (never more than it gave). */
+    if (!e && r->action == CIUKI_UPDATE_CACHE_READ && read_got) e = copy_to_user(user_data, data, (uint32_t)read_got);
     buffer_free(data, data_bytes);
-    if (acquired) __atomic_store_n(&update_busy, false, __ATOMIC_RELEASE);
+    if (acquired && reading) __atomic_store_n(&update_reading, false, __ATOMIC_RELEASE);
+    else if (acquired) __atomic_store_n(&update_busy, false, __ATOMIC_RELEASE);
     if (decoded) {
         if (reason[0]) cache_say(r, reason);
         r->flags = (st.selected ? CIUKI_UPDATE_CACHE_SELECTED : 0u) | (st.complete ? CIUKI_UPDATE_CACHE_COMPLETE : 0u) |
                    (st.damaged ? CIUKI_UPDATE_CACHE_DAMAGED : 0u) | (st.floor_unknown ? CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN : 0u);
         r->held = st.held; r->sequence = st.sequence;
-        if (st.selected || r->action != CIUKI_UPDATE_CACHE_BEGIN) {
+        if (r->action != CIUKI_UPDATE_CACHE_READ && (st.selected || r->action != CIUKI_UPDATE_CACHE_BEGIN)) {
             r->total = st.total;
             memset(r->sha256, 0, sizeof(r->sha256)); memcpy(r->sha256, st.sha256, sizeof(st.sha256));
             memset(r->name, 0, sizeof(r->name)); memcpy(r->name, st.name, sizeof(st.name));
         }
         if (r->action == CIUKI_UPDATE_CACHE_INFO && !r->channel[0]) memcpy(r->channel, st.channel, sizeof(r->channel));
+        if (r->action == CIUKI_UPDATE_CACHE_READ) {
+            /* Round 7: total = the file's bytes, held = those copied (at most
+             * length), offset = its modification time in UTC seconds (0:
+             * unknown; FAT keeps local time, converted as stat() does). */
+            int64_t when = 0;
+            r->total = e ? 0 : read_total; r->held = e ? 0 : (uint32_t)read_got; r->offset = 0;
+            if (!e && (read_date || read_time) && clock_fat_utc(read_date, read_time, &when) && when > 0 && when <= (int64_t)UINT32_MAX)
+                r->offset = (uint32_t)when;
+        }
         r->error = e;
         r->data = 0; r->length = 0;
         /* One record per feed, selection, clear, refusal and finished

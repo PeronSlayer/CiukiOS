@@ -1529,11 +1529,13 @@ extern char host_update_reset_channel[32];
 /* Round 6 (finding 4): INFO waits for the update flag in 10 ms sleeps. The
  * stub counts them and releases the flag after host_sleep_release sleeps
  * (0: never), as another cache action finishing would. */
-static unsigned host_sleeps, host_sleep_ms, host_sleep_release;
+static unsigned host_sleeps, host_sleep_ms, host_sleep_release, host_sleep_release_reader;
 static void host_flag_sleep(uint32_t ms)
 {
     host_sleeps++; host_sleep_ms += ms;
     if (host_sleep_release && host_sleeps == host_sleep_release) __atomic_store_n(&update_busy, false, __ATOMIC_RELEASE);
+    /* Round 7: the reader (INFO or READ) finishing during a writer's wait. */
+    if (host_sleep_release_reader && host_sleeps == host_sleep_release_reader) __atomic_store_n(&update_reading, false, __ATOMIC_RELEASE);
 }
 extern int host_update_admit;
 extern char host_update_admit_sha[68],host_update_admit_channel[32];
@@ -1564,7 +1566,7 @@ static void test_update_cache_admission(void)
     CHECK(e!=-EPERM && host_update_cache_calls>calls);
     calls=host_update_cache_calls;
     CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_INFO,sizeof(struct ciuki_update_cache)-4)==-EINVAL);
-    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_RESET+1,sizeof(struct ciuki_update_cache))==-EINVAL);
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_READ+1,sizeof(struct ciuki_update_cache))==-EINVAL);
     CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_FEED,sizeof(struct ciuki_update_cache))==-EINVAL);    /* no feed bytes */
     struct ciuki_update_cache w={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(w),.action=CIUKI_UPDATE_CACHE_WRITE,
                                  .data=REC,.length=CIUKI_UPDATE_CACHE_DATA_MAX+1};
@@ -1619,7 +1621,7 @@ static void test_update_cache_admission(void)
         CHECK(r3!=-EPERM && host_update_repairs==repairs+1);
     }
     calls=host_update_cache_calls;
-    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_RESET+1,sizeof(struct ciuki_update_cache))==-EINVAL);
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_READ+1,sizeof(struct ciuki_update_cache))==-EINVAL);
     CHECK(host_update_cache_calls==calls);
     /* Round 6 (finding 2): RESET, the exact floor, is administrator- and
      * SYSTEM-only like REPAIR, refused before the cache for every other
@@ -1729,7 +1731,7 @@ static void test_update_stage_cache_path(void)
       vfs_table_destroy(&t); }
     kernel_file("C:/System/Update/Cache/PACKAGE.CUP","CUP1 test",9);
     kernel_file("C:/System/Update/Cache/Sub/OTHER.CUP","CUP1 test",9);
-    kernel_file("C:/System/Update/OUTSIDE.CUP","CUP1 test",9);
+    kernel_file("C:/Documents/OUTSIDE.CUP","CUP1 test",9);   /* round 7: C:\SYSTEM\UPDATE is SYSTEM-only */
     static const char *const inside[]={"/System/Update/Cache/PACKAGE.CUP","/system/update/cache/package.cup",
         "/SYSTEM/UPDATE/CACHE/PACKAGE.CUP","/System/Update/Cache/Sub/OTHER.CUP","/System/Update/Cache/Sub/../PACKAGE.CUP",
         "/System/Update/./Cache/PACKAGE.CUP"};
@@ -1738,10 +1740,13 @@ static void test_update_stage_cache_path(void)
         unsigned stages=host_update_stages;
         int32_t e=stage_path(inside[i],&r);
         if(e!=-EACCES) printf("op 13 inside the cache: %s -> %d %s\n",inside[i],e,r.reason);
-        CHECK(e==-EACCES && host_update_stages==stages && strstr(r.reason,"cache folder"));
+        /* Round 7: the policy refuses the administrator's own open of the
+         * SYSTEM-only cache before the cache-folder check (which SYSTEM
+         * callers and unbound volumes still meet, test_update_stage_cache_native). */
+        CHECK(e==-EACCES && host_update_stages==stages && strstr(r.reason,"as the caller"));
     }
     unsigned stages=host_update_stages;
-    CHECK(stage_path("/System/Update/OUTSIDE.CUP",&r)==-ENOSYS && host_update_stages==stages+1);   /* reaches the staging */
+    CHECK(stage_path("/Documents/OUTSIDE.CUP",&r)==-ENOSYS && host_update_stages==stages+1);   /* reaches the staging */
     /* op 18 STAGE of the download: admitted (stub), then staged from the cache */
     struct ciuki_update_cache st={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(st),.action=CIUKI_UPDATE_CACHE_STAGE};
     memcpy(st.sha256,"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",64); memcpy(st.channel,"beta",5);
@@ -1751,7 +1756,7 @@ static void test_update_stage_cache_path(void)
     host_update_admit=-ENOSYS; host_update_available=false; update_cached=false; memset(&update_view,0,sizeof(update_view));
     { struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
       (void)vfs_delete(&t,"C:/System/Update/Cache/PACKAGE.CUP"); (void)vfs_delete(&t,"C:/System/Update/Cache/Sub/OTHER.CUP");
-      (void)vfs_delete(&t,"C:/System/Update/OUTSIDE.CUP"); (void)vfs_rmdir(&t,"C:/System/Update/Cache/Sub");
+      (void)vfs_delete(&t,"C:/Documents/OUTSIDE.CUP"); (void)vfs_rmdir(&t,"C:/System/Update/Cache/Sub");
       (void)vfs_rmdir(&t,"C:/System/Update/Cache");
       vfs_table_destroy(&t); }
     puts("PASS fx-updatedist round 3 op UPDATE STAGE: packages inside the download cache refused (case, sub-folder, dot and "
@@ -1804,6 +1809,135 @@ static void test_update_stage_cache_native(void)
       vfs_table_destroy(&t); }
     puts("PASS fx-updatedist round 4 op UPDATE STAGE: on a layout-1 volume packages inside C:\\CiukiOS\\System\\Update\\Cache "
          "refused (case, dot and dot-dot spellings); on layout 0 the same folder reaches the staging");
+}
+/* fx-updatedist round 7 (review r6 findings 3 and 4). C:\SYSTEM\UPDATE's
+ * entries (all but NATIVE.LAY) are POLICY_SECRET: no session, administrators
+ * included, opens them, so none can hold one against the kernel's writes;
+ * sessions read FEED.TXT, APPLIED.TXT and BASE.TXT through op UPDATE_CACHE
+ * READ, which copies at most the caller's length and reports the size and
+ * the write time (UTC). INFO and READ take the reader flag: op UPDATE STATUS
+ * does not report them as busy, a writer waits for the reader (two seconds,
+ * then EBUSY with the update flag given back), a reader waits for a writer. */
+extern const char *host_update_read_text;
+extern int host_update_read_error;
+extern uint16_t host_update_read_date, host_update_read_time;
+extern unsigned host_update_read_calls;
+extern size_t host_update_read_cap;
+extern char host_update_read_name[64];
+extern void (*host_update_read_hook)(void);
+extern void (*host_update_info_hook)(void);
+extern unsigned host_update_clears_admin;
+static int32_t r7_status_result, r7_writer_result;
+static uint32_t r7_status_flags;
+static unsigned r7_writer_sleeps, r7_clears;
+static bool r7_write_too;
+static void r7_hook(void)
+{
+    struct task *was=g_current;
+    struct ciuki_update_job j; r7_status_result=update_as(&alice,CIUKI_UPDATE_STATUS,&j); r7_status_flags=j.flags;
+    if(r7_write_too) {
+        host_sleeps=0; host_sleep_ms=0; r7_clears=host_update_clears_admin;
+        r7_writer_result=cache_as(&admin,CIUKI_UPDATE_CACHE_CLEAR,sizeof(struct ciuki_update_cache));
+        r7_writer_sleeps=host_sleeps;
+    }
+    g_current=was;
+}
+static struct ciuki_update_cache r7_read(const char *name,uint32_t data,uint32_t length)
+{
+    struct ciuki_update_cache q={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(q),.action=CIUKI_UPDATE_CACHE_READ,.data=data,.length=length};
+    snprintf(q.name,sizeof(q.name),"%s",name);
+    return q;
+}
+static void test_update_round7(void)
+{
+    /* SECRET: every update file and folder but NATIVE.LAY, for every session. */
+    { struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+      int e=vfs_mkdir(&t,"C:/System/Update",0); CHECK(!e || e==-EEXIST);
+      e=vfs_mkdir(&t,"C:/System/Update/Cache",0); CHECK(!e || e==-EEXIST);
+      vfs_table_destroy(&t); }
+    static const char *const files[]={"C:/System/Update/FEED.TXT","C:/System/Update/FEED.SIG","C:/System/Update/FEEDSEQ.TXT",
+        "C:/System/Update/APPLIED.TXT","C:/System/Update/BASE.TXT","C:/System/Update/PENDING","C:/System/Update/Cache/PACKAGE.CUP",
+        "C:/System/Update/Cache/PACKAGE.INF","C:/System/Update/NATIVE.LAY"};
+    for(unsigned i=0;i<sizeof(files)/sizeof(*files);i++) kernel_file(files[i],"x\n",2);
+    static const char *const secret[]={"/System/Update/FEED.TXT","/System/Update/FEED.SIG","/System/Update/FEEDSEQ.TXT",
+        "/System/Update/APPLIED.TXT","/System/Update/BASE.TXT","/System/Update/PENDING","/System/Update/Cache/PACKAGE.CUP",
+        "/System/Update/Cache/PACKAGE.INF","/system/update/feed.txt","/SYSTEM/UPDATE/CACHE/PACKAGE.CUP","/System/Update/Cache"};
+    struct actor *users[]={&admin,&alice,&guest,&bob};
+    for(unsigned u=0;u<4;u++) for(unsigned i=0;i<sizeof(secret)/sizeof(*secret);i++) {
+        int32_t fd=sys_open_as(users[u],secret[i],O_RDONLY);
+        if(fd!=-EACCES) printf("round 7 SECRET: %s opened %s -> %d\n",users[u]->name,secret[i],fd);
+        CHECK(fd==-EACCES);
+        if(fd>=0) sys_close_as(users[u],fd);
+        CHECK(sys_open_as(users[u],"/System/Update/NEW.TXT",O_WRONLY|O_CREAT)==-EACCES);
+    }
+    for(unsigned u=0;u<4;u++) {                                         /* the native-layout marker stays readable */
+        int32_t fd=sys_open_as(users[u],"/System/Update/NATIVE.LAY",O_RDONLY); CHECK(fd>=0); if(fd>=0) sys_close_as(users[u],fd);
+        CHECK(sys_open_as(users[u],"/System/Update/NATIVE.LAY",O_RDWR)==-EACCES);
+    }
+    { int32_t fd=sys_open_as(&systemp,"/System/Update/FEED.TXT",O_RDONLY); CHECK(fd>=0); if(fd>=0) sys_close_as(&systemp,fd); }
+    /* READ: every session, at most `length` bytes, size and UTC write time, the name kept. */
+    static const char feed[]="format=1\nchannel=beta\n";            /* 22 bytes */
+    host_update_read_text=feed; host_update_read_error=0;
+    host_update_read_date=(uint16_t)(((2026-1980)<<9)|(12<<5)|18); host_update_read_time=(uint16_t)((10<<11)|(30<<5)|7);
+    int64_t when=0; CHECK(clock_fat_utc(host_update_read_date,host_update_read_time,&when) && when>0);
+    char fill[80],back[80]; memset(fill,'#',sizeof(fill));
+    as(&guest); CHECK(!ua_write(guest.p->memory,USER2,fill,sizeof(fill)));
+    unsigned reads=host_update_read_calls;
+    struct ciuki_update_cache q=r7_read("FEED.TXT",USER2,64);
+    CHECK(!service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q)));
+    CHECK(host_update_read_calls==reads+1 && host_update_read_cap==64 && !strcmp(host_update_read_name,"FEED.TXT"));
+    CHECK(q.total==22 && q.held==22 && q.offset==(uint32_t)when && !strcmp(q.name,"FEED.TXT") && !q.error && !q.data && !q.length);
+    CHECK(!ua_read(guest.p->memory,back,USER2,sizeof(back)) && !memcmp(back,feed,22) && back[22]=='#');
+    as(&guest); CHECK(!ua_write(guest.p->memory,USER2,fill,sizeof(fill)));
+    q=r7_read("APPLIED.TXT",USER2,6);
+    CHECK(!service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q)));
+    CHECK(q.total==22 && q.held==6 && !strcmp(host_update_read_name,"APPLIED.TXT") && host_update_read_cap==6);
+    CHECK(!ua_read(guest.p->memory,back,USER2,sizeof(back)) && !memcmp(back,feed,6) && back[6]=='#');
+    host_update_read_date=0; host_update_read_time=0;                  /* no time: offset 0 */
+    q=r7_read("BASE.TXT",USER2,64); CHECK(!service(&alice,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q)) && !q.offset && q.held==22);
+    host_update_read_error=-ENOENT;
+    q=r7_read("FEED.TXT",USER2,64);
+    CHECK(service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q))==-ENOENT && !q.total && !q.held && !q.offset && q.error==-ENOENT);
+    host_update_read_error=0;
+    unsigned calls=host_update_cache_calls;                             /* malformed: refused before the cache */
+    q=r7_read("FEED.TXT",0,64); CHECK(service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q))==-EINVAL);
+    q=r7_read("FEED.TXT",USER2,0); CHECK(service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q))==-EINVAL);
+    q=r7_read("FEED.TXT",USER2,CIUKI_UPDATE_CACHE_FEED_MAX+1); CHECK(service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q))==-EINVAL);
+    CHECK(host_update_cache_calls==calls);
+    /* The reader flag: STATUS during INFO or READ is not busy. */
+    update_cached=true; memset(&update_view,0,sizeof(update_view)); update_view.phase=CIUKI_UPDATE_PHASE_DONE;
+    host_update_info_hook=r7_hook; r7_write_too=false; r7_status_result=-1; r7_status_flags=~0u;
+    struct ciuki_update_cache in={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(in),.action=CIUKI_UPDATE_CACHE_INFO};
+    (void)service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&in,sizeof(in));
+    if(r7_status_flags & CIUKI_UPDATE_FLAG_BUSY) printf("round 7: STATUS during INFO reported busy (flags %#x)\n",r7_status_flags);
+    CHECK(!r7_status_result && !(r7_status_flags & CIUKI_UPDATE_FLAG_BUSY) && !update_busy && !update_reading);
+    host_update_info_hook=0; host_update_read_hook=r7_hook; r7_status_result=-1; r7_status_flags=~0u;
+    q=r7_read("FEED.TXT",USER2,64); CHECK(!service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q)));
+    CHECK(!r7_status_result && !(r7_status_flags & CIUKI_UPDATE_FLAG_BUSY) && !update_busy && !update_reading);
+    /* A writer waits for the reader: two seconds then EBUSY, the update flag given back... */
+    r7_write_too=true; host_sleep_release=0; host_sleep_release_reader=0;
+    q=r7_read("FEED.TXT",USER2,64); CHECK(!service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q)));
+    CHECK(r7_writer_result==-EBUSY && r7_writer_sleeps==200 && host_sleep_ms==2000 && host_update_clears_admin==r7_clears);
+    CHECK(!update_busy && !update_reading);
+    /* ...or runs once the reader is done within the wait. */
+    host_sleep_release_reader=3;
+    q=r7_read("FEED.TXT",USER2,64); (void)service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q));
+    CHECK(r7_writer_result!=-EBUSY && r7_writer_sleeps==3 && host_update_clears_admin==r7_clears+1 && !update_busy && !update_reading);
+    host_sleep_release_reader=0; r7_write_too=false; host_update_read_hook=0;
+    /* A reader waits for a writer as INFO does. */
+    update_busy=true; host_sleeps=0; host_sleep_ms=0; calls=host_update_cache_calls;
+    q=r7_read("FEED.TXT",USER2,64);
+    CHECK(service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&q,sizeof(q))==-EBUSY && host_sleeps==200 && strstr(q.reason,"try again later"));
+    CHECK(host_update_cache_calls==calls && !update_reading);
+    update_busy=false; update_cached=false; memset(&update_view,0,sizeof(update_view)); host_sleeps=0; host_sleep_ms=0;
+    { struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+      for(unsigned i=0;i<sizeof(files)/sizeof(*files);i++) (void)vfs_delete(&t,files[i]);
+      (void)vfs_rmdir(&t,"C:/System/Update/Cache");
+      vfs_table_destroy(&t); }
+    puts("PASS fx-updatedist round 7: C:\\SYSTEM\\UPDATE's entries SYSTEM-only for administrators, standard users and "
+         "Guest (NATIVE.LAY readable); op UPDATE_CACHE READ copies at most the caller's length with size, UTC time and "
+         "name, refuses malformed buffers before the cache; INFO and READ never show as busy in STATUS; a writer waits for "
+         "the reader (EBUSY after two seconds, flag given back) and a reader for a writer");
 }
 /* fx-updateux: production syscall adapter, mock transaction boundary (the
  * real FAT transaction and cuts are covered by test_update_apply.c). */
@@ -1912,6 +2046,7 @@ int main(int argc,char **argv)
     test_census_refusals(); /* fx-census */
     test_update_cache_admission(); /* fx-updatedist */
     test_update_stage_cache_path(); /* fx-updatedist round 3 */
+    test_update_round7(); /* fx-updatedist round 7 */
     test_updateux_adapter();
 #ifdef CIUKI_POLICY_COVERAGE
     h13_native(); h13_cost(); /* sec-k08: H13 native frontend and bounded cost */

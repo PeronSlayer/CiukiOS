@@ -123,6 +123,24 @@ int ciuki_system_log_read(unsigned scope,const char *name,uint32_t offset,void *
     if (offset<(uint32_t)size && capacity) { fseek(f,(long)offset,SEEK_SET); *got=fread(buffer,1,capacity,f); }
     fclose(f); return 0;
 }
+/* fx-updatedist round 7: ciuki_update_read (op UPDATE_CACHE READ) serves <root>/system/update/<name>. */
+static unsigned update_reads;
+int ciuki_update_read(const char *name,void *buffer,size_t capacity,size_t *got,uint32_t *total,uint32_t *written_utc)
+{
+    assert(name && buffer && capacity>=1 && capacity<=CIUKI_UPDATE_CACHE_FEED_MAX);
+    update_reads++;
+    if (got) *got=0;
+    if (total) *total=0;
+    if (written_utc) *written_utc=0;
+    if (strcmp(name,"BASE.TXT") && strcmp(name,"APPLIED.TXT") && strcmp(name,"FEED.TXT")) { errno=EINVAL; return -1; }
+    char p[4096]; snprintf(p,sizeof(p),"%s/system/update/%s",root,name);
+    FILE *f=fopen(p,"rb"); if (!f) { errno=ENOENT; return -1; }
+    fseek(f,0,SEEK_END); long size=ftell(f); fseek(f,0,SEEK_SET);
+    size_t n=fread(buffer,1,capacity,f); fclose(f);
+    if (got) *got=n;
+    if (total) *total=(uint32_t)size;
+    return 0;
+}
 int ciuki_system_log_list(unsigned scope,unsigned index,char name[CIUKI_SYSTEM_LOG_NAME_MAX],uint32_t *total)
 {
     if (!log_service) { errno=ENOSYS; return -1; }
@@ -323,6 +341,15 @@ int main(int argc,char **argv)
     assert(!io.size(io.ctx,"log:BOOT.LOG",&bytes) && bytes>40);
     char buf[64]; size_t got=0; assert(!io.read(io.ctx,"log:BOOT.LOG",6,buf,4,&got) && got==4 && !memcmp(buf,"VMM ",4));
     assert(io.size(io.ctx,"log:BOOT2.LOG",&bytes)==-ENOENT && !io.size(io.ctx,"file:/System/BUILD.TXT",&bytes));
+    /* fx-updatedist round 7: BASE.TXT (SYSTEM-only C:\SYSTEM\UPDATE) through the kernel's READ, also at an offset */
+    assert(io.size(io.ctx,"update:BASE.TXT",&bytes)==-ENOENT);
+    put("/system/update/BASE.TXT","0123456789abcdef\n");
+    unsigned reads_before=update_reads;
+    assert(!io.size(io.ctx,"update:BASE.TXT",&bytes) && bytes==17);
+    assert(!io.read(io.ctx,"update:BASE.TXT",10,buf,4,&got) && got==4 && !memcmp(buf,"abcd",4));
+    assert(!io.read(io.ctx,"update:BASE.TXT",17,buf,4,&got) && got==0);
+    assert(update_reads==reads_before+3 && io.size(io.ctx,"update:FEEDSEQ.TXT",&bytes)==-EINVAL);
+    { char rm[4096]; assert(!unlink(map("/system/update/BASE.TXT",rm))); }
     /* An older kernel (ENOSYS): the LOGS folder itself; no user scope. */
     log_service=0;
     machine=0; for (unsigned i=0;!io.list(io.ctx,i,leaf,&bytes);i++) { assert(strncmp(leaf,"ulog:",5)); machine++; }

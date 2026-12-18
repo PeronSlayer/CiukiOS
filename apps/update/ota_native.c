@@ -333,18 +333,19 @@ int ota_native_local(struct ota_local *out)
 }
 int ota_native_last_feed(char *text, size_t cap, size_t *bytes, int64_t *checked_utc)
 {
-    struct stat st;
-    const char *path = UPDATE_FEED_TEXT;
-    /* Round 6 (finding 3b): the kernel writes FEEDTXT.NEW, then replaces
-     * FEED.TXT with it; after a cut between the two it reads FEEDTXT.NEW as
-     * the stored feed, and so does this. */
-    if (stat(path, &st)) {
-        int e = errno;
-        if (e != ENOENT || stat(UPDATE_FEED_TEXT_NEW, &st)) return -e;
-        path = UPDATE_FEED_TEXT_NEW;
-    }
-    if (checked_utc) *checked_utc = (int64_t)st.st_mtime;
-    return text ? read_small(path, text, cap, bytes) : 0;
+    /* Round 7 (review r6 finding 3): C:\SYSTEM\UPDATE is SYSTEM-only, so
+     * no program of this session holds FEED.TXT open against the kernel's
+     * writes: the kernel reads it (op UPDATE_CACHE READ; FEEDTXT.NEW after a
+     * cut between FEED's two renames, round 6) and gives its write time. */
+    char probe;
+    size_t got = 0, want = text && cap > 1 ? cap - 1 : 0;
+    if (want > CIUKI_UPDATE_CACHE_FEED_MAX) want = CIUKI_UPDATE_CACHE_FEED_MAX;
+    uint32_t written = 0;
+    if (bytes) *bytes = 0;
+    if (ciuki_update_read("FEED.TXT", want ? text : &probe, want ? want : 1, &got, NULL, &written)) return -errno;
+    if (checked_utc) *checked_utc = written ? (int64_t)written : -1;
+    if (want) { text[got] = 0; if (bytes) *bytes = got; }
+    return 0;
 }
 bool ota_native_admin(void)
 {

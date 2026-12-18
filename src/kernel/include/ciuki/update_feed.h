@@ -105,7 +105,9 @@ static inline bool update_feed_dos_sha(const char *text, size_t n, char out[65])
     for (size_t i = 0; i <= 64; i++) out[i] = folded[i];
     return true;
 }
-/* Decimal without sign or leading zero, at most max. */
+/* Decimal without sign or leading zero, at most max. Round 7 (review r6
+ * nit 9): a digit above max is refused before max - d, which wrapped for a
+ * max below 9 ("9" read against a max of 8). */
 static inline bool update_feed_decimal(const char *s, size_t n, uint64_t max, uint64_t *out)
 {
     if (!n || n > 20 || (n > 1 && s[0] == '0')) return false;
@@ -113,7 +115,7 @@ static inline bool update_feed_decimal(const char *s, size_t n, uint64_t max, ui
     for (size_t i = 0; i < n; i++) {
         if (s[i] < '0' || s[i] > '9') return false;
         unsigned d = (unsigned)(s[i] - '0');
-        if (v > (max - d) / 10u) return false;
+        if (d > max || v > (max - d) / 10u) return false;
         v = v * 10u + d;
     }
     *out = v; return true;

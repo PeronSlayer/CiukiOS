@@ -232,6 +232,13 @@ struct update_cache_state {
  * takes the update flag for INFO); never writes the boot memory, but
  * remembers a FEED.TXT whose signature it verified. */
 int update_cache_info(struct vfs_table *, unsigned drive, const char *channel, struct update_cache_state *);
+/* Round 7 (review r6 finding 3): op UPDATE_CACHE READ. name "" or
+ * FEED.TXT (FEEDTXT.NEW when FEED.TXT is absent), APPLIED.TXT or BASE.TXT
+ * (any case), else -EINVAL: up to cap bytes into buf (*got), the file's size
+ * (*total) and its FAT write date and time (local time). -ENOENT when
+ * absent, -EBUSY for a sharing conflict, -EIO for a damaged entry. */
+int update_cache_read(struct vfs_table *, unsigned drive, const char *name, void *buf, size_t cap,
+                      uint32_t *total, size_t *got, uint16_t *write_date, uint16_t *write_time);
 /* message = the 22-byte domain prefix and the feed text; sig = feed.sig (DER).
  * -EILSEQ bad signature; -ESTALE (116) older sequence, or the same sequence
  * with other bytes; -EINVAL malformed, another channel, or a channel other

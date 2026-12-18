@@ -56,8 +56,37 @@ int bootstat_update_arm(uint8_t limit,bool rollback_set,bool complete)
  * tests/host/fs/test_update_cache.c). Here only the adapter's admission is
  * under test: each entry point counts its calls and answers "not available". */
 unsigned host_update_cache_calls;
+/* Round 7: INFO calls host_update_info_hook (when set) while the syscall
+ * holds the flag it took for INFO. */
+void (*host_update_info_hook)(void);
 int update_cache_info(struct vfs_table *t, unsigned drive, const char *channel, struct update_cache_state *s)
-{ (void)t; (void)drive; (void)channel; memset(s,0,sizeof(*s)); host_update_cache_calls++; return -ENOSYS; }
+{ (void)t; (void)drive; (void)channel; memset(s,0,sizeof(*s)); host_update_cache_calls++;
+  if (host_update_info_hook) host_update_info_hook();
+  return -ENOSYS; }
+/* Round 7: READ copies host_update_read_text (host_update_read_error:
+ * the answer, default 0) with the FAT date and time given, records the name
+ * and capacity it got, and calls host_update_read_hook (when set) while the
+ * syscall holds its reader flag. */
+const char *host_update_read_text = "format=1\n";
+int host_update_read_error;
+uint16_t host_update_read_date, host_update_read_time;
+unsigned host_update_read_calls;
+size_t host_update_read_cap;
+char host_update_read_name[64];
+void (*host_update_read_hook)(void);
+int update_cache_read(struct vfs_table *t, unsigned drive, const char *name, void *buf, size_t cap,
+                      uint32_t *total, size_t *got, uint16_t *write_date, uint16_t *write_time)
+{
+    (void)t; (void)drive; host_update_cache_calls++; host_update_read_calls++; host_update_read_cap = cap;
+    snprintf(host_update_read_name, sizeof(host_update_read_name), "%s", name ? name : "");
+    *total = 0; *got = 0; *write_date = 0; *write_time = 0;
+    if (host_update_read_hook) host_update_read_hook();
+    if (host_update_read_error) return host_update_read_error;
+    size_t n = strlen(host_update_read_text);
+    *total = (uint32_t)n; *got = n < cap ? n : cap; memcpy(buf, host_update_read_text, *got);
+    *write_date = host_update_read_date; *write_time = host_update_read_time;
+    return 0;
+}
 /* Round 3: FEED receives the kernel clock (host_update_feed_now: the last
  * value, -1 when the clock is not valid); REPAIR counts its calls. Round 4:
  * REPAIR records the channel and the administrator's sequence it got, and
