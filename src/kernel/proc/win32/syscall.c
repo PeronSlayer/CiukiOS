@@ -96,6 +96,12 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
     bool copied = !err;
     if (!err) err = w32_record_validate(record, bytes, self->process->personality==PROC_WIN32);
     w32_record_key(record, bytes, copied, !err, operation, action);  /* fx-hlfix */
+    if (copied && bytes>=sizeof(struct ciuki_w32_header)) {   /* fx-gtad3d round 3: w32_stop_report */
+        struct task *k=g_current;
+        k->w32_call_op=*operation; k->w32_call_action=*action;
+        for (unsigned i=0;i<4;i++) k->w32_call_words[i]=bytes>=(4+i+1)*4 ? record[4+i] : 0;
+        k->w32_call_since=w32_now(); k->w32_in_call=true;
+    }
     uint32_t status = 0;
     bool replaced = false;
     if (!err) {
@@ -266,13 +272,16 @@ int32_t w32_syscall(struct trap_frame *tf)
      * counters untouched until an ordinary syscall performs bookkeeping. */
     if(tf->edx==W32_DIAGNOSTIC){
         uint32_t operation=0,action=0;
-        return w32_dispatch_record(tf,thread,&operation,&action);
+        int32_t result=w32_dispatch_record(tf,thread,&operation,&action);
+        task->w32_in_call=false;
+        return result;
     }
     uint64_t start=w32_now(), blocked=task->blocked_ticks;
     uint32_t operation=0, action=0;
     if (thread) { task->w32_activity_pid=thread->process->pid; task->w32_activity_tid=thread->tid; }
     w32_latency_begin(task,start);
     int32_t result=w32_dispatch_record(tf,thread,&operation,&action);
+    task->w32_in_call=false;
     if (thread) w32_latency_record(task,thread,start,w32_now(),blocked,operation,action);
     return result;
 }
@@ -383,6 +392,10 @@ void w32_native_call_begin(const struct trap_frame *tf,uint64_t *start,uint64_t 
         if (thread) { g_current->w32_activity_pid=thread->process->pid; g_current->w32_activity_tid=thread->tid; }
     }
     w32_latency_begin(g_current,*start);
+    g_current->w32_call_op=W32_NATIVE_DIAGNOSTIC; g_current->w32_call_action=tf->eax;
+    g_current->w32_call_words[0]=tf->ebx; g_current->w32_call_words[1]=tf->ecx;
+    g_current->w32_call_words[2]=tf->edx; g_current->w32_call_words[3]=tf->esi;
+    g_current->w32_call_since=*start; g_current->w32_in_call=true;
     if (tf->eax==CIUKI_SYS_CHANNEL_RECV || tf->eax==CIUKI_SYS_CHANNEL_SEND) {
         struct proc_thread *thread=proc_thread_for(g_current);
         g_current->w32_call_peer=thread ? channel_peer_pid(thread->process,(int32_t)tf->ebx) : 0;
@@ -415,6 +428,7 @@ void w32_native_call_begin(const struct trap_frame *tf,uint64_t *start,uint64_t 
 }
 void w32_native_call_end(uint32_t nr,uint64_t start,uint64_t blocked)
 {
+    g_current->w32_in_call=false;
     struct proc_thread *thread=proc_thread_for(g_current);
     if (!thread) return;
     if (!g_current->w32_wait_kind && g_current->blocked_ticks>blocked &&
@@ -424,4 +438,44 @@ void w32_native_call_end(uint32_t nr,uint64_t start,uint64_t blocked)
      * have emptied it; the queue status page follows (no wake is due). */
     if ((nr==CIUKI_SYS_CHANNEL_RECV || nr==CIUKI_SYS_INPUT_READ) && w32_status_process)
         w32_status_process(thread->process);
+}
+
+/* fx-gtad3d round 3 (item 2): the calls a process's threads were still in
+ * when it was ended (End Task, a kill). T23 boot 187: three GTA III threads
+ * entered a call during a lease revoke and never returned; their waits end
+ * only with the call, so neither [win32] wait-object nor syscall-slow named
+ * them, and the protection trace had ended at the copy check. One record a
+ * thread in a call (at most W32_STOP_REPORT_MAX), written before the threads
+ * are interrupted: the call (as the activity record's longest= names it),
+ * how long it has run, its first four argument words (for a wait: the
+ * handle count and handles, or the address), its wait class, and the task a
+ * kernel dependency names as the holder. */
+#define W32_STOP_REPORT_MAX 16u
+void w32_stop_report(struct process *p)
+{
+    unsigned reported=0, omitted=0;
+    for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct proc_thread *t=proc_thread_slot(i);
+        if (!t || t->process!=p || !t->task || t->task==g_current) continue;
+        struct task *k=t->task;
+        uint32_t f=irq_save();
+        bool in=t->in_syscall && k->w32_in_call && task_alive(k);
+        uint32_t op=k->w32_call_op, action=k->w32_call_action, kind=k->w32_wait_kind, timeout=k->w32_wait_timeout;
+        uint32_t words[4]={k->w32_call_words[0],k->w32_call_words[1],k->w32_call_words[2],k->w32_call_words[3]};
+        uint64_t since=k->w32_call_since;
+        bool blocked=k->state==T_BLOCKED;
+        const struct task *holder=k->depends_on;
+        char holder_name[16]="none"; uint32_t holder_id=0;
+        if (holder) { memcpy(holder_name,holder->name,sizeof(holder_name)); holder_name[15]=0; holder_id=holder->id; }
+        irq_restore(f);
+        if (!in) continue;
+        if (reported==W32_STOP_REPORT_MAX) { omitted++; continue; }
+        reported++;
+        uint64_t now=w32_now();
+        klog("[win32] stop-thread pid=%u tid=%u task=%u state=%s call=%s:%u:%u call_ms=%llu wait=%s timeout=%u args=%08x:%08x:%08x:%08x holder=%s#%u",
+             p->pid,t->tid,k->id,blocked ? "blocked" : "ready",w32_call_name(op,action),op,action,
+             (unsigned long long)(now>since ? now-since : 0),w32_wait_name(kind,blocked,op),timeout,
+             words[0],words[1],words[2],words[3],holder_name,holder_id);
+    }
+    if (omitted) klog("[win32] stop-thread pid=%u omitted=%u",p->pid,omitted);
 }

@@ -115,7 +115,12 @@ void kmutex_unlock(struct kmutex *m){assert(m->owner);m->owner=0;assert(!pthread
 /* fx-q3vise: the first frame of each grant is recorded once. */
 static unsigned first_frames;static char first_frame_line[160];
 static unsigned method_records;static char method_line[160];
+/* fx-gtad3d round 3: the cause the watchdog names for a lease it ends. */
+static unsigned revoke_causes;static char revoke_cause_line[160];
 void klog(const char *fmt,...){
+    if(strstr(fmt,"present_lease=revoke-cause")){
+        va_list ap;va_start(ap,fmt);vsnprintf(revoke_cause_line,sizeof(revoke_cause_line),fmt,ap);va_end(ap);revoke_causes++;return;
+    }
     if(strstr(fmt,"[3d] present method=")){
         va_list ap;va_start(ap,fmt);vsnprintf(method_line,sizeof(method_line),fmt,ap);va_end(ap);method_records++;return;
     }
@@ -631,6 +636,34 @@ static void composition_tests(void)
     desktop_reaped=false;grant_available=true;
     puts("PASS fx-u13glerror composed desktop death returns the orphaned mode without waiting on its inactive grant");
 }
+/* fx-gtad3d round 3 (item 2): T23 boot 187 ended GTA III's lease with a
+ * revoke nobody asked for, ten seconds after the grant, no frame having
+ * reached it: the first-frame deadline. The record names that cause; a
+ * frame in time, and a composed lease, keep it. */
+static void revoke_cause_tests(void)
+{
+    struct ciuki_w32_display_args a,q;
+    unsigned before=revoke_causes;
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active && awaiting_first_frame);
+    g_ticks+=9999;display_present_poll();assert(active && revoke_causes==before);
+    g_ticks+=2;display_present_poll();
+    assert(!active && revoke_causes==before+1 && strstr(revoke_cause_line,"cause=first-frame") &&
+           strstr(revoke_cause_line,"granted_ms=10001"));
+    complete();
+    /* A frame before the deadline: no revoke at the deadline. */
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active);
+    q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error && !awaiting_first_frame);
+    g_ticks+=20000;display_present_poll();assert(active && revoke_causes==before+1);
+    q=holder_args(&a,W32_DISPLAY_REVOKE);w32_display_call(&dt,&q);assert(!q.error && !active);
+    assert(revoke_causes==before+1);   /* a requested revoke is not the watchdog's */
+    complete();
+    /* The desktop gone: named as such. */
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active);
+    desktop_reaped=true;orphan_result=0;display_present_poll();desktop_reaped=false;
+    assert(!active && revoke_causes==before+2 && strstr(revoke_cause_line,"cause=desktop-exit"));
+    restore_attempts=0;complete();
+    puts("PASS fx-gtad3d revoke cause: the watchdog names first-frame (10 s without a frame), desktop-exit; requested revokes and leases with a frame are not recorded");
+}
 int main(void)
 {
     memset(user,1,sizeof(user));
@@ -794,6 +827,7 @@ int main(void)
     display_present_poll();assert(active);
     assert(display_present_revoke_kernel()==1);complete();
     puts("PASS fx-ddraw8: a faulted lease holder (process still live behind its crash dialog) loses the lease at the next poll");
+    revoke_cause_tests();
     orphan_tests();
     composition_tests();
     return 0;

@@ -3780,6 +3780,6 @@ int main(int argc, char **argv)
     }
 #endif
     test_context_extended_precedence();test_context_zero_fcw();
-    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_safedisc_identity();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();test_commitwait();
+    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_safedisc_identity();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_stop_report();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();test_commitwait();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

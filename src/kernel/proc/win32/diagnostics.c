@@ -103,6 +103,7 @@ struct w32_diagnostic_state {
     uint32_t wine;     /* fx-oopcom: [win32] wine records (Wine ERR/FIXME sites) */
     uint32_t wine_text; /* fx-gtad3d: [win32] wine-text records (WineD3D adapter creation) */
     uint32_t d3d_query; /* fx-gtad3d round 2: [win32] d3d-query records (IDirect3D8/9 answers) */
+    uint32_t d3d_query_reserved; /* fx-gtad3d round 3: deciding answers after the 128 */
     uint32_t protect,protect_faults; /* fx-safedisc round 6: [win32] protect records */
     uint32_t protect_access;         /* fx-safedisc round 10: delivered page faults */
     struct w32_protect_class protect_classes[W32_PROTECT_CLASSES]; /* fx-gtasysinfo */
@@ -680,12 +681,20 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
                 o->tid,o->handle,o->bytes,o->duration,o->written,o->answer,raw);
     }
 }
+/* fx-gtad3d round 3 (review r2 finding 2): ntdll sends the hand-over END
+ * from bind_imports with the loader lock held (protect_trace.c
+ * prepare_imports), so its dump is capped like a checkpoint's (512 lines,
+ * the newest kept): through a 38400-baud COM1 the whole remaining budget
+ * (about 1,400 lines on boot 187) would hold every other thread of the
+ * program at the loader lock for tens of seconds. */
+#define TRACE_HANDOVER_LINES 512u
 static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const char *reason){
     uint32_t flags=irq_save();
     if(s->trace_state!=1 || !s->trace_ring){irq_restore(flags);return;}
     s->trace_state=2;
     struct trace_ring *ring=s->trace_ring;
     uint32_t remaining=CIUKI_W32_TRACE_LIMIT-s->trace_logged;
+    if(!diag_cmp(reason,"handover")&&remaining>TRACE_HANDOVER_LINES)remaining=TRACE_HANDOVER_LINES;
     irq_restore(flags);
     trace_dump(p,s,ring,reason,remaining);
 }
@@ -1791,7 +1800,8 @@ demand_overflow:
     }
     if(d3d_query){
         /* Bounded per process: 128 records, then one suppressed line (the
-         * DLL sends each distinct answer once, at most 96). The payload is
+         * DLL sends each distinct answer once, at most 96 plus 16 deciding
+         * ones per module), then at most 16 deciding answers. The payload is
          * untrusted: a query of the table below and nine hexadecimal
          * numbers of one to eight digits; the record prints the table's
          * name and the numbers, never received text. */
@@ -1814,11 +1824,17 @@ demand_overflow:
             if(!digits||(k<8&&reason[at]!=':')||(k==8&&reason[at]))return;
             v[k]=x;at++;
         }
+        /* fx-gtad3d round 3 (review r2 finding 3): the answers that decide
+         * a program's path (GetDeviceCaps, CreateDevice, a failed HRESULT,
+         * no adapter or no mode) keep 16 records of their own after the
+         * 128: a long enumeration cannot hide them. */
+        bool counted=api==0||api==2;
+        bool deciding=api==9||api==10||(counted?v[4]==0:(v[4]&0x80000000u)!=0);
         if(s->d3d_query>=128){
             if(s->d3d_query==128){s->d3d_query++;klog("[win32] d3d-query pid=%u suppressed",t->process->pid);}
-            return;
-        }
-        s->d3d_query++;
+            if(!deciding||s->d3d_query_reserved>=16)return;
+            s->d3d_query_reserved++;
+        } else s->d3d_query++;
         klog("[win32] d3d-query pid=%u tid=%u version=%u api=%s adapter=%u args=%x:%x:%x result=%08x values=%x:%x:%x:%x",
              t->process->pid,t->tid,version,d3d_query_apis[api],v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8]);
         return;
@@ -2310,6 +2326,9 @@ void w32_diagnostic_exit(struct process *p){
 }
 void w32_process_stopping(struct process *p,uint32_t signal){
     if(p->personality!=PROC_WIN32)return;
+    /* fx-gtad3d round 3: an ended process names the calls its threads are in. */
+    extern void w32_stop_report(struct process *) __attribute__((weak));
+    if(signal&&w32_stop_report)w32_stop_report(p);
     struct w32_diagnostic_state *s=diag_state(p);if(!s)return;
     if(signal&&p->w32->exit_reason==W32_EXIT_NORMAL)p->w32->exit_reason=W32_EXIT_KILLED;
     if(!s->configured){

@@ -428,8 +428,33 @@ static void d3d_query_records(void){
         CHECK((i>128)==!diagnostic_log[0]);
     }
     CHECK(p->w32->diagnostics->d3d_query==129);
+    /* fx-gtad3d round 3 (review r2 finding 3): after the 128, the deciding
+     * answers keep 16 records: GetDeviceCaps, CreateDevice, a failed
+     * HRESULT, no adapter or no mode. A successful check or a non-zero count
+     * stays suppressed. */
+    static const char *const deciding[]={
+        "d3d-query check=GetDeviceCaps:0:1:0:0:0:%x:0:0:0 module=d3d8.dll",
+        "d3d-query check=CreateDevice:0:1:40:%x:0:280:1e0:1:50 module=d3d8.dll",
+        "d3d-query check=CheckDeviceFormat:0:1:16:%x:8876086a:1:3:0:0 module=d3d8.dll",
+        "d3d-query check=GetAdapterModeCount:%x:0:0:0:0:0:0:0:0 module=d3d9.dll",
+        "d3d-query check=GetAdapterCount:0:0:0:%x:0:0:0:0:0 module=d3d9.dll",
+    };
+    static const char *const routine[]={
+        "d3d-query check=CheckDeviceFormat:0:1:16:%x:0:1:3:0:0 module=d3d8.dll",
+        "d3d-query check=GetAdapterModeCount:%x:0:0:0:14:0:0:0:0 module=d3d9.dll",
+    };
+    unsigned kept=0;
+    for(unsigned i=0;i<20;i++){
+        diagnostic_log[0]=0;snprintf((char *)a.payload,sizeof(a.payload),routine[i%2],i);w32_diagnostic_record(t,&a);
+        CHECK(!diagnostic_log[0]);
+        diagnostic_log[0]=0;snprintf((char *)a.payload,sizeof(a.payload),deciding[i%5],i);w32_diagnostic_record(t,&a);
+        CHECK((i<16)==!!strstr(diagnostic_log,"[win32] d3d-query pid="));
+        kept+=!!diagnostic_log[0];
+    }
+    CHECK(kept==16&&p->w32->diagnostics->d3d_query==129&&p->w32->diagnostics->d3d_query_reserved==16);
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS d3d-query records: an IDirect3D8/9 answer as the kernel's API name and nine numbers, 128 per process");
+    puts("PASS fx-gtad3d round 3 d3d-query reserve: 16 deciding answers after the 128");
 }
 static void trace_request(struct proc_thread *t,struct ciuki_w32_diagnostic *a,struct ciuki_w32_trace *r){
     memset(r->module+strlen(r->module),0,sizeof(r->module)-strlen(r->module));
@@ -569,6 +594,25 @@ static void bounded_import_trace(void){
         destroy_win32(p);diagnostic_log[0]=0;
     }
     puts("PASS fx-gtad3d trace hand-over: ring dumped with reason=handover, module from the kernel's list, window closed");
+    /* fx-gtad3d round 3 (review r2 finding 2): the hand-over arrives with the
+     * loader lock held, so its dump is capped at 512 lines, the newest kept;
+     * an ordinary END still dumps the whole tail. */
+    for(unsigned handover=0;handover<2;handover++){
+        t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll",.symbol="VirtualProtect"};
+        for(unsigned n=1;n<=3000;n++){r.id=n;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);}
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_END,.symbol="handover"};
+        strcpy(r.module,handover?"d3d8.dll":"c_users_mario.dll");
+        diagnostic_log[0]=0;trace_request(t,&a,&r);
+        unsigned dumped=0;for(const char *q=diagnostic_log;*q;q++)if(*q=='\n')dumped++;
+        CHECK(strstr(diagnostic_log,"id=3000 module=kernel32.dll")&&a.status==CIUKI_W32_TRACE_OFF);
+        CHECK(strstr(diagnostic_log,handover?"reason=handover ":"reason=end "));
+        if(handover)CHECK(dumped==513&&!strstr(diagnostic_log,"id=2000 module=kernel32.dll")); /* event line + 512 */
+        else CHECK(dumped>3000&&strstr(diagnostic_log,"id=1 module=kernel32.dll"));
+        destroy_win32(p);diagnostic_log[0]=0;
+    }
+    puts("PASS fx-gtad3d round 3 hand-over dump: 512 lines, the newest kept; an ordinary end dumps the whole tail");
     /* A process exit flushes a window even without a dialog. */
     t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
     r.event=CIUKI_W32_TRACE_BEGIN;trace_request(t,&a,&r);

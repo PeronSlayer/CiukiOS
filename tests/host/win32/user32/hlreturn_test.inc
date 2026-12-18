@@ -25,11 +25,19 @@ static DWORD hr_w,hr_h;
 static unsigned hr_grants,hr_renderer_frames,hr_stale;
 static void (*hr_observe)(void);
 static DWORD hr_resident_seen;
+/* fx-gtad3d round 3: a RAM FRAME after a resident SHOW starts from the
+ * picture that SHOW displayed (src/kernel/core/display_present.c frame ->
+ * resident_frame_home moves the primary home to row 0), so a partial FRAME
+ * changes only its rectangle. Off: the cases written before keep their
+ * model. */
+static BOOL hr_resident_home;
+static void hr_sync_scanout(void);
 /* The resident model keeps its own storage: take what it shows. */
 static void hr_take(void) {
   if (resident_model_enabled && resident_model_shown) {
     for (DWORD y=0;y<hr_h;y++) for (DWORD x=0;x<hr_w;x++) hr_screen[y*hr_w+x]=resident_model_pixel(x,y);
     hr_resident_seen=1;
+    if (hr_resident_home) hr_sync_scanout();
   }
   if (hr_observe) hr_observe();
 }
@@ -130,7 +138,7 @@ static void hr_start(const char *offer,DWORD bpp) {
   extern int modeseam_inventory;
   modeseam_inventory=1;
   hr_offer=offer;hr_bpp=bpp;hr_w=640;hr_h=480;
-  hr_grants=hr_renderer_frames=hr_stale=0;hr_observe=0;hr_resident_seen=0;
+  hr_grants=hr_renderer_frames=hr_stale=0;hr_observe=0;hr_resident_seen=0;hr_resident_home=0;
   resident_model_enabled=1;resident_model_reset();resident_model_bpp=bpp;
   resident_model_observe=hr_take;gm_frame_hook=hr_frame;desk_reply_hook=hr_lease_reply;
   hr_menu=gm_window(WS_VISIBLE|WS_POPUP,0,0,640,480,0,HR_MENU_OLD);
@@ -1034,6 +1042,7 @@ static void hr_stopped(unsigned erases) {
 }
 static void hr_case_erase(void) { hr_stopped(1); }
 static void hr_case_stopped(void) { hr_stopped(3); }
+#include "gtad3d_movie_test.inc" /* fx-gtad3d round 3 */
 static void test_hlreturn(const char *only) {
   host_modules=real_gdi=1;u32_gdi=0;u32_gdi_ensure();
   gm_brush=host_gdi_proc("CreateSolidBrush");gm_delete=host_gdi_proc("DeleteObject");
@@ -1045,7 +1054,9 @@ static void test_hlreturn(const char *only) {
     {"refused",hr_case_refused},{"dinput",hr_case_dinput},{"foreground",hr_case_foreground},{"risen",hr_case_risen},
     {"return",hr_case_return},{"launch",hr_case_launch},{"hidden",hr_case_hidden},
     {"pieces",hr_case_pieces},{"bounded",hr_case_bounded},
-    {"erase",hr_case_erase},{"stopped",hr_case_stopped}};
+    {"erase",hr_case_erase},{"stopped",hr_case_stopped},
+    {"movie",hr_case_movie},{"movie-child",hr_case_movie_child},{"movie-after",hr_case_movie_after},
+    {"movie-box",hr_case_movie_box}};
   const char *offer=getenv("CIUKI_HLRETURN_OFFER"),*depth=getenv("CIUKI_HLRETURN_BPP");
   CHECK(offer && depth);
   for (unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++) if (!strcmp(only,cases[i].name)) {

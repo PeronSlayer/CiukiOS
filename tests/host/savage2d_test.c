@@ -1762,6 +1762,13 @@ int main(void)
     unsigned stop_costs=log_matches("[accel] savage stop-cost us=");
     CHECK(!acceleration->stop(acceleration->ctx)); acceleration=NULL;
     CHECK(log_matches("[accel] savage stop-cost us=")==stop_costs+1 && log_matches("leave_vt=own")>=1);   /* fx-modeset */
+    /* fx-gtad3d round 3: the stop's hardware delays and safe-point time. */
+    {
+        const char *cost=0;
+        for (unsigned i=0;i<accel_count && i<ACCEL_LOG_CAP;i++)
+            if (strstr(accel_log[i],"[accel] savage stop-cost us=")) cost=accel_log[i];
+        CHECK(cost && strstr(cost," delays=") && strstr(cost," delay_us=") && strstr(cost," wait_us=") && strstr(cost," level="));
+    }
     CHECK(reg_claim<0 && cursor_claim<0 && port_claim<0 && offscreen_claim<0 && cob_claim<0 && !registers && !cursor_mapping);
     savage2d_module_release();
     CHECK(window_releases>=1 && !register_window && !cursor_window && !mmio_window && !scratch_window && !offscreen_window);

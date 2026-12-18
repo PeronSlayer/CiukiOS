@@ -2978,9 +2978,19 @@ static void init_report(struct savage2d *s)
     trace_us += activation_now(activation_ctx) - start;
 }
 static struct hw_poll_budget owner_poll_budget;
+/* fx-gtad3d round 3 (item 3): what a stop waited for. runtime_stop's cost
+ * record gives the hardware delays the stop asked for (the upstream usleep()
+ * of SavageGEReset and the mode restore, xf86-video-savage 2.3.9
+ * savage_driver.c 4369-4415) and the time its safe points gave to other
+ * tasks, so a long stop shows whether the engine or the CPU kept it. */
+static bool stop_metering;
+static uint64_t stop_delays, stop_delay_us, stop_wait_us;
 static void owner_wait_point(void)
 {
+    if (!stop_metering) { hw_poll_point(&owner_poll_budget); return; }
+    uint64_t before=hw_now(0);
     hw_poll_point(&owner_poll_budget);
+    stop_wait_us+=hw_now(0)-before;
 }
 /* Shadow, MMIO, ports and bulk emission share one elapsed/access budget. */
 void savage2d_wait_point(void) { owner_wait_point(); }
@@ -3150,11 +3160,13 @@ static void hw_port_write(void *ctx, uint16_t port, uint8_t value)
 static int hw_delay(void *ctx, uint32_t us)
 {
     (void)ctx;
+    if (stop_metering && us) stop_delays++;
     while (us) {
         uint32_t part = us > 500 ? 500 : us;
         int err = udelay(part);
         if (err) return err;
         us -= part;
+        if (stop_metering) stop_delay_us += part;
         /* fx-q3audio: a kernel safe point between 500 us steps (f0-42 R1):
          * the engine waits of a 3D job or a GE reset no longer hold the CPU
          * from the audio refill. The mutex stays held during probe waits. */
@@ -3598,7 +3610,15 @@ void savage2d_evidence(struct display_driver_evidence *out, bool read_cursor)
  * breakdown). leave_vt: own (upstream LeaveVT of the engine DDX), provider
  * (the native lease's end restores, see stop_engine_as) or none. */
 static uint64_t stop_now(const struct savage2d *s) { return s->io.now_us ? s->io.now_us(s->io.ctx) : 0; }
+static int runtime_stop_steps(void *ctx);
 static int runtime_stop(void *ctx)
+{
+    stop_delays=stop_delay_us=stop_wait_us=0; stop_metering=true;
+    int err=runtime_stop_steps(ctx);
+    stop_metering=false;
+    return err;
+}
+static int runtime_stop_steps(void *ctx)
 {
     /* fx-war2fs: the shared 3D owner requires proven idle, whereas its stop
      * check does not drain the 2D engine. Prove completion while fbdev has
@@ -3671,9 +3691,12 @@ static int runtime_stop(void *ctx)
      * unregistered before its module text goes, kernel/notifier.c v6.12). */
     if (hangdiag_display_reporter) hangdiag_display_reporter(0);
     uint64_t t4=stop_now(cost);
-    klog("[accel] savage stop-cost us=%llu sync_us=%llu render3d_us=%llu engine_us=%llu release_us=%llu leave_vt=%s",
+    klog("[accel] savage stop-cost us=%llu sync_us=%llu render3d_us=%llu engine_us=%llu release_us=%llu leave_vt=%s "
+         "delays=%llu delay_us=%llu wait_us=%llu level=%u",
          (unsigned long long)(t4-t0),(unsigned long long)(t1-t0),(unsigned long long)(t2-t1),
-         (unsigned long long)(t3-t2),(unsigned long long)(t4-t3),stop_leave_vt);
+         (unsigned long long)(t3-t2),(unsigned long long)(t4-t3),stop_leave_vt,
+         (unsigned long long)stop_delays,(unsigned long long)stop_delay_us,(unsigned long long)stop_wait_us,
+         g_current ? (unsigned)g_current->effective_priority : 0u);
     return 0;
 }
 /* Private migration mapping; generic storage and filename policy live in the

@@ -96,6 +96,8 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn('PASS wine-text records',r.stdout)   # fx-gtad3d
         self.assertIn('PASS fx-gtad3d trace hand-over',r.stdout)   # fx-gtad3d round 2
         self.assertIn('PASS d3d-query records',r.stdout)   # fx-gtad3d round 2
+        self.assertIn('PASS fx-gtad3d round 3 hand-over dump',r.stdout)   # review r2 finding 2
+        self.assertIn('PASS fx-gtad3d round 3 d3d-query reserve',r.stdout)   # review r2 finding 3
         (ROOT/'build/codex/f5-16-diagnostic-cases.log').write_text(r.stdout)
 
 

@@ -182,6 +182,13 @@ struct task {
     uint64_t w32_activity_deliberate;  /* fx-acc10: deliberate_blocked_ticks at the window start */
     uint32_t w32_activity_long_op, w32_activity_long_action, w32_activity_long_ms; /* longest call ended in the window */
     uint32_t w32_call_peer, w32_activity_long_peer; /* fx-q3ping: pid at the other end of the call's channel (0: none) */
+    /* fx-gtad3d round 3 (item 2): the Win32 or native call in progress
+     * (W32 operation and action, its first four argument words, its start),
+     * named by [win32] stop-thread when the process is ended while the call
+     * still runs. Set and cleared by proc/win32/syscall.c; diagnostic only. */
+    uint32_t w32_call_op, w32_call_action, w32_call_words[4];
+    uint64_t w32_call_since;
+    bool w32_in_call;
     uint64_t w32_slow_window;
     uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;
     uint32_t w32_file_window, w32_file_count;
