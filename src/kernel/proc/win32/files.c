@@ -1662,10 +1662,12 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       /* fx-cfgloss round 2: a handle on the null device (NUL) is a
        * character device, as on Windows: SetFilePointer(Ex) succeeds (NT
        * keeps a synchronous handle's position in its file object; the end
-       * is 0, null.sys FileStandardInformation), SetEndOfFile,
-       * FlushFileBuffers and SetFileTime have nothing to change and succeed,
-       * so the C runtime's text-mode "w+"/"a+" opens and CopyFile to NUL
-       * work. The native (POSIX) /dev/null keeps its ESPIPE/EINVAL. */
+       * is 0, null.sys FileStandardInformation), so the C runtime's
+       * text-mode "w+"/"a+" opens and CopyFile to NUL work. SetEndOfFile,
+       * FlushFileBuffers and SetFileTime fail with ERROR_INVALID_FUNCTION,
+       * as on Windows XP (null.sys has no flush or set-information handler;
+       * review r2 finding 1). The native (POSIX) /dev/null keeps its
+       * ESPIPE/EINVAL. */
       bool null_device = d->node->kind == PX_NULL;
       uint32_t null_error = 0;
       if (a->action == W32_F_SEEK && null_device) {
@@ -1690,17 +1692,18 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
           a->low = (uint32_t)pos;
           a->high = (uint32_t)((uint64_t)pos >> 32);
         }
-      } else if (a->action == W32_F_TRUNCATE && null_device)
-        e = (d->flags & O_ACCMODE) == O_RDONLY ? -EACCES : 0; /* needs FILE_WRITE_DATA */
-      else if (a->action == W32_F_TRUNCATE)
+      } else if ((a->action == W32_F_TRUNCATE || a->action == W32_F_FLUSH) && null_device) {
+        e = -EINVAL;
+        null_error = 1; /* ERROR_INVALID_FUNCTION */
+      } else if (a->action == W32_F_TRUNCATE)
         e = system_node(d->node) ? -EACCES : file_truncate_locked(d, d->position);
       else if (a->action == W32_F_FLUSH)
-        e = null_device ? 0 : file_sync_locked(d);
+        e = file_sync_locked(d);
       else if (a->action == W32_F_TIMES) {
         struct ciuki_w32_file_info f;
         if (!(o->u.file.access & 0x40000000u) || system_node(d->node))
           e = -EACCES;
-        else if (null_device) { }
+        else if (null_device) { e = -EINVAL; null_error = 1; } /* ERROR_INVALID_FUNCTION */
         else if ((e = file_description_authorize_locked(d, POLICY_META))) { } /* sec-k03 */
         else if (a->bytes != sizeof(f) ||
                  copy_from_user(&f, a->buffer, sizeof(f)))

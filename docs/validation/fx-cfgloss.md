@@ -136,7 +136,7 @@ UTC.
 | Forward-slash UNC (#1) | "Device name" comes from the classifier, never from the shape of the full path. `//server/laser` prints again, and new files under `//server/share` are created. | review r1 |
 | Folder | The folder before a device name must exist; otherwise every call answers ERROR_PATH_NOT_FOUND (3). This also gives the DOS `IF EXIST dir\NUL` idiom. | Wine `RtlDosPathNameToNtPathName_U` (`is_valid_directory`) |
 | CreateFile on NUL | Every disposition opens the device. Last error is 0, never 183 (#11). DELETE_ON_CLOSE gives 87. There is no share-mode check: each open is independent (#5). | ReactOS `null.sys` (create Information 0); Wine `server/fd.c` `open_fd` (special file: no inode sharing, "we can't unlink special files") |
-| NUL handle (#4) | SetFilePointer(Ex) works, with the position kept per handle and FILE_END equal to 0; before the start it is ERROR_NEGATIVE_SEEK. SetEndOfFile, FlushFileBuffers and SetFileTime succeed. GetFileType is FILE_TYPE_CHAR and GetFileSize is 0. Native `lseek` on `/dev/null` is unchanged; positioned reads and writes on it succeed, as on Linux. | ReactOS `null.sys` (FileStandardInformation 0); Wine `SetFilePointerEx`; Microsoft *GetFileType* |
+| NUL handle (#4) | SetFilePointer(Ex) works, with the position kept per handle and FILE_END equal to 0; before the start it is ERROR_NEGATIVE_SEEK. SetEndOfFile, FlushFileBuffers and SetFileTime fail with ERROR_INVALID_FUNCTION, as on Windows XP (review r2 finding 1). GetFileType is FILE_TYPE_CHAR and GetFileSize is 0. Native `lseek` on `/dev/null` is unchanged; positioned reads and writes on it succeed, as on Linux. | ReactOS `null.sys` (FileStandardInformation 0); Wine `SetFilePointerEx`; Microsoft *GetFileType* |
 | GetFileAttributes(Ex) | FILE_ATTRIBUTE_ARCHIVE for any device name. | Wine `GetFileAttributesW` ("NtQueryAttributesFile fails on devices, but GetFileAttributesW succeeds") |
 | FindFirstFile | One entry, the name as written, ARCHIVE, size 0; FindNextFile then gives 18. | Wine `FindFirstFileExW` |
 | DeleteFile | 87 for a present device, 2 for a missing port. | Wine `DeleteFileW` (DELETE_ON_CLOSE on a device) |
@@ -151,9 +151,11 @@ UTC.
 | New files (#3) | An open no longer truncates and stamps a file it has just created. New FAT files carry the archive bit from their creation; CreateFile ORs read-only, hidden and system into it. | Microsoft fastfat `FatCommonCreate` ("Force setting the archive bit ... to follow OS/2, & DOS semantics"); ReactOS `VfatCreateFile`; Linux `vfat_build_slots` (ATTR_ARCH) |
 
 Windows itself does not register IRP_MJ_FLUSH_BUFFERS or IRP_MJ_SET_INFORMATION for the null
-device, and Wine's `fsync` of `/dev/null` fails. The directive requires FlushFileBuffers,
-SetEndOfFile and SetFileTime on a NUL handle to succeed, so the C runtime's `w+`/`a+`
-opens and CopyFile to NUL work. That is what this round implements.
+device, and Wine's `fsync` of `/dev/null` fails. FlushFileBuffers, SetEndOfFile and SetFileTime
+on a NUL handle therefore fail with ERROR_INVALID_FUNCTION, as on Windows XP. The C runtime's
+`w+`/`a+` opens and CopyFile to NUL need only FILE_TYPE_CHAR and a working SetFilePointer
+(review r2: `fflush`/`fclose` never call FlushFileBuffers, and CopyFile skips times and flush
+for a character device), so they still work.
 
 ## Sources
 

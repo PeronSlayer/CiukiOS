@@ -278,7 +278,8 @@ static void device_calls(void) {
     printf("CFGLOSS nul share-none twice error=%u,%u\n",one.error,two.error);
     CHECK(one.result && two.result && !one.error && !two.error);
     /* A NUL handle: SetFilePointer(Ex) moves (FILE_END is 0), SetEndOfFile,
-     * FlushFileBuffers and SetFileTime succeed, GetFileType is
+     * FlushFileBuffers and SetFileTime fail with ERROR_INVALID_FUNCTION as on
+     * Windows XP, GetFileType is
      * FILE_TYPE_CHAR, GetFileSize 0; reads end at once, writes take all. */
     a=handle_call(W32_F_SEEK,one.result,100,0,0);
     CHECK(!a.error && a.low==100 && !a.high);
@@ -290,11 +291,11 @@ static void device_calls(void) {
     printf("CFGLOSS nul seek before start error=%u\n",a.error);
     CHECK(a.error==131);
     write_all(one.result,300,0);
-    CHECK(!handle_call(W32_F_TRUNCATE,one.result,0,0,0).error);
-    CHECK(!handle_call(W32_F_FLUSH,one.result,0,0,0).error);
+    CHECK(handle_call(W32_F_TRUNCATE,one.result,0,0,0).error==1);
+    CHECK(handle_call(W32_F_FLUSH,one.result,0,0,0).error==1);
     struct ciuki_w32_file_info times={.write_date=fat_date(2026,12,18),.write_time=fat_time(12,0)};
     CHECK(!ua_write(client->memory,user,&times,sizeof(times)));
-    CHECK(!handle_call(W32_F_TIMES,one.result,0,0,7).error);
+    CHECK(handle_call(W32_F_TIMES,one.result,0,0,7).error==1);
     a=handle_call(W32_F_STAT,one.result,0,0,W32_STAT_TYPE);
     CHECK(!a.error && !ua_read(client->memory,&f,user,sizeof(f)));
     printf("CFGLOSS nul handle type=%u size=%u\n",a.result,f.size_low);
