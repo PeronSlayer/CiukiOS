@@ -471,7 +471,7 @@ static int shortcut_builtin_item(const struct desktop *d,const struct sh_menu *m
  * ("(edizione Giochi)"). English output is the stored label, byte for byte. */
 static const char *shortcut_menu_label(const char *label,char *buf,size_t size)
 {
-    static const char suffix[]=" (Games edition)";
+    static const char suffix[]=" (Games edition)"; /* l10n-ignore: stored shortcut-label bytes, matched not shown */
     size_t n=label ? strlen(label) : 0, s=sizeof(suffix)-1;
     if (n<=s || strcmp(label+n-s,suffix)) return label;
     snprintf(buf,size,"%.*s %s",(int)(n-s),label,DESK_TR(N_("(Games edition)")));
