@@ -6981,7 +6981,8 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
             int selected=row==d->sh.programs_selected;
             if (selected) du_fill(&c,(struct du_rect){content.x+8,y,content.w-16,22},SH_HOT);
             du_icon_blit(&c,content.x+12,y+3,desk_shell_icon("application-x-executable",16),16,DU_ICON_NORMAL);
-            du_text_fit(&c,content.x+36,y+4,content.w-48,d->v3_links[k].launch.label,selected ? SH_HOT_INK : SH_INK);
+            char shown[96];
+            du_text_fit(&c,content.x+36,y+4,content.w-48,shortcut_menu_label(d->v3_links[k].launch.label,shown,sizeof(shown)),selected ? SH_HOT_INK : SH_INK);
         }
         break;
     }

@@ -1600,7 +1600,7 @@ msgstr "Rapporto hardware"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "System Configuration"
-msgstr "Configurazione di sistema"
+msgstr "Utilità di configurazione di sistema"
 
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/shell_notify.h
 msgid "Printers"
@@ -2366,7 +2366,7 @@ msgstr "Problema dello schermo"
 
 #: apps/desktop/recovery.c
 msgid "If a display driver failed, open System Configuration, choose Selective startup and clear Load the accelerated display driver. Apply the change, then restart. CiukiOS will use the basic display driver."
-msgstr "Se un driver video non ha funzionato, apri Configurazione di sistema, scegli Avvio selettivo e deseleziona Carica il driver di visualizzazione accelerato. Applica la modifica, poi riavvia. CiukiOS userà il driver video di base."
+msgstr "Se un driver video non ha funzionato, apri Utilità di configurazione di sistema, scegli Avvio selettivo e deseleziona Carica il driver di visualizzazione accelerato. Applica la modifica, poi riavvia. CiukiOS userà il driver video di base."
 
 #: apps/desktop/recovery.c
 msgid "Command prompt only"
@@ -2388,16 +2388,16 @@ msgstr "Avvio precedente: %s. I dettagli sono nel registro di avvio."
 #: apps/desktop/recovery.c
 #, c-format
 msgid "Automatic Skip Driver: %s stopped CiukiOS from starting twice and were skipped. Use System Configuration to enable it again."
-msgstr "Esclusione automatica driver: %s hanno impedito due volte l'avvio di CiukiOS e sono stati esclusi. Usare Configurazione di sistema per riattivarli."
+msgstr "Agente di esclusione automatica: %s hanno impedito due volte l'avvio di CiukiOS e sono stati esclusi. Usare Utilità di configurazione di sistema per riattivarli."
 
 #: apps/desktop/recovery.c
 #, c-format
 msgid "Automatic Skip Driver: %s stopped CiukiOS from starting twice and was skipped. Use System Configuration to enable it again."
-msgstr "Esclusione automatica driver: %s ha impedito due volte l'avvio di CiukiOS ed è stato escluso. Usare Configurazione di sistema per riattivarlo."
+msgstr "Agente di esclusione automatica: %s ha impedito due volte l'avvio di CiukiOS ed è stato escluso. Usare Utilità di configurazione di sistema per riattivarlo."
 
 #: apps/desktop/recovery.c
 msgid "Automatic Skip Driver"
-msgstr "Esclusione automatica driver"
+msgstr "Agente di esclusione automatica"
 
 #: apps/desktop/recovery.c
 #, c-format
@@ -2860,6 +2860,10 @@ msgstr "&Contatti..."
 #: apps/desktop/shell.c
 msgid "(Empty)"
 msgstr "(Vuoto)"
+
+#: apps/desktop/shell_g18.h
+msgid "(Games edition)"
+msgstr "(edizione Giochi)"
 
 #: apps/desktop/shell.c
 msgid "(No programs)"
@@ -4101,7 +4105,7 @@ msgstr "CiukiOS è stato aggiornato"
 
 #: apps/desktop/shell_notify.h apps/desktop/update_notice.h
 msgid "CiukiOS Update rolled back"
-msgstr "Aggiornamento di CiukiOS annullato"
+msgstr "CiukiOS Update: aggiornamento annullato"
 
 #: apps/desktop/shell_notify.h
 msgid "Network cable unplugged"

@@ -774,7 +774,7 @@ msgstr "Nessuna unità ATAPI con il CD di installazione di CiukiOS trovata."
 
 #: apps/setup/hw.c
 msgid "Display"
-msgstr "Schermo"
+msgstr "Scheda video"
 
 #: apps/setup/hw.c
 #, c-format
@@ -1556,6 +1556,67 @@ msgstr "Impossibile proseguire l'installazione"
 #: apps/setup/pages.c
 msgid "Account repair"
 msgstr "Ripristino account"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "firmware"
+msgstr "firmware"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "disk"
+msgstr "disco rigido"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "CD-ROM"
+msgstr "CD-ROM"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "display"
+msgstr "scheda video"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "input"
+msgstr "dispositivi di input"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "Firmware is supported."
+msgstr "Il firmware è supportato."
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "Disk is supported."
+msgstr "Il disco rigido è supportato."
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "CD-ROM is supported."
+msgstr "Il CD-ROM è supportato."
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "Display is supported."
+msgstr "La scheda video è supportata."
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "Input is supported."
+msgstr "I dispositivi di input sono supportati."
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid " and "
+msgstr " e "
+
+#: apps/setup/pages.c
+#, c-format
+msgctxt "hardware categories that passed"
+msgid "%s are supported."
+msgstr "%s sono supportati."
 
 #: apps/setup/pages.c
 msgid "Everything else"

@@ -193,6 +193,7 @@ class ReleaseTests(unittest.TestCase):
                              (r["from_identity"], r["to_identity"], r["restart"], r["from_version"]))
         self.assertEqual(info["packages"][1]["for_en"], "For computers with CiukiOS 1.0 Beta 1 (Games edition)")
         self.assertEqual(info["packages"][0]["for_it"], "Per i computer con CiukiOS 1.0 Beta 1")
+        self.assertEqual(info["packages"][1]["for_it"], "Per i computer con CiukiOS 1.0 Beta 1 (edizione Giochi)")   # fx-itnames
         self.assertRegex(info["packages"][0]["size_text"], r"^\d+(\.\d)? (KB|MB)$")
         en = (site / "notes/1.0-beta-3-en.html").read_text()
         self.assertIn('<html lang="en">', en)

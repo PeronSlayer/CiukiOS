@@ -810,3 +810,71 @@ Correcting the unverified keys needs the Windows 98 resources themselves (a reso
 - New label: the item popup's default item of a registration file is `Mer&ge` (Windows 98's regfile verb;
   Italian `&Unisci`, unverified against an Italian Windows resource), exclusive with the drive-only items that share
   G/U.
+
+## 11. Windows 98 Italian program names (fx-itnames)
+
+Directive `docs/directives/fx-itnames.md` (2026-12-17). An audit of ciukios.com proposed eight renames. Each was checked
+against the **Italian Windows 98 SE installation media** supplied by the owner (`third_party/mswin98se/Win98SE.iso`,
+ignored, never committed). Method: the CABs of `win98/` were extracted and the `[Strings]` sections of the Setup INFs,
+the string tables of `rsrcmtr.exe`, `regedit.exe`, `msconfig.exe`, and the Help (`windows.chm`, `dialer.chm`) were read.
+Only terms are recorded here. The Microsoft Language Portal is an interactive search page with no stable per-term URL
+and the media are the stronger primary source, so it was not used. One secondary source agrees on Briefcase: the
+Camera di Commercio di Pavia's Windows 98 course (<https://www.pv.camcom.gov.it/files/Intranet/Materiale_didattico/Area_informatica/Corso_Windows_98.doc>)
+and 01net (<https://www.01net.it/sincronizzare-il-notebook-con-il-desktop/>: File > Nuovo > Sincronia file).
+
+| English (CiukiOS) | Audit's proposal | Windows 98 SE Italian (source) | Result |
+| --- | --- | --- | --- |
+| Resource Meter | Indicatore risorse | **Misuratore risorse**: `appletpp.inf` `SysMeter_Desc`, `SYSMETEROpt_DESC` "Misuratore risorse di sistema"; `rsrcmtr.exe` window title and text. "Indicatore risorse" occurs nowhere. | kept |
+| Quick View | Visualizzazione rapida | **Anteprima**: `appletpp.inf` `FV_DESC`, `QVplus_DESC`; `windows.chm` "in anteprima". "Visualizzazione rapida" occurs nowhere; it is only a search keyword in CiukiOS. | kept (round 2: the Quick View help text still named the command "Visualizzazione rapida"; fixed, see below) |
+| Briefcase | Valigetta | **Sincronia file**: `net.inf` `Briefcase_Desc`, `FS_Desc`, `CreateBrief_Desc` "Crea Sincronia file"; `windows.chm` (8 topics). "Valigetta" occurs nowhere in the media. | kept |
+| Phone Dialer | Composizione numeri | **Connessione telefonica**: `appletpp.inf` `DIALER_DESC`, `DialerOpt_DESC`; `dialer.chm`. "Composizione numeri" occurs nowhere. | kept |
+| Dial-Up Networking | Accesso remoto | **Accesso remoto**: `rna.inf` `Remote_Desc`, `PUI_DESC_RNA`. | kept (already used everywhere) |
+| Mail and News | Posta e notizie | No Italian name: the media show **Outlook Express** (`oe9x50.inf` `OUTLOOK`) and keep "Mail and News" in English ("Leggimi (Mail and News)", `STR_MN_README`); the old IE4 names were "Posta elettronica" and "News" (`STR_MAIL_OLD`, `STR_NEWS_OLD`). "Posta e notizie" and "Posta e news" occur nowhere. | no reliable name: kept **Posta e news** (Start menu, window title, help and About all agree) |
+| Registry Editor | Editor del Registro di sistema | **Editor del Registro di configurazione**: `regedit.exe` window title, About, status texts; `msinfo.inf` "Controllo del Registro". "Registro di sistema" does not appear in `regedit.exe`. | kept |
+| Log Viewer | Visualizzatore registri | no Windows 98 program (CiukiOS's own); the audit's single name was adopted | **changed**: window title, About menu and About text now read Visualizzatore registri, as the Start menu already did (was "Visualizzatore log") |
+
+Other differences found by comparing every Start menu, Accessories and System Tools name with the INF `[Strings]`:
+
+| English (CiukiOS) | Was | Now | Source |
+| --- | --- | --- | --- |
+| System Configuration (Start menu, About, notices, terminal help) | Configurazione di sistema (the window title and menu already read Utilità di configurazione di sistema) | **Utilità di configurazione di sistema** everywhere | `msconfig.exe` window title and About command |
+| CiukiOS Update ("Update program" text, rolled-back balloon) | Aggiornamenti di CiukiOS / Aggiornamento di CiukiOS annullato | **CiukiOS Update** (the program name stays English, as Italian Windows 98 kept "Windows Update") | owner decision; Start menu, Control Panel, title and help already read CiukiOS Update |
+
+Every other program label (Calcolatrice, Mappa caratteri, Lettore CD, Registratore di suoni, Controllo volume, Lettore
+multimediale, Campo minato, Solitario, Connessione diretta via cavo, Visualizzatore Appunti, Monitor di sistema,
+Operazioni pianificate, Stampanti, Pannello di controllo, Esplora risorse, Utilità di sistema, Svago, Giochi,
+Comunicazioni) matches the INF string of the same program. CiukiOS-only programs (Disk Management, Hardware Report,
+Image Viewer, Task Manager, Welcome, Terminal, Music Player and the like) have no Windows 98 name and keep theirs.
+
+**Edition names.** User-visible Italian text calls the games edition "edizione Giochi" (`scripts/make_update.py`
+`for_it`); file names (`...-games-disk.zip`) and English text ("Games edition") do not change.
+
+**Setup stop page.** The "Everything else" line of `apps/setup/pages.c` is built from translatable pieces with the
+msgctxt "hardware categories that passed": one passed category has its own sentence (gender and number agree), several
+share "%s are supported." with the list joined by commas and a translatable last conjunction. Italian reads
+"Firmware, disco rigido, CD-ROM, scheda video e dispositivi di input sono supportati." The input category is
+"dispositivi di input" (masculine) rather than the glossary's "periferiche di input" so that every list of two or more
+agrees ("supportati") whichever categories passed: display and input are the only feminine candidates and
+"periferiche di input" would make a list of only those two ungrammatical. Frames: `it-hardware-refusal-1..4`
+(`tests/host/setup/goldens.json`); text rows: `setupui_test.h`.
+
+**Round 2 (2026-12-17, review r1 follow-ups).**
+
+- *Quick View help.* The Anteprima help topic (`apps/accessories/po/it.po`) told the user to choose "Visualizzazione
+  rapida" from the context menu; the command is "Anteprima" (as the Windows 98 SE media show), so the claim above that
+  the catalogues read Anteprima everywhere was wrong for that sentence. Fixed. "Visualizzazione rapida" now remains only
+  as a search keyword of the topic.
+- *Automatic Skip Driver.* One Italian name everywhere: **Agente di esclusione automatica**, the Windows 98 SE value of
+  `ASD_NAME` in `msinfo.inf` (`win98/PRECOPY2.CAB`, line `ASD_NAME = "Agente di esclusione automatica"`, re-read from the
+  media in round 2). Replaces "Salto automatico driver" (System Configuration tab, help, About) and "Esclusione automatica
+  driver" (notices of the desktop). The accessories texts that said "l'agente Salto automatico driver" now read "l'Agente
+  di esclusione automatica" because the name already contains the noun.
+- *Games edition shortcuts.* `scripts/build_games_edition.py` writes the English byte string "<title> (Games edition)"
+  into each installed shortcut, which cannot depend on the user's language. The desktop now translates that exact trailing
+  suffix when it draws the Start menu (`shortcut_menu_label` in `apps/desktop/shell_g18.h`, also used by the Programs list
+  window): msgid "(Games edition)" in the desktop domain, Italian "(edizione Giochi)". The title is untouched; English
+  output is the stored label byte for byte; the on-disk shortcut and its removal token do not change.
+- *Smaller fixes.* "CiukiOS Update: aggiornamento annullato" (rolled-back balloon title, 39 bytes of a 64-byte title);
+  the System Configuration About text reads "Utilità di configurazione di sistema di CiukiOS - ..." like the other About
+  texts; the Setup hardware row "Display" reads **Scheda video** (the Windows 98 Device Manager term), matching the stop
+  page; the Briefcase help names its commands "Nuova Sincronia file" and "Apri Sincronia file" as the menus do.

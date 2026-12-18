@@ -1938,7 +1938,7 @@ msgstr "Anteprima;visualizzazione rapida;Quick View;visualizza un file;testo;imm
 
 #: apps/accessories/help_topics.c
 msgid "Quick View\n\nQuick View shows a file without opening its program. Right-click\na text file, a picture or a program in Files or on the desktop\nand choose Quick View. You can also drop another file onto the\nQuick View window.\n\n  File > Open File for Editing   Opens the file in its program.\n  View > Increase Font (+)       Larger text.\n  View > Decrease Font (-)       Smaller text.\n  View > Page View               Wraps the text on a page.\n  Arrow keys, PgUp, PgDn         Scroll the text.\n\nPrograms are shown as a summary of their header. Very large text\nfiles are shown in part, with a notice in the status bar.\n"
-msgstr "Anteprima\n\nL'Anteprima mostra un file senza aprire il relativo\nprogramma. Fare clic con il pulsante destro su un file di testo,\nun'immagine o un programma in Files o sul desktop e scegliere\nVisualizzazione rapida. È anche possibile trascinare un altro file\nnella finestra dell'Anteprima.\n\n  File > Apri file per la modifica\n      Apre il file nel suo programma.\n  Visualizza > Ingrandisci carattere (+)\n      Rende più grande il testo.\n  Visualizza > Riduci carattere (-)\n      Rende più piccolo il testo.\n  Visualizza > Vista pagina\n      Manda a capo il testo in una pagina.\n  Tasti freccia, Pag su, Pag giù\n      Scorrono il testo.\n\nI programmi vengono mostrati come riepilogo della loro intestazione.\nI file di testo molto grandi vengono mostrati in parte, con un\navviso nella barra di stato.\n"
+msgstr "Anteprima\n\nL'Anteprima mostra un file senza aprire il relativo\nprogramma. Fare clic con il pulsante destro su un file di testo,\nun'immagine o un programma in Files o sul desktop e scegliere\nAnteprima. È anche possibile trascinare un altro file\nnella finestra dell'Anteprima.\n\n  File > Apri file per la modifica\n      Apre il file nel suo programma.\n  Visualizza > Ingrandisci carattere (+)\n      Rende più grande il testo.\n  Visualizza > Riduci carattere (-)\n      Rende più piccolo il testo.\n  Visualizza > Vista pagina\n      Manda a capo il testo in una pagina.\n  Tasti freccia, Pag su, Pag giù\n      Scorrono il testo.\n\nI programmi vengono mostrati come riepilogo della loro intestazione.\nI file di testo molto grandi vengono mostrati in parte, con un\navviso nella barra di stato.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Serial Terminal"
@@ -1958,7 +1958,7 @@ msgstr "Sincronia file;sincronizza;portatile;conflitto;originale;separa"
 
 #: apps/accessories/help_topics.c
 msgid "Briefcase\n\nUse File > New Briefcase to select or create a folder, then Add\nFile to keep a portable copy of an original file. Open Briefcase\nopens an existing folder of relationships. Dragging files into\nthe window also adds them.\n\nRefresh checks the contents of both files. Update Selection or\nUpdate All copies the changed version over its unchanged partner.\nIf both files changed, select the file and choose which version\nto keep. Update All leaves conflicts for you to resolve.\n\nAn unavailable original never deletes the portable copy. A missing\nportable copy can be restored from the original. Split from\nOriginal keeps both files and stops tracking their relationship.\nFind Original shows the original file's location.\n\nAdd Folder tracks a directory tree, including empty folders.\nUp to 256 file or folder relationships are tracked. Conflicting\ntrees require choosing a whole version. Document-specific merging\nand the Windows Briefcase database format are not supported.\n"
-msgstr "Sincronia file\n\nUsare File > Nuova sincronia file per selezionare o creare una cartella,\nquindi Aggiungi file per mantenere una copia portatile di un file\noriginale. Apri sincronia file apre una cartella di relazioni esistente.\nAnche il trascinamento di file nella finestra li aggiunge.\n\nAggiorna controlla il contenuto di entrambi i file. Aggiorna\nselezione o Aggiorna tutto copia la versione modificata sul file\ncorrispondente non modificato. Se sono cambiati entrambi i file,\nselezionare il file e scegliere quale versione mantenere.\nAggiorna tutto lascia i conflitti da risolvere.\n\nUn originale non disponibile non elimina mai la copia portatile. Una\ncopia portatile mancante può essere ripristinata dall'originale.\nSepara dall'originale mantiene entrambi i file e interrompe il\ncontrollo della loro relazione. Trova originale mostra la posizione\ndel file originale.\n\nAggiungi cartella tiene traccia di un albero di directory, comprese\nle cartelle vuote. Si possono tracciare fino a 256 relazioni tra\nfile o cartelle. Gli alberi in conflitto richiedono la scelta di\nun'intera versione. L'unione specifica dei documenti e il formato\ndel database Sincronia file di Windows non sono supportati.\n"
+msgstr "Sincronia file\n\nUsare File > Nuova Sincronia file per selezionare o creare una cartella,\nquindi Aggiungi file per mantenere una copia portatile di un file\noriginale. Apri Sincronia file apre una cartella di relazioni esistente.\nAnche il trascinamento di file nella finestra li aggiunge.\n\nAggiorna controlla il contenuto di entrambi i file. Aggiorna\nselezione o Aggiorna tutto copia la versione modificata sul file\ncorrispondente non modificato. Se sono cambiati entrambi i file,\nselezionare il file e scegliere quale versione mantenere.\nAggiorna tutto lascia i conflitti da risolvere.\n\nUn originale non disponibile non elimina mai la copia portatile. Una\ncopia portatile mancante può essere ripristinata dall'originale.\nSepara dall'originale mantiene entrambi i file e interrompe il\ncontrollo della loro relazione. Trova originale mostra la posizione\ndel file originale.\n\nAggiungi cartella tiene traccia di un albero di directory, comprese\nle cartelle vuote. Si possono tracciare fino a 256 relazioni tra\nfile o cartelle. Gli alberi in conflitto richiedono la scelta di\nun'intera versione. L'unione specifica dei documenti e il formato\ndel database Sincronia file di Windows non sono supportati.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/viewer_main.c apps/accessories/viewer_view.c
 msgid "Image Viewer"
@@ -2777,7 +2777,7 @@ msgstr "&Fine"
 
 #: apps/accessories/logview_main.c apps/accessories/logview_view.c
 msgid "Log Viewer"
-msgstr "Visualizzatore log"
+msgstr "Visualizzatore registri"
 
 #: apps/accessories/logview_model.c
 msgid "unknown program"
@@ -2921,7 +2921,7 @@ msgstr "&A capo automatico"
 #: apps/accessories/logview_view.c
 msgctxt "menu:logview-help"
 msgid "&About Log Viewer"
-msgstr "&Informazioni sul Visualizzatore log"
+msgstr "&Informazioni sul Visualizzatore registri"
 
 #: apps/accessories/logview_view.c
 msgctxt "menu:logview-bar"
@@ -2953,11 +2953,11 @@ msgstr "Log di avvio, NetSurf, Setup e arresti, sola lettura.\nCodice: MIT."
 
 #: apps/accessories/logview_view.c
 msgid "About Log Viewer"
-msgstr "Informazioni sul Visualizzatore log"
+msgstr "Informazioni sul Visualizzatore registri"
 
 #: apps/accessories/logview_view.c
 msgid "CiukiOS Log Viewer - Classic computing, one woof at a time.\nBoot, NetSurf, Setup and crash logs, read-only.\nCode: MIT."
-msgstr "Visualizzatore log di CiukiOS - Classic computing, one woof at a time.\nLog di avvio, di NetSurf, di Setup e di arresto anomalo, in sola lettura.\nCodice: MIT."
+msgstr "Visualizzatore registri di CiukiOS - Classic computing, one woof at a time.\nRegistri di avvio, di NetSurf, di Setup e di arresto anomalo, in sola lettura.\nCodice: MIT."
 
 #: apps/accessories/mixer_view.c
 msgid "Master"
@@ -3313,7 +3313,7 @@ msgstr "Avanzate"
 
 #: apps/accessories/msconfig_view.c
 msgid "Automatic Skip Driver"
-msgstr "Salto automatico driver"
+msgstr "Agente di esclusione automatica"
 
 #: apps/accessories/msconfig_view.c
 msgid "Tools"
@@ -3402,7 +3402,7 @@ msgstr "Caricato"
 
 #: apps/accessories/msconfig_view.c
 msgid "This system drive has no boot status record: the Automatic Skip Driver agent is not available."
-msgstr "Questa unità di sistema non dispone di un record dello stato di avvio: l'agente Salto automatico driver non è disponibile."
+msgstr "Questa unità di sistema non dispone di un record dello stato di avvio: l'Agente di esclusione automatica non è disponibile."
 
 #: apps/accessories/msconfig_view.c
 msgid "These driver classes stopped CiukiOS from starting twice and are skipped. Select one and click Enable to load it again."
@@ -3670,7 +3670,7 @@ msgstr "Impossibile salvare le impostazioni: %s."
 
 #: apps/accessories/msconfig_view.c
 msgid "System Configuration"
-msgstr "Configurazione di sistema"
+msgstr "Utilità di configurazione di sistema"
 
 #: apps/accessories/msconfig_view.c
 msgid "You must restart your computer before the new settings will take effect."
@@ -3738,15 +3738,15 @@ msgstr "%s verrà caricato di nuovo al prossimo avvio."
 
 #: apps/accessories/msconfig_view.c
 msgid "Startup, BOOT.CFG options, Automatic Skip Driver,\nRegistry Checker, System File Checker. Code: MIT."
-msgstr "Avvio, opzioni BOOT.CFG, Salto automatico driver,\nControllo del Registro di configurazione e file di sistema. Codice: MIT."
+msgstr "Avvio, opzioni BOOT.CFG, Agente di esclusione automatica,\nControllo del Registro di configurazione e file di sistema. Codice: MIT."
 
 #: apps/accessories/msconfig_view.c
 msgid "About System Configuration"
-msgstr "Informazioni su Configurazione di sistema"
+msgstr "Informazioni su Utilità di configurazione di sistema"
 
 #: apps/accessories/msconfig_view.c
 msgid "CiukiOS System Configuration - Classic computing, one woof at a time.\nStartup selection, BOOT.CFG options, the Automatic Skip Driver agent, Registry Checker and System File Checker.\nCode: MIT."
-msgstr "CiukiOS Configurazione di sistema - Classic computing, one woof at a time.\nSelezione dell'avvio, opzioni di BOOT.CFG, agente Salto automatico driver, Controllo del Registro di configurazione e Controllo file di sistema.\nCodice: MIT."
+msgstr "Utilità di configurazione di sistema di CiukiOS - Classic computing, one woof at a time.\nSelezione dell'avvio, opzioni di BOOT.CFG, Agente di esclusione automatica, Controllo del Registro di configurazione e Controllo file di sistema.\nCodice: MIT."
 
 #: apps/accessories/msconfig_view.c
 msgid "That file is not the original CiukiOS file."
@@ -4683,7 +4683,7 @@ msgstr "Questo aggiornamento è stato creato per un'altra versione di CiukiOS e 
 
 #: apps/accessories/update_centre.c
 msgid "This update needs a newer CiukiOS Update program than this one."
-msgstr "Questo aggiornamento richiede una versione più recente del programma Aggiornamenti di CiukiOS."
+msgstr "Questo aggiornamento richiede una versione più recente del programma CiukiOS Update."
 
 #: apps/accessories/update_centre.c
 #, c-format
