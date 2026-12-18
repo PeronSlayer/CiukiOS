@@ -19,13 +19,21 @@
 #include <stdio.h>
 #include <string.h>
 #include <dirent.h>
+#include "windows_path.h"
 
 static int32_t result(struct _reent *r,uint32_t value) {
     int e=ciuki_error(value);if(e) { r->_errno=e;return -1; }return value;
 }
 #define RET(v) result(__getreent(),(v))
 static uint32_t high(int64_t n) { return (uint64_t)n>>32; }
-int _open_r(struct _reent *r,const char *path,int flags,int mode) { return result(r,CU_CALL(OPEN,CU_PTR(path),flags,mode,0,0,0)); }
+/* fx-f9update: the C runtime's file calls take Windows spellings (E:\FILE,
+ * \dir, dir\file) as the Windows C runtime does, respelled with the system
+ * drive mapping before the call (windows_path.h); the kernel's public path
+ * parser stays POSIX. A buffer per spelled path, CIUKI_PATH_MAX bytes. */
+static int cwd_now(char *out,size_t cap) { int e=ciuki_error(CU_CALL(GETCWD,CU_PTR(out),cap,0,0,0,0));return e ? -e : 0; }
+#define NATIVE_PATH(r,p,buffer) do { int spelled_=cu_windows_path((p),(buffer),sizeof(buffer),cwd_now); \
+    if(spelled_<0) { (r)->_errno=-spelled_;return -1; }if(spelled_)(p)=(buffer); } while(0)
+int _open_r(struct _reent *r,const char *path,int flags,int mode) { char native[CIUKI_PATH_MAX];NATIVE_PATH(r,path,native);return result(r,CU_CALL(OPEN,CU_PTR(path),flags,mode,0,0,0)); }
 int open(const char *path,int flags,...) { int mode=0;if(flags&O_CREAT) { va_list ap;va_start(ap,flags);mode=va_arg(ap,int);va_end(ap); }return _open_r(__getreent(),path,flags,mode); }
 int creat(const char *p,mode_t m) { return open(p,O_CREAT|O_WRONLY|O_TRUNC,m); }
 /* POSIX permits short byte transfers. Keep each request within the kernel
@@ -43,27 +51,27 @@ int _close_r(struct _reent *r,int fd) { return result(r,CU_CALL(CLOSE,fd,0,0,0,0
 int close(int fd) { return _close_r(__getreent(),fd); }
 int _fstat_r(struct _reent *r,int fd,struct stat *s) { return result(r,CU_CALL(FSTAT,fd,CU_PTR(s),0,0,0,0)); }
 int fstat(int fd,struct stat *s) { return _fstat_r(__getreent(),fd,s); }
-int _stat_r(struct _reent *r,const char *p,struct stat *s) { return result(r,CU_CALL(STAT,CU_PTR(p),CU_PTR(s),0,0,0,0)); }
+int _stat_r(struct _reent *r,const char *p,struct stat *s) { char native[CIUKI_PATH_MAX];NATIVE_PATH(r,p,native);return result(r,CU_CALL(STAT,CU_PTR(p),CU_PTR(s),0,0,0,0)); }
 int stat(const char *p,struct stat *s) { return _stat_r(__getreent(),p,s); }
 int _isatty_r(struct _reent *r,int fd) { struct stat s;if(_fstat_r(r,fd,&s)<0)return 0;r->_errno=ENOTTY;return 0; }
 int isatty(int f) { return _isatty_r(__getreent(),f); }
-int mkdir(const char *p,mode_t m) { return RET(CU_CALL(MKDIR,CU_PTR(p),m,0,0,0,0)); }
-int rmdir(const char *p) { return RET(CU_CALL(RMDIR,CU_PTR(p),0,0,0,0,0)); }
-int _rename_r(struct _reent *r,const char *a,const char *b) { return result(r,CU_CALL(RENAME,CU_PTR(a),CU_PTR(b),0,0,0,0)); }
+int mkdir(const char *p,mode_t m) { struct _reent *r=__getreent();char native[CIUKI_PATH_MAX];NATIVE_PATH(r,p,native);return result(r,CU_CALL(MKDIR,CU_PTR(p),m,0,0,0,0)); }
+int rmdir(const char *p) { struct _reent *r=__getreent();char native[CIUKI_PATH_MAX];NATIVE_PATH(r,p,native);return result(r,CU_CALL(RMDIR,CU_PTR(p),0,0,0,0,0)); }
+int _rename_r(struct _reent *r,const char *a,const char *b) { char from[CIUKI_PATH_MAX],to[CIUKI_PATH_MAX];NATIVE_PATH(r,a,from);NATIVE_PATH(r,b,to);return result(r,CU_CALL(RENAME,CU_PTR(a),CU_PTR(b),0,0,0,0)); }
 int rename(const char *a,const char *b) { return _rename_r(__getreent(),a,b); }
-int _unlink_r(struct _reent *r,const char *p) { return result(r,CU_CALL(UNLINK,CU_PTR(p),0,0,0,0,0)); }
+int _unlink_r(struct _reent *r,const char *p) { char native[CIUKI_PATH_MAX];NATIVE_PATH(r,p,native);return result(r,CU_CALL(UNLINK,CU_PTR(p),0,0,0,0,0)); }
 int unlink(const char *p) { return _unlink_r(__getreent(),p); }
 int remove(const char *p) { struct stat s;if(stat(p,&s)<0)return -1;return S_ISDIR(s.st_mode)?rmdir(p):unlink(p); }
 int dup(int f) { return RET(CU_CALL(DUP,f,0,0,0,0,0)); }
 int dup2(int a,int b) { return RET(CU_CALL(DUP2,a,b,0,0,0,0)); }
 int _fcntl_r(struct _reent *r,int f,int cmd,int arg) { return result(r,CU_CALL(FCNTL,f,cmd,arg,0,0,0)); }
-int _mkdir_r(struct _reent *r,const char *p,int mode) { return result(r,CU_CALL(MKDIR,CU_PTR(p),mode,0,0,0,0)); }
+int _mkdir_r(struct _reent *r,const char *p,int mode) { char native[CIUKI_PATH_MAX];NATIVE_PATH(r,p,native);return result(r,CU_CALL(MKDIR,CU_PTR(p),mode,0,0,0,0)); }
 int _wait_r(struct _reent *r,int *status) { return result(r,CU_CALL(WAITPID,-1,CU_PTR(status),0,0,0,0)); }
 int fcntl(int f,int cmd,...) { uint32_t arg=0;if(cmd==F_DUPFD||cmd==F_DUPFD_CLOEXEC||cmd==F_SETFD||cmd==F_SETFL) { va_list ap;va_start(ap,cmd);arg=va_arg(ap,int);va_end(ap); }return RET(CU_CALL(FCNTL,f,cmd,arg,0,0,0)); }
 int fsync(int f) { return RET(CU_CALL(FSYNC,f,0,0,0,0,0)); }
 int ftruncate(int f,off_t n) { return RET(CU_CALL(FTRUNCATE,f,(uint32_t)n,high(n),0,0,0)); }
 char *getcwd(char *p,size_t n) { if(!p||!n) { errno=EINVAL;return NULL; }return RET(CU_CALL(GETCWD,CU_PTR(p),n,0,0,0,0))<0?NULL:p; }
-int chdir(const char *p) { return RET(CU_CALL(CHDIR,CU_PTR(p),0,0,0,0,0)); }
+int chdir(const char *p) { struct _reent *r=__getreent();char native[CIUKI_PATH_MAX];NATIVE_PATH(r,p,native);return result(r,CU_CALL(CHDIR,CU_PTR(p),0,0,0,0,0)); }
 int _getpid_r(struct _reent *r) { (void)r;return CU_CALL(GETPID,0,0,0,0,0,0); }
 pid_t getpid(void) { return CU_CALL(GETPID,0,0,0,0,0,0); }
 pid_t getppid(void) { return CU_CALL(GETPPID,0,0,0,0,0,0); }

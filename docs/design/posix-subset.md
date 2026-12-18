@@ -247,6 +247,33 @@ MUST return EINVAL; DOS drive syntax MUST go through the future DOS bridge.
 An empty string MUST fail ENOENT. Absolute and relative paths MUST use the same
 resolver, with a snapshot of the process cwd taken at syscall entry.
 
+**[fx-f9update amendment, 2026-12-18, pending lead approval] Windows spellings
+in the C runtime.** The kernel's public path parser above is unchanged: a
+backslash or colon reaching it still returns EINVAL. The native C runtime's
+file calls (`open`/`_open_r` and so `fopen`, `opendir`, `mkstemp`;
+`stat`/`_stat_r`, `mkdir`/`_mkdir_r`, `rmdir`, `rename`/`_rename_r` (both
+names), `unlink`/`_unlink_r` and so `remove`; `chdir`) respell a Windows path
+before the system call, with the drive mapping above
+(`sdk/libciuki/windows_path.h`, `posix.c` `NATIVE_PATH`): `X:` is the root of
+drive X, `X:\rest` and `X:/rest` an absolute path on it, `\rest` the root of
+the current directory's drive, `rel\rest` a relative path; repeated separators
+collapse and a trailing separator is kept. A drive-relative `X:name` stays
+EINVAL, as in Files and the Terminal (CiukiOS keeps one cwd per process); a
+UNC name and every string without a drive prefix or backslash are passed
+unchanged, so every POSIX spelling keeps its meaning and error. Reason: the
+Terminal hands a native program its arguments as typed (cmd.exe semantics),
+and an administrator types Windows paths there; QEMU run `bf180dbc` showed
+`ciuki-update trust add E:\FIXTURE.CER` failing with EINVAL. On Windows the C
+runtime accepts both separators ("You can use either forward slashes (`/`)
+or backslashes (`\`) as the directory separators in a path", Microsoft,
+[fopen, _wfopen](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/fopen-wfopen));
+a single leading backslash is the root of the current drive and `C:tmp.txt`
+is relative to drive C's current directory
+([Naming Files, Paths, and Namespaces](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file));
+a series of separators collapses to one
+([File path formats on Windows systems](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats)).
+Host test: `tests/host/test_native_windows_paths.py`.
+
 **[F2]** The resolver MUST preserve spelling and compare names with the same
 case-insensitive F1 VFS key; the SDK MUST NOT add locale-dependent case folding
 or Unicode normalization. F1's UTF-8-to-UCS-2 representability and FAT naming
