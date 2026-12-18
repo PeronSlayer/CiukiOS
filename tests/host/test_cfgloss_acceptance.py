@@ -54,13 +54,19 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(command['actions'][0]['text'], 'SHUTDOWN /R /T 0')
         exits = [s for s in steps if s['name'].endswith('-exit')]
         self.assertEqual(len(exits), 3)
-        for step in exits:
+        # Round 2: W ends abnormally (TerminateProcess with c0000005, handles
+        # open), as hl.exe did after its config write; V and F exit with 0.
+        self.assertEqual(exits[0]['name'], 'w-exit')
+        self.assertIn('code=c0000005 reason=killed', exits[0]['wait'])
+        self.assertIn('code=(?!c0000005 reason=killed )', exits[0]['fail'][0])
+        for step in exits[1:]:
             self.assertIn('code=00000000 reason=normal', step['wait'])
 
     def test_fixture_constants_and_disk_oracle(self):
         source = cfgloss_fixture.SOURCE.read_text()
-        defines = dict(re.findall(r'#define (FIRST_SIZE|HL_SIZE|SECOND_SIZE) (\d+)u', source))
-        self.assertEqual(defines, {'FIRST_SIZE': '1779', 'HL_SIZE': '2624', 'SECOND_SIZE': '1779'})
+        defines = dict(re.findall(r'#define (FIRST_SIZE|HL_LINES|HL_LINE|SECOND_SIZE) (\d+)u', source))
+        self.assertEqual(defines, {'FIRST_SIZE': '1779', 'HL_LINES': '115', 'HL_LINE': '24', 'SECOND_SIZE': '1779'})
+        self.assertIn('#define HL_SIZE (HL_LINES * HL_LINE)', source)
         self.assertIn("(unsigned char)(' ' + (i + seed) % 90u)", source)
         rows = {r['path']: r for r in self.case['disk']['files']}
         second = cfgloss_fixture.pattern(1779, 3)
@@ -99,7 +105,8 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual([row['dll'].lower() for row in imports], ['kernel32.dll'])
         self.assertEqual(set(imports[0]['symbols']),
                          {'CloseHandle', 'CreateFileA', 'ExitProcess', 'FindClose', 'FindFirstFileA', 'FindNextFileA',
-                          'GetCommandLineA', 'GetLastError', 'ReadFile', 'WriteFile'})
+                          'GetCommandLineA', 'GetCurrentProcess', 'GetFileType', 'GetLastError', 'ReadFile',
+                          'TerminateProcess', 'WriteFile'})
         # Every import is a kernel32 export of this tree's built system DLL, when it is present.
         dll = ROOT / 'build/apps/win32/kernel32.dll'
         if dll.exists():

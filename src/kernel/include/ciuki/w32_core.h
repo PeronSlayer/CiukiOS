@@ -108,7 +108,7 @@ enum w32_file_action {
  * asks, for the [win32] file-fail record only (the answer is the same). */
 #define W32_STAT_INFORMATION 0u /* GetFileInformationByHandle */
 #define W32_STAT_SIZE 1u        /* GetFileSize, GetFileSizeEx */
-#define W32_STAT_TYPE 2u        /* GetFileType */
+#define W32_STAT_TYPE 2u        /* GetFileType; fx-cfgloss round 2: any handle STAT answers result 2 (FILE_TYPE_CHAR) for a character device, else 1 */
 #define W32_STAT_DEVICE 3u      /* DeviceIoControl */
 #define W32_STAT_FINAL_PATH 4u  /* GetFinalPathNameByHandle */
 #define W32_STAT_COPY 5u        /* CopyFile's source */

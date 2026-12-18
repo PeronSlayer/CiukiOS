@@ -9,7 +9,7 @@
    "probe": "acceptance",
    "profile": "qemu-t23",
    "item": 7,
-   "title": "A Win32 program rewrites config.cfg with CREATE_ALWAYS after opening nul: (Half-Life), and the file keeps its contents across Start > Shut Down > Restart and SHUTDOWN /R",
+   "title": "A Win32 program writes config.cfg as Half-Life 1.1.1.0 does (each line measured through nul:), ends abnormally, and the file keeps its contents across Start > Shut Down > Restart and SHUTDOWN /R",
    "timeout": 1800,
    "resets": 2,
    "expected": {
@@ -54,7 +54,7 @@
        "keys": "ret"
       }
      ],
-     "note": "first boot: config.cfg rewritten after nul: is opened, as hl.exe did in boot 159 on the T23"
+     "note": "first boot: config.cfg written line by line, each line measured through its own nul: handle, as hl.exe did in boot 159 on the T23; then the program ends abnormally with handles open"
     },
     {
      "name": "w-start",
@@ -70,12 +70,12 @@
      "name": "w-exit",
      "check": "write",
      "timeout": 180,
-     "wait": "^\\[win32\\] exit pid=<<w_pid>> code=00000000 reason=normal ",
+     "wait": "^\\[win32\\] exit pid=<<w_pid>> code=c0000005 reason=killed ",
      "fail": [
-      "^\\[win32\\] exit pid=<<w_pid>> code=(?!00000000 )",
+      "^\\[win32\\] exit pid=<<w_pid>> code=(?!c0000005 reason=killed )",
       "^\\[win32\\] crash pid=<<w_pid>> "
      ],
-     "note": "exit code 0 is a pass; otherwise (step << 16) | detail (tests/suites/fixtures/cfgloss/cfgloss.c)"
+     "note": "W passes by ending abnormally, TerminateProcess(GetCurrentProcess(), 0xc0000005) with a nul: handle and config.cfg open (the process teardown closes them); any other code is (step << 16) | detail (tests/suites/fixtures/cfgloss/cfgloss.c)"
     },
     {
      "name": "r1-restart",
@@ -158,7 +158,7 @@
        "keys": "ret"
       }
      ],
-     "note": "after the Start-menu restart: config.cfg holds the 2624 bytes; then rewritten for the second restart"
+     "note": "after the Start-menu restart: config.cfg holds the 2760 bytes; then rewritten for the second restart"
     },
     {
      "name": "v-start",

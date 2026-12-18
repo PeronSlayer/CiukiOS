@@ -547,7 +547,10 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     int allowed = section ? description_grant_locked(d, write ? POLICY_WRITE : POLICY_READ) :
         file_description_authorize_locked(d, write ? POLICY_WRITE : POLICY_READ);
     if (allowed) return allowed;
-    if (positioned && n->kind != PX_FILE) return -ESPIPE;
+    /* fx-cfgloss round 2: the null device also takes positioned I/O (Linux
+     * pread/pwrite on /dev/null; a Win32 WriteFile with an OVERLAPPED offset
+     * on NUL); its data is discarded either way. */
+    if (positioned && n->kind != PX_FILE && n->kind != PX_NULL) return -ESPIPE;
     if (positioned && offset > INT64_MAX) return -EINVAL;
     if (!bytes) return 0;
     if (n->kind == PX_NULL) { *done = write ? bytes : 0; return 0; }

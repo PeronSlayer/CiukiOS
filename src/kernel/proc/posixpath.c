@@ -2658,7 +2658,13 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         vfs_tag_locked(s->vfs,"create");
         vfs_site_locked(s->vfs,"native");
         n->generation=r.parent->generation;
-        err = px_fat_transaction_locked(n,r.parent,0,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent->entry.first,.name=r.name,.entry=&n->entry});
+        /* fx-cfgloss round 2: a new file carries the archive bit, as the ro
+         * providers' create above gives it (Windows fastfat FatCommonCreate:
+         * "Force setting the archive bit ... to follow OS/2, & DOS
+         * semantics"; ReactOS VfatCreateFile; Linux vfat_build_slots
+         * ATTR_ARCH). Round 1's truncate stamp of a just-created file set
+         * it for CREATE_ALWAYS only; that stamp is gone (review r1 #3). */
+        err = px_fat_transaction_locked(n,r.parent,0,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent->entry.first,.name=r.name,.entry=&n->entry,.attr=FAT_ATTR_ARCHIVE});
         if (err) { creator_finish(&creator, 0, s->vfs, true); node_forget(n); return px_error(err); }
         n->linked = true; n->volume = r.parent->volume; n->drive = r.parent->drive;
         n->generation = r.parent->generation; r.node = n;
@@ -2672,11 +2678,13 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         err = px_error(VFS_IO(s->vfs,fs_ro_resize(r.node->ro,r.node->ro_id,0)));
         vfs_ro_changed_locked(s->vfs, r.node->ro, r.node->ro_id); px_changed_locked(r.node);
         if (err) return err;
-    } else if (flags & O_TRUNC) {
+    } else if ((flags & O_TRUNC) && !made) {
         if ((err=px_range_locked(r.node,0,r.node->entry.size))) return err;
         vfs_tag_locked(s->vfs,"truncate");
         vfs_site_locked(s->vfs,"native");
-        /* fx-cfgloss: an open that truncates an existing file rewrites it
+        /* fx-cfgloss round 2: a file this open has just created is new and
+         * empty, stamped by FAT_TX_CREATE: no second rewrite (review r1 #3).
+         * fx-cfgloss: an open that truncates an existing file rewrites it
          * even when it is already empty: a new last-write time and the
          * archive bit (POSIX open O_TRUNC "shall mark for update the last
          * data modification and last file status change timestamps";

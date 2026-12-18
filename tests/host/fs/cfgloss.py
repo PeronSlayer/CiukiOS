@@ -1,12 +1,19 @@
 """fx-cfgloss: a rewritten file across restarts (Half-Life's config.cfg).
-Three boots of tests/host/fs/cfgloss_paths.c on one FAT32 image of the
-production geometry (4 KiB clusters): Win32 CREATE_ALWAYS/TRUNCATE_EXISTING,
-the DOS device names CreateFile opens, the legacy VFS (DOS file API)
-create/truncate, each boot ending with the Shut Down path (commit, detach).
-fsck.fat checks the image after every boot.
+Boots of tests/host/fs/cfgloss_paths.c on one FAT32 image of the production
+geometry (4 KiB clusters): Half-Life 1.1.1.0's config writer with its nul:
+measures and an abnormal end, then the next start (hl-write, hl-read); the
+DOS device names on every Win32 path call, Win32 CREATE_ALWAYS/
+TRUNCATE_EXISTING, the legacy VFS (DOS file API) create/truncate (boot1-3).
+Each boot ends with the Shut Down path (commit, detach); fsck.fat checks the
+image after every boot.
+
+--parent runs only the Half-Life steps and expects the defect: run it from
+a tree of the parent commit with this script and cfgloss_paths.c copied in
+(config.cfg is empty at the next start).
 SPDX-License-Identifier: GPL-2.0-only
 """
 import os
+import sys
 from pathlib import Path
 import subprocess
 import time
@@ -53,8 +60,12 @@ def main():
             os.utime(path, (old, old))
             run('mcopy', '-m', '-i', str(image), str(path), '::/SIERRA/Half-Life/valve/' + name, env=env)
             path.unlink()
-        for step in ('boot1', 'boot2', 'boot3'):
-            run(str(binary), str(image), step)
+        parent = sys.argv[1:] == ['--parent']
+        if sys.argv[1:] and not parent:
+            raise SystemExit('usage: cfgloss.py [--parent]')
+        steps = ('hl-write', 'hl-read') if parent else ('hl-write', 'hl-read', 'boot1', 'boot2', 'boot3')
+        for step in steps:
+            run(str(binary), str(image), step, *(['parent'] if parent else []))
             run('fsck.fat', '-n', str(image))
     finally:
         for path in (image, binary):

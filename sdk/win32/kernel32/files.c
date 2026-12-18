@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include <ciuki/dosdevice.h>
 #include "trace_checkpoint.h"
 #include "io_status.h"
 extern BOOL W32API ReadConsoleA(HANDLE,void *,DWORD,DWORD *,void *) __attribute__((weak));
 extern BOOL W32API WriteConsoleA(HANDLE,const void *,DWORD,DWORD *,void *) __attribute__((weak));
 extern BOOL W32API GetConsoleMode(HANDLE,DWORD *) __attribute__((weak));
 extern int k32_console_handle(HANDLE) __attribute__((weak));
+extern HANDLE k32_console_open(int) __attribute__((weak));
+extern BOOL k32_console_active(void) __attribute__((weak));
 extern int k32_from_utf8(const char *, char *, DWORD);
 /* fx-bc-ax8 (AX-17): native standard streams (w32/console.h). Windows
  * semantics on top of the native descriptor: ReadFile at the end of a pipe
@@ -212,8 +215,41 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
   device_protect(name, access, h);
   return h;
 }
+/* fx-cfgloss round 2: CON, CONIN$ and CONOUT$ (also C:\x\CON.txt or
+ * \\.\CON) in a console process. Microsoft Learn CreateFile, "Consoles":
+ * CON opens the input with GENERIC_READ, the output with GENERIC_WRITE, and
+ * fails ERROR_FILE_NOT_FOUND with both. GetFileAttributes of the name lets
+ * the kernel's device classification check its folder (ERROR_PATH_NOT_FOUND,
+ * Wine 10.0 RtlDosPathNameToNtPathName_U). Without a console the kernel
+ * answers ERROR_INVALID_HANDLE and creates nothing. */
+static HANDLE console_file(const char *name, const struct ciuki_dos_device *d, DWORD access,
+                           DWORD disposition) {
+  if (disposition < 1 || disposition > 5) {
+    SetLastError(87);
+    return K32_INVALID;
+  }
+  if (GetFileAttributesA(name) == ~0u)
+    return K32_INVALID;
+  int output = d->kind == CIUKI_DOSDEV_CONOUT;
+  if (d->kind == CIUKI_DOSDEV_CON) {
+    int read = (access & 0x80000001u) != 0, write = (access & 0x40000006u) != 0;
+    if (read && write) {
+      SetLastError(2);
+      return K32_INVALID;
+    }
+    output = write;
+  }
+  HANDLE h = k32_console_open(output);
+  if (h != K32_INVALID)
+    SetLastError(0);
+  return h;
+}
 static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags) {
+  struct ciuki_dos_device device;
+  if (ciuki_dos_device_name(name, &device) && device.kind >= CIUKI_DOSDEV_CON && k32_console_open &&
+      k32_console_active && k32_console_active())
+    return console_file(name, &device, access, disposition);
   if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);
   if (k32_mailslot_name && k32_mailslot_name(name)) return k32_mailslot_open(name, access, share, sa, flags);
   if (k32_ntdev_name && k32_ntdev_name(name)) return k32_ntdev_open(name, access, share, sa, disposition, flags);
@@ -428,8 +464,17 @@ DWORD W32API GetFileType(HANDLE h) {
     SetLastError(6);
     return 0;
   }
+  /* fx-cfgloss round 2: the kernel answers FILE_TYPE_CHAR (2) for a
+   * character device (NUL, COMn, LPTn), else FILE_TYPE_DISK (1). */
   struct ciuki_w32_file_info f;
-  return stat_handle(h, &f, W32_STAT_TYPE) ? 1 : 0;
+  struct ciuki_w32_file_args a = {.action = W32_F_STAT,
+                                  .handle = K32_PTR(h),
+                                  .flags = W32_STAT_TYPE,
+                                  .buffer = K32_PTR(&f),
+                                  .bytes = sizeof(f)};
+  if (!k32_file(&a))
+    return 0;
+  return a.result == 2 ? 2 : 1;
 }
 DWORD W32API GetFileAttributesA(const char *name) {
   struct ciuki_w32_file_info f;
@@ -467,7 +512,10 @@ BOOL W32API MoveFileExA(const char *from, const char *to, DWORD flags) {
     SetLastError(120);
     return 0;
   }
-  if (GetFileAttributesA(to) != ~0u) {
+  /* fx-cfgloss round 2: a device name is no existing file to refuse here;
+   * the kernel answers a rename onto it ERROR_NOT_SAME_DEVICE. */
+  struct ciuki_dos_device device;
+  if (to && !ciuki_dos_device_name(to, &device) && GetFileAttributesA(to) != ~0u) {
     SetLastError(183);
     return 0;
   }
@@ -487,6 +535,12 @@ BOOL W32API CopyFileA(const char *from, const char *to, BOOL fail) {
     SetLastError(e);
     return 0;
   }
+  /* fx-cfgloss round 2: a copy to a character device (CopyFile to NUL, a
+   * printer port) writes the data only: a device keeps no times or
+   * attributes and is never deleted (Wine 10.0 kernelbase copy_file ignores
+   * the result of NtSetInformationFile(FileBasicInformation) on the
+   * destination, which the null device refuses, and deletes nothing). */
+  BOOL device = GetFileType(out) == 2;
   struct ciuki_w32_file_info metadata;
   BOOL ok = stat_handle(in, &metadata, W32_STAT_COPY);
   DWORD err = ok ? 0 : GetLastError();
@@ -513,7 +567,7 @@ BOOL W32API CopyFileA(const char *from, const char *to, BOOL fail) {
     }
   }
   k32_free(buffer, 65536);
-  if (ok) {
+  if (ok && !device) {
     struct ciuki_w32_file_args times = {.action = W32_F_TIMES,
                                         .handle = K32_PTR(out),
                                         .buffer = K32_PTR(&metadata),
@@ -525,12 +579,13 @@ BOOL W32API CopyFileA(const char *from, const char *to, BOOL fail) {
   }
   CloseHandle(in);
   CloseHandle(out);
-  if (ok && !SetFileAttributesA(to, metadata.attributes)) {
+  if (ok && !device && !SetFileAttributesA(to, metadata.attributes)) {
     ok = 0;
     err = GetLastError();
   }
   if (!ok) {
-    DeleteFileA(to);
+    if (!device)
+      DeleteFileA(to);
     SetLastError(err);
   }
   return ok;
@@ -569,7 +624,12 @@ DWORD W32API GetCurrentDirectoryA(DWORD n, char *p) {
 }
 DWORD W32API GetFullPathNameA(const char *p, DWORD n, char *out, char **file) {
   DWORD r = fullpath(p, out, n, W32_F_FULLPATH, 0);
-  if (r && r < n && file) {
+  /* fx-cfgloss round 2: a DOS device name's full path is "\\.\NUL"
+   * with no file part (Wine 10.0 RtlGetFullPathName_U). */
+  struct ciuki_dos_device device;
+  if (r && r < n && file && ciuki_dos_device_name(p, &device))
+    *file = 0;
+  else if (r && r < n && file) {
     *file = out;
     for (DWORD i = 0; i < r; i++)
       if (out[i] == '\\')
