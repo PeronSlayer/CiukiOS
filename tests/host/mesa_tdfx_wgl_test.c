@@ -46,8 +46,9 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a, const char *b) { return strcmp(a, b); }
 void w32_diag(const char *event, const char *module, const char *detail) { (void)event; (void)module; (void)detail; }
+#include "mesa_caps_extent.h" /* fx-gtad3d */
 BOOL w32_user_gl_target(DWORD dc, DWORD *v)
-{
+{ if (caps_extent_target(dc, v)) return 1;
     if (dc != model.dc) return 0;
     v[0] = 640; v[1] = 480; v[2] = 7; v[3] = !window_model.on;
     return 1;
@@ -253,6 +254,7 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     hl_gl(16);
     /* An unqualified owner keeps the software provider. */
     display_bpp = bits;
+    caps_extent_case(name, bits, model.service); /* fx-gtad3d */
     model.qualified = 0;
     rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc) && !gl_current()->mesa_private);

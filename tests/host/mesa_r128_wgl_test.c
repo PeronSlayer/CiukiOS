@@ -31,7 +31,8 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
-BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+#include "mesa_caps_extent.h" /* fx-gtad3d */
+BOOL w32_user_gl_target(DWORD dc,DWORD *v) { if (caps_extent_target(dc, v)) return 1;
     if(dc!=model.dc) return 0;
     v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;
 }
@@ -319,6 +320,7 @@ int main(int argc,char **argv) {
                vbl.waits-waits);
         puts("WGL -> Mesa r128PageFlip -> kernel r128_cce_flip on a full-screen lease, no PRESENT, cleanup at close PASS");
     }
+    caps_extent_case("Rage128",32,model.service); /* fx-gtad3d */
     assert(DeleteDC(model.dc));test_reset();free(model.gpu.depth_pixels);free(model.texture);free(model.service);assert(!model.gpu.allocations);
     /* fx-q3cpu round 5: a 32-bit build sends every command as CONTROL_REF,
      * its vertices copied once by the kernel into the DMA buffer. */

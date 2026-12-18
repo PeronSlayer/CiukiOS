@@ -6835,8 +6835,209 @@
      if (!(object = calloc(1, sizeof(*object))))
          return E_OUTOFMEMORY;
 
-@@ -471,6 +489,23 @@
-     d3d8_CreateDevice,
+@@ -449,6 +467,175 @@
+     return D3D_OK;
+ }
+
++/* CiukiOS (fx-gtad3d round 2, review r1 finding 3): the answers a program
++ * got from IDirect3D8's adapter queries. GTA III on the T23 trial (boot 187)
++ * gave up on Direct3D 8 after a successful Direct3DCreate8 with no record
++ * of what it was told. One record per distinct answer (the query, its
++ * adapter and arguments, its result and up to four numbers of what it
++ * returned), at most D3D8_CIUKI_QUERIES per process; the kernel bounds them
++ * again (src/kernel/proc/win32/diagnostics.c "d3d-query"). Numbers only:
++ * an adapter's driver and description strings are never sent. The
++ * IDirect3D9Ex-only methods are not recorded. */
++#define D3D8_CIUKI_QUERIES 96
++static LONG d3d8_ciuki_query_seen[D3D8_CIUKI_QUERIES];
++static LONG d3d8_ciuki_query_used;
++
++static char *d3d8_ciuki_hex(char *out, DWORD value)
++{
++    static const char digits[] = "0123456789abcdef";
++    int shift = 28;
++
++    while (shift > 0 && !(value >> shift))
++        shift -= 4;
++    for (; shift >= 0; shift -= 4)
++        *out++ = digits[(value >> shift) & 15];
++    return out;
++}
++
++static void d3d8_ciuki_query(const char *api, UINT adapter, DWORD a0, DWORD a1, DWORD a2, DWORD result,
++        DWORD v0, DWORD v1, DWORD v2, DWORD v3)
++{
++    const DWORD values[] = {adapter, a0, a1, a2, result, v0, v1, v2, v3};
++    void (__cdecl *diag)(const char *, const char *, const char *);
++    DWORD hash = 2166136261u;
++    char detail[128], *p = detail;
++    unsigned int n;
++    LONG used, slot;
++
++    for (n = 0; api[n]; ++n)
++        hash = (hash ^ (BYTE)api[n]) * 16777619u;
++    for (n = 0; n < ARRAY_SIZE(values); ++n)
++        hash = (hash ^ values[n]) * 16777619u;
++    used = InterlockedCompareExchange(&d3d8_ciuki_query_used, 0, 0);
++    for (slot = 0; slot < used && slot < D3D8_CIUKI_QUERIES; ++slot)
++        if (d3d8_ciuki_query_seen[slot] == (LONG)hash)
++            return;
++    if ((slot = InterlockedIncrement(&d3d8_ciuki_query_used) - 1) >= D3D8_CIUKI_QUERIES)
++        return;
++    d3d8_ciuki_query_seen[slot] = (LONG)hash;
++    for (n = 0; api[n]; ++n)
++        *p++ = api[n];
++    for (n = 0; n < ARRAY_SIZE(values); ++n)
++    {
++        *p++ = ':';
++        p = d3d8_ciuki_hex(p, values[n]);
++    }
++    *p = 0;
++    if ((diag = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag")))
++        diag("d3d-query", "d3d8.dll", detail);
++}
++
++static UINT WINAPI d3d8_ciuki_GetAdapterCount(IDirect3D8 *iface)
++{
++    UINT count = d3d8_GetAdapterCount(iface);
++
++    d3d8_ciuki_query("GetAdapterCount", 0, 0, 0, 0, count, 0, 0, 0, 0);
++    return count;
++}
++
++static HRESULT WINAPI d3d8_ciuki_GetAdapterIdentifier(IDirect3D8 *iface, UINT adapter,
++        DWORD flags, D3DADAPTER_IDENTIFIER8 *identifier)
++{
++    HRESULT hr = d3d8_GetAdapterIdentifier(iface, adapter, flags, identifier);
++    BOOL ok = SUCCEEDED(hr) && identifier;
++
++    d3d8_ciuki_query("GetAdapterIdentifier", adapter, flags, 0, 0, hr,
++            ok ? identifier->VendorId << 16 | (identifier->DeviceId & 0xffff) : 0, ok ? identifier->SubSysId : 0,
++            ok ? (DWORD)(identifier->DriverVersion.QuadPart >> 32) : 0,
++            ok ? (DWORD)identifier->DriverVersion.QuadPart : 0);
++    return hr;
++}
++
++static UINT WINAPI d3d8_ciuki_GetAdapterModeCount(IDirect3D8 *iface, UINT adapter)
++{
++    UINT count = d3d8_GetAdapterModeCount(iface, adapter);
++
++    d3d8_ciuki_query("GetAdapterModeCount", adapter, 0, 0, 0, count, 0, 0, 0, 0);
++    return count;
++}
++
++static HRESULT WINAPI d3d8_ciuki_EnumAdapterModes(IDirect3D8 *iface, UINT adapter, UINT mode_idx, D3DDISPLAYMODE *mode)
++{
++    HRESULT hr = d3d8_EnumAdapterModes(iface, adapter, mode_idx, mode);
++    BOOL ok = SUCCEEDED(hr) && mode;
++
++    d3d8_ciuki_query("EnumAdapterModes", adapter, mode_idx, 0, 0, hr, ok ? mode->Width : 0, ok ? mode->Height : 0,
++            ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_GetAdapterDisplayMode(IDirect3D8 *iface, UINT adapter, D3DDISPLAYMODE *mode)
++{
++    HRESULT hr = d3d8_GetAdapterDisplayMode(iface, adapter, mode);
++    BOOL ok = SUCCEEDED(hr) && mode;
++
++    d3d8_ciuki_query("GetAdapterDisplayMode", adapter, 0, 0, 0, hr, ok ? mode->Width : 0, ok ? mode->Height : 0,
++            ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CheckDeviceType(IDirect3D8 *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT display_format, D3DFORMAT backbuffer_format, BOOL windowed)
++{
++    HRESULT hr = d3d8_CheckDeviceType(iface, adapter, device_type, display_format, backbuffer_format, windowed);
++
++    d3d8_ciuki_query("CheckDeviceType", adapter, device_type, display_format, backbuffer_format, hr, windowed, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CheckDeviceFormat(IDirect3D8 *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT adapter_format, DWORD usage, D3DRESOURCETYPE resource_type, D3DFORMAT format)
++{
++    HRESULT hr = d3d8_CheckDeviceFormat(iface, adapter, device_type, adapter_format, usage, resource_type, format);
++
++    d3d8_ciuki_query("CheckDeviceFormat", adapter, device_type, adapter_format, format, hr, usage, resource_type, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CheckDeviceMultiSampleType(IDirect3D8 *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT format, BOOL windowed, D3DMULTISAMPLE_TYPE multisample_type)
++{
++    HRESULT hr = d3d8_CheckDeviceMultiSampleType(iface, adapter, device_type, format, windowed, multisample_type);
++
++    d3d8_ciuki_query("CheckDeviceMultiSampleType", adapter, device_type, format, multisample_type, hr, windowed,
++            0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CheckDepthStencilMatch(IDirect3D8 *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT adapter_format, D3DFORMAT rt_format, D3DFORMAT ds_format)
++{
++    HRESULT hr = d3d8_CheckDepthStencilMatch(iface, adapter, device_type, adapter_format, rt_format, ds_format);
++
++    d3d8_ciuki_query("CheckDepthStencilMatch", adapter, device_type, adapter_format, rt_format, hr, ds_format, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_GetDeviceCaps(IDirect3D8 *iface, UINT adapter, D3DDEVTYPE device_type, D3DCAPS8 *caps)
++{
++    HRESULT hr = d3d8_GetDeviceCaps(iface, adapter, device_type, caps);
++    BOOL ok = SUCCEEDED(hr) && caps;
++
++    d3d8_ciuki_query("GetDeviceCaps", adapter, device_type, 0, 0, hr, ok ? caps->DevCaps : 0, ok ? caps->Caps2 : 0,
++            ok ? caps->MaxTextureWidth << 16 | (caps->MaxTextureHeight & 0xffff) : 0,
++            ok ? (caps->VertexShaderVersion & 0xffff) << 16 | (caps->PixelShaderVersion & 0xffff) : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CreateDevice(IDirect3D8 *iface, UINT adapter,
++        D3DDEVTYPE device_type, HWND focus_window, DWORD flags, D3DPRESENT_PARAMETERS *parameters,
++        IDirect3DDevice8 **device)
++{
++    HRESULT hr = d3d8_CreateDevice(iface, adapter, device_type, focus_window, flags, parameters, device);
++    const D3DPRESENT_PARAMETERS *p = parameters;
++
++    d3d8_ciuki_query("CreateDevice", adapter, device_type, flags, p ? p->BackBufferFormat : 0, hr,
++            p ? p->BackBufferWidth : 0, p ? p->BackBufferHeight : 0,
++            p ? (DWORD)p->Windowed << 16 | (p->SwapEffect & 0xffff) : 0,
++            p && p->EnableAutoDepthStencil ? p->AutoDepthStencilFormat : 0);
++    return hr;
++}
++
+ static const struct IDirect3D8Vtbl d3d8_vtbl =
+ {
+     /* IUnknown */
+@@ -457,20 +644,37 @@
+     d3d8_Release,
+     /* IDirect3D8 */
+     d3d8_RegisterSoftwareDevice,
+-    d3d8_GetAdapterCount,
+-    d3d8_GetAdapterIdentifier,
+-    d3d8_GetAdapterModeCount,
+-    d3d8_EnumAdapterModes,
+-    d3d8_GetAdapterDisplayMode,
+-    d3d8_CheckDeviceType,
+-    d3d8_CheckDeviceFormat,
+-    d3d8_CheckDeviceMultiSampleType,
+-    d3d8_CheckDepthStencilMatch,
+-    d3d8_GetDeviceCaps,
++    d3d8_ciuki_GetAdapterCount,
++    d3d8_ciuki_GetAdapterIdentifier,
++    d3d8_ciuki_GetAdapterModeCount,
++    d3d8_ciuki_EnumAdapterModes,
++    d3d8_ciuki_GetAdapterDisplayMode,
++    d3d8_ciuki_CheckDeviceType,
++    d3d8_ciuki_CheckDeviceFormat,
++    d3d8_ciuki_CheckDeviceMultiSampleType,
++    d3d8_ciuki_CheckDepthStencilMatch,
++    d3d8_ciuki_GetDeviceCaps,
+     d3d8_GetAdapterMonitor,
+-    d3d8_CreateDevice,
++    d3d8_ciuki_CreateDevice,
  };
 
 +/* CiukiOS (fx-d3dsav round 2, lead decision 2): when the GL provider refuses
@@ -6859,7 +7060,7 @@
  BOOL d3d8_init(struct d3d8 *d3d8)
  {
      DWORD flags = WINED3D_LEGACY_DEPTH_BIAS | WINED3D_HANDLE_RESTORE
-@@ -485,6 +520,11 @@
+@@ -485,6 +689,11 @@
 
      wined3d_mutex_lock();
      d3d8->wined3d = wined3d_create(flags);
@@ -7032,7 +7233,214 @@
      if (!(object = calloc(1, sizeof(*object))))
          return E_OUTOFMEMORY;
 
-@@ -680,6 +707,23 @@
+@@ -651,6 +678,175 @@
+     return hr;
+ }
+
++/* CiukiOS (fx-gtad3d round 2, review r1 finding 3): the answers a program
++ * got from IDirect3D9Ex's adapter queries. GTA III on the T23 trial (boot 187)
++ * gave up on Direct3D 8 after a successful Direct3DCreate8 with no record
++ * of what it was told. One record per distinct answer (the query, its
++ * adapter and arguments, its result and up to four numbers of what it
++ * returned), at most D3D9_CIUKI_QUERIES per process; the kernel bounds them
++ * again (src/kernel/proc/win32/diagnostics.c "d3d-query"). Numbers only:
++ * an adapter's driver and description strings are never sent. The
++ * IDirect3D9Ex-only methods are not recorded. */
++#define D3D9_CIUKI_QUERIES 96
++static LONG d3d9_ciuki_query_seen[D3D9_CIUKI_QUERIES];
++static LONG d3d9_ciuki_query_used;
++
++static char *d3d9_ciuki_hex(char *out, DWORD value)
++{
++    static const char digits[] = "0123456789abcdef";
++    int shift = 28;
++
++    while (shift > 0 && !(value >> shift))
++        shift -= 4;
++    for (; shift >= 0; shift -= 4)
++        *out++ = digits[(value >> shift) & 15];
++    return out;
++}
++
++static void d3d9_ciuki_query(const char *api, UINT adapter, DWORD a0, DWORD a1, DWORD a2, DWORD result,
++        DWORD v0, DWORD v1, DWORD v2, DWORD v3)
++{
++    const DWORD values[] = {adapter, a0, a1, a2, result, v0, v1, v2, v3};
++    void (__cdecl *diag)(const char *, const char *, const char *);
++    DWORD hash = 2166136261u;
++    char detail[128], *p = detail;
++    unsigned int n;
++    LONG used, slot;
++
++    for (n = 0; api[n]; ++n)
++        hash = (hash ^ (BYTE)api[n]) * 16777619u;
++    for (n = 0; n < ARRAY_SIZE(values); ++n)
++        hash = (hash ^ values[n]) * 16777619u;
++    used = InterlockedCompareExchange(&d3d9_ciuki_query_used, 0, 0);
++    for (slot = 0; slot < used && slot < D3D9_CIUKI_QUERIES; ++slot)
++        if (d3d9_ciuki_query_seen[slot] == (LONG)hash)
++            return;
++    if ((slot = InterlockedIncrement(&d3d9_ciuki_query_used) - 1) >= D3D9_CIUKI_QUERIES)
++        return;
++    d3d9_ciuki_query_seen[slot] = (LONG)hash;
++    for (n = 0; api[n]; ++n)
++        *p++ = api[n];
++    for (n = 0; n < ARRAY_SIZE(values); ++n)
++    {
++        *p++ = ':';
++        p = d3d9_ciuki_hex(p, values[n]);
++    }
++    *p = 0;
++    if ((diag = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag")))
++        diag("d3d-query", "d3d9.dll", detail);
++}
++
++static UINT WINAPI d3d9_ciuki_GetAdapterCount(IDirect3D9Ex *iface)
++{
++    UINT count = d3d9_GetAdapterCount(iface);
++
++    d3d9_ciuki_query("GetAdapterCount", 0, 0, 0, 0, count, 0, 0, 0, 0);
++    return count;
++}
++
++static HRESULT WINAPI d3d9_ciuki_GetAdapterIdentifier(IDirect3D9Ex *iface, UINT adapter,
++        DWORD flags, D3DADAPTER_IDENTIFIER9 *identifier)
++{
++    HRESULT hr = d3d9_GetAdapterIdentifier(iface, adapter, flags, identifier);
++    BOOL ok = SUCCEEDED(hr) && identifier;
++
++    d3d9_ciuki_query("GetAdapterIdentifier", adapter, flags, 0, 0, hr,
++            ok ? identifier->VendorId << 16 | (identifier->DeviceId & 0xffff) : 0, ok ? identifier->SubSysId : 0,
++            ok ? (DWORD)(identifier->DriverVersion.QuadPart >> 32) : 0,
++            ok ? (DWORD)identifier->DriverVersion.QuadPart : 0);
++    return hr;
++}
++
++static UINT WINAPI d3d9_ciuki_GetAdapterModeCount(IDirect3D9Ex *iface, UINT adapter, D3DFORMAT format)
++{
++    UINT count = d3d9_GetAdapterModeCount(iface, adapter, format);
++
++    d3d9_ciuki_query("GetAdapterModeCount", adapter, format, 0, 0, count, 0, 0, 0, 0);
++    return count;
++}
++
++static HRESULT WINAPI d3d9_ciuki_EnumAdapterModes(IDirect3D9Ex *iface, UINT adapter, D3DFORMAT format, UINT mode_idx, D3DDISPLAYMODE *mode)
++{
++    HRESULT hr = d3d9_EnumAdapterModes(iface, adapter, format, mode_idx, mode);
++    BOOL ok = SUCCEEDED(hr) && mode;
++
++    d3d9_ciuki_query("EnumAdapterModes", adapter, format, mode_idx, 0, hr, ok ? mode->Width : 0, ok ? mode->Height : 0,
++            ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_GetAdapterDisplayMode(IDirect3D9Ex *iface, UINT adapter, D3DDISPLAYMODE *mode)
++{
++    HRESULT hr = d3d9_GetAdapterDisplayMode(iface, adapter, mode);
++    BOOL ok = SUCCEEDED(hr) && mode;
++
++    d3d9_ciuki_query("GetAdapterDisplayMode", adapter, 0, 0, 0, hr, ok ? mode->Width : 0, ok ? mode->Height : 0,
++            ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_CheckDeviceType(IDirect3D9Ex *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT display_format, D3DFORMAT backbuffer_format, BOOL windowed)
++{
++    HRESULT hr = d3d9_CheckDeviceType(iface, adapter, device_type, display_format, backbuffer_format, windowed);
++
++    d3d9_ciuki_query("CheckDeviceType", adapter, device_type, display_format, backbuffer_format, hr, windowed, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_CheckDeviceFormat(IDirect3D9Ex *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT adapter_format, DWORD usage, D3DRESOURCETYPE resource_type, D3DFORMAT format)
++{
++    HRESULT hr = d3d9_CheckDeviceFormat(iface, adapter, device_type, adapter_format, usage, resource_type, format);
++
++    d3d9_ciuki_query("CheckDeviceFormat", adapter, device_type, adapter_format, format, hr, usage, resource_type, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_CheckDeviceMultiSampleType(IDirect3D9Ex *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT format, BOOL windowed, D3DMULTISAMPLE_TYPE multisample_type, DWORD *levels)
++{
++    HRESULT hr = d3d9_CheckDeviceMultiSampleType(iface, adapter, device_type, format, windowed, multisample_type, levels);
++
++    d3d9_ciuki_query("CheckDeviceMultiSampleType", adapter, device_type, format, multisample_type, hr, windowed,
++            SUCCEEDED(hr) && levels ? *levels : 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_CheckDepthStencilMatch(IDirect3D9Ex *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT adapter_format, D3DFORMAT rt_format, D3DFORMAT ds_format)
++{
++    HRESULT hr = d3d9_CheckDepthStencilMatch(iface, adapter, device_type, adapter_format, rt_format, ds_format);
++
++    d3d9_ciuki_query("CheckDepthStencilMatch", adapter, device_type, adapter_format, rt_format, hr, ds_format, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_GetDeviceCaps(IDirect3D9Ex *iface, UINT adapter, D3DDEVTYPE device_type, D3DCAPS9 *caps)
++{
++    HRESULT hr = d3d9_GetDeviceCaps(iface, adapter, device_type, caps);
++    BOOL ok = SUCCEEDED(hr) && caps;
++
++    d3d9_ciuki_query("GetDeviceCaps", adapter, device_type, 0, 0, hr, ok ? caps->DevCaps : 0, ok ? caps->Caps2 : 0,
++            ok ? caps->MaxTextureWidth << 16 | (caps->MaxTextureHeight & 0xffff) : 0,
++            ok ? (caps->VertexShaderVersion & 0xffff) << 16 | (caps->PixelShaderVersion & 0xffff) : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_CreateDevice(IDirect3D9Ex *iface, UINT adapter,
++        D3DDEVTYPE device_type, HWND focus_window, DWORD flags, D3DPRESENT_PARAMETERS *parameters,
++        IDirect3DDevice9 **device)
++{
++    HRESULT hr = d3d9_CreateDevice(iface, adapter, device_type, focus_window, flags, parameters, device);
++    const D3DPRESENT_PARAMETERS *p = parameters;
++
++    d3d9_ciuki_query("CreateDevice", adapter, device_type, flags, p ? p->BackBufferFormat : 0, hr,
++            p ? p->BackBufferWidth : 0, p ? p->BackBufferHeight : 0,
++            p ? (DWORD)p->Windowed << 16 | (p->SwapEffect & 0xffff) : 0,
++            p && p->EnableAutoDepthStencil ? p->AutoDepthStencilFormat : 0);
++    return hr;
++}
++
+ static const struct IDirect3D9ExVtbl d3d9_vtbl =
+ {
+     /* IUnknown */
+@@ -659,19 +855,19 @@
+     d3d9_Release,
+     /* IDirect3D9 */
+     d3d9_RegisterSoftwareDevice,
+-    d3d9_GetAdapterCount,
+-    d3d9_GetAdapterIdentifier,
+-    d3d9_GetAdapterModeCount,
+-    d3d9_EnumAdapterModes,
+-    d3d9_GetAdapterDisplayMode,
+-    d3d9_CheckDeviceType,
+-    d3d9_CheckDeviceFormat,
+-    d3d9_CheckDeviceMultiSampleType,
+-    d3d9_CheckDepthStencilMatch,
++    d3d9_ciuki_GetAdapterCount,
++    d3d9_ciuki_GetAdapterIdentifier,
++    d3d9_ciuki_GetAdapterModeCount,
++    d3d9_ciuki_EnumAdapterModes,
++    d3d9_ciuki_GetAdapterDisplayMode,
++    d3d9_ciuki_CheckDeviceType,
++    d3d9_ciuki_CheckDeviceFormat,
++    d3d9_ciuki_CheckDeviceMultiSampleType,
++    d3d9_ciuki_CheckDepthStencilMatch,
+     d3d9_CheckDeviceFormatConversion,
+-    d3d9_GetDeviceCaps,
++    d3d9_ciuki_GetDeviceCaps,
+     d3d9_GetAdapterMonitor,
+-    d3d9_CreateDevice,
++    d3d9_ciuki_CreateDevice,
+     /* IDirect3D9Ex */
+     d3d9_GetAdapterModeCountEx,
+     d3d9_EnumAdapterModesEx,
+@@ -680,6 +876,23 @@
      d3d9_GetAdapterLUID,
  };
 
@@ -7056,7 +7464,7 @@
  BOOL d3d9_init(struct d3d9 *d3d9, BOOL extended)
  {
      DWORD flags = WINED3D_PRESENT_CONVERSION | WINED3D_HANDLE_RESTORE | WINED3D_PIXEL_CENTER_INTEGER
-@@ -697,6 +741,11 @@
+@@ -697,6 +910,11 @@
 
      wined3d_mutex_lock();
      d3d9->wined3d = wined3d_create(flags);

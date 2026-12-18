@@ -259,6 +259,7 @@ if __name__=='__main__':
     parser.add_argument('--windowed',action='store_true',help='fx-d3dsav round 2, Savage D3D8/9: windowed swapchain through the GPU window region; round 3: D3D7 windowed Blt; round 4: D3D7 target bound to the window drawable; round 6: every family, refused (then full screen) where the family renders no windows')
     parser.add_argument('--backport',action='store_true',help='fx-d3dsav round 14: focused regressions of the Wine upstream backports (backport.c)')
     parser.add_argument('--ddraw-first',action='store_true',help='fx-d3dsav round 14, D3D7: a DirectDraw-first program\'s GetCaps CANRENDERWINDOWED (authored DirectDraw, then Wine\'s) per family and depth')
+    parser.add_argument('--caps-mode-change',choices=('context','formats'),help='fx-gtad3d, Savage only (at --mode=1024x768): another program sets 640x480 while WineD3D creates its adapter (after the capability context is created, or before its pixel-format enumeration, the T23 trial\'s order); the Direct3D object must keep its HAL')
     parser.add_argument('--no-window-present',action='store_true',help='fx-d3dsav round 4, with --windowed: opengl32 refuses WineD3D\'s window-target probe (D3D7 keeps the upstream Blt route); round 5: a family without kernel window presents now refuses the window OPEN itself')
     args=parser.parse_args()
     if args.readback and (not args.draw_only or args.version!=[7]):
@@ -276,12 +277,17 @@ if __name__=='__main__':
     if args.windowed:options.append('--windowed')
     if args.backport:options.append('--backport')
     if args.ddraw_first:options.append('--ddraw-first')
+    if args.caps_mode_change:
+        if (args.driver or 'savage')!='savage' or args.mga or args.windowed or args.mode not in (None,'1024x768'):
+            parser.error('--caps-mode-change models the Savage boundary at 1024x768, full screen')
+        if not args.mode:options.append('--mode=1024x768')
+        options.append('--caps-mode-change='+args.caps_mode_change)
     if args.no_window_present:
         if not args.windowed:parser.error('--no-window-present requires --windowed')
         options.append('--no-window-present')
     for version in args.version or (7,8,9):
         result=subprocess.run([str(binary),str(version),*options],timeout=120)
-        label='formats' if args.formats else 'upstream backport regressions' if args.backport else 'DirectDraw-first caps' if args.ddraw_first else 'GL-refused fallback' if args.gl_refused else 'draw-only diagnostic' if args.draw_only and version==7 else 'acceptance'
+        label='formats' if args.formats else f'caps mode change ({args.caps_mode_change})' if args.caps_mode_change else 'upstream backport regressions' if args.backport else 'DirectDraw-first caps' if args.ddraw_first else 'GL-refused fallback' if args.gl_refused else 'draw-only diagnostic' if args.draw_only and version==7 else 'acceptance'
         print(f'D3D{version} {label}: '+('PASS' if result.returncode==0 else f'FAIL ({result.returncode})'),flush=True)
         failed |= result.returncode!=0
     raise SystemExit(1 if failed else 0)

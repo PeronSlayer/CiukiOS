@@ -207,6 +207,70 @@ class TesterLogs(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_gtad3d_wine_text_records_survive_the_filter(self):
+        """fx-gtad3d round 2 (review r1 finding 1): a wine-text record is a line of the kernel's WineD3D message
+        table and its numbers (diagnostics.c wine_text_lines), so the bundle keeps it whole; a forged message, or
+        the round-1 form that carried the received text, keeps no program or user text."""
+        lines = [
+            "[win32] wine-text pid=28 tid=79 class=warn channel=d3d function=wined3d_adapter_gl_init "
+            "message=No_suitable_pixel_formats_found. values=0:0:0",
+            "[win32] wine-text pid=28 tid=79 class=err channel=winediag function=wined3d_adapter_gl_init "
+            "message=You_are_using_the_backbuffer_for_offscreen_rendering._This_is_unsupported_and_will_be_removed_in_a_"
+            "future_version. values=0:0:0",
+            "[win32] wine-text pid=28 tid=79 class=err channel=d3d function=wined3d_driver_info_init "
+            "message=No_driver_version_info_found_for_device_$_$_driver_model_$. values=8086:3582:5",
+            "[win32] wine-text pid=28 tid=79 class=err channel=d3d function=wined3d_adapter_create_output "
+            "message=Failed_to_initialise_output*hr_$. values=80004005:0:0",
+            "[win32] wine-text pid=28 tid=79 class=err channel=d3d function=wined3d_adapter_gl_init message=unlisted values=0:0:0",
+            "[win32] wine-text pid=28 suppressed",
+        ]
+        forged = [
+            "[win32] wine-text pid=28 tid=79 class=err channel=d3d function=wined3d_adapter_gl_init "
+            "message=C_Users_Mario_FotoVacanze_mare.jpg values=0:0:0",
+            "[win32] wine-text pid=28 tid=79 class=err channel=d3d function=wined3d_adapter_gl_init "
+            "text=C_Users_Mario_segreto_lettera",
+            "[win32] wine-text pid=28 tid=79 class=Mario channel=Giulia function=wined3d_init message=unlisted values=0:0:0",
+        ]
+        # (function= falls back to the [win32] tag's symbol class, fx-oopcom's wine record: an identifier-shaped word
+        # survives there in any forged line; the kernel prints only wine_text_lines' function names.)
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtad3d-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines + forged) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        out = result.stdout.split("\n")
+        self.assertEqual(out[:len(lines)], lines)
+        rest = "\n".join(out[len(lines):]).encode()
+        for secret in SECRETS:
+            self.assertNotIn(secret, rest)
+
+    def test_gtad3d_query_and_handover_records_survive_the_filter(self):
+        """fx-gtad3d round 2 (review r1 finding 3): IDirect3D8/9 answers (the kernel's API names and numbers) and
+        the protection trace's hand-over line (the kernel's module names) reach the lead whole."""
+        lines = [
+            "[win32] d3d-query pid=28 tid=79 version=8 api=GetAdapterModeCount adapter=0 args=0:0:0 result=00000014 "
+            "values=0:0:0:0",
+            "[win32] d3d-query pid=28 tid=79 version=8 api=EnumAdapterModes adapter=0 args=5:0:0 result=00000000 "
+            "values=280:1e0:3c:16",
+            "[win32] d3d-query pid=28 tid=79 version=8 api=GetDeviceCaps adapter=0 args=1:0:0 result=8876086a "
+            "values=0:0:0:0",
+            "[win32] d3d-query pid=28 tid=79 version=9 api=CreateDevice adapter=0 args=1:20:16 result=00000000 "
+            "values=280:1e0:1:50",
+            "[win32] d3d-query pid=28 suppressed",
+            "[win32] trace pid=28 tid=79 event=handover module=ddraw.dll",
+            "[win32] trace pid=28 tid=79 event=handover module=ciukigl",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtad3d-q-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     def test_setupshow_first_frame_records_survive_the_filter(self):
         lines = [
             "[setup] first-frame elapsed_ms=1234 result=0",

@@ -37,7 +37,9 @@ void w32_diag(const char *event,const char *module,const char *detail) { (void)e
  * the DRM token is the drawable handle 21 and swaps are windowed presents. */
 extern int d3d_windowed;
 static unsigned window_requests,window_swapping,window_presents;
+extern BOOL d3d_native_caps_window_extent(HDC,DWORD *,DWORD *); /* fx-gtad3d (platform.c) */
 BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+    if(d3d_native_caps_window_extent(dc,&v[0],&v[1])) { v[2]=7;v[3]=0;return 1; }
     if(dc!=model.dc) { unsigned i;for(i=0;i<16;i++)if(extra_dc[i]==dc)break;if(i==16)return 0; }
     v[0]=d3d_mode_w;v[1]=d3d_mode_h;v[2]=7;v[3]=!d3d_windowed;return 1;
 }
@@ -117,6 +119,14 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     struct mesa_drm_config c=layout();
     c.heap_bytes=SAVAGE_TRIAL_HEAP_BYTES; /* fx-d3dsav round 2 */
     c.width=d3d_mode_w;c.height=d3d_mode_h;c.color_bits=a->format;c.depth_bits=a->levels;
+    /* fx-gtad3d: a QUERY plans the layout of the extent it asks for
+     * (savage3d_owner.c mesa_open: .width=a->width,.height=a->height, refused
+     * above the mode), as the capability probe's (Mesa device_open requires
+     * the reply's extent to be the request's); an OPEN's is the mode's. */
+    if(a->kind==CIUKI_DRM_QUERY) {
+        if(a->width>d3d_mode_w || a->height>d3d_mode_h) return -95;
+        c.width=a->width;c.height=a->height;
+    }
     c.color_pitch=(c.width*(c.color_bits/8)+127u)&~127u;
     c.depth_pitch=(c.width*(c.depth_bits==16?2:4)+127u)&~127u;
     uint32_t color=(c.color_pitch*((c.height+15)&~15u)+4095u)&~4095u;

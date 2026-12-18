@@ -289,6 +289,148 @@ static void wine_records(void){
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS wine records: class, channel and function of a Wine ERR/FIXME, never its text, 64 per process");
 }
+/* fx-gtad3d: a WineD3D adapter-creation WARN/ERR's sanitized text (sdk/win32/ntdll/wine_debug.c wine_text_record):
+ * err or warn, the d3d or winediag channel, a function and a text token; 32 per process and one suppression line.
+ * Round 2 (review r1 finding 1): the record prints a line of the kernel's table (diagnostics.c wine_text_lines) and
+ * the message's numbers, never the received text; a text that is no line is "unlisted". */
+static void wine_text_case(struct proc_thread *t,struct ciuki_w32_diagnostic *a,const char *payload,const char *tail){
+    diagnostic_log[0]=0;strcpy((char *)a->payload,payload);w32_diagnostic_record(t,a);
+    char expect[300];snprintf(expect,sizeof(expect),"[win32] wine-text pid=%u tid=%u %s\n",t->process->pid,t->tid,tail);
+    if(strcmp(diagnostic_log,expect)){printf("payload: %s\nlog:    %sexpect: %s",payload,diagnostic_log,expect);CHECK(0);}
+}
+static void wine_text_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.kind=1};
+    static const char *const cases[][2]={
+        /* The T23 trial's lines (boot 187). */
+        {"wine-text check=warn:wined3d_adapter_gl_init:No_suitable_pixel_formats_found. module=d3d",
+         "class=warn channel=d3d function=wined3d_adapter_gl_init message=No_suitable_pixel_formats_found. values=0:0:0"},
+        {"wine-text check=err:wined3d_adapter_gl_init:You_are_using_the_backbuffer_for_offscreen_rendering._This_is_"
+         "unsupported_and_will_be_removed_in_a_future_version. module=winediag",
+         "class=err channel=winediag function=wined3d_adapter_gl_init message=You_are_using_the_backbuffer_for_"
+         "offscreen_rendering._This_is_unsupported_and_will_be_removed_in_a_future_version. values=0:0:0"},
+        /* Numbers: hexadecimal with and without 0x, decimal, negative, three of them. */
+        {"wine-text check=err:wined3d_adapter_gl_init:Failed_to_get_a_GL_context_for_adapter_0x0012ff40. module=d3d",
+         "class=err channel=d3d function=wined3d_adapter_gl_init message=Failed_to_get_a_GL_context_for_adapter_$. "
+         "values=12ff40:0:0"},
+        {"wine-text check=warn:wined3d_adapter_init_gl_caps:OpenGL_version_1.3_too_low_limiting_GLSL_version_to_1.30. module=d3d",
+         "class=warn channel=d3d function=wined3d_adapter_init_gl_caps message=OpenGL_version_#.#_too_low_limiting_GLSL_"
+         "version_to_1.30. values=1:3:0"},
+        {"wine-text check=warn:wined3d_adapter_init_gl_caps:Unexpected_device_count_-1. module=d3d",
+         "class=warn channel=d3d function=wined3d_adapter_init_gl_caps message=Unexpected_device_count_#. values=ffffffff:0:0"},
+        {"wine-text check=err:wined3d_driver_info_init:No_driver_version_info_found_for_device_8086_3582_driver_model_0x5. module=d3d",
+         "class=err channel=d3d function=wined3d_driver_info_init message=No_driver_version_info_found_for_device_$_$_"
+         "driver_model_$. values=8086:3582:5"},
+        {"wine-text check=warn:wined3d_create:Failed_to_initialize_wined3d_object_hr_0x8876086A. module=d3d",
+         "class=warn channel=d3d function=wined3d_create message=Failed_to_initialize_wined3d_object_hr_$. values=8876086a:0:0"},
+        /* A string conversion is matched, never printed. */
+        {"wine-text check=err:wined3d_adapter_create_output:Failed_to_initialise_output_._DISPLAY1_hr_0x80004005. module=d3d",
+         "class=err channel=d3d function=wined3d_adapter_create_output message=Failed_to_initialise_output*hr_$. "
+         "values=80004005:0:0"},
+        {"wine-text check=err:wined3d_adapter_create_output:Failed_to_initialise_output_C_Users_Mario_segreto_hr_0x1. module=d3d",
+         "class=err channel=d3d function=wined3d_adapter_create_output message=Failed_to_initialise_output*hr_$. values=1:0:0"},
+        {"wine-text check=err:wined3d_parse_gl_version:Invalid_OpenGL_version_string. module=d3d",
+         "class=err channel=d3d function=wined3d_parse_gl_version message=Invalid_OpenGL_version_string*. values=0:0:0"},
+        {"wine-text check=warn:wined3d_adapter_find_fill_offset:Using_a_filling_convention_fixup_offset_of_-1_0.500000. module=d3d",
+         "class=warn channel=d3d function=wined3d_adapter_find_fill_offset message=Using_a_filling_convention_fixup_"
+         "offset_of_-1*. values=0:0:0"},
+        /* No line of the site: unlisted, without the text. A cut line, another
+         * class or channel, a number where a word is, a program's text. */
+        {"wine-text check=err:wined3d_adapter_gl_init:You_are_using_the_backbuffer module=winediag",
+         "class=err channel=winediag function=wined3d_adapter_gl_init message=unlisted values=0:0:0"},
+        {"wine-text check=err:wined3d_adapter_gl_init:No_suitable_pixel_formats_found. module=d3d",
+         "class=err channel=d3d function=wined3d_adapter_gl_init message=unlisted values=0:0:0"},
+        {"wine-text check=warn:wined3d_adapter_gl_init:No_suitable_pixel_formats_found. module=winediag",
+         "class=warn channel=winediag function=wined3d_adapter_gl_init message=unlisted values=0:0:0"},
+        {"wine-text check=err:wined3d_adapter_gl_init:Failed_to_get_a_GL_context_for_adapter_Mario. module=d3d",
+         "class=err channel=d3d function=wined3d_adapter_gl_init message=unlisted values=0:0:0"},
+        {"wine-text check=err:wined3d_adapter_gl_init:C_Games_Mario_save.dat module=d3d",
+         "class=err channel=d3d function=wined3d_adapter_gl_init message=unlisted values=0:0:0"},
+        {"wine-text check=warn:wined3d_adapter_gl_init:No_suitable_pixel_formats_found._Mario module=d3d",
+         "class=warn channel=d3d function=wined3d_adapter_gl_init message=unlisted values=0:0:0"},
+    };
+    for(unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++){
+        wine_text_case(t,&a,cases[i][0],cases[i][1]);
+        CHECK(!strstr(diagnostic_log,"Mario")&&!strstr(diagnostic_log,"segreto")&&!strstr(diagnostic_log,"DISPLAY1"));
+    }
+    static const char *const refused[]={
+        "wine-text check=warn:wined3d_adapter_gl_init module=d3d",      /* no text */
+        "wine-text check=warn::text module=d3d",                         /* no function */
+        "wine-text check=fixme:f:text module=d3d",                       /* FIXME keeps its class record only */
+        "wine-text check=trace:f:text module=d3d",
+        "wine-text check=warn:f:text module=ole",                        /* only WineD3D's channels */
+        "wine-text check=warn:wined3d_adapter_gl_init:No_suitable_pixel_formats_found. module=ole",
+        "wine-text check=warn:f:No suitable module=d3d",                 /* spaces never fit the grammar */
+        "wine-text check=warn:f:a\"b module=d3d",                        /* not a token */
+        "wine-text check=warn:CreateFileA:C_Users_Mario module=d3d",     /* not an adapter-creation site */
+        "wine-text check=warn:wined3d_adapter_gl_ini:No_suitable_pixel_formats_found. module=d3d",
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,refused[i]);w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    }
+    unsigned recorded=sizeof(cases)/sizeof(*cases);
+    CHECK(p->w32->diagnostics->wine_text==recorded);
+    strcpy((char *)a.payload,"wine-text check=warn:wined3d_adapter_init_gl_caps:WGL_extensions_not_supported. module=d3d");
+    for(unsigned i=recorded;i<40;i++){
+        diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+        CHECK((i<32)==!!strstr(diagnostic_log,"message=WGL_extensions_not_supported. values=0:0:0"));
+        CHECK((i==32)==!!strstr(diagnostic_log," suppressed"));
+        CHECK((i>32)==!diagnostic_log[0]);
+    }
+    CHECK(p->w32->diagnostics->wine_text==33 && !p->w32->diagnostics->wine);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS wine-text records: class, channel, function and the table line (with its numbers) of a WineD3D "
+         "adapter-creation WARN/ERR, never the received text; unlisted otherwise; 32 per process");
+}
+/* fx-gtad3d round 2 (review r1 finding 3): an IDirect3D8/9 answer (Wine 9 d3d8/d3d9 directx.c, platform patch
+ * d3d8_ciuki_query): the kernel's API name and nine numbers; 128 per process and one suppression line. */
+static void d3d_query_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.kind=1};
+    static const char *const cases[][2]={
+        {"d3d-query check=GetAdapterDisplayMode:0:0:0:0:0:400:300:3c:16 module=d3d8.dll",
+         "version=8 api=GetAdapterDisplayMode adapter=0 args=0:0:0 result=00000000 values=400:300:3c:16"},
+        {"d3d-query check=GetAdapterModeCount:0:0:0:0:14:0:0:0:0 module=d3d8.dll",
+         "version=8 api=GetAdapterModeCount adapter=0 args=0:0:0 result=00000014 values=0:0:0:0"},
+        {"d3d-query check=GetDeviceCaps:0:1:0:0:8876086a:0:0:0:0 module=d3d8.dll",
+         "version=8 api=GetDeviceCaps adapter=0 args=1:0:0 result=8876086a values=0:0:0:0"},
+        {"d3d-query check=CreateDevice:0:1:40:16:0:280:1e0:1:50 module=d3d9.dll",
+         "version=9 api=CreateDevice adapter=0 args=1:40:16 result=00000000 values=280:1e0:1:50"},
+        {"d3d-query check=GetAdapterIdentifier:1:2:0:0:0:53338d03:ffffffff:40014:a0d79 module=d3d9.dll",
+         "version=9 api=GetAdapterIdentifier adapter=1 args=2:0:0 result=00000000 values=53338d03:ffffffff:40014:a0d79"},
+    };
+    for(unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,cases[i][0]);w32_diagnostic_record(t,&a);
+        char expect[240];snprintf(expect,sizeof(expect),"[win32] d3d-query pid=%u tid=%u %s\n",p->pid,t->tid,cases[i][1]);
+        if(strcmp(diagnostic_log,expect)){printf("payload: %s\nlog:    %sexpect: %s",cases[i][0],diagnostic_log,expect);CHECK(0);}
+    }
+    static const char *const refused[]={
+        "d3d-query check=GetAdapterDisplayMode:0:0:0:0:0:400:300:3c:16 module=ddraw.dll",   /* not d3d8/d3d9 */
+        "d3d-query check=Mario:0:0:0:0:0:400:300:3c:16 module=d3d8.dll",                    /* not a query of the table */
+        "d3d-query check=GetAdapterDisplayMode:0:0:0:0:0:400:300:3C:16 module=d3d8.dll",    /* upper-case digit */
+        "d3d-query check=GetAdapterDisplayMode:0:0:0:0:0:400:300:3c:123456789 module=d3d8.dll", /* nine digits */
+        "d3d-query check=GetAdapterDisplayMode:0:0:0:0:0:400:300:3c module=d3d8.dll",       /* eight numbers */
+        "d3d-query check=GetAdapterDisplayMode:0:0:0:0:0:400:300:3c:16:0 module=d3d8.dll",  /* ten */
+        "d3d-query check=GetAdapterDisplayMode:0:0:0:0:0:400::3c:16 module=d3d8.dll",       /* empty number */
+        "d3d-query check=GetAdapterDisplayMode:0:0:0:0:0:400:segreto:3c:16 module=d3d8.dll",
+        "d3d-query check=GetAdapterDisplayMode module=d3d8.dll",
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,refused[i]);w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    }
+    unsigned recorded=sizeof(cases)/sizeof(*cases);
+    CHECK(p->w32->diagnostics->d3d_query==recorded);
+    strcpy((char *)a.payload,"d3d-query check=EnumAdapterModes:0:5:0:0:0:280:1e0:3c:16 module=d3d8.dll");
+    for(unsigned i=recorded;i<140;i++){
+        diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+        CHECK((i<128)==!!strstr(diagnostic_log,"api=EnumAdapterModes adapter=0 args=5:0:0 result=00000000 values=280:1e0:3c:16"));
+        CHECK((i==128)==!!strstr(diagnostic_log," suppressed"));
+        CHECK((i>128)==!diagnostic_log[0]);
+    }
+    CHECK(p->w32->diagnostics->d3d_query==129);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS d3d-query records: an IDirect3D8/9 answer as the kernel's API name and nine numbers, 128 per process");
+}
 static void trace_request(struct proc_thread *t,struct ciuki_w32_diagnostic *a,struct ciuki_w32_trace *r){
     memset(r->module+strlen(r->module),0,sizeof(r->module)-strlen(r->module));
     memset(r->symbol+strlen(r->symbol),0,sizeof(r->symbol)-strlen(r->symbol));
@@ -404,6 +546,29 @@ static void bounded_import_trace(void){
     diagnostic_log[0]=0;w32_diagnostic_record(t,&ui);CHECK(strstr(diagnostic_log,"event=end"));
     diagnostic_log[0]=0;r.event=CIUKI_W32_TRACE_ENTER;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]&&a.status==CIUKI_W32_TRACE_OFF);
     destroy_win32(p);diagnostic_log[0]=0;
+    /* fx-gtad3d round 2 (review r1 finding 3): ntdll ends the window when the
+     * game binds its first graphics module (protect_trace.c handover): the
+     * ring is dumped with reason=handover and the module is named from the
+     * kernel's list; later records are refused. Another name is an ordinary
+     * end. */
+    for(unsigned forged=0;forged<3;forged++){
+        t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.id=7,.module="kernel32.dll",.symbol="VirtualProtect"};
+        trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        static const char *const modules[]={"d3d8.dll","ciukigl-i915.dll","c_users_mario.dll"};
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_END,.symbol="handover"};strcpy(r.module,modules[forged]);
+        diagnostic_log[0]=0;trace_request(t,&a,&r);
+        char want[96];snprintf(want,sizeof(want),"[win32] trace pid=%u tid=%u event=handover module=%s\n",p->pid,t->tid,
+                               forged==1?"ciukigl":modules[forged]);
+        CHECK(a.status==CIUKI_W32_TRACE_OFF&&p->w32->diagnostics->trace_state==2);
+        CHECK((forged<2)==!!strstr(diagnostic_log,want)&&!strstr(diagnostic_log,"mario"));
+        CHECK(strstr(diagnostic_log,forged<2?"reason=handover ":"reason=end ")&&strstr(diagnostic_log,"id=7 module=kernel32.dll"));
+        CHECK(strstr(diagnostic_log,"event=end records="));
+        diagnostic_log[0]=0;r.event=CIUKI_W32_TRACE_ENTER;trace_request(t,&a,&r);CHECK(!diagnostic_log[0]&&a.status==CIUKI_W32_TRACE_OFF);
+        destroy_win32(p);diagnostic_log[0]=0;
+    }
+    puts("PASS fx-gtad3d trace hand-over: ring dumped with reason=handover, module from the kernel's list, window closed");
     /* A process exit flushes a window even without a dialog. */
     t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
     r.event=CIUKI_W32_TRACE_BEGIN;trace_request(t,&a,&r);
@@ -1553,7 +1718,7 @@ int main(int argc,char **argv){
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
         gtantdll_loader_reads();
-        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);gtasysinfo_class_records();cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);gtasysinfo_class_records();cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();wine_text_records();d3d_query_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

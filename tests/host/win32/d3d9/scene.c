@@ -981,6 +981,147 @@ void ddraw_first(void) {
 }
 #endif
 
+/* fx-gtad3d (platform.c --caps-mode-change, mesa_common.inc): the T23
+ * trial's GTA III start (boot 187). WineD3D created its capability window on
+ * the 1024x768 desktop; Half-Life, started meanwhile, set 640x480; then
+ * every gl_caps_format QUERY asked for the window's 1018x741 extent, larger
+ * than the new mode (drm.c dispatch: EINVAL above the frame buffer), so
+ * wined3d_adapter_init_fb_cfgs found no pixel format, wined3d_adapter_gl_init
+ * failed and d3d8 kept a Direct3D object without a HAL
+ * ("load d3d8.dll direct3d8:no-hal-gl-refused"). A Windows ICD's pixel
+ * formats are the device's, independent of a window's size (Microsoft
+ * Learn, DescribePixelFormat: "The pixel formats that a device context
+ * supports are identified by positive one-based integer indexes"; X11/GLX
+ * fbconfigs are per screen). The program's Direct3D object must have its HAL
+ * and draw in hardware at the new mode. */
+extern unsigned d3d_native_caps_mode_changes(void);
+extern unsigned long long d3d_native_draws(void);
+extern int d3d_caps_mode_change;
+static int caps_mode_changed(int hal,const char *what) {
+    const char *records=d3d_native_diag_records();
+    printf("CAPS-MODE-CHANGE D3D%d at=%s mode_changes=%u mode=%ux%u %s=%d records: %s\n",D3D_VERSION,
+        d3d_caps_mode_change==1?"context":"formats",d3d_native_caps_mode_changes(),d3d_mode_w,d3d_mode_h,what,hal,records);
+    assert(d3d_native_driver()==1 && d3d_native_caps_mode_changes()==1 && d3d_mode_w==640 && d3d_mode_h==480);
+    if(hal && !strstr(records,"no-hal")) return 1;
+    printf("FAIL fx-gtad3d D3D%d: no HAL adapter after the display mode changed under WineD3D's capability window\n",D3D_VERSION);
+    return 0;
+}
+#if D3D_VERSION == 7
+struct hal_search { int found; };
+static HRESULT CALLBACK find_hal(char *description,char *name,D3DDEVICEDESC7 *desc,void *context) {
+    (void)description;(void)name;
+    if(IsEqualGUID(&desc->deviceGUID,&IID_IDirect3DHALDevice)) ((struct hal_search *)context)->found=1;
+    return D3DENUMRET_OK;
+}
+#endif
+#define CAPS_MODE_CHANGE_(v) caps_mode_change##v
+#define CAPS_MODE_CHANGE(v) CAPS_MODE_CHANGE_(v)
+void CAPS_MODE_CHANGE(D3D_VERSION)(void) {
+    assert(d3d_native_driver()==1 && d3d_mode_w==1024 && d3d_mode_h==768 && !d3d_windowed);
+    const unsigned bits=d3d_native_color_bits();
+#if D3D_VERSION == 7
+    IDirectDraw7 *dd=NULL;
+    HRESULT created=ddraw_native_DirectDrawCreateEx(NULL,(void **)&dd,&IID_IDirectDraw7,NULL);
+    d3d_native_caps_only();
+    if(FAILED(created)) {
+        /* WineD3D refused: the process took the authored DirectDraw (its
+         * fixture stub answers 0x887600aa), Direct3D without a HAL. */
+        printf("D3D7 DirectDrawCreateEx=%08x\n",(unsigned)created);
+        assert(caps_mode_changed(0,"wine_directdraw"));
+    }
+    DDCAPS hal={.dwSize=sizeof(hal)};CHECK(IDirectDraw7_GetCaps(dd,&hal,NULL));
+    IDirect3D7 *d3d=NULL;
+    HRESULT hr=IDirectDraw7_QueryInterface(dd,&IID_IDirect3D7,(void **)&d3d);
+    struct hal_search search={0};
+    if(SUCCEEDED(hr)) CHECK(IDirect3D7_EnumDevices(d3d,find_hal,&search));
+    assert(caps_mode_changed(SUCCEEDED(hr) && (hal.dwCaps&DDCAPS_3D) && search.found,"hal_device"));
+    IDirect3DDevice7 *device;IDirectDrawSurface7 *primary,*target,*depth;
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+    CHECK(IDirectDraw7_SetDisplayMode(dd,640,480,bits,0,0));
+    DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_BACKBUFFERCOUNT,.dwBackBufferCount=1,
+        .ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE|DDSCAPS_FLIP|DDSCAPS_COMPLEX|DDSCAPS_3DDEVICE}};
+    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
+    DDSCAPS2 back={.dwCaps=DDSCAPS_BACKBUFFER};CHECK(IDirectDrawSurface7_GetAttachedSurface(primary,&back,&target));
+    desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT,
+        .dwWidth=640,.dwHeight=480,.ddsCaps={.dwCaps=DDSCAPS_ZBUFFER},
+        .ddpfPixelFormat={.dwSize=sizeof(DDPIXELFORMAT),.dwFlags=DDPF_ZBUFFER,.dwZBufferBitDepth=16,.dwZBitMask=0xffff}};
+    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&depth,NULL));
+    CHECK(IDirectDrawSurface7_AddAttachedSurface(target,depth));
+    CHECK(IDirect3D7_CreateDevice(d3d,&IID_IDirect3DHALDevice,target,&device));
+    D3DVIEWPORT7 vp={0,0,640,480,0,1};CHECK(CALL(SetViewport,&vp));
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    unsigned presented=d3d_native_presents();
+    draw7(device);
+    assert(d3d_native_draws()>0);
+    CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
+    assert(d3d_native_opens()>0 && d3d_native_presents()>presented);
+    IDirect3DDevice7_Release(device);IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);
+    IDirectDrawSurface7_Release(primary);IDirect3D7_Release(d3d);
+    CHECK(IDirectDraw7_RestoreDisplayMode(dd));IDirectDraw7_Release(dd);
+#else
+    d3d_native_lease(0);
+    TYPE(IDirect3D) *d3d=FACTORY(D3D_SDK_VERSION);
+    d3d_native_caps_only();
+    assert(d3d);
+    TYPE(D3DCAPS) caps;HRESULT hr=DX(,GetDeviceCaps)(d3d,0,D3DDEVTYPE_HAL,&caps);
+    assert(caps_mode_changed(hr==D3D_OK,"hal_caps"));
+    d3d_native_lease(1);
+    TYPE(IDirect3DDevice) *device;TYPE(IDirect3DTexture) *texture;
+    D3DPRESENT_PARAMETERS pp={.BackBufferWidth=640,.BackBufferHeight=480,.BackBufferFormat=bits==16?D3DFMT_R5G6B5:D3DFMT_X8R8G8B8,
+        .BackBufferCount=1,.SwapEffect=D3DSWAPEFFECT_DISCARD,.hDeviceWindow=(HWND)7,
+        .EnableAutoDepthStencil=TRUE,.AutoDepthStencilFormat=d3d_depth_format};
+    CHECK(DX(,CreateDevice)(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device));
+    {   /* fx-gtad3d round 2 (review r1 finding 3): the program's answers are
+         * recorded (Wine 9 directx.c d3d8_ciuki_query): HAL caps D3D_OK, the
+         * device created at 640x480 in the mode's format. */
+        extern const char *d3d_native_query_records(void);
+        const char *q=d3d_native_query_records();
+        char caps_ok[64],created[96];
+        snprintf(caps_ok,sizeof(caps_ok),"d3d%d.dll GetDeviceCaps:0:1:0:0:0:",D3D_VERSION);
+        snprintf(created,sizeof(created),"d3d%d.dll CreateDevice:0:1:20:%x:0:280:1e0:1:",D3D_VERSION,(unsigned)pp.BackBufferFormat);
+        printf("CAPS-MODE-CHANGE D3D%d query records: %s\n",D3D_VERSION,q);
+        assert(strstr(q,caps_ok) && strstr(q,created) && !strstr(q,"8876086a"));
+        printf("PASS fx-gtad3d round 2 D3D%d: the IDirect3D%d answers are recorded (HAL caps, CreateDevice 640x480)\n",
+               D3D_VERSION,D3D_VERSION);
+    }
+#if D3D_VERSION == 8
+    CHECK(CALL(CreateTexture,8,8,1,0,d3d_texture_format,D3DPOOL_MANAGED,&texture));
+#else
+    CHECK(CALL(CreateTexture,8,8,1,0,d3d_texture_format,D3DPOOL_MANAGED,&texture,NULL));
+#endif
+    D3DLOCKED_RECT lock;CHECK(DX(Texture,LockRect)(texture,0,&lock,NULL,0));
+    fill_texture(lock.pBits,lock.Pitch);CHECK(DX(Texture,UnlockRect)(texture,0));
+    d3d_native_start_scene();
+    vertex_state(device);
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    CHECK(CALL(SetRenderState,STATE(ZENABLE),D3DZB_TRUE));
+    for(unsigned stage=0;stage<2;stage++) { /* the acceptance scene's frame 0 */
+        CHECK(CALL(SetTexture,stage,(void *)texture));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_TEXCOORDINDEX,stage));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_COLORARG1,D3DTA_TEXTURE));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_COLORARG2,stage?D3DTA_CURRENT:D3DTA_DIFFUSE));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_ALPHAARG2,stage?D3DTA_CURRENT:D3DTA_DIFFUSE));
+    }
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_MODULATE));
+    CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,D3DTOP_DISABLE));
+    unsigned presented=d3d_native_presents();
+    CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+    CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+    d3d_scene_cost();
+    CHECK(CALL(Present,NULL,NULL,NULL,NULL));
+    unsigned open_w=0,open_h=0;d3d_native_open_size(&open_w,&open_h);
+    assert(d3d_native_opens()>0 && open_w==640 && open_h==480 && d3d_native_presents()>presented);
+    CHECK(CALL(SetTexture,0,NULL));CHECK(CALL(SetTexture,1,NULL));
+    DX(Texture,Release)(texture);
+    assert(!CALL(Release));assert(!DX(,Release)(d3d));
+#endif
+    printf("PASS fx-gtad3d D3D%d: the display mode changed from 1024x768 to 640x480 under WineD3D's %s capability "
+        "window (at %s); WineD3D has its HAL adapter, the device draws and presents at 640x480x%u\n",D3D_VERSION,
+        "1018x741",d3d_caps_mode_change==1?"the capability context's creation":"the pixel-format enumeration",bits);
+}
+
 void scene(void) {
 #if D3D_VERSION == 7
     IDirectDraw7 *dd; IDirect3D7 *d3d; IDirect3DDevice7 *device;

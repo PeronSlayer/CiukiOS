@@ -485,7 +485,44 @@ static void exceptions(void){
     assert(w32_dispatch_exception(&r,&c)==STATUS_UNHANDLED_EXCEPTION);
     trace_state=0;reset();puts("PASS production SEH: first chance, handler disposition, chain result, TF/EIP/integer/debug changes with unchanged semantics");
 }
+/* fx-gtad3d round 2 (review r1 finding 3): the first graphics module bound
+ * in an open window ends it ("handover"); a graphics module's own imports
+ * are never interposed, open window or not. */
+static void graphics_handover(void){
+    struct w32_loader l={.services=&services};
+    uint8_t image[1024]={0},graphics_image[1024]={0};
+    struct w32_module m={.pe={.image=image,.size=sizeof(image)}},g={.pe={.image=graphics_image,.size=sizeof(graphics_image)}};
+    l.modules=&m;
+    imports[0]=(struct pe_import){.module="kernel32.dll",.name="GetTickCount",.iat=0x40};
+    imports[1]=(struct pe_import){.module="ntdll.dll",.name="RtlCaptureContext",.iat=0x44};
+    imports[2]=(struct pe_import){.module="private.tmp",.ordinal=12,.iat=0x48};
+    w32_put32(image+0x40,0x200);w32_put32(graphics_image+0x40,0x200);
+    compat.mask=W32_SHIM_BIT(W32_SH_SECDRV);
+    /* Before the window: a graphics module is not interposed, the window stays closed-not-begun. */
+    strcpy(g.name,"ciukigl-i915.dll");
+    w32_trace_imports(&l,&g);w32_trace_bound(&l,&g);
+    assert(!walks&&!allocations&&!maps&&!record_count&&trace_state==0);
+    strcpy(m.name,"game.exe");w32_trace_imports(&l,&m);assert(walks==2&&allocations==1);w32_trace_drop(&l,&m);
+    w32_trace_begin();assert(w32_trace_active()&&record_count==1&&records[0].event==CIUKI_W32_TRACE_BEGIN);
+    /* The protection's temporary module, bound in the open window, is interposed. */
+    strcpy(m.name,"~df394b.tmp");w32_trace_imports(&l,&m);assert(walks==4&&allocations==1);w32_trace_drop(&l,&m);
+    /* The game's DirectDraw: END "handover" naming it, the window closed, no interposition. */
+    strcpy(g.name,"DDRAW.dll");walks=0;
+    w32_trace_imports(&l,&g);w32_trace_bound(&l,&g);
+    assert(!walks&&!allocations&&!maps&&!w32_trace_active()&&trace_state==2&&record_count==2);
+    assert(records[1].event==CIUKI_W32_TRACE_END&&!strcmp(records[1].module,"ddraw.dll")&&!strcmp(records[1].symbol,"handover"));
+    /* Nothing more: another graphics module, another module, a call. */
+    strcpy(g.name,"d3d8.dll");w32_trace_imports(&l,&g);
+    w32_trace_imports(&l,&m);
+    struct trace_import d={.target=(void *)0x500100,.known=1};strcpy(d.module,"kernel32.dll");strcpy(d.symbol,"GetTickCount");
+    struct trace_regs r={0};enter(&r,&d,0x400200);
+    assert(record_count==2&&!walks&&!allocations&&!maps&&r.ret==0x400200);
+    /* An unshimmed process: nothing, not even the hand-over. */
+    reset();strcpy(g.name,"d3d9.dll");w32_trace_imports(&l,&g);assert(!record_count&&!walks&&trace_state==0);
+    reset();puts("PASS fx-gtad3d hand-over: the first graphics module ends the window (END handover), graphics imports never interposed");
+}
 int main(void){
     struct w32_teb init={0};w32_model_teb=&init;
+    graphics_handover();
     import_metadata();heap_entry();retained_entries();calls();context_and_migration();resolved_contexts();exceptions();hot_calls();ordinal_hot_calls();return 0;
 }
