@@ -4,7 +4,8 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
-from symbol_namespace import defined_symbols
+from symbol_namespace import (defined_symbols, foreign_hits, foreign_objects, foreign_roots,
+                              own_object_filter)
 
 root = Path(__file__).resolve().parents[3]
 out = Path(sys.argv[1])
@@ -16,11 +17,13 @@ assert all(p.is_file() for p in objects), objects
 own, _ = defined_symbols(objects)
 assert not {name: paths for name, paths in own.items() if len(paths) != 1}
 assert all(name.startswith(('emu_linux_', 'emu10k1_')) for name in own), sorted(own)
-others = [p for base in (out, out.parent / 'f0/obj') for glob in ('*.o', '*.a')
-          for p in base.rglob(glob) if not p.name.startswith('emu10k1_')]
-foreign, skipped = defined_symbols(others, foreign=True)
-collisions = own.keys() & foreign.keys()
-assert not collisions, sorted(collisions)
+# fx-testfix: the units under test (host, i686 and canonical-build objects of the
+# same sources) are not foreign; one nm per batch, only own names kept.
+others = foreign_objects(foreign_roots(root, out), exclude_under=[],
+                         is_own=own_object_filter('emu10k1', [p.stem for p in recipe['sources']()],
+                                                  extra_names=('emu10k1_test.o',)))
+foreign, skipped = foreign_hits(others, own.keys())
+assert not foreign, {name: paths[:3] for name, paths in sorted(foreign.items())}
 unresolved = set()
 for path in objects:
     for line in subprocess.check_output(['nm', '-u', str(path)], text=True).splitlines():

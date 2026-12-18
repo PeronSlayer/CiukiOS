@@ -4,7 +4,8 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
-from symbol_namespace import defined_symbols
+from symbol_namespace import (defined_symbols, foreign_hits, foreign_objects, foreign_roots,
+                              own_object_filter)
 root = Path(__file__).resolve().parents[3]
 out = Path(sys.argv[1])
 units = runpy.run_path(str(root / 'src/kernel/drivers/audiomore/build.py'))['UNITS']
@@ -19,8 +20,11 @@ for p in objects:
         if len(row)==2 and row[1].startswith('audiomore'):
             undefined.add(row[1])
 assert undefined <= own.keys(), sorted(undefined-own.keys())
-linked = [p for base in (out, out.parent/'f0/obj') for ext in ('*.o','*.a') for p in base.rglob(ext)
-          if p.name.startswith('audiomore_integration_') or not p.name.startswith(('audiomore_','isapnp_'))]
-other, skipped = defined_symbols(linked, foreign=True)
-assert not own.keys() & other.keys(), sorted(own.keys() & other.keys())
+# audiomore_integration_* objects link the driver into other fixtures: foreign.
+linked = foreign_objects(foreign_roots(root, out),
+                         is_own=own_object_filter('audiomore', units,
+                                                  extra_names=('audiomore_test.o', 'audiomore_awe_test.o'),
+                                                  extra_prefixes=('isapnp_',)))
+other, skipped = foreign_hits(linked, own.keys())
+assert not other, {name: paths[:3] for name, paths in sorted(other.items())}
 print(f'audiomore nm PASS: {len(objects)} objects, {len(own)} globals, {len(linked)} other objects/libraries ({skipped} unreadable foreign objects skipped); private references resolved')
