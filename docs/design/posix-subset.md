@@ -342,8 +342,10 @@ reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without an
 extension) gets `_` in front, with the rule of Files' `fm_valid_name`
 (`apps/files/reserved_name.h`), as MS-OXCMAIL 2.2.3.4.1.1 allows a MIME
 reader to do; Open Attachment opens the cleaned copy, refusing only a
-program or script type, an empty extension or a name that starts with a dot;
-`mail_attachment_save_name`, the strict one-component check Open Attachment used in round 2, stays for the tests; File > Send's
+program or script type (compared with the registry's case folding,
+`sdk/libreg/extfold.h`, fx-f9update round 5), an empty extension or a name
+that starts with a dot, and shortens a name too long for the folder or the
+temporary path at the end of its base name, keeping its extension; File > Send's
 path and the desktop's `--attach=` admission; Files' `fm_join`; Dropbear's
 `scp` sink already did, `ciuki_scp_name_allowed`).
 

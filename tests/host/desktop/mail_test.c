@@ -359,6 +359,37 @@ static void save_received_names(const char *scratch)
       assert(!mail_attachment_numbered("a.tar.gz", 3, out, sizeof(out)) && !strcmp(out, "a.tar (3).gz"));
       assert(!mail_attachment_numbered("plain", 1, out, sizeof(out)) && !strcmp(out, "plain"));
       assert(mail_attachment_numbered("abcdefghijklmnopqrst.txt", 2, out, sizeof(out)) == -ENAMETOOLONG); }
+    /* fx-f9update round 5 (review r4 finding 3): a name that makes the path too long loses characters at the end of
+     * its base name (extension kept) and is tried again; one that cannot fit at all is skipped and the rest are saved. */
+    { static const struct { const char *in; size_t max; int result; const char *out; } cut[] = {
+          {"short.txt", 20, 0, "short.txt"}, {"abcdefgh.txt", 9, 0, "abcde.txt"}, {"console.txt", 7, 0, "co.txt"},
+          {"COM1x.pdf", 8, 0, "COM.pdf"}, {"abc\303\251def.txt", 8, 0, "abc.txt"}, {"ab  cd", 4, 0, "ab"}, {".profile", 4, 0, ".pro"},
+          {"x.verylongext", 5, -ENAMETOOLONG, "x.verylongext"}, {"a.tar.gz", 3, -ENAMETOOLONG, "a.tar.gz"}, {"a.tar.gz", 4, 0, "a.gz"},
+          {"...", 1, -ENAMETOOLONG, "..."}, {"aux.txt", 6, 0, "au.txt"}};
+      for (unsigned i = 0; i < sizeof(cut) / sizeof(cut[0]); i++) {
+          char name[64]; snprintf(name, sizeof(name), "%s", cut[i].in);
+          int r = mail_attachment_shorten(name, cut[i].max);
+          if (r != cut[i].result || strcmp(name, cut[i].out)) { fprintf(stderr, "shorten %s %zu -> %d %s\n", cut[i].in, cut[i].max, r, name); assert(0); }
+      } }
+    { char deep[700]; int k = snprintf(deep, sizeof(deep), "%s/received-long", scratch); assert(k > 0 && k < 500);
+      size_t len = (size_t)k, base = len;
+      while (600 - len > 101) { memset(deep + len, 'd', 101); deep[len] = '/'; len += 101; }
+      if (600 - len >= 2) { memset(deep + len, 'd', 600 - len); deep[len] = '/'; len = 600; } else if (600 - len == 1) deep[len++] = 'd';
+      deep[len] = 0; assert(strlen(deep) == 600);
+      for (size_t i = base; i <= len; i++) if (i == base || i == len || deep[i] == '/') { char c = deep[i]; deep[i] = 0; assert(!mkdir(deep, 0700)); deep[i] = c; }
+      char five[128], six[128]; memset(five, 'L', 110); memcpy(five + 110, ".pdf", 5); memcpy(six, "x.", 2); memset(six + 2, 'e', 100); six[102] = 0;
+      snprintf(app.parts[5].name, sizeof(app.parts[5].name), "%s", five); snprintf(app.parts[6].name, sizeof(app.parts[6].name), "%s", six);
+      char expected[2][128]; memset(expected[0], 'L', 94); memcpy(expected[0] + 94, ".pdf", 5); memset(expected[1], 'L', 90); memcpy(expected[1] + 90, " (2).pdf", 9);
+      for (int round = 0; round < 2; round++) {
+          ui.dialog.kind = 0;
+          mail_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = MD_SAVE_ATTACH, .index = 0, .text = deep}, &app);
+          assert(ui.dialog.kind);   /* the extension that cannot fit is reported, after the others are saved */
+          assert(folder_entries(deep) == 11u * (unsigned)(round + 1));
+          saved_file(deep, expected[round], "five");
+          char path[800]; snprintf(path, sizeof(path), "%s/%s", deep, expected[round]); assert(strlen(path) <= 699);
+      }
+      saved_file(deep, "Agenda (2).pdf", "ten"); saved_file(deep, "a_ (2).txt", "twelve");
+      ui.dialog.kind = 0; }
     free(app.message); app.message = keep_message; app.message_length = keep_length; app.part_count = keep_count;
     memcpy(app.parts, keep_parts, sizeof(app.parts)); free(keep_parts);
 }
@@ -411,7 +442,7 @@ int main(int argc, char **argv)
       static const char *const unsafe[][2] = {{"\\..\\..\\Startup\\x.txt", "_.._.._Startup_x.txt"}, {"..\\up.txt", ".._up.txt"},
           {"C:x.txt", "C_x.txt"}, {"E:\\x.txt", "E__x.txt"}, {"a\001b.txt", "a_b.txt"}, {"a|b.txt", "a_b.txt"}};
       for (unsigned i = 0; i < sizeof(unsafe) / sizeof(unsafe[0]); i++) {
-          assert(!mail_attachment_save_name(unsafe[i][0]));
+          { char clean[128]; mail_attachment_clean_name(unsafe[i][0], clean, sizeof(clean)); assert(!strcmp(clean, unsafe[i][1])); }
           snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", unsafe[i][0]);
           mail_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = MD_SAVE_ATTACH, .index = 0, .text = scratch}, &app);
           assert(!ui.dialog.kind);
@@ -422,8 +453,10 @@ int main(int argc, char **argv)
           ui.dialog.kind = 0;
       }
       save_received_names(scratch);
-      assert(mail_attachment_save_name("lake.png") && mail_attachment_save_name("notes v2 (final).txt") && !mail_attachment_save_name("..")
-             && !mail_attachment_save_name(".hidden") && !mail_attachment_save_name("a/b") && !mail_attachment_save_name(""));
+      /* Round 5 (review r4 finding 2): the strict check of round 2 is gone; the live rule is the cleaner Save and Open use. */
+      { static const char *const live[][2] = {{"lake.png", "lake.png"}, {"notes v2 (final).txt", "notes v2 (final).txt"}, {"..", "attachment.bin"},
+            {".hidden", ".hidden"}, {"a/b", "a_b"}, {"", "attachment.bin"}};
+        for (unsigned i = 0; i < sizeof(live) / sizeof(live[0]); i++) { char clean[128]; mail_attachment_clean_name(live[i][0], clean, sizeof(clean)); assert(!strcmp(clean, live[i][1])); } }
       const char *was_temp = app.temp; int (*was_open)(void *, const char *) = app.open_file;
       app.temp = scratch; app.open_file = fake_open; open_request[0] = 0;
       app.temp = was_temp; app.open_file = was_open;
@@ -457,7 +490,13 @@ int main(int argc, char **argv)
             {"a<b>|c?.txt", 0, "a_b__c_.txt"}, {"", 0, "attachment.bin"}, {"\\..\\..\\Startup\\x.png", 0, "_.._.._Startup_x.png"},
             {"nul", -EPERM, NULL}, {"run.exe ", -EPERM, NULL}, {"run.exe.", -EPERM, NULL}, {"E:\\run.exe", -EPERM, NULL},
             {"x\\y.vbs", -EPERM, NULL}, {"Festa \360\237\216\211", -EPERM, NULL},
-            {".hidden.txt", -EINVAL, NULL}, {".profile", -EINVAL, NULL}, {"..\\up.txt", -EINVAL, NULL}, {"...", 0, "attachment.bin"}}; 
+            {".hidden.txt", -EINVAL, NULL}, {".profile", -EINVAL, NULL}, {"..\\up.txt", -EINVAL, NULL}, {"...", 0, "attachment.bin"},
+            /* round 5 (review r4 finding 1): extensions that HKCR resolves to a blocked type by full case folding
+             * (U+017F s, U+212A k, U+FB05 st, U+FB06 st), and a control whose folding is not ASCII (U+015B) */
+            {"invoice.j\305\277", -EPERM, NULL}, {"x.vb\305\277", -EPERM, NULL}, {"x.w\305\277f", -EPERM, NULL}, {"x.m\305\277i", -EPERM, NULL},
+            {"x.j\305\277e", -EPERM, NULL}, {"x.\305\277h", -EPERM, NULL}, {"x.ln\342\204\252", -EPERM, NULL}, {"x.\342\204\252sh", -EPERM, NULL},
+            {"x.m\357\254\205", -EPERM, NULL}, {"x.p\357\254\206", -EPERM, NULL}, {"x.\305\277\305\277\305\277", 0, "x.\305\277\305\277\305\277"},
+            {"x.J\305\277", -EPERM, NULL}, {"x.j\305\233", 0, "x.j\305\233"}, {"x.DE\305\277\342\204\252TOP", -EPERM, NULL}};
         for (unsigned i = 0; i < sizeof(open_names) / sizeof(open_names[0]); i++) {
             snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", open_names[i].name);
             open_request[0] = 0; unsigned entries = folder_entries(temp);
@@ -481,6 +520,18 @@ int main(int argc, char **argv)
       snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/.hidden.txt", temp); assert(!mail_attachment_open_path(temp, path));
       snprintf(path, sizeof(path), "/Documents/ciuki-mail-Ab3x9Z/x.txt"); assert(!mail_attachment_open_path(temp, path));
       assert(mail_attachment_blocked("run.vbs") && mail_attachment_blocked("noext") && mail_attachment_blocked(".png") && !mail_attachment_blocked("notes.txt"));
+      /* Round 5: the desktop admission shares the registry's folding with Mail. */
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/invoice.j\305\277", temp); assert(!mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/x.ln\342\204\252", temp); assert(!mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/x.j\305\233", temp); assert(mail_attachment_open_path(temp, path));
+      /* Round 5 (review r4 finding 3): a name too long for the temporary path is shortened, its extension kept. */
+      { char keep_name[128]; snprintf(keep_name, sizeof(keep_name), "%s", app.parts[1].name);
+        char longname[128]; for (int i = 0; i < 120; i++) longname[i] = "VeryLong"[i % 8]; memcpy(longname + 120, ".txt", 5);
+        snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", longname); open_request[0] = 0;
+        assert(!mail_open_attachment(&app, 1) && open_request[0] && strlen(open_request) <= MAIL_OPEN_PATH_MAX && mail_attachment_open_path(temp, open_request));
+        const char *base = strrchr(open_request, '/') + 1; size_t b = strlen(base);
+        assert(b > 4 && b < 124 && !strcmp(base + b - 4, ".txt") && !strncmp(base, longname, b - 4));
+        snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", keep_name); open_request[0] = 0; }
       app.temp = NULL; app.open_file = NULL; }
     /* Reply All quotes the text and leaves this account out of Cc. */
     ev(DU_EV_ACTIVATE, MC_REPLY_ALL, 0);

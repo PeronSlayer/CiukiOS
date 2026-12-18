@@ -1,4 +1,5 @@
 #include "link_recovery.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 /* SPDX-License-Identifier: MIT. Compiled once, into model.c. */
 #include "../../sdk/win32/include/w32/server.h"
 
@@ -1100,8 +1101,7 @@ int fm_link_selection(struct fm_model *m,char *const *paths,unsigned count)
         memset(r,0,sizeof(*r)); r->show=1; snprintf(r->label,sizeof(r->label),"%.63s",fm_basename(paths[i]));
         if (strlen(paths[i])>=sizeof(r->target)) { e=-ENAMETOOLONG; break; }
         strcpy(r->target,paths[i]);
-        const char *ext=strrchr(paths[i],'.');
-        if (ext && !strcasecmp(ext,".lnk")) { e=fm_link_read(&m->fs,paths[i],r); if (e) break; }
+        if (ciuki_reg_suffix(paths[i],".lnk")) { e=fm_link_read(&m->fs,paths[i],r); if (e) break; }
         if (folder) e=fm_parent(folder->path,paths[i]);
         if (!e) e=fm_shortcut(folder?folder:m,r,out);
     }
@@ -1602,11 +1602,14 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
             snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",current); e=1; break;
         }
         const char *ext=suffix(fm_basename(current));
-        if (ext && (!compare(ext,"lnk") || !compare(ext,"pif"))) {
+        /* fx-f9update round 5: the types are compared by the registry's folding (sdk/libreg/extfold.h), so a
+         * name HKCR resolves to lnkfile ("x.ln<U+212A>") is read as the shortcut it is. */
+        int shortcut=ext && ciuki_reg_name_is(ext,"lnk");
+        if (shortcut || (ext && ciuki_reg_name_is(ext,"pif"))) {
             if (depth==8) { e=-EINVAL; break; }
-            e=!compare(ext,"lnk") ? fm_link_read(fs,current,link) : fm_pif_read(fs,current,link); if (e) break;
+            e=shortcut ? fm_link_read(fs,current,link) : fm_pif_read(fs,current,link); if (e) break;
             struct fm_link_resolution local=resolution ? *resolution : (struct fm_link_resolution){0};
-            e=!compare(ext,"lnk") ? fm_link_repair(fs,current,link,&local) : fm_link_recover(fs,link,&local);
+            e=shortcut ? fm_link_repair(fs,current,link,&local) : fm_link_recover(fs,link,&local);
             if(resolution && (local.result!=FM_LINK_UNCHANGED || resolution->result!=FM_LINK_REPAIRED))*resolution=local;
             if(e)break;
             if (arguments[0] && link->arguments[0]) { e=-E2BIG; break; }
@@ -1614,7 +1617,7 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
             if (link->directory[0]) strcpy(directory,link->directory);
             show=link->show; strcpy(current,link->target); continue;
         }
-        int executable=meta.exec || (ext && (!compare(ext,"exe") || !compare(ext,"com") || !compare(ext,"bat")));
+        int executable=meta.exec || (ext && (ciuki_reg_name_is(ext,"exe") || ciuki_reg_name_is(ext,"com") || ciuki_reg_name_is(ext,"bat")));
         if (!executable && !ext) {
             int fd=fs->open(fs->ctx,current,0); if (fd<0) { e=fd; break; }
             uint8_t h[4]; unsigned used=0;
@@ -2008,7 +2011,7 @@ int fm_launch_record_resolve_ex(const struct fm_vfs *fs,struct desk_launch_recor
     if(!record || !desk_launch_valid(record))return -EINVAL;
     if(desk_target_url(record->target))return 0;
     char path[FM_PATH];int e=fm_posix_path(path,record->target);if(e)return e;
-    const char *ext=strrchr(path,'.');if(!ext || compare(ext,".lnk"))return 0;
+    if(!ciuki_reg_suffix(path,".lnk"))return 0;
     struct desk_launch_record *next=malloc(sizeof(*next));if(!next)return -ENOMEM;
     e=fm_launch_resolve_ex(fs,path,NULL,next,resolution);
     if(e==1)e=0;

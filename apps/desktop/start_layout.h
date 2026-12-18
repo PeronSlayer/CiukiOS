@@ -7,6 +7,7 @@
 #ifndef CIUKI_START_LAYOUT_H
 #define CIUKI_START_LAYOUT_H
 #include "customize_io.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "disk_tools_io.h"   /* fx-gta3 round 2: sh_seed_start_menus */
 #include "catalog.h"
 #include "desktop.h"
@@ -126,8 +127,8 @@ static inline int sh_layout_target_listed(const char *folder,const char *target,
     while (!found && (de=readdir(dir))) {
         if (de->d_name[0]=='.' || sh_join(path,sizeof(path),folder,de->d_name) || stat(path,&st)) continue;
         if (S_ISDIR(st.st_mode)) { if (depth) found=sh_layout_target_listed(path,target,skip,depth-1,r); continue; }
-        size_t n=strlen(de->d_name);
-        if (n<5 || strcasecmp(de->d_name+n-4,".lnk") || (skip && !strcmp(path,skip))) continue;
+        const char *lnk=ciuki_reg_suffix(de->d_name,".lnk");
+        if (!lnk || lnk==de->d_name || (skip && !strcmp(path,skip))) continue;
         memset(r,0,sizeof(*r));
         found=!sh_shortcut_read(path,r) && !strcmp(r->target,target) && !r->arguments[0];
     }

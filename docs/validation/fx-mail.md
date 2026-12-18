@@ -103,6 +103,19 @@ IDLE, and the recorded evaluation of upstream mail libraries.
   `_CON.txt`); the program rule applies to that name, and a name starting
   with a dot is refused (the desktop admits none). Before, such names were
   refused.
+  fx-f9update round 5 (review r4 finding 1): the program and script list is
+  compared with the registry's case folding (`sdk/libreg/extfold.h`), because
+  the shell resolves the extension through HKCR, whose key names fold with
+  Unicode 16 full case folding (`registry-contract.md`): `invoice.j<U+017F>`
+  is HKCR\.js (JSFile, WSCRIPT.EXE) and `x.ln<U+212A>` is lnkfile, so both
+  are refused like `.js` and `.lnk`. Finding 3: a name too long for the
+  folder (Save, the 700-byte path buffer or the kernel's 259-unit limit) or
+  for the temporary path (Open, 150 bytes) loses whole characters at the end
+  of its base name, its extension kept, and is retried; an attachment whose
+  extension alone does not fit is skipped, the others are saved and the
+  error is shown at the end. The strict round-2 check
+  `mail_attachment_save_name` was removed (finding 2); its rows test the
+  live cleaner.
 - **HTML rendering through NetSurf: not done this round** (report, decision
   D1). The hosted NetSurf view exists (`--help-view`, `--help-store-fd`, the
   HHCTRL protocol of `sdk/win32/help/help_bridge.h`), but in that mode the

@@ -1,5 +1,6 @@
 /* G21 startup snapshot and persistent selection. SPDX-License-Identifier: MIT */
 #include "startup.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "win32_adapter.h"
 #include "profile.h"
 #include "welcome_policy.h"
@@ -58,7 +59,7 @@ static int folder_entries(const char *folder, struct desk_startup_entry *out, un
         if (n<0 || (unsigned)n>=sizeof(path)) { result=-ENAMETOOLONG; break; }
         struct stat st; if (stat(path,&st)) { result=-errno; break; }
         if (!S_ISREG(st.st_mode)) continue;
-        size_t len=strlen(path); int link=len>=4 && !strcasecmp(path+len-4,".lnk");
+        int link=ciuki_reg_suffix(path,".lnk")!=NULL;
         if (!link && desk_w32_identify(path)<0) continue;
         if (used==cap) { result=-EOVERFLOW; break; }
         struct desk_startup_entry *e=&out[used]; memset(e,0,sizeof(*e));

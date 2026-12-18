@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "../desktop/utf8_match.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "reserved_name.h"
 /* SPDX-License-Identifier: MIT
  * Files model. Paths are absolute POSIX paths; FAT names compare without case. */
@@ -488,7 +489,9 @@ static int type_index(const char *ext)
             if (types[i].ext[0] == low[0] && !strcmp(types[i].ext, low)) return (int)i;
         return -1;
     }
-    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (!compare(ext, types[i].ext)) return (int)i;
+    /* fx-f9update round 5: a non-ASCII suffix matches a type by the registry's folding (sdk/libreg/extfold.h),
+     * the rule HKCR applies to the same name ("x.\u017Fh" is a Shell Script, "x.ln\u212A" a Shortcut). */
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (ciuki_reg_name_is(ext, types[i].ext)) return (int)i;
     return -1;
 }
 
@@ -506,7 +509,7 @@ int fm_hidden_extension(const struct fm_model *m,const struct fm_entry *e)
     if (e->meta.type!=FM_FILE) return 0;
     const char *ext=strrchr(e->name,'.');
     if (!ext || ext==e->name) return 0;
-    return !strcasecmp(ext,".lnk") || (m->hide_extensions && (e->registered || fm_kind(e)!=FM_KIND_FILE));
+    return ciuki_reg_name_is(ext+1,"lnk") || (m->hide_extensions && (e->registered || fm_kind(e)!=FM_KIND_FILE));
 }
 
 const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)

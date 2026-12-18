@@ -43,6 +43,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "deskui.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "../desktop/worker_role.h"
 #include "iconx.h"
 #include "iconpng.h"
@@ -279,8 +280,7 @@ static const char *extension(const char *path)
 }
 static int ext_in(const char *ext, const char *const *list)
 {
-    for (; *list; list++) if (!strcasecmp(ext, *list)) return 1;
-    return 0;
+    return ciuki_reg_extension_in(ext, list);   /* fx-f9update round 5: the registry's folding (sdk/libreg/extfold.h) */
 }
 static const char *const own_types[] = {"exe", "com", "cpl", "scr", "icl", "ico", "cur", "ani", NULL}; /* Windows 98: .dll and .ocx keep the generic library icon */;
 static const char *const link_types[] = {"lnk", "ciuki", NULL};

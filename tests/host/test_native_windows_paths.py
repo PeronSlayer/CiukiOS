@@ -177,21 +177,28 @@ class NativeWindowsPathTests(unittest.TestCase):
 
     def test_name_checks_refuse_windows_separators(self):
         """Round 2 (finding 1 b): the name checks that guarded joined paths with '/' and '..' only refuse '\\' and
-        ':' themselves, whatever the C runtime and the kernel do: Mail's attachment name (Open Attachment refuses it;
-        round 3: Save Attachments cleans it instead, tests/host/desktop/mail_test.c), File > Send's path (and the
-        desktop's matching admission), Files' fm_join. Dropbear's scp sink (ciuki_scp_name_allowed) already
-        refuses them (tests/host/sshd/port_test.c)."""
+        ':' themselves, whatever the C runtime and the kernel do: File > Send's path (and the desktop's matching
+        admission), Files' fm_join. Mail's received names (round 3: Save Attachments, round 4: Open Attachment)
+        are cleaned instead; round 5 (review r4 finding 2) removed the strict check no code used, so the Mail
+        rows check the live cleaner: no separator, ':' or control character survives and "." or ".." is never
+        the result (tests/host/desktop/mail_test.c has the whole-message rows). Dropbear's scp sink
+        (ciuki_scp_name_allowed) already refuses them (tests/host/sshd/port_test.c)."""
         harness = self.work / 'names.c'
         harness.write_text('\n'.join([
             '#include <errno.h>', '#include <stdio.h>', '#include <string.h>',
             '#define ACC_SEND_PATH_MAX 150', '#define FM_PATH 1040', '#define FM_NAME 766',
-            function('apps/mail/attachment_open.h', 'static inline int mail_attachment_save_name(const char *name)'),
+            '#include <strings.h>',
+            function('apps/files/reserved_name.h', 'static inline int ciuki_reserved_device_name(const char *name)'),
+            function('apps/mail/attachment_open.h', 'static inline void mail_attachment_clean_name(const char *name, char *out, size_t capacity)'),
             function('apps/accessories/send.c', 'static int send_path_ok(const char *p)'),
             function('apps/desktop/client.c', 'static int desk_mail_attach_argument(const char *argument)'),
             function('apps/files/model.c', 'int fm_join(char *out, const char *parent, const char *name)'),
             'int main(int argc, char **argv) {',
             '    char out[FM_PATH], arg[400]; snprintf(arg, sizeof(arg), "--attach=%s", argv[2]);',
-            '    if (!strcmp(argv[1], "save")) return !mail_attachment_save_name(argv[2]);',
+            '    if (!strcmp(argv[1], "save")) { char clean[128]; mail_attachment_clean_name(argv[2], clean, sizeof(clean));',
+            '        if (strpbrk(clean, "/\\\\:") || !strcmp(clean, ".") || !strcmp(clean, "..")) return 1;',
+            '        for (const char *p = clean; *p; p++) if ((unsigned char)*p < 32 || *p == 127) return 1;',
+            '        return strcmp(clean, argv[2]) ? 3 : 0; }',
             '    if (!strcmp(argv[1], "send")) return !send_path_ok(argv[2]);',
             '    if (!strcmp(argv[1], "attach")) return !desk_mail_attach_argument(arg);',
             '    if (!strcmp(argv[1], "join")) return fm_join(out, "/Documents", argv[2]) ? 1 : 0;',
@@ -200,14 +207,18 @@ class NativeWindowsPathTests(unittest.TestCase):
         subprocess.run(['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-Wall', '-Wextra', '-Werror',
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(harness), '-o', str(binary)],
                        check=True, timeout=300, stdout=subprocess.DEVNULL)
-        def ok(kind, value):
+        def run(kind, value):
             got = subprocess.run([str(binary), kind, value], capture_output=True, timeout=60)
-            self.assertIn(got.returncode, (0, 1), got.stderr)
-            return got.returncode == 0
+            self.assertIn(got.returncode, (0, 1, 3), got.stderr)
+            return got.returncode
+        def ok(kind, value):
+            return run(kind, value) == 0
         for name in ('lake.png', 'notes v2 (final).txt'):
             self.assertTrue(ok('save', name) and ok('join', name), name)
-        for name in ('\\..\\..\\Startup\\x.txt', '..\\up.txt', 'C:x.txt', 'E:\\x.txt', 'a\x01b', '..', '.hidden', 'a/b'):
-            self.assertFalse(ok('save', name), name)
+        # Saved under a cleaned name (3: changed, never unsafe) or, for '.hidden', unchanged.
+        for name in ('\\..\\..\\Startup\\x.txt', '..\\up.txt', 'C:x.txt', 'E:\\x.txt', 'a\x01b', '..', 'a/b'):
+            self.assertEqual(run('save', name), 3, name)
+        self.assertEqual(run('save', '.hidden'), 0)
         for name in ('\\..\\..\\x', '..\\up', 'E:\\x', 'C:x', 'a:b', 'a/b', '..'):
             self.assertFalse(ok('join', name), name)
         for path in ('/Documents/Letter.wri', '/mnt/e/Scans/page 1.bmp'):
