@@ -86,8 +86,12 @@ const char *d3d_native_diag_records(void) { return diag_records; }
 static unsigned authored_loads, no_hal_calls;
 static HMODULE __cdecl authored_load(void) { authored_loads++; return AUTHORED_DDRAW; }
 static void WINAPI authored_no_hal(BOOL on) { assert(on); no_hal_calls++; }
+/* fx-gtad3d: under --caps-mode-change too, so that Wine's DirectDraw, if
+ * WineD3D refuses it, takes the authored DirectDraw as in production
+ * (ddraw main.c ddraw_ciuki_authored) instead of resolving to itself. */
+extern int d3d_caps_mode_change;
 HMODULE WINAPI d3d_native_LoadLibraryA(const char *name)
-{ return gl_refused && !strcasecmp(name,"ddraw.dll") ? AUTHORED_DDRAW : (HMODULE)1; }
+{ return (gl_refused || d3d_caps_mode_change) && !strcasecmp(name,"ddraw.dll") ? AUTHORED_DDRAW : (HMODULE)1; }
 HMODULE WINAPI d3d_native_LoadLibraryW(const WCHAR *name) { (void)name; return (HMODULE)1; }
 HMODULE WINAPI d3d_native_GetModuleHandleA(const char *name) { (void)name; return (HMODULE)1; }
 HMODULE WINAPI d3d_native_GetModuleHandleW(const WCHAR *name) { (void)name; return (HMODULE)1; }
@@ -183,13 +187,36 @@ int WINAPI ReleaseDC(HWND window, HDC dc)
 { int ok=(uintptr_t)dc == d3d_host_window_dc((uintptr_t)window);if(ok && (uintptr_t)window<24)d3d_dc_releases[(uintptr_t)window]++;return ok; }
 ATOM WINAPI RegisterClassA(const WNDCLASSA *wc) { class_proc = wc->lpfnWndProc; return 1; }
 BOOL WINAPI UnregisterClassA(const char *name, HINSTANCE instance) { (void)name; (void)instance; return TRUE; }
+/* fx-gtad3d (--caps-mode-change): WineD3D's capability window (Wine 9
+ * platform patch, adapter_gl.c wined3d_caps_gl_ctx_create: hidden
+ * WS_OVERLAPPEDWINDOW at 0,0, SM_CXSCREEN x SM_CYSCREEN) keeps the client
+ * extent it was created with when another program changes the display mode
+ * afterwards: USER resizes no hidden window on a mode change. The T23 trial
+ * (boot 187, GTA III pid 28) recorded that client as 1018x741 on the
+ * 1024x768 desktop (CiukiOS USER's WS_OVERLAPPEDWINDOW frame takes 6 x 27
+ * pixels), the model here. Only under the option; every other run keeps one extent for all
+ * windows (the current mode). */
+int d3d_caps_mode_change;
+static unsigned caps_window, caps_window_w, caps_window_h;
+BOOL d3d_native_caps_window_extent(HDC dc, DWORD *w, DWORD *h)
+{
+    if (!d3d_caps_mode_change || !caps_window || (uintptr_t)dc != d3d_host_window_dc(caps_window)) return FALSE;
+    *w = caps_window_w; *h = caps_window_h; return TRUE;
+}
 HWND WINAPI CreateWindowExA(DWORD ex, const char *cls, const char *title, DWORD style,
     int x, int y, int w, int h, HWND parent, HMENU menu, HINSTANCE instance, void *param)
 { (void)cls; (void)title; (void)x; (void)y; (void)w; (void)h; (void)parent; (void)menu; (void)instance; (void)param;
-    if(!strcmp(title,"WineD3D fake window")) assert(!(style & (WS_VISIBLE|WS_POPUP)));
+    int caps=!strcmp(title,"WineD3D fake window");
+    if(caps) assert(!(style & (WS_VISIBLE|WS_POPUP)));
     unsigned id=d3d_host_window_create();windows[id].proc=class_proc;windows[id].style=style;windows[id].exstyle=ex;
+    if(caps && d3d_caps_mode_change) {
+        assert(!caps_window && (style & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW && w > 6 && h > 27);
+        caps_window=id; caps_window_w=(unsigned)w-6; caps_window_h=(unsigned)h-27;
+    }
     return (HWND)(uintptr_t)id; }
-BOOL WINAPI DestroyWindow(HWND window) { d3d_host_window_destroy((uintptr_t)window);return TRUE; }
+BOOL WINAPI DestroyWindow(HWND window)
+{ if((uintptr_t)window==caps_window) caps_window=0;
+    d3d_host_window_destroy((uintptr_t)window);return TRUE; }
 BOOL WINAPI IsWindow(HWND window) { return (uintptr_t)window>=7 && (uintptr_t)window<24 && d3d_host_window_dc((uintptr_t)window); }
 BOOL WINAPI IsWindowVisible(HWND window) { return IsWindow(window) && (windows[(uintptr_t)window].style & WS_VISIBLE); }
 BOOL WINAPI IsWindowUnicode(HWND window) { (void)window; return FALSE; }
@@ -430,6 +457,7 @@ static void gl_refused_check(void) {
 /* fx-d3dsav round 14 (scene.c, D3D7): a DirectDraw-first program's caps. */
 extern void ddraw_first(void);
 extern void provider_resources(void), public_bridge(void), public_presentation(void), public_no_hal(void);
+extern void caps_mode_change7(void), caps_mode_change8(void), caps_mode_change9(void); /* fx-gtad3d (scene.c) */
 static int d3d_public_bridge, d3d_public_present, d3d_public_no_hal;
 int d3d_provider_resources;
 int d3d_ddraw_first;
@@ -486,6 +514,8 @@ int main(int argc,char **argv) {
             char *x;d3d_mode_w=strtoul(argv[i]+7,&x,10);assert(*x=='x');d3d_mode_h=strtoul(x+1,NULL,10);
             assert(d3d_mode_w>=320 && d3d_mode_w<=1024 && d3d_mode_h>=240 && d3d_mode_h<=768);
         }
+        else if(!strcmp(argv[i],"--caps-mode-change=context"))d3d_caps_mode_change=1; /* fx-gtad3d */
+        else if(!strcmp(argv[i],"--caps-mode-change=formats"))d3d_caps_mode_change=2;
         else if(!strncmp(argv[i],"--scene=",8)) { d3d_selected_scene=atoi(argv[i]+8);assert(d3d_selected_scene>=0 && d3d_selected_scene<=2); }
         else { fprintf(stderr,"Unknown fixture option: %s\n",argv[i]);return 2; }
     }
@@ -505,6 +535,7 @@ int main(int argc,char **argv) {
     else if(d3d_public_bridge)public_bridge();
     else if(d3d_provider_resources)provider_resources();
     else if(gl_refused)gl_refused_check();
+    else if(d3d_caps_mode_change) { if(version==7)caps_mode_change7();else if(version==8)caps_mode_change8();else {assert(version==9);caps_mode_change9();} }
     else if(d3d_ddraw_first) { assert(version==7);ddraw_first(); }
     else if(d3d_backport_mode) { if(version==7)backport7();else if(version==8)backport8();else {assert(version==9);backport9();} }
     else if(version==5)scene5();else if(version==6)scene6();else if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}

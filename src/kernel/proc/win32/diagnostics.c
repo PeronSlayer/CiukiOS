@@ -101,6 +101,7 @@ struct w32_diagnostic_state {
     uint32_t modules;  /* fx-gamesquit round 4: [win32] module records */
     uint32_t winsock;  /* fx-dplaylan round 4: [win32] winsock failure records */
     uint32_t wine;     /* fx-oopcom: [win32] wine records (Wine ERR/FIXME sites) */
+    uint32_t wine_text; /* fx-gtad3d: [win32] wine-text records (WineD3D adapter creation) */
     uint32_t protect,protect_faults; /* fx-safedisc round 6: [win32] protect records */
     uint32_t protect_access;         /* fx-safedisc round 10: delivered page faults */
     struct w32_protect_class protect_classes[W32_PROTECT_CLASSES]; /* fx-gtasysinfo */
@@ -1486,6 +1487,9 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
      * (sdk/win32/ntdll/wine_debug.c): "err:FUNCTION" or "fixme:FUNCTION" from
      * the debug channel MODULE. Never the message text. */
     bool wine=!diag_cmp(event,"wine");
+    /* fx-gtad3d: the sanitized text of a WineD3D adapter-creation WARN or
+     * ERR (ntdll wine_debug.c wine_text_record): "CLASS:FUNCTION:TEXT". */
+    bool wine_text=!diag_cmp(event,"wine-text");
     bool gdi=!diag_cmp(event,"gdi-cpu"),frames=!diag_cmp(event,"frames");
     /* fx-safedisc round 6: "SITE:DETAIL" from KERNEL32 (k32_protect) in a
      * traced process; the answer tells the caller whether to keep sending. */
@@ -1496,7 +1500,7 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
         a->status=w32_protect_traced(t->process)?CIUKI_W32_DIAG_PROTECT_TRACED:s->configured?CIUKI_W32_DIAG_PROTECT_UNTRACED:0;
         if(a->status!=CIUKI_W32_DIAG_PROTECT_TRACED)return;
     }
-    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!gdi&&!frames&&!protect&&!cd_request&&!cd_file&&!module_lookup&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!wine_text&&!gdi&&!frames&&!protect&&!cd_request&&!cd_file&&!module_lookup&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -1650,6 +1654,25 @@ demand_overflow:
         }
         s->wine++;
         klog("[win32] wine pid=%u tid=%u class=%s channel=%s function=%s",t->process->pid,t->tid,reason,module,reason+colon+1);
+        return;
+    }
+    if(wine_text){
+        /* Bounded per process: 32 records, then one suppressed line. The
+         * payload is untrusted: err or warn, a function token, a text token
+         * (diag_token above), from the d3d or winediag channel. */
+        unsigned colon=0;while(reason[colon]&&reason[colon]!=':')colon++;
+        if(!reason[colon])return;
+        unsigned second=colon+1;while(reason[second]&&reason[second]!=':')second++;
+        if(second==colon+1||!reason[second]||!reason[second+1])return;
+        reason[colon]=0;reason[second]=0;
+        if((diag_cmp(reason,"err")&&diag_cmp(reason,"warn"))||(diag_cmp(module,"d3d")&&diag_cmp(module,"winediag")))return;
+        if(s->wine_text>=32){
+            if(s->wine_text==32){s->wine_text++;klog("[win32] wine-text pid=%u suppressed",t->process->pid);}
+            return;
+        }
+        s->wine_text++;
+        klog("[win32] wine-text pid=%u tid=%u class=%s channel=%s function=%s text=%s",t->process->pid,t->tid,
+             reason,module,reason+colon+1,reason+second+1);
         return;
     }
     if(is5){

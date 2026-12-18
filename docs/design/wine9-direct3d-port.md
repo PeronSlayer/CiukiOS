@@ -122,6 +122,99 @@ format's real color/depth layout, including Wine's fallback ChoosePixelFormat
 path. This prevents i810 from selecting D24 merely because the generic GDI
 format table contains it. D16 plus stencil is not admitted by this contract.
 
+fx-gtad3d (2026-12-18): both capability questions, the capability context's
+probe (`gl_mesa_bind`) and `gl_caps_format`, are asked at the capability
+window's client extent clamped to the screen's current mode
+(`gl_screen_mode`, the kernel's live display record). On the T23 trial
+(boot 187) GTA III's capability window had a 1018x741 client (created at
+`SM_CXSCREEN` x `SM_CYSCREEN` on the 1024x768 desktop) when Half-Life set
+640x480. Every QUERY then asked for more than the frame buffer (`drm.c`
+dispatch: `EINVAL`; `savage3d_owner.c mesa_open`: `EOPNOTSUPP` above the
+mode). `wined3d_adapter_init_fb_cfgs` found no format, `wined3d_adapter_gl_init`
+failed with WARN "No suitable pixel formats found.", and d3d8 kept an object
+without a HAL (`direct3d8:no-hal-gl-refused`). Rationale and sources:
+
+- Microsoft Learn, DescribePixelFormat
+  (https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-describepixelformat):
+  "The pixel formats that a device context supports are identified by
+  positive one-based integer indexes".
+- Microsoft Learn, ChoosePixelFormat
+  (https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-choosepixelformat):
+  "attempts to match an appropriate pixel format supported by a device
+  context". A format belongs to the device, not to a window's size.
+- Mesa 7.11.2 `savage_xmesa.c` `savageFillInModes`, called once from
+  `savageInitScreen`: the GLX configs are built once per screen from its
+  depth.
+- A window larger than the screen renders at most the screen's extent: the
+  full-screen lease is the mode's size.
+
+A window within the screen is asked at its own size, as before. The host
+case is `tests/host/win32/d3d9/build.py --driver savage --caps-mode-change
+{context,formats}` (16 and 32 bpp). Each Mesa WGL gate also runs
+`tests/host/mesa_caps_extent.h` per family. GDI's acceleration ranking
+(`pixelformat.c accelerated_formats`) asks at the DC's extent too. It is
+all or nothing (`render3d_filter_caps` refuses a width above `max_width`
+for every format), so a window larger than the mode marks no format
+generic, and nothing changes there. WineD3D chooses the capability window's
+format right after creating it, at the then-current screen size. Only a mode
+change in that instant leaves the choice unranked (closest match, Z16). That
+matters only where Z16 is not admitted at the new depth (a VSA-100, or an
+upstream-DDX Savage, at 32 bpp). It is a residual edge, not handled here.
+
+nouveau has no WineD3D HAL, before and after this change (fx-gtad3d item 3,
+an owner decision). WineD3D needs a read-only capability context, which
+opens no GPU client. Mesa 7.11.2's nouveau classic driver cannot provide
+one:
+
+- `nouveau_context.c nouveau_context_init` allocates a hardware FIFO channel
+  (`nouveau_channel_alloc`).
+- So `sdk/mesa/drivers/nouveau/nouveau.c create` refuses a read-only
+  display.
+
+`wined3d_caps_gl_ctx_create` fails ("Failed to make caps GL context
+current"), and the existing no-HAL fallback applies: d3d8/d3d9 retry with
+`WINED3D_NO3D`, DirectDraw takes the authored one. The nouveau WGL gate
+asserts its formats at both extents and the refused bind.
+
+The per-family case picks WineD3D's capability pixel format as production
+GDI ranks it. ChoosePixelFormat's choice is used when the family admits it.
+Otherwise the case uses the admitted double-buffered format closest to the
+request, because the WGL fixtures do not model the render3d
+`CIUKI_R3D_QUERY_SYSTEM_GL` ranking. Example: a 32 bpp VSA-100 offers D24S8
+only (`tdfx3d_backend.c gl_depth_formats`). The Unichrome fixture's QUERY
+now answers the layout `unichrome/mesa_owner.c` plans, at the requested
+extent, as production does.
+
+Adapter-creation diagnostics (fx-gtad3d item 4). The fx-oopcom record
+`[win32] wine ... class=err channel=winediag function=wined3d_adapter_gl_init`
+named the function but not the WARN that explained the failure. ntdll's Wine
+debug boundary (`sdk/win32/ntdll/wine_debug.c`) now also sends the text of a
+WARN or ERR when three conditions hold:
+
+- The message is on the `d3d` or `winediag` channel.
+- It comes from one of the functions that create WineD3D's adapter:
+  `wined3d_create`, `wined3d_init`, `wined3d_driver_info_init`,
+  `wined3d_adapter_create_output`, `wined3d_caps_gl_ctx_*`,
+  `wined3d_parse_gl_version`, `wined3d_adapter_gl_init`,
+  `wined3d_adapter_init_gl_caps`, `wined3d_adapter_init_limits`,
+  `wined3d_adapter_init_format_info`, `wined3d_adapter_find_fill_offset` or
+  `wined3d_adapter_find_polyoffset_scale`.
+- It is the formatted text that Wine 9 `include/wine/debug.h wine_dbg_vlog`
+  passes to `__wine_dbg_output` after `__wine_dbg_header` on the same thread.
+
+The text is sanitized before it is sent. Only token characters are kept,
+every other run of characters becomes one `_`, and the reason is at most
+150 bytes. There is one record per distinct line, where a decimal,
+hexadecimal or `0x` number counts as one word, so an adapter address or a
+result code does not make a new line. A process sends at most 32 such
+lines. The kernel (`diagnostics.c`, event `wine-text`) accepts only `err`
+or `warn` with these two channels, keeps 32 records per process plus one
+`suppressed` line, and logs:
+`[win32] wine-text pid=.. tid=.. class=warn channel=d3d function=wined3d_adapter_gl_init text=No_suitable_pixel_formats_found.`
+These messages describe the GL provider (versions, formats, limits,
+failures), not a program's files, registry or command line. Every other
+Wine message keeps only its class, channel and function.
+
 Rendering/copy commands are refused on capability contexts, including extension
 entry points. Client-side constructor register writes are discarded for SiS,
 VIA and Savage (with local retirement fences); SiS format probing allocates only clone RAM. The transport rejects

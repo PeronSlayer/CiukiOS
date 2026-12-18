@@ -28,7 +28,8 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
-BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+#include "mesa_caps_extent.h" /* fx-gtad3d */
+BOOL w32_user_gl_target(DWORD dc,DWORD *v) { if (caps_extent_target(dc, v)) return 1;
     if(dc!=model.dc) return 0;
     v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;
 }
@@ -156,6 +157,7 @@ static int desktop16(void) {
     assert((model.gpu.state[0xa20/4]&0x7f0000)==0x110000 && (model.gpu.state[0xa20/4]&0xfff)==1280/4); /* DST_FORMAT_RGB_565 */
     assert((model.gpu.state[0xa08/4]&0x1f00000)==0 && (model.gpu.state[0xa08/4]&0xfff)==1280/4);        /* SiS_ZFORMAT_Z16 */
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==1 && !model.service->drm);
+    caps_extent_case(model.bpp==16?"SiS (16 bpp desktop)":"SiS",model.bpp,model.service); /* fx-gtad3d */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     puts("WGL -> complete SiS on an R5G6B5 16 bpp desktop: QUERY names family 3, windowed 16-bit hardware context presented "
          "as two boxes per swap on the fake RGB565 screen, full-screen RGB565/Z16 lease with DST_FORMAT_RGB_565 / Z16 at "
@@ -265,6 +267,7 @@ int main(int argc,char **argv) {
     assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private && model.opens==2);
     w32_glDeleteTextures(1,&texture);w32_glDeleteLists(list,1);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    caps_extent_case(model.bpp==16?"SiS (16 bpp desktop)":"SiS",model.bpp,model.service); /* fx-gtad3d */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     puts("WGL -> complete SiS -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

@@ -35,7 +35,8 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
-BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+#include "mesa_caps_extent.h" /* fx-gtad3d */
+BOOL w32_user_gl_target(DWORD dc,DWORD *v) { if (caps_extent_target(dc, v)) return 1;
     if(dc!=model.dc) return 0;
     v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;
 }
@@ -194,6 +195,7 @@ int main(void) {
     assert(model.presents+model.plane_presents>presents && model.gpu.swaps==swaps);
     puts("WGL nouveau single buffer: front flush presents without a back copy PASS");
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+    caps_extent_case_flags("nouveau",32,model.service,CAPS_EXTENT_NO_CAPS_CONTEXT); /* fx-gtad3d item 3 */
     /* Without qualification the software provider remains. */
     model.qualified=0;rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(!gl_current()->mesa_private);

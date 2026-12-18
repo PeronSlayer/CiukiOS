@@ -29,7 +29,8 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) {return &empty_compat;}
 int w32_strcmp(const char *a,const char *b) {return strcmp(a,b);}
 void w32_diag(const char *a,const char *b,const char *c) {(void)a;(void)b;(void)c;}
-BOOL w32_user_gl_target(DWORD dc,DWORD *v) {if(dc!=model.dc)return 0;v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;}
+#include "mesa_caps_extent.h" /* fx-gtad3d */
+BOOL w32_user_gl_target(DWORD dc,DWORD *v) { if (caps_extent_target(dc, v)) return 1;if(dc!=model.dc)return 0;v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;}
 BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) {v[0]=640;v[1]=480;v[2]=16;return 1;}
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
@@ -177,6 +178,7 @@ int main(void) {
     model.no_lease=1;rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
     model.no_lease=0;assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    caps_extent_case("i810",16,model.service); /* fx-gtad3d */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     /* fx-q3cpu round 5: the SAREA ages (last_enqueue/dispatch/quiescent)
      * came back with every control. */

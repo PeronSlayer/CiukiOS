@@ -29,7 +29,8 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
-BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+#include "mesa_caps_extent.h" /* fx-gtad3d */
+BOOL w32_user_gl_target(DWORD dc,DWORD *v) { if (caps_extent_target(dc, v)) return 1;
     if(dc!=model.dc) return 0;
     v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;
 }
@@ -53,10 +54,15 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     if(model.bpp==16) { c.color_bits=16;c.color_pitch=1280; }
     if(a->kind==CIUKI_DRM_QUERY) {
         /* The capability QUERY (opengl32's 16-bit window branch names the family by it): no device, as mesa_owner.c;
-         * fx-i740 round 6: also opengl32's first-device preselect QUERY, which plans the layout only). */
+         * fx-i740 round 6: also opengl32's first-device preselect QUERY, which plans the layout only).
+         * fx-gtad3d: the layout open_device plans, at the requested extent and refused above the mode, as
+         * unichrome/mesa_owner.c open_device answers a QUERY; WineD3D's capability context (Mesa device.c
+         * cm_device_probe) builds its read-only screen from it. */
+        if(!a->width || !a->height || a->width>640 || a->height>480) return -EOPNOTSUPP;
         *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=5,.chipset=c.chipset,.generation=model.generation,
-            .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.color_pitch=c.color_pitch,
-            .depth_pitch=c.depth_pitch,.aperture_pitch=8192};
+            .width=a->width,.height=a->height,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,
+            .heap_bytes=c.heap_bytes,.front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,
+            .depth_pitch=c.depth_pitch,.texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
         model.queries++;*p=NULL;return 0;
     }
     struct uc_mesa_host h={&model.gpu,uc_allocate,uc_deallocate,uc_submit};
@@ -164,6 +170,7 @@ static int desktop16(void) {
     assert(model.presents==3 && model.gpu.triangles==3 && !model.gpu.rejected);
     assert(model.gpu.state[0][0x42]==(0x10000u|1280u));   /* HC_SubA_HDBFM: HC_HDBFM_RGB565 | pitch 1280 */
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==1 && !model.service->drm);
+    caps_extent_case(model.bpp==16?"Unichrome (16 bpp desktop)":"Unichrome",model.bpp,model.service); /* fx-gtad3d */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     puts("WGL -> complete Unichrome on an R5G6B5 16 bpp desktop: QUERY names family 5, windowed 16-bit hardware context "
          "presented as two boxes per swap on the fake RGB565 screen, full-screen RGB565/Z16 lease with HC_HDBFM_RGB565 at "
@@ -275,6 +282,7 @@ int main(int argc,char **argv) {
         drm_model.refs,drm_model.controls,drm_model.replies,(unsigned long long)drm_model.replied,
         (unsigned long long)drm_model.data_read,sizeof(void *)==4 ? "32-bit" : "64-bit");
     assert(drm_model.replies>=2 && (sizeof(void *)==4 ? drm_model.refs && !drm_model.controls : drm_model.controls && !drm_model.refs));
+    caps_extent_case(model.bpp==16?"Unichrome (16 bpp desktop)":"Unichrome",model.bpp,model.service); /* fx-gtad3d */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

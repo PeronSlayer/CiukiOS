@@ -92,4 +92,5 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
         self.assertIn('PASS AV/divide',r.stdout)
         self.assertIn('PASS wine records',r.stdout)   # fx-oopcom
+        self.assertIn('PASS wine-text records',r.stdout)   # fx-gtad3d
         (ROOT/'build/codex/f5-16-diagnostic-cases.log').write_text(r.stdout)

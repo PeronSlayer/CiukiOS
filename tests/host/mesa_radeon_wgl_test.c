@@ -33,8 +33,9 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a, const char *b) { return strcmp(a, b); }
 void w32_diag(const char *event, const char *module, const char *detail) { (void)event; (void)module; (void)detail; }
+#include "mesa_caps_extent.h" /* fx-gtad3d */
 BOOL w32_user_gl_target(DWORD dc, DWORD *v)
-{
+{ if (caps_extent_target(dc, v)) return 1;
     if (dc != model.dc) return 0;
     v[0] = 640; v[1] = 480; v[2] = 7; v[3] = !window_model.on;
     return 1;
@@ -307,6 +308,7 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
         printf("WGL %s swap control end to end on the kernel handler (IRQ_NR 11): interval 1/2/0, timeout fallback "
                "presents and withdraws PASS\n", name);
     }
+    caps_extent_case(name, 32, model.service); /* fx-gtad3d */
     assert(DeleteDC(model.dc));
     if (async_session) {
         /* Every queued submission ran; the GL client's register copy was

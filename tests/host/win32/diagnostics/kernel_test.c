@@ -289,6 +289,43 @@ static void wine_records(void){
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS wine records: class, channel and function of a Wine ERR/FIXME, never its text, 64 per process");
 }
+/* fx-gtad3d: a WineD3D adapter-creation WARN/ERR's sanitized text (sdk/win32/ntdll/wine_debug.c wine_text_record):
+ * err or warn, the d3d or winediag channel, a function and a text token; 32 per process and one suppression line. */
+static void wine_text_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.kind=1};
+    strcpy((char *)a.payload,"wine-text check=warn:wined3d_adapter_gl_init:No_suitable_pixel_formats_found. module=d3d");
+    w32_diagnostic_record(t,&a);
+    char expect[200];snprintf(expect,sizeof(expect),"[win32] wine-text pid=%u tid=%u class=warn channel=d3d "
+        "function=wined3d_adapter_gl_init text=No_suitable_pixel_formats_found.\n",p->pid,t->tid);
+    CHECK(!strcmp(diagnostic_log,expect));
+    diagnostic_log[0]=0;
+    strcpy((char *)a.payload,"wine-text check=err:wined3d_adapter_gl_init:You_are_using_the_backbuffer module=winediag");
+    w32_diagnostic_record(t,&a);
+    CHECK(strstr(diagnostic_log,"class=err channel=winediag function=wined3d_adapter_gl_init text=You_are_using_the_backbuffer\n"));
+    static const char *const refused[]={
+        "wine-text check=warn:wined3d_adapter_gl_init module=d3d",      /* no text */
+        "wine-text check=warn::text module=d3d",                         /* no function */
+        "wine-text check=fixme:f:text module=d3d",                       /* FIXME keeps its class record only */
+        "wine-text check=trace:f:text module=d3d",
+        "wine-text check=warn:f:text module=ole",                        /* only WineD3D's channels */
+        "wine-text check=warn:f:No suitable module=d3d",                 /* spaces never fit the grammar */
+        "wine-text check=warn:f:a\"b module=d3d",                        /* not a token */
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,refused[i]);w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    }
+    strcpy((char *)a.payload,"wine-text check=warn:wined3d_adapter_init_gl_caps:WGL_extensions_not_supported. module=d3d");
+    for(unsigned i=2;i<40;i++){
+        diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+        CHECK((i<32)==!!strstr(diagnostic_log,"text=WGL_extensions_not_supported."));
+        CHECK((i==32)==!!strstr(diagnostic_log," suppressed"));
+        CHECK((i>32)==!diagnostic_log[0]);
+    }
+    CHECK(p->w32->diagnostics->wine_text==33 && !p->w32->diagnostics->wine);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS wine-text records: class, channel, function and sanitized text of a WineD3D adapter-creation WARN/ERR, 32 per process");
+}
 static void trace_request(struct proc_thread *t,struct ciuki_w32_diagnostic *a,struct ciuki_w32_trace *r){
     memset(r->module+strlen(r->module),0,sizeof(r->module)-strlen(r->module));
     memset(r->symbol+strlen(r->symbol),0,sizeof(r->symbol)-strlen(r->symbol));
@@ -1553,7 +1590,7 @@ int main(int argc,char **argv){
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
         gtantdll_loader_reads();
-        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);gtasysinfo_class_records();cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);gtasysinfo_class_records();cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();wine_text_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

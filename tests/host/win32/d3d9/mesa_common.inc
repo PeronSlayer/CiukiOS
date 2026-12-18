@@ -755,11 +755,42 @@ BOOL W32API __wrap_wglMakeCurrent(HDC dc,HGLRC rc) {
     }
     return __real_wglMakeCurrent(dc,rc);
 }
+/* fx-gtad3d (--caps-mode-change, platform.c): another program changes the
+ * display mode from 1024x768 to 640x480 while WineD3D creates its adapter, as
+ * Half-Life did on the T23 trial (boot 187: GTA III's capability window was
+ * created at 1024x768, Half-Life set 640x480x16, then GTA III's
+ * gl_caps_format QUERYs ran). "context": right after the capability context
+ * is created, before WineD3D makes it current (its capability probe);
+ * "formats": when WineD3D reads the board (gl_adapter_query), after the
+ * capability context is current and before its pixel-format enumeration
+ * (wined3d_adapter_init_fb_cfgs, gl_caps_format), the trial's order. The
+ * kernel's admission at the new mode is ready (the trial's mode_ready
+ * probes answered 0); the change is the mode's extent. Once per run. */
+extern int d3d_caps_mode_change;
+static unsigned caps_mode_changes;
+unsigned d3d_native_caps_mode_changes(void) { return caps_mode_changes; }
+static void caps_mode_change_now(void) {
+    if(caps_mode_changes) return;
+    assert(d3d_mode_w==1024 && d3d_mode_h==768);
+    d3d_mode_w=640;d3d_mode_h=480;caps_mode_changes++;
+}
+static HGLRC W32API caps_context_then_mode_change(HDC dc) {
+    HGLRC h=w32_gl_caps_context(dc);
+    if(d3d_caps_mode_change==1) caps_mode_change_now();
+    return h;
+}
+static BOOL W32API adapter_query_then_mode_change(DWORD *out,char *name,DWORD bytes) {
+    extern BOOL W32API w32_gl_adapter_query(DWORD *,char *,DWORD);
+    if(d3d_caps_mode_change==2) caps_mode_change_now();
+    return w32_gl_adapter_query(out,name,bytes);
+}
 void *d3d_mesa_proc(const char *name) {
     extern BOOL W32API w32_gl_present_source(HDC,unsigned);
     extern BOOL W32API w32_gl_caps_gamma(HDC);
     extern BOOL W32API w32_gl_caps_window(HDC);
     extern BOOL W32API w32_gl_adapter_query(DWORD *,char *,DWORD);
+    if(d3d_caps_mode_change && !strcmp(name,"gl_adapter_query")) return (void *)adapter_query_then_mode_change;
+    if(d3d_caps_mode_change && !strcmp(name,"gl_caps_context")) return (void *)caps_context_then_mode_change;
     if(!strcmp(name,"gl_adapter_query")) return (void *)w32_gl_adapter_query; /* fx-d3d89 round 2 */
     if(!strcmp(name,"gl_caps_gamma")) return (void *)w32_gl_caps_gamma; /* fx-d3dsav round 2 */
     if(!strcmp(name,"gl_caps_window")) return (void *)w32_gl_caps_window; /* fx-d3dsav round 6 */

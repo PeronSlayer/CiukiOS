@@ -91,7 +91,9 @@ void w32_diag(const char *event,const char *module,const char *detail) { (void)e
 static int window_mode;
 static unsigned window_requests,window_swapping,window_presents,window_plane;
 static unsigned window_releases,window_refusals,window_damage; /* fx-d3dsav round 5 */
+#include "mesa_caps_extent.h" /* fx-gtad3d */
 BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+    if(caps_extent_target(dc,v)) return 1;
     if(dc!=model.dc) return 0;
     v[0]=640;v[1]=480;v[2]=7;v[3]=!window_mode;return 1;
 }
@@ -855,6 +857,12 @@ int main(int argc,char **argv) {
     }
     savage_window16(); /* fx-gpuhist round 22: a window context on a 16 bpp desktop */
     q3vid(); /* q3vid: vid_restart with the lease revoked and granted again */
+    {   /* fx-gtad3d: both of the Savage's depths (the T23 trial's GTA III ran at 32 bpp, Half-Life's mode was 16) */
+        unsigned bpp=display_bpp;
+        display_bpp=32;caps_extent_case("Savage",32,model.service);
+        display_bpp=16;caps_extent_case("Savage (16 bpp)",16,model.service);
+        display_bpp=bpp;
+    }
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     /* fx-q3cpu round 3: a 32-bit Mesa sends every Savage command as
      * CONTROL_REF; a 64-bit host model keeps the inline record. */

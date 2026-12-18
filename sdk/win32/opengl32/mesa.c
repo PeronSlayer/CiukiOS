@@ -339,12 +339,41 @@ static unsigned screen_color_bits(void) {
     if(!gl_screen_mode(mode)) return 0;
     return mode[2]==15 || mode[2]==16 ? 16u : mode[2]==24 || mode[2]==32 ? 32u : 0u;
 }
+/* fx-gtad3d: the extent a capability question (WineD3D's pixel-format
+ * enumeration, gl_caps_format, and its capability context's probe,
+ * gl_mesa_bind) is asked at: the capability window's, at most the screen's
+ * current mode. A Windows ICD's pixel formats belong to the device, not to
+ * a window's size (Microsoft Learn, DescribePixelFormat: "the pixel format
+ * identified by iPixelFormat of the device associated with hdc", "The pixel
+ * formats that a device context supports are identified by positive
+ * one-based integer indexes"; ChoosePixelFormat: "an appropriate pixel
+ * format supported by a device context"), as X11/GLX fbconfigs belong to
+ * the screen (Mesa 7.11.2 savage_xmesa.c savageFillInModes, from
+ * savageInitScreen: once per screen, from its depth). WineD3D's capability
+ * window is created at the screen's size
+ * (Wine 9 platform patch, adapter_gl.c wined3d_caps_gl_ctx_create) and keeps
+ * that client size when another program changes the mode while WineD3D
+ * creates its adapter (the T23 trial, boot 187: GTA III's 1018x741 window
+ * after Half-Life set 640x480). The kernel plans a layout only within the
+ * frame buffer (drm.c QUERY: EINVAL above it; savage3d_owner.c mesa_open:
+ * EOPNOTSUPP above the mode), so every format was refused, WineD3D found
+ * none and the program lost its HAL. A window larger than the screen
+ * renders at most the screen's extent (the full-screen lease is the mode's
+ * size), so the question is asked there; a window within the screen is
+ * asked at its own size, as before. */
+static void caps_extent(unsigned *w,unsigned *h) {
+    DWORD mode[4]={0,0,0,0};
+    if(!gl_screen_mode(mode) || !mode[0] || !mode[1]) return;
+    if(*w>mode[0]) *w=mode[0];
+    if(*h>mode[1]) *h=mode[1];
+}
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {
     GL_GUARD;
     PIXELFORMATDESCRIPTOR pfd;
     unsigned w,h,window;
     if(!gl_target(dc,&w,&h,&window) || !DescribePixelFormat(dc,format,sizeof(pfd),&pfd)) return 0;
+    caps_extent(&w,&h);
     if(pfd.cStencilBits && pfd.cDepthBits!=24) return 0;
     struct ciuki_drm_info info={0};
     struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},
@@ -591,6 +620,7 @@ int gl_mesa_bind(struct gl_context *c) {
         if(m) return cm_make_current(m->context)?1:-1;
         /* Query the nominated driver for this DC's color/depth configuration. */
         a.width=c->sw.width;a.height=c->sw.height;a.format=c->sw.rgb565?16:32;a.levels=c->depth_bits;
+        caps_extent(&a.width,&a.height); /* fx-gtad3d */
         preselect(&a);
         reply_family=0;
         struct cm_device *device=cm_device_probe(exchange,0,&a);

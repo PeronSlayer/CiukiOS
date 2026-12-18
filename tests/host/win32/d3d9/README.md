@@ -211,3 +211,18 @@ windowed-rendering question (`sdk/win32/ddraw/glcaps.c`) over the family's
 production opengl32 and compares it with Wine's DirectDraw caps.
 `conformance.py` builds the Wine 9 ddraw/d3d8/d3d9 conformance programs in a
 separate test build; `test_conformance.py` runs their units on H1.
+
+fx-gtad3d: `--caps-mode-change context|formats` (Savage only; it adds
+`--mode=1024x768`) reproduces the T23 trial's GTA III start (boot 187).
+WineD3D's capability window keeps the 1018x741 client it was created with on
+the 1024x768 desktop (`platform.c`). Another program then sets 640x480,
+either right after the capability context is created (`context`) or when
+WineD3D reads the board, before its pixel-format enumeration (`formats`, the
+trial's order; `mesa_common.inc`). The Savage boundary's QUERY plans the
+requested extent, as `savage3d_owner.c mesa_open` does. D3D7, D3D8 and D3D9
+must keep their HAL and draw and present at 640x480 (`scene.c`). On the base
+opengl32 every run fails as the trial did:
+`load d3d8.dll direct3d8:no-hal-gl-refused` and
+`load d3d9.dll direct3d9:no-hal-gl-refused`. For D3D7, Wine's DirectDraw
+hands over to the authored DirectDraw
+(`load wineddraw.dll direct3d:authored-fallback-gl-refused`).
