@@ -3696,7 +3696,7 @@ static int runtime_stop_steps(void *ctx)
          (unsigned long long)(t4-t0),(unsigned long long)(t1-t0),(unsigned long long)(t2-t1),
          (unsigned long long)(t3-t2),(unsigned long long)(t4-t3),stop_leave_vt,
          (unsigned long long)stop_delays,(unsigned long long)stop_delay_us,(unsigned long long)stop_wait_us,
-         g_current ? (unsigned)g_current->effective_priority : 0u);
+         task_current() ? (unsigned)task_current()->effective_priority : 0u);
     return 0;
 }
 /* Private migration mapping; generic storage and filename policy live in the
