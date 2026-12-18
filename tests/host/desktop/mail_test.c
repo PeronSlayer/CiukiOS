@@ -491,12 +491,16 @@ int main(int argc, char **argv)
             {"nul", -EPERM, NULL}, {"run.exe ", -EPERM, NULL}, {"run.exe.", -EPERM, NULL}, {"E:\\run.exe", -EPERM, NULL},
             {"x\\y.vbs", -EPERM, NULL}, {"Festa \360\237\216\211", -EPERM, NULL},
             {".hidden.txt", -EINVAL, NULL}, {".profile", -EINVAL, NULL}, {"..\\up.txt", -EINVAL, NULL}, {"...", 0, "attachment.bin"},
-            /* round 5 (review r4 finding 1): extensions that HKCR resolves to a blocked type by full case folding
-             * (U+017F s, U+212A k, U+FB05 st, U+FB06 st), and a control whose folding is not ASCII (U+015B) */
-            {"invoice.j\305\277", -EPERM, NULL}, {"x.vb\305\277", -EPERM, NULL}, {"x.w\305\277f", -EPERM, NULL}, {"x.m\305\277i", -EPERM, NULL},
-            {"x.j\305\277e", -EPERM, NULL}, {"x.\305\277h", -EPERM, NULL}, {"x.ln\342\204\252", -EPERM, NULL}, {"x.\342\204\252sh", -EPERM, NULL},
-            {"x.m\357\254\205", -EPERM, NULL}, {"x.p\357\254\206", -EPERM, NULL}, {"x.\305\277\305\277\305\277", 0, "x.\305\277\305\277\305\277"},
-            {"x.J\305\277", -EPERM, NULL}, {"x.j\305\233", 0, "x.j\305\233"}, {"x.DE\305\277\342\204\252TOP", -EPERM, NULL}};
+            /* fx-regcase (owner decision 2026-12-18): the registry compares names as Windows does
+             * (sdk/libreg/upcase.h), and no non-ASCII character equals an ASCII letter, so these round-5 spellings
+             * (U+017F, U+212A, U+FB05, U+FB06) are not .js, .vbs, .lnk or .desktop: no HKCR program, script or
+             * shortcut type resolves them and they open as ordinary files. ASCII case still matches. */
+            {"invoice.j\305\277", 0, "invoice.j\305\277"}, {"x.vb\305\277", 0, "x.vb\305\277"}, {"x.w\305\277f", 0, "x.w\305\277f"},
+            {"x.m\305\277i", 0, "x.m\305\277i"}, {"x.j\305\277e", 0, "x.j\305\277e"}, {"x.\305\277h", 0, "x.\305\277h"},
+            {"x.ln\342\204\252", 0, "x.ln\342\204\252"}, {"x.\342\204\252sh", 0, "x.\342\204\252sh"}, {"x.m\357\254\205", 0, "x.m\357\254\205"},
+            {"x.p\357\254\206", 0, "x.p\357\254\206"}, {"x.\305\277\305\277\305\277", 0, "x.\305\277\305\277\305\277"},
+            {"x.J\305\277", 0, "x.J\305\277"}, {"x.j\305\233", 0, "x.j\305\233"}, {"x.DE\305\277\342\204\252TOP", 0, "x.DE\305\277\342\204\252TOP"},
+            {"x.JS", -EPERM, NULL}, {"x.vBs", -EPERM, NULL}, {"x.LnK", -EPERM, NULL}, {"x.DeskTop", -EPERM, NULL}};
         for (unsigned i = 0; i < sizeof(open_names) / sizeof(open_names[0]); i++) {
             snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", open_names[i].name);
             open_request[0] = 0; unsigned entries = folder_entries(temp);
@@ -520,9 +524,12 @@ int main(int argc, char **argv)
       snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/.hidden.txt", temp); assert(!mail_attachment_open_path(temp, path));
       snprintf(path, sizeof(path), "/Documents/ciuki-mail-Ab3x9Z/x.txt"); assert(!mail_attachment_open_path(temp, path));
       assert(mail_attachment_blocked("run.vbs") && mail_attachment_blocked("noext") && mail_attachment_blocked(".png") && !mail_attachment_blocked("notes.txt"));
-      /* Round 5: the desktop admission shares the registry's folding with Mail. */
-      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/invoice.j\305\277", temp); assert(!mail_attachment_open_path(temp, path));
-      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/x.ln\342\204\252", temp); assert(!mail_attachment_open_path(temp, path));
+      /* Round 5: the desktop admission shares the registry's comparison with Mail; fx-regcase: as on Windows, a
+       * non-ASCII spelling is not the ASCII type, an ASCII case variant is. */
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/invoice.j\305\277", temp); assert(mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/x.ln\342\204\252", temp); assert(mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/invoice.Js", temp); assert(!mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/x.LNK", temp); assert(!mail_attachment_open_path(temp, path));
       snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/x.j\305\233", temp); assert(mail_attachment_open_path(temp, path));
       /* Round 5 (review r4 finding 3): a name too long for the temporary path is shortened, its extension kept. */
       { char keep_name[128]; snprintf(keep_name, sizeof(keep_name), "%s", app.parts[1].name);

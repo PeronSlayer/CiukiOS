@@ -32,7 +32,7 @@ def replay(reference=False):
             archive = subprocess.run(["git", "archive", "HEAD", "apps/desktop", "apps/libdeskui", "apps/files", "apps/dosbox/autorun.h",
                                       "apps/control/job.h", "apps/control/profile_lock.h", "apps/w32srv/console_protocol.h",
                                       "apps/accessories/acc.h", "apps/accessories/briefcase.h", "apps/accessories/com_bridge.h",
-                                      "apps/logon/logon_proto.h", "sdk/libciuki", "sdk/libreg/casefold.h",
+                                      "apps/logon/logon_proto.h", "sdk/libciuki", "sdk/libreg",
                                       "sdk/sysroot-overlay/include/ciuki/intl.h", "sdk/win32/include/w32",
                                       "third_party/wine/clipboard/codepages.h", "third_party/pixman", "third_party/stb/stb_image.h", "assets/cursors",
                                       "tests/host/desktop/fake.c", "tests/host/desktop/fake.h",

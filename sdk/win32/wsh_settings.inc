@@ -18,6 +18,7 @@
 #include <winuser.h>
 #endif
 #include "ciuki_wsh_ini.h"
+#include "ciuki_extfold.h"   /* fx-regcase: sdk/libreg/extfold.h, the registry's extension rule */
 #ifdef CSCRIPT_BUILD
 #define CIUKI_HOST_NAME L"CScript"
 #else
@@ -146,7 +147,7 @@ static BOOL ciuki_wsh_redirect(WCHAR **filename, WCHAR **filepart)
     } else wcscpy(combined, path);
     DWORD n = GetFullPathNameW(combined, ARRAY_SIZE(ciuki_wsh_target), ciuki_wsh_target, NULL);
     const WCHAR *dot = n ? wcsrchr(ciuki_wsh_target, L'.') : NULL;
-    if (!n || n >= ARRAY_SIZE(ciuki_wsh_target) || (dot && !wcsicmp(dot, L".wsh")) ||
+    if (!n || n >= ARRAY_SIZE(ciuki_wsh_target) || (dot && ciuki_reg_name_is_u16((const uint16_t *)dot + 1, "wsh")) ||
         GetFileAttributesW(ciuki_wsh_target) == INVALID_FILE_ATTRIBUTES) {
         swprintf(text, ARRAY_SIZE(text), CIUKI_TEXT(L"Cannot find the script \"%ls\" named by the settings file.",
                  L"Impossibile trovare lo script \"%ls\" indicato dal file di impostazioni."), path);

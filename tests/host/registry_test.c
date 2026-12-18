@@ -84,10 +84,12 @@ static void roundtrip(const char *dir)
     assert(!reg_set_bool(a, "System\\Version", "active", 1));
     unsigned char bytes[] = {0, 255, 127}; assert(!reg_set_binary(a, "System\\Version", "bytes", bytes, sizeof(bytes)));
     assert(!reg_set_string(a, "System\\Straße\\ÉCOLE", "Σ", "Unicode"));
-    assert(!reg_set_int32(b, "SYSTEM\\strasse\\école", "σ", 42)); /* Latest edit replaces same Unicode name. */
+    /* fx-regcase: names compare as Windows does (sdk/libreg/upcase.h): É/é, Σ/σ/ς and ß/ß are one name, ß is not SS. */
+    assert(!reg_set_int32(b, "SYSTEM\\STRAßE\\école", "σ", 42)); /* Latest edit replaces same Unicode name. */
     assert(reg_generation(a) == 6 && reg_generation(b) == 6);
     int32_t value; assert(!reg_get_int32(a, "System\\Version", "integer", &value) && value == INT32_MIN);
-    assert(!reg_get_int32(a, "System\\STRASSE\\École", "ς", &value) && value == 42);
+    assert(!reg_get_int32(a, "System\\straße\\École", "ς", &value) && value == 42);
+    assert(reg_get_int32(a, "System\\STRASSE\\École", "ς", &value) && errno == ENOENT);
     int active; assert(!reg_get_bool(a, "System\\Version", "active", &active) && active);
     char s[128]; size_t n = 1; s[0] = 'x'; assert(reg_get_string(a, "System\\Version", "name", s, &n) && errno == ERANGE && s[0] == 'x');
     size_t need = n; n = sizeof(s); assert(!reg_get_string(a, "System\\Version", "NAME", s, &n) && n == need && !strcmp(s, "Ciuki\n\"dog\"\\; è"));
@@ -112,7 +114,7 @@ static void roundtrip(const char *dir)
     assert(reg_export(a, "System", file) && errno == EACCES);
     assert(!reg_delete(a, "System\\Version", NULL)); assert(reg_get_bool(b, "System\\Version", "active", &active) && errno == ENOENT);
     assert(!reg_import(b, export)); assert(!reg_get_bool(a, "System\\Version", "active", &active));
-    assert(!reg_delete(a, "System\\STRASSE", NULL)); assert(reg_get_int32(b, "System\\strasse\\école", "σ", &value) && errno == ENOENT);
+    assert(!reg_delete(a, "System\\STRAßE", NULL)); assert(reg_get_int32(b, "System\\straße\\école", "σ", &value) && errno == ENOENT);
     assert(reg_delete(a, "System", NULL) && errno == EACCES);
     reg_close_root(a); reg_close_root(b); free(text); free(file); free(export); no_journal(dir);
     puts("PASS registry: typed/Unicode roundtrip, stale handles, branch export/import/delete, generation");

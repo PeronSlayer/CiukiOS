@@ -154,6 +154,7 @@ DECL(LONG,RegCreateKeyA,(uint32_t,const char *,uint32_t *));
 DECL(LONG,RegCreateKeyExA,(uint32_t,const char *,uint32_t,char *,uint32_t,uint32_t,void *,uint32_t *,uint32_t *));
 DECL(LONG,RegOpenKeyExA,(uint32_t,const char *,uint32_t,uint32_t,uint32_t *));
 DECL(LONG,RegOpenKeyW,(uint32_t,const WCHAR *,uint32_t *));
+DECL(LONG,RegCreateKeyW,(uint32_t,const WCHAR *,uint32_t *));DECL(LONG,RegDeleteKeyW,(uint32_t,const WCHAR *));   /* fx-regcase */
 DECL(LONG,RegCloseKey,(uint32_t));DECL(LONG,RegFlushKey,(uint32_t));
 DECL(LONG,RegDeleteKeyA,(uint32_t,const char *));DECL(LONG,RegDeleteValueA,(uint32_t,const char *));
 DECL(LONG,RegSetValueExA,(uint32_t,const char *,uint32_t,uint32_t,const uint8_t *,uint32_t));
@@ -225,7 +226,10 @@ static void basics(void)
     CHECK(!RegQueryValueExW(cu,value_name,NULL,&type,out,&size));CHECK(size==6&&w32_u16(out)==0x20ac&&w32_u16(out+2)==0xe9);
     const uint8_t multi[]={0x61,0,0,0,0x62,0,0,0,0,0};CHECK(!RegSetValueExW(cu,value_name,0,7,multi,sizeof(multi)));
     size=sizeof(out);CHECK(!RegQueryValueExA(cu,"n",NULL,&type,out,&size));CHECK(size==5&&!memcmp(out,"a\0b\0\0",5));CHECK(!RegCloseKey(cu));
-    WCHAR unicode[]={0x53,0x74,0x72,0x61,0xdf,0x65,0};CHECK(!RegCreateKeyA(W32R_HKLM,"STRASSE",&alias));CHECK(!RegOpenKeyW(W32R_HKLM,unicode,&cu));CHECK(!RegCloseKey(cu));CHECK(!RegCloseKey(alias));
+    /* fx-regcase: as on Windows, U+00DF has no uppercase, so "Straße" is not "STRASSE" but is "STRAßE". */
+    WCHAR unicode[]={0x53,0x74,0x72,0x61,0xdf,0x65,0},upper[]={0x53,0x54,0x52,0x41,0xdf,0x45,0};CHECK(!RegCreateKeyA(W32R_HKLM,"STRASSE",&alias));
+    CHECK(RegOpenKeyW(W32R_HKLM,unicode,&cu)==2);CHECK(!RegCreateKeyW(W32R_HKLM,unicode,&cu));CHECK(!RegCloseKey(cu));
+    CHECK(!RegOpenKeyW(W32R_HKLM,upper,&cu));CHECK(!RegCloseKey(cu));CHECK(!RegDeleteKeyW(W32R_HKLM,unicode));CHECK(!RegCloseKey(alias));
     const WCHAR script_key[]={'S','c','r','i','p','t',0}, script_name[]={'x',0}, script_data[]={0xe9,0};
     CHECK(!RegSetKeyValueW(W32R_HKCU,script_key,script_name,1,script_data,sizeof(script_data)));
     CHECK(!RegOpenKeyExA(W32R_HKCU,"Script",0,0xf003f,&cu));size=sizeof(out);

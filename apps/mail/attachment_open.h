@@ -22,9 +22,10 @@
  * a native program by its contents. Such files can still be saved with
  * File > Save Attachments.
  * fx-f9update round 5 (review r4 finding 1): the shell resolves the name's
- * extension through HKCR, whose key names fold with full Unicode case folding
- * (sdk/libreg/extfold.h), so the list is compared by the same rule:
- * "x.j<U+017F>" is a .js script and "x.ln<U+212A>" a shortcut. */
+ * extension through HKCR, so the list is compared by the registry's own rule
+ * (sdk/libreg/extfold.h). fx-regcase: that rule is Windows' (one UTF-16 unit
+ * at a time after the XP uppercase table): "x.JS" is a .js script, while
+ * "x.j<U+017F>" and "x.ln<U+212A>" are not .js or .lnk, there or here. */
 #ifndef CIUKI_MAIL_ATTACHMENT_OPEN_H
 #define CIUKI_MAIL_ATTACHMENT_OPEN_H
 #include <errno.h>
@@ -33,7 +34,7 @@
 #include <strings.h>
 #include "../desktop/protocol.h"   /* DESK_ARG_MAX */
 #include "../files/reserved_name.h"   /* ciuki_reserved_device_name */
-#include "../../sdk/libreg/extfold.h"   /* ciuki_reg_name_is: the registry's folding */
+#include "../../sdk/libreg/extfold.h"   /* ciuki_reg_name_is: the registry's comparison */
 #define MAIL_OPEN_STEM "/ciuki-mail-"   /* l10n-ignore: file name */
 #define MAIL_OPEN_PATH_MAX 150          /* within DESK_ARG_MAX */
 /* 1 when the attachment name must not be opened from mail. */

@@ -95,8 +95,9 @@ Delayed CF_BITMAP retains its advertised format while rendering a DIB.
 Native producers receive RENDER/RENDERALL/DESTROY callbacks; normal window
 close renders promises before sending CLOSE while its channel remains live,
 with rendered
-PUT allowed while the requester owns the open lock. Registered names use
-the repository's Unicode case-fold table, shared with the registry.
+PUT allowed while the requester owns the open lock. Registered names are
+atoms and compare as the registry's names do (fx-regcase: one UTF-16 unit at a
+time after the Windows XP uppercase table, `sdk/libreg/upcase.h`).
 
 Full-screen DOS Print Screen publishes the visible BIOS text page as
 CF_OEMTEXT; graphics modes leave the clipboard unchanged (Amendment 1's
@@ -270,8 +271,8 @@ retaining a surface descriptor after a send attempt.
   Handles do not cross process boundaries. The desktop authenticates the
   answering owner and assigns a distinct request nonce, preventing late
   replies from matching a reused client slot.
-- Registered names remain bounded to 127 UTF-8 bytes. Case comparison uses
-  the existing Unicode full-fold table, without normalization. ANSI/OEM
+- Registered names remain bounded to 127 UTF-8 bytes. Case comparison is
+  the registry's (fx-regcase, `sdk/libreg/upcase.h`), without normalization. ANSI/OEM
   families beyond 1252/437/850 and RLE DIB decoding remain outside G5b.
 - DOS selection and full-screen text capture use BIOS geometry, rather than
   arbitrary custom CRTC text layouts. G17 supplies the DOS toolbar and

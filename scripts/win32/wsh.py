@@ -696,6 +696,9 @@ def adapt_host(source):
     settings=ROOT/'sdk/win32/wsh_settings.inc'
     shutil.copyfile(settings,main.with_name('ciuki_settings.inc'))
     shutil.copyfile(ROOT/'sdk/win32/wsh_ini.h',main.with_name('ciuki_wsh_ini.h'))
+    # fx-regcase (review r5 finding 2): .wsh/.wsf dispatch compares the extension by the registry's rule
+    # (sdk/libreg/extfold.h), the one HKCR\.wsh and HKCR\.wsf are resolved by.
+    shutil.copyfile(ROOT/'sdk/libreg/extfold.h',main.with_name('ciuki_extfold.h'))
     changed=replace_function(changed,'set_host_properties','return ciuki_option(prop);',stub=False,prefix='static BOOL ')
     changed=changed.replace('argv = CommandLineToArgvW', 'ciuki_options_load();\n    argv = CommandLineToArgvW')
     # fx-bc-net7: //?, //H, the Settings dialog (wscript) or usage (cscript)
@@ -708,10 +711,10 @@ def adapt_host(source):
         '    if(!filename)return ciuki_no_script();\n    if(!filename) {')
     marker="    ext = wcsrchr(filepart, '.');\n"
     if changed.count(marker)!=1:raise ValueError('unexpected wscript extension lookup')
-    changed=changed.replace(marker,marker+"    if(ext && !wcsicmp(ext, L\".wsh\")) {\n"
+    changed=changed.replace(marker,marker+"    if(ext && ciuki_reg_name_is_u16((const uint16_t *)ext + 1, \"wsh\")) {\n"
         "        if(!ciuki_wsh_redirect(&filename, &filepart))return 1;\n        ext = wcsrchr(filepart, '.');\n    }\n"
         # fx-bc-net7 round 4: Windows Script Files run their job (sdk/win32/wsh_wsf.inc)
-        "    if(ext && !wcsicmp(ext, L\".wsf\")) {\n"
+        "    if(ext && ciuki_reg_name_is_u16((const uint16_t *)ext + 1, \"wsf\")) {\n"
         "        CoInitialize(NULL);\n        int ciuki_result = ciuki_wsf_main(filename);\n        CoUninitialize();\n        return ciuki_result;\n    }\n")
     wsf=ROOT/'sdk/win32/wsh_wsf.inc'
     shutil.copyfile(wsf,main.with_name('ciuki_wsf.inc'))
@@ -924,6 +927,7 @@ def cache_key(archive, folders):
                'sdk/win32/ole_object.c','sdk/win32/wsh_options.inc',
                'sdk/win32/twain_scan.c','sdk/win32/twain_pixels.inc','sdk/win32/twain_discovery.inc',
                'sdk/win32/wsh_events.inc','sdk/win32/wsh_url.inc','sdk/win32/wsh_settings.inc','sdk/win32/wsh_ini.h','sdk/win32/wsh_wsf.inc','sdk/win32/wsh_arguments.inc',
+               'sdk/libreg/extfold.h',   # fx-regcase: copied as ciuki_extfold.h
                'apps/w32srv/wsh_defaults.inc','config/wine-pin.json')
     return {'inputs': {name:upper_dlls.sha(ROOT/name) for name in helpers},
             'archive':upper_dlls.sha(archive),

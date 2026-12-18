@@ -2,6 +2,13 @@
   "schema": 1,
   "basis": "L0 implementer classification against approved D1-D4 and native-layout-contract; exact-line assessment for lead review, not permission to move files. Fingerprints bind text and tags; line numbers are advisory. Multi-target hits require caller review and planner ownership evidence.",
   "files": {
+    "sdk/libreg/upcase.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-regcase: header comments naming the registry implementations that share the comparison (REGEDIT, the desktop's master instance) and the Windows XP/Vista/Windows 7 versions of the uppercase table; no installed-path operation.", "hits": [
+         ["71603d462f0d7c49fe32ac5a768f772131ea20290cca3eefff4ecf23754bd8eb", [6]],
+         ["cd7bfa349022f093b49181c8bacf55af04df992bb490b981d0393aebb3c30ffb", [21]]
+       ]}
+    ],
     "config/release-public-test-keys.json": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-rcpkg: release-audit allowlist row naming a build-declared image fixture path as audit evidence; not an installed namespace operation.", "hits": [
@@ -10133,7 +10140,7 @@
        ]},
       {"action": "move", "folders": ["SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["11a283807ab0a99f48a20eeee64e676f73d5c7e265e4b25957aad4d1db9332da", [4058]],
+         ["f08912369f86e492c3e75a3c82e20aacc2ba4dfe75b03f0cea491720618223c0", [4077]],
          ["c2f4011eaa2b4d7bbbe2f17f23aeecac66644a42a105ac26012135c71e03f5dc", [4160]],
          ["8c2c9435e364a1cc2c7a236056b954d8af00e0854cd1e0f0e6a7723b179a5ed0", [5348]],
          ["65dbfafb963510cfecdd070fce80bf755c21fd721e9ca7a79297a7afec10be18", [3584]],
@@ -13374,7 +13381,7 @@
          ["a1476ac3fd4c343ddb815df6d7d664ce07e0df1dc07df37866c35bc6bbf1390d", [1513]],
          ["b842f8a286745962525613b9b7554ffd9c7fb3d0bc213418790fd009817dcca2", [1026]],
          ["c3575a6f264ecf7697623f6a6d18bdc410b3fd802225d2e8ebabd883b42e6afa", [1449]],
-                  ["ea68ead7881ad6e1ac14cc0619b510ca13d3d0d31dd4490dad8fea2157cb93de", [4]],
+         ["ea68ead7881ad6e1ac14cc0619b510ca13d3d0d31dd4490dad8fea2157cb93de", [4]],
          ["f51b67521312213badd9cad99f5b8e3217d6fe37f8af8ec62976b37f927a9fa2", [453]],
          ["feb2279de95198dd002639b92fa90262ee66900eaa61d169c9797b8516e60ae2", [1853]],
          ["f4dc0af7b69487107cab1a902ab42254e122a13a85907692a93a707e217aca39", [16]],
@@ -13859,7 +13866,8 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["0e5931ba5302cc11038a23a0d16cab6f31efa6743b98937fd6aa35f21c4b9c54", [46]],
          ["b0655afb5914ff0d032493e13ea88b0575e7dd53f9657741b8f70ca2a4749ef9", [137]],
-         ["db23a1e6dadeef4b741a7272c4d98488ad1fd74a52311fa4a483bc9741b8b7c4", [4]]
+         ["db23a1e6dadeef4b741a7272c4d98488ad1fd74a52311fa4a483bc9741b8b7c4", [4]],
+         ["ba4751f28d5a439bd92546bdcb6979129a1eb48bbe1456d214cf58028e72ec09", [20]]
        ]},
       {"action": "view", "folders": ["APPLICATIONS"],
        "reason": "DOS Box shortcut recognition preserves the logical Programs launch identity through its bundled-entry view.", "hits": [
@@ -40352,6 +40360,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
          ["f4d6d03364abe4df0314d60046efe92af305c33dcd54e25666fa36e83ede76cc", [28]],
+         ["241758066f2d2d3ea70b5a2be8bfd655ebe0348fd9180d827c1c1aa9717dc07f", [28]],
          ["99772b7bd02367e4f8a01d00788d688a33c4ebb15bc5b5943c8be7c369ba96ad", [66]],
          ["b69b3478862794de85e08d7a7b864ea7d801a4684bf65c8c20ca952296e9f4be", [68]]
        ]}

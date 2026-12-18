@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import struct
 from scripts.win32 import census
+from scripts.win32 import registry_names
 
 DLLS = ('jscript.dll', 'vbscript.dll', 'scrrun.dll', 'wshom.ocx')
 
@@ -94,7 +95,7 @@ def merged(folder, dlls):
         if not scripts: raise ValueError('missing registration: ' + dll)
         for script in scripts:
             for key, name, value in parse(script, dll):
-                identity = (key.casefold(), name.casefold())
+                identity = (registry_names.name_key(key), registry_names.name_key(name))   # fx-regcase: the registry's rule
                 if value is not None or identity not in merged:
                     merged[identity] = (key, name, value)
     return merged
@@ -109,9 +110,9 @@ def rows(folder):
             (cls+'\\shell\\Open\\command', '"C:\\WINDOWS\\WSCRIPT.EXE" "%1" %*'),
             (cls+'\\shell\\Open2\\command', '"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE" "%1" %*'),
             (cls+'\\shell\\Edit\\command', '"/Programs/ciuknote" "%1"')):
-            merged_rows[(key.casefold(), '')] = (key, '', value)
+            merged_rows[(registry_names.name_key(key), '')] = (key, '', value)
     for key, value in WSH_FILE_ROWS:
-        merged_rows[(key.casefold(), '')] = (key, '', value)
+        merged_rows[(registry_names.name_key(key), '')] = (key, '', value)
     return sorted(merged_rows.values(), key=lambda v: (v[0].casefold(), v[1].casefold()))
 
 
@@ -197,8 +198,8 @@ def shell_rows(folder):
         for script in scripts:
             for root, key, name, value in parse(script, dll, ('HKCR', 'HKLM')):
                 path = ('Software\\Classes\\' + key) if root == 'HKCR' else key
-                if path.casefold() in SHELL_EXCLUDED: continue
-                identity = (path.casefold(), name.casefold())
+                if registry_names.name_key(path) in {registry_names.name_key(x) for x in SHELL_EXCLUDED}: continue
+                identity = (registry_names.name_key(path), registry_names.name_key(name))
                 if value is not None or identity not in merged_rows:
                     merged_rows[identity] = (path, name, value)
     return sorted(merged_rows.values(), key=lambda v: (v[0].casefold(), v[1].casefold()))

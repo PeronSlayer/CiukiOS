@@ -4074,8 +4074,9 @@ static void icons_build(struct desktop *d)
         const struct fm_entry *e=&d->sh.folder->model.entries[i];
         char path[FM_PATH]; if (fm_entry_path(&d->sh.folder->model,i,path)) return;   /* sec-user-05: physical in a merged view */
         const struct desk_catalog_entry *cat=desk_catalog_file(path);
+        const char *lnk=ciuki_reg_suffix(e->name,".lnk");   /* fx-regcase (review r5 finding 1): the shared helper */
         icon_add(d,e->name,e->meta.type==FM_DIR ? "files" : cat ? cat->name : "ciuknote",path,
-            e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat), SH_ACT_LAUNCH,0);
+            e->meta.type==FM_DIR ? "folder" : lnk && lnk>e->name ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat), SH_ACT_LAUNCH,0);
         if (d->sh.icon_count!=(int)i+4) return;
         d->sh.icons[i+3].selected=(uint8_t)!!e->selected;
     }
