@@ -4725,6 +4725,13 @@ class MainTests(unittest.TestCase):
         out = SCRATCH / 'main-root'
         (out / 'build/test-runs').mkdir(parents=True, exist_ok=True)
         image = out / 'image.raw'; image.write_bytes(b'image')
+        # run.main classifies every case (case_kind -> validate_case), and the DOS game cases read
+        # the title catalog and its pins from ROOT: give the scratch root the real ones.
+        real = Path(acceptance.__file__).resolve().parents[2]
+        for rel in ('tests/dos-titles', 'config/dos-titles.json', 'third_party/games'):
+            link = out / rel
+            if not link.exists():
+                link.parent.mkdir(parents=True, exist_ok=True); link.symlink_to(real / rel)
         for gate_fails, download_fails, expected in ((False, False, len(SUITE['cases'])),
                                                     (False, True, len(SUITE['cases'])), (True, False, 1)):
             self.gate_fails = gate_fails; self.download_fails = download_fails; calls.clear()
