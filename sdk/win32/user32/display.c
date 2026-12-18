@@ -269,10 +269,62 @@ static struct u32_window *compose_peer(UINT *above) {
 const struct u32_window *u32_display_peer(UINT *above) { return compose_peer(above); }
 /* Composition order (bottom first): the stacking serial, with the peer moved
  * just above the highest window of its band (compose_peer). A total order:
- * serials are unique. */
+ * serials are unique (and never 0 or 1: they start mid-range).
+ * fx-hlreturn round 2: what the peer owns rises with it and stays above it,
+ * in its own order ("An owned window is always above its owner in the
+ * z-order"; the desktop raises an owned window above its owner after it has
+ * sorted the bands, client.c desk_v3_restack). The peer alone was moved:
+ * the Half-Life menu, activated while the engine window it owns still
+ * covered the screen, was composed above that window, and its page was drawn
+ * over the game's last frame for the 0.4 s until the engine window was
+ * hidden (trial hl184.log 9339-9375). */
 static uint64_t compose_key(const struct u32_window *w, const struct u32_window *peer, UINT above) {
-  return w == peer ? ((uint64_t)above << 1) | 1u : (uint64_t)w->z << 1;
+  if (w == peer)
+    return (uint64_t)above << 32 | 1u;
+  if (peer && w->z <= above && w->owner && owned_by_tree(w, peer))
+    return (uint64_t)above << 32 | w->z;
+  return (uint64_t)w->z << 32;
 }
+/* fx-hlreturn round 3 (review r2, finding 3): W rose with the peer (the
+ * second case of compose_key). Above and below it are decided by the
+ * composition order, as for the peer: by Windows' stacking a topmost lease
+ * holder is above it, and its paints were held and dropped while the desktop
+ * showed it over the game. */
+static BOOL compose_risen(const struct u32_window *w, const struct u32_window *peer, UINT above) {
+  return peer && w != peer && w->z <= above && w->owner && owned_by_tree(w, peer);
+}
+/* Round 3 (review r2, finding 6): compose_key walks an owned window's owner
+ * chain, and each step finds a window by a search of the 512 slots. The
+ * passes that compare every window with every other one (the composition,
+ * the GL front, the primary window's checks, the paint and damage clipping)
+ * compute every top-level window's key once. Passes nest: an inner pass uses
+ * the outer one's keys, since nothing in a pass changes the stacking, the
+ * owners, the styles, the lease or the foreground (the USER lock is held and
+ * no window procedure runs). */
+static struct {
+  UINT depth, above;
+  const struct u32_window *peer;
+  uint64_t key[U32_WINDOWS];
+} pass;
+static const struct u32_window *keys_open(UINT *above) {
+  if (!pass.depth++) {
+    pass.peer = compose_peer(&pass.above);
+    for (UINT i = 0; i < u32_window_end && i < U32_WINDOWS; i++) { /* every window has a slot below the end */
+      const struct u32_window *q = &u32_windows[i];
+      pass.key[i] = q->handle && !q->parent ? compose_key(q, pass.peer, pass.above) : 0;
+    }
+  }
+  *above = pass.above;
+  return pass.peer;
+}
+static void keys_close(void) { pass.depth--; }
+static uint64_t key_of(const struct u32_window *w) { return pass.key[w - u32_windows]; }
+BOOL u32_display_risen(const struct u32_window *w, const struct u32_window *peer, UINT above) {
+  return compose_risen(w, peer, above);
+}
+const struct u32_window *u32_display_keys_open(UINT *above) { return keys_open(above); }
+uint64_t u32_display_key(const struct u32_window *w) { return key_of(w); }
+void u32_display_keys_close(void) { keys_close(); }
 static BOOL root_obscured(struct u32_window *root) {
   RECT r = root->rect, screen;
   if (IsRectEmpty(&r))
@@ -282,12 +334,20 @@ static BOOL root_obscured(struct u32_window *root) {
   struct u32_region left = {.r = {r}, .n = 1};
   /* fx-ddrawtop round 4 (review F1): for the lease peer the desktop shows
    * above part of the program's windows, covered is decided by the
-   * composition order (compose_key), as gdi_compose draws it. */
+   * windows above its place in the composition order (compose_key).
+   * fx-hlreturn round 2: not by those it owns and that rose with it, as in
+   * paint.c's DC clipping. The peer keeps painting under them, unseen: its
+   * page is whole when they go, and a paint refused here would be missing
+   * then (uncovering a window invalidates nothing). */
   UINT above;
-  const struct u32_window *peer = compose_peer(&above);
+  const struct u32_window *peer = keys_open(&above);
+  /* Round 3 (review r2, finding 3): a window that rose with the peer is
+   * covered by what is above it in the composition order. */
+  BOOL risen = compose_risen(root, peer, above);
   if (peer != root)
     peer = 0;
-  uint64_t key = peer ? compose_key(root, peer, above) : 0;
+  uint64_t key = key_of(root);
+  BOOL covered = 0;
   for (UINT j = 0; j < u32_window_end; j++) {
     struct u32_window *q = &u32_windows[j];
     /* Top-level windows: visible and minimized are their own style bits. */
@@ -303,15 +363,19 @@ static BOOL root_obscured(struct u32_window *root) {
     /* DESKTOP raises the foreground GDI peer into the retained drawable's
      * effective band. Keep screen/other-window clipping, but do not let the
      * local requested TOPMOST bit suppress all of this peer's WM_PAINT. */
-    if (peer ? compose_key(q, peer, above) < key
-             : !stacked_above(q, root)) /* fx-hlmenu3: the one stacking rule */
+    if (peer ? q->z <= above
+        : risen ? key_of(q) < key
+                : !stacked_above(q, root)) /* fx-hlmenu3: the one stacking rule */
       continue;
     if (!subtract(&left, q->rect))
-      return 0; /* too many pieces to follow: treated as visible */
-    if (!left.n)
-      return 1;
+      break; /* too many pieces to follow: treated as visible */
+    if (!left.n) {
+      covered = 1;
+      break;
+    }
   }
-  return 0;
+  keys_close();
+  return covered;
 }
 /* A window still to paint stays so while it is covered, and USER asks
  * about every such window at every u32_mark and PeekMessage: inside one
@@ -1306,18 +1370,19 @@ static BOOL primary_qualifies(struct u32_window *w) {
   /* fx-ddrawtop round 2: "above" in the composition order (compose_key):
    * the lease holder under the foreground peer is not the whole screen. */
   UINT above;
-  const struct u32_window *peer = compose_peer(&above);
-  uint64_t key = compose_key(w, peer, above);
-  for (UINT i = 0; i < u32_window_end; i++) {
+  (void)keys_open(&above);
+  uint64_t key = key_of(w);
+  BOOL covered = 0;
+  for (UINT i = 0; i < u32_window_end && !covered; i++) {
     struct u32_window *q = &u32_windows[i];
     RECT r, hit;
-    if (q == w || !q->handle || q->parent || q->destroying || compose_key(q, peer, above) <= key ||
+    if (q == w || !q->handle || q->parent || q->destroying || key_of(q) <= key ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle) || !GetWindowRect(q->handle, &r))
       continue;
-    if (IntersectRect(&hit, &r, &screen))
-      return 0;
+    covered = IntersectRect(&hit, &r, &screen);
   }
-  return 1;
+  keys_close();
+  return !covered;
 }
 /* Retire the primary's native storage into private window backing. Only a
  * ready tree refreshes the shared snapshot that the desktop will compose;
@@ -1795,11 +1860,17 @@ static void primary_update(void) {
   (void)primary_inputs_changed();
   if (primary_memo_on() && primary_none_memo == primary_generation)
     return;
-  for (UINT i = 0; i < u32_window_end; i++)
-    if (primary_qualifies(&u32_windows[i])) {
-      primary_enter(&u32_windows[i]);
-      return;
-    }
+  UINT above;
+  (void)keys_open(&above); /* round 3: one pass for every window's check */
+  struct u32_window *found = 0;
+  for (UINT i = 0; i < u32_window_end && !found; i++)
+    if (primary_qualifies(&u32_windows[i]))
+      found = &u32_windows[i];
+  keys_close();
+  if (found) {
+    primary_enter(found);
+    return;
+  }
   primary_none_memo = primary_generation;
 }
 static BOOL app_frames(void);
@@ -2045,17 +2116,18 @@ static BOOL drawn_over_others(const struct u32_window *w) {
   POINT o = u32_surface_origin((struct u32_window *)w);
   OffsetRect(&whole, o.x, o.y);
   UINT above; /* fx-ddrawtop round 2: below in the composition order */
-  const struct u32_window *peer = compose_peer(&above);
-  uint64_t key = compose_key(w, peer, above);
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  (void)keys_open(&above);
+  uint64_t key = key_of(w);
+  BOOL over = 0;
+  for (UINT i = 0; i < U32_WINDOWS && !over; i++) {
     struct u32_window *q = &u32_windows[i];
-    if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels || compose_key(q, peer, above) >= key ||
+    if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels || key_of(q) >= key ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
       continue;
-    if (drawn_rect(q, &below) && IntersectRect(&hit, &below, &whole))
-      return 1;
+    over = drawn_rect(q, &below) && IntersectRect(&hit, &below, &whole);
   }
-  return 0;
+  keys_close();
+  return over;
 }
 static void drawn_part_add(struct u32_window *w, RECT r, RECT whole, BOOL first) {
   struct drawn_part *p = drawn_part_of(w);
@@ -2132,10 +2204,11 @@ static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
   /* fx-ddrawtop round 4 (review F1): as root_obscured, the peer is
    * covered only by what is above it in the composition order. */
   UINT above;
-  const struct u32_window *peer = compose_peer(&above);
-  if (peer != w)
+  const struct u32_window *peer = keys_open(&above);
+  /* Round 3 (review r2, finding 3): and so is a window that rose with it. */
+  if (peer != w && !compose_risen(w, peer, above))
     peer = 0;
-  uint64_t key = peer ? compose_key(w, peer, above) : 0;
+  uint64_t key = key_of(w);
   for (UINT j = 0; j < u32_window_end && out->n; j++) {
     struct u32_window *q = &u32_windows[j];
     if (q == w || !q->handle || q->parent || q->destroying || !q->surface.pixels ||
@@ -2147,7 +2220,7 @@ static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
      * fx-hlmenu3: otherwise Windows' stacking (stacked_above). Band first
      * alone, a WS_EX_TOPMOST frame covered the dialog it owns, and every
      * paint of that dialog was dropped here (trial upd13q, boot 147). */
-    if (peer ? compose_key(q, peer, above) < key : !stacked_above(q, w))
+    if (peer ? key_of(q) < key : !stacked_above(q, w))
       continue;
     RECT box;
     if (!drawn_rect(q, &box))
@@ -2164,6 +2237,7 @@ static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
       u32_region_sub(out, piece);
     }
   }
+  keys_close();
   return out;
 }
 /* ROOT's damage R (root-surface coordinates) as screen pixels of the lease. */
@@ -2239,18 +2313,18 @@ static struct {
 static BOOL placed_valid;
 /* fx-hlreturn: what changes under an OpenGL window exposes nothing: the
  * window hides it before its renderer's first frame as well as after it.
+ * R, of a window (or of the windows) whose composition key is at most BELOW.
  * OLD: in the last look (placed[]), else in this one. */
-static BOOL under_gl(const RECT *rect, const uint64_t *key, const BOOL *shown, UINT i, BOOL old) {
-  const RECT *r = old ? &placed[i].rect : &rect[i];
+static BOOL under_gl(const RECT *rect, const uint64_t *key, const BOOL *shown, RECT r, uint64_t below, BOOL old) {
   for (UINT j = 0; j < u32_window_end; j++) {
     const struct u32_window *w = &u32_windows[j];
     RECT all;
-    if (j == i || !w->handle || !w->pixel_format ||
-        !(old ? placed[j].shown && placed[j].handle == w->handle && placed[j].key > placed[i].key
-              : shown[j] && key[j] > key[i]))
+    if (!w->handle || !w->pixel_format ||
+        !(old ? placed[j].shown && placed[j].handle == w->handle && placed[j].key > below
+              : shown[j] && key[j] > below))
       continue;
     const RECT *q = old ? &placed[j].rect : &rect[j];
-    UnionRect(&all, q, r);
+    UnionRect(&all, q, &r);
     if (EqualRect(&all, q))
       return 1;
   }
@@ -2316,14 +2390,19 @@ static void placement_check(void) {
         continue;
       restacked[i] = restacked[j] = 1;
       RECT both;
-      if (expose && IntersectRect(&both, &rect[i], &rect[j]))
+      /* fx-hlreturn round 2 (review finding 1): nor does what two windows
+       * share under an OpenGL window, when their order changes there. An
+       * OpenGL window that came above or below one of them is a pair of its
+       * own. */
+      if (expose && IntersectRect(&both, &rect[i], &rect[j]) &&
+          !(gl && under_gl(rect, key, shown, both, key[i] > key[j] ? key[i] : key[j], 0)))
         gdi_expose(both);
     }
   }
   /* An OpenGL window shown draws nothing itself before its first frame. */
   for (UINT i = 0; i < U32_WINDOWS; i++) {
-    under_old[i] = gl && placed[i].shown && under_gl(rect, key, shown, i, 1);
-    under_new[i] = gl && shown[i] && (u32_windows[i].pixel_format || under_gl(rect, key, shown, i, 0));
+    under_old[i] = gl && placed[i].shown && under_gl(rect, key, shown, placed[i].rect, placed[i].key, 1);
+    under_new[i] = gl && shown[i] && (u32_windows[i].pixel_format || under_gl(rect, key, shown, rect[i], key[i], 0));
   }
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
@@ -2435,20 +2514,21 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
   UINT n = 0, above;
   /* fx-ddrawtop round 2: the foreground peer is composed above the lease
    * holders, as the desktop stacks it (lease_peer). */
-  const struct u32_window *peer = compose_peer(&above);
+  (void)keys_open(&above); /* fx-hlreturn round 3: each key once */
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     if (!w->handle || w->parent || w->destroying || !w->surface.pixels || w->surface.format != 1 ||
         !IsWindowVisible(w->handle) || IsIconic(w->handle))
       continue;
     UINT at = n++;
-    uint64_t key = compose_key(w, peer, above);
-    while (at && compose_key(order[at - 1], peer, above) > key) {
+    uint64_t key = key_of(w);
+    while (at && key_of(order[at - 1]) > key) {
       order[at] = order[at - 1];
       at--;
     }
     order[at] = w;
   }
+  keys_close();
   UINT bytes = gdi.bpp / 8;
   struct primary_clip local_clip;
   struct primary_clip *clip=partial ? &partial->clip : &local_clip;
@@ -2803,8 +2883,9 @@ next_surface:;
  * first GL frame instead of keeping the unrendered GL front. */
 static BOOL gdi_gl_front(void) {
   UINT above;
-  const struct u32_window *peer = compose_peer(&above);
-  for (UINT i=0;i<u32_window_end;i++) {
+  (void)keys_open(&above); /* fx-hlreturn round 3: each key once */
+  BOOL front = 0;
+  for (UINT i=0;i<u32_window_end && !front;i++) {
     struct u32_window *w=&u32_windows[i];
     RECT r;
     if (!w->handle || w->parent || w->destroying || !w->pixel_format ||
@@ -2812,16 +2893,17 @@ static BOOL gdi_gl_front(void) {
         r.left || r.top || r.right!=(LONG)gdi.width || r.bottom!=(LONG)gdi.height)
       continue;
     BOOL covered=0;
-    uint64_t key=compose_key(w,peer,above);
+    uint64_t key=key_of(w);
     for (UINT j=0;j<u32_window_end;j++) {
       struct u32_window *q=&u32_windows[j]; RECT a,cut;
-      if (q!=w && q->handle && !q->parent && !q->destroying && compose_key(q,peer,above)>key &&
+      if (q!=w && q->handle && !q->parent && !q->destroying && key_of(q)>key &&
           IsWindowVisible(q->handle) && !IsIconic(q->handle) && client_screen(q,&a) &&
           IntersectRect(&cut,&r,&a)) { covered=1; break; }
     }
-    if (!covered) return 1;
+    front = !covered;
   }
-  return 0;
+  keys_close();
+  return front;
 }
 /* fx-hlreturn: an uncovered OpenGL window before its renderer's first
  * frame. GDI has no pixel of it to show: not for a complete composition, not

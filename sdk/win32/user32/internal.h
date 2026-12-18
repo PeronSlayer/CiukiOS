@@ -337,6 +337,7 @@ struct u32_thread {
    * capture a background thread input asked for waits in its thread
    * (input.c u32_capture_of). */
   BOOL app_active;
+  HWND app_unshown; /* fx-hlreturn round 2: the hidden window that made it active, which the desktop does not know */
   HWND dormant_capture;
   BOOL session_deferred;
   DWORD id;
@@ -747,6 +748,12 @@ void u32_display_foreground(void); /* fx-ddrawtop round 2: u32_foreground change
  * serial is at most *ABOVE (display.c compose_peer), or 0. Round 5: a topmost
  * peer is not lifted. */
 const struct u32_window *u32_display_peer(UINT *above);
+/* fx-hlreturn round 3: W rose with PEER (owned by its tree, composed above
+ * it); then a window covers W when its composition key is higher. */
+BOOL u32_display_risen(const struct u32_window *w, const struct u32_window *peer, UINT above);
+const struct u32_window *u32_display_keys_open(UINT *above);
+uint64_t u32_display_key(const struct u32_window *w);
+void u32_display_keys_close(void);
 void u32_paint_scan(BOOL begin); /* fx-wormsmatch: a paint scan in progress (display.c memo) */
 /* fx-wormsmatch: a mouse button message queued (time: the event's) and
  * removed by the program: the click-delay record (input.c). */

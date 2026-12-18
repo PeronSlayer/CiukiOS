@@ -362,6 +362,8 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(w32_user_display_clip),
               USER_EXPORT(w32_user_display_window_changes), /* fx-alttab */
               USER_EXPORT(w32_user_display_activate_app), /* fx-hlreturn */
+              USER_EXPORT(w32_user_display_activate_end),
+              USER_EXPORT(w32_user_display_activate_may), /* fx-hlreturn round 3 */
               USER_EXPORT(w32_user_thread_cleanup),
               USER_EXPORT(GetDC),
               USER_EXPORT(ReleaseDC),
@@ -587,6 +589,12 @@ static UINT outgoing_count, in_head, in_tail, reject_opcode;
  * and WindowFromPoint (DESK_V3_WINDOW_AT) answers. */
 static UINT fg_fixture_timeout = 200000, fg_fixture_flash = 3, fg_fixture_requests, window_at_requests;
 static int fg_fixture_error, activate_fixture_error;
+/* fx-hlreturn round 3: DESK_FG_MAY (may-activate query) answers as the
+ * desktop's activation would (activate_fixture_error); may_fixture_race
+ * answers 0 although the activation is then refused (the policy changed in
+ * between). may_fixture_requests counts the queries. */
+static BOOL may_fixture_race;
+static UINT may_fixture_requests;
 static uint32_t fg_fixture_last[4], window_at_fixture;
 /* fx-wormsmouse round 4: window_at_by_point, when set, answers DESK_V3_WINDOW_AT by the
  * point (else window_at_fixture); window_at_hold: the next requests' answer and RESULT are
@@ -949,6 +957,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       for (UINT k=0;k<4;k++) fg_fixture_last[k]=desk_get32(sent->data+16+4*k);
       if (!fg_fixture_error && fg_fixture_last[0]==4) fg_fixture_timeout=fg_fixture_last[1];
       if (!fg_fixture_error && fg_fixture_last[0]==5) fg_fixture_flash=fg_fixture_last[1];
+      if (fg_fixture_last[0]==DESK_FG_MAY) may_fixture_requests++;
       if (fg_fixture_last[0]==8) {
         if (fg_fixture_last[1]) fg_fixture_menu_enters++, fg_fixture_menu_hwnd=fg_fixture_last[3];
         else fg_fixture_menu_leaves++;
@@ -1124,6 +1133,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                  sent->data[1] == DESK_V3_THREAD_INPUT && wg_input_server ? (DWORD)wg_input_error :
                  sent->data[1] == DESK_V3_LEASE && lease_error ? (DWORD)lease_error :
                  sent->data[1] == DESK_V3_FOREGROUND && fg_fixture_error ? (DWORD)fg_fixture_error :
+                 sent->data[1] == DESK_V3_FOREGROUND && desk_get32(sent->data + 16) == DESK_FG_MAY &&
+                         activate_fixture_error && !may_fixture_race ? (DWORD)activate_fixture_error :
                  sent->data[1] == DESK_APPEARANCE_SPI && spi_fixture_error ? (DWORD)spi_fixture_error :
                  sent->data[1] == DESK_V3_ACTIVATE && activate_fixture_error && desk_get32(sent->data + 16) ?
                      (DWORD)activate_fixture_error :

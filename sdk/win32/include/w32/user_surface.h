@@ -89,9 +89,16 @@ void W32API w32_user_display_poll(uintptr_t, struct dd_lease *);
 int32_t W32API w32_user_display_clip(uintptr_t, RECT *, DWORD *);
 /* fx-alttab: FALSE for DDSCL_NOWINDOWCHANGES (no minimise on deactivation). */
 void W32API w32_user_display_window_changes(uintptr_t, BOOL);
-/* fx-hlreturn: the exclusive level on a hidden window: WM_ACTIVATEAPP to the
- * program, the window stays hidden until its display mode. */
+/* fx-hlreturn: the exclusive level on a hidden window: its thread activates
+ * it (WM_ACTIVATEAPP, WM_ACTIVATE, the focus), it stays hidden until its
+ * display mode. Then the end of that level, for one that had no mode. */
 void W32API w32_user_display_activate_app(uintptr_t);
+void W32API w32_user_display_activate_end(uintptr_t);
+/* fx-hlreturn round 3: before DirectDraw shows and activates that hidden
+ * window for its mode: FALSE when the desktop's foreground policy refuses it
+ * (nothing is shown; the thread's own activation of it ends). REFUSED: the
+ * activation was refused after all; only the end. */
+BOOL W32API w32_user_display_activate_may(uintptr_t, BOOL);
 /* fx-hlvideo: a DirectDraw or OpenGL frame reached this lease token and
  * generation; USER's GDI presenter then sends only what GDI draws. */
 void W32API w32_user_display_presented(DWORD, DWORD);

@@ -664,6 +664,26 @@ static int fg_admit(struct desktop *d, int i, const char *why, int flash)
     return 0;
 }
 int desk_fg_admit(struct desktop *d, int i, const char *why) { return fg_admit(d,i,why,1); }
+/* DESK_V3_ACTIVATE (focused) without the foreground lock's check: the window
+ * already has the focus, or AutoPlay or Startup started it (their own rule,
+ * desk_autoplay_present_blocked, applies instead). */
+static int fg_activation_exempt(const struct desktop *d, int i)
+{
+    const struct desk_client *c=&d->clients[i];
+    return d->focus==i || c->launch_origin==DESK_LAUNCH_AUTOPLAY || c->launch_origin==DESK_LAUNCH_STARTUP;
+}
+/* fx-hlreturn round 3 (DESK_FG_MAY, protocol.h): DESK_V3_ACTIVATE's answer
+ * for slot I, as if it were shown, without its effects: fg_admit's decision
+ * without its flash, counters and record, desk_autoplay_present_blocked
+ * without desk_background. */
+static int fg_may_activate(struct desktop *d, int i)
+{
+    const struct desk_client *c=&d->clients[i];
+    if (d->end_task_ending && c->pid==d->end_task_ending) return -EACCES;
+    if (desk_autoplay_present_blocked(d,c)) return -EACCES;
+    if (fg_activation_exempt(d,i) || c->internal || fg_allowed(d,c->pid,c->fg_grant_ns)) return 0;
+    return -EACCES;
+}
 void desk_fg_press(struct desktop *d, int i)
 {
     d->fg.input_pid=i>=0 && i<DESK_CLIENTS && !d->clients[i].internal ? d->clients[i].pid : 0;
@@ -768,6 +788,14 @@ int desk_fg_request(struct desktop *d, int peer, uint32_t action, uint32_t value
         d->clients[peer].fg_menu_hwnd=value ? (hwnd ? hwnd : 1u) : 0u;
         return 0;
     case DESK_FG_QUERY:
+        return 0;
+    case DESK_FG_MAY:
+        /* fx-hlreturn round 3: may the caller activate its own window HWND
+         * now? Asked before a hidden window is shown and activated, so that
+         * a refusal shows and flashes nothing. */
+        for (int k=0;k<DESK_CLIENTS;k++)
+            if (d->clients[k].window && d->clients[k].pid==pid && d->clients[k].v3_win32_hwnd==hwnd)
+                return fg_may_activate(d,k);
         return 0;
     case DESK_FG_FOR: {
         /* SetForegroundWindow of another process's window: the caller's right
@@ -9215,7 +9243,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
              * Startup program keeps its own rule above. A window that already
              * has the focus, or a minimized one of the foreground process, is
              * the program's own business. */
-            else if (d->focus!=i && c->launch_origin!=DESK_LAUNCH_AUTOPLAY && c->launch_origin!=DESK_LAUNCH_STARTUP &&
+            else if (!fg_activation_exempt(d,i) &&   /* fx-hlreturn round 3: also DESK_FG_MAY's rule */
                      !fg_admit(d,i,(p.flags&DESK_V3_ACTIVATE_QUIET) ? "setactive" : "activate",
                                !(p.flags&DESK_V3_ACTIVATE_QUIET))) error=-EACCES;   /* round 4: SetActiveWindow is quiet */
             else { c->minimized=0; c->v3_lease_minimized=0; desk_focus(d,i); v3_configure(d,i); }

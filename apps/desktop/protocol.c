@@ -471,8 +471,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
         /* A one-way menu-mode notice has no reply; queries and every
          * other foreground operation still require a request token. */
         if (!p->request && (!client || p->index!=DESK_FG_MENU)) return 0;
-        if (client ? (!p->index || p->index>DESK_FG_MENU || (p->index!=DESK_FG_SET_TIMEOUT && p->index!=DESK_FG_SET_FLASH && p->flags) ||
-                      (p->flags&~1u) || (p->index!=DESK_FG_FOR && p->index!=DESK_FG_MENU && p->values[1]) ||
+        if (client ? (!p->index || p->index>DESK_FG_MAY || (p->index!=DESK_FG_SET_TIMEOUT && p->index!=DESK_FG_SET_FLASH && p->flags) ||
+                      (p->flags&~1u) || (p->index!=DESK_FG_FOR && p->index!=DESK_FG_MENU && p->index!=DESK_FG_MAY && p->values[1]) ||
+                      (p->index==DESK_FG_MAY && (p->values[0] || !p->values[1])) ||   /* fx-hlreturn round 3: hwnd only */
                       (p->index==DESK_FG_MENU && p->values[0]>1))
                    : p->flags>1) return 0;
         expected=n; break;
