@@ -281,12 +281,30 @@ END = 'ciuki-update status > %1:\\END.TXT'
 WRITTEN_BACK = r'^\[storage\] quick_removal drive=<<usb>> fs=\w+ result=0 '
 
 
-def command(name, text, wait, timeout=600, check='update'):
-    """Type a batch command line, wait for its first program to start, for its records, then for the
-    batch's END line and the stick's write-back after it."""
-    return [step(name, check, actions=[{'text': text}, {'keys': 'ret'}], settle=1),
-            step(name + '-started', check, timeout=120, wait=LAUNCH),
-            step(name + '-done', check, timeout=timeout, wait=wait),
+# fx-f9update round 2 (review r1 finding 2): the settle before a batch line is typed. RUN.BAT follows
+# prep-done's PROMPT_SETTLE, so 1 s more is enough; AFTER.BAT is typed into a Terminal that took focus on the
+# first start after an update was applied, so it gets PREP.BAT's 8 s (a new Terminal window, as prep).
+TYPE_SETTLE = 1
+NEW_TERMINAL_SETTLE = 8
+# Round 2 (review r1 finding 6): a launch record that does not come within LAUNCH_TIMEOUT means the Terminal did
+# not take the line (it was busy, or the keys reached no window): the line is typed once more, after Esc (the
+# Terminal's Esc empties its input line, apps/terminal/app.c), and the step passes if that launch comes.
+LAUNCH_TIMEOUT = 120
+
+
+def command(name, text, wait, timeout=600, check='update', settle=TYPE_SETTLE, fail=None):
+    """Type a batch command line, wait for its first program to start (typing it once more if it did not),
+    for its records (`fail`: records that end the step at once), then for the batch's END line and the
+    stick's write-back after it."""
+    done = step(name + '-done', check, timeout=timeout, wait=wait)
+    if fail:
+        done['fail'] = fail
+    return [step(name, check, actions=[{'text': text}, {'keys': 'ret'}], settle=settle),
+            step(name + '-started', check, timeout=LAUNCH_TIMEOUT, wait=LAUNCH,
+                 fallback={'actions': [{'keys': 'esc', 'pause': 0.5}, {'text': text}, {'keys': 'ret'}],
+                           'timeout': LAUNCH_TIMEOUT, 'counts_as': 'pass'},
+                 note='a line the Terminal did not take is typed once more'),
+            done,
             step(name + '-end', check, timeout=300, wait=[LAUNCH, WRITTEN_BACK],
                  note='the batch reached END.TXT and the stick was written back')]
 
@@ -303,6 +321,15 @@ def feed_wait(sequence, result=0):
     return r'^\[update\] feed channel=%s sequence=%d result=%d(?: record=damaged)?$' % (CHANNEL, sequence, result)
 
 
+# Round 2 (review r1 finding 6): the kernel's record of a refused feed (update_cache.c: result=-<errno>, also
+# "expired"). A failed `trust add`, an unreachable fixture or a bad signature ends run-done at once instead of
+# after its timeout. The rollback scenario expects one refusal: the replayed older feed with -116 (ESTALE).
+def feed_refused(sequence=None, allowed=None):
+    which = r'\d+' if sequence is None else '%d' % sequence
+    code = r'-\d+' if allowed is None else r'-(?!%d\b)\d+' % -allowed
+    return r'^\[update\] feed channel=%s sequence=%s result=%s\b' % (CHANNEL, which, code)
+
+
 def generated(case, facts, run_id):
     """The acceptance case this scenario runs (steps from the inputs' facts)."""
     scenario = facts['scenario']
@@ -313,16 +340,18 @@ def generated(case, facts, run_id):
              *prep_steps()]
     run = '<<usb>>:\\RUN.BAT <<usb>>'
     if scenario == 'check':
-        steps += command('run', run, feed_wait(sequence))
+        steps += command('run', run, feed_wait(sequence), fail=feed_refused())
     elif scenario == 'rollback':
-        steps += command('run', run, [feed_wait(sequence), feed_wait(facts['replay_sequence'], -116)])
+        replay = facts['replay_sequence']
+        steps += command('run', run, [feed_wait(sequence), feed_wait(replay, -116)],
+                         fail=[feed_refused(sequence), feed_refused(replay, allowed=-116)])
     else:
         record = facts['records'][0]
         waits = [feed_wait(sequence), r'^\[update\] cache begin bytes=%d result=0$' % record['size'],
                  r'^\[update\] cache verify bytes=%d result=0$' % record['size']]
         if scenario == 'install':
             waits.append(r'^\[update\] cache action=5 uid=\d+ result=0 ')
-        steps += command('run', run, waits, timeout=1800)
+        steps += command('run', run, waits, timeout=1800, fail=feed_refused())
     resets = 0
     if scenario == 'install':
         record = facts['records'][0]
@@ -350,7 +379,8 @@ def generated(case, facts, run_id):
                       step('apply', 'restart', since='boot', timeout=60, wait=apply)]
         steps += [step('usb-again', 'restart', since='boot', timeout=60, wait=USB),
                   *terminal('t2'),
-                  *command('after', '<<usb>>:\\AFTER.BAT <<usb>>', feed_wait(sequence), check='restart')]
+                  *command('after', '<<usb>>:\\AFTER.BAT <<usb>>', feed_wait(sequence), check='restart',
+                           settle=NEW_TERMINAL_SETTLE, fail=feed_refused())]
     steps.append(step('close', 'update' if scenario != 'install' else 'restart', actions=[{'keys': 'alt+f4', 'pause': 1.0}], settle=2))
     out = {'id': case['id'], 'kind': acc.KIND, 'probe': acc.KIND, 'profile': case['profile'], 'timeout': case['timeout'],
            'expected': {'evidence_kind': acc.KIND}, 'item': case.get('item', 1), 'title': case['title'], 'steps': steps,

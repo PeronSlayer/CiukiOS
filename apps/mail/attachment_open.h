@@ -44,6 +44,25 @@ static inline int mail_attachment_blocked(const char *name)
     for (unsigned i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++) if (!strcasecmp(dot + 1, blocked[i])) return 1;
     return 0;
 }
+/* fx-f9update round 2 (review r1 finding 1): 1 when a received attachment
+ * name is one file name component that File > Save Attachments may join
+ * under the chosen folder. The name comes from the message (mime.c keeps a
+ * '\' or ':' of filename= and RFC 2231 filename*=), so the check does not
+ * rely on the C runtime or the kernel refusing those characters: no '/' or
+ * '\' separator, no leading dot (".", "..", hidden names), and none of the
+ * characters Windows reserves in a file name, '<' '>' ':' '"' '|' '?' '*'
+ * and 1-31 (Microsoft, "Naming Files, Paths, and Namespaces",
+ * https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file),
+ * nor DEL. Mail saves any other name as attachment.bin. */
+static inline int mail_attachment_save_name(const char *name)
+{
+    if (!name || !name[0] || name[0] == '.') return 0;
+    for (const char *p = name; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 32 || c == 127 || strchr("/\\:<>\"|?*", c)) return 0;
+    }
+    return 1;
+}
 /* 1 when path is <temp>/ciuki-mail-XXXXXX/<name>: six mkdtemp characters, one
  * file name component (no "/", control character, quote or leading dot) that
  * mail_attachment_blocked accepts, at most MAIL_OPEN_PATH_MAX bytes. */

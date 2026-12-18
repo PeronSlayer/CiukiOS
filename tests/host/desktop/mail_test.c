@@ -304,6 +304,28 @@ int main(int argc, char **argv)
     mail_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = MD_SAVE_ATTACH, .index = 0, .text = scratch}, &app);
     { char path[700]; snprintf(path, sizeof(path), "%s/lake.png", scratch); FILE *f = fopen(path, "rb"); assert(f); unsigned char b[16]; assert(fread(b, 1, 16, f) == 8 && b[0] == 0x89 && b[1] == 'P'); fclose(f); }
     ui.dialog.kind = 0;
+    /* fx-f9update round 2 (review r1 finding 1): a received name with a backslash, a colon or a control
+     * character is never joined under the folder (the C runtime respells E:\... paths; mime.c keeps '\').
+     * On Linux these names are plain files, so the check is that Mail saved attachment.bin instead. */
+    { char keep[128]; snprintf(keep, sizeof(keep), "%s", app.parts[1].name);
+      static const char *const unsafe[] = {"\\..\\..\\Startup\\x.txt", "..\\up.txt", "C:x.txt", "E:\\x.txt", "a\001b.txt", "a|b.txt"};
+      for (unsigned i = 0; i < sizeof(unsafe) / sizeof(unsafe[0]); i++) {
+          assert(!mail_attachment_save_name(unsafe[i]));
+          snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", unsafe[i]);
+          mail_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = MD_SAVE_ATTACH, .index = 0, .text = scratch}, &app);
+          char path[700]; struct stat st;
+          snprintf(path, sizeof(path), "%s/attachment.bin", scratch); assert(!stat(path, &st) && st.st_size == 8 && !unlink(path));
+          snprintf(path, sizeof(path), "%s/%s", scratch, unsafe[i]); assert(stat(path, &st));
+          ui.dialog.kind = 0;
+      }
+      assert(mail_attachment_save_name("lake.png") && mail_attachment_save_name("notes v2 (final).txt") && !mail_attachment_save_name("..")
+             && !mail_attachment_save_name(".hidden") && !mail_attachment_save_name("a/b") && !mail_attachment_save_name(""));
+      const char *was_temp = app.temp; int (*was_open)(void *, const char *) = app.open_file;
+      app.temp = scratch; app.open_file = fake_open; open_request[0] = 0;
+      snprintf(app.parts[1].name, sizeof(app.parts[1].name), "E:\\x.txt");
+      assert(mail_open_attachment(&app, 1) == -EINVAL && !open_request[0]);   /* Open Attachment: the same rule */
+      app.temp = was_temp; app.open_file = was_open;
+      snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", keep); }
     /* fx-mail: File > Open Attachment (one attachment: no list) writes a private temporary copy and asks the shell to open it. */
     { char temp[700]; snprintf(temp, sizeof(temp), "%s/Temp", scratch); assert(!mkdir(temp, 0700));
       app.temp = temp; app.open_file = fake_open; open_result = 0;

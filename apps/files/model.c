@@ -408,9 +408,13 @@ int fm_operation_result(const char *operation,const char *path,int result)
     return result;
 }
 
+/* One name component under parent. fx-f9update round 2 (review r1 finding 1):
+ * a component never holds '\' or ':' (Windows separators and the drive or
+ * stream mark), so a joined path never depends on the C runtime or the
+ * kernel refusing them. */
 int fm_join(char *out, const char *parent, const char *name)
 {
-    if (!*name || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) return -EINVAL;
+    if (!*name || strpbrk(name, "/\\:") || !strcmp(name, ".") || !strcmp(name, "..")) return -EINVAL;
     size_t n = strlen(parent), m = strlen(name);
     if (n + m + 2 > FM_PATH || m >= FM_NAME) return -ENAMETOOLONG;
     memmove(out, parent, n);

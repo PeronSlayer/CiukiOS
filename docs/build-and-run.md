@@ -562,8 +562,10 @@ scripts/test/acceptance.sh --suite f9-update --case update-check     # also upda
 ```
 
 On a CiukiOS machine an administrator installs a root for CiukiOS Update in
-the machine trust store with `ciuki-update trust add <root.cer>` (a Windows
-path such as `E:\ROOT.CER` or a native one; `trust list`, `trust remove <sha256>`); CiukiOS Update never reads a user's personal
+the machine trust store with `ciuki-update trust add <root.cer>` (a
+drive-letter path such as `E:\ROOT.CER` or a native one; `trust list`,
+`trust remove <sha256>`); `ciuki-update stage <package.cup>` takes either
+spelling as well. CiukiOS Update never reads a user's personal
 Trusted Roots. `ciuki-update repair [channel=<name>] [sequence=<n>]`
 repairs a damaged record of accepted feeds for one channel (default: the
 configured one): it keeps the channel's last known feed sequence as a

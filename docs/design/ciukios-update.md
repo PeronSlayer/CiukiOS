@@ -2581,13 +2581,30 @@ read `root=- / result=invalid error=22`.
 - **Drive paths.** The Terminal passes a native program its arguments as
   typed, and the native C runtime handed `E:\FIXTURE.CER` to the kernel,
   whose public path parser refuses `:` and `\` (`posixpath.c` `px_validate`).
-  The C runtime's file calls now respell Windows paths with the system drive
-  mapping ([posix-subset.md](posix-subset.md), fx-f9update amendment). The
-  run's CA in DER parses as before; `trust add` of the same CA in PEM works
-  too.
+  The C runtime's file calls now respell a path that starts with a drive
+  prefix (`X:`, `X:\...`, `X:/...`) with the system drive mapping; any other
+  `\` or `:` still fails with EINVAL ([posix-subset.md](posix-subset.md),
+  fx-f9update amendment, round 2). The run's CA in DER parses as before;
+  `trust add` of the same CA in PEM works too. `ciuki-update stage
+  E:\PKG.CUP` (and `ciuki-update E:\PKG.CUP`) converts its package argument
+  with the same helper before the UPDATE call (`update_main.c`
+  `stage_argument`); the kernel's stage call still takes a native absolute
+  path only.
+- **Round 2 (review r1).** The typing step of `command()` takes a settle:
+  1 s for `RUN.BAT` (after `prep-done`'s 5 s), 8 s for `AFTER.BAT`, typed
+  into a new Terminal on the first start after an update was applied (as
+  `PREP.BAT`). `<name>-started` has a fallback: when no launch record comes
+  in 120 s, it presses Esc (the Terminal empties its input line), types the
+  line once more and waits 120 s again; the step passes then, recorded as
+  `fallback_used`. `<name>-done` fails at once on the kernel's record of a
+  refused feed (`[update] feed channel=qemu sequence=<n> result=-<errno>`,
+  `update_cache.c`), except the rollback scenario's expected `-116` for the
+  replayed older feed.
 
 Host tests: `tests/host/test_update_scenario.py`
 (`test_no_step_types_and_waits`, `test_runner_order_with_a_guest_model`: the
 real acceptance session against a guest whose records follow the keys that
-cause them; the step shape of `ca3fc9272` times out there as in QEMU) and
+cause them, through each scenario's last step, `after-end` and `close` for
+install; the step shape of `ca3fc9272` times out there as in QEMU;
+`test_dropped_line_is_typed_again`, `test_feed_refusal_ends_run_done`) and
 `tests/host/test_native_windows_paths.py`. No ABI change.

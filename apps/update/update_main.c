@@ -46,6 +46,7 @@
 #include <unistd.h>
 #include "../../src/kernel/include/ciuki/system_settings.h"
 #include "../../sdk/private/machine_folders.h" /* fx-folderids */
+#include "../../sdk/private/windows_path.h" /* fx-f9update round 2: E:\PKG.CUP */
 #include "../desktop/console_bridge.h"
 #include "../desktop/animation_trace.h"
 #include "../logon/logon_proto.h"
@@ -550,6 +551,22 @@ static int config_command(int argc, char **argv)
            c.feed, c.channel);
     return 0;
 }
+/* ciuki-update stage <package.cup> | ciuki-update <package.cup>: the package
+ * path, or 0 when the arguments are not a stage request. fx-f9update round 2
+ * (review r1 finding 5): an administrator types the Windows path in the
+ * Terminal (cmd.exe hands it over as typed), so a drive-letter path
+ * (E:\PKG.CUP, E:/PKG.CUP) is respelled here with the C runtime's own helper
+ * (sdk/private/windows_path.h: C: is /, other drives /mnt/<letter>) before the
+ * system call; the kernel's UPDATE stage call keeps taking a native absolute
+ * path only (syscalls_sysvc.c). Any other spelling is passed unchanged and
+ * the kernel's refusal stays the answer (a drive-relative E:PKG.CUP too). */
+static const char *stage_argument(int argc, char **argv, char *native, size_t cap)
+{
+    const char *package = argc == 3 && !strcmp(argv[1], "stage") ? argv[2]
+                        : argc == 2 && (argv[1][0] == '/' || cu_windows_drive_path(argv[1])) ? argv[1] : 0;
+    if (package && cu_windows_path(package, native, cap) > 0) package = native;
+    return package;
+}
 int main(int argc, char **argv)
 {
     if (argc == 2 && (!strcmp(argv[1], "check") || !strcmp(argv[1], "download") || !strcmp(argv[1], "install"))) return feed_command(argv[1]);
@@ -565,7 +582,8 @@ int main(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "trial")) return trial(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "display3d")) return display3d(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "desktop")) return desktop_trace(argc - 2, argv + 2);
-    const char *package = argc == 3 && !strcmp(argv[1], "stage") ? argv[2] : argc == 2 && argv[1][0] == '/' ? argv[1] : 0;
+    char native[CIUKI_PATH_MAX];
+    const char *package = stage_argument(argc, argv, native, sizeof(native));
     if (package) return run(CIUKI_UPDATE_STAGE, package);
     fprintf(stderr, _("usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"));
     fprintf(stderr, _("       ciuki-update check | download | install | config [automatic=download|notify|off] [feed=<url>] [channel=<name>]\n"));

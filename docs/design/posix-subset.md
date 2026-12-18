@@ -247,31 +247,66 @@ MUST return EINVAL; DOS drive syntax MUST go through the future DOS bridge.
 An empty string MUST fail ENOENT. Absolute and relative paths MUST use the same
 resolver, with a snapshot of the process cwd taken at syscall entry.
 
-**[fx-f9update amendment, 2026-12-18, pending lead approval] Windows spellings
-in the C runtime.** The kernel's public path parser above is unchanged: a
-backslash or colon reaching it still returns EINVAL. The native C runtime's
-file calls (`open`/`_open_r` and so `fopen`, `opendir`, `mkstemp`;
-`stat`/`_stat_r`, `mkdir`/`_mkdir_r`, `rmdir`, `rename`/`_rename_r` (both
-names), `unlink`/`_unlink_r` and so `remove`; `chdir`) respell a Windows path
-before the system call, with the drive mapping above
-(`sdk/libciuki/windows_path.h`, `posix.c` `NATIVE_PATH`): `X:` is the root of
-drive X, `X:\rest` and `X:/rest` an absolute path on it, `\rest` the root of
-the current directory's drive, `rel\rest` a relative path; repeated separators
-collapse and a trailing separator is kept. A drive-relative `X:name` stays
-EINVAL, as in Files and the Terminal (CiukiOS keeps one cwd per process); a
-UNC name and every string without a drive prefix or backslash are passed
-unchanged, so every POSIX spelling keeps its meaning and error. Reason: the
-Terminal hands a native program its arguments as typed (cmd.exe semantics),
-and an administrator types Windows paths there; QEMU run `bf180dbc` showed
-`ciuki-update trust add E:\FIXTURE.CER` failing with EINVAL. On Windows the C
-runtime accepts both separators ("You can use either forward slashes (`/`)
-or backslashes (`\`) as the directory separators in a path", Microsoft,
+**[fx-f9update amendment, 2026-12-18, round 2, pending lead approval]
+Drive-letter paths in the C runtime.** The kernel's public path parser
+above is unchanged: a backslash or colon reaching it still returns EINVAL.
+That EINVAL is a safety guarantee, not only a syntax rule: programs join a
+name they did not choose (a mail attachment's `filename=`, a received file,
+a directory entry) under a folder with `/`, and their checks reject `/` and
+`..` only; any `\` or `:` in such a joined path makes the call fail.
+
+The native C runtime's file calls (`open`/`_open_r` and so `fopen`,
+`opendir`, `mkstemp`; `stat`/`_stat_r`, `mkdir`/`_mkdir_r`, `rmdir`,
+`rename`/`_rename_r` (both names), `unlink`/`_unlink_r` and so `remove`;
+`chdir`) respell **only a string that starts with a drive prefix** before
+the system call (`sdk/private/windows_path.h`, `posix.c` `NATIVE_PATH`), with
+the drive mapping above: `X:` is the root of drive X, `X:\rest` and `X:/rest`
+an absolute path on it; repeated separators collapse, a trailing separator
+is kept, and a `..` that would climb above the drive root is dropped
+(Windows: "Parent directories are only removed if they aren't past the root
+of the path", the root of a DOS path being the drive `C:\`; the Terminal's
+`term_path` does the same) while every other component, `..` inside the drive included, is kept
+so the kernel still resolves and checks each folder on the way. A
+drive-relative `X:name` stays EINVAL, as in Files and the Terminal (CiukiOS
+keeps one cwd per process). Every other string is passed unchanged and keeps
+its exact meaning and error: a backslash later in a path (`/a/b\..\c`,
+`/mnt/e\x`), a relative `a\b`, a rooted `\rest` and a UNC name all still
+reach the parser and fail with EINVAL (UNC: the redirector's verdict). A
+joined path never starts with a drive prefix, so the guarantee holds for
+every `<folder>/<name>`.
+
+Reason: the Terminal hands a native program its arguments as typed (cmd.exe
+semantics), and an administrator types drive paths there; QEMU run
+`bf180dbc` showed `ciuki-update trust add E:\FIXTURE.CER` failing with
+EINVAL. On Windows the C runtime accepts drive paths with either separator
+("You can use either forward slashes (`/`) or backslashes (`\`) as the
+directory separators in a path", Microsoft,
 [fopen, _wfopen](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/fopen-wfopen));
-a single leading backslash is the root of the current drive and `C:tmp.txt`
-is relative to drive C's current directory
+`C:tmp.txt` is relative to drive C's current directory
 ([Naming Files, Paths, and Namespaces](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file));
-a series of separators collapses to one
-([File path formats on Windows systems](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats)).
+"a series of slashes that follow the first two slashes are collapsed into a
+single slash" and "Parent directories are only removed if they aren't past
+the root of the path" ([File path formats on Windows systems](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats),
+"Path normalization"). The conversion is deliberately narrower than Windows:
+Cygwin accepts Win32 paths in its POSIX calls, and its User's Guide says that
+this usage "circumvent[s] important internal path handling mechanisms" and
+"is therefore strongly deprecated" ("Mapping path names", Introduction), and
+that such paths "circumvent all internal integrity checking" ("Using native
+Win32 paths"; [Cygwin User's Guide, Using Cygwin](https://cygwin.com/cygwin-ug-net/using.html)).
+A leading drive prefix is the one form a command-line argument has that a
+joined path never has. The name checks that relied on the EINVAL also refuse
+`\` and `:` themselves (Mail's Save and Open Attachment names,
+`apps/mail/attachment_open.h` `mail_attachment_save_name`; File > Send's
+path and the desktop's `--attach=` admission; Files' `fm_join`; Dropbear's
+`scp` sink already did, `ciuki_scp_name_allowed`).
+
+Calls outside the C runtime's file API take native paths only:
+`ciuki_file_info_get` (FILE_INFO) and `ciuki_spawn` still return EINVAL for
+`E:\x` while `stat("E:\\x")` succeeds. The Terminal converts the program
+path itself, and `ciuki-update stage E:\PKG.CUP` converts its package
+argument with the same helper before the UPDATE call
+(`apps/update/update_main.c` `stage_argument`); the kernel's UPDATE stage call
+keeps requiring a native absolute path.
 Host test: `tests/host/test_native_windows_paths.py`.
 
 **[F2]** The resolver MUST preserve spelling and compare names with the same

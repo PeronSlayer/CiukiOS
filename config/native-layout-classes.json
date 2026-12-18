@@ -1535,7 +1535,7 @@
     "apps/accessories/send.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["94f8ad6cd1bb9c1c42d9feed1d990d6a6a86aefd242dea5d81138aa5244e3040", [15]],
+         ["ea8799580273e4464a73c3868a1757adbbc7f62c4658db009a7b515b937aaa6e", [15]],
          ["bdf245109c3c8d2dfff743776623a2490929056baec6011f13b437763c683682", [13]],
          ["f76413cfc0e44232fa35f0b2a55328ce2da70a215d9cc236d02d5280e9ba4928", [4]]
        ]}
@@ -40355,6 +40355,10 @@
          ["f4d6d03364abe4df0314d60046efe92af305c33dcd54e25666fa36e83ede76cc", [28]],
          ["99772b7bd02367e4f8a01d00788d688a33c4ebb15bc5b5943c8be7c369ba96ad", [66]],
          ["b69b3478862794de85e08d7a7b864ea7d801a4684bf65c8c20ca952296e9f4be", [68]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-f9update round 2: a web address (Microsoft's Naming Files, Paths, and Namespaces page cited for the reserved file name characters), not a filesystem path.", "hits": [
+         ["f80617a661f0292522cb7c052a2795dedd0cd7dc0c64f9541079299a07638f99", [55]]
        ]}
     ],
     "apps/mail/mail_html.c": [
@@ -43899,11 +43903,17 @@
          ["5eca4455ded16cd2b692717138cc96ac22f4e078bc4c9e19856f5748c2efd367", [26]],
          ["62082a5eb58649b0569387a479a74890446e146d9d36983f2dbad4dc592f96c6", [226]],
          ["a192f87d7040359073789ee7b050374948c7155077cba8c6004030fad51b307f", [252]],
-         ["d3ee6b2be0d51cd6df47dffcc2ce091c9523f01c42d66b4131415a23ddeb1d9e", [255]],
-         ["8bab27f291088802acc1d6714e102b296db7521caa3621140c85d862f145202f", [274]],
-         ["bf8802b78abbb3c2fd70a5ae014ff37f6bffcfa8a08fd1cca10d0b45ce689aba", [276]],
-         ["fa48d83cb3e0e9d54f7c264e764b10c44a885c7751c5e94de2baec69cdf54358", [283]],
-         ["2dbfd4ccb2533a19f20ed5507c968ae963176470006aa1f138f5c792471e7a03", [311]]
+         ["97e89666c4e9267d3ad0da313b807aaf484a14a57e7e7330c8d8b26bc26f1466", [257]],
+         ["2dd5f0f2a3d5188a860e95648225dfeb76e0837efd00ed0a24a35645b212abc4", [258]],
+         ["5ed06952a0106350cce5c04f5662a2ecbc85e8b4382eac1dd613d4d0f589d31d", [260]],
+         ["6933576e1b6f09e0f7b8e32617e580b42b5b7db2a5958c1562b0ee7775527908", [264]],
+         ["03e575f585deee7e54d1207b861a1c7b5860e531f9916513f8b69c10e0a0cb31", [272]],
+         ["2438f42e88dbc8904038a9afd2f06c57cf69ae7a2fb7533615f7d2e92f3d9bcf", [295]],
+         ["ad4c36122d2ecffbccdea24a81adfbd4d1a2d19c636bdcc43c3c26c1ee4a10f1", [296]],
+         ["865d31fd1b8c26bbf4e42e76f1804bb70fef32deae63e9d8ab2bcc7393904ce3", [343]],
+         ["1a834fa1eed8467ee7d74f4ec38e32a50856c1978b539998e5502863dcc4ead4", [346]],
+         ["cba29e5d523796db9758be8f972c3385275f0f25ac740ae05e38afe4085e2edb", [354]],
+         ["f830fce6b32bf797ab8c9167af4d962abfb2d91972b1ec213dec0edb340e7cda", [382]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [

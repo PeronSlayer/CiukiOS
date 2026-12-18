@@ -6,7 +6,13 @@ wrote "root=- / result=invalid error=22". The Terminal passes a native program i
 (apps/update/update_main.c trust_command -> sdk/netsurf/port/trust_store.h ciuki_trust_read), and the native
 C runtime handed "E:\\FIXTURE.CER" to the kernel, whose public path parser refuses ':' and '\\' with EINVAL
 (src/kernel/proc/posixpath.c px_validate). The fix is in the common layer: the C runtime's file calls
-respell a Windows path with the system drive mapping (sdk/libciuki/windows_path.h, posix.c NATIVE_PATH).
+respell a Windows path with the system drive mapping (sdk/private/windows_path.h, posix.c NATIVE_PATH).
+
+Round 2 (review r1 findings 1, 3, 5): only a string that starts with a drive prefix is respelled; any
+other backslash spelling (/mnt/e\\x, ..\\up, \\rest, a received name joined under a folder) reaches the
+kernel unchanged and fails with EINVAL, the F2 contract's safety guarantee; ".." stops at the drive root;
+`ciuki-update stage E:\\PKG.CUP` hands the kernel /mnt/e/PKG.CUP (update_main.c stage_argument). The
+'/'-only name checks the review named refuse '\\' and ':' themselves (test_name_checks_refuse_windows_separators).
 
 The C test (tests/host/update/windows_path_test.c) compiles the wrappers taken from posix.c and the
 trust_command taken from update_main.c with the real trust store and BearSSL, against a recording kernel
@@ -29,7 +35,7 @@ sys.path.insert(0, str(ROOT / 'scripts/test'))
 import https_fixture  # noqa: E402
 
 POSIX = ROOT / 'sdk/libciuki/posix.c'
-WRAPPERS = ('static int cwd_now(', '#define NATIVE_PATH(', 'int _open_r(', 'int _stat_r(', 'int mkdir(', 'int rmdir(',
+WRAPPERS = ('#define NATIVE_PATH(', 'int _open_r(', 'int _stat_r(', 'int mkdir(', 'int rmdir(',
             'int _rename_r(', 'int _unlink_r(', 'int _mkdir_r(', 'int chdir(')
 PATH_CALLS = re.compile(r'CU_CALL\((OPEN|STAT|MKDIR|RMDIR|RENAME|UNLINK|CHDIR),')
 
@@ -49,6 +55,22 @@ def posix_paths():
             i += 1
             out.append(lines[i])
     return '\n'.join(out) + '\n'
+
+
+def stage_argument():
+    source = (ROOT / 'apps/update/update_main.c').read_text()
+    begin = source.index('static const char *stage_argument(int argc, char **argv, char *native, size_t cap)')
+    end = source.index('int main(int argc, char **argv)', begin)
+    line = source.count('\n', 0, begin) + 1
+    return '#line %d "%s"\n%s' % (line, ROOT / 'apps/update/update_main.c', source[begin:end])
+
+
+def function(path, signature, end_marker='\n}\n'):
+    """One C function of a source file, verbatim, with its #line."""
+    source = (ROOT / path).read_text()
+    begin = source.index(signature)
+    end = source.index(end_marker, begin) + len(end_marker)
+    return '#line %d "%s"\n%s' % (source.count('\n', 0, begin) + 1, ROOT / path, source[begin:end])
 
 
 def trust_command():
@@ -76,11 +98,12 @@ class NativeWindowsPathTests(unittest.TestCase):
     def build(cls):
         (cls.work / 'posix_paths.inc').write_text(posix_paths())
         (cls.work / 'trust_command.inc').write_text(trust_command())
+        (cls.work / 'stage_argument.inc').write_text(stage_argument())
         crypto = runpy.run_path(str(ROOT / 'apps/control/certificate_sources.py'))['CRYPTO']
         cls.binary = cls.work / 'windows-path'
         subprocess.run(['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-D_POSIX_C_SOURCE=200809L', '-DCIUKI_HOST', '-O1', '-g',
                         '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-fsanitize=address,undefined',
-                        '-fno-sanitize-recover=all', '-I', str(cls.work), '-I', str(ROOT / 'sdk/libciuki'),
+                        '-fno-sanitize-recover=all', '-I', str(cls.work), '-I', str(ROOT / 'sdk/private'),
                         '-I', str(ROOT / 'sdk/netsurf/port'), '-I', str(ROOT), '-I', str(ROOT / 'third_party/bearssl/inc'),
                         '-I', str(ROOT / 'third_party/bearssl/src'),
                         str(ROOT / 'tests/host/update/windows_path_test.c'), str(ROOT / 'tests/host/update/native_path_wrappers.c'),
@@ -139,6 +162,58 @@ class NativeWindowsPathTests(unittest.TestCase):
         # Lower-case drive and forward slashes, as cmd.exe accepts.
         out = self.run_binary('fixed', str(kernel), 'e:/FIXTURE.CER', env={'CIUKI_HOST_MACHINE_TRUST_DIR': str(self.work / 'store-lower')})
         self.assertEqual(out.stdout, 'root=%s\nresult=ok error=0\n' % ca_id, out.stderr)
+
+    def test_stage_drive_path(self):
+        """Round 2 (finding 5): ciuki-update stage E:\\PKG.CUP (and the bare form) reach the kernel's UPDATE stage
+        call as the native path; other spellings are passed unchanged, so the kernel's refusal stays the answer."""
+        rows = ((['stage', 'E:\\PKG.CUP'], '/mnt/e/PKG.CUP'), (['E:\\PKG.CUP'], '/mnt/e/PKG.CUP'),
+                (['stage', 'e:/updates/pkg.cup'], '/mnt/e/updates/pkg.cup'), (['C:\\..\\u.cup'], '/u.cup'),
+                (['/System/Update/u.cup'], '/System/Update/u.cup'), (['stage', '/mnt/e/PKG.CUP'], '/mnt/e/PKG.CUP'),
+                (['stage', 'E:PKG.CUP'], 'E:PKG.CUP'), (['stage', 'PKG.CUP'], 'PKG.CUP'),
+                (['PKG.CUP'], '(usage)'), (['E:PKG.CUP'], '(usage)'), (['status'], '(usage)'))
+        for arguments, kernel in rows:
+            out = self.run_binary('stage', *arguments)
+            self.assertEqual((out.returncode, out.stdout), (0, kernel + '\n'), (arguments, out.stderr))
+
+    def test_name_checks_refuse_windows_separators(self):
+        """Round 2 (finding 1 b): the name checks that guarded joined paths with '/' and '..' only refuse '\\' and
+        ':' themselves, whatever the C runtime and the kernel do: Mail's Save Attachments name, File > Send's path
+        (and the desktop's matching admission), Files' fm_join. Dropbear's scp sink (ciuki_scp_name_allowed) already
+        refuses them (tests/host/sshd/port_test.c)."""
+        harness = self.work / 'names.c'
+        harness.write_text('\n'.join([
+            '#include <errno.h>', '#include <stdio.h>', '#include <string.h>',
+            '#define ACC_SEND_PATH_MAX 150', '#define FM_PATH 1040', '#define FM_NAME 766',
+            function('apps/mail/attachment_open.h', 'static inline int mail_attachment_save_name(const char *name)'),
+            function('apps/accessories/send.c', 'static int send_path_ok(const char *p)'),
+            function('apps/desktop/client.c', 'static int desk_mail_attach_argument(const char *argument)'),
+            function('apps/files/model.c', 'int fm_join(char *out, const char *parent, const char *name)'),
+            'int main(int argc, char **argv) {',
+            '    char out[FM_PATH], arg[400]; snprintf(arg, sizeof(arg), "--attach=%s", argv[2]);',
+            '    if (!strcmp(argv[1], "save")) return !mail_attachment_save_name(argv[2]);',
+            '    if (!strcmp(argv[1], "send")) return !send_path_ok(argv[2]);',
+            '    if (!strcmp(argv[1], "attach")) return !desk_mail_attach_argument(arg);',
+            '    if (!strcmp(argv[1], "join")) return fm_join(out, "/Documents", argv[2]) ? 1 : 0;',
+            '    (void)argc; return 2; }', '']))
+        binary = self.work / 'names'
+        subprocess.run(['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(harness), '-o', str(binary)],
+                       check=True, timeout=300, stdout=subprocess.DEVNULL)
+        def ok(kind, value):
+            got = subprocess.run([str(binary), kind, value], capture_output=True, timeout=60)
+            self.assertIn(got.returncode, (0, 1), got.stderr)
+            return got.returncode == 0
+        for name in ('lake.png', 'notes v2 (final).txt'):
+            self.assertTrue(ok('save', name) and ok('join', name), name)
+        for name in ('\\..\\..\\Startup\\x.txt', '..\\up.txt', 'C:x.txt', 'E:\\x.txt', 'a\x01b', '..', '.hidden', 'a/b'):
+            self.assertFalse(ok('save', name), name)
+        for name in ('\\..\\..\\x', '..\\up', 'E:\\x', 'C:x', 'a:b', 'a/b', '..'):
+            self.assertFalse(ok('join', name), name)
+        for path in ('/Documents/Letter.wri', '/mnt/e/Scans/page 1.bmp'):
+            self.assertTrue(ok('send', path) and ok('attach', path), path)
+        for path in ('/Documents/\\..\\..\\System\\x', '/Documents/a\\b', '/mnt/e/x:y', 'E:\\x', '/Documents/../x'):
+            self.assertFalse(ok('send', path), path)
+            self.assertFalse(ok('attach', path), path)
 
 
 if __name__ == '__main__':

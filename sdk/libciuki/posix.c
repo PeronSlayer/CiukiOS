@@ -19,19 +19,20 @@
 #include <stdio.h>
 #include <string.h>
 #include <dirent.h>
-#include "windows_path.h"
+#include "../private/windows_path.h"
 
 static int32_t result(struct _reent *r,uint32_t value) {
     int e=ciuki_error(value);if(e) { r->_errno=e;return -1; }return value;
 }
 #define RET(v) result(__getreent(),(v))
 static uint32_t high(int64_t n) { return (uint64_t)n>>32; }
-/* fx-f9update: the C runtime's file calls take Windows spellings (E:\FILE,
- * \dir, dir\file) as the Windows C runtime does, respelled with the system
- * drive mapping before the call (windows_path.h); the kernel's public path
- * parser stays POSIX. A buffer per spelled path, CIUKI_PATH_MAX bytes. */
-static int cwd_now(char *out,size_t cap) { int e=ciuki_error(CU_CALL(GETCWD,CU_PTR(out),cap,0,0,0,0));return e ? -e : 0; }
-#define NATIVE_PATH(r,p,buffer) do { int spelled_=cu_windows_path((p),(buffer),sizeof(buffer),cwd_now); \
+/* fx-f9update: the C runtime's file calls take a drive-letter path (E:\FILE,
+ * E:/dir, C:) as the Windows C runtime does, respelled with the system drive
+ * mapping before the call (../private/windows_path.h). Round 2: only a
+ * leading drive prefix; any other '\' or ':' still reaches the kernel's
+ * POSIX parser and fails with EINVAL (posix-subset.md). A buffer per path,
+ * CIUKI_PATH_MAX bytes. */
+#define NATIVE_PATH(r,p,buffer) do { int spelled_=cu_windows_path((p),(buffer),sizeof(buffer)); \
     if(spelled_<0) { (r)->_errno=-spelled_;return -1; }if(spelled_)(p)=(buffer); } while(0)
 int _open_r(struct _reent *r,const char *path,int flags,int mode) { char native[CIUKI_PATH_MAX];NATIVE_PATH(r,path,native);return result(r,CU_CALL(OPEN,CU_PTR(path),flags,mode,0,0,0)); }
 int open(const char *path,int flags,...) { int mode=0;if(flags&O_CREAT) { va_list ap;va_start(ap,flags);mode=va_arg(ap,int);va_end(ap); }return _open_r(__getreent(),path,flags,mode); }

@@ -416,6 +416,9 @@ int main(void)
     char out[FM_PATH];
     assert(!fm_join(out, "/", "Programs") && !strcmp(out, "/Programs") && !fm_join(out, "/Programs", "x") && !strcmp(out, "/Programs/x"));
     assert(fm_join(out, "/", "a/b") == -EINVAL && fm_join(out, "/", "..") == -EINVAL);
+    /* fx-f9update round 2: a Windows separator or drive mark is not one component. */
+    assert(fm_join(out, "/Documents", "..\\..\\x") == -EINVAL && fm_join(out, "/Documents", "\\x") == -EINVAL &&
+           fm_join(out, "/Documents", "E:\\x") == -EINVAL && fm_join(out, "/Documents", "C:x") == -EINVAL);
     assert(fm_beneath("/System/x", "/system") && !fm_beneath("/systemx", "/system") && fm_beneath("/a", "/"));
     assert(!fm_parent(out, "/a/b") && !strcmp(out, "/a") && !fm_parent(out, "/a") && !strcmp(out, "/"));
     assert(!fm_valid_name("New Folder") && fm_valid_name("a?b") == -EINVAL && fm_valid_name("x.") == -EINVAL && fm_valid_name("") == -EINVAL);

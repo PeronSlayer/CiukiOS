@@ -9,6 +9,7 @@ SPDX-License-Identifier: MIT"""
 import datetime as dt
 import http.client
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -363,7 +364,14 @@ class ScenarioTests(unittest.TestCase):
                             self.assertGreaterEqual(following['settle'], 1)   # the Terminal leaves the batch
                         else:
                             self.assertEqual(waits, [us.LAUNCH])
+                            # Round 2 (finding 6): a line the Terminal did not take is typed once more, after Esc.
+                            self.assertEqual(following['fallback']['actions'],
+                                             [{'keys': 'esc', 'pause': 0.5}, *s['actions']], scenario)
+                            self.assertEqual(following['fallback']['counts_as'], 'pass')
+                            # Round 2 (finding 2): AFTER.BAT is typed into a new Terminal: PREP.BAT's settle.
+                            self.assertEqual(s['settle'], us.NEW_TERMINAL_SETTLE if 'AFTER.BAT' in typed else us.TYPE_SETTLE)
                             done, end = steps[index + 2], steps[index + 3]
+                            self.assertTrue(acceptance.patterns(done.get('fail'), 'fail'), '%s: %s fails early' % (scenario, done['name']))
                             self.assertTrue(done['name'].endswith('-done') and done.get('wait') and not done.get('actions'))
                             self.assertEqual(acceptance.patterns(end['wait'], 'wait'), [us.LAUNCH, us.WRITTEN_BACK])
                 names = [s['name'] for s in steps]
@@ -381,7 +389,7 @@ class ScenarioTests(unittest.TestCase):
         the Terminal's focus after the Run box's Enter, PREP.BAT's records after its Enter, RUN.BAT's after
         its Enter; a batch's records are written when its line is entered, never before."""
         def __init__(self, parser, batches):
-            self.parser, self.batches, self.enters, self.events, self.commands = parser, list(batches), 0, [], []
+            self.parser, self.batches, self.enters, self.events, self.commands, self.keys = parser, list(batches), 0, [], [], []
 
         def command(self, name, arguments=None, private=False):
             self.commands.append(name)
@@ -390,6 +398,7 @@ class ScenarioTests(unittest.TestCase):
             return {}
 
         def input_events(self, events, private=False):
+            self.keys += [e for e in events if e['data']['down']]
             for event in events:
                 if event['data']['down'] and event['data']['key']['data'] == 'ret':
                     self.enters += 1
@@ -408,15 +417,14 @@ class ScenarioTests(unittest.TestCase):
                 now += 0.5
         return session, guest
 
-    def test_runner_order_with_a_guest_model(self):
-        """The generated steps after the boot, driven by the real acceptance session against a guest whose
-        records appear only after the Enter that causes them: every scenario reaches its end; the step
-        shape of ca3fc9272 (typing and waiting in one step) times out, as in QEMU run bf180dbc."""
-        launch = '[launch-stage] name=ciuki-update pid=%d spawn_us=1 elf_us=2 read_bytes=3 disk_bytes=0 disk_requests=0 dma_ms=0'
-        written = '[storage] quick_removal drive=E fs=fat result=0 marked_clean=1 cleans=%d ms=20'
-        focus = '[user 49] [desktop] focus pid=14 window=4 titled=1 internal=0 app=terminal'
+    LAUNCH = '[launch-stage] name=ciuki-update pid=%d spawn_us=1 elf_us=2 read_bytes=3 disk_bytes=0 disk_requests=0 dma_ms=0'
+    WRITTEN = '[storage] quick_removal drive=E fs=fat result=0 marked_clean=1 cleans=%d ms=20'
+    FOCUS = '[user 49] [desktop] focus pid=14 window=4 titled=1 internal=0 app=terminal'
+    FEED = '[update] feed channel=qemu sequence=%d result=%d'
+
+    def guest_runs(self):
+        launch, written, feed = self.LAUNCH, self.WRITTEN, self.FEED
         prep = [launch % 15, launch % 16, '[sysvc] setting saved uid=1000 setting=14 bytes=142 result=0', written % 2]
-        feed = '[update] feed channel=qemu sequence=%d result=%d'
         runs = {'check': [launch % 17, feed % (2, 0), launch % 18, written % 3],
                 'rollback': [launch % 17, feed % (2, 0), launch % 18, '[sysvc] setting saved uid=1000 setting=14 bytes=150 result=0',
                              launch % 19, feed % (1, -116), launch % 20, written % 3],
@@ -425,29 +433,88 @@ class ScenarioTests(unittest.TestCase):
                 'install': [launch % 17, feed % (2, 0), '[update] cache begin bytes=100000 result=0',
                             '[update] cache verify bytes=100000 result=0', '[update] cache action=5 uid=1000 result=0 disposition=1',
                             launch % 18, written % 3]}
+        after = [launch % 30, feed % (2, 0), launch % 31, written % 4]
+        return prep, runs, after
+
+    def slices(self, case):
+        """The parts of a case the guest model drives: from the Terminal to the last step, except the restart
+        (power, reset, second boot: the boot template's), for install split at the restart and resumed at the
+        second Terminal (t2-terminal .. close: AFTER.BAT, after-end, close)."""
+        names = [s.get('name') for s in case['steps']]
+        if 'restart' not in names:
+            return [case['steps'][names.index('t1-terminal'):]]
+        return [case['steps'][names.index('t1-terminal'):names.index('restart')], case['steps'][names.index('t2-terminal'):]]
+
+    def test_runner_order_with_a_guest_model(self):
+        """The generated steps, driven by the real acceptance session against a guest whose records appear only after
+        the Enter that causes them: every scenario reaches its last step (install: also AFTER.BAT through after-end
+        and close after the restart); the step shape of ca3fc9272 (typing and waiting in one step) times out, as in
+        QEMU run bf180dbc."""
+        prep, runs, after = self.guest_runs()
         for scenario, records in runs.items():
-            case = self.scenario_case(scenario)
-            names = [s.get('name') for s in case['steps']]
-            last = names.index('run-end')
-            # From the Terminal to the end of RUN.BAT (the boot and restart steps are the boot template's).
-            sub = {**case, 'id': 'update-' + scenario, 'steps': case['steps'][names.index('t1-terminal'):last + 1]}
-            session, guest = self.drive(sub, [[focus], prep, records])
-            self.assertFalse(session.failed, '%s: %s' % (scenario, session.failed))
-            self.assertTrue(session.done, scenario)
-            self.assertEqual(guest.enters, 3, scenario)
-            self.assertEqual([r['status'] for r in session.state], ['pass'] * len(session.state), scenario)
-        # A keystroke the Terminal dropped (no RUN.BAT records): run-started fails in its 120 s, not at run-done.
+            for kernel in ((True, False) if scenario == 'install' else (True,)):
+                case = self.scenario_case(scenario, kernel)
+                parts = self.slices(case)
+                batches = [[[self.FOCUS], prep, records], [[self.FOCUS], after]]
+                ran = []
+                for number, (steps, part) in enumerate(zip(parts, batches)):
+                    session, guest = self.drive({**case, 'id': 'update-%s-%d' % (scenario, number), 'steps': steps}, part)
+                    self.assertFalse(session.failed, '%s: %s' % (scenario, session.failed))
+                    self.assertTrue(session.done, scenario)
+                    self.assertEqual(guest.enters, len(part), scenario)
+                    self.assertEqual([r['status'] for r in session.state], ['pass'] * len(session.state), scenario)
+                    self.assertFalse(any(r.get('fallback_used') for r in session.state), scenario)
+                    ran += [r['name'] for r in session.state]
+                self.assertEqual(ran[-1], 'close', scenario)
+                self.assertIn('run-end', ran)
+                if scenario == 'install':
+                    self.assertEqual(ran[-5:], ['after', 'after-started', 'after-done', 'after-end', 'close'])
+        # ca3fc9272's step: RUN.BAT typed in the step that waits for its record; the wait runs first.
         case = self.scenario_case('check')
         names = [s.get('name') for s in case['steps']]
-        sub = {**case, 'id': 'update-dropped', 'steps': case['steps'][names.index('t1-terminal'):names.index('run-end') + 1]}
-        session, guest = self.drive(sub, [[focus], prep, []], until=1500.0)
-        self.assertIn('step run-started: timeout', session.failed or '')
-        # ca3fc9272's step: RUN.BAT typed in the step that waits for its record; the wait runs first.
         old = [*case['steps'][names.index('t1-terminal'):names.index('prep-done') + 1],
                us.step('run', actions=[{'text': '<<usb>>:\\RUN.BAT <<usb>>'}, {'keys': 'ret'}], wait=us.feed_wait(2), timeout=600, settle=5)]
-        session, guest = self.drive({**case, 'id': 'update-old', 'steps': old}, [[focus], prep, runs['check']], until=1500.0)
+        session, guest = self.drive({**case, 'id': 'update-old', 'steps': old}, [[self.FOCUS], prep, runs['check']], until=1500.0)
         self.assertIn('step run: timeout after 600 s', session.failed or '')
         self.assertEqual(guest.enters, 2)                # RUN.BAT was never typed
+
+    def test_dropped_line_is_typed_again(self):
+        """Round 2 (finding 6): the Terminal dropped RUN.BAT's Enter once (no records): run-started types the line again
+        after Esc and the case goes on; dropped twice, run-started fails after both waits, never at run-done."""
+        prep, runs, _ = self.guest_runs()
+        case = self.scenario_case('check')
+        steps = self.slices(case)[0]
+        session, guest = self.drive({**case, 'id': 'update-dropped-once', 'steps': steps}, [[self.FOCUS], prep, [], runs['check']])
+        self.assertFalse(session.failed, session.failed)
+        self.assertTrue(session.done)
+        self.assertEqual(guest.enters, 4)
+        started = next(r for r in session.state if r['name'] == 'run-started')
+        self.assertEqual((started['status'], started.get('fallback_used')), ('pass', True))
+        typed = [e['data']['key']['data'] for e in guest.keys]
+        self.assertEqual(typed.count('esc'), 1)
+        session, guest = self.drive({**case, 'id': 'update-dropped-twice', 'steps': steps}, [[self.FOCUS], prep, [], []], until=1500.0)
+        self.assertIn('step run-started: timeout after 240 s', session.failed or '')
+        self.assertEqual(guest.enters, 4)
+
+    def test_feed_refusal_ends_run_done(self):
+        """Round 2 (finding 6): a refused feed record ends run-done at once (here a bad signature, -EILSEQ, as a failed
+        trust add or a wrong fixture would give), not after its 600 s; the rollback scenario's expected -116 passes
+        and any other refusal of its replayed feed fails."""
+        prep, runs, _ = self.guest_runs()
+        launch, written, feed = self.LAUNCH, self.WRITTEN, self.FEED
+        for scenario, records, refused in (
+                ('check', [launch % 17, feed % (2, -84), launch % 18, written % 3], 'sequence=2 result=-84'),
+                ('install', [launch % 17, '[update] feed channel=qemu sequence=2 result=-22 expired'], 'result=-22 expired'),
+                ('rollback', [launch % 17, feed % (2, 0), launch % 18, launch % 19, feed % (1, -22)], 'sequence=1 result=-22'),
+                ('rollback', [launch % 17, feed % (2, -116)], 'sequence=2 result=-116')):
+            case = self.scenario_case(scenario)
+            steps = self.slices(case)[0]
+            session, guest = self.drive({**case, 'id': 'update-refused-' + scenario, 'steps': steps}, [[self.FOCUS], prep, records],
+                                        until=300.0)
+            self.assertIn('step run-done: failure line', session.failed or '', scenario)
+            self.assertIn(refused, session.failed, scenario)
+        self.assertFalse(re.search(us.feed_refused(1, allowed=-116), feed % (1, -116)))
+        self.assertTrue(re.search(us.feed_refused(1, allowed=-116), feed % (1, -1160)))
 
     def test_session_drive_letter(self):
         case = us.generated(SUITE['cases'][0], us.placeholder_facts('check'), 'feedc0de')

@@ -1051,7 +1051,8 @@ static __attribute__((noinline)) void save_attachments(struct mail_app *a, const
     for (int i = 0; i < a->part_count && !e; i++) {
         if (!a->parts[i].attachment) continue;
         const char *name = a->parts[i].name[0] ? a->parts[i].name : "attachment.bin";   /* l10n-ignore */
-        if (strchr(name, '/') || !strcmp(name, "..") || name[0] == '.') name = "attachment.bin";   /* l10n-ignore */
+        /* fx-f9update round 2: one component, no backslash, colon or control character (attachment_open.h). */
+        if (!mail_attachment_save_name(name)) name = "attachment.bin";   /* l10n-ignore */
         char path[700]; snprintf(path, sizeof(path), "%s/%s", folder, name);
         char *data; size_t n; if ((e = mime_decode(a->message, &a->parts[i], &data, &n))) break;
         FILE *f = fopen(path, "wx"); if (!f) e = -errno;
@@ -1068,7 +1069,7 @@ int mail_open_attachment(struct mail_app *a, int index)
 {
     if (!a->message || index < 0 || index >= a->part_count || !a->parts[index].attachment) return -EINVAL;
     const char *name = a->parts[index].name[0] ? a->parts[index].name : "attachment.bin";   /* l10n-ignore */
-    if (strchr(name, '/') || name[0] == '.') return -EINVAL;
+    if (!mail_attachment_save_name(name)) return -EINVAL;   /* fx-f9update round 2: the same name rule as Save Attachments */
     if (mail_attachment_blocked(name)) return -EPERM;
     if (!a->temp || !a->temp[0] || !a->open_file) return -ENOSYS;
     char dir[160], path[MAIL_OPEN_PATH_MAX + 2];
