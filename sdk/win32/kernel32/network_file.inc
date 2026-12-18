@@ -2,6 +2,7 @@
  * before retrying an open which failed without creating a handle.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/mpr.h>
+#include <ciuki/dosdevice.h>
 extern HANDLE W32API LoadLibraryA(const char *) __attribute__((weak));
 extern HANDLE W32API GetModuleHandleA(const char *) __attribute__((weak));
 extern void *W32API GetProcAddress(HANDLE,const char *) __attribute__((weak));
@@ -11,19 +12,33 @@ static void *file_network_proc(const char *dll,const char *name)
   if(!module && LoadLibraryA)module=LoadLibraryA(dll);
   return module && GetProcAddress ? GetProcAddress(module,name) : 0;
 }
-static int file_lpt(const char *s)
+/* fx-cfgloss round 2 (review r1 #9): PRN and LPT1-LPT3 in every form
+ * Windows reads as the port (PRN, LPT1:, lpt1.txt, C:\x\LPT2, \\.\LPT1) go
+ * to the port's capture, one classifier with the kernel (ciuki/dosdevice.h).
+ * A name in a missing folder is no port: the kernel answers it
+ * ERROR_PATH_NOT_FOUND. port receives "LPTn". */
+static int file_lpt(const char *s,char port[5])
 {
-  if (!s) return 0;
-  if (s[0]=='\\' && s[1]=='\\' && s[2]=='.' && s[3]=='\\') s+=4;
-  return (s[0]|32)=='l' && (s[1]|32)=='p' && (s[2]|32)=='t' &&
-    s[3]>='1' && s[3]<='3' && (!s[4] || (s[4]==':' && !s[5]));
+  struct ciuki_dos_device d;
+  if (!ciuki_dos_device_name(s,&d) || d.kind!=CIUKI_DOSDEV_LPT || d.unit>3) return 0;
+  if (!d.device_path && d.offset) {
+    char folder[260];
+    if (d.offset>=sizeof(folder)) return 0;
+    w32_copy(folder,s,d.offset);
+    folder[d.offset]=0;
+    DWORD attributes=GetFileAttributesA(folder);
+    if (attributes==~0u || !(attributes&0x10u)) return 0;
+  }
+  w32_copy(port,"LPT1",5);
+  port[3]=(char)('0'+d.unit);
+  return 1;
 }
 static int file_captured(const char *name,char remote[778])
 {
-  if (!file_lpt(name)) return 0;
-  if (name[0]=='\\') name+=4;
+  char port[5];
+  if (!file_lpt(name,port)) return 0;
   BOOL(W32API *get)(const char *,char *,DWORD)=file_network_proc("gdi32.dll","CiukiPrinterPortCaptureA");
-  return get && get(name,remote,778);
+  return get && get(port,remote,778);
 }
 static int file_drive_name(const char *name)
 { return name&&name[0]&&name[1]==':'&&(name[2]=='\\'||name[2]=='/'||!name[2]); }

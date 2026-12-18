@@ -37622,6 +37622,11 @@
        ]}
     ],
     "src/kernel/proc/win32/files.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["64c65ccc1b0afe1977cffecfc4c8d15383044676a2eebcb6040f10cc9b374d23", [1147]],
+         ["51f4349f3f2b6896ba0847ba418ccf9d82ed47e02812f933bc242d862177beb0", [1149]]
+       ]},
       {"action": "move", "folders": ["WIN32"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["0c9680894bb3a5a3a2875f77ef50148192e8e8f07a74883d2a7229bd51e885c2", [336]],

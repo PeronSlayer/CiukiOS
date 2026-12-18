@@ -2321,6 +2321,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if case.get('dos_batchpause'):
             import dos_batchpause
             result['dos_batchpause_fixture'] = dos_batchpause.stage(host,image,overlay,directory,root)
+        if case.get('cfgloss'):
+            import cfgloss_fixture   # fx-cfgloss: C:\\CFGLOSS program and Half-Life-like files
+            result['cfgloss_fixture'] = cfgloss_fixture.stage(host,image,overlay,directory,root)
         if case.get('dos_extenders'):
             import dos_extender_matrix
             result['dos_extender_fixture']=dos_extender_matrix.stage(host,image,overlay,directory,root)

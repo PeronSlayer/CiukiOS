@@ -14,6 +14,7 @@
 extern bool optical_image_visible(struct vfs *, unsigned, const struct security_subject *) __attribute__((weak));
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
+#include <ciuki/dosdevice.h>
 #include <ciuki/w32_objects.h>
 #pragma weak w32_protect_file /* isolated filesystem host fixtures */
 #include <ciuki/w32_fonts.h>
@@ -179,6 +180,55 @@ static bool secdrv_file(const struct process *p,const char *full){
   if(n<sizeof(name)-1||!upper_prefix(full+n-(sizeof(name)-1),name))return false;
   return (n==sizeof(drivers)-1&&upper_prefix(full,drivers))||(n==sizeof(system)-1&&upper_prefix(full,system))||
          upper_prefix(full,"C:\\WINDOWS\\TEMP\\");
+}
+/* fx-cfgloss round 2: a DOS device name in any Win32 path names the
+ * device, never a file (ciuki/dosdevice.h: Wine 10.0 RtlIsDosDeviceName_U;
+ * Microsoft "Naming Files, Paths, and Namespaces"). Half-Life 1.1.1.0's
+ * FS_FPrintf measures each line with fopen("nul:","w"); refused, every line
+ * of config.cfg was dropped. out is the device node (none for the console
+ * names: the console is KERNEL32's); full is "\\.\" and the name as
+ * written, as RtlGetFullPathName_U returns it. */
+static bool w32_device_path(const char *input, const struct ciuki_dos_device *dev,
+                            char out[CIUKI_PATH_MAX], char full[FS_PATH_BYTES]) {
+  memcpy(full, "\\\\.\\", 4);
+  memcpy(full + 4, input + dev->offset, dev->length);
+  full[4 + dev->length] = 0;
+  out[0] = 0;
+  if (dev->kind == CIUKI_DOSDEV_NUL)
+    memcpy(out, "/dev/null", 10);
+  else if (dev->kind == CIUKI_DOSDEV_COM || dev->kind == CIUKI_DOSDEV_LPT) {
+    memcpy(out, dev->kind == CIUKI_DOSDEV_COM ? "/dev/com1" : "/dev/lpt1", 10);
+    out[8] = (char)('0' + dev->unit);
+  }
+  return out[0] != 0;
+}
+uint32_t w32_native_path(struct process *p, const char *name,
+                         char out[CIUKI_PATH_MAX], char full[FS_PATH_BYTES]);
+/* The folder before a device name must exist (Wine 10.0
+ * RtlDosPathNameToNtPathName_U is_valid_directory; CreateFile, DeleteFile,
+ * GetFileAttributes, FindFirstFile... answer ERROR_PATH_NOT_FOUND). Also
+ * the MS-DOS and Windows 9x "IF EXIST folder\NUL" idiom. Takes the namespace
+ * lock itself: call it with no VFS lock held. */
+static uint32_t device_folder(struct process *p, struct px_namespace *s, struct px_node *cwd,
+                              const char *input, const struct ciuki_dos_device *dev) {
+  if (dev->device_path || !dev->offset)
+    return 0;
+  char *buffer = w32_alloc(FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
+  if (!buffer)
+    return 8;
+  char *prefix = buffer, *full = buffer + FS_PATH_BYTES, *native = full + FS_PATH_BYTES;
+  memcpy(prefix, input, dev->offset);
+  prefix[dev->offset] = 0;
+  uint32_t error = w32_native_path(p, prefix, native, full) ? 3 : 0;
+  if (!error) {
+    vfs_lock(s->vfs, 0);
+    struct px_path r;
+    if (px_resolve_as_locked(s, cwd, native, false, px_process_subject(p), &r) || r.node->kind != PX_DIRECTORY)
+      error = 3;
+    vfs_unlock(s->vfs);
+  }
+  w32_free(buffer, FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
+  return error;
 }
 /* Trim each component before lexical normalization, so ".. " is a parent.
  * UNC and device prefixes are classified before slash conversion. */
@@ -390,6 +440,9 @@ static void file_info(struct ciuki_w32_file_info *f, const struct fat_entry *e,
   memcpy(f->alias, e->alias, sizeof(e->alias));
 }
 struct find_state {
+  /* fx-cfgloss round 2: FindFirstFile of a DOS device name returned its one
+   * entry; FindNextFile answers ERROR_NO_MORE_FILES. */
+  bool device;
   struct vfs_find search;
   /* fx-bigfolders: the directory walk position of the search's cursor, so a
    * FindNextFile does not walk the cluster chain from the directory's start
@@ -923,6 +976,100 @@ static bool cached_handle_call(struct proc_thread *t, struct ciuki_w32_file_args
   load_publish(&record, "window");
   return served;
 }
+/* fx-cfgloss round 2: whether a DOS device exists here. NUL always does;
+ * a COM or LPT port only when the machine has it (/dev/comN, /dev/lptN);
+ * the console names are KERNEL32's, never a file. */
+static bool device_present(struct process *p, const struct ciuki_dos_device *dev, const char *native) {
+  if (dev->kind == CIUKI_DOSDEV_NUL || dev->kind >= CIUKI_DOSDEV_CON)
+    return true;
+  struct px_node *cwd = p->cwd;
+  struct px_namespace *s = cwd->space;
+  vfs_lock(s->vfs, 0);
+  struct px_path r;
+  bool present = !px_resolve_as_locked(s, cwd, native, false, px_process_subject(p), &r) && r.node &&
+                 (r.node->kind == PX_COM || r.node->kind == PX_LPT);
+  vfs_unlock(s->vfs);
+  return present;
+}
+/* fx-cfgloss round 2: the path calls other than CreateFile and
+ * GetFullPathName on a DOS device name, as Wine 10.0 dlls/kernelbase/
+ * file.c runs them over its \??\ device objects (\Device\Null is the Unix
+ * /dev/null, server/directory.c). Nothing reaches a volume: no API creates,
+ * renames, changes or deletes a file named after a device. A port the
+ * machine lacks is ERROR_FILE_NOT_FOUND (\??\COMn does not exist). dev2 is
+ * MoveFile's destination; full holds "\\.\" and the name. */
+static uint32_t device_name_call(struct proc_thread *t, struct ciuki_w32_file_args *a,
+                                 const struct ciuki_dos_device *dev, const struct ciuki_dos_device *dev2,
+                                 const char *full, const char *path, const char *path2) {
+  struct process *p = t->process;
+  bool present = dev->kind && device_present(p, dev, path);
+  switch (a->action) {
+  case W32_F_STAT:
+  case W32_F_FIRST: {
+    /* GetFileAttributes(Ex) answers FILE_ATTRIBUTE_ARCHIVE for any device
+     * name ("NtQueryAttributesFile fails on devices, but GetFileAttributesW
+     * succeeds"); FindFirstFile returns one entry, the name as written,
+     * ARCHIVE, size 0 (FindFirstFileExW), then ERROR_NO_MORE_FILES. */
+    struct ciuki_w32_file_info info;
+    memset(&info, 0, sizeof(info));
+    info.attributes = 0x20;
+    memcpy(info.name, full + 4, dev->length);
+    if (a->bytes != sizeof(info) || copy_to_user(a->buffer, &info, sizeof(info)))
+      return 998;
+    if (a->action == W32_F_STAT)
+      return 0;
+    struct w32_object *o = w32_object_new(W32_OBJ_FIND);
+    struct find_state *state = o ? w32_alloc(sizeof(*state)) : 0;
+    if (o)
+      o->u.section = state;
+    uint32_t error = !o || !state ? 8 : 0;
+    if (!error) {
+      state->device = true;
+      error = w32_handle_install(p, o, 0, false, &a->result);
+    }
+    w32_release(o);
+    return error;
+  }
+  case W32_F_DELETE:
+    /* NtCreateFile(DELETE, FILE_DELETE_ON_CLOSE): Wine server/fd.c open_fd
+     * "we can't unlink special files", STATUS_INVALID_PARAMETER. */
+    return present ? 87 : 2;
+  case W32_F_MKDIR:
+    /* FILE_CREATE of an existing object: STATUS_OBJECT_NAME_COLLISION. */
+    return present ? 183 : 2;
+  case W32_F_RMDIR:
+  case W32_F_CHDIR:
+  case W32_F_WATCH:
+    return present ? 267 : 2; /* ERROR_DIRECTORY: a device is no folder */
+  case W32_F_ATTR:
+  case W32_F_TIMES:
+    /* SetFileAttributes: Wine fd_set_file_info fchmod()s the device node,
+     * refused (STATUS_ACCESS_DENIED); a device keeps no attributes. */
+    return present ? 5 : 2;
+  case W32_F_COMPRESSED_SIZE:
+    if (!present)
+      return 2;
+    a->low = a->high = 0;
+    return 0;
+  case W32_F_MOVE: {
+    if (dev->kind)
+      return present ? 5 : 2;
+    /* A file renamed onto a device: STATUS_NOT_SAME_DEVICE once the source
+     * exists (MoveFileWithProgressW opens the source first). */
+    struct px_node *cwd = p->cwd;
+    struct px_namespace *s = cwd->space;
+    vfs_lock(s->vfs, 0);
+    struct px_path r;
+    int e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
+    vfs_unlock(s->vfs);
+    if (e)
+      return dos_error(e);
+    return dev2->kind && device_present(p, dev2, path2) ? 17 : 2;
+  }
+  default:
+    return present ? 1 : 2; /* ERROR_INVALID_FUNCTION */
+  }
+}
 static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, uint64_t *seek_distance) {
   struct process *p = t->process;
   struct px_node *cwd = p->cwd;
@@ -956,24 +1103,53 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
        *path2 = names ? path + CIUKI_PATH_MAX : none + 4;
   full[0] = full2[0] = 0;   /* fx-scinst: the file-fail record of a path that was never copied */
   uint32_t error = 0;
+  /* fx-cfgloss round 2: every path call classifies DOS device names
+   * (ciuki/dosdevice.h) before the file system sees them; GetDiskFreeSpace
+   * and the volume queries keep their root-path rules. */
+  struct ciuki_dos_device dev = {0}, dev2 = {0};
+  bool device_names = a->action != W32_F_DISK && a->action != W32_F_CWD;
   if (a->path && !by_handle) {
     int e = copy_path(a->path, input);
-    error = e ? dos_error(e) : w32_native_path(p, input, path, full);
+    if (e)
+      error = dos_error(e);
+    else if (device_names && ciuki_dos_device_name(input, &dev)) {
+      w32_device_path(input, &dev, path, full);
+      error = device_folder(p, s, cwd, input, &dev);
+    } else
+      error = w32_native_path(p, input, path, full);
   } else
     path[0] = full[0] = 0;
   if (!error && a->path2 && !by_handle) {
     int e = copy_path(a->path2, input);
-    error = e ? dos_error(e) : w32_native_path(p, input, path2, full2);
+    if (e)
+      error = dos_error(e);
+    else if (device_names && ciuki_dos_device_name(input, &dev2)) {
+      w32_device_path(input, &dev2, path2, full2);
+      error = device_folder(p, s, cwd, input, &dev2);
+    } else
+      error = w32_native_path(p, input, path2, full2);
   } else
     path2[0] = 0;
   cost_switch(cost, COST_OTHER);
   if (error)
     goto done;
+  /* Everything but CreateFile and GetFullPathName answers for the device
+   * here, before any volume is locked or resolved. */
+  if ((dev.kind || dev2.kind) && a->action != W32_F_OPEN && a->action != W32_F_FULLPATH) {
+    error = device_name_call(t, a, &dev, &dev2, full, path, path2);
+    goto done;
+  }
   if (a->action == W32_F_CWD) {
     error = w32_native_path(p, ".", path, full);
   }
   if (a->action == W32_F_FULLPATH || a->action == W32_F_CWD) {
-    if (!error && a->action == W32_F_FULLPATH && (a->flags & 3)) {
+    /* fx-cfgloss round 2: GetFullPathName of a device name is "\\.\" and
+     * the name (RtlGetFullPathName_U); GetShortPathName and GetLongPathName
+     * find the device's one entry and return the path as written (Wine 10.0
+     * GetLongPathNameW and GetShortPathNameW walk it with FindFirstFileW). */
+    if (dev.kind && (a->flags & 3))
+      memcpy(full, input, strlen(input) + 1);
+    if (!error && a->action == W32_F_FULLPATH && (a->flags & 3) && !dev.kind) {
       vfs_lock(s->vfs, 0);
       struct px_path r;
       int e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
@@ -1139,6 +1315,13 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
     }
     if (!o || !state) {
       error = o ? 8 : 6;
+      w32_release(o);
+      goto done;
+    }
+    if (a->action == W32_F_FIRST)
+      state->device = false;
+    else if (state->device) {
+      error = 18;
       w32_release(o);
       goto done;
     }
@@ -1476,7 +1659,32 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       vfs_lock(s->vfs, a->action==W32_F_SEEK && d->node->volume && !d->node->ro ?
           0 : vfs_drive_mask(d->node->drive));
       int e = 0;
-      if (a->action == W32_F_SEEK) {
+      /* fx-cfgloss round 2: a handle on the null device (NUL) is a
+       * character device, as on Windows: SetFilePointer(Ex) succeeds (NT
+       * keeps a synchronous handle's position in its file object; the end
+       * is 0, null.sys FileStandardInformation), so the C runtime's
+       * text-mode "w+"/"a+" opens and CopyFile to NUL work. SetEndOfFile,
+       * FlushFileBuffers and SetFileTime fail with ERROR_INVALID_FUNCTION,
+       * as on Windows XP (null.sys has no flush or set-information handler;
+       * review r2 finding 1). The native (POSIX) /dev/null keeps its
+       * ESPIPE/EINVAL. */
+      bool null_device = d->node->kind == PX_NULL;
+      uint32_t null_error = 0;
+      if (a->action == W32_F_SEEK && null_device) {
+        int64_t distance = (int64_t)(((uint64_t)a->high << 32) | a->low);
+        int64_t base = a->flags == 1 ? (int64_t)d->position : 0;
+        if (a->flags > 2)
+          e = -EINVAL;
+        else if (distance < 0 ? -(distance + 1) >= base : distance > INT64_MAX - base) {
+          e = -EINVAL;
+          /* Before the start: ERROR_NEGATIVE_SEEK (Wine 10.0 SetFilePointerEx). */
+          null_error = distance < 0 ? 131 : 0;
+        } else {
+          d->position = (uint64_t)(base + distance);
+          a->low = (uint32_t)d->position;
+          a->high = (uint32_t)(d->position >> 32);
+        }
+      } else if (a->action == W32_F_SEEK) {
         int64_t pos = 0;
         e = file_seek_locked(d, (int64_t)(((uint64_t)a->high << 32) | a->low),
                              a->flags, &pos);
@@ -1484,6 +1692,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
           a->low = (uint32_t)pos;
           a->high = (uint32_t)((uint64_t)pos >> 32);
         }
+      } else if ((a->action == W32_F_TRUNCATE || a->action == W32_F_FLUSH) && null_device) {
+        e = -EINVAL;
+        null_error = 1; /* ERROR_INVALID_FUNCTION */
       } else if (a->action == W32_F_TRUNCATE)
         e = system_node(d->node) ? -EACCES : file_truncate_locked(d, d->position);
       else if (a->action == W32_F_FLUSH)
@@ -1492,6 +1703,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         struct ciuki_w32_file_info f;
         if (!(o->u.file.access & 0x40000000u) || system_node(d->node))
           e = -EACCES;
+        else if (null_device) { e = -EINVAL; null_error = 1; } /* ERROR_INVALID_FUNCTION */
         else if ((e = file_description_authorize_locked(d, POLICY_META))) { } /* sec-k03 */
         else if (a->bytes != sizeof(f) ||
                  copy_from_user(&f, a->buffer, sizeof(f)))
@@ -1562,6 +1774,12 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         file_info(&f, &d->node->entry,
                   d->node->network ? d->node->network->info.size : d->node->ro ? d->node->ro_size : d->node->entry.size,
                   d->node->ro ? d->node->entry.provider_ext : 0);
+        /* fx-cfgloss round 2: result is GetFileType's answer, FILE_TYPE_CHAR
+         * (2) for a character device (NUL, COMn, LPTn, the session console:
+         * Microsoft GetFileType "typically an LPT device or a console"),
+         * else FILE_TYPE_DISK (1). */
+        a->result = d->node->kind == PX_NULL || d->node->kind == PX_COM || d->node->kind == PX_LPT ||
+                    d->node->kind == PX_CONSOLE ? 2 : 1;
         /* Snapshot validity, mount/media generation and owning location under
          * the identity lock. Expired and non-FAT identities stay zero. */
         uint32_t volume_serial;
@@ -1582,7 +1800,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         if (!e && (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f))))
           e = -EFAULT;
       }
-      error = file_node_error(e, d->node);
+      error = null_error ? null_error : file_node_error(e, d->node);
       vfs_unlock(s->vfs);
     }
   release:
@@ -1613,7 +1831,11 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
     w32_release(o);
     goto done;
   }
-  uint32_t drives = full[0] ? vfs_drive_mask((unsigned)(full[0] - 'A')) : 0;
+  /* fx-cfgloss: a DOS device name resolves under /dev of the system root,
+   * drive C. Round 2: decided by the name parser (dev), never by the shape
+   * of full, which a forward-slash UNC name (//server/share) shares. */
+  bool device_name = dev.kind != 0;
+  uint32_t drives = !full[0] ? 0 : vfs_drive_mask(device_name ? 2u : (unsigned)(full[0] - 'A'));
   if (path2[0])
     drives |= vfs_drive_mask((unsigned)(full2[0] - 'A'));
   vfs_lock(s->vfs, drives);
@@ -1627,7 +1849,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
     struct px_path existing;
     open_always_read = a->path && !px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &existing);
   }
-  bool write = a->action == W32_F_OPEN
+  /* fx-cfgloss round 2: a device is on no volume: none of the volume
+   * checks below apply (N: or L: of NUL/LPTn is no drive letter). */
+  bool write = device_name ? false : a->action == W32_F_OPEN
                    ? (a->access & 0x40010000u) || (a->flags & 0x04000000u) ||
                          (a->disposition != 3 && !open_always_read)
                    : a->action == W32_F_DELETE || a->action == W32_F_MOVE ||
@@ -1672,9 +1896,23 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       struct px_path r;
       /* fx-netprint: CreateFile("\\\\server\\printer", GENERIC_WRITE) is a
        * print job; a printer root has nothing to resolve first. */
-      bool print = np_print_request && np_print_request(path, flags);
-      bool exists = !print && !px_resolve_as_locked(s, cwd, path, true, px_process_subject(p), &r) && r.node;
+      bool print = !device_name && np_print_request && np_print_request(path, flags);
+      bool exists = !print && path[0] && !px_resolve_as_locked(s, cwd, path, true, px_process_subject(p), &r) && r.node;
       if(exists && r.node->kind==PX_COM && (a->share || a->disposition!=3)) error=87;
+      /* fx-cfgloss: a DOS device name opens the device whatever the
+       * disposition (the null device and a printer port take no create or
+       * truncation); a port this machine lacks is ERROR_FILE_NOT_FOUND,
+       * never a file. Round 2: the console names are KERNEL32's (a console
+       * process gets its console); here there is none: ERROR_INVALID_HANDLE
+       * (Wine 10.0 server/console.c CurrentIn/CurrentOut without a console).
+       * FILE_FLAG_DELETE_ON_CLOSE on a device is ERROR_INVALID_PARAMETER
+       * (Wine server/fd.c open_fd: "we can't unlink special files"). */
+      if (device_name) {
+        if (dev.kind >= CIUKI_DOSDEV_CON) error = 6;
+        else if (!exists || (r.node->kind != PX_NULL && r.node->kind != PX_COM && r.node->kind != PX_LPT)) error = 2;
+        else if (a->flags & 0x04000000u) error = 87;
+        else if (r.node->kind == PX_NULL || r.node->kind == PX_LPT) flags &= ~(uint32_t)(O_CREAT | O_EXCL | O_TRUNC);
+      }
       /* fx-gap61 w32r3: FILE_FLAG_OVERLAPPED is accepted on a COM port (Windows modem and
        * terminal programs always open it that way); KERNEL32 remembers the flag and runs
        * WaitCommEvent asynchronously only on such a handle. fx-gap61 w32r4: KERNEL32 runs
@@ -1706,7 +1944,10 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         /* fx-scrun: a folder opened without FILE_FLAG_BACKUP_SEMANTICS stays
          * ERROR_ACCESS_DENIED, also while another handle shares it (the
          * StarCraft installer's CreateFile of C:\Programs answered 32). */
-        if (error)
+        /* fx-cfgloss round 2: every open of the null device is independent
+         * (Wine server/fd.c open_fd keeps no inode, so no sharing check, for
+         * a special file; the NT null driver checks no share access). */
+        if (error || (exists && r.node->kind == PX_NULL))
           ;
         else if (exists && (d->share_access & 6u) && px_image_in_use_locked(r.node))
           error = a->flags & 0x04000000u ? 5 : 32;
@@ -1724,12 +1965,16 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
           e = px_open_as_locked(s, cwd, path, flags, d, px_process_subject(p));
         if (!error && !e && d->node->kind==PX_FILE && d->node->volume)
           e=px_error(vfs_identity_get(s->vfs,d->node->volume,&d->node->entry,&d->identity));
-        if (!error && !e && !exists && d->node->volume && (a->flags & 39)) {
+        /* fx-cfgloss round 2: the new file was created with the archive
+         * bit (posixpath.c open_inner); read-only, hidden and system are
+         * added to it, never replace it (ReactOS VfatCreateFile:
+         * "Attributes |= FILE_ATTRIBUTE_ARCHIVE" for a new file). */
+        if (!error && !e && !exists && d->node->volume && (a->flags & 7)) {
           e = px_error(px_fat_transaction_locked(
               d->node, d->node->parent, 0,
               (struct fat_transaction_args){.op = FAT_TX_SET_METADATA,
                                             .entry = &d->node->entry,
-                                            .attr = (uint8_t)(a->flags & 39)}));
+                                            .attr = (uint8_t)((a->flags & 7) | 0x20)}));
           if (!e) /* fx-dosclose: the new file's attributes, this handle's change */
             vfs_description_changed_locked(s->vfs, &d->lock_description, d->node->volume);
           if (!e)
@@ -1753,8 +1998,11 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
                                        &a->result);
             if (!error) d->delete_on_close=!!(a->flags&0x04000000u);
             w32_release(o);
+            /* fx-cfgloss round 2: opening a device reports no
+             * FILE_OPENED/FILE_OVERWRITTEN (null.sys IRP_MJ_CREATE sets
+             * Information 0), so CreateFileW leaves the last error 0. */
             if (!error && (a->disposition == 2 || a->disposition == 4))
-              a->error = exists ? 183 : 0;
+              a->error = exists && !device_name ? 183 : 0;
           }
         }
         d->object.release(&d->object);

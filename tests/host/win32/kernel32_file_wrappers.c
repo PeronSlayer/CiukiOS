@@ -40,8 +40,20 @@ static DWORD W32API network_restore(HWND owner,const char *drive)
 { CHECK(!owner&&!strcmp(drive,"Z:"));network_prompts++;if(!network_auth_error&&!network_keep_error){network_open_error=0;network_drive_offline=0;}return network_auth_error; }
 static DWORD W32API network_connection(const char *drive,char *remote,DWORD *n)
 { if(!mapped_drive||strcmp(drive,"Z:"))return 2250;CHECK(*n>32);strcpy(remote,"\\\\server\\share");*n=15;return network_drive_offline?1201:0; }
+/* fx-cfgloss round 2: KERNEL32 asks for the port's capture by its plain
+ * name (LPT1-LPT3), whatever form the program used. */
+static char captured_port[8];
 static BOOL W32API network_capture(const char *local,char *remote,DWORD cap)
-{ CHECK(!strcasecmp(local,"LPT1:")||!strcasecmp(local,"LPT1"));CHECK(cap>=32);if(!capture_enabled)return 0;strcpy(remote,"\\\\server\\laser");return 1; }
+{ CHECK(!strcmp(local,"LPT1")||!strcmp(local,"LPT2")||!strcmp(local,"LPT3"));CHECK(cap>=32);strcpy(captured_port,local);
+  if(!capture_enabled)return 0;strcpy(remote,"\\\\server\\laser");return 1; }
+/* fx-cfgloss round 2: a console process's console (console.c is not linked). */
+static int console_active;
+static DWORD console_opens[2];
+BOOL k32_console_active(void) { return console_active; }
+HANDLE k32_console_open(int output) { console_opens[!!output]++; return (HANDLE)(uintptr_t)(output ? 0x7fffeff7u : 0x7fffeff3u); }
+static DWORD stat_type_result, times_calls, attr_calls, move_calls, write_error;
+extern BOOL W32API MoveFileA(const char *, const char *);
+extern DWORD W32API GetFileType(HANDLE);
 HANDLE W32API LoadLibraryA(const char *name)
 { return !strcmp(name,"mpr.dll")?(HANDLE)12:!strcmp(name,"gdi32.dll")?(HANDLE)16:0; }
 HANDLE W32API GetModuleHandleA(const char *name){(void)name;return 0;}
@@ -200,6 +212,7 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     }
     stat_path = a->path;
     memcpy((void *)(uintptr_t)a->buffer, &source, sizeof(source));
+    if (!a->path) a->result = stat_type_result;   /* the handle's GetFileType answer */
     break;
   case W32_F_SEEK:
     seek_method = a->flags;
@@ -213,8 +226,8 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     io_bytes = a->bytes;
     io_low = a->low;
     io_high = a->high;
-    if (injected_error) {
-      a->error = injected_error;
+    if (injected_error || (a->action == W32_F_WRITE && write_error)) {
+      a->error = injected_error ? injected_error : write_error;
       break;
     }
     if (!opened) {
@@ -235,12 +248,27 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
   case W32_F_FLUSH:
     break;
   case W32_F_TIMES:
+    times_calls++;
     CHECK(a->flags == 7 && a->handle == 8);
     memcpy(&destination, (void *)(uintptr_t)a->buffer, sizeof(destination));
     break;
   case W32_F_ATTR:
+    attr_calls++;
     destination.attributes = a->flags;
     break;
+  case W32_F_MOVE:
+    move_calls++;
+    snprintf(network_path,sizeof(network_path),"%s",(char *)(uintptr_t)a->path2);
+    a->error = 17;   /* the kernel: a rename onto a device, ERROR_NOT_SAME_DEVICE */
+    break;
+  case W32_F_FULLPATH: {
+    const char *p = (const char *)(uintptr_t)a->path;
+    const char *full = strcasestr(p, "nul") ? "\\\\.\\nul" : "C:\\dir\\file.txt";
+    a->result = (uint32_t)strlen(full) + 1;
+    CHECK(a->bytes >= a->result);
+    memcpy((void *)(uintptr_t)a->buffer, full, a->result);
+    break;
+  }
   case W32_F_DISK: {
     /* fx-emptydrive: the kernel's answers for C: (fixed), E: (empty CD-ROM:
      * ERROR_NOT_READY with the record copied) and F: (no drive). */
@@ -468,6 +496,73 @@ static void network_files(void)
   capture_enabled=0;network_open_error=0;
   puts("PASS CreateFile A/W network authentication, cancel, local/ACL refusal, bounded retry and captured LPT queue");
 }
+/* fx-cfgloss round 2: the DOS device names in KERNEL32 (review r1 #4, #9). */
+static void device_facade(void) {
+  /* PRN and LPT1-LPT3 in every form go to the port's capture by its plain
+   * name; a folder before the name must be a folder; LPT4 has none. */
+  capture_enabled=1;network_open_error=0;
+  static const struct { const char *name; const char *port; } captured[]={
+    {"PRN","LPT1"},{"prn.txt","LPT1"},{"LPT2:","LPT2"},{"lpt3.log","LPT3"},{"\\\\.\\PRN","LPT1"},{"//./lpt2","LPT2"}};
+  for (unsigned i=0;i<sizeof(captured)/sizeof(captured[0]);i++) {
+    captured_port[0]=0;
+    CHECK(CreateFileA(captured[i].name,0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+    CHECK(!strcmp(captured_port,captured[i].port)&&!strcmp(network_path,"\\\\server\\laser"));
+  }
+  DWORD attributes=source.attributes;
+  source.attributes=0x10;   /* C:\x is a folder */
+  captured_port[0]=0;
+  CHECK(CreateFileA("C:\\x\\lpt1.txt",0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+  CHECK(!strcmp(captured_port,"LPT1")&&!strcmp(network_path,"\\\\server\\laser"));
+  source.attributes=0x20;   /* C:\x is a file: no port there, the kernel answers */
+  captured_port[0]=0;
+  CHECK(CreateFileA("C:\\x\\lpt1.txt",0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+  CHECK(!captured_port[0]&&!strcmp(network_path,"C:\\x\\lpt1.txt"));
+  source.attributes=attributes;
+  CHECK(CreateFileA("LPT4",0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+  CHECK(!captured_port[0]&&!strcmp(network_path,"LPT4"));
+  capture_enabled=0;
+  CHECK(CreateFileA("PRN",0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+  CHECK(!strcmp(captured_port,"LPT1")&&!strcmp(network_path,"PRN"));   /* not captured: the kernel's port */
+  /* GetFileType: FILE_TYPE_CHAR when the kernel says so, else FILE_TYPE_DISK. */
+  stat_type_result=2;CHECK(GetFileType((HANDLE)4)==2);
+  stat_type_result=1;CHECK(GetFileType((HANDLE)4)==1);
+  stat_type_result=0;CHECK(GetFileType((HANDLE)4)==1);
+  /* CopyFile to a character device: the data only, no times, attributes
+   * or delete (the mock has no W32_F_DELETE: it would abort). */
+  stat_type_result=2;times_calls=attr_calls=0;
+  CHECK(CopyFileA("source","NUL",0)&&!times_calls&&!attr_calls);
+  write_error=29;   /* the write fails */
+  copied=0;
+  CHECK(!CopyFileA("source","NUL",0)&&GetLastError()==29&&!times_calls&&!attr_calls);
+  write_error=0;stat_type_result=0;
+  /* MoveFile onto a device: no "already exists" from GetFileAttributes;
+   * the kernel answers it. */
+  move_calls=0;
+  CHECK(!MoveFileA("a.txt","C:\\dir\\nul.txt")&&GetLastError()==17&&move_calls==1);
+  CHECK(!MoveFileA("a.txt","b.txt")&&GetLastError()==183&&move_calls==1);
+  /* GetFullPathName of a device name: "\\.\nul", no file part. */
+  char full[64],*part=full;
+  CHECK(GetFullPathNameA("C:\\dir\\nul.txt",sizeof(full),full,&part)==7&&!strcmp(full,"\\\\.\\nul")&&!part);
+  CHECK(GetFullPathNameA("file.txt",sizeof(full),full,&part)==15&&part==full+7);
+  /* CON, CONIN$, CONOUT$ in a console process open its console:
+   * GENERIC_READ input, GENERIC_WRITE output, both ERROR_FILE_NOT_FOUND. */
+  console_active=1;network_opens=0;
+  SetLastError(1234);
+  CHECK(CreateFileA("CONOUT$",0xc0000000u,3,0,3,0,0)==(HANDLE)(uintptr_t)0x7fffeff7u&&!GetLastError());
+  CHECK(CreateFileA("conin$",0xc0000000u,3,0,3,0,0)==(HANDLE)(uintptr_t)0x7fffeff3u);
+  CHECK(CreateFileA("CON",0x80000000u,3,0,3,0,0)==(HANDLE)(uintptr_t)0x7fffeff3u);
+  CHECK(CreateFileA("C:\\dir\\con.txt",0x40000000u,3,0,2,0,0)==(HANDLE)(uintptr_t)0x7fffeff7u&&!GetLastError());
+  CHECK(CreateFileA("\\\\.\\CON",0x40000000u,3,0,3,0,0)==(HANDLE)(uintptr_t)0x7fffeff7u);
+  CHECK(CreateFileA("CON",0xc0000000u,3,0,3,0,0)==(HANDLE)(intptr_t)-1&&GetLastError()==2);
+  injected_error=3;   /* GetFileAttributes: the folder before the name is missing */
+  CHECK(CreateFileA("C:\\missing\\CONOUT$",0x40000000u,3,0,3,0,0)==(HANDLE)(intptr_t)-1&&GetLastError()==3);
+  injected_error=0;
+  CHECK(!network_opens&&console_opens[0]==2&&console_opens[1]==3);
+  /* Without a console the kernel answers (ERROR_INVALID_HANDLE there). */
+  console_active=0;
+  CHECK(CreateFileA("CONOUT$",0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1&&network_opens==1&&!strcmp(network_path,"CONOUT$"));
+  puts("PASS file wrappers fx-cfgloss round 2 printer capture names, GetFileType, CopyFile/MoveFile/GetFullPathName on devices, console names");
+}
 static void *run(void *unused) {
   (void)unused;
   DWORD done = 0xfeed;
@@ -555,6 +650,7 @@ static void *run(void *unused) {
   DWORD a,b,c,d;CHECK(!GetDiskFreeSpaceA("Z:\\",&a,&b,&c,&d)&&GetLastError()==50);
   mapped_drive=0;
   network_files();
+  device_facade();
   return 0;
 }
 int main(void) {

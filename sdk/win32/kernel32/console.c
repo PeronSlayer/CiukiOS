@@ -963,7 +963,29 @@ DWORD W32API GetConsoleTitleA(char *title, DWORD capacity) {
   return count;
 }
 
+/* fx-cfgloss round 2: CreateFile of CON, CONIN$ or CONOUT$ in a console
+ * process opens its console (Microsoft Learn CreateFile, "Consoles"). The
+ * process's console handles are KERNEL32's two pseudo-handles; each such
+ * open is counted, so that closing it leaves the standard handles open. */
+static uint32_t console_opens[2];
+HANDLE k32_console_open(int output) {
+  if (!k32_console_active()) {
+    SetLastError(6); /* ERROR_INVALID_HANDLE: Wine 10.0 server/console.c */
+    return K32_INVALID;
+  }
+  __atomic_fetch_add(&console_opens[!!output], 1, __ATOMIC_ACQ_REL);
+  return (HANDLE)(uintptr_t)(output ? W32C_OUTPUT_HANDLE : W32C_INPUT_HANDLE);
+}
 BOOL k32_console_close(HANDLE h) {
+  int slot = handle_value(h) == W32C_INPUT_HANDLE ? 0 : handle_value(h) == W32C_OUTPUT_HANDLE ? 1 : -1;
+  if (slot >= 0) {
+    uint32_t n = __atomic_load_n(&console_opens[slot], __ATOMIC_ACQUIRE);
+    while (n && !__atomic_compare_exchange_n(&console_opens[slot], &n, n - 1, 0, __ATOMIC_ACQ_REL,
+                                             __ATOMIC_ACQUIRE)) {
+    }
+    if (n)
+      return 1;
+  }
   struct w32r_reply r = {0};
   return result(
       call(W32C_HANDLE_CLOSE, handle_value(h), 0, 0, 0, 0, 0, 0, 0, 0, &r));
