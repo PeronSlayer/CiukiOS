@@ -21,6 +21,7 @@
 #ifndef CIUKI_LINK_FIXUP_H
 #define CIUKI_LINK_FIXUP_H
 #include "../../sdk/private/namespace_walk.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "shell_link.h"
 #include <dirent.h>
 #include <errno.h>
@@ -236,14 +237,17 @@ static inline int nl_fix_tree(const struct nl_fix_map *map,unsigned count,const 
             continue;
         }
         if(!S_ISREG(st.st_mode)) continue;
-        if(n>8 && !strcasecmp(name+n-8,".lnk" NL_FIX_BACKUP)) {
+        if(n>8 && !strcasecmp(name+n-strlen(NL_FIX_BACKUP),NL_FIX_BACKUP)) {
             size_t k=strlen(child)-strlen(NL_FIX_BACKUP);child[k]=0;
+            const char *lnk=ciuki_reg_suffix(child,".lnk");
+            if(!lnk || lnk[-1]=='/') continue;
             struct stat current;
             if(nl_fix_lstat(child,&current) && errno==ENOENT)
                 nl_fix_count(report,notice,context,child,nl_fix_link_file(map,count,child));
             continue;
         }
-        if(n<5 || strcasecmp(name+n-4,".lnk")) continue;
+        const char *lnk=ciuki_reg_suffix(name,".lnk");
+        if(!lnk || lnk==name) continue;
         nl_fix_count(report,notice,context,child,nl_fix_link_file(map,count,child));
     }
     free(child); closedir(dir);

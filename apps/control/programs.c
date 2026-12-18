@@ -1,5 +1,6 @@
 /* Installed-program inventory and bounded removal. SPDX-License-Identifier: MIT */
 #include "../../sdk/private/namespace_walk.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "../../sdk/private/machine_folders.h" /* fx-folderids */
 #include "programs.h"
 #include "../desktop/catalog.h"
@@ -353,8 +354,7 @@ static int records(struct cp_program_store *s,const char *dir,const char *locati
              * folder; a failure leaves an empty folder, never data. */
             if(remove==1 && r>0 && start_menu_group(rel,e->d_name))(void)rmdir(full);
         }else if(S_ISREG(st.st_mode)){
-            const char *ext=strrchr(e->d_name,'.');
-            if(!ext || (strcasecmp(ext,".lnk") && strcasecmp(ext,".ciuki")))continue;
+            if(!ciuki_reg_suffix(e->d_name,".lnk") && !ciuki_reg_suffix(e->d_name,".ciuki"))continue;
             struct desk_launch_record r;
             int read_error=read_record(full,&r);
             if(read_error==-EINVAL)continue;
@@ -644,7 +644,7 @@ static void icon_folder(struct icon_scan *x,const char *dir,const char *folder_l
         struct stat st;if(program_stat(child,&st))continue;
         size_t n=strlen(ent->d_name);
         if(S_ISDIR(st.st_mode)){if(depth)icon_folder(x,rel,ent->d_name,depth-1);continue;}
-        if(n<5 || strcasecmp(ent->d_name+n-4,".lnk"))continue;
+        {const char *lnk=ciuki_reg_suffix(ent->d_name,".lnk");if(!lnk || lnk==ent->d_name)continue;}
         if(x->count==x->cap){
             unsigned cap=x->cap ? x->cap*2 : 32;
             struct cp_icon_item *items=realloc(x->items,cap*sizeof(*items));

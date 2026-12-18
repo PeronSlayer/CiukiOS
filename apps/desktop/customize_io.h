@@ -4,6 +4,7 @@
 #ifndef CIUKI_CUSTOMIZE_IO_H
 #define CIUKI_CUSTOMIZE_IO_H
 #include "../../sdk/private/namespace_walk.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "../../sdk/private/machine_folders.h"   /* fx-gta3: seed records in SETTINGS (50) */
 #include "customize.h"
 #include "shell_link.h"
@@ -34,8 +35,10 @@ static inline const char *sh_basename(const char *p)
  * (.lnk), InternetShortcut (.url, Favorites) and piffile (.pif). */
 static inline size_t sh_hidden_extension(const char *name)
 {
-    size_t n=strlen(name);
-    return n>4 && (!strcasecmp(name+n-4,".lnk") || !strcasecmp(name+n-4,".url") || !strcasecmp(name+n-4,".pif")) ? 4 : 0;
+    const char *p=ciuki_reg_suffix(name,".lnk");
+    if (!p) p=ciuki_reg_suffix(name,".url");
+    if (!p) p=ciuki_reg_suffix(name,".pif");
+    return p && p>name ? strlen(p) : 0;
 }
 static inline int sh_join(char *out,size_t cap,const char *dir,const char *name)
 {
@@ -187,8 +190,8 @@ static inline int sh_shortcut_add(const char *folder,const char *target,const ch
             snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",target);strcpy(r->target,"/Programs/netsurf");
         }
         /* Dragging a shortcut copies its actual target, arguments, icon and show mode. */
-        size_t l=strlen(target);
-        if (l>4 && !strcasecmp(target+l-4,".lnk")) err=sh_shortcut_read(target,r);
+        const char *lnk=ciuki_reg_suffix(target,".lnk");
+        if (lnk && lnk>target) err=sh_shortcut_read(target,r);
         snprintf(r->label,sizeof(r->label),"%s",label);
         unsigned n=err ? 0 : desk_link_encode(r,bytes,DESK_LINK_BYTES);
         if (!err && !n) err=-EINVAL;
@@ -266,7 +269,7 @@ static inline void sh_item_icon(struct sh_folder_item *e,int is_dir,size_t len)
         return;
     }
     const char *name=sh_basename(e->path);
-    if (len<4 || strcasecmp(name+len-4,".lnk")) {
+    if (!ciuki_reg_suffix(name,".lnk")) {
         if (len>4 && !strcasecmp(name+len-4,".url")) strcpy(e->icon,"program:netsurf"); else sh_object_ext(e->icon,name);
         return;
     }
@@ -318,7 +321,7 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
         e->meta=sh_stat_meta(&st); e->meta_known=1;
         int is_dir=S_ISDIR(st.st_mode); size_t len=strlen(de->d_name);
         if ((start_root || folder==SH_ROOT_PROGRAMS || folder==SH_ROOT_USER_PROGRAMS) && !is_dir &&
-            (len<4 || strcasecmp(de->d_name+len-4,".lnk"))) continue;
+            !ciuki_reg_suffix(de->d_name,".lnk")) continue;
         e->parent=(int)folder; e->folder=-1;
         snprintf(e->label,sizeof(e->label),"%.*s",(int)(is_dir ? len : len-sh_hidden_extension(de->d_name)),de->d_name);
         if (is_dir) {
@@ -488,7 +491,7 @@ static inline int sh_edit_apply(const struct sh_edit_request *r)
             if (r->sources_count>SH_FOLDER_ITEMS) return -E2BIG;
             for (unsigned k=0;k<r->sources_count;k++) {
                 char label[64];snprintf(label,sizeof(label),"%.*s",58,sh_basename(r->sources[k]));
-                size_t n=strlen(label);if (n>4 && !strcasecmp(label+n-4,".lnk")) label[n-4]=0;
+                char *lnk=(char *)ciuki_reg_suffix(label,".lnk");if (lnk && lnk>label) *lnk=0;
                 int err=sh_shortcut_add(r->destination,r->sources[k],label,NULL);
                 if (err) return err;
             }

@@ -1,4 +1,5 @@
 #include "../desktop/media_notice.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 /* SPDX-License-Identifier: MIT
  * Files controller: layout, menus, panes, selection, operations and jobs. */
 #include "app.h"
@@ -3705,9 +3706,9 @@ struct favorite_name { char name[FM_NAME]; uint8_t dir; };
 struct favorite_list { struct favorite_name *v; unsigned count, capacity, more; };
 static int favorites_emit(const char *name,const struct fm_meta *meta,void *ctx)
 {
-    struct favorite_list *l=ctx; size_t n=strlen(name);
+    struct favorite_list *l=ctx; size_t n=strlen(name); const char *lnk=ciuki_reg_suffix(name,".lnk");
     if (n>=FM_NAME || !strcmp(name,".") || !strcmp(name,"..") ||
-        (meta->type!=FM_DIR && (n<=4 || strcasecmp(name+n-4,".lnk")))) return 0;
+        (meta->type!=FM_DIR && (!lnk || lnk==name))) return 0;
     if (l->count==l->capacity) { l->more=1; return 0; }
     memcpy(l->v[l->count].name,name,n+1); l->v[l->count++].dir=meta->type==FM_DIR; return 0;
 }

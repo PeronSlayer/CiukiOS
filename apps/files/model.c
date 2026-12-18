@@ -2,6 +2,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "../desktop/utf8_match.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
+#include "reserved_name.h"
 /* SPDX-License-Identifier: MIT
  * Files model. Paths are absolute POSIX paths; FAT names compare without case. */
 #include "model.h"
@@ -387,11 +389,7 @@ int fm_valid_name(const char *name)
     }
     size_t n = strlen(name);
     if (name[n - 1] == ' ' || name[n - 1] == '.') return -EINVAL;
-    size_t base=strcspn(name,".");
-    while (base && name[base-1]==' ') base--;
-    if ((base==3 && (!strncasecmp(name,"CON",3) || !strncasecmp(name,"PRN",3) ||
-                    !strncasecmp(name,"AUX",3) || !strncasecmp(name,"NUL",3))) ||
-        (base==4 && (!strncasecmp(name,"COM",3) || !strncasecmp(name,"LPT",3)) && name[3]>='1' && name[3]<='9')) return -EINVAL;
+    if (ciuki_reserved_device_name(name)) return -EINVAL;   /* fx-f9update round 4: one rule with Mail (reserved_name.h) */
     return 0;
 }
 
@@ -408,9 +406,13 @@ int fm_operation_result(const char *operation,const char *path,int result)
     return result;
 }
 
+/* One name component under parent. fx-f9update round 2 (review r1 finding 1):
+ * a component never holds '\' or ':' (Windows separators and the drive or
+ * stream mark), so a joined path never depends on the C runtime or the
+ * kernel refusing them. */
 int fm_join(char *out, const char *parent, const char *name)
 {
-    if (!*name || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) return -EINVAL;
+    if (!*name || strpbrk(name, "/\\:") || !strcmp(name, ".") || !strcmp(name, "..")) return -EINVAL;
     size_t n = strlen(parent), m = strlen(name);
     if (n + m + 2 > FM_PATH || m >= FM_NAME) return -ENAMETOOLONG;
     memmove(out, parent, n);
@@ -487,7 +489,9 @@ static int type_index(const char *ext)
             if (types[i].ext[0] == low[0] && !strcmp(types[i].ext, low)) return (int)i;
         return -1;
     }
-    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (!compare(ext, types[i].ext)) return (int)i;
+    /* fx-f9update round 5: a non-ASCII suffix matches a type by the registry's folding (sdk/libreg/extfold.h),
+     * the rule HKCR applies to the same name ("x.\u017Fh" is a Shell Script, "x.ln\u212A" a Shortcut). */
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (ciuki_reg_name_is(ext, types[i].ext)) return (int)i;
     return -1;
 }
 
@@ -505,7 +509,7 @@ int fm_hidden_extension(const struct fm_model *m,const struct fm_entry *e)
     if (e->meta.type!=FM_FILE) return 0;
     const char *ext=strrchr(e->name,'.');
     if (!ext || ext==e->name) return 0;
-    return !strcasecmp(ext,".lnk") || (m->hide_extensions && (e->registered || fm_kind(e)!=FM_KIND_FILE));
+    return ciuki_reg_name_is(ext+1,"lnk") || (m->hide_extensions && (e->registered || fm_kind(e)!=FM_KIND_FILE));
 }
 
 const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)

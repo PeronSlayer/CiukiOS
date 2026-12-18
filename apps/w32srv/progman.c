@@ -9,6 +9,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "../desktop/shell_link.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "shell_internal.h"
 #include <errno.h>
 #include <stdarg.h>
@@ -470,8 +471,8 @@ uint32_t ws_progman_request(struct ws_shell *s, const char *item, char *out, siz
         char *body = calloc(1, cap ? cap : 1); size_t body_n = 0;
         if (!body) error = 8;
         for (unsigned i = 0; !error && i < l.count; i++) {
-            size_t len = strlen(l.names[i]);
-            if (len < 5 || !ascii_equal(l.names[i] + len - 4, ".lnk")) continue;
+            const char *lnk = ciuki_reg_suffix(l.names[i], ".lnk");
+            if (!lnk || lnk == l.names[i]) continue;
             char file[WS_PATH]; if (!path_join(file, sizeof(file), dir, l.names[i], NULL)) continue;
             uint8_t *bytes = NULL; size_t count = 0;
             if (s->fs.read(s->fs.opaque, file, &bytes, &count, WS_LINK_BYTES) || !ws_link_decode(bytes, (unsigned)count, record)) { free(bytes); continue; }

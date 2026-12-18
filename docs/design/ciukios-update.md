@@ -2551,3 +2551,60 @@ read-only), chapter 27, "Troubleshooting Tools", `wrkc27_2.htm`; Microsoft
 Learn, "Keep the UI thread responsive",
 <https://learn.microsoft.com/en-us/windows/uwp/debug-test-perf/keep-the-ui-thread-responsive>;
 the sources of 14.15 and 14.16.
+
+### 14.18 The QEMU scenarios run: step order, PREP.BAT's end, drive paths (fx-f9update)
+
+QEMU runs `bf180dbc` (`update-check`) and `3ad7eb38` (`update-rollback`) of
+the `ca3fc9272` image never typed `RUN.BAT`, and `TRUST.TXT` on the stick
+read `root=- / result=invalid error=22`.
+
+- **Step order.** `acceptance.py` runs a step as wait, settle, actions
+  (`Session._advance`). `update_scenario.command()` typed `RUN.BAT` in the
+  step that waited for its `[update] feed` record, so the wait ran first and
+  timed out after 600 s. Every typed batch is now its own step, followed by
+  `<name>-started` (the kernel's `[launch-stage] name=ciuki-update` record of
+  its first program, 120 s: a keystroke the Terminal did not take fails
+  here), `<name>-done` (the scenario's records) and `<name>-end`.
+- **PREP.BAT's end.** `prep-done` waits for `[sysvc] setting saved uid=<n>
+  setting=14 bytes=<n> result=0`, the record the kernel writes when PREP.BAT's
+  last command, `ciuki-update config`, saves `update.cfg`
+  (`CIUKI_SYSTEM_SETTING_UPDATES`, `sysvc_jobs.c`; `bf180dbc` line 892), then
+  for the stick's `[storage] quick_removal drive=<usb> ... result=0`
+  write-back; a refused save (`result=-<n>`) fails the step at once. A
+  5 s settle follows before `RUN.BAT` is typed: a Terminal running a batch
+  drops keys (`apps/terminal/app.c`).
+- **The batch's end.** `RUN.BAT` and `AFTER.BAT` end with `ciuki-update
+  status > <usb>:\END.TXT`. `<name>-end` waits for its launch record (every
+  earlier line ended) and then the stick's quick-removal write-back
+  (`STORAGE_QUIET_MS` after the last change), so the result files are on the
+  medium before the Terminal is closed and QEMU stops.
+- **Drive paths.** The Terminal passes a native program its arguments as
+  typed, and the native C runtime handed `E:\FIXTURE.CER` to the kernel,
+  whose public path parser refuses `:` and `\` (`posixpath.c` `px_validate`).
+  The C runtime's file calls now respell a path that starts with a drive
+  prefix (`X:`, `X:\...`, `X:/...`) with the system drive mapping; any other
+  `\` or `:` still fails with EINVAL ([posix-subset.md](posix-subset.md),
+  fx-f9update amendment, round 2). The run's CA in DER parses as before;
+  `trust add` of the same CA in PEM works too. `ciuki-update stage
+  E:\PKG.CUP` (and `ciuki-update E:\PKG.CUP`) converts its package argument
+  with the same helper before the UPDATE call (`update_main.c`
+  `stage_argument`); the kernel's stage call still takes a native absolute
+  path only.
+- **Round 2 (review r1).** The typing step of `command()` takes a settle:
+  1 s for `RUN.BAT` (after `prep-done`'s 5 s), 8 s for `AFTER.BAT`, typed
+  into a new Terminal on the first start after an update was applied (as
+  `PREP.BAT`). `<name>-started` has a fallback: when no launch record comes
+  in 120 s, it presses Esc (the Terminal empties its input line), types the
+  line once more and waits 120 s again; the step passes then, recorded as
+  `fallback_used`. `<name>-done` fails at once on the kernel's record of a
+  refused feed (`[update] feed channel=qemu sequence=<n> result=-<errno>`,
+  `update_cache.c`), except the rollback scenario's expected `-116` for the
+  replayed older feed.
+
+Host tests: `tests/host/test_update_scenario.py`
+(`test_no_step_types_and_waits`, `test_runner_order_with_a_guest_model`: the
+real acceptance session against a guest whose records follow the keys that
+cause them, through each scenario's last step, `after-end` and `close` for
+install; the step shape of `ca3fc9272` times out there as in QEMU;
+`test_dropped_line_is_typed_again`, `test_feed_refusal_ends_run_done`) and
+`tests/host/test_native_windows_paths.py`. No ABI change.

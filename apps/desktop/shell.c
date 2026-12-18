@@ -7,6 +7,7 @@
  * theme (Platinum, Ciuki Blue). No file or kernel access here
  * (shell.h). Integer-only. */
 #include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "desktop.h"
 #include "launch_path.h"
 #include <ciuki/mouse_motion.h>
@@ -570,8 +571,7 @@ static int builtin_snapshot(const struct desktop *d,const char *program,const ch
 }
 static int properties_link_path(const char *path)
 {
-    size_t n=strlen(path);
-    return (n>=4 && !strcasecmp(path+n-4,".lnk")) || (n>=6 && !strcasecmp(path+n-6,".ciuki"));
+    return ciuki_reg_suffix(path,".lnk") || ciuki_reg_suffix(path,".ciuki");
 }
 static int program_index(const struct desktop *d, const char *name)
 {
@@ -755,8 +755,8 @@ static void link_delete(struct desktop *d, int link, unsigned flags)
  * the rename) and draws this display form. */
 int desk_shortcut_hides_extension(const char *name)
 {
-    size_t n=name ? strlen(name) : 0;
-    return n>4 && !strcasecmp(name+n-4,".lnk");
+    const char *lnk=name ? ciuki_reg_suffix(name,".lnk") : NULL;
+    return lnk && lnk>name;
 }
 static const char *icon_shown(const struct sh_icon *ic, char *buffer, size_t size)
 {
@@ -1964,7 +1964,7 @@ static void start_shortcut_request(struct desktop *d)
         if (arg>=0 && (unsigned)arg<d->v3_link_count && d->v3_links[arg].source[0]=='/') {
             const char *base=strrchr(d->v3_links[arg].source,'/'); base=base ? base+1 : d->v3_links[arg].source;
             snprintf(linkname,sizeof(linkname),"%.58s",base);
-            size_t n=strlen(linkname); if (n>4 && !strcasecmp(linkname+n-4,".lnk")) linkname[n-4]=0;
+            char *lnk=(char *)ciuki_reg_suffix(linkname,".lnk"); if (lnk && lnk>linkname) *lnk=0;
             target=d->v3_links[arg].source; snprintf(label,sizeof(label),"%s",linkname);
         }
         break;
@@ -4138,8 +4138,7 @@ static int shortcut_resolve(struct desktop *d, struct desk_launch_record *record
         if (!desk_launch_valid(record)) return -EINVAL;
         if (desk_target_url(record->target)) return 0;
         char path[FM_PATH]; int r=fm_posix_path(path,record->target); if (r) return r;
-        const char *ext=strrchr(path,'.');
-        if (!ext || strcasecmp(ext,".lnk")) return 0;
+        if (!ciuki_reg_suffix(path,".lnk")) return 0;
         struct desk_launch_record *next=malloc(sizeof(*next));if(!next)return -ENOMEM;
         r=desk_folder_link_read(d,path,next);
         if(!r && !desk_link_inherit(record,next))r=-E2BIG;
@@ -4158,8 +4157,7 @@ int desk_shell_open_record(struct desktop *d, const struct desk_launch_record *r
     if (desk_target_url(record->target)) return d->open_path ? d->open_path(d,record->target) : desk_task_launch(d,"netsurf",record->target);
     char path[FM_PATH];
     int r=fm_posix_path(path,record->target); if (r) return r;
-    const char *ext=strrchr(path,'.');
-    if (ext && !strcasecmp(ext,".lnk")) {
+    if (ciuki_reg_suffix(path,".lnk")) {
         /* Re-reading a nested link and searching for its moved target belong
          * to the same cancellable worker as the outer launch. */
         if(d->v3_launch)return d->v3_launch(d,record);
@@ -4475,8 +4473,7 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
             du_icon_blit(&c, ix, iy, desk_shell_icon(target ? target : ic->icon, icon_size), icon_size, selected ? DU_ICON_SELECTED : DU_ICON_NORMAL);
             if (target) du_icon_blit(&c,ix+icon_size-16,iy+icon_size-16,desk_shell_icon("emblem-symbolic-link",16),16,DU_ICON_NORMAL);
         }
-        const char *extension=strrchr(ic->argument,'.');
-        if (strcmp(ic->icon,"emblem-symbolic-link") && (ic->action==SH_ACT_WIN32_LINK || (extension && !strcasecmp(extension,".lnk"))))
+        if (strcmp(ic->icon,"emblem-symbolic-link") && (ic->action==SH_ACT_WIN32_LINK || ciuki_reg_suffix(ic->argument,".lnk")))
             du_icon_blit(&c,ix+icon_size-16,iy+icon_size-16,desk_shell_icon("emblem-symbolic-link",16),16,DU_ICON_NORMAL);   /* G19: the link arrow */
         char lines[LABEL_MAX_LINES][32];
         char shown_label[FM_NAME];
@@ -4955,8 +4952,7 @@ static void dnd_evaluate(struct desktop *d)
                 } else {
                 memset(&g->resolved_item,0,sizeof(g->resolved_item));
                 const char *linkpath=ic->action==SH_ACT_WIN32_LINK ? icon_position_name(d,k) : ic->argument;
-                const char *ext=strrchr(linkpath,'.');
-                if (ic->action==SH_ACT_WIN32_LINK || (ext && !strcasecmp(ext,".lnk"))) {
+                if (ic->action==SH_ACT_WIN32_LINK || ciuki_reg_suffix(linkpath,".lnk")) {
                     struct desk_launch_record *record=malloc(sizeof(*record));
                     if (record && !desk_folder_link_read(d,linkpath,record) && !shortcut_resolve(d,record,0) && !desk_target_url(record->target)) {
                         char path[FM_PATH]; struct fm_meta meta;
@@ -5349,8 +5345,7 @@ static void dnd_commit(struct desktop *d, unsigned effect)
         struct desk_launch_record *record=calloc(1,sizeof(*record)); int r=-ENOMEM;
         if (record) {
             const char *linkpath=ic->action==SH_ACT_WIN32_LINK ? icon_position_name(d,g->target) : ic->argument;
-            const char *ext=strrchr(linkpath,'.');
-            if (ic->action==SH_ACT_WIN32_LINK || (ext && !strcasecmp(ext,".lnk"))) { r=desk_folder_link_read(d,linkpath,record); if (!r) r=shortcut_resolve(d,record,0); }
+            if (ic->action==SH_ACT_WIN32_LINK || ciuki_reg_suffix(linkpath,".lnk")) { r=desk_folder_link_read(d,linkpath,record); if (!r) r=shortcut_resolve(d,record,0); }
             else { r=strlen(ic->argument)>=sizeof(record->target) ? -ENAMETOOLONG : 0;
                 if (!r) { strcpy(record->target,ic->argument); snprintf(record->label,sizeof(record->label),"%.63s",ic->label); record->show=1; } }
             /* fx-openwith: each dropped file in the spelling the program takes (launch_path.h). */

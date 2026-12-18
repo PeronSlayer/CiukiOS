@@ -59,6 +59,7 @@
                      " +set gc_b \"demo demo002; set nextdemo vstr gc_a\" +vstr gc_a"
 
 #include "game_media.inc"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 
 static struct desk_launch_record game_found, game_scratch;   /* 2 KiB each: static, not on the stack */
 static uint8_t game_bytes[DESK_LINK_BYTES];
@@ -92,8 +93,8 @@ static void game_scan(struct game_find *f, const char *dir, unsigned depth)
         char path[260];
         int w = snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
         if (w <= 0 || (size_t)w >= sizeof(path)) continue;
-        size_t n = strlen(e->d_name);
-        if (n > 4 && !strcasecmp(e->d_name + n - 4, ".lnk")) {
+        const char *lnk = ciuki_reg_suffix(e->d_name, ".lnk");
+        if (lnk && lnk > e->d_name) {
             f->links++;
             if (game_link_read(path, &game_scratch)) continue;
             if (f->by_name ? !at_game_same_executable(game_scratch.target, f->program) || !game_target_exists(game_scratch.target)

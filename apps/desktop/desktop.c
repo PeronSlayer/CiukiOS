@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "../../sdk/private/namespace_walk.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "../files/operations.h"
 #include "worker_role.h"
 #include "precise_clock.h"
@@ -4886,7 +4887,7 @@ static void links_directory(struct links_scan *s, const char *path, unsigned des
         if (n<0 || n>=(int)sizeof(file)) continue;
         struct link_stamp stamp; int kind=link_entry_kind(file,entry,&stamp,s);
         if (kind==1) { links_directory(s,file,desktop,cap,depth-1); continue; }
-        if (kind || n<4 || (strcasecmp(file+n-4,".lnk") && (n<6 || strcasecmp(file+n-6,".ciuki")))) continue;
+        if (kind || (!ciuki_reg_suffix(file,".lnk") && !ciuki_reg_suffix(file,".ciuki"))) continue;
         /* Whole entries are cleared: snapshots compare by bytes. */
         struct desk_link_entry *e=&s->out[s->count]; memset(e,0,sizeof(*e));
         s->stats++; if (link_source_capture(s->folder,file,&e->source_item)) continue;

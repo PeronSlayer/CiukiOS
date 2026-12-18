@@ -197,11 +197,11 @@ def run_script(scenario):
              'rollback': ['ciuki-update check > %1:\\CHECK.TXT',
                           'ciuki-update config feed=%s/%s > %%1:\\CONFIG2.TXT' % (FEED, REPLAY),
                           'ciuki-update check > %1:\\REPLAY.TXT']}[scenario]
-    return batch(lines)
+    return batch([*lines, END])
 
 
 def after_script():
-    return batch(['ciuki-update status > %1:\\STATUS.TXT', 'ciuki-update check > %1:\\AFTER.TXT'])
+    return batch(['ciuki-update status > %1:\\STATUS.TXT', 'ciuki-update check > %1:\\AFTER.TXT', END])
 
 
 def make_stick(directory, certs, scenario):
@@ -253,12 +253,81 @@ def terminal(prefix):
                  wait=PREFIX + r'\[desktop\] focus pid=\d+ window=\d+ titled=1 internal=0 app=(?:Terminal|terminal)$')]
 
 
-def command(name, text, wait, timeout=600, settle=5, check='update'):
-    return step(name, check, actions=[{'text': text}, {'keys': 'ret'}], wait=wait, timeout=timeout, settle=settle)
+# fx-f9update: the runner orders a step wait -> settle -> actions (acceptance.py _advance), so a step that
+# types a command never waits for what the command writes: the wait would run first, before the typing
+# (QEMU run bf180dbc waited 600 s for a record of RUN.BAT and never typed it). A command is four steps:
+# one types it; one waits for the kernel's launch record of its first program (a dropped keystroke fails
+# here, in two minutes, not at the long wait); one waits for what the command produces; one waits for
+# the batch's END (below). The waits search from the moment the typing step began sending its keys (the
+# runner's cursor), then each from the line after the previous match.
+LAUNCH = r'^\[launch-stage\] name=ciuki-update pid=\d+ '
+# PREP.BAT's last command, `ciuki-update config ...`, saves the Automatic Updates settings through the
+# kernel's system-settings service (system setting 14, CIUKI_SYSTEM_SETTING_UPDATES, sysvc_jobs.c), which
+# logs the save: the deterministic proof that PREP.BAT reached its end (HOSTS and the trust store come
+# before it in the batch). A refused save (result<0) ends the step at once.
+SETTINGS_SAVED = r'^\[sysvc\] setting saved uid=\d+ setting=14 bytes=\d+ result=%s$'
+# After the record the program prints its four lines and exits, then the Terminal writes them to
+# CONFIG.TXT, closes the redirection and the batch ends; the stick's write-back after the record (below)
+# shows CONFIG.TXT on the medium. Keys typed while the Terminal runs a batch are not taken
+# (apps/terminal/app.c: a busy Terminal without a foreground child drops them), so the next command is
+# typed after this settle, and its own launch record (run-started) proves the keys were taken.
+PROMPT_SETTLE = 5
+# RUN.BAT and AFTER.BAT end with END (a last ciuki-update whose output goes to the stick): its launch
+# record proves every earlier line of the batch ended (a batch runs its lines in order) and the stick's
+# quick-removal write-back after it (mount.c: STORAGE_QUIET_MS after the last change, logged) proves
+# the earlier output files are on the medium, which the runner reads after QEMU stopped. Without it the
+# close step's Alt+F4 could end the Terminal, or QEMU stop, before the last file was written back.
+END = 'ciuki-update status > %1:\\END.TXT'
+WRITTEN_BACK = r'^\[storage\] quick_removal drive=<<usb>> fs=\w+ result=0 '
+
+
+# fx-f9update round 2 (review r1 finding 2): the settle before a batch line is typed. RUN.BAT follows
+# prep-done's PROMPT_SETTLE, so 1 s more is enough; AFTER.BAT is typed into a Terminal that took focus on the
+# first start after an update was applied, so it gets PREP.BAT's 8 s (a new Terminal window, as prep).
+TYPE_SETTLE = 1
+NEW_TERMINAL_SETTLE = 8
+# Round 2 (review r1 finding 6): a launch record that does not come within LAUNCH_TIMEOUT means the Terminal did
+# not take the line (it was busy, or the keys reached no window): the line is typed once more, after Esc (the
+# Terminal's Esc empties its input line, apps/terminal/app.c), and the step passes if that launch comes.
+LAUNCH_TIMEOUT = 120
+
+
+def command(name, text, wait, timeout=600, check='update', settle=TYPE_SETTLE, fail=None):
+    """Type a batch command line, wait for its first program to start (typing it once more if it did not),
+    for its records (`fail`: records that end the step at once), then for the batch's END line and the
+    stick's write-back after it."""
+    done = step(name + '-done', check, timeout=timeout, wait=wait)
+    if fail:
+        done['fail'] = fail
+    return [step(name, check, actions=[{'text': text}, {'keys': 'ret'}], settle=settle),
+            step(name + '-started', check, timeout=LAUNCH_TIMEOUT, wait=LAUNCH,
+                 fallback={'actions': [{'keys': 'esc', 'pause': 0.5}, {'text': text}, {'keys': 'ret'}],
+                           'timeout': LAUNCH_TIMEOUT, 'counts_as': 'pass'},
+                 note='a line the Terminal did not take is typed once more'),
+            done,
+            step(name + '-end', check, timeout=300, wait=[LAUNCH, WRITTEN_BACK],
+                 note='the batch reached END.TXT and the stick was written back')]
+
+
+def prep_steps():
+    return [step('prep', actions=[{'text': '<<usb>>:\\PREP.BAT <<usb>>'}, {'keys': 'ret'}], settle=8,
+                 note='HOSTS, the machine trust store, update.cfg on the qemu channel'),
+            step('prep-done', timeout=300, settle=PROMPT_SETTLE, wait=[SETTINGS_SAVED % '0', WRITTEN_BACK],
+                 fail=SETTINGS_SAVED % r'-\d+',
+                 note='PREP.BAT ended: ciuki-update config saved update.cfg (system setting 14), CONFIG.TXT written back')]
 
 
 def feed_wait(sequence, result=0):
     return r'^\[update\] feed channel=%s sequence=%d result=%d(?: record=damaged)?$' % (CHANNEL, sequence, result)
+
+
+# Round 2 (review r1 finding 6): the kernel's record of a refused feed (update_cache.c: result=-<errno>, also
+# "expired"). A failed `trust add`, an unreachable fixture or a bad signature ends run-done at once instead of
+# after its timeout. The rollback scenario expects one refusal: the replayed older feed with -116 (ESTALE).
+def feed_refused(sequence=None, allowed=None):
+    which = r'\d+' if sequence is None else '%d' % sequence
+    code = r'-\d+' if allowed is None else r'-(?!%d\b)\d+' % -allowed
+    return r'^\[update\] feed channel=%s sequence=%s result=%s\b' % (CHANNEL, which, code)
 
 
 def generated(case, facts, run_id):
@@ -268,20 +337,21 @@ def generated(case, facts, run_id):
     steps = [{'template': 'boot', 'prefix': 'b1', 'check': 'update', 'settle': 15},
              step('usb-ready', since='boot', timeout=60, wait=USB),
              *terminal('t1'),
-             step('prep', actions=[{'text': '<<usb>>:\\PREP.BAT <<usb>>'}, {'keys': 'ret'}], settle=8,
-                  note='HOSTS, the machine trust store, update.cfg on the qemu channel')]
+             *prep_steps()]
     run = '<<usb>>:\\RUN.BAT <<usb>>'
     if scenario == 'check':
-        steps.append(command('run', run, feed_wait(sequence)))
+        steps += command('run', run, feed_wait(sequence), fail=feed_refused())
     elif scenario == 'rollback':
-        steps.append(command('run', run, [feed_wait(sequence), feed_wait(facts['replay_sequence'], -116)]))
+        replay = facts['replay_sequence']
+        steps += command('run', run, [feed_wait(sequence), feed_wait(replay, -116)],
+                         fail=[feed_refused(sequence), feed_refused(replay, allowed=-116)])
     else:
         record = facts['records'][0]
         waits = [feed_wait(sequence), r'^\[update\] cache begin bytes=%d result=0$' % record['size'],
                  r'^\[update\] cache verify bytes=%d result=0$' % record['size']]
         if scenario == 'install':
             waits.append(r'^\[update\] cache action=5 uid=\d+ result=0 ')
-        steps.append(command('run', run, waits, timeout=1800))
+        steps += command('run', run, waits, timeout=1800, fail=feed_refused())
     resets = 0
     if scenario == 'install':
         record = facts['records'][0]
@@ -309,7 +379,8 @@ def generated(case, facts, run_id):
                       step('apply', 'restart', since='boot', timeout=60, wait=apply)]
         steps += [step('usb-again', 'restart', since='boot', timeout=60, wait=USB),
                   *terminal('t2'),
-                  command('after', '<<usb>>:\\AFTER.BAT <<usb>>', feed_wait(sequence), check='restart')]
+                  *command('after', '<<usb>>:\\AFTER.BAT <<usb>>', feed_wait(sequence), check='restart',
+                           settle=NEW_TERMINAL_SETTLE, fail=feed_refused())]
     steps.append(step('close', 'update' if scenario != 'install' else 'restart', actions=[{'keys': 'alt+f4', 'pause': 1.0}], settle=2))
     out = {'id': case['id'], 'kind': acc.KIND, 'probe': acc.KIND, 'profile': case['profile'], 'timeout': case['timeout'],
            'expected': {'evidence_kind': acc.KIND}, 'item': case.get('item', 1), 'title': case['title'], 'steps': steps,

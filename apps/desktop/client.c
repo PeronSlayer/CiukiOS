@@ -71,13 +71,14 @@ extern int desk_anim3d_final(struct desktop *) __attribute__((weak));
  * Match this desktop's inherited temporary directory and mkstemp's complete
  * generated basename; a caller cannot request deletion of an arbitrary path. */
 /* "--attach=<file>" for CiukiOS Mail: an absolute path of at most DESK_ARG_MAX - 9 bytes, no control characters or quotes,
- * no empty, "." or ".." component and no trailing slash (the same rule as acc_send_argument in accessories/send.c). */
+ * no empty, "." or ".." component and no trailing slash (the same rule as acc_send_argument in accessories/send.c).
+ * fx-f9update round 2: no backslash or colon (never a Windows spelling the C runtime would respell). */
 static int desk_mail_attach_argument(const char *argument)
 {
     if (strncmp(argument, "--attach=/", 10)) return 0;
     const char *p = argument + 9; size_t n = strlen(p);
     if (n < 2 || n > 150) return 0;
-    for (size_t i = 0; i < n; i++) if ((unsigned char)p[i] < 32 || p[i] == 127 || p[i] == '"') return 0;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)p[i] < 32 || p[i] == 127 || p[i] == '"' || p[i] == '\\' || p[i] == ':') return 0;
     for (const char *c = p + 1;;) {
         const char *e = strchr(c, '/'); size_t len = e ? (size_t)(e - c) : strlen(c);
         if (!len || (len == 1 && c[0] == '.') || (len == 2 && c[0] == '.' && c[1] == '.')) return 0;

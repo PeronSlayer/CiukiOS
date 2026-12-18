@@ -555,6 +555,7 @@ static void file_types_sheet(struct files_app *a)
     du_invalidate(a->ui,(struct du_rect){d->box.x-4,d->box.y-4,d->box.w+12,d->box.h+12});
 }
 #include "sendto_ui.inc"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 
 static int sendto_emit(const char *name,const struct fm_meta *meta,void *ctx)
 {
@@ -572,7 +573,7 @@ static int sendto_emit(const char *name,const struct fm_meta *meta,void *ctx)
     if (fm_join(o->targets[i],o->sendto,name)) return 0;
     if (i<6) return 0;
     snprintf(o->labels[i],sizeof(o->labels[i]),"%.95s",name);
-    char *ext=strrchr(o->labels[i],'.'); if (ext && !strcasecmp(ext,".lnk")) *ext=0;
+    char *ext=(char *)ciuki_reg_suffix(o->labels[i],".lnk"); if (ext) *ext=0;
     o->target_count++; return 0;
 }
 static void sendto_menu_build(struct files_app *a,int show)

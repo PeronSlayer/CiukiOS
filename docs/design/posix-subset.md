@@ -247,6 +247,119 @@ MUST return EINVAL; DOS drive syntax MUST go through the future DOS bridge.
 An empty string MUST fail ENOENT. Absolute and relative paths MUST use the same
 resolver, with a snapshot of the process cwd taken at syscall entry.
 
+**[fx-f9update amendment, 2026-12-18, approved by the lead]
+Drive-letter paths in the C runtime.** The kernel's public path parser
+above is unchanged. For a local path, a backslash or colon reaching it still
+returns EINVAL. The exception is a path that starts with two separators
+followed by a name (`\\host\share\x`, `//host/share/x`, `px_unc_prefix`):
+the kernel hands it to the network redirector as a UNC name (ENETUNREACH
+when networking is off), and `\\?\` and `\\.\` return EINVAL. A path on
+a drive letter mapped to a network share (`/mnt/n/...`) is resolved by the
+redirector too (`pn_path` in `src/kernel/proc/network_native.inc`), but only
+after the syscall entry has validated it like any other path. A native
+program's path calls check every component of a non-UNC path first
+(`path_copy` in `src/kernel/proc/syscalls_file.c` and `file_open_internal` in
+`src/kernel/proc/fdtable.c` call `px_validate`), on a mapped drive as on a
+local one: `\` and `:` and every other reserved character give EINVAL, so does
+a component that ends in a period or a space, and a character outside the BMP
+or U+FFFE/U+FFFF gives EILSEQ. Only a path with the UNC prefix skips these
+component checks (`px_validate` returns at `px_unc_prefix`). The redirector then
+canonicalizes the UNC name with Windows rules (`np_resolve`, `canonical` in
+`src/kernel/fs/network_provider.c`): `\` and `/` are both separators, `:` and
+the other reserved characters are EINVAL, and a `..` above the share root, or
+above the folder a drive letter is mapped to, is EACCES. A raw `N:\x` is EINVAL at a native syscall because of the colon; it
+reaches the redirector as `/mnt/n/x` after the C runtime has converted it, or
+from kernel-side callers that enter the namespace layer without the syscall
+entry check.
+
+On local paths the EINVAL is a safety guarantee, not only a syntax rule:
+programs join a name they did not choose (a mail attachment's `filename=`, a
+received file, a directory entry) under a folder with `/`, and when their
+checks reject only `/` and `..`, any `\` or `:` in such a joined path makes the
+call fail. The same entry check covers a mapped network drive; only a
+`\\host\share` path reaches the redirector without it, and there the
+redirector's rules apply instead. Programs that write such names still check
+or clean them themselves (below), as the path may be a UNC one.
+
+The native C runtime's file calls (`open`/`_open_r` and so `fopen`,
+`opendir`, `mkstemp`; `stat`/`_stat_r`, `mkdir`/`_mkdir_r`, `rmdir`,
+`rename`/`_rename_r` (both names), `unlink`/`_unlink_r` and so `remove`;
+`chdir`) respell **only a string that starts with a drive prefix** before
+the system call (`sdk/private/windows_path.h`, `posix.c` `NATIVE_PATH`), with
+the drive mapping above: `X:` is the root of drive X, `X:\rest` and `X:/rest`
+an absolute path on it; repeated separators collapse, a trailing separator
+is kept, and a `..` that would climb above the drive root is dropped
+(Windows: "Parent directories are only removed if they aren't past the root
+of the path", the root of a DOS path being the drive `C:\`). The Terminal's
+`term_path` stops `..` at the same root for every drive letter, A: and B:
+included (`/mnt/<letter>`; C: is `/`; round 3 fixed A: and B:, which
+climbed to `/mnt`). Every other component, `..` inside the drive included, is kept
+so the kernel still resolves and checks each folder on the way. A
+drive-relative `X:name` stays EINVAL, as in Files and the Terminal (CiukiOS
+keeps one cwd per process). Every other string is passed unchanged and keeps
+its exact meaning and error. A backslash later in a local path (`/a/b\..\c`,
+`/mnt/e\x`), a relative `a\b` and a rooted `\rest`
+reach the parser and fail with EINVAL, on a mapped network drive too. A UNC
+name reaches the redirector unchanged, with the verdict described above. A
+joined path never starts with a drive prefix, so the C runtime never changes
+the meaning of a `<folder>/<name>`.
+
+Windows trims trailing periods and spaces when it normalizes a path ("If the
+path doesn't end in a separator, all trailing periods and spaces (U+0020) are
+removed" and "If a segment ends in a single period, that period is removed",
+[File path formats on Windows systems](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats),
+"Trim characters"). CiukiOS does not: the C runtime passes `E:\FILE.TXT.`
+and `E:\dir.\x` on as `/mnt/e/FILE.TXT.` and `/mnt/e/dir./x`, and the kernel
+refuses a component that ends in a period or a space with EINVAL (the
+**[F2]** rule below). A program that writes a name it received cleans the
+name itself, as Mail's Save Attachments does (round 3).
+
+Reason: the Terminal hands a native program its arguments as typed (cmd.exe
+semantics), and an administrator types drive paths there; QEMU run
+`bf180dbc` showed `ciuki-update trust add E:\FIXTURE.CER` failing with
+EINVAL. On Windows the C runtime accepts drive paths with either separator
+("You can use either forward slashes (`/`) or backslashes (`\`) as the
+directory separators in a path", Microsoft,
+[fopen, _wfopen](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/fopen-wfopen));
+`C:tmp.txt` is relative to drive C's current directory
+([Naming Files, Paths, and Namespaces](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file));
+"a series of slashes that follow the first two slashes are collapsed into a
+single slash" and "Parent directories are only removed if they aren't past
+the root of the path" ([File path formats on Windows systems](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats),
+"Path normalization"). The conversion is deliberately narrower than Windows:
+Cygwin accepts Win32 paths in its POSIX calls, and its User's Guide says that
+this usage "circumvent[s] important internal path handling mechanisms" and
+"is therefore strongly deprecated" ("Mapping path names", Introduction), and
+that such paths "circumvent all internal integrity checking" ("Using native
+Win32 paths"; [Cygwin User's Guide, Using Cygwin](https://cygwin.com/cygwin-ug-net/using.html)).
+A leading drive prefix is the one form a command-line argument has that a
+joined path never has. The name checks that relied on the EINVAL also refuse
+`\` and `:` themselves (Mail's Save Attachments and Open Attachment write
+the name `mail_attachment_clean_name` gives, `apps/mail/attachment_open.h`:
+each character Windows forbids, and each one the kernel cannot store (outside
+the BMP, U+FFFE, U+FFFF), becomes `_`, trailing periods and spaces go, and a
+reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without an
+extension) gets `_` in front, with the rule of Files' `fm_valid_name`
+(`apps/files/reserved_name.h`), as MS-OXCMAIL 2.2.3.4.1.1 allows a MIME
+reader to do; Open Attachment opens the cleaned copy, refusing only a
+program or script type (compared with the registry's case folding,
+`sdk/libreg/extfold.h`, fx-f9update round 5), an empty extension or a name
+that starts with a dot, and shortens a name too long for the folder or the
+temporary path at the end of its base name, keeping its extension; File > Send's
+path and the desktop's `--attach=` admission; Files' `fm_join`; Dropbear's
+`scp` sink already did, `ciuki_scp_name_allowed`).
+
+Calls outside the C runtime's file API take native paths only:
+`ciuki_file_info_get` (FILE_INFO) and `ciuki_spawn` still return EINVAL for
+`E:\x` while `stat("E:\\x")` succeeds. The Terminal converts the program
+path itself, and `ciuki-update stage E:\PKG.CUP` converts its package
+argument with the same helper before the UPDATE call
+(`apps/update/update_main.c` `stage_argument`); the kernel's UPDATE stage call
+keeps requiring a native absolute path.
+Host tests: `tests/host/test_native_windows_paths.py`; `term_path` in
+`tests/host/desktop/terminal_test.c`; Mail's saved names, from a whole
+message parsed by `mime.c`, in `tests/host/desktop/mail_test.c`.
+
 **[F2]** The resolver MUST preserve spelling and compare names with the same
 case-insensitive F1 VFS key; the SDK MUST NOT add locale-dependent case folding
 or Unicode normalization. F1's UTF-8-to-UCS-2 representability and FAT naming

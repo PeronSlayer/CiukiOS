@@ -26,6 +26,15 @@ Research and repository comparison:
   supplies locale-independent name comparison. The library pins Unicode 16.0.0
   full default folding (Python 3's Unicode database); spelling is preserved,
   normalization is not applied.
+  fx-f9update round 5: a native check that decides from an extension whether
+  a file is a program, script or shortcut (Mail's blocked list, the desktop's
+  launch admission, the shell's and Files' `.lnk`/`.ciuki` tests, Files'
+  type table) compares by this folding through `sdk/libreg/extfold.h`, so it
+  can never disagree with the HKCR lookup of the same name. Against an ASCII
+  extension the folding reduces to ASCII lower case plus the eleven scalars
+  whose full folding is ASCII (U+00DF, U+017F, U+1E9E, U+212A, U+FB00-FB06);
+  `tests/host/test_extension_fold.py` derives them from `casefold.h` and
+  checks the helper against `wr_equal` and `reg_name_equal` for every scalar.
 
 Checked code: `apps/desktop/settings_io.c` writes a temporary, flushes, fsyncs,
 then renames, with an unlink fallback. `vfs_rename` in `src/kernel/fs/vfs.c`

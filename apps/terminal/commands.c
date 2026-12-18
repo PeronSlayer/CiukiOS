@@ -110,9 +110,11 @@ __attribute__((noinline)) int term_path(struct terminal *t, const char *in, char
         for (char *p = raw; *p; p++) if (*p == '\\') *p = '/';
     }
     if (!raw[0]) { out[0] = 0; return 0; }
-    /* Preserve each mounted drive root when walking .. . */
-    size_t root = !strncmp(raw,"/mnt/",5) && lower((unsigned char)raw[5]) >= 'd' &&
-        lower((unsigned char)raw[5]) <= 'z' && (!raw[6] || raw[6]=='/') ? 6 : 1;
+    /* Preserve each mounted drive root when walking .. : /mnt/<letter> is drive A:, B: or D:-Z: (C: is /), and
+     * Windows never removes a parent past the root of a DOS path, the drive (fx-f9update round 3: A: and B:
+     * climbed to /mnt; "File path formats on Windows systems", Path normalization). */
+    unsigned letter = !strncmp(raw,"/mnt/",5) ? lower((unsigned char)raw[5]) : 0;
+    size_t root = letter >= 'a' && letter <= 'z' && letter != 'c' && (!raw[6] || raw[6]=='/') ? 6 : 1;
     memcpy(normalized,raw,root); normalized[root] = 0;
     size_t used = root; const char *p = raw + root;
     while (*p) {

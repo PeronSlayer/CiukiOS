@@ -3,6 +3,7 @@
 #ifndef DESK_SHORTCUT_IO_H
 #define DESK_SHORTCUT_IO_H
 #include "shell_link.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "settings_io.h"
 #include "../libdeskui/deskui.h"
 #include <errno.h>
@@ -95,8 +96,7 @@ static inline int desk_shortcut_icon_load(const char *source,int64_t mtime,uint3
 static inline int desk_shortcut_write(const char *path,const struct desk_launch_record *r)
 {
     if(!path || !r || !desk_launch_valid(r))return -EINVAL;
-    size_t len=strlen(path);
-    if(len<4 || path[0]!='/' || (strcasecmp(path+len-4,".lnk") && (len<6 || strcasecmp(path+len-6,".ciuki"))))return -EINVAL;
+    if(path[0]!='/' || (!ciuki_reg_suffix(path,".lnk") && !ciuki_reg_suffix(path,".ciuki")))return -EINVAL;
     char temporary[300];int n=snprintf(temporary,sizeof(temporary),"%s.g18-tmp",path);
     if(n<0 || (unsigned)n>=sizeof(temporary))return -ENAMETOOLONG;
     uint8_t *bytes=malloc(DESK_LINK_BYTES);if(!bytes)return -ENOMEM;

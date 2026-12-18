@@ -2,6 +2,7 @@
  * Explicit file actions use an owned model, just like the folder poll and
  * transfer workers. The UI adopts the result only after publication. */
 #include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 enum { FA_DELETE=-1, FA_EMPTY=-2, FA_PICKER=-3, FA_CHECK=-4, FA_DRAG_LOAD=-5, FA_DRAG_SAVE=-6, FA_LINK_DROP=-7, FA_LEGACY_DROP=-8, FA_HANDOFF=-9, FA_CLIP_PATH=-10 };
 struct folder_action {
     struct cp_job job;
@@ -113,9 +114,9 @@ static void folder_async_work(void *ctx)
         else {
             fm_init(target,&m->fs); strcpy(target->path,a->path);
             for (unsigned i=0;!r && i<a->count;i++) {
-                char link[FM_PATH]; const char *dot=strrchr(a->paths[i],'.');
+                char link[FM_PATH];
                 memset(record,0,sizeof(*record));
-                if (dot && !strcasecmp(dot,".lnk")) r=fm_link_read(&m->fs,a->paths[i],record);
+                if (ciuki_reg_suffix(a->paths[i],".lnk")) r=fm_link_read(&m->fs,a->paths[i],record);
                 else {
                     record->show=1;
                     if (strlen(a->paths[i])>=sizeof(record->target)) r=-ENAMETOOLONG;
@@ -184,7 +185,7 @@ static void folder_async_work(void *ctx)
         else {
             snprintf(record->label,sizeof(record->label),"%.63s",a->name);
             strcpy(record->target,a->target); strcpy(record->arguments,a->arguments); record->show=1;
-            size_t n=strlen(a->name); int suffix=n>=4 && !strcasecmp(a->name+n-4,".lnk");
+            size_t n=strlen(a->name); int suffix=ciuki_reg_suffix(a->name,".lnk")!=NULL;
             if (n+(suffix ? 0u : 4u)>=sizeof(a->name)) r=-ENAMETOOLONG;
             else {
                 if (!suffix) strcat(a->name,".lnk");
