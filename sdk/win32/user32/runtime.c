@@ -15,6 +15,8 @@ static struct u32_thread threads[U32_THREADS];
 const struct u32_gdi *u32_gdi;
 struct du3_connection u32_desktop;
 HWND u32_capture, u32_foreground;
+/* fx-hlreturn round 4: the claimed foreground (internal.h u32_foreground_seen). */
+HWND u32_claimed;
 POINT u32_pointer;
 UINT u32_screen_w = 800, u32_screen_h = 600, u32_layout;
 static DWORD private_bytes;

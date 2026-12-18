@@ -260,6 +260,17 @@ struct u32_window {
    * its DESK_V3_LIMITS is answered). A DESK_CONFIGURE taken in that interval is older than what the program has
    * just decided: its state and rectangle are not adopted (u32_configure). */
   UINT place_unsent;
+  /* fx-hlreturn round 6: DirectDraw shows this hidden window for the display
+   * mode it asks for next (w32_user_display_show_mode); the PLACE that shows
+   * it carries DESK_V3_PLACE_MODE, so the desktop composes it only with its
+   * mode. Round 7 (review r6, finding 3): set for the whole hold, so every
+   * shown PLACE carries the bit (states 0 and 3); it ends with the mode's
+   * answer (display.c display_lease), a hiding PLACE (desktop.c u32_place), or
+   * USER's end, a shown PLACE without the bit (display.c mode_show_end:
+   * SetDisplayMode's return, an idle message wait).
+   * place_mode_tick: when it began (u32_ticks), for the end's record. */
+  BOOL place_mode;
+  DWORD place_mode_tick;
   BOOL mmi_round;
   MINMAXINFO mmi, mmi_default;
   /* Last WM_GETMINMAXINFO answer/defaults. Move-only placements reuse it
@@ -441,6 +452,21 @@ BOOL u32_gdi_resident_surface(const struct u32_surface *, u32_resident_call, voi
 extern struct du3_connection u32_desktop;
 void u32_shell_changed(DWORD pid);
 extern HWND u32_capture, u32_foreground;
+/* fx-hlreturn round 4 (review r3, finding 1): the claimed foreground. While
+ * DirectDraw's exclusive level has activated a hidden window that the
+ * desktop's foreground policy allowed (input.c w32_user_display_activate_app,
+ * DESK_FG_MAY), the program sees that window as the foreground window, as on
+ * Windows, where SetCooperativeLevel's activation makes it the foreground
+ * window at once: GetForegroundWindow, SetForegroundWindow of that window and
+ * DirectInput's foreground check (CiukiUserInputSnapshot) name it. The desktop
+ * focuses no hidden window, so u32_foreground stays the desktop's word, which
+ * USER's own decisions (lease composition, pointer, capture) and DirectDraw's
+ * activation policy (w32_user_display_foreground) keep reading. The claim ends
+ * at the desktop's first activation of any window of the process, at the
+ * refusal of the activation SetDisplayMode asks for, at the end of the level,
+ * when the thread activates another window or when the window goes. */
+extern HWND u32_claimed;
+static inline HWND u32_foreground_seen(void) { return u32_claimed ? u32_claimed : u32_foreground; }
 extern POINT u32_pointer;
 extern UINT u32_screen_w, u32_screen_h, u32_layout;
 void u32_lock(void);
@@ -751,9 +777,22 @@ const struct u32_window *u32_display_peer(UINT *above);
 /* fx-hlreturn round 3: W rose with PEER (owned by its tree, composed above
  * it); then a window covers W when its composition key is higher. */
 BOOL u32_display_risen(const struct u32_window *w, const struct u32_window *peer, UINT above);
-const struct u32_window *u32_display_keys_open(UINT *above);
+/* fx-hlreturn round 3: one pass computes every top-level window's composition
+ * key (display.c); u32_display_key reads it inside the pass. Round 4 (review
+ * r3, finding 4): a pass is scoped to the block that opens it, as U32_GUARD
+ * scopes the lock: U32_KEY_PASS(name, open) opens one when OPEN is nonzero
+ * (NAME.peer and NAME.above are compose_peer's answer) and the block's end
+ * closes it, whatever way it is left. Passes nest; the outermost computes. */
+struct u32_key_pass {
+  const struct u32_window *peer;
+  UINT above;
+  BOOL open;
+};
+struct u32_key_pass u32_display_keys_begin(BOOL open);
+void u32_display_keys_end(struct u32_key_pass *pass);
+#define U32_KEY_PASS(name, open)                                                                   \
+  struct u32_key_pass name __attribute__((cleanup(u32_display_keys_end))) = u32_display_keys_begin(open)
 uint64_t u32_display_key(const struct u32_window *w);
-void u32_display_keys_close(void);
 void u32_paint_scan(BOOL begin); /* fx-wormsmatch: a paint scan in progress (display.c memo) */
 /* fx-wormsmatch: a mouse button message queued (time: the event's) and
  * removed by the program: the click-delay record (input.c). */
@@ -764,6 +803,12 @@ BOOL u32_gl_lease_eligible(struct u32_window *, LONG client_width, LONG client_h
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */
 void u32_display_gdi_present(void);
 DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0xffffffff */
+/* fx-hlreturn round 7 (review r6, finding 3): the calling thread is about to
+ * block in its message wait (MsgWaitForMultipleObjectsEx with input in its
+ * mask): a window of it held for its display mode (place_mode) and with no
+ * mode request at the desktop now enters the desktop's scene. TRUE when a
+ * PLACE was sent (the wait loop pumps again before it blocks). */
+BOOL u32_display_mode_idle(DWORD mask);
 /* fx-hlplay round 2: the RGB565 primary surface of a 16-bit lease
  * (display.c). target: the surface ROOT's DCs draw on; primary: ROOT draws
  * on the screen copy; release: before writing or replacing ROOT's surface. */

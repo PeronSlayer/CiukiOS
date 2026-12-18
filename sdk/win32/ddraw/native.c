@@ -28,6 +28,8 @@ static struct {
   void(API *activate_app)(uintptr_t); /* fx-hlreturn */
   void(API *activate_end)(uintptr_t);
   BOOL(API *activate_may)(uintptr_t, BOOL); /* fx-hlreturn round 3 */
+  BOOL(API *show_mode)(uintptr_t); /* fx-hlreturn round 6 */
+  void(API *show_mode_end)(uintptr_t); /* fx-hlreturn round 7 */
   BOOL(API *window_rect)(uintptr_t, RECT *);
   BOOL(API *visible)(uintptr_t);
   uintptr_t(API *set_timer)(uintptr_t, uintptr_t, uint32_t,
@@ -55,12 +57,19 @@ static BOOL bind_user(void) {
   user.show = GetProcAddress(module, "ShowWindow");
   user.foreground = GetProcAddress(module, "SetForegroundWindow");
   user.window_thread = GetProcAddress(module, "GetWindowThreadProcessId");
-  user.get_foreground = GetProcAddress(module, "GetForegroundWindow");
+  /* fx-hlreturn round 4: the desktop's foreground, not a claimed one
+   * (user32 input.c w32_user_display_foreground); a USER without it has no
+   * claimed foreground, and GetForegroundWindow is the same answer. */
+  user.get_foreground = GetProcAddress(module, "w32_user_display_foreground");
+  if (!user.get_foreground)
+    user.get_foreground = GetProcAddress(module, "GetForegroundWindow");
   user.presented = GetProcAddress(module, "w32_user_display_presented");
   user.window_changes = GetProcAddress(module, "w32_user_display_window_changes");
   user.activate_app = GetProcAddress(module, "w32_user_display_activate_app");
   user.activate_end = GetProcAddress(module, "w32_user_display_activate_end");
   user.activate_may = GetProcAddress(module, "w32_user_display_activate_may");
+  user.show_mode = GetProcAddress(module, "w32_user_display_show_mode");
+  user.show_mode_end = GetProcAddress(module, "w32_user_display_show_mode_end");
   user.window_rect = GetProcAddress(module, "GetWindowRect");
   user.visible = GetProcAddress(module, "IsWindowVisible");
   user.set_timer = GetProcAddress(module, "SetTimer");
@@ -469,7 +478,12 @@ static uintptr_t band_window;
 static struct {
   uintptr_t hwnd;
   BOOL band;
+  BOOL refused; /* round 4: shown without activation after a refusal; its taskbar button flashed */
 } unshown;
+/* w32_user_display_activate_may's second argument (w32/user_surface.h
+ * U32_DISPLAY_ASK, U32_DISPLAY_REFUSED; USER is bound by name, bind_user). */
+#define DD_USER_ASK 0
+#define DD_USER_REFUSED 1
 static void exclusive_topmost(uintptr_t hwnd, DWORD change) {
   if (!user.place || !user.get_window_long)
     return;
@@ -482,7 +496,7 @@ static void exclusive_topmost(uintptr_t hwnd, DWORD change) {
   if (!was)
     band_record(hwnd, change, (DWORD)user.get_window_long(hwnd, -20));
 }
-static DDRESULT unshown_show(uintptr_t hwnd, BOOL required);
+static DDRESULT unshown_show(uintptr_t hwnd, BOOL required, BOOL mode);
 /* fx-ddrawtop round 4 (review F6): the exclusive primary surface was
  * created. Wine 10.0 resets the device there (dlls/ddraw/surface.c
  * ddraw_surface_create, DDSCAPS_PRIMARYSURFACE at DDSCL_EXCLUSIVE ->
@@ -495,7 +509,7 @@ void dd_native_exclusive_primary(uintptr_t hwnd) {
   /* fx-hlreturn: the ddraw-windowed shim. Its primary exists, so its desktop
    * window stays shown also when the desktop refuses to activate it. */
   if (hwnd && hwnd == unshown.hwnd && bind_user())
-    (void)unshown_show(hwnd, 0);
+    (void)unshown_show(hwnd, 0, 0);
   if (hwnd && hwnd == band_window && bind_user())
     exclusive_topmost(hwnd, 5);
 }
@@ -515,7 +529,7 @@ void dd_native_exclusive_end(uintptr_t old, uintptr_t hwnd, BOOL changes) {
   if (old && old == band_window)
     band_window = 0;
   if (old && old == unshown.hwnd)
-    unshown.hwnd = 0; /* fx-hlreturn: never shown by DirectDraw */
+    unshown.hwnd = 0, unshown.refused = 0; /* fx-hlreturn: never activated by DirectDraw */
   if (!bind_user())
     return;
   if (old && user.activate_end)
@@ -531,7 +545,10 @@ void dd_native_exclusive_end(uintptr_t old, uintptr_t hwnd, BOOL changes) {
  * already the active one; the desktop grants the mode to any window of the
  * active application. Re-activating the cooperative window every time moved
  * Half-Life's activation off its engine window and back, and each move cost
- * the mode (trial upd6: 19 grants and revokes). */
+ * the mode (trial upd6: 19 grants and revokes).
+ * fx-hlreturn round 4: "active" is the desktop's word (bind_user): a hidden
+ * window the program sees as the foreground one (USER's claimed foreground)
+ * still has to be shown and activated for its mode. */
 static BOOL application_active(uintptr_t hwnd, uintptr_t *active) {
   DWORD pid = 0, own = 0;
   *active = user.get_foreground ? user.get_foreground() : 0;
@@ -539,8 +556,24 @@ static BOOL application_active(uintptr_t hwnd, uintptr_t *active) {
   return *active && user.window_thread(*active, &pid) && own && pid == own;
 }
 /* Shows and activates the exclusive window, or only shows it when the
- * application is the active one. */
-static DDRESULT exclusive_show(uintptr_t hwnd, BOOL band) {
+ * application is the active one.
+ * fx-hlreturn round 4 (review r3, finding 3): a hidden window is shown
+ * without activation and then asked to the foreground once
+ * (SetForegroundWindow), as Windows' DirectDraw shows it with its mode
+ * (Wine 10.0 dlls/ddraw/ddraw.c device_parent_mode_changed: SWP_SHOWWINDOW |
+ * SWP_NOACTIVATE) after SetCooperativeLevel's activation. Granted, the
+ * desktop activates it; refused by the foreground lock, the desktop flashes
+ * its taskbar button (fx-xprocwin round 2) and USER activates nothing in the
+ * background, so the window waits shown and not active, reachable by the
+ * user (unshown_show). ShowWindow(SW_SHOW) used to activate it inside USER
+ * even when the desktop refused (u32_activate_background).
+ * Round 6 (T23 trial boot 187): MODE, the show right before the display mode
+ * is asked for (SetDisplayMode). USER's mode show (w32_user_display_show_mode)
+ * keeps the window out of the desktop's scene until the mode is answered:
+ * Windows shows it only with its mode, and its contents for the old size
+ * (first dark, then the launcher drawn at 640x480 on the 1024x768 desktop,
+ * 0.7 s) were composed before the mode change. */
+static DDRESULT exclusive_show(uintptr_t hwnd, BOOL band, BOOL mode) {
   uintptr_t active;
   if (application_active(hwnd, &active)) {
     user.show(hwnd, 8 /* SW_SHOWNA */);
@@ -553,7 +586,12 @@ static DDRESULT exclusive_show(uintptr_t hwnd, BOOL band) {
       band_record(hwnd, 2, (DWORD)user.get_window_long(hwnd, -20));
     return 0;
   }
-  user.show(hwnd, 5 /* SW_SHOW */);
+  if (!user.visible || !user.visible(hwnd)) {
+    if (mode && user.show_mode)
+      user.show_mode(hwnd);
+    else
+      user.show(hwnd, 8 /* SW_SHOWNA */);
+  }
   if (!user.foreground(hwnd))
     return DDERR_NOEXCLUSIVEMODE;
   /* fx-ddrawtop: the activation was granted (the desktop's answer moves
@@ -590,37 +628,82 @@ static DDRESULT exclusive_show(uintptr_t hwnd, BOOL band) {
  * it would be the black window of item 1, and no longer marked as waiting the
  * next SetDisplayMode asked for a mode the desktop grants only to the active
  * application. UNSHOWN stays set until the activation is granted; a message
- * of the show that ends the level clears it (dd_native_exclusive_end). */
+ * of the show that ends the level clears it (dd_native_exclusive_end).
+ * Round 4 (review r3, finding 3): refused, the window waits shown and not
+ * active, with its taskbar button flashing, instead of hidden (unshown_show). */
 DDRESULT dd_native_exclusive_show(uintptr_t hwnd, BOOL mode) {
   uintptr_t active;
   if (!hwnd || hwnd != unshown.hwnd || !bind_user())
     return 0;
   if (mode && !user.visible(hwnd) && application_active(hwnd, &active))
     return 0;
-  return unshown_show(hwnd, 1);
+  return unshown_show(hwnd, 1, mode);
+}
+/* fx-hlreturn round 7 (review r6, finding 3): SetDisplayMode returns. What
+ * its mode show (exclusive_show, MODE) still holds off the desktop's scene
+ * ends: the desktop answered no mode request (the same mode's lease came from
+ * USER's cache, a refusal USER does not retry, a failure before the request);
+ * a granted or borrowed mode ended it already. Before the window is fitted to
+ * the mode (dd_native_fullscreen_window). */
+void dd_native_exclusive_shown(uintptr_t hwnd) {
+  if (hwnd && bind_user() && user.show_mode_end)
+    user.show_mode_end(hwnd);
 }
 /* REQUIRED: the call fails without the activation.
  * Round 3 (review r2, finding 2): the desktop's foreground policy is asked
- * before anything is shown (w32_user_display_activate_may). Refused, the
- * window stays hidden and waiting, the call fails, and the program's own
- * activation of it (SetCooperativeLevel) ends: no two applications believe
- * they are active, and a program that retries every frame does not make its
- * window flash on the desktop (show, refusal, hide at every attempt). A
- * refusal after that answer (the policy changed in between) ends it too. */
-static DDRESULT unshown_show(uintptr_t hwnd, BOOL required) {
-  BOOL hidden = !user.visible(hwnd);
-  if (required && hidden && user.activate_may && !user.activate_may(hwnd, 0))
+ * before anything is asked of the desktop's activation
+ * (w32_user_display_activate_may). Refused, the program's own activation of
+ * the window (SetCooperativeLevel) ends: no two applications believe they
+ * are active. A refusal after that answer (the policy changed in between)
+ * ends it too.
+ * Round 4 (review r3, finding 3): a program refused the foreground stays
+ * reachable, as on Windows. At the first refusal the window is shown without
+ * activation and the one foreground request (exclusive_show) is refused, so
+ * the desktop flashes its taskbar button; the call fails and the window waits
+ * shown (REFUSED). Clicking the button or the window activates it: the
+ * program receives WM_ACTIVATEAPP(TRUE) and its next SetDisplayMode sets the
+ * mode. A program that retries every frame meanwhile asks only the policy
+ * (DESK_FG_MAY): nothing more is shown, flashed or activated. Round 3 kept the
+ * window hidden, with no taskbar button: a program that waits for
+ * WM_ACTIVATEAPP(TRUE) before it retries waited for good. */
+static DDRESULT unshown_show(uintptr_t hwnd, BOOL required, BOOL mode) {
+  BOOL waiting = (user.visible && !user.visible(hwnd)) || (hwnd == unshown.hwnd && unshown.refused);
+  BOOL may = !required || !waiting || !user.activate_may || user.activate_may(hwnd, DD_USER_ASK);
+  /* Round 5 (review r4, finding 6): the policy's answer can end the
+   * program's activation here, on its thread (WM_ACTIVATE(WA_INACTIVE),
+   * WM_ACTIVATEAPP(FALSE)), and a handler that leaves the exclusive level
+   * (SetCooperativeLevel(DDSCL_NORMAL), Release) ends this wait: nothing is
+   * shown or asked for a window whose program left exclusive mode. */
+  if (hwnd != unshown.hwnd)
     return DDERR_NOEXCLUSIVEMODE;
-  DDRESULT result = exclusive_show(hwnd, unshown.band);
+  if (!may && unshown.refused)
+    return DDERR_NOEXCLUSIVEMODE;
+  DDRESULT result = exclusive_show(hwnd, unshown.band, mode);
   if (hwnd != unshown.hwnd)
     return result;
-  if (!result || !required)
+  if (!result) {
     unshown.hwnd = 0;
-  else if (hidden) {
-    user.show(hwnd, 0 /* SW_HIDE */);
-    if (user.activate_may)
-      (void)user.activate_may(hwnd, 1);
+    unshown.refused = 0;
+    return result;
   }
+  /* Round 5 (review r4, finding 3): the activation was refused although the
+   * policy was not asked (a window the program showed itself, or the
+   * ddraw-windowed shim's primary surface) or allowed it: the program's own
+   * activation of the window (the claimed foreground, or its background form)
+   * ends at this first refusal, as when the policy refuses, so that no
+   * program keeps seeing itself in the foreground while another application
+   * has the keyboard; the retries then ask only the policy (REFUSED), so the
+   * taskbar button flashes once. */
+  if (may && user.activate_may)
+    (void)user.activate_may(hwnd, DD_USER_REFUSED);
+  if (hwnd != unshown.hwnd)
+    return result;
+  if (!required) {
+    unshown.hwnd = 0;
+    unshown.refused = 0;
+    return result;
+  }
+  unshown.refused = 1;
   return result;
 }
 DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes, BOOL band) {
@@ -643,6 +726,7 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes, BOOL band) {
   if (band_window == hwnd)
     band_window = 0;
   unshown.hwnd = 0;
+  unshown.refused = 0;
   if (!changes) return 0;
   uintptr_t active;
   BOOL running = application_active(hwnd, &active);
@@ -650,11 +734,25 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes, BOOL band) {
     unshown.hwnd = hwnd;
     unshown.band = band;
     band_record(hwnd, 6, (DWORD)user.get_window_long(hwnd, -20));
-    if (!running && user.activate_app)
+    if (!running && user.activate_app) {
       user.activate_app(hwnd);
+      /* fx-hlreturn round 6 (review r5, finding 3): the activation runs the
+       * program's handlers (a background form ending sends WA_INACTIVE), and
+       * one that leaves the exclusive level there (SetCooperativeLevel
+       * (DDSCL_NORMAL): dd_native_exclusive_end) stopped tracking the window,
+       * while this call goes on and device.c keeps its exclusive level. The
+       * window still waits hidden for its mode: SetDisplayMode must show and
+       * activate it, or the desktop refused the mode of a hidden window of an
+       * inactive application on every retry. */
+      if (unshown.hwnd != hwnd && dd_native_window_live(hwnd) && user.visible && !user.visible(hwnd)) {
+        unshown.hwnd = hwnd;
+        unshown.band = band;
+        unshown.refused = 0;
+      }
+    }
     return 0;
   }
-  return exclusive_show(hwnd, band);
+  return exclusive_show(hwnd, band, 0);
 }
 /* fx-wormsplay: Windows' DirectDraw gives the exclusive full-screen window
  * the size of the display mode SetDisplayMode sets. Wine 9.0 dlls/ddraw/

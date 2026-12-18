@@ -14054,6 +14054,25 @@ Extended payload = legacy payload followed by u32 version, u32 state.
 State uses PLACE values: 0 shown, 1 minimized, 2 hidden, 3 maximized.
 The state is installed before CONFIGURE, records or activation.
 
+fx-hlreturn round 6: a PLACE state 0 (shown) may add DESK_V3_PLACE_MODE.
+DirectDraw shows a hidden exclusive window for the display mode it asks
+for next (SetDisplayMode), because the desktop grants a mode only to the
+active application and activates no hidden window. Windows shows that
+window only after the mode change (Wine 10.0 dlls/ddraw/ddraw.c
+device_parent_mode_changed: SWP_SHOWWINDOW | SWP_NOACTIVATE once the mode
+is set), so it is never composed on the old desktop: the desktop keeps it
+out of the scene and of hit testing until a mode request of its
+application is answered, its activation is refused, it is hidden or
+closed, or DESK_MODE_SHOW_NS (desktop.h) passes.
+Round 7: state 3 (maximised) may add it too. USER sends the bit on every
+shown PLACE of the window while the hold lasts; a shown PLACE without it
+ends the hold (SetDisplayMode returned with no answer to a mode request,
+or the program waits idle for input).
+
+```c
+#define DESK_V3_PLACE_MODE 4u
+```
+
 ACTIVATE requests are 8 bytes (focus, app-active). Server events accept
 an optional third DWORD: the opposite Win32 UI thread, 0 for native/shell.
 fx-xprocwin round 4 (lead decision 2): a client's app-active word may add

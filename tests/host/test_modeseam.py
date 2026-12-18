@@ -101,7 +101,13 @@ class ModeseamTests(unittest.TestCase):
         substitute={}
         for name in ('client.c','input.c'):
             target=OUT/('round1-desktop-'+name)
-            target.write_text(subprocess.check_output(['git','show',ROUND1_REV+':apps/desktop/'+name],cwd=ROOT,text=True))
+            text=subprocess.check_output(['git','show',ROUND1_REV+':apps/desktop/'+name],cwd=ROOT,text=True)
+            # fx-hlreturn round 6: today's v3 fixture reads the next end of a
+            # DESK_V3_PLACE_MODE hold; round 1 holds no window (as
+            # tests/host/test_hlmenu5.py old_sources).
+            if name=='client.c' and 'uint64_t desk_mode_show_deadline(' not in text:
+                text+='\nuint64_t desk_mode_show_deadline(const struct desktop *d) {(void)d;return UINT64_MAX;}\n'
+            target.write_text(text)
             substitute[ROOT/'apps/desktop'/name]=target
         round1=build_fixture(OUT/'desktop-round1',env,substitute=substitute)
         for case in ('m1-console','m1-dialog','h2-resume'):

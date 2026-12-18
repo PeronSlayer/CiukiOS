@@ -649,10 +649,20 @@ BOOL u32_place(struct u32_window *w) {
   desk_put32(b + 8, width);
   desk_put32(b + 12, height);
   desk_put32(b + 16, 1);
-  desk_put32(b + 20, !(w->style & WS_VISIBLE) ? 2
-                     : IsIconic(w->handle)    ? 1
-                     : IsZoomed(w->handle)    ? 3
-                                              : 0);
+  UINT state = !(w->style & WS_VISIBLE) ? 2
+               : IsIconic(w->handle)    ? 1
+               : IsZoomed(w->handle)    ? 3
+                                        : 0;
+  /* fx-hlreturn round 6: shown for its display mode (internal.h place_mode).
+   * Round 7 (review r6, finding 3): on every shown PLACE while the hold lasts,
+   * maximised (state 3) included; hidden or minimised, the hold ends (the
+   * desktop ends it at that PLACE too), so a later show of the program's own
+   * carries no bit. */
+  if (state == 1 || state == 2)
+    w->place_mode = 0;
+  else if (w->place_mode)
+    state |= DESK_V3_PLACE_MODE;
+  desk_put32(b + 20, state);
   desk_put32(b + 24, u32_style(w));
   return u32_wire(w, DESK_V3_PLACE, b, 28, -1);
 }

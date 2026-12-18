@@ -2712,6 +2712,38 @@ static void open_placeholders(struct desktop *d)
         desk_stack_damage(d);
     }
 }
+/* fx-hlreturn round 6: the end of a DESK_V3_PLACE_MODE hold (protocol.h):
+ * the window enters the scene as any shown window. One line per hold for the
+ * trial logs (a mode change, never per frame). */
+static void mode_show_end(struct desktop *d, int i, const char *why)
+{
+    struct desk_client *c=&d->clients[i];
+    if (!c->mode_show_until) return;
+    uint64_t now=client_clock(d), since=c->mode_show_until-DESK_MODE_SHOW_NS;
+    c->mode_show_until=0;
+    desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+    desk_stack_damage(d);
+    fprintf(stderr,"[desktop] mode-show pid=%u window=%u end=%s held_ms=%llu\n",(unsigned)c->pid,
+        (unsigned)c->window_id,why,(unsigned long long)(now>since ? (now-since)/1000000ull : 0));
+}
+static void mode_show_end_app(struct desktop *d, uint32_t pid, const char *why)
+{
+    for (int k=0;k<DESK_CLIENTS;k++)
+        if (d->clients[k].mode_show_until && d->clients[k].pid==pid) mode_show_end(d,k,why);
+}
+static void mode_show_expire(struct desktop *d)
+{
+    for (int i=0;i<DESK_CLIENTS;i++)
+        if (d->clients[i].mode_show_until && client_clock(d)>=d->clients[i].mode_show_until)
+            mode_show_end(d,i,"expired");
+}
+uint64_t desk_mode_show_deadline(const struct desktop *d)
+{
+    uint64_t next=UINT64_MAX;
+    for (int i=0;i<DESK_CLIENTS;i++)
+        if (d->clients[i].mode_show_until && d->clients[i].mode_show_until<next) next=d->clients[i].mode_show_until;
+    return next;
+}
 /* fx-deskmotion2: the animation running now ends at once, as if its time
  * had passed (its image cleared, the held change composed with the next
  * frame); a screen captured for review shows the settled screen. */
@@ -2781,6 +2813,7 @@ void desk_animation_tick(struct desktop *d)
 {
     desk_animation_boost(d);   /* fx-animsmooth */
     open_placeholders(d);
+    mode_show_expire(d);   /* fx-hlreturn round 6 */
     if (!d->animation.active) return;
     /* A continuous repaint can invalidate preparation faster than slices
      * finish. Keep the existing motion+extension liveness bound: abandon
@@ -7575,6 +7608,7 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
             p->width!=d->v3_lease_w || p->height!=d->v3_lease_h || p->bpp!=d->v3_lease_bpp) return -EINVAL;
         c->v3_cds_borrower=1;
         d->v3_lease_drawable=c->window_id;
+        mode_show_end_app(d,c->pid,"borrowed");   /* fx-hlreturn round 7: the mode is answered (the CDS mode) */
         desk_v3_restack(d);
     }
     else if (!action) {
@@ -7637,6 +7671,14 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         if (error && replacing && previous>=0 && d->v3_lease_tuple.generation!=previous_tuple.generation)
             v3_lease_event(d,previous,1); /* recovery republished the application's old mode */
         if (!error) {
+            /* fx-hlreturn round 7 (review r6, finding 1): the windows this
+             * application showed for the mode enter the scene first. The
+             * grant below restacks and updates the presentation
+             * (desk_v3_present_update): with the drawable still held out of
+             * the scene it took the grant for a hidden drawable and started
+             * the black "hide" hold (or, beside a visible window of the
+             * program, a composed lease that released the pointer). */
+            mode_show_end_app(d,c->pid,"granted");
             /* Borrowing names a drawable of this tuple, not of a later mode. */
             for (int k=0;k<DESK_CLIENTS;k++)
                 if (d->clients[k].pid==c->pid) d->clients[k].v3_cds_borrower=0;
@@ -7685,6 +7727,16 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
     if (error) fprintf(stderr,"[win32] display request=refused pid=%u window=%u flags=%u size=%ux%ux%u error=%d style=%u owner=%u focus=%d requester=%d power=%d gate=%d menus=%d lease=%u holder=%u\n",
         c->pid,c->window_id,p->flags,p->width,p->height,p->bpp,error,c->v3_style,c->owner_id,d->focus,i,
         d->power.state,d->sh.user_gate,d->sh.levels,d->v3_lease_state,d->v3_lease_pid);
+    /* fx-hlreturn round 6: the mode a window was shown for is answered.
+     * Refused, it waits on the desktop as before (DESK_V3_PLACE_MODE); granted,
+     * it entered the scene before the grant (round 7, above). Round 7 (review
+     * r6, finding 3): a refusal USER retries (busy, interrupted, timed out:
+     * user32/desktop.c u32_wire) keeps the hold for the retry's answer; when
+     * USER gives up, SetDisplayMode's return ends it (a shown PLACE without the
+     * bit). */
+    if ((action==1 || action==DESK_V3_LEASE_CARRIER) && error && error!=-EBUSY && error!=-EAGAIN &&
+        error!=-ETIMEDOUT && error!=-EINTR)
+        mode_show_end_app(d,c->pid,"mode-refused");
     return error;
 }
 int desk_display_retry(struct desktop *d)
@@ -9193,7 +9245,25 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             (d->clients[k].v3_style&DESK_V3_TOPMOST)) p.style|=DESK_V3_TOPMOST;
     {
         int was=c->minimized;
+        unsigned mode=p.flags&DESK_V3_PLACE_MODE;
+        p.flags&=~DESK_V3_PLACE_MODE;
+        /* fx-hlreturn round 6: a hidden window DirectDraw shows for its
+         * display mode stays out of the scene until that mode is answered
+         * (protocol.h DESK_V3_PLACE_MODE); a window already on the screen
+         * stays there. Hidden or minimised again, the hold ends.
+         * Round 7 (review r6, finding 3): USER sends the bit on every shown
+         * PLACE while the hold lasts (DirectDraw's topmost band after the
+         * activation among them), and a shown PLACE without it is USER's end
+         * of the hold (SetDisplayMode returned with no answer from
+         * lease_request, or the program waits idle for input).
+         * Both are applied before the placement, so its restack and
+         * presentation update (v3_place) see the scene as it will be. */
+        if (mode && was==2 && !c->mode_show_until && (p.flags==0 || p.flags==3))
+            c->mode_show_until=client_clock(d)+DESK_MODE_SHOW_NS;
+        else if (!mode && c->mode_show_until && (p.flags==0 || p.flags==3))
+            mode_show_end(d,i,"placed");
         v3_place(d,i,&p);
+        if (c->minimized) mode_show_end(d,i,"hidden");
         if (was!=c->minimized) desk_window_record(d,i,desk_window_state(d,i));
         if (c->minimized && d->focus==i) desk_focus(d,desk_next_window(d,i,0,NULL));
         /* fx-acc1: a modal prompt that becomes visible while its owner chain
@@ -9248,6 +9318,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                      !fg_admit(d,i,(p.flags&DESK_V3_ACTIVATE_QUIET) ? "setactive" : "activate",
                                !(p.flags&DESK_V3_ACTIVATE_QUIET))) error=-EACCES;   /* round 4: SetActiveWindow is quiet */
             else { c->minimized=0; c->v3_lease_minimized=0; desk_focus(d,i); v3_configure(d,i); }
+            /* fx-hlreturn round 6: refused, a window shown for its mode
+             * waits on the screen, reachable by the user (DirectDraw's
+             * refused SetDisplayMode, its taskbar button flashing). */
+            if (error) mode_show_end(d,i,"refused");
         }
         else if (d->focus==i) desk_focus(d,desk_next_window(d,i,0,NULL));
         break;
@@ -9455,6 +9529,7 @@ void desk_v3_reactivate(struct desktop *d, int i)
     int error=d->v3_lease(d,c->pid,1,c->v3_lease_w,c->v3_lease_h,c->v3_lease_bpp,d->v3_lease_generation);
     d->v3_lease_preferred_mode=0;
     if (error) {d->v3_lease_error=error;v3_lease_event(d,j,0);return;}
+    mode_show_end_app(d,c->pid,"granted");   /* fx-hlreturn round 7: before the restack, as lease_request */
     d->v3_lease_started=d->now_ns;
     desk_layout_cancel(d);
     if (d->v3_lease_state!=1) desk_gamekeys_lease(d,1,c->pid);   /* fx-gamekeys */

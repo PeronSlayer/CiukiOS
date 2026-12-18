@@ -274,8 +274,14 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if(m==WM_COPYDATA && u32_dde_raw_message(h,wp,lp,&dde_result))return dde_result;
   if (m == WM_COPYDATA && u32_winpos_request(h, lp, &dde_result)) /* fx-xprocwin */
     return dde_result;
+  /* fx-hlreturn round 4 (review r3, finding 5): 4, DirectDraw's activation
+   * for a mode was refused on another thread; this, the window's thread, ends
+   * its own activation of the window (input.c w32_user_display_activate_may).
+   * Round 6 (review r5, finding 1): round 5's notice 5 is gone; the window's
+   * activation itself ends a background form (input.c activate_thread). */
   if (m == U32_FOREGROUND)
-    return wp==3 ? ReleaseCapture() : wp==2 ? (LRESULT)SetActiveWindow(h) : u32_foreground_request(h);
+    return wp==4 ? (LRESULT)w32_user_display_activate_may((uintptr_t)h, U32_DISPLAY_NOTICE_END)
+           : wp==3 ? ReleaseCapture() : wp==2 ? (LRESULT)SetActiveWindow(h) : u32_foreground_request(h);
   if (m == U32_REFRAME) /* fx-xprocwin round 4 */
     return u32_reframe(h, wp, lp);
   if (U32_FOREIGN_REQUEST(m)) /* fx-xprocwin: another process's ShowWindow, EnableWindow, SetWindowLong */
@@ -1126,6 +1132,13 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
       due = u32_paint_hold_due();
       if (due != 0xffffffffu && (due ? due : 1) < slice)
         slice = due ? due : 1;
+      /* fx-hlreturn round 7 (review r6, finding 3): the thread blocks for
+       * input with nothing pending (the WaitForInputIdle condition): a window
+       * it holds for a display mode no request is waiting for enters the
+       * desktop's scene first (display.c u32_display_mode_idle); its PLACE
+       * pumps, so the wait is prepared again. */
+      if (u32_display_mode_idle(mask))
+        continue;
     }
     struct ciuki_w32_wait_args a = {
         .header = K32_HEADER(W32_WAIT, a),

@@ -301,30 +301,46 @@ static BOOL compose_risen(const struct u32_window *w, const struct u32_window *p
  * the outer one's keys, since nothing in a pass changes the stacking, the
  * owners, the styles, the lease or the foreground (the USER lock is held and
  * no window procedure runs). */
+/* Round 4 (review r3, finding 4): a pass is scoped to the block that opens
+ * it (U32_KEY_PASS, internal.h): the cleanup closes it on every way out of
+ * that block, as U32_GUARD releases the USER lock, so an early return can no
+ * longer leave the depth above zero and every later pass reading frozen keys.
+ * The slots from the window end up are zero, not the keys of an earlier pass. */
 static struct {
-  UINT depth, above;
+  UINT depth, above, end;
   const struct u32_window *peer;
   uint64_t key[U32_WINDOWS];
 } pass;
-static const struct u32_window *keys_open(UINT *above) {
+struct u32_key_pass u32_display_keys_begin(BOOL open) {
+  struct u32_key_pass p = {0, 0, 0};
+  if (!open)
+    return p;
   if (!pass.depth++) {
     pass.peer = compose_peer(&pass.above);
-    for (UINT i = 0; i < u32_window_end && i < U32_WINDOWS; i++) { /* every window has a slot below the end */
+    UINT end = u32_window_end < U32_WINDOWS ? u32_window_end : U32_WINDOWS;
+    for (UINT i = 0; i < end; i++) { /* every window has a slot below the end */
       const struct u32_window *q = &u32_windows[i];
       pass.key[i] = q->handle && !q->parent ? compose_key(q, pass.peer, pass.above) : 0;
     }
+    for (UINT i = end; i < pass.end; i++)
+      pass.key[i] = 0;
+    pass.end = end;
   }
-  *above = pass.above;
-  return pass.peer;
+  p.peer = pass.peer;
+  p.above = pass.above;
+  p.open = 1;
+  return p;
 }
-static void keys_close(void) { pass.depth--; }
+void u32_display_keys_end(struct u32_key_pass *p) {
+  if (p->open && pass.depth)
+    pass.depth--;
+  p->open = 0;
+}
 static uint64_t key_of(const struct u32_window *w) { return pass.key[w - u32_windows]; }
 BOOL u32_display_risen(const struct u32_window *w, const struct u32_window *peer, UINT above) {
   return compose_risen(w, peer, above);
 }
-const struct u32_window *u32_display_keys_open(UINT *above) { return keys_open(above); }
 uint64_t u32_display_key(const struct u32_window *w) { return key_of(w); }
-void u32_display_keys_close(void) { keys_close(); }
 static BOOL root_obscured(struct u32_window *root) {
   RECT r = root->rect, screen;
   if (IsRectEmpty(&r))
@@ -339,8 +355,9 @@ static BOOL root_obscured(struct u32_window *root) {
    * paint.c's DC clipping. The peer keeps painting under them, unseen: its
    * page is whole when they go, and a paint refused here would be missing
    * then (uncovering a window invalidates nothing). */
-  UINT above;
-  const struct u32_window *peer = keys_open(&above);
+  U32_KEY_PASS(keys, 1);
+  const struct u32_window *peer = keys.peer;
+  UINT above = keys.above;
   /* Round 3 (review r2, finding 3): a window that rose with the peer is
    * covered by what is above it in the composition order. */
   BOOL risen = compose_risen(root, peer, above);
@@ -374,7 +391,6 @@ static BOOL root_obscured(struct u32_window *root) {
       break;
     }
   }
-  keys_close();
   return covered;
 }
 /* A window still to paint stays so while it is covered, and USER asks
@@ -604,6 +620,7 @@ BOOL u32_gl_lease_eligible(struct u32_window *w, LONG cw, LONG ch) {
   struct ciuki_display_info d;
   return display_query(&d) && (DWORD)cw == d.width && (DWORD)ch == d.height;
 }
+static void mode_show_answered(void); /* fx-hlreturn round 7 */
 static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
                              DWORD bpp, struct dd_lease *out, BOOL force) {
   U32_GUARD;
@@ -627,6 +644,7 @@ static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
         uint8_t b[16]; desk_put32(b,DESK_V3_LEASE_BORROW);
         desk_put32(b+4,width); desk_put32(b+8,height); desk_put32(b+12,bpp);
         if (!u32_wire(w,DESK_V3_LEASE,b,sizeof(b),-1)) return DD_EXCLUSIVE;
+        mode_show_answered(); /* fx-hlreturn round 7: the desktop's "borrowed" end */
         /* The synchronous wait drops USER. The tuple and both handles must
          * still be the ones whose association the desktop acknowledged. */
         carrier=u32_window(helper);
@@ -682,6 +700,11 @@ static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   lease_waiting=1;
   BOOL granted=u32_wire(w, DESK_V3_LEASE, b, sizeof(b), -1);
   if (u32_window((HWND)hwnd)==w) w->lease_pending=0;
+  /* fx-hlreturn round 7 (review r6, finding 1): granted, the desktop ended
+   * this process's holds before the grant (client.c lease_request); a refusal
+   * keeps USER's, which SetDisplayMode's return ends
+   * (a retried refusal keeps the desktop's too). */
+  if (granted) mode_show_answered();
   /* The wait drops USER. CLOSED or a peer GUI thread can retire/reuse this
    * window slot before the answer; never write the old pointer afterwards. */
   if (u32_window((HWND)hwnd)!=w || w->destroying || w->closing)
@@ -772,6 +795,140 @@ static void release_window(struct u32_window *w) {
  * desk_v3_lease_minimize); the window's next lease request carries it. Only
  * the window's own thread, as SetCooperativeLevel ("must be called by the
  * same thread that created the application window"). */
+/* fx-hlreturn round 6: DirectDraw's show of a hidden exclusive window right
+ * before it asks for the display mode (ddraw native.c exclusive_show). The
+ * desktop grants a mode only to the active application and activates no
+ * hidden window, so the window is shown (SW_SHOWNA) and activated first; on
+ * Windows it appears only after the mode change (Wine 10.0 dlls/ddraw/ddraw.c
+ * device_parent_mode_changed: SetWindowPos(SWP_SHOWWINDOW | SWP_NOACTIVATE)
+ * at the new mode). Its PLACE carries DESK_V3_PLACE_MODE: the desktop keeps
+ * it out of the scene until the mode is answered, so the old desktop stays on
+ * the screen until the mode change, as on Windows, and the window's
+ * contents for the old size are never composed (T23 trial boot 187:
+ * Half-Life's launcher stood 0.7 s on the 1024x768 desktop, first dark, then
+ * drawn, before its 640x480 mode). Only the window's own thread, as
+ * SetCooperativeLevel; any other caller gets a plain ShowWindow.
+ * Round 7 (review r6, finding 3): the hold lasts until the mode's request is
+ * complete, not one ShowWindow: every shown PLACE carries the bit (DirectDraw's
+ * topmost band after the activation), and USER ends it when the desktop answered
+ * (display_lease), at SetDisplayMode's return without an answer
+ * (w32_user_display_show_mode_end), or when the thread blocks idle in its
+ * message loop (u32_display_mode_idle); a ChangeDisplaySettings return ends
+ * none (change_call). */
+static BOOL mode_holds; /* a clear hint: no window has place_mode */
+BOOL W32API w32_user_display_show_mode(uintptr_t hwnd) {
+  HWND h = (HWND)hwnd;
+  {
+    U32_GUARD;
+    struct u32_window *w = u32_window(h);
+    if (w && !w->parent && w->tid == u32_tid() && !(w->style & WS_VISIBLE)) {
+      w->place_mode = 1;
+      w->place_mode_tick = u32_ticks();
+      mode_holds = 1;
+    }
+  }
+  BOOL was = ShowWindow(h, 8 /* SW_SHOWNA */);
+  {
+    U32_GUARD;
+    struct u32_window *w = u32_window(h);
+    if (w && w->place_mode && !(w->style & WS_VISIBLE))
+      w->place_mode = 0; /* not shown after all (a handler hid it): nothing is held */
+  }
+  return was;
+}
+/* fx-hlreturn round 7: the end of window W's hold by USER (internal.h
+ * place_mode): a shown PLACE without DESK_V3_PLACE_MODE, which the desktop
+ * takes as the end (client.c "placed"). One record per hold for the trial
+ * logs. */
+static void mode_show_end(struct u32_window *w, const char *why) {
+  extern int wsprintfA(char *, const char *, ...);
+  if (!w->place_mode)
+    return;
+  w->place_mode = 0;
+  HWND h = w->handle;
+  DWORD held = u32_ticks() - w->place_mode_tick, saved = GetLastError();
+  if (w->wire && !w->closing && (w->style & WS_VISIBLE))
+    (void)u32_place(w);
+  char line[128];
+  wsprintfA(line, "[user32] mode-show-end hwnd=%u why=%s held_ms=%u", (unsigned)U32_PTR(h), why, (unsigned)held);
+  u32_debug_line(line);
+  SetLastError(saved);
+}
+/* The desktop answered a mode request of this process: it ended every hold of
+ * the process itself (client.c mode_show_end_app), nothing is sent. */
+static void mode_show_answered(void) {
+  if (!mode_holds)
+    return;
+  for (UINT i = 0; i < u32_window_end; i++)
+    u32_windows[i].place_mode = 0;
+  mode_holds = 0;
+}
+/* The holds of the calling thread's windows end (WHY for the record); TRUE
+ * when a PLACE was sent. */
+static BOOL mode_show_end_thread(const char *why) {
+  if (!mode_holds)
+    return 0;
+  BOOL sent = 0;
+  DWORD tid = u32_tid();
+  for (UINT i = 0; i < u32_window_end; i++) {
+    struct u32_window *w = &u32_windows[i];
+    if (!w->handle || !w->place_mode || w->tid != tid)
+      continue;
+    mode_show_end(w, why); /* its wait can retire windows; this slot's flag is clear either way */
+    sent = 1;
+    i = (UINT)-1; /* scan again from the start */
+  }
+  BOOL any = 0;
+  for (UINT i = 0; i < u32_window_end && !any; i++)
+    any = u32_windows[i].handle && u32_windows[i].place_mode;
+  mode_holds = any;
+  return sent;
+}
+/* A mode request of this process is at the desktop now: a lease request
+ * waiting for its answer (display_lease), or a ChangeDisplaySettings changing
+ * the mode. Its answer ends every hold of the process (mode_show_answered;
+ * the desktop: client.c lease_request). */
+static BOOL mode_request_pending(void) {
+  if (cds_mode.changing)
+    return 1;
+  for (UINT i = 0; i < u32_window_end; i++)
+    if (u32_windows[i].handle && u32_windows[i].lease_pending)
+      return 1;
+  return 0;
+}
+/* SetDisplayMode returned (ddraw device.c set_mode): a hold its request left
+ * open ends now. The desktop answered no mode request (the same mode's lease
+ * returned from USER's cache, a refusal USER does not retry, a failure before
+ * the request, a refused activation): without this end the window stayed off
+ * the screen until the desktop's time bound (review r6, finding 3). A call
+ * that returned early because a mode request of the process is still at the
+ * desktop (display_lease: lease_pending, cds_mode.changing; a SetDisplayMode
+ * nested in a handler that runs while the first one waits) ends nothing: that
+ * request's answer does, and ending here composed the window on the old
+ * desktop before its mode. */
+void W32API w32_user_display_show_mode_end(uintptr_t hwnd) {
+  U32_GUARD;
+  struct u32_window *w = u32_window((HWND)hwnd);
+  if (w && w->place_mode && !mode_request_pending())
+    mode_show_end(w, "return");
+}
+/* The thread is about to block for input with nothing pending: the
+ * WaitForInputIdle condition (Microsoft Learn, WaitForInputIdle: "waiting for
+ * user input with no input pending"; ReactOS win32ss/user/ntuser/msgqueue.c
+ * IntMsqSetWakeMask signals the process's input-idle event, IdlePing, when a
+ * thread starts its message wait with nothing pending for its wake mask). A
+ * program in a modal loop (a message box in its activation handler) is then
+ * not left invisible behind it. A game still loading polls its queue
+ * (PeekMessage) and never blocks there, so its window stays held until its
+ * mode, as on Windows; ReactOS's co_IntGetPeekMessage also pings at a
+ * PeekMessage without PM_NOYIELD, which this end leaves out for that reason.
+ * While a mode request of the process is at the desktop (mode_request_pending)
+ * its answer ends the holds instead. */
+BOOL u32_display_mode_idle(DWORD mask) {
+  if (!mode_holds || !(mask & (QS_KEY | QS_MOUSEMOVE | QS_MOUSEBUTTON)) || mode_request_pending())
+    return 0;
+  return mode_show_end_thread("idle");
+}
 void W32API w32_user_display_window_changes(uintptr_t hwnd, BOOL allowed) {
   U32_GUARD;
   struct u32_window *w = u32_window((HWND)hwnd);
@@ -1369,8 +1526,7 @@ static BOOL primary_qualifies(struct u32_window *w) {
   RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height};
   /* fx-ddrawtop round 2: "above" in the composition order (compose_key):
    * the lease holder under the foreground peer is not the whole screen. */
-  UINT above;
-  (void)keys_open(&above);
+  U32_KEY_PASS(keys, 1);
   uint64_t key = key_of(w);
   BOOL covered = 0;
   for (UINT i = 0; i < u32_window_end && !covered; i++) {
@@ -1381,7 +1537,6 @@ static BOOL primary_qualifies(struct u32_window *w) {
       continue;
     covered = IntersectRect(&hit, &r, &screen);
   }
-  keys_close();
   return !covered;
 }
 /* Retire the primary's native storage into private window backing. Only a
@@ -1860,13 +2015,13 @@ static void primary_update(void) {
   (void)primary_inputs_changed();
   if (primary_memo_on() && primary_none_memo == primary_generation)
     return;
-  UINT above;
-  (void)keys_open(&above); /* round 3: one pass for every window's check */
   struct u32_window *found = 0;
-  for (UINT i = 0; i < u32_window_end && !found; i++)
-    if (primary_qualifies(&u32_windows[i]))
-      found = &u32_windows[i];
-  keys_close();
+  {
+    U32_KEY_PASS(keys, 1); /* round 3: one pass for every window's check */
+    for (UINT i = 0; i < u32_window_end && !found; i++)
+      if (primary_qualifies(&u32_windows[i]))
+        found = &u32_windows[i];
+  }
   if (found) {
     primary_enter(found);
     return;
@@ -2115,8 +2270,7 @@ static BOOL drawn_over_others(const struct u32_window *w) {
     return 0; /* the lease's own window: the leased screen is its surface from the grant */
   POINT o = u32_surface_origin((struct u32_window *)w);
   OffsetRect(&whole, o.x, o.y);
-  UINT above; /* fx-ddrawtop round 2: below in the composition order */
-  (void)keys_open(&above);
+  U32_KEY_PASS(keys, 1); /* fx-ddrawtop round 2: below in the composition order */
   uint64_t key = key_of(w);
   BOOL over = 0;
   for (UINT i = 0; i < U32_WINDOWS && !over; i++) {
@@ -2126,7 +2280,6 @@ static BOOL drawn_over_others(const struct u32_window *w) {
       continue;
     over = drawn_rect(q, &below) && IntersectRect(&hit, &below, &whole);
   }
-  keys_close();
   return over;
 }
 static void drawn_part_add(struct u32_window *w, RECT r, RECT whole, BOOL first) {
@@ -2203,10 +2356,10 @@ static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
   out->n = 1;
   /* fx-ddrawtop round 4 (review F1): as root_obscured, the peer is
    * covered only by what is above it in the composition order. */
-  UINT above;
-  const struct u32_window *peer = keys_open(&above);
+  U32_KEY_PASS(keys, 1);
+  const struct u32_window *peer = keys.peer;
   /* Round 3 (review r2, finding 3): and so is a window that rose with it. */
-  if (peer != w && !compose_risen(w, peer, above))
+  if (peer != w && !compose_risen(w, peer, keys.above))
     peer = 0;
   uint64_t key = key_of(w);
   for (UINT j = 0; j < u32_window_end && out->n; j++) {
@@ -2237,7 +2390,6 @@ static const struct u32_region *uncovered(struct u32_window *w, RECT r) {
       u32_region_sub(out, piece);
     }
   }
-  keys_close();
   return out;
 }
 /* ROOT's damage R (root-surface coordinates) as screen pixels of the lease. */
@@ -2511,24 +2663,25 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
   DWORD primary=gdi.resident_id;gdi.compose_primary=primary;
   gdi.compose_error=0;
   struct u32_window *order[U32_WINDOWS];
-  UINT n = 0, above;
+  UINT n = 0;
   /* fx-ddrawtop round 2: the foreground peer is composed above the lease
    * holders, as the desktop stacks it (lease_peer). */
-  (void)keys_open(&above); /* fx-hlreturn round 3: each key once */
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
-    struct u32_window *w = &u32_windows[i];
-    if (!w->handle || w->parent || w->destroying || !w->surface.pixels || w->surface.format != 1 ||
-        !IsWindowVisible(w->handle) || IsIconic(w->handle))
-      continue;
-    UINT at = n++;
-    uint64_t key = key_of(w);
-    while (at && key_of(order[at - 1]) > key) {
-      order[at] = order[at - 1];
-      at--;
+  {
+    U32_KEY_PASS(keys, 1); /* fx-hlreturn round 3: each key once */
+    for (UINT i = 0; i < U32_WINDOWS; i++) {
+      struct u32_window *w = &u32_windows[i];
+      if (!w->handle || w->parent || w->destroying || !w->surface.pixels || w->surface.format != 1 ||
+          !IsWindowVisible(w->handle) || IsIconic(w->handle))
+        continue;
+      UINT at = n++;
+      uint64_t key = key_of(w);
+      while (at && key_of(order[at - 1]) > key) {
+        order[at] = order[at - 1];
+        at--;
+      }
+      order[at] = w;
     }
-    order[at] = w;
   }
-  keys_close();
   UINT bytes = gdi.bpp / 8;
   struct primary_clip local_clip;
   struct primary_clip *clip=partial ? &partial->clip : &local_clip;
@@ -2882,8 +3035,7 @@ next_surface:;
  * window covers it here too, so USER composes and presents it before the
  * first GL frame instead of keeping the unrendered GL front. */
 static BOOL gdi_gl_front(void) {
-  UINT above;
-  (void)keys_open(&above); /* fx-hlreturn round 3: each key once */
+  U32_KEY_PASS(keys, 1); /* fx-hlreturn round 3: each key once */
   BOOL front = 0;
   for (UINT i=0;i<u32_window_end && !front;i++) {
     struct u32_window *w=&u32_windows[i];
@@ -2902,7 +3054,6 @@ static BOOL gdi_gl_front(void) {
     }
     front = !covered;
   }
-  keys_close();
   return front;
 }
 /* fx-hlreturn: an uncovered OpenGL window before its renderer's first
@@ -3426,6 +3577,14 @@ static LONG change_call(const char *api, const uint8_t *dm, const struct devmode
   u32_debug_line(line);
   SetLastError(saved);
   LONG result=change_settings(dm,l,flags);
+  /* fx-hlreturn round 7 (review r6, finding 3): a ChangeDisplaySettings
+   * return ends no hold (internal.h place_mode). Only DirectDraw's
+   * SetDisplayMode opens one, on the window's own thread, and every return of
+   * that call ends it (w32_user_display_show_mode_end); a hold seen here is
+   * that call's, this CDS runs inside it (a handler of the activation), and
+   * its mode request is still to come. Ending it here composed the window on
+   * the old desktop before that mode. A granted CDS ended it already at the
+   * desktop (display_lease, client.c lease_request). */
   saved=GetLastError();
   wsprintfA(line,"[user32] display-call api=%s flags=%u null=%u caller=%u result=%d tick_ms=%u phase=return",
       api,flags,!dm,(DWORD)caller,result,GetTickCount());

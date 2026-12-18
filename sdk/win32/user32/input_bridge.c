@@ -43,7 +43,9 @@ void W32API CiukiUserInputSnapshot(struct w32_input_snapshot *out) {
   if (!out)
     return;
   *out = state;
-  out->foreground = u32_foreground;
+  /* fx-hlreturn round 4: DirectInput's foreground check is the program's
+   * view, which names a claimed foreground (internal.h u32_claimed). */
+  out->foreground = u32_foreground_seen();
   out->cursor = u32_pointer;
 }
 void u32_input_notify(HWND hwnd, const struct ciuki_input_event *e, UINT kind) {
@@ -61,6 +63,6 @@ void u32_input_notify(HWND hwnd, const struct ciuki_input_event *e, UINT kind) {
 }
 void u32_input_reset(void) {
   w32_fill(&state, 0, sizeof(state));
-  u32_input_notify(u32_foreground, 0, 2);
+  u32_input_notify(u32_foreground_seen(), 0, 2);
 }
-void u32_input_focus(void) { u32_input_notify(u32_foreground, 0, 3); }
+void u32_input_focus(void) { u32_input_notify(u32_foreground_seen(), 0, 3); }

@@ -393,6 +393,10 @@ struct desk_client {
      * area). shown_ns: when its first complete frame reached the screen;
      * partial: a frame of it was presented before its first DAMAGE. */
     int placeholder, launch_zoomed;   /* launch_zoomed: its launch zoomed from the click (desk_animate_launch) */
+    /* fx-hlreturn round 6: shown by DirectDraw for its display mode
+     * (DESK_V3_PLACE_MODE): out of the scene and of hit testing until this
+     * time, or until the hold ends earlier (client.c mode_show_end); 0 none. */
+    uint64_t mode_show_until;
     /* fx-animfluid round 2: where its launch was clicked (the icon or menu row under the
      * pointer) and when: its first window grows out of that box (desk_animate_open). */
     struct desk_box launch_source;
@@ -2111,7 +2115,10 @@ int ciuki_win32_presenter_pause(struct desktop *, int);
 void desk_native_flags(struct desktop *, int, unsigned);
 void desk_taskbar_raise(struct desktop *);
 static inline int desk_scene_visible(const struct desktop *d,const struct desk_client *c)
-{ return c->window && !c->minimized && !(c->native_flags&DESK_NATIVE_DETACHED) && !desk_client_pending(c) && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
+{ return c->window && !c->minimized && !(c->native_flags&DESK_NATIVE_DETACHED) && !desk_client_pending(c) && !c->mode_show_until && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
+/* fx-hlreturn round 6: the next end of a DESK_V3_PLACE_MODE hold
+ * (UINT64_MAX none), for the loop's wait; desk_animation_tick ends it. */
+uint64_t desk_mode_show_deadline(const struct desktop *);
 int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
 /* fx-alttab: activation left application PID: minimise its full-screen
@@ -2425,6 +2432,23 @@ void desk_animation_reframe(struct desktop *);
 void desk_animation_retarget(struct desktop *, struct desk_box to);
 /* fx-deskopen: launched native window still before its first frame. */
 #define DESK_OPEN_PLACEHOLDER_NS 3000000000ull
+/* fx-hlreturn round 6: the longest DESK_V3_PLACE_MODE hold. DirectDraw asks
+ * for the mode right after the show and its activation; on the T23 trial
+ * (boot 187, Half-Life on round 3) that interval was 0.9 s with another game
+ * running. A program that never asks gets its window composed after this, as
+ * without the hold.
+ * Round 7 (review r6, finding 3): only a safety limit. The hold normally ends
+ * with the request: the mode answered (lease_request, the reactivation) or
+ * refused, the activation refused, the window hidden, or USER's end (a shown
+ * PLACE without the bit) when SetDisplayMode returns without an answer or
+ * the program's thread blocks idle in its message loop
+ * (user32 display.c). The 2 s bound could expire on a slower 1998 PC (or under
+ * paging) between the show and the request, and the window then stood at its
+ * old size on the old desktop again; the activation in between runs the
+ * program's own handlers. 10 s is the kernel's lease timeout: a granted mode
+ * whose program presents no first frame within 10 s is revoked
+ * (src/kernel/core/display_present.c first_frame_deadline). */
+#define DESK_MODE_SHOW_NS 10000000000ull
 void desk_move(struct desktop *, int index, int32_t x, int32_t y);
 void desk_resize(struct desktop *, int index, struct desk_box frame);
 /* fx-w32resize: the frame desk_resize would give the window (limits, steps,

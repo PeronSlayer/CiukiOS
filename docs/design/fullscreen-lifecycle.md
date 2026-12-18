@@ -330,25 +330,12 @@ background); Microsoft Learn, [IDirectInputDevice8::Acquire](https://learn.micro
 unacquired automatically whenever your application moves to the background", "you may want to reacquire devices
 whenever your application is activated".
 
-1. **The first real activation repeats `WM_NCACTIVATE(TRUE)` and `WM_ACTIVATE(WA_ACTIVE)` (review r2, finding 1).**
-   Round 2 activates the hidden window `SetCooperativeLevel(DDSCL_EXCLUSIVE)` names, as Windows does, but the
-   desktop activates no hidden window, so `GetForegroundWindow` still names the other application's window. A program
-   that acquires a `DISCL_FOREGROUND` DirectInput device at `WM_ACTIVATE` got `DIERR_OTHERAPPHASPRIO` and was not
-   told again when `SetDisplayMode` showed the window and the desktop made it the foreground one. On Windows and in
-   Wine the hidden window is the foreground window at once (`set_window_pos` -> `set_foreground_window`), so that
-   Acquire succeeds. That is the closer option, but here it would make the desktop focus a hidden window: `desk_focus`
-   refuses minimised and hidden slots and `DESK_V3_ACTIVATE` answers `-EINVAL` for them, and keyboard routing, the
-   taskbar, Alt-Tab and the lease grant all assume the focused slot is shown. Changing that is a desktop focus-model
-   change for every program, outside this directive. CiukiOS therefore keeps the foreground where the desktop has it
-   and, at the desktop's first real activation of a window whose activation came while it was hidden (`app_unshown`,
-   kept by `w32_user_display_activate_end` too), `activate_thread` sends `WM_NCACTIVATE(TRUE)` and
-   `WM_ACTIVATE(WA_ACTIVE)` once more (`REPEAT`), now with `GetForegroundWindow` naming the window. A program sees one
-   extra activation pair: two `WM_ACTIVATE(WA_ACTIVE)` with no `WA_INACTIVE` between them, which Windows never
-   sends (a switch back on Windows is always preceded by `WA_INACTIVE`); `WM_ACTIVATEAPP` is not repeated (it was
-   sent at the hidden activation, as on Windows) and the focus does not move. This is a recorded deviation: between
-   `SetCooperativeLevel` and the show, `GetForegroundWindow` and DirectInput's check name the other application's
-   window, where Windows names the hidden one, so a program that acquires its input in `WM_ACTIVATEAPP` or at
-   initialisation still fails there (review r3 finding 1, open for round 4).
+1. **The program that acquires its input at `WM_ACTIVATE` (review r2, finding 1).** Round 2 activates the hidden
+   window `SetCooperativeLevel(DDSCL_EXCLUSIVE)` names, as Windows does, but the desktop activates no hidden window,
+   so `GetForegroundWindow` still named the other application's window and a `DISCL_FOREGROUND` Acquire at
+   `WM_ACTIVATE` failed with `DIERR_OTHERAPPHASPRIO`. Round 3 repeated `WM_NCACTIVATE(TRUE)` and
+   `WM_ACTIVATE(WA_ACTIVE)` at the desktop's first real activation; round 4 replaced that repeat with the claimed
+   foreground (round 4, item 1), and a program receives one `WM_ACTIVATE(WA_ACTIVE)`, as on Windows.
 2. **The desktop's policy is asked before a hidden window is activated or shown (finding 2).** `DESK_V3_FOREGROUND`
    gains action 9, `DESK_FG_MAY` (next after `DESK_FG_MENU`; no new opcode): the answer `DESK_V3_ACTIVATE` would give
    for the window now, as if it were shown, with none of its effects (no focus change, taskbar flash, background move
@@ -362,7 +349,8 @@ whenever your application is activated".
    `WM_ACTIVATE(WA_INACTIVE)`, `WM_ACTIVATEAPP(FALSE)`, the focus leaves), once. No two applications then believe they
    are active, and a program that retries every frame shows nothing and makes no taskbar button flash. When the
    activation is refused after the policy allowed it (the state changed in between), the window is hidden again and
-   the same end applies.
+   the same end applies. Round 4 (item 2 below) changes the refused case: the window is shown without activation and
+   its taskbar button flashes once, so the user can still reach it.
 3. **Windows that rose with the foreground window are compared in composition order (finding 3).** `root_obscured`,
    `uncovered` and `paint.c`'s DC clipping decided "above" with `stacked_above` (Windows band and owner order) for a
    window owned by the lifted peer. A non-topmost tool window owned by the foreground window and shown over a topmost
@@ -371,5 +359,307 @@ whenever your application is activated".
    (`u32_display_risen`).
 4. **Composition keys once per pass (finding 6).** `root_obscured`, `uncovered`, `primary_qualifies`,
    `primary_update`, `drawn_over_others`, `gdi_compose_pixels` and `gdi_gl_front` compared `compose_key` pairs inside
-   loops over the window table. A pass (`u32_display_keys_open`/`close`, nested passes share the outermost one)
-   computes every key once into a table and the loops read it.
+   loops over the window table. A pass computes every key once into a table and the loops read it; nested passes
+   share the outermost one. Round 4 (item 3 below) made the pass scoped (`U32_KEY_PASS`).
+
+### fx-hlreturn round 4 (2026-12-18): the claimed foreground and the reachable refused window
+
+Sources: Wine 10.0 `dlls/win32u/input.c:2113` (`set_foreground_window`: the server's foreground changes at `:2122`
+before `set_active_window` sends `WM_ACTIVATEAPP(TRUE)` at `:1985`, so `GetForegroundWindow` names the new window
+inside that message), `dlls/dinput/device.c:487` (Acquire of a `DISCL_FOREGROUND` device:
+`impl->win != GetForegroundWindow()` gives `DIERR_OTHERAPPHASPRIO`), `dlls/ddraw/ddraw.c:5008`
+(`device_parent_mode_changed`: the mode shows the window with `SWP_SHOWWINDOW | SWP_NOACTIVATE`),
+`dlls/win32u/window.c:4647` (`SW_SHOWNA`), `dlls/ddraw/tests/ddraw7.c:5932` (`test_coop_level_activateapp`, run on
+Windows: `WM_ACTIVATEAPP` at `SetCooperativeLevel(DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN)`); Microsoft Learn,
+[SetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow)
+("An application cannot force a window to the foreground while the user is working with another window. Instead,
+Windows flashes the taskbar button of the window to notify the user."),
+[ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow) (`SW_SHOWNA`: "similar
+to SW_SHOW, except that the window is not activated"),
+[WM_ACTIVATEAPP](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-activateapp) ("Sent when a window belonging
+to a different application than the active window is about to be activated") and
+[GetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow);
+ReactOS `win32ss/user/ntuser/focus.c` (`co_IntSetForegroundAndFocusWindow`: the refused path activates the window
+in its thread, `IntUserSetActiveWindow` on the same queue or a posted `WM_ASYNC_SETACTIVEWINDOW`; its flash is a
+`FIXME`, so the flash follows Microsoft Learn); GCC
+manual, [Common Variable Attributes](https://gcc.gnu.org/onlinedocs/gcc/Common-Variable-Attributes.html) (`cleanup`,
+also implemented by Clang).
+
+1. **The claimed foreground (review r3, finding 1).** When the desktop's policy allows the activation of a hidden
+   exclusive window (`DESK_FG_MAY`, round 3), USER makes that window the program's foreground window before any
+   activation message is sent: `u32_claimed` (`internal.h`). `GetForegroundWindow`, the DirectInput snapshot
+   (`CiukiUserInputSnapshot().foreground`) and DirectInput's focus notice read `u32_foreground_seen()`, the claimed
+   window while there is one. A `DISCL_FOREGROUND` Acquire in `WM_ACTIVATEAPP`, in `WM_ACTIVATE` or at
+   initialisation between `SetCooperativeLevel` and `SetDisplayMode` succeeds, and a loop that waits for
+   `GetForegroundWindow() == hWnd` ends at once, as on Windows. `SetForegroundWindow` of the claimed hidden window
+   answers TRUE without asking the desktop. The desktop keeps its own foreground (`u32_foreground`) until
+   `SetDisplayMode` shows the window and asks for it. Inside USER (`compose_peer`, the composition) and in DirectDraw
+   (`application_active`, through the private `w32_user_display_foreground`, `user_surface.h`) the desktop's word
+   still decides. The desktop's activation of the claimed window changes nothing the program can see: the round-3
+   repeat is gone and the program receives exactly one `WM_ACTIVATE(WA_ACTIVE)`, and `EVENT_SYSTEM_FOREGROUND` is
+   not sent again. The claim ends at:
+   - the desktop's activation of any window of the process;
+   - a refusal at `SetDisplayMode`, before `WM_ACTIVATEAPP(FALSE)`;
+   - the end of the exclusive level, silently (round 2);
+   - the window's destruction;
+   - `SetActiveWindow(0)`;
+   - a background activation of another window.
+
+   Remaining deviation: until the desktop activates the window, the keyboard still goes to the other application,
+   and that application is not told that it lost the foreground.
+2. **A program refused the foreground stays reachable (finding 3).** For an application that is not the active one,
+   DirectDraw's `exclusive_show` now shows a hidden window with `SW_SHOWNA` and asks for the foreground once
+   (`SetForegroundWindow`, a `DESK_V3_ACTIVATE`), as Windows' DirectDraw shows the window with its mode
+   (`SWP_NOACTIVATE`). Refused by the foreground lock, the desktop flashes the window's taskbar button (fx-xprocwin
+   round 2: `fg_admit` -> `desk_notice_attention`; the button stays highlighted until the window is activated),
+   `SetDisplayMode` fails with `DDERR_NOEXCLUSIVEMODE`, and the window waits shown and not active (`unshown.refused`).
+   USER ends the program's activation of the window: the claimed form sends `WM_NCACTIVATE(FALSE)`,
+   `WM_ACTIVATE(WA_INACTIVE)`, `WM_ACTIVATEAPP(FALSE)` and moves the focus away; the background form sends the same
+   without `WM_ACTIVATEAPP`. The order depends on who refuses. When `DESK_FG_MAY` refuses, the end comes first, then
+   the window is shown (`SW_SHOWNA`) and the one foreground request flashes its button. When the policy allows (or
+   is not asked, round 5) and the activation itself is refused, the window is shown, the request flashes, and the
+   end follows (`activate_may(hwnd, U32_DISPLAY_REFUSED)`, `native.c` `unshown_show`). Retries only ask
+   `DESK_FG_MAY`: nothing more is shown, flashed or activated. The user's
+   click on the button (or on the window) is a complete activation: `WM_ACTIVATEAPP(TRUE)`, `WM_NCACTIVATE(TRUE)`,
+   `WM_ACTIVATE(WA_ACTIVE)` and the focus, with the window already the foreground one. A program that waits for
+   `WM_ACTIVATEAPP(TRUE)` then retries, and the mode is set. Deliberate deviation, recorded for review: a refused
+   foreground leaves the window active in its own thread (ReactOS `co_IntSetForegroundAndFocusWindow`), and
+   activating the thread's active window again sends no new `WM_ACTIVATE` (Wine 10.0 `set_active_window`,
+   `dlls/win32u/input.c:1922`: `if (previous == hwnd) ... goto done`). CiukiOS ends the background activation at the
+   refusal so that `WM_ACTIVATE(WA_ACTIVE)` arrives with the foreground, which a program that acquires DirectInput at
+   `WM_ACTIVATE` needs.
+3. **Scoped composition-key pass (finding 4).** `U32_KEY_PASS(name, open)` declares a pass that ends when its scope
+   ends (`__attribute__((cleanup))`), so an early return cannot leave the depth raised. `u32_display_keys_begin` at
+   depth 0 computes the keys and clears the slots a shorter table left. All eight callers use it: seven in
+   `display.c`, plus `paint.c`'s DC clipping. The exported `u32_display_keys_open`/`close` pair is gone.
+4. **Re-checked after the desktop's round trip; a refusal on another thread (finding 5).**
+   `w32_user_display_activate_app` asks the desktop's policy, and the wait dispatches desktop events and runs window
+   procedures. Afterwards it checks again that the window exists, is hidden and top-level, that the thread is not
+   already active with it, and that no window of the process has become the desktop's foreground
+   (`application_active`). When `SetDisplayMode` is refused on a thread other than the window's (a renderer
+   thread), `w32_user_display_activate_may` ends the claim at once and sends `U32_FOREGROUND` notice 4 to the
+   window's thread with `SendNotifyMessage`, which does not wait. That thread ends its own activation of the window
+   the next time it reads messages, because the activation messages belong to it. A stale notice (the desktop
+   activated the window in between) does nothing.
+5. **Host cases (finding 6).** The harness delivers the desktop's activation inside `SetDisplayMode`'s lease round
+   trip (`hr_r4_mode`), as on the real system. The sub-case "allowed at `SetCooperativeLevel`, refused at
+   `SetDisplayMode`" is a case of its own (`modefail`). It fails on round 2 (`da57b256a`) at `app_off==1 && inactive==1`
+   and on round 3 (`165398c73`) at `IsWindowVisible(w) && hr_flashes==1`.
+
+| Case (`tests/host/win32/test_hlreturn.py`) | Finding | Round 3 base fails at |
+| --- | --- | --- |
+| `round4_appacquire` | 1 | `hr_app_state && hr_app_foreground` (WM_ACTIVATEAPP(TRUE) without the foreground) |
+| `round4_initacquire` | 1 | `acquired==0` (Acquire between the two calls) |
+| `round4_fgwait` | 1 | `turns==0` (a loop waiting for `GetForegroundWindow() == hWnd`) |
+| `round4_once` | 1 | `hr_count(w,WM_ACTIVATE,1,0)==1` (one WA_ACTIVE) |
+| `round4_reachable` | 3 | `IsWindowVisible(w) && flashes==1` |
+| `round4_modefail` | 3, 6 | `IsWindowVisible(w) && hr_flashes==1` |
+| `round4_notice` | 5 | `app_off==1` (refusal on another thread) |
+| `round4_requery` | 5 | `GetActiveWindow()==box` (state re-checked after the query) |
+
+The desktop side is `hlreturn_reachable` in `tests/host/desktop/v3_test.c`: a hidden window shown without
+activation, a refused activation that flashes its button, `DESK_FG_MAY` retries that change nothing, and the click
+that activates the window and lets its requests through.
+
+### fx-hlreturn round 5 (2026-12-18): review r4 findings
+
+Sources: Wine 10.0 `dlls/win32u/input.c:1915` (`set_active_window`: `if (previous == hwnd) ... goto done`, so the
+thread's active window activated again receives no `WM_NCACTIVATE`/`WM_ACTIVATE`), `:2113` (`set_foreground_window`
+calls `set_active_window` only when `previous != hwnd`), `dlls/dinput/dinput_main.c:171` (`cbt_hook_proc`:
+`HCBT_ACTIVATE` -> `handle_foreground_lost`, `:143`, which unacquires every `DISCL_FOREGROUND` device of the
+window that loses the activation), `dlls/dinput/mouse.c:387` (`mouse_unacquire`: an exclusive mouse releases its
+`ClipCursor`), `dlls/dinput/device.c:488` (Acquire: `impl->win != GetForegroundWindow()` gives
+`DIERR_OTHERAPPHASPRIO`); Microsoft Learn,
+[SendNotifyMessage](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendnotifymessagea) and
+[SetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow);
+the desktop's pointer record (`apps/desktop/client.c` `DESK_V3_POINTER`: a request from a background input is kept
+dormant; `apps/desktop/input.c` `desk_pointer_wake` applies it at the activation; `desk_v3_pointer_release` releases
+only the active state).
+
+1. **Refused at the level, allowed later (review r4, finding 1).** A window refused at `SetCooperativeLevel` is the
+   thread's active window in the background (round 3). Activating it again sends no `WM_ACTIVATE` (Wine
+   `set_active_window`), so round 4's claim or the desktop's activation gave only `WM_ACTIVATEAPP(TRUE)` and
+   `WM_NCACTIVATE(TRUE)`, and a program that acquires DirectInput at `WM_ACTIVATE` had no input in the game. Round 4's
+   decision 1 (end the background activation at a refusal) now holds at an allowed activation too: when
+   `DESK_FG_MAY` allows `SetDisplayMode` (`w32_user_display_activate_may`) or a later `SetCooperativeLevel`
+   (`w32_user_display_activate_app`), USER first ends the background form (`unshown_background`: the thread holds
+   the hidden window active, `active_background`, without `app_active`) with `WM_NCACTIVATE(FALSE)`,
+   `WM_ACTIVATE(WA_INACTIVE)` and the focus out. The activation that follows is complete: `WM_ACTIVATEAPP(TRUE)`,
+   `WM_NCACTIVATE(TRUE)`, `WM_ACTIVATE(WA_ACTIVE)` at the foreground, the focus. On a renderer thread the window's
+   thread is told with `U32_FOREGROUND` notice 5, which it reads before the desktop's activation.
+2. **A repeated `SetCooperativeLevel` while refused sends nothing (finding 2),** as on Windows and in round 3: the
+   window is already the thread's active window.
+3. **A refusal the policy did not predict ends the claim at once (finding 3).** For a window the program showed
+   itself (`SetDisplayMode` does not ask the policy for a visible window) and for the ddraw-windowed shim's primary
+   surface (a show that is not required), the first refused foreground request now ends the claim and the
+   activation (`U32_DISPLAY_REFUSED`), and the later retries ask only `DESK_FG_MAY`: one flash from DirectDraw.
+4. **One notice at a time (finding 4).** A refusal on another thread sends notice 4 only when there is something to
+   end (the claim, or the window thread's `app_unshown`), and not again while one is on its way (`notice_sent`,
+   cleared when the window's thread reads it or the window goes).
+5. **Every end of the claim reaches DirectInput (finding 5).** `SetActiveWindow(0)` and the end of the level now call
+   `u32_input_focus`, as the other ends did: a `DISCL_FOREGROUND` device acquired during the claim is lost, as Wine's
+   `handle_foreground_lost` unacquires it. A pointer state asked for during the claim (an exclusive DirectInput
+   mouse: capture, clip, relative, hidden) is kept dormant by the desktop, which never releases a dormant record
+   itself; `CiukiUserInputPointer` remembers the window (`pointer_dormant`) and sends the release when the state
+   ends, so the user's later click no longer applies a hidden, clipped pointer that no device holds.
+6. **`unshown_show` re-checks its state (finding 6).** The policy's answer can run the program's
+   `WM_ACTIVATE(WA_INACTIVE)` handler on its thread; when that handler leaves the exclusive level, `SetDisplayMode`
+   returns `DDERR_NOEXCLUSIVEMODE` without showing or asking anything.
+7. Item 2 of round 4 above now states both orders (finding 7).
+
+| Case (`tests/host/win32/test_hlreturn.py`) | Finding | Round 4 base (`fa6113412`) fails at |
+| --- | --- | --- |
+| `round5_lateallow` | 1 | `hr_di_tries==2` (refused at the level, allowed at the mode) |
+| `round5_relevel` | 1 | `hr_di_tries==2` (allowed at a second `SetCooperativeLevel`) |
+| `round5_latenotice` | 1 | `hr_di_tries==2` (allowed on a renderer thread) |
+| `round5_repeat` | 2 | `!repeat` (18 messages for three repeated calls) |
+| `round5_shownfail` | 3 | `app_off==1 && inactive==1 && !fg` (a window the program showed) |
+| `round5_primaryfail` | 3 | `app_off==1 && inactive==1 && !fg` (the shim's primary surface) |
+| `round5_noticeonce` | 4 | `n1==n0+1` (four notices for four refusals) |
+| `round5_dinoactive` | 5 | `state!=0` (`SetActiveWindow(0)`) |
+| `round5_diend` | 5 | `mouse_state!=0 && released==1` (DDSCL_NORMAL with an exclusive mouse) |
+| `round5_ptrrelease` | 5 | `released==1 && !held` (the refusal with an exclusive mouse) |
+| `round5_reenter` | 6 | `!visible && !flashes` |
+| `round5_stale`, `round5_gone` | review gaps | pass on both: a stale notice, a notice to a destroyed window |
+
+### fx-hlreturn round 6 (2026-12-18): review r5 findings and the T23 launch
+
+Sources: Wine 10.0 `dlls/win32u/input.c` `set_active_window` (`previous == hwnd`: nothing is sent; the previous
+window's `WM_NCACTIVATE(FALSE)` and `WM_ACTIVATE(WA_INACTIVE)` carry the new active window as lParam, 0 for
+`set_active_window(0)`), `dlls/ddraw/ddraw.c` `device_parent_mode_changed` (the exclusive window is placed at the new
+mode with `SWP_SHOWWINDOW | SWP_NOACTIVATE` after the mode change), `dlls/ddraw/tests/ddraw7.c` `test_window_style`
+(after `SetCooperativeLevel(DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN)` a hidden window stays hidden on Windows); Microsoft
+Learn, [WM_ACTIVATE](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate) ("If the low-order word of
+wParam is WA_INACTIVE, lParam is the handle to the window being activated ... This handle can be NULL") and
+[IDirectDraw7::SetDisplayMode](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setdisplaymode).
+
+1. **Every route to the foreground ends the background form (review r5, finding 1).** Round 5 ended it only at
+   DirectDraw's two entries, so the program's own `ShowWindow`, the user's click after a refused show and a
+   renderer-thread `SetDisplayMode` whose desktop event the window's thread read before notice 5 still gave
+   `WM_ACTIVATEAPP(TRUE)` without `WM_ACTIVATE(WA_ACTIVE)`. The end is now in `activate_thread` itself (`focused &&
+   active && unshown_background`), where every activation converges: one `WA_INACTIVE` first, then the complete
+   activation. The ASK-time end in `w32_user_display_activate_may`, the end in `w32_user_display_activate_app`'s
+   allowed branch and notice 5 (`U32_DISPLAY_NOTICE_BACKGROUND`) are gone.
+2. **No `WA_INACTIVE` inside DirectDraw's policy query (finding 2).** The deviation's message now comes inside the
+   desktop's activation, after the show: a handler that leaves exclusive mode there no longer strands a hidden,
+   inactive window.
+3. **DirectDraw keeps tracking the hidden window after its claim (finding 3).** `dd_native_exclusive_window` restores
+   `unshown` after `activate_app` when the program's handler left the level and `device.c` kept it.
+4. **lParam as Windows (finding 4):** the deactivated window's pair names the window being activated, 0 when the
+   thread loses the activation.
+5. **The dormant pointer is released when the claim ends at another window (finding 5)** of a different root
+   (`pointer_release_dormant`).
+6. **The show for the mode is not composed on the old desktop (T23 trial boot 187, item 3).** The desktop grants a
+   mode only to the active application and activates no hidden window, so DirectDraw shows the waiting exclusive
+   window and asks for its activation before the mode; Windows shows it only after the mode change. On the T23
+   Half-Life's launcher stood about 0.7 s on the 1024x768 desktop (first a dark 640x480 rectangle, then the dialog
+   drawn) before its 640x480 mode. DirectDraw now shows it through `w32_user_display_show_mode`: the PLACE carries
+   `DESK_V3_PLACE_MODE` (state 0 | 4) and the desktop keeps the window out of the scene and of hit testing until a
+   mode request of its application is answered (granted or refused), its activation is refused (it then waits on
+   the desktop, reachable, as in round 4), it is hidden, or `DESK_MODE_SHOW_NS` (2 s) passes. A window already on
+   the screen is never taken off it. The program's own `ShowWindow`, the shim's primary surface and the window of
+   an already active application carry no bit.
+
+| Case | Item | Round 5 base (`e2bfe2ffd`) fails at |
+| --- | --- | --- |
+| `round6_showlate`, `round6_showclick`, `round6_noticerace` | 1 | `hr_di_tries==2 && hr_di_last==0` |
+| `round6_lateallowreenter` | 2 | `visible && active` |
+| `round6_relevelreenter` | 3 | `IsWindowVisible(w) && w32_user_display_foreground()==U32_PTR(w)` |
+| `round6_lparam` | 4 | `lp_off==0 && nc_off==0` |
+| `round6_ptrother` | 5 | `released==1 && !held` |
+| `round6_modeshow` | 6 | `modes==1 && !shows` |
+| `round6_desktop` (desktop `hlreturn_mode_show`) | 6 | round 5's `client.c` takes the bit as a state |
+| `round6_claimkeys`, `round6_renderer` | review gaps | pass on both: the keyboard during a claim, `SetDisplayMode` on a renderer thread |
+
+### fx-hlreturn round 7 (2026-12-18): review r6 findings
+
+Sources: Microsoft Learn,
+[WaitForInputIdle](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-waitforinputidle) ("Waits
+until the specified process has finished processing its initial input and is waiting for user input with no input
+pending"; "If the process has multiple threads, the WaitForInputIdle function returns as soon as any thread becomes
+idle") and [WM_ACTIVATE](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate) (for `WA_INACTIVE`,
+lParam "is the handle to the window being activated"); ReactOS `win32ss/user/ntuser/message.c` (`IdlePing` sets the
+process's input-idle event; `co_IntGetPeekMessage` calls it unless `PM_NOYIELD`) and `win32ss/user/ntuser/msgqueue.c`
+(`IntMsqSetWakeMask` calls it when a thread begins its message wait with nothing pending for its wake mask); Wine 10.0
+`server/queue.c` `check_thread_queue_idle` (sets the process's `idle_event` unless the thread's wake mask is
+`QS_SMRESULT`), `dlls/ddraw/ddraw.c`
+`device_parent_mode_changed` (`SetWindowPos(..., SWP_SHOWWINDOW | SWP_NOACTIVATE)` after the mode change) and
+`dlls/win32u/input.c` `set_active_window` (`previous == hwnd`: nothing is sent); this tree's
+`src/kernel/core/display_present.c` (`first_frame_deadline = deadline_after_ms(10000)` at every grant: the lease
+timeout).
+
+1. **The hold ends before the grant is evaluated (finding 1).** `lease_request` ended the hold of the application at
+   its very end, after the grant's `v3_lease_event`, lease restore and `desk_v3_restack`. The restack's
+   `desk_v3_present_update` therefore still saw the drawable out of the scene. It took the grant for a hidden
+   drawable and started the black "hide" hold (`transition=hold cause=hide`). With a visible window of the same
+   program beside it, it instead chose a composed lease, which released the game's pointer at the grant.
+   - The hold now ends first in the success branch, and in `DESK_V3_LEASE_BORROW` and `desk_v3_reactivate`.
+   - The `DESK_V3_PLACE` handler applies the bit before `v3_place`, so its restack sees the scene as it will be.
+2. **The dormant pointer release keeps a re-acquire made during its wait (finding 2).** The release is built from
+   explicit arguments (`pointer_request_state(h, 0, 0, 0)`). It no longer clears `relative_window` and
+   `u32_input_exclusive` around the request and writes them back afterwards. That write-back replaced the state a
+   `WM_ACTIVATE` handler dispatched by the request's wait had just asked for (a DirectInput re-acquire).
+3. **The hold lasts for the mode's request, and every return ends it (finding 3).**
+   - **The bit on every PLACE of the hold.** USER keeps `place_mode` for the whole hold, so every shown PLACE of the
+     window carries `DESK_V3_PLACE_MODE`, including DirectDraw's topmost band after the activation. The state may be
+     0 or 3: a window created maximised is held too.
+   - **USER's own end.** A shown PLACE without the bit ends the hold at the desktop (`end=placed`). A hiding or
+     minimising PLACE ends it too (`end=hidden`).
+   - **The desktop's ends:**
+     - The answer to a mode request of the application: `granted` or `borrowed`, or a refusal (`mode-refused`).
+     - A refusal that USER retries keeps the hold for the retry: `EBUSY` while the program has the desktop's focus,
+       `EAGAIN`, `ETIMEDOUT` and `EINTR` (`user32/desktop.c` `u32_wire`).
+     - A refused activation, as before.
+   - **USER's ends** (`[user32] mode-show-end ... why=`):
+     - The desktop answered (`display_lease`): nothing is sent.
+     - `SetDisplayMode` returns (`ddraw device.c` `set_mode` → `dd_native_exclusive_shown` →
+       `w32_user_display_show_mode_end`, `why=return`). This covers the same mode answered from USER's cached lease,
+       a refusal USER does not retry, a failure before the request and a refused activation. A call that returned
+       early because a mode request of the process is still at the desktop (`lease_pending`, `cds_mode.changing`:
+       a `SetDisplayMode` nested in a handler that runs while the first one waits) ends nothing; that request's
+       answer does.
+     - The thread blocks in its message wait (`MsgWaitForMultipleObjectsEx` with keyboard or mouse input in its wake
+       mask, the wait of `GetMessage` and `WaitMessage`) and no mode request of the process is at the desktop
+       (`why=idle`). This is the WaitForInputIdle condition, as ReactOS signals it at `IntMsqSetWakeMask`. A program
+       in a modal loop inside its activation handler is then not left off the screen.
+   - **No idle end at `PeekMessage`.** ReactOS also pings at a `PeekMessage` without `PM_NOYIELD`. That would end the
+     hold of a game that polls its queue while it still loads, before its mode: the old-desktop composition of trial
+     boot 187 again. Windows needs no such bound, because it shows the window only after the mode change
+     (`device_parent_mode_changed`). The hold is a CiukiOS ordering device, so the narrower condition loses nothing
+     on Windows' side.
+   - **The time bound** (`DESK_MODE_SHOW_NS`) is only a safety limit now: 10 s, the kernel's lease timeout. The 2 s
+     of round 6 could expire between the show and the request on a slower 1998 PC or under paging (the T23 needed
+     1.1 s), putting the window on the old desktop again.
+   - **ChangeDisplaySettings ends no hold** (decision, report 7). Only DirectDraw's `SetDisplayMode` opens a hold, on
+     the window's thread, and each of its returns ends it. A hold seen at a CDS return therefore belongs to that call
+     (the CDS runs in one of its handlers), and its mode request is still to come. A granted CDS ends the
+     application's holds at the desktop and in USER, like any grant.
+4. **The synthetic pair names the window being activated (finding 4).** The `WM_NCACTIVATE(FALSE)` and
+   `WM_ACTIVATE(WA_INACTIVE)` that end the background form, right before the same window's complete activation,
+   carry that window `h` as lParam (`unshown_inactive_for`). This is the documented meaning ("the window being
+   activated") and round 5's behaviour. Round 6 sent 0, which a program reads as another application taking the
+   screen. Wine sends no pair here at all (`previous == hwnd`), so the pair itself remains the recorded deviation of
+   round 5. Real deactivations are unchanged: the new active window, or 0 when the thread loses the activation.
+
+| Case | Finding | Round 6 base (`783da6cc0`) fails at |
+| --- | --- | --- |
+| `round7_desktop` (`v3_test.c` `hlreturn_mode_show`, `hlreturn_mode_hold`) | 1, 3 | `!d.v3_mode_hold_until && !d.v3_lease_composed && present_blacks==blacks` (`hold_until=2500000000 blacks=1`) |
+| `round7_ptrreacquire` | 2 | `u32_input_exclusive==w` |
+| `round7_holdcached`, `round7_holdbusy` | 3 | `hr_hold_at_lease && !hr_hold_open` |
+| `round7_holdidle` | 3 | `idle_end` |
+| `round7_holdmax` | 3 | `max_modes && max_modes==hr_hold_bits` |
+| `round7_holdcds`, `round7_holdpoll`, `round7_holdnested` | 3 | `hr_hold_at_lease` |
+| `round7_synthlparam` | 4 | `lp_off==U32_PTR(w) && nc_off==U32_PTR(w)` |
+
+The USER cases model the hold as the round-7 desktop keeps it (`hlreturn_test.inc` `hr_r7_reply`). Round 6's USER
+sends the topmost band without the bit, so under that protocol its hold already ends before the mode is asked for.
+The hold cases therefore fail on it at "held until the mode was asked for", before their own end rule. Each end
+rule is proven against a mutant of this tree instead (`build/codex/hlreturn7/mutants.py`):
+
+| Mutant | Case | Killed at |
+| --- | --- | --- |
+| no `dd_native_exclusive_shown` at `SetDisplayMode`'s return | `holdcached`, `holdbusy` | `!hr_hold_open` |
+| the return ends the hold while a request is pending | `holdnested` | `!hr_handler_ends ...` |
+| a ChangeDisplaySettings return ends the holds | `holdcds` | `!hr_handler_ends ...` |
+| the idle end also at `PeekMessage` (ReactOS's ping) | `holdpoll` | `!hr_handler_ends ...` |
+| no idle end in the message wait | `holdidle` | `idle_end` |
