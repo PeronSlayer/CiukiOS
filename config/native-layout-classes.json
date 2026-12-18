@@ -30736,6 +30736,10 @@
     "src/kernel/core/display_present.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ca759177ca107fccb8a3fb2753145c89f5f73e63bc4de40da206c644ca6e0841", [1099]],
+         ["7aede8bdaee95db1b77d89c9bc486562d806b2e5aa3f0385642ff358800ac290", [1098]],
+         ["a4011abc73438fd82e233dc346114ecce6011804b8c2544e1437fc2166d01467", [1097]],
+         ["a92faacf0abd1f84f4f08285e1b06585fb3af977c7a0894212abb2fd39e9c755", [1090]],
          ["c412a22d87e20a7f33cfe9aa52bc88b3f11729efce7903a461bc502b0a4d6bcc", [2577]],
          ["8633000c33eae07da3937068f7c0fa9535f5eeeb41f207dacfeccce38f94365a", [2609]],
          ["8493528031d6c4b5a068bba3c2555ad86b181587a700137a9b043b9740c8b4ae", [2608]],

@@ -265,8 +265,10 @@ display:
   nouveau_context_init` allocates a hardware FIFO channel
   (`nouveau_channel_alloc`), so `sdk/mesa/drivers/nouveau/nouveau.c create`
   refuses `read_only` (line 363).
-- **Intel gen2**: classic i915 (`GL_MODULE_FAMILY_I915_CLASSIC`), the 830M,
-  845G, 852GM/855GM and 865G (`intel2d/i915/device.c` gen2 PCI IDs).
+- **Intel gen2**: classic i915 (`GL_MODULE_FAMILY_I915_CLASSIC`), the 830M
+  (0x3577), 845G (0x2562), 852GM/855GM (0x3582), 854 (0x358e) and 865G
+  (0x2572): the gen2 PCI IDs of `intel2d/i915/device.c`, taken from Linux
+  `include/drm/i915_pciids.h` (the 854 was added in round 3 after review r2).
   `sdk/mesa/drivers/i915/i915.c create` refuses `read_only` (line 479).
 
 On both, `wined3d_caps_gl_ctx_create` fails ("Failed to make caps GL context
@@ -346,6 +348,41 @@ records per process plus one `suppressed` line:
 The `api` must be one of the eleven wrapped methods, the module must be
 `d3d8.dll` (version 8) or `d3d9.dll` (version 9), and every field is a
 hexadecimal number. Strings are never sent.
+
+Round 3 (review r2 findings 1 and 3). The first answers win, so a long
+enumeration could push out the answer that explains an exit. Both bounds now
+keep 16 more records for the deciding answers: `GetDeviceCaps`,
+`CreateDevice`, any failed call, and an adapter or mode count of 0. In each
+module that is 96 records plus 16; in the kernel, 128 plus 16, counted in
+`d3d_query_reserved`. A module claims a slot with a compare-exchange that
+never passes its cap. It resolves `w32_diag` once in `d3dN_init`, before
+`wined3d_mutex_lock`, so no IDirect3D method calls `GetModuleHandleA` under
+the program's locks. Tests: `tests/host/win32/d3d9/platform.c`
+(`--gl-refused`) for the modules and `tests/host/win32/diagnostics/kernel_test.c`
+for the kernel.
+
+The winediag ERR of GTA III alone (round 3 item 4, T23 boot 187, pid 50) is
+not an adapter failure. Wine 9 `wined3d_adapter_gl_init` has two winediag
+ERRs:
+
+- "Requested invalid GL version" appears only with a `MaxVersionGL` below
+  1.0. The platform patch sets 1.5.
+- "You are using the backbuffer for offscreen rendering" is printed by every
+  adapter that initialises while `ORM_BACKBUFFER` is the setting.
+  `ORM_BACKBUFFER` is the platform patch's default (`wined3d_main.c`): the
+  period Mesa drivers have no framebuffer objects.
+
+The log fits only the second one. After the ERR, the process looked up
+`gl_caps_format`, `gl_caps_gamma` and `gl_caps_window`. Those are the steps
+after `wined3d_driver_info_init` in that function: pixel formats, then format
+information, then gamma and window answers. The process also has no `no-hal`
+record, unlike pid 28 of the same boot. The second adapter (c=32) printed
+nothing new because ntdll sends one record per (channel, function) and
+process (`wine_debug.c`). The round 2 `wine-text` record names the message.
+`tests/host/win32/d3d9 --caps-mode-change=none` (Savage, 1024x768 at 32 and
+16 bpp, 1018x741 capability window, no mode change) checks two things: the
+adapter keeps its HAL, and the only ERRs of `wined3d_adapter_gl_init` are
+that notice.
 
 Protection trace hand-over (round 2, review r1 finding 3). On the T23
 trial, GTA III's API trace (fx-gtasd/fx-gtantdll, ntdll

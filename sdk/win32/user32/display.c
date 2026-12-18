@@ -2325,6 +2325,70 @@ void u32_display_drawn(struct u32_window *root, RECT r) {
   if (gdi_leased && !EqualRect(&before, &root->drawn))
     placement_drawn(root);
 }
+/* fx-gtad3d round 3 (item 1): the GDI part of an OpenGL window, its child
+ * windows. Wine 10.0 composes a window with a pixel format without its
+ * client area but with every child window's visible rectangle added back
+ * (server/window.c get_surface_region and clip_pixel_format_children: "add
+ * the visible rect", "subtract the client rect if it uses a custom pixel
+ * format"); a top-level GL window with children renders off screen
+ * (winex11.drv/opengl.c needs_offscreen_rendering), so the children stay
+ * above its frames. On Windows 98 GDI draws on the primary surface, clipped
+ * to the window: a DirectShow video renderer (Wine 10.0 quartz
+ * videorenderer.c: GetDC and StretchDIBits on its window) made a child of a
+ * full-screen Direct3D window with IVideoWindow::put_Owner (quartz
+ * window.c: WS_CHILD, SetParent) shows the movie, as GTA III's intro does.
+ * Here a child draws into its top-level window's surface: the part is the
+ * union of the visible child windows (none with a pixel format of its own),
+ * clipped by their ancestors and the client area, in surface coordinates,
+ * inside what was drawn into that surface. NULL: no such child. Slots are
+ * per window, so a composition walking several GL windows keeps each one's
+ * pieces; more GL windows with children than slots keep the old rule. */
+#define GL_GDI_PARTS 4
+static struct drawn_part gl_gdi_parts[GL_GDI_PARTS];
+static const struct drawn_part *gl_gdi_part(struct u32_window *w) {
+  if (!w || !w->handle || w->parent || !w->pixel_format || !w->surface.pixels)
+    return 0;
+  RECT whole = {0, 0, (LONG)w->surface.width, (LONG)w->surface.height}, box, client;
+  if (!IntersectRect(&box, &w->drawn, &whole) || !client_screen(w, &client))
+    return 0;
+  struct drawn_part *slot = 0;
+  for (UINT i = 0; i < GL_GDI_PARTS && !slot; i++)
+    if (gl_gdi_parts[i].handle == w->handle)
+      slot = &gl_gdi_parts[i];
+  for (UINT i = 0; i < GL_GDI_PARTS && !slot; i++) {
+    struct u32_window *other = gl_gdi_parts[i].handle ? u32_window(gl_gdi_parts[i].handle) : 0;
+    if (!other || other->destroying || !other->pixel_format)
+      slot = &gl_gdi_parts[i];
+  }
+  if (!slot)
+    return 0;
+  slot->handle = w->handle;
+  slot->pixels = w->surface.pixels;
+  slot->region.n = 0;
+  POINT o = u32_surface_origin(w);
+  for (UINT i = 0; i < u32_window_end; i++) {
+    struct u32_window *c = &u32_windows[i];
+    if (!c->handle || !c->parent || c->destroying || c->pixel_format || u32_root(c) != w ||
+        !IsWindowVisible(c->handle))
+      continue;
+    RECT r, clip;
+    if (!GetWindowRect(c->handle, &r) || !IntersectRect(&r, &r, &client))
+      continue;
+    BOOL shown = 1;
+    for (struct u32_window *a = u32_window(c->parent); shown && a && a != w; a = u32_window(a->parent))
+      shown = !a->pixel_format && GetWindowRect(a->handle, &clip) && IntersectRect(&r, &r, &clip);
+    if (!shown)
+      continue;
+    OffsetRect(&r, -o.x, -o.y);
+    if (IntersectRect(&r, &r, &box))
+      u32_region_add(&slot->region, r);
+  }
+  if (!slot->region.n) {
+    slot->handle = 0;
+    return 0;
+  }
+  return slot;
+}
 /* The screen rectangle of W's drawn pixels; FALSE: none yet. */
 static BOOL drawn_rect(const struct u32_window *w, RECT *out) {
   POINT o = u32_surface_origin((struct u32_window *)w);
@@ -2654,6 +2718,62 @@ struct gdi_partial {
   UINT piece;
   RECT update;
 };
+/* CUT (screen pixels inside the lease) of W's surface onto the composition:
+ * the RAM shadow, and with a resident primary its upload. FALSE: refused,
+ * gdi.compose_error says why. fx-gtad3d round 3: shared by an ordinary
+ * window and by the child windows of an OpenGL window. */
+static BOOL compose_copy(struct u32_window *w, RECT cut, POINT o, UINT bytes, DWORD primary) {
+  LONG count = cut.right - cut.left;
+  /* A refused resident allocation still has native RAM backing. Stage
+   * only CUT through GDI's row converter, including differing DIB formats. */
+  const struct u32_surface *image=u32_display_target(w);
+  if (!image) {gdi.compose_error=8;return 0;}
+  if (u32_gdi && u32_gdi->version>=7 && u32_gdi->copy) {
+    UINT source_bytes=image->format==U32_SURFACE_XRGB8888 ? 4u : 2u;
+    struct u32_surface source=*image,dest=screen_surface(gdi.pixels);
+    source.pixels=(uint8_t *)source.pixels+(cut.top-o.y)*source.pitch+(cut.left-o.x)*source_bytes;
+    dest.pixels=(uint8_t *)dest.pixels+cut.top*dest.pitch+cut.left*bytes;
+    source.width=dest.width=(DWORD)count;
+    source.height=dest.height=(DWORD)(cut.bottom-cut.top);
+    RECT local={0,0,count,cut.bottom-cut.top};
+    if (!u32_gdi->copy(&source,&dest,&local)) {gdi.compose_error=5;return 0;}
+  } else {
+  for (LONG y = cut.top; y < cut.bottom; y++) {
+    const uint8_t *src = (const uint8_t *)image->pixels + (y - o.y) * image->pitch + (cut.left - o.x) * 4;
+    uint8_t *dst = gdi.pixels + y * gdi.pitch + cut.left * bytes;
+    if (bytes == 4)
+      for (LONG x = 0; x < count; x++) {
+        uint32_t p;
+        __builtin_memcpy(&p, src + x * 4, 4);
+        p &= 0xffffffu;
+        __builtin_memcpy(dst + x * 4, &p, 4);
+      }
+    else if (gdi.x555) /* fx-hlplay round 4: a 5:5:5 lease */
+      for (LONG x = 0; x < count; x++) {
+        uint32_t p;
+        __builtin_memcpy(&p, src + x * 4, 4);
+        uint16_t v = (uint16_t)(((p >> 9) & 0x7c00u) | ((p >> 6) & 0x3e0u) | ((p >> 3) & 0x1fu));
+        __builtin_memcpy(dst + x * 2, &v, 2);
+      }
+    else
+      for (LONG x = 0; x < count; x++) {
+        uint32_t p;
+        __builtin_memcpy(&p, src + x * 4, 4);
+        uint16_t v = (uint16_t)(((p >> 8) & 0xf800u) | ((p >> 5) & 0x7e0u) | ((p >> 3) & 0x1fu));
+        __builtin_memcpy(dst + x * 2, &v, 2);
+      }
+  }
+  }
+  if (primary) {
+    /* An unsupported layout or exhausted VRAM uses only this window's
+     * clipped damage as staging; never upload the composed screen. */
+    struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_WRITE,.id=primary,.primary=primary,
+        .x=cut.left,.y=cut.top,.width=(DWORD)(cut.right-cut.left),.height=(DWORD)(cut.bottom-cut.top),
+        .address=U32_PTR(gdi.pixels+(DWORD)cut.top*gdi.pitch+(DWORD)cut.left*bytes),.pitch=gdi.pitch};
+    if ((gdi.compose_error=resident_primary_submit(&q))) return 0;
+  }
+  return 1;
+}
 /* Compose AREA (screen pixels inside the lease) from this process's visible
  * top-level windows, bottom to top; with BLACK, uncovered pixels are black.
  * fx-hlfix: whole-word loads/stores and inline RGB565 packing; the former
@@ -2705,8 +2825,13 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
     RECT r, whole_cut;
     if (!drawn_rect(w, &r) || !IntersectRect(&whole_cut, &r, &area)) /* fx-hltrain: only what the program drew */
       continue;
-    /* Round 2: the pieces drawn so far while the surface is partly drawn. */
-    const struct drawn_part *part = w->pixel_format ? 0 : drawn_part_of(w);
+    /* Round 2: the pieces drawn so far while the surface is partly drawn.
+     * fx-gtad3d round 3: a GL window's own update (partial) is its GDI
+     * children only; a composition of an area takes the whole window. */
+    const struct drawn_part *gl = w->pixel_format ? gl_gdi_part(w) : 0;
+    if (w->pixel_format && partial && !gl)
+      continue;
+    const struct drawn_part *part = w->pixel_format ? (partial ? gl : 0) : drawn_part_of(w);
     UINT pieces = part ? part->region.n : 1;
     for (UINT piece = partial ? partial->piece : 0; piece < pieces; piece++) {
     RECT cut = whole_cut;
@@ -2758,10 +2883,11 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
       continue;
     }
     LONG count = cut.right - cut.left;
-    if (w->pixel_format) {
+    if (w->pixel_format && !part) {
       /* Its ICD owns the pixels, not the GDI allocation. Before the first
        * renderer frame it occludes lower windows with the neutral picture;
-       * higher GDI dialogs still paint normally. Never copy its backing. */
+       * higher GDI dialogs still paint normally. Never copy its backing,
+       * except where its child windows draw (fx-gtad3d round 3). */
       if (black && primary) {
         struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=primary,.primary=primary,
             .x=cut.left,.y=cut.top,.width=(DWORD)count,.height=(DWORD)(cut.bottom-cut.top)};
@@ -2769,56 +2895,14 @@ static void gdi_compose_pixels(RECT area, BOOL black, struct gdi_partial *partia
       } else if (black)
         for (LONG y=cut.top;y<cut.bottom;y++)
           __builtin_memset(gdi.pixels+y*gdi.pitch+cut.left*bytes,0,(size_t)count*bytes);
+      for (UINT g=0;gl && g<gl->region.n;g++) {
+        RECT child=gl->region.r[g],sub;
+        OffsetRect(&child,o.x,o.y);
+        if (IntersectRect(&sub,&child,&cut) && !compose_copy(w,sub,o,bytes,primary)) return;
+      }
       continue;
     }
-    /* A refused resident allocation still has native RAM backing. Stage
-     * only CUT through GDI's row converter, including differing DIB formats. */
-    const struct u32_surface *image=u32_display_target(w);
-    if (!image) {gdi.compose_error=8;return;}
-    if (u32_gdi && u32_gdi->version>=7 && u32_gdi->copy) {
-      UINT source_bytes=image->format==U32_SURFACE_XRGB8888 ? 4u : 2u;
-      struct u32_surface source=*image,dest=screen_surface(gdi.pixels);
-      source.pixels=(uint8_t *)source.pixels+(cut.top-o.y)*source.pitch+(cut.left-o.x)*source_bytes;
-      dest.pixels=(uint8_t *)dest.pixels+cut.top*dest.pitch+cut.left*bytes;
-      source.width=dest.width=(DWORD)count;
-      source.height=dest.height=(DWORD)(cut.bottom-cut.top);
-      RECT local={0,0,count,cut.bottom-cut.top};
-      if (!u32_gdi->copy(&source,&dest,&local)) {gdi.compose_error=5;return;}
-    } else {
-    for (LONG y = cut.top; y < cut.bottom; y++) {
-      const uint8_t *src = (const uint8_t *)image->pixels + (y - o.y) * image->pitch + (cut.left - o.x) * 4;
-      uint8_t *dst = gdi.pixels + y * gdi.pitch + cut.left * bytes;
-      if (bytes == 4)
-        for (LONG x = 0; x < count; x++) {
-          uint32_t p;
-          __builtin_memcpy(&p, src + x * 4, 4);
-          p &= 0xffffffu;
-          __builtin_memcpy(dst + x * 4, &p, 4);
-        }
-      else if (gdi.x555) /* fx-hlplay round 4: a 5:5:5 lease */
-        for (LONG x = 0; x < count; x++) {
-          uint32_t p;
-          __builtin_memcpy(&p, src + x * 4, 4);
-          uint16_t v = (uint16_t)(((p >> 9) & 0x7c00u) | ((p >> 6) & 0x3e0u) | ((p >> 3) & 0x1fu));
-          __builtin_memcpy(dst + x * 2, &v, 2);
-        }
-      else
-        for (LONG x = 0; x < count; x++) {
-          uint32_t p;
-          __builtin_memcpy(&p, src + x * 4, 4);
-          uint16_t v = (uint16_t)(((p >> 8) & 0xf800u) | ((p >> 5) & 0x7e0u) | ((p >> 3) & 0x1fu));
-          __builtin_memcpy(dst + x * 2, &v, 2);
-        }
-    }
-    }
-    if (primary) {
-      /* An unsupported layout or exhausted VRAM uses only this window's
-       * clipped damage as staging; never upload the composed screen. */
-      struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_WRITE,.id=primary,.primary=primary,
-          .x=cut.left,.y=cut.top,.width=(DWORD)(cut.right-cut.left),.height=(DWORD)(cut.bottom-cut.top),
-          .address=U32_PTR(gdi.pixels+(DWORD)cut.top*gdi.pitch+(DWORD)cut.left*bytes),.pitch=gdi.pitch};
-      if ((gdi.compose_error=resident_primary_submit(&q))) return;
-    }
+    if (!compose_copy(w,cut,o,bytes,primary)) return;
     if (w->paint_measuring) w->paint_stage_epoch=w->paint_metric_epoch;
     if (partial) return;
     } /* visible rectangle */
@@ -2956,8 +3040,8 @@ static void gdi_present_ready(BOOL app) {
     if (!d->hwnd) continue;
     struct u32_window *w=&u32_windows[i];
     if (w->handle!=d->hwnd || w->surface.pixels!=d->pixels || w->destroying ||
-        w->parent || w->pixel_format || !IsWindowVisible(w->handle) || IsIconic(w->handle) ||
-        (app && !d->overlay)) {
+        w->parent || (w->pixel_format && !gl_gdi_part(w)) || !IsWindowVisible(w->handle) ||
+        IsIconic(w->handle) || (app && !d->overlay)) {
       gdi_retire(d);
       continue;
     }
@@ -3065,11 +3149,38 @@ static BOOL gdi_gl_front(void) {
  * again (fx-fslife), in place, through the RAM composition: the card and
  * its rows are about to be the renderer's, or already are. */
 static BOOL gl_front_waits(void) { return gdi.full || IsRectEmpty(&gdi.exposed); }
+/* fx-gtad3d round 3: what the OpenGL window's child windows drew (a
+ * DirectShow video window given to it with IVideoWindow::put_Owner, an MCI
+ * movie opened with "parent ... style child"). On Windows 98 a child
+ * window's GDI output reaches the primary surface, clipped to its visible
+ * region, whatever the renderer has or has not presented; Wine 10.0 adds
+ * the children's visible rectangles back to an OpenGL window's surface
+ * region (server/window.c clip_pixel_format_children). Only those pieces
+ * are sent (gdi_present_ready composes just the children of a GL window,
+ * gdi_compose_pixels), never the window's neutral picture: what is on the
+ * screen around the movie stays, and the renderer's first frame replaces
+ * the last movie frame without a black frame in between. The GL boot of
+ * GTA III on the T23 (boot 187, pid 50) played its intro movie for about
+ * 25 s into such a child window while USER kept the unrendered GL front
+ * and sent no frame: the screen stayed black and the kernel's first-frame
+ * watchdog revoked the lease. */
+static BOOL gl_front_children(void) {
+  for (UINT i = 0; i < U32_WINDOWS; i++)
+    if (dirty[i].hwnd && u32_windows[i].handle == dirty[i].hwnd && u32_windows[i].pixel_format)
+      return 1;
+  return 0;
+}
 static void gl_front_present(void) {
-  if (!primary_leave() || gl_front_waits() || desktop_composes() ||
+  if (gl_front_waits() && !gl_front_children())
+    return;
+  if (!primary_leave() || desktop_composes() ||
       (gdi.retry && (int32_t)(u32_ticks() - gdi.retry_at) < 0) ||
       (gdi.resident_id && !u32_display_gpu_handoff()))
     return;
+  if (gl_front_waits()) {
+    gdi_present_ready(0);
+    return;
+  }
   RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height}, area;
   DWORD token = gdi.token, generation = gdi.generation;
   UINT changes = gdi.changes;
@@ -3245,6 +3356,14 @@ DWORD u32_display_gdi_due(void) {
   BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == gdi.token &&
              __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == gdi.generation;
   if (!app && gdi_gl_front()) {
+    if (gl_front_waits() && gdi.n && !gdi.composed && gl_front_children()) {
+      /* fx-gtad3d round 3: a child window's paint that is held or refused.
+       * As below, only a future retry counts: a past one had its flush. */
+      DWORD due = u32_paint_ready() ? 0xffffffffu : u32_paint_hold_due();
+      int32_t left = (int32_t)(gdi.retry_at - u32_ticks());
+      if (gdi.retry && left > 0 && (DWORD)left < due) due = (DWORD)left;
+      return due;
+    }
     if (gl_front_waits())
       return 0xffffffffu; /* includes a GDI retry owed before GL selected its format */
     if (!gdi.composed && !gdi.retry)

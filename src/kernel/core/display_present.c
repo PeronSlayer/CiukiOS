@@ -1085,17 +1085,29 @@ void display_present_poll(void)
         (void)__atomic_compare_exchange_n(&faulted_holder,&expected,0,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     }
     bool expired=active && blacked && deadline_passed(black_deadline);
-    bool needed=fault || expired || (attention_revoke && active) || (restore_pending && deadline_passed(restore_retry_after)) ||
-        (active && (!owner_live(holder) || !owner_live(desktop_pid) ||
-        !grants_display_owner(proc_find(desktop_pid)) ||
-        !present_client(proc_find(desktop_pid),holder) ||
-        (!composing && !blacked && awaiting_first_frame && deadline_passed(first_frame_deadline))));
+    /* fx-gtad3d round 3 (item 2): the watchdog names why it ends a lease
+     * (T23 boot 187: a revoke with no request from the program or the
+     * desktop; only its timing, ten seconds after the grant with no frame,
+     * pointed at the first-frame deadline). The first cause found, in the
+     * order of the test below. */
+    const char *cause=fault ? "holder-fault" : expired ? "grace-expire" :
+        attention_revoke && active ? "attention" :
+        restore_pending && deadline_passed(restore_retry_after) ? "restore-retry" : 0;
+    if (!cause && active) {
+        struct process *desktop=proc_find(desktop_pid);
+        cause=!owner_live(holder) ? "holder-exit" : !owner_live(desktop_pid) ? "desktop-exit" :
+            !grants_display_owner(desktop) ? "desktop-grant" : !present_client(desktop,holder) ? "not-client" :
+            !composing && !blacked && awaiting_first_frame && deadline_passed(first_frame_deadline) ? "first-frame" : 0;
+    }
+    bool needed=cause!=0;
     if (!active && !restore_pending) attention_revoke=false;
     kmutex_unlock(&lease_lock);
     if (attention) klog("[display] present_lease=attention holder=%u active=%d restore_pending=%d",pid,(int)was_active,(int)was_pending);
     if (attention && display_addin_display_event) display_addin_display_event(0,"attention"); /* fx-voodoo12: Ctrl+Alt+Del shows the desktop */
     if (fault) klog("[display] present_lease=holder-fault pid=%u token=%u",pid,key);
     if (expired) klog("[display] mode-hold call=grace-expire pid=%u token=%u grace_ms=%u",pid,key,W32_DISPLAY_GRACE_MS);
+    if (needed) klog("[display] present_lease=revoke-cause pid=%u token=%u cause=%s granted_ms=%llu",
+                     pid,key,cause,(unsigned long long)(g_ticks-granted_ticks));
     if (needed) (void)revoke(key,generation,pid);
     else dac_fallback(); /* fx-wormsflick */
 }

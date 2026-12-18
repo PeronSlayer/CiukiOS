@@ -195,6 +195,42 @@ static struct task *inflight_owner;
  * (fbdev_power_stop, recoveries, diagnostics) runs with it clear. */
 static bool mode_stop;
 static struct task *mode_stop_task;
+/* fx-gtad3d round 3 (item 3): every accelerator stop runs at the transaction
+ * level. A stop busy-waits its hardware delays in steps with a kernel safe
+ * point after each (hw_delay.h, f0-42 R1), so a stop on a task below a busy
+ * program's threads ran only on the 100 ms starvation dispatch: the Savage
+ * stop of a lease revoke by the display worker (P_NORMAL, 7) beside a game
+ * decoding a movie at 10-11 took engine_us=8198715 for about 80 ms of work
+ * (T23 boot 187; 14 other stops of that boot 78-194 ms). Windows 9x runs
+ * such time-critical work with Time_Critical_Boost (Win95 DDK,
+ * Adjust_Exec_Priority), as the full-screen DOS return does since fx-22
+ * (dosvm_fullscreen.c boost_begin): the stopping task runs at
+ * SCHED_BOOST_CAP, above every ordinary thread, below the audio producer
+ * and device service, and gets its own level back when the stop returns.
+ * Nested stops (a stop's own recovery) keep the outer raise. Host harnesses
+ * without the scheduler leave the level as it is. */
+#pragma weak task_set_base
+struct stop_raise { struct task *t; enum task_prio prio; uint8_t configured; bool raised; };
+static struct stop_raise stop_raise_begin(void)
+{
+    struct stop_raise r={g_current,P_NORMAL,0,false};
+    if (task_set_base && r.t && r.t->prio!=P_DEVICE && r.t->configured_priority<SCHED_BOOST_CAP) {
+        r.prio=r.t->prio; r.configured=r.t->configured_priority; r.raised=true;
+        task_set_base(r.t,r.prio,SCHED_BOOST_CAP);
+    }
+    return r;
+}
+static void stop_raise_end(const struct stop_raise *r)
+{
+    if (r->raised) task_set_base(r->t,r->prio,r->configured);
+}
+static int accel_stop(const struct accel_ops *ops)
+{
+    struct stop_raise r=stop_raise_begin();
+    int e=ops->stop(ops->ctx);
+    stop_raise_end(&r);
+    return e;
+}
 /* fx-t34-reboot: call 73 settles the acceleration attempts before the final
  * flush: no new 3D pin, and the one in progress is asked to cancel. */
 static bool render3d_shutdown;
@@ -2199,7 +2235,7 @@ int fbdev_accel_diagnostic(struct vfs *vfs, uint64_t deadline, bool (*cancel)(vo
         }
     }
     if (acceleration) {
-        int stop=acceleration->stop(acceleration->ctx);
+        int stop=accel_stop(acceleration);
         if (!stop) { acceleration=0; runtime_marker.stopped=true; }
         else {
             if (stop!=-EBUSY && stop!=-EAGAIN && stop!=-EINTR) runtime_marker.failed=true;
@@ -2632,7 +2668,7 @@ static int change_admit(bool recovery, bool reset)
             kmutex_lock(&presenter);
         }
         mode_stop=!recovery; mode_stop_task=g_current; /* fx-modeset round 3 (N1) */
-        int e=acceleration->stop(acceleration->ctx);
+        int e=accel_stop(acceleration);
         mode_stop=false; mode_stop_task=0;
         /* fx-accellost (T23 74f361b1: one refused stop failed every later
          * mode set for three hours). A busy owner (EBUSY/EAGAIN/EINTR) still
@@ -3281,7 +3317,7 @@ int fbdev_accel_recover(const char *trigger)
          * in fbdev_change_begin, nothing may enter render3d or submit while
          * it runs (a 3D consumer close must not wait for this presenter). */
         changing = true;
-        e = acceleration->stop(acceleration->ctx);
+        e = accel_stop(acceleration);
         changing = false;
         if (e) why = "stop_refused";
         else {
@@ -3728,7 +3764,7 @@ void fbdev_attempts_settle(bool shutdown, uint32_t bound_ms)
             /* End ownership before the last storage flush, not merely an
              * idle instant followed by new commands without a marker. A
              * refused shutdown reactivates through the normal BEGIN worker. */
-            int e=acceleration ? acceleration->stop(acceleration->ctx) : 0;
+            int e=acceleration ? accel_stop(acceleration) : 0;
             if (!e) {
                 if (acceleration) runtime_restart=true;
                 acceleration=0; batch_cursor_shape=false;
@@ -3775,7 +3811,7 @@ int fbdev_power_stop(uint32_t bound_ms)
     int e=0;
     if (render3d_preparing || accel_initializing || accel_inflight || batch_owner) e=-EBUSY;
     else if (acceleration) {
-        e=acceleration->stop(acceleration->ctx);
+        e=accel_stop(acceleration);
         if (!e) acceleration=0;
     }
     presenter_unlock();
@@ -4006,7 +4042,7 @@ static bool batch_recovery(void *arg)
         /* stop is also the authoritative cursor disable. Quarantine by itself
          * never authorizes CPU pixels or the desktop software cursor. */
         if (acceleration) {
-            e=acceleration->stop(acceleration->ctx);
+            e=accel_stop(acceleration);
             if (!e && acceleration->cpu_ready(acceleration->ctx)) acceleration=0;
             else if (!e) e=-EIO;
         }

@@ -1690,3 +1690,47 @@ directories, 44 s each) gave byte-identical PEs. `--record` wrote
 - `wined3d.dll` unchanged, `6651d1fe…`.
 
 `runtime_qualified` stays false.
+
+## fx-gtad3d round 3 changes (2026-12-18): the d3d-query budget stops at its caps and keeps room for deciding answers
+
+- `dlls/d3d8/directx.c`, `dlls/d3d9/directx.c`: the records of
+  `d3dN_ciuki_query` are claimed by `d3dN_ciuki_claim`, a
+  compare-exchange loop that never moves the counter past its cap. The
+  round 2 `InterlockedIncrement` kept counting past 96 (review r2 finding 1).
+- After the first 96 records of a module, `D3DN_CIUKI_DECIDING` (16) more
+  are kept only for the answers that decide a program's path:
+  `GetDeviceCaps`, `CreateDevice`, any failed `HRESULT`, and a
+  `GetAdapterCount` or `GetAdapterModeCount` of 0 (review r2 finding 3). A
+  long enumeration of modes or formats no longer hides why a program left
+  Direct3D. Deduplication covers both tables.
+- ntdll's `w32_diag` is looked up once, by `d3dN_init`, before it takes
+  `wined3d_mutex_lock`, and kept in `d3dN_ciuki_diag`. Neither a query
+  wrapper nor `d3dN_ciuki_record` calls `GetModuleHandleA` or
+  `GetProcAddress` any longer (review r2 finding 1). The kernel keeps 16
+  deciding records too, after its 128
+  (`src/kernel/proc/win32/diagnostics.c`, `d3d_query_reserved`).
+
+Regression: `tests/host/win32/d3d9/platform.c` (`--gl-refused`).
+`GetAdapterIdentifier` is called with 200 distinct flag values; the module
+must stop at exactly 96 records. Then `GetDeviceCaps`, `CreateDevice` and 30
+failed `CheckDeviceType` calls must add exactly 16, and a later deciding
+answer must add none. This holds for both d3d8 and d3d9. On the round 2
+patch, the case stops at `*count==97`: the deciding `GetDeviceCaps` was
+dropped.
+
+The two sections were regenerated with `diff -u --suppress-blank-empty`.
+Applied with `patch --batch --fuzz=0 -p1` to a pristine copy, the whole patch
+reproduces the edited `dlls/` and `include/` exactly. Patch
+`ecef0fc44d0abbc4ca7a3db31720c4faf79de603286c75a1e50c57882e3c9244` ->
+`cf02f0192d26fb6c53b1baa5ea6a11789cabf22c4ee354efaa985ea5cb125b4a`.
+
+Two fresh builds (`scripts/win32/wine9_d3d.py --output` to two separate
+directories, 43 s each) gave byte-identical PEs. `--record` wrote
+`config/wine9-d3d.json`:
+
+- recipe `55c375a5…`;
+- `d3d8.dll` `8beed3ba…`;
+- `d3d9.dll` `7fb17065…`.
+
+Sizes and bases are unchanged. `ddraw.dll` (`5179e71d…`) and `wined3d.dll`
+(`6651d1fe…`) are unchanged. `runtime_qualified` stays false.

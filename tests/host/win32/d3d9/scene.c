@@ -997,11 +997,45 @@ void ddraw_first(void) {
 extern unsigned d3d_native_caps_mode_changes(void);
 extern unsigned long long d3d_native_draws(void);
 extern int d3d_caps_mode_change;
+/* fx-gtad3d round 3 (--caps-mode-change=none): GTA III alone on the T23
+ * (boot 187, pid 50). The capability window is 1018x741 on the 1024x768x32
+ * desktop and no program changes the mode. Its one winediag record
+ * (class=err function=wined3d_adapter_gl_init) is not a failure. That
+ * function has two winediag ERRs (Wine 9 adapter_gl.c). "Requested invalid
+ * GL version" needs a MaxVersionGL below 1.0. "You are using the backbuffer
+ * for offscreen rendering" is printed by every adapter that initialises
+ * while ORM_BACKBUFFER is the setting, and the platform patch makes
+ * ORM_BACKBUFFER the default (wined3d_main.c). ntdll sends one record per
+ * (channel, function) per process (sdk/win32/ntdll/wine_debug.c). The
+ * adapter must have its HAL, and the ERRs of wined3d_adapter_gl_init must
+ * be that notice alone. */
+extern const char *d3d_native_wine_errors(void);
+static void caps_alone_errors(void) {
+    const char *e=d3d_native_wine_errors(),*notice="wine:winediag:wined3d_adapter_gl_init: You are using the backbuffer "
+        "for offscreen rendering. This is unsupported, and will be removed in a future version.\n";
+    unsigned notices=0,others=0;
+    for(const char *p=e;(p=strstr(p,"wined3d_adapter_gl_init: "));p++)
+        if(!strncmp(p-strlen("wine:winediag:"),notice,strlen(notice))) notices++; else others++;
+    printf("CAPS-ALONE D3D%d wined3d_adapter_gl_init ERRs: notice=%u other=%u\n",D3D_VERSION,notices,others);
+    assert(notices>=1 && !others);
+}
 static int caps_mode_changed(int hal,const char *what) {
     const char *records=d3d_native_diag_records();
+    const int alone=d3d_caps_mode_change==3;
     printf("CAPS-MODE-CHANGE D3D%d at=%s mode_changes=%u mode=%ux%u %s=%d records: %s\n",D3D_VERSION,
-        d3d_caps_mode_change==1?"context":"formats",d3d_native_caps_mode_changes(),d3d_mode_w,d3d_mode_h,what,hal,records);
-    assert(d3d_native_driver()==1 && d3d_native_caps_mode_changes()==1 && d3d_mode_w==640 && d3d_mode_h==480);
+        alone?"none":d3d_caps_mode_change==1?"context":"formats",d3d_native_caps_mode_changes(),d3d_mode_w,d3d_mode_h,
+        what,hal,records);
+    if(alone) {
+        assert(d3d_native_driver()==1 && d3d_native_caps_mode_changes()==0 && d3d_mode_w==1024 && d3d_mode_h==768);
+        if(hal && !strstr(records,"no-hal")) {
+            caps_alone_errors();
+            /* D3D8/9: the device's own mode set changes the mode, as the
+             * fx-d3d89 Reset step models it. D3D7 keeps the counted-only
+             * SetDisplayMode of its other fixture runs. */
+            if(D3D_VERSION!=7) d3d_native_track_display_mode(1);
+            return 1;
+        }
+    } else assert(d3d_native_driver()==1 && d3d_native_caps_mode_changes()==1 && d3d_mode_w==640 && d3d_mode_h==480);
     if(hal && !strstr(records,"no-hal")) return 1;
     printf("FAIL fx-gtad3d D3D%d: no HAL adapter after the display mode changed under WineD3D's capability window\n",D3D_VERSION);
     return 0;
@@ -1117,6 +1151,13 @@ void CAPS_MODE_CHANGE(D3D_VERSION)(void) {
     DX(Texture,Release)(texture);
     assert(!CALL(Release));assert(!DX(,Release)(d3d));
 #endif
+    if(d3d_caps_mode_change==3) {
+        d3d_native_track_display_mode(0);
+        printf("PASS fx-gtad3d round 3 D3D%d: WineD3D's 1018x741 capability window on the 1024x768x%u desktop, no mode "
+            "change: the adapter has its HAL, its one winediag ERR is the ORM_BACKBUFFER notice, the device draws and "
+            "presents at 640x480x%u\n",D3D_VERSION,bits,bits);
+        return;
+    }
     printf("PASS fx-gtad3d D3D%d: the display mode changed from 1024x768 to 640x480 under WineD3D's %s capability "
         "window (at %s); WineD3D has its HAL adapter, the device draws and presents at 640x480x%u\n",D3D_VERSION,
         "1018x741",d3d_caps_mode_change==1?"the capability context's creation":"the pixel-format enumeration",bits);

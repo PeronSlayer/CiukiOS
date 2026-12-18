@@ -663,3 +663,69 @@ rule is proven against a mutant of this tree instead (`build/codex/hlreturn7/mut
 | a ChangeDisplaySettings return ends the holds | `holdcds` | `!hr_handler_ends ...` |
 | the idle end also at `PeekMessage` (ReactOS's ping) | `holdpoll` | `!hr_handler_ends ...` |
 | no idle end in the message wait | `holdidle` | `idle_end` |
+
+### fx-gtad3d round 3 (2026-12-18): GDI children of an unrendered OpenGL window, why a lease ends, short stops
+
+T23 boot 187, pid 50: GTA III alone.
+
+- It took 640x480x16 (`present_lease=grant ... mode=273`) and created its WineD3D GL window.
+- It played its intro movie through MCI/AVI into a `CiukiAVIWindow`. That window was made a child of the game window,
+  and MCI decoded about 20 frames a second.
+- USER sent no frame. The first-frame watchdog revoked the lease, and the Savage stop of that revoke took 8.7 s
+  (`engine_us=8198715`).
+- Three of the game's threads entered calls around the end of that stop and did not return.
+
+Sources:
+
+- Wine 10.0 `server/window.c` `get_surface_region` and `clip_pixel_format_children` (a pixel-format window's surface
+  region excludes its client area but adds back each child's visible rectangle).
+- Wine 10.0 `dlls/winex11.drv/opengl.c` `needs_offscreen_rendering` (a top-level GL window with children renders off
+  screen, so the children stay above its frames).
+- Wine 10.0 `dlls/quartz/videorenderer.c` (the video renderer draws with `GetDC` and `StretchDIBits`) and
+  `dlls/quartz/window.c` `put_Owner` (`WS_CHILD`, `SetParent`).
+- xf86-video-savage 2.3.9 `savage_driver.c` (`SavageGEReset` and the mode restore, with their `usleep` delays).
+- Linux `drivers/gpu/drm/savage/savage_bci.c` (`SAVAGE_DEFAULT_USEC_TIMEOUT` and `SAVAGE_EVENT_USEC_TIMEOUT` bound its
+  waits).
+- Windows 95 DDK, `Adjust_Exec_Priority` and `Time_Critical_Boost`. Since fx-22 the full-screen DOS return runs at
+  that level (`dosvm_fullscreen.c boost_begin`).
+
+1. **A GL window's child windows are shown before its first frame.** `gdi_gl_front` still keeps the unrendered GL front.
+   When a child window of the GL window has dirty damage (`gl_front_children`), USER composes and presents only the
+   children's pieces:
+   - `gl_gdi_part`: the visible non-GL children, clipped by their ancestors and the client area;
+   - `gdi_compose_pixels`;
+   - `gdi_present_ready`.
+
+   The GL window's own neutral picture is never sent. What is on the screen around the movie stays, and the renderer's
+   first frame replaces the last movie frame with no black frame between them. A paint that is held or refused is
+   retried through `u32_display_gdi_due`. These presents are GDI frames, so the kernel's first-frame watchdog sees
+   them. Test: `tests/host/win32/test_gtad3d_movie.py` plays an MPEG and an MS Video 1 AVI through MCI (`mciavi.c`)
+   while a full-screen GL lease is held. The matrix is:
+   - the DirectShow `put_Owner` shape, the MCI child shape, a movie after the renderer's first frame, and a window
+     over the movie;
+   - every display model: heap, resident primary, late primary and RAM;
+   - 16 and 32 bpp.
+
+   Every MCI frame must reach the screen, with nothing changed and nothing black around the movie. On the base, all
+   32 runs fail with "frame 0 never reached the screen".
+2. **Why the watchdog ends a lease.** `display_present_poll` now logs
+   `[display] present_lease=revoke-cause pid= token= cause= granted_ms=` before it revokes. The causes are
+   `holder-fault`, `grace-expire`, `attention`, `restore-retry`, `holder-exit`, `desktop-exit`, `desktop-grant`,
+   `not-client` and `first-frame`.
+
+   At End Task (and at any other end of a process by a signal), `w32_stop_report` logs one
+   `[win32] stop-thread pid= tid= task= state= call=NAME:OP:ACTION call_ms= wait= timeout= args= holder=` record for
+   each thread still in a Win32 call, at most 16, then `stop-thread pid= omitted=`. Boot 187 cannot say what tid 164
+   was waiting for: the call never ended, so neither `syscall-slow` nor `wait-object` was written. The next trial's
+   End Task will name it.
+3. **Accelerator stops run at the transaction level.** `fbdev.c accel_stop` raises the stopping task to
+   `SCHED_BOOST_CAP` (15) for the stop and then restores its base and configured levels. All six stop sites go
+   through it. A stop busy-waits its hardware delays in 500 us steps with a kernel safe point after each step
+   (f0-42 R1). On the display worker (P_NORMAL, 7) beside a game at levels 10-11, the stop ran only on the 100 ms
+   starvation dispatch: about 80 ms of work took 8.2 s. The other 14 Savage stops of boot 187 took 78-194 ms.
+
+   The Savage stop-cost record now adds `delays=`, `delay_us=`, `wait_us=` (time given away at safe points) and
+   `level=`. Tests:
+   - `scheduler_priorities_test.c` replays the starvation: 8080 ms before the change, 80 ms after;
+   - `fbdev_revokebusy_test.c` checks the raise and the restore at every stop site;
+   - `savage2d_test.c` checks the new fields.

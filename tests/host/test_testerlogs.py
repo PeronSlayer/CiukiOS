@@ -271,6 +271,30 @@ class TesterLogs(unittest.TestCase):
                                     text=True, env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_gtad3d_round3_stop_records_survive_the_filter(self):
+        """fx-gtad3d round 3 (items 2 and 3): why the watchdog ended a lease, the calls an ended process's threads
+        were in, and the Savage stop's waits (the kernel's cause, call, wait and task names and numbers) reach the
+        lead whole."""
+        lines = [
+            "[display] present_lease=revoke-cause pid=50 token=7 cause=first-frame granted_ms=10001",
+            "[display] present_lease=revoke-cause pid=50 token=7 cause=holder-exit granted_ms=2",
+            "[win32] stop-thread pid=50 tid=164 task=213 state=blocked call=Wait:257:0 call_ms=61234 wait=thread "
+            "timeout=4294967295 args=00000001:0000012c:00000000:00000000 holder=none#0",
+            "[win32] stop-thread pid=50 tid=172 task=221 state=ready call=Render3D:514:12 call_ms=8203 wait=none "
+            "timeout=0 args=00000000:00000000:00000000:00000000 holder=display-watchdo#41",
+            "[win32] stop-thread pid=50 omitted=3",
+            "[accel] savage stop-cost us=80213 sync_us=12 render3d_us=40 engine_us=80011 release_us=150 leave_vt=none "
+            "delays=4 delay_us=80000 wait_us=0 level=15",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtad3d-r3-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     def test_setupshow_first_frame_records_survive_the_filter(self):
         lines = [
             "[setup] first-frame elapsed_ms=1234 result=0",

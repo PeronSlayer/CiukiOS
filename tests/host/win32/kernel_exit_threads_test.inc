@@ -232,3 +232,65 @@ static void test_exit_threads_dispatch(void)
     stop_collect(p);
     puts("w32 exit dispatch: peer reaped, retained cursor closed, successor removed, named owner-only mutexes retired, file close not deferred PASS");
 }
+
+/* fx-gtad3d round 3 (item 2): a process ended while threads are inside
+ * calls names each call (T23 boot 187: three GTA III threads entered calls
+ * during a lease revoke and never returned; nothing in the log named the
+ * calls). The production begin/end hooks set and clear the call in
+ * progress; w32_process_stopping writes the records for a forced stop only,
+ * before the threads are interrupted. */
+static unsigned stop_thread_records;
+static char stop_thread_line[2][512];
+static void stop_thread_klog(const char *line)
+{
+    if (strncmp(line, "[win32] stop-thread ", 20)) return;
+    if (stop_thread_records < 2) memcpy(stop_thread_line[stop_thread_records], line, sizeof(stop_thread_line[0]));
+    stop_thread_records++;
+}
+static void test_stop_report(void)
+{
+    struct process *p;
+    struct proc_thread *t = object_process(proc_supervisor(), &p);
+    g_current = t->task; t->task->state = T_RUNNING;
+    CHECK(ua_range(p->memory, 0x401000, 1, PROT_READ | PROT_EXEC));
+    struct proc_thread *worker[2];
+    for (unsigned i = 0; i < 2; i++) {
+        struct ciuki_w32_thread th = { .entry = 0x401000, .trampoline = 0x401000 };
+        CHECK(!create_thread(t, &th) && th.tid);
+        worker[i] = proc_thread_find(p, th.tid); CHECK(worker[i]);
+    }
+    /* The native hooks: WaitOnAddress (call 23) set and cleared. */
+    struct task *caller = g_current;
+    g_current = worker[0]->task;
+    struct trap_frame tf = { .eax = CIUKI_SYS_WAIT_WORD, .ebx = 0x709a40dc, .ecx = 7 };
+    uint64_t start, blocked;
+    w32_native_call_begin(&tf, &start, &blocked);
+    CHECK(worker[0]->task->w32_in_call && worker[0]->task->w32_call_op == W32_NATIVE_DIAGNOSTIC &&
+          worker[0]->task->w32_call_action == CIUKI_SYS_WAIT_WORD && worker[0]->task->w32_call_words[0] == 0x709a40dc);
+    w32_native_call_end(CIUKI_SYS_WAIT_WORD, start, blocked);
+    CHECK(!worker[0]->task->w32_in_call);
+    /* Worker 0 blocked in WaitForSingleObject(handle 0x2c, INFINITE) for 5 s;
+     * worker 1 runs user code (no record). */
+    w32_native_call_begin(&tf, &start, &blocked);   /* the same thread, now a wait */
+    g_current = caller;
+    struct task *k = worker[0]->task;
+    k->w32_call_op = W32_WAIT; k->w32_call_action = 0;
+    k->w32_call_words[0] = 1; k->w32_call_words[1] = 0x2c; k->w32_call_words[2] = 0xffffffffu; k->w32_call_words[3] = 0;
+    k->w32_call_since = w32_now(); worker[0]->in_syscall = true; k->state = T_BLOCKED;
+    g_ticks += 5000;
+    on_klog_line = stop_thread_klog;
+    w32_process_stopping(p, 0);                     /* a normal exit: no record */
+    CHECK(!stop_thread_records);
+    w32_process_stopping(p, 9);                     /* End Task */
+    on_klog_line = 0;
+    CHECK(stop_thread_records == 1);
+    CHECK(strstr(stop_thread_line[0], " state=blocked call=Wait:") && strstr(stop_thread_line[0], " call_ms=5000") &&
+          strstr(stop_thread_line[0], " args=00000001:0000002c:ffffffff:00000000") && strstr(stop_thread_line[0], " holder=none#0"));
+    char tid[24]; snprintf(tid, sizeof(tid), " tid=%u ", worker[0]->tid);
+    CHECK(strstr(stop_thread_line[0], tid) != NULL);
+    p->w32->exit_reason = W32_EXIT_NORMAL;
+    k->w32_in_call = false; worker[0]->in_syscall = false; k->state = T_READY;
+    stop_collect(p);
+    g_current = &controller;
+    puts("w32 stop-thread: an ended process names each thread's call in progress (call, duration, arguments, holder); normal exits and threads in user code write nothing PASS");
+}

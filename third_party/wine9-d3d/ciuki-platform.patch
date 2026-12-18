@@ -6835,7 +6835,7 @@
      if (!(object = calloc(1, sizeof(*object))))
          return E_OUTOFMEMORY;
 
-@@ -449,6 +467,175 @@
+@@ -449,6 +467,212 @@
      return D3D_OK;
  }
 
@@ -6849,8 +6849,31 @@
 + * an adapter's driver and description strings are never sent. The
 + * IDirect3D9Ex-only methods are not recorded. */
 +#define D3D8_CIUKI_QUERIES 96
-+static LONG d3d8_ciuki_query_seen[D3D8_CIUKI_QUERIES];
-+static LONG d3d8_ciuki_query_used;
++/* fx-gtad3d round 3 (review r2 findings 1 and 3): the answers that decide a
++ * program's path (GetDeviceCaps, CreateDevice, a failed HRESULT, no adapter
++ * or no mode) keep D3D8_CIUKI_DECIDING slots of their own after the first
++ * D3D8_CIUKI_QUERIES, so a long enumeration cannot hide them. Each counter is claimed
++ * with a compare-exchange and never passes its cap. ntdll's w32_diag is
++ * resolved once, by d3d8_init, outside any lock: a query never takes the
++ * loader lock inside an IDirect3D8 method. */
++#define D3D8_CIUKI_DECIDING 16
++static LONG d3d8_ciuki_query_seen[D3D8_CIUKI_QUERIES + D3D8_CIUKI_DECIDING];
++static LONG d3d8_ciuki_query_used, d3d8_ciuki_query_deciding;
++static void *d3d8_ciuki_diag;
++
++/* One of CAP slots of *USED, or -1 when all are taken. */
++static LONG d3d8_ciuki_claim(LONG *used, LONG cap)
++{
++    LONG n = InterlockedCompareExchange(used, 0, 0), seen;
++
++    while (n < cap)
++    {
++        if ((seen = InterlockedCompareExchange(used, n + 1, n)) == n)
++            return n;
++        n = seen;
++    }
++    return -1;
++}
 +
 +static char *d3d8_ciuki_hex(char *out, DWORD value)
 +{
@@ -6864,11 +6887,11 @@
 +    return out;
 +}
 +
-+static void d3d8_ciuki_query(const char *api, UINT adapter, DWORD a0, DWORD a1, DWORD a2, DWORD result,
-+        DWORD v0, DWORD v1, DWORD v2, DWORD v3)
++static void d3d8_ciuki_query(const char *api, BOOL deciding, UINT adapter, DWORD a0, DWORD a1, DWORD a2,
++        DWORD result, DWORD v0, DWORD v1, DWORD v2, DWORD v3)
 +{
 +    const DWORD values[] = {adapter, a0, a1, a2, result, v0, v1, v2, v3};
-+    void (__cdecl *diag)(const char *, const char *, const char *);
++    void (__cdecl *diag)(const char *, const char *, const char *) = d3d8_ciuki_diag;
 +    DWORD hash = 2166136261u;
 +    char detail[128], *p = detail;
 +    unsigned int n;
@@ -6878,12 +6901,22 @@
 +        hash = (hash ^ (BYTE)api[n]) * 16777619u;
 +    for (n = 0; n < ARRAY_SIZE(values); ++n)
 +        hash = (hash ^ values[n]) * 16777619u;
++    if (!diag)
++        return;
 +    used = InterlockedCompareExchange(&d3d8_ciuki_query_used, 0, 0);
-+    for (slot = 0; slot < used && slot < D3D8_CIUKI_QUERIES; ++slot)
++    for (slot = 0; slot < used; ++slot)
 +        if (d3d8_ciuki_query_seen[slot] == (LONG)hash)
 +            return;
-+    if ((slot = InterlockedIncrement(&d3d8_ciuki_query_used) - 1) >= D3D8_CIUKI_QUERIES)
-+        return;
++    used = InterlockedCompareExchange(&d3d8_ciuki_query_deciding, 0, 0);
++    for (slot = 0; slot < used; ++slot)
++        if (d3d8_ciuki_query_seen[D3D8_CIUKI_QUERIES + slot] == (LONG)hash)
++            return;
++    if ((slot = d3d8_ciuki_claim(&d3d8_ciuki_query_used, D3D8_CIUKI_QUERIES)) < 0)
++    {
++        if (!deciding || (slot = d3d8_ciuki_claim(&d3d8_ciuki_query_deciding, D3D8_CIUKI_DECIDING)) < 0)
++            return;
++        slot += D3D8_CIUKI_QUERIES;
++    }
 +    d3d8_ciuki_query_seen[slot] = (LONG)hash;
 +    for (n = 0; api[n]; ++n)
 +        *p++ = api[n];
@@ -6893,15 +6926,14 @@
 +        p = d3d8_ciuki_hex(p, values[n]);
 +    }
 +    *p = 0;
-+    if ((diag = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag")))
-+        diag("d3d-query", "d3d8.dll", detail);
++    diag("d3d-query", "d3d8.dll", detail);
 +}
 +
 +static UINT WINAPI d3d8_ciuki_GetAdapterCount(IDirect3D8 *iface)
 +{
 +    UINT count = d3d8_GetAdapterCount(iface);
 +
-+    d3d8_ciuki_query("GetAdapterCount", 0, 0, 0, 0, count, 0, 0, 0, 0);
++    d3d8_ciuki_query("GetAdapterCount", !count, 0, 0, 0, 0, count, 0, 0, 0, 0);
 +    return count;
 +}
 +
@@ -6911,7 +6943,7 @@
 +    HRESULT hr = d3d8_GetAdapterIdentifier(iface, adapter, flags, identifier);
 +    BOOL ok = SUCCEEDED(hr) && identifier;
 +
-+    d3d8_ciuki_query("GetAdapterIdentifier", adapter, flags, 0, 0, hr,
++    d3d8_ciuki_query("GetAdapterIdentifier", FAILED(hr), adapter, flags, 0, 0, hr,
 +            ok ? identifier->VendorId << 16 | (identifier->DeviceId & 0xffff) : 0, ok ? identifier->SubSysId : 0,
 +            ok ? (DWORD)(identifier->DriverVersion.QuadPart >> 32) : 0,
 +            ok ? (DWORD)identifier->DriverVersion.QuadPart : 0);
@@ -6922,7 +6954,7 @@
 +{
 +    UINT count = d3d8_GetAdapterModeCount(iface, adapter);
 +
-+    d3d8_ciuki_query("GetAdapterModeCount", adapter, 0, 0, 0, count, 0, 0, 0, 0);
++    d3d8_ciuki_query("GetAdapterModeCount", !count, adapter, 0, 0, 0, count, 0, 0, 0, 0);
 +    return count;
 +}
 +
@@ -6931,8 +6963,8 @@
 +    HRESULT hr = d3d8_EnumAdapterModes(iface, adapter, mode_idx, mode);
 +    BOOL ok = SUCCEEDED(hr) && mode;
 +
-+    d3d8_ciuki_query("EnumAdapterModes", adapter, mode_idx, 0, 0, hr, ok ? mode->Width : 0, ok ? mode->Height : 0,
-+            ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    d3d8_ciuki_query("EnumAdapterModes", FAILED(hr), adapter, mode_idx, 0, 0, hr, ok ? mode->Width : 0,
++            ok ? mode->Height : 0, ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
 +    return hr;
 +}
 +
@@ -6941,8 +6973,8 @@
 +    HRESULT hr = d3d8_GetAdapterDisplayMode(iface, adapter, mode);
 +    BOOL ok = SUCCEEDED(hr) && mode;
 +
-+    d3d8_ciuki_query("GetAdapterDisplayMode", adapter, 0, 0, 0, hr, ok ? mode->Width : 0, ok ? mode->Height : 0,
-+            ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    d3d8_ciuki_query("GetAdapterDisplayMode", FAILED(hr), adapter, 0, 0, 0, hr, ok ? mode->Width : 0,
++            ok ? mode->Height : 0, ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
 +    return hr;
 +}
 +
@@ -6951,7 +6983,8 @@
 +{
 +    HRESULT hr = d3d8_CheckDeviceType(iface, adapter, device_type, display_format, backbuffer_format, windowed);
 +
-+    d3d8_ciuki_query("CheckDeviceType", adapter, device_type, display_format, backbuffer_format, hr, windowed, 0, 0, 0);
++    d3d8_ciuki_query("CheckDeviceType", FAILED(hr), adapter, device_type, display_format, backbuffer_format, hr,
++            windowed, 0, 0, 0);
 +    return hr;
 +}
 +
@@ -6960,7 +6993,8 @@
 +{
 +    HRESULT hr = d3d8_CheckDeviceFormat(iface, adapter, device_type, adapter_format, usage, resource_type, format);
 +
-+    d3d8_ciuki_query("CheckDeviceFormat", adapter, device_type, adapter_format, format, hr, usage, resource_type, 0, 0);
++    d3d8_ciuki_query("CheckDeviceFormat", FAILED(hr), adapter, device_type, adapter_format, format, hr, usage,
++            resource_type, 0, 0);
 +    return hr;
 +}
 +
@@ -6969,7 +7003,8 @@
 +{
 +    HRESULT hr = d3d8_CheckDeviceMultiSampleType(iface, adapter, device_type, format, windowed, multisample_type);
 +
-+    d3d8_ciuki_query("CheckDeviceMultiSampleType", adapter, device_type, format, multisample_type, hr, windowed,
++    d3d8_ciuki_query("CheckDeviceMultiSampleType", FAILED(hr), adapter, device_type, format, multisample_type, hr,
++            windowed,
 +            0, 0, 0);
 +    return hr;
 +}
@@ -6979,7 +7014,8 @@
 +{
 +    HRESULT hr = d3d8_CheckDepthStencilMatch(iface, adapter, device_type, adapter_format, rt_format, ds_format);
 +
-+    d3d8_ciuki_query("CheckDepthStencilMatch", adapter, device_type, adapter_format, rt_format, hr, ds_format, 0, 0, 0);
++    d3d8_ciuki_query("CheckDepthStencilMatch", FAILED(hr), adapter, device_type, adapter_format, rt_format, hr,
++            ds_format, 0, 0, 0);
 +    return hr;
 +}
 +
@@ -6988,7 +7024,8 @@
 +    HRESULT hr = d3d8_GetDeviceCaps(iface, adapter, device_type, caps);
 +    BOOL ok = SUCCEEDED(hr) && caps;
 +
-+    d3d8_ciuki_query("GetDeviceCaps", adapter, device_type, 0, 0, hr, ok ? caps->DevCaps : 0, ok ? caps->Caps2 : 0,
++    d3d8_ciuki_query("GetDeviceCaps", TRUE, adapter, device_type, 0, 0, hr, ok ? caps->DevCaps : 0,
++            ok ? caps->Caps2 : 0,
 +            ok ? caps->MaxTextureWidth << 16 | (caps->MaxTextureHeight & 0xffff) : 0,
 +            ok ? (caps->VertexShaderVersion & 0xffff) << 16 | (caps->PixelShaderVersion & 0xffff) : 0);
 +    return hr;
@@ -7001,7 +7038,7 @@
 +    HRESULT hr = d3d8_CreateDevice(iface, adapter, device_type, focus_window, flags, parameters, device);
 +    const D3DPRESENT_PARAMETERS *p = parameters;
 +
-+    d3d8_ciuki_query("CreateDevice", adapter, device_type, flags, p ? p->BackBufferFormat : 0, hr,
++    d3d8_ciuki_query("CreateDevice", TRUE, adapter, device_type, flags, p ? p->BackBufferFormat : 0, hr,
 +            p ? p->BackBufferWidth : 0, p ? p->BackBufferHeight : 0,
 +            p ? (DWORD)p->Windowed << 16 | (p->SwapEffect & 0xffff) : 0,
 +            p && p->EnableAutoDepthStencil ? p->AutoDepthStencilFormat : 0);
@@ -7011,7 +7048,7 @@
  static const struct IDirect3D8Vtbl d3d8_vtbl =
  {
      /* IUnknown */
-@@ -457,20 +644,37 @@
+@@ -457,20 +681,36 @@
      d3d8_Release,
      /* IDirect3D8 */
      d3d8_RegisterSoftwareDevice,
@@ -7050,8 +7087,7 @@
 + * Wine returns NULL here. Recorded once through ntdll's diagnostics. */
 +static void d3d8_ciuki_record(const char *detail)
 +{
-+    void (__cdecl *diag)(const char *, const char *, const char *) =
-+            (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag");
++    void (__cdecl *diag)(const char *, const char *, const char *) = d3d8_ciuki_diag;
 +
 +    if (diag)
 +        diag("load", "d3d8.dll", detail);
@@ -7060,8 +7096,13 @@
  BOOL d3d8_init(struct d3d8 *d3d8)
  {
      DWORD flags = WINED3D_LEGACY_DEPTH_BIAS | WINED3D_HANDLE_RESTORE
-@@ -485,6 +689,11 @@
+@@ -483,8 +723,16 @@
+     d3d8->IDirect3D8_iface.lpVtbl = &d3d8_vtbl;
+     d3d8->refcount = 1;
 
++    if (!InterlockedCompareExchangePointer(&d3d8_ciuki_diag, NULL, NULL))
++        InterlockedExchangePointer(&d3d8_ciuki_diag,
++                (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag"));
      wined3d_mutex_lock();
      d3d8->wined3d = wined3d_create(flags);
 +    if (!d3d8->wined3d && (d3d8->wined3d = wined3d_create(flags | WINED3D_NO3D)))
@@ -7233,7 +7274,7 @@
      if (!(object = calloc(1, sizeof(*object))))
          return E_OUTOFMEMORY;
 
-@@ -651,6 +678,175 @@
+@@ -651,6 +678,212 @@
      return hr;
  }
 
@@ -7247,8 +7288,31 @@
 + * an adapter's driver and description strings are never sent. The
 + * IDirect3D9Ex-only methods are not recorded. */
 +#define D3D9_CIUKI_QUERIES 96
-+static LONG d3d9_ciuki_query_seen[D3D9_CIUKI_QUERIES];
-+static LONG d3d9_ciuki_query_used;
++/* fx-gtad3d round 3 (review r2 findings 1 and 3): the answers that decide a
++ * program's path (GetDeviceCaps, CreateDevice, a failed HRESULT, no adapter
++ * or no mode) keep D3D9_CIUKI_DECIDING slots of their own after the first
++ * D3D9_CIUKI_QUERIES, so a long enumeration cannot hide them. Each counter is claimed
++ * with a compare-exchange and never passes its cap. ntdll's w32_diag is
++ * resolved once, by d3d9_init, outside any lock: a query never takes the
++ * loader lock inside an IDirect3D9 method. */
++#define D3D9_CIUKI_DECIDING 16
++static LONG d3d9_ciuki_query_seen[D3D9_CIUKI_QUERIES + D3D9_CIUKI_DECIDING];
++static LONG d3d9_ciuki_query_used, d3d9_ciuki_query_deciding;
++static void *d3d9_ciuki_diag;
++
++/* One of CAP slots of *USED, or -1 when all are taken. */
++static LONG d3d9_ciuki_claim(LONG *used, LONG cap)
++{
++    LONG n = InterlockedCompareExchange(used, 0, 0), seen;
++
++    while (n < cap)
++    {
++        if ((seen = InterlockedCompareExchange(used, n + 1, n)) == n)
++            return n;
++        n = seen;
++    }
++    return -1;
++}
 +
 +static char *d3d9_ciuki_hex(char *out, DWORD value)
 +{
@@ -7262,11 +7326,11 @@
 +    return out;
 +}
 +
-+static void d3d9_ciuki_query(const char *api, UINT adapter, DWORD a0, DWORD a1, DWORD a2, DWORD result,
-+        DWORD v0, DWORD v1, DWORD v2, DWORD v3)
++static void d3d9_ciuki_query(const char *api, BOOL deciding, UINT adapter, DWORD a0, DWORD a1, DWORD a2,
++        DWORD result, DWORD v0, DWORD v1, DWORD v2, DWORD v3)
 +{
 +    const DWORD values[] = {adapter, a0, a1, a2, result, v0, v1, v2, v3};
-+    void (__cdecl *diag)(const char *, const char *, const char *);
++    void (__cdecl *diag)(const char *, const char *, const char *) = d3d9_ciuki_diag;
 +    DWORD hash = 2166136261u;
 +    char detail[128], *p = detail;
 +    unsigned int n;
@@ -7276,12 +7340,22 @@
 +        hash = (hash ^ (BYTE)api[n]) * 16777619u;
 +    for (n = 0; n < ARRAY_SIZE(values); ++n)
 +        hash = (hash ^ values[n]) * 16777619u;
++    if (!diag)
++        return;
 +    used = InterlockedCompareExchange(&d3d9_ciuki_query_used, 0, 0);
-+    for (slot = 0; slot < used && slot < D3D9_CIUKI_QUERIES; ++slot)
++    for (slot = 0; slot < used; ++slot)
 +        if (d3d9_ciuki_query_seen[slot] == (LONG)hash)
 +            return;
-+    if ((slot = InterlockedIncrement(&d3d9_ciuki_query_used) - 1) >= D3D9_CIUKI_QUERIES)
-+        return;
++    used = InterlockedCompareExchange(&d3d9_ciuki_query_deciding, 0, 0);
++    for (slot = 0; slot < used; ++slot)
++        if (d3d9_ciuki_query_seen[D3D9_CIUKI_QUERIES + slot] == (LONG)hash)
++            return;
++    if ((slot = d3d9_ciuki_claim(&d3d9_ciuki_query_used, D3D9_CIUKI_QUERIES)) < 0)
++    {
++        if (!deciding || (slot = d3d9_ciuki_claim(&d3d9_ciuki_query_deciding, D3D9_CIUKI_DECIDING)) < 0)
++            return;
++        slot += D3D9_CIUKI_QUERIES;
++    }
 +    d3d9_ciuki_query_seen[slot] = (LONG)hash;
 +    for (n = 0; api[n]; ++n)
 +        *p++ = api[n];
@@ -7291,15 +7365,14 @@
 +        p = d3d9_ciuki_hex(p, values[n]);
 +    }
 +    *p = 0;
-+    if ((diag = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag")))
-+        diag("d3d-query", "d3d9.dll", detail);
++    diag("d3d-query", "d3d9.dll", detail);
 +}
 +
 +static UINT WINAPI d3d9_ciuki_GetAdapterCount(IDirect3D9Ex *iface)
 +{
 +    UINT count = d3d9_GetAdapterCount(iface);
 +
-+    d3d9_ciuki_query("GetAdapterCount", 0, 0, 0, 0, count, 0, 0, 0, 0);
++    d3d9_ciuki_query("GetAdapterCount", !count, 0, 0, 0, 0, count, 0, 0, 0, 0);
 +    return count;
 +}
 +
@@ -7309,7 +7382,7 @@
 +    HRESULT hr = d3d9_GetAdapterIdentifier(iface, adapter, flags, identifier);
 +    BOOL ok = SUCCEEDED(hr) && identifier;
 +
-+    d3d9_ciuki_query("GetAdapterIdentifier", adapter, flags, 0, 0, hr,
++    d3d9_ciuki_query("GetAdapterIdentifier", FAILED(hr), adapter, flags, 0, 0, hr,
 +            ok ? identifier->VendorId << 16 | (identifier->DeviceId & 0xffff) : 0, ok ? identifier->SubSysId : 0,
 +            ok ? (DWORD)(identifier->DriverVersion.QuadPart >> 32) : 0,
 +            ok ? (DWORD)identifier->DriverVersion.QuadPart : 0);
@@ -7320,7 +7393,7 @@
 +{
 +    UINT count = d3d9_GetAdapterModeCount(iface, adapter, format);
 +
-+    d3d9_ciuki_query("GetAdapterModeCount", adapter, format, 0, 0, count, 0, 0, 0, 0);
++    d3d9_ciuki_query("GetAdapterModeCount", !count, adapter, format, 0, 0, count, 0, 0, 0, 0);
 +    return count;
 +}
 +
@@ -7329,8 +7402,8 @@
 +    HRESULT hr = d3d9_EnumAdapterModes(iface, adapter, format, mode_idx, mode);
 +    BOOL ok = SUCCEEDED(hr) && mode;
 +
-+    d3d9_ciuki_query("EnumAdapterModes", adapter, format, mode_idx, 0, hr, ok ? mode->Width : 0, ok ? mode->Height : 0,
-+            ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    d3d9_ciuki_query("EnumAdapterModes", FAILED(hr), adapter, format, mode_idx, 0, hr, ok ? mode->Width : 0,
++            ok ? mode->Height : 0, ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
 +    return hr;
 +}
 +
@@ -7339,8 +7412,8 @@
 +    HRESULT hr = d3d9_GetAdapterDisplayMode(iface, adapter, mode);
 +    BOOL ok = SUCCEEDED(hr) && mode;
 +
-+    d3d9_ciuki_query("GetAdapterDisplayMode", adapter, 0, 0, 0, hr, ok ? mode->Width : 0, ok ? mode->Height : 0,
-+            ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    d3d9_ciuki_query("GetAdapterDisplayMode", FAILED(hr), adapter, 0, 0, 0, hr, ok ? mode->Width : 0,
++            ok ? mode->Height : 0, ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
 +    return hr;
 +}
 +
@@ -7349,7 +7422,8 @@
 +{
 +    HRESULT hr = d3d9_CheckDeviceType(iface, adapter, device_type, display_format, backbuffer_format, windowed);
 +
-+    d3d9_ciuki_query("CheckDeviceType", adapter, device_type, display_format, backbuffer_format, hr, windowed, 0, 0, 0);
++    d3d9_ciuki_query("CheckDeviceType", FAILED(hr), adapter, device_type, display_format, backbuffer_format, hr,
++            windowed, 0, 0, 0);
 +    return hr;
 +}
 +
@@ -7358,7 +7432,8 @@
 +{
 +    HRESULT hr = d3d9_CheckDeviceFormat(iface, adapter, device_type, adapter_format, usage, resource_type, format);
 +
-+    d3d9_ciuki_query("CheckDeviceFormat", adapter, device_type, adapter_format, format, hr, usage, resource_type, 0, 0);
++    d3d9_ciuki_query("CheckDeviceFormat", FAILED(hr), adapter, device_type, adapter_format, format, hr, usage,
++            resource_type, 0, 0);
 +    return hr;
 +}
 +
@@ -7367,7 +7442,8 @@
 +{
 +    HRESULT hr = d3d9_CheckDeviceMultiSampleType(iface, adapter, device_type, format, windowed, multisample_type, levels);
 +
-+    d3d9_ciuki_query("CheckDeviceMultiSampleType", adapter, device_type, format, multisample_type, hr, windowed,
++    d3d9_ciuki_query("CheckDeviceMultiSampleType", FAILED(hr), adapter, device_type, format, multisample_type, hr,
++            windowed,
 +            SUCCEEDED(hr) && levels ? *levels : 0, 0, 0);
 +    return hr;
 +}
@@ -7377,7 +7453,8 @@
 +{
 +    HRESULT hr = d3d9_CheckDepthStencilMatch(iface, adapter, device_type, adapter_format, rt_format, ds_format);
 +
-+    d3d9_ciuki_query("CheckDepthStencilMatch", adapter, device_type, adapter_format, rt_format, hr, ds_format, 0, 0, 0);
++    d3d9_ciuki_query("CheckDepthStencilMatch", FAILED(hr), adapter, device_type, adapter_format, rt_format, hr,
++            ds_format, 0, 0, 0);
 +    return hr;
 +}
 +
@@ -7386,7 +7463,8 @@
 +    HRESULT hr = d3d9_GetDeviceCaps(iface, adapter, device_type, caps);
 +    BOOL ok = SUCCEEDED(hr) && caps;
 +
-+    d3d9_ciuki_query("GetDeviceCaps", adapter, device_type, 0, 0, hr, ok ? caps->DevCaps : 0, ok ? caps->Caps2 : 0,
++    d3d9_ciuki_query("GetDeviceCaps", TRUE, adapter, device_type, 0, 0, hr, ok ? caps->DevCaps : 0,
++            ok ? caps->Caps2 : 0,
 +            ok ? caps->MaxTextureWidth << 16 | (caps->MaxTextureHeight & 0xffff) : 0,
 +            ok ? (caps->VertexShaderVersion & 0xffff) << 16 | (caps->PixelShaderVersion & 0xffff) : 0);
 +    return hr;
@@ -7399,7 +7477,7 @@
 +    HRESULT hr = d3d9_CreateDevice(iface, adapter, device_type, focus_window, flags, parameters, device);
 +    const D3DPRESENT_PARAMETERS *p = parameters;
 +
-+    d3d9_ciuki_query("CreateDevice", adapter, device_type, flags, p ? p->BackBufferFormat : 0, hr,
++    d3d9_ciuki_query("CreateDevice", TRUE, adapter, device_type, flags, p ? p->BackBufferFormat : 0, hr,
 +            p ? p->BackBufferWidth : 0, p ? p->BackBufferHeight : 0,
 +            p ? (DWORD)p->Windowed << 16 | (p->SwapEffect & 0xffff) : 0,
 +            p && p->EnableAutoDepthStencil ? p->AutoDepthStencilFormat : 0);
@@ -7409,7 +7487,7 @@
  static const struct IDirect3D9ExVtbl d3d9_vtbl =
  {
      /* IUnknown */
-@@ -659,19 +855,19 @@
+@@ -659,19 +892,19 @@
      d3d9_Release,
      /* IDirect3D9 */
      d3d9_RegisterSoftwareDevice,
@@ -7440,7 +7518,7 @@
      /* IDirect3D9Ex */
      d3d9_GetAdapterModeCountEx,
      d3d9_EnumAdapterModesEx,
-@@ -680,6 +876,23 @@
+@@ -680,6 +913,22 @@
      d3d9_GetAdapterLUID,
  };
 
@@ -7454,8 +7532,7 @@
 + * Wine returns NULL here. Recorded once through ntdll's diagnostics. */
 +static void d3d9_ciuki_record(const char *detail)
 +{
-+    void (__cdecl *diag)(const char *, const char *, const char *) =
-+            (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag");
++    void (__cdecl *diag)(const char *, const char *, const char *) = d3d9_ciuki_diag;
 +
 +    if (diag)
 +        diag("load", "d3d9.dll", detail);
@@ -7464,8 +7541,13 @@
  BOOL d3d9_init(struct d3d9 *d3d9, BOOL extended)
  {
      DWORD flags = WINED3D_PRESENT_CONVERSION | WINED3D_HANDLE_RESTORE | WINED3D_PIXEL_CENTER_INTEGER
-@@ -697,6 +910,11 @@
+@@ -695,8 +944,16 @@
+     d3d9->IDirect3D9Ex_iface.lpVtbl = &d3d9_vtbl;
+     d3d9->refcount = 1;
 
++    if (!InterlockedCompareExchangePointer(&d3d9_ciuki_diag, NULL, NULL))
++        InterlockedExchangePointer(&d3d9_ciuki_diag,
++                (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag"));
      wined3d_mutex_lock();
      d3d9->wined3d = wined3d_create(flags);
 +    if (!d3d9->wined3d && (d3d9->wined3d = wined3d_create(flags | WINED3D_NO3D)))

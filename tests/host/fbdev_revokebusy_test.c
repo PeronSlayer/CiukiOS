@@ -154,10 +154,71 @@ static void revokebusy_tests(void)
            FBDEV_CLOSE_BOUND_MS, failures == before ? "PASS" : "FAIL");
 }
 
+/* fx-gtad3d round 3 (item 3): every accelerator stop runs its task at
+ * SCHED_BOOST_CAP (fbdev.c accel_stop) and gives the task its own class and
+ * level back. The recorder stands in for task.c task_set_base. T23 boot 187:
+ * the display worker (P_NORMAL) stopped the Savage in 8.7 s beside a game's
+ * movie decoder at 10-11; tests/host/scheduler_priorities_test.c replays the
+ * scheduling side. */
+static unsigned base_sets, raise_stops;
+static int raise_stop_result;
+static uint8_t raise_seen_level;
+static enum task_prio raise_seen_prio;
+void task_set_base(struct task *t, enum task_prio prio, unsigned level)
+{
+    t->prio = prio; t->configured_priority = (uint8_t)level; base_sets++;
+}
+static int raise_stop_op(void *ctx)
+{
+    (void)ctx; raise_stops++;
+    raise_seen_level = g_current->configured_priority; raise_seen_prio = g_current->prio;
+    return raise_stop_result;
+}
+static void stop_raise_tests(void)
+{
+    unsigned before = failures;
+    struct task *saved = g_current;
+    struct task worker = {.prio = P_NORMAL}, thread = {.prio = P_NORMAL, .configured_priority = 10};
+    struct task device_task = {.prio = P_DEVICE}, raised = {.prio = P_NORMAL, .configured_priority = SCHED_BOOST_CAP};
+    struct accel_ops ops = {.stop = raise_stop_op, .sync = copy_sync, .cpu_ready = copy_cpu_ready};
+    /* 1. The revoke's mode change on the display worker (the trial's case). */
+    g_current = &worker; revoke_fixture(&ops); base_sets = raise_stops = 0;
+    CHECK(!fbdev_change_begin() && raise_stops == 1 && raise_seen_level == SCHED_BOOST_CAP && raise_seen_prio == P_NORMAL);
+    CHECK(base_sets == 2 && !worker.configured_priority && worker.prio == P_NORMAL && !locks);
+    fbdev_change_end();
+    /* 2. A program thread with its own SetThreadPriority level gets it back. */
+    g_current = &thread; revoke_fixture(&ops); base_sets = 0;
+    CHECK(!fbdev_change_begin() && raise_seen_level == SCHED_BOOST_CAP && thread.configured_priority == 10 && base_sets == 2);
+    fbdev_change_end();
+    /* 3. A refused stop (EBUSY) restores the level as well. */
+    g_current = &worker; revoke_fixture(&ops); base_sets = 0; raise_stop_result = -EBUSY;
+    CHECK(fbdev_change_begin() == -EBUSY && raise_seen_level == SCHED_BOOST_CAP && !worker.configured_priority && base_sets == 2);
+    raise_stop_result = 0; changing = false;
+    /* 4. Device service is above the raise; an already raised task (a stop
+     * inside a stop's recovery) keeps the outer level: no change either way. */
+    g_current = &device_task; revoke_fixture(&ops); base_sets = 0;
+    CHECK(!fbdev_change_begin() && !raise_seen_level && raise_seen_prio == P_DEVICE && !base_sets);
+    fbdev_change_end();
+    g_current = &raised; revoke_fixture(&ops); base_sets = 0;
+    CHECK(!fbdev_change_begin() && raise_seen_level == SCHED_BOOST_CAP && raised.configured_priority == SCHED_BOOST_CAP && !base_sets);
+    fbdev_change_end();
+    /* 5. The restart's terminal stop (fbdev_power_stop) uses the same path. */
+    g_current = &worker; revoke_fixture(&ops); base_sets = raise_stops = 0; raise_seen_level = 0;
+    CHECK(!fbdev_power_stop(100) && raise_stops == 1 && raise_seen_level == SCHED_BOOST_CAP && !worker.configured_priority && base_sets == 2);
+    render3d_shutdown = false;
+    g_current = saved;
+    acceleration = 0; initialized = changing = false; drawing = 0; windowed_fixture = false;
+    memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
+    printf("fx-gtad3d stop raise: every accelerator stop (mode change, refused stop, restart stop) runs its task at %u and restores "
+           "its class and level; device service and an already raised stop unchanged: %s\n",
+           SCHED_BOOST_CAP, failures == before ? "PASS" : "FAIL");
+}
+
 int main(void)
 {
     revokebusy_tests();
     CHECK(console_revokes == 5);   /* the five admitted changes (1, 2, 3c, 3d, 4) quiesced their frame */
+    stop_raise_tests();
     printf("fbdev revoke-busy host tests: %s (%u failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

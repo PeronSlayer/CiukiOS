@@ -68,10 +68,12 @@ static HRESULT WINAPI authored_clipper(DWORD f, IDirectDrawClipper **out, IUnkno
 { (void)f;(void)o;authored_calls[4]++;*out=NULL;return AUTHORED_RESULT; }
 /* fx-gtad3d round 2: d3d8/d3d9's answers (directx.c d3d8_ciuki_query), kept
  * apart from the other records, bounded (snprintf truncates). */
-static char query_records[16384];
+static char query_records[32768];
+static unsigned query_count[2]; /* fx-gtad3d round 3: records sent by d3d8.dll and d3d9.dll */
 static int query_diag(const char *event, const char *module, const char *detail)
 {
     if (strcmp(event, "d3d-query")) return 0;
+    query_count[!strcmp(module,"d3d9.dll")]++;
     size_t n=strlen(query_records);
     snprintf(query_records+n,sizeof(query_records)-n,"%s %s;",module,detail);
     return 1;
@@ -300,9 +302,19 @@ BOOL WINAPI GetMonitorInfoW(HMONITOR h, MONITORINFO *m)
 unsigned char __wine_dbg_get_channel_flags(struct __wine_debug_channel *channel)
 { (void)channel; return 1u << __WINE_DBCL_ERR; }
 const char *__wine_dbg_strdup(const char *s) { static _Thread_local char b[1024]; snprintf(b,sizeof(b),"%s",s); return b; }
-int __wine_dbg_output(const char *s) { return fputs(s,stderr); }
+/* fx-gtad3d round 3: the run's ERR messages, also kept (bounded: snprintf
+ * truncates), so that a case can name the message behind a winediag record
+ * (--caps-mode-change=none). */
+static char wine_errors[8192];
+static int wine_error_open;
+static void wine_error_append(const char *s)
+{ size_t n=strlen(wine_errors); snprintf(wine_errors+n,sizeof(wine_errors)-n,"%s",s); }
+const char *d3d_native_wine_errors(void) { return wine_errors; }
+int __wine_dbg_output(const char *s)
+{ if (wine_error_open) { wine_error_append(s); wine_error_open=!strchr(s,'\n'); } return fputs(s,stderr); }
 int __wine_dbg_header(enum __wine_debug_class c, struct __wine_debug_channel *ch, const char *f)
-{ if (c != __WINE_DBCL_ERR) return 0; fprintf(stderr,"wine:%s:%s: ", ch->name, f); return 1; }
+{ if (c != __WINE_DBCL_ERR) return 0; fprintf(stderr,"wine:%s:%s: ", ch->name, f);
+  char head[160]; snprintf(head,sizeof(head),"wine:%s:%s: ",ch->name,f); wine_error_append(head); wine_error_open=1; return 1; }
 int __wine_setjmpex(void *buf, void *frame) { (void)buf; (void)frame; return 0; }
 DWORD __wine_exception_handler_page_fault(void *a, void *b, void *c, void *d)
 { (void)a; (void)b; (void)c; (void)d; abort(); }
@@ -484,6 +496,36 @@ static void gl_refused_check(void) {
     void *again=d3d8_native_Direct3DCreate8(220);
     assert(again);no_hal_object(again,8);
     assert(strlen(query_records)==before); /* the same answers again: no new record */
+    /* fx-gtad3d round 3 (review r2 findings 1 and 3): 96 records per module,
+     * then 16 kept for the answers that decide a program's path
+     * (GetDeviceCaps, CreateDevice, a failed call); the counters stop at
+     * their caps. A long run of distinct routine answers (GetAdapterIdentifier
+     * with 200 flag values) fills the 96 first. */
+    for(unsigned v=8;v<=9;v++) {
+        unsigned shift=v==9,*count=&query_count[v==9];
+        void *d3d=v==8?d3d8_native_Direct3DCreate8(220):d3d9_native_Direct3DCreate9(32);
+        unsigned char identifier[1200],caps[1024],params[64]={0};void *device=(void *)1;
+        assert(d3d && *count<96);
+        for(DWORD f=0;f<200;f++)
+            assert(SLOT(d3d,5,HRESULT (WINAPI *)(void *,UINT,DWORD,void *))(d3d,0,0x100+f,identifier)==S_OK);
+        assert(*count==96);
+        assert(SLOT(d3d,5,HRESULT (WINAPI *)(void *,UINT,DWORD,void *))(d3d,0,0x1000,identifier)==S_OK);
+        assert(*count==96); /* routine and over the cap: dropped */
+        SLOT(d3d,13+shift,HRESULT (WINAPI *)(void *,UINT,UINT,void *))(d3d,0,4,caps);
+        assert(*count==97);
+        assert(SLOT(d3d,15+shift,HRESULT (WINAPI *)(void *,UINT,UINT,HWND,DWORD,void *,void **))(d3d,0,1,(HWND)7,0x40,params,&device)==D3DERR_NOTAVAILABLE_HR);
+        assert(*count==98);
+        snprintf(want,sizeof(want),"d3d%u.dll GetDeviceCaps:0:4:",v);assert(strstr(query_records,want));
+        snprintf(want,sizeof(want),"d3d%u.dll CreateDevice:0:1:40:0:8876086a:",v);assert(strstr(query_records,want));
+        for(UINT format=100;format<130;format++) /* adapter 1: D3DERR_INVALIDCALL, failed calls */
+            assert(SLOT(d3d,9,HRESULT (WINAPI *)(void *,UINT,UINT,UINT,UINT,BOOL))(d3d,1,1,format,format,FALSE)==D3DERR_INVALIDCALL_HR);
+        assert(*count==112);
+        SLOT(d3d,13+shift,HRESULT (WINAPI *)(void *,UINT,UINT,void *))(d3d,0,5,caps);
+        assert(*count==112); /* the reserve is spent too */
+        assert(SLOT(d3d,2,ULONG (WINAPI *)(void *))(d3d)==0);
+    }
+    printf("PASS fx-gtad3d round 3 d3d-query budget: d3d8 and d3d9 each stop at 96 routine answers "
+           "and keep 16 more for GetDeviceCaps, CreateDevice and failed calls\n");
     printf("PASS fx-d3dsav GL provider refused: DirectDrawEnumerateA/ExA, DirectDrawCreate/Ex and "
            "DirectDrawCreateClipper reach the authored DirectDraw (private load, Direct3D without a HAL), "
            "Direct3D8/9 objects over NO3D: adapter queries answer, device queries and CreateDevice "
@@ -551,6 +593,7 @@ int main(int argc,char **argv) {
         }
         else if(!strcmp(argv[i],"--caps-mode-change=context"))d3d_caps_mode_change=1; /* fx-gtad3d */
         else if(!strcmp(argv[i],"--caps-mode-change=formats"))d3d_caps_mode_change=2;
+        else if(!strcmp(argv[i],"--caps-mode-change=none"))d3d_caps_mode_change=3; /* fx-gtad3d round 3 */
         else if(!strncmp(argv[i],"--scene=",8)) { d3d_selected_scene=atoi(argv[i]+8);assert(d3d_selected_scene>=0 && d3d_selected_scene<=2); }
         else { fprintf(stderr,"Unknown fixture option: %s\n",argv[i]);return 2; }
     }
