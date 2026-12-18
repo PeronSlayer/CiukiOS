@@ -248,6 +248,14 @@ int policy_child(const struct policy_volume *v,const struct policy_label *p,
         l.kind=POLICY_SECRET; l.anchor=1;
     }
     if (l.trie==UINT16_MAX && boot_input(v,p,name)) { l.kind=POLICY_SEALED; l.anchor=1; } /* sec-sysvc2 */
+    /* fx-updatedist round 7 (review r6 finding 3): every entry of
+     * C:\SYSTEM\UPDATE (the accepted feeds, the download cache, APPLIED.TXT,
+     * BASE.TXT, the staged package, PENDING, RECOVER...) is SYSTEM-only, so
+     * no session can hold one open against the kernel's writes; sessions
+     * read FEED.TXT, APPLIED.TXT and BASE.TXT through op UPDATE_CACHE READ.
+     * NATIVE.LAY, the native-layout marker DOSBox and account creation read
+     * as their user, stays SEALED; so does the folder (traversal to it). */
+    if (node_named(v,p->trie,"Update","System") && !path_equal(name,"NATIVE.LAY")) { l.kind=POLICY_SECRET; l.anchor=1; }
     /* Ownership never overrides a more specific service-only subtree. */
     if (p->kind==POLICY_PROFILE && p->anchor && p->trie!=POLICY_RULES && path_equal(name,"Settings")) { l.trie=POLICY_RULES; l.anchor=1; }
     if (p->trie==POLICY_RULES && (path_equal(name,"Registry") || path_equal(name,"Restart"))) {

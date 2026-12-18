@@ -54,6 +54,7 @@ static enum ota_status check_answer = OTA_UP_TO_DATE, download_answer = OTA_OK, 
 static int complete, administrator = 1, save_error, hold_download;
 static unsigned checks, downloads, download_calls, saves, opened_urls, installs;
 static uint64_t install_needed;
+static uint32_t install_marks_state, install_marks_flags;   /* round 7: STATUS after a refused installation */
 static char installed_sha[65], installed_channel[32];
 static char opened[UPD_FEED_NOTES_MAX], history_file[256], local_version[48] = "1.0 Beta 1";
 static struct update_config stored;
@@ -112,7 +113,10 @@ static enum ota_status o_install(void *ctx, const struct update_config *c, const
     if (!__atomic_load_n(&complete, __ATOMIC_ACQUIRE)) { state->error = -ENOENT; return OTA_INTERRUPTED; }
     if (install_answer == OTA_NO_SPACE) { *needed = install_needed; state->error = -ENOSPC; return OTA_NO_SPACE; }
     if (install_answer == OTA_NOT_OFFERED) { state->error = -ESTALE; return OTA_NOT_OFFERED; }
-    if (install_answer != OTA_OK) { state->error = -EBUSY; return install_answer; }
+    if (install_answer != OTA_OK) {
+        pthread_mutex_lock(&kernel_lock); kernel.state |= install_marks_state; kernel.flags |= install_marks_flags; pthread_mutex_unlock(&kernel_lock);
+        state->error = -EBUSY; return install_answer;
+    }
     struct ciuki_update_job j; memset(&j, 0, sizeof(j)); j.version = CIUKI_UPDATE_VERSION; j.size = sizeof(j); j.action = CIUKI_UPDATE_STAGE;
     snprintf(j.path, sizeof(j.path), "cache:%.64s", r->sha256);
     int e = call(ctx, &j);
@@ -217,6 +221,11 @@ int main(int argc, char **argv)
     fail_next = -EPERM; at_tap(&ui, DU_KEY_ENTER); wait_install(&app);
     assert(!stages && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "administrator"));
     du_render(&ui); at_save(folder, "update-admin", &ui); at_tap(&ui, DU_KEY_ENTER);
+    /* fx-updatedist round 7 (finding 1): EBUSY while STATUS is neither ARMED nor PENDING is another update operation
+     * or a program holding the update files: "busy, try again later", never "waiting for confirmation". */
+    at_click_widget(&ui, UPD_INSTALL); fail_next = -EBUSY; at_tap(&ui, DU_KEY_ENTER); wait_install(&app);
+    assert(!stages && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "CiukiOS Update is busy") && !strstr(ui.dialog.text, "confirmation"));
+    at_tap(&ui, DU_KEY_ENTER);
     /* Install: staged, Restart now asked; the desktop restarts on Yes. */
     at_click_widget(&ui, UPD_INSTALL); at_tap(&ui, DU_KEY_ENTER); wait_install(&app);
     assert(stages == 1 && !strcmp(staged, path) && ui.dialog.id == UPD_D_RESTART);
@@ -415,6 +424,22 @@ int main(int argc, char **argv)
         assert(stages == 2 && ui.dialog.id == UPD_D_INFO &&
                strstr(ui.dialog.text, "CiukiOS needs 201 MB of free space on drive C: to install this update."));
         du_render(&ui); at_save(folder, "update-online-space", &ui); at_tap(&ui, DU_KEY_ENTER);
+        /* round 7 (finding 1): the download's installation refused with EBUSY says "waiting for confirmation" only
+         * when STATUS then says ARMED or PENDING; otherwise "CiukiOS Update is busy ... Try again later." */
+        install_answer = OTA_BUSY;
+        at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
+        assert(stages == 2 && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "CiukiOS Update is busy") && !strstr(ui.dialog.text, "confirmation"));
+        at_tap(&ui, DU_KEY_ENTER);
+        install_marks_state = CIUKI_UPDATE_STATE_ARMED;
+        at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
+        assert(stages == 2 && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "still waiting for confirmation"));
+        at_tap(&ui, DU_KEY_ENTER); install_marks_state = 0;
+        memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2; upd_refresh(&app, 0);
+        install_marks_flags = CIUKI_UPDATE_FLAG_PENDING;
+        at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);
+        assert(stages == 2 && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "still waiting for confirmation"));
+        at_tap(&ui, DU_KEY_ENTER); install_marks_flags = 0;
+        memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2; upd_refresh(&app, 0);
         install_answer = OTA_OK; __atomic_store_n(&complete, 0, __ATOMIC_RELEASE);
         download_answer = OTA_NO_SPACE;
         at_click_widget(&ui, UPD_DOWNLOAD); wait_install(&app);

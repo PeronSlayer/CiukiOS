@@ -49,6 +49,7 @@ class SystemServicesTests(unittest.TestCase):
         self.assertIn('H16 sec-sysvc SYSTEM services', result.stdout)
         self.assertIn('PASS fx-safedisc round 8 SFC: a catalogue U record (user data) is accepted and never scanned', result.stdout)
         self.assertIn('fx-ota ssh H16 hold folder:', result.stdout)
+        self.assertIn('PASS fx-updatedist round 7:', result.stdout)  # SECRET update folder, READ, reader flag
         self.assertIn('fx-sshfix round 3 H16 power.cfg power_hibernate:', result.stdout)
 
 

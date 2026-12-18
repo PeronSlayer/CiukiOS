@@ -48,7 +48,7 @@ class ClientTests(unittest.TestCase):
             self.assertIn(" 0 failures", result.stdout)
             print(result.stdout[-1500:])
             for line in ("PASS ota check", "PASS ota download", "PASS ota agent", "PASS ota round 2", "PASS ota round 3",
-                         "PASS ota round 5", "PASS ota round 6"):
+                         "PASS ota round 5", "PASS ota round 6", "PASS ota round 7"):
                 self.assertIn(line, result.stdout)
             if shutil.which("openssl"):
                 self.x509_dates(binary, directory)

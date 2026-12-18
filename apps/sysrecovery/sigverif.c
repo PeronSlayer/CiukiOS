@@ -62,14 +62,32 @@ static int sv_catalog_load(const char *root, struct sv_catalog *cat)
     fclose(f);
     return e;
 }
+/* APPLIED.TXT, up to cap - 1 bytes and a NUL; -errno. fx-updatedist round 7: on the running system
+ * C:\SYSTEM\UPDATE is SYSTEM-only and the kernel reads the file for the session (op UPDATE_CACHE READ); another
+ * root (a drive checked offline, the host test's folder) is read as a file. */
+static int sv_applied(const char *root, char *text, size_t cap)
+{
+#if defined(__CIUKIOS__) && !defined(__linux__)   /* recovery.h: <ciuki/recovery.h> */
+    if (!root || !root[0]) {
+        size_t n = 0;
+        if (ciuki_update_read("APPLIED.TXT", text, cap - 1, &n, NULL, NULL)) return -errno;
+        text[n] = 0;
+        return 0;
+    }
+#endif
+    char p[512];
+    if (sv_full(p, sizeof(p), root, SV_UPDATE_APPLIED)) return -ENAMETOOLONG;
+    FILE *f = fopen(p, "r");
+    if (!f) return -errno;
+    size_t n = fread(text, 1, cap - 1, f); fclose(f); text[n] = 0;
+    return 0;
+}
 /* 1: SFC.LST is the one the last signed update named; 0: no update yet (the image's own baseline); -1: mismatch. */
 static int sv_catalog_trust(const char *root)
 {
     char p[512], text[200], hex[65];
-    if (sv_full(p, sizeof(p), root, SV_UPDATE_APPLIED)) return -1;
-    FILE *f = fopen(p, "r");
-    if (!f) return errno == ENOENT ? 0 : -1;
-    size_t n = fread(text, 1, sizeof(text) - 1, f); fclose(f); text[n] = 0;
+    int e = sv_applied(root, text, sizeof(text));
+    if (e) return e == -ENOENT ? 0 : -1;
     const char *id = strstr(text, "identity=");
     if (!id || sv_full(p, sizeof(p), root, SFC_LIST) || sv_hash(p, hex)) return -1;
     return !strncasecmp(id + 9, hex, 64) ? 1 : -1;

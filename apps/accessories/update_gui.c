@@ -125,15 +125,16 @@ static int online_open(void *ctx, const char *url)
     m->notes = m->serial;
     return 0;
 }
+/* fx-updatedist round 7: APPLIED.TXT is in the SYSTEM-only C:\SYSTEM\UPDATE;
+ * the kernel reads it for this session (op UPDATE_CACHE READ). */
 static int online_history(void *ctx, char *text, size_t cap)
 {
     (void)ctx;
-    FILE *f = fopen(UPD_APPLIED, "rb");
-    if (!f) return -errno;
-    size_t n = fread(text, 1, cap, f);
-    int e = ferror(f) ? -EIO : 0;
-    fclose(f);
-    return e ? e : (int)n;
+    size_t n = 0;
+    if (cap > CIUKI_UPDATE_CACHE_FEED_MAX) cap = CIUKI_UPDATE_CACHE_FEED_MAX;
+    if (!cap) return 0;
+    if (ciuki_update_read("APPLIED.TXT", text, cap, &n, NULL, NULL)) return -errno;
+    return (int)n;
 }
 /* Mounted drives other than C: (/mnt/<letter>), scanned on request only:
  * a floppy or CD spins up when it is read. */

@@ -278,10 +278,23 @@ static void restart_prompt(struct upd_app *a)
                _("A restart is required to finish installing this update. Restart now, or choose Later to keep it pending until your next normal restart."),
                DU_DLG_ICON_QUESTION,buttons,2,0,1);
 }
+/* fx-updatedist round 7 (review r6 finding 1): the kernel answers EBUSY for an update waiting for confirmation
+ * (STATUS ARMED) or a staged one (PENDING), and also while another update operation holds the update flag or a
+ * program holds one of its files. The confirmation words are shown only when STATUS says ARMED or PENDING (read
+ * again now); otherwise the "busy, try again later" words (OTA_BUSY). */
+static const char *install_error_text(struct upd_app *a,int error)
+{
+    if(error!=-EBUSY) return upd_error_text(error);
+    struct ciuki_update_job previous=a->status;
+    if(call(a,CIUKI_UPDATE_STATUS,NULL)) a->status=previous;
+    if(a->status.state==CIUKI_UPDATE_STATE_ARMED || (a->status.flags & CIUKI_UPDATE_FLAG_PENDING)) return upd_error_text(error);
+    return upd_ota_text(OTA_BUSY);
+}
 static void installed(struct upd_app *a,int error)
 {
+    const char *refused=error ? install_error_text(a,error) : NULL;
     classify_all(a); show(a);
-    if(error)info(a,UPD_D_INFO,upd_error_text(error),DU_DLG_ICON_ERROR);
+    if(error)info(a,UPD_D_INFO,refused,DU_DLG_ICON_ERROR);
     else if(a->status.flags & CIUKI_UPDATE_FLAG_PENDING)restart_prompt(a);
     else info(a,UPD_D_INFO,_("The update was installed. No restart is needed."),DU_DLG_ICON_INFO);
 }
@@ -417,7 +430,7 @@ static void cached_refused(struct upd_app *a,const struct upd_worker *w)
     else if(w->status==OTA_NOT_OFFERED || w->status==OTA_INTERRUPTED) {
         a->ready=0; if(w->status==OTA_INTERRUPTED) a->download=OTA_INTERRUPTED;
         show(a); info(a,UPD_D_INFO,upd_ota_text(w->status),DU_DLG_ICON_WARNING);
-    } else info(a,UPD_D_INFO,upd_error_text(w->error),DU_DLG_ICON_ERROR);
+    } else info(a,UPD_D_INFO,install_error_text(a,w->error),DU_DLG_ICON_ERROR);
 }
 void upd_poll(struct upd_app *a)
 {

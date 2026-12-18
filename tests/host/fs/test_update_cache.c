@@ -189,7 +189,8 @@ static void feeds(void)
     OK(vfs_read(&table, h, feed_text, sizeof(feed_text), &feed_bytes)); OK(vfs_close(&table, h));
     OK(vfs_delete(&table, "C:/System/Update/FEEDSEQ.TXT")); OK(vfs_mkdir(&table, "C:/System/Update/FEEDSEQ.TXT", 0));
     make_feed("beta", 7, "");
-    CHECK(feed("beta", &seq, reason) < 0 && strstr(reason, "could not be read") && seq == 0);
+    /* round 7 (finding 2): a folder entry where the list belongs is damage: EIO, ScanDisk */
+    CHECK(feed("beta", &seq, reason) == -FS_EIO && strstr(reason, "ScanDisk") && seq == 0);
     CHECK(file_is("C:/System/Update/FEED.TXT", feed_text, feed_bytes));
     OK(vfs_rmdir(&table, "C:/System/Update/FEEDSEQ.TXT")); write_file("C:/System/Update/FEEDSEQ.TXT", list, got);
     CHECK(sequence_of("beta") == 6);
@@ -1186,7 +1187,8 @@ static void round6(void)
      * the new floor stays refused */
     fresh57();
     OK(reset_to("beta", 12, reason));
-    CHECK(!present(FEED_PATH) && !present(SIG_PATH) && sequence_of("beta") == 12 && !info_of("beta").damaged);
+    /* round 7 (finding 8): FEED.SIG stays, the proof that a record existed */
+    CHECK(!present(FEED_PATH) && present(SIG_PATH) && sequence_of("beta") == 12 && !info_of("beta").damaged);
     snprintf(row, sizeof(row), SEQ_HEADER "beta 12 %s\n", zeros); CHECK(list_now(row));
     CHECK(feed_seq(11, reason) == -116);
     OK(feed_seq(13, reason)); CHECK(sequence_of("beta") == 13);
@@ -1355,6 +1357,192 @@ static void round6(void)
            "RESET exact, lowered, raised, again (N7, N8); FEED.SIG/FEEDSIG.NEW/PACKAGE.INF prove a lost record (N3, N11; N4 first "
            "feed); FEEDTXT.NEW/FEEDSIG.NEW read; EBUSY for held files; CLEAR by FEED.TXT; verified FEED.TXT remembered; one known "
            "flag (N12); the version 1 upgrade keeps each floor\n");
+}
+
+/* ---- round 7 (review r6): damaged update files, the signature check
+ * remembered, FEEDSIG.NEW, the version 1 upgrade by channel_view, RESET
+ * keeps FEED.SIG, rows= up to twice the rows, op UPDATE_CACHE READ ---- */
+#define SEQ_NEW_PATH "C:/System/Update/FEEDSEQ.NEW"
+static bool read_only(const char *path) { struct fat_entry e; return !vfs_stat(&table, path, &e) && (e.attr & FAT_ATTR_RO); }
+static size_t copy_file(const char *from, const char *to, char *buf, size_t cap)
+{
+    size_t n = read_text(from, buf, cap); write_file(to, buf, n); return n;
+}
+static void round7(void)
+{
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    char reason[96], text[2400], list[2400]; struct update_cache_state st; uint32_t got = 0;
+    static char saved[2100], saved_feed[4096], saved_sig[16];
+    configure("beta"); set_identity(); build_package(true);
+    read_text(SEQ_PATH, saved, sizeof(saved));
+    size_t saved_feed_n = read_text(FEED_PATH, saved_feed, sizeof(saved_feed));
+    size_t saved_sig_n = present(SIG_PATH) ? read_text(SIG_PATH, saved_sig, sizeof(saved_sig)) : 0;
+    OK(update_cache_clear(&table, 2, true, reason));
+    snprintf(offer_sha, sizeof(offer_sha), "%s", package_hex); offer_size = package_bytes;
+    char zeros[65]; snprintf(zeros, sizeof(zeros), "%064u", 0u);
+
+    /* 1. finding 2: a read-only bit on an update file (only SYSTEM writes
+     * there, so it is damage, a flipped attribute bit) is cleared and the
+     * write done; round 6 answered "try again later" for ever */
+    static const char *const ro[] = { SEQ_PATH, FEED_PATH, SIG_PATH };
+    for (unsigned i = 0; i < 3; i++) {
+        fresh57(); OK(vfs_attrib(&table, ro[i], FAT_ATTR_RO | FAT_ATTR_ARCHIVE));
+        int e = feed_seq(58, reason);
+        if (e) printf("round 7 read-only %s: %d %s\n", ro[i], e, reason);
+        CHECK(!e && sequence_of("beta") == 58 && !read_only(ro[i]));
+    }
+    fresh57(); OK(vfs_attrib(&table, SEQ_PATH, FAT_ATTR_RO));
+    OK(reset_to("beta", 60, reason)); CHECK(sequence_of("beta") == 60 && !read_only(SEQ_PATH));
+    fresh57();
+    OK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason)); OK(put(0, 4096, &st, reason));
+    OK(vfs_attrib(&table, CUP_PATH, FAT_ATTR_RO)); OK(vfs_attrib(&table, INF_PATH, FAT_ATTR_RO));
+    { int e = put(4096, package_bytes, &st, reason); if (e) printf("round 7 read-only download: %d %s\n", e, reason);
+      CHECK(!e && st.complete && !read_only(CUP_PATH)); }
+    OK(vfs_attrib(&table, CUP_PATH, FAT_ATTR_RO)); OK(vfs_attrib(&table, INF_PATH, FAT_ATTR_RO));
+    OK(update_cache_clear(&table, 2, true, reason)); CHECK(!present(CUP_PATH) && !present(INF_PATH));
+    /* an entry with the directory bit where FEEDSEQ.TXT belongs is never
+     * removed by the kernel: EIO and ScanDisk for FEED and REPAIR (INFO: the
+     * floor is unknown); RESET
+     * treats the unreadable record as lost and writes its new one
+     * (FEEDSEQ.NEW), read in its place once ScanDisk mended the entry */
+    fresh57(); remove_if(SEQ_PATH); OK(vfs_mkdir(&table, SEQ_PATH, 0)); update_cache_forget();
+    { int e = feed_seq(58, reason); if (e != -FS_EIO || !strstr(reason, "ScanDisk")) printf("round 7 entry FEED: %d %s\n", e, reason);
+      CHECK(e == -FS_EIO && strstr(reason, "ScanDisk")); }
+    OK(update_cache_info(&table, 2, "beta", &st)); CHECK(st.floor_unknown);       /* INFO: unknown (round 5), REPAIR says why */
+    CHECK(repair("beta", 57, reason) == -FS_EIO && strstr(reason, "ScanDisk"));
+    { int e = reset_to("beta", 60, reason); if (e != -FS_EIO || !strstr(reason, "ScanDisk")) printf("round 7 entry RESET: %d %s\n", e, reason);
+      CHECK(e == -FS_EIO && strstr(reason, "ScanDisk")); }
+    snprintf(text, sizeof(text), SEQ_HEADER2 "1\n%s", row2("beta", 60, zeros));
+    CHECK(file_is(SEQ_NEW_PATH, text, strlen(text)));
+    OK(vfs_rmdir(&table, SEQ_PATH)); update_cache_forget();                         /* ScanDisk */
+    st = info_of("beta"); CHECK(st.sequence == 60 && !st.floor_unknown);
+    CHECK(feed_seq(59, reason) == -116);
+    OK(feed_seq(61, reason)); CHECK(present(SEQ_PATH) && !present(SEQ_NEW_PATH) && sequence_of("beta") == 61);
+    /* a directory where FEED.SIG belongs: the feed is refused with the same words */
+    fresh57(); remove_if(SIG_PATH); OK(vfs_mkdir(&table, SIG_PATH, 0));
+    CHECK(feed_seq(58, reason) == -FS_EIO && strstr(reason, "ScanDisk"));
+    OK(vfs_rmdir(&table, SIG_PATH));
+
+    /* 2. finding 4: a signature that failed to verify is not verified again
+     * in this boot while FEED.TXT and the signature files keep their bytes */
+    fresh57(); set_list(SEQ_HEADER "beta 5x 0\n"); update_cache_forget();
+    { static const uint8_t bad[4] = { 1, 2, 3, 4 }; write_file(SIG_PATH, bad, 4); }
+    unsigned before = verifies;
+    st = info_of("beta"); CHECK(st.floor_unknown && verifies == before + 1);
+    st = info_of("beta"); CHECK(st.floor_unknown && verifies == before + 1);
+    CHECK(update_cache_begin(&table, 2, "beta", package_hex, package_bytes, NAME, &st, reason) && verifies == before + 1);
+    { static const uint8_t bad2[4] = { 4, 3, 2, 1 }; write_file(SIG_PATH, bad2, 4); }          /* other signature bytes */
+    st = info_of("beta"); CHECK(verifies == before + 2);
+    st = info_of("beta"); CHECK(verifies == before + 2);
+    update_cache_forget(); st = info_of("beta"); CHECK(verifies == before + 3);           /* a new boot */
+
+    /* 3. finding 5: FEED.SIG does not verify, FEEDSIG.NEW does (a cut, or a
+     * held FEED.SIG, between FEED's two renames): FEED.TXT is authentic */
+    fresh57();
+    { static char sig57[16]; size_t n57 = read_text(SIG_PATH, sig57, sizeof(sig57));
+      OK(feed_seq(58, reason));
+      static char tmp[16]; (void)copy_file(SIG_PATH, "C:/System/Update/FEEDSIG.NEW", tmp, sizeof(tmp));
+      write_file(SIG_PATH, sig57, n57); }
+    set_list(SEQ_HEADER "beta 5x 0\n"); update_cache_forget();
+    st = info_of("beta");
+    if (st.sequence != 58 || st.floor_unknown) printf("round 7 FEEDSIG.NEW: sequence %u unknown %d\n", st.sequence, st.floor_unknown);
+    CHECK(st.sequence == 58 && !st.floor_unknown);
+    CHECK(feed_seq(57, reason) == -116);
+    OK(feed_seq(59, reason)); CHECK(!present("C:/System/Update/FEEDSIG.NEW"));
+
+    /* 4. finding 7 (probe U1): the version 1 upgrade asks channel_view for
+     * each channel's floor, FEED.TXT included: beta's unknown version 1 line
+     * with the authentic beta 57 FEED.TXT becomes the row "beta 57 <h57>"
+     * when another channel's FEED upgrades the list (round 6 kept it as a
+     * line naming no channel, and beta was unknown once FEED.TXT changed) */
+    fresh57(); set_list(SEQ_HEADER "beta 5x 0\n"); update_cache_forget();
+    configure("qemu"); make_feed("qemu", 9, ""); OK(feed("qemu", &got, reason)); configure("beta");
+    read_text(SEQ_PATH, list, sizeof(list));
+    if (!strstr(list, row2("beta", 57, hex57))) printf("round 7 U1 list:\n%s", list);
+    CHECK(strstr(list, row2("beta", 57, hex57)) && !strstr(list, "5x"));
+    update_cache_forget();
+    st = info_of("beta"); CHECK(st.sequence == 57 && !st.floor_unknown && !st.damaged);
+    CHECK(feed_seq(56, reason) == -116);
+
+    /* 5. finding 8 (probe U2): RESET below FEED.TXT removes FEED.TXT and
+     * keeps FEED.SIG: a record lost later is still known as lost (EIO),
+     * never a computer's first feed */
+    fresh57(); OK(reset_to("beta", 40, reason));
+    CHECK(!present(FEED_PATH) && present(SIG_PATH) && sequence_of("beta") == 40);
+    remove_if(SEQ_PATH); remove_if(SEQ_NEW_PATH); update_cache_forget();
+    { int e = feed_seq(3, reason); if (e != -FS_EIO) printf("round 7 U2: %d %s\n", e, reason); CHECK(e == -FS_EIO); }
+    CHECK(info_of("beta").floor_unknown);
+    OK(reset_to("beta", 40, reason)); OK(feed_seq(41, reason));
+
+    /* 6. finding 9: update_feed_decimal refuses a single digit above max;
+     * rows= is read up to twice the rows the kernel writes (a repeated
+     * checked row is counted) */
+    { uint64_t v = 0;
+      CHECK(!update_feed_decimal("9", 1, 8, &v) && update_feed_decimal("8", 1, 8, &v) && v == 8);
+      CHECK(!update_feed_decimal("17", 2, 16, &v) && update_feed_decimal("16", 2, 16, &v) && v == 16);
+      CHECK(!update_feed_decimal("5", 1, 4, &v) && update_feed_decimal("0", 1, 0, &v) && !v && !update_feed_decimal("1", 1, 0, &v)); }
+    fresh57(); update_cache_forget();
+    { int n = snprintf(text, sizeof(text), SEQ_HEADER2 "10\n%s", row2("beta", 57, hex57));
+      for (unsigned c = 1; c < 8; c++) { char name[8]; snprintf(name, sizeof(name), "c%u", c);
+          n += snprintf(text + n, sizeof(text) - (size_t)n, "%s", row2(name, c, zeros)); }
+      n += snprintf(text + n, sizeof(text) - (size_t)n, "%s", row2("c1", 1, zeros));
+      n += snprintf(text + n, sizeof(text) - (size_t)n, "%s", row2("c2", 2, zeros));
+      CHECK(n > 0 && (size_t)n < sizeof(text)); }
+    set_list(text); update_cache_forget();
+    st = info_of("c9"); CHECK(!st.floor_unknown);                                     /* rows=10: no rows lost */
+    CHECK(sequence_of("c7") == 7 && sequence_of("beta") == 57);
+    snprintf(text, sizeof(text), SEQ_HEADER2 "17\n%s", row2("beta", 57, hex57)); set_list(text); update_cache_forget();
+    CHECK(info_of("c9").floor_unknown);                                               /* above twice: a damaged header */
+
+    /* 7. finding 3: op UPDATE_CACHE READ, the kernel's read of FEED.TXT
+     * (FEEDTXT.NEW alone), APPLIED.TXT and BASE.TXT for sessions that can no
+     * longer open them */
+    fresh57();
+    { static char buf[4096]; uint32_t total = 9; size_t n = 9; uint16_t dd = 9, tt = 9; struct fat_entry fe;
+      size_t feed_n = message_bytes - UPDATE_FEED_DOMAIN_BYTES;
+      OK(update_cache_read(&table, 2, "FEED.TXT", buf, sizeof(buf), &total, &n, &dd, &tt));
+      OK(vfs_stat(&table, FEED_PATH, &fe));
+      CHECK(n == feed_n && total == feed_n && !memcmp(buf, message + UPDATE_FEED_DOMAIN_BYTES, n));
+      CHECK(dd == fe.times.write_date && tt == fe.times.write_time);
+      OK(update_cache_read(&table, 2, "", buf, 10, &total, &n, &dd, &tt)); CHECK(n == 10 && total == feed_n);
+      OK(update_cache_read(&table, 2, "feed.txt", buf, sizeof(buf), &total, &n, &dd, &tt)); CHECK(n == feed_n);
+      rename_file(FEED_PATH, "C:/System/Update/FEEDTXT.NEW");
+      OK(update_cache_read(&table, 2, "FEED.TXT", buf, sizeof(buf), &total, &n, &dd, &tt)); CHECK(n == feed_n);
+      remove_if("C:/System/Update/FEEDTXT.NEW");
+      CHECK(update_cache_read(&table, 2, "FEED.TXT", buf, sizeof(buf), &total, &n, &dd, &tt) == -FS_ENOENT && !n && !total && !dd && !tt);
+      remove_if("C:/System/Update/APPLIED.TXT"); remove_if("C:/System/Update/BASE.TXT");
+      CHECK(update_cache_read(&table, 2, "APPLIED.TXT", buf, sizeof(buf), &total, &n, &dd, &tt) == -FS_ENOENT);
+      write_file("C:/System/Update/APPLIED.TXT", "identity=1\nversion=x\n", 21);
+      write_file("C:/System/Update/BASE.TXT", "abc\n", 4);
+      OK(update_cache_read(&table, 2, "APPLIED.TXT", buf, sizeof(buf), &total, &n, &dd, &tt)); CHECK(n == 21 && !memcmp(buf, "identity=1", 10));
+      OK(update_cache_read(&table, 2, "base.txt", buf, sizeof(buf), &total, &n, &dd, &tt)); CHECK(n == 4 && total == 4 && !memcmp(buf, "abc\n", 4));
+      static const char *const refused[] = { "FEEDSEQ.TXT", "FEED.SIG", "../FEED.TXT", "Cache/PACKAGE.CUP", "PACKAGE.CUP", "C:/System/Update/FEED.TXT" };
+      for (unsigned i = 0; i < sizeof(refused) / sizeof(*refused); i++)
+          CHECK(update_cache_read(&table, 2, refused[i], buf, sizeof(buf), &total, &n, &dd, &tt) == -FS_EINVAL && !n);
+      int h = vfs_open(&table, "C:/System/Update/BASE.TXT", VFS_READ, VFS_DENY_ALL, 0); CHECK(h >= 0);
+      CHECK(update_cache_read(&table, 2, "BASE.TXT", buf, sizeof(buf), &total, &n, &dd, &tt) == -FS_EBUSY && !n);
+      OK(vfs_close(&table, h));
+      remove_if("C:/System/Update/BASE.TXT"); OK(vfs_mkdir(&table, "C:/System/Update/BASE.TXT", 0));
+      CHECK(update_cache_read(&table, 2, "BASE.TXT", buf, sizeof(buf), &total, &n, &dd, &tt) == -FS_EIO && !n);
+      OK(vfs_rmdir(&table, "C:/System/Update/BASE.TXT")); remove_if("C:/System/Update/APPLIED.TXT");
+      /* the kernel's handle is closed: FEED replaces FEED.TXT afterwards */
+      fresh57(); OK(update_cache_read(&table, 2, "FEED.TXT", buf, sizeof(buf), &total, &n, &dd, &tt));
+      OK(feed_seq(58, reason)); CHECK(!present("C:/System/Update/FEEDTXT.NEW")); }
+
+    /* back to the list rounds 1-6 left */
+    write_file(SEQ_PATH, saved, strlen(saved)); remove_if(SEQ_NEW_PATH);
+    write_file(FEED_PATH, saved_feed, saved_feed_n);
+    if (saved_sig_n) write_file(SIG_PATH, saved_sig, saved_sig_n); else remove_if(SIG_PATH);
+    remove_if("C:/System/Update/FEEDTXT.NEW"); remove_if("C:/System/Update/FEEDSIG.NEW");
+    (void)update_cache_clear(&table, 2, true, reason);
+    configure("beta");
+    update_cache_forget();
+    stop(s, true); bootlog_reset();
+    printf("PASS fx-updatedist round 7: read-only bits on FEEDSEQ.TXT, FEED.TXT, FEED.SIG, PACKAGE.CUP/INF cleared and the "
+           "write done; a directory entry is EIO with ScanDisk (FEED, REPAIR, RESET), RESET's new record read after it; "
+           "a failed signature check remembered for the same bytes; FEEDSIG.NEW verifies FEED.TXT (U); the version 1 upgrade "
+           "keeps FEED.TXT's floor (U1); RESET keeps FEED.SIG (U2); decimal max and rows= up to 16; READ of FEED.TXT, "
+           "FEEDTXT.NEW, APPLIED.TXT, BASE.TXT (size, time, EINVAL, EBUSY, EIO)\n");
 }
 
 /* ---- power cuts ---- */
@@ -1601,6 +1789,7 @@ int main(int argc, char **argv)
     round4();
     round5();
     round6();
+    round7();
     cuts();
     for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
     printf("fx-updatedist update cache: %u checks\n", checks);

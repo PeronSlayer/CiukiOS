@@ -127,8 +127,24 @@ int ciuki_update(struct ciuki_update_job *job);
  * open, or that INFO waited two seconds for a running update operation: try
  * again later. CLEAR refuses a standard user (EACCES) only when the
  * channel's verified feed, at its floor, still offers the complete download.
- * flags/total/held/sequence/sha256/name/reason are filled on every return. */
+ * Round 7: C:\SYSTEM\UPDATE's files (all but NATIVE.LAY) are open to no
+ * session, administrators included; READ (CIUKI_UPDATE_CACHE_READ, every
+ * session; job->name "" or FEED.TXT, APPLIED.TXT, BASE.TXT; job->data and
+ * job->length a buffer of 1 to CIUKI_UPDATE_CACHE_FEED_MAX bytes) copies the
+ * file and sets job->total (its size), job->held (bytes copied) and
+ * job->offset (its write time, UTC seconds, 0 unknown); ENOENT absent.
+ * INFO and READ never show as a busy update in op UPDATE STATUS. EIO also
+ * means an update file is damaged (ScanDisk on drive C:).
+ * flags/total/held/sequence/sha256/name/reason are filled on every return
+ * (READ keeps job->name). */
 int ciuki_update_cache(struct ciuki_update_cache *job);
+/* fx-updatedist round 7: READ for a buffer. name "FEED.TXT" (FEEDTXT.NEW
+ * when FEED.TXT is absent), "APPLIED.TXT" or "BASE.TXT"; up to capacity
+ * bytes (1 to CIUKI_UPDATE_CACHE_FEED_MAX) into buffer, *got the bytes copied,
+ * *total the file's size, *written_utc its last write (UTC seconds, 0
+ * unknown); got, total and written_utc may be NULL. 0, or -1 with errno
+ * (ENOENT absent, EINVAL another name or capacity, EBUSY, EIO). */
+int ciuki_update_read(const char *name, void *buffer, size_t capacity, size_t *got, uint32_t *total, uint32_t *written_utc);
 /* DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts
  * one byte ('0' disarm, '1' arm). They retain the administrator policy and
  * sealed raw paths. Arm only after both startup files have committed. */
