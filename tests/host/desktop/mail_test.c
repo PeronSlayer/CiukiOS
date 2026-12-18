@@ -9,6 +9,7 @@
 #include "../../../apps/mail/attachment_open.h"
 #include "../../../apps/mail/mail_print.h"   /* fx-mail round 4 (D13) */
 #include "acc_test.h"
+#include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -263,6 +264,80 @@ static char open_request[200]; static int open_result;
 static int fake_open(void *host, const char *path) { (void)host; snprintf(open_request, sizeof(open_request), "%s", path); return open_result; }
 static void ev(int type, int id, int index) { mail_event(&ui, &(struct du_event){.type = type, .id = id, .index = index}, &app); }
 static void press_dialog(unsigned button) { struct du_rect b = du_dialog_button(&ui, button); at_click(&ui, b.x + b.w / 2, b.y + b.h / 2); }
+/* fx-f9update round 3 (review r2 Low 2 and Low 3): a whole received message parsed by mime.c, the round-1 name
+ * \..\..\Startup\x.txt in the four spellings a sender can use (plain, quoted-string, RFC 2047 encoded-word, RFC 2231
+ * filename*), names with characters Windows forbids and trailing dots or spaces. Save Attachments writes every part
+ * inside the chosen folder under its cleaned name, numbered when the folder has it, and no name stops the others. */
+static const char received_names[] = "From: a@x.test\r\nTo: b@x.test\r\nSubject: names\r\nMIME-Version: 1.0\r\n"
+    "Content-Type: multipart/mixed; boundary=\"B\"\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nbody\r\n"
+    "--B\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\\..\\..\\Startup\\x.txt\r\n\r\none\r\n"
+    "--B\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"\\\\..\\\\..\\\\Startup\\\\x.txt\"\r\n\r\ntwo\r\n"
+    "--B\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"=?UTF-8?B?XC4uXC4uXFN0YXJ0dXBceC50eHQ=?=\"\r\n\r\nthree\r\n"
+    "--B\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=UTF-8''%5C..%5C..%5CStartup%5Cx.txt\r\n\r\nfour\r\n"
+    "--B\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"Meeting 10:30.pdf\"\r\n\r\nfive\r\n"
+    "--B\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"Minutes 11:00.pdf\"\r\n\r\nsix\r\n"
+    "--B\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"invoice.pdf \"\r\n\r\nseven\r\n"
+    "--B\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"...\"\r\n\r\neight\r\n--B--\r\n";
+static unsigned folder_entries(const char *folder)
+{
+    DIR *d = opendir(folder); assert(d); unsigned n = 0;
+    for (struct dirent *e; (e = readdir(d));) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) n++;
+    closedir(d); return n;
+}
+static void saved_file(const char *folder, const char *name, const char *bytes)
+{
+    char path[700], got[32] = ""; snprintf(path, sizeof(path), "%s/%s", folder, name);
+    FILE *f = fopen(path, "rb"); if (!f) { fprintf(stderr, "missing %s\n", path); assert(f); }
+    size_t n = fread(got, 1, sizeof(got) - 1, f); fclose(f); got[n] = 0;
+    assert(!strcmp(got, bytes));
+}
+static void save_received_names(const char *scratch)
+{
+    char *keep_message = app.message; size_t keep_length = app.message_length; int keep_count = app.part_count;
+    struct mime_part *keep_parts = malloc(sizeof(app.parts)); assert(keep_parts); memcpy(keep_parts, app.parts, sizeof(app.parts));
+    app.message = malloc(sizeof(received_names)); assert(app.message); memcpy(app.message, received_names, sizeof(received_names));
+    app.message_length = sizeof(received_names) - 1;
+    app.part_count = mime_parts(app.message, app.message_length, app.parts, MIME_PARTS);
+    assert(app.part_count == 9);
+    for (int i = 1; i <= 4; i++) assert(app.parts[i].attachment && !strcmp(app.parts[i].name, "\\..\\..\\Startup\\x.txt"));
+    assert(!strcmp(app.parts[5].name, "Meeting 10:30.pdf") && !strcmp(app.parts[7].name, "invoice.pdf ") && !strcmp(app.parts[8].name, "..."));
+    char folder[700]; snprintf(folder, sizeof(folder), "%s/received-names", scratch); assert(!mkdir(folder, 0700));
+    unsigned scratch_before = folder_entries(scratch);
+    static const char *const first[][2] = {{"_.._.._Startup_x.txt", "one"}, {"_.._.._Startup_x (2).txt", "two"}, {"_.._.._Startup_x (3).txt", "three"},
+        {"_.._.._Startup_x (4).txt", "four"}, {"Meeting 10_30.pdf", "five"}, {"Minutes 11_00.pdf", "six"}, {"invoice.pdf", "seven"}, {"attachment.bin", "eight"}};
+    static const char *const second[][2] = {{"_.._.._Startup_x (5).txt", "one"}, {"_.._.._Startup_x (8).txt", "four"}, {"Meeting 10_30 (2).pdf", "five"},
+        {"Minutes 11_00 (2).pdf", "six"}, {"invoice (2).pdf", "seven"}, {"attachment (2).bin", "eight"}};
+    for (int round = 0; round < 2; round++) {
+        ui.dialog.kind = 0;
+        mail_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = MD_SAVE_ATTACH, .index = 0, .text = folder}, &app);
+        assert(!ui.dialog.kind && !strcmp(du_get(&ui, MV_STATUS)->text, "8 attachments saved."));
+        assert(folder_entries(folder) == 8u * (unsigned)(round + 1));
+    }
+    for (unsigned i = 0; i < sizeof(first) / sizeof(first[0]); i++) saved_file(folder, first[i][0], first[i][1]);
+    for (unsigned i = 0; i < sizeof(second) / sizeof(second[0]); i++) saved_file(folder, second[i][0], second[i][1]);
+    /* Nothing was written beside the chosen folder or above it. */
+    struct stat st; char path[800];
+    assert(folder_entries(scratch) == scratch_before);
+    snprintf(path, sizeof(path), "%s/Startup", scratch); assert(stat(path, &st));
+    snprintf(path, sizeof(path), "%s/../Startup", scratch); assert(stat(path, &st));
+    snprintf(path, sizeof(path), "%s/../../Startup", scratch); assert(stat(path, &st));
+    /* The cleaning rule itself, including names the message above does not carry. */
+    static const char *const rule[][2] = {{"Report?.doc", "Report_.doc"}, {"a*b<c>d|e\"f.txt", "a_b_c_d_e_f.txt"}, {"  lead.txt", "lead.txt"},
+        {"dots...", "dots"}, {".", "attachment.bin"}, {"..", "attachment.bin"}, {" . ", "attachment.bin"}, {"", "attachment.bin"},
+        {"tab\there.txt", "tab_here.txt"}, {"del\177.txt", "del_.txt"}, {"caf\303\251.txt", "caf\303\251.txt"}, {"bad\377\300\200.txt", "bad___.txt"},
+        {"sur\355\240\200.txt", "sur___.txt"}, {"cut\342\202", "cut__"}, {".profile", ".profile"}, {"E:\\x.txt", "E__x.txt"}};
+    for (unsigned i = 0; i < sizeof(rule) / sizeof(rule[0]); i++) {
+        char out[128]; mail_attachment_clean_name(rule[i][0], out, sizeof(out));
+        if (strcmp(out, rule[i][1])) { fprintf(stderr, "clean %s -> %s\n", rule[i][0], out); assert(0); }
+    }
+    { char out[16]; mail_attachment_clean_name("abcdefghijklmn\303\251", out, sizeof(out)); assert(!strcmp(out, "abcdefghijklmn")); }   /* a whole character */
+    { char out[24]; assert(!mail_attachment_numbered(".profile", 2, out, sizeof(out)) && !strcmp(out, ".profile (2)"));
+      assert(!mail_attachment_numbered("a.tar.gz", 3, out, sizeof(out)) && !strcmp(out, "a.tar (3).gz"));
+      assert(!mail_attachment_numbered("plain", 1, out, sizeof(out)) && !strcmp(out, "plain"));
+      assert(mail_attachment_numbered("abcdefghijklmnopqrst.txt", 2, out, sizeof(out)) == -ENAMETOOLONG); }
+    free(app.message); app.message = keep_message; app.message_length = keep_length; app.part_count = keep_count;
+    memcpy(app.parts, keep_parts, sizeof(app.parts)); free(keep_parts);
+}
 static void shot(const char *name) { du_render(&ui); at_save(renders, name, &ui); }
 static unsigned find_node(const char *folder) { for (unsigned i = 0; i < app.node_count; i++) if (!strcmp(app.nodes[i].folder, folder)) return i; assert(0); return 0; }
 int main(int argc, char **argv)
@@ -306,18 +381,23 @@ int main(int argc, char **argv)
     ui.dialog.kind = 0;
     /* fx-f9update round 2 (review r1 finding 1): a received name with a backslash, a colon or a control
      * character is never joined under the folder (the C runtime respells E:\... paths; mime.c keeps '\').
-     * On Linux these names are plain files, so the check is that Mail saved attachment.bin instead. */
+     * On Linux these names are plain files, so the check is that the raw name never appears. Round 3 (review
+     * r2 Low 2): Mail saves the name with each forbidden character replaced by '_'. */
     { char keep[128]; snprintf(keep, sizeof(keep), "%s", app.parts[1].name);
-      static const char *const unsafe[] = {"\\..\\..\\Startup\\x.txt", "..\\up.txt", "C:x.txt", "E:\\x.txt", "a\001b.txt", "a|b.txt"};
+      static const char *const unsafe[][2] = {{"\\..\\..\\Startup\\x.txt", "_.._.._Startup_x.txt"}, {"..\\up.txt", ".._up.txt"},
+          {"C:x.txt", "C_x.txt"}, {"E:\\x.txt", "E__x.txt"}, {"a\001b.txt", "a_b.txt"}, {"a|b.txt", "a_b.txt"}};
       for (unsigned i = 0; i < sizeof(unsafe) / sizeof(unsafe[0]); i++) {
-          assert(!mail_attachment_save_name(unsafe[i]));
-          snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", unsafe[i]);
+          assert(!mail_attachment_save_name(unsafe[i][0]));
+          snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", unsafe[i][0]);
           mail_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = MD_SAVE_ATTACH, .index = 0, .text = scratch}, &app);
+          assert(!ui.dialog.kind);
           char path[700]; struct stat st;
-          snprintf(path, sizeof(path), "%s/attachment.bin", scratch); assert(!stat(path, &st) && st.st_size == 8 && !unlink(path));
-          snprintf(path, sizeof(path), "%s/%s", scratch, unsafe[i]); assert(stat(path, &st));
+          snprintf(path, sizeof(path), "%s/%s", scratch, unsafe[i][1]); assert(!stat(path, &st) && st.st_size == 8 && !unlink(path));
+          snprintf(path, sizeof(path), "%s/%s", scratch, unsafe[i][0]); assert(stat(path, &st));
+          snprintf(path, sizeof(path), "%s/attachment.bin", scratch); assert(stat(path, &st));
           ui.dialog.kind = 0;
       }
+      save_received_names(scratch);
       assert(mail_attachment_save_name("lake.png") && mail_attachment_save_name("notes v2 (final).txt") && !mail_attachment_save_name("..")
              && !mail_attachment_save_name(".hidden") && !mail_attachment_save_name("a/b") && !mail_attachment_save_name(""));
       const char *was_temp = app.temp; int (*was_open)(void *, const char *) = app.open_file;

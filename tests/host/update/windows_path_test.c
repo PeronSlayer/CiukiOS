@@ -123,6 +123,12 @@ static void table(void)
         {"E:\\..", 1, "/mnt/e"},
         {"E:\\..\\", 1, "/mnt/e/"},
         {"C:\\..", 1, "/"},
+        /* round 3 (review r2 Low 1 c): unlike Windows, trailing periods and spaces are not trimmed; the kernel's
+         * EINVAL for such a component stays (docs/design/posix-subset.md). */
+        {"E:\\FILE.TXT.", 1, "/mnt/e/FILE.TXT."},
+        {"E:\\dir.\\x", 1, "/mnt/e/dir./x"},
+        {"E:\\name \\x", 1, "/mnt/e/name /x"},
+        {"\\\\host\\share\\x", 0, NULL},                       /* UNC: unchanged, the redirector's name */
         /* finding 1: no drive prefix at index 0 -> unchanged (the kernel's EINVAL for '\\' and ':') */
         {"/mnt/e\\x", 0, NULL},
         {"..\\up", 0, NULL},

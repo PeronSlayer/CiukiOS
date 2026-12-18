@@ -23,6 +23,8 @@
  * File > Save Attachments. */
 #ifndef CIUKI_MAIL_ATTACHMENT_OPEN_H
 #define CIUKI_MAIL_ATTACHMENT_OPEN_H
+#include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include "../desktop/protocol.h"   /* DESK_ARG_MAX */
@@ -53,7 +55,8 @@ static inline int mail_attachment_blocked(const char *name)
  * characters Windows reserves in a file name, '<' '>' ':' '"' '|' '?' '*'
  * and 1-31 (Microsoft, "Naming Files, Paths, and Namespaces",
  * https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file),
- * nor DEL. Mail saves any other name as attachment.bin. */
+ * nor DEL. Open Attachment refuses any other name; Save Attachments writes
+ * it under the name mail_attachment_clean_name gives (round 3). */
 static inline int mail_attachment_save_name(const char *name)
 {
     if (!name || !name[0] || name[0] == '.') return 0;
@@ -62,6 +65,52 @@ static inline int mail_attachment_save_name(const char *name)
         if (c < 32 || c == 127 || strchr("/\\:<>\"|?*", c)) return 0;
     }
     return 1;
+}
+/* fx-f9update round 3 (review r2 Low 2): the file name File > Save Attachments
+ * writes for a received name, as a Windows mail reader does. MS-OXCMAIL
+ * 2.2.3.4.1.1 "File Name": "MIME readers SHOULD sanitize the resulting file
+ * name by removing characters that are not legal but MAY instead replace
+ * illegal characters with an underscore "_" (U+005F)"
+ * (https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmail/55f34e65-1955-4758-8f3a-ab1c64d74360).
+ * Each character Windows forbids in a name ('\\' '/' ':' '*' '?' '"' '<' '>'
+ * '|' and 1-31, "Naming Files, Paths, and Namespaces"), DEL and each byte of
+ * an ill-formed UTF-8 sequence (RFC 3629; the kernel refuses those names)
+ * becomes '_'. Leading spaces and trailing spaces and dots are removed, as
+ * the Windows Object Manager does when it creates a file (KB 2829981,
+ * https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/file-folder-name-whitespace-characters;
+ * "Do not end a file or directory name with a space or a period", Naming
+ * Files), so "." and ".." become empty. An empty result is attachment.bin. A
+ * name is cut at a whole character to fit capacity (>= 16). */
+static inline void mail_attachment_clean_name(const char *name, char *out, size_t capacity)
+{
+    const unsigned char *s = (const unsigned char *)(name ? name : "");
+    size_t o = 0;
+    while (*s == ' ') s++;
+    while (*s && o + 1 < capacity) {
+        unsigned c = *s, k = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+        int ok = k != 0;
+        for (unsigned i = 1; ok && i < k; i++) if ((s[i] & 0xc0) != 0x80) ok = 0;   /* a NUL ends the check */
+        if (ok && k == 3 && ((c == 0xe0 && s[1] < 0xa0) || (c == 0xed && s[1] > 0x9f))) ok = 0;   /* overlong, surrogate */
+        if (ok && k == 4 && ((c == 0xf0 && s[1] < 0x90) || (c == 0xf4 && s[1] > 0x8f))) ok = 0;   /* overlong, above U+10FFFF */
+        if (!ok) { out[o++] = '_'; s++; continue; }
+        if (k == 1) { out[o++] = c < 32 || c == 127 || strchr("\\/:*?\"<>|", (int)c) ? '_' : (char)c; s++; continue; }
+        if (o + k >= capacity) break;
+        memcpy(out + o, s, k); o += k; s += k;
+    }
+    while (o && (out[o - 1] == '.' || out[o - 1] == ' ')) o--;
+    out[o] = 0;
+    if (!o) snprintf(out, capacity, "%s", "attachment.bin");   /* l10n-ignore: file name */
+}
+/* The n-th candidate for a cleaned name: the name itself for n = 1, else
+ * "<base> (n)<extension>", the extension being the text from the last dot
+ * (none for a leading dot), as Files' fm_unique numbers "name (2)". 0 or
+ * -ENAMETOOLONG. */
+static inline int mail_attachment_numbered(const char *name, unsigned n, char *out, size_t capacity)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name) dot = name + strlen(name);
+    int k = n <= 1 ? snprintf(out, capacity, "%s", name) : snprintf(out, capacity, "%.*s (%u)%s", (int)(dot - name), name, n, dot);
+    return k < 0 || (size_t)k >= capacity ? -ENAMETOOLONG : 0;
 }
 /* 1 when path is <temp>/ciuki-mail-XXXXXX/<name>: six mkdtemp characters, one
  * file name component (no "/", control character, quote or leading dot) that

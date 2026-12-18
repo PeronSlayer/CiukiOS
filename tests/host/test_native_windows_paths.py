@@ -177,8 +177,9 @@ class NativeWindowsPathTests(unittest.TestCase):
 
     def test_name_checks_refuse_windows_separators(self):
         """Round 2 (finding 1 b): the name checks that guarded joined paths with '/' and '..' only refuse '\\' and
-        ':' themselves, whatever the C runtime and the kernel do: Mail's Save Attachments name, File > Send's path
-        (and the desktop's matching admission), Files' fm_join. Dropbear's scp sink (ciuki_scp_name_allowed) already
+        ':' themselves, whatever the C runtime and the kernel do: Mail's attachment name (Open Attachment refuses it;
+        round 3: Save Attachments cleans it instead, tests/host/desktop/mail_test.c), File > Send's path (and the
+        desktop's matching admission), Files' fm_join. Dropbear's scp sink (ciuki_scp_name_allowed) already
         refuses them (tests/host/sshd/port_test.c)."""
         harness = self.work / 'names.c'
         harness.write_text('\n'.join([

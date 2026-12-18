@@ -1050,13 +1050,22 @@ static __attribute__((noinline)) void save_attachments(struct mail_app *a, const
     unsigned saved = 0; int e = 0;
     for (int i = 0; i < a->part_count && !e; i++) {
         if (!a->parts[i].attachment) continue;
-        const char *name = a->parts[i].name[0] ? a->parts[i].name : "attachment.bin";   /* l10n-ignore */
-        /* fx-f9update round 2: one component, no backslash, colon or control character (attachment_open.h). */
-        if (!mail_attachment_save_name(name)) name = "attachment.bin";   /* l10n-ignore */
-        char path[700]; snprintf(path, sizeof(path), "%s/%s", folder, name);
+        /* fx-f9update round 3 (review r2 Low 2): the received name with the characters Windows forbids replaced
+         * by '_' and trailing dots and spaces removed ("Meeting 10:30.pdf" -> "Meeting 10_30.pdf"; empty:
+         * attachment.bin), numbered "name (2).ext" when the folder already has it, so one name never stops
+         * the other attachments (attachment_open.h). The file is still created exclusively ("wx"). */
+        char clean[sizeof(a->parts[i].name)], name[sizeof(clean) + 16], path[700];
+        mail_attachment_clean_name(a->parts[i].name, clean, sizeof(clean));
         char *data; size_t n; if ((e = mime_decode(a->message, &a->parts[i], &data, &n))) break;
-        FILE *f = fopen(path, "wx"); if (!f) e = -errno;
-        else { if (fwrite(data, 1, n, f) != n) e = -EIO; if (fclose(f) && !e) e = -errno; if (e) remove(path); else saved++; }
+        FILE *f = NULL;
+        for (unsigned k = 1; !f && k < 1000; k++) {
+            if ((e = mail_attachment_numbered(clean, k, name, sizeof(name)))) break;
+            int w = snprintf(path, sizeof(path), "%s/%s", folder, name);
+            if (w < 0 || (size_t)w >= sizeof(path)) { e = -ENAMETOOLONG; break; }
+            f = fopen(path, "wx"); e = f ? 0 : -errno;
+            if (e && e != -EEXIST) break;
+        }
+        if (f) { if (fwrite(data, 1, n, f) != n) e = -EIO; if (fclose(f) && !e) e = -errno; if (e) remove(path); else saved++; }
         free(data);
     }
     char text[300];

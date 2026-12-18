@@ -309,6 +309,14 @@ static void builtins(void)
     command("CD ..",0,NULL); command("cd C:\\Documents\\sub\\..",0,NULL); assert(!strcmp(app.cwd,"/Documents"));
     command("CD Computer",0,NULL); command("DIR",0,"D:"); command("D:",0,NULL); assert(!strcmp(app.cwd,"/mnt/d"));
     command("cd ..",0,NULL); assert(!strcmp(app.cwd,"/mnt/d")); command("C:",0,NULL); command("cd ..",0,NULL); assert(!strcmp(app.cwd,"/"));
+    /* fx-f9update round 3 (review r2 Low 1): .. stops at the root of A: and B: too, never /mnt. */
+    { char p[FM_PATH], cwd[sizeof(app.cwd)]; snprintf(cwd,sizeof(cwd),"%s",app.cwd);
+      assert(!term_path(&app,"A:\\..\\x",p) && !strcmp(p,"/mnt/a/x")); assert(!term_path(&app,"b:/../..",p) && !strcmp(p,"/mnt/b"));
+      assert(!term_path(&app,"Z:\\..\\..\\y",p) && !strcmp(p,"/mnt/z/y")); assert(!term_path(&app,"/mnt/a/../x",p) && !strcmp(p,"/mnt/a/x"));
+      assert(!term_path(&app,"C:\\..\\x",p) && !strcmp(p,"/x")); assert(!term_path(&app,"/mnt/ab/../x",p) && !strcmp(p,"/mnt/x"));
+      snprintf(app.cwd,sizeof(app.cwd),"/mnt/a"); assert(!term_path(&app,"..",p) && !strcmp(p,"/mnt/a"));
+      assert(!term_path(&app,"..\\..\\x",p) && !strcmp(p,"/mnt/a/x")); assert(!term_path(&app,"\\..\\y",p) && !strcmp(p,"/mnt/a/y"));
+      snprintf(app.cwd,sizeof(app.cwd),"%s",cwd); }
     command("CD /Documents",0,NULL); command("cd C:Documents",-EINVAL,NULL); command("cd one.txt",-ENOTDIR,NULL);
     command("TYPE one.txt",0,"first\n"); command("cat \"space name.txt\"",0,"spaces\n");
     command("MD newdir",0,NULL); command("mkdir other",0,NULL); command("COPY *.txt newdir",0,NULL);
