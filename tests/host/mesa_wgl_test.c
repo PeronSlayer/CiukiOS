@@ -110,7 +110,7 @@ static unsigned display_bpp=32;
 /* user32's w32_user_display_mode is only the full-screen mode THIS process set (0 for a window process); the desktop's own mode
  * is w32_user_display_caps (fx-gpuhist round 22: opengl32's gl_screen_mode asks the latter first). */
 BOOL w32_user_display_mode(DWORD *v) { if(window_mode) return 0; v[0]=640;v[1]=480;v[2]=display_bpp;return 1; }
-BOOL w32_user_display_caps(DWORD *v) { v[0]=640;v[1]=480;v[2]=display_bpp;return 1; }
+BOOL w32_user_display_caps(DWORD *v) { v[0]=640;v[1]=480;v[2]=display_bpp;caps_extent_display(v);return 1; } /* fx-gtad3d round 2 */
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 /* q3gl16: USER's real tuple (w32/display_lease.h), written whole as
  * user32 display.c does (*out = w->lease, 8 words with the surface format
@@ -206,6 +206,7 @@ static int presenter_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_arg
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     open_sequence_note(a); /* fx-i740 round 6 */
+    { int f=caps_extent_fault(a); if(f) return f; } /* fx-gtad3d round 2 */
     glfast_exchange(a);
     if(glfast_fail_read && a->kind==CIUKI_DRM_READ) return -5;
     /* fx-d3d89 round 4: the screen at the model's display depth (drm.c refuses another drawable depth at OPEN). */
@@ -859,7 +860,7 @@ int main(int argc,char **argv) {
     q3vid(); /* q3vid: vid_restart with the lease revoked and granted again */
     {   /* fx-gtad3d: both of the Savage's depths (the T23 trial's GTA III ran at 32 bpp, Half-Life's mode was 16) */
         unsigned bpp=display_bpp;
-        display_bpp=32;caps_extent_case("Savage",32,model.service);
+        display_bpp=32;caps_extent_case_flags("Savage",32,model.service,CAPS_EXTENT_RACE); /* round 2: the mode-change race */
         display_bpp=16;caps_extent_case("Savage (16 bpp)",16,model.service);
         display_bpp=bpp;
     }

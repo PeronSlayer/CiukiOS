@@ -1071,6 +1071,19 @@ void CAPS_MODE_CHANGE(D3D_VERSION)(void) {
         .BackBufferCount=1,.SwapEffect=D3DSWAPEFFECT_DISCARD,.hDeviceWindow=(HWND)7,
         .EnableAutoDepthStencil=TRUE,.AutoDepthStencilFormat=d3d_depth_format};
     CHECK(DX(,CreateDevice)(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device));
+    {   /* fx-gtad3d round 2 (review r1 finding 3): the program's answers are
+         * recorded (Wine 9 directx.c d3d8_ciuki_query): HAL caps D3D_OK, the
+         * device created at 640x480 in the mode's format. */
+        extern const char *d3d_native_query_records(void);
+        const char *q=d3d_native_query_records();
+        char caps_ok[64],created[96];
+        snprintf(caps_ok,sizeof(caps_ok),"d3d%d.dll GetDeviceCaps:0:1:0:0:0:",D3D_VERSION);
+        snprintf(created,sizeof(created),"d3d%d.dll CreateDevice:0:1:20:%x:0:280:1e0:1:",D3D_VERSION,(unsigned)pp.BackBufferFormat);
+        printf("CAPS-MODE-CHANGE D3D%d query records: %s\n",D3D_VERSION,q);
+        assert(strstr(q,caps_ok) && strstr(q,created) && !strstr(q,"8876086a"));
+        printf("PASS fx-gtad3d round 2 D3D%d: the IDirect3D%d answers are recorded (HAL caps, CreateDevice 640x480)\n",
+               D3D_VERSION,D3D_VERSION);
+    }
 #if D3D_VERSION == 8
     CHECK(CALL(CreateTexture,8,8,1,0,d3d_texture_format,D3DPOOL_MANAGED,&texture));
 #else

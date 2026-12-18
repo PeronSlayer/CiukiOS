@@ -79,7 +79,8 @@ class ProtectTraceTests(unittest.TestCase):
         result=subprocess.run([binary],capture_output=True,text=True,env=os.environ,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS resident HeapAlloc entry',result.stdout)
-        self.assertEqual(result.stdout.count('PASS '),9,result.stdout)
+        self.assertIn('PASS fx-gtad3d hand-over',result.stdout)   # fx-gtad3d round 2
+        self.assertEqual(result.stdout.count('PASS '),10,result.stdout)
 
     def test_signature_table_is_current(self):
         subprocess.run(['python3','-B','-m','scripts.win32.trace_signatures','--check'],cwd=ROOT,check=True)

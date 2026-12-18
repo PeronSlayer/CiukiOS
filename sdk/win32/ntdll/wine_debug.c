@@ -8,6 +8,18 @@ struct debug_channel {
     unsigned char flags;
     char name[15];
 };
+/* fx-gtad3d round 2 (review r1 finding 7): a channel's flags are masked to
+ * 7, so FIXME, ERR and WARN (Wine 10.0 include/wine/debug.h
+ * __WINE_DBCL_FIXME 0, __WINE_DBCL_ERR 1, __WINE_DBCL_WARN 2) are formatted
+ * on every channel and TRACE (3) never is. A channel's initial flags are
+ * 0xff (debug.h WINE_DECLARE_DEBUG_CHANNEL), the lazy-init bit
+ * __WINE_DBCL_INIT (7) included, which this mask clears: upstream Wine
+ * resolves that bit to its default_flags, ERR and FIXME only with WINEDEBUG
+ * unset (dlls/ntdll/unix/debug.c default_flags and
+ * __wine_dbg_get_channel_flags), so CiukiOS formats WARN where upstream does
+ * not. Formatting is not recording: __wine_dbg_header records ERR and FIXME
+ * by function only (wine_diag) and the text of the listed WineD3D sites'
+ * ERR and WARN (wine_text_mark); every other line goes nowhere. */
 unsigned char __wine_dbg_get_channel_flags(struct debug_channel *channel) {
     if (!channel)
         return 0;
@@ -18,8 +30,9 @@ unsigned char __wine_dbg_get_channel_flags(struct debug_channel *channel) {
  * message is never recorded (it may carry file names, registry data or
  * command lines); the record names only the class, the channel and the
  * function, which are compile-time constants of the Wine DLL (debug.h:
- * WINE_DEFAULT_DEBUG_CHANNEL, __func__). Wine prints ERR and FIXME by
- * default (WINEDEBUG unset); WARN and TRACE stay silent. Each distinct
+ * WINE_DEFAULT_DEBUG_CHANNEL, __func__). This record covers ERR and FIXME
+ * (WARN is formatted here, see __wine_dbg_get_channel_flags, but recorded
+ * only as the WineD3D text below; TRACE is off). Each distinct
  * (channel, function) is sent once per process, at most 64; the kernel
  * bounds the records again (src/kernel/proc/win32/diagnostics.c "wine").
  * Before, the InstallShield 6 engine launch failed after combase's
@@ -110,8 +123,11 @@ static int wine_text_site(const struct debug_channel *channel, const char *funct
     return 0;
 }
 static void wine_text_mark(int cls, const struct debug_channel *channel, const char *function) {
-    if ((cls != 1 && cls != 2) || !wine_text_site(channel, function) ||
-        __atomic_load_n(&wine_text_used, __ATOMIC_ACQUIRE) >= (LONG)WINE_TEXT_SLOTS)
+    /* fx-gtad3d round 2 (review r1 finding 7): the slot count first, so a
+     * process whose slots are spent pays one load per ERR or WARN, not the
+     * name comparisons. */
+    if ((cls != 1 && cls != 2) || __atomic_load_n(&wine_text_used, __ATOMIC_ACQUIRE) >= (LONG)WINE_TEXT_SLOTS ||
+        !wine_text_site(channel, function))
         return;
     struct w32_teb *none = 0, *teb = NtCurrentTeb();
     /* One pending message at a time; another thread's is never taken over. */

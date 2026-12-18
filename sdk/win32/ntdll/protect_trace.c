@@ -198,8 +198,50 @@ static int describe_import(void *opaque,const struct pe_import *i){
 #endif
     return 1;
 }
+/* fx-gtad3d round 2 (review r1 finding 3): the protection hands over to the
+ * game when the game starts its graphics. SafeDisc 2's last step resolves
+ * the game's own imports and jumps into the decrypted game
+ * (docs/validation/fx-safedisc.md section 2, step 14); on the T23 trial
+ * (boot 187) GTA III's first graphics module, DDRAW.dll and then d3d8.dll,
+ * was bound by that resolution, after every secdrv request and CD check.
+ * A DirectDraw, Direct3D, WineD3D or OpenGL module is never part of the
+ * protection: its own imports are never interposed (WineD3D's adapter
+ * creation made thousands of kernel32/ntdll calls, each a recorded system
+ * call: GTA III spent minutes probing), and the first one bound while the
+ * window is open ends it (an END record named "handover" with the module;
+ * opengl32's ciukigl-*.dll family modules count as graphics too),
+ * so the protection phase before it stays recorded and the game then runs
+ * with a closed window (w32_trace_enter_c returns at once). A game that
+ * bound its graphics module before the protection's first request keeps
+ * its window open until another end; its calls into that module are still
+ * recorded, the module's own calls are not. */
+static const char *const trace_graphics[]={
+    "ddraw.dll","wineddraw.dll","d3dim.dll","d3dim700.dll","d3d8.dll","d3d9.dll","wined3d.dll","opengl32.dll",
+};
+static int graphics_module(const struct w32_module *m){
+    for(unsigned n=0;n<sizeof(trace_graphics)/sizeof(*trace_graphics);n++)
+        if(!w32_stricmp(m->name,trace_graphics[n]))return 1;
+    /* opengl32's family modules (sdk/win32/opengl32/module.c gl_module_dll). */
+    static const char family[]="ciukigl-";
+    for(unsigned n=0;n<sizeof(family)-1;n++){
+        char c=m->name[n];
+        if(c>='A'&&c<='Z')c+='a'-'A';
+        if(c!=family[n])return 0;
+    }
+    return 1;
+}
+static void handover(const struct w32_module *m){
+    ULONG expected=1;
+    if(!__atomic_compare_exchange_n(&trace_state,&expected,2,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return;
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_END};
+    token(r.module,sizeof(r.module),m->name);
+    for(unsigned n=0;r.module[n];n++)if(r.module[n]>='A'&&r.module[n]<='Z')r.module[n]+='a'-'A';
+    token(r.symbol,sizeof(r.symbol),"handover");
+    send_trace(&r);
+}
 static void prepare_imports(struct w32_loader *l,struct w32_module *m){
     if(!(w32_shim_current()->mask&W32_SHIM_BIT(W32_SH_SECDRV)))return;
+    if(graphics_module(m)){handover(m);return;}
     if(__atomic_load_n(&trace_state,__ATOMIC_RELAXED)==2)return;
     /* A data import is not callable. Do not interpose data objects such as
      * _iob, _acmdln or exception tables; trace only executable targets. */

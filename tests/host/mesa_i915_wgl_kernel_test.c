@@ -53,6 +53,7 @@
 #include <ciuki/fbdev.h>
 #include "tests/host/drm_transport_model.h"
 #include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
+#include "mesa_caps_extent.h" /* fx-gtad3d round 2 (review r1 finding 2) */
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 #define SW 128u   /* the leased mode and the GL drawable */
@@ -71,6 +72,7 @@ int w32_strcmp(const char *a, const char *b) { return strcmp(a, b); }
 void w32_diag(const char *event, const char *module, const char *detail) { (void)event; (void)module; (void)detail; }
 BOOL w32_user_gl_target(DWORD dc, DWORD *v)
 {
+    if (caps_extent_target(dc, v)) return 1;
     if (dc != model.dc) return 0;
     /* The windowed case's client area is the 640x480 region its USER model
      * hands out (mesa_window_refusal.h); the fullscreen lease is SW x SH. */
@@ -78,7 +80,7 @@ BOOL w32_user_gl_target(DWORD dc, DWORD *v)
     return 1;
 }
 BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
-BOOL w32_user_display_mode(DWORD *v) { v[0] = SW; v[1] = SH; v[2] = 32; return 1; }
+BOOL w32_user_display_mode(DWORD *v) { v[0] = SW; v[1] = SH; v[2] = 32; caps_extent_display(v); return 1; }
 #include <w32/display_lease.h>
 #include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
@@ -161,6 +163,7 @@ static unsigned presents_seen;
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
     open_sequence_note(a); /* fx-i740 round 6 */
+    { int f = caps_extent_fault(a); if (f) return f; } /* fx-gtad3d round 2 */
     ap_sync();                    /* round 8: the client's stores through its GTT maps reach the aperture first */
     /* fx-gpuhist round 24: the window drawable's side first (its refusals
      * and PRESENT_WINDOW through the real kernel table); the drawable
@@ -370,6 +373,14 @@ int main(void)
     }
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !model.service->drm && own.takebacks == 4);
     puts("WGL i915 single buffer: front flush presents into the scanout PASS");
+    /* fx-gtad3d round 2 (review r1 finding 2): WineD3D's capability questions
+     * on gen2 at a window larger than the mode. The classic i915 driver
+     * refuses a read-only display (sdk/mesa/drivers/i915/i915.c create, 479:
+     * a capability context opens no GPU client), so the capability context
+     * never binds and WineD3D gets no HAL on this family; the formats are
+     * still admitted at both extents. An owner decision (report). */
+    caps_extent_case_flags("i915 gen2 (855GM)", 32, model.service, CAPS_EXTENT_NO_CAPS_CONTEXT | CAPS_EXTENT_RACE);
+    assert(!model.service->drm && own.takebacks == 4);
     /* Without qualification the software provider remains. */
     backend->quarantine(model.service->device);
     rc = wglCreateContext(model.dc);

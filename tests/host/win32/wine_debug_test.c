@@ -12,6 +12,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 _Thread_local struct w32_teb *w32_model_teb;
 uint32_t w32_strlen(const char *s) { return (uint32_t)strlen(s); }
 static char records[16384];
@@ -108,7 +109,23 @@ int main(void) {
     }
     printf("wine-text records: %u\n", text_count);
     assert(text_count == 32);
+    /* fx-gtad3d round 2 (review r1 finding 7): once the slots are spent the
+     * site's names are not read: an ERR or WARN costs the slot count only.
+     * A function name on an unreadable page would fault in the comparison. */
+    char *page = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(page != MAP_FAILED);
+    records[0] = 0;
+    assert(__wine_dbg_header(WARN, &d3d, page) == 0);
+    __wine_dbg_output("Not recorded.\n");
+    assert(!records[0] && text_count == 32);
+    assert(!munmap(page, 4096));
+    /* The flags are masked to FIXME, ERR and WARN (wine_debug.c
+     * __wine_dbg_get_channel_flags): WARN is formatted, TRACE is not. */
+    struct channel fresh = {0xff, "ddraw"};
+    assert(__wine_dbg_header(WARN, &fresh, "f") == 0 && fresh.flags == 7);
+    assert(__wine_dbg_header(TRACE, &fresh, "f") == -1);
+    assert(!records[0]);
     puts("PASS fx-gtad3d ntdll wine-text: WineD3D adapter-creation WARN/ERR text, sanitized, one per distinct line, "
-         "32 per process, never another site, channel or thread's text");
+         "32 per process, never another site, channel or thread's text; spent slots read no name");
     return 0;
 }

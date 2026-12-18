@@ -161,21 +161,6 @@ change in that instant leaves the choice unranked (closest match, Z16). That
 matters only where Z16 is not admitted at the new depth (a VSA-100, or an
 upstream-DDX Savage, at 32 bpp). It is a residual edge, not handled here.
 
-nouveau has no WineD3D HAL, before and after this change (fx-gtad3d item 3,
-an owner decision). WineD3D needs a read-only capability context, which
-opens no GPU client. Mesa 7.11.2's nouveau classic driver cannot provide
-one:
-
-- `nouveau_context.c nouveau_context_init` allocates a hardware FIFO channel
-  (`nouveau_channel_alloc`).
-- So `sdk/mesa/drivers/nouveau/nouveau.c create` refuses a read-only
-  display.
-
-`wined3d_caps_gl_ctx_create` fails ("Failed to make caps GL context
-current"), and the existing no-HAL fallback applies: d3d8/d3d9 retry with
-`WINED3D_NO3D`, DirectDraw takes the authored one. The nouveau WGL gate
-asserts its formats at both extents and the refused bind.
-
 The per-family case picks WineD3D's capability pixel format as production
 GDI ranks it. ChoosePixelFormat's choice is used when the family admits it.
 Otherwise the case uses the admitted double-buffered format closest to the
@@ -185,35 +170,80 @@ only (`tdfx3d_backend.c gl_depth_formats`). The Unichrome fixture's QUERY
 now answers the layout `unichrome/mesa_owner.c` plans, at the requested
 extent, as production does.
 
-Adapter-creation diagnostics (fx-gtad3d item 4). The fx-oopcom record
-`[win32] wine ... class=err channel=winediag function=wined3d_adapter_gl_init`
-named the function but not the WARN that explained the failure. ntdll's Wine
-debug boundary (`sdk/win32/ntdll/wine_debug.c`) now also sends the text of a
-WARN or ERR when three conditions hold:
+Swapchain contexts (review r1 finding 4). `w32_gl_screen_format`, which the
+platform patch's `context_choose_pixel_format` asks for every WineD3D
+swapchain context, admits its formats through `gl_caps_format` and so
+through the same clamped extent. Example: a device window still at
+1024x768 after another program set 640x480, or a windowed device window
+larger than the desktop. That window now gets a format at choose time
+where it used to get none ("Can't find a suitable pixel format"). This is
+Windows-like, because a format belongs to the device. Only the admission
+is clamped. The rendering context's OPEN still uses the lease and window
+extent, so the failure moves to `wglMakeCurrent`:
 
-- The message is on the `d3d` or `winediag` channel.
-- It comes from one of the functions that create WineD3D's adapter:
-  `wined3d_create`, `wined3d_init`, `wined3d_driver_info_init`,
-  `wined3d_adapter_create_output`, `wined3d_caps_gl_ctx_*`,
-  `wined3d_parse_gl_version`, `wined3d_adapter_gl_init`,
-  `wined3d_adapter_init_gl_caps`, `wined3d_adapter_init_limits`,
-  `wined3d_adapter_init_format_info`, `wined3d_adapter_find_fill_offset` or
-  `wined3d_adapter_find_polyoffset_scale`.
-- It is the formatted text that Wine 9 `include/wine/debug.h wine_dbg_vlog`
-  passes to `__wine_dbg_output` after `__wine_dbg_header` on the same thread.
+- A new context binds CiukiOS's software provider, which
+  `context_gl.c wined3d_context_gl_set_gl_context` refuses (its
+  `GL_VERSION` has no "Mesa").
+- An existing context takes the q3vid lost path.
 
-The text is sanitized before it is sent. Only token characters are kept,
-every other run of characters becomes one `_`, and the reason is at most
-150 bytes. There is one record per distinct line, where a decimal,
-hexadecimal or `0x` number counts as one word, so an adapter address or a
-result code does not make a new line. A process sends at most 32 such
-lines. The kernel (`diagnostics.c`, event `wine-text`) accepts only `err`
-or `warn` with these two channels, keeps 32 records per process plus one
-`suppressed` line, and logs:
-`[win32] wine-text pid=.. tid=.. class=warn channel=d3d function=wined3d_adapter_gl_init text=No_suitable_pixel_formats_found.`
-These messages describe the GL provider (versions, formats, limits,
-failures), not a program's files, registry or command line. Every other
-Wine message keeps only its class, channel and function.
+The outcome equals the earlier refusal. The per-family case checks it on
+every gate: at 1018x741, `w32_gl_screen_format` admits exactly the mode's
+formats and no format of the other depth, and opens no GPU client.
+
+Depth (review r1 finding 5; pre-existing, no behaviour change here). The
+clamp fixes the extent, not the depth. These QUERYs admit only the scanout
+depth:
+
+- MGA, `matrox/mesa_owner.c:328`;
+- SiS, `sis/mesa_owner.c:25`;
+- Unichrome, `unichrome/mesa_owner.c:23`;
+- Radeon KMS, `radeon2d/kms_owner.c:559/644/709`;
+- i810, which has 16 bpp only.
+
+WineD3D keeps only the formats admitted when the adapter was created
+(`ciuki-platform.patch`, `wined3d_adapter_gl_init` fb configs).
+Example: on an MGA the desktop is at 32 bpp and another program sets
+16 bpp during adapter creation. The adapter then lists only 16-bit
+formats, and a later 32 bpp device finds none. A static 16 bpp desktop
+does the same already. The Savage QUERY admits both depths; the other
+families were not audited for this.
+
+Mode change between the two questions (review r1 finding 6). The mode is
+read through USER (`CIUKI_DISPLAY_QUERY`), and the DRM QUERY is a separate
+call, so a mode change between them can still be refused. Both capability
+questions are therefore asked once more, at most:
+
+- When the mode read again differs from the one the question was clamped
+  to, they ask again at once, at the newly clamped extent.
+- When the mode is the same and the refusal is transient (`open_transient`:
+  `-EBUSY`, `-ETIMEDOUT`, `-EAGAIN`), they ask again after the usual
+  `GL_MESA_OPEN_PAUSE_MS` pause.
+
+A final refusal is not retried and costs no pause. These are `-EINVAL`,
+`-EACCES` (another generation, quarantined, no admission), `-EOPNOTSUPP`
+and `-EIO` with the mode unchanged. So a machine without 3D does not get
+slower. `sdk/win32/opengl32/mesa.c caps_ask_again`; the cases are
+`CAPS_EXTENT_RACE` in `tests/host/mesa_caps_extent.h` (Savage and i915 gen2
+gates): a stale USER mode, EBUSY, EAGAIN and ETIMEDOUT each pass with two
+QUERYs, two EBUSY are refused after two, and a final refusal stops after
+one.
+
+Per-family case coverage. `tests/host/mesa_caps_extent.h` runs in the WGL
+gates of Savage (16 and 32 bpp), i810, Mach64, MGA, Rage 128, Radeon R100
+(RV200), R200 (also with the asynchronous CP), SiS and Unichrome (both
+desktop depths), Voodoo3, Banshee, VSA-100 and Velocity, nouveau, and i915
+gen2 (855GM, in the kernel-dispatch gate). It does not cover:
+
+- the Gallium families R300, NV30, SVGA and i915 gen3
+  (`sdk/gallium/frontend.c`);
+- Riva 128, S3 ViRGE (S3V), Trident and SiS 315 (`sdk/mesa-historical`,
+  `sdk/utah-historical`);
+- i740, which is covered only by the d3d9 harness.
+
+These accept read-only displays (`sdk/gallium/frontend.c:181`,
+`sdk/mesa-historical/{s3v,trident}_module.c`, `sis315_dri.c`,
+`i740/i740_dri.c`, `sdk/utah-historical/riva_module.c:246`). The common
+clamp in `opengl32` applies to them, but no host case proves it there.
 
 Rendering/copy commands are refused on capability contexts, including extension
 entry points. Client-side constructor register writes are discarded for SiS,
@@ -221,6 +251,120 @@ VIA and Savage (with local retirement fences); SiS format probing allocates only
 hardware commands and uploads from the clone. A capability context cannot be
 promoted to a rendering context or share the global rendering device. A real
 rendering context must acquire a live lease and open a separate client.
+
+### Families without a WineD3D HAL (owner decision pending)
+
+WineD3D asks its capabilities through a read-only capability context.
+CiukiOS's capability context opens no GPU client (`device.c bo_device_open`
+sets `read_only=probe` for buffer-object families). Two classic Mesa 7.11.2
+drivers cannot build a context without one, so both refuse a read-only
+display:
+
+- **nouveau**: NV04 to NV2x, that is RIVA TNT, TNT2, GeForce 256, GeForce2,
+  GeForce3, GeForce4 MX and GeForce4 Ti. `nouveau_context.c
+  nouveau_context_init` allocates a hardware FIFO channel
+  (`nouveau_channel_alloc`), so `sdk/mesa/drivers/nouveau/nouveau.c create`
+  refuses `read_only` (line 363).
+- **Intel gen2**: classic i915 (`GL_MODULE_FAMILY_I915_CLASSIC`), the 830M,
+  845G, 852GM/855GM and 865G (`intel2d/i915/device.c` gen2 PCI IDs).
+  `sdk/mesa/drivers/i915/i915.c create` refuses `read_only` (line 479).
+
+On both, `wined3d_caps_gl_ctx_create` fails ("Failed to make caps GL context
+current"), and the existing no-HAL fallback applies: d3d8 and d3d9 retry
+with `WINED3D_NO3D`, and DirectDraw takes the authored path. Direct3D
+objects exist; `CreateDevice` returns D3DERR_NOTAVAILABLE. OpenGL games are
+not affected.
+
+This limit comes from CiukiOS's design, not from upstream. Upstream Wine's
+`wined3d_caps_gl_ctx_create` makes a real WGL context on the real driver
+(winex11, GLX, DRI), and on nouveau that context allocates its channel. The
+owner decides, for both families together, between:
+
+1. A capability context that opens a short-lived DRM client (OPEN, then
+   CLOSE) for the buffer-object families, as upstream does. It is faithful
+   to upstream. Today OPEN needs a live display lease, and another program
+   may hold the display, so the kernel would have to admit a client that
+   renders nothing without the lease.
+2. A capabilities-only answer: the family's GL limits, extensions and
+   formats, without a Mesa context. It needs no GPU client. It is a second
+   description of each driver that must be kept equal to the real one.
+
+Until then, the nouveau and i915 gen2 WGL gates assert the formats at both
+extents and the refused bind (`CAPS_EXTENT_NO_CAPS_CONTEXT`).
+
+### Adapter-creation diagnostics
+
+Wine text (fx-gtad3d item 4, round 2). The fx-oopcom record
+`[win32] wine ... class=err channel=winediag function=wined3d_adapter_gl_init`
+names the function but not the WARN that explained the failure. ntdll's
+Wine debug boundary (`sdk/win32/ntdll/wine_debug.c`) also sends the text of
+a WARN or ERR when three conditions hold:
+
+- The message is on the `d3d` or `winediag` channel.
+- It comes from one of the functions that create WineD3D's adapter (the
+  sites in `wine_text_sites`).
+- It is the formatted text that Wine 9 `include/wine/debug.h wine_dbg_vlog`
+  passes to `__wine_dbg_output` after `__wine_dbg_header` on the same thread.
+
+`__wine_dbg_get_channel_flags` masks a channel's flags to FIXME|ERR|WARN, so
+every WARN is formatted, while TRACE is off. Upstream's default is ERR|FIXME
+(Wine 10 `dlls/ntdll/unix/debug.c` `default_flags`). The 32-line budget is
+tested before the function name is compared.
+
+The kernel never prints the received text. `diagnostics.c` keeps a table,
+`wine_text_lines`, with every ERR and WARN of those functions on the two
+channels in the Wine 9 source vendored in `third_party/wine9-d3d`, with the
+platform patch applied: 46 lines. Each line is ntdll's sanitized form of the
+message, where `#` stands for a decimal conversion, `$` for a hexadecimal
+one, and `*` for a string or floating-point one. The kernel matches the
+received text against the function's lines and prints:
+
+`[win32] wine-text pid=.. tid=.. class=warn channel=d3d function=wined3d_adapter_gl_init message=No_suitable_pixel_formats_found. values=0:0:0`
+
+- `function` and `message` are the table's own strings.
+- A text matching no line prints `message=unlisted`.
+- `values` holds the first three numbers, in hexadecimal.
+
+So the record can carry no user or program data, even when a message
+converts a string (an output's device name, a GL version string). The log
+schema (`apps/hwreport/log_schema.inc`) classifies `class`, `channel`,
+`function` and `message` as enums of those strings and `values` as hex, so
+the tester log bundle keeps the record whole. `tests/host/test_testerlogs.py`
+checks that forged lines leak nothing.
+`tests/host/win32/diagnostics/test_diagnostics.py WineTextTableTests`
+derives the table from the patched source and compares. The bounds are 32
+records per process, plus one `suppressed` line.
+
+Direct3D 8/9 answers (round 2, review r1 finding 3). The platform patch
+records each distinct answer of IDirect3D8/9's adapter queries
+(`d3d8_ciuki_query`, `d3d9_ciuki_query`; see
+`third_party/wine9-d3d/README.md`). The kernel prints, with at most 128
+records per process plus one `suppressed` line:
+
+`[win32] d3d-query pid=.. tid=.. version=8 api=GetAdapterDisplayMode adapter=0 args=0:0:0 result=00000000 values=400:300:3c:16`
+
+The `api` must be one of the eleven wrapped methods, the module must be
+`d3d8.dll` (version 8) or `d3d9.dll` (version 9), and every field is a
+hexadecimal number. Strings are never sent.
+
+Protection trace hand-over (round 2, review r1 finding 3). On the T23
+trial, GTA III's API trace (fx-gtasd/fx-gtantdll, ntdll
+`protect_trace.c`) kept recording through WineD3D's adapter creation.
+The review of round 1 measured adapter creation stretched to about 175 s. SafeDisc 2's last step resolves the game's own imports and jumps into the
+decrypted game (`docs/validation/fx-safedisc.md` §2 step 14). On the trial,
+GTA III's first graphics module (DDRAW.dll, then d3d8.dll) was bound by
+that resolution, after every secdrv request and CD check of the protection
+(boot 187 disk log: protection records up to line 4397, DDRAW.dll at 4685).
+So the first graphics module that `prepare_imports` prepares now closes the
+trace. The graphics modules are
+`ddraw.dll`, `wineddraw.dll`, `d3dim.dll`, `d3dim700.dll`, `d3d8.dll`,
+`d3d9.dll`, `wined3d.dll`, `opengl32.dll` and `ciukigl-*.dll`.
+
+ntdll sends one END with `symbol=handover` and the module name. The kernel
+logs `[win32] trace pid=.. tid=.. event=handover module=d3d8.dll`, flushes
+the ring with the reason `handover`, and records nothing more. The
+protection phase stays in the record. A forged hand-over naming another
+module only closes the trace with the reason `end`.
 
 ## Limits and evidence boundary
 

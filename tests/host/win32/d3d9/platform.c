@@ -66,8 +66,20 @@ static HRESULT WINAPI authored_enumerate_ex(LPDDENUMCALLBACKEXA cb, void *c, DWO
 { (void)cb;(void)c;assert(f==DDENUM_ATTACHEDSECONDARYDEVICES);authored_calls[3]++;return AUTHORED_RESULT; }
 static HRESULT WINAPI authored_clipper(DWORD f, IDirectDrawClipper **out, IUnknown *o)
 { (void)f;(void)o;authored_calls[4]++;*out=NULL;return AUTHORED_RESULT; }
+/* fx-gtad3d round 2: d3d8/d3d9's answers (directx.c d3d8_ciuki_query), kept
+ * apart from the other records, bounded (snprintf truncates). */
+static char query_records[16384];
+static int query_diag(const char *event, const char *module, const char *detail)
+{
+    if (strcmp(event, "d3d-query")) return 0;
+    size_t n=strlen(query_records);
+    snprintf(query_records+n,sizeof(query_records)-n,"%s %s;",module,detail);
+    return 1;
+}
+const char *d3d_native_query_records(void) { return query_records; }
 static void __cdecl fallback_diag(const char *event, const char *module, const char *detail)
 {
+    if (query_diag(event, module, detail)) return;
     size_t n=strlen(fallback_records);
     snprintf(fallback_records+n,sizeof(fallback_records)-n,"%s %s %s;",event,module,detail);
 }
@@ -76,6 +88,7 @@ static void __cdecl fallback_diag(const char *event, const char *module, const c
 static char diag_records[1024];
 static void __cdecl record_diag(const char *event, const char *module, const char *detail)
 {
+    if (query_diag(event, module, detail)) return;
     size_t n=strlen(diag_records);
     snprintf(diag_records+n,sizeof(diag_records)-n,"%s %s %s;",event,module,detail);
 }
@@ -449,6 +462,28 @@ static void gl_refused_check(void) {
     printf("FALLBACK records: %s\n",fallback_records);
     assert(!strcmp(fallback_records,"load wineddraw.dll direct3d:authored-fallback-gl-refused;"
                    "load d3d8.dll direct3d8:no-hal-gl-refused;load d3d9.dll direct3d9:no-hal-gl-refused;"));
+    /* fx-gtad3d round 2 (review r1 finding 3): the answers of the objects
+     * without a HAL are recorded, numbers only, once per distinct answer:
+     * the device queries' D3DERR_NOTAVAILABLE that the T23 trial's log could
+     * not show. */
+    printf("QUERY records: %s\n",query_records);
+    char want[160];
+    for(unsigned v=8;v<=9;v++) {
+        snprintf(want,sizeof(want),"d3d%u.dll GetAdapterCount:0:0:0:0:1:0:0:0:0;",v);assert(strstr(query_records,want));
+        snprintf(want,sizeof(want),"d3d%u.dll GetAdapterDisplayMode:0:0:0:0:0:%x:%x:",v,d3d_mode_w,d3d_mode_h);
+        assert(strstr(query_records,want));
+        for(unsigned type=1;type<=3;type++) {
+            snprintf(want,sizeof(want),"d3d%u.dll GetDeviceCaps:0:%x:0:0:8876086a:0:0:0:0;",v,type);
+            assert(strstr(query_records,want));
+        }
+        snprintf(want,sizeof(want),"d3d%u.dll CreateDevice:0:1:20:0:8876086a:0:0:0:0;",v);assert(strstr(query_records,want));
+        snprintf(want,sizeof(want),"d3d%u.dll CheckDeviceType:1:1:",v);assert(strstr(query_records,want)); /* adapter 1: INVALIDCALL */
+    }
+    assert(!strstr(query_records,"NVIDIA")&&!strstr(query_records,"Wine")); /* no identifier strings */
+    size_t before=strlen(query_records);
+    void *again=d3d8_native_Direct3DCreate8(220);
+    assert(again);no_hal_object(again,8);
+    assert(strlen(query_records)==before); /* the same answers again: no new record */
     printf("PASS fx-d3dsav GL provider refused: DirectDrawEnumerateA/ExA, DirectDrawCreate/Ex and "
            "DirectDrawCreateClipper reach the authored DirectDraw (private load, Direct3D without a HAL), "
            "Direct3D8/9 objects over NO3D: adapter queries answer, device queries and CreateDevice "

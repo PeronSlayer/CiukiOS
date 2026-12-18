@@ -96,6 +96,7 @@ void *gl_mesa_current_proc(const char *name) {
     return gl_module_get_proc(name);
 }
 static int open_error; /* fx-q3native: the kernel's answer to the last DRM_OPEN */
+static int query_error; /* fx-gtad3d round 2: the kernel's answer to the last DRM_QUERY */
 static uint32_t reply_family; /* fx-gpuplat round 4: the family of the last DRM OPEN/QUERY reply */
 /* fx-d3d89 round 3: the flags of the last answered DRM OPEN (abi.h
  * ciuki_drm_info.flags; none from a record of an earlier SDK's size). */
@@ -118,6 +119,7 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
     unsigned pause=gl_drm_backoff_ms(&drm_backoff,a,e);
     if(pause) gate_pause(pause);
     if(a->kind==CIUKI_DRM_OPEN) open_error=e;
+    if(a->kind==CIUKI_DRM_QUERY) query_error=e;
     if(!e && a->kind==CIUKI_DRM_OPEN)
         open_flags=payload && a->bytes==sizeof(struct ciuki_drm_info) ? ((const struct ciuki_drm_info *)payload)->flags : 0;
     if(!e && payload && (a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_QUERY) &&
@@ -361,11 +363,40 @@ static unsigned screen_color_bits(void) {
  * renders at most the screen's extent (the full-screen lease is the mode's
  * size), so the question is asked there; a window within the screen is
  * asked at its own size, as before. */
-static void caps_extent(unsigned *w,unsigned *h) {
-    DWORD mode[4]={0,0,0,0};
-    if(!gl_screen_mode(mode) || !mode[0] || !mode[1]) return;
+static void caps_extent_mode(unsigned *w,unsigned *h,DWORD *mode) {
+    mode[0]=mode[1]=mode[2]=mode[3]=0;
+    if(!gl_screen_mode(mode) || !mode[0] || !mode[1]) { mode[0]=mode[1]=mode[2]=mode[3]=0; return; }
     if(*w>mode[0]) *w=mode[0];
     if(*h>mode[1]) *h=mode[1];
+}
+/* fx-gtad3d round 2 (review r1 finding 6): a capability question the
+ * kernel refused (E) is asked once more when the refusal may belong to a
+ * mode change that raced the question, never more than once. The mode
+ * (width, height, colour depth) is read again and the window's extent
+ * (W0 x H0) clamped to it: if the mode differs from the one the question
+ * was clamped to (ASKED), the question is asked again at once at the new
+ * extent (drm.c QUERY: EINVAL above the new frame buffer, EACCES while the
+ * frame buffer's generation is not the service's); if it is the same, only
+ * a transient refusal (open_transient: EBUSY while an OPEN or a close holds
+ * the service, drm.c drm_exclusive; EAGAIN from a parked service,
+ * render3d_transport.c; ETIMEDOUT) is asked again, after the same pause as
+ * the OPEN retry (GL_MESA_OPEN_PAUSE_MS). Any other refusal with the same
+ * mode is final, as before: a refused format costs no pause and no second
+ * question, so a family or a machine without 3D (EACCES from a service
+ * with no admission) is not slowed. Safe: a QUERY is read-only metadata
+ * (drm.c dispatch: no client, no reservation). Cheap: at most one more
+ * system call and one pause per question. A mode change that USER has not
+ * yet reported when the refusal is read is not seen; the question is then
+ * refused as in round 1. */
+static int caps_ask_again(int e,const DWORD *asked,unsigned w0,unsigned h0,unsigned *w,unsigned *h) {
+    if(!e) return 0;
+    DWORD now[4];
+    unsigned nw=w0,nh=h0;
+    caps_extent_mode(&nw,&nh,now);
+    if(now[0]!=asked[0] || now[1]!=asked[1] || now[2]!=asked[2]) { *w=nw; *h=nh; return 1; }
+    if(!open_transient(e)) return 0;
+    open_pause();
+    return 1;
 }
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {
@@ -373,13 +404,21 @@ BOOL W32API w32_gl_caps_format(HDC dc,int format) {
     PIXELFORMATDESCRIPTOR pfd;
     unsigned w,h,window;
     if(!gl_target(dc,&w,&h,&window) || !DescribePixelFormat(dc,format,sizeof(pfd),&pfd)) return 0;
-    caps_extent(&w,&h);
     if(pfd.cStencilBits && pfd.cDepthBits!=24) return 0;
+    unsigned w0=w,h0=h;
+    DWORD mode[4];
+    caps_extent_mode(&w,&h,mode);
     struct ciuki_drm_info info={0};
     struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},
         .action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_QUERY,.width=w,.height=h,
         .format=pfd.cColorBits,.levels=pfd.cDepthBits,.bytes=sizeof(info)};
-    return !exchange(0,&a,&info) && info.version==CIUKI_DRM_VERSION &&
+    int e=exchange(0,&a,&info);
+    if(caps_ask_again(e,mode,w0,h0,&w,&h)) { /* fx-gtad3d round 2 */
+        info=(struct ciuki_drm_info){0};
+        a.width=w; a.height=h; a.context=0;
+        e=exchange(0,&a,&info);
+    }
+    return !e && info.version==CIUKI_DRM_VERSION &&
         info.color_bits==a.format && info.depth_bits==a.levels;
 }
 /* fx-d3d89 round 3 (item 4): the drawable matches the screen's depth on
@@ -398,7 +437,26 @@ BOOL W32API w32_gl_caps_format(HDC dc,int format) {
  * Windows 98's ICDs, whose accelerated formats are those of the display
  * mode (OpenGL FAQ 5.030; gdi32 pixelformat.c offered_formats), and as
  * X11/GLX, where a drawable's visual has the window's depth (glXMakeCurrent
- * BadMatch otherwise). No GL lock: gl_caps_format takes it. */
+ * BadMatch otherwise). No GL lock: gl_caps_format takes it.
+ * fx-gtad3d round 2 (review r1 finding 4): this question goes through
+ * gl_caps_format, so it is asked at the window's extent clamped to the
+ * current mode (caps_extent_mode) and asked again once on a refusal that raced a
+ * mode change (caps_ask_again), as the capability enumeration. A swapchain
+ * window larger than the mode (a full-screen program's window sized before
+ * its mode change) is admitted the formats of the mode's colour depth
+ * instead of none. Only this admission is clamped: the rendering context's
+ * own DRM OPEN is not. It is asked at its lease's extent (present.c
+ * gl_mesa_lease: USER's full-screen lease, which must have the drawable's
+ * size, refusal "size" otherwise) or its window drawable's (refusal
+ * "window"), and the kernel admits or refuses that OPEN as before. So a
+ * drawable larger than the mode now fails at wglMakeCurrent instead of at
+ * the format choice ("Can't find a suitable pixel format"): a new context
+ * binds the software provider, which the platform patch refuses for a
+ * WineD3D device (context_gl.c wined3d_context_gl_set_gl_context: GL_VERSION
+ * without "Mesa", "A failed lease must not select CiukiOS's software
+ * provider"), and an existing hardware context whose lease is gone takes
+ * the q3vid lost path (gl_mesa_bind). The device is refused either way, as
+ * a Windows ICD refuses a drawable it cannot render. */
 BOOL W32API w32_gl_screen_format(HDC dc,int format) {
     PIXELFORMATDESCRIPTOR pfd;
     unsigned screen=screen_color_bits();
@@ -620,11 +678,21 @@ int gl_mesa_bind(struct gl_context *c) {
         if(m) return cm_make_current(m->context)?1:-1;
         /* Query the nominated driver for this DC's color/depth configuration. */
         a.width=c->sw.width;a.height=c->sw.height;a.format=c->sw.rgb565?16:32;a.levels=c->depth_bits;
-        caps_extent(&a.width,&a.height); /* fx-gtad3d */
+        DWORD mode[4];
+        caps_extent_mode(&a.width,&a.height,mode); /* fx-gtad3d */
         preselect(&a);
         reply_family=0;
+        query_error=0;
         struct cm_device *device=cm_device_probe(exchange,0,&a);
         if(!device && reselect()) device=cm_device_probe(exchange,0,&a);
+        /* fx-gtad3d round 2: once more if the kernel refused the probe's
+         * QUERY during a mode change (caps_ask_again); a reply the module
+         * refused (query_error 0) is final. */
+        if(!device && caps_ask_again(query_error,mode,c->sw.width,c->sw.height,&a.width,&a.height)) {
+            reply_family=0;
+            device=cm_device_probe(exchange,0,&a);
+            if(!device && reselect()) device=cm_device_probe(exchange,0,&a);
+        }
         if(!device) return -1;
         selected();
         struct shared_device *local=gl_alloc(sizeof(*local));

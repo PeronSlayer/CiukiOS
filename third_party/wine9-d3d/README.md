@@ -1638,3 +1638,55 @@ EnumZBufferFormats and EnumDevices on one snapshot (one open, one readback,
 the surface re-marked resident in between stays resident), then a
 cooperative-level change (a second open and readback, then none). With the
 stored refusal disabled the same sequence made four opens and two readbacks.
+
+## fx-gtad3d round 2 changes (2026-12-18): the answers of IDirect3D8 and IDirect3D9 recorded
+
+- `dlls/d3d8/directx.c`, `dlls/d3d9/directx.c`: `d3d8_ciuki_query` and
+  `d3d9_ciuki_query` send one `d3d-query` diagnostic
+  (`w32_diag("d3d-query", "d3dN.dll", "API:ADAPTER:A0:A1:A2:RESULT:V0:V1:V2:V3")`,
+  lower-case hexadecimal) for each distinct answer of the IDirect3D8/9
+  adapter queries a program asks: `GetAdapterCount`,
+  `GetAdapterIdentifier`, `GetAdapterModeCount`, `EnumAdapterModes`,
+  `GetAdapterDisplayMode`, `CheckDeviceType`, `CheckDeviceFormat`,
+  `CheckDeviceMultiSampleType`, `CheckDepthStencilMatch`, `GetDeviceCaps`
+  and `CreateDevice`. Wrappers `d3dN_ciuki_<method>` call the original
+  method and take its place in the vtable; nothing the program sees
+  changes.
+- Recorded values are numbers only: no string of the adapter
+  identifier. `GetAdapterIdentifier` gives `VendorId<<16|DeviceId`,
+  `SubSysId` and the two halves of `DriverVersion`. `GetDeviceCaps` gives
+  `DevCaps`, `Caps2`, `MaxTextureWidth<<16|MaxTextureHeight` and the
+  vertex and pixel shader versions. `CreateDevice` gives the back buffer's
+  width, height, `Windowed<<16|SwapEffect` and the automatic depth format.
+- The records are deduplicated by an FNV-1a hash of the method name and
+  the nine numbers, with at most 96 per module and process. The kernel
+  bounds them again, at 128 records per process
+  (`src/kernel/proc/win32/diagnostics.c`, event `d3d-query`).
+- The IDirect3D9Ex-only methods are not wrapped.
+
+Why: on the T23 trial of boot 187, GTA III released a Direct3D 8 object that
+had its HAL and exited without a record of what the object answered
+(review `build/codex/evidence/gtad3d-review-r1.md` finding 3). Regression:
+`tests/host/win32/d3d9/platform.c` (`--gl-refused`: the NO3D answers,
+deduplicated across two objects) and `scene.c` (`--caps-mode-change`: the
+HAL caps and `CreateDevice` at 640x480 for Direct3D 8 and 9).
+
+The two sections were regenerated with `diff -u --suppress-blank-empty`
+against the pristine files. Applied to a pristine copy with
+`patch --batch --fuzz=0 -p1`, they reproduce the edited tree exactly. Patch
+`a2a7bd764d930b7988a91de3d9c4733de4facfecadb08c2d3c413ec4d6e5b604` ->
+`ecef0fc44d0abbc4ca7a3db31720c4faf79de603286c75a1e50c57882e3c9244`.
+
+Two fresh builds (`scripts/win32/wine9_d3d.py --output` to two separate
+directories, 44 s each) gave byte-identical PEs. `--record` wrote
+`config/wine9-d3d.json`:
+
+- recipe `3234b0b6…`;
+- `d3d8.dll` `41b88ff0…`, whose `size_of_image` grew from 0x20000 to
+  0x22000;
+- `d3d9.dll` `83bbe913…`, rebased from 0x75260000 to 0x75270000;
+- `ddraw.dll` `5179e71d…`, rebased from 0x75290000 to 0x752a0000; its
+  source is unchanged;
+- `wined3d.dll` unchanged, `6651d1fe…`.
+
+`runtime_qualified` stays false.
