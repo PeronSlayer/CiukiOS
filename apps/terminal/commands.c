@@ -505,7 +505,9 @@ N_("DIR/ls [path]          CD/cd [path|Computer]\n"
  * path for a name typed without a folder; a native program there has no
  * extension (C:\WINDOWS\COMMAND\ciuki-update, C:\Programs\calc), so the
  * bare name is tried first in a PATH folder. Without a PATH variable the
- * console searches t->search_path; the window searches nothing. */
+ * terminal searches t->search_path (the console and, since 2026-12-18, the
+ * window, as cmd.exe in its own window). A name typed with a folder and no
+ * extension runs as typed when it is a file (a native program by its path). */
 static int run_found(struct terminal *t,int n,char **a,const char *path)
 {
     char *argv[TERM_ARGS];for(int k=0;k<n && k<TERM_ARGS;k++)argv[k]=a[k];
@@ -517,7 +519,7 @@ static int program(struct terminal *t,int n,char **a,int unknown)
     if(dot && !equal(dot,".EXE") && !equal(dot,".COM"))return unknown;
     static const char *const suffix[]={"",".EXE",".COM"};
     char name[FM_PATH],path[FM_PATH];struct fm_meta meta;
-    for(unsigned i=dot ? 0 : 1;i<3;i++) {
+    for(unsigned i=(dot || strpbrk(a[0],"/\\:")) ? 0 : 1;i<3;i++) {
         if(snprintf(name,sizeof(name),"%s%s",a[0],suffix[i])>=(int)sizeof(name))return -ENAMETOOLONG;
         if(term_path(t,name,path) || !path[0] || t->host.fs.stat_path(t->host.fs.ctx,path,&meta) || meta.type!=FM_FILE)continue;
         return run_found(t,n,a,path);

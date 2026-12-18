@@ -390,6 +390,7 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
 int term_attach(struct terminal *t,struct du_ui *u,const struct term_host *h)
 {
     memset(t,0,sizeof(*t)); t->host=*h; t->ui=u; t->grid_write=grid_write; t->refresh=update; snprintf(t->cwd,sizeof(t->cwd),"%s",profile_home()); t->columns=80; t->rows=25; t->follow=1;
+    t->search_path="C:\\WINDOWS\\COMMAND;C:\\Programs";   /* as cmd.exe in its window: a bare name is searched on the path (ciuki-update) */
     u->event=term_event; u->paint=paint; u->text_caret=terminal_caret; u->layout=layout; u->user=t;
     struct du_widget *g=du_add(u,DU_CANVAS,GRID,(struct du_rect){0},""); if(!g)return -ENOMEM; g->accepts_tab=1; g->pointer_cursor=DESK_CURSOR_TEXT;
     struct du_widget *s=du_add(u,DU_SCROLLBAR,SCROLL,(struct du_rect){0},""); if(!s)return -ENOMEM; s->vertical=1;
