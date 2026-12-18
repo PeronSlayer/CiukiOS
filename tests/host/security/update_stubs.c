@@ -74,6 +74,14 @@ int update_cache_repair(struct vfs_table *t, unsigned drive, const char *channel
 { (void)t; (void)drive; if (reason) reason[0]=0; host_update_cache_calls++; host_update_repairs++;
   host_update_repair_given=given; snprintf(host_update_repair_channel,sizeof(host_update_repair_channel),"%s",channel ? channel : "");
   return -ENOSYS; }
+/* Round 6: RESET records its channel and exact floor as REPAIR does. */
+unsigned host_update_resets;
+uint32_t host_update_reset_given;
+char host_update_reset_channel[32];
+int update_cache_reset(struct vfs_table *t, unsigned drive, const char *channel, uint32_t sequence, char reason[96])
+{ (void)t; (void)drive; if (reason) reason[0]=0; host_update_cache_calls++; host_update_resets++;
+  host_update_reset_given=sequence; snprintf(host_update_reset_channel,sizeof(host_update_reset_channel),"%s",channel ? channel : "");
+  return -ENOSYS; }
 int update_cache_begin(struct vfs_table *t, unsigned drive, const char *channel, const char *sha256, uint32_t total,
                        const char *name, struct update_cache_state *s, char reason[96])
 { (void)t; (void)drive; (void)channel; (void)sha256; (void)total; (void)name; memset(s,0,sizeof(*s)); if (reason) reason[0]=0;

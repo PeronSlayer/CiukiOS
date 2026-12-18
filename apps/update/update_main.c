@@ -10,7 +10,8 @@
  *   ciuki-update trial on [key=value ...] | trial off
  *   ciuki-update check | download | install          (fx-updatedist: the feed, 14.6)
  *   ciuki-update config [automatic=download|notify|off] [feed=<url>] [channel=<name>]   (14.7)
- *   ciuki-update repair [channel=<name>] [sequence=<n>]   (rounds 3-5: the record of accepted feeds, administrators)
+ *   ciuki-update repair [channel=<name>] [sequence=<n>] [confirm=<n>]   (rounds 3-5: the record of accepted feeds, administrators)
+ *   ciuki-update reset [channel=<name>] sequence=<n> [confirm=<n>]   (round 6: a channel's floor set exactly, administrators)
  *   ciuki-update trust list | add <root.cer> | remove <sha256>   (round 3: the machine trust store)
  * check/download print key=value records (result=up-to-date|found|other-version
  * or the failure word of ota_status_word); install stages the downloaded
@@ -376,44 +377,116 @@ static int feed_command(const char *what)
  * floor=<n>|unknown, record=damaged|sound, and given=<n> used=no when a
  * sequence= will not be used. A channel whose record is not damaged is left
  * as it is (repair=done with that reason). */
-static bool repair_number(const char *s, uint32_t *out)
-{
-    uint64_t v = 0;
-    if (!*s || (s[0] == '0' && s[1]) || strlen(s) > 10) return false;
-    for (; *s; s++) { if (*s < '0' || *s > '9') return false; v = v * 10u + (unsigned)(*s - '0'); }
-    if (!v || v > UINT32_MAX) return false;
-    *out = (uint32_t)v; return true;
-}
 static int repair_cache(void *ctx, struct ciuki_update_cache *job, const void *data)
 {
     (void)ctx; (void)data;
     return ciuki_update_cache(job) ? -errno : 0;
 }
-static int repair_command(int argc, char **argv)
+static const char *repair_error(int saved)
+{
+    return saved == EPERM ? _("EPERM (administrators only)") : saved == EBUSY ? _("EBUSY (try again later)") : strerror(saved);
+}
+/* Round 6 (finding 2): a sequence the kernel will take as the floor is typed
+ * twice: confirm=<n> on the command line, or, at a terminal, typed again at
+ * the prompt. 0 when both agree; otherwise the command's exit status. */
+static int confirm_sequence(const char *what, uint32_t n, const char *confirm)
+{
+    char line[32];
+    if (!confirm) {
+        if (!isatty(0)) {
+            printf("%s=refused\nconfirm=needed\nresult=1\n", what); /* l10n-ignore: machine-readable CLI record */
+            fprintf(stderr, _("ciuki-update: give the sequence again as confirm=<n>\n"));
+            return 1;
+        }
+        fprintf(stderr, _("Type the sequence number again to confirm: "));
+        fflush(stderr);
+        if (!fgets(line, sizeof(line), stdin)) line[0] = 0;
+        confirm = line;
+    }
+    if (ota_confirm_number(confirm, n)) return 0;
+    printf("%s=refused\nconfirm=mismatch\nresult=1\n", what); /* l10n-ignore: machine-readable CLI record */
+    fprintf(stderr, _("ciuki-update: the two numbers differ; nothing was changed\n"));
+    return 1;
+}
+/* repair and reset share their arguments: channel=, sequence=, confirm=. */
+static int floor_arguments(int argc, char **argv, struct ciuki_update_cache *job, const char **confirm)
 {
     struct update_config cfg; ota_native_config(&cfg);
-    struct ciuki_update_cache job; memset(&job, 0, sizeof(job));
-    job.action = CIUKI_UPDATE_CACHE_REPAIR;
-    snprintf(job.channel, sizeof(job.channel), "%s", cfg.channel);
+    snprintf(job->channel, sizeof(job->channel), "%s", cfg.channel);
+    *confirm = 0;
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i];
-        if (!strncmp(a, "channel=", 8) && a[8] && strlen(a + 8) < sizeof(job.channel)) snprintf(job.channel, sizeof(job.channel), "%s", a + 8);
-        else if (!strncmp(a, "sequence=", 9) && repair_number(a + 9, &job.sequence)) {}
+        if (!strncmp(a, "channel=", 8) && a[8] && strlen(a + 8) < sizeof(job->channel)) snprintf(job->channel, sizeof(job->channel), "%s", a + 8);
+        else if (!strncmp(a, "sequence=", 9) && ota_sequence_text(a + 9, strlen(a + 9), &job->sequence)) {}
+        else if (!strncmp(a, "confirm=", 8) && ota_sequence_text(a + 8, strlen(a + 8), NULL)) *confirm = a + 8;
         else { printf("result=invalid argument=%d\n", i + 1); return 2; } /* l10n-ignore: machine-readable CLI record */
     }
+    return 0;
+}
+static int repair_command(int argc, char **argv)
+{
+    struct ciuki_update_cache job; memset(&job, 0, sizeof(job));
+    const char *confirm;
+    int bad = floor_arguments(argc, argv, &job, &confirm);
+    if (bad) return bad;
+    job.action = CIUKI_UPDATE_CACHE_REPAIR;
     char channel[sizeof(job.channel)]; memcpy(channel, job.channel, sizeof(channel));
     /* Round 5: the recovered floor, before the repair writes anything (ota_repair_preview). */
     const struct ota_io io = { .cache = repair_cache };
     char preview[96];
     if (ota_repair_preview(&io, job.channel, job.sequence, preview, sizeof(preview))) fputs(preview, stdout);
+    /* Round 6: with the floor unknown the kernel takes sequence= as it is: typed twice. */
+    struct ota_floor_info f;
+    if (job.sequence && !ota_floor(&io, job.channel, &f) && f.unknown) {
+        int c = confirm_sequence("repair", job.sequence, confirm);
+        if (c) return c;
+    }
     int r = ciuki_update_cache(&job), saved = errno;
     if (job.reason[0]) printf("reason=%s\n", job.reason); /* l10n-ignore: machine-readable CLI record */
     if (r) {
-        printf("repair=refused\nchannel=%s\nresult=%d error=%s\n", channel, -saved, /* l10n-ignore: machine-readable CLI record */
-               saved == EPERM ? _("EPERM (administrators only)") : strerror(saved));
+        printf("repair=refused\nchannel=%s\nresult=%d error=%s\n", channel, -saved, repair_error(saved)); /* l10n-ignore: machine-readable CLI record */
         return 1;
     }
     printf("repair=done\nchannel=%s\nsequence=%u\nresult=0\n", channel, job.sequence); /* l10n-ignore: machine-readable CLI record */
+    return 0;
+}
+/* Round 6 (finding 2): ciuki-update reset [channel=<name>] sequence=<n>
+ * [confirm=<n>] (administrators). The kernel sets the channel's floor to
+ * exactly n (op UPDATE_CACHE RESET): a floor-only row and the boot memory,
+ * lower or higher than before, and removes the stored FEED.TXT when it is
+ * the channel's feed above n; it may be run again. The command prints the
+ * floor, the record and the change first (ota_reset_preview), and the
+ * number is always typed twice: lowering a floor lets an older signed feed
+ * be accepted again. Use the sequence= line ciuki-update check prints for
+ * the published feed. */
+static int reset_command(int argc, char **argv)
+{
+    struct ciuki_update_cache job; memset(&job, 0, sizeof(job));
+    const char *confirm;
+    int bad = floor_arguments(argc, argv, &job, &confirm);
+    if (bad) return bad;
+    if (!job.sequence) { printf("result=invalid sequence=needed\n"); return 2; } /* l10n-ignore: machine-readable CLI record */
+    job.action = CIUKI_UPDATE_CACHE_RESET;
+    char channel[sizeof(job.channel)]; memcpy(channel, job.channel, sizeof(channel));
+    const struct ota_io io = { .cache = repair_cache };
+    char preview[128];
+    if (!ota_reset_preview(&io, job.channel, job.sequence, preview, sizeof(preview))) {
+        struct ota_floor_info f;
+        int e = ota_floor(&io, job.channel, &f);
+        if (f.reason[0]) printf("reason=%s\n", f.reason); /* l10n-ignore: machine-readable CLI record */
+        printf("reset=refused\nchannel=%s\nresult=%d error=%s\n", channel, e, repair_error(e ? -e : EIO)); /* l10n-ignore: machine-readable CLI record */
+        return 1;
+    }
+    fputs(preview, stdout);
+    int c = confirm_sequence("reset", job.sequence, confirm);
+    if (c) return c;
+    int r = ciuki_update_cache(&job), saved = errno;
+    if (job.reason[0]) printf("reason=%s\n", job.reason); /* l10n-ignore: machine-readable CLI record */
+    if (r) {
+        printf("reset=refused\nchannel=%s\nresult=%d error=%s\n", channel, -saved, repair_error(saved)); /* l10n-ignore: machine-readable CLI record */
+        return 1;
+    }
+    printf("reset=done\nchannel=%s\nsequence=%u\nresult=0\n", channel, job.sequence); /* l10n-ignore: machine-readable CLI record */
     return 0;
 }
 /* Round 3: ciuki-update trust list | add <root.cer> | remove <sha256>: the
@@ -482,6 +555,7 @@ int main(int argc, char **argv)
     if (argc == 2 && (!strcmp(argv[1], "check") || !strcmp(argv[1], "download") || !strcmp(argv[1], "install"))) return feed_command(argv[1]);
     if (argc >= 2 && !strcmp(argv[1], "config")) return config_command(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "repair")) return repair_command(argc - 2, argv + 2);
+    if (argc >= 2 && !strcmp(argv[1], "reset")) return reset_command(argc - 2, argv + 2);
     if (argc >= 3 && !strcmp(argv[1], "trust")) { int r = trust_command(argc - 2, argv + 2); if (r != 2) return r; }
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) return run(CIUKI_UPDATE_STATUS, 0);
     if (argc == 2 && !strcmp(argv[1], "retry")) return run(CIUKI_UPDATE_RETRY,0);
@@ -495,7 +569,8 @@ int main(int argc, char **argv)
     if (package) return run(CIUKI_UPDATE_STAGE, package);
     fprintf(stderr, _("usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"));
     fprintf(stderr, _("       ciuki-update check | download | install | config [automatic=download|notify|off] [feed=<url>] [channel=<name>]\n"));
-    fprintf(stderr, _("       ciuki-update repair [channel=<name>] [sequence=<n>] | trust list | trust add <root.cer> | trust remove <sha256>\n"));
+    fprintf(stderr, _("       ciuki-update repair [channel=<name>] [sequence=<n>] [confirm=<n>] | reset [channel=<name>] sequence=<n> [confirm=<n>]\n"));
+    fprintf(stderr, _("       ciuki-update trust list | trust add <root.cer> | trust remove <sha256>\n"));
     fprintf(stderr,"       ciuki-update desktop trace=0..256\n"); /* l10n-ignore: diagnostic command syntax */
     return 2;
 }

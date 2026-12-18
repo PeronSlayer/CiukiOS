@@ -222,11 +222,15 @@ struct update_cache_state {
     char name[64];                /* the package's file name from the feed */
     char channel[32];
     bool damaged;                 /* round 5 (INFO): the channel's record needs REPAIR */
-    bool floor_unknown;           /* round 5 (INFO): its floor cannot be known; REPAIR needs the administrator's sequence */
+    bool floor_unknown;           /* round 5 (INFO): its floor cannot be known; REPAIR needs the administrator's sequence
+                                   * (round 6: the same flag FEED, BEGIN and STAGE refuse with EIO) */
 };
 /* Round 5: sequence is the channel's floor, the highest of its record, the
  * boot memory and an authentic FEED.TXT of the channel ("" the first row's
- * channel); damaged/floor_unknown as REPAIR would find them. */
+ * channel); damaged/floor_unknown as REPAIR would find them. Round 6:
+ * -EBUSY when another program holds one of the files (the syscall also
+ * takes the update flag for INFO); never writes the boot memory, but
+ * remembers a FEED.TXT whose signature it verified. */
 int update_cache_info(struct vfs_table *, unsigned drive, const char *channel, struct update_cache_state *);
 /* message = the 22-byte domain prefix and the feed text; sig = feed.sig (DER).
  * -EILSEQ bad signature; -ESTALE (116) older sequence, or the same sequence
@@ -243,7 +247,15 @@ int update_cache_info(struct vfs_table *, unsigned drive, const char *channel, s
  * that is the channel's authentic feed (a readable row holds its SHA-256 or
  * FEED.SIG verifies); a damaged line names a channel only with exactly two
  * spaces; a list with no line but its header, or a missing list next to
- * FEED.TXT, has lost its rows. The list is written before FEED.TXT. */
+ * FEED.TXT, has lost its rows. The list is written before FEED.TXT.
+ * Round 6: the list is version 2 (rows "channel sequence sha256 check",
+ * header "rows=<n>"; a version 1 list is read and upgraded by its next
+ * write): only a checked row names a channel; a row holding the authentic
+ * FEED.TXT's SHA-256 with another channel or sequence is damage of
+ * FEED.TXT's channel at FEED.TXT's sequence; FEED.SIG or PACKAGE.INF next
+ * to a missing list mean lost rows; FEED.TXT and FEED.SIG are published as
+ * FEEDTXT.NEW and FEEDSIG.NEW, then renamed; -EBUSY when another program
+ * holds one of the files. */
 int update_cache_feed(struct vfs_table *, unsigned drive, const uint8_t *message, size_t bytes,
                       const uint8_t *sig, size_t sig_len, const char *channel, int64_t now_utc, uint32_t *sequence,
                       char reason[96]);
@@ -260,7 +272,16 @@ int update_cache_feed(struct vfs_table *, unsigned drive, const uint8_t *message
  * lines are kept. 0 also when the channel's record is not damaged (nothing
  * written). */
 int update_cache_repair(struct vfs_table *, unsigned drive, const char *channel, uint32_t given, char reason[96]);
-/* Host tests: forget what this boot has seen (a new boot). */
+/* Round 6 (finding 2): an administrator's reset of channel's floor ("" or
+ * NULL: the configured one) to exactly sequence (> 0; EINVAL otherwise),
+ * damaged record or not: a floor-only row (with FEED.TXT's SHA-256 when
+ * FEED.TXT is the channel's authentic feed at exactly that sequence), the
+ * boot memory set to it, and a FEED.TXT of the channel above it deleted
+ * after the record. Lines naming no channel are handled as by REPAIR. May
+ * be run again. */
+int update_cache_reset(struct vfs_table *, unsigned drive, const char *channel, uint32_t sequence, char reason[96]);
+/* Host tests: forget what this boot has seen (a new boot; round 6: and the
+ * verified FEED.TXT). */
 void update_cache_forget(void);
 /* Select a download (the same sha256, size and name resume it). Round 2:
  * only the package the configured channel's accepted feed offers to this
@@ -286,7 +307,10 @@ int update_cache_write(struct vfs_table *, unsigned drive, uint32_t offset, cons
 int update_cache_admit(struct vfs_table *, unsigned drive, const char *channel, const char *expected_sha256, int64_t now_utc,
                        struct update_cache_state *, char reason[96]);
 /* Remove the download. A non-administrator may remove a partial download or
- * one the feed no longer offers, not a complete offered one (-EACCES). */
+ * one the feed no longer offers, not a complete offered one (-EACCES).
+ * Round 6: "offered" is the stored FEED.TXT's word alone: authentic, the
+ * configured channel's feed at its floor, offering the package to this
+ * computer; -EBUSY when another program holds one of the files. */
 int update_cache_clear(struct vfs_table *, unsigned drive, bool administrator, char reason[96]);
 
 /* ---- kernel glue (fs/update_boot.c; every symbol weak for host harnesses) ---- */

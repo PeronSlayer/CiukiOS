@@ -17,7 +17,10 @@ static int component_test_rewrite(const char *,const char *,size_t,size_t);
 static int component_test_delete(struct vfs_table *,const char *);
 #define sysvc_system_rewrite component_test_rewrite
 #define vfs_delete component_test_delete
+static void host_flag_sleep(uint32_t ms);   /* fx-updatedist round 6: INFO's wait for the update flag */
+#define update_flag_sleep host_flag_sleep
 #include "../../../src/kernel/proc/syscalls_sysvc.c"
+#undef update_flag_sleep
 #undef vfs_delete
 #undef sysvc_system_rewrite
 #include "../../../src/kernel/fs/component_journal.h"
@@ -1520,6 +1523,18 @@ extern unsigned host_update_cache_calls,host_update_clears_admin,host_update_adm
 extern int64_t host_update_feed_now,host_update_admit_now;
 extern uint32_t host_update_repair_given;
 extern char host_update_repair_channel[32];
+extern unsigned host_update_resets;
+extern uint32_t host_update_reset_given;
+extern char host_update_reset_channel[32];
+/* Round 6 (finding 4): INFO waits for the update flag in 10 ms sleeps. The
+ * stub counts them and releases the flag after host_sleep_release sleeps
+ * (0: never), as another cache action finishing would. */
+static unsigned host_sleeps, host_sleep_ms, host_sleep_release;
+static void host_flag_sleep(uint32_t ms)
+{
+    host_sleeps++; host_sleep_ms += ms;
+    if (host_sleep_release && host_sleeps == host_sleep_release) __atomic_store_n(&update_busy, false, __ATOMIC_RELEASE);
+}
 extern int host_update_admit;
 extern char host_update_admit_sha[68],host_update_admit_channel[32];
 static int32_t cache_as(struct actor *a,uint32_t action,uint32_t size)
@@ -1549,7 +1564,7 @@ static void test_update_cache_admission(void)
     CHECK(e!=-EPERM && host_update_cache_calls>calls);
     calls=host_update_cache_calls;
     CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_INFO,sizeof(struct ciuki_update_cache)-4)==-EINVAL);
-    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_REPAIR+1,sizeof(struct ciuki_update_cache))==-EINVAL);
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_RESET+1,sizeof(struct ciuki_update_cache))==-EINVAL);
     CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_FEED,sizeof(struct ciuki_update_cache))==-EINVAL);    /* no feed bytes */
     struct ciuki_update_cache w={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(w),.action=CIUKI_UPDATE_CACHE_WRITE,
                                  .data=REC,.length=CIUKI_UPDATE_CACHE_DATA_MAX+1};
@@ -1604,8 +1619,44 @@ static void test_update_cache_admission(void)
         CHECK(r3!=-EPERM && host_update_repairs==repairs+1);
     }
     calls=host_update_cache_calls;
-    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_REPAIR+1,sizeof(struct ciuki_update_cache))==-EINVAL);
+    CHECK(cache_as(&admin,CIUKI_UPDATE_CACHE_RESET+1,sizeof(struct ciuki_update_cache))==-EINVAL);
     CHECK(host_update_cache_calls==calls);
+    /* Round 6 (finding 2): RESET, the exact floor, is administrator- and
+     * SYSTEM-only like REPAIR, refused before the cache for every other
+     * subject; its channel and sequence reach the cache. */
+    for(unsigned i=0;i<4;i++) {
+        unsigned before=host_update_cache_calls,resets=host_update_resets;
+        CHECK(cache_as(no_repair[i],CIUKI_UPDATE_CACHE_RESET,sizeof(struct ciuki_update_cache))==-EPERM);
+        CHECK(host_update_cache_calls==before && host_update_resets==resets);
+    }
+    { struct ciuki_update_cache rs={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(rs),.action=CIUKI_UPDATE_CACHE_RESET,.sequence=12};
+      memcpy(rs.channel,"beta",5); unsigned resets=host_update_resets;
+      (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&rs,sizeof(rs));
+      CHECK(host_update_resets==resets+1 && host_update_reset_given==12 && !strcmp(host_update_reset_channel,"beta"));
+      rs=(struct ciuki_update_cache){.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(rs),.action=CIUKI_UPDATE_CACHE_RESET,.sequence=3};
+      (void)service(&systemp,CIUKI_RECOVERY_UPDATE_CACHE,&rs,sizeof(rs));
+      CHECK(host_update_resets==resets+2 && host_update_reset_given==3 && !host_update_reset_channel[0]);
+      rs=(struct ciuki_update_cache){.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(rs),.action=CIUKI_UPDATE_CACHE_RESET,.sequence=9};
+      CHECK(service(&alice,CIUKI_RECOVERY_UPDATE_CACHE,&rs,sizeof(rs))==-EPERM && host_update_resets==resets+2);
+      CHECK(strstr(rs.reason,"administrator")); }
+    /* Round 6 (finding 4): INFO takes the update flag. While another update
+     * operation holds it, INFO waits two seconds in 10 ms sleeps and answers
+     * EBUSY without reading the cache; when the holder finishes within the
+     * wait, INFO reads the cache and releases the flag. */
+    { unsigned before=host_update_cache_calls;
+      update_busy=true; host_sleeps=0; host_sleep_ms=0; host_sleep_release=0;
+      struct ciuki_update_cache in={.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(in),.action=CIUKI_UPDATE_CACHE_INFO};
+      CHECK(service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&in,sizeof(in))==-EBUSY);
+      CHECK(host_update_cache_calls==before && host_sleeps==200 && host_sleep_ms==2000 && update_busy);
+      CHECK(in.error==-EBUSY && strstr(in.reason,"try again later"));
+      host_sleeps=0; host_sleep_ms=0; host_sleep_release=3;
+      in=(struct ciuki_update_cache){.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(in),.action=CIUKI_UPDATE_CACHE_INFO};
+      int32_t e6=service(&guest,CIUKI_RECOVERY_UPDATE_CACHE,&in,sizeof(in));
+      CHECK(e6!=-EBUSY && host_update_cache_calls==before+1 && host_sleeps==3 && !update_busy);
+      host_sleeps=0; host_sleep_release=0;
+      in=(struct ciuki_update_cache){.version=CIUKI_UPDATE_CACHE_VERSION,.size=sizeof(in),.action=CIUKI_UPDATE_CACHE_INFO};
+      (void)service(&admin,CIUKI_RECOVERY_UPDATE_CACHE,&in,sizeof(in));
+      CHECK(host_sleeps==0 && host_update_cache_calls==before+2 && !update_busy); }
     /* Round 4: REPAIR's inputs reach the cache: the channel and the
      * administrator's sequence (job.sequence is an input for REPAIR only;
      * the decode clears it for every other action). */
@@ -1650,7 +1701,9 @@ static void test_update_cache_admission(void)
          "and SYSTEM reach it; INFO open; malformed records refused; CLEAR carries the caller's authority; STAGE of the "
          "download administrator-only, admitted (expected package, channel) under the update flag before staging; "
          "round 3: REPAIR administrator/SYSTEM-only, FEED gets the kernel clock only when it is valid; "
-         "round 4: REPAIR passes the channel and the administrator's sequence, STAGE's admission gets the kernel clock PASS");
+         "round 4: REPAIR passes the channel and the administrator's sequence, STAGE's admission gets the kernel clock; "
+         "round 6: RESET administrator/SYSTEM-only with its channel and exact floor, INFO waits two seconds for the "
+         "update flag then answers EBUSY PASS");
 }
 /* fx-updatedist round 3: op UPDATE STAGE (13) refuses any package inside the
  * download cache (C:\System\Update\Cache), whatever the spelling: the

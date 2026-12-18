@@ -22,7 +22,8 @@ int ota_native_save_config(const struct update_config *);
 int ota_config_text(const struct update_config *, char *out, size_t cap);
 /* This computer: STATUS identity, UNIFIED.SHA, the release label. 0 or -errno. */
 int ota_native_local(struct ota_local *out);
-/* The last accepted feed (C:\SYSTEM\UPDATE\FEED.TXT) and its time; 0 or -errno. */
+/* The last accepted feed (C:\SYSTEM\UPDATE\FEED.TXT, round 6: FEEDTXT.NEW
+ * when a cut left only that) and its time; 0 or -errno. */
 int ota_native_last_feed(char *text, size_t cap, size_t *bytes, int64_t *checked_utc);
 /* The caller is an administrator (or SYSTEM): installation is offered. */
 bool ota_native_admin(void);

@@ -18216,6 +18216,9 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
+         ["5af90f0de0a64377c039c07c1e0c718cdf47263acafef7416c1fb517f7206b68", [457]],
+         ["d93595af804999c5f323872ec0db766694dcc592c38afcb9aedf6503f09eb244", [391]],
+         ["3b55de362148d28cf97e0a7d714ec320f8308699b262aeb1c48aa1b64430edb7", [390]],
          ["ab46bbde62e2bcf5f9f89e6275c279e7d2efb56db964539e8d6411f2ac72d8fa", [250]],
          ["8d8202a62b4d33c868c85d720a25c4af31ebaf46337cc7943c622c66c4917325", [375]]
        ]},
@@ -43684,7 +43687,7 @@
        ]},
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
-         ["19fca0e954b0ef69b752882086943fc27e2213c3df523efe459f947bef84c028", [25]]
+         ["ff34e80c42c180f9f37bd32f1b5182beac038d64dcf4de82514ea19ebda8e684", [25]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-updatedist: lexical vocabulary (desktop, command, agent) in a comment, include or argument parser; no installed-path operation.", "hits": [
@@ -43698,6 +43701,7 @@
        ]},
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["a42c57700c6f51d7512e0f5302e0410aba6bd84e0d821461abb996e3c7b90d97", [132]],
          ["c3468cd4f6127d9c6fd2675ab25ad4a12064c3dc1598fa4ca1d07891921b204f", [3]]
        ]},
       {"action": "move", "folders": ["UPDATE"],
@@ -43716,12 +43720,14 @@
        ]},
       {"action": "move", "folders": ["UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["9bae1cdb5dd19cc30f65c6765e5cba3021a01de7ae4b880d98d4c2d133387478", [49]],
+         ["8eee91eed8f2af1bce5e395426de82b0b3844316b8a2f734262cbbb88e46b202", [48]],
          ["0d8dae1b6dc8fc42f2b77f8eb5fe0144915cf44eb7e5c1a72b3dad4d5248aae3", [32]],
          ["e3e87a3829b12baed5cab8eb819622d912ef0d3c396ae341d32cf7d078c46a70", [33]],
          ["cd5d704da5c9a835eacf39f0f9ae3a863a709014162c83b82cddb630ff315e9e", [34]],
          ["7d90f180059c61370da7033fa4cdfda13ff46056109eb3e3c07f3597bf795019", [35]],
          ["50efa3737cd876255c6135009874be712c2e3f3c84bae2c28b461c8a9779a83c", [36]],
-         ["4d8afe668bcac2284e5eb53bbbde11bb16c20f42e0f8aee339d73a99381bf4de", [37]],
+         ["975b87e895f4c734cbdfe72ee96c2e89a3f57b0d42894cd7a94045ccc215f30e", [43]],
          ["9404c1a3c1e459cbefa7f6d1ba05b953d36826e14237c7116a555224114e139f", [38]]
        ]},
       {"action": "reference", "folders": ["SETTINGS"],

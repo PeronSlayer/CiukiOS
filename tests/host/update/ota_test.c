@@ -62,6 +62,9 @@ static struct {
     bool damaged;                        /* round 3: FEEDSEQ.TXT damaged: FEED, BEGIN and STAGE answer EIO */
     const char *stage_stale;             /* round 4: STAGE's admission answers ESTALE with these words */
     bool record_damaged, floor_unknown;  /* round 5: INFO's DAMAGED and FLOOR_UNKNOWN flags */
+    bool info_busy;                      /* round 6: INFO waited for the update flag and answers EBUSY */
+    bool share_busy;                     /* round 6: another program holds an update file: every action EBUSY */
+    unsigned resets, begins;             /* round 6: RESET and BEGIN calls */
 } K;
 /* This computer as the kernel reads it (SFC.LST identity, UNIFIED.SHA): the last computer() made. */
 static char M_identity[65], M_dos[65];
@@ -101,6 +104,11 @@ static int kernel(void *ctx, struct ciuki_update_cache *j, const void *data)
     (void)ctx;
     if (j->action != CIUKI_UPDATE_CACHE_INFO && K.guest) { snprintf(j->reason, 96, "Guest"); return -EPERM; }
     if (j->action != CIUKI_UPDATE_CACHE_INFO && K.busy) return -EBUSY;
+    if ((j->action == CIUKI_UPDATE_CACHE_INFO && K.info_busy) || K.share_busy) {
+        snprintf(j->reason, 96, "%s", K.share_busy ? "another program is using the update files; try again later"
+                                                   : "an update operation is in progress; try again later");
+        return -EBUSY;
+    }
     if (K.damaged && (j->action == CIUKI_UPDATE_CACHE_FEED || j->action == CIUKI_UPDATE_CACHE_BEGIN || j->action == CIUKI_UPDATE_CACHE_STAGE)) {
         if (j->action == CIUKI_UPDATE_CACHE_FEED) K.feeds++;
         fill(j); snprintf(j->reason, 96, "the record of accepted feeds is damaged"); return -EIO;
@@ -125,7 +133,13 @@ static int kernel(void *ctx, struct ciuki_update_cache *j, const void *data)
         snprintf(j->reason, 96, "%s", e == -EILSEQ ? "the feed signature is not valid" : e == -ESTALE ? "the feed is older than one already accepted" : e ? "bad feed" : "feed accepted");
         return e;
     }
+    case CIUKI_UPDATE_CACHE_RESET:                       /* round 6: the exact floor, administrators */
+        if (K.standard || K.guest) { snprintf(j->reason, 96, "administrator authority required"); return -EPERM; }
+        if (!j->sequence) { snprintf(j->reason, 96, "the sequence to set must be given"); return -EINVAL; }
+        K.resets++; K.sequence = j->sequence; K.floor_unknown = K.record_damaged = false; fill(j);
+        snprintf(j->reason, 96, "the floor of the update channel was set"); return 0;
     case CIUKI_UPDATE_CACHE_BEGIN: {
+        K.begins++;
         if (strcmp(j->channel, K.channel)) { fill(j); return -EINVAL; }
         int e = offered(j->sha256, j->total, j->name);
         if (e) { fill(j); snprintf(j->reason, 96, "the update feed does not offer this package to this computer"); return e; }
@@ -929,6 +943,69 @@ static void test_round5(void)
            "not used above a known floor)\n");
 }
 
+/* ---- round 6: busy files, the exact floor, the number typed twice ---- */
+static void test_round6(void)
+{
+    char reason[96], out[128];
+    uint64_t needed = 0;
+    struct ota_local base = computer(ID_A, DOS_BASE);
+    struct ota_check *c = calloc(1, sizeof(*c)); struct ciuki_update_cache st;
+    /* Finding 4: INFO answers EBUSY while an update operation holds the flag.
+     * Install reports OTA_BUSY (round 5: "interrupted", a missing download),
+     * and download stops before BEGIN with the kernel's words. */
+    reset_world(); CHECK(ota_check(&IO, &cfg, &base, c) == OTA_FOUND);
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_OK && K.complete);
+    K.info_busy = true;
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_BUSY && st.error == -EBUSY && K.stages == 0);
+    CHECK(strstr(log_text, "result=busy") != NULL);
+    clear(); unsigned begins = K.begins;
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_BUSY && K.begins == begins && strstr(reason, "try again later"));
+    K.info_busy = false;
+    /* A sharing conflict (another program holds FEEDSEQ.TXT, FEED.TXT or the
+     * download) is EBUSY from the kernel: OTA_BUSY, never OTA_DENIED, and the
+     * agent's "this account cannot download" stop does not happen. */
+    K.share_busy = true;
+    CHECK(ota_check(&IO, &cfg, &base, c) == OTA_BUSY && strstr(c->reason, "try again later"));
+    CHECK(ota_download(&IO, &cfg, &c->record, &st, reason) == OTA_BUSY);
+    CHECK(ota_install(&IO, &cfg, &c->record, &st, &needed) == OTA_BUSY);
+    K.share_busy = false;
+    /* Finding 2: the reset preview (floor, record, the change) and the floor INFO reports */
+    K.sequence = 57; K.record_damaged = K.floor_unknown = false;
+    struct ota_floor_info f;
+    CHECK(!ota_floor(&IO, "beta", &f) && f.floor == 57 && !f.unknown && !f.damaged);
+    CHECK(ota_reset_preview(&IO, "beta", 12, out, sizeof(out)) && !strcmp(out, "floor=57\nrecord=sound\nreset=12\nchange=lower\n"));
+    CHECK(ota_reset_preview(&IO, "beta", 57, out, sizeof(out)) && !strcmp(out, "floor=57\nrecord=sound\nreset=57\nchange=same\n"));
+    CHECK(ota_reset_preview(&IO, "beta", 90, out, sizeof(out)) && !strcmp(out, "floor=57\nrecord=sound\nreset=90\nchange=higher\n"));
+    K.floor_unknown = K.record_damaged = true; K.sequence = 0;
+    CHECK(!ota_floor(&IO, "beta", &f) && f.unknown && f.damaged && f.floor == 0);
+    CHECK(ota_reset_preview(&IO, "beta", 12, out, sizeof(out)) && !strcmp(out, "floor=unknown\nrecord=damaged\nreset=12\nchange=unknown\n"));
+    CHECK(!ota_reset_preview(&IO, "beta", 0, out, sizeof(out)));
+    CHECK(!ota_reset_preview(&IO, "beta", 12, out, 20) && !out[0]);
+    K.info_busy = true;
+    CHECK(ota_floor(&IO, "beta", &f) == -EBUSY && strstr(f.reason, "try again later"));
+    CHECK(!ota_reset_preview(&IO, "beta", 12, out, sizeof(out)));
+    K.info_busy = false;
+    /* RESET reaches the kernel with the exact number; a standard user is refused */
+    memset(&st, 0, sizeof(st)); st.action = CIUKI_UPDATE_CACHE_RESET; st.sequence = 12; snprintf(st.channel, sizeof(st.channel), "beta");
+    CHECK(!IO.cache(IO.ctx, &st, 0) && K.sequence == 12 && K.resets == 1 && !(st.flags & CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN));
+    K.standard = true; st.action = CIUKI_UPDATE_CACHE_RESET; st.sequence = 9;
+    CHECK(IO.cache(IO.ctx, &st, 0) == -EPERM && K.sequence == 12 && K.resets == 1);
+    K.standard = false;
+    /* the number typed twice: the same decimal number, a typed line's CR/LF ignored */
+    uint32_t v = 0;
+    CHECK(ota_sequence_text("57", 2, &v) && v == 57);
+    CHECK(ota_sequence_text("4294967295", 10, &v) && v == 4294967295u);
+    CHECK(!ota_sequence_text("4294967296", 10, &v) && !ota_sequence_text("0", 1, &v) && !ota_sequence_text("057", 3, &v));
+    CHECK(!ota_sequence_text("", 0, &v) && !ota_sequence_text("5a", 2, &v) && !ota_sequence_text("-5", 2, &v) && !ota_sequence_text("+5", 2, &v));
+    CHECK(ota_confirm_number("57\n", 57) && ota_confirm_number("57\r\n", 57) && ota_confirm_number("57", 57));
+    CHECK(!ota_confirm_number("58\n", 57) && !ota_confirm_number("", 57) && !ota_confirm_number(NULL, 57) && !ota_confirm_number("0", 0));
+    CHECK(!ota_confirm_number(" 57", 57) && !ota_confirm_number("5 7", 57) && !ota_confirm_number("570", 57));
+    K.sequence = 0; K.record_damaged = K.floor_unknown = false;
+    free(c);
+    printf("PASS ota round 6: INFO EBUSY is busy for install and download (no BEGIN), sharing conflicts busy not denied, "
+           "reset preview (lower/same/higher/unknown), RESET exact floor, the number typed twice\n");
+}
+
 /* ---- release mode ---- */
 static uint8_t *slurp(const char *path, size_t *n)
 {
@@ -1010,7 +1087,7 @@ int main(int argc, char **argv)
         printf("ota_test: %u checks, %u failures\n", checks, failures);
         return r || failures;
     }
-    test_urls(); test_check(); test_download(); test_agent(); test_round2(); test_round3(); test_round5();
+    test_urls(); test_check(); test_download(); test_agent(); test_round2(); test_round3(); test_round5(); test_round6();
     clear(); free(S.resp);
     printf("ota_test: %u checks, %u failures\n", checks, failures);
     return failures != 0;

@@ -4818,8 +4818,8 @@ msgid "There is not enough free space on drive C: to download the update."
 msgstr "Spazio libero insufficiente nell'unità C: per scaricare l'aggiornamento."
 
 #: apps/accessories/update_centre.c
-msgid "An update is being installed. Try again when it has finished."
-msgstr "È in corso l'installazione di un aggiornamento. Riprovare al termine."
+msgid "CiukiOS Update is busy: an update is being installed or downloaded, or another program is using its files. Try again later."
+msgstr "CiukiOS Update è occupato: è in corso l'installazione o il download di un aggiornamento, oppure un altro programma ne sta usando i file. Riprovare più tardi."
 
 #: apps/accessories/update_centre.c
 msgid "This account cannot download updates. Log on with your own user account."

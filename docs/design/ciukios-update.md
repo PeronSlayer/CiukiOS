@@ -1656,17 +1656,19 @@ bytes, rows in `tests/host/abi_layout_test.c`), implemented in
 
 | Action | Effect |
 | --- | --- |
-| `INFO` | the cache state (selected, complete, total, held, name, SHA-256) and the channel's accepted sequence |
-| `FEED` | only for the channel of `update.cfg` (`EINVAL` otherwise, before the signature); verifies `feed.sig` over the domain prefix and the feed with the update key, parses the feed, refuses a sequence lower than the channel's accepted one or the same sequence with other bytes (`ESTALE`), then stores `FEED.TXT`, `FEED.SIG` and the row `channel sequence sha256` in `FEEDSEQ.TXT` (at most 8 channels; written as `FEEDSEQ.NEW`, then renamed). An unreadable `FEEDSEQ.TXT` (any error but "absent") refuses the feed. Round 3: a feed whose `expires` is before the kernel's time is refused (`EINVAL`, "the feed has expired") when that time is valid (a qualified RTC reading from 2026-01-01); a row of `FEEDSEQ.TXT` that cannot be parsed is damage, not an absent row (below). Round 4 (14.13): the floor is the channel's own, never another channel's; a channel whose floor is unknown is refused (`EIO`) until `REPAIR`; at a floor whose feed bytes are not recorded (a floor-only row, a damaged hash) the signed feed of that same sequence is accepted again. Round 5 (14.14): the floor is the highest of the channel's record, the boot memory and the stored `FEED.TXT` when that is the channel's authentic feed; the record is written before `FEED.TXT` |
+| `INFO` | the cache state (selected, complete, total, held, name, SHA-256) and the channel's accepted sequence; round 6: takes the update flag (waits up to 2 seconds, then `EBUSY`) |
+| `FEED` | only for the channel of `update.cfg` (`EINVAL` otherwise, before the signature); verifies `feed.sig` over the domain prefix and the feed with the update key, parses the feed, refuses a sequence lower than the channel's accepted one or the same sequence with other bytes (`ESTALE`), then stores `FEED.TXT`, `FEED.SIG` and the row `channel sequence sha256` in `FEEDSEQ.TXT` (at most 8 channels; written as `FEEDSEQ.NEW`, then renamed). An unreadable `FEEDSEQ.TXT` (any error but "absent") refuses the feed. Round 3: a feed whose `expires` is before the kernel's time is refused (`EINVAL`, "the feed has expired") when that time is valid (a qualified RTC reading from 2026-01-01); a row of `FEEDSEQ.TXT` that cannot be parsed is damage, not an absent row (below). Round 4 (14.13): the floor is the channel's own, never another channel's; a channel whose floor is unknown is refused (`EIO`) until `REPAIR`; at a floor whose feed bytes are not recorded (a floor-only row, a damaged hash) the signed feed of that same sequence is accepted again. Round 5 (14.14): the floor is the highest of the channel's record, the boot memory and the stored `FEED.TXT` when that is the channel's authentic feed; the record is written before `FEED.TXT`. Round 6 (14.15): the record is version 2 (checked rows, `rows=`), `FEED.TXT` and `FEED.SIG` are written as `FEEDTXT.NEW`/`FEEDSIG.NEW` and renamed, a busy file is `EBUSY` |
 | `BEGIN` | selects one package (name, size, SHA-256) only when the channel's accepted feed offers it to this computer (round 2: a record with that SHA-256, size and file name whose `from_identity` is the running identity and whose `dos_sha256`, when present, is the DOS image's; `ESTALE` otherwise, `ENOENT` without an accepted feed, the cache untouched); the same description resumes, another one replaces the old download; refuses when drive C: lacks its size plus 16 MB (`ENOSPC`) |
 | `WRITE` | appends at most 32 KB at exactly the held offset (`ERANGE` otherwise); at the declared size the kernel checks the SHA-256, the container and the manifest signature, and marks the download complete or removes it (`EILSEQ`) |
-| `CLEAR` | removes the download; a standard user cannot remove a complete download that the accepted feed still offers (`EACCES`), only an incomplete or stale one |
-| `REPAIR` (round 3, action 6; round 4) | administrators and SYSTEM only (`EPERM`): for one channel (`channel`, empty for the configured one) writes a floor-only row (or keeps a readable row that already holds it with its SHA-256) at the channel's recovered sequence, the highest of its own readable row and damaged lines, the highest sequence the kernel saw for it in this boot, and the administrator's `sequence` (0: none); refused (`EINVAL`) when none of them is known. Other channels' damaged lines stay as they are; lines that name no channel are removed. A channel whose record is not damaged is left as it is (14.13; `[update] cache repair channel=<c> sequence=<n> source=record|boot|given ...`). `ciuki-update repair [channel=<name>] [sequence=<n>]` calls it. Round 5 (14.14): the recovered floor also comes from the stored `FEED.TXT` (its SHA-256 goes into the row when it is the feed at the floor); `sequence` only for an unknown floor, never above a known one; lines naming no channel removed only for the configured channel or while its floor is known |
+| `CLEAR` | removes the download; a standard user cannot remove a complete download that the accepted feed still offers (`EACCES`), only an incomplete or stale one. Round 6 (14.15): refused only when `FEED.TXT` is authentic, is the configured channel's feed at its floor and offers the download |
+| `REPAIR` (round 3, action 6; round 4) | administrators and SYSTEM only (`EPERM`): for one channel (`channel`, empty for the configured one) writes a floor-only row (or keeps a readable row that already holds it with its SHA-256) at the channel's recovered sequence, the highest of its own readable row and damaged lines, the highest sequence the kernel saw for it in this boot, and the administrator's `sequence` (0: none); refused (`EINVAL`) when none of them is known. Other channels' damaged lines stay as they are; lines that name no channel are removed. A channel whose record is not damaged is left as it is (14.13; `[update] cache repair channel=<c> sequence=<n> source=record|boot|given ...`). `ciuki-update repair [channel=<name>] [sequence=<n>]` calls it. Round 5 (14.14): the recovered floor also comes from the stored `FEED.TXT` (its SHA-256 goes into the row when it is the feed at the floor); `sequence` only for an unknown floor, never above a known one; lines naming no channel removed only for the configured channel or while its floor is known. Round 6 (14.15): the floor's "known" is the one `INFO` reports; a version 1 record is upgraded |
+| `RESET` (round 6, action 7) | administrators and SYSTEM only (`EPERM`): sets one channel's floor (`channel`, empty for the configured one) to exactly `sequence` (`EINVAL` for 0), lower or higher, with a floor-only row and the boot memory; a `FEED.TXT` of the channel above it is deleted after the record; can be run again (14.15). `ciuki-update reset [channel=<name>] sequence=<n> [confirm=<n>]` |
 | `STAGE` (round 2) | administrators only (`EPERM`): installs the complete download only when its SHA-256 equals the caller's expected one (`sha256`, the record the caller shows, read at install time) and the channel's accepted feed still offers it to this computer and, when the kernel's clock is valid, has not expired (round 4; `ESTALE` otherwise, also when no accepted feed offers it, "check for updates again"; `EIO` when the channel's floor is unknown; `ENOENT` when incomplete); then the op 13 stage path with every check of sections 3-6. The admission runs under the update lock before the status view is reset, so a refusal leaves the last status as it was |
 
 Files: `Cache\PACKAGE.CUP` (the bytes), `Cache\PACKAGE.INF` (the
 description, written before the first byte), `FEED.TXT`, `FEED.SIG`,
-`FEEDSEQ.TXT`.
+`FEEDSEQ.TXT` (and, between a write and its rename, `FEEDSEQ.NEW`,
+`FEEDTXT.NEW`, `FEEDSIG.NEW`; round 6).
 
 Damaged record (round 3; per channel since round 4, 14.13). Every row must
 be `channel sequence sha256` with a valid channel, a decimal sequence and 64
@@ -1715,7 +1717,8 @@ change at all: without it the sealed directory leaves either a world-writable
 cache (any program could plant a package or a feed record) or downloads only
 while an administrator is logged on; both contradict the directive. Next free
 numbers after this lane: call 99 op 19, system setting 15 (round 3 uses op
-18 action 6, `CIUKI_UPDATE_CACHE_REPAIR`; no new op or setting).
+18 action 6, `CIUKI_UPDATE_CACHE_REPAIR`, round 6 action 7,
+`CIUKI_UPDATE_CACHE_RESET`; no new op or setting).
 
 ### 14.6 The client: CiukiOS Update, the agent and `ciuki-update`
 
@@ -1858,6 +1861,7 @@ name is the feed's file name.
 | round 3 rows | `test_update_release.py`: coverage by a previous record's `from_identity`, `feed-init` with `--first-release`, refused without it, refused when the release record lists the channel, and the record `release` writes; `test_update_client.py` (`ota_test` round 3): `UNIFIED.SHA` folded before validation as the kernel does, `EIO` from FEED/BEGIN/STAGE as `record`, the DER validity walk (UTCTime and GeneralizedTime, compared with OpenSSL certificates), the certificate-date verdicts, the hourly retry of `certificate`, no balloon for clock or certificate failures, the stored feed's channel and expiry; `fs/test_update_cache.c` round 3: damaged rows of every kind, the floor, a feed above it, another channel's floor row, `REPAIR`, an expired feed by a valid kernel clock; `security/system_services_test.c`: `REPAIR` admission, FEED's clock only when valid, op 13 refusing the cache folder in every spelling while op 18 `STAGE` still stages; `logupload_tls_test.c`: the machine store ignores personal roots and honours a machine root; `test_update_scenario.py`: the QEMU update scenarios of 14.12 (selection, inputs by name, refusals, the stick, the fixture, QEMU arguments, the verdict) |
 | round 4 rows | `fs/test_update_cache.c` (`round3`, `round4`): a damaged sequence field makes only its channel unknown; `beta 57` with a damaged SHA-256 refuses feed 3 and accepts 57 and 58; five damaged sequence fields refused until `REPAIR` with a given sequence; repair from the boot memory and from the given value, older feeds refused afterwards; three channels, two damaged, kept byte for byte by a feed and a repair of the third; a line naming no channel; a list longer than the kernel writes (`lost`); STAGE refusing an expired accepted feed by a valid clock; `security/system_services_test.c`: the `REPAIR` channel and sequence pass-through, STAGE with and without a valid clock, op 13 refusing `C:\CiukiOS\System\Update\Cache` in six spellings; `update/ota_test.c`: STAGE `ESTALE` (expired or not offered) shown as not offered |
 | round 5 rows | `fs/test_update_cache.c` (`round5`): review r4's probes A-H (a changed channel name, a cut list, a header-only list, a lost list in the same boot and after a restart, a changed digit, a line naming no channel with another channel's `REPAIR` refused on a new boot, the bytes at the floor known from `FEED.TXT`, a mistyped `sequence=` never above a known floor), the two-space rule, the lost-rows line, `INFO` flags; power cuts of a feed with kept damaged lines, of `REPAIR` from `FEED.TXT` and with a given sequence, and of a computer's first feed; `update/ota_test.c` (`test_round5`): the repair preview |
+| round 6 rows | `fs/test_update_cache.c` (`round6`): version 2 rows and the probes N1/N2 (bit flips in each field, other spacing, no check), `rows=` mismatches; N6 and probe A's phantom row in versions 1 and 2; `RESET` (N7, N8, lower, same, higher, again, 0, a bad name, `FEED.TXT` at and above the floor, a version 1 record); N3, N11 and `FEEDSIG.NEW` as proof of lost rows; N4 and the `.NEW` fallbacks; `EBUSY` from held `FEEDSEQ.TXT`, `FEED.TXT`, `PACKAGE.INF` and `PACKAGE.CUP`; the standard user's `CLEAR` rule; the verified-feed memory (signature checks counted); N12 with long version 1 and 2 records; the upgrade keeping floors; power cuts of `RESET` and whole `FEED.TXT`/`FEED.SIG` after every feed cut; `security/system_services_test.c`: `RESET` admission and pass-through, `INFO` waiting for the update flag; `update/ota_test.c` (`test_round6`): `EBUSY` as `OTA_BUSY` in check, download and install, the reset preview, the sequence parser and confirmation |
 
 ### 14.10 Open decisions (fx-updatedist)
 
@@ -2213,3 +2217,141 @@ Sources: The Update Framework specification 1.0.37 (2026-10-08), 5.4.3.1,
 python-tuf `tuf/ngclient/updater.py` (`_load_timestamp`,
 `_load_local_metadata`),
 <https://raw.githubusercontent.com/theupdateframework/python-tuf/develop/tuf/ngclient/updater.py>.
+
+### 14.15 Round 6: checked rows, RESET, busy files (fx-updatedist)
+
+Review r5 (`build/codex/evidence/updatedist-review-r5.md`, probes N1-N12)
+found that a row still holding the authentic `FEED.TXT`'s SHA-256 under
+another channel or sequence was believed, that a floor raised by a damaged
+number or a mistyped `sequence=` could not be lowered, that a lost record
+next to `FEED.SIG` or a download read as "no record", that `FEED.TXT` and
+`FEED.SIG` were written in place, that another program's sharing mode read
+as "access denied", and that the preview and `REPAIR` judged "known floor"
+in two places. Round 6 closes these and adds the row check left out in
+round 4 (decision D7), before the first published ISO, so no installed
+record needs a migration.
+
+- **Research.** python-tuf persists every trusted metadata file through
+  `Updater._persist_file`: "Write a file to disk atomically to avoid data
+  loss", a `tempfile.NamedTemporaryFile(dir=self._dir, delete=False)` in the
+  same folder, then `os.replace(temp_file.name, filename)`
+  (`tuf/ngclient/updater.py`, MIT OR Apache-2.0). The specification asks
+  the client to persist the timestamp it trusts (TUF 1.0.37, 5.4.5) and to
+  compare every new one with it (5.4.3.1); it says nothing about a damaged
+  local copy beyond refusing it ("Local timestamp not valid as final" in
+  `_load_timestamp`). CiukiOS follows the atomic write for `FEED.TXT` and
+  `FEED.SIG` and keeps its own rule that damage of the record never lowers
+  a floor.
+- **Version 2 of the record (D7).** `FEEDSEQ.TXT` starts with `# CiukiOS
+  Update accepted feeds 2: rows=<n>`; each row is `channel sequence sha256
+  check`, where `check` is the first 4 bytes (8 lowercase hex digits) of
+  SHA-256 over the 25-byte domain prefix `CiukiOS-update-feedseq-2\0`
+  (`UPDATE_FEED_ROW_DOMAIN`, `ciuki/update_feed.h`) and `channel sequence
+  sha256`. Only a line with exactly three spaces, a channel name, a decimal
+  sequence, 64 hex digits, a matching check and its LF is a row; every
+  other line names no channel and its numbers are never a floor (probes
+  N1/N2: `beta 5 7 <hash>`, `betax57 <hash>`, a bit flip in any field).
+  A row that repeats a channel or is a ninth channel is damage of its
+  channel at its checked sequence. When the header's `rows=` differs from
+  the number of rows (a row cut away whole), the record has lost rows (14.14).
+  The check is an integrity check against accidental damage, not a
+  signature: SYSTEM alone writes the folder.
+- **Version 1.** A round 5 record (its header, `channel sequence sha256`
+  rows, damaged lines by the round 5 rules) is still read. The kernel
+  writes only version 2, so the first `FEED`, `REPAIR` or `RESET` upgrades
+  it: readable rows get their check; a channel whose round 5 floor is known
+  (a damaged line with a readable number, the boot memory, `FEED.TXT`) gets
+  a checked floor-only row at that floor (`FEED.TXT`'s SHA-256 when it is
+  the channel's authentic feed at that sequence) and its damaged lines go;
+  a channel whose round 5 floor is unknown loses its readable row and its
+  damaged lines stay, now naming no channel, so it stays unknown until
+  `REPAIR`. When eight rows leave no room the lines stay as they are.
+- **The feed's own row (finding 1).** When `FEED.TXT` is authentic (its
+  `FEED.SIG` verifies, or a row of its channel and sequence holds its
+  SHA-256), a readable row that holds its SHA-256 with another channel or
+  another sequence is damage of `FEED.TXT`'s channel at exactly
+  `FEED.TXT`'s sequence: `REPAIR` has work, the row is not read as a floor
+  of the channel it names, and, like a line naming no channel, it leaves
+  every channel without a row of its own unknown (probe N6; the phantom row
+  left by probe A, `bfta 57 <hash>`). A `FEED`, `REPAIR` or `RESET` of
+  `FEED.TXT`'s channel removes the phantom row; a rewrite for another
+  channel keeps it and adds the lost-rows line, because the next
+  `FEED.TXT` may no longer prove whose row it was.
+- **RESET (finding 2).** op 18 action 7, `CIUKI_UPDATE_CACHE_RESET`,
+  administrators and SYSTEM only (`EPERM`): for one channel (`channel`,
+  empty for the configured one) sets the floor to exactly `sequence`
+  (`EINVAL` for 0 or a bad name), whatever the record, the boot memory or
+  `FEED.TXT` say: a checked floor-only row (`FEED.TXT`'s SHA-256 when it is
+  the channel's authentic feed at exactly that sequence), the boot memory
+  set to it (also lowered), the damaged lines handled as `REPAIR` does
+  (lines naming no channel only by the configured channel's reset or while
+  its floor is known; `EINVAL` "repair the record for the configured update
+  channel first" otherwise), and a `FEED.TXT` of the channel above the new
+  floor deleted with `FEED.SIG` and the `.NEW` copies after the record is
+  written. A power cut before the delete leaves the higher floor; RESET can
+  always be run again. `[update] cache reset channel=<c> sequence=<n>
+  previous=<p>[(unknown)] rows=<r> dropped=<d> lost=<l> result=<e>`.
+  `ciuki-update reset [channel=<name>] sequence=<n> [confirm=<n>]` prints
+  the floor, the record and `reset=<n>`, `change=lower|same|higher|unknown`
+  (`ota_reset_preview`) and always asks for the number twice: `confirm=<n>`
+  or, at a terminal, typed again (`confirm=needed`, `confirm=mismatch`
+  otherwise). `ciuki-update repair ... sequence=<n>` asks twice too when
+  `INFO` says the floor is unknown.
+- **Lost record (finding 3a).** A record with no rows, or a missing one, has
+  lost its rows also when `FEED.SIG` (or `FEEDSIG.NEW`) or
+  `Cache\PACKAGE.INF` exists: the kernel writes those only after the record
+  (probes N3, N11: `EIO` until `REPAIR`). An empty `FEEDSEQ.NEW` with none
+  of them is still a first record cut short.
+- **Atomic feed files (finding 3b).** `FEED` writes the record
+  (`FEEDSEQ.NEW`, delete, rename), then `FEEDTXT.NEW` renamed to
+  `FEED.TXT`, then `FEEDSIG.NEW` renamed to `FEED.SIG`, then flushes. The
+  readers take `FEEDTXT.NEW` (`FEEDSIG.NEW`) when the final name is
+  missing, the state a cut between delete and rename leaves; a cut never
+  leaves a partly written `FEED.TXT` or `FEED.SIG` (the power-cut test
+  compares both with the previous or the new bytes at every event).
+- **Busy files (finding 4).** The cache opens its files with sharing modes
+  (`FEEDSEQ.TXT` and `FEED.TXT` read with deny-write, written with
+  deny-all). Another program's sharing conflict or byte-range lock, and a
+  delete or rename of a file that is open, are `EBUSY` with "another
+  program is using the update files; try again later", never `EACCES`
+  (the same mapping makes a read-only attribute on these files `EBUSY`;
+  only SYSTEM can set one in the sealed folder). `INFO` now takes the update
+  flag too, waiting up to 2 seconds (10 ms steps) for a running action
+  before it answers `EBUSY` ("an update operation is in progress; try again
+  later"). The client maps `EBUSY` to `OTA_BUSY` (it does not stop the
+  agent for the session as `OTA_DENIED` does), and the download returns
+  `OTA_BUSY` when `INFO` is busy before `BEGIN`; the window says "CiukiOS
+  Update is busy: an update is being installed or downloaded, or another
+  program is using its files. Try again later." A `FEED` that finds
+  `FEED.TXT` busy after its record advanced answers `EBUSY`; the next check
+  publishes the same feed again (`FEEDTXT.NEW` already holds it).
+- **One "known floor" (finding 5).** `channel_view` computes the flag once:
+  known when the channel's own record is not unknown, or the boot memory or
+  an authentic `FEED.TXT` gives the floor, or a clean readable row of its
+  own exists. `INFO`'s `CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN`, the preview and
+  `REPAIR`'s use of `sequence=` all read it.
+- **CLEAR (finding 6).** A standard user's `CLEAR` of a complete download is
+  refused (`EACCES`) only when `FEED.TXT` is authentic, is the configured
+  channel's feed at its floor and offers the download (record, size, name,
+  identity, DOS image); otherwise it removes it (an unknown floor no
+  longer blocks it; this changes R5-D8). Removal deletes `PACKAGE.INF`
+  before `PACKAGE.CUP`.
+- **Verified feed (finding 7).** The kernel remembers, under the update
+  flag, the SHA-256 of the `FEED.TXT` whose `FEED.SIG` it verified in this
+  boot (or that it stored); `INFO` and the other actions compare the hash
+  and skip the ECDSA check for the same bytes. `INFO` may set this memory,
+  never the boot memory of floors.
+- **Errors.** `FEED`, `BEGIN`, `WRITE`, `CLEAR`, `STAGE`, `REPAIR`, `RESET`
+  and `INFO` add `EBUSY` (sharing or the update flag). `RESET`: `EPERM`
+  not an administrator, `EINVAL` no sequence, a bad channel name, too many
+  channels or the configured channel's floor still unknown, `EIO` a drive
+  C: error.
+- **ABI.** `CIUKI_UPDATE_CACHE_RESET` (7), op 18's `sequence` is RESET's
+  exact floor; no layout change (`struct ciuki_update_cache` stays 388
+  bytes). Next free numbers unchanged: call 99 op 19, system setting 15.
+
+Sources: python-tuf `tuf/ngclient/updater.py` (`_persist_file`,
+`_load_timestamp`),
+<https://raw.githubusercontent.com/theupdateframework/python-tuf/develop/tuf/ngclient/updater.py>;
+The Update Framework specification 1.0.37 (2026-10-08), 5.4.3.1 and 5.4.5,
+<https://raw.githubusercontent.com/theupdateframework/specification/master/tuf-spec.md>.

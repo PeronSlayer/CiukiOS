@@ -5054,7 +5054,23 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
  * ESTALE another package, one no longer offered, no accepted feed or an
  * expired one, EIO floor unknown or a drive C: error; REPAIR EINVAL unknown
  * without `sequence`, not a channel name, or lines naming no channel while
- * the configured channel's floor is unknown. */
+ * the configured channel's floor is unknown. Round 6: the record is version
+ * 2: a header with the count of its rows and rows "channel sequence sha256
+ * check", the check being 8 hex digits of a SHA-256 over a domain prefix and
+ * the row; any other line names no channel and its numbers are never a
+ * floor; a version 1 record is read and upgraded on the next write. A row
+ * holding FEED.TXT's SHA-256 under another channel or sequence is damage of
+ * FEED.TXT's channel at FEED.TXT's sequence. An existing FEED.SIG or
+ * download record with no record of accepted feeds means its rows were lost
+ * (EIO until REPAIR). RESET (administrators and SYSTEM, EPERM otherwise)
+ * sets the floor of `channel` ("" the configured one) to exactly the input
+ * `sequence` (EINVAL when 0), lowering or raising it, writes a floor-only
+ * row and the boot memory, removes FEED.TXT when it is that channel's feed
+ * above the new floor, and may be run again. A file another program holds
+ * open answers EBUSY ("try again later"); INFO waits up to two seconds for
+ * the update flag, then answers EBUSY. CLEAR refuses a standard user
+ * (EACCES) only when the channel's authentic FEED.TXT, at the floor, offers
+ * the complete download. */
 #define CIUKI_RECOVERY_UPDATE_CACHE 18u
 #define CIUKI_UPDATE_CACHE_VERSION 1u
 #define CIUKI_UPDATE_CACHE_INFO 0u
@@ -5064,6 +5080,7 @@ _Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
 #define CIUKI_UPDATE_CACHE_CLEAR 4u
 #define CIUKI_UPDATE_CACHE_STAGE 5u
 #define CIUKI_UPDATE_CACHE_REPAIR 6u
+#define CIUKI_UPDATE_CACHE_RESET 7u
 #define CIUKI_UPDATE_CACHE_SELECTED 1u
 #define CIUKI_UPDATE_CACHE_COMPLETE 2u
 #define CIUKI_UPDATE_CACHE_DAMAGED 4u
@@ -5081,7 +5098,7 @@ struct ciuki_update_cache {
     uint32_t offset; /* 24: WRITE: where the bytes go */
     uint32_t total; /* 28: BEGIN: package bytes; out: the selected package's */
     uint32_t held; /* 32: out: bytes downloaded */
-    uint32_t sequence; /* 36: out: the channel's accepted feed sequence (its floor); REPAIR in: the administrator's (0: none) */
+    uint32_t sequence; /* 36: out: the channel's accepted feed sequence (its floor); REPAIR in: the administrator's (0: none); RESET in: the exact floor */
     uint32_t signature_bytes; /* 40: FEED */
     int32_t error; /* 44: out */
     uint8_t signature[80]; /* 48: FEED: feed.sig, DER */
