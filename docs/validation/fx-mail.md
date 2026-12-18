@@ -96,6 +96,13 @@ IDLE, and the recorded evaluation of upstream mail libraries.
   the native sh/elf/desktop) and names without an extension are refused in
   both places; Save Attachments still saves them. A refused launch removes
   the copy.
+  fx-f9update round 4: the copy is written under the same cleaned name as
+  Save Attachments (`mail_attachment_clean_name`: forbidden characters,
+  characters the kernel cannot store and ill-formed bytes become `_`, trailing
+  dots and spaces go, a reserved device name such as `CON.txt` becomes
+  `_CON.txt`); the program rule applies to that name, and a name starting
+  with a dot is refused (the desktop admits none). Before, such names were
+  refused.
 - **HTML rendering through NetSurf: not done this round** (report, decision
   D1). The hosted NetSurf view exists (`--help-view`, `--help-store-fd`, the
   HHCTRL protocol of `sdk/win32/help/help_bridge.h`), but in that mode the

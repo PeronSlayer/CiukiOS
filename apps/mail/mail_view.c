@@ -1077,8 +1077,14 @@ static void command_open(struct mail_app *a, int index);
 int mail_open_attachment(struct mail_app *a, int index)
 {
     if (!a->message || index < 0 || index >= a->part_count || !a->parts[index].attachment) return -EINVAL;
-    const char *name = a->parts[index].name[0] ? a->parts[index].name : "attachment.bin";   /* l10n-ignore */
-    if (!mail_attachment_save_name(name)) return -EINVAL;   /* fx-f9update round 2: the same name rule as Save Attachments */
+    /* fx-f9update round 4 (review r3 Low 1 and 2): the temporary copy gets the same cleaned name as File > Save
+     * Attachments (attachment_open.h: forbidden characters become '_', reserved device names get '_' in front),
+     * as Outlook Express saves the part before it opens it, so a name Save accepts is also opened. The program
+     * and script rule is applied to the name that is written and opened, not to the received text. The launch
+     * admission (client.c) takes no name that starts with a dot, so that one is refused here, before anything is written. */
+    char name[sizeof(a->parts[index].name)];
+    mail_attachment_clean_name(a->parts[index].name, name, sizeof(name));
+    if (name[0] == '.') return -EINVAL;
     if (mail_attachment_blocked(name)) return -EPERM;
     if (!a->temp || !a->temp[0] || !a->open_file) return -ENOSYS;
     char dir[160], path[MAIL_OPEN_PATH_MAX + 2];

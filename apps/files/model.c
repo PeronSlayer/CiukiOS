@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "../desktop/utf8_match.h"
+#include "reserved_name.h"
 /* SPDX-License-Identifier: MIT
  * Files model. Paths are absolute POSIX paths; FAT names compare without case. */
 #include "model.h"
@@ -387,11 +388,7 @@ int fm_valid_name(const char *name)
     }
     size_t n = strlen(name);
     if (name[n - 1] == ' ' || name[n - 1] == '.') return -EINVAL;
-    size_t base=strcspn(name,".");
-    while (base && name[base-1]==' ') base--;
-    if ((base==3 && (!strncasecmp(name,"CON",3) || !strncasecmp(name,"PRN",3) ||
-                    !strncasecmp(name,"AUX",3) || !strncasecmp(name,"NUL",3))) ||
-        (base==4 && (!strncasecmp(name,"COM",3) || !strncasecmp(name,"LPT",3)) && name[3]>='1' && name[3]<='9')) return -EINVAL;
+    if (ciuki_reserved_device_name(name)) return -EINVAL;   /* fx-f9update round 4: one rule with Mail (reserved_name.h) */
     return 0;
 }
 

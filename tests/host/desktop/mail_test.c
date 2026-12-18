@@ -277,7 +277,14 @@ static const char received_names[] = "From: a@x.test\r\nTo: b@x.test\r\nSubject:
     "--B\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"Meeting 10:30.pdf\"\r\n\r\nfive\r\n"
     "--B\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"Minutes 11:00.pdf\"\r\n\r\nsix\r\n"
     "--B\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"invoice.pdf \"\r\n\r\nseven\r\n"
-    "--B\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"...\"\r\n\r\neight\r\n--B--\r\n";
+    "--B\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"...\"\r\n\r\neight\r\n"
+    /* fx-f9update round 4 (review r3 Low 1 and 2): a name with an emoji (U+1F389, four bytes, RFC 2231) ahead of
+     * an ordinary one, a reserved device name, and a name with U+FFFF: the kernel refuses the first and the last
+     * with EILSEQ, so each becomes '_' and no later attachment is lost. */
+    "--B\r\nContent-Type: image/jpeg\r\nContent-Disposition: attachment; filename*=UTF-8''Festa%20%F0%9F%8E%89.jpg\r\n\r\nnine\r\n"
+    "--B\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"Agenda.pdf\"\r\n\r\nten\r\n"
+    "--B\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"con.txt\"\r\n\r\neleven\r\n"
+    "--B\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename*=UTF-8''a%EF%BF%BF.txt\r\n\r\ntwelve\r\n--B--\r\n";
 static unsigned folder_entries(const char *folder)
 {
     DIR *d = opendir(folder); assert(d); unsigned n = 0;
@@ -298,20 +305,23 @@ static void save_received_names(const char *scratch)
     app.message = malloc(sizeof(received_names)); assert(app.message); memcpy(app.message, received_names, sizeof(received_names));
     app.message_length = sizeof(received_names) - 1;
     app.part_count = mime_parts(app.message, app.message_length, app.parts, MIME_PARTS);
-    assert(app.part_count == 9);
+    assert(app.part_count == 13);
     for (int i = 1; i <= 4; i++) assert(app.parts[i].attachment && !strcmp(app.parts[i].name, "\\..\\..\\Startup\\x.txt"));
-    assert(!strcmp(app.parts[5].name, "Meeting 10:30.pdf") && !strcmp(app.parts[7].name, "invoice.pdf ") && !strcmp(app.parts[8].name, "..."));
+    assert(!strcmp(app.parts[5].name, "Meeting 10:30.pdf") && !strcmp(app.parts[7].name, "invoice.pdf ") && !strcmp(app.parts[8].name, "...")
+           && !strcmp(app.parts[9].name, "Festa \360\237\216\211.jpg") && !strcmp(app.parts[11].name, "con.txt") && !strcmp(app.parts[12].name, "a\357\277\277.txt"));
     char folder[700]; snprintf(folder, sizeof(folder), "%s/received-names", scratch); assert(!mkdir(folder, 0700));
     unsigned scratch_before = folder_entries(scratch);
     static const char *const first[][2] = {{"_.._.._Startup_x.txt", "one"}, {"_.._.._Startup_x (2).txt", "two"}, {"_.._.._Startup_x (3).txt", "three"},
-        {"_.._.._Startup_x (4).txt", "four"}, {"Meeting 10_30.pdf", "five"}, {"Minutes 11_00.pdf", "six"}, {"invoice.pdf", "seven"}, {"attachment.bin", "eight"}};
+        {"_.._.._Startup_x (4).txt", "four"}, {"Meeting 10_30.pdf", "five"}, {"Minutes 11_00.pdf", "six"}, {"invoice.pdf", "seven"}, {"attachment.bin", "eight"},
+        {"Festa _.jpg", "nine"}, {"Agenda.pdf", "ten"}, {"_con.txt", "eleven"}, {"a_.txt", "twelve"}};
     static const char *const second[][2] = {{"_.._.._Startup_x (5).txt", "one"}, {"_.._.._Startup_x (8).txt", "four"}, {"Meeting 10_30 (2).pdf", "five"},
-        {"Minutes 11_00 (2).pdf", "six"}, {"invoice (2).pdf", "seven"}, {"attachment (2).bin", "eight"}};
+        {"Minutes 11_00 (2).pdf", "six"}, {"invoice (2).pdf", "seven"}, {"attachment (2).bin", "eight"},
+        {"Festa _ (2).jpg", "nine"}, {"Agenda (2).pdf", "ten"}, {"_con (2).txt", "eleven"}, {"a_ (2).txt", "twelve"}};
     for (int round = 0; round < 2; round++) {
         ui.dialog.kind = 0;
         mail_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = MD_SAVE_ATTACH, .index = 0, .text = folder}, &app);
-        assert(!ui.dialog.kind && !strcmp(du_get(&ui, MV_STATUS)->text, "8 attachments saved."));
-        assert(folder_entries(folder) == 8u * (unsigned)(round + 1));
+        assert(!ui.dialog.kind && !strcmp(du_get(&ui, MV_STATUS)->text, "12 attachments saved."));
+        assert(folder_entries(folder) == 12u * (unsigned)(round + 1));
     }
     for (unsigned i = 0; i < sizeof(first) / sizeof(first[0]); i++) saved_file(folder, first[i][0], first[i][1]);
     for (unsigned i = 0; i < sizeof(second) / sizeof(second[0]); i++) saved_file(folder, second[i][0], second[i][1]);
@@ -325,12 +335,26 @@ static void save_received_names(const char *scratch)
     static const char *const rule[][2] = {{"Report?.doc", "Report_.doc"}, {"a*b<c>d|e\"f.txt", "a_b_c_d_e_f.txt"}, {"  lead.txt", "lead.txt"},
         {"dots...", "dots"}, {".", "attachment.bin"}, {"..", "attachment.bin"}, {" . ", "attachment.bin"}, {"", "attachment.bin"},
         {"tab\there.txt", "tab_here.txt"}, {"del\177.txt", "del_.txt"}, {"caf\303\251.txt", "caf\303\251.txt"}, {"bad\377\300\200.txt", "bad___.txt"},
-        {"sur\355\240\200.txt", "sur___.txt"}, {"cut\342\202", "cut__"}, {".profile", ".profile"}, {"E:\\x.txt", "E__x.txt"}};
+        {"sur\355\240\200.txt", "sur___.txt"}, {"cut\342\202", "cut__"}, {".profile", ".profile"}, {"E:\\x.txt", "E__x.txt"},
+        /* round 4: not UCS-2 (U+1F389, U+10000, U+10FFFF, U+FFFE, U+FFFF), and the neighbours that are (U+FFFD, U+E000, U+07FF) */
+        {"a\360\237\216\211.jpg", "a_.jpg"}, {"\360\220\200\200x", "_x"}, {"x\364\217\277\277", "x_"}, {"a\357\277\276.txt", "a_.txt"},
+        {"a\357\277\277.txt", "a_.txt"}, {"a\357\277\275.txt", "a\357\277\275.txt"}, {"a\356\200\200.txt", "a\356\200\200.txt"},
+        {"a\337\277.txt", "a\337\277.txt"}, {"\360\237\216\211\360\237\216\211", "__"}, {"\360\237\216", "___"}, {"\364\220\200\200.txt", "____.txt"},
+        /* round 4: reserved device names, with or without an extension, any case, after the trailing dots and spaces are gone */
+        {"CON", "_CON"}, {"con.txt", "_con.txt"}, {"PRN.", "_PRN"}, {"Aux .tar.gz", "_Aux .tar.gz"}, {"nul .txt", "_nul .txt"}, {"NUL.tar.gz", "_NUL.tar.gz"},
+        {"COM1.pdf", "_COM1.pdf"}, {"com9", "_com9"}, {"LPT1", "_LPT1"}, {"lpt9.x", "_lpt9.x"}, {"CON  ", "_CON"}, {"  nul", "_nul"},
+        {"COM0.txt", "COM0.txt"}, {"COM10.txt", "COM10.txt"}, {"LPT.txt", "LPT.txt"}, {"Console.txt", "Console.txt"}, {"xCON.txt", "xCON.txt"},
+        {"NUL:x", "NUL_x"}, {"CON/x.txt", "CON_x.txt"}, {"a.con", "a.con"}};
     for (unsigned i = 0; i < sizeof(rule) / sizeof(rule[0]); i++) {
         char out[128]; mail_attachment_clean_name(rule[i][0], out, sizeof(out));
         if (strcmp(out, rule[i][1])) { fprintf(stderr, "clean %s -> %s\n", rule[i][0], out); assert(0); }
     }
     { char out[16]; mail_attachment_clean_name("abcdefghijklmn\303\251", out, sizeof(out)); assert(!strcmp(out, "abcdefghijklmn")); }   /* a whole character */
+    /* round 4: the '_' of a reserved name needs room, so the cut drops a whole character and never leaves a trailing dot */
+    { char out[16]; mail_attachment_clean_name("con.abcdefghijklmnopq", out, sizeof(out)); assert(!strcmp(out, "_con.abcdefghij"));
+      mail_attachment_clean_name("con.abcdefghi.jk", out, sizeof(out)); assert(!strcmp(out, "_con.abcdefghi"));
+      mail_attachment_clean_name("con.abcdefghi\303\251z", out, sizeof(out)); assert(!strcmp(out, "_con.abcdefghi"));
+      mail_attachment_clean_name("nul.abcdefghij\303\251", out, sizeof(out)); assert(!strcmp(out, "_nul.abcdefghij")); }
     { char out[24]; assert(!mail_attachment_numbered(".profile", 2, out, sizeof(out)) && !strcmp(out, ".profile (2)"));
       assert(!mail_attachment_numbered("a.tar.gz", 3, out, sizeof(out)) && !strcmp(out, "a.tar (3).gz"));
       assert(!mail_attachment_numbered("plain", 1, out, sizeof(out)) && !strcmp(out, "plain"));
@@ -402,8 +426,6 @@ int main(int argc, char **argv)
              && !mail_attachment_save_name(".hidden") && !mail_attachment_save_name("a/b") && !mail_attachment_save_name(""));
       const char *was_temp = app.temp; int (*was_open)(void *, const char *) = app.open_file;
       app.temp = scratch; app.open_file = fake_open; open_request[0] = 0;
-      snprintf(app.parts[1].name, sizeof(app.parts[1].name), "E:\\x.txt");
-      assert(mail_open_attachment(&app, 1) == -EINVAL && !open_request[0]);   /* Open Attachment: the same rule */
       app.temp = was_temp; app.open_file = was_open;
       snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", keep); }
     /* fx-mail: File > Open Attachment (one attachment: no list) writes a private temporary copy and asks the shell to open it. */
@@ -427,6 +449,26 @@ int main(int argc, char **argv)
       snprintf(app.parts[1].name, sizeof(app.parts[1].name), "README");
       assert(mail_open_attachment(&app, 1) == -EPERM && !open_request[0]);
       assert(mail_open_attachment(&app, 0) == -EINVAL);                      /* the text body is not an attachment */
+      /* fx-f9update round 4 (review r3, Open Attachment): the temporary copy gets the cleaned name Save Attachments
+       * writes, so a name Save accepts also opens; the program and script rule applies to the written name. */
+      { static const struct { const char *name; int result; const char *file; } open_names[] = {
+            {"E:\\x.txt", 0, "E__x.txt"}, {"Meeting 10:30.pdf", 0, "Meeting 10_30.pdf"}, {"invoice.pdf ", 0, "invoice.pdf"}, {"con.txt", 0, "_con.txt"},
+            {"Aux .tar.gz", 0, "_Aux .tar.gz"}, {"Festa \360\237\216\211.jpg", 0, "Festa _.jpg"}, {"a\357\277\277.txt", 0, "a_.txt"},
+            {"a<b>|c?.txt", 0, "a_b__c_.txt"}, {"", 0, "attachment.bin"}, {"\\..\\..\\Startup\\x.png", 0, "_.._.._Startup_x.png"},
+            {"nul", -EPERM, NULL}, {"run.exe ", -EPERM, NULL}, {"run.exe.", -EPERM, NULL}, {"E:\\run.exe", -EPERM, NULL},
+            {"x\\y.vbs", -EPERM, NULL}, {"Festa \360\237\216\211", -EPERM, NULL},
+            {".hidden.txt", -EINVAL, NULL}, {".profile", -EINVAL, NULL}, {"..\\up.txt", -EINVAL, NULL}, {"...", 0, "attachment.bin"}}; 
+        for (unsigned i = 0; i < sizeof(open_names) / sizeof(open_names[0]); i++) {
+            snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", open_names[i].name);
+            open_request[0] = 0; unsigned entries = folder_entries(temp);
+            int r = mail_open_attachment(&app, 1);
+            if (r != open_names[i].result) { fprintf(stderr, "open %s -> %d\n", open_names[i].name, r); assert(0); }
+            if (!open_names[i].file) { assert(!open_request[0] && folder_entries(temp) == entries); continue; }   /* nothing written, no empty folder */
+            assert(open_request[0] && !strcmp(open_request, app.opened) && mail_attachment_open_path(temp, open_request));
+            if (strcmp(strrchr(open_request, '/') + 1, open_names[i].file)) { fprintf(stderr, "open %s -> %s\n", open_names[i].name, open_request); assert(0); }
+            assert(!stat(open_request, &st) && st.st_size == 8 && folder_entries(temp) == entries + 1);
+        }
+        snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", keep); open_request[0] = 0; }
       snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", keep);
       /* The shared admission rule. */
       char path[300];

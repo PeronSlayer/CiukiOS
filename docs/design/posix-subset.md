@@ -254,19 +254,32 @@ returns EINVAL. The exception is a path that starts with two separators
 followed by a name (`\\host\share\x`, `//host/share/x`, `px_unc_prefix`):
 the kernel hands it to the network redirector as a UNC name (ENETUNREACH
 when networking is off), and `\\?\` and `\\.\` return EINVAL. A path on
-a drive letter mapped to a network share (`/mnt/n/...`, `N:\...`) goes to
-the redirector too. The redirector
-canonicalizes both with Windows rules (`np_resolve`, `canonical` in
+a drive letter mapped to a network share (`/mnt/n/...`) is resolved by the
+redirector too (`pn_path` in `src/kernel/proc/network_native.inc`), but only
+after the syscall entry has validated it like any other path. A native
+program's path calls check every component of a non-UNC path first
+(`path_copy` in `src/kernel/proc/syscalls_file.c` and `file_open_internal` in
+`src/kernel/proc/fdtable.c` call `px_validate`), on a mapped drive as on a
+local one: `\` and `:` and every other reserved character give EINVAL, so does
+a component that ends in a period or a space, and a character outside the BMP
+or U+FFFE/U+FFFF gives EILSEQ. Only a path with the UNC prefix skips these
+component checks (`px_validate` returns at `px_unc_prefix`). The redirector then
+canonicalizes the UNC name with Windows rules (`np_resolve`, `canonical` in
 `src/kernel/fs/network_provider.c`): `\` and `/` are both separators, `:` and
 the other reserved characters are EINVAL, and a `..` above the share root, or
-above the mapped folder, is EACCES.
+above the folder a drive letter is mapped to, is EACCES. A raw `N:\x` is EINVAL at a native syscall because of the colon; it
+reaches the redirector as `/mnt/n/x` after the C runtime has converted it, or
+from kernel-side callers that enter the namespace layer without the syscall
+entry check.
 
 On local paths the EINVAL is a safety guarantee, not only a syntax rule:
 programs join a name they did not choose (a mail attachment's `filename=`, a
 received file, a directory entry) under a folder with `/`, and when their
 checks reject only `/` and `..`, any `\` or `:` in such a joined path makes the
-call fail. Under a network folder the redirector's rules apply instead, so
-those programs check the name themselves (below).
+call fail. The same entry check covers a mapped network drive; only a
+`\\host\share` path reaches the redirector without it, and there the
+redirector's rules apply instead. Programs that write such names still check
+or clean them themselves (below), as the path may be a UNC one.
 
 The native C runtime's file calls (`open`/`_open_r` and so `fopen`,
 `opendir`, `mkstemp`; `stat`/`_stat_r`, `mkdir`/`_mkdir_r`, `rmdir`,
@@ -285,11 +298,11 @@ so the kernel still resolves and checks each folder on the way. A
 drive-relative `X:name` stays EINVAL, as in Files and the Terminal (CiukiOS
 keeps one cwd per process). Every other string is passed unchanged and keeps
 its exact meaning and error. A backslash later in a local path (`/a/b\..\c`,
-`/mnt/e\x` when E: is a local drive), a relative `a\b` and a rooted `\rest`
-reach the parser and fail with EINVAL. A UNC name, and a path on a mapped
-network drive, reach the redirector unchanged, with the verdict described
-above. A joined path never starts with a drive prefix, so the C runtime
-never changes the meaning of a `<folder>/<name>`.
+`/mnt/e\x`), a relative `a\b` and a rooted `\rest`
+reach the parser and fail with EINVAL, on a mapped network drive too. A UNC
+name reaches the redirector unchanged, with the verdict described above. A
+joined path never starts with a drive prefix, so the C runtime never changes
+the meaning of a `<folder>/<name>`.
 
 Windows trims trailing periods and spaces when it normalizes a path ("If the
 path doesn't end in a separator, all trailing periods and spaces (U+0020) are
@@ -321,11 +334,16 @@ that such paths "circumvent all internal integrity checking" ("Using native
 Win32 paths"; [Cygwin User's Guide, Using Cygwin](https://cygwin.com/cygwin-ug-net/using.html)).
 A leading drive prefix is the one form a command-line argument has that a
 joined path never has. The name checks that relied on the EINVAL also refuse
-`\` and `:` themselves (Mail's Open Attachment name,
-`apps/mail/attachment_open.h` `mail_attachment_save_name`; Mail's Save
-Attachments replaces each character Windows forbids with `_` and drops
-trailing periods and spaces, `mail_attachment_clean_name`, as MS-OXCMAIL
-2.2.3.4.1.1 allows a MIME reader to do; File > Send's
+`\` and `:` themselves (Mail's Save Attachments and Open Attachment write
+the name `mail_attachment_clean_name` gives, `apps/mail/attachment_open.h`:
+each character Windows forbids, and each one the kernel cannot store (outside
+the BMP, U+FFFE, U+FFFF), becomes `_`, trailing periods and spaces go, and a
+reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without an
+extension) gets `_` in front, with the rule of Files' `fm_valid_name`
+(`apps/files/reserved_name.h`), as MS-OXCMAIL 2.2.3.4.1.1 allows a MIME
+reader to do; Open Attachment opens the cleaned copy, refusing only a
+program or script type, an empty extension or a name that starts with a dot;
+`mail_attachment_save_name`, the strict one-component check Open Attachment used in round 2, stays for the tests; File > Send's
 path and the desktop's `--attach=` admission; Files' `fm_join`; Dropbear's
 `scp` sink already did, `ciuki_scp_name_allowed`).
 

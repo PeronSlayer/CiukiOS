@@ -87,6 +87,8 @@ static void name_regressions(void)
     assert(fm_valid_name("\xef\xbf\xbe")==-EILSEQ && fm_valid_name("\xef\xbf\xbf")==-EILSEQ);
     assert(fm_valid_name("CON.txt")==-EINVAL && fm_valid_name("lpt1")==-EINVAL);
     assert(fm_valid_name("nul .txt")==-EINVAL && !fm_valid_name("Console.txt"));
+    /* fx-f9update round 4: the rule is apps/files/reserved_name.h, shared with Mail's attachment names */
+    assert(fm_valid_name("COM9.tar.gz")==-EINVAL && fm_valid_name("Lpt1")==-EINVAL && !fm_valid_name("COM0") && !fm_valid_name("COM10") && !fm_valid_name("a.con"));
     fake_reset();fake_create("/names",FM_DIR);
     struct fm_model *m=calloc(1,sizeof(*m));assert(m);fm_init(m,&fake_vfs);assert(!fm_navigate(m,"/names"));
     char base[FM_NAME+5],out[FM_NAME];memset(base,'a',sizeof(base)-1);base[sizeof(base)-1]=0;
