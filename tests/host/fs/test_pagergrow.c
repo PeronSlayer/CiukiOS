@@ -1,0 +1,283 @@
+/* fx-pagergrow: the cost of one 16 MiB swap file growth on a FAT32 volume
+ * shaped as the T23's in boot 187 ([storage] clean_mount clusters=15599902
+ * free=14112914, 4 KiB clusters; every [pager] grow mapped runs=1), on the
+ * production pagefile adapter, VFS, FAT, cache and request pool over the
+ * file-backed fake device. The same volume grows three extents by the
+ * f0-49 path (64 durable 256 KiB vfs_pagefile_extend steps, then the map)
+ * and three by the fx-pagergrow path (pagefile_backend.grow: 16
+ * cache-accepted 1 MiB reservations, one commit barrier, the map). Each
+ * growth reports device requests, sectors, barriers and host CPU, and the
+ * T23 time they imply:
+ *
+ * - device time, from boot 187's [storage] barrier records: a 512-byte
+ *   barrier of the pager manager took 1 ms (the mode of 186 records), a
+ *   326,144-byte barrier 22 ms (14.8 MB/s): 0.2 ms per request, 32 us per
+ *   sector (16 MB/s), 0.8 ms per device flush;
+ * - the rest: boot 187's launch grew extents 2 and 3 in one VirtualAlloc
+ *   of 1078 ms (539 ms per extent, the f0-49 path, no game I/O yet). What
+ *   the device model leaves of it is split two ways. Upper bound: all of it
+ *   is file system processor time, scaled to the new path by the host CPU
+ *   ratio of the two paths on this volume. Split: boot 187's pagerman
+ *   barrier records show a mean gap of 1.49 ms between the barriers inside
+ *   one 256 KiB step (137 gaps: wake-up after a barrier, almost no file
+ *   system work) and 3.38 ms between a step's last barrier and the next
+ *   step's first one (8 gaps: the same wake-up plus the step's free-cluster
+ *   search and chain writes). Scaled to the 539 ms, each barrier costs a
+ *   wake-up w and each step w more of processor time per 1.27 w (3.38/1.49
+ *   - 1); the new path pays one wake-up per flush and the step processor
+ *   time scaled by the host CPU ratio.
+ *
+ * Every device call checks that no volume publication guard is held (the
+ * fake also asserts that no FAT, cache or namespace lock is held), as the
+ * f1-89 slow-transfer check. Volume prepared in place: the shell group
+ * creates the sparse image with mkfs.fat; shape() writes the used chains,
+ * their directory entries and FSInfo before the first mount.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include "pagefile.h"
+#include "fat.h"
+#include "fake.h"
+#include "scan.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <time.h>
+#define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "FAIL pagergrow:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+#define MIB (1024u * 1024u)
+#define T23_CLUSTERS_FREE 14112914u   /* boot 187 clean_mount free= */
+#define T23_EXTENT_MS 539u            /* boot 187 launch: 1078 ms for two extents (f0-49 path) */
+#define T23_REQUEST_US 200u
+#define T23_SECTOR_US 32u
+#define T23_FLUSH_US 800u
+#define T23_INNER_GAP_X100 149u      /* boot 187 pagerman: mean gap between barriers of one step (ms x 100) */
+#define T23_STEP_GAP_X100 338u       /* boot 187 pagerman: mean gap between two steps (ms x 100) */
+#define OLD_STEPS (PAGER_EXTENT_BYTES / OLD_STEP)
+#define OLD_STEP (256u << 10)         /* f0-49 PAGER_GROW_STEP */
+#define FILE_CLUSTERS 262143u         /* 1 GiB - 4 KiB: below the FAT32 file size limit */
+#define EXTENTS 3u
+static unsigned checks;
+static struct block_cache cache;
+static struct fat_volume vol;
+static struct vfs space;
+static struct pagefile pf;
+static struct fake f;
+
+static uint32_t rd16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
+static uint32_t rd32(const uint8_t *p) { return rd16(p) | rd16(p + 2) << 16; }
+static void wr16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void wr32(uint8_t *p, uint32_t v) { wr16(p, v); wr16(p + 2, v >> 16); }
+static void raw(int fd, bool write, uint64_t offset, void *buf, size_t bytes)
+{
+    ssize_t n = write ? pwrite(fd, buf, bytes, (off_t)offset) : pread(fd, buf, bytes, (off_t)offset);
+    CHECK(n == (ssize_t)bytes);
+}
+/* Used chains from cluster 3 (cluster 2 is the root directory), in files of
+ * at most 1 GiB; the free count is the T23's, FSInfo's hint the first
+ * cluster after them. The host mount scans the FAT and allocates from the
+ * first free cluster: the free space there is contiguous, as at the T23's
+ * allocation point (every boot-187 extent mapped as one run; a pager map
+ * holds PAGER_RUNS runs and leaves the rest of a fragmented extent
+ * unused, which this directive does not change). */
+static uint32_t used_end, used_clusters, used_files;
+static void shape(const char *path)
+{
+    int fd = open(path, O_RDWR); CHECK(fd >= 0);
+    uint8_t bs[512]; raw(fd, false, 0, bs, sizeof(bs));
+    uint32_t spc = bs[13], res = rd16(bs + 14), nf = bs[16], total = rd32(bs + 32), fsz = rd32(bs + 36);
+    uint32_t root = rd32(bs + 44), fsi = rd16(bs + 48), backup = rd16(bs + 50);
+    uint32_t data = res + nf * fsz, clusters = (total - data) / spc;
+    CHECK(rd16(bs + 11) == 512 && spc == 8 && nf == 2 && root == 2 && fsi == 1 && backup == 6);
+    CHECK(clusters > T23_CLUSTERS_FREE + 1);
+    used_clusters = clusters - 1 - T23_CLUSTERS_FREE;
+    used_end = 3 + used_clusters;
+    size_t bytes = ((size_t)used_end * 4 + 511) / 512 * 512;
+    uint32_t *fat = calloc(bytes / 4, 4); CHECK(fat);
+    raw(fd, false, (uint64_t)res * 512, fat, 512);
+    for (uint32_t i = 3; i < 128; i++) CHECK(!fat[i]);
+    uint8_t dir[4096]; raw(fd, false, (uint64_t)data * 512, dir, sizeof(dir));
+    uint32_t c = 3, left = used_clusters;
+    while (left) {
+        uint32_t n = left < FILE_CLUSTERS ? left : FILE_CLUSTERS, first = c, prev = 0;
+        for (uint32_t k = 0; k < n; k++) {
+            if (prev) fat[prev] = c;
+            prev = c++;
+        }
+        fat[prev] = 0x0FFFFFFFu;
+        uint8_t *e = dir + used_files * 32;
+        CHECK(used_files < 16 && !e[0]);
+        memcpy(e, "USED0   BIN", 11); e[4] = (uint8_t)('0' + used_files); e[11] = 0x20;
+        wr16(e + 20, first >> 16); wr16(e + 26, first & 0xffff); wr32(e + 28, n * 4096u);
+        used_files++; left -= n;
+    }
+    CHECK(c <= used_end);
+    for (unsigned copy = 0; copy < nf; copy++) raw(fd, true, ((uint64_t)res + (uint64_t)copy * fsz) * 512, fat, bytes);
+    raw(fd, true, (uint64_t)data * 512, dir, sizeof(dir));
+    uint8_t info[512];
+    for (uint32_t at = fsi; ; at = backup + fsi) {
+        raw(fd, false, (uint64_t)at * 512, info, sizeof(info));
+        CHECK(rd32(info) == 0x41615252u && rd32(info + 484) == 0x61417272u);
+        wr32(info + 488, T23_CLUSTERS_FREE); wr32(info + 492, c);
+        raw(fd, true, (uint64_t)at * 512, info, sizeof(info));
+        if (at != fsi) break;
+    }
+    free(fat); CHECK(!close(fd));
+    printf("TRACE fx-pagergrow volume clusters=%u (T23 15599902) free=%u used=%u in %u files, hint=%u\n",
+           clusters, T23_CLUSTERS_FREE, used_clusters, used_files, c);
+}
+
+static void mount(void)
+{
+    memset(&cache, 0, sizeof(cache)); memset(&vol, 0, sizeof(vol));
+    CHECK(!cache_init(&cache, 2 * MIB));
+    CHECK(!fat_mount(&vol, &cache, &f.dev, 0, f.dev.capacity, true) && !vol.readonly);
+    vfs_init(&space); CHECK(!vfs_attach(&space, 2, &vol));
+}
+static void unmount(void) { CHECK(!vfs_detach(&space, 2)); vfs_destroy(&space); cache_destroy(&cache); }
+
+/* ---- device accounting ---- */
+struct cost { uint64_t reads, read_sectors, writes, write_sectors, flushes, cpu_ns, wall_ns; };
+static struct cost meter;
+static int (*base_read)(struct blkdev *, uint64_t, uint32_t, void *);
+static int (*base_write)(struct blkdev *, uint64_t, uint32_t, const void *);
+static int (*base_flush)(struct blkdev *);
+static void unguarded(void) { CHECK(!((space.mutating | space.reserved) & (1u << 2))); }
+static int meter_read(struct blkdev *d, uint64_t lba, uint32_t n, void *buf)
+{ unguarded(); meter.reads++; meter.read_sectors += n; return base_read(d, lba, n, buf); }
+static int meter_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf)
+{ unguarded(); meter.writes++; meter.write_sectors += n; return base_write(d, lba, n, buf); }
+static int meter_flush(struct blkdev *d) { unguarded(); meter.flushes++; return base_flush(d); }
+static uint64_t clock_ns(clockid_t id)
+{ struct timespec t; CHECK(!clock_gettime(id, &t)); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
+static uint64_t device_us(const struct cost *c)
+{
+    return (c->reads + c->writes) * T23_REQUEST_US + (c->read_sectors + c->write_sectors) * T23_SECTOR_US +
+           c->flushes * T23_FLUSH_US;
+}
+static uint32_t mapped(const struct pager_map *m)
+{ uint32_t n = 0; for (uint32_t r = 0; r < m->runs; r++) n += m->run[r].count; return n; }
+
+/* One extent by either path; the map is part of both. */
+static struct cost grow(uint32_t extent, bool old_path, struct pager_map *map)
+{
+    memset(&meter, 0, sizeof(meter));
+    uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID), wall = clock_ns(CLOCK_MONOTONIC);
+    if (old_path) {
+        for (uint32_t size = extent * PAGER_EXTENT_BYTES; size < (extent + 1) * PAGER_EXTENT_BYTES; size += OLD_STEP)
+            CHECK(!vfs_pagefile_extend(&pf.table, pf.handle, size + OLD_STEP));
+    }
+    CHECK(!pagefile_backend.grow(&pf, extent, map));
+    meter.cpu_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu;
+    meter.wall_ns = clock_ns(CLOCK_MONOTONIC) - wall;
+    CHECK(mapped(map) == PAGER_EXTENT_SLOTS);
+    return meter;
+}
+static void add(struct cost *sum, const struct cost *c)
+{
+    sum->reads += c->reads; sum->read_sectors += c->read_sectors; sum->writes += c->writes;
+    sum->write_sectors += c->write_sectors; sum->flushes += c->flushes; sum->cpu_ns += c->cpu_ns; sum->wall_ns += c->wall_ns;
+}
+static void report(const char *name, uint32_t extent, const struct cost *c, const struct pager_map *m)
+{
+    printf("TRACE fx-pagergrow %s extent=%u runs=%u reads=%llu/%llu writes=%llu/%llu (requests/sectors) flushes=%llu "
+           "device_model_ms=%.1f host_cpu_ms=%.2f\n", name, extent, m->runs,
+           (unsigned long long)c->reads, (unsigned long long)c->read_sectors, (unsigned long long)c->writes,
+           (unsigned long long)c->write_sectors, (unsigned long long)c->flushes, (double)device_us(c) / 1000.0,
+           (double)c->cpu_ns / 1e6);
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 2);
+    shape(argv[1]);
+    CHECK(!fake_open(&f, argv[1]));
+    mount();
+    uint64_t free0, capacity;
+    uint32_t existing = 9;
+    CHECK(!pagefile_init(&pf, &space, 2, "C:/PAGEFILE.SWP", &f.dev));
+    CHECK(!pagefile_backend.open(&pf, &existing) && !existing && pf.cluster_bytes == 4096);
+    struct pager_map m;
+    int first = pagefile_backend.grow(&pf, 0, &m);
+    printf("TRACE fx-pagergrow first extent result=%d runs=%u first_lba=%llu\n", first, m.runs, (unsigned long long)m.run[0].lba);
+    CHECK(!first && m.runs == 1); /* boot 187: existing=1 */
+    CHECK(!pagefile_backend.space(&pf, &free0, &capacity));
+    CHECK(free0 == ((uint64_t)T23_CLUSTERS_FREE - PAGER_EXTENT_BYTES / 4096) * 4096);
+    base_read = f.dev.read; base_write = f.dev.write; base_flush = f.dev.flush;
+    f.dev.read = meter_read; f.dev.write = meter_write; f.dev.flush = meter_flush;
+    struct cost old = { 0 }, now = { 0 };
+    uint32_t extent = 1;
+    for (unsigned i = 0; i < EXTENTS; i++, extent++) {
+        struct cost c = grow(extent, true, &m); report("f0-49", extent, &c, &m);
+        CHECK(m.runs == 1); add(&old, &c);
+    }
+    uint64_t commits = pf.commits, worst_new_us = 0;
+    for (unsigned i = 0; i < EXTENTS; i++, extent++) {
+        struct cost c = grow(extent, false, &m); report("fx-pagergrow", extent, &c, &m);
+        CHECK(m.runs == 1); add(&now, &c);
+        if (device_us(&c) > worst_new_us) worst_new_us = device_us(&c);
+    }
+    f.dev.read = base_read; f.dev.write = base_write; f.dev.flush = base_flush;
+    CHECK(pf.commits == commits + EXTENTS && !pf.uncommitted);
+    /* The map cursor: a walk from the first cluster maps the same runs the
+     * carried cursor mapped; it stays on the last cluster and moves to the
+     * chain generation a reservation stamps; a stale one is never carried. */
+    struct pager_map last = m, again;
+    memset(&pf.cursor, 0, sizeof(pf.cursor));
+    CHECK(!pagefile_backend.grow(&pf, extent - 1, &again) && !memcmp(&again, &last, sizeof(again)));
+    struct fat_entry entry; CHECK(!vfs_handle_stat(&pf.table, pf.handle, &entry, 0));
+    struct vfs_pagefile_cursor at = pf.cursor, stale;
+    CHECK(at.cluster && at.index == extent * (PAGER_EXTENT_BYTES / 4096) - 1 && at.generation == entry.chain_generation);
+    CHECK(!vfs_pagefile_reserve(&pf.table, pf.handle, extent * PAGER_EXTENT_BYTES + PAGER_GROW_STEP, &pf.cursor));
+    CHECK(!vfs_handle_stat(&pf.table, pf.handle, &entry, 0));
+    CHECK(entry.chain_generation != at.generation && pf.cursor.generation == entry.chain_generation &&
+          pf.cursor.index == at.index && pf.cursor.cluster == at.cluster);
+    stale = at;
+    CHECK(!vfs_pagefile_reserve(&pf.table, pf.handle, extent * PAGER_EXTENT_BYTES + 2 * PAGER_GROW_STEP, &stale));
+    CHECK(!memcmp(&stale, &at, sizeof(at)));
+    CHECK(!vfs_pagefile_commit(&pf.table, pf.handle));
+    CHECK(!vfs_pagefile_trim(&pf.table, pf.handle, extent * PAGER_EXTENT_BYTES));
+    CHECK(!vfs_handle_stat(&pf.table, pf.handle, &entry, 0) && entry.size == extent * PAGER_EXTENT_BYTES);
+    CHECK(!pagefile_backend.grow(&pf, extent - 1, &again) && !memcmp(&again, &last, sizeof(again)));
+    uint64_t free1; CHECK(!pagefile_backend.space(&pf, &free1, &capacity));
+    CHECK(free1 == free0 - (uint64_t)2 * EXTENTS * PAGER_EXTENT_BYTES);
+    /* Per extent, averaged over three. */
+    double old_dev = (double)device_us(&old) / 1000.0 / EXTENTS, new_dev = (double)device_us(&now) / 1000.0 / EXTENTS;
+    double old_cpu = (double)old.cpu_ns / 1e6 / EXTENTS, new_cpu = (double)now.cpu_ns / 1e6 / EXTENTS;
+    double old_flushes = (double)old.flushes / EXTENTS, new_flushes = (double)now.flushes / EXTENTS;
+    double rest = (double)T23_EXTENT_MS - old_dev, ratio = new_cpu / old_cpu;
+    CHECK(rest > 0 && old_cpu > 0);
+    /* Upper bound: the whole rest is processor time of the file system. */
+    double upper = new_dev + rest * ratio;
+    /* Split: rest = flushes * w + steps * k * w, k = step gap / inner gap - 1. */
+    double k = (double)T23_STEP_GAP_X100 / T23_INNER_GAP_X100 - 1.0;
+    double wake = rest / (old_flushes + OLD_STEPS * k), step_cpu = OLD_STEPS * k * wake;
+    double split = new_dev + new_flushes * wake + step_cpu * ratio;
+    printf("TRACE fx-pagergrow per 16 MiB extent: f0-49 %.1f flushes, %.1f write requests, device %.1f ms, host CPU %.2f ms; "
+           "fx-pagergrow %.1f flushes, %.1f write requests, device %.1f ms, host CPU %.2f ms (x%.3f)\n",
+           old_flushes, (double)old.writes / EXTENTS, old_dev, old_cpu, new_flushes, (double)now.writes / EXTENTS, new_dev, new_cpu, ratio);
+    printf("TRACE fx-pagergrow T23 f0-49: %u ms measured = %.1f ms device + %.1f ms rest (split: %.0f wake-ups of %.2f ms, "
+           "%.1f ms file system processor time)\n", T23_EXTENT_MS, old_dev, rest, old_flushes, wake, step_cpu);
+    printf("TRACE fx-pagergrow T23 fx-pagergrow: split %.1f ms (device %.1f + %.0f wake-ups %.1f + processor %.1f); "
+           "upper bound %.1f ms (device %.1f + processor %.1f)\n", split, new_dev, new_flushes, new_flushes * wake,
+           step_cpu * ratio, upper, new_dev, rest * ratio);
+    /* With game I/O queued in front of each new-path flush (boot 187's
+     * slowest pager barrier during the level load: 200 ms), an extent pays
+     * that a few times, the f0-49 path up to 256 times. */
+    printf("TRACE fx-pagergrow T23 with every new-path flush behind 200 ms of game I/O: %.1f ms\n",
+           split + new_flushes * (200.0 - T23_FLUSH_US / 1000.0));
+    CHECK(new_flushes <= 8 && old_flushes >= 4 * OLD_STEPS && (double)now.writes / EXTENTS <= 64);
+    CHECK(ratio < 1.0);                         /* the new path's processor time is lower, not only its I/O */
+    CHECK(split < 150.0);                       /* fx-pagergrow target, on the boot-187 split */
+    /* The upper bound moves with the host build (ASan -O1 here; the kernel
+     * is -O2): native -O2 measured 0.59-0.62 for the ratio, 155-162 ms. */
+    CHECK(upper < 0.5 * T23_EXTENT_MS);         /* even on the upper bound, under half the f0-49 extent */
+    pagefile_close(&pf);
+    unmount();
+    struct scan_result r = independent_scan(f.fd, 0);
+    CHECK(!r.crosslinks && !r.corrupt && !r.lost && !r.divergent);
+    fake_close(&f);
+    CHECK(!blk_request_pool_host_cleanup());
+    printf("PASS fx-pagergrow T23-shaped growth: %.1f ms per 16 MiB extent on the boot-187 split (upper bound %.1f ms; "
+           "f0-49: %u ms measured), %.1f flushes instead of %.1f, worst device share %.1f ms, checks=%u\n",
+           split, upper, T23_EXTENT_MS, new_flushes, old_flushes, (double)worst_new_us / 1000.0, checks);
+    return 0;
+}

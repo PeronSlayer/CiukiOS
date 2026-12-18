@@ -21,10 +21,17 @@
 #define PAGER_IN_REQUESTS 4u                           /* reserved demand page-in records */
 #define PAGER_OUT_REQUESTS 1u                          /* reserved page-out record */
 #define PAGER_PREWRITE_QUEUE 8u                        /* speculative queue entries */
-#define PAGER_GROW_STEP (256u << 10)                   /* bytes per volume reservation */
+#define PAGER_GROW_STEP (1u << 20)                     /* bytes per volume reservation (cache-accepted) */
 #define PAGER_SHRINK_STEP (1u << 20)                   /* trailing bytes released per reservation */
 #define PAGER_MAP_STEP 256u                            /* clusters mapped per reservation */
 #define PAGER_COMMIT_WAIT_MS 10000u                    /* growth wait for a commit */
+/* fx-pagergrow: grow ahead of demand while the commit headroom is below
+ * max(PAGER_AHEAD_EXTENTS extents, limit / PAGER_AHEAD_FRACTION): NT grows a
+ * system-managed page file once the commit charge reaches 90 percent of the
+ * commit limit. Shrink keeps one more extent than that (hysteresis). */
+#define PAGER_AHEAD_EXTENTS 2u                         /* 32 MiB floor of the low-water mark */
+#define PAGER_AHEAD_FRACTION 10u                       /* a tenth of the commit limit */
+#define PAGER_WAIT_RECORD_MS 20u                       /* commit waits at least this long are logged */
 #define PAGER_SPACE_SAMPLE_MS 10000u                   /* disk free sample for growable commit */
 #define PAGER_SPACE_RETRY_MS 1000u                     /* same, while the free count is not final */
 #define PAGER_PREWRITE_GAP_MS 50u                      /* between idle prewrite slices */
@@ -100,6 +107,14 @@ struct pager_stats {
     uint64_t write_errors, read_errors, grows, grow_failures, shrinks, shrink_failures;
     uint64_t out_us, in_us, commit_waits, commit_growths;
     uint64_t anticipations; /* fx-commitwait: manager wakes by pager_anticipate */
+    /* fx-pagergrow: growths ahead of demand (headroom below the low-water
+     * mark, no waiter), the slowest growth and the last one (ms, whole
+     * backend grow: reservation, durability barrier, map), the longest
+     * commit wait (ms) and the commit waits that found their pages without
+     * a growth of their own. */
+    uint64_t ahead_grows;
+    uint32_t max_grow_ms, last_grow_ms, max_wait_ms;
+    uint64_t waits_unneeded;
     int sticky;
     bool grow_blocked;
 };
@@ -128,7 +143,10 @@ bool pager_keep_copy(void) __attribute__((weak));
  * Never fabricates data: any failure is -PAGER_EIO for containment. */
 int pager_page_in(uint32_t slot, void *buffer) __attribute__((weak));
 /* Commit admission helpers. pager_commit_wait sleeps (task context, no
- * object/pager levels held) until growth covers pages or fails. */
+ * object/pager levels held) until growth covers pages or fails.
+ * fx-pagergrow: it returns as soon as the commit headroom covers pages
+ * (its own extents, headroom released by another task or grown ahead), and
+ * must not run under an address-space pin other tasks wait out. */
 bool pager_commit_wait(uint32_t pages) __attribute__((weak));
 /* fx-commitwait: nonblocking, any context. Wakes the extent manager when
  * commit headroom is below one extent and the store can grow, so growth

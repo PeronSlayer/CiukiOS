@@ -808,6 +808,13 @@ struct vfs_pagefile_run { uint64_t lba; uint32_t sectors; };
  * any error. A zero cursor is empty. */
 struct vfs_pagefile_cursor { uint64_t generation; uint32_t first, cluster, index; };
 int vfs_pagefile_extend(struct vfs_table *, int, uint32_t size);
+/* fx-pagergrow: vfs_pagefile_extend with cache-accepted ordered metadata
+ * (no durability barrier per step), and the one durability barrier the
+ * pager takes per extent before it publishes any slot of it. carry (or
+ * NULL): a vfs_pagefile_map cursor of this chain that stays valid across
+ * the append, so the next extent's map walks only its own clusters. */
+int vfs_pagefile_reserve(struct vfs_table *, int, uint32_t size, struct vfs_pagefile_cursor *carry);
+int vfs_pagefile_commit(struct vfs_table *, int);
 /* SYSTEM pager only (kernel tables). The journal trims through
  * vfs_journal_trim, which a user's subject-bound table may call (fx-acc12). */
 int vfs_pagefile_trim(struct vfs_table *, int, uint32_t size);

@@ -84,6 +84,11 @@ static struct {
     bool retry_ok[PAGER_BATCH * 2];
     unsigned retries;
     struct kwait work, manager;
+    /* fx-pagergrow: commit waiters sleep here; every publication, refusal
+     * or state change of the store wakes them (no 10 ms polling latency). */
+    struct kwait grown;
+    uint64_t wait_window;
+    unsigned wait_records;
     struct pager_stats stats;
     uint8_t host_order;
 } pager;
@@ -445,6 +450,29 @@ static uint64_t disk_reserve(uint64_t capacity)
     uint64_t percent = capacity / 100 * PAGER_RESERVE_PERCENT;
     return percent > PAGER_RESERVE_FLOOR ? percent : PAGER_RESERVE_FLOOR;
 }
+/* fx-pagergrow: grow ahead of demand. Windows NT grows a system-managed
+ * page file "when the system commit charge reaches 90 percent of the system
+ * commit limit" (Microsoft, "Introduction to the page file"); Windows 9x
+ * gives no threshold (PageFile_Grow_File only grows by the pages asked).
+ * CiukiOS keeps the commit headroom at or above the larger of two extents
+ * (32 MiB) and a tenth of the commit limit, in the manager's context, so a
+ * program that allocates steadily finds the slots already published. A
+ * level load of Half-Life on the T23 (boot 187) committed 16-60 MiB in one
+ * VirtualAlloc; one extent of headroom made each of them wait. */
+static int64_t commit_headroom(void) { return ledger_commit_headroom ? ledger_commit_headroom() : 0; }
+static int64_t low_water(void)
+{
+    int64_t limit = ledger_commit_limit ? ledger_commit_limit() : 0;
+    int64_t low = limit > 0 ? limit / PAGER_AHEAD_FRACTION : 0;
+    return low > (int64_t)(PAGER_AHEAD_EXTENTS * PAGER_EXTENT_SLOTS) ? low : (int64_t)(PAGER_AHEAD_EXTENTS * PAGER_EXTENT_SLOTS);
+}
+/* Growth ahead of demand runs only when the last disk sample shows the next
+ * extent above the reserve: an anticipatory growth never blocks a needed
+ * one for GROW_RETRY_MS. Reads pager state only (any context). */
+static bool ahead_wanted(int64_t headroom)
+{
+    return headroom < low_water() && pager_growable_pages() != 0;
+}
 /* Validate a map and publish its slots: runs sorted, disjoint, in range;
  * every slot outside a run is failed capacity, never admitted. */
 static bool map_valid(const struct pager_map *m)
@@ -517,9 +545,14 @@ static int space_sample(uint64_t *free, uint64_t *capacity, uint32_t *unit)
     pager.space_at = now_ms();
     return e;
 }
-static int grow_one(void)
+static void wake_waiters(void)
+{
+    if (pager.workers) kwait_wake_all(&pager.grown);
+}
+static int grow_for(const char *reason)
 {
     if (pager.extents >= pager_max_extents()) return -PAGER_ENOSPC;
+    uint64_t begin = now_ms();
     uint64_t free = 0, capacity = 0;
     uint32_t unit;
     int e = space_sample(&free, &capacity, &unit);
@@ -530,18 +563,25 @@ static int grow_one(void)
     struct pager_map map;
     if (!e) e = pager.backend->grow(pager.ctx, pager.extents, &map);
     if (!e) e = publish_extent(pager.extents, &map);
+    uint32_t ms = (uint32_t)(now_ms() - begin);
     if (e) {
         pager.stats.grow_failures++;
-        klog("[pager] grow extents=%u result=%d free_mib=%u reserve_mib=%u",
-             pager.extents, e, (unsigned)(free >> 20), (unsigned)(disk_reserve(capacity) >> 20));
+        klog("[pager] grow extents=%u result=%d free_mib=%u reserve_mib=%u ms=%u reason=%s",
+             pager.extents, e, (unsigned)(free >> 20), (unsigned)(disk_reserve(capacity) >> 20), ms, reason);
         return e;
     }
     pager.stats.grows++;
+    pager.stats.last_grow_ms = ms;
+    if (ms > pager.stats.max_grow_ms) pager.stats.max_grow_ms = ms;
     if (pager.space_known) pager.space_free = pager.space_free > needed ? pager.space_free - needed : 0;
-    klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u",
-         pager.extents, pager.capacity, map.runs, (unsigned)((free - pager_extent_bytes(pager.extents - 1)) >> 20));
+    /* fx-pagergrow: ms is the whole backend growth (cache-accepted FAT
+     * reservation, one durability barrier, chain map) on the manager. */
+    klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u ms=%u reason=%s headroom=%lld low=%lld",
+         pager.extents, pager.capacity, map.runs, (unsigned)((free - pager_extent_bytes(pager.extents - 1)) >> 20), ms,
+         reason, (long long)commit_headroom(), (long long)low_water());
     return 0;
 }
+static int grow_one(void) { return grow_for("minimum"); }
 static bool open_store(void)
 {
     uint32_t existing = 0;
@@ -592,8 +632,10 @@ static bool shrink_one(uint64_t now)
     /* Never relocate: only a trailing extent without live slots goes, and
      * never below the commitment it backs plus one extent of headroom. */
     if (x->counts[ST_USED] || x->counts[ST_RESERVED]) return false;
-    int64_t headroom = ledger_commit_headroom ? ledger_commit_headroom() : 0;
-    if (headroom - (int64_t)x->counts[ST_FREE] < (int64_t)PAGER_EXTENT_SLOTS) return false;
+    /* fx-pagergrow: and never below the grow-ahead low-water mark plus one
+     * extent, so a shrink is never followed by an anticipatory regrowth. */
+    int64_t headroom = commit_headroom();
+    if (headroom - (int64_t)x->counts[ST_FREE] < low_water() + (int64_t)PAGER_EXTENT_SLOTS) return false;
     pager.extents--;
     struct pager_map saved = x->map;
     retire_extent(index);
@@ -622,16 +664,26 @@ bool pager_manager_step(uint64_t now)
         uint64_t free, capacity; uint32_t unit;
         (void)space_sample(&free, &capacity, &unit);
     }
-    int64_t headroom = ledger_commit_headroom ? ledger_commit_headroom() : 0;
-    bool wanted = pager.want > pager.extents || headroom < (int64_t)PAGER_EXTENT_SLOTS;
-    if (wanted && pager.grow_blocked && now - pager.grow_retry >= GROW_RETRY_MS) pager.grow_blocked = false;
-    if (wanted && !pager.grow_blocked && pager.extents < pager_max_extents()) {
-        /* Grow before admission needs the slots: one extent per step. */
-        int e = grow_one();
+    int64_t headroom = commit_headroom();
+    bool waiter = pager.want > pager.extents;
+    bool wanted = waiter || headroom < (int64_t)PAGER_EXTENT_SLOTS;
+    /* fx-pagergrow: a refused growth, needed or ahead of demand, is retried
+     * after GROW_RETRY_MS while the headroom is below the mark, so a refused
+     * ahead growth never hides the growable space (call 76) for good. */
+    if ((wanted || headroom < low_water()) && pager.grow_blocked && now - pager.grow_retry >= GROW_RETRY_MS)
+        pager.grow_blocked = false;
+    bool ahead = !wanted && ahead_wanted(headroom);
+    if ((wanted || ahead) && !pager.grow_blocked && pager.extents < pager_max_extents()) {
+        /* Grow before admission needs the slots: one extent per step. A
+         * waiter's extents come first (fx-pagergrow: the low-water mark is
+         * kept after them, by the following steps). */
+        int e = grow_for(waiter ? "commit" : wanted ? "floor" : "ahead");
         if (e) { pager.grow_blocked = true; pager.grow_retry = now; }
+        else if (ahead) pager.stats.ahead_grows++;
+        wake_waiters();
         progress = true;
         pager.idle_since = now;
-    } else if (!wanted && now - pager.idle_since >= PAGER_SHRINK_IDLE_MS && !pager.inflight &&
+    } else if (!wanted && !ahead && now - pager.idle_since >= PAGER_SHRINK_IDLE_MS && !pager.inflight &&
                !reclaim_writeback_waiting()) progress = shrink_one(now);
 out:
     pager_order_exit(PAGER_ORDER_MANAGER);
@@ -655,7 +707,9 @@ static bool growth_possible(uint64_t now)
 }
 static bool growth_anticipated(void)
 {
-    return ledger_commit_headroom && ledger_commit_headroom() < (int64_t)PAGER_EXTENT_SLOTS;
+    if (!ledger_commit_headroom) return false;
+    int64_t headroom = ledger_commit_headroom();
+    return headroom < (int64_t)PAGER_EXTENT_SLOTS || ahead_wanted(headroom);
 }
 bool pager_manager_ready(uint64_t now)
 {
@@ -689,6 +743,34 @@ uint32_t pager_growable_pages(void)
 /* fx-commitwait round 2 (process.c; weak for the pager harnesses). */
 extern bool proc_current_stopping(void) __attribute__((weak));
 static bool wait_cancelled(void) { return proc_current_stopping && proc_current_stopping(); }
+/* fx-pagergrow: what a commit waiter waits for. Store state only, so the
+ * predicate holds the same in the waiter and in the waker. */
+struct grow_wait { uint32_t pages; uint64_t want, start; };
+static bool grow_done(void *arg)
+{
+    const struct grow_wait *w = arg;
+    return pager.extents >= w->want || !pager_online() || commit_headroom() >= (int64_t)w->pages ||
+           (pager.grow_blocked && pager.grow_retry >= w->start);
+}
+static void grow_sleep(struct grow_wait *w)
+{
+    /* The manager wakes the queue at each publication or refusal; the
+     * 10 ms bound keeps the cancellation and deadline checks below. */
+    if (pager.workers) (void)kwait_wait_until(&pager.grown, grow_done, w, deadline_after_ms(10));
+    else task_sleep_ms(10);
+}
+static void wait_record(uint32_t pages, uint64_t start, uint32_t before, uint64_t want, bool ok)
+{
+    uint64_t now = now_ms();
+    uint32_t ms = (uint32_t)(now - start);
+    if (ms > pager.stats.max_wait_ms) pager.stats.max_wait_ms = ms;
+    if (ms < PAGER_WAIT_RECORD_MS) return;
+    if (!pager.wait_window || now - pager.wait_window >= 2000) { pager.wait_window = now ? now : 1; pager.wait_records = 0; }
+    if (pager.wait_records++ >= 8) return;
+    klog("[pager] commit-wait task=%s#%u pages=%u ms=%u extents=%u->%u want=%llu result=%u",
+         g_current ? g_current->name : "-", g_current ? g_current->id : 0u, pages, ms, before, pager.extents,
+         (unsigned long long)want, ok ? 1u : 0u);
+}
 bool pager_commit_wait(uint32_t pages)
 {
     if (!pager.backend || !pager.boot_ready || pager.sticky || (g_current && g_current->preempt_holds)) return false;
@@ -702,7 +784,7 @@ bool pager_commit_wait(uint32_t pages)
         task_sleep_ms(10);
     }
     if (!pager_online() || now_ms() >= deadline) return false;
-    int64_t headroom = ledger_commit_headroom ? ledger_commit_headroom() : 0;
+    int64_t headroom = commit_headroom();
     if (headroom >= (int64_t)pages) return true;
     uint64_t deficit = (uint64_t)((int64_t)pages - headroom);
     uint64_t want = pager.extents + (deficit + PAGER_EXTENT_SLOTS - 1) / PAGER_EXTENT_SLOTS;
@@ -712,15 +794,21 @@ bool pager_commit_wait(uint32_t pages)
     if (want > pager.want) pager.want = (uint32_t)want;
     pager.stats.commit_waits++;
     uint32_t before = pager.extents;
-    /* Round 2: a process being stopped stops waiting at the next tick. */
-    while (pager.extents < want && pager_online() && now_ms() < deadline && !wait_cancelled()) {
-        if (pager.grow_blocked && pager.grow_retry >= start) break; /* failed since we asked */
+    struct grow_wait w = { .pages = pages, .want = want, .start = start };
+    /* Round 2: a process being stopped stops waiting at the next tick.
+     * fx-pagergrow: the wait ends as soon as this admission's own pages are
+     * there (its extents, or headroom another thread released or a growth
+     * ahead of demand published), not after every pending growth. */
+    while (!grow_done(&w) && now_ms() < deadline && !wait_cancelled()) {
         if (pager.workers) kwait_wake_all(&pager.manager);
-        task_sleep_ms(10);
+        grow_sleep(&w);
     }
     if (pager.want <= pager.extents || pager.grow_blocked) pager.want = 0;
-    if (pager.extents > before) pager.stats.commit_growths++;
-    return pager.extents > before;
+    bool grew = pager.extents > before, covered = commit_headroom() >= (int64_t)pages;
+    if (grew) pager.stats.commit_growths++;
+    else if (covered) pager.stats.waits_unneeded++;
+    wait_record(pages, start, before, want, grew || covered);
+    return grew || covered;
 }
 
 void pager_bootstrap_complete(void)
@@ -779,6 +867,7 @@ int pager_shutdown(void)
     if (!pager.backend || pager.state == PAGER_OFF) return 0;
     if (pager.state == PAGER_ACTIVE) pager.state = PAGER_QUIESCED;
     publish();
+    wake_waiters(); /* fx-pagergrow: a quiesced store grows nothing */
     uint64_t deadline = now_ms() + DRAIN_MS;
     while ((pager.inflight || pager.out_busy) && now_ms() < deadline) task_sleep_ms(1);
     if (pager.inflight || pager.out_busy) {
@@ -814,6 +903,7 @@ void pager_media_lost(void)
     if (!pager.backend) return;
     pager.state = PAGER_FAILED; pager.sticky = -PAGER_EIO;
     publish();
+    wake_waiters();
     klog("[pager] media lost live=%u", pager.counts[ST_USED]);
 }
 bool pager_volume_live(void)
@@ -834,7 +924,9 @@ static bool record_same(const struct pager_stats *a, const struct pager_stats *b
            a->write_errors == b->write_errors && a->read_errors == b->read_errors &&
            a->order_violations == b->order_violations && a->max_out_us == b->max_out_us && a->max_in_us == b->max_in_us &&
            a->commit_waits == b->commit_waits && a->commit_growths == b->commit_growths &&
-           a->anticipations == b->anticipations;
+           a->anticipations == b->anticipations && a->ahead_grows == b->ahead_grows &&
+           a->max_grow_ms == b->max_grow_ms && a->last_grow_ms == b->last_grow_ms &&
+           a->max_wait_ms == b->max_wait_ms && a->waits_unneeded == b->waits_unneeded;
 }
 void pager_poll(uint64_t now)
 {
@@ -854,6 +946,15 @@ void pager_poll(uint64_t now)
          (unsigned long long)s.read_errors, s.order_violations, s.max_out_us, s.max_in_us,
          (unsigned long long)s.commit_waits, (unsigned long long)s.commit_growths,
          (unsigned long long)s.anticipations);
+    /* fx-pagergrow: a second statistics line (the first one is near the
+     * 254-byte klog limit; the "[pager] stats " prefix keeps the boot log's
+     * statistics treatment). growth=grows/ahead-of-demand/failures,
+     * grow_ms=slowest/last growth, wait_ms=longest commit wait, unneeded=
+     * waits whose pages came without a growth of their own. */
+    if (s.grows || s.commit_waits)
+        klog("[pager] stats growth=%llu/%llu/%llu grow_ms=%u/%u wait_ms=%u unneeded=%llu",
+             (unsigned long long)s.grows, (unsigned long long)s.ahead_grows, (unsigned long long)s.grow_failures,
+             s.max_grow_ms, s.last_grow_ms, s.max_wait_ms, (unsigned long long)s.waits_unneeded);
 }
 #ifndef PAGER_HOST_MODEL
 static bool work_ready(void *arg)
@@ -902,7 +1003,7 @@ static void pin_stack(struct task *t, struct mm_pin *pin)
 void pager_init(void)
 {
     static struct mm_pin stack_pins[2];
-    kwait_init(&pager.work); kwait_init(&pager.manager);
+    kwait_init(&pager.work); kwait_init(&pager.manager); kwait_init(&pager.grown);
     /* Runtime diagnostic boots do not launch the normal desktop. */
     if (g_boot.flags & (CBI_F_TEST_REQUEST | CBI_F_HW_CHECK)) pager_bootstrap_complete();
     if (!resources()) { klog("[pager] resources unavailable"); return; }

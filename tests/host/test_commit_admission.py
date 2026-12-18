@@ -48,7 +48,9 @@ class CommitAdmissionTests(unittest.TestCase):
 
     def test_audited_sites_use_the_shared_rule(self):
         sites = {
-            'src/kernel/proc/uaddr.c': r'ledger_admit\(MM_USER_PRIVATE,\s*pages,\s*true\)',
+            # fx-pagergrow: may_wait only without a caller's pin (map_area's own range);
+            # pinned callers wait after releasing it (test_address_space_waits_without_its_pins).
+            'src/kernel/proc/uaddr.c': r'ledger_admit\(MM_USER_PRIVATE,\s*pages,\s*!deficit\)',
             'src/kernel/proc/win32/sections.c': r'ledger_admit\(owner,\s*pages,\s*true\)',
             'src/kernel/vm/dosvm_pool.c': r'ledger_admit\(MM_VM_POOL,\s*pages,\s*true\)',
             'src/kernel/net/lwip/stack.c': r'ledger_admit\(MM_NET,\s*1024,\s*true\)',
@@ -116,6 +118,29 @@ class CommitAdmissionTests(unittest.TestCase):
         wait = strip_comments(body('src/kernel/core/pager.c', 'bool pager_commit_wait(uint32_t pages)'))
         self.assertIn('g_current->preempt_holds', wait)
         self.assertIn('pager_order_check(PAGER_ORDER_MANAGER, SITE)', wait)
+
+    def test_address_space_waits_without_its_pins(self):
+        # fx-pagergrow: on the T23 (boot 187) Half-Life's VirtualAlloc slept in the growth
+        # wait under its whole-space mutation pin, and the VirtualAlloc/VirtualFree calls
+        # of its three other threads waited for that pin (wait_metadata). A caller holding
+        # a pin admits without sleeping, reports the deficit, and its wrapper waits with
+        # every pin released, then repeats the whole operation (bounded).
+        admit = strip_comments(body('src/kernel/proc/uaddr.c',
+                                    'static bool commit_admit(uint32_t pages, uint32_t *deficit)'))
+        self.assertRegex(admit, r'if \(deficit\) \*deficit=pages;')
+        retry = strip_comments(body('src/kernel/proc/uaddr.c',
+                                    'static bool commit_retry(uint32_t deficit, unsigned *round)'))
+        self.assertRegex(retry, r'\(\*round\)\+\+<LEDGER_ADMIT_ROUNDS && ledger_admit_wait\(deficit\)')
+        for signature, once in (
+                ('int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,', 'w32_change_once('),
+                ('int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)\n{',
+                 'mprotect_once('),
+                ('int32_t ua_alias(struct uaddr *dst,struct uaddr *src,', 'alias_once(')):
+            b = strip_comments(body('src/kernel/proc/uaddr.c', signature))
+            self.assertIn(once, b, signature)
+            self.assertRegex(b, r'&deficit\)', signature)
+            self.assertRegex(b, r'commit_retry\(deficit,\s*&round\)', signature)
+            self.assertNotIn('ledger_admit', b, signature)
 
     def test_refusal_is_named(self):
         loader = strip_comments((ROOT / 'src/kernel/proc/win32/loader.c').read_text())

@@ -18,7 +18,9 @@ struct pagefile {
     int handle;
     uint32_t cluster_bytes;
     bool table_live, open, detached, lost, created;
+    bool uncommitted; /* fx-pagergrow: accepted growth not yet durable */
     uint64_t reads, writes, cancels;
+    uint64_t commits; /* fx-pagergrow: durability barriers taken by growth */
 };
 /* No I/O: binds the adapter; the pager manager opens it (backend->open). */
 int pagefile_init(struct pagefile *, struct vfs *, unsigned drive, const char *path, struct blkdev *target);

@@ -2571,7 +2571,7 @@ static __attribute__((noinline)) int logical_once(struct vfs *v,struct fat_volum
     case FAT_TX_EXTEND: return VFS_IO_MODE(v,m,fat_extend(vol,a.entry,a.capacity));
     case FAT_TX_RENAME_REPLACE: return VFS_IO_MODE(v,m,fat_rename_replace(vol,a.entry,a.replacement,a.directory,a.name,a.flag));
     case FAT_TX_TRUNCATE: return VFS_IO_MODE(v,m,a.flag ? fat_recreate(vol,a.entry,a.attr) : fat_truncate(vol,a.entry,a.position));
-    case FAT_TX_RESERVE: return VFS_IO_MODE(v,m,fat_reserve(vol,a.entry,a.capacity));
+    case FAT_TX_RESERVE: return VFS_IO_MODE(v,m,a.flag ? fat_reserve_accepted(vol,a.entry,a.capacity) : fat_reserve(vol,a.entry,a.capacity));
     case FAT_TX_NEXT: {
         uint32_t start=*a.directory_cursor;
         int e=VFS_IO_MODE(v,m,fat_next(vol,a.directory,a.directory_cursor,a.entry));
@@ -4315,24 +4315,48 @@ static int pagefile_handle(struct vfs_table *t, int h, struct vfs_description **
     if (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) return -FS_EIO;
     return 0;
 }
-int vfs_pagefile_extend(struct vfs_table *t, int h, uint32_t size) {
+static int pagefile_extend(struct vfs_table *t, int h, uint32_t size, bool accepted, struct vfs_pagefile_cursor *carry) {
     uint32_t turn;
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"truncate");
     struct vfs_description *d; int e=pagefile_handle(t,h,&d);
     if (!e) {
         struct fat_entry before=d->node->entry;
+        /* fx-pagergrow: a reservation only appends (fat.c extend finds the
+         * tail, adopts an owned excess and links tail -> new chain; no link
+         * of the existing chain changes), but it stamps a new chain
+         * generation, which made the next vfs_pagefile_map walk the whole
+         * file again: O(file) per extent. A cursor taken on this chain under
+         * the writer turn moves to the new generation; any other change of
+         * the chain (a trim, a failed step) still restarts the walk. */
+        bool keep=carry && carry->first && carry->cluster && carry->first==before.first &&
+                  carry->generation==before.chain_generation;
         t->vfs->io_file[d->node->drive]=d->node;
         if (size<d->node->entry.size) e=-FS_EINVAL;
         while (!e && size>d->node->entry.size) {
             uint64_t end=(uint64_t)d->node->entry.size+(uint32_t)d->node->volume->spc*512*FAT_TRANSACTION_CLUSTERS;
             if (end>size) end=size;
             e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_RESERVE,
-                .entry=&d->node->entry,.capacity=(uint32_t)end});
+                .entry=&d->node->entry,.capacity=(uint32_t)end,.flag=accepted});
         }
+        if (!e && keep && d->node->entry.first==before.first) carry->generation=d->node->entry.chain_generation;
         t->vfs->io_file[d->node->drive]=0;
         if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,!e);
     }
     writer_unlock(t->vfs,turn); return e;
+}
+int vfs_pagefile_extend(struct vfs_table *t, int h, uint32_t size) { return pagefile_extend(t,h,size,false,0); }
+/* fx-pagergrow: the same reservation, accepted by the cache in ordered
+ * stages (no durability barrier per transaction); vfs_pagefile_commit makes
+ * everything accepted durable with one barrier before the pager publishes
+ * or writes a slot of it. Boot 187 (T23): 64 durable 256 KiB steps of four
+ * barriers each cost 0.54-1.0 s per 16 MiB extent. */
+int vfs_pagefile_reserve(struct vfs_table *t, int h, uint32_t size, struct vfs_pagefile_cursor *carry)
+{ return pagefile_extend(t,h,size,true,carry); }
+int vfs_pagefile_commit(struct vfs_table *t, int h) {
+    int admission=handle_lock(t,h); if (admission) return admission; operation_tag(t->vfs,"commit");
+    struct vfs_description *d; int e=pagefile_handle(t,h,&d);
+    if (!e) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+    vfs_unlock(t->vfs); return e;
 }
 /* Shorter length first, then the trailing link and chain release: a cut
  * leaves owned excess (reused by the next extension). Caller holds the
@@ -4410,7 +4434,9 @@ static int pagefile_walk(struct fat_volume *v, const struct fat_entry *entry, st
         }
         (*mapped)++;
         uint32_t next; int e=fat_get_cluster(v,c->cluster,&next); if (e) return e;
-        if (pagefile_end(v,next)) { c->index++; c->cluster=0; return *mapped<count ? -FS_EIO : 0; }
+        /* fx-pagergrow: the cursor stays on the last cluster, where the next
+         * extent's walk continues once a reservation appended to it. */
+        if (pagefile_end(v,next)) return *mapped<count ? -FS_EIO : 0;
         c->cluster=next; c->index++;
     }
     return 0;

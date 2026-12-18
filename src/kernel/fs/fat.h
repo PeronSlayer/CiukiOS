@@ -296,7 +296,8 @@ struct fat_transaction_args {
     uint32_t *capacity_claim; /* exclusive journal's unconsumed cluster promises */
     uint32_t alias_hint; /* CREATE: preferred numeric alias tail, 0 = ordinary allocator */
     uint8_t attr;
-    bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA; TRUNCATE: replace attributes */
+    bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA; TRUNCATE: replace attributes;
+                * RESERVE: cache-accepted metadata, the caller commits (fx-pagergrow) */
     /* LOOKUP/NEXT only: run under the short guard (cache-warm retry after
      * a reader restart), never invalidated by a concurrent publisher. */
     bool guarded;
@@ -517,6 +518,9 @@ int fat_extend(struct fat_volume *, struct fat_entry *, uint32_t size);
  * before reading; DOS preallocation is restricted to its private logical
  * disk, where DOS permits the previous contents of allocated sectors. */
 int fat_reserve(struct fat_volume *, struct fat_entry *, uint32_t size);
+/* fx-pagergrow: fat_reserve with cache-accepted ordered metadata (no
+ * durability barrier); the pagefile owner commits each extent once. */
+int fat_reserve_accepted(struct fat_volume *, struct fat_entry *, uint32_t size);
 /* Reserved boot-log chain only: data writes do not allocate or publish
  * metadata. Caller owns the chain and bounds writes by its reservation. */
 int fat_write_reserved_cursor(struct fat_volume *,const struct fat_entry *,struct fat_cursor *,uint32_t,

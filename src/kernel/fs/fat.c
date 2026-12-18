@@ -2167,7 +2167,7 @@ static int write_data(struct fat_volume *v, uint32_t c, uint64_t base,
     }
     return 0;
 }
-static int write_span(struct fat_volume *, struct fat_entry *, struct fat_cursor *, uint64_t, const void *, size_t, uint32_t, size_t *, bool);
+static int write_span(struct fat_volume *, struct fat_entry *, struct fat_cursor *, uint64_t, const void *, size_t, uint32_t, size_t *, bool, bool);
 struct logical_admission { struct fat_volume *volume; unsigned sectors; };
 static int admit_call(void *arg) {
     struct logical_admission *a=arg;
@@ -2256,14 +2256,14 @@ int fat_write_cursor(struct fat_volume *v, struct fat_entry *file, struct fat_cu
         e=logical_admit(v,data_sectors+metadata);
         if (e) return e;
     }
-    e=write_span(v,file,cursor,pos,data,size,(uint32_t)(pos+size),done,true);
+    e=write_span(v,file,cursor,pos,data,size,(uint32_t)(pos+size),done,true,false);
     if (e && cursor) *cursor=(struct fat_cursor){0};
     return e;
 }
 int fat_write(struct fat_volume *v, struct fat_entry *file, uint64_t pos, const void *data, size_t size, size_t *done) {
     return fat_write_cursor(v,file,0,pos,data,size,done);
 }
-static int extend(struct fat_volume *v, struct fat_entry *file, uint32_t size, bool initialize) {
+static int extend(struct fat_volume *v, struct fat_entry *file, uint32_t size, bool initialize, bool accepted) {
     context(v,file->name);
     int e=writable(v); if (e) return e;
     if (file->attr&FAT_ATTR_DIR) return -FS_EISDIR;
@@ -2277,16 +2277,24 @@ static int extend(struct fat_volume *v, struct fat_entry *file, uint32_t size, b
         if ((e=logical_admit(v,data+metadata))) return e;
     }
     size_t done;
-    return write_span(v,file,0,file->size,0,0,size,&done,initialize);
+    return write_span(v,file,0,file->size,0,0,size,&done,initialize,accepted);
 }
 int fat_extend(struct fat_volume *v, struct fat_entry *file, uint32_t size) {
-    return extend(v,file,size,true);
+    return extend(v,file,size,true,false);
 }
 /* Metadata-only reservation: the pagefile owner writes slots before reading;
  * DOS preallocation on its private logical disk retains DOS's unchanged
  * sector contents. Ordinary native append/extension initializes its data. */
 int fat_reserve(struct fat_volume *v, struct fat_entry *file, uint32_t size) {
-    return extend(v,file,size,false);
+    return extend(v,file,size,false,false);
+}
+/* fx-pagergrow: the same reservation with the chain, link and length
+ * accepted by the cache in the ordered write-behind stages an ordinary
+ * extension uses (CHAIN, LINK, DIRECTORY), without a durability barrier per
+ * step. The pagefile owner makes the whole extent durable once (FAT_TX_COMMIT)
+ * before any slot is published or written. */
+int fat_reserve_accepted(struct fat_volume *v, struct fat_entry *file, uint32_t size) {
+    return extend(v,file,size,false,true);
 }
 /* fx-q3io: write_span's phases for the Win32 write-cost record: positioning
  * and metadata (META), the free-cluster preflight (SCAN), the data images
@@ -2402,10 +2410,11 @@ static int write_span_phases(struct fat_volume *v, struct fat_entry *file, struc
     return extra ? hints(v) : 0;
 }
 static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_cursor *cursor,
-                      uint64_t pos, const void *data, size_t size, uint32_t end, size_t *done, bool initialize) {
+                      uint64_t pos, const void *data, size_t size, uint32_t end, size_t *done, bool initialize,
+                      bool accepted) {
     struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_META);
     bool saved=v->write_behind;
-    v->write_behind=initialize && lazy_allowed(v);
+    v->write_behind=(initialize || accepted) && lazy_allowed(v);
     int e=write_span_phases(v,file,cursor,pos,data,size,end,done,initialize,cost);
     if (v->write_behind) {
         if (!e && v->transaction) e=transaction_publish(v,false);
@@ -4348,7 +4357,8 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
      * journal/log publication and explicit commit retain their own fences. */
     t->view.write_behind=lazy_allowed(source) && (a->op==FAT_TX_CREATE || a->op==FAT_TX_WRITE ||
         a->op==FAT_TX_EXTEND || a->op==FAT_TX_TRUNCATE || a->op==FAT_TX_REMOVE ||
-        a->op==FAT_TX_RENAME || a->op==FAT_TX_RENAME_REPLACE || a->op==FAT_TX_SET_METADATA || a->op==FAT_TX_SET_LABEL);
+        a->op==FAT_TX_RENAME || a->op==FAT_TX_RENAME_REPLACE || a->op==FAT_TX_SET_METADATA || a->op==FAT_TX_SET_LABEL ||
+        (a->op==FAT_TX_RESERVE && a->flag)); /* fx-pagergrow: the pagefile commits per extent */
     t->sequence=source->mutation_sequence; t->generation=source->dev->media_generation;
     t->read_only=a->op==FAT_TX_LOOKUP || a->op==FAT_TX_NEXT || a->op==FAT_TX_COMMIT;
     t->free_synced=source->free_clusters; t->hint_synced=source->next_free;
@@ -4377,7 +4387,7 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
     case FAT_TX_PUBLISH: e=fat_publish_reserved(v,&t->entry,a->flag); break;
     case FAT_TX_EXTEND: e=fat_extend(v,&t->entry,a->capacity); break;
     case FAT_TX_TRUNCATE: e=a->flag ? fat_recreate(v,&t->entry,a->attr) : fat_truncate(v,&t->entry,a->position); break;
-    case FAT_TX_RESERVE: e=fat_reserve(v,&t->entry,a->capacity); break;
+    case FAT_TX_RESERVE: e=a->flag ? fat_reserve_accepted(v,&t->entry,a->capacity) : fat_reserve(v,&t->entry,a->capacity); break;
     case FAT_TX_REMOVE: e=fat_remove(v,&t->entry,a->flag); break;
     case FAT_TX_RENAME: e=fat_rename(v,&t->entry,a->directory,a->name); break;
     case FAT_TX_RENAME_REPLACE: e=fat_rename_replace(v,&t->entry,a->replacement ? &t->meta->replacement : 0,a->directory,a->name,a->flag); break;
@@ -4409,7 +4419,7 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
          * checkpoint waits. It cannot invalidate these accepted bytes.
          * Preserve any later same-slot rename/attribute update; a removed
          * or replaced target still fails the identity/chain comparison. */
-        bool accepted_write=!e && (a->op==FAT_TX_WRITE || a->op==FAT_TX_EXTEND) &&
+        bool accepted_write=!e && (a->op==FAT_TX_WRITE || a->op==FAT_TX_EXTEND || (a->op==FAT_TX_RESERVE && a->flag)) &&
             t->target_initialized && t->target && !t->count &&
             t->target->parent==t->entry.parent && t->target->index==t->entry.index &&
             t->target->first==t->entry.first && t->target->size==t->entry.size &&
