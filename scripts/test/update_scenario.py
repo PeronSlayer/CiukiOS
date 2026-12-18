@@ -51,7 +51,8 @@ PUBLIC_KEY = ROOT / 'config/update-public-key.pem'
 CERTS = ROOT / 'tests/suites/fixtures/f6-browser'   # the fixture's own listener certificates (no update role)
 STICK_BYTES = 32 * 1024 ** 2
 FILES_MAX = 256
-CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'title', 'update', 'note'}
+CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'title', 'update', 'note',
+             '_prune_keep'}  # run.py adds _prune_keep to every case of an acceptance suite before the run
 PREFIX = r'^\[user \d+\] '
 USB = r'^\[usb-storage\] volume drive=(?P<usb>[A-Z]) part=\d+ (?:fs=FAT(?:12|16|32)? )?fat=\d+ mode=rw '
 # What the runner may find in an inputs tree, by relative path; nothing else is opened or accepted.
