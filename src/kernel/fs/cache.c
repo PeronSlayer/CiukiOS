@@ -1750,7 +1750,14 @@ int cache_reserve_ordered(struct block_cache *c, struct blkdev *d,
                 p->hash_next=b->phase; b->phase=p;
                 c->phase_bytes+=512; s->phase_bytes+=512;
             }
-            if (b->dirty) { b->phase_pending=(uint16_t)(1u<<(b->ordered_stage ? b->ordered_stage : CACHE_DATA)); b->phase_used=b->phase_pending; s->ordered_used|=b->phase_pending; }
+            if (b->dirty) {
+                /* Dirty bytes taken into the phase chain are ordered debt: without
+                 * ordered_pending the next barrier starts at HINT, never writes this
+                 * block, then cleans it and records it durable (fx-logonstall r1 F1). */
+                unsigned held=b->ordered_stage ? b->ordered_stage : CACHE_DATA;
+                b->phase_pending=b->phase_used=(uint16_t)(1u<<held);
+                ordered_accept(c,s,b,held);
+            }
         }
         if (c->phase_bytes>c->phase_peak) c->phase_peak=c->phase_bytes;
         if (!e) { r->ordered_stage=(uint8_t)(prepare ? CACHE_INIT : stage); r->prepared=prepared; fs_lock_drop(&c->lock); return 0; }
@@ -2093,7 +2100,7 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
             if (c->dirty_moves!=moves) goto restart;
         }
     }
-    if (!n) { c->batch_busy=false; fs_event_wake(&c->changed); return 0; }
+    if (!n) { c->batch_busy=false; return 0; }  /* lock held throughout: nobody saw batch_busy (fx-logonstall r1 F2) */
     for (unsigned i=0;i<n;i++) {
         if (blocks[i]->invalid || blocks[i]->generation!=generation) goto cancelled;
         int e=blkdev_range(d,blocks[i]->lba,1); if (e) { remember(c,d,e); goto cancelled; }
@@ -2320,7 +2327,10 @@ static int barrier_run(struct block_cache *c, struct blkdev *d, struct cache_com
             e=s->fault ? s->fault : -FS_EIO;
             if (recorded) *recorded=true;
         }
-    } else { e=-FS_EIO; if (out) { out->error=e; out->incomplete=true; } }
+    } else {
+        e=-FS_EIO; if (out) { out->error=e; out->incomplete=true; }
+        if (s->barrier_owner==fs_task_token()) s->barrier_owner=0; /* a reused slot's new owner stays (r1 F3) */
+    }
     fs_event_wake(&c->changed);
     fs_depend_release(s); /* fx-logonstall: barrier_join's lent priority ends here */
     return e ? e : fs_request_check();
