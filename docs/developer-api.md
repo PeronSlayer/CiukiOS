@@ -9649,6 +9649,14 @@ width*height*4 bytes of XRGB8888 rows (pitch = width*4).
 #define DISPLAY_GET_CAPTURE 0x53540007u
 #define CIUKI_DISPLAY_CAPTURE_VERSION 1u
 #define CIUKI_DISPLAY_CAPTURE_XRGB8888 1u
+```
+
+fx-areafix item 1: the capture's error while the monitor sleeps (DPMS):
+the panel shows nothing until input or the desktop wakes it. Every other
+missing or unusable framebuffer stays ENODEV.
+
+```c
+#define CIUKI_DISPLAY_CAPTURE_ASLEEP ENXIO
 #define CIUKI_MONITOR_VERSION 2u
 #define CIUKI_MONITOR_MAX_TIMINGS 128u
 #define CIUKI_MONITOR_EDID_VALID 1u
@@ -15575,7 +15583,20 @@ All operations retain the selftest-client authorization gate.
 
 fx-q3tab: hidden by its program (MINIMIZED is set too)
 
+fx-areafix item 3: the window is served by a resident host process that
+outlives it (the session's resident Files, like a Windows 98 folder window
+in Explorer's process): closing the window does not end that process.
+
 ```c
+#define DESK_AT_WINDOW_RESIDENT 256u
+```
+
+fx-areafix item 5: INPUT's reply payload (one word): the event met a
+sleeping display, woke it and reached no program; the desktop released
+every held key and button (RESYNC). 0 delivered.
+
+```c
+#define DESK_AT_INPUT_CONSUMED 1u
 #define DESK_AT_HANG_NOT_RESPONDING 1u
 #define DESK_AT_HANG_DOS 2u
 #define DESK_AT_END_TASK_BYTES 44u
@@ -19493,6 +19514,12 @@ int du_file_icon_fallback(const char *key, char *out, size_t cap);
 ```
 
 resolved default; 1 own, 0 none, -1 unknown
+
+```c
+int du_file_icon_location(const char *key, char *out, size_t cap);
+```
+
+fx-areafix: cached "<file>,<index>"; 1 own, 0 none, -1 unknown
 
 ```c
 int du_file_icon_groups(const char *key);

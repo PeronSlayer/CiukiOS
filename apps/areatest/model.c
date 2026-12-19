@@ -311,11 +311,30 @@ void at_figure_u(char *f, size_t cap, const char *key, unsigned long long value)
     char text[24]; snprintf(text, sizeof(text), "%llu", value);
     at_figure(f, cap, key, text);
 }
-void at_set_reason(struct at_check *c, const char *reason)
+static void reason_copy(char *out, size_t cap, const char *reason)
 {
     size_t n = 0;
-    for (; reason && reason[n] && n + 1 < sizeof(c->reason); n++) c->reason[n] = value_byte(reason[n]) ? reason[n] : '_';
-    c->reason[n] = 0;
+    for (; reason && reason[n] && n + 1 < cap; n++) out[n] = value_byte(reason[n]) ? reason[n] : '_';
+    out[n] = 0;
+}
+void at_set_reason(struct at_check *c, const char *reason) { reason_copy(c->reason, sizeof(c->reason), reason); }
+void at_fail_reason(struct at_check *c, const char *reason)
+{
+    if (!c->reason_failed || !c->reason[0]) { at_set_reason(c, reason); c->reason_failed = 1; return; }
+    char stored[AT_REASON_MAX]; reason_copy(stored, sizeof(stored), reason);
+    if (!strcmp(stored, c->reason)) return;
+    char token[AT_REASON_MAX + 8]; snprintf(token, sizeof(token), "then=%s", stored);
+    size_t k = strlen(token);
+    for (const char *f = c->figures; (f = strstr(f, token)); f += k)
+        if ((f == c->figures || f[-1] == ' ') && (!f[k] || f[k] == ' ')) return;   /* said already */
+    at_figure(c->figures, sizeof(c->figures), "then", stored);
+}
+void at_manifest_abort(struct at_manifest *m, const char *id, const char *reason)
+{
+    if (m->aborted) return;
+    m->aborted = 1;
+    reason_copy(m->aborted_by, sizeof(m->aborted_by), id && *id ? id : "-");
+    reason_copy(m->abort_reason, sizeof(m->abort_reason), reason && *reason ? reason : "unspecified");
 }
 void at_check_finish(struct at_check *c, unsigned status, unsigned ms)
 {
@@ -325,9 +344,11 @@ void at_check_finish(struct at_check *c, unsigned status, unsigned ms)
         c->status = AT_FAIL;
         at_figure(c->figures, sizeof(c->figures), "deadline_exceeded", "1");
         at_figure_u(c->figures, sizeof(c->figures), "limit_ms", c->bound_ms);
-        if (!c->reason[0]) at_set_reason(c, "deadline_exceeded");
+        if (!c->reason[0]) at_fail_reason(c, "deadline_exceeded");
     }
     if ((c->status == AT_FAIL || c->status == AT_SKIP) && !c->reason[0]) at_set_reason(c, "unspecified");
+    /* fx-areafix item 4: a check that returned FAIL with its reason set directly keeps it as the first failure */
+    if (c->status == AT_FAIL) c->reason_failed = 1;
 }
 
 /* ---- report ------------------------------------------------------------ */
@@ -372,11 +393,13 @@ done:
 size_t at_report_summary(char *out, size_t cap, const struct at_manifest *m, uint64_t ms)
 {
     struct at_counts k; at_counts(m, &k);
+    char abort[24 + AT_ID_MAX + AT_REASON_MAX] = "";   /* fx-areafix item 4 */
+    if (m->aborted) snprintf(abort, sizeof(abort), " aborted=1 aborted_by=%s abort_reason=%s", m->aborted_by, m->abort_reason);
     return fit(out, cap, snprintf(out, cap,
-        "SUMMARY checks=%u passed=%u failed=%u skipped=%u unchecked=%u kernel=%u rows=%u rows_pass=%u rows_fail=%u rows_skip=%u rows_unchecked=%u rows_kernel=%u ms=%llu\n",
+        "SUMMARY checks=%u passed=%u failed=%u skipped=%u unchecked=%u kernel=%u rows=%u rows_pass=%u rows_fail=%u rows_skip=%u rows_unchecked=%u rows_kernel=%u ms=%llu%s\n",
         m->check_count, k.checks[AT_PASS], k.checks[AT_FAIL], k.checks[AT_SKIP], k.checks[AT_UNCHECKED] + k.checks[AT_PENDING],
         k.checks[AT_KERNEL], m->row_count, k.rows[AT_PASS], k.rows[AT_FAIL], k.rows[AT_SKIP], k.rows[AT_UNCHECKED] + k.rows[AT_PENDING],
-        k.rows[AT_KERNEL], (unsigned long long)ms));
+        k.rows[AT_KERNEL], (unsigned long long)ms, abort));
 }
 static const char *token_value(const char *line, const char *key, char *out, size_t cap)
 {
@@ -408,7 +431,14 @@ int at_report_load(struct at_manifest *m, const char *text, size_t length, char 
             header = 1; continue;
         }
         if (!header) continue;
-        if (!strncmp(line, "SUMMARY ", 8)) { if (complete) *complete = 1; continue; }
+        if (!strncmp(line, "SUMMARY ", 8)) {
+            if (complete) *complete = 1;
+            char v[AT_REASON_MAX], by[AT_ID_MAX];
+            if (token_value(line, "aborted", v, sizeof(v)) && !strcmp(v, "1"))   /* fx-areafix item 4 */
+                at_manifest_abort(m, token_value(line, "aborted_by", by, sizeof(by)) ? by : "-",
+                                  token_value(line, "abort_reason", v, sizeof(v)) ? v : "unspecified");
+            continue;
+        }
         if (strncmp(line, "CHECK ", 6)) continue;
         char status[16], id[AT_ID_MAX];
         if (sscanf(line + 6, "%15s %31s", status, id) != 2) continue;
@@ -420,8 +450,8 @@ int at_report_load(struct at_manifest *m, const char *text, size_t length, char 
         char v[AT_FIGURES_MAX];
         if (token_value(line, "ms", v, sizeof(v))) c->ms = (unsigned)strtoul(v, NULL, 10);
         if (token_value(line, "pid", v, sizeof(v))) c->pid = (uint32_t)strtoul(v, NULL, 10);
-        c->reason[0] = 0;
-        if (token_value(line, "reason", v, sizeof(v))) at_set_reason(c, v);
+        c->reason[0] = 0; c->reason_failed = 0;
+        if (token_value(line, "reason", v, sizeof(v))) { at_set_reason(c, v); c->reason_failed = s == AT_FAIL; }
         /* figures: everything after rows=... and reason=... */
         const char *f = strstr(line, " rows=");
         c->figures[0] = 0;
@@ -1315,7 +1345,7 @@ static int slice_windows(const struct at_slice *s, struct at_check *c, unsigned 
         at_figure_u(c->figures, sizeof(c->figures), "zoom", w->zoom);
         if (w->zoom) at_figure_u(c->figures, sizeof(c->figures), "zoom_to_show_ms", w->zoom_to_show_ms);
         if (w->placeholder) at_figure(c->figures, sizeof(c->figures), "placeholder", "1");
-        if (w->partial && !w->placeholder) { c->status = AT_FAIL; at_set_reason(c, "partial_frame"); }
+        if (w->partial && !w->placeholder) { c->status = AT_FAIL; at_fail_reason(c, "partial_frame"); }
     }
     if (s->anims[i]) {
         at_figure_u(c->figures, sizeof(c->figures), "anim", s->anims[i]);
@@ -1327,12 +1357,12 @@ static int slice_windows(const struct at_slice *s, struct at_check *c, unsigned 
         if (s->anims_gpu[i]) at_figure_u(c->figures, sizeof(c->figures), "anim_gpu", s->anims_gpu[i]);   /* fx-anim3d */
         if (s->anim_gpu_us_max[i]) at_figure_u(c->figures, sizeof(c->figures), "anim_gpu_us", s->anim_gpu_us_max[i]);
         if (s->anim_start_us_max[i]) at_figure_u(c->figures, sizeof(c->figures), "anim_start_us", s->anim_start_us_max[i]);   /* round 2 */
-        if (s->anims_unheld[i]) { c->status = AT_FAIL; at_set_reason(c, "zoom_over_window"); }
-        else if (s->anims_ring_noimage[i]) { c->status = AT_FAIL; at_set_reason(c, "anim_ring_no_image"); }
-        else if (s->anims_gpu_noimage[i]) { c->status = AT_FAIL; at_set_reason(c, "anim_3d_no_image"); }   /* fx-anim3d */
-        else if (s->anim_fps_min[i] < AT_OPEN_FPS_MIN) { c->status = AT_FAIL; at_set_reason(c, "anim_fps_low"); }
-        else if (s->anim_frame_max_us[i] >= AT_OPEN_FRAME_MAX_US) { c->status = AT_FAIL; at_set_reason(c, "anim_frame_slow"); }
-        else if (s->anims_short[i]) { c->status = AT_FAIL; at_set_reason(c, "anim_frames_low"); }
+        if (s->anims_unheld[i]) { c->status = AT_FAIL; at_fail_reason(c, "zoom_over_window"); }
+        else if (s->anims_ring_noimage[i]) { c->status = AT_FAIL; at_fail_reason(c, "anim_ring_no_image"); }
+        else if (s->anims_gpu_noimage[i]) { c->status = AT_FAIL; at_fail_reason(c, "anim_3d_no_image"); }   /* fx-anim3d */
+        else if (s->anim_fps_min[i] < AT_OPEN_FPS_MIN) { c->status = AT_FAIL; at_fail_reason(c, "anim_fps_low"); }
+        else if (s->anim_frame_max_us[i] >= AT_OPEN_FRAME_MAX_US) { c->status = AT_FAIL; at_fail_reason(c, "anim_frame_slow"); }
+        else if (s->anims_short[i]) { c->status = AT_FAIL; at_fail_reason(c, "anim_frames_low"); }
     }
     if (was && c->status == AT_FAIL) changed = 1;
     return changed;
@@ -1395,7 +1425,7 @@ static int slice_game(const struct at_slice *s, struct at_check *c, unsigned i)
      * still fails error_dialog. */
     if (recipe == AT_GAME_WORMS && is_cd_prompt(g->dialog) &&
         (c->status == AT_PASS || (c->status == AT_FAIL && !strcmp(c->reason, "error_dialog")))) {
-        c->status = AT_SKIP; at_set_reason(c, "cd_absent");
+        c->status = AT_SKIP; at_set_reason(c, "cd_absent"); c->reason_failed = 0;
         return 0;
     }
     /* fx-t23verify: the installer's own "exp1:" box (fx-scinst) names the failure the driver saw as a window titled "Error" */
@@ -1404,17 +1434,17 @@ static int slice_game(const struct at_slice *s, struct at_check *c, unsigned i)
         return 0;
     }
     if (c->status == AT_PASS) {
-        if (g->disc_not_ready) { c->status = AT_FAIL; at_set_reason(c, "hl_disc_not_ready"); }
-        else if (g->dialog[0]) { c->status = AT_FAIL; at_set_reason(c, "error_dialog"); }
-        else if (q3 && s->probe_blocked) { c->status = AT_FAIL; at_set_reason(c, "probe_blocked"); }
-        else if (q3 && !g->gl_seconds) { c->status = AT_FAIL; at_set_reason(c, "no_3d_frames"); }
-        else if (q3 && counted && median < AT_GAME_FPS_FLOOR) { c->status = AT_FAIL; at_set_reason(c, "fps_low"); }
-        else if ((recipe == AT_GAME_WORMS || recipe == AT_GAME_WORMSMATCH) && g->presents < 2) { c->status = AT_FAIL; at_set_reason(c, "no_presents"); }
-        else if (recipe == AT_GAME_Q3KEYS && g->lk_seen && (g->lk_presses != g->lk_releases || g->lk_held)) { c->status = AT_FAIL; at_set_reason(c, "keys_unbalanced"); }
-        else if (recipe == AT_GAME_Q3KEYS && g->dk_released) { c->status = AT_FAIL; at_set_reason(c, "keys_released"); }
-        else if (recipe == AT_GAME_HLNEW && g->play_seconds < AT_GAME_PLAY_S) { c->status = AT_FAIL; at_set_reason(c, "play_frames_low"); }
-        else if (recipe == AT_GAME_WORMSMATCH && (!g->play_marked || g->presents < g->play_presents_from + AT_GAME_PLAY_S)) { c->status = AT_FAIL; at_set_reason(c, "play_presents_low"); }
-        else if (recipe == AT_GAME_SCINSTALL && !strncmp(g->box, "exp1:", 5)) { c->status = AT_FAIL; at_set_reason(c, "exp1_error"); }
+        if (g->disc_not_ready) { c->status = AT_FAIL; at_fail_reason(c, "hl_disc_not_ready"); }
+        else if (g->dialog[0]) { c->status = AT_FAIL; at_fail_reason(c, "error_dialog"); }
+        else if (q3 && s->probe_blocked) { c->status = AT_FAIL; at_fail_reason(c, "probe_blocked"); }
+        else if (q3 && !g->gl_seconds) { c->status = AT_FAIL; at_fail_reason(c, "no_3d_frames"); }
+        else if (q3 && counted && median < AT_GAME_FPS_FLOOR) { c->status = AT_FAIL; at_fail_reason(c, "fps_low"); }
+        else if ((recipe == AT_GAME_WORMS || recipe == AT_GAME_WORMSMATCH) && g->presents < 2) { c->status = AT_FAIL; at_fail_reason(c, "no_presents"); }
+        else if (recipe == AT_GAME_Q3KEYS && g->lk_seen && (g->lk_presses != g->lk_releases || g->lk_held)) { c->status = AT_FAIL; at_fail_reason(c, "keys_unbalanced"); }
+        else if (recipe == AT_GAME_Q3KEYS && g->dk_released) { c->status = AT_FAIL; at_fail_reason(c, "keys_released"); }
+        else if (recipe == AT_GAME_HLNEW && g->play_seconds < AT_GAME_PLAY_S) { c->status = AT_FAIL; at_fail_reason(c, "play_frames_low"); }
+        else if (recipe == AT_GAME_WORMSMATCH && (!g->play_marked || g->presents < g->play_presents_from + AT_GAME_PLAY_S)) { c->status = AT_FAIL; at_fail_reason(c, "play_presents_low"); }
+        else if (recipe == AT_GAME_SCINSTALL && !strncmp(g->box, "exp1:", 5)) { c->status = AT_FAIL; at_fail_reason(c, "exp1_error"); }
     }
     return was && c->status == AT_FAIL;
 }
@@ -1433,17 +1463,17 @@ static int slice_logon(const struct at_slice *s, struct at_check *c)
          * times above are the verdict). */
         at_figure_u(c->figures, sizeof(c->figures), "reveal_precomposed_px", s->reveal_precomposed_min);
     }
-    if (!s->logon_transitions) { c->status = AT_FAIL; at_set_reason(c, "no_transitions"); return was; }
+    if (!s->logon_transitions) { c->status = AT_FAIL; at_fail_reason(c, "no_transitions"); return was; }
     at_figure_u(c->figures, sizeof(c->figures), "frames_min", s->logon_frames_min);
     at_figure_u(c->figures, sizeof(c->figures), "frame_max_us", s->logon_frame_max_us);
     at_figure_u(c->figures, sizeof(c->figures), "response_ms", s->logon_response_us_max / 1000u);
     at_figure_u(c->figures, sizeof(c->figures), "show_ms", s->logon_first_us_max / 1000u);
     c->status = AT_PASS;
-    if (s->logon_short) { c->status = AT_FAIL; at_set_reason(c, "logon_frames_low"); }
-    else if (s->logon_frame_max_us >= AT_LOGON_FRAME_MAX_US) { c->status = AT_FAIL; at_set_reason(c, "logon_frame_slow"); }
-    else if (s->logon_response_us_max >= AT_LOGON_RESPONSE_US) { c->status = AT_FAIL; at_set_reason(c, "logon_response_slow"); }
-    else if (s->reveals && s->reveal_frames_min < AT_REVEAL_FRAMES_MIN) { c->status = AT_FAIL; at_set_reason(c, "reveal_frames_low"); }
-    else if (s->reveals && s->reveal_worst_us >= AT_REVEAL_FRAME_MAX_US) { c->status = AT_FAIL; at_set_reason(c, "reveal_frame_slow"); }
+    if (s->logon_short) { c->status = AT_FAIL; at_fail_reason(c, "logon_frames_low"); }
+    else if (s->logon_frame_max_us >= AT_LOGON_FRAME_MAX_US) { c->status = AT_FAIL; at_fail_reason(c, "logon_frame_slow"); }
+    else if (s->logon_response_us_max >= AT_LOGON_RESPONSE_US) { c->status = AT_FAIL; at_fail_reason(c, "logon_response_slow"); }
+    else if (s->reveals && s->reveal_frames_min < AT_REVEAL_FRAMES_MIN) { c->status = AT_FAIL; at_fail_reason(c, "reveal_frames_low"); }
+    else if (s->reveals && s->reveal_worst_us >= AT_REVEAL_FRAME_MAX_US) { c->status = AT_FAIL; at_fail_reason(c, "reveal_frame_slow"); }
     return was != (c->status == AT_PASS);
 }
 /* fx-animfluid: a session check, from the boot's desktop records. */
@@ -1470,13 +1500,13 @@ static int slice_session(const struct at_slice *s, struct at_check *c)
     if (x->files_cold) at_figure_u(c->figures, sizeof(c->figures), "files_cold_ms", x->files_cold_ms_max);   /* fx-animfluid round 4 */
     if (x->controls_cold) at_figure_u(c->figures, sizeof(c->figures), "control_cold_ms", x->control_cold_ms_max);
     c->status = AT_PASS;
-    if (!x->starts) { c->status = AT_FAIL; at_set_reason(c, "no_session_records"); }
-    else if (x->stalls_idle) { c->status = AT_FAIL; at_set_reason(c, "idle_stall"); }
-    else if (x->stalls_startup) { c->status = AT_FAIL; at_set_reason(c, "startup_blocked"); }
-    else if (x->dailies_blocking) { c->status = AT_FAIL; at_set_reason(c, "daily_on_desktop"); }
-    else if (x->menus && x->menu_ms_max >= AT_SESSION_MENU_MS) { c->status = AT_FAIL; at_set_reason(c, "start_menu_slow"); }
-    else if (x->files && x->files_ms_max >= AT_SESSION_WINDOW_MS) { c->status = AT_FAIL; at_set_reason(c, "files_slow"); }
-    else if (x->controls && x->control_ms_max >= AT_SESSION_WINDOW_MS) { c->status = AT_FAIL; at_set_reason(c, "control_slow"); }
+    if (!x->starts) { c->status = AT_FAIL; at_fail_reason(c, "no_session_records"); }
+    else if (x->stalls_idle) { c->status = AT_FAIL; at_fail_reason(c, "idle_stall"); }
+    else if (x->stalls_startup) { c->status = AT_FAIL; at_fail_reason(c, "startup_blocked"); }
+    else if (x->dailies_blocking) { c->status = AT_FAIL; at_fail_reason(c, "daily_on_desktop"); }
+    else if (x->menus && x->menu_ms_max >= AT_SESSION_MENU_MS) { c->status = AT_FAIL; at_fail_reason(c, "start_menu_slow"); }
+    else if (x->files && x->files_ms_max >= AT_SESSION_WINDOW_MS) { c->status = AT_FAIL; at_fail_reason(c, "files_slow"); }
+    else if (x->controls && x->control_ms_max >= AT_SESSION_WINDOW_MS) { c->status = AT_FAIL; at_fail_reason(c, "control_slow"); }
     return was != (c->status == AT_PASS);
 }
 int at_slice_apply(const struct at_slice *s, struct at_manifest *m)
@@ -1497,16 +1527,18 @@ int at_slice_apply(const struct at_slice *s, struct at_manifest *m)
         char mask[8];
         if ((s->marked[i] & 3) != 3) {
             c->status = AT_FAIL; at_figure(c->figures, sizeof(c->figures), "log_marks", "0");
-            at_set_reason(c, "log_marks_missing"); changed++; continue;
+            at_fail_reason(c, "log_marks_missing"); changed++; continue;
         }
-        if ((have & want) != want) {
-            c->status = AT_FAIL; at_set_reason(c, "log_expect_missing");
-            snprintf(mask, sizeof(mask), "%u", have & want); at_figure(c->figures, sizeof(c->figures), "log_expect", mask);
+        /* fx-areafix item 4: the first reason stays; a rejected line (a crash) is the cause of an
+         * expected line's absence, so it is judged first, as the last-wins reason named it before. */
+        if (rejected) {
+            c->status = AT_FAIL; at_fail_reason(c, "log_reject_seen");
+            snprintf(mask, sizeof(mask), "%u", rejected); at_figure(c->figures, sizeof(c->figures), "log_reject", mask);
             changed++;
         }
-        if (rejected) {
-            c->status = AT_FAIL; at_set_reason(c, "log_reject_seen");
-            snprintf(mask, sizeof(mask), "%u", rejected); at_figure(c->figures, sizeof(c->figures), "log_reject", mask);
+        if ((have & want) != want) {
+            c->status = AT_FAIL; at_fail_reason(c, "log_expect_missing");
+            snprintf(mask, sizeof(mask), "%u", have & want); at_figure(c->figures, sizeof(c->figures), "log_expect", mask);
             changed++;
         }
         if (c->status == AT_PASS) at_figure(c->figures, sizeof(c->figures), "log", "ok");
@@ -1533,11 +1565,12 @@ int at_kernel_apply(struct at_manifest *m, const char *text, size_t length)
         for (unsigned i = 0; i < m->check_count; i++) {
             struct at_check *c = &m->checks[i];
             if (c->kind != AT_KIND_KERNEL || strcmp(c->kernel, id)) continue;
-            c->status = s; c->figures[0] = 0; c->reason[0] = 0;
+            c->status = s; c->figures[0] = 0; c->reason[0] = 0; c->reason_failed = 0;
             at_figure(c->figures, sizeof(c->figures), "source", "SELFTEST.LOG");
             char v[AT_REASON_MAX];
             if (s != AT_PASS && token_value(line, "reason", v, sizeof(v))) at_set_reason(c, v);
             if (s != AT_PASS && !c->reason[0]) at_set_reason(c, s == AT_FAIL ? "kernel_check_failed" : "kernel_check_skipped");
+            c->reason_failed = s == AT_FAIL;
             resolved++;
         }
     }
@@ -1559,8 +1592,8 @@ int at_menu_census_row(struct at_menu_census *k, int kind, char *row, int *subme
     static const char *const class_icons[] = AT_MENU_CLASS_ICONS;
     if (submenu) *submenu = 0;
     if (other) *other = -1;
-    char *f[8] = {0}; unsigned nf = 0; char *p = row;
-    while (nf < 8) { f[nf++] = p; char *tab = strchr(p, '\t'); if (!tab) break; *tab = 0; p = tab + 1; }
+    char *f[9] = {0}; unsigned nf = 0; char *p = row;
+    while (nf < 9) { f[nf++] = p; char *tab = strchr(p, '\t'); if (!tab) break; *tab = 0; p = tab + 1; }
     if (nf < 7) return AT_MENU_ROW_BAD;
     unsigned action = (unsigned)strtoul(f[2], NULL, 10), flags = (unsigned)strtoul(f[4], NULL, 10);
     int arg = (int)strtol(f[3], NULL, 10);
@@ -1569,6 +1602,7 @@ int at_menu_census_row(struct at_menu_census *k, int kind, char *row, int *subme
     if (action == AT_MENU_ACT_SUBMENU) { if (submenu) *submenu = arg; return AT_MENU_ROW_SUBMENU; }
     if (flags & AT_MENU_ITEM_DISABLED) return AT_MENU_ROW_IGNORED;
     uint32_t h16 = (uint32_t)strtoul(f[5], NULL, 16), h32 = (uint32_t)strtoul(f[6], NULL, 16);
+    uint32_t source = nf > 8 ? (uint32_t)strtoul(f[8], NULL, 16) : 0;   /* fx-areafix item 6 */
     if (!h16 && !h32) {
         k->missing++;
         if (kind != AT_MENU_KIND_DOCUMENTS) census_list(k->noicon, sizeof(k->noicon), f[0], NULL);
@@ -1585,6 +1619,11 @@ int at_menu_census_row(struct at_menu_census *k, int kind, char *row, int *subme
     for (unsigned q = 0; q < k->count && !class_icon; q++) {
         const struct at_menu_entry *e = &k->items[q];
         if ((h16 && e->hash16 == h16) || (h32 && e->hash32 == h32)) {
+            if (source && e->source == source) {   /* one icon location: Windows 98 shows one picture */
+                k->shared++;
+                if (other) *other = (int)q;
+                return AT_MENU_ROW_SHARED;
+            }
             k->duplicates++;
             census_list(k->same, sizeof(k->same), e->label, f[0]);
             if (other) *other = (int)q;
@@ -1594,7 +1633,7 @@ int at_menu_census_row(struct at_menu_census *k, int kind, char *row, int *subme
     if (k->count < AT_MENU_ENTRIES_MAX) {
         struct at_menu_entry *e = &k->items[k->count++];
         snprintf(e->label, sizeof(e->label), "%s", f[0]); snprintf(e->icon, sizeof(e->icon), "%s", f[1]);
-        e->hash16 = h16; e->hash32 = h32; e->action = action; e->arg = arg;
+        e->hash16 = h16; e->hash32 = h32; e->source = source; e->action = action; e->arg = arg;
     }
     return AT_MENU_ROW_DISTINCT;
 }

@@ -9221,7 +9221,9 @@ static int census_kind(int kind)
 }
 /* One entry of a menu as the user opens it: built into a private copy (the
  * open menus are untouched), one row "label\ticon\taction\targ\tflags\t
- * hash16\thash32\tclass" (class own, generic or document). Returns the entry count, or -errno. */
+ * hash16\thash32\tclass\tsource" (class own, generic or document; source,
+ * fx-areafix, the hash of a shortcut's icon location or 0). Returns the
+ * entry count, or -errno. */
 int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *out, size_t cap)
 {
     static struct sh_menu census;
@@ -9257,8 +9259,19 @@ int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *
     char label[sizeof(it->label)]; size_t n=0;
     for (const char *p=it->label;*p && n+1<sizeof(label);p++) if (*p!='&' || p[1]=='&') label[n++]=*p=='\t' ? ' ' : *p;
     label[n]=0;
-    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x\t%s",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
-                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1],cls);
+    /* fx-areafix item 6: where a shortcut's picture comes from (its
+     * IconLocation, else its target's own icon: Microsoft, Shell Links,
+     * "Shortcut icons"), as FNV-1a of "<file>,<index>" (0: none known). Two
+     * shortcuts to one program show one picture on Windows 98 too. */
+    uint32_t source=0; char location[DU_FILE_ICON_PATH+16];
+    if (it->file_icon && du_file_icon_location(it->file_icon,location,sizeof(location))==1) {
+        source=2166136261u;
+        for (const char *p=location;*p;p++) { source^=(uint8_t)*p; source*=16777619u; }
+        if (!source) source=1;
+    }
+    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x\t%s\t%08x",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
+                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1],cls,(unsigned)source);
+    if (w>=9 && (size_t)w>=cap && (size_t)(w-9)<cap) { w-=9; out[w]=0; }   /* no room for the source: the row without it */
     if (w<0 || (size_t)w>=cap) return -ENAMETOOLONG;
     return census.count;
 }

@@ -520,7 +520,8 @@ class FileIconTests(unittest.TestCase):
             keys = ['/Q3Ademo/quake3.exe', '/Q3Ademo/quake3.exe|1', '/Documents/notes.txt', '/missing.exe', readme,
                     '/Programs/calc', '/Programs/unknown-native', '/Q3Ademo/noicon.exe', '/GAMES/DOOM/DOOM.COM']
             for mode in ('sync', 'worker'):
-                out = self.run_tool('cache', mode, *keys, 'link:/Windows/Start Menu/Programs/Quake 3 Arena Demo/quake3.lnk', env=env)
+                out = self.run_tool('cache', mode, *keys, 'link:/Windows/Start Menu/Programs/Quake 3 Arena Demo/quake3.lnk',
+                                    'link:/Windows/Start Menu/Programs/Quake 3 Arena Demo/second.lnk', env=env)
                 lines = {line.split(' key=', 1)[1]: parse(line.split(' key=', 1)[0]) for line in out.splitlines() if ' key=' in line}
                 self.assertEqual((lines['/Q3Ademo/quake3.exe']['fnv16'], lines['/Q3Ademo/quake3.exe']['fnv32']),
                                  (f'{red16:08x}', f'{red32:08x}'), mode)
@@ -546,6 +547,13 @@ class FileIconTests(unittest.TestCase):
                 link = lines['/Windows/Start Menu/Programs/Quake 3 Arena Demo/quake3.lnk']
                 self.assertEqual((link['own'], link['shortcut']), ('1', '1'))
                 self.assertNotIn(link['fnv32'], (f'{red32:08x}', '00000000'))         # the overlay is composed
+                # fx-areafix item 6: a shortcut without an IconLocation shows its target's icon (Microsoft,
+                # Shell Links, "Shortcut icons"): the location is the target's own; one with its own index differs.
+                second = lines['/Windows/Start Menu/Programs/Quake 3 Arena Demo/second.lnk']
+                self.assertTrue(lines['/Q3Ademo/quake3.exe']['loc'].endswith('quake3.exe,0'), lines['/Q3Ademo/quake3.exe'])
+                self.assertEqual(link['loc'], lines['/Q3Ademo/quake3.exe']['loc'])
+                self.assertTrue(second['loc'].endswith('quake3.exe,-2'), second)
+                self.assertEqual(lines['/Documents/notes.txt']['loc'], '-')
                 stats = parse(next(line for line in out.splitlines() if line.startswith('stats')))
                 self.assertEqual(stats['refused'], '0')
                 if mode == 'worker':

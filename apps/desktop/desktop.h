@@ -1547,8 +1547,12 @@ struct desktop {
     struct desk_launch_request launch_request;
     /* fx-mail round 3: DESK_URL_OPEN assembly (one sender at a time: the client slot, its PID and serial). */
     char url_pending[DESK_URL_OPEN_MAX + 1]; unsigned url_bytes, url_total, url_serial; int url_client; uint32_t url_pid;
-    /* Win32 launch binding; pid 0 queries an AutoPlay handoff in flight. */
+    /* Win32 launch binding; pid 0 queries the origin-recording launches in
+     * flight (AutoPlay and, fx-areafix item 2, every PE launch). */
     unsigned (*launch_pid_origin)(struct desktop *, uint32_t pid);
+    /* fx-areafix item 2: 1 while PID's launch origin may still be published
+     * (a transport accepted before its launcher recorded it waits). */
+    int (*launch_pid_pending)(struct desktop *, uint32_t pid);
     /* fx-xprocwin round 2: when a Win32 launch of a granting origin recorded
      * PID (monotonic ns), 0 when none; and what one kernel snapshot says of
      * PID (0, or -ESRCH when PID is gone). */
@@ -2494,6 +2498,12 @@ void desk_saver_tick(struct desktop *);
 uint64_t desk_saver_deadline(const struct desktop *, uint64_t now);   /* fx-idlework2 */
 int desk_saver_start(struct desktop *, unsigned kind);
 int desk_saver_input(struct desktop *, const struct ciuki_input_event *);
+/* fx-areafix item 1: activity of the area self-test's driver. Its requests
+ * stand for the user's actions (Windows counts focus changes and input as
+ * activity): the idle timer restarts, and a sleeping monitor or a running
+ * saver is woken without an input event, so no key the run sends is eaten
+ * as the wake. 1 when it woke the display, 0, or the wake's -errno. */
+int desk_saver_display_required(struct desktop *);
 void desk_input(struct desktop *, const struct ciuki_input_event *);
 /* fx-t23desk: the record of a finished drag/menu interaction, or 0. */
 int desk_interaction_line(struct desktop *, char *line, size_t size);

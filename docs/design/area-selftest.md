@@ -196,13 +196,24 @@ test then requires the new rows to exist and the C and Python parsers to agree.
 
 ```
 CiukiOS area self-test format=1 run=<hex8> request=<hex8> build=<uname release> started=<unix>
-EVALUATED driver_complete=1 log_slices=<n> kernel_checks=<n> shots=<n>  (AREAREPORT only)
+EVALUATED driver_complete=1 log_slices=<n> kernel_checks=<n> shots=<n> [aborted=1 aborted_by=<id> abort_reason=<r>]  (AREAREPORT only)
 CHECK PASS|FAIL|SKIP|KERNEL|PENDING <id> kind=<k> area=<a> ms=<n> pid=<n> rows=<ID,...> [reason=<r>] <figures>
 SHOT <check id> <file>.bmp                                             (one per picture, after the CHECK lines)
 RUNNING <id>                                                           (AREATEST.LOG while running)
 ROW PASS|FAIL|SKIP|KERNEL|UNCHECKED <ID> area=<a> checks=<id,...> [gap=<reason>]
-SUMMARY checks= passed= failed= skipped= unchecked= kernel= rows= rows_pass= rows_fail= rows_skip= rows_unchecked= rows_kernel= ms=
+SUMMARY checks= passed= failed= skipped= unchecked= kernel= rows= rows_pass= rows_fail= rows_skip= rows_unchecked= rows_kernel= ms= [aborted=1 aborted_by=<id> abort_reason=<r>]
 ```
+
+fx-areafix item 4: a run the driver stopped before its last check (a failed cleanup, a settings
+rollback that failed, a process it cannot identify, the window closed or cancelled, the desktop
+gone) carries `aborted=1`, the check after which it stopped and why in its SUMMARY line, and
+`ciuki-areatest report` repeats them on the EVALUATED line, prints `ABORTED after=<id>
+reason=<r> pending=<n>` and exits non-zero; `scripts/test/area_selftest.py summary` prints the
+same ABORTED line (`--json`: `aborted`) and exits 2. A check keeps its **first** failure reason
+(`model.c` `at_fail_reason`); a later different one is added once as the figure `then=<r>`
+(before, the last failure overwrote the cause, e.g. `anim_frame_slow` hid `process_lingers`). In
+a check's log slice the forbidden-record test (`log_reject_seen`) is evaluated before the missing-
+record test (`log_expect_missing`).
 
 Row status: FAIL if any of its checks failed; UNCHECKED without a check or when one never ran;
 KERNEL while a T-boot check is unresolved; PASS when at least one check passed and the others
@@ -1072,3 +1083,45 @@ the Terminal window PID. None of this extends the public SDK/ABI.
 See [the row/check/record mapping and guest handoff](../validation/fx-cxw32zip.md)
 for exact samples, cleanup rules and the remaining OLE/control, Win16,
 shortcut UI, WM_DROPFILES and installer qualifications.
+
+## 17. A whole run on the trial machine (fx-areafix, 2026-12-19)
+
+Validation record and sources: [fx-areafix.md](../validation/fx-areafix.md).
+
+- **Display required.** While a run is active (the desktop started it and it is running, or a
+  self-test client is connected: `areatest_desk.c` `desk_areatest_active`) the idle monitor-off
+  timer does not fire, as `SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_CONTINUOUS)` keeps the
+  display on in Windows (`client.c` `saver_display_required`). As in Windows the screen saver is
+  not blocked by that state, but every request of the driver is activity: it restarts the idle
+  time and, if the saver runs or the monitor sleeps (the idle timer before the run, or a program's
+  `SC_MONITORPOWER`), wakes the display before acting (`desk_saver_display_required`, log
+  `[desktop] saver wake source=selftest`). A run starting with the monitor off wakes it at start.
+  The driver's key presses are therefore not consumed as the wake.
+- **A wake that still eats a key.** If the wake failed (the DPMS driver busy) the INPUT event is
+  the wake, reaches no program and the desktop releases every held key (`desk_saver_input`
+  RESYNC). INPUT's reply payload says so (`DESK_AT_INPUT_CONSUMED`); the driver presses the chord
+  again from its first key, at most twice, without sending an unmatched release (a Win key-up alone
+  opens the Start menu), and records the figure `woke=<n>`.
+- **Monitor asleep.** The panel capture returns `CIUKI_DISPLAY_CAPTURE_ASLEEP` (ENXIO) when the
+  framebuffer is withdrawn because the monitor sleeps (`display_present.c`), not ENODEV;
+  `ciuki-screenshot` prints "monitor asleep (power saving)" (Italian catalogue too) and the driver
+  records `shot_error=monitor_asleep`, which `area_selftest.py summary` lists.
+- **Origin of a self-test launch.** Every PE launch that records an origin (not only AutoPlay)
+  marks the launch in flight; a Win32 transport accepted for a PID without a record owes its
+  origin (`launch_origin_pending`) and is not taken as `DESK_LAUNCH_SHELL` until the launcher has
+  recorded it (`win32_native.c` `launch_pid_pending`). The self-test gate also re-reads the live
+  record of a Win32 client still marked SHELL. Under a user's session the driver may still end or
+  release what it started (End Task/terminate of its own process, key and button releases, its own
+  window's query, its crash-writer drain and scope end); everything else is refused, and each
+  refusal is logged once with its reason: `[desktop] areatest refused what=<request> reason=<r>
+  pid=<p> origin=<o> pending=<0|1> target=<t>` (repeats are counted, `repeated=<n>`).
+- **Resident Files.** AREATEST WINDOW flags `DESK_AT_WINDOW_RESIDENT` for a window of the
+  session's resident Files host; closing such a window waits for the window only (figure
+  `resident=1`), as a Windows 98 folder window closes while Explorer's process stays.
+- **Shared Start menu icons.** The census row carries a 9th field, the FNV-1a of the icon location
+  the shell's file-icon cache drew the entry from (`"<file>,<index>"`, `du_file_icon_location`;
+  0 when none is known). Two entries with the same pixels and the same nonzero location are
+  `shared` (figure `shared_icons`), not duplicates: a shortcut without its own IconLocation shows
+  its target's icon with the link overlay (Microsoft, *Shell Links*, "Shortcut icons"), so two
+  shortcuts to one program show one picture on Windows 98 too. Same pixels from different
+  locations still fail `icons_not_distinct`.

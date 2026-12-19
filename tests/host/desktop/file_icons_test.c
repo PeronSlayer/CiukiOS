@@ -267,8 +267,14 @@ static int cache_cmd(int argc, char **argv)
         const uint32_t *p48 = du_file_icon_flags(key, 0, 48, flags);
         char fallback[64] = "";
         int own = du_file_icon_fallback(key, fallback, sizeof(fallback));
-        printf("own=%d fallback=%s fnv16=%08x fnv32=%08x fnv48=%08x shortcut=%d groups=%d key=%s\n", own, fallback,
-               p16 ? fnv(p16, 256) : 0, p32 ? fnv(p32, 1024) : 0, p48 ? fnv(p48, 2304) : 0, du_file_icon_shortcut(key), du_file_icon_groups(key), key);
+        /* fx-areafix item 6: where the pixels came from ("<file>,<index>", spaces as %20; "-" none) */
+        char loc[600], shown[1800]; size_t m = 0;
+        int located = du_file_icon_location(key, loc, sizeof(loc));
+        if (located != 1) snprintf(loc, sizeof(loc), "%s", located ? "?" : "-");
+        for (const char *q = loc; *q && m + 4 < sizeof(shown); q++) { if (*q == ' ') { memcpy(shown + m, "%20", 3); m += 3; } else shown[m++] = *q; }
+        shown[m] = 0;
+        printf("own=%d fallback=%s fnv16=%08x fnv32=%08x fnv48=%08x shortcut=%d groups=%d loc=%s key=%s\n", own, fallback,
+               p16 ? fnv(p16, 256) : 0, p32 ? fnv(p32, 1024) : 0, p48 ? fnv(p48, 2304) : 0, du_file_icon_shortcut(key), du_file_icon_groups(key), shown, key);
     }
     struct du_file_icon_stats s;
     du_file_icons_snapshot(&s);

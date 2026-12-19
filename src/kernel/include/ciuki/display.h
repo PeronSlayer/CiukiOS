@@ -160,6 +160,9 @@ bool display_fullscreen_active(void);
 /* q3vid: only the DOS full screen (VM-owned scanout), never a present lease
  * whose mode a native driver set (display_fullscreen_active() is true then). */
 CKM_EXPORT bool display_dos_fullscreen_active(void);
+/* fx-areafix item 1: the monitor is in a DPMS sleep state (monitor_power_run);
+ * the firmware path keeps the framebuffer absent until the wake. */
+bool display_monitor_asleep(void);
 /* IRQ safe, records the hotkey/fault time without doing any I/O. */
 void display_fullscreen_return_request(void);
 /* Thread context: a new entry transaction; its first step's step_ms then

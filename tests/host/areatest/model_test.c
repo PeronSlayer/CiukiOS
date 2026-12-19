@@ -649,6 +649,68 @@ static void test_menu_census(void)
     CHECK(row(&k, 0, "short\trow", &sub, &other) == AT_MENU_ROW_BAD);
 }
 
+/* fx-areafix (trial boot 197): the first failure stays a check's reason, an aborted run says after which check,
+ * and two shortcuts drawing one icon location are not a duplicate. */
+static void test_areafix(void)
+{
+    char error[128];
+    /* item 4: input.backspace failed step1_open, then its cleanup four times; the report named the last */
+    struct at_check c; memset(&c, 0, sizeof(c));
+    at_fail_reason(&c, "step1_open");
+    at_fail_reason(&c, "input_release"); at_fail_reason(&c, "cleanup_close"); at_fail_reason(&c, "cleanup_close");
+    at_fail_reason(&c, "step1_open"); at_fail_reason(&c, "scratch_cleanup_failed");
+    CHECK(!strcmp(c.reason, "step1_open"));
+    CHECK(!strcmp(c.figures, "then=input_release then=cleanup_close then=scratch_cleanup_failed"));
+    /* a skip reason is no failure: the first failure replaces it */
+    memset(&c, 0, sizeof(c)); at_set_reason(&c, "fixture_absent"); at_fail_reason(&c, "launch_refused");
+    CHECK(!strcmp(c.reason, "launch_refused") && !c.figures[0]);
+    /* a check returning FAIL with a reason set directly (desk.inc unknown_recipe): finished, it is the first failure */
+    memset(&c, 0, sizeof(c)); c.bound_ms = 1000; at_set_reason(&c, "unknown_recipe"); at_check_finish(&c, AT_FAIL, 5);
+    at_fail_reason(&c, "log_expect_missing");
+    CHECK(!strcmp(c.reason, "unknown_recipe") && !strcmp(c.figures, "then=log_expect_missing"));
+    /* run 1: the driver's process_lingers was overwritten by the log verdict anim_frame_slow */
+    CHECK(at_manifest_parse(&m, manifest, strlen(manifest), error, sizeof(error)) == 0);
+    int f = at_manifest_check_index(&m, "shell.files");
+    static char text[4096]; size_t n = at_report_header(text, sizeof(text), "0badc0de", "00c0ffee", "b", 1);
+    m.checks[f].status = AT_FAIL; at_fail_reason(&m.checks[f], "process_lingers");
+    at_figure_u(m.checks[f].figures, sizeof(m.checks[f].figures), "exit_ms", 11023);
+    n += at_report_check(text + n, sizeof(text) - n, &m.checks[f]);
+    CHECK(at_manifest_parse(&m, manifest, strlen(manifest), error, sizeof(error)) == 0);
+    char run[16]; int complete = 0;
+    CHECK(at_report_load(&m, text, n, run, sizeof(run), &complete) == 1 && !complete && !m.aborted);
+    struct at_slice s;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 12] [areatest] begin shell.files run=0badc0de");
+    feed(&s, "[user 12] [areatest] pid shell.files 26");
+    feed(&s, "[console] [desktop] animate kind=open frames=13 ms=217 fps=60 frame_max_us=46000 held=1 commit_us=1 over_window=0");
+    feed(&s, "[user 12] [areatest] end shell.files run=0badc0de");
+    (void)at_slice_apply(&s, &m);
+    CHECK(m.checks[f].status == AT_FAIL && !strcmp(m.checks[f].reason, "process_lingers") && strstr(m.checks[f].figures, "then=anim_frame_slow"));
+    /* the abort: SUMMARY aborted=1 aborted_by=<check> abort_reason=<why>, loaded back by the SSH report */
+    at_manifest_abort(&m, "input.backspace", "cleanup_failed");
+    at_manifest_abort(&m, "later.check", "cancelled");   /* the first stays */
+    char summary[512];
+    CHECK(at_report_summary(summary, sizeof(summary), &m, 7) && strstr(summary, " ms=7 aborted=1 aborted_by=input.backspace abort_reason=cleanup_failed\n"));
+    memcpy(text + n, summary, strlen(summary) + 1); n += strlen(summary);
+    CHECK(at_manifest_parse(&m, manifest, strlen(manifest), error, sizeof(error)) == 0 && !m.aborted);
+    CHECK(at_report_load(&m, text, n, run, sizeof(run), &complete) == 1 && complete);
+    CHECK(m.aborted && !strcmp(m.aborted_by, "input.backspace") && !strcmp(m.abort_reason, "cleanup_failed"));
+    CHECK(m.checks[f].reason_failed && !strcmp(m.checks[f].reason, "process_lingers"));
+    /* a run that was not stopped writes the SUMMARY as before */
+    CHECK(at_manifest_parse(&m, manifest, strlen(manifest), error, sizeof(error)) == 0);
+    CHECK(at_report_summary(summary, sizeof(summary), &m, 7) && !strstr(summary, "aborted"));
+    /* item 6: the two "Connect to Mplayer.com" shortcuts (one target, no IconLocation) show one picture */
+    static struct at_menu_census k; int sub = 0, other = -1;
+    at_menu_census_init(&k);
+    CHECK(row(&k, 130, "Connect to Mplayer.com\tapplication-x-executable\t41\t3\t0\t9a\t9b\town\t5eed0001", &sub, &other) == AT_MENU_ROW_DISTINCT);
+    CHECK(row(&k, 130, "Connect to Mplayer.com (LAN)\tapplication-x-executable\t41\t4\t0\t9a\t9b\town\t5eed0001", &sub, &other) == AT_MENU_ROW_SHARED && other == 0);
+    CHECK(k.shared == 1 && !k.duplicates && !k.same[0]);
+    /* the same picture from two icon locations, or without one known: still a duplicate */
+    CHECK(row(&k, 130, "Other Game\tapplication-x-executable\t41\t5\t0\t9a\t9b\town\t5eed0002", &sub, &other) == AT_MENU_ROW_DUPLICATE);
+    CHECK(row(&k, 130, "Built-in\tutilities-x\t3\t9\t0\t9a\t9b\town\t00000000", &sub, &other) == AT_MENU_ROW_DUPLICATE);
+    CHECK(row(&k, 130, "Old desktop\tutilities-y\t3\t10\t0\t9a\t9b\town", &sub, &other) == AT_MENU_ROW_DUPLICATE && k.duplicates == 3);
+}
+
 /* fx-areafix1: the trial run's frame-test line (181 bytes) lost "complete=1" in a 160-byte payload. */
 static void test_frames_compact(void)
 {
@@ -1521,6 +1583,7 @@ int main(void)
     test_kernel();
     test_filter();
     test_menu_census();
+    test_areafix();
     test_frames_compact();
     test_gfx_predicates();
     test_games();

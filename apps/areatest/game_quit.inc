@@ -30,7 +30,7 @@ static int game_cleanup(struct app *a, struct at_check *c)
     at_figure(c->figures, sizeof(c->figures), "cleanup", error ? "failed" : "terminated");
     if (error) {
         at_figure_u(c->figures, sizeof(c->figures), "cleanup_error", (unsigned)-error);
-        a->closed = 1;
+        stop_run(a, "cleanup_failed");   /* fx-areafix item 4 */
     }
     mark("quit-cleanup", c->id, error ? "failed_stop_run" : "all_processes_exited");
     return error;
@@ -41,7 +41,7 @@ static void game_open_cleanup(struct app *a, struct at_check *c, uint32_t pid)
     else {
         /* No process identity was returned and no window identified it:
          * never terminate a previous family or continue past this launch. */
-        a->closed=1;
+        stop_run(a,"unknown_process");
         mark("quit-cleanup",c->id,"unknown_process_stop_run");
     }
 }
