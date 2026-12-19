@@ -431,6 +431,7 @@ class DeskuiTests(unittest.TestCase):
             cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
         self.assertIn("PASS G6 Properties", stdout)
         self.assertIn("PASS fx-areafix-life2 Program page", stdout)
+        self.assertIn("PASS fx-ntfsreparse Files Properties", stdout)
         self.check_frames(digests, G6_FRAMES, "G6")
 
     def test_files_cleanup(self):
@@ -443,7 +444,8 @@ class DeskuiTests(unittest.TestCase):
                                                      "apps/files/model.c"])
         self.assertIn("PASS Files model", stdout)
         self.assertIn("PASS fx-ntfsbeta round 2 Files: a junction is deleted as a link", stdout)
-        self.assertIn("PASS fx-ntfsbeta round 2 Files: a junction copy is refused before the destination changes", stdout)
+        self.assertIn("PASS fx-ntfsreparse Files: a junction copy copies its target's content into an ordinary folder", stdout)
+        self.assertIn("PASS fx-ntfsreparse Files: a move to another volume of a folder holding a junction is refused before anything is created", stdout)
 
     def test_files_native_operation_guard(self):
         stdout, _ = self.run_harness("files-operations-regression", [

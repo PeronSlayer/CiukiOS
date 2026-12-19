@@ -776,6 +776,20 @@ static void compress_progress_cases(const char *frames)
     puts("PASS fx-ntfswrite round 4 compressed blue and encrypted green in the listing, Folder Options switch on by default");
     tint_readability_cases();
 }
+/* fx-ntfsreparse: call 98 CIUKI_FILE_INFO_LINK as the kernel answers it
+ * (tests/host/win32/kernel32_ntfs.c reparse_phase runs the real one). */
+static unsigned link_calls;
+static int file_link(const char *path,struct ciuki_file_link *out)
+{
+    assert(!pthread_equal(main_thread,pthread_self())); link_calls++;
+    *out=(struct ciuki_file_link){.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(*out),.operation=CIUKI_FILE_INFO_LINK};
+    if (strstr(path,"Games link")) {
+        out->tag=0xA0000003u; out->kind=CIUKI_LINK_JUNCTION; out->flags=CIUKI_LINK_REACHABLE;
+        strcpy(out->target,"E:\\Games"); strcpy(out->path,"/mnt/e/Games"); return 0;
+    }
+    if (strstr(path,"Deduplicated")) { out->tag=0x80000013u; out->kind=CIUKI_LINK_OTHER; return 0; }
+    return -EINVAL;
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); main_thread=pthread_self(); fake_reset(); fake_image_tree();
@@ -1029,6 +1043,26 @@ int main(int argc,char **argv)
     puts("PASS fx-ntfswrite Compress attribute: shown only where the volume compresses, file and folder (with and without subfolders) on the worker, error reported");
     puts("PASS fx-nestdlg Confirm Attribute Changes: owned by the sheet, Cancel back to the sheet unchanged, OK applies with the choice (Apply keeps the sheet, OK closes it)");
     compress_progress_cases(argv[1]);
+    /* fx-ntfsreparse: Properties of a junction shows its target ("Target:"
+     * in the row of "Opens with:"), of another reparse point its tag; a
+     * plain file never asks (fails on 25273361b: no target shown). */
+    {
+        app.file_link=file_link; link_calls=0;
+        int junction=fake_create("/Documents/Games link",FM_DIR); assert(junction>=0);
+        fake_nodes[junction].meta.attributes=CIUKI_FILE_ATTRIBUTE_REPARSE_POINT;
+        int other=fake_file("/Documents/Deduplicated.bin",9,1); assert(other>=0);
+        fake_nodes[other].meta.attributes=CIUKI_FILE_ATTRIBUTE_REPARSE_POINT|CIUKI_ATTR_ARCHIVE;
+        sheet("/Documents/Games link");
+        assert(link_calls==1 && !strcmp(app.property_reparse,"E:\\Games") && !strcmp(app.property_general[2],"E:\\Games"));
+        assert(strstr(app.property_text,"\nTarget:\tE:\\Games")); cancel();
+        sheet("/Documents/Deduplicated.bin");
+        assert(link_calls==2 && !strcmp(app.property_reparse,"Reparse point 80000013") && strstr(app.property_text,"\nTarget:\tReparse point 80000013")); cancel();
+        sheet("/Documents/Plain.txt"); assert(link_calls==2 && !app.property_reparse[0] && !strstr(app.property_text,"Target:")); cancel();
+        files_test_wait(&app);
+        assert(!fake_vfs.rmdir(fake_vfs.ctx,"/Documents/Games link") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/Deduplicated.bin"));
+        app.file_link=NULL;
+        puts("PASS fx-ntfsreparse Files Properties: a junction's target, another reparse point's tag");
+    }
     compressible=0; app.compression_step=NULL; app.file_info=saved_info;
     files_test_wait(&app);
     assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Locked.bin") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/CSub/Child.txt") &&

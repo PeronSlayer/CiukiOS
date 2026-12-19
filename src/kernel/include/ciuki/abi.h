@@ -525,6 +525,9 @@ typedef uint64_t ciuki_sigset_t;
 #define ENAMETOOLONG 36
 #define ENOSYS 38
 #define ENOTEMPTY 39
+/* fx-ntfsreparse: a path crossed more than 63 junctions or symbolic links,
+ * or a loop of them (Win32 ERROR_CANT_RESOLVE_FILENAME, 1921). */
+#define ELOOP 40
 #define EPROTO 71
 #define CIUKI_EPROTO EPROTO
 #define EOVERFLOW 75
@@ -612,6 +615,7 @@ typedef uint64_t ciuki_sigset_t;
 #define CIUKI_ENAMETOOLONG ENAMETOOLONG
 #define CIUKI_ENOSYS ENOSYS
 #define CIUKI_ENOTEMPTY ENOTEMPTY
+#define CIUKI_ELOOP ELOOP
 #define CIUKI_EOVERFLOW EOVERFLOW
 #define CIUKI_EILSEQ EILSEQ
 #define CIUKI_EMSGSIZE EMSGSIZE
@@ -4973,6 +4977,33 @@ struct ciuki_file_holder {
     uint32_t owner; /* 20: out, CIUKI_HOLDER_OWNER_* */
     char process[32]; /* 24: out, NUL terminated */
     char object[48]; /* 56: out, NUL terminated */
+};
+/* fx-ntfsreparse: what a junction or symbolic link points to, call 98 with
+ * struct ciuki_file_link (operation LINK), for the Files Properties sheet.
+ * The path names the link itself (it is not followed, as stat). tag is the
+ * reparse tag (IO_REPARSE_TAG_MOUNT_POINT A0000003h, IO_REPARSE_TAG_SYMLINK
+ * A000000Ch, or another tag, kind OTHER, whose data is not interpreted);
+ * target is the link's print name as Windows stores it ("E:\Games",
+ * "..\Save", "Volume{GUID}\Data"); path is the native path the link leads
+ * to ("/mnt/e/Games") when flags has REACHABLE (the target exists and the
+ * caller may reach it), empty otherwise. Errors: EINVAL (record, or the
+ * object is no reparse point), ENOENT/ENOTDIR/EACCES as stat, EIO. */
+#define CIUKI_FILE_INFO_LINK 6u
+#define CIUKI_LINK_OTHER 0u
+#define CIUKI_LINK_JUNCTION 1u
+#define CIUKI_LINK_SYMBOLIC 2u
+#define CIUKI_LINK_RELATIVE 1u   /* flags: a relative symbolic link */
+#define CIUKI_LINK_REACHABLE 2u  /* flags: path names the target */
+#define CIUKI_LINK_TEXT 780u
+struct ciuki_file_link {
+    uint32_t version; /* 0: CIUKI_FILE_INFO_VERSION */
+    uint32_t size; /* 4: sizeof(struct ciuki_file_link) */
+    uint32_t operation; /* 8: CIUKI_FILE_INFO_LINK */
+    uint32_t tag; /* 12: out, reparse tag */
+    uint32_t kind; /* 16: out, CIUKI_LINK_OTHER, _JUNCTION, _SYMBOLIC */
+    uint32_t flags; /* 20: out, CIUKI_LINK_RELATIVE, _REACHABLE */
+    char target[780]; /* 24: out, UTF-8, NUL terminated */
+    char path[780]; /* 804: out, UTF-8, NUL terminated */
 };
 
 /* G14: startup recovery (docs/design/startup-recovery.md), syscall 99

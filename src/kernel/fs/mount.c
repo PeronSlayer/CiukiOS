@@ -329,7 +329,21 @@ static bool fat_partition(uint8_t type)
 /* An MBR type 07h partition that carries an NTFS boot sector gets a drive
  * letter and a read-only mount. Other type 07h contents (exFAT, HPFS) were
  * never mounted and still consume no letter. */
-static int ntfs_add(struct storage *s, unsigned disk, unsigned partition, struct blkdev *dev, const struct partition *part)
+/* fx-ntfsreparse: the Windows mount manager names an MBR basic volume by a
+ * 12-byte unique ID, the disk signature (MBR offset 440) followed by the
+ * partition's starting byte offset, both little-endian (winreg-kb
+ * "Mounted devices", HKLM\SYSTEM\MountedDevices; ReactOS mountmgr keeps
+ * the same IDs in each volume's remote database). A volume GUID link is
+ * mapped back to a letter through it (vfs_link_locked). */
+static unsigned mbr_unique_id(uint32_t signature, const struct partition *part, uint8_t id[12])
+{
+    uint64_t offset = part->start * 512u;
+    fs_wr32(id, signature);
+    fs_wr32(id + 4, (uint32_t)offset); fs_wr32(id + 8, (uint32_t)(offset >> 32));
+    return 12;
+}
+static int ntfs_add(struct storage *s, unsigned disk, unsigned partition, struct blkdev *dev, const struct partition *part,
+                    const uint32_t *signature)
 {
     unsigned slot = 0;
     while (slot < STORAGE_NTFS && s->ntfs[slot].present) slot++;
@@ -346,6 +360,7 @@ static int ntfs_add(struct storage *s, unsigned disk, unsigned partition, struct
     if (e == -FS_EINVAL) { cache_invalidate(&s->cache, &n->io, true); memset(n, 0, sizeof(*n)); return 0; }
     if (s->next_drive >= 26) { cache_invalidate(&s->cache, &n->io, true); memset(n, 0, sizeof(*n)); return -FS_ENOSPC; }
     n->present = true; n->disk = disk; n->partition = partition; n->drive = s->next_drive++;
+    if (signature) n->unique_id_length = (uint8_t)mbr_unique_id(*signature, part, n->unique_id);
     n->error = e;
     if (!e) storage_ntfs_mount(s, slot);
     return 0;
@@ -382,6 +397,7 @@ int storage_ntfs_mount(struct storage *s, unsigned slot)
     refresh_ntfs(n);
     int e = VFS_IO(&s->vfs,fs_ro_mount(&n->ro, &ntfs_ops, &s->cache, &n->io, 0, n->io.capacity));
     if (!e) e = vfs_attach_ro_locked(&s->vfs, d, &n->ro);
+    if (!e) vfs_volume_id_set_locked(&s->vfs, d, n->unique_id, n->unique_id_length);
     if (e && n->ro.mounted) VFS_IO_VOID(&s->vfs,fs_ro_unmount(&n->ro));
     n->mounting=false;
     n->error = e;
@@ -409,6 +425,7 @@ int storage_ntfs_unmount(struct storage *s, unsigned slot)
 struct boot_disk_scan {
     struct partition_table table;
     uint32_t boot_start,boot_count;
+    uint32_t signature; /* fx-ntfsreparse: MBR disk signature (unique IDs) */
     bool superfloppy;
     bool eligible[PARTITION_MAX];
 };
@@ -432,6 +449,7 @@ static int scan_disk(struct storage *s,unsigned disk,struct blkdev *dev,struct b
         scan->table.entries[0] = (struct partition){ .start = 0, .count = dev->capacity };
     } else if (e) return s->disk_errors[disk] = e;
     scan->boot_start=fs_rd32(mbr+454);scan->boot_count=fs_rd32(mbr+458);
+    scan->signature=fs_rd32(mbr+440);
     for(unsigned i=0;i<scan->table.count;i++) {
         const struct partition *p=&scan->table.entries[i];
         scan->eligible[i]=scan->superfloppy || fat_partition(p->type);
@@ -450,7 +468,7 @@ static int add_scanned_partition(struct storage *s,unsigned disk,struct blkdev *
 {
     struct partition *part=&scan->table.entries[i];int e;
     if (!scan->superfloppy && part->type == 0x07) {
-        e = ntfs_add(s, disk, i + 1, dev, part);
+        e = ntfs_add(s, disk, i + 1, dev, part, &scan->signature);
         if (e) return s->disk_errors[disk] = e;
         return 0;
     }
@@ -503,6 +521,10 @@ static int add_scanned_partition(struct storage *s,unsigned disk,struct blkdev *
             (v->conversion ? FAT_RO_WRITE_PROTECTED : 0)));
         if (v->read_gate) v->read_sequence = ++s->sequence;
         e = vfs_attach(&s->vfs, d, &v->fat);
+        if (!e && !scan->superfloppy) {
+            uint8_t id[12]; unsigned k = mbr_unique_id(scan->signature, part, id);
+            vfs_lock(&s->vfs,0); vfs_volume_id_set_locked(&s->vfs, d, id, k); vfs_unlock(&s->vfs);
+        }
     }
     v->error = e;
     return 0;

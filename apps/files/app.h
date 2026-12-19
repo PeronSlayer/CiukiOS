@@ -486,6 +486,9 @@ struct files_app {
     unsigned disk_tool_drives[26], disk_tool_count;
     uint32_t disk_low_seen;
     int (*file_info)(const char *, struct ciuki_file_info *);
+    /* fx-ntfsreparse: a junction's or symbolic link's target (call 98 LINK). */
+    int (*file_link)(const char *, struct ciuki_file_link *);
+    char property_reparse[260];
     int (*set_attributes)(const char *, uint32_t);
     int (*set_label)(unsigned, const char *);
     int (*version_info)(const char *, char *, size_t);

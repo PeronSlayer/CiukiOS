@@ -129,6 +129,10 @@ struct storage_ntfs {
     bool removable;        /* fx-usbstick: removable medium (USB), owned by its storage_volume */
     const struct fs_ro_ops *ops; /* fx-usbstick: exfat_ops or ntfs_ops; NULL = ntfs_ops (fixed) */
     uint64_t reads, writes, flushes;
+    /* fx-ntfsreparse: the mount manager's unique ID of an MBR volume (disk
+     * signature, then the partition's byte offset, little-endian; winreg-kb
+     * "Mounted devices"), published per letter for \??\Volume{GUID} links. */
+    uint8_t unique_id[12], unique_id_length;
 };
 /* f9-02: raw whole-disk access and the destination lease (disklease.c,
  * cd-setup-plan.md 5.3). Protected by the VFS namespace lock. */

@@ -44,8 +44,9 @@ enum fm_kind { FM_KIND_FOLDER, FM_KIND_TEXT, FM_KIND_APP, FM_KIND_IMAGE, FM_KIND
 enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u, FM_TIME_ONLY_MODIFIED = 4u };
 #define FM_ATTR_VIEW 0x80000000u /* enumeration/GET metadata, never set on FAT */
 /* fx-ntfsbeta: an NTFS reparse point (a junction, a symbolic link;
- * CIUKI_FILE_ATTRIBUTE_REPARSE_POINT): its content is never opened, so a job
- * renames or deletes it as one item and never enters it. */
+ * CIUKI_FILE_ATTRIBUTE_REPARSE_POINT): a job renames, deletes or measures it
+ * as one item and never enters it; fx-ntfsreparse: a copy enters a junction
+ * (the kernel follows it) and copies its target's content. */
 #define FM_ATTR_REPARSE 0x400u
 #define FM_REPARSE_DIR(m) ((m)->type == FM_DIR && ((m)->attributes & FM_ATTR_REPARSE))
 struct fm_meta {
@@ -262,7 +263,8 @@ struct fm_job {
     uint64_t file_bytes;
     unsigned total_items, items_done;
     int counting;
-    struct fm_totals { uint64_t bytes; unsigned items; } *totals;
+    /* links: junctions inside a moved folder (fx-ntfsreparse, review L7). */
+    struct fm_totals { uint64_t bytes; unsigned items, links; } *totals;
     struct fm_meta property_meta;
     char created[FM_CREATED][FM_NAME]; unsigned created_count;
     /* fx-17: a move publishes the complete copy before removing its source.

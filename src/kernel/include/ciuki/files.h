@@ -108,6 +108,11 @@ struct px_path {
      * component may be an entry whose content the filesystem does not open
      * (fs_ro_lookup_entry). */
     bool entry_leaf;
+    /* fx-ntfsreparse: out, how many junctions and symbolic links the walk
+     * followed (0: none); hop is the resolver's own state, never set by a
+     * caller. */
+    uint8_t reparsed;
+    struct px_hop *hop;
 };
 struct file_ledger { uint32_t nodes, descriptions, pins; };
 
@@ -278,6 +283,16 @@ int px_resolve_entry_as_locked(struct px_namespace *, struct px_node *cwd, const
                                const struct security_subject *, struct px_path *);
 int px_open_as_locked(struct px_namespace *, struct px_node *, const char *, uint32_t,
                       struct file_description *, const struct security_subject *);
+/* fx-ntfsreparse: kernel-internal px_open_as_locked flag, never an O_* bit
+ * (file_open_flags refuses it from user space): a junction or symbolic link
+ * named last is opened itself, for reading its attributes only (Win32
+ * CreateFile FILE_FLAG_OPEN_REPARSE_POINT: "Normal reparse point processing
+ * will not occur; CreateFile will attempt to open the reparse point"). Any
+ * other object opens as without the flag. */
+#define PX_O_ENTRY 0x40000000u
+/* fx-ntfsreparse: call 98 CIUKI_FILE_INFO_LINK (abi.h struct ciuki_file_link). */
+int px_file_link_as_locked(struct px_namespace *, struct px_node *cwd, const char *path,
+                           struct ciuki_file_link *, const struct security_subject *);
 int px_mkdir_as_locked(struct px_namespace *, struct px_node *, const char *, uint32_t,
                        const struct security_subject *);
 int px_create_hint_as_locked(struct px_namespace *, struct px_node *, const char *, uint8_t,

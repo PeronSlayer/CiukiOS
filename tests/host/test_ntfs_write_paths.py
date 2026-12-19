@@ -192,16 +192,19 @@ class NtfsWritePaths(unittest.TestCase):
     def test_vfs_renames_and_deletes_encrypted_files_and_reparse_points(self):
         """fx-ntfsbeta round 2 (fails on 1254b3c26): an EFS-encrypted file, a
         junction and a symbolic link through the VFS (DOS INT 21h, the native
-        callers): stat and find answer, the content is refused (EOPNOTSUPP,
-        as the junction's inside), rename and delete work by name, the
-        junction goes with rmdir and its target stays; ntfs-3g and the
-        independent checker find the volume consistent afterwards."""
+        callers): stat and find answer, the EFS content is refused
+        (EOPNOTSUPP), rename and delete work by name, the junction goes with
+        rmdir and its target stays; ntfs-3g and the independent checker find
+        the volume consistent afterwards. fx-ntfsreparse: the relative
+        symbolic link now opens its target (Target\\kept.txt), and the
+        junction is followed to "E:\\Opaque\\Target", on a letter nothing
+        is mounted on here: path not found (ENOTDIR, DOS error 3)."""
         volume = RW.mkimg(OUT / f"{self._testMethodName}.vol", mib=64)
         opaque_entries(volume)
         disk = OUT / f"{self._testMethodName}.disk"; FIX.disk_image(volume, disk)
         out = self.run_bin("test_ntfs", disk, "opaque").stdout
         rows = {f[1]: f[2:] for f in (l.split("\t") for l in out.splitlines()) if f[0] == "O"}
-        self.assertEqual(rows, {"open_efs": ["-95"], "open_link": ["-95"], "through_junction": ["-95"],
+        self.assertEqual(rows, {"open_efs": ["-95"], "open_link": ["0"], "through_junction": ["-20"],
                                 "rename_efs": ["0"], "rename_link": ["0"], "rename_junction": ["0"],
                                 "rename_onto_link": ["-17"], "old_name": ["-2"], "delete_junction": ["-13"],
                                 "delete_efs": ["0"], "delete_link": ["0"], "rmdir_junction": ["0"],

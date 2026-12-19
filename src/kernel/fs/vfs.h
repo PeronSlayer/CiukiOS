@@ -372,6 +372,14 @@ struct vfs {
     struct fs_ro_volume *ro_volumes[26];
     uint32_t image_uid[26], image_session[26]; /* virtual optical visibility; 0 session = ordinary drive */
     uint32_t generation[26];
+    /* fx-ntfsreparse: each letter's Windows mount manager unique ID (an MBR
+     * partition: the disk signature, then the partition's byte offset, 12
+     * bytes little-endian; winreg-kb "Mounted devices"), valid while
+     * volume_id_generation[d] equals generation[d] (set after the attach).
+     * A Volume{GUID} junction reaches the letter whose ID its volume's
+     * mount manager database names (vfs_link_locked). */
+    uint8_t volume_id[26][24], volume_id_length[26];
+    uint32_t volume_id_generation[26];
     struct vfs_node nodes[VFS_NODES];
     struct vfs_description descriptions[VFS_DESCRIPTIONS];
     struct vfs_table *tables[VFS_TABLES];
@@ -461,6 +469,8 @@ void vfs_reserve_locked(struct vfs *, uint32_t drives);
  * deadline or cancellation (0, or -VFS_ETIMEOUT/-VFS_ECANCELLED/-FS_EBUSY
  * with nothing reserved). */
 int vfs_reserve_request_locked(struct vfs *, uint32_t drives, const struct vfs_request *);
+/* fx-ntfsreparse: reserve drives now or -FS_EBUSY, never waiting (vfs.c). */
+int vfs_reserve_try_locked(struct vfs *, uint32_t drives);
 void vfs_reserve_file_locked(struct vfs *, uint32_t drives,struct vfs_file_identity *);
 void vfs_unlock(struct vfs *);
 /* Diagnostic tag only: call under namespace before starting a mutation. */
@@ -634,6 +644,19 @@ static inline bool vfs_letter_taken(struct vfs *v, unsigned d) { return vfs_driv
  * removes the letter, even with live descriptions. No media writes. */
 int vfs_ro_check_locked(struct vfs *, unsigned drive);
 void vfs_ro_expire_locked(struct vfs *, unsigned drive);
+/* ---- fx-ntfsreparse: junctions and symbolic links (fs_ro.h) -------------
+ * vfs_volume_id_set_locked records drive's mount manager unique ID (at most
+ * 24 bytes) for the volume attached there now. vfs_link_locked reads the
+ * reparse point id of the fs_ro volume on drive (its letter reserved) and
+ * maps its target: 0 with *target the drive it names (FS_RO_LINK_DRIVE; a
+ * Volume{GUID} through the remote database of drive's own volume,
+ * "\System Volume Information\MountPointManagerRemoteDatabase", as the
+ * mount manager restores mount points; ROOTED and RELATIVE: drive itself).
+ * -FS_ENOENT when the target volume is not mounted (path not found),
+ * -FS_EOPNOTSUPP for a reparse point CiukiOS does not follow (it stays an
+ * entry, fx-ntfsbeta), other errors as the read. */
+void vfs_volume_id_set_locked(struct vfs *, unsigned drive, const void *id, unsigned length);
+int vfs_link_locked(struct vfs *, unsigned drive, uint64_t id, struct fs_ro_link *, unsigned *target);
 int vfs_detach(struct vfs *, unsigned drive); /* durable unmount, refuses opens */
 /* Namespace and full removal-set reservations held continuously since
  * reference preflight and durable preparation. Publication only, no veto. */
@@ -853,6 +876,11 @@ int vfs_find_next(struct vfs_table *, struct vfs_find *, struct fat_entry *);
 int vfs_find_first_at(struct vfs_table *, const char *pattern, uint8_t mask, struct vfs_find *,
                       struct fat_entry *, struct fat_dir_hint *);
 int vfs_find_next_at(struct vfs_table *, struct vfs_find *, struct fat_entry *, struct fat_dir_hint *);
+/* fx-ntfsreparse: the reparse tag of the entry name a read-only provider
+ * search just returned (WIN32_FIND_DATA dwReserved0: "If the dwFileAttributes
+ * member includes the FILE_ATTRIBUTE_REPARSE_POINT attribute, this member
+ * specifies the reparse tag"); takes the namespace lock itself. */
+int vfs_find_reparse_tag(struct vfs *, const struct vfs_find *, const char *name, uint32_t *tag);
 bool vfs_dos_match(const char *pattern, const char *short_name);
 int vfs_rename(struct vfs_table *, const char *from, const char *to);
 /* Same subject/share checks; reserves new LFN slots for archive restoration.

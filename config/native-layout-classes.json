@@ -13213,6 +13213,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4b3f926066c7be748d3f724388a92be865594879de848a72db9c8a10b406fd5e", [5815]],
          ["b6bc834409d53415b35bf87a9820603dbee1224aabe8f088663f0d7df707cfdb", [6501]],
          ["5904c5c0e333b9ba7a5d719bdf5b16427760ee8727ff9ebe41e5f2d31d8d9201", [5402]],
          ["8b360b44c8e60ee41a7d48a39b663bf9936e71c73e14bccf6ad8fa4b4c479d29", [5401]],
@@ -34128,6 +34129,7 @@
     "src/kernel/fs/mount.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["15ccd9286aafae53d069a1e5bada5d2cfb0c2874f54aff9cbcbe3e0322a9c131", [335]],
          ["10237933a4604fa0c1ab930f81750a5c30f7f77324bf16a9a5aa8f28c62a172f", [3343]],
          ["99eb77ae1adb985d00cea06ab4e34dbe73fa47c8dfa1e48d05414a1560840c2a", [3941]],
          ["011893036976834794b9ac57baa602ef0ba1f56b885016caba43b1c58d085139", [3554]],
@@ -35704,6 +35706,7 @@
     "src/kernel/fs/vfs.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["caa5e12614f2d151e6b1915f0e68eac40525643d47370c2483ee354c3ce1320f", [653]],
          ["467dc8e90285116dd26764e510ab836a6e8350073f7888e6825d299339dc6069", [12]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -35720,6 +35723,8 @@
     "src/kernel/include/ciuki/abi.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["acc328b9100a6c41c4e3c6bacaff2cf8e659a06d1e90040f680bd9ef2e0748bf", [4988]],
+         ["f259b22fc964f046647b7a65273c68efaf532dddc97a76c8fceea64661ceee63", [4986]],
          ["5cfbb9d2d7b2cbcfa2a89a5b9737289250fc23bf361b9bc6c2f82c66db01808e", [5805]],
          ["a8b431e849071c6589e06cb9658f0d7fcbadb6694b73044e64381f8b2f839ed1", [4436]],
          ["34ca59536333b793b40dc072d09a121bac83077c49350ad43eb3f314d5a178bb", [7396]],

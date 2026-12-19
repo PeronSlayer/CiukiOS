@@ -762,9 +762,11 @@ BOOL W32API SetFileTime(HANDLE h, const FILETIME *c, const FILETIME *a,
 }
 static int find_data(const struct ciuki_w32_file_info *f,
                      WIN32_FIND_DATAA *out) {
+  /* fx-ntfsreparse: dwReserved0 is the reparse tag of a reparse point. */
   WIN32_FIND_DATAA d = {.attributes = f->attributes,
                         .size_high = f->size_high,
-                        .size_low = f->size_low};
+                        .size_low = f->size_low,
+                        .reserved = {f->attributes & 0x400u ? f->reparse_tag : 0, 0}};
   int64_t bias = k32_current_bias();
   d.creation = fattime_bias(f->create_date, f->create_time, bias);
   d.access = fattime_bias(f->access_date, 0, bias);

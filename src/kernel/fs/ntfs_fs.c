@@ -322,13 +322,23 @@ static int root_node(struct fs_ro_volume *v, struct fs_ro_node *out)
     return 0;
 }
 /* Validates an id (sequence number included) and reports its authoritative
- * size; unsupported or damaged content returns its error here. */
+ * size; unsupported or damaged content returns its error here.
+ * fx-ntfsreparse (review L9): content the library does not open (an EFS
+ * file, a reparse point) still fills out from its record (ntfs_ro_entry)
+ * with status EOPNOTSUPP, returned as the error: fs_ro_refresh_entry. */
 static int metadata(struct fs_ro_volume *v, uint64_t id, struct fs_ro_node *out)
 {
     struct ntfs_fs *s = v->state; struct ntfs_ro_node n;
     if (!s) return -FS_EIO;
     s->io_error = 0;
-    int e = result(s, ntfs_ro_open(s->lib, id, &n)); if (e) return e;
+    int e = result(s, ntfs_ro_open(s->lib, id, &n));
+    if (e == -FS_EOPNOTSUPP && !s->io_error) {
+        int x = result(s, ntfs_ro_entry(s->lib, id, &n)); if (x) return x;
+        fill_mode(out, id, 0, n.size, n.directory, n.attributes, writable(v));
+        out->create_time=n.create_time; out->access_time=n.access_time; out->write_time=n.write_time;
+        out->status = e; return e;
+    }
+    if (e) return e;
     fill_mode(out, id, 0, n.size, n.directory, n.attributes, writable(v));
     out->create_time=n.create_time; out->access_time=n.access_time; out->write_time=n.write_time;
     /* fx-ntfswrite round 3: the size on disk, and whether compression works. */
@@ -457,6 +467,14 @@ static int resolve_nodes(struct ntfs_fs *s)
             r->create_time=n.create_time; r->access_time=n.access_time; r->write_time=n.write_time;
         }
         else { r->size = 0; r->status = e; }
+        /* fx-ntfsreparse (review L9): an EFS file or a reparse point is
+         * listed with its own times, flags and size (Windows' FindFirstFile
+         * reports them; the content stays unopened). */
+        if (e == -NTFS_RO_EOPNOTSUPP && !ntfs_ro_entry(s->lib, r->ref, &n)) {
+            r->size=n.size; r->directory=n.directory!=0; r->attrs=n.attributes;
+            r->create_time=n.create_time; r->access_time=n.access_time; r->write_time=n.write_time;
+        }
+        if (s->io_error) return result(s, -NTFS_RO_EIO);
     }
     return 0;
 }
@@ -657,7 +675,16 @@ static int label_ntfs(struct fs_ro_volume *v, const char *label)
     }
     return e;
 }
+/* fx-ntfsreparse: the $REPARSE_POINT value of a junction or symbolic link
+ * (ntfs_ro_reparse), for fs_ro_link. */
+static int reparse_ntfs(struct fs_ro_volume *v, uint64_t id, void *buf, size_t cap, size_t *length)
+{
+    struct ntfs_fs *s = v->state; if (!s) return -FS_EIO;
+    s->io_error = 0;
+    return result(s, ntfs_ro_reparse(s->lib, id, buf, cap, length));
+}
 static const struct fs_ro_write_ops ntfs_write_ops = { create_ntfs, write_ntfs, resize_ntfs, remove_ntfs,
     rename_ntfs, attr_ntfs, times_ntfs, sync_ntfs, free_ntfs, compression_ntfs, label_ntfs };
 const struct fs_ro_ops ntfs_ops = { "ntfs", probe, mount_ntfs, unmount_ntfs, root_node, lookup_ntfs,
-    readdir_ntfs, read_file, metadata, generation, FS_RO_STREAM_SYNTAX | FS_RO_DRIVER_COLLATION, ntfs_space, &ntfs_write_ops };
+    readdir_ntfs, read_file, metadata, generation, FS_RO_STREAM_SYNTAX | FS_RO_DRIVER_COLLATION, ntfs_space, &ntfs_write_ops,
+    reparse_ntfs };

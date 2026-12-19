@@ -100,6 +100,8 @@ static uint32_t dos_error(int e) {
     return 120;
   case -EOPNOTSUPP:
     return 50;
+  case -ELOOP: /* fx-ntfsreparse: more than 63 reparse points, or a loop */
+    return 1921; /* ERROR_CANT_RESOLVE_FILENAME */
   default:
     return 87;
   }
@@ -1346,6 +1348,13 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         struct ciuki_w32_file_info info;
         file_info(&info, entry, entry->size, entry->provider_times ? entry->provider_ext : 0);
         if (state->search.namespace_view) info.attributes = (info.attributes & ~128u) | CIUKI_FILE_ATTRIBUTE_REPARSE_POINT;
+        /* fx-ntfsreparse: dwReserved0, the tag of a junction, symbolic link
+         * or other reparse point; a namespace view presents itself as a
+         * junction (IO_REPARSE_TAG_MOUNT_POINT). */
+        if (state->search.namespace_view) info.reparse_tag = FS_RO_TAG_MOUNT_POINT;
+        else if (entry->provider_times && (entry->provider_ext & FS_RO_EXT_REPARSE) &&
+                 vfs_find_reparse_tag(s->vfs, &state->search, entry->name, &info.reparse_tag))
+          info.reparse_tag = 0;
         if (a->bytes != sizeof(info) ||
             copy_to_user(a->buffer, &info, sizeof(info)))
           error = 998;
@@ -1901,7 +1910,17 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       /* fx-netprint: CreateFile("\\\\server\\printer", GENERIC_WRITE) is a
        * print job; a printer root has nothing to resolve first. */
       bool print = !device_name && np_print_request && np_print_request(path, flags);
-      bool exists = !print && path[0] && !px_resolve_as_locked(s, cwd, path, true, px_process_subject(p), &r) && r.node;
+      /* fx-ntfsreparse: FILE_FLAG_OPEN_REPARSE_POINT (0x00200000) opens a
+       * junction or symbolic link itself (PX_O_ENTRY), for its attributes. */
+      bool link_entry = (a->flags & 0x00200000u) != 0;
+      int probe = print || !path[0] ? -ENOENT :
+                  link_entry ? px_resolve_entry_as_locked(s, cwd, path, true, px_process_subject(p), &r)
+                             : px_resolve_as_locked(s, cwd, path, true, px_process_subject(p), &r);
+      bool exists = !probe && r.node;
+      /* fx-ntfsreparse: the folder behind a link is missing (a dangling
+       * junction or symbolic link, an unmounted target volume). */
+      bool link_path_missing = probe == -ENOENT && !print && path[0] && r.reparsed;
+      if (link_entry && exists) flags |= PX_O_ENTRY;
       if(exists && r.node->kind==PX_COM && (a->share || a->disposition!=3)) error=87;
       /* fx-cfgloss: a DOS device name opens the device whatever the
        * disposition (the null device and a printer port take no create or
@@ -1985,6 +2004,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
             px_changed_locked(d->node);
         }
         uint32_t mapped_error = file_path_error(e, s->vfs, full, full2);
+        /* fx-ntfsreparse: a name behind a junction or symbolic link whose
+         * target is missing or not mounted is ERROR_PATH_NOT_FOUND. */
+        if (e == -ENOENT && link_path_missing) mapped_error = 3;
         vfs_unlock(s->vfs);
         if (!error && !e) {
           struct w32_object *o = w32_object_new(W32_OBJ_FILE);
@@ -2112,7 +2134,11 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
        * between the resolution and the attribute transaction. */
       uint32_t turn = 0;
       e = px_turn_take_path_locked(s, cwd, path, &turn);
-      if (!e) e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
+      /* fx-ntfsreparse (review L9): the name itself, an EFS file, a
+       * junction or a symbolic link included (Microsoft Learn "Symbolic Link
+       * Effects on File Systems Functions": SetFileAttributes acts on the
+       * link), so a read-only one can be made deletable. */
+      if (!e) e = px_resolve_entry_as_locked(s, cwd, path, false, px_process_subject(p), &r);
       if (!e) {
         if(r.node->network) {
           struct np_info info=r.node->network->info; info.attributes=(info.attributes&16)|(a->flags&39u);

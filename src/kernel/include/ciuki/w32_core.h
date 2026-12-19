@@ -128,6 +128,9 @@ struct __attribute__((packed, aligned(4))) ciuki_w32_file_info {
   char name[768], alias[40]; /* VFS UTF-8 names */
   uint64_t file_id; /* FAT location or retained unlink generation; zero if unavailable. */
   uint32_t volume_serial;
+  /* fx-ntfsreparse: W32_F_FIRST/W32_F_NEXT, the reparse tag of an entry with
+   * FILE_ATTRIBUTE_REPARSE_POINT (WIN32_FIND_DATA dwReserved0); zero otherwise. */
+  uint32_t reparse_tag;
 };
 struct ciuki_w32_disk_info {
   uint32_t drives;
@@ -222,7 +225,7 @@ struct ciuki_w32_system_args {
   uint32_t action, handle, value, low, high, extra, result, error;
 };
 _Static_assert(sizeof(struct ciuki_w32_file_args) == 72, "file wire");
-_Static_assert(sizeof(struct ciuki_w32_file_info) == 844, "file info wire");
+_Static_assert(sizeof(struct ciuki_w32_file_info) == 848, "file info wire");
 _Static_assert(sizeof(struct ciuki_w32_disk_info) == 160, "disk wire");
 _Static_assert(sizeof(struct ciuki_w32_system_args) == 48, "system wire");
 struct ciuki_w32_startup {
