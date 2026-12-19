@@ -576,7 +576,8 @@ static int32_t W32API event_wait(void *p,int32_t timeout,int32_t *code){
     /* fx-gtad3d round 6: a stream that already completed in this run ends
      * the wait at once, also when its EC_COMPLETE was taken before (Wine
      * 10.0 filtergraph.c MediaEvent_WaitForCompletion waits on the graph's
-     * completion event, set at EC_COMPLETE and reset by the next run). */
+     * completion event, which stays set once EC_COMPLETE arrived). Here a
+     * new run or a seek clears the completed state (review r3). */
     if(g->eos==EC_COMPLETE && g->delivered){LeaveCriticalSection(&g->event_guard);*code=EC_COMPLETE;return 0;}
     LeaveCriticalSection(&g->event_guard);
     uint32_t left=WAIT_INFINITE;
