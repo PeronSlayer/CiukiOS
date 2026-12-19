@@ -511,10 +511,47 @@ Directive `docs/directives/sec-user-06.md`; binding cases in
 - **Suite `sec-users`** (`"acceptance": true`, profile qemu-t23):
   `scripts/test/acceptance.sh --suite sec-users` (`--list` validates and lists any
   acceptance suite without QEMU). Cases a runtime hook does not yet allow are
-  `pending` (not run, never counted as a pass) and name the host evidence that
+  `pending` (not run, never a runner pass) and name the host evidence that
   covers them: su-02-setup (no CD installation path in the runner), su-10-resume
   (no qualified virtual standby provider), su-r2-status, su-r2-profile,
   su-r1-dos, su-r1-restart, su-r1-console.
+- **Pending cases in a release gate** (fx-secusers2, lead decision 3, 2026-12-19).
+  A pending declaration may name `host_tests`: unittest modules under
+  `tests/host`, optionally narrowed to `::Class` or `::Class.method`
+  (`tests/host/security/test_accounts.py`), and `evidence_gates`: further
+  recorded gates of `config/release-gates.json`. `scripts/test/acceptance.py`
+  validates both fields; the runner itself ignores them and still ends the
+  case `not_run` as `pending ...`. `scripts/release_gates.py` counts such a
+  case as passed for its QEMU gate only when all of these hold:
+  - the runner ended it `not_run` with a `pending ...` reason on the release
+    media (its `image.sha256`), and its declaration is not `blocking`;
+  - the newest `host-sweep` record for the report's source commit (and the
+    current host-sweep definition) is PASS;
+  - every gate in `evidence_gates` has a PASS record for the report's identity
+    (`t23-standby-resume`: the SU-10 standby/resume on the T23;
+    `h06-fork`: the H06 INT 25h/26h/7305h cell on the CiukiDOS fork, which
+    `make test-host` skips unless `CIUKI_H06_FORK=1`).
+
+  Missing, failed, incomplete or stale (other commit, other media, changed
+  definition) evidence, a declaration without host tests, a blocking pending
+  case and any other `not_run` row keep the gate INCOMPLETE; a `fail` row, or
+  a pending row whose embedded verdict is not `not_run`, still fails it. The
+  stored runner record keeps the runner's own verdict (INCOMPLETE while a
+  pending case did not run): the report applies the evidence for the identity
+  it reports on, so a later host-sweep or hardware record changes the report
+  without re-recording the runner summary, and a later failure withdraws it.
+  The PASS row names the cases it counted.
+  Why a host-sweep PASS proves the named tests ran:
+  `tests/host/test_release_gates.py` (part of the sweep) checks every named
+  test exists, is collected by the sweep's discovery (`test*.py` modules in
+  regular packages, no `load_tests`), and is neither skip-decorated in the
+  sweep's environment nor calls `skipTest`. The Python documentation states
+  that discovery only enters subdirectories with `__init__.py` and that a run
+  whose tests were skipped still ends "OK"
+  ([unittest](https://docs.python.org/3/library/unittest.html), Test Discovery;
+  Skipping tests and expected failures), so a sweep PASS alone would not
+  show that a skipped test ran. A host-sweep PASS is still not a runtime run:
+  the pending case stays pending in the runner's own verdict and summary.
 - **Why not a fw_cfg test request.** A fw_cfg request sets `CBI_F_TEST_REQUEST`,
   and `probes_main` then replaces the ordinary boot: no supervisor, LOGON or
   desktop unless a probe is admitted like `f5:q3-lease-eio`, a verbose console,

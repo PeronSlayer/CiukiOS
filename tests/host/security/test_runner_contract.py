@@ -196,16 +196,48 @@ class SuiteWiring(unittest.TestCase):
         self.assertEqual(sorted(c['id'] for c in pending),
                          ['su-02-setup', 'su-10-resume', 'su-r1-console', 'su-r1-dos', 'su-r1-restart', 'su-r2-profile',
                           'su-r2-status'])
+        # fx-secusers2 (lead decision 3): the release gate counts a pending case
+        # only through the host tests it names (host-sweep of the same commit)
+        # and the recorded gates it names; both fields use one pattern.
+        import release_gates   # scripts/, on the path through acceptance
+        self.assertEqual(acceptance.PENDING_HOST_TEST.pattern, release_gates.HOST_TEST.pattern)
+        self.assertEqual(acceptance.PENDING_GATE.pattern, release_gates.GATE_ID.pattern)
+        inventory = {g['id']: g for g in json.loads((ROOT / 'config/release-gates.json').read_text())['gates']}
         for case in pending:
             with self.subTest(case=case['id']):
                 self.assertRegex(case['pending']['directive'], r'H\d\d')
                 self.assertTrue(case['pending']['reason'])
+                self.assertFalse(case['pending'].get('blocking', False))
+                self.assertTrue(case['pending']['host_tests'])
+                self.assertIsNotNone(release_gates.pending_evidence(case))
+                for gate in case['pending'].get('evidence_gates', []):
+                    self.assertIn(inventory[gate]['kind'], release_gates.EVIDENCE_KINDS)
+                    self.assertTrue(inventory[gate]['required'])
                 session = acceptance.Session(case, '00000000', OUT, ROOT)
-                with self.assertRaises(acceptance.EvidenceNotRun):
+                with self.assertRaises(acceptance.EvidenceNotRun) as raised:
                     session.precheck()
+                self.assertTrue(str(raised.exception).startswith('pending '))   # release_gates.pending_row
+        named = {c['id']: c['pending'].get('evidence_gates', []) for c in pending}
+        self.assertEqual(named.pop('su-10-resume'), ['t23-standby-resume'])   # SU-10: a T23 standby/resume record
+        self.assertEqual(named.pop('su-r1-dos'), ['h06-fork'])   # INT 25h/26h/7305h on the fork, outside make test-host
+        self.assertEqual(set(map(tuple, named.values())), {()})
+        self.assertEqual(inventory['t23-standby-resume']['kind'], 'physical machine')
+        self.assertIn('CIUKI_H06_FORK=1', inventory['h06-fork']['command'])
         rows = [{'case': c['id'], 'outcome': 'not_run', 'reason': 'pending x: y', 'evidence': {'reason': 'pending x: y'}}
                 for c in pending]
         self.assertEqual(acceptance.verdict(rows)[0], 'ACCEPTED')
+        # The suite schema refuses malformed evidence and evidence on a required pending case.
+        base = next(c for c in self.raw['cases'] if c['id'] == 'su-r2-status')
+        acceptance.validate_case(base)
+        for bad in ({'host_tests': []}, {'host_tests': ['tests/host/security/accounts_test.c']},
+                    {'host_tests': ['tests/other/test_x.py']}, {'host_tests': ['tests/host/security/test_accounts.py'] * 2},
+                    {'host_tests': ['tests/host/security/test_accounts.py::A.b.c']},
+                    {'evidence_gates': ['host-sweep']}, {'evidence_gates': ['T23']}, {'blocking': True}):
+            with self.subTest(bad=bad):
+                case = json.loads(json.dumps(base))
+                case['pending'].update(bad)
+                with self.assertRaises(acceptance.res.Refusal):
+                    acceptance.validate_case(case)
 
     def test_typed_secrets_are_asserted_off_the_serial_port(self):
         """Every case that types a password asserts it never appears on the
@@ -468,6 +500,9 @@ class RecordFormats(unittest.TestCase):
         wait = pattern(steps['stbob-done']['wait'][1], newbob_uid='1001')
         self.assertEqual(wait.match(begin)['stbob_profile'], 'Bob')
         self.assertRegex(begin.replace('profile=Bob', 'profile=u000003e9'), wait)   # the legacy layout still matches
+        # fx-secusers2 (review r1 L6): "-" is what sectest writes when no profile resolves, never a leaf.
+        self.assertIn('char leaf[ST_PROFILE_LEAF] = "-";', (ROOT / source).read_text())
+        self.assertNotRegex(begin.replace('profile=Bob', 'profile=-'), wait)
         differ = next(a for a in su04['assertions'] if a['name'] == 'profiles-differ')
         guest = begin.replace('uid=1001', 'uid=501').replace('545', '546').replace('standard', 'guest').replace('Bob', 'Guest')
         self.assertNotRegex(guest, pattern(differ['pattern'], stbob_profile='Bob'))
@@ -533,6 +568,33 @@ class RecordFormats(unittest.TestCase):
                         continue
                     with self.subTest(suite=path.name, case=case['id'], step=before.get('name')):
                         self.assertFalse(any(re.search(w, record) for w in waits(before)))
+
+    def test_welcome_count_assertions_tolerate_a_refused_list(self):   # fx-secusers2 (review r1 L1)
+        """A refused first Welcome LIST (ACCOUNT holds one active job, the UI
+        role gets EAGAIN) keeps count 0 and is recorded as accounts=0 until the
+        one-second retry (apps/logon/ui.c list, view_record). The su-01 and
+        su-13 "max 0" assertions test only for extra accounts; their "min 1"
+        companions still require the real list."""
+        source = (ROOT / 'apps/logon/ui.c').read_text()
+        body = source[source.index('static void list(struct lui *u)'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('{ u->list_valid=0; u->count=0; u->dirty=1; return; }', body)
+        self.assertIn('list(u); if (!u->list_valid) u->retry_until=now+1000;', source)
+
+        def line(n):
+            return '[user 10] ' + render('apps/logon/ui.c', '[logon-ui] view mode=%s', ['m', 'v', 'i', 'a', 's'],
+                                         m='welcome', v='list', i=3, a=n, s='none')
+        extra = set(range(2, 19)) | {99, 180}
+        expected = {('su-01-ready', 'welcome-lists-ciukiuser', 'min'): {1},
+                    ('su-01-ready', 'welcome-lists-no-other-account', 'max'): extra,
+                    ('su-13-crash', 'coherent-store', 'min'): {1, 2},
+                    ('su-13-crash', 'no-incoherent-store', 'max'): extra - {2}}
+        for (cid, name, bound), hits in expected.items():
+            check = next(a for a in self.sec[cid]['assertions'] if a['name'] == name)
+            self.assertEqual(check.get(bound), 0 if bound == 'max' else 1, name)
+            for n in (*range(0, 19), 99, 180):
+                with self.subTest(case=cid, assertion=name, accounts=n):
+                    self.assertEqual(bool(pattern(check['pattern']).search(line(n))), n in hits)
 
     def test_selftest_figure_line(self):
         desktop = (ROOT / 'apps/desktop/desktop.c').read_text()
@@ -647,7 +709,7 @@ class Replay(unittest.TestCase):
                {'template': 'boot', 'prefix': 'x', 'user': 'Bob'})
         for step in bad:
             with self.subTest(step=step):
-                with self.assertRaises(runner.res.Refusal):
+                with self.assertRaises(acceptance.res.Refusal):
                     acceptance.validate_case(ta.case(steps=[step]))
         with self.assertRaises(runner.res.Refusal):
             acceptance.validate_case(ta.case(steps=[{'name': 'cut', 'actions': [{'power_cut': True}]}]))

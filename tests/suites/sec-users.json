@@ -2,7 +2,7 @@
  "schema_version": 1,
  "image": "full",
  "acceptance": true,
- "directive": "sec-user-06: the security runtime cases (user-security-contract.md 10.1, SU-01..14 and the round-1/round-2 additions) on qemu-t23, selected by the runner (scripts/test/acceptance.sh --suite sec-users), never by a build variant. Pending cases name the host evidence that covers them meanwhile.",
+ "directive": "sec-user-06: the security runtime cases (user-security-contract.md 10.1, SU-01..14 and the round-1/round-2 additions) on qemu-t23, selected by the runner (scripts/test/acceptance.sh --suite sec-users), never by a build variant. Pending cases name the host tests (pending.host_tests) and recorded gates (pending.evidence_gates) that cover them; the release gate counts a pending case only through them (fx-secusers2).",
  "cases": [
   {
    "kind": "acceptance",
@@ -291,7 +291,8 @@
      "from": "lo1-done",
      "to": "again-welcome",
      "max": 0,
-     "pattern": "^\\[user \\d+\\] \\[logon-ui\\] view mode=welcome view=list items=\\d+ accounts=(?!1 )\\d+ "
+     "pattern": "^\\[user \\d+\\] \\[logon-ui\\] view mode=welcome view=list items=\\d+ accounts=(?:[2-9]|\\d{2,}) ",
+     "note": "fx-secusers2: two or more accounts only. A refused first LIST (ACCOUNT busy: EAGAIN) leaves a brief accounts=0 record (apps/logon/ui.c list/view_record) before the one-second retry; it is not an extra account. welcome-lists-ciukiuser still requires the accounts=1 record"
     },
     {
      "name": "logoff-stays-at-welcome",
@@ -359,7 +360,10 @@
    "title": "SU-02 Setup: interactive installation of a custom administrator with a recovery password, no CiukiUser, no ATA write before Install",
    "pending": {
     "directive": "sec-user-02 (host H08/RSET evidence); runtime needs the runner's CD installation path",
-    "reason": "acceptance cases boot only the canonical HDD image (run.py load_suite: image \"full\"); a Setup run needs the canonical CD and a blank destination disk fixture"
+    "reason": "acceptance cases boot only the canonical HDD image (run.py load_suite: image \"full\"); a Setup run needs the canonical CD and a blank destination disk fixture",
+    "host_tests": [
+     "tests/host/security/test_provisioning.py"
+    ]
    },
    "steps": []
   },
@@ -1205,7 +1209,7 @@
      "timeout": 240,
      "wait": [
       "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=(?P<stbob_pid>[1-9]\\d*) error=0 ",
-      "^\\[console\\] sectest begin version=1 uid=<<newbob_uid>> gid=\\d+ session=\\d+ groups=545 role=standard expect=standard profile=(?P<stbob_profile>[^ ]+) result=0 verdict=pass$",
+      "^\\[console\\] sectest begin version=1 uid=<<newbob_uid>> gid=\\d+ session=\\d+ groups=545 role=standard expect=standard profile=(?P<stbob_profile>(?!- )[^ ]+) result=0 verdict=pass$",
       "^\\[console\\] sectest end role=standard checks=\\d+ passed=\\d+ failed=0 skipped=\\d+$"
      ],
      "fail": [
@@ -2160,7 +2164,13 @@
    "title": "SU-10 password on resume",
    "pending": {
     "directive": "sec-user-04 (H12) and sec-k08 (U4-3 kernel resume hook); hardware confirmation",
-    "reason": "qemu-t23 offers no qualified standby provider (no ACPI S3, no APM standby in SeaBIOS); an unsupported provider is not run and never counted as a pass (contract SU-10)"
+    "reason": "qemu-t23 offers no qualified standby provider (no ACPI S3, no APM standby in SeaBIOS); an unsupported provider is not run and never counted as a pass (contract SU-10)",
+    "host_tests": [
+     "tests/host/security/test_account_controls.py"
+    ],
+    "evidence_gates": [
+     "t23-standby-resume"
+    ]
    },
    "steps": []
   },
@@ -3361,7 +3371,8 @@
      "from": "b2-welcome",
      "to": "ciuki-welcome",
      "max": 0,
-     "pattern": "^\\[user \\d+\\] \\[logon-ui\\] view mode=welcome view=list items=\\d+ accounts=(?![12] )\\d+ "
+     "pattern": "^\\[user \\d+\\] \\[logon-ui\\] view mode=welcome view=list items=\\d+ accounts=(?:[3-9]|\\d{2,}) ",
+     "note": "fx-secusers2: three or more accounts only (a half-created Bob beside CiukiUser and Bob); a brief accounts=0 record of a refused first LIST is not an incoherent store. coherent-store still requires accounts=1 or 2"
     },
     {
      "name": "no-store-fault",
@@ -4058,8 +4069,13 @@
    "timeout": 3600,
    "title": "Round 2 (A2-4/A2-6) management STATUS, receipts and checkpoints",
    "pending": {
-    "directive": "sec-user-01 (H03)",
-    "reason": "more than 2048 management operations and cancellations around the first dequeue cannot be driven through User Accounts in a bounded run; host H03 drives the production service"
+    "directive": "sec-user-01 (H01, H02, H03)",
+    "reason": "more than 2048 management operations and cancellations around the first dequeue cannot be driven through User Accounts in a bounded run; host H03 drives the production service",
+    "host_tests": [
+     "tests/host/security/test_credentials.py",
+     "tests/host/security/test_owner_policy.py",
+     "tests/host/security/test_accounts.py"
+    ]
    },
    "steps": []
   },
@@ -4075,8 +4091,13 @@
    "timeout": 3600,
    "title": "Round 2 (A2-8) PROFILE of a migrated uid whose root keeps another suffix",
    "pending": {
-    "directive": "sec-user-05 (H11)",
-    "reason": "needs a G32-upgrade image fixture (enrollment) that the canonical image does not carry; a runtime overlay fixture adapter is future runner work"
+    "directive": "sec-user-05 (H03, H11)",
+    "reason": "needs a G32-upgrade image fixture (enrollment) that the canonical image does not carry; a runtime overlay fixture adapter is future runner work",
+    "host_tests": [
+     "tests/host/security/test_accounts.py",
+     "tests/host/security/test_identity_facades.py",
+     "tests/host/security/test_runtime_protocol.py"
+    ]
    },
    "steps": []
   },
@@ -4092,8 +4113,16 @@
    "timeout": 3600,
    "title": "Round 1 (A1-7) DOS private C:\\WORK and C:\\TEMP short paths, read-only D:, INT 25h/26h/7305h failures",
    "pending": {
-    "directive": "sec-k05 (H06)",
-    "reason": "the DOS window's text is not on the serial port: a DOS-side record probe is needed before a runtime case can assert"
+    "directive": "sec-k05 (H06; the INT 25h/26h/7305h cell on the CiukiDOS fork is the h06-fork gate)",
+    "reason": "the DOS window's text is not on the serial port: a DOS-side record probe is needed before a runtime case can assert",
+    "host_tests": [
+     "tests/host/security/test_dos_identity.py::DosIdentityTests.test_identity_views_and_stores",
+     "tests/host/security/test_dos_identity.py::DosIdentityTests.test_title_stores",
+     "tests/host/security/test_dos_identity.py::DosIdentityTests.test_vm_lifecycle_and_int13"
+    ],
+    "evidence_gates": [
+     "h06-fork"
+    ]
    },
    "steps": []
   },
@@ -4110,7 +4139,12 @@
    "title": "Round 1 (A1-8, SU-07/13) service restart: LOGON/ACCOUNT/registry broker restarts between transitions, restart journals",
    "pending": {
     "directive": "sec-k06/sec-k07 (H07, H09)",
-    "reason": "no runtime fault selector stops a sealed SYSTEM service; fw_cfg requests replace the ordinary boot (probes_main) and a build variant is not allowed"
+    "reason": "no runtime fault selector stops a sealed SYSTEM service; fw_cfg requests replace the ordinary boot (probes_main) and a build variant is not allowed",
+    "host_tests": [
+     "tests/host/security/test_win32_broker.py",
+     "tests/host/security/test_registry_checker.py",
+     "tests/host/security/test_secure_gate.py"
+    ]
    },
    "steps": []
   },
@@ -4127,7 +4161,11 @@
    "title": "Round 1 (A1-9/A1-10) console-subsystem backing and installer temp extraction with Windows/TEMP denied; libreg personal preferences",
    "pending": {
     "directive": "sec-user-05/sec-k06 (H11, H07)",
-    "reason": "needs a Win32 console fixture in the image; the machine-registry half runs in su-04 (sectest machine-registry through the production libreg adapter)"
+    "reason": "needs a Win32 console fixture in the image; the machine-registry half runs in su-04 (sectest machine-registry through the production libreg adapter)",
+    "host_tests": [
+     "tests/host/security/test_identity_facades.py",
+     "tests/host/security/test_win32_broker.py"
+    ]
    },
    "steps": []
   }

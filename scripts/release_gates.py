@@ -18,6 +18,17 @@ RECORDS = "build/release-evidence"
 RESULTS = ("PASS", "FAIL", "INCOMPLETE", "NOT RUN")
 KINDS = ("host suite", "static image check", "QEMU suite", "virtual machine import", "physical machine")
 HASHES = {"disk_sha256": 64, "iso_sha256": 64, "source_commit": 40}
+# fx-secusers2 (lead decision 3): a QEMU suite's pending case counts through
+# the host tests it names, which must pass in the host sweep of the same
+# source commit, and through any further recorded (non-runner) gates it names.
+# A named host test is a unittest module under tests/host, optionally narrowed
+# to a class or a method: tests/host/<dir>/test_x.py[::Class[.method]].
+# scripts/test/acceptance.py validates the suite field with the same pattern.
+HOST_SWEEP = "host-sweep"
+HOST_TEST = re.compile(r"tests/host/(?:[a-z0-9_]+/)*test[a-z0-9_]*\.py"
+                       r"(?:::[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)?")
+GATE_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
+EVIDENCE_KINDS = ("host suite", "static image check", "virtual machine import", "physical machine")
 
 
 def require(condition, message):
@@ -55,7 +66,7 @@ def inventory(data):
     for gate in gates:
         require(isinstance(gate, dict), "invalid gate")
         name = gate.get("id")
-        require(isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", name)
+        require(isinstance(name, str) and GATE_ID.fullmatch(name)
                 and name not in seen, "invalid or duplicate gate id")
         seen.add(name)
         require(gate.get("kind") in KINDS and type(gate.get("required")) is bool,
@@ -139,27 +150,92 @@ def runner_profile(evidence):
     return profile
 
 
-def runner_result(root, gate, summary, hashes, reader=None):
-    """Consume verdicts, including all declared cases, with their actual media identities."""
+def pending_evidence(case):
+    """The evidence a declared pending case names, as (host tests, other gate ids).
+
+    None when the case is not pending, is a required (blocking) pending case,
+    names no host test or carries a malformed declaration: such a case never
+    counts without running.
+    """
+    pending = case.get("pending")
+    if not isinstance(pending, dict) or pending.get("blocking", False) is not False:
+        return None
+    tests, others = pending.get("host_tests"), pending.get("evidence_gates", [])
+    if not (isinstance(tests, list) and tests and len(set(map(str, tests))) == len(tests) and
+            all(isinstance(t, str) and HOST_TEST.fullmatch(t) for t in tests)):
+        return None
+    if not (isinstance(others, list) and len(set(map(str, others))) == len(others) and
+            all(isinstance(g, str) and GATE_ID.fullmatch(g) and g != HOST_SWEEP for g in others)):
+        return None
+    return tests, others
+
+
+def pending_row(row):
+    """A row the runner ended as a non-blocking pending declaration (acceptance.Session.precheck)."""
+    reason = (row.get("evidence") or {}).get("reason") or row.get("reason") or ""
+    return row.get("outcome") == "not_run" and isinstance(reason, str) and reason.startswith("pending ")
+
+
+def runner_result(root, gate, summary, hashes, reader=None, lookup=None, counted=None):
+    """Consume verdicts, including all declared cases, with their actual media identities.
+
+    lookup (the report's evidence lookup, gate id -> (result, reason) for the
+    reported identity) lets a not-run pending case count through the evidence it names:
+    every named host test passed in the host sweep of the same source commit
+    (a PASS host-sweep record, whose sweep checks that each named test exists,
+    is collected and is not skipped there) and every other named gate has a
+    PASS record. Without it (recording time) such a case keeps the runner's
+    own verdict INCOMPLETE. The names of counted cases are appended to counted.
+    """
     cases, inputs = suite_definition(root, gate["suite"], reader)
     require(summary.get("schema_version") == 1 and summary.get("suite") == gate["suite"], "wrong runner suite/schema")
     rows = summary.get("cases")
     require(isinstance(rows, list), "runner cases must be a list")
-    by_id, problems = {}, []
+    declared = {case_key(c): c for c in cases}
+    by_id, problems, deferred = {}, [], []
     failed = False
     for row in rows:
         require(isinstance(row, dict) and isinstance(row.get("case"), str), "invalid runner case")
-        evidence = row.get("evidence") or {}
-        profile = runner_profile(evidence)
+        evidence_row = row.get("evidence") or {}
+        profile = runner_profile(evidence_row)
         key = (row["case"], profile, row.get("attempt", 1), row.get("boot_kind", "cold"))
         require(key not in by_id, "duplicate runner case: " + row["case"])
         require(row.get("outcome") in ("pass", "fail", "not_run"), "invalid runner outcome")
         by_id[key] = row
         if row["outcome"] != "pass":
+            case = declared.get(key)
+            if case is not None and pending_row(row) and pending_evidence(case) is not None:
+                deferred.append((case, row))
+                continue
             problems.append(f"{row['case']}: {row['outcome']}")
             failed |= row["outcome"] == "fail"
     missing = {case_key(c) for c in cases} - by_id.keys()
     problems.extend("missing case: " + str(c) for c in sorted(missing, key=str))
+    for case, row in deferred:
+        name = case.get("id", case.get("probe"))
+        _, others = pending_evidence(case)
+        evidence_row = row.get("evidence") or {}
+        if evidence_row.get("outcome", "not_run") != "not_run":
+            failed = True
+            problems.append(name + ": conflicting embedded verdict")
+            continue
+        # The suite ran on the release media and declared this case pending there.
+        if evidence_row.get("image", {}).get("sha256") != hashes["iso_sha256" if case.get("iso") else "disk_sha256"]:
+            problems.append(name + ": missing/stale media hash")
+            continue
+        named = [HOST_SWEEP, *others]
+        if lookup is None:
+            problems.append(f"{name}: not_run (pending; the report counts it only through {', '.join(named)})")
+            continue
+        unmet = []
+        for gate_id in named:
+            result, reason = lookup(gate_id)
+            if result != "PASS":
+                unmet.append(f"{gate_id} {result} ({reason})")
+        if unmet:
+            problems.append(f"{name}: pending, evidence not passed: " + "; ".join(unmet))
+        elif counted is not None:
+            counted.append(name)
     for case in cases:
         name = case.get("id", case.get("probe"))
         row = by_id.get(case_key(case))
@@ -255,29 +331,61 @@ def report(root, data, hashes, reader=None):
             records.append((date, path, record))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             errors.append(f"invalid evidence {path}: {error}")
-    rows = []
-    for gate in gates:
+    by_id = {g["id"]: g for g in gates}
+
+    def latest(gate):
+        """The newest valid record of this gate definition and identity, or None."""
         expected = definition(root, gate, reader)
         matching = [(date, path, r) for date, path, r in records if r["gate_id"] == gate["id"] and
                     r["definition_sha256"] == expected and
                     all(r["hashes"][key] == hashes[key] for key in gate["bindings"])]
+        # A later FAIL/INCOMPLETE invalidates an earlier PASS for this identity.
+        return max(matching, key=lambda item: (item[0], str(item[1]))) if matching else None
+
+    def absent(gate_id):
+        if any(r["gate_id"] == gate_id for _, _, r in records):
+            return "stale evidence (media/source or gate definition differs)"
+        return "missing evidence"
+
+    def evidence(gate_id):
+        """fx-secusers2: the recorded verdict of a non-runner gate a pending case names."""
+        item = by_id.get(gate_id)
+        if item is None:
+            return "NOT RUN", "not in the gate inventory"
+        if item["kind"] not in EVIDENCE_KINDS:
+            return "INCOMPLETE", "a runner gate is not pending-case evidence"
+        chosen = latest(item)
+        if chosen is None:
+            return "NOT RUN", absent(gate_id)
+        return chosen[2]["result"], chosen[2]["note"] or chosen[2]["output"]
+
+    rows = []
+    for gate in gates:
         status, reason, chosen = "NOT RUN", "missing evidence", None
-        if matching:
-            # A later FAIL/INCOMPLETE invalidates an earlier PASS for this identity.
-            date, chosen, record = max(matching, key=lambda item: (item[0], str(item[1])))
+        match = latest(gate)
+        if match:
+            date, chosen, record = match
             status, reason = record["result"], record["note"] or record["output"]
             if gate["kind"] == "QEMU suite":
                 try:
                     summary = read_json(chosen.parent / "runner.json")
                     require(record.get("runner_sha256") == fingerprint(summary), "runner snapshot hash mismatch")
+                    # The record keeps the runner's own verdict; pending cases
+                    # count through their named evidence only here, for the
+                    # identity this report is about.
                     derived, problems = runner_result(root, gate, summary, hashes, reader)
                     require(derived == status, "record contradicts runner verdict")
+                    counted = []
+                    status, problems = runner_result(root, gate, summary, hashes, reader, evidence, counted)
                     if problems:
                         reason = "; ".join(problems)
+                    elif counted:
+                        reason = (reason + "; " if reason else "") + \
+                            "pending, counted through named evidence: " + ", ".join(counted)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                     status, reason = "INCOMPLETE", "invalid runner evidence: " + str(error)
-        elif any(r["gate_id"] == gate["id"] for _, _, r in records):
-            reason = "stale evidence (media/source or gate definition differs)"
+        else:
+            reason = absent(gate["id"])
         rows.append({"id": gate["id"], "required": gate["required"], "result": status,
                      "reason": reason, "record": str(chosen) if chosen else None})
     return {"schema_version": 1, "hashes": hashes, "gates": rows, "errors": errors,

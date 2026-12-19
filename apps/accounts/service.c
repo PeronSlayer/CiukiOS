@@ -255,17 +255,24 @@ static void snapshot(const struct acct_db *d, const struct acct_subject *subject
     int management = admin(subject) && subject->service!=ACCT_ENDPOINT_AUTH;
     for (unsigned i = 0; i < d->count; ++i) {
         const struct acct_record *r = &d->records[i];
-        /* fx-secusers: outside User Accounts (management), the account as it
-         * is on this boot: a Safe Mode session of CiukiAdministrator is
-         * enabled for LOGON and for the services its programs use (the
-         * registry broker admits a link only for an enabled LOOKUP record;
-         * sec-users su-12 run 4c9c547c: every registry call of that session got
-         * ESRCH and Log Off stopped at "Registry changes could not be
-         * saved"). User Accounts keeps the stored state. */
+        /* fx-secusers: every LIST/LOOKUP reports the account as it is on
+         * this boot: a Safe Mode session of CiukiAdministrator is enabled for
+         * LOGON and for the services its programs use (the registry broker
+         * admits a link only for an enabled LOOKUP record; sec-users su-12
+         * run 4c9c547c: every registry call of that session got ESRCH and Log
+         * Off stopped at "Registry changes could not be saved").
+         * Management (an administrator on the ACCOUNTS endpoint: User
+         * Accounts, an administrator session's lookups) also lists the
+         * accounts that are off. fx-secusers2 (lead decision 4): it shows
+         * CiukiAdministrator on in Safe Mode too, as Windows XP Home, where
+         * "The Administrator account is not displayed in User Accounts
+         * unless the computer is in Safe mode" (KB 290109); outside Safe Mode
+         * it shows the stored state. The stored flag never changes, and the
+         * SSH PROFILE rule below still reads it. */
         int now = acct_enabled_now(r, subject->safe_mode);
         if (!now && !management) continue;
         struct acct_public *p = &out->records[out->count++];
-        p->uid = r->uid; p->flags = (management ? (r->flags & ACCT_ENABLED) : ACCT_ENABLED) | (r->groups == ACCT_ADMIN ? 2u : 0u);
+        p->uid = r->uid; p->flags = (now ? ACCT_ENABLED : 0u) | (r->groups == ACCT_ADMIN ? 2u : 0u);
         p->groups = r->groups;
         /* fx-accounts2: every blank-password account, for the Welcome
          * screen (log on with Enter), User Accounts (Remove Password) and

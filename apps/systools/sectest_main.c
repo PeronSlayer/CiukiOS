@@ -5,6 +5,12 @@
  * Records go to the console, so the kernel copies each one to the serial
  * port and the boot log as "[console] sectest ...". Exit status 0 when every
  * attempted check met its expectation.
+ * --store is for a test overlay only (sec-users su-04 runs it on the QEMU
+ * run's copy-on-write overlay): as an administrator it leaves two empty
+ * folders, /Programs/Installers/Quake III Arena Demo and the shared desktop's
+ * /Documents/Desktop/Quake III Arena Demo, which every user then sees on the
+ * desktop. Never run it on an installation; the self-test boot does not
+ * launch sectest.
  * SPDX-License-Identifier: MIT */
 #include "sectest_model.h"
 #include "sectest_profile.h"

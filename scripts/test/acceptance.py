@@ -203,6 +203,13 @@ WIZARD_SMALL_PX = 16384   # fx-idlework: a caret (1-2 x 16 px) or a progress bar
 WIZARD_SEEN = 8          # fx-b2acc: pictures remembered since the last large change (a caret has two)
 PACE_FILE = 'pace.ppm'
 PLACEHOLDER = re.compile(r'<<([a-z][a-z0-9_]{0,31})>>')
+# fx-secusers2: the host tests a pending case names (pending.host_tests) and the
+# recorded release gates it also needs (pending.evidence_gates). The release
+# gate (scripts/release_gates.py HOST_TEST, the same pattern) counts a not-run
+# pending case only through them; the runner itself never reads them.
+PENDING_HOST_TEST = re.compile(r'tests/host/(?:[a-z0-9_]+/)*test[a-z0-9_]*\.py'
+                               r'(?:::[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)?')
+PENDING_GATE = re.compile(r'[a-z0-9][a-z0-9-]*')
 GROUP = re.compile(r'\(\?P<([a-z][a-z0-9_]{0,31})>')
 BOOT_LINE = re.compile(r'L:CPU signature=')
 # Lines that end any acceptance case at once: run.NORMAL_BOOT_NEGATIVE minus
@@ -824,9 +831,20 @@ def validate_case(case, root=ROOT):
             all(32 <= ord(c) <= 126 and c not in '\\:*?"<>|' for c in p) for p in payloads),
             'private_payloads: nonempty list of absolute /Programs/ file paths')
     if pending is not None:
-        refuse(isinstance(pending, dict) and set(pending) <= {'directive', 'requires', 'reason', 'blocking', 'intact'} and pending.get('reason')
+        refuse(isinstance(pending, dict) and set(pending) <= {'directive', 'requires', 'reason', 'blocking', 'intact',
+                                                              'host_tests', 'evidence_gates'} and pending.get('reason')
                and isinstance(pending.get('requires', []), list), 'pending: directive, requires (paths), reason')
         refuse(type(pending.get('blocking', False)) is bool, 'pending.blocking: boolean')
+        # fx-secusers2: named evidence, never for a required (blocking) pending case.
+        if 'host_tests' in pending or 'evidence_gates' in pending:
+            tests, gates = pending.get('host_tests'), pending.get('evidence_gates', [])
+            refuse(isinstance(tests, list) and bool(tests) and len(set(map(str, tests))) == len(tests) and
+                   all(isinstance(t, str) and PENDING_HOST_TEST.fullmatch(t) for t in tests),
+                   'pending.host_tests: unique tests/host/<dir>/test_<name>.py[::Class[.method]]')
+            refuse(isinstance(gates, list) and len(set(map(str, gates))) == len(gates) and
+                   all(isinstance(g, str) and PENDING_GATE.fullmatch(g) and g != 'host-sweep' for g in gates),
+                   'pending.evidence_gates: unique release gate ids (host-sweep is implied)')
+            refuse(not pending.get('blocking', False), 'pending.host_tests: a blocking pending case is never counted through evidence')
         # fx-scstart: required private files whose structure is checked before the run.
         intact = pending.get('intact', [])
         refuse(isinstance(intact, list) and all(
