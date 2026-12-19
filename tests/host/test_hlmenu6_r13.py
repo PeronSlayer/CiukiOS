@@ -19,11 +19,16 @@ def page_source(source):
     def section(start, end):
         return source[source.index(start):source.index(end, source.index(start))]
     prefix = section('void w32_diagnostic_record(', '    if(a->kind==3)')
+    helpers = section('static bool diag_token(', '/* fx-gamesquit round 4:')
+    # fx-gtad3d round 2 (0d59c368a) put wine_text_match in this range; its
+    # caller lies past the prelude, so the unit references it here, in the
+    # revisions that have it (-Wunneeded-internal-declaration under -Werror).
+    keep = '(void)wine_text_match;' if 'static bool wine_text_match(' in helpers else ''
     return (section('struct w32_profile_modules {', 'struct w32_diagnostic_state {') +
-            section('static bool diag_token(', '/* fx-gamesquit round 4:') +
+            helpers +
             section('static void profile_refresh(', 'static void demand_lost(') +
             section('void __attribute__((weak)) w32_paint_blocked(', 'void w32_diagnostic_record(') +
-            prefix + '    (void)p;(void)diag_token;\n}\n')
+            prefix + '    (void)p;(void)diag_token;' + keep + '\n}\n')
 
 
 class Hlmenu6Round13Tests(unittest.TestCase):

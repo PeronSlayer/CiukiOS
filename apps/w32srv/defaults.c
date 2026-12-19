@@ -418,7 +418,12 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
         "Software\\Classes\\CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}\\InprocServer32",
         "Software\\Classes\\CLSID\\{593817A0-7DB3-11CF-A2DE-00AA00B93356}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
-        "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};
+        "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32",
+        /* fx-gtad3d round 4: CLSID_FilterGraph, threading(both) in Wine 10.0
+         * dlls/quartz/quartz_strmif.idl; without a model combase hosts it in
+         * the main STA for any other apartment (apartment.c
+         * apartment_get_inproc_class_object). */
+        "Software\\Classes\\CLSID\\{E436EBB3-524F-11CE-9F53-0020AF0BA770}\\InprocServer32"};
     for(unsigned i=0;i<sizeof(both_classes)/sizeof(*both_classes);i++)
         if(!string(s,ensure(s,0,both_classes[i]),"ThreadingModel","Both",0))return 0;
     if(!ensure(s,0,"Software\\Classes\\lnkfile")||!ensure(s,0,"Software\\CiukiOS\\Win32"))return 0;

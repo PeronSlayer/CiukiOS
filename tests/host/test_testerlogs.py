@@ -295,6 +295,30 @@ class TesterLogs(unittest.TestCase):
                                     text=True, env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_gtad3d_round4_stop_sites_survive_the_filter(self):
+        """fx-gtad3d round 4 (item 3): an ended process's threads outside a call, the module and offset of each
+        thread's code and waited address, and a waited critical section's owner reach the lead whole; so does
+        kernel32's record of a thread that ended at its DLL thread attach (item 1)."""
+        lines = [
+            "[win32] warning check=thread-attach-failed module=kernel32.dll pid=46 tid=92",
+            "[win32] stop-thread pid=46 tid=90 task=120 state=user call=none",
+            "[win32] stop-site pid=46 tid=90 kind=eip module=mciavi32.dll base=70cf0000 offset=1a2b",
+            "[win32] stop-site pid=46 tid=83 kind=return module=quartz.dll base=70d00000 offset=4c1",
+            "[win32] stop-site pid=46 tid=86 kind=wait module=user32.dll base=70490000 offset=24dee0",
+            "[win32] stop-site pid=46 tid=88 kind=wait module=private base=00a30000 offset=10c",
+            "[win32] stop-site pid=46 tid=89 kind=wait module=unmapped base=00000000 offset=10",
+            "[win32] stop-lock pid=46 tid=88 lock=00a30100 owner_tid=90 state=user recursion=1 verified=1",
+            "[win32] stop-lock pid=46 tid=88 lock=00a30100 owner_tid=91 state=exited recursion=2 verified=0",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtad3d-r4-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     def test_setupshow_first_frame_records_survive_the_filter(self):
         lines = [
             "[setup] first-frame elapsed_ms=1234 result=0",

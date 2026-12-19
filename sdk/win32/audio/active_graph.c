@@ -20,6 +20,8 @@ IMPORT HANDLE W32API CreateEventA(void *,int,int,const char *);
 IMPORT int W32API SetEvent(HANDLE);
 IMPORT int W32API ResetEvent(HANDLE);
 IMPORT uint32_t W32API WaitForSingleObject(HANDLE,uint32_t);
+IMPORT uint32_t W32API WaitForMultipleObjects(uint32_t,const HANDLE *,int,uint32_t);
+IMPORT uint32_t W32API GetCurrentThreadId(void);
 IMPORT int W32API CloseHandle(HANDLE);
 IMPORT HANDLE W32API CreateThread(void *,uint32_t,uint32_t(W32API *)(void *),void *,uint32_t,uint32_t *);
 IMPORT void W32API InitializeCriticalSection(void *);
@@ -43,6 +45,7 @@ struct graph_msg {uintptr_t window;uint32_t message;uintptr_t wp;intptr_t lp;uin
 IMPORT int W32API PeekMessageA(struct graph_msg *,uintptr_t,uint32_t,uint32_t,uint32_t);
 IMPORT int W32API TranslateMessage(const struct graph_msg *);
 IMPORT intptr_t W32API DispatchMessageA(const struct graph_msg *);
+IMPORT uint32_t W32API MsgWaitForMultipleObjects(uint32_t,const HANDLE *,int,uint32_t,uint32_t);
 #define HR_BAD ((int32_t)0x80070057u)
 #define HR_PTR ((int32_t)0x80004003u)
 #define HR_NOINTERFACE ((int32_t)0x80004002u)
@@ -50,6 +53,21 @@ IMPORT intptr_t W32API DispatchMessageA(const struct graph_msg *);
 #define HR_FAIL ((int32_t)0x80004005u)
 #define HR_NOTREADY ((int32_t)0x80040209u)
 #define HR_ABORT ((int32_t)0x80004004u)
+#define HR_WRONG_STATE ((int32_t)0x80040227u) /* VFW_E_WRONG_STATE */
+#define WAIT_INFINITE 0xffffffffu
+#define WAIT_TIMEOUT_CODE 258u
+#define WAIT_FAILED_CODE 0xffffffffu
+#define QUEUE_SENDMESSAGE 0x0040u /* QS_SENDMESSAGE */
+#define QUEUE_ALLINPUT 0x00ffu    /* QS_ALLINPUT (Windows 98) */
+#define STYLE_INDEX (-16)         /* GWL_STYLE */
+#define STYLE_CHILD 0x40000000    /* WS_CHILD */
+/* Event codes (evcode.h). */
+#define EC_COMPLETE 1
+#define EC_USERABORT 2
+#define EC_ERRORABORT 3
+#define GRAPH_EVENTS 8u
+/* Completion poll of a clip without a video window (no MM_MCINOTIFY target). */
+#define GRAPH_POLL_MS 10u
 struct am_guid {uint32_t a;uint16_t b,c;uint8_t d[8];};
 #define G(a,b,c,d0,d1,d2,d3,d4,d5,d6,d7) {a,b,c,{d0,d1,d2,d3,d4,d5,d6,d7}}
 static const struct am_guid unknown=G(0,0,0,0xc0,0,0,0,0,0,0,0x46);
@@ -75,9 +93,15 @@ struct graph {
   struct iface builder,control,seeking,event,window,audio,basic_video,position;
   volatile uint32_t refs;
   RTL_CRITICAL_SECTION guard,event_guard,audio_guard;
-  HANDLE thread,request,response,complete;
+  HANDLE thread,request,response,complete,halted;
   uint32_t message,flags,result;
-  _Atomic uint32_t device,state,quit,event_pending,event_cancelled,notify_flags;
+  _Atomic uint32_t device,state,quit,event_cancelled,notify_flags,sender,dead;
+  /* fx-gtad3d round 4: the event queue (event_guard), and the worker's
+   * MM_MCINOTIFY bookkeeping for the video window's clip (worker only). */
+  struct {int32_t code;intptr_t param;} events[GRAPH_EVENTS];
+  uint32_t event_head,event_count;
+  uintptr_t video;
+  uint32_t notifies,live;
   void *params;
   _Atomic uint32_t end,active,has_video;
   _Atomic int32_t volume,balance,auto_show;
@@ -87,52 +111,158 @@ struct graph {
 static volatile uint32_t objects,locks,factory_refs;
 static struct graph *owner(void *p){return ((struct iface *)p)->owner;}
 static uint32_t W32API addref(void *p){return __atomic_add_fetch(&owner(p)->refs,1,__ATOMIC_RELAXED);}
+/* fx-gtad3d round 4: an application thread waiting for the graph's worker
+ * keeps answering the messages other threads send it. The worker owns the
+ * video window; it sends to the application's windows (WM_PARENTNOTIFY of a
+ * click on the child video window or of its destruction, WM_STYLECHANGING of
+ * a cross-thread put_WindowStyle) and cannot finish the request while the
+ * caller only waits. DirectShow's BaseClasses (wxutil.cpp
+ * WaitDispatchingMessages, used by winutil.cpp CBaseWindow::DoneWithWindow):
+ * "While waiting messages sent to windows on our thread by SendMessage will
+ * be processed. Using this function to do waits and mutual exclusion avoids
+ * some deadlocks in objects with windows": a zero wait first, then
+ * MsgWaitForMultipleObjects(QS_SENDMESSAGE) in slices of at most 10 ms, and
+ * PeekMessage(PM_NOREMOVE) after each wake or slice to deliver the sent
+ * messages. A thread without a message queue falls back to a plain wait.
+ * The first of N handles signalled is returned (WaitForMultipleObjects). */
+static uint32_t wait_dispatching(uint32_t n,const HANDLE *h){
+  for(;;){
+    uint32_t r=WaitForMultipleObjects(n,h,0,0);
+    if(r!=WAIT_TIMEOUT_CODE)return r;
+    r=MsgWaitForMultipleObjects(n,h,0,10,QUEUE_SENDMESSAGE);
+    if(r==WAIT_FAILED_CODE)return WaitForMultipleObjects(n,h,0,WAIT_INFINITE);
+    if(r!=n && r!=WAIT_TIMEOUT_CODE)return r;
+    struct graph_msg m;PeekMessageA(&m,0,0,0,0);
+  }
+}
 static int32_t send(struct graph *g,uint32_t msg,uint32_t flags,void *params){
   if(!g->has_video && (msg==MCI_WINDOW || msg==MCI_PUT || msg==MCI_WHERE ||
       msg==MCI_UPDATE || (msg==MCI_STATUS && params && ((struct mci_status *)params)->item==MCI_DGV_STATUS_FRAME_RATE)))return HR_NOINTERFACE;
-  EnterCriticalSection(&g->guard);g->message=msg;g->flags=flags;g->params=params;
-  ResetEvent(g->response);SetEvent(g->request);WaitForSingleObject(g->response,0xffffffffu);
-  uint32_t result=g->result;LeaveCriticalSection(&g->guard);return result?HR_FAIL:0;
+  /* A message the worker sends this thread while it serves this thread's
+   * request may call the graph again (a window procedure): the request in
+   * flight cannot be replaced, so the nested call fails. */
+  uint32_t self=GetCurrentThreadId();
+  if(g->sender==self)return HR_WRONG_STATE;
+  EnterCriticalSection(&g->guard);
+  /* A worker that has ended (it never answers again) fails the call instead
+   * of leaving the caller waiting on the response for ever. */
+  if(g->dead){LeaveCriticalSection(&g->guard);return HR_FAIL;}
+  g->sender=self;g->message=msg;g->flags=flags;g->params=params;
+  ResetEvent(g->response);SetEvent(g->request);
+  HANDLE waits[2]={g->response,g->thread};uint32_t woke=wait_dispatching(2,waits);
+  if(woke!=0)g->dead=1;
+  uint32_t result=woke==0?g->result:1;g->sender=0;LeaveCriticalSection(&g->guard);return result?HR_FAIL:0;
 }
+/* Queue one event for IMediaEvent (event_guard held). */
+static void event_push(struct graph *g,int32_t code,intptr_t param){
+  if(g->event_count==GRAPH_EVENTS){g->event_head=(g->event_head+1)%GRAPH_EVENTS;g->event_count--;}
+  uint32_t i=(g->event_head+g->event_count)%GRAPH_EVENTS;
+  g->events[i].code=code;g->events[i].param=param;g->event_count++;SetEvent(g->complete);
+}
+/* Take the oldest event (event_guard held); the handle stays set while any
+ * event remains, as IMediaEvent::GetEventHandle's manual-reset event. */
+static int event_pop(struct graph *g,int32_t *code,intptr_t *param){
+  if(!g->event_count)return 0;
+  *code=g->events[g->event_head].code;*param=g->events[g->event_head].param;
+  g->event_head=(g->event_head+1)%GRAPH_EVENTS;if(!--g->event_count)ResetEvent(g->complete);return 1;
+}
+/* Playback ended without the application: the clip completed (EC_COMPLETE),
+ * the renderer stopped on its own (EC_USERABORT: "video renderers send this
+ * event if the user closes the video window", Microsoft Learn EC_USERABORT)
+ * or failed (EC_ERRORABORT). The application's notify window gets one
+ * message per queued event; WaitForCompletion waiters are released. */
+static void playback_ended(struct graph *g,int32_t code,intptr_t param){
+  EnterCriticalSection(&g->event_guard);g->active=0;g->state=0;
+  if(code!=EC_COMPLETE || !g->event_cancelled){event_push(g,code,param);
+    if(g->notify_window && !(g->notify_flags&1))PostMessageA(g->notify_window,g->notify_message,0,(intptr_t)g->notify_data);}
+  LeaveCriticalSection(&g->event_guard);SetEvent(g->halted);
+}
+/* MM_MCINOTIFY for the video clip's MCI_PLAY. Each PLAY issued with
+ * MCI_NOTIFY ends in exactly one notification (successful, superseded,
+ * aborted or failure: Microsoft Learn MM_MCINOTIFY), posted in order to the
+ * worker's own video window; only the newest one, and only while no Stop or
+ * Seek of the graph itself cancelled it, ends the graph's playback. */
+static void play_notified(struct graph *g,uint32_t status){
+  if(!g->notifies || --g->notifies || !g->live)return;
+  g->live=0;
+  if(status==MCI_NOTIFY_SUCCESSFUL)playback_ended(g,EC_COMPLETE,0);
+  else if(status==MCI_NOTIFY_ABORTED)playback_ended(g,EC_USERABORT,0);
+  else if(status==MCI_NOTIFY_FAILURE)playback_ended(g,EC_ERRORABORT,HR_FAIL);
+}
+/* Before MCI closes the device (and destroys the video window on this
+ * thread), the window stops being a child: no WM_PARENTNOTIFY is sent to the
+ * owner's thread. Wine 10.0 dlls/quartz/window.c video_window_cleanup: "clear
+ * the child style first. Just like Windows, we don't actually unparent the
+ * window". */
+static void close_device(struct graph *g){
+  if(g->video){int32_t style=GetWindowLongA(g->video,STYLE_INDEX);if(style&STYLE_CHILD)SetWindowLongA(g->video,STYLE_INDEX,style&~STYLE_CHILD);}
+  if(g->device)mciSendCommandW(g->device,MCI_CLOSE,0,0);
+  g->video=0;g->notifies=0;g->live=0;
+}
+static void pump(struct graph *g){
+  struct graph_msg message;
+  while(PeekMessageA(&message,0,0,0,1)){
+    if(message.message==MM_MCINOTIFY && g->video && message.window==g->video && (uint32_t)message.lp==g->device){play_notified(g,(uint32_t)message.wp);continue;}
+    TranslateMessage(&message);DispatchMessageA(&message);
+  }
+}
+/* fx-gtad3d round 4: the worker owns the video window, so it waits for its
+ * requests and its window's input together (MsgWaitForMultipleObjects
+ * QS_ALLINPUT): a click is retrieved when it arrives, not after a 10 ms
+ * request poll and an MCI status query that waits for the MCI service
+ * thread's frame decoding. A video clip reports its end through MCI_NOTIFY
+ * to the video window; only a clip without a window polls MCI_STATUS. */
 static uint32_t W32API worker(void *context){
   struct graph *g=context;
+  SetEvent(g->response); /* running: create() returns */
   for(;;){
-    if(WaitForSingleObject(g->request,10)==0){
+    HANDLE request=g->request;
+    uint32_t wait=g->active && g->state==2 && !g->live?GRAPH_POLL_MS:WAIT_INFINITE;
+    uint32_t r=MsgWaitForMultipleObjects(1,&request,0,wait,QUEUE_ALLINPUT);
+    if(r==WAIT_FAILED_CODE)r=WaitForSingleObject(request,GRAPH_POLL_MS);
+    if(r==0){
       uint32_t msg=g->message;
-      if(!msg){if(g->device)mciSendCommandW(g->device,MCI_CLOSE,0,0);SetEvent(g->response);break;}
+      if(!msg){close_device(g);SetEvent(g->response);break;}
       if(msg==MCI_OPEN){
-        if(g->device)mciSendCommandW(g->device,MCI_CLOSE,0,0);
-        g->device=0;g->has_video=0;g->active=0;g->state=0;g->event_pending=0;ResetEvent(g->complete);
+        close_device(g);
+        g->device=0;g->has_video=0;g->active=0;g->state=0;SetEvent(g->halted);
+        EnterCriticalSection(&g->event_guard);g->event_head=g->event_count=0;ResetEvent(g->complete);LeaveCriticalSection(&g->event_guard);
         g->result=mciSendCommandW(0,msg,g->flags,g->params)&65535;
         if(!g->result){g->device=((struct mci_open *)g->params)->device;struct mci_set f={.time_format=0};g->result=mciSendCommandW(g->device,MCI_SET,MCI_SET_TIME_FORMAT,&f)&65535;
           if(!g->result){struct mci_caps caps={.item=MCI_GETDEVCAPS_HAS_VIDEO};
-            if(!(mciSendCommandW(g->device,MCI_GETDEVCAPS,MCI_GETDEVCAPS_ITEM,&caps)&65535))g->has_video=!!caps.value;}}
+            if(!(mciSendCommandW(g->device,MCI_GETDEVCAPS,MCI_GETDEVCAPS_ITEM,&caps)&65535))g->has_video=!!caps.value;}
+          if(!g->result && g->has_video){struct mci_status s={.item=MCI_DGV_STATUS_HWND};
+            if(!(mciSendCommandW(g->device,MCI_STATUS,MCI_STATUS_ITEM,&s)&65535))g->video=s.value;}}
       }else{
-        g->result=g->device?(mciSendCommandW(g->device,msg,g->flags,g->params)&65535):1;
-        if(!g->result && msg==MCI_PLAY){g->active=1;g->state=2;g->event_pending=0;ResetEvent(g->complete);}
+        uint32_t flags=g->flags;
+        if(msg==MCI_PLAY && g->video){flags|=MCI_NOTIFY;((struct mci_play *)g->params)->callback=g->video;}
+        /* The notification a Play, Stop or Seek of the graph cancels is the
+         * graph's own; a failed Play leaves the clip to the status poll. */
+        if(msg==MCI_PLAY || msg==MCI_STOP || msg==MCI_SEEK)g->live=0;
+        g->result=g->device?(mciSendCommandW(g->device,msg,flags,g->params)&65535):1;
+        if(!g->result && msg==MCI_PLAY){
+          if(flags&MCI_NOTIFY){g->notifies++;g->live=1;}
+          ResetEvent(g->halted);g->active=1;g->state=2;
+        }
         if(!g->result && msg==MCI_PAUSE)g->state=1;
         if(!g->result && msg==MCI_RESUME)g->state=2;
-        if(!g->result && (msg==MCI_STOP || msg==MCI_SEEK)){g->active=0;g->state=0;}
+        if(!g->result && (msg==MCI_STOP || msg==MCI_SEEK)){g->active=0;g->state=0;SetEvent(g->halted);}
       }
       SetEvent(g->response);
     }
-    struct graph_msg message;
-    while(PeekMessageA(&message,0,0,0,1)){TranslateMessage(&message);DispatchMessageA(&message);}
-    if(g->active && g->state==2){
+    pump(g);
+    if(g->active && g->state==2 && !g->live){
       struct mci_status s={.item=MCI_STATUS_MODE};
-      if(!(mciSendCommandW(g->device,MCI_STATUS,MCI_STATUS_ITEM,&s)&65535) && (s.value&65535)==MCI_MODE_STOP){
-        g->active=0;g->state=0;
-        if(!g->event_cancelled){EnterCriticalSection(&g->event_guard);g->event_pending=1;SetEvent(g->complete);
-          if(g->notify_window && !(g->notify_flags&1))PostMessageA(g->notify_window,g->notify_message,0,(intptr_t)g->notify_data);LeaveCriticalSection(&g->event_guard);}
-      }
+      if(!(mciSendCommandW(g->device,MCI_STATUS,MCI_STATUS_ITEM,&s)&65535) && (s.value&65535)==MCI_MODE_STOP)
+        playback_ended(g,EC_COMPLETE,0);
     }
   }
   return 0;
 }
 static uint32_t W32API release(void *p){
   struct graph *g=owner(p);uint32_t n=__atomic_sub_fetch(&g->refs,1,__ATOMIC_ACQ_REL);if(n)return n;
-  send(g,0,0,0);WaitForSingleObject(g->thread,0xffffffffu);CloseHandle(g->thread);
-  CloseHandle(g->request);CloseHandle(g->response);CloseHandle(g->complete);DeleteCriticalSection(&g->guard);DeleteCriticalSection(&g->event_guard);DeleteCriticalSection(&g->audio_guard);
+  send(g,0,0,0);HANDLE thread=g->thread;wait_dispatching(1,&thread);CloseHandle(g->thread);
+  CloseHandle(g->request);CloseHandle(g->response);CloseHandle(g->complete);CloseHandle(g->halted);DeleteCriticalSection(&g->guard);DeleteCriticalSection(&g->event_guard);DeleteCriticalSection(&g->audio_guard);
   HeapFree(GetProcessHeap(),0,g);__atomic_sub_fetch(&objects,1,__ATOMIC_RELAXED);return 0;
 }
 static int32_t W32API query(void *p,const void *iid,void **out){
@@ -212,10 +342,32 @@ static int32_t W32API event_handle(void *p,uintptr_t *out){if(!out)return HR_PTR
 static int32_t W32API event_get(void *p,int32_t *code,intptr_t *a,intptr_t *b,int32_t timeout){
   if(!code || !a || !b)return HR_PTR;struct graph *g=owner(p);
   if(WaitForSingleObject(g->complete,(uint32_t)timeout)!=0)return HR_ABORT;
-  EnterCriticalSection(&g->event_guard);if(!g->event_pending){LeaveCriticalSection(&g->event_guard);return HR_ABORT;}
-  g->event_pending=0;ResetEvent(g->complete);*code=1;*a=0;*b=0;LeaveCriticalSection(&g->event_guard);return 0;
+  EnterCriticalSection(&g->event_guard);int got=event_pop(g,code,a);LeaveCriticalSection(&g->event_guard);
+  if(!got)return HR_ABORT;*b=0;return 0;
 }
-static int32_t W32API event_wait(void *p,int32_t timeout,int32_t *code){intptr_t a,b;return event_get(p,code,&a,&b,timeout);}
+/* IMediaEvent::WaitForCompletion (Microsoft Learn): "The filter graph must
+ * be running or the method fails" (VFW_E_WRONG_STATE); it returns the
+ * EC_COMPLETE, EC_ERRORABORT or EC_USERABORT that ends the wait, discards
+ * the other events, and E_ABORT when the time-out expires. A Stop, a Seek or
+ * the end of playback without an event (default handling cancelled) also
+ * releases the waiter: the graph is no longer running. */
+static int32_t W32API event_wait(void *p,int32_t timeout,int32_t *code){
+  if(!code)return HR_PTR;*code=0;struct graph *g=owner(p);uint32_t start=GetTickCount();
+  for(;;){
+    int32_t c;intptr_t param;
+    EnterCriticalSection(&g->event_guard);
+    while(event_pop(g,&c,&param))if(c==EC_COMPLETE || c==EC_USERABORT || c==EC_ERRORABORT){LeaveCriticalSection(&g->event_guard);*code=c;return 0;}
+    int running=g->state==2 && g->active;
+    LeaveCriticalSection(&g->event_guard);
+    if(!running)return HR_WRONG_STATE;
+    uint32_t left=WAIT_INFINITE;
+    if(timeout!=-1){uint32_t spent=GetTickCount()-start;if(spent>=(uint32_t)timeout)return HR_ABORT;left=(uint32_t)timeout-spent;}
+    HANDLE h[2]={g->complete,g->halted};
+    uint32_t r=WaitForMultipleObjects(2,h,0,left);
+    if(r==WAIT_TIMEOUT_CODE)return HR_ABORT;
+    if(r>1)return HR_FAIL;
+  }
+}
 static int32_t W32API event_cancel(void *p,int32_t code){if(code!=1)return HR_BAD;owner(p)->event_cancelled=1;return 0;}
 static int32_t W32API event_restore(void *p,int32_t code){if(code!=1)return HR_BAD;owner(p)->event_cancelled=0;return 0;}
 static int32_t W32API event_free(void *p,int32_t code,intptr_t a,intptr_t b){(void)p;(void)code;(void)a;(void)b;return 0;}
@@ -223,7 +375,12 @@ static int32_t W32API event_notify(void *p,uintptr_t window,int32_t message,intp
 static int32_t W32API event_flags(void *p,int32_t flags){if(flags&~1)return HR_BAD;owner(p)->notify_flags=(uint32_t)flags;return 0;}
 static int32_t W32API event_getflags(void *p,int32_t *flags){if(!flags)return HR_PTR;*flags=(int32_t)owner(p)->notify_flags;return 0;}
 static uintptr_t video_window(struct graph *g){if(!g->has_video)return 0;struct mci_status s={.item=MCI_DGV_STATUS_HWND};return send(g,MCI_STATUS,MCI_STATUS_ITEM,&s)?0:s.value;}
-static int32_t W32API window_owner(void *p,uintptr_t parent){uintptr_t window=video_window(owner(p));if(!window)return owner(p)->has_video?HR_NOTREADY:HR_NOINTERFACE;SetParent(window,parent);return 0;}
+/* IVideoWindow::put_Owner "changes the parent of the video window and sets
+ * the WS_CHILD style" (Microsoft Learn); NULL makes it top-level again. Wine
+ * 10.0 dlls/quartz/window.c BaseControlWindowImpl_put_Owner: the style first,
+ * then SetParent. */
+static int32_t W32API window_owner(void *p,uintptr_t parent){uintptr_t window=video_window(owner(p));if(!window)return owner(p)->has_video?HR_NOTREADY:HR_NOINTERFACE;
+  int32_t style=GetWindowLongA(window,STYLE_INDEX);SetWindowLongA(window,STYLE_INDEX,parent?style|STYLE_CHILD:style&~STYLE_CHILD);SetParent(window,parent);return 0;}
 static int32_t W32API window_visible(void *p,int32_t show){struct mci_window w={.show=show?5u:0u};return send(owner(p),MCI_WINDOW,MCI_DGV_WINDOW_STATE,&w);}
 static int32_t W32API window_position(void *p,int32_t x,int32_t y,int32_t w,int32_t h){if(w<=0 || h<=0)return HR_BAD;uintptr_t window=video_window(owner(p));if(!window)return owner(p)->has_video?HR_NOTREADY:HR_NOINTERFACE;SetWindowPos(window,0,x,y,w,h,4);return 0;}
 static int32_t W32API window_getposition(void *p,int32_t *x,int32_t *y,int32_t *w,int32_t *h){if(!x || !y || !w || !h)return HR_PTR;struct mci_put r={0};int32_t hr=send(owner(p),MCI_WHERE,MCI_DGV_WHERE_WINDOW,&r);if(!hr){*x=r.rect.left;*y=r.rect.top;*w=r.rect.right;*h=r.rect.bottom;}return hr;}
@@ -377,9 +534,14 @@ static const void *const window_vtable[]={
 static int32_t create(const void *iid,void **out){
   if(!out)return HR_PTR;*out=0;struct graph *g=HeapAlloc(GetProcessHeap(),8,sizeof(*g));if(!g)return (int32_t)0x8007000eu;
   g->refs=1;g->builder=(struct iface){builder_vtable,g};g->control=(struct iface){control_vtable,g};g->seeking=(struct iface){seeking_vtable,g};g->event=(struct iface){event_vtable,g};g->window=(struct iface){window_vtable,g};g->audio=(struct iface){audio_vtable,g};g->basic_video=(struct iface){basic_video_vtable,g};g->position=(struct iface){position_vtable,g};g->auto_show=1;
-  InitializeCriticalSection(&g->guard);InitializeCriticalSection(&g->event_guard);InitializeCriticalSection(&g->audio_guard);g->request=CreateEventA(0,0,0,0);g->response=CreateEventA(0,0,0,0);g->complete=CreateEventA(0,1,0,0);
-  if(g->request && g->response && g->complete)g->thread=CreateThread(0,0,worker,g,0,0);
-  if(!g->thread){if(g->request)CloseHandle(g->request);if(g->response)CloseHandle(g->response);if(g->complete)CloseHandle(g->complete);DeleteCriticalSection(&g->guard);DeleteCriticalSection(&g->event_guard);DeleteCriticalSection(&g->audio_guard);HeapFree(GetProcessHeap(),0,g);return HR_FAIL;}
+  InitializeCriticalSection(&g->guard);InitializeCriticalSection(&g->event_guard);InitializeCriticalSection(&g->audio_guard);g->request=CreateEventA(0,0,0,0);g->response=CreateEventA(0,0,0,0);g->complete=CreateEventA(0,1,0,0);g->halted=CreateEventA(0,1,1,0);
+  if(g->request && g->response && g->complete && g->halted)g->thread=CreateThread(0,0,worker,g,0,0);
+  /* fx-gtad3d round 4: the object exists once its worker runs. A thread that
+   * ends before (kernel32 ends a thread whose DLL thread attach failed)
+   * fails the creation instead of a later RenderFile waiting for ever. */
+  if(g->thread){HANDLE waits[2]={g->response,g->thread};
+    if(wait_dispatching(2,waits)!=0){WaitForSingleObject(g->thread,WAIT_INFINITE);CloseHandle(g->thread);g->thread=0;}}
+  if(!g->thread){if(g->request)CloseHandle(g->request);if(g->response)CloseHandle(g->response);if(g->complete)CloseHandle(g->complete);if(g->halted)CloseHandle(g->halted);DeleteCriticalSection(&g->guard);DeleteCriticalSection(&g->event_guard);DeleteCriticalSection(&g->audio_guard);HeapFree(GetProcessHeap(),0,g);return HR_FAIL;}
   __atomic_add_fetch(&objects,1,__ATOMIC_RELAXED);int32_t hr=query(&g->builder,iid,out);release(&g->builder);return hr;
 }
 struct factory {const void *vtable;};
