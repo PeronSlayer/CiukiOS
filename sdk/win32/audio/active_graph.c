@@ -46,6 +46,8 @@ IMPORT int W32API PeekMessageA(struct graph_msg *,uintptr_t,uint32_t,uint32_t,ui
 IMPORT int W32API TranslateMessage(const struct graph_msg *);
 IMPORT intptr_t W32API DispatchMessageA(const struct graph_msg *);
 IMPORT uint32_t W32API MsgWaitForMultipleObjects(uint32_t,const HANDLE *,int,uint32_t,uint32_t);
+IMPORT uintptr_t W32API CreateWindowExA(uint32_t,const char *,const char *,uint32_t,int,int,int,int,uintptr_t,uintptr_t,void *,void *);
+IMPORT int W32API DestroyWindow(uintptr_t);
 #define HR_BAD ((int32_t)0x80070057u)
 #define HR_PTR ((int32_t)0x80004003u)
 #define HR_NOINTERFACE ((int32_t)0x80004002u)
@@ -57,8 +59,10 @@ IMPORT uint32_t W32API MsgWaitForMultipleObjects(uint32_t,const HANDLE *,int,uin
 #define WAIT_INFINITE 0xffffffffu
 #define WAIT_TIMEOUT_CODE 258u
 #define WAIT_FAILED_CODE 0xffffffffu
+#define QUEUE_POSTMESSAGE 0x0008u /* QS_POSTMESSAGE */
 #define QUEUE_SENDMESSAGE 0x0040u /* QS_SENDMESSAGE */
 #define QUEUE_ALLINPUT 0x00ffu    /* QS_ALLINPUT (Windows 98) */
+#define WINDOW_MESSAGE_ONLY ((uintptr_t)(intptr_t)-3) /* HWND_MESSAGE */
 #define STYLE_INDEX (-16)         /* GWL_STYLE */
 #define STYLE_CHILD 0x40000000    /* WS_CHILD */
 /* Event codes (evcode.h). */
@@ -66,7 +70,8 @@ IMPORT uint32_t W32API MsgWaitForMultipleObjects(uint32_t,const HANDLE *,int,uin
 #define EC_USERABORT 2
 #define EC_ERRORABORT 3
 #define GRAPH_EVENTS 8u
-/* Completion poll of a clip without a video window (no MM_MCINOTIFY target). */
+/* Completion poll when the graph has no notification thread (it could not
+ * start): the worker queries MCI_STATUS MODE while a PLAY is active. */
 #define GRAPH_POLL_MS 10u
 struct am_guid {uint32_t a;uint16_t b,c;uint8_t d[8];};
 #define G(a,b,c,d0,d1,d2,d3,d4,d5,d6,d7) {a,b,c,{d0,d1,d2,d3,d4,d5,d6,d7}}
@@ -93,15 +98,25 @@ struct graph {
   struct iface builder,control,seeking,event,window,audio,basic_video,position;
   volatile uint32_t refs;
   RTL_CRITICAL_SECTION guard,event_guard,audio_guard;
-  HANDLE thread,request,response,complete,halted;
+  /* halted: set while the graph is not running (WaitForCompletion ends). */
+  HANDLE thread,request,response,complete,halted,notifier,notifier_quit;
   uint32_t message,flags,result;
-  _Atomic uint32_t device,state,quit,event_cancelled,notify_flags,sender,dead;
-  /* fx-gtad3d round 4: the event queue (event_guard), and the worker's
-   * MM_MCINOTIFY bookkeeping for the video window's clip (worker only). */
+  _Atomic uint32_t device,state,quit,event_cancelled,notify_flags,sender,dead,doomed;
+  /* fx-gtad3d round 4: the event queue (event_guard). */
   struct {int32_t code;intptr_t param;} events[GRAPH_EVENTS];
   uint32_t event_head,event_count;
+  /* fx-gtad3d round 5 (event_guard): the stream's end as a renderer caches
+   * it (DirectShow BaseClasses renbase.cpp CBaseRenderer m_bEOS and
+   * m_bEOSDelivered): eos is 0 or the EC_COMPLETE/EC_USERABORT/EC_ERRORABORT
+   * that ended it; delivered once its EC_COMPLETE was queued; changing while
+   * a state transition runs. issued counts the PLAYs sent with MCI_NOTIFY to
+   * the notification window, received the notifications it got (MCI posts
+   * exactly one per such PLAY, in order: Microsoft Learn MM_MCINOTIFY), and
+   * live is the PLAY whose notification ends the stream (0: none). */
+  uint32_t eos,delivered,changing;
+  uint32_t issued,received,live;
   uintptr_t video;
-  uint32_t notifies,live;
+  _Atomic uintptr_t notify_target;
   void *params;
   _Atomic uint32_t end,active,has_video;
   _Atomic int32_t volume,balance,auto_show;
@@ -135,6 +150,8 @@ static uint32_t wait_dispatching(uint32_t n,const HANDLE *h){
     struct graph_msg m;PeekMessageA(&m,0,0,0,0);
   }
 }
+static void graph_end(struct graph *g);
+static void graph_close_handles(struct graph *g);
 static int32_t send(struct graph *g,uint32_t msg,uint32_t flags,void *params){
   if(!g->has_video && (msg==MCI_WINDOW || msg==MCI_PUT || msg==MCI_WHERE ||
       msg==MCI_UPDATE || (msg==MCI_STATUS && params && ((struct mci_status *)params)->item==MCI_DGV_STATUS_FRAME_RATE)))return HR_NOINTERFACE;
@@ -151,7 +168,13 @@ static int32_t send(struct graph *g,uint32_t msg,uint32_t flags,void *params){
   ResetEvent(g->response);SetEvent(g->request);
   HANDLE waits[2]={g->response,g->thread};uint32_t woke=wait_dispatching(2,waits);
   if(woke!=0)g->dead=1;
-  uint32_t result=woke==0?g->result:1;g->sender=0;LeaveCriticalSection(&g->guard);return result?HR_FAIL:0;
+  uint32_t result=woke==0?g->result:1;g->sender=0;LeaveCriticalSection(&g->guard);
+  /* fx-gtad3d round 5: the final Release ran inside a message the worker
+   * sent this thread during the request (release): the request is answered
+   * now, so the graph's threads end here. The object's memory stays
+   * allocated, because the method that called send() may still read it. */
+  if(g->doomed){g->doomed=0;graph_end(g);graph_close_handles(g);}
+  return result?HR_FAIL:0;
 }
 /* Queue one event for IMediaEvent (event_guard held). */
 static void event_push(struct graph *g,int32_t code,intptr_t param){
@@ -166,67 +189,155 @@ static int event_pop(struct graph *g,int32_t *code,intptr_t *param){
   *code=g->events[g->event_head].code;*param=g->events[g->event_head].param;
   g->event_head=(g->event_head+1)%GRAPH_EVENTS;if(!--g->event_count)ResetEvent(g->complete);return 1;
 }
-/* Playback ended without the application: the clip completed (EC_COMPLETE),
- * the renderer stopped on its own (EC_USERABORT: "video renderers send this
- * event if the user closes the video window", Microsoft Learn EC_USERABORT)
- * or failed (EC_ERRORABORT). The application's notify window gets one
- * message per queued event; WaitForCompletion waiters are released. */
-static void playback_ended(struct graph *g,int32_t code,intptr_t param){
-  EnterCriticalSection(&g->event_guard);g->active=0;g->state=0;
-  if(code!=EC_COMPLETE || !g->event_cancelled){event_push(g,code,param);
-    if(g->notify_window && !(g->notify_flags&1))PostMessageA(g->notify_window,g->notify_message,0,(intptr_t)g->notify_data);}
-  LeaveCriticalSection(&g->event_guard);SetEvent(g->halted);
+/* A transition to running drops the queued EC_COMPLETE events (event_guard
+ * held). Wine 10.0 dlls/quartz/filtergraph.c graph_start; its conformance
+ * test (dlls/quartz/tests/filtergraph.c test_events): "Pausing and then
+ * running the graph clears pending EC_COMPLETE events. This remains true
+ * even with default handling canceled." Stop and Pause keep them. */
+static void event_drop_complete(struct graph *g){
+  uint32_t kept=0;struct {int32_t code;intptr_t param;} keep[GRAPH_EVENTS];
+  for(uint32_t i=0;i<g->event_count;i++){uint32_t at=(g->event_head+i)%GRAPH_EVENTS;
+    if(g->events[at].code!=EC_COMPLETE){keep[kept].code=g->events[at].code;keep[kept].param=g->events[at].param;kept++;}}
+  for(uint32_t i=0;i<kept;i++){g->events[i].code=keep[i].code;g->events[i].param=keep[i].param;}
+  g->event_head=0;g->event_count=kept;if(!kept)ResetEvent(g->complete);
 }
-/* MM_MCINOTIFY for the video clip's MCI_PLAY. Each PLAY issued with
- * MCI_NOTIFY ends in exactly one notification (successful, superseded,
- * aborted or failure: Microsoft Learn MM_MCINOTIFY), posted in order to the
- * worker's own video window; only the newest one, and only while no Stop or
- * Seek of the graph itself cancelled it, ends the graph's playback. */
-static void play_notified(struct graph *g,uint32_t status){
-  if(!g->notifies || --g->notifies || !g->live)return;
-  g->live=0;
-  if(status==MCI_NOTIFY_SUCCESSFUL)playback_ended(g,EC_COMPLETE,0);
-  else if(status==MCI_NOTIFY_ABORTED)playback_ended(g,EC_USERABORT,0);
-  else if(status==MCI_NOTIFY_FAILURE)playback_ended(g,EC_ERRORABORT,HR_FAIL);
+/* One message to the application's notify window per queued event. */
+static void event_post(struct graph *g){
+  if(g->notify_window && !(g->notify_flags&1))PostMessageA(g->notify_window,g->notify_message,0,(intptr_t)g->notify_data);
+}
+/* A running graph delivers the cached end of its stream once (event_guard
+ * held). Microsoft Learn EC_COMPLETE: "If the renderer is paused, it does
+ * not send EC_COMPLETE until the IMediaFilter::Run method is called.
+ * Furthermore, it continues to send EC_COMPLETE events for each transition
+ * from pause to run, until the filter is either stopped or flushed."
+ * The event is queued whether or not the application cancelled the default
+ * handling (IMediaEvent::CancelDefaultHandling: "The event notification is
+ * passed to the application"; EC_COMPLETE: "If the default action is
+ * disabled for this event, the application receives all of the EC_COMPLETE
+ * events from the renderers"). The graph has one renderer, the MCI device,
+ * so both cases queue one EC_COMPLETE (lParam1 S_OK; lParam2 0, which the
+ * EC_COMPLETE page allows: "Zero, or a pointer to the renderer's IBaseFilter
+ * interface"). */
+static void stream_deliver(struct graph *g){
+  if(g->eos!=EC_COMPLETE || g->delivered || g->state!=2 || g->changing)return;
+  g->delivered=1;event_push(g,EC_COMPLETE,0);event_post(g);
+}
+/* Playback ended without the application (event_guard held): the clip
+ * completed (EC_COMPLETE), the renderer stopped on its own (EC_USERABORT:
+ * "video renderers send this event if the user closes the video window",
+ * Microsoft Learn EC_USERABORT) or failed (EC_ERRORABORT). The graph keeps
+ * its state: Microsoft Learn, Responding to Events, "an EC_COMPLETE event
+ * does not cause the filter graph to stop"; IMediaControl::Run, "When
+ * playback reaches the end of the stream, the graph continues to run, but
+ * the filters do not stream any more data"; EC_USERABORT, default action
+ * "None. The application must decide whether to stop the graph". */
+static void stream_end(struct graph *g,int32_t code,intptr_t param){
+  g->active=0;g->eos=(uint32_t)code;g->delivered=0;
+  if(code==EC_COMPLETE)stream_deliver(g);
+  else{event_push(g,code,param);event_post(g);}
+}
+/* State transitions of the graph (IMediaControl Run, Pause, Stop and a
+ * seek). While one runs, the stream's end is cached, not delivered; a
+ * transition to running first drops the queued EC_COMPLETE events. */
+static void state_begin(struct graph *g,int start){
+  EnterCriticalSection(&g->event_guard);g->changing++;if(start)event_drop_complete(g);LeaveCriticalSection(&g->event_guard);
+}
+/* The transition ends in STATE. A renderer that stops streaming delivers its
+ * cached end again at the next run (renbase.cpp StopStreaming clears
+ * m_bEOSDelivered); Stop forgets the end ("Stopping a renderer resets any
+ * end-of-stream state that was cached", Microsoft Learn EC_COMPLETE; renbase
+ * ResetEndOfStream). A running graph delivers a cached EC_COMPLETE now. */
+static void state_end(struct graph *g,uint32_t state){
+  EnterCriticalSection(&g->event_guard);
+  g->changing--;g->state=state;
+  if(state!=2)g->delivered=0;
+  if(!state)g->eos=0;
+  if(state==2)ResetEvent(g->halted);else SetEvent(g->halted);
+  stream_deliver(g);
+  LeaveCriticalSection(&g->event_guard);
+}
+/* MM_MCINOTIFY on the notification window. MCI posts exactly one
+ * notification (successful, superseded, aborted or failure) for each PLAY
+ * sent with MCI_NOTIFY, in order; only the live PLAY's notification ends the
+ * stream: a Stop, Seek, Play or Close of the graph made it not live first. */
+static void notified(struct graph *g,uint32_t status){
+  EnterCriticalSection(&g->event_guard);
+  if(++g->received==g->live){
+    g->live=0;
+    if(status==MCI_NOTIFY_SUCCESSFUL)stream_end(g,EC_COMPLETE,0);
+    else if(status==MCI_NOTIFY_ABORTED)stream_end(g,EC_USERABORT,0);
+    else if(status==MCI_NOTIFY_FAILURE)stream_end(g,EC_ERRORABORT,HR_FAIL);
+  }
+  LeaveCriticalSection(&g->event_guard);
+}
+/* fx-gtad3d round 5: the end of a clip reaches the graph through a thread of
+ * its own that owns only a message-only window (HWND_MESSAGE: no input, no
+ * broadcasts) and never sends a message, so it does not depend on the
+ * worker's message queue. The worker owns the video window; it can sit in a
+ * synchronous send to the application's thread (DefWindowProc forwards
+ * WM_SETCURSOR to the parent on every mouse message, WM_PARENTNOTIFY on a
+ * click), and an application waiting in WaitForCompletion or GetEvent
+ * answers nothing ("threads cannot process any messages while waiting in
+ * GetEvent", Microsoft Learn IMediaEvent::GetEvent). On Windows the end of
+ * stream comes from the streaming thread, not the renderer's window thread. */
+static uint32_t W32API notifier(void *context){
+  struct graph *g=context;
+  uintptr_t window=CreateWindowExA(0,"STATIC",0,0,0,0,0,0,WINDOW_MESSAGE_ONLY,0,0,0);
+  g->notify_target=window;SetEvent(g->response);
+  if(!window)return 0;
+  for(;;){
+    HANDLE quit=g->notifier_quit;
+    uint32_t r=MsgWaitForMultipleObjects(1,&quit,0,WAIT_INFINITE,QUEUE_POSTMESSAGE|QUEUE_SENDMESSAGE);
+    if(r==WAIT_FAILED_CODE)r=WaitForSingleObject(quit,GRAPH_POLL_MS);
+    struct graph_msg m;
+    while(PeekMessageA(&m,0,0,0,1)){
+      if(m.message==MM_MCINOTIFY && m.window==window){notified(g,(uint32_t)m.wp);continue;}
+      DispatchMessageA(&m);
+    }
+    if(r==0)break;
+  }
+  DestroyWindow(window);
+  return 0;
 }
 /* Before MCI closes the device (and destroys the video window on this
  * thread), the window stops being a child: no WM_PARENTNOTIFY is sent to the
  * owner's thread. Wine 10.0 dlls/quartz/window.c video_window_cleanup: "clear
  * the child style first. Just like Windows, we don't actually unparent the
- * window". */
+ * window". The close aborts a pending notification, which is not live. */
 static void close_device(struct graph *g){
   if(g->video){int32_t style=GetWindowLongA(g->video,STYLE_INDEX);if(style&STYLE_CHILD)SetWindowLongA(g->video,STYLE_INDEX,style&~STYLE_CHILD);}
+  EnterCriticalSection(&g->event_guard);g->live=0;g->active=0;LeaveCriticalSection(&g->event_guard);
   if(g->device)mciSendCommandW(g->device,MCI_CLOSE,0,0);
-  g->video=0;g->notifies=0;g->live=0;
+  g->video=0;
 }
-static void pump(struct graph *g){
+static void pump(void){
   struct graph_msg message;
-  while(PeekMessageA(&message,0,0,0,1)){
-    if(message.message==MM_MCINOTIFY && g->video && message.window==g->video && (uint32_t)message.lp==g->device){play_notified(g,(uint32_t)message.wp);continue;}
-    TranslateMessage(&message);DispatchMessageA(&message);
-  }
+  while(PeekMessageA(&message,0,0,0,1)){TranslateMessage(&message);DispatchMessageA(&message);}
 }
 /* fx-gtad3d round 4: the worker owns the video window, so it waits for its
  * requests and its window's input together (MsgWaitForMultipleObjects
  * QS_ALLINPUT): a click is retrieved when it arrives, not after a 10 ms
  * request poll and an MCI status query that waits for the MCI service
- * thread's frame decoding. A video clip reports its end through MCI_NOTIFY
- * to the video window; only a clip without a window polls MCI_STATUS. */
+ * thread's frame decoding. Round 5: every PLAY reports its end through
+ * MCI_NOTIFY to the notification thread's window; only a graph without that
+ * thread polls MCI_STATUS. */
 static uint32_t W32API worker(void *context){
   struct graph *g=context;
   SetEvent(g->response); /* running: create() returns */
   for(;;){
     HANDLE request=g->request;
-    uint32_t wait=g->active && g->state==2 && !g->live?GRAPH_POLL_MS:WAIT_INFINITE;
-    uint32_t r=MsgWaitForMultipleObjects(1,&request,0,wait,QUEUE_ALLINPUT);
+    int poll=g->active && !g->notify_target;
+    uint32_t r=MsgWaitForMultipleObjects(1,&request,0,poll?GRAPH_POLL_MS:WAIT_INFINITE,QUEUE_ALLINPUT);
     if(r==WAIT_FAILED_CODE)r=WaitForSingleObject(request,GRAPH_POLL_MS);
     if(r==0){
       uint32_t msg=g->message;
       if(!msg){close_device(g);SetEvent(g->response);break;}
       if(msg==MCI_OPEN){
         close_device(g);
-        g->device=0;g->has_video=0;g->active=0;g->state=0;SetEvent(g->halted);
-        EnterCriticalSection(&g->event_guard);g->event_head=g->event_count=0;ResetEvent(g->complete);LeaveCriticalSection(&g->event_guard);
+        EnterCriticalSection(&g->event_guard);
+        g->device=0;g->has_video=0;g->active=0;g->state=0;g->eos=g->delivered=0;SetEvent(g->halted);
+        g->event_head=g->event_count=0;ResetEvent(g->complete);
+        LeaveCriticalSection(&g->event_guard);
         g->result=mciSendCommandW(0,msg,g->flags,g->params)&65535;
         if(!g->result){g->device=((struct mci_open *)g->params)->device;struct mci_set f={.time_format=0};g->result=mciSendCommandW(g->device,MCI_SET,MCI_SET_TIME_FORMAT,&f)&65535;
           if(!g->result){struct mci_caps caps={.item=MCI_GETDEVCAPS_HAS_VIDEO};
@@ -234,35 +345,72 @@ static uint32_t W32API worker(void *context){
           if(!g->result && g->has_video){struct mci_status s={.item=MCI_DGV_STATUS_HWND};
             if(!(mciSendCommandW(g->device,MCI_STATUS,MCI_STATUS_ITEM,&s)&65535))g->video=s.value;}}
       }else{
-        uint32_t flags=g->flags;
-        if(msg==MCI_PLAY && g->video){flags|=MCI_NOTIFY;((struct mci_play *)g->params)->callback=g->video;}
-        /* The notification a Play, Stop or Seek of the graph cancels is the
-         * graph's own; a failed Play leaves the clip to the status poll. */
-        if(msg==MCI_PLAY || msg==MCI_STOP || msg==MCI_SEEK)g->live=0;
-        g->result=g->device?(mciSendCommandW(g->device,msg,flags,g->params)&65535):1;
-        if(!g->result && msg==MCI_PLAY){
-          if(flags&MCI_NOTIFY){g->notifies++;g->live=1;}
-          ResetEvent(g->halted);g->active=1;g->state=2;
+        uint32_t flags=g->flags,seq=0;uintptr_t target=g->notify_target;
+        /* A Play, Stop or Seek of the graph makes the previous PLAY's end not
+         * live and flushes the cached end (Wine 10.0 strmbase renderer.c
+         * sink_end_flush clears eos); a PLAY is active from its request, so
+         * an end notified before the command returns is not lost. */
+        if(msg==MCI_PLAY || msg==MCI_STOP || msg==MCI_SEEK){
+          EnterCriticalSection(&g->event_guard);
+          g->live=0;g->eos=g->delivered=0;g->active=msg==MCI_PLAY;
+          if(msg==MCI_PLAY && target)g->live=seq=++g->issued;
+          LeaveCriticalSection(&g->event_guard);
+          if(seq){flags|=MCI_NOTIFY;((struct mci_play *)g->params)->callback=target;}
         }
-        if(!g->result && msg==MCI_PAUSE)g->state=1;
-        if(!g->result && msg==MCI_RESUME)g->state=2;
-        if(!g->result && (msg==MCI_STOP || msg==MCI_SEEK)){g->active=0;g->state=0;SetEvent(g->halted);}
+        g->result=g->device?(mciSendCommandW(g->device,msg,flags,g->params)&65535):1;
+        /* A failed PLAY posts no notification (winmm mci.c notifies only a
+         * command that succeeded). */
+        if(msg==MCI_PLAY && g->result){
+          EnterCriticalSection(&g->event_guard);
+          if(seq){g->issued--;if(g->live==seq)g->live=0;}
+          g->active=0;
+          LeaveCriticalSection(&g->event_guard);
+        }
       }
       SetEvent(g->response);
     }
-    pump(g);
-    if(g->active && g->state==2 && !g->live){
+    pump();
+    if(g->active && !g->notify_target){
       struct mci_status s={.item=MCI_STATUS_MODE};
-      if(!(mciSendCommandW(g->device,MCI_STATUS,MCI_STATUS_ITEM,&s)&65535) && (s.value&65535)==MCI_MODE_STOP)
-        playback_ended(g,EC_COMPLETE,0);
+      if(!(mciSendCommandW(g->device,MCI_STATUS,MCI_STATUS_ITEM,&s)&65535) && (s.value&65535)==MCI_MODE_STOP){
+        EnterCriticalSection(&g->event_guard);if(g->active)stream_end(g,EC_COMPLETE,0);LeaveCriticalSection(&g->event_guard);}
     }
   }
   return 0;
 }
+/* End the graph's threads: the worker closes the device and returns; the
+ * notification thread destroys its window. Waits keep answering sent
+ * messages (wait_dispatching). */
+static void graph_end(struct graph *g){
+  EnterCriticalSection(&g->guard);
+  if(!g->dead){
+    g->sender=GetCurrentThreadId();g->message=0;g->flags=0;g->params=0;
+    ResetEvent(g->response);SetEvent(g->request);
+    HANDLE waits[2]={g->response,g->thread};wait_dispatching(2,waits);
+    g->sender=0;g->dead=1;
+  }
+  LeaveCriticalSection(&g->guard);
+  HANDLE thread=g->thread;wait_dispatching(1,&thread);
+  if(g->notifier){SetEvent(g->notifier_quit);HANDLE notifier=g->notifier;wait_dispatching(1,&notifier);}
+}
+/* The fields are cleared: after a nested final Release (send) the outer
+ * method still sets or resets the graph's events, and a closed handle's
+ * value can name another object by then. */
+static void graph_close_handles(struct graph *g){
+  CloseHandle(g->thread);if(g->notifier)CloseHandle(g->notifier);
+  CloseHandle(g->request);CloseHandle(g->response);CloseHandle(g->complete);CloseHandle(g->halted);CloseHandle(g->notifier_quit);
+  g->thread=g->notifier=g->request=g->response=g->complete=g->halted=g->notifier_quit=0;
+}
 static uint32_t W32API release(void *p){
   struct graph *g=owner(p);uint32_t n=__atomic_sub_fetch(&g->refs,1,__ATOMIC_ACQ_REL);if(n)return n;
-  send(g,0,0,0);HANDLE thread=g->thread;wait_dispatching(1,&thread);CloseHandle(g->thread);
-  CloseHandle(g->request);CloseHandle(g->response);CloseHandle(g->complete);CloseHandle(g->halted);DeleteCriticalSection(&g->guard);DeleteCriticalSection(&g->event_guard);DeleteCriticalSection(&g->audio_guard);
+  /* fx-gtad3d round 5: the final Release inside a message the worker sent
+   * this thread while it serves this thread's request (send waits) cannot
+   * end the worker now: the outer send() ends the threads once the request
+   * is answered. The object is not freed: the outer method still uses it
+   * (on Windows that method would run on a freed object). */
+  if(g->sender==GetCurrentThreadId()){g->doomed=1;return 0;}
+  graph_end(g);graph_close_handles(g);
+  DeleteCriticalSection(&g->guard);DeleteCriticalSection(&g->event_guard);DeleteCriticalSection(&g->audio_guard);
   HeapFree(GetProcessHeap(),0,g);__atomic_sub_fetch(&objects,1,__ATOMIC_RELAXED);return 0;
 }
 static int32_t W32API query(void *p,const void *iid,void **out){
@@ -301,12 +449,41 @@ static int32_t play_graph(struct graph *g){
   struct mci_play play={.to=g->end?g->end-1:0};
   return send(g,MCI_PLAY,g->end<length?MCI_TO:0,&play);
 }
+/* fx-gtad3d round 5: IMediaControl as Microsoft Learn documents it.
+ * Run: "If the graph is already running, the method returns S_OK but has no
+ * effect"; it "does not seek to the beginning of the stream ... if you run
+ * the graph, pause it, and then run it again, playback resumes from the
+ * paused position"; "If you run the graph after it has reached the end of
+ * the stream, nothing is rendered". A stopped graph plays from the current
+ * position; a paused one resumes; a paused stream that already ended
+ * renders nothing, and the transition delivers its cached EC_COMPLETE. */
 static int32_t W32API run_graph(void *p){
   struct graph *g=owner(p);if(!g->device)return HR_NOTREADY;
-  return g->state==1?send(g,MCI_RESUME,0,0):play_graph(g);
+  uint32_t from=g->state;if(from==2)return 0;
+  state_begin(g,1);
+  int32_t hr=0;
+  if(from==1 && g->active)hr=send(g,MCI_RESUME,0,0);
+  else if(from==0 || !g->eos)hr=play_graph(g);
+  state_end(g,hr?from:2);return hr;
 }
-static int32_t W32API pause_graph(void *p){struct graph *g=owner(p);if(!g->device)return HR_NOTREADY;if(g->state==0){int32_t hr=run_graph(p);if(hr)return hr;}return send(g,MCI_PAUSE,0,0);}
-static int32_t W32API stop_graph(void *p){struct graph *g=owner(p);return g->device?send(g,MCI_STOP,0,0):0;}
+/* Pause cues a stopped graph at its current position (PLAY, then PAUSE) and
+ * holds a running stream; a running stream that already ended only changes
+ * state (no replay). If the cue's PAUSE fails, the started PLAY is stopped:
+ * "If the method fails, it stops the graph before returning" (Microsoft
+ * Learn IMediaControl::Pause). */
+static int32_t W32API pause_graph(void *p){
+  struct graph *g=owner(p);if(!g->device)return HR_NOTREADY;
+  uint32_t from=g->state;if(from==1)return 0;
+  state_begin(g,0);
+  int32_t hr=0;
+  if(from==0){hr=play_graph(g);if(!hr && (hr=send(g,MCI_PAUSE,0,0))!=0 && hr!=HR_WRONG_STATE)send(g,MCI_STOP,0,0);}
+  else if(g->active)hr=send(g,MCI_PAUSE,0,0);
+  state_end(g,hr?from:1);return hr;
+}
+static int32_t W32API stop_graph(void *p){
+  struct graph *g=owner(p);if(!g->device)return 0;
+  uint32_t from=g->state;state_begin(g,0);int32_t hr=send(g,MCI_STOP,0,0);state_end(g,hr?from:0);return hr;
+}
 static int32_t W32API state_graph(void *p,int32_t timeout,int32_t *out){(void)timeout;if(!out)return HR_PTR;*out=(int32_t)owner(p)->state;return 0;}
 static int32_t W32API capability(void *p,uint32_t *out){(void)p;if(!out)return HR_PTR;*out=0x3f;return 0;}
 static int32_t W32API check_capability(void *p,uint32_t *out){(void)p;if(!out)return HR_PTR;uint32_t old=*out;*out&=0x3f;return *out==old?0:*out?1:HR_FAIL;}
@@ -324,13 +501,21 @@ static int32_t W32API positions(void *p,int64_t *cur,uint32_t cf,int64_t *end,ui
   if(cf&3)target=(cf&3)==1?*cur:pos+*cur;
   if(ef&3)stop=(ef&3)==1?*end:(ef&3)==3?target+*end:stop+*end;
   if(target<0 || target>length || stop<target || stop>length)return HR_BAD;
+  /* fx-gtad3d round 5: a running graph keeps running across the seek and
+   * plays from the new position, also after the end of its stream (a
+   * seek-to-0 loop on EC_COMPLETE). Wine 10.0 filtergraph.c
+   * MediaSeeking_SetPositions pauses a running graph, seeks and runs it
+   * again (graph_start drops the queued EC_COMPLETE); here the graph stays
+   * running and WaitForCompletion waiters stay. */
   uint32_t state=g->state;int32_t hr=0;
+  if(state)state_begin(g,state==2);
   if(cf&3){struct mci_seek s={.to=time_ms(target)};hr=send(g,MCI_SEEK,MCI_TO,&s);}
-  if(!hr){g->end=time_ms(stop);if(state==2)hr=run_graph(p);else if(state==1){
+  if(!hr){g->end=time_ms(stop);if(state==2)hr=play_graph(g);else if(state==1){
     /* RESUME retains MCI's old TO bound. Reprogram it even when only the
      * stop changed, then restore pause at the existing current position. */
     hr=play_graph(g);if(!hr)hr=send(g,MCI_PAUSE,0,0);
   }}
+  if(state)state_end(g,state);
   if(!hr && (cf&8))*cur=target;if(!hr && (ef&8))*end=stop;return hr;
 }
 static int32_t W32API get_positions(void *p,int64_t *a,int64_t *b){int32_t hr=current(p,a);return hr?hr:stop_position(p,b);}
@@ -341,25 +526,29 @@ static int32_t W32API preroll(void *p,int64_t *out){(void)p;if(!out)return HR_PT
 static int32_t W32API event_handle(void *p,uintptr_t *out){if(!out)return HR_PTR;*out=(uintptr_t)owner(p)->complete;return 0;}
 static int32_t W32API event_get(void *p,int32_t *code,intptr_t *a,intptr_t *b,int32_t timeout){
   if(!code || !a || !b)return HR_PTR;struct graph *g=owner(p);
+  /* A plain wait: "threads cannot process any messages while waiting in
+   * GetEvent" (Microsoft Learn IMediaEvent::GetEvent). With no event left
+   * the handle is reset (Wine's test_events: "GetEvent() resets the event
+   * object if there are no events available"). */
   if(WaitForSingleObject(g->complete,(uint32_t)timeout)!=0)return HR_ABORT;
-  EnterCriticalSection(&g->event_guard);int got=event_pop(g,code,a);LeaveCriticalSection(&g->event_guard);
+  EnterCriticalSection(&g->event_guard);int got=event_pop(g,code,a);if(!got)ResetEvent(g->complete);LeaveCriticalSection(&g->event_guard);
   if(!got)return HR_ABORT;*b=0;return 0;
 }
 /* IMediaEvent::WaitForCompletion (Microsoft Learn): "The filter graph must
  * be running or the method fails" (VFW_E_WRONG_STATE); it returns the
- * EC_COMPLETE, EC_ERRORABORT or EC_USERABORT that ends the wait, discards
- * the other events, and E_ABORT when the time-out expires. A Stop, a Seek or
- * the end of playback without an event (default handling cancelled) also
- * releases the waiter: the graph is no longer running. */
+ * EC_COMPLETE, EC_ERRORABORT or EC_USERABORT that ends the wait, "During the
+ * wait, the method discards all other event notifications", E_ABORT when the
+ * time-out expires, and "When the method returns, the filter graph is still
+ * running". A Stop or Pause on another thread releases the waiter
+ * (VFW_E_WRONG_STATE); a seek does not (round 5: the graph keeps running). */
 static int32_t W32API event_wait(void *p,int32_t timeout,int32_t *code){
   if(!code)return HR_PTR;*code=0;struct graph *g=owner(p);uint32_t start=GetTickCount();
   for(;;){
     int32_t c;intptr_t param;
     EnterCriticalSection(&g->event_guard);
+    if(g->state!=2){LeaveCriticalSection(&g->event_guard);return HR_WRONG_STATE;}
     while(event_pop(g,&c,&param))if(c==EC_COMPLETE || c==EC_USERABORT || c==EC_ERRORABORT){LeaveCriticalSection(&g->event_guard);*code=c;return 0;}
-    int running=g->state==2 && g->active;
     LeaveCriticalSection(&g->event_guard);
-    if(!running)return HR_WRONG_STATE;
     uint32_t left=WAIT_INFINITE;
     if(timeout!=-1){uint32_t spent=GetTickCount()-start;if(spent>=(uint32_t)timeout)return HR_ABORT;left=(uint32_t)timeout-spent;}
     HANDLE h[2]={g->complete,g->halted};
@@ -368,6 +557,8 @@ static int32_t W32API event_wait(void *p,int32_t timeout,int32_t *code){
     if(r>1)return HR_FAIL;
   }
 }
+/* CancelDefaultHandling(EC_COMPLETE) is recorded; the graph's single
+ * renderer gives one EC_COMPLETE either way (stream_deliver). */
 static int32_t W32API event_cancel(void *p,int32_t code){if(code!=1)return HR_BAD;owner(p)->event_cancelled=1;return 0;}
 static int32_t W32API event_restore(void *p,int32_t code){if(code!=1)return HR_BAD;owner(p)->event_cancelled=0;return 0;}
 static int32_t W32API event_free(void *p,int32_t code,intptr_t a,intptr_t b){(void)p;(void)code;(void)a;(void)b;return 0;}
@@ -534,14 +725,20 @@ static const void *const window_vtable[]={
 static int32_t create(const void *iid,void **out){
   if(!out)return HR_PTR;*out=0;struct graph *g=HeapAlloc(GetProcessHeap(),8,sizeof(*g));if(!g)return (int32_t)0x8007000eu;
   g->refs=1;g->builder=(struct iface){builder_vtable,g};g->control=(struct iface){control_vtable,g};g->seeking=(struct iface){seeking_vtable,g};g->event=(struct iface){event_vtable,g};g->window=(struct iface){window_vtable,g};g->audio=(struct iface){audio_vtable,g};g->basic_video=(struct iface){basic_video_vtable,g};g->position=(struct iface){position_vtable,g};g->auto_show=1;
-  InitializeCriticalSection(&g->guard);InitializeCriticalSection(&g->event_guard);InitializeCriticalSection(&g->audio_guard);g->request=CreateEventA(0,0,0,0);g->response=CreateEventA(0,0,0,0);g->complete=CreateEventA(0,1,0,0);g->halted=CreateEventA(0,1,1,0);
-  if(g->request && g->response && g->complete && g->halted)g->thread=CreateThread(0,0,worker,g,0,0);
+  InitializeCriticalSection(&g->guard);InitializeCriticalSection(&g->event_guard);InitializeCriticalSection(&g->audio_guard);g->request=CreateEventA(0,0,0,0);g->response=CreateEventA(0,0,0,0);g->complete=CreateEventA(0,1,0,0);g->halted=CreateEventA(0,1,1,0);g->notifier_quit=CreateEventA(0,1,0,0);
+  if(g->request && g->response && g->complete && g->halted && g->notifier_quit)g->thread=CreateThread(0,0,worker,g,0,0);
   /* fx-gtad3d round 4: the object exists once its worker runs. A thread that
    * ends before (kernel32 ends a thread whose DLL thread attach failed)
    * fails the creation instead of a later RenderFile waiting for ever. */
   if(g->thread){HANDLE waits[2]={g->response,g->thread};
     if(wait_dispatching(2,waits)!=0){WaitForSingleObject(g->thread,WAIT_INFINITE);CloseHandle(g->thread);g->thread=0;}}
-  if(!g->thread){if(g->request)CloseHandle(g->request);if(g->response)CloseHandle(g->response);if(g->complete)CloseHandle(g->complete);if(g->halted)CloseHandle(g->halted);DeleteCriticalSection(&g->guard);DeleteCriticalSection(&g->event_guard);DeleteCriticalSection(&g->audio_guard);HeapFree(GetProcessHeap(),0,g);return HR_FAIL;}
+  if(!g->thread){if(g->request)CloseHandle(g->request);if(g->response)CloseHandle(g->response);if(g->complete)CloseHandle(g->complete);if(g->halted)CloseHandle(g->halted);if(g->notifier_quit)CloseHandle(g->notifier_quit);DeleteCriticalSection(&g->guard);DeleteCriticalSection(&g->event_guard);DeleteCriticalSection(&g->audio_guard);HeapFree(GetProcessHeap(),0,g);return HR_FAIL;}
+  /* fx-gtad3d round 5: the notification thread reports the end of each
+   * clip. If it cannot start or create its window, the worker polls MCI
+   * instead (the graph still works, its clips' ends depend on the worker). */
+  g->notifier=CreateThread(0,0,notifier,g,0,0);
+  if(g->notifier){HANDLE waits[2]={g->response,g->notifier};wait_dispatching(2,waits);
+    if(!g->notify_target){WaitForSingleObject(g->notifier,WAIT_INFINITE);CloseHandle(g->notifier);g->notifier=0;}}
   __atomic_add_fetch(&objects,1,__ATOMIC_RELAXED);int32_t hr=query(&g->builder,iid,out);release(&g->builder);return hr;
 }
 struct factory {const void *vtable;};

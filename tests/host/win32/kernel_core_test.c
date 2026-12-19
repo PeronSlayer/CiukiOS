@@ -319,7 +319,18 @@ int joystick_hid_query(uint32_t operation,void *p) {
 #ifndef W32_SYSCALL_SOURCE
 #define W32_SYSCALL_SOURCE "../../../src/kernel/proc/win32/syscall.c"
 #endif
+/* fx-gtad3d round 5: the End Task report looks up a critical section's
+ * owner with interrupts off (kernel_exit_threads_test.inc test_stop_report
+ * counts lookups made with IF set). */
+static unsigned stop_find_irq_on;
+static struct proc_thread *stop_thread_find(struct process *p, uint32_t tid)
+{
+    if (host_flags & 0x200u) stop_find_irq_on++;
+    return proc_thread_find(p, tid);
+}
+#define proc_thread_find stop_thread_find
 #include W32_SYSCALL_SOURCE
+#undef proc_thread_find
 int px_getcwd_locked(struct px_node *n, char path[CIUKI_PATH_MAX]) { (void)n; strcpy(path, "/"); return 0; }
 /* This fixture mocks the cwd endpoint; no volume admission or I/O occurs. */
 void vfs_lock(struct vfs *v,uint32_t mask) { CHECK(!mask); fs_lock_take(&v->lock); }
