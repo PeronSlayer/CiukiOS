@@ -3427,7 +3427,7 @@
    "item": 9,
    "timeout": 2400,
    "blocking": true,
-   "title": "A Windows 3.1-style 16-bit setup installs a 16-bit program from a CD (directory, LZ expansion, VerInstallFile, INI, Program Manager group); the program opens its window and exits cleanly",
+   "title": "A Windows 3.1-style 16-bit setup installs a 16-bit program from a CD (directory, LZ expansion, VerInstallFile, INI, Program Manager group); the program, started from Run and from Files, opens its window and exits cleanly",
    "devices": {
     "optical": "empty"
    },
@@ -3447,6 +3447,7 @@
      "ui",
      "completed",
      "program",
+     "explorer",
      "shutdown",
      "copied"
     ]
@@ -3692,6 +3693,128 @@
      "note": "a clean exit: WinMain returns the WM_QUIT wParam 0 and the host exits with it"
     },
     {
+     "name": "explorer-run-open",
+     "check": "explorer",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30,
+      "small_px": 16384
+     },
+     "note": "fx-win16beta round 2 (gap 19): the installed 16-bit program again, now opened from Files, the Explorer of CiukiOS. Win+R opens Run"
+    },
+    {
+     "name": "explorer-run-type",
+     "check": "explorer",
+     "actions": [
+      {
+       "text": "files --select=/CIUKI/NOTEPAD16.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Files opens C:\\CIUKI (native /CIUKI) with NOTEPAD16.EXE selected and the file list focused once the listing is in (apps/files/files.c --select=, app.c select_request); the desktop hands the window to the resident Files host (desktop.c files_host_word). The selection is the explorer /select,<path> form, so no type-ahead or initial-focus assumption is needed"
+    },
+    {
+     "name": "explorer-frame",
+     "check": "explorer",
+     "timeout": 120,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] first-frame name=files pid=(?P<x_files>\\d+) ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ],
+     "note": "the Files window's first frame (the record acc-files-resident waits for)"
+    },
+    {
+     "name": "explorer-focus",
+     "check": "explorer",
+     "timeout": 60,
+     "settle": 3,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<x_files>> window=\\d+ titled=1 internal=0 app=files$",
+     "note": "the Files window has the keyboard; the settle lets the listing apply the selection (app.c: select_request then du_focus W_LIST)"
+    },
+    {
+     "name": "explorer-open",
+     "check": "explorer",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Enter opens the selected item as a double-click does: app.c open_item, the shell open of the desktop (desktop.c shell_open_path, fm_launch_resolve, ciuki_win32_shell_launch), the kernel CreateProcess that starts a new Win16 group"
+    },
+    {
+     "name": "explorer-app-start",
+     "check": "explorer",
+     "timeout": 300,
+     "wait": "^\\[win32\\] win16 host pid=(?P<app2>\\d+) group=\\d+ gen=\\d+ arena=[0-9a-f]{8}\\+[0-9a-f]+$",
+     "fail": [
+      "^\\[win32\\] load (?:pid=\\d+ )?check=\\S+ error=\\d+",
+      "^\\[win32\\] is5 path=fallback ",
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ],
+     "note": "the program opened from Files is the host of its own Win16 group (fx-win16beta round 1: each CreateProcess launch of a Win16 program gets a group, as Wine's winevdm per launch); the assertion explorer-app-named ties the pid to NOTEPAD16.EXE"
+    },
+    {
+     "name": "explorer-app-window",
+     "check": "explorer",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<app2>> window=\\d+ owner=\\d+ modal=\\d state=shown ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<app2>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<app2>> ",
+      "^\\[win32\\] win16 (?:fault|crash record) pid=<<app2>> ",
+      "^\\[win32\\] win16 host-stop reason=\\S+ module=\\S+ pid=<<app2>>$"
+     ],
+     "note": "the Notepad16 main window"
+    },
+    {
+     "name": "explorer-app-focus",
+     "check": "explorer",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 3,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<app2>> window=\\d+ ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<app2>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<app2>> ",
+      "^\\[win32\\] win16 (?:fault|crash record) pid=<<app2>> ",
+      "^\\[win32\\] win16 host-stop reason=\\S+ module=\\S+ pid=<<app2>>$"
+     ],
+     "note": "the program has the keyboard before Alt+F4 (not Files)"
+    },
+    {
+     "name": "explorer-app-close",
+     "check": "explorer",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "alt+f4"
+      }
+     ],
+     "note": "Alt+F4 closes Notepad16 (notepad16.c: WM_CLOSE, DestroyWindow, PostQuitMessage(0)); the Files window stays open for the shutdown below"
+    },
+    {
+     "name": "explorer-app-exit",
+     "check": "explorer",
+     "timeout": 120,
+     "wait": "^\\[win32\\] exit pid=<<app2>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<app2>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<app2>> ",
+      "^\\[win32\\] win16 (?:fault|crash record) pid=<<app2>> ",
+      "^\\[win32\\] win16 host-stop reason=\\S+ module=\\S+ pid=<<app2>>$"
+     ],
+     "note": "a clean exit of the program started from Files"
+    },
+    {
      "name": "sd-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -3796,6 +3919,26 @@
      "max": 1,
      "pattern": "^\\[win32\\] start pid=<<app>> exe=[^\\n]*?(?i:NOTEPAD16\\.EXE) ",
      "note": "ntdll w32_shim_start configures the process at its start (diagnostics.c start record); a never-configured process gets the same record when it stops, so the record is not an ordered wait. Its exe is the NE (the image path), not win16host.exe"
+    },
+    {
+     "name": "explorer-app-host-exit",
+     "check": "explorer",
+     "from": "explorer-app-start",
+     "to": "end",
+     "min": 1,
+     "max": 1,
+     "pattern": "^\\[win32\\] win16 host-exit pid=<<app2>> group=\\d+ gen=\\d+ reason=normal attached=\\d+$",
+     "note": "the Win16 group of the program opened from Files ends normally"
+    },
+    {
+     "name": "explorer-app-named",
+     "check": "explorer",
+     "from": "explorer-app-start",
+     "to": "end",
+     "min": 1,
+     "max": 1,
+     "pattern": "^\\[win32\\] start pid=<<app2>> exe=[^\\n]*?(?i:NOTEPAD16\\.EXE) ",
+     "note": "the process Files started is the installed NOTEPAD16.EXE (its exe is the NE image path)"
     }
    ],
    "disk": {
@@ -3817,7 +3960,7 @@
      }
     ]
    },
-   "note": "fx-betacases (beta item 12): the Win16 installer CD (scripts/test/iso_fixtures.py win16_files; Open Watcom 1.9, config/openwatcom.json) holds the authored install16 setup and the notepad16 program of the host Win16 fixtures; host twin tests/host/win16/test_apps.py test_win16_installer_cd runs the same files on the production Win16 host and measured the pinned bytes. Started from Run as a user does; the program is started by the path its Program Manager item names, its window shown, closed with Alt+F4. The overlay after shutdown holds the program, README.TXT, the 1.2 CIUKIDLL.DLL in SYSTEM and a Start menu link to NOTEPAD16.EXE (the CiukiOS Apps group). WIN.INI/SYSTEM.INI are checked by the setup itself (GetProfileInt after WriteProfileString, exit 9). Patterns are calibrated by the first QEMU run."
+   "note": "fx-betacases (beta item 12): the Win16 installer CD (scripts/test/iso_fixtures.py win16_files; Open Watcom 1.9, config/openwatcom.json) holds the authored install16 setup and the notepad16 program of the host Win16 fixtures; host twin tests/host/win16/test_apps.py test_win16_installer_cd runs the same files on the production Win16 host and measured the pinned bytes. Started from Run as a user does; the program is started by the path its Program Manager item names, its window shown, closed with Alt+F4. The overlay after shutdown holds the program, README.TXT, the 1.2 CIUKIDLL.DLL in SYSTEM and a Start menu link to NOTEPAD16.EXE (the CiukiOS Apps group). WIN.INI/SYSTEM.INI are checked by the setup itself (GetProfileInt after WriteProfileString, exit 9). Patterns are calibrated by the first QEMU run. fx-win16beta round 2 (gap 19): the same program is then opened from Files (Run 'files --select=...', Enter on the selected item); these steps were authored without QEMU from the records the code writes and are calibrated by the lead's first run."
   },
   {
    "id": "acc-dos-doom",

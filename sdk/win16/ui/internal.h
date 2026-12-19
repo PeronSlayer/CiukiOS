@@ -345,6 +345,8 @@ void w16ui_comm_shutdown(struct w16ui *);
 extern void (*w16ui_comm_shutdown_hook)(struct w16ui *);
 extern int (*w16ui_comm_poll_hook)(struct w16ui *);
 int w16ui_win31_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+void w16ui_win31_shutdown(struct w16ui *);   /* fx-win16beta round 2: the installable-driver list's storage */
+extern void (*w16ui_win31_shutdown_hook)(struct w16ui *);   /* set by win31api.c when the list holds storage */
 /* fx-win16beta: DefWindowProc's WM_QUERYDROPOBJECT/WM_DROPOBJECT answers (win31api.c, used by DefWindowProc16). */
 int w16ui_drag_default(struct w16ui *,uintptr_t,unsigned,uint32_t *);
 int w16ui_module_string(struct w16ui *,uint16_t,unsigned,char *,unsigned);   /* special.c: LoadString16 into a host buffer */

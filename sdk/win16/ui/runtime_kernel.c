@@ -222,7 +222,7 @@ int w16ui_runtime_kernel(void *opaque,unsigned ordinal,const uint32_t *a,uint32_
     }
     case 155:*out=b->current?b->current->instance:0;return 1;   /* GetTaskDS16 (task.c): the task's hInstance, its DGROUP */
     /* IsWinOldApTask16 (task.c): TDBF_WINOLDAP, which only a DOS box's WinOldAp task has; a DOS program runs in its own
-     * virtual machine on CiukiOS, never as a task of this group (Windows 98 SE KRNL386 reads the TDB flag word: bit 0). */
+     * virtual machine on CiukiOS, never as a task of this group (Windows 98 SE answers bit 0 of the TDB flag word). */
     case 158:*out=0;return 1;
     default:return w16ui_fail(c,50,"win16-kernel-runtime-operation");
     }

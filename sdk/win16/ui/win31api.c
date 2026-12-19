@@ -2,8 +2,10 @@
  * (PROGMAN, WINFILE, WRITE, CARDFILE, PBRUSH, TERMINAL, SOUNDREC, PACKAGER, CLOCK, CONTROL, SETUP, the accessories)
  * and of Windows 98 SE's 16-bit programs (MSGSRV32, WINFILE, the Mwave and network tools) found unbound after
  * win98api.c. Each follows the Wine 10.0 16-bit module named at it (dlls/krnl386.exe16, user.exe16, shell.dll16,
- * gdi.exe16, mmsystem.dll16; read only, nothing copied), or Windows 98 SE's KRNL386.EXE/USER.EXE of the owner's
- * media where Wine has no implementation (disassembled locally; the comment says so).
+ * gdi.exe16, mmsystem.dll16; read only, nothing copied). Where Wine has no implementation, the behaviour of Windows 98
+ * SE's KRNL386.EXE/USER.EXE/GDI.EXE of the owner's media was observed for interoperability (return values, argument
+ * bytes, accepted flags, call order) and is recorded as facts in the comment; no Microsoft code was translated: the
+ * code here is written from those facts, the Windows 3.1 SDK and Wine.
  * SPDX-License-Identifier: MIT */
 #include "internal.h"
 
@@ -20,9 +22,9 @@ static int dos(struct w16ui *c,struct w16ui_dos_regs *r) {
 static int kernel(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,struct w16ui_scope *s,uintptr_t *out) {
     *out=0;
     switch(e->ordinal) {
-    case 76: {   /* DeletePathName(LPCSTR): Windows 98 SE KRNL386 runs INT 21h 4100h through the routine its _lopen
-        uses, so the answer is that routine's: 0 for done, HFILE_ERROR (-1) when DOS refuses. The name goes to the task's
-        DOS session in the OEM code page, as KERNEL.DeleteFile (win98api.c) sends it. */
+    case 76: {   /* DeletePathName(LPCSTR): observed in Windows 98 SE: the file is deleted with DOS function 4100h
+        and the answer is 0 when DOS deletes it, HFILE_ERROR (-1) when DOS refuses. The name goes to the task's DOS
+        session in the OEM code page, as KERNEL.DeleteFile (win98api.c) sends it. */
         const char *ansi=a[0]?w16ui_scope_string(c,s,a[0],0):0;
         if(!ansi){*out=0xffffu;return a[0]==0;}
         unsigned n=0;while(ansi[n])n++;
@@ -38,9 +40,9 @@ static int kernel(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a
         if(!ok)return 0;
         *out=ok==1?0:0xffffu;return 1;
     }
-    case 319: return 1;   /* FlushCachedFileHandle(HMODULE): Windows 98 SE closes the file handle KRNL386 keeps open in
-        the module database for loading segments; this loader keeps each module's image in memory and holds no handle. */
-    case 432: {   /* FileTimeToLocalFileTime: a thunk to KERNEL32 in Windows 98 SE (MOV CX,28h; JMP to the thunk) */
+    case 319: return 1;   /* FlushCachedFileHandle(HMODULE): in Windows 98 SE it closes the file handle the loader keeps
+        open for loading a module's segments; this loader keeps each module's image in memory and holds no handle. */
+    case 432: {   /* FileTimeToLocalFileTime: Windows 98 SE forwards it to KERNEL32's FileTimeToLocalFileTime */
         uint32_t times[2],local[2];
         if(!a[0] || !a[1] || !w16ui_read(c,a[0],times,8)){*out=0;return 1;}
         NATIVE("kernel32.dll","FileTimeToLocalFileTime",int,(const uint32_t *,uint32_t *));
@@ -60,12 +62,34 @@ static int kernel(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a
  * dlls/mmsystem.dll16/driver.c (DrvOpen16, DRIVER_TryOpenDriver16, DRIVER_AddToList, DRIVER_RemoveFromList,
  * DrvClose16, DrvGetModuleHandle16), whose USER.250-257 rows are stubs. Deviation from Wine, as Windows: each
  * OpenDriver's module use is released by its CloseDriver (Wine's DrvClose16 never frees the library). The list is one
- * per Win16 group, as every program of the group shares USER. */
-#define W16_DRIVERS 64
+ * per Win16 group, as every program of the group shares USER.
+ * The list has no fixed bound: its storage comes from the group's heap (the bridge allocator) and doubles when it is
+ * full, so only the group's memory limits it, besides the 16-bit handle space (65535 instances). When it cannot grow,
+ * OpenDriver returns NULL, its documented failure (Windows 3.1 SDK, OpenDriver: "NULL if the function fails"), before
+ * the module loads, or after DRV_LOAD/DRV_ENABLE with DRV_DISABLE/DRV_FREE sent back when that first instance was the
+ * module's only one. */
 struct driver16 {uint16_t handle,module;uint32_t proc,id;char alias[128];};
-static struct driver16 driver_list[W16_DRIVERS];   /* in open order (Wine lpDrvItemList) */
-static unsigned driver_count;
+static struct driver16 *driver_list;   /* in open order (Wine lpDrvItemList) */
+static unsigned driver_count,driver_capacity;
 static uint16_t driver_counter;
+static void driver_storage_release(struct w16ui *c) {
+    if(driver_list && c->ops.release)c->ops.release(c->opaque,driver_list);
+    driver_list=0;driver_capacity=0;driver_count=0;
+}
+void w16ui_win31_shutdown(struct w16ui *c) {driver_storage_release(c);}   /* forced teardown: no DriverProc runs */
+/* Room for one more instance: 1, or 0 when the group's heap cannot hold the grown list (the old list stays). */
+static int driver_room(struct w16ui *c) {
+    if(driver_count<driver_capacity)return 1;
+    if(driver_count>=0xffffu || !c->ops.allocate || !c->ops.release)return 0;
+    unsigned capacity=driver_capacity?driver_capacity*2u:16u;
+    if(capacity>0xffffu)capacity=0xffffu;
+    struct driver16 *grown=c->ops.allocate(c->opaque,capacity*(uint32_t)sizeof(*grown));
+    if(!grown)return 0;
+    for(unsigned n=0;n<driver_count;n++)grown[n]=driver_list[n];
+    if(driver_list)c->ops.release(c->opaque,driver_list);
+    driver_list=grown;driver_capacity=capacity;w16ui_win31_shutdown_hook=w16ui_win31_shutdown;
+    return 1;
+}
 static int driver_find(uint16_t handle) {
     for(unsigned n=0;handle && n<driver_count;n++)if(driver_list[n].handle==handle)return (int)n;
     return -1;
@@ -90,7 +114,7 @@ static int driver_remove(struct w16ui *c,uint16_t handle,int send) {
     struct driver16 d=driver_list[at];d.id=0;
     int last=driver_module_uses(d.module)==1;
     for(unsigned k=(unsigned)at;k+1<driver_count;k++)driver_list[k]=driver_list[k+1];
-    driver_count--;
+    if(!--driver_count)driver_storage_release(c);
     uint32_t ignored;int ok=1;
     if(send && last)ok=driver_send(c,&d,5 /* DRV_DISABLE */,0,0,&ignored) && driver_send(c,&d,6 /* DRV_FREE */,0,0,&ignored);
     if(c->ops.driver_free)(void)c->ops.driver_free(c->opaque,d.module);
@@ -99,13 +123,19 @@ static int driver_remove(struct w16ui *c,uint16_t handle,int send) {
 /* DRIVER_TryOpenDriver16: FILE is "module [parameters]"; the parameters go to DRV_OPEN as lParam1, a far pointer to
  * the text after the file name (Windows 3.1 DDK, DRV_OPEN; Wine passes a flat pointer there). 1 with *handle 0 when
  * the module does not load, has no DRIVERPROC, or refuses DRV_LOAD or DRV_OPEN; 0 only for a bridge failure. */
+static int driver_try_open_list(struct w16ui *,char *,const char *,uint32_t,uint16_t *);
 static int driver_try_open(struct w16ui *c,char *file,const char *alias,uint32_t lparam2,uint16_t *handle) {
+    int ok=driver_try_open_list(c,file,alias,lparam2,handle);
+    if(!driver_count)driver_storage_release(c);   /* a refused open keeps no storage */
+    return ok;
+}
+static int driver_try_open_list(struct w16ui *c,char *file,const char *alias,uint32_t lparam2,uint16_t *handle) {
     *handle=0;
     char *parameters=0;
     for(char *p=file;*p;p++)if(*p==' '){*p=0;parameters=p+1;while(*parameters==' ')parameters++;if(!*parameters)parameters=0;break;}
     if(!file[0])return 1;
     if(!c->ops.driver_load)return w16ui_fail(c,50,"win16-driver-load-unbound");
-    if(driver_count==W16_DRIVERS){if(c->ops.diagnostic)c->ops.diagnostic(c->opaque,"win16-driver-list-full",8);return 1;}
+    if(!driver_room(c)){if(c->ops.diagnostic)c->ops.diagnostic(c->opaque,"win16-driver-list-memory",8);return 1;}
     uint16_t module=0;uint32_t proc=0,error=c->ops.driver_load(c->opaque,file,&module,&proc);
     if(error){if(c->ops.diagnostic)c->ops.diagnostic(c->opaque,"win16-driver-load",error);return 1;}
     struct driver16 d={.module=module,.proc=proc};
@@ -118,12 +148,12 @@ static int driver_try_open(struct w16ui *c,char *file,const char *alias,uint32_t
         if(answer!=1 /* DRV_SUCCESS */){(void)c->ops.driver_free(c->opaque,module);return 1;}
         if(!driver_send(c,&d,2 /* DRV_ENABLE */,0,0,&answer)){(void)c->ops.driver_free(c->opaque,module);return 0;}
     }
-    if(driver_count==W16_DRIVERS) {   /* its DriverProc filled the list during DRV_LOAD or DRV_ENABLE */
+    if(!driver_room(c)) {   /* its DriverProc filled the list during DRV_LOAD or DRV_ENABLE and it cannot grow */
         int ok=1;
         if(first && !driver_module_uses(module))
             ok=driver_send(c,&d,5 /* DRV_DISABLE */,0,0,&answer) && driver_send(c,&d,6 /* DRV_FREE */,0,0,&answer);
         (void)c->ops.driver_free(c->opaque,module);
-        if(c->ops.diagnostic)c->ops.diagnostic(c->opaque,"win16-driver-list-full",8);
+        if(c->ops.diagnostic)c->ops.diagnostic(c->opaque,"win16-driver-list-memory",8);
         return ok;
     }
     driver_list[driver_count++]=d;
@@ -177,19 +207,19 @@ static int installable_driver(struct w16ui *c,const struct w16ui_export *e,const
     case 254: {   /* GetDriverModuleHandle(hDriver) (DrvGetModuleHandle16) */
         int at=driver_find((uint16_t)a[0]);if(at>=0)*out=driver_list[at].module;return 1;
     }
-    case 255: {   /* DefDriverProc(dwDriverID, hDriver, msg, lParam1, lParam2): Windows 98 SE USER.EXE ordinal 255 first
-        validates hDriver (zero, or above USER's handle bound, goes to KERNEL HandleParamError with ERR_BAD_HDRVR 6046h,
-        which unwinds to the error exit: DX:AX 0), then a table on msg 1..16 answers 1 for DRV_LOAD, DRV_ENABLE,
-        DRV_DISABLE, DRV_FREE, DRV_INSTALL and DRV_POWER (10h) and 0 for every other message, DX 0; no dialog (Wine's
-        DrvDefDriverProc16 shows a message box for DRV_CONFIGURE and answers DRV_SUCCESS for DRV_REMOVE; Windows answers 0
-        to both). Only the zero handle is refused here: USER's bound has no equivalent in this list (handles are 16-bit). */
+    case 255: {   /* DefDriverProc(dwDriverID, hDriver, msg, lParam1, lParam2), as observed in Windows 98 SE: an
+        invalid hDriver (zero, or beyond USER's handles) is a parameter error ERR_BAD_HDRVR (6046h) answering DX:AX 0;
+        otherwise it answers 1 for DRV_LOAD, DRV_ENABLE, DRV_DISABLE, DRV_FREE, DRV_INSTALL and DRV_POWER (10h) and 0 for
+        every other message, DX 0, with no dialog (Wine's DrvDefDriverProc16 shows a message box for DRV_CONFIGURE and
+        answers DRV_SUCCESS for DRV_REMOVE; Windows answers 0 to both). Only the zero handle is refused here: USER's bound
+        has no equivalent in this list (handles are 16-bit). */
         static const uint16_t yes=(1u<<1)|(1u<<2)|(1u<<5)|(1u<<6)|(1u<<9);
         unsigned message=(uint16_t)a[2];
         if(!(uint16_t)a[1])return 1;
         *out=message==16 || (message<16 && (yes>>message&1));return 1;
     }
-    case 256: {   /* GetDriverInfo(hDriver, LPDRIVERINFOSTRUCT): length must be 134 (Windows 98 SE USER.EXE ordinal 256
-        refuses any other, CMP WORD [ES:BX],86h); hDriver, hModule and the alias name, TRUE (Windows 3.1 SDK) */
+    case 256: {   /* GetDriverInfo(hDriver, LPDRIVERINFOSTRUCT): the length word must be 134 (Windows 98 SE answers
+        FALSE for any other); hDriver, hModule and the alias name, TRUE (Windows 3.1 SDK) */
         int at=driver_find((uint16_t)a[0]);uint16_t length;
         if(!a[1] || !w16ui_read(c,a[1],&length,2) || length!=134 || at<0)return 1;
         uint8_t info[134]={0};const struct driver16 *d=&driver_list[at];
@@ -200,7 +230,7 @@ static int installable_driver(struct w16ui *c,const struct w16ui_export *e,const
     }
     case 257: {   /* GetNextDriver(hDriver, flags): the next open instance in open order, or the previous with
         GND_REVERSE (2); hDriver 0 starts at the first (or last); GND_FIRSTINSTANCEONLY (1) passes over instances of a
-        module opened earlier (Windows 3.1 SDK). Windows 98 SE refuses flags above 3 (TEST AX,0FFFCh). */
+        module opened earlier (Windows 3.1 SDK). Windows 98 SE answers 0 for flags above 3. */
         uint32_t flags=a[1];
         if(flags&~3u)return 1;
         int reverse=(flags&2)!=0,at;
@@ -551,8 +581,8 @@ int w16ui_win31_export(struct w16ui *c,const struct w16ui_export *e,const uint32
     if(e->module[0]=='U')return user(c,e,a,s,out);
     if(e->module[0]=='S')return shell(c,e,a,s,out);
     *out=0;
-    if(e->module[0]=='G' && e->ordinal==467) {   /* UnicodeToAnsi(LPCWSTR, LPSTR): Windows 98 SE GDI.EXE (ordinal 467,
-        RETF 8) converts the string up to and including its NUL with the system ANSI code page, a character it cannot
+    if(e->module[0]=='G' && e->ordinal==467) {   /* UnicodeToAnsi(LPCWSTR, LPSTR), as observed in Windows 98 SE's GDI.EXE
+        (ordinal 467, 8 argument bytes): it converts the string up to and including its NUL with the system ANSI code page, a character it cannot
         map becoming 1Fh, and answers the bytes written, the NUL included; 0 for a NULL source. Wine has no
         implementation (gdi.exe16.spec: stub). */
         if(!a[0] || !a[1])return 1;

@@ -250,7 +250,7 @@ static int comm_export(struct w16ui *c,const struct w16ui_export *e,const uint32
     }
     if(e->ordinal==214) {   /* EscapeCommFunction16: LONG */
         uint16_t cid=(uint16_t)a[0],action=(uint16_t)a[1];
-        /* Windows 98 SE COMM.DRV CEXTFCN (disassembled): GETMAXCOM 3 (COM4), GETMAXLPT 82h (LPT3), DX 0 */
+        /* Windows 98 SE COMM.DRV's observed answers: GETMAXCOM 3 (COM4), GETMAXLPT 82h (LPT3), DX 0 */
         if(action==9){*out=3;return 1;}
         if(action==8){*out=LPT_FLAG+2;return 1;}
         if(action==10) {                                 /* GETBASEIRQ: base port (LOWORD) and IRQ (HIWORD) */

@@ -2744,3 +2744,10 @@ Owner decision 2026-12-19 15:15: Win16 enters the 1.0 Beta. Record: [fx-win16bet
   DragObject delivers its messages straight to 16-bit window procedures.
 - **Closure rule**: the import-closure scan of Windows 3.1's and Windows 98 SE's own 16-bit programs is the
   regression set for the bridge's export table; the record names what stays open.
+- **Sources (round 2, binding)**: Microsoft binaries are disassembled only to observe behaviour, and no code is
+  translated from them. Code comes from Wine and other upstream sources, and behaviour observed in Windows is
+  recorded as fact, marked "observed".
+- **TOOLHELP callbacks (round 2)**: NotifyRegister, InterruptRegister and TerminateApp (TOOLHELP.73–77) run in the
+  host (`sdk/win16/host/toolhelp16.inc`), because their callbacks run on a task's own 16-bit frame. A registration
+  sees the tasks of its own group only, one Win16 VM per group. The record lists the deviations from Windows 3.1
+  TOOLHELP.

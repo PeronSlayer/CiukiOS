@@ -12,6 +12,13 @@ static uint32_t win87em(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t spool(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t brute(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t dibeng(struct w16_host *,unsigned,const struct w16_export *);
+/* fx-win16beta round 2: TOOLHELP (toolhelp16.inc, included before kernel()). */
+static uint32_t toolhelp(struct w16_host *,unsigned,const struct w16_export *);
+static void th_module_loaded(struct w16_host *,unsigned,unsigned);
+static void th_start_dll(struct w16_host *,unsigned,unsigned);
+static void th_module_freed(struct w16_host *,unsigned,unsigned);
+static void th_instance_loaded(struct w16_host *,unsigned);
+static int callback_locked(void *,struct w16_task *,const struct w16_callback_frame *,uint32_t *);
 #define K(o,n,c,b,r) {"KERNEL",n,o,W16_EXPORT_STUB,c,b,r,0,0,(void *)kernel}
 #define M(n,b) {"WINMEM32",n,0,W16_EXPORT_STUB,W16_CC_PASCAL,b,W16_RET_WORD,0,0,(void *)winmem}
 /* fx-bc-w16c: SOUND.DRV and KEYBOARD.DRV, the system driver modules every
@@ -32,11 +39,22 @@ static uint32_t dibeng(struct w16_host *,unsigned,const struct w16_export *);
 /* fx-pointprint c32: the builtin DIBENG (dibeng.c): the names and ordinals Windows 98 SE's DIBENG.DLL exports (its resident
  * names table) and the Windows 95 DDK gives, the argument bytes of the DDK prototypes (each equal to that DLL's RETF n). */
 #define DIB(o,n,b,r) {"DIBENG",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)dibeng}
+/* fx-win16beta round 2: TOOLHELP.DLL's stack-trace, system-information, notification, interrupt and termination
+ * services (toolhelp16.inc; Wine 10.0 toolhelp.dll16.spec ordinals, names and argument words). */
+#define TH(o,n,b,r) {"TOOLHELP",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)toolhelp}
 const struct w16_export w16_host_kernel_exports[]={
     /* fx-is5win16: KERNEL exports of the InstallShield 5 16-bit stub and
      * its _SETUP.DLL/_ISDEL.EXE (Wine 10.0 krnl386.exe16.spec ordinals and
      * argument words; behaviour in kernel() below). */
     K(1,"FatalExit",W16_CC_PASCAL,2,W16_RET_VOID),
+    /* fx-win16beta round 2: the KERNEL functions that raise TOOLHELP notifications (Wine 10.0 krnl386.exe16.spec 115
+     * OutputDebugString(str), 324 LogError(word ptr), 325 LogParamError(word ptr ptr)); behaviour in kernel() below. */
+    K(115,"OutputDebugString",W16_CC_PASCAL,4,W16_RET_VOID),K(324,"LogError",W16_CC_PASCAL,6,W16_RET_VOID),
+    K(325,"LogParamError",W16_CC_PASCAL,10,W16_RET_VOID),
+    TH(66,"StackTraceFirst",6,W16_RET_WORD),TH(67,"StackTraceCSIPFirst",12,W16_RET_WORD),TH(68,"StackTraceNext",4,W16_RET_WORD),
+    TH(71,"SystemHeapInfo",4,W16_RET_WORD),TH(72,"MemManInfo",4,W16_RET_WORD),TH(73,"NotifyRegister",8,W16_RET_WORD),
+    TH(74,"NotifyUnregister",2,W16_RET_WORD),TH(75,"InterruptRegister",6,W16_RET_WORD),TH(76,"InterruptUnRegister",2,W16_RET_WORD),
+    TH(77,"TerminateApp",4,W16_RET_VOID),
     K(23,"LockSegment",W16_CC_PASCAL,2,W16_RET_WORD),
     K(24,"UnlockSegment",W16_CC_PASCAL,2,W16_RET_VOID),
     K(107,"SetErrorMode",W16_CC_PASCAL,2,W16_RET_WORD),
@@ -92,10 +110,10 @@ const struct w16_export w16_host_kernel_exports[]={
      * from KERNEL (Wine 10.0 krnl386.exe16.spec: 320 IsTask, 334-337 IsBad*Ptr, 346/347 IsBadHuge*Ptr). */
     K(320,"IsTask",W16_CC_PASCAL,2,W16_RET_WORD),
     /* fx-win16beta: KERNEL exports Windows 98 SE's own 16-bit programs import (Wine 10.0 krnl386.exe16.spec 46
-     * FreeModule(word), 360 OpenFileEx(str ptr word) = OpenFile16). 323 IsRomModule and 328 _DebugOutput follow
-     * Windows 98 SE KRNL386.EXE itself (disassembled from the owner's media): IsRomModule is "xor ax,ax; retf 6",
-     * six argument bytes (PROGMAN.EXE pushes a far pointer and a word; Wine's spec says one word), and the
-     * retail _DebugOutput is a bare RETF, cdecl, that prints nothing. */
+     * FreeModule(word), 360 OpenFileEx(str ptr word) = OpenFile16). 323 IsRomModule and 328 _DebugOutput follow the
+     * behaviour observed in Windows 98 SE's KRNL386.EXE of the owner's media (no code taken): IsRomModule answers 0
+     * and removes six argument bytes (PROGMAN.EXE pushes a far pointer and a word; Wine's spec says one word), and
+     * the retail _DebugOutput returns at once, cdecl, printing nothing. */
     K(46,"FreeModule",W16_CC_PASCAL,2,W16_RET_WORD),
     K(360,"OpenFileEx",W16_CC_PASCAL,10,W16_RET_WORD),
     K(323,"IsRomModule",W16_CC_PASCAL,6,W16_RET_WORD),
@@ -463,6 +481,7 @@ static uint32_t initialize_module(struct w16_host *h,unsigned task,unsigned slot
         if(dep>=W16_MODULES_MAX)return 11;
         uint32_t error=initialize_module(h,task,dep);if(error){h->initialized[slot]=0;return error;}
     }
+    th_module_loaded(h,task,slot);th_start_dll(h,task,slot);   /* fx-win16beta round 2: NFY_LOADSEG, NFY_STARTDLL */
     uint32_t error=module_call(h,task,slot,0,0);
     if(!error)error=dll_entry(h,task,slot,1);
     h->initialized[slot]=error?0:2;
@@ -500,6 +519,7 @@ uint32_t w16_host_release_module(struct w16_host *h,unsigned task,unsigned slot)
     /* A WEP may acquire a fresh reference. The current release then only
      * drops its own reference and leaves the module initialized. */
     if(m->usage>1){h->initialized[slot]=initialized;w16_ldr_release(&h->loader,slot);return 0;}
+    th_module_freed(h,task,slot);   /* fx-win16beta round 2: NFY_DELMODULE, NFY_FREESEG */
     retire_callbacks(h,0,m);
     if(m->library){w16ui_classes_release(&h->ui,m->handle);for(unsigned j=0;j<W16_TASKS_MAX;j++)w16ui_classes_release(&h->ui,m->instance[j]);}
     for(unsigned j=0;j<m->image->module_count;j++) {
@@ -535,6 +555,10 @@ void w16_host_retire_module(void *p,uint32_t slot) {
         if(task<W16_TASKS_MAX && (h->tasks[task].flags&W16_TASK_LIVE)) {
             h->initialized[slot]=3;(void)module_call(h,task,slot,1,W16_WEP_FREE_DLL);
         }
+    }
+    {   /* fx-win16beta round 2: NFY_DELMODULE, NFY_FREESEG on the task that dropped the last use, when there is one */
+        unsigned task=h->binding.current?(unsigned)(h->binding.current-h->tasks):W16_TASKS_MAX;
+        if(task<W16_TASKS_MAX && (h->tasks[task].flags&W16_TASK_LIVE))th_module_freed(h,task,slot);else h->notified[slot]=0;
     }
     retire_callbacks(h,0,m);
     if(m->library){w16ui_classes_release(&h->ui,m->handle);for(unsigned j=0;j<W16_TASKS_MAX;j++)w16ui_classes_release(&h->ui,m->instance[j]);}
@@ -618,6 +642,7 @@ static uint32_t initialize(struct w16_host *h,unsigned i) {
     psp[0x81u+psp[0x80]]=0; /* Win16 CRTs consume a NUL-terminated command tail. */
     while(tail<0x81u+psp[0x80] && (psp[tail]==' ' || psp[tail]=='\t'))tail++;
     s->frame.eax=1;s->frame.ebx=psp[0x80]?tail:0x80;s->frame.ecx=top-stack;s->frame.edx=t->show;s->frame.es=t->psp;
+    th_instance_loaded(h,i);if(h->dying)return 6;   /* fx-win16beta round 2: NFY_LOADSEG of a further instance's DGROUP */
     uint32_t error=initialize_module(h,i,s->slot);
     if(error)return error;
     return push(h,&s->frame,0,2);
@@ -1529,6 +1554,7 @@ static uint32_t huge_transfer(struct w16_host *h,unsigned i,unsigned ordinal,uin
     }
     *value=done;return 0;
 }
+#include "toolhelp16.inc"
 static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e) {
     struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];struct ciuki_w32_win16_args *f=&s->frame;
     uint16_t word=0,words[9];uint32_t pointer=0,value=0,error=0;
@@ -1575,7 +1601,43 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
      * FatalAppExit16): a system-modal MessageBoxA(0,text,NULL,MB_OK) unless
      * the task set SEM_NOGPFAULTERRORBOX, then the task ends (ExitThread
      * 0xff). w16_host_event finishes the task once `exiting` is set. */
-    case 1:s->exit_code=word;s->exiting=1;break;
+    case 1: {   /* fx-win16beta round 2: NFY_RIP to the NF_RIP callbacks first (KB Q107173: Windows 3.1 sends it for a
+        FatalExit), NFYRIP {dwSize 14, wIP, wCS, wSS, wBP, wExitCode}: the caller's return address and frame */
+        uint16_t ret[2];
+        if(h->notify_count && !memory(h,f->ss,stack_offset(h,f),ret,4,0)) {
+            uint8_t record[14];w16_put32(record,14);w16_put16(record+4,ret[0]);w16_put16(record+6,ret[1]);
+            w16_put16(record+8,f->ss);w16_put16(record+10,(uint16_t)f->ebp);w16_put16(record+12,word);
+            th_notify_record(h,i,TH_NFY_RIP,record,14,0,0);
+            if(h->dying)return 6;
+        }
+        s->exit_code=word;s->exiting=1;break;
+    }
+    /* fx-win16beta round 2: OutputDebugString (Wine 10.0 OutputDebugString16: KERNEL32 OutputDebugStringA of the text)
+     * gives NFY_OUTSTR first, dwData the caller's far pointer to the string (TOOLHELP.H). LogError/LogParamError
+     * (Wine 10.0 error.c: they only print) give NFY_LOGERROR {dwSize 10, wErrCode, lpInfo} and NFY_LOGPARAMERROR
+     * {dwSize 14, wErrCode, lpfnErrorAddr, lpBadParam}, the records of TOOLHELP.H; nothing else happens, as in the
+     * retail Windows KERNEL, which shows no message for them. */
+    case 115: {
+        if((error=args(h,f,0,&pointer,4)))return error;
+        if(pointer){(void)th_notify(h,i,TH_NFY_OUTSTR,pointer);if(h->dying)return 6;}
+        char text[256]={0};
+        if(pointer && (error=guest_string(h,pointer,text,sizeof(text))) && error!=87)return error;
+        text[sizeof(text)-1]=0;error=0;
+        uintptr_t output=h->ops.resolve(h->cookie,"kernel32.dll","OutputDebugStringA");
+        if(output)((void (W32API *)(const char *))output)(text);
+        break;
+    }
+    case 324: case 325: {
+        uint32_t far[2]={0,0};uint16_t code=0;uint8_t record[14];unsigned bytes=e->ordinal==324?10u:14u;
+        if((error=args(h,f,0,&far[0],4)))return error;
+        if(e->ordinal==325 && (error=args(h,f,4,&far[1],4)))return error;
+        if((error=args(h,f,e->ordinal==324?4:8,&code,2)))return error;
+        w16_put32(record,bytes);w16_put16(record+4,code);
+        if(e->ordinal==324)w16_put32(record+6,far[0]);else{w16_put32(record+6,far[1]);w16_put32(record+10,far[0]);}
+        th_notify_record(h,i,e->ordinal==324?TH_NFY_LOGERROR:TH_NFY_LOGPARAMERROR,record,bytes,0,0);
+        if(h->dying)return 6;
+        break;
+    }
     case 137: {
         if((error=args(h,f,0,&pointer,4)))return error;
         char text[256]={0};
@@ -2228,6 +2290,7 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
     if(f->event!=W32_W16_EXCEPTION)return fail(h,i,"win16-invalid-event",87);
     if(f->vector==13 && f->error_code==W16_GP_ERROR_CODE(0xf0)) {
         if(h->return32 && f->cs==h->return32 && f->eip==0){*done=1;return 0;}
+        if(h->toolhelp_return && f->cs==h->toolhelp_return && f->eip==0)return th_interrupt_return(h,i);   /* toolhelp16.inc */
         int32_t stub=f->eip<=65535u?w16_stubs_lookup(&h->stubs,f->cs,(uint16_t)f->eip):-1;
         if(stub==0){*done=1;return 0;}
         if(stub<0)return fail(h,i,"win16-unknown-stub",127);
@@ -2262,13 +2325,15 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
         }
         if(e->implementation==(void *)kernel || e->implementation==(void *)winmem || e->implementation==(void *)drivers ||
            e->implementation==(void *)thunks || e->implementation==(void *)win87em || e->implementation==(void *)spool ||
-           e->implementation==(void *)brute || e->implementation==(void *)dibeng) {
+           e->implementation==(void *)brute || e->implementation==(void *)dibeng || e->implementation==(void *)toolhelp) {
             uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):e->implementation==(void *)winmem?winmem(h,i,e):
                 e->implementation==(void *)thunks?thunks(h,i,e):e->implementation==(void *)win87em?win87em(h,i,e):
                 e->implementation==(void *)spool?spool(h,i,e):e->implementation==(void *)brute?brute(h,i,e):
-                e->implementation==(void *)dibeng?dibeng(h,i,e):drivers(h,i,e);
-            /* fx-is5win16: FatalExit/FatalAppExit end the task like INT 21h 4Ch. */
-            if(!error && s->exiting && e->implementation==(void *)kernel && (e->ordinal==1 || e->ordinal==137))*done=1;
+                e->implementation==(void *)dibeng?dibeng(h,i,e):e->implementation==(void *)toolhelp?toolhelp(h,i,e):drivers(h,i,e);
+            /* fx-is5win16: FatalExit/FatalAppExit end the task like INT 21h 4Ch; fx-win16beta round 2: so does
+             * TerminateApp of the current task (TOOLHELP.77). */
+            if(!error && s->exiting && ((e->implementation==(void *)kernel && (e->ordinal==1 || e->ordinal==137)) ||
+               e->implementation==(void *)toolhelp))*done=1;
             return error?(h->dying?error:fail(h,i,"win16-kernel-service",error)):0;
         }
         uint32_t sp=stack_offset(h,f),result=0,arguments=0;uint16_t alias=0;
@@ -2288,6 +2353,9 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
         typedef uint32_t (*thunk_fn)(struct w16ui *,const struct w16_export *,uint32_t,uint32_t *);
         uint32_t error=((thunk_fn)e->implementation)(&h->ui,e,arguments,&result);
         if(alias)w16_sel_free(&h->selectors,alias);
+        /* fx-win16beta round 2: a task another task terminated (TerminateApp, toolhelp16.inc) ends here: the bridge
+         * gave up its wait (ui `escaping`), and no result reaches its code. */
+        if(s->terminate && !s->escaped && !s->notifying){s->terminate=2;s->exit_code=0xff;s->exiting=1;*done=1;return 0;}
         if(s->escaped){s->escaped=(uint8_t)escapes_current(h,i);return 0;}
         if(error)return fail(h,i,"win16-api-service",error);
         if((error=return16(h,f,e->convention==W16_CC_CDECL?0:e->arg_bytes)))return fail(h,i,"win16-api-return",error);
@@ -2320,11 +2388,23 @@ dos3call:
         f->cs=ret[1];f->eip=ret[0];set_sp(h,f,sp+6);f->eflags=(f->eflags&0xffff0000u)|ret[2];
         chained=1;goto interrupt;
     }
-    if(f->vector!=13 || memory(h,f->cs,f->eip,instruction,2,0))return fail(h,i,"win16-cpu-fault",11);
+    /* fx-win16beta round 2: a processor fault goes to the TOOLHELP interrupt callbacks first (toolhelp16.inc), with
+     * TOOLHELP's interrupt numbers (TOOLHELP.H INT_DIV0 0, INT_1 1, INT_3 3, INT_UDINSTR 6, INT_STKFAULT 12,
+     * INT_GPFAULT 13, INT_BADPAGEFAULT 14); the default action stays the fault report. A breakpoint is a trap: the
+     * frame's IP is the next instruction. */
+    if(f->vector!=13 || memory(h,f->cs,f->eip,instruction,2,0)) {
+        unsigned number=f->vector;
+        if((number<=1 || number==3 || number==6 || (number>=12 && number<=14)) && th_interrupt(h,i,(uint16_t)number,f->eip,"win16-cpu-fault"))return 0;
+        return fail(h,i,"win16-cpu-fault",11);
+    }
     if(instruction[0]==0xfa || instruction[0]==0xfb) {
         t->virtual_if=instruction[0]==0xfb;f->eip++;return 0;
     }
-    if(instruction[0]!=0xcd)return fail(h,i,"win16-protection-fault",11);
+    if(instruction[0]!=0xcd) {
+        if(instruction[0]==0xcc?th_interrupt(h,i,3,f->eip+1u,"win16-protection-fault"):
+           th_interrupt(h,i,13,f->eip,"win16-protection-fault"))return 0;
+        return fail(h,i,"win16-protection-fault",11);
+    }
     vector=instruction[1];
     if(vector>=0x34 && vector<=0x3e) {
         /* x87 emulator forms. The linker added FIxRQQ to the word at the FWAIT and, after a segment override, FJxRQQ
@@ -2415,13 +2495,22 @@ interrupt:
     else if(vector==0x21 && h->ops.dos) {
         uint32_t error=h->ops.dos(h->cookie,t,f);
         if(error){f->eflags|=1;f->eax=(f->eax&0xffff0000u)|(error&65535);}/* The shared DOS backend owns CF on an ordinary DOS result. */
-    } else return fail(h,i,"unsupported-interrupt",50);
+    } else {
+        /* fx-win16beta round 2: INT 3 that the task did not hook is the breakpoint TOOLHELP reports (number 3). */
+        if(vector==3 && !chained && th_interrupt(h,i,3,f->eip+2u,"unsupported-interrupt"))return 0;
+        return fail(h,i,"unsupported-interrupt",50);
+    }
     if(!chained)f->eip+=2;return 0;
 }
 static uint32_t drive(struct w16_host *h,unsigned i,int callback) {
     struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];
     for(;;) {
         if(h->dying)return 6;
+        /* fx-win16beta round 2 (toolhelp16.inc): TerminateApp by another task ends this one where it next runs (a
+         * TOOLHELP notification callback running on it finishes first); a task switch reaches the NF_TASKSWITCH
+         * callbacks before the task's code runs again, never inside a notification chain. */
+        if(s->terminate==1 && !s->exiting && !s->notifying){s->terminate=2;s->exit_code=0xff;s->exiting=1;return 0;}
+        if(h->switch_pending && h->notify_count && !s->notifying && h->binding.current==t)th_task_switch(h,i);
         if(!w16_host_poll(h)) {
             if(s->escaped)return 0;
             return fail(h,i,h->ui.reason?h->ui.reason:"win16-event-delivery",h->ui.error?h->ui.error:50);
@@ -2474,7 +2563,7 @@ static uint32_t drive(struct w16_host *h,unsigned i,int callback) {
                      * each callback level is left (callback_locked restores the frame saved at its entry) until the
                      * task ends at depth 0. The balance check stays for a callback that returns, and for a task
                      * that ends itself inside one. */
-                    if(done && !s->escaped && !(h->session_end && s->exiting) &&
+                    if(done && !s->escaped && !((h->session_end || s->terminate) && s->exiting) &&
                        (s->frame.ss!=s->boundary[depth].ss || sp>s->boundary[depth].sp ||
                         sp+s->boundary[depth].slack<s->boundary[depth].sp))
                         error=fail(h,i,W16_REFUSAL_STACK_IMBALANCE,87);
@@ -2555,8 +2644,15 @@ uint32_t w16_host_execute(struct w16_host *h,unsigned i) {
         uint32_t error=push(h,&s->frame,h->stubs.selector,2);
         if(!error)error=push(h,&s->frame,0,2);
         if(error){w16_host_leave(h);return error;}s->ready=1;
+        /* fx-win16beta round 2: NFY_STARTTASK, dwData the CS:IP where the task starts (TOOLHELP.H). */
+        (void)th_notify(h,i,TH_NFY_STARTTASK,w16_far(s->frame.cs,(uint16_t)s->frame.eip));
     }
     uint32_t error=drive(h,i,0);s->running=0;s->exiting=1;
+    /* fx-win16beta round 2: NFY_EXITTASK in the ending task (KB Q125689), LOBYTE(dwData) the exit code, before its
+     * resources go; then TOOLHELP forgets the task's own registrations. */
+    s->terminate=0;for(unsigned k=0;k<W16_TOOLHELP_FAULTS;k++)s->faults[k].serial=0;
+    if(!error && !h->dying)(void)th_notify(h,i,TH_NFY_EXITTASK,s->exit_code&255u);
+    th_forget_task(h,h->tasks[i].handle);
     int last=1;
     for(unsigned j=0;j<W16_TASKS_MAX;j++)if(j!=i && (h->tasks[j].flags&W16_TASK_LIVE) && !h->state[j].exiting)last=0;
     if(!error && last)while(h->init_count) {

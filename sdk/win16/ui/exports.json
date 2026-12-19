@@ -1531,7 +1531,7 @@
       "backend": "kernel32.dll",
       "symbol": "DeletePathName",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Windows 98 SE KRNL386.EXE: INT 21h 4100h)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (behaviour observed in Windows 98 SE: DOS function 4100h)"
     },
     {
       "module": "KERNEL",
@@ -7919,7 +7919,7 @@
       "backend": "gdi32.dll",
       "symbol": "UnicodeToAnsi",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Windows 98 SE GDI.EXE)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (behaviour observed in Windows 98 SE GDI.EXE)"
     },
     {
       "module": "GDI",
@@ -8198,7 +8198,7 @@
       "backend": "kernel32.dll",
       "symbol": "FlushCachedFileHandle",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Windows 98 SE KRNL386.EXE)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (behaviour observed in Windows 98 SE KRNL386.EXE)"
     },
     {
       "module": "KERNEL",
@@ -8396,7 +8396,7 @@
       "backend": "kernel32.dll",
       "symbol": "FileTimeToLocalFileTime",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Windows 98 SE KRNL386.EXE thunk to KERNEL32)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Windows 98 SE forwards it to KERNEL32)"
     },
     {
       "module": "KERNEL",
@@ -9965,7 +9965,7 @@
       "backend": "user32.dll",
       "symbol": "SendDriverMessage",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; Windows 98 SE USER.EXE)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; behaviour observed in Windows 98 SE USER.EXE)"
     },
     {
       "module": "USER",
@@ -9977,7 +9977,7 @@
       "backend": "user32.dll",
       "symbol": "OpenDriver",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; Windows 98 SE USER.EXE)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; behaviour observed in Windows 98 SE USER.EXE)"
     },
     {
       "module": "USER",
@@ -9989,7 +9989,7 @@
       "backend": "user32.dll",
       "symbol": "CloseDriver",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; Windows 98 SE USER.EXE)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; behaviour observed in Windows 98 SE USER.EXE)"
     },
     {
       "module": "USER",
@@ -10001,7 +10001,7 @@
       "backend": "user32.dll",
       "symbol": "GetDriverModuleHandle",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; Windows 98 SE USER.EXE)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; behaviour observed in Windows 98 SE USER.EXE)"
     },
     {
       "module": "USER",
@@ -10013,7 +10013,7 @@
       "backend": "user32.dll",
       "symbol": "DefDriverProc",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; Windows 98 SE USER.EXE)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; behaviour observed in Windows 98 SE USER.EXE)"
     },
     {
       "module": "USER",
@@ -10025,7 +10025,7 @@
       "backend": "user32.dll",
       "symbol": "GetDriverInfo",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; Windows 98 SE USER.EXE)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; behaviour observed in Windows 98 SE USER.EXE)"
     },
     {
       "module": "USER",
@@ -10037,7 +10037,7 @@
       "backend": "user32.dll",
       "symbol": "GetNextDriver",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; Windows 98 SE USER.EXE)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Wine 10.0 mmsystem.dll16 driver.c; behaviour observed in Windows 98 SE USER.EXE)"
     },
     {
       "module": "USER",
@@ -10276,7 +10276,7 @@
       "backend": "user32.dll",
       "symbol": "GetInternalIconHeader",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win31api.c (Windows 98 SE USER.EXE)"
+      "status": "fx-win16beta: Windows 98 SE export; win31api.c (behaviour observed in Windows 98 SE USER.EXE)"
     },
     {
       "module": "USER",
@@ -10866,7 +10866,7 @@
       "backend": "mpr.dll",
       "symbol": "WNetInitialize",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win98api.c (Windows 98 SE USER.EXE; no network driver)"
+      "status": "fx-win16beta: Windows 98 SE export; win98api.c (behaviour observed in Windows 98 SE USER.EXE; no network driver)"
     },
     {
       "module": "USER",
@@ -10878,7 +10878,7 @@
       "backend": "mpr.dll",
       "symbol": "WNetLogon",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win98api.c (Windows 98 SE USER.EXE: retf 6; no network driver)"
+      "status": "fx-win16beta: Windows 98 SE export; win98api.c (behaviour observed in Windows 98 SE USER.EXE: 6 argument bytes; no network driver)"
     },
     {
       "module": "USER",
@@ -10913,7 +10913,7 @@
       "backend": "user32.dll",
       "symbol": "FormatMessage",
       "strategy": "special",
-      "status": "fx-win16beta: Windows 98 SE export; win98api.c (Windows 98 SE USER.EXE ordinal 606; Wine 10.0 user.exe16 FormatMessage16 outline)"
+      "status": "fx-win16beta: Windows 98 SE export; win98api.c (Wine 10.0 user.exe16 FormatMessage16 with 16-bit inserts; behaviour observed in Windows 98 SE USER.EXE)"
     },
     {
       "module": "USER",

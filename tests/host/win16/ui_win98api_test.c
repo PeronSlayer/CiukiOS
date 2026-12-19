@@ -12,7 +12,8 @@
 static struct w16ui ui;static uint8_t memory[65536];static unsigned live;
 static int read_guest(void *o,uint32_t p,void *out,uint32_t n){(void)o;if(p>>16!=SEL || n>65536u-(p&65535))return 0;memcpy(out,memory+(p&65535),n);return 1;}
 static int write_guest(void *o,uint32_t p,const void *in,uint32_t n){(void)o;if(p>>16!=SEL || n>65536u-(p&65535))return 0;memcpy(memory+(p&65535),in,n);return 1;}
-static void *allocate(void *o,uint32_t n){(void)o;void *p=malloc(n?n:1);if(p)live++;return p;}
+static uint32_t refuse_from;   /* when set, the group's heap refuses blocks of this many bytes or more */
+static void *allocate(void *o,uint32_t n){(void)o;if(refuse_from && n>=refuse_from)return 0;void *p=malloc(n?n:1);if(p)live++;return p;}
 static void release(void *o,void *p){(void)o;assert(live);live--;free(p);}
 /* Temporary guest blocks: a bump region from 0xc000, all freed by the end of each call. */
 static uint32_t temp_next=0xc000,temp_live;
@@ -327,7 +328,7 @@ static int kernel_op(void *o,unsigned ordinal,const uint32_t *a,uint32_t *out){
     }
     if(ordinal==17){for(unsigned i=0;i<4;i++)if(blocks[i].h==(uint16_t)a[0]){blocks[i].h=0;*out=0;return 1;}*out=a[0];return 1;}
     /* the caller's local heap: one fixed block at DS:9C00h (USER.606 FormatMessage's FORMAT_MESSAGE_ALLOCATE_BUFFER) */
-    if(ordinal==5){assert(!local16.live && a[1]<=0x200);local16.flags=a[0];local16.bytes=a[1];local16.live=1;local16.allocs++;
+    if(ordinal==5){assert(!local16.live && a[1]<=0x400);local16.flags=a[0];local16.bytes=a[1];local16.live=1;local16.allocs++;
         memset(memory+0x9c00,a[0]&0x40?0:0xee,a[1]);*out=0x9c00;return 1;}
     if(ordinal==8){assert(a[0]==0x9c00 && local16.live);*out=FAR(0x9c00);return 1;}
     if(ordinal==9){assert(a[0]==0x9c00);*out=0;return 1;}
@@ -797,13 +798,21 @@ static void win31(void) {
     assert(call("USER",252,a)==0 && driver.count==1 && driver.message[0]==1 && modules16.frees==5);   /* DRV_LOAD refused */
     put(0x100,"NODRV.DLL",10);assert(call("USER",252,a)==0 && driver.count==1 && modules16.loads==5);   /* no DRIVERPROC */
     a[0]=0;assert(call("USER",252,a)==0);
-    /* the list holds 64 instances (W16_DRIVERS): the 65th open is refused before its module loads */
+    /* the list has no fixed bound: 128 instances open (it grew past 64 twice); when the group's heap cannot hold the
+     * grown list, OpenDriver is NULL before the module loads and no DriverProc runs; closing them all frees the list */
     driver.load_answer=1;driver.open_answer=0x00020000;put(0x100,"SNDDRV.DRV",11);a[1]=0;a[2]=0;
-    uint16_t opened[64];unsigned loads_before=modules16.loads;
-    for(unsigned i=0;i<64;i++){driver.count=0;a[0]=FAR(0x100);opened[i]=(uint16_t)call("USER",252,a);assert(opened[i]);}
-    driver.count=0;a[0]=FAR(0x100);assert(call("USER",252,a)==0 && !driver.count && modules16.loads==loads_before+64);
-    for(unsigned i=0;i<64;i++){driver.count=0;a[0]=opened[i];a[1]=a[2]=0;assert(call("USER",253,a)==1);}
+    uint16_t opened[128];unsigned loads_before=modules16.loads,live_before=live;
+    for(unsigned i=0;i<128;i++){driver.count=0;a[0]=FAR(0x100);opened[i]=(uint16_t)call("USER",252,a);assert(opened[i]);}
+    for(unsigned i=1;i<128;i++)assert(opened[i]!=opened[i-1]);
+    assert(live==live_before+1 && modules16.loads==loads_before+128);
+    refuse_from=20000;driver.count=0;a[0]=FAR(0x100);
+    assert(call("USER",252,a)==0 && !driver.count && modules16.loads==loads_before+128);
+    refuse_from=0;
+    a[0]=0;a[1]=1;assert(call("USER",257,a)==opened[0]);   /* GetNextDriver(0, GND_FIRSTINSTANCEONLY): the first */
+    a[0]=0;a[1]=2;assert(call("USER",257,a)==opened[127]);   /* GND_REVERSE from 0: the last */
+    for(unsigned i=0;i<128;i++){driver.count=0;a[0]=opened[i];a[1]=a[2]=0;assert(call("USER",253,a)==1);}
     assert(driver.count==3 && driver.message[0]==4 && driver.message[2]==6 && modules16.frees==modules16.loads);
+    assert(live==live_before);
     /* USER.255 DefDriverProc, Windows 98 SE's table: 1 for LOAD, ENABLE, DISABLE, FREE, INSTALL, POWER */
     static const uint16_t yes[]={1,2,5,6,9,16},no[]={0,3,4,7,8,10,11,15,17,0x800};
     a[0]=0x00010002;a[1]=first;a[3]=a[4]=0;
@@ -854,7 +863,7 @@ static void win31(void) {
     a[0]=child;assert(call("USER",107,a)==0);a[1]=0x22a;assert(call("USER",107,a)==0x454c4946);
     for(unsigned k=0;k<3;k++)ui.callbacks[W16UI_CALLBACKS-1-k].used=0;
 }
-/* USER.606 FormatMessage (win98api.c; Windows 98 SE USER.EXE ordinal 606) */
+/* USER.606 FormatMessage (win98api.c: Wine 10.0 FormatMessage16 with 16-bit inserts; Windows 98 SE's observed answers) */
 static void text_at(unsigned at,const char *s){put(at,s,(unsigned)strlen(s)+1);}
 static unsigned format16(uint32_t flags,uint32_t source,unsigned id,uint32_t buffer,unsigned size,uint32_t args){
     const uint32_t a[7]={flags,source,id,0,buffer,size,args};return (unsigned)call("USER",606,a);}
@@ -871,7 +880,7 @@ static void format_message(void) {
     /* escapes, and a line end in the text is CR LF with width 0 */
     text_at(0x9100,"a%!b%tc%bd%re%%f%.g%\nh");assert(formatted(format16(0x400,FAR(0x9100),0,FAR(0x9800),64,0),"a!b\tc d\re%f.g\r\nh"));
     text_at(0x9100,"l1\r\nl2\nl3\rl4");assert(formatted(format16(0x400,FAR(0x9100),0,FAR(0x9800),64,0),"l1\r\nl2\r\nl3\r\nl4"));
-    /* a width breaks at a space at or past it, a CR (LF) is a space, a bare LF still CR LF; %t counts as Windows does */
+    /* a width breaks at a space at or past it, a CR (LF) is a space, a bare LF still CR LF; a tab moves to a multiple of 8 */
     text_at(0x9100,"aaaa bbbb cccc dddd");assert(formatted(format16(0x408,FAR(0x9100),0,FAR(0x9800),64,0),"aaaa bbbb\r\ncccc dddd"));
     text_at(0x9100,"%tab cd");assert(formatted(format16(0x408,FAR(0x9100),0,FAR(0x9800),64,0),"\tab\r\ncd"));
     text_at(0x9100,"x\r\ny\nz w");assert(formatted(format16(0x4ff,FAR(0x9100),0,FAR(0x9800),64,0),"x y\r\nz w"));
@@ -879,6 +888,17 @@ static void format_message(void) {
     text_at(0x9100,"%1 and %2!d! %% %3!s!");
     assert(formatted(format16(0x600,FAR(0x9100),0,FAR(0x9800),64,FAR(0x9400)),"%1 and %2!d! %% %3"));
     assert(formatted(format16(0x400,FAR(0x9100),0,FAR(0x9800),64,0),"%1 and %2!d! % %3"));
+    /* '*': the insert's DWORD first, then the DWORD after the last one read, in wsprintf's order; a negative width is
+     * the '-' flag; a %s insert is a far pointer the 16-bit wsprintf reads (Wine gave it to the host vsnprintf) */
+    const uint32_t starred[]={5,42,(uint32_t)-4,7,8,3,FAR(0x9000)};put(0x9400,starred,sizeof(starred));
+    text_at(0x9100,"[%1!*d!][%3!*d!][%5!*.*s!]");
+    assert(formatted(format16(0x400,FAR(0x9100),0,FAR(0x9800),64,FAR(0x9400)),"[   42][7   ][     A.T]"));
+    /* an insert wsprintf cannot print, or longer than its 1024-byte buffer: 0, the group goes on */
+    memset(memory+0xa000,'z',1100);memory[0xa000+1100]=0;
+    const uint32_t long_text[]={FAR(0xa000),FAR(0xa000)};put(0x9400,long_text,sizeof(long_text));
+    text_at(0x9100,"%1");assert(!format16(0x500,FAR(0x9100),0,FAR(0x9800),0,FAR(0x9400)) && !ui.error);
+    text_at(0x9100,"%1!.10s!");assert(formatted(format16(0x400,FAR(0x9100),0,FAR(0x9800),64,FAR(0x9400)),"zzzzzzzzzz"));
+    text_at(0x9100,"%1!f!");assert(!format16(0x400,FAR(0x9100),0,FAR(0x9800),64,FAR(0x9400)) && !ui.error);
     /* refusals: three '*', a 31-byte format, an unterminated format, a trailing '%', language, null buffer, flags above
      * 3FFFh, no source, a text that does not fit nSize with its NUL (the buffer stays as it was) */
     static const char *const bad[]={"%1!***d!","%1!aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!","%1!abc","abc%"};
@@ -902,8 +922,13 @@ static void format_message(void) {
     assert(format16(0x500,FAR(0x9100),0,FAR(0x9800),0,FAR(0x9400))==8 && (uint16_t)get16(0x9800)==0x9c00);
     assert(!strcmp((char *)memory+0x9c00,"Hi there") && local16.flags==0x40 && local16.bytes==9 && local16.allocs==1);
     local16.live=0;
-    text_at(0x9100,"%0");memset(memory+0x9800,0x55,4);   /* an empty text: the block is freed, *lpBuffer 0 */
-    assert(!format16(0x500,FAR(0x9100),0,FAR(0x9800),0,0) && !get16(0x9800) && local16.allocs==2 && local16.frees==1 && !local16.live);
+    text_at(0x9100,"%0");memset(memory+0x9800,0x55,4);   /* an empty text: no block, *lpBuffer 0 */
+    assert(!format16(0x500,FAR(0x9100),0,FAR(0x9800),0,0) && !get16(0x9800) && local16.allocs==1 && !local16.frees && !local16.live);
+    /* ALLOCATE_BUFFER: up to 7FFDh bytes; the 16-bit growth of the target past its first blocks */
+    memset(memory+0xa000,'q',300);memory[0xa000+300]=0;text_at(0x9100,"%1%1%1");
+    const uint32_t q[]={FAR(0xa000)};put(0x9400,q,sizeof(q));memset(memory+0x9800,0x55,4);
+    assert(format16(0x500,FAR(0x9100),0,FAR(0x9800),0,FAR(0x9400))==900 && local16.bytes==901 && local16.allocs==2);
+    local16.live=0;
 }
 int main(void) {
     memset(pe_image,0,sizeof(pe_image));pe_image[0]='M';pe_image[1]='Z';pe_image[60]=64;memcpy(pe_image+64,"PE\0\0",4);
@@ -924,7 +949,7 @@ int main(void) {
     puts("PASS fx-win16beta USER.131/132 Get/SetClassLong: GCL_WNDPROC both ways, icons, GCL_MENUNAME string and id");
     puts("PASS fx-win16beta USER.483 SystemParametersInfo: Windows 95/98 BOOL/INT/UINT, mouse, work area, wallpaper, NONCLIENTMETRICS 16/32-bit, cbSize records");
     puts("PASS fx-win16beta win31api.c: DeletePathName, FlushCachedFileHandle, FileTimeToLocalFileTime, Cascade/TileChildWindows, keyboard state, SysErrorBox, GetInternalIconHeader, LoadIconHandler, BroadcastSystemMessage, WNet jobs/user, ExtractAssociatedIcon, FindEnvironmentString, InternalExtractIcon, RegisterShellHook, AnimatePalette, mmioRename, UnicodeToAnsi, installable drivers (Open/Close/SendDriverMessage, DefDriverProc, GetDriverInfo, GetNextDriver), DragObject");
-    puts("PASS fx-win16beta USER.606 FormatMessage: inserts, escapes, line breaks, IGNORE_INSERTS, ALLOCATE_BUFFER, FROM_HMODULE, refusals");
+    puts("PASS fx-win16beta USER.606 FormatMessage: inserts through the 16-bit wsprintf, stars, escapes, line breaks, IGNORE_INSERTS, ALLOCATE_BUFFER, FROM_HMODULE, refusals");
     puts("PASS fx-win16beta GDI coordinate maps, DC origin, LineDDA, ABC widths, PolyPolygon, IsGDIObject, DIB colour tables; SHELL FindExecutable/DoEnvironmentSubst");
     return 0;
 }

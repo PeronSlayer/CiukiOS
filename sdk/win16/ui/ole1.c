@@ -6,8 +6,9 @@
  * olecli.c; the OLE 1.0 stream format of [MS-OLEDS] v20240423 sections 2.1.4 and 2.2.1-2.2.6 (ObjectHeader 0x0501,
  * EmbeddedObject, LinkedObject, the METAFILEPICT/BITMAP/DIB and generic presentation objects); the OLE 1.0 function
  * semantics of the Windows 3.1 SDK (OLE client and server libraries); and Windows 98 SE's OLECLI.DLL and OLESVR.DLL
- * of the owner's media, disassembled locally (OleQueryClientVersion answers the word pair at DS:00FAh, 2001h:0000h;
- * OleQueryServerVersion MOV AX,1001h / CWD; the stream version word 0501h follows it in OLECLI's data).
+ * of the owner's media, whose observable answers were recorded for interoperability, no code taken
+ * (OleQueryClientVersion answers DX:AX 0000h:2001h, OleQueryServerVersion 0000h:1001h; OLECLI's stream version word
+ * is 0501h).
  *
  * What this library does: client documents and objects are real records; objects load from and save to the
  * caller's OLESTREAM through its 16-bit Get/Put methods in the [MS-OLEDS] layout; they are created from the
@@ -761,7 +762,7 @@ static int client_export(struct w16ui *c,const struct w16ui_export *e,const uint
         if(r!=OLE_OK){object_free(c,o);status=(unsigned)r;break;}
         o->method=OLE_LOADFROMSTREAM;object_give(c,o,a[5],&status);break;
     }
-    case 59: *out=0x00002001u;return 1;   /* OleQueryClientVersion: Windows 98 SE OLECLI.DLL DS:00FAh */
+    case 59: *out=0x00002001u;return 1;   /* OleQueryClientVersion: Windows 98 SE OLECLI.DLL's answer */
     case 60: {   /* OleIsDcMeta (Wine: GetObjectType == OBJ_METADC) */
         uintptr_t dc;CALL("gdi32.dll",GetObjectType,uint32_t,(uintptr_t));
         *out=w16ui_handle32(c,W16UI_DC,(uint16_t)a[0],&dc) && GetObjectType(dc)==4;return 1;
@@ -1007,7 +1008,7 @@ static int server_export(struct w16ui *c,const struct w16ui_export *e,const uint
     }
     case 9: case 10: if(!server_doc_of(c,a[0]))status=OLE_ERROR_HANDLE;break;   /* OleRevertServerDoc, OleSavedServerDoc */
     case 11: if(!a[0])status=OLE_ERROR_ADDRESS;break;   /* OleRevokeObject: no client is connected to an object */
-    case 12: *out=0x00001001u;return 1;   /* OleQueryServerVersion: Windows 98 SE OLESVR.DLL MOV AX,1001h / CWD */
+    case 12: *out=0x00001001u;return 1;   /* OleQueryServerVersion: Windows 98 SE OLESVR.DLL's answer */
     default: return w16ui_fail(c,50,"win16-olesvr-export");
     }
     *out=status;return 1;

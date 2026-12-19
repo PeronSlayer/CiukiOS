@@ -212,6 +212,7 @@ void (*w16ui_inst16_shutdown_hook)(struct w16ui *);
 void (*w16ui_win98_shutdown_hook)(struct w16ui *);   /* fx-win16beta: win98api.c, the same way */
 void (*w16ui_ole1_shutdown_hook)(struct w16ui *);    /* fx-win16beta: ole1.c (OLECLI/OLESVR records) */
 void (*w16ui_comm_shutdown_hook)(struct w16ui *);    /* fx-win16beta: comm16.c (open ports, notifier threads) */
+void (*w16ui_win31_shutdown_hook)(struct w16ui *);   /* fx-win16beta round 2: win31api.c (installable-driver list) */
 /* fx-win16beta: comm16.c sets it when a 16-bit comm event block exists; runtime_adapter.c calls it before every
  * 16-bit call, so the event words stay current as COMM.DRV's interrupt handler keeps them. */
 int (*w16ui_comm_poll_hook)(struct w16ui *);
@@ -223,6 +224,7 @@ void w16ui_shutdown(struct w16ui *c) {
     if (w16ui_win98_shutdown_hook) w16ui_win98_shutdown_hook(c);
     if (w16ui_ole1_shutdown_hook) w16ui_ole1_shutdown_hook(c);
     if (w16ui_comm_shutdown_hook) w16ui_comm_shutdown_hook(c);
+    if (w16ui_win31_shutdown_hook) w16ui_win31_shutdown_hook(c);
     /* Revoke entry before cancellation/removal of windows by the runtime.
      * No guest callback, WEP or destructor runs on forced teardown. */
     for (unsigned i = 0; i < W16UI_CALLBACKS; i++) if (c->callbacks[i].used) {

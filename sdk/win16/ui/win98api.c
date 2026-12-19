@@ -3,8 +3,10 @@
  * CARDS.DLL they load) and other Windows 3.x/9x programs import and the bridge lacked. Each follows the Wine 10.0
  * 16-bit module named at it (dlls/krnl386.exe16, user.exe16, gdi.exe16, shell.dll16; read only, nothing copied):
  * 16-bit records are widened for the native USER32/GDI32/KERNEL32 call and written back as Wine writes them, and
- * no raw segmented pointer reaches the native side. Where Windows 98 SE's binaries were read (KRNL386.EXE,
- * USER.EXE, GDI.EXE, SHELL.DLL of the owner's media, disassembled locally) the comment says so.
+ * no raw segmented pointer reaches the native side. Where Windows 98 SE's binaries of the owner's media (KRNL386.EXE,
+ * USER.EXE, GDI.EXE, SHELL.DLL) were examined, only their observable behaviour was taken (return values, argument
+ * bytes, flags, ordering), for interoperability, and the comment records it as facts; no Microsoft code was
+ * translated.
  *
  * The KERNEL file functions use the calling task's DOS session (ops.task_dos), the one its _lopen, OpenFile and
  * DOS3Call use, so a relative name, the current directory and a search handle mean the same thing in all of them,
@@ -210,7 +212,7 @@ static int kernel_files(struct w16ui *c,const struct w16ui_export *e,const uint3
 /* ------------------------------------------------------------------ KERNEL, other */
 static int kernel(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,struct w16ui_scope *s,uintptr_t *out) {
     switch(e->ordinal) {
-    /* FileCDR: Windows 98 SE KRNL386.EXE's entry is "xor ax,ax; xor dx,dx; retf 4": no change-notification
+    /* FileCDR: Windows 98 SE's KERNEL answers DX:AX 0 and removes 4 argument bytes: no change-notification
      * callback is kept and the answer is NULL (Wine 10.0 file.c FileCDR16 answers TRUE as a stub instead). */
     case 130:*out=0;return 1;
     /* GetVersionEx16 (kernel.c): KERNEL32 GetVersionExA into the OSVERSIONINFO16 (the same 148 bytes); a smaller
@@ -391,133 +393,228 @@ static int wnet(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,s
 }
 /* ------------------------------------------------------------------ USER.606 FormatMessage */
 /* FormatMessage(DWORD dwFlags, LPCSTR lpSource, UINT wMessageId, UINT wLanguageId, LPSTR lpBuffer, UINT nSize, LPDWORD
- * lpArgs), ported from Windows 98 SE USER.EXE ordinal 606 (a 16-bit formatter, disassembled locally; Windows 98 SE
- * PROGMAN.EXE imports it). Wine 10.0's FormatMessage16 (user.exe16) hands each insert's segmented pointer to the host
- * vsnprintf, so only its outline matches. Windows 98's rules, kept here:
- *  - 0 for a language other than 0, a null lpBuffer selector or a flag above 3FFFh; FORMAT_MESSAGE_ALLOCATE_BUFFER
- *    (100h) formats up to 7FFEh bytes into a LocalAlloc(LMEM_ZEROINIT) block of the caller's DS whose handle goes to
- *    *(HLOCAL16 *)lpBuffer (0 when the text is empty), otherwise the text must fit nSize with its NUL;
- *  - the source is lpSource (FROM_STRING 400h, a null selector fails), else LoadString(LOWORD(lpSource) (FROM_HMODULE
- *    800h) or USER (FROM_SYSTEM 1000h), wMessageId, 255 bytes); none of the three fails;
- *  - %1..%99 take the insert's DWORD from lpArgs, read in order as a va_list of DWORDs (inserts already read are
- *    remembered), and print it with wsprintf and the insert's !format! (default %s), which may name up to two '*':
- *    each takes the next DWORD, passed after the insert's own; a !format! of 30 bytes or more fails; with
- *    FORMAT_MESSAGE_IGNORE_INSERTS (200h) or a null lpArgs the insert is copied as "%n", or "%n!format!" when the
- *    format is not %s;
- *  - %0 ends the text, %! %t %b %r give '!', tab, space, CR, '%' then a line feed gives CR LF, any other character
- *    after '%' is itself (after '%' too with IGNORE_INSERTS); a CR (LF) or LF in the text is CR LF with width 0,
- *    else a CR (LF) is a space; with a width (dwFlags low byte) other than FFh a space at or past it breaks the line.
- * The column follows Windows' bookkeeping exactly, including its count after %t. Deviation: USER's string table of
- * FROM_SYSTEM is Windows' own resource, which the builtin USER does not carry: such a message is not found (0), as
- * Windows answers for an id its table lacks. Text past the work buffer fails (Windows writes past its block). */
+ * lpArgs) (Windows 98 SE PROGMAN.EXE imports it). Reworked from Wine 10.0 dlls/user.exe16/user.c FormatMessage16 (read
+ * only; LGPL): the text comes from lpSource, a module's string table or USER's; it is copied into a target that grows
+ * by doubling (Wine's ADD_TO_T); '%' starts an insert %1..%99 with an optional !format! (default %s) whose arguments
+ * start at lpArgs + 4 * (n - 1) (Wine's argliststart), %0 ends the text, any other character after '%' is itself
+ * (Wine: "16 bit version just outputs 'n'"); the result goes to a LocalAlloc'd block of the caller's DS or to lpBuffer,
+ * and the answer is its length. Fixed for 16 bits: Wine hands the 16:16 argument list straight to the host vsnprintf,
+ * so a %s insert dereferences a segmented pointer as a flat one, and it never leaves its CR/LF branch when a width is
+ * set; here each insert is formatted by the 16-bit wsprintf (USER.420, format.c), which reads the insert's DWORDs as a
+ * 16-bit program pushed them (a %s argument is a far pointer, %d a WORD unless 'l'), and line ends with a width follow
+ * the rule below. Behaviour observed in Windows 98 SE's USER.EXE of the owner's media, for interoperability (facts, no
+ * code taken), where Wine says nothing or differs:
+ *  - the answer is 0 for a language other than 0, a null lpBuffer selector, a flag above 3FFFh, FROM_STRING (400h)
+ *    with a null selector, none of FROM_STRING/FROM_HMODULE (800h)/FROM_SYSTEM (1000h), a '%' ending the text, a
+ *    !format! without its closing '!' or of 31 bytes or more, more than two '*' in it, and without
+ *    FORMAT_MESSAGE_ALLOCATE_BUFFER (100h) a text that does not fit nSize with its NUL (nothing written; Win32
+ *    documents the same); with ALLOCATE_BUFFER the text may have up to 7FFDh bytes, the block is LMEM_ZEROINIT and an
+ *    empty text leaves *(HLOCAL16 *)lpBuffer 0;
+ *  - a string table text is at most 255 bytes;
+ *  - %! %t %b %r are '!', tab, space and CR; '%' then a line feed is CR LF; with FORMAT_MESSAGE_IGNORE_INSERTS (200h)
+ *    or a null lpArgs an insert is copied as "%n", or "%n!format!" when the format is not s, and any other escape
+ *    keeps its '%';
+ *  - an insert's '*' (at most two) takes the DWORD after the last one read so far, after the insert's own DWORD, and
+ *    the three are given to wsprintf in that order (Wine's ntdll RtlFormatMessageEx replicates the same order for
+ *    argument arrays);
+ *  - a CR (LF) or LF in the text is CR LF with width (dwFlags low byte) 0; with a width a CR (LF) is a space, a bare LF
+ *    still CR LF, and below FFh a space reached at or past the width column ends the line with CR LF instead.
+ * Deviations: USER's FROM_SYSTEM string table is Windows' own resource, which the builtin USER does not carry, so such
+ * a message is not found (0; Wine invents a "Systemmessage" text); a tab moves the column to the next multiple of 8; an
+ * insert whose format wsprintf cannot print, or whose text exceeds wsprintf's 1024-byte buffer, answers 0. */
 #define FM_ALLOCATE 0x100u
 #define FM_IGNORE_INSERTS 0x200u
 #define FM_FROM_STRING 0x400u
 #define FM_FROM_HMODULE 0x800u
 #define FM_FROM_SYSTEM 0x1000u
-static char fm_work[0x10000];  /* Windows' work block, GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, nSize + 1) */
-/* One insert through USER.420 wsprintf (format.c), as Windows 98 calls its wsprintf: a far argument list holding the
- * insert's DWORD and the DWORDs its '*' took. */
-static int fm_insert(struct w16ui *c,struct w16ui_scope *s,const char *format,const uint32_t values[3],char *text,unsigned *length) {
-    uint32_t block=0;uintptr_t written=0;
-    if(!c->ops.temporary || !c->ops.temporary(c->opaque,32+12+1024,&block))return w16ui_fail(c,8,"win16-formatmessage-temporary");
-    unsigned n=0;while(format[n])n++;
-    int ok=w16ui_write(c,block,format,n+1) && w16ui_write(c,block+32,values,12);
-    if(ok){uint32_t args[16]={block+44,block};args[15]=block+32;ok=w16ui_wsprintf(c,args,s,&written);}
-    if(ok)ok=w16ui_read(c,block+44,text,(unsigned)written+1);
-    c->ops.free_temporary(c->opaque,block);
-    *length=(unsigned)written;return ok;
+#define FM_WSPRINTF 1024u   /* 16-bit wsprintf's output limit, its NUL included */
+struct fm_state {
+    struct w16ui *c;struct w16ui_scope *s;
+    char *target;unsigned length,allocated,limit;   /* limit: the most bytes the text may have, its NUL excluded */
+    uint32_t block;                                 /* the wsprintf block: format, the argument DWORD, the output */
+    int refused;                                    /* the answer is 0 (a Windows refusal, not a bridge failure) */
+};
+/* ADD_TO_T: one byte, the target doubling when full; past the limit the answer is 0. */
+static int fm_add(struct fm_state *m,char ch) {
+    if(m->length>=m->limit){m->refused=1;return 0;}
+    if(m->length+1>=m->allocated) {
+        unsigned grown=m->allocated?m->allocated*2u:128u;
+        if(grown>m->limit+1u)grown=m->limit+1u;
+        char *next=m->c->ops.allocate(m->c->opaque,grown);
+        if(!next){if(m->c->ops.diagnostic)m->c->ops.diagnostic(m->c->opaque,"win16-formatmessage-memory",8);m->refused=1;return 0;}
+        for(unsigned n=0;n<m->length;n++)next[n]=m->target[n];
+        if(m->target)m->c->ops.release(m->c->opaque,m->target);
+        m->target=next;m->allocated=grown;
+    }
+    m->target[m->length++]=ch;return 1;
+}
+static int fm_refuse(struct fm_state *m,const char *reason) {
+    if(m->c->ops.diagnostic)m->c->ops.diagnostic(m->c->opaque,reason,87);
+    m->refused=1;return 0;
+}
+/* The decimal of a '*' value into the format; a negative width is the '-' flag (C), a negative precision none. */
+static unsigned fm_number(char *out,uint32_t value) {
+    char digits[12];unsigned n=0,k=0;
+    do{digits[n++]=(char)('0'+value%10u);value/=10u;}while(value);
+    while(n)out[k++]=digits[--n];
+    return k;
+}
+/* One insert: FORMAT (without '%') checked against what 16-bit wsprintf prints, its '*' replaced by VALUES[0..stars-1]
+ * and the printed argument VALUES[stars] given to USER.420 wsprintf as a far argument list of one DWORD. */
+static int fm_insert(struct fm_state *m,const char *format,const uint32_t values[3]) {
+    char final[48]="%";unsigned f=1,used=0,width=0,precision=FM_WSPRINTF;int left=0;
+    const char *p=format;
+    if(*p=='-'){left=1;p++;}
+    int zero=*p=='0';if(zero)p++;
+    if(*p=='*') {
+        int32_t w=(int32_t)values[used++];p++;
+        if(w<0){left=1;w=-w;}
+        width=(unsigned)w;
+    } else while(*p>='0' && *p<='9'){width=width*10u+(unsigned)(*p++-'0');if(width>=FM_WSPRINTF)return fm_refuse(m,"win16-formatmessage-insert-width");}
+    if(width>=FM_WSPRINTF)return fm_refuse(m,"win16-formatmessage-insert-width");
+    if(left)final[f++]='-';
+    if(zero)final[f++]='0';
+    if(width)f+=fm_number(final+f,width);
+    if(*p=='.') {
+        p++;int have=1;precision=0;
+        if(*p=='*'){int32_t v=(int32_t)values[used++];p++;if(v<0)have=0;else precision=(unsigned)v;}
+        else while(*p>='0' && *p<='9'){precision=precision*10u+(unsigned)(*p++-'0');if(precision>=FM_WSPRINTF)precision=FM_WSPRINTF;}
+        if(have){if(precision>=FM_WSPRINTF)precision=FM_WSPRINTF-1u;final[f++]='.';f+=fm_number(final+f,precision);}
+        else precision=FM_WSPRINTF;
+    }
+    if(*p=='l' || *p=='h')final[f++]=*p++;
+    char type=*p++;
+    if(*p || !type)return fm_refuse(m,"win16-formatmessage-insert-format");
+    const char *types="sScCdiuxX";int known=0;
+    for(unsigned k=0;types[k];k++)known|=types[k]==type;
+    if(!known)return fm_refuse(m,"win16-formatmessage-insert-format");
+    final[f++]=type;final[f]=0;
+    uint32_t value=values[used];
+    if(type=='s' || type=='S') {   /* the text must fit wsprintf's buffer */
+        const char *text=value>>16?w16ui_scope_string(m->c,m->s,value,0):0;
+        unsigned n=0;if(text)while(text[n] && n<precision)n++;
+        if(n>=FM_WSPRINTF)return fm_refuse(m,"win16-formatmessage-insert-length");
+    }
+    if(!m->block && (!m->c->ops.temporary || !m->c->ops.temporary(m->c->opaque,48+4+FM_WSPRINTF,&m->block)))
+        return w16ui_fail(m->c,8,"win16-formatmessage-temporary");
+    uintptr_t written=0;
+    if(!w16ui_write(m->c,m->block,final,f+1) || !w16ui_write(m->c,m->block+48,&value,4))return 0;
+    uint32_t args[16]={m->block+52,m->block};args[15]=m->block+48;
+    if(!w16ui_wsprintf(m->c,args,m->s,&written))return 0;
+    char out[FM_WSPRINTF];
+    if((unsigned)written>=FM_WSPRINTF || !w16ui_read(m->c,m->block+52,out,(unsigned)written))return 0;
+    for(unsigned k=0;k<(unsigned)written;k++)if(!fm_add(m,out[k]))return 0;
+    return 1;
+}
+static int format_message_text(struct fm_state *m,const char *from,uint32_t flags,uint32_t args) {
+    unsigned width=flags&0xffu,column=0,last=0;
+    const char *f=from;
+#define FM_ADD(ch) do{if(!fm_add(m,(char)(ch)))return 0;}while(0)
+    while(*f) {
+        if(*f!='%') {   /* '\n' or '\r' gets mapped to "\r\n" (Wine), with a width as described above */
+            char ch=*f++;
+            if(ch=='\r'){if(*f=='\n')f++;ch=width?' ':'\n';}
+            if(ch=='\n' || (ch==' ' && width && width!=0xffu && column>=width)){FM_ADD('\r');FM_ADD('\n');column=0;}
+            else if(ch=='\t'){FM_ADD(ch);column=(column+8u)&~7u;}
+            else {FM_ADD(ch);column++;}
+            continue;
+        }
+        unsigned before=m->length;
+        f++;
+        switch(*f) {
+        case 0:
+            m->refused=1;return 0;
+        case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': {
+            unsigned insertnr=(unsigned)(*f++-'0'),stars=0,n=0;char format[32];
+            if(*f>='0' && *f<='9')insertnr=insertnr*10u+(unsigned)(*f++-'0');
+            if(*f=='!') {
+                const char *x=++f;
+                while(*x && *x!='!')x++;
+                if(!*x || x-f>30){m->refused=1;return 0;}
+                for(;f<x;f++){if(*f=='*')stars++;format[n++]=*f;}
+                f++;
+                if(stars>2){m->refused=1;return 0;}
+            } else format[n++]='s';
+            format[n]=0;
+            if(!(flags&FM_IGNORE_INSERTS) && (args>>16)) {
+                uint32_t values[3]={0,0,0};unsigned v=0;
+                /* argliststart = args + insertnr - 1; each '*' the DWORD after the last one read */
+                if(!w16ui_read(m->c,args+4u*(insertnr-1u),&values[v++],4))return 0;
+                if(last<insertnr)last=insertnr;
+                for(unsigned k=0;k<stars;k++)if(!w16ui_read(m->c,args+4u*last++,&values[v++],4))return 0;
+                if(!fm_insert(m,format,values))return 0;   /* in the order read: the insert's DWORD first */
+            } else {   /* NULL args or IGNORE_INSERTS: "%n", or "%n!format!" when the format is not s */
+                int plain=n==1 && format[0]=='s';
+                FM_ADD('%');
+                if(insertnr>=10)FM_ADD('0'+insertnr/10u);
+                FM_ADD('0'+insertnr%10u);
+                if(!plain){FM_ADD('!');for(unsigned k=0;k<n;k++)FM_ADD(format[k]);FM_ADD('!');}
+            }
+            break;
+        }
+        case '0':   /* just stop processing the format string */
+            return 1;
+        case '!': FM_ADD('!');f++;break;
+        case 't': FM_ADD('\t');f++;column=(column+8u)&~7u;continue;
+        case 'b': FM_ADD(' ');f++;break;
+        case 'r': FM_ADD('\r');f++;column=0;continue;
+        case '\n': FM_ADD('\r');FM_ADD('\n');f++;column=0;continue;
+        default:   /* 'n' too: the 16-bit version just outputs the character */
+            if(flags&FM_IGNORE_INSERTS)FM_ADD('%');
+            FM_ADD(*f);f++;
+            break;
+        }
+        column+=m->length-before;
+    }
+#undef FM_ADD
+    return 1;
 }
 static int format_message(struct w16ui *c,const uint32_t *a,struct w16ui_scope *s,uintptr_t *out) {
-    uint32_t flags=a[0],source=a[1],buffer=a[4],args=a[6],cursor=a[6];
-    unsigned size=(uint16_t)a[5],width=flags&0xffu,cap,at=0,column=0,insert_at=0,cached=0;
-    uint32_t cache[128];char loaded[256],text[1025];const char *p;
+    uint32_t flags=a[0],source=a[1],buffer=a[4],args=a[6];
+    unsigned size=(uint16_t)a[5];
+    char loaded[256];const char *from;
     *out=0;
     if((uint16_t)a[3] || !(buffer>>16) || (flags&0xffffc000u))return 1;
-    if(flags&FM_ALLOCATE)size=0x7ffe;
-    cap=size+1u;
+    if((flags&FM_FROM_SYSTEM) && (flags&FM_FROM_HMODULE))return 1;   /* Wine's two refusals */
+    if((flags&FM_FROM_STRING) && (flags&(FM_FROM_SYSTEM|FM_FROM_HMODULE)))return 1;
     if(flags&FM_FROM_STRING) {
         if(!(source>>16))return 1;
-        if(!(p=w16ui_scope_string(c,s,source,0)))return 0;
+        if(!(from=w16ui_scope_string(c,s,source,0)))return 0;
     } else if(flags&(FM_FROM_HMODULE|FM_FROM_SYSTEM)) {
         uint16_t module=flags&FM_FROM_HMODULE?(uint16_t)source:0;   /* FROM_SYSTEM: USER's table, not carried */
         if(!w16ui_module_string(c,module,(uint16_t)a[2],loaded,255))return 1;
-        p=loaded;
+        from=loaded;
     } else return 1;
-#define FM_PUT(ch) do{if(at>=cap)return 1;fm_work[at++]=(char)(ch);}while(0)
-    while(*p) {
-        if(*p!='%') {
-            char ch=*p++;
-            if(ch=='\r'){if(*p=='\n')p++;ch=width?' ':'\n';}
-            if(ch=='\n' || (ch==' ' && width && width!=0xffu && column>=width)){FM_PUT('\r');FM_PUT('\n');column=0;}
-            else {FM_PUT(ch);column++;}
-            continue;
-        }
-        int counted=1;char d=*++p;
-        insert_at=at;
-        if(d>='1' && d<='9') {
-            unsigned number=(unsigned)(d-'0'),f=1,stars=0,n=0;char format[32]={'%'};
-            if(*++p>='0' && *p<='9')number=number*10+(unsigned)(*p++-'0');
-            if(*p=='!') {
-                for(p++;*p!='!';p++) {
-                    if(!*p || f>=31)return 1;
-                    if(*p=='*' && stars++>1)return 1;
-                    format[f++]=*p;
-                }
-                p++;
-            } else format[f++]='s';
-            format[f]=0;
-            if(!(flags&FM_IGNORE_INSERTS) && (args>>16)) {
-                uint32_t values[3]={0,0,0};
-                while(cached<number) {
-                    if(cached>=sizeof(cache)/sizeof(*cache) || !w16ui_read(c,cursor,&cache[cached],4))return 0;
-                    cached++;cursor+=4;
-                }
-                values[0]=cache[number-1];
-                for(unsigned k=0;k<stars;k++) {
-                    if(cached>=sizeof(cache)/sizeof(*cache) || !w16ui_read(c,cursor,&cache[cached],4))return 0;
-                    values[k+1]=cache[cached++];cursor+=4;
-                }
-                if(!fm_insert(c,s,format,values,text,&n))return 0;
-            } else {   /* "%%%lu" or "%%%lu!%s!" */
-                int plain=format[1]=='s' && !format[2];
-                text[n++]='%';
-                if(number>=10)text[n++]=(char)('0'+number/10);
-                text[n++]=(char)('0'+number%10);
-                if(!plain){text[n++]='!';for(unsigned k=1;format[k];k++)text[n++]=format[k];text[n++]='!';}
+    if(!c->ops.allocate || !c->ops.release)return w16ui_fail(c,50,"win16-formatmessage-allocator");
+    struct fm_state m={.c=c,.s=s,.limit=flags&FM_ALLOCATE?0x7ffdu:(size?size-1u:0u)};
+    if(!(flags&FM_ALLOCATE) && !size)m.refused=1;
+    int ok=m.refused || format_message_text(&m,from,flags,args);
+    if(m.block)c->ops.free_temporary(c->opaque,m.block);
+    if(!ok && !m.refused){if(m.target)c->ops.release(c->opaque,m.target);return 0;}
+    if(m.refused){if(m.target)c->ops.release(c->opaque,m.target);return 1;}
+    unsigned length=0;
+    while(length<m.length && m.target[length])length++;   /* strlen: a %c insert of 0 ends the text */
+    uint32_t zero=0;
+    if(flags&FM_ALLOCATE) {   /* LocalAlloc16(LPTR, length + 1) (Wine); 0 for an empty text (Windows) */
+        ok=w16ui_write(c,buffer,&zero,2);
+        if(ok && length && !c->ops.kernel)ok=w16ui_fail(c,50,"win16-formatmessage-local-heap");
+        if(ok && length) {
+            uint32_t handle=0,far=0,request[2]={0x40 /* LMEM_ZEROINIT */,length+1u};
+            ok=c->ops.kernel(c->opaque,5,request,&handle);
+            if(ok && (uint16_t)handle) {
+                uint32_t lock[1]={handle};
+                ok=c->ops.kernel(c->opaque,8,lock,&far) && far && w16ui_write(c,far,m.target,length) && w16ui_write(c,far+length,&zero,1);
+                (void)c->ops.kernel(c->opaque,9,lock,&far);
+                if(ok)ok=w16ui_write(c,buffer,&handle,2);
+                if(ok)*out=length;
             }
-            for(unsigned k=0;k<n;k++)FM_PUT(text[k]);
         }
-        else if(d=='0')break;
-        else if(!d)return 1;
-        else if(d=='!'){FM_PUT('!');p++;}
-        else if(d=='t'){FM_PUT('\t');p++;column=(column&7u)?(column+7u)&~7u:column+8u;}
-        else if(d=='b'){FM_PUT(' ');p++;}
-        else if(d=='r'){FM_PUT('\r');p++;counted=0;}
-        else if(d=='\n'){FM_PUT('\r');FM_PUT('\n');p++;counted=0;}
-        else {if(flags&FM_IGNORE_INSERTS)FM_PUT('%');FM_PUT(d);p++;}
-        column=counted?column+(at-insert_at):0;
-    }
-    FM_PUT(0);
-#undef FM_PUT
-    unsigned total=at,length=0;
-    while(fm_work[length])length++;   /* lstrcpyn stops at a NUL an insert wrote */
-    if(flags&FM_ALLOCATE) {
-        uint32_t handle=0,far=0,zero=0,args2[2]={0x40 /* LMEM_ZEROINIT */,total};
-        if(!c->ops.kernel || !w16ui_write(c,buffer,&zero,2))return 0;
-        if(!c->ops.kernel(c->opaque,5,args2,&handle))return 0;
-        if(!(uint16_t)handle)return 1;
-        uint32_t lock[1]={handle};
-        if(!c->ops.kernel(c->opaque,8,lock,&far) || !far || !w16ui_write(c,far,fm_work,length) || !w16ui_write(c,far+length,&zero,1))return 0;
-        (void)c->ops.kernel(c->opaque,9,lock,&far);
-        if(total-1) {if(!w16ui_write(c,buffer,&handle,2))return 0;}
-        else (void)c->ops.kernel(c->opaque,7,lock,&far);
     } else {
-        uint32_t zero=0;
-        if(size<total)return 1;
-        if(!w16ui_write(c,buffer,fm_work,length) || !w16ui_write(c,buffer+length,&zero,1))return 0;
+        ok=w16ui_write(c,buffer,m.target?m.target:"",length) && w16ui_write(c,buffer+length,&zero,1);
+        if(ok)*out=length;
     }
-    *out=total-1;return 1;
+    if(m.target)c->ops.release(c->opaque,m.target);
+    return ok;
 }
 static int user(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,struct w16ui_scope *s,uintptr_t *out) {
     uintptr_t hwnd=0,other=0;

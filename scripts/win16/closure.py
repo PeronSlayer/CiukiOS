@@ -34,6 +34,8 @@ def exports():
     # fx-pointprint c28/c29/c30: GDI's Print Manager functions (SPL) and the printer-driver services (BRT: QueryAbort, dm*,
     # the TrueType engine Engine* 300-305).
     for ordinal,name in re.findall(r'\b(?:SPL|BRT)\((\d+),"([^"]+)"',source):result['GDI',name.upper()]=int(ordinal)
+    # fx-win16beta round 2: TOOLHELP's host rows (toolhelp16.inc).
+    for ordinal,name in re.findall(r'\bTH\((\d+),"([^"]+)"',source):result['TOOLHELP',name.upper()]=int(ordinal)
     for m,name,ordinal in re.findall(r'\{"([A-Z0-9]+)","([^"]+)",(\d+),W16_EXPORT_',source):
         result[module(m),name.upper()]=int(ordinal)
     equates=(ROOT/'sdk/win16/rt/thunk16.c').read_text()

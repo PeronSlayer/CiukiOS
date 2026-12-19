@@ -24,6 +24,9 @@ int w16_host_enter(struct w16_host *h,unsigned i) {
             __atomic_compare_exchange_n(&h->token,&zero,tid,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) {
             h->recursion=1;h->state[i].waiting=0;
             __atomic_store_n(&h->directed,0,__ATOMIC_RELEASE);
+            /* fx-win16beta round 2: another task held the processor before: the switch goes to the TOOLHELP
+             * NF_TASKSWITCH callbacks (NFY_TASKOUT, NFY_TASKIN) at this task's next run (run.c drive). */
+            if(h->last_task!=h->tasks[i].handle){h->switch_from=h->last_task;h->last_task=h->tasks[i].handle;h->switch_pending=1;}
             select_task(h,i);return 1;
         }
         h->state[i].waiting=1;
@@ -90,7 +93,9 @@ static int poll_events(void *p) {return w16_host_poll(((struct w16ui_binding *)p
 static int escaping(void *p) {
     struct w16ui_binding *b=p;struct w16_host *h=b->invoke_cookie;
     if(!b->current)return 0;
-    unsigned i=(unsigned)(b->current-h->tasks);return i<W16_TASKS_MAX && h->state[i].escaped;
+    /* fx-win16beta round 2: a task another task terminated (TOOLHELP TerminateApp) unwinds its native waits and modal
+     * loops as an escaping one does; the host ends it when the bridge returns (run.c). */
+    unsigned i=(unsigned)(b->current-h->tasks);return i<W16_TASKS_MAX && (h->state[i].escaped || h->state[i].terminate);
 }
 /* win16fix: the bridge's declined nested callback level (callback.c) reaches the host's log. */
 static void ui_diagnostic(void *p,const char *reason,uint32_t error) {
@@ -384,6 +389,7 @@ void w16_host_service_end(struct w16_host *h,unsigned i) {
         s->library_uses[m]--;if(w16_host_release_module(h,i,m))break;
     }
     uint16_t stack=t->stack_ss?(uint16_t)w16_global_handle(&h->globals,t->stack_ss):0,owner=t->handle;
+    w16_host_toolhelp_forget(h,owner);
     w16_thunks_destroy(&s->thunks);
     if(stack)w16_global_free(&h->globals,stack);
     if(s->env_block)w16_global_dos_free(&h->globals,s->env_block);
