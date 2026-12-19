@@ -1,6 +1,10 @@
 /* Round 9: the production update CLI's AGP policy and settings preservation.
  * SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
+/* update_main.c includes the machine trust store (trust_store.h: <dirent.h>)
+ * after <ciuki/abi.h>; on the host C library the DT_* enumerators must be
+ * declared before abi.h defines the same names as macros. */
+#include <dirent.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -33,6 +37,15 @@ static int settings_set(unsigned setting, const char *text, size_t bytes)
 #define main unused_update_main
 #include "apps/update/update_main.c"
 #undef main
+
+/* The update CLI's repair command (libciuki recovery.c) is not part of the
+ * display3d setting under test: a call fails the test. */
+int ciuki_update_cache(struct ciuki_update_cache *job)
+{
+    (void)job;
+    assert(!"ciuki_update_cache is outside the display3d test");
+    return -1;
+}
 
 int main(void)
 {

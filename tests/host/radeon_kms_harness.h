@@ -34,6 +34,9 @@ struct rk_reloc { unsigned int handle, read_domains, write_domain, flags; };
 int rk_display_master(struct radeon_kms_file *f, int set);
 int rk_ddx_transport(void);
 int rk_ddx_libdrm(void);
+int rk_worker_frozen_master(int fd);
+int rk_display_pin_accounting(void);
+int rk_frozen_pin_check(void);
 /* Front-BO fault/proof probes on the real object: pin count, tiling,
  * reservation, unsignaled read/write fence, visibility and CPU flags. */
 int rk_front_probe(unsigned int framebuffer, int operation);
@@ -49,6 +52,12 @@ int rk_display_counts(unsigned *crtcs, unsigned *encoders, unsigned *connectors)
 int rk_display_coherent(struct radeon_kms_file *f, unsigned *legacy, unsigned *atom);
 int rk_display_resources(struct radeon_kms_file *f, unsigned *crtcs, unsigned *encoders, unsigned *connectors);
 int rk_identify(unsigned int device, unsigned int *family, unsigned int *flags);
+int rk_diagnostics(unsigned int testing, int benchmarking);
+void rk_diagnostic_options(int *testing, int *benchmarking);
+/* fx-radeonops final round: port.c's device-file registry, sysfs_emit and
+ * kstrtox parsers against drivers/base/core.c, fs/sysfs/file.c and
+ * lib/kstrtox.c semantics; 0 or the failing check's line. */
+int rk_device_file_glue(void);
 /* The upstream device record after radeon_kms_load (0 when none). */
 int rk_status(struct rk_status *status);
 

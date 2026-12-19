@@ -195,6 +195,17 @@ struct linuxdrm_ciuki_owner {
                                   const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
                                   const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count,
                                   unsigned mode);
+    /* fx-radeonops final round (appended, optional; lead review of
+     * fx-drmrender, finding 3): the lease holder's file was released
+     * (ld_close, after linuxdrm_close succeeded; an unwound release keeps
+     * the client and does not call it). The owner gives back at once what
+     * it took for that client's lease alone (the Radeon KMS owner's DRI2
+     * back and window back), not at the unreserve: fx-drmrender's render
+     * clients keep the device reserved after the lease holder closes. A
+     * render client's close (fx-drmrender ld_open_render, c->render) never
+     * calls it. Same context as the unreserve that follows a last close
+     * (drm.c drm_close_excluded). */
+    void (*client_closed)(void *ctx);
 };
 
 CKM_EXPORT extern const struct drm_driver linuxdrm_ciuki_driver;

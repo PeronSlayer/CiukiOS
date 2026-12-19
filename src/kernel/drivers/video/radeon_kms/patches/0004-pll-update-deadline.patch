@@ -1,0 +1,38 @@
+--- a/drivers/gpu/drm/radeon/radeon_legacy_crtc.c
++++ b/drivers/gpu/drm/radeon/radeon_legacy_crtc.c
+@@ -230,7 +230,16 @@
+ {
+ 	struct radeon_device *rdev = dev->dev_private;
+ 
+-	while (RREG32_PLL(RADEON_PPLL_REF_DIV) & RADEON_PPLL_ATOMIC_UPDATE_R);
++	/* CiukiOS: supervise the upstream poll without changing PLL access.
++	 * The iteration ceiling also applies if the platform clock stops. */
++	u64 start = ktime_get_ns();
++	unsigned int polls = 0;
++	while (RREG32_PLL(RADEON_PPLL_REF_DIV) & RADEON_PPLL_ATOMIC_UPDATE_R) {
++		if (ktime_get_ns() - start >= 500ULL * NSEC_PER_MSEC ||
++		    ++polls >= 100000)
++			ldrm_hang(__FILE__, __LINE__);
++		udelay(10);
++	}
+ 
+ 	WREG32_PLL_P(RADEON_PPLL_REF_DIV,
+ 			   RADEON_PPLL_ATOMIC_UPDATE_W,
+@@ -257,7 +266,16 @@
+ {
+ 	struct radeon_device *rdev = dev->dev_private;
+ 
+-	while (RREG32_PLL(RADEON_P2PLL_REF_DIV) & RADEON_P2PLL_ATOMIC_UPDATE_R);
++	/* CiukiOS: supervise the upstream poll without changing PLL access.
++	 * The iteration ceiling also applies if the platform clock stops. */
++	u64 start = ktime_get_ns();
++	unsigned int polls = 0;
++	while (RREG32_PLL(RADEON_P2PLL_REF_DIV) & RADEON_P2PLL_ATOMIC_UPDATE_R) {
++		if (ktime_get_ns() - start >= 500ULL * NSEC_PER_MSEC ||
++		    ++polls >= 100000)
++			ldrm_hang(__FILE__, __LINE__);
++		udelay(10);
++	}
+ 
+ 	WREG32_PLL_P(RADEON_P2PLL_REF_DIV,
+ 			   RADEON_P2PLL_ATOMIC_UPDATE_W,

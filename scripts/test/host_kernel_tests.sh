@@ -454,6 +454,11 @@ python3 -B "$root/tests/host/test_mesa_r128.py"
 python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
 python3 -B "$root/tests/host/test_mesa_radeon.py"
 python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
+python3 -B "$root/tests/host/test_mesa_radeon_gem.py"
+nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py"
+if [[ ${CIUKI_SKIP_I386:-0} != 1 ]]; then
+    nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py" --i386
+fi
 if [[ ${CIUKI_SKIP_H1:-0} == 1 || ${CIUKI_SKIP_I386:-0} == 1 ]]; then
     python3 -B "$root/tests/host/test_radeon_kms.py" --skip-h1
 else

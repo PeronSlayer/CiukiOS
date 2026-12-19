@@ -47,6 +47,7 @@ struct gl_module {
     int (*device_can_follow)(const struct cm_device *);
     /* fx-gpuhist round 17: optional (cm_flipped), after the required boundary */
     int (*flipped)(struct cm_context *);
+    int (*resize)(struct cm_context *, unsigned, unsigned);
 };
 
 /* The boundary every module exports, in struct gl_module order after name. */
@@ -59,15 +60,15 @@ static const char *const exports[] = {
 };
 /* The optional export (not part of the all-or-nothing resolution). */
 static const char optional_flipped[] = "cm_flipped";
-_Static_assert(sizeof(struct gl_module) == sizeof(void *) * (2 + sizeof(exports) / sizeof(exports[0])),
-               "one function pointer per exported name, then the optional cm_flipped");
+_Static_assert(sizeof(struct gl_module) == sizeof(void *) * (3 + sizeof(exports) / sizeof(exports[0])),
+               "one pointer per export, then optional flipped and resize");
 
 static const struct gl_module classic = {
     "classic", cm_platform_initialize, cm_platform_shutdown, cm_create, cm_destroy, cm_make_current, cm_swap,
     cm_finish, cm_swap_control, cm_set_swap_interval, cm_wait_swap, cm_get_proc, cm_share, cm_error, cm_get_cost,
     cm_device_open, cm_device_probe, cm_device_close, cm_device_context, cm_device_present, cm_device_present_plane,
     cm_device_present_window, cm_device_lease_gamma, cm_device_window_present, cm_device_follow, cm_device_state,
-    cm_device_can_follow, cm_flipped,
+    cm_device_can_follow, cm_flipped, cm_resize,
 };
 
 static const struct gl_module *selected;   /* NULL: nothing selected yet (classic answers) */
@@ -110,6 +111,7 @@ int gl_module_window16(uint32_t family) {
            (family >= GL_MODULE_FAMILY_MGA && family <= GL_MODULE_FAMILY_NOUVEAU) ||
            (family >= GL_MODULE_FAMILY_R300 && family <= GL_MODULE_FAMILY_I915) ||       /* round 24: linuxdrm adapter */
            family == GL_MODULE_FAMILY_I915_CLASSIC ||                                     /* round 25: gen2, same adapter */
+           family == GL_MODULE_FAMILY_RADEON_KMS ||
            /* fx-tridentxp round 8: the Trident owner presents windows (trident_3d_drm.c tri_present_window) and its
             * 16-bit buffers are R5G6B5; round 9: on a 5:5:5 desktop too, the kernel converts the presented boxes
             * (drm.c drm_present_convert, fx-gpuhist round 25) */
@@ -263,6 +265,7 @@ static int select_dll(uint32_t family, const char *dll) {
         }
     }
     table.flipped = (int (*)(struct cm_context *))symbol(m, optional_flipped);
+    table.resize = (int (*)(struct cm_context *, unsigned, unsigned))symbol(m, "cm_resize");
     loaded = table;
     selected = &loaded;
     selected_family = family;
@@ -287,6 +290,7 @@ static int load_board(const char *dll) {
         }
     }
     table.flipped = (int (*)(struct cm_context *))symbol(m, optional_flipped);
+    table.resize = (int (*)(struct cm_context *, unsigned, unsigned))symbol(m, "cm_resize");
     board = table;
     board_handle = m;
     board.platform_initialize();
@@ -435,5 +439,6 @@ int gl_module_device_follow(struct cm_device *d, const struct ciuki_w32_render3d
 void gl_module_device_state(const struct cm_device *d, struct cm_device_status *s) { M->device_state(d, s); }
 int gl_module_device_can_follow(const struct cm_device *d) { return M->device_can_follow(d); }
 int gl_module_flipped(struct cm_context *c) { return M->flipped ? M->flipped(c) : 0; }
+int gl_module_resize(struct cm_context *c, unsigned w, unsigned h) { return M->resize ? M->resize(c, w, h) : -95; }
 #undef M
 #endif

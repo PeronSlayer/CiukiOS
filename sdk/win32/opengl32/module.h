@@ -85,6 +85,8 @@ int gl_module_family_555(uint32_t family);
 #define GL_MODULE_FAMILY_UNICHROME 5u
 #define GL_MODULE_FAMILY_R128 6u
 #define GL_MODULE_FAMILY_RADEON 7u
+/* Complete Mesa 7.11.2 R100/R200 GEM/DRI2 adapter in the classic library. */
+#define GL_MODULE_FAMILY_RADEON_KMS 23u
 #define GL_MODULE_FAMILY_MACH64 8u
 #define GL_MODULE_FAMILY_TDFX 9u
 #define GL_MODULE_FAMILY_NOUVEAU 10u
@@ -225,6 +227,7 @@ int gl_module_device_can_follow(const struct cm_device *);
  * belongs to the selected module's own context type; the classic cm_flipped read through a foreign
  * module's context was a hazard of the previous boundary. */
 int gl_module_flipped(struct cm_context *);
+int gl_module_resize(struct cm_context *,unsigned,unsigned);
 
 #ifndef GL_MODULE_IMPLEMENTATION
 #define cm_platform_initialize gl_module_platform_initialize
@@ -252,5 +255,6 @@ int gl_module_flipped(struct cm_context *);
 #define cm_device_state gl_module_device_state
 #define cm_device_can_follow gl_module_device_can_follow
 #define cm_flipped gl_module_flipped
+#define cm_resize gl_module_resize
 #endif
 #endif

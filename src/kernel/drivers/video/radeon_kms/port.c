@@ -20,6 +20,8 @@
 #include <drm/drm_pciids.h>
 #include "linuxdrm.h"
 #include "ciuki_radeon_kms.h"
+#include "include/ciuki_radeon_kms_pm.h"   /* final round: device files, kstrtox */
+#include "include/linux/sysfs.h"           /* final round: sysfs_emit */
 
 static struct radeon_kms_platform platform;
 static bool bound;
@@ -331,10 +333,21 @@ static const struct pci_device_id ids[] = { radeon_PCI_IDS };
 const char *radeon_kms_firmware_name(unsigned int family)
 {
     switch (family) {
+    case CHIP_R100: case CHIP_RV100: case CHIP_RV200: case CHIP_RS100: case CHIP_RS200:
+        return "radeon/R100_cp.bin";
+    case CHIP_R200: case CHIP_RV250: case CHIP_RV280: case CHIP_RS300:
+        return "radeon/R200_cp.bin";
     case CHIP_R300: case CHIP_R350: case CHIP_RV350: case CHIP_RV380: return "radeon/R300_cp.bin";
     case CHIP_R420: case CHIP_R423: case CHIP_RV410: return "radeon/R420_cp.bin";
     default: return NULL;
     }
+}
+
+unsigned int radeon_kms_renderer(unsigned int vendor, unsigned int device)
+{
+    unsigned int family = 0, flags = 0;
+    if (radeon_kms_identify(vendor, device, &family, &flags)) return 0;
+    return family < CHIP_R300 ? RADEON_KMS_CLASSIC_FAMILY : RADEON_KMS_R300_FAMILY;
 }
 
 int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *family, unsigned int *flags)
@@ -342,7 +355,7 @@ int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *
     for (unsigned i = 0; i < ARRAY_SIZE(ids) && ids[i].vendor; i++) {
         if (ids[i].vendor != vendor || ids[i].device != device) continue;
         unsigned f = (unsigned)(ids[i].driver_data & RADEON_FAMILY_MASK);
-        if (f < CHIP_R300 || f > CHIP_RV410 || f == CHIP_RS400 || f == CHIP_RS480 ||
+        if (f > CHIP_RV410 || f == CHIP_RS400 || f == CHIP_RS480 ||
             (ids[i].driver_data & (RADEON_IS_IGP | RADEON_IS_IGPGART))) return -EOPNOTSUPP;
         *family = f;
         *flags = (unsigned)(ids[i].driver_data & RADEON_FLAGS_MASK);
@@ -420,3 +433,150 @@ bool __sg_page_iter_next(struct sg_page_iter *it)
     return it->sg && it->__nents;
 }
 struct page *sg_page_iter_page(struct sg_page_iter *it) { return sg_page(it->sg); }
+
+/* ---- device files (fx-radeonops final round) -------------------------------
+ * drivers/base/core.c device_create_file/device_remove_file for the unit
+ * build.py interposes them in (radeon_pm.c, UNIT_DEFINES). Linux makes a
+ * sysfs file of the device's kobject (fs/sysfs/file.c sysfs_create_file;
+ * kernfs refuses a second file of the same name in one directory with
+ * -EEXIST) and removes it by name; the module keeps the (device,
+ * attribute) pair, and device.c's radeon_kms_device_file serves it to the
+ * native owner. radeon_pm_late_init creates at most four files
+ * (power_dpm_state and power_dpm_force_performance_level on the DPM path,
+ * power_profile and power_method), the table's size. */
+#define RADEON_KMS_DEVICE_FILES 4
+static struct {
+    struct device *dev;
+    const struct device_attribute *attr;
+} device_files[RADEON_KMS_DEVICE_FILES];
+
+int ciuki_radeon_kms_device_create_file(struct device *dev, const struct device_attribute *attr)
+{
+    unsigned int free_slot = RADEON_KMS_DEVICE_FILES;
+    if (!dev) return 0;                             /* core.c: no device, no file */
+    if (WARN_ON(!attr || !attr->attr.name)) return -EINVAL;   /* sysfs_create_file */
+    WARN((attr->attr.mode & 0222) && !attr->store, "Attribute %s: write permission without 'store'\n",
+         attr->attr.name);
+    WARN((attr->attr.mode & 0444) && !attr->show, "Attribute %s: read permission without 'show'\n",
+         attr->attr.name);
+    for (unsigned int i = 0; i < RADEON_KMS_DEVICE_FILES; i++) {
+        if (!device_files[i].dev) {
+            if (free_slot == RADEON_KMS_DEVICE_FILES) free_slot = i;
+            continue;
+        }
+        if (device_files[i].dev == dev && !strcmp(device_files[i].attr->attr.name, attr->attr.name))
+            return -EEXIST;
+    }
+    if (free_slot == RADEON_KMS_DEVICE_FILES) return -ENOMEM;
+    device_files[free_slot].dev = dev;
+    device_files[free_slot].attr = attr;
+    return 0;
+}
+void ciuki_radeon_kms_device_remove_file(struct device *dev, const struct device_attribute *attr)
+{
+    if (!dev || !attr || !attr->attr.name) return;
+    for (unsigned int i = 0; i < RADEON_KMS_DEVICE_FILES; i++)
+        if (device_files[i].dev == dev && !strcmp(device_files[i].attr->attr.name, attr->attr.name))
+            device_files[i].dev = NULL, device_files[i].attr = NULL;
+}
+/* The file a unit created for the device, by name (NULL: none). */
+const struct device_attribute *ciuki_radeon_kms_device_file_find(struct device *dev, const char *name)
+{
+    if (!dev || !name) return NULL;
+    for (unsigned int i = 0; i < RADEON_KMS_DEVICE_FILES; i++)
+        if (device_files[i].dev == dev && !strcmp(device_files[i].attr->attr.name, name))
+            return device_files[i].attr;
+    return NULL;
+}
+/* A load starts without files and an unload leaves none (a quarantined
+ * device's unwind may skip radeon_pm_fini's removals). */
+void ciuki_radeon_kms_device_files_reset(void) { memset(device_files, 0, sizeof(device_files)); }
+
+/* fs/sysfs/file.c sysfs_emit: the show callback's text, formatted into its
+ * PAGE_SIZE page; a buffer that is not the start of a page is refused with
+ * the upstream warning and 0 bytes. */
+int ciuki_radeon_kms_sysfs_emit(char *buf, const char *fmt, ...)
+{
+    va_list args;
+    int len;
+    if (WARN(!buf || offset_in_page(buf), "invalid sysfs_emit: buf:%p\n", buf)) return 0;
+    va_start(args, fmt);
+    len = vsnprintf(buf, PAGE_SIZE, fmt, args);     /* vscnprintf: what was written */
+    va_end(args);
+    if (len < 0) return 0;
+    return len < (int)PAGE_SIZE ? len : (int)PAGE_SIZE - 1;
+}
+
+/* lib/kstrtox.c (v6.1.100): _parse_integer_fixup_radix, _parse_integer,
+ * _kstrtoull, kstrtoull, kstrtoll, kstrtoint and kstrtouint (kstrtou32 in
+ * include/linux/kstrtox.h), with their results: -EINVAL for no digits or
+ * trailing text other than one newline, -ERANGE on overflow, *res written
+ * only on success. */
+static int radeon_kms_kstrtoull_body(const char *s, unsigned int base, unsigned long long *res)
+{
+    unsigned long long value = 0;
+    unsigned int digits = 0;
+    bool overflow = false;
+    if (base == 0) {
+        if (s[0] == '0') {
+            char x = (char)(s[1] | 0x20);
+            char d = s[2];
+            bool hex = (d >= '0' && d <= '9') || ((d | 0x20) >= 'a' && (d | 0x20) <= 'f');
+            base = x == 'x' && hex ? 16 : 8;
+        } else {
+            base = 10;
+        }
+    }
+    if (base == 16 && s[0] == '0' && (s[1] | 0x20) == 'x') s += 2;
+    for (;; s++, digits++) {
+        unsigned int c = (unsigned char)*s, lc = c | 0x20, val;
+        if (c >= '0' && c <= '9') val = c - '0';
+        else if (lc >= 'a' && lc <= 'f') val = lc - 'a' + 10;
+        else break;
+        if (val >= base) break;
+        if (value & (~0ull << 60))
+            if (value > (ULLONG_MAX - val) / base) overflow = true;
+        value = value * base + val;
+    }
+    if (overflow) return -ERANGE;
+    if (!digits) return -EINVAL;
+    if (*s == '\n') s++;
+    if (*s) return -EINVAL;
+    *res = value;
+    return 0;
+}
+static int radeon_kms_kstrtoll(const char *s, unsigned int base, long long *res)
+{
+    unsigned long long tmp;
+    int rv;
+    if (s[0] == '-') {
+        rv = radeon_kms_kstrtoull_body(s + 1, base, &tmp);
+        if (rv < 0) return rv;
+        if ((long long)(0ull - tmp) > 0) return -ERANGE;
+        *res = (long long)(0ull - tmp);
+    } else {
+        rv = radeon_kms_kstrtoull_body(s[0] == '+' ? s + 1 : s, base, &tmp);
+        if (rv < 0) return rv;
+        if ((long long)tmp < 0) return -ERANGE;
+        *res = (long long)tmp;
+    }
+    return 0;
+}
+int ciuki_radeon_kms_kstrtoint(const char *s, unsigned int base, int *res)
+{
+    long long tmp;
+    int rv = radeon_kms_kstrtoll(s, base, &tmp);
+    if (rv < 0) return rv;
+    if (tmp != (int)tmp) return -ERANGE;
+    *res = (int)tmp;
+    return 0;
+}
+int ciuki_radeon_kms_kstrtou32(const char *s, unsigned int base, unsigned int *res)
+{
+    unsigned long long tmp;
+    int rv = radeon_kms_kstrtoull_body(s[0] == '+' ? s + 1 : s, base, &tmp);
+    if (rv < 0) return rv;
+    if (tmp != (unsigned int)tmp) return -ERANGE;
+    *res = (unsigned int)tmp;
+    return 0;
+}

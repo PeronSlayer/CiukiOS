@@ -649,3 +649,16 @@ the former private native lease path excluded them. Shared-core exit
 releases those records directly. Front/scanout host fixtures now keep
 libdrm descriptors and raw transport tokens separate, including the native
 fbdev fixture's master operations.
+
+## fx-radeonops continuation: native nomination without native acceleration
+
+No additional ATI source view or upstream patch is introduced. ATI 6.14.6
+`upstream/src/radeon_probe.c` selects KMS when modesetting is available,
+independently of radeonfb acceleration. Native platform nomination now
+also handles read-only native layout refusal after all claims are released;
+only the actual provider admits a rendering backend. The existing complete
+drmmode/EXA/DRI2 composition runs on the added RV280 5965 and 38 frozen
+R300/R4xx identities in the connected source fixtures. PCI capability and
+BIOS fixture inputs are explicit; NEW_MEMMAP does not imply ATOM. Exact
+sources, host results and remaining output-class/OEM gaps are recorded in
+`docs/design/f7-family-radeon-r300.md` and the continuation report.

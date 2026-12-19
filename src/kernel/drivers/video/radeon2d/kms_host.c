@@ -350,13 +350,12 @@ void radeon_kms_host_start(struct radeon_engine *engine, const struct fb_device 
                            void *registers, uint32_t register_bytes, uint32_t vram)
 {
     if (!kms->configure || !engine || !fb || !pci || !registers) return;
-    if (engine->group_id != RADEON_R300 && engine->group_id != RADEON_R4XX) return;
     if (k.hold.held) { k.reason = "vram_still_held"; return; }   /* the previous start's module retained it */
     uint32_t bar0 = pci->bar[0] & ~15u;
     /* The module places VRAM at BAR0 (r300_mc_init radeon_vram_location
      * with base = aper_base) and its window addresses BAR0 from offset 0:
      * the scanout radeon2d serves must start there (CRTC_OFFSET 0). */
-    if (fb->phys != bar0 || register_bytes < RADEON_REGSIZE_R300 || fb->bpp < 16) {
+    if (fb->phys != bar0 || register_bytes < radeon_register_bytes(engine->group_id) || fb->bpp < 16) {
         k.reason = "layout";
         return;
     }
@@ -595,6 +594,31 @@ void radeon_kms_host_worker_start(const struct fb_device *fb, const struct pci_f
     pw.registered = !e;
     pw.reason = e ? "register_refused" : "registered";
     klog("[display] radeon-kms worker register result=%d", e);
+}
+int radeon_kms_host_nominate(const struct fb_device *fb, const struct pci_func *pci, uint32_t vram)
+{
+    if (!fb || !pci || !fb->generation || !fb->present || !kms->configure || !kms->provide ||
+        !kms->selected || !kms->backend) return -ENODEV;
+    if (k.started || k.hold.held || pw.registered) return -EBUSY;
+    uint32_t bar0 = pci->bar[0] & ~15u;
+    uint32_t aperture = pci_bar_bytes(pci, 0);
+    if (fb->phys != bar0 || !vram || fb->size > vram || vram > UINT32_MAX - bar0 ||
+        !aperture || vram > aperture) return -EINVAL;
+    /* This is an ownership candidate, not an accelerated native engine.
+     * The provider obtains and validates its own PCI/MMIO/BO graph. */
+    k.started = true;
+    k.engine = NULL;
+    k.pci = *pci;
+    k.fb_phys = fb->phys;
+    k.vram = vram;
+    k.reason = "nominated";
+    const struct radeon_kms_backend_host host = {.generation = fb->generation,
+        .vendor = pci->vendor, .device = pci->device, .services = linuxdrm_kernel_platform()};
+    kms->configure(&host);
+    radeon_kms_host_worker_start(fb, pci);
+    if (pw.registered) return 0;
+    radeon_kms_host_forget();
+    return -EOPNOTSUPP;
 }
 /* RADEON.CKM's exit: the display holds the worker's record until here. */
 int radeon_kms_host_worker_stop(void)

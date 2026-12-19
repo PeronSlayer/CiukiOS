@@ -5311,3 +5311,585 @@ Lead decisions 2 and 5 on the round-3 questions:
   EXA keeps a faulted driver's BOs (`exa_pixmaps.c destroy_pixmap`, `exa.c exaDriverFini`); the server's own screen
   teardown (`objects.c xddx_objects_screen_fini`) closes it after the owner's recovery and never destroys the
   generation's pixmaps while DRI2 records still name them. `xddx_dri2_storage_test.c` checks both halves.
+
+## fx-radeonops: ownership reconciliation and retained teardown
+
+The original D4 is superseded by section 20 and continuations 18–25: the
+R300/R4xx provider owns display and memory and ATI 6.14.6 runs drmmode on
+it. Linux v6.1.100 `radeon_drv.c:594-619` has a MODESET/GEM/RENDER driver;
+`radeon_kms.c:151-163` initializes device and display. ATI's
+`radeon_probe.c:113-139,173-195` selects KMS by the device's modesetting
+query, including R100/R200 when KMS is available. The retained v4.4 DRI1
+port is not a KMS provider. The R100/R200 migration proposal and the
+document-by-document admission inventory are in
+`build/codex/radeonops-report.md`; the lead decides that migration.
+
+The retained Linux v4.4 `radeon_drv.c:637-674` also defaults to KMS:
+modeset -1 becomes 1 and selects kms_driver with DRIVER_MODESET. Its
+disabled-modesetting branch selects driver_old only with
+CONFIG_DRM_RADEON_UMS. The CiukiOS DRI1 import explicitly excludes that
+release's KMS implementation; this is a port selection, not an upstream
+R100/R200 hardware rule. Its original source hash
+`74b244a00cc4e9a9533430637b8d7031dd966ff82fca020248e81fb2bb3f0bbe`
+matches the retained SHA256SUMS. The
+[v4.4 source endpoint](https://raw.githubusercontent.com/torvalds/linux/v4.4/drivers/gpu/drm/radeon/radeon_drv.c)
+was checked online but inaccessible; the exact retained source is the oracle.
+
+Independent lifetime requirement: a worker cleanup refusal must retain the
+first unreleased resource and every dependency, with its exact retry stage.
+Do not withdraw a BO's lifetime underneath a refused publication close,
+close the server underneath a live front lease, or erase a server pointer
+after refused deactivation. Firmware restoration remains barred until all
+steps and the DMA-stopped proof succeed. This is platform glue; upstream
+DDX, DRM and Mesa algorithms and source pins are unchanged.
+
+A failed `fbdev_native_publish` can retain a draining view with token zero
+(21.20). Both initial handover and RandR publication must retire it before
+the front BO or server. The worker enters the publication stage before
+calling publish; a close refusal retains that stage. Under the worker's
+held, serialized aperture transaction with IF=1, EINVAL for token zero denotes no
+matching unpublished view; a nonzero token never treats EINVAL as success.
+If the failed provider returns with IF=0, cleanup and RandR hide retain
+the entire stage without attempting release: the registry's IF check also
+returns EINVAL. A later IF=1 transaction retries it. The host failure fixture
+covers this sixth cleanup boundary, IF-off refusal and RandR close retries.
+
+Resize has the same dependency rule: if release of the old front and the
+newly acquired replacement both refuse, keep the replacement's BO/file
+identity in the worker. Cleanup retries that lease before the old front,
+the server and the module. Never discard a refused replacement release's
+identity in a stack temporary. Both leases remain under the same aperture
+transaction; no new DRM or public interface is introduced.
+
+Primary research, compared with those retained releases:
+[Linux KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM file/master lifetimes](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[BO reservations](https://docs.kernel.org/6.1/driver-api/dma-buf.html) and
+[X.Org VT/close lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The read-only Resource Kit `wrkc24_3.htm:202-212` supplies the generic
+fallback requirement, not an X.Org or Linux interface definition.
+
+Frozen provider cleanup also needs the real `DRM_IOCTL_DROP_MASTER`.
+ATI's `RADEONCloseScreen_KMS` calls it even after LeaveVT dropped master.
+The shared libdrm core retries EAGAIN, so refusing this operation as frozen
+would time out and retain every later server resource. Linux 6.1.100
+`drm_auth.c:298-330` checks the actual file/master and returns EINVAL when
+it is already dropped. The copied Radeon `kms_driver` has no master_drop
+callback: this release changes DRM state only. Admit DROP_MASTER while
+frozen alongside GEM_CLOSE, preserving the upstream checks and errors.
+SET_MASTER, modesets and GPU work remain gated until thaw. This is a
+platform freeze-gate correction, not a successful synthetic release.
+
+Host evidence for this change: ATI DDX 32 tests (one i386 execution skip),
+unified xddx 11, shared render3d 40, display modes 13, hwreport 4 and kmod
+73 groups passed. The full Radeon KMS suite with the supplemental live
+LP64 Gallium/DDX tier passed on seven synthetic boards, including all
+retained-release, IF-off, RandR/resize and same-generation reset fixtures.
+ABI target/native checks and API/schema generators passed. LSan was
+explicitly omitted and the official i386/H1 adapters remain lead reruns.
+The shared presenter has one unchanged SiS window-present failure, outside
+this lane. Complete-family admission remains open; the exact commands,
+source inventory, ownership proposal and missing implementations are in
+`build/codex/radeonops-report.md`.
+
+## fx-radeonops Round 2 ownership amendment (2026-12-03)
+
+The lead's Round 2 decision extends the existing KMS provider to R100/R200.
+It supersedes the older R100/R200 DRI1-only policy in this record and in
+radeon-ddx-port.md. Linux 6.1.100 `radeon_asic_init` selects `r100_asic`
+for R100/RV100/RV200/RS100/RS200 and `r200_asic` for R200/RV250/RV280/RS300;
+`r100_cp_init_microcode` selects R100_cp.bin and R200_cp.bin respectively.
+These complete ASIC, CP, CS checker and display units already belong to the
+pinned module composition. ATI 6.14.6 `radeon_probe.c:113-139` selects KMS
+by the provider's modesetting capability, without an R300 cutoff. The one
+primary/master and ATI drmmode/EXA/DRI2 lifecycle must therefore serve the
+older chips too; the v4.4 DRI1 renderer is fallback after failed takeover.
+
+Mesa 7.11.2 `radeon_bocs_wrapper.h` selects real libdrm BO/CS through
+HAVE_LIBDRM_RADEON; without that define its GEM constructors deliberately
+return NULL. Enabling kernel identities alone does not port this userspace
+branch. The GEM-based classic driver must use real DRI2 attachments and the
+existing authenticated native transport, rather than reinterpret DRI1 heap
+offsets as handles. Admission requires connected rendering and presentation
+evidence as well as provider bring-up. No support tier rises on identity tests.
+
+Primary sources: [Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM primary/master](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[pinned Linux module](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon?h=v6.1.100),
+[ATI 6.14.6](https://www.x.org/releases/individual/driver/xf86-video-ati-6.14.6.tar.bz2),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2).
+Exact branch behavior is checked against the retained, hash-pinned sources.
+
+The platform filter now admits the 30 discrete pre-R300 primary IDs from
+the same v6.1.100 PCI table (123 total). The host module fixture adds
+R100 5144, RV100 5159, RV200 5157, R200 514c, RV250 4966 and RV280 5960.
+Its MC idle register model supplies RADEON_MC_IDLE as well as R300_MC_IDLE;
+writeback assertions follow radeon_wb_init's pre-R300 refusal and CRTC
+counts follow RADEON_SINGLE_CRTC. It drives actual ATI KMS/EXA CPU uploads,
+solid/copy, cursor, DPMS and VT operations through the original module.
+The older boards have separate display-only freeze/thaw/firmware cycles;
+R300-specific Composite/rotation/Gallium fixtures remain the seven-board
+R300/R4xx tier and are not classic-renderer evidence. The two unchanged
+R100/R200 microcode files are also installed at the vendor-qualified KMS
+names; their flat DRI1 fallback names remain available.
+
+The production kms_host selector still selects R300/R4xx, and the classic
+process adapter still constructs a DRI1 screen. Whole-family migration is
+therefore incomplete. The real classic GEM/CS source composition and its
+process transport are described in mesa-drm-port.md's Round 2 section and
+the upstream PATCHES/UPSTREAM records; neither supplies a production
+DRI2 drawable/context loader or connected classic WGL presentation yet.
+
+### fx-radeonops Round 2 continuation: pre-R300 production selection
+
+Supersedes the preceding missing-production-selector statement: the
+production worker permits the already admitted 30 discrete pre-R300 IDs,
+and provider layouts select private classic KMS renderer 23. Renderer 7
+remains the native DRI1 failed-takeover fallback; renderer 11 remains the
+R300/R4xx Gallium module. The single KMS owner/master is unchanged.
+
+The new classic DRI2 loader and WGL routing use the pinned Mesa 7.11.2 and
+libdrm 2.4.110 sources. The six older host-board fixtures now connect real
+classic contexts, GEM attachment tiling, CS validation/CP and ATI PRESENT,
+in addition to their existing EXA pixels and display freeze/thaw cycles.
+Their CP model has no R100/R200 raster oracle, and their live classic
+context is destroyed before firmware handback. Classic pixel validation,
+connected WGL pixels, a kept classic context across reset/handback and
+hardware-free capability contexts remain admission work. The seven
+R300/R4xx rendering fixtures retain their existing pixel evidence.
+The detailed patches, limits and commands are in `mesa-drm-port.md`, the
+three upstream records and `build/codex/radeonops-report.md`.
+
+### fx-radeonops continuation: capability queries and classic connected pixels
+
+The new classic query adapter uses the original Mesa 7.11.2 constructors
+without BO storage or a kernel client. Device operations remain refused;
+only the copied PCI identity is supplied locally. This supersedes the
+preceding missing-capability-context statement.
+
+The six classic connected fixtures now keep a context across separate GPU
+reset and firmware freeze/thaw transitions, then drive production WGL
+fullscreen and clipped-window presentation through the actual Linux DRM
+and ATI DDX. Colour samples and unchanged regions are checked using a
+host-only R100/R200 pipeline. It uses canonical linear storage for tiled
+surfaces and therefore does not qualify the physical tiling layout or
+silicon precision. R300/R4xx retain their separate, unchanged model and
+pixel evidence. Classic retained-context resize and IGP admission remain
+open, as do the other numbered obligations. No support tier or ID is added.
+Details, source references and test boundaries: `mesa-drm-port.md`'s
+classic capability continuation and `build/codex/radeonops-report.md`.
+
+### fx-radeonops continuation: classic tiled storage and drawable resize
+
+Recorded 2026-12-03. The host classic pipeline now uses complete unchanged
+Mesa 7.11.2 span address definitions for raw tiled colour/texture storage,
+with independent golden address/bank-flip and tiled-copy fixtures. The six
+classic-board connected tests render through the real Linux checker/CP
+and ATI DDX with this layout, including existing reset and firmware cycles.
+Floating interpolation and limited primitive/state coverage still prevent
+a complete silicon-precision claim. R300's existing model is unchanged.
+
+The private classic DRI2 loader separates drawable dimensions from screen
+state and stages replacement attachments before updating the stamp through
+the original Mesa invalidation/resize code. Allocation/query refusal keeps
+the old drawable; incomplete import retains storage and blocks rendering
+until retry. The context survives native and WGL growth/shrink. One connected
+classic window context traverses 320x240, 130x70, 402x302, 320x240 with actual
+ATI scanout samples on each frame. See `mesa-drm-port.md`'s new continuation
+and the Mesa PATCHES/UPSTREAM record for exact sources and boundaries.
+No device ID, hardware evidence or admission tier is added. IGPs and the
+later original admission rows remain open; the report lists them in order.
+
+### fx-radeonops continuation: legacy KMS PLL wait supervision
+
+Recorded 2026-12-03. Original admission row 31 is implemented by listed
+patch `0004-pll-update-deadline.patch` on the generated complete Linux
+6.1.100 `radeon_legacy_crtc.c` unit. Its two atomic-update write polls
+retain their register sequence and now use a 500 ms deadline, a 10 us
+poll delay and a finite 100000-iteration ceiling when time stops. A timeout
+uses the existing shared DRM hung-wait unwind: device quarantine and
+retained lifetimes, with no atomic-update write and no new panic path.
+This does not supply multi-CRTC hardware rollback. The upstream finite
+10000-read completion workaround remains unchanged.
+
+Primary references rechecked online: [pinned source](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon/radeon_legacy_crtc.c?h=v6.1.100)
+and [KMS error and lifetime rules](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+The source endpoint was inaccessible; exact lines 229-265 were checked
+against the retained hash-pinned unit and `radeon_reg.h` bit definitions.
+The generated-view patch and host wrapper are in the Linux PATCHES/UPSTREAM
+records; all other source code and versions are unchanged. Both heads have
+success, advancing-time timeout and stopped-time timeout fixtures in the
+real module/DRM frame; raw nm and target compilation remain required.
+Exact results and all still-open admission rows are in the report.
+
+### fx-radeonops continuation: 16-bit spans and the omitted RV280 primary
+
+Recorded 2026-12-03. The classic source audit found aliased addresses in
+Mesa 7.11.2's 16-bit macro colour and R200 depth span functions. The listed
+generated-view correction, independent byte-uniqueness checks and actual
+RGB565/Z16/Z24/stencil readback are described in `mesa-drm-port.md` and the
+Mesa PATCHES/UPSTREAM record. Full fixed-function raster state and precision
+coverage remains separate from CPU span correctness.
+
+The next device-coverage row includes RV280 primary ID 1002:5965. Pinned
+Linux 6.1.100 `include/drm/drm_pciids.h:135` selects CHIP_RV280 and pinned
+Mesa 7.11.2 `include/pci_ids/r200_pci_ids.h:16` selects RV280. Add it to the
+native R200 nomination group and the connected AGP/COMBIOS fixture, using
+the existing complete r200 ASIC, firmware, ATI drmmode/EXA/DRI2 and Mesa
+GEM/CS paths. Native readback/refusal/quarantine and connected rendering,
+reset, resize and firmware handback must pass before updating the generated
+ledger's ID list; the family's partial tier stays unchanged.
+
+Sources researched: [pinned Linux table](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/drm/drm_pciids.h?h=v6.1.100),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[ATI 6.14.6](https://www.x.org/releases/individual/driver/xf86-video-ati-6.14.6.tar.bz2)
+and [X.Org KMS driver matrix](https://www.x.org/RadeonFeature/). Exact
+identity behavior comes from the retained hash-pinned tables; the online
+archive/source endpoints were inaccessible. The feature matrix is only a
+family cross-check. IGP stolen-memory ownership and the later admission
+rows are still open; 5965 is a discrete board, not IGP qualification.
+
+For the following nomination row, ATI 6.14.6 `radeon_probe.c` chooses KMS
+from the provider's modesetting capability, independently of radeonfb
+acceleration. CiukiOS must likewise allow a read-only native scanout
+qualification refusal to nominate the complete KMS owner after releasing
+its register claims. The nomination carries only PCI identity, display
+generation, platform services and the existing firmware aperture extent;
+it creates no native engine, mapping, client or successful 2D operation.
+Only the activated provider may select rendering for this candidate.
+Lost/quarantined or retained claims must still block takeover. Successful
+native activation and its existing fallback path remain available.
+
+The 38 frozen R300/R4xx IDs listed in the admission report already have
+upstream ASIC, CS, firmware and display source coverage. Their nomination
+and module metadata must match the pinned Linux table, and connected
+fixtures must exercise each added identity with explicit AGP or PCIe
+capabilities and a COMBIOS/ATOM source fixture. The PCI table selects the
+family; the detected PCI capability selects the bus path, not a marketing
+name or a missing PCI-table bus flag. Output-class qualification
+remains row 7; these synthetic firmware tables are not OEM board evidence.
+
+The expanded external-CRT fixture must declare its connector on Mobility
+RV380. Pinned `radeon_combios.c:1534-1585` otherwise guesses an LVDS panel
+first when the COMBIOS connector/LCD tables are absent, and the fixture
+then lacks the requested larger mode. Supply an explicit COMBIOS VGA
+connector entry with VGA DDC, following the original table parser at
+2306 onward (header pointer +0x50, connector type 2, DDC type 3). This
+changes only synthetic ROM input; it neither disables a production output
+nor qualifies LVDS/panel/OEM behavior. The original generic fallback
+connector fixtures on the existing boards remain available.
+
+### fx-radeonops continuation: RGB565 and integer fragment evidence
+
+The host classic pipeline now decodes RGB565 colour and copy textures,
+Z16/Z24 comparison/write enable, S8 operations and masks, alpha compare,
+blend factors/equations and R200 separate alpha, plus masked logic. Its
+independent packet tests and real Mesa GEM/CS tests are specified in
+`mesa-drm-port.md`'s integer-fragment continuation. Connected contexts cover
+32/16-bit colour with both 16/24-bit depth on each of the seven existing
+classic board fixtures, with final ATI PRESENT samples at the programmed
+scanout. GPU-state counters must confirm consumption of the tested
+fragment states; software-only drawing is not that evidence. Raster
+rounding/interpolation, dithering and complete fixed-function coverage
+remain separate open work. Support tiers remain partial. The separately
+listed Mesa R100 stencil selection correction is in `mesa-drm-port.md`.
+
+Repeated provider load after COMBIOS POST must preserve the fixture's
+detected VRAM size. Pinned Linux 6.1.100 `radeon_combios.c:3262-3321`
+uses different memory-config semantics before R200: the revision-zero
+table is a RAM probe list, whereas R200 reads a scalar MiB size. Supply
+the actual detected-memory table (misc-info pointer at header +0x5e,
+revision 1; detected-table pointer at misc +7; detected revision 0,
+MEM_CNTL at +1, MiB at +5) on the synthetic COMBIOS boards. Assert that
+CONFIG_MEMSIZE remains the measured model size after reset, thaw and
+reload. Do not weaken the production whole-VRAM ownership check to hide
+an inconsistent firmware fixture. This is independent of IGP stolen-RAM
+reservation, which remains missing.
+
+Sources researched: [pinned Linux stable Radeon](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon?h=v6.1.100),
+[Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2)
+and [OpenGL 1.3](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf).
+The exact retained stable source governs the firmware table; online source
+and archive access limitations are recorded in the implementation report.
+
+The new fresh RGB565 handover/freeze/final-release sequence exposes
+`WARN !bo->pin_count` on R100 5144 and RV100 5159 in a fresh normal
+`test_radeon_kms.py --skip-h1 --gallium-ddx -tclassic` run. The default
+full-suite run does not emit that record; parent-suite state/logging still
+needs isolation. The same normal LP64 binary without either live Mesa
+module emits the warning on 5144, 5159, 5157, 514c and 4966 during its
+ordinary 32-bit display lifecycle; this is a display-lifetime class defect,
+not evidence of a stencil arithmetic defect. Host backtraces locate
+`radeon_crtc_disable` via `__drm_helper_disable_unused_functions` and
+`drm_crtc_helper_set_config`. The full `radeon_suspend_kms` already unpins
+the primary framebuffer (`radeon_device.c:1571-1599`), while final CRTC
+disable unpins its retained framebuffer again (`radeon_legacy_crtc.c:1089-1104`).
+Correct pin ownership for teardown of a frozen display graph remains an
+implementation obligation, including partial close/retry, resume and all
+CRTCs; passing pixel checks and eventual allocation release do not qualify
+that path. Keep the warning visible. Do not add a pin-count guard to hide
+an ownership error or restart hardware after firmware handback merely to
+balance a reference. This is separate from the corrected Mesa R100 stencil
+selection and from the still-open multi-head rollback contract.
+
+
+### fx-radeonops continuation: frozen display pin ownership
+
+Recorded 2026-12-03 after reading `date`. The frozen-final-close defect
+above is a CRTC pin ownership defect. Linux 6.1.100 `radeon_device.c`
+releases each primary/cursor pin at suspend but retains the graph for
+resume; `radeon_legacy_crtc.c` and `radeon_cursor.c` normally release those
+pins again at disable/replacement. CiukiOS may retire that retained graph
+without resuming the device. Track the exact suspended BO separately for
+each CRTC and role in private platform glue. Record only the successful
+suspend unpin, consume that recorded release at final disable/replacement,
+and clear it only after successful repin on thaw. Never infer ownership
+from a shared BO's aggregate pin count. The complete original suspend,
+resume, modeset, cursor and DRM framebuffer destruction algorithms stay
+in place; a listed generated-view patch binds their pin transitions to
+this glue. Legacy CRTCs serve all R100-R4xx chips, including ATOM encoder
+boards; AVIVO/DCE families remain outside this lane.
+
+Required evidence includes independent per-CRTC primary/cursor pin counts,
+shared-BO clone accounting, partial retirement and repeated release,
+reservation refusal, thaw/repin, and connected final close with and without
+live GL modules. WARN records must stay visible and fail clean-display
+checks, including runs where no log callback was initially bound.
+
+Primary sources attempted online:
+[Linux stable 6.1.100 Radeon](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon?h=v6.1.100),
+[Linux KMS lifetime model](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[ATI 6.14.6](https://www.x.org/releases/individual/driver/xf86-video-ati-6.14.6.tar.bz2).
+The stable/source/archive endpoints refused access; KMS documentation was
+readable. Exact retained hash-pinned source controls all call sites.
+This changes no public ABI, hardware support tier or memory limit.
+
+
+The pin audit also measures force-mode recovery: `radeon_gpu_reset` calls
+`drm_helper_resume_force_mode` (`radeon_device.c:1851`) without first
+releasing primary pins. Reprogramming the retained same-CRTC BO must reuse
+that CRTC's pin; acquiring it anew adds a pin on every recovery/EnterVT.
+The same ownership glue records the active scanout and resolves its real
+GPU address under the original BO reservation. Replacement BOs and other
+CRTCs still acquire their own original restricted pins. Connected fixtures
+require CRTC + native-front pin count two before/after reset and after
+thaw, zero graph pins after freeze, and unchanged reset/resume counters
+through staged frozen retirement. The global DRM WARN counter also gates
+each clean display lifecycle independently of the bounded log capacity
+(`linuxdrm/port.c:169` drops later text records; it does not stop counting
+WARNs). This explains why absence of a warning in the larger suite was
+insufficient evidence in the preceding continuation.
+
+
+Successful `radeon_display.c:597-598` page-flip graph replacement must also
+transfer the active CRTC pin identity to the already pinned new BO; the
+original deferred old-BO release stays unchanged. The private ownership
+fixture checks two real BOs, a foreign old-BO pin and force-mode followed
+by frozen final retirement. It does not replace full page-flip/event or
+whole-screen rollback evidence. The fourth complete Linux source view is
+listed in patch 0005 and PATCHES/UPSTREAM; patch 0002 still applies first.
+
+
+The full matrix's global WARN audit exposed another pin owner: the PCIe
+GART page-table BO. Thirty-three PCIe-board lifecycles produced 528
+`ttm_bo_unpin` warnings after freeze followed by disable/fini. Exact Linux
+6.1.100 `radeon_gart.c:153-183,196-212` pairs successful pin with kmap;
+failed kmap unpins, and successful unpin clears gart.ptr. Listed generated
+patch `0006-gart-map-lifetime.patch` uses that existing map ownership to
+make repeated retirement idempotent, retaining it if reservation refuses.
+It does not inspect pin_count or suppress the warning and preserves the
+ASIC's original off writes. Frozen checks also require zero page-table
+pins and no GART mapping. A host-only linker observer prints actual WARN
+sites even when the shared text log budget is exhausted. The complete
+52-board lifecycle must add zero WARNs before this class is qualified.
+The original [pinned Radeon source](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon/radeon_gart.c?h=v6.1.100)
+and [KMS lifetime model](https://docs.kernel.org/6.1/gpu/drm-kms.html) govern
+the correction; source-browser access remained unavailable.
+### fx-radeonops continuation: subpage native GEM views
+
+Recorded after `date -Is` returned `2026-12-03T18:41:22+01:00`.
+Connected original classic texture uploads request subpage BO mappings.
+Linux GEM rounds storage to pages, while libdrm 2.4.110 retains the
+requested object size (`radeon_bo_gem.c:145-176`). The native DDX transport
+previously required that size to equal the page-rounded TTM view size;
+its refusal exposed unchecked texture-upload mapping failure in Mesa.
+The private native mapping adapter must accept a request whose page
+rounding equals the retained BO extent. A missing page, an oversized
+request or an unrelated handle/offset remains refused. Keep the requested
+length for lease/address/unmap identity, and retain the whole real BO view
+for release; no partial BO or new process mapping permission is added.
+Primary references: [mmap](https://www.kernel.org/doc/man-pages/online/pages/man2/mmap.2.html),
+[DRM memory management](https://docs.kernel.org/6.1/gpu/drm-mm.html),
+and the retained complete Linux 6.1.100 GEM/TTM and libdrm 2.4.110 source.
+Native small-BO fixtures must check final-byte access, oversize/truncation
+refusal, close while mapped, exact-length unmap and clean destruction.
+
+### fx-radeonops resume: optional upstream diagnostics
+
+Recorded after `date -Is` returned `2026-12-14T10:35:10+01:00`.
+Admission row 30 requires the complete pinned Linux 6.1.100
+`radeon_benchmark.c` and `radeon_test.c`, already retained and hashed in this
+import. Compile both whole units and forward private load parameters to
+`radeon_benchmarking` and `radeon_testing`; their original calls in
+`radeon_device_init:1474-1491` retain acceleration checks and option semantics.
+The original 1024 benchmark iterations and complete size/mode sweeps stay.
+R100-R4xx have one ready graphics ring, so the complete upstream syncing
+test legitimately finds no pair; no extra ring or completion is fabricated.
+
+Source review found two diagnostic cleanup defects: a fully successful
+move sweep retains all pinned/reserved GTT objects, and a benchmark failure
+before pinning still attempts unpin. List any corrections as generated-view
+patches, retaining the original copy, allocation, fence and verification
+algorithms. Test real copy/fence completion, option reset between loads,
+allocation failure and clean pin/allocation release through the existing
+module register model. No public SDK/ABI change or new panic path.
+
+Research: [pinned move/sync diagnostics](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon/radeon_test.c?h=v6.1.100),
+[pinned benchmarks](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon/radeon_benchmark.c?h=v6.1.100)
+and [Linux DRM memory lifetimes](https://docs.kernel.org/6.1/gpu/drm-mm.html).
+The stable browser refused access; exact call/cleanup paths were read from
+the retained hash-pinned files, without changing their release pin.
+
+### fx-radeonops final round: power management (`radeon_pm.c`) and backlight
+
+Recorded after `date -Is` returned `2026-12-19T15:56:36+01:00`. This section
+supersedes the round-1 statements above that power management is not
+admitted (sections 3.2 and the load description: "PM (`radeon_pm_init`) is
+not admitted") and resolves admission rows 17 and 18 of the resume table.
+
+**Power management (row 17).** The pinned Linux 6.1.100 `radeon_pm.c` is
+compiled whole. R100-R4xx take `radeon_pm_init`'s default case, the profile
+method (`radeon_pm_init_old`): engine clock (`radeon_legacy_set_engine_clock`
+on COMBIOS boards, `radeon_atom_set_engine_clock`/`_memory_clock` on R420
+ATOM boards), voltage GPIO, reduced-speed SCLK and PCIe lanes through the
+ASIC's `r100_pm_misc`/`rv370_set_pcie_lanes`, with the upstream ring drain,
+VRAM-object unmap (the layer's revoke/refault, design 12) and vblank
+references around each change. The BIOS decides the states:
+`radeon_combios_get_power_modes` gives a Mobility board with a PowerPlay
+table a battery state beside the default; every other COMBIOS board has one
+state, so `radeon_pm_compute_clocks` returns at once and nothing changes on
+desktop cards. The default profile never changes a clock
+(`r100_pm_init_profile`/`r420_pm_init_profile`). `radeon_pm_fini_old`
+restores the default state before unload, so the native owner gets the
+posted clocks back; a thaw re-posts the chip and `radeon_pm_resume_old`
+applies the profile again.
+
+Platform glue (no upstream byte changes, PATCHES.md):
+
+- `power_profile` and `power_method`, which `radeon_pm_late_init` creates on
+  the KMS provider when there is more than one state, reach the module's
+  device-file registry (build.py UNIT_DEFINES for radeon_pm.c; port.c) with
+  drivers/base/core.c and kernfs semantics. `radeon_kms_device_file(name,
+  store, out, bytes)` (ciuki_radeon_kms.h) reads and writes them as sysfs
+  does: a zeroed PAGE_SIZE page for show (`sysfs_emit`), one NUL-terminated
+  write of at most PAGE_SIZE - 1 bytes for store (an empty write reaches no
+  callback), under the DRM service reservation like an ioctl; -EAGAIN while
+  frozen, -ENODEV when not loaded, quarantined or lost.
+- `power_supply_is_system_supplied` (PM_PROFILE_AUTO) is the shared layer's
+  `linuxdrm_power_supply_is_system_supplied`, from the optional appended
+  platform member `power_supplied`; the kernel platform answers from
+  `power_source_snapshot` (ACPI or APM; off-line 0, otherwise 1, and 1
+  without a provider, as power_supply_core.c answers without any supply).
+- hwmon: `radeon_hwmon_init` registers only RV6XX-and-later thermal types;
+  both hwmon calls are bound to the excluded trap. The COMBIOS thermal-chip
+  probe (`i2c_new_client_device` for lm63/adm1032/f75375) gets the layer's
+  -ENODEV, which upstream ignores: no hwmon client driver exists, as on a
+  Linux kernel built without those drivers.
+
+One upstream defect is fixed by listed generated-view patch
+`0008-pm-clock-info-release.patch`: each state's `clock_info` is a separate
+allocation of the BIOS parsers and `radeon_pm_fini_old` frees only the state
+array (v6.1.100 and mainline master alike), so every load/unload leaked it;
+the host LeakSanitizer run caught it on the first COMBIOS load. The patch
+releases the kept states' modes at fini, COMBIOS's unfilled second state and
+its allocation-failure states, and the ATOM 1-3 parser's slot and array when
+no mode is valid. PPLib parsers and `radeon_pm_fini_dpm` (R600 and later)
+are outside the frozen families and unchanged.
+
+Behaviour against Linux, checked in primary source
+([radeon_acpi.c](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/gpu/drm/radeon/radeon_acpi.c),
+[radeon_kms.c](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/gpu/drm/radeon/radeon_kms.c),
+[power_supply_core.c](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/power/supply/power_supply_core.c),
+[apm_power.c](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/power/supply/apm_power.c)):
+`radeon_acpi_init` returns before registering its AC notifier when
+`!ASIC_IS_AVIVO(rdev)`, so on R100-R4xx Linux re-evaluates `auto` only at a
+DPMS or mode change; the port behaves the same and wires no AC event.
+Linux on an APM-only machine has no power_supply class device and answers 1;
+CiukiOS reads the APM line status (off-line is battery), as nv2d already
+does from the same record. The firmware hand-back (`radeon_kms_freeze`) keeps
+the profile's clocks, as upstream `radeon_suspend_kms` does; whether to
+return to the default state before handing the device to the firmware is a
+lead decision (report), not a silent deviation.
+
+Host evidence (`tests/host/test_radeon_kms.py`, `-tpm` selects it alone):
+the registry, `sysfs_emit` and lib/kstrtox.c parsers directly; the layer's
+supply answer; a desktop board's single state without files; Mobility
+COMBIOS PowerPlay boards RV350 (AGP, rev 5), RV380 (PCIe, rev 7 voltage
+table, four lanes) and RV100 (R100 ASIC table): default/low/auto (battery
+and mains)/dynpm/profile writes with the engine PLL, voltage GPIO,
+reduced-speed SCLK and PCIe width they program, refusals (unknown word,
+oversize write, profile while dynpm, short read buffer), frozen refusal,
+thaw re-application and the default state after unload.
+
+**Backlight (row 18).** `radeon_encoder_add_backlight` with the default
+`radeon_backlight = -1` (radeon_drv.c 173) sets `use_bl = false` for every
+family below R600 on non-PowerMac builds and calls
+`acpi_video_register_backlight()`. The native `radeon_legacy_backlight_init`/
+`radeon_atom_backlight_init` are therefore unreachable on the admitted
+families with Linux's default, and the `backlight_device_register` refusal
+in excluded.c is never reached. Panel brightness on these laptops belongs to
+the ACPI video method, which the CiukiOS kernel backlight service provides
+(core/backlight.c, acpi/video.c) for every display driver. Offering the
+non-default `radeon.backlight=1` native path would need a backlight-class
+provider in the shared layer and a new backlight method in the kernel
+service: a lead/owner decision (report), not implemented here.
+
+### fx-radeonops final round: the lease holder's backs at its close
+
+Recorded 2026-12-19 (lead review of fx-drmrender, finding 3). With the KMS
+provider the lease holder's DRI2 back and window back (`kms_owner.c`
+`back_acquire`/`window_acquire`) were given back only at the device's
+unreserve. fx-drmrender's render clients keep the device reserved after
+the lease holder closes, so both backs stayed with the closed client.
+The linuxdrm adapter now calls an optional owner hook, `client_closed`
+(`linuxdrm/adapter.h`, appended), from `ld_close` after the lease holder's
+file is released (`linuxdrm_close` succeeded; an unwound release keeps the
+client and calls nothing). The Radeon KMS owner releases both backs there,
+under the same presenter-section rule as the unreserve (`provider_turn`;
+owed while the server is away from its VT); the unreserve's own release
+then finds nothing held. On integration with fx-drmrender the call is the
+lease holder's alone (`!c->render`): a render client never holds a back.
+The backs are acquired by the lease holder's OPEN layout (this design's
+21.34 and 21.36), so they are that client's resources and go with it; the
+device's reservation is a separate lifetime. The upstream X server's
+`hw/xfree86/dri2/dri2.c` could not be fetched for this round (the
+freedesktop GitLab refused automated access), so no claim about its code
+is made here.
+Host tests: `linuxdrm_adapter_test.c` (the hook once per lease-holder
+close, also the reap's, never for a QUERY) and `radeon_kms_worker_test.c`
+(the live classic DRI2 client with its window back: both backs released
+by the close while the device stays reserved, nothing left at the
+unreserve).
+
+### fx-radeonops final round: large-file build flag of the libdrm_radeon units
+
+The classic Mesa recipe (`sdk/mesa/drivers/radeon/recipe.py`) compiles the
+pinned libdrm 2.4.110 `radeon/` units into the Mesa library. Upstream
+libdrm 2.4.110 builds only with Meson (`meson_version : '>= 0.53'`), and
+Meson compiles every C unit with `-D_FILE_OFFSET_BITS=64` on every target
+other than MSVC and Darwin (`mesonbuild/compilers/compilers.py`
+`get_largefile_args`, checked in Meson 1.5.2). `libdrm_macros.h`
+`drm_munmap` asserts the resulting 64-bit `off_t` at compile time. The
+recipe now gives the libdrm units the same flag. It changes only a 32-bit
+glibc host build: the PE build binds a 64-bit `off_t` for these units in
+`gem_platform.h`, the CiukiOS sysroot's `off_t` is `int64_t`
+(`ciuki/abi.h`), and no PE or sysroot header reads the macro. The GEM
+mapping offset crosses into CiukiOS code as `uint64_t`
+(`cm_radeon_gem_mmap`), so the Mesa units need no matching flag. Without
+it, the `-m32` host builds of the Mesa library stop at that assert: seen in
+`test_mesa_i915_wgl_kernel.py`, and `test_mesa_x86asm.py` and
+`test_mesa_ref_wire.py` build the same library with the same `-m32`
+flags. The lane's own i386 test passed the flag to the whole library
+itself, so it never showed the gap. `libdrm_nouveau` follows the same rule in
+`tests/host/test_nv30_port.py`.

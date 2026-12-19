@@ -449,6 +449,12 @@ int rkb_provider_attach(unsigned generation, unsigned width, unsigned height, un
     provider_env = (struct rkb_env){.generation = generation, .width = width, .height = height, .pitch = width * bpp / 8,
                                     .bpp = bpp, .device = device};
     rkb_configure(&provider_env);   /* the glue's display: fbdev's generation after the attach */
+    /* The KMS worker may take over after read-only native qualification
+     * refused. No native engine, register mapping or VRAM grant is required
+     * once this actual provider owns the graph. */
+    const struct radeon_kms_backend_host nominee = {.generation = generation, .vendor = 0x1002, .device = device};
+    radeon_kms_backend_configure(&nominee);
+    if (!radeon_kms_backend_selected()) return -ENODEV;
     return rkb_attach();
 }
 int rkb_back_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
@@ -457,7 +463,7 @@ int rkb_back_layout(int query, unsigned width, unsigned height, unsigned *back, 
     struct ciuki_w32_render3d_args a;
     memset(&a, 0, sizeof(a));
     a.kind = query ? CIUKI_DRM_QUERY : CIUKI_DRM_OPEN;
-    a.width = width; a.height = height; a.format = 32; a.levels = 24;
+    a.width = width; a.height = height; a.format = provider_env.bpp; a.levels = 24;
     struct ciuki_drm_info info;
     memset(&info, 0, sizeof(info));
     int r = registered->layout(registered->ctx, &service, &a, &info);
@@ -486,6 +492,20 @@ int rkb_back_buffers(unsigned width, unsigned height, unsigned *back, unsigned *
 void rkb_service_generation(unsigned generation);
 void rkb_service_generation(unsigned generation) { service.generation = generation; }
 int rkb_authenticate_hook(void) { return registered && registered->authenticate != NULL; }
+/* fx-radeonops final round: the adapter's ld_close after the lease holder's
+ * file was released (adapter.h client_closed), and the owner's back state. */
+int rkb_client_closed(void)
+{
+    if (!registered || !registered->client_closed) return -ENOTTY;
+    registered->client_closed(registered->ctx);
+    return 0;
+}
+void rkb_backs_held(int *back, int *window)
+{
+    struct radeon_kms_backend_stats st;
+    radeon_kms_backend_get_stats(&st);
+    *back = st.back_held; *window = st.window_held;
+}
 int rkb_authenticate(void *file)
 {
     return registered && registered->authenticate ? registered->authenticate(registered->ctx, file) : -ENOTTY;
@@ -592,4 +612,3 @@ void rkb_provider_stats(struct rkb_provider_stats *out)
     *out = (struct rkb_provider_stats){st.provider, st.back_offers, st.provider_presents, st.authentications,
                                        counts.closes, counts.sections, counts.section_open};
 }
-

@@ -1,0 +1,48 @@
+--- a/radeon_state_init.c
++++ b/radeon_state_init.c
+@@ -414,7 +414,7 @@
+    if (rrb)
+      dwords += 8;
+ 
+-   return dwords;
++   return dwords + 4; /* ctx_emit_cs also emits the screen scissor */
+ }
+ 
+ static void ctx_emit_cs(struct gl_context *ctx, struct radeon_state_atom *atom)
+@@ -424,7 +424,7 @@
+    struct radeon_renderbuffer *rrb, *drb;
+    uint32_t cbpitch = 0;
+    uint32_t zbpitch = 0;
+-   uint32_t dwords = atom->check(ctx, atom);
++   uint32_t dwords = atom->check(ctx, atom) - 4; /* separate scissor batch below */
+    uint32_t depth_fmt;
+ 
+    rrb = radeon_get_colorbuffer(&r100->radeon);
+--- a/radeon_swtcl.c
++++ b/radeon_swtcl.c
+@@ -226,6 +226,10 @@
+ {
+ 
+     if (!rmesa->radeon.swtcl.emit_prediction) {
++        /* r100_swtcl_flush and radeonEmitVbufPrim each call EmitState.
++         * Both force the ZBS atom through pre_emit_state. */
++        rmesa->radeon.vtbl.pre_emit_state(&rmesa->radeon);
++        const int repeated_state_size = rmesa->hw.zbs.check(rmesa->radeon.glCtx, &rmesa->hw.zbs);
+         const int state_size = radeonCountStateEmitSize( &rmesa->radeon );
+         const int scissor_size = 8;
+         const int prims_size = 8;
+@@ -233,12 +237,12 @@
+ 
+         if (rcommonEnsureCmdBufSpace(&rmesa->radeon,
+                     state_size +
+-                    (scissor_size + prims_size + vertex_size),
++                    (scissor_size + prims_size + vertex_size + repeated_state_size),
+                     __FUNCTION__))
+             rmesa->radeon.swtcl.emit_prediction = radeonCountStateEmitSize( &rmesa->radeon );
+         else
+             rmesa->radeon.swtcl.emit_prediction = state_size;
+-        rmesa->radeon.swtcl.emit_prediction += scissor_size + prims_size + vertex_size
++        rmesa->radeon.swtcl.emit_prediction += scissor_size + prims_size + vertex_size + repeated_state_size
+             + rmesa->radeon.cmdbuf.cs->cdw;
+     }
+ }

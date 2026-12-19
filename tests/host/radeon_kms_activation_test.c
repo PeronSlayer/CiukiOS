@@ -140,7 +140,7 @@ int rk_ddx_activation(unsigned device, rk_activation_scanout_fn scanout, void *c
     RADEONInfoPtr info = RADEONPTR(scrn);
     ACT_CHECK(scrn->PreInit == RADEONPreInit_KMS && scrn->ScreenInit == RADEONScreenInit_KMS);
     ACT_CHECK(scrn->EnterVT == RADEONEnterVT_KMS && scrn->LeaveVT == RADEONLeaveVT_KMS);
-    ACT_CHECK(info->kms_enabled && info->ChipFamily >= CHIP_FAMILY_R300 && info->ChipFamily <= CHIP_FAMILY_RV410);
+    ACT_CHECK(info->kms_enabled && info->ChipFamily >= CHIP_FAMILY_RADEON && info->ChipFamily <= CHIP_FAMILY_RV410);
     ACT_CHECK(info->accel_state && info->accel_state->exa && info->front_bo && info->bufmgr && info->cs);
     ACT_CHECK(scrn->vtSema && scrn->virtualX == 640 && scrn->virtualY == 480 && scrn->displayWidth == 640);
     ACT_CHECK(scrn->currentMode && scrn->currentMode->HDisplay == 640 && scrn->currentMode->VDisplay == 480);
@@ -207,11 +207,11 @@ int rk_ddx_activation(unsigned device, rk_activation_scanout_fn scanout, void *c
     if (ops) fprintf(stderr, "activation (%04x): accel ops failed at line %d\n", device, ops);
     ACT_CHECK(!ops);
     /* Continuation c21 step 3b (design 21.33): R300 Composite on this server. */
-    int composite = rk_r300_composite(p, device, scanout, ctx);
+    int composite = info->ChipFamily >= CHIP_FAMILY_R300 ? rk_r300_composite(p, device, scanout, ctx) : 0;
     if (composite) fprintf(stderr, "activation (%04x): R300 composite failed at line %d\n", device, composite);
     ACT_CHECK(!composite);
     /* Step 4b (design 21.33): rotation on this server. */
-    int rotation = rk_r300_rotation(p, device, scanout, ctx);
+    int rotation = info->ChipFamily >= CHIP_FAMILY_R300 ? rk_r300_rotation(p, device, scanout, ctx) : 0;
     if (rotation) fprintf(stderr, "activation (%04x): rotation failed at line %d\n", device, rotation);
     ACT_CHECK(!rotation);
 

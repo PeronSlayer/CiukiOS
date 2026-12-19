@@ -20,7 +20,7 @@
 
 static struct {
     struct radeon_kms_backend_host host;
-    bool configured, selected, lost, loaded;
+    bool configured, selected, lost, loaded, provider_candidate;
     bool vram_held;               /* round 6: radeon2d's VRAM grant is held */
     struct radeon_kms_vram_grant vram;
     bool agp_armed;
@@ -72,6 +72,7 @@ static struct {
      * held then are remembered so their next PRESENT answers ESTALE (the
      * client asks CIUKI_DRM_BUFFERS) instead of ending them. */
     uint32_t invalidations, invalidates, stale_refusals;
+    uint32_t client_closes;   /* fx-radeonops final round: lease holder closes (client_closed) */
     unsigned int stale_name, stale_win_name;
 } g = { .reason = "unconfigured" };
 static void lifetime_next(void)
@@ -99,6 +100,7 @@ static int provider_layout(const struct render3d_service *, const struct ciuki_w
 static int provider_present(struct linuxdrm_file *, const struct ciuki_drm_present *, const struct ciuki_drm_info *);
 static int authenticate_client(void *ctx, struct linuxdrm_file *);
 static void back_release(bool sectioned);
+static void client_closed(void *ctx);
 
 static void lose(const char *why)
 {
@@ -558,7 +560,7 @@ int radeon_kms_backend_window_layout(const struct render3d_service *s, const str
     if (!a->width || !a->height || a->width > p->width || a->height > p->height) return -EINVAL;
     if ((a->format != 32 && a->format != 16) || a->format != p->bpp ||
         (a->levels != 0 && a->levels != 16 && a->levels != 24)) return -EOPNOTSUPP;
-    *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = RADEON_KMS_GALLIUM_FAMILY,
+    *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = radeon_kms_renderer(g.host.vendor, g.host.device),
                                      .chipset = g.host.device, .generation = s->generation,
                                      .width = a->width, .height = a->height, .color_bits = a->format,
                                      .depth_bits = a->levels };
@@ -643,7 +645,7 @@ static int provider_layout(const struct render3d_service *s, const struct ciuki_
         a->width > 4096 || a->height > 4096) return -EINVAL;
     if ((a->format != 32 && a->format != 16) || a->format != p->bpp ||
         (a->levels != 0 && a->levels != 16 && a->levels != 24)) return -EOPNOTSUPP;
-    *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = RADEON_KMS_GALLIUM_FAMILY,
+    *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = radeon_kms_renderer(g.host.vendor, g.host.device),
                                      .chipset = g.host.device, .generation = s->generation,
                                      .width = a->width, .height = a->height, .color_bits = a->format,
                                      .depth_bits = a->levels };
@@ -863,7 +865,7 @@ static int owner_poll(void *ctx)
 static bool qualified(void *dev, uint32_t generation)
 {
     (void)dev;
-    if (g.prov) return !g.lost && generation == g.prov->generation;
+    if (g.prov) return g.provider_candidate && !g.lost && generation == g.prov->generation;
     return g.selected && !g.lost && generation == g.host.generation;
 }
 static int no_layout(void *dev, struct render3d_resource *r) { (void)dev; (void)r; return -EOPNOTSUPP; }
@@ -878,6 +880,7 @@ static void quarantine(void *dev)
 {
     (void)dev;
     g.selected = false;
+    g.provider_candidate = false;
 }
 static void caps(void *dev, struct ciuki_r3d_caps *out) { (void)dev; *out = (struct ciuki_r3d_caps){0}; }
 /* c23 (design 21.37): only the provider keeps its clients' files across a
@@ -903,7 +906,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
                                              .present_bo = present_bo, .poll = owner_poll,
                                              .authenticate = authenticate_client,
                                              .present_window_bo = present_window_bo,   /* fx-gpuhist round 24 */
-                                             .present_window_convert = present_window_convert };   /* round 26 */
+                                             .present_window_convert = present_window_convert,   /* round 26 */
+                                             .client_closed = client_closed };   /* fx-radeonops final round */
     int e = linuxdrm_ciuki_register(&g.owner);
     if (e) { s->backend = NULL; s->admission = false; return e; }
     g.registered = true;
@@ -919,6 +923,21 @@ static void detach(struct render3d_service *s, void *dev)
     if (g.registered) linuxdrm_ciuki_unregister(&g.owner);
     g.registered = false;
     g.service = NULL;
+}
+
+/* fx-radeonops final round (adapter.h client_closed; lead review of
+ * fx-drmrender, finding 3): the lease holder's file is released, so its
+ * DRI2 back and window back go back to the server now. The unreserve may
+ * not follow (fx-drmrender: render clients keep the device reserved); when
+ * it does, its own release finds nothing held. Same section rules as the
+ * unreserve's release (provider_turn; owed while the server is away). */
+static void client_closed(void *ctx)
+{
+    (void)ctx;
+    g.client_closes++;
+    if (!g.prov) return;
+    back_release(true);
+    window_release(true);
 }
 
 /* drm.c: before the first client's open, and after its close. */
@@ -960,6 +979,9 @@ void radeon_kms_backend_configure(const struct radeon_kms_backend_host *host)
     g.configured = true;
     unsigned int family = 0, flags = 0;
     bool listed = !radeon_kms_identify(host->vendor, host->device, &family, &flags);
+    /* A provider owns its platform independently. A nominated identity
+     * alone grants nothing until the actual worker supplies that owner. */
+    g.provider_candidate = listed && host->generation;
     g.selected = !g.lost && listed && host->engine && host->generation && host->services && host->register_window &&
                  host->register_bytes && ((host->vram_hold && host->vram_release) || host->heap_end > host->heap_first);
     g.reason = g.lost ? g.reason
@@ -971,9 +993,16 @@ void radeon_kms_backend_forget(void)
     if (g.loaded || g.service) return;
     g.configured = false;
     g.selected = false;
+    g.provider_candidate = false;
 }
 
-bool radeon_kms_backend_selected(void) { return g.configured && g.selected && !g.lost; }
+bool radeon_kms_backend_selected(void)
+{
+    /* Pre-R300 has a complete legacy fallback. Select its classic KMS
+     * renderer only after the actual DDX provider owns the display. */
+    return g.configured && !g.lost && (g.prov ? g.provider_candidate :
+        g.selected && radeon_kms_renderer(g.host.vendor, g.host.device) == RADEON_KMS_R300_FAMILY);
+}
 
 int radeon_kms_backend_stop(void)
 {
@@ -1015,7 +1044,8 @@ void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *out)
         .authentications = g.authentications, .away = g.away, .aways = g.aways, .resumes = g.resumes,
         .away_refusals = g.away_refusals, .window_offers = g.window_offers, .window_presents = g.window_presents,
         .lease_epoch = lease_epoch(NULL), .kept_stops = g.kept_stops,
-        .invalidates = g.invalidates, .stale_refusals = g.stale_refusals };
+        .invalidates = g.invalidates, .stale_refusals = g.stale_refusals,
+        .back_held = g.back_held, .window_held = g.win_held, .client_closes = g.client_closes };
 }
 
 #ifdef CIUKI_RADEON_KMS_BACKEND_HOST
@@ -1027,6 +1057,7 @@ void radeon_kms_backend_reset_for_test(void)
     g.mark = MARK_NONE;
     g.agp_armed = false;
     g.configured = g.selected = false;
+    g.provider_candidate = false;
     g.reason = "unconfigured";
 }
 #endif

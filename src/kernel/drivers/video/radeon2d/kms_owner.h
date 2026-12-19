@@ -149,6 +149,8 @@ struct radeon_kms_backend_stats {
     uint32_t lease_epoch, kept_stops;            /* c23: the epoch clients are kept under, guest stops that kept them */
     uint32_t invalidates, stale_refusals;        /* c24: server invalidations seen, stale PRESENTs answered ESTALE */
     const char *marker;                          /* round 7 (D23): none, armed, ended, kept, retained, failed */
+    bool back_held, window_held;                 /* fx-radeonops final round: the lease's DRI2 and window backs */
+    uint32_t client_closes;                      /* fx-radeonops final round: lease holder closes (client_closed) */
 };
 void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *);
 /* Round 7 (D23): an earlier boot's unfinished attempt keeps 3D off for this

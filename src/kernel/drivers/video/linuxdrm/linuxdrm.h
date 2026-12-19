@@ -177,6 +177,14 @@ struct linuxdrm_platform {
      * handles. NULL: 0, nothing done (Linux without MTRRs). */
     int (*phys_wc_add)(void *ctx, linuxdrm_u64 base, linuxdrm_u64 size);
     void (*phys_wc_del)(void *ctx, int handle);
+    /* ---- fx-radeonops final round (appended, optional) ---------------------
+     * power_supply_is_system_supplied (v6.1 drivers/power/supply/
+     * power_supply_core.c): 1 while a system-scope non-battery supply is
+     * online (an ACPI AC adapter), 0 when supplies exist and none is
+     * online, 1 when there is no supply at all ("most probably we are
+     * running on a desktop system"). radeon_pm.c's PM_PROFILE_AUTO reads
+     * it. NULL: 1. */
+    int (*power_supplied)(void *ctx);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
