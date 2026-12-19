@@ -104,7 +104,10 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
                 self.configure("assets/release-gnupg")
                 path = self.archive({name: data})
                 sha = release.hashlib.sha256(data).hexdigest()
-                audit = release.PayloadAudit(self.root, [], {sha}, {sha})
+                # fx-relaudit round 2: the allowed host text is keyed by exact
+                # label; even an exact allowance never hides a key.
+                allowed = {"sources/upstream.txz": sha, name.casefold(): sha}
+                audit = release.PayloadAudit(self.root, [], {sha}, allowed)
                 with self.assertRaisesRegex(release.Refusal, "private.*(key|keyring)"):
                     audit.file(path, "SOURCES/UPSTREAM.TXZ", self.root, scan=False)
 
@@ -124,7 +127,8 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
         for source, name in ((path, "assets/backup.dat"),
                              (self.archive({"renamed/backup.dat": data}), "source.txz")):
             with self.subTest(name=name), self.assertRaisesRegex(release.Refusal, "private key"):
-                release.PayloadAudit(self.root, [], {sha}, {sha}).file(source, name, self.root, scan=False)
+                allowed = {name.casefold(): sha, "renamed/backup.dat": sha}
+                release.PayloadAudit(self.root, [], {sha}, allowed).file(source, name, self.root, scan=False)
 
     def test_binary_secret_key_and_subkey_packets_old_and_new(self):
         for tag in (5, 7):

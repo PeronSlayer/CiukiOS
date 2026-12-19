@@ -936,7 +936,8 @@ def corresponding_source(output):
              "third_party/freedos/1.3/UPSTREAM.json", "third_party/freedos/1.3/boot16.bin",
              "third_party/freedos/1.3/boot12.bin", "apps/control/startup_disk.h",
              "third_party/freedos/1.3/RESCUE.json", "third_party/freedos/1.3/RESCUE-TOOLS.json",
-             "third_party/freedos/1.3/rescue/fdisk.zip", "third_party/freedos/1.3/rescue/format.zip", "third_party/freedos/1.3/rescue/chkdsk.zip", "third_party/freedos/1.3/rescue/sys.com", "third_party/drivers/xcdrom.zip", "third_party/drivers/shsucdx.zip",
+             "third_party/freedos/1.3/rescue/fdisk.zip", "third_party/freedos/1.3/rescue/format.zip", "third_party/freedos/1.3/rescue/chkdsk.zip", "third_party/freedos/1.3/rescue/sys.com", "third_party/freedos/1.3/rescue/shsucdx.zip",
+             "third_party/xcdrom-2.2/xcdrom22.zip", "third_party/xcdrom-2.2/COPYING", "third_party/xcdrom-2.2/README.md",
              "apps/control/setup_io.inc", "apps/control/setup_ui.inc", "scripts/build_image.py",
              "third_party/freedos/1.3/COPYING", "tests/host/dos/reference_mbr.asm",
              "tests/host/dos/check_unmodified_build.py", "tests/host/dos/unified_boot_test.c"]

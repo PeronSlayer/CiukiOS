@@ -1,7 +1,9 @@
 [
   {
-    "archive": "xcdrom.zip",
+    "archive": "third_party/xcdrom-2.2/xcdrom22.zip",
     "sha256": "16d0b22bb687012bb48e098da2479ff5ee0d9a7643d4cb9ecd73b8502d2b0ddc",
+    "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/cdrom/xcdrom/xcdrom22.zip",
+    "licence": "GPL-2.0 (GNU_GPL.TXT; source XCDROM.ASM in the same archive)",
     "members": {
       "XCDROM.SYS": "5844fe7693be8659582d8829e60bc93bbf0b9fd32d97e150dccddaf8d0dfdb3d",
       "README.TXT": "8e575344c3b7d3ec4b478cb7afdc2ad779c0b14ff41349b2aa2f75afcc6acfa5",
@@ -9,11 +11,14 @@
     }
   },
   {
-    "archive": "shsucdx.zip",
-    "sha256": "aff2f2589c91fbf1fc84a4e4987dc1a516a159533bdce344ef1da9def86f3833",
+    "archive": "third_party/freedos/1.3/rescue/shsucdx.zip",
+    "sha256": "286350b8dc87f1e6f68bb76ac41a1d1f9accb79bd49590261eca0eb12fb06884",
+    "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.3/official/FD13-LiteUSB.zip",
+    "provenance": "FD13-LiteUSB.zip (SHA-256 64a934585087ccd91a18c55e20ee01f5f6762be712eeaa5f456be543778f9f7e, FreeDOS verify.txt) FD13LITE.img packages/base/shsucdx.zip, SHSUCDX 3.08a",
+    "licence": "Freeware (DOC/SHSUCDX/SHSUCDX.TXT; source SOURCE/SHSUCDX/SOURCES.ZIP in the same package)",
     "members": {
-      "shsucdx.com": "961e63ca3354e5b5a1bb4f35cd6b9831f77faaef3473cad44282ef1ccc8fb2c5",
-      "shsucdx.txt": "8723643da649665513ad99d458701f8edfc6a708181103e509e56212136d12ed"
+      "BIN/SHSUCDX.COM": "a2141d4987fb4e4043f3ab6c3a1cf24bee0f10eb6bee4cbede86486ecfa03253",
+      "DOC/SHSUCDX/SHSUCDX.TXT": "aefa139183185e4d782683e779d0e7e464bbc853b50f0a5606ac99d9944af207"
     }
   }
 ]

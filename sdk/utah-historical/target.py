@@ -37,8 +37,11 @@ PREFIX = 'gpuhist_riva128_'
 # prototype (cdecl), a calling-convention mismatch the linker only shows as an
 # undecorated name.
 PE_DEFINES = ['-DCIUKI_UTAH_PE=1']
+# fx-relaudit round 2: -ffile-prefix-map keeps the build-host path of the
+# extracted tree (build/apps/win32/glmodules/work/riva128) out of __FILE__.
 COMMON = ['-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-march=pentiumpro', '-mno-sse', '-mno-sse2',
-          '-mno-mmx', '-fno-vectorize', '-fno-slp-vectorize', '-ffp-contract=off', '-O2', '-nostdinc']
+          '-mno-mmx', '-fno-vectorize', '-fno-slp-vectorize', '-ffp-contract=off', '-O2', '-nostdinc',
+          f'-ffile-prefix-map={ROOT}=.']
 # The XFree86 3.3 server headers select the little-endian x86 layout through i386
 # and linux (servermd.h); no Linux API is used.
 SELECTORS = ['-Di386=1', '-Dlinux=1']

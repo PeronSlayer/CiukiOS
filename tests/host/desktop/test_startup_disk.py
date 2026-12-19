@@ -63,10 +63,11 @@ class StartupDiskTests(unittest.TestCase):
             from zipfile import ZipFile
             notices=[]
             for row in json.loads((ROOT/'third_party/freedos/1.3/RESCUE.json').read_text()):
-                with ZipFile(ROOT/'third_party/drivers'/row['archive']) as z:
+                self.assertFalse(row['archive'].startswith('third_party/drivers/'),row['archive'])
+                with ZipFile(ROOT/row['archive']) as z:
                     for name,digest in row['members'].items():
                         data=z.read(name);self.assertEqual(hashlib.sha256(data).hexdigest(),digest)
-                        if name.lower().endswith(('.sys','.com')):(work/name.upper()).write_bytes(data)
+                        if name.lower().endswith(('.sys','.com')):(work/Path(name).name.upper()).write_bytes(data)
                         else:notices.append(data)
             (work/'CDNOTICE.TXT').write_bytes(b'\r\n\r\n'.join(notices))
             import runpy

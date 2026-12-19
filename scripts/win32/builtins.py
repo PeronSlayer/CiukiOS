@@ -16,7 +16,10 @@ def compile_flags():
     that build one builtin alone, e.g. tests/host/win32/test_wnaspi32.py)."""
     return ['--target=i686-pc-windows-msvc','-march=pentiumpro','-ffreestanding','-fno-builtin',
             '-fno-stack-protector','-fno-omit-frame-pointer','-mno-sse','-mno-sse2','-mno-mmx',
-            '-O1','-Wall','-Wextra','-Werror','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include')]
+            '-O1','-Wall','-Wextra','-Werror','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            # fx-relaudit round 2: Wine's heap.c names its critical sections
+            # with __FILE__; map the build host's repository path to `.`.
+            f'-ffile-prefix-map={ROOT}=.']
 
 def build_ntdll(out,map_file=None):
     """The first object defines the two fixed entry points of the XP shared page.

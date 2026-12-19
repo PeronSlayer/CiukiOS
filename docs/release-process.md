@@ -666,8 +666,14 @@ audit explicitly enables `allow_image_fixtures` for its top-level FAT volume
 (`depth == 0`). The flag defaults to false and is never passed by recursive
 container scans or separately extracted DOS-volume audits. fx-relaudit also
 passes it for the Setup CD's El Torito boot volume, the CD's installation
-medium, whose bytes and file rows the CD manifest binds like the disk
-manifest binds the Base image (see the fx-relaudit rules below). An embedded FAT volume cannot enable the exception through its own
+medium (lead decision 4, fx-relaudit round 2, 2026-12-19). The grant is bound
+to the same build-declared rows as on the Base image: the boot volume's files
+must equal the CD manifest's `boot_image.files` rows (physical path, SHA-256,
+size) as the Base volume's files equal the `build-manifest.json` payload rows,
+and a fixture matches only its exact `compressed_fixtures` row (`image_path`,
+`member_sha256`, `size`) with its same-volume `fixtures.json` declaration.
+No other row, path or volume gains the exception (see the fx-relaudit rules
+below). An embedded FAT volume cannot enable the exception through its own
 manifest, including when wrapped in an archive. Only a direct installed member
 of the eligible top-level volume can match at the exact case-sensitive image
 path, whose digest also appears under its basename in that same FAT volume's
@@ -730,7 +736,10 @@ suffix aliases cover `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz`/`.tbz2`
 and `.tar.xz`/`.txz`, without case sensitivity; this includes `DROPBEAR.TBZ`.
 Suffixes are hints only: a DOS DEBUG script named `TEST0C.DEB` is plain data,
 while actual ar bytes starting with `!<arch>\n` are read as an ar archive under
-any name (fx-relaudit, below); thin archives (`!<thin>\n`) are refused.
+any name (fx-relaudit, below); thin archives (`!<thin>\n`) are refused. The
+lead's fx-relaudit round 2 decision of 2026-12-19 replaces the Round 6 rule that
+refused ar bytes under any name: the SDK's static libraries are ar archives and
+are now audited member by member.
 Gzip, bzip2, xz, ZIP and tar ustar/GNU signatures identify container content;
 damaged streams with these signatures are refused. Unsupported signatures
 (including 7z and RAR) also cause refusal instead of bypassing recursion.
@@ -838,13 +847,22 @@ the depth, path, duplicate-name, size and key guards of the other readers.
   A cabinet or ar file that a ZIP directory search also matches is refused as
   ambiguous.
 - Installed bytes pinned by SHA-256 to a public upstream release at the built
-  commit (the shareware and Games-edition `UPSTREAM.json` pins, the same set
-  that already exempts them from the game-name and private-content rules) can
-  fit the magic-less LZMA-alone header without being compressed (for example
-  game demos and saves). When their LZMA-alone probe fails they pass as opaque
-  bytes and are listed in `public_test_key_hits` with `pinned_payload: true`.
-  Successful decodes still recurse and their failures still refuse; unpinned,
-  source or changed bytes are refused as before.
+  commit (the shareware and Games-edition pins) can fit the magic-less
+  LZMA-alone header without being compressed (for example game demos and
+  saves). There is no class rule (lead decision 3, fx-relaudit round 2): each
+  such file needs its own `compressed_fixtures` row with `volume_path` (its
+  path inside the FAT volume that holds it, no leading slash), `member_sha256`,
+  `size` and `provenance` naming the pin. Only a direct member of a FAT volume
+  at exactly that path, with exactly that digest and size, whose digest is also
+  pinned at the built commit, matches; when its LZMA-alone probe fails it passes
+  as opaque bytes, listed in `public_test_key_hits` with `pinned_payload: true`.
+  Successful decodes still recurse and their failures still refuse. A row
+  cannot also name a repository, upstream or image identity. The six rows are
+  `DUKE3D/DEMO3.DMO` and `GAME/DUKE3D/DEMO3.DMO` (Duke Nukem 3D shareware,
+  `third_party/games/duke3d-shareware/UPSTREAM.json`), and
+  `GAME/DESCENT2/D2DEMO.DEM`, `GAME/DUKE2/NUKEM2.-NM`, `GAME/HOCUS/HOCUS.SAV`
+  and `GAME/WACKY/WACKY.CFG` (Games-edition pins in
+  `tests/dos-titles/games20.json`).
 - The Setup CD's El Torito boot image is audited first: its raw bytes get the
   installed-byte checks, then its FAT volume is audited as a trusted top-level
   image against `boot_image.files` in physical paths (`physical_path`), with
@@ -874,6 +892,66 @@ the depth, path, duplicate-name, size and key guards of the other readers.
   ([gitattributes(5)](https://git-scm.com/docs/gitattributes)), with
   `core.autocrlf`, `core.eol` and `core.attributesFile` pinned so personal
   configuration cannot change them. External filter drivers are refused.
+
+
+#### fx-relaudit round 2: build-host paths, notices, host-text and produced sources
+
+Lead decisions of 2026-12-19 on the round-1 questions:
+
+- Build-host paths. Every recipe of the sixteen modules that carried a
+  build-host home path (Mesa 6.5.3, 6.2.1, 7.11.2 and 21.3.9
+  `CIUKIGL-*.DLL`, `GLIDE2X/3X-VOODOO2.DLL`, `opengl32.dll`, Wine
+  `ntdll.dll`) compiles with `-ffile-prefix-map=<repository>=.`, which in
+  clang 23 remaps `__FILE__`, `__builtin_FILE()` and debug-info paths and
+  implies `-fmacro-prefix-map`/`-fdebug-prefix-map`
+  ([Clang command line reference](https://clang.llvm.org/docs/ClangCommandLineReference.html)).
+  The flag builders are `sdk/gallium/profiles.py` (`prefix_map_flags`, every
+  Gallium/libdrm/Voodoo/historical PE unit), `sdk/mesa/build.py` (C and
+  assembly; Glide reuses it), `sdk/mesa-historical/build.py`,
+  `sdk/utah-historical/target.py`, `scripts/win32/opengl32.py` and
+  `scripts/win32/builtins.py`. The cached GL modules rebuild because their
+  input keys hash those recipe files (`scripts/win32/glmodules.py`,
+  `scripts/win32/voodoo.py`); Mesa 7.11.2 objects rebuild because the command
+  signature changes; `ntdll.dll` and `opengl32.dll` rebuild on every
+  `make apps`. CodeView build-info records keep the command line in `.debug$`
+  sections, which `lld-link` without `/debug` does not copy into a DLL.
+- `build-manifest.json` names the kernel, the SDK `size_output` evidence and
+  `dos.licenses` by repository-relative paths.
+- The notices of dosfsck, linux-drm-6.1.100, linux-netport2-6.12 (NOTICE and
+  PATCHES.md), linux-pcmcia-6.12 (NOTICE and pcmciautils `COPYING`) and the
+  i740, mga, openchrome, r128 and trident X.Org drivers are installed under
+  `/system/licenses/` (`RELAUDIT_NOTICES` in `scripts/build_image.py`).
+- CD-ROM drivers (decision 1). The Startup Disk takes SHSUCDX 3.08a from the
+  FreeDOS 1.3 package (`third_party/freedos/1.3/rescue/shsucdx.zip`, checked
+  against the distribution's
+  [verify.txt](https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.3/official/verify.txt)
+  and the package record's `SHA:` field) and XCDROM 2.2 from its upstream
+  release (`third_party/xcdrom-2.2`, see its README and the FreeDOS 1.0
+  [xcdroms.lsm](https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.0/pkgs/xcdroms.lsm)).
+  Nothing from `third_party/drivers` enters a public archive.
+- Allowed host text (decision 5). The Mesa 21.3.9 notice ships verbatim and
+  its envytools copyright lines contain a home-directory path. The inventory's
+  `allowed_host_text` rows (`path`, `sha256`, `size`, `repository_path`,
+  `provenance`) excuse that one finding kind, only for the exact installed path
+  with the exact SHA-256, which must equal the tracked repository file at the
+  built commit. The same row also covers that file's copy on the Setup CD
+  `\LICENSES` folder when `LICENSES/INDEX.TXT` maps the `Lnnnn.TXT` name to the
+  same path, digest and size, and the raw scan of the El Torito boot image only
+  where every host-path match lies inside the clusters of that file. The
+  extents come from the FAT cluster chain (`mshowfat`,
+  [mtools manual](https://www.gnu.org/software/mtools/manual/html_node/mshowfat.html))
+  placed by the data-region formula of the
+  [Microsoft FAT specification 1.03](https://download.microsoft.com/download/1/6/1/161ba512-40e2-4cc9-843a-923143f3456c/fatgen103.doc)
+  (FirstDataSector = reserved + FATs × FAT size + root sectors; cluster N at
+  (N − 2) × sectors per cluster), and their bytes must hash to the row. Every
+  other finding kind of that file, and the same bytes at any other path, still
+  fail.
+- Source inventory (decision 6). FreeDOS and dosfsck sources are expected in
+  the produced `UNIDOS.TXZ` archive. Rows whose source is a produced archive
+  are checked against its members: `archive_members` maps archive member names
+  (or prefixes ending in `/`) to repository paths, by default
+  `ciukios/<path>`; each mapping needs at least one member, and each member's
+  Git blob id must equal the tracked file at the built commit.
 
 ZIP path checks run on `ZipInfo.orig_filename` and on raw filename bytes from
 both the local and central headers before reading members, including empty

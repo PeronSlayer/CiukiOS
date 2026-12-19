@@ -59,6 +59,20 @@ its embedded corresponding sources and license notices. `rescue/sys.com`
 is BIN/SYS.COM from the same pinned kernel-2043 package; its corresponding
 source is `third_party/freedos/unified/kernel-2043-sources.zip`.
 `RESCUE-TOOLS.json` pins the full archives and installed members.
+
+`rescue/shsucdx.zip` is the unmodified FreeDOS 1.3 SHSUCDX 3.08a package
+(CD-ROM redirector by Jason Hood, derived from John H. McCoy's 1.4b;
+freeware, sources in `SOURCE/SHSUCDX/SOURCES.ZIP`), taken from
+`packages/base/shsucdx.zip` of the official `FD13-LiteUSB.zip` (SHA-256
+`64a934585087ccd91a18c55e20ee01f5f6762be712eeaa5f456be543778f9f7e`, as in the
+distribution's `verify.txt`); its own SHA-256
+`286350b8dc87f1e6f68bb76ac41a1d1f9accb79bd49590261eca0eb12fb06884` matches the
+`SHA:` field of the repository record `packages/pkg-info/shsucdx.lsm` on the
+same image. `RESCUE.json` pins it and the XCDROM 2.2 archive
+(`third_party/xcdrom-2.2`) for the Startup Disk CD menu entry; nothing from
+the private `third_party/drivers` collection is used (fx-relaudit round 2,
+lead decision 1, 2026-12-19). The previous SHSUCDX 3.02 binary came from that
+private collection.
 The canonical payload recipe extracts only the required runtime files and
 assembles TOOLS.TXT from the original GPL notices; the unified DOS source
 bundle retains every original package/source. These utilities are separate

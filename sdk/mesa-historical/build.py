@@ -46,7 +46,9 @@ def driver_sources(mesa, family):
 
 
 def flags(mesa):
-    result = ['-std=gnu99', '-D_GNU_SOURCE', '-DIN_DRI_DRIVER', '-O1', '-g',
+    # fx-relaudit round 2: no build-host path in __FILE__ or debug info
+    # (the extracted Mesa-6.5.3 tree lives under build/).
+    result = ['-std=gnu99', '-D_GNU_SOURCE', '-DIN_DRI_DRIVER', '-O1', '-g', f'-ffile-prefix-map={ROOT}=.',
               '-ffunction-sections', '-fdata-sections', '-fno-strict-aliasing',
               '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
               '-fno-omit-frame-pointer', '-Wno-constant-logical-operand',

@@ -32,8 +32,12 @@
                "notices": ["third_party/ffmpeg/README.ciuki.md", "sdk/win32/COPYING.LIB"]},
     "firmware": {"licence": "AMD/ATI Radeon microcode redistribution licence", "shipped": "data", "in": ["/System/firmware/R100_cp.bin", "/System/firmware/R200_cp.bin"], "source": null,
                  "notices": ["third_party/firmware/radeon/LICENSE", "third_party/firmware/radeon/WHENCE"]},
-    "freedos": {"licence": "GPL-2.0-or-later (FreeDOS kernel, FreeCOM, SHARE)", "shipped": "binary", "in": ["UNIFIED.IMG", "FREEDOS.IMG"], "source": "UNIDOS.TXZ",
-                "notices": ["third_party/freedos/1.3/COPYING"]},
+    "freedos": {"licence": "GPL-2.0-or-later (FreeDOS kernel, FreeCOM, SHARE, Startup Disk FDISK/FORMAT/CHKDSK/SYS); SHSUCDX 3.08a freeware (FreeDOS 1.3 package, sources included)", "shipped": "binary", "in": ["UNIFIED.IMG", "FREEDOS.IMG", "/System/Rescue"], "source": "UNIDOS.TXZ",
+                "archive_members": {"ciukios/third_party/freedos/": "third_party/freedos/",
+                                    "upstream/kernel-2043-sources.zip": "third_party/freedos/unified/kernel-2043-sources.zip",
+                                    "upstream/freecom-0.85a-sources.zip": "third_party/freedos/unified/freecom-0.85a-sources.zip",
+                                    "upstream/share-2006a-sources.zip": "third_party/freedos/unified/share-2006a-sources.zip"},
+                "notices": ["third_party/freedos/1.3/COPYING"], "installed_notices": ["/system/rescue/CDNOTICE.TXT"]},
     "games": {"licence": "publisher shareware/demo terms", "shipped": "data", "in": ["/Games", "Games edition"], "source": null,
               "notices_via": "games catalogue audit (UPSTREAM.json license_files, games20.json notice pins)"},
     "glide3x": {"licence": "3DFX GLIDE Source Code General Public License", "shipped": "binary", "in": ["opengl32.dll (tdfx)", "ciukigl-voodoo1.dll, ciukigl-voodoo2.dll (Glide3x sst1, cvg)", "glide2x.dll, glide3x.dll and their -voodoo1/-voodoo2 builds (Glide2x/Glide3x sst1, cvg)"], "source": "CIUKIOS.TXZ",
@@ -43,6 +47,8 @@
     "xf86-video-nv-2.1.17": {"licence": "MIT/X11 (X.Org; original per-file grants)", "shipped": "binary", "in": ["VMM.ELF nv DDX"], "source": "CIUKIOS.TXZ", "notices": ["third_party/xf86-video-nv-2.1.17/NOTICE.txt", "third_party/xf86-video-nv-2.1.17/upstream/COPYING"]},
     "xf86-video-openchrome-0.6.0": {"licence": "MIT/X11 (X.Org; original per-file grants)", "shipped": "binary", "in": ["VMM.ELF openchrome DDX"], "source": "CIUKIOS.TXZ", "notices": ["third_party/xf86-video-openchrome-0.6.0/NOTICE.txt", "third_party/xf86-video-openchrome-0.6.0/upstream/COPYING"]},
     "xf86-video-r128-6.12.1": {"licence": "MIT/X11 (X.Org; original per-file grants)", "shipped": "binary", "in": ["VMM.ELF r128 DDX"], "source": "CIUKIOS.TXZ", "notices": ["third_party/xf86-video-r128-6.12.1/NOTICE.txt", "third_party/xf86-video-r128-6.12.1/upstream/COPYING"]},
+    "xcdrom-2.2": {"licence": "GPL-2.0 (XCDROM 2.2, Jack R. Ellis; GNU_GPL.TXT)", "shipped": "binary", "in": ["/System/Rescue/XCDROM.SYS (Startup Disk)"], "source": "UNIDOS.TXZ",
+                   "installed_notices": ["/system/rescue/CDNOTICE.TXT"]},
     "xf86-video-trident-1.4.0": {"licence": "MIT/X11 (X.Org; original per-file grants)", "shipped": "binary", "in": ["VMM.ELF trident DDX"], "source": "CIUKIOS.TXZ", "notices": ["third_party/xf86-video-trident-1.4.0/NOTICE.txt", "third_party/xf86-video-trident-1.4.0/upstream/COPYING"]},
     "newlib-xddx-math": {"licence": "Sun fdlibm permissive; newlib per-file grants", "shipped": "binary", "in": ["VMM.ELF shared XDDX libm"], "source": "CIUKIOS.TXZ", "notices": ["third_party/newlib-xddx-math/upstream/COPYING.NEWLIB"]},
     "xf86-video-intel-2.21.15": {"licence": "MIT/X11 (X.Org)", "shipped": "no", "reason": "Host-tested DDX candidate; production admission services incomplete; not selected by scripts/build_kernel.py"},
@@ -260,5 +266,9 @@
     "zlib": {"external": ["zlib-1.3.1"]}
   },
   "private_roots": ["build/rskt", "build/downloads/win32", "build/downloads/ns-sites-2026-10-26"],
-  "allowed_host_text": []
+  "allowed_host_text": [
+    {"path": "/system/licenses/Mesa-21.3.9-NOTICE.txt", "sha256": "4828a209d8204620a6c94761914c8aa687988ac678df77cf1f5d7039713d412c", "size": 855351,
+     "repository_path": "third_party/mesa-21.3.9/NOTICE.txt",
+     "provenance": "Mesa 21.3.9 upstream notices shipped verbatim (fx-relaudit round 2, lead decision 5): the generated nv30/nv40 headers' upstream envytools rnndb source list names an upstream developer's home directory. Allowed only in this exact file (its copies on the disk, Games disk and CD boot volume, its \\LICENSES copy named by INDEX.TXT) and in the raw CD boot image only inside this file's extent."}
+  ]
 }

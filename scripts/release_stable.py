@@ -104,6 +104,7 @@ README_TERMS = ("Collect logs for CiukiOS", "CIUKILOG.ZIP", "CMOV", "128 MB", "V
 PRIVATE_KEY = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-[0-9]+:")
 SOURCE_PRIVATE_KEY = re.compile(rb"^[ \t]*-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[ \t]*\r?$", re.MULTILINE)
 HOST_PATH = re.compile(rb"/home/[a-z_][a-z0-9_.-]{0,31}/")
+HOST_KIND = "build-host home path"
 KEY_NAME = re.compile(r"id_(?:rsa|dsa|ecdsa|ed25519)|.+_host_key|.+\.ppk", re.IGNORECASE)
 OWNER_LOG = re.compile(r"BOOT[0-9]?\.(?:LOG|L[0-9]{2})|BOOTLOG\.TXT|SELFTEST\.LOG|SCANDISK\.LOG|SFC\.LOG|"
                        r"SETUP\.(?:LOG|STS)|SSH\.LOG|NETSURF\.LOG|W?CRASH[0-9]+\.TXT|CIUKILOG\.(?:ZIP|GZ|TMP)|"
@@ -422,9 +423,83 @@ def digest_scan(path: Path, source: bool = False) -> tuple[str, set[str]]:
             if (SOURCE_PRIVATE_KEY if source else PRIVATE_KEY).search(window):
                 kinds.add("private key")
             if not source and HOST_PATH.search(window):
-                kinds.add("build-host home path")
+                kinds.add(HOST_KIND)
             tail = window[-64:]
     return result.hexdigest(), kinds
+
+
+def host_path_spans(path: Path) -> list[tuple[int, int]]:
+    """Byte ranges of every HOST_PATH match in a file (fx-relaudit round 2).
+    Blocks overlap by 64 bytes; a match is recorded once, by its start."""
+    spans, tail, base = {}, b"", 0
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            window = tail + block
+            origin = base - len(tail)
+            for match in HOST_PATH.finditer(window):
+                spans.setdefault(origin + match.start(), origin + match.end())
+            base += len(block)
+            tail = window[-64:]
+    return sorted(spans.items())
+
+
+def host_paths_within(path: Path, extents: list[tuple[int, int]]) -> bool:
+    """True when every host-path match of the file lies wholly inside one of
+    the extents (lead decision 5: the allowed file's own bytes in a raw image)."""
+    merged = []
+    for start, end in sorted(extents):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    spans = host_path_spans(path)
+    return bool(spans) and all(any(a <= s and e <= b for a, b in merged) for s, e in spans)
+
+
+def fat_file_extents(image: Path, name: str, size: int, root: Path = ROOT) -> list[tuple[int, int]]:
+    """Raw byte ranges holding a FAT file's `size` content bytes, in file
+    order: the cluster chain from mtools' mshowfat, placed with the volume's
+    BPB (Microsoft FAT specification 1.03, sections 3-4: reserved sectors,
+    FAT copies, root directory and data region; cluster 2 is the first data
+    cluster). Slack after the last content byte is not part of the file."""
+    volume = fat_volume(image)
+    require(volume is not None, "payload is not a FAT image")
+    offset = int(volume.rpartition("@@")[2]) if "@@" in volume else 0
+    with image.open("rb") as stream:
+        stream.seek(offset)
+        boot = stream.read(512)
+    per_cluster = boot[13] * 512
+    reserved, fats = struct.unpack_from("<H", boot, 14)[0], boot[16]
+    roots = struct.unpack_from("<H", boot, 17)[0]
+    fat = struct.unpack_from("<H", boot, 22)[0] or struct.unpack_from("<I", boot, 36)[0]
+    data = offset + (reserved + fats * fat) * 512 + (roots * 32 + 511) // 512 * 512
+    listing = command("mshowfat", "-i", volume, "::/" + name, root=root)
+    clusters = []
+    for first, last in re.findall(r"<(\d+)(?:-(\d+))?>", listing):
+        clusters += range(int(first), int(last or first) + 1)
+    require(clusters and all(c >= 2 for c in clusters), f"no FAT cluster chain: {name}")
+    extents, remaining = [], size
+    for cluster in clusters:
+        if remaining <= 0:
+            break
+        start = data + (cluster - 2) * per_cluster
+        extents.append((start, start + min(per_cluster, remaining)))
+        remaining -= per_cluster
+    require(remaining <= 0 and len(extents) == len(clusters), f"FAT cluster chain differs from file size: {name}")
+    return extents
+
+
+def extent_digest(image: Path, extents: list[tuple[int, int]]) -> str:
+    result = hashlib.sha256()
+    with image.open("rb") as stream:
+        for start, end in extents:
+            stream.seek(start)
+            while start < end:
+                block = stream.read(min(1024 * 1024, end - start))
+                require(block, "truncated FAT extent")
+                result.update(block)
+                start += len(block)
+    return result.hexdigest()
 
 
 def blank(path: Path) -> bool:
@@ -1181,12 +1256,18 @@ class PayloadAudit:
     """
 
     def __init__(self, root: Path, private_roots: list[str], free: set[str],
-                 allowed_text: set[str] | frozenset[str] = frozenset(), *,
+                 allowed_text: dict[str, str] | None = None, *,
                  public_test_keys: dict | None = None,
                  repository_sources: set[str] | None = None):
         self.root = root
         self.free = free
-        self.allowed_text = set(allowed_text)
+        # fx-relaudit round 2 (lead decision 5): upstream host-path text is
+        # allowed only in one exact installed file. Keys are the audit labels
+        # (where + name, case-folded) of its copies on each medium, values the
+        # SHA-256 of the exact text; only the host-path kind is excused.
+        self.allowed_text = dict(allowed_text or {})
+        require(all(isinstance(k, str) and isinstance(v, str) and SHA256.fullmatch(v)
+                    for k, v in self.allowed_text.items()), "invalid allowed host-text labels")
         self.findings: list[str] = []
         self.installed: set[str] = set()
         self.private: dict[int, list[Path]] = {}
@@ -1236,6 +1317,15 @@ class PayloadAudit:
                             and PurePosixPath(row["image_path"]).parent == PurePosixPath("/CiukiOS/System/Win32/Fixtures")
                             and PurePosixPath(row["image_path"]).name != "fixtures.json",
                             "invalid image compressed-fixture allowlist row")
+                elif "volume_path" in row:
+                    # fx-relaudit round 2 (lead decision 3): one explicit row per
+                    # pinned public payload whose bytes merely fit the
+                    # magic-less LZMA-alone header; never a class rule.
+                    require(not any(k in row for k in ("repository_path", "archive_sha256", "member", "image_path"))
+                            and isinstance(row["volume_path"], str)
+                            and not row["volume_path"].startswith("/")
+                            and safe_name(row["volume_path"]) == row["volume_path"],
+                            "invalid pinned-payload allowlist row")
                 elif "repository_path" in row:
                     require("archive_sha256" not in row and "member" not in row
                             and isinstance(row["repository_path"], str)
@@ -1276,11 +1366,16 @@ class PayloadAudit:
              scan: bool = True, where: str = "", container_sha: str | None = None, *,
              repository_path: str | None = None, repository_tree: bool = False,
              archive_sha: str | None = None, image_fixture_sha: str | None = None,
-             interpret: bool = True) -> None:
+             interpret: bool = True, volume_member: bool = False,
+             host_text_extents: list[tuple[int, int]] | None = None) -> None:
         """Audit one payload. interpret=False keeps every identity and content
         check of the bytes but reads no container view: only for a structure
         the caller has already validated (the El Torito catalog) or a trusted
-        top-level image the caller audits itself with fat() (fx-relaudit)."""
+        top-level image the caller audits itself with fat() (fx-relaudit).
+
+        volume_member: a direct member of a FAT volume (only fat() passes it).
+        host_text_extents: byte ranges of the raw image that hold the allowed
+        host-text file (only the CD boot-image caller passes them)."""
         require(depth <= MAX_AUDIT_DEPTH, "payload nesting limit exceeded")
         name = safe_name(name, source_member=not scan and depth > 0)
         self.key_path(name)
@@ -1289,7 +1384,20 @@ class PayloadAudit:
             sha, kinds = digest_scan(path)
             self.installed.add(sha)
             label = where + name
-            if sha not in self.free and sha not in self.allowed_text:
+            if HOST_KIND in kinds and sha not in self.free:
+                # fx-relaudit round 2 (lead decision 5): the exact upstream
+                # text in its exact file, or the raw boot image's bytes inside
+                # that file's extent; nowhere else, and no other kind.
+                if self.allowed_text.get(label.casefold()) == sha:
+                    kinds.discard(HOST_KIND)
+                    self.allowlist_hits.append({"allowed_host_text": True, "path": label, "sha256": sha,
+                                                "size": path.stat().st_size})
+                elif host_text_extents is not None and host_paths_within(path, host_text_extents):
+                    kinds.discard(HOST_KIND)
+                    self.allowlist_hits.append({"allowed_host_text": True, "path": label, "sha256": sha,
+                                                "size": path.stat().st_size,
+                                                "extents": [list(e) for e in host_text_extents]})
+            if sha not in self.free:
                 self.findings += [f"{kind} in installed file: {label}" for kind in sorted(kinds)]
                 if KEY_NAME.fullmatch(PurePosixPath(name).name):
                     self.findings.append(f"private key file name: {label}")
@@ -1432,26 +1540,27 @@ class PayloadAudit:
                               and r.get("image_path") == "/" + name
                               and r["member_sha256"] == sha == image_fixture_sha
                               and r["size"] == size), None)
+            # fx-relaudit round 2 (lead decision 3): a public payload pinned at
+            # the built commit whose bytes merely fit the LZMA-alone header
+            # needs its own explicit row (path inside its FAT volume, SHA-256,
+            # size, provenance), and only a direct volume member matches it.
+            pinned_row = next((r for r in self.compressed_fixtures
+                               if scan and alone and not signed_container and volume_member
+                               and r.get("volume_path") == name and r["member_sha256"] == sha
+                               and r["size"] == size and sha in self.free), None)
             handled = False
             if compression or alone:
                 _, opener, suffix = compression if compression else (b"", None, ".lzma")
                 child = name[:-len(suffix)] if name.lower().endswith(suffix) else name + ".unpacked"
                 try:
                     if alone:
-                        # fx-relaudit: bytes pinned by SHA-256 to a public upstream
-                        # release at the built commit (shareware and Games-edition
-                        # pins, the free set) are not an archive because their
-                        # header fits LZMA-alone: a failed probe leaves them opaque
+                        # A failed probe leaves an explicitly pinned row opaque
                         # and listed. Successful decodes still recurse.
                         handled = self.lzma_members(path, child, scratch, depth + 1, scan, inner, sha,
                                                     repository_probe=repository_probe,
-                                                    pinned=scan and not signed_container and sha in self.free)
+                                                    pinned=pinned_row is not None)
                         if handled is None:
-                            self.allowlist_hits.append({
-                                "pinned_payload": True, "member_sha256": sha, "size": size, "path": where + name,
-                                "provenance": "SHA-256 pinned public upstream payload at the built commit "
-                                              "(shareware or Games-edition pin); LZMA-alone probe failed, "
-                                              "audited as opaque data"})
+                            self.allowlist_hits.append(dict(pinned_row, pinned_payload=True, path=where + name))
                             handled = True
                     else:
                         if compression[0] == b"\x1f\x8b":
@@ -1785,7 +1894,7 @@ class PayloadAudit:
                 path = Path(temporary) / "payload"
                 command("mcopy", "-i", volume, "::/" + name, str(path), root=self.root)
                 found[key] = {"path": "/" + name, "size": path.stat().st_size, "sha256": digest(path)}
-                self.file(path, name, scratch, depth, scan, where,
+                self.file(path, name, scratch, depth, scan, where, volume_member=True,
                           image_fixture_sha=image_fixtures.get(PurePosixPath(name).name))
         if expected is not None:
             wanted = records(expected)
@@ -2058,14 +2167,14 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     free = shareware_hashes(root, info["commit"])
     inventory = load_inventory(info)
     info["private_roots"] = list(info["policy"].get("private_roots", [])) + list(inventory.get("private_roots", []))
-    info["allowed_text"] = set(inventory.get("allowed_host_text", []))
+    info["allowed_text"] = allowed_text_rows(info, inventory)
     # Exceptions belong to the built revision, just like the source catalogue.
     # A local edit of the allowlist must not bless an older built artifact.
     selected = source_files(root, info["commit"], config["source_tree"]["include"], config)
     public_test_keys = (git_json(root, info["commit"], PUBLIC_TEST_KEYS)
                         if "ciukios/" + PUBLIC_TEST_KEYS in selected
                         else {"schema_version": 1, "keys": []})
-    audit = PayloadAudit(root, info["private_roots"], free, info["allowed_text"],
+    audit = PayloadAudit(root, info["private_roots"], free, host_text_labels(info["allowed_text"], disk["payloads"], layout=disk),
                          public_test_keys=public_test_keys,
                          repository_sources={n.removeprefix("ciukios/") for n in selected})
     audit.fat(info["image"], scratch, physical_payloads(disk, info["image"], scratch, root), allow_image_fixtures=True)
@@ -2091,12 +2200,26 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     boot_physical = {r["path"].casefold(): r.get("physical_path", r["path"]) for r in cd["boot_image"]["files"]}
     catalog_name = iso_catalog_name(cd)
     components = component_catalogue(found.get("componen/setup.lst"))
+    # Lead decision 5: the allowed text's copies on the boot volume and in
+    # \LICENSES (named by INDEX.TXT), and its extent in the raw boot image.
+    audit.allowed_text.update(host_text_labels(info["allowed_text"], cd["boot_image"]["files"], boot_name + ":"))
+    audit.allowed_text.update(licence_copy_labels(info["allowed_text"], found.get("licenses/index.txt")))
+    boot_extents = []
+    for row in info["allowed_text"]:
+        record = next((r for r in cd["boot_image"]["files"] if r["path"] == row["path"]
+                       and r["sha256"] == row["sha256"] and r["size"] == row["size"]), None)
+        if record is not None:
+            extents = fat_file_extents(found[boot_name], record.get("physical_path", record["path"]).lstrip("/"),
+                                       row["size"], root)
+            require(extent_digest(found[boot_name], extents) == row["sha256"],
+                    f"allowed host-text extent differs from its record: {row['path']}")
+            boot_extents += extents
     boot_found, copies = {}, 0
     for name in sorted(found, key=lambda n: n != boot_name):
         path = found[name]
         verify_file(path, expected[name])
         if name == boot_name:
-            audit.file(path, name, scratch, interpret=False)
+            audit.file(path, name, scratch, interpret=False, host_text_extents=boot_extents or None)
             boot_found = audit.fat(path, scratch, boot_rows, where=name + ":", allow_image_fixtures=True)
             continue
         if name == catalog_name:
@@ -2179,7 +2302,8 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
         if row["path"].casefold().startswith("/system/licenses/"):
             require(row["sha256"] in notice_hashes, f"missing installed notice: {row['path']}")
     games_notices = (audit_games(info, scratch, free, notice_hashes,
-                                image_fixtures=[r for r in audit.compressed_fixtures if "image_path" in r])
+                                image_fixtures=[r for r in audit.compressed_fixtures
+                                                if "image_path" in r or "volume_path" in r])
                      if "games" in edition_artifacts(info) else [])
     info["games_notices"] = games_notices
     # fx-relbeta: findings are collected, not raised one by one, so a single
@@ -2219,7 +2343,7 @@ def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str
                      lambda name: git_json(root, commit, name)) for t, p in titles}
     free |= {r["sha256"] for rows in title_notices.values() for r in rows}
     audit = PayloadAudit(root, info.get("private_roots", info["policy"].get("private_roots", [])), free,
-                         info.get("allowed_text", frozenset()),
+                         host_text_labels(info.get("allowed_text", []), disk["payloads"], layout=disk),
                          public_test_keys={"schema_version": 1, "keys": [],
                                            "compressed_fixtures": image_fixtures or []})
     info["games_audit"] = audit
@@ -2291,15 +2415,117 @@ def load_inventory(info: dict) -> dict:
     for relative in inventory.get("private_roots", []):
         require(isinstance(relative, str) and not Path(relative).is_absolute() and ".." not in Path(relative).parts,
                 "inventory private roots must be repository-relative")
-    require(all(isinstance(s, str) and SHA256.fullmatch(s) for s in inventory.get("allowed_host_text", [])),
-            "allowed_host_text holds full SHA-256 values only")
+    rows = inventory.get("allowed_host_text", [])
+    require(isinstance(rows, list) and all(
+        isinstance(r, dict) and set(r) == {"path", "sha256", "size", "repository_path", "provenance"}
+        and isinstance(r["path"], str) and r["path"].startswith("/system/licenses/")
+        and safe_name(r["path"][1:]) == r["path"][1:]
+        and isinstance(r["sha256"], str) and SHA256.fullmatch(r["sha256"])
+        and type(r["size"]) is int and r["size"] > 0
+        and isinstance(r["repository_path"], str)
+        and safe_name(r["repository_path"], source_member=True) == r["repository_path"]
+        and isinstance(r["provenance"], str) and bool(r["provenance"].strip()) for r in rows)
+        and len({r["path"].casefold() for r in rows}) == len(rows),
+        "allowed_host_text rows need path, sha256, size, repository_path and provenance (one file each)")
     return inventory
+
+
+def allowed_text_rows(info: dict, inventory: dict) -> list[dict]:
+    """The allowed host-text rows, each bound to the exact tracked upstream
+    text at the built commit (fx-relaudit round 2, lead decision 5)."""
+    rows = inventory.get("allowed_host_text", [])
+    for row in rows:
+        data = git_bytes(info["root"], info["commit"], row["repository_path"])
+        require(hashlib.sha256(data).hexdigest() == row["sha256"] and len(data) == row["size"],
+                f"allowed host text differs from its source: {row['repository_path']}")
+    return rows
+
+
+def host_text_labels(rows: list[dict], payloads: list[dict], where: str = "", *, layout: dict | None = None) -> dict[str, str]:
+    """Audit labels of the allowed files' copies among one medium's rows:
+    the row's logical path in its physical spelling, with the same bytes."""
+    labels = {}
+    for row in rows:
+        for record in payloads:
+            if record["path"] == row["path"] and record["sha256"] == row["sha256"] and record["size"] == row["size"]:
+                physical = record.get("physical_path") or (physical_path(layout, row["path"]) if layout else row["path"])
+                labels[(where + physical.lstrip("/")).casefold()] = row["sha256"]
+    return labels
+
+
+def licence_copy_labels(rows: list[dict], index: Path | None) -> dict[str, str]:
+    """\\LICENSES copies of the allowed files, named by INDEX.TXT
+    (build_cd.licence_tree: `Lnnnn.TXT  sha256  size  payload:<path>`)."""
+    labels = {}
+    if index is None or not rows:
+        return labels
+    wanted = {"payload:" + r["path"]: r for r in rows}
+    for line in index.read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if len(fields) == 4 and re.fullmatch(r"L[0-9]{4}\.TXT", fields[0]) and fields[3] in wanted:
+            row = wanted[fields[3]]
+            if fields[1] == row["sha256"] and fields[2] == str(row["size"]):
+                labels[("licenses/" + fields[0]).casefold()] = row["sha256"]
+    return labels
 
 
 def tracked_imports(root: Path, commit: str) -> list[str]:
     """Top-level third_party/ directories of the built commit."""
     listing = command("git", "ls-tree", "-d", "--name-only", commit, "third_party/", root=root)
     return sorted(line.removeprefix("third_party/") for line in listing.splitlines() if line.strip())
+
+
+def produced_source_findings(label: str, row: dict, default_paths: list[str], archive: str, path: Path,
+                             root: Path, commit: str) -> list[str]:
+    """An import's source inside a produced \\SOURCES archive (fx-relaudit round 2).
+
+    `archive_members` maps archive member names (a trailing / is a prefix) to
+    repository paths; the default is `ciukios/<path>` for each default path,
+    the layout unified_dos.corresponding_source writes. Every mapping must
+    match a member, and every matched member must be the checkout bytes of
+    that repository file at the built commit."""
+    mapping = row.get("archive_members") or {"ciukios/" + p: p for p in default_paths}
+
+    def safe(value):
+        try:
+            return safe_name(value.rstrip("/"), source_member=True) == value.rstrip("/")
+        except Refusal:
+            return False
+    if not (isinstance(mapping, dict) and mapping and all(
+            isinstance(k, str) and isinstance(v, str) and k.endswith("/") == v.endswith("/")
+            and safe(k) and safe(v) for k, v in mapping.items())):
+        return [f"{label}: invalid archive_members for {archive}"]
+    findings, wanted = [], {}
+    try:
+        with tarfile.open(path, "r:*") as tar:
+            members = {m.name.removeprefix("./"): m for m in tar if m.isfile()}
+            for prefix, target in sorted(mapping.items()):
+                matched = sorted(n for n in members if (n.startswith(prefix) if prefix.endswith("/") else n == prefix))
+                if not matched:
+                    findings.append(f"{label}: {archive} has no source member {prefix}")
+                for name in matched:
+                    repo = target + name[len(prefix):] if prefix.endswith("/") else target
+                    if repo in wanted:
+                        findings.append(f"{label}: {archive} maps two members to {repo}")
+                        continue
+                    data = tar.extractfile(members[name]).read(MAX_CHECKOUT_BYTES + 1)
+                    require(len(data) <= MAX_CHECKOUT_BYTES, f"source member size limit exceeded: {name}")
+                    wanted[repo] = (name, hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest())
+    except (tarfile.TarError, OSError, EOFError, lzma.LZMAError) as error:
+        return [f"{label}: unreadable {archive}: {error}"]
+    if not wanted:
+        return findings
+    try:
+        tracked = checkout_objects(root, commit, source_files(root, commit, sorted(wanted)))
+    except Refusal:   # none of the mapped files is tracked at the commit
+        tracked = {}
+    for repo, (name, oid) in sorted(wanted.items()):
+        expected = tracked.get("ciukios/" + repo)
+        if expected is None:
+            findings.append(f"{label}: {archive} member {name} is not {repo} at the source commit")
+        elif expected[1] != oid:
+            findings.append(f"{label}: {archive} member {name} differs from {repo} at the source commit")
+    return findings
 
 
 def check_release_sources(info: dict, inventory: dict, sources: list[Path], installed: set[str],
@@ -2316,6 +2542,7 @@ def check_release_sources(info: dict, inventory: dict, sources: list[Path], inst
     findings: list[str] = []
     summary: list[dict] = []
     present = {p.name.upper() for p in sources}
+    archives = {p.name.upper(): p for p in sources}
     tree_archive = config["source_tree"].get("archive", "CIUKIOS.TXZ")
     includes = config["source_tree"]["include"]
     vendored, external = inventory["vendored"], inventory["external"]
@@ -2362,6 +2589,12 @@ def check_release_sources(info: dict, inventory: dict, sources: list[Path], inst
                 for path in row.get("paths", default_paths):
                     if not covered(path):
                         findings.append(f"{label}: {path} is not in {tree_archive} (config/cd-components.json source_tree)")
+            elif default_paths and config["archives"].get(archive, {}).get("kind") == "produced":
+                # fx-relaudit round 2 (lead decision 6): sources the build
+                # places in a produced archive (UNIDOS.TXZ: FreeDOS, dosfsck)
+                # are checked there, member by member, against the commit.
+                findings.extend(produced_source_findings(label, row, default_paths, archive, archives[archive.upper()],
+                                                         root, commit))
             elif default_paths:
                 findings.append(f"{label}: vendored source must be in {tree_archive}")
             else:

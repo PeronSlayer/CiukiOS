@@ -347,30 +347,80 @@ class ArTests(Base):
 
 
 class PinnedLzmaTests(Base):
+    """Lead decision 3 (fx-relaudit round 2): no class rule. A pinned public
+    payload that merely fits the LZMA-alone header passes only through its
+    own `volume_path` row (path in its FAT volume, SHA-256, size, provenance),
+    as a direct FAT volume member whose digest is pinned at the commit."""
+
     def setUp(self):
         super().setUp()
         spec = next(s for s in fixtures.manifests() if s["id"] == "bad-dos-magic")
         self.data = bytes(fixtures.synthetic(spec))
         self.assertTrue(release.lzma_alone_header(self.data[:512]))
+        self.row = {"volume_path": "GAME/DEMO.BIN", "member_sha256": sha(self.data), "size": len(self.data),
+                    "provenance": "test pin: tests/dos-titles/example.json"}
 
-    def test_pinned_installed_payload_is_opaque_and_listed(self):
-        audit = self.check(self.data, "GAME/DEMO.BIN", free={sha(self.data)})
+    def pinned(self, data, name="GAME/DEMO.BIN", *, rows=None, free=None, volume_member=True, scan=True):
+        audit = self.auditor({sha(self.data)} if free is None else free, [self.row] if rows is None else rows)
+        path = self.root / "payload"
+        path.write_bytes(data)
+        audit.file(path, name, self.root, scan=scan, volume_member=volume_member)
+        return audit
+
+    def test_exact_row_passes_as_opaque_and_listed(self):
+        audit = self.pinned(self.data)
         self.assertEqual(len(audit.allowlist_hits), 1)
-        self.assertEqual(audit.allowlist_hits[0]["member_sha256"], sha(self.data))
-        self.assertTrue(audit.allowlist_hits[0]["pinned_payload"])
-        self.assertEqual(audit.allowlist_hits[0]["path"], "GAME/DEMO.BIN")
+        hit = audit.allowlist_hits[0]
+        self.assertEqual((hit["member_sha256"], hit["size"], hit["path"]), (sha(self.data), len(self.data), "GAME/DEMO.BIN"))
+        self.assertTrue(hit["pinned_payload"])
+        self.assertEqual(hit["volume_path"], "GAME/DEMO.BIN")
 
-    def test_unpinned_source_or_changed_payload_is_refused(self):
-        for free, scan, data in ((set(), True, self.data), ({sha(self.data)}, False, self.data),
-                                 ({sha(self.data)}, True, self.data[:-1] + b"x")):
-            with self.subTest(scan=scan, pinned=bool(free)), \
-                    self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
-                self.check(data, "GAME/DEMO.BIN", scan=scan, free=free)
+    def test_without_its_exact_row_it_is_refused(self):
+        other = dict(self.row, volume_path="GAME/OTHER.BIN")
+        cases = {
+            "pinned digest but no row (the round-1 class rule)": dict(rows=[]),
+            "row for another path": dict(rows=[other]),
+            "copied to another path": dict(name="GAME/COPY.BIN"),
+            "case differs": dict(name="game/demo.bin"),
+            "row size differs": dict(rows=[dict(self.row, size=len(self.data) + 1)]),
+            "digest not pinned at the commit": dict(free=set()),
+            "not a FAT volume member": dict(volume_member=False),
+            "source scan": dict(scan=False),
+        }
+        for label, kwargs in cases.items():
+            with self.subTest(label), self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
+                self.pinned(self.data, **kwargs)
+        with self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
+            self.pinned(self.data[:-1] + b"x", free={sha(self.data[:-1] + b"x")})
 
     def test_decoded_pinned_children_keep_every_guard(self):
         data = lzma.compress(b"PK\x03\x04broken", format=lzma.FORMAT_ALONE)
+        row = dict(self.row, member_sha256=sha(data), size=len(data))
         with self.assertRaisesRegex(release.Refusal, "archive"):
-            self.check(data, "GAME/DEMO.BIN", free={sha(data)})
+            self.pinned(data, rows=[row], free={sha(data)})
+
+    def test_invalid_rows_are_refused(self):
+        for row in (dict(self.row, volume_path="/GAME/DEMO.BIN"), dict(self.row, volume_path="GAME/../DEMO.BIN"),
+                    dict(self.row, volume_path="GAME//DEMO.BIN"), dict(self.row, image_path="/CiukiOS/x.bin"),
+                    dict(self.row, member="x"), dict(self.row, repository_path="tests/x.bin"),
+                    dict(self.row, volume_path=7)):
+            with self.subTest(row=row), self.assertRaisesRegex(release.Refusal, "invalid|unsafe path"):
+                self.auditor(rows=[row])
+
+    @unittest.skipUnless(shutil.which("mformat") and shutil.which("mcopy") and shutil.which("mmd"), "mtools required")
+    def test_fat_volume_member_matches_only_its_row(self):
+        image = self.root / "volume.img"
+        subprocess.run(["mformat", "-C", "-f", "1440", "-i", str(image), "::"], check=True, capture_output=True)
+        subprocess.run(["mmd", "-i", str(image), "::/GAME"], check=True, capture_output=True)
+        source = self.root / "demo.bin"
+        source.write_bytes(self.data)
+        subprocess.run(["mcopy", "-i", str(image), str(source), "::/GAME/DEMO.BIN"], check=True, capture_output=True)
+        audit = self.auditor({sha(self.data)}, [self.row])
+        audit.fat(image, self.root, where="disk.img:")
+        self.assertEqual([h["path"] for h in audit.allowlist_hits], ["disk.img:GAME/DEMO.BIN"])
+        for rows in ([], [dict(self.row, volume_path="DEMO.BIN")]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
+                self.auditor({sha(self.data)}, rows).fat(image, self.root)
 
 
 class CdTests(Base):

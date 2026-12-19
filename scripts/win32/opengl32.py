@@ -9,7 +9,8 @@ import subprocess
 from scripts.win32 import stubs
 ROOT=Path(__file__).resolve().parents[2]
 HERE=ROOT/'sdk/win32/opengl32'
-FLAGS=['--target=i686-pc-windows-msvc','-march=pentiumpro','-O2','-ffreestanding','-fno-builtin','-fno-stack-protector','-ffp-contract=off','-fno-strict-aliasing','-mno-sse','-mno-sse2','-mno-mmx','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-Wno-unused-function']
+# fx-relaudit round 2: -ffile-prefix-map (no build-host path in __FILE__).
+FLAGS=['--target=i686-pc-windows-msvc','-march=pentiumpro','-O2',f'-ffile-prefix-map={ROOT}=.','-ffreestanding','-fno-builtin','-fno-stack-protector','-ffp-contract=off','-fno-strict-aliasing','-mno-sse','-mno-sse2','-mno-mmx','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-Wno-unused-function']
 # Keep the retained TinyGL allocator/math boundary distinct from Mesa's
 # imported Wine CRT. Import-library thunks must never collide with it.
 FLAGS += ['-D'+n+'=gl_rt_'+n for n in 'malloc calloc free memcpy memset memmove memcmp strlen exit fabs floor sqrt sin cos exp pow'.split()]
