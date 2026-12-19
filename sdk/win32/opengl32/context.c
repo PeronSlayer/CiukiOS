@@ -300,7 +300,7 @@ static void *gl_heap(void) {
                                 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     mode = __atomic_load_n(&gl_heap_mode, __ATOMIC_ACQUIRE);
   }
-  return mode == 1 ? gl_heap_handle : 0;
+  return mode == 1 ? __atomic_load_n(&gl_heap_handle, __ATOMIC_ACQUIRE) : 0;
 }
 /* FreeLibrary (DllMain detach, lpReserved NULL) after every context is
  * deleted: the heap goes with the DLL when none of its blocks is live (as

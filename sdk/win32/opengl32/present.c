@@ -186,7 +186,9 @@ void gl_present_copy_release(void) {
 }
 void gl_release_present(struct gl_context *c) {
   bind_user();
-  gl_present_copy_release();
+  /* Only the full-screen (leased) context owns the shared copy buffer; a
+   * windowed context closing must not bring back the per-frame allocation. */
+  if (c->leased_window) gl_present_copy_release();
   gpu_window_release(c);
   if (c->leased_window && user.release) {
     display_call_record(c,"release-present",c->leased_window,0,0);

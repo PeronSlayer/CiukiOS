@@ -54,8 +54,9 @@ unsigned char __wine_dbg_get_channel_flags(struct debug_channel *channel) {
  * command lines); the record names only the class, the channel and the
  * function, which are compile-time constants of the Wine DLL (debug.h:
  * WINE_DEFAULT_DEBUG_CHANNEL, __func__). This record covers ERR and FIXME
- * (WARN is formatted here, see __wine_dbg_get_channel_flags, but recorded
- * only as the WineD3D text below; TRACE is off). Each distinct
+ * (WARN is formatted only on the d3d and winediag channels, see
+ * __wine_dbg_get_channel_flags, and recorded only as the WineD3D text
+ * below; TRACE is off). Each distinct
  * (channel, function) is sent once per process, at most 64; the kernel
  * bounds the records again (src/kernel/proc/win32/diagnostics.c "wine").
  * Before, the InstallShield 6 engine launch failed after combase's
